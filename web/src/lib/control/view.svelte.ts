@@ -8,8 +8,9 @@
 import { ApiClient, ApiFailure, apiProblem, type Handlers, type Link } from '../api/client';
 import { jobStatus, NO_OBJECTS, ObjectStore, type Objects, type Want } from '../api/objects';
 import { FILES_PATH, MAX_UPLOAD } from '../api/types';
+import { macroLine } from './controls';
 import { auth } from '../auth.svelte';
-import type { ApiError, ConsoleEntry, Event, FileInfo, GcodeOffsetState, Hello, JobObj, JobObjectsResult, JobStatus, Method, Methods, Notification, UploadResult } from '../api/types';
+import type { ApiError, ConsoleEntry, Event, FileInfo, GcodeOffsetState, Hello, JobObj, JobObjectsResult, JobStatus, MacroInfo, Method, Methods, Notification, OutputResult, UploadResult } from '../api/types';
 
 /** What an upload sends: `fetch` in the page, a fake in tests. */
 export type Put = (url: string, body: Blob) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
@@ -59,6 +60,8 @@ export class ControlView {
   console = $state.raw<ConsoleRow[]>([]);
   files = $state.raw<FileInfo[]>([]);
   filesDir = $state('');
+  /** The config's macros (`macros.list`), hidden ones included. */
+  macros = $state.raw<MacroInfo[]>([]);
   /** Methods with a request in flight (their buttons are disabled). */
   busy = $state<string[]>([]);
   /** The last refusal or failure of a button, shown until the next action. */
@@ -160,6 +163,7 @@ export class ControlView {
     this.objectsKey = null;
     this.store.connect();
     void this.loadFiles();
+    void this.loadMacros();
   }
 
   /** The picked name, only while it belongs to the displayed list: a pick
@@ -381,6 +385,64 @@ export class ControlView {
         this.pushConsole({ key: `l${this.local++}`, seq: null, t_s: null, line: text, output: [], error: describe(e), mine: true, truncated: false });
       }
     }
+  }
+
+  /** Jog one axis by `mm` (machine coordinates; `e`: filament mm). One
+   *  request per click, never re-sent; one jog at a time (a click while
+   *  one runs sends nothing: fast clicks would queue jogs that keep
+   *  running after the user stops). */
+  jog(axis: 'x' | 'y' | 'z' | 'e', mm: number): Promise<OutputResult | null> {
+    if (this.isBusy('machine.jog')) return Promise.resolve(null);
+    return this.run('machine.jog', { [axis]: mm });
+  }
+
+  /** Home the given axes (empty: all). */
+  home(axes: ('x' | 'y' | 'z')[]): Promise<OutputResult | null> {
+    return this.run('machine.home', { axes });
+  }
+
+  /** One heater's target, °C (0: off). */
+  setTarget(heater: string, target: number): Promise<OutputResult | null> {
+    if (!Number.isFinite(target)) {
+      this.failure = `heater.set_target: ${heater}: not a number`;
+      return Promise.resolve(null);
+    }
+    return this.run('heater.set_target', { heater, target });
+  }
+
+  /** Every heater off. */
+  allHeatersOff(): Promise<OutputResult | null> {
+    return this.run('heater.off_all', {});
+  }
+
+  /** One fan's duty, 0..1. */
+  setFan(fan: string, duty: number): Promise<OutputResult | null> {
+    return this.run('fan.set', { fan, duty });
+  }
+
+  async loadMacros(): Promise<void> {
+    try {
+      this.macros = (await this.client.call('macros.list', {})).macros;
+    } catch {
+      // Shown as no macros; the next hello loads again.
+    }
+  }
+
+  /** Run macro `m` with the form's `values` as a console line (it shows in
+   *  the shared console like a typed line). */
+  runMacro(m: MacroInfo, values: Record<string, string>): Promise<void> {
+    const r = macroLine(m, values);
+    if ('error' in r) {
+      this.failure = `${m.name}: ${r.error}`;
+      return Promise.resolve();
+    }
+    return this.send(r.line);
+  }
+
+  /** Where the browser downloads file `name` from (the same port; the
+   *  login cookie goes with it). */
+  downloadUrl(name: string): string {
+    return FILES_PATH + encodeURIComponent(name);
   }
 
   async loadFiles(): Promise<void> {

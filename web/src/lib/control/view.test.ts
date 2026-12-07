@@ -117,6 +117,53 @@ describe('control view', () => {
     view.stop();
   });
 
+  it('sends the typed control methods, one request per click', async () => {
+    const { view, s } = rig();
+    // The macros are read at hello.
+    s.push({ id: s.last('macros.list').id, result: fixture.results['macros.list'] });
+    await tick();
+    expect(view.macros.map((m) => m.name)).toEqual(['PA_TOWER']);
+    const answer = async (method: string, p: Promise<unknown>) => {
+      s.push({ id: s.last(method).id, result: fixture.results['machine.jog'] });
+      return p;
+    };
+    await answer('machine.jog', view.jog('x', -10));
+    expect(s.last('machine.jog').params).toEqual({ x: -10 });
+    await answer('machine.jog', view.jog('e', 5));
+    expect(s.last('machine.jog').params).toEqual({ e: 5 });
+    // One jog at a time: a click while one runs sends nothing.
+    const first = view.jog('y', 1);
+    const jogs = s.sent.filter((r) => r.method === 'machine.jog').length;
+    expect(view.isBusy('machine.jog')).toBe(true);
+    expect(await view.jog('y', 1)).toBeNull();
+    expect(s.sent.filter((r) => r.method === 'machine.jog').length).toBe(jogs);
+    await answer('machine.jog', first);
+    expect(view.isBusy('machine.jog')).toBe(false);
+    await answer('machine.home', view.home(['z']));
+    expect(s.last('machine.home').params).toEqual({ axes: ['z'] });
+    await answer('heater.set_target', view.setTarget('bed', 60));
+    expect(s.last('heater.set_target').params).toEqual({ heater: 'bed', target: 60 });
+    await answer('fan.set', view.setFan('part', 0.35));
+    expect(s.last('fan.set').params).toEqual({ fan: 'part', duty: 0.35 });
+    // A refusal is shown until the next action.
+    const off = view.allHeatersOff();
+    s.push({ id: s.last('heater.off_all').id, error: { code: 'state', message: 'heater.off_all: only while the printer is idle: `machine.home` is running', summary: 'idle' } });
+    expect(await off).toBeNull();
+    expect(view.failure).toContain('only while the printer is idle');
+    // Not a number: nothing sent.
+    const n = s.sent.length;
+    await view.setTarget('bed', Number.NaN);
+    expect(s.sent.length).toBe(n);
+    // A macro is a console line; a missing value sends nothing.
+    const pa = view.macros[0];
+    const run = view.runMacro(pa, { START: '0.02' });
+    expect(s.last('gcode.run').params).toEqual({ line: 'PA_TOWER START=0.02' });
+    s.push({ id: s.last('gcode.run').id, result: fixture.results['gcode.run'] });
+    await run;
+    expect(view.downloadUrl('my part.gcode')).toBe('/api/files/my%20part.gcode');
+    view.stop();
+  });
+
   it('sorts a local refusal before a later live entry', async () => {
     const { view, s } = rig();
     // A line refused before it ran is shown locally (no daemon seq).

@@ -1192,7 +1192,11 @@ fn http_conn(
     if name.is_some() && auth.name(&head) != name {
         return unauthorized(s, &req.method, left);
     }
-    if req.path.strip_prefix(FILES_PATH).is_some() {
+    if let Some(raw) = req.path.strip_prefix(FILES_PATH) {
+        if req.method == "GET" || req.method == "HEAD" {
+            let origin_ok = origin_allowed(head.get("origin"), &allowed);
+            return download(h, s, origin_ok, raw, &req.method, left);
+        }
         return upload(h, s, &allowed);
     }
     if let Some((up, proxied)) = &auth.monitor
@@ -1599,6 +1603,38 @@ impl<R: Read> Read for Deadline<'_, R> {
         }
         self.inner.read(buf)
     }
+}
+
+/// `GET /api/files/NAME` (and `HEAD`): the file of the G-code directory
+/// as an attachment, streamed; the same `Origin` rule as the upload.
+fn download(
+    h: &DaemonHandle,
+    mut s: TcpStream,
+    origin_ok: bool,
+    raw: &str,
+    method: &str,
+    left: Duration,
+) -> std::io::Result<()> {
+    let within = set_head_timeout(&s, left);
+    kiseki_httpd::consume_request(&mut s, within);
+    let opened = if origin_ok {
+        crate::files::open_download(h.gcode_dir(), raw)
+    } else {
+        Err(ApiError::new(ErrorCode::Refused, "origin not allowed"))
+    };
+    let (mut f, len, name) = match opened {
+        Ok(x) => x,
+        Err(e) => return reply_error(&mut s, method, &e),
+    };
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {len}\r\nContent-Disposition: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        crate::files::content_disposition(&name)
+    );
+    s.write_all(head.as_bytes())?;
+    if method != "HEAD" {
+        std::io::copy(&mut (&mut f).take(len), &mut s)?;
+    }
+    s.flush()
 }
 
 /// `PUT /api/files/NAME`: the body (exactly `Content-Length` bytes, no

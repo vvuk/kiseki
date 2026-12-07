@@ -45,7 +45,8 @@ pub const DEFAULT_ADDR: &str = "127.0.0.1:8780";
 pub const WS_PATH: &str = "/api/ws";
 /// Prefix of the upload path on the TCP port: `PUT /api/files/NAME` with
 /// the file as the body (the name percent-encoded) answers an
-/// [`UploadResult`], or an [`ApiError`] with an HTTP error status.
+/// [`UploadResult`], or an [`ApiError`] with an HTTP error status;
+/// `GET /api/files/NAME` answers the file itself (download).
 pub const FILES_PATH: &str = "/api/files/";
 /// `GET`: whether this TCP port needs a token and whether the request had a
 /// valid one, an [`AuthStatus`]. Open without a token.
@@ -325,6 +326,59 @@ pub struct ForceMoveParams {
     pub speed: Option<f64>,
 }
 
+/// `machine.jog` parameters: relative distances in machine coordinates,
+/// mm (absent: the axis does not move; at least one given). Every moved axis
+/// must be homed and its end inside the axis limits (refused, nothing sent,
+/// otherwise); E only where the machine allows extrusion (hot enough).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JogParams {
+    /// X distance, mm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    /// Y distance, mm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
+    /// Z distance, mm (negative: down).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub z: Option<f64>,
+    /// Extruder distance, filament mm (negative: retract).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub e: Option<f64>,
+    /// Speed, mm/s (finite, above 0; absent: [`JOG_SPEED`], or
+    /// [`JOG_E_SPEED`] for an extruder-only jog), capped by the configured
+    /// limits. Along the path; the filament speed for an extruder-only jog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
+}
+
+/// `machine.jog` speed without `speed`, mm/s (X/Y/Z moves).
+pub const JOG_SPEED: f64 = 20.0;
+/// `machine.jog` speed without `speed` for an extruder-only jog, filament
+/// mm/s.
+pub const JOG_E_SPEED: f64 = 2.0;
+
+/// `heater.set_target` parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeaterSetTargetParams {
+    /// The heater's config name.
+    pub heater: String,
+    /// Target, °C (0: off; at most the heater's `max-target`).
+    pub target: f64,
+}
+
+/// `fan.set` parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FanSetParams {
+    /// The fan's config name (one set by hand: not `with-motors` or
+    /// `cool`).
+    pub fan: String,
+    /// Duty, 0..1.
+    pub duty: f64,
+}
+
 /// `eddy.accept` parameters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EddyAcceptParams {
@@ -454,6 +508,31 @@ pub enum Call {
     /// given axes, homed or not, no limit check; moved axes unhomed (the
     /// same as G-code `FORCE_MOVE`).
     MachineForceMove(ForceMoveParams),
+    /// `machine.jog` -> [`OutputResult`]: a relative move in machine
+    /// coordinates (no G-code offset, the console's G90/G91 state
+    /// untouched), only on homed axes and inside the limits; refused while
+    /// a job prints or is paused.
+    MachineJog(JogParams),
+    /// `heater.set_target` -> [`OutputResult`]: set one heater's target
+    /// (as `SET_HEATER_TEMPERATURE`); refused above its `max-target`.
+    /// While a job prints or is paused it is given to the job like a
+    /// console line (at once, with the extrusion-minimum refusal while
+    /// printing).
+    HeaterSetTarget(HeaterSetTargetParams),
+    /// `heater.off_all` -> [`OutputResult`]: every heater's target 0 (as
+    /// `TURN_OFF_HEATERS`). A convenience, not a safety stop (that is
+    /// `estop`): accepted only while the printer is idle (a machine,
+    /// not faulted, no job, no operation running, no eddy calibration
+    /// session; commands queued before it are allowed and run first),
+    /// refused otherwise. Queued: earlier queued heater changes run before
+    /// it. Should the printer not be idle when it runs (a command queued
+    /// before it opened an eddy calibration session), the machine is
+    /// faulted, which turns every heater off.
+    HeaterOffAll,
+    /// `fan.set` -> [`OutputResult`]: set one fan's duty (as `SET_FAN`); a
+    /// fan set by a rule (`with-motors`, `cool`) is refused. While a job
+    /// prints or is paused it is given to the job.
+    FanSet(FanSetParams),
     /// `machine.enable` -> [`OutputResult`].
     MachineEnable,
     /// `machine.disable` -> [`OutputResult`].
@@ -576,7 +655,7 @@ pub enum Call {
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 45] = [
+pub const METHODS: [(&str, Class); 49] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -622,6 +701,10 @@ pub const METHODS: [(&str, Class); 45] = [
     ("resonance.measure", Class::Queued),
     ("resonance.last", Class::Read),
     ("resonance.apply", Class::Queued),
+    ("machine.jog", Class::Queued),
+    ("heater.set_target", Class::Queued),
+    ("heater.off_all", Class::Queued),
+    ("fan.set", Class::Queued),
 ];
 
 impl Call {
@@ -673,6 +756,10 @@ impl Call {
             Self::ResonanceMeasure(_) => "resonance.measure",
             Self::ResonanceLast => "resonance.last",
             Self::ResonanceApply(_) => "resonance.apply",
+            Self::MachineJog(_) => "machine.jog",
+            Self::HeaterSetTarget(_) => "heater.set_target",
+            Self::HeaterOffAll => "heater.off_all",
+            Self::FanSet(_) => "fan.set",
         }
     }
 
@@ -706,6 +793,9 @@ impl Call {
             Self::ObjectsSubscribe(p) => serde_json::to_value(p),
             Self::ResonanceCheck(p) | Self::ResonanceMeasure(p) => serde_json::to_value(p),
             Self::ResonanceApply(p) => serde_json::to_value(p),
+            Self::MachineJog(p) => serde_json::to_value(p),
+            Self::HeaterSetTarget(p) => serde_json::to_value(p),
+            Self::FanSet(p) => serde_json::to_value(p),
             _ => Ok(Value::Object(serde_json::Map::new())),
         };
         v.unwrap_or_else(|_| Value::Object(serde_json::Map::new()))
@@ -770,6 +860,10 @@ impl Call {
             "resonance.measure" => Self::ResonanceMeasure(p(method, params)?),
             "resonance.last" => Self::ResonanceLast,
             "resonance.apply" => Self::ResonanceApply(p(method, params)?),
+            "machine.jog" => Self::MachineJog(p(method, params)?),
+            "heater.set_target" => Self::HeaterSetTarget(p(method, params)?),
+            "heater.off_all" => Self::HeaterOffAll,
+            "fan.set" => Self::FanSet(p(method, params)?),
             other => {
                 return Err(ApiError::new(
                     ErrorCode::UnknownMethod,
@@ -2475,6 +2569,22 @@ mod tests {
             Call::ResonanceApply(ResonanceApplyParams {
                 axis: "x".into(),
                 shaper: Some("mzv".into()),
+            }),
+            Call::MachineJog(JogParams {
+                x: Some(10.0),
+                y: None,
+                z: Some(-0.1),
+                e: Some(5.0),
+                speed: Some(20.0),
+            }),
+            Call::HeaterSetTarget(HeaterSetTargetParams {
+                heater: "hotend".into(),
+                target: 210.0,
+            }),
+            Call::HeaterOffAll,
+            Call::FanSet(FanSetParams {
+                fan: "part".into(),
+                duty: 0.5,
             }),
         ];
         assert_eq!(calls.len(), METHODS.len());

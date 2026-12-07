@@ -858,6 +858,8 @@ export interface HeaterObj {
 export interface FanObj {
   duty: N;
   forced: boolean | null;
+  /** The config rule that sets it (`with-motors`, `cool`); null: set by hand. */
+  rule: S;
 }
 export interface SensorObj {
   temp: N;
@@ -1056,6 +1058,14 @@ export interface Methods {
   'resonance.last': { params: Empty; result: ResonanceLastResult };
   /** Set a shaper of the axis's last result now (run time only; refused during a job). */
   'resonance.apply': { params: { axis: string; shaper?: string }; result: ResonanceApplyResult };
+  /** Relative move in machine coordinates (mm; E filament mm), homed axes only, inside the limits; refused during a job. */
+  'machine.jog': { params: { x?: number; y?: number; z?: number; e?: number; speed?: number }; result: OutputResult };
+  /** One heater's target, °C (0: off; at most its max_target); during a job given to it like a console line. */
+  'heater.set_target': { params: { heater: string; target: number }; result: OutputResult };
+  /** Every heater's target 0 now; also faulted and latched; during a job given to it (refused while printing below an extrusion minimum). */
+  'heater.off_all': { params: Empty; result: OutputResult };
+  /** One fan's duty 0..1 (not a fan set by a rule); during a job given to it. */
+  'fan.set': { params: { fan: string; duty: number }; result: OutputResult };
 }
 export type Method = keyof Methods;
 

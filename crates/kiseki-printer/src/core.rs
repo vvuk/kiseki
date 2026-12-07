@@ -62,6 +62,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 /// How often the intake looks at the inbox when nothing wakes it (a
@@ -380,6 +381,13 @@ struct CmdQueue {
     /// Test hook ([`DaemonHandle::hold_close`]): the command thread does
     /// not close the session at shutdown while set.
     hold_close: bool,
+    /// Test hook ([`DaemonHandle::hold_commands`]): the command thread
+    /// takes nothing from the queue while set.
+    hold_take: bool,
+    /// Test hook ([`DaemonHandle::hold_after_command`]): the command
+    /// thread does not end the command it ran while set.
+    #[cfg(feature = "test-hooks")]
+    hold_done: bool,
 }
 
 #[derive(Default)]
@@ -569,6 +577,11 @@ struct Shared {
     /// daemon's check of its mark and before the line's operation starts.
     #[cfg(feature = "test-hooks")]
     abort_in_window: AtomicBool,
+    /// The running command's request, with the command thread's id, until
+    /// that thread answers it ([`Shared::respond`]): `running` in [`CmdQueue`] with this `None`
+    /// is a command that has ended (the idle rule of `heater.off_all`,
+    /// [`off_all_not_idle`]).
+    running_req: Mutex<Option<(ThreadId, ClientId, u64)>>,
 }
 
 /// Prefix of the latch reason when the latch file could not be read.
@@ -733,6 +746,16 @@ impl Shared {
     }
 
     fn respond(&self, c: ClientId, id: Option<u64>, r: Result<Value, ApiError>) {
+        // The running command is answered: it has ended for the idle rule
+        // of `heater.off_all` (the command thread clears `running` only
+        // after this). Only that thread's own answer counts: ids are the
+        // client's, so another thread's answer may carry the same one.
+        if let Some(id) = id {
+            let mut r = lock(&self.running_req);
+            if *r == Some((std::thread::current().id(), c, id)) {
+                *r = None;
+            }
+        }
         let Some(sink) = self.sink(c) else {
             // The client left; its answer has nowhere to go.
             return;
@@ -1376,6 +1399,7 @@ impl Daemon {
             inject: Mutex::new(None),
             #[cfg(feature = "test-hooks")]
             abort_in_window: AtomicBool::new(false),
+            running_req: Mutex::new(None),
         });
         shared.init_model();
         match &restored_job {
@@ -1851,6 +1875,26 @@ impl DaemonHandle {
     #[doc(hidden)]
     pub fn hold_close(&self, on: bool) {
         self.shared.queue.lock().hold_close = on;
+        self.shared.queue.notify_all();
+    }
+
+    /// Test hook: while `on`, the command thread takes nothing from the
+    /// queue (what is running goes on). Lines commands up in the queue
+    /// with nothing running, as at the instant a command is queued.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn hold_commands(&self, on: bool) {
+        self.shared.queue.lock().hold_take = on;
+        self.shared.queue.notify_all();
+    }
+
+    /// Test hook (feature `test-hooks`): while `on`, the command thread
+    /// stays between a command's answer and its end (`running` still
+    /// set).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn hold_after_command(&self, on: bool) {
+        self.shared.queue.lock().hold_done = on;
         self.shared.queue.notify_all();
     }
 
@@ -2568,6 +2612,7 @@ fn is_abortable(method: &str) -> bool {
             | "eddy.status"
             | "eddy.start"
             | "machine.force_move"
+            | "machine.jog"
             | "eddy.accept"
             | "heater.calibrate"
             | "resonance.measure"
@@ -2695,6 +2740,34 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                 return s.respond(c, Some(id), Err(e));
             }
             call
+        }
+        // A typed heater or fan change: given to the running or paused job
+        // as its console line (the injection allow-list and its refusals),
+        // queued otherwise (docs/daemon-front-door-proposal.md section 5).
+        call @ (Call::HeaterSetTarget(_) | Call::FanSet(_)) => match console_route(s) {
+            ConsoleRoute::Queue => call,
+            ConsoleRoute::Job(job) => {
+                return match typed_line(s, &call) {
+                    Ok(line) => inject_typed(s, c, id, job, call.method(), line),
+                    Err(e) => s.respond(c, Some(id), Err(e)),
+                };
+            }
+            ConsoleRoute::Refuse(summary, why) => {
+                let e = ApiError::state(summary, format!("{}: {why}", call.method()));
+                return s.respond(c, Some(id), Err(e));
+            }
+        },
+        // Queued in order behind what is already queued, refused unless the
+        // printer is idle (user decision 2026-12-07).
+        Call::HeaterOffAll => {
+            if let Some(why) = off_all_not_idle(s) {
+                let e = ApiError::state(
+                    s.quick_summary(),
+                    format!("heater.off_all: only while the printer is idle: {why}"),
+                );
+                return s.respond(c, Some(id), Err(e));
+            }
+            Call::HeaterOffAll
         }
         // A job does not wait behind a running measurement: refused.
         Call::JobStart(_) if s.queue.lock().running == Some("resonance.measure") => {
@@ -3273,6 +3346,156 @@ fn console_route(s: &Shared) -> ConsoleRoute {
     }
 }
 
+/// The API error of a line a job did not run or that failed
+/// ([`inject_console_line`], [`inject_typed`]).
+fn inject_error(s: &Shared, method: &str, e: &InjectError) -> ApiError {
+    let code = match e {
+        InjectError::Refused(_) => ErrorCode::Refused,
+        InjectError::Failed(_) => {
+            if s.machine()
+                .is_some_and(|m| matches!(m.state(), State::Faulted(_)))
+            {
+                ErrorCode::Fault
+            } else {
+                ErrorCode::Refused
+            }
+        }
+        InjectError::Cancelled(_) => ErrorCode::Cancelled,
+        InjectError::Busy(_) => ErrorCode::Busy,
+    };
+    ApiError::new(code, format!("{method}: {e}"))
+}
+
+/// The console line a typed heater or fan call stands for while a job
+/// runs, checked against the config first: only a configured name is put
+/// into the line (so the line says exactly what the call said), and the
+/// number must be in range (the job's runner checks it again).
+fn typed_line(s: &Shared, call: &Call) -> Result<String, ApiError> {
+    let method = call.method();
+    let bad = |msg: String| ApiError::new(ErrorCode::BadRequest, format!("{method}: {msg}"));
+    let Some(m) = s.machine() else {
+        return Err(ApiError::state(
+            s.quick_summary(),
+            format!("{method}: no machine"),
+        ));
+    };
+    let cfg = m.config();
+    match call {
+        Call::HeaterSetTarget(p) => {
+            let names: Vec<&str> = cfg.heaters.iter().map(|h| h.name.as_str()).collect();
+            let Some(h) = cfg.heaters.iter().find(|h| h.name == p.heater) else {
+                return Err(bad(format!(
+                    "no heater `{}` (heaters: {})",
+                    p.heater,
+                    list_or_none(&names)
+                )));
+            };
+            if !(p.target.is_finite() && (0.0..=h.max_target).contains(&p.target)) {
+                return Err(ApiError::new(
+                    ErrorCode::Refused,
+                    format!(
+                        "{method}: heater `{}` target {} °C is outside 0..={} °C (its max-target)",
+                        h.name, p.target, h.max_target
+                    ),
+                ));
+            }
+            Ok(format!(
+                "SET_HEATER_TEMPERATURE HEATER=\"{}\" TARGET={}",
+                h.name, p.target
+            ))
+        }
+        Call::FanSet(p) => {
+            let names: Vec<&str> = cfg.fans.iter().map(|f| f.name.as_str()).collect();
+            let Some(f) = cfg.fans.iter().find(|f| f.name == p.fan) else {
+                return Err(bad(format!(
+                    "no fan `{}` (fans: {})",
+                    p.fan,
+                    list_or_none(&names)
+                )));
+            };
+            if !(p.duty.is_finite() && (0.0..=1.0).contains(&p.duty)) {
+                return Err(bad(format!("fan duty {}: must be 0..1", p.duty)));
+            }
+            Ok(format!("SET_FAN FAN=\"{}\" SPEED={}", f.name, p.duty))
+        }
+        _ => Err(bad("not a heater or fan call".into())),
+    }
+}
+
+fn list_or_none(names: &[&str]) -> String {
+    if names.is_empty() {
+        "none".into()
+    } else {
+        names.join(", ")
+    }
+}
+
+/// A typed heater or fan call while a job prints or is paused: its
+/// console line goes to the job's runner (the same allow-list and
+/// refusals as `gcode.run`), answered to the caller only (not on the
+/// `console` topic: it was not a console line).
+fn inject_typed(
+    s: &Arc<Shared>,
+    c: ClientId,
+    id: u64,
+    job: JobHandle,
+    method: &'static str,
+    line: String,
+) {
+    let s2 = s.clone();
+    job.inject(
+        line,
+        Box::new(move |r| {
+            let r = r
+                .map_err(|e| inject_error(&s2, method, &e))
+                .and_then(|output| {
+                    let machine = s2
+                        .machine()
+                        .map_or_else(|| "none".into(), |m| m.state().to_string());
+                    to_value(&OutputResult { output, machine })
+                });
+            s2.respond(c, Some(id), r);
+            s2.kick();
+        }),
+    );
+}
+
+/// Why the printer is not idle for a `heater.off_all` at intake, or
+/// `None` when it is (user decision 2026-12-07: a convenience, not a
+/// safety stop, which is `estop`; only while idle). Idle: a session whose
+/// machine, as last seen, is Connected, Configured or Ready (not faulted,
+/// no emergency stop latched); no job printing, paused, starting (a
+/// `job.start` queued) or cancelling; no eddy calibration session open;
+/// nothing running on the command thread (any command: a console line may
+/// be a homing, a Z tilt, a mesh or a macro; likewise `machine.home`,
+/// `probe.at`, `heater.calibrate`, `resonance.measure`, a jog), a command
+/// already answered counting as ended. Commands queued and not started do
+/// not count: the all-off runs after them, in order. Reads daemon state
+/// only: never the machine lock.
+fn off_all_not_idle(s: &Shared) -> Option<String> {
+    let summary = s.quick_summary();
+    if lock(&s.live).latched {
+        return Some("an emergency stop is latched: every heater is off already".into());
+    }
+    match summary {
+        Summary::Idle => {}
+        Summary::Faulted => {
+            return Some("the machine is faulted: a fault turns every heater off".into());
+        }
+        other => return Some(format!("the printer is {other}")),
+    }
+    let running = s.queue.lock().running;
+    if let Some(r) = running
+        && lock(&s.running_req).is_some()
+    {
+        return Some(format!("`{r}` is running"));
+    }
+    if lock(&s.eddy).session.is_some() {
+        return Some("an eddy calibration session is open".into());
+    }
+    None
+}
+
 /// `gcode.run` while a job prints or is paused (section 16): the line is
 /// given to the job's runner, which runs it between its own lines and
 /// answers through [`console_answer`].
@@ -3282,24 +3505,7 @@ fn inject_console_line(s: &Arc<Shared>, c: ClientId, id: u64, job: JobHandle, li
     job.inject(
         line,
         Box::new(move |r| {
-            let r = r.map_err(|e| {
-                let code = match &e {
-                    InjectError::Refused(_) => ErrorCode::Refused,
-                    InjectError::Failed(_) => {
-                        if s2
-                            .machine()
-                            .is_some_and(|m| matches!(m.state(), State::Faulted(_)))
-                        {
-                            ErrorCode::Fault
-                        } else {
-                            ErrorCode::Refused
-                        }
-                    }
-                    InjectError::Cancelled(_) => ErrorCode::Cancelled,
-                    InjectError::Busy(_) => ErrorCode::Busy,
-                };
-                ApiError::new(code, format!("gcode.run: {e}"))
-            });
+            let r = r.map_err(|e| inject_error(&s2, "gcode.run", &e));
             let machine = s2
                 .machine()
                 .map_or_else(|| "none".into(), |m| m.state().to_string());
@@ -3610,15 +3816,17 @@ impl CommandThread {
                 (Session::None, true, Some(r)) => Some(self.s.clock.now() + r),
                 _ => None,
             };
+            let me = std::thread::current().id();
             let next = self.s.queue.wait_until(deadline, |q| {
                 if q.stop || q.inject {
                     return Some(None);
                 }
-                if q.closing {
+                if q.closing || q.hold_take {
                     return None;
                 }
                 let c = q.items.pop_front()?;
                 q.running = Some(c.call.method());
+                *lock(&self.s.running_req) = Some((me, c.client, c.id));
                 q.aborted = false;
                 Some(Some(c))
             });
@@ -3640,6 +3848,11 @@ impl CommandThread {
                 None => continue,
             };
             self.execute(cmd);
+            #[cfg(feature = "test-hooks")]
+            self.s
+                .queue
+                .wait_until(None, |q| (!q.hold_done).then_some(()));
+            *lock(&self.s.running_req) = None;
             self.s.queue.lock().running = None;
             // `Daemon::shutdown` waits for this.
             self.s.queue.notify_all();
@@ -3969,6 +4182,38 @@ impl CommandThread {
                 } else {
                     self.typed(&m, Command::ForceMove([p.x, p.y, p.z], p.speed))
                 };
+                s.refresh(true, Some(client));
+                s.respond(client, Some(id), r);
+            }
+            Call::MachineJog(p) => {
+                let r = self.jog(&m, &p);
+                s.refresh(true, Some(client));
+                s.respond(client, Some(id), r);
+            }
+            Call::HeaterSetTarget(p) => {
+                let r = self.typed(
+                    &m,
+                    Command::NamedHeater {
+                        name: p.heater,
+                        target: p.target,
+                    },
+                );
+                s.refresh(true, Some(client));
+                s.respond(client, Some(id), r);
+            }
+            Call::HeaterOffAll => {
+                let r = self.off_all(&m, client);
+                s.refresh(true, Some(client));
+                s.respond(client, Some(id), r);
+            }
+            Call::FanSet(p) => {
+                let r = self.typed(
+                    &m,
+                    Command::NamedFan {
+                        name: p.fan,
+                        duty: p.duty,
+                    },
+                );
                 s.refresh(true, Some(client));
                 s.respond(client, Some(id), r);
             }
@@ -5142,6 +5387,119 @@ impl CommandThread {
             axis: p.axis.to_lowercase(),
             shaper: c,
             output,
+        })
+    }
+
+    /// `machine.jog`: a relative move from the queued position in machine
+    /// coordinates (no G-code offset; the console interpreter's modal
+    /// state, its G-code E and its offset bookkeeping untouched), queued
+    /// as one move and run to its end. The machine refuses it, with
+    /// nothing queued, on an unhomed axis, outside the limits, for a cold
+    /// extrusion or while not Ready.
+    fn jog(&mut self, m: &Machine, p: &kiseki_api::JogParams) -> Result<Value, ApiError> {
+        let d = [p.x, p.y, p.z, p.e];
+        if d.iter().all(Option::is_none) {
+            return Err(ApiError::new(
+                ErrorCode::BadRequest,
+                "machine.jog: no distance given (x, y, z, e in mm)",
+            ));
+        }
+        if d.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(ApiError::new(
+                ErrorCode::BadRequest,
+                "machine.jog: distances must be finite numbers (mm)",
+            ));
+        }
+        if p.speed.is_some_and(|s| !(s.is_finite() && s > 0.0)) {
+            return Err(ApiError::new(
+                ErrorCode::BadRequest,
+                "machine.jog: speed must be finite and above 0 (mm/s)",
+            ));
+        }
+        let xyz = d[..3].iter().flatten().any(|v| *v != 0.0);
+        let speed = p.speed.unwrap_or(if xyz {
+            kiseki_api::JOG_SPEED
+        } else {
+            kiseki_api::JOG_E_SPEED
+        });
+        let q = m.queued_pose().map_err(|e| machine_error(m, &e))?;
+        let target = [0, 1, 2].map(|i| d[i].map(|v| q[i] + v));
+        let e = d[3].map(|v| q[3] + v);
+        m.queue_move(target, e, speed)
+            .map_err(|e| machine_error(m, &e))?;
+        m.wait_idle().map_err(|e| self.wait_error(m, &e))?;
+        to_value(&OutputResult {
+            output: Vec::new(),
+            machine: m.state().to_string(),
+        })
+    }
+
+    /// `heater.off_all` on the command thread: every heater off when the
+    /// printer is still idle; it was idle at intake ([`off_all_not_idle`]),
+    /// and a command queued before it may have changed that (an eddy
+    /// calibration session opened, a fault). Not idle now: the machine is
+    /// faulted with the reason (user decision 2026-12-07), which turns
+    /// every heater off as every fault does; already faulted: answered so,
+    /// the fault turned them off. Idle here: no job (jobs run on this
+    /// thread, and a `job.start` queued after this one has not started),
+    /// a machine Connected, Configured or Ready, no emergency stop
+    /// latched, no eddy calibration session.
+    fn off_all(&mut self, m: &Machine, client: ClientId) -> Result<Value, ApiError> {
+        let s = self.s.clone();
+        let state = m.state();
+        if let State::Faulted(r) = &state {
+            return Err(ApiError::new(
+                ErrorCode::Fault,
+                format!("heater.off_all: the machine is faulted ({r}): every heater is off"),
+            ));
+        }
+        let why = {
+            let l = lock(&s.live);
+            if l.session != Session::Up {
+                Some("no session".to_string())
+            } else if l.latched {
+                Some("an emergency stop is latched".into())
+            } else if l.job.is_some() || l.cancelling {
+                Some("a job is running".into())
+            } else {
+                None
+            }
+        }
+        .or_else(|| {
+            (!matches!(state, State::Connected | State::Configured | State::Ready))
+                .then(|| format!("the machine is {state}"))
+        })
+        .or_else(|| {
+            (lock(&s.eddy).session.is_some()
+                || m.eddy_probe_session().is_some_and(|i| i.session.is_some()))
+            .then(|| "an eddy calibration session is open".into())
+        });
+        if let Some(why) = why {
+            let reason = format!("heater.off_all ran while the printer was not idle ({why})");
+            s.event(
+                Level::Error,
+                format!(
+                    "client {}: {reason}: machine faulted, every heater off",
+                    client.0
+                ),
+            );
+            m.halt(&reason);
+            return Err(ApiError::new(
+                ErrorCode::Fault,
+                format!("{reason}: the machine is faulted, every heater is off"),
+            ));
+        }
+        m.turn_off_heaters().map_err(|e| machine_error(m, &e))?;
+        s.event(
+            Level::Info,
+            format!(
+                "heater.off_all by client {}: every heater target 0",
+                client.0
+            ),
+        );
+        to_value(&OutputResult {
+            output: Vec::new(),
+            machine: m.state().to_string(),
         })
     }
 

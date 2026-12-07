@@ -28,6 +28,8 @@ pub(crate) struct Statics {
     /// (name, max target).
     pub heaters: Vec<(String, f64)>,
     pub fans: Vec<String>,
+    /// (fan name, the rule that sets it: `with-motors`, `cool`).
+    pub fan_rules: Vec<(String, &'static str)>,
     pub sensors: Vec<String>,
     /// (name, `led` or `neopixel`).
     pub leds: Vec<(String, &'static str)>,
@@ -97,6 +99,13 @@ impl Statics {
                 .map(|h| (h.name.clone(), h.max_target))
                 .collect(),
             fans: c.fans.iter().map(|f| f.name.clone()).collect(),
+            fan_rules: c
+                .fans
+                .iter()
+                // The machine's own rule (it refuses `set_fan` on these),
+                // without its quoting.
+                .filter_map(|f| Some((f.name.clone(), f.bound()?.trim_matches('`'))))
+                .collect(),
             sensors: c.sensors.iter().map(|s| s.name.clone()).collect(),
             leds: c
                 .leds
@@ -294,11 +303,16 @@ pub(crate) fn heater(s: &Statics, name: &str, look: Option<&Look<'_>>) -> Heater
 }
 
 /// `fans.<name>`.
-pub(crate) fn fan(name: &str, look: Option<&Look<'_>>) -> FanObj {
+pub(crate) fn fan(s: &Statics, name: &str, look: Option<&Look<'_>>) -> FanObj {
     let f = look.and_then(|l| l.fans.iter().find(|f| f.name == name));
     FanObj {
         duty: f.map(|f| convert::fan(f).duty),
         forced: f.map(|f| f.forced),
+        rule: s
+            .fan_rules
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, r)| (*r).to_string()),
     }
 }
 
@@ -467,7 +481,7 @@ pub(crate) fn build(s: &Statics, d: &DaemonPart, look: Option<&Look<'_>>) -> Vec
         s.fans.iter().map(String::as_str),
     );
     for n in fans {
-        let o = Object::Fan(fan(&n, look));
+        let o = Object::Fan(fan(s, &n, look));
         v.push((format!("fans.{n}"), o));
     }
     let sensors = names(
@@ -588,7 +602,7 @@ pub(crate) fn live_object(s: &Statics, m: &Machine, id: &str) -> Option<Option<O
         ("heaters", Some(n)) => known(s.heaters.iter().map(|h| h.0.as_str()).collect(), n)
             .then(|| Object::Heater(heater(s, n, l))),
         ("fans", Some(n)) => {
-            known(s.fans.iter().map(String::as_str).collect(), n).then(|| Object::Fan(fan(n, l)))
+            known(s.fans.iter().map(String::as_str).collect(), n).then(|| Object::Fan(fan(s, n, l)))
         }
         ("sensors", Some(n)) => known(s.sensors.iter().map(String::as_str).collect(), n)
             .then(|| Object::Sensor(sensor(n, l))),
@@ -654,6 +668,31 @@ mod tests {
             files: None,
             eddy: None,
         }
+    }
+
+    /// `fans.<name>.rule` is the machine's own rule (`FanConfig::bound`,
+    /// what `set_fan` refuses), unquoted: `with-motors`, `cool`, or none.
+    #[test]
+    fn fan_rules_follow_the_machine() {
+        let cfg = PrinterConfig::load(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../configs/sim/trident-manta-extras.kdl"),
+            &kiseki_config::LoadOptions::default(),
+        )
+        .unwrap();
+        let s = Statics::of(Some(&cfg));
+        for f in &cfg.fans {
+            let rule = s
+                .fan_rules
+                .iter()
+                .find(|(n, _)| *n == f.name)
+                .map(|(_, r)| *r);
+            assert_eq!(rule, f.bound().map(|b| b.trim_matches('`')), "{}", f.name);
+        }
+        let get = |n: &str| s.fan_rules.iter().find(|(f, _)| f == n).map(|(_, r)| *r);
+        assert_eq!(get("controller"), Some("with-motors"));
+        assert_eq!(get("bay-fan"), Some("cool"));
+        assert_eq!(get("exhaust"), None);
     }
 
     /// Two toolheads (synthetic: no config has two yet). Switching the

@@ -266,9 +266,94 @@ pub fn resolve(dir: &Path, name: &str) -> Result<PathBuf, ApiError> {
     }
 }
 
+/// A file of the G-code directory opened for `GET /api/files/NAME`: the
+/// percent-decoded `raw` name must be a listed G-code file (a valid name,
+/// a G-code extension, a regular file and not a symbolic link, checked on
+/// the opened handle too). Answers the file, its size and its name.
+pub fn open_download(dir: &Path, raw: &str) -> Result<(std::fs::File, u64, String), ApiError> {
+    use std::os::unix::fs::MetadataExt;
+    let name = percent_decode(raw).ok_or_else(|| {
+        ApiError::new(
+            ErrorCode::BadRequest,
+            "malformed percent-encoding in the name",
+        )
+    })?;
+    check_writable_name(&name)?;
+    let p = resolve(dir, &name)?;
+    let io = |e: std::io::Error| ApiError::new(ErrorCode::Io, format!("{name}: {e}"));
+    let before = std::fs::symlink_metadata(&p).map_err(io)?;
+    let f = std::fs::File::open(&p).map_err(io)?;
+    let md = f.metadata().map_err(io)?;
+    // Replaced by something else between the look and the open.
+    if !md.is_file() || md.ino() != before.ino() || md.dev() != before.dev() {
+        return Err(ApiError::new(
+            ErrorCode::NotFound,
+            format!("`{name}` changed while it was opened"),
+        ));
+    }
+    Ok((f, md.len(), name))
+}
+
+/// The `Content-Disposition` value of a download: an attachment named
+/// `name`, percent-encoded (RFC 6266 and 8187 `filename*`), with a plain
+/// ASCII fallback.
+pub fn content_disposition(name: &str) -> String {
+    let fallback: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() && c != '"' && c != '\\' && c != '%' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut enc = String::new();
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&b) {
+            enc.push(b as char);
+        } else {
+            enc.push_str(&format!("%{b:02X}"));
+        }
+    }
+    format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{enc}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_names() {
+        assert_eq!(
+            content_disposition("a b\u{e9}.gcode"),
+            "attachment; filename=\"a_b_.gcode\"; filename*=UTF-8''a%20b%C3%A9.gcode"
+        );
+        let d = std::env::temp_dir().join(format!("kiseki-dl-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("x y.gcode"), b"G28\n").unwrap();
+        std::fs::write(d.join("notes.txt"), b"x").unwrap();
+        let (_, len, name) = open_download(&d, "x%20y.gcode").unwrap();
+        assert_eq!((len, name.as_str()), (4, "x y.gcode"));
+        assert_eq!(
+            open_download(&d, "notes.txt").unwrap_err().code,
+            ErrorCode::BadRequest
+        );
+        assert_eq!(
+            open_download(&d, "..%2Fx.gcode").unwrap_err().code,
+            ErrorCode::BadRequest
+        );
+        assert_eq!(
+            open_download(&d, "none.gcode").unwrap_err().code,
+            ErrorCode::NotFound
+        );
+        std::os::unix::fs::symlink(d.join("x y.gcode"), d.join("l.gcode")).unwrap();
+        assert_eq!(
+            open_download(&d, "l.gcode").unwrap_err().code,
+            ErrorCode::NotFound
+        );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn names() {

@@ -493,6 +493,7 @@ fn kinds() -> Vec<(&'static str, Object)> {
             Object::Fan(FanObj {
                 duty: Some(0.5),
                 forced: Some(false),
+                rule: Some("with-motors".into()),
             }),
         ),
         (
@@ -668,6 +669,22 @@ fn fixture() -> Value {
             stats: true,
         }),
         Call::MachineEndstops,
+        Call::MachineJog(JogParams {
+            x: Some(10.0),
+            y: Some(-10.0),
+            z: Some(0.1),
+            e: Some(5.0),
+            speed: Some(20.0),
+        }),
+        Call::HeaterSetTarget(HeaterSetTargetParams {
+            heater: "hotend".into(),
+            target: 210.0,
+        }),
+        Call::HeaterOffAll,
+        Call::FanSet(FanSetParams {
+            fan: "part".into(),
+            duty: 0.5,
+        }),
         Call::HeaterCalibrate(HeaterCalibrateParams {
             heater: "hotend".into(),
             target: 200.0,
@@ -746,6 +763,10 @@ fn fixture() -> Value {
             Call::GcodeRun(_)
             | Call::MachineHome(_)
             | Call::MachineForceMove(_)
+            | Call::MachineJog(_)
+            | Call::HeaterSetTarget(_)
+            | Call::HeaterOffAll
+            | Call::FanSet(_)
             | Call::MachineEnable
             | Call::MachineDisable
             | Call::MachineRecover

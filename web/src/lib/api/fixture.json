@@ -134,7 +134,11 @@
       "resonance.check",
       "resonance.measure",
       "resonance.last",
-      "resonance.apply"
+      "resonance.apply",
+      "machine.jog",
+      "heater.set_target",
+      "heater.off_all",
+      "fan.set"
     ],
     "printer": "trident",
     "type": "hello"
@@ -250,7 +254,8 @@
     },
     "fan": {
       "duty": 0.5,
-      "forced": false
+      "forced": false,
+      "rule": "with-motors"
     },
     "files": {
       "dir": "/home/pi/gcode",
@@ -610,6 +615,14 @@
       "method": "estop",
       "params": {}
     },
+    "fan.set": {
+      "id": 34,
+      "method": "fan.set",
+      "params": {
+        "duty": 0.5,
+        "fan": "part"
+      }
+    },
     "files.delete": {
       "id": 23,
       "method": "files.delete",
@@ -642,7 +655,7 @@
       }
     },
     "gcode_offset.adjust": {
-      "id": 36,
+      "id": 40,
       "method": "gcode_offset.adjust",
       "params": {
         "x": 0.01,
@@ -651,7 +664,7 @@
       }
     },
     "gcode_offset.set": {
-      "id": 35,
+      "id": 39,
       "method": "gcode_offset.set",
       "params": {
         "x": 0.1,
@@ -660,12 +673,25 @@
       }
     },
     "heater.calibrate": {
-      "id": 31,
+      "id": 35,
       "method": "heater.calibrate",
       "params": {
         "fan": "part",
         "heater": "hotend",
         "target": 200.0
+      }
+    },
+    "heater.off_all": {
+      "id": 33,
+      "method": "heater.off_all",
+      "params": {}
+    },
+    "heater.set_target": {
+      "id": 32,
+      "method": "heater.set_target",
+      "params": {
+        "heater": "hotend",
+        "target": 210.0
       }
     },
     "job.cancel": {
@@ -752,6 +778,17 @@
         ]
       }
     },
+    "machine.jog": {
+      "id": 31,
+      "method": "machine.jog",
+      "params": {
+        "e": 5.0,
+        "speed": 20.0,
+        "x": 10.0,
+        "y": -10.0,
+        "z": 0.1
+      }
+    },
     "machine.recover": {
       "id": 9,
       "method": "machine.recover",
@@ -763,17 +800,17 @@
       "params": {}
     },
     "macros.list": {
-      "id": 34,
+      "id": 38,
       "method": "macros.list",
       "params": {}
     },
     "mesh.get": {
-      "id": 33,
+      "id": 37,
       "method": "mesh.get",
       "params": {}
     },
     "objects.get": {
-      "id": 39,
+      "id": 43,
       "method": "objects.get",
       "params": {
         "select": {
@@ -785,12 +822,12 @@
       }
     },
     "objects.list": {
-      "id": 37,
+      "id": 41,
       "method": "objects.list",
       "params": {}
     },
     "objects.schema": {
-      "id": 38,
+      "id": 42,
       "method": "objects.schema",
       "params": {
         "kinds": [
@@ -800,7 +837,7 @@
       }
     },
     "objects.subscribe": {
-      "id": 40,
+      "id": 44,
       "method": "objects.subscribe",
       "params": {
         "min_interval_s": 1.0,
@@ -810,12 +847,12 @@
       }
     },
     "objects.unsubscribe": {
-      "id": 41,
+      "id": 45,
       "method": "objects.unsubscribe",
       "params": {}
     },
     "probe.at": {
-      "id": 32,
+      "id": 36,
       "method": "probe.at",
       "params": {
         "x": 100.0,
@@ -828,7 +865,7 @@
       "params": {}
     },
     "resonance.apply": {
-      "id": 45,
+      "id": 49,
       "method": "resonance.apply",
       "params": {
         "axis": "x",
@@ -836,7 +873,7 @@
       }
     },
     "resonance.check": {
-      "id": 42,
+      "id": 46,
       "method": "resonance.check",
       "params": {
         "accel": "toolhead",
@@ -847,12 +884,12 @@
       }
     },
     "resonance.last": {
-      "id": 44,
+      "id": 48,
       "method": "resonance.last",
       "params": {}
     },
     "resonance.measure": {
-      "id": 43,
+      "id": 47,
       "method": "resonance.measure",
       "params": {
         "accel": "toolhead",
@@ -1037,6 +1074,12 @@
       "halted": true,
       "pending": false
     },
+    "fan.set": {
+      "machine": "ready (motors enabled)",
+      "output": [
+        "X:1.000 Y:2.000 Z:3.000 E:0.000"
+      ]
+    },
     "files.delete": {
       "name": "benchy.gcode"
     },
@@ -1153,6 +1196,18 @@
       "rms": 0.05,
       "samples": 1600,
       "seconds": 420.0
+    },
+    "heater.off_all": {
+      "machine": "ready (motors enabled)",
+      "output": [
+        "X:1.000 Y:2.000 Z:3.000 E:0.000"
+      ]
+    },
+    "heater.set_target": {
+      "machine": "ready (motors enabled)",
+      "output": [
+        "X:1.000 Y:2.000 Z:3.000 E:0.000"
+      ]
     },
     "job.cancel": {},
     "job.exclude_object": {},
@@ -1282,6 +1337,12 @@
       ]
     },
     "machine.home": {
+      "machine": "ready (motors enabled)",
+      "output": [
+        "X:1.000 Y:2.000 Z:3.000 E:0.000"
+      ]
+    },
+    "machine.jog": {
       "machine": "ready (motors enabled)",
       "output": [
         "X:1.000 Y:2.000 Z:3.000 E:0.000"
@@ -1477,7 +1538,8 @@
         },
         "fans.part": {
           "duty": 0.5,
-          "forced": false
+          "forced": false,
+          "rule": "with-motors"
         },
         "files": {
           "dir": "/home/pi/gcode",
@@ -2679,9 +2741,24 @@
               "path": "forced",
               "type": "boolean",
               "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "The config rule that sets it (`with-motors`, `cool`); `null`: set by hand (M106, `SET_FAN`, `fan.set`), or no config.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "rule",
+              "type": "string",
+              "unit": "none"
             }
           ],
-          "methods": []
+          "methods": [
+            {
+              "method": "fan.set",
+              "param": "fan"
+            }
+          ]
         },
         "files": {
           "fields": [
@@ -2829,6 +2906,14 @@
             }
           ],
           "methods": [
+            {
+              "method": "heater.set_target",
+              "param": "heater"
+            },
+            {
+              "method": "heater.off_all",
+              "param": null
+            },
             {
               "method": "heater.calibrate",
               "param": "heater"
@@ -3555,6 +3640,10 @@
             },
             {
               "method": "machine.force_move",
+              "param": null
+            },
+            {
+              "method": "machine.jog",
               "param": null
             },
             {
@@ -4400,7 +4489,8 @@
         },
         "fans.part": {
           "duty": 0.5,
-          "forced": false
+          "forced": false,
+          "rule": "with-motors"
         },
         "files": {
           "dir": "/home/pi/gcode",

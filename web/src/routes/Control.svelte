@@ -8,9 +8,11 @@
   import { onDestroy, onMount } from 'svelte';
   import Panel from '../lib/monitor/Panel.svelte';
   import Objects from '../lib/control/Objects.svelte';
+  import Macros from '../lib/control/Macros.svelte';
+  import { E_STEPS, JOG_STEPS, allOffBlocked, enabled, fanPercent } from '../lib/control/controls';
   import { clock, dash, fmt, pct } from '../lib/monitor/format';
   import { ControlView } from '../lib/control/view.svelte';
-  import type { ConfigObj, DaemonObj, FanObj, GcodeOffsetObj, HeaterObj, JobReportObj, MachineObj, Summary, ToolheadObj } from '../lib/api/types';
+  import type { ConfigObj, DaemonObj, EddyCalibrationObj, FanObj, GcodeOffsetObj, HeaterObj, JobReportObj, MachineObj, Summary, ToolheadObj } from '../lib/api/types';
 
   const view = new ControlView();
   onMount(() => view.start());
@@ -33,6 +35,31 @@
   const summary = $derived<Summary | null>(daemon?.summary ?? null);
   const open = $derived(view.link === 'open' && !view.problem);
   const idle = $derived(open && summary === 'idle');
+  // What the daemon state enables (the daemon still decides; a refusal is
+  // shown in the banner).
+  const en = $derived(enabled(open ? summary : null));
+  // "All heaters off": only while idle (user decision 2026-12-07); why not.
+  const allOffWhy = $derived(allOffBlocked(open ? summary : null, daemon?.queue_running, o.get<EddyCalibrationObj>('eddy_calibration')?.session != null));
+  const homedAxes = $derived(toolhead?.homed ?? { x: false, y: false, z: false });
+  // One jog at a time: fast clicks would queue jogs that keep running
+  // after the user stops.
+  const jogging = $derived(view.isBusy('machine.jog'));
+  let step = $state<number>(10);
+  let eStep = $state<number>(5);
+  // Heater target entry per heater (blank: none typed yet).
+  let targets = $state<Record<string, number | null>>({});
+  function setTarget(name: string) {
+    const t = targets[name];
+    if (t == null) return;
+    void view.setTarget(name, t);
+  }
+  async function fanInput(name: string, duty: number | null | undefined, e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const r = await view.setFan(name, Number(input.value) / 100);
+    // Refused: back to the duty the fan has (the slider is not bound, so
+    // nothing else would move it until the duty changes).
+    if (r === null) input.value = String(fanPercent(duty));
+  }
   const job = $derived(view.job);
   // X/Y offset entry (blank: that axis stays).
   let offX = $state<number | null>(null);
@@ -134,7 +161,7 @@
         {/each}
       </dl>
       <table>
-        <thead><tr><th>Heater</th><th class="num">Now</th><th class="num">Target</th><th class="num">Power</th></tr></thead>
+        <thead><tr><th>Heater</th><th class="num">Now</th><th class="num">Target</th><th class="num">Power</th><th>Set</th></tr></thead>
         <tbody>
           {#each heaters as { name, value: h } (name)}
             <tr>
@@ -142,19 +169,67 @@
               <td class="num">{fmt(h.temp, 1, '°C')}</td>
               <td class="num">{h.target != null && h.target > 0 ? fmt(h.target, 0, '°C') : 'off'}</td>
               <td class="num">{pct(h.duty ?? 0)}</td>
+              <td class="set">
+                <form onsubmit={(e) => (e.preventDefault(), setTarget(name))}>
+                  <input
+                    class="target"
+                    type="number"
+                    min="0"
+                    max={h.max_target ?? undefined}
+                    step="1"
+                    bind:value={targets[name]}
+                    aria-label={`${name} target, °C`}
+                    title={h.max_target != null ? `0 to ${h.max_target} °C` : ''}
+                    disabled={!en.heat}
+                  />
+                  <button type="submit" disabled={!en.heat || targets[name] == null || view.isBusy('heater.set_target')}>Set</button>
+                  <button type="button" disabled={!en.heat || view.isBusy('heater.set_target')} onclick={() => view.setTarget(name, 0)}>Off</button>
+                </form>
+              </td>
             </tr>
           {/each}
           {#each fans as { name, value: f } (name)}
-            <tr><td>fan {name}</td><td class="num">{pct(f.duty ?? 0)}</td><td></td><td></td></tr>
+            <tr>
+              <td>fan {name}</td>
+              <td class="num">{pct(f.duty ?? 0)}{#if f.forced} (forced){/if}</td>
+              <td></td>
+              <td></td>
+              <td class="set">
+                {#if f.rule}
+                  <span class="muted" title="Set by its config rule, not by hand">{f.rule}</span>
+                {:else}
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    step="5"
+                    value={fanPercent(f.duty)}
+                    onchange={(e) => fanInput(name, f.duty, e)}
+                    aria-label={`fan ${name} duty, %`}
+                    disabled={!en.heat}
+                  />
+                {/if}
+              </td>
+            </tr>
           {/each}
         </tbody>
       </table>
+      <div class="row">
+        <button
+          title={allOffWhy ?? "Every heater's target 0 (only while the printer is idle; the emergency stop is the safety stop)"}
+          disabled={allOffWhy !== null || view.isBusy('heater.off_all')}
+          onclick={() => view.allHeatersOff()}>All heaters off</button
+        >
+      </div>
     {:else}
       <p class="empty">{summary === 'connecting' ? 'Bring-up is running.' : 'No machine.'}</p>
     {/if}
     <div class="row">
       <button disabled={!idle || view.isBusy('machine.enable')} onclick={() => view.run('machine.enable', {})}>Enable motors</button>
-      <button disabled={!idle || view.isBusy('machine.home')} onclick={() => view.run('machine.home', { axes: [] })}>Home</button>
+      <button disabled={!en.move || view.isBusy('machine.home')} onclick={() => view.home([])}>Home all</button>
+      {#each ['x', 'y', 'z'] as const as a (a)}
+        <button disabled={!en.move || view.isBusy('machine.home')} onclick={() => view.home([a])}>Home {a.toUpperCase()}</button>
+      {/each}
       <button disabled={!idle || view.isBusy('machine.disable')} onclick={() => view.run('machine.disable', {})}>Release motors</button>
       <button class:primary={summary === 'faulted'} disabled={!open || (summary !== 'faulted' && summary !== 'idle') || view.isBusy('machine.recover')} onclick={() => view.run('machine.recover', {})}>Recover</button>
       <button title="End the session (motors released, heaters off) and bring the machine up again" disabled={!open || !['no-device', 'idle', 'faulted', 'shutdown'].includes(summary ?? '') || view.isBusy('session.reconnect')} onclick={() => view.run('session.reconnect', {})}>Reconnect</button>
@@ -209,7 +284,38 @@
 
   <Objects {view} />
 
-  <Panel title="Files" span={12}>
+  <Panel title="Jog" span={5}>
+    {#snippet aside()}<span title="Relative moves in machine coordinates (no G-code offset); homed axes, inside the limits">machine coordinates</span>{/snippet}
+    <div class="row" role="radiogroup" aria-label="Jog step">
+      Step
+      {#each JOG_STEPS as s (s)}
+        <label class="pick"><input type="radio" name="step" value={s} bind:group={step} /> {s} mm</label>
+      {/each}
+    </div>
+    <div class="jog">
+      <div class="pad">
+        <button style:grid-area="yp" disabled={!en.move || jogging || !homedAxes.y} onclick={() => view.jog('y', step)}>Y+</button>
+        <button style:grid-area="xm" disabled={!en.move || jogging || !homedAxes.x} onclick={() => view.jog('x', -step)}>X−</button>
+        <button style:grid-area="xp" disabled={!en.move || jogging || !homedAxes.x} onclick={() => view.jog('x', step)}>X+</button>
+        <button style:grid-area="ym" disabled={!en.move || jogging || !homedAxes.y} onclick={() => view.jog('y', -step)}>Y−</button>
+      </div>
+      <div class="col">
+        <button disabled={!en.move || jogging || !homedAxes.z} onclick={() => view.jog('z', step)}>Z+</button>
+        <button disabled={!en.move || jogging || !homedAxes.z} onclick={() => view.jog('z', -step)}>Z−</button>
+      </div>
+      <div class="col">
+        <div class="row" role="radiogroup" aria-label="Extruder step">
+          {#each E_STEPS as s (s)}
+            <label class="pick"><input type="radio" name="estep" value={s} bind:group={eStep} /> {s}</label>
+          {/each}
+        </div>
+        <button disabled={!en.move || jogging} title="Only when the hotend is hot enough" onclick={() => view.jog('e', eStep)}>Extrude {eStep} mm</button>
+        <button disabled={!en.move || jogging} onclick={() => view.jog('e', -eStep)}>Retract {eStep} mm</button>
+      </div>
+    </div>
+  </Panel>
+
+  <Panel title="Files" span={7}>
     {#snippet aside()}{#if view.filesDir}<span title="The daemon's G-code directory">{view.filesDir}</span>{/if}{/snippet}
     {#if view.files.length}
       <ul class="files">
@@ -218,7 +324,8 @@
           <li>
             <span class="name">{f.name}</span>
             <span class="num size">{(f.size / 1024).toFixed(0)} KiB</span>
-            <button class="primary" disabled={!idle || view.isBusy('job.start')} onclick={() => view.run('job.start', { file: f.name })}>Print</button>
+            <button class="primary" disabled={!en.print || view.isBusy('job.start')} onclick={() => view.run('job.start', { file: f.name })}>Print</button>
+            <a class="button" href={view.downloadUrl(f.name)} download={f.name} title="Download it from the daemon">Download</a>
             <button disabled={!open || running || view.isBusy('files.delete')} title={running ? 'The running job prints this file' : 'Remove it from the daemon'} onclick={() => confirm(`Delete ${f.name}?`) && view.deleteFile(f.name)}>Delete</button>
           </li>
         {/each}
@@ -235,6 +342,8 @@
       <button onclick={() => view.loadFiles()} disabled={!open}>Refresh</button>
     </div>
   </Panel>
+
+  <Macros {view} enabled={en.macros} />
 
   <Panel title="Console" span={7}>
     {#snippet aside()}<span>{summary === 'printing' || summary === 'paused' ? 'given to the job: M104, M140, M105, M106, M107, M114, M220, M221, SET_FAN, SET_LED; heaters and fans at once' : 'one console for every client'}</span>{/snippet}
@@ -360,6 +469,48 @@
   button {
     cursor: pointer;
     white-space: nowrap;
+  }
+  a.button {
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px var(--s3);
+    text-decoration: none;
+    font-size: var(--f-sm);
+  }
+  a.button:hover {
+    background: var(--surface-2);
+  }
+  .set form {
+    display: flex;
+    gap: var(--s1);
+  }
+  input.target {
+    width: 6ch;
+  }
+  .pick {
+    font-size: var(--f-sm);
+    color: var(--text-2);
+  }
+  .pick input {
+    min-height: 0;
+  }
+  .jog {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s4);
+    align-items: center;
+    margin-top: var(--s3);
+  }
+  .pad {
+    display: grid;
+    grid-template-areas: '. yp .' 'xm . xp' '. ym .';
+    gap: var(--s1);
+  }
+  .col {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s1);
   }
   button:hover:not(:disabled) {
     background: var(--surface-2);

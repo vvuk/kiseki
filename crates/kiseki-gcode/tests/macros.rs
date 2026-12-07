@@ -1726,6 +1726,7 @@ fn object_fields_without_and_with_a_source() {
             (id == "fans.part").then_some(Object::Fan(FanObj {
                 duty: Some(0.5),
                 forced: Some(true),
+                rule: None,
             }))
         }
     }

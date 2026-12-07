@@ -539,6 +539,10 @@ pub struct FanObj {
     /// Running at full power because of its heater link whatever was set.
     #[schemars(extend("x-unit" = "none", "x-class" = "live"))]
     pub forced: Option<bool>,
+    /// The config rule that sets it (`with-motors`, `cool`); `null`: set
+    /// by hand (M106, `SET_FAN`, `fan.set`), or no config.
+    #[schemars(extend("x-unit" = "none", "x-class" = "static"))]
+    pub rule: Option<String>,
 }
 
 /// `sensors.<name>`: a temperature sensor without a heater.
@@ -1902,10 +1906,16 @@ fn methods_of(kind: Kind) -> Vec<MethodRef> {
             m("machine.abort", None),
             m("machine.skip_dwell", None),
             m("machine.force_move", None),
+            m("machine.jog", None),
             m("machine.endstops", None),
         ],
         Kind::GcodeOffset => vec![m("gcode_offset.set", None), m("gcode_offset.adjust", None)],
-        Kind::Heater => vec![m("heater.calibrate", Some("heater"))],
+        Kind::Heater => vec![
+            m("heater.set_target", Some("heater")),
+            m("heater.off_all", None),
+            m("heater.calibrate", Some("heater")),
+        ],
+        Kind::Fan => vec![m("fan.set", Some("fan"))],
         Kind::Job => vec![
             m("job.start", None),
             m("job.pause", None),
