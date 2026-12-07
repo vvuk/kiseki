@@ -25,7 +25,7 @@ import Resonance from './Resonance.svelte';
 import type { ResonanceView } from './resonance.svelte';
 import type { ResonanceLastResult, ResonanceResult } from '../api/types';
 import { pctText } from './resonance.svelte';
-import { checked, configured, events, fixture, flagged, lastWith, measuring, refusal, replay, result, reconnect, rig, state, tick, unresolved } from './resonance-kit';
+import { checked, configured, delta, events, flagged, lastWith, measuring, refusal, replay, result, reconnect, rig, serve, state, tick, unresolved } from './resonance-kit';
 
 const mounted: { c: object; view: ResonanceView }[] = [];
 async function page(r: Awaited<ReturnType<typeof rig>>) {
@@ -121,7 +121,7 @@ describe('resonance section', () => {
     const p = await page(await rig());
     await checked(p);
     void p.view.measure('x');
-    p.s.push({ topic: 'state', data: measuring() });
+    p.s.push(delta(measuring()));
     for (const e of events.slice(0, 3)) p.s.push({ topic: 'event', data: e });
     flushSync();
     expect(p.q('progress')!.textContent).toBe('X: 30 Hz');
@@ -253,8 +253,7 @@ describe('resonance section', () => {
   });
 
   it('a job running: says why, offers nothing', async () => {
-    const job = { ...(fixture.notifications.job.data as object), state: 'running' };
-    const p = await page(await rig(state({ summary: 'printing', job: job as never }), result('last-after-x')));
+    const p = await page(await rig(state({ summary: 'printing' }), result('last-after-x')));
     expect(p.q('blocked')!.textContent).toContain('A print is running');
     for (const id of ['check-x', 'check-y', 'measure-x', 'measure-y', 'apply-x-zv', 'apply-x-mzv', 'apply-x-zvd']) {
       expect(p.b(id)!.disabled, id).toBe(true);
@@ -299,8 +298,8 @@ describe('resonance section', () => {
     await checked(p);
     flushSync();
     expect(p.b('measure-x')!.disabled).toBe(false);
-    p.s.push({ topic: 'state', data: configured() });
-    p.s.push({ topic: 'state', data: state() });
+    p.s.push(delta(configured()));
+    p.s.push(delta(state()));
     flushSync();
     expect(p.b('measure-x')!.disabled).toBe(true);
     expect(p.q('measure-note-x')).toBeNull();
@@ -310,7 +309,7 @@ describe('resonance section', () => {
 
   it('a cleared result arriving: no table, config text or apply (review 2)', async () => {
     const p = await page(await rig(state(), result('last-after-x')));
-    p.s.push({ topic: 'state', data: configured() });
+    p.s.push(delta(configured()));
     p.s.answer('resonance.last', result('last-cleared'));
     await tick();
     flushSync();
@@ -337,13 +336,12 @@ describe('resonance section', () => {
     const p = await page(await rig(state(), result('last-after-x')));
     await checked(p);
     void p.view.measure('x');
-    p.s.push({ topic: 'state', data: measuring() });
+    p.s.push(delta(measuring()));
     const s2 = await reconnect(p);
     flushSync();
     expect(p.q('running')!.textContent).toContain('A measurement is running');
     expect(p.text()).not.toContain('another client');
-    s2.answer('state.get', state());
-    await tick();
+    await serve(s2, state());
     s2.answer('resonance.last', result('last-after-x'));
     await tick();
     flushSync();

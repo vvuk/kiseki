@@ -6,9 +6,10 @@
 // from `--sim` daemons (resonance-recorded.json).
 import { describe, expect, it, vi } from 'vitest';
 import type { ResonanceCheckResult, ResonanceLastResult, ResonanceResult } from '../api/types';
+import { LIST } from '../api/objects-testkit';
 import { hasMissing, plotModel } from './resonance-plot';
-import { BUSY_NOTE, CHECK_TTL_MS, LOST_NOTE, differences, lastView, lineFigures, pctText, sweepParams } from './resonance.svelte';
-import { appliedAbove, checked, configured, daemonText, events, fixture, flagged, lastWith, measuring, params, reconnect, refusal, replay, result, rig, state, tick, unresolved } from './resonance-kit';
+import { BUSY_NOTE, CHECK_TTL_MS, LOST_NOTE, RESONANCE_WANT, differences, lastView, lineFigures, pctText, sweepParams } from './resonance.svelte';
+import { appliedAbove, checked, configured, daemonText, delta, events, fixture, flagged, lastWith, measuring, params, reconnect, refusal, replay, result, rig, serve, state, tick, unresolved } from './resonance-kit';
 
 const empty = { from: '', to: '', maxAccel: '' };
 
@@ -101,7 +102,7 @@ describe('measure', () => {
     expect(r.s.of('resonance.check').length).toBe(1);
     expect(r.view.measuring).toBe('x');
     // Progress, as the daemon sends it.
-    r.s.push({ topic: 'state', data: measuring() });
+    r.s.push(delta(measuring()));
     for (const e of events.slice(0, 4)) r.s.push({ topic: 'event', data: e });
     expect(r.view.running).toBe(true);
     expect(r.view.progress[0]).toMatch(/^X: sweep 20 to 70 Hz in 25.1 s at up to 6000 mm\/s²/);
@@ -126,7 +127,7 @@ describe('measure', () => {
     replay(r.s, 'resonance.check', 'check-narrow');
     await c;
     const m = r.view.measure('y');
-    r.s.push({ topic: 'state', data: measuring() });
+    r.s.push(delta(measuring()));
     // Stop is sent while the measure is in flight.
     void r.view.abort();
     expect(r.s.of('machine.abort').length).toBe(1);
@@ -161,7 +162,7 @@ describe('measure', () => {
     expect(r.view.running).toBe(true);
     expect(r.view.measuring).toBeNull();
     expect(r.view.blocked).toBe('A measurement is running.');
-    r.s.push({ topic: 'state', data: state() });
+    r.s.push(delta(state()));
     await tick();
     expect(r.s.of('resonance.last').length).toBe(2);
     r.s.answer('resonance.last', result('last-after-x'));
@@ -175,7 +176,7 @@ describe('measure', () => {
     const r = await rig(measuring(), result('last-after-x'));
     expect(r.view.running).toBe(true);
     expect(lastView(r.view.last?.x).kind).toBe('result');
-    expect(r.s.sent.map((q) => q.method).sort()).toEqual(['resonance.last', 'state.get', 'subscribe']);
+    expect(r.s.sent.map((q) => q.method).sort()).toEqual(['objects.list', 'objects.subscribe', 'resonance.last', 'subscribe']);
     r.view.stop();
   });
 
@@ -194,8 +195,7 @@ describe('measure', () => {
     s2.onopen?.();
     s2.push(fixture.hello);
     await tick();
-    s2.answer('state.get', measuring());
-    await tick();
+    await serve(s2, measuring());
     expect(r.view.running).toBe(true);
     expect(s2.of('resonance.measure').length).toBe(0);
     expect(s2.of('resonance.last').length).toBe(1);
@@ -241,8 +241,7 @@ describe('apply', () => {
 describe('states', () => {
   it('a job running or paused: nothing is sent', async () => {
     for (const summary of ['printing', 'paused'] as const) {
-      const job = { ...(fixture.notifications.job.data as object), state: summary === 'printing' ? 'running' : 'paused' };
-      const r = await rig(state({ summary, job: job as never }), result('last-after-x'));
+      const r = await rig(state({ summary }), result('last-after-x'));
       expect(r.view.blocked).toMatch(/the daemon refuses a measurement and apply until it has ended/);
       await r.view.check('x');
       await r.view.measure('x');
@@ -255,8 +254,7 @@ describe('states', () => {
   });
 
   it('a machine that is not ready: no check or measurement, apply still possible', async () => {
-    const m = { ...(fixture.notifications.state.data.machine as object), state: 'faulted', homed: [false, false, false] };
-    const r = await rig(state({ summary: 'faulted', machine: m as never }));
+    const r = await rig(state({ summary: 'faulted', machine: { state: 'faulted', homed: [false, false, false] } }));
     expect(r.view.blockedMeasure).toMatch(/^The machine is faulted: a check or measurement needs it ready/);
     expect(r.view.blocked).toBeNull();
     await r.view.check('x');
@@ -332,19 +330,18 @@ describe('the result as shown', () => {
 describe('a check is a snapshot (review 1)', () => {
   type R = Awaited<ReturnType<typeof rig>>;
   const note = (topic: string, data: unknown) => (r: R) => r.s.push({ topic, data });
-  const doc = (d: unknown) => note('state', d);
+  const doc = (d: ReturnType<typeof state>) => (r: R) => r.s.push(delta(d));
   const event = (message: string) => note('event', { seq: 9, t_s: 1, level: 'info', message, progress: null });
-  const m = state().machine!;
 
   const triggers: [string, (r: R) => void, RegExp][] = [
     ['a config reload seen as a bring-up', doc(configured()), /the machine was configured/],
     ['no machine', doc(state({ machine: null, session: 'none', summary: 'no-device' })), /no machine/],
-    ['a fault or halt', doc(state({ summary: 'faulted', machine: { ...m, state: 'faulted' } })), /the machine was faulted/],
+    ['a fault or halt', doc(state({ summary: 'faulted', machine: { state: 'faulted' } })), /the machine was faulted/],
     ['a print', doc(state({ summary: 'printing' })), /a print started/],
-    ['another command', doc(state({ queue: { running: 'machine.home', pending: 0 } })), /the daemon ran machine.home/],
+    ['another command', doc(state({ running: 'machine.home' })), /the daemon ran machine.home/],
     ["another client's measurement", doc(measuring()), /the daemon ran resonance.measure/],
-    ['the toolhead elsewhere', doc(state({ machine: { ...m, position: [11, 20.5, 0.5] } })), /moved/],
-    ['homing changed', doc(state({ machine: { ...m, homed: [true, true, false] } })), /moved/],
+    ['the toolhead elsewhere', doc(state({ machine: { position: [11, 20.5, 0.5] } })), /moved/],
+    ['homing changed', doc(state({ machine: { homed: [true, true, false] } })), /moved/],
     ['G-code from any client', note('console', fixture.notifications.console.data), /G-code was run/],
     ['a reload event', event('config reload: a new config applies'), /reloaded/],
     ['the session ending', event('session ended (motors released, heaters off)'), /reloaded or the session ended/],
@@ -359,7 +356,7 @@ describe('a check is a snapshot (review 1)', () => {
       expect(r.view.passedCheck('x')).toBeNull();
       expect(r.view.dropped.x).toMatch(why);
       // Ready and idle again: still no check, nothing is sent.
-      r.s.push({ topic: 'state', data: state() });
+      r.s.push(delta(state()));
       await r.view.measure('x');
       expect(r.s.of('resonance.measure').length).toBe(0);
       r.view.stop();
@@ -369,8 +366,8 @@ describe('a check is a snapshot (review 1)', () => {
   it('stands through its own queue entry and an unchanged state', async () => {
     const r = await rig();
     await checked(r);
-    r.s.push({ topic: 'state', data: state({ queue: { running: 'resonance.check', pending: 0 } }) });
-    r.s.push({ topic: 'state', data: state() });
+    r.s.push(delta(state({ running: 'resonance.check' })));
+    r.s.push(delta(state()));
     expect(r.view.passedCheck('x')).not.toBeNull();
     expect(r.s.of('resonance.last').length).toBe(1);
     r.view.stop();
@@ -490,18 +487,18 @@ describe('the results follow the daemon (review 2)', () => {
     expect(lastView(r.view.last?.x)).toEqual({ kind: 'cleared' });
     r.view.stop();
   };
-  it('read again after a bring-up seen in the state', () => cleared((r) => r.s.push({ topic: 'state', data: configured() })));
+  it('read again after a bring-up seen in the state', () => cleared((r) => r.s.push(delta(configured()))));
   it('read again after a reload event', () => cleared((r) => r.s.push({ topic: 'event', data: { seq: 1, t_s: 1, level: 'info', message: 'config reload: a new config applies', progress: null } })));
   it('read again after a reload command ran', () =>
     cleared((r) => {
-      r.s.push({ topic: 'state', data: state({ queue: { running: 'config.reload', pending: 0 } }) });
-      r.s.push({ topic: 'state', data: state() });
+      r.s.push(delta(state({ running: 'config.reload' })));
+      r.s.push(delta(state()));
     }));
   it('read again on a new connection', () =>
     cleared(async (r) => {
       const s2 = await reconnect(r);
       expect(r.view.last).toBeNull();
-      s2.answer('state.get', state());
+      await serve(s2, state());
     }));
   it('read again when an apply is refused', () =>
     cleared(async (r) => {
@@ -533,8 +530,7 @@ describe('after a new connection (review 3, 10)', () => {
     await r.view.check('x');
     await r.view.apply('x', 'zv');
     expect(s2.of('resonance.check').length + s2.of('resonance.apply').length).toBe(0);
-    s2.answer('state.get', state());
-    await tick();
+    await serve(s2, state());
     expect(r.view.note).toBeNull();
     expect(r.view.blocked).toBeNull();
     r.view.stop();
@@ -550,6 +546,43 @@ describe('apply on another row (review 8)', () => {
     await a;
     expect(r.view.applied.x?.ok?.output).toEqual(result<{ output: string[] }>('apply-x-mzv').output);
     expect(r.view.applied.x?.ok?.output[0]).toContain('input-shaper "mzv"');
+    r.view.stop();
+  });
+});
+
+describe('the object model (ksk-ehyq)', () => {
+  it('nothing is subscribed or read on the state topic, on any connection', async () => {
+    const r = await rig();
+    await reconnect(r);
+    await serve(r.sockets[1], state());
+    for (const s of r.sockets) {
+      expect(s.of('subscribe').map((q) => q.params)).toEqual([{ topics: ['event', 'console'] }]);
+      expect(s.of('state.get')).toEqual([]);
+      expect(s.of('objects.subscribe').map((q) => q.params)).toEqual([{ select: RESONANCE_WANT }]);
+    }
+    r.view.stop();
+  });
+
+  it('the results are read after the objects, so a run ending before them is not missed', async () => {
+    const r = await rig();
+    const s2 = await reconnect(r);
+    expect(s2.of('resonance.last')).toEqual([]);
+    await serve(s2, state());
+    expect(s2.of('resonance.last').length).toBe(1);
+    r.view.stop();
+  });
+
+  it('nothing starts while a new generation is subscribed again', async () => {
+    const r = await rig();
+    r.s.push(delta({}, { generation: 99 }));
+    await tick();
+    r.s.answer('objects.list', LIST);
+    await tick();
+    expect(r.view.blocked).toBe("Waiting for the daemon's state.");
+    await r.view.check('x');
+    expect(r.s.of('resonance.check').length).toBe(0);
+    await serve(r.s, state());
+    expect(r.view.blocked).toBeNull();
     r.view.stop();
   });
 });

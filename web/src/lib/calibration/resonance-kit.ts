@@ -4,15 +4,16 @@
 
 // Test helpers for the resonance section: the recorded exchanges
 // (resonance-recorded.json, from scripts/record-resonance.mjs against
-// `--sim` daemons), a connected view on a fake socket, state documents.
+// `--sim` daemons), a connected view on a fake socket, the objects it follows.
 import { vi } from 'vitest';
 import recorded from './resonance-recorded.json';
 import { ApiClient } from '../api/client';
-import type { MachineState, ResonanceApplyResult, ResonanceLastResult, ResonanceResult, StateDoc } from '../api/types';
-import { FakeSocket, fixture, tick } from './testkit';
+import { delta, serve } from '../api/objects-testkit';
+import type { ObjectValue, ResonanceApplyResult, ResonanceLastResult, ResonanceResult, Session, Summary } from '../api/types';
+import { FakeSocket, doc, fixture, tick } from './testkit';
 import { ResonanceView } from './resonance.svelte';
 
-export { FakeSocket, fixture, tick };
+export { FakeSocket, delta, fixture, serve, tick };
 
 type Rec = { method: string; params: unknown; response: { result?: unknown; error?: { code: string; message: string } } };
 const ex = recorded.exchanges as unknown as Record<string, Rec>;
@@ -39,14 +40,23 @@ export function replay(s: FakeSocket, method: string, name: string): void {
   else s.answer(method, r.result);
 }
 
-const base = fixture.notifications.state.data as unknown as StateDoc;
-const ready = { ...(fixture.notifications.state.data.machine as object), state: 'ready (motors enabled)', homed: [true, true, true] } as MachineState;
+type Machine = { state: string; homed: boolean[]; position: number[] };
 
-/** A state document: idle and ready unless overridden. */
-export function state(over: Partial<StateDoc> = {}): StateDoc {
-  return { ...base, summary: 'idle', machine: ready, queue: { running: null, pending: 0 }, job: null, ...over, eddy: null };
+/** The objects the section follows: idle and ready unless overridden
+ *  (`machine: null`: none up). */
+export function state(
+  over: { summary?: Summary; session?: Session; running?: string | null; machine?: Partial<Machine> | null } = {},
+): Record<string, ObjectValue> {
+  const m = over.machine === null ? null : { state: 'ready (motors enabled)', homed: [true, true, true], position: [10, 20.5, 0.5], ...over.machine };
+  const xyz = <T>(v: T[]) => ({ x: v[0], y: v[1], z: v[2] });
+  const o = doc(null, { summary: over.summary });
+  return {
+    daemon: { ...o.daemon, session: over.session ?? 'up', queue_running: over.running ?? null },
+    machine: { ...o.machine, state: m?.state ?? null },
+    toolhead: { ...o.toolhead, homed: xyz(m?.homed ?? [false, false, false]), live_position: xyz(m?.position ?? [null, null, null]) },
+  };
 }
-export const measuring = () => state({ queue: { running: 'resonance.measure', pending: 0 } });
+export const measuring = () => state({ running: 'resonance.measure' });
 
 /** The daemon's `config_text` and `output` for a result's figures: the
  *  format strings of `AxisResult::config_text`
@@ -118,7 +128,7 @@ export function appliedAbove(r: ResonanceResult): ResonanceApplyResult {
 }
 
 /** A view connected to a fake socket, its first reads answered. */
-export async function rig(d: StateDoc = state(), last: ResonanceLastResult = result('last-empty')) {
+export async function rig(d = state(), last: ResonanceLastResult = result('last-empty')) {
   const sockets: FakeSocket[] = [];
   const view = new ResonanceView(
     (h) =>
@@ -132,9 +142,7 @@ export async function rig(d: StateDoc = state(), last: ResonanceLastResult = res
   const s = sockets[0];
   s.onopen?.();
   s.push(fixture.hello);
-  await tick();
-  s.answer('state.get', d);
-  await tick();
+  await serve(s, d);
   s.answer('resonance.last', last);
   await tick();
   return { view, s, sockets };
@@ -149,8 +157,8 @@ export async function checked(r: Awaited<ReturnType<typeof rig>>, name = 'check-
   await c;
 }
 
-/** A state document with the machine not ready, as after a reload. */
-export const configured = () => state({ machine: { ...state().machine!, state: 'configured (motors released)', homed: [false, false, false] } });
+/** The machine not ready, as after a reload. */
+export const configured = () => state({ machine: { state: 'configured (motors released)', homed: [false, false, false] } });
 
 /** Drop the connection and open the next one, up to its hello. */
 export async function reconnect(r: Awaited<ReturnType<typeof rig>>) {

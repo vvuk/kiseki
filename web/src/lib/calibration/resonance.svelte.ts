@@ -9,16 +9,19 @@
 // The daemon owns the measurement and decides everything: this page sends
 // one request per click, never re-sends one, shows the daemon's numbers and
 // messages as they come, and reads the state again on every new connection.
+// The state is the daemon's objects (`daemon`, `machine`, `toolhead`).
 // A passed check is a snapshot: it is dropped on any sign that the machine
 // changed, and Measure sends the check's range and acceleration, so the
 // daemon runs what the page announced or refuses.
 // A running measurement is the queue's running command
-// (`queue.running == "resonance.measure"`), whoever started it; its progress
+// (`daemon.queue_running == "resonance.measure"`), whoever started it; its progress
 // is the `resonance` progress events.
 import { ApiClient, ApiFailure, apiProblem, type Handlers, type Link } from '../api/client';
+import { NO_OBJECTS, ObjectStore, type Objects, type Want } from '../api/objects';
 import type {
+  DaemonObj,
   Hello,
-  MachineState,
+  MachineObj,
   Notification,
   ResonanceApplyResult,
   ResonanceAxisLast,
@@ -26,13 +29,42 @@ import type {
   ResonanceLastResult,
   ResonanceParams,
   ResonanceResult,
-  StateDoc,
+  Session,
+  Summary,
+  ToolheadObj,
 } from '../api/types';
 
 export type Axis = 'x' | 'y';
 export const AXES: readonly Axis[] = ['x', 'y'];
 
-/** The method name a running measurement shows as in `queue.running`. */
+/** The objects the section follows. */
+export const RESONANCE_WANT: Want = { daemon: null, machine: null, toolhead: null };
+
+/** What the section reads of those objects. */
+export interface Seen {
+  summary: Summary;
+  session: Session;
+  /** The command the daemon runs now. */
+  running: string | null;
+  /** Null while no machine is up. */
+  machine: { state: string; homed: boolean[]; position: (number | null)[] } | null;
+}
+
+function seen(o: Objects): Seen | null {
+  const d = o.get<DaemonObj>('daemon');
+  const m = o.get<MachineObj>('machine');
+  const t = o.get<ToolheadObj>('toolhead');
+  if (!d || !m || !t) return null;
+  const xyz = <T>(v: { x: T; y: T; z: T }): T[] => [v.x, v.y, v.z];
+  return {
+    summary: d.summary,
+    session: d.session,
+    running: d.queue_running,
+    machine: m.state === null ? null : { state: m.state, homed: xyz(t.homed), position: xyz(t.live_position) },
+  };
+}
+
+/** The method name a running measurement shows as in `daemon.queue_running`. */
 export const MEASURE = 'resonance.measure';
 
 /** Said when the connection drops with a request in flight. */
@@ -148,7 +180,7 @@ export function lastView(a: ResonanceAxisLast | null | undefined): LastView {
 }
 
 /** The summaries in which a measurement or apply is refused for a job. */
-export function jobBlocks(d: StateDoc | null): boolean {
+export function jobBlocks(d: Seen | null): boolean {
   return d?.summary === 'printing' || d?.summary === 'paused';
 }
 
@@ -158,7 +190,7 @@ export function pctText(v: number): string {
   return v < 0.01 ? '<1 %' : `${(v * 100).toFixed(0)} %`;
 }
 
-function moved(a: MachineState, b: MachineState): boolean {
+function moved(a: NonNullable<Seen['machine']>, b: NonNullable<Seen['machine']>): boolean {
   return a.homed.join() !== b.homed.join() || a.position.join() !== b.position.join();
 }
 
@@ -174,7 +206,8 @@ export class ResonanceView {
   attempt = $state(0);
   hello = $state.raw<Hello | null>(null);
   problem = $state<string | null>(null);
-  state = $state.raw<StateDoc | null>(null);
+  state = $state.raw<Seen | null>(null);
+  store: ObjectStore;
   last = $state.raw<ResonanceLastResult | null>(null);
   input = $state<SweepInput>({ from: '', to: '', maxAccel: '' });
   /** The config's acceleration cap, from a check sent without a lower value. */
@@ -186,7 +219,7 @@ export class ResonanceView {
   dropped = $state.raw<Record<Axis, string | null>>({ x: null, y: null });
   /** Where a measurement of this page differs from what was announced. */
   differs = $state.raw<Record<Axis, string[] | null>>({ x: null, y: null });
-  /** A state document has arrived on this connection. */
+  /** The objects of this connection's subscription are here and live. */
   current = $state(false);
   /** A refusal of this page's `resonance.measure` (pre-flight refusals are
    *  not kept by the daemon), per axis, until the next measure. */
@@ -207,6 +240,10 @@ export class ResonanceView {
   private announced: { axis: Axis; check: ResonanceCheckResult } | null = null;
   private reading: Promise<void> | null = null;
   private again = false;
+  /** The last look of the store applied. */
+  private looked: Objects = NO_OBJECTS;
+  /** The results are still to be read on this connection. */
+  private unread = false;
 
   constructor(make: (h: Handlers) => ApiClient = (h) => new ApiClient(h)) {
     this.client = make({
@@ -215,20 +252,29 @@ export class ResonanceView {
       change: () => {
         this.link = this.client.link;
         this.attempt = this.client.attempt;
-        if (this.link !== 'open') this.current = false;
+        if (this.link !== 'open') {
+          this.current = false;
+          this.store.disconnect();
+        }
       },
     });
+    this.store = new ObjectStore(
+      (m, p) => this.client.call(m, p),
+      () => this.onObjects(),
+    );
+    this.store.want('resonance', RESONANCE_WANT);
   }
 
   start(): void {
     // `console`: G-code run by any client moves the toolhead.
-    this.client.subscribe(['state', 'event', 'console']);
+    this.client.subscribe(['event', 'console']);
     this.client.start();
   }
 
   stop(): void {
     for (const a of AXES) clearTimeout(this.expiry[a]?.timer);
     this.client.stop();
+    this.store.disconnect();
   }
 
   get linked(): boolean {
@@ -237,7 +283,7 @@ export class ResonanceView {
 
   /** A measurement runs on the daemon (from any client). */
   get running(): boolean {
-    return this.state?.queue.running === MEASURE;
+    return this.state?.running === MEASURE;
   }
 
   /** Why nothing can be started now, or null. */
@@ -310,11 +356,12 @@ export class ResonanceView {
     this.forget();
     this.last = null;
     this.progress = [];
-    void this.reread();
+    this.unread = true;
+    this.store.connect();
   }
 
   onNote(n: Notification): void {
-    if (n.topic === 'state') this.setState(n.data);
+    if (n.topic === 'objects') this.store.onDelta(n.data);
     else if (n.topic === 'console') this.drop('G-code was run');
     else if (n.topic !== 'event') return;
     else if (n.data.progress === 'resonance') {
@@ -335,7 +382,22 @@ export class ResonanceView {
     this.differs = { ...this.differs, [axis]: d.length ? d : null };
   }
 
-  private setState(d: StateDoc): void {
+  private onObjects(): void {
+    if (!this.store.live) this.current = false;
+    else if (this.store.view !== this.looked) {
+      this.looked = this.store.view;
+      const d = seen(this.looked);
+      if (d) this.setState(d);
+    }
+    // The results are read after the state, so a run that ended before it
+    // is not missed; also when the subscription is refused.
+    if (this.unread && this.link === 'open' && (this.store.live || this.store.error !== null)) {
+      this.unread = !this.store.live;
+      void this.readLast();
+    }
+  }
+
+  private setState(d: Seen): void {
     const prev = this.state;
     this.state = d;
     if (!this.current) {
@@ -343,7 +405,7 @@ export class ResonanceView {
       if (this.note === LOST_NOTE) this.note = null;
     }
     const m = d.machine;
-    const running = d.queue.running;
+    const running = d.running;
     if (d.session !== 'up' || !m) {
       this.drop('the daemon had no machine');
       this.forget();
@@ -356,7 +418,7 @@ export class ResonanceView {
     else if (prev?.machine && moved(prev.machine, m)) this.drop('the toolhead moved or its homing changed');
     if (!prev) return;
     // Anything that can change or clear the results: read them again.
-    const ran = prev.queue.running;
+    const ran = prev.running;
     if (
       (ran !== null && ran !== running && !HARMLESS.includes(ran)) ||
       prev.session !== d.session ||
@@ -396,15 +458,6 @@ export class ResonanceView {
       this.drop('the daemon cleared its results');
       this.forget();
     }
-  }
-
-  async reread(): Promise<void> {
-    try {
-      this.setState(await this.client.call('state.get', {}));
-    } catch {
-      // The subscription brings it.
-    }
-    await this.readLast();
   }
 
   private fail(e: unknown): string | null {
