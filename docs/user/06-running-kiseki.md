@@ -96,7 +96,7 @@ names another socket.
 
 | command | stops | afterwards |
 |---|---|---|
-| `abort` | The console command that is running: a move, homing, probing, a heat wait or a dwell. Refused during a print. | An aborted move or homing faults the machine (`recover` needed). An aborted heat wait sets the targets to 0. Commands that were waiting still run. |
+| `abort` | The console command that is running: a move, homing, probing, a heat wait or a dwell. Refused during a print. | An aborted move or homing faults the machine (`recover` needed); an aborted resonance measurement does not. An aborted heat wait sets the targets to 0. Commands that were waiting still run. |
 | `cancel` | The print job. | Motion stops along the path. Heaters are turned off and the motors stay enabled. |
 | `estop` | Everything, immediately. | Every heater is off and every device halted. The motors stay enabled and are released after `faulted-release-timeout`. Waiting commands are cancelled. `M999` does not clear it; only `recover` does. |
 
@@ -144,6 +144,7 @@ toolhead, and each device's clock and link counters.
 | `probe-at X Y` | Measure the bed with the nozzle at X, Y, using the Z probe (switch or eddy; X, Y and Z homed). It prints, for example, `probe at X150.000 Y125.000 (nozzle X150 Y100, switch probe): bed z=-0.0420 mm, samples -0.0418 -0.0422, spread 0.0004 mm`. `bed z` is the bed's height there relative to where Z homing measured it, + = higher (closer to the nozzle). The eddy probe reads at the `probing` `scan-height` without descending; `probe-at` refuses, before moving, a `scan-height` whose readings could fall outside the calibration. |
 | `heater calibrate HEATER TARGET [FAN]` | Measure a heater's model. This takes several minutes and prints the `control "model" { ... }` text for the config. Start with a cold heater. |
 | `eddy status\|start\|accept\|abort` | Eddy probe calibration; see [below](#calibrating-the-eddy-probe). |
+| `resonance check\|measure X\|Y`, `resonance last`, `resonance apply X\|Y` | Resonance measurement for input shaping; see [below](#measuring-resonances). Simulator only. |
 
 **Stopping and recovering**
 
@@ -584,6 +585,191 @@ and prints are refused.
 In the browser, `#/calibration` guides you through the same steps with
 buttons for the Z moves.
 
+## Measuring resonances
+
+Input shaping needs the frequency at which each axis rings. With an
+accelerometer on the toolhead, Kiseki can measure it: it shakes one axis
+through a range of frequencies for about a minute, listens to the sensor,
+and suggests an `input-shaper` line. Without a sensor, print the
+[ringing tower](09-macros.md#ringing-tower) instead.
+
+> **Not tried on hardware.**
+>
+> * Firmware that reads the sensor is built for STM32G0 boards only (the
+>   EBB36) and has never run.
+> * **None of this has run on a real printer.** It runs on the simulator
+>   only.
+
+### What you need
+
+* An ADXL345 on a board of your printer, declared in the config:
+
+  ```kdl
+  accelerometer "toolhead" from="tool:ADXL345"
+  resonance-test {
+      accel "toolhead" axes="x y"
+      max-accel 6000
+  }
+  ```
+
+  The committed Trident config does not declare one yet.
+  `configs/sim/corexy-accel-ebb36.kdl` is an example for the simulator; see
+  [config.md](../config.md) "Accelerometer and resonance test".
+* Firmware that can read the chip: STM32G0 boards only so far, never run
+  on hardware ([04-building-firmware.md](04-building-firmware.md)).
+* On a bed-slinger, a sensor on the bed for Y: a toolhead sensor does not
+  move with the bed.
+
+### Check, then measure
+
+Home the axis you measure, move the toolhead to the middle, and raise Z
+well clear of the bed (only the measured axis has to be homed; nothing
+checks Z for you).
+
+```sh
+kiseki-cli resonance check x
+```
+
+```text
+X: sweep 5 to 130 Hz in 62.7 s at up to 6000 mm/s², accelerometer `toolhead` on `tool` at 1600 Hz (answered, chip id 0xe5)
+travel -5.01 to +0.00 mm from 150.00 and peak 30.5 mm/s (a stop at any moment included), 260 of 384 segments/s, smallest lobe 1.18 microsteps
+```
+
+`check` moves nothing. It configures the sensor (one exchange with its
+board), so an unplugged or missing sensor is refused here. The travel and
+the speed are the worst case if the measurement is stopped at any moment:
+a stop early in the sweep travels further than the sweep itself (5 mm
+instead of 2.6 mm on the default range). Then:
+
+```sh
+kiseki-cli resonance measure x
+kiseki-cli resonance measure y
+```
+
+Each takes a little over a minute. The axis shakes and buzzes, rising in
+pitch. The movement is small (up to a few millimetres at the start, then
+hardly visible), and the toolhead ends where it began. In the console
+(`kiseki-cli console`) type the same words without `kiseki-cli`; in upper
+case (`RESONANCE …`) the line is G-code and is refused: a G-code file or
+macro never starts a measurement. Options:
+`--from HZ` and `--to HZ` narrow the range, `--max-accel MM/S2` lowers the
+acceleration, `--accel NAME` picks another sensor. Keep the expected
+resonance inside the range.
+
+The sweep may use more acceleration than your printing `max-accel`, but
+only if you raise `resonance-test max-accel` yourself. With a low value the
+sweep is too small for the motors and is refused, for example:
+
+```text
+X would move less than one microstep (0.0125 mm) above 40.8 Hz at resonance-test max-accel 500 mm/s²: set resonance-test max-accel to at least 5070 mm/s² to reach 130 Hz, or measure up to 40 Hz
+```
+
+High acceleration can make a motor skip steps without Kiseki noticing:
+home again after the first run at a new value.
+
+### Reading the result
+
+```text
+X: resonance 48.0 Hz, damping 0.081, peak gain 6.3
+type       Hz  damping  remaining  worst ±5%    length    corner
+zv       47.9     0.08       <1 %        7 %   10.5 ms  0.052 mm  <- suggested
+mzv      47.8     0.08       <1 %        4 %   15.7 ms  0.079 mm
+zvd      47.9     0.08       <1 %       <1 %   20.9 ms  0.105 mm
+40971 samples, 0 lost, 0 FIFO overflows, alignment within 1.6 ms, scale 1.00
+put this in the config (or `resonance apply` to try it until restart):
+axis "x" { input-shaper "zv" frequency=47.9 damping=0.08 }   // measured, remaining vibration under 1 %, at most 7 % if the resonances are up to 5 % off
+```
+
+(From the simulator, with `--from 20 --to 70`.)
+
+| column or line | meaning |
+|---|---|
+| resonance | each ringing frequency found, with its damping |
+| remaining | the predicted ringing left after a corner, compared with no shaper |
+| worst ±5% | the same if the real frequency is up to 5 % off |
+| length, corner | how long the shaper is and how much it rounds a corner: shorter is better |
+| `<- suggested` | the shortest shaper whose remaining and worst are both 10 % or less |
+| "no shaper reaches the 10 % target" (flagged) | none does; the one with the smallest worst case is suggested |
+| "(poorly resolved)" | a resonance the fit cannot pin down. If that makes the prediction unknown the output says so: check with a test print |
+
+### Using it
+
+Paste the `input-shaper` line into the `axis` block of your config. To try
+it first without editing:
+
+```sh
+kiseki-cli resonance apply x          # the suggested one
+kiseki-cli resonance apply x mzv      # or another type
+```
+
+`apply` sets the shaper now, until the daemon restarts, the config is
+reloaded or the session reconnects. It is refused during a print and never
+changes your config file. It uses the latest measurement of the axis: if
+that one gave no result (stopped, refused), `apply` is refused rather than
+using an older one; measure again. If the resonances were poorly resolved
+(no figure backs the suggestion), `apply` is refused: judge the line that
+`resonance last` shows and paste it yourself if you want it. If no shaper
+reaches the 10 % target, `apply` sets the best one and says that it is
+above the target, with its figures.
+
+`kiseki-cli resonance last` shows the results again. They are cleared when
+the config is reloaded with a change, the session reconnects or the daemon
+restarts: a result belongs to the machine it was measured on. After a
+reload or reconnect `last` and `apply` say it was cleared; measure again.
+
+The predicted remaining vibration is for the commanded motion; it does not
+include a floor from step granularity. On the simulated plant that floor
+was about 27 % of a small move's ringing at 16 microsteps (7 % at 64, 2 %
+at 256), and no shaper removes it. Whether real motors show it is not
+known: hardware test 310 measures it.
+
+### Stopping it
+
+* `kiseki-cli abort` (from a second terminal) stops the shaking within
+  about a second (0.75 s at most at the low end, 0.31 s at 130 Hz). The
+  toolhead stays where the stop leaves it (up to about 5 mm from the start
+  on the default range; the message says how far), the motors stay homed,
+  there is no fault, and there is no result. If the sweep had already
+  completed, the message says so and the toolhead is back at its start.
+* `kiseki-cli estop` stops everything at once; `recover` afterwards.
+* Closing the client does **not** stop it.
+
+Other commands you send meanwhile wait and run afterwards, from wherever
+the measurement left the toolhead (`clear-queue` drops them; `estop`
+cancels them). A print started while a measurement runs is refused; one
+sent before the measurement began runs after it.
+
+### If it refuses
+
+| message contains | do |
+|---|---|
+| `not homed` | home the axis |
+| `towards its maximum first`, `towards its minimum first` | the sweep, a stop during it and a 1 mm margin do not fit there: move by the amount the message names |
+| `reaches … mm/s, above the velocity limit` | a stop early in the sweep is faster than the sweep (30.5 mm/s on the default range): start higher, with the `--from` the message names (a lower `--max-accel` does not help), or raise the axis' `max-velocity` if it is set very low |
+| `axis is too short` | start higher with the `--from` the message names; if it names none, this axis cannot be measured over that range |
+| `less than one microstep` | do what the message says: raise `resonance-test max-accel` (or your `--max-accel`, which it names), or lower `--to` |
+| `did not answer its configuration` | the sensor is missing, unplugged or not in the board's firmware |
+| `no accelerometer measures` | name the sensor in `resonance-test` |
+| `may only narrow`, `may only lower` | the option goes beyond the config; change the config |
+| `above its max-accel` | lower `resonance-test max-accel` |
+| `this firmware image has no accelerometer` | the board's firmware cannot read the sensor |
+| `bus error`, `sent nothing for 500 ms` | check the sensor's cable |
+| `do not follow the motion`, `follows the motion at only` | check that the sensor is firmly fixed to what moves, and the wiring |
+| `no resonance found between` | widen the range |
+| `no usable response above` | check the mounting; try a higher `max-accel` |
+| `check the accelerometer's range setting` | if you narrowed the range, this can simply mean the resonance is **above** it: measure the full range |
+| `too many lost samples`, `cannot be lined up with the motion` | see the sample rates below |
+| `an eddy probe calibration session is open` | `eddy accept` or `eddy abort` |
+
+### Sample rates on CAN
+
+For a sensor on a CAN toolhead use `sample-rate 1600` (the default) on a
+1 Mbit/s bus, 800 on a 500 kbit/s bus: those are the rates known to fit.
+Above them, expect lost samples, or samples too late to be lined up with
+the motion, and a refused measurement; the message then names the rate
+that fits your bus, for example "set resonance-test sample-rate to 800
+(the highest rate known to fit a 500 kbit/s bus)".
+
 ## Real devices
 
 **A device is missing at start.** If a board is unplugged, off, or has the
@@ -685,6 +871,6 @@ The API is not stable yet (`"api":0`). The message types are defined in
 * Heaters other than `hotend` and `bed` cannot be set from G-code.
 * The bed mesh has no rapid eddy scan, and the probe has no temperature
   compensation.
-* Input shaping cannot be calibrated with an accelerometer. There are
-  test prints instead: the [ringing tower](09-macros.md#ringing-tower)
+* The [accelerometer measurement](#measuring-resonances) works on the
+  simulator only. Until then use the test prints: the [ringing tower](09-macros.md#ringing-tower)
   for input shaping and `PA_TOWER` for pressure advance.

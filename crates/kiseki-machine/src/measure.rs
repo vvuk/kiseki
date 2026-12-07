@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The resonance measurement run (`docs/resonance-measurement-proposal.md`
-//! 3.2, section 4 and section 14): pre-flight, accelerometer stream, the
+//! 3.2, section 4 and section 15): pre-flight, accelerometer stream, the
 //! excitation as the queue's exclusive source (`crate::excite`), the
 //! recording against the analytic commanded acceleration, the analysis
 //! (`crate::resonance`).
@@ -147,7 +147,7 @@ pub struct MeasureResult {
     /// Chip FIFO overflows flagged.
     pub overflows: usize,
     /// Bound on the alignment of the samples with the commanded motion,
-    /// ms (the stream fit, the clock models; section 14).
+    /// ms (the stream fit, the clock models; section 15).
     pub alignment_ms: f64,
 }
 

@@ -1774,6 +1774,58 @@ with it at least 100 ms on every device, Trident print time +0.7 %. The
 the path slows. The simulated bus counts frames but does not
 model bit timing: the loads are computed.
 
+### Resonance excitation (implemented on the simulator, ksk-wrp4)
+
+The accelerometer measurement (`Machine::resonance_measure`,
+`crates/kiseki-machine/src/measure.rs`) moves one axis with its own
+generator (`excite.rs`): a chirped triangle wave of acceleration. It is
+the queue's second source of committed motion, exclusive of the lookahead
+window (`Engine::excite`, `step_excite`, `commit_excite`):
+
+```
+excitation schedule (knots) ─▶ commit whole intervals up to the 250 ms horizon
+                            ─▶ MotorGen::add_cubic (one cubic per piece of <= 20 ms)
+                            ─▶ the same streams, credit, mirror and halt paths
+```
+
+No lookahead, no shaping, no pressure advance: the input shapers are never
+read or written. It is one run from rest to rest. An abort with no halt
+pending becomes the excitation's own stop (at rest, no fault); a halt
+faults the machine as for any motion, and `drop_queue` clears the source.
+A move found in the window meanwhile faults (a bug guard). The planner's
+tail (`QueueState::tail`, `last`) is forgotten when the excitation is
+installed and when it ends, so the next move plans from where the motors
+are (after a stop, not where the last move before it ended). The
+pre-flight bounds the sweep and a stop begun from any of its knots
+(`Schedule::stop_bounds`).
+
+**Exclusion.** From the start of the stream to the end of the run
+`Inner::measuring` is set, and `Inner::require_ready` refuses with
+"*op*: a resonance measurement is running (it ends by itself; machine.abort
+stops it)" (`MachineError::Refused`): move, dwell, queueing an action, stop
+motion, home, force-move, StallGuard tuning, Z tilt, probe, bed mesh and
+eddy calibration. Home and force-move first wait for the queue to empty,
+and Z tilt and probe may answer "motion is queued or running" instead. A
+second measurement or a check is refused with "a resonance measurement is
+already running". **Not** gated by the flag: enabling and disabling motors,
+shaper and pressure-advance setters, heaters and fans. The run checks the
+state, the axis' homing, a pending halt and the abort flag again under the
+lock that installs the excitation, and each 50 ms poll ends it at once if
+the machine left Ready (a direct caller disabling the motors, a fault, a
+halt, shutdown), with a message saying so.
+
+In the daemon the measurement runs on the command thread, so other queued
+commands do not reach the machine until it ends: they wait and run
+afterwards from where it left the head; only a `job.start` sent while it
+runs is refused at intake. The daemon clears the machine's abort flag when
+the measurement returns, as after a console line, so an abort meant for the
+measurement ends with it (a `TEMPERATURE_WAIT` sent next would otherwise be
+refused as aborted and turn the heaters off).
+
+Figures, bounds and the exit paths:
+[resonance-measurement-proposal.md](resonance-measurement-proposal.md)
+"As built: slice 4".
+
 ## Input shaping and pressure advance (implemented on the simulator; user-accepted as built 2026-11-30)
 
 Bean ksk-flk6; design history in
@@ -2160,8 +2212,8 @@ same snapshot are the real, delayed ones from the wire logs). Kept as it
 is (impl): nothing correlates the two today; a consumer that does must add
 `D` ([monitor.md](monitor.md)).
 
-**Not built.** Calibration (resonance measurement, advance tuning
-patterns: beans ksk-2xzs, ksk-3f6m), EI and other shapers (ksk-2ehi), a
+**Not built.** Advance tuning patterns (bean ksk-3f6m; resonance
+measurement is built on the simulator: "Resonance excitation" above), EI and other shapers (ksk-2ehi), a
 shaper change without a stop (pressure advance changes without one,
 ksk-9ubx), cubic refit (ksk-g79n),
 tighter (path-aware) limits and the corner floor of the segment-rate

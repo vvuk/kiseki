@@ -74,6 +74,11 @@ the wire grid. After `n` samples:
 Worst case over durations <= N: 2^8: 2.0e-4; 2^12: 2.0e-4; 2^16: 8.3e-4;
 2^18 (cubic max): 0.042; 2^24 (order <= 2): 0.0039 µstep.
 
+The resonance excitation hands the segment generator exact cubics
+(`MotorGen::add_cubic`) within the limits and bounds above; its figure is in
+[resonance-measurement-proposal.md](resonance-measurement-proposal.md)
+"As built: slice 4".
+
 ## Ending at rest
 
 Last segment must leave |next delta| <= 2^-12 µstep/tick (`ends_at_rest`).

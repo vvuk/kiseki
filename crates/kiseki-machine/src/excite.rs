@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The resonance measurement's excitation (`docs/resonance-measurement-proposal.md`
-//! 3.5 and section 14): a chirped triangle wave of acceleration on one axis,
+//! 3.5 and section 15): a chirped triangle wave of acceleration on one axis,
 //! emitted straight into the per-motor segment generators (no lookahead, no
 //! shaping).
 //!
@@ -32,7 +32,7 @@
 //!
 //! **Bounds** ([`preflight`]): every one is computed before anything moves,
 //! from the whole schedule and from the stop begun at every one of its
-//! knots ([`Schedule::stop_bounds`]); see the proposal's section 14 for the
+//! knots ([`Schedule::stop_bounds`]); see the proposal's section 15 for the
 //! figures.
 
 use crate::trajectory::{GenError, Quad, SampleGrid};

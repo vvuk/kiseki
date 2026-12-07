@@ -47,7 +47,7 @@ pub const MAX_CAN_SHARE: f64 = kiseki_proto::ACCEL_CAN_SHARE_PCT as f64 / 100.0;
 /// measurement (one queue run started before the model degrades) that
 /// shows as lost samples or samples that cannot be lined up with the
 /// motion, and the measurement refuses its result with the remedy, the
-/// lower rate (decision 11; proposal section 14).
+/// lower rate (decision 11; proposal section 15).
 pub const KNOWN_CAN_SHARE: f64 = 0.25;
 /// Bits per classic CAN frame in the bus-load model: the average 8-byte
 /// frame with typical bit stuffing (`docs/protocol.md`, the per-segment CAN

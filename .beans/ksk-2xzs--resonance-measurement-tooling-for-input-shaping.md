@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-11-30T21:16:43Z
-updated_at: 2026-12-07T17:24:50Z
+updated_at: 2026-12-07T17:38:27Z
 parent: ksk-ppoi
 ---
 
@@ -18,12 +18,15 @@ Proposal: docs/resonance-measurement-proposal.md (ACCEPTED, not built). Decision
 - [x] design proposal
 - [x] user decisions 1-8 (section 10)
 - [x] design review fix round 1 (dedicated excitation generator, R1 host support)
-- [ ] user decision 9 (section 10)
+- [x] user decision 9 (section 10; decided (a) 2026-12-06)
 - [x] slice 1a: macro-readable limits and shapers, job-scoped shaper restore (ksk-w4zz)
 - [x] slice 1b: tower macros and doc (ksk-di85)
 - [x] slice 2: analysis library (ksk-uxk2)
 - [x] slice 3: wire, fw-core, simulator (ksk-qrcv, ksk-maqx, ksk-po2c)
-- [ ] slice 4: excitation generator, measurement run, daemon, CLI (bean when started)
+- [x] slice 4: excitation generator, measurement run, daemon, CLI (ksk-wrp4; simulator only)
 - [x] slice 5: firmware SPI (G0B1) and ADXL345 task (ksk-wwyf; built, never run on hardware)
 - [ ] slice 6: web section (bean when started)
 - [ ] slice 7: H723 SPI or Ender 3 sensor, only if decided later
+
+
+Slice 4 (ksk-wrp4): built on the simulator and documented (2026-12-07); open: ksk-9mu5, hwtests 308 to 311.

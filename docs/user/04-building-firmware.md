@@ -47,7 +47,7 @@ The tool reads these from the device's part of the config:
   `accelerometer "toolhead" from="tool:ADXL345"` to the config, then rebuild
   and reflash the toolhead (`--device tool --flash`). On the EBB36 the
   accelerometer leaves about 17 KiB of flash; only an image with both an
-  eddy probe and the accelerometer is tight (about 2.3 KiB left),
+  eddy probe and the accelerometer is tight (2 136 bytes left (114 600 of 116 736) when slice 5 landed),
 * the addressable-LED driver, if a `neopixel` is on this device,
 * `heat-without-watchdog`,
 * the device's `firmware { }` node (below).

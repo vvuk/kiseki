@@ -231,7 +231,9 @@ default) and `zvd`. `frequency` is the axis's resonance in Hz, and
 
 To find the frequency, print the
 [ringing tower](09-macros.md#ringing-tower): `RINGING_RESULT` prints this
-line for you. The tower has not been printed on hardware yet.
+line for you. The tower has not been printed on hardware yet. With an
+accelerometer, [measuring resonances](06-running-kiseki.md#measuring-resonances)
+is meant to replace the tower (simulator only so far).
 
 Change the shaper at run time with `SET_INPUT_SHAPER`. A change made
 inside a print job ends with the job.

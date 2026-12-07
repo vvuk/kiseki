@@ -1073,9 +1073,11 @@ Z would be outside `position-min`..`position-max` (raise Z first). Clear at or a
 
 ### Accelerometer and resonance test
 
-Parsed and bounded (ksk-qrcv); the measurement that uses them is not built
-yet ([resonance-measurement-proposal.md](resonance-measurement-proposal.md)
-slice 4). The firmware reads the sensor since slice 5 (section 14 there;
+Read by the resonance measurement (`resonance.check`, `resonance.measure`;
+simulator only, [user/06-running-kiseki.md](user/06-running-kiseki.md#measuring-resonances),
+[resonance-measurement-proposal.md](resonance-measurement-proposal.md) "As
+built: slice 4"). The firmware reads the sensor since slice 5 (section 14
+there;
 never run on hardware): `cargo build-fw` builds the ADXL345 driver into
 the image of the device an `accelerometer` is on (build option
 `accelerometer "<board resource>"`) and into no other image; a device
@@ -1096,6 +1098,20 @@ resonance-test {
     sample-rate 1600              // 800, 1600 (default) or 3200
 }
 ```
+
+What the measurement does with each value:
+
+| value | use | a run may |
+|---|---|---|
+| `accel NAME axes=` | picks the sensor for the axis. Without it the run must name a sensor | name any configured accelerometer (`accel`), whatever `axes` says |
+| `max-accel` | the sweep's acceleration cap; it replaces the kinematics `max-accel` for the sweep only. A stepper's own `max-accel` still applies | only lower it (`max_accel`) |
+| `frequency-range` | the swept band | only narrow it (`f_min`, `f_max`) |
+| `sample-rate` | the sensor's rate; also bounds the band to a quarter of it | not change it |
+
+A value outside those is refused, not clipped. A sweep too small for the
+motors at the top of the band (less than one microstep) is refused too: an
+Ender-like `max-accel` of 500 with 80 steps/mm needs `max-accel` 5070 for
+130 Hz.
 
 At most one `accelerometer` per device; an axis is measured by one sensor.
 Refused with a message: a board without that `accelerometer` resource, a
@@ -1151,8 +1167,8 @@ ripples measured on a wall (the back wall for Y, a side wall for X)
 into the frequency and this line; `SHAPER_TOWER` compares settings around
 it ([user/09-macros.md](user/09-macros.md) "Ringing tower"; simulator
 only, not yet printed: hwtests 287, 288). `damping` is not measured by
-the tower: leave 0.1. An accelerometer measurement is proposed, not
-built: [resonance-measurement-proposal.md](resonance-measurement-proposal.md).
+the tower: leave 0.1. An accelerometer measurement gives frequency and
+damping (simulator only: "Accelerometer and resonance test" above).
 
 ### Pressure advance
 

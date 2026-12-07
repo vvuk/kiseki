@@ -1,6 +1,6 @@
-# Resonance measurement for input shaping (accepted, slices 1a, 1b, 2, 3 and 5 built; ksk-2xzs)
+# Resonance measurement for input shaping (accepted, slices 1a, 1b, 2, 3, 4 and 5 built; ksk-2xzs)
 
-Status: **ACCEPTED; slices 1a (2.5), 1b (2.6), 2 (section 12), 3 (section 13) and 5 (section 14) built, the rest not built.** The user took the recommended option
+Status: **ACCEPTED; slices 1a (2.5), 1b (2.6), 2 (section 12), 3 (section 13), 4 (section 15) and 5 (section 14) built, the rest not built.** The user took the recommended option
 (a) on all eight decisions of section 10 on 2026-12-06; those are DECIDED.
 Fix round 1 (2026-12-06, after the design review) redesigned the R1 tower
 mechanics and the R2 excitation; everything it added is PROPOSED. Every
@@ -9,8 +9,10 @@ round 1, is DECIDED (a) by the user on 2026-12-06. Slice 2 (the
 analysis library, section 12) is built; decision 10 is DECIDED (a), with the
 ±5 % tolerance PROPOSED. Slice 3 (the accelerometer wire, the fw-core
 module, the host client, the simulated ADXL345 and the plant, section 13) is
-built on the simulator. Slice 5 (the STM32G0B1 firmware, section 14) is
-built and never run on hardware.
+built on the simulator. Slice 4 (the excitation generator, the measurement
+run, the daemon methods and the CLI words, section 15) is built on the
+simulator. Slice 5 (the STM32G0B1 firmware, section 14) is built and never
+run on hardware. The web section is not built.
 Labels used: **DECIDED** (user), **PROPOSED** (designer), **OPEN**
 (unresolved).
 
@@ -1862,7 +1864,7 @@ measure it.
 |---|---|---|---|
 | CAN | 88 740 | 99 684 (+10 944) | 17 052 |
 | USB | 85 732 | 97 380 (+11 648) | 19 356 |
-| CAN + eddy probe | 104 136 | 114 420 (+10 284) | 2 316 |
+| CAN + eddy probe | 104 136 | 114 420 (+10 284) | 2 136 bytes left (114 600 of 116 736) when slice 5 landed |
 
 (text + data, `DEFMT_LOG=off ... cargo build-small`, 2026-12-07, built in
 one directory; the `cargo build-fw` images are 99 684 and 114 420.) The estimate
@@ -1888,3 +1890,410 @@ gravity and noise; rate, loss and CAN load at 1600 and 3200 Hz over CAN;
 what waits ahead of a fault and of a thermal report; the toolhead's clock
 model during a stream; tick cost with the task running; the two images'
 size and boot.
+
+## 15. As built: slice 4 (ksk-wrp4, simulator only)
+
+The excitation generator, the measurement run, the daemon methods and the
+CLI words. Nothing has run on hardware; the firmware that reads the
+accelerometer is slice 5 (section 14), never run on hardware either. Where
+this section differs from 3.5, 3.8, 4 or 5, this section describes the code.
+
+Fix round 1 (review `ksk-wrp4-review.md`) changed: the CLI word works
+(ksk-bc92); the pre-flight covers a stop begun at any moment; the stop's
+velocity zeroing never exceeds its acceleration limit; the machine leaving
+Ready during the run ends it at once; the planner forgets its tail when the
+excitation runs; `resonance.check` contacts the sensor; `resonance.apply`
+takes the latest run only; kept results end with the machine; the messages
+listed under "Exit paths". This section describes the code after it.
+
+### Where the generator sits
+
+| piece | what it does |
+|---|---|
+| `kiseki-machine/src/excite.rs` | pure: the schedule (a list of knots), the bounds (`preflight`) and the emission (`emit_interval`) |
+| `MotorGen::add_cubic` (`trajectory.rs`) | takes one exact cubic per piece, merging and fit off, anchored like every segment |
+| `queue.rs` (`ExciteSource`, `step_excite`, `commit_excite`) | the excitation as the print-time queue's exclusive source, committed in whole knot intervals up to the 250 ms horizon |
+| `measure.rs` (`resonance_check`, `resonance_measure`) | pre-flight, accelerometer stream, run, recording, analysis |
+
+The excitation feeds the per-motor segment generators directly. It does
+**not** pass through lookahead or the shaping stage: the shapers are never
+read or written, on any path. Streaming, credit, the host mirror with its
+position check at the end of the run, and the halt paths are those of any
+run. A motor that the axis does not move holds through the ordinary merged
+path.
+
+The run: pre-flight; configure the ADXL345 (±16 g; the device checks its
+chip id) and start a stream of
+sweep + 1 s + 5 s (at most 120 s); 1 s at rest; the excitation; 100 ms for
+the last batches; stop the stream; one timing fit per stretch between chip
+FIFO overflows (`AccelStream::fit_range`; the flagged batch is dropped);
+the alignment check; `resonance::analyse`. The commanded signal given to
+the analysis is the analytic schedule as executed (a stop included).
+
+The state, the measured axis' homing, a requested halt and an abort are
+checked again when the excitation is installed, under the lock that
+installs it, and every 50 ms poll of the rest and of the sweep ends the run
+at once if the machine left Ready (fault, emergency halt, motors disabled
+by a direct caller, shutdown): within one poll of the change (seen 2 to
+5 ms on the simulator), with what happened and whether anything moved; the
+exclusive flag is cleared on every return. No wait of the run is
+unbounded: the polls are capped at the schedule plus 30 s, the device
+round trips have their own time limits.
+
+When the excitation is installed the planner forgets its tail (the last
+move, where the next one starts): the next ordinary move plans from where
+the excitation leaves the motors. Before fix round 1 a stop that left the
+head displaced, after a move queued before the measurement, gave the next
+move a first segment that jumped by the stop's travel (a segment-generation
+fault; `the_next_move_after_a_stop_plans_from_the_motors`,
+`a_move_sent_during_a_measurement_runs_after_it`). The machine's position,
+the planner's start and the devices agree after any stop (to the closing
+segment's rounding, below 10⁻³ microstep), asserted at every phase of the
+stop tests below.
+
+### The waveform
+
+* The acceleration is a chirped triangle wave: linear between knots at the
+  half periods of a chirp of 2 Hz/s. Each half period is one cubic, cut
+  into equal pieces of at most 20 ms.
+* Even knots carry `env · a(f)`, with `a(f) = min(max(75 f, min(1000,
+  a_cap)), a_cap)` and `env` ramping from and to 0 over 6 half periods.
+  Each odd knot is the mean of its two even neighbours, weighted by the
+  half-period lengths. So the velocity is exactly 0 at every even knot.
+* **1 s at rest** under the running stream comes before the sweep.
+* **Closing:** four linear pieces end at velocity 0 and displacement 0:
+  the axis is back at its start (tested on the motor positions).
+* **Drift during the sweep:** the head does not oscillate about the start.
+  On the default 5 to 130 Hz sweep at 6000 mm/s² it stays between −2.60 mm
+  and 0 mm of the start (the ramp-up at 5 Hz leaves the offset), peak
+  velocity 22.8 mm/s, 62.7 s. A 20 to 70 Hz sweep stays within −0.42 mm.
+* **The stop** (`stop_after`, from the first knot not yet committed): the
+  amplitude goes to 0 over one period at the local frequency (knots
+  `a_k, −a_k/2, 0`: the velocity changes by exactly 0), then two pieces
+  `0 → A → 0` of length `t = max(25 ms, τ, |v_k| / lim)`, `A = −v_k / t`,
+  zero the velocity, with `lim = min(1000, a_cap) / 2`. So the stop's
+  acceleration never exceeds `max(|a_k|, lim) ≤ a_cap` from any knot
+  (before fix round 1, `t` stopped growing at 1 s, so a very low cap could
+  have been exceeded; not reachable with the committed configs). From a
+  knot of the ramp-up the velocity `v_k` is not 0, and the stop travels
+  further than the sweep: `2 v_k τ + a_k τ² / 3 + v_k t` beyond the knot,
+  with a peak velocity up to `|v_k| + |a_k| τ / 3` (4/3 of the sweep's
+  `M τ / 4` in the steady part). On the default sweep: **−5.013 mm and
+  30.45 mm/s** (the sweep alone −2.602 mm, 22.76 mm/s), from the knot
+  0.46 s into the ramp-up (5.9 Hz). The longest tail after its knot is 0.40 s (at 5
+  Hz; 0.06 s at 150 Hz). An abort on the simulator 0.3 s into the sweep
+  (`a_stop_in_the_ramp_up_and_low_band_stays_inside_the_checked_travel`)
+  left the head at −5.012 mm, the computed worst case.
+* **Error against the ideal:** under 3·10⁻⁴ µstep for the executed
+  segments at the committed X/Y resolutions (seen 1.3·10⁻⁴ at 80
+  microsteps/mm), under 10⁻³ beyond them (9.2·10⁻⁴ at 3200/mm), and the end
+  position within 10⁻³ µstep of its target
+  (`emitted_segments_follow_the_ideal_within_the_rounding_bound`,
+  `the_extremes_fit_the_wire_and_the_mirror_is_bit_exact`).
+
+### Bounds
+
+All are checked by `preflight` (and `resonance_plan`) before anything is
+sent, on the whole schedule **and on the stop begun at every one of its
+knots** (`Schedule::stop_bounds`: each tail computed on its own from its
+knot, O(1) per knot). A stop request is applied from a knot (the first not
+yet committed), so this covers a stop requested at any instant. Velocity,
+acceleration, travel and segment rate in the table are the worst case of
+the two; `resonance.check` reports them (travel and peak velocity "a stop
+at any moment included"). `every_stop_stays_inside_the_preflight_figures`
+checks this independently: the stop built from every knot of the ramp-up
+and the first second, every third knot elsewhere and every knot of the last
+lobes and the closing, sampled every 0.2 ms, for six bands and caps (5 to
+130 Hz at 6000 and 300, 5 to 30 at 50 000, 100 to 150 at 50 000, 20 to 70
+at 3000, 5 to 40 at 60); the three `..._stays_inside_the_checked_travel`
+tests abort the simulated printer at the rest, the first lobes, 10 and 30
+Hz, the top of a band, its last lobes and its closing, and sample the
+devices' toolhead every millisecond.
+
+Margins: the figures are exact and the executed position is within
+10⁻³ microstep of them, so velocity, acceleration and the stepper's
+`max-accel` are checked without a margin, as the planner checks ordinary
+moves. The step rate keeps the planner's 0.995 (`STEP_MARGIN`): it covers
+the wire's rounding and the estimate of the device's clock rate, which
+apply to steps per tick and not to mm/s. The travel keeps 1 mm (below).
+
+| bound | figure and enforcement | test |
+|---|---|---|
+| acceleration | `|a| ≤ a_cap` by construction; a peak above the cap is refused as a bug. `a_cap` = `resonance-test max-accel` (default the kinematics `max-accel`), or the run's lower `max_accel` | `the_acceleration_law_is_defined_for_every_cap`, `excitation_runs_at_its_frequency` (executed peak ≤ 6000 + 0.1 %) |
+| stepper `max-accel` | the motor's share of the peak (sweep and stops) must not exceed it (no margin) | `every_bound_refuses_before_moving` |
+| minimum movement | one half period at the top of the band, `a(f_max) / (24 f_max²)`, at least one microstep of the coarsest moving motor. Ender figures (500 mm/s², 80 µsteps/mm): refused, "above 40.8 Hz … at least 5070 mm/s² … or measure up to 40 Hz"; 6000 gives 1.18 µsteps. Trident figures (3000, 160): 1.18, accepted | `the_minimum_amplitude_refuses_the_ender_defaults` (unit test on those figures; no simulated Ender has a sensor) |
+| velocity | exact peak of the sweep and of every stop (30.45 mm/s on the default sweep) ≤ min(kinematics, axis `max-velocity`) (no margin); a printer whose limit sits between the sweep's 22.76 and the stop's 30.45 mm/s is now refused. The low end of the sweep sets this figure (it is the same at every cap from 1000 mm/s² up), so the refusal names the lowest whole starting frequency that fits ("start the sweep at 7 Hz or higher" for a limit of 25 mm/s), or, if none does, the limit the band needs | `every_bound_refuses_before_moving`, `the_stop_is_checked_against_the_limits`, `the_refusals_name_a_remedy_that_works`, daemon `the_velocity_refusal_names_a_frequency_that_passes` |
+| step rate | ≤ 0.995 (`STEP_MARGIN`) of the device's cap × tick rate, at the peak velocity above. The cap (at most 120 steps per tick) is below the wire's 127 microsteps per sample, so a rate the check passes is one the wire carries | `every_bound_refuses_before_moving`, `the_extremes_fit_the_wire_and_the_mirror_is_bit_exact` (25 600/mm refused here) |
+| travel | exact extent of the sweep and of every stop (−5.013 to 0 mm on the default sweep) + 1 mm (`TRAVEL_MARGIN`) inside the axis limits, from where the toolhead is. The margin is for the head itself, which rings about the motors at a resonance by up to the commanded lobe times `1 / (2ζ)` (0.04 mm × 17 = 0.7 mm at 48 Hz, 3600 mm/s², ζ 0.03); a stop's end rounding is at most half a microstep. The refusal says how far to move ("move X at least 2.02 mm towards its maximum first (to 6.02 or above)" from X = 4 on the default sweep; rounded so that going there passes), or that the axis is too short, with the lowest starting frequency that fits or the travel the band needs | `every_bound_refuses_before_moving`, `the_stop_is_checked_against_the_limits`, `excitation_limits_checked_before_moving` (X = 1) |
+| frequency | `5 ≤ f_min < f_max ≤ min(150, sample-rate / 4)`; a run may only narrow the config's `frequency-range` | `every_bound_refuses_before_moving`, `excitation_limits_checked_before_moving`; the executed frequency is within 0.5 % of the chirp at 10, 40, 100 and 130 Hz |
+| segment rate | the most pieces starting in any 100 ms, of the sweep and of every stop with the sweep's pieces before it (no stop exceeded the sweep's own figure on the tested bands), at most `2 f + 50` per second: 260/s at 130 Hz, 300/s at 150 Hz, against 384 (0.6 × 64 / 0.1 s, and the link model less the stream's share on a shared CAN bus). 38.4 queued segments are then 148 ms and 128 ms | `segment_rate_is_max_2f_50`; end to end, `min_buffered ≥ 0.1` and no time below the guarantee over the full sweep |
+| stream length | sweep + 6 s ≤ 120 s | not tested (no allowed band reaches it) |
+| alignment | after the sweep: the stream fit's error plus the sensor's and the motors' clock uncertainty must be under 3 ms (`ALIGN_MAX_MS`), else no result. Seen on normal simulator runs: 1.45 to 1.7 ms here, from 0.8 ms in the builder's runs. See "Alignment: a delay, not a drift" below for what it guards | `the_result_is_insensitive_to_the_alignment_bound` (samples shifted ±3 ms leave the mode within 3 %), `a_rate_that_fills_the_can_path_ends_with_the_remedy`, `the_alignment_error_is_a_delay_at_the_rates_that_fit` |
+| lost samples | during the sweep, index gaps plus 8 per FIFO overflow above 1 % of the sweep's samples stop the excitation; after it, the analysis refuses above 1 % (counting what overflows lost from the time between stretches). The early stop counts 8 per overflow, not the time an overflow lost, so long chip stalls (two of 200 ms in the review) are refused only after the sweep | `a_rate_that_fills_the_can_path_ends_with_the_remedy`, `dropped_samples` |
+| fixed point | every segment of the sweep and of the worst stop valid on the wire, and the device's tick-by-tick evaluator equal to the host mirror at every sample, at `resonance-test max-accel` 50 000 (the config maximum), 5 to 150 Hz, 80 and 3200 microsteps/mm (the coarsest X/Y and the finest combination of the committed configs: 16 microsteps on 40 mm, 64 on a 4 mm lead), Cartesian X and CoreXY Y (motors of both signs); 25 600/mm is refused by the step rate. Largest d1 3.6 microsteps per sample in the sweep, 4.8 in a stop | `the_extremes_fit_the_wire_and_the_mirror_is_bit_exact` |
+
+The CAN link model is only in the pre-flight's figure: no simulated printer
+drives X/Y over CAN.
+
+### Deviations from the design
+
+| design | as built | reason |
+|---|---|---|
+| stop: at most 550 ms of motion at 5 Hz, 262 ms at 130 Hz | **0.75 s at 5 Hz, 0.31 s at 130 Hz**: the 250 ms horizon, the half period under way, one period of ramp-down, then two pieces of `max(τ, 25 ms, |v|/lim)` (the third term never decides on the tested bands: the longest tail is 0.40 s at 5 Hz) | the stop also brings the velocity to zero |
+| the stop within the sweep's own travel ("one lobe more") | up to 2.41 mm more and 1.34 × the velocity, from a knot of the ramp-up; checked by the pre-flight | the ramp-up's knots are not at rest |
+| segment rate `max(2 f, 50)` | at most `2 f + 50`; the pre-flight uses the schedule's exact figure | a half period longer than 20 ms is a whole number of pieces |
+| every knot at `M_k` | odd knots are the weighted mean of the even ones | with plain `M_k` the amplitude ramp left a constant velocity and the head drifted (the builder measured about 48 mm over the sweep) |
+| `close_at_rest`, then `move_to` back | four pieces ending exactly at the start | no second move |
+| rounding below 8.3·10⁻⁴ µstep | below 3·10⁻⁴ µstep at the committed X/Y resolutions, below 10⁻³ at 3200/mm | pieces are short |
+| velocity and step rate "less 5 %" | step rate 0.5 % below the cap (the planner's `STEP_MARGIN`); velocity and stepper `max-accel` without a margin | the planner's margin |
+| start at the centre of the axis by default | starts where the toolhead is; refused if too close to an end | the smaller option |
+| machine homed | only the measured axis must be homed | |
+| `resonance.check {accel?}`: stream 1 s, report chip id, rate, noise, gravity | `resonance.check {axis, …}` is the pre-flight and the sensor's configuration (one round trip: the device checks the chip id and sets rate and range; no stream, no motion): a missing, unplugged or absent sensor is refused, and the output names the chip id. Gravity and noise are not measured | the cheapest real check the host client offers without a stream |
+| `machine.abort`: the axis returns to its start | it rests where the stop left it (position kept and reported) | no further motion after a stop |
+| after a daemon restart "the log says it was interrupted" | nothing is logged | the new daemon cannot know |
+| config comment with a date | `// measured, …` without one | |
+| section 5 tests | `excitation_limits_checked_before_moving`'s Ender case is a unit test; `rotated_sensor_and_rate_error` is inside `measure_finds_two_axis_modes`; no bed-slinger test (the plant has no sensor attachment) | simulator limits |
+
+### Exit paths
+
+"Stream" is the accelerometer stream. On every return of the run the host
+sends a stream stop (best effort) and releases the exclusive flag; if the
+request does not arrive the device ends the stream at its own time limit.
+
+| event | motion that remains | stream | the user is told | machine afterwards |
+|---|---|---|---|---|
+| success | the sweep ends at its start | stopped | the result | Ready, homed, position as before, shapers unchanged |
+| `machine.abort` during the 1 s at rest | none | stopped | "aborted before the excitation started; nothing moved" | Ready |
+| `machine.abort` during the sweep | the stop: ≤ 0.75 s at 5 Hz, ≤ 0.31 s at 130 Hz, within the travel and velocity the pre-flight checked | stopped | "aborted; the excitation stopped at N Hz and is at rest ±x mm from where it started (position kept, no result)" | Ready, homed, no fault; the next move plans from there |
+| any stop request (abort, sensor, lost samples) after the whole sweep was committed (its last ~0.25 s, or the closing) | none different: the sweep and its closing run to their end | stopped | "<reason>, after the sweep had completed: the excitation ran to its end and the head is back where it started (position kept, no result)"; the recording is not analysed | Ready |
+| emergency stop | none: devices halt | ended by the device on the halt | a fault: "the machine faulted during the measurement (during the sweep): …", or "(before the excitation started; nothing moved)" during the rest | Faulted; `recover` |
+| a device or machine fault | none: the machine faults as for any motion | ended by the halt | the same, with the CAN remedy when the rate is above the known fit, during the rest as during the sweep | Faulted |
+| motors disabled by a direct caller of the machine layer, or shutdown (not reachable through the daemon, which queues them behind the measurement) | none: the motion thread drops the excitation on a machine that is not Ready | stopped | "the machine left Ready during the measurement (…): it is configured (motors released); the run ended and nothing more moves (no result)", within one 50 ms poll | as left |
+| sensor bus error, or the stream ends on its own (time limit, trigger armed, not configured, another stream) | the stop | stopped or already ended | that reason, then "; the excitation stopped at …" | Ready |
+| sensor silent 500 ms | the stop, after the 500 ms | stopped | "the accelerometer sent nothing for 500 ms (check its cable); …" | Ready |
+| lost samples above 1 % | the stop | stopped | "too many lost samples (n, more than 1 % of the sweep): lower the sample-rate or check the link" (plus the CAN remedy), then "; the excitation stopped at …" | Ready |
+| stuck, random or motionless sensor | the sweep runs to its end | stopped | the analysis's refusal | Ready |
+| host loss (daemon killed, links gone) | the device queues run dry: 0.2 s on the simulator (not the 5 s host-loss timeout) | ends at the host-loss timeout, else at its time limit | nothing (there is no host) | the devices halt at the timeout |
+| client disconnects | unchanged: the daemon owns the run | unchanged | the result is kept for `resonance.last` | as for success |
+| daemon restart | as host loss | as host loss | nothing is kept or resumed | a new session |
+
+A stop request after the whole sweep was committed discards a complete
+recording rather than analysing it: the simpler of the two choices (the
+reason stands: an abort is the user's, a stream end or loss may have
+spoiled the data), and the message says what is true.
+
+**The daemon and other commands.** The daemon runs one queued command at a
+time, so a motion command sent during a measurement (`gcode.run`,
+`machine.home`, a `job.start` queued before the measurement began, …)
+waits in its command queue and runs when the measurement has ended, an
+abort included, from where the measurement left the head; only a
+`job.start` sent while the measurement runs is refused. `queue.clear` drops
+the waiting commands, an `estop` cancels them. A `machine.abort` is the
+running measurement's: the daemon clears the machine's abort flag when the
+measurement returns (`an_aborted_measurement_leaves_no_abort_behind`).
+Without that clear the flag stays raised until an operation that starts
+afresh drops it (a move or dwell from rest, homing, probing, enable, a heat
+wait, a measurement, a job), so moves are not affected; but a console or
+batch `TEMPERATURE_WAIT` sent before any of those is refused ("wait for …
+aborted; every heater turned off") and turns the heaters off. A second
+`machine.abort`, sent when a command queued behind the measurement is
+already running, is that command's: a waiting `G4` ends at once, as
+intended. Direct callers of the machine layer get
+the refusals of the exclusive flag (`a_measurement_is_exclusive`).
+
+### Decision 11 as built
+
+The queue's "clock model too poor" fault **cannot be reached inside a
+measurement on the simulator**. The sweep is one queue run that starts 1 s
+into the stream, before the clock model has degraded, and the queue checks
+the model only when a run starts. At a rate that fills the CAN path (3200
+Hz on 1 Mbit/s) the run therefore starts, and then is refused: by lost
+samples during the sweep, or after it by the alignment limit or by the
+analysis (a sensor 8 % slow once read as a scale error of 1.86 before the
+alignment limit existed). Every refusal of the lost-sample stop and every
+refusal after the sweep, and a fault seen during the sweep, ends with:
+
+> the accelerometer stream at 3200 Hz is more than device `tool`'s 1000
+> kbit/s CAN bus is known to carry: it fills the bus, so samples are lost
+> or arrive too late to be lined up with the motion; set resonance-test
+> sample-rate to 1600 (the highest rate known to fit a 1000 kbit/s bus)
+
+`a_rate_that_fills_the_can_path_ends_with_the_remedy` holds the two refusal
+ends and a fault (an emergency stop); `the_known_can_rate_measures` holds
+1600 Hz. **The path through the queue's clock fault inside a measurement is
+untested.** The rate the remedy names is the highest of 3200, 1600 and 800
+whose share of the bus's bit rate fits the known share (25 %): 800 on a
+500 kbit/s bus (`the_can_remedy_names_the_rate_that_fits_the_bus`); when
+none fits it says to use a faster bus or USB.
+
+### Alignment: a delay, not a drift
+
+`the_alignment_error_is_a_delay_at_the_rates_that_fit` compares the host's
+time of every analysed sample with the simulated chip's true instant:
+
+| rate, bus, sensor | error across the sweep | computed bound | result |
+|---|---|---|---|
+| 1600 Hz, 1 Mbit/s, +0.7 % | 0.42 ms, varying by 0.011 ms | 1.51 ms | measured |
+| 800 Hz, 500 kbit/s, +0.7 % | 0.68 ms, varying by 0.017 ms | 2.65 ms | measured |
+| 3200 Hz, 1 Mbit/s, −8 % (fills the path) | 2.3 ms at the start to 2.8 ms at the end | 5.6 ms | refused by `ALIGN_MAX_MS` |
+
+At the rates that fit, the error is a pure delay, which the analysis's
+delay term absorbs (±10 ms). In the filling case a drift appears (0.5 ms
+over the sweep, 13° at 70 Hz) while the clock model's own uncertainty puts
+the bound at 5.6 ms. So the 3 ms limit applies to the bound the host can
+vouch for, not to a measured error: it refuses a run whose clock model
+cannot vouch for its timing, before such a drift could bias the fit.
+
+### Microsteps and the ringing a shaper cannot remove
+
+On the simulated plant the microstep staircase itself rings the 48 Hz mode:
+at 16 microsteps about 1.5 µm rms whatever the shaper, which is 0.27 of the
+unshaped ringing of the test move (X 20 mm at 200 mm/s).
+
+| command given to the plant | ringing left, as a fraction of unshaped |
+|---|---|
+| smooth (continuous) | 0.0000 |
+| through the whole machine, 16 microsteps | 0.270 |
+| 64 microsteps | 0.074 |
+| 256 microsteps | 0.018 |
+
+(These four are the builder's scratch experiment, ksk-qtza; no test holds
+the first three.)
+So the shaping code, the analysis and the plant are consistent, and
+`suggestion_reduces_ringing` runs its belts at 256 microsteps: 0.017
+measured, 0.002 predicted, 0.070 worst case.
+
+This is a property of the **simulated** plant driven by ideal position
+steps. The predicted remaining vibration is for the commanded motion and
+does not include a floor from step granularity. On the simulated plant
+that floor was about 27 % of a small move's ringing at 16 microsteps (7 %
+at 64, 2 % at 256). Whether real motors show it is not known: hwtest 310
+measures it.
+
+### A band that does not contain the mode
+
+On the simulated 48 Hz plant a 20 to 40 Hz sweep is refused with "measured
+scale is 1.26 times what the fitted resonance explains (accepted 0.8 to
+1.25): check the accelerometer's range setting". Nothing is wrong with the
+range setting: no mode is in the band, and the plant's real gain at 20 to
+23 Hz is taken for a scale error (slice 2's code; bean ksk-9mu5). The
+trigger is narrowing the band to below the mode. Bands that contain the
+mode are not affected.
+
+### API
+
+| method | parameters | result |
+|---|---|---|
+| `resonance.check` (queued) | `{axis: "x"\|"y", accel?, f_min?, f_max?, max_accel?}` (unknown fields refused) | `axis, accel, device, sample_rate, band, max_accel, peak_velocity, travel, start, duration_s, segment_rate, segment_capacity, min_lobe_usteps, stream_s, chip_id?` (peak velocity and travel include a stop at any moment) |
+| `resonance.measure` (queued; `machine.abort` ends it) | the same | `axis, t_s, check, modes, candidates, suggested, flagged, unresolved, tolerance, config_text, direction, gain, scale, samples, lost, overflows, alignment_ms, plot, output` |
+| `resonance.last` (read) | none | `{x, y}`, each `{result?, error?, cleared}` |
+| `resonance.apply` (queued) | `{axis, shaper?}`: `zv`, `mzv` or `zvd` of the last result, default the suggested one | `{axis, shaper, output}` |
+
+* **Progress** events (`resonance`): the pre-flight figures, one line per
+  10 Hz, "analysing N samples (n lost)", and "ended: …" for a run that
+  started and gave no result.
+* **`resonance.last`** keeps, per axis, the last result and the refusal of
+  a later run, in memory. A pre-flight refusal is not kept. A config
+  reload that changes the config, a reconnect, any bring-up of a new
+  machine and a daemon restart clear them (an unchanged reload keeps
+  them). An axis whose results were cleared with its machine says
+  `cleared`, so `resonance last` and `apply` tell "cleared by a config
+  reload or reconnect: measure again" from "no measurement since the daemon
+  started".
+* **`resonance.apply`** is its own method (not `gcode.run
+  SET_INPUT_SHAPER`). It takes the latest run of the axis: if that run gave
+  no result (refused after the sweep, stopped, faulted) apply is refused
+  and says so, without falling back to an older result. An unresolved
+  result (no figure backs it) is refused, the config line being left for
+  the user to judge and paste by hand (`resonance last`). A flagged but
+  resolved result (no candidate reaches the 10 % target; the best is
+  suggested) is applied, and the reply says it is above the target with
+  its predicted and worst figures. The shaper lasts until the session ends
+  (restart, reload, reconnect), apply is refused during a job and never
+  writes the config.
+* **Jobs.** `resonance.measure` and `.apply` are refused while a job
+  prints or is paused (`state`), as is `.check` by the general rule for
+  queued methods. `job.start` is **refused**, not queued, while a
+  measurement runs: "job.start: a resonance measurement is running
+  (machine.abort ends it)".
+* **Other queued methods** (`gcode.run`, `machine.home`, …) sent during a
+  measurement are **not refused by the daemon**: they wait in its command
+  queue and run when the measurement has ended, an abort included, from
+  where it left the head (`a_move_sent_during_a_measurement_runs_after_it`;
+  `queue.clear` drops them). A `job.start` queued before the measurement
+  began also runs after it. The refusals of the exclusive flag are seen
+  only by direct callers of the machine layer
+  ([host-architecture.md](host-architecture.md), "Resonance excitation").
+* There is **no state-document field**: a running measurement shows as the
+  queue's running command (`queue.running`).
+
+### CLI
+
+`kiseki-cli resonance check|measure X|Y [--from HZ] [--to HZ] [--max-accel
+MM/S2] [--accel NAME]`, `resonance last [X|Y]`, `resonance apply X|Y
+[zv|mzv|zvd]`, in the console as well (the lower-case word is the client
+command; `RESONANCE …` is G-code and is refused like any unknown command,
+so no G-code file or macro starts a measurement). The examples are the
+daemon's own strings from simulator runs
+(`configs/sim/corexy-accel-ebb36.kdl`), which these commands print as they
+are.
+
+`resonance check x`:
+
+```text
+X: sweep 5 to 130 Hz in 62.7 s at up to 6000 mm/s², accelerometer `toolhead` on `tool` at 1600 Hz (answered, chip id 0xe5)
+travel -5.01 to +0.00 mm from 150.00 and peak 30.5 mm/s (a stop at any moment included), 260 of 384 segments/s, smallest lobe 1.18 microsteps
+```
+
+`resonance measure x` prints "measuring X (about a minute, the axis shakes;
+abort stops it at rest)", progress lines such as `[resonance] resonance: X:
+40 Hz`, then (here from `--from 20 --to 70`):
+
+```text
+X: resonance 48.0 Hz, damping 0.081, peak gain 6.3
+type       Hz  damping  remaining  worst ±5%    length    corner
+zv       47.9     0.08       <1 %        7 %   10.5 ms  0.052 mm  <- suggested
+mzv      47.8     0.08       <1 %        4 %   15.7 ms  0.079 mm
+zvd      47.9     0.08       <1 %       <1 %   20.9 ms  0.105 mm
+40971 samples, 0 lost, 0 FIFO overflows, alignment within 1.6 ms, scale 1.00
+put this in the config (or `resonance apply` to try it until restart):
+axis "x" { input-shaper "zv" frequency=47.9 damping=0.08 }   // measured, remaining vibration under 1 %, at most 7 % if the resonances are up to 5 % off
+```
+
+`resonance last` prints "X: measured at N s" (seconds since the daemon
+started) and the same lines, or "Y: no measurement since the daemon
+started", and "…: the latest run gave no result: …".
+
+`resonance apply x` after a run that gave no result: "refused: resonance.apply:
+the latest measurement of X gave no result (…); measure again (an older
+result is not applied)". With a flagged result it adds "X: above the 10 %
+target: this shaper leaves N % of the vibration predicted (M % at worst
+within ±5 % of the frequency); no candidate reaches the target, this is
+the best".
+
+`resonance apply x`:
+
+```text
+X: input-shaper "zv" frequency=47.9 damping=0.08 in force now, until restart or config reload; it is not in the config: paste `input-shaper "zv" frequency=47.9 damping=0.08` into axis "x" to keep it
+```
+
+### Tests, and what is untested
+
+`excite/tests.rs` (13), `kiseki-machine` `tests/resonance.rs` (29),
+`kiseki-printer` `tests/resonance.rs` (7), `kiseki-cli`
+`resonance_commands`, `the_usage_and_the_command_list_agree` and the
+binary test `resonance_through_the_binary_and_the_console` (the real
+`kiseki-cli` against a `--sim` daemon: exit codes, live progress, the
+console's routing). In the machine and daemon areas' gate run the slowest
+took 5.4 s (`a_stop_in_the_ramp_up_and_low_band_…`, alone) and 5.8 s; none
+is on the slow list.
+
+Untested:
+
+* a real-time `--sim` measurement in the test suite (a sensor without a
+  motion source stands in; one manual `--sim --realtime` run while writing
+  this ended in "accelerometer data do not follow the motion");
+* a bed-slinger;
+* the queue's clock fault inside a measurement;
+* daemon restart beyond "nothing is kept";
+* everything on hardware: hwtests 308 to 311.
