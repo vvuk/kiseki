@@ -52,3 +52,9 @@ Next: find which part of the capture suppresses it (usbmon only; tracer only; ne
 User's idea: the candleLight (gs_usb) may glitch and take the hub down. A Manta-only config (no `tool` device, no extruder, hotend or fans; Z endstop a placeholder on M6-STOP, Z not homed), the candleLight unplugged after a power cycle, no capture: 3 x 15 stalls per axis (+80/-70), 90 stalls, no clear tt, no hub reset. With the adapter plugged and no capture the storm came at the 26th stall (and at 10-18 before). Chance alone would give 90 clean stalls about 1 % of the time at that rate. Leading suspect now: the candleLight (or gs_usb on the host); a storm hits every device on the hub, so it looks like the Manta's. Stall positions in this run: X 70.00 or 70.39-70.43 (it alternates between runs), Y 70.80 with a few 70.6/71.0; no knocks (ksk-k5sd, user). Raw: ~/proj/kiseki-docs/bench-results/trident-sensorless-1/77-manta-only-rep.txt.
 
 Note: a config copied to bigfoot just before a power cycle came back all zeros (not flushed): `sync` after copying files to the printer host.
+
+## 2026-12-07 15:19-15:24: adapter plugged back in: storm at the 58th stall
+
+Same run, full config (Manta + toolhead 0 over the candleLight), no capture: X 15, Y 15, X 15 clean, then during the return move of Y #13 (after the 58th stall) 8 s of `clear tt 1 (...) error -71` (15:23:34.97-42.52; Manta dev 3: 1031, 9031, 720 x 9032 = its bulk IN; candleLight dev 4: 1042, 9041), `gs_usb failed to xmit URB 0: -EPROTO`, hub reset, both re-enumerated, machine faulted. Not at a stall but in the move after one.
+
+Tally without capture: adapter plugged: storms after 10-18, 10-18, 26 and 58 stalls; unplugged: 90 stalls clean. Under capture with the adapter: 159 clean. The candleLight on the hub is necessary for the storm (as far as these runs show); the capture's timing change hides it. Raw: ~/proj/kiseki-docs/bench-results/trident-sensorless-1/79-can-back-rep.txt.
