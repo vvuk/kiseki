@@ -62,3 +62,19 @@ Tally without capture: adapter plugged: storms after 10-18, 10-18, 26 and 58 sta
 ## 2026-12-07 15:25-15:32: adapter plugged in and up, no CAN traffic: 90 stalls clean
 
 Manta-only config, candleLight plugged in with can0 up, toolheads powered but no session (can0 rx: 0 frames in 418 s), no capture: 90 stalls, no clear tt. Tally without capture: Manta + toolhead session over the candleLight: storms after 26 and 58 stalls (and 10-18 twice before); Manta alone, adapter unplugged: 90 clean; Manta alone, adapter idle on the hub: 90 clean. The storm needs our CAN traffic through the candleLight, not just the adapter on the hub. The previous firmware stack ran a toolhead over this adapter and hub without storms, so the difference is in what our CAN traffic makes the adapter and gs_usb do (frame rate, bursts, the adapter's IN endpoint, TX echo handling). Next: usbmon on the candleLight's endpoints only (no function tracer, which seems to hide the storm) during the stall run, to see its traffic at the first error; compare our CAN frame rate and burst shape with what a toolhead needs. Raw: ~/proj/kiseki-docs/bench-results/trident-sensorless-1/81-manta-only-can-up-rep.txt.
+
+## 2026-12-07 15:33-15:39: usbmon-only capture of a storm; the storm needs motion AND CAN traffic
+
+1. Full config, usbmon text only (no function tracer, no debugfs reads): storm at X #15 (15:35:07.10), 0 events lost. The first failure is the Manta's 8-byte bulk OUT (wValue 0x1061) 0.14 ms after submission; from then on the kernel's CLEAR_TT_BUFFER control requests to the hub itself (high speed) also fail -71 for 8 s until the hub reset: the whole hub stops answering, not only its TT. Traffic before it is the normal mix with no burst; a 20 ms quiet gap precedes it, but 547 gaps >= 8 ms occur in the capture, so the gap is not a marker. Capture: ~/proj/kiseki-docs/bench-results/g0ot-usb-2/.
+2. Manta-only config (toolhead unconfigured: extruder driver and fans off) plus a `kiseki-device --can can0 clock` loop (about 400 CAN frames/s): storm 1 s after homing X and Y (15:37:32), about 11 s of traffic. Both devices came back.
+3. No motion, daemon stopped, Manta and CAN clock loops at once (E1-both) without capture: 61 s clean.
+
+| no capture | motion | CAN traffic | result |
+|---|---|---|---|
+| E1-both | no | heavy | clean 61 s |
+| Manta only, adapter unplugged | 90 stalls | none | clean |
+| Manta only, adapter idle on the hub | 90 stalls | none | clean |
+| full config | stalls | daemon (light) | storms after 10-18, 10-18, 26, 58, 15 stalls |
+| Manta only + CAN loop | 2 homings | heavy | storm within seconds |
+
+The toolhead's energised state is not needed. Motion on the Manta plus traffic through the candleLight is. Candidates: electrical (motor activity coupling into the candleLight's USB through the CAN wiring/ground, harmless while the adapter is idle) or a host/hub interaction specific to motion-time Manta traffic plus CAN traffic. Against pure noise: the previous stack ran the Manta over USB and both toolheads over can0 on this hub without storms (user; the old config confirms the topology).
