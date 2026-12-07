@@ -1234,8 +1234,11 @@ pub enum DriverError {
     /// UART error (framing, overrun, noise) reported by the peripheral, or
     /// the bus could not be brought up.
     Bus,
-    /// Register write or "configuration done" on a motor that is enabled
-    /// or moving; release it first (reads are allowed).
+    /// Register write on a moving motor (a stream queued or running), a
+    /// write on an enabled motor to a register outside the retune set
+    /// (TMC2209: GCONF, GSTAT, IHOLD_IRUN, TPOWERDOWN, TPWMTHRS,
+    /// TCOOLTHRS, SGTHRS, COOLCONF, CHOPCONF, PWMCONF), or "configuration
+    /// done" on an enabled or moving motor; reads are always allowed.
     MotorActive,
     /// "Configuration done" without a successful register write to the
     /// driver since boot (or since the flag last changed).

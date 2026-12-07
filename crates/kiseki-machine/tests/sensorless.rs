@@ -144,6 +144,12 @@ fn the_decoded_current_sees_a_stale_vsense_on_the_chip() {
 /// Motor indices of belt-b, belt-a on the Manta (M1, M2).
 const AB: [usize; 2] = [0, 1];
 
+/// Driver releases of `motor` since boot (the simulated ENABLE line going
+/// inactive).
+fn releases(sim: &kiseki_machine::sim::SimPrinter, motor: usize) -> u32 {
+    sim.device(0).outputs().releases[motor]
+}
+
 fn gconf_writes(sim: &kiseki_machine::sim::SimPrinter, motor: usize) -> Vec<u32> {
     let t = sim.device(0).tmc();
     let t = t.lock().unwrap();
@@ -189,15 +195,16 @@ fn trident_homes_x_and_y_on_stallguard_and_restores_spreadcycle() {
     assert!(truths.iter().any(|t| t.axis == Axis::X));
     assert!(truths.iter().any(|t| t.axis == Axis::Y));
     // Each homing switched its DIAG motor to StealthChop and back; with
-    // `current=0.4` both belt motors were set up at the homing current for
-    // each axis and back (the other motor stays in SpreadCycle).
+    // `current=0.4` both belt motors were set to the homing current for
+    // each axis and back (the other motor stays in SpreadCycle). Only
+    // what changes is written (ksk-k5sd): GCONF only on the DIAG motor.
     let (home, run) = (cs(0.4), cs(0.85));
     let st = |g: &[u32]| g.iter().map(|v| v & SPREAD == 0).collect::<Vec<_>>();
-    // Motor 0 (B, X's DIAG): setup, X StealthChop, X restore, Y, Y restore.
+    // Motor 0 (B, X's DIAG): setup, X StealthChop, X restore.
     let g = gconf_writes(&sim, 0);
-    assert_eq!(st(&g), [false, true, false, false, false], "{g:x?}");
+    assert_eq!(st(&g), [false, true, false], "{g:x?}");
     let g = gconf_writes(&sim, 1);
-    assert_eq!(st(&g), [false, false, false, true, false], "{g:x?}");
+    assert_eq!(st(&g), [false, true, false], "{g:x?}");
     for motor in AB {
         assert_eq!(
             irun_writes(&sim, motor),
@@ -216,6 +223,9 @@ fn trident_homes_x_and_y_on_stallguard_and_restores_spreadcycle() {
         );
     }
     assert!(sim.device(0).outputs().enabled[0] && sim.device(0).outputs().enabled[1]);
+    for motor in AB {
+        assert_eq!(releases(&sim, motor), 0, "motor {motor} never released");
+    }
     assert_eq!(m.state(), State::Ready);
     // Homed: a move lands where asked.
     m.move_to([Some(100.0), Some(120.0), None], 1e4).unwrap();
@@ -224,6 +234,83 @@ fn trident_homes_x_and_y_on_stallguard_and_restores_spreadcycle() {
         (th[0] - 100.0).abs() < 0.05 && (th[1] - 120.0).abs() < 0.05,
         "{th:?}"
     );
+    drop(m);
+    sim.stop();
+}
+
+/// ksk-k5sd: sensorless homing of X and Y on the Trident (SpreadCycle
+/// DIAG steppers, `current=0.4`) never releases a belt motor, and no coil
+/// current between two register writes exceeds the higher of the run
+/// (0.85 A) and the homing current: replayed from each chip's write log
+/// (IHOLD_IRUN with CHOPCONF.vsense after every write since bring-up).
+#[test]
+fn homing_never_releases_and_never_overdrives_between_writes() {
+    let cfg = trident();
+    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
+    let n0: Vec<usize> = {
+        let t = sim.device(0).tmc();
+        let t = t.lock().unwrap();
+        AB.iter().map(|&i| t.chips[i].writes.len()).collect()
+    };
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let (r, enabled) = std::thread::scope(|s| {
+        let clk = m.clock();
+        let (done, mm) = (&done, &m);
+        let h = clk
+            .spawn_scoped(s, "home", move || {
+                let r = mm.home(&[Axis::X, Axis::Y]);
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+                r
+            })
+            .unwrap();
+        // Sample the ENABLE state through the homing too.
+        let mut all = true;
+        for _ in 0..4_000 {
+            if done.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            let o = sim.device(0).outputs();
+            all &= AB.iter().all(|&i| o.enabled[i]);
+            clk.sleep(std::time::Duration::from_millis(5));
+        }
+        (h.join().unwrap(), all)
+    });
+    r.unwrap();
+    assert!(enabled, "a belt motor was seen released");
+    let t = sim.device(0).tmc();
+    let t = t.lock().unwrap();
+    for (k, &i) in AB.iter().enumerate() {
+        assert_eq!(releases(&sim, i), 0, "motor {i}");
+        let (mut chop, mut ii) = (0u32, 0u32);
+        let mut changes = 0;
+        for (n, &(reg, v)) in t.chips[i].writes.iter().enumerate() {
+            match reg {
+                CHOPCONF => chop = v,
+                IHOLD_IRUN => ii = v,
+                _ => continue,
+            }
+            if n < n0[k] {
+                continue;
+            }
+            changes += 1;
+            let at = |cs: u32| {
+                kiseki_host::tmc2209::CurrentSetting {
+                    vsense: chop & VSENSE != 0,
+                    cs: (cs & 0x1F) as u8,
+                }
+                .irms(SENSE)
+            };
+            let (run, hold) = (at(ii >> 8), at(ii));
+            assert!(
+                run <= 0.85 + 1e-9 && hold <= 0.85 / 2.0 + 1e-9,
+                "motor {i}, write {n} ({reg:#x} = {v:#x}): run {run:.3} A, hold {hold:.3} A"
+            );
+        }
+        // Two axes, each a change and a restore with a vsense flip: two
+        // writes per change (IHOLD_IRUN and CHOPCONF).
+        assert_eq!(changes, 8, "motor {i}");
+    }
+    drop(t);
     drop(m);
     sim.stop();
 }
@@ -381,9 +468,11 @@ fn home_and<R: Send>(
     })
 }
 
-/// M1: once the motor has been released for the chopper switch, a failed
-/// register write faults the machine (heaters off, homed cleared): it never
-/// stays Ready with the DIAG motor off and the other axis still homed.
+/// M1: a failed register write of the chopper switch faults the machine
+/// (heaters off, homed cleared): it never stays Ready with the DIAG
+/// driver half switched and the other axis still homed. The motor whose
+/// retune failed after a write is released (its driver may be between two
+/// settings); the others are not (ksk-k5sd).
 #[test]
 fn a_failed_chopper_switch_faults_the_machine() {
     let cfg = trident();
@@ -398,20 +487,26 @@ fn a_failed_chopper_switch_faults_the_machine() {
     assert!(matches!(m.state(), State::Faulted(_)), "{:?}", m.state());
     assert_eq!(m.homed(), [false; 3], "a fault clears every homed axis");
     assert!(
-        !sim.device(0).outputs().enabled[0],
-        "the DIAG motor stays released"
+        e.to_string().contains("marked unconfigured and released"),
+        "{e}"
     );
+    assert_eq!(
+        releases(&sim, 0),
+        1,
+        "the DIAG motor, its retune failed after a write, is released"
+    );
+    assert!(!sim.device(0).outputs().enabled[0]);
     assert_eq!(sim.motor_steps(), before, "nothing moved");
-    // belt-a (motor 1) was set up first, at the homing current, before
-    // belt-b's setup failed: restored to the run current, left released
-    // (a faulted machine never re-enables a motor).
+    // belt-a (motor 1) was set first, at the homing current, before
+    // belt-b's switch failed: restored to the run current, never
+    // released.
     assert_eq!(
         irun_writes(&sim, 1),
         [cs(0.85), cs(0.4), cs(0.85), cs(0.4), cs(0.85)],
         "A: bring-up, Y homing and back, X set-up and restore"
     );
     assert_amps(amps(&sim, 1), 0.85, "A restored");
-    assert!(!sim.device(0).outputs().enabled[1], "A stays released");
+    assert_eq!(releases(&sim, 1), 0, "A never released");
     // B was touched: recovery stops at Connected, enable waits for a new
     // driver setup.
     sim.device(0).tmc().lock().unwrap().chips[0].fault = kiseki_sim::TmcFault::None;
@@ -503,16 +598,17 @@ fn a_driver_error_during_the_approach_faults_instead_of_homing() {
             sim.truths().iter().all(|t| t.axis != Axis::X),
             "{flag:?}: X never reached its end"
         );
-        // The restore ran (or was tried) on the faulted machine without
-        // energising the motor.
-        assert!(!sim.device(0).outputs().enabled[0], "{flag:?}");
+        // The restore ran (or was tried) on the faulted machine without a
+        // release.
+        assert_eq!(releases(&sim, 0), 0, "{flag:?}");
         drop(m);
         sim.stop();
     }
 }
 
-/// M3 (b): the restore after the approach fails (writes lost) -> Faulted,
-/// the DIAG motor left released.
+/// M3 (b): the restore after the approach fails (writes lost) -> Faulted;
+/// the motor whose restore failed is released at once, the other is not;
+/// recovery releases every motor.
 #[test]
 fn a_failed_spreadcycle_restore_faults_and_leaves_the_motor_off() {
     let cfg = trident();
@@ -524,15 +620,17 @@ fn a_failed_spreadcycle_restore_faults_and_leaves_the_motor_off() {
     assert!(e.to_string().contains("restoring SpreadCycle"), "{e}");
     assert!(matches!(m.state(), State::Faulted(_)));
     assert_eq!(m.homed(), [false; 3]);
+    assert_eq!(releases(&sim, 0), 1, "B: its restore failed after a write");
     assert!(!sim.device(0).outputs().enabled[0]);
+    assert_eq!(releases(&sim, 1), 0, "A: restored, never released");
     let g = gconf_writes(&sim, 0);
     assert_eq!(
         g.len(),
         2,
         "setup and StealthChop; the restore was lost: {g:x?}"
     );
-    // B is left at the homing current; A, restored independently, is back
-    // at the run current.
+    // B's registers are left at the homing current (released); A,
+    // restored independently, is back at the run current.
     assert_amps(amps(&sim, 0), 0.4, "B: the lost restore");
     assert_amps(amps(&sim, 1), 0.85, "A: restored");
     // Recovery must not lead to motion at the wrong current: Connected,
@@ -604,7 +702,8 @@ fn without_a_homing_current_only_the_chopper_switches() {
     m.home(&[Axis::X]).unwrap();
     assert_eq!(gconf_writes(&sim, 0).len(), 3, "B: setup, switch, restore");
     assert_eq!(gconf_writes(&sim, 1).len(), 1, "A: not rewritten");
-    assert_eq!(irun_writes(&sim, 0), [cs(0.85); 3]);
+    assert_eq!(irun_writes(&sim, 0), [cs(0.85)], "B: the current untouched");
+    assert_eq!(releases(&sim, 0), 0, "the switch released nothing");
     drop(m);
     sim.stop();
 }
@@ -688,7 +787,7 @@ fn a_link_loss_during_the_approach_faults_and_names_the_failed_restore() {
 }
 
 /// M3 (a): abort during the approach: Faulted (abort is a fault), the
-/// restore to SpreadCycle still runs, the motor is not energised again.
+/// restore to SpreadCycle still runs, nothing is released by the homing.
 #[test]
 fn abort_during_the_approach_restores_spreadcycle_without_re_enabling() {
     let cfg = trident();
@@ -705,16 +804,12 @@ fn abort_during_the_approach_restores_spreadcycle_without_re_enabling() {
     assert!(matches!(m.state(), State::Faulted(_)));
     assert_eq!(m.homed(), [false; 3]);
     assert!(sim.truths().iter().all(|t| t.axis != Axis::X));
-    // Y's homing set motor 0 up twice (homing current, restore), then X:
+    // Y's homing changed only motor 0's current (no GCONF write), then X:
     // StealthChop and the restore.
     let g = gconf_writes(&sim, 0);
-    assert_eq!(
-        g.len(),
-        5,
-        "setup, Y, Y restore, StealthChop, restore: {g:x?}"
-    );
-    assert!(g[3] & SPREAD == 0 && g[4] & SPREAD != 0, "{g:x?}");
-    assert!(!sim.device(0).outputs().enabled[0], "not re-enabled");
+    assert_eq!(g.len(), 3, "setup, StealthChop, restore: {g:x?}");
+    assert!(g[1] & SPREAD == 0 && g[2] & SPREAD != 0, "{g:x?}");
+    assert_eq!(releases(&sim, 0), 0, "never released");
     // Both belt motors back at the run current.
     for motor in AB {
         assert_amps(amps(&sim, motor), 0.85, &format!("motor {motor}"));
@@ -723,8 +818,8 @@ fn abort_during_the_approach_restores_spreadcycle_without_re_enabling() {
     sim.stop();
 }
 
-/// M3 (c): a device fault during the approach: Faulted, the DIAG motor not
-/// re-enabled, the restore attempted.
+/// M3 (c): a device fault during the approach: Faulted, the restore
+/// attempted, nothing released by the homing.
 #[test]
 fn a_device_fault_during_the_approach_faults_and_does_not_re_enable() {
     let cfg = trident();
@@ -743,7 +838,7 @@ fn a_device_fault_during_the_approach_faults_and_does_not_re_enable() {
     assert_eq!(g.len(), 3, "setup, StealthChop, restore: {g:x?}");
     assert!(g[1] & SPREAD == 0 && g[2] & SPREAD != 0, "{g:x?}");
     println!("GCONF writes after the device fault: {g:x?}; error: {e}");
-    assert!(!sim.device(0).outputs().enabled[0], "not re-enabled");
+    assert_eq!(releases(&sim, 0), 0, "never released");
     for motor in AB {
         assert_amps(amps(&sim, motor), 0.85, &format!("motor {motor} restored"));
     }
@@ -753,9 +848,9 @@ fn a_device_fault_during_the_approach_faults_and_does_not_re_enable() {
 
 /// M3, revised by ksk-exc3 (socket lines timed by DMA, no quiet-device
 /// rule): a driver register write while a stop group is armed goes
-/// through as on a board bus; a write to an enabled motor's driver is
-/// still refused (`MotorActive`, which the host words as "motor N is
-/// enabled").
+/// through as on a board bus; the full setup of an enabled motor's driver
+/// is still refused by the host ("motor N is enabled": the setup marks it
+/// configured, which the device refuses on an enabled motor).
 #[test]
 fn a_register_write_while_a_stop_group_is_armed_follows_the_board_bus_rule() {
     let cfg = trident();

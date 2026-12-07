@@ -516,7 +516,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
         result: Result<u32, DriverError>,
         out: &mut impl Outbox,
     ) {
-        self.l.finish_driver_job(result, out);
+        self.l.finish_driver_job(result, &self.p, out);
         self.l.publish_gates(hal, &self.p);
     }
     /// See `cancel_driver_job`.

@@ -7,17 +7,20 @@
 //! homing", docs/triggered-stops.md).
 //!
 //! Sequence (all register traffic while nothing is armed or moving: the
-//! host's choice for reads, and the device refuses register writes on an
-//! enabled motor):
+//! host's choice for reads, and the device refuses register writes on a
+//! moving motor; no motor is released for any of it, ksk-k5sd):
 //!
 //! 1. DIAG must read inactive at standstill (StallGuard is gated off below
 //!    the TCOOLTHRS velocity, so an active line is a driver error, wiring
 //!    or polarity): otherwise a homing error, nothing moves.
-//! 2. Stepper in `driver-mode "spreadcycle"`: release that one motor,
-//!    re-run the driver setup in StealthChop (StallGuard4 works only in
-//!    StealthChop), mark it configured, enable, wait the settle time. With
-//!    `current=A` the same for every motor of the axis (CoreXY: A and B),
-//!    at that run current; the threshold is tuned at it.
+//! 2. Stepper in `driver-mode "spreadcycle"`: switch that one driver to
+//!    StealthChop (StallGuard4 works only in StealthChop) with the motor
+//!    kept enabled, then let it stand the settle time (StealthChop's
+//!    standstill tuning). With `current=A` every motor of the axis
+//!    (CoreXY: A and B) gets that run current the same way; the threshold
+//!    is tuned at it. Only the registers that differ are written, in an
+//!    order that never raises a coil current above the higher of the two
+//!    settings ([`kiseki_host::tmc2209::retune`]).
 //! 3. One approach at the homing speed toward the end, the stop group
 //!    covering every motor of the axis (CoreXY: A and B). DIAG is gated
 //!    off by TCOOLTHRS until half the homing speed. A stall reported
@@ -31,12 +34,14 @@
 //!    electrical cycle and the reference is not trustworthy) -> error.
 //! 5. Retract to `position - retract` (still at the homing current: the
 //!    early-stall back-off and the retract run before the restore), then
-//!    step 2 in reverse (SpreadCycle, run current). The restore runs on
-//!    every exit after step 2, for every driver set up there. A failure of
-//!    the setup or the restore once a motor was released faults the
-//!    machine; a faulted machine never re-enables the motor, and after a
-//!    failed restore recovery leaves it Connected (drivers set up again
-//!    before any motor is energised).
+//!    step 2 in reverse (SpreadCycle, run current), again without a
+//!    release. The restore runs on every exit after step 2, for every
+//!    driver changed there. A failure of the change or the restore after
+//!    a register write releases that motor (its driver may be left between
+//!    two settings: `retune_motor` marks it unconfigured) and faults the
+//!    machine, and recovery leaves it Connected (drivers set up again
+//!    before any motor is energised); a failure before any write is a
+//!    refusal.
 
 use crate::MachineError;
 use crate::homing::{Approach, HomingReport, TrigErr};
@@ -118,7 +123,11 @@ impl Inner {
                 switch.then_some("StealthChop"),
                 st.current.map(|i| format!("the homing current {i} A")),
             );
-            match self.set_homing_drive(si, switch.then_some(Chopper::StealthChop), st.current) {
+            match self.set_homing_drive(
+                si,
+                (None, None),
+                (switch.then_some(Chopper::StealthChop), st.current),
+            ) {
                 Ok(()) => applied.push((si, switch)),
                 Err(e) => {
                     let msg = format!(
@@ -134,9 +143,9 @@ impl Inner {
             None => run(self),
             Some((msg, false)) => Err(MachineError::Refused(msg)),
             Some((msg, true)) => {
-                // The motor was released (or its registers partly
-                // rewritten): the machine must not stay Ready with it off
-                // or half set up, the other axis still marked homed.
+                // The driver's registers may be partly rewritten: the
+                // machine must not stay Ready with it half set up, the
+                // other axis still marked homed.
                 self.drivers_stale = true;
                 self.fault(msg.clone());
                 Err(MachineError::Faulted(msg))
@@ -152,8 +161,11 @@ impl Inner {
                 switch.then_some("SpreadCycle"),
                 st.current.map(|_| format!("run current {run} A")),
             );
-            if let Err(e) = self.set_homing_drive(si, switch.then_some(Chopper::SpreadCycle), None)
-            {
+            if let Err(e) = self.set_homing_drive(
+                si,
+                (switch.then_some(Chopper::StealthChop), st.current),
+                (switch.then_some(Chopper::SpreadCycle), None),
+            ) {
                 failed.push(format!(
                     "restoring {what} on stepper `{}` failed: {}",
                     s.name, e.msg
@@ -406,22 +418,26 @@ impl Inner {
         }
     }
 
-    /// Re-run the driver setup of stepper `si` with `chopper` and
-    /// `run_current` overriding the config's (`None`: the config's;
-    /// StallGuard settings included). [`kiseki_host::tmc2209::setup`]
-    /// verifies the writes (IFCNT counts every one, IHOLD_IRUN included,
-    /// which is write-only; GCONF and CHOPCONF read back). The device
-    /// refuses register writes on an enabled motor, so the motor is
-    /// released for the writes and enabled again (with the settle time) if
-    /// it was enabled. Only this one motor is released; its microstep
-    /// counter is kept by the driver, so the rotor returns to the same
-    /// microstep on enable (VERIFY on hardware, hardware test 139).
-    /// Nothing is armed or moving here.
+    /// Change the driver of stepper `si` from the settings `from` to `to`
+    /// (each a chopper and a run current overriding the config's, `None`:
+    /// the config's; StallGuard settings included) with
+    /// [`kiseki_host::tmc2209::retune_motor`]: only the registers that
+    /// differ, in an order that never raises the coil current above the
+    /// higher of the two settings, verified (IFCNT read after every write,
+    /// IHOLD_IRUN included, the sequence stopped at the first lost one;
+    /// GCONF and CHOPCONF read back; status clean). The motor is not
+    /// released: the device accepts these writes on an enabled motor at
+    /// standstill (user decision 2026-12-06); only a failure after a write
+    /// releases it (`touched`: the driver may be between the two
+    /// settings). When the
+    /// driver ends in StealthChop with a change, the motor stands the
+    /// settle time (StealthChop's standstill tuning, datasheet Rev. 1.09
+    /// pp. 38, 45). Nothing is armed or moving here.
     pub(crate) fn set_homing_drive(
         &mut self,
         si: usize,
-        chopper: Option<Chopper>,
-        run_current: Option<f64>,
+        from: (Option<Chopper>, Option<f64>),
+        to: (Option<Chopper>, Option<f64>),
     ) -> Result<(), SwitchErr> {
         let early = |msg: String| SwitchErr {
             touched: false,
@@ -431,28 +447,19 @@ impl Inner {
         let cfg = self.cfg.clone();
         let s = &cfg.steppers[si];
         let (d, m) = (s.motor.device, s.motor.index);
-        let settings = driver_settings(&cfg, si, chopper, run_current)
-            .ok_or_else(|| early("no TMC2209 register bus".into()))?;
+        let (Some(fs), Some(ts)) = (
+            driver_settings(&cfg, si, from.0, from.1),
+            driver_settings(&cfg, si, to.0, to.1),
+        ) else {
+            return Err(early("no TMC2209 register bus".into()));
+        };
         self.service(&[]).map_err(|_| early("device lost".into()))?;
-        let faulted = matches!(self.state, crate::State::Faulted(_));
         let c = &mut self.devs[d].client;
-        let p = c
-            .request::<kiseki_proto::Position>(&kiseki_proto::GetPosition { motor: m })
-            .map_err(|e| early(e.to_string()))?
-            .map_err(|e| early(format!("{e:?}")))?;
-        if p.moving {
-            return Err(early("motor still moving".into()));
-        }
-        // From here on the motor may be released or its registers partly
-        // written: every failure is `touched`.
-        if p.enabled {
-            c.enable_motor(m, false).map_err(|e| late(e.to_string()))?;
-        }
-        kiseki_host::tmc2209::setup(c, m, &settings).map_err(|e| late(e.to_string()))?;
-        // Never energise a motor of a faulted machine (a restore after a
-        // failed homing leaves it released then).
-        if p.enabled && !faulted {
-            c.enable_motor(m, true).map_err(|e| late(e.to_string()))?;
+        let r = kiseki_host::tmc2209::retune_motor(c, m, &fs, &ts).map_err(|e| SwitchErr {
+            touched: e.written,
+            msg: e.error.to_string(),
+        })?;
+        if r.settle {
             let settle = self.opts.settle;
             let clk = self.clock();
             let t0 = clk.now();
@@ -478,8 +485,9 @@ fn homing_what(chopper: Option<&str>, current: Option<String>) -> String {
 
 /// A failed [`Inner::set_homing_drive`].
 pub(crate) struct SwitchErr {
-    /// The motor had been released or its driver written to: the failure
-    /// leaves it off or half configured (a fault, not a refusal).
+    /// A register write was attempted (or the device was lost after the
+    /// writes): the driver may be left between the two settings (a
+    /// fault, not a refusal).
     pub touched: bool,
     /// What failed.
     pub msg: String,
@@ -690,8 +698,8 @@ impl Inner {
         // A module on a socket line (Octopus, Manta) is sampled like a
         // driver on a shared bus: the device reads socket lines during
         // motion with the stop armed, and every write here (setup and
-        // restore, `set_homing_drive`) runs with the motor released and
-        // idle, which the device requires on both (docs/tmc2209.md
+        // restore, `set_homing_drive`) runs with the motor idle (enabled
+        // or not), which the device requires on both (docs/tmc2209.md
         // "Socket lines").
         let s = cfg.steppers[st.stepper].clone();
         let Some(es) = ac.endstop.clone() else {

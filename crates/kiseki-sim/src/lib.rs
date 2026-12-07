@@ -598,6 +598,9 @@ pub struct SimOutputs {
     pub enabled: Vec<bool>,
     /// The driver was enabled at some point since boot, per motor.
     pub ever_enabled: Vec<bool>,
+    /// Driver releases (enabled -> disabled transitions) since boot, per
+    /// motor.
+    pub releases: Vec<u32>,
     /// The device tick at which each message restarted the host-loss
     /// timer, in order, when [`SimConfig::record_host_heard`] is on (what
     /// the firmware's `heard` word held: a restart seen once per service).
@@ -632,6 +635,7 @@ impl SimOutputs {
             toggles: Vec::new(),
             enabled: vec![false; motors],
             ever_enabled: vec![false; motors],
+            releases: vec![0; motors],
             step_log: Vec::new(),
             host_heard_log: Vec::new(),
             segment_log: Vec::new(),
@@ -1164,12 +1168,20 @@ impl StepOutput for SimHal {
             // As the bench firmware: the enable pin is never written.
             return;
         }
-        if let Ok(mut o) = self.outputs.lock()
-            && let Some(e) = o.enabled.get_mut(usize::from(motor))
-        {
-            *e = on;
-            if on && let Some(v) = o.ever_enabled.get_mut(usize::from(motor)) {
-                *v = true;
+        if let Ok(mut g) = self.outputs.lock() {
+            let o = &mut *g;
+            let i = usize::from(motor);
+            if let Some(e) = o.enabled.get_mut(i) {
+                if *e
+                    && !on
+                    && let Some(n) = o.releases.get_mut(i)
+                {
+                    *n += 1;
+                }
+                *e = on;
+                if on && let Some(v) = o.ever_enabled.get_mut(i) {
+                    *v = true;
+                }
             }
         }
         if let Ok(mut t) = self.tmc.lock()

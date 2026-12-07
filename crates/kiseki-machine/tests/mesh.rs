@@ -499,12 +499,16 @@ fn split_points_do_not_slow_a_long_move() {
             m.wait_idle().unwrap();
             h.join().unwrap()
         });
-        // Speed over 5 ms windows inside the cruise (well past the
-        // acceleration ramps: 150 mm/s at 3000 mm/s^2 takes 3.75 mm).
+        // Speed over 20 ms windows inside the cruise (well past the
+        // acceleration ramps: 150 mm/s at 3000 mm/s^2 takes 3.75 mm). The
+        // sampled positions are quantised to a microstep of each motor, so
+        // a window's distance is off by up to about 0.018 mm: 20 ms keeps
+        // that below 1 mm/s (5 ms windows read up to 2.5 mm/s low or high,
+        // depending on where the samples fall).
         let mut lo = f64::INFINITY;
-        for w in samples.windows(6) {
+        for w in samples.windows(21) {
             let (t0, a) = w[0];
-            let (t1, b) = w[5];
+            let (t1, b) = w[20];
             if a[0] < 40.0 || b[0] > 260.0 {
                 continue;
             }
@@ -524,8 +528,8 @@ fn split_points_do_not_slow_a_long_move() {
         1.0 / spm(&cfg, Axis::X)
     );
     assert!(pieces >= 4, "{pieces}");
-    // 5 ms windows, positions to a microstep: about 0.1 mm/s of noise.
-    assert!(with >= without - 0.5, "{with} vs {without}");
+    // 20 ms windows, positions to a microstep: up to about 1 mm/s of noise.
+    assert!(with >= without - 1.0, "{with} vs {without}");
     assert!(with >= 0.99 * feed, "{with}");
     m.shutdown().unwrap();
     sim.stop();

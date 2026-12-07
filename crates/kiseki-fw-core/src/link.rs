@@ -65,6 +65,16 @@ struct PendingDriver {
     hdr: Header,
     job: DriverJob,
     taken: bool,
+    /// A write accepted on an enabled (idle) motor: a retune of a
+    /// configured driver, which keeps the motor configured if it is
+    /// still enabled when the write finishes.
+    retune: bool,
+    /// The session ended while the bus task held this write
+    /// ([`LinkCore::cancel_driver_job`]; a taken read is dropped instead):
+    /// it stays here, so the write
+    /// still counts as pending (enable and start refused, `Busy`), until
+    /// the bus task finishes it, which then sends no reply.
+    orphaned: bool,
 }
 
 /// Any of the three enqueue requests, normalised.
@@ -1153,7 +1163,31 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
 
     fn motor_active(p: &LinkPort<'_, M, Q>, motor: u8) -> bool {
         let i = usize::from(motor);
-        i < M && (p.mw().status(i) & ENABLED != 0 || Self::busy(p, i))
+        i < M && (Self::motor_enabled(p, i) || Self::busy(p, i))
+    }
+
+    fn motor_enabled(p: &LinkPort<'_, M, Q>, i: usize) -> bool {
+        i < M && p.mw().status(i) & ENABLED != 0
+    }
+
+    /// The registers a write may change on an enabled motor at standstill
+    /// (user decision 2026-12-06: current and chopper without a release).
+    /// Left out: VACTUAL (it turns the motor without a stream), SLAVECONF
+    /// (bus timing), OTP_PROG and FACTORY_CONF (permanent fuses, clock
+    /// trim), and the read-only registers. MRES in CHOPCONF must not
+    /// change on an energised motor (the rotor would jump to the nearest
+    /// position of the new resolution): the host guards that
+    /// (docs/tmc2209.md "Changing the drive of an enabled motor").
+    fn retune_register(kind: DriverKind, reg: u8) -> bool {
+        match kind {
+            // GCONF, GSTAT, IHOLD_IRUN, TPOWERDOWN, TPWMTHRS, TCOOLTHRS,
+            // SGTHRS, COOLCONF, CHOPCONF, PWMCONF (TMC2209 datasheet Rev.
+            // 1.09 pp. 23-37).
+            DriverKind::Tmc2209 => matches!(
+                reg,
+                0x00 | 0x01 | 0x10 | 0x11 | 0x13 | 0x14 | 0x40 | 0x42 | 0x6C | 0x70
+            ),
+        }
     }
 
     fn driver_info<H: LinkHal>(&self, hal: &H, motor: u8) -> DriverInfoResult {
@@ -1236,7 +1270,15 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         if r.reg > 0x7F {
             return Err(DriverError::BadRegister);
         }
-        if r.write.is_some() && Self::motor_active(p, r.motor) {
+        // Writes: refused while the motor moves (a stream queued or
+        // running); on an enabled motor at standstill only to the retune
+        // registers (user decision 2026-12-06), which keep it configured.
+        let i = usize::from(r.motor);
+        let retune = r.write.is_some() && Self::motor_enabled(p, i);
+        if r.write.is_some() && Self::busy(p, i) {
+            return Err(DriverError::MotorActive);
+        }
+        if retune && !Self::retune_register(driver.kind, r.reg) {
             return Err(DriverError::MotorActive);
         }
         if self.driver_job.is_some() {
@@ -1252,6 +1294,8 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 socket,
             },
             taken: false,
+            retune,
+            orphaned: false,
         });
         Ok(())
     }
@@ -1268,15 +1312,36 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
     pub(crate) fn finish_driver_job(
         &mut self,
         result: Result<u32, DriverError>,
+        p: &LinkPort<'_, M, Q>,
         out: &mut impl Outbox,
     ) {
         let Some(j) = self.driver_job.filter(|j| j.taken) else {
             return;
         };
         self.driver_job = None;
+        let i = usize::from(j.job.motor);
+        if j.orphaned {
+            // The session that asked for it is gone: no reply, and a write
+            // (landed or not, nobody verifies it) leaves the driver in an
+            // unknown state: unconfigured, and not counted as written.
+            if j.job.write.is_some()
+                && let Some(m) = self.motors.get_mut(i)
+            {
+                m.wrote = false;
+                m.configured = false;
+            }
+            return;
+        }
+        // A retune keeps the motor configured only while it stays enabled
+        // (the host checks IFCNT after each write and, on a failure after
+        // the first write, marks the motor unconfigured, which releases
+        // it: `tmc2209::retune_motor`). Released in between (host, fault):
+        // a new configuration, as for any write on a released motor.
+        let retune = j.retune && Self::motor_enabled(p, i);
         if result.is_ok()
             && j.job.write.is_some()
-            && let Some(m) = self.motors.get_mut(usize::from(j.job.motor))
+            && !retune
+            && let Some(m) = self.motors.get_mut(i)
         {
             m.wrote = true;
             m.configured = false;
@@ -1285,8 +1350,22 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         self.reply(out, &j.hdr, DriverRegEp::RESP_ID, &res);
     }
 
+    /// Session end: a job not yet taken is dropped, and so is a read the
+    /// bus task holds (it changes nothing in the driver, and the next
+    /// session's request is accepted at once, ksk-1kvk). A write the bus
+    /// task holds is kept as orphaned until [`Self::finish_driver_job`], so
+    /// it still blocks enables and stream starts and its finish leaves the
+    /// motor unconfigured.
+    ///
+    /// The late finish of a dropped read is a no-op: one bus task serves
+    /// every driver job, one at a time, so while it still runs the read the
+    /// slot is empty or holds a job not yet taken, which
+    /// [`Self::finish_driver_job`] ignores.
     pub(crate) fn cancel_driver_job(&mut self) {
-        self.driver_job = None;
+        match &mut self.driver_job {
+            Some(j) if j.taken && j.job.write.is_some() => j.orphaned = true,
+            _ => self.driver_job = None,
+        }
     }
 
     fn driver_configured<H: LinkHal>(
@@ -1424,7 +1503,8 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 }
             }
         }
-        let gated = self.gated(hal, r.motor);
+        // A pending register write counts as gated for a start (below).
+        let gated = self.gated(hal, r.motor) || self.write_pending(r.motor);
         let now = hal.now();
         let max_order = self.cfg.max_segment_order;
         if i >= M {
@@ -1453,6 +1533,10 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         if r.start.is_some() && !idle {
             return Err(EnqueueError::BadStart);
         }
+        // A register write pending on the motor (a retune of an enabled
+        // motor): no stream may start under it, the write must land at
+        // standstill. No `Busy` on the wire: refused as unconfigured, the
+        // host never sends a start with its own write outstanding.
         if r.start.is_some() && gated {
             return Err(EnqueueError::DriverUnconfigured);
         }

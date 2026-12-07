@@ -70,7 +70,8 @@ fn sensorless_homing_halted_from_outside_faults_and_says_so() {
     sim.device(0).tmc().lock().unwrap().chips[0].stall_fault = kiseki_sim::StallFault::NeverStalls;
     let r = home_and_halt(&m, &sim, Axis::X, 0, Duration::from_millis(1000));
     assert_halted_report(r, &m);
-    // The fault path restored SpreadCycle and did not re-enable the motor.
+    // The fault path restored SpreadCycle; the homing released nothing
+    // (ksk-k5sd).
     let g: Vec<u32> = {
         let t = sim.device(0).tmc();
         let t = t.lock().unwrap();
@@ -82,7 +83,7 @@ fn sensorless_homing_halted_from_outside_faults_and_says_so() {
             .collect()
     };
     assert!(g.last().unwrap() & (1 << 2) != 0, "restored: {g:x?}");
-    assert!(!sim.device(0).outputs().enabled[0], "not re-enabled");
+    assert_eq!(sim.device(0).outputs().releases[0], 0, "never released");
     drop(m);
     sim.stop();
 }

@@ -172,6 +172,9 @@ pub struct SimTmc2209 {
     /// Bus fault to switch to the first time DIAG reports a stall (to fail
     /// the register traffic that follows the homing approach).
     pub fault_after_stall: Option<TmcFault>,
+    /// Lose (neither apply nor count) the next write datagram that arrives
+    /// once [`Self::writes`] holds this many writes; one-shot.
+    pub lose_write_at: Option<usize>,
     /// A latched driver error: DIAG high while enabled.
     error_latched: bool,
     /// DRV_STATUS error bits of the latched error.
@@ -225,6 +228,7 @@ impl SimTmc2209 {
             tstep: TSTEP_STANDSTILL,
             error_when_moving: None,
             fault_after_stall: None,
+            lose_write_at: None,
             error_latched: false,
             drv_error_bits: 0,
             sg_result: 0,
@@ -416,7 +420,9 @@ impl SimTmc2209 {
                 reg,
                 value,
             } if address == self.address => {
-                if self.fault != TmcFault::DropWrites {
+                if self.lose_write_at == Some(self.writes.len()) {
+                    self.lose_write_at = None;
+                } else if self.fault != TmcFault::DropWrites {
                     self.write(reg, value);
                 }
                 None

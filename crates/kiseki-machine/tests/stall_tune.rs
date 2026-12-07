@@ -170,6 +170,7 @@ fn shared_uart_tune_samples_at_speed_and_restores_the_drivers() {
     let i = irun_writes(&sim, X);
     assert_eq!(&i[before.0..], [cs(0.4), cs(0.58)]);
     assert!(sim.device(0).outputs().enabled[X]);
+    assert_eq!(sim.device(0).outputs().releases[X], 0, "never released");
     assert!(!m.homed()[0], "the axis is unhomed after the helper");
     assert_eq!(m.state(), State::Ready);
     drop(m);
@@ -220,7 +221,8 @@ fn a_stall_at_the_end_stops_the_move_and_gives_no_suggestion() {
 }
 
 /// Abort mid-move: Faulted (abort is a fault, as for homing), the drivers
-/// restored to SpreadCycle and the run current, the motor not re-enabled.
+/// restored to SpreadCycle and the run current, the motor never released
+/// by the helper (ksk-k5sd).
 #[test]
 fn abort_mid_move_restores_the_drivers() {
     let cfg = ender("tune-abort", true, true);
@@ -237,7 +239,7 @@ fn abort_mid_move_restores_the_drivers() {
     let g = gconf_writes(&sim, X);
     assert!(g.last().unwrap() & SPREAD != 0, "{g:x?}");
     assert_eq!(irun_writes(&sim, X).last(), Some(&cs(0.58)));
-    assert!(!sim.device(0).outputs().enabled[X], "not re-enabled");
+    assert_eq!(sim.device(0).outputs().releases[X], 0, "never released");
     // Restores succeeded: recovery does not demand a new driver setup.
     assert_ne!(m.recover().unwrap(), State::Connected);
     drop(m);
@@ -259,7 +261,7 @@ fn a_device_fault_mid_move_restores_the_drivers() {
     let g = gconf_writes(&sim, X);
     assert!(g.last().unwrap() & SPREAD != 0, "{g:x?}");
     assert_eq!(irun_writes(&sim, X).last(), Some(&cs(0.58)));
-    assert!(!sim.device(0).outputs().enabled[X], "not re-enabled");
+    assert_eq!(sim.device(0).outputs().releases[X], 0, "never released");
     drop(m);
     sim.stop();
 }
@@ -686,7 +688,7 @@ fn trident_a_stall_at_the_end_stops_both_belt_motors() {
 }
 
 /// A device fault mid-move on the Trident (a thermistor opens): Faulted,
-/// both belt drivers restored over their socket lines, not re-enabled.
+/// both belt drivers restored over their socket lines, never released.
 #[test]
 fn trident_a_device_fault_mid_move_restores_both_belt_drivers() {
     let cfg = trident();
@@ -710,7 +712,7 @@ fn trident_a_device_fault_mid_move_restores_both_belt_drivers() {
     let out = sim.device(0).outputs();
     for i in [a, b] {
         assert_eq!(irun_writes(&sim, i).last(), Some(&cs(0.85)), "motor {i}");
-        assert!(!out.enabled[i], "motor {i} not re-enabled");
+        assert_eq!(out.releases[i], 0, "motor {i} never released");
     }
     drop(m);
     sim.stop();
@@ -740,7 +742,7 @@ fn trident_a_slow_bus_skips_the_sg_result_reads() {
 }
 
 /// Abort mid-move on the Trident: Faulted, both belt drivers restored over
-/// their socket lines (SpreadCycle, run current), not re-enabled.
+/// their socket lines (SpreadCycle, run current), never released.
 #[test]
 fn trident_abort_mid_move_restores_both_belt_drivers() {
     let cfg = trident();
@@ -761,7 +763,7 @@ fn trident_abort_mid_move_restores_both_belt_drivers() {
     let out = sim.device(0).outputs();
     for i in [a, b] {
         assert_eq!(irun_writes(&sim, i).last(), Some(&cs(0.85)), "motor {i}");
-        assert!(!out.enabled[i], "motor {i} not re-enabled");
+        assert_eq!(out.releases[i], 0, "motor {i} never released");
     }
     assert_ne!(m.recover().unwrap(), State::Connected);
     drop(m);

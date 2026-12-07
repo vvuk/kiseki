@@ -536,9 +536,11 @@ fn configuration_gate() {
             .unwrap()
             .configured
     );
-    // Enabled: writes and "done" refused, reads allowed.
+    // Enabled at standstill: a retune write is accepted and keeps the
+    // motor configured; "done" refused; reads allowed.
     enable(&mut d, 0, true).unwrap();
-    assert_eq!(write_reg(&mut d, 0x10, 0), Err(DriverError::MotorActive));
+    assert_eq!(write_reg(&mut d, 0x10, 0), Ok(0));
+    assert!(info(&mut d, 0).unwrap().configured, "retune keeps it");
     assert_eq!(
         set_configured(&mut d, 0, true),
         Err(DriverError::MotorActive)
@@ -557,8 +559,9 @@ fn configuration_gate() {
     );
     assert!(d.take_driver_job().is_some(), "read accepted while enabled");
     d.finish_driver_job(Ok(0x2100_0000), &mut o);
-    // Moving: unconfigure refused too.
+    // Moving: writes refused, unconfigure refused too.
     assert!(start(&mut d, 0, 1000).is_ok());
+    assert_eq!(write_reg(&mut d, 0x10, 0), Err(DriverError::MotorActive));
     assert_eq!(
         set_configured(&mut d, 0, false),
         Err(DriverError::MotorActive)
@@ -789,7 +792,8 @@ fn socket_attach_refusals() {
 
 /// Socket jobs follow the board-bus rules alone (ksk-exc3: the line is
 /// timed by DMA, nothing is masked): reads while every motor moves,
-/// writes refused only while their own motor is enabled or moving.
+/// writes refused only while their own motor moves (on an enabled idle
+/// motor: the retune registers, ksk-k5sd).
 #[test]
 fn socket_reads_run_during_motion_and_writes_follow_the_board_bus_rule() {
     let mut d = dev();
@@ -811,8 +815,14 @@ fn socket_reads_run_during_motion_and_writes_follow_the_board_bus_rule() {
     assert!(job.is_some_and(|j| j.socket));
     // The write cleared the configured flag (as on the board bus).
     assert_eq!(set_configured(&mut d, 1, true), Ok(()));
-    // The socket motor itself enabled and moving: reads yes, writes no.
+    // The socket motor enabled at standstill: a retune write (GCONF) goes
+    // through and keeps it configured, as on the board bus.
     assert_eq!(enable(&mut d, 1, true).map(|a| a.enabled), Ok(true));
+    let (r, job) = reg_on(&mut d, 1, Some(0x1C4));
+    assert_eq!(r, Ok(0x1C4));
+    assert!(job.is_some_and(|j| j.socket));
+    assert_eq!(info(&mut d, 1).map(|i| i.configured), Ok(true));
+    // Enabled and moving: reads yes, writes no.
     assert!(start(&mut d, 1, 100_000).is_ok());
     assert_eq!(reg_on(&mut d, 1, None).0, Ok(7));
     let (r, job) = reg_on(&mut d, 1, Some(0x10));
@@ -987,4 +997,205 @@ fn a_session_end_during_a_socket_job_leaves_the_link_answering() {
     let (seq, r) = o.one::<DriverRegResult>(DriverRegEp::RESP_ID);
     assert_eq!(r, Ok(7));
     assert_eq!(seq, VarSeq::Seq1(2));
+}
+
+/// A session ends while the bus task writes a retune register of an
+/// enabled motor: the job stays pending (orphaned) until the bus task
+/// finishes it, so no stream start or enable gets in under the write, and
+/// the finished write (unverified) leaves the motor unconfigured.
+#[test]
+fn an_orphaned_write_stays_pending_until_the_bus_task_finishes() {
+    let mut d = dev();
+    configure(&mut d);
+    enable(&mut d, 0, true).unwrap();
+    let mut o = out();
+    send(
+        &mut d,
+        &mut o,
+        DriverRegEp::REQ_ID,
+        6,
+        &DriverReg {
+            motor: 0,
+            reg: 0x6C,
+            write: Some(5),
+        },
+    );
+    let job = d.take_driver_job().unwrap();
+    d.cancel_driver_job();
+    assert_eq!(
+        start(&mut d, 0, 1000),
+        Err(EnqueueError::DriverUnconfigured),
+        "no start under the orphaned write"
+    );
+    assert_eq!(enable(&mut d, 0, false).map(|a| a.enabled), Ok(false));
+    assert_eq!(enable(&mut d, 0, true), Err(EnableError::DriverBusy));
+    assert_eq!(write_reg(&mut d, 0x10, 1), Err(DriverError::Busy));
+    assert_eq!(d.take_driver_job(), None);
+    d.finish_driver_job(Ok(job.write.unwrap()), &mut o);
+    assert!(o.0.is_empty(), "no reply to the old session");
+    assert!(!info(&mut d, 0).unwrap().configured);
+    assert_eq!(
+        set_configured(&mut d, 0, true),
+        Err(DriverError::NotWritten)
+    );
+    assert_eq!(enable(&mut d, 0, true), Err(EnableError::NotConfigured));
+    // Still enabled when it finishes: unconfigured too, so no start.
+    configure(&mut d);
+    enable(&mut d, 0, true).unwrap();
+    send(
+        &mut d,
+        &mut o,
+        DriverRegEp::REQ_ID,
+        7,
+        &DriverReg {
+            motor: 0,
+            reg: 0x10,
+            write: Some(5),
+        },
+    );
+    let job = d.take_driver_job().unwrap();
+    d.cancel_driver_job();
+    d.finish_driver_job(Ok(job.write.unwrap()), &mut o);
+    assert!(o.0.is_empty());
+    assert!(!info(&mut d, 0).unwrap().configured);
+    assert_eq!(
+        start(&mut d, 0, 1000),
+        Err(EnqueueError::DriverUnconfigured)
+    );
+    // A job not yet taken is simply dropped.
+    assert_eq!(set_configured(&mut d, 0, false), Ok(()));
+    send(
+        &mut d,
+        &mut o,
+        DriverRegEp::REQ_ID,
+        8,
+        &DriverReg {
+            motor: 0,
+            reg: 0x10,
+            write: Some(5),
+        },
+    );
+    d.cancel_driver_job();
+    assert_eq!(d.take_driver_job(), None);
+    assert_eq!(write_reg(&mut d, 0x10, 2), Ok(2));
+}
+
+/// A session ends while the bus task reads a register of a configured,
+/// enabled motor: the read is dropped at once (not orphaned), so stream
+/// starts and the next session's requests go through, the motor stays
+/// configured, and the read's late finish sends nothing, changes nothing
+/// and leaves the next job in place.
+#[test]
+fn a_session_end_during_a_taken_read_blocks_nothing() {
+    let mut d = dev();
+    configure(&mut d);
+    enable(&mut d, 0, true).unwrap();
+    let mut o = out();
+    send(
+        &mut d,
+        &mut o,
+        DriverRegEp::REQ_ID,
+        6,
+        &DriverReg {
+            motor: 0,
+            reg: 0x6F,
+            write: None,
+        },
+    );
+    let old = d.take_driver_job().unwrap();
+    assert!(old.write.is_none());
+    d.cancel_driver_job();
+    assert!(info(&mut d, 0).unwrap().configured);
+    assert!(
+        enable(&mut d, 0, true).unwrap().enabled,
+        "enable not DriverBusy"
+    );
+    assert!(start(&mut d, 0, 1000).is_ok(), "a start is not refused");
+    // The next session's request is accepted, not Busy (a read: the motor
+    // now has a stream).
+    send(
+        &mut d,
+        &mut o,
+        DriverRegEp::REQ_ID,
+        7,
+        &DriverReg {
+            motor: 0,
+            reg: 0x6F,
+            write: None,
+        },
+    );
+    assert!(o.0.is_empty(), "accepted, no reply yet");
+    // The old read ends now: no reply, the motor still configured, the new
+    // read still pending and answered with its own seq.
+    d.finish_driver_job(Ok(0xDEAD), &mut o);
+    assert!(o.0.is_empty(), "nothing of the old session");
+    assert!(info(&mut d, 0).unwrap().configured);
+    let new = d.take_driver_job().expect("the new job is still pending");
+    assert_eq!((new.motor, new.write), (0, None));
+    d.finish_driver_job(Ok(3), &mut o);
+    let (seq, r) = o.one::<DriverRegResult>(DriverRegEp::RESP_ID);
+    assert_eq!(r, Ok(3));
+    assert_eq!(seq, VarSeq::Seq1(7));
+    assert!(info(&mut d, 0).unwrap().configured);
+}
+
+/// ksk-k5sd (user decision 2026-12-06): on an enabled motor at standstill
+/// only the retune registers may be written; a write released in between
+/// starts a new configuration; no stream starts under a pending write.
+#[test]
+fn enabled_idle_writes_are_retunes_of_the_allowed_registers() {
+    let mut d = dev();
+    configure(&mut d);
+    enable(&mut d, 0, true).unwrap();
+    // The retune set: GCONF, GSTAT, IHOLD_IRUN, TPOWERDOWN, TPWMTHRS,
+    // TCOOLTHRS, SGTHRS, COOLCONF, CHOPCONF, PWMCONF.
+    for reg in [0x00, 0x01, 0x10, 0x11, 0x13, 0x14, 0x40, 0x42, 0x6C, 0x70] {
+        assert_eq!(write_reg(&mut d, reg, 1), Ok(1), "reg {reg:#x}");
+    }
+    // Outside it: SLAVECONF, OTP_PROG, FACTORY_CONF, VACTUAL (turns the
+    // motor by itself), read-only registers.
+    for reg in [0x02, 0x03, 0x04, 0x07, 0x22, 0x6A, 0x6F] {
+        assert_eq!(
+            write_reg(&mut d, reg, 1),
+            Err(DriverError::MotorActive),
+            "reg {reg:#x}"
+        );
+    }
+    assert!(info(&mut d, 0).unwrap().configured);
+    assert!(d.motor_enabled(0), "never released");
+    // Released: every register again, and a write is a new configuration.
+    enable(&mut d, 0, false).unwrap();
+    assert_eq!(write_reg(&mut d, 0x22, 0), Ok(0));
+    assert!(!info(&mut d, 0).unwrap().configured);
+    assert_eq!(set_configured(&mut d, 0, true), Ok(()));
+    enable(&mut d, 0, true).unwrap();
+    // A retune pending: no stream start under it; enable is a no-op.
+    let mut o = out();
+    send(
+        &mut d,
+        &mut o,
+        DriverRegEp::REQ_ID,
+        6,
+        &DriverReg {
+            motor: 0,
+            reg: 0x10,
+            write: Some(5),
+        },
+    );
+    assert_eq!(
+        start(&mut d, 0, 1000),
+        Err(EnqueueError::DriverUnconfigured)
+    );
+    let job = d.take_driver_job().unwrap();
+    // Released while the write runs (host or fault): the write counts as
+    // a new configuration, the motor is unconfigured.
+    assert_eq!(enable(&mut d, 0, false).map(|a| a.enabled), Ok(false));
+    d.finish_driver_job(Ok(job.write.unwrap()), &mut o);
+    assert!(!info(&mut d, 0).unwrap().configured);
+    assert_eq!(enable(&mut d, 0, true), Err(EnableError::NotConfigured));
+    assert_eq!(set_configured(&mut d, 0, true), Ok(()));
+    // A finished retune lets the stream start.
+    enable(&mut d, 0, true).unwrap();
+    assert_eq!(write_reg(&mut d, 0x10, 6), Ok(6));
+    assert!(start(&mut d, 0, 1000).is_ok());
 }

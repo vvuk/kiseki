@@ -225,7 +225,7 @@ fn enable_gates_streams() {
 }
 
 #[test]
-fn setup_refuses_active_motor_and_device_refuses_writes() {
+fn setup_refuses_active_motor_and_device_gates_writes() {
     let (mut c, _sim, tmc) = setup();
     let s = Settings::new(0.11, 0.5);
     // Invalid settings: nothing touches the bus.
@@ -244,9 +244,11 @@ fn setup_refuses_active_motor_and_device_refuses_writes() {
         Err(HostError::DriverCheck(m)) => assert!(m.contains("enabled"), "{m}"),
         other => panic!("{other:?}"),
     }
-    // Device check, bypassing the host library.
+    // Device check, bypassing the host library: on the enabled idle motor
+    // a retune register is writable (ksk-k5sd), VACTUAL is not.
+    c.write_driver_reg(0, reg::GCONF, 0x1C0).unwrap();
     assert!(matches!(
-        c.write_driver_reg(0, reg::GCONF, 0),
+        c.write_driver_reg(0, 0x22, 0),
         Err(HostError::Driver(DriverError::MotorActive))
     ));
     assert!(matches!(
@@ -280,4 +282,132 @@ fn driver_reset_unconfigures() {
         c.enable_motor(1, true),
         Err(HostError::NotConfigured(1))
     ));
+}
+
+/// ksk-k5sd: the current and the chopper change on an enabled motor
+/// without a release; the motor stays configured; refused while it moves.
+#[test]
+fn retune_changes_current_and_chopper_on_an_enabled_motor() {
+    let (mut c, sim, tmc) = setup();
+    let cfg = Settings {
+        chopper: Chopper::SpreadCycle,
+        ..Settings::new(0.11, 1.2)
+    };
+    tmc2209::setup(&mut c, 0, &cfg).unwrap();
+    c.enable_motor(0, true).unwrap();
+    let homing = Settings {
+        chopper: Chopper::StealthChop,
+        tpwmthrs: Some(tmc2209::Tpwmthrs::Zero),
+        ..Settings::new(0.11, 0.4)
+    };
+    let r = tmc2209::retune_motor(&mut c, 0, &cfg, &homing).unwrap();
+    assert!(r.settle);
+    let chip = |t: &Arc<Mutex<SimTmcBus>>, reg: u8| t.lock().unwrap().chips[0].raw(reg);
+    let want = tmc2209::registers(&homing, chip(&tmc, reg::CHOPCONF)).unwrap();
+    assert_eq!(chip(&tmc, reg::IHOLD_IRUN), want.ihold_irun);
+    assert_eq!(chip(&tmc, reg::GCONF), want.gconf);
+    assert_eq!(chip(&tmc, reg::TPWMTHRS), 0);
+    assert!(sim.outputs().enabled[0]);
+    assert_eq!(sim.outputs().releases[0], 0, "never released");
+    assert!(c.driver_info(0).unwrap().unwrap().configured);
+    // Back, still enabled.
+    let restore = Settings {
+        tpwmthrs: Some(tmc2209::Tpwmthrs::OtpDefault),
+        ..cfg
+    };
+    let r = tmc2209::retune_motor(&mut c, 0, &homing, &restore).unwrap();
+    assert!(!r.settle);
+    let want = tmc2209::registers(&cfg, chip(&tmc, reg::CHOPCONF)).unwrap();
+    assert_eq!(chip(&tmc, reg::IHOLD_IRUN), want.ihold_irun);
+    assert_eq!(chip(&tmc, reg::GCONF), want.gconf);
+    assert_eq!(sim.outputs().releases[0], 0);
+    // Moving: refused before the bus.
+    let now = c.request::<GetClock>(&()).unwrap().tick;
+    c.request::<StartStream>(&StreamStart {
+        motor: 0,
+        seq: 0,
+        start: now.wrapping_add(1_000_000),
+        end: true,
+        segment: WireSegment {
+            duration: 10,
+            d1: 0,
+            d2: 0,
+            d3: 0,
+        },
+    })
+    .unwrap()
+    .unwrap();
+    let e = tmc2209::retune_motor(&mut c, 0, &cfg, &homing).unwrap_err();
+    assert!(
+        !e.written && e.error.to_string().contains("moving"),
+        "{e:?}"
+    );
+    assert!(matches!(
+        c.write_driver_reg(0, reg::IHOLD_IRUN, 0),
+        Err(HostError::Driver(DriverError::MotorActive))
+    ));
+    c.halt().unwrap();
+    // A released motor: the writes are a new configuration, marked
+    // configured again afterwards.
+    c.enable_motor(0, false).unwrap();
+    tmc2209::retune_motor(&mut c, 0, &cfg, &homing).unwrap();
+    assert!(c.driver_info(0).unwrap().unwrap().configured);
+    assert!(c.enable_motor(0, true).unwrap().enabled);
+}
+
+/// Review finding 1 (ksk-k5sd): a write lost in the middle of a retune of
+/// an enabled motor. `retune` stops at the lost write and `retune_motor`
+/// marks the motor unconfigured, so the device releases it: a driver left
+/// between two settings never stays energised. Each write of the homing
+/// set-up order (current down across a vsense change, into StealthChop)
+/// and of the restore order lost in turn.
+#[test]
+fn retune_with_a_lost_write_releases_the_motor() {
+    let cfg = Settings {
+        chopper: Chopper::SpreadCycle,
+        ..Settings::new(0.11, 1.2)
+    };
+    let homing = Settings {
+        chopper: Chopper::StealthChop,
+        tpwmthrs: Some(tmc2209::Tpwmthrs::Zero),
+        ..Settings::new(0.11, 0.4)
+    };
+    let restore = Settings {
+        tpwmthrs: Some(tmc2209::Tpwmthrs::OtpDefault),
+        ..cfg
+    };
+    for (from, to, n) in [(cfg, homing, 4), (homing, restore, 4)] {
+        for k in 0..n {
+            let (mut c, sim, tmc) = setup();
+            tmc2209::setup(&mut c, 0, &cfg).unwrap();
+            c.enable_motor(0, true).unwrap();
+            if from == homing {
+                tmc2209::retune_motor(&mut c, 0, &cfg, &homing).unwrap();
+            }
+            let base = {
+                let mut t = tmc.lock().unwrap();
+                let b = t.chips[0].writes.len();
+                t.chips[0].lose_write_at = Some(b + k);
+                b
+            };
+            let e = tmc2209::retune_motor(&mut c, 0, &from, &to).unwrap_err();
+            let s = e.error.to_string();
+            assert!(
+                e.written && s.contains("lost") && s.contains("marked unconfigured and released"),
+                "write {k}: {e:?}"
+            );
+            assert_eq!(
+                tmc.lock().unwrap().chips[0].writes.len(),
+                base + k,
+                "write {k}: nothing written after the lost one"
+            );
+            assert!(!sim.outputs().enabled[0], "write {k}: released");
+            assert!(!tmc.lock().unwrap().chips[0].enabled);
+            assert_eq!(sim.outputs().releases[0], 1, "write {k}");
+            assert!(!c.driver_info(0).unwrap().unwrap().configured);
+            assert!(c.enable_motor(0, true).is_err(), "gated until set up again");
+            tmc2209::setup(&mut c, 0, &cfg).unwrap();
+            assert!(c.enable_motor(0, true).unwrap().enabled);
+        }
+    }
 }

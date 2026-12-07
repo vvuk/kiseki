@@ -28,9 +28,13 @@
 //! ([`StepOutput::driver`] is `Some`) starts unconfigured. Until
 //! `kiseki/driver/configured` marks it configured (accepted only after a
 //! successful register write), enable, stream start and group join are
-//! refused with `NotConfigured`. Register writes and the configured flag
-//! are refused while the motor is enabled or moving. Motors without a
-//! register bus are not gated.
+//! refused with `NotConfigured`. Register writes are refused while the
+//! motor moves (a stream queued or running); on an enabled motor at
+//! standstill they are accepted for the retune registers only (current,
+//! chopper, StallGuard; user decision 2026-12-06) and keep the motor
+//! configured, and no stream may start while such a write is pending.
+//! The configured flag is refused while the motor is enabled or moving.
+//! Motors without a register bus are not gated.
 //!
 //! Socket lines: a motor whose board socket has a dedicated single-wire
 //! line ([`StepOutput::comm_line`]) has no bus until the host attaches a
@@ -38,8 +42,8 @@
 //! fact); from then on it is gated exactly like a board driver, and its
 //! jobs carry [`DriverJob::socket`]. The board code times the line with
 //! timer-paced DMA and masks no interrupts for it, so a socket job follows
-//! the board-bus rules alone (reads at any time, writes refused while the
-//! motor is enabled or moving); `SocketBusy` is no longer produced (kept
+//! the board-bus rules alone (reads at any time, writes as on the board
+//! bus); `SocketBusy` is no longer produced (kept
 //! on the wire). Attaching is refused on an enabled or moving motor,
 //! so there is no window in which an attached, unconfigured motor is
 //! enabled.
@@ -943,7 +947,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// Finish the taken driver job and send its reply.
     pub fn finish_driver_job(&mut self, result: Result<u32, DriverError>, out: &mut impl Outbox) {
         let lp = self.sh.link();
-        self.l.finish_driver_job(result, out);
+        self.l.finish_driver_job(result, &lp, out);
         self.l.publish_gates(&self.hal, &lp);
     }
 

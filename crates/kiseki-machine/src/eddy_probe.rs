@@ -1198,6 +1198,12 @@ impl Inner {
         // 2026-12-02), or `home-max-approach` when set (never more).
         let unhomed_bound = unhomed_approach_bound(p.cfg.max_approach, full_travel);
         let floor = homed_approach_floor(trig);
+        let z_microstep = self
+            .kin
+            .axis_motors(axis)
+            .iter()
+            .map(|&i| 1.0 / self.motors[i].spm.abs())
+            .fold(1e-6, f64::max);
         let start_z = self.toolhead()[2];
         let mut prev = match start {
             MapHeight::Height(v) => Some(v),
@@ -1218,7 +1224,10 @@ impl Inner {
             } else {
                 unhomed_bound - ran
             };
-            if left <= 1e-6 {
+            // Less than a Z microstep left counts as none: a move that
+            // short runs one microstep or none (the position is quantised),
+            // below what the progress check can judge from the reading.
+            if left < z_microstep {
                 let msg = if known && ran == 0.0 {
                     return Err(self.homing_error(format!(
                         "the known Z {:.2} is at or below the approach floor {floor:.2} mm: {}",

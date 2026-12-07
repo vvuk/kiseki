@@ -691,6 +691,294 @@ where
     Ok(a)
 }
 
+/// A failed [`retune`].
+#[derive(Debug)]
+pub struct RetuneError {
+    /// A register write was attempted: the driver may be left between the
+    /// two settings, at the point where [`retune`] stopped (it checks IFCNT
+    /// after every write and writes nothing after a lost one, so the
+    /// current there is still at most the higher of old and new).
+    /// [`retune_motor`] then marks the motor unconfigured, which makes the
+    /// device release it.
+    pub written: bool,
+    /// What failed.
+    pub error: HostError,
+}
+
+impl RetuneError {
+    fn early(error: HostError) -> Self {
+        Self {
+            written: false,
+            error,
+        }
+    }
+    fn late(error: HostError) -> Self {
+        Self {
+            written: true,
+            error,
+        }
+    }
+}
+
+/// Result of [`retune`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Retuned {
+    /// The writes made, in order (register, value).
+    pub writes: Vec<(u8, u32)>,
+    /// Register values now in the driver.
+    pub registers: Registers,
+    /// The driver ends in StealthChop and its chopper or current changed:
+    /// StealthChop regulates its PWM to the run current at standstill
+    /// (automatic tuning AT#1, up to 130 ms with the motor standing,
+    /// datasheet Rev. 1.09 p. 38; at least 128 chopper periods stopped
+    /// after switching StealthChop on, p. 45), so the motor should stand
+    /// [`ENABLE_SETTLE`] before it moves.
+    pub settle: bool,
+    /// Status after the writes.
+    pub status: Status,
+}
+
+/// The `IHOLD_IRUN` value with each current scale (IRUN, IHOLD) the lower
+/// of `a`'s and `b`'s (IHOLDDELAY from `b`).
+fn ihold_irun_min(a: u32, b: u32) -> u32 {
+    let f = |v: u32, shift: u32| (v >> shift) & 0x1F;
+    (b & 0x000F_0000) | (f(a, 8).min(f(b, 8)) << 8) | f(a, 0).min(f(b, 0))
+}
+
+/// The writes that take a driver from `from` to `to` (both from
+/// [`registers`]; only GCONF, CHOPCONF, IHOLD_IRUN and TPWMTHRS differ).
+/// Order (docs/tmc2209.md "Changing the drive of an enabled motor"):
+///
+/// * Current, a pair (IHOLD_IRUN scales, CHOPCONF.vsense): first the
+///   scales lowered to the lower of old and new (vsense old: at most the
+///   old current), then CHOPCONF (vsense new, scales at most the new ones:
+///   at most the new current), then the scales to the new values. Steps
+///   that change nothing are left out (vsense unchanged: one IHOLD_IRUN
+///   write). No coil current between the writes exceeds the higher of the
+///   old and the new current, provided no write after a lost one is sent:
+///   [`retune`] checks IFCNT after every write and stops at the first lost
+///   one (a write landing on the wrong half of the pair could otherwise
+///   reach about 1.8 times the higher current).
+/// * Chopper: into StealthChop the current changes first (in SpreadCycle,
+///   which regulates the coil current cycle by cycle) and GCONF last;
+///   out of StealthChop GCONF first. With a chopper change TPWMTHRS is
+///   written while `en_SpreadCycle` = 1 (it has no effect then, p. 23):
+///   before GCONF into StealthChop, after it out of it. Without one it is
+///   written last, in whatever chopper the driver is in.
+fn retune_writes(
+    from: &Registers,
+    to: &Registers,
+    tpwmthrs: Option<u32>,
+    into_stealth: bool,
+) -> Vec<(u8, u32)> {
+    let mut w = Vec::new();
+    let gconf = from.gconf != to.gconf;
+    if gconf && !into_stealth {
+        w.push((reg::GCONF, to.gconf));
+        w.extend(tpwmthrs.map(|t| (reg::TPWMTHRS, t)));
+    }
+    let low = ihold_irun_min(from.ihold_irun, to.ihold_irun);
+    if low != from.ihold_irun {
+        w.push((reg::IHOLD_IRUN, low));
+    }
+    if from.chopconf != to.chopconf {
+        w.push((reg::CHOPCONF, to.chopconf));
+    }
+    if to.ihold_irun != low {
+        w.push((reg::IHOLD_IRUN, to.ihold_irun));
+    }
+    if gconf && into_stealth {
+        w.extend(tpwmthrs.map(|t| (reg::TPWMTHRS, t)));
+        w.push((reg::GCONF, to.gconf));
+    } else if !gconf {
+        w.extend(tpwmthrs.map(|t| (reg::TPWMTHRS, t)));
+    }
+    w
+}
+
+/// Change the current and the chopper of a driver set up with `from` to
+/// `to`, without a release: the device accepts these writes on an enabled
+/// motor at standstill (user decision 2026-12-06). Only the run/hold
+/// current, the chopper (GCONF.en_SpreadCycle, the CHOPCONF hysteresis)
+/// and TPWMTHRS may differ; anything else (microsteps above all: MRES must
+/// not change on an energised motor, the rotor would jump) is refused
+/// before the first write. Checks first that the driver is in `from`'s
+/// state (GCONF and CHOPCONF read back equal to `from`'s values, no reset
+/// flag), then writes in the order of [`retune_writes`], reading IFCNT
+/// after every write (IHOLD_IRUN is write-only) and stopping at the first
+/// write it did not count, then verifies as [`apply`] does: GCONF and
+/// CHOPCONF read back equal, status clean. Works on a released motor too.
+/// A failure after the first write leaves the driver where the sequence
+/// stopped: the caller must not keep the motor energised on it
+/// ([`retune_motor`] releases it).
+pub fn retune(
+    bus: &mut impl RegBus,
+    from: &Settings,
+    to: &Settings,
+) -> Result<Retuned, RetuneError> {
+    let e = RetuneError::early;
+    let fr = registers(from, 0).map_err(e)?;
+    let tr = registers(to, 0).map_err(e)?;
+    let mres = |c: u32| (c >> chopconf::MRES_SHIFT) & 0xF;
+    if mres(fr.chopconf) != mres(tr.chopconf) {
+        return Err(e(HostError::Invalid(format!(
+            "retune: microsteps {} -> {}: MRES must not change on an energised motor",
+            from.microsteps, to.microsteps
+        ))));
+    }
+    if fr.tpowerdown != tr.tpowerdown
+        || from.stall != to.stall
+        || (fr.chopconf ^ tr.chopconf) & chopconf::INTPOL != 0
+        || (fr.ihold_irun ^ tr.ihold_irun) & 0x000F_0000 != 0
+    {
+        return Err(e(HostError::Invalid(
+            "retune changes only the current, the chopper and TPWMTHRS".into(),
+        )));
+    }
+    let tpwmthrs = match to.tpwmthrs {
+        t if t == from.tpwmthrs => None,
+        None => None,
+        Some(Tpwmthrs::Zero) => Some(0),
+        Some(Tpwmthrs::OtpDefault) => Some(otp_tpwmthrs(bus.read(reg::OTP_READ).map_err(e)?)),
+    };
+    let st = status(bus).map_err(e)?;
+    if st.reset() {
+        return Err(e(HostError::DriverCheck(format!(
+            "driver reset since configuration (GSTAT {:#x}): set it up again",
+            st.gstat
+        ))));
+    }
+    st.check().map_err(e)?;
+    let chop_now = bus.read(reg::CHOPCONF).map_err(e)?;
+    let gconf_now = bus.read(reg::GCONF).map_err(e)?;
+    let fr = registers(from, chop_now).map_err(e)?;
+    let tr = registers(to, chop_now).map_err(e)?;
+    if chop_now != fr.chopconf || gconf_now != fr.gconf {
+        return Err(e(HostError::DriverCheck(format!(
+            "driver not in the expected state: GCONF {gconf_now:#x} (expected {:#x}), CHOPCONF {chop_now:#010x} (expected {:#010x})",
+            fr.gconf, fr.chopconf
+        ))));
+    }
+    let into_stealth = to.chopper == Chopper::StealthChop && from.chopper != Chopper::StealthChop;
+    let writes = retune_writes(&fr, &tr, tpwmthrs, into_stealth);
+    let before = bus.read(reg::IFCNT).map_err(e)? as u8;
+    let l = RetuneError::late;
+    // IFCNT after every write: a write sent after a lost one could land on
+    // the wrong half of the (IHOLD_IRUN, vsense) pair and overdrive the
+    // coils, so the sequence stops at the first shortfall.
+    for (k, &(a, v)) in writes.iter().enumerate() {
+        bus.write(a, v).map_err(l)?;
+        let after = bus.read(reg::IFCNT).map_err(l)? as u8;
+        let want = before.wrapping_add(k as u8 + 1);
+        if after != want {
+            return Err(l(HostError::DriverCheck(format!(
+                "write {} of {} (register {a:#04x}) lost: IFCNT {before} -> {after}, \
+                 expected {want}; retune stopped",
+                k + 1,
+                writes.len()
+            ))));
+        }
+    }
+    for (a, v) in [(reg::GCONF, tr.gconf), (reg::CHOPCONF, tr.chopconf)] {
+        let got = bus.read(a).map_err(l)?;
+        if got != v {
+            return Err(l(HostError::DriverCheck(format!(
+                "register {a:#04x} reads {got:#010x}, wrote {v:#010x}"
+            ))));
+        }
+    }
+    let st = status(bus).map_err(l)?;
+    if st.reset() {
+        return Err(l(HostError::DriverCheck(
+            "GSTAT.reset set after the retune: the driver reset".into(),
+        )));
+    }
+    st.check().map_err(l)?;
+    let changed =
+        fr.gconf != tr.gconf || fr.ihold_irun != tr.ihold_irun || fr.chopconf != tr.chopconf;
+    Ok(Retuned {
+        writes,
+        registers: tr,
+        settle: to.chopper == Chopper::StealthChop && changed,
+        status: st,
+    })
+}
+
+/// [`retune`] `motor`'s TMC2209 from `from` to `to` without releasing it:
+/// refused (before touching the bus) while the motor moves. Enabled, the
+/// device keeps the motor configured across the writes; released (or
+/// released while the writes ran), the writes are a new configuration and
+/// the motor is marked configured again afterwards, as [`setup`] does.
+///
+/// Any failure after the first write (`written`) marks the motor
+/// unconfigured on the device, which releases an enabled motor and gates
+/// it until it is set up again: a driver left between two settings never
+/// stays energised. If that request fails too (link gone), the device's
+/// host-loss timer releases the motor; the error says so.
+pub fn retune_motor<L: BlockingLink>(
+    client: &mut Client<L>,
+    motor: u8,
+    from: &Settings,
+    to: &Settings,
+) -> Result<Retuned, RetuneError>
+where
+    L::Error: std::fmt::Debug,
+{
+    let e = RetuneError::early;
+    let p = client
+        .request::<kiseki_proto::Position>(&kiseki_proto::GetPosition { motor })
+        .map_err(e)?
+        .map_err(|x| e(HostError::Invalid(format!("motor {motor}: {x:?}"))))?;
+    if p.moving {
+        return Err(e(HostError::DriverCheck(format!(
+            "motor {motor} is moving"
+        ))));
+    }
+    let r = retune(&mut MotorBus::new(client, motor).map_err(e)?, from, to).and_then(|r| {
+        let l = RetuneError::late;
+        let configured = client
+            .driver_info(motor)
+            .map_err(l)?
+            .is_some_and(|i| i.configured);
+        if !configured {
+            client.set_driver_configured(motor, true).map_err(l)?;
+        }
+        Ok(r)
+    });
+    match r {
+        Err(err) if err.written => Err(release_after(client, motor, err)),
+        r => r,
+    }
+}
+
+/// A [`retune_motor`] that failed after its first write: mark the motor
+/// unconfigured (the device releases it), and say so in the error.
+fn release_after<L: BlockingLink>(
+    client: &mut Client<L>,
+    motor: u8,
+    err: RetuneError,
+) -> RetuneError
+where
+    L::Error: std::fmt::Debug,
+{
+    let error = match client.set_driver_configured(motor, false) {
+        Ok(()) => HostError::DriverCheck(format!(
+            "motor {motor}: {}; driver left between two settings: marked unconfigured and \
+             released",
+            err.error
+        )),
+        Err(x) => HostError::DriverCheck(format!(
+            "motor {motor}: {}; driver left between two settings, and marking it \
+             unconfigured failed too ({x}): the device releases it when the host link times out",
+            err.error
+        )),
+    };
+    RetuneError {
+        written: true,
+        error,
+    }
+}
+
 /// [`setup`] every motor of the device that has a TMC2209 register bus
 /// with the same settings (plain STEP/DIR motors are skipped). For tests,
 /// the simulator and bench bring-up.
@@ -858,6 +1146,316 @@ mod tests {
         // keep bits 31..29 | MRES 0 | vsense 0 | TBL 2 | TOFF 5.
         assert_eq!(r.chopconf, 0xE001_0005);
         assert_eq!(r.ihold_irun, 0x0008_1409);
+    }
+
+    /// An in-memory TMC2209 for [`retune`]: registers, IFCNT, a write log
+    /// with the coil currents (run, hold) after each write.
+    struct Chip {
+        regs: std::collections::HashMap<u8, u32>,
+        ifcnt: u8,
+        writes: Vec<(u8, u32)>,
+        currents: Vec<(f64, f64)>,
+        /// Drop (not count) the write with this index.
+        lose: Option<usize>,
+    }
+
+    impl Chip {
+        fn set_up(s: &Settings) -> Self {
+            let r = registers(s, 0).unwrap();
+            let regs = [
+                (reg::GCONF, r.gconf),
+                (reg::CHOPCONF, r.chopconf),
+                (reg::IHOLD_IRUN, r.ihold_irun),
+                (reg::GSTAT, 0),
+                (reg::DRV_STATUS, 0),
+                (reg::OTP_READ, 2 << 13),
+            ];
+            Self {
+                regs: regs.into_iter().collect(),
+                ifcnt: 7,
+                writes: Vec::new(),
+                currents: Vec::new(),
+                lose: None,
+            }
+        }
+        fn current(&self, sense: f64) -> (f64, f64) {
+            let vsense = self.regs[&reg::CHOPCONF] & chopconf::VSENSE != 0;
+            let ii = self.regs[&reg::IHOLD_IRUN];
+            let i = |cs: u32| {
+                CurrentSetting {
+                    vsense,
+                    cs: (cs & 0x1F) as u8,
+                }
+                .irms(sense)
+            };
+            (i(ii >> 8), i(ii))
+        }
+    }
+
+    impl RegBus for Chip {
+        fn read(&mut self, reg: u8) -> Result<u32, HostError> {
+            if reg == reg::IFCNT {
+                return Ok(u32::from(self.ifcnt));
+            }
+            Ok(self.regs.get(&reg).copied().unwrap_or(0))
+        }
+        fn write(&mut self, reg: u8, value: u32) -> Result<(), HostError> {
+            let n = self.writes.len();
+            self.writes.push((reg, value));
+            if self.lose != Some(n) {
+                self.regs.insert(reg, value);
+                self.ifcnt = self.ifcnt.wrapping_add(1);
+            }
+            let c = self.current(SKR);
+            self.currents.push(c);
+            Ok(())
+        }
+    }
+
+    fn spread(mut s: Settings) -> Settings {
+        s.chopper = Chopper::SpreadCycle;
+        s
+    }
+
+    #[test]
+    fn retune_current_never_exceeds_the_higher_of_old_and_new() {
+        // Every pair of currents on a grid across both vsense ranges, both
+        // ways: the coil current (run and hold scale) after each write is
+        // at most the higher of the two settings, and the driver ends at
+        // the new setting.
+        let grid: Vec<f64> = (0..=34).map(|i| 0.1 + 0.045 * f64::from(i)).collect();
+        for &a in &grid {
+            for &b in &grid {
+                let from = Settings::new(SKR, a);
+                let to = Settings::new(SKR, b);
+                let mut chip = Chip::set_up(&from);
+                let r = retune(&mut chip, &from, &to).unwrap();
+                let (fr, tr) = (registers(&from, 0).unwrap(), registers(&to, 0).unwrap());
+                for (i, &(run, hold)) in chip.currents.iter().enumerate() {
+                    assert!(
+                        run <= fr.run_current.max(tr.run_current) + 1e-12
+                            && hold <= fr.hold_current.max(tr.hold_current) + 1e-12,
+                        "{a} -> {b}: write {i} {:x?}: {run} / {hold}",
+                        chip.writes
+                    );
+                }
+                assert_eq!(chip.regs[&reg::IHOLD_IRUN], tr.ihold_irun, "{a} -> {b}");
+                assert_eq!(chip.regs[&reg::CHOPCONF], tr.chopconf, "{a} -> {b}");
+                let vs = (fr.chopconf ^ tr.chopconf) & chopconf::VSENSE != 0;
+                assert!(chip.writes.len() <= if vs { 3 } else { 1 }, "{a} -> {b}");
+                assert_eq!(r.writes, chip.writes);
+                // StealthChop both: settle after any change.
+                assert_eq!(r.settle, !chip.writes.is_empty());
+            }
+        }
+        // Same vsense: one IHOLD_IRUN write, no CHOPCONF.
+        let from = Settings::new(SKR, 0.8);
+        let to = Settings::new(SKR, 0.4);
+        let mut chip = Chip::set_up(&from);
+        retune(&mut chip, &from, &to).unwrap();
+        assert_eq!(chip.writes.len(), 1);
+        assert_eq!(chip.writes[0].0, reg::IHOLD_IRUN);
+        // 1.2 A (vsense 0, CS 20) -> 0.4 A (vsense 1, CS 12): scales down
+        // first, then vsense; no third write (12 <= 20).
+        let from = Settings::new(SKR, 1.2);
+        let to = Settings::new(SKR, 0.4);
+        let mut chip = Chip::set_up(&from);
+        retune(&mut chip, &from, &to).unwrap();
+        let w: Vec<u8> = chip.writes.iter().map(|w| w.0).collect();
+        assert_eq!(w, [reg::IHOLD_IRUN, reg::CHOPCONF]);
+        // And back: vsense first (scales at the lower), then the scales up.
+        let mut chip = Chip::set_up(&to);
+        retune(&mut chip, &to, &from).unwrap();
+        let w: Vec<u8> = chip.writes.iter().map(|w| w.0).collect();
+        assert_eq!(w, [reg::CHOPCONF, reg::IHOLD_IRUN]);
+    }
+
+    /// Review finding 1 (ksk-k5sd): a lost write (bad CRC on the wire) in
+    /// the middle of a retune. `retune` reads IFCNT after every write and
+    /// stops at the first shortfall, so no write lands on the wrong half
+    /// of the (IHOLD_IRUN, vsense) pair: for every pair of currents on the
+    /// grid, both chopper directions, and each write of the order lost in
+    /// turn, the coil current never exceeds the higher of old and new and
+    /// nothing is written after the lost write.
+    #[test]
+    fn retune_with_a_lost_write_stops_there_and_never_overdrives() {
+        let grid: Vec<f64> = (0..=34).map(|i| 0.1 + 0.045 * f64::from(i)).collect();
+        let stall = Some(Stall {
+            sgthrs: 80,
+            tcoolthrs: 400,
+        });
+        let mut pairs = Vec::new();
+        for &a in &grid {
+            for &b in &grid {
+                pairs.push((Settings::new(SKR, a), Settings::new(SKR, b)));
+                // SpreadCycle -> StealthChop (homing set-up) and back.
+                let cfg = Settings {
+                    stall,
+                    ..spread(Settings::new(SKR, a))
+                };
+                let homing = Settings {
+                    chopper: Chopper::StealthChop,
+                    tpwmthrs: Some(Tpwmthrs::Zero),
+                    run_current: b,
+                    ..cfg
+                };
+                let restore = Settings {
+                    tpwmthrs: Some(Tpwmthrs::OtpDefault),
+                    ..cfg
+                };
+                pairs.push((cfg, homing));
+                pairs.push((homing, restore));
+            }
+        }
+        let mut cut = 0;
+        for (from, to) in pairs {
+            let n = retune(&mut Chip::set_up(&from), &from, &to)
+                .unwrap()
+                .writes
+                .len();
+            let (fr, tr) = (registers(&from, 0).unwrap(), registers(&to, 0).unwrap());
+            let (run_max, hold_max) = (
+                fr.run_current.max(tr.run_current) + 1e-12,
+                fr.hold_current.max(tr.hold_current) + 1e-12,
+            );
+            for k in 0..n {
+                let mut chip = Chip::set_up(&from);
+                chip.lose = Some(k);
+                let e = retune(&mut chip, &from, &to).unwrap_err();
+                assert!(
+                    e.written && e.error.to_string().contains("lost"),
+                    "{from:?} -> {to:?}, write {k} lost: {e:?}"
+                );
+                assert_eq!(chip.writes.len(), k + 1, "nothing after the lost write");
+                for &(run, hold) in &chip.currents {
+                    assert!(
+                        run <= run_max && hold <= hold_max,
+                        "{} A -> {} A, write {k} lost: {run} / {hold} A, {:x?}",
+                        from.run_current,
+                        to.run_current,
+                        chip.writes
+                    );
+                }
+                cut += 1;
+            }
+        }
+        assert!(cut > 3000, "{cut}");
+        // The reviewer's case: 0.235 A (vsense 0) -> 0.46 A (vsense 1),
+        // CHOPCONF lost: the IHOLD_IRUN write (CS 14 under vsense 0, 0.83 A)
+        // is never sent.
+        let (from, to) = (Settings::new(SKR, 0.235), Settings::new(SKR, 0.46));
+        let mut chip = Chip::set_up(&from);
+        chip.lose = Some(0);
+        retune(&mut chip, &from, &to).unwrap_err();
+        assert_eq!(chip.writes.len(), 1);
+        assert_eq!(chip.writes[0].0, reg::CHOPCONF);
+    }
+
+    #[test]
+    fn retune_chopper_order_and_tpwmthrs() {
+        let stall = Some(Stall {
+            sgthrs: 80,
+            tcoolthrs: 400,
+        });
+        let cfg = Settings {
+            stall,
+            ..spread(Settings::new(SKR, 1.2))
+        };
+        let homing = Settings {
+            chopper: Chopper::StealthChop,
+            tpwmthrs: Some(Tpwmthrs::Zero),
+            run_current: 0.4,
+            ..cfg
+        };
+        let restore = Settings {
+            tpwmthrs: Some(Tpwmthrs::OtpDefault),
+            ..cfg
+        };
+        // Into StealthChop: current first (in SpreadCycle), TPWMTHRS 0,
+        // GCONF last.
+        let mut chip = Chip::set_up(&cfg);
+        let r = retune(&mut chip, &cfg, &homing).unwrap();
+        let w: Vec<u8> = chip.writes.iter().map(|w| w.0).collect();
+        assert_eq!(
+            w,
+            [reg::IHOLD_IRUN, reg::CHOPCONF, reg::TPWMTHRS, reg::GCONF]
+        );
+        assert_eq!(chip.writes[2].1, 0);
+        assert_eq!(chip.regs[&reg::GCONF] & gconf::EN_SPREADCYCLE, 0);
+        assert!(r.settle, "StealthChop switched on");
+        // Out of it: GCONF first, TPWMTHRS back to the OTP default (300),
+        // then the current.
+        let r = retune(&mut chip, &homing, &restore).unwrap();
+        let w: Vec<u8> = chip.writes[4..].iter().map(|w| w.0).collect();
+        assert_eq!(
+            w,
+            [reg::GCONF, reg::TPWMTHRS, reg::CHOPCONF, reg::IHOLD_IRUN]
+        );
+        assert_eq!(chip.writes[5].1, 300);
+        assert!(!r.settle, "SpreadCycle needs no standstill tuning");
+        assert_eq!(chip.regs[&reg::GCONF], registers(&cfg, 0).unwrap().gconf);
+        // Chopper only, same current: GCONF (+ TPWMTHRS) and CHOPCONF
+        // (hysteresis), no IHOLD_IRUN.
+        let h2 = Settings {
+            run_current: 1.2,
+            ..homing
+        };
+        let mut chip = Chip::set_up(&cfg);
+        retune(&mut chip, &cfg, &h2).unwrap();
+        let w: Vec<u8> = chip.writes.iter().map(|w| w.0).collect();
+        assert_eq!(w, [reg::CHOPCONF, reg::TPWMTHRS, reg::GCONF]);
+        // Nothing to change: no writes, no settle.
+        let mut chip = Chip::set_up(&cfg);
+        let r = retune(&mut chip, &cfg, &cfg).unwrap();
+        assert!(chip.writes.is_empty() && !r.settle);
+    }
+
+    #[test]
+    fn retune_refusals_and_failures() {
+        let from = Settings::new(SKR, 0.8);
+        // MRES change: refused before any bus traffic.
+        let mut chip = Chip::set_up(&from);
+        let to = Settings {
+            microsteps: 32,
+            ..from
+        };
+        let e = retune(&mut chip, &from, &to).unwrap_err();
+        assert!(!e.written && e.error.to_string().contains("MRES"), "{e:?}");
+        assert!(chip.writes.is_empty());
+        // Other settings: refused.
+        for to in [
+            Settings {
+                power_down: 30,
+                ..from
+            },
+            Settings {
+                hold_delay: 2,
+                ..from
+            },
+            Settings {
+                interpolate: false,
+                ..from
+            },
+        ] {
+            let e = retune(&mut chip, &from, &to).unwrap_err();
+            assert!(!e.written, "{e:?}");
+        }
+        assert!(chip.writes.is_empty());
+        // Driver not in `from`'s state (here: set up with another chopper).
+        let mut chip = Chip::set_up(&spread(from));
+        let e = retune(&mut chip, &from, &Settings::new(SKR, 0.4)).unwrap_err();
+        assert!(!e.written && e.error.to_string().contains("expected state"));
+        assert!(chip.writes.is_empty());
+        // Reset flag: refused.
+        let mut chip = Chip::set_up(&from);
+        chip.regs.insert(reg::GSTAT, 1);
+        let e = retune(&mut chip, &from, &Settings::new(SKR, 0.4)).unwrap_err();
+        assert!(!e.written && e.error.to_string().contains("reset"));
+        // A lost write: IFCNT short, `written`.
+        let mut chip = Chip::set_up(&from);
+        chip.lose = Some(0);
+        let e = retune(&mut chip, &from, &Settings::new(SKR, 0.4)).unwrap_err();
+        assert!(e.written && e.error.to_string().contains("lost"), "{e:?}");
     }
 
     #[test]
