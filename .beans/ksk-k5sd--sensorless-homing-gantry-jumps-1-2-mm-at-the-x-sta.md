@@ -20,3 +20,7 @@ User 2026-12-06: the release around the homing current / SpreadCycle switch caus
 - [ ] tests: sim end to end, the motor never disabled during sensorless homing with current= and with a SpreadCycle DIAG stepper
 - [ ] docs (tmc2209.md, decisions.md user decision, status), hwtest bean
 - [ ] review, fix round, land
+
+## Observation 2026-12-06 (user)
+
+The gantry moves toward -Y immediately at the X knock (mechanical: belt wind-up during the 4-step lag), so the jump itself is not the restore. But there are several soft echoing knocks both at the stop and again when the retract stops: consistent with the disable/re-enable of each motor in the restore (after the stall and after the retract, which runs at the homing current). Repeatability run 2 (threshold 100): X 10 stalls each exactly 0.80 mm (4 full steps) of lag; Y 0.80-1.00 mm over 8.
