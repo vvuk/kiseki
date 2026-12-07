@@ -292,11 +292,21 @@ impl AccelStream {
     /// slope (late polls). `None` with fewer than two usable reads or a
     /// slope more than 10 % off nominal.
     pub fn fit(&self, nominal_period: f64) -> Option<AccelFit> {
-        let mut use_: Vec<(f64, f64)> = self
+        self.fit_range(0, u64::MAX, nominal_period)
+    }
+
+    /// [`AccelStream::fit`] over the reads of the samples with an index in
+    /// `lo..hi` only: a stretch between two chip FIFO overflows
+    /// ([`AccelStream::overflows`]), whose indices no longer follow one line
+    /// across the overflow (samples were lost before any index was given).
+    pub fn fit_range(&self, lo: u64, hi: u64, nominal_period: f64) -> Option<AccelFit> {
+        let reads: Vec<(u64, u64)> = self
             .reads
             .iter()
-            .map(|&(k, t)| (k as f64, t as f64))
+            .copied()
+            .filter(|&(k, _)| k >= lo && k < hi)
             .collect();
+        let mut use_: Vec<(f64, f64)> = reads.iter().map(|&(k, t)| (k as f64, t as f64)).collect();
         let mut line = None;
         for _ in 0..3 {
             if use_.len() < 2 {
@@ -315,8 +325,7 @@ impl AccelStream {
             return None;
         }
         // Lowest residual over every read: the read closest after its sample.
-        let res: Vec<f64> = self
-            .reads
+        let res: Vec<f64> = reads
             .iter()
             .map(|&(k, t)| t as f64 - p * k as f64)
             .collect();

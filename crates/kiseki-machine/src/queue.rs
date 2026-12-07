@@ -717,11 +717,81 @@ pub(crate) struct Engine {
     pub captured_moves: Vec<CapturedMove>,
     /// Per device: the queued-time guarantee miss was already reported.
     warned: Vec<bool>,
+    /// The resonance excitation while it is the queue's exclusive source
+    /// (`crate::excite`; `Machine::resonance_measure`).
+    pub(crate) excite: Option<ExciteSource>,
+    /// How the last excitation ended (taken by the measurement).
+    pub(crate) excite_end: Option<ExciteEnd>,
+}
+
+/// The resonance excitation as the print-time queue's second source of
+/// committed motion, beside the lookahead window (and exclusive of it):
+/// its knot intervals go straight to the per-motor generators, no
+/// lookahead, no shaping (`docs/host-architecture.md`, "Resonance
+/// excitation"). Streaming, credit, the mirror, halt and the queue stop
+/// are the run's as for any motion.
+pub(crate) struct ExciteSource {
+    /// The measurement's id (its `ExciteEnd` carries it).
+    pub id: u64,
+    /// The schedule (replaced by its stop tail once a stop is applied).
+    pub sched: crate::excite::Schedule,
+    /// Per machine motor: microsteps per mm of the measured axis.
+    pub c: Vec<f64>,
+    /// Per machine motor: its position at the start.
+    pub start: Vec<RawPosition>,
+    /// A stop requested (the reason): applied at the next commit, from the
+    /// first knot not yet committed.
+    pub stop: Option<String>,
+    /// Next knot interval to commit.
+    next: usize,
+    applied: bool,
+    started: bool,
+}
+
+impl ExciteSource {
+    /// The source for schedule `sched` (motors as in `c`, `start`).
+    pub(crate) fn new(
+        id: u64,
+        sched: crate::excite::Schedule,
+        c: Vec<f64>,
+        start: Vec<RawPosition>,
+    ) -> Self {
+        Self {
+            id,
+            sched,
+            c,
+            start,
+            stop: None,
+            next: 0,
+            applied: false,
+            started: false,
+        }
+    }
+
+    /// Ask the excitation to stop (the first reason is kept).
+    pub(crate) fn request_stop(&mut self, why: &str) {
+        if self.stop.is_none() {
+            self.stop = Some(why.to_string());
+        }
+    }
+}
+
+/// How an excitation ended (at rest, its run done).
+#[derive(Debug, Clone)]
+pub(crate) struct ExciteEnd {
+    /// The measurement's id.
+    pub id: u64,
+    /// The stop's reason, if it was stopped.
+    pub stop: Option<String>,
+    /// The schedule as it ran (with its stop tail).
+    pub sched: crate::excite::Schedule,
+    /// The run's epoch: print time 0, where the schedule starts.
+    pub epoch: Instant,
 }
 
 impl Engine {
     pub(crate) fn active(&self) -> bool {
-        self.run.is_some() || !self.window.is_empty()
+        self.run.is_some() || !self.window.is_empty() || self.excite.is_some()
     }
     pub(crate) fn running(&self) -> bool {
         self.run.is_some()
@@ -876,6 +946,7 @@ impl Inner {
         self.engine.cold = None;
         self.engine.cold_fault = None;
         self.engine.req_stop = None;
+        self.engine.excite = None;
         self.engine.stats.last_fault = Some(reason.to_string());
         let mut s = q.lock();
         let had = had || !s.pending.is_empty();
@@ -1089,10 +1160,18 @@ impl Inner {
             return Ok(None);
         }
         if eng.active() && self.abort.load(Ordering::SeqCst) {
-            return Err(Lost {
-                device: None,
-                reason: self.abort_reason("aborted"),
-            });
+            // A resonance excitation ends on an abort with its own stop
+            // (at rest, no fault: proposal section 4); a halt faults as
+            // for any motion.
+            match &mut eng.excite {
+                Some(x) if self.halt_gate.pending().is_none() => x.request_stop("aborted"),
+                _ => {
+                    return Err(Lost {
+                        device: None,
+                        reason: self.abort_reason("aborted"),
+                    });
+                }
+            }
         }
         // A stop requested by the command thread: nothing pending runs; the
         // uncommitted window is replaced by the shortest stop along it.
@@ -1226,6 +1305,9 @@ impl Inner {
         if self.end_idle_dwell_on_abort(q, eng) {
             return Ok(None);
         }
+        if eng.excite.is_some() {
+            return self.step_excite(eng, q);
+        }
         if eng.dirty {
             self.replan(eng);
         }
@@ -1295,6 +1377,14 @@ impl Inner {
             // Moves queued after the final stop: the next run.
             return Ok(Some(clk.now()));
         }
+        Ok(Some(self.run_wake(eng)))
+    }
+
+    /// When the motion thread should pass again while a run streams: a
+    /// quarter of the shortest buffered time (at least 50 us, at most the
+    /// period), or exactly when an asynchronous clock sample is due.
+    fn run_wake(&self, eng: &Engine) -> Instant {
+        let clk = self.clock();
         // Wake sooner when a device holds little sent motion: a quarter of
         // the shortest buffered time (at least 50 us, at most the period).
         let mut wake = self.opts.queue.period;
@@ -1327,7 +1417,140 @@ impl Inner {
                 }
             }
         }
-        Ok(Some(at))
+        at
+    }
+
+    /// One pass while the resonance excitation is the queue's source: the
+    /// same streaming as a run of moves ([`Self::step`]), the commit from
+    /// the excitation's schedule ([`Self::commit_excite`]). Nothing else is
+    /// in the window: the machine refuses every motion command meanwhile
+    /// (`Inner::require_ready`), so a move here is a bug and faults.
+    fn step_excite(&mut self, eng: &mut Engine, q: &Queue) -> Result<Option<Instant>, Lost> {
+        let now = self.clock().now();
+        if !eng.window.is_empty() {
+            return Err(Lost {
+                device: None,
+                reason: "a move was queued during the resonance excitation (a bug: such moves are refused)".into(),
+            });
+        }
+        self.watchdog(eng, now)?;
+        if eng.run.is_none() {
+            if eng.excite.as_ref().is_some_and(|x| x.started) {
+                return Err(Lost {
+                    device: None,
+                    reason: "the resonance excitation's run ended before its schedule".into(),
+                });
+            }
+            self.start_run(eng)?;
+            if let Some(x) = &mut eng.excite {
+                x.started = true;
+            }
+        }
+        self.commit_excite(eng)?;
+        self.close_due(eng)?;
+        self.send_all(eng)?;
+        self.measure_buffer(eng);
+        self.pump_run(eng)?;
+        self.fire_due(eng)?;
+        let skip: Vec<usize> = eng
+            .run
+            .as_ref()
+            .map(|r| r.devs.iter().map(|d| d.dev).collect())
+            .unwrap_or_default();
+        self.sample_async(eng);
+        self.service(&skip)?;
+        let epoch = eng.run.as_ref().map(|r| r.epoch);
+        if self.run_done(eng)? {
+            eng.run = None;
+            {
+                // The planner starts from the motors (where the excitation
+                // left them), never from the last move before it.
+                let mut s = q.lock();
+                s.tail = None;
+                s.last = None;
+            }
+            if let (Some(x), Some(epoch)) = (eng.excite.take(), epoch) {
+                eng.excite_end = Some(ExciteEnd {
+                    id: x.id,
+                    stop: x.stop,
+                    sched: x.sched,
+                    epoch,
+                });
+            }
+            self.set_idle(q, eng);
+            q.notify_all();
+            return Ok(None);
+        }
+        Ok(Some(self.run_wake(eng)))
+    }
+
+    /// Commit the excitation's knot intervals that start within the commit
+    /// horizon (each whole: a stop then starts from a knot, at most half a
+    /// period after the committed motion). A stop requested is applied
+    /// first: the schedule after the first uncommitted knot becomes its
+    /// stop tail ([`crate::excite::Schedule::stop_after`]). The last
+    /// interval ends every motor at rest: on its start position (the sweep
+    /// returns there exactly), or after a stop the whole microsteps nearest
+    /// where the tail ends.
+    fn commit_excite(&mut self, eng: &mut Engine) -> Result<(), Lost> {
+        let now = self.clock().now();
+        let (Some(run), Some(x)) = (&mut eng.run, &mut eng.excite) else {
+            return Ok(());
+        };
+        if run.finished_planning {
+            return Ok(());
+        }
+        if x.stop.is_some() && !x.applied {
+            x.sched = x.sched.stop_after(x.next);
+            x.applied = true;
+        }
+        let npt = pt(run.epoch, now).max(0.0);
+        let horizon = self.opts.queue.horizon.as_secs_f64();
+        let n = x.sched.knots.len().saturating_sub(1);
+        let epoch = run.epoch;
+        while x.next < n && x.sched.knots[x.next].t < npt + horizon {
+            let i = x.next;
+            let last = i + 1 == n;
+            let end_p = x.sched.knots[n].p;
+            for rd in run.devs.iter_mut() {
+                let grid = self.grid(epoch, rd);
+                let motors: Vec<usize> = rd.tg.motors.iter().map(|(m, _)| *m).collect();
+                let c: Vec<f64> = motors.iter().map(|&m| x.c[m]).collect();
+                let p0: Vec<f64> = motors
+                    .iter()
+                    .map(|&m| crate::trajectory::raw_f64(x.start[m]))
+                    .collect();
+                let targets: Option<Vec<RawPosition>> = last.then(|| {
+                    motors
+                        .iter()
+                        .map(|&m| {
+                            let whole = (x.c[m] * end_p).round() as i128;
+                            x.start[m] + whole * i128::from(kiseki_motion_eval::ONE)
+                        })
+                        .collect()
+                });
+                crate::excite::emit_interval(
+                    &x.sched,
+                    i,
+                    0.0,
+                    &mut rd.tg,
+                    &c,
+                    &p0,
+                    &grid,
+                    targets.as_deref(),
+                )
+                .map_err(|e| Lost {
+                    device: Some(rd.dev),
+                    reason: format!("resonance excitation: segment generation: {}", e.0),
+                })?;
+            }
+            x.next += 1;
+            run.committed_end = x.sched.knots[x.next].t;
+            if last {
+                run.finished_planning = true;
+            }
+        }
+        Ok(())
     }
 
     /// The sample grid of a run device referenced at sample 1.

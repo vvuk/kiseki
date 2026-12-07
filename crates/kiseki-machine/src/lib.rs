@@ -35,6 +35,8 @@ mod homing;
 pub mod kinematics;
 pub mod lookahead;
 mod machine;
+mod measure;
+pub use measure::{ALIGN_MAX_MS, MeasureCheck, MeasureProgress, MeasureRequest, MeasureResult};
 pub mod mesh;
 pub mod neopixel;
 pub use mesh::{BedMesh, MeshArea, MeshEvent, MeshReadout, MeshRegion, MeshStats, mesh_region};

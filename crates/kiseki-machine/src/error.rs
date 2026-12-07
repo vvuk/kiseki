@@ -217,6 +217,10 @@ pub enum MachineError {
     /// Refused before anything was sent; the machine is unchanged.
     #[error("refused (nothing was sent, machine unchanged): {0}")]
     Refused(String),
+    /// A resonance measurement ended without a result (stream, lost
+    /// samples, abort, analysis refusal); the machine is at rest.
+    #[error("resonance measurement: {0}")]
+    Resonance(String),
     /// A heater wait or calibration did not complete (the machine is not
     /// faulted by it; the heater keeps its target unless stated).
     #[error("{0}")]

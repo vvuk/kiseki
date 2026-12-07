@@ -1,0 +1,895 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The resonance measurement run (`docs/resonance-measurement-proposal.md`
+//! 3.2, section 4 and section 14): pre-flight, accelerometer stream, the
+//! excitation as the queue's exclusive source (`crate::excite`), the
+//! recording against the analytic commanded acceleration, the analysis
+//! (`crate::resonance`).
+//!
+//! The run is on the caller's (command) thread; the motion thread streams
+//! the excitation. From the pre-flight to the end [`Inner::measuring`]
+//! refuses every motion command (`Inner::require_ready`), so nothing else
+//! can queue motion whatever the callers; the excitation itself refuses a
+//! move found in the window as a bug (`Inner::step_excite`). The shapers
+//! are never read or changed: the excitation bypasses shaping.
+
+use crate::excite::{self, Checked, MotorShare, Plan};
+use crate::machine::{Inner, STEP_MARGIN, step_cap};
+use crate::queue::ExciteSource;
+use crate::resonance::{self, AxisResult, Options, Recording};
+use crate::{Machine, MachineError, State};
+use kiseki_config::{Axis, Transport};
+use kiseki_host::accel::{AccelEnd, AccelStream, raw_to_g};
+use kiseki_proto::{AccelConfig, AccelKind, AccelRange, AccelRate, AccelStatus};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+/// Standard gravity, mm/s² (the ADXL345's counts are in g).
+const G_MM_S2: f64 = 9806.65;
+/// The stream runs this long at rest before the excitation starts: the
+/// first reads for the timing fit, and the first sign of a stream that
+/// cannot keep up (lost samples, a silent sensor) before anything moves. A
+/// clock model that a filled CAN path spoils is not caught here: it
+/// degrades later, while the sweep runs, and is caught by the alignment
+/// bound ([`ALIGN_MAX_MS`]).
+pub const SETTLE: Duration = Duration::from_millis(1000);
+/// The stream's duration beyond the schedule and the settle time (the
+/// device ends it on its own after the whole, should the stop request not
+/// arrive; at most `ACCEL_STREAM_MAX_S`).
+pub const STREAM_MARGIN_S: f64 = 5.0;
+/// How often the run takes the batches and checks the stream, ms.
+const POLL: Duration = Duration::from_millis(50);
+/// A stream that sends nothing for this long during the excitation has
+/// stopped answering: the excitation stops.
+pub const STREAM_SILENT: Duration = Duration::from_millis(500);
+/// Lost samples beyond this fraction of the whole sweep make the analysis
+/// refuse anyway: the excitation stops as soon as they are reached.
+const LOST_STOP: f64 = 0.01;
+/// The samples must line up with the commanded motion within this, ms
+/// (the stream fit plus the clock models' uncertainty): a shift of 3 ms
+/// either way leaves the mode within 3 % (`the_result_is_insensitive_to_the_alignment_bound`).
+/// Beyond it the timing is not trusted and the result is refused: a stream
+/// that fills its CAN path spoils its device's clock model while the
+/// excitation runs (decision 11), and the analysis would otherwise judge
+/// misaligned samples.
+pub const ALIGN_MAX_MS: f64 = 3.0;
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// What a measurement is asked for (`resonance.measure`): the axis, and
+/// values that may only narrow the config's `resonance-test`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MeasureRequest {
+    /// X or Y.
+    pub axis: Option<Axis>,
+    /// The accelerometer's config name (default: the one `resonance-test`
+    /// names for the axis).
+    pub accel: Option<String>,
+    /// Lowest frequency, Hz (at least the config's).
+    pub f_min: Option<f64>,
+    /// Highest frequency, Hz (at most the config's).
+    pub f_max: Option<f64>,
+    /// Acceleration cap, mm/s² (at most `resonance-test max-accel`).
+    pub max_accel: Option<f64>,
+    /// TEST HOOK: shift every sample time by this, s (the alignment test).
+    #[doc(hidden)]
+    pub test_time_shift: f64,
+}
+
+/// What the pre-flight found (`resonance.check`; also the start of a
+/// measurement's result). Nothing moved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeasureCheck {
+    /// The axis.
+    pub axis: Axis,
+    /// The accelerometer's config name.
+    pub accel: String,
+    /// Its device's name.
+    pub device: String,
+    /// Sample rate, Hz.
+    pub sample_rate: u16,
+    /// Band, Hz.
+    pub band: (f64, f64),
+    /// Acceleration cap of this run, mm/s².
+    pub max_accel: f64,
+    /// Peak velocity, mm/s.
+    pub peak_velocity: f64,
+    /// Travel from the start position: lowest, highest, mm.
+    pub travel: (f64, f64),
+    /// The start position on the axis, mm (the sweep returns there).
+    pub start: f64,
+    /// The excitation's duration, s.
+    pub duration: f64,
+    /// Segment rate per moving motor, segments/s, and what the devices
+    /// carry with the queued-time guarantee.
+    pub segment_rate: (f64, f64),
+    /// The smallest half-period travel at the top of the band, microsteps
+    /// of the coarsest moving motor (at least 1).
+    pub min_lobe_usteps: f64,
+    /// The stream duration asked of the device, s.
+    pub stream_seconds: u16,
+    /// The accelerometer's chip id as it answered the configuration
+    /// (`resonance.check` configures it: one round trip, no stream, no
+    /// motion); `None` before it was asked.
+    pub chip_id: Option<u8>,
+}
+
+/// A measurement's progress (for progress events).
+#[derive(Debug, Clone, PartialEq)]
+pub enum MeasureProgress {
+    /// The stream runs and the excitation is about to start.
+    Started(MeasureCheck),
+    /// The excitation is at this frequency, Hz.
+    Frequency(f64),
+    /// The motion ended; the recording is being analysed.
+    Analysing {
+        /// Samples recorded.
+        samples: usize,
+        /// Samples lost.
+        lost: u64,
+    },
+}
+
+/// A finished measurement.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeasureResult {
+    /// The pre-flight's figures.
+    pub check: MeasureCheck,
+    /// The analysis (modes, candidates, suggestion, plot, config text).
+    pub result: AxisResult,
+    /// Samples analysed.
+    pub samples: usize,
+    /// Samples lost on the link or the device (index gaps) and in chip
+    /// FIFO overflows (the batch that flagged one is left out).
+    pub lost: u64,
+    /// Chip FIFO overflows flagged.
+    pub overflows: usize,
+    /// Bound on the alignment of the samples with the commanded motion,
+    /// ms (the stream fit, the clock models; section 14).
+    pub alignment_ms: f64,
+}
+
+impl Inner {
+    /// The pre-flight of a measurement: everything is checked and the
+    /// schedule computed; nothing is sent. `Err` is the refusal.
+    pub(crate) fn resonance_plan(
+        &mut self,
+        req: &MeasureRequest,
+    ) -> Result<(MeasureCheck, Checked, usize), MachineError> {
+        match &self.state {
+            State::Ready => {}
+            State::Faulted(r) => return Err(MachineError::Faulted(r.clone())),
+            s => {
+                return Err(MachineError::State {
+                    op: "measure resonances",
+                    state: s.clone(),
+                });
+            }
+        }
+        if self.measuring {
+            return Err(MachineError::Refused(
+                "a resonance measurement is already running".into(),
+            ));
+        }
+        if self.engine.active() || !self.queue.lock().pending.is_empty() || !self.queue.lock().idle
+        {
+            return Err(MachineError::Refused(
+                "motion is queued: a resonance measurement starts with the machine at rest (wait for the moves to finish)"
+                    .into(),
+            ));
+        }
+        let axis = match req.axis {
+            Some(a @ (Axis::X | Axis::Y)) => a,
+            _ => {
+                return Err(MachineError::Refused(
+                    "resonance measurement: give the axis, X or Y".into(),
+                ));
+            }
+        };
+        let ai = axis.index();
+        if !self.homed[ai] {
+            return Err(MachineError::NotHomed {
+                axes: axis.name().to_uppercase(),
+            });
+        }
+        self.eddy_probe_refuse_xy("measure resonances", true)?;
+        let cfg = self.cfg.clone();
+        let rt = &cfg.resonance_test;
+        let acc = match &req.accel {
+            Some(n) => cfg
+                .accelerometers
+                .iter()
+                .position(|a| &a.name == n)
+                .ok_or_else(|| {
+                    MachineError::Refused(format!("no accelerometer `{n}` in the config"))
+                })?,
+            None => rt
+                .accels
+                .iter()
+                .find(|r| r.axes.contains(&axis))
+                .map(|r| r.accel)
+                .ok_or_else(|| {
+                    MachineError::Refused(format!(
+                        "no accelerometer measures {}: name one in resonance-test (`accel \"NAME\" axes=\"{}\"`)",
+                        axis.name().to_uppercase(),
+                        axis.name()
+                    ))
+                })?,
+        };
+        let ac = &cfg.accelerometers[acc];
+        let (cf0, cf1) = rt.frequency_range;
+        let f0 = req.f_min.unwrap_or(cf0);
+        let f1 = req.f_max.unwrap_or(cf1);
+        let narrow = |v: f64| v.is_finite() && v >= cf0 && v <= cf1;
+        if !(narrow(f0) && narrow(f1) && f0 < f1) {
+            return Err(MachineError::Refused(format!(
+                "frequency range {f0} to {f1} Hz: a run may only narrow the config's frequency-range {cf0} to {cf1} Hz"
+            )));
+        }
+        let (a_cap, a_from) = match req.max_accel {
+            None => (rt.max_accel, "resonance-test max-accel".to_string()),
+            Some(a) if a.is_finite() && a > 0.0 && a <= rt.max_accel => {
+                (a, "the run's max_accel".to_string())
+            }
+            Some(a) => {
+                return Err(MachineError::Refused(format!(
+                    "max_accel {a} mm/s²: a run may only lower resonance-test max-accel ({} mm/s²)",
+                    rt.max_accel
+                )));
+            }
+        };
+        let bus = |d: usize| match &cfg.devices[d].link.transport {
+            Transport::Can { interface, .. } => Some(interface.clone()),
+            _ => None,
+        };
+        // The stream's share of its CAN bus (a motor device on the same bus
+        // keeps the rest of the link fraction for its segments).
+        let stream_share = cfg.devices[ac.device].can_bitrate.map_or(0.0, |br| {
+            f64::from(rt.sample_rate) / kiseki_proto::ACCEL_BATCH_LEN as f64
+                * f64::from(kiseki_proto::ACCEL_CAN_BATCH_BITS)
+                / f64::from(br)
+        });
+        let frac = self.opts.queue.link_fraction;
+        let mut motors = Vec::new();
+        for i in 0..self.motors.len() {
+            let m = &self.motors[i];
+            let d = m.device;
+            let caps = &self.devs[d].info.caps;
+            let tick_rate =
+                self.devs[d].clock.rate.max(1.0) / f64::from(caps.motion_tick_ticks.max(1));
+            let (rate_q, mut rate_link) = self.seg_rate_limits(d);
+            if bus(d).is_some() && bus(d) == bus(ac.device) && frac > 0.0 {
+                rate_link *= ((frac - stream_share) / frac).max(0.0);
+            }
+            let share = self.kin.row(i)[ai].abs();
+            motors.push(MotorShare {
+                c: self.motor_map(i).c[ai],
+                step_rate: STEP_MARGIN * step_cap(caps.max_steps_per_tick) * tick_rate,
+                max_accel: cfg
+                    .steppers
+                    .get(i)
+                    .and_then(|s| s.max_accel)
+                    .map(|a| (a, share)),
+                seg_rate: rate_q.min(rate_link),
+                name: m.stepper.clone(),
+            });
+        }
+        let axc = cfg.axis(axis);
+        let position = self.toolhead()[ai];
+        let plan = Plan {
+            axis: if axis == Axis::X { "X" } else { "Y" },
+            band: (f0, f1),
+            a_cap,
+            a_cap_from: a_from,
+            config_cap: req.max_accel.map(|_| rt.max_accel),
+            position,
+            min: axc.min,
+            max: axc.max,
+            max_velocity: cfg.kinematics.max_velocity.min(axc.max_velocity),
+            motors,
+            sample_rate: f64::from(rt.sample_rate),
+        };
+        let checked = excite::preflight(&plan).map_err(MachineError::Refused)?;
+        let total = checked.schedule.duration() + SETTLE.as_secs_f64() + STREAM_MARGIN_S;
+        if total > f64::from(kiseki_proto::ACCEL_STREAM_MAX_S) {
+            return Err(MachineError::Refused(format!(
+                "the sweep with its settle time takes {total:.0} s, longer than the stream's {} s maximum: narrow the frequency range",
+                kiseki_proto::ACCEL_STREAM_MAX_S
+            )));
+        }
+        let check = MeasureCheck {
+            axis,
+            accel: ac.name.clone(),
+            device: cfg.devices[ac.device].name.clone(),
+            sample_rate: rt.sample_rate,
+            band: (f0, f1),
+            max_accel: a_cap,
+            peak_velocity: checked.peak_velocity,
+            travel: checked.extent,
+            start: position,
+            duration: checked.schedule.duration(),
+            segment_rate: (checked.segment_rate, checked.segment_capacity),
+            min_lobe_usteps: checked.min_lobe_usteps,
+            stream_seconds: total.ceil() as u16,
+            chip_id: None,
+        };
+        Ok((check, checked, acc))
+    }
+
+    /// The hint for a stream that fills its CAN path (decision 11): `None`
+    /// when the stream is within the share known to fit. Names the highest
+    /// sample rate whose share of this bus's bit rate fits.
+    fn can_rate_hint(&self, acc: usize) -> Option<String> {
+        let ac = self.cfg.accelerometers.get(acc)?;
+        let br = self.cfg.devices[ac.device].can_bitrate?;
+        let rate = self.cfg.resonance_test.sample_rate;
+        let share = |r: u16| {
+            f64::from(r) / kiseki_proto::ACCEL_BATCH_LEN as f64
+                * f64::from(kiseki_proto::ACCEL_CAN_BATCH_BITS)
+                / f64::from(br)
+        };
+        let fits = |r: u16| share(r) <= kiseki_config::accelerometer::KNOWN_CAN_SHARE + 1e-9;
+        if fits(rate) {
+            return None;
+        }
+        let remedy = match [3200u16, 1600, 800].into_iter().find(|&r| fits(r)) {
+            Some(r) => format!(
+                "set resonance-test sample-rate to {r} (the highest rate known to fit a {} kbit/s bus)",
+                br / 1000
+            ),
+            None => format!(
+                "no sample rate is known to fit a {} kbit/s bus: use a faster CAN bus or connect the accelerometer's device over USB",
+                br / 1000
+            ),
+        };
+        Some(format!(
+            "the accelerometer stream at {rate} Hz is more than device `{}`'s {} kbit/s CAN bus is known to carry: it fills the bus, so samples are lost or arrive too late to be lined up with the motion; {remedy}",
+            self.cfg.devices[ac.device].name,
+            br / 1000
+        ))
+    }
+
+    /// Whether the machine is still in the state the measurement needs
+    /// (Ready, no halt requested): `Err` is how the measurement ends, with
+    /// `phase` saying where it was. A fault carries the CAN remedy when the
+    /// stream is above what its bus is known to carry.
+    fn measure_still_ready(&self, acc: usize, phase: &str) -> Result<(), MachineError> {
+        let hint = || {
+            self.can_rate_hint(acc)
+                .map_or(String::new(), |h| format!("; {h}"))
+        };
+        if let Some(r) = self.halt_gate.pending() {
+            return Err(MachineError::Faulted(format!(
+                "the machine faulted during the measurement ({phase}): {r}{}",
+                hint()
+            )));
+        }
+        match &self.state {
+            State::Ready => Ok(()),
+            State::Faulted(r) => Err(MachineError::Faulted(format!(
+                "the machine faulted during the measurement ({phase}): {r}{}",
+                hint()
+            ))),
+            s => Err(MachineError::Resonance(format!(
+                "the machine left Ready during the measurement ({phase}): it is {s}; the run ended and nothing more moves (no result)"
+            ))),
+        }
+    }
+}
+
+/// Ends the measurement's hold on the machine on every exit.
+struct Holding<'a> {
+    m: &'a Machine,
+    acc: usize,
+    stream: bool,
+}
+
+impl Drop for Holding<'_> {
+    fn drop(&mut self) {
+        let mut g = self.m.inner.lock();
+        if self.stream {
+            let (d, idx) = {
+                let a = &g.cfg.accelerometers[self.acc];
+                (a.device, a.index)
+            };
+            // Best effort: should the request not get through, the device
+            // ends the stream at its own time limit.
+            let _ = g.devs[d].client.accel_stop(idx);
+        }
+        if let Some(x) = &mut g.engine.excite {
+            x.request_stop("measurement ended");
+        }
+        g.measuring = false;
+    }
+}
+
+/// Configure accelerometer `acc` for the run (rate, ±16 g): the device
+/// checks the chip id. Returns it; `Err` names the sensor and what failed.
+fn configure_accel(g: &mut Inner, acc: usize, check: &MeasureCheck) -> Result<u8, MachineError> {
+    let (dev, idx) = {
+        let a = &g.cfg.accelerometers[acc];
+        (a.device, a.index)
+    };
+    g.devs[dev]
+        .client
+        .configure_accel(&AccelConfig {
+            accel: idx,
+            kind: AccelKind::Adxl345,
+            rate: accel_rate(check.sample_rate),
+            range: AccelRange::G16,
+        })
+        .map(|id| id.devid)
+        .map_err(|e| {
+            MachineError::Resonance(format!(
+                "accelerometer `{}` on device `{}` did not answer its configuration: {e} (check its wiring, and that the device's firmware was built with it)",
+                check.accel, check.device
+            ))
+        })
+}
+
+fn accel_rate(hz: u16) -> AccelRate {
+    match hz {
+        800 => AccelRate::Hz800,
+        3200 => AccelRate::Hz3200,
+        _ => AccelRate::Hz1600,
+    }
+}
+
+fn stream_end_text(e: AccelEnd) -> String {
+    match e {
+        AccelEnd::Device(AccelStatus::Bus) => {
+            "the accelerometer reported a bus error (check its cable and wiring)".into()
+        }
+        AccelEnd::Device(AccelStatus::TimeLimit) => {
+            "the accelerometer stream reached its time limit before the sweep ended".into()
+        }
+        AccelEnd::Device(AccelStatus::TriggerArmed) => {
+            "the accelerometer stream was ended by a trigger armed on its device".into()
+        }
+        AccelEnd::Device(AccelStatus::NotConfigured) => {
+            "the accelerometer lost its configuration (device reset?)".into()
+        }
+        AccelEnd::Device(s) => format!("the accelerometer stream ended ({s:?})"),
+        AccelEnd::NewStream => {
+            "the accelerometer's device started another stream (it rebooted?): the measurement was interrupted"
+                .into()
+        }
+    }
+}
+
+impl Machine {
+    /// TEST HOOK, not part of the machine API: the last measurement's
+    /// recording as timed by the host, `(index, print time)` per sample
+    /// with the run's epoch (print time 0), kept also when the result was
+    /// refused after the sweep (alignment, analysis). For tests that compare
+    /// the timing with a simulated chip's true sample instants.
+    #[doc(hidden)]
+    pub fn last_measure_timing(&self) -> Option<(Instant, Vec<(u64, f64)>)> {
+        self.inner.lock().last_timing.clone()
+    }
+
+    /// Whether a resonance measurement holds the machine now (from its
+    /// stream's start to its end; every motion command is refused
+    /// meanwhile).
+    pub fn resonance_running(&self) -> bool {
+        self.inner.lock().measuring
+    }
+
+    /// The pre-flight of a resonance measurement (`resonance.check`):
+    /// whether one could start now and with what figures. Moves nothing,
+    /// sends nothing.
+    pub fn resonance_check(&self, req: &MeasureRequest) -> Result<MeasureCheck, MachineError> {
+        let mut g = self.inner.lock();
+        let (mut c, _, acc) = g.resonance_plan(req)?;
+        // The cheapest real check that the sensor answers: its
+        // configuration (the device reads the chip id and sets rate and
+        // range); no stream, no motion.
+        c.chip_id = Some(configure_accel(&mut g, acc, &c)?);
+        Ok(c)
+    }
+
+    /// Measure the resonances of one axis (`docs/resonance-measurement-proposal.md`
+    /// sections 3 and 14): pre-flight, the accelerometer stream, the
+    /// excitation, the analysis. Blocks for the whole sweep (about a
+    /// minute); `progress` is called from this thread, without the
+    /// machine's lock held, at least every 50 ms during the excitation, so
+    /// a caller may check its own stop condition there and call
+    /// [`Machine::abort`]. Every motion command
+    /// is refused meanwhile; [`Machine::abort`] stops the excitation at rest
+    /// (no fault) and the measurement ends with that error; [`Machine::halt`]
+    /// faults the machine as for any motion. The shapers are not touched on
+    /// any path. On success the axis is back at rest where it started.
+    pub fn resonance_measure(
+        &self,
+        req: &MeasureRequest,
+        progress: &mut dyn FnMut(MeasureProgress),
+    ) -> Result<MeasureResult, MachineError> {
+        let clock = self.clock().clone();
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let (check, checked, acc, dev, idx, mut stream) = {
+            let mut g = self.inner.lock();
+            let (check, checked, acc) = g.resonance_plan(req)?;
+            g.begin_op()?;
+            let (dev, idx) = {
+                let a = &g.cfg.accelerometers[acc];
+                (a.device, a.index)
+            };
+            let near = g.devs[dev].clock.tick_at(clock.now());
+            let chip = configure_accel(&mut g, acc, &check)?;
+            let mut check = check;
+            check.chip_id = Some(chip);
+            let c = &mut g.devs[dev].client;
+            let sid = c.accel_start(idx, check.stream_seconds).map_err(|e| {
+                MachineError::Resonance(format!(
+                    "accelerometer `{}` on device `{}`: start: {e}",
+                    check.accel, check.device
+                ))
+            })?;
+            g.measuring = true;
+            (
+                check,
+                checked,
+                acc,
+                dev,
+                idx,
+                AccelStream::new(idx, near).with_stream(sid),
+            )
+        };
+        let hold = Holding {
+            m: self,
+            acc,
+            stream: true,
+        };
+        let _ = idx;
+        progress(MeasureProgress::Started(check.clone()));
+        let mut stopped: Option<String> = None;
+        let mut last_batch = clock.now();
+        let total = checked.schedule.duration();
+        let expected = total * f64::from(check.sample_rate);
+        // Take the batches into the assembler; stop the excitation (once)
+        // with a reason when the stream ends or loses too much.
+        let mut take = |g: &mut Inner, stream: &mut AccelStream, moving: bool| -> Option<String> {
+            let got = g.devs[dev].client.take_accel();
+            if !got.is_empty() {
+                last_batch = clock.now();
+            }
+            for b in got {
+                let _ = stream.push(&b);
+            }
+            if let Some(e) = stream.ended() {
+                return Some(stream_end_text(e));
+            }
+            if moving && clock.elapsed(last_batch) > STREAM_SILENT {
+                return Some(format!(
+                    "the accelerometer sent nothing for {} ms (check its cable)",
+                    STREAM_SILENT.as_millis()
+                ));
+            }
+            let lost = stream.lost() as f64 + 8.0 * stream.overflows().len() as f64;
+            if lost > LOST_STOP * expected {
+                let mut m = format!(
+                    "too many lost samples ({lost:.0}, more than {:.0} % of the sweep): lower the sample-rate or check the link",
+                    LOST_STOP * 100.0
+                );
+                if let Some(h) = g.can_rate_hint(acc) {
+                    m.push_str("; ");
+                    m.push_str(&h);
+                }
+                return Some(m);
+            }
+            None
+        };
+        // Settle: the stream runs at rest first. Every pass ends the run at
+        // once if the machine left Ready (fault, halt, disable, shutdown)
+        // or an abort came.
+        let settle_end = clock.now() + SETTLE;
+        while clock.now() < settle_end {
+            clock.sleep(POLL);
+            let mut g = self.inner.lock();
+            g.measure_still_ready(acc, "before the excitation started; nothing moved")?;
+            if g.abort.load(Ordering::SeqCst) {
+                drop(g);
+                drop(hold);
+                return Err(MachineError::Resonance(
+                    "aborted before the excitation started; nothing moved".into(),
+                ));
+            }
+            if let Some(why) = take(&mut g, &mut stream, false) {
+                drop(g);
+                drop(hold);
+                return Err(MachineError::Resonance(format!(
+                    "{why} (before the excitation started; nothing moved)"
+                )));
+            }
+        }
+        // The excitation: the queue's exclusive source. Installed under the
+        // same lock that re-checks the state, the axis' homing, a halt or an
+        // abort requested: nothing can change them between the check and
+        // the install (they all take this lock).
+        {
+            let mut g = self.inner.lock();
+            g.measure_still_ready(acc, "before the excitation started; nothing moved")?;
+            let ai = check.axis.index();
+            if !g.homed[ai] {
+                return Err(MachineError::Resonance(format!(
+                    "{} is no longer homed (before the excitation started; nothing moved)",
+                    check.axis.name().to_uppercase()
+                )));
+            }
+            if g.abort.load(Ordering::SeqCst) {
+                drop(g);
+                drop(hold);
+                return Err(MachineError::Resonance(
+                    "aborted before the excitation started; nothing moved".into(),
+                ));
+            }
+            if g.engine.active() || !g.queue.lock().idle {
+                drop(g);
+                drop(hold);
+                return Err(MachineError::Refused(
+                    "motion was queued meanwhile (a bug: refused while measuring)".into(),
+                ));
+            }
+            let n = g.motors.len();
+            let c: Vec<f64> = (0..n).map(|i| g.motor_map(i).c[ai]).collect();
+            let start: Vec<_> = g.motors.iter().map(|m| m.raw).collect();
+            g.engine.excite = Some(ExciteSource::new(id, checked.schedule.clone(), c, start));
+            g.engine.excite_end = None;
+            let mut s = g.queue.lock();
+            // The motors move outside the planner's view: its tail (the
+            // last move, where the next one starts) is forgotten, so the
+            // next move plans from where the excitation leaves the motors
+            // (after a stop, not where the last move ended).
+            s.tail = None;
+            s.last = None;
+            s.idle = false;
+            s.kicked = true;
+            drop(s);
+            g.queue.notify_all();
+        }
+        let cap = ((total + 30.0) / POLL.as_secs_f64()) as usize;
+        let mut end = None;
+        for _ in 0..cap {
+            clock.sleep(POLL);
+            let mut g = self.inner.lock();
+            if let Some(e) = g.engine.excite_end.take_if(|e| e.id == id) {
+                end = Some(e);
+                break;
+            }
+            g.measure_still_ready(acc, "during the sweep")?;
+            if g.engine.excite.as_ref().is_none_or(|x| x.id != id) {
+                // Dropped without an end while the machine stayed Ready
+                // (the queue cleared under it): ended at once, not at the
+                // loop's bound.
+                let why = g
+                    .engine
+                    .stats
+                    .last_fault
+                    .clone()
+                    .unwrap_or_else(|| "the motion queue was cleared".into());
+                return Err(MachineError::Resonance(format!(
+                    "the excitation was dropped during the sweep ({why}); no result"
+                )));
+            }
+            if let Some(why) = take(&mut g, &mut stream, true)
+                && stopped.is_none()
+            {
+                stopped = Some(why.clone());
+                if let Some(x) = &mut g.engine.excite {
+                    x.request_stop(&why);
+                }
+                let mut s = g.queue.lock();
+                s.kicked = true;
+                drop(s);
+                g.queue.notify_all();
+            }
+            let now = clock.now();
+            let f = g
+                .engine
+                .print_time(now)
+                .map_or(0.0, |t| checked.schedule.frequency_at(t));
+            // The callback runs without the machine's lock (a daemon takes
+            // its own locks there, and calls `Machine::abort`).
+            drop(g);
+            if f > 0.0 {
+                progress(MeasureProgress::Frequency(f));
+            }
+        }
+        let Some(end) = end else {
+            drop(hold);
+            return Err(MachineError::Resonance(
+                "the excitation did not end in time (a bug)".into(),
+            ));
+        };
+        // The stream's last batches, then the stop.
+        clock.sleep(Duration::from_millis(100));
+        {
+            let mut g = self.inner.lock();
+            let _ = take(&mut g, &mut stream, false);
+        }
+        drop(hold);
+        if let Some(why) = end.stop.as_ref().or(stopped.as_ref()) {
+            let Some(k) = end.sched.stopped_at else {
+                // The stop came once the whole sweep was committed: the
+                // motion ran to its end, closing included, and the head is
+                // back at its start. The recording is not analysed (the
+                // stop's reason, an abort or a stream that ended or lost
+                // samples, stands).
+                return Err(MachineError::Resonance(format!(
+                    "{why}, after the sweep had completed: the excitation ran to its end and the head is back where it started (position kept, no result)"
+                )));
+            };
+            let at = checked
+                .schedule
+                .frequency_at(end.sched.knots.get(k).map_or(0.0, |k| k.t));
+            let off = end.sched.knots.last().map_or(0.0, |k| k.p);
+            return Err(MachineError::Resonance(format!(
+                "{why}; the excitation stopped at {at:.0} Hz and is at rest {off:+.3} mm from where it started (position kept, no result)"
+            )));
+        }
+        progress(MeasureProgress::Analysing {
+            samples: stream.samples().len(),
+            lost: stream.lost(),
+        });
+        // Every refusal after the sweep names the CAN remedy when the rate
+        // is above what the bus is known to carry (decision 11).
+        let with_hint = |msg: String| {
+            let mut msg = msg;
+            if let Some(h) = self.inner.lock().can_rate_hint(acc) {
+                msg.push_str("; ");
+                msg.push_str(&h);
+            }
+            MachineError::Resonance(msg)
+        };
+        let (rec, lost, align) = {
+            let mut g = self.inner.lock();
+            let r = recording(
+                &g,
+                dev,
+                &stream,
+                &end,
+                check.sample_rate,
+                req.test_time_shift,
+            );
+            if let Ok((rec, _, _)) = &r {
+                g.last_timing = Some((
+                    end.epoch,
+                    rec.3.iter().copied().zip(rec.0.iter().copied()).collect(),
+                ));
+            }
+            r
+        }
+        .map_err(|e| match e {
+            MachineError::Resonance(m) => with_hint(m),
+            e => e,
+        })?;
+        // NaN refuses too.
+        if align.partial_cmp(&ALIGN_MAX_MS) != Some(std::cmp::Ordering::Less) {
+            return Err(with_hint(format!(
+                "the accelerometer's samples cannot be lined up with the motion within {ALIGN_MAX_MS} ms (bound {align:.1} ms: the clock model of device `{}` is too poor); no result",
+                check.device
+            )));
+        }
+        let rec_ref = Recording {
+            times: &rec.0,
+            accel: &rec.1,
+            commanded: &rec.2,
+        };
+        let opts = Options::new(check.band.0, check.band.1);
+        let result = resonance::analyse(check.axis, &rec_ref, &opts)
+            .map_err(|r| with_hint(r.to_string()))?;
+        Ok(MeasureResult {
+            check,
+            samples: rec.0.len(),
+            lost,
+            overflows: stream.overflows().len(),
+            alignment_ms: align,
+            result,
+        })
+    }
+}
+
+/// Times, sensor values (mm/s²) and the commanded acceleration at the same
+/// instants, from the stream: one timing fit per stretch between chip FIFO
+/// overflows (an overflow loses samples before any index is given, so
+/// the indices after it no longer follow the same line); the batch that
+/// flagged one is left out (a gap: the analysis skips what touches it).
+/// Times are print time of the excitation's run (its epoch is 0, where
+/// the schedule starts). Returns the arrays (times, values, commanded,
+/// sample indices), the samples lost and the alignment bound, ms.
+#[allow(clippy::type_complexity)]
+fn recording(
+    g: &Inner,
+    dev: usize,
+    stream: &AccelStream,
+    end: &crate::queue::ExciteEnd,
+    rate: u16,
+    shift: f64,
+) -> Result<((Vec<f64>, Vec<[f64; 3]>, Vec<f64>, Vec<u64>), u64, f64), MachineError> {
+    let dv = &g.devs[dev];
+    let tick_rate = f64::from(dv.info.caps.tick_rate_hz.max(1));
+    let nominal = tick_rate / f64::from(rate);
+    let ov: Vec<u64> = stream.overflows().to_vec();
+    let samples = stream.samples();
+    // Stretches [lo, hi) of indices between overflow flags.
+    let mut bounds = vec![0u64];
+    bounds.extend(ov.iter().copied());
+    bounds.push(u64::MAX);
+    let sched = &end.sched;
+    let (t_lo, t_hi) = (-0.2, sched.duration() + 0.2);
+    let mut out = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut lost = stream.lost();
+    let mut worst_err = 0.0f64;
+    // The last timed sample of the previous stretch: a chip FIFO overflow
+    // loses samples that never get an index, so what it lost is counted
+    // from the time between the stretches.
+    let mut prev: Option<f64> = None;
+    for w in bounds.windows(2) {
+        let (lo, hi) = (w[0], w[1]);
+        let fit = stream.fit_range(lo, hi, nominal);
+        let skip_to = if ov.contains(&lo) {
+            lo + kiseki_proto::ACCEL_BATCH_LEN as u64
+        } else {
+            lo
+        };
+        for s in samples.iter().filter(|s| s.index >= lo && s.index < hi) {
+            let Some(fit) = fit else {
+                lost += 1;
+                continue;
+            };
+            if let Some(p) = prev.take()
+                && fit.period > 0.0
+            {
+                let missed = ((fit.tick_of(s.index) - p) / fit.period).round() - 1.0;
+                if missed > 0.0 {
+                    lost += missed as u64;
+                }
+            }
+            if s.index < skip_to {
+                lost += 1;
+                continue;
+            }
+            let tick = fit.tick_of(s.index);
+            let at = dv.clock.instant_at(tick);
+            let t = pt(end.epoch, at) + shift;
+            if t < t_lo || t > t_hi {
+                continue;
+            }
+            worst_err =
+                worst_err.max(fit.error / tick_rate + dv.clock.uncertainty(at).as_secs_f64());
+            let gv = raw_to_g(s.raw);
+            out.0.push(t);
+            out.1.push(gv.map(|v| v * G_MM_S2));
+            out.2.push(sched.accel_at(t));
+            out.3.push(s.index);
+        }
+        prev = samples
+            .iter()
+            .rfind(|s| s.index >= lo && s.index < hi)
+            .and_then(|s| fit.map(|f| f.tick_of(s.index)));
+    }
+    // The motion devices' clock models add their uncertainty (the
+    // commanded motion's own time base).
+    let motion_u = g
+        .motors
+        .iter()
+        .map(|m| g.devs[m.device].clock.uncertainty(end.epoch).as_secs_f64())
+        .fold(0.0, f64::max);
+    if out.0.is_empty() {
+        return Err(MachineError::Resonance(
+            "no accelerometer sample could be timed (the stream's reads did not give a timing fit)"
+                .into(),
+        ));
+    }
+    Ok((out, lost, (worst_err + motion_u) * 1e3))
+}
+
+fn pt(epoch: Instant, t: Instant) -> f64 {
+    if t >= epoch {
+        (t - epoch).as_secs_f64()
+    } else {
+        -(epoch - t).as_secs_f64()
+    }
+}

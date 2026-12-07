@@ -811,6 +811,7 @@ pub fn preflight(p: &Plan) -> Result<Checked, String> {
 /// standing one a constant through the ordinary merging path. With
 /// `rest` the interval is the last: every motor ends at rest on its target.
 /// Returns the samples given.
+#[allow(clippy::too_many_arguments)]
 pub fn emit_interval(
     s: &Schedule,
     i: usize,

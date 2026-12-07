@@ -176,3 +176,7 @@ required-features = ["sim"]
 [[test]]
 name = "g28_unhome"
 required-features = ["sim"]
+
+[[test]]
+name = "resonance"
+required-features = ["sim"]

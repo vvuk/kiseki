@@ -725,6 +725,13 @@ pub(crate) struct Inner {
     /// The bed mesh in force (`crate::mesh`): applied while X, Y and Z are
     /// homed; discarded when Z is homed again.
     pub mesh: Option<crate::mesh::BedMesh>,
+    /// A resonance measurement is running (`Machine::resonance_measure`,
+    /// from its pre-flight to its end): every motion command is refused
+    /// ([`Inner::require_ready`]).
+    pub measuring: bool,
+    /// TEST HOOK: the last resonance recording's sample indices and their
+    /// print times, with the run's epoch ([`Machine::last_measure_timing`]).
+    pub last_timing: Option<(Instant, Vec<(u64, f64)>)>,
 }
 
 /// A device problem found while servicing: which device (if known) and why.
@@ -1436,6 +1443,8 @@ impl Machine {
                 guard_stop: None,
                 guard_blind_lift: false,
                 mesh: None,
+                measuring: false,
+                last_timing: None,
                 toolhead: ToolheadLimits::of_config(&cfg),
                 motors,
                 state: State::Connected,
@@ -3796,6 +3805,9 @@ impl Inner {
 
     pub(crate) fn require_ready(&self, op: &'static str) -> Result<(), MachineError> {
         match &self.state {
+            State::Ready if self.measuring => Err(MachineError::Refused(format!(
+                "{op}: a resonance measurement is running (it ends by itself; machine.abort stops it)"
+            ))),
             State::Ready => Ok(()),
             State::Faulted(r) => Err(MachineError::Faulted(r.clone())),
             s => Err(MachineError::State {
