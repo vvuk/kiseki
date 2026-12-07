@@ -48,15 +48,19 @@
 //! `failed`), 2 the followed job was cancelled, 3 no daemon (cannot
 //! connect, or the connection was lost), 64 usage.
 
+use kiseki_api::objects::{
+    GcodeOffsetObj, Mirror, ObjectsGetParams, ObjectsGetResult, ObjectsListResult,
+    ObjectsSubscribeParams, Selection,
+};
 use kiseki_api::{
     AbortEffect, AbortResult, Ack, ApiError, BatchResult, Call, EddyAbortResult, EddyAcceptParams,
     EddyAcceptResult, EddyStartResult, EddyStatusResult, EndstopsResult, EstopResult,
     ExcludeObjectParams, FilesDeleteParams, FilesDeleteResult, FilesResult, ForceMoveParams,
     GcodeBatchParams, GcodeOffsetParams, GcodeOffsetState, GcodeRunParams, HeaterCalibrateParams,
-    HeaterCalibrateResult, Hello, HomeParams, JobObjectsResult, JobStartParams, JobStartResult,
-    JobStatus, LogGetParams, LogResult, MeshGetResult, Notification, OutputResult, ProbeAtParams,
-    ProbeAtResult, QueueClearResult, ReloadOutcome, ReloadResult, Response, ServerMessage,
-    SkipDwellResult, StateDoc, Topic, TopicsParams, UploadResult, text,
+    HeaterCalibrateResult, HeaterHold, Hello, HomeParams, JobObjectsResult, JobStartParams,
+    JobStartResult, JobStatus, LogGetParams, LogResult, MeshGetResult, Notification, OutputResult,
+    ProbeAtParams, ProbeAtResult, QueueClearResult, ReloadOutcome, ReloadResult, Response,
+    ServerMessage, SkipDwellResult, StateDoc, Topic, TopicsParams, UploadResult, text,
 };
 use kiseki_time::Clock;
 use serde_json::Value;
@@ -403,7 +407,7 @@ impl From<CallError> for Fail {
 
 /// The client commands (lower-case words) and, in the console, the
 /// words that are not G-code.
-pub const COMMANDS: [&str; 37] = [
+pub const COMMANDS: [&str; 38] = [
     "status",
     "temps",
     "endstops",
@@ -431,6 +435,7 @@ pub const COMMANDS: [&str; 37] = [
     "cancel",
     "objects",
     "exclude",
+    "model",
     "heater",
     "resonance",
     "probe-at",
@@ -455,6 +460,8 @@ pub const USAGE: &str = "usage: kiseki-cli [--socket SOCK] COMMAND
   heater calibrate H T [FAN] | probe-at X Y | eddy status|start|accept|abort
   resonance check|measure X|Y [--from HZ] [--to HZ] [--max-accel MM/S2] [--accel NAME]
   resonance last [X|Y] | resonance apply X|Y [zv|mzv|zvd]   (apply: run time only, not in the config)
+  model list | model get [SELECT]... | model watch [--count N] [SELECT]...
+                               (the object model as JSON; SELECT is ID or ID:FIELD,FIELD; none: every object)
   offset [z+MM | z-MM | z=MM ...]   live G-code offset (none: show it)
   console                      interactive session (line editing on a terminal)
   tui                          full-screen session: status panel, log, input line
@@ -713,8 +720,14 @@ pub fn main(args: &[String], out: &mut dyn Write) -> Res<u8> {
 /// The highest event `seq` kept now (events up to it are not shown
 /// live).
 pub fn last_event_seq(c: &mut Conn) -> Res<u64> {
+    Ok(last_event(c)?.0)
+}
+
+/// The highest event `seq` kept now and that event's daemon time.
+pub fn last_event(c: &mut Conn) -> Res<(u64, Option<f64>)> {
     let mut after = None;
     let mut last = 0;
+    let mut t = None;
     loop {
         let r: LogResult = c.call(
             &Call::LogGet(LogGetParams {
@@ -726,11 +739,148 @@ pub fn last_event_seq(c: &mut Conn) -> Res<u64> {
         if let Some(e) = r.events.last() {
             last = e.seq;
             after = Some(e.seq);
+            t = Some(e.t_s);
         }
         if !r.more {
-            return Ok(last);
+            return Ok((last, t));
         }
     }
+}
+
+/// The selection of every object, every field.
+pub fn every_object() -> Selection {
+    [("*".to_string(), None)].into()
+}
+
+/// The objects now: `objects.list` (for the daemon's order), then
+/// `objects.get` of every object.
+pub fn objects_now(c: &mut Conn) -> Res<Mirror> {
+    let list: ObjectsListResult = c.call(&Call::ObjectsList, |_| {})?;
+    let r: ObjectsGetResult = c.call(
+        &Call::ObjectsGet(ObjectsGetParams {
+            select: every_object(),
+        }),
+        |_| {},
+    )?;
+    let mut m = Mirror::new(&list);
+    m.snapshot(r);
+    Ok(m)
+}
+
+/// The state document as a view of the objects now: what `status`,
+/// `temps` and the eddy words read (its `t_s` is not known here: 0).
+fn state_now(c: &mut Conn) -> Res<StateDoc> {
+    Ok(objects_now(c)?.model()?.state_doc(0.0))
+}
+
+/// `objects.get` of `select`.
+fn objects_get(c: &mut Conn, select: Selection) -> Res<ObjectsGetResult> {
+    c.call(&Call::ObjectsGet(ObjectsGetParams { select }), |_| {})
+}
+
+/// The usage of `model`.
+const MODEL_USAGE: &str = "model list | model get [SELECT]... | model watch [--count N] [SELECT]... (SELECT: ID or ID:FIELD,FIELD)";
+
+/// `model watch` arguments: `--count N` anywhere, then the selection.
+fn parse_watch<'a>(args: &[&'a str]) -> Result<(Option<u64>, Vec<&'a str>), String> {
+    let mut count = None;
+    let mut sel = Vec::new();
+    let mut it = args.iter().copied();
+    while let Some(a) = it.next() {
+        if a == "--count" {
+            let n = it.next().ok_or("--count N")?;
+            count = Some(
+                n.parse::<u64>()
+                    .map_err(|_| format!("--count {n}: not a number"))?,
+            );
+        } else if a.starts_with("--") {
+            return Err(format!("`{a}`: unknown option\n{MODEL_USAGE}"));
+        } else {
+            sel.push(a);
+        }
+    }
+    Ok((count, sel))
+}
+
+/// `model` arguments into a selection: `ID` (every field) or
+/// `ID:FIELD,FIELD`; none is every object.
+pub fn parse_select(args: &[&str]) -> Result<Selection, String> {
+    if args.is_empty() {
+        return Ok(every_object());
+    }
+    let mut sel = Selection::new();
+    for a in args {
+        let (id, fields) = match a.split_once(':') {
+            None => (*a, None),
+            Some((id, f)) => {
+                let fields: Vec<String> = f.split(',').map(str::to_string).collect();
+                if fields.iter().any(String::is_empty) {
+                    return Err(format!("`{a}`: an empty field path\n{MODEL_USAGE}"));
+                }
+                (id, Some(fields))
+            }
+        };
+        if id.is_empty() {
+            return Err(format!("`{a}`: no object id\n{MODEL_USAGE}"));
+        }
+        // The same id twice: the field lists join (every field wins).
+        match (sel.get_mut(id), fields) {
+            (Some(Some(have)), Some(more)) => have.extend(more),
+            (Some(slot), None) => *slot = None,
+            (Some(None), Some(_)) => {}
+            (None, f) => {
+                sel.insert(id.to_string(), f);
+            }
+        }
+    }
+    Ok(sel)
+}
+
+/// `model list|get|watch`: the object model for scripts (one JSON
+/// document per line, `get` pretty-printed).
+fn model(c: &mut Conn, rest: &[&str], out: &mut dyn Write, console: bool) -> Res {
+    match rest {
+        ["list"] => {
+            let r: ObjectsListResult = c.call(&Call::ObjectsList, |_| {})?;
+            writeln!(out, "generation {}", r.generation)?;
+            for e in &r.objects {
+                writeln!(out, "{} {}", e.id, e.kind.name())?;
+            }
+        }
+        ["get", sel @ ..] => {
+            let select = parse_select(sel).map_err(Fail::usage)?;
+            let r = objects_get(c, select)?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+        }
+        ["watch", args @ ..] => {
+            if console {
+                return Err(Fail::usage(
+                    "model watch runs until interrupted: run it outside the console",
+                ));
+            }
+            let (count, sel) = parse_watch(args).map_err(Fail::usage)?;
+            let select = parse_select(&sel).map_err(Fail::usage)?;
+            let r: ObjectsGetResult = c.call(
+                &Call::ObjectsSubscribe(ObjectsSubscribeParams {
+                    select,
+                    min_interval_s: None,
+                }),
+                |_| {},
+            )?;
+            writeln!(out, "{}", serde_json::to_string(&r)?)?;
+            out.flush()?;
+            let mut seen = 0;
+            while count.is_none_or(|n| seen < n) {
+                if let Notification::Objects(d) = c.next_note()? {
+                    writeln!(out, "{}", serde_json::to_string(&d)?)?;
+                    out.flush()?;
+                    seen += 1;
+                }
+            }
+        }
+        _ => return Err(Fail::usage(MODEL_USAGE)),
+    }
+    Ok(())
 }
 
 const RESONANCE_USAGE: &str = "resonance check|measure X|Y [--from HZ] [--to HZ] [--max-accel MM/S2] [--accel NAME] | resonance last [X|Y] | resonance apply X|Y [zv|mzv|zvd]";
@@ -904,7 +1054,7 @@ pub fn command(c: &mut Conn, words: &[&str], out: &mut dyn Write, console: bool)
     match *cmd {
         "status" => {
             let verbose = verbose_flag(rest, "status [--verbose]")?;
-            let d: StateDoc = c.call(&Call::StateGet, ignore)?;
+            let d = state_now(c)?;
             write!(out, "{}", text::status_text(&c.hello.printer, &d))?;
             if verbose {
                 write!(out, "{}", text::temps_detail_text(&d))?;
@@ -913,7 +1063,7 @@ pub fn command(c: &mut Conn, words: &[&str], out: &mut dyn Write, console: bool)
         }
         "temps" => {
             let verbose = verbose_flag(rest, "temps [--verbose]")?;
-            let d: StateDoc = c.call(&Call::StateGet, ignore)?;
+            let d = state_now(c)?;
             write!(out, "{}", text::temps_text(&d))?;
             if verbose {
                 write!(out, "{}", text::temps_detail_text(&d))?;
@@ -1031,6 +1181,7 @@ pub fn command(c: &mut Conn, words: &[&str], out: &mut dyn Write, console: bool)
                 writeln!(out, "{l}")?;
             }
         }
+        "model" => model(c, rest, out, console)?,
         "exclude" => {
             // The rest of the line is the name (the console splits on
             // whitespace and has no quoting): words joined by one space,
@@ -1151,7 +1302,17 @@ pub fn command(c: &mut Conn, words: &[&str], out: &mut dyn Write, console: bool)
         }
         "offset" => {
             let u = match parse_offset(rest).map_err(Fail::usage)? {
-                None => c.call::<StateDoc>(&Call::StateGet, ignore)?.gcode_offset,
+                None => {
+                    let r = objects_get(c, [("gcode_offset".to_string(), None)].into())?;
+                    let o: GcodeOffsetObj = serde_json::from_value(
+                        r.objects.get("gcode_offset").cloned().unwrap_or_default(),
+                    )?;
+                    GcodeOffsetState {
+                        x: o.x,
+                        y: o.y,
+                        z: o.z,
+                    }
+                }
                 Some(call) => c.call::<GcodeOffsetState>(&call, ignore)?,
             };
             writeln!(out, "{}", offset_text(u))?;
@@ -1298,10 +1459,24 @@ fn print(
         if is_final(&j.state) {
             // The heater hold summary is in the finished job's report,
             // stored just after the final status (at most 1 s of polls).
+            let select: Selection = [
+                ("job".to_string(), Some(vec!["state".to_string()])),
+                ("last_job".to_string(), Some(vec!["heaters".to_string()])),
+            ]
+            .into();
             for _ in 0..50 {
-                let d: StateDoc = c.call(&Call::StateGet, |_| {})?;
-                if let Some(lj) = d.last_job.as_ref().filter(|_| d.job.is_none()) {
-                    for h in &lj.heaters {
+                let r = objects_get(c, select.clone())?;
+                let no_job =
+                    r.objects.get("job").and_then(|j| j.get("state")) == Some(&Value::from("none"));
+                let held = r
+                    .objects
+                    .get("last_job")
+                    .and_then(|j| j.get("heaters"))
+                    .filter(|h| !h.is_null())
+                    .cloned();
+                if no_job && let Some(held) = held {
+                    let held: Vec<HeaterHold> = serde_json::from_value(held)?;
+                    for h in &held {
                         writeln!(out, "{}", text::hold_line(h))?;
                     }
                     break;
@@ -1448,7 +1623,7 @@ fn parse_force_move(rest: &[&str]) -> Result<ForceMoveParams, String> {
 
 /// The open calibration session's id from the state.
 fn eddy_session(c: &mut Conn) -> Res<u64> {
-    let d: StateDoc = c.call(&Call::StateGet, |_| {})?;
+    let d = state_now(c)?;
     let e = d
         .eddy
         .ok_or("no eddy probe (or no machine): see `status`")?;
@@ -1676,6 +1851,30 @@ mod tests {
             &[""],
         ] {
             assert!(parse_offset(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn model_watch_arguments() {
+        use super::parse_watch;
+        // `--count` before or after the selection.
+        let (c, s) = parse_watch(&["--count", "2", "heaters.bed:temp"]).unwrap();
+        assert_eq!((c, s.as_slice()), (Some(2), &["heaters.bed:temp"][..]));
+        let (c, s) = parse_watch(&["heaters.bed:temp", "daemon", "--count", "1"]).unwrap();
+        assert_eq!(
+            (c, s.as_slice()),
+            (Some(1), &["heaters.bed:temp", "daemon"][..])
+        );
+        let (c, s) = parse_watch(&["heaters.bed"]).unwrap();
+        assert_eq!((c, s.as_slice()), (None, &["heaters.bed"][..]));
+        // Unknown options and a missing or non-number count are usage errors.
+        for bad in [
+            &["--bogus"][..],
+            &["heaters.bed", "--count"][..],
+            &["heaters.bed", "--count", "z"][..],
+        ] {
+            assert!(parse_watch(bad).is_err(), "{bad:?}");
         }
     }
 

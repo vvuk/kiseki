@@ -1328,6 +1328,201 @@ impl ObjectsDelta {
     }
 }
 
+// ------------------------------------------------------ client mirror
+
+impl Kind {
+    /// The kind of an object id (`heaters.bed` -> heater, `toolhead` ->
+    /// toolhead); `None` for an id that names no object kind.
+    pub fn of_id(id: &str) -> Option<Kind> {
+        Some(match id {
+            "daemon" => Kind::Daemon,
+            "config" => Kind::Config,
+            "machine" => Kind::Machine,
+            "motion" => Kind::Motion,
+            TOOLHEAD_VIEW => Kind::Toolhead,
+            "shaper" => Kind::Shaper,
+            "gcode_offset" => Kind::GcodeOffset,
+            "job" => Kind::Job,
+            "last_job" => Kind::JobReport,
+            "files" => Kind::Files,
+            "mesh" => Kind::Mesh,
+            "calibration.eddy" => Kind::EddyCalibration,
+            "sim" => Kind::Sim,
+            _ => {
+                let (word, name) = id.split_once('.')?;
+                if name.is_empty() {
+                    return None;
+                }
+                match word {
+                    "toolheads" => Kind::Toolhead,
+                    "heaters" => Kind::Heater,
+                    "fans" => Kind::Fan,
+                    "sensors" => Kind::Sensor,
+                    "leds" => Kind::Led,
+                    "devices" => Kind::Device,
+                    "steppers" => Kind::Stepper,
+                    "probes" => Kind::Probe,
+                    _ => return None,
+                }
+            }
+        })
+    }
+}
+
+impl Object {
+    /// An object of `kind` from its JSON (every field present).
+    pub fn from_value(kind: Kind, v: Value) -> Result<Object, serde_json::Error> {
+        use serde_json::from_value as f;
+        Ok(match kind {
+            Kind::Daemon => Object::Daemon(f(v)?),
+            Kind::Config => Object::Config(f(v)?),
+            Kind::Machine => Object::Machine(f(v)?),
+            Kind::Motion => Object::Motion(f(v)?),
+            Kind::Toolhead => Object::Toolhead(f(v)?),
+            Kind::Shaper => Object::Shaper(f(v)?),
+            Kind::GcodeOffset => Object::GcodeOffset(f(v)?),
+            Kind::Heater => Object::Heater(f(v)?),
+            Kind::Fan => Object::Fan(f(v)?),
+            Kind::Sensor => Object::Sensor(f(v)?),
+            Kind::Led => Object::Led(f(v)?),
+            Kind::Device => Object::Device(f(v)?),
+            Kind::Stepper => Object::Stepper(f(v)?),
+            Kind::Job => Object::Job(f(v)?),
+            Kind::JobReport => Object::JobReport(f(v)?),
+            Kind::Files => Object::Files(f(v)?),
+            Kind::Mesh => Object::Mesh(f(v)?),
+            Kind::EddyCalibration => Object::EddyCalibration(Box::new(f(v)?)),
+            Kind::Probe => Object::Probe(f(v)?),
+            Kind::Sim => Object::Sim(f(v)?),
+        })
+    }
+}
+
+/// A client's copy of the objects it follows: an `objects.subscribe`
+/// answer (or an `objects.get`) with every later delta applied. The ids
+/// keep the daemon's order from `objects.list` (the wire's maps are
+/// sorted by id), so a [`Model`] built from the copy lists collections in
+/// config order, as the daemon's own does.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Mirror {
+    /// The sequence number of the last snapshot or delta applied.
+    pub seq: u64,
+    /// The generation of the last snapshot or delta applied.
+    pub generation: u64,
+    order: Vec<(String, Kind)>,
+    values: BTreeMap<String, Value>,
+}
+
+impl Mirror {
+    /// An empty copy whose ids take the order of `list`.
+    pub fn new(list: &ObjectsListResult) -> Mirror {
+        Mirror {
+            seq: 0,
+            generation: list.generation,
+            order: list
+                .objects
+                .iter()
+                .map(|e| (e.id.clone(), e.kind))
+                .collect(),
+            values: BTreeMap::new(),
+        }
+    }
+
+    /// Replace everything with a snapshot (the answer to `objects.get` or
+    /// `objects.subscribe`).
+    pub fn snapshot(&mut self, r: ObjectsGetResult) {
+        self.seq = r.seq;
+        self.generation = r.generation;
+        self.values = r.objects.into_iter().collect();
+        self.order.retain(|(id, _)| self.values.contains_key(id));
+        let ids: Vec<String> = self.values.keys().cloned().collect();
+        for id in ids {
+            self.place(&id);
+        }
+    }
+
+    /// Apply a delta of topic `objects`. A delta not newer than what the
+    /// copy holds (sent for a selection the snapshot has replaced) is
+    /// ignored: `false`.
+    pub fn apply(&mut self, d: &ObjectsDelta) -> bool {
+        if d.seq <= self.seq {
+            return false;
+        }
+        self.seq = d.seq;
+        self.generation = d.generation;
+        for id in &d.removed {
+            self.values.remove(id);
+            self.order.retain(|(x, _)| x != id);
+        }
+        for (id, v) in &d.changed {
+            if d.added.contains(id) {
+                self.values.insert(id.clone(), v.clone());
+            } else {
+                match self.values.get_mut(id) {
+                    Some(old) => merge(old, v.clone()),
+                    None => {
+                        self.values.insert(id.clone(), v.clone());
+                    }
+                }
+            }
+            self.place(id);
+        }
+        true
+    }
+
+    /// The selected values by id.
+    pub fn values(&self) -> &BTreeMap<String, Value> {
+        &self.values
+    }
+
+    /// The ids held, in the daemon's order, with their kinds.
+    pub fn ids(&self) -> impl Iterator<Item = (&str, Kind)> {
+        self.order
+            .iter()
+            .filter(|(id, _)| self.values.contains_key(id))
+            .map(|(id, k)| (id.as_str(), *k))
+    }
+
+    /// The objects as a [`Model`] (for [`Model::state_doc`] and the typed
+    /// getters). An object that does not parse is an error naming it: the
+    /// caller must surface it, not drop the object silently.
+    pub fn model(&self) -> Result<Model, String> {
+        let mut objects = Vec::new();
+        for (id, k) in self.ids() {
+            let Some(v) = self.values.get(id) else {
+                continue;
+            };
+            match Object::from_value(k, v.clone()) {
+                Ok(o) => objects.push((id.to_string(), o)),
+                Err(e) => return Err(format!("{id} did not parse: {e}")),
+            }
+        }
+        Ok(Model {
+            seq: self.seq,
+            generation: self.generation,
+            objects,
+        })
+    }
+
+    /// Give an id not in the order yet its place: after the last id of
+    /// its collection, else at the end.
+    fn place(&mut self, id: &str) {
+        if self.order.iter().any(|(x, _)| x == id) {
+            return;
+        }
+        let Some(kind) = Kind::of_id(id) else { return };
+        let word = id.split_once('.').map(|(w, _)| w);
+        let at = word
+            .and_then(|w| {
+                self.order
+                    .iter()
+                    .rposition(|(x, _)| x.split_once('.').map(|(xw, _)| xw) == Some(w))
+            })
+            .map_or(self.order.len(), |i| i + 1);
+        self.order.insert(at, (id.to_string(), kind));
+    }
+}
+
 // ------------------------------------------------- trees and deltas
 
 /// The fields `fields` of an object's JSON (`None`: all). A path names a
@@ -1915,6 +2110,48 @@ pub fn kind_schema(kind: Kind) -> &'static KindSchema {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A [`Mirror`] object that will not parse is an error, not a silent
+    /// drop (review finding 10: the caller learns of the daemon/client
+    /// mismatch instead of quietly losing a heater from `status`).
+    #[test]
+    fn a_model_parse_failure_is_surfaced() {
+        let list = ObjectsListResult {
+            generation: 1,
+            objects: vec![ObjectEntry {
+                id: "heaters.bed".into(),
+                kind: Kind::Heater,
+            }],
+        };
+        let mut m = Mirror::new(&list);
+        m.snapshot(ObjectsGetResult {
+            seq: 1,
+            generation: 1,
+            objects: std::iter::once(("heaters.bed".to_string(), Value::Null)).collect(),
+        });
+        let e = m.model().unwrap_err();
+        assert!(e.contains("heaters.bed"), "{e}");
+        assert!(e.contains("did not parse"), "{e}");
+        // A piece that parses still does: the error only names the failure.
+        let ok = ObjectsListResult {
+            generation: 2,
+            objects: vec![ObjectEntry {
+                id: "fans.part".into(),
+                kind: Kind::Fan,
+            }],
+        };
+        let mut f = Mirror::new(&ok);
+        f.snapshot(ObjectsGetResult {
+            seq: 2,
+            generation: 2,
+            objects: std::iter::once((
+                "fans.part".to_string(),
+                json!({"duty": 0.5, "forced": false}),
+            ))
+            .collect(),
+        });
+        assert_eq!(f.model().unwrap().objects.len(), 1);
+    }
 
     #[test]
     fn singletons_and_collections_are_disjoint() {

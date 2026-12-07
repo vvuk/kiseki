@@ -1,11 +1,11 @@
 ---
 # ksk-zj0g
 title: 'Slice 4 OM2: web pages and kiseki-cli on the object model'
-status: todo
+status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-07T04:19:12Z
-updated_at: 2026-12-07T04:19:12Z
+updated_at: 2026-12-07T18:36:19Z
 parent: ksk-htax
 blocked_by:
     - ksk-sg3o

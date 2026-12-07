@@ -27,15 +27,20 @@
 use crate::client::{
     self, COMMANDS, Conn, EXIT_FAILED, EXIT_OK, Fail, IMMEDIATE, Res, Transport, Watcher,
 };
+use kiseki_api::objects::{
+    Mirror, ObjectsGetParams, ObjectsGetResult, ObjectsListResult, ObjectsSubscribeParams,
+};
 use kiseki_api::{
     Call, Event, Level, Notification, ServerMessage, StateDoc, Topic, TopicsParams, text,
 };
+use kiseki_time::Clock;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
+use std::time::Instant;
 
 /// One input of the console.
 #[derive(Debug, Clone, PartialEq)]
@@ -106,9 +111,10 @@ pub trait Front {
     fn prompt(&mut self) {}
     /// A line started running (`Some`) or ended (`None`).
     fn busy(&mut self, _running: Option<&str>) {}
-    /// A state document (only when [`Front::wants_state`]).
+    /// The state document, as a view of the objects the console follows
+    /// (only when [`Front::wants_state`]).
     fn state(&mut self, _d: &StateDoc) {}
-    /// Subscribe to the state topic for [`Front::state`].
+    /// Follow the object model (`objects.subscribe`) for [`Front::state`].
     fn wants_state(&self) -> bool {
         false
     }
@@ -194,6 +200,14 @@ struct State {
     side: HashMap<u64, String>,
     /// Something was printed since the prompt.
     printed: bool,
+    /// The objects followed (only when the front end wants the state).
+    objects: Option<Mirror>,
+    /// The daemon's clock as last learnt, with the client's instant then
+    /// (from the state document at connect, refreshed by live events).
+    daemon_t: Option<(f64, Option<Instant>)>,
+    /// The last "object did not parse" error, shown once.
+    object_error: Option<String>,
+    clock: Clock,
 }
 
 impl State {
@@ -203,6 +217,37 @@ impl State {
     fn say(&mut self, k: Kind, l: &str) {
         self.front.line(k, &text::escape_controls(l));
         self.printed = true;
+    }
+
+    /// The daemon's clock now, as well as the console knows it (the
+    /// state document's `t_s`; 0 before anything is known).
+    fn daemon_now(&self) -> f64 {
+        match self.daemon_t {
+            Some((t, Some(at))) => t + self.clock.elapsed(at).as_secs_f64(),
+            Some((t, None)) => t,
+            None => 0.0,
+        }
+    }
+
+    /// Hand the front end the state document built from the objects.
+    fn show_state(&mut self) {
+        let t = self.daemon_now();
+        let Some(m) = &self.objects else { return };
+        match m.model() {
+            Ok(model) => {
+                self.object_error = None;
+                self.front.state(&model.state_doc(t));
+            }
+            Err(e) => {
+                // Said once, not on every delta (the document keeps the
+                // last good state under it).
+                if self.object_error.as_deref() != Some(e.as_str()) {
+                    let line = format!("objects: {e}");
+                    self.front.line(Kind::Error, &line);
+                    self.object_error = Some(e);
+                }
+            }
+        }
     }
 }
 
@@ -254,13 +299,17 @@ impl Watcher for Watch {
             ServerMessage::Notification(Notification::Event(e)) => {
                 if e.seq > st.after {
                     st.after = e.seq;
+                    st.daemon_t = Some((e.t_s, Some(st.clock.now())));
                     st.front.event(e);
                     st.printed = true;
                 }
                 true
             }
-            ServerMessage::Notification(Notification::State(d)) => {
-                st.front.state(d);
+            ServerMessage::Notification(Notification::Objects(d)) => {
+                let applied = st.objects.as_mut().is_some_and(|m| m.apply(d));
+                if applied {
+                    st.show_state();
+                }
                 true
             }
             ServerMessage::Response(r) => {
@@ -384,12 +433,13 @@ pub fn run(c: Conn, inputs: Box<dyn Inputs>, out: Out, interactive: bool) -> Res
 
 /// The console over a connection with any front end.
 pub fn run_front(mut c: Conn, front: Box<dyn Front>, interactive: bool) -> Res<u8> {
-    let after = client::last_event_seq(&mut c)?;
-    let mut topics = vec![Topic::Event];
-    if front.wants_state() {
-        topics.push(Topic::State);
-    }
-    let _: kiseki_api::TopicsResult = c.call(&Call::Subscribe(TopicsParams { topics }), |_| {})?;
+    let wants = front.wants_state();
+    let clock = c.clock();
+    // The high-water mark of the event log, read before the event
+    // subscription below (which replays every event newer than it).
+    let (after, _) = client::last_event(&mut c)?;
+    // The watcher goes in before the subscriptions, so the replayed events
+    // and any live one during the object calls below are not discarded.
     let st = Rc::new(RefCell::new(State {
         front,
         interactive,
@@ -402,18 +452,56 @@ pub fn run_front(mut c: Conn, front: Box<dyn Front>, interactive: bool) -> Res<u
         after,
         side: HashMap::new(),
         printed: true,
+        objects: None,
+        daemon_t: None,
+        object_error: None,
+        clock: clock.clone(),
     }));
     c.watcher = Some(Box::new(Watch(st.clone())));
     c.events_shown = true;
+    let topics = vec![Topic::Event];
+    let _: kiseki_api::TopicsResult = c.call(&Call::Subscribe(TopicsParams { topics }), |_| {})?;
+    // The state panel follows every object; the document it draws is a
+    // view of them (`Model::state_doc`).
+    if wants {
+        // The daemon's clock now, taken once from the state document (its
+        // `t_s`) and advanced on the client's clock here; a live event
+        // refreshes it. The event log's last event can be hours old.
+        let state: StateDoc = c.call(&Call::StateGet, |_| {})?;
+        let now = clock.now();
+        let list: ObjectsListResult = c.call(&Call::ObjectsList, |_| {})?;
+        let r: ObjectsGetResult = c.call(
+            &Call::ObjectsSubscribe(ObjectsSubscribeParams {
+                select: client::every_object(),
+                min_interval_s: None,
+            }),
+            |_| {},
+        )?;
+        let mut m = Mirror::new(&list);
+        m.snapshot(r);
+        st.borrow_mut().daemon_t = Some((state.t_s, Some(now)));
+        st.borrow_mut().objects = Some(m);
+    }
+    st.borrow_mut().show_state();
     if interactive {
-        let d: kiseki_api::StateDoc = c.call(&Call::StateGet, |_| {})?;
-        let mut s = st.borrow_mut();
-        s.front.state(&d);
-        s.say(
+        let r: ObjectsGetResult = c.call(
+            &Call::ObjectsGet(ObjectsGetParams {
+                select: [("daemon".to_string(), Some(vec!["summary".to_string()]))].into(),
+            }),
+            |_| {},
+        )?;
+        let summary = r
+            .objects
+            .get("daemon")
+            .and_then(|d| d.get("summary"))
+            .and_then(|s| s.as_str())
+            .unwrap_or("?")
+            .to_string();
+        st.borrow_mut().say(
             Kind::Info,
             &format!(
-                "connected to {} ({}); `help` for commands, `quit` to leave",
-                c.hello.printer, d.summary
+                "connected to {} ({summary}); `help` for commands, `quit` to leave",
+                c.hello.printer
             ),
         );
     }
@@ -576,6 +664,10 @@ mod tests {
             after: 0,
             side: HashMap::new(),
             printed: false,
+            objects: None,
+            daemon_t: None,
+            object_error: None,
+            clock: Clock::real(),
         }));
         let mut w = Watch(st.clone());
         assert!(w.message(&event(1, Level::Warn, "something")));

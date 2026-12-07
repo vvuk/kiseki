@@ -9,7 +9,7 @@
 
 use crate::client::{self, Conn, EXIT_FAILED, EXIT_OK, Res, Transport};
 use crate::console::{self, Input, Inputs};
-use kiseki_api::{Call, GcodeRunParams, ServerMessage};
+use kiseki_api::{Call, GcodeRunParams, ServerMessage, text};
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_machine::sim::SimOptions;
 use kiseki_printer::{Daemon, DaemonOptions, LocalClient};
@@ -873,4 +873,145 @@ fn resolution_ladder() {
     let names = ["my part", "my other"];
     assert_eq!(client::resolve_object(&names, "my part"), Ok("my part"));
     assert_eq!(client::resolve_object(&names, "my p"), Ok("my part"));
+}
+
+/// `status` and `temps` read the object model; what they print is the
+/// text of the state document the daemon builds from the same model.
+#[test]
+fn status_and_temps_read_objects_and_print_as_before() {
+    let r = Rig::up(31);
+    let mut c = r.conn();
+    let (res, _) = r.run(&mut c, &["gcode", "M104", "S60"]);
+    assert_eq!(res, Ok(EXIT_OK));
+    r.clock.sleep(Duration::from_secs(3));
+    let d: kiseki_api::StateDoc = c.call(&Call::StateGet, |_| {}).unwrap();
+    let (res, status) = r.run(&mut c, &["status"]);
+    assert_eq!(res, Ok(EXIT_OK));
+    assert_eq!(status, text::status_text(&c.hello.printer, &d));
+    let (res, temps) = r.run(&mut c, &["temps"]);
+    assert_eq!(res, Ok(EXIT_OK));
+    assert_eq!(temps, text::temps_text(&d));
+    assert!(
+        temps.contains("heater hotend: ") && temps.contains(" / 60 °C"),
+        "{temps}"
+    );
+    // `--verbose`: the detail and diagnostics sections follow.
+    let (res, v) = r.run(&mut c, &["status", "--verbose"]);
+    assert_eq!(res, Ok(EXIT_OK));
+    let verbose = format!(
+        "{}{}{}",
+        text::status_text(&c.hello.printer, &d),
+        text::temps_detail_text(&d),
+        text::diagnostics_text(&d)
+    );
+    assert_eq!(v, verbose);
+    // The offset reads `gcode_offset`.
+    let (_, o) = r.run(&mut c, &["offset", "z+0.05"]);
+    let (res, o2) = r.run(&mut c, &["offset"]);
+    assert_eq!((res, o2), (Ok(EXIT_OK), o));
+    // In a faulted state the equality still holds (the document's `t_s` is
+    // not part of any text renderer).
+    let (res, _) = r.run(&mut c, &["estop"]);
+    assert_eq!(res, Ok(EXIT_OK));
+    let d2: kiseki_api::StateDoc = c.call(&Call::StateGet, |_| {}).unwrap();
+    let (res, s2) = r.run(&mut c, &["status"]);
+    assert_eq!(res, Ok(EXIT_OK), "{s2}");
+    assert_eq!(s2, text::status_text(&c.hello.printer, &d2));
+}
+
+/// `model list|get|watch`: the object model for scripts.
+#[test]
+fn model_lists_gets_and_watches_objects() {
+    let r = Rig::up(32);
+    let mut c = r.conn();
+    let (res, list) = r.run(&mut c, &["model", "list"]);
+    assert_eq!(res, Ok(EXIT_OK));
+    assert!(list.starts_with("generation "), "{list}");
+    assert!(list.contains("\nheaters.hotend heater\n"), "{list}");
+    assert!(list.contains("\ntoolhead toolhead\n"), "{list}");
+    let (res, got) = r.run(
+        &mut c,
+        &["model", "get", "heaters.hotend:target,temp", "daemon"],
+    );
+    assert_eq!(res, Ok(EXIT_OK));
+    let v: serde_json::Value = serde_json::from_str(&got).unwrap();
+    let h = v["objects"]["heaters.hotend"].as_object().unwrap();
+    assert_eq!(h.len(), 2, "{got}");
+    assert!(v["objects"]["daemon"]["summary"] == "idle", "{got}");
+    // Every object without a selection.
+    let (_, all) = r.run(&mut c, &["model", "get"]);
+    let all: serde_json::Value = serde_json::from_str(&all).unwrap();
+    assert!(all["objects"]["toolhead"]["homed"].is_object(), "{all}");
+    // The daemon refuses an unknown id; a malformed one is a usage error.
+    let e = r
+        .run(&mut c, &["model", "get", "heaters.nope"])
+        .0
+        .unwrap_err();
+    assert_eq!(e.code, EXIT_FAILED);
+    assert!(e.msg.contains("unknown object `heaters.nope`"), "{e}");
+    for bad in [
+        &["model", "get", "x:"][..],
+        &["model", "get", ":a"],
+        &["model"],
+        &["model", "watch", "--count", "z"],
+        &["model", "watch", "heaters.bed", "--bogus"],
+        &["model", "watch", "heaters.bed", "--count"],
+    ] {
+        let e = r.run(&mut c, bad).0.unwrap_err();
+        assert_eq!(e.code, client::EXIT_USAGE, "{bad:?}: {e}");
+    }
+    // Watch: the snapshot, then deltas (the hotend heats).
+    let (res, _) = r.run(&mut c, &["gcode", "M104", "S80"]);
+    assert_eq!(res, Ok(EXIT_OK));
+    let (res, w) = r.run(
+        &mut c,
+        &["model", "watch", "--count", "2", "heaters.hotend:temp"],
+    );
+    assert_eq!(res, Ok(EXIT_OK));
+    let lines: Vec<serde_json::Value> = w
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 3, "{w}");
+    // The snapshot carries the field (`null` before the first reading).
+    assert!(
+        lines[0]["objects"]["heaters.hotend"]
+            .as_object()
+            .is_some_and(|h| h.contains_key("temp")),
+        "{w}"
+    );
+    for d in &lines[1..] {
+        assert!(d["changed"]["heaters.hotend"]["temp"].is_number(), "{w}");
+        assert!(d["seq"].as_u64() > lines[0]["seq"].as_u64(), "{w}");
+    }
+    // Not from the console (it would never end).
+    let mut out = Vec::new();
+    let e = client::command(&mut c, &["model", "watch"], &mut out, true).unwrap_err();
+    assert_eq!(e.code, client::EXIT_USAGE);
+}
+
+#[test]
+fn model_selections_parse() {
+    use client::parse_select;
+    let s = parse_select(&[]).unwrap();
+    assert_eq!(s, [("*".to_string(), None)].into());
+    let s = parse_select(&[
+        "heaters.bed:temp",
+        "heaters.bed:target",
+        "fans.part",
+        "fans.part:duty",
+    ])
+    .unwrap();
+    assert_eq!(
+        s,
+        [
+            (
+                "heaters.bed".to_string(),
+                Some(vec!["temp".to_string(), "target".to_string()])
+            ),
+            ("fans.part".to_string(), None),
+        ]
+        .into()
+    );
+    assert!(parse_select(&["a:b,,c"]).is_err());
 }

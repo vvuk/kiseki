@@ -1335,3 +1335,95 @@ fn res_result() -> ResonanceResult {
         output: vec!["X: 47.96 Hz damping 0.081".into()],
     }
 }
+
+/// A client's [`Mirror`]: the subscribe answer plus every delta gives the
+/// daemon's model back, in the daemon's order (the wire's maps are sorted
+/// by id), and the state document built from it is the daemon's.
+#[test]
+fn a_mirror_rebuilds_the_model_from_snapshot_and_deltas() {
+    let m = model();
+    let list = ObjectsListResult {
+        generation: m.generation,
+        objects: m.list(),
+    };
+    let snap = |m: &Model| ObjectsGetResult {
+        seq: m.seq,
+        generation: m.generation,
+        objects: m.values().into_iter().collect(),
+    };
+    let mut c = Mirror::new(&list);
+    c.snapshot(snap(&m));
+    assert_eq!(c.model().unwrap(), m);
+    assert_eq!(c.model().unwrap().state_doc(5.0), m.state_doc(5.0));
+    let order: Vec<&str> = c.ids().map(|(id, _)| id).collect();
+    let want: Vec<String> = m.objects.iter().map(|(id, _)| id.clone()).collect();
+    assert_eq!(order, want);
+
+    // A change: a heater's temperature and target, the toolhead's X; and
+    // a reload that drops the sensor and adds a fan (a new generation).
+    let mut n = m.clone();
+    n.seq += 3;
+    n.generation += 1;
+    for (_, o) in &mut n.objects {
+        match o {
+            Object::Heater(h) => {
+                h.temp = Some(61.5);
+                h.target = None;
+            }
+            Object::Toolhead(t) => t.live_position.x = None,
+            _ => {}
+        }
+    }
+    let sensor = n
+        .objects
+        .iter()
+        .position(|(id, _)| id.starts_with("sensors."))
+        .unwrap();
+    let (old_id, _) = n.objects.remove(sensor);
+    let fan = n
+        .objects
+        .iter()
+        .rposition(|(id, _)| id.starts_with("fans."))
+        .unwrap();
+    let fan_obj = n.objects[fan].1.clone();
+    n.objects.insert(fan + 1, ("fans.new".to_string(), fan_obj));
+    let (changed, added, removed) = compute_delta(&m.values(), &n.values()).unwrap();
+    assert_eq!(added, ["fans.new"]);
+    assert_eq!(removed, [old_id]);
+    let d = ObjectsDelta {
+        seq: n.seq,
+        generation: n.generation,
+        changed,
+        added,
+        removed,
+    };
+    assert!(c.apply(&d));
+    assert_eq!(
+        c.model().unwrap(),
+        n,
+        "the new fan comes after the other fans"
+    );
+    // The same delta again (or an older one) is ignored.
+    assert!(!c.apply(&d));
+    assert_eq!(c.model().unwrap(), n);
+
+    // A new snapshot replaces every value; an id the last list did not
+    // have goes after its collection (or at the end), so a client lists
+    // again on a new generation for the daemon's order.
+    c.snapshot(snap(&m));
+    assert_eq!(c.values(), &m.values());
+    let mut c = Mirror::new(&list);
+    c.snapshot(snap(&m));
+    assert_eq!(c.model().unwrap(), m);
+}
+
+/// Every id the model has names its kind.
+#[test]
+fn every_id_names_its_kind() {
+    for (id, o) in &model().objects {
+        assert_eq!(Kind::of_id(id), Some(o.kind()), "{id}");
+    }
+    assert_eq!(Kind::of_id("heaters."), None);
+    assert_eq!(Kind::of_id("nothing"), None);
+    assert_eq!(Kind::of_id("toolheads.t1"), Some(Kind::Toolhead));
+}
