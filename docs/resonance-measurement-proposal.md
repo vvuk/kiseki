@@ -951,6 +951,14 @@ fix round 1; the user took option (a), the recommendation, on 2026-12-06:
     tolerance: **±5 %, PROPOSED** (the coordinator's recommendation; the
     user chose the direction and did not name a value). As built: section
     12, item 1.
+11. **(DECIDED neither, user, 2026-12-06; asked after the review of
+    ksk-dq4h) A stream that fills its CAN path and motion.** While it does,
+    every queued move on the machine is refused with a machine fault
+    ("clock model too poor"; 13.1). (b) Refuse on CAN the rates above the
+    known fit; (c) timestamp clock samples at transmission; or neither.
+    **DECIDED neither.** Both are filed as beans (ksk-aohv, ksk-3lkv). The fault is
+    acceptable and is fixed in the config, by a rate that fits (1600 Hz at
+    1 Mbit/s is the CAN rate known to fit). Record: bean ksk-52un.
 
 Notes on the wording (fix round 1):
 
@@ -1263,6 +1271,11 @@ reads a sensor (slice 5); nothing here has run on hardware.
   `TriggerArmed` (both terminal); constants `ACCEL_CAN_BATCH_BITS` (1250),
   `ACCEL_CAN_SHARE_PCT` (50) and the functions `accel_batch_min_us`,
   `accel_rate_fits`. The batch is unchanged (8 samples, 64 B worst).
+  Delta review (D4, ksk-dq4h): `AccelStream` gained `stream: u8`, the
+  stream's id the host chooses at every start, and `AccelBatch` carries
+  it; the batch's `tick` became four raw little-endian bytes
+  (`AccelBatch::read_tick`), so the batch is still 64 B worst and 63 B
+  typical. `SCHEMA_HASH` changed again.
 * **ADXL345 facts: verified against the datasheet Rev. 0 only** (Analog
   Devices, 2009; the vendor would not serve the current revision). Every
   fact used is in `kiseki_proto::adxl345` with its page, and 3.1 lists them;
@@ -1314,9 +1327,15 @@ reads a sensor (slice 5); nothing here has run on hardware.
   an old one); `accel::AccelStream` extends indices, records gaps (with
   the device's share), refuses duplicates and older batches (never
   reorders), keeps the overflow flags, and ends with `AccelEnd::Device`
-  (the terminal status) or `AccelEnd::NewStream` (a batch whose index goes
-  back while its tick is newer: a stream the host did not start, or one
-  started on a rebooted device; nothing of it is spliced on); `fit()`
+  (the terminal status) or `AccelEnd::NewStream` (a batch of another
+  stream id whose tick is newer: a stream the host did not start, or one
+  started on a rebooted device; nothing of it is spliced on, at any point of
+  the index space; an older-ticked one is refused as `OtherStream`). The
+  id is the one `accel_start` returned (`AccelStream::with_stream`) or the
+  first batch's. Before the delta review the assembler told streams apart
+  by index and tick alone and spliced a new stream on once the old one had
+  passed half the index space (10.2 s into a 3200 Hz stream, and every
+  20.5 s after); `fit()`
   gives the real period from the `left == 0` reads (least squares, late
   reads left out, line moved down to the earliest read) with an error bound
   of one period plus the residual spread of the reads it used, uncapped
@@ -1415,10 +1434,96 @@ reads a sensor (slice 5); nothing here has run on hardware.
 The standing rule: safety reaction times up to about 1 s are fine; an
 unbounded or silent delay, or a device kept busy with no host, is not. The
 figures below come from the code as built and the simulated CAN link
-(`crates/kiseki-host/tests/accel_can.rs`). That test drains the transmit
-queue as the firmware's CAN path does (`kiseki_sim::SimTx::can_bit_rate`:
-135 bits per frame, and two frame times per frame for the one frame in
-flight and its completion poll) on an otherwise idle bus.
+(`crates/kiseki-host/tests/accel_can.rs`, `accel_can_share.rs`,
+`crates/kiseki-machine/tests/accel_share.rs`). Those tests drain the
+transmit queue as the firmware's CAN path does
+(`kiseki_sim::SimTx::can_bit_rate`: 135 bits per frame, two frame times per
+frame for the one frame in flight and its completion poll, and, since the
+delta review (D2), the two datagrams the path holds outside the queue:
+`tx_loop`'s `held` one and the one the port frames) on an otherwise idle
+bus, or at a lower bit rate than the device's own to stand for other nodes
+taking part of it.
+
+* **A stream holds at most one datagram of the outbox (delta review D1,
+  ksk-dq4h).** Before, a stream the link drained more slowly than it was
+  made took every transmit slot as it freed: the device's thermal reports
+  stopped for the whole stream (gaps of 8.7 s at 3200 Hz on 1 Mbit/s and
+  61 s at 1600 Hz on 500 kbit/s in a 120 s stream, with the simulator's
+  path holding two datagrams as the firmware's does), Credits waited (one
+  gap of 2.85 s; the host's streamer had to probe) and a non-latching
+  fault record waited 25 to 44 ms. Now a batch is granted only into an
+  empty queue (`Outbox::grant_stream`, `STREAM_QUEUED_MAX` = 0; the
+  firmware's `ChannelOutbox` and the simulator's outbox implement it; a
+  refused batch waits in its buffer and is not counted in `tx_dropped`).
+  So every other producer finds a free slot at each drain whatever the
+  link's speed, and nothing else is reordered. Every figure here is from
+  the simulator's CAN model, which is deliberately pessimistic (two frame
+  times per frame); they are not measurements, and the real figures need
+  slice 5's hardware test. Over 120 s streams
+  with the path slower than the stream (3200 Hz on 1 Mbit/s, 1600 Hz on
+  500 kbit/s, 1600 Hz on 1 Mbit/s drained at 500 kbit/s; the sensor
+  nominal and 10 % fast): **the longest gap between two thermal reports
+  252 ms** (period 250 ms; the bound tested is 300 ms), 480 reports; a
+  `HeaterDeadline` warning out 8.6 ms (1 Mbit/s) and 14.3 ms (500 kbit/s)
+  after its deadline; a motor queue on the streaming device streamed for
+  3 s without a probe or an underrun, though with fewer Credits than
+  without a stream: at best (3200 Hz on 1 Mbit/s) 38 Credits with a
+  longest gap of 141 ms, against 80 and 44 ms; at worst (a 500 kbit/s
+  path) **11 Credits with a longest gap of 838 ms**, against 67 and 52 ms
+  (the host's enqueue requests each wait for a reply that sits behind the
+  stream's batches, so fewer Credits are produced; no slot is refused);
+  a hotend held at 200 °C (197.5 to
+  201 °C) through a 120 s stream; the host's and the device's supervision
+  of it reacting to a fault injected during a stream by the same rule as
+  without one, at most 19 ms later (the test allows 50 ms; sensor open or
+  short 230 ms, sensor detached and heater disconnected 5.5 s, heater
+  stuck on 29.5 s; a silent toolhead's hotend last on 1.7 s
+  after its last answered report). The stream loses no throughput: it
+  still fills the path (3688 of 3704 frames/s at 1 Mbit/s, 1836 of 1852 at
+  500 kbit/s; the rest is the other messages' frames).
+* **What the device does about its heaters if no report gets out at all.**
+  Nothing of the device's heater safety depends on the host seeing reports
+  (`docs/thermal.md` "Safety argument"; `kiseki-fw-core` `house.rs`, the
+  thermal chore): every heater command expires at its deadline (duty 0
+  2 s after the report the host answered, device cap 3 s), so a host that
+  hears no report sends nothing and the heater goes off; the range, jump,
+  stale, frozen-ADC, `OverTemp` and `HeatingStalled` checks run in the
+  thermal slot of every fourth motion tick and turn every heater off in
+  that tick (`OverTemp` also calls the power cut-off hook) before any
+  message is queued. Only the host's own rules ("stuck on", "falling
+  while heating", the model checks) need the reports, and they now get
+  them.
+* **A filled CAN path and motion: DECIDED (user, 2026-12-06): accepted
+  behaviour (section 10, item 11; bean ksk-52un).** A reply also waits
+  behind what the CAN path holds: up to three batches, 8.1 ms at 1 Mbit/s
+  and 16.2 ms at 500 kbit/s in the drain model. While a stream fills its
+  CAN path, the streaming device's clock uncertainty reaches 1.5 to 9.7 ms
+  against the 350 µs limit, and **any queued move on the machine is
+  refused** before anything is sent, X/Y on another board included: the
+  queue (`queue.rs` `start_run`) checks the clock of every device that has
+  a motor, not only of those that move. That refusal is a machine fault:
+  everything halts, heaters off, nothing left energised or half-queued
+  (homing is lost and a job ends). A direct move involving the streaming
+  device checks it too. The check is made when the queue starts moving from
+  rest, so the first moves after a stream starts can still run while the
+  model holds (X-only moves on the mainboard 1.5 s apart: the fifth
+  faulted, at 3200 Hz on 1 Mbit/s and at 1600 Hz on 500 kbit/s). Seen both
+  before and after the D1 fix. At 1600 Hz on 1 Mbit/s it does not happen:
+  moves run (110 mm extruded on the toolhead's own motor) and no sample is
+  lost.
+  * **Consequence.** A resonance sweep is itself motion, so at 3200 Hz on a
+    1 Mbit/s bus, or 1600 Hz on a 500 kbit/s bus, a measurement cannot run
+    at all. Keeping the sweep off the streaming device's motors does not
+    avoid it.
+  * Heater control and the stream's own timing fit (device ticks, stamped
+    at read) do not use the clock model. Lining the samples up with motion
+    on other boards does, and inherits a few milliseconds of offset
+    (whether it stays steady within an analysis segment was not looked at).
+  * **The decision.** Neither a refusal on CAN of the rates above the known
+    fit (ksk-aohv) nor a protocol change that timestamps clock samples at
+    transmission (ksk-3lkv) is built now. The fault is acceptable: it is clean,
+    and the user fixes it in the config by choosing a rate that fits
+    (1600 Hz at 1 Mbit/s is the CAN rate known to fit).
 
 * **A stream and an armed trigger exclude each other (F1).** A stream
   start is refused while a trigger is armed on the device
@@ -1431,27 +1536,28 @@ flight and its completion poll) on an otherwise idle bus.
   that do not go together and learns which one won from the stream's last
   batch. If M takes in an arm after L has accepted a start, the next flush
   catches it. So `Triggered` and `TriggerAlive` never queue behind a
-  running stream. What the arm finds already in the outbox (at most 6
-  batches) plus the 3-frame terminal batch leaves within 63 frames, about
-  17 ms at 1 Mbit/s and 34 ms at 500 kbit/s, before a trigger's first
-  message.
-* **The bound for the device's own `Fault` (F1).** A topic is granted only
-  while more than `REPLY_RESERVE` (2) of the firmware's `TX_SLOTS` (8) are
-  free. So at most 5 datagrams are queued ahead of a fault, plus the one
-  the CAN path is sending: **6 batches, 60 frames**. At 135 bits per frame
-  that is 8.1 ms at 1 Mbit/s and 16.2 ms at 500 kbit/s back to back; with
-  the one-frame-in-flight completion gap it is up to **16.2 ms at 1 Mbit/s
-  and 32.4 ms at 500 kbit/s**. Measured by
-  `a_fault_waits_behind_at_most_six_batches_of_a_stream_on_can`: 60 stream
-  frames ahead and 16.0 ms at 1 Mbit/s with 3200 Hz, 30.1 ms at 500 kbit/s
-  with 1600 Hz, with the queue full. Frames of other nodes that win
+  running stream. What the arm finds already queued or in the CAN path (at
+  most 3 batches since the delta review) plus the 3-frame terminal batch
+  leaves within 33 frames, about 8.9 ms at 1 Mbit/s and 17.8 ms at
+  500 kbit/s, before a trigger's first message.
+* **The bound for the device's own `Fault` (F1; delta review D1, D2).**
+  Ahead of a fault are at most the stream's one queued batch and the two
+  the firmware's CAN path holds outside its queue (`can_link.rs` `tx_loop`:
+  the datagram the port frames, `queue_message` answering `Busy` for the
+  next, and the one taken into `held` meanwhile): **3 batches, 30 frames**,
+  plus whatever small topics are queued. At 135 bits per frame that is
+  4.05 ms at 1 Mbit/s and 8.1 ms at 500 kbit/s back to back; with the
+  one-frame-in-flight completion gap up to **8.1 ms at 1 Mbit/s and
+  16.2 ms at 500 kbit/s**. Computed from the firmware's code path, not
+  measured on hardware (slice 5). The simulator now models the held
+  datagram, so the test bound covers it:
+  `a_fault_waits_behind_at_most_three_batches_of_a_stream_on_can` measures
+  30 frames ahead and 7.9 ms at 1 Mbit/s with 3200 Hz, 13.9 ms at
+  500 kbit/s with 1600 Hz. Before the delta review the bound was 6 batches
+  in the model and 7 (70 frames, 18.9 and 37.8 ms) on the firmware's path,
+  which the model did not hold. Frames of other nodes that win
   arbitration add to this, as for any message; that is not the stream's
   doing. The device acts on its fault at once; only the report waits.
-  Fewer batches per flush would not lower this bound: the worst case comes
-  from the outbox's topic share filling over several flushes on a link
-  that drains slower than the stream (see below), not from one flush. Fewer
-  per flush would also lose samples after a late poll on a fast link. So
-  this is left as is.
 * **The stream's own time limit (F2).** A start carries `seconds`. 0 is
   refused (`NoDuration`); more than `ACCEL_STREAM_MAX_S` is clamped to it.
   The maximum is **120 s**, about twice the 62.5 s sweep, leaving room for
@@ -1477,7 +1583,12 @@ flight and its completion poll) on an otherwise idle bus.
   frames, 52.0 % counting each frame's worst-case stuffing. A sensor faster
   than nominal at a rate exactly at the share loses its excess to the
   bucket, counted as dropped samples. The config's own check stays (it
-  names the sensor and the bus).
+  names the sensor and the bus). The interval rounds up to the next µs and
+  the next device tick (delta review D3: a cap errs towards sending less;
+  3000.0012 µs at 833 333 bit/s is 3001 µs). **The device bounds only its
+  own stream**: two devices driven past the config's summed-share check
+  (a client that bypasses the config) can together fill the bus. That is
+  outside the supported path.
 * **Priority on CAN (F3).** Batches go out on the node's device -> host id
   `0x101 + 2N` (`docs/protocol.md` "CAN identifier map"). They lose
   arbitration to host -> node traffic for node ids up to `N` and to
@@ -1487,22 +1598,45 @@ flight and its completion poll) on an otherwise idle bus.
   the delay to that traffic. Over any window longer than the stream's
   queued run, the 50 % share leaves the other nodes at least half the bus.
   A single frame of a higher node waits at most for the stream's queued
-  run: 60 frames (8.1 ms at 1 Mbit/s, 16.2 ms at 500 kbit/s) if the
-  stream's frames went back to back. In the firmware as built it waits
-  about one stream frame (135 µs at 1 Mbit/s), because the one frame in
-  flight leaves an idle gap after each frame, in which a waiting frame
-  wins. A lower-priority identifier for batches would remove the question,
-  but the identifier map has none (one id per node and direction, and the
-  CAN framing is part of the frozen identify surface). So it is a question
-  for the user, not done here.
-* **Found on the way (simulator; a hardware question).** In this model the
-  firmware's CAN path, with one frame in flight, carries about 3700
-  frames/s at 1 Mbit/s and 1850 at 500 kbit/s. That is less than a stream
-  at the 50 % share needs (4000 and 2000). Its queue then stays full and
-  samples are dropped (counted; 51 of about 1570 in the first 0.5 s at
-  3200 Hz on 1 Mbit/s). So on CAN as built, 1600 Hz at 1 Mbit/s is the
-  rate that fits. Whether 3200 Hz does is for slice 5's hardware test (the
-  real gap is between one and two frame times).
+  run: 30 frames since the delta review (4.05 ms at 1 Mbit/s, 8.1 ms at
+  500 kbit/s) if the stream's frames went back to back. In the firmware as
+  built it waits about one stream frame (135 µs at 1 Mbit/s, 270 µs at
+  500 kbit/s), because the one frame in flight leaves an idle gap after
+  each frame, in which a waiting frame wins. **Closed as not urgent (delta
+  review): no framing change is made.** A lower-priority identifier for
+  batches would need one (the identifier map has one id per node and
+  direction, and the CAN framing is part of the frozen identify surface),
+  and both delays are far inside the 1 s rule. Worth asking again if the
+  transmit path is ever pipelined, or when slice 4 measures whether the
+  other nodes' motion traffic fits in the other half during a sweep.
+* **The rates on CAN: 1600 Hz at 1 Mbit/s is the CAN rate known to fit.**
+  In the drain model the firmware's CAN path, with one frame in flight,
+  carries about 3700 frames/s at 1 Mbit/s and 1850 at 500 kbit/s, less
+  than a stream at the 50 % share needs (4000 and 2000). The stream then
+  fills the path and loses samples, every one counted and reported (the
+  host's assembler finds exactly the samples the chip gave the device,
+  taken or in a gap of the device's own dropping). The figures below, and
+  those two frame rates, come from the simulator's CAN model, which is
+  deliberately pessimistic (two frame times per frame); they are not
+  measurements, and the real figures need slice 5's hardware test. Over
+  120 s (after the delta review; before it in brackets, same model with
+  the held datagram):
+
+  | rate, bus | sensor nominal | sensor 10 % fast |
+  |---|---|---|
+  | 3200 Hz, 1 Mbit/s | 7.8 % lost (7.4 %) | 16.2 % (15.8 %) |
+  | 1600 Hz, 500 kbit/s | 8.2 % (7.4 %) | 16.5 % (15.8 %) |
+  | 1600 Hz, 1 Mbit/s bus drained at 500 kbit/s | 8.2 % (7.4 %) | 16.5 % (15.8 %) |
+  | 1600 Hz, 1 Mbit/s | 0 | 0 |
+
+  The fix costs about 0.4 to 0.8 points: the other messages now get their
+  frames. Without the drain model (frames leave at once), 3200 Hz at
+  1 Mbit/s still loses whatever a fast sensor adds above the share (33 of
+  12 889 samples in 4 s at +0.7 %, the review's figure; unchanged). So
+  3200 Hz is offered on CAN (user decision 4) but expected to lose samples
+  until slice 5's hardware test says otherwise; 1600 Hz at 500 kbit/s is
+  the same case. The device accepts both (its share check is at exactly
+  50 %); the config says so in its message.
 
 ### 13.2 Flash margin (fix round 1)
 
@@ -1514,6 +1648,14 @@ Text / data / bss before and after fix round 1:
 | CAN | 88 436 / 168 / 13 224 | 88 428 / 168 / 13 224 |
 | USB (`KISEKI_LINK=usb`) | 85 500 / 80 / 12 120 | 85 492 / 80 / 12 120 |
 | eddy probe (`KISEKI_EDDY_PROBE=I2C.3,I2C.4`) | 103 896 / 168 / 14 064 | 103 888 / 168 / 14 064 |
+
+After the delta review (ksk-dq4h): CAN 88 436 / 168 / 13 224, USB
+85 500 / 80 / 12 120, eddy 103 896 / 168 / 14 064, 8 bytes of text more in
+each. D1 to D3 cost nothing (with `main`'s `AccelBatch` and every other
+change the CAN image is `main`'s 88 428 bytes); the 8 bytes follow the new
+`SCHEMA_HASH` value: a schema change that only renames a field (no layout,
+no code) gives the same +8 bytes (the CAN receive loop's stack frame grows
+by 8 bytes; the constant changes the register allocation there).
 
 The eddy image has **392 bytes left** of its 104 448-byte budget (480
 before slice 3; each endpoint row costs 44 B). The bit rate the bus share
@@ -1546,8 +1688,21 @@ probe and the accelerometer would not fit (slice 5's driver is estimated at
   read time per entry: about 0.3 of a period at 1600 Hz in the simulator,
   within the stated error. It only rotates phase; if a phase is ever used,
   subtract it.
-* Start each stream with `Client::accel_start` and a fresh `AccelStream`.
-  Treat `AccelEnd::NewStream` as an interrupted measurement.
+* Start each stream with `Client::accel_start` and a fresh `AccelStream`
+  given the id it returned (`with_stream`). Treat `AccelEnd::NewStream` as
+  an interrupted measurement.
+* Measure at 1600 Hz on a 1 Mbit/s bus unless slice 5 shows more fits.
+* **DECIDED (user, 2026-12-06; 13.1, section 10 item 11).** While a stream
+  fills its CAN path (3200 Hz on 1 Mbit/s, 1600 Hz on 500 kbit/s in the
+  simulator) any queued move on the machine, on any board, is refused with
+  a clean machine fault (nothing sent, everything halts, heaters off), so
+  the sweep itself cannot run at those rates. This is accepted; neither
+  option (b) nor (c) is built.
+* So slice 4 adds no pre-flight refusal for these rates (that would be
+  option (b)): a measurement started at such a rate faults as any other
+  move would, and the user guide for the measurement must say which rates
+  fit on CAN and what the fault means. A slice 4 test must cover this
+  fault, so that its message is the one a user sees.
 * The fit holds at ±2 % rate error and over a 120 s stream with a 20 ppm
   rate drift (`kiseki-host` `accel` tests: worst error 0.43 period, stated
   bound 2.4 periods). With drift the fitted line can pass before a sample's
@@ -1567,6 +1722,15 @@ probe and the accelerometer would not fit (slice 5's driver is estimated at
 * Check every `kiseki_proto::adxl345` fact against the current datasheet
   revision first.
 * Hardware tests to write then: the CAN throughput of a stream at 1600 and
-  3200 Hz with one frame in flight (above), and the stop latency on CAN
-  with a stream running.
+  3200 Hz with one frame in flight, and the samples lost at 3200 Hz on
+  1 Mbit/s (and 1600 Hz on 500 kbit/s) with the sensor's real rate (13.1:
+  expected to lose samples; decides whether 3200 Hz is recommended on
+  CAN); the stop latency on CAN with a stream running; the delay of a
+  `Fault` and of a thermal report behind a stream that fills the path
+  (computed: at most 3 batches, 30 frames, including the CAN path's `held`
+  datagram; delta review D2); the thermal report period during such a
+  stream; whether the toolhead's clock model holds during a 1600 Hz
+  stream on 1 Mbit/s.
+* Call `LinkCtx::flush_accel_batches` with the `ChannelOutbox`: its
+  `grant_stream` is what keeps the stream to one queued batch.
 * Flash: see 13.2.

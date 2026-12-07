@@ -980,7 +980,20 @@ the average frame, per 8 samples; with worst-case bit stuffing a batch is
 one CAN interface count together. One sensor: 3200 Hz needs 1 Mbit/s,
 1600 Hz at least 500 kbit/s; two sensors on one 1 Mbit/s bus: 1600 Hz at
 most. The device enforces the same 50 % for its own stream whoever asks
-(`kiseki/accel/cfg` refuses the rate). The
+(`kiseki/accel/cfg` refuses the rate); it bounds only its own stream, so two
+devices driven past this summed check (a client that bypasses the config)
+can together fill the bus. **1600 Hz at 1 Mbit/s is the CAN rate known to
+fit** the firmware's CAN transmit path; a stream above 25 % of its bus
+(3200 Hz at 1 Mbit/s, 1600 Hz at 500 kbit/s) is accepted with a warning
+that it is expected to lose samples (counted, never silently) until slice
+5 measures the path on hardware. That expectation comes from the
+simulator's CAN model, which is deliberately pessimistic (two frame times
+per frame), not from measurements; the real figures need slice 5's hardware
+test. Above the known fit on CAN a queued move, on any board, faults the
+machine with "clock model too poor" while the stream runs: this is accepted
+behaviour, and the remedy is the lower rate
+([resonance-measurement-proposal.md](resonance-measurement-proposal.md)
+13.1). The
 breakout form (`kind= spi-bus= cs=` in the config) is not built.
 `configs/sim/corexy-accel-ebb36.kdl` is the simulator example.
 

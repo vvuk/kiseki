@@ -270,18 +270,21 @@ AccelError>` (a bus job of board code, as the eddy probe's; refused
 `Streaming` while the stream runs, `Busy` while a job runs, `Faulted` when
 locked out, `BusShare` when the rate needs more than `ACCEL_CAN_SHARE_PCT`
 (50 %) of the device's own CAN bus); `kiseki/accel/stream` (0x3d)
-`AccelStream { accel, on, seconds: u16 }` -> `Result<(), AccelError>`
+`AccelStream { accel, on, seconds: u16, stream: u8 }` -> `Result<(), AccelError>`
 (boots off; a second start is `Streaming` and changes nothing; a stop is
 always `Ok`; a start needs a configuration, no latched fault, no trigger
 armed on the device (`TriggerArmed`) and a duration: `seconds` 0 is refused
 (`NoDuration`), more is clamped to `ACCEL_STREAM_MAX_S` (120 s); the device
-sends nothing of the new stream before its reply); topic
-`kiseki/accel/batch` (0x50, `AccelBatch { accel, first: u16, dropped: u8,
-left: u8, status: Ok|Bus|Overflow|NotConfigured|TimeLimit|TriggerArmed,
-tick: u32, count: u8, data: [[u8; 6]; 8] }`, worst **64 B** = `MIN_LINK_MESSAGE`,
-63 B typical): 8 raw X/Y/Z samples, `first` the wrapping index of the first
-since the stream started, `tick`/`left` the read of the last sample (review
-F18), retried like probe batches, at most one per `accel_batch_min_us` on
+sends nothing of the new stream before its reply; `stream` is the id the
+host chose for the stream, a new one at every start); topic
+`kiseki/accel/batch` (0x50, `AccelBatch { accel, stream: u8, first: u16,
+dropped: u8, left: u8, status: Ok|Bus|Overflow|NotConfigured|TimeLimit|TriggerArmed,
+tick: [u8; 4], count: u8, data: [[u8; 6]; 8] }`, worst **64 B** = `MIN_LINK_MESSAGE`,
+63 B typical): 8 raw X/Y/Z samples, `stream` the start's id (the host tells
+a new stream from a continuation by it, whatever the index), `first` the
+wrapping index of the first since the stream started, `tick` (a
+little-endian `u32` in four raw bytes, `AccelBatch::read_tick`) and `left`
+the read of the last sample (review F18), retried like probe batches, at most one per `accel_batch_min_us` (rounded up) on
 average (`ACCEL_BATCH_MIN_US`, 2 ms, on USB; on CAN the interval at which
 1250-bit batches take 50 % of the bus: 2.5 ms at 1 Mbit/s, 5 ms at
 500 kbit/s) with a burst of `ACCEL_BATCH_BURST` (4). The device takes its
@@ -307,10 +310,18 @@ nothing acknowledges a batch (checked in `fw-core` `LinkCore::publish`:
 device -> host id (`0x101 + 2N`): they lose arbitration to host -> node
 traffic of node ids up to `N` (`0x100 + 2M`, `M <= N`) and to device ->
 host traffic of lower node ids, and win against host -> node traffic of
-higher node ids and device -> host traffic of higher node ids. Up to 6
-batches (60 frames) can sit ahead of the device's own fault message;
-section 13 of the proposal has the bounds and what the 50 % share does
-for the other nodes.
+higher node ids and device -> host traffic of higher node ids (no
+lower-priority identifier: not needed, section 13.1). A batch is queued
+only into an empty transmit queue (`Outbox::grant_stream`,
+`STREAM_QUEUED_MAX` 0; ksk-dq4h): a stream holds at most one datagram of
+the outbox, so the device's other messages (thermal reports, Credits,
+fault records, replies) keep their time however slowly the link drains,
+and at most 3 batches (30 frames: the queued one and the two the
+firmware's CAN path holds) sit ahead of any of them. The device bounds
+only its own stream: two devices driven past the config's summed-share
+check can together fill the bus (outside the supported path). Section 13
+of the proposal has the bounds and what the 50 % share does for the other
+nodes.
 
 Addressable LED chains (keys 0x38.., topic 0x6c; [thermal.md](thermal.md)
 "Addressable LEDs"): `kiseki/led/info` (0x38) `()` -> `LedInfo { chains,
@@ -1465,6 +1476,12 @@ Guarantees now:
   batches are periodic and may be dropped (counted in `tx_dropped`).
   A fault record lost to its own 4-entry queue is counted; the fault
   stays latched and is readable (`kiseki/fault`).
+- **A bulk stream cannot crowd the others out.** An accelerometer batch is
+  granted through `Outbox::grant_stream`, which a bounded outbox refuses
+  while anything is queued (`STREAM_QUEUED_MAX` 0): the stream holds at
+  most one slot, so a link slower than the stream costs the stream its own
+  samples (counted), never the other topics their slots (ksk-dq4h; the
+  eddy probe's batches still use `grant_topic`).
 - **The host matches replies in order** (`kiseki_host::inflight`): a
   reply answers the oldest outstanding tracked request with its seq,
   older ones are counted as lost; at most `MAX_IN_FLIGHT` (128) tracked
@@ -1502,7 +1519,7 @@ Guarantees now:
 - **Assumption: the simulator's drain rate.** `SimTx::FIRMWARE` drains
   one datagram per motion tick. This is a model of the USB CDC-ACM IN
   path, not a measurement; the hardware run reproduced the failure it
-  predicted (profile b), and the fix held there (hwtest 164). A CAN drain model exists since ksk-qrcv (`SimTx::can_bit_rate`: one frame in flight, 135 bits and two frame times per frame, an idle bus; used by the accelerometer tests); it is a model, not a measurement, and no other test uses it yet; the CAN
+  predicted (profile b), and the fix held there (hwtest 164). A CAN drain model exists since ksk-qrcv (`SimTx::can_bit_rate`: one frame in flight, 135 bits and two frame times per frame, an idle bus; used by the accelerometer tests); it is a model, not a measurement, deliberately pessimistic (two frame times per frame), so the accelerometer stream's sample-loss figures from it are not measurements and the real ones need slice 5's hardware test; no other test uses it yet; the CAN
   back-pressure path is hwtest 166.
 
 ## Streamer liveness (host)

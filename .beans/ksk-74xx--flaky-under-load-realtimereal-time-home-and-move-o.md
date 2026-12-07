@@ -5,7 +5,7 @@ status: todo
 type: bug
 priority: low
 created_at: 2026-12-01T05:43:26Z
-updated_at: 2026-12-07T01:12:00Z
+updated_at: 2026-12-07T06:05:01Z
 ---
 
 kiseki-machine --features sim test realtime::real_time_home_and_move_over_ptys (real time over ptys) failed once in a full run while other agents' test runs loaded the machine (burstlimit review, 2026-11-30); alone it passed (14 s). Real-time, load-sensitive; not chased. If it recurs: find the wait or timeout that a loaded machine overruns and give it a margin or move the test to virtual time.
@@ -43,3 +43,5 @@ kiseki-machine --features sim test realtime::real_time_home_and_move_over_ptys (
 2026-12-06 (exclude-object web slice landing gate; the branch has no Rust change): two failures in the full cargo test-gate run, both passed alone. (1) kiseki-host relay::tests::a_blocked_link_does_not_delay_the_stop_to_another, relay.rs:1272, "healthy link waited 5.262524ms": third occurrence today, second in a landing gate; it is not in the nextest realtime group. (2) kiseki-printer oneshot_bin a_first_sigint_cancels_with_130_a_second_halts_with_131, oneshot_bin.rs:390: exit status 130 where 131 was expected (the job had already reached cancelled before the second SIGINT arrived).
 
 2026-12-06 (ksk-805c): pty_to_pty_clean_trigger, pty_stalled_motor_link_does_not_delay_the_healthy_one, relay::tests::a_blocked_link_does_not_delay_the_stop_to_another, the kiseki-machine realtime binary and kiseki-printer real_device now run only in the serial step `cargo test-realtime` (nextest profile `realtime`, one test thread, run on its own after `cargo test-gate`), no longer in either parallel run. Still open: making the bounds themselves load-independent; until then a failure in the serial step on a quiet machine is a real failure. (oneshot_bin a_first_sigint_cancels_with_130_a_second_halts_with_131 is not moved: ksk-b3cn.)
+
+2026-12-06 (ksk-dq4h landing gate): `relay::tests::a_blocked_link_does_not_delay_the_stop_to_another` failed in `cargo test-realtime` run alone after the gate (relay.rs:1273, "healthy link waited 5.822207ms", 5 of 6 passed; load average 51 before the run); passed when run once alone (load 35). The branch does not touch relay.rs.

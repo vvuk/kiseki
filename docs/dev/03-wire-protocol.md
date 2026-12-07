@@ -221,6 +221,10 @@ losing what matters:
   record, `Triggered`, `GroupStopped` or probe batch is sent again later.
   Thermal reports and sensor batches are periodic and may be dropped; the
   drop is counted.
+* **A bulk stream holds one slot at most.** Accelerometer batches are
+  granted through `Outbox::grant_stream`, which refuses while anything is
+  queued (`STREAM_QUEUED_MAX`), so a stream the link cannot carry loses its
+  own samples (counted) and never takes the slots of the other topics.
 
 On the host, `kiseki_host::inflight::InFlight` matches replies to requests
 in order, with at most 128 requests outstanding, so the 1-byte sequence
