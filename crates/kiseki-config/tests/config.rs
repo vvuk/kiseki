@@ -2444,9 +2444,19 @@ fn z_tilt_with_the_eddy_probe() {
         &e,
         "the eddy coil measures at point + the eddy-probe `offset` (here X310 Y60)"
     ));
-    // Travel clearance: scan-height 3 needs max-skew at most 2.
-    let e = eddy_trident_errors("zte-clearance", |t| {
+    // Travel clearance: with the travel guard on, max-skew 2.5 is a 0.70 %
+    // slope over the pivots, inside the guard's 2.5 %: no clearance needed
+    // (eddy travel guard slice 3). With the guard off, scan-height 3 needs
+    // max-skew at most 2.
+    eddy_trident("zte-clearance-guarded", |t| {
         t.replace("max-skew 2\n", "max-skew 2.5\n")
+    })
+    .unwrap();
+    let e = eddy_trident_errors("zte-clearance", |t| {
+        t.replace("max-skew 2\n", "max-skew 2.5\n").replace(
+            "    scan-height 3 ",
+            "    guard-height \"off\"\n    scan-height 3 ",
+        )
     });
     assert!(has(
         &e,

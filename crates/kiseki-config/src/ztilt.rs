@@ -33,6 +33,12 @@ pub const PROBE_DEPTH_MARGIN: f64 = 0.5;
 /// nozzle points can lie outside the pivot triangle, where the plane's
 /// extrapolation exceeds the corrections at the pivots a little; 1 mm
 /// covers that for any probe point within a bed's width of the pivots.
+/// With an eddy probe as the Z endstop and the travel guard on, this
+/// clearance is not required where `guard-slope` covers the slope of that
+/// racking ([`racking_slope_pct`]): a bed that comes close during the
+/// travel is then a guard stop, not a crash. The correction move, which the
+/// guard does not watch, is bounded on the eddy path by its own rule with
+/// the same margin ([`correction_clearance_problem`]).
 pub const LIFT_MARGIN: f64 = 1.0;
 
 /// Raw `z-tilt` as parsed.
@@ -86,15 +92,197 @@ impl ZTiltConfig {
     /// probe: the config keeps the descent floor below it; eddy probe: the
     /// half-width of the reading window
     /// ([`crate::probing::eddy_window_problem`]).
+    ///
+    /// With the eddy probe it also covers the later rounds: every
+    /// correction leaves the bed level at its first height over the
+    /// pivots' centre ([`ZTiltConfig::corrected_level`]), which can lie
+    /// further from the homing point's than any probe point when the
+    /// homing point is far from that centre. So this is the larger of the
+    /// two.
     pub fn probe_depth(&self, home_probe: (f64, f64), offset: (f64, f64)) -> f64 {
-        let pv: Vec<(f64, f64)> = self.pivots.iter().map(|p| (p.1, p.2)).collect();
+        let pv = self.pivot_xy();
         let pts: Vec<(f64, f64)> = self
             .points
             .iter()
             .map(|&(x, y)| (x + offset.0, y + offset.1))
             .collect();
         max_probe_depth(&pv, home_probe, &pts, self.max_correction)
+            .max(self.corrected_level(home_probe))
     }
+
+    fn pivot_xy(&self) -> Vec<(f64, f64)> {
+        self.pivots.iter().map(|p| (p.1, p.2)).collect()
+    }
+
+    /// The pivots' centre (their mean X/Y).
+    pub fn pivot_centre(&self) -> (f64, f64) {
+        centre(&self.pivot_xy())
+    }
+
+    /// How far above or below the bed at `home_probe` (where Z homing
+    /// measured it) the bed lies after any correction of a run, mm, for
+    /// every first-round tilt within `max-correction` at every screw. The
+    /// corrections of a round are the fitted plane at each pivot minus
+    /// their mean, so they sum to zero and the bed's height over the
+    /// pivots' centre never changes; with the pivots as declared every
+    /// correction leaves the bed level at that height (`docs/config.md`
+    /// "Z tilt", "The correction move").
+    pub fn corrected_level(&self, home_probe: (f64, f64)) -> f64 {
+        let pv = self.pivot_xy();
+        max_probe_depth(&pv, home_probe, &[centre(&pv)], self.max_correction)
+    }
+
+    /// The highest the bed can stand under the nozzle while Z tilt moves
+    /// its Z motors together (one move, one profile), mm above the bed at `home_probe`, and where
+    /// (nozzle X/Y, or the pivots' centre). The toolhead is parked at the
+    /// travel height over a probe point (the last one after a pass, the
+    /// one that failed before an undo, or on the travel between two, a
+    /// stop that could not lift Z) or, at the Z homing point, with the
+    /// nozzle at `home_probe - offset`. A correction moves the bed under
+    /// it linearly from where it stood to the level of
+    /// [`ZTiltConfig::corrected_level`]; an undo moves it back to where the
+    /// run started. So the bed under the parked nozzle is at most the
+    /// highest of that level and the first-round bed at every place the
+    /// nozzle can be parked (a point between two lies between their
+    /// heights). The bound assumes the pivots as declared (mis-declared
+    /// pivots: bean ksk-yieg) and that the Z motors move together, as
+    /// `apply_corrections` in kiseki-machine does: moved one at a time, the
+    /// bed outside the pivots' triangle would pass above both its start
+    /// and its end.
+    pub fn correction_height(
+        &self,
+        home_probe: (f64, f64),
+        offset: (f64, f64),
+    ) -> (f64, (f64, f64)) {
+        let pv = self.pivot_xy();
+        let m = self.max_correction;
+        let mut best = (self.corrected_level(home_probe), centre(&pv));
+        let home_nozzle = (home_probe.0 - offset.0, home_probe.1 - offset.1);
+        for &q in self.points.iter().chain(std::iter::once(&home_nozzle)) {
+            let h = max_probe_depth(&pv, home_probe, &[q], m);
+            if h > best.0 + 1e-9 {
+                best = (h, q);
+            }
+        }
+        best
+    }
+}
+
+/// The mean X/Y of `p`.
+fn centre(p: &[(f64, f64)]) -> (f64, f64) {
+    let n = p.len().max(1) as f64;
+    (
+        p.iter().map(|v| v.0).sum::<f64>() / n,
+        p.iter().map(|v| v.1).sum::<f64>() / n,
+    )
+}
+
+/// Z tilt's correction move with an eddy probe (`docs/config.md` "Z
+/// tilt", "The correction move"): the toolhead stays parked at
+/// `scan_height` while the Z motors move together (one move), unwatched by
+/// the travel guard, so `scan_height` must clear the highest bed under the
+/// parked nozzle ([`ZTiltConfig::correction_height`]) by [`LIFT_MARGIN`].
+/// `None` when it does; else the message and the help. `cal_height` is
+/// `calibrate { height }`.
+///
+/// Each value the help names loads on its own: the `scan-height` it names
+/// is also at least what the reading window, the travel guard's rule
+/// (`guard`: the guard and the guarded moves' speeds, `None` to leave it
+/// out) and `min_scan` (another rule's lowest `scan-height`, 0 for none)
+/// need, with the calibration that fits it; the `max-correction` it names
+/// also keeps the window and the guard rule at this `scan-height`.
+pub fn correction_clearance_problem(
+    t: &ZTiltConfig,
+    scan_height: f64,
+    home_probe: (f64, f64),
+    offset: (f64, f64),
+    cal_height: f64,
+    guard: Option<(&crate::probing::TravelGuard, crate::probing::GuardSpeeds)>,
+    min_scan: f64,
+) -> Option<(String, String)> {
+    use crate::probing::{EDDY_MIN_CLEARANCE, GUARD_MARGIN};
+    let (h, at) = t.correction_height(home_probe, offset);
+    if scan_height >= h + LIFT_MARGIN - 1e-9 {
+        return None;
+    }
+    let cm = |v: f64| (v * 100.0).ceil() / 100.0;
+    let fm = |v: f64| (v * 100.0).floor() / 100.0;
+    let c = t.pivot_centre();
+    let home_nozzle = (home_probe.0 - offset.0, home_probe.1 - offset.1);
+    let near = |p: (f64, f64)| (at.0 - p.0).hypot(at.1 - p.1) < 1e-6;
+    let (place, mv) = if near(c) {
+        (
+            format!(
+                "the level every correction leaves it at (its height over the pivots' centre X{:.1} Y{:.1})",
+                c.0, c.1
+            ),
+            format!(
+                ", or move the Z homing `xy-position` nearer the pivots' centre X{:.1} Y{:.1}",
+                c.0, c.1
+            ),
+        )
+    } else if near(home_nozzle) {
+        // The nozzle over the homing point: the coil offset tilts it; no
+        // place to move.
+        (
+            format!(
+                "under the nozzle parked over the Z homing point, at X{} Y{}",
+                at.0, at.1
+            ),
+            String::new(),
+        )
+    } else {
+        (
+            format!(
+                "under the nozzle parked over the probe point X{} Y{}",
+                at.0, at.1
+            ),
+            format!(
+                ", or move the probe point X{} Y{} nearer the Z homing `xy-position` X{} Y{}",
+                at.0, at.1, home_probe.0, home_probe.1
+            ),
+        )
+    };
+    // The reading window of the raised scan-height: its depth grows with
+    // max-correction as h does.
+    let depth = t.probe_depth(home_probe, offset);
+    let guard_floor = guard.and_then(|(g, s)| g.floor(offset, s));
+    let need = cm((h + LIFT_MARGIN)
+        .max(EDDY_MIN_CLEARANCE + depth)
+        .max(guard_floor.map_or(0.0, |f| f + depth + GUARD_MARGIN))
+        .max(min_scan));
+    let cal = if need + depth > cal_height + 1e-9 {
+        format!(
+            " and `calibrate {{ height }}` to at least {} mm (recalibrate)",
+            cm(need + depth)
+        )
+    } else {
+        String::new()
+    };
+    let mut help = format!("raise `probing {{ scan-height }}` to at least {need} mm{cal}");
+    // Where another rule needs a higher scan-height, lowering
+    // max-correction alone does not load.
+    if h > 0.0 && depth > 0.0 && scan_height >= min_scan - 1e-9 {
+        // Every bound here is linear in max-correction: the largest share
+        // `k` of it that this rule, the reading window and the guard rule
+        // all keep at this scan-height.
+        let k = ((scan_height - LIFT_MARGIN) / h)
+            .min((scan_height - EDDY_MIN_CLEARANCE) / depth)
+            .min((cal_height - scan_height) / depth)
+            .min(guard_floor.map_or(f64::INFINITY, |f| (scan_height - GUARD_MARGIN - f) / depth));
+        let m = fm(t.max_correction * k);
+        if m > 0.0 {
+            help.push_str(&format!(", or lower `max-correction` to at most {m}"));
+        }
+    }
+    help.push_str(&mv);
+    Some((
+        format!(
+            "probing scan-height {scan_height} does not clear the correction move: the toolhead stays parked at scan-height while the Z motors move together (one move, which the travel guard does not watch), and with a first-round tilt of up to max-correction {} at every screw the bed can stand {h:.2} mm above the bed at the Z homing point: {place}; the nozzle must clear it by {LIFT_MARGIN} mm",
+            t.max_correction
+        ),
+        help,
+    ))
 }
 
 pub(crate) fn int(ctx: &mut Ctx<'_>, c: &KdlNode, lo: u32, hi: u32) -> Option<u32> {
@@ -390,15 +578,104 @@ pub(crate) fn resolve(
                 } else {
                     (h.position, format!("the trigger position {}", h.position))
                 };
-                if lift - reference < rack + LIFT_MARGIN {
+                // Eddy probe with the travel guard on: the racking needs
+                // no travel clearance where the guard covers the slope it
+                // gives the bed (`docs/eddy-travel-guard-proposal.md`, "As
+                // built: slice 3"). The correction move is not a travel:
+                // its own rule below (`correction_clearance_problem`).
+                let pv: Vec<(f64, f64)> = pivots.iter().map(|p| (p.1, p.2)).collect();
+                let guard = &probing.guard;
+                let rack_slope = (pivots.len() >= 3 && span_area(&pv) >= MIN_SPAN_AREA)
+                    .then(|| racking_slope_pct(&pv, rack));
+                let covered = is_eddy
+                    && !guard.off
+                    && rack_slope.is_some_and(|s| s <= guard.slope_pct + 1e-9);
+                if !covered && lift - reference < rack + LIFT_MARGIN {
+                    let room = ((lift - reference - LIFT_MARGIN) * 100.0).floor() / 100.0;
+                    let mut help = if room > 0.0 {
+                        format!(
+                            "raise `probing {{ {setting} }}` to at least {} or lower `max-skew` / `max-total-correction` to at most {room}",
+                            reference + rack + LIFT_MARGIN
+                        )
+                    } else {
+                        format!(
+                            "raise `probing {{ {setting} }}` to at least {}",
+                            reference + rack + LIFT_MARGIN
+                        )
+                    };
+                    let mut why = String::new();
+                    // A `guard-slope` remedy is named with what the guard
+                    // rule then also needs at this scan-height (review
+                    // finding 5 of ksk-ipvt): the steeper slope raises the
+                    // guard height every guarded move needs.
+                    let slope_also = |slope: f64| -> String {
+                        let (Some(p), Some(home)) = (eddy, h.xy) else {
+                            return String::new();
+                        };
+                        if rack_slope.is_none() {
+                            return String::new();
+                        }
+                        let pts: Vec<(f64, f64)> = probe_xy.clone();
+                        let d = max_probe_depth(&pv, home, &pts, r.max_correction)
+                            .max(max_probe_depth(&pv, home, &[centre(&pv)], r.max_correction));
+                        let mut q = probing.clone();
+                        q.guard.off = false;
+                        q.guard.slope_pct = slope;
+                        q.guard.slope_origin = Some(o.clone());
+                        match crate::probing::guard_problem(
+                            &q,
+                            p.offset,
+                            crate::probing::GuardSpeeds::of(&q, z, kin_max_velocity),
+                            (d, &format!("the depth {d:.2}")),
+                            p.calibrate.height,
+                        ) {
+                            Some((_, help)) => {
+                                // Its scan-height (or calibration) remedy
+                                // only: lowering `guard-slope` is the
+                                // other way round.
+                                let need = help
+                                    .split(", or lower `guard-slope`")
+                                    .next()
+                                    .unwrap_or_default();
+                                format!(
+                                    "; at this scan-height the travel guard's slope rule then also needs: {need}"
+                                )
+                            }
+                            None => String::new(),
+                        }
+                    };
+                    if let (true, Some(s)) = (is_eddy, rack_slope) {
+                        let w = pivot_width(&pv);
+                        // The racking the guard would cover, mm.
+                        let ok_rack = (guard.slope_pct / 100.0 * w * 100.0).floor() / 100.0;
+                        if guard.off {
+                            why = " (the travel guard is off: `guard-height \"off\"`)".into();
+                            help.push_str(&format!(
+                                ", or turn the travel guard on (remove `guard-height \"off\"`) with a `guard-slope` of at least {} %: it then covers the racking and this clearance is not needed{}",
+                                (s * 100.0).ceil() / 100.0,
+                                slope_also((s * 100.0).ceil() / 100.0)
+                            ));
+                        } else {
+                            why = format!(
+                                " (the travel guard covers a bed sloped up to guard-slope {} %, less than the {s:.2} % this racking can tilt it: {rack} mm over {w:.1} mm, the narrowest width of the pivots)",
+                                guard.slope_pct
+                            );
+                            help.push_str(&format!(
+                                ", or raise `probing {{ guard-slope }}` to at least {} % (the guard then covers the racking and this clearance is not needed{}), or lower `max-skew` / `max-total-correction` to at most {ok_rack} (what guard-slope {} % covers)",
+                                (s * 100.0).ceil() / 100.0,
+                                slope_also((s * 100.0).ceil() / 100.0),
+                                guard.slope_pct
+                            ));
+                        }
+                    }
                     e.at(
                         o,
                         format!(
-                            "z-tilt: probing {setting} {} is only {} mm above {what}, less than the largest racking {rack} (max-skew, max-total-correction) plus {LIFT_MARGIN} mm: a tilted bed could reach the probe while travelling",
+                            "z-tilt: probing {setting} {} is only {} mm above {what}, less than the largest racking {rack} (max-skew, max-total-correction) plus {LIFT_MARGIN} mm: a tilted bed could reach the probe while travelling{why}",
                             lift,
                             lift - reference,
                         ),
-                        Some(format!("raise `probing {{ {setting} }}` or lower `max-skew` / `max-total-correction`")),
+                        Some(help),
                     );
                 }
                 if lift + skew > z.max {
@@ -428,10 +705,60 @@ pub(crate) fn resolve(
                     let depth = max_probe_depth(&pv, home_probe, &probe_xy, r.max_correction);
                     if is_eddy {
                         if let Some(p) = eddy {
-                            let name = format!(
-                                "{depth:.2} mm (how far a probe point's bed can lie from the homing point's with a first-round tilt of up to max-correction {} at every screw)",
-                                r.max_correction
-                            );
+                            let t = ZTiltConfig {
+                                pivots: pivots.clone(),
+                                points: r.points.clone(),
+                                tolerance: r.tolerance,
+                                max_iterations: r.max_iterations,
+                                max_correction: r.max_correction,
+                                max_total_correction: r.max_total_correction,
+                                max_skew: skew,
+                                origin: r.origin.clone(),
+                            };
+                            // Later rounds read the bed at the level every
+                            // correction leaves it at.
+                            let level = t.corrected_level(home_probe);
+                            let (depth, name) = if level > depth {
+                                let c = t.pivot_centre();
+                                (
+                                    level,
+                                    format!(
+                                        "{level:.2} mm (how far the bed over the pivots' centre X{:.1} Y{:.1}, the level every correction leaves it at, can lie from the homing point's with a first-round tilt of up to max-correction {} at every screw)",
+                                        c.0, c.1, r.max_correction
+                                    ),
+                                )
+                            } else {
+                                (
+                                    depth,
+                                    format!(
+                                        "{depth:.2} mm (how far a probe point's bed can lie from the homing point's with a first-round tilt of up to max-correction {} at every screw)",
+                                        r.max_correction
+                                    ),
+                                )
+                            };
+                            // Its remedies also name what the reading
+                            // window, the guard rule and (where the guard
+                            // does not cover the racking) the travel
+                            // clearance need.
+                            let floor = if covered {
+                                0.0
+                            } else {
+                                reference + rack + LIFT_MARGIN
+                            };
+                            if let Some((m, help)) = correction_clearance_problem(
+                                &t,
+                                lift,
+                                home_probe,
+                                p.offset,
+                                p.calibrate.height,
+                                Some((
+                                    &probing.guard,
+                                    crate::probing::GuardSpeeds::of(probing, z, kin_max_velocity),
+                                )),
+                                floor,
+                            ) {
+                                e.at(o, format!("z-tilt: {m}"), Some(help));
+                            }
                             crate::probing::check_eddy_window(
                                 probing,
                                 p.calibrate.height,
@@ -510,6 +837,55 @@ pub(crate) fn resolve(
         max_skew: skew,
         origin: r.origin,
     })
+}
+
+/// The narrowest width of the pivots, mm: the smallest distance between
+/// two parallel lines that hold every pivot between them (for three
+/// pivots the triangle's smallest altitude). The minimum lies across one
+/// side of the pivots' convex hull, and every pair's normal gives a true
+/// width, so the least width over the normals of every pair is it.
+pub fn pivot_width(pivots: &[(f64, f64)]) -> f64 {
+    let mut best = f64::INFINITY;
+    for (i, a) in pivots.iter().enumerate() {
+        for b in &pivots[i + 1..] {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let l = dx.hypot(dy);
+            if l < 1e-9 {
+                continue;
+            }
+            let n = (-dy / l, dx / l);
+            let (lo, hi) = pivots
+                .iter()
+                .map(|p| n.0 * p.0 + n.1 * p.1)
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                    (lo.min(v), hi.max(v))
+                });
+            best = best.min(hi - lo);
+        }
+    }
+    best
+}
+
+/// The steepest slope, percent, a racking of `rack` mm gives the bed or
+/// gantry carried at `pivots`: the Z motors' corrections differ by at most
+/// `rack` (max - min), and the corrections are one plane, so its slope is
+/// at most `rack` over the pivots' narrowest width ([`pivot_width`]),
+/// reached when the plane rises across it. A plane has the same slope
+/// everywhere, inside the pivot triangle or outside it.
+pub fn racking_slope_pct(pivots: &[(f64, f64)], rack: f64) -> f64 {
+    rack / pivot_width(pivots) * 100.0
+}
+
+impl ZTiltConfig {
+    /// The slope, percent, of the largest racking the config allows
+    /// (`max-skew`, or `max-total-correction` if larger) over the pivots:
+    /// [`racking_slope_pct`]. With an eddy probe as the Z endstop and the
+    /// travel guard on, the travel-clearance rule is skipped when this is
+    /// at most `guard-slope` (`docs/config.md` "Z tilt").
+    pub fn racking_slope_pct(&self) -> f64 {
+        let pv: Vec<(f64, f64)> = self.pivots.iter().map(|p| (p.1, p.2)).collect();
+        racking_slope_pct(&pv, self.max_skew.max(self.max_total_correction))
+    }
 }
 
 /// Deepest a probe point can lie below the homing probe position, mm, for

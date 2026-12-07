@@ -191,6 +191,21 @@ impl TravelGuard {
         })
     }
 
+    /// The guard height [`guard_problem`] must leave below `scan-height -
+    /// depth -` [`GUARD_MARGIN`], mm: the larger of `guard-height` (when
+    /// set) and the slope's need of every guarded move at `speeds`; `None`
+    /// when the guard is off. The lowest `scan-height` the rule accepts for
+    /// a procedure of `depth` is this `+ depth +` [`GUARD_MARGIN`].
+    pub fn floor(&self, offset: (f64, f64), speeds: GuardSpeeds) -> Option<f64> {
+        (!self.off).then(|| {
+            speeds
+                .needs(offset)
+                .iter()
+                .map(|n| self.slope_height(*n))
+                .fold(self.height.unwrap_or(0.0), f64::max)
+        })
+    }
+
     /// Largest slope, percent, covered within guard height `limit` for
     /// every need in `needs`.
     pub fn slope_cover(limit: f64, needs: &[GuardNeed]) -> f64 {
@@ -373,7 +388,9 @@ pub const DEFAULT_LIFT: f64 = 5.0;
 /// Eddy probe: `scan-height` when not set, mm. Inside the reading window
 /// of the default calibration (`calibrate { height 5 }`) for the default
 /// depths (1 mm: 1.5..4), and the smallest height that keeps Z tilt's
-/// travel clearance with the default `max-total-correction` 2 (2 + 1).
+/// travel clearance with the default `max-total-correction` 2 (2 + 1),
+/// which with the travel guard on applies only where the guard does not
+/// cover the racking (`docs/config.md` "Z tilt").
 pub const DEFAULT_SCAN_HEIGHT: f64 = 3.0;
 
 /// The one Z of travel between points, resolved from the Z endstop's
