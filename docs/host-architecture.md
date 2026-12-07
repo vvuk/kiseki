@@ -923,16 +923,32 @@ returns `PointProbe { nozzle, probe, z, samples, spread, kind }`:
   refusal, the machine stays Ready: nothing moves during a reading (a
   lost link is still caught by the service thread and faults). Z tilt
   and the mesh wrap the text in their own errors.
-* **Eddy travel guard** (`guard.rs`, bean ksk-3mdo, slice 1 of
+* **Eddy travel guard** (`guard.rs`, beans ksk-3mdo and ksk-hmok, slices
+  1 and 2 of
   [eddy-travel-guard-proposal.md](eddy-travel-guard-proposal.md), PROPOSED
-  constants): the X/Y travel to the point is one triggered move
+  constants and defaults): unless `probing { guard-height "off" }`, the Z
+  descent to `scan-height` (when Z is above it) and the X/Y travel to the
+  point are each one triggered move
   (`Inner::guarded_travel`): the same straight move, limits, trapezoid and
   exact whole-microstep targets as `move_toolhead`, queued whole on every
   motor whose microstep changes (the others stay out of the group), armed
   with the device's eddy trigger (`TriggerCondition::EddyProbe`, as eddy Z
-  homing builds it) at the **guard height** `g = min(1.0, (scan-height -
-  D) / 2)`, `D` the procedure's own reading-window depth (the `depth`
-  argument; no config setting yet). The stop is relayed by the host when
+  homing builds it) at the **guard height** of that move
+  (`Inner::travel_guard_height`, `TravelGuard::height_for`): the larger of
+  the distance (`guard-height`, default `min(1.0, (scan-height - D) / 2)`,
+  `D` the procedure's own reading-window depth) and the slope's need of
+  that kind of move at its speed, the same in every direction
+  (`guard-slope`, default 2.5 %; `GuardNeed`, `GuardSpeeds`: an X/Y move
+  `s (|offset| + v x 11 ms) + 0.1`, the descent `s |offset| + v_z x 11 ms
+  + 0.1`). Eddy Z homing's move to `xy-position` (also Z tilt's travel
+  back) is guarded the same way at the kinematics' `max-velocity`
+  (`eddy_homing_travel`, a reading and a lift first when the coil already
+  reads within `g + 0.25`; a stop is a homing failure after motion: in
+  `Machine::home` every axis is then unhomed and the record and message
+  say so; with Z not homed the guard lifts Z blind at most once until Z
+  homes, `Inner::guard_blind_lift`). `bed_probe` and `zt_depth` refuse,
+  before any motion, a guard height above `scan-height - D - 0.25` for
+  any of the three moves (the config load check, `guard_problem`). The stop is relayed by the host when
   the coil is on another device (keepalive 50 ms). A guard stop (trigger,
   the bed already within `g` at arm, or a trigger after every motor
   finished) keeps the machine Ready: the motors' read-back is the
@@ -955,10 +971,11 @@ returns `PointProbe { nozzle, probe, z, samples, spread, kind }`:
   3 retries are refusals with nothing moved; a member motor whose device
   position differs from the host's before the arm faults with nothing
   moved (as `prepare`). Coverage: the coil sees the bed `offset` away
-  from the nozzle, so where the nozzle leads by `L` a planar slope is
-  covered only below `(g - 0.1) / (L + v x 11 ms)`, and on the Ender's +X
-  side (L 40) the default guard never fires before contact; proposal
-  "Coverage by direction".
+  from the nozzle, so a bed of slope `s` in any direction can be `s
+  |offset|` closer under the nozzle whichever way it moves; a move is
+  covered for slopes up to `(g - 0.1 - v_z x 11 ms) / (|offset| + v x 11
+  ms)`: with the defaults 2.5 % on the Ender, 3.86 % on the Trident eddy
+  fixture; proposal "The slope rule and coverage".
 * **Eddy:** at `scan-height`, `settle-ms`, then `samples` stationary readings of
   `dwell-ms` (eddy-probe.md, "Bed mesh by static readings"); nothing
   moves while reading. Refused: a reading with errors, far, below or above

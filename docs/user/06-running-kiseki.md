@@ -416,11 +416,12 @@ With the eddy probe, a point whose bed lies outside what the calibration
 covers at `scan-height` is refused with "level it by hand first" (any
 corrections of the run are undone first).
 
-**The eddy travel guard.** With the eddy probe, every move across to a
-point (`probe-at`, `Z_TILT_ADJUST`, `BED_MESH_CALIBRATE`) watches the coil:
-if the bed under it comes within the guard height (1 mm, less when
-`scan-height` is low: half of what lies between `scan-height` and the
-procedure's reading window) the motors stop at once and the command is
+**The eddy travel guard.** With the eddy probe, the low moves of probing
+and homing watch the coil: the move across to a point (`probe-at`,
+`Z_TILT_ADJUST`, `BED_MESH_CALIBRATE`), the move down to `scan-height`
+before it, and Z homing's move to its `xy-position` (also Z tilt's move
+back there after its corrections). If the bed under the coil comes
+within the guard height the motors stop at once and the command is
 refused, for example:
 
 ```text
@@ -430,28 +431,44 @@ probing at X150 Y0 (eddy probe at X150 Y20): travel stopped by the eddy travel g
 The printer stays ready and Z is lifted. A stop above 50 mm/s may lose
 steps, so the axes that stopped must be homed again (`G28 X Y`) before
 the next move; at 50 mm/s or less (the Ender 3's probing speed) they stay
-homed. The guard sees only the bed under the coil, not under the nozzle:
-a clip or anything that is not metal is not seen. On a tilted bed, when
-the nozzle travels ahead of the coil (toward the side opposite the
-probe's `offset`) the bed under the nozzle is closer than under the coil
-by the slope times the distance between them, so the guard protects only
-up to a slope of `(guard height - 0.1 mm) / (that distance + speed x
-0.011 s)`:
+homed. A stop during Z homing (`G28`, `G28 Z`) fails the homing after it
+has moved, so X, Y and Z are all not homed afterwards (the message says
+so): home all axes (`G28`) once the bed is level. With Z not homed the
+guard lifts Z blind (it cannot check the top) at most once until Z homes
+again; after that a stop leaves Z where it stopped, and a homing whose
+coil already reads near the bed is refused before it moves. Raise Z
+yourself then (`FORCE_MOVE Z=<mm>`, or by hand with the motors released)
+until `eddy probe` reads well above the bed. Repeated homing attempts
+therefore cannot walk an unhomed Z into its top.
 
-- **Ender 3 with the Eddy USB** (coil 40 mm to the left of the nozzle,
-  guard height 0.75 mm): toward +X (to the right) only 1.6 %, and with a
-  bed tilted before homing the guard never fires there before the nozzle
-  reaches the bed: **a bed high on the right side is not protected.**
-  Toward +Y covered up to 6 %; toward -X and -Y (the coil ahead) at any
-  slope.
+The guard sees only the bed under the coil, not under the nozzle: a clip
+or anything that is not metal is not seen. On a tilted bed the bed under
+the nozzle can be higher than under the coil, by the slope times the
+distance between them, whichever way the toolhead moves. The guard
+height is therefore set from two settings in `probing`
+([chapter 3](03-printer-configuration.md)): `guard-slope`, the bed slope
+it must cover (default 2.5 %), and `guard-height`, the closest the bed
+may come under the coil (default 1 mm, less when `scan-height` is low);
+the larger counts. With the defaults:
+
+- **Ender 3 with the Eddy USB** (coil 40 mm to the left of and 10 mm in
+  front of the nozzle): a bed tilted by up to 2.5 %, in any direction, is
+  caught before the nozzle reaches it on every guarded move (guard height
+  1.15 mm, 1.19 mm on the way down to the scan height). Above that the
+  nozzle can reach the bed before the guard stops it: level by hand
+  first, or raise `guard-slope` (3 % needs `scan-height 2.65`).
 - **Trident eddy test configuration** (coil 20 mm behind the nozzle,
-  guard height 1 mm, 200 mm/s): toward the front up to 4 %; the other
-  directions at any slope.
+  200 mm/s, homing moves at 300 mm/s): up to 3.8 % in any direction.
 
-Level the bed by hand roughly before the first probing. An eddy probe whose readings fail
-during the move stops it and faults the printer (`M999` after fixing the
-cause). The Z move down to `scan-height` and the move to the homing point
-are not guarded yet. Nothing of the guard has run on hardware.
+`guard-height "off"` turns the guard off: then none of these moves is
+watched and **a bed that is out (a screw turned by hand, a bed knocked
+after homing) can be driven into the nozzle**. Keep it on unless clips,
+screws or magnets under the sheet stop the moves falsely.
+
+Level the bed by hand roughly before the first probing. An eddy probe
+whose readings fail during a guarded move stops it and faults the
+printer (`M999` after fixing the cause). Nothing of the guard has run on
+hardware.
 
 After Z tilt's corrections with the eddy probe Z is
 homed again at the homing point (the bed moved there too), with Z still

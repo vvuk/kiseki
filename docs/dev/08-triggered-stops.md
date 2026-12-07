@@ -154,9 +154,11 @@ Three kinds of endstop are supported by the config:
 | eddy probe | `endstop eddy-probe="eddy"` | `EddyProbe` |
 
 Built on the same mechanism: **the eddy travel guard** (`guard.rs`: the
-X/Y travel of every bed measurement with the eddy probe is a triggered
-move of the X/Y motors, armed with the eddy trigger at a guard height, the
-stop relayed when the coil is on another device;
+X/Y travel of every bed measurement with the eddy probe, its Z descent to
+`scan-height` and eddy Z homing's move to `xy-position` are triggered
+moves, armed with the eddy trigger at a guard height per move from
+`probing { guard-height; guard-slope }`, the stop relayed when the coil is
+on another device;
 [eddy-travel-guard-proposal.md](../eddy-travel-guard-proposal.md)), and
 **probing at a point** (`probe.rs`: the
 switch probe's triggered descents, or the eddy probe's stationary readings

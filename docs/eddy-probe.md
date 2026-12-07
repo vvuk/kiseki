@@ -670,9 +670,19 @@ the homing spot (a tilted or warped bed gives a different Z 0 at each
 spot; with a mesh, home at the fixed `xy-position`). The X/Y limits are
 the only bed geometry known: a coil inside them but off the metal (an
 edge, a clip) is not detected and, with the Z travel bound, the nozzle
-reaches the bed (the accepted trade-off below). (The move to
-`xy-position` is not guarded by the travel guard yet: slice 2 of
-[eddy-travel-guard-proposal.md](eddy-travel-guard-proposal.md).)
+reaches the bed (the accepted trade-off below). The move to
+`xy-position` is guarded by the travel guard (slice 2 of
+[eddy-travel-guard-proposal.md](eddy-travel-guard-proposal.md), unless
+`probing { guard-height "off" }`): when the coil already reads within the
+guard height (+ 0.25 mm) before it, Z first lifts by the homing lift
+(blind when Z is not homed) and must then read farther; a bed that comes
+within the guard height under the coil on the way stops the move, and Z
+homing fails with the guard's message after motion: in `G28` every axis
+is then unhomed. With Z not homed the guard lifts Z blind at most once
+until Z homes (the lift before the move and the one after a stop
+together); after that a homing that would need the lift is refused
+before it moves, and a stop leaves Z where it stopped (the proposal's
+"As built: slice 2").
 
 **Already past the trigger at arm** (the reading was far a moment ago):
 one bounded lift, then a fresh stationary reading that must be far, then
@@ -1066,13 +1076,15 @@ measures each grid point without a descent and without a device trigger:
    (the eddy travel guard, ksk-3mdo,
    [eddy-travel-guard-proposal.md](eddy-travel-guard-proposal.md)): one
    triggered move of the X/Y motors with this device trigger armed at the
-   guard height `min(1.0, (scan-height - D) / 2)`; a bed that comes that
+   guard height of that travel (the larger of `guard-height`, default
+   `min(1.0, (scan-height - D) / 2)`, and what `guard-slope`, default
+   2.5 %, needs in its direction); a bed that comes that
    close under the coil on the way stops the travel and refuses the
    measurement (the machine Ready, Z lifted, the stopped X/Y axes unhomed
    when the stop came above 50 mm/s); an erroring or stale stream during
    the travel stops it and faults the machine, as in Z homing; far
-   readings are ignored. Only the X/Y travel: the Z move down to
-   `scan-height` is not guarded yet (slice 2).
+   readings are ignored. The Z move down to `scan-height` before it is
+   guarded the same way (slice 2); with `guard-height "off"` neither is.
 2. Wait `settle-ms` (the machine serviced), then `samples` readings, each
    `Inner::eddy_probe_measure(dwell-ms)`: the device streams samples, the host
    averages those whose whole conversion lies after the call (the path Z

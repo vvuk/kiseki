@@ -791,6 +791,8 @@ probing {
     sample-tolerance 0.01  // largest spread of one point's samples, mm (default 0.01)
     settle-ms 50           // eddy: wait after arriving before reading (default 50)
     dwell-ms 100           // eddy: length of one averaged reading (default 100)
+    guard-height 1         // eddy: travel guard distance, mm, or "off" (default per procedure)
+    guard-slope 2.5        // eddy: bed slope the travel guard covers, % (default 2.5)
 }
 ```
 
@@ -831,15 +833,58 @@ motion):
   else 1 mm. Not checked at load: `probe-at` refuses a `scan-height`
   outside its window when it runs, before any motion.
 
-The X/Y travel to each point is watched by the coil (the eddy travel
-guard, [eddy-travel-guard-proposal.md](eddy-travel-guard-proposal.md),
-slice 1): it stops when the bed under the coil comes within
-`min(1.0, (scan-height - D) / 2)` mm, with the procedure's own `D`. There
-is no setting for it yet; a lower `scan-height` gives a lower guard height.
+**Eddy travel guard** (`guard-height`, `guard-slope`;
+[eddy-travel-guard-proposal.md](eddy-travel-guard-proposal.md), slices 1
+and 2; PROPOSED names and default). With the eddy probe as the Z endstop
+the coil watches the low travels: the X/Y travel to each point, the Z
+descent to `scan-height` before it, and eddy Z homing's move to the Z
+`xy-position` (which is also Z tilt's travel back to the homing point).
+A travel stops, and the command is refused, when the bed under the coil
+comes within the **guard height** of the nozzle's level. Per move the
+guard height is the larger of two figures:
+
+* the **distance**, `guard-height` mm; default `min(1.0, (scan-height -
+  D) / 2)` with the procedure's own `D` (the eddy probe's homing move
+  uses the `probe-at` `D`);
+* what the **slope** `guard-slope` (percent, default 2.5) needs, so the
+  nozzle stays off a bed tilted by up to that slope in any direction: the
+  bed under the nozzle can be `slope x |offset|` closer than under the
+  coil whichever way the toolhead moves. For an X/Y move `slope x
+  (|offset| + v x 0.011) + 0.1` mm, `|offset|` the distance from nozzle to
+  coil (the eddy probe's `offset`), `v` the move's speed (the probing
+  `speed` for a bed measurement's travel, the kinematics' `max-velocity`
+  for eddy Z homing's move); for the Z descent `slope x |offset| + v_z x
+  0.011 + 0.1`, `v_z` the Z homing speed. The same in every direction
+  (`docs/eddy-travel-guard-proposal.md`, "The slope rule and coverage").
+  Ender 3 with the Eddy USB (41.2 mm, 50 mm/s): 1.145 mm on every X/Y
+  move, 1.186 on the descent.
+
+Setting one replaces only its own default. The guard height must stay at
+or below `scan-height - D - 0.25` (else it would stop over a bed the
+procedure accepts), for `guard-height` and for the slope's need of every
+guarded move (the X/Y travel, eddy Z homing's move, the descent, each at
+its own speed). A config
+that breaks it is refused, with the `scan-height` that would cover the
+slope (or the `calibrate { height }` it would need) and the most slope
+the given `scan-height` covers. Checked at load for Z tilt and the bed
+mesh, and for `probe-at` when neither is configured; at run time before
+any motion as the reading window. Errors: `guard-height` not in (0, 10]
+and not `"off"`, `guard-slope` not in (0, 20], `guard-slope` with
+`"off"`, `guard-slope` when the coil is at the nozzle (`offset 0 0`:
+use `guard-height`), either with a switch Z endstop.
+
+`guard-height "off"` turns the guard off: every one of these travels is
+a plain move again, and **nothing then protects the nozzle from a bed
+that is out by more than the travel clearance**: a screw turned by hand,
+a bed knocked after homing, raised metal under the coil. Use it only for
+a bed whose clips, screws or magnets stop the travels falsely.
 
 So a printer whose `scan-height` fits Z tilt's window loads and levels even
 if `probe-at` would refuse it, and the hint a load error gives names
-heights that procedure accepts. Separately, `scan-height` is at most
+heights that procedure accepts. The travel guard's rule is checked the
+same way, so `probe-at` can likewise load and be refused at run time
+when its depth (the mesh's `max-range`, else Z tilt's `max-correction`)
+differs from the depth the procedures were checked with. Separately, `scan-height` is at most
 `position-max`, checked at load for every eddy Z endstop. With the default
 calibration and `D` 1, `scan-height` lies in 1.5..4 (e.g. `probing {
 scan-height 2.5 }`).

@@ -1,9 +1,10 @@
 # Eddy travel guard: watch the coil during X/Y travel (proposal)
 
-Status: **PROPOSED** (2026-12-06, bean ksk-qu3e). Slice 1 is built on
-the simulator on the recommendations below (bean ksk-3mdo, "As built:
-slice 1"); nothing has run on hardware (hwtests 292 to 295); slices 2 and
-3 are not built.
+Status: **PROPOSED** (2026-12-06, bean ksk-qu3e). Slices 1 and 2 are
+built on the simulator on the recommendations below and the user's
+direction for the setting (beans ksk-3mdo and ksk-hmok, "As built: slice
+1" and "As built: slice 2"); nothing has run on hardware (hwtests 292 to
+295, 299); slice 3 is not built.
 Every choice below is PROPOSED; points the user decides are listed at the
 end and marked OPEN where they appear. Older text this changes:
 `docs/bed-probing-proposal.md` (travel protected by the clearance rule
@@ -108,10 +109,10 @@ the keepalive bound. Two other terms decide:
    bed for slopes up to `(g - 0.1) / |offset|`: 4.5 % on the Trident
    fixture, **1.6 %** (3.7 mm across the bed) on the Ender. A bigger
    `scan-height` raises the Ender's default `g` and that limit. This
-   bound only matters in the direction where the nozzle leads, and it says
-   nothing about whether the guard fires at all inside the travel range:
-   see "Coverage by direction" below (review finding 1: on the Ender's +X
-   side the default guard never stops a planar tilt before contact).
+   bound holds for every travel, whatever its direction: the slope can
+   run from the coil toward the nozzle whichever way the toolhead moves
+   (see "The slope rule and coverage" below, which replaced slice 1's
+   per-direction reading of it).
 2. **The immediate stop itself.** The motors stop with no deceleration
    (DECIDED 2026-11-26, `docs/triggered-stops.md` "Decided"). Homing does
    this at 2 to 40 mm/s and takes its reference from a slow approach, so
@@ -135,55 +136,117 @@ it. The Ender (50 mm/s) keeps X/Y homed after a stop; the Trident at
 badly out and must be levelled by hand anyway), so throughput wins over
 avoiding a re-home.
 
-### Coverage by direction (added in the review of slice 1)
+### The slope rule and coverage (re-derived in the review of slice 2)
 
-The coil sits `offset` from the nozzle (`offset` = coil - nozzle). For a
-travel in unit direction `u` the nozzle **leads** the coil by
-`L = -offset . u` (L > 0: the nozzle reaches a place before the coil
-does). On a planar bed rising along the travel with slope `s`, when the
-coil reads `g` the bed under the nozzle is `s L` closer, and the stop path
-`d = v x latency` adds `s d`. With travel at `S` = `scan-height` (the
-nozzle at Z `S`, the bed at Z 0 under the coil's homing point, where Z
-homing measured it):
+**The rule.** Let the bed's height be `h(p)` at bed X/Y `p` (+ = higher,
+closer to the nozzle) with slope at most `s` everywhere: `|h(p) - h(q)| <=
+s |p - q|` (a plane of slope `s`, or any bed no steeper than that). The
+coil sits at nozzle + `offset`. With the toolhead at Z and the nozzle at
+`p`, the gap under the nozzle is `N = Z - h(p)` and under the coil `C = Z
+- h(p + offset)`, so
 
-- **Covered slope** (the guard stops before the nozzle meets the bed, with
-  clearance `c` left): `s_cover = (g - c) / (L + d)` for `L > 0`. With
-  `L <= 0` (the coil leads) any slope is covered (`s d < g`).
-- **Firing slope**: the guard fires inside the range only if the bed under
-  the coil rises by `S - g` within the coil's reach `R` from the homing
-  point in that direction: `s >= (S - g) / R`. Below it the guard does not
-  fire, and then the nozzle meets the bed only if it rises by `S` at the
-  nozzle's far end.
-- So the guard protects a nozzle-leading direction only for slopes between
-  the firing slope and `s_cover`; if `(S - g) / R >= g / (L + d)` that band
-  is **empty** and the guard never stops a planar tilt before contact in
-  that direction. (A bed knocked *after* Z homing is not tied to Z 0 at
-  the homing point: there the covered slope alone decides, and the test
-  `ender_nozzle_leading_covered_slope_is_g_over_the_lead` pins it.)
+    N = C + h(p + offset) - h(p) >= C - s |offset|
 
-Figures with the defaults (`d` from the 11 ms hardware latency estimate,
-`c` = 0.1 mm; the simulator's 3.7 ms gives slightly more):
+with equality for a plane rising from the coil toward the nozzle (its
+gradient along `-offset`). **The travel's direction does not enter**: the
+toolhead's motion changes where `p` is, not how the bed under the nozzle
+relates to the bed under the coil. The guard keeps `C > g` until its
+trigger, so up to the trigger `N > g - s |offset|`. After the trigger the
+motors run on for the stop path, the latency `t` (11 ms, the relayed
+hardware estimate) times the speed: a horizontal path `v_h t`, over which
+the bed under the nozzle can rise by `s v_h t`, and a vertical one `v_z
+t`, lost directly. At the stop
 
-| printer, direction | L | R (coil reach) | firing slope | covered slope `(g - c)/(L + d)` (c = 0) | result |
+    N >= g - s (|offset| + v_h t) - v_z t
+
+so a move is protected with clearance `c` (0.1 mm) when
+
+    g >= s (|offset| + v_h t) + v_z t + c
+
+(`GuardNeed`: lead `|offset| + v_h t`, drop `v_z t`). Per move:
+
+| move | `v_h` | `v_z` | worst slope direction |
+|---|---|---|---|
+| X/Y travel of a bed measurement | probing `speed` | 0 | rising from the coil toward the nozzle (`-offset`), turned toward the travel by the stop path's share |
+| eddy Z homing's move to `xy-position` (also Z tilt's travel back) | kinematics `max-velocity` | 0 | as the X/Y travel |
+| Z descent to `scan-height` | 0 | Z travel speed (Z homing speed) | rising from the coil toward the nozzle |
+
+Two consequences:
+
+- **Nothing of slice 1's per-direction idea remains.** Slice 1 (and
+  slice 2 as first built) took the lead as the nozzle's lead along the
+  travel, `max(0, -offset . u)`. That is the case of a slope running along
+  the travel only; a slope across the travel, toward the nozzle's side,
+  puts the nozzle `s |offset|` closer to the bed than the coil whichever
+  way it moves (review finding 1 of slice 2: on the Ender, a 2.2 % bed
+  toward +X+Y and a straight +Y travel, guard height 0.75, the nozzle
+  0.158 mm into the bed). The exact worst case over slope directions,
+  `s |offset - v_h t u|`, does depend on the direction `u`, but it is
+  below `s (|offset| + v_h t)` by at most `2 s v_h t` (0.03 mm on the
+  Ender at 50 mm/s, 0.11 mm on the Trident fixture at 200 mm/s): not kept,
+  one figure per kind of move.
+- **No uncovered band.** If the guard never fires, `C > g` all the way
+  and the nozzle stays above `g - s |offset| >= c`; if it fires, the stop
+  leaves at least `c`. Whether the guard fires inside the travel range
+  (slice 1's "firing slope", the empty band on the Ender's +X side) no
+  longer matters for safety: the guard either stops before contact or
+  contact cannot happen. (Slice 1's analysis, on its guard height of
+  0.75 mm: the Ender's +X side had no protection, the nozzle met a bed
+  tied to Z 0 at the homing point from 2.13 %, before the guard could
+  fire.)
+
+**Coverage with the slice 2 defaults** (`guard-slope` 2.5 %, the distance
+`min(1, (S - D)/2)` with `D` 1, the larger per move; 11 ms; `c` 0.1):
+`covered = (g - c - v_z t) / (|offset| + v_h t)`, for a slope in any
+direction. The last column is the most slope the configured `scan-height`
+covers (with `g` at the limit `S - D - 0.25`), what the load error names.
+
+| printer | move | speed | g mm | covered | at the limit |
 |---|---|---|---|---|---|
-| Ender, +X (g 0.75, S 2.5, 50 mm/s, d 0.55) | 40 | 77.5 (coil X117.5 to X195) | 2.26 % | 1.60 % (1.85 %) | **no protection**: the nozzle meets the bed (from 2.13 % at X235) before the guard can fire |
-| Ender, +Y | 10 | 107.5 (Y117.5 to Y225) | 1.63 % | 6.2 % (7.1 %) | covered from 1.63 % to 6.2 %; below 1.63 % the nozzle cannot reach the bed (needs 2.13 % at Y235) |
-| Ender, -X, -Y | coil leads | | | any | covered |
-| Ender, worst diagonal (along -offset) | 41.2 | | | 1.56 % | as +X |
-| Trident fixture, -Y (g 1.0, S 3, 200 mm/s, d 2.2) | 20 | 100 (Y100 to the bed edge Y0) | 2.0 % | 4.05 % (4.5 %) | covered from 2.0 % to 4.05 %; below 2.0 % no contact (needs 3 % at Y0) |
-| Trident fixture, +Y, ±X | coil leads, or 0 | | | any | covered |
+| Ender + Eddy USB (`offset -40 -10`, 41.23 mm; S 2.5) | X/Y travel | 50 mm/s | 1.145 (slope) | 2.50 % | 2.75 % |
+| | homing move | 50 mm/s (`max-velocity`) | 1.145 (slope) | 2.50 % | 2.75 % |
+| | Z descent | 5 mm/s | 1.186 (slope) | 2.50 % | **2.65 %** |
+| Trident eddy fixture (`offset 0 20`; S 3) | X/Y travel | 200 mm/s | 1.0 (distance) | 4.05 % | 7.43 % |
+| | homing move | 300 mm/s (`max-velocity`) | 1.0 (distance) | **3.86 %** | 7.08 % |
+| | Z descent | 5 mm/s | 1.0 (distance) | 4.22 % | 7.97 % |
+| Ender test fixture (`offset 0 0`; S 2.5) | X/Y travel | 100 mm/s | 0.75 (distance) | 59 % | |
+| | homing move | 200 mm/s | 0.75 (distance) | 29 % | |
+| | Z descent | 5 mm/s | 0.75 (distance) | any | |
 
-In the simulator: Ender +X, a 2.2 % tilt about the homing point probed at
-X235: no guard stop, the nozzle 0.085 mm into the bed, the measurement
-succeeds; 2.6 % at X230: a guard stop after the nozzle was 0.29 mm into
-the bed, X/Y still homed (`known_limit_ender_nozzle_leading_meets_the_bed`).
-A bed knocked after homing about X60: 1.75 % stops with the nozzle
-0.047 mm above the bed, 2.0 % lets it 0.055 mm in. Trident -Y: 4.4 %
-leaves 0.07 mm, 5 % goes 0.05 mm in (review experiment).
+So the Ender is covered up to 2.5 % on every move and in every direction
+(its load limit 2.65 % comes from the descent), the Trident fixture up to
+3.86 % (its homing move at 300 mm/s), the fixture with the coil at the
+nozzle against any realistic slope. On the Ender the guard height of
+every X/Y move went from 0.75 mm (slice 1; and slice 2 as first built,
+except toward +X: 1.114) to 1.145 mm.
 
-The remedy is the user's decision (the handoff note's "Choices for the
-user"; the user's direction of 2026-12-06 under "Config surface" below
-makes the guard distance settable by slope or distance).
+**In the simulator** (`tests/eddy_guard.rs`; the simulator's relayed stop
+latency is 3.7 ms, so its stop path is shorter than the rule assumes):
+
+- A bed sloped at 2.5 % toward the nozzle's side, travelled along it, at
+  45° and at 70° to it, and the homing move at 70°
+  (`oblique_slope_*`, both kinematics, each offset as configured and
+  mirrored): every move stopped, the lowest nozzle gap Ender 0.106 to
+  0.112 mm, Trident fixture 0.467 to 0.493 mm (each within 0.03 mm of
+  `g - s |offset| - s cos(phi) x stop path`). Just over what is covered,
+  at 70°: Ender 3 % -0.094 mm, Trident fixture 5.5 % -0.115 to -0.121 mm
+  (into the bed: the documented limit). Before the fix the Ender at 2.5 %
+  and 45° went 0.19 mm into the bed (guard height 0.84 mm).
+- Ender, a bed tied to Z 0 at the homing point, rising toward +X, probed
+  at X230 to X235 (`ender_nozzle_leading_side_is_protected_at_the_default_slope`):
+  1.5 % does not fire and the nozzle stays 0.74 mm above; 2.2 % stops at
+  0.261 mm, 2.5 % 0.140 mm, 2.6 % 0.098 mm. (Slice 1: 2.2 % went 0.085 mm
+  into the bed with no stop, 2.6 % stopped after 0.29 mm in.) A bed
+  knocked after homing, slope along X
+  (`ender_nozzle_leading_covered_slope_is_g_over_the_lead`): 2.5 % 0.141
+  mm, 3 % -0.061 mm.
+- The homing move at the Ender's `max-velocity` raised to 100 mm/s:
+  guard height 1.158 mm (the travel's 1.145), 2.5 % at 70° 0.124 mm.
+
+The remedy was the user's direction of 2026-12-06 under "Config surface"
+below (the guard distance settable by slope or distance), built in slice
+2 as option B of the slice 1 fix round, and made direction-free in the
+review of slice 2.
 
 ### 3. Position after a triggered X/Y stop
 
@@ -308,6 +371,9 @@ path when slice 3 lands.
 
 ## Config surface (slice 2; slice 1 has no new setting)
 
+Built in slice 2 as `probing { guard-height <mm> | "off"; guard-slope
+<percent> }` ("As built: slice 2"); the text below is the design.
+
 **User direction (2026-12-06):** the guard amount is settable in two
 forms: (a) a **slope** in percent that the guard must cover, and (b) a
 **distance** (the travel stops when the eddy reading comes closer than,
@@ -316,18 +382,20 @@ and defaults stay PROPOSED (decisions 2-4). Worked through with numbers
 in the handoff note `docs/handoff/ksk-3mdo.md` ("Fix round 1", finding 1);
 in short:
 
-- A slope `s` needs, per travel, `g = s (L + d) + c` with `L` the travel's
-  nozzle lead (0 when the coil leads), `d = v x 11 ms`, `c = 0.1 mm`; at
-  load the worst direction (`L = |offset|`) must fit
+- A slope `s` needs, per move, `g = s (|offset| + v_h x 11 ms) + v_z x
+  11 ms + c` with `c = 0.1 mm` ("The slope rule and coverage": the same
+  in every direction; as first designed the X/Y travel used the nozzle's
+  lead along the travel, corrected in the review of slice 2); at load
+  every move (the X/Y travel at the probing speed, eddy Z homing's move
+  at the kinematics' `max-velocity`, the Z descent) must fit
   `g <= scan-height - D - 0.25`, else the config is refused naming the
   `scan-height` that would cover `s`.
-- Both given: the larger distance wins (per travel).
-- Ender (worst direction `|offset|` 41.2 mm, 50 mm/s): 3 % needs g
-  1.35 mm and `scan-height` 2.65 (today 2.5); 5 % needs g 2.19 and
-  `scan-height` 3.45 (+X alone: g 1.32 and 2.13, `scan-height` 2.6 and
-  3.4). Trident fixture
-  (`|offset|` 20, 200 mm/s): 3 % g 0.77, 5 % g 1.21; its `scan-height` 3
-  covers both.
+- Both given: the larger distance wins (per move).
+- Ender (`|offset|` 41.2 mm, 50 mm/s, descent 5 mm/s): 3 % needs g 1.35
+  (travel), 1.39 (descent) and `scan-height` 2.65 (today 2.5); 5 % needs
+  g 2.19 and 2.22, `scan-height` 3.47. Trident fixture (`|offset|` 20,
+  200 mm/s, homing move 300 mm/s): 3 % g 0.80, 5 % g 1.27; its
+  `scan-height` 3 covers both.
 
 Earlier text: PROPOSED (decisions 2-4, OPEN): `probing { guard-height <mm> }`, eddy only
 (like `scan-height`; with a switch Z endstop: error), `"off"` allowed.
@@ -575,9 +643,128 @@ change (`SCHEMA_HASH` unchanged).
    That window is not hit by a test (the simulator has no hook at the
    arm).
 
-Not built (slices 2, 3): the setting, the guard on the Z descent, Z
-tilt's return travel and eddy homing's move to `xy-position`; the
-travel-clearance rule is unchanged.
+Not built in slice 1 (built in slice 2, below): the setting, the guard on
+the Z descent, Z tilt's return travel and eddy homing's move to
+`xy-position`. The travel-clearance rule is unchanged (slice 3).
+
+## As built: slice 2 (ksk-hmok, simulator only)
+
+Built in `kiseki-config` and `kiseki-machine`; no firmware, wire,
+evaluator or API change (`SCHEMA_HASH` unchanged).
+
+- **Setting** (`kiseki-config` `probing.rs`, `TravelGuard`): `probing {
+  guard-height <mm> | "off"; guard-slope <percent> }`, only with an eddy
+  probe as the Z endstop. Each has a default: the distance
+  `min(1.0, (scan-height - D) / 2)` per procedure (`D` its reading-window
+  half-width), the slope `DEFAULT_GUARD_SLOPE_PCT` 2.5 % (PROPOSED, not
+  yet confirmed by the user). Per move the guard height is the larger
+  of the distance and what the slope needs for that kind of move at its
+  speed, in every direction ("The slope rule and coverage"):
+  `s (|offset| + v x 11 ms) + 0.1` for an X/Y move (a bed measurement's
+  travel at the probing speed, eddy Z homing's move at the kinematics'
+  `max-velocity`), `s |offset| + v_z x 11 ms + 0.1` for the Z descent
+  (`GuardNeed`, `GuardSpeeds`). As first built the X/Y travel's lead was
+  the nozzle's lead along the travel, `max(0, -offset . u)`: corrected
+  in the review (finding 1). Setting one replaces only its own default. `guard-height "off"`: every travel is a plain
+  move again, as before slice 1.
+- **Checks.** `guard_problem`: the guard height must stay at or below
+  `scan-height - D - 0.25` (an accepted bed must not trip it), for a
+  given `guard-height` and for the slope's need of every guarded move at
+  the speed it runs at (the X/Y travel at the probing speed, eddy Z
+  homing's move at the kinematics' `max-velocity`, the Z descent at the Z
+  travel speed: `GuardSpeeds`, the same the machine uses);
+  else the config is refused with the `scan-height` that would cover it
+  (`g + D + 0.25`, or the `calibrate { height }` it would need) and the
+  most slope this `scan-height` covers. At load for Z tilt (its own `D`)
+  and the bed mesh (`max-range`), and for `probe-at` (`D` 1) when neither
+  is configured; at run time before any motion in `bed_probe` (bed mesh,
+  `probe-at`) and `zt_depth` (Z tilt), as the reading window. Strict KDL:
+  `guard-height` in (0, 10] or `"off"`, `guard-slope` in (0, 20];
+  `guard-slope` with `"off"`, `guard-slope` with the coil at the nozzle
+  (`offset 0 0`) and either setting with a switch Z endstop are errors.
+  Every config in the repo loads unchanged
+  (`every_repo_printer_config_still_loads`).
+- **Travels** (`GuardedTravel`): `guarded_travel` now takes any straight
+  toolhead move (`plan_guarded` in 3-D; Z's upper limit checked) and a
+  `GuardLift`. Guarded with the guard on:
+  1. `measure_bed`'s X/Y travel (slice 1), with the X/Y move's `g`;
+  2. `measure_bed`'s **Z descent** to `scan-height` (only when Z is above
+     it), at the Z travel speed; the message says "while Z went down to
+     the scan height", the stop is at a Z, X/Y never move;
+  3. **eddy Z homing's move to `xy-position`** at the kinematics'
+     `max-velocity`, with the `probe-at` depth's distance. Before it a
+     reading: within `g + 0.25` (or below the calibration) Z lifts first
+     by homing's own lift (blind when Z is not homed, as homing's step 2)
+     and must then read farther, else a homing refusal "still reads near
+     the bed". A guard stop is a homing failure after motion (`Homing`)
+     containing the guard's message ("on the way to the Z homing point"):
+     in `G28` (`Machine::home`, any axes) every axis is then unhomed, as
+     for any homing that fails after moving, and the record
+     (`xy_homed` false) and the message ("Homing failed after it had
+     moved, so X, Y and Z are not homed: home all axes (G28) once the bed
+     is level.") say so (review finding 2; as first built a `G28 Z` kept
+     X/Y homed because the guarded move did not count as motion). The
+     lift after it is homing's lift, blind when Z is not homed;
+     `GuardStop::bed_height` is `None` then.
+     **At most one blind lift** (review finding 3): with Z not homed the
+     guard lifts Z blind (no check against the top: its height is
+     unknown) at most once until Z homes, the lift before the move and
+     the one after a stop together (`Inner::guard_blind_lift`, cleared
+     when Z homes). Once used, a later stop leaves Z where it stopped,
+     and a later homing whose coil reads within `g + 0.25` before the
+     move is refused before anything moves; both say "Raise Z yourself
+     (`FORCE_MOVE Z=<mm>`, or by hand with the motors released) until
+     `eddy probe` reads well above the bed, then home Z". So repeated
+     homing attempts add at most one homing lift (4 mm on the Ender) to
+     an unhomed Z, however many there are. (Before slice 2 a homing
+     lifted blind at most once too, in its step 2, and then went down;
+     that lift is unchanged and not counted.)
+  4. **Z tilt's travel back to the homing point** is (3): Z tilt homes Z
+     again through eddy Z homing. A guard stop there ends Z tilt with
+     "re-homing Z failed ... level the bed by hand first", Z not homed;
+     X/Y as the stop left them (Z tilt keeps its own failure handling,
+     not `Machine::home`'s).
+- Still **not** guarded: going up (nothing to meet), every move outside
+  probing and eddy Z homing (G-code moves, the calibration's move to
+  `calibration-xy`, eddy Z homing without `xy-position`, which does not
+  travel), the switch probe (ksk-rzdb).
+- **`GuardStop`** gains `travel`, `trigger_z`, `stop_z`;
+  `bed_height` is an `Option`.
+- **Eddy Z homing approach** (found by the tests): less than half a Z
+  microstep left before the approach bound counted as at the bound
+  (before: `1e-6`); a shorter step moved nothing and read as a stuck
+  probe once the guard's extra arming shifted the sample phase. On the
+  rebase onto `main` this gave way to `main`'s own fix of the same spot
+  (ksk-k5sd: less than one whole microstep counts as none; ksk-j6xs open
+  for its message). Pinned by
+  `homed_approach_just_above_the_floor_never_steps_below_it`
+  (`tests/eddy_probe.rs`): never a success, never below the floor by
+  more than half a microstep (a move ends on the nearest microstep: 1.25
+  µm on the Ender).
+- **Tests** (`kiseki-config/tests/travel_guard.rs`: settings, defaults,
+  the slope need without a direction, the homing move at its own speed,
+  refusals, every repo config loads; `kiseki-machine/tests/eddy_guard.rs`:
+  the descent (Trident relayed, fixture local), the homing move (Trident,
+  Ender, fixture), Z tilt's travel back, off, both settings, `probe-at`'s
+  run-time refusal, no false stop on a normal bed in Z tilt, the mesh,
+  `probe-at` with a descent and homing, costs, the Ender nozzle-leading
+  tests at the new default; after the review the oblique-slope tests
+  (along, 45°, 70°, the homing move, just over the cover; Ender and
+  Trident fixture, each offset as configured and mirrored), the homing
+  move at the kinematics' `max-velocity`, and `G28` after a guard stop
+  with Z unhomed (every axis unhomed, at most one blind lift over
+  repeated attempts, the refusal, the count reset once Z homes)).
+- **Measured in the simulator.** Per guarded X/Y travel 106 ms (103
+  before the rebase onto `main`); guarded descent +106 ms per procedure
+  start that descends; eddy Z homing +252 ms (the reading before the move
+  and the guarded move). Lowest nozzle gaps: Trident -Y 3.5 % 0.259 mm;
+  the oblique and Ender +X figures in "The slope rule and coverage"; the
+  descent stops with the coil at `g` (Trident 0.977 mm, fixture 0.727 mm
+  of nozzle gap); the homing move 0.455 mm (Trident), 0.719 mm (fixture);
+  Z tilt's travel back 0.977 mm; guard off on the 3.5 % bed -0.499 mm;
+  stop latency relayed 3.7 ms, stop path 0.73 mm at 200 mm/s
+  (unchanged).
+
 
 ## Decisions needed from the user
 
@@ -589,6 +776,9 @@ travel-clearance rule is unchanged.
    change, `SCHEMA_HASH`, later bean). **Recommend (a):** no cost when
    nothing stops, and a stop means hand levelling anyway. *Does not block:*
    built as a constant, changed cheaply.
+As built in slice 2 (names and default still to confirm): `probing {
+guard-height <mm> | "off"; guard-slope <percent> }`, default the distance
+rule (a) and 2.5 %, on by default with `"off"` (4 (a)).
 User direction for 2-4 (2026-12-06): the guard is settable in two forms,
 a slope in percent the guard must cover and a distance (stop when the
 reading comes closer than it); a slope the geometry cannot cover at the
@@ -609,11 +799,12 @@ record.
    accepted bed trips it. *Does not block:* a constant.
    With the user's direction (handoff "Fix round 1"): **recommend** the
    distance default (a) together with a slope default of 2.5 %, the
-   larger per travel: every config that loads today still loads (the
-   Ender's worst direction needs g 1.14 at 2.5 %, below its 1.25 limit),
-   and the Ender's +X side gets real cover (contact there is possible from
-   2.13 % with the bed tied to Z 0 at the homing point, so a 2 % default
-   would still protect nothing on that side).
+   larger per move: every config that loads today still loads (the
+   Ender's X/Y moves need g 1.145 at 2.5 %, its descent 1.186, below its
+   1.25 limit), and the Ender gets real cover in every direction (contact
+   on its +X side is possible from 2.13 % with the bed tied to Z 0 at the
+   homing point, so a 2 % default would leave a band of slopes there that
+   the nozzle can reach).
 4. **On by default, and can it be turned off?** (a) on, `"off"` allowed;
    (b) always on; (c) opt-in. **Recommend (a):** protection by default, a
    way out for beds with magnets or screws that read as close. *Does not

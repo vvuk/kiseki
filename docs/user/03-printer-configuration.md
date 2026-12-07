@@ -369,6 +369,19 @@ the eddy probe write `scan-height 2.5` instead of `lift 2.5`. `bed-mesh`
 defines the grid and the fade heights. `z-tilt` lists the pivot of each Z
 motor and the probe points; `trident-manta-ebb36.kdl` has an example.
 
+With the eddy probe, `probing` also sets the **travel guard** (see
+[chapter 6](06-running-kiseki.md) and the
+[config reference](../config.md#probing)): `guard-slope` (percent,
+default 2.5) is the bed slope it must cover, `guard-height` (mm) the
+closest the bed under the coil may come before a travel stops; per move
+the larger of the two counts. The defaults need no line in the config.
+If a slope cannot be covered at your `scan-height`, the config is
+refused and the message says which `scan-height` would cover it (the
+Ender 3 with the Eddy USB: 2.5 % fits `scan-height 2.5`, 3 % needs
+2.65). `guard-height "off"` turns the guard off and leaves the nozzle
+unprotected against a bed that is out; use it only if clips, screws or
+magnets under the sheet stop the moves falsely.
+
 Z tilt works with a switch probe or with the eddy probe as the Z endstop
 (see `configs/sim/trident-eddy.kdl`). With the eddy probe the points are
 read without touching the bed, at `probing { scan-height }`, and the coil
