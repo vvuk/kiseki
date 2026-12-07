@@ -22,3 +22,20 @@ Analyse: `python3 -I scripts/usbmon-summary.py <run>/usbmon.txt --marks <run>/ma
 Expected / record: per phase and endpoint the transfer rates, sizes, ZLPs, densest 10 ms, two-device 1 ms frames; whether E1-both, E3, E4, E5 storm; for each storm the 300 ms timeline before the first error and the tracer counts (nak/nyet/xacterr/frmovrun) before it. Read it with the table "Reading the result" in the proposal (H1 concurrency, H2 bursts, H3 electrical, H4 dwc2 load, H5 device).
 
 Implementation: ksk-g0ot (diagnosis; the analysis script is checked on synthetic data only).
+
+## Run 1, 2026-12-07 10:28-11:00 (coordinator, main 8ad30bfc images, J-Link unplugged): nothing reproduced
+
+Capture over the whole run (usbmon 544k events, 2861 lost by the text reader; ftrace about 2000-2700 dwc2 ack/s, 2000-2350 nak/s, 550-2300 nyet/s per phase; **no xacterr, no frmovrun, no clear tt, no hub reset in any phase**).
+
+| phase | load | result |
+|---|---|---|
+| E0-idle 312 s | Manta 14/s, CAN IN 53/s | clean |
+| E1b-manta / E1b-can | 120 clock runs each: Manta IN 202/s; CAN IN 535/s | clean, 0 failed runs |
+| E1-both 67 s | both loops at once: Manta IN 122/s, CAN IN 490/s, 6.2 % of 1 ms frames with both | clean, 0 failed runs (23tv's storm recipe) |
+| E3-tune-free 66 s | 32 STALLGUARD_TUNE moves (X and Y, -40/+35 from the end, no stall): Manta 155/s each way | clean |
+| E4-home 172 s | 40 homings (20 x, 20 y): 40 stalls | clean |
+| E5-tune-end 183 s | 30 tune moves into the end (+80/-70), 29 stalls: Manta 157/s, up to 19 IN completions in 10 ms | clean |
+
+Only errors: -32 on the Manta's CDC notification endpoint at each port close (normal). E5 X stalls at 70.80 mm every time (one 71.13 first); Y: #1 ran its full 80 mm (start position or a missed stall: open), #2-#7 70.99-72.74, then 70.80.
+
+Reading: H1 (two devices) and H2 (our bursts) did not reproduce with the J-Link off the hub. All three earlier storms had the J-Link on the hub (23tv: all three FS devices re-enumerated; g0ot run 2: probe-rs RTT polling it, transport error at the same instant). Next: A/B with the J-Link plugged and RTT attached, same E1-both and E5. Raw: ~/proj/kiseki-docs/bench-results/g0ot-usb-1/ (capture usbcap-20261207-102803, summary-full.txt) and RESULTS-trident-sensorless-1.md part 6.

@@ -32,3 +32,7 @@ The user checked the CM5 supply under heavy load (hwmon): stable; the boot `Unde
 - Hypotheses ranked: H2 bursts on one device while another has steady traffic; H1 steady two-device concurrency through the single TT; H3 electrical at the stall; H4 dwc2 split handling under interrupt load; H5 device-side malformed IN.
 - Measurement: hwtest 301 (ksk-noih), scripts/usb-capture.sh + scripts/usbmon-summary.py; experiments E0-E6 separate the hypotheses.
 - Fix side: feature ksk-hfcm (slice 1 ksk-mhxp: host burst spreading and a lighter tune sampler; slice 2 coalescing without a wire change; 3 wire batching; 4 topology), gated on hwtest 301.
+
+## 2026-12-07: hwtest 301 run 1, J-Link unplugged: no storm
+
+About an hour of captured load (idle, both devices polled at once as in 23tv, 32 free tune moves, 40 homings, 29 tune stalls) gave no transaction error, no clear tt and no hub reset. Every earlier storm had the J-Link as a third full-speed device on the FE1.1S (and in run 2 probe-rs RTT polling it). Leading hypothesis now: the J-Link's traffic on the single TT (H6, not in the proposal). To confirm: repeat E1-both and E5 with the J-Link plugged and RTT attached. The user plans to move the J-Link to the development machine anyway. Details: ksk-noih.
