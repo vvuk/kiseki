@@ -907,7 +907,8 @@ returns `PointProbe { nozzle, probe, z, samples, spread, kind }`:
   `position`; eddy: toolhead Z during the readings - mean calibrated
   height. `samples` are per descent or reading in the same unit.
 * **Common steps:** X, Y, Z homed (`NotHomed` otherwise); Z to the
-  travel height first, then X/Y at `speed` (the probe never travels low); abort points
+  travel height first, then X/Y at `speed` (the probe never travels low;
+  with the eddy probe the X/Y travel is guarded, below); abort points
   between stages (`Machine::abort`: the fault path, `"<op>: aborted"`);
   samples' spread over `sample-tolerance` refused. A non-fault failure
   comes back as `MachineError::Probe("probing at X.. Y.. (<kind> probe at
@@ -918,6 +919,42 @@ returns `PointProbe { nozzle, probe, z, samples, spread, kind }`:
   refusal, the machine stays Ready: nothing moves during a reading (a
   lost link is still caught by the service thread and faults). Z tilt
   and the mesh wrap the text in their own errors.
+* **Eddy travel guard** (`guard.rs`, bean ksk-3mdo, slice 1 of
+  [eddy-travel-guard-proposal.md](eddy-travel-guard-proposal.md), PROPOSED
+  constants): the X/Y travel to the point is one triggered move
+  (`Inner::guarded_travel`): the same straight move, limits, trapezoid and
+  exact whole-microstep targets as `move_toolhead`, queued whole on every
+  motor whose microstep changes (the others stay out of the group), armed
+  with the device's eddy trigger (`TriggerCondition::EddyProbe`, as eddy Z
+  homing builds it) at the **guard height** `g = min(1.0, (scan-height -
+  D) / 2)`, `D` the procedure's own reading-window depth (the `depth`
+  argument; no config setting yet). The stop is relayed by the host when
+  the coil is on another device (keepalive 50 ms). A guard stop (trigger,
+  the bed already within `g` at arm, or a trigger after every motor
+  finished) keeps the machine Ready: the motors' read-back is the
+  position; a stationary reading at the stop; Z up by `scan-height - g +
+  1` mm (`GUARD_LIFT_MARGIN`, clamped to `position-max`); if the planned
+  profile's speed where the motors stopped exceeds `KEEP_HOMED_SPEED` (50
+  mm/s) the axes those motors drive are no longer homed (no
+  deceleration: steps may be lost), Z stays homed; `Inner::guard_stop`
+  holds a `GuardStop` (trigger X/Y of nozzle and coil, the bed height
+  there `travel Z - g`, stop X/Y, the reading, stop speed and latency,
+  X/Y homed, Z after the lift; cleared by `bed_probe` when the next
+  procedure starts; `Machine::guard_stop`); the refusal is
+  `MachineError::Probe` containing `guard::GUARD_STOPPED` ("travel stopped
+  by the eddy travel guard"), which Z tilt treats like a reading outside
+  the window (the undo and pivot hint after a correction). An erroring
+  or stale coil stream, a lost keepalive, an unconfirmed stop, a device
+  halted mid-travel or an abort fault the machine (as eddy Z homing);
+  `Far` readings are not a stop; the device refusing to arm (no fresh
+  sample, or the latest sample an error) and a clock model too poor after
+  3 retries are refusals with nothing moved; a member motor whose device
+  position differs from the host's before the arm faults with nothing
+  moved (as `prepare`). Coverage: the coil sees the bed `offset` away
+  from the nozzle, so where the nozzle leads by `L` a planar slope is
+  covered only below `(g - 0.1) / (L + v x 11 ms)`, and on the Ender's +X
+  side (L 40) the default guard never fires before contact; proposal
+  "Coverage by direction".
 * **Eddy:** at `scan-height`, `settle-ms`, then `samples` stationary readings of
   `dwell-ms` (eddy-probe.md, "Bed mesh by static readings"); nothing
   moves while reading. Refused: a reading with errors, far, below or above
@@ -937,7 +974,9 @@ returns `PointProbe { nozzle, probe, z, samples, spread, kind }`:
   `max-correction`, else 1 mm; `bed_probe(Some(..))` only, not at load).
   Every check comes before any motion. A bed up to `D` higher or lower
   than at the homing point then reads inside the calibration, and X/Y
-  travel at `scan-height` keeps at least 0.5 mm over it.
+  travel at `scan-height` keeps at least 0.5 mm over it; a bed beyond
+  that on the way stops the travel at the guard height (above), which
+  lies below every bed the procedure accepts.
 * **Switch** (the rest of this paragraph): the probe
   must read open (else "reads triggered at Z<lift> before the descent");
 then `samples` descents at `probe-speed`, each a homing-style triggered

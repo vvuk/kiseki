@@ -153,7 +153,12 @@ Three kinds of endstop are supported by the config:
 | sensorless: a TMC2209's stall output on its DIAG pin | `endstop stall="stepper-x" threshold=N [current=A]` | `Digital` on the DIAG input. The host switches the driver's mode, and with `current=` the run current of every motor of the axis, for the move and restores them afterwards (`stall.rs`). `STALLGUARD_TUNE` runs the same move setup while reading SG_RESULT, on a shared UART or a socket line; every motor of the axis must be on the DIAG input's device. |
 | eddy probe | `endstop eddy-probe="eddy"` | `EddyProbe` |
 
-Built on the same mechanism: **probing at a point** (`probe.rs`: the
+Built on the same mechanism: **the eddy travel guard** (`guard.rs`: the
+X/Y travel of every bed measurement with the eddy probe is a triggered
+move of the X/Y motors, armed with the eddy trigger at a guard height, the
+stop relayed when the coil is on another device;
+[eddy-travel-guard-proposal.md](../eddy-travel-guard-proposal.md)), and
+**probing at a point** (`probe.rs`: the
 switch probe's triggered descents, or the eddy probe's stationary readings
 at the probing `scan-height`; one measurement, the bed surface Z, for `probe-at`,
 Z tilt and the bed mesh), **Z tilt** (`ztilt.rs`: measure three or more

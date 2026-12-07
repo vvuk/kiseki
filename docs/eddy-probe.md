@@ -670,7 +670,9 @@ the homing spot (a tilted or warped bed gives a different Z 0 at each
 spot; with a mesh, home at the fixed `xy-position`). The X/Y limits are
 the only bed geometry known: a coil inside them but off the metal (an
 edge, a clip) is not detected and, with the Z travel bound, the nozzle
-reaches the bed (the accepted trade-off below).
+reaches the bed (the accepted trade-off below). (The move to
+`xy-position` is not guarded by the travel guard yet: slice 2 of
+[eddy-travel-guard-proposal.md](eddy-travel-guard-proposal.md).)
 
 **Already past the trigger at arm** (the reading was far a moment ago):
 one bounded lift, then a fresh stationary reading that must be far, then
@@ -1055,7 +1057,17 @@ measures each grid point without a descent and without a device trigger:
 
 1. Z to the `probing` `scan-height` (the reading height, e.g. 2.5 mm), then
    across at `speed` with the coil over the grid point (the nozzle at
-   point - `offset`); the toolhead stops.
+   point - `offset`); the toolhead stops. The travel across is guarded
+   (the eddy travel guard, ksk-3mdo,
+   [eddy-travel-guard-proposal.md](eddy-travel-guard-proposal.md)): one
+   triggered move of the X/Y motors with this device trigger armed at the
+   guard height `min(1.0, (scan-height - D) / 2)`; a bed that comes that
+   close under the coil on the way stops the travel and refuses the
+   measurement (the machine Ready, Z lifted, the stopped X/Y axes unhomed
+   when the stop came above 50 mm/s); an erroring or stale stream during
+   the travel stops it and faults the machine, as in Z homing; far
+   readings are ignored. Only the X/Y travel: the Z move down to
+   `scan-height` is not guarded yet (slice 2).
 2. Wait `settle-ms` (the machine serviced), then `samples` readings, each
    `Inner::eddy_probe_measure(dwell-ms)`: the device streams samples, the host
    averages those whose whole conversion lies after the call (the path Z
@@ -1133,7 +1145,13 @@ positions at the `z-tilt` pivots (the toolhead Z when there is no
 the same gap a switch probe sees; `SimPrinter::bed_gap`), so a Z tilt
 correction moves what the coil reads; `sim::model_calibration` /
 `with_model_calibration` build a calibration from the model for tests and
-`--sim` only. Numbers (`crates/kiseki-machine/tests/probe.rs`, virtual
+`--sim` only. The same closure records the gap under the NOZZLE (the
+same bed at the toolhead's X/Y) and its minimum over the run
+(`SimPrinter::nozzle_gap`, `min_nozzle_gap`, `reset_min_nozzle_gap`; in
+virtual time, once reset, also every 100 µs by its own event chain, so
+the minimum does not depend on when the coil samples):
+the crash check of the travel guard's tests (`tests/eddy_guard.rs`;
+`min_height` of the simulated chip is the coil's). Numbers (`crates/kiseki-machine/tests/probe.rs`, virtual
 time): a calibration run by the paper procedure fits 51 points with RMS
 0.9 µm (largest 2.4 µm); Z homing then agrees with the true height above
 the paper-test zero within 1 µm (stated tolerance 10 µm); overshoot 13 µm

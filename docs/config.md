@@ -829,6 +829,12 @@ motion):
   else 1 mm. Not checked at load: `probe-at` refuses a `scan-height`
   outside its window when it runs, before any motion.
 
+The X/Y travel to each point is watched by the coil (the eddy travel
+guard, [eddy-travel-guard-proposal.md](eddy-travel-guard-proposal.md),
+slice 1): it stops when the bed under the coil comes within
+`min(1.0, (scan-height - D) / 2)` mm, with the procedure's own `D`. There
+is no setting for it yet; a lower `scan-height` gives a lower guard height.
+
 So a printer whose `scan-height` fits Z tilt's window loads and levels even
 if `probe-at` would refuse it, and the hint a load error gives names
 heights that procedure accepts. Separately, `scan-height` is at most

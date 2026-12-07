@@ -1,0 +1,19 @@
+---
+# ksk-84k5
+title: 'hwtest 294: eddy readings while moving vs stationary, no false guard stop (Ender) (ksk-3mdo)'
+status: todo
+type: task
+created_at: 2026-12-07T04:42:48Z
+updated_at: 2026-12-07T04:42:48Z
+parent: ksk-jnvq
+blocked_by:
+    - ksk-3mdo
+    - ksk-obj2
+---
+
+Closes: the assumption of the eddy travel guard that readings taken while the toolhead moves at the probing speed equal stationary ones within a few hundredths of a mm (docs/eddy-travel-guard-proposal.md question 4), and that a normal bed's features (sheet edge, clips, magnets under the sheet) do not stop a guarded travel.
+Implementation: ksk-3mdo
+Equipment: Ender 3 with the Eddy USB (configs/printers/ender3-skr-mini-eddy.kdl), calibrated, the spring steel sheet on.
+Setup: X Y Z homed, bed level by hand (probe-at at four corners within 0.3 mm).
+Do: (a) at Z scan-height 2.5, stream the coil (kiseki-cli eddy stream or the monitor) while moving the coil across the mesh area at 50 mm/s along four lines (two in X, two in Y), then take stationary readings (probe-at) at ten points on those lines. (b) probe-at at the four corners and the middle, and over a clip and the sheet's edge if the coil can reach them (VERIFY each point stays inside the X/Y limits).
+Expected: (a) the moving readings at each stationary point within 0.03 mm of the stationary reading; no reading jumps over 0.1 mm away from the sheet edge. (b) no 'travel stopped by the eddy travel guard' on a level bed; far readings over the edge are not a stop. Record the deviations.

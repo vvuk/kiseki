@@ -1,6 +1,9 @@
 # Eddy travel guard: watch the coil during X/Y travel (proposal)
 
-Status: **PROPOSED** (2026-12-06, bean ksk-qu3e). Nothing here is built.
+Status: **PROPOSED** (2026-12-06, bean ksk-qu3e). Slice 1 is built on
+the simulator on the recommendations below (bean ksk-3mdo, "As built:
+slice 1"); nothing has run on hardware (hwtests 292 to 295); slices 2 and
+3 are not built.
 Every choice below is PROPOSED; points the user decides are listed at the
 end and marked OPEN where they appear. Older text this changes:
 `docs/bed-probing-proposal.md` (travel protected by the clearance rule
@@ -449,6 +452,132 @@ PROPOSED: not built now; a draft bean (decision 7, OPEN).
 | (4) | switch probe guard, only if decision 7 says so | kiseki-machine | small |
 
 ksk-dscn builds on slice 1's `GuardStop`.
+
+## As built: slice 1 (ksk-3mdo, simulator only)
+
+Built in `kiseki-machine` only; no firmware, wire, evaluator or config
+change (`SCHEMA_HASH` unchanged).
+
+- **`guard.rs`.** `Inner::guarded_travel(op, to, speed, offset,
+  scan_height, g)`: the threshold `data_of_freq(map.freq_at(g))`, `above`,
+  the probe's `trigger-samples`, sensor the probe's device (exactly as eddy
+  Z homing builds it; `g` outside the calibration refused before motion).
+  `plan_guarded`: the straight move from the toolhead to `to` at Z
+  unchanged, `limits` and `planner::plan` as `move_toolhead`; per motor
+  whose whole microstep changes, the exact target (`target_for`), the
+  segments of `target - raw`, the mirror's end checked on target, the
+  stream within the device queue; motors that do not move stay out of the
+  group (nothing to move: no arming). The run is `Inner::run_triggered`,
+  the homing group-run factored out of `triggered_sampled` (homing
+  unchanged). Clock-quality refusals retried 3 times.
+- **Outcome mapping.** `Triggered`, `AlreadyTriggered` (a guard stop at
+  the start: nothing moved) and `StopUnconfirmed` with every motor already
+  finished (`every_motor_finished_before_the_trigger`) are guard stops;
+  `NotTriggered` at the planned end is the travel done; ended early with
+  no trigger is the halted-device fault; `Fault` (eddy error, stale,
+  keepalive), any other `StopUnconfirmed`, `StoppedAtDeadline`, an abort
+  and every host error from `trigger::run` other than the clock-quality
+  refusal and `EddyProbeNotReady` fault the machine, including the ones
+  before anything was armed or moved (a `group/list` or `group/disarm`
+  timeout in the recovery of a leftover arming, a failed position read,
+  "motor is moving", keepalive validation): conservative, as eddy Z
+  homing. The device refusing to arm (`EddyProbeNotReady`: no fresh sample,
+  or the latest sample an error) is a refusal with nothing moved in X/Y.
+  Before anything is armed, every member's device position is read and
+  must equal the host's and stand still, else the machine faults with
+  nothing moved (as `prepare` checks before a plain move); after the run
+  every member's `raw` is the read-back, and a start position that still
+  differs (moved between the check and the arm) faults too.
+- **On a guard stop** (`guard_stop_handle`): the record first, then the
+  stationary reading (`settle-ms` + one `dwell-ms`), then Z up by
+  `scan-height - g + 1` (`GUARD_LIFT_MARGIN`) clamped to `position-max`,
+  then the refusal (marker `GUARD_STOPPED`, `guard_stopped()`). The stop
+  speed is the planned trapezoid's speed at the distance where the
+  motors stopped (`profile_speed_at`; 0 at the start or at the end); above
+  `KEEP_HOMED_SPEED` (50 mm/s) the axes the group's motors drive are no
+  longer homed. `Inner::guard_stop: Option<GuardStop>`, cleared by
+  `bed_probe` (once per procedure), public as `Machine::guard_stop()`.
+- **Callers.** `measure_bed`'s X/Y leg for `BedProbe::Eddy` with `g =
+  guard_height(scan-height, depth)` (`depth`: the procedure's window
+  depth, already passed); Z tilt counts a guard stop as "the tilt grew"
+  (undo and pivot hint after a correction); the mesh's "no mesh applied"
+  and `probe.at`'s pass-through needed no change.
+- **Simulator.** `SimPrinter::nozzle_gap`, `min_nozzle_gap`,
+  `reset_min_nozzle_gap`: the gap under the nozzle, tracked at every
+  simulated coil sample and, in virtual time once the reset has been
+  called, every 100 µs (one G0 motion tick) by its own event chain.
+- **Tests** (`tests/eddy_guard.rs`, virtual time): the nine of question 5
+  plus `far_readings_during_the_travel_are_ignored` and
+  `guarded_travel_cost`; after the review
+  `ender_nozzle_leading_covered_slope_is_g_over_the_lead`,
+  `known_limit_ender_nozzle_leading_meets_the_bed` (pins today's
+  behaviour in the uncovered band: a remedy must change it),
+  `coil_already_erroring_when_a_probe_starts_is_refused`,
+  `coil_already_erroring_before_a_z_tilt_pass_is_refused`; `guard.rs`
+  unit tests (default `g`, profile speed, marker).
+- **Measured in the simulator.** A guarded travel costs **105 ms** more
+  than the plain move (Trident fixture, 160 mm at 200 mm/s; mostly the
+  100 ms `lead`; 1 ms of it the members' position reads before the arm): a 5x5 mesh about +2.6 s, Z tilt +0.3 s per round. Stop
+  latency (trigger tick to stop): relayed 3.7 ms (Trident's EBB36 and the
+  Ender's Eddy USB), local 2.6 ms (the trigger tick is the sample's
+  stamp, the middle of its conversion: half a conversion, the chip read
+  and a motion tick follow); stop path 0.73 mm at 200 mm/s, 0.19 mm at
+  50 mm/s. Lowest nozzle gap with the nozzle leading on a 3.5 % slope:
+  0.258 mm (bound `g - slope (|offset| + v 11 ms) - 0.05` = 0.173; it read
+  0.277 before the review, when the tracker sampled only at coil samples).
+  Coil faults during the travel stop X/Y within 1.1 mm (error) and 5.0 mm
+  (stale); the EBB36 muted: 9.3 mm (keepalive).
+
+**Deviations from the text above.**
+
+1. The lift is always `scan-height - g + 1` from the travel Z (step 3);
+   the example message's "Z lifted to 5.04" reads "Z lifted to 6" on the
+   fixture.
+2. Only the axes the stopped motors drive are unhomed: on CoreXY both,
+   on a cartesian printer the travelling ones (a pure X travel keeps Y
+   homed).
+3. Already within `g` at arm is handled as a guard stop at the start
+   (record with `at_start`, reading, lift, message "the bed was already
+   within ... nothing moved in X/Y"), not a bare refusal.
+4. The message also gives the stop latency, "(N ms after the trigger)",
+   for the hardware tests; `GuardStop` has more fields than listed
+   (target, guard height, `at_start`, stop coil X/Y, stop latency, Z after
+   the lift).
+5. `no_false_stop_on_a_normal_bed` checks the mesh against the simulated
+   bed (worst 1.0 µm) instead of "the same as unguarded": slice 1 has no
+   way to turn the guard off. `local_guard_stop` runs at the fixture's
+   100 mm/s, so X is unhomed; "position kept" is checked as the host's
+   motor positions against the simulator's.
+6. Behaviour change for coil failures **during the travel** (decision 5
+   (a)): the machine faults. Before, the same failure surfaced only at
+   the point's reading, a refusal (Z tilt after a correction: undone,
+   Ready). Now Z tilt after a correction faults with the corrections
+   applied and Z unhomed, as for any fault in a run. Failures during a
+   reading are unchanged; the existing tests that injected before the
+   travel now inject inside the reading (`probe.rs`
+   `eddy_probe_point_failures_at_the_point`, `ztilt_eddy.rs`
+   `eddy_stream_stale_or_erroring_during_a_pass`), and
+   `no_path_after_a_correction_goes_below_the_homed_approach_floor`
+   accepts that fault's wording. What decides refusal or fault is the
+   latest coil sample the device holds when the arm request arrives
+   (`motion.rs:921-937`): an erroring one (Bus, Amplitude, any error
+   data), or none fresh within the stale bound (Silent for longer than
+   26 ms), is a refusal with nothing moved in X/Y, the machine Ready and
+   homed (`coil_already_erroring_when_a_probe_starts_is_refused`, and
+   before a Z tilt pass with and without a correction before it:
+   `coil_already_erroring_before_a_z_tilt_pass_is_refused`, the sensor-error
+   path, no pivot hint). A coil whose first erroring sample reaches the
+   device after the arm is a failure during the travel: a machine fault
+   (`stream_error_or_stale_mid_travel_faults`). If that first erroring
+   sample lands between the arm and the queuing of the segments, the fault
+   message is the generic "guarded travel failed: enqueue rejected:
+   Faulted" (bean ksk-rych); the outcome, a machine fault, is the same.
+   That window is not hit by a test (the simulator has no hook at the
+   arm).
+
+Not built (slices 2, 3): the setting, the guard on the Z descent, Z
+tilt's return travel and eddy homing's move to `xy-position`; the
+travel-clearance rule is unchanged.
 
 ## Decisions needed from the user
 

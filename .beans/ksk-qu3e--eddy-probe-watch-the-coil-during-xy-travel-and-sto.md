@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-07T02:02:41Z
-updated_at: 2026-12-07T04:19:30Z
+updated_at: 2026-12-07T04:45:01Z
 parent: ksk-ppoi
 ---
 
@@ -69,8 +69,8 @@ Handoff: docs/handoff/ksk-qu3e-design.md.
 
 ## Slices
 
-- [ ] slice 1: guarded X/Y travel in measure_bed, derived guard height, stop handling, sim tests (ksk-3mdo)
+- [x] slice 1: guarded X/Y travel in measure_bed, derived guard height, stop handling, sim tests (ksk-3mdo; built on the simulator, docs/handoff/ksk-3mdo.md)
 - [ ] slice 2: probing { guard-height }, guard on the Z descent, Z tilt re-home travel, eddy homing's xy move (ksk-hmok)
 - [ ] slice 3: drop the racking travel clearance for the eddy path with the guard on; narrow ksk-yieg (ksk-ipvt)
-- [ ] hwtest beans from the proposal created (by slice 1)
+- [x] hwtest beans from the proposal created (by slice 1): hwtest 292 to 295 (ksk-9zmt, ksk-zz6r, ksk-84k5, ksk-yo7z)
 - optional, draft: switch probe guard (ksk-rzdb)
