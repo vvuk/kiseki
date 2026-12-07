@@ -32,6 +32,19 @@ pub const SAMPLE_RATE_DEFAULT: u16 = 1600;
 /// on it): [`kiseki_proto::ACCEL_CAN_SHARE_PCT`], which each device also
 /// enforces for its own stream.
 pub const MAX_CAN_SHARE: f64 = kiseki_proto::ACCEL_CAN_SHARE_PCT as f64 / 100.0;
+
+/// Largest average CAN share of one stream known to fit the firmware's CAN
+/// transmit path (1600 Hz at 1 Mbit/s, 25 %): above it, up to
+/// [`MAX_CAN_SHARE`], a stream is accepted with a warning that it is
+/// expected to lose samples until slice 5 measures the path on hardware
+/// (`docs/resonance-measurement-proposal.md` 13.1; ksk-dq4h). The
+/// expectation and its loss figures come from the simulator's CAN model,
+/// which is deliberately pessimistic (two frame times per frame); they are
+/// not measurements: the real figures need slice 5's hardware test. A
+/// stream that fills its path also gets every queued move refused (machine
+/// fault "clock model too poor"): accepted behaviour, the remedy is the
+/// lower rate (proposal section 10, item 11).
+pub const KNOWN_CAN_SHARE: f64 = 0.25;
 /// Bits per classic CAN frame in the bus-load model: the average 8-byte
 /// frame with typical bit stuffing (`docs/protocol.md`, the per-segment CAN
 /// cost model); with worst-case stuffing an 8-byte frame is 135 bits, so the
@@ -236,6 +249,7 @@ pub(crate) fn resolve(
     raw: Vec<RawAccelerometer>,
     raw_rt: Option<RawResonanceTest>,
     kin_max_accel: f64,
+    warnings: &mut Vec<Diagnostic>,
     e: &mut Errs,
 ) -> (Vec<AccelerometerConfig>, ResonanceTestConfig) {
     let mut out: Vec<AccelerometerConfig> = Vec::new();
@@ -347,7 +361,7 @@ pub(crate) fn resolve(
     let Some(r) = raw_rt else {
         // Without the node: every accelerometer may be named per run;
         // only the defaults' link check below applies.
-        check_links(devices, &out, rt.sample_rate, None, e);
+        check_links(devices, &out, rt.sample_rate, None, warnings, e);
         return (out, rt);
     };
     rt.sample_rate = r.rate.unwrap_or(SAMPLE_RATE_DEFAULT);
@@ -399,18 +413,20 @@ pub(crate) fn resolve(
         }
         rt.accels.push(ResonanceAccel { accel: i, axes });
     }
-    check_links(devices, &out, rt.sample_rate, Some(&r.origin), e);
+    check_links(devices, &out, rt.sample_rate, Some(&r.origin), warnings, e);
     (out, rt)
 }
 
 /// Refuse a sample rate the accelerometers' CAN buses cannot carry: the
 /// streams of every accelerometer on one bus (one interface) together, on
-/// average, within [`MAX_CAN_SHARE`].
+/// average, within [`MAX_CAN_SHARE`]; warn of one above
+/// [`KNOWN_CAN_SHARE`].
 fn check_links(
     devices: &[crate::DeviceConfig],
     accels: &[AccelerometerConfig],
     rate: u16,
     rt: Option<&Origin>,
+    warnings: &mut Vec<Diagnostic>,
     e: &mut Errs,
 ) {
     // (interface, bit rate, accelerometers on it)
@@ -432,8 +448,23 @@ fn check_links(
         }
     }
     for (interface, bitrate, on) in buses {
-        let share = can_share(rate, bitrate) * on.len() as f64;
+        let one = can_share(rate, bitrate);
+        let share = one * on.len() as f64;
         if share <= MAX_CAN_SHARE {
+            if one > KNOWN_CAN_SHARE {
+                for a in &on {
+                    warnings.push(rt.unwrap_or(&a.origin).diag(
+                        format!(
+                            "accelerometer `{}`: {rate} Hz takes {:.0} % of device `{}`'s {} kbit/s CAN bus on average: accepted, but expected to lose samples (counted) until the CAN transmit path is measured on hardware, and a move queued during such a stream faults the machine (clock model too poor); 1600 Hz at 1 Mbit/s is the CAN rate known to fit",
+                            a.name,
+                            one * 100.0,
+                            devices[a.device].name,
+                            bitrate / 1000
+                        ),
+                        Some("`resonance-test sample-rate 1600` on a 1 Mbit/s bus".into()),
+                    ));
+                }
+            }
             continue;
         }
         let msg = match on.as_slice() {
@@ -459,7 +490,10 @@ fn check_links(
         e.at(
             rt.unwrap_or(&on[0].origin),
             msg,
-            Some("lower `resonance-test sample-rate` (800 or 1600)".into()),
+            Some(
+                "lower `resonance-test sample-rate` (800 or 1600; 1600 Hz at 1 Mbit/s is the CAN rate known to fit)"
+                    .into(),
+            ),
         );
     }
 }

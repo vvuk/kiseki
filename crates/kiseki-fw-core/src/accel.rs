@@ -31,10 +31,14 @@
 //! What a stream can delay (`docs/resonance-measurement-proposal.md` 13.1):
 //! no batch is made while a trigger is armed (a start is refused, an arm
 //! ends the stream and drops its unsent batches), so `Triggered` and
-//! `TriggerAlive` never queue behind one; ahead of the device's own fault
-//! message at most the outbox's topic share can hold batches, 5 queued plus
-//! the one being sent: 60 CAN frames, at most 16.2 ms at 1 Mbit/s and
-//! 32.4 ms at 500 kbit/s with the firmware's one frame in flight.
+//! `TriggerAlive` never queue behind one. A batch goes only into an empty
+//! outbox ([`crate::Outbox::grant_stream`], [`crate::STREAM_QUEUED_MAX`]):
+//! the stream holds at most one queued datagram, so every other message
+//! (thermal reports, Credits, fault records, replies) finds a slot however
+//! slowly the link drains, and ahead of any of them are at most that batch
+//! and the two the firmware's CAN path holds outside the queue: 3 batches,
+//! 30 CAN frames, at most 8.1 ms at 1 Mbit/s and 16.2 ms at 500 kbit/s with
+//! the firmware's one frame in flight (computed from `fw/`; ksk-dq4h).
 //!
 //! Bounds: [`ACCEL_BUFS`] batch buffers per accelerometer, a whole FIFO on
 //! top of a partly filled batch (a
@@ -179,6 +183,9 @@ pub(crate) struct AccelState {
     pub streaming: bool,
     /// Stream starts (wrapping), [`AccelRun::run`].
     pub run: u32,
+    /// The host's id of the running stream ([`kiseki_proto::AccelStream::stream`]),
+    /// in every batch.
+    stream: u8,
     /// Index of the next sample pushed (wrapping), counting dropped ones.
     next: u16,
     /// A ring: `ready` complete batches from `head`, then the one being
@@ -208,6 +215,7 @@ impl AccelState {
             cfg: None,
             streaming: false,
             run: 0,
+            stream: 0,
             next: 0,
             bufs: [Buf::new(); ACCEL_BUFS],
             head: 0,
@@ -222,13 +230,14 @@ impl AccelState {
         }
     }
 
-    /// Start a stream at `now` of at most `limit` device ticks: fresh
-    /// indices, empty buffers, full credit.
-    pub(crate) fn start(&mut self, min: u32, limit: u64, now: Tick) {
+    /// Start stream `stream` (the host's id) at `now` of at most `limit`
+    /// device ticks: fresh indices, empty buffers, full credit.
+    pub(crate) fn start(&mut self, stream: u8, min: u32, limit: u64, now: Tick) {
         let (cfg, run) = (self.cfg, self.run.wrapping_add(1));
         *self = Self::new();
         self.cfg = cfg;
         self.run = run;
+        self.stream = stream;
         self.streaming = true;
         self.credit = min.saturating_mul(ACCEL_BATCH_BURST);
         self.limit = limit;
@@ -369,11 +378,12 @@ impl AccelState {
         };
         Some(AccelBatch {
             accel,
+            stream: self.stream,
             first: b.first,
             dropped: b.dropped,
             left: b.left,
             status: b.status,
-            tick: b.tick,
+            tick: b.tick.to_le_bytes(),
             count: b.fill.min(ACCEL_BATCH_LEN as u8),
             data: b.data,
         })
@@ -400,10 +410,12 @@ impl AccelState {
 }
 
 /// [`kiseki_proto::accel_batch_min_us`] of the link's bit rate in device
-/// ticks (at least 1).
+/// ticks, rounded up (a cap errs towards sending less; at least 1).
 pub(crate) fn batch_min_ticks(tick_rate_hz: u32, link_bit_rate: u32) -> u32 {
     let us = kiseki_proto::accel_batch_min_us(link_bit_rate);
-    let t = u64::from(tick_rate_hz).saturating_mul(u64::from(us)) / 1_000_000;
+    let t = u64::from(tick_rate_hz)
+        .saturating_mul(u64::from(us))
+        .div_ceil(1_000_000);
     u32::try_from(t).unwrap_or(u32::MAX).max(1)
 }
 

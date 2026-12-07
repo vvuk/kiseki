@@ -29,7 +29,7 @@ use crate::shared::{
 use crate::{
     BOOTLOADER_REBOOT_DELAY_MS, Clock, Config, DeviceIdentity, DriverJob, EddyProbeJob, EddyProbes,
     MAX_EDDY_PROBES, MAX_GROUPS, MAX_SENSORS, Outbox, Pins, Queued, Sensors, StepOutput, Thermal,
-    send_topic_with, send_with,
+    send_stream_with, send_topic_with, send_with,
 };
 use kiseki_motion_eval::{
     EvalError, Prepared, Segment, State, ends_at_rest, prepare, prepared_end_state,
@@ -1924,7 +1924,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         if armed {
             return Err(AccelError::TriggerArmed);
         }
-        st.start(min, limit, now);
+        st.start(r.stream, min, limit, now);
         Ok(())
     }
 
@@ -1973,14 +1973,25 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             if let Some(st) = Self::accel_state(hal, i) {
                 st.advance(now, min);
             }
-            // At most every buffer per call (the bucket allows a burst).
+            // At most every buffer per call (the bucket allows a burst), and
+            // only into an outbox that holds nothing else
+            // (`Outbox::grant_stream`): on a bounded link one batch per
+            // call. A refusal is not a drop: the batch waits in its buffer
+            // (samples that then find every buffer full are dropped and
+            // counted in the stream), so it is not counted in `tx_dropped`.
             for _ in 0..accel::ACCEL_BUFS {
                 let Some(b) = Self::accel_state(hal, i).and_then(|st| st.due(i, min)) else {
                     break;
                 };
-                if !self.publish(p.topic(), out, AccelTopic::TOPIC_ID, &b) {
+                let ts = p.topic();
+                let hdr = Header {
+                    key: AccelTopic::TOPIC_ID,
+                    seq_no: VarSeq::Seq1(ts.peek()),
+                };
+                if !send_stream_with(out, &hdr, &b) {
                     break;
                 }
+                ts.advance();
                 if let Some(st) = Self::accel_state(hal, i) {
                     st.sent(min);
                 }

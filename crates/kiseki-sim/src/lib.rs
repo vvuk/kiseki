@@ -358,10 +358,17 @@ pub struct SimTx {
     /// (`docs/protocol.md` "CAN firmware duties"): one frame in flight, so
     /// each frame of a datagram takes its own time on the bus (135 bits,
     /// the worst-case 8-byte frame, for every frame) plus one more frame
-    /// time before the completion poll hands over the next. An idle bus is
-    /// assumed (no other node's traffic).
+    /// time before the completion poll hands over the next. The path holds
+    /// [`CAN_PATH_HELD`] datagrams outside the queue, as the firmware's
+    /// does. An idle bus is assumed (no other node's traffic; a lower bit
+    /// rate here than the device's own models others taking part of it).
     pub can_bit_rate: u32,
 }
+
+/// Datagrams the firmware's CAN transmit path holds outside its queue
+/// (`fw/kiseki-fw-stm32/src/can_link.rs` `tx_loop`): the one the port is
+/// framing and the one taken from the queue while the port is busy.
+pub const CAN_PATH_HELD: usize = 2;
 
 /// Worst-case bits of a classic 8-byte CAN frame with an 11-bit id: 44
 /// fixed + 64 data + 24 stuff bits + 3 intermission (`docs/protocol.md`).
@@ -1204,8 +1211,11 @@ impl Sensors for SimHal {
 }
 
 /// Outgoing messages plus one grant buffer sized to the link's MTU, at
-/// most `cap` queued; topics leave the last `reserve` slots to replies.
-struct VecOut(Vec<Vec<u8>>, Vec<u8>, usize, usize);
+/// most `cap` queued; topics leave the last `reserve` slots to replies; a
+/// stream's batch is granted only while at most `stream` are queued (the
+/// firmware's [`kiseki_fw_core::STREAM_QUEUED_MAX`] with a [`SimTx`],
+/// unbounded without one).
+struct VecOut(Vec<Vec<u8>>, Vec<u8>, usize, usize, usize);
 impl Outbox for VecOut {
     fn grant(&mut self) -> Result<&mut [u8], OutboxFull> {
         if self.0.len() >= self.2 {
@@ -1218,6 +1228,12 @@ impl Outbox for VecOut {
             return Err(OutboxFull);
         }
         Ok(&mut self.1)
+    }
+    fn grant_stream(&mut self) -> Result<&mut [u8], OutboxFull> {
+        if self.0.len() > self.4 {
+            return Err(OutboxFull);
+        }
+        self.grant_topic()
     }
     fn commit(&mut self, len: usize) {
         self.0.push(self.1.get(..len).unwrap_or(&[]).to_vec());
@@ -1573,8 +1589,12 @@ struct CoreN<const M: usize> {
     /// Device tick up to which the transmit queue's drain is accounted.
     tx_last: Tick,
     /// CAN drain ([`SimTx::can_bit_rate`]): device ticks of transmit time
-    /// available to the queue's head.
+    /// available to the datagram being framed.
     tx_credit: u64,
+    /// CAN drain: the datagrams the firmware's CAN path holds outside the
+    /// queue (`tx_loop`: the one the port frames, then the one taken next
+    /// while the port is busy), at most [`CAN_PATH_HELD`].
+    can_path: std::collections::VecDeque<Vec<u8>>,
     /// The firmware's `heard` count last logged ([`SimConfig::record_host_heard`]).
     heard_seen: u32,
     /// The overrun guard tripped (`tick_overrun`): as the firmware's
@@ -1741,12 +1761,19 @@ impl<const M: usize> CoreN<M> {
             m,
             l,
             out: match cfg.tx {
-                Some(t) => VecOut(Vec::new(), vec![0; mtu], t.slots, t.reply_reserve),
-                None => VecOut(Vec::new(), vec![0; mtu], 64, 0),
+                Some(t) => VecOut(
+                    Vec::new(),
+                    vec![0; mtu],
+                    t.slots,
+                    t.reply_reserve,
+                    kiseki_fw_core::STREAM_QUEUED_MAX,
+                ),
+                None => VecOut(Vec::new(), vec![0; mtu], 64, 0, usize::MAX),
             },
             backlog: std::collections::VecDeque::new(),
             tx_last: hooks.clock.now(),
             tx_credit: 0,
+            can_path: std::collections::VecDeque::new(),
             heard_seen: 0,
             tripped: false,
             hooks,
@@ -1949,6 +1976,7 @@ impl<const M: usize> Core for CoreN<M> {
         }
         if hooks.mute.load(Ordering::Relaxed) {
             out.0.clear();
+            self.can_path.clear();
             self.backlog.clear();
         }
         match self.cfg.tx {
@@ -1967,16 +1995,26 @@ impl<const M: usize> Core for CoreN<M> {
                     .saturating_add(u64::from(now.wrapping_sub(self.tx_last)));
                 self.tx_last = now;
                 let rate = self.cfg.tick_rate_hz;
-                while let Some(m) = self.out.0.first() {
+                loop {
+                    // The CAN path takes datagrams out of the queue as soon
+                    // as it has room for them (D2 of the ksk-qrcv delta
+                    // review: the firmware holds two outside the queue).
+                    while self.can_path.len() < CAN_PATH_HELD && !self.out.0.is_empty() {
+                        self.can_path.push_back(self.out.0.remove(0));
+                    }
+                    let Some(m) = self.can_path.front() else {
+                        break;
+                    };
                     let cost = t.can_ticks(m.len(), rate);
                     if self.tx_credit < cost {
                         break;
                     }
                     self.tx_credit -= cost;
-                    let m = self.out.0.remove(0);
-                    send(&m)?;
+                    if let Some(m) = self.can_path.pop_front() {
+                        send(&m)?;
+                    }
                 }
-                if self.out.0.is_empty() {
+                if self.can_path.is_empty() {
                     self.tx_credit = 0;
                 }
                 self.drain_backlog();

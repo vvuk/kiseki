@@ -23,16 +23,21 @@
 //! Gaps longer than half the index space (32768 samples, about 10 s at
 //! 3200 Hz) cannot be told from a stale batch and are refused as one.
 //!
-//! The wire has no run id. A batch whose index goes back while its read
-//! tick is later than every batch taken is a new stream on the device (a
-//! restart the host did not see, or a device reboot with a stream started
-//! again): the stream ends there ([`AccelEnd::NewStream`]) and nothing of
-//! the new one is spliced on. A batch whose index goes back with an older
-//! or equal tick is a duplicate or late copy and is only refused. After a
-//! real reboot the device tick restarts, so its batches may look old: they
-//! are then refused, never taken; the host notices the reboot from the
-//! session (`docs/protocol.md`). [`crate::Client::accel_start`] drops every
-//! batch of an earlier stream, so a stream the host starts never sees one.
+//! Every batch carries its stream's id ([`AccelBatch::stream`]), which the
+//! host chose at the start ([`crate::Client::accel_start`] returns it; a new
+//! one at every start). The assembler takes only batches of its stream:
+//! the id given ([`AccelStream::with_stream`]) or else the first batch's. A
+//! batch of another stream whose read tick is later than every batch taken
+//! is a new stream on the device (a restart the host did not see, or a
+//! device reboot with a stream started again): the stream ends there
+//! ([`AccelEnd::NewStream`]); one with an older or equal tick (or before
+//! any batch was taken) is only refused ([`AccelRefused::OtherStream`]).
+//! Nothing of another stream is ever spliced on, whatever its index
+//! (delta review D4: telling streams apart by index and tick alone failed
+//! once the old stream had passed half the index space). Within one
+//! stream a batch whose index goes back is a duplicate or late copy and
+//! is refused. [`crate::Client::accel_start`] also drops every batch of an
+//! earlier stream, so a stream the host starts never sees one.
 
 use kiseki_proto::{AccelBatch, AccelStatus, extend_tick};
 
@@ -67,9 +72,12 @@ pub enum AccelRefused {
     OtherAccel,
     /// The stream ended (a terminal status, or a new stream) before it.
     Ended,
-    /// Its index goes back while its tick is newer: a new stream on the
+    /// Another stream's batch with a newer tick: a new stream on the
     /// device. The stream ends ([`AccelEnd::NewStream`]).
     NewStream,
+    /// Another stream's batch, not newer than the stream's last (or before
+    /// any was taken): a stale one.
+    OtherStream,
 }
 
 /// Why a stream ended.
@@ -132,6 +140,8 @@ pub struct AccelStream {
     end: Option<AccelEnd>,
     /// Extended read tick of the newest batch taken.
     newest: Option<u64>,
+    /// The stream's id: given, or the first batch's.
+    stream: Option<u8>,
 }
 
 impl AccelStream {
@@ -143,6 +153,14 @@ impl AccelStream {
             last_tick: Some(near),
             ..Self::default()
         }
+    }
+
+    /// Take only batches of stream `id` (the id
+    /// [`crate::Client::accel_start`] returned); without it the first
+    /// batch's id is the stream's.
+    pub fn with_stream(mut self, id: u8) -> Self {
+        self.stream = Some(id);
+        self
     }
 
     /// Take one batch (arrival order). `Err` says why it was not taken; the
@@ -167,18 +185,22 @@ impl AccelStream {
         if b.count == 0 && !b.status.terminal() {
             return Err(AccelRefused::NotNewer);
         }
+        let b_tick = b.read_tick();
+        if self.stream.is_some_and(|id| id != b.stream) {
+            let tick = self
+                .last_tick
+                .map_or(u64::from(b_tick), |n| extend_tick(b_tick, n));
+            if self.newest.is_some_and(|t| tick > t) {
+                self.end = Some(AccelEnd::NewStream);
+                return Err(AccelRefused::NewStream);
+            }
+            return Err(AccelRefused::OtherStream);
+        }
         let first = match self.next {
             None => u64::from(b.first),
             Some(next) => {
                 let d = b.first.wrapping_sub(next as u16) as i16;
                 if d < 0 {
-                    let tick = self
-                        .last_tick
-                        .map_or(u64::from(b.tick), |n| extend_tick(b.tick, n));
-                    if self.newest.is_some_and(|t| tick > t) {
-                        self.end = Some(AccelEnd::NewStream);
-                        return Err(AccelRefused::NewStream);
-                    }
                     return Err(AccelRefused::NotNewer);
                 }
                 let first = next + d as u64;
@@ -209,9 +231,10 @@ impl AccelStream {
             }
         }
         self.next = Some(first + n as u64);
+        self.stream = Some(b.stream);
         let tick = match self.last_tick {
-            Some(near) => extend_tick(b.tick, near),
-            None => u64::from(b.tick),
+            Some(near) => extend_tick(b_tick, near),
+            None => u64::from(b_tick),
         };
         if n > 0 {
             self.last_tick = Some(tick);
@@ -411,11 +434,12 @@ mod tests {
                     let last = cur[ACCEL_BATCH_LEN - 1];
                     out.push(AccelBatch {
                         accel: 0,
+                        stream: 1,
                         first: first as u16,
                         dropped: 0,
                         left: last.1,
                         status: AccelStatus::Ok,
-                        tick: last.2 as u32,
+                        tick: (last.2 as u32).to_le_bytes(),
                         count: 8,
                         data,
                     });
@@ -638,38 +662,117 @@ mod tests {
 
     #[test]
     fn a_new_stream_ends_the_old_one_and_is_never_spliced() {
-        // A device that started a new stream mid-stream (indices from 0
-        // again, ticks going on): the stream ends at its first batch.
+        // A device that started a new stream mid-stream (another id,
+        // indices from 0 again, ticks going on): the stream ends at its
+        // first batch.
         let b = stream_batches(800, NOM, 50_000.0, 20.0, 0, |_| 0.0);
         let mut s = AccelStream::new(0, 0);
         for x in &b[..50] {
             s.push(x).unwrap();
         }
-        let shift = |x: &AccelBatch| AccelBatch {
-            tick: x.tick + 10_000_000,
+        let next = |x: &AccelBatch| AccelBatch {
+            stream: 2,
+            tick: (x.read_tick() + 10_000_000).to_le_bytes(),
             ..*x
         };
         // A duplicate of the newest batch, or a late copy, is only refused.
         assert_eq!(s.push(&b[49]), Err(AccelRefused::NotNewer));
         assert_eq!(s.push(&b[10]), Err(AccelRefused::NotNewer));
         assert_eq!(s.ended(), None);
-        assert_eq!(s.push(&shift(&b[0])), Err(AccelRefused::NewStream));
+        assert_eq!(s.push(&next(&b[0])), Err(AccelRefused::NewStream));
         assert_eq!(s.ended(), Some(AccelEnd::NewStream));
         for x in &b[1..60] {
-            assert_eq!(s.push(&shift(x)), Err(AccelRefused::Ended));
+            assert_eq!(s.push(&next(x)), Err(AccelRefused::Ended));
         }
         assert_eq!(s.samples().len(), 400, "nothing of the new stream taken");
         assert!(s.samples().iter().all(|x| x.raw[0] as u64 == x.index));
         // Experiment E2 at this level: a stale batch of an earlier stream
-        // (index 4000) taken first, then the new stream's: the new stream
-        // ends it rather than being refused batch by batch as older. The
-        // client drops such stale batches at a start
+        // (id 1, index 4000) taken first by an assembler that was not told
+        // its id, then the new stream's: the new stream ends it. Told the
+        // id, the assembler refuses the stale one and takes the new stream.
+        // The client drops such stale batches at a start
         // (`Client::accel_start`), so a started stream never sees this.
         let mut s = AccelStream::new(0, 0);
         let mut stale = b[0];
         stale.first = 4000;
         s.push(&stale).unwrap();
-        assert_eq!(s.push(&shift(&b[0])), Err(AccelRefused::NewStream));
+        assert_eq!(s.push(&next(&b[0])), Err(AccelRefused::NewStream));
         assert_eq!(s.ended(), Some(AccelEnd::NewStream));
+        let mut s = AccelStream::new(0, 0).with_stream(2);
+        assert_eq!(s.push(&stale), Err(AccelRefused::OtherStream));
+        s.push(&next(&b[0])).unwrap();
+        assert_eq!(s.samples()[0].index, 0);
+        assert!(s.gaps().is_empty());
+    }
+
+    /// A batch of stream `stream` at `first` read at `tick` (3200 Hz at
+    /// 10 MHz: 25 000 ticks per batch).
+    fn batch(stream: u8, first: u16, tick: u32) -> AccelBatch {
+        AccelBatch {
+            accel: 0,
+            stream,
+            first,
+            dropped: 0,
+            left: 0,
+            status: AccelStatus::Ok,
+            tick: tick.to_le_bytes(),
+            count: 8,
+            data: [[0; ACCEL_SAMPLE_BYTES]; ACCEL_BATCH_LEN],
+        }
+    }
+
+    #[test]
+    fn a_restart_or_a_reboot_is_told_apart_at_every_phase_of_the_index_space() {
+        // Delta review D4: a stream of `old` batches (8 samples each, ticks
+        // 25 000 apart from near the u32 wrap), then a new stream (another
+        // id) whose first batch has index 0 (a restart: its tick follows;
+        // a reboot: the tick restarted, older or, across the tick wrap,
+        // newer). Every phase of the 65 536-sample index space, the half
+        // (4096 batches) and the full wrap (8192) exactly and around them,
+        // and well past them (a 120 s stream at 3200 Hz is 48 000 batches).
+        let mut phases: Vec<u32> = (1..64).map(|k| k * 128 + 3).collect();
+        for p in [
+            4095, 4096, 4097, 8191, 8192, 8193, 12_288, 16_384, 24_576, 48_000,
+        ] {
+            phases.push(p);
+        }
+        for told in [false, true] {
+            for &old in &phases {
+                let tick0 = 0xFFF0_0000u32;
+                let tick_of = |i: u32| tick0.wrapping_add(i.wrapping_mul(25_000));
+                let fresh = || {
+                    let s = AccelStream::new(0, u64::from(tick0));
+                    if told { s.with_stream(1) } else { s }
+                };
+                let mut s = fresh();
+                for i in 0..old {
+                    s.push(&batch(1, (i * 8) as u16, tick_of(i))).unwrap();
+                }
+                let n = s.samples().len();
+                assert_eq!(n as u32, old * 8);
+                assert!(s.gaps().is_empty(), "{old}: the old stream wraps whole");
+                // A restart: the new stream's first batch one batch later
+                // (the same index a continuation would have at the full
+                // wrap) and at any index.
+                for (first, after) in [(0u16, 1u32), ((old * 8) as u16, 1), (12_345, 3)] {
+                    let mut t = s.clone();
+                    let r = t.push(&batch(2, first, tick_of(old - 1 + after)));
+                    assert_eq!(r, Err(AccelRefused::NewStream), "{old} {first}");
+                    assert_eq!(t.ended(), Some(AccelEnd::NewStream));
+                    assert_eq!(t.samples().len(), n, "nothing spliced");
+                }
+                // A reboot with the device tick restarted: older-looking
+                // ticks are refused, never taken; the stream goes on.
+                let mut t = s.clone();
+                let r = t.push(&batch(2, 0, tick_of(old - 1).wrapping_sub(1_000_000)));
+                assert_eq!(r, Err(AccelRefused::OtherStream), "{old}");
+                assert_eq!((t.ended(), t.samples().len()), (None, n));
+                // The old stream's own next batch is still a continuation,
+                // across the wrap too.
+                t.push(&batch(1, (old * 8) as u16, tick_of(old))).unwrap();
+                assert!(t.gaps().is_empty(), "{old}");
+                assert_eq!(t.samples().last().unwrap().index, u64::from(old) * 8 + 7);
+            }
+        }
     }
 }

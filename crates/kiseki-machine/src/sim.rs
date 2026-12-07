@@ -132,6 +132,10 @@ pub struct SimOptions {
     /// Every device's transmit path (`kiseki_sim::SimTx`, e.g.
     /// `SimTx::FIRMWARE`); `None`: unbounded (the default).
     pub tx: Option<kiseki_sim::SimTx>,
+    /// The transmit path of every CAN device instead of `tx` (e.g.
+    /// `SimTx::firmware_can`, the firmware's CAN path at a bit rate);
+    /// `None`: `tx`.
+    pub tx_can: Option<kiseki_sim::SimTx>,
     /// Device ticks per motion tick every simulated device reports and
     /// runs (the simulator's clock is 10 MHz: 500 = 20 kHz); not applied
     /// to an RP2040 device, which keeps its firmware's rates. `None`: the
@@ -376,6 +380,7 @@ impl Default for SimOptions {
             bed_surface: BedSurface::default(),
             probe_noise: 0.0,
             tx: None,
+            tx_can: None,
             motion_tick_ticks: None,
             step_output: kiseki_sim::SimStepOutput::Burst,
             accel_spec: None,
@@ -669,7 +674,10 @@ impl SimPrinter {
                     .then(|| opts.accel_spec.unwrap_or_default()),
                 boot_lock_out: opts.boot_lock_out.get(i).cloned().unwrap_or_default(),
                 boot_fault: opts.boot_fault.get(i).cloned().unwrap_or_default(),
-                tx: opts.tx,
+                tx: match d.link.kind {
+                    LinkClass::Can => opts.tx_can.or(opts.tx),
+                    _ => opts.tx,
+                },
                 // An addressable LED chain where the config has one.
                 neopixel: cfg.neopixels.iter().any(|n| n.device == i),
                 step_output: opts.step_output,

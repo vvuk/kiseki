@@ -94,6 +94,25 @@ impl Outbox for Out {
         self.0.last_mut().unwrap().truncate(len);
     }
 }
+/// A bounded outbox as the firmware's (`ChannelOutbox`): a stream's batch
+/// only while no more than [`STREAM_QUEUED_MAX`] datagrams are queued.
+#[derive(Default)]
+struct Bounded(Out);
+impl Outbox for Bounded {
+    fn grant(&mut self) -> Result<&mut [u8], OutboxFull> {
+        self.0.grant()
+    }
+    fn grant_stream(&mut self) -> Result<&mut [u8], OutboxFull> {
+        if self.0.0.len() > STREAM_QUEUED_MAX {
+            return Err(OutboxFull);
+        }
+        self.0.grant_topic()
+    }
+    fn commit(&mut self, len: usize) {
+        self.0.commit(len);
+    }
+}
+
 impl Out {
     fn take<T: for<'a> serde::Deserialize<'a>>(&mut self, key: WireKey) -> Vec<T> {
         let mut r = Vec::new();
@@ -224,6 +243,7 @@ impl<const A: bool> Rig<A> {
                 accel: 0,
                 on,
                 seconds: 60,
+                stream: 5,
             },
         )
     }
@@ -244,6 +264,7 @@ impl<const A: bool> Rig<A> {
                 accel: 0,
                 on: true,
                 seconds,
+                stream: 6,
             },
         )
     }
@@ -327,6 +348,7 @@ fn an_image_without_the_accelerometer_answers_unknown_key() {
                     accel: 0,
                     on: true,
                     seconds: 60,
+                    stream: 1,
                 },
             )
         };
@@ -380,8 +402,9 @@ fn configure_start_stream_and_batches_carry_first_left_tick() {
             32 - 8 * (i + 1),
             "entries after the last read"
         );
+        assert_eq!(b.stream, 5, "the start's stream id");
         assert_eq!(
-            b.tick,
+            b.read_tick(),
             1000 + 8 * i as u32 + 7,
             "read start of the last sample"
         );
@@ -425,7 +448,8 @@ fn bad_requests_are_refused_with_a_defined_answer() {
             &AccelStream {
                 accel: 9,
                 on: true,
-                seconds: 60
+                seconds: 60,
+                stream: 1,
             }
         ),
         Err(AccelError::NoSuchAccel)
@@ -474,7 +498,7 @@ fn bad_requests_are_refused_with_a_defined_answer() {
     }
     r.hal.now += MIN;
     let b = r.flush();
-    assert_eq!((b[0].left, b[0].tick), (32, u32::MAX));
+    assert_eq!((b[0].left, b[0].read_tick()), (32, u32::MAX));
 }
 
 #[test]
@@ -772,7 +796,7 @@ fn a_start_that_raced_an_arming_is_ended_at_the_next_flush() {
     let _ = r.arm();
     assert_eq!(r.start_for(60), Err(AccelError::TriggerArmed));
     if let Some(port) = r.hal.accel_port() {
-        port.accels[0].start(MIN, 600_000, 0);
+        port.accels[0].start(0, MIN, 600_000, 0);
     }
     assert!(r.l.accel_run(&mut r.hal, 0).is_some());
     r.push_n(16, 0);
@@ -838,4 +862,50 @@ fn the_device_bounds_the_rate_to_half_its_can_bus() {
     assert!(sent <= 200 + ACCEL_BATCH_BURST as usize, "{sent}");
     assert!(sent >= 199, "{sent}");
     // 200 batches/s x 1250 bit = 250 kbit/s = 50 % of 500 kbit/s.
+}
+
+#[test]
+fn a_batch_goes_only_into_an_empty_bounded_outbox() {
+    // Delta review D1 of ksk-qrcv (ksk-dq4h): with anything else queued the
+    // stream sends nothing; into an empty queue one batch per flush, never
+    // its burst; a refused batch waits in its buffer, is not a drop and is
+    // not counted in `tx_dropped`.
+    let mut r = rig::<true>(1);
+    r.configure();
+    r.stream(true).unwrap();
+    r.push_n(40, 0); // five complete batches
+    r.hal.now += MIN;
+    let dropped = r.l.counters().tx_dropped;
+    let mut o = Bounded::default();
+    o.0.0.push(std::vec![0u8; 4]); // another topic waits
+    let now = r.hal.now;
+    r.l.flush_accel_batches(&mut r.hal, now, &mut o);
+    assert_eq!(o.0.0.len(), 1, "nothing behind another datagram");
+    let mut firsts = Vec::new();
+    for _ in 0..5 {
+        let mut o = Bounded::default();
+        r.hal.now += MIN;
+        let now = r.hal.now;
+        r.l.flush_accel_batches(&mut r.hal, now, &mut o);
+        let b = o.0.take::<AccelBatch>(AccelTopic::TOPIC_ID);
+        assert_eq!(b.len(), 1, "one batch per flush into an empty queue");
+        firsts.push(b[0].first);
+    }
+    assert_eq!(firsts, [0, 8, 16, 24, 32], "in order, none lost");
+    assert_eq!(r.l.counters().tx_dropped, dropped);
+    // An unbounded outbox still takes the burst.
+    r.push_n(40, 40);
+    r.hal.now += ACCEL_BATCH_BURST * MIN;
+    assert_eq!(r.flush().len(), ACCEL_BATCH_BURST as usize);
+}
+
+#[test]
+fn the_bus_share_interval_rounds_up() {
+    // Delta review D3: a cap errs towards sending less. 3000.0012 us at
+    // 833 333 bit/s is 3001 us; 3001 us at an odd 12 345 678 Hz is
+    // 37 049.38 ticks, 37 050.
+    assert_eq!(crate::accel::batch_min_ticks(12_345_678, 833_333), 37_050);
+    assert_eq!(crate::accel::batch_min_ticks(10_000_000, 1_000_000), 25_000);
+    assert_eq!(crate::accel::batch_min_ticks(1_000_000, 500_000), 5_000);
+    assert_eq!(crate::accel::batch_min_ticks(12_345_678, 0), 24_692);
 }

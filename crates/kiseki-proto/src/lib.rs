@@ -1842,13 +1842,14 @@ pub const ACCEL_STREAM_MAX_S: u16 = 120;
 /// bit/s (0: a link without a bus share): [`ACCEL_BATCH_MIN_US`], or on CAN
 /// the interval at which batches of [`ACCEL_CAN_BATCH_BITS`] take
 /// [`ACCEL_CAN_SHARE_PCT`] of the bus if that is longer (2500 µs at 1 Mbit/s,
-/// 5000 µs at 500 kbit/s).
+/// 5000 µs at 500 kbit/s), rounded up to the next µs.
 pub const fn accel_batch_min_us(bit_rate: u32) -> u32 {
     if bit_rate == 0 {
         return ACCEL_BATCH_MIN_US;
     }
-    let us = ACCEL_CAN_BATCH_BITS as u64 * 100 * 1_000_000
-        / (ACCEL_CAN_SHARE_PCT as u64 * bit_rate as u64);
+    // Rounded up: a cap errs towards sending less (delta review D3).
+    let us = (ACCEL_CAN_BATCH_BITS as u64 * 100 * 1_000_000)
+        .div_ceil(ACCEL_CAN_SHARE_PCT as u64 * bit_rate as u64);
     let us = if us > u32::MAX as u64 {
         u32::MAX
     } else {
@@ -2079,6 +2080,11 @@ pub struct AccelStream {
     /// ([`AccelStatus::TimeLimit`]). 0 is refused ([`AccelError::NoDuration`]).
     /// Ignored by a stop.
     pub seconds: u16,
+    /// Start: the stream's id, chosen by the host (a new one at every
+    /// start); the device puts it in every [`AccelBatch`] of the stream, so
+    /// the host tells a new stream from a continuation whatever the index
+    /// (delta review D4). Ignored by a stop.
+    pub stream: u8,
 }
 
 /// Response of [`AccelStreamEp`]. Stopping a stream that does not run is `Ok`.
@@ -2129,6 +2135,8 @@ impl AccelStatus {
 pub struct AccelBatch {
     /// Accelerometer index.
     pub accel: u8,
+    /// The stream's id ([`AccelStream::stream`] of its start).
+    pub stream: u8,
     /// Index of the first sample since the stream started (wrapping): a gap
     /// between batches is samples dropped on the device (`dropped`) or batches
     /// lost on the link.
@@ -2140,8 +2148,12 @@ pub struct AccelBatch {
     pub left: u8,
     /// Stream state.
     pub status: AccelStatus,
-    /// Device tick at the start of the read of the last sample.
-    pub tick: Tick,
+    /// Device tick at the start of the read of the last sample: a
+    /// little-endian `u32` in four raw bytes ([`AccelBatch::read_tick`];
+    /// postcard would write a tick as a varint of up to 5 bytes, and the
+    /// fixed width keeps the batch within [`MIN_LINK_MESSAGE`] with
+    /// `stream`).
+    pub tick: [u8; 4],
     /// Valid samples in `data` (0..=8; 0 only in a terminal batch).
     pub count: u8,
     /// Samples, oldest first: X, Y, Z little-endian `i16` each, raw as the chip
@@ -2151,6 +2163,11 @@ pub struct AccelBatch {
 }
 
 impl AccelBatch {
+    /// [`AccelBatch::tick`] as a device tick.
+    pub const fn read_tick(&self) -> Tick {
+        u32::from_le_bytes(self.tick)
+    }
+
     /// Sample `i` (< `count`) as X, Y, Z raw counts.
     pub fn sample(&self, i: usize) -> Option<[i16; 3]> {
         if i >= usize::from(self.count).min(ACCEL_BATCH_LEN) {
@@ -3494,11 +3511,12 @@ mod tests {
         let mut buf = [0u8; 256];
         let worst = AccelBatch {
             accel: u8::MAX,
+            stream: u8::MAX,
             first: u16::MAX,
             dropped: u8::MAX,
             left: u8::MAX,
             status: AccelStatus::NotConfigured,
-            tick: u32::MAX,
+            tick: [0xFF; 4],
             count: u8::MAX,
             data: [[0xFF; ACCEL_SAMPLE_BYTES]; ACCEL_BATCH_LEN],
         };
@@ -3513,12 +3531,14 @@ mod tests {
             first: 4000,
             dropped: 0,
             left: 0,
+            stream: 7,
             status: AccelStatus::Ok,
-            tick: 0x1234_5678,
+            tick: 0x1234_5678u32.to_le_bytes(),
             ..worst
         };
         let n = encode(&mut buf, AccelTopic::TOPIC_ID, 7, &typ).unwrap();
         assert_eq!(n, 63);
+        assert_eq!(typ.read_tick(), 0x1234_5678);
         for r in [
             AccelConfig {
                 accel: u8::MAX,
@@ -3552,6 +3572,7 @@ mod tests {
             accel: 3,
             on: true,
             seconds: u16::MAX,
+            stream: u8::MAX,
         };
         let n = encode(&mut buf, AccelStreamEp::REQ_ID, 1, &s).unwrap();
         assert_eq!(decode::<AccelStream>(&buf[3..n]).unwrap(), s);
@@ -3569,11 +3590,12 @@ mod tests {
         data[7] = [0x00, 0x01, 0x02, 0x00, 0xFE, 0x7F];
         let mut b = AccelBatch {
             accel: 0,
+            stream: 0,
             first: 0,
             dropped: 0,
             left: 0,
             status: AccelStatus::Ok,
-            tick: 0,
+            tick: [0; 4],
             count: 8,
             data,
         };
@@ -3593,6 +3615,10 @@ mod tests {
         assert_eq!(accel_batch_min_us(500_000), 5_000);
         assert_eq!(accel_batch_min_us(10_000_000), ACCEL_BATCH_MIN_US);
         assert_eq!(accel_batch_min_us(1), 2_500_000_000);
+        // Rounded up (delta review D3): 3000.0012 µs at 833 333 bit/s.
+        assert_eq!(accel_batch_min_us(833_333), 3_001);
+        assert_eq!(accel_batch_min_us(125_000), 20_000);
+        assert_eq!(accel_batch_min_us(300_001), 8_334);
         assert!(accel_rate_fits(AccelRate::Hz3200, 1_000_000));
         assert!(!accel_rate_fits(AccelRate::Hz3200, 500_000));
         assert!(accel_rate_fits(AccelRate::Hz1600, 500_000));

@@ -3730,6 +3730,52 @@ accelerometer "t" from="tool:ADXL345""#;
 }
 
 #[test]
+fn a_can_rate_above_the_known_fit_is_accepted_with_a_warning() {
+    // Delta review of ksk-qrcv (ksk-dq4h): 1600 Hz at 1 Mbit/s is the CAN
+    // rate known to fit the firmware's transmit path; 3200 Hz at 1 Mbit/s
+    // and 1600 Hz at 500 kbit/s are accepted (the device too) with a
+    // warning that they are expected to lose samples.
+    let warns = |c: &PrinterConfig| {
+        c.warnings
+            .iter()
+            .filter(|w| w.message.contains("expected to lose samples"))
+            .map(|w| w.message.clone())
+            .collect::<Vec<_>>()
+    };
+    let c = accel_cfg(
+        "can_fit_1600",
+        r#"accelerometer "t" from="tool:ADXL345"
+resonance-test { sample-rate 1600; }"#,
+    )
+    .unwrap();
+    assert!(warns(&c).is_empty(), "{:?}", c.warnings);
+    let c = accel_cfg(
+        "can_warn_3200",
+        r#"accelerometer "t" from="tool:ADXL345"
+resonance-test { sample-rate 3200; }"#,
+    )
+    .unwrap();
+    let w = warns(&c);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(
+        w[0].contains("3200 Hz takes 50 % of device `tool`'s 1000 kbit/s CAN bus")
+            && w[0].contains("1600 Hz at 1 Mbit/s is the CAN rate known to fit"),
+        "{w:?}"
+    );
+    let slow = r#"device "tool" board="btt-ebb36-v1.2" {
+    jumper "PT1000" off
+    link "can" interface="can0" id="corexy-tool" bitrate=500000
+}
+accelerometer "t" from="tool:ADXL345""#;
+    let c = accel_cfg(
+        "can_warn_slow",
+        &format!("{slow}\nresonance-test {{ sample-rate 1600; }}"),
+    )
+    .unwrap();
+    assert_eq!(warns(&c).len(), 1, "{:?}", c.warnings);
+}
+
+#[test]
 fn accelerometers_on_one_can_bus_share_its_half() {
     // Review F8: two sensors on one bus are checked together (each device
     // still holds its own stream to 50 %).

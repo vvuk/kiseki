@@ -15,12 +15,15 @@
 //!   the share measured on the link at every accepted rate, a fast sensor
 //!   included, stays within it (F3);
 //! * how many stream frames sit ahead of a fault message, measured with the
-//!   firmware's transmit queue drained at CAN frame times (F1).
+//!   firmware's transmit queue drained at CAN frame times (F1, delta D1
+//!   and D2).
 //!
 //! The simulated bus has no arbitration or bit timing of its own: shares
 //! are frame counts times bits per frame over time, and the transmit
 //! queue's CAN drain is `kiseki_sim::SimTx::can_bit_rate`'s model (worst
-//! case 135-bit frames, one frame in flight: two frame times per frame).
+//! case 135-bit frames, one frame in flight: two frame times per frame;
+//! two datagrams held outside the queue, as the firmware's path holds
+//! them).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_fw_core::Clock as _;
@@ -312,11 +315,14 @@ fn fault_behind_a_stream(bit_rate: u32, rate: AccelRate) -> (usize, Duration) {
 }
 
 #[test]
-fn a_fault_waits_behind_at_most_six_batches_of_a_stream_on_can() {
-    // Review F1: the bound of section 13. Ahead of a topic the firmware's
-    // queue holds at most TX_SLOTS - REPLY_RESERVE - 1 = 5 datagrams, plus
-    // the one the CAN path is sending: 6 batches of 10 frames.
-    const MAX_FRAMES: usize = 6 * 10;
+fn a_fault_waits_behind_at_most_three_batches_of_a_stream_on_can() {
+    // Review F1 and delta review D1, D2: the bound of section 13.1. A
+    // stream's batch goes only into an empty queue (`Outbox::grant_stream`,
+    // `STREAM_QUEUED_MAX` 0), so ahead of a fault the queue holds at most
+    // one batch and the CAN path the two it holds outside the queue (the one
+    // it frames, the one it took next; `kiseki_sim::CAN_PATH_HELD`): 3
+    // batches of 10 frames.
+    const MAX_FRAMES: usize = 3 * 10;
     for (bit_rate, rate) in [
         (1_000_000u32, AccelRate::Hz3200),
         (500_000, AccelRate::Hz1600),

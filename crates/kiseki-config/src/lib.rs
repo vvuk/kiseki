@@ -3016,6 +3016,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         raw_accels,
         raw_resonance_test,
         kin.as_ref().map_or(0.0, |k| k.max_accel),
+        &mut warnings,
         &mut e,
     );
     let mut eddy_probe = eddy_probe::resolve(

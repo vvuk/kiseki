@@ -470,9 +470,32 @@ pub trait Outbox {
     fn grant_topic(&mut self) -> Result<&mut [u8], OutboxFull> {
         self.grant()
     }
+    /// [`Outbox::grant_topic`] for a batch of a bulk stream (the
+    /// accelerometer's, [`crate::accel`]): a bounded transport grants it
+    /// only while no more than [`STREAM_QUEUED_MAX`] datagrams are queued,
+    /// so a stream the link drains more slowly than it is made holds at
+    /// most one datagram of the queue and every other topic (thermal
+    /// reports, Credits, fault records) still finds a slot (ksk-dq4h). A
+    /// refusal is not counted in `tx_dropped`: the batch waits in the
+    /// stream's buffers. The default, for an unbounded outbox: as
+    /// [`Outbox::grant_topic`]. Not
+    /// in the vtable (`Self: Sized`): an image that streams nothing
+    /// carries none of it.
+    fn grant_stream(&mut self) -> Result<&mut [u8], OutboxFull>
+    where
+        Self: Sized,
+    {
+        self.grant_topic()
+    }
     /// Commit the first `len` bytes of the last grant as one datagram.
     fn commit(&mut self, len: usize);
 }
+
+/// Datagrams a bounded outbox may already hold for
+/// [`Outbox::grant_stream`] to grant: none, so a stream holds at most one
+/// queued datagram (and the link's transmit path what it has taken from
+/// the queue).
+pub const STREAM_QUEUED_MAX: usize = 0;
 
 /// Transmit slots a bounded outbox keeps for replies: topics are refused
 /// while no more than this many are free ([`Outbox::grant_topic`]). Board
@@ -576,6 +599,25 @@ pub(crate) fn send_with<T: Serialize>(out: &mut impl Outbox, hdr: &Header, body:
 /// [`send_with`] for a topic message ([`Outbox::grant_topic`]).
 pub(crate) fn send_topic_with<T: Serialize>(out: &mut impl Outbox, hdr: &Header, body: &T) -> bool {
     send_class(out, hdr, body, true)
+}
+
+/// [`send_topic_with`] through [`Outbox::grant_stream`] (a bulk stream's
+/// batch).
+pub(crate) fn send_stream_with<T: Serialize>(
+    out: &mut impl Outbox,
+    hdr: &Header,
+    body: &T,
+) -> bool {
+    match out.grant_stream() {
+        Ok(buf) => match encode_with_header(buf, hdr, body) {
+            Ok(n) => {
+                out.commit(n);
+                true
+            }
+            Err(_) => false,
+        },
+        Err(OutboxFull) => false,
+    }
 }
 
 fn send_class<T: Serialize>(out: &mut impl Outbox, hdr: &Header, body: &T, topic: bool) -> bool {

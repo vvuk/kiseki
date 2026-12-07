@@ -295,6 +295,9 @@ pub struct Client<L> {
     /// and counted past [`MAX_ACCEL_BATCHES`]).
     accel: VecDeque<AccelBatch>,
     accel_dropped: u64,
+    /// The id of the last accelerometer stream started (wrapping; the
+    /// next start uses the one after it).
+    accel_stream: u8,
     clock: Clock,
     identity: Option<Identity>,
     /// A session: clock samples go out as `kiseki/host/alive` and restart
@@ -329,6 +332,7 @@ where
             eddy_probe_dropped: 0,
             accel: VecDeque::new(),
             accel_dropped: 0,
+            accel_stream: 0,
             timeout: Duration::from_millis(500),
         }
     }
@@ -864,12 +868,20 @@ where
     /// they are dropped, so after `Ok` [`Client::take_accel`] yields only
     /// the new stream's batches. Take the old stream's tail before
     /// starting again.
-    pub fn accel_start(&mut self, accel: u8, seconds: u16) -> Result<(), HostError> {
+    ///
+    /// Returns the stream's id, a new one at every start (wrapping
+    /// `u8`): every batch of the stream carries it
+    /// ([`kiseki_proto::AccelBatch::stream`]); give it to the stream's
+    /// assembler ([`accel::AccelStream::with_stream`]).
+    pub fn accel_start(&mut self, accel: u8, seconds: u16) -> Result<u8, HostError> {
         self.accel.retain(|b| b.accel != accel);
+        let stream = self.accel_stream.wrapping_add(1);
+        self.accel_stream = stream;
         let r = self.request::<AccelStreamEp>(&AccelStream {
             accel,
             on: true,
             seconds,
+            stream,
         });
         self.accel.retain(|b| b.accel != accel);
         r?.map_err(|e| {
@@ -877,7 +889,8 @@ where
                 "accelerometer {accel}: stream start refused: {}",
                 accel_error_text(e)
             ))
-        })
+        })?;
+        Ok(stream)
     }
 
     /// Stop accelerometer `accel`'s stream (`Ok` if it was not running).
@@ -887,6 +900,7 @@ where
             accel,
             on: false,
             seconds: 0,
+            stream: 0,
         })?
         .map_err(|e| {
             HostError::Invalid(format!(

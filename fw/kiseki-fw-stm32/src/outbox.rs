@@ -24,7 +24,7 @@
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
-use kiseki_fw_core::{Outbox, OutboxFull, REPLY_RESERVE};
+use kiseki_fw_core::{Outbox, OutboxFull, REPLY_RESERVE, STREAM_QUEUED_MAX};
 use kiseki_proto::MIN_LINK_MESSAGE;
 
 /// Largest datagram the device sends. Every device -> host message is
@@ -156,6 +156,17 @@ impl Outbox for ChannelOutbox<'_> {
             return Err(OutboxFull);
         }
         self.grant()
+    }
+
+    fn grant_stream(&mut self) -> Result<&mut [u8], OutboxFull> {
+        // A stream's batch only into an empty queue (ksk-dq4h): at most one
+        // batch queued here (the CAN path holds two more: the datagram it
+        // frames and the one it took next), so every other topic finds a
+        // slot whatever the stream and the link's drain rate.
+        if self.ch.len() > STREAM_QUEUED_MAX {
+            return Err(OutboxFull);
+        }
+        self.grant_topic()
     }
 
     fn commit(&mut self, len: usize) {
