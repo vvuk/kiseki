@@ -937,8 +937,7 @@ readable. Where it differs from section 7.4, and why:
   collection words are disjoint stays.
 
 **As built: OM2** (bean ksk-zj0g). The web pages and `kiseki-cli` read
-objects; no client in `web/` or `kiseki-cli` used the `state` topic when OM2
-was built (the resonance section, landed later, does: bean ksk-ehyq). Where
+objects; no client in `web/` or `kiseki-cli` uses the `state` topic. Where
 it differs from the design above, and why:
 
 * **Web store** (`web/src/lib/api/objects.ts`, `ObjectStore`). A part of

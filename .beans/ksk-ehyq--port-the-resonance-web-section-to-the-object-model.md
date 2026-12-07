@@ -1,11 +1,11 @@
 ---
 # ksk-ehyq
 title: Port the Resonance web section to the object model
-status: todo
+status: completed
 type: task
 priority: normal
 created_at: 2026-12-07T20:16:52Z
-updated_at: 2026-12-07T20:16:59Z
+updated_at: 2026-12-07T20:42:45Z
 parent: ksk-2xzs
 ---
 
@@ -27,6 +27,10 @@ Fields of the state document it uses:
 
 It also subscribes `event` (progress lines; reload and session-end events) and `console` (G-code drops a check), which the object model does not replace. Keep those and the queue.running trigger: a position that changes and returns between two updates is seen only by them.
 
-- [ ] Read the fields above through ObjectStore
-- [ ] Adapt resonance-kit.ts and the two test files to the current testkit
-- [ ] Take this section off ksk-ibis's list of users
+- [x] Read the fields above through ObjectStore
+- [x] Adapt resonance-kit.ts and the two test files to the current testkit
+- [x] Take this section off ksk-ibis's list of users
+
+## Summary of Changes
+
+The section reads the objects daemon, machine and toolhead through ObjectStore; it no longer subscribes to the state topic or calls state.get (event and console topics kept). Every field had an exact equivalent. Test kit ported, three tests added, one request-list assertion renamed. Handoff: docs/handoff/ksk-ehyq.md.

@@ -2311,7 +2311,7 @@ API or machine change.
 
 | piece | what it does |
 |---|---|
-| `web/src/lib/calibration/resonance.svelte.ts` | the view: one request per click, never re-sent; a running measurement is `queue.running == "resonance.measure"` from any client; progress is the `resonance` progress events, shown verbatim; `resonance.last` read on every connection, when a measurement or other command ends, when the session, machine state or summary changes, on a reload or session-end event and after a refused apply |
+| `web/src/lib/calibration/resonance.svelte.ts` | the view: one request per click, never re-sent; the state is the objects `daemon`, `machine` and `toolhead`; a running measurement is `daemon.queue_running == "resonance.measure"` from any client; progress is the `resonance` progress events, shown verbatim; `resonance.last` read on every connection, when a measurement or other command ends, when the session, machine state or summary changes, on a reload or session-end event and after a refused apply |
 | `Resonance.svelte` | the section: sweep form, check and measure per axis, the running card with its stops, one result card per axis, config text with copy, apply now per candidate |
 | `ResonancePlot.svelte`, `resonance-plot.ts` | uPlot: the measured gain, the predicted gain after each candidate (`plot.shaped`), the coherence on its own axis, the fitted modes as labelled lines; a text legend |
 | `scripts/record-resonance.mjs`, `resonance-recorded.json` | the exchanges the tests replay, recorded from `--sim` daemons (`corexy-accel-ebb36.kdl`, and `corexy-4z-ebb36.kdl` for the no-accelerometer refusal) |

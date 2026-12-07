@@ -12,7 +12,7 @@ talks to the server that served it: open the monitor on the monitor's
 port and the control page on the daemon's. A configuration front end is
 meant to grow here as a further route.
 
-The control page and the eddy calibration read the daemon's object model
+The control page and the calibration page read the daemon's object model
 (`docs/api-object-model-proposal.md`) through one store per connection,
 `src/lib/api/objects.ts`: each part of a page says which objects it wants
 (`store.want(owner, {daemon: null, 'heaters.*': null, ...})`; `null` is
@@ -23,9 +23,6 @@ values and then the deltas of topic `objects`, and subscribes again when
 the wants change, on a new `generation` and after a reconnect. A page
 keeps the store's immutable `Objects` look in `$state.raw` and reads
 `objs.get<HeaterObj>('heaters.bed')` or `objs.members<FanObj>('fans')`.
-Only the resonance section (`src/lib/calibration/resonance.svelte.ts`) still
-uses the `state` topic (bean ksk-ehyq ports it).
-
 ## Build (what `kiseki-monitor --web` and `kiseki-printer` serve)
 
 ```sh
