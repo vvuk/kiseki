@@ -23,7 +23,7 @@ Implementation: ksk-898b
 - **Expected:** 10 s after boot the image spins in thread mode with SysTick
   still running (log "watchdog-test: hanging the executor"); about 0.5 s
   later (0.45..0.6 s with LSI tolerance) the chip resets: USB re-enumerates,
-  the LED restarts the slow blink, PB14 goes inactive at the reset (hi-Z,
+  the LED restarts the 2 flashes, PB14 goes inactive at the reset (hi-Z,
   then driven inactive at init). The next `identify` prints
   `reset_cause: { independent_watchdog: true, pin: true, ... }` and the
   WARNING line; the one after a normal reset does not (flags cleared).

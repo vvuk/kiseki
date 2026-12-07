@@ -34,7 +34,7 @@ Implementation: ksk-rm47 (named in the queue section "Octopus V1.1 H723 first po
   ~42700; declared 16 MHz: ~85300; 64000 expected) log `boot check failed:
   crystal check failed` before the PLL is set up, then run the 400 MHz
   tree from the HSI locked out (`BootCheck`, detail `0x04` in the top
-  byte and the measured count below; LED five flashes then off), enumerate
+  byte and the measured count below; LED five flashes then 1 s dark), enumerate
   on USB, `$DEVICE --serial $DEV identify` prints `fault reported: ...
   BootCheck ...` and the cause, and `$DEVICE --serial $DEV bootloader`
   reaches Katapult; nothing is driven (test 111 measures it). Test 156

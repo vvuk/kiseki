@@ -28,7 +28,7 @@ patterns, ksk-qpw4), 160 (EBB36 at the size profile, ksk-3jz7).
      tool` (logging off, the default at 128 KiB: `--print` shows
      `log "off"` and `DEFMT_LOG=off` in the command); flash it; run
      `kiseki-device devices --can can0` and a bring-up of the config.
-  2. Watch the status LED: 1 Hz when idle and running, the fault pattern
+  2. Watch the status LED: 2 flashes without a host, 1 s on / 1 s off with one, the fault pattern
      after a fault (for instance host loss), and steady on after a panic
      (a `--features panic-test` image built the same way: outputs safe,
      LED steady, then the watchdog reset).

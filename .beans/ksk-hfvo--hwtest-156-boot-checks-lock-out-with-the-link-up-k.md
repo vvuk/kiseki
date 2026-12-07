@@ -36,7 +36,7 @@ Implementation: ksk-naox
   `BootCheck latched: ... link up`; the board enumerates and stays up
   (no reset loop: identify's `reset_cause` after the run shows no
   `independent_watchdog`); the status LED shows five 100 ms flashes then
-  100 ms off; identify prints `fault reported: Fault { ... code:
+  1 s dark; identify prints `fault reported: Fault { ... code:
   BootCheck ... }` and `locked out until reset: <cause>` (only on the
   first identify after power-up: the boot-time report is sent once, and
   is re-sent only on a `ClearFault`, which machine bring-up sends;

@@ -33,7 +33,7 @@ Implementation: ksk-2823
   with N about 800-850 (the body spins to two periods from entry; the cost
   is read again after the lock), and then every 10 s `motion tick overrun
   guard tripped (TickOverrun) ...`. The status LED switches to three
-  100 ms flashes per second. Both gates stay inactive throughout. The
+  100 ms flashes, then 1 s dark. Both gates stay inactive throughout. The
   first `identify` answers and prints
   `fault reported: Fault { source: System, code: TickOverrun, severity: Shutdown, ... }`
   (the fault goes out with the first reply after the trip; a later

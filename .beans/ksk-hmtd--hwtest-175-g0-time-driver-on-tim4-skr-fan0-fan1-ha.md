@@ -26,7 +26,7 @@ every image must be rebuilt. The first item ran in part on 2026-11-30; no PWM ha
 - [ ] Time driver on TIM4 (normal image, no test fans): the board
   enumerates over USB, `kiseki-device --serial $DEV identify` answers, clock
   exchange converges (`clock` shows offset and drift settling), the
-  supervisor/status task keeps running (LED 1 Hz, no watchdog or
+  supervisor/status task keeps running (LED blinking, no watchdog or
   `StatusStalled` reset over 5 minutes: Embassy's timers wake). Log shows
   one `fan PWM on TIM3: ...` and one `fan PWM on TIM15: ...` line.
   Expected: as before the move; any hang or missing wake-up means the

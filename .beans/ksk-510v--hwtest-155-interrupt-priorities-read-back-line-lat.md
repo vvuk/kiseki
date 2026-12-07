@@ -34,7 +34,7 @@ Implementation: ksk-dhie
   ksk-dhie; L should not exceed the `usb-handle` hold by more than about
   20 device ticks.
 - **Notes:** a mismatch (anything not at 2, or SysTick not at 0) latches
-  `InterruptPriority` with the link up (LED four flashes then off);
+  `InterruptPriority` with the link up (LED four flashes then 1 s dark);
   record the line and the fault's detail (`$DEVICE --serial $DEV identify`
   shows it). The H723 has the same line with `0..163`
   and `levels of 16` (not on hand: run with the Octopus when it is).

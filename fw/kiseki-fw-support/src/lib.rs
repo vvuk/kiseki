@@ -14,6 +14,7 @@
 //!   spacing rules, lateness, statistics, the advertised limit).
 //! * [`boot`] (no_std): reboot-to-bootloader rules: the 1200-baud touch
 //!   detector and the Katapult request value and RAM slot.
+//! * [`status_led`] (no_std): the status LED patterns.
 //! * [`stall`] (no_std): liveness cross-checks between the motion
 //!   interrupt and the supervisor task (heater safe state without the IWDG).
 //! * [`can_timing`] (no_std): classic CAN bit timing for the FDCAN from the
@@ -80,6 +81,7 @@ pub mod pwm;
 pub mod rcc_reset;
 pub mod spsc;
 pub mod stall;
+pub mod status_led;
 pub mod step;
 pub mod step_interval;
 pub mod sw_uart;

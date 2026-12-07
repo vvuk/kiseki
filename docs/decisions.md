@@ -158,6 +158,10 @@ history at revision `d90c92ab`.
   for the whole flash (user, 2026-12-05).
 - The firmware keeps the status LED; the host and the printer config cannot
   bind it (user, 2026-11-26).
+- Status LED: the plain slow blink (1 s on / 1 s off) means normal
+  operation; every other pattern, the fast blink included, means an
+  irregular state. The N-flash patterns share their flash timing and a 1 s
+  pause (user, 2026-12-06).
 
 ## Safety: motors
 

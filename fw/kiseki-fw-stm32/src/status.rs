@@ -33,24 +33,25 @@
 //! (heaters are held off by this image anyway) and long enough to survive
 //! LSI tolerance (nominal 32 kHz; embassy computes from 32 kHz).
 //!
-//! **Status LED patterns** (firmware-owned, never a host pin; user decision
-//! 2026-11-26), 1 s frames in 50 ms steps:
+//! **Status LED patterns** (firmware-owned, never a host pin; user
+//! decisions 2026-11-26, 2026-12-06; timing in
+//! `kiseki_fw_support::status_led`). The plain slow blink (1 s on / 1 s
+//! off) means normal operation; every other pattern, the fast blink
+//! included, means an irregular state. "N flashes" are 100 ms on, 100 ms
+//! apart, then 1 s dark. Highest priority first:
 //!
-//! * no host: slow blink, 500 ms on / 500 ms off;
-//! * host connected (USB port open and the host spoke within the host-loss
-//!   timeout): heartbeat, two 100 ms flashes then 700 ms off;
 //! * motion tick overrun guard tripped (`TickOverrun`, until reset):
-//!   three 100 ms flashes then 500 ms off (wins over the others; PROPOSED);
-//! * fault latched: fast blink, 100 ms on / 100 ms off (wins over the
-//!   others but the guard);
+//!   3 flashes;
 //! * a boot check failed (`BootCheck`, until reset; clocks, tick timer
-//!   clock, USB supply): five 100 ms flashes then 100 ms off (wins over
-//!   the others but the guard; PROPOSED);
-//! * interrupt priorities wrong (`InterruptPriority`, until reset): four
-//!   100 ms flashes then 300 ms off (wins over the others but the guard
-//!   and a boot check; PROPOSED);
-//! * bench image (`bench-stream`), host connected: one 300 ms flash, one
-//!   100 ms flash 200 ms later, then off (instead of the heartbeat);
+//!   clock, USB supply): 5 flashes;
+//! * interrupt priorities wrong (`InterruptPriority`, until reset):
+//!   4 flashes;
+//! * fault latched: fast blink, 100 ms on / 100 ms off;
+//! * host connected (USB port open and the host spoke within the host-loss
+//!   timeout): slow blink, 1 s on / 1 s off; the bench image
+//!   (`bench-stream`) instead: a 300 ms flash, a 100 ms flash 200 ms
+//!   later, then 1 s dark;
+//! * no host: 2 flashes;
 //! * panic: steady on (panic handler), then the watchdog resets the chip;
 //! * hang: frozen in whatever state, then the watchdog resets the chip;
 //! * reboot into the bootloader: off.
@@ -58,10 +59,14 @@
 use crate::{boot, motion};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use embassy_time::Timer;
+use kiseki_fw_support::status_led::{Blinker, Pattern, STEP_MS};
 use kiseki_proto::ResetCause;
 
-/// Supervisor period.
-pub const PERIOD_MS: u64 = 50;
+/// Supervisor period, one status LED step.
+pub const PERIOD_MS: u64 = STEP_MS;
+
+/// Supervisor periods per second.
+const PERIODS_PER_S: u32 = (1000 / PERIOD_MS) as u32;
 
 /// IWDG timeout. PROPOSED (docs/decisions.md).
 pub const WATCHDOG_TIMEOUT_MS: u32 = 500;
@@ -99,24 +104,22 @@ pub fn take_reset_cause() -> ResetCause {
     crate::chip::take_reset_cause()
 }
 
-/// LED state at step `n` (0..20) of a 1 s frame.
-fn pattern(n: u32, overrun: bool, boot: bool, prio: bool, fault: bool, host: bool) -> bool {
+/// The LED pattern for the device's state, highest priority first.
+fn pattern(overrun: bool, boot: bool, prio: bool, fault: bool, host: bool) -> Pattern {
     if overrun {
-        matches!(n, 0 | 1 | 4 | 5 | 8 | 9)
+        Pattern::OVERRUN
     } else if boot {
-        matches!(n, 0 | 1 | 4 | 5 | 8 | 9 | 12 | 13 | 16 | 17)
+        Pattern::BOOT_CHECK
     } else if prio {
-        matches!(n, 0 | 1 | 4 | 5 | 8 | 9 | 12 | 13)
+        Pattern::PRIORITIES
     } else if fault {
-        (n / 2).is_multiple_of(2)
-    } else if host && cfg!(feature = "bench-stream") {
-        // Bench image (`bench-stream`), host connected: one long 300 ms
-        // flash, one short, then off (PROPOSED).
-        matches!(n, 0..=5 | 10 | 11)
-    } else if host {
-        matches!(n, 0 | 1 | 4 | 5)
+        Pattern::Fault
+    } else if !host {
+        Pattern::NO_HOST
+    } else if cfg!(feature = "bench-stream") {
+        Pattern::Bench
     } else {
-        n < 10
+        Pattern::Normal
     }
 }
 
@@ -187,10 +190,10 @@ pub fn priority_fault(r: Option<&kiseki_fw_support::irq_prio::Readback>) -> kise
     }
 }
 
-/// Supervisor frames (1 s each) after start at which the priorities are
+/// Seconds (counted from 1) after start at which the priorities are
 /// checked again: by then the link, the buses and the eddy probe have created
 /// their drivers (each does so on its task's first poll).
-const PRIO_RECHECK_FRAMES: u32 = 2;
+const PRIO_RECHECK_SECONDS: u32 = 2;
 
 /// The supervisor task: never returns. `watchdog`: the IWDG was started
 /// ([`start_watchdog`]); feed it.
@@ -202,8 +205,11 @@ pub async fn run(watchdog: bool, mut nvic: Option<cortex_m::peripheral::NVIC>) -
     let mut motion =
         kiseki_fw_support::stall::StallWatch::new(seen, kiseki_fw_support::stall::MOTION_STALL_MS);
     let mut forced = false;
-    let mut step: u32 = 0;
-    let mut frames: u32 = 0;
+    let mut led = Blinker::default();
+    // The once-a-second work: `period` counts supervisor periods within a
+    // second, independent of the LED's frames.
+    let mut period: u32 = 0;
+    let mut seconds: u32 = 0;
     #[cfg(feature = "watchdog-test")]
     let mut test_ms: u64 = 0;
     loop {
@@ -239,21 +245,21 @@ pub async fn run(watchdog: bool, mut nvic: Option<cortex_m::peripheral::NVIC>) -
             let overrun = motion::tick_tripped();
             let prio = PRIO_WRONG.load(Ordering::Relaxed);
             let boot = BOOT_CHECK.load(Ordering::Relaxed);
-            let on = !reboot && pattern(step, overrun, boot, prio, fault, host);
+            let on = !reboot && led.next(pattern(overrun, boot, prio, fault, host));
             l.hal.set_status(on);
-            (reboot, step == 0)
+            (reboot, period == 0)
         });
         if let Some((reboot, second)) = state {
             if second {
-                frames = frames.wrapping_add(1);
-                if frames >= PRIO_RECHECK_FRAMES
+                seconds = seconds.wrapping_add(1);
+                if seconds >= PRIO_RECHECK_SECONDS
                     && let Some(n) = nvic.take()
                 {
                     let r = crate::chip::read_priorities(&n);
                     if !check_priorities("after start", Some(&r)) {
                         let f = priority_fault(Some(&r));
                         // Forwarded to M (latched on its next tick); a
-                        // full command queue is retried next frame.
+                        // full command queue is retried next second.
                         if motion::with_link_at(crate::sites::Site::Supervisor, |l| {
                             l.ctx.lock_out(f)
                         }) == Some(false)
@@ -263,7 +269,7 @@ pub async fn run(watchdog: bool, mut nvic: Option<cortex_m::peripheral::NVIC>) -
                     }
                 }
                 #[cfg(log)]
-                if frames.is_multiple_of(10) {
+                if seconds.is_multiple_of(10) {
                     log_stats();
                 }
             }
@@ -280,7 +286,7 @@ pub async fn run(watchdog: bool, mut nvic: Option<cortex_m::peripheral::NVIC>) -
         }
 
         #[cfg(feature = "refused-tick-test")]
-        if frames == 5 && step == 0 {
+        if seconds == 5 && period == 0 {
             motion::refused_tick_test();
         }
 
@@ -293,7 +299,7 @@ pub async fn run(watchdog: bool, mut nvic: Option<cortex_m::peripheral::NVIC>) -
             }
         }
 
-        step = (step + 1) % 20;
+        period = (period + 1) % PERIODS_PER_S;
         Timer::after_millis(PERIOD_MS).await;
     }
 }

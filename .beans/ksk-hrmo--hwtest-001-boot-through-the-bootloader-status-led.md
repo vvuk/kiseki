@@ -1,6 +1,6 @@
 ---
 # ksk-hrmo
-title: "hwtest 001: Boot through the bootloader, status LED at 1 Hz"
+title: "hwtest 001: Boot through the bootloader, status LED shows 2 flashes"
 status: todo
 type: task
 priority: normal
@@ -19,7 +19,7 @@ Implementation: blt-s6xx
   `fw/README.md`. Power-cycle once afterwards so the stock bootloader runs
   first and jumps to `0x0800_2000`.
 - **Observe:** red Status LED D16; defmt log.
-- **Expected:** LED 0.5 s on / 0.5 s off. Log starts with
+- **Expected:** LED 2 flashes (100 ms), then 1 s dark. Log starts with
   `kiseki-fw-stm32 0.1.0 on btt-skr-mini-e3-v3.0 (STM32G0B1RE), board hash ...`,
   `app at 0x08002000 (bootloader sd-card) ...`,
   `device tick 8000000 Hz on TIM2 (timer clock 64000000 Hz)`,

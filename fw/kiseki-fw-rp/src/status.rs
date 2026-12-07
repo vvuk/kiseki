@@ -13,8 +13,10 @@
 //! device vanish (its triggered stops then fault by keepalive on the
 //! device that owns the motors, `docs/triggered-stops.md`).
 //!
-//! LED: off before USB is configured, slow blink (1 Hz) with no host
-//! session, on with a session, fast blink (5 Hz) with a fault latched.
+//! LED (`kiseki_fw_support::status_led`, as on the STM32): fast blink,
+//! 100 ms on / 100 ms off, with a fault latched; slow blink, 1 s on / 1 s
+//! off, with a host session; 2 flashes then 1 s dark without one; off
+//! while rebooting into the bootloader.
 //!
 //! Reboot into the ROM's USB bootloader: when fw-core has accepted
 //! `kiseki/bootloader/enter` (`bootloader_pending`; fw-core first stops
@@ -30,10 +32,11 @@ use crate::motion::MOTION_TICKS;
 use core::sync::atomic::Ordering;
 use embassy_rp::watchdog::{ResetReason, Watchdog};
 use embassy_time::{Duration, Timer};
+use kiseki_fw_support::status_led::{Blinker, Pattern, STEP_MS};
 use kiseki_proto::ResetCause;
 
-/// Supervisor period.
-pub const PERIOD_MS: u64 = 50;
+/// Supervisor period, one status LED step.
+pub const PERIOD_MS: u64 = STEP_MS;
 
 /// Watchdog timeout (the STM32 IWDG's). PROPOSED.
 pub const WATCHDOG_TIMEOUT_MS: u32 = 500;
@@ -91,10 +94,9 @@ pub async fn run(mut wd: Watchdog, watchdog: bool, mut led: Option<crate::Led>) 
         wd.start(timeout);
     }
     let mut last = MOTION_TICKS.load(Ordering::Relaxed);
-    let mut n: u32 = 0;
+    let mut blinker = Blinker::default();
     loop {
         Timer::after_millis(PERIOD_MS).await;
-        n = n.wrapping_add(1);
         let ticks = MOTION_TICKS.load(Ordering::Relaxed);
         if watchdog && ticks != last {
             wd.feed(timeout);
@@ -117,14 +119,14 @@ pub async fn run(mut wd: Watchdog, watchdog: bool, mut led: Option<crate::Led>) 
         }
         if let Some(led) = led.as_mut() {
             let faulted = crate::motion::with_link(|l| l.ctx.fault().is_some()).unwrap_or(false);
-            let on = if faulted {
-                n.is_multiple_of(2)
+            let pattern = if faulted {
+                Pattern::Fault
             } else if crate::usb_link::session_open() {
-                true
+                Pattern::Normal
             } else {
-                (n / 10).is_multiple_of(2)
+                Pattern::NO_HOST
             };
-            led.set(on);
+            led.set(blinker.next(pattern));
         }
     }
 }

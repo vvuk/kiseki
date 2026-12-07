@@ -24,6 +24,6 @@ Implementation: blt-1x5e, ksk-11xe (named in the queue section "CAN toolhead: EB
   counts only with nBOOT_SEL = 0. Record the observed nBOOT_SEL / nBOOT0
   values as a board fact.
 - **Expected:** `0483:df11` appears in DFU; after `:leave` the status LED
-  slow-blinks; the USB image enumerates and identifies with board
-  `btt-ebb36-v1.2`; with the CAN image the LED also slow-blinks (no node
+  shows 2 flashes; the USB image enumerates and identifies with board
+  `btt-ebb36-v1.2`; with the CAN image the LED also shows 2 flashes (no node
   id) and nothing is sent on the bus (candump silent).

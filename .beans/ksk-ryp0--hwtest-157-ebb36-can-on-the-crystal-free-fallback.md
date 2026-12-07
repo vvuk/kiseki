@@ -29,7 +29,7 @@ Implementation: ksk-naox
   (heat gun on the MCU, about 60 C) and once cold.
 - **Expected:** the node is discovered and identifies with `fault
   reported: ... BootCheck ...` (first identify) and `locked out until
-  reset: ...`; `bootloader` reaches Katapult; LED five flashes then off.
+  reset: ...`; `bootloader` reaches Katapult; LED five flashes then 1 s dark.
   Record the error counters: none or a few error frames = HSI16 holds
   1 Mbit/s on this board; no discovery = it does not (record the
   temperature; bean for a slower fallback bit rate). Either way no reset

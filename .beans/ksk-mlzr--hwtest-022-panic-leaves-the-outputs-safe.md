@@ -26,7 +26,7 @@ Implementation: none named by a bean id (see "Closes" below)
   while the probe halts the core (DBGMCU), so under probe-rs the board may
   sit there; **repeat without the probe attached** (flash the panic-test
   image, detach, then `stream`): about 0.5 s after the panic the board
-  resets (USB re-enumerates, slow blink), and `$DEVICE --serial $DEV identify`
+  resets (USB re-enumerates, LED 2 flashes), and `$DEVICE --serial $DEV identify`
   prints `independent_watchdog: true` plus the WARNING line. Record on the
   analyser what PB14 and the heater/fan pins do in the reset-to-init
   window (should match test 20).

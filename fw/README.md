@@ -201,7 +201,7 @@ in the hwtest beans (`beans list -S hwtest`).
   refused with `Faulted`), and
   from then on the interrupt only counts ticks and re-forces the safe
   levels, so USB, identify, the fault report and `kiseki/bootloader/enter`
-  keep working; the status LED flashes three times per second. A single
+  keep working; the status LED shows three flashes. A single
   tick that never returns is not caught (no second interrupt); the IWDG,
   when on, resets then. Before this guard the idle tick measured 443
   device ticks max (hardware test 17, ksk-sta8: USB never enumerated);
@@ -339,16 +339,19 @@ in the hwtest beans (`beans list -S hwtest`).
   host (`kiseki-device driver setup <motor> --current A`) before a motor moves
   properly: VREF is unconnected on the SKR, so the power-up default current
   is undefined.
-* Status LED (firmware-owned, never a host pin), patterns in 1 s frames:
+* Status LED (firmware-owned, never a host pin). The plain slow blink
+  (1 s on / 1 s off) means normal operation; every other pattern, the fast
+  blink included, means an irregular state. "N flashes" are 100 ms on,
+  100 ms apart, then 1 s dark:
 
   | pattern | meaning |
   |---|---|
-  | slow blink, 500 ms on / 500 ms off | running, no host |
-  | heartbeat: two 100 ms flashes, then 700 ms off | host connected (port open and the host spoke within the host-loss timeout) |
-  | three 100 ms flashes, then 500 ms off | motion tick overrun guard tripped (`TickOverrun`, until reset); wins over the others |
-  | five 100 ms flashes, then 100 ms off | a boot check failed (`BootCheck`, until reset: crystal, TIM2 clock, USB supply); wins over the others but the guard (PROPOSED) |
-  | four 100 ms flashes, then 300 ms off | interrupt priorities wrong (`InterruptPriority`, until reset); wins over the others but the guard and a boot check (PROPOSED) |
-  | fast blink, 100 ms on / 100 ms off | fault latched (`clear-fault`); wins over the others but the guard |
+  | slow blink, 1 s on / 1 s off | host connected (port open and the host spoke within the host-loss timeout) |
+  | 2 flashes | running, no host |
+  | 3 flashes | motion tick overrun guard tripped (`TickOverrun`, until reset); wins over the others |
+  | 5 flashes | a boot check failed (`BootCheck`, until reset: crystal, TIM2 clock, USB supply); wins over the others but the guard (PROPOSED) |
+  | 4 flashes | interrupt priorities wrong (`InterruptPriority`, until reset); wins over the others but the guard and a boot check (PROPOSED) |
+  | fast blink, 100 ms on / 100 ms off | fault latched (`clear-fault`); wins over "host connected" and "no host" |
   | steady on | panic; the watchdog resets ~0.5 s later |
   | frozen (on or off, not changing) | hang; the watchdog resets ~0.5 s later |
   | off | rebooting into the bootloader |
@@ -1091,7 +1094,7 @@ literal-pool addresses):
 | `hal.rs` `Clock::timing`, fw-core `kiseki/system/timing` | answered (normal images: `UnknownKey`); statistics windows for it and the 10 s log (`hal::Window`, `status.rs` `log_stats`) exist only here |
 | `hal.rs` `DeviceIdentity::firmware_version` | `0.1.0-bench` (shown by `kiseki-device identify`) |
 | `main.rs` `CoreConfig::bench` | `true`: `kiseki/system/info` reports `bench: true` (the host's `bench stream` refuses any other device); boot log `BENCH IMAGE (bench-stream): ...` (warn) |
-| `status.rs` `pattern` | host connected: one 300 ms flash, one 100 ms flash, then off (instead of the two-flash heartbeat) |
+| `status.rs` `pattern` | host connected: one 300 ms flash, one 100 ms flash, then 1 s dark (instead of the slow blink) |
 
 Everything else is the normal image: fw-core's evaluator, queues,
 credits, the step-slot code and its timing writing STEP and DIR through
@@ -1384,7 +1387,7 @@ How (`src/chip/<family>.rs`, called from `main` straight after
   `TickOverrun`: motion, enables, heating and configuration refused) and
   logs an error, but the board keeps running and the link comes up, so
   identify, the fault report and `kiseki/bootloader/enter` work. The
-  status LED shows four 100 ms flashes then 300 ms off (PROPOSED). A wrong
+  status LED shows four flashes (PROPOSED). A wrong
   priority is not a hazard by itself (pins are safe; it changes jitter).
 * **A dependency upgrade (embassy-stm32, embassy-hal-internal, cortex-m,
   stm32-metapac) must re-verify** that nothing sets a priority after
@@ -1889,8 +1892,8 @@ does not rely on the bootloader for that.
 
 What you should see:
 
-* The red **Status** LED (D16, PD8) slow-blinks: 0.5 s on, 0.5 s off
-  (heartbeat once a host is connected).
+* The red **Status** LED (D16, PD8) shows two short flashes, then 1 s
+  dark (a slow blink, 1 s on / 1 s off, once a host is connected).
 * defmt output in the terminal, like (serial and timestamps differ):
 
   ```
@@ -1927,7 +1930,7 @@ bootloader writes it. Copy `firmware.bin` to the root of a FAT32 micro-SD
 card, put the card in the board with the power off, and power on. The
 bootloader flashes the file and renames it to `FIRMWARE.CUR`
 (UNVERIFIED: the rename is the vendor's documented behaviour, not tested here).
-Then the status LED slow-blinks. Without a probe there is no log output;
+Then the status LED shows two flashes. Without a probe there is no log output;
 use the USB check below.
 
 To go back to stock firmware, flash the vendor's `firmware.bin` the same way.
@@ -1974,8 +1977,8 @@ TIM2 at 200 MHz / 25 = 8 MHz device tick, 20 kHz motion tick as on the
 G0; USB 48 MHz from HSI48 + CRS; I-cache on, D-cache off. The crystal is
 checked against the internal 64 MHz RC at boot, **before** the PLL is set
 up from it, so a board file with a wrong `hse-hz` (crystal faster or
-slower than declared) refuses to run (no USB, LED blinking fast on the
-HSI, outputs safe); a second check after init remains. Before that check the
+slower than declared) runs locked out on the HSI (`BootCheck`, below;
+LED five flashes, outputs safe); a second check after init remains. Before that check the
 clock tree is brought back to its reset state from whatever a bootloader
 (Katapult) left (`kiseki_fw_support::rcc_reset`: flash latency up, SYSCLK
 to the HSI, prescalers / 1, PLLs off, HSE off and on again without bypass;
@@ -2304,7 +2307,7 @@ cargo run -p kiseki-device -- --serial /dev/pts/7 identify # in another terminal
   cycle the board (DEMCR resets on power-on only).
 * **`dmesg` shows "device descriptor read error"**: USB clock or pins wrong,
   or a marginal cable/hub; try a direct port.
-* **LED does not slow-blink after an SD-card flash**: the image was linked
+* **LED does not blink after an SD-card flash**: the image was linked
   for another offset (`KISEKI_BOOTLOADER`), or the board's chip has a
   different flash size (see above).
 * **`Permission denied` on `/dev/ttyACM0`**: add yourself to the `dialout`

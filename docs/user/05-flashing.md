@@ -325,17 +325,20 @@ product name `Kiseki device` and the device id as its serial number. Its
 node is `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`, and
 `kiseki-device devices` lists it.
 
-The status LED shows the state. Each pattern repeats every second.
+The status LED shows the state. The plain slow blink (1 s on / 1 s off)
+means normal operation; every other pattern, the fast blink included,
+means an irregular state. A "flash" is 100 ms on, with 100 ms between
+flashes and 1 s dark after the last one.
 
 | status LED | meaning |
 |---|---|
-| slow blink, 500 ms on and off | running, no host |
-| two short flashes | a host is connected |
+| slow blink, 1 s on and 1 s off | a host is connected |
+| two flashes | running, no host |
 | one long and one short flash | bench image, host connected |
-| fast blink, 100 ms | a fault is latched; clear it with `kiseki-device clear-fault` |
-| three short flashes | the overrun guard tripped (`TickOverrun`) |
-| four short flashes | interrupt priorities are wrong |
-| five short flashes | a boot check failed (crystal, timer clock, USB supply, RAM code) |
+| fast blink, 100 ms on and off | a fault is latched; clear it with `kiseki-device clear-fault` |
+| three flashes | the overrun guard tripped (`TickOverrun`) |
+| four flashes | interrupt priorities are wrong |
+| five flashes | a boot check failed (crystal, timer clock, USB supply, RAM code) |
 | steady on | panic; the watchdog resets the chip about half a second later |
 | frozen | hang |
 | off | rebooting into the bootloader |
