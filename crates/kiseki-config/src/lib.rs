@@ -3104,6 +3104,10 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             None,
         );
     }
+    // The speed of eddy Z homing's guarded move to its `xy-position`.
+    let kin_max_velocity = kin.as_ref().map_or(0.0, |k| k.max_velocity);
+    // A Z tilt or bed mesh is configured (even if it fails to resolve).
+    let has_procedure = raw_ztilt.is_some() || raw_mesh.is_some();
     let probing = probing::resolve(
         raw_probing,
         axes[2].as_ref().is_some_and(|z| z.eddy_probe.is_some()),
@@ -3115,9 +3119,17 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         &axes,
         &probing,
         eddy_probe.as_ref(),
+        kin_max_velocity,
         &mut e,
     );
-    let bed_mesh = mesh::resolve(raw_mesh, &axes, eddy_probe.as_ref(), &probing, &mut e);
+    let bed_mesh = mesh::resolve(
+        raw_mesh,
+        &axes,
+        eddy_probe.as_ref(),
+        &probing,
+        kin_max_velocity,
+        &mut e,
+    );
     // The eddy reading window is checked per procedure with that
     // procedure's depth: `ztilt::resolve` (Z tilt's own depth) and
     // `mesh::resolve` (`max-range`) above, at load and again at run time.
@@ -3128,6 +3140,33 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         && z.eddy_probe.is_some()
     {
         probing::check_scan_height_max(&probing, z, &file_origin, &mut e);
+    }
+    // The travel guard settings: eddy Z endstop only, `guard-slope` with a
+    // coil offset. The guard rule per procedure is checked with Z tilt's
+    // and the mesh's depths above; `probe.at`'s depth, as its reading
+    // window, only at run time when one of them is configured, and here
+    // when neither is (so a config with no procedure still has its slope
+    // checked at load; skipped when that window itself does not hold).
+    let eddy_z = axes[2].as_ref().is_some_and(|z| z.eddy_probe.is_some());
+    probing::check_guard_settings(
+        &probing,
+        eddy_probe.as_ref().filter(|_| eddy_z).map(|p| p.offset),
+        &mut e,
+    );
+    if let (Some(z), Some(p), false) = (&axes[2], &eddy_probe, has_procedure)
+        && z.eddy_probe.is_some()
+    {
+        let depth = probing::probe_at_depth(None, None);
+        probing::check_guard(
+            &probing,
+            p.offset,
+            probing::GuardSpeeds::of(&probing, z, kin_max_velocity),
+            p.calibrate.height,
+            (depth, &format!("the probe-at depth {depth}")),
+            "probe-at",
+            &file_origin,
+            &mut e,
+        );
     }
     if !e.0.is_empty() {
         return Err(Error(e.0));

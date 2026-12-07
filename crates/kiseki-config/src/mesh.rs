@@ -141,6 +141,7 @@ pub(crate) fn resolve(
     axes: &[Option<AxisConfig>; 3],
     probe: Option<&crate::eddy_probe::EddyProbeConfig>,
     probing: &ProbingConfig,
+    kin_max_velocity: f64,
     e: &mut Errs,
 ) -> Option<BedMeshConfig> {
     let r = raw?;
@@ -211,6 +212,16 @@ pub(crate) fn resolve(
             if let Some(p) = probe {
                 crate::probing::check_eddy_window(
                     probing,
+                    p.calibrate.height,
+                    (r.max_range, &format!("max-range {}", r.max_range)),
+                    "bed-mesh",
+                    o,
+                    e,
+                );
+                crate::probing::check_guard(
+                    probing,
+                    p.offset,
+                    crate::probing::GuardSpeeds::of(probing, z, kin_max_velocity),
                     p.calibrate.height,
                     (r.max_range, &format!("max-range {}", r.max_range)),
                     "bed-mesh",

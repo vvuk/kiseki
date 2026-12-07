@@ -187,6 +187,7 @@ pub(crate) fn resolve(
     axes: &[Option<AxisConfig>; 3],
     probing: &crate::probing::ProbingConfig,
     eddy: Option<&crate::eddy_probe::EddyProbeConfig>,
+    kin_max_velocity: f64,
     e: &mut Errs,
 ) -> Option<ZTiltConfig> {
     let r = raw?;
@@ -427,16 +428,24 @@ pub(crate) fn resolve(
                     let depth = max_probe_depth(&pv, home_probe, &probe_xy, r.max_correction);
                     if is_eddy {
                         if let Some(p) = eddy {
+                            let name = format!(
+                                "{depth:.2} mm (how far a probe point's bed can lie from the homing point's with a first-round tilt of up to max-correction {} at every screw)",
+                                r.max_correction
+                            );
                             crate::probing::check_eddy_window(
                                 probing,
                                 p.calibrate.height,
-                                (
-                                    depth,
-                                    &format!(
-                                        "{depth:.2} mm (how far a probe point's bed can lie from the homing point's with a first-round tilt of up to max-correction {} at every screw)",
-                                        r.max_correction
-                                    ),
-                                ),
+                                (depth, &name),
+                                "z-tilt",
+                                o,
+                                e,
+                            );
+                            crate::probing::check_guard(
+                                probing,
+                                p.offset,
+                                crate::probing::GuardSpeeds::of(probing, z, kin_max_velocity),
+                                p.calibrate.height,
+                                (depth, &format!("the depth {depth:.2}")),
                                 "z-tilt",
                                 o,
                                 e,
