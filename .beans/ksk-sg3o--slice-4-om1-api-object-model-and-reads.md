@@ -1,11 +1,11 @@
 ---
 # ksk-sg3o
 title: 'Slice 4 OM1: API object model and reads'
-status: todo
+status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-07T04:18:59Z
-updated_at: 2026-12-07T05:16:12Z
+updated_at: 2026-12-07T17:49:28Z
 parent: ksk-htax
 blocked_by:
     - ksk-tumg

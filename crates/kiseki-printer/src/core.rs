@@ -37,6 +37,8 @@ use crate::convert;
 use crate::eddy::{self, EddyLive, EddyOpen};
 use crate::files;
 use crate::journal::{self, Journal};
+use crate::model;
+use kiseki_api::objects::{self as objects, Model, ObjectsDelta, Selection};
 use kiseki_api::{
     AbortEffect, AbortResult, Ack, ApiError, BatchDeviceStats, BatchFailure, BatchOutput,
     BatchResult, BatchStats, Call, Class, ConfigState, ConsoleEntry, ErrorCode, EstopResult, Event,
@@ -58,7 +60,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How often the intake looks at the inbox when nothing wakes it (a
@@ -195,6 +197,9 @@ pub struct DaemonOptions {
     /// `interrupted` `last_job`), rewritten on every job state and layer
     /// change. `None`: no journal.
     pub journal_file: Option<PathBuf>,
+    /// When the daemon started, UNIX seconds (`daemon.started_wall`);
+    /// `None` under a virtual clock.
+    pub started_wall: Option<f64>,
 }
 
 impl DaemonOptions {
@@ -221,6 +226,7 @@ impl DaemonOptions {
             on_fatal: None,
             reload: None,
             journal_file: None,
+            started_wall: None,
         }
     }
 }
@@ -241,6 +247,36 @@ pub trait Sink: Send + Sync {
 struct ClientEntry {
     sink: Arc<dyn Sink>,
     topics: BTreeSet<Topic>,
+    /// The connection's object selection (`objects.subscribe`).
+    objects: Option<ObjSub>,
+}
+
+/// One connection's object subscription: what it selected and what it
+/// was last sent (`docs/api-object-model-proposal.md` section 4).
+struct ObjSub {
+    select: Selection,
+    /// At least [`STATE_INTERVAL`] between two deltas.
+    min_interval: Duration,
+    /// The selected values as last sent (the subscribe answer, then every
+    /// delta applied), by id.
+    sent: BTreeMap<String, Value>,
+    /// When the last delta went out.
+    at: Option<Instant>,
+}
+
+/// The object model of the last build. `values` (every object as JSON) is
+/// computed lazily: a pass with no object subscriber or reader never pays
+/// for it (`docs/api-object-model-proposal.md` note 11 / hwtest 301).
+struct Built {
+    model: Model,
+    values: OnceLock<BTreeMap<String, Value>>,
+}
+
+impl Built {
+    /// Every object as JSON, by id, computed once.
+    fn values(&self) -> &BTreeMap<String, Value> {
+        self.values.get_or_init(|| self.model.values())
+    }
 }
 
 enum Incoming {
@@ -414,6 +450,8 @@ struct Published {
     events: VecDeque<Event>,
     event_seq: u64,
     console_seq: u64,
+    /// The object model the document is a view of.
+    built: Arc<Built>,
 }
 
 struct Shared {
@@ -458,6 +496,21 @@ struct Shared {
     build: Mutex<()>,
     /// [`Daemon::shutdown`] has begun: nothing new starts.
     stopping: AtomicBool,
+    /// What the config fixes for the object model (changed by
+    /// `config.reload`).
+    statics: Mutex<Arc<model::Statics>>,
+    /// The G-code directory as last listed (`files` object).
+    files_list: Mutex<Option<Vec<kiseki_api::FileInfo>>>,
+    /// [`DaemonOptions::started_wall`].
+    started_wall: Option<f64>,
+    /// The sequence number of the last model whose deltas are queued:
+    /// what a response carries.
+    model_seq: AtomicU64,
+    /// Test hook: the first difference between the state document as a
+    /// view of the model and the one assembled directly (the oracle of
+    /// slice OM1).
+    #[cfg(feature = "test-hooks")]
+    doc_oracle: Mutex<(u64, Option<String>)>,
     /// A signal stop is in the inbox and not yet taken: repeated signals
     /// before the intake runs it add nothing.
     signal_estop: AtomicBool,
@@ -665,6 +718,7 @@ impl Shared {
             id,
             result,
             error,
+            seq: Some(self.model_seq.load(Ordering::SeqCst)),
         })));
     }
 
@@ -782,10 +836,10 @@ impl Shared {
         self.summary_of(&lock(&self.live), state.as_ref())
     }
 
-    /// Assemble the state document from the last look at the machine and
-    /// the daemon's own state as it is now.
-    fn build_doc(&self, snap: Option<&Snap>) -> StateDoc {
-        let (session, summary, job, last_job, last_error) = {
+    /// What the daemon itself knows for the model, read now: session, job,
+    /// queue, config, latch, the eddy calibration state from the look.
+    fn daemon_part(&self, snap: Option<&Snap>) -> model::DaemonPart {
+        let (session, summary, job, last_job, last_error, estop_latched) = {
             let l = lock(&self.live);
             (
                 l.session,
@@ -798,15 +852,105 @@ impl Shared {
                     (Some(a), Some(b)) => Some(format!("{a}; {b}")),
                     (a, b) => a.clone().or_else(|| b.clone()),
                 },
+                l.latched,
             )
         };
-        let queue = {
+        let (queue_running, queue_pending) = {
             let q = self.queue.lock();
-            QueueState {
-                running: q.running.map(String::from),
-                pending: q.items.len() as u32,
-            }
+            (q.running.map(String::from), q.items.len() as u32)
         };
+        let busy = queue_running.is_some();
+        let eddy = snap.and_then(|s| self.eddy_doc(s, busy));
+        model::DaemonPart {
+            summary,
+            session,
+            last_error,
+            queue_running,
+            queue_pending,
+            estop_latched,
+            instance: self.hello.instance.clone(),
+            version: self.hello.daemon.clone(),
+            started_wall: self.started_wall,
+            config: lock(&self.config).clone(),
+            job,
+            last_job,
+            gcode_offset: self.gcode_offset.get(),
+            files_dir: self.gcode_dir.display().to_string(),
+            files: lock(&self.files_list).clone(),
+            eddy,
+        }
+    }
+
+    /// The objects of the model from the last look (`snap`) and `d`, at
+    /// `now`.
+    fn build_objects(
+        &self,
+        snap: Option<&Snap>,
+        d: &model::DaemonPart,
+        now: Instant,
+    ) -> Vec<(String, objects::Object)> {
+        let statics = lock(&self.statics).clone();
+        let look = snap.map(|s| model::Look {
+            status: &s.status,
+            fans: &s.fans,
+            lock_hold: s.lock_hold,
+            age_s: now.saturating_duration_since(s.at).as_secs_f64(),
+            sim: s.sim,
+        });
+        model::build(&statics, d, look.as_ref())
+    }
+
+    /// Store a new model of `objs`: the next sequence number, and a new
+    /// generation when the set of ids changed.
+    fn store_model(&self, objs: Vec<(String, objects::Object)>) -> Arc<Built> {
+        let mut p = lock(&self.published);
+        let prev = &p.built.model;
+        let ids: BTreeSet<&str> = objs.iter().map(|(i, _)| i.as_str()).collect();
+        let same = prev.generation > 0
+            && prev.objects.len() == ids.len()
+            && prev.objects.iter().all(|(i, _)| ids.contains(i.as_str()));
+        let model = Model {
+            seq: prev.seq + 1,
+            generation: if same {
+                prev.generation
+            } else {
+                prev.generation + 1
+            },
+            objects: objs,
+        };
+        let b = Arc::new(Built {
+            model,
+            values: OnceLock::new(),
+        });
+        p.built = b.clone();
+        // The model's sequence is visible before the lock is released, so
+        // an answer given from this model can never read an older `seq`
+        // (review finding 7): `model_seq` is always `built.model.seq`.
+        self.model_seq.store(b.model.seq, Ordering::SeqCst);
+        b
+    }
+
+    /// The first model, before the publisher's first pass (no look, no
+    /// subscriber yet).
+    fn init_model(&self) {
+        let _g = lock(&self.build);
+        let d = self.daemon_part(None);
+        let objs = self.build_objects(None, &d, self.clock.now());
+        // `store_model` sets `model_seq` too.
+        let _b = self.store_model(objs);
+    }
+
+    /// The state document assembled directly from the look and the
+    /// daemon's reads, as before the object model: the oracle the view of
+    /// the model is checked against (test hook).
+    #[cfg(feature = "test-hooks")]
+    fn doc_direct(
+        &self,
+        snap: Option<&Snap>,
+        d: &model::DaemonPart,
+        t_s: f64,
+        now: Instant,
+    ) -> StateDoc {
         let diagnostics = snap.map(|s| convert::diagnostics(&s.status, s.sim));
         let (machine, heaters, fans, sensors, leds, machine_age_s) = match snap {
             Some(s) => (
@@ -818,33 +962,31 @@ impl Shared {
                 s.fans.iter().map(convert::fan).collect(),
                 s.status.sensors.iter().map(convert::sensor).collect(),
                 convert::leds(&s.status),
-                self.clock
-                    .now()
-                    .saturating_duration_since(s.at)
-                    .as_secs_f64(),
+                now.saturating_duration_since(s.at).as_secs_f64(),
             ),
             None => (None, Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0.0),
         };
-        let busy = queue.running.is_some();
-        let eddy = snap.and_then(|s| self.eddy_doc(s, busy));
         StateDoc {
-            summary,
-            t_s: self.t_s(),
-            config: lock(&self.config).clone(),
-            session,
-            last_error,
+            summary: d.summary,
+            t_s,
+            config: d.config.clone(),
+            session: d.session,
+            last_error: d.last_error.clone(),
             machine,
             machine_age_s,
             heaters,
             fans,
             sensors,
             leds,
-            job,
-            last_job,
-            queue,
+            job: d.job.clone(),
+            last_job: d.last_job.clone(),
+            queue: QueueState {
+                running: d.queue_running.clone(),
+                pending: d.queue_pending,
+            },
             ext: BTreeMap::new(),
-            eddy,
-            gcode_offset: convert::gcode_offset(self.gcode_offset.get()),
+            eddy: d.eddy.clone(),
+            gcode_offset: convert::gcode_offset(d.gcode_offset),
             diagnostics,
         }
     }
@@ -871,10 +1013,56 @@ impl Shared {
         Some(e.state(info))
     }
 
-    /// Look at the machine, build the state document, store it, derive
-    /// events from what changed and send it to the `state` subscribers (at
-    /// once on a summary or job state change, else at most every
-    /// [`STATE_INTERVAL`]).
+    /// Hand each object subscriber the changes of its selection in `b`
+    /// (`docs/api-object-model-proposal.md` section 4.2): nothing for
+    /// diagnostic fields alone; at most one delta per its interval unless
+    /// `force` (the connection the caller is about to answer: the answer
+    /// must not precede the state it caused) or the change is urgent (a new
+    /// generation, `daemon.summary`, `machine.state`, `job.state`).
+    fn push_objects(&self, b: &Built, force: Option<ClientId>) {
+        let now = self.clock.now();
+        let mut cl = lock(&self.clients);
+        for (cid, e) in cl.iter_mut() {
+            let Some(sub) = e.objects.as_mut() else {
+                continue;
+            };
+            let cur = objects::select_values(b.values(), &b.model, &sub.select);
+            let Some((changed, added, removed)) = objects::compute_delta(&sub.sent, &cur) else {
+                continue;
+            };
+            let urgent = !added.is_empty() || !removed.is_empty() || objects::is_urgent(&changed);
+            if !urgent
+                && !objects::has_non_diagnostic(&changed, |id| {
+                    b.model.get(id).map(objects::Object::kind)
+                })
+            {
+                continue;
+            }
+            let due = sub
+                .at
+                .is_none_or(|t| now.saturating_duration_since(t) >= sub.min_interval);
+            if !(force == Some(*cid) || urgent || due) {
+                continue;
+            }
+            sub.sent = cur;
+            sub.at = Some(now);
+            e.sink.send(&Arc::new(ServerMessage::Notification(
+                Notification::Objects(ObjectsDelta {
+                    seq: b.model.seq,
+                    generation: b.model.generation,
+                    changed,
+                    added,
+                    removed,
+                }),
+            )));
+        }
+    }
+
+    /// Look at the machine, build the object model and the state document
+    /// (a view of it), store both, derive events from what changed, send
+    /// the document to the `state` subscribers (at once on a summary or
+    /// job state change, else at most every [`STATE_INTERVAL`]) and each
+    /// object subscriber its delta.
     ///
     /// `wait`: wait for the machine lock (the command thread after its own
     /// operation, the intake after a halt). Without it the look is taken
@@ -882,7 +1070,11 @@ impl Shared {
     /// previous look (`machine_age_s` says how old) and everything the
     /// daemon itself knows (session, queue, job) is current. Never called
     /// with a `std` lock held.
-    fn refresh(&self, wait: bool) -> Arc<StateDoc> {
+    ///
+    /// `force`: the connection about to be answered, whose object delta is
+    /// sent whatever its rate so the answer never precedes the state it
+    /// caused; only that connection (urgent changes still go to everyone).
+    fn refresh(&self, wait: bool, force: Option<ClientId>) -> Arc<StateDoc> {
         let machine = self.machine();
         // Stamped before the look: whatever the look sees happened at or
         // after `at`, so a session opened after `at` is never judged by it
@@ -930,7 +1122,22 @@ impl Shared {
             }
             p.snap.clone()
         };
-        let doc = Arc::new(self.build_doc(snap.as_ref()));
+        let d = self.daemon_part(snap.as_ref());
+        let now = self.clock.now();
+        let t_s = self.t_s();
+        let built = self.store_model(self.build_objects(snap.as_ref(), &d, now));
+        let doc = Arc::new(built.model.state_doc(t_s));
+        #[cfg(feature = "test-hooks")]
+        {
+            let direct = self.doc_direct(snap.as_ref(), &d, t_s, now);
+            if direct != *doc {
+                let mut o = lock(&self.doc_oracle);
+                o.0 += 1;
+                if o.1.is_none() {
+                    o.1 = Some(format!("view {doc:?}\n!= direct {direct:?}"));
+                }
+            }
+        }
         let (prev, send) = {
             let mut p = lock(&self.published);
             let prev = std::mem::replace(&mut p.doc, doc.clone());
@@ -968,6 +1175,7 @@ impl Shared {
         if send {
             self.notify(Notification::State(Box::new((*doc).clone())));
         }
+        self.push_objects(&built, force);
         doc
     }
 
@@ -1039,6 +1247,7 @@ impl Daemon {
             on_fatal,
             reload,
             journal_file,
+            started_wall,
         } = opts;
         // The last job of an earlier run: an unfinished one is reported
         // `interrupted` (never resumed). An unreadable journal is an
@@ -1091,6 +1300,7 @@ impl Daemon {
             ),
         };
         let config_ok = cfg.is_some();
+        let statics = Arc::new(model::Statics::of(cfg.as_ref()));
         let first = StateDoc {
             summary: if config_ok {
                 Summary::Connecting
@@ -1188,11 +1398,21 @@ impl Daemon {
                 events: VecDeque::new(),
                 event_seq: 0,
                 console_seq: 0,
+                built: Arc::new(Built {
+                    model: Model::default(),
+                    values: OnceLock::new(),
+                }),
             }),
             clients: Mutex::new(BTreeMap::new()),
             next_client: AtomicU64::new(1),
             build: Mutex::new(()),
             stopping: AtomicBool::new(false),
+            statics: Mutex::new(statics),
+            files_list: Mutex::new(None),
+            started_wall,
+            model_seq: AtomicU64::new(0),
+            #[cfg(feature = "test-hooks")]
+            doc_oracle: Mutex::new((0, None)),
             signal_estop: AtomicBool::new(false),
             signal_reload: AtomicBool::new(false),
             signal_refusal_ms: AtomicU64::new(0),
@@ -1205,6 +1425,7 @@ impl Daemon {
             #[cfg(feature = "test-hooks")]
             abort_in_window: AtomicBool::new(false),
         });
+        shared.init_model();
         match &restored_job {
             Some(Ok(Some(r))) if r.status.state == journal::INTERRUPTED => {
                 shared.event(
@@ -1576,6 +1797,7 @@ impl DaemonHandle {
             ClientEntry {
                 sink,
                 topics: BTreeSet::new(),
+                objects: None,
             },
         );
         id
@@ -1794,6 +2016,31 @@ impl DaemonHandle {
         }
     }
 
+    /// The G-code directory changed outside the files thread (an upload
+    /// finished): list it again for the `files` object. Any thread; never
+    /// blocks (dropped when the files queue is full).
+    pub fn files_changed(&self) {
+        let s = &self.shared;
+        {
+            let mut q = s.files.lock();
+            if q.items.len() >= FILES_BOUND {
+                return;
+            }
+            q.items.push_back((SIGNAL_CLIENT, 0, Call::FilesList));
+        }
+        if s.clock.can_block() {
+            s.files.notify_all();
+        }
+    }
+
+    /// Test hook: how often the state document as a view of the object
+    /// model differed from the one assembled directly, and the first
+    /// difference.
+    #[cfg(feature = "test-hooks")]
+    pub fn doc_oracle(&self) -> (u64, Option<String>) {
+        lock(&self.shared.doc_oracle).clone()
+    }
+
     /// Connected clients.
     pub fn clients(&self) -> usize {
         lock(&self.shared.clients).len()
@@ -1986,13 +2233,18 @@ fn publisher_loop(s: &Shared) {
             }
         }
         // Never waits for the machine lock.
-        s.refresh(false);
+        s.refresh(false, None);
         s.thermal_warnings();
     }
 }
 
 /// The files thread: `files.list` and `files.delete`, one at a time.
 fn files_loop(s: &Arc<Shared>) {
+    // The `files` object's first listing.
+    if let Ok(files) = files::list(&s.gcode_dir) {
+        *lock(&s.files_list) = Some(files);
+        s.kick();
+    }
     loop {
         let item = s.files.wait_until(None, |q| {
             if q.stop {
@@ -2015,10 +2267,20 @@ fn files_loop(s: &Arc<Shared>) {
             }
         }
         let dir = &s.gcode_dir;
+        // The `files` object follows every listing this thread makes.
+        let relist = |files: &[kiseki_api::FileInfo]| {
+            let mut l = lock(&s.files_list);
+            if l.as_deref() != Some(files) {
+                *l = Some(files.to_vec());
+                drop(l);
+                s.kick();
+            }
+        };
         let r = match call {
             Call::FilesList => files::list(dir)
                 .map_err(|e| ApiError::new(ErrorCode::Io, format!("{}: {e}", dir.display())))
                 .and_then(|files| {
+                    relist(&files);
                     to_value(&FilesResult {
                         dir: dir.display().to_string(),
                         files,
@@ -2031,6 +2293,9 @@ fn files_loop(s: &Arc<Shared>) {
                         Level::Info,
                         format!("file {} deleted by client {}", p.name, c.0),
                     );
+                    if let Ok(files) = files::list(dir) {
+                        relist(&files);
+                    }
                 }
                 r.and_then(|()| to_value(&FilesDeleteResult { name: p.name }))
             }
@@ -2113,7 +2378,7 @@ fn intake_loop(s: &Arc<Shared>) {
                 Incoming::Call(c, id, call) => intake(s, c, id, call),
                 Incoming::SignalEstop => {
                     s.signal_estop.store(false, Ordering::SeqCst);
-                    estop(s, "signal SIGUSR1", ESTOP_SIGNAL_REASON);
+                    estop(s, "signal SIGUSR1", ESTOP_SIGNAL_REASON, None);
                 }
                 Incoming::SignalReload => {
                     s.signal_reload.store(false, Ordering::SeqCst);
@@ -2126,8 +2391,9 @@ fn intake_loop(s: &Arc<Shared>) {
 }
 
 /// The emergency stop ([`Call::Estop`] from client `by`, or a signal):
-/// on the intake thread, never behind the command queue.
-fn estop(s: &Arc<Shared>, by: &str, reason: &str) -> EstopResult {
+/// on the intake thread, never behind the command queue. `answer` is the
+/// client whose answer follows (a signal has none).
+fn estop(s: &Arc<Shared>, by: &str, reason: &str, answer: Option<ClientId>) -> EstopResult {
     // 1. The latch, before anything that can wait: from here on
     //    nothing but a later `machine.recover` queues, the
     //    machine's recover gate is shut, and a command the command
@@ -2168,11 +2434,15 @@ fn estop(s: &Arc<Shared>, by: &str, reason: &str) -> EstopResult {
     //    (docs/host-architecture.md "Halt and exit paths").
     let mut r = match (session, machine) {
         (_, Some(m)) => {
+            // The halt is not delayed by anything that takes the clients
+            // lock (the event's `notify`, later a publisher pass under
+            // `push_objects`): what holds the machine lock ends on the
+            // abort flag, and the event goes out after the halt has asked.
+            m.halt(reason);
             s.event(
                 Level::Warn,
                 format!("emergency stop requested by {by}{note}"),
             );
-            m.halt(reason);
             EstopResult {
                 halted: true,
                 pending: false,
@@ -2217,10 +2487,11 @@ fn estop(s: &Arc<Shared>, by: &str, reason: &str) -> EstopResult {
         r.dropped += j.drop_injected("cancelled by an emergency stop") as u32;
     }
     let _ = s.persist_latch(reason);
-    if r.halted {
-        // The answer follows the published state.
-        s.refresh(true);
-    }
+    // The answer follows the published state, whatever it changed: the
+    // latch (daemon.estop_latched) with no machine, or the halt's state
+    // with one. With no machine there is no lock to wait for; after a
+    // halt the abort flag has released the machine lock.
+    s.refresh(true, answer);
     r
 }
 
@@ -2385,6 +2656,55 @@ fn mesh_get(s: &Shared) -> kiseki_api::MeshGetResult {
     }
 }
 
+/// `objects.subscribe`: replace the connection's selection and answer
+/// with its full values; deltas follow from the next model on. Under the
+/// clients lock, so that no delta of the old selection or of a newer model
+/// can come between the answer and the new selection taking effect. A
+/// refused selection leaves the old one in place.
+fn objects_subscribe(s: &Shared, c: ClientId, id: u64, p: objects::ObjectsSubscribeParams) {
+    let min = match p.min_interval_s {
+        None => STATE_INTERVAL,
+        Some(v) if (0.0..=86_400.0).contains(&v) => STATE_INTERVAL.max(Duration::from_secs_f64(v)),
+        Some(v) => {
+            let e = ApiError::new(
+                ErrorCode::BadRequest,
+                format!("objects.subscribe: min_interval_s {v} is outside 0..=86400"),
+            );
+            return s.respond(c, Some(id), Err(e));
+        }
+    };
+    let mut cl = lock(&s.clients);
+    let Some(e) = cl.get_mut(&c) else { return };
+    let b = lock(&s.published).built.clone();
+    let (result, error) = match objects::resolve(&b.model, &p.select) {
+        Err(err) => (None, Some(err)),
+        Ok(sel) => {
+            let cur = objects::select_values(b.values(), &b.model, &sel);
+            let r = objects::ObjectsGetResult {
+                seq: b.model.seq,
+                generation: b.model.generation,
+                objects: cur.clone().into_iter().collect(),
+            };
+            e.objects = Some(ObjSub {
+                select: sel,
+                min_interval: min,
+                sent: cur,
+                at: Some(s.clock.now()),
+            });
+            match to_value(&r) {
+                Ok(v) => (Some(v), None),
+                Err(err) => (None, Some(err)),
+            }
+        }
+    };
+    e.sink.send(&Arc::new(ServerMessage::Response(Response {
+        id: Some(id),
+        result,
+        error,
+        seq: Some(b.model.seq),
+    })));
+}
+
 /// One request on the intake thread: reads and immediate commands are
 /// answered here; queued ones are refused or put on the queue.
 fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
@@ -2416,6 +2736,63 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
     };
     match call {
         Call::StateGet => s.respond_ok(c, id, &*s.doc()),
+        Call::Subscribe(p) if p.topics.contains(&Topic::Objects) => s.respond(
+            c,
+            Some(id),
+            Err(ApiError::new(
+                ErrorCode::BadRequest,
+                "subscribe: the `objects` topic is started by `objects.subscribe`",
+            )),
+        ),
+        Call::ObjectsList => {
+            let b = lock(&s.published).built.clone();
+            s.respond_ok(
+                c,
+                id,
+                &objects::ObjectsListResult {
+                    generation: b.model.generation,
+                    objects: b.model.list(),
+                },
+            );
+        }
+        Call::ObjectsSchema(p) => {
+            // Deduplicate before building the answer: a client could send
+            // the same kind many thousand times, and each clone of a
+            // `KindSchema` would cost the intake (in front of an `estop`).
+            // The `Kind` enum parse already refuses unknown names.
+            let wanted: BTreeSet<objects::Kind> = p
+                .kinds
+                .unwrap_or_else(|| objects::KINDS.to_vec())
+                .into_iter()
+                .collect();
+            let r = objects::ObjectsSchemaResult {
+                kinds: wanted
+                    .into_iter()
+                    .map(|k| (k.name().to_string(), objects::kind_schema(k).clone()))
+                    .collect(),
+            };
+            s.respond_ok(c, id, &r);
+        }
+        Call::ObjectsGet(p) => {
+            let b = lock(&s.published).built.clone();
+            let r = objects::resolve(&b.model, &p.select).and_then(|sel| {
+                to_value(&objects::ObjectsGetResult {
+                    seq: b.model.seq,
+                    generation: b.model.generation,
+                    objects: objects::select_values(b.values(), &b.model, &sel)
+                        .into_iter()
+                        .collect(),
+                })
+            });
+            s.respond(c, Some(id), r);
+        }
+        Call::ObjectsSubscribe(p) => objects_subscribe(s, c, id, p),
+        Call::ObjectsUnsubscribe => {
+            if let Some(e) = lock(&s.clients).get_mut(&c) {
+                e.objects = None;
+            }
+            s.respond_ok(c, id, &Ack {});
+        }
         Call::Subscribe(p) => {
             let (topics, new) = {
                 let mut cl = lock(&s.clients);
@@ -2448,7 +2825,7 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                             send(Notification::Job(convert::job_status(&j, jid)));
                         }
                     }
-                    Topic::Console => {}
+                    Topic::Console | Topic::Objects => {}
                 }
             }
         }
@@ -2583,7 +2960,7 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                             Level::Info,
                             format!("object excluded: {} (by client {})", p.name, c.0),
                         );
-                        s.refresh(true);
+                        s.refresh(true, Some(c));
                     }
                     s.respond_ok(c, id, &Ack {});
                 }
@@ -2607,7 +2984,7 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             }
         }
         Call::Estop => {
-            let r = estop(s, &format!("client {}", c.0), ESTOP_REASON);
+            let r = estop(s, &format!("client {}", c.0), ESTOP_REASON, Some(c));
             s.respond_ok(c, id, &r);
         }
         Call::LogGet(p) => s.respond_ok(c, id, &log_page(s, &p)),
@@ -2644,7 +3021,7 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                                 kiseki_gcode::format_offset(new)
                             ),
                         );
-                        s.refresh(true);
+                        s.refresh(true, Some(c));
                     }
                     s.respond_ok(c, id, &convert::gcode_offset(new));
                 }
@@ -2676,7 +3053,10 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                         c.0
                     ),
                 );
-                s.kick();
+                // The answer follows the new `daemon.queue_pending` (the
+                // queue is daemon-sourced only, so the look need not wait
+                // for the machine lock).
+                s.refresh(false, Some(c));
             }
             s.respond_ok(c, id, &QueueClearResult { dropped: n });
         }
@@ -3035,7 +3415,7 @@ impl CommandThread {
             }
         })));
         self.bring_up(false);
-        self.s.refresh(true);
+        self.s.refresh(true, None);
         loop {
             // No session (bring-up failed): try again every `retry`, and
             // at once on a `session.reconnect` (it is in the queue).
@@ -3067,7 +3447,7 @@ impl CommandThread {
                 None if deadline.is_some() && !self.s.stopping.load(Ordering::SeqCst) => {
                     // The retry's deadline passed with nothing queued.
                     self.bring_up(true);
-                    self.s.refresh(true);
+                    self.s.refresh(true, None);
                     continue;
                 }
                 None => continue,
@@ -3306,12 +3686,12 @@ impl CommandThread {
         }
         if matches!(call, Call::SessionReconnect) {
             let r = self.reconnect();
-            s.refresh(true);
+            s.refresh(true, Some(client));
             return s.respond(client, Some(id), r);
         }
         if matches!(call, Call::ConfigReload) {
             let r = self.reload();
-            s.refresh(true);
+            s.refresh(true, Some(client));
             return s.respond(client, Some(id), r);
         }
         let Some(m) = s.machine() else {
@@ -3352,19 +3732,19 @@ impl CommandThread {
         match call {
             call @ (Call::EddyStatus | Call::EddyStart | Call::EddyAccept(_) | Call::EddyAbort) => {
                 let r = self.eddy(&m, client, call);
-                s.refresh(true);
+                s.refresh(true, Some(client));
                 s.respond(client, Some(id), r);
             }
             Call::GcodeRun(p) => {
                 let r = self.console_line(&m, &p.line);
                 self.end_console_abort(&m);
-                s.refresh(true);
+                s.refresh(true, Some(client));
                 console_answer(&s, client, id, p.line, r);
             }
             Call::GcodeBatch(p) => {
                 let r = self.console_batch(&m, &p, estop_seq);
                 self.end_console_abort(&m);
-                s.refresh(true);
+                s.refresh(true, Some(client));
                 batch_answer(&s, client, id, r);
             }
             Call::MachineHome(p) => {
@@ -3381,7 +3761,7 @@ impl CommandThread {
                     })
                     .collect();
                 let r = axes.and_then(|axes| self.typed(&m, Command::Home(axes)));
-                s.refresh(true);
+                s.refresh(true, Some(client));
                 s.respond(client, Some(id), r);
             }
             Call::MachineForceMove(p) => {
@@ -3398,7 +3778,7 @@ impl CommandThread {
                 } else {
                     self.typed(&m, Command::ForceMove([p.x, p.y, p.z], p.speed))
                 };
-                s.refresh(true);
+                s.refresh(true, Some(client));
                 s.respond(client, Some(id), r);
             }
             Call::MachineEnable | Call::MachineDisable => {
@@ -3407,7 +3787,7 @@ impl CommandThread {
                     _ => Command::Disable,
                 };
                 let r = self.typed(&m, c);
-                s.refresh(true);
+                s.refresh(true, Some(client));
                 s.respond(client, Some(id), r);
             }
             Call::MachineRecover => {
@@ -3493,7 +3873,7 @@ impl CommandThread {
                         o.push(Value::String(e));
                     }
                 }
-                s.refresh(true);
+                s.refresh(true, Some(client));
                 s.respond(client, Some(id), r);
             }
             Call::JobStart(p) => self.job(&m, client, id, &p.file, p.run.as_deref(), estop_seq),
@@ -3517,12 +3897,12 @@ impl CommandThread {
                             to_value(&convert::probe_at(p.x, p.y, &r, m.state().to_string()))
                         })
                 };
-                s.refresh(true);
+                s.refresh(true, Some(client));
                 s.respond(client, Some(id), r);
             }
             Call::HeaterCalibrate(p) => {
                 let r = self.calibrate(&m, &p, estop_seq);
-                s.refresh(true);
+                s.refresh(true, Some(client));
                 s.respond(client, Some(id), r);
             }
             // Reads and immediate commands never reach the queue.
@@ -3985,6 +4365,7 @@ impl CommandThread {
         s.gcode_offset.set_max_change(new.gcode_offset.max_change);
         *lock(&s.macros) = convert::macros(&new);
         *lock(&s.bed) = convert::bed(&new);
+        *lock(&s.statics) = Arc::new(model::Statics::of(Some(&new)));
         self.cfg = Some(new);
         {
             let mut c = lock(&s.config);
@@ -4457,7 +4838,7 @@ impl CommandThread {
                     l.starting = false;
                     l.job_file = None;
                 }
-                s.refresh(true);
+                s.refresh(true, Some(client));
                 return s.respond(client, Some(id), Err(e));
             }
         };
@@ -4553,7 +4934,7 @@ impl CommandThread {
         }
         // The console goes on from where the job left the modal state.
         self.it = report.interpreter;
-        s.refresh(true);
+        s.refresh(true, Some(client));
     }
 }
 

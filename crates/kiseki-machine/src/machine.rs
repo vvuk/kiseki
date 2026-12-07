@@ -516,6 +516,12 @@ pub struct Status {
     pub motor_position: [Option<f64>; 3],
     /// With a bed mesh in force, [`Machine::mesh_readout`].
     pub mesh_readout: Option<crate::MeshReadout>,
+    /// The toolhead limits in force ([`Machine::toolhead_limits`]), read
+    /// in the same look.
+    pub limits: ToolheadLimits,
+    /// The input shapers in force ([`Machine::shapers`]), read in the
+    /// same look.
+    pub shapers: Shapers,
 }
 
 /// Faulted release of one device.
@@ -1867,6 +1873,11 @@ impl Machine {
             // readout is for the position shown, also mid-move.
             motor_position: [0, 1, 2].map(|i| g.homed[i].then_some(live[i])),
             mesh_readout: g.mesh_readout_at(live),
+            limits: g.toolhead,
+            shapers: Shapers {
+                x: g.shaping.x,
+                y: g.shaping.y,
+            },
         }
     }
 

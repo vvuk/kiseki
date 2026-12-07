@@ -10,7 +10,17 @@
 // value elsewhere in the fixture must be a member.
 import { describe, expect, it } from 'vitest';
 import fixture from './fixture.json';
-import { ABORT_EFFECTS, ERROR_CODES, LEVELS, RELOAD_OUTCOMES, SESSIONS, SUMMARIES, TOPICS } from './types';
+import {
+  ABORT_EFFECTS,
+  ERROR_CODES,
+  FIELD_CLASSES,
+  KINDS,
+  LEVELS,
+  RELOAD_OUTCOMES,
+  SESSIONS,
+  SUMMARIES,
+  TOPICS,
+} from './types';
 
 const lists: Record<keyof typeof fixture.enums, readonly string[]> = {
   summary: SUMMARIES,
@@ -20,6 +30,8 @@ const lists: Record<keyof typeof fixture.enums, readonly string[]> = {
   level: LEVELS,
   reload_outcome: RELOAD_OUTCOMES,
   abort_effect: ABORT_EFFECTS,
+  kind: KINDS,
+  field_class: FIELD_CLASSES,
 };
 
 /** Which enum a key holds, wherever it appears in a message. */
@@ -32,6 +44,7 @@ const keys: Record<string, readonly string[]> = {
   topics: TOPICS,
   outcome: RELOAD_OUTCOMES,
   effect: ABORT_EFFECTS,
+  class: FIELD_CLASSES,
 };
 
 function walk(v: unknown, path: string, seen: string[]): void {
@@ -76,5 +89,46 @@ describe('enum values', () => {
     for (const p of ['.results.state.get.session', '.notifications.state.data.session']) {
       expect(seen, p).toContain(p);
     }
+  });
+});
+
+describe('object schemas', () => {
+  const schemas = fixture.results['objects.schema'].kinds as Record<
+    string,
+    { fields: { path: string; type: string; unit: string; class: string; enum: string[] | null }[] }
+  >;
+
+  it('cover every kind, every field with a unit and a class', () => {
+    expect(Object.keys(schemas).sort()).toEqual([...KINDS].sort());
+    for (const [kind, s] of Object.entries(schemas)) {
+      expect(s.fields.length, kind).toBeGreaterThan(0);
+      for (const f of s.fields) {
+        expect(f.unit, `${kind}.${f.path}`).not.toBe('');
+        expect(FIELD_CLASSES, `${kind}.${f.path}`).toContain(f.class);
+      }
+    }
+  });
+
+  it('list the fields of each kind instance', () => {
+    const paths = (v: unknown, prefix: string, out: string[]): string[] => {
+      if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+        for (const [k, x] of Object.entries(v)) {
+          const p = prefix === '' ? k : `${prefix}.${k}`;
+          out.push(p);
+          paths(x, p, out);
+        }
+      }
+      return out;
+    };
+    for (const [kind, inst] of Object.entries(fixture.kinds)) {
+      const want = schemas[kind].fields.map((f) => f.path).sort();
+      expect(paths(inst, '', []).sort(), kind).toEqual(want);
+    }
+  });
+
+  it('give enum values the instances use', () => {
+    const state = schemas.job.fields.find((f) => f.path === 'state');
+    expect(state?.enum).toContain(fixture.kinds.job.state);
+    expect(schemas.daemon.fields.find((f) => f.path === 'summary')?.enum).toEqual([...SUMMARIES]);
   });
 });

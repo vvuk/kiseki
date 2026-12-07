@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+pub mod objects;
 pub mod text;
 
 /// The API version in the [`Hello`]. 0: no compatibility promise.
@@ -78,7 +79,7 @@ pub enum Class {
 }
 
 /// The closed set of error codes; clients branch on these.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ErrorCode {
     /// Not JSON, not a request, or parameters of the wrong shape.
@@ -106,7 +107,7 @@ pub enum ErrorCode {
 }
 
 /// The client-facing summary of the daemon state (section 2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Summary {
     /// The config does not load; the API is up, nothing else.
@@ -143,7 +144,7 @@ impl std::fmt::Display for Summary {
 }
 
 /// An error answer.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ApiError {
     /// What kind.
     pub code: ErrorCode,
@@ -201,10 +202,19 @@ pub enum Topic {
     Console,
     /// [`JobStatus`] at the job's status interval while a job exists.
     Job,
+    /// [`objects::ObjectsDelta`]: changes of the connection's object
+    /// selection. Not taken by `subscribe`: `objects.subscribe` starts it.
+    Objects,
 }
 
 /// Every topic.
-pub const TOPICS: [Topic; 4] = [Topic::State, Topic::Event, Topic::Console, Topic::Job];
+pub const TOPICS: [Topic; 5] = [
+    Topic::State,
+    Topic::Event,
+    Topic::Console,
+    Topic::Job,
+    Topic::Objects,
+];
 
 /// `subscribe` / `unsubscribe` parameters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -468,11 +478,26 @@ pub enum Call {
     /// `gcode_offset.adjust` -> [`GcodeOffsetState`]: add to the live
     /// G-code offset (as `SET_GCODE_OFFSET Z_ADJUST=`).
     GcodeOffsetAdjust(GcodeOffsetParams),
+    /// `objects.list` -> [`objects::ObjectsListResult`]: every object id
+    /// with its kind, and the generation.
+    ObjectsList,
+    /// `objects.schema` -> [`objects::ObjectsSchemaResult`]: the fields of
+    /// each kind with type, unit and class, and the methods acting on it.
+    ObjectsSchema(objects::ObjectsSchemaParams),
+    /// `objects.get` -> [`objects::ObjectsGetResult`]: the selected fields
+    /// as of the last look.
+    ObjectsGet(objects::ObjectsGetParams),
+    /// `objects.subscribe` -> [`objects::ObjectsGetResult`]: replace this
+    /// connection's selection; answered with its full values, deltas
+    /// follow on topic `objects`.
+    ObjectsSubscribe(objects::ObjectsSubscribeParams),
+    /// `objects.unsubscribe` -> [`Ack`]: end the selection.
+    ObjectsUnsubscribe,
 }
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 36] = [
+pub const METHODS: [(&str, Class); 41] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -509,6 +534,11 @@ pub const METHODS: [(&str, Class); 36] = [
     ("macros.list", Class::Read),
     ("gcode_offset.set", Class::Immediate),
     ("gcode_offset.adjust", Class::Immediate),
+    ("objects.list", Class::Read),
+    ("objects.schema", Class::Read),
+    ("objects.get", Class::Read),
+    ("objects.subscribe", Class::Read),
+    ("objects.unsubscribe", Class::Read),
 ];
 
 impl Call {
@@ -551,6 +581,11 @@ impl Call {
             Self::MacrosList => "macros.list",
             Self::GcodeOffsetSet(_) => "gcode_offset.set",
             Self::GcodeOffsetAdjust(_) => "gcode_offset.adjust",
+            Self::ObjectsList => "objects.list",
+            Self::ObjectsSchema(_) => "objects.schema",
+            Self::ObjectsGet(_) => "objects.get",
+            Self::ObjectsSubscribe(_) => "objects.subscribe",
+            Self::ObjectsUnsubscribe => "objects.unsubscribe",
         }
     }
 
@@ -579,6 +614,9 @@ impl Call {
             Self::HeaterCalibrate(p) => serde_json::to_value(p),
             Self::ProbeAt(p) => serde_json::to_value(p),
             Self::GcodeOffsetSet(p) | Self::GcodeOffsetAdjust(p) => serde_json::to_value(p),
+            Self::ObjectsSchema(p) => serde_json::to_value(p),
+            Self::ObjectsGet(p) => serde_json::to_value(p),
+            Self::ObjectsSubscribe(p) => serde_json::to_value(p),
             _ => Ok(Value::Object(serde_json::Map::new())),
         };
         v.unwrap_or_else(|_| Value::Object(serde_json::Map::new()))
@@ -634,6 +672,11 @@ impl Call {
             "macros.list" => Self::MacrosList,
             "gcode_offset.set" => Self::GcodeOffsetSet(p(method, params)?),
             "gcode_offset.adjust" => Self::GcodeOffsetAdjust(p(method, params)?),
+            "objects.list" => Self::ObjectsList,
+            "objects.schema" => Self::ObjectsSchema(p(method, params)?),
+            "objects.get" => Self::ObjectsGet(p(method, params)?),
+            "objects.subscribe" => Self::ObjectsSubscribe(p(method, params)?),
+            "objects.unsubscribe" => Self::ObjectsUnsubscribe,
             other => {
                 return Err(ApiError::new(
                     ErrorCode::UnknownMethod,
@@ -729,6 +772,11 @@ pub struct Response {
     /// Why not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ApiError>,
+    /// The object model's sequence number when the answer was sent: the
+    /// answer was given in that state or a later one (absent from an
+    /// answer made outside the daemon's core).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
 }
 
 impl Response {
@@ -754,6 +802,8 @@ pub enum Notification {
     Console(ConsoleEntry),
     /// Job progress.
     Job(JobStatus),
+    /// Changes of the connection's object selection.
+    Objects(objects::ObjectsDelta),
 }
 
 impl Notification {
@@ -764,6 +814,7 @@ impl Notification {
             Self::Event(_) => Topic::Event,
             Self::Console(_) => Topic::Console,
             Self::Job(_) => Topic::Job,
+            Self::Objects(_) => Topic::Objects,
         }
     }
 }
@@ -1166,43 +1217,58 @@ pub struct ProbeAtResult {
 }
 
 /// Statistics of a bed mesh (of the zero-shifted grid), mm.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MeshStatsState {
     /// Lowest value.
+    #[schemars(extend("x-unit" = "mm"))]
     pub min: f64,
     /// Highest value.
+    #[schemars(extend("x-unit" = "mm"))]
     pub max: f64,
     /// max - min.
+    #[schemars(extend("x-unit" = "mm"))]
     pub range: f64,
     /// RMS distance from the least-squares plane.
+    #[schemars(extend("x-unit" = "mm"))]
     pub rms_from_plane: f64,
     /// Mean.
+    #[schemars(extend("x-unit" = "mm"))]
     pub mean: f64,
 }
 
 /// The bed mesh held.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MeshState {
     /// Lower grid corner, bed X/Y, mm.
+    #[schemars(extend("x-unit" = "mm"))]
     pub min: [f64; 2],
     /// Upper grid corner, mm.
+    #[schemars(extend("x-unit" = "mm"))]
     pub max: [f64; 2],
     /// Points along X and Y.
+    #[schemars(extend("x-unit" = "count"))]
     pub count: [u32; 2],
     /// Values, mm, one row per Y (`z[j][i]`, X index `i`), zero at
     /// `reference`.
+    #[schemars(extend("x-unit" = "mm"))]
     pub z: Vec<Vec<f64>>,
     /// The nozzle X/Y where the mesh is zero, mm.
+    #[schemars(extend("x-unit" = "mm"))]
     pub reference: [f64; 2],
     /// What was subtracted to make it zero there, mm.
+    #[schemars(extend("x-unit" = "mm"))]
     pub shift: f64,
     /// Fade start and end, logical Z, mm.
+    #[schemars(extend("x-unit" = "mm"))]
     pub fade: [f64; 2],
     /// Statistics.
+    #[schemars(extend("x-unit" = "mm"))]
     pub stats: MeshStatsState,
     /// In force now (false: held, but an axis is not homed).
+    #[schemars(extend("x-unit" = "none"))]
     pub active: bool,
     /// The CLI's `mesh show` text.
+    #[schemars(extend("x-unit" = "none"))]
     pub text: Vec<String>,
 }
 
@@ -1263,11 +1329,13 @@ pub struct MacrosResult {
 }
 
 /// A file in the G-code directory.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FileInfo {
     /// Name (one path component).
+    #[schemars(extend("x-unit" = "none"))]
     pub name: String,
     /// Size, bytes.
+    #[schemars(extend("x-unit" = "bytes"))]
     pub size: u64,
 }
 
@@ -1311,7 +1379,7 @@ pub struct JobStartResult {
 }
 
 /// The session part of the daemon state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Session {
     /// No machine.
@@ -1408,17 +1476,21 @@ pub struct FanState {
 
 /// Link counters of one device, host side, since the session's
 /// bring-up. A field is absent where the link cannot know it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct LinkCounters {
     /// Messages (datagrams) written to the link: client and priority
     /// (stop, alive) messages.
+    #[schemars(extend("x-unit" = "count"))]
     pub sent_messages: u64,
     /// Bytes of the client messages written (datagram bytes, before link
     /// framing; priority messages not counted).
+    #[schemars(extend("x-unit" = "bytes"))]
     pub sent_bytes: u64,
     /// Datagrams read from the device.
+    #[schemars(extend("x-unit" = "count"))]
     pub received_messages: u64,
     /// Bytes of those datagrams.
+    #[schemars(extend("x-unit" = "bytes"))]
     pub received_bytes: u64,
 }
 
@@ -1463,19 +1535,25 @@ pub struct MotorDiagnostics {
 
 /// The bed mesh correction where the toolhead stands
 /// (`diagnostics.mesh`): `motor_z - logical_z == mesh * fade`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MeshCorrection {
     /// Nozzle X, mm.
+    #[schemars(extend("x-unit" = "mm"))]
     pub x: f64,
     /// Nozzle Y, mm.
+    #[schemars(extend("x-unit" = "mm"))]
     pub y: f64,
     /// Logical Z (G-code, M114), mm.
+    #[schemars(extend("x-unit" = "mm"))]
     pub logical_z: f64,
     /// Motor-frame Z, mm.
+    #[schemars(extend("x-unit" = "mm"))]
     pub motor_z: f64,
     /// The mesh value at X/Y, mm.
+    #[schemars(extend("x-unit" = "mm"))]
     pub mesh: f64,
     /// The fade factor at the logical Z, 0..1.
+    #[schemars(extend("x-unit" = "fraction"))]
     pub fade: f64,
 }
 
@@ -1518,28 +1596,37 @@ pub struct Diagnostics {
 /// are the last target that settled during the run (readings minus the
 /// target once within 1 °C of it, until the target changed, only the
 /// run's readings).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct HeaterHold {
     /// Heater name.
+    #[schemars(extend("x-unit" = "none"))]
     pub name: String,
     /// The target held, °C (`null`: no target settled during the run).
+    #[schemars(extend("x-unit" = "degC"))]
     pub target: Option<f64>,
     /// Lowest reading minus the target, °C.
+    #[schemars(extend("x-unit" = "degC"))]
     pub min: Option<f64>,
     /// Highest reading minus the target, °C.
+    #[schemars(extend("x-unit" = "degC"))]
     pub max: Option<f64>,
     /// Readings counted.
+    #[schemars(extend("x-unit" = "count"))]
     pub samples: u64,
     /// Targets that settled during the run before this one.
     #[serde(default)]
+    #[schemars(extend("x-unit" = "count"))]
     pub earlier: u64,
     /// The target at the end settled during the run (`target` is it);
     /// false with `target_now` above 0: not reached by the end.
     #[serde(default)]
+    #[schemars(extend("x-unit" = "none"))]
     pub settled_now: bool,
     /// Temperature at the end, °C.
+    #[schemars(extend("x-unit" = "degC"))]
     pub temp: Option<f64>,
     /// Target at the end, °C.
+    #[schemars(extend("x-unit" = "degC"))]
     pub target_now: f64,
 }
 
@@ -1569,58 +1656,80 @@ pub struct LedState {
 }
 
 /// Job progress (`kiseki_gcode::job::JobStatus`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct JobStatus {
     /// File name.
+    #[schemars(extend("x-unit" = "none"))]
     pub name: String,
     /// `idle`, `running`, `pausing`, `paused`, `cancelling`, `done`,
     /// `cancelled`, `failed`; in `last_job` also `interrupted` (the daemon
     /// stopped while the job ran: restored from the job journal at start,
     /// never resumed).
+    #[schemars(extend(
+        "x-unit" = "none",
+        "enum" = ["idle", "running", "pausing", "paused", "cancelling", "done", "cancelled", "failed", "interrupted"]
+    ))]
     pub state: String,
     /// The job's identifier: new for every started job, unique across
     /// daemon restarts (it embeds the daemon's `instance`), `None` only in
     /// a record from before it existed.
     #[serde(default)]
+    #[schemars(extend("x-unit" = "none"))]
     pub id: Option<String>,
     /// Why, when `failed`.
+    #[schemars(extend("x-unit" = "none"))]
     pub reason: Option<String>,
     /// Lines executed (print time reached them).
+    #[schemars(extend("x-unit" = "count"))]
     pub line: u64,
     /// Lines read (handed to the machine; ahead of `line`).
+    #[schemars(extend("x-unit" = "count"))]
     pub read_line: u64,
     /// Lines in the file.
+    #[schemars(extend("x-unit" = "count"))]
     pub total_lines: Option<u64>,
     /// Bytes executed.
+    #[schemars(extend("x-unit" = "bytes"))]
     pub bytes: u64,
     /// Bytes in the file.
+    #[schemars(extend("x-unit" = "bytes"))]
     pub total_bytes: Option<u64>,
     /// Layer being printed.
+    #[schemars(extend("x-unit" = "count"))]
     pub layer: Option<u32>,
     /// Executed fraction, 0..1.
+    #[schemars(extend("x-unit" = "fraction"))]
     pub progress: Option<f64>,
     /// Z of the current layer, mm.
+    #[schemars(extend("x-unit" = "mm"))]
     pub z_mm: Option<f64>,
     /// Time since the start, s.
+    #[schemars(extend("x-unit" = "s"))]
     pub elapsed_s: f64,
     /// Of which paused, s.
+    #[schemars(extend("x-unit" = "s"))]
     pub paused_s: f64,
     /// Estimate of the time left, s.
+    #[schemars(extend("x-unit" = "s"))]
     pub remaining_s: Option<f64>,
     /// What the job waits for, as display text: `heating hotend` (an
     /// M109/M190), `waiting for sensor chamber` or `waiting for heater
     /// bed` (a `TEMPERATURE_WAIT`).
+    #[schemars(extend("x-unit" = "none"))]
     pub waiting: Option<String>,
     /// The object being printed (between its start and end marker as read
     /// so far).
     #[serde(default)]
+    #[schemars(extend("x-unit" = "none"))]
     pub current_object: Option<String>,
     /// Objects excluded, in file order.
     #[serde(default)]
+    #[schemars(extend("x-unit" = "none"))]
     pub excluded_objects: Vec<String>,
     /// Objects the file has named so far (0: no labels). Fetch
     /// `job.objects` when it changes.
     #[serde(default)]
+    #[schemars(extend("x-unit" = "count"))]
     pub object_count: u32,
 }
 
@@ -1698,62 +1807,81 @@ pub struct StateDoc {
 }
 
 /// A stationary eddy probe reading.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EddyReading {
     /// Mean sensor frequency, Hz (0 when every sample was far).
+    #[schemars(extend("x-unit" = "Hz"))]
     pub freq_hz: f64,
     /// Its standard deviation over the samples, Hz.
+    #[schemars(extend("x-unit" = "Hz"))]
     pub std_hz: f64,
     /// Error-free samples averaged.
+    #[schemars(extend("x-unit" = "count"))]
     pub samples: u32,
     /// Samples with an error.
+    #[schemars(extend("x-unit" = "count"))]
     pub errors: u32,
     /// Far (amplitude-high) samples.
+    #[schemars(extend("x-unit" = "count"))]
     pub far: u32,
     /// `height`, `below` (under the calibrated range), `above`, `far`
     /// (amplitude-high: no height) or `uncalibrated`.
+    #[schemars(extend("x-unit" = "none"))]
     pub at: String,
     /// The height through the calibration in force, mm (`at` = `height`).
+    #[schemars(extend("x-unit" = "mm"))]
     pub height_mm: Option<f64>,
     /// The reading as the CLI prints it.
+    #[schemars(extend("x-unit" = "none"))]
     pub text: String,
 }
 
 /// A calibration in force.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EddyCalibration {
     /// Points of the fit.
+    #[schemars(extend("x-unit" = "count"))]
     pub points: u32,
     /// Calibrated height range, mm.
+    #[schemars(extend("x-unit" = "mm"))]
     pub range_mm: [f64; 2],
     /// Its frequency range, Hz.
+    #[schemars(extend("x-unit" = "Hz"))]
     pub freq_hz: [f64; 2],
     /// Fit RMS, mm.
+    #[schemars(extend("x-unit" = "mm"))]
     pub rms_mm: f64,
     /// Largest residual, mm.
+    #[schemars(extend("x-unit" = "mm"))]
     pub max_residual_mm: f64,
 }
 
 /// An open calibration session.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EddySessionState {
     /// Made by the daemon at `eddy.start` (below 2^53: exact in a
     /// JavaScript number).
+    #[schemars(extend("x-unit" = "none"))]
     pub id: u64,
     /// The connection that started it.
+    #[schemars(extend("x-unit" = "none"))]
     pub started_by: u64,
     /// `open` or `sweeping` (an `eddy.accept` is running).
+    #[schemars(extend("x-unit" = "none"))]
     pub step: String,
 }
 
 /// Sweep progress while `eddy.accept` runs.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EddySweep {
     /// Points sampled so far.
+    #[schemars(extend("x-unit" = "count"))]
     pub index: u32,
     /// Points in total.
+    #[schemars(extend("x-unit" = "count"))]
     pub total: u32,
     /// The last sampled point's Z, mm above the accepted Z = 0.
+    #[schemars(extend("x-unit" = "mm"))]
     pub z: f64,
 }
 
@@ -1785,13 +1913,16 @@ pub struct EddyState {
 }
 
 /// The outcome of the last `eddy.accept`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EddyLastResult {
     /// The file was written and the map is in force.
+    #[schemars(extend("x-unit" = "none"))]
     pub ok: bool,
     /// The report (ok) or why not.
+    #[schemars(extend("x-unit" = "none"))]
     pub message: String,
     /// The new calibration (ok).
+    #[schemars(extend("x-unit" = "mixed"))]
     pub calibration: Option<EddyCalibration>,
 }
 
@@ -2050,6 +2181,18 @@ mod tests {
                 y: None,
                 z: Some(-0.02),
             }),
+            Call::ObjectsList,
+            Call::ObjectsSchema(objects::ObjectsSchemaParams {
+                kinds: Some(vec![objects::Kind::Heater]),
+            }),
+            Call::ObjectsGet(objects::ObjectsGetParams {
+                select: [("heaters.bed".to_string(), Some(vec!["temp".to_string()]))].into(),
+            }),
+            Call::ObjectsSubscribe(objects::ObjectsSubscribeParams {
+                select: [("*".to_string(), None)].into(),
+                min_interval_s: Some(1.0),
+            }),
+            Call::ObjectsUnsubscribe,
         ];
         assert_eq!(calls.len(), METHODS.len());
         for (c, (name, class)) in calls.iter().zip(METHODS) {
@@ -2065,6 +2208,7 @@ mod tests {
             id: Some(7),
             result: None,
             error: Some(ApiError::state(Summary::Printing, "printing")),
+            seq: None,
         });
         let line = r.to_line();
         assert_eq!(

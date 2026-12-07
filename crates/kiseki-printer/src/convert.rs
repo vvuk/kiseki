@@ -13,15 +13,26 @@ fn finite(v: f64) -> Option<f64> {
     v.is_finite().then_some(v)
 }
 
+/// The word of a machine state in the object model (`machine.state`): the
+/// one string per variant, so the schema's enum can be checked against the
+/// variants that actually produce it.
+pub(crate) fn machine_state_word(state: &State) -> &'static str {
+    match state {
+        State::Disconnected => "disconnected",
+        State::Connected => "connected",
+        State::Configured => "configured",
+        State::Ready => "ready",
+        State::Faulted(_) => "faulted",
+        State::Shutdown => "shutdown",
+    }
+}
+
 pub(crate) fn machine_state(s: &Status) -> MachineState {
-    let (state, reason) = match &s.state {
-        State::Disconnected => ("disconnected", None),
-        State::Connected => ("connected", None),
-        State::Configured => ("configured", None),
-        State::Ready => ("ready", None),
-        State::Faulted(r) => ("faulted", Some(r.clone())),
-        State::Shutdown => ("shutdown", None),
+    let reason = match &s.state {
+        State::Faulted(r) => Some(r.clone()),
+        _ => None,
     };
+    let state = machine_state_word(&s.state);
     MachineState {
         state: state.into(),
         reason,
@@ -455,4 +466,91 @@ pub(crate) fn macros(c: &kiseki_config::PrinterConfig) -> Vec<kiseki_api::MacroI
         .collect();
     v.sort_by(|a, b| a.name.cmp(&b.name));
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::machine_state_word;
+    use kiseki_api::objects::{self, Kind};
+    use kiseki_config::ShaperKind;
+    use kiseki_gcode::job::JobState;
+    use kiseki_machine::State;
+    use std::collections::BTreeSet;
+
+    /// The enum values the schema serves for a field.
+    fn values(kind: Kind, path: &str) -> BTreeSet<String> {
+        objects::kind_schema(kind)
+            .fields
+            .iter()
+            .find(|f| f.path == path)
+            .unwrap_or_else(|| panic!("{kind:?} has no field {path}"))
+            .values
+            .clone()
+            .unwrap_or_else(|| panic!("{kind:?}.{path} has no enum"))
+            .into_iter()
+            .collect()
+    }
+
+    /// The enum lists in the schema cannot drift from the Rust values that
+    /// produce them (review finding 6): every variant of the source enum is
+    /// enumerated, and a new variant is a compile error that changes the
+    /// set below.
+    #[test]
+    fn schema_enums_are_the_values_their_fields_produce() {
+        let states = [
+            State::Disconnected,
+            State::Connected,
+            State::Configured,
+            State::Ready,
+            State::Faulted("x".into()),
+            State::Shutdown,
+        ];
+        let machine: BTreeSet<String> = states
+            .iter()
+            .map(|s| machine_state_word(s).to_string())
+            .collect();
+        assert_eq!(values(Kind::Machine, "state"), machine);
+
+        let shaper: BTreeSet<String> = ShaperKind::ALL
+            .iter()
+            .map(|(k, _)| (*k).name().to_string())
+            .chain(std::iter::once("none".to_string()))
+            .collect();
+        assert_eq!(values(Kind::Shaper, "x.type"), shaper);
+
+        let jobs = [
+            JobState::Idle,
+            JobState::Running,
+            JobState::Pausing,
+            JobState::Paused,
+            JobState::Cancelling,
+            JobState::Done,
+            JobState::Cancelled,
+            JobState::Failed("x".into()),
+        ];
+        let job: BTreeSet<String> = jobs
+            .iter()
+            .map(|s| s.word().to_string())
+            .chain(std::iter::once("none".to_string()))
+            .collect();
+        assert_eq!(values(Kind::Job, "state"), job);
+
+        // `last_job`'s status state: the job words plus `interrupted`
+        // (never resumed), not `none` (the status is null without a job).
+        let report: BTreeSet<String> = jobs
+            .iter()
+            .map(|s| s.word().to_string())
+            .chain(std::iter::once("interrupted".to_string()))
+            .collect();
+        assert_eq!(values(Kind::JobReport, "status.state"), report);
+
+        let heater: BTreeSet<String> = [
+            "bang-bang".to_string(),
+            "model".to_string(),
+            "calibration".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(values(Kind::Heater, "control"), heater);
+    }
 }

@@ -27,6 +27,7 @@ pub mod core;
 mod eddy;
 pub mod files;
 pub mod journal;
+mod model;
 pub mod oneshot;
 pub mod server;
 

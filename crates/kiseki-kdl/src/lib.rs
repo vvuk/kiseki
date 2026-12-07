@@ -660,15 +660,21 @@ pub fn ranged_nonzero(ctx: &mut Ctx<'_>, c: &KdlNode, lo: f64, hi: f64) -> Optio
     Some(v)
 }
 
-/// Names may not contain `.`, `:` or `@`, which the reference syntax uses.
+/// Names may not contain `.`, `:` or `@`, which the reference syntax uses,
+/// nor `"` or a control character: a name is part of an API object id
+/// (`heaters.bed`) and of a macro name (`printer.heaters.bed.temp`),
+/// where a `.` would split it and a quote or control character could not
+/// be written (`docs/api-object-model-proposal.md` section 3.1).
 pub fn name_arg(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<String> {
     let e = arg(ctx, node, 0, "a name")?;
     let s = v_str(ctx, e)?;
-    if s.is_empty() || s.contains(['.', ':', '@']) {
+    if s.is_empty() || s.contains(['.', ':', '@', '"']) || s.chars().any(char::is_control) {
         ctx.err_help(
             e.span().offset(),
-            format!("invalid name `{s}`"),
-            Some("names are non-empty and may not contain `.`, `:` or `@`"),
+            format!("invalid name `{}`", s.escape_debug()),
+            Some(
+                "names are non-empty and may not contain `.`, `:`, `@`, `\"` or control characters",
+            ),
         );
         return None;
     }
@@ -887,6 +893,25 @@ mod tests {
     }
 
     use super::*;
+
+    /// A name is refused with `.`, `:`, `@`, `"` or a control character in
+    /// it (it becomes part of an API object id and a macro name).
+    #[test]
+    fn names_refuse_separators_quotes_and_control_characters() {
+        let src =
+            "a \"ok_name-1\"\nb \"x.y\"\nc \"q\\\"t\"\nd \"tab\\there\"\ne \"nl\\nx\"\nf \"\"\n";
+        let mut ctx = Ctx::new(Path::new("t.kdl"), src);
+        let doc = parse_document(&mut ctx).expect("parses");
+        let got: Vec<Option<String>> = doc.nodes().iter().map(|n| name_arg(&mut ctx, n)).collect();
+        assert_eq!(got[0].as_deref(), Some("ok_name-1"));
+        assert!(got[1..].iter().all(Option::is_none), "{got:?}");
+        assert_eq!(ctx.errors.len(), 5);
+        assert!(
+            ctx.errors[2].message.contains("tab\\there"),
+            "{}",
+            ctx.errors[2].message
+        );
+    }
 
     /// Multi-line and raw multi-line strings (macro bodies): parsed by the
     /// kdl crate with the common indentation removed, one line per source

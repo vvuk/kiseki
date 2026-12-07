@@ -8,6 +8,7 @@
 import { ReconnectingSocket, type Link, type SocketLike } from '../socket';
 import {
   API_VERSION,
+  TOPICS,
   WS_PATH,
   type ApiError,
   type ErrorCode,
@@ -54,7 +55,7 @@ export function parseMessage(text: string): ServerMessage | null {
   const o = v as { type?: unknown; topic?: unknown; id?: unknown; data?: unknown };
   if (o.type === 'hello') return v as Hello;
   if (typeof o.topic === 'string') {
-    return ['state', 'event', 'console', 'job'].includes(o.topic) && typeof o.data === 'object' && o.data !== null
+    return (TOPICS as readonly string[]).includes(o.topic) && typeof o.data === 'object' && o.data !== null
       ? (v as Notification)
       : null;
   }

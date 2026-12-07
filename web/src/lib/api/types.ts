@@ -46,7 +46,7 @@ export const ERROR_CODES = [
   'too-large',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
-export const TOPICS = ['state', 'event', 'console', 'job'] as const;
+export const TOPICS = ['state', 'event', 'console', 'job', 'objects'] as const;
 export type Topic = (typeof TOPICS)[number];
 export const SESSIONS = ['none', 'connecting', 'up', 'closing'] as const;
 export type Session = (typeof SESSIONS)[number];
@@ -56,6 +56,33 @@ export const RELOAD_OUTCOMES = ['unchanged', 'invalid', 'reloaded'] as const;
 export type ReloadOutcome = (typeof RELOAD_OUTCOMES)[number];
 export const ABORT_EFFECTS = ['nothing', 'signalled', 'not-abortable'] as const;
 export type AbortEffect = (typeof ABORT_EFFECTS)[number];
+/** The kinds of the object model (`objects.schema`). */
+export const KINDS = [
+  'daemon',
+  'config',
+  'machine',
+  'motion',
+  'toolhead',
+  'shaper',
+  'gcode_offset',
+  'heater',
+  'fan',
+  'sensor',
+  'led',
+  'device',
+  'stepper',
+  'job',
+  'job_report',
+  'files',
+  'mesh',
+  'eddy_calibration',
+  'probe',
+  'sim',
+] as const;
+export type Kind = (typeof KINDS)[number];
+/** The class of an object field. */
+export const FIELD_CLASSES = ['live', 'static', 'diagnostic', 'macro-only', 'reserved'] as const;
+export type FieldClass = (typeof FIELD_CLASSES)[number];
 
 export interface Hello {
   type: 'hello';
@@ -76,6 +103,8 @@ export interface Response {
   id: N;
   result?: unknown;
   error?: ApiError;
+  /** The object model's sequence number when the answer was sent. */
+  seq?: number;
 }
 
 export interface ConfigState {
@@ -370,7 +399,8 @@ export type Notification =
   | { topic: 'state'; data: StateDoc }
   | { topic: 'event'; data: Event }
   | { topic: 'console'; data: ConsoleEntry }
-  | { topic: 'job'; data: JobStatus };
+  | { topic: 'job'; data: JobStatus }
+  | { topic: 'objects'; data: ObjectsDelta };
 
 export type ServerMessage = Hello | Response | Notification;
 
@@ -611,6 +641,241 @@ export interface JobStartResult {
   total_lines: N;
 }
 
+// The object model (docs/api-object-model-proposal.md). Per-kind types,
+// checked against one full instance of each kind in fixture.json.
+
+export interface Axes3 {
+  x: number;
+  y: number;
+  z: number;
+}
+export interface Axes3Opt {
+  x: N;
+  y: N;
+  z: N;
+}
+export interface Axes4Opt extends Axes3Opt {
+  e: N;
+}
+export interface AxesBool {
+  x: boolean;
+  y: boolean;
+  z: boolean;
+}
+export interface DaemonObj {
+  summary: Summary;
+  session: Session;
+  last_error: S;
+  queue_running: S;
+  queue_pending: number;
+  estop_latched: boolean;
+  instance: string;
+  version: string;
+  started_wall: N;
+}
+export interface AxisRange {
+  min: N;
+  max: N;
+}
+export interface ConfigObj {
+  ok: boolean;
+  file: string;
+  errors: string[];
+  axes: { x: AxisRange; y: AxisRange; z: AxisRange };
+  kinematics: { max_velocity: N; max_accel: N; square_corner_velocity: N };
+}
+export interface MachineObj {
+  state: S;
+  reason: S;
+  release_in_s: N;
+  fault_released: boolean | null;
+  age_s: number;
+  lock_hold_max_s: N;
+  clock_samples: N;
+  motor_position: Axes3Opt;
+  mesh_correction: MeshCorrection | null;
+}
+export interface MotionObj {
+  velocity: N;
+  accel: N;
+  square_corner_velocity: N;
+  /** Macros only: `null` here. */
+  last_move: { cruise: N };
+}
+export interface ToolheadObj {
+  id: S;
+  name: S;
+  active: boolean;
+  /** Macros only: `null` here. */
+  position: Axes4Opt;
+  live_position: Axes3Opt;
+  homed: AxesBool;
+  filament_diameter: N;
+  nozzle_diameter: N;
+  heater: S;
+  part_fan: S;
+  offset: Axes3;
+}
+export interface ShaperAxis {
+  type: S;
+  frequency: N;
+  damping: N;
+}
+export interface ShaperObj {
+  x: ShaperAxis;
+  y: ShaperAxis;
+}
+export type GcodeOffsetObj = Axes3;
+export interface HeaterObj {
+  temp: N;
+  target: N;
+  duty: N;
+  control: S;
+  max_target: N;
+  c_per_code: N;
+}
+export interface FanObj {
+  duty: N;
+  forced: boolean | null;
+}
+export interface SensorObj {
+  temp: N;
+  fault: S;
+}
+export interface LedObj {
+  kind: string;
+  brightness: N;
+  colors: [number, number, number, number][] | null;
+}
+export interface DeviceObj {
+  board: string;
+  link_failed: S;
+  drivers_unreleased: boolean | null;
+  clock_ppm: N;
+  clock_uncertainty_us: N;
+  clock_samples: N;
+  link: LinkCounters | null;
+}
+export interface StepperObj {
+  device: S;
+  index: N;
+  usteps: N;
+  mm: N;
+}
+/** `state` is `none` without a job; every other field is then `null`. */
+export interface JobObj {
+  state: string;
+  name: S;
+  id: S;
+  reason: S;
+  line: N;
+  read_line: N;
+  total_lines: N;
+  bytes: N;
+  total_bytes: N;
+  layer: N;
+  progress: N;
+  z_mm: N;
+  elapsed_s: N;
+  paused_s: N;
+  remaining_s: N;
+  waiting: S;
+  current_object: S;
+  excluded_objects: string[] | null;
+  object_count: N;
+}
+export interface JobReportObj {
+  status: JobStatus | null;
+  output: string[] | null;
+  heaters: HeaterHold[] | null;
+}
+export interface FilesObj {
+  dir: string;
+  files: FileInfo[] | null;
+}
+export interface MeshObj {
+  mesh: MeshState | null;
+  age_s: number;
+}
+export interface EddyCalibrationObj {
+  probe: S;
+  problem: S;
+  calibrated: EddyCalibration | null;
+  uncalibrated: S;
+  session: EddySessionState | null;
+  last_reading: EddyReading | null;
+  last_reading_t_s: N;
+  sweep: EddySweep | null;
+  last_result: EddyLastResult | null;
+  closed: S;
+}
+export interface ProbeObj {
+  kind: string;
+}
+export interface SimObj {
+  toolhead: Axes3 | null;
+  can_bus_frames: N;
+}
+/** The fields of each kind. */
+export interface ObjectKinds {
+  daemon: DaemonObj;
+  config: ConfigObj;
+  machine: MachineObj;
+  motion: MotionObj;
+  toolhead: ToolheadObj;
+  shaper: ShaperObj;
+  gcode_offset: GcodeOffsetObj;
+  heater: HeaterObj;
+  fan: FanObj;
+  sensor: SensorObj;
+  led: LedObj;
+  device: DeviceObj;
+  stepper: StepperObj;
+  job: JobObj;
+  job_report: JobReportObj;
+  files: FilesObj;
+  mesh: MeshObj;
+  eddy_calibration: EddyCalibrationObj;
+  probe: ProbeObj;
+  sim: SimObj;
+}
+/** One field or member of a kind (`objects.schema`). */
+export interface FieldSchema {
+  path: string;
+  type: string;
+  nullable: boolean;
+  items: S;
+  enum: string[] | null;
+  unit: string;
+  class: FieldClass;
+  doc: string;
+}
+export interface KindSchema {
+  fields: FieldSchema[];
+  methods: { method: string; param: S }[];
+}
+/** `{id: null | [field path]}`; the id `*` is every object. */
+export type Selection = Record<string, string[] | null>;
+/** An object's selected fields as JSON (see `ObjectKinds` for each kind). */
+export type ObjectValue = Record<string, unknown>;
+export interface ObjectsListResult {
+  generation: number;
+  objects: { id: string; kind: Kind }[];
+}
+export interface ObjectsGetResult {
+  seq: number;
+  generation: number;
+  objects: Record<string, ObjectValue>;
+}
+export interface ObjectsDelta {
+  seq: number;
+  generation: number;
+  /** By id, the changed fields (a structured field: its changed members). */
+  changed: Record<string, ObjectValue>;
+  added: string[];
+  removed: string[];
+}
+
 /** Every method: its parameters and its result. */
 export interface Methods {
   'state.get': { params: Empty; result: StateDoc };
@@ -657,6 +922,12 @@ export interface Methods {
   'gcode_offset.set': { params: { x?: number; y?: number; z?: number }; result: GcodeOffsetState };
   /** Add to the live G-code offset (mm per axis, at most max-change each). */
   'gcode_offset.adjust': { params: { x?: number; y?: number; z?: number }; result: GcodeOffsetState };
+  'objects.list': { params: Empty; result: ObjectsListResult };
+  'objects.schema': { params: { kinds?: Kind[] }; result: { kinds: Partial<Record<Kind, KindSchema>> } };
+  'objects.get': { params: { select: Selection }; result: ObjectsGetResult };
+  /** Replaces this connection's selection; deltas follow on topic `objects`. */
+  'objects.subscribe': { params: { select: Selection; min_interval_s?: number }; result: ObjectsGetResult };
+  'objects.unsubscribe': { params: Empty; result: Ack };
 }
 export type Method = keyof Methods;
 

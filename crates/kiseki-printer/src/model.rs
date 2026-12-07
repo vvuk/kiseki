@@ -1,0 +1,691 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The object model from the publisher's look
+//! (`docs/api-object-model-proposal.md` section 3.4): one builder per
+//! kind, from the same look the state document comes from. The state
+//! document is then a view of the model ([`kiseki_api::objects::Model::state_doc`]).
+
+use crate::convert;
+use kiseki_api::objects::{
+    Axes3, Axes3Opt, Axes4Opt, AxesBool, AxisRange, ConfigAxes, ConfigObj, DaemonObj, DeviceObj,
+    EddyCalibrationObj, FanObj, FilesObj, GcodeOffsetObj, HeaterObj, JobObj, JobReportObj,
+    KinematicsLimits, LastMove, LedObj, MachineObj, MeshObj, MotionObj, Object, ProbeObj,
+    SensorObj, ShaperAxis, ShaperObj, SimObj, StepperObj, TOOLHEAD_VIEW, ToolheadObj,
+};
+use kiseki_api::{ConfigState, EddyState, FileInfo, JobReport, JobStatus, Session, Summary};
+use kiseki_config::PrinterConfig;
+use kiseki_machine::{FanStatus, Status};
+use std::time::Duration;
+
+/// What the config fixes for a generation: the names of every collection
+/// and the static fields.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Statics {
+    pub axes: Option<ConfigAxes>,
+    pub kinematics: Option<KinematicsLimits>,
+    /// (name, max target).
+    pub heaters: Vec<(String, f64)>,
+    pub fans: Vec<String>,
+    pub sensors: Vec<String>,
+    /// (name, `led` or `neopixel`).
+    pub leds: Vec<(String, &'static str)>,
+    /// (name, board id).
+    pub devices: Vec<(String, String)>,
+    /// (name, device name, motor index).
+    pub steppers: Vec<(String, String, u8)>,
+    pub toolheads: Vec<ToolheadStatic>,
+    /// The tool selected (`None`: every tool docked). Always toolhead 0
+    /// until tool changing exists.
+    pub active: Option<usize>,
+    /// The eddy probe's name.
+    pub eddy_probe: Option<String>,
+}
+
+/// The static fields of one toolhead.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ToolheadStatic {
+    pub filament_diameter: Option<f64>,
+    pub nozzle_diameter: Option<f64>,
+    /// Heater name.
+    pub heater: Option<String>,
+    /// Part fan name.
+    pub part_fan: Option<String>,
+}
+
+impl Statics {
+    /// From a loaded config; `None`: the config did not load (no
+    /// collections; toolhead 0 still exists).
+    pub fn of(cfg: Option<&PrinterConfig>) -> Self {
+        let Some(c) = cfg else {
+            return Self {
+                toolheads: vec![ToolheadStatic::default()],
+                active: Some(0),
+                ..Self::default()
+            };
+        };
+        let range = |name: &str| {
+            c.axes
+                .iter()
+                .find(|a| a.axis.name() == name)
+                .map_or(AxisRange::default(), |a| AxisRange {
+                    min: Some(a.min),
+                    max: Some(a.max),
+                })
+        };
+        let k = &c.kinematics;
+        let part = c
+            .fans
+            .iter()
+            .find(|f| f.name == "part")
+            .map(|f| f.name.clone());
+        Self {
+            axes: Some(ConfigAxes {
+                x: range("x"),
+                y: range("y"),
+                z: range("z"),
+            }),
+            kinematics: Some(KinematicsLimits {
+                max_velocity: Some(k.max_velocity),
+                max_accel: Some(k.max_accel),
+                square_corner_velocity: Some(k.square_corner_velocity),
+            }),
+            heaters: c
+                .heaters
+                .iter()
+                .map(|h| (h.name.clone(), h.max_target))
+                .collect(),
+            fans: c.fans.iter().map(|f| f.name.clone()).collect(),
+            sensors: c.sensors.iter().map(|s| s.name.clone()).collect(),
+            leds: c
+                .leds
+                .iter()
+                .map(|l| (l.name.clone(), "led"))
+                .chain(c.neopixels.iter().map(|n| (n.name.clone(), "neopixel")))
+                .collect(),
+            devices: c
+                .devices
+                .iter()
+                .map(|d| (d.name.clone(), d.board.id.clone()))
+                .collect(),
+            steppers: c
+                .steppers
+                .iter()
+                .map(|s| {
+                    let dev = c
+                        .devices
+                        .get(s.motor.device)
+                        .map_or_else(String::new, |d| d.name.clone());
+                    (s.name.clone(), dev, s.motor.index)
+                })
+                .collect(),
+            toolheads: vec![ToolheadStatic {
+                filament_diameter: c.extruder.as_ref().map(|e| e.filament_diameter),
+                nozzle_diameter: c.extruder.as_ref().map(|e| e.nozzle_diameter),
+                heater: c.extruder.as_ref().and_then(|e| e.heater.clone()),
+                part_fan: part,
+            }],
+            active: Some(0),
+            eddy_probe: c.eddy_probe.as_ref().map(|p| p.name.clone()),
+        }
+    }
+}
+
+/// The publisher's look at the machine, as the model needs it.
+pub(crate) struct Look<'a> {
+    pub status: &'a Status,
+    pub fans: &'a [FanStatus],
+    pub lock_hold: Duration,
+    /// Seconds since the look.
+    pub age_s: f64,
+    pub sim: Option<convert::SimDiag>,
+}
+
+/// What the daemon itself knows, read at the same moment.
+pub(crate) struct DaemonPart {
+    pub summary: Summary,
+    pub session: Session,
+    pub last_error: Option<String>,
+    pub queue_running: Option<String>,
+    pub queue_pending: u32,
+    pub estop_latched: bool,
+    pub instance: String,
+    pub version: String,
+    pub started_wall: Option<f64>,
+    pub config: ConfigState,
+    pub job: Option<JobStatus>,
+    pub last_job: Option<JobReport>,
+    pub gcode_offset: [f64; 3],
+    pub files_dir: String,
+    pub files: Option<Vec<FileInfo>>,
+    pub eddy: Option<EddyState>,
+}
+
+/// Names of a collection: those the machine reports, in its order, then
+/// the config's it does not.
+fn names<'a>(
+    status: impl Iterator<Item = &'a str>,
+    config: impl Iterator<Item = &'a str>,
+) -> Vec<String> {
+    let mut v: Vec<String> = status.map(String::from).collect();
+    for n in config {
+        if !v.iter().any(|x| x == n) {
+            v.push(n.to_string());
+        }
+    }
+    v
+}
+
+/// `daemon`.
+pub(crate) fn daemon(d: &DaemonPart) -> DaemonObj {
+    DaemonObj {
+        summary: d.summary,
+        session: d.session,
+        last_error: d.last_error.clone(),
+        queue_running: d.queue_running.clone(),
+        queue_pending: d.queue_pending,
+        estop_latched: d.estop_latched,
+        instance: d.instance.clone(),
+        version: d.version.clone(),
+        started_wall: d.started_wall,
+    }
+}
+
+/// `config`.
+pub(crate) fn config(s: &Statics, d: &DaemonPart) -> ConfigObj {
+    ConfigObj {
+        ok: d.config.ok,
+        file: d.config.file.clone(),
+        errors: d.config.errors.clone(),
+        axes: s.axes.unwrap_or_default(),
+        kinematics: s.kinematics.unwrap_or_default(),
+    }
+}
+
+/// `machine`.
+pub(crate) fn machine(look: Option<&Look<'_>>) -> MachineObj {
+    let Some(l) = look else {
+        return MachineObj {
+            state: None,
+            reason: None,
+            release_in_s: None,
+            fault_released: None,
+            age_s: 0.0,
+            lock_hold_max_s: None,
+            clock_samples: None,
+            motor_position: Axes3Opt::default(),
+            mesh_correction: None,
+        };
+    };
+    let m = convert::machine_state(l.status);
+    let d = convert::diagnostics(l.status, l.sim);
+    MachineObj {
+        state: Some(m.state),
+        reason: m.reason,
+        release_in_s: m.release_in_s,
+        fault_released: Some(m.fault_released),
+        age_s: l.age_s,
+        lock_hold_max_s: Some(l.lock_hold.as_secs_f64()),
+        clock_samples: Some(d.clock_samples),
+        motor_position: Axes3Opt::from_array(d.motor_position),
+        mesh_correction: d.mesh,
+    }
+}
+
+/// `motion`: the limits in force.
+pub(crate) fn motion(look: Option<&Look<'_>>) -> MotionObj {
+    let lim = look.map(|l| l.status.limits);
+    MotionObj {
+        velocity: lim.map(|l| l.velocity),
+        accel: lim.map(|l| l.accel),
+        square_corner_velocity: lim.map(|l| l.square_corner_velocity),
+        last_move: LastMove { cruise: None },
+    }
+}
+
+/// `toolheads.t<n>`.
+pub(crate) fn toolhead(s: &Statics, n: usize, look: Option<&Look<'_>>) -> ToolheadObj {
+    let st = s.toolheads.get(n).cloned().unwrap_or_default();
+    let m = look.map(|l| convert::machine_state(l.status));
+    ToolheadObj {
+        id: Some(format!("toolheads.t{n}")),
+        name: None,
+        active: s.active == Some(n),
+        position: Axes4Opt::default(),
+        live_position: m
+            .as_ref()
+            .map_or(Axes3Opt::default(), |m| Axes3Opt::from_array(m.position)),
+        homed: m
+            .as_ref()
+            .map_or(AxesBool::default(), |m| AxesBool::from_array(m.homed)),
+        filament_diameter: st.filament_diameter,
+        nozzle_diameter: st.nozzle_diameter,
+        heater: st.heater.map(|h| format!("heaters.{h}")),
+        part_fan: st.part_fan.map(|f| format!("fans.{f}")),
+        offset: Axes3::default(),
+    }
+}
+
+/// `shaper`.
+pub(crate) fn shaper(look: Option<&Look<'_>>) -> ShaperObj {
+    let axis = |sh: Option<Option<kiseki_config::ShaperConfig>>| match sh {
+        None => ShaperAxis::default(),
+        Some(None) => ShaperAxis {
+            kind: Some("none".into()),
+            frequency: None,
+            damping: None,
+        },
+        Some(Some(c)) => ShaperAxis {
+            kind: Some(c.kind.name().into()),
+            frequency: Some(c.frequency),
+            damping: Some(c.damping),
+        },
+    };
+    let sh = look.map(|l| l.status.shapers);
+    ShaperObj {
+        x: axis(sh.map(|s| s.x)),
+        y: axis(sh.map(|s| s.y)),
+    }
+}
+
+/// `heaters.<name>`.
+pub(crate) fn heater(s: &Statics, name: &str, look: Option<&Look<'_>>) -> HeaterObj {
+    let h = look.and_then(|l| l.status.heaters.iter().find(|h| h.name == name));
+    let w = h.map(convert::heater);
+    let c_per_code = look.and_then(|l| {
+        convert::diagnostics(l.status, None)
+            .heaters
+            .into_iter()
+            .find(|d| d.name == name)
+            .and_then(|d| d.c_per_code)
+    });
+    HeaterObj {
+        temp: w.as_ref().and_then(|w| w.temp),
+        target: w.as_ref().map(|w| w.target),
+        duty: w.as_ref().map(|w| w.duty),
+        control: w.and_then(|w| w.control),
+        max_target: s.heaters.iter().find(|(n, _)| n == name).map(|(_, m)| *m),
+        c_per_code,
+    }
+}
+
+/// `fans.<name>`.
+pub(crate) fn fan(name: &str, look: Option<&Look<'_>>) -> FanObj {
+    let f = look.and_then(|l| l.fans.iter().find(|f| f.name == name));
+    FanObj {
+        duty: f.map(|f| convert::fan(f).duty),
+        forced: f.map(|f| f.forced),
+    }
+}
+
+/// `sensors.<name>`.
+pub(crate) fn sensor(name: &str, look: Option<&Look<'_>>) -> SensorObj {
+    let t = look
+        .and_then(|l| l.status.sensors.iter().find(|t| t.name == name))
+        .map(convert::sensor);
+    SensorObj {
+        temp: t.as_ref().and_then(|t| t.temp),
+        fault: t.and_then(|t| t.fault),
+    }
+}
+
+/// `leds.<name>`.
+pub(crate) fn led(s: &Statics, name: &str, look: Option<&Look<'_>>) -> LedObj {
+    let l = look.and_then(|l| convert::leds(l.status).into_iter().find(|x| x.name == name));
+    let kind = l.as_ref().map_or_else(
+        || {
+            s.leds
+                .iter()
+                .find(|(n, _)| n == name)
+                .map_or("led", |(_, k)| *k)
+                .to_string()
+        },
+        |l| l.kind.clone(),
+    );
+    LedObj {
+        kind,
+        brightness: l.as_ref().and_then(|l| l.brightness),
+        colors: l.map(|l| l.colors),
+    }
+}
+
+/// `devices.<name>`.
+pub(crate) fn device(s: &Statics, name: &str, look: Option<&Look<'_>>) -> DeviceObj {
+    let st = look.and_then(|l| l.status.devices.iter().find(|d| d.name == name));
+    let diag = look.and_then(|l| {
+        convert::diagnostics(l.status, None)
+            .devices
+            .into_iter()
+            .find(|d| d.name == name)
+    });
+    DeviceObj {
+        board: st.map(|d| d.board.clone()).unwrap_or_else(|| {
+            s.devices
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, b)| b.clone())
+                .unwrap_or_default()
+        }),
+        link_failed: st.and_then(|d| d.link_failed.clone()),
+        drivers_unreleased: look
+            .filter(|_| st.is_some())
+            .map(|l| l.status.unreleased.iter().any(|u| u == name)),
+        clock_ppm: diag.as_ref().map(|d| d.clock_ppm),
+        clock_uncertainty_us: diag.as_ref().map(|d| d.clock_uncertainty_us),
+        clock_samples: diag.as_ref().map(|d| d.clock_samples),
+        link: diag.map(|d| d.link),
+    }
+}
+
+/// `steppers.<name>`.
+pub(crate) fn stepper(s: &Statics, name: &str, look: Option<&Look<'_>>) -> StepperObj {
+    let m = look.and_then(|l| l.status.motors.iter().find(|m| m.stepper == name));
+    let cfg = s.steppers.iter().find(|(n, _, _)| n == name);
+    StepperObj {
+        device: m
+            .map(|m| m.device.clone())
+            .or_else(|| cfg.map(|c| c.1.clone()))
+            .map(|d| format!("devices.{d}")),
+        index: m.map(|m| m.index).or_else(|| cfg.map(|c| c.2)),
+        usteps: m.map(|m| m.usteps),
+        mm: m.map(|m| m.mm),
+    }
+}
+
+/// `last_job`.
+pub(crate) fn last_job(r: Option<&JobReport>) -> JobReportObj {
+    JobReportObj {
+        status: r.map(|r| r.status.clone()),
+        output: r.map(|r| r.output.clone()),
+        heaters: r.map(|r| r.heaters.clone()),
+    }
+}
+
+/// `mesh`.
+pub(crate) fn mesh(look: Option<&Look<'_>>) -> MeshObj {
+    MeshObj {
+        mesh: look.and_then(|l| {
+            l.status
+                .mesh
+                .as_ref()
+                .map(|(m, active)| convert::mesh(m, *active))
+        }),
+        age_s: look.map_or(0.0, |l| l.age_s),
+    }
+}
+
+/// `calibration.eddy`.
+pub(crate) fn eddy(e: Option<&EddyState>) -> EddyCalibrationObj {
+    EddyCalibrationObj {
+        probe: e.map(|e| format!("probes.{}", e.name)),
+        problem: e.and_then(|e| e.problem.clone()),
+        calibrated: e.and_then(|e| e.calibrated.clone()),
+        uncalibrated: e.and_then(|e| e.uncalibrated.clone()),
+        session: e.and_then(|e| e.session.clone()),
+        last_reading: e.and_then(|e| e.last_reading.clone()),
+        last_reading_t_s: e.and_then(|e| e.last_reading_t_s),
+        sweep: e.and_then(|e| e.sweep),
+        last_result: e.and_then(|e| e.last_result.clone()),
+        closed: e.and_then(|e| e.closed.clone()),
+    }
+}
+
+/// `sim`.
+pub(crate) fn sim(look: Option<&Look<'_>>) -> SimObj {
+    let s = look.and_then(|l| l.sim);
+    SimObj {
+        toolhead: s.map(|d| Axes3 {
+            x: d.toolhead[0],
+            y: d.toolhead[1],
+            z: d.toolhead[2],
+        }),
+        can_bus_frames: s.and_then(|d| d.can_frames),
+    }
+}
+
+/// Every object of one look, in model order.
+pub(crate) fn build(s: &Statics, d: &DaemonPart, look: Option<&Look<'_>>) -> Vec<(String, Object)> {
+    let st = look.map(|l| l.status);
+    let mut v: Vec<(String, Object)> = vec![
+        ("daemon".into(), Object::Daemon(daemon(d))),
+        ("config".into(), Object::Config(config(s, d))),
+        ("machine".into(), Object::Machine(machine(look))),
+        ("motion".into(), Object::Motion(motion(look))),
+    ];
+    for n in 0..s.toolheads.len() {
+        v.push((
+            format!("toolheads.t{n}"),
+            Object::Toolhead(toolhead(s, n, look)),
+        ));
+    }
+    v.push((TOOLHEAD_VIEW.into(), Object::Toolhead(view(s, look))));
+    v.push(("shaper".into(), Object::Shaper(shaper(look))));
+    v.push((
+        "gcode_offset".into(),
+        Object::GcodeOffset(GcodeOffsetObj {
+            x: d.gcode_offset[0],
+            y: d.gcode_offset[1],
+            z: d.gcode_offset[2],
+        }),
+    ));
+    let heaters = names(
+        st.into_iter()
+            .flat_map(|s| s.heaters.iter().map(|h| h.name.as_str())),
+        s.heaters.iter().map(|(n, _)| n.as_str()),
+    );
+    for n in heaters {
+        let o = Object::Heater(heater(s, &n, look));
+        v.push((format!("heaters.{n}"), o));
+    }
+    let fans = names(
+        look.into_iter()
+            .flat_map(|l| l.fans.iter().map(|f| f.name.as_str())),
+        s.fans.iter().map(String::as_str),
+    );
+    for n in fans {
+        let o = Object::Fan(fan(&n, look));
+        v.push((format!("fans.{n}"), o));
+    }
+    let sensors = names(
+        st.into_iter()
+            .flat_map(|s| s.sensors.iter().map(|t| t.name.as_str())),
+        s.sensors.iter().map(String::as_str),
+    );
+    for n in sensors {
+        let o = Object::Sensor(sensor(&n, look));
+        v.push((format!("sensors.{n}"), o));
+    }
+    let led_names: Vec<String> = st.map_or_else(Vec::new, |s| {
+        convert::leds(s).into_iter().map(|l| l.name).collect()
+    });
+    let leds = names(
+        led_names.iter().map(String::as_str),
+        s.leds.iter().map(|(n, _)| n.as_str()),
+    );
+    for n in leds {
+        let o = Object::Led(led(s, &n, look));
+        v.push((format!("leds.{n}"), o));
+    }
+    let devices = names(
+        st.into_iter()
+            .flat_map(|s| s.devices.iter().map(|d| d.name.as_str())),
+        s.devices.iter().map(|(n, _)| n.as_str()),
+    );
+    for n in devices {
+        let o = Object::Device(device(s, &n, look));
+        v.push((format!("devices.{n}"), o));
+    }
+    let steppers = names(
+        st.into_iter()
+            .flat_map(|s| s.motors.iter().map(|m| m.stepper.as_str())),
+        s.steppers.iter().map(|(n, _, _)| n.as_str()),
+    );
+    for n in steppers {
+        let o = Object::Stepper(stepper(s, &n, look));
+        v.push((format!("steppers.{n}"), o));
+    }
+    if let Some(p) = &s.eddy_probe {
+        v.push((
+            format!("probes.{p}"),
+            Object::Probe(ProbeObj {
+                kind: "eddy".into(),
+            }),
+        ));
+    }
+    v.push((
+        "job".into(),
+        Object::Job(JobObj::from_status(d.job.as_ref())),
+    ));
+    v.push((
+        "last_job".into(),
+        Object::JobReport(last_job(d.last_job.as_ref())),
+    ));
+    v.push((
+        "files".into(),
+        Object::Files(FilesObj {
+            dir: d.files_dir.clone(),
+            files: d.files.clone(),
+        }),
+    ));
+    v.push(("mesh".into(), Object::Mesh(mesh(look))));
+    if s.eddy_probe.is_some() {
+        v.push((
+            "calibration.eddy".into(),
+            Object::EddyCalibration(Box::new(eddy(d.eddy.as_ref()))),
+        ));
+    }
+    v.push(("sim".into(), Object::Sim(sim(look))));
+    v
+}
+
+/// `toolhead`: the active member of the collection (its `id` names it);
+/// with none active, every field `null` and `active` false.
+pub(crate) fn view(s: &Statics, look: Option<&Look<'_>>) -> ToolheadObj {
+    match s.active {
+        Some(n) => toolhead(s, n, look),
+        None => ToolheadObj {
+            id: None,
+            name: None,
+            active: false,
+            position: Axes4Opt::default(),
+            live_position: Axes3Opt::default(),
+            homed: AxesBool::default(),
+            filament_diameter: None,
+            nozzle_diameter: None,
+            heater: None,
+            part_fan: None,
+            offset: Axes3::default(),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kiseki_api::objects::{Model, compute_delta, select_values};
+
+    fn daemon_part() -> DaemonPart {
+        DaemonPart {
+            summary: Summary::Idle,
+            session: Session::Up,
+            last_error: None,
+            queue_running: None,
+            queue_pending: 0,
+            estop_latched: false,
+            instance: "i".into(),
+            version: "v".into(),
+            started_wall: None,
+            config: ConfigState {
+                ok: true,
+                file: "p.kdl".into(),
+                errors: vec![],
+            },
+            job: None,
+            last_job: None,
+            gcode_offset: [0.0; 3],
+            files_dir: "/g".into(),
+            files: None,
+            eddy: None,
+        }
+    }
+
+    /// Two toolheads (synthetic: no config has two yet). Switching the
+    /// active one sends one delta with every selected field of `toolhead`
+    /// in full, `id` included; `active` is true on the one `toolhead.id`
+    /// names.
+    #[test]
+    fn active_toolhead_switch_is_one_full_delta() {
+        let mut s = Statics::of(None);
+        s.toolheads = vec![
+            ToolheadStatic {
+                filament_diameter: Some(1.75),
+                nozzle_diameter: Some(0.4),
+                heater: Some("hotend".into()),
+                part_fan: Some("part".into()),
+            },
+            ToolheadStatic {
+                filament_diameter: Some(1.75),
+                nozzle_diameter: Some(0.6),
+                heater: Some("hotend1".into()),
+                part_fan: None,
+            },
+        ];
+        let d = daemon_part();
+        let model = |active: usize, s: &mut Statics| {
+            s.active = Some(active);
+            Model {
+                seq: 1,
+                generation: 1,
+                objects: build(s, &d, None),
+            }
+        };
+        let m0 = model(0, &mut s);
+        let m1 = model(1, &mut s);
+        let select: kiseki_api::objects::Selection = [
+            (
+                "toolhead".to_string(),
+                Some(vec!["id".into(), "nozzle_diameter".into(), "homed".into()]),
+            ),
+            ("toolheads.t1".to_string(), Some(vec!["active".into()])),
+        ]
+        .into();
+        let a = select_values(&m0.values(), &m0, &select);
+        let b = select_values(&m1.values(), &m1, &select);
+        let (changed, added, removed) = compute_delta(&a, &b).unwrap();
+        assert!(added.is_empty() && removed.is_empty());
+        assert_eq!(
+            changed["toolhead"],
+            serde_json::json!({
+                "id": "toolheads.t1",
+                "nozzle_diameter": 0.6,
+                "homed": {"x": false, "y": false, "z": false},
+            })
+        );
+        assert_eq!(changed["toolheads.t1"], serde_json::json!({"active": true}));
+        // The view names an active toolhead.
+        let v = m1.values();
+        let id = v["toolhead"]["id"].as_str().unwrap();
+        assert_eq!(v[id]["active"], serde_json::json!(true));
+        assert_eq!(v["toolheads.t0"]["active"], serde_json::json!(false));
+        // No change: no delta.
+        assert!(compute_delta(&b, &b).is_none());
+    }
+
+    /// Without a loaded config there are no collections, and toolhead 0
+    /// is still there and active.
+    #[test]
+    fn toolhead_zero_exists_without_a_config() {
+        let s = Statics::of(None);
+        let objs = build(&s, &daemon_part(), None);
+        let m = Model {
+            seq: 1,
+            generation: 1,
+            objects: objs,
+        };
+        let v = m.values();
+        assert_eq!(v["toolheads.t0"]["active"], serde_json::json!(true));
+        assert_eq!(v["toolhead"]["id"], serde_json::json!("toolheads.t0"));
+        assert!(m.get("heaters.bed").is_none());
+    }
+}

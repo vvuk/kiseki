@@ -25,6 +25,7 @@
 //!    enum-typed value elsewhere in the fixture is one of them.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
+use kiseki_api::objects::*;
 use kiseki_api::*;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -294,7 +295,7 @@ fn enums() -> Value {
     }
     for v in &TOPICS {
         match v {
-            Topic::State | Topic::Event | Topic::Console | Topic::Job => {}
+            Topic::State | Topic::Event | Topic::Console | Topic::Job | Topic::Objects => {}
         }
     }
     let session = [
@@ -334,7 +335,49 @@ fn enums() -> Value {
             AbortEffect::Nothing | AbortEffect::Signalled | AbortEffect::NotAbortable => {}
         }
     }
+    for v in &KINDS {
+        match v {
+            Kind::Daemon
+            | Kind::Config
+            | Kind::Machine
+            | Kind::Motion
+            | Kind::Toolhead
+            | Kind::Shaper
+            | Kind::GcodeOffset
+            | Kind::Heater
+            | Kind::Fan
+            | Kind::Sensor
+            | Kind::Led
+            | Kind::Device
+            | Kind::Stepper
+            | Kind::Job
+            | Kind::JobReport
+            | Kind::Files
+            | Kind::Mesh
+            | Kind::EddyCalibration
+            | Kind::Probe
+            | Kind::Sim => {}
+        }
+    }
+    let class = [
+        FieldClass::Live,
+        FieldClass::Static,
+        FieldClass::Diagnostic,
+        FieldClass::MacroOnly,
+        FieldClass::Reserved,
+    ];
+    for v in &class {
+        match v {
+            FieldClass::Live
+            | FieldClass::Static
+            | FieldClass::Diagnostic
+            | FieldClass::MacroOnly
+            | FieldClass::Reserved => {}
+        }
+    }
     json!({
+        "kind": KINDS,
+        "field_class": class,
         "summary": summary,
         "reload_outcome": reload,
         "abort_effect": abort,
@@ -343,6 +386,283 @@ fn enums() -> Value {
         "session": session,
         "level": level,
     })
+}
+
+fn mesh_state() -> MeshState {
+    MeshState {
+        min: [20.0, 20.0],
+        max: [200.0, 200.0],
+        count: [2, 2],
+        z: vec![vec![0.0, 0.1], vec![-0.05, 0.02]],
+        reference: [117.5, 117.5],
+        shift: 0.03,
+        fade: [1.0, 10.0],
+        stats: MeshStatsState {
+            min: -0.05,
+            max: 0.1,
+            range: 0.15,
+            rms_from_plane: 0.01,
+            mean: 0.0175,
+        },
+        active: true,
+        text: vec!["in force".into()],
+    }
+}
+
+fn some3(x: f64) -> Axes3Opt {
+    Axes3Opt {
+        x: Some(x),
+        y: Some(x + 1.0),
+        z: Some(x + 2.0),
+    }
+}
+
+/// One instance of every kind, every field set (every `Option` is `Some`,
+/// every list non-empty), with the id it has in the fixture's model.
+fn kinds() -> Vec<(&'static str, Object)> {
+    let toolhead = ToolheadObj {
+        id: Some("toolheads.t0".into()),
+        name: Some("left".into()),
+        active: true,
+        position: Axes4Opt {
+            x: Some(1.0),
+            y: Some(2.0),
+            z: Some(3.0),
+            e: Some(4.0),
+        },
+        live_position: some3(1.0),
+        homed: AxesBool {
+            x: true,
+            y: true,
+            z: false,
+        },
+        filament_diameter: Some(1.75),
+        nozzle_diameter: Some(0.4),
+        heater: Some("heaters.hotend".into()),
+        part_fan: Some("fans.part".into()),
+        offset: Axes3::default(),
+    };
+    let st = diagnostics();
+    vec![
+        (
+            "daemon",
+            Object::Daemon(DaemonObj {
+                summary: Summary::Printing,
+                session: Session::Up,
+                last_error: Some("no device".into()),
+                queue_running: Some("job.start".into()),
+                queue_pending: 1,
+                estop_latched: false,
+                instance: "5f1c0a9e3b7d2468".into(),
+                version: "0.1.0".into(),
+                started_wall: Some(1_765_000_000.5),
+            }),
+        ),
+        (
+            "config",
+            Object::Config(ConfigObj {
+                ok: true,
+                file: "trident.kdl".into(),
+                errors: vec!["warning: x".into()],
+                axes: ConfigAxes {
+                    x: AxisRange {
+                        min: Some(0.0),
+                        max: Some(250.0),
+                    },
+                    y: AxisRange {
+                        min: Some(0.0),
+                        max: Some(250.0),
+                    },
+                    z: AxisRange {
+                        min: Some(-2.0),
+                        max: Some(250.0),
+                    },
+                },
+                kinematics: KinematicsLimits {
+                    max_velocity: Some(300.0),
+                    max_accel: Some(3000.0),
+                    square_corner_velocity: Some(5.0),
+                },
+            }),
+        ),
+        (
+            "machine",
+            Object::Machine(MachineObj {
+                state: Some("faulted".into()),
+                reason: Some("emergency stop (api)".into()),
+                release_in_s: Some(3.5),
+                fault_released: Some(false),
+                age_s: 0.25,
+                lock_hold_max_s: Some(0.012),
+                clock_samples: Some(40),
+                motor_position: some3(10.0),
+                mesh_correction: st.mesh.clone(),
+            }),
+        ),
+        (
+            "motion",
+            Object::Motion(MotionObj {
+                velocity: Some(200.0),
+                accel: Some(3000.0),
+                square_corner_velocity: Some(5.0),
+                last_move: LastMove {
+                    cruise: Some(150.0),
+                },
+            }),
+        ),
+        ("toolheads.t0", Object::Toolhead(toolhead.clone())),
+        ("toolhead", Object::Toolhead(toolhead)),
+        (
+            "shaper",
+            Object::Shaper(ShaperObj {
+                x: ShaperAxis {
+                    kind: Some("mzv".into()),
+                    frequency: Some(52.5),
+                    damping: Some(0.1),
+                },
+                y: ShaperAxis {
+                    kind: Some("none".into()),
+                    frequency: Some(40.0),
+                    damping: Some(0.1),
+                },
+            }),
+        ),
+        (
+            "gcode_offset",
+            Object::GcodeOffset(GcodeOffsetObj {
+                x: 0.0,
+                y: 0.0,
+                z: 0.05,
+            }),
+        ),
+        (
+            "heaters.bed",
+            Object::Heater(HeaterObj {
+                temp: Some(59.8),
+                target: Some(60.0),
+                duty: Some(0.41),
+                control: Some("model".into()),
+                max_target: Some(120.0),
+                c_per_code: Some(0.05),
+            }),
+        ),
+        (
+            "fans.part",
+            Object::Fan(FanObj {
+                duty: Some(0.5),
+                forced: Some(false),
+            }),
+        ),
+        (
+            "sensors.chamber",
+            Object::Sensor(SensorObj {
+                temp: Some(31.0),
+                fault: Some("open circuit".into()),
+            }),
+        ),
+        (
+            "leds.status",
+            Object::Led(LedObj {
+                kind: "neopixel".into(),
+                brightness: Some(0.5),
+                colors: Some(vec![[1.0, 0.0, 0.0, 0.0]]),
+            }),
+        ),
+        (
+            "devices.main",
+            Object::Device(DeviceObj {
+                board: "btt-manta-m8p-v2.0".into(),
+                link_failed: Some("timeout".into()),
+                drivers_unreleased: Some(true),
+                clock_ppm: Some(-12.5),
+                clock_uncertainty_us: Some(3.5),
+                clock_samples: Some(40),
+                link: Some(link_counters()),
+            }),
+        ),
+        (
+            "steppers.stepper_x",
+            Object::Stepper(StepperObj {
+                device: Some("devices.main".into()),
+                index: Some(0),
+                usteps: Some(12800),
+                mm: Some(40.0),
+            }),
+        ),
+        (
+            "probes.eddy",
+            Object::Probe(ProbeObj {
+                kind: "eddy".into(),
+            }),
+        ),
+        ("job", Object::Job(JobObj::from_status(Some(&job_status())))),
+        (
+            "last_job",
+            Object::JobReport(JobReportObj {
+                status: Some(job_status()),
+                output: Some(vec!["done".into()]),
+                heaters: Some(vec![heater_hold()]),
+            }),
+        ),
+        (
+            "files",
+            Object::Files(FilesObj {
+                dir: "/home/pi/gcode".into(),
+                files: Some(vec![FileInfo {
+                    name: "benchy.gcode".into(),
+                    size: 300_000,
+                }]),
+            }),
+        ),
+        (
+            "mesh",
+            Object::Mesh(MeshObj {
+                mesh: Some(mesh_state()),
+                age_s: 0.25,
+            }),
+        ),
+        (
+            "calibration.eddy",
+            Object::EddyCalibration(Box::new({
+                let e = eddy_state();
+                EddyCalibrationObj {
+                    probe: Some(format!("probes.{}", e.name)),
+                    problem: e.problem,
+                    calibrated: e.calibrated,
+                    uncalibrated: e.uncalibrated,
+                    session: e.session,
+                    last_reading: e.last_reading,
+                    last_reading_t_s: e.last_reading_t_s,
+                    sweep: e.sweep,
+                    last_result: e.last_result,
+                    closed: e.closed,
+                }
+            })),
+        ),
+        (
+            "sim",
+            Object::Sim(SimObj {
+                toolhead: Some(Axes3 {
+                    x: 1.0,
+                    y: 2.0,
+                    z: 3.0,
+                }),
+                can_bus_frames: Some(500),
+            }),
+        ),
+    ]
+}
+
+/// The fixture's model: one object of every kind.
+fn model() -> Model {
+    Model {
+        seq: 41,
+        generation: 2,
+        objects: kinds()
+            .into_iter()
+            .map(|(id, o)| (id.to_string(), o))
+            .collect(),
+    }
 }
 
 fn fixture() -> Value {
@@ -424,7 +744,24 @@ fn fixture() -> Value {
             y: Some(0.02),
             z: Some(-0.01),
         }),
+        Call::ObjectsList,
+        Call::ObjectsSchema(ObjectsSchemaParams {
+            kinds: Some(vec![Kind::Heater, Kind::Toolhead]),
+        }),
+        Call::ObjectsGet(ObjectsGetParams {
+            select: [
+                ("heaters.bed".to_string(), Some(vec!["temp".to_string()])),
+                ("toolhead".to_string(), None),
+            ]
+            .into(),
+        }),
+        Call::ObjectsSubscribe(ObjectsSubscribeParams {
+            select: [("*".to_string(), None)].into(),
+            min_interval_s: Some(1.0),
+        }),
+        Call::ObjectsUnsubscribe,
     ];
+    let model = model();
     let output = OutputResult {
         output: vec!["X:1.000 Y:2.000 Z:3.000 E:0.000".into()],
         machine: "ready (motors enabled)".into(),
@@ -613,26 +950,27 @@ fn fixture() -> Value {
                 }],
             }),
             Call::MeshGet => serde_json::to_value(MeshGetResult {
-                mesh: Some(MeshState {
-                    min: [20.0, 20.0],
-                    max: [200.0, 200.0],
-                    count: [2, 2],
-                    z: vec![vec![0.0, 0.1], vec![-0.05, 0.02]],
-                    reference: [117.5, 117.5],
-                    shift: 0.03,
-                    fade: [1.0, 10.0],
-                    stats: MeshStatsState {
-                        min: -0.05,
-                        max: 0.1,
-                        range: 0.15,
-                        rms_from_plane: 0.01,
-                        mean: 0.0175,
-                    },
-                    active: true,
-                    text: vec!["in force".into()],
-                }),
+                mesh: Some(mesh_state()),
                 age_s: 0.25,
             }),
+            Call::ObjectsList => serde_json::to_value(ObjectsListResult {
+                generation: model.generation,
+                objects: model.list(),
+            }),
+            Call::ObjectsSchema(_) => serde_json::to_value(ObjectsSchemaResult {
+                kinds: KINDS
+                    .iter()
+                    .map(|k| (k.name().to_string(), schema(*k)))
+                    .collect(),
+            }),
+            Call::ObjectsGet(_) | Call::ObjectsSubscribe(_) => {
+                serde_json::to_value(ObjectsGetResult {
+                    seq: model.seq,
+                    generation: model.generation,
+                    objects: model.values().into_iter().collect(),
+                })
+            }
+            Call::ObjectsUnsubscribe => serde_json::to_value(Ack {}),
             Call::GcodeBatch(_) => serde_json::to_value(BatchResult {
                 lines: 2,
                 output: vec![BatchOutput {
@@ -709,7 +1047,14 @@ fn fixture() -> Value {
             id: Some(7),
             result: Some(serde_json::to_value(&output).unwrap()),
             error: Some(error()),
+            seq: Some(41),
         }),
+        // One instance of every kind, by kind name (the TypeScript per-kind
+        // types are checked against these).
+        "kinds": kinds()
+            .into_iter()
+            .map(|(_, o)| (o.kind().name().to_string(), o.to_value()))
+            .collect::<serde_json::Map<String, Value>>(),
         "notifications": {
             "state": note(Notification::State(Box::new(state()))),
             "event": note(Notification::Event(Event {
@@ -728,6 +1073,20 @@ fn fixture() -> Value {
                 error: Some(error()),
             })),
             "job": note(Notification::Job(job_status())),
+            "objects": note(Notification::Objects(ObjectsDelta {
+                seq: 42,
+                generation: 2,
+                changed: json!({
+                    "heaters.bed": {"temp": 59.8, "duty": 0.41},
+                    "toolhead": {"live_position": {"x": 120.0}},
+                    "daemon": {"summary": "printing"},
+                })
+                .as_object()
+                .cloned()
+                .unwrap(),
+                added: vec!["fans.part".into()],
+                removed: vec!["fans.fan0".into()],
+            })),
         },
     })
 }
@@ -793,4 +1152,114 @@ fn status_text_has_sensors_and_leds() {
     };
     assert_eq!(text::event_line(&e), "[bed-mesh] m");
     assert_eq!(text::log_line(&e), "    3      1.000 warn  m");
+}
+
+/// The schema of every kind lists exactly the fields and members of its
+/// struct (from the full instance): nothing written twice by hand can
+/// drift. Arrays are leaves (replaced whole).
+#[test]
+fn every_kind_schema_matches_its_struct() {
+    fn paths(v: &Value, prefix: &str, out: &mut Vec<String>) {
+        if let Value::Object(m) = v {
+            for (k, x) in m {
+                let p = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}.{k}")
+                };
+                out.push(p.clone());
+                paths(x, &p, out);
+            }
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for (id, o) in kinds() {
+        seen.insert(o.kind());
+        let mut have = Vec::new();
+        paths(&o.to_value(), "", &mut have);
+        have.sort();
+        let mut want: Vec<String> = schema(o.kind())
+            .fields
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        want.sort();
+        assert_eq!(have, want, "{id}");
+        for f in schema(o.kind()).fields {
+            assert!(f.unit != "?" && !f.unit.is_empty(), "{id}.{}: unit", f.path);
+        }
+    }
+    assert_eq!(seen.len(), KINDS.len(), "a kind has no instance");
+}
+
+/// The weak form of the macro rule (proposal section 7.8, until OM1b's
+/// generic resolver): every `printer.` name the closed resolver of
+/// `kiseki-config` accepts is a field path of the model with the same
+/// type (string, number, boolean). The list is that resolver's (its
+/// patterns in `macros/mod.rs`), with one config name per collection.
+#[test]
+fn every_macro_name_is_a_model_path_of_the_same_type() {
+    let names: &[(&str, &str)] = &[
+        ("toolhead.position.x", "number"),
+        ("toolhead.position.e", "number"),
+        ("toolhead.live_position.z", "number"),
+        ("toolhead.homed.y", "boolean"),
+        ("toolhead.filament_diameter", "number"),
+        ("toolhead.nozzle_diameter", "number"),
+        ("machine.state", "string"),
+        ("job.state", "string"),
+        ("gcode_offset.z", "number"),
+        ("heaters.bed.temp", "number"),
+        ("heaters.bed.target", "number"),
+        ("fans.part.duty", "number"),
+        ("sensors.chamber.temp", "number"),
+        ("motion.velocity", "number"),
+        ("motion.accel", "number"),
+        ("motion.square_corner_velocity", "number"),
+        ("motion.last_move.cruise", "number"),
+        ("shaper.x.type", "string"),
+        ("shaper.y.frequency", "number"),
+        ("shaper.x.damping", "number"),
+        ("config.axes.x.min", "number"),
+        ("config.axes.z.max", "number"),
+        ("config.kinematics.max_velocity", "number"),
+        ("config.kinematics.max_accel", "number"),
+        ("config.kinematics.square_corner_velocity", "number"),
+    ];
+    let m = model();
+    for (name, ty) in names {
+        // The longest id the name starts with.
+        let (id, path) = m
+            .objects
+            .iter()
+            .filter_map(|(id, _)| {
+                Some((
+                    id.as_str(),
+                    name.strip_prefix(id.as_str())?.strip_prefix('.')?,
+                ))
+            })
+            .max_by_key(|(id, _)| id.len())
+            .unwrap_or_else(|| panic!("printer.{name}: no object"));
+        let kind = m.get(id).unwrap().kind();
+        let f = schema(kind)
+            .fields
+            .into_iter()
+            .find(|f| f.path == path)
+            .unwrap_or_else(|| panic!("printer.{name}: no field `{path}` in {}", kind.name()));
+        assert_eq!(f.ty, *ty, "printer.{name}");
+    }
+    // `printer.job.state` gives the model's words.
+    let job = schema(Kind::Job);
+    let words = job
+        .fields
+        .iter()
+        .find(|f| f.path == "state")
+        .unwrap()
+        .values
+        .clone()
+        .unwrap();
+    for w in ["none", "running", "paused"] {
+        assert!(words.contains(&w.to_string()), "{w}");
+    }
+    assert!(!words.contains(&"printing".to_string()));
 }

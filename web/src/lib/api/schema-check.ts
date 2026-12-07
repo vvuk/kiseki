@@ -10,9 +10,24 @@
 // retyped on either side fails the type check. Nullability is not compared
 // (`NonNullable`): keep `| null` on every Rust `Option` by hand. Not
 // compared: `StateDoc.ext` (untyped by design) and `Response.result`
-// (typed per method, checked through `Methods`).
+// (typed per method, checked through `Methods`). The object model: each
+// kind's type against the fixture's full instance of that kind (`kinds`);
+// the untyped maps of `objects.get`/`objects.subscribe` (`objects`) and of
+// the `objects` delta (`changed`) and the `objects.schema` result are left
+// out of the shape comparison (schema.test.ts checks the schemas), as is
+// the `select` parameter (a map keyed by object id).
 import type fixture from './fixture.json';
-import type { ApiError, Hello, Methods, Notification, Request, StateDoc, UploadResult } from './types';
+import type {
+  ApiError,
+  Hello,
+  Kind,
+  Methods,
+  Notification,
+  ObjectKinds,
+  Request,
+  StateDoc,
+  UploadResult,
+} from './types';
 
 type Leaf<T> = T extends string ? 'string' : T extends number ? 'number' : T extends boolean ? 'boolean' : never;
 type Shape<T> = T extends readonly (infer U)[]
@@ -25,8 +40,21 @@ type Equal<A, B> = (<X>() => X extends A ? 1 : 2) extends <X>() => X extends B ?
 type Assert<T extends true> = T;
 
 type F = typeof fixture;
-/** A state document without its untyped part. */
-type NoExt<T> = T extends StateDoc ? Omit<T, 'ext'> : T extends { ext: unknown; summary: unknown } ? Omit<T, 'ext'> : T;
+/** A message without its untyped part. */
+type NoExt<T> = T extends StateDoc
+  ? Omit<T, 'ext'>
+  : T extends { ext: unknown; summary: unknown }
+    ? Omit<T, 'ext'>
+    : T extends { seq: unknown; generation: unknown; objects: unknown }
+      ? Omit<T, 'objects'>
+      : T extends { seq: unknown; generation: unknown; changed: unknown }
+        ? Omit<T, 'changed'>
+        : T;
+type Typed<T> = Omit<T, 'objects.schema'>;
+/** A request without an object selection (a map keyed by object id). */
+type NoSelect<T> = T extends { params: { select: unknown } }
+  ? Omit<T, 'params'> & { params: Omit<T['params'], 'select'> }
+  : T;
 type Note<T extends Notification['topic']> = Extract<Notification, { topic: T }>;
 type NoteShape<N extends { data: unknown }> = Shape<{ topic: string; data: NoExt<N['data']> }>;
 
@@ -36,17 +64,27 @@ export type Checks = [
   // The same methods on both sides.
   Assert<Equal<keyof F['requests'], keyof Methods>>,
   Assert<Equal<keyof F['results'], keyof Methods>>,
-  Assert<Equal<Shape<F['requests']>, Shape<{ [M in keyof Methods]: Request<M> }>>>,
   Assert<
     Equal<
-      Shape<{ [M in keyof F['results']]: NoExt<F['results'][M]> }>,
-      Shape<{ [M in keyof Methods]: NoExt<Methods[M]['result']> }>
+      Shape<{ [M in keyof F['requests']]: NoSelect<F['requests'][M]> }>,
+      Shape<{ [M in keyof Methods]: NoSelect<Request<M>> }>
     >
   >,
-  Assert<Equal<Shape<Omit<F['response'], 'result'>>, Shape<{ id: number; error: ApiError }>>>,
+  Assert<
+    Equal<
+      Shape<Typed<{ [M in keyof F['results']]: NoExt<F['results'][M]> }>>,
+      Shape<Typed<{ [M in keyof Methods]: NoExt<Methods[M]['result']> }>>
+    >
+  >,
+  Assert<Equal<keyof F['results']['objects.schema']['kinds'], Kind>>,
+  Assert<Equal<keyof F['kinds'], keyof ObjectKinds>>,
+  Assert<Equal<keyof ObjectKinds, Kind>>,
+  Assert<Equal<Shape<F['kinds']>, Shape<ObjectKinds>>>,
+  Assert<Equal<Shape<Omit<F['response'], 'result'>>, Shape<{ id: number; error: ApiError; seq: number }>>>,
   Assert<Equal<keyof F['notifications'], Notification['topic']>>,
   Assert<Equal<NoteShape<F['notifications']['state']>, NoteShape<Note<'state'>>>>,
   Assert<Equal<Shape<F['notifications']['event']>, Shape<Note<'event'>>>>,
   Assert<Equal<Shape<F['notifications']['console']>, Shape<Note<'console'>>>>,
   Assert<Equal<Shape<F['notifications']['job']>, Shape<Note<'job'>>>>,
+  Assert<Equal<NoteShape<F['notifications']['objects']>, NoteShape<Note<'objects'>>>>,
 ];

@@ -12,7 +12,8 @@
 //! take part in a virtual world and never touch the machine: requests go
 //! to [`DaemonHandle::submit_text`], and what the core sends lands in the
 //! connection's [`Outbox`], a bounded queue that never blocks the core
-//! (a newer `state` replaces a queued one; a client more than
+//! (a newer `state` replaces a queued one, a newer `objects` delta is
+//! merged into a queued one; a client more than
 //! [`MAX_BACKLOG`] behind is disconnected).
 //!
 //! Access is local only: the Unix socket by its file mode, the TCP port
@@ -68,10 +69,22 @@ pub const PLACEHOLDER: &str = "<!doctype html><meta charset=\"utf-8\"><title>Kis
 <p>The Kiseki daemon is running. The web app is not built: run <code>npm ci &amp;&amp; npm run build</code> \
 in <code>web/</code> (see <code>web/README.md</code>), or pass <code>--static DIR</code>.</p>";
 
+/// What a queued line is, as far as replacing and merging go.
+enum Tag {
+    Other,
+    Response,
+    /// A `state` notification: a newer one replaces it.
+    State,
+    /// An `objects` delta: a newer one is merged into it, unless a
+    /// response is queued after it (an answer never precedes the state it
+    /// was given in, and the snapshot of an `objects.subscribe` answer
+    /// must not be overtaken by a later delta).
+    Objects(Box<kiseki_api::objects::ObjectsDelta>),
+}
+
 #[derive(Default)]
 struct OutState {
-    /// (is a `state` notification, line).
-    items: VecDeque<(bool, String)>,
+    items: VecDeque<(Tag, String)>,
     bytes: usize,
     dead: bool,
     /// Nothing more will be queued: the writer ends once it is empty.
@@ -165,27 +178,62 @@ impl Outbox {
 impl Sink for Outbox {
     fn send(&self, m: &Arc<ServerMessage>) {
         let line = m.to_line();
-        let state = matches!(&**m, ServerMessage::Notification(Notification::State(_)));
+        let tag = match &**m {
+            ServerMessage::Notification(Notification::State(_)) => Tag::State,
+            ServerMessage::Notification(Notification::Objects(d)) => {
+                Tag::Objects(Box::new(d.clone()))
+            }
+            ServerMessage::Response(_) => Tag::Response,
+            _ => Tag::Other,
+        };
         {
             let mut g = self.lock();
             if g.dead || g.finishing {
                 return;
             }
-            if matches!(&**m, ServerMessage::Response(_)) {
+            if matches!(tag, Tag::Response) {
                 g.responses += 1;
             }
-            let queued = state
-                .then(|| g.items.iter().position(|(s, _)| *s))
-                .flatten();
-            match queued {
+            let queued = match &tag {
+                Tag::State => g.items.iter().position(|(t, _)| matches!(t, Tag::State)),
+                Tag::Objects(_) => {
+                    // The last queued delta, if nothing but other
+                    // notifications follow it.
+                    let last = g
+                        .items
+                        .iter()
+                        .rposition(|(t, _)| matches!(t, Tag::Objects(_)));
+                    last.filter(|&i| {
+                        !g.items
+                            .iter()
+                            .skip(i + 1)
+                            .any(|(t, _)| matches!(t, Tag::Response))
+                    })
+                }
+                _ => None,
+            };
+            match (queued, tag) {
                 // Only the newest state document is worth sending.
-                Some(i) => {
+                (Some(i), Tag::State) => {
                     g.bytes = g.bytes - g.items[i].1.len() + line.len();
                     g.items[i].1 = line;
                 }
-                None => {
+                // Deltas merge: later values win, no change is lost.
+                (Some(i), Tag::Objects(later)) => {
+                    let merged = match &mut g.items[i].0 {
+                        Tag::Objects(d) => {
+                            d.absorb(*later);
+                            ServerMessage::Notification(Notification::Objects((**d).clone()))
+                                .to_line()
+                        }
+                        _ => line,
+                    };
+                    g.bytes = g.bytes - g.items[i].1.len() + merged.len();
+                    g.items[i].1 = merged;
+                }
+                (_, tag) => {
                     g.bytes += line.len();
-                    g.items.push_back((state, line));
+                    g.items.push_back((tag, line));
                 }
             }
             if g.bytes > MAX_BACKLOG {
@@ -669,6 +717,7 @@ fn too_many(id: Option<u64>, max: usize) -> String {
             kiseki_api::ErrorCode::Busy,
             format!("too many connections ({max})"),
         )),
+        seq: None,
     })
     .to_line();
     l.push('\n');
@@ -1075,6 +1124,7 @@ fn upload(h: &DaemonHandle, mut s: TcpStream, allowed: &[String]) -> std::io::Re
     })();
     match result {
         Ok(u) => {
+            h.files_changed();
             h.note(
                 Level::Info,
                 format!(
@@ -1166,7 +1216,55 @@ mod tests {
             id: Some(id),
             result: Some(serde_json::json!({})),
             error: None,
+            seq: None,
         }))
+    }
+
+    fn delta(seq: u64, changed: serde_json::Value) -> Arc<ServerMessage> {
+        Arc::new(ServerMessage::Notification(Notification::Objects(
+            kiseki_api::objects::ObjectsDelta {
+                seq,
+                generation: 1,
+                changed: changed.as_object().cloned().unwrap(),
+                added: vec![],
+                removed: vec![],
+            },
+        )))
+    }
+
+    /// A slow reader's `objects` deltas merge into the queued one (later
+    /// values win, nothing is lost), but never across a response queued
+    /// after it; the outbox stays bounded.
+    #[test]
+    fn outbox_merges_object_deltas() {
+        let out = Outbox::default();
+        for i in 0..1000u64 {
+            let mut c = serde_json::json!({"heaters.bed": {"temp": i as f64}});
+            if i == 3 {
+                c["fans.part"] = serde_json::json!({"duty": 0.5});
+            }
+            out.send(&delta(i + 1, c));
+        }
+        assert!(out.backlog() < 400, "{}", out.backlog());
+        out.send(&response(7));
+        out.send(&delta(
+            1001,
+            serde_json::json!({"heaters.bed": {"duty": 0.2}}),
+        ));
+        out.send(&delta(
+            1002,
+            serde_json::json!({"heaters.bed": {"duty": 0.3}}),
+        ));
+        let lines = out.take(Duration::ZERO).unwrap();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        let first: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(first["data"]["seq"], 1000);
+        assert_eq!(first["data"]["changed"]["heaters.bed"]["temp"], 999.0);
+        assert_eq!(first["data"]["changed"]["fans.part"]["duty"], 0.5);
+        assert!(lines[1].contains("\"id\":7"));
+        let last: serde_json::Value = serde_json::from_str(&lines[2]).unwrap();
+        assert_eq!(last["data"]["seq"], 1002);
+        assert_eq!(last["data"]["changed"]["heaters.bed"]["duty"], 0.3);
     }
 
     #[test]

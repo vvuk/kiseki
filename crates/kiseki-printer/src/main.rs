@@ -674,6 +674,14 @@ fn run(o: Opts) -> Result<i32, String> {
         // The last job outlives the process too (reported, never resumed).
         dopts.journal_file = Some(journal_file(&data, o.sim));
     }
+    // `daemon.started_wall` of the object model: the one wall-clock read.
+    #[allow(clippy::disallowed_methods)]
+    {
+        dopts.started_wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_secs_f64());
+    }
     // A failed thread anywhere in the process (the daemon's own through
     // their guards, any other through the panic hook): the main loop
     // below halts the machine and exits non-zero, so a supervisor restarts

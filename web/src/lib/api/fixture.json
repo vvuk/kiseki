@@ -17,6 +17,35 @@
       "io",
       "too-large"
     ],
+    "field_class": [
+      "live",
+      "static",
+      "diagnostic",
+      "macro-only",
+      "reserved"
+    ],
+    "kind": [
+      "daemon",
+      "config",
+      "machine",
+      "motion",
+      "toolhead",
+      "shaper",
+      "gcode_offset",
+      "heater",
+      "fan",
+      "sensor",
+      "led",
+      "device",
+      "stepper",
+      "job",
+      "job_report",
+      "files",
+      "mesh",
+      "eddy_calibration",
+      "probe",
+      "sim"
+    ],
     "level": [
       "info",
       "warn",
@@ -47,7 +76,8 @@
       "state",
       "event",
       "console",
-      "job"
+      "job",
+      "objects"
     ]
   },
   "hello": {
@@ -90,10 +120,367 @@
       "mesh.get",
       "macros.list",
       "gcode_offset.set",
-      "gcode_offset.adjust"
+      "gcode_offset.adjust",
+      "objects.list",
+      "objects.schema",
+      "objects.get",
+      "objects.subscribe",
+      "objects.unsubscribe"
     ],
     "printer": "trident",
     "type": "hello"
+  },
+  "kinds": {
+    "config": {
+      "axes": {
+        "x": {
+          "max": 250.0,
+          "min": 0.0
+        },
+        "y": {
+          "max": 250.0,
+          "min": 0.0
+        },
+        "z": {
+          "max": 250.0,
+          "min": -2.0
+        }
+      },
+      "errors": [
+        "warning: x"
+      ],
+      "file": "trident.kdl",
+      "kinematics": {
+        "max_accel": 3000.0,
+        "max_velocity": 300.0,
+        "square_corner_velocity": 5.0
+      },
+      "ok": true
+    },
+    "daemon": {
+      "estop_latched": false,
+      "instance": "5f1c0a9e3b7d2468",
+      "last_error": "no device",
+      "queue_pending": 1,
+      "queue_running": "job.start",
+      "session": "up",
+      "started_wall": 1765000000.5,
+      "summary": "printing",
+      "version": "0.1.0"
+    },
+    "device": {
+      "board": "btt-manta-m8p-v2.0",
+      "clock_ppm": -12.5,
+      "clock_samples": 40,
+      "clock_uncertainty_us": 3.5,
+      "drivers_unreleased": true,
+      "link": {
+        "received_bytes": 2048,
+        "received_messages": 130,
+        "sent_bytes": 4096,
+        "sent_messages": 120
+      },
+      "link_failed": "timeout"
+    },
+    "eddy_calibration": {
+      "calibrated": {
+        "freq_hz": [
+          3000000.5,
+          3200000.5
+        ],
+        "max_residual_mm": 0.005,
+        "points": 51,
+        "range_mm": [
+          0.0,
+          5.0
+        ],
+        "rms_mm": 0.0025
+      },
+      "closed": "machine.disable: the motors were released",
+      "last_reading": {
+        "at": "height",
+        "errors": 1,
+        "far": 0,
+        "freq_hz": 3101234.5,
+        "height_mm": 1.25,
+        "samples": 40,
+        "std_hz": 2.5,
+        "text": "3101234.5 Hz (± 2.5 Hz, 40 samples, DATA 1234567), height 1.2500 mm"
+      },
+      "last_reading_t_s": 10.5,
+      "last_result": {
+        "calibration": {
+          "freq_hz": [
+            3000000.5,
+            3200000.5
+          ],
+          "max_residual_mm": 0.005,
+          "points": 51,
+          "range_mm": [
+            0.0,
+            5.0
+          ],
+          "rms_mm": 0.0025
+        },
+        "message": "51 points, fit RMS 0.0025 mm",
+        "ok": true
+      },
+      "probe": "probes.eddy",
+      "problem": "chip ids do not match",
+      "session": {
+        "id": 4503599627370495,
+        "started_by": 2,
+        "step": "sweeping"
+      },
+      "sweep": {
+        "index": 12,
+        "total": 51,
+        "z": 3.75
+      },
+      "uncalibrated": "not calibrated"
+    },
+    "fan": {
+      "duty": 0.5,
+      "forced": false
+    },
+    "files": {
+      "dir": "/home/pi/gcode",
+      "files": [
+        {
+          "name": "benchy.gcode",
+          "size": 300000
+        }
+      ]
+    },
+    "gcode_offset": {
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.05
+    },
+    "heater": {
+      "c_per_code": 0.05,
+      "control": "model",
+      "duty": 0.41,
+      "max_target": 120.0,
+      "target": 60.0,
+      "temp": 59.8
+    },
+    "job": {
+      "bytes": 4096,
+      "current_object": "b",
+      "elapsed_s": 30.5,
+      "excluded_objects": [
+        "a"
+      ],
+      "id": "i-1",
+      "layer": 2,
+      "line": 120,
+      "name": "benchy.gcode",
+      "object_count": 3,
+      "paused_s": 1.5,
+      "progress": 0.1,
+      "read_line": 150,
+      "reason": "line 12: cold extrusion",
+      "remaining_s": 270.5,
+      "state": "failed",
+      "total_bytes": 300000,
+      "total_lines": 9000,
+      "waiting": "heating hotend",
+      "z_mm": 0.4
+    },
+    "job_report": {
+      "heaters": [
+        {
+          "earlier": 0,
+          "max": 0.5,
+          "min": -0.5,
+          "name": "hotend",
+          "samples": 40,
+          "settled_now": true,
+          "target": 205.0,
+          "target_now": 205.0,
+          "temp": 204.5
+        }
+      ],
+      "output": [
+        "done"
+      ],
+      "status": {
+        "bytes": 4096,
+        "current_object": "b",
+        "elapsed_s": 30.5,
+        "excluded_objects": [
+          "a"
+        ],
+        "id": "i-1",
+        "layer": 2,
+        "line": 120,
+        "name": "benchy.gcode",
+        "object_count": 3,
+        "paused_s": 1.5,
+        "progress": 0.1,
+        "read_line": 150,
+        "reason": "line 12: cold extrusion",
+        "remaining_s": 270.5,
+        "state": "failed",
+        "total_bytes": 300000,
+        "total_lines": 9000,
+        "waiting": "heating hotend",
+        "z_mm": 0.4
+      }
+    },
+    "led": {
+      "brightness": 0.5,
+      "colors": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "kind": "neopixel"
+    },
+    "machine": {
+      "age_s": 0.25,
+      "clock_samples": 40,
+      "fault_released": false,
+      "lock_hold_max_s": 0.012,
+      "mesh_correction": {
+        "fade": 1.0,
+        "logical_z": 0.5,
+        "mesh": 0.05,
+        "motor_z": 0.55,
+        "x": 10.5,
+        "y": 20.5
+      },
+      "motor_position": {
+        "x": 10.0,
+        "y": 11.0,
+        "z": 12.0
+      },
+      "reason": "emergency stop (api)",
+      "release_in_s": 3.5,
+      "state": "faulted"
+    },
+    "mesh": {
+      "age_s": 0.25,
+      "mesh": {
+        "active": true,
+        "count": [
+          2,
+          2
+        ],
+        "fade": [
+          1.0,
+          10.0
+        ],
+        "max": [
+          200.0,
+          200.0
+        ],
+        "min": [
+          20.0,
+          20.0
+        ],
+        "reference": [
+          117.5,
+          117.5
+        ],
+        "shift": 0.03,
+        "stats": {
+          "max": 0.1,
+          "mean": 0.0175,
+          "min": -0.05,
+          "range": 0.15,
+          "rms_from_plane": 0.01
+        },
+        "text": [
+          "in force"
+        ],
+        "z": [
+          [
+            0.0,
+            0.1
+          ],
+          [
+            -0.05,
+            0.02
+          ]
+        ]
+      }
+    },
+    "motion": {
+      "accel": 3000.0,
+      "last_move": {
+        "cruise": 150.0
+      },
+      "square_corner_velocity": 5.0,
+      "velocity": 200.0
+    },
+    "probe": {
+      "kind": "eddy"
+    },
+    "sensor": {
+      "fault": "open circuit",
+      "temp": 31.0
+    },
+    "shaper": {
+      "x": {
+        "damping": 0.1,
+        "frequency": 52.5,
+        "type": "mzv"
+      },
+      "y": {
+        "damping": 0.1,
+        "frequency": 40.0,
+        "type": "none"
+      }
+    },
+    "sim": {
+      "can_bus_frames": 500,
+      "toolhead": {
+        "x": 1.0,
+        "y": 2.0,
+        "z": 3.0
+      }
+    },
+    "stepper": {
+      "device": "devices.main",
+      "index": 0,
+      "mm": 40.0,
+      "usteps": 12800
+    },
+    "toolhead": {
+      "active": true,
+      "filament_diameter": 1.75,
+      "heater": "heaters.hotend",
+      "homed": {
+        "x": true,
+        "y": true,
+        "z": false
+      },
+      "id": "toolheads.t0",
+      "live_position": {
+        "x": 1.0,
+        "y": 2.0,
+        "z": 3.0
+      },
+      "name": "left",
+      "nozzle_diameter": 0.4,
+      "offset": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      },
+      "part_fan": "fans.part",
+      "position": {
+        "e": 4.0,
+        "x": 1.0,
+        "y": 2.0,
+        "z": 3.0
+      }
+    }
   },
   "notifications": {
     "console": {
@@ -148,6 +535,33 @@
         "z_mm": 0.4
       },
       "topic": "job"
+    },
+    "objects": {
+      "data": {
+        "added": [
+          "fans.part"
+        ],
+        "changed": {
+          "daemon": {
+            "summary": "printing"
+          },
+          "heaters.bed": {
+            "duty": 0.41,
+            "temp": 59.8
+          },
+          "toolhead": {
+            "live_position": {
+              "x": 120.0
+            }
+          }
+        },
+        "generation": 2,
+        "removed": [
+          "fans.fan0"
+        ],
+        "seq": 42
+      },
+      "topic": "objects"
     },
     "state": {
       "data": {
@@ -609,6 +1023,48 @@
       "method": "mesh.get",
       "params": {}
     },
+    "objects.get": {
+      "id": 39,
+      "method": "objects.get",
+      "params": {
+        "select": {
+          "heaters.bed": [
+            "temp"
+          ],
+          "toolhead": null
+        }
+      }
+    },
+    "objects.list": {
+      "id": 37,
+      "method": "objects.list",
+      "params": {}
+    },
+    "objects.schema": {
+      "id": 38,
+      "method": "objects.schema",
+      "params": {
+        "kinds": [
+          "heater",
+          "toolhead"
+        ]
+      }
+    },
+    "objects.subscribe": {
+      "id": 40,
+      "method": "objects.subscribe",
+      "params": {
+        "min_interval_s": 1.0,
+        "select": {
+          "*": null
+        }
+      }
+    },
+    "objects.unsubscribe": {
+      "id": 41,
+      "method": "objects.unsubscribe",
+      "params": {}
+    },
     "probe.at": {
       "id": 32,
       "method": "probe.at",
@@ -640,7 +1096,8 @@
           "state",
           "event",
           "console",
-          "job"
+          "job",
+          "objects"
         ]
       }
     },
@@ -666,7 +1123,8 @@
       "output": [
         "X:1.000 Y:2.000 Z:3.000 E:0.000"
       ]
-    }
+    },
+    "seq": 41
   },
   "results": {
     "config.reload": {
@@ -1123,6 +1581,3316 @@
         ]
       }
     },
+    "objects.get": {
+      "generation": 2,
+      "objects": {
+        "calibration.eddy": {
+          "calibrated": {
+            "freq_hz": [
+              3000000.5,
+              3200000.5
+            ],
+            "max_residual_mm": 0.005,
+            "points": 51,
+            "range_mm": [
+              0.0,
+              5.0
+            ],
+            "rms_mm": 0.0025
+          },
+          "closed": "machine.disable: the motors were released",
+          "last_reading": {
+            "at": "height",
+            "errors": 1,
+            "far": 0,
+            "freq_hz": 3101234.5,
+            "height_mm": 1.25,
+            "samples": 40,
+            "std_hz": 2.5,
+            "text": "3101234.5 Hz (± 2.5 Hz, 40 samples, DATA 1234567), height 1.2500 mm"
+          },
+          "last_reading_t_s": 10.5,
+          "last_result": {
+            "calibration": {
+              "freq_hz": [
+                3000000.5,
+                3200000.5
+              ],
+              "max_residual_mm": 0.005,
+              "points": 51,
+              "range_mm": [
+                0.0,
+                5.0
+              ],
+              "rms_mm": 0.0025
+            },
+            "message": "51 points, fit RMS 0.0025 mm",
+            "ok": true
+          },
+          "probe": "probes.eddy",
+          "problem": "chip ids do not match",
+          "session": {
+            "id": 4503599627370495,
+            "started_by": 2,
+            "step": "sweeping"
+          },
+          "sweep": {
+            "index": 12,
+            "total": 51,
+            "z": 3.75
+          },
+          "uncalibrated": "not calibrated"
+        },
+        "config": {
+          "axes": {
+            "x": {
+              "max": 250.0,
+              "min": 0.0
+            },
+            "y": {
+              "max": 250.0,
+              "min": 0.0
+            },
+            "z": {
+              "max": 250.0,
+              "min": -2.0
+            }
+          },
+          "errors": [
+            "warning: x"
+          ],
+          "file": "trident.kdl",
+          "kinematics": {
+            "max_accel": 3000.0,
+            "max_velocity": 300.0,
+            "square_corner_velocity": 5.0
+          },
+          "ok": true
+        },
+        "daemon": {
+          "estop_latched": false,
+          "instance": "5f1c0a9e3b7d2468",
+          "last_error": "no device",
+          "queue_pending": 1,
+          "queue_running": "job.start",
+          "session": "up",
+          "started_wall": 1765000000.5,
+          "summary": "printing",
+          "version": "0.1.0"
+        },
+        "devices.main": {
+          "board": "btt-manta-m8p-v2.0",
+          "clock_ppm": -12.5,
+          "clock_samples": 40,
+          "clock_uncertainty_us": 3.5,
+          "drivers_unreleased": true,
+          "link": {
+            "received_bytes": 2048,
+            "received_messages": 130,
+            "sent_bytes": 4096,
+            "sent_messages": 120
+          },
+          "link_failed": "timeout"
+        },
+        "fans.part": {
+          "duty": 0.5,
+          "forced": false
+        },
+        "files": {
+          "dir": "/home/pi/gcode",
+          "files": [
+            {
+              "name": "benchy.gcode",
+              "size": 300000
+            }
+          ]
+        },
+        "gcode_offset": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.05
+        },
+        "heaters.bed": {
+          "c_per_code": 0.05,
+          "control": "model",
+          "duty": 0.41,
+          "max_target": 120.0,
+          "target": 60.0,
+          "temp": 59.8
+        },
+        "job": {
+          "bytes": 4096,
+          "current_object": "b",
+          "elapsed_s": 30.5,
+          "excluded_objects": [
+            "a"
+          ],
+          "id": "i-1",
+          "layer": 2,
+          "line": 120,
+          "name": "benchy.gcode",
+          "object_count": 3,
+          "paused_s": 1.5,
+          "progress": 0.1,
+          "read_line": 150,
+          "reason": "line 12: cold extrusion",
+          "remaining_s": 270.5,
+          "state": "failed",
+          "total_bytes": 300000,
+          "total_lines": 9000,
+          "waiting": "heating hotend",
+          "z_mm": 0.4
+        },
+        "last_job": {
+          "heaters": [
+            {
+              "earlier": 0,
+              "max": 0.5,
+              "min": -0.5,
+              "name": "hotend",
+              "samples": 40,
+              "settled_now": true,
+              "target": 205.0,
+              "target_now": 205.0,
+              "temp": 204.5
+            }
+          ],
+          "output": [
+            "done"
+          ],
+          "status": {
+            "bytes": 4096,
+            "current_object": "b",
+            "elapsed_s": 30.5,
+            "excluded_objects": [
+              "a"
+            ],
+            "id": "i-1",
+            "layer": 2,
+            "line": 120,
+            "name": "benchy.gcode",
+            "object_count": 3,
+            "paused_s": 1.5,
+            "progress": 0.1,
+            "read_line": 150,
+            "reason": "line 12: cold extrusion",
+            "remaining_s": 270.5,
+            "state": "failed",
+            "total_bytes": 300000,
+            "total_lines": 9000,
+            "waiting": "heating hotend",
+            "z_mm": 0.4
+          }
+        },
+        "leds.status": {
+          "brightness": 0.5,
+          "colors": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "kind": "neopixel"
+        },
+        "machine": {
+          "age_s": 0.25,
+          "clock_samples": 40,
+          "fault_released": false,
+          "lock_hold_max_s": 0.012,
+          "mesh_correction": {
+            "fade": 1.0,
+            "logical_z": 0.5,
+            "mesh": 0.05,
+            "motor_z": 0.55,
+            "x": 10.5,
+            "y": 20.5
+          },
+          "motor_position": {
+            "x": 10.0,
+            "y": 11.0,
+            "z": 12.0
+          },
+          "reason": "emergency stop (api)",
+          "release_in_s": 3.5,
+          "state": "faulted"
+        },
+        "mesh": {
+          "age_s": 0.25,
+          "mesh": {
+            "active": true,
+            "count": [
+              2,
+              2
+            ],
+            "fade": [
+              1.0,
+              10.0
+            ],
+            "max": [
+              200.0,
+              200.0
+            ],
+            "min": [
+              20.0,
+              20.0
+            ],
+            "reference": [
+              117.5,
+              117.5
+            ],
+            "shift": 0.03,
+            "stats": {
+              "max": 0.1,
+              "mean": 0.0175,
+              "min": -0.05,
+              "range": 0.15,
+              "rms_from_plane": 0.01
+            },
+            "text": [
+              "in force"
+            ],
+            "z": [
+              [
+                0.0,
+                0.1
+              ],
+              [
+                -0.05,
+                0.02
+              ]
+            ]
+          }
+        },
+        "motion": {
+          "accel": 3000.0,
+          "last_move": {
+            "cruise": 150.0
+          },
+          "square_corner_velocity": 5.0,
+          "velocity": 200.0
+        },
+        "probes.eddy": {
+          "kind": "eddy"
+        },
+        "sensors.chamber": {
+          "fault": "open circuit",
+          "temp": 31.0
+        },
+        "shaper": {
+          "x": {
+            "damping": 0.1,
+            "frequency": 52.5,
+            "type": "mzv"
+          },
+          "y": {
+            "damping": 0.1,
+            "frequency": 40.0,
+            "type": "none"
+          }
+        },
+        "sim": {
+          "can_bus_frames": 500,
+          "toolhead": {
+            "x": 1.0,
+            "y": 2.0,
+            "z": 3.0
+          }
+        },
+        "steppers.stepper_x": {
+          "device": "devices.main",
+          "index": 0,
+          "mm": 40.0,
+          "usteps": 12800
+        },
+        "toolhead": {
+          "active": true,
+          "filament_diameter": 1.75,
+          "heater": "heaters.hotend",
+          "homed": {
+            "x": true,
+            "y": true,
+            "z": false
+          },
+          "id": "toolheads.t0",
+          "live_position": {
+            "x": 1.0,
+            "y": 2.0,
+            "z": 3.0
+          },
+          "name": "left",
+          "nozzle_diameter": 0.4,
+          "offset": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          },
+          "part_fan": "fans.part",
+          "position": {
+            "e": 4.0,
+            "x": 1.0,
+            "y": 2.0,
+            "z": 3.0
+          }
+        },
+        "toolheads.t0": {
+          "active": true,
+          "filament_diameter": 1.75,
+          "heater": "heaters.hotend",
+          "homed": {
+            "x": true,
+            "y": true,
+            "z": false
+          },
+          "id": "toolheads.t0",
+          "live_position": {
+            "x": 1.0,
+            "y": 2.0,
+            "z": 3.0
+          },
+          "name": "left",
+          "nozzle_diameter": 0.4,
+          "offset": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          },
+          "part_fan": "fans.part",
+          "position": {
+            "e": 4.0,
+            "x": 1.0,
+            "y": 2.0,
+            "z": 3.0
+          }
+        }
+      },
+      "seq": 41
+    },
+    "objects.list": {
+      "generation": 2,
+      "objects": [
+        {
+          "id": "daemon",
+          "kind": "daemon"
+        },
+        {
+          "id": "config",
+          "kind": "config"
+        },
+        {
+          "id": "machine",
+          "kind": "machine"
+        },
+        {
+          "id": "motion",
+          "kind": "motion"
+        },
+        {
+          "id": "toolheads.t0",
+          "kind": "toolhead"
+        },
+        {
+          "id": "toolhead",
+          "kind": "toolhead"
+        },
+        {
+          "id": "shaper",
+          "kind": "shaper"
+        },
+        {
+          "id": "gcode_offset",
+          "kind": "gcode_offset"
+        },
+        {
+          "id": "heaters.bed",
+          "kind": "heater"
+        },
+        {
+          "id": "fans.part",
+          "kind": "fan"
+        },
+        {
+          "id": "sensors.chamber",
+          "kind": "sensor"
+        },
+        {
+          "id": "leds.status",
+          "kind": "led"
+        },
+        {
+          "id": "devices.main",
+          "kind": "device"
+        },
+        {
+          "id": "steppers.stepper_x",
+          "kind": "stepper"
+        },
+        {
+          "id": "probes.eddy",
+          "kind": "probe"
+        },
+        {
+          "id": "job",
+          "kind": "job"
+        },
+        {
+          "id": "last_job",
+          "kind": "job_report"
+        },
+        {
+          "id": "files",
+          "kind": "files"
+        },
+        {
+          "id": "mesh",
+          "kind": "mesh"
+        },
+        {
+          "id": "calibration.eddy",
+          "kind": "eddy_calibration"
+        },
+        {
+          "id": "sim",
+          "kind": "sim"
+        }
+      ]
+    },
+    "objects.schema": {
+      "kinds": {
+        "config": {
+          "fields": [
+            {
+              "class": "static",
+              "doc": "Axis limits.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "axes",
+              "type": "object",
+              "unit": "mm"
+            },
+            {
+              "class": "static",
+              "doc": "X.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "axes.x",
+              "type": "object",
+              "unit": "mm"
+            },
+            {
+              "class": "static",
+              "doc": "Highest position.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "axes.x.max",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "static",
+              "doc": "Lowest position.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "axes.x.min",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "static",
+              "doc": "Y.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "axes.y",
+              "type": "object",
+              "unit": "mm"
+            },
+            {
+              "class": "static",
+              "doc": "Highest position.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "axes.y.max",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "static",
+              "doc": "Lowest position.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "axes.y.min",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "static",
+              "doc": "Z.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "axes.z",
+              "type": "object",
+              "unit": "mm"
+            },
+            {
+              "class": "static",
+              "doc": "Highest position.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "axes.z.max",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "static",
+              "doc": "Lowest position.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "axes.z.min",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "Diagnostics when it did not load, warnings when it did.",
+              "enum": null,
+              "items": "string",
+              "nullable": false,
+              "path": "errors",
+              "type": "array",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "The config file.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "file",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "Kinematics limits (the ceiling of `motion`).",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "kinematics",
+              "type": "object",
+              "unit": "mixed"
+            },
+            {
+              "class": "static",
+              "doc": "Largest toolhead acceleration.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "kinematics.max_accel",
+              "type": "number",
+              "unit": "mm/s^2"
+            },
+            {
+              "class": "static",
+              "doc": "Largest toolhead speed.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "kinematics.max_velocity",
+              "type": "number",
+              "unit": "mm/s"
+            },
+            {
+              "class": "static",
+              "doc": "Square-corner velocity.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "kinematics.square_corner_velocity",
+              "type": "number",
+              "unit": "mm/s"
+            },
+            {
+              "class": "live",
+              "doc": "The config loaded.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "ok",
+              "type": "boolean",
+              "unit": "none"
+            }
+          ],
+          "methods": [
+            {
+              "method": "config.reload",
+              "param": null
+            },
+            {
+              "method": "macros.list",
+              "param": null
+            }
+          ]
+        },
+        "daemon": {
+          "fields": [
+            {
+              "class": "live",
+              "doc": "The emergency-stop latch is set (only a `machine.recover` clears it).",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "estop_latched",
+              "type": "boolean",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "Random per daemon start (as the hello's).",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "instance",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Why there is no session, or the last bring-up error.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "last_error",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Commands waiting behind it.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "queue_pending",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
+              "class": "live",
+              "doc": "The method the command thread is executing.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "queue_running",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "The session.",
+              "enum": [
+                "none",
+                "connecting",
+                "up",
+                "closing"
+              ],
+              "items": null,
+              "nullable": false,
+              "path": "session",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "When the daemon started, UNIX seconds (`null` under a virtual clock).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "started_wall",
+              "type": "number",
+              "unit": "s"
+            },
+            {
+              "class": "live",
+              "doc": "What most front ends need.",
+              "enum": [
+                "config-error",
+                "no-device",
+                "connecting",
+                "idle",
+                "printing",
+                "paused",
+                "faulted",
+                "shutdown"
+              ],
+              "items": null,
+              "nullable": false,
+              "path": "summary",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "The daemon's version.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "version",
+              "type": "string",
+              "unit": "none"
+            }
+          ],
+          "methods": [
+            {
+              "method": "estop",
+              "param": null
+            },
+            {
+              "method": "session.reconnect",
+              "param": null
+            },
+            {
+              "method": "queue.clear",
+              "param": null
+            },
+            {
+              "method": "log.get",
+              "param": null
+            }
+          ]
+        },
+        "device": {
+          "fields": [
+            {
+              "class": "static",
+              "doc": "Board id.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "board",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "Clock rate error against nominal.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "clock_ppm",
+              "type": "number",
+              "unit": "ppm"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "Clock samples in the model.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "clock_samples",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "Clock model uncertainty now.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "clock_uncertainty_us",
+              "type": "number",
+              "unit": "us"
+            },
+            {
+              "class": "live",
+              "doc": "Faulted: the device's driver release is started and not yet confirmed (`null`: no machine).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "drivers_unreleased",
+              "type": "boolean",
+              "unit": "none"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "Link counters since the session's bring-up (messages and bytes).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "link",
+              "type": "object",
+              "unit": "mixed"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "Bytes of those datagrams.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "link.received_bytes",
+              "type": "integer",
+              "unit": "bytes"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "Datagrams read from the device.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "link.received_messages",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "Bytes of the client messages written (datagram bytes, before link framing; priority messages not counted).",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "link.sent_bytes",
+              "type": "integer",
+              "unit": "bytes"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "Messages (datagrams) written to the link: client and priority (stop, alive) messages.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "link.sent_messages",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
+              "class": "live",
+              "doc": "Link failure, if any.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "link_failed",
+              "type": "string",
+              "unit": "none"
+            }
+          ],
+          "methods": []
+        },
+        "eddy_calibration": {
+          "fields": [
+            {
+              "class": "live",
+              "doc": "The calibration in force.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "calibrated",
+              "type": "object",
+              "unit": "mixed"
+            },
+            {
+              "class": "live",
+              "doc": "Its frequency range, Hz.",
+              "enum": null,
+              "items": "number",
+              "nullable": false,
+              "path": "calibrated.freq_hz",
+              "type": "array",
+              "unit": "Hz"
+            },
+            {
+              "class": "live",
+              "doc": "Largest residual, mm.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "calibrated.max_residual_mm",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "Points of the fit.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "calibrated.points",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
+              "class": "live",
+              "doc": "Calibrated height range, mm.",
+              "enum": null,
+              "items": "number",
+              "nullable": false,
+              "path": "calibrated.range_mm",
+              "type": "array",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "Fit RMS, mm.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "calibrated.rms_mm",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "Why the last session ended without an accept.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "closed",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "The last reading.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "last_reading",
+              "type": "object",
+              "unit": "mixed"
+            },
+            {
+              "class": "live",
+              "doc": "`height`, `below` (under the calibrated range), `above`, `far` (amplitude-high: no height) or `uncalibrated`.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "last_reading.at",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Samples with an error.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "last_reading.errors",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
+              "class": "live",
+              "doc": "Far (amplitude-high) samples.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "last_reading.far",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
+              "class": "live",
+              "doc": "Mean sensor frequency, Hz (0 when every sample was far).",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "last_reading.freq_hz",
+              "type": "number",
+              "unit": "Hz"
+            },
+            {
+              "class": "live",
+              "doc": "The height through the calibration in force, mm (`at` = `height`).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "last_reading.height_mm",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "Error-free samples averaged.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "last_reading.samples",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
+              "class": "live",
+              "doc": "Its standard deviation over the samples, Hz.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "last_reading.std_hz",
+              "type": "number",
+              "unit": "Hz"
+            },
+            {
+              "class": "live",
+              "doc": "The reading as the CLI prints it.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "last_reading.text",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "When it was taken, seconds on the daemon's clock.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "last_reading_t_s",
+              "type": "number",
+              "unit": "s"
+            },
+            {
+              "class": "live",
+              "doc": "The last accept's outcome.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "last_result",
+              "type": "object",
+              "unit": "mixed"
+            },
+            {
+              "class": "live",
+              "doc": "The new calibration (ok).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "last_result.calibration",
+              "type": "object",
+              "unit": "mixed"
+            },
+            {
+              "class": "live",
+              "doc": "Its frequency range, Hz.",
+              "enum": null,
+              "items": "number",
+              "nullable": false,
+              "path": "last_result.calibration.freq_hz",
+              "type": "array",
+              "unit": "Hz"
+            },
+            {
+              "class": "live",
+              "doc": "Largest residual, mm.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "last_result.calibration.max_residual_mm",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "Points of the fit.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "last_result.calibration.points",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
+              "class": "live",
+              "doc": "Calibrated height range, mm.",
+              "enum": null,
+              "items": "number",
+              "nullable": false,
+              "path": "last_result.calibration.range_mm",
+              "type": "array",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "Fit RMS, mm.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "last_result.calibration.rms_mm",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "The report (ok) or why not.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "last_result.message",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "The file was written and the map is in force.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "last_result.ok",
+              "type": "boolean",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "The eddy probe, by object id (`probes.eddy`).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "probe",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Why the eddy probe is not working (`null`: configured).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "problem",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "The open session.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "session",
+              "type": "object",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Made by the daemon at `eddy.start` (below 2^53: exact in a JavaScript number).",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "session.id",
+              "type": "integer",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "The connection that started it.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "session.started_by",
+              "type": "integer",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "`open` or `sweeping` (an `eddy.accept` is running).",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "session.step",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "While sweeping.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "sweep",
+              "type": "object",
+              "unit": "mixed"
+            },
+            {
+              "class": "live",
+              "doc": "Points sampled so far.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "sweep.index",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
+              "class": "live",
+              "doc": "Points in total.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "sweep.total",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
+              "class": "live",
+              "doc": "The last sampled point's Z, mm above the accepted Z = 0.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "sweep.z",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "Why there is none.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "uncalibrated",
+              "type": "string",
+              "unit": "none"
+            }
+          ],
+          "methods": [
+            {
+              "method": "eddy.status",
+              "param": null
+            },
+            {
+              "method": "eddy.start",
+              "param": null
+            },
+            {
+              "method": "eddy.accept",
+              "param": null
+            },
+            {
+              "method": "eddy.abort",
+              "param": null
+            }
+          ]
+        },
+        "fan": {
+          "fields": [
+            {
+              "class": "live",
+              "doc": "Duty.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "duty",
+              "type": "number",
+              "unit": "fraction"
+            },
+            {
+              "class": "live",
+              "doc": "Running at full power because of its heater link whatever was set.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "forced",
+              "type": "boolean",
+              "unit": "none"
+            }
+          ],
+          "methods": []
+        },
+        "files": {
+          "fields": [
+            {
+              "class": "static",
+              "doc": "The directory.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "dir",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Its G-code files, by name, as of the daemon's last listing (at start, `files.list`, `files.delete`, an upload); `null` before the first.",
+              "enum": null,
+              "items": "object",
+              "nullable": true,
+              "path": "files",
+              "type": "array",
+              "unit": "mixed"
+            }
+          ],
+          "methods": [
+            {
+              "method": "files.list",
+              "param": null
+            },
+            {
+              "method": "files.delete",
+              "param": "name"
+            }
+          ]
+        },
+        "gcode_offset": {
+          "fields": [
+            {
+              "class": "live",
+              "doc": "X.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "x",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "Y.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "y",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "Z.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "z",
+              "type": "number",
+              "unit": "mm"
+            }
+          ],
+          "methods": [
+            {
+              "method": "gcode_offset.set",
+              "param": null
+            },
+            {
+              "method": "gcode_offset.adjust",
+              "param": null
+            }
+          ]
+        },
+        "heater": {
+          "fields": [
+            {
+              "class": "diagnostic",
+              "doc": "°C per ADC code at the current temperature.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "c_per_code",
+              "type": "number",
+              "unit": "degC"
+            },
+            {
+              "class": "live",
+              "doc": "Control mode (`bang-bang`, `model`, `calibration`).",
+              "enum": [
+                "bang-bang",
+                "model",
+                "calibration"
+              ],
+              "items": null,
+              "nullable": true,
+              "path": "control",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Output duty.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "duty",
+              "type": "number",
+              "unit": "fraction"
+            },
+            {
+              "class": "static",
+              "doc": "The highest target accepted.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "max_target",
+              "type": "number",
+              "unit": "degC"
+            },
+            {
+              "class": "live",
+              "doc": "Target (0: off; `null`: no machine).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "target",
+              "type": "number",
+              "unit": "degC"
+            },
+            {
+              "class": "live",
+              "doc": "Temperature (`null`: no reading, or no machine).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "temp",
+              "type": "number",
+              "unit": "degC"
+            }
+          ],
+          "methods": [
+            {
+              "method": "heater.calibrate",
+              "param": "heater"
+            }
+          ]
+        },
+        "job": {
+          "fields": [
+            {
+              "class": "live",
+              "doc": "Bytes executed.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "bytes",
+              "type": "integer",
+              "unit": "bytes"
+            },
+            {
+              "class": "live",
+              "doc": "The object being printed.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "current_object",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Time since the start.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "elapsed_s",
+              "type": "number",
+              "unit": "s"
+            },
+            {
+              "class": "live",
+              "doc": "Objects excluded, in file order.",
+              "enum": null,
+              "items": "string",
+              "nullable": true,
+              "path": "excluded_objects",
+              "type": "array",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "The job's identifier.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "id",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Layer being printed.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "layer",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
+              "class": "live",
+              "doc": "Lines executed.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "line",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
+              "class": "live",
+              "doc": "File name.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "name",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Objects the file has named so far.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "object_count",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
+              "class": "live",
+              "doc": "Of which paused.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "paused_s",
+              "type": "number",
+              "unit": "s"
+            },
+            {
+              "class": "live",
+              "doc": "Executed fraction.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "progress",
+              "type": "number",
+              "unit": "fraction"
+            },
+            {
+              "class": "live",
+              "doc": "Lines read (ahead of `line`).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "read_line",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
+              "class": "live",
+              "doc": "Why, when `failed`.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "reason",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Estimate of the time left.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "remaining_s",
+              "type": "number",
+              "unit": "s"
+            },
+            {
+              "class": "live",
+              "doc": "`none` without a job, else the job's state.",
+              "enum": [
+                "none",
+                "idle",
+                "running",
+                "pausing",
+                "paused",
+                "cancelling",
+                "done",
+                "cancelled",
+                "failed"
+              ],
+              "items": null,
+              "nullable": false,
+              "path": "state",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Bytes in the file.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "total_bytes",
+              "type": "integer",
+              "unit": "bytes"
+            },
+            {
+              "class": "live",
+              "doc": "Lines in the file.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "total_lines",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
+              "class": "live",
+              "doc": "What the job waits for, as display text.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "waiting",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Z of the current layer.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "z_mm",
+              "type": "number",
+              "unit": "mm"
+            }
+          ],
+          "methods": [
+            {
+              "method": "job.start",
+              "param": null
+            },
+            {
+              "method": "job.pause",
+              "param": null
+            },
+            {
+              "method": "job.resume",
+              "param": null
+            },
+            {
+              "method": "job.cancel",
+              "param": null
+            },
+            {
+              "method": "job.objects",
+              "param": null
+            },
+            {
+              "method": "job.exclude_object",
+              "param": null
+            }
+          ]
+        },
+        "job_report": {
+          "fields": [
+            {
+              "class": "live",
+              "doc": "Heater hold summary at the end of the job.",
+              "enum": null,
+              "items": "object",
+              "nullable": true,
+              "path": "heaters",
+              "type": "array",
+              "unit": "mixed"
+            },
+            {
+              "class": "live",
+              "doc": "Its last output lines (200 at most).",
+              "enum": null,
+              "items": "string",
+              "nullable": true,
+              "path": "output",
+              "type": "array",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Final status.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "status",
+              "type": "object",
+              "unit": "mixed"
+            },
+            {
+              "class": "live",
+              "doc": "Bytes executed.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "status.bytes",
+              "type": "integer",
+              "unit": "bytes"
+            },
+            {
+              "class": "live",
+              "doc": "The object being printed (between its start and end marker as read so far).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "status.current_object",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Time since the start, s.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "status.elapsed_s",
+              "type": "number",
+              "unit": "s"
+            },
+            {
+              "class": "live",
+              "doc": "Objects excluded, in file order.",
+              "enum": null,
+              "items": "string",
+              "nullable": false,
+              "path": "status.excluded_objects",
+              "type": "array",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "The job's identifier: new for every started job, unique across daemon restarts (it embeds the daemon's `instance`), `None` only in a record from before it existed.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "status.id",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Layer being printed.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "status.layer",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
+              "class": "live",
+              "doc": "Lines executed (print time reached them).",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "status.line",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
+              "class": "live",
+              "doc": "File name.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "status.name",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Objects the file has named so far (0: no labels). Fetch `job.objects` when it changes.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "status.object_count",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
+              "class": "live",
+              "doc": "Of which paused, s.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "status.paused_s",
+              "type": "number",
+              "unit": "s"
+            },
+            {
+              "class": "live",
+              "doc": "Executed fraction, 0..1.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "status.progress",
+              "type": "number",
+              "unit": "fraction"
+            },
+            {
+              "class": "live",
+              "doc": "Lines read (handed to the machine; ahead of `line`).",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "status.read_line",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
+              "class": "live",
+              "doc": "Why, when `failed`.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "status.reason",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Estimate of the time left, s.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "status.remaining_s",
+              "type": "number",
+              "unit": "s"
+            },
+            {
+              "class": "live",
+              "doc": "`idle`, `running`, `pausing`, `paused`, `cancelling`, `done`, `cancelled`, `failed`; in `last_job` also `interrupted` (the daemon stopped while the job ran: restored from the job journal at start, never resumed).",
+              "enum": [
+                "idle",
+                "running",
+                "pausing",
+                "paused",
+                "cancelling",
+                "done",
+                "cancelled",
+                "failed",
+                "interrupted"
+              ],
+              "items": null,
+              "nullable": false,
+              "path": "status.state",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Bytes in the file.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "status.total_bytes",
+              "type": "integer",
+              "unit": "bytes"
+            },
+            {
+              "class": "live",
+              "doc": "Lines in the file.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "status.total_lines",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
+              "class": "live",
+              "doc": "What the job waits for, as display text: `heating hotend` (an M109/M190), `waiting for sensor chamber` or `waiting for heater bed` (a `TEMPERATURE_WAIT`).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "status.waiting",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Z of the current layer, mm.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "status.z_mm",
+              "type": "number",
+              "unit": "mm"
+            }
+          ],
+          "methods": []
+        },
+        "led": {
+          "fields": [
+            {
+              "class": "live",
+              "doc": "The last brightness set (`led`; `null` for a neopixel).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "brightness",
+              "type": "number",
+              "unit": "fraction"
+            },
+            {
+              "class": "live",
+              "doc": "The last colour of each LED, `[r, g, b, w]` (`neopixel`; empty for an `led`; `null`: no machine).",
+              "enum": null,
+              "items": "array",
+              "nullable": true,
+              "path": "colors",
+              "type": "array",
+              "unit": "fraction"
+            },
+            {
+              "class": "static",
+              "doc": "`led` or `neopixel`.",
+              "enum": [
+                "led",
+                "neopixel"
+              ],
+              "items": null,
+              "nullable": false,
+              "path": "kind",
+              "type": "string",
+              "unit": "none"
+            }
+          ],
+          "methods": []
+        },
+        "machine": {
+          "fields": [
+            {
+              "class": "diagnostic",
+              "doc": "Seconds since the look the machine-sourced fields come from (it grows while an operation holds the machine lock). A diagnostic: its growth alone sends nothing.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "age_s",
+              "type": "number",
+              "unit": "s"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "Background clock samples taken since the bring-up.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "clock_samples",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
+              "class": "live",
+              "doc": "Faulted and every reachable device released its drivers.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "fault_released",
+              "type": "boolean",
+              "unit": "none"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "The longest time anything has held the machine lock since the session's bring-up.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "lock_hold_max_s",
+              "type": "number",
+              "unit": "s"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "With a bed mesh in force, its correction where the toolhead stands.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "mesh_correction",
+              "type": "object",
+              "unit": "mixed"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "The fade factor at the logical Z, 0..1.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "mesh_correction.fade",
+              "type": "number",
+              "unit": "fraction"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "Logical Z (G-code, M114), mm.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "mesh_correction.logical_z",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "The mesh value at X/Y, mm.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "mesh_correction.mesh",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "Motor-frame Z, mm.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "mesh_correction.motor_z",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "Nozzle X, mm.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "mesh_correction.x",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "Nozzle Y, mm.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "mesh_correction.y",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "The toolhead in the motor frame (the bed mesh in force not removed); `null` for an axis that is not homed.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "motor_position",
+              "type": "object",
+              "unit": "mm"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "X.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "motor_position.x",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "Y.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "motor_position.y",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "Z.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "motor_position.z",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "The fault reason while `faulted`.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "reason",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Faulted: seconds until every driver is released.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "release_in_s",
+              "type": "number",
+              "unit": "s"
+            },
+            {
+              "class": "live",
+              "doc": "The machine state; `null` while there is no machine or it has not been looked at yet.",
+              "enum": [
+                "disconnected",
+                "connected",
+                "configured",
+                "ready",
+                "faulted",
+                "shutdown"
+              ],
+              "items": null,
+              "nullable": true,
+              "path": "state",
+              "type": "string",
+              "unit": "none"
+            }
+          ],
+          "methods": [
+            {
+              "method": "machine.home",
+              "param": null
+            },
+            {
+              "method": "machine.enable",
+              "param": null
+            },
+            {
+              "method": "machine.disable",
+              "param": null
+            },
+            {
+              "method": "machine.recover",
+              "param": null
+            },
+            {
+              "method": "machine.abort",
+              "param": null
+            },
+            {
+              "method": "machine.skip_dwell",
+              "param": null
+            },
+            {
+              "method": "machine.force_move",
+              "param": null
+            },
+            {
+              "method": "machine.endstops",
+              "param": null
+            }
+          ]
+        },
+        "mesh": {
+          "fields": [
+            {
+              "class": "diagnostic",
+              "doc": "Seconds since the look it comes from.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "age_s",
+              "type": "number",
+              "unit": "s"
+            },
+            {
+              "class": "live",
+              "doc": "The mesh (`null`: none, or no machine).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "mesh",
+              "type": "object",
+              "unit": "mixed"
+            },
+            {
+              "class": "live",
+              "doc": "In force now (false: held, but an axis is not homed).",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "mesh.active",
+              "type": "boolean",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Points along X and Y.",
+              "enum": null,
+              "items": "integer",
+              "nullable": false,
+              "path": "mesh.count",
+              "type": "array",
+              "unit": "count"
+            },
+            {
+              "class": "live",
+              "doc": "Fade start and end, logical Z, mm.",
+              "enum": null,
+              "items": "number",
+              "nullable": false,
+              "path": "mesh.fade",
+              "type": "array",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "Upper grid corner, mm.",
+              "enum": null,
+              "items": "number",
+              "nullable": false,
+              "path": "mesh.max",
+              "type": "array",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "Lower grid corner, bed X/Y, mm.",
+              "enum": null,
+              "items": "number",
+              "nullable": false,
+              "path": "mesh.min",
+              "type": "array",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "The nozzle X/Y where the mesh is zero, mm.",
+              "enum": null,
+              "items": "number",
+              "nullable": false,
+              "path": "mesh.reference",
+              "type": "array",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "What was subtracted to make it zero there, mm.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "mesh.shift",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "Statistics.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "mesh.stats",
+              "type": "object",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "Highest value.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "mesh.stats.max",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "Mean.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "mesh.stats.mean",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "Lowest value.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "mesh.stats.min",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "max - min.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "mesh.stats.range",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "RMS distance from the least-squares plane.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "mesh.stats.rms_from_plane",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "The CLI's `mesh show` text.",
+              "enum": null,
+              "items": "string",
+              "nullable": false,
+              "path": "mesh.text",
+              "type": "array",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Values, mm, one row per Y (`z[j][i]`, X index `i`), zero at `reference`.",
+              "enum": null,
+              "items": "array",
+              "nullable": false,
+              "path": "mesh.z",
+              "type": "array",
+              "unit": "mm"
+            }
+          ],
+          "methods": [
+            {
+              "method": "mesh.get",
+              "param": null
+            }
+          ]
+        },
+        "motion": {
+          "fields": [
+            {
+              "class": "live",
+              "doc": "Largest toolhead acceleration in force.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "accel",
+              "type": "number",
+              "unit": "mm/s^2"
+            },
+            {
+              "class": "macro-only",
+              "doc": "The last move queued (macros only: `null` here).",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "last_move",
+              "type": "object",
+              "unit": "mm/s"
+            },
+            {
+              "class": "macro-only",
+              "doc": "Its cruise speed limit.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "last_move.cruise",
+              "type": "number",
+              "unit": "mm/s"
+            },
+            {
+              "class": "live",
+              "doc": "Square-corner velocity in force.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "square_corner_velocity",
+              "type": "number",
+              "unit": "mm/s"
+            },
+            {
+              "class": "live",
+              "doc": "Largest toolhead speed in force (the config's, or lower by `SET_VELOCITY_LIMIT`).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "velocity",
+              "type": "number",
+              "unit": "mm/s"
+            }
+          ],
+          "methods": []
+        },
+        "probe": {
+          "fields": [
+            {
+              "class": "static",
+              "doc": "`eddy`.",
+              "enum": [
+                "eddy"
+              ],
+              "items": null,
+              "nullable": false,
+              "path": "kind",
+              "type": "string",
+              "unit": "none"
+            }
+          ],
+          "methods": [
+            {
+              "method": "probe.at",
+              "param": null
+            }
+          ]
+        },
+        "sensor": {
+          "fields": [
+            {
+              "class": "live",
+              "doc": "Why there is no reading, if a sensor fault.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "fault",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Temperature (`null`: no reading yet, a sensor fault, no machine).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "temp",
+              "type": "number",
+              "unit": "degC"
+            }
+          ],
+          "methods": []
+        },
+        "shaper": {
+          "fields": [
+            {
+              "class": "live",
+              "doc": "X.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "x",
+              "type": "object",
+              "unit": "mixed"
+            },
+            {
+              "class": "live",
+              "doc": "Damping ratio of that resonance (`null` without a shaper).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "x.damping",
+              "type": "number",
+              "unit": "ratio"
+            },
+            {
+              "class": "live",
+              "doc": "The resonance it cancels (`null` without a shaper).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "x.frequency",
+              "type": "number",
+              "unit": "Hz"
+            },
+            {
+              "class": "live",
+              "doc": "`zv`, `mzv`, `zvd` or `none` (`null`: no machine).",
+              "enum": [
+                "zv",
+                "mzv",
+                "zvd",
+                "none"
+              ],
+              "items": null,
+              "nullable": true,
+              "path": "x.type",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Y.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "y",
+              "type": "object",
+              "unit": "mixed"
+            },
+            {
+              "class": "live",
+              "doc": "Damping ratio of that resonance (`null` without a shaper).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "y.damping",
+              "type": "number",
+              "unit": "ratio"
+            },
+            {
+              "class": "live",
+              "doc": "The resonance it cancels (`null` without a shaper).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "y.frequency",
+              "type": "number",
+              "unit": "Hz"
+            },
+            {
+              "class": "live",
+              "doc": "`zv`, `mzv`, `zvd` or `none` (`null`: no machine).",
+              "enum": [
+                "zv",
+                "mzv",
+                "zvd",
+                "none"
+              ],
+              "items": null,
+              "nullable": true,
+              "path": "y.type",
+              "type": "string",
+              "unit": "none"
+            }
+          ],
+          "methods": []
+        },
+        "sim": {
+          "fields": [
+            {
+              "class": "diagnostic",
+              "doc": "Frames on the simulated CAN bus, both directions.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "can_bus_frames",
+              "type": "integer",
+              "unit": "count"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "The simulated toolhead from the emitted microsteps.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "toolhead",
+              "type": "object",
+              "unit": "mm"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "X.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "toolhead.x",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "Y.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "toolhead.y",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "Z.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "toolhead.z",
+              "type": "number",
+              "unit": "mm"
+            }
+          ],
+          "methods": []
+        },
+        "stepper": {
+          "fields": [
+            {
+              "class": "static",
+              "doc": "Its device, by object id (`devices.main`).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "device",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "Motor index on the device.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "index",
+              "type": "integer",
+              "unit": "none"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "Machine-frame travel.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "mm",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "diagnostic",
+              "doc": "Whole microsteps.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "usteps",
+              "type": "integer",
+              "unit": "usteps"
+            }
+          ],
+          "methods": []
+        },
+        "toolhead": {
+          "fields": [
+            {
+              "class": "live",
+              "doc": "Selected by the last tool selection (true for `t0` on a printer without tool changing, also while faulted or released).",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "active",
+              "type": "boolean",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "The extruder's filament diameter (`null` without an extruder).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "filament_diameter",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "static",
+              "doc": "The extruder's heater, by object id (`heaters.hotend`).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "heater",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Homed axes.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "homed",
+              "type": "object",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "X.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "homed.x",
+              "type": "boolean",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Y.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "homed.y",
+              "type": "boolean",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Z.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "homed.z",
+              "type": "boolean",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "The toolhead's id (`toolheads.t0`); in `toolhead`, which toolhead is active (`null`: none).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "id",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "The nozzle now, machine coordinates; `null` for an axis that is not homed.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "live_position",
+              "type": "object",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "X.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "live_position.x",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "Y.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "live_position.y",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "live",
+              "doc": "Z.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "live_position.z",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "reserved",
+              "doc": "A name from the config (reserved: `null` until toolhead nodes exist).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "name",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "The extruder's nozzle diameter (`null` without an extruder).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "nozzle_diameter",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "reserved",
+              "doc": "Tool offset (reserved: 0 until tool changing exists).",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "offset",
+              "type": "object",
+              "unit": "mm"
+            },
+            {
+              "class": "reserved",
+              "doc": "X.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "offset.x",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "reserved",
+              "doc": "Y.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "offset.y",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "reserved",
+              "doc": "Z.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "offset.z",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "static",
+              "doc": "The part fan, by object id (`fans.part`).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "part_fan",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "macro-only",
+              "doc": "Where the queue ends, G-code coordinates (macros only: `null` here).",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "position",
+              "type": "object",
+              "unit": "mm"
+            },
+            {
+              "class": "macro-only",
+              "doc": "E.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "position.e",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "macro-only",
+              "doc": "X.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "position.x",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "macro-only",
+              "doc": "Y.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "position.y",
+              "type": "number",
+              "unit": "mm"
+            },
+            {
+              "class": "macro-only",
+              "doc": "Z.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "position.z",
+              "type": "number",
+              "unit": "mm"
+            }
+          ],
+          "methods": []
+        }
+      }
+    },
+    "objects.subscribe": {
+      "generation": 2,
+      "objects": {
+        "calibration.eddy": {
+          "calibrated": {
+            "freq_hz": [
+              3000000.5,
+              3200000.5
+            ],
+            "max_residual_mm": 0.005,
+            "points": 51,
+            "range_mm": [
+              0.0,
+              5.0
+            ],
+            "rms_mm": 0.0025
+          },
+          "closed": "machine.disable: the motors were released",
+          "last_reading": {
+            "at": "height",
+            "errors": 1,
+            "far": 0,
+            "freq_hz": 3101234.5,
+            "height_mm": 1.25,
+            "samples": 40,
+            "std_hz": 2.5,
+            "text": "3101234.5 Hz (± 2.5 Hz, 40 samples, DATA 1234567), height 1.2500 mm"
+          },
+          "last_reading_t_s": 10.5,
+          "last_result": {
+            "calibration": {
+              "freq_hz": [
+                3000000.5,
+                3200000.5
+              ],
+              "max_residual_mm": 0.005,
+              "points": 51,
+              "range_mm": [
+                0.0,
+                5.0
+              ],
+              "rms_mm": 0.0025
+            },
+            "message": "51 points, fit RMS 0.0025 mm",
+            "ok": true
+          },
+          "probe": "probes.eddy",
+          "problem": "chip ids do not match",
+          "session": {
+            "id": 4503599627370495,
+            "started_by": 2,
+            "step": "sweeping"
+          },
+          "sweep": {
+            "index": 12,
+            "total": 51,
+            "z": 3.75
+          },
+          "uncalibrated": "not calibrated"
+        },
+        "config": {
+          "axes": {
+            "x": {
+              "max": 250.0,
+              "min": 0.0
+            },
+            "y": {
+              "max": 250.0,
+              "min": 0.0
+            },
+            "z": {
+              "max": 250.0,
+              "min": -2.0
+            }
+          },
+          "errors": [
+            "warning: x"
+          ],
+          "file": "trident.kdl",
+          "kinematics": {
+            "max_accel": 3000.0,
+            "max_velocity": 300.0,
+            "square_corner_velocity": 5.0
+          },
+          "ok": true
+        },
+        "daemon": {
+          "estop_latched": false,
+          "instance": "5f1c0a9e3b7d2468",
+          "last_error": "no device",
+          "queue_pending": 1,
+          "queue_running": "job.start",
+          "session": "up",
+          "started_wall": 1765000000.5,
+          "summary": "printing",
+          "version": "0.1.0"
+        },
+        "devices.main": {
+          "board": "btt-manta-m8p-v2.0",
+          "clock_ppm": -12.5,
+          "clock_samples": 40,
+          "clock_uncertainty_us": 3.5,
+          "drivers_unreleased": true,
+          "link": {
+            "received_bytes": 2048,
+            "received_messages": 130,
+            "sent_bytes": 4096,
+            "sent_messages": 120
+          },
+          "link_failed": "timeout"
+        },
+        "fans.part": {
+          "duty": 0.5,
+          "forced": false
+        },
+        "files": {
+          "dir": "/home/pi/gcode",
+          "files": [
+            {
+              "name": "benchy.gcode",
+              "size": 300000
+            }
+          ]
+        },
+        "gcode_offset": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.05
+        },
+        "heaters.bed": {
+          "c_per_code": 0.05,
+          "control": "model",
+          "duty": 0.41,
+          "max_target": 120.0,
+          "target": 60.0,
+          "temp": 59.8
+        },
+        "job": {
+          "bytes": 4096,
+          "current_object": "b",
+          "elapsed_s": 30.5,
+          "excluded_objects": [
+            "a"
+          ],
+          "id": "i-1",
+          "layer": 2,
+          "line": 120,
+          "name": "benchy.gcode",
+          "object_count": 3,
+          "paused_s": 1.5,
+          "progress": 0.1,
+          "read_line": 150,
+          "reason": "line 12: cold extrusion",
+          "remaining_s": 270.5,
+          "state": "failed",
+          "total_bytes": 300000,
+          "total_lines": 9000,
+          "waiting": "heating hotend",
+          "z_mm": 0.4
+        },
+        "last_job": {
+          "heaters": [
+            {
+              "earlier": 0,
+              "max": 0.5,
+              "min": -0.5,
+              "name": "hotend",
+              "samples": 40,
+              "settled_now": true,
+              "target": 205.0,
+              "target_now": 205.0,
+              "temp": 204.5
+            }
+          ],
+          "output": [
+            "done"
+          ],
+          "status": {
+            "bytes": 4096,
+            "current_object": "b",
+            "elapsed_s": 30.5,
+            "excluded_objects": [
+              "a"
+            ],
+            "id": "i-1",
+            "layer": 2,
+            "line": 120,
+            "name": "benchy.gcode",
+            "object_count": 3,
+            "paused_s": 1.5,
+            "progress": 0.1,
+            "read_line": 150,
+            "reason": "line 12: cold extrusion",
+            "remaining_s": 270.5,
+            "state": "failed",
+            "total_bytes": 300000,
+            "total_lines": 9000,
+            "waiting": "heating hotend",
+            "z_mm": 0.4
+          }
+        },
+        "leds.status": {
+          "brightness": 0.5,
+          "colors": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "kind": "neopixel"
+        },
+        "machine": {
+          "age_s": 0.25,
+          "clock_samples": 40,
+          "fault_released": false,
+          "lock_hold_max_s": 0.012,
+          "mesh_correction": {
+            "fade": 1.0,
+            "logical_z": 0.5,
+            "mesh": 0.05,
+            "motor_z": 0.55,
+            "x": 10.5,
+            "y": 20.5
+          },
+          "motor_position": {
+            "x": 10.0,
+            "y": 11.0,
+            "z": 12.0
+          },
+          "reason": "emergency stop (api)",
+          "release_in_s": 3.5,
+          "state": "faulted"
+        },
+        "mesh": {
+          "age_s": 0.25,
+          "mesh": {
+            "active": true,
+            "count": [
+              2,
+              2
+            ],
+            "fade": [
+              1.0,
+              10.0
+            ],
+            "max": [
+              200.0,
+              200.0
+            ],
+            "min": [
+              20.0,
+              20.0
+            ],
+            "reference": [
+              117.5,
+              117.5
+            ],
+            "shift": 0.03,
+            "stats": {
+              "max": 0.1,
+              "mean": 0.0175,
+              "min": -0.05,
+              "range": 0.15,
+              "rms_from_plane": 0.01
+            },
+            "text": [
+              "in force"
+            ],
+            "z": [
+              [
+                0.0,
+                0.1
+              ],
+              [
+                -0.05,
+                0.02
+              ]
+            ]
+          }
+        },
+        "motion": {
+          "accel": 3000.0,
+          "last_move": {
+            "cruise": 150.0
+          },
+          "square_corner_velocity": 5.0,
+          "velocity": 200.0
+        },
+        "probes.eddy": {
+          "kind": "eddy"
+        },
+        "sensors.chamber": {
+          "fault": "open circuit",
+          "temp": 31.0
+        },
+        "shaper": {
+          "x": {
+            "damping": 0.1,
+            "frequency": 52.5,
+            "type": "mzv"
+          },
+          "y": {
+            "damping": 0.1,
+            "frequency": 40.0,
+            "type": "none"
+          }
+        },
+        "sim": {
+          "can_bus_frames": 500,
+          "toolhead": {
+            "x": 1.0,
+            "y": 2.0,
+            "z": 3.0
+          }
+        },
+        "steppers.stepper_x": {
+          "device": "devices.main",
+          "index": 0,
+          "mm": 40.0,
+          "usteps": 12800
+        },
+        "toolhead": {
+          "active": true,
+          "filament_diameter": 1.75,
+          "heater": "heaters.hotend",
+          "homed": {
+            "x": true,
+            "y": true,
+            "z": false
+          },
+          "id": "toolheads.t0",
+          "live_position": {
+            "x": 1.0,
+            "y": 2.0,
+            "z": 3.0
+          },
+          "name": "left",
+          "nozzle_diameter": 0.4,
+          "offset": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          },
+          "part_fan": "fans.part",
+          "position": {
+            "e": 4.0,
+            "x": 1.0,
+            "y": 2.0,
+            "z": 3.0
+          }
+        },
+        "toolheads.t0": {
+          "active": true,
+          "filament_diameter": 1.75,
+          "heater": "heaters.hotend",
+          "homed": {
+            "x": true,
+            "y": true,
+            "z": false
+          },
+          "id": "toolheads.t0",
+          "live_position": {
+            "x": 1.0,
+            "y": 2.0,
+            "z": 3.0
+          },
+          "name": "left",
+          "nozzle_diameter": 0.4,
+          "offset": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          },
+          "part_fan": "fans.part",
+          "position": {
+            "e": 4.0,
+            "x": 1.0,
+            "y": 2.0,
+            "z": 3.0
+          }
+        }
+      },
+      "seq": 41
+    },
+    "objects.unsubscribe": {},
     "probe.at": {
       "kind": "switch",
       "machine": "ready (motors enabled)",
@@ -1419,7 +5187,8 @@
         "state",
         "event",
         "console",
-        "job"
+        "job",
+        "objects"
       ]
     },
     "unsubscribe": {
@@ -1427,7 +5196,8 @@
         "state",
         "event",
         "console",
-        "job"
+        "job",
+        "objects"
       ]
     }
   },
