@@ -1,0 +1,18 @@
+// SIMULATOR ONLY. The flying-gantry CoreXY of corexy-4z-ebb36.kdl with the
+// EBB36's on-board ADXL345 declared as the toolhead accelerometer, for the
+// resonance measurement's simulator tests (docs/resonance-measurement-proposal.md
+// slice 3). No firmware reads the sensor yet (slice 5), so no real printer
+// config declares it.
+//
+// Run it on the simulator:  kiseki-printer --config configs/sim/corexy-accel-ebb36.kdl --sim
+format-version 1
+include "corexy-4z-ebb36.kdl"
+
+accelerometer "toolhead" from="tool:ADXL345"
+
+resonance-test {
+    accel "toolhead" axes="x y"   // a CoreXY: the toolhead sensor measures both axes
+    max-accel 6000                // the sweep's acceleration cap, mm/s^2 (default: kinematics max-accel)
+    frequency-range 5 130         // Hz
+    sample-rate 1600              // 800, 1600 or 3200
+}

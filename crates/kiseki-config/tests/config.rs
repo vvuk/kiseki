@@ -3538,3 +3538,220 @@ fn firmware_retraction() {
     );
     assert!(has(&e, "retraction"), "{e:?}");
 }
+
+// ------------------------------------------------------------------ accelerometer
+
+/// The simulator example with the accelerometer, written as a layer over the
+/// repository's corexy-4z-ebb36.kdl (found through `--include-dir`).
+fn accel_cfg(test: &str, extra: &str) -> Result<PrinterConfig, Error> {
+    let text = format!("format-version 1\ninclude \"corexy-4z-ebb36.kdl\"\n{extra}\n");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("config-{test}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("p.kdl"), text).unwrap();
+    PrinterConfig::load(
+        dir.join("p.kdl"),
+        &LoadOptions {
+            board_dirs: vec![root().join("configs/boards"), root().join("configs/sim")],
+            include_dirs: vec![root().join("configs/sim")],
+        },
+    )
+}
+
+#[test]
+fn accelerometer_example_loads_with_its_settings() {
+    let c =
+        PrinterConfig::load(root().join("configs/sim/corexy-accel-ebb36.kdl"), &opts()).unwrap();
+    assert_eq!(c.accelerometers.len(), 1);
+    let a = &c.accelerometers[0];
+    assert_eq!(
+        (a.name.as_str(), a.resource.as_str(), a.index),
+        ("toolhead", "ADXL345", 0)
+    );
+    assert_eq!(c.devices[a.device].name, "tool");
+    let r = &c.resonance_test;
+    assert_eq!(r.max_accel, 6000.0);
+    assert_eq!(r.frequency_range, (5.0, 130.0));
+    assert_eq!(r.sample_rate, 1600);
+    assert_eq!(r.accels.len(), 1);
+    assert_eq!(r.accels[0].axes, [Axis::X, Axis::Y]);
+    // A firmware build reads neither node (no option is derived yet).
+    let f =
+        PrinterConfig::load_firmware(root().join("configs/sim/corexy-accel-ebb36.kdl"), &opts());
+    assert!(f.is_ok());
+}
+
+#[test]
+fn resonance_test_defaults_follow_the_kinematics_and_decision_4() {
+    let c = accel_cfg("rt_defaults", r#"accelerometer "t" from="tool:ADXL345""#).unwrap();
+    assert_eq!(c.resonance_test.max_accel, c.kinematics.max_accel);
+    assert_eq!(c.resonance_test.sample_rate, 1600);
+    assert_eq!(c.resonance_test.frequency_range, (5.0, 130.0));
+    assert!(c.resonance_test.accels.is_empty());
+    let c = accel_cfg(
+        "rt_800",
+        r#"accelerometer "t" from="tool:ADXL345"
+resonance-test { sample-rate 800; accel "t" axes="y"; }"#,
+    )
+    .unwrap();
+    assert_eq!(c.resonance_test.frequency_range, (5.0, 130.0));
+    assert_eq!(c.resonance_test.accels[0].axes, [Axis::Y]);
+    // Configs without the nodes: none, defaults.
+    let c = PrinterConfig::load(root().join("configs/sim/corexy-4z-ebb36.kdl"), &opts()).unwrap();
+    assert!(c.accelerometers.is_empty());
+    assert_eq!(c.resonance_test.sample_rate, 1600);
+}
+
+#[test]
+fn accelerometer_refusals_are_explained() {
+    let a = r#"accelerometer "t" from="tool:ADXL345""#;
+    let cases: Vec<(String, &str)> = vec![
+        (
+            r#"accelerometer "t" from="main:ADXL345""#.into(),
+            "has no accelerometer",
+        ),
+        (
+            r#"accelerometer "t" from="tool:ADXL34""#.into(),
+            "did you mean",
+        ),
+        (
+            r#"accelerometer "t" from="tool:TH0""#.into(),
+            "not an accelerometer",
+        ),
+        (r#"accelerometer "t""#.into(), "from"),
+        (
+            format!("{a}\naccelerometer \"u\" from=\"tool:ADXL345\""),
+            "one per device",
+        ),
+        (
+            r#"accelerometer "t" from="tool:ADXL345" { rate 5; }"#.into(),
+            "unknown",
+        ),
+        (
+            format!("{a}\nresonance-test {{ max-accel 0; }}"),
+            "outside 0 (exclusive)",
+        ),
+        (
+            format!("{a}\nresonance-test {{ max-accel 60000; }}"),
+            "outside 0 (exclusive)",
+        ),
+        (
+            format!("{a}\nresonance-test {{ frequency-range 4 100; }}"),
+            "5 <= min < max",
+        ),
+        (
+            format!("{a}\nresonance-test {{ frequency-range 50 40; }}"),
+            "5 <= min < max",
+        ),
+        (
+            format!("{a}\nresonance-test {{ frequency-range 5 160; }}"),
+            "at most 150",
+        ),
+        (
+            format!("{a}\nresonance-test {{ sample-rate 800; frequency-range 5 201; }}"),
+            "<= 150",
+        ),
+        (
+            format!("{a}\nresonance-test {{ frequency-range 5; }}"),
+            "two values",
+        ),
+        (
+            format!("{a}\nresonance-test {{ sample-rate 400; }}"),
+            "800, 1600 or 3200",
+        ),
+        (
+            format!("{a}\nresonance-test {{ accel \"x\" axes=\"x\"; }}"),
+            "no accelerometer `x`",
+        ),
+        (
+            format!("{a}\nresonance-test {{ accel \"t\" axes=\"z\"; }}"),
+            "only x and y",
+        ),
+        (
+            format!("{a}\nresonance-test {{ accel \"t\"; }}"),
+            "needs `axes=",
+        ),
+        (
+            format!("{a}\nresonance-test {{ accel \"t\" axes=\"x x\"; }}"),
+            "twice",
+        ),
+        (
+            format!("{a}\nresonance-test {{ accel \"t\" axes=\"\"; }}"),
+            "is empty",
+        ),
+        (
+            format!("{a}\nresonance-test {{ accel \"t\" axes=\"x\"; accel \"t\" axes=\"x\"; }}"),
+            "already measured",
+        ),
+        (format!("{a}\nresonance-test {{ speed 3; }}"), "unknown"),
+    ];
+    for (i, (extra, want)) in cases.iter().enumerate() {
+        let e = match accel_cfg(&format!("acc_err_{i}"), extra) {
+            Ok(_) => panic!("{extra}: expected errors"),
+            Err(e) => e.0,
+        };
+        assert!(has(&e, want), "{extra}: want `{want}` in {e:?}");
+    }
+}
+
+#[test]
+fn a_can_bus_that_cannot_carry_the_rate_is_refused() {
+    use kiseki_config::accelerometer::can_share;
+    assert!((can_share(1600, 1_000_000) - 0.25).abs() < 1e-9);
+    assert!((can_share(3200, 1_000_000) - 0.5).abs() < 1e-9);
+    // 3200 Hz fits a 1 Mbit/s bus (50 %).
+    accel_cfg(
+        "can_3200",
+        r#"accelerometer "t" from="tool:ADXL345"
+resonance-test { sample-rate 3200; }"#,
+    )
+    .unwrap();
+    // On a 500 kbit/s bus 3200 Hz is refused, 1600 Hz fits.
+    let slow = r#"device "tool" board="btt-ebb36-v1.2" {
+    jumper "PT1000" off
+    link "can" interface="can0" id="corexy-tool" bitrate=500000
+}
+accelerometer "t" from="tool:ADXL345""#;
+    let e = accel_cfg(
+        "can_slow",
+        &format!("{slow}\nresonance-test {{ sample-rate 3200; }}"),
+    )
+    .unwrap_err()
+    .0;
+    assert!(
+        has(&e, "100 % of device `tool`'s 500 kbit/s CAN bus"),
+        "{e:?}"
+    );
+    accel_cfg(
+        "can_slow_ok",
+        &format!("{slow}\nresonance-test {{ sample-rate 1600; }}"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn accelerometers_on_one_can_bus_share_its_half() {
+    // Review F8: two sensors on one bus are checked together (each device
+    // still holds its own stream to 50 %).
+    let two = r#"device "tool2" board="btt-ebb36-v1.2" {
+    jumper "PT1000" off
+    link "can" interface="can0" id="corexy-tool2"
+}
+accelerometer "t" from="tool:ADXL345"
+accelerometer "t2" from="tool2:ADXL345""#;
+    let rt = |rate: u16| {
+        format!(
+            "{two}\nresonance-test {{ accel \"t\" axes=\"x\"; accel \"t2\" axes=\"y\"; sample-rate {rate}; }}"
+        )
+    };
+    // 2 x 25 % at 1600 Hz on 1 Mbit/s: exactly half.
+    accel_cfg("can_two_ok", &rt(1600)).unwrap();
+    let e = accel_cfg("can_two", &rt(3200)).unwrap_err().0;
+    assert!(
+        has(
+            &e,
+            "accelerometers `t`, `t2` share CAN bus `can0`: 3200 Hz each would take 100 % of its 1000 kbit/s together on average"
+        ),
+        "{e:?}"
+    );
+}

@@ -1,0 +1,465 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `accelerometer` and `resonance-test`: the sensors of the resonance
+//! measurement and its limits (`docs/resonance-measurement-proposal.md`
+//! 3.7, decisions 3 and 4). Parsed and bounded here; the measurement itself
+//! is not built yet (slice 4), and no firmware option is derived (slice 5).
+
+use crate::{Axis, Errs, LinkClass, Origin, Ref, Transport, parse};
+use kiseki_board::model::ResourceKind;
+use kiseki_kdl::kdl::KdlNode;
+use kiseki_kdl::*;
+
+const RT_CHILDREN: &str = "accel, max-accel, frequency-range, sample-rate";
+
+/// Lowest frequency the sweep may start at, Hz (3.5: the orientation fit
+/// needs 5-8 Hz).
+pub const RESONANCE_F_MIN: f64 = 5.0;
+/// Highest frequency the sweep may reach, Hz (3.5: the excitation's segment
+/// rate).
+pub const RESONANCE_F_MAX: f64 = 150.0;
+/// Default `frequency-range`, Hz.
+pub const RESONANCE_RANGE_DEFAULT: (f64, f64) = (5.0, 130.0);
+/// Largest `resonance-test max-accel`, mm/s² (a typo guard; the excitation's
+/// own pre-flight checks the motors).
+pub const RESONANCE_MAX_ACCEL_LIMIT: f64 = 50_000.0;
+/// Default `sample-rate`, Hz (decision 4).
+pub const SAMPLE_RATE_DEFAULT: u16 = 1600;
+/// Largest share of a CAN bus the accelerometer streams on it may take
+/// together (the rest is the motion, keepalives and replies of the devices
+/// on it): [`kiseki_proto::ACCEL_CAN_SHARE_PCT`], which each device also
+/// enforces for its own stream.
+pub const MAX_CAN_SHARE: f64 = kiseki_proto::ACCEL_CAN_SHARE_PCT as f64 / 100.0;
+/// Bits per classic CAN frame in the bus-load model: the average 8-byte
+/// frame with typical bit stuffing (`docs/protocol.md`, the per-segment CAN
+/// cost model); with worst-case stuffing an 8-byte frame is 135 bits, so the
+/// worst-case load is up to 4.8 % above the modelled one.
+pub const CAN_FRAME_BITS: f64 = 125.0;
+/// CAN frames per accelerometer batch (a 63 or 64 B message: a START frame
+/// with 5 data bytes and 9 continuation frames of 7).
+pub const CAN_FRAMES_PER_BATCH: f64 = 10.0;
+const _: () = assert!(
+    CAN_FRAME_BITS as u32 * CAN_FRAMES_PER_BATCH as u32 == kiseki_proto::ACCEL_CAN_BATCH_BITS
+);
+
+/// A resolved `accelerometer`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AccelerometerConfig {
+    /// Name.
+    pub name: String,
+    /// Device index.
+    pub device: usize,
+    /// Index on the device (the first build: always 0, one per device).
+    pub index: u8,
+    /// Board resource name.
+    pub resource: String,
+    /// Where.
+    pub origin: Origin,
+}
+
+/// Which accelerometer measures which axes (`resonance-test` `accel`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResonanceAccel {
+    /// Index into [`crate::PrinterConfig::accelerometers`].
+    pub accel: usize,
+    /// X and/or Y.
+    pub axes: Vec<Axis>,
+}
+
+/// `resonance-test` (defaults without the node).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResonanceTestConfig {
+    /// Which sensor measures which axis.
+    pub accels: Vec<ResonanceAccel>,
+    /// The excitation's acceleration cap, mm/s² (decision 3: the only way
+    /// above the kinematics `max-accel`, which is the default).
+    pub max_accel: f64,
+    /// Sweep band, Hz: `5 <= min < max <= min(150, sample-rate / 4)`.
+    pub frequency_range: (f64, f64),
+    /// 800, 1600 or 3200 Hz.
+    pub sample_rate: u16,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct RawAccelerometer {
+    name: String,
+    from: Option<Ref>,
+    origin: Origin,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct RawResonanceTest {
+    accels: Vec<(String, Vec<Axis>, Origin)>,
+    max_accel: Option<f64>,
+    range: Option<(f64, f64)>,
+    rate: Option<u16>,
+    origin: Origin,
+}
+
+pub(crate) fn accelerometer(
+    ctx: &mut Ctx<'_>,
+    node: &KdlNode,
+    name: String,
+) -> Option<RawAccelerometer> {
+    let from = req(ctx, node, "from").and_then(|e| parse::reference(ctx, e));
+    for c in children(node) {
+        unknown_child(ctx, "accelerometer", c, "(none)");
+    }
+    Some(RawAccelerometer {
+        name,
+        from,
+        origin: ctx.origin(node.span().offset()),
+    })
+}
+
+pub(crate) fn resonance_test(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawResonanceTest> {
+    let mut r = RawResonanceTest {
+        accels: Vec::new(),
+        max_accel: None,
+        range: None,
+        rate: None,
+        origin: ctx.origin(node.span().offset()),
+    };
+    let mut seen = Vec::new();
+    let mut ok = true;
+    for c in children(node) {
+        let off = c.span().offset();
+        let name = c.name().value();
+        if name != "accel" && !once(ctx, &mut seen, c) {
+            continue;
+        }
+        match name {
+            "accel" => {
+                shape(ctx, c, 1, &["axes"], false);
+                let Some(n) = str_arg(ctx, c, 0, "the accelerometer's name") else {
+                    ok = false;
+                    continue;
+                };
+                let axes_s = c
+                    .entries()
+                    .iter()
+                    .find(|e| e.name().is_some_and(|n| n.value() == "axes"))
+                    .and_then(|e| e.value().as_string().map(str::to_string));
+                let Some(axes_s) = axes_s else {
+                    ctx.err(off, "`accel` needs `axes=\"x\"`, `\"y\"` or `\"x y\"`");
+                    ok = false;
+                    continue;
+                };
+                let mut axes = Vec::new();
+                for w in axes_s.split_whitespace() {
+                    let a = match w {
+                        "x" | "X" => Axis::X,
+                        "y" | "Y" => Axis::Y,
+                        _ => {
+                            ctx.err(
+                                off,
+                                format!("`axes` names `{w}`: only x and y are measured"),
+                            );
+                            ok = false;
+                            continue;
+                        }
+                    };
+                    if axes.contains(&a) {
+                        ctx.err(off, format!("`axes` names {a} twice"));
+                        ok = false;
+                    } else {
+                        axes.push(a);
+                    }
+                }
+                if axes.is_empty() {
+                    ctx.err(off, "`axes` is empty: name x, y or both");
+                    ok = false;
+                    continue;
+                }
+                r.accels.push((n, axes, ctx.origin(off)));
+            }
+            "max-accel" => match child_f64(ctx, c) {
+                Some(v) if v > 0.0 && v <= RESONANCE_MAX_ACCEL_LIMIT => r.max_accel = Some(v),
+                Some(v) => {
+                    ctx.err(
+                        off,
+                        format!(
+                            "`max-accel` {v} is outside 0 (exclusive)..={RESONANCE_MAX_ACCEL_LIMIT} mm/s²"
+                        ),
+                    );
+                    ok = false;
+                }
+                None => ok = false,
+            },
+            "frequency-range" => {
+                shape(ctx, c, 2, &[], false);
+                let v: Vec<Option<f64>> = args(c).map(|e| v_finite(ctx, e)).collect();
+                match v.as_slice() {
+                    [Some(a), Some(b)] => r.range = Some((*a, *b)),
+                    _ => {
+                        ctx.err(off, "`frequency-range` takes two values, Hz: min max");
+                        ok = false;
+                    }
+                }
+            }
+            "sample-rate" => {
+                shape(ctx, c, 1, &[], false);
+                match arg(ctx, c, 0, "the sample rate").and_then(|e| v_int::<u16>(ctx, e)) {
+                    Some(v @ (800 | 1600 | 3200)) => r.rate = Some(v),
+                    Some(v) => {
+                        ctx.err(
+                            off,
+                            format!("`sample-rate` {v}: the ADXL345 rates are 800, 1600 or 3200"),
+                        );
+                        ok = false;
+                    }
+                    None => ok = false,
+                }
+            }
+            _ => {
+                unknown_child(ctx, "resonance-test", c, RT_CHILDREN);
+                ok = false;
+            }
+        }
+    }
+    ok.then_some(r)
+}
+
+/// Share of a CAN bus at `bitrate` an accelerometer stream at `rate` Hz takes
+/// on average ([`CAN_FRAME_BITS`]).
+pub fn can_share(rate: u16, bitrate: u32) -> f64 {
+    let batches = f64::from(rate) / kiseki_proto::ACCEL_BATCH_LEN as f64;
+    batches * CAN_FRAMES_PER_BATCH * CAN_FRAME_BITS / f64::from(bitrate.max(1))
+}
+
+/// Resolve the nodes against the boards and the kinematics.
+pub(crate) fn resolve(
+    devices: &[crate::DeviceConfig],
+    find_dev: &mut dyn FnMut(&mut Errs, &Ref) -> Option<usize>,
+    raw: Vec<RawAccelerometer>,
+    raw_rt: Option<RawResonanceTest>,
+    kin_max_accel: f64,
+    e: &mut Errs,
+) -> (Vec<AccelerometerConfig>, ResonanceTestConfig) {
+    let mut out: Vec<AccelerometerConfig> = Vec::new();
+    for a in raw {
+        let Some(o) = &a.from else { continue };
+        let Some(di) = find_dev(e, o) else { continue };
+        let board = &devices[di].board;
+        let list: Vec<&str> = board
+            .resources
+            .iter()
+            .filter(|x| matches!(x.kind, ResourceKind::Accelerometer(_)))
+            .map(|x| x.name.as_str())
+            .collect();
+        let help = || {
+            if list.is_empty() {
+                format!("board `{}` has no accelerometer", board.id)
+            } else {
+                format!(
+                    "{}accelerometers on this board: {}",
+                    did_you_mean(&o.resource, list.iter().copied()),
+                    list.join(", ")
+                )
+            }
+        };
+        let Some(res) = board.resource(&o.resource) else {
+            e.at(
+                &o.origin,
+                format!(
+                    "board `{}` has no accelerometer `{}`{}",
+                    board.id,
+                    o.resource,
+                    board.found(&o.resource)
+                ),
+                Some(help()),
+            );
+            continue;
+        };
+        let ResourceKind::Accelerometer(dev) = &res.kind else {
+            e.at(
+                &o.origin,
+                format!(
+                    "`{}:{}` is {}, not an accelerometer",
+                    o.device,
+                    o.resource,
+                    kiseki_kdl::a_kind(res.kind.node_type())
+                ),
+                Some(help()),
+            );
+            continue;
+        };
+        if dev.kind.as_deref() != Some("adxl345") {
+            e.at(
+                &o.origin,
+                format!(
+                    "accelerometer `{}`: the board's chip is {}, only the ADXL345 is supported",
+                    a.name,
+                    dev.kind
+                        .as_deref()
+                        .map_or("not named (no `kind=`)".to_string(), |k| format!("`{k}`"))
+                ),
+                None,
+            );
+            continue;
+        }
+        if !matches!(dev.bus, kiseki_board::model::DeviceBus::Spi { .. }) {
+            e.at(
+                &o.origin,
+                format!(
+                    "accelerometer `{}`: only an ADXL345 on SPI is supported",
+                    a.name
+                ),
+                None,
+            );
+            continue;
+        }
+        if let Some(prev) = out.iter().find(|p| p.device == di) {
+            e.at(
+                &a.origin,
+                format!(
+                    "accelerometer `{}`: device `{}` already has accelerometer `{}` (one per device)",
+                    a.name, devices[di].name, prev.name
+                ),
+                None,
+            );
+            continue;
+        }
+        if out.iter().any(|p| p.name == a.name) {
+            e.at(
+                &a.origin,
+                format!("duplicate accelerometer `{}`", a.name),
+                None,
+            );
+            continue;
+        }
+        out.push(AccelerometerConfig {
+            name: a.name.clone(),
+            device: di,
+            index: 0,
+            resource: res.name.clone(),
+            origin: a.origin.clone(),
+        });
+    }
+    let mut rt = ResonanceTestConfig {
+        accels: Vec::new(),
+        max_accel: kin_max_accel,
+        frequency_range: RESONANCE_RANGE_DEFAULT,
+        sample_rate: SAMPLE_RATE_DEFAULT,
+    };
+    let Some(r) = raw_rt else {
+        // Without the node: every accelerometer may be named per run;
+        // only the defaults' link check below applies.
+        check_links(devices, &out, rt.sample_rate, None, e);
+        return (out, rt);
+    };
+    rt.sample_rate = r.rate.unwrap_or(SAMPLE_RATE_DEFAULT);
+    rt.max_accel = r.max_accel.unwrap_or(kin_max_accel);
+    let top = RESONANCE_F_MAX.min(f64::from(rt.sample_rate) / 4.0);
+    match r.range {
+        Some((a, b)) if a >= RESONANCE_F_MIN && a < b && b <= top => rt.frequency_range = (a, b),
+        Some((a, b)) => e.at(
+            &r.origin,
+            format!(
+                "resonance-test: `frequency-range {a} {b}` must be {RESONANCE_F_MIN} <= min < max <= {top} Hz \
+                 (at most {RESONANCE_F_MAX}, and a quarter of the sample rate {})",
+                rt.sample_rate
+            ),
+            None,
+        ),
+        None => {
+            rt.frequency_range = (
+                RESONANCE_RANGE_DEFAULT.0,
+                RESONANCE_RANGE_DEFAULT.1.min(top),
+            )
+        }
+    }
+    let mut taken: Vec<(Axis, String)> = Vec::new();
+    for (n, axes, origin) in r.accels {
+        let Some(i) = out.iter().position(|a| a.name == n) else {
+            let names: Vec<&str> = out.iter().map(|a| a.name.as_str()).collect();
+            e.at(
+                &origin,
+                format!("resonance-test: no accelerometer `{n}`"),
+                Some(if names.is_empty() {
+                    "declare it first: `accelerometer \"toolhead\" from=\"tool:ADXL345\"`".into()
+                } else {
+                    format!("accelerometers: {}", names.join(", "))
+                }),
+            );
+            continue;
+        };
+        for a in &axes {
+            if let Some((_, by)) = taken.iter().find(|(t, _)| t == a) {
+                e.at(
+                    &origin,
+                    format!("resonance-test: axis {a} is already measured by `{by}`"),
+                    None,
+                );
+            } else {
+                taken.push((*a, n.clone()));
+            }
+        }
+        rt.accels.push(ResonanceAccel { accel: i, axes });
+    }
+    check_links(devices, &out, rt.sample_rate, Some(&r.origin), e);
+    (out, rt)
+}
+
+/// Refuse a sample rate the accelerometers' CAN buses cannot carry: the
+/// streams of every accelerometer on one bus (one interface) together, on
+/// average, within [`MAX_CAN_SHARE`].
+fn check_links(
+    devices: &[crate::DeviceConfig],
+    accels: &[AccelerometerConfig],
+    rate: u16,
+    rt: Option<&Origin>,
+    e: &mut Errs,
+) {
+    // (interface, bit rate, accelerometers on it)
+    let mut buses: Vec<(&str, u32, Vec<&AccelerometerConfig>)> = Vec::new();
+    for a in accels {
+        let d = &devices[a.device];
+        if d.link.kind != LinkClass::Can {
+            continue;
+        }
+        let (interface, bitrate) = match &d.link.transport {
+            Transport::Can {
+                interface, bitrate, ..
+            } => (interface.as_str(), *bitrate),
+            _ => ("", crate::DEFAULT_CAN_BITRATE),
+        };
+        match buses.iter_mut().find(|b| b.0 == interface) {
+            Some(b) => b.2.push(a),
+            None => buses.push((interface, bitrate, vec![a])),
+        }
+    }
+    for (interface, bitrate, on) in buses {
+        let share = can_share(rate, bitrate) * on.len() as f64;
+        if share <= MAX_CAN_SHARE {
+            continue;
+        }
+        let msg = match on.as_slice() {
+            [a] => format!(
+                "accelerometer `{}`: {rate} Hz would take {:.0} % of device `{}`'s {} kbit/s CAN bus on average (at most {:.0} %)",
+                a.name,
+                share * 100.0,
+                devices[a.device].name,
+                bitrate / 1000,
+                MAX_CAN_SHARE * 100.0
+            ),
+            _ => format!(
+                "accelerometers {} share CAN bus `{interface}`: {rate} Hz each would take {:.0} % of its {} kbit/s together on average (at most {:.0} %)",
+                on.iter()
+                    .map(|a| format!("`{}`", a.name))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                share * 100.0,
+                bitrate / 1000,
+                MAX_CAN_SHARE * 100.0
+            ),
+        };
+        e.at(
+            rt.unwrap_or(&on[0].origin),
+            msg,
+            Some("lower `resonance-test sample-rate` (800 or 1600)".into()),
+        );
+    }
+}

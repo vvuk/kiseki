@@ -22,6 +22,7 @@
 //! ```
 #![forbid(unsafe_code)]
 
+pub mod accelerometer;
 pub mod eddy_probe;
 pub mod exclude_object;
 pub mod firmware_options;
@@ -1052,6 +1053,11 @@ pub struct PrinterConfig {
     pub gcode_offset: gcode_offset::GcodeOffsetConfig,
     /// Exclude-object settings (`exclude-object`; defaults when absent).
     pub exclude_object: exclude_object::ExcludeObjectConfig,
+    /// Accelerometers (`accelerometer`; at most one per device).
+    pub accelerometers: Vec<accelerometer::AccelerometerConfig>,
+    /// The resonance measurement's settings (`resonance-test`; defaults
+    /// without the node).
+    pub resonance_test: accelerometer::ResonanceTestConfig,
     /// Extended G-code macros (`gcode-macro` nodes), compiled.
     pub macros: macros::Macros,
     /// Problems that do not stop the config from working.
@@ -2112,6 +2118,8 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let mut raw_probing = None;
     let mut raw_gcode_offset = None;
     let mut raw_exclude_object = None;
+    let mut raw_accels = Vec::new();
+    let mut raw_resonance_test = None;
     let mut raw_mesh = None;
     let mut raw_macros = Vec::new();
     for it in items {
@@ -2140,6 +2148,8 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             Top::Probing(p) => raw_probing = Some(p),
             Top::GcodeOffset(g) => raw_gcode_offset = Some(g),
             Top::ExcludeObject(g) => raw_exclude_object = Some(g),
+            Top::Accelerometer(a) => raw_accels.push(a),
+            Top::ResonanceTest(r) => raw_resonance_test = Some(r),
             Top::BedMesh(m) => raw_mesh = Some(m),
             Top::Macro(m) => raw_macros.push(m),
             Top::Skipped => {}
@@ -3000,6 +3010,14 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         &mut e,
     );
     let i2c_buses = i2c_bus::resolve(&devices, &mut find, raw_i2c_buses, &mut e);
+    let (accelerometers, resonance_test) = accelerometer::resolve(
+        &devices,
+        &mut find,
+        raw_accels,
+        raw_resonance_test,
+        kin.as_ref().map_or(0.0, |k| k.max_accel),
+        &mut e,
+    );
     let mut eddy_probe = eddy_probe::resolve(
         &devices,
         &mut find,
@@ -3238,6 +3256,8 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         bed_mesh,
         gcode_offset: raw_gcode_offset.unwrap_or_default(),
         exclude_object: raw_exclude_object.unwrap_or_default(),
+        accelerometers,
+        resonance_test,
         macros: macros::Macros::default(),
         warnings,
     };

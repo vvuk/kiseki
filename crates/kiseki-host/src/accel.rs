@@ -288,7 +288,7 @@ impl AccelStream {
             }
         }
         let (_, p) = line?;
-        if !(p > 0.0) || (p / nominal_period - 1.0).abs() > 0.1 {
+        if p.is_nan() || p <= 0.0 || (p / nominal_period - 1.0).abs() > 0.1 {
             return None;
         }
         // Lowest residual over every read: the read closest after its sample.

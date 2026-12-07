@@ -37,6 +37,8 @@ pub(crate) enum Top {
     ExcludeObject(crate::exclude_object::ExcludeObjectConfig),
     BedMesh(crate::mesh::RawMesh),
     Macro(crate::macros::RawMacro),
+    Accelerometer(crate::accelerometer::RawAccelerometer),
+    ResonanceTest(crate::accelerometer::RawResonanceTest),
     /// A named node a firmware build does not read: kept by name only, so the
     /// one-namespace check sees it (`Mode::Firmware`).
     Skipped,
@@ -84,10 +86,11 @@ pub(crate) const NAMED_TYPES: &[&str] = &[
     "temperature-sensor",
     "led",
     "neopixel",
+    "accelerometer",
     crate::macros::NODE,
 ];
 
-pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, temperature-sensor, fan, led, neopixel, extruder, i2c-bus, eddy-probe, probing, z-tilt, bed-mesh, gcode-offset, exclude-object, gcode-macro";
+pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, temperature-sensor, fan, led, neopixel, extruder, i2c-bus, eddy-probe, probing, z-tilt, bed-mesh, gcode-offset, exclude-object, accelerometer, resonance-test, gcode-macro";
 
 /// Top-level node types of the planned vocabulary that this format version
 /// does not have yet (reported as such rather than as typos).
@@ -344,6 +347,20 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode, mode: Mode) -> Option<Item> {
                 "exclude-object",
                 None,
                 Top::ExcludeObject(crate::exclude_object::exclude_object(ctx, node)?),
+            )
+        }
+        "accelerometer" => {
+            shape(ctx, node, 1, &["from"], true);
+            let name = name_arg(ctx, node)?;
+            let a = crate::accelerometer::accelerometer(ctx, node, name.clone())?;
+            ("accelerometer", Some(name), Top::Accelerometer(a))
+        }
+        "resonance-test" => {
+            shape(ctx, node, 0, &[], true);
+            (
+                "resonance-test",
+                None,
+                Top::ResonanceTest(crate::accelerometer::resonance_test(ctx, node)?),
             )
         }
         "bed-mesh" => {
