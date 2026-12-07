@@ -1,0 +1,512 @@
+# Eddy travel guard: watch the coil during X/Y travel (proposal)
+
+Status: **PROPOSED** (2026-12-06, bean ksk-qu3e). Nothing here is built.
+Every choice below is PROPOSED; points the user decides are listed at the
+end and marked OPEN where they appear. Older text this changes:
+`docs/bed-probing-proposal.md` (travel protected by the clearance rule
+alone) and `docs/triggered-stops.md` ("Decelerating stop" left out, stops
+assumed at homing speeds); both now point here.
+
+## What it is and is not
+
+**Is:** every X/Y travel of a bed measurement with the eddy probe as the Z
+endstop (`measure_bed`: `probe-at`, Z tilt, bed mesh) runs as a triggered
+move. The trigger is the existing device-side eddy threshold
+(`TriggerCondition::EddyProbe`) at a **guard height**: the bed under the
+coil came closer to the nozzle's level than that. The travel stops, the
+machine stays Ready, and the procedure is refused with where it happened and
+how close the bed was. Slice 2 extends it to the other low travels (the Z
+descent to `scan-height`, Z tilt's travel back to the homing point, eddy
+Z homing's move to `xy-position`).
+
+**Is not:**
+
+- Not a collision detector for the nozzle. It sees the bed **under the
+  coil**, `offset` away from the nozzle. A clip, a part left on the bed or
+  anything non-metal under the nozzle's path is not seen; a tilted bed is
+  closer at the nozzle than at the coil by `slope x |offset|` (below).
+- Not a firmware, wire or evaluator change: none is needed (question 1).
+  `SCHEMA_HASH` and every image are unchanged.
+- Not a decelerating stop: the stop is the existing immediate stop.
+- Not coarse pre-levelling (ksk-dscn): the guard records what it needs.
+- Not the switch probe (question "Switch probe" below: not recommended now).
+
+## Answers to the design questions (verified in code)
+
+### 1. A triggered stop over X/Y with the coil on a second device: works, no firmware or wire change
+
+- `kiseki_host::trigger::run` takes any member motors on any devices and a
+  trigger on any device (`MotorMove { device, motor, segments }`,
+  `crates/kiseki-host/src/trigger.rs:170-178`); a group whose motors are
+  not on the sensor's device goes through the hub with the keepalive
+  (`trigger.rs:396-408`). Nothing in it knows which axis the motors drive.
+- fw-core arms `EddyProbe` with no condition on the device's motors
+  (`crates/kiseki-fw-core/src/motion.rs:910-946`) and checks it every motion
+  tick (`motion.rs:1309-1349`); the Trident eddy fixture already arms it on
+  the EBB36 with no local members while the Manta's Z motors are the group
+  (`configs/sim/trident-eddy.kdl`, `docs/eddy-probe.md` "Probe on another
+  device"; the Ender's Eddy USB the same, `docs/rp2040.md:157-164`).
+  X/Y motors on the Manta in place of Z motors is the same case.
+- What is missing is host-only: `Inner::plan_triggered` plans one axis
+  (`crates/kiseki-machine/src/homing.rs:720-758`). The guard needs a
+  vector move: per moving motor its exact-target segments, built as
+  `Inner::prepare` builds them (`machine.rs:5046-5091`: delta from
+  `target_for`, end-on-target check), then queued whole. Motors whose
+  microstep does not change (CoreXY B on a pure X+Y diagonal, cartesian Y
+  on a pure X travel) stay out of the group, as `execute` leaves them
+  idle (`machine.rs:4991-4998`); `trigger::run` refuses an empty stream
+  (`trigger.rs:433`).
+- Queue: one trapezoid is 3 segments plus cruise chunks of at most 2^24
+  motion ticks (`planner.rs:159-190`, `kiseki-motion-eval` `MAX_DURATION`),
+  so 3 for any probing travel; STM32 `QUEUE_DEPTH` 64
+  (`fw/kiseki-fw-stm32/src/motion.rs:92`). The RP2040's depth 2 does not
+  matter: the Eddy USB holds no member motors.
+- Group slots: one arming per device (`MAX_GROUPS` 2), `HOMING_GROUP`, as
+  every homing and probe descent; procedures are serialised.
+
+No alternative is needed. (A host-side watch of the sample stream with a
+`group/stop` would add the stream's batch latency on top of the relay and
+gain nothing.)
+
+### 2. Stopping distance against the threshold
+
+Latency from the bed crossing the guard height to the motors stopping
+(count 1; each extra `trigger-samples` adds one conversion, 4 ms):
+
+| path | figure | source |
+|---|---|---|
+| local (coil on the motor device: Ender test fixture) | about 8 ms | `docs/eddy-probe.md` "Latency budget" (559) |
+| relayed, 400 kHz bus (Ender + Eddy USB) | 5-7 ms typical, 11 ms worst (estimate) | `docs/rp2040.md:214-215` |
+| relayed over CAN (Trident EBB36 -> host -> Manta) | not measured; taken as the same 11 ms | hwtests 32-34 cover the relay |
+| simulator, relayed | 2.5-4.2 ms | `docs/triggered-stops.md:552`, `docs/rp2040.md:234` |
+| slow I2C bus (each read near the 4 ms timeout) | about 25 ms | `docs/eddy-probe.md:509-515` |
+| relay or probe device lost | 50 ms keepalive, then fault | `trigger::Keepalive` |
+
+X/Y travel after the crossing is `v x latency`. The bed's height under the
+coil changes during it by `slope x v x latency`. Worst slope taken: a bed
+screw turned by hand with the motors off.
+
+| printer | travel speed | slope (assumed) | travel after crossing: 11 / 25 / 50 ms | height lost: 11 / 50 ms |
+|---|---|---|---|---|
+| Trident (sim eddy fixture) | 200 mm/s (`probing speed`) | 1.05 %: one 4 mm turn of a lead screw (`rotation-distance 4`) over about 380 mm between pivots | 2.2 / 5 / 10 mm | 0.023 / 0.105 mm |
+| Ender 3 + Eddy USB | 50 mm/s | 1.3 %: 3 mm over the 235 mm bed | 0.55 / 1.25 / 2.5 mm | 0.007 / 0.032 mm |
+
+**The speed is not bounded by the threshold.** Against a guard height of
+0.75 to 1 mm the latency term is a few hundredths of a millimetre even at
+the keepalive bound. Two other terms decide:
+
+1. **The coil offset** (independent of speed): at the moment the coil
+   reads the guard height `g`, the bed under the nozzle can be closer by
+   `slope x |offset|`. Nozzle clearance at the stop is at least
+   `g - slope x |offset| - slope x v x latency`. Trident fixture
+   (`offset 0 20`, g 1.0): 1.0 - 0.21 - 0.02 = **0.77 mm**. Ender
+   (`offset -40 -10`, |r| 41.2 mm, g 0.75 by the default rule below):
+   0.75 - 0.53 - 0.01 = **0.21 mm**. The guard keeps the nozzle off the
+   bed for slopes up to `(g - 0.1) / |offset|`: 4.5 % on the Trident
+   fixture, **1.6 %** (3.7 mm across the bed) on the Ender. A bigger
+   `scan-height` raises the Ender's default `g` and that limit. This
+   bound only matters in the direction where the nozzle leads, and it says
+   nothing about whether the guard fires at all inside the travel range:
+   see "Coverage by direction" below (review finding 1: on the Ender's +X
+   side the default guard never stops a planar tilt before contact).
+2. **The immediate stop itself.** The motors stop with no deceleration
+   (DECIDED 2026-11-26, `docs/triggered-stops.md` "Decided"). Homing does
+   this at 2 to 40 mm/s and takes its reference from a slow approach, so
+   nothing so far shows that X/Y keep their microstep position through an
+   abrupt stop at 200 mm/s. First-principles estimate (unmeasured; motor
+   holding torques not from a datasheet): a hybrid stepper held at its last
+   microstep stays in step while the moving parts' kinetic energy is below
+   the energy needed to push the rotor over the next stable point, about
+   `2 x T_hold / 50` per motor (50 pole pairs). With `T_hold` about 0.2
+   N m at the Trident's 0.85 A run current that is about 8 mJ per motor;
+   a 1.2 kg gantry at 200 mm/s carries 24 mJ plus about 4 mJ per rotor,
+   **more than the two motors hold**; at 50 mm/s it is about 2 mJ, a
+   factor of 8 below. Energy goes with `v^2`. Belt stretch changes the
+   detail, not the order of magnitude.
+
+So guarded travel keeps the configured `probing speed` (no extra cost when
+nothing stops), and a stop above a **keep-homed speed** unhomes X and Y
+(decision 1, OPEN): PROPOSED 50 mm/s, a constant until the hwtest measures
+it. The Ender (50 mm/s) keeps X/Y homed after a stop; the Trident at
+200 mm/s must re-home X/Y after one. A guard stop is rare (the bed is
+badly out and must be levelled by hand anyway), so throughput wins over
+avoiding a re-home.
+
+### Coverage by direction (added in the review of slice 1)
+
+The coil sits `offset` from the nozzle (`offset` = coil - nozzle). For a
+travel in unit direction `u` the nozzle **leads** the coil by
+`L = -offset . u` (L > 0: the nozzle reaches a place before the coil
+does). On a planar bed rising along the travel with slope `s`, when the
+coil reads `g` the bed under the nozzle is `s L` closer, and the stop path
+`d = v x latency` adds `s d`. With travel at `S` = `scan-height` (the
+nozzle at Z `S`, the bed at Z 0 under the coil's homing point, where Z
+homing measured it):
+
+- **Covered slope** (the guard stops before the nozzle meets the bed, with
+  clearance `c` left): `s_cover = (g - c) / (L + d)` for `L > 0`. With
+  `L <= 0` (the coil leads) any slope is covered (`s d < g`).
+- **Firing slope**: the guard fires inside the range only if the bed under
+  the coil rises by `S - g` within the coil's reach `R` from the homing
+  point in that direction: `s >= (S - g) / R`. Below it the guard does not
+  fire, and then the nozzle meets the bed only if it rises by `S` at the
+  nozzle's far end.
+- So the guard protects a nozzle-leading direction only for slopes between
+  the firing slope and `s_cover`; if `(S - g) / R >= g / (L + d)` that band
+  is **empty** and the guard never stops a planar tilt before contact in
+  that direction. (A bed knocked *after* Z homing is not tied to Z 0 at
+  the homing point: there the covered slope alone decides, and the test
+  `ender_nozzle_leading_covered_slope_is_g_over_the_lead` pins it.)
+
+Figures with the defaults (`d` from the 11 ms hardware latency estimate,
+`c` = 0.1 mm; the simulator's 3.7 ms gives slightly more):
+
+| printer, direction | L | R (coil reach) | firing slope | covered slope `(g - c)/(L + d)` (c = 0) | result |
+|---|---|---|---|---|---|
+| Ender, +X (g 0.75, S 2.5, 50 mm/s, d 0.55) | 40 | 77.5 (coil X117.5 to X195) | 2.26 % | 1.60 % (1.85 %) | **no protection**: the nozzle meets the bed (from 2.13 % at X235) before the guard can fire |
+| Ender, +Y | 10 | 107.5 (Y117.5 to Y225) | 1.63 % | 6.2 % (7.1 %) | covered from 1.63 % to 6.2 %; below 1.63 % the nozzle cannot reach the bed (needs 2.13 % at Y235) |
+| Ender, -X, -Y | coil leads | | | any | covered |
+| Ender, worst diagonal (along -offset) | 41.2 | | | 1.56 % | as +X |
+| Trident fixture, -Y (g 1.0, S 3, 200 mm/s, d 2.2) | 20 | 100 (Y100 to the bed edge Y0) | 2.0 % | 4.05 % (4.5 %) | covered from 2.0 % to 4.05 %; below 2.0 % no contact (needs 3 % at Y0) |
+| Trident fixture, +Y, ±X | coil leads, or 0 | | | any | covered |
+
+In the simulator: Ender +X, a 2.2 % tilt about the homing point probed at
+X235: no guard stop, the nozzle 0.085 mm into the bed, the measurement
+succeeds; 2.6 % at X230: a guard stop after the nozzle was 0.29 mm into
+the bed, X/Y still homed (`known_limit_ender_nozzle_leading_meets_the_bed`).
+A bed knocked after homing about X60: 1.75 % stops with the nozzle
+0.047 mm above the bed, 2.0 % lets it 0.055 mm in. Trident -Y: 4.4 %
+leaves 0.07 mm, 5 % goes 0.05 mm in (review experiment).
+
+The remedy is the user's decision (the handoff note's "Choices for the
+user"; the user's direction of 2026-12-06 under "Config surface" below
+makes the guard distance settable by slope or distance).
+
+### 3. Position after a triggered X/Y stop
+
+- Members on one device stop on the same motion tick, all in one loop
+  (`docs/triggered-stops.md` "Device"; fw-core `stop_group`). CoreXY A and
+  B are both on the Manta, so both stop at the same sample of one profile
+  and the toolhead stays on the commanded line. (A CoreXY with A and B on
+  two devices would leave the line by the difference in stop paths; still
+  known exactly, below. Not a printer we target.)
+- `trigger::run` reads every member's final position and checks it
+  bit-exactly against the mirror (`docs/triggered-stops.md` step 9). The
+  guard sets `motors[i].raw = final_position`, as `probe_descent` does
+  (`probe.rs:509-511`). `toolhead()` is forward kinematics from those raw
+  positions (`machine.rs:3795-3798`), so for CoreXY and cartesian alike the
+  toolhead is exact and X/Y stay homed with the right position, **provided
+  no step was lost** (question 2, item 2; hence the keep-homed speed).
+  Homing's "reference by a shift along the axis" is a homing-time
+  operation: nothing re-references after a guard stop.
+- Queue, lookahead, shaper: every caller runs with the print-time queue
+  flushed (`wait_idle` in the G-code layer before `Z_TILT_ADJUST`,
+  `BED_MESH_CALIBRATE`, `crates/kiseki-gcode/src/lib.rs:2051,2071`;
+  `Machine::probe_point` refuses while moving, then `forget_tail()` and
+  `last_dir = None`, `machine.rs:3012-3019`), and probing travel bypasses
+  the queue (`move_toolhead` -> `execute`, unshaped, decisions.md:82). With
+  the queue idle `queued_pose` is the motors' pose (`machine.rs:3814-3816`),
+  so the next G-code move starts from where the guard stopped, exactly as
+  after any `probe-at` today (which also ends at a point the G-code never
+  commanded). Nothing to resynchronise.
+- The X/Y at the **trigger tick** (the crossing) comes from the mirror
+  (`MotorResult::at_trigger`) and is exact whatever happens after it,
+  including a later step loss. That is the point ksk-dscn uses.
+
+### 4. Reading validity while moving
+
+What the device does, unchanged (`motion.rs:1636-1665`):
+
+| reading during the guarded travel | device | guard result |
+|---|---|---|
+| numeric, past the threshold for `trigger-samples` consecutive samples | trigger: stop | **guard stop** (refusal) |
+| numeric, not past | nothing | travel goes on |
+| `Far` (amplitude-high tolerated: off the metal, a hole, past the sheet edge) | counted as not past | ignored: no bed near is the safe direction |
+| error data, `STATUS` error, bus error | stop, `EddyProbeError` `StopMotion` fault latched | **machine fault** (as in homing) |
+| no fresh sample within `stale_ticks` (26 ms) | stop, `EddyProbeStale` fault latched | **machine fault** |
+| already past at arm | arm refused `AlreadyTriggered`, nothing moves | refusal "the bed is already within g at the start" |
+| no fresh sample at arm, or the latest sample at arm an error | `EddyProbeNotReady`, nothing moves | refusal (as homing, `eddy_probe.rs:1287-1294`) |
+
+At arm the device looks at its **latest sample only**
+(`kiseki-fw-core` `motion.rs:921-937`): `trigger-samples` is not applied
+there, so one noisy sample past `g` at the start gives a guard stop "at the
+start" (a refusal, Z lifted), and one erroring sample a refusal. The margin
+is large (the bed at the start was just accepted at least `scan-height - D
+>= 2 g` away under the coil, so a false stop needs noise of about `g`).
+If it matters on hardware: retry the arm once after a fresh stationary
+reading (not built).
+
+Moving vs stationary calibration: a sample is the mean over its conversion
+(4 ms: 0.8 mm of travel at 200 mm/s, 0.2 mm at 50 mm/s), stamped at its
+mid-point; on a slope of 1 % the averaging error is under 1 µm.
+Toolhead pitch under acceleration and any velocity effect on the coil are
+expected to be negligible at MHz coil frequencies and 0.2 m/s, **not
+measured** (hwtest). Edges and holes read far (ignored). A clip, a screw
+head or a magnet under the sheet reads closer and can stop the travel: a
+correct stop when it is raised, a false one when it is flush; `trigger-
+samples` filters single-sample spikes only. Hence decision 4 (an `"off"`).
+
+What stops a travel, in one line: a numeric reading at or past the guard
+height (`trigger-samples` in a row), an error or stale stream (fault), or
+a lost keepalive (fault). Nothing else.
+
+### 5. Simulator
+
+The simulated coil follows the bed along the travel: the eddy chip's height
+source is `Bed::gap` at toolhead X/Y + `offset` from the motors' actual
+steps (`crates/kiseki-machine/src/sim.rs:834-846, 367-382`), averaged over
+each conversion (`crates/kiseki-sim/src/eddy_probe.rs:248-266`). Nothing in
+the model changes.
+
+A bed beyond the travel height: home Z at the homing point (gap there 0 by
+the homing), then `SimPrinter::set_bed_tilt([c, bx, by])` (`sim.rs:920`,
+already used by `ztilt_eddy.rs`) with the plane through 0 at the coil's
+homing point and rising toward a probe point by more than
+`scan-height - g` (Trident fixture: `by = -0.02`/mm gives 3.2 mm closer at
+the rear point's coil, Y 260). Without the guard that travel drives the
+nozzle into the bed; the test shows it does not.
+
+Test addition (slice 1): the sim records the **nozzle's** gap (the same
+plane at toolhead X/Y, no offset) and its minimum over a run:
+`SimPrinter::min_nozzle_gap()` and a reset. Today's `min_height` is the
+coil's. (As built, after the review: sampled at every simulated coil
+sample and, in virtual time, every 100 µs once the reset has been called,
+so the figure no longer misses the lowest point between two coil samples
+or while the coil is silent.)
+
+Tests (virtual time, `crates/kiseki-machine/tests/eddy_guard.rs`):
+
+| test | printer | asserts |
+|---|---|---|
+| `bed_beyond_scan_height_stops_the_travel` | trident-eddy (CoreXY, coil on the EBB36: relayed) | stop before contact: min nozzle gap > 0 and >= g - slope x offset - 0.05; machine Ready; X/Y not homed (stop at 200 mm/s > 50); Z homed and lifted; message names the point, the coil X/Y at the trigger, g, the reading at the stop |
+| `ender_guard_stop_keeps_xy_homed` | ender3-skr-mini-eddy (cartesian, Eddy USB: relayed) | as above at 50 mm/s; X/Y stay homed; toolhead == forward kinematics of the motors; a `G1` to a known point then `G28 X` in the sim finds the endstop at the same microstep as before (position kept) |
+| `local_guard_stop` | ender3-skr-mini-test-fixture (coil on the SKR: local) | stop latency one motion tick + conversion; position kept |
+| `z_tilt_mesh_probe_at_are_guarded` | trident-eddy | each of the three stops at the raised region; Z tilt after a correction takes the undo path; mesh "no mesh applied" |
+| `no_false_stop_on_a_normal_bed` | trident-eddy, `BedSurface` bowl + twist + bumps within `max-range`, probe noise on | full 5x5 mesh and Z tilt at 200 mm/s: no stop, same result as unguarded within 1 µm |
+| `stream_error_or_stale_mid_travel_faults` | trident-eddy | injected while moving: machine faults, motors stop within `stale_ticks` |
+| `probe_device_lost_mid_travel` | trident-eddy, EBB36 muted | Manta stops X/Y on its keepalive, fault |
+| `already_close_at_the_start_is_refused` | trident-eddy | no motor step |
+| `guard_stop_record_for_dscn` | trident-eddy | `GuardStop` fields: trigger X/Y (nozzle and coil), bed height there, stop X/Y, reading at the stop |
+
+### 6. The travel-clearance rule and ksk-yieg
+
+The rule `scan-height >= max(max-skew, max-total-correction) + 1` above
+Z 0 (`crates/kiseki-config/src/ztilt.rs:381-402`) exists so a racked bed
+cannot reach the probe while travelling. With the guard on, a bed beyond
+it ends in a refusal, not a crash, for the eddy probe: the rule can go for
+the eddy path (slice 3, decision 8, OPEN); the reading-window rule
+(`eddy_window_problem`) stays. Racking slopes are small (2 mm over 380 mm:
+0.5 %, `slope x offset` 0.1 mm on the Trident fixture), inside what the
+guard covers. **ksk-yieg**: its eddy half (amplification outside the pivot
+triangle, the doubled tilt after a divergence) becomes a guard stop and is
+closed by slice 3; its switch half stays open (a switch triggers on contact
+or on its pin, not before). Recommendation: narrow ksk-yieg to the switch
+path when slice 3 lands.
+
+## Config surface (slice 2; slice 1 has no new setting)
+
+**User direction (2026-12-06):** the guard amount is settable in two
+forms: (a) a **slope** in percent that the guard must cover, and (b) a
+**distance** (the travel stops when the eddy reading comes closer than,
+say, 1.5 mm). This replaces the single `guard-height` idea below; names
+and defaults stay PROPOSED (decisions 2-4). Worked through with numbers
+in the handoff note `docs/handoff/ksk-3mdo.md` ("Fix round 1", finding 1);
+in short:
+
+- A slope `s` needs, per travel, `g = s (L + d) + c` with `L` the travel's
+  nozzle lead (0 when the coil leads), `d = v x 11 ms`, `c = 0.1 mm`; at
+  load the worst direction (`L = |offset|`) must fit
+  `g <= scan-height - D - 0.25`, else the config is refused naming the
+  `scan-height` that would cover `s`.
+- Both given: the larger distance wins (per travel).
+- Ender (worst direction `|offset|` 41.2 mm, 50 mm/s): 3 % needs g
+  1.35 mm and `scan-height` 2.65 (today 2.5); 5 % needs g 2.19 and
+  `scan-height` 3.45 (+X alone: g 1.32 and 2.13, `scan-height` 2.6 and
+  3.4). Trident fixture
+  (`|offset|` 20, 200 mm/s): 3 % g 0.77, 5 % g 1.21; its `scan-height` 3
+  covers both.
+
+Earlier text: PROPOSED (decisions 2-4, OPEN): `probing { guard-height <mm> }`, eddy only
+(like `scan-height`; with a switch Z endstop: error), `"off"` allowed.
+
+- Unit: mm, a calibrated height (nozzle tip above the bed under the coil,
+  the map's own frame: the calibration is made with the nozzle on the bed,
+  so the nozzle-to-coil height is already inside it; no separate setting).
+- Default, per procedure with its own depth `D` (mesh `max-range`, Z
+  tilt's window half-width, `probe-at` the default depth, as the window
+  rule): `g = min(1.0, (scan-height - D) / 2)`. The window rule keeps
+  `scan-height - D >= 0.5`, so `g >= 0.25` and an accepted bed (never
+  closer than `scan-height - D`) is at least `g` away from tripping it.
+  Trident fixture (3, D 1): 1.0. Ender (2.5, D 1): 0.75.
+- Validation: at load for each configured procedure and at run time for
+  `probe-at` (as the window rule): `0 < g <= scan-height - D - 0.25`
+  ("would stop on a bed the procedure accepts"). At run time, before
+  motion: `g` inside the calibration's range (`h_lo..h_hi`, `freq_at`
+  refuses outside), else refusal naming both.
+- Trigger: `above: true`, threshold `data_of_freq(map.freq_at(g))`, count
+  the probe's `trigger-samples`, `eddy_probe: 0`, sensor device
+  `p.cfg.device`: exactly how homing builds it (`eddy_probe.rs:1175-1183`).
+
+## Behaviour
+
+### On a guard stop
+
+1. The travel stopped (`Outcome::Triggered`, or `StopUnconfirmed` with
+   every motor at rest at the planned end, the ksk-94fx predicate
+   `every_motor_finished_before_the_trigger`: the bed is within `g` at the
+   destination). Motors' raw positions from the read-back.
+2. Stationary reading at the stop (`settle-ms` + one `dwell-ms`): the
+   height at the stop's coil X/Y (`Height`, `BelowRange` "closer than
+   h_lo", or far).
+3. Z lifts by `scan-height - g + 1 mm`, clamped to `position-max` (Z is
+   homed and its motors were not in the group; skipped with a note if it
+   cannot).
+4. Stop speed (planned profile at the stop tick) above the keep-homed speed:
+   X and Y unhomed. Z stays homed.
+5. `Inner::guard_stop` holds a `GuardStop` record (cleared at the start of
+   each procedure): trigger X/Y of nozzle and coil, bed height there in the
+   homing frame (`scan-height - g`, + = higher), stop X/Y, the reading at
+   the stop, stop speed, whether X/Y stayed homed. ksk-dscn reads it.
+6. Refusal `MachineError::Probe` (machine Ready), with a marker constant
+   like `OUT_OF_WINDOW` and a predicate `guard_stopped(&e)`. Message:
+
+   `probing at X150 Y240 (eddy probe at X150 Y260): travel stopped: the
+   bed came within 1.00 mm of the nozzle's level under the coil at X150
+   Y207.5 (nozzle X150 Y187.5), 2.00 mm higher than at the homing point;
+   stopped at X150 Y189.6, reading 0.96 mm there; Z lifted to 5.04. Level
+   the bed by hand first. X and Y stopped abruptly at 200 mm/s and are no
+   longer homed: home X Y.`
+
+Callers: Z tilt treats it like a reading outside the window ("the tilt
+grew": undo after a correction, pivot hint); the mesh adds "no mesh
+applied"; `probe-at` passes it on.
+
+### Fault, stop, host loss, restart
+
+| event during a guarded travel | what happens | machine |
+|---|---|---|
+| eddy error or stale stream | device stops X/Y, latches a `StopMotion` fault | Faulted (as homing; a refusal would need the device fault cleared) |
+| probe device or relay lost (EBB36 off the bus, Eddy USB unplugged) | motor device stops on its keepalive within 50 ms, `KeepaliveLost` | Faulted; at most 10 mm more at 200 mm/s |
+| motor device link lost | the wait sees the link error, stop queued, disarm | Faulted (`trigger::run` error) |
+| host process stalls | travel queued whole: the device trigger still stops it; spanning group: keepalive stops it in 50 ms; local group: the planned end or the 5 s host-loss timer | as today for homing |
+| `Machine::abort` (cancel, estop) | `TriggeredMove::abort`: stop, disarm | fault path, as `probe_abort_point` |
+| heater alarm or periodic task error | idle hook error ends the move | Faulted |
+| clock model too poor | refused before arming, 3 retries, then refusal "try again" | Ready |
+| restart | nothing persisted; leftover armings are disarmed by the next `trigger::run` | |
+
+## Interaction with `scan-height` (ksk-yrhe)
+
+The guard sits below the travel at `scan-height` and is derived from it and
+the procedure's depth; lowering `scan-height` lowers the default guard.
+`scan-height` stays the coil Z of travel and readings. The reading window
+rule is unchanged. Slice 3 removes the racking clearance as a floor on
+`scan-height` for the eddy probe, so `scan-height` can go down to the window
+rule's `0.5 + D` (closer readings, better resolution).
+
+## Switch probe
+
+The same helper takes a `Digital` condition, so in code it is nearly free.
+Its value is low: a nozzle switch (the real Trident's) triggers only on
+contact, and stops a drag 2 mm later at 200 mm/s instead of at the end of
+the travel; a pin probe triggers before the nozzle. Its risk is unmeasured
+(false triggers from accelerations at 200 mm/s on the real Trident).
+PROPOSED: not built now; a draft bean (decision 7, OPEN).
+
+## Costs
+
+| | figure |
+|---|---|
+| flash, device RAM | 0: no firmware change |
+| wire | per travel: `group/list` x2, `group/join`, `trigger/arm`, alives every 10 ms (5 B) while moving, `group/disarm` x2, position reads, 8 post-move clock samples per device; nothing on the relay path when no trigger |
+| time per travel (estimate, slice 1 measures in virtual time) | about 0.15-0.25 s over today: `lead` 100 ms (more on a slow up-link), `settle` 50 ms after the planned end, 8 clock samples per involved device at 2 ms gaps; Trident 5x5 mesh +4 to 6 s, Z tilt (3 points x up to 5 rounds) +2 to 4 s. Skipping post-move samples when nothing triggered would save about 30 ms per travel (optimisation bean) |
+| host CPU | the hub threads that already run; negligible |
+| host code | slice 1 about 400-600 lines plus about 500 of tests |
+
+## Hardware tests (beans the implementer creates under ksk-jnvq, next free numbers)
+
+1. **Guard stop on the Ender (Eddy USB, relayed):** bed knocked out by
+   hand at one corner, `probe-at` across it: stops before contact, message
+   numbers plausible, stop latency from the report; X/Y stay homed (re-home
+   X/Y: reference unchanged within one microstep).
+2. **Abrupt stop at speed keeps steps (both printers; no coil needed):**
+   `kiseki/halt` mid-travel at 50, 100, 150, 200 mm/s (Ender to its 50
+   limit), then home X/Y and compare the trigger reference with the last
+   homing; sets the keep-homed speed.
+3. **Readings while moving vs stationary (Ender):** stream the coil during
+   travel at the probing speed over the mesh area; deviation from
+   stationary readings; no false stop across the bed's features (sheet
+   edge, clips, magnets).
+4. **Relay latency over CAN with an eddy coil on a toolhead** (when a
+   printer with one exists; hwtests 290 and 291 wait for this feature).
+
+## Staged build plan
+
+| slice | what | crates | size |
+|---|---|---|---|
+| **1** | `guard.rs` in kiseki-machine: `Inner::guarded_travel(to, speed, cond)` (vector triggered move with exact targets, idle motors left out, `trigger::run_with_idle`, outcome mapping, clock retries); measure_bed's X/Y leg for `BedProbe::Eddy` uses it with the derived default `g` (no config knob); stop handling (reading, lift, keep-homed rule with a 50 mm/s constant, `GuardStop`, message, `guard_stopped`); Z tilt treats it as "grown", mesh and probe-at messages; sim `min_nozzle_gap`; the tests of question 5; docs (host-architecture "Probe at a point", eddy-probe, user 06, dev 08, 12-status) | kiseki-machine (src, sim.rs, tests) | one session |
+| 2 | `probing { guard-height <mm> \| "off" }` with load/run-time validation; guard on the Z descent to `scan-height` (triggered Z move, as homing), Z tilt's re-home travel and eddy homing's move to `xy-position` (Z unhomed is fine: the reading is absolute; `Far` ignored); config.md, user 03 | kiseki-config, kiseki-machine | about 300 lines + tests |
+| 3 | drop the racking travel clearance for the eddy path while the guard is on; narrow ksk-yieg to the switch path | kiseki-config (`ztilt.rs`), docs | about 100 lines |
+| (4) | switch probe guard, only if decision 7 says so | kiseki-machine | small |
+
+ksk-dscn builds on slice 1's `GuardStop`.
+
+## Decisions needed from the user
+
+1. **After a guard stop at speed (no decelerating stop exists).**
+   (a) full `probing speed`; X/Y stay homed only when the stop speed is at
+   most a keep-homed speed (50 mm/s until hwtest 2 measures it), else X/Y
+   are unhomed; (b) cap guarded travel at that speed so a stop always keeps
+   X/Y; (c) always keep X/Y homed; (d) a decelerating stop in firmware (wire
+   change, `SCHEMA_HASH`, later bean). **Recommend (a):** no cost when
+   nothing stops, and a stop means hand levelling anyway. *Does not block:*
+   built as a constant, changed cheaply.
+User direction for 2-4 (2026-12-06): the guard is settable in two forms,
+a slope in percent the guard must cover and a distance (stop when the
+reading comes closer than it); a slope the geometry cannot cover at the
+configured `scan-height` is refused at load with the `scan-height` that
+would cover it; with both given the larger distance wins (proposed; see
+"Config surface"). The names, units and defaults below are still
+PROPOSED; options that assumed a single `guard-height` are kept for the
+record.
+
+2. **Name and place of the setting.** (a) `probing { guard-height }`;
+   (b) `eddy-probe { travel-clearance }`; (c) `probing { min-clearance }`.
+   **Recommend (a):** a calibrated height beside `scan-height`, the other
+   eddy probing height. *Does not block slice 1* (no knob); blocks slice 2.
+3. **Default guard height.** (a) `min(1.0, (scan-height - D) / 2)` per
+   procedure; (b) a fixed 1.0 mm, refusing configs where it does not fit
+   below `scan-height - D - 0.25`; (c) a fraction of the calibration range.
+   **Recommend (a):** every config that loads today keeps loading and no
+   accepted bed trips it. *Does not block:* a constant.
+   With the user's direction (handoff "Fix round 1"): **recommend** the
+   distance default (a) together with a slope default of 2.5 %, the
+   larger per travel: every config that loads today still loads (the
+   Ender's worst direction needs g 1.14 at 2.5 %, below its 1.25 limit),
+   and the Ender's +X side gets real cover (contact there is possible from
+   2.13 % with the bed tied to Z 0 at the homing point, so a 2 % default
+   would still protect nothing on that side).
+4. **On by default, and can it be turned off?** (a) on, `"off"` allowed;
+   (b) always on; (c) opt-in. **Recommend (a):** protection by default, a
+   way out for beds with magnets or screws that read as close. *Does not
+   block slice 1* (always on there).
+5. **An erroring or stale coil stream during guarded travel.** (a) machine
+   fault, as in homing (the device latches it); (b) a refusal (needs the
+   host to clear a latched device fault itself). **Recommend (a):** existing
+   behaviour, no new fault-clearing path. *Does not block.*
+6. **Which travels are guarded.** (a) all low travels: measure_bed's X/Y
+   (slice 1), the Z descent, Z tilt's re-home travel, eddy homing's move to
+   `xy-position` (slice 2); (b) only measure_bed's X/Y. **Recommend (a):**
+   same helper, each one a place a badly-out bed meets the nozzle. *Does
+   not block slice 1.*
+7. **Switch probe.** (a) not now, draft bean; (b) slice 4, opt-in;
+   (c) slice 4, on by default. **Recommend (a):** a nozzle switch only sees
+   contact, and false triggers at 200 mm/s are unmeasured. *Does not
+   block.*
+8. **Travel clearance rule with the guard on.** (a) drop it for the eddy
+   path (slice 3), close ksk-yieg's eddy half; (b) keep it as a second line
+   of defence. **Recommend (a):** the guard covers what it protected, and
+   lower scan heights read better. *Does not block slices 1-2.*
+
+None blocks slice 1: it is built on recommendations 1, 3, 5 and 6 as
+constants and fixed behaviour that later slices or a one-line change
+adjust.

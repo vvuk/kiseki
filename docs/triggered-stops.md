@@ -142,6 +142,9 @@ turns it into the local path.
 
 * **Decelerating stop.** Immediate stop gives the least overshoot and is safe at
   homing speeds. A ramped stop for high-speed triggers can be added as a parameter.
+  The eddy travel guard (PROPOSED, [eddy-travel-guard-proposal.md](eddy-travel-guard-proposal.md))
+  would make this immediate stop at probing travel speeds (up to 200 mm/s)
+  and unhome X/Y after a stop above a keep-homed speed instead.
 * **One group split across devices stopping at the same instant.** Devices would
   stop at slightly different times, by the difference in path delay. An "all stop
   at trigger time plus a fixed delay" scheme would fix it, at the cost of more

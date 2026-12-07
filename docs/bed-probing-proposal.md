@@ -266,7 +266,7 @@ refused before any motion left the stale reference homed).
 | Z homing `direction "min"` with `xy-position` (required, as for the mesh) | the zero of `z` and the re-homing place; homing in place would re-zero wherever the toolhead stopped |
 | no `probe-offset` (already refused with an eddy endstop); probe X/Y = point + eddy `offset` everywhere (span check, reachability) | the coil has its own offset (ksk-1aom) |
 | every coil point (point + offset) inside the X/Y limits | the only bed geometry known; a coil off the bed reads far and refuses, but not over a clip |
-| `lift >= max(max-skew, max-total-correction) + LIFT_MARGIN` above Z 0 | travel clearance over a racked bed, as for the switch (whose reference is the trigger `position`) |
+| `lift >= max(max-skew, max-total-correction) + LIFT_MARGIN` above Z 0 | travel clearance over a racked bed, as for the switch (whose reference is the trigger `position`). PROPOSED change: with the eddy travel guard on, this rule would go for the eddy path ([eddy-travel-guard-proposal.md](eddy-travel-guard-proposal.md), slice 3) |
 | reading window: `lift - D >= EDDY_MIN_CLEARANCE` (0.5 mm) and `lift + D <= calibrate { height }`, `D` = `max_probe_depth` of the points for `max-correction` (the existing function; the bound is symmetric) | every reading of a bed within one round's `max-correction` lies inside the calibration; a bed beyond it is refused at run time as "level by hand", the eddy analogue of the descent floor check |
 | `tolerance >= sample-tolerance`, `max-correction <= max-skew`, `<= max-total-correction` | unchanged |
 | the descent-floor check (`max_probe_depth >= max-correction + 0.5`) | switch only |
