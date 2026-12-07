@@ -1,0 +1,525 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The resonance measurement on the calibration page
+// (docs/resonance-measurement-proposal.md slice 6): a front end to the
+// daemon's `resonance.check`, `.measure`, `.last` and `.apply`.
+//
+// The daemon owns the measurement and decides everything: this page sends
+// one request per click, never re-sends one, shows the daemon's numbers and
+// messages as they come, and reads the state again on every new connection.
+// A passed check is a snapshot: it is dropped on any sign that the machine
+// changed, and Measure sends the check's range and acceleration, so the
+// daemon runs what the page announced or refuses.
+// A running measurement is the queue's running command
+// (`queue.running == "resonance.measure"`), whoever started it; its progress
+// is the `resonance` progress events.
+import { ApiClient, ApiFailure, apiProblem, type Handlers, type Link } from '../api/client';
+import type {
+  Hello,
+  MachineState,
+  Notification,
+  ResonanceApplyResult,
+  ResonanceAxisLast,
+  ResonanceCheckResult,
+  ResonanceLastResult,
+  ResonanceParams,
+  ResonanceResult,
+  StateDoc,
+} from '../api/types';
+
+export type Axis = 'x' | 'y';
+export const AXES: readonly Axis[] = ['x', 'y'];
+
+/** The method name a running measurement shows as in `queue.running`. */
+export const MEASURE = 'resonance.measure';
+
+/** Said when the connection drops with a request in flight. */
+export const LOST_NOTE =
+  'The connection to the daemon was lost while a request was in flight; it was not sent again. A measurement belongs to the daemon and goes on without this page: when the connection is back the page reads the state again.';
+/** How long a passed check stands when nothing else drops it. */
+export const CHECK_TTL_MS = 60_000;
+/** Queued commands that leave a passed check true (they move nothing). */
+const HARMLESS = ['resonance.check', 'eddy.status'];
+/** Said when the daemon answers `busy`. */
+export const BUSY_NOTE = 'The daemon is busy, so nothing was started. Wait for it to finish and press again.';
+
+/** The sweep's parameters as typed (empty: the config's value). */
+export interface SweepInput {
+  from: string;
+  to: string;
+  maxAccel: string;
+}
+
+/** A field's number, `undefined` for an empty field, or why it is not one.
+ *  Digits with an optional decimal point only: nothing is reinterpreted. */
+function fieldNumber(v: string, what: string): number | string | undefined {
+  const t = v.trim();
+  if (t === '') return undefined;
+  if (t.includes(',')) return `${what}: "${t}" has a comma; write decimals with a dot and no thousands separators`;
+  const n = /^(\d+(\.\d*)?|\.\d+)$/.test(t) ? Number(t) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : `${what}: "${t}" is not a positive number (digits and a dot); leave it empty for the config's value`;
+}
+
+/** The parameters for a request, or the reason they cannot be sent. Only
+ *  the form is checked here (numbers, order, within a known cap and range);
+ *  the daemon checks everything else and its refusal is shown as it comes. */
+export function sweepParams(axis: Axis, s: SweepInput, cap: number | null, band: [number, number] | null = null): ResonanceParams | string {
+  const p: ResonanceParams = { axis };
+  const f = fieldNumber(s.from, 'From');
+  const t = fieldNumber(s.to, 'To');
+  const a = fieldNumber(s.maxAccel, 'Acceleration');
+  for (const v of [f, t, a]) if (typeof v === 'string') return v;
+  if (typeof f === 'number') p.f_min = f;
+  if (typeof t === 'number') p.f_max = t;
+  if (typeof a === 'number') p.max_accel = a;
+  if (p.f_min !== undefined && p.f_max !== undefined && p.f_min >= p.f_max) return 'From must be below To';
+  if (band !== null) {
+    for (const [what, v] of [['From', p.f_min], ['To', p.f_max]] as const) {
+      if (v !== undefined && (v < band[0] || v > band[1])) return `${what}: within the config's range, ${band[0]} to ${band[1]} Hz; it can only be narrowed here`;
+    }
+  }
+  if (p.max_accel !== undefined && cap !== null && p.max_accel > cap) {
+    return `Acceleration: at most the config's resonance-test max-accel, ${cap} mm/s²; it can only be lowered here`;
+  }
+  return p;
+}
+
+/** Same request: a check stands for a measurement with these parameters. */
+export function sameParams(a: ResonanceParams, b: ResonanceParams): boolean {
+  return a.axis === b.axis && a.f_min === b.f_min && a.f_max === b.f_max && a.max_accel === b.max_accel && a.accel === b.accel;
+}
+
+/** One check's outcome, per axis. */
+export interface CheckOutcome {
+  params: ResonanceParams;
+  result: ResonanceCheckResult | null;
+  /** The daemon's refusal, in full. */
+  error: string | null;
+}
+
+/** The figures of a run that the page announces before it. */
+export type Figures = Pick<ResonanceCheckResult, 'band' | 'duration_s' | 'max_accel' | 'travel' | 'start'>;
+
+/** The figures of the daemon's pre-flight progress line
+ *  (`kiseki_api::text::resonance_check_lines`), or null for another line. */
+export function lineFigures(m: string): Figures | null {
+  const r = /^[XY]: sweep (\d+) to (\d+) Hz in ([\d.]+) s at up to (\d+) mm\/s².*; travel ([+-][\d.]+) to ([+-][\d.]+) mm from (-?[\d.]+) /.exec(m);
+  if (!r) return null;
+  const n = r.slice(1).map(Number);
+  return { band: [n[0], n[1]], duration_s: n[2], max_accel: n[3], travel: [n[4], n[5]], start: n[6] };
+}
+
+/** Where the daemon's figures differ from the announced ones, in words.
+ *  Tolerances are half the last digit the daemon prints. */
+export function differences(announced: Figures, ran: Figures): string[] {
+  const out: string[] = [];
+  const far = (a: number, b: number, tol: number) => !(Math.abs(a - b) <= tol + 1e-9);
+  const one = (what: string, text: (f: Figures) => string, differ: boolean) => {
+    if (differ) out.push(`${what}: announced ${text(announced)}, the daemon: ${text(ran)}`);
+  };
+  one('acceleration', (f) => `up to ${f.max_accel} mm/s²`, far(announced.max_accel, ran.max_accel, 0.5));
+  one('range', (f) => `${f.band[0]} to ${f.band[1]} Hz`, far(announced.band[0], ran.band[0], 0.5) || far(announced.band[1], ran.band[1], 0.5));
+  one('duration', (f) => `${f.duration_s.toFixed(1)} s`, far(announced.duration_s, ran.duration_s, 0.05));
+  one(
+    'travel',
+    (f) => `${f.travel[0].toFixed(2)} to ${f.travel[1].toFixed(2)} mm from ${f.start.toFixed(2)}`,
+    far(announced.travel[0], ran.travel[0], 0.005) || far(announced.travel[1], ran.travel[1], 0.005) || far(announced.start, ran.start, 0.005),
+  );
+  return out;
+}
+
+/** What the page shows for an axis's latest run (from `resonance.last`). */
+export type LastView =
+  | { kind: 'unknown' }
+  | { kind: 'none' }
+  | { kind: 'cleared' }
+  /** The latest run gave no result: its message, and the result of an
+   *  earlier run if the daemon still holds one (never applied). */
+  | { kind: 'failed'; error: string; older: ResonanceResult | null }
+  | { kind: 'result'; result: ResonanceResult };
+
+export function lastView(a: ResonanceAxisLast | null | undefined): LastView {
+  if (!a) return { kind: 'unknown' };
+  if (a.error !== null) return { kind: 'failed', error: a.error, older: a.result };
+  if (a.result) return { kind: 'result', result: a.result };
+  return a.cleared ? { kind: 'cleared' } : { kind: 'none' };
+}
+
+/** The summaries in which a measurement or apply is refused for a job. */
+export function jobBlocks(d: StateDoc | null): boolean {
+  return d?.summary === 'printing' || d?.summary === 'paused';
+}
+
+/** "remaining" and "worst" as the daemon's text output writes them. */
+export function pctText(v: number): string {
+  if (!Number.isFinite(v)) return '–';
+  return v < 0.01 ? '<1 %' : `${(v * 100).toFixed(0)} %`;
+}
+
+function moved(a: MachineState, b: MachineState): boolean {
+  return a.homed.join() !== b.homed.join() || a.position.join() !== b.position.join();
+}
+
+/** A refusal or failure in full, with its method. */
+function describe(e: unknown): string {
+  if (e instanceof ApiFailure) return e.message;
+  return e instanceof Error ? e.message : String(e);
+}
+
+export class ResonanceView {
+  client: ApiClient;
+  link = $state<Link>('connecting');
+  attempt = $state(0);
+  hello = $state.raw<Hello | null>(null);
+  problem = $state<string | null>(null);
+  state = $state.raw<StateDoc | null>(null);
+  last = $state.raw<ResonanceLastResult | null>(null);
+  input = $state<SweepInput>({ from: '', to: '', maxAccel: '' });
+  /** The config's acceleration cap, from a check sent without a lower value. */
+  cap = $state<number | null>(null);
+  /** The config's band, from a check sent without a narrower one. */
+  band = $state.raw<[number, number] | null>(null);
+  checks = $state.raw<Record<Axis, CheckOutcome | null>>({ x: null, y: null });
+  /** Why a passed check of an axis was dropped, until the next check. */
+  dropped = $state.raw<Record<Axis, string | null>>({ x: null, y: null });
+  /** Where a measurement of this page differs from what was announced. */
+  differs = $state.raw<Record<Axis, string[] | null>>({ x: null, y: null });
+  /** A state document has arrived on this connection. */
+  current = $state(false);
+  /** A refusal of this page's `resonance.measure` (pre-flight refusals are
+   *  not kept by the daemon), per axis, until the next measure. */
+  measureError = $state.raw<Record<Axis, string | null>>({ x: null, y: null });
+  /** The answer to this page's last apply, per axis. */
+  applied = $state.raw<Record<Axis, { ok: ResonanceApplyResult | null; error: string | null } | null>>({ x: null, y: null });
+  /** A request is in flight: every start button waits. */
+  pending = $state<string | null>(null);
+  /** This page's measurement in flight (axis). */
+  measuring = $state<Axis | null>(null);
+  /** The progress lines of the measurement running now (verbatim). */
+  progress = $state.raw<string[]>([]);
+  note = $state<string | null>(null);
+  failure = $state<string | null>(null);
+  /** Bumped by every drop: a check answered across one does not stand. */
+  private epoch = 0;
+  private expiry: Partial<Record<Axis, { timer: ReturnType<typeof setTimeout>; at: number }>> = {};
+  private announced: { axis: Axis; check: ResonanceCheckResult } | null = null;
+  private reading: Promise<void> | null = null;
+  private again = false;
+
+  constructor(make: (h: Handlers) => ApiClient = (h) => new ApiClient(h)) {
+    this.client = make({
+      hello: (h) => this.onHello(h),
+      note: (n) => this.onNote(n),
+      change: () => {
+        this.link = this.client.link;
+        this.attempt = this.client.attempt;
+        if (this.link !== 'open') this.current = false;
+      },
+    });
+  }
+
+  start(): void {
+    // `console`: G-code run by any client moves the toolhead.
+    this.client.subscribe(['state', 'event', 'console']);
+    this.client.start();
+  }
+
+  stop(): void {
+    for (const a of AXES) clearTimeout(this.expiry[a]?.timer);
+    this.client.stop();
+  }
+
+  get linked(): boolean {
+    return this.link === 'open' && !this.problem;
+  }
+
+  /** A measurement runs on the daemon (from any client). */
+  get running(): boolean {
+    return this.state?.queue.running === MEASURE;
+  }
+
+  /** Why nothing can be started now, or null. */
+  get blocked(): string | null {
+    if (!this.linked) return 'Not connected to the daemon.';
+    const d = this.state;
+    if (!d || !this.current) return "Waiting for the daemon's state.";
+    if (jobBlocks(d)) return `A print is ${d.summary === 'paused' ? 'paused' : 'running'}: the daemon refuses a measurement and apply until it has ended.`;
+    if (this.running) return 'A measurement is running.';
+    if (!d.machine) return `No machine: the daemon is ${d.summary}.`;
+    return null;
+  }
+
+  /** Why a check or measurement cannot start now (`blocked`, or a machine
+   *  that is not ready: the daemon refuses both then), or null. Apply is
+   *  held back by `blocked` only. */
+  get blockedMeasure(): string | null {
+    const b = this.blocked;
+    if (b !== null) return b;
+    const m = this.state?.machine;
+    if (m && !m.state.startsWith('ready')) {
+      return `The machine is ${m.state}: a check or measurement needs it ready (motors enabled) with the measured axis homed.`;
+    }
+    return null;
+  }
+
+  /** The parameters for `axis` from the form, or why they cannot be sent. */
+  params(axis: Axis): ResonanceParams | string {
+    return sweepParams(axis, this.input, this.cap, this.band);
+  }
+
+  /** Measure is offered after a passing check of the same parameters
+   *  (its figures are what the page states before the run). */
+  passedCheck(axis: Axis): ResonanceCheckResult | null {
+    const c = this.checks[axis];
+    const p = this.params(axis);
+    if (!c?.result || typeof p === 'string' || !sameParams(c.params, p)) return null;
+    return c.result;
+  }
+
+  /** Drop every passed check: something it was a snapshot of changed. */
+  private drop(why: string): void {
+    this.epoch += 1;
+    for (const a of AXES) this.dropOne(a, why);
+  }
+
+  private dropOne(a: Axis, why: string): void {
+    if (!this.checks[a]?.result) return;
+    clearTimeout(this.expiry[a]?.timer);
+    this.checks = { ...this.checks, [a]: null };
+    this.dropped = { ...this.dropped, [a]: why };
+  }
+
+  /** The machine (or config) is another one: what was learnt or answered
+   *  about it no longer holds. */
+  private forget(): void {
+    this.cap = null;
+    this.band = null;
+    this.measureError = { x: null, y: null };
+    this.applied = { x: null, y: null };
+    this.differs = { x: null, y: null };
+  }
+
+  onHello(h: Hello): void {
+    // A new connection: whatever was on screen may be old. Read; never re-send.
+    this.hello = h;
+    this.problem = apiProblem(h);
+    this.current = false;
+    this.drop('the page connected again');
+    this.forget();
+    this.last = null;
+    this.progress = [];
+    void this.reread();
+  }
+
+  onNote(n: Notification): void {
+    if (n.topic === 'state') this.setState(n.data);
+    else if (n.topic === 'console') this.drop('G-code was run');
+    else if (n.topic !== 'event') return;
+    else if (n.data.progress === 'resonance') {
+      const m = n.data.message.replace(/^resonance: /, '');
+      // A new run starts with its pre-flight line; "ended: …" closes one.
+      this.progress = /^[XY]: sweep /.test(m) ? [m] : [...this.progress, m];
+      const f = this.announced && lineFigures(m);
+      if (this.announced && f) this.noteDifferences(this.announced.axis, this.announced.check, f);
+    } else if (/^(config reload: a new config applies|session ended)/.test(n.data.message)) {
+      this.drop('the config was reloaded or the session ended');
+      this.forget();
+      void this.readLast();
+    }
+  }
+
+  private noteDifferences(axis: Axis, announced: Figures, ran: Figures): void {
+    const d = differences(announced, ran);
+    this.differs = { ...this.differs, [axis]: d.length ? d : null };
+  }
+
+  private setState(d: StateDoc): void {
+    const prev = this.state;
+    this.state = d;
+    if (!this.current) {
+      this.current = true;
+      if (this.note === LOST_NOTE) this.note = null;
+    }
+    const m = d.machine;
+    const running = d.queue.running;
+    if (d.session !== 'up' || !m) {
+      this.drop('the daemon had no machine');
+      this.forget();
+    } else if (!m.state.startsWith('ready')) {
+      this.drop(`the machine was ${m.state}`);
+      this.cap = null;
+      this.band = null;
+    } else if (jobBlocks(d)) this.drop('a print started');
+    else if (running && !HARMLESS.includes(running)) this.drop(`the daemon ran ${running}`);
+    else if (prev?.machine && moved(prev.machine, m)) this.drop('the toolhead moved or its homing changed');
+    if (!prev) return;
+    // Anything that can change or clear the results: read them again.
+    const ran = prev.queue.running;
+    if (
+      (ran !== null && ran !== running && !HARMLESS.includes(ran)) ||
+      prev.session !== d.session ||
+      prev.summary !== d.summary ||
+      prev.machine?.state !== m?.state
+    ) {
+      void this.readLast();
+    }
+  }
+
+  /** `resonance.last`; calls made while one is in flight give one more. */
+  readLast(): Promise<void> {
+    if (this.reading) {
+      this.again = true;
+      return this.reading;
+    }
+    this.reading = this.drain();
+    return this.reading;
+  }
+
+  private async drain(): Promise<void> {
+    do {
+      this.again = false;
+      try {
+        this.setLast(await this.client.call('resonance.last', {}));
+      } catch {
+        // Read again on the next connection.
+      }
+    } while (this.again);
+    this.reading = null;
+  }
+
+  private setLast(l: ResonanceLastResult): void {
+    const was = this.last;
+    this.last = l;
+    if (was && AXES.some((a) => l[a].cleared && !was[a].cleared)) {
+      this.drop('the daemon cleared its results');
+      this.forget();
+    }
+  }
+
+  async reread(): Promise<void> {
+    try {
+      this.setState(await this.client.call('state.get', {}));
+    } catch {
+      // The subscription brings it.
+    }
+    await this.readLast();
+  }
+
+  private fail(e: unknown): string | null {
+    if (e instanceof ApiFailure && e.code === 'busy') this.note = BUSY_NOTE;
+    else if (e instanceof ApiFailure && e.code === 'io' && this.link !== 'open') this.note = LOST_NOTE;
+    else return describe(e);
+    return null;
+  }
+
+  /** `resonance.check` for an axis with the form's parameters. */
+  async check(axis: Axis): Promise<void> {
+    const p = this.params(axis);
+    if (this.pending !== null || typeof p === 'string' || this.blockedMeasure !== null) return;
+    this.pending = 'resonance.check';
+    this.note = null;
+    this.failure = null;
+    this.dropOne(axis, '');
+    this.dropped = { ...this.dropped, [axis]: null };
+    const epoch = this.epoch;
+    try {
+      const r = await this.client.call('resonance.check', p);
+      if (epoch !== this.epoch) {
+        this.dropped = { ...this.dropped, [axis]: 'the machine changed while it was being checked' };
+        return;
+      }
+      // A figure that is not a number could not be sent back: no check.
+      if (![r.band[0], r.band[1], r.max_accel].every(Number.isFinite)) {
+        this.checks = { ...this.checks, [axis]: { params: p, result: null, error: "the daemon's range or acceleration is not a number" } };
+        return;
+      }
+      this.checks = { ...this.checks, [axis]: { params: p, result: r, error: null } };
+      clearTimeout(this.expiry[axis]?.timer);
+      const age = `it was older than ${CHECK_TTL_MS / 1000} s`;
+      this.expiry[axis] = { at: Date.now(), timer: setTimeout(() => this.dropOne(axis, age), CHECK_TTL_MS) };
+      if (p.max_accel === undefined) this.cap = r.max_accel;
+      if (p.f_min === undefined && p.f_max === undefined) this.band = r.band;
+    } catch (e) {
+      const m = this.fail(e);
+      this.checks = { ...this.checks, [axis]: m === null ? null : { params: p, result: null, error: m } };
+    } finally {
+      this.pending = null;
+    }
+  }
+
+  /** `resonance.measure`: only from its button, only after a passing check
+   *  of the same parameters, one at a time. It sends the check's range and
+   *  acceleration, not the form's. */
+  async measure(axis: Axis): Promise<void> {
+    // Timers are late in a hidden tab: look at the age here too.
+    if (Date.now() - (this.expiry[axis]?.at ?? 0) >= CHECK_TTL_MS) this.dropOne(axis, `it was older than ${CHECK_TTL_MS / 1000} s`);
+    const ok = this.passedCheck(axis);
+    if (this.pending !== null || this.blockedMeasure !== null || !ok) return;
+    this.pending = MEASURE;
+    this.measuring = axis;
+    this.announced = { axis, check: ok };
+    this.drop('a measurement was started');
+    // Using a check is not news about the axis it was for.
+    this.dropped = { ...this.dropped, [axis]: null };
+    this.note = null;
+    this.failure = null;
+    this.progress = [];
+    this.measureError = { ...this.measureError, [axis]: null };
+    this.applied = { ...this.applied, [axis]: null };
+    this.differs = { ...this.differs, [axis]: null };
+    try {
+      const r = await this.client.call('resonance.measure', { axis, f_min: ok.band[0], f_max: ok.band[1], max_accel: ok.max_accel });
+      this.noteDifferences(axis, ok, r.check);
+    } catch (e) {
+      const m = this.fail(e);
+      if (m !== null) this.measureError = { ...this.measureError, [axis]: m };
+    } finally {
+      this.pending = null;
+      this.measuring = null;
+      this.announced = null;
+    }
+    // The result (or the run's refusal) is the daemon's to keep.
+    await this.readLast();
+  }
+
+  /** `resonance.apply` for an axis: one call per click. */
+  async apply(axis: Axis, shaper: string): Promise<void> {
+    if (this.pending !== null || this.blocked !== null) return;
+    this.pending = 'resonance.apply';
+    this.note = null;
+    this.failure = null;
+    this.applied = { ...this.applied, [axis]: null };
+    try {
+      const r = await this.client.call('resonance.apply', { axis, shaper });
+      this.applied = { ...this.applied, [axis]: { ok: r, error: null } };
+    } catch (e) {
+      const m = this.fail(e);
+      if (m !== null) this.applied = { ...this.applied, [axis]: { ok: null, error: m } };
+      // The refusal may be because the result is gone.
+      void this.readLast();
+    } finally {
+      this.pending = null;
+    }
+  }
+
+  /** Stop the running measurement (`machine.abort`): not held back by the
+   *  request in flight, only by the link. */
+  async abort(): Promise<void> {
+    if (this.link !== 'open') return;
+    try {
+      await this.client.call('machine.abort', {});
+    } catch (e) {
+      this.failure = `machine.abort: ${describe(e)}`;
+    }
+  }
+
+  async estop(): Promise<void> {
+    try {
+      await this.client.call('estop', {});
+    } catch (e) {
+      this.failure = `estop: ${describe(e)}`;
+    }
+  }
+}

@@ -4,9 +4,10 @@
 
 import type { Component } from 'svelte';
 import EddyProbe from './EddyProbe.svelte';
+import Resonance from './Resonance.svelte';
 
 /** The calibration page's procedures, in order. A further procedure
- *  (heater, input shaper, pressure advance) is one more entry; each owns
+ *  (heater, pressure advance) is one more entry; each owns
  *  its connection to the daemon and its steps. */
 export interface Procedure {
   id: string;
@@ -14,4 +15,7 @@ export interface Procedure {
   component: Component;
 }
 
-export const procedures: Procedure[] = [{ id: 'eddy-probe', label: 'Eddy probe', component: EddyProbe }];
+export const procedures: Procedure[] = [
+  { id: 'eddy-probe', label: 'Eddy probe', component: EddyProbe },
+  { id: 'resonance', label: 'Resonance', component: Resonance },
+];

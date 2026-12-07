@@ -5,9 +5,9 @@
 -->
 
 <script lang="ts">
-  // The calibration page (`#/calibration`): one section per procedure. The
-  // eddy probe is the first; heater, input-shaper and pressure-advance
-  // calibration are meant to join `procedures` (src/lib/calibration/).
+  // The calibration page (`#/calibration`): one section per procedure
+  // (src/lib/calibration/procedures.ts): the eddy probe and the resonance
+  // measurement; heater and pressure-advance calibration are meant to join.
   import { procedures } from '../lib/calibration/procedures';
 
   let current = $state(procedures[0].id);
