@@ -57,6 +57,16 @@ struct Daemon {
 
 impl Daemon {
     fn start(name: &str) -> Daemon {
+        Daemon::start_with(
+            name,
+            "configs/printers/ender3-skr-mini-test-fixture.kdl",
+            &[],
+            "20",
+            "printer ender3-skr-mini-test-fixture: idle",
+        )
+    }
+
+    fn start_with(name: &str, config: &str, extra: &[&str], pace: &str, ready: &str) -> Daemon {
         let dir =
             std::env::temp_dir().join(format!("kiseki-cli-bin-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -64,13 +74,8 @@ impl Daemon {
         let sock = dir.join("k.sock");
         let child = Command::new(printer())
             .current_dir(root())
-            .args([
-                "--config",
-                "configs/printers/ender3-skr-mini-test-fixture.kdl",
-                "--sim",
-                "--pace",
-                "20",
-            ])
+            .args(["--config", config, "--sim", "--pace", pace])
+            .args(extra)
             .arg("--socket")
             .arg(&sock)
             .arg("--no-listen")
@@ -83,7 +88,7 @@ impl Daemon {
         let d = Daemon { child, dir, sock };
         // Wait (capped) for the socket and an idle printer.
         for _ in 0..200 {
-            if d.sock.exists() && d.cli(&["status"]).stdout_text().contains(": idle") {
+            if d.sock.exists() && d.cli(&["status"]).stdout_text().contains(ready) {
                 return d;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -236,4 +241,96 @@ fn tui_without_a_terminal_is_refused() {
     let err = String::from_utf8_lossy(&o.stderr);
     assert_eq!(o.status.code(), Some(64), "{err}");
     assert!(err.contains("kiseki-cli console"), "{err}");
+}
+
+/// ksk-bc92: `kiseki-cli resonance ...` through the real binary against a
+/// `--sim` daemon (paced virtual time) on the simulated CoreXY with the
+/// EBB36's ADXL345: the refusal and its exit code, the pre-flight, a
+/// narrowed measurement with its live progress, the kept result and the
+/// run-time apply; in the console the lower-case word is a client command,
+/// the upper-case one goes to the daemon as G-code and is refused (a
+/// measurement is never started by G-code, decision 8).
+#[test]
+fn resonance_through_the_binary_and_the_console() {
+    let d = Daemon::start_with(
+        "res",
+        "configs/sim/corexy-accel-ebb36.kdl",
+        &["--board-dir", "configs/sim"],
+        "100",
+        ": idle",
+    );
+    // Motors released: refused by the machine, 1 (before ksk-bc92 the
+    // binary answered "unknown command", 64).
+    let o = d.cli(&["resonance", "check", "x"]);
+    assert_eq!(o.status.code(), Some(1), "{}", o.stderr_text());
+    assert!(
+        o.stderr_text()
+            .contains("cannot measure resonances while the machine is configured"),
+        "{}",
+        o.stderr_text()
+    );
+    // A usage error: 64.
+    let o = d.cli(&["resonance", "check", "z"]);
+    assert_eq!(o.status.code(), Some(64), "{}", o.stderr_text());
+    for args in [&["enable"][..], &["home"], &["gcode", "G1 X150 Y150 F6000"]] {
+        let o = d.cli(args);
+        assert_eq!(o.status.code(), Some(0), "{args:?}: {}", o.stderr_text());
+    }
+    let o = d.cli(&["resonance", "check", "x"]);
+    assert_eq!(o.status.code(), Some(0), "{}", o.stderr_text());
+    assert!(
+        o.stdout_text().contains("X: sweep 5 to 130 Hz"),
+        "{}",
+        o.stdout_text()
+    );
+    let o = d.cli(&["resonance", "measure", "x", "--from", "30", "--to", "60"]);
+    let out = o.stdout_text();
+    assert_eq!(o.status.code(), Some(0), "{out}{}", o.stderr_text());
+    for want in [
+        "measuring X",
+        "X: 40 Hz",
+        "X: resonance 4",
+        "<- suggested",
+        "axis \"x\" { input-shaper \"zv\"",
+    ] {
+        assert!(out.contains(want), "{want}: {out}");
+    }
+    let o = d.cli(&["resonance", "last", "x"]);
+    assert_eq!(o.status.code(), Some(0), "{}", o.stderr_text());
+    assert!(
+        o.stdout_text().contains("X: measured at"),
+        "{}",
+        o.stdout_text()
+    );
+    let o = d.cli(&["resonance", "apply", "x"]);
+    assert_eq!(o.status.code(), Some(0), "{}", o.stderr_text());
+    assert!(
+        o.stdout_text().contains("in force now") && o.stdout_text().contains("not in the config"),
+        "{}",
+        o.stdout_text()
+    );
+    // The console: the word is routed to the client command; in upper case
+    // it is G-code, which never starts a measurement.
+    let mut ch = d
+        .cmd(&["console"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    ch.stdin
+        .take()
+        .unwrap()
+        .write_all(b"resonance last y\nresonance check y\nRESONANCE MEASURE X\nstatus\n")
+        .unwrap();
+    let o = ch.wait_with_output().unwrap();
+    let out = o.stdout_text();
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("Y: no measurement since the daemon started"),
+        "{out}"
+    );
+    assert!(out.contains("Y: sweep 5 to 130 Hz"), "{out}");
+    assert!(out.contains("unsupported command `RESONANCE`"), "{out}");
+    assert!(!out.contains("printer corexy"), "{out}");
 }

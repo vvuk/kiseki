@@ -77,13 +77,6 @@ fn root() -> PathBuf {
 
 impl Rig {
     fn up(seed: u64) -> Rig {
-        let dir = std::env::temp_dir().join(format!(
-            "kiseki-cli-client-{}-{}",
-            std::process::id(),
-            DIRS.fetch_add(1, Ordering::SeqCst)
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
         let cfg = kiseki_machine::sim::with_model_calibration(
             PrinterConfig::load(
                 root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
@@ -91,11 +84,22 @@ impl Rig {
             )
             .unwrap(),
         );
+        Self::up_with(seed, cfg, [100.0, 100.0, 10.0])
+    }
+
+    fn up_with(seed: u64, cfg: PrinterConfig, start: [f64; 3]) -> Rig {
+        let dir = std::env::temp_dir().join(format!(
+            "kiseki-cli-client-{}-{}",
+            std::process::id(),
+            DIRS.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
         let clock = kiseki_time::World::new(seed);
         let (source, _sim) = kiseki_printer::sim_source(SimOptions {
             clock: Some(clock.clone()),
             seed,
-            start: Some([100.0, 100.0, 10.0]),
+            start: Some(start),
             ..SimOptions::default()
         });
         let opts = DaemonOptions::new("ender3-skr-mini-test-fixture", Ok(cfg), source, &dir);
@@ -446,6 +450,84 @@ fn heater_calibrate_shows_progress_live() {
     assert_eq!(res, Ok(EXIT_OK), "{out}");
     assert!(out.contains("[heater-calibrate] "), "{out}");
     assert!(out.contains("control \"model\""), "{out}");
+}
+
+/// `resonance check|measure|last|apply` on the simulated CoreXY with an
+/// accelerometer: readable figures, progress live, the candidate table and
+/// the config line, refusals in full, usage errors.
+#[test]
+fn resonance_commands() {
+    let cfg = kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            root().join("configs/sim/corexy-accel-ebb36.kdl"),
+            &LoadOptions {
+                board_dirs: vec![root().join("configs/sim")],
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    let r = Rig::up_with(9, cfg, [150.0, 150.0, 20.0]);
+    let mut c = r.conn();
+    for w in [&["enable"][..], &["home"], &["gcode", "G1 X150 Y150 F6000"]] {
+        let (res, out) = r.run(&mut c, w);
+        assert_eq!(res, Ok(EXIT_OK), "{w:?}: {out}");
+    }
+    let (res, out) = r.run(&mut c, &["resonance", "check", "x"]);
+    assert_eq!(res, Ok(EXIT_OK), "{out}");
+    assert!(out.contains("X: sweep 5 to 130 Hz"), "{out}");
+    let (res, out) = r.run(&mut c, &["resonance", "last"]);
+    assert_eq!(res, Ok(EXIT_OK), "{out}");
+    assert!(
+        out.contains("X: no measurement since the daemon started"),
+        "{out}"
+    );
+    let (res, out) = r.run(&mut c, &["resonance", "measure", "X", "--from", "2"]);
+    let e = res.unwrap_err();
+    assert_eq!(e.code, EXIT_FAILED, "{out}");
+    assert!(
+        e.msg
+            .contains("a run may only narrow the config's frequency-range 5 to 130 Hz"),
+        "{e:?}"
+    );
+    let (res, out) = r.run(&mut c, &["resonance", "measure", "z"]);
+    assert!(res.is_err(), "{out}");
+    let (res, out) = r.run(
+        &mut c,
+        &["resonance", "measure", "x", "--from", "20", "--to", "70"],
+    );
+    assert_eq!(res, Ok(EXIT_OK), "{out}");
+    for want in [
+        "[resonance] resonance: X: 40 Hz",
+        "X: resonance 4",
+        "<- suggested",
+        "remaining",
+        "axis \"x\" { input-shaper \"zv\"",
+    ] {
+        assert!(out.contains(want), "{want}: {out}");
+    }
+    let (res, out) = r.run(&mut c, &["resonance", "last", "x"]);
+    assert_eq!(res, Ok(EXIT_OK), "{out}");
+    assert!(
+        out.contains("X: resonance 4") && !out.contains("Y:"),
+        "{out}"
+    );
+    let (res, out) = r.run(&mut c, &["resonance", "apply", "x", "mzv"]);
+    assert_eq!(res, Ok(EXIT_OK), "{out}");
+    assert!(
+        out.contains("input-shaper \"mzv\"") && out.contains("not in the config"),
+        "{out}"
+    );
+    let (res, out) = r.run(&mut c, &["reconnect"]);
+    assert_eq!(res, Ok(EXIT_OK), "{out}");
+    let (res, out) = r.run(&mut c, &["resonance", "last"]);
+    assert_eq!(res, Ok(EXIT_OK), "{out}");
+    assert!(
+        out.contains(
+            "X: the measurement was cleared by a config reload or reconnect: measure again"
+        ) && out.contains("Y: no measurement since the daemon started"),
+        "{out}"
+    );
 }
 
 // --- The TUI front end over the same runner -------------------------------

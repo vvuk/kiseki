@@ -303,6 +303,9 @@ fn repl_hint(w: &str) -> Option<&'static str> {
         "z-tilt" => "Z_TILT_ADJUST",
         "shutdown" => "estop",
         "calibrate" => "heater calibrate H T [FAN]",
+        "resonances" | "shaper" | "input-shaper" => {
+            "resonance check|measure X|Y, resonance last, resonance apply X|Y"
+        }
         "eddy-probe" => "eddy status",
         "eddy-probe-calibrate" => "eddy start | accept | abort",
         _ => return None,

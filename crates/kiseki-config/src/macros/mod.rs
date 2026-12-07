@@ -192,6 +192,7 @@ pub const CLIENT_WORDS: &[&str] = &[
     "objects",
     "exclude",
     "heater",
+    "resonance",
     "offset",
     "eddy",
     "console",

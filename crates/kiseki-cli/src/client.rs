@@ -31,6 +31,11 @@
 //!   objects | exclude NAME       the running job's labelled objects; cancel one
 //!                                (an exact name or a unique prefix of it)
 //!   heater calibrate H T [FAN]   identify a heater's model (progress shown live)
+//!   resonance check|measure X|Y [--from HZ] [--to HZ] [--max-accel MM/S2] [--accel NAME]
+//!                                pre-flight (moves nothing) or measure one axis's
+//!                                resonances with the accelerometer (progress shown live)
+//!   resonance last [X|Y] | resonance apply X|Y [zv|mzv|zvd]
+//!                                the last results; set a shaper of one now (until restart)
 //!   probe-at X Y                 measure the bed at one point (Z probe)
 //!   offset [z+MM|z-MM ...|z=MM ...]  live G-code offset: adjust or set
 //!                                (several axes, all one form); none: show
@@ -398,7 +403,7 @@ impl From<CallError> for Fail {
 
 /// The client commands (lower-case words) and, in the console, the
 /// words that are not G-code.
-pub const COMMANDS: [&str; 36] = [
+pub const COMMANDS: [&str; 37] = [
     "status",
     "temps",
     "endstops",
@@ -427,6 +432,7 @@ pub const COMMANDS: [&str; 36] = [
     "objects",
     "exclude",
     "heater",
+    "resonance",
     "probe-at",
     "offset",
     "eddy",
@@ -447,6 +453,8 @@ pub const USAGE: &str = "usage: kiseki-cli [--socket SOCK] COMMAND
   print NAME [--no-wait] | print --run MACRO [KEY=VALUE]... | pause | resume | cancel
   objects | exclude NAME        the running job's labelled objects; cancel one (a unique prefix of its name)
   heater calibrate H T [FAN] | probe-at X Y | eddy status|start|accept|abort
+  resonance check|measure X|Y [--from HZ] [--to HZ] [--max-accel MM/S2] [--accel NAME]
+  resonance last [X|Y] | resonance apply X|Y [zv|mzv|zvd]   (apply: run time only, not in the config)
   offset [z+MM | z-MM | z=MM ...]   live G-code offset (none: show it)
   console                      interactive session (line editing on a terminal)
   tui                          full-screen session: status panel, log, input line
@@ -725,6 +733,125 @@ pub fn last_event_seq(c: &mut Conn) -> Res<u64> {
     }
 }
 
+const RESONANCE_USAGE: &str = "resonance check|measure X|Y [--from HZ] [--to HZ] [--max-accel MM/S2] [--accel NAME] | resonance last [X|Y] | resonance apply X|Y [zv|mzv|zvd]";
+
+/// `resonance ...`: the accelerometer measurement (`docs/user/`, "Measuring
+/// resonances").
+fn resonance(c: &mut Conn, rest: &[&str], out: &mut dyn Write) -> Res<()> {
+    let ignore = |_: Notification| {};
+    let axis = |a: &str| -> Res<String> {
+        match a.to_ascii_lowercase().as_str() {
+            v @ ("x" | "y") => Ok(v.to_string()),
+            _ => Err(Fail::usage(format!("`{a}`: the axis is X or Y"))),
+        }
+    };
+    match rest {
+        [cmd @ ("check" | "measure"), a, opts @ ..] => {
+            let mut p = kiseki_api::ResonanceParams {
+                axis: axis(a)?,
+                ..kiseki_api::ResonanceParams::default()
+            };
+            let mut it = opts.iter();
+            while let Some(k) = it.next() {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Fail::usage(format!("{k} needs a value")))?;
+                let num = || {
+                    v.parse::<f64>()
+                        .ok()
+                        .filter(|x| x.is_finite())
+                        .ok_or_else(|| Fail::usage(format!("{k}: `{v}` is not a number")))
+                };
+                match *k {
+                    "--from" => p.f_min = Some(num()?),
+                    "--to" => p.f_max = Some(num()?),
+                    "--max-accel" => p.max_accel = Some(num()?),
+                    "--accel" => p.accel = Some(v.to_string()),
+                    _ => return Err(Fail::usage(RESONANCE_USAGE)),
+                }
+            }
+            if *cmd == "check" {
+                let r: kiseki_api::ResonanceCheckResult =
+                    c.call(&Call::ResonanceCheck(p), ignore)?;
+                for l in text::resonance_check_lines(&r) {
+                    writeln!(out, "{l}")?;
+                }
+            } else {
+                writeln!(
+                    out,
+                    "measuring {} (about a minute, the axis shakes; abort stops it at rest)",
+                    p.axis.to_uppercase()
+                )?;
+                let r: kiseki_api::ResonanceResult = call_live(c, &Call::ResonanceMeasure(p), out)?;
+                for l in &r.output {
+                    writeln!(out, "{l}")?;
+                }
+                writeln!(out, "{}", r.config_text)?;
+            }
+        }
+        ["last", sel @ ..] => {
+            let only = match sel {
+                [] => None,
+                [a] => Some(axis(a)?),
+                _ => return Err(Fail::usage(RESONANCE_USAGE)),
+            };
+            let r: kiseki_api::ResonanceLastResult = c.call(&Call::ResonanceLast, ignore)?;
+            for (name, a) in [("x", &r.x), ("y", &r.y)] {
+                if only.as_deref().is_some_and(|o| o != name) {
+                    continue;
+                }
+                match &a.result {
+                    Some(res) => {
+                        writeln!(out, "{}: measured at {:.0} s", name.to_uppercase(), res.t_s)?;
+                        for l in &res.output {
+                            writeln!(out, "{l}")?;
+                        }
+                        writeln!(out, "{}", res.config_text)?;
+                    }
+                    // The latest run's refusal follows.
+                    None if a.error.is_some() => {}
+                    None if a.cleared => writeln!(
+                        out,
+                        "{}: the measurement was cleared by a config reload or reconnect: measure again",
+                        name.to_uppercase()
+                    )?,
+                    None => writeln!(
+                        out,
+                        "{}: no measurement since the daemon started",
+                        name.to_uppercase()
+                    )?,
+                }
+                if let Some(e) = &a.error {
+                    writeln!(
+                        out,
+                        "{}: the latest run gave no result: {e}",
+                        name.to_uppercase()
+                    )?;
+                }
+            }
+        }
+        ["apply", a, kind @ ..] => {
+            let shaper = match kind {
+                [] => None,
+                [k] => Some(k.to_ascii_lowercase()),
+                _ => return Err(Fail::usage(RESONANCE_USAGE)),
+            };
+            let r: kiseki_api::ResonanceApplyResult = c.call(
+                &Call::ResonanceApply(kiseki_api::ResonanceApplyParams {
+                    axis: axis(a)?,
+                    shaper,
+                }),
+                ignore,
+            )?;
+            for l in &r.output {
+                writeln!(out, "{l}")?;
+            }
+        }
+        _ => return Err(Fail::usage(RESONANCE_USAGE)),
+    }
+    Ok(())
+}
+
 /// A queued call with its progress events shown as they arrive (outside
 /// the console, which shows every event itself).
 fn call_live<T: serde::de::DeserializeOwned>(
@@ -1001,6 +1128,7 @@ pub fn command(c: &mut Conn, words: &[&str], out: &mut dyn Write, console: bool)
             }
             writeln!(out, "{}", r.config_text)?;
         }
+        "resonance" => resonance(c, rest, out)?,
         "probe-at" => {
             let [x, y] = rest else {
                 return Err(Fail::usage("probe-at X Y"));
@@ -1471,6 +1599,43 @@ mod tests {
             String::from_utf8(v).unwrap(),
             "ok \\x1b[2J\nline \\x9b31m end"
         );
+    }
+
+    /// Every command the usage text names is a word the binary, the console
+    /// and its completion accept (`COMMANDS`), and the other way round
+    /// (ksk-bc92: `resonance` was in the usage and in `command()`, but not
+    /// in `COMMANDS`, so the binary answered "unknown command" and the
+    /// console sent the line as G-code).
+    #[test]
+    fn the_usage_and_the_command_list_agree() {
+        let mut named = std::collections::BTreeSet::new();
+        for line in USAGE.lines().skip(1) {
+            if line.starts_with("SOCK ") {
+                break;
+            }
+            for part in line.split(" | ") {
+                let Some(w) = part.split_whitespace().next() else {
+                    continue;
+                };
+                if w.len() > 1 && w.chars().all(|c| c.is_ascii_lowercase() || c == '-') {
+                    named.insert(w);
+                }
+            }
+        }
+        for w in &named {
+            assert!(
+                COMMANDS.contains(w),
+                "`{w}` is in USAGE but not in COMMANDS"
+            );
+        }
+        for w in COMMANDS {
+            if !matches!(w, "help" | "sleep" | "quit") {
+                assert!(named.contains(w), "`{w}` is in COMMANDS but not in USAGE");
+            }
+        }
+        // The console's completion offers them too.
+        let words = crate::term::completer().words;
+        assert!(words.contains(&"resonance"), "{words:?}");
     }
 
     #[test]
