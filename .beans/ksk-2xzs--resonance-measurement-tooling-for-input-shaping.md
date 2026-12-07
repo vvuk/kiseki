@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-11-30T21:16:43Z
-updated_at: 2026-12-06T23:48:23Z
+updated_at: 2026-12-07T02:16:54Z
 parent: ksk-ppoi
 ---
 
@@ -22,7 +22,7 @@ Proposal: docs/resonance-measurement-proposal.md (ACCEPTED, not built). Decision
 - [x] slice 1a: macro-readable limits and shapers, job-scoped shaper restore (ksk-w4zz)
 - [x] slice 1b: tower macros and doc (ksk-di85)
 - [x] slice 2: analysis library (ksk-uxk2)
-- [ ] slice 3: wire, fw-core, simulator (ksk-qrcv)
+- [x] slice 3: wire, fw-core, simulator (ksk-qrcv, ksk-maqx, ksk-po2c)
 - [ ] slice 4: excitation generator, measurement run, daemon, CLI (bean when started)
 - [ ] slice 5: firmware SPI (G0B1) and ADXL345 task (bean when started)
 - [ ] slice 6: web section (bean when started)

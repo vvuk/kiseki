@@ -159,13 +159,14 @@ files.
 
 [`kiseki-sim`](../../crates/kiseki-sim/src/lib.rs) runs the cores of
 `kiseki-fw-core` behind simulated hardware: a deliberately drifting clock,
-TMC2209 register files, an LDC1612, a thermal plant and a model of the
+TMC2209 register files, an LDC1612, an ADXL345 (`accel.rs`), a thermal plant and a model of the
 firmware's transmit queue. It runs either on a thread in real time or as
 events of a virtual-time `World`. The `kiseki-sim` binary serves one
 simulated device on a pty or a SocketCAN interface.
 
 `kiseki_machine::sim` (behind the `sim` feature) builds a whole simulated
-printer from a printer config. [Chapter 10](10-simulator-and-tests.md) has
+printer from a printer config, with a mechanical plant (`sim/plant.rs`) for a
+config with an accelerometer. [Chapter 10](10-simulator-and-tests.md) has
 the details.
 
 ## Data files

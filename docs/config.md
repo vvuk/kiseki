@@ -946,6 +946,38 @@ compensation where the toolhead stands (printed); it is refused where that
 Z would be outside `position-min`..`position-max` (raise Z first). Clear at or above
 `fade-end`, or home, before relative Z moves that must not see the step.
 
+### Accelerometer and resonance test
+
+Parsed and bounded (ksk-qrcv); the measurement that uses them is not built
+yet ([resonance-measurement-proposal.md](resonance-measurement-proposal.md)
+slices 4 and 5), and a firmware build does not read them (no image reads an
+accelerometer yet): `cargo build-fw` builds the image without the
+accelerometer code, and the device answers a request for it with "this
+firmware image has no accelerometer".
+
+```kdl
+accelerometer "toolhead" from="tool:ADXL345"   // a board accelerometer (kind="adxl345", on SPI)
+resonance-test {
+    accel "toolhead" axes="x y"   // which sensor measures which axis; repeatable
+    max-accel 6000                // mm/s^2, > 0 and <= 50000; default the kinematics max-accel
+    frequency-range 5 130         // Hz: 5 <= min < max <= min(150, sample-rate / 4); default 5 130
+    sample-rate 1600              // 800, 1600 (default) or 3200
+}
+```
+
+At most one `accelerometer` per device; an axis is measured by one sensor.
+Refused with a message: a board without that `accelerometer` resource, a
+chip other than `adxl345` or not on SPI, a value out of bounds, and CAN
+buses the streams would load above 50 % on average (10 frames of 125 bits,
+the average frame, per 8 samples; with worst-case bit stuffing a batch is
+4.8 % more: 52.4 % at the limit). The streams of every accelerometer on
+one CAN interface count together. One sensor: 3200 Hz needs 1 Mbit/s,
+1600 Hz at least 500 kbit/s; two sensors on one 1 Mbit/s bus: 1600 Hz at
+most. The device enforces the same 50 % for its own stream whoever asks
+(`kiseki/accel/cfg` refuses the rate). The
+breakout form (`kind= spi-bus= cs=` in the config) is not built.
+`configs/sim/corexy-accel-ebb36.kdl` is the simulator example.
+
 ### Input shaping
 
 Decided by the user 2026-11-30 (ksk-flk6).

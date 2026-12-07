@@ -1,13 +1,15 @@
-# Resonance measurement for input shaping (accepted, slices 1a, 1b and 2 built; ksk-2xzs)
+# Resonance measurement for input shaping (accepted, slices 1a, 1b, 2 and 3 built; ksk-2xzs)
 
-Status: **ACCEPTED; slices 1a (2.5) and 1b (2.6) built, the rest not built.** The user took the recommended option
+Status: **ACCEPTED; slices 1a (2.5), 1b (2.6), 2 (section 12) and 3 (section 13) built, the rest not built.** The user took the recommended option
 (a) on all eight decisions of section 10 on 2026-12-06; those are DECIDED.
 Fix round 1 (2026-12-06, after the design review) redesigned the R1 tower
 mechanics and the R2 excitation; everything it added is PROPOSED. Every
 other choice below is PROPOSED unless marked OPEN. Decision 9, new in fix
 round 1, is DECIDED (a) by the user on 2026-12-06. Slice 2 (the
 analysis library, section 12) is built; decision 10 is DECIDED (a), with the
-±5 % tolerance PROPOSED.
+±5 % tolerance PROPOSED. Slice 3 (the accelerometer wire, the fw-core
+module, the host client, the simulated ADXL345 and the plant, section 13) is
+built on the simulator.
 Labels used: **DECIDED** (user), **PROPOSED** (designer), **OPEN**
 (unresolved).
 
@@ -21,7 +23,7 @@ sample path) and the daemon calibration flows
 `heater.calibrate`).
 
 Clean-room: designed from our own docs and code, the STM32 datasheets, the
-ADXL345 datasheet (facts marked VERIFY, section 3.1) and textbook theory
+ADXL345 datasheet (Rev. 0; facts and pages in section 3.1) and textbook theory
 (Singer and Seering 1990 for shapers; Welch 1967 and Bendat and Piersol,
 *Random Data*, for spectral and frequency-response estimation). No other
 firmware's tooling was consulted.
@@ -282,17 +284,30 @@ On a bed-slinger Y moves the bed: Y must be measured with the sensor on
 the bed, X with it on the toolhead. The config may name several
 accelerometers; the measurement names the one to use per axis.
 
-**ADXL345 facts used** (datasheet Rev. G, Analog Devices; **not yet in
-`~/proj/kiseki-docs/`**: the download failed during the design round;
-every value below is VERIFY with page numbers before slice 5):
-DEVID register 0x00 reads 0xE5; BW_RATE 0x2C (rate codes 0xD/0xE/0xF =
-800/1600/3200 Hz output data rate, bandwidth half the rate); POWER_CTL 0x2D
-(Measure bit); DATA_FORMAT 0x31 (FULL_RES, ±16 g range: 3.9 mg/LSB, 13 bit);
-DATAX0..DATAZ1 0x32..0x37 (little-endian i16 per axis); FIFO_CTL 0x38
-(stream mode), FIFO_STATUS 0x39 (entries 0..32 in bits 5:0); a 32-entry
-FIFO where one 6-byte data read pops one entry; 4-wire SPI up to 5 MHz,
-mode 3, bit 7 read, bit 6 multi-byte. The output data rate comes from the
-chip's own oscillator: the host never trusts the nominal rate (3.4).
+**ADXL345 facts used**, verified against the Analog Devices datasheet
+**Rev. 0** (2009; `~/proj/kiseki-docs/adxl345_datasheet_rev0.pdf`, never
+committed) during slice 3. Rev. 0 is the first revision; the current one
+could not be fetched, so **slice 5 checks every value against the current
+revision before building the chip driver**. DEVID register 0x00 reads 0xE5
+(Table 16 p. 14, p. 15); BW_RATE 0x2C, rate codes 0b1101/0b1110/0b1111 =
+800/1600/3200 Hz output data rate, bandwidth half the rate (Table 6 p. 6,
+Table 1 note 3 p. 3); POWER_CTL 0x2D, Measure bit 3 (p. 16); DATA_FORMAT 0x31
+(FULL_RES bit 3, range bits 1:0; full resolution keeps 3.9 mg/LSB typical,
+3.5 to 4.3, at 10/11/12/13 bit for ±2/4/8/16 g: Table 1 p. 3, p. 17, p. 21);
+DATAX0..DATAZ1 0x32..0x37 (two's complement, low byte first, p. 18); FIFO_CTL
+0x38 (stream mode 0b10 in bits 7:6, Table 19 p. 18), FIFO_STATUS 0x39 (entries
+in bits 5:0, p. 18); a 32-entry FIFO, stream mode keeping the newest 32, one
+more entry in the output filter (p. 12, p. 18); one six-byte multiple-byte
+data read pops one entry, with at least 5 µs before the next FIFO or
+FIFO_STATUS read (p. 13); overflow is the INT_SOURCE 0x30 Overrun bit, set in
+stream mode "when FIFO is filled" and cleared by reading the data (p. 12,
+p. 17); 4-wire SPI up to 5 MHz, CPOL = 1, CPHA = 1 (p. 8), first byte bit 7
+R/W, bit 6 multi-byte (p. 8, Figures 5 and 6 p. 9; the text does not spell
+out that 1 means read). Not in Rev. 0: the output data rate's
+tolerance and the noise above 100 Hz (Table 1 gives < 1 LSB rms at 100 Hz
+only); what the chip outputs beyond full scale. The output data rate comes
+from the chip's own oscillator: the host never trusts the nominal rate
+(3.4). The values live in one place, `kiseki_proto::adxl345`.
 
 ### 3.2 Structure and data flow
 
@@ -327,7 +342,8 @@ that board code takes, runs on the bus outside the device lock and
 finishes (reply `AccelChipId { devid }` or `AccelError::{NoChip, WrongChip,
 Bus, Busy}`); `kiseki/accel/stream { accel, on }` turns the stream on or
 off (boots off; off again on halt, fault clear, host-session end and host
-loss). Board code pushes raw FIFO entries with the device tick of the read
+loss; as built it also carries a duration and has more stop rules: section
+13). Board code pushes raw FIFO entries with the device tick of the read
 and the FIFO entries left after it; fw-core packs them into batches
 flushed from the housekeeping rotation, drops and counts what does not
 fit. No fault code: the accelerometer has no safety role; a bus error
@@ -364,7 +380,7 @@ against `kiseki-proto`; PROPOSED names):
 | message | kind | body |
 |---|---|---|
 | `kiseki/accel/cfg` | request -> `Result<AccelChipId, AccelError>` | `AccelConfig { accel, kind, rate_code, range_code }` |
-| `kiseki/accel/stream` | request -> `Result<(), AccelError>` | `AccelStream { accel, on }` |
+| `kiseki/accel/stream` | request -> `Result<(), AccelError>` | `AccelStream { accel, on }` (as built: `+ seconds`, section 13) |
 | `kiseki/accel/batch` | topic device -> host | `AccelBatch { accel: u8, first: u16, dropped: u8, left: u8, status: AccelStatus, tick: u32, count: u8, data: [u8; 48] }` |
 
 * `data`: 8 samples of X, Y, Z as little-endian i16, raw as the chip gives
@@ -706,7 +722,7 @@ under 1 s" was wrong: the window holds up to `MAX_PLANNED_AHEAD` = 2 s,
 | garbage data (stuck, saturated, random) | none | detected after the sweep by the analysis (3.6.6); no result |
 | samples dropped (link or FIFO) | counted in `dropped` / `first` gaps | up to 1 % tolerated (Welch segments touching a gap skipped); above that "too many lost samples (n %)", advising a lower `sample-rate` |
 | client disconnects | none | the run continues (daemon-owned); result kept for `resonance.last` |
-| host loss (daemon killed, link down) | the device host-loss timeout halts motion (5 s default) as today; the stream stops with the host session or on host loss | nothing to resume; shapers were never changed |
+| host loss (daemon killed, link down) | the device host-loss timeout halts motion (5 s default) as today; the stream stops with the host session or on host loss, and in any case at its own time limit (at most 120 s, section 13), even with the host-loss timeout off | nothing to resume; shapers were never changed |
 | daemon restart | none | no measurement resumes; the log says it was interrupted |
 | skipped steps from too high `a_cap` | not detectable on the device | the attachment and scale checks catch a gross loss of following at low frequency; the user doc says to re-home after the first run at a new `a_cap` |
 
@@ -1224,3 +1240,333 @@ frequencies moved by -5 % and +5 % at most the worst case + 0.02; at most
 0.2 of unshaped; on a single mode equal to `residual` at the true mode
 within 0.002 + 5 %); the config line through the loader. All with 4 mg
 rms noise and 3.9 mg quantisation, seeded.
+
+## 13. As built: slice 3 (ksk-qrcv, ksk-maqx, ksk-po2c; simulator and host only)
+
+Built: the wire, the device core, the host client, the config nodes, the
+simulated ADXL345 and the device's accelerometer task, the mechanical plant
+of the simulated printer and the end-to-end acceptance tests. No firmware
+reads a sensor (slice 5); nothing here has run on hardware.
+
+* **Wire** (`kiseki-proto`): keys 0x3c `kiseki/accel/cfg`, 0x3d
+  `kiseki/accel/stream`, topic 0x50 `kiseki/accel/batch`, as 3.4 with two
+  changes: `AccelConfig` carries enums (`AccelRate`, `AccelRange`) instead
+  of chip register codes, so the ADXL345 codes stay in one place
+  (`kiseki_proto::adxl345`, read by slice 5); `AccelError` gained
+  `NoSuchAccel`, `NotConfigured`, `Streaming` and `Faulted`. `data` is
+  `[[u8; 6]; 8]` (serde has no 48-byte array; the 48 bytes on the wire are
+  the same). Worst 64 B (tested), typical 63 B (a tick above 2^28 takes 5
+  bytes; 3.4 said 62). Fix round 1 (review F1 to F3, section 13.1):
+  `AccelStream` gained `seconds: u16` (the stream's duration; 0 refused,
+  clamped to `ACCEL_STREAM_MAX_S` = 120); `AccelError` gained `BusShare`,
+  `NoDuration` and `TriggerArmed`; `AccelStatus` gained `TimeLimit` and
+  `TriggerArmed` (both terminal); constants `ACCEL_CAN_BATCH_BITS` (1250),
+  `ACCEL_CAN_SHARE_PCT` (50) and the functions `accel_batch_min_us`,
+  `accel_rate_fits`. The batch is unchanged (8 samples, 64 B worst).
+* **ADXL345 facts: verified against the datasheet Rev. 0 only** (Analog
+  Devices, 2009; the vendor would not serve the current revision). Every
+  fact used is in `kiseki_proto::adxl345` with its page, and 3.1 lists them;
+  Rev. 0 corrects nothing the design assumed. Not in Rev. 0, so still
+  unverified: the output data rate's tolerance, the noise above 100 Hz,
+  what the chip outputs beyond full scale. **Slice 5 checks every value
+  against the current revision before building the chip driver.**
+* **Device core** (`kiseki-fw-core::accel`, L's, thread mode; nothing in
+  the motion interrupt): a configuration job as the eddy probe's; **five**
+  batch buffers (a late poll that drains a whole FIFO, 32 entries, on top of
+  a partly filled batch, up to 7, loses nothing provided no complete batch
+  is still waiting to be sent: the simulator found that four dropped up to
+  7 samples there; with batches held back by the bucket or a full outbox a
+  late poll can still drop), samples beyond them dropped and counted
+  (`dropped`, and the `first` gap); a token bucket of one batch per 2 ms
+  (USB) or per the interval at which batches take 50 % of the device's CAN
+  bus (2.5 ms at 1 Mbit/s, 5 ms at 500 kbit/s), with a burst of 4; a FIFO
+  overflow flagged in the next batch; a bus error or lost configuration ends
+  the stream with a last batch carrying the status. Flushed by `LinkCtx::flush_accel_batches` from the L chore
+  slot (the eddy flush slot; the rotation is unchanged). The stream state is
+  the board's: an `AccelPort` the board's HAL holds and lends through
+  `Accelerometers::accel_port`, as the LED buffers live in the board's
+  `LedPort`; every accelerometer entry point of `LinkCtx` takes the HAL.
+* **Cost on an image without the sensor** (decision 5, ksk-po2c; fix round
+  1's changes cost such an image nothing: section 13.2): the EBB36
+  CAN image (`cargo build-fw configs/printers/trident-manta-ebb36.kdl
+  --device tool`) is 88 772 / 168 / 13 224 bytes (text / data / bss)
+  against 88 684 / 168 / 13 224 at the branch's base: RAM unchanged, flash
+  +88 bytes, all read-only data: the two new rows of the shared wire table
+  `ENDPOINTS` (key, path, schema keys, liveness), which `host_liveness`
+  scans on every device. Removing them from images without the sensor would
+  need a change to the protocol framework; not done.
+* **Stop rules** (section 4): the device stops a stream on `kiseki/halt`,
+  `kiseki/fault/clear`, a latched fault and the host-loss timeout (both seen
+  at the next flush, at most one chore rotation later), a host link loss
+  (at once) and a bus error; it ends it at its time limit and when a
+  trigger is armed (section 13.1); a reboot boots it off with no
+  configuration (RAM only). A start is refused while a fault is latched,
+  while a trigger is armed and without a duration. The configuration
+  survives every stop. A stop drops what is still on the device (up to the
+  five buffers). So a stream never outlives its host by more than the
+  host-loss timeout plus one flush, nor by more than its time limit (at
+  most 120 s) whatever that timeout is (it may be `off`), and never loads a
+  link above about 500 batches/s nor a CAN bus above 50 %.
+* **Host** (`kiseki-host`): `Client::configure_accel`, `accel_start(accel,
+  seconds)`, `accel_stop`, `take_accel` (batches kept apart from events, at
+  most 2048; a start drops every batch of that accelerometer still queued or
+  received before its reply, review F4, so a restarted stream never sees
+  an old one); `accel::AccelStream` extends indices, records gaps (with
+  the device's share), refuses duplicates and older batches (never
+  reorders), keeps the overflow flags, and ends with `AccelEnd::Device`
+  (the terminal status) or `AccelEnd::NewStream` (a batch whose index goes
+  back while its tick is newer: a stream the host did not start, or one
+  started on a rebooted device; nothing of it is spliced on); `fit()`
+  gives the real period from the `left == 0` reads (least squares, late
+  reads left out, line moved down to the earliest read) with an error bound
+  of one period plus the residual spread of the reads it used, uncapped
+  (review F10; host time adds the clock model's uncertainty). A
+  chip FIFO overflow loses samples before any index is given, so the
+  indices after it no longer map to time through one line: slice 4 skips
+  the Welch segments touching a flagged batch (3.6), as it does gaps.
+* **Config**: section 3.7's syntax with `from=` only; bounds and refusals
+  in `docs/config.md` "Accelerometer and resonance test". The CAN share is
+  checked on average (125-bit frames) and summed over every accelerometer
+  on one CAN interface (review F8).
+* **Wire cost as built**: 63 B typical, 10 CAN frames per batch; 1600 Hz:
+  200 batches/s, 12.6 kB/s, 25 % of a 1 Mbit/s CAN bus; 3200 Hz: 400/s,
+  25.2 kB/s, 50 %. The table in 3.4 stands; its shares are averages (125
+  bits per frame). With worst-case bit stuffing a 64 B batch is 9 x 135 +
+  95 = 1310 bits, 52.4 % at 3200 Hz on 1 Mbit/s (measured on the simulated
+  link's actual frames, 63 B batches: 52.0 %). No acknowledgement frames: a
+  topic has no reply.
+* **Simulated ADXL345** (`kiseki-sim::accel`, `SimConfig::accel`,
+  `SimOptions::accel_spec`): its oscillator runs from the configuration in
+  world time at the nominal rate times `1 + rate_error` (default +0.7 %);
+  sample `k` is the mean acceleration of the attachment over the period
+  ending at its instant (`(v(t) - v(t - T)) / T` from the plant's velocity
+  history), through the mounting rotation, plus gravity (+1 g up at rest),
+  Gaussian noise (4 mg rms, seeded; a test choice: Rev. 0 gives noise at
+  100 Hz only), quantised at 3.9 mg/LSB and clamped at the range's
+  full-resolution full scale (10 to 13 bit); a 32-entry FIFO keeps the
+  newest; a poll that finds it full reports the overflow (the chip's
+  Overrun bit, set when the FIFO is filled). Faults: missing (`NoChip`),
+  wrong id, bus error (configuration refused, a running stream's next poll
+  reports `Bus`), stuck. A truth log per sample of the run (instant, true
+  value, raw, read or lost) and the map from pushed entries to samples.
+  **Device task** (`kiseki-sim` `accel_task`): takes the configuration job,
+  empties the FIFO at every new run, polls every 8 nominal periods (entries
+  20 µs apart, `left` after each), reports overflow and bus errors; batches
+  flushed in the eddy flush slot. A device without a sensor holds no
+  `AccelPort` and runs neither.
+* **Plant** (`kiseki_machine::sim::plant`, `SimOptions::plant`): an event of
+  the virtual-time world every 50 µs (20 kHz) reads every device's emitted
+  steps, takes the commanded toolhead through the kinematics, and advances
+  X and Y by the exact one-step solution of their linear systems: in
+  coordinates relative to the command, which is linear within a step, the
+  motion is free (`z(t + h) = exp(A h) z(t)`, the exponential by scaling and
+  squaring once); a step boundary changes only the command's velocity.
+  Forms: one mode per axis (default X 48 Hz zeta 0.08, Y 37 Hz zeta 0.12),
+  two masses in a chain (carriage on the belt, toolhead on the carriage;
+  true modes from the eigenvalues of `A`: Faddeev-LeVerrier and
+  Durand-Kerner), and a CoreXY cross term (a fraction of X at the sensor in
+  Y). Z is rigid. It is built from textbook linear dynamics in the time
+  domain, shares no code with the analysis of slice 2 and uses no frequency
+  response: it is the independent reference slice 4's end-to-end test
+  holds the analysis against. It runs only in virtual time and only for a
+  config with an accelerometer; it stops with the `SimPrinter`. Unit tests:
+  the single mode's eigenvalues are its parameters; two equal masses give
+  the textbook `w^2 = (k/m)(3 -+ sqrt 5)/2`; a free decay matches the closed
+  form to 1e-9; a ramp start rings at the damped frequency.
+* **`SimHandle::reboot`**: a simulated chip reset (fresh fw-core contexts
+  on the same link; the tick counter keeps counting and the peripheral
+  chips keep their state, a simplification).
+* **End-to-end tests** (`crates/kiseki-machine/tests/accel.rs`, virtual
+  time, `configs/sim/corexy-accel-ebb36.kdl` brought up and homed, ordinary
+  queued moves at 250 mm/s): each plant form (single mode with the sensor
+  turned 30° and upside down; two masses, sensor at -75°, rate error -1 %;
+  the cross term 0.05 with the sensor at 90°) checks every sample the host
+  assembles against the chip's truth (value within 6 sigma + LSB/2, RMS of
+  the difference within 10 % of the noise model), its host timestamp
+  against the truth instant (inside `AccelFit::error` plus the clock
+  model's uncertainty: about 1.25 ms; the largest seen 204 to 269 µs), the
+  value against the plant at the host timestamp (the value tolerance plus
+  how much the plant's mean acceleration moves within the timestamp's
+  bound), and the fitted rate within 0.1 % of the real one. Fix round 1
+  (review F6, whose mutations passed before): the mean signed timestamp
+  error lies in [-period/8, period/2] (seen 178 to 195 µs at 1600 Hz, period
+  625 µs: the newest sample of a poll is read after the poll's earlier
+  entries, about 7 x 20 µs, plus the clock model's offset), and the world
+  value against the plant at the sample's true instant is within the value
+  tolerance per sample and its RMS within 10 % of the noise model (seen
+  equal to the value-against-truth RMS, 4.14 to 4.17 mg). Shifting every
+  host timestamp by one period now fails all three plant tests, and
+  scaling the world value by 1.05 fails the single-mode test, which it
+  passed before (checked by applying those mutations; the other two
+  already caught the scale); the cross term
+  shows as a 0.05 slope of world Y on world X. The fault test: a 40 ms late
+  poll (one overflow, the lost samples exactly the gaps in the chip's
+  numbering, no index gap, the flag on the batch with the first sample
+  after the loss), a stop (nothing read after it) and a new start (indices
+  from 0, no sample from before it), a bus error (terminal `Bus`, nothing
+  after it, configuration refused until repaired), a reboot with the
+  stream running (nothing after it, the stream unconfigured; started again,
+  its batches end the old assembler with `AccelEnd::NewStream` and none is
+  taken). Host loss: a link loss stops it at once, a silent host at the
+  host-loss timeout (5 s) plus one flush. Each test runs in under 2 s.
+
+### 13.1 Bus load and safety traffic (fix round 1, review F1 to F3)
+
+The standing rule: safety reaction times up to about 1 s are fine; an
+unbounded or silent delay, or a device kept busy with no host, is not. The
+figures below come from the code as built and the simulated CAN link
+(`crates/kiseki-host/tests/accel_can.rs`). That test drains the transmit
+queue as the firmware's CAN path does (`kiseki_sim::SimTx::can_bit_rate`:
+135 bits per frame, and two frame times per frame for the one frame in
+flight and its completion poll) on an otherwise idle bus.
+
+* **A stream and an armed trigger exclude each other (F1).** A stream
+  start is refused while a trigger is armed on the device
+  (`TriggerArmed`). A `kiseki/trigger/arm` ends a running stream with a
+  last, empty batch of status `TriggerArmed`; its unsent batches are
+  dropped. The arm ends the stream rather than being refused because a
+  refusal would need a new error in the existing `kiseki/trigger/arm`
+  reply (outside this slice), and a homing or probing move must never fail
+  because a measurement stream was running. The host asked for two things
+  that do not go together and learns which one won from the stream's last
+  batch. If M takes in an arm after L has accepted a start, the next flush
+  catches it. So `Triggered` and `TriggerAlive` never queue behind a
+  running stream. What the arm finds already in the outbox (at most 6
+  batches) plus the 3-frame terminal batch leaves within 63 frames, about
+  17 ms at 1 Mbit/s and 34 ms at 500 kbit/s, before a trigger's first
+  message.
+* **The bound for the device's own `Fault` (F1).** A topic is granted only
+  while more than `REPLY_RESERVE` (2) of the firmware's `TX_SLOTS` (8) are
+  free. So at most 5 datagrams are queued ahead of a fault, plus the one
+  the CAN path is sending: **6 batches, 60 frames**. At 135 bits per frame
+  that is 8.1 ms at 1 Mbit/s and 16.2 ms at 500 kbit/s back to back; with
+  the one-frame-in-flight completion gap it is up to **16.2 ms at 1 Mbit/s
+  and 32.4 ms at 500 kbit/s**. Measured by
+  `a_fault_waits_behind_at_most_six_batches_of_a_stream_on_can`: 60 stream
+  frames ahead and 16.0 ms at 1 Mbit/s with 3200 Hz, 30.1 ms at 500 kbit/s
+  with 1600 Hz, with the queue full. Frames of other nodes that win
+  arbitration add to this, as for any message; that is not the stream's
+  doing. The device acts on its fault at once; only the report waits.
+  Fewer batches per flush would not lower this bound: the worst case comes
+  from the outbox's topic share filling over several flushes on a link
+  that drains slower than the stream (see below), not from one flush. Fewer
+  per flush would also lose samples after a late poll on a fast link. So
+  this is left as is.
+* **The stream's own time limit (F2).** A start carries `seconds`. 0 is
+  refused (`NoDuration`); more than `ACCEL_STREAM_MAX_S` is clamped to it.
+  The maximum is **120 s**, about twice the 62.5 s sweep, leaving room for
+  settling and margins. The device counts the stream's time at each flush
+  and ends it with a last batch of status `TimeLimit` (not a fault). The
+  host-loss rules are unchanged; this bound holds whatever the host-loss
+  timeout is (off, or up to 24 h). Test:
+  `a_silent_host_with_no_host_loss_timeout_leaves_a_stream_that_ends_at_its_limit`.
+  With the host-loss timeout off, a 3 s stream and the host silent for
+  10 s, the last batch comes 3.000 s after the start in the device's clock
+  and nothing at all comes from the device after it; the host later finds
+  every sample and `TimeLimit`.
+* **The device's own bus-share bound (F3).** The device refuses a
+  configuration whose rate needs more than 50 % of its own CAN bus
+  (`BusShare`), whoever asks. It uses the config's model (1250 bits per
+  batch) and the bit rate its board gives
+  (`Accelerometers::accel_bus_bit_rate`: the image's `KISEKI_CAN_BITRATE`;
+  on a CAN link 0 refuses every rate). Its token bucket never sends faster
+  than that share. Refused: 3200 Hz at 500 kbit/s, 1600 Hz at 250 kbit/s.
+  Accepted: 3200 Hz at 1 Mbit/s (exactly 50 %), 1600 Hz at 500 kbit/s,
+  800 Hz at 250 kbit/s. Measured over 2 s on the simulated link at each
+  accepted rate, and with the sensor 10 % fast: 50.0 % with 125-bit
+  frames, 52.0 % counting each frame's worst-case stuffing. A sensor faster
+  than nominal at a rate exactly at the share loses its excess to the
+  bucket, counted as dropped samples. The config's own check stays (it
+  names the sensor and the bus).
+* **Priority on CAN (F3).** Batches go out on the node's device -> host id
+  `0x101 + 2N` (`docs/protocol.md` "CAN identifier map"). They lose
+  arbitration to host -> node traffic for node ids up to `N` and to
+  device -> host traffic of lower node ids. They win against host -> node
+  traffic (motion segments, heater commands, group alives) for higher node
+  ids, and against those nodes' device -> host traffic. Two things bound
+  the delay to that traffic. Over any window longer than the stream's
+  queued run, the 50 % share leaves the other nodes at least half the bus.
+  A single frame of a higher node waits at most for the stream's queued
+  run: 60 frames (8.1 ms at 1 Mbit/s, 16.2 ms at 500 kbit/s) if the
+  stream's frames went back to back. In the firmware as built it waits
+  about one stream frame (135 µs at 1 Mbit/s), because the one frame in
+  flight leaves an idle gap after each frame, in which a waiting frame
+  wins. A lower-priority identifier for batches would remove the question,
+  but the identifier map has none (one id per node and direction, and the
+  CAN framing is part of the frozen identify surface). So it is a question
+  for the user, not done here.
+* **Found on the way (simulator; a hardware question).** In this model the
+  firmware's CAN path, with one frame in flight, carries about 3700
+  frames/s at 1 Mbit/s and 1850 at 500 kbit/s. That is less than a stream
+  at the 50 % share needs (4000 and 2000). Its queue then stays full and
+  samples are dropped (counted; 51 of about 1570 in the first 0.5 s at
+  3200 Hz on 1 Mbit/s). So on CAN as built, 1600 Hz at 1 Mbit/s is the
+  rate that fits. Whether 3200 Hz does is for slice 5's hardware test (the
+  real gap is between one and two frame times).
+
+### 13.2 Flash margin (fix round 1)
+
+Built with `DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small`.
+Text / data / bss before and after fix round 1:
+
+| image | before | after |
+|---|---|---|
+| CAN | 88 436 / 168 / 13 224 | 88 428 / 168 / 13 224 |
+| USB (`KISEKI_LINK=usb`) | 85 500 / 80 / 12 120 | 85 492 / 80 / 12 120 |
+| eddy probe (`KISEKI_EDDY_PROBE=I2C.3,I2C.4`) | 103 896 / 168 / 14 064 | 103 888 / 168 / 14 064 |
+
+The eddy image has **392 bytes left** of its 104 448-byte budget (480
+before slice 3; each endpoint row costs 44 B). The bit rate the bus share
+needs comes from the board through the `Accelerometers` trait. A new
+`kiseki_fw_core::Config` field was tried first and cost the eddy image
+124 bytes (a larger `Config` copied at start, and a layout change in the
+receive loop). **An EBB36 image with both the eddy probe and the
+accelerometer cannot fit today's budget** (slice 5's driver is estimated at
+6 to 10 KiB). That is a question for the user before slice 5
+(`fw/README.md`).
+
+### 13.3 Notes for slice 4 (the measurement)
+
+* A chip FIFO overflow loses samples before any index is given, so the
+  samples after a flagged batch cannot be timed from the same line. Start
+  a new fit segment, or skip what touches a flagged batch (review N2).
+* The plant runs only in virtual time: a real-time `--sim` printer's
+  sensor sees gravity and noise only. A measurement there must be refused,
+  or end with "no response" when the signal does not rise above the noise.
+  It must never fit noise and report a confident shaper (review N7).
+* The plant's command is the microstep staircase sampled at 20 kHz, so its
+  damper term sees a velocity jump of a whole microstep per 50 µs step.
+  Before trusting amplitudes from the simulator, check that the microstep
+  rate does not alias into the band at the sweep's speeds (review N3).
+* Ask for a duration: the sweep plus its settling, at most 120 s. The
+  stream's last batch says why it ended (`TimeLimit` is not a fault). Do
+  not arm a trigger (home, probe) during a measurement: that ends the
+  stream.
+* The host timestamps carry a bias of about (entries per poll - 1) x the
+  read time per entry: about 0.3 of a period at 1600 Hz in the simulator,
+  within the stated error. It only rotates phase; if a phase is ever used,
+  subtract it.
+* Start each stream with `Client::accel_start` and a fresh `AccelStream`.
+  Treat `AccelEnd::NewStream` as an interrupted measurement.
+* The fit holds at ±2 % rate error and over a 120 s stream with a 20 ppm
+  rate drift (`kiseki-host` `accel` tests: worst error 0.43 period, stated
+  bound 2.4 periods). With drift the fitted line can pass before a sample's
+  true instant (by up to the bend), still inside the stated error. A step
+  of the host clock model is not the fit's concern: device ticks do not
+  step, and the conversion's uncertainty belongs to the clock model.
+
+### 13.4 Notes for slice 5 (the firmware)
+
+* Implement `Accelerometers` with `ACCEL = cfg!(...)`, hold the
+  `AccelPort` in the link half's HAL, and on CAN return the image's
+  `KISEKI_CAN_BITRATE` from `accel_bus_bit_rate` (0 there refuses every
+  rate).
+* Read FIFO_STATUS and allow 33 entries (32 in the FIFO, one in the output
+  register). The overflow is flagged when a poll finds the FIFO full, even
+  when nothing was lost (conservative; review N1).
+* Check every `kiseki_proto::adxl345` fact against the current datasheet
+  revision first.
+* Hardware tests to write then: the CAN throughput of a stream at 1600 and
+  3200 Hz with one frame in flight (above), and the stop latency on CAN
+  with a stream running.
+* Flash: see 13.2.

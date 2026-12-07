@@ -687,6 +687,27 @@ EBB36 then logging):
 | SKR Mini E3 V3.0 (default) | 160 388 | 138 480 | 158 784 | 516 096 | 26.8 % / 30.8 % |
 | Octopus H723 | 141 124 | not measured | 137 504 | 393 216 | 35.0 % (on); 137 520 (34.97 %) for `--board` and 136 952 (34.8 %) for the Trident main image after the ksk-b7tb fix round; after ksk-exc3 (socket lines timed by DMA, 2026-12-06): 139 812 (35.6 %) for `--board`, 140 988 (35.9 %) for the Manta M8P V2.0 `--board`, 140 672 (35.8 %) for the Trident main image (review fix round) |
 
+**EBB36 margin with the eddy probe, and the accelerometer (2026-12-06,
+ksk-qrcv fix round 1).** `DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2
+KISEKI_EDDY_PROBE=I2C.3,I2C.4 cargo build-small`, `arm-none-eabi-size`
+(text / data / bss, bytes; the budget is 104 448 bytes of text + data):
+
+| image | before ksk-qrcv | ksk-qrcv as reviewed | after its fix round 1 |
+|---|---|---|---|
+| EBB36 CAN | 88 348 / 168 / 13 224 | 88 436 / 168 / 13 224 (15 844 left) | 88 428 / 168 / 13 224 (15 852 left) |
+| EBB36 USB | 85 412 / 80 / 12 120 | 85 500 / 80 / 12 120 (18 868 left) | 85 492 / 80 / 12 120 (18 876 left) |
+| EBB36 CAN, eddy probe | 103 800 / 168 / 14 064 (480 left) | 103 896 / 168 / 14 064 (384 left) | 103 888 / 168 / 14 064 (**392 left**) |
+
+The accelerometer's wire costs every image the two rows of the shared
+endpoint table (44 B each); its stream state and code are compiled out of
+an image without the sensor. About eight more endpoint rows fit the eddy
+image. **An EBB36 image with both the eddy probe and the accelerometer
+cannot fit today's budget on these figures**: the chip driver of the
+resonance measurement's slice 5 is estimated at 6 to 10 KiB and the probe
+image has under 0.4 KiB left. Whether to raise the budget for that image,
+shrink something, or not offer that combination is a question for the user
+before slice 5.
+
 The SKR and H723 log by default (the "logging on" column); their gain is
 Part 1 of ksk-npum (the eddy-probe config and stream endpoints of a
 no-probe image, the sensor endpoint and chore, the pin schedule without

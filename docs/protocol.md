@@ -262,6 +262,56 @@ as "far" (only ERR_AHE, `EDDY_PROBE_FAR_ALLOWED`); such a conversion arrives as
 flags"). `TriggerCondition::Probe { probe, above, threshold, count
 }` arms a probe threshold (worst `TriggerArm` 20 B).
 
+Accelerometer (keys 0x3c.., topic 0x50; ksk-qrcv,
+[resonance-measurement-proposal.md](resonance-measurement-proposal.md) section 13):
+`kiseki/accel/cfg` (0x3c) `AccelConfig { accel, kind: Adxl345, rate:
+Hz800|Hz1600|Hz3200, range: G2..G16 }` -> `Result<AccelChipId { devid },
+AccelError>` (a bus job of board code, as the eddy probe's; refused
+`Streaming` while the stream runs, `Busy` while a job runs, `Faulted` when
+locked out, `BusShare` when the rate needs more than `ACCEL_CAN_SHARE_PCT`
+(50 %) of the device's own CAN bus); `kiseki/accel/stream` (0x3d)
+`AccelStream { accel, on, seconds: u16 }` -> `Result<(), AccelError>`
+(boots off; a second start is `Streaming` and changes nothing; a stop is
+always `Ok`; a start needs a configuration, no latched fault, no trigger
+armed on the device (`TriggerArmed`) and a duration: `seconds` 0 is refused
+(`NoDuration`), more is clamped to `ACCEL_STREAM_MAX_S` (120 s); the device
+sends nothing of the new stream before its reply); topic
+`kiseki/accel/batch` (0x50, `AccelBatch { accel, first: u16, dropped: u8,
+left: u8, status: Ok|Bus|Overflow|NotConfigured|TimeLimit|TriggerArmed,
+tick: u32, count: u8, data: [[u8; 6]; 8] }`, worst **64 B** = `MIN_LINK_MESSAGE`,
+63 B typical): 8 raw X/Y/Z samples, `first` the wrapping index of the first
+since the stream started, `tick`/`left` the read of the last sample (review
+F18), retried like probe batches, at most one per `accel_batch_min_us` on
+average (`ACCEL_BATCH_MIN_US`, 2 ms, on USB; on CAN the interval at which
+1250-bit batches take 50 % of the bus: 2.5 ms at 1 Mbit/s, 5 ms at
+500 kbit/s) with a burst of `ACCEL_BATCH_BURST` (4). The device takes its
+bus's bit rate from the board (`Accelerometers::accel_bus_bit_rate`; on a
+CAN link 0 refuses every rate). Both endpoints count as host traffic. Only
+in images whose HAL sets `Accelerometers::ACCEL` (an unknown key
+elsewhere); the stream state is the board's (`AccelPort`, lent through
+`Accelerometers::accel_port`), so an image without the sensor holds none.
+Five batch buffers: a late poll that drains a whole FIFO on top of a partly
+filled batch loses nothing, provided no complete batch is still waiting to
+be sent (with batches held back by the bucket or a full outbox, a late poll
+can still drop; the drop is counted in `dropped` and the index gap). The
+device stops a stream on `kiseki/halt`, `kiseki/fault/clear`, a latched
+fault, a host link loss, the host-loss timeout (stop: what is still on the
+device is dropped), and ends it with a last batch carrying the status on a
+bus error, at its time limit (`TimeLimit`, whether or not the host is still
+there, so a stream never outlives a crashed host by more than 120 s even
+with the host-loss timeout off) and when a trigger is armed (`TriggerArmed`:
+the batches not yet sent are dropped, only the empty last batch goes out);
+a reboot boots it off with no configuration. A topic has no reply and
+nothing acknowledges a batch (checked in `fw-core` `LinkCore::publish`:
+`send_topic_with`, no ack path). On CAN, batches use the node's own
+device -> host id (`0x101 + 2N`): they lose arbitration to host -> node
+traffic of node ids up to `N` (`0x100 + 2M`, `M <= N`) and to device ->
+host traffic of lower node ids, and win against host -> node traffic of
+higher node ids and device -> host traffic of higher node ids. Up to 6
+batches (60 frames) can sit ahead of the device's own fault message;
+section 13 of the proposal has the bounds and what the 50 % share does
+for the other nodes.
+
 Addressable LED chains (keys 0x38.., topic 0x6c; [thermal.md](thermal.md)
 "Addressable LEDs"): `kiseki/led/info` (0x38) `()` -> `LedInfo { chains,
 max_bytes, frames, refused }` (13 B; an image built without the LED code
@@ -619,7 +669,7 @@ it gates enable and heater commands. Tests:
 
 | class | messages |
 |---|---|
-| counts | `host/alive`, `pin/toggle`, `sensor/cfg`, `motion/start`, `motion/enq`, `motion/end`, `halt`, `fault/clear`, `group/join`, `trigger/arm`, `group/disarm`, `motor/enable`, `driver/configured`, `driver/attach`, `bootloader/enter`, `input/cfg`, `heater/cfg`, `pwm/cfg`, `heater/release`, `eddy-probe/cfg`, `eddy-probe/stream`; topics `group/stop`, `group/alive`, `heater/set`, `pwm/set`, `led/write` |
+| counts | `host/alive`, `pin/toggle`, `sensor/cfg`, `motion/start`, `motion/enq`, `motion/end`, `halt`, `fault/clear`, `group/join`, `trigger/arm`, `group/disarm`, `motor/enable`, `driver/configured`, `driver/attach`, `bootloader/enter`, `input/cfg`, `heater/cfg`, `pwm/cfg`, `heater/release`, `eddy-probe/cfg`, `eddy-probe/stream`, `accel/cfg`, `accel/stream`; topics `group/stop`, `group/alive`, `heater/set`, `pwm/set`, `led/write` |
 | never (reads) | `identify`, `describe`, `clock`, `motion/pos`, `group/list`, `input/levels`, `driver/info`, `system/info`, `system/timing`, `thermal/info`, `eddy-probe/stats`, `led/info` |
 | on write | `driver/reg` (a write counts, a read does not), `host/timeout` (a set counts, a query does not) |
 
@@ -1452,7 +1502,7 @@ Guarantees now:
 - **Assumption: the simulator's drain rate.** `SimTx::FIRMWARE` drains
   one datagram per motion tick. This is a model of the USB CDC-ACM IN
   path, not a measurement; the hardware run reproduced the failure it
-  predicted (profile b), and the fix held there (hwtest 164). No CAN drain model exists (CAN drains slower); the CAN
+  predicted (profile b), and the fix held there (hwtest 164). A CAN drain model exists since ksk-qrcv (`SimTx::can_bit_rate`: one frame in flight, 135 bits and two frame times per frame, an idle bus; used by the accelerometer tests); it is a model, not a measurement, and no other test uses it yet; the CAN
   back-pressure path is hwtest 166.
 
 ## Streamer liveness (host)

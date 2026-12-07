@@ -52,8 +52,9 @@ as the firmware runs them) plus simulated hardware behind the HAL traits:
 | inputs | digital inputs driven by the test or by the simulated toolhead position | `lib.rs` |
 | TMC2209s | a register file per motor with fault injection (no reply, reset, bad CRC) | `tmc.rs` |
 | thermal | a first-order plant per heater, with sensor fault injection | `thermal.rs` |
-| eddy probe | an LDC1612 with a frequency-against-height model | `probe.rs` |
-| transmit queue | the firmware's bounded queue and its drain rate (`SimTx`) | `lib.rs` |
+| eddy probe | an LDC1612 with a frequency-against-height model | `eddy_probe.rs` |
+| accelerometer | an ADXL345 (`SimConfig::accel`): its own oscillator with a rate error (+0.7 % by default), the mean acceleration of its attachment over each sample period from a velocity source, mounting rotation, gravity, Gaussian noise (4 mg rms), quantisation at the full-resolution scale, range clamp, a 32-entry FIFO keeping the newest (a poll that finds it full reports the overflow), faults (missing, wrong id, bus error, stuck) and a truth log per sample; the device's accelerometer task polls it every 8 nominal periods and flushes batches in the eddy probe's flush slot. Constants from `kiseki_proto::adxl345` (datasheet Rev. 0) | `accel.rs` |
+| transmit queue | the firmware's bounded queue and its drain rate (`SimTx`): datagrams per motion tick (the USB model), or the CAN path at a bit rate (`SimTx::can_bit_rate`, `SimTx::firmware_can`: one frame in flight, 135 bits and two frame times per frame, an idle bus) | `lib.rs` |
 | CAN port | discovery and node id handling as CAN firmware does it | `can.rs` |
 
 By default a simulated device has a 10 MHz device tick, a 20 kHz motion
@@ -73,6 +74,25 @@ A simulated device runs in one of two ways:
 printer config, connects simulated toolhead position to the endstop inputs
 and the probe, and optionally models a tilted or uneven bed. This is what
 `kiseki-printer --sim` uses.
+
+For a config with an `accelerometer`, and in virtual time only,
+`SimPrinter` also runs the **mechanical plant**
+(`kiseki_machine::sim::plant`, `SimOptions::plant`): an event of the
+world every 50 µs reads every device's emitted steps, takes the commanded
+toolhead through the kinematics, and advances a linear system by its exact
+one-step solution (`exp(A h)` in coordinates relative to the command, which
+is linear within a step): one mode per axis (the default, X 48 Hz zeta 0.08,
+Y 37 Hz zeta 0.12), two masses in a chain (true modes from the eigenvalues),
+or either with a CoreXY cross term (a fraction of X at the sensor in Y). The
+accelerometer reads the plant's velocity history. The plant is the
+independent reference for the resonance analysis: it shares no code with
+it and is not built from a frequency response. A config without an
+accelerometer runs no plant and no sensor (the device holds no stream
+state either).
+
+`SimHandle::reboot` resets a simulated chip: every fw-core context starts
+afresh on the same link at the next run (the tick counter keeps counting
+and the peripheral chips keep their state: a simplification).
 
 ### Scheduling the cores
 
@@ -138,7 +158,7 @@ steps from different workspaces apart too, but not from other load;
 | framing with loss and duplication | `crates/kiseki-link/src/can.rs`, `cobs.rs`, `tests/` |
 | device logic by subject | `crates/kiseki-fw-core/src/tests*.rs` (streams, groups, drivers, host loss, probe, thermal, prepared enqueue) |
 | host and one or two simulated devices | `crates/kiseki-host/tests/` (`e2e.rs`, `triggered.rs`, `thermal.rs`, `tmc.rs`, `can_discovery.rs`, `host_loss.rs`, `tick_overrun.rs`, ...) |
-| whole simulated printers | `crates/kiseki-machine/tests/` (bring-up, planner, lookahead, continuous motion, extruder, homing, probe, Z tilt, mesh, thermal, telemetry) |
+| whole simulated printers | `crates/kiseki-machine/tests/` (bring-up, planner, lookahead, continuous motion, extruder, homing, probe, Z tilt, mesh, thermal, telemetry, the accelerometer stream against the plant: `accel.rs`) |
 | G-code and jobs | `crates/kiseki-gcode/tests/` (`gcode.rs`, `print.rs`, `job.rs`, `job_console.rs`, `safety.rs`, `mesh.rs`) |
 | the daemon | `crates/kiseki-printer/tests/` ([chapter 9](09-host.md#tests)) |
 | the client | `crates/kiseki-cli/src/tests_client.rs`, `crates/kiseki-cli/tests/client_bin.rs` |
