@@ -376,20 +376,22 @@ TMC2209's limit for its sense resistor, and every motor of the axis needs
 a TMC2209 on UART. It may not be above any axis motor's `run-current`:
 StallGuard needs no more current to see the stall, and a higher current
 only makes the axis hit its end harder (equal is accepted). It is refused
-on a Z stall axis: every motor of the axis is released for the current
-change and again for the restore after the axis is marked homed, and a Z
-axis carries the bed or gantry, which can drop while its motors are
-unpowered (open question, bean ksk-cibe). X and Y carry no load when
-released and take it.
+on a Z stall axis (bean ksk-cibe): until ksk-k5sd every motor of the axis
+was released for the current change and again for the restore after the
+axis is marked homed, and a Z axis carries the bed or gantry, which can
+drop while its motors are unpowered. Since ksk-k5sd nothing is released
+(the current changes with the motor enabled); the refusal stays until
+ksk-cibe lifts it (user decision 2026-12-06: lift it once ksk-k5sd
+lands).
 
 For the same reason `stall=` on Z is refused when its stepper prints in
 `driver-mode "spreadcycle"`, with or without `current=` (bean ksk-cibe,
 2026-12-06): that one motor is released for the switch to StealthChop and
-again for the switch back after Z is homed. A Z stall stepper in
-`driver-mode "stealthchop"` without `current=` is accepted: its StallGuard
-settings are part of the bring-up setup, so the homing releases nothing.
-Whether either refusal can go once the current or the chopper can change
-on an enabled motor is open (bean blt-esok).
+again for the switch back after Z is homed (until ksk-k5sd; now the
+switch keeps the motor enabled, and ksk-cibe lifts this refusal too). A Z
+stall stepper in `driver-mode "stealthchop"` without `current=` is
+accepted: its StallGuard settings are part of the bring-up setup, so the
+homing changes nothing.
 
 Errors:
 

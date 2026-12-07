@@ -180,6 +180,9 @@ history at revision `d90c92ab`.
   (2026-11-26).
 - A homing approach that ends without a trigger and with a motor short of
   its planned end faults the machine (user, 2026-12-02).
+- Driver current and chopper may be changed on an enabled motor at
+  standstill (no release); driver register writes are still refused while
+  the motor moves (user, 2026-12-06).
 
 ## Safety: heaters
 

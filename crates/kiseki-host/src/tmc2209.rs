@@ -17,6 +17,13 @@
 //!   (section 4.1.1, p. 18: the master checks the datagram counter), the
 //!   readable registers read back equal, `GSTAT` and `DRV_STATUS` clean.
 //! * [`status`]: `GSTAT` + `DRV_STATUS` decoded, [`Status::check`].
+//! * [`retune`]: from one [`Settings`] to another that differs only in the
+//!   current, the chopper and TPWMTHRS, on an enabled motor at standstill
+//!   (no release): only the registers that change, ordered so that no coil
+//!   current between two writes exceeds the higher of the two settings;
+//!   IFCNT read after every write, stopping at the first lost one, then
+//!   verified as [`apply`] (docs/tmc2209.md "Changing the drive of an
+//!   enabled motor").
 //!
 //! `IHOLD_IRUN` and `TPOWERDOWN` are write-only (p. 28), so they are
 //! verified only through `IFCNT`.

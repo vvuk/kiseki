@@ -170,7 +170,8 @@ A socket's driver is unknown to the firmware until the host attaches a module
 (`kiseki/driver/attach`). Nothing is masked and nothing runs in an
 interrupt for the line (two timer starts excepted), so a socket job follows
 the board-bus rules: reads at any time (during motion, homing, probing),
-writes refused while that motor is enabled or moving. The transmit phase
+writes refused while that motor moves (on an enabled idle motor only to the
+retune registers). The transmit phase
 holds thread mode (460 us for a read); the reply is captured while the
 task awaits. Design and numbers: `docs/tmc2209.md` "Socket lines".
 
@@ -187,8 +188,19 @@ closest to the requested RMS current without exceeding it.
 After every boot a motor whose driver has a register bus is **unconfigured**.
 Until `kiseki/driver/configured` marks it configured, which the device
 accepts only after a successful register write, the device refuses to enable
-it, start a stream on it or put it in a stop group. Register writes and the
-configured flag are refused while the motor is enabled or moving.
+it, start a stream on it or put it in a stop group. Register writes are
+refused while the motor moves; on an enabled motor at standstill only the
+retune registers (current, chopper, StallGuard: GCONF, GSTAT, IHOLD_IRUN,
+TPOWERDOWN, TPWMTHRS, TCOOLTHRS, SGTHRS, COOLCONF, CHOPCONF, PWMCONF) may
+be written, and the motor stays configured (user decision 2026-12-06). The
+configured flag is refused while the motor is enabled or moving.
+`kiseki_host::tmc2209::retune` uses this to change the current and the
+chopper without a release (sensorless homing): only the registers that
+differ, ordered so that no coil current between two writes exceeds the
+higher of the old and the new current, with IFCNT read after every write
+and the sequence stopped at the first lost one; a failure after a write
+marks the motor unconfigured, which releases it (`docs/tmc2209.md`
+"Changing the drive of an enabled motor").
 
 The gate exists because the power-up current of a TMC2209 on these boards
 is undefined (the reference pin is unconnected on the SKR Mini). A driver

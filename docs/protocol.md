@@ -767,14 +767,28 @@ which registers and values ([tmc2209.md](tmc2209.md)).
   `Busy`, `NoReply`, `BadCrc`, `BadReply`, `BadEcho`, `Bus`. A write's `Ok`
   only means the datagram went out; the host confirms with the chip's write
   counter (IFCNT).
-- Register **writes are refused while the motor is enabled or moving**
-  (`MotorActive`); reads are always allowed. Enable is refused while a
-  write to that motor is in progress (`DriverBusy`). Reconfiguring needs a
-  release first (decided 2026-11-27; current changes at standstill: bean).
+- Register **writes are refused while the motor moves** (a segment
+  queued or a stream running; `MotorActive`); reads are always allowed. On
+  an enabled motor at standstill only the retune registers may be written
+  (TMC2209: GCONF, GSTAT, IHOLD_IRUN, TPOWERDOWN, TPWMTHRS, TCOOLTHRS,
+  SGTHRS, COOLCONF, CHOPCONF, PWMCONF; others `MotorActive`), and such a
+  write keeps the motor configured if it is still enabled when it
+  finishes (user decision 2026-12-06, ksk-k5sd: current and chopper
+  without a release; until then every write needed a release, decided
+  2026-11-27). While a write to a motor is pending, a stream start on it
+  is refused (`DriverUnconfigured`) and enabling it (`DriverBusy`).
+  Details: [tmc2209.md](tmc2209.md) "Changing the drive of an enabled
+  motor". No wire change.
 - fw-core: `Device::take_driver_job` / `finish_driver_job`; board code runs
   the bus outside the device lock. `Device::cancel_driver_job` drops a
-  pending or running job without a reply; the STM32 firmware calls it at
-  every USB session change so a late reply cannot reach the next session.
+  pending job without a reply; the STM32 firmware calls it at every USB
+  session change (and CAN session end) so a late reply cannot reach the
+  next session. A write the bus task is already running stays pending
+  (orphaned) until its `finish_driver_job`, which then sends no reply and
+  leaves the motor unconfigured, so no enable or stream start gets in
+  under the write. A read the bus task is running is dropped at once, as a
+  job not yet taken (the next session's request is accepted, ksk-1kvk);
+  its late finish is a no-op.
   If the bus UART cannot be configured every request gets `Bus`.
 
 ### Socket lines and `kiseki/driver/attach` (2026-11-28, PROPOSED)
@@ -798,8 +812,9 @@ board fact. `kiseki/driver/attach { motor, kind, address }`:
   restarts unconfigured; RAM only (a device reset forgets it; host loss
   does not, like the configured flags);
 - a socket job follows the board-bus rules alone (since ksk-exc3): reads
-  at any time, writes refused while that motor is enabled or moving
-  (`MotorActive`), one driver job at a time (`Busy`). The firmware moves
+  at any time, writes as on the board bus (refused while that motor
+  moves, retune registers only while it is enabled; `MotorActive`), one
+  driver job at a time (`Busy`). The firmware moves
   the line with timer-paced DMA and masks no interrupts for it
   ([tmc2209.md](tmc2209.md) "Socket lines"). Before ksk-exc3 a socket job
   needed a quiet device (no stream, no stop group slot, no pin toggle;
@@ -829,8 +844,10 @@ drivers, `driver/info` = `NoBus`) are **not gated**.
   accepted only if a register write to that driver succeeded since boot or
   since the flag last changed (`NotWritten` otherwise), and only on a
   released, idle motor (`MotorActive`), with no write in progress (`Busy`).
-- Any successful write clears the flag: a write starts a
-  (re)configuration, "done" must follow.
+- Any successful write on a released motor clears the flag: a write
+  starts a (re)configuration, "done" must follow. A write to a retune
+  register on an enabled idle motor keeps it (released before the write
+  finished: cleared).
 - `configured: false` ("unconfigure", e.g. the host saw GSTAT.reset)
   releases the driver if enabled; refused while moving. A Z axis may then
   drop: the driver's registers are in an unknown state anyway.

@@ -851,11 +851,15 @@ stopped Z within 0.11 mm and faulted.
 **Sensorless homing** (`endstop stall=`, `crates/kiseki-machine/src/stall.rs`,
 PROPOSED 2026-11-27): DIAG must read inactive at standstill (else refused
 before motion); a SpreadCycle DIAG stepper is switched to StealthChop
-(released alone, re-setup, enabled, settle) before the approach and back
-after the retract and on every failure path (a failure once the motor is
-released faults the machine; a faulted machine never re-enables it); with
-`current=A` every motor of the axis is set up the same way at that run
-current and restored with the chopper (a failed restore also sets
+with the motor kept enabled (`tmc2209::retune`: only the registers that
+differ; settle when it ends in StealthChop) before the approach and back
+after the retract and on every failure path (a failure after the first
+register write releases that motor and faults the machine; otherwise no
+motor is released, ksk-k5sd); with
+`current=A` every motor of the axis gets that run current the same way,
+in an order that never raises a coil current above the higher of the run
+and the homing current, and is restored with the chopper (a failed
+change or restore also sets
 `drivers_stale`, so `recover` leaves the machine Connected and the drivers
 are set up again before any motor is energised); one
 approach at the homing speed with the stop group over every motor of the

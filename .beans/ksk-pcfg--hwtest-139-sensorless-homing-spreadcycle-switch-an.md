@@ -1,7 +1,7 @@
 ---
 # ksk-pcfg
 title: "hwtest 139: Sensorless homing: SpreadCycle switch and restore keep the position"
-status: todo
+status: scrapped
 type: task
 priority: normal
 created_at: 2026-12-02T12:00:00Z
@@ -24,3 +24,12 @@ Implementation: none named by a bean id (see "Closes" below)
 - **Expected:** X reading unchanged within 0.02 mm after each Y homing;
   drivers back in SpreadCycle. A shift means the homed state of the other
   axis must be cleared after a switch (report it; bean).
+
+## Reasons for Scrapping
+
+Superseded by ksk-k5sd (user decision 2026-12-06): the homing no longer
+releases the DIAG motor for the StealthChop switch and back; the current
+and the chopper change with the motor kept enabled. What this test closed
+(the position kept across a release and re-enable) no longer happens; the
+position kept across the release-free switch, and that nothing is
+released, is hwtest 298 (ksk-k1fb).

@@ -359,7 +359,9 @@ not homed refuses moves.
 
 **Sensorless homing** makes one approach and a retract, at the homing
 `current=` if the config sets one. The run current is restored afterwards,
-also when the homing fails or is cancelled.
+also when the homing fails or is cancelled. The motors stay switched on
+throughout: the current and (for a SpreadCycle stepper) the chopper change
+while they hold still.
 
 **Z homing with an eddy probe** starts from any height. Z moves down
 continuously until the probe reads about 4 mm, then continues in checked

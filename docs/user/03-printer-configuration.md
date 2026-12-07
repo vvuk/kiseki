@@ -247,8 +247,10 @@ the end. It may not exceed the motors' `run-current`. However homing ends,
 `run-current` is restored. If the restore fails the machine faults; after
 `recover` it then needs a `reload` before the motors can be enabled.
 
-Z has two restrictions, because changing either setting switches the
-motors off for a moment and the bed or gantry could drop:
+Z has two restrictions. They date from when changing either setting
+switched the motors off for a moment, which could let the bed or gantry
+drop; the current and the chopper now change with the motors kept on, and
+the restrictions are to be lifted:
 
 * `current=` is not accepted on Z.
 * The Z stepper must be in `driver-mode "stealthchop"`.
