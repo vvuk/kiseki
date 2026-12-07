@@ -1,11 +1,11 @@
 ---
 # ksk-pmoc
 title: 'hwtest 137: Sensorless homing: DIAG jumpers and the DIAG input at rest'
-status: todo
+status: completed
 type: task
 priority: normal
 created_at: 2026-12-02T12:00:00Z
-updated_at: 2026-12-06T18:59:37Z
+updated_at: 2026-12-07T05:43:51Z
 parent: ksk-2l99
 blocked_by:
     - ksk-5bzs
@@ -45,3 +45,7 @@ Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run sinc
 
 `kiseki-cli enable` was refused twice, before any motor was energised: `device main: clock model too poor (1.04 ms / 1.11 ms after 3 re-syncs, limit 350µs)`. Bug ksk-23tv. No motion, no homing, no driver reading with the motors enabled. Raw data: ~/proj/kiseki-docs/bench-results/RESULTS-hwtest-138.md.
 With the motors released (not the tested condition) both DIAG inputs read low -> open: X (main:M1-STOP), Y (main:M2-STOP). The user dropped the jumper-pull step for this session (reduced scope: no jumper pulling, no scope).
+
+## Result 2026-12-06 (coordinator, main 81afe167): passed, reduced scope
+
+With the motors enabled and still, X (M1 DIAG) and Y (M2 DIAG) read low -> open, twice. The jumper pull and the scope were left out by the user's choice. Raw: ~/proj/kiseki-docs/bench-results/RESULTS-trident-sensorless-1.md (part 2).

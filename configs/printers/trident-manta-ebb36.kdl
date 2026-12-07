@@ -65,14 +65,18 @@ device "tool" board="btt-ebb36-v1.2" {
     link "can" interface="can0" id="trident-ebb36-1c5d" id-suffix="chip"
 }
 
-// CoreXY: `a` moves x + y, `b` moves x - y (docs/config.md). The owner's
-// wiring: B (left) on M1, A (right) on M2. VERIFY with a jog after homing:
-// a mirrored result swaps the two `motor=` lines (or inverts one).
+// CoreXY: `a` moves x + y, `b` moves x - y (docs/config.md). The stepper
+// names follow the owner's belt labels: belt B (left) on M1, belt A
+// (right) on M2. On the machine (2026-12-06) the M1 motor is Kiseki's
+// `a` (x + y) and M2 is `b`: with the roles the other way round X homed
+// correctly and Y ran mirrored (toward the front). A role swap mirrors Y
+// only; inverting one motor would have turned X moves into Y moves and
+// inverting both would have reversed X too.
 kinematics "corexy" {
     max-velocity 300
     max-accel 3000
-    a "belt-a"
-    b "belt-b"
+    a "belt-b"
+    b "belt-a"
     // Three Z motors in parallel on one axis: they move and stop together.
     z "z-front-left" "z-rear" "z-front-right"
     e "extruder"
@@ -89,7 +93,7 @@ stepper "belt-a" motor="main:M2" {
     max-current 2.0
     driver-mode "spreadcycle"
     interpolate #false
-    invert-direction #false         // VERIFY
+    invert-direction #false         // checked 2026-12-06: X and Y home the right way
 }
 stepper "belt-b" motor="main:M1" {
     rotation-distance 40
@@ -100,7 +104,7 @@ stepper "belt-b" motor="main:M1" {
     max-current 2.0
     driver-mode "spreadcycle"
     interpolate #false
-    invert-direction #false         // VERIFY
+    invert-direction #false         // checked 2026-12-06: X and Y home the right way
 }
 
 // Z: MOONS' LE172S-T0804 lead-screw motors, 4 mm per rotation, 64
@@ -170,7 +174,7 @@ extruder {
 axis "x" {
     position-min 0
     position-max 300
-    endstop stall="belt-b" threshold=100 current=0.4   // VERIFY: tune on the machine
+    endstop stall="belt-b" threshold=100 current=0.4   // homes cleanly (2026-12-06); STALLGUARD_TUNE suggests 66
     homing {
         direction "max"
         speed 40
@@ -181,7 +185,7 @@ axis "x" {
 axis "y" {
     position-min -65
     position-max 300
-    endstop stall="belt-a" threshold=100 current=0.4   // VERIFY: tune on the machine
+    endstop stall="belt-a" threshold=100 current=0.4   // homes cleanly (2026-12-06); STALLGUARD_TUNE suggests 65
     homing {
         direction "max"
         speed 40

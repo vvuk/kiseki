@@ -35,3 +35,7 @@ Not run.
 ## Result 2026-12-06 (bench agent, main 1cba015b, deployed images Manta a01fda16e08d4444 / EBB36 1c5d dff0651322b01d1d, no reflash): NOT RUN, blocked
 
 `kiseki-cli enable` was refused twice, before any motor was energised: `device main: clock model too poor (1.04 ms / 1.11 ms after 3 re-syncs, limit 350µs)`. Bug ksk-23tv. No motion, no homing, no driver reading with the motors enabled. Raw data: ~/proj/kiseki-docs/bench-results/RESULTS-hwtest-138.md.
+
+## Result 2026-12-06 (coordinator, main 81afe167): baseline only
+
+Step 1 (released, daemon stopped): M1/M2 CS_ACTUAL 6, CHOPCONF 0x03010005, vsense 0. Steps 2-4 not done: the session ended in the hub reset (ksk-g0ot), during which the homing current restore itself failed on both belt motors (link lost; the machine faulted as designed). Raw: ~/proj/kiseki-docs/bench-results/RESULTS-trident-sensorless-1.md (part 2).

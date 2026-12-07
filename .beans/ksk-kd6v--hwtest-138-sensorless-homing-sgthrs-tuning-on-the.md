@@ -64,3 +64,12 @@ Text note: the line "if the first homing at 100 does not stop on contact, lower 
 
 
 Note (ksk-jl3z, 2026-12-06): `STALLGUARD_TUNE AXIS=X|Y` now runs on the Trident's socket modules (it was refused before ksk-exc3 and ksk-jl3z); its suggestion may be the starting point here. Its own hardware test on the Trident is hwtest 286 (ksk-tcn7), on the Ender hwtest 281.
+
+## Result 2026-12-06 (coordinator, main 81afe167): partly run
+
+- Directions: with the config's roles Y homed toward the front (power cut by the user, no damage); fixed by swapping the CoreXY roles (`a "belt-b"`, `b "belt-a"`; now in the repo config). After the swap X and Y home the right way and stop cleanly at threshold 100 / 0.4 A.
+- `STALLGUARD_TUNE` (ksk-udp4): X free-running SG_RESULT 264..312 (suggest 66, at most 131); Y 262..326 (suggest 65, at most 130); no read errors.
+- Repeatability (X, threshold 100, 10 stalls, measured by chaining tune moves since the host prints no homing stop data): each stall lands 0.80-1.00 mm past the previous computed position, i.e. about 4 full steps of rotor lag lost per stall, spread about one full step (0.2 mm).
+- The user sees the gantry jump back about 1-2 mm when X stalls (ksk-k5sd below).
+- Not done: Y repeatability, the comparison at 65/66: the Y run started the hub reset (ksk-g0ot).
+Raw: ~/proj/kiseki-docs/bench-results/RESULTS-trident-sensorless-1.md (part 2).

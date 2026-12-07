@@ -26,3 +26,7 @@ Implementation: ksk-23tv
 - **If it fails:** record the uncertainty trace and the RTT histogram per device (`kiseki-monitor --record`), and the dmesg; leave hwtests 137, 138 and 275 blocked.
 
 After this passes, remove ksk-23tv from the blocked-by of hwtests 137 (ksk-pmoc), 138 (ksk-kd6v) and 275 (ksk-7i67).
+
+## Result 2026-12-06 (coordinator, main 81afe167): idle part passed with a finding; streaming part not run
+
+10 min idle, readings every 10 s: Manta 140-465 us, 4/60 over 350; EBB36 107-516 us, 5/60 over 350; peak 516 us. Enable 3/3 accepted. No `clear tt` during the idle 10 min. Finding: about 8 % of readings over the limit, far more than the simulated false-break rate (6e-5 per sample); the rate estimate wanders by 10-15 ppm between readings. Step 3 (streaming) not done: the session ended in the hub reset (ksk-g0ot). Raw: ~/proj/kiseki-docs/bench-results/RESULTS-trident-sensorless-1.md (part 2).

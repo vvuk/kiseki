@@ -40,3 +40,7 @@ Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run sinc
 **Note 2026-12-05 (hwtest 132):** at rest, `kiseki-cli endstops` read X (M1-STOP) and Y (M2-STOP) low -> open, and Z (tool:ENDSTOP-PB6, trigger high, board pull-up) **high -> TRIGGERED**. Check whether the probe is plugged in and its polarity before any Z homing (hwtest 134).
 
 **Note 2026-12-05 (ksk-9dz8):** the Z probe reading TRIGGERED at rest is expected while toolhead 0 is not mounted (owner's statement): the toolhead probe reads triggered without the tool, by its design. Not a fault. With toolhead 0 mounted it must read open at rest; check that before Z homing (hwtest 134).
+
+## Note 2026-12-06
+
+A/B directions and roles checked by the homing session of hwtest 138: the CoreXY roles were mirrored and are swapped in the config; X and Y now home the right way. The endstop/jog parts of this test still stand.
