@@ -26,7 +26,9 @@ The web pages must be built once before they can be served:
 ```
 
 To run Kiseki as a service, adapt the systemd user unit in
-`docs/user/examples/kiseki-printer.service`.
+`docs/user/examples/kiseki-printer.service`; for the Monitor page add
+`docs/user/examples/kiseki-monitor.service` beside it (see
+[The web pages](#the-web-pages)).
 
 ### Options
 
@@ -41,6 +43,8 @@ To run Kiseki as a service, adapt the systemd user unit in
 | `--allow-origin ORIGIN` | a further web origin that may connect; repeatable | none |
 | `--require-token` | require an API token on a loopback port too (see [Access](#access)) | only off loopback |
 | `--static DIR` | the built web pages | `web/dist` |
+| `--monitor ADDR:PORT` | the `kiseki-monitor --web` whose feed the Monitor page gets through this port; loopback only | `127.0.0.1:8765` |
+| `--no-monitor` | do not forward the monitor's feed | forwarded |
 | `--data DIR` | the data directory; G-code files are in `DIR/gcode/` | `$XDG_DATA_HOME/kiseki/<printer>/` |
 | `--telemetry[=PATH\|ADDR:PORT]` | publish telemetry for `kiseki-monitor` | off |
 | `--no-rt` | do not ask for real-time thread priority | asked for |
@@ -553,8 +557,28 @@ a browser against a real print.
 
 `#/calibration` runs the eddy probe calibration described below.
 
-The Monitor section is fed by `kiseki-monitor`, not by `kiseki-printer`;
-see [Other commands](07-other-commands.md#telemetry-and-the-monitor).
+The Monitor section (`#/monitor`) is fed by `kiseki-monitor`, not by
+`kiseki-printer` itself: the daemon forwards the page's two requests
+(`/monitor/ws`, `/monitor/history`) to a `kiseki-monitor --web` on the
+same host (`--monitor`, default `127.0.0.1:8765`), so the page works on
+the daemon's address with the same login as the other pages. Run the
+monitor beside the daemon, and the daemon with `--telemetry`:
+
+```sh
+kiseki-printer --config printer.kdl --telemetry
+kiseki-monitor --web 127.0.0.1:8765 --plain     # a second terminal, or the unit below
+```
+
+As services: `docs/user/examples/kiseki-monitor.service` next to
+`kiseki-printer.service`; either can be restarted alone. While no monitor
+runs, the Monitor page shows "kiseki-monitor is not running at
+127.0.0.1:8765 (start it with kiseki-monitor --web)" and keeps retrying;
+a restarted monitor closes the page's feed, which reconnects by itself.
+At most 8 Monitor pages are served through the daemon at once; a ninth
+gets "too many monitor connections". `--no-monitor` turns the forwarding
+off. The monitor's own port (`http://127.0.0.1:8765/`) serves the same
+page and stays on loopback; see
+[Other commands](07-other-commands.md#telemetry-and-the-monitor).
 
 ## Calibrating the eddy probe
 
@@ -870,8 +894,8 @@ not lift this rule.
 
 `--listen` with an address that is not loopback (`0.0.0.0:8780`, a LAN
 address) puts the printer on the network. There, **every request under
-`/api/` needs an API token**: the WebSocket, uploads, the login paths
-excepted. Without one the daemon answers `401` and nothing else: no
+`/api/` and `/monitor/` needs an API token**: the WebSocket, uploads, the
+Monitor page's feed, the login paths excepted. Without one the daemon answers `401` and nothing else: no
 connection, no upload, no state, **no emergency stop**. The web pages'
 own files (which hold no printer data) are served without a token, so a
 browser can show the login form.

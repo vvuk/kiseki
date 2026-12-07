@@ -2,8 +2,10 @@
 
 Status: **design accepted**; the token (section 3, slice 4 of section 9,
 ksk-a8pp) is built on the simulator and the in-process servers (section
-12); the monitor proxy and the control page gaps are not built (feature
-ksk-htax, daemon slice 4, epic ksk-a7ay). Decisions 7 and 8 were DECIDED by the user on
+12), the monitor proxy (section 4, slice 5, ksk-nqme) on in-process
+servers with a stub and the real monitor's web server (section 13); the
+control page gaps are not built (feature ksk-htax, daemon slice 4, epic
+ksk-a7ay). Decisions 7 and 8 were DECIDED by the user on
 2026-12-06 (section 10); everything else here is PROPOSED. The main subject of slice 4 is the remote API object
 model, in [api-object-model-proposal.md](api-object-model-proposal.md);
 this document covers the rest of the slice and comes after it in the
@@ -284,8 +286,8 @@ one. It awaits the user's confirmation; should the user prefer otherwise,
 the change is to let `/api/estop`-style paths answer an unauthenticated
 emergency stop, which this build does not do.
 
-Not built here: the monitor paths (section 4, slice 5, ksk-nqme: the same
-check applies to them when they come); a TCP mode for `kiseki-cli`;
+Not built here: the monitor paths (section 4, slice 5, ksk-nqme; built
+since under the same check, section 13); a TCP mode for `kiseki-cli`;
 token expiry, scopes, rate limiting (section 3: none).
 
 Tests: `crates/kiseki-printer/tests/token.rs` (in-process servers on real
@@ -319,3 +321,63 @@ required). Web (vitest): the login store against a fake daemon (only a
 backoff), the login form (jsdom, the no-emergency-stop line), the control
 view asking again after a `401` upload and a lost socket; the fixture's
 `auth` and `login` shapes in `schema-check.ts`.
+
+## 13. As built: the monitor's stream (2026-12-07, ksk-nqme)
+
+Code: `crates/kiseki-printer/src/proxy.rs` (`Upstream`, the rebuilt
+request, the byte pipe), `crates/kiseki-printer/src/server.rs` (routing
+in `http_conn`, `monitor`, `Server::proxied`),
+`crates/kiseki-printer/src/main.rs` (`--monitor`, `--no-monitor`),
+`kiseki-httpd` (`PeekedHead::len`: the head's length, consumed before the
+pipe), `crates/kiseki-monitor/src/web.rs` (the aliases, `PING_EVERY`),
+`web/src/lib/monitor/feed.ts` (paths, `probeFeed`),
+`web/src/lib/monitor/view.svelte.ts`, `web/src/routes/Monitor.svelte`
+(the banner), `web/vite.config.ts`; the unit
+`docs/user/examples/kiseki-monitor.service`. User guide:
+[user/06-running-kiseki.md](user/06-running-kiseki.md) "The web pages".
+
+As section 4, with these details:
+
+| aspect | as built |
+|---|---|
+| flags | daemon only: `--monitor ADDR:PORT` (default `127.0.0.1:8765`), resolved at start and refused unless every address it names is loopback; `--no-monitor` (the two exclude each other). One-shots never forward. The start banner names the monitor address |
+| routing | on the TCP port only; exactly `/monitor/ws` and `/monitor/history` (the query aside) are forwarded. Every path under `/monitor/` is behind the token check like `/api/`; one that is not forwarded (another name, or every one with `--no-monitor`) is then served as a web app file, i.e. `404` |
+| order of checks | token (`401`, as section 12), then on the forwarded paths: Origin rule (`403`), a complete head (`400`), `GET` only, or `HEAD` on `/monitor/history` (`405`), on `/monitor/ws` a well-formed `Sec-WebSocket-Key` and `Sec-WebSocket-Version` (`400`), a place among the 8 proxied (`503`, `{code: "busy", "too many monitor connections (8)"}`); only then is the monitor connected to. Every refusal reads at most the head, within the head wait |
+| request upstream | built from scratch, never copied: `GET /ws` or `GET /history` with the query reduced to the endpoint's own keys (`full_s`, `every_s`, `cap`; `from`, `to`, `step`) whose values are short numbers, `Host` the monitor's address, on `/ws` `Upgrade`, `Connection`, the key and the version; on `/history` `Connection: close`. `Cookie`, `Authorization`, `Origin` and every other header stay behind |
+| no monitor | connect within 1 s; refused or timed out: `502 Bad Gateway`, `{code: "io", message: "kiseki-monitor is not running at 127.0.0.1:8765 (start it with kiseki-monitor --web)"}` (a timeout or another error says "cannot be reached" with the reason) |
+| pipe | after the head, bytes both ways, no WebSocket parsing: monitor to client on the connection's thread, client to monitor on a second thread, one 16 KiB buffer each. A client's EOF is passed on to the monitor as a half-close, so a client that half-closes after its request (`nc -N`, some scripts) still gets its answer; the monitor's close then ends both directions. Both directions end when the monitor closes, either side is silent for 90 s, or a write blocks past the server's write timeout (a slow browser holds the monitor back through TCP, and the monitor drops or disconnects it as it does a direct client). The monitor pings a WebSocket client after 30 s with nothing sent and a browser answers each ping, so only a hung or stopped monitor, or a client gone without a FIN (a phone off the network, a suspended laptop), reaches the 90 s; such a client's place is freed then, not after TCP's retransmission limit. If the second thread cannot be started, both sockets are closed at once |
+| bounds | a proxied connection holds one of the 64 connection places, one of the 8 proxied places and two threads; neither direction allocates per message |
+| token, shutdown | the client's socket carries the token's name, so a removed token closes the proxied connection (one connection in the revocation log); the server's shutdown closes both sockets |
+| monitor | `kiseki-monitor --web` answers `/monitor/ws` and `/monitor/history` exactly as `/ws` and `/history`; its own port, its warnings and its 8-client tap bound are unchanged |
+| web | the Monitor page uses `/monitor/ws` and `/monitor/history` on the server that served it. A browser does not see a refused handshake's status, so after every closed or failed feed connection (bounded by the socket's backoff) the page asks `/api/auth` again (the login form follows a removed token) and `GET /monitor/history?from=0&to=0`: an answer means the monitor is there; otherwise a banner shows the `502`'s message, "Log in to see the monitor." (`401`), the `--no-monitor` note (`404`), the `503`'s message, or that the server does not answer; it goes when the feed opens. The dev server proxies the two paths to the monitor |
+| service | `docs/user/examples/kiseki-monitor.service`: a user unit `kiseki-monitor --web 127.0.0.1:8765 --plain`, independent of the daemon's (either restarts alone) |
+
+Tests: `crates/kiseki-printer/tests/monitor_proxy.rs` (in-process
+servers on real sockets, a stub monitor recording what reaches it, and
+`kiseki_monitor::web::serve`): the rebuilt head (path, query, key; no
+token, cookie or authorization) and bytes both ways, the place freed when
+the client goes; `502` with the message for both paths and `404` with
+`--no-monitor`; eight proxied, the ninth `503` without reaching the
+monitor, the rest of the port unaffected, a freed place reused, the
+shutdown closing all; `401` for both paths, a wrong token and another
+`/monitor/` path, `403` for a foreign Origin, `400` for a non-WebSocket
+request, `405` for `POST`, none reaching the monitor; a removed token
+closing its proxied connection; a silent monitor, and a silent client
+of a monitor that keeps sending, given up after the idle timeout
+(shortened); a half-closing history client answered; the real monitor's
+feed (hello, backlog, `backlog_end`, a live record), a quiet feed kept
+open past three idle timeouts by the monitor's pings (both shortened),
+and the history range through the daemon.
+Unit tests in `proxy.rs` (the rebuilt heads, refusals including `HEAD`
+on the WebSocket path, loopback only),
+`kiseki-httpd` (`PeekedHead::len`), `main.rs` (the flags);
+`kiseki-monitor/tests/web.rs` (the aliases, a quiet client pinged at
+the interval `web::serve_with` is given). Web (vitest): `feed.test.ts`
+(the paths, the banner text for each answer), `view.test.ts` (the banner
+set by the probe, cleared when the feed opens, the latest of two probes
+answering out of order kept).
+
+Not tested: the 30 s and 90 s values themselves (the tests shorten
+both); a failed start of the pipe's second thread; the banner in a
+browser; a proxied feed on the Pi under load and the example unit under
+systemd (hwtest 312).

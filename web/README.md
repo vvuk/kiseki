@@ -8,8 +8,13 @@ calibration page (`#/calibration`, fed by `kiseki-printer`: one section per
 procedure in `src/lib/calibration/procedures.ts`: the eddy probe
 (`docs/eddy-calibration-daemon-proposal.md` section 15) and the resonance
 measurement (`docs/resonance-measurement-proposal.md` section 16)). Each page
-talks to the server that served it: open the monitor on the monitor's
-port and the control page on the daemon's. A configuration front end is
+talks to the server that served it. The monitor's feed (`/monitor/ws`,
+`/monitor/history`) is answered by `kiseki-monitor --web` and forwarded by
+`kiseki-printer` to it, so every page works on the daemon's port; the
+monitor's own port serves the Monitor page alone. After a lost feed the
+page asks `/monitor/history` for an empty range and shows why
+(`src/lib/monitor/feed.ts` `probeFeed`: the daemon's `502` message when no
+monitor runs). A configuration front end is
 meant to grow here as a further route.
 
 The control page and the calibration page read the daemon's object model
@@ -43,7 +48,7 @@ Node.
 ```sh
 # A data source: a replay (or a live print, see docs/monitor.md)
 cargo run -p kiseki-monitor -- --replay crates/kiseki-monitor/testdata/trident-sim-print.jsonl.gz --web --plain
-# The dev server with hot reload; /ws and /history are proxied to the
+# The dev server with hot reload; /monitor/ws and /monitor/history are proxied to the
 # monitor (KISEKI_MONITOR=http://host:port to point elsewhere)
 cd web && npm run dev
 

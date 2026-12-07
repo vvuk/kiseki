@@ -149,6 +149,19 @@ back; with it at most 20000. The UI's zoom-out and scroll-back use it (the
 monitor keeps 5 minutes at full rate and 2 hours as per-second minima and
 maxima). A bad number is `400`.
 
+**`/monitor/ws` and `/monitor/history`** are the same two endpoints under
+the paths `kiseki-printer` forwards to this server
+(`docs/daemon-front-door-proposal.md` section 4 and "As built" section
+13): the daemon's TCP port passes them on to `--monitor ADDR` (default
+`127.0.0.1:8765`), behind its own token check and Origin rule, so the
+Monitor page uses one path whichever server served it. Through the
+daemon the request is rebuilt (path rewritten, only `full_s`, `every_s`,
+`cap` or `from`, `to`, `step` with numeric values kept, no cookie or
+credential), at most 8 such connections at once. A WebSocket client that
+has had nothing for 30 s (`web::PING_EVERY`) is sent a ping, so the
+daemon can tell a quiet monitor from a hung one (it gives up on 90 s of
+silence from either side; a browser answers each ping).
+
 Static files: `index.html` and other unhashed files are sent with
 `Cache-Control: no-cache`, files under `/assets/` (content-hashed names)
 with `public, max-age=31536000, immutable`; the feed and `/history` with

@@ -1,0 +1,35 @@
+# Example systemd user unit for kiseki-monitor --web beside the daemon
+# (docs/user/06-running-kiseki.md, "The web pages").
+# NOT RUN ON HARDWARE OR UNDER SYSTEMD YET (hwtest 312, docs/hardware-test-queue.md).
+#
+# Install as ~/.config/systemd/user/kiseki-monitor.service next to
+# kiseki-printer.service, then:
+#   systemctl --user daemon-reload && systemctl --user enable --now kiseki-monitor
+#
+# The daemon publishes telemetry with --telemetry (add it to the ExecStart
+# of kiseki-printer.service); this monitor reads it from the default socket
+# in $XDG_RUNTIME_DIR and serves its feed on loopback port 8765. The
+# daemon forwards /monitor/ws and /monitor/history to that port (its
+# --monitor default), behind the same API token, so the Monitor page works
+# on the daemon's own address. Keep --web on loopback: the monitor itself
+# has no authentication.
+#
+# The two units are independent: either may start, stop or restart alone.
+# Without the monitor the daemon answers the monitor paths with 502 and
+# the page says so; the monitor reconnects to the tap by itself while the
+# daemon is away.
+[Unit]
+Description=Kiseki telemetry monitor (web feed)
+After=kiseki-printer.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/kiseki
+# --plain: one summary line per second to the journal instead of the
+# terminal UI.
+ExecStart=%h/kiseki/target/release/kiseki-monitor --web 127.0.0.1:8765 --plain
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
