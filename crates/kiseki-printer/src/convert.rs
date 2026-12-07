@@ -163,16 +163,11 @@ pub(crate) fn holds(v: &[HeaterRun]) -> Vec<kiseki_api::HeaterHold> {
 }
 
 pub(crate) fn job_status(s: &kiseki_gcode::job::JobStatus, id: Option<String>) -> JobStatus {
-    let (state, reason) = match &s.state {
-        JobState::Idle => ("idle", None),
-        JobState::Running => ("running", None),
-        JobState::Pausing => ("pausing", None),
-        JobState::Paused => ("paused", None),
-        JobState::Cancelling => ("cancelling", None),
-        JobState::Done => ("done", None),
-        JobState::Cancelled => ("cancelled", None),
-        JobState::Failed(r) => ("failed", Some(r.clone())),
+    let reason = match &s.state {
+        JobState::Failed(r) => Some(r.clone()),
+        _ => None,
     };
+    let state = s.state.word();
     JobStatus {
         name: s.name.clone(),
         state: state.into(),

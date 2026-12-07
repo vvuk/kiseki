@@ -84,7 +84,7 @@ daemon has no "accepted, keep going" answer today; this proposal adds it.
   because the machine call returns only then. This is stated per method.
 - **State reads have two views** (config.md, "Queued versus
   instantaneous state", decided 2026-11-25): `printer.queued.position`
-  (`Machine::queued_pose`: where the queue ends) and `printer.now.position`
+  (`Machine::queued_pose`: where the queue ends) and `printer.toolhead.live_position`
   (`Machine::position`: where the toolhead is). Temperatures and sensor
   values exist only "now".
 
@@ -180,7 +180,7 @@ accepted), `motion.position` (queued and now views), `wait.*`
 | `await p.set_pressure_advance(advance, smooth_time=None)` | `session.call {pa}` | `set_pressure_advance` yes (waits for the queue to drain until ksk-9ubx lands) |
 | `await p.idle()` | `session.call {idle}` -> `wait_idle` | yes |
 | `await p.home(*axes)` | `session.call {home}` | `machine.home` yes (queued, separate command) |
-| `p.queued.position`, `p.now.position` | `motion.position` | `queued_pose`, `position` yes; wire no |
+| `p.toolhead.position`, `p.toolhead.live_position` | `motion.position` | `queued_pose`, `position` yes; wire no |
 | `p.state` (last state document), `await p.state_changed()` | `subscribe state` | yes |
 | `await p.heaters["bed"].set_target(60)` | `heater.set_target` (immediate, refusal answered) | via G-code yes; typed method no |
 | `p.heaters["bed"].target`, `.temp` | state document | yes |
@@ -373,19 +373,22 @@ from the published state document, which lags up to 250 ms and lacks the
 queued pose). The names follow the state document's field names where
 one exists.
 
+As built (OM0 of `api-object-model-proposal.md`, section 7.2): the
+names below are the object model's paths; the table lists them so.
+
 | name | type | source | view |
 |---|---|---|---|
-| `printer.position.x` `.y` `.z` `.e` | number | `Machine::queued_pose`, in G-code coordinates | queued: where the queue ends |
-| `printer.now.position.x` `.y` `.z` | number | `Machine::position` (doc `machine.position`) | live; after motion only meaningful behind `M400` |
-| `printer.homed.x` `.y` `.z` | bool | doc `machine.homed` | live |
-| `printer.state` | string | doc `machine.state` | live |
+| `printer.toolhead.position.x` `.y` `.z` `.e` | number | `Machine::queued_pose`, in G-code coordinates | queued: where the queue ends |
+| `printer.toolhead.live_position.x` `.y` `.z` | number | `Machine::position` (doc `machine.position`) | live; after motion only meaningful behind `M400` |
+| `printer.toolhead.homed.x` `.y` `.z` | bool | doc `machine.homed` | live |
+| `printer.machine.state` | string | doc `machine.state` | live |
 | `printer.heaters.<name>.temp` `.target` | number | doc `heaters[]` (`temp` may be absent) | live |
 | `printer.fans.<name>.duty` | number | doc `fans[]` | live |
 | `printer.sensors.<name>.temp` | number | doc `sensors[]` | live |
-| `printer.job.state` | string | `printing` inside a job; `none` outside | live |
+| `printer.job.state` | string | the job's state (`running`, `paused`, ...); `none` outside | live |
 | `printer.gcode_offset.x` `.y` `.z` | number | doc `gcode_offset` | live |
 | `printer.config.axes.<x/y/z>.min` `.max` | number | loaded config | fixed |
-| `printer.config.extruder.filament_diameter` `.nozzle_diameter` | number | loaded config | fixed |
+| `printer.toolhead.filament_diameter` `.nozzle_diameter` | number | loaded config (the active toolhead's extruder) | live |
 
 "Live" values reflect what has *executed*: a heater target set by an
 `M104` queued behind motion is seen once the motion before it has run
@@ -462,8 +465,8 @@ Consequences:
 - **No session is needed for macros.** Sessions (2.3) exist to give an
   out-of-process script the command thread; a macro already runs on it.
   Sessions move to the first Python slice.
-- `printer.position.*` after a `G1` includes that `G1` (queued view).
-  A `printer.now.*` read that should see the move done needs `M400`
+- `printer.toolhead.position.*` after a `G1` includes that `G1` (queued view).
+  A `printer.toolhead.live_position.*` read that should see the move done needs `M400`
   first, as config.md says; the macro language does not insert it.
 - **Modal state** (ASSUMED, coordinator's working assumption, not yet
   confirmed by the user): when a macro ends, normally, by `ABORT` or by
@@ -771,7 +774,7 @@ gcode-macro "PA_TOWER" group="calibration" {
         END
         ; Whole layers; a whole-number counter (exact), the advance computed from it.
         LET layers={floor(HEIGHT / LAYER + 0.5)}
-        LET d={printer.config.extruder.filament_diameter}
+        LET d={printer.toolhead.filament_diameter}
         LET de={SIZE * WIDTH * LAYER / (pi * d * d / 4)}   ; filament per side, mm
         G90
         M83
@@ -821,7 +824,7 @@ async def pa_tower(p, START, END, HEIGHT, SIZE, LAYER, WIDTH, FEED, X, Y):
     lim = p.config.axes
     cx = X if X is not None else (lim.x.min + lim.x.max) / 2
     cy = Y if Y is not None else (lim.y.min + lim.y.max) / 2
-    d = p.config.extruder.filament_diameter
+    d = p.toolhead.filament_diameter
     area = WIDTH * LAYER / (math.pi * d * d / 4)   # filament mm per mm of path
     corners = [(cx - SIZE/2, cy - SIZE/2), (cx + SIZE/2, cy - SIZE/2),
                (cx + SIZE/2, cy + SIZE/2), (cx - SIZE/2, cy + SIZE/2)]
@@ -870,7 +873,7 @@ gcode-macro "PRINT_START" {
     gcode """
         M140 S{BED}
         M104 S150                             ; soften, do not ooze
-        IF {not (printer.homed.x and printer.homed.y and printer.homed.z)}
+        IF {not (printer.toolhead.homed.x and printer.toolhead.homed.y and printer.toolhead.homed.z)}
           G28                                 ; the bed heats meanwhile
         END
         M190 S{BED}

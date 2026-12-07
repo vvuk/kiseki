@@ -102,18 +102,24 @@ impl Value {
 pub use super::number::Num;
 
 /// A live state name (`printer.`), read when the expression is evaluated.
+/// The names are the object model's paths
+/// (`docs/api-object-model-proposal.md` section 7.2).
 #[derive(Clone, Debug, PartialEq)]
 pub enum StateRef {
-    /// `printer.position.<x|y|z|e>`: where the queue ends, in G-code
-    /// coordinates (0..=3).
+    /// `printer.toolhead.position.<x|y|z|e>`: where the queue ends, in
+    /// G-code coordinates (0..=3).
     Position(usize),
-    /// `printer.now.position.<x|y|z>`: where the toolhead is now (machine
-    /// coordinates).
-    NowPosition(usize),
-    /// `printer.homed.<x|y|z>`.
+    /// `printer.toolhead.live_position.<x|y|z>`: where the nozzle is now
+    /// (machine coordinates).
+    LivePosition(usize),
+    /// `printer.toolhead.homed.<x|y|z>`.
     Homed(usize),
-    /// `printer.state`: the machine state (`ready`, `faulted`, ...).
-    State,
+    /// `printer.toolhead.<filament_diameter|nozzle_diameter>` (0, 1): the
+    /// active toolhead's extruder, read at evaluation.
+    Extruder(usize),
+    /// `printer.machine.state`: the machine state (`ready`, `faulted`,
+    /// ...).
+    MachineState,
     /// `printer.heaters.<name>.temp`.
     HeaterTemp(String),
     /// `printer.heaters.<name>.target`.
@@ -122,15 +128,16 @@ pub enum StateRef {
     FanDuty(String),
     /// `printer.sensors.<name>.temp`.
     SensorTemp(String),
-    /// `printer.job.state`: `none` outside a job.
+    /// `printer.job.state`: the job's state in the model's words
+    /// (`running`, `paused`, ...), `none` outside a job.
     JobState,
     /// `printer.gcode_offset.<x|y|z>`.
     GcodeOffset(usize),
-    /// `printer.toolhead.<velocity|accel|square_corner_velocity>` (0, 1,
-    /// 2): the toolhead limits in force.
-    Toolhead(usize),
-    /// `printer.last_move.cruise`: the cruise speed limit of the last
-    /// move queued.
+    /// `printer.motion.<velocity|accel|square_corner_velocity>` (0, 1,
+    /// 2): the limits in force.
+    Motion(usize),
+    /// `printer.motion.last_move.cruise`: the cruise speed limit of the
+    /// last move queued.
     LastMoveCruise,
     /// `printer.shaper.<x|y>.type` (0, 1): `zv`, `mzv`, `zvd` or `none`.
     ShaperType(usize),
@@ -145,7 +152,7 @@ impl StateRef {
     pub fn ty(&self) -> Type {
         match self {
             StateRef::Homed(_) => Type::Bool,
-            StateRef::State | StateRef::JobState | StateRef::ShaperType(_) => Type::Str,
+            StateRef::MachineState | StateRef::JobState | StateRef::ShaperType(_) => Type::Str,
             _ => Type::Number,
         }
     }
@@ -833,7 +840,7 @@ mod tests {
         }
         fn state(&self, path: &[String]) -> Result<(Expr, Type), String> {
             match path.join(".").as_str() {
-                "homed.z" => Ok((Expr::State(StateRef::Homed(2)), Type::Bool)),
+                "toolhead.homed.z" => Ok((Expr::State(StateRef::Homed(2)), Type::Bool)),
                 "heaters.hotend.temp" | "heaters.hot-end.temp" => Ok((
                     Expr::State(StateRef::HeaterTemp("hotend".into())),
                     Type::Number,
@@ -873,7 +880,10 @@ mod tests {
         assert_eq!(ev("-A + 10 % 4"), Ok(Value::Number(Num::int(-2))));
         assert_eq!(ev("A / 8"), Ok(Value::Number(Num::parse("0.5").unwrap())));
         assert_eq!(ev("A > 3 and FLAG"), Ok(Value::Bool(true)));
-        assert_eq!(ev("not printer.homed.z or false"), Ok(Value::Bool(true)));
+        assert_eq!(
+            ev("not printer.toolhead.homed.z or false"),
+            Ok(Value::Bool(true))
+        );
         assert_eq!(
             ev("A == 4 ? \"yes\" : \"no\""),
             Ok(Value::Str("yes".into()))

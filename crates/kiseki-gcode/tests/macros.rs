@@ -110,10 +110,10 @@ fn control_flow_and_lazy_state() {
           END
           LET n={n + 1}
         END
-        ECHO homed before {printer.homed.z}
+        ECHO homed before {printer.toolhead.homed.z}
         G28
-        IF {printer.homed.z}
-          ECHO homed after {printer.homed.z} at Z{printer.position.z > 0}
+        IF {printer.toolhead.homed.z}
+          ECHO homed after {printer.toolhead.homed.z} at Z{printer.toolhead.position.z > 0}
         END
         M104 S60
         M400
@@ -319,7 +319,7 @@ fn a_print_file_calls_a_macro() {
     let r = job("G28\nG1 X50 Y50 Z2 F6000\nSQUARE\nG1 X50 Y50\n").run(&m, |_| {});
     assert_eq!(r.status.state, JobState::Done, "{:?}", r.output);
     assert!(
-        r.output.iter().any(|o| o == "square printing"),
+        r.output.iter().any(|o| o == "square running"),
         "{:?}",
         r.output
     );

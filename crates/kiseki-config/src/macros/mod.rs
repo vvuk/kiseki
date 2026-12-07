@@ -933,16 +933,22 @@ impl Scope for Names<'_> {
         };
         let cfg = self.cfg;
         match p.as_slice() {
-            ["position", a] if axis_of(a, true).is_some() => {
+            ["toolhead", "position", a] if axis_of(a, true).is_some() => {
                 st(StateRef::Position(axis_of(a, true).unwrap_or(0)))
             }
-            ["now", "position", a] if axis_of(a, false).is_some() => {
-                st(StateRef::NowPosition(axis_of(a, false).unwrap_or(0)))
+            ["toolhead", "live_position", a] if axis_of(a, false).is_some() => {
+                st(StateRef::LivePosition(axis_of(a, false).unwrap_or(0)))
             }
-            ["homed", a] if axis_of(a, false).is_some() => {
+            ["toolhead", "homed", a] if axis_of(a, false).is_some() => {
                 st(StateRef::Homed(axis_of(a, false).unwrap_or(0)))
             }
-            ["state"] => st(StateRef::State),
+            ["toolhead", f @ ("filament_diameter" | "nozzle_diameter")] => {
+                if cfg.extruder.is_none() {
+                    return Err(format!("`{full}`: this config has no extruder"));
+                }
+                st(StateRef::Extruder(usize::from(*f == "nozzle_diameter")))
+            }
+            ["machine", "state"] => st(StateRef::MachineState),
             ["job", "state"] => st(StateRef::JobState),
             ["gcode_offset", a] if axis_of(a, false).is_some() => {
                 st(StateRef::GcodeOffset(axis_of(a, false).unwrap_or(0)))
@@ -972,14 +978,14 @@ impl Scope for Names<'_> {
                 st(StateRef::SensorTemp((*n).into()))
             }
             [
-                "toolhead",
+                "motion",
                 f @ ("velocity" | "accel" | "square_corner_velocity"),
-            ] => st(StateRef::Toolhead(match *f {
+            ] => st(StateRef::Motion(match *f {
                 "velocity" => 0,
                 "accel" => 1,
                 _ => 2,
             })),
-            ["last_move", "cruise"] => st(StateRef::LastMoveCruise),
+            ["motion", "last_move", "cruise"] => st(StateRef::LastMoveCruise),
             [
                 "shaper",
                 a @ ("x" | "y"),
@@ -1011,27 +1017,41 @@ impl Scope for Names<'_> {
                 let v = if *f == "min" { ax.min } else { ax.max };
                 Ok((Expr::Const(Value::Number(Num::from_f64(v)?)), Type::Number))
             }
-            [
-                "config",
-                "extruder",
-                f @ ("filament_diameter" | "nozzle_diameter"),
-            ] => {
-                let x = cfg
-                    .extruder
-                    .as_ref()
-                    .ok_or_else(|| format!("`{full}`: this config has no extruder"))?;
-                let v = if *f == "filament_diameter" {
-                    x.filament_diameter
-                } else {
-                    x.nozzle_diameter
-                };
-                Ok((Expr::Const(Value::Number(Num::from_f64(v)?)), Type::Number))
-            }
-            _ => Err(format!(
-                "unknown printer name `{full}` (printer.position.<x|y|z|e>, now.position.<x|y|z>, homed.<x|y|z>, state, job.state, gcode_offset.<x|y|z>, heaters.<name>.<temp|target>, fans.<name>.duty, sensors.<name>.temp, toolhead.<velocity|accel|square_corner_velocity>, last_move.cruise, shaper.<x|y>.<type|frequency|damping>, config.axes.<x|y|z>.<min|max>, config.kinematics.<max_velocity|max_accel|square_corner_velocity>, config.extruder.<filament_diameter|nozzle_diameter>)"
-            )),
+            _ => match renamed(&p) {
+                Some(new) => Err(format!("`{full}` is now `{new}`")),
+                None => Err(format!(
+                    "unknown printer name `{full}` (printer.toolhead.position.<x|y|z|e>, toolhead.live_position.<x|y|z>, toolhead.homed.<x|y|z>, toolhead.<filament_diameter|nozzle_diameter>, machine.state, job.state, gcode_offset.<x|y|z>, heaters.<name>.<temp|target>, fans.<name>.duty, sensors.<name>.temp, motion.<velocity|accel|square_corner_velocity>, motion.last_move.cruise, shaper.<x|y>.<type|frequency|damping>, config.axes.<x|y|z>.<min|max>, config.kinematics.<max_velocity|max_accel|square_corner_velocity>)"
+                )),
+            },
         }
     }
+}
+
+/// The new name of a macro state name renamed to the object model's path
+/// (`docs/api-object-model-proposal.md` section 7.2), for the load error;
+/// there are no aliases. Only the old leaves that were built map; `None`
+/// for anything else, which gets the "unknown printer name" error.
+fn renamed(p: &[&str]) -> Option<String> {
+    let new = match p {
+        ["position", a] if axis_of(a, true).is_some() => format!("toolhead.position.{a}"),
+        ["now", "position", a] if axis_of(a, false).is_some() => {
+            format!("toolhead.live_position.{a}")
+        }
+        ["homed", a] if axis_of(a, false).is_some() => format!("toolhead.homed.{a}"),
+        ["state"] => "machine.state".into(),
+        [
+            "toolhead",
+            f @ ("velocity" | "accel" | "square_corner_velocity"),
+        ] => format!("motion.{f}"),
+        ["last_move", "cruise"] => "motion.last_move.cruise".into(),
+        [
+            "config",
+            "extruder",
+            f @ ("filament_diameter" | "nozzle_diameter"),
+        ] => format!("toolhead.{f}"),
+        _ => return None,
+    };
+    Some(format!("printer.{new}"))
 }
 
 struct BodyCx<'a> {

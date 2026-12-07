@@ -82,6 +82,23 @@ pub enum JobState {
 }
 
 impl JobState {
+    /// The state's word in the object model (`job.state`, the API's
+    /// `JobStatus.state`, a macro's `printer.job.state`): `running`, not
+    /// the `printing` of [`Display`](std::fmt::Display); a failure's
+    /// reason is not part of it.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Running => "running",
+            Self::Pausing => "pausing",
+            Self::Paused => "paused",
+            Self::Cancelling => "cancelling",
+            Self::Done => "done",
+            Self::Cancelled => "cancelled",
+            Self::Failed(_) => "failed",
+        }
+    }
+
     /// A final state.
     pub fn is_final(&self) -> bool {
         matches!(self, Self::Done | Self::Cancelled | Self::Failed(_))
@@ -827,7 +844,8 @@ impl Runner<'_> {
             }
             .to_string()
         };
-        let mut run = MacroRun::start(def, args, self.m, &self.it, "printing").map_err(fail)?;
+        let mut run =
+            MacroRun::start(def, args, self.m, &self.it, self.state_word()).map_err(fail)?;
         let was_stopped = crate::macros::is_stopped(self.m);
         loop {
             // Before every step (each `next` does one): cancel, pause and
@@ -845,7 +863,8 @@ impl Runner<'_> {
                 run.unwind(&mut self.it);
                 return Ok(Flow::Fail(why));
             }
-            let r: Result<(), String> = match run.next(self.m, &mut self.it, "printing") {
+            let word = self.state_word();
+            let r: Result<(), String> = match run.next(self.m, &mut self.it, word) {
                 Ok(None) => return Ok(Flow::Go),
                 Ok(Some(y @ (Yield::Line(_) | Yield::Command(..)))) => match y.parsed() {
                     None | Some((_, Ok(None))) => Ok(()),
@@ -1340,7 +1359,7 @@ impl Runner<'_> {
         args: &[kiseki_config::macros::Arg],
     ) -> Result<Vec<String>, InjectError> {
         use crate::macros::{MacroRun, Yield};
-        let mut run = MacroRun::start(def, args, self.m, &self.it, "printing")
+        let mut run = MacroRun::start(def, args, self.m, &self.it, self.state_word())
             .map_err(InjectError::Refused)?;
         let was_stopped = crate::macros::is_stopped(self.m);
         let mut out = Vec::new();
@@ -1354,7 +1373,8 @@ impl Runner<'_> {
                 run.unwind(&mut self.it);
                 return Err(e);
             }
-            let r = match run.next(self.m, &mut self.it, "printing") {
+            let word = self.state_word();
+            let r = match run.next(self.m, &mut self.it, word) {
                 Ok(None) => {
                     return Ok(out);
                 }
@@ -1489,6 +1509,15 @@ impl Runner<'_> {
         if let Ok(mut g) = self.done.lock() {
             *g = p;
         }
+    }
+
+    /// `printer.job.state` for a macro run now: the job's real state in
+    /// the model's words ([`JobState::word`]).
+    fn state_word(&self) -> &'static str {
+        self.handle
+            .status
+            .lock()
+            .map_or("running", |g| g.state.word())
     }
 
     fn set_state(&self, s: JobState) {

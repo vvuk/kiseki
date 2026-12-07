@@ -283,11 +283,11 @@ fn macro_reads_limits_shapers_and_cruise() {
         "names",
         &(mac(
             "SHOW",
-            "        ECHO th {printer.toolhead.velocity} {printer.toolhead.accel} {printer.toolhead.square_corner_velocity}\n\
+            "        ECHO th {printer.motion.velocity} {printer.motion.accel} {printer.motion.square_corner_velocity}\n\
              \x20       ECHO kin {printer.config.kinematics.max_velocity} {printer.config.kinematics.max_accel} {printer.config.kinematics.square_corner_velocity}\n\
              \x20       ECHO sx {printer.shaper.x.type} {printer.shaper.x.frequency} {printer.shaper.x.damping}\n\
              \x20       ECHO sy {printer.shaper.y.type}\n\
-             \x20       ECHO cruise {printer.last_move.cruise}",
+             \x20       ECHO cruise {printer.motion.last_move.cruise}",
         ) + &mac("YFREQ", "        ECHO {printer.shaper.y.frequency}")),
     );
     let k = &cfg.kinematics;
@@ -297,7 +297,7 @@ fn macro_reads_limits_shapers_and_cruise() {
     it.run_line(&m, "G28", 1).unwrap();
     let e = it.run_line(&m, "SHOW", 2).unwrap_err().to_string();
     assert!(
-        e.contains("printer.last_move.cruise: no move queued"),
+        e.contains("printer.motion.last_move.cruise: no move queued"),
         "{e}"
     );
     it.run_line(
@@ -338,13 +338,16 @@ fn macro_reads_limits_shapers_and_cruise() {
     down(m, sim);
 }
 
-/// In a job, `printer.last_move.cruise` reads only the job's own moves:
+/// In a job, `printer.motion.last_move.cruise` reads only the job's own moves:
 /// a move of the console before the job is not seen.
 #[test]
 fn last_move_cruise_is_scoped_to_the_job() {
     let cfg = config(
         "cruisejob",
-        &mac("CRUISE", "        ECHO cruise {printer.last_move.cruise}"),
+        &mac(
+            "CRUISE",
+            "        ECHO cruise {printer.motion.last_move.cruise}",
+        ),
     );
     let (m, sim) = up(&cfg, 11);
     let mut it = Interpreter::default();

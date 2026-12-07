@@ -657,6 +657,33 @@ serves; `daemon.version` names the build.
 Methods that return parts of the state today (`files.list`, `mesh.get`)
 stay; their objects are the subscribable form.
 
+**As built: OM0** (bean ksk-tumg). The renames and the value change of
+section 7.2 are in, nothing else:
+
+* `kiseki-config` (`macros/mod.rs`, `macros/expr.rs`): the resolver
+  takes `printer.toolhead.position.<x/y/z/e>`,
+  `.live_position.<x/y/z>`, `.homed.<x/y/z>`, `.filament_diameter`,
+  `.nozzle_diameter`, `printer.machine.state`,
+  `printer.motion.<velocity/accel/square_corner_velocity>` and
+  `printer.motion.last_move.cruise`. `StateRef` variants follow
+  (`LivePosition`, `Extruder`, `MachineState`, `Motion`). The old names
+  are a list consulted only when nothing matched (`renamed`): each is a
+  load error "`printer.homed.z` is now `printer.toolhead.homed.z`".
+* The extruder diameters are read at evaluation from the loaded config
+  (`Machine::config`), not folded at load; a config with no `extruder`
+  is still refused at load, as before.
+* `printer.job.state`: `JobState::word` (`kiseki-gcode/src/job.rs`)
+  gives the model's words and is also what `convert::job_status` sends
+  as `JobStatus.state`, so the two cannot drift. A job macro and a
+  console macro during a job read the job's state at each step
+  (`running`; on the console during a pause `pausing` or `paused`; no
+  macro runs in the other states); outside a job it stays `none`.
+  `JobState`'s `Display` (`printing`, used in text output) is unchanged.
+* `printer.toolheads.t0.<field>` is not in OM0: section 9 gives it to
+  OM1b with the generic resolver.
+* A macro that still compares `printer.job.state` with `"printing"`
+  loads and is then always unequal; nothing warns about the literal.
+
 ## 10. Testing, costs, slices
 
 **Tests (virtual time, `kiseki-printer/tests`, through `LocalClient`):**

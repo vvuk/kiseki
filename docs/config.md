@@ -1236,7 +1236,7 @@ retraction turned off in the slicer (the error says both).
 - Idempotent: `G10` while retracted and `G11` while not are no-ops.
 - The G-code position does not change: the job's E (absolute or
   relative, `M82`/`M83`, `G92 E`) counts only its own `E` words, and
-  `M114`, `G92 Z` and the macro `printer.position.z` leave the hop out.
+  `M114`, `G92 Z` and the macro `printer.toolhead.position.z` leave the hop out.
 - While hopped, an absolute `G1 Z` goes to that Z plus the hop and a
   relative one adds to the hopped height: the hop stays until `G11`
   lowers it. The hop and the live G-code offset add up; a bed mesh
@@ -1645,8 +1645,8 @@ file's directory; an absolute path or `..` is accepted.
 
 Evaluation is incremental with live state, as intended since
 2026-11-25: each line's expressions are evaluated when that line runs.
-Queued versus instantaneous: `printer.position.*` is the queued view,
-`printer.now.position.*` the instantaneous one; temperatures, targets and
+Queued versus instantaneous: `printer.toolhead.position.*` is the queued view,
+`printer.toolhead.live_position.*` the instantaneous one; temperatures, targets and
 fan duties are instantaneous (a target set by a queued `M104` is seen
 once it has executed).
 

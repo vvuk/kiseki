@@ -717,3 +717,71 @@ fn a_console_macro_yielding_heater_builtins_obeys_the_guard() {
     }
     down(m, sim);
 }
+
+/// OM0 (`docs/api-object-model-proposal.md` section 7.2): a console macro
+/// reads the job's real state in the model's words, `running` while the
+/// job runs and `paused` during a pause, and the renamed names read live.
+#[test]
+fn a_console_macro_reads_the_jobs_real_state() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("job-console-job-state");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("top.kdl"),
+        "format-version 1\ninclude \"trident-chamber-heat.kdl\"\n\
+         gcode-macro \"JS\" {\n    gcode \"ECHO job {printer.job.state} {printer.machine.state} {printer.toolhead.nozzle_diameter} {printer.motion.velocity > 0}\"\n}\n",
+    )
+    .unwrap();
+    let cfg = PrinterConfig::load(
+        dir.join("top.kdl"),
+        &LoadOptions {
+            board_dirs: vec![root().join("configs/boards")],
+            include_dirs: vec![root().join("configs/sim")],
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let nozzle = cfg.extruder.as_ref().unwrap().nozzle_diameter;
+    let (m, sim) = up(&cfg, 43);
+    let text: String = (0..30).map(|_| "G4 S1\n").collect();
+    let j = job(&text);
+    let h = j.handle();
+    let a: Answers = Arc::default();
+    let mut step = 0;
+    let r = j.run(&m, |s: &JobStatus| {
+        let n = a.lock().unwrap().len();
+        match step {
+            0 if s.state == JobState::Running && s.read.lines > 3 => {
+                give(&h, &a, "JS");
+                step = 1;
+            }
+            1 if n == 1 => {
+                h.pause();
+                step = 2;
+            }
+            2 if s.state == JobState::Paused => {
+                give(&h, &a, "JS");
+                step = 3;
+            }
+            3 if n == 2 => {
+                h.cancel();
+                step = 4;
+            }
+            _ => {}
+        }
+    });
+    assert_eq!(r.status.state, JobState::Cancelled);
+    let a = a.lock().unwrap();
+    let out: Vec<String> = a
+        .iter()
+        .map(|(_, r)| r.as_ref().unwrap_or_else(|e| panic!("{e:?}")).join("|"))
+        .collect();
+    assert_eq!(
+        out,
+        [
+            format!("job running ready {nozzle} true"),
+            format!("job paused ready {nozzle} true"),
+        ],
+        "{a:?}"
+    );
+    down(m, sim);
+}

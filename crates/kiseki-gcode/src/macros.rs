@@ -9,7 +9,7 @@
 //! A macro is compiled when the config loads (`kiseki_config::macros`).
 //! [`MacroRun`] walks its steps lazily: each [`MacroRun::next`] does one
 //! step and evaluates that step's expressions then, against live state, so
-//! an `IF {printer.homed.z}` after a `G28` sees the homing. A classic
+//! an `IF {printer.toolhead.homed.z}` after a `G28` sees the homing. A classic
 //! G-code line comes out as text ([`Yield::Line`]) that the caller parses
 //! and executes as any line of a file. A line with `KEY=VALUE` parameters
 //! was compiled to structure: its values are evaluated to typed arguments
@@ -87,7 +87,8 @@ pub struct StateView<'a> {
     pub m: &'a Machine,
     /// The interpreter the macro runs through (G-code coordinates, E).
     pub it: &'a Interpreter,
-    /// `printer.job.state`.
+    /// `printer.job.state`: the job's state in the object model's words
+    /// ([`crate::job::JobState::word`]), `none` outside a job.
     pub job: &'a str,
 }
 
@@ -101,19 +102,43 @@ impl StateView<'_> {
             StateRef::Position(i) => {
                 let i = (*i).min(2);
                 if !self.m.homed()[i] {
-                    return Err(format!("printer.position.{}: the axis is not homed", AX[i]));
+                    return Err(format!(
+                        "printer.toolhead.position.{}: the axis is not homed",
+                        AX[i]
+                    ));
                 }
                 let q = self.m.queued_pose().map_err(|e| e.to_string())?;
                 num(self.it.logical(&q, i))
             }
-            StateRef::NowPosition(i) => {
+            StateRef::LivePosition(i) => {
                 let i = (*i).min(2);
                 self.m.position().toolhead[i]
-                    .ok_or_else(|| format!("printer.now.position.{}: the axis is not homed", AX[i]))
+                    .ok_or_else(|| {
+                        format!(
+                            "printer.toolhead.live_position.{}: the axis is not homed",
+                            AX[i]
+                        )
+                    })
                     .and_then(num)
             }
             StateRef::Homed(i) => Ok(Value::Bool(self.m.homed()[(*i).min(2)])),
-            StateRef::State => Ok(Value::Str(state_name(&self.m.state()))),
+            StateRef::Extruder(i) => {
+                let f = if *i == 0 {
+                    "filament_diameter"
+                } else {
+                    "nozzle_diameter"
+                };
+                let x =
+                    self.m.config().extruder.as_ref().ok_or_else(|| {
+                        format!("printer.toolhead.{f}: this config has no extruder")
+                    })?;
+                num(if *i == 0 {
+                    x.filament_diameter
+                } else {
+                    x.nozzle_diameter
+                })
+            }
+            StateRef::MachineState => Ok(Value::Str(state_name(&self.m.state()))),
             StateRef::JobState => Ok(Value::Str(self.job.to_string())),
             StateRef::GcodeOffset(i) => num(self.it.gcode_offset.get()[(*i).min(2)]),
             StateRef::HeaterTemp(n) | StateRef::HeaterTarget(n) => {
@@ -148,7 +173,7 @@ impl StateView<'_> {
                 .and_then(|s| s.temp)
                 .ok_or_else(|| format!("printer.sensors.{n}.temp: sensor `{n}` has no reading"))
                 .and_then(num),
-            StateRef::Toolhead(i) => {
+            StateRef::Motion(i) => {
                 let l = self.m.toolhead_limits();
                 num(match i {
                     0 => l.velocity,
@@ -161,10 +186,10 @@ impl StateView<'_> {
                 let fresh = !self.it.in_job || n > self.it.moves_before_job;
                 match cruise {
                     Some(v) if fresh => num(v),
-                    _ if self.it.in_job => {
-                        Err("printer.last_move.cruise: no move queued in this job yet".into())
-                    }
-                    _ => Err("printer.last_move.cruise: no move queued".into()),
+                    _ if self.it.in_job => Err(
+                        "printer.motion.last_move.cruise: no move queued in this job yet".into(),
+                    ),
+                    _ => Err("printer.motion.last_move.cruise: no move queued".into()),
                 }
             }
             StateRef::ShaperType(i) | StateRef::ShaperFrequency(i) | StateRef::ShaperDamping(i) => {

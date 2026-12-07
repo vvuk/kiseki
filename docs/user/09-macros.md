@@ -123,7 +123,7 @@ floating-point numbers. A position may read `10.000000000000002`, so
 compare these with a tolerance too:
 
 ```
-IF {abs(printer.position.z - 10) < 0.001}
+IF {abs(printer.toolhead.position.z - 10) < 0.001}
 ```
 
 ## Control lines
@@ -173,30 +173,32 @@ built-in command or a G-code command. It cannot be a control word such as
 
 ## Printer state
 
-> Planned, not built: some of these names are to change so that they
-> match the API's objects (`printer.homed.z` becomes
-> `printer.toolhead.homed.z`, `printer.job.state` reads `running` instead
-> of `printing`, ...). See
-> [the object model proposal](../api-object-model-proposal.md), section 7.2.
+The names are the paths of the API's objects
+([the object model proposal](../api-object-model-proposal.md), section
+7.2): `printer.toolhead.*` is the active toolhead (toolhead 0, the only
+one today), `printer.motion.*` the planner's, `printer.machine.*` the
+machine's. An older name (`printer.homed.z`, `printer.state`,
+`printer.toolhead.velocity`, `printer.config.extruder.filament_diameter`,
+...) is a config error that names its new one.
 
 | name | type | meaning |
 |---|---|---|
-| `printer.position.x` `.y` `.z` `.e` | number | Where the queued moves end, in G-code coordinates. An error if the axis is not homed. |
-| `printer.now.position.x` `.y` `.z` | number | Where the toolhead is now. |
-| `printer.homed.x` `.y` `.z` | bool | Whether the axis is homed. |
-| `printer.state` | string | The machine state: `ready`, `faulted`, ... |
+| `printer.toolhead.position.x` `.y` `.z` `.e` | number | Where the queued moves end, in G-code coordinates. An error if the axis is not homed. |
+| `printer.toolhead.live_position.x` `.y` `.z` | number | Where the nozzle is now, in machine coordinates. An error if the axis is not homed. |
+| `printer.toolhead.homed.x` `.y` `.z` | bool | Whether the axis is homed. |
+| `printer.machine.state` | string | The machine state: `ready`, `faulted`, ... |
 | `printer.heaters.<name>.temp` `.target` | number | A heater's temperature and target. |
 | `printer.sensors.<name>.temp` | number | A `temperature-sensor`. |
 | `printer.fans.<name>.duty` | number | 0 to 1. |
-| `printer.job.state` | string | `printing` inside a job, `none` outside. |
+| `printer.job.state` | string | The job's state: `running` while it runs; for a macro typed on the console during a pause `pausing` (while the pause drains) or `paused`; `none` outside a job. Other job states exist in the API but a macro never sees them. |
 | `printer.gcode_offset.x` `.y` `.z` | number | The live G-code offset. |
-| `printer.toolhead.velocity` `.accel` `.square_corner_velocity` | number | The toolhead limits in force for moves queued from now on: the config's, or lower ones set by `SET_VELOCITY_LIMIT`. |
-| `printer.last_move.cruise` | number | The cruise speed of the last queued move in mm/s, after every limit and the `M220` speed factor. A short move may not reach it. An error before any move, after a fault or homing, and in a job before its first move. |
+| `printer.motion.velocity` `.accel` `.square_corner_velocity` | number | The limits in force for moves queued from now on: the config's, or lower ones set by `SET_VELOCITY_LIMIT`. |
+| `printer.motion.last_move.cruise` | number | The cruise speed of the last queued move in mm/s, after every limit and the `M220` speed factor. A short move may not reach it. An error before any move, after a fault or homing, and in a job before its first move. |
 | `printer.shaper.x` `.y` `.type` | string | The input shaper in force: `zv`, `mzv`, `zvd`, or `none`. |
 | `printer.shaper.x` `.y` `.frequency` `.damping` | number | In Hz and as a ratio. An error if the axis has no shaper. |
 | `printer.config.axes.<x\|y\|z>.min` `.max` | number | The axis limits from the config. |
 | `printer.config.kinematics.max_velocity` `.max_accel` `.square_corner_velocity` | number | The kinematics limits from the config. |
-| `printer.config.extruder.filament_diameter` `.nozzle_diameter` | number | From the config. |
+| `printer.toolhead.filament_diameter` `.nozzle_diameter` | number | The active toolhead's extruder, from the config. A config without an `extruder` node cannot use them. |
 
 A name that contains a `-` is written with brackets:
 `printer.heaters["hotend-2"].temp`.

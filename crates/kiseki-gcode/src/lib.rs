@@ -1703,7 +1703,7 @@ pub struct Interpreter {
     /// its change ([`objects`]).
     pub retraction_depth: f64,
     /// The machine's move count ([`Machine::last_queued_move`]) when the
-    /// running job started: `printer.last_move.cruise` reads only a move
+    /// running job started: `printer.motion.last_move.cruise` reads only a move
     /// queued after it (0 outside a job: any move).
     pub moves_before_job: u64,
 }

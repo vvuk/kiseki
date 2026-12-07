@@ -266,7 +266,7 @@ gcode-macro "PA_TOWER" group="calibration" {
         END
         ; Whole layers; a whole-number counter (exact), the advance computed from it.
         LET layers={floor(HEIGHT / LAYER + 0.5)}
-        LET d={printer.config.extruder.filament_diameter}
+        LET d={printer.toolhead.filament_diameter}
         LET de={SIZE * WIDTH * LAYER / (pi * d * d / 4)}   ; filament per side, mm
         G90
         M83
@@ -335,10 +335,10 @@ gcode-macro "RINGING_TOWER" group="calibration" {
     param "X" type="number" default="{(printer.config.axes.x.min + printer.config.axes.x.max) / 2}" description="Tower centre X, mm (default: centre of the X travel; the bed is taken as 0 to the axis maximum)"
     param "Y" type="number" default="{(printer.config.axes.y.min + printer.config.axes.y.max) / 2}" description="Tower centre Y, mm (default: centre of the Y travel; the bed is taken as 0 to the axis maximum)"
     gcode #"""
-        IF {printer.job.state != "printing"}
-          ABORT RINGING_TOWER runs only as a print job: kiseki-cli print --run RINGING_TOWER
+        IF {printer.job.state != "running"}
+          ABORT RINGING_TOWER runs only as a print job, not from the console: kiseki-cli print --run RINGING_TOWER
         END
-        IF {not (printer.homed.x and printer.homed.y and printer.homed.z)}
+        IF {not (printer.toolhead.homed.x and printer.toolhead.homed.y and printer.toolhead.homed.z)}
           ABORT home all axes first: G28
         END
         IF {BANDS != floor(BANDS) or BRIM != floor(BRIM)}
@@ -347,11 +347,11 @@ gcode-macro "RINGING_TOWER" group="calibration" {
         IF {V_MIN >= V_MAX}
           ABORT V_MIN {V_MIN} must be below V_MAX {V_MAX}
         END
-        IF {V_MAX > printer.toolhead.velocity}
-          ABORT V_MAX {V_MAX} mm/s is above the velocity limit in force, {printer.toolhead.velocity} mm/s: lower V_MAX and give RINGING_RESULT the same, or raise kinematics max-velocity in the config for this test
+        IF {V_MAX > printer.motion.velocity}
+          ABORT V_MAX {V_MAX} mm/s is above the velocity limit in force, {printer.motion.velocity} mm/s: lower V_MAX and give RINGING_RESULT the same, or raise kinematics max-velocity in the config for this test
         END
         SET_VELOCITY_LIMIT ACCEL={ACCEL}
-        LET a={printer.toolhead.accel}
+        LET a={printer.motion.accel}
         LET smin={V_MAX * V_MAX / a + 20}
         IF {SIZE < smin}
           ABORT SIZE {SIZE} mm is too small for V_MAX {V_MAX} mm/s at {a} mm/s^2: the side must be at least V_MAX^2/A + 20 = {ceil(smin)} mm
@@ -371,7 +371,7 @@ gcode-macro "RINGING_TOWER" group="calibration" {
         IF {LAYER * layers + 10 > printer.config.axes.z.max}
           ABORT a {LAYER * layers} mm tower and 10 mm of clearance do not fit the Z travel
         END
-        LET d={printer.config.extruder.filament_diameter}
+        LET d={printer.toolhead.filament_diameter}
         LET fil={WIDTH * LAYER / (pi * d * d / 4)}
         ECHO ringing tower: {BANDS} bands of {bl} layers, side {SIZE} mm, acceleration {a} mm/s^2, input shaping off
         IF {a < 2000}
@@ -486,10 +486,10 @@ gcode-macro "SHAPER_TOWER" group="calibration" {
     param "X" type="number" default="{(printer.config.axes.x.min + printer.config.axes.x.max) / 2}" description="Tower centre X, mm (default: centre of the X travel; the bed is taken as 0 to the axis maximum)"
     param "Y" type="number" default="{(printer.config.axes.y.min + printer.config.axes.y.max) / 2}" description="Tower centre Y, mm (default: centre of the Y travel; the bed is taken as 0 to the axis maximum)"
     gcode #"""
-        IF {printer.job.state != "printing"}
-          ABORT SHAPER_TOWER runs only as a print job: kiseki-cli print --run SHAPER_TOWER FREQ_X=.. FREQ_Y=..
+        IF {printer.job.state != "running"}
+          ABORT SHAPER_TOWER runs only as a print job, not from the console: kiseki-cli print --run SHAPER_TOWER FREQ_X=.. FREQ_Y=..
         END
-        IF {not (printer.homed.x and printer.homed.y and printer.homed.z)}
+        IF {not (printer.toolhead.homed.x and printer.toolhead.homed.y and printer.toolhead.homed.z)}
           ABORT home all axes first: G28
         END
         IF {TYPE != "zv" and TYPE != "mzv" and TYPE != "zvd"}
@@ -504,11 +504,11 @@ gcode-macro "SHAPER_TOWER" group="calibration" {
         IF {min(FREQ_X, FREQ_Y) * FROM < 5 or max(FREQ_X, FREQ_Y) * TO > 500}
           ABORT the bands would reach {round(min(FREQ_X, FREQ_Y) * FROM, 1)} to {round(max(FREQ_X, FREQ_Y) * TO, 1)} Hz: a shaper takes 5 to 500 Hz
         END
-        IF {SPEED > printer.toolhead.velocity}
-          ABORT SPEED {SPEED} mm/s is above the velocity limit in force, {printer.toolhead.velocity} mm/s
+        IF {SPEED > printer.motion.velocity}
+          ABORT SPEED {SPEED} mm/s is above the velocity limit in force, {printer.motion.velocity} mm/s
         END
         SET_VELOCITY_LIMIT ACCEL={ACCEL}
-        LET a={printer.toolhead.accel}
+        LET a={printer.motion.accel}
         LET smin={SPEED * SPEED / a + 20}
         IF {SIZE < smin}
           ABORT SIZE {SIZE} mm is too small for SPEED {SPEED} mm/s at {a} mm/s^2: the side must be at least SPEED^2/A + 20 = {ceil(smin)} mm
@@ -528,7 +528,7 @@ gcode-macro "SHAPER_TOWER" group="calibration" {
         IF {LAYER * layers + 10 > printer.config.axes.z.max}
           ABORT a {LAYER * layers} mm tower and 10 mm of clearance do not fit the Z travel
         END
-        LET d={printer.config.extruder.filament_diameter}
+        LET d={printer.toolhead.filament_diameter}
         LET fil={WIDTH * LAYER / (pi * d * d / 4)}
         ECHO shaper tower: {TYPE}, damping {DAMPING}, {BANDS} bands of {bl} layers, {SPEED} mm/s, acceleration {a} mm/s^2
         IF {a < 2000}
@@ -587,7 +587,7 @@ gcode-macro "RESONANCE_TOWER_BASE" visible=#false group="calibration" {
     gcode """
         LET h={SIZE / 2}
         LET m={h + BRIM * WIDTH}
-        LET travel={min(printer.toolhead.velocity, 150) * 60}
+        LET travel={min(printer.motion.velocity, 150) * 60}
         G1 Z{LAYER + 5} F600
         G1 X{X - m} Y{Y - m - 5} F{travel}
         G1 Z{LAYER} F300
@@ -641,8 +641,8 @@ gcode-macro "RESONANCE_TOWER_LAYER" visible=#false group="calibration" {
           ELSE
             G1 X{sx + ux * SIZE} Y{sy + uy * SIZE} E{SIZE * FILAMENT} F{V * 60}
           END
-          IF {abs(printer.last_move.cruise - V) > V * 0.005}
-            ABORT band {BAND}: the planner gives this wall {round(printer.last_move.cruise, 1)} mm/s, not {V} mm/s, so the band would not run at its speed: a limit of the config cuts it, lower the speeds, or a speed factor is in force, M220 S100
+          IF {abs(printer.motion.last_move.cruise - V) > V * 0.005}
+            ABORT band {BAND}: the planner gives this wall {round(printer.motion.last_move.cruise, 1)} mm/s, not {V} mm/s, so the band would not run at its speed: a limit of the config cuts it, lower the speeds, or a speed factor is in force, M220 S100
           END
           LET w={w + 1}
         END
@@ -658,7 +658,7 @@ gcode-macro "RESONANCE_TOWER_END" visible=#false group="calibration" {
     gcode """
         G1 E{-RETRACT} F1800
         G1 Z{min(Z + 10, printer.config.axes.z.max)} F300
-        G1 X{max(printer.config.axes.x.min, 0) + 5} Y{printer.config.axes.y.max - 5} F{min(printer.toolhead.velocity, 150) * 60}
+        G1 X{max(printer.config.axes.x.min, 0) + 5} Y{printer.config.axes.y.max - 5} F{min(printer.motion.velocity, 150) * 60}
         M107
         M104 S0
         M140 S0

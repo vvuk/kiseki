@@ -78,9 +78,9 @@ What the tower needs from the planner (PROPOSED):
 
 | quantity | value | where it comes from |
 |---|---|---|
-| acceleration `A` | `min(ACCEL, printer.toolhead.accel)`; a warning when below 2000 mm/s² (little ringing) | `SET_VELOCITY_LIMIT ACCEL=` in the macro; capped at the config's kinematics `max-accel` by `Machine::set_toolhead_limits` (`crates/kiseki-machine/src/machine.rs:2436-2440`) |
+| acceleration `A` | `min(ACCEL, printer.motion.accel)`; a warning when below 2000 mm/s² (little ringing) | `SET_VELOCITY_LIMIT ACCEL=` in the macro; capped at the config's kinematics `max-accel` by `Machine::set_toolhead_limits` (`crates/kiseki-machine/src/machine.rs:2436-2440`) |
 | corner speed `v_j` | `square-corner-velocity × sqrt(A / max-accel)` at a 90° corner | `lookahead::junction_speed` (`lookahead.rs:221-230`: `v = sqrt(acc r)`, `r` from the deviation the config's `square-corner-velocity` gives at its `max-accel`) |
-| band speed `V_i` | evenly from `V_MIN` to `V_MAX` over `BANDS`; refused at the start when `V_MAX` exceeds `printer.toolhead.velocity` | macro parameters |
+| band speed `V_i` | evenly from `V_MIN` to `V_MAX` over `BANDS`; refused at the start when `V_MAX` exceeds `printer.motion.velocity` | macro parameters |
 | side `S` | at least `V_MAX² / A + 20 mm` (acceleration and deceleration zones plus a 15 mm measuring stretch and margin); refused when the given `SIZE` is smaller | macro arithmetic |
 
 Example, Ender 3 at its config limits (`max-velocity` 50, `max-accel`
@@ -94,7 +94,7 @@ over 12.5 mm. The ringing at 500 mm/s² is small (OPEN, section 2.4).
    one, `printer.job.state`, so the job's restore of section 2.3 always
    applies). A single-wall square tower, no shaper, one speed `V_i` per
    band. After the first wall of each band the macro reads
-   `printer.last_move.cruise` (the cruise speed the planner gave that
+   `printer.motion.last_move.cruise` (the cruise speed the planner gave that
    move, after every per-move cap: velocity, extruder and segment-rate
    limits) and **aborts** with "band 2: the planner allows only 47.3 mm/s
    on this wall; lower V_MAX" when it is below `V_i` by more than 0.5 %.
@@ -135,7 +135,7 @@ job changed (the job resets only the toolhead limits:
 
 | piece | what | crates |
 |---|---|---|
-| macro names (read-only) | `printer.toolhead.velocity` `.accel` `.square_corner_velocity` (limits in force); `printer.config.kinematics.max_velocity` `.max_accel` `.square_corner_velocity`; `printer.last_move.cruise` (the cruise speed limit of the last queued move, `Machine::last_queued_limits().0`; as built: `last_queued_move`, 2.5); `printer.shaper.x` `.y` `.type` `.frequency` `.damping` (`type` `none` when off) | `kiseki-gcode` (macro state), `kiseki-machine` (two public accessors), `docs/user/09-macros.md` |
+| macro names (read-only) | `printer.motion.velocity` `.accel` `.square_corner_velocity` (limits in force); `printer.config.kinematics.max_velocity` `.max_accel` `.square_corner_velocity`; `printer.motion.last_move.cruise` (the cruise speed limit of the last queued move, `Machine::last_queued_limits().0`; as built: `last_queued_move`, 2.5); `printer.shaper.x` `.y` `.type` `.frequency` `.damping` (`type` `none` when off) | `kiseki-gcode` (macro state), `kiseki-machine` (two public accessors), `docs/user/09-macros.md` |
 | shaper restore at job end (decision 9, DECIDED (a)) | the job records the shapers in force at its start and restores them when it ends, on every path: done, cancel, abort, fault | `kiseki-gcode` `job.rs`, `kiseki-machine` |
 | `Machine::restore_shaping(saved)` | sets the shaping settings directly under the machine and queue locks when the queue is idle and empty (always true after a cancel, a halt or a fault, and after a finished job's drain), in any machine state, Faulted included; otherwise waits for rest like `set_input_shaper`. It does not go through `begin_drain`, which refuses a Faulted machine and returns a stop left from an abort (`machine.rs:2278-2287`) | `kiseki-machine` |
 | tests | a cancelled, an aborted and a faulted `SHAPER_TOWER` job leave the shapers that were in force before it; a band capped by the planner aborts with the message; `RINGING_RESULT` echoes the line for a known band | `kiseki-gcode` tests, sim |
@@ -170,11 +170,11 @@ config for the test when the macro warns.
   unchanged. Details: [host-architecture.md](host-architecture.md),
   "Input shaping and pressure advance".
 * **Macro names** ([user/09-macros.md](user/09-macros.md), "Printer
-  state"): `printer.toolhead.velocity` `.accel` `.square_corner_velocity`
+  state"): `printer.motion.velocity` `.accel` `.square_corner_velocity`
   (`Machine::toolhead_limits`); `printer.config.kinematics.max_velocity`
   `.max_accel` `.square_corner_velocity` (constants from the config);
   `printer.shaper.<x|y>.type` (`none` when off) `.frequency` `.damping`
-  (an error when off); `printer.last_move.cruise`
+  (an error when off); `printer.motion.last_move.cruise`
   (`Machine::last_queued_move`): the cruise speed limit of the last move
   queued, the feed after every per-move cap (toolhead, axis, shaping,
   extruder, pressure advance, step and segment rate). Lookahead never
@@ -221,11 +221,11 @@ config for the test when the macro warns.
   layers of a band are unbroken walls to measure on.
 * **Speed check** (deviation): after **every** wall, two-sided:
   `|cruise − V_i| ≤ 0.5 % V_i`, else `ABORT`. The tower sets `M220 S100`
-  at its start; `printer.last_move.cruise` includes the factor, so a
+  at its start; `printer.motion.last_move.cruise` includes the factor, so a
   console `M220` during the tower aborts it at the next wall (one wall at
   the other speed is printed). No macro name for the factor was added.
 * **Acceleration** as 2.4: `SET_VELOCITY_LIMIT ACCEL=` (default 3000,
-  capped), `A` read back from `printer.toolhead.accel`; below 2000 mm/s²
+  capped), `A` read back from `printer.motion.accel`; below 2000 mm/s²
   the tower prints with a warning saying what to raise (Ender 3 as
   committed: 500).
 * **A real print:** heats bed and hotend itself (`BED` 60, `HOTEND` 200,

@@ -150,6 +150,99 @@ gcode-macro "OTHER" restore-modes=#false visible=#false group="calibration" {
     assert!(!calls(&c, "G1 X1"));
 }
 
+/// OM0 (`docs/api-object-model-proposal.md` section 7.2): every state
+/// name is the object model's path; each old name is a load error that
+/// names its new one (no aliases).
+#[test]
+fn state_names_are_the_object_models_and_old_ones_name_the_new() {
+    let new = [
+        ("printer.toolhead.position.x", Type::Number),
+        ("printer.toolhead.position.e", Type::Number),
+        ("printer.toolhead.live_position.z", Type::Number),
+        ("printer.toolhead.homed.y", Type::Bool),
+        ("printer.toolhead.filament_diameter", Type::Number),
+        ("printer.toolhead.nozzle_diameter", Type::Number),
+        ("printer.machine.state", Type::Str),
+        ("printer.job.state", Type::Str),
+        ("printer.motion.velocity", Type::Number),
+        ("printer.motion.accel", Type::Number),
+        ("printer.motion.square_corner_velocity", Type::Number),
+        ("printer.motion.last_move.cruise", Type::Number),
+    ];
+    for (i, (n, ty)) in new.iter().enumerate() {
+        let c = load(
+            &format!("om0-new-{i}"),
+            &format!("gcode-macro \"M\" {{\n    gcode \"LET v={{{n}}}\"\n}}\n"),
+            &[],
+        )
+        .unwrap_or_else(|e| panic!("{n}: {e}"));
+        let m = c.macros.get("M").unwrap();
+        let StepKind::Let(l) = &m.steps[0].kind else {
+            panic!("{n}: not a LET")
+        };
+        let macros::Expr::State(r) = &l[0].1 else {
+            panic!("{n}: not a state read: {:?}", l[0].1)
+        };
+        assert_eq!(r.ty(), *ty, "{n}");
+    }
+    let old = [
+        ("printer.position.x", "printer.toolhead.position.x"),
+        ("printer.position.e", "printer.toolhead.position.e"),
+        ("printer.now.position.z", "printer.toolhead.live_position.z"),
+        ("printer.homed.z", "printer.toolhead.homed.z"),
+        ("printer.state", "printer.machine.state"),
+        ("printer.toolhead.velocity", "printer.motion.velocity"),
+        ("printer.toolhead.accel", "printer.motion.accel"),
+        (
+            "printer.toolhead.square_corner_velocity",
+            "printer.motion.square_corner_velocity",
+        ),
+        (
+            "printer.last_move.cruise",
+            "printer.motion.last_move.cruise",
+        ),
+        (
+            "printer.config.extruder.filament_diameter",
+            "printer.toolhead.filament_diameter",
+        ),
+        (
+            "printer.config.extruder.nozzle_diameter",
+            "printer.toolhead.nozzle_diameter",
+        ),
+    ];
+    for (i, (o, n)) in old.iter().enumerate() {
+        let e = error(
+            &format!("om0-old-{i}"),
+            &format!("gcode-macro \"M\" {{\n    gcode \"ECHO {{{o}}}\"\n}}\n"),
+        );
+        assert!(e.3.contains(&format!("`{o}` is now `{n}`")), "{o}: {e:?}");
+        // The error names the file and the body line (review note 4).
+        assert_eq!((e.0.as_str(), e.1, e.2), ("top.kdl", 5, 7), "{o}: {e:?}");
+    }
+    // Only the old leaves that were built name a new one; anything else
+    // under an old prefix is an unknown name (review finding 1).
+    for (i, o) in [
+        "printer.homed",
+        "printer.position.w",
+        "printer.config.extruder.rotation_distance",
+        "printer.last_move",
+        "printer.now.position.e",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let e = error(
+            &format!("om0-not-renamed-{i}"),
+            &format!("gcode-macro \"M\" {{\n    gcode \"ECHO {{{o}}}\"\n}}\n"),
+        );
+        assert!(!e.3.contains("is now"), "{o}: {e:?}");
+        assert!(
+            e.3.contains(&format!("unknown printer name `{o}`")),
+            "{o}: {e:?}"
+        );
+    }
+}
+
 struct NoEnv;
 impl macros::Env for NoEnv {
     fn param(&self, _: usize) -> Value {
