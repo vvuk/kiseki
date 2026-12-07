@@ -11,7 +11,10 @@
 //! a fault), a bed beyond the reading window before and after a correction,
 //! sensor failures, a halted device and abort during a reading, and the
 //! re-homing after corrections (Z homed, its reference shifted by the
-//! predicted bed shift: never below the homed approach floor on any path).
+//! predicted bed shift: never below the homed approach floor on any path);
+//! with the travel guard (slice 3, ksk-ipvt) a scan height below the old
+//! travel clearance, converging and stopping cleanly on a bed racked beyond
+//! the config.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
@@ -1215,6 +1218,240 @@ fn z_tilt_and_probe_at_each_check_their_own_depth() {
     );
     assert_eq!(before, sim.motor_steps(), "probe-at moved");
     assert_eq!(m.state(), State::Ready);
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+/// Eddy travel guard slice 3 (ksk-ipvt): the fixture at `scan-height 2`,
+/// below the travel clearance's 3 (`max-skew 2` + 1), loads because the
+/// guard's 2.5 % covers the 0.56 % that racking gives the bed.
+fn low_scan(test: &str) -> PrinterConfig {
+    let cfg = trident(test, |t| t.replace("scan-height 3 ", "scan-height 2 "));
+    assert_eq!(cfg.probing.height.z(), 2.0);
+    let t = cfg.z_tilt.as_ref().unwrap();
+    assert!(cfg.probing.height.z() < t.max_skew.max(t.max_total_correction) + 1.0);
+    assert!(t.racking_slope_pct() < cfg.probing.guard.slope_pct);
+    cfg
+}
+
+/// The tilt of [`TILT`] scaled to need about 0.95 mm at a screw, near the
+/// fixture's `max-correction` 1: the most one round may correct.
+const TILT_NEAR_LIMIT: [f64; 3] = [0.0, 0.003125, -0.0025];
+
+/// Slice 3: at the lowered scan-height Z tilt converges from a bed racked
+/// near what one round may correct, the travel guard never stops (the
+/// travel's ends are inside the reading window, so the coil stays at least
+/// `scan-height - depth` over the bed, above the guard height), and the
+/// nozzle never comes near the bed.
+#[test]
+fn a_scan_height_below_the_old_clearance_converges_with_the_nozzle_clear() {
+    let cfg = low_scan("low-converge");
+    let t = cfg.z_tilt.clone().unwrap();
+    let (m, sim) = up(&cfg, &tilted(TILT_NEAR_LIMIT));
+    sim.reset_min_nozzle_gap();
+    let (r, ev) = run(&m);
+    let r = r.unwrap();
+    let low = sim.min_nozzle_gap();
+    let first = ev
+        .iter()
+        .find_map(|e| match e {
+            ZTiltEvent::Corrected {
+                round: 1,
+                corrections,
+            } => Some(corrections.iter().map(|(_, d)| d.abs()).fold(0.0, f64::max)),
+            _ => None,
+        })
+        .unwrap();
+    println!(
+        "{r:?}\nfirst round's largest correction {first:.3} mm, lowest nozzle gap {low:.3} mm"
+    );
+    assert!(first > 0.9 && first <= t.max_correction, "{first}");
+    assert!(*r.spreads.last().unwrap() <= t.tolerance);
+    assert!(r.rehome.is_some());
+    assert_eq!(m.homed(), [true, true, true]);
+    assert!(m.guard_stop().is_none(), "{:?}", m.guard_stop());
+    // The nozzle stays above the reading window's floor less the slope over
+    // the 20 mm offset (a few hundredths).
+    assert!(low > 1.0, "lowest nozzle gap {low}");
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+/// Slice 3: a bed racked by hand far beyond what the config allows (1.5 %
+/// rising toward the rear, the rear coil point 2.4 mm higher than the
+/// homing point: more than the lowered scan-height 2, where the old
+/// clearance would have been needed) but inside the guard's 2.5 %: the
+/// travel to the rear point stops cleanly (a refusal, the machine Ready,
+/// nothing corrected, the nozzle clear of the bed); the message says to
+/// level by hand. Levelled, Z tilt converges from there.
+#[test]
+fn a_racking_beyond_the_config_stops_cleanly_and_z_tilt_converges_after_levelling() {
+    let cfg = low_scan("low-beyond");
+    let tilt = [0.0, 0.0, -0.015];
+    let (m, sim) = up(&cfg, &tilted(tilt));
+    sim.reset_min_nozzle_gap();
+    let before = sim.motor_steps();
+    let (r, ev) = run(&m);
+    let low = sim.min_nozzle_gap();
+    let e = r.unwrap_err();
+    let s = e.to_string();
+    let gs = m.guard_stop().unwrap();
+    println!("{s}\n{gs:?}\nlowest nozzle gap {low:.3}");
+    assert!(s.contains("travel stopped by the eddy travel guard"), "{s}");
+    assert!(s.contains("Level the bed by hand first"), "{s}");
+    assert_eq!(corrections(&ev), 0);
+    assert_eq!(gs.travel, GuardedTravel::Travel);
+    // Stopped on the way to the rear point (coil Y 260).
+    assert!(
+        gs.trigger_coil.1 > 100.0 && gs.trigger_coil.1 < 260.0,
+        "{gs:?}"
+    );
+    assert_eq!(m.state(), State::Ready);
+    assert!(low > 0.3, "lowest nozzle gap {low}");
+    // The Z motors did not move against each other.
+    let after = sim.motor_steps();
+    assert_eq!(rel_steps(&before), rel_steps(&after));
+    // Levelled by hand (motors released) to a bed Z tilt can correct; home
+    // and run again.
+    m.disable().unwrap();
+    sim.set_bed_tilt(TILT_NEAR_LIMIT);
+    m.enable().unwrap();
+    m.home(&[]).unwrap();
+    sim.reset_min_nozzle_gap();
+    let (r, _) = run(&m);
+    let r = r.unwrap();
+    assert!(*r.spreads.last().unwrap() <= cfg.z_tilt.as_ref().unwrap().tolerance);
+    assert!(sim.min_nozzle_gap() > 1.0, "{}", sim.min_nozzle_gap());
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+/// The Z motors' steps relative to the rear one (left, right).
+fn rel_steps(v: &[i64]) -> [i64; 2] {
+    [v[2] - v[3], v[4] - v[3]]
+}
+
+/// The bed tilt (`SimOptions::bed_tilt`, a larger gap a lower bed) at
+/// `k` times the first-round tilt that raises the bed at `at` the most
+/// above the bed at `home` with every screw's correction within
+/// `max_correction`: a vertex of the allowed tilts, where two screws need
+/// exactly `+-max_correction` (the bound of
+/// `ZTiltConfig::correction_height`).
+fn worst_tilt(cfg: &PrinterConfig, home: (f64, f64), at: (f64, f64), k: f64) -> [f64; 3] {
+    let t = cfg.z_tilt.as_ref().unwrap();
+    let pv: Vec<(f64, f64)> = t.pivots.iter().map(|p| (p.1, p.2)).collect();
+    let c = t.pivot_centre();
+    let a: Vec<(f64, f64)> = pv.iter().map(|p| (p.0 - c.0, p.1 - c.1)).collect();
+    let m = t.max_correction;
+    let mut best = (f64::NEG_INFINITY, (0.0, 0.0));
+    for i in 0..a.len() {
+        for j in i + 1..a.len() {
+            let det = a[i].0 * a[j].1 - a[i].1 * a[j].0;
+            for (si, sj) in [(m, m), (m, -m), (-m, m), (-m, -m)] {
+                let g = (
+                    (si * a[j].1 - sj * a[i].1) / det,
+                    (a[i].0 * sj - a[j].0 * si) / det,
+                );
+                let ok = a
+                    .iter()
+                    .all(|q| (g.0 * q.0 + g.1 * q.1).abs() <= m * (1.0 + 1e-9));
+                let rise = g.0 * (at.0 - home.0) + g.1 * (at.1 - home.1);
+                if ok && rise > best.0 {
+                    best = (rise, g);
+                }
+            }
+        }
+    }
+    let g = best.1;
+    [0.0, -g.0 * k, -g.1 * k]
+}
+
+/// Review finding 1 of ksk-ipvt: the toolhead waits at `scan-height` over
+/// the last point while the Z motors move together (one move, unguarded), and
+/// every correction leaves the bed level at its height over the pivots'
+/// centre. With the pivots close together (centre X150 Y66.7) and Z homing
+/// and the points in the far corner, that level can be 2.375 mm above the
+/// homing point's with `max-correction 1` (4.75 with 2: the review's
+/// layout, where `scan-height 2` put the nozzle 0.43 mm into the bed).
+/// Config load refuses `scan-height 2` and names 3.38 with a 5.76 mm
+/// calibration; there a first round at 97 % of the worst allowed tilt
+/// converges with the nozzle clear of the bed by about the bound's
+/// margin, nothing undone, no guard stop.
+#[test]
+fn the_correction_move_clears_the_bed_where_the_homing_point_is_far_from_the_pivots() {
+    let corner = |scan: &'static str, cal: &'static str| {
+        move |t: String| {
+            t.replace("xy-position 150 100", "xy-position 290 290")
+                .replace("scan-height 3 ", &format!("scan-height {scan} "))
+                .replace("        height 5\n", &format!("        height {cal}\n"))
+                .replace(
+                    "pivot \"z-front-left\" -52.12 -32.11",
+                    "pivot \"z-front-left\" 50 0",
+                )
+                .replace("pivot \"z-rear\" 150.66 344.10", "pivot \"z-rear\" 150 200")
+                .replace(
+                    "pivot \"z-front-right\" 351.20 -33.17",
+                    "pivot \"z-front-right\" 250 0",
+                )
+                .replace(
+                    "    point 10 40\n    point 150 240\n    point 290 40\n",
+                    "    point 270 250\n    point 290 250\n    point 290 230\n",
+                )
+        }
+    };
+    // Refused at scan-height 2, naming the scan-height and calibration.
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("machine-zte-corner-2");
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("printer.kdl");
+    std::fs::write(&f, corner("2", "5")(eddy_text())).unwrap();
+    let mut o = opts();
+    o.include_dirs.push(root().join("configs/sim"));
+    let e = format!("{:?}", PrinterConfig::load(&f, &o).unwrap_err());
+    assert!(e.contains("does not clear the correction move"), "{e}");
+    assert!(
+        e.contains("to at least 3.38 mm and `calibrate { height }` to at least 5.76 mm"),
+        "{e}"
+    );
+
+    let cfg = trident("corner-338", corner("3.38", "5.76"));
+    let t = cfg.z_tilt.clone().unwrap();
+    let off = cfg.eddy_probe.as_ref().unwrap().offset;
+    let home = (290.0, 290.0);
+    let (h, at) = t.correction_height(home, off);
+    assert_eq!(at, t.pivot_centre());
+    assert!((h - 2.375).abs() < 1e-6, "{h}");
+    let k = 0.97;
+    let (m, sim) = up(&cfg, &tilted(worst_tilt(&cfg, home, at, k)));
+    sim.reset_min_nozzle_gap();
+    let (r, ev) = run(&m);
+    let low = sim.min_nozzle_gap();
+    println!("{r:?}\nlowest nozzle gap {low:.3} mm");
+    let r = r.unwrap();
+    let first = ev
+        .iter()
+        .find_map(|e| match e {
+            ZTiltEvent::Corrected {
+                round: 1,
+                corrections,
+            } => Some(corrections.iter().map(|(_, d)| d.abs()).fold(0.0, f64::max)),
+            _ => None,
+        })
+        .unwrap();
+    // At the allowed limit: the first round needs about 0.97 at a screw.
+    assert!(first > 0.95 && first <= t.max_correction, "{first}");
+    assert!(*r.spreads.last().unwrap() <= t.tolerance);
+    assert!(r.rehome.is_some());
+    assert_eq!(m.homed(), [true, true, true]);
+    assert!(m.guard_stop().is_none(), "{:?}", m.guard_stop());
+    // The bed under the parked nozzle rose to the level of the pivots'
+    // centre, 0.97 x 2.375 = 2.30 mm: the nozzle stays about 3.38 - 2.30
+    // = 1.08 mm clear, the bound's 1 mm margin plus the 3 %.
+    let expect = 3.38 - k * h;
+    assert!(low > 1.0, "lowest nozzle gap {low}");
+    assert!(
+        (low - expect).abs() < 0.1,
+        "lowest nozzle gap {low}, expected {expect}"
+    );
     m.shutdown().unwrap();
     sim.stop();
 }

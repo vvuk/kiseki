@@ -200,6 +200,15 @@ impl Inner {
     /// distance, together, then fold the moved microsteps into the motor's
     /// `offset_mm` so logical Z is unchanged. Returns what each moved (whole
     /// microsteps).
+    ///
+    /// The motors move in one move under one profile, so the bed under
+    /// the parked nozzle goes linearly from where it stood to where the
+    /// correction leaves it. The load-time bound of this move with an eddy
+    /// probe (`kiseki_config::ztilt::ZTiltConfig::correction_height`,
+    /// `correction_clearance_problem`) relies on that: moved one at a time,
+    /// the bed outside the pivots' triangle can pass above both its start
+    /// and its end, and that bound would not hold. Sequencing the motors
+    /// needs a different bound.
     fn apply_corrections(
         &mut self,
         corr: &[(usize, f64)],
@@ -429,6 +438,21 @@ impl Inner {
             self.guard_speeds(),
             (d, &format!("the depth {d:.2}")),
             height,
+        ) {
+            return Err(Self::zt_err(format!(
+                "{m}: {help}; nothing was corrected, Z stays homed"
+            )));
+        }
+        // The correction move, unwatched by the guard (config load checks
+        // the same).
+        if let Some((m, help)) = kiseki_config::ztilt::correction_clearance_problem(
+            t,
+            scan_height,
+            home,
+            offset,
+            height,
+            Some((&self.cfg.probing.guard, self.guard_speeds())),
+            0.0,
         ) {
             return Err(Self::zt_err(format!(
                 "{m}: {help}; nothing was corrected, Z stays homed"
