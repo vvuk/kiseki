@@ -127,11 +127,17 @@ pub fn ender_z_switch() -> String {
     let j = i + t[i..].find("\n}\n").unwrap() + 3;
     let t = format!("{}{}", &t[..i], &t[j..]);
     assert!(t.contains("endstop eddy-probe=\"eddy\"") && t.contains("xy-position 117.5 117.5"));
+    assert!(
+        t.contains("    scan-height 2.5 "),
+        "fixture's scan-height changed"
+    );
     t.replace(
         "endstop eddy-probe=\"eddy\"",
         "endstop \"main:Z-STOP\" trigger=\"high\"",
     )
     .replace("xy-position 117.5 117.5", "second-speed 1")
+    // A switch Z endstop: the probing height is `lift`.
+    .replace("    scan-height 2.5 ", "    lift 2.5 ")
     .replace(
         "home-trigger-height 2",
         "home-trigger-height 2\n    calibration-xy 117.5 117.5",

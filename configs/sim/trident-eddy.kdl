@@ -48,13 +48,13 @@ eddy-probe "probe" bus="probe-bus" {
     }
 }
 
-// Eddy readings are stationary at `lift` (no descent): the lift must keep
+// Eddy readings are stationary at `scan-height` (no descent): it must keep
 // every Z tilt and mesh reading inside the calibrated heights (config.md
-// "Eddy reading window") and clear a racked bed while travelling (lift >=
-// max-skew + 1 mm).
+// "Eddy reading window") and clear a racked bed while travelling
+// (scan-height >= max-skew + 1 mm).
 probing {
     speed 200                       // travel between points, mm/s
-    lift 3                          // coil height of the readings and of travel, mm
+    scan-height 3                   // coil height of the readings and of travel, mm
     samples 2
     sample-tolerance 0.01           // spread of one point's readings, mm
     settle-ms 50
@@ -62,7 +62,7 @@ probing {
 }
 
 // The Trident's pivots and points; corrections sized for the reading window
-// (lift 3 +- the depth max-correction 1 allows must stay within 0.5..5).
+// (scan-height 3 +- the depth max-correction 1 allows must stay within 0.5..5).
 z-tilt {
     pivot "z-front-left" -52.12 -32.11
     pivot "z-rear" 150.66 344.10

@@ -5,7 +5,7 @@
 //! Z tilt levelling (`z-tilt` in the config, bean ksk-o3tw,
 //! `docs/host-architecture.md`, "Z tilt"): measure the bed at a few points
 //! with the Z probe (`Inner::measure_bed`, `crate::probe`: switch descents
-//! or stationary eddy readings at the probing lift), fit the bed plane, and
+//! or stationary eddy readings at the probing scan height), fit the bed plane, and
 //! move each Z motor alone by the plane's height at its pivot, until the
 //! probed heights agree.
 //!
@@ -264,7 +264,9 @@ impl Inner {
                 "refused: how far the Z motors differ is unknown (an earlier Z tilt correction or undo stopped part way, or the motors were already enabled when the host connected); {RESET}"
             )));
         }
-        let bp = self.bed_probe().map_err(|e| Self::zt_err(probe_msg(e)))?;
+        let bp = self
+            .bed_probe(None)
+            .map_err(|e| Self::zt_err(probe_msg(e)))?;
         let depth = self.zt_depth(&t, &bp)?;
         let mut total = vec![0.0f64; motors.len()];
         let mut spreads: Vec<f64> = Vec::new();
@@ -380,7 +382,11 @@ impl Inner {
         t: &kiseki_config::ztilt::ZTiltConfig,
         bp: &BedProbe,
     ) -> Result<f64, MachineError> {
-        let BedProbe::Eddy { offset } = *bp else {
+        let BedProbe::Eddy {
+            offset,
+            scan_height,
+        } = *bp
+        else {
             return Ok(t.max_correction);
         };
         // `bed_probe` refused a Z homing without `xy-position`; it is the
@@ -398,7 +404,7 @@ impl Inner {
             .as_ref()
             .map_or(0.0, |p| p.cfg.calibrate.height);
         if let Some(m) = kiseki_config::probing::eddy_window_problem(
-            self.cfg.probing.lift,
+            scan_height,
             d,
             &format!(
                 "{d:.2} mm (max-correction {} at the screws)",

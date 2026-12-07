@@ -32,7 +32,7 @@ pub(crate) enum Top {
     EddyProbe(crate::eddy_probe::RawEddyProbe),
     I2cBus(crate::i2c_bus::RawI2cBus),
     ZTilt(crate::ztilt::RawZTilt),
-    Probing(crate::probing::ProbingConfig),
+    Probing(crate::probing::RawProbing),
     GcodeOffset(crate::gcode_offset::GcodeOffsetConfig),
     ExcludeObject(crate::exclude_object::ExcludeObjectConfig),
     BedMesh(crate::mesh::RawMesh),

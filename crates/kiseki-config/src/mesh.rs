@@ -211,7 +211,6 @@ pub(crate) fn resolve(
             if let Some(p) = probe {
                 crate::probing::check_eddy_window(
                     probing,
-                    z,
                     p.calibrate.height,
                     (r.max_range, &format!("max-range {}", r.max_range)),
                     "bed-mesh",
@@ -236,14 +235,14 @@ pub(crate) fn resolve(
         } else {
             crate::probing::check_switch(probing, z, "bed-mesh", o, e);
             if let Some(h) = &z.homing
-                && probing.lift - h.position < r.max_range + LIFT_MARGIN
+                && probing.height.z() - h.position < r.max_range + LIFT_MARGIN
             {
                 e.at(
                     probing.origin.as_ref().unwrap_or(o),
                     format!(
                         "bed-mesh: probing lift {} is only {} mm above the trigger position {}, less than max-range {} plus {LIFT_MARGIN} mm: a high spot could reach the probe while travelling",
-                        probing.lift,
-                        probing.lift - h.position,
+                        probing.height.z(),
+                        probing.height.z() - h.position,
                         h.position,
                         r.max_range
                     ),

@@ -21,7 +21,7 @@ Examples:
 | `configs/printers/ender3-skr-mini-test-fixture.kdl` | simulator test fixture: cartesian, SKR Mini E3 V3.0 on USB, eddy probe on the SKR's EXP1 |
 | `configs/printers/trident-manta-ebb36.kdl` | the Voron Trident (a tool changer; toolhead 0 only): Manta M8P V2.0 (H723, CM5 on the board) on USB with TMC2209 socket modules, three Z motors, EBB36 toolhead on CAN with the Z probe, bed on HE0 through an SSR, X and Y homed sensorless; pins, currents and positions are the printer's. Its header lists what it needs that format 1 cannot express yet (the second toolhead, neopixels on the H723, ksk-zp13, while the EBB36's needs `KISEKI_NEOPIXEL=board`; CAN through the Manta, ksk-no9u). Its Manta image builds (H723 thermistors on ADC1, ksk-eipv) and has never run |
 | `configs/sim/trident-manta-extras.kdl` | test fixture: `include`s the Trident config and adds outputs and sensors that are not on the real printer (bound fans, the `chamber` and `bay` sensors, a case light) for the simulator tests; `configs/sim/trident-chamber-heat.kdl` adds a third heater on top |
-| `configs/sim/trident-eddy.kdl` | test fixture: the Trident config with an eddy probe (LDC1612 on the EBB36's I2C header, 20 mm behind the nozzle) as the Z endstop instead of its switch probe, `probing { lift 3 }` and a `z-tilt` sized for the reading window: Z tilt with the eddy probe on the simulator (not a hardware config) |
+| `configs/sim/trident-eddy.kdl` | test fixture: the Trident config with an eddy probe (LDC1612 on the EBB36's I2C header, 20 mm behind the nozzle) as the Z endstop instead of its switch probe, `probing { scan-height 3 }` and a `z-tilt` sized for the reading window: Z tilt with the eddy probe on the simulator (not a hardware config) |
 | `configs/sim/corexy-4z-ebb36.kdl` | CoreXY, four Z motors on a simulator-only 7-port mainboard (`configs/sim/kiseki-sim-mainboard`), Z probe on the EBB36's `Probe` header on CAN |
 | `configs/sim/sovol-zero-sim.kdl` | simulator-only model of a fast CoreXY (1,200 mm/s, 40,000 mm/s^2, 152 mm bed; USB main board, CAN toolhead), for host-speed measurements |
 
@@ -635,8 +635,8 @@ z-tilt {
 }
 ```
 
-How each point is probed (travel speed, lift, descent speed, samples) is
-the shared `probing` node (below, "Probing").
+How each point is probed (travel speed, `lift` or `scan-height`, descent
+speed, samples) is the shared `probing` node (below, "Probing").
 
 Rules:
 
@@ -661,7 +661,7 @@ Rules:
   probe (`eddy-probe=`, "With the eddy probe" below). Z homes toward `min`
   with an `xy-position`. With a switch input `probe-offset` is required
   (only on Z, only with such an endstop).
-* **`lift`** (of `probing`) is inside the Z limits and at least the larger
+* **`lift`** (of `probing`, switch probe) is inside the Z limits and at least the larger
   of `max-skew` and `max-total-correction` plus 1 mm above the homing
   `position`; the 1 mm covers the plane's extrapolation to probe points
   outside the pivot triangle (approximate). `lift + max-skew` is at most
@@ -712,8 +712,8 @@ lower `max-correction`).
 
 **With the eddy probe** (bed probing slice b, ksk-61mc; rules PROPOSED,
 [bed-probing-proposal.md](bed-probing-proposal.md)). The probe measures
-with stationary readings at `lift`, so there is no descent and no descent
-floor; instead:
+with stationary readings at `probing { scan-height }`, so there is no
+descent and no descent floor; instead:
 
 ```kdl
 axis "z" {
@@ -721,7 +721,7 @@ axis "z" {
     homing { direction "min"; speed 5; retract 3; xy-position 150 100; }   // COIL X/Y
 }
 eddy-probe "probe" bus="probe-bus" { ...; offset x=0 y=20; calibrate { height 5; } }
-probing { lift 3; samples 2; sample-tolerance 0.01; }
+probing { scan-height 3; samples 2; sample-tolerance 0.01; }
 z-tilt { ...; point 10 40; ...; max-correction 1; max-total-correction 2; max-skew 2; }
 ```
 
@@ -732,19 +732,19 @@ z-tilt { ...; point 10 40; ...; max-correction 1; max-total-correction 2; max-sk
 * Z homes toward `min` on the eddy probe at an `xy-position` (required:
   the heights are relative to the bed there, and Z is homed there again
   after the corrections). Homing in place is refused for Z tilt.
-* **Clearance:** `lift` at least the larger of `max-skew` and
+* **Clearance:** `scan-height` at least the larger of `max-skew` and
   `max-total-correction` plus 1 mm above Z 0 (the bed at the homing
-  point), and `lift + max-skew` at most `position-max`, as for the switch
-  probe with Z 0 for the trigger position.
-* **Reading window:** `lift - D >= 0.5` and `lift + D <= calibrate {
+  point), and `scan-height + max-skew` at most `position-max`, as for the
+  switch probe's `lift` with Z 0 for the trigger position.
+* **Reading window:** `scan-height - D >= 0.5` and `scan-height + D <= calibrate {
   height }`, with `D` the worst case of the descent-floor check above (how
   far a probe point's bed can lie from the homing point's for a first-round
   tilt of up to `max-correction` at every screw, measured from the coil's
   homing point; the bound is symmetric). Every reading of such a bed then
   lies inside the calibration; a bed beyond it is refused at run time
-  ("level it by hand first"). The message gives `D` and the `lift` range
-  that fits, or the calibration height needed when none does. The
-  simulated eddy Trident has `D` 0.69 mm (lift 3 in 0.5..5).
+  ("level it by hand first"). The message gives `D` and the `scan-height`
+  range that fits, or the calibration height needed when none does. The
+  simulated eddy Trident has `D` 0.69 mm (scan-height 3 in 0.5..5).
 * The eddy reading window of `probe-at` and the mesh ("Eddy reading
   window" below) applies as well. Without a `bed-mesh` its `D` is
   `max-correction`, which can be larger than Z tilt's own `D` (then it
@@ -752,12 +752,12 @@ z-tilt { ...; point 10 40; ...; max-correction 1; max-total-correction 2; max-sk
 * **The real Trident's limits** (`max-correction 2`, `max-total-correction
   4`, `max-skew 4`) with an eddy coil (numbers for the fixture's geometry,
   coil 20 mm behind the nozzle, homing at X150 Y100): the clearance needs
-  `lift >= 5`; Z tilt's `D` is 1.39 mm, so `calibrate { height }` must be
-  at least 6.39 mm (lift 5 with height 6 is refused, 6.4 loads), and
+  `scan-height >= 5`; Z tilt's `D` is 1.39 mm, so `calibrate { height }` must be
+  at least 6.39 mm (scan-height 5 with height 6 is refused, 6.4 loads), and
   without a `bed-mesh` the probe-at window (`D` = `max-correction` 2) needs
   at least 7 mm (6 with a mesh of `max-range 1`). Two ways out: lower the
-  limits (`1.5 / 3 / 3`: lift 4, `D` 1.04, height at least 5.04, or 5 with
-  the mesh; the fixture's `1 / 2 / 2`: lift 3, height 4 with the mesh), or
+  limits (`1.5 / 3 / 3`: scan-height 4, `D` 1.04, height at least 5.04, or 5 with
+  the mesh; the fixture's `1 / 2 / 2`: scan-height 3, height 4 with the mesh), or
   calibrate the coil higher (to about 6.4..7 mm; whether a real coil reads
   usefully that far is a hardware question: in the simulator's model the
   sensitivity at 6.4 mm is about a fifth of that at 3 mm).
@@ -781,7 +781,8 @@ probe: `probe-offset x= y=` on axis Z for a switch probe, `offset` in
 ```kdl
 probing {
     speed 100              // travel between points, mm/s (default 100)
-    lift 5                 // Z for travel; switch: each descent starts here; eddy: the readings' height (default 5)
+    lift 5                 // switch probe: Z for travel, each descent starts here (default 5)
+    // scan-height 3       // eddy probe instead: the coil's Z for travel and for the readings (default 3)
     probe-speed 5          // switch: descent speed (default 5; at most the Z homing speed and the Z limit)
     samples 1              // per point: descents (switch) or readings (eddy), 1..20 (default 1)
     sample-retract 2       // switch: lift between samples (default 2)
@@ -791,22 +792,42 @@ probing {
 }
 ```
 
+**`lift` or `scan-height`** (user decision 2026-12-06, bean ksk-yrhe):
+the one Z of travel between points, named after what it means for the
+probe that is the Z endstop.
+
+* `lift`: a switch probe (or no probe). The Z the probe travels at and
+  starts each descent from. Default 5.
+* `scan-height`: the eddy probe as the Z endstop (`endstop eddy-probe=`).
+  The coil's Z (in the frame Z homing set: Z 0 is the bed under the coil
+  at the homing point) for travel between points and for the stationary
+  readings; nothing lifts or descends. Default 3: inside the reading
+  window of the default calibration (`calibrate { height 5 }`) for the
+  default depth of 1 mm (1.5..4), and the smallest height that keeps Z
+  tilt's travel clearance with the default `max-total-correction` 2.
+* Both in one `probing` node is an error. `lift` with an eddy Z endstop
+  is an error (use `scan-height`), `scan-height` without one is an error
+  (use `lift`). A message about the default `scan-height` says that it
+  is the default.
+
 Checked by the procedures that use it (Z tilt, bed mesh with a switch
 probe): Z homes toward `min` with an `xy-position` and `probe-offset` is
 given; `lift` inside the Z limits above the trigger `position`;
 `probe-speed` at most the homing speed and the Z `max-velocity`.
 
-**Eddy reading window.** With the eddy probe as the Z endstop and Z
-homing at an `xy-position` (so `probe-at` can run), the readings at
-`lift` must stay inside the calibration for a bed up to `D` mm higher or
-lower than at the homing point: `lift - D >= 0.5` and `lift + D <=
-calibrate { height }`, with `D` the bed mesh's `max-range`, else Z
-tilt's `max-correction`, else 1 mm (the mesh checks the same rule below;
-Z tilt checks it again with its own `D`, "Z tilt" above). The default `lift 5` against
-`calibrate { height 5 }` is refused: with `D` 1, `lift` lies in
-1.5..4 (e.g. `probing { lift 2.5 }`). The lower bound is also the
-clearance of X/Y travel, which happens at `lift`. A printer that homes Z
-in place is not checked (it cannot use `probe-at`).
+**Eddy reading window.** With the eddy probe as the Z endstop the readings
+at `scan-height` must stay inside the calibration for a bed up to `D` mm
+higher or lower than at the homing point: `scan-height - D >= 0.5` and
+`scan-height + D <= calibrate { height }`, with `D` the bed mesh's
+`max-range`, else Z tilt's `max-correction`, else 1 mm. The lower bound
+is also the clearance of X/Y travel, which happens at `scan-height`, and
+`scan-height` is at most `position-max`. Config load checks it for a
+printer with a `bed-mesh` (with `max-range`, below) or a `z-tilt` (with
+`max-correction` without a mesh, and again with Z tilt's own `D`, "Z
+tilt" above). A printer with neither loads whatever its `scan-height`:
+`probe-at` checks the rule (`D` 1 mm) when it runs, before any motion,
+and refuses with the same message. With the default calibration and `D`
+1, `scan-height` lies in 1.5..4 (e.g. `probing { scan-height 2.5 }`).
 
 ### Live G-code offset
 
@@ -897,8 +918,8 @@ Rules:
   `max-range + 1` mm above the trigger position (a high spot must not
   reach the probe while travelling). A descent goes at most to `position -
   max-range - 0.5`.
-* **Eddy probe.** `lift` is the height of the readings; `lift - max-range
-  >= 0.5` and `lift + max-range <=` the calibrated height (`calibrate {
+* **Eddy probe.** `scan-height` is the height of the readings;
+  `scan-height - max-range >= 0.5` and `scan-height + max-range <=` the calibrated height (`calibrate {
   height }`), so every reading of an acceptable mesh lies inside the
   calibration.
 

@@ -3085,7 +3085,11 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             None,
         );
     }
-    let probing = raw_probing.unwrap_or_default();
+    let probing = probing::resolve(
+        raw_probing,
+        axes[2].as_ref().is_some_and(|z| z.eddy_probe.is_some()),
+        &mut e,
+    );
     let z_tilt = ztilt::resolve(
         raw_ztilt,
         &steppers,
@@ -3094,28 +3098,17 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         eddy_probe.as_ref(),
         &mut e,
     );
-    let has_mesh = raw_mesh.is_some();
     let bed_mesh = mesh::resolve(raw_mesh, &axes, eddy_probe.as_ref(), &probing, &mut e);
-    // `probe.at` with the eddy probe as the Z endstop reads at the
-    // probing lift: the reading window must hold even without a bed mesh
-    // (with one, `mesh::resolve` checked the same rule with the same
-    // depth).
-    if let (Some(z), Some(p), false) = (&axes[2], &eddy_probe, has_mesh)
+    // The eddy reading window is checked per procedure with that
+    // procedure's depth: `ztilt::resolve` (Z tilt's own depth) and
+    // `mesh::resolve` (`max-range`) above, at load and again at run time.
+    // `probe.at` is checked only at run time, before any motion
+    // (`bed_probe`). `scan-height` within `position-max` does not depend on
+    // the calibration: checked here for every eddy Z endstop.
+    if let Some(z) = &axes[2]
         && z.eddy_probe.is_some()
-        && z.homing
-            .as_ref()
-            .is_some_and(|h| h.direction == Direction::Min && h.xy.is_some())
     {
-        let depth = probing::probe_at_depth(None, z_tilt.as_ref().map(|t| t.max_correction));
-        probing::check_eddy_window(
-            &probing,
-            z,
-            p.calibrate.height,
-            (depth, &format!("{depth} mm (the probe-at depth)")),
-            "probe-at with the eddy probe",
-            &p.origin,
-            &mut e,
-        );
+        probing::check_scan_height_max(&probing, z, &file_origin, &mut e);
     }
     if !e.0.is_empty() {
         return Err(Error(e.0));

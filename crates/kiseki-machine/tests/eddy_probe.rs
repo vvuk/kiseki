@@ -715,7 +715,7 @@ fn ebb36_probe_text() -> String {
     let a = t.find("    endstop \"tool:Probe.1\"").unwrap();
     let b = a + t[a..].find("    }\n}\n").unwrap() + "    }\n".len();
     format!(
-        "{}    endstop eddy-probe=\"eddy\"\n    homing {{ direction \"min\"; speed 5; retract 2; xy-position 150 150; }}\n{}\ni2c-bus \"probe\" scl=\"tool:@PB8\" sda=\"tool:@PB9\"\neddy-probe \"eddy\" bus=\"probe\" {{\n    chip \"ldc1612\"\n    reference-clock \"external\" hz=12_000_000\n}}\nprobing {{ lift 2.5; }}\n",
+        "{}    endstop eddy-probe=\"eddy\"\n    homing {{ direction \"min\"; speed 5; retract 2; xy-position 150 150; }}\n{}\ni2c-bus \"probe\" scl=\"tool:@PB8\" sda=\"tool:@PB9\"\neddy-probe \"eddy\" bus=\"probe\" {{\n    chip \"ldc1612\"\n    reference-clock \"external\" hz=12_000_000\n}}\nprobing {{ scan-height 2.5; }}\n",
         &t[..a],
         &t[b..]
     )

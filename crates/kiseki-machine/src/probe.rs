@@ -9,9 +9,10 @@
 //! [`Inner::bed_probe`] resolves which probe measures (the Z endstop's
 //! probe) and makes every refusal that needs no motion; it runs once per
 //! procedure, before the first move. [`Inner::measure_bed`] measures one
-//! point: Z up to the probing lift, across, then either `samples`
-//! triggered descents of the switch probe or `samples` stationary readings
-//! of the eddy probe at the lift height.
+//! point: Z to the travel height (`probing { lift }` for a switch probe,
+//! `probing { scan-height }` for the eddy probe, carried in [`BedProbe`]),
+//! across, then either `samples` triggered descents of the switch probe or
+//! `samples` stationary readings of the eddy probe at the scan height.
 //!
 //! Meaning of the result ([`PointProbe::z`], both kinds): the Z of the bed
 //! surface at the probed X/Y in the frame the last Z homing set
@@ -25,6 +26,7 @@ use crate::homing::TrigErr;
 use crate::machine::Inner;
 use kiseki_config::Axis;
 use kiseki_config::eddy_probe::MapHeight;
+use kiseki_config::probing::ProbeHeight;
 use kiseki_config::ztilt::PROBE_DEPTH_MARGIN;
 use kiseki_host::HostError;
 use kiseki_host::trigger::Outcome;
@@ -86,11 +88,16 @@ pub(crate) enum BedProbe {
         trigger: f64,
         /// `probe-offset`.
         offset: (f64, f64),
+        /// `probing { lift }`: travel Z and the start of every descent.
+        lift: f64,
     },
-    /// Eddy probe as the Z endstop: stationary readings at the lift.
+    /// Eddy probe as the Z endstop: stationary readings at the scan
+    /// height.
     Eddy {
         /// The eddy probe's `offset` (coil centre from the nozzle).
         offset: (f64, f64),
+        /// `probing { scan-height }`: travel Z and the Z of the readings.
+        scan_height: f64,
     },
 }
 
@@ -104,7 +111,16 @@ impl BedProbe {
 
     pub(crate) fn offset(&self) -> (f64, f64) {
         match *self {
-            BedProbe::Switch { offset, .. } | BedProbe::Eddy { offset } => offset,
+            BedProbe::Switch { offset, .. } | BedProbe::Eddy { offset, .. } => offset,
+        }
+    }
+
+    /// The Z of travel between points: `lift` (switch) or `scan-height`
+    /// (eddy; also the Z of the readings).
+    pub(crate) fn travel_z(&self) -> f64 {
+        match *self {
+            BedProbe::Switch { lift, .. } => lift,
+            BedProbe::Eddy { scan_height, .. } => scan_height,
         }
     }
 }
@@ -143,13 +159,18 @@ impl Inner {
     /// Which probe measures the bed, and every refusal that needs no
     /// motion: no Z homing, Z homing not toward min or without
     /// `xy-position`, no probe as the Z endstop (sensorless or none); eddy: not
-    /// working, not calibrated, a calibration session open, the probing
-    /// lift outside the reading window
-    /// ([`kiseki_config::probing::eddy_window_problem`]). A switch probe
+    /// working, not calibrated, a calibration session open, and, when
+    /// `window` is `Some((depth, name))`, the probing scan height outside
+    /// the reading window of the calling procedure's depth
+    /// ([`kiseki_config::probing::eddy_window_problem`]). Each procedure
+    /// passes its own depth, the one config load checks it with: the bed
+    /// mesh `max-range`, `probe.at` [`Self::default_probe_depth`]; Z tilt
+    /// passes `None` and checks its own depth right after (`zt_depth`),
+    /// still before any motion. A switch probe
     /// is any switch endstop on Z (as Z tilt has always used it), offset
     /// by `probe-offset` (0, 0 when absent). Called before a
     /// procedure moves anything.
-    pub(crate) fn bed_probe(&self) -> Result<BedProbe, MachineError> {
+    pub(crate) fn bed_probe(&self, window: Option<(f64, &str)>) -> Result<BedProbe, MachineError> {
         let zc = self.cfg.axis(Axis::Z);
         let h = zc
             .homing
@@ -183,19 +204,30 @@ impl Inner {
                     "a probe calibration session is open (`kiseki-cli eddy accept` or `abort`)",
                 ));
             }
-            // The reading window (config load checks the same rule; this
-            // keeps it for a config built in code).
-            let depth = self.default_probe_depth();
-            if let Some(m) = kiseki_config::probing::eddy_window_problem(
-                self.cfg.probing.lift,
-                depth,
-                &format!("{depth} mm"),
-                p.cfg.calibrate.height,
-            ) {
+            // Config load resolves `scan-height` for an eddy Z endstop; a
+            // config built in code with the switch `lift` is refused rather
+            // than read as the scan height.
+            let ProbeHeight::ScanHeight(scan_height) = self.cfg.probing.height else {
+                return Err(probe_err(
+                    "the Z endstop is the eddy probe but the probing height is a switch `lift`: set `probing { scan-height }`",
+                ));
+            };
+            // The reading window of the caller's depth (config load
+            // checks the same for the bed mesh and Z tilt; `probe.at`,
+            // and a config built in code, are checked only here).
+            if let Some((depth, name)) = window
+                && let Some(m) = kiseki_config::probing::eddy_window_problem(
+                    scan_height,
+                    depth,
+                    name,
+                    p.cfg.calibrate.height,
+                )
+            {
                 return Err(probe_err(m));
             }
             return Ok(BedProbe::Eddy {
                 offset: self.cfg.probe_xy_offset(),
+                scan_height,
             });
         }
         if zc.stall.is_some() || zc.endstop.is_none() {
@@ -203,15 +235,21 @@ impl Inner {
                 "the Z axis has no probe as its endstop: probing needs a switch-type probe (`endstop \"<device>:<input>\"`, with `probe-offset` when it is not at the nozzle) or the eddy probe (`endstop eddy-probe=`)",
             ));
         }
+        let ProbeHeight::Lift(lift) = self.cfg.probing.height else {
+            return Err(probe_err(
+                "the Z endstop is a switch probe but the probing height is an eddy `scan-height`: set `probing { lift }`",
+            ));
+        };
         Ok(BedProbe::Switch {
             trigger: h.position,
             offset: zc.probe_offset.unwrap_or((0.0, 0.0)),
+            lift,
         })
     }
 
     /// How far below the homing trigger position a switch descent of
     /// `probe.at` may go (before `PROBE_DEPTH_MARGIN`), and the half-width
-    /// of the eddy reading window: the bed mesh's `max-range`, else Z
+    /// of its eddy reading window: the bed mesh's `max-range`, else Z
     /// tilt's `max-correction`, else 1 mm
     /// ([`kiseki_config::probing::probe_at_depth`]).
     pub(crate) fn default_probe_depth(&self) -> f64 {
@@ -252,7 +290,7 @@ impl Inner {
             .map(|_| ())
     }
 
-    /// Half the coarsest Z motor microstep, mm: a move to the lift height
+    /// Half the coarsest Z motor microstep, mm: a move to the travel height
     /// ends within it (the toolhead is computed from whole microsteps).
     fn z_half_microstep(&self) -> f64 {
         let z = self.kin.axis_motors(Axis::Z);
@@ -261,8 +299,9 @@ impl Inner {
             .fold(1e-6, f64::max)
     }
 
-    /// Best effort after a failure: Z back up to the lift height (only
-    /// while Ready; a faulted machine does not move).
+    /// Best effort after a failure: Z back up to the travel height `lift`
+    /// (`lift` or `scan-height`; only while Ready; a faulted machine does
+    /// not move).
     fn probe_safe_lift(&mut self, lift: f64) -> String {
         if !matches!(self.state, crate::State::Ready) {
             return " (machine faulted: the bed stays where it stopped)".into();
@@ -278,13 +317,13 @@ impl Inner {
 
     /// Measure the bed with the nozzle at `nozzle` (the probe at nozzle +
     /// its offset) with the `probing` settings; the toolhead ends at the
-    /// lift height. `depth` (switch only): how far below the Z homing
+    /// travel height ([`BedProbe::travel_z`]). `depth` (switch only): how far below the Z homing
     /// trigger position a descent may go, plus `PROBE_DEPTH_MARGIN`. `op`
     /// names the procedure in the abort fault. Requires X, Y, Z homed
     /// (`NotHomed` otherwise). A device fault, unconfirmed stop, link loss
     /// or abort faults the machine (`Faulted`); every other failure is
     /// [`MachineError::Probe`] `"probing at X.. Y.. (<kind> probe at X..
-    /// Y..): <why>"`, after a best-effort lift back to the lift height (the
+    /// Y..): <why>"`, after a best-effort lift back to the travel height (the
     /// message says so).
     pub(crate) fn measure_bed(
         &mut self,
@@ -298,7 +337,7 @@ impl Inner {
         if let Err(e) = &r
             && !matches!(e, MachineError::Faulted(_) | MachineError::NotHomed { .. })
         {
-            let tail = self.probe_safe_lift(t.lift);
+            let tail = self.probe_safe_lift(p.travel_z());
             let why = match e {
                 MachineError::Probe(m) => m.clone(),
                 e => e.to_string(),
@@ -334,16 +373,19 @@ impl Inner {
             return Err(MachineError::NotHomed { axes });
         }
         // Up first, then across: the probe never travels low.
-        if (self.toolhead()[2] - t.lift).abs() > 1e-9 {
-            self.probe_move_z(t.lift)?;
+        let travel = p.travel_z();
+        if (self.toolhead()[2] - travel).abs() > 1e-9 {
+            self.probe_move_z(travel)?;
             self.probe_abort_point(op)?;
         }
         let cur = self.toolhead();
         let homed = self.homed;
-        self.move_toolhead(cur, [nozzle.0, nozzle.1, t.lift], t.speed, None, homed)?;
+        self.move_toolhead(cur, [nozzle.0, nozzle.1, travel], t.speed, None, homed)?;
         self.probe_abort_point(op)?;
         let samples = match *p {
-            BedProbe::Switch { trigger, .. } => self.switch_samples(op, t, trigger, depth)?,
+            BedProbe::Switch { trigger, lift, .. } => {
+                self.switch_samples(op, t, trigger, lift, depth)?
+            }
             BedProbe::Eddy { .. } => self.eddy_samples(op, t)?,
         };
         let s = spread(&samples);
@@ -380,12 +422,12 @@ impl Inner {
         op: &str,
         t: &kiseki_config::probing::ProbingConfig,
         trigger: f64,
+        lift: f64,
         depth: f64,
     ) -> Result<Vec<f64>, MachineError> {
         if self.endstop_state(Axis::Z)?.is_some_and(|e| e.2) {
             return Err(probe_err(format!(
-                "the probe reads triggered at Z{} before the descent: check the probe (stuck, wiring, `trigger=`)",
-                t.lift
+                "the probe reads triggered at Z{lift} before the descent: check the probe (stuck, wiring, `trigger=`)"
             )));
         }
         // Deepest descent: past the trigger position by `depth` (Z tilt:
@@ -402,9 +444,9 @@ impl Inner {
             samples.push(z - trigger);
             self.probe_abort_point(op)?;
             let up = if k + 1 < t.samples {
-                (z + t.sample_retract).min(t.lift)
+                (z + t.sample_retract).min(lift)
             } else {
-                t.lift
+                lift
             };
             self.probe_move_z(up)?;
             self.probe_abort_point(op)?;

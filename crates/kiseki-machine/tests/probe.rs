@@ -9,7 +9,7 @@
 //! Ender 3 fixture give the same bed-surface Z for the same bed relative to
 //! their homing points; the eddy probe's value, its refusals before motion,
 //! its failures after travel, abort mid-reading, and the toolhead never
-//! below the lift height.
+//! below the scan height.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
@@ -190,7 +190,7 @@ fn switch_probe_at_a_nonzero_homing_position() {
 }
 
 /// The eddy probe with an offset coil, over a non-planar bed: the value is
-/// the bed surface Z under the coil; the toolhead goes up to the lift
+/// the bed surface Z under the coil; the toolhead goes up to the scan
 /// height first and never below it; Z does not move during the readings.
 #[test]
 fn eddy_probe_point_value_and_never_below_the_lift() {
@@ -212,7 +212,7 @@ fn eddy_probe_point_value_and_never_below_the_lift() {
     m.home(&[]).unwrap();
     let reference = homed_bed_point(&cfg);
     assert_eq!(reference, (117.5, 117.5));
-    let lift = cfg.probing.lift;
+    let lift = cfg.probing.height.z();
     let us = zus(&cfg);
     for (x, y) in [(40.0, 30.0), (190.0, 180.0), (117.5, 117.5)] {
         // Motor-frame Z minus physical Z at rest (the frame homing set).
@@ -348,7 +348,7 @@ fn eddy_probe_point_refusals_before_motion() {
 }
 
 /// The reading window (`kiseki_config::probing::eddy_window_problem`,
-/// the rule config load applies): a lift too low to keep 0.5 mm off a bed
+/// the rule config load applies with a mesh): a scan height too low to keep 0.5 mm off a bed
 /// up to the probe-at depth higher, or too high for a bed that much lower
 /// to read inside the calibration, is refused before any motion. (Config
 /// load refuses both configs; this builds them in code.)
@@ -358,7 +358,7 @@ fn eddy_probe_point_refuses_a_lift_outside_the_reading_window() {
         let mut cfg = ender(&format!("window-{why}-{lift}"), |t| t);
         // The fixture's depth: the bed mesh's max-range 1; window 1.5..4.
         assert_eq!(cfg.bed_mesh.as_ref().unwrap().max_range, 1.0);
-        cfg.probing.lift = lift;
+        cfg.probing.height = kiseki_config::probing::ProbeHeight::ScanHeight(lift);
         let (m, sim) = bring_up(
             &cfg,
             &so([30.0, 25.0, 12.0], [0.0; 3], BedSurface::default()),
@@ -377,6 +377,47 @@ fn eddy_probe_point_refuses_a_lift_outside_the_reading_window() {
     }
 }
 
+/// An eddy printer with neither `bed-mesh` nor `z-tilt` loads whatever its
+/// `scan-height` (nothing checks it at load); `probe.at` refuses one outside
+/// the reading window (depth 1 mm: 1.5..4 with `calibrate { height 5 }`) at
+/// run time, before any motion: no motor step.
+#[test]
+fn eddy_without_mesh_or_z_tilt_loads_and_probe_at_refuses_before_motion() {
+    for (scan, ok) in [("4.5", false), ("1.4", false), ("2.5", true)] {
+        let cfg = ender(&format!("no-mesh-{scan}"), |t| {
+            let start = t.find("bed-mesh {").unwrap();
+            let end = start + t[start..].find("\n}\n").unwrap() + 3;
+            let out = format!("{}{}", &t[..start], &t[end..])
+                .replace("    scan-height 2.5 ", &format!("    scan-height {scan} "));
+            assert!(out.contains(&format!("scan-height {scan} ")));
+            out
+        });
+        assert!(cfg.bed_mesh.is_none() && cfg.z_tilt.is_none());
+        let (m, sim) = bring_up(
+            &cfg,
+            &so([30.0, 25.0, 12.0], [0.0; 3], BedSurface::default()),
+        );
+        m.home(&[]).unwrap();
+        let before = sim.motor_steps();
+        let r = m.probe_point(100.0, 100.0);
+        if ok {
+            r.unwrap();
+        } else {
+            let e = r.unwrap_err();
+            assert!(
+                matches!(&e, MachineError::Probe(s)
+                    if s.contains(&format!("probing scan-height {scan} (the eddy reading height)"))
+                        && s.contains("must stay within 0.5..5 mm")),
+                "{scan}: {e}"
+            );
+            assert_no_motion(&sim, &before, scan);
+        }
+        assert_eq!(m.state(), State::Ready);
+        m.shutdown().unwrap();
+        sim.stop();
+    }
+}
+
 /// Failures met at the point (after travel): far, reading errors, a stale
 /// stream, a bed so far below that the reading is above the calibrated
 /// range. (Below the range needs the coil within the calibration's lowest
@@ -385,7 +426,7 @@ fn eddy_probe_point_refuses_a_lift_outside_the_reading_window() {
 #[test]
 fn eddy_probe_point_failures_at_the_point() {
     let (cfg, m, sim) = eddy_up("fail", [0.0; 3]);
-    let lift = cfg.probing.lift;
+    let lift = cfg.probing.height.z();
     let us = zus(&cfg);
     let cases: [(SimEddyProbeFault, &str); 3] = [
         (SimEddyProbeFault::Far, "reads far"),
@@ -443,7 +484,7 @@ fn eddy_probe_point_abort_mid_reading() {
         .position(|s| s.role.moves(Axis::Z))
         .unwrap();
     let c = m.position().motors[i].mm - sim.toolhead()[2];
-    let (lift, us) = (cfg0.probing.lift, zus(&cfg0));
+    let (lift, us) = (cfg0.probing.height.z(), zus(&cfg0));
     // The toolhead is at the homing point: Z down to the lift (about
     // 0.3 s), settle 50 ms, then two readings of 2 s; abort 1.5 s in.
     // Proof it lands inside the first reading: the motors stand still at

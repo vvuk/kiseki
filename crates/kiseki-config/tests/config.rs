@@ -5,6 +5,7 @@
 //! Printer config loader: the example printers, includes, and error cases.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
+use kiseki_config::probing::ProbeHeight;
 use kiseki_config::*;
 use std::path::{Path, PathBuf};
 
@@ -1663,9 +1664,9 @@ fn eddy_probe_cfg(probe: &str, homing: &str) -> String {
         &format!("    endstop eddy-probe=\"p\"\n    homing {{ {homing} }}"),
     );
     assert!(z.contains("endstop eddy-probe"), "MIN changed");
-    // The probe-at reading window (lift 1.5..4 with the default
-    // calibration height 5) applies when Z homes at an `xy-position`.
-    format!("{z}{probe}\nprobing {{ lift 2.5; }}\n")
+    // Inside the probe-at reading window (1.5..4 with the default
+    // calibration height 5), which `probe.at` checks at run time.
+    format!("{z}{probe}\nprobing {{ scan-height 2.5; }}\n")
 }
 
 const CHIP: &str = "chip \"ldc1612\"; reference-clock \"external\" hz=12_000_000;";
@@ -2443,13 +2444,13 @@ fn z_tilt_with_the_eddy_probe() {
         &e,
         "the eddy coil measures at point + the eddy-probe `offset` (here X310 Y60)"
     ));
-    // Travel clearance: lift 3 needs max-skew at most 2.
+    // Travel clearance: scan-height 3 needs max-skew at most 2.
     let e = eddy_trident_errors("zte-clearance", |t| {
         t.replace("max-skew 2\n", "max-skew 2.5\n")
     });
     assert!(has(
         &e,
-        "z-tilt: probing lift 3 is only 3 mm above the bed at the homing point (Z 0), less than the largest racking 2.5"
+        "z-tilt: probing scan-height 3 is only 3 mm above the bed at the homing point (Z 0), less than the largest racking 2.5"
     ));
     // The reading window, top: a lower calibration.
     let e = eddy_trident_errors("zte-window-top", |t| {
@@ -2457,16 +2458,16 @@ fn z_tilt_with_the_eddy_probe() {
     });
     assert!(has(
         &e,
-        "z-tilt: probing lift 3 (the eddy reading height) +- 0.69 mm"
+        "z-tilt: probing scan-height 3 (the eddy reading height) +- 0.69 mm"
     ));
     assert!(has(&e, "must stay within 0.5..3.5 mm"));
     assert!(has(
         &e,
-        "set `probing { lift }` between 1.2 and 2.8 mm, or raise `calibrate { height }` and recalibrate"
+        "set `probing { scan-height }` between 1.2 and 2.8 mm, or raise `calibrate { height }` and recalibrate"
     ));
     // The reading window, bottom: homing far from the pivots' centre
     // (coil at X10 Y-40) with max-correction 2 widens it to 3.08 mm, past
-    // the lift 3 (the clearance still holds: max-skew 2; a calibration up
+    // the scan-height 3 (the clearance still holds: max-skew 2; a calibration up
     // to 10 mm keeps the top inside).
     let e = eddy_trident_errors("zte-window-bottom", |t| {
         t.replace("xy-position 150 100", "xy-position 10 -40")
@@ -2476,15 +2477,15 @@ fn z_tilt_with_the_eddy_probe() {
     assert!(
         has(
             &e,
-            "z-tilt: probing lift 3 (the eddy reading height) +- 3.08 mm"
+            "z-tilt: probing scan-height 3 (the eddy reading height) +- 3.08 mm"
         ),
         "{e:?}"
     );
     assert!(
-        has(&e, "set `probing { lift }` between 3.59 and 6.91 mm"),
+        has(&e, "set `probing { scan-height }` between 3.59 and 6.91 mm"),
         "{e:?}"
     );
-    // The same with the calibration to 6 mm: no lift fits.
+    // The same with the calibration to 6 mm: no scan-height fits.
     let e = eddy_trident_errors("zte-window-none", |t| {
         t.replace("xy-position 150 100", "xy-position 10 -40")
             .replace("max-correction 1\n", "max-correction 2\n")
@@ -2493,7 +2494,7 @@ fn z_tilt_with_the_eddy_probe() {
     assert!(
         has(
             &e,
-            "no lift fits: raise `calibrate { height }` to at least 6.67 mm"
+            "no scan-height fits: raise `calibrate { height }` to at least 6.67 mm"
         ),
         "{e:?}"
     );
@@ -2624,7 +2625,10 @@ fn bed_mesh_loads_and_diagnostics() {
         (m.count, m.min, m.max),
         ((5, 5), (10.0, 40.0), (290.0, 240.0))
     );
-    assert_eq!((c.probing.lift, c.probing.samples), (5.0, 3));
+    assert_eq!(
+        (c.probing.height, c.probing.samples),
+        (ProbeHeight::Lift(5.0), 3)
+    );
     assert_eq!(c.probe_xy_offset(), (0.0, 0.0));
     assert!(c.summary().contains("bed-mesh: 5 x 5"));
     let e = trident_errors("bm-reach", |t| t.replace("max 290 240\n", "max 290 330\n"));
@@ -2667,38 +2671,30 @@ fn bed_mesh_loads_and_diagnostics() {
     assert_eq!(c.bed_mesh.as_ref().unwrap().count, (5, 5));
     let e = errors(
         "bm-ender-lift",
-        &[("printer.kdl", &ender.replace("lift 2.5 ", "lift 4.5 "))],
+        &[(
+            "printer.kdl",
+            &ender.replace("scan-height 2.5 ", "scan-height 4.5 "),
+        )],
     );
     assert!(has(&e, "must stay within 0.5..5 mm"), "{e:?}");
-    // Without a bed mesh the same rule holds for `probe.at` (depth 1 mm,
-    // window 1.5..4): at the top of the calibration and too low are
-    // refused, inside it loads; homing Z in place (no probe.at) is not
-    // checked.
+    // Without a bed mesh (and no Z tilt) nothing checks the scan height
+    // at load: any loads, at an `xy-position` or in place; `probe.at`
+    // refuses one outside the window at run time (kiseki-machine
+    // tests/probe.rs).
     let start = ender.find("bed-mesh {").unwrap();
     let end = start + ender[start..].find("\n}\n").unwrap() + 3;
     let no_mesh = format!("{}{}", &ender[..start], &ender[end..]);
     let c = load("pa-ender", &[("printer.kdl", &no_mesh)]).unwrap();
-    assert!(c.bed_mesh.is_none());
-    for (lift, ok) in [
-        ("5", false),
-        ("4.5", false),
-        ("4", true),
-        ("1.5", true),
-        ("1.4", false),
-        ("0.3", false),
-    ] {
-        let t = no_mesh.replace("lift 2.5 ", &format!("lift {lift} "));
-        let name = format!("pa-ender-lift-{lift}");
-        if ok {
-            load(&name, &[("printer.kdl", &t)]).unwrap();
-        } else {
-            let e = errors(&name, &[("printer.kdl", &t)]);
-            assert!(
-                has(&e, "probe-at with the eddy probe: probing lift")
-                    && has(&e, "must stay within 0.5..5 mm"),
-                "{lift}: {e:?}"
-            );
-        }
+    assert!(c.bed_mesh.is_none() && c.z_tilt.is_none());
+    for scan in ["5", "4.5", "4", "1.5", "1.4", "0.3"] {
+        let t = no_mesh.replace("scan-height 2.5 ", &format!("scan-height {scan} "));
+        assert_ne!(t, no_mesh);
+        let name = format!("pa-ender-scan-{scan}");
+        let c = load(&name, &[("printer.kdl", &t)]).unwrap();
+        assert_eq!(
+            c.probing.height,
+            ProbeHeight::ScanHeight(scan.parse().unwrap())
+        );
         let in_place = t.replace("        xy-position 117.5 117.5\n", "").replace(
             "    home-trigger-height 2 ",
             "    calibration-xy 117.5 117.5\n    home-trigger-height 2 ",
@@ -2716,6 +2712,217 @@ fn bed_mesh_loads_and_diagnostics() {
             &e,
             "bed-mesh needs Z homing on the probe at an `xy-position`"
         ),
+        "{e:?}"
+    );
+}
+
+/// `probing { lift }` is the switch probe's travel and descent height,
+/// `probing { scan-height }` the eddy probe's travel and reading height:
+/// each resolves only for its probe kind (the other is refused, both
+/// together are refused), each with its own default.
+#[test]
+fn probing_lift_and_scan_height_by_probe_kind() {
+    let ender =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap();
+    let line = "    scan-height 2.5 ";
+    assert!(ender.contains(line));
+    let c = load("ph-eddy", &[("printer.kdl", &ender)]).unwrap();
+    assert_eq!(c.probing.height, ProbeHeight::ScanHeight(2.5));
+    assert_eq!(c.probing.height.setting(), "scan-height");
+    // Eddy Z endstop with `lift`: refused, pointing at `scan-height`.
+    let e = errors(
+        "ph-eddy-lift",
+        &[("printer.kdl", &ender.replace(line, "    lift 2.5 "))],
+    );
+    assert!(
+        has(
+            &e,
+            "`lift` is for a switch probe; the Z endstop is an eddy probe: use `scan-height`"
+        ),
+        "{e:?}"
+    );
+    // Both in one node: refused whatever the probe.
+    let e = errors(
+        "ph-both",
+        &[(
+            "printer.kdl",
+            &ender.replace(line, "    lift 2.5\n    scan-height 2.5 "),
+        )],
+    );
+    assert!(
+        has(&e, "`lift` and `scan-height` cannot both be set"),
+        "{e:?}"
+    );
+    let t = trident_text();
+    let e = trident_errors("ph-both-switch", |t| {
+        t.replace("    lift 5 ", "    lift 5\n    scan-height 3 ")
+    });
+    assert!(has(&e, "`lift` and `scan-height` cannot both be set"));
+    // Not set: the eddy default 3 (inside the default calibration's
+    // window for max-range 1: 1.5..4), never the switch default 5.
+    let unset = ender.replace(line, "    //");
+    let c = load("ph-eddy-default", &[("printer.kdl", &unset)]).unwrap();
+    assert_eq!(
+        c.probing.height,
+        ProbeHeight::ScanHeight(kiseki_config::probing::DEFAULT_SCAN_HEIGHT)
+    );
+    assert_eq!(kiseki_config::probing::DEFAULT_SCAN_HEIGHT, 3.0);
+    // The default outside a smaller calibration: the message says it is
+    // the default and where to set it.
+    let e = errors(
+        "ph-eddy-default-out",
+        &[(
+            "printer.kdl",
+            &unset.replace("        height 5 ", "        height 3.5 "),
+        )],
+    );
+    assert!(
+        has(
+            &e,
+            "bed-mesh: probing scan-height 3 (the eddy reading height)"
+        ) && has(&e, "(`scan-height` is not set: 3 is its default)")
+            && has(&e, "set `probing { scan-height }` between 1.5 and 2.5 mm"),
+        "{e:?}"
+    );
+    // A switch probe with `scan-height`: refused, pointing at `lift`.
+    assert!(t.contains("    lift 5 "));
+    let e = trident_errors("ph-switch-scan", |t| {
+        t.replace("    lift 5 ", "    scan-height 5 ")
+    });
+    assert!(
+        has(
+            &e,
+            "`scan-height` is for an eddy probe as the Z endstop; this Z endstop is not one: with a switch probe use `lift`"
+        ),
+        "{e:?}"
+    );
+    // Not set with a switch probe: lift 5.
+    let c = load(
+        "ph-switch-default",
+        &[("printer.kdl", &t.replace("    lift 5 ", "    //"))],
+    )
+    .unwrap();
+    assert_eq!(c.probing.height, ProbeHeight::Lift(5.0));
+    // No probe in use (MIN: no z-tilt, no mesh): `lift` loads as before,
+    // `scan-height` is refused; no `probing` node at all: lift 5.
+    let c = load("ph-min", &[("printer.kdl", MIN)]).unwrap();
+    assert_eq!(c.probing.height, ProbeHeight::Lift(5.0));
+    let c = load(
+        "ph-min-lift",
+        &[("printer.kdl", &format!("{MIN}probing {{ lift 4; }}\n"))],
+    )
+    .unwrap();
+    assert_eq!(c.probing.height, ProbeHeight::Lift(4.0));
+    let e = errors(
+        "ph-min-scan",
+        &[(
+            "printer.kdl",
+            &format!("{MIN}probing {{ scan-height 4; }}\n"),
+        )],
+    );
+    assert!(has(&e, "with a switch probe use `lift`"), "{e:?}");
+    // Eddy Z endstop with no `probing` node: scan-height 3.
+    let t = eddy_probe_cfg(
+        &format!("i2c-bus \"b\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} }}"),
+        "direction \"min\"; speed 5; xy-position 100 100;",
+    )
+    .replace("probing { scan-height 2.5; }\n", "");
+    assert!(!t.contains("probing"));
+    let c = load("ph-eddy-no-node", &[("printer.kdl", &t)]).unwrap();
+    assert_eq!(c.probing.height, ProbeHeight::ScanHeight(3.0));
+}
+
+/// One reading-window depth per procedure (review finding of the
+/// scan-height branch): Z tilt checks its own depth, the mesh `max-range`,
+/// and `probe.at` is not checked at load. The Trident eddy fixture without
+/// the Trident's `bed-mesh`, `calibrate { height 3.5 }`, `max-skew 1`,
+/// `max-total-correction 1`: Z tilt's window is 1.19..2.81 and its hint names
+/// 1.2..2.8; every height in the hint loads (2.7 was refused before by a
+/// load check with the probe-at depth 1); below 2 the travel clearance
+/// (max-skew + 1) refuses. `scan-height` above `position-max` is refused
+/// at load for every eddy Z endstop, once.
+#[test]
+fn eddy_window_depth_is_per_procedure() {
+    let t = std::fs::read_to_string(root().join("configs/sim/trident-eddy.kdl"))
+        .unwrap()
+        .replace("../printers/trident-manta-ebb36.kdl", "trident.kdl");
+    let tri = {
+        let tt = trident_text();
+        let s = tt.find("\nbed-mesh {").unwrap() + 1;
+        let e = s + tt[s..].find("\n}\n").unwrap() + 3;
+        format!("{}{}", &tt[..s], &tt[e..])
+    };
+    let cfg = |sh: &str| {
+        let x = t
+            .replace("max-skew 2\n", "max-skew 1\n")
+            .replace("max-total-correction 2\n", "max-total-correction 1\n")
+            .replace("        height 5\n", "        height 3.5\n")
+            .replace("    scan-height 3 ", &format!("    scan-height {sh} "));
+        for w in ["max-skew 1\n", "max-total-correction 1\n", "height 3.5\n"] {
+            assert!(x.contains(w), "{w}: fixture changed");
+        }
+        assert!(x.contains(&format!("scan-height {sh} ")));
+        load(
+            &format!("depth-per-proc-{sh}"),
+            &[("printer.kdl", &x), ("trident.kdl", &tri)],
+        )
+    };
+    for sh in ["3", "2.81"] {
+        let e = cfg(sh).unwrap_err().0;
+        assert!(
+            has(
+                &e,
+                &format!("z-tilt: probing scan-height {sh} (the eddy reading height)")
+            ) && has(&e, "set `probing { scan-height }` between 1.2 and 2.8 mm"),
+            "{sh}: {e:?}"
+        );
+    }
+    for sh in ["2.8", "2.7", "2.5", "2"] {
+        let c = cfg(sh).unwrap_or_else(|e| panic!("{sh}: {e}"));
+        assert!(c.bed_mesh.is_none() && c.z_tilt.is_some());
+    }
+    for sh in ["1.5", "1.2"] {
+        let e = cfg(sh).unwrap_err().0;
+        assert!(!has(&e, "probe-at"), "{sh}: {e:?}");
+        assert!(!e.is_empty());
+    }
+    // position-max: with neither z-tilt nor bed-mesh, and with a mesh
+    // (one error, not one per procedure).
+    let neither = eddy_probe_cfg(
+        &format!(
+            "i2c-bus \"b\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} }}"
+        ),
+        "direction \"min\"; speed 5; xy-position 100 100;",
+    );
+    assert!(neither.contains("probing { scan-height 2.5; }"));
+    let c = load("depth-neither-ok", &[("printer.kdl", &neither)]).unwrap();
+    assert!(c.bed_mesh.is_none() && c.z_tilt.is_none());
+    let low = neither
+        .replace(
+            "    position-max 200\n    endstop eddy-probe",
+            "    position-max 50\n    endstop eddy-probe",
+        )
+        .replace("scan-height 2.5;", "scan-height 60;");
+    assert!(low.contains("position-max 50\n") && low.contains("scan-height 60;"));
+    let e = errors("depth-neither-max", &[("printer.kdl", &low)]);
+    assert!(
+        has(&e, "probing scan-height 60 is above position-max 50"),
+        "{e:?}"
+    );
+    let ender =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap();
+    let low = ender
+        .replace("    position-max 250\n", "    position-max 50\n")
+        .replace("    scan-height 2.5 ", "    scan-height 60 ");
+    assert!(low.contains("position-max 50\n") && low.contains("scan-height 60 "));
+    let e = errors("depth-mesh-max", &[("printer.kdl", &low)]);
+    assert_eq!(
+        e.iter()
+            .filter(|d| d.message.contains("is above position-max"))
+            .count(),
+        1,
         "{e:?}"
     );
 }

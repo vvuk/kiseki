@@ -74,7 +74,7 @@
 //! such a grid without new checks: every point lies inside the configured
 //! rectangle, which the check found reachable by the probe (the reachable
 //! set is a rectangle, so it holds every point of a rectangle whose
-//! corners it holds); the lift, eddy-range and fade checks do not depend
+//! corners it holds); the lift / scan-height, eddy-range and fade checks do not depend
 //! on the region. The measured mesh is checked as before (`max-range`,
 //! `below-min`) and, being bilinear with clamped edges, never leaves the
 //! range of its own grid values anywhere, inside or outside the grid, so
@@ -807,11 +807,14 @@ impl Inner {
             hxy
         };
         // Which probe, and its refusals (eddy: not working, not
-        // calibrated, a calibration session open), before anything moves.
-        let bp = self.bed_probe().map_err(|e| match e {
-            MachineError::Probe(m) => Self::mesh_err(m),
-            e => e,
-        })?;
+        // calibrated, a calibration session open, the scan height outside
+        // the reading window of depth `max-range`), before anything moves.
+        let bp = self
+            .bed_probe(Some((mc.max_range, &format!("max-range {}", mc.max_range))))
+            .map_err(|e| match e {
+                MachineError::Probe(m) => Self::mesh_err(m),
+                e => e,
+            })?;
         let (xa, ya) = (
             self.cfg.axis(Axis::X).clone(),
             self.cfg.axis(Axis::Y).clone(),
@@ -914,15 +917,18 @@ impl Inner {
         // rests at the measuring height, compensation off, so its logical
         // Z is its motor Z now; move Z (at most max-range, at this X/Y) to
         // where that logical Z is with the mesh. (Lowering the nozzle
-        // there is to that same height over the bed: the probing lift,
+        // there is to that same height over the bed: the probing lift or
+        // scan height,
         // clear of it by the config checks.)
         let cur = self.toolhead();
         let to = mesh.to_motor(cur);
         if (to[2] - cur[2]).abs() > 1e-9 {
             if to[2] > zc.max + 1e-9 {
                 return Err(Self::mesh_err(format!(
-                    "Z{:.4} with the mesh is above position-max {}: lower `probing {{ lift }}`; no mesh applied",
-                    to[2], zc.max
+                    "Z{:.4} with the mesh is above position-max {}: lower `probing {{ {} }}`; no mesh applied",
+                    to[2],
+                    zc.max,
+                    self.cfg.probing.height.setting()
                 )));
             }
             let speed = zc.homing.as_ref().map_or(zc.max_velocity, |h| h.speed);

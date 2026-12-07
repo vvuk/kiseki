@@ -3001,12 +3001,13 @@ impl Machine {
 
     /// Measure the bed with the nozzle at X/Y (the Z endstop's probe at
     /// that plus its offset: switch-probe descents or eddy-probe readings
-    /// at the lift height), with the `probing` settings: the bed surface Z
+    /// at the scan height), with the `probing` settings: the bed surface Z
     /// there in the frame the last Z homing set ([`crate::PointProbe::z`]:
     /// 0 = the bed at the homing point, + = higher). X, Y, Z homed; refused
     /// while motion is queued, and before any motion when the probe cannot
     /// measure (no probe, eddy probe not working, not calibrated, a
-    /// calibration session open). The toolhead ends at the lift height.
+    /// calibration session open). The toolhead ends at the travel height
+    /// (`lift` or `scan-height`).
     pub fn probe_point(&self, x: f64, y: f64) -> Result<crate::PointProbe, MachineError> {
         self.refuse_if_moving("probe")?;
         let mut g = lock(&self.inner);
@@ -3027,15 +3028,15 @@ impl Machine {
                 });
             }
         }
-        let bp = g.bed_probe()?;
         let depth = g.default_probe_depth();
+        let bp = g.bed_probe(Some((depth, &format!("{depth} mm (the probe-at depth)"))))?;
         g.measure_bed(&bp, "probe", (x, y), depth)
     }
 
     /// Measure the bed mesh (`bed-mesh` in the config, G-code
     /// `BED_MESH_CALIBRATE` / `G29`) and put it in force: every grid point
     /// with the Z probe (switch: probe-at-point descents; eddy: averaged
-    /// static readings at the probing lift height), serpentine order,
+    /// static readings at the probing scan height), serpentine order,
     /// with compensation off. X, Y and Z homed; refused while motion is
     /// queued; [`Machine::abort`] stops it (the fault path). On any failure
     /// no mesh is applied and the one in force before (if any) stays.

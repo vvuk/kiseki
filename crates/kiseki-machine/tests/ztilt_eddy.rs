@@ -115,14 +115,18 @@ fn the_fixture_loads_with_its_reading_window() {
     let t = cfg.z_tilt.clone().unwrap();
     let p = cfg.eddy_probe.clone().unwrap();
     assert_eq!(cfg.probe_xy_offset(), (0.0, 20.0));
-    assert_eq!(cfg.probing.lift, 3.0);
+    assert_eq!(
+        cfg.probing.height,
+        kiseki_config::probing::ProbeHeight::ScanHeight(3.0)
+    );
     let home = cfg.axis(Axis::Z).homing.clone().unwrap().xy.unwrap();
     let d = t.probe_depth(home, p.offset);
     println!(
         "window: lift {} +- {d:.3} within 0.5..{}",
-        cfg.probing.lift, p.calibrate.height
+        cfg.probing.height.z(),
+        p.calibrate.height
     );
-    assert!(cfg.probing.lift - d >= 0.5 && cfg.probing.lift + d <= p.calibrate.height);
+    assert!(cfg.probing.height.z() - d >= 0.5 && cfg.probing.height.z() + d <= p.calibrate.height);
 }
 
 /// From a tilt needing 0.76 mm at a screw (0.75 mm spread at the points):
@@ -863,7 +867,7 @@ fn rehome_case(
     let h = cfg.axis(Axis::Z).homing.clone().unwrap().xy.unwrap();
     let off = cfg.probe_xy_offset();
     let nozzle = (h.0 - off.0, h.1 - off.1);
-    let lift = cfg.probing.lift;
+    let lift = cfg.probing.height.z();
     let (m, sim) = up(&cfg, &tilted(TILT));
     let probe = sim.eddy_probe().unwrap();
     probe.lock().unwrap().min_height = f64::INFINITY;
@@ -1007,6 +1011,207 @@ fn refusals_before_motion() {
     let e = run(&m).0.unwrap_err();
     assert!(matches!(e, MachineError::NotHomed { .. }), "{e:?}");
     assert_eq!(before, sim.motor_steps());
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+/// `probing { scan-height }` is the eddy probe's travel and reading height
+/// for every procedure, and the switch `lift` default (5) never leaks in:
+/// on a flat bed (the coil gap is then its height over the bed at Z 0),
+/// through a `probe.at`, a Z tilt and a mesh, every X/Y travel happens with
+/// the coil at the scan height and, once there, the coil is never higher,
+/// and while every motor stands still (the readings) never lower, within a
+/// Z microstep. Run with
+/// `scan-height 3` set, with it unset (the eddy default 3) and with 3.5.
+#[test]
+fn scan_height_is_the_eddy_travel_and_reading_height() {
+    let line = "    scan-height 3 ";
+    assert!(eddy_text().contains(line));
+    for (name, edit, want) in [
+        ("set", line, 3.0),
+        ("unset", "    //", 3.0),
+        ("3.5", "    scan-height 3.5 ", 3.5),
+    ] {
+        let cfg = trident(&format!("scan-{name}"), |t| t.replace(line, edit));
+        assert_eq!(
+            cfg.probing.height,
+            kiseki_config::probing::ProbeHeight::ScanHeight(want),
+            "{name}"
+        );
+        // The physical gap vs logical Z: the homing reference's few
+        // microsteps (about 1 um), far below the 2 mm between 3 and 5.
+        let tol = 0.01;
+        let (m, sim) = up(&cfg, &tilted([0.0; 3]));
+        // The flat bed: the coil gap at the homing point is Z.
+        let h = cfg.axis(Axis::Z).homing.clone().unwrap().xy.unwrap();
+        let off = cfg.probe_xy_offset();
+        for (what, op) in [("probe-at", 0), ("z-tilt", 1), ("bed-mesh", 2)] {
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let track = std::thread::scope(|sc| {
+                let hd = m
+                    .clock()
+                    .spawn_scoped(sc, "sampler", || {
+                        let mut v = Vec::new();
+                        for _ in 0..200_000 {
+                            if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                                break;
+                            }
+                            v.push((sim.toolhead(), sim.bed_gap().unwrap(), sim.motor_steps()));
+                            m.clock().sleep(Duration::from_millis(1));
+                        }
+                        v
+                    })
+                    .unwrap();
+                match op {
+                    0 => {
+                        m.probe_point(h.0 - off.0 + 60.0, h.1 - off.1 + 50.0)
+                            .unwrap();
+                    }
+                    1 => {
+                        run(&m).0.unwrap();
+                    }
+                    _ => {
+                        m.bed_mesh_calibrate(&mut |_| {}).unwrap();
+                    }
+                }
+                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                hd.join().unwrap()
+            });
+            assert!(track.len() > 10, "{name} {what}");
+            println!(
+                "{name} {what}: {} samples, first {:?}, last {:?}, lowest gap {}",
+                track.len(),
+                track.first(),
+                track.last(),
+                track.iter().map(|t| t.1).fold(f64::INFINITY, f64::min)
+            );
+            // From where the coil first reaches the scan height (before it:
+            // where the last procedure or homing left it; homing's retract
+            // leaves it at 5 mm), it never goes higher.
+            let at = track
+                .iter()
+                .position(|t| (t.1 - want).abs() <= tol)
+                .unwrap_or_else(|| panic!("{name} {what}: never at the scan height"));
+            let high = track[at..]
+                .iter()
+                .map(|t| t.1)
+                .fold(f64::NEG_INFINITY, f64::max);
+            println!("{name} {what}: highest coil gap {high:.4}");
+            assert!(high <= want + tol, "{name} {what}: coil up to {high}");
+            let mut travelled = 0;
+            for w in track.windows(2) {
+                let (a, b) = (w[0].0, w[1].0);
+                if (a[0] - b[0]).abs() > 1e-6 || (a[1] - b[1]).abs() > 1e-6 {
+                    travelled += 1;
+                    assert!(
+                        (w[1].1 - want).abs() <= tol,
+                        "{name} {what}: X/Y travel with the coil at {} (scan-height {want}): {b:?}",
+                        w[1].1
+                    );
+                }
+            }
+            assert!(travelled > 0, "{name} {what}: no travel seen");
+            // The readings: every stretch with all motors standing still
+            // for at least `STILL` samples (settle-ms 50 + dwell-ms 100 per
+            // reading) after the coil first reached the scan height; the coil
+            // is at the scan height there, within a Z microstep, never lower.
+            const STILL: usize = 30;
+            let us = 1.0 / spm(&cfg, Axis::Z);
+            let mut runs = Vec::new();
+            let mut start = at;
+            for i in at + 1..=track.len() {
+                if i == track.len() || track[i].2 != track[start].2 {
+                    if i - start >= STILL {
+                        runs.push((start, i - start, track[start].1));
+                    }
+                    start = i;
+                }
+            }
+            println!(
+                "{name} {what}: {} still stretches, lowest coil gap there {:.4}",
+                runs.len(),
+                runs.iter().map(|r| r.2).fold(f64::INFINITY, f64::min)
+            );
+            assert!(!runs.is_empty(), "{name} {what}: no reading seen");
+            for &(i, n, g) in &runs {
+                assert!(
+                    g >= want - us - 1e-9,
+                    "{name} {what}: coil at {g} (scan-height {want}) standing still for {n} samples from sample {i}"
+                );
+            }
+        }
+        assert_eq!(m.state(), State::Ready);
+        m.shutdown().unwrap();
+        sim.stop();
+    }
+}
+
+/// One reading-window depth per procedure, the same at load and at run time
+/// (review finding of the scan-height branch): the fixture without the
+/// Trident's `bed-mesh`, `calibrate { height 3.5 }`, `max-skew 1`,
+/// `max-total-correction 1` and `scan-height 2.7`. Z tilt's own window
+/// (its depth about 0.69 mm for this geometry: 1.19..2.81) accepts it, so
+/// the config loads and Z tilt runs; `probe.at` reads with its own depth
+/// (`max-correction` 1: 1.5..2.5) and refuses 2.7 at run time, before any
+/// motion.
+#[test]
+fn z_tilt_and_probe_at_each_check_their_own_depth() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("machine-zte-own-depth");
+    std::fs::create_dir_all(&dir).unwrap();
+    let tri =
+        std::fs::read_to_string(root().join("configs/printers/trident-manta-ebb36.kdl")).unwrap();
+    let s = tri.find("\nbed-mesh {").unwrap() + 1;
+    let e = s + tri[s..].find("\n}\n").unwrap() + 3;
+    std::fs::write(
+        dir.join("trident.kdl"),
+        format!("{}{}", &tri[..s], &tri[e..]),
+    )
+    .unwrap();
+    let t = eddy_text();
+    let x = t
+        .replace("../printers/trident-manta-ebb36.kdl", "trident.kdl")
+        .replace("max-skew 2\n", "max-skew 1\n")
+        .replace("max-total-correction 2\n", "max-total-correction 1\n")
+        .replace("        height 5\n", "        height 3.5\n")
+        .replace("    scan-height 3 ", "    scan-height 2.7 ");
+    for w in [
+        "trident.kdl",
+        "max-skew 1\n",
+        "max-total-correction 1\n",
+        "height 3.5\n",
+        "scan-height 2.7 ",
+    ] {
+        assert!(x.contains(w), "{w}: fixture changed");
+    }
+    let f = dir.join("printer.kdl");
+    std::fs::write(&f, x).unwrap();
+    let cfg =
+        kiseki_machine::sim::with_model_calibration(PrinterConfig::load(&f, &opts()).unwrap());
+    assert!(cfg.bed_mesh.is_none());
+    let zt = cfg.z_tilt.clone().unwrap();
+    let home = cfg.axis(Axis::Z).homing.clone().unwrap().xy.unwrap();
+    let d = zt.probe_depth(home, cfg.probe_xy_offset());
+    assert!(2.7 - d >= 0.5 && 2.7 + d <= 3.5, "Z tilt depth {d}");
+    assert!(
+        2.7 + zt.max_correction > 3.5,
+        "probe-at depth fits: no test"
+    );
+    let (m, sim) = up(&cfg, &tilted([0.0; 3]));
+    let rep = run(&m).0.unwrap();
+    println!("{rep:?}");
+    let h = cfg.axis(Axis::Z).homing.clone().unwrap().xy.unwrap();
+    let before = sim.motor_steps();
+    let e = m.probe_point(h.0, h.1 - 20.0).unwrap_err();
+    println!("{e}");
+    assert!(
+        matches!(&e, MachineError::Probe(s)
+            if s.contains("probing scan-height 2.7 (the eddy reading height)")
+                && s.contains("(the probe-at depth)")
+                && s.contains("must stay within 0.5..3.5 mm")),
+        "{e}"
+    );
+    assert_eq!(before, sim.motor_steps(), "probe-at moved");
+    assert_eq!(m.state(), State::Ready);
     m.shutdown().unwrap();
     sim.stop();
 }

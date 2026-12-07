@@ -263,15 +263,15 @@ neopixel "strip" output="main:Neopixel1" {
 }
 
 // Bed mesh with the eddy probe (BED_MESH_CALIBRATE or G29 after G28): at
-// every grid point the toolhead stops with the coil at the probing lift
-// height and takes averaged, calibrated height readings (no descent, no
+// every grid point the toolhead stops with the coil at the probing
+// `scan-height` and takes averaged, calibrated height readings (no descent, no
 // trigger). The readings must lie inside the calibration (`calibrate {
-// height 5 }`): lift 2.5 +- max-range stays within 0.5..5 mm.
+// height 5 }`): scan-height 2.5 +- max-range stays within 0.5..5 mm.
 // TEMPERATURE: as for homing, the reading drifts with coil and bed
 // temperature; measure the mesh at the temperature you print at.
 probing {
     speed 100                       // travel between points, mm/s
-    lift 2.5                        // coil height of the readings (and travel), mm
+    scan-height 2.5                 // coil height of the readings (and travel), mm
     samples 2                       // readings per point
     settle-ms 50
     dwell-ms 100                    // each reading averages this long (25 samples at 250/s)

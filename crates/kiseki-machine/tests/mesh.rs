@@ -705,7 +705,7 @@ fn eddy_probe_with_an_offset_zero_is_physical_and_applying_keeps_logical_z() {
     // (2.5, inside the fade): no jump for relative-Z G-code.
     // (To within the Z microstep the motors end on.)
     let us = 1.0 / spm(&cfg, Axis::Z);
-    let lift = cfg.probing.lift;
+    let lift = cfg.probing.height.z();
     let q = m.queued_pose().unwrap();
     assert!((q[2] - lift).abs() <= us, "{q:?}");
     let r = m.mesh_readout().unwrap();

@@ -15,7 +15,7 @@ use kiseki_kdl::kdl::KdlNode;
 use kiseki_kdl::*;
 
 const ZTILT_CHILDREN: &str = "pivot, point, tolerance, max-iterations, max-correction, max-total-correction, max-skew \
-     (travel, lift, speeds and samples are in `probing`)";
+     (travel, lift or scan-height, speeds and samples are in `probing`)";
 
 /// Smallest triangle the pivots and the probe points must span, mm²: a
 /// 10 x 20 mm right triangle. Less is collinear for the plane fit.
@@ -190,7 +190,9 @@ pub(crate) fn resolve(
     e: &mut Errs,
 ) -> Option<ZTiltConfig> {
     let r = raw?;
-    let lift = probing.lift;
+    // `lift` (switch) or `scan-height` (eddy): the one travel height.
+    let lift = probing.height.z();
+    let setting = probing.height.setting();
     let o = &r.origin;
     let zs: Vec<usize> = (0..steppers.len())
         .filter(|&i| steppers[i].role == Role::Z)
@@ -391,21 +393,21 @@ pub(crate) fn resolve(
                     e.at(
                         o,
                         format!(
-                            "z-tilt: probing lift {} is only {} mm above {what}, less than the largest racking {rack} (max-skew, max-total-correction) plus {LIFT_MARGIN} mm: a tilted bed could reach the probe while travelling",
+                            "z-tilt: probing {setting} {} is only {} mm above {what}, less than the largest racking {rack} (max-skew, max-total-correction) plus {LIFT_MARGIN} mm: a tilted bed could reach the probe while travelling",
                             lift,
                             lift - reference,
                         ),
-                        Some("raise `probing { lift }` or lower `max-skew` / `max-total-correction`".into()),
+                        Some(format!("raise `probing {{ {setting} }}` or lower `max-skew` / `max-total-correction`")),
                     );
                 }
                 if lift + skew > z.max {
                     e.at(
                         o,
                         format!(
-                            "z-tilt: probing lift {} plus max-skew {skew} is above position-max {}: a racked motor would be driven past the top of the axis while probing",
+                            "z-tilt: probing {setting} {} plus max-skew {skew} is above position-max {}: a racked motor would be driven past the top of the axis while probing",
                             lift, z.max
                         ),
-                        Some("lower `probing { lift }` or `max-skew`".into()),
+                        Some(format!("lower `probing {{ {setting} }}` or `max-skew`")),
                     );
                 }
                 if let Some(home_xy) = h.xy
@@ -427,7 +429,6 @@ pub(crate) fn resolve(
                         if let Some(p) = eddy {
                             crate::probing::check_eddy_window(
                                 probing,
-                                z,
                                 p.calibrate.height,
                                 (
                                     depth,
