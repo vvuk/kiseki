@@ -225,4 +225,25 @@ describe('control view', () => {
     expect(lists()).toBe(n + 1);
     view.stop();
   });
+
+  it('asks about the login after a 401 upload and a lost socket', async () => {
+    let lost = 0;
+    const s = new FakeSocket();
+    const body = JSON.stringify({ code: 'unauthorized', message: 'an API token is needed', summary: null });
+    const view = new ControlView(
+      (h) => new ApiClient(h, 'ws://test/api/ws', () => s),
+      async () => ({ ok: false, status: 401, text: async () => body }),
+      () => lost++,
+    );
+    view.start();
+    s.onopen?.();
+    s.push(fixture.hello);
+    expect(await view.upload(new Blob(['x']), 'a.gcode')).toBeNull();
+    expect(view.failure).toBe('upload a.gcode: unauthorized: an API token is needed');
+    expect(lost).toBe(1);
+    // A refused handshake looks like a lost connection to a page.
+    s.close();
+    expect(lost).toBe(2);
+    view.stop();
+  });
 });

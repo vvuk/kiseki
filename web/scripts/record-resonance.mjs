@@ -14,6 +14,10 @@
 //   node web/scripts/record-resonance.mjs ws://127.0.0.1:8791/api/ws ws://127.0.0.1:8792/api/ws \
 //       web/src/lib/calibration/resonance-recorded.json
 //
+// A daemon that requires an API token (`--require-token`, or not bound to
+// loopback) gets it from KISEKI_TOKEN, sent as `Authorization: Bearer` to
+// both daemons.
+//
 // Then stop both daemons. Every answer is the daemon's, unchanged; only
 // the exchanges of interest are kept, by name.
 import fs from 'node:fs';
@@ -28,7 +32,8 @@ const rec = { exchanges: {}, events: [], queue_while_measuring: null };
 
 function connect(url) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url);
+    const token = process.env.KISEKI_TOKEN;
+    const ws = new WebSocket(url, token ? { headers: { Authorization: `Bearer ${token}` } } : undefined);
     let id = 1;
     const pend = new Map();
     ws.onerror = () => reject(new Error(`cannot connect to ${url}`));

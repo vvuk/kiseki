@@ -25,6 +25,7 @@ import Resonance from './Resonance.svelte';
 import type { ResonanceView } from './resonance.svelte';
 import type { ResonanceLastResult, ResonanceResult } from '../api/types';
 import { pctText } from './resonance.svelte';
+import { LIST } from '../api/objects-testkit';
 import { checked, configured, delta, events, flagged, lastWith, measuring, refusal, replay, result, reconnect, rig, serve, state, tick, unresolved } from './resonance-kit';
 
 const mounted: { c: object; view: ResonanceView }[] = [];
@@ -270,6 +271,27 @@ describe('resonance section', () => {
     expect(p.b('check-x')!.disabled).toBe(true);
     expect(p.b('apply-x-zv')!.disabled).toBe(true);
     expect(p.b('estop')!.disabled).toBe(true);
+  });
+
+  it('marks the values as not live while they are subscribed again and when disconnected', async () => {
+    const p = await page(await rig());
+    expect(p.text()).not.toContain('values not live');
+    // A new generation: the store subscribes again.
+    p.s.push(delta({ daemon: {} }, { generation: LIST.generation + 1 }));
+    await tick();
+    p.s.push({ id: p.s.last('objects.list').id, result: { ...LIST, generation: LIST.generation + 1 } });
+    await tick();
+    flushSync();
+    expect(p.text()).toContain('values not live');
+    p.s.push({ id: p.s.last('objects.subscribe').id, result: { generation: LIST.generation + 1, seq: 20, t_s: 2, objects: state() } });
+    await tick();
+    flushSync();
+    expect(p.text()).not.toContain('values not live');
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    p.s.close();
+    flushSync();
+    vi.useRealTimers();
+    expect(p.text()).toContain('values not live');
   });
 
   const type = (p: Awaited<ReturnType<typeof page>>, id: string, v: string) => {

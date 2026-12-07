@@ -21,6 +21,8 @@ export default defineConfig({
       '/ws': { target: monitor.replace(/^http/, 'ws'), ws: true },
       '/history': monitor,
       '/api/ws': { target: daemon.replace(/^http/, 'ws'), ws: true },
+      // Uploads and the token's login paths.
+      '/api': daemon,
     },
   },
   build: { outDir: 'dist', emptyOutDir: true, chunkSizeWarningLimit: 400 },

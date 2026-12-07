@@ -80,6 +80,7 @@
     <span class="chip {view.link === 'open' ? 'ok' : 'warn'}">{view.link === 'open' ? 'connected' : view.link === 'connecting' ? 'connecting' : `daemon away (attempt ${view.attempt})`}</span>
     {#if d}<span class="chip">{d.summary}</span>{/if}
     {#if m}<span class="chip">{m.state}</span>{/if}
+    {#if !view.live}<span class="chip warn" role="status" title={view.staleWhy ?? ''}>values not live</span>{/if}
   </div>
   <button class="stop" disabled={view.link !== 'open'} data-testid="estop" onclick={() => view.estop()} title="Heaters off, every device halted at once; the machine faults (recover afterwards)">
     Emergency stop

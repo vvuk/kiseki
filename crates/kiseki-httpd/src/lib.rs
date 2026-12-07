@@ -10,6 +10,9 @@
 //!
 //! * [`serve`] binds and hands every connection to a handler on its own
 //!   thread, with the read and write timeouts set.
+//! * [`PeekedHead::peek`] reads the whole request head (at most
+//!   [`MAX_HEAD`]) without consuming it, with its cookies and Bearer
+//!   credentials (the daemon's token check).
 //! * [`Request::peek`] reads the request line without consuming it (the
 //!   WebSocket handshake reads the request itself).
 //! * [`accept_websocket`] upgrades, with a check of the `Origin` header

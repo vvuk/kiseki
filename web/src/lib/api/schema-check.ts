@@ -27,6 +27,8 @@ import type {
   Request,
   StateDoc,
   UploadResult,
+  AuthStatus,
+  LoginRequest,
 } from './types';
 
 type Leaf<T> = T extends string ? 'string' : T extends number ? 'number' : T extends boolean ? 'boolean' : never;
@@ -61,6 +63,8 @@ type NoteShape<N extends { data: unknown }> = Shape<{ topic: string; data: NoExt
 export type Checks = [
   Assert<Equal<Shape<F['hello']>, Shape<Hello>>>,
   Assert<Equal<Shape<F['upload']>, Shape<UploadResult>>>,
+  Assert<Equal<Shape<F['auth']>, Shape<AuthStatus>>>,
+  Assert<Equal<Shape<F['login']>, Shape<LoginRequest>>>,
   // The same methods on both sides.
   Assert<Equal<keyof F['requests'], keyof Methods>>,
   Assert<Equal<keyof F['results'], keyof Methods>>,

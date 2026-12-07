@@ -17,6 +17,7 @@
 import { ApiClient, ApiFailure, apiProblem, type Handlers, type Link } from '../api/client';
 import { NO_OBJECTS, ObjectStore, type Objects, type Want } from '../api/objects';
 import type { DaemonObj, EddyAcceptResult, EddyCalibrationObj, Hello, MachineObj, Method, Methods, Notification, ToolheadObj } from '../api/types';
+import { auth } from '../auth.svelte';
 
 /** The steps of the procedure. */
 export type EddyStep =
@@ -87,6 +88,7 @@ export class EddyCalView {
   constructor(
     make: (h: Handlers) => ApiClient = (h) => new ApiClient(h),
     private now: () => number = () => Date.now(),
+    private authLost: () => void = () => auth.lost(),
   ) {
     this.client = make({
       hello: (h) => this.onHello(h),
@@ -96,6 +98,7 @@ export class EddyCalView {
         this.attempt = this.client.attempt;
         if (this.link !== 'open') this.store.disconnect();
       },
+      closed: () => this.authLost(),
     });
     this.store = new ObjectStore(
       (m, p) => this.client.call(m, p),

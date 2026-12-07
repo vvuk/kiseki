@@ -15,6 +15,13 @@ export const WS_PATH = '/api/ws';
 export const FILES_PATH = '/api/files/';
 /** Largest upload, bytes (`kiseki_api::MAX_UPLOAD`). */
 export const MAX_UPLOAD = 256 * 1024 * 1024;
+/** `GET`: an [`AuthStatus`] (`kiseki_api::AUTH_PATH`). Open without a token. */
+export const AUTH_PATH = '/api/auth';
+/** `POST` a [`LoginRequest`]: `204` and an `HttpOnly` cookie, or `401`
+ *  (`kiseki_api::LOGIN_PATH`). */
+export const LOGIN_PATH = '/api/login';
+/** `POST`: `204`, the cookie cleared (`kiseki_api::LOGOUT_PATH`). */
+export const LOGOUT_PATH = '/api/logout';
 
 type N = number | null;
 type S = string | null;
@@ -44,6 +51,7 @@ export const ERROR_CODES = [
   'not-found',
   'io',
   'too-large',
+  'unauthorized',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export const TOPICS = ['event', 'console', 'job', 'objects'] as const;
@@ -510,6 +518,21 @@ export interface FilesResult {
 export interface FilesDeleteResult {
   name: string;
 }
+/** The answer of `GET /api/auth` (`kiseki_api::AuthStatus`), not a method. */
+export interface AuthStatus {
+  /** This port needs a token on every `/api/` request. */
+  required: boolean;
+  /** The request may use the API (a valid token, or none needed). */
+  ok: boolean;
+  /** The name of the valid token it carried. */
+  name: string | null;
+}
+
+/** The body of `POST /api/login` (`kiseki_api::LoginRequest`). */
+export interface LoginRequest {
+  token: string;
+}
+
 /** The answer to an upload (`PUT /api/files/NAME`), not a method. */
 export interface UploadResult {
   name: string;

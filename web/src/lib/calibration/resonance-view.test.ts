@@ -585,4 +585,14 @@ describe('the object model (ksk-ehyq)', () => {
     expect(r.view.blocked).toBeNull();
     r.view.stop();
   });
+
+  it('asks about the login after a lost socket', async () => {
+    let lost = 0;
+    const r = await rig(state(), result('last-empty'), () => lost++);
+    expect(lost).toBe(0);
+    // A refused handshake looks like a lost connection to a page.
+    r.s.close();
+    expect(lost).toBe(1);
+    r.view.stop();
+  });
 });

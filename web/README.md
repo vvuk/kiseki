@@ -47,9 +47,11 @@ cargo run -p kiseki-monitor -- --replay crates/kiseki-monitor/testdata/trident-s
 # monitor (KISEKI_MONITOR=http://host:port to point elsewhere)
 cd web && npm run dev
 
-# The control page: a daemon on the simulator. `/api/ws` is proxied to it
+# The control page: a daemon on the simulator. `/api/ws` and the rest of
+# `/api/` (uploads, the token's login paths) are proxied to it
 # (KISEKI_DAEMON=http://host:port to point elsewhere); the daemon checks
-# the WebSocket's Origin, so the dev server's must be allowed.
+# the WebSocket's Origin, so the dev server's must be allowed. With
+# `--require-token` the page shows its login form (src/lib/Login.svelte).
 cargo run -p kiseki-printer -- --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim --allow-origin http://localhost:5173
 ```
 
@@ -92,7 +94,8 @@ The resonance section's tests (`resonance-view.test.ts`,
 `Resonance.test.ts`) replay exchanges recorded from `--sim` daemons
 (`src/lib/calibration/resonance-recorded.json`); after a change to the
 `resonance.*` answers, record them again with
-`scripts/record-resonance.mjs` (its header gives the daemons to start).
+`scripts/record-resonance.mjs` (its header gives the daemons to start;
+`KISEKI_TOKEN` for daemons that require an API token).
 
 `npm run shots -- URL OUTDIR` takes screenshots at desktop, laptop and
 phone sizes in both schemes and reports console errors (needs a Chromium;

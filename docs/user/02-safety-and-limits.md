@@ -117,9 +117,15 @@ Katapult (if configured), or use the chip's ROM bootloader. See [Flashing](05-fl
   reads a plausible height and watch the first homings.
 * **A motion tick that never returns.** Only the watchdog catches it.
 * **A stack overflow in the firmware.** It is not detected.
-* **Access from the network.** The daemon's port and the telemetry socket
-  have no authentication. Keep them on loopback; see
-  [Running Kiseki](06-running-kiseki.md#access).
+* **Access from the network.** On an address that is not loopback the
+  daemon's port needs an API token for everything, the emergency stop
+  included, and refuses to start without one. The token travels in clear
+  text (no TLS): it keeps out accidents and casual access on a trusted
+  network, not someone watching the traffic. The telemetry socket has no
+  authentication. Keep both on loopback where that matters; see
+  [Running Kiseki](06-running-kiseki.md#access). Without a token or a
+  client, the printer is stopped by SIGUSR1, the Unix socket, the
+  firmware's own limits and the power switch.
 
 ## Limits
 

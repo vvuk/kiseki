@@ -128,7 +128,7 @@ export function appliedAbove(r: ResonanceResult): ResonanceApplyResult {
 }
 
 /** A view connected to a fake socket, its first reads answered. */
-export async function rig(d = state(), last: ResonanceLastResult = result('last-empty')) {
+export async function rig(d = state(), last: ResonanceLastResult = result('last-empty'), authLost: () => void = () => {}) {
   const sockets: FakeSocket[] = [];
   const view = new ResonanceView(
     (h) =>
@@ -137,6 +137,7 @@ export async function rig(d = state(), last: ResonanceLastResult = result('last-
         sockets.push(s);
         return s;
       }),
+    authLost,
   );
   view.start();
   const s = sockets[0];

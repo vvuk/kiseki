@@ -5,12 +5,18 @@
 -->
 
 <script lang="ts">
+  import { onMount } from 'svelte';
+  import { auth } from './lib/auth.svelte';
+  import Login from './lib/Login.svelte';
   import { router } from './lib/router.svelte';
   import { theme } from './lib/theme.svelte';
   import { routes } from './routes';
 
   const route = $derived(routes.find((r) => r.path === router.path) ?? routes[0]);
   const schemeLabel = $derived(theme.forced === null ? `auto (${theme.system})` : theme.forced);
+  // A daemon on the network needs a token: the login form replaces the
+  // page until the browser holds the cookie.
+  onMount(() => void auth.check());
 </script>
 
 <div class="shell">
@@ -23,12 +29,24 @@
         </li>
       {/each}
     </ul>
+    {#if auth.status?.required && auth.status.ok}
+      <button class="scheme" onclick={() => void auth.logout()} title={`Logged in as ${auth.status.name ?? '?'}: forget the token in this browser`}>
+        Log out
+      </button>
+    {/if}
     <button class="scheme" onclick={() => theme.cycle()} title="Colour scheme: system, light, dark">
       <span class="wide-only">Theme: </span>{schemeLabel}
     </button>
   </nav>
   <main>
-    <route.component />
+    {#if auth.problem}
+      <p class="auth-problem" role="status" data-testid="auth-problem">{auth.problem}</p>
+    {/if}
+    {#if auth.needed}
+      <Login />
+    {:else}
+      <route.component />
+    {/if}
   </main>
 </div>
 
@@ -88,6 +106,13 @@
     padding: var(--s4);
     max-width: 1680px;
     margin: 0 auto;
+  }
+  .auth-problem {
+    margin: 0 0 var(--s3);
+    padding: var(--s2) var(--s3);
+    border: 1px solid var(--fault);
+    border-radius: 6px;
+    color: var(--fault);
   }
   @media (max-width: 560px) {
     main {

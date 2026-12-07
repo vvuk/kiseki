@@ -1,7 +1,9 @@
 # Daemon front door: token, monitor stream, control page: proposal
 
-Status: **design accepted, not built** (feature ksk-htax, daemon slice
-4, epic ksk-a7ay). Decisions 7 and 8 were DECIDED by the user on
+Status: **design accepted**; the token (section 3, slice 4 of section 9,
+ksk-a8pp) is built on the simulator and the in-process servers (section
+12); the monitor proxy and the control page gaps are not built (feature
+ksk-htax, daemon slice 4, epic ksk-a7ay). Decisions 7 and 8 were DECIDED by the user on
 2026-12-06 (section 10); everything else here is PROPOSED. The main subject of slice 4 is the remote API object
 model, in [api-object-model-proposal.md](api-object-model-proposal.md);
 this document covers the rest of the slice and comes after it in the
@@ -56,7 +58,7 @@ expiry.
 | several tokens | named, one per device or person, so one can be removed alone; the name appears in the log |
 | when required | on every TCP request when the listener is bound to a non-loopback address (also requests arriving from 127.0.0.1 on a wildcard bind, so a local proxy cannot bypass it); on a loopback bind only with `--require-token`; never on the Unix socket (its file mode is the guard) |
 | no token configured | a non-loopback bind with an empty or missing token file **refuses to start**: "no API tokens: create one with `kiseki-printer token add NAME`" |
-| browsers | `POST /api/login` with the token in the body (Origin rule applied) answers `204` and sets `kiseki_token=<token>; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`; `POST /api/logout` clears it; `GET /api/auth` says `{required, ok, name}`. The cookie goes with the WebSocket handshake, uploads and the monitor paths alike; page script never holds the token |
+| browsers | `POST /api/login` with the token in the body (Origin rule applied) answers `204` and sets `kiseki_token_<port>=<token>; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000` (the port: a browser scopes a cookie by host, not port, so two daemons on one host must not share one); `POST /api/logout` clears it; `GET /api/auth` says `{required, ok, name}`. The cookie goes with the WebSocket handshake, uploads and the monitor paths alike; page script never holds the token |
 | other clients | `Authorization: Bearer <token>` on any request, the WebSocket handshake included |
 | what is open without a token | static files of the web app (they hold no printer data) and the three `/api/auth`, `/api/login`, `/api/logout` paths; everything else answers `401` with an API error of the new code `unauthorized`; a WebSocket handshake is refused before the upgrade |
 | Origin rule | unchanged and still applied: `SameSite` counts every port of the same host as the same site, so the Origin check is what keeps a page served by another program on the printer host out |
@@ -243,3 +245,77 @@ Numbers 1 to 6 are in
 | daemon-proposal section 4 / decision 8: tokens for LAN use in slice 4, mechanism not designed | section 3 |
 | daemon-proposal section 9, slice 4 row: about 2500 lines in `kiseki-daemon`, `kiseki-httpd`, `kiseki-monitor`, `web/` | about 5600 over seven slices, with the object model first |
 | monitor.md: `/ws` and `/history` | unchanged, plus the `/monitor/` aliases |
+
+## 12. As built: the token (2026-12-07, ksk-a8pp)
+
+Code: `crates/kiseki-printer/src/auth.rs` (the file, the verbs,
+`Tokens`), `crates/kiseki-printer/src/server.rs` (`HttpAuth`, the three
+auth paths, the watcher thread `api-tokens`, the closer registry with token
+names), `crates/kiseki-printer/src/main.rs` (`--require-token`, the
+`token` subcommand, the start check, SIGHUP), `kiseki-httpd`
+(`PeekedHead`: the whole request head peeked without consuming it, cookies
+and Bearer; `reply_with` for `Set-Cookie`), `kiseki-api` (`ErrorCode::
+Unauthorized`, `AUTH_PATH`, `LOGIN_PATH`, `LOGOUT_PATH`, `TOKEN_COOKIE`,
+`AuthStatus`, `LoginRequest`, in the fixture), `web/src/lib/auth.svelte.ts`,
+`web/src/lib/Login.svelte`, the app shell. User guide:
+[user/06-running-kiseki.md](user/06-running-kiseki.md) "On the network:
+API tokens".
+
+As section 3, with these details:
+
+| aspect | as built |
+|---|---|
+| token | 32 bytes read from `/dev/urandom`, 64 lowercase hex characters; printed once on stdout by `token add` (the note on stderr does not repeat it) |
+| file | `<data>/tokens`, a comment line then `NAME TOKEN` per line; written whole (a 0600 file beside it, renamed into place; the data directory created 0700 if missing); a token is exactly 64 hex characters (what `token add` prints) and a name is 1 to 64 of `A-Z a-z 0-9 . _ -` but not a token's shape (64 hex characters: a reversed `TOKEN NAME` line cannot load as a name and put a secret in the log); a malformed line, a name twice, a file over 64 KiB or one group or others may access is refused, with a message naming the line and never a token. Only a regular file is opened (a FIFO there is refused, not waited on). `token add` and `token remove` refuse a refused file too (they do not fix its mode) and hold an exclusive lock on `.<data>/tokens.lock` for the whole read-modify-write, so two verbs at once cannot lose an update or write a removed token back |
+| `token` verbs | `kiseki-printer --config FILE [--data DIR] token add NAME / list / remove NAME`; the config is not loaded (only its file name, for the default data directory); exit 0, 1 on an error, 64 on a usage error; `add` refuses an existing name (remove it first) |
+| when required | the TCP port's bound address is not loopback (`0.0.0.0`, `::`, a LAN address), or `--require-token` (daemon only); the start check runs before the daemon spawns (no bring-up), on the address as given (resolved), and `server::start` checks the bound address again. A one-shot with `--listen` off loopback follows the same rule on its data directory (a private temporary one has no tokens) |
+| what needs it | every path under `/api/` but `/api/auth`, `/api/login`, `/api/logout`. Everything else is the web app's files (or `404`), served without a token |
+| the check | once per connection, on its request head (at most 16 KiB, one 2 s deadline for the whole head read): `Authorization: Bearer` first, then the `kiseki_token_<port>` cookie, compared in constant time against every token (no early exit). The messages of an open WebSocket are not checked again, so an authenticated client's `estop` costs nothing more than before |
+| refused | a fixed `401 Unauthorized` with `WWW-Authenticate: Bearer realm="kiseki"` and a fixed `{code: "unauthorized", ...}` body, after reading at most the request head: no WebSocket upgrade (the core never sees the connection), no upload body read, no per-request allocation beyond the head buffer. A refused connection holds one of the 64 connection places for at most the 2 s head wait: the peek and the rest of the head read share one deadline, so the socket's own 5 s read timeout does not extend it. A connection that sends nothing is served (or refused) within the same deadline |
+| login | `POST /api/login`, body `{"token": "..."}` of at most 1 KiB with a `Content-Length` (`413` otherwise, unread), the Origin rule (`403`); `204` and `Set-Cookie: kiseki_token_<port>=<token>; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000` (the name carries the bound port, so two daemons on one host keep separate cookies). **No `Secure` attribute**: there is no TLS, and a `Secure` cookie would never be sent over plain HTTP. `POST /api/logout` (Origin rule) answers `204` with the cookie cleared (`Max-Age=0`). `GET /api/auth` answers `{required, ok, name}` for the request's own credentials |
+| log | `info` "token NAME logged in from ADDR" at each login; refusals (a request without a valid token, a login with an unknown one) as one `warn` "api: refused ... (N refused since the last note; ...)" at most once a minute per server; a file change as `info` "api tokens: N usable; no longer valid: NAMES (K connections closed)", a refused file as `error`. A token file error also goes to the daemon's stderr (the journal) once per change, since the people who need it are logged out of the web page. No event carries a token |
+| reload, revoke | the watcher thread looks at the file's inode, size, mode and times once a second and reads it again on a change (a `chmod` alone counts); SIGHUP wakes it at once (beside the config reload), and the wake-up is a flag under the mutex, so shutdown never waits a whole poll. Every connection is registered with the name of the token it was opened with (once: the log counts one socket as one connection); names no longer valid (removed, their token changed, every name when the file is refused) have their connections closed at once. A connection is tagged and then checked a second time, so a reload between its check and its tag still closes it. A file that fails to parse (an editor between truncate and write) keeps the tokens last read and is logged once: it revokes nothing; only a mode error stops every token. The revocation test wakes the watcher with a reload request, so it asserts no real-clock poll |
+| Unix socket | unchanged: never a token |
+| web | `GET /api/auth` at page load; the login form replaces the page while `required && !ok`; "Log out" in the bar while logged in. A browser does not see the status of a refused WebSocket handshake, so the control and calibration pages ask `/api/auth` again after every closed or failed connection (the socket's backoff bounds how often); an upload answered `401` does the same. Only a `404` (a server without the path) means no login is needed: a `5xx` or a failed request keeps the last known status (the login form is never hidden wrongly), shows "Cannot reach the daemon." and asks again with the same backoff. The login form says in one line that without a token the page cannot stop the printer, and names the power switch and `kiseki-cli estop`. A server without `/api/auth` (`kiseki-monitor --web`) needs no login. The page never holds the token after the login request |
+
+**No emergency stop without a token**: built as proposed (section 3,
+marked PROPOSED there), with the login form's line on how to stop without
+one. It awaits the user's confirmation; should the user prefer otherwise,
+the change is to let `/api/estop`-style paths answer an unauthenticated
+emergency stop, which this build does not do.
+
+Not built here: the monitor paths (section 4, slice 5, ksk-nqme: the same
+check applies to them when they come); a TCP mode for `kiseki-cli`;
+token expiry, scopes, rate limiting (section 3: none).
+
+Tests: `crates/kiseki-printer/tests/token.rs` (in-process servers on real
+sockets, a config-error daemon on the real clock, one fixture printer in
+virtual time): start refused off loopback without a token store, with an
+empty file, on loopback with `--require-token`, with a mode-0644 file
+(message without the token); `401` on the WebSocket (no token, a wrong
+one, a cut one, a wrong cookie, a Basic header) with no client reaching
+the core, on an upload announcing 100 MB (answered at once, nothing
+written), on another `/api/` path; the placeholder page and `/api/auth`
+open; Bearer opens the WebSocket and the upload; a valid token with a
+foreign Origin still `403`; the Unix socket untouched; one refusal note
+for seven refusals and no token in any event; the login (wrong token,
+bad body, foreign Origin, oversized body, the exact cookie, `/api/auth`
+with it, the WebSocket with it, logout); loopback without
+`--require-token`; removing a token closes its WebSocket (and not
+another's) and is logged as one connection; a token added after a reload
+request works at once; a refused request whose head is cut short, and a
+connection that sends nothing, are answered within the head wait; a token
+file that stops being accepted reaches the daemon's stderr; an `estop`
+over an authenticated WebSocket halts a daemon in virtual
+time; the binary's `token add/list/remove` (mode 0600, the token only on
+stdout, exit codes) and a daemon on `0.0.0.0` without a token exiting
+before it binds anything. Unit tests in `auth.rs` (verbs, concurrent
+adds keeping every token, file mode, malformed lines, a reversed line, a
+FIFO, a parse failure keeping the tokens last read, the wake-up flag,
+refresh, constant-time compare, `Debug` without the token),
+`kiseki-httpd` (`PeekedHead`), `main.rs` (verb parsing, when a token is
+required). Web (vitest): the login store against a fake daemon (only a
+`404` means no login; a `5xx` keeps the status and is retried after the
+backoff), the login form (jsdom, the no-emergency-stop line), the control
+view asking again after a `401` upload and a lost socket; the fixture's
+`auth` and `login` shapes in `schema-check.ts`.

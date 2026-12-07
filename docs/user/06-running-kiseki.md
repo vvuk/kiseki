@@ -39,6 +39,7 @@ To run Kiseki as a service, adapt the systemd user unit in
 | `--listen ADDR:PORT` | the address for the web pages, the WebSocket API and uploads | `127.0.0.1:8780` |
 | `--no-listen` | do not open a TCP port | |
 | `--allow-origin ORIGIN` | a further web origin that may connect; repeatable | none |
+| `--require-token` | require an API token on a loopback port too (see [Access](#access)) | only off loopback |
 | `--static DIR` | the built web pages | `web/dist` |
 | `--data DIR` | the data directory; G-code files are in `DIR/gcode/` | `$XDG_DATA_HOME/kiseki/<printer>/` |
 | `--telemetry[=PATH\|ADDR:PORT]` | publish telemetry for `kiseki-monitor` | off |
@@ -53,7 +54,7 @@ for the one-shot commands; see [Other commands](07-other-commands.md#options).
 |---|---|
 | SIGINT (Ctrl-C), SIGTERM | Cancel a running job and shut down: heaters off, devices halted, **motors released**. A second signal exits at once. |
 | SIGUSR1 | Emergency stop. The program keeps running. This works even when no client can connect. |
-| SIGHUP | Reload the config. |
+| SIGHUP | Reload the config, and read the token file again. |
 
 The exit code is 0, or 70 if an internal error stopped the program. In
 that case the printer was halted and the emergency stop stays latched.
@@ -859,13 +860,92 @@ The Unix socket can be opened only by its owner.
 The TCP port listens on loopback by default. **Any local user can open it
 and control the printer**, so on a shared computer use `--no-listen`.
 
-`--listen` with another address exposes the printer to the network
-**without authentication**. Use an ssh port forward instead.
-
 A web page may connect only from the address it reaches the printer on
 (`http://127.0.0.1:8780` or `http://localhost:8780`) or from an origin
 named with `--allow-origin`. You need `--allow-origin` for a host name
-such as `http://printer.local:8780` and for a forwarded port.
+such as `http://printer.local:8780` and for a forwarded port. A token does
+not lift this rule.
+
+### On the network: API tokens
+
+`--listen` with an address that is not loopback (`0.0.0.0:8780`, a LAN
+address) puts the printer on the network. There, **every request under
+`/api/` needs an API token**: the WebSocket, uploads, the login paths
+excepted. Without one the daemon answers `401` and nothing else: no
+connection, no upload, no state, **no emergency stop**. The web pages'
+own files (which hold no printer data) are served without a token, so a
+browser can show the login form.
+
+The daemon **refuses to start** on such an address without a token:
+
+```text
+kiseki-printer: --listen 0.0.0.0:8780: an API token is required here: no API tokens: create one with `kiseki-printer token add NAME` (.../tokens)
+```
+
+Make one token per device or person, so each can be removed alone:
+
+```sh
+kiseki-printer --config printer.kdl token add laptop    # prints the token once
+kiseki-printer --config printer.kdl token list          # names only
+kiseki-printer --config printer.kdl token remove laptop
+```
+
+The tokens are in `tokens` in the data directory (`--data`, default
+`$XDG_DATA_HOME/kiseki/<printer>/`), one `NAME TOKEN` per line, mode
+0600. The commands work whether or not the daemon runs, and take a lock,
+so two `token` commands at the same moment cannot lose one of them. A
+token is exactly 64 hex characters, what `token add` prints; a name has
+1 to 64 of `A-Z a-z 0-9 . _ -` and may not look like a token (64 hex
+characters, so a reversed `TOKEN NAME` line is refused instead of putting
+a secret in the log). A file that the group or others may read is
+refused, and then no token works until you run `chmod 600` on it. A file
+that no longer parses (an editor half-way through writing it, say) keeps
+the tokens last read: only a wrong mode stops every token. `token add`
+shows the token only once; if you lose it, remove it and add a new one.
+
+A running daemon reads the file again within a second of a change, and at
+SIGHUP. A new token works at once. **Removing a token closes every
+connection that was opened with it**, and the browsers that hold it see
+the login form again.
+
+Using a token:
+
+* **A browser** opens `http://<printer>:8780/`, gets the login form and
+  pastes the token. The browser keeps it as a cookie (`HttpOnly`,
+  `SameSite=Strict`, one year; its name includes the port, so two daemons
+  on one host do not log each other out) and sends it with every request;
+  the page itself never holds it. "Log out" in the bar forgets it in that
+  browser only. While the form is shown the page cannot stop the printer;
+  the form says so and names the power switch and `kiseki-cli estop`.
+* **Other clients** send `Authorization: Bearer TOKEN` with every request,
+  the WebSocket handshake included:
+
+  ```sh
+  curl -H "Authorization: Bearer $TOKEN" -T part.gcode http://printer:8780/api/files/part.gcode
+  ```
+
+* `kiseki-cli` uses the Unix socket, which never needs a token; from
+  another computer use it over ssh.
+
+`--require-token` asks for a token on a loopback port too, for a daemon
+behind a reverse proxy on the same host.
+
+**What a token protects against.** The daemon is meant for a trusted
+home or workshop network. A token stops accidents and casual access: a
+page or script aimed at the wrong printer, someone else on the network
+opening the printer's address. **There is no TLS**: the token and
+everything else travel in clear text, so anyone who can watch the
+network traffic can read and reuse it. Where that matters, keep the
+daemon on loopback and reach it through `ssh -L 8780:127.0.0.1:8780
+printer-host`, or through a TLS reverse proxy on the printer host with
+`--require-token`.
+
+The log notes each login (`token laptop logged in from 192.168.1.30`) and,
+at most once a minute, refused requests; it never shows a token. A token
+file that stops being accepted while the daemon runs (a wrong mode, a
+file that no longer parses) is also written to the daemon's stderr, so
+`journalctl -u kiseki-printer` shows it even while every browser is
+logged out.
 
 ## Scripting
 

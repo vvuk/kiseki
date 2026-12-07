@@ -78,6 +78,9 @@ export interface Handlers {
   note(n: Notification): void;
   /** `link`, `attempt` or `retryAt` changed. */
   change(): void;
+  /** The connection closed or could not be opened (a refused token among
+   *  the reasons: a browser does not see the handshake's status). */
+  closed?(): void;
 }
 
 interface Pending {
@@ -104,7 +107,10 @@ export class ApiClient {
           const msg = parseMessage(data);
           if (msg) this.receive(msg);
         },
-        close: () => this.failPending('the connection to the daemon was lost'),
+        close: () => {
+          this.failPending('the connection to the daemon was lost');
+          this.handlers.closed?.();
+        },
         change: () => this.handlers.change(),
       },
       url,

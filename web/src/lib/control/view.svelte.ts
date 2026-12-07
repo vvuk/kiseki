@@ -8,6 +8,7 @@
 import { ApiClient, ApiFailure, apiProblem, type Handlers, type Link } from '../api/client';
 import { jobStatus, NO_OBJECTS, ObjectStore, type Objects, type Want } from '../api/objects';
 import { FILES_PATH, MAX_UPLOAD } from '../api/types';
+import { auth } from '../auth.svelte';
 import type { ApiError, ConsoleEntry, Event, FileInfo, GcodeOffsetState, Hello, JobObj, JobObjectsResult, JobStatus, Method, Methods, Notification, UploadResult } from '../api/types';
 
 /** What an upload sends: `fetch` in the page, a fake in tests. */
@@ -90,11 +91,13 @@ export class ControlView {
   constructor(
     make: (h: Handlers) => ApiClient = (h) => new ApiClient(h),
     private putFile: Put = put,
+    private authLost: () => void = () => auth.lost(),
   ) {
     this.client = make({
       hello: (h) => this.onHello(h),
       note: (n) => this.onNote(n),
       change: () => this.onChange(),
+      closed: () => this.authLost(),
     });
     this.store = new ObjectStore(
       (m, p) => this.client.call(m, p),
@@ -403,6 +406,8 @@ export class ControlView {
       const r = await this.putFile(FILES_PATH + encodeURIComponent(name), file);
       const text = await r.text();
       if (!r.ok) {
+        // The token was removed or the cookie is gone: the login follows.
+        if (r.status === 401) this.authLost();
         let why = `HTTP ${r.status}`;
         try {
           const e = JSON.parse(text) as ApiError;

@@ -33,6 +33,7 @@ import type {
   Summary,
   ToolheadObj,
 } from '../api/types';
+import { auth } from '../auth.svelte';
 
 export type Axis = 'x' | 'y';
 export const AXES: readonly Axis[] = ['x', 'y'];
@@ -245,7 +246,10 @@ export class ResonanceView {
   /** The results are still to be read on this connection. */
   private unread = false;
 
-  constructor(make: (h: Handlers) => ApiClient = (h) => new ApiClient(h)) {
+  constructor(
+    make: (h: Handlers) => ApiClient = (h) => new ApiClient(h),
+    private authLost: () => void = () => auth.lost(),
+  ) {
     this.client = make({
       hello: (h) => this.onHello(h),
       note: (n) => this.onNote(n),
@@ -257,6 +261,7 @@ export class ResonanceView {
           this.store.disconnect();
         }
       },
+      closed: () => this.authLost(),
     });
     this.store = new ObjectStore(
       (m, p) => this.client.call(m, p),
@@ -279,6 +284,22 @@ export class ResonanceView {
 
   get linked(): boolean {
     return this.link === 'open' && !this.problem;
+  }
+
+  /** The values shown are current: the connection is open and the
+   *  store's subscription is live and not refused. */
+  get live(): boolean {
+    // `current` first: the store's own fields are not reactive.
+    return this.current && this.link === 'open' && this.store.live && this.store.error === null;
+  }
+
+  /** Why the values are not current (`null` when they are): reconnecting,
+   *  updating after a re-subscribe, or the subscription refused. */
+  get staleWhy(): string | null {
+    if (this.live) return null;
+    if (this.link !== 'open') return 'reconnecting to the daemon';
+    if (this.store.error) return this.store.error;
+    return 'waiting for the current values';
   }
 
   /** A measurement runs on the daemon (from any client). */
