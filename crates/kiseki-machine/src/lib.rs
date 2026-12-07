@@ -39,6 +39,7 @@ pub mod mesh;
 pub mod neopixel;
 pub use mesh::{BedMesh, MeshArea, MeshEvent, MeshReadout, MeshRegion, MeshStats, mesh_region};
 pub mod eddy_probe;
+pub mod excite;
 pub mod heater;
 pub mod peripherals;
 pub mod planner;

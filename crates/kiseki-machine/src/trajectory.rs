@@ -575,6 +575,49 @@ impl MotorGen {
         Ok(())
     }
 
+    /// Add the samples `ka..kb` of an ideal trajectory that is one cubic
+    /// over them, `q` referenced one sample before (`q.k0 == ka - 1`), with
+    /// merging and the cubic fit off: any open segment is emitted first, then
+    /// the samples become segments of at most `max_chunk` (and
+    /// `MAX_CUBIC_DURATION`) samples, each anchored to end on the ideal as
+    /// every segment is. The last one stays open (closed by [`Self::close`],
+    /// the queue's half-horizon rule or [`Self::close_at_rest`]). The
+    /// resonance excitation's path (`crate::excite`): one segment per piece.
+    pub(crate) fn add_cubic(&mut self, ka: u64, kb: u64, q: Quad) -> Result<(), GenError> {
+        if ka == 0 || q.k0 != ka - 1 {
+            return Err(GenError(format!(
+                "cubic piece referenced at sample {} for samples from {ka}",
+                q.k0
+            )));
+        }
+        self.close()?;
+        let chunk = u64::from(self.max_chunk.min(MAX_CUBIC_DURATION)).max(1);
+        let mut k = ka;
+        while k < kb {
+            let take = (kb - k).min(chunk);
+            let c = q.shifted(k - 1);
+            self.open = Some(Open {
+                k_first: k,
+                n: take,
+                quad: Quad {
+                    k0: k - 1,
+                    a0: c[0],
+                    a1: c[1],
+                    a2: c[2],
+                    a3: c[3],
+                },
+                end_ideal: q.at(k + take - 1),
+                parts: vec![(q, k, k + take - 1)],
+                start: raw_f64(self.tail),
+            });
+            k += take;
+            if k < kb {
+                self.close()?;
+            }
+        }
+        Ok(())
+    }
+
     /// Largest position step at a corner left inside a segment, µsteps
     /// ("Corners" in the module docs).
     pub fn kink_tolerance(&self) -> f64 {
