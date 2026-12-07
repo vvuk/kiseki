@@ -247,13 +247,11 @@ the end. It may not exceed the motors' `run-current`. However homing ends,
 `run-current` is restored. If the restore fails the machine faults; after
 `recover` it then needs a `reload` before the motors can be enabled.
 
-Z has two restrictions. They date from when changing either setting
-switched the motors off for a moment, which could let the bed or gantry
-drop; the current and the chopper now change with the motors kept on, and
-the restrictions are to be lifted:
-
-* `current=` is not accepted on Z.
-* The Z stepper must be in `driver-mode "stealthchop"`.
+Z homes sensorlessly like X and Y, in either `driver-mode` and with or
+without `current=`: the current and the chopper change with the motors
+kept on. Only if a driver write fails part way is that motor switched off
+at once, and the machine faults, so a Z axis without a brake can drop in
+that rare case, as after any fault.
 
 **Finding a threshold.** `STALLGUARD_TUNE AXIS=X` moves the axis at the
 homing speed and current, reads the driver's StallGuard value during the

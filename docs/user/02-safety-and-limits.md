@@ -46,6 +46,8 @@ it yourself. Motors are released:
 * 5 s after the host dies,
 * when flashing,
 * 10 minutes after a fault (`faulted-release-timeout`).
+* at once, the one motor concerned, when a driver setting change fails
+  part way (homing, `STALLGUARD_TUNE`); the machine faults.
 
 With the host-loss timeout turned off (`host-loss-timeout "off"`), motors
 hold until the next host connects. Any bring-up then releases them.

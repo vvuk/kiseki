@@ -267,6 +267,59 @@ fn eddy_probe_point_value_and_never_below_the_lift() {
     sim.stop();
 }
 
+/// Z homing with `xy-position` moves X/Y there (switch and sensorless
+/// path alike, `move_to_homing_xy`), so an open eddy calibration session
+/// refuses it before any motion, as any X/Y-moving operation
+/// (ksk-cibe delta review D1). Ender fixture with Z on its switch and the
+/// probe's calibration point away from the Z homing point.
+#[test]
+fn z_homing_at_xy_position_is_refused_while_a_calibration_session_is_open() {
+    let cfg = ender("session-home-z", |mut t| {
+        // `probing` and `bed-mesh` want the eddy probe as the Z endstop.
+        for block in ["\nprobing {", "\nbed-mesh {"] {
+            let i = t.find(block).unwrap();
+            let j = i + t[i..].find("\n}\n").unwrap() + 2;
+            t.replace_range(i..j, "");
+        }
+        t.replace(
+            "endstop eddy-probe=\"eddy\"",
+            "endstop \"main:Z-STOP\" trigger=\"high\"",
+        )
+        .replace(
+            "    offset x=0 y=0 ",
+            "    calibration-xy 60 60\n    offset x=0 y=0 ",
+        )
+    });
+    assert!(cfg.axis(Axis::Z).eddy_probe.is_none());
+    assert_eq!(
+        cfg.axis(Axis::Z).homing.as_ref().unwrap().xy,
+        Some((117.5, 117.5))
+    );
+    let (m, sim) = bring_up(
+        &cfg,
+        &so([30.0, 25.0, 12.0], [0.0; 3], BedSurface::default()),
+    );
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    m.eddy_probe_calibrate_start().unwrap();
+    let before = sim.motor_steps();
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    assert!(
+        matches!(&e, MachineError::Refused(s) if s.contains("calibration session is open")),
+        "{e}"
+    );
+    assert_no_motion(&sim, &before, "session");
+    m.eddy_probe_calibrate_abort();
+    // Without the session Z homes (at the homing point).
+    m.home(&[Axis::Z]).unwrap();
+    let th = sim.toolhead();
+    assert!(
+        (th[0] - 117.5).abs() < 0.1 && (th[1] - 117.5).abs() < 0.1,
+        "{th:?}"
+    );
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
 fn assert_no_motion(sim: &SimPrinter, before: &[i64], what: &str) {
     assert_eq!(sim.motor_steps(), before, "{what}: moved");
 }

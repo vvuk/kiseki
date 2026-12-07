@@ -291,6 +291,30 @@ impl Inner {
         Ok(())
     }
 
+    /// Z with `xy-position`: move X/Y there at the current Z (no Z hop)
+    /// before anything of the Z homing itself, so Z homes over the chosen
+    /// point (`STALLGUARD_TUNE` tunes Z in place, without it). Shared by the
+    /// switch and the sensorless path; X and Y must be homed
+    /// ([`Inner::validate_homing`] refuses otherwise, and the move is
+    /// checked against the X/Y limits as any toolhead move). Nothing for
+    /// X, Y or a Z without `xy-position`.
+    pub(crate) fn move_to_homing_xy(
+        &mut self,
+        axis: Axis,
+        h: &kiseki_config::HomingConfig,
+        moved: &mut bool,
+    ) -> Result<(), MachineError> {
+        if let (Axis::Z, Some((x, y))) = (axis, h.xy) {
+            let cur = self.toolhead();
+            let v = self.cfg.kinematics.max_velocity;
+            let homed = self.homed;
+            self.move_toolhead(cur, [x, y, cur[2]], v, None, homed)?;
+            *moved = true;
+            self.abort_point(axis)?;
+        }
+        Ok(())
+    }
+
     /// Abort check between homing stages (nothing is moving).
     pub(crate) fn abort_point(&mut self, axis: Axis) -> Result<(), MachineError> {
         self.abort_check(&format!("homing {axis}"))
@@ -324,14 +348,7 @@ impl Inner {
             .homing
             .clone()
             .ok_or_else(|| self.homing_err(axis, "the axis has no `homing` in the config"))?;
-        if let (Axis::Z, Some((x, y))) = (axis, h.xy) {
-            let cur = self.toolhead();
-            let k = cfg.kinematics;
-            let homed = self.homed;
-            self.move_toolhead(cur, [x, y, cur[2]], k.max_velocity, None, homed)?;
-            *moved = true;
-            self.abort_point(axis)?;
-        }
+        self.move_to_homing_xy(axis, &h, moved)?;
         let (es, _, mut triggered) = self
             .endstop_state(axis)?
             .ok_or_else(|| self.homing_err(axis, "no endstop"))?;

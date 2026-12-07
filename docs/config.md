@@ -375,23 +375,22 @@ above 0 (and at most 10), at most each axis motor's `max-current` and the
 TMC2209's limit for its sense resistor, and every motor of the axis needs
 a TMC2209 on UART. It may not be above any axis motor's `run-current`:
 StallGuard needs no more current to see the stall, and a higher current
-only makes the axis hit its end harder (equal is accepted). It is refused
-on a Z stall axis (bean ksk-cibe): until ksk-k5sd every motor of the axis
-was released for the current change and again for the restore after the
-axis is marked homed, and a Z axis carries the bed or gantry, which can
-drop while its motors are unpowered. Since ksk-k5sd nothing is released
-(the current changes with the motor enabled); the refusal stays until
-ksk-cibe lifts it (user decision 2026-12-06: lift it once ksk-k5sd
-lands).
+only makes the axis hit its end harder (equal is accepted).
 
-For the same reason `stall=` on Z is refused when its stepper prints in
-`driver-mode "spreadcycle"`, with or without `current=` (bean ksk-cibe,
-2026-12-06): that one motor is released for the switch to StealthChop and
-again for the switch back after Z is homed (until ksk-k5sd; now the
-switch keeps the motor enabled, and ksk-cibe lifts this refusal too). A Z
-stall stepper in `driver-mode "stealthchop"` without `current=` is
-accepted: its StallGuard settings are part of the bring-up setup, so the
-homing changes nothing.
+A Z axis may home sensorlessly like X and Y, with a DIAG stepper in
+either `driver-mode` and with or without `current=` (bean ksk-cibe; the
+user lifted the refusals on 2026-12-06). With `xy-position` it homes
+there (X and Y homed first), as with a switch. The homing changes the
+chopper and the current with
+every motor kept enabled (ksk-k5sd; [tmc2209.md](tmc2209.md) "Changing the
+drive of an enabled motor"), so the bed or gantry stays held. One rare
+failure path remains, handled as any driver fault (user decision
+2026-12-07): a register write
+of that change that is lost or fails after the first write leaves the
+driver between two settings, so that one motor is released at once and
+the machine faults (every motor is then released after
+`faulted-release-timeout`, as on any fault). On a Z axis that drops when
+unpowered, the bed or gantry can fall in that case.
 
 Errors:
 
@@ -409,10 +408,8 @@ Errors:
 * an acceleration distance of the homing move (`speed^2 / (2 accel)`) not
   below `2 x retract` (the early-stall back-off).
 * `current=` not above 0, above an axis motor's `run-current`,
-  `max-current` or its TMC2209's limit, with a motor of the axis that has
-  no TMC2209 on UART, or on the Z axis;
-* `stall=` on the Z axis with a stepper in `driver-mode "spreadcycle"`
-  (it would be released for the chopper switch).
+  `max-current` or its TMC2209's limit, or with a motor of the axis that
+  has no TMC2209 on UART.
 
 ```kdl
 device "main" board="btt-octopus-v1.1-h723" { link "usb" id="..."; jumper "MOTOR0-DIAG" on; }

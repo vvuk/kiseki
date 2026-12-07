@@ -10,6 +10,10 @@
 //! host's choice for reads, and the device refuses register writes on a
 //! moving motor; no motor is released for any of it, ksk-k5sd):
 //!
+//! 0. Z with `xy-position` (X and Y homed, checked before any motion):
+//!    right after the DIAG check of step 1 (a refusal, nothing moved),
+//!    X/Y move there at the current Z, as on the switch path
+//!    ([`Inner::move_to_homing_xy`]); steps 2 to 5 run at that point.
 //! 1. DIAG must read inactive at standstill (StallGuard is gated off below
 //!    the TCOOLTHRS velocity, so an active line is a driver error, wiring
 //!    or polarity): otherwise a homing error, nothing moves.
@@ -79,6 +83,9 @@ impl Inner {
                 es.name
             )));
         }
+        // Z with `xy-position`: to the homing point first, as the switch
+        // path does, so the drivers are set up (and Z approaches) there.
+        self.move_to_homing_xy(axis, &h, moved)?;
         let label = format!("homing {axis}");
         self.with_stall_drive(axis, &st, &label, |me| {
             me.home_stall_inner(axis, &st, &h, es.device, es.index, moved)

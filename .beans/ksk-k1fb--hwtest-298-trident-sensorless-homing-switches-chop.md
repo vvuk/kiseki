@@ -3,8 +3,9 @@
 title: 'hwtest 298: Trident: sensorless homing switches chopper and current without releasing the belt motors'
 status: todo
 type: task
+priority: normal
 created_at: 2026-12-07T06:13:39Z
-updated_at: 2026-12-07T06:13:39Z
+updated_at: 2026-12-07T08:54:27Z
 parent: ksk-2l99
 blocked_by:
     - ksk-kd6v
@@ -23,3 +24,6 @@ Implementation: ksk-k5sd
     4. After the homings: `kiseki-device driver status 0` and `1` (daemon stopped, motors still enabled before the host-loss timeout): stealth flag clear (SpreadCycle), CS_ACTUAL 6 with CHOPCONF vsense 0 (`driver read M chopconf`, bit 17) as in hwtest 275 step 3.
     5. StallGuard after the release-free switch: each homing in steps 1-2 must end with one approach (`kiseki-cli home` reports one approach, no "before the move reached its speed"), and the knock at the end is soft (homing current).
 - **Expected:** ENABLE of M1/M2 never goes inactive during a homing (no trigger); X reading unchanged within 0.02 mm after each Y homing and the Y homings repeat within 0.02 mm; no jump at the switch or restore; drivers back in SpreadCycle at the run current. A jump that remains (at the knock rather than at the restore) belongs to ksk-k5sd's other candidate (belt wind-up before DIAG): record where it happens.
+
+
+**Scope note (ksk-cibe):** sensorless homing on Z (a SpreadCycle DIAG stepper and current= on Z) is accepted by the config since ksk-cibe and runs the same retune code (with_stall_drive, set_homing_drive, tmc2209::retune_motor) as X and Y; this test's X/Y result stands for it. The Trident homes Z on its probe, so no Z sensorless homing is run here; a machine that homes Z sensorlessly would repeat step 1 on Z (ENABLE of every Z motor never inactive, bed or gantry does not move at the switch or the restore). Simulator: z_homes_sensorless_with_a_homing_current_and_never_releases_a_z_motor (crates/kiseki-machine/tests/sensorless.rs).

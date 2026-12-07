@@ -983,3 +983,225 @@ fn a_poor_clock_on_the_stall_device_is_a_refusal_not_a_fault() {
     drop(m);
     sim.stop();
 }
+
+/// Motor indices of z-front-left, z-rear, z-front-right on the Manta (M3,
+/// M4, M5).
+const Z: [usize; 3] = [2, 3, 4];
+
+/// ksk-cibe: Z homed sensorless on z-rear's DIAG, a SpreadCycle stepper,
+/// with `current=0.3` (run current 0.6 A): every Z motor runs at the homing
+/// current for the approach, z-rear in StealthChop, and all three are back
+/// at the run current, z-rear in SpreadCycle, afterwards; no Z motor is
+/// ever released (sampled through the homing and counted), so the bed
+/// cannot drop.
+#[test]
+fn z_homes_sensorless_with_a_homing_current_and_never_releases_a_z_motor() {
+    let cfg = sensorless_z_config();
+    let st = cfg.axis(Axis::Z).stall.clone().unwrap();
+    assert_eq!(cfg.steppers[st.stepper].name, "z-rear");
+    assert_eq!(st.current, Some(0.3));
+    assert_eq!(cfg.axis(Axis::Z).homing.as_ref().unwrap().xy, Some(Z_XY));
+    for (&i, name) in Z.iter().zip(["z-front-left", "z-rear", "z-front-right"]) {
+        let s = cfg.steppers.iter().find(|s| s.name == name).unwrap();
+        assert_eq!(usize::from(s.motor.index), i, "{name}");
+    }
+    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    // X/Y homing leaves the toolhead away from `xy-position`.
+    let th = sim.toolhead();
+    assert!(
+        (th[0] - Z_XY.0).abs() > 10.0 || (th[1] - Z_XY.1).abs() > 10.0,
+        "{th:?}"
+    );
+    let rear = Z[1];
+    {
+        let g = gconf_writes(&sim, rear);
+        assert_eq!(g.len(), 1, "bring-up only: {g:x?}");
+        assert!(g[0] & SPREAD != 0, "z-rear prints in SpreadCycle");
+    }
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let (r, enabled, during, xy_at_setup) = std::thread::scope(|s| {
+        let clk = m.clock();
+        let (done, mm) = (&done, &m);
+        let h = clk
+            .spawn_scoped(s, "home", move || {
+                let r = mm.home(&[Axis::Z]);
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+                r
+            })
+            .unwrap();
+        // ENABLE of every Z motor sampled through the homing, and the
+        // drive of each seen while the bed moves at the homing current.
+        let mut all = true;
+        let mut during: Option<ZApproach> = None;
+        let mut xy_at_setup = None;
+        let z0 = sim.toolhead()[2];
+        for _ in 0..40_000 {
+            if done.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            let o = sim.device(0).outputs();
+            all &= Z.iter().all(|&i| o.enabled[i]);
+            // z-rear's switch to StealthChop: where the toolhead stands
+            // when the drivers are set up for the homing.
+            if xy_at_setup.is_none() && gconf_writes(&sim, rear).len() > 1 {
+                xy_at_setup = Some(sim.toolhead());
+            }
+            if during.is_none() && z0 - sim.toolhead()[2] > 5.0 {
+                during = Some((
+                    Z.iter()
+                        .map(|&i| (amps(&sim, i), actual_amps(&sim, i)))
+                        .collect(),
+                    sim.toolhead(),
+                ));
+            }
+            clk.sleep(std::time::Duration::from_millis(5));
+        }
+        (h.join().unwrap(), all, during, xy_at_setup)
+    });
+    let reps = r.unwrap();
+    assert_eq!(reps.len(), 1);
+    assert!(enabled, "a Z motor was seen released");
+    let (during, th_during) = during.expect("sampled mid-approach");
+    // ksk-cibe review 1: Z homes at `xy-position`, as on the switch path;
+    // the drivers are set up there, the approach runs there.
+    let at_xy = |th: [f64; 3], what: &str| {
+        assert!(
+            (th[0] - Z_XY.0).abs() < 0.1 && (th[1] - Z_XY.1).abs() < 0.1,
+            "{what} at {th:?}, not at xy-position {Z_XY:?}"
+        );
+    };
+    at_xy(xy_at_setup.expect("setup seen"), "drivers set up");
+    at_xy(th_during, "Z approach");
+    at_xy(sim.toolhead(), "Z homed");
+    // Sense resistor 0.11 Ohm on the Z modules, as on the belts.
+    for (&i, (set, driven)) in Z.iter().zip(during) {
+        assert_amps(set, 0.3, &format!("Z motor {i} set during the approach"));
+        assert_amps(
+            driven,
+            0.3,
+            &format!("Z motor {i} driven during the approach"),
+        );
+    }
+    assert!(m.homed()[2]);
+    assert!(sim.truths().iter().any(|t| t.axis == Axis::Z));
+    for i in Z {
+        assert_eq!(releases(&sim, i), 0, "Z motor {i} never released");
+        assert!(sim.device(0).outputs().enabled[i], "Z motor {i} enabled");
+        assert_amps(
+            amps(&sim, i),
+            0.6,
+            &format!("Z motor {i} back at run current"),
+        );
+        assert_amps(actual_amps(&sim, i), 0.6, &format!("Z motor {i} driven at"));
+    }
+    // z-rear: switched to StealthChop for the approach and back.
+    let g = gconf_writes(&sim, rear);
+    assert_eq!(
+        g.iter().map(|v| v & SPREAD == 0).collect::<Vec<_>>(),
+        [false, true, false],
+        "{g:x?}"
+    );
+    // The other Z motors keep SpreadCycle: GCONF not rewritten.
+    assert_eq!(gconf_writes(&sim, Z[0]).len(), 1);
+    assert_eq!(gconf_writes(&sim, Z[2]).len(), 1);
+    assert_eq!(m.state(), State::Ready);
+    drop(m);
+    sim.stop();
+}
+
+/// A halt (emergency stop) during the sensorless Z approach: the homing
+/// ends Faulted, every Z motor stays enabled (never released, so the bed
+/// cannot drop) and is back at its run current, z-rear in SpreadCycle.
+#[test]
+fn halt_during_the_sensorless_z_approach_keeps_every_z_motor_enabled() {
+    let cfg = sensorless_z_config();
+    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let z0 = sim.toolhead()[2];
+    let (r, mid) = home_and(&m, Axis::Z, std::time::Duration::ZERO, || {
+        // Wait until the bed is moving at the homing current, then halt.
+        let mut mid = false;
+        for _ in 0..20_000 {
+            if z0 - sim.toolhead()[2] > 5.0 {
+                mid = true;
+                break;
+            }
+            m.clock().sleep(std::time::Duration::from_millis(5));
+        }
+        m.halt("test halt");
+        mid
+    });
+    assert!(mid, "the approach was not seen");
+    assert!(r.is_err());
+    assert!(matches!(m.state(), State::Faulted(_)));
+    for i in Z {
+        assert_eq!(releases(&sim, i), 0, "Z motor {i} never released");
+        assert!(sim.device(0).outputs().enabled[i], "Z motor {i} enabled");
+        assert_amps(amps(&sim, i), 0.6, &format!("Z motor {i} restored"));
+    }
+    assert!(gconf_writes(&sim, Z[1]).last().unwrap() & SPREAD != 0);
+    drop(m);
+    sim.stop();
+}
+
+/// `STALLGUARD_TUNE AXIS=Z` tunes in place (user decision 2026-12-07): it
+/// never moves X/Y to the Z homing point, with X/Y unhomed or homed, and
+/// releases no Z motor.
+#[test]
+fn stall_tune_on_z_does_not_move_x_or_y() {
+    let cfg = sensorless_z_config();
+    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
+    let before = sim.toolhead();
+    m.stall_tune(Axis::Z, Some(20.0)).unwrap();
+    let th = sim.toolhead();
+    assert_eq!(
+        (th[0], th[1]),
+        (before[0], before[1]),
+        "X/Y unhomed: {th:?}"
+    );
+    assert!(
+        (th[2] - before[2] - 20.0).abs() < 0.1,
+        "Z moved 20 mm up: {th:?}"
+    );
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let before = sim.toolhead();
+    assert!((before[0] - Z_XY.0).abs() > 10.0 || (before[1] - Z_XY.1).abs() > 10.0);
+    m.stall_tune(Axis::Z, Some(20.0)).unwrap();
+    let th = sim.toolhead();
+    assert_eq!((th[0], th[1]), (before[0], before[1]), "X/Y homed: {th:?}");
+    for i in Z {
+        assert_eq!(releases(&sim, i), 0, "Z motor {i} never released");
+    }
+    drop(m);
+    sim.stop();
+}
+
+/// Set and driven amps of each Z motor, and the toolhead, mid-approach.
+type ZApproach = (Vec<(f64, f64)>, [f64; 3]);
+
+/// `xy-position` of Z in the Trident config.
+const Z_XY: (f64, f64) = (150.0, 100.0);
+
+/// The Trident with Z homed sensorless on z-rear's DIAG (SpreadCycle),
+/// `current=0.3`, one approach at 12 mm/s; z-tilt, bed mesh and the
+/// probe offset removed (they refuse a sensorless Z).
+fn sensorless_z_config() -> kiseki_config::PrinterConfig {
+    let mut t = trident_text()
+        .replace("jumper \"M4-DIAG\" off", "jumper \"M4-DIAG\" on")
+        .replace(
+            "endstop \"tool:ENDSTOP-PB6\" trigger=\"high\"",
+            "endstop stall=\"z-rear\" threshold=50 current=0.3",
+        )
+        .replace(
+            "speed 5\n        second-speed 2\n        retract 3",
+            "speed 12\n        retract 3",
+        )
+        .replace("    probe-offset x=0 y=0\n", "");
+    for block in ["\nz-tilt {", "\nbed-mesh {"] {
+        let i = t.find(block).unwrap();
+        let j = i + t[i..].find("\n}\n").unwrap() + 2;
+        t.replace_range(i..j, "");
+    }
+    config_text("sensorless-z", &t)
+}

@@ -183,6 +183,13 @@ history at revision `d90c92ab`.
 - Driver current and chopper may be changed on an enabled motor at
   standstill (no release); driver register writes are still refused while
   the motor moves (user, 2026-12-06).
+- Sensorless homing on Z is accepted like on X and Y (a SpreadCycle DIAG
+  stepper, `current=`): the two config refusals are lifted, since the
+  homing keeps the motors enabled (user, 2026-12-06).
+- A driver change on a Z motor (sensorless homing's chopper or current)
+  that fails after its first register write releases that motor and
+  faults the machine, as any driver fault; a Z that drops unpowered can
+  fall then (user, 2026-12-07).
 
 ## Safety: heaters
 

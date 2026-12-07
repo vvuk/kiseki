@@ -203,7 +203,7 @@ the first layer height while it prints ("babystepping").
 | `BED_MESH_CALIBRATE` | `MESH_MIN=<x>,<y> MESH_MAX=<x>,<y>` | Probe only that rectangle. |
 | `BED_MESH_CALIBRATE` | `ADAPTIVE=1`, `ADAPTIVE_MARGIN=<mm>` | Probe only the area of the running print. |
 | `BED_MESH_CLEAR` | | Drop the mesh. |
-| `STALLGUARD_TUNE` | `AXIS=X\|Y\|Z`, `DISTANCE=<mm>` | Measure StallGuard readings to find a sensorless homing threshold. `DISTANCE` is required on an unhomed axis. |
+| `STALLGUARD_TUNE` | `AXIS=X\|Y\|Z`, `DISTANCE=<mm>` | Measure StallGuard readings to find a sensorless homing threshold. `DISTANCE` is required on an unhomed axis. `AXIS=Z` tunes in place: only Z moves, X/Y stay where they are. |
 | `FORCE_MOVE` | `X=` `Y=` `Z=` (relative mm), `SPEED=<mm/s>` | Move without any limit check, homed or not. The moved axes become unhomed. `SPEED` defaults to 5. |
 
 Homing, Z tilt and the bed mesh are described in

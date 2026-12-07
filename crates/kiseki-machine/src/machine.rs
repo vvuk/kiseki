@@ -2919,7 +2919,14 @@ impl Machine {
             v.dedup();
             v
         };
-        g.eddy_probe_refuse_xy("home", axes.iter().any(|a| *a != Axis::Z))?;
+        // Z with `xy-position` moves X/Y there first (`move_to_homing_xy`).
+        let z_xy = g
+            .cfg
+            .axis(Axis::Z)
+            .homing
+            .as_ref()
+            .is_some_and(|h| h.xy.is_some());
+        g.eddy_probe_refuse_xy("home", axes.iter().any(|a| *a != Axis::Z || z_xy))?;
         let mut out = Vec::new();
         self.forget_tail();
         for a in axes {
