@@ -22,6 +22,16 @@
 # nextest runs every test in its own process, test binaries in parallel.
 # It does not run doc-tests: `cargo test --workspace --doc` does.
 
+# 0.9.123: the table form of `experimental` below; wrapper scripts need
+# 0.9.98 and `relative-to = "workspace-root"` 0.9.99. An older nextest stops
+# here with a version error (exit 92) instead of an unknown-feature error.
+nextest-version = { required = "0.9.123" }
+
+# Wrapper scripts (experimental in nextest): the serial step's machine-wide
+# lock, scripts.wrapper.realtime-lock below.
+[experimental]
+wrapper-scripts = true
+
 [profile.default]
 # The slowest tests, by name. Keep this list in step with the table in
 # docs/development.md "Slow tests"; a test belongs here when it takes more
@@ -97,6 +107,27 @@ default-filter = """
     | (package(kiseki-printer) & binary(real_device))
 """
 test-threads = 1
+# slow-timeout is the default profile's (60 s, killed after 300 s), and it
+# includes the time a test waits for the machine-wide lock below; the
+# wrapper gives up waiting after 240 s with a message saying so.
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+# Every test of the serial step runs under scripts/realtime-lock.sh, which
+# holds an exclusive flock on /tmp/kiseki-realtime-<uid>.lock for that one
+# test, so serial steps started from different workspaces never run two of
+# these tests at the same moment (docs/development.md "Checks"). Only when
+# running (run-wrapper): listing takes no lock. The default and gate
+# profiles have no wrapper.
+[[profile.realtime.scripts]]
+filter = 'all()'
+run-wrapper = 'realtime-lock'
+
+[scripts.wrapper.realtime-lock]
+command = { command-line = "scripts/realtime-lock.sh", relative-to = "workspace-root" }
+# With the aarch64 runner (scripts/remote-run.sh) the lock is taken on this
+# machine and the runner runs inside it; without this nextest would drop
+# the runner.
+target-runner = "within-wrapper"
 
 # Tests that run in real time over ptys, sockets or the real binary: one at
 # a time among themselves. This does not keep them away from the rest of the

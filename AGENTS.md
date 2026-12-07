@@ -232,7 +232,7 @@ Start with `docs/decisions.md` (what is decided and what is open) and
 
 ## Checks
 
-Tests run under `cargo-nextest` (`cargo install cargo-nextest --locked`;
+Tests run under `cargo-nextest` (`cargo install cargo-nextest --locked`, 0.9.123 or newer;
 `.config/nextest.toml`). Details: `docs/development.md`.
 
 Host workspace:

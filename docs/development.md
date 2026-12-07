@@ -22,7 +22,8 @@ cargo test -p kiseki-machine --features sim -- --nocapture   # machine on the si
 The three test commands are aliases (`.cargo/config.toml`) for
 `cargo nextest run --workspace` with the profiles `default`, `gate` and
 `realtime` of `.config/nextest.toml` (`cargo install cargo-nextest
---locked`, once per machine). nextest runs each test in its own process
+--locked`, once per machine; 0.9.123 or newer, see "The machine-wide
+lock"). nextest runs each test in its own process
 and the test binaries in parallel; the real-time tests (ptys, sockets, the
 real binary) are in a group that runs one at a time among themselves; a
 test still running after 300 s is killed and fails. Every test not marked
@@ -42,6 +43,65 @@ the load average (`uptime`) and the failure output in the test's flake bean
 (ksk-74xx or ksk-g92r). If other work was loading the machine, run the step
 once more when it is quiet; a failure on a quiet machine stands. The tests
 are listed in "Slow tests" below.
+
+**The machine-wide lock.** Inside one invocation `test-threads = 1` keeps
+the step's tests apart; across invocations (two agents in two workspaces
+running the step at once) a lock does. Every test of the `realtime`
+profile runs under the nextest wrapper script `scripts/realtime-lock.sh`
+(experimental nextest wrapper scripts, `[experimental]` in
+`.config/nextest.toml`; nextest 0.9.123 or newer is required, an older one
+stops with a version error). The wrapper holds an exclusive `flock` on
+`/tmp/kiseki-realtime-<uid>.lock` (`<uid>` from `id -u`) for that one test
+and releases it when the test process exits, so two steps started at once
+interleave test by test and never run two of these tests at the same
+moment. Only running takes the lock: `cargo nextest list` does not, and
+`default` and `gate` have no wrapper.
+
+- *Why that path:* it is the same for every workspace and agent of a user
+  whatever their environment (`$XDG_RUNTIME_DIR` is unset outside a login
+  session, for example under cron or some sandboxes, and a fallback would
+  split the lock in two), it is outside every
+  workspace, `target/` and `~/.cache`, and `/tmp` always exists. The lock
+  is per user: two users on one machine do not wait for each other, and
+  another user cannot hold yours. A sandbox with a private `/tmp` does not
+  share it with processes outside the sandbox.
+- *A wait* prints, in the test's output,
+  `realtime-lock: HH:MM:SS waiting for /tmp/kiseki-realtime-1000.lock ...`
+  and then `... got the lock`. nextest shows a passing test's output only
+  with `--no-capture`; a failing one's always. The wait counts as the test's
+  time: its duration in the PASS line includes it, and nextest's 60 s SLOW
+  report and 300 s kill include it. The wrapper gives up after 240 s,
+  prints `gave up after 240 s waiting for ...; the test did not run` and
+  fails the test (exit 75); a wait that runs out never passes. One run of
+  the step takes about 41 s and its longest test about 22 s, so the longest
+  test still finishes under the 300 s kill after a full wait. Waiters are
+  not served in the order they came (`flock` is not first-come-first-served):
+  two steps at once alternate test by test, but with three or more a test
+  can lose the lock each time it is released and run out of the 240 s even
+  though the other steps' work would fit in it. Such a failure says nothing
+  about the test: rerun the step when fewer steps are queued. (A test that
+  itself exited with status 75 would also be reported as "gave up"; no
+  Rust test does, a panic exits 101.)
+- *A stuck or stale holder:* the lock is held by the `flock` process that
+  runs the test (the test is its child) and is released when the test
+  exits or is killed; the test runs with the lock's descriptor closed, so a
+  process the test leaves behind does not hold it, and a lock file left in
+  `/tmp` holds nothing. If a step keeps waiting,
+  `fuser -v /tmp/kiseki-realtime-$(id -u).lock` (or `lsof`) names the
+  waiting and holding processes, all of them `flock`. The holder's child is
+  the test: `ps -o pid,args --ppid <flock pid>` shows the test binary and
+  its test name, `ps -o pid,args -p $(ps -o ppid= -p <flock pid>)` the
+  wrapper, and `ls -l /proc/<flock pid>/cwd` the crate directory, and so the
+  workspace, it runs in.
+  Let it finish, or kill that step (nextest stops the whole process group,
+  `flock` included).
+- *Failures of the wrapper* fail the test, never pass it: `flock` missing
+  or the lock file not creatable print a `realtime-lock:` line and exit 1.
+  The test's exit status passes through (a test killed by a signal shows as
+  exit 128 + the signal number rather than by the signal's name).
+- *What the lock does not do:* it keeps serial steps apart from each other
+  only. It does not protect the step from the load of builds and parallel
+  test runs in other workspaces; "run it on its own" above still holds.
 
 `cargo test` still works and runs everything, one binary after another
 (vcan tests skip if `vcan0` is absent either way). One test or binary:
@@ -549,7 +609,8 @@ KISEKI_REMOTE_HOST=bigfoot cargo test --target aarch64-unknown-linux-gnu -p kise
 
 For nextest, build an archive here and run it there; the host then needs
 the `cargo-nextest` binary (a prebuilt aarch64 Linux release from
-nexte.st, copied to `~/kiseki/` for example; it runs without cargo).
+nexte.st, 0.9.123 or newer, copied to `~/kiseki/` for example; it runs
+without cargo).
 Turn debug info off: with it the whole workspace archives to 2.2 GB, without
 it to 236 MB (`-p` keeps it smaller still):
 
@@ -564,7 +625,10 @@ rsync target/kiseki-tests-aarch64.tar.zst bigfoot:kiseki/
 ```
 
 Tests that read files of the source tree (configs, fixtures) need those
-files under the remapped workspace (rsync the tree without `target/`);
+files under the remapped workspace (rsync the tree without `target/`;
+nextest reads `.config/nextest.toml` from there). The serial step
+(`--profile realtime`) there also needs `scripts/` in that tree and
+`flock` on the host, which then holds the lock itself;
 tests built with absolute `CARGO_MANIFEST_DIR` paths see this machine's
 paths and fail there. Only the archive build has been checked here; no test
 has been run on the CM5.

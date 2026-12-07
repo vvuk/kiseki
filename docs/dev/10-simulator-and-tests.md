@@ -124,7 +124,9 @@ nextest runs these one at a time among themselves (the `realtime` test
 group in `.config/nextest.toml`), except those with absolute latency
 bounds: `realtime.rs`, `real_device.rs` and two of the `triggered_links.rs`
 tests run only in the serial step `cargo test-realtime` (profile
-`realtime`, one test at a time, nothing else of the suite running;
+`realtime`, one test at a time, nothing else of the suite running; a
+per-user machine-wide lock taken by a nextest wrapper keeps two serial
+steps from different workspaces apart too, but not from other load;
 [development](../development.md) "Checks").
 
 ### Where the tests are
