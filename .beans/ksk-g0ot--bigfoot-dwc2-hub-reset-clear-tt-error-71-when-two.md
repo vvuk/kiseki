@@ -82,3 +82,7 @@ The toolhead's energised state is not needed. Motion on the Manta plus traffic t
 ## 2026-12-07 15:42-15:44: newer candleLight firmware (user flashed it): still storms
 
 Same test as the one that stormed within seconds (Manta-only config, `kiseki-device --can can0 clock` loop, about 520 CAN frames/s, homing then the stall runs, no capture). Storm at 15:44:15 during Y #3 (about 18 stalls, 90 s of CAN traffic; before: about 11 s), hub reset 15:44:22, both devices back. One run each, so the later onset may be chance. The adapter firmware update does not fix it. Raw: ~/proj/kiseki-docs/bench-results/trident-sensorless-1/88-newcandle-cantraffic-rep.txt.
+
+## 2026-12-07 15:48-15:50: new, shorter USB cable on the adapter: still storms
+
+The user replaced the adapter's USB cable (the old one long and coiled under the Manta) with a shorter one routed away from everything. Same test (Manta-only, CAN clock loop about 520 frames/s, homing, stall runs, no capture): storm during Y #6 (about 21 stalls, 103 s). The cable and its routing are not the cause. Storm points so far: X #15, Y #11, Y return #13, Y #3, Y #6, and once right after homing. Raw: ~/proj/kiseki-docs/bench-results/trident-sensorless-1/90-newcable-rep1.txt.
