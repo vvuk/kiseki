@@ -874,7 +874,7 @@ fn run(o: Opts) -> Result<i32, String> {
         if let Some(p) = pacer {
             let _ = p.join();
         }
-        return Ok(code);
+        return Ok(oneshot::exit_code_after_shutdown(code, &sigs));
     }
     let srv = server::start(
         &daemon.handle(),

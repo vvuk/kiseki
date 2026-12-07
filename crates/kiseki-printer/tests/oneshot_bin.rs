@@ -5,7 +5,7 @@
 //! The real `kiseki-printer` binary as a one-shot (`--sim`, binaries
 //! slice 1): exit codes, the `print` alias, `exec` stopping at the first
 //! error, nothing listening and nothing left behind with two runs in
-//! parallel, and the first and second SIGINT. Real processes: every wait
+//! parallel, and the first and second stop signal. Real processes: every wait
 //! is bounded, and a child is killed whatever happens.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(clippy::disallowed_methods)] // real processes in real time
@@ -333,9 +333,28 @@ fn kill(pid: u32, sig: &str) {
     assert!(st.success(), "kill {sig} {pid}");
 }
 
-/// Start `run` paced, wait for the job to be running, send SIGINT `n`
-/// times; the exit code.
-fn interrupted(n: usize) -> (Output, Dir) {
+/// Start `run` paced, wait for the job to be running, send `sigs` (one
+/// stop, or two at once); the output.
+///
+/// Two stops go to a process frozen by SIGSTOP and SIGCONT delivers them
+/// together: both are pending at once, so the second is counted right
+/// after the first. Sent one after the other, a loaded machine could let
+/// the cancel end the job between them, and signal-hook's iterator merges
+/// a repeat of the same signal it has not yet read (two SIGINTs counted
+/// as one), both giving 130 (ksk-b3cn). Two pending SIGINTs merge in the
+/// kernel too, so the second stop is a SIGTERM, which the one-shot counts
+/// as SIGINT.
+///
+/// This makes 131 very likely, not certain: the signal thread still
+/// handles the two stops one after the other, and the run loop polls the
+/// count every 100 ms of daemon time. A 130 from the two-stop case means
+/// the signal thread was held off after the first stop for the whole
+/// cancel, the end of the job and the shutdown (seconds), not that the
+/// second stop was lost. The test only sees the count (exit code and the
+/// `signal: emergency stop` line, printed before the halt is sent): the
+/// halt itself has no output in the one-shot, so a broken halt path would
+/// not fail it (ksk-zmla).
+fn interrupted(sigs: &[&str]) -> (Output, Dir) {
     let (tmp, rt) = (Dir::new("tmp"), Dir::new("rt"));
     let small = root().join("configs/printers/small-print.gcode");
     let mut p = Proc::new(&mut cmd(
@@ -363,10 +382,15 @@ fn interrupted(n: usize) -> (Output, Dir) {
             break;
         }
     }
-    // Back to back: the second must come before the cancel has ended
-    // the run.
-    for _ in 0..n {
-        kill(p.id(), "-INT");
+    let frozen = sigs.len() > 1;
+    if frozen {
+        kill(p.id(), "-STOP");
+    }
+    for s in sigs {
+        kill(p.id(), s);
+    }
+    if frozen {
+        kill(p.id(), "-CONT");
     }
     let o = finish(p, 60);
     let mut rest: Vec<String> = rx.try_iter().collect();
@@ -379,15 +403,22 @@ fn interrupted(n: usize) -> (Output, Dir) {
 
 #[test]
 fn a_first_sigint_cancels_with_130_a_second_halts_with_131() {
-    let (o, _rt) = interrupted(1);
+    let (o, _rt) = interrupted(&["-INT"]);
     assert_eq!(o.status.code(), Some(130), "{}", text(&o));
     assert!(
         String::from_utf8_lossy(&o.stdout).contains("job cancelled"),
         "{}",
         text(&o)
     );
-    let (o, _rt) = interrupted(2);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!err.contains("signal: emergency stop"), "{}", text(&o));
+    // The second stop arrives while the first is still unhandled, so
+    // before the cancel can have ended the job.
+    let (o, _rt) = interrupted(&["-INT", "-TERM"]);
     assert_eq!(o.status.code(), Some(131), "{}", text(&o));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("signal: stopping cleanly"), "{}", text(&o));
+    assert!(err.contains("signal: emergency stop"), "{}", text(&o));
 }
 
 /// `exec --file FILE --stats` (binaries slice 2): one batch, the

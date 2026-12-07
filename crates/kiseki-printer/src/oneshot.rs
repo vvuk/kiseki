@@ -250,6 +250,22 @@ pub fn run_job(
     }
 }
 
+/// The exit code once the daemon has shut down: a second stop counted
+/// after the command had already ended with [`EXIT_SIGNAL`] (during or
+/// after the shutdown) exits [`EXIT_HALTED`] as any second stop does.
+/// Every other code stands. 131 here means two stops were counted, not
+/// that an emergency stop was executed: a halt sent after
+/// `Daemon::shutdown` reaches devices that are already halted, heaters
+/// off and motors released. A stop after this read still prints
+/// `signal: emergency stop` and the process exits 130.
+pub fn exit_code_after_shutdown(code: i32, sig: &Signals) -> i32 {
+    if code == EXIT_SIGNAL && sig.stops() >= 2 {
+        EXIT_HALTED
+    } else {
+        code
+    }
+}
+
 fn is_final(state: &str) -> bool {
     matches!(state, "done" | "cancelled" | "failed")
 }
@@ -441,6 +457,26 @@ pub fn split_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A second stop during the shutdown (after the cancel ended the job
+    /// with 130) sent the emergency stop: 131. One stop leaves 130, and
+    /// codes other than 130 stand (ksk-b3cn).
+    #[test]
+    fn a_second_stop_during_the_shutdown_turns_130_into_131() {
+        let sig = Signals::default();
+        assert_eq!(exit_code_after_shutdown(EXIT_OK, &sig), EXIT_OK);
+        sig.stop();
+        assert_eq!(exit_code_after_shutdown(EXIT_SIGNAL, &sig), EXIT_SIGNAL);
+        sig.stop();
+        assert_eq!(exit_code_after_shutdown(EXIT_SIGNAL, &sig), EXIT_HALTED);
+        assert_eq!(exit_code_after_shutdown(EXIT_HALTED, &sig), EXIT_HALTED);
+        assert_eq!(exit_code_after_shutdown(EXIT_OK, &sig), EXIT_OK);
+        assert_eq!(exit_code_after_shutdown(EXIT_FAILED, &sig), EXIT_FAILED);
+        assert_eq!(
+            exit_code_after_shutdown(EXIT_THREAD_FAILED, &sig),
+            EXIT_THREAD_FAILED
+        );
+    }
 
     #[test]
     fn exec_arguments_are_one_line_each_and_read_stdin() {

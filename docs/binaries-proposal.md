@@ -391,7 +391,11 @@ SIGUSR1; the loops look at `Signals` every 100 ms of the daemon's clock and
 send `job.cancel` (`run`) or `queue.clear` + `machine.abort` (`exec`) on
 the first. A third SIGINT/SIGTERM exits at once (131, no shutdown path; the
 devices' host-loss timeout is the backstop). A signal during bring-up lets
-it finish, then the run ends through the shutdown path with 130/131.
+it finish, then the run ends through the shutdown path with 130/131. A second
+stop that arrives during or after the shutdown also exits 131 when it was
+counted before the exit code is read (ksk-b3cn); its emergency stop then
+reaches devices the shutdown has already halted, so 131 means two stops
+were counted, not that a halt was still needed.
 
 Differences from sections 2 and 3 (smaller options taken; DECIDED by the
 user 2026-12-03, `docs/decisions.md` "Host binaries"):

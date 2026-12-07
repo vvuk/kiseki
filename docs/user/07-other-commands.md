@@ -70,7 +70,7 @@ Options go before the command.
 | 64 | Usage error. |
 | 70 | An internal error; the machine was halted. |
 | 130 | Ctrl-C or SIGTERM: the job was cancelled, or the line was aborted. |
-| 131 | A second Ctrl-C or SIGTERM: emergency stop. |
+| 131 | A second Ctrl-C or SIGTERM: emergency stop. Also when a second stop comes during or after the shutdown and was counted: its halt then reaches devices already halted. |
 
 SIGUSR1 is an emergency stop.
 
