@@ -1369,10 +1369,12 @@ fn oblique_slope_trident_mirrored_offset() {
 ///    homed) is lifted blind once, by homing's lift (4 mm).
 /// 2. `G28` again: stopped again further on; Z is not lifted blind a
 ///    second time (at most one blind lift until Z homes), the message says
-///    how to raise it.
+///    how to raise it, and to raise it before homing all axes.
 /// 3. `G28 X Y`, the bed raised under the coil, `G28 Z`: the coil reads
 ///    near before the move, the lift it would need is refused, nothing
-///    moves.
+///    moves. A bare `G28` then: X and Y home, Z is refused, every axis is
+///    unhomed and the message says so ("Z did not move", not "nothing
+///    moved").
 /// 4. A flat bed: `G28 Z` homes; after a release, a new stop lifts again
 ///    (the count starts afresh once Z has homed).
 ///
@@ -1422,6 +1424,15 @@ fn guard_stop_in_g28_unhomes_every_axis_and_lifts_an_unhomed_z_blind_once() {
         "{e}"
     );
     assert!(s_has(&e, "FORCE_MOVE Z=<mm>"), "{e}");
+    // Delta review finding 1: Z was not lifted, so the closing advice
+    // raises Z before it homes X/Y (which the guard does not watch).
+    let s = e.to_string();
+    assert!(
+        !s.contains("X, Y and Z are not homed: home all axes"),
+        "{s}"
+    );
+    let raise = s.rfind("raise Z first").expect(&s);
+    assert!(raise < s.rfind("home all axes (G28)").unwrap(), "{s}");
     assert_eq!(m.homed(), [false, false, false]);
     assert!((sim.toolhead()[2] - z1).abs() < 1e-6);
     assert!(sim.min_nozzle_gap() > 0.3, "{}", sim.min_nozzle_gap());
@@ -1432,11 +1443,44 @@ fn guard_stop_in_g28_unhomes_every_axis_and_lifts_an_unhomed_z_blind_once() {
     let before = sim.motor_steps();
     let e = m.home(&[Axis::Z]).unwrap_err();
     println!("3: {e}");
+    assert!(matches!(e, MachineError::Refused(_)), "{e:?}");
     assert!(s_has(&e, "it is not lifted blind again"), "{e}");
-    assert!(s_has(&e, "nothing moved"), "{e}");
+    assert!(s_has(&e, "Z did not move"), "{e}");
+    assert!(!s_has(&e, "nothing moved"), "{e}");
+    // Review finding 4 of ksk-ipvt: X and Y stay homed, so homing Z alone
+    // is the advice.
+    assert!(s_has(&e, "reads well above the bed, then home Z"), "{e}");
+    assert!(!s_has(&e, "home all axes"), "{e}");
     assert_eq!(sim.motor_steps(), before);
     assert_eq!(m.homed(), [true, true, false]);
     assert!((sim.toolhead()[2] - z1).abs() < 1e-6);
+    // 3b. Delta review finding 3: a bare `G28` homes X and Y first, then
+    // refuses Z: the message must not say nothing moved, and says every
+    // axis is unhomed. A flat bed 1 mm under the nozzle and the coil.
+    sim.set_bed_tilt([1.0 - z1, 0.0, 0.0]);
+    let e = m.home(&[]).unwrap_err();
+    println!("3b: {e}");
+    assert!(
+        matches!(e, MachineError::Homing { axis: Axis::Z, .. }),
+        "{e:?}"
+    );
+    assert!(s_has(&e, "Z did not move"), "{e}");
+    assert!(!s_has(&e, "nothing moved"), "{e}");
+    assert!(s_has(&e, "every axis is unhomed"), "{e}");
+    // Review finding 4 of ksk-ipvt: every axis is unhomed, so `G28 Z`
+    // would be refused for X and Y: the advice homes all axes.
+    assert!(
+        s_has(&e, "reads well above the bed, then home all axes (G28)"),
+        "{e}"
+    );
+    assert!(!s_has(&e, "then home Z"), "{e}");
+    assert_eq!(m.homed(), [false, false, false]);
+    assert!((sim.toolhead()[2] - z1).abs() < 1e-6);
+    // Following it: `G28 Z` alone is refused (X and Y unhomed); a bare
+    // `G28` is what works (after raising Z, step 4).
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    assert!(s_has(&e, "home X and Y first"), "{e}");
+    m.home(&[Axis::X, Axis::Y]).unwrap();
     // 4.
     sim.set_bed_tilt([0.0; 3]);
     m.home(&[Axis::Z]).unwrap();
@@ -1454,6 +1498,58 @@ fn guard_stop_in_g28_unhomes_every_axis_and_lifts_an_unhomed_z_blind_once() {
     assert!(s_has(&e, "Z lifted by 4 mm (Z not homed)"), "{e}");
     assert!((sim.toolhead()[2] - z2 - 4.0).abs() < 0.01);
     assert!(sim.min_nozzle_gap() > 0.3, "{}", sim.min_nozzle_gap());
+    drop(m);
+    sim.stop();
+}
+
+/// Delta review finding 2 of ksk-hmok: the blind lift before eddy Z
+/// homing's move counts before it runs, so an abort part way through it
+/// uses it up. The Ender, Z not homed, the coil about 1 mm over a flat bed
+/// at the X/Y home corner: `G28 Z` lifts blind, an abort 1 mm into the lift
+/// faults the machine; after `M999` and `G28 X Y`, with the bed near the
+/// coil again, `G28 Z` is refused with no Z motion (before the fix it
+/// lifted blind a second time).
+#[test]
+fn an_aborted_blind_lift_before_the_homing_move_still_counts() {
+    let cfg = config("ender3-skr-mini-eddy.kdl");
+    let (m, sim) = bring_up(&cfg, &sim_opts([100.0, 10.0, 3.0]));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let z0 = sim.toolhead()[2];
+    // gap = z + c: the bed 1 mm under the coil (and the nozzle).
+    sim.set_bed_tilt([1.0 - z0, 0.0, 0.0]);
+    let r = std::thread::scope(|s| {
+        let h = m
+            .clock()
+            .spawn_scoped(s, "aborter", || {
+                for _ in 0..30_000 {
+                    if sim.toolhead()[2] > z0 + 1.0 {
+                        m.abort();
+                        return;
+                    }
+                    m.clock().sleep(Duration::from_millis(1));
+                }
+                panic!("the blind lift never started");
+            })
+            .unwrap();
+        let r = m.home(&[Axis::Z]);
+        h.join().unwrap();
+        r
+    });
+    println!("aborted: {r:?}");
+    assert!(matches!(r, Err(MachineError::Faulted(_))), "{r:?}");
+    let z1 = sim.toolhead()[2];
+    assert!(z1 > z0 + 1.0 && z1 < z0 + 4.0, "{z0} -> {z1}");
+    m.recover().unwrap();
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let z1 = sim.toolhead()[2];
+    sim.set_bed_tilt([1.0 - z1, 0.0, 0.0]);
+    let before = sim.motor_steps();
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    println!("again: {e}");
+    assert!(matches!(e, MachineError::Refused(_)), "{e:?}");
+    assert!(s_has(&e, "it is not lifted blind again"), "{e}");
+    assert_eq!(sim.motor_steps(), before);
+    assert!((sim.toolhead()[2] - z1).abs() < 1e-6);
     drop(m);
     sim.stop();
 }

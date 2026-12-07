@@ -2946,12 +2946,22 @@ impl Machine {
                     return Err(match e {
                         // A later axis refused after an earlier one moved:
                         // not a refusal any more.
-                        MachineError::Refused(m) => MachineError::Homing {
-                            axis: a,
-                            msg: format!(
-                                "{m} (after an earlier axis of this homing had moved: every axis is unhomed)"
-                            ),
-                        },
+                        MachineError::Refused(m) => {
+                            // Its advice homes Z alone, which needs X and
+                            // Y homed: every axis here.
+                            let m = match m.strip_suffix(crate::guard::GUARD_RAISE_Z_ADVICE) {
+                                Some(head) => {
+                                    format!("{head}{}", crate::guard::GUARD_RAISE_Z_ADVICE_ALL)
+                                }
+                                None => m,
+                            };
+                            MachineError::Homing {
+                                axis: a,
+                                msg: format!(
+                                    "{m} (after an earlier axis of this homing had moved: every axis is unhomed)"
+                                ),
+                            }
+                        }
                         e => e,
                     });
                 }

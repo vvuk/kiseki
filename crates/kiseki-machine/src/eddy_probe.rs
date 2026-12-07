@@ -1535,16 +1535,21 @@ impl Inner {
             // Z homes (`Inner::guard_blind_lift`).
             let blind = !self.homed[2];
             if blind && self.guard_blind_lift {
-                return Err(self.homing_error(format!(
-                    "the eddy probe reads near the bed (within the travel guard height {g:.2} mm + {} mm, {m0}) before the move to the Z `xy-position`, and Z is not homed and was already lifted blind once by the travel guard since it was last homed: it is not lifted blind again (its height is unknown); nothing moved. {}",
+                // A refusal: Z did not move. In a `G28` after X and Y
+                // homed, `Machine::home` turns it into a homing failure
+                // that says every axis is unhomed.
+                return Err(MachineError::Refused(format!(
+                    "the eddy probe reads near the bed (within the travel guard height {g:.2} mm + {} mm, {m0}) before the move to the Z `xy-position`, and Z is not homed and was already lifted blind once by the travel guard since it was last homed: it is not lifted blind again (its height is unknown); Z did not move. {}",
                     kiseki_config::probing::GUARD_MARGIN,
                     crate::guard::GUARD_RAISE_Z_ADVICE
                 )));
             }
-            self.eddy_probe_lift(lift, self.homed[2], h)?;
             if blind {
+                // Counted before the move, so an abort or fault part way
+                // still uses it up (as the lift after a stop).
                 self.guard_blind_lift = true;
             }
+            self.eddy_probe_lift(lift, self.homed[2], h)?;
             *moved = true;
             let (m2, now2) = self.eddy_probe_height_now()?;
             if close(now2) {

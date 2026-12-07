@@ -85,9 +85,54 @@ pub const GUARD_LIFT_MARGIN: f64 = 1.0;
 /// again ([`Inner::guard_blind_lift`]).
 pub(crate) const GUARD_RAISE_Z_ADVICE: &str = "Raise Z yourself (`FORCE_MOVE Z=<mm>`, or by hand with the motors released) until `eddy probe` reads well above the bed, then home Z";
 
+/// [`GUARD_RAISE_Z_ADVICE`] where every axis is unhomed: the refusal of a
+/// second blind lift in a bare `G28` after X and Y had homed
+/// (`Machine::home`), where `G28 Z` alone would be refused for X and Y.
+pub(crate) const GUARD_RAISE_Z_ADVICE_ALL: &str = "Raise Z yourself (`FORCE_MOVE Z=<mm>`, or by hand with the motors released) until `eddy probe` reads well above the bed, then home all axes (G28)";
+
 /// Appended to a guard stop that failed `Machine::home`
-/// ([`Inner::guard_stop_unhomed_every_axis`]).
+/// ([`Inner::guard_stop_unhomed_every_axis`]), Z lifted after the stop.
 pub(crate) const GUARD_HOMING_UNHOMED: &str = "Homing failed after it had moved, so X, Y and Z are not homed: home all axes (G28) once the bed is level.";
+
+/// As [`GUARD_HOMING_UNHOMED`] when Z was not lifted after the stop: the
+/// nozzle may be a fraction of a millimetre over the bed, and X/Y homing is
+/// not guarded, so Z goes up first.
+pub(crate) const GUARD_HOMING_UNHOMED_Z_LOW: &str = "Homing failed after it had moved, so X, Y and Z are not homed, and Z was not lifted: raise Z first (`FORCE_MOVE Z=<mm>`, or by hand with the motors released) until `eddy probe` reads well above the bed, then home all axes (G28) once the bed is level.";
+
+/// What a guard stop says to do about X and Y it unhomed (`axes`, stopped
+/// at `stop_speed`); `z_lifted`: Z went up after the stop. Not lifted, the
+/// nozzle may be a fraction of a millimetre over the bed and homing X/Y is
+/// not guarded, so the advice raises Z first.
+pub(crate) fn xy_unhomed_text(axes: &[Axis], stop_speed: f64, z_lifted: bool) -> String {
+    if axes.is_empty() {
+        return String::new();
+    }
+    let names: Vec<&str> = axes
+        .iter()
+        .map(|a| if *a == Axis::X { "X" } else { "Y" })
+        .collect();
+    let first = if z_lifted {
+        ""
+    } else {
+        "raise Z first (Z was not lifted) until `eddy probe` reads well above the bed, then "
+    };
+    format!(
+        " {} stopped abruptly at {stop_speed:.0} mm/s (more than {KEEP_HOMED_SPEED} mm/s) and {} no longer homed: {first}home {}.",
+        names.join(" and "),
+        if names.len() > 1 { "are" } else { "is" },
+        names.join(" ")
+    )
+}
+
+/// The sentence a guard stop in a failed `Machine::home` gets
+/// ([`GUARD_HOMING_UNHOMED`] or [`GUARD_HOMING_UNHOMED_Z_LOW`]).
+pub(crate) fn homing_unhomed_text(z_lifted: bool) -> &'static str {
+    if z_lifted {
+        GUARD_HOMING_UNHOMED
+    } else {
+        GUARD_HOMING_UNHOMED_Z_LOW
+    }
+}
 
 /// In the message of every guard stop ([`guard_stopped`]).
 pub(crate) const GUARD_STOPPED: &str = "travel stopped by the eddy travel guard";
@@ -254,13 +299,15 @@ impl Inner {
         if !guard_stopped(&e) {
             return e;
         }
+        let mut z_lifted = false;
         if let Some(gs) = &mut self.guard_stop {
             gs.xy_homed = false;
+            z_lifted = gs.z_lifted_to.is_some();
         }
         match e {
             MachineError::Homing { axis, msg } => MachineError::Homing {
                 axis,
-                msg: format!("{msg} {GUARD_HOMING_UNHOMED}"),
+                msg: format!("{msg} {}", homing_unhomed_text(z_lifted)),
             },
             e => e,
         }
@@ -684,20 +731,7 @@ impl Inner {
             }
         };
         self.guard_stop = Some(rec.clone());
-        let homed = if unhomed.is_empty() {
-            String::new()
-        } else {
-            let axes: Vec<&str> = unhomed
-                .iter()
-                .map(|a| if *a == Axis::X { "X" } else { "Y" })
-                .collect();
-            format!(
-                " {} stopped abruptly at {stop_speed:.0} mm/s (more than {KEEP_HOMED_SPEED} mm/s) and {} no longer homed: home {}.",
-                axes.join(" and "),
-                if axes.len() > 1 { "are" } else { "is" },
-                axes.join(" ")
-            )
-        };
+        let homed = xy_unhomed_text(&unhomed, stop_speed, rec.z_lifted_to.is_some());
         let higher = match rec.bed_height {
             Some(rel) if rel >= 0.0 => format!(", {rel:.2} mm higher than at the homing point"),
             Some(rel) => format!(", {:.2} mm lower than at the homing point", -rel),
@@ -778,6 +812,38 @@ mod tests {
         // Clamped outside.
         assert_eq!(profile_speed_at(&p, -1.0), 0.0);
         assert_eq!(profile_speed_at(&p, 101.0), 0.0);
+    }
+
+    /// Review finding 1 of the ksk-hmok delta review: where Z was not
+    /// lifted after a stop, every piece of advice that homes X/Y raises Z
+    /// first; where it was, the advice is as before.
+    #[test]
+    fn advice_raises_z_first_when_z_was_not_lifted() {
+        // X/Y unhomed by a stop at speed.
+        let lifted = xy_unhomed_text(&[Axis::X, Axis::Y], 200.0, true);
+        assert_eq!(
+            lifted,
+            " X and Y stopped abruptly at 200 mm/s (more than 50 mm/s) and are no longer homed: home X Y."
+        );
+        let low = xy_unhomed_text(&[Axis::X, Axis::Y], 200.0, false);
+        assert!(
+            low.ends_with(
+                "no longer homed: raise Z first (Z was not lifted) until `eddy probe` reads well above the bed, then home X Y."
+            ),
+            "{low}"
+        );
+        let one = xy_unhomed_text(&[Axis::Y], 120.0, false);
+        assert!(one.starts_with(" Y stopped") && one.contains("is no longer homed: raise Z first"));
+        assert!(one.ends_with("then home Y."), "{one}");
+        assert_eq!(xy_unhomed_text(&[], 200.0, false), "");
+        // A failed `Machine::home`.
+        assert_eq!(homing_unhomed_text(true), GUARD_HOMING_UNHOMED);
+        let t = homing_unhomed_text(false);
+        let raise = t.find("raise Z first").unwrap();
+        let g28 = t.find("home all axes (G28)").unwrap();
+        assert!(raise < g28, "{t}");
+        assert!(t.contains("Z was not lifted"), "{t}");
+        assert!(!GUARD_HOMING_UNHOMED.contains("raise Z"));
     }
 
     #[test]
