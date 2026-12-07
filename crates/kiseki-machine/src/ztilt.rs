@@ -37,6 +37,13 @@
 //! `docs/bed-probing-proposal.md` decision 3 (b)); on a failure after a
 //! correction, the re-homing's included, Z is left unhomed and the message
 //! says which corrections stay applied.
+//!
+//! Coarse steps (`docs/ztilt-coarse-level-proposal.md`, ksk-kejx): a need
+//! over `max-correction` within `max-total-correction` and `max-skew` is
+//! corrected first in steps of at most `max-correction` along the plane's
+//! own direction, each with the nozzle parked over the pivots' centre and
+//! checked against what the declared pivots predict; then Z is homed again
+//! and the rounds above run from a fresh round 0.
 
 use crate::machine::Inner;
 use crate::planner;
@@ -238,7 +245,8 @@ impl Inner {
     ///
     /// The motors move in one move under one profile, so the bed under
     /// the parked nozzle goes linearly from where it stood to where the
-    /// correction leaves it. The load-time bound of this move with an eddy
+    /// correction leaves it (also what the coarse steps' parking over the
+    /// pivots' centre relies on, `Inner::zt_park`). The load-time bound of this move with an eddy
     /// probe (`kiseki_config::ztilt::ZTiltConfig::correction_height`,
     /// `correction_clearance_problem`) relies on that: moved one at a time,
     /// the bed outside the pivots' triangle can pass above both its start

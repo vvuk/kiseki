@@ -414,6 +414,16 @@ Trident's limits (`max-correction 2`, `max-total-correction 4`, `max-skew
 correction move needs at least 2.4); with it off they need `scan-height 5`
 and a calibration to about 6.4 mm (7 mm without a `bed-mesh`).
 
+A bed needing more than `max-correction` at a screw is levelled in
+coarse steps as long as its whole need stays within `max-total-correction`
+and `max-skew` (with three pivots that is at most two thirds of
+`max-skew` at one screw); `coarse #false` in `z-tilt` turns that off. The
+steps park the nozzle over the middle of the pivots, which must lie
+inside the X/Y limits (otherwise coarse steps are off and the config's
+description says why). If your limits allow a bed that one probing pass
+cannot read, the description says so too; such a bed is refused when you
+run it. See [chapter 6](06-running-kiseki.md#z-tilt-and-bed-mesh).
+
 With the eddy probe, measure each Z stepper's `pivot` X/Y to within a few
 mm (move the coil over each screw and read the position). After the
 corrections Z tilt re-homes from a bed shift it predicts from the pivots;

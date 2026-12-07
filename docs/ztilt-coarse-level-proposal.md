@@ -2,9 +2,11 @@
 
 Status: **DECIDED** (user, 2026-12-07, bean ksk-dscn): all seven
 decisions at the end were taken as recommended; the options not chosen
-stay recorded there. Nothing is built. Details not covered by a decision
-(the residual threshold's constants, messages, event names) remain
-PROPOSED. Builds on the eddy travel guard
+stay recorded there. **Slice 1 is built on the simulator** (ksk-kejx,
+both probe kinds; "As built: slice 1" at the end); nothing has run on
+hardware (hwtests 313, 314). Details not covered by a decision (the
+residual threshold's constants, messages, event names) were settled by
+the implementation as listed there. Builds on the eddy travel guard
 (`docs/eddy-travel-guard-proposal.md`, slices 1 to 3, built on the
 simulator) and the one bed measurement (`docs/bed-probing-proposal.md`).
 
@@ -129,9 +131,11 @@ refused:
 5. **Repeat** from 1 on the new heights (each step re-planned: errors do
    not accumulate) until `max_i |c_i| <= m`; at most `ceil(T / m) + 1`
    steps (fixture 3, real limits 3). Over the cap: refusal "the bed still
-   needs .. after N coarse steps (not a plane?)", the corrections stay
-   applied and are listed, Z unhomed (today's "could not reach the
-   tolerance" form) (the bean's point 3).
+   needs .. after N coarse steps (not a plane?)", and the steps are
+   undone with the toolhead parked, Z homed, like every other cap of the
+   coarse phase (**DECIDED**, user 2026-12-07, after the delta review's
+   D4; first proposed: the corrections stay applied, Z unhomed) (the
+   bean's point 3).
 6. **Hand-over:** shift Z's reference by `home_shift` of the run's totals
    and home Z (eddy: homed, the approach floor bounds it; switch: ordinary
    Z homing), exactly as at the end of a run today; then today's procedure
@@ -199,7 +203,9 @@ The normal rounds after the hand-over keep today's parking and `H` rule.
   `max-total-correction`, `max-skew`, the pivots, the points and the travel
   height.
 - Switch `z-tilt { coarse #false }` (decision 3, DECIDED): a need over `max-correction`
-  is then today's refusal, plus the screw turns. Default on.
+  is then today's refusal (its text and order unchanged), plus the screw
+  turns (confirmed by the user 2026-12-07 after the delta review).
+  Default on.
 - Load: a config where a bed within the caps can lie beyond what a pass
   reads (eddy: `D_cap > min(S - g, h_hi - S)` at a coil point; switch:
   `D_cap > m + 0.5`, below the descent floor) is described in the config
@@ -238,7 +244,7 @@ message.
 | `guard_false_stop_after_a_step` | a narrow raised feature (`BedSurface` bump) on a travel, tall enough to trip the guard | before a step: refusal, nothing corrected; after a step: undo, pivot hint, Z homed |
 | `fault_mid_coarse_move`, `abort_mid_coarse_move` | device fault, `Machine::abort` | `zt_skew` unknown, the next run refused until release, corrections listed, Z unhomed |
 | `step_cap_reached` | a bed that is not a plane (a twist larger than `tolerance`) | refusal after `ceil(T/m)+1` steps, corrections listed |
-| `coarse_off` | `coarse #false` | today's refusal plus the screw turns |
+| `coarse_off` | `coarse #false` | today's refusal (text and order unchanged) plus the screw turns |
 | config (`kiseki-config`) | | `D_cap` against a brute force over the gradient (three and four pivots, with and without `max-skew`); `G` off the bed: coarse off with the reason; every repo config loads unchanged |
 
 ## 9. Beds beyond the reading range within the caps (future option; not chosen, decision 1)
@@ -353,3 +359,117 @@ switch path is the one hardware can test. DECIDED: both kinds in slice 1
 
 The options not chosen above stay recorded; (b) and (c) of decision 1
 are written up in section 9 as future options (bean ksk-zfc3, deferred).
+
+## As built: slice 1 (ksk-kejx)
+
+Built as sections 2 to 8 describe, in `crates/kiseki-machine/src/ztilt.rs`
+(`z_tilt_rounds`, `zt_caps`, `zt_park`, `zt_undo_run`, `zt_rehome`),
+`crates/kiseki-config/src/ztilt.rs` (`cap_depth`, `coarse`, the load
+note) and `crates/kiseki-gcode` (the console lines). What the
+implementation settled or changed:
+
+- **Phases.** The run keeps `total` (every correction: the caps) and
+  `phase` (since Z was last homed: undo and re-homing). Before the
+  hand-over an undo restores the start (parked over `G`, as section 4);
+  after it an undo restores the hand-over's state only, in place as
+  before coarse steps existed, and the message lists the coarse steps'
+  corrections that stay applied; Z stays homed either way (the reference
+  of the last homing is valid again). Coarse steps are taken only while
+  no normal round has run and before the hand-over; a need over
+  `max-correction` after that is the old refusal.
+- **Parking** goes up first (never down) to `max(travel height, b(G) +
+  rise + 1)`, then across at that height (guarded with the eddy probe):
+  after a guard stop Z was lifted, and the undo parks from there without
+  descending first. `b(G)` is the last pass's plane at `G` plus the rise
+  of a step applied since.
+- **Eddy travels after a step at 50 mm/s** (`KEEP_HOMED_SPEED`), until
+  the hand-over (not in the proposal). With the eddy fixture at the real
+  limits and two pivots swapped, the first step tilts the bed so far that
+  the next pass's first travel meets the guard; at 200 mm/s that stop
+  unhomes X and Y and the undo could not park, leaving the step applied
+  and Z unhomed. At 50 mm/s X and Y stay homed and the undo restores the
+  start. Cost: about 12 s per coarse step on the fixture (a step with its
+  pass about 16 s of virtual time; the switch Trident about 18 s).
+- **The caps' refusal** names the turn by hand at every screw (`c_i > 0`:
+  "lower the bed there by about c_i mm", else raise) when nothing of the
+  run has moved. A cap reached after a coarse step (the bed did not
+  follow the steps exactly: each check passes up to a quarter of the step
+  plus twice `sample-tolerance`, and the caps are checked again on every
+  pass) undoes the steps with the toolhead parked, Z homed (fix round 1,
+  review finding 1), so section 3.1's "never stopped part way by a cap"
+  holds. Its message says what the steps would have done ("the steps
+  would take `z-rear` to .. mm in total" or "the Z motors .. mm apart,
+  more than max-skew"), not the advice of a refusal before moving (no
+  M84: the undo leaves the racking where the run found it; fix round 2,
+  D1). With coarse steps off (`coarse #false`, the pivots' centre out of
+  reach) and after the hand-over the checks and messages are those of a
+  run without coarse steps, in their old order (per stepper
+  `max-correction` then the total, then `max-skew`; "level it by hand
+  first"), the out-of-reach reason added where that is why; with coarse
+  steps off and nothing of the run moved, the `max-correction` refusal
+  also names the turn by hand at each screw (sections 6 and 8, user
+  2026-12-07).
+- **Changed texts with coarse steps on** (the default): before anything
+  moved, a need beyond `max-skew` or `max-total-correction` is refused as
+  "refused before moving ... turn the screws by hand", also when it is
+  within `max-correction` (fresh motors where `max-skew` is below twice
+  `max-correction`), in place of the old accumulated-racking text; the
+  motion is the same. The failed-undo texts of every run (coarse steps or
+  not) list the corrections: "(at most the corrections listed: <list>)"
+  and "the undo did not move: the corrections (<list>) stay applied",
+  where the old ones said "the corrections listed" without the list.
+- **The undo's park** is retried once after a guard stop on the way (Z
+  was lifted, X and Y stay homed at the speed after a step).
+- **The prediction check** compares, at every point, the measured change
+  against `-home_shift(pivots, moved, probe point)`; the limit is `0.25
+  max|moved| + 2 sample-tolerance`. Measured on the simulator: residuals
+  under 0.01 mm with true pivots (0.0004 on the switch Trident), about
+  0.16 mm with the rear pivot 25 mm off on a 2 mm step (passes, limit
+  0.52 to 0.54), 1.0 to 2.0 mm with left and right swapped (fails).
+- **Three pivots** cannot need 1.5 `max-correction` at a screw within the
+  caps when `max-skew` is twice `max-correction` (the corrections sum to
+  zero, so the largest need is at most two thirds of `max-skew`), so the
+  tests use about 1.3 `max-correction` (one step), and `max-correction
+  0.5` on the eddy fixture for two steps.
+- **The step cap** is a backstop: while the steps point the same way
+  the worst screw's total grows by `max-correction` per step, so
+  `max-total-correction` (checked with the whole need on every pass) ends
+  the coarse phase first, with the undo above; only steps that change
+  direction reach `ceil(T/m)+1`. Reaching it undoes the steps with the
+  toolhead parked, Z homed (user decision 2026-12-07). Test
+  `the_step_cap_undoes_steps_that_change_direction` (the switch Trident,
+  `m` 0.5, `T` 1.5, cap 4, the bed moved after each step so the rear
+  screw needs 0.6 mm the other way; `sample-tolerance 0.3` so each check
+  passes at 0.41 mm). The narrow raised feature on a travel
+  (`guard_false_stop_after_a_step`) is replaced by a bed knocked out of
+  the reading window after a step (the same failure path).
+- **Events:** `ZTiltEvent::Probed` gained `coarse_step` (the pass after
+  step `n`), new `CoarseCorrected { step, alpha, corrections }`,
+  `CoarseChecked { step, residual, limit }`, `CoarseHandover { steps,
+  rehome_correction }`; `ZTiltReport::coarse_steps`. Console: "coarse
+  step N (P % of the need, more than max-correction)", "probe pass after
+  coarse step N", "coarse step N check: ... within R mm (limit L mm)" or
+  "coarse step N check FAILED: the bed moved unlike the pivots'
+  prediction, off by R mm (limit L mm)",
+  "within max-correction after N coarse step(s); Z homed again ...",
+  "done after N coarse step(s) and M round(s)".
+- **Config:** `z-tilt { coarse #false }` (default on); coarse steps off
+  with the reason when the nozzle cannot reach `G`; the config's
+  description has a "coarse steps" line and, where a bed within the caps
+  can lie beyond one pass's reach, a note (none of the repo configs).
+  `D_cap` matches the brute force within 5e-4 relative, and the table of
+  section 2 (0.85 and 1.70) is a test.
+- **Tests:** `crates/kiseki-machine/tests/ztilt_coarse.rs` (both probe
+  kinds, plain and real limits: convergence with the nozzle at least
+  0.95 mm clear during every step, the near and far bands at 1.6 mm, both
+  sides, the caps refused before moving, swapped pivots caught by the
+  check or by the guard and undone, pivots 25 mm off converging, a pass
+  failing after a step undone, an undo after the hand-over, abort and
+  device halt mid coarse move, `coarse #false` with the old messages and
+  order, a cap reached after drifting steps undone, a fault in the
+  hand-over re-homing reported once, the nozzle's clearance through the
+  undo),
+  `crates/kiseki-config/tests/ztilt_coarse.rs`,
+  `crates/kiseki-gcode/tests/mesh.rs`
+  `trident_z_tilt_coarse_step_on_the_console`; the two older
+  "beyond max-correction" tests now run with `coarse #false`.

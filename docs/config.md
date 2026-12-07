@@ -637,6 +637,7 @@ z-tilt {
     max-correction 1               // per motor per round, mm (default 1)
     max-total-correction 2         // per motor over a run, mm (default 2)
     max-skew 2                     // Z motors' accumulated corrections may differ by this (default max-total-correction)
+    coarse #true                   // coarse steps for a need over max-correction (default #true)
 }
 ```
 
@@ -683,6 +684,35 @@ Rules:
   the nozzle by at most `max-correction + 0.5` mm (a point that low would
   need more than `max-correction` at a screw, refused anyway).
 
+**Coarse steps** ([ztilt-coarse-level-proposal.md](ztilt-coarse-level-proposal.md),
+built on the simulator). A bed whose fitted plane needs more than
+`max-correction` at a screw, but whose whole need stays within
+`max-total-correction` and `max-skew`, is levelled in coarse steps of at
+most `max-correction` (the plane's own direction, scaled), at most
+`ceil(max-total-correction / max-correction) + 1` of them, each with the
+nozzle parked over the pivots' centre and followed by a pass checked
+against what the declared pivots predict; then Z is homed again and the
+normal rounds run. `coarse #false` turns them off: the run then refuses
+as without coarse steps (per stepper `max-correction` first, then
+`max-total-correction`, then `max-skew`, in the same words, "level it by
+hand first"), and a `max-correction` refusal before anything moved also
+names the turn by hand at each screw.
+They are also off, with the reason in the config's description, when the
+nozzle cannot reach the pivots' centre (outside the X/Y limits). No other
+setting: everything derives from the caps, the pivots, the points and the
+probing height. With three pivots the largest need at one screw within
+`max-skew` is two thirds of `max-skew` (the corrections sum to zero).
+
+Config check (both probes, a note, not an error): a bed within the caps
+can lie up to `D_cap` from the homing point's bed at a probe point
+(`ZTiltConfig::cap_depth`, fresh motors). Where that exceeds what one pass
+reads (eddy: `scan-height` minus the guard height on the near side, the
+calibration's top minus `scan-height` on the far side; switch:
+`max-correction + 0.5`, the descent floor), the config's description says
+so: such a bed is refused at run time (level it by hand). No repo config
+has the note (the Trident's `D_cap` is 1.70 mm with the real limits, 0.85
+with the eddy fixture's).
+
 **Racking and headroom.** `max-skew` bounds how far apart the Z motors
 can be driven by every run together since the motors were last released
 (the corrections accumulate across runs; homing keeps them). A run whose
@@ -703,8 +733,9 @@ enabled them (a host restart with the motors holding): their racking
 cannot be known then. Releasing the motors resets the cap, so with an end
 G-code that sends M84 the cap is per print, not per machine lifetime;
 that is accepted (released screws can be turned by hand anyway). What
-still bounds each print's levelling is `max-total-correction` per run and
-the first round's `max-correction` refusal of a bed far off level;
+still bounds each print's levelling is `max-total-correction` per run
+(coarse steps included) and, with `coarse #false`, the first round's
+`max-correction` refusal of a bed far off level;
 repeated print and level cycles with a systematic error can still walk the
 screws apart over many prints, so check the bed by hand now and then.
 

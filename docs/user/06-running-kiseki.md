@@ -425,6 +425,36 @@ With the eddy probe, a point whose bed lies outside what the calibration
 covers at `scan-height` is refused with "level it by hand first" (any
 corrections of the run are undone first).
 
+**A bed further off level.** When a screw needs more than
+`max-correction`, but the whole need stays within `max-total-correction`
+and `max-skew`, Z tilt first takes coarse steps of at most
+`max-correction` each, parked with the nozzle over the middle of the
+pivots, and checks after each that the bed moved as the configured
+pivots predict; then it homes Z again and levels as usual. The switch
+Trident with its rear 2 mm high (`--sim-bed-tilt 0,0,-0.01035`):
+
+```text
+z-tilt: probe pass 0 (switch probe): X10.0 Y40.0 z=-0.6211, X150.0 Y240.0 z=1.4487, X290.0 Y40.0 z=-0.6212 -> spread 2.0700 mm
+z-tilt: coarse step 1 (77 % of the need, more than max-correction): z-front-left -0.9956 mm, z-rear +2.0000 mm, z-front-right -1.0044 mm
+z-tilt: probe pass after coarse step 1 (switch probe): X10.0 Y40.0 z=-0.1996, X150.0 Y240.0 z=0.2778, X290.0 Y40.0 z=-0.1992 -> spread 0.4774 mm
+z-tilt: coarse step 1 check: the bed moved as the pivots predict within 0.0004 mm (limit 0.5400 mm)
+z-tilt: within max-correction after 1 coarse step(s); Z homed again (reference corrected by -0.0003 mm); normal rounds from pass 0
+z-tilt: probe pass 0 (switch probe): X10.0 Y40.0 z=-0.1436, X150.0 Y240.0 z=0.3341, X290.0 Y40.0 z=-0.1434 -> spread 0.4777 mm
+z-tilt: round 1 corrections: z-front-left -0.2988 mm, z-rear +0.5997 mm, z-front-right -0.3009 mm
+z-tilt: probe pass 1 (switch probe): X10.0 Y40.0 z=-0.0172, X150.0 Y240.0 z=-0.0175, X290.0 Y40.0 z=-0.0172 -> spread 0.0003 mm
+z-tilt: done after 1 coarse step(s) and 1 round(s), spread 0.0003 mm; total z-front-left -1.2944 mm, z-rear +2.5997 mm, z-front-right -1.3053 mm; Z homed again
+```
+
+If the bed moves differently from the prediction (pivots in the wrong
+order or wrong place, a motor running the wrong way), the step is undone
+and the run stops with a message about the pivots; Z stays homed. With
+the eddy probe the travels after a coarse step run at 50 mm/s, so that a
+travel guard stop there keeps X and Y homed and the undo can run. A bed
+needing more than the caps allow is refused before any Z motor moves,
+with how far to turn each screw by hand (motors released, then `G28` and
+run again). `z-tilt { coarse #false }` turns coarse steps off. Nothing of
+this has run on hardware.
+
 **The eddy travel guard.** With the eddy probe, the low moves of probing
 and homing watch the coil: the move across to a point (`probe-at`,
 `Z_TILT_ADJUST`, `BED_MESH_CALIBRATE`), the move down to `scan-height`

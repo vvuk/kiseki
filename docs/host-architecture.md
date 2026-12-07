@@ -1050,8 +1050,9 @@ corrections; run `Z_TILT_ADJUST` after each `G28` in the start G-code.
 
 **Procedure.** Pass 0 probes every point; done when the spread of the
 heights is at most `tolerance`; else check the corrections against
-`max-correction` (per round), `max-total-correction` (summed over the
-run) and `max-skew` (below) and refuse before moving; apply; probe again.
+`max-total-correction` (summed over the run) and `max-skew` (below) and
+refuse before moving; a need over `max-correction` (per round) takes
+coarse steps first (below) or is refused; apply; probe again.
 
 Divergence rule: with `best` the smallest spread of the run's earlier
 passes and `s` this pass's, diverging when `s > 1.5 best` AND `s - best >
@@ -1100,6 +1101,76 @@ one round reaches 2.5 µm (a microstep) on the Trident example; tests in
 `crates/kiseki-machine/tests/ztilt.rs` and
 `crates/kiseki-gcode/tests/print.rs` (G28, Z_TILT_ADJUST, heated print).
 
+**Coarse steps** (ksk-kejx, slice 1 of
+[ztilt-coarse-level-proposal.md](ztilt-coarse-level-proposal.md), decided
+2026-12-07; built on the simulator, both probe kinds). The run keeps a
+`Run` state: `total` (every correction of the run: the caps), `phase`
+(the corrections since Z was last homed: undo and re-homing), the
+spreads with the index of the phase's round 0, the normal round count and
+the coarse step count. Per pass, after the fit:
+
+1. *Caps first* while coarse steps may still be taken (on, before the
+   hand-over and before any normal round; `Inner::zt_caps`), with the
+   whole need `c`: `|total_i + c_i| <= max-total-correction` and the
+   racking (`zt_skew` + `c`) within `max-skew`. Before anything of the run
+   moved, the refusal is "refused before moving" with the turn by hand at
+   each screw (`c_i > 0`: lower the bed there by `c_i`; `< 0`: raise it),
+   nothing corrected, Z homed. After a coarse step a cap can still be
+   reached when the bed did not follow the steps exactly (each check
+   passes up to its limit): the steps are undone with the toolhead parked
+   and Z stays homed, so no cap stops the coarse phase part way. Otherwise
+   (`coarse #false`, the pivots' centre out of reach, after the hand-over,
+   after a normal round) the checks of a run without coarse steps, in
+   their old order and words (`Inner::zt_round_caps`: per stepper
+   `max-correction` then the total, then `max-skew`; "level it by hand
+   first"; the out-of-reach reason added when that is why; with coarse
+   steps off and nothing moved, the screw turns after the `max-correction`
+   refusal). A cap reached after a step says what the steps would have
+   done (`zt_cap_after_step`), without the release advice.
+2. *Need over `max-correction`* with coarse steps possible: a coarse step
+   `alpha c`, `alpha = max-correction / max|c|`, unless the step cap
+   `ceil(max-total-correction / max-correction) + 1` is reached ("the bed
+   still needs .. after N coarse steps (not a plane?)", the steps undone
+   parked, Z homed, user decision 2026-12-07). The step cap is a backstop: while the steps point the same
+   way the worst screw's total grows by `max-correction` per step and
+   `max-total-correction` (1) ends the phase first; only steps that change
+   direction could reach it.
+3. *Parking* (`Inner::zt_park`) for a coarse step and for the undo of a
+   coarse phase: Z up first (never down) to `max(travel height, b(G) +
+   rise + LIFT_MARGIN)`, then across at that height to the nozzle over the
+   pivots' centre `G` (guarded with the eddy probe), where the motors
+   move together. `b(G)` is the last pass's plane at `G` plus the rise of
+   a step since (`Run::bed_g`); `rise` is `max(0, -min c'_i)` for a step,
+   `max(0, max phase_i)` for an undo.
+4. *Prediction check* after the next pass: at every point the measured
+   change against `-home_shift(pivots, moved, probe point)`; a residual
+   over `0.25 max|moved| + 2 sample-tolerance` undoes the phase (parked;
+   a guard stop on the undo's park is retried once from the lifted Z)
+   with the pivot message. Event `CoarseChecked`.
+5. *Hand-over* when the need fits one round after at least one step:
+   `zt_rehome` (eddy: reference shifted by `home_shift` of `phase`, then
+   Z homing; switch: Z homing), `phase` cleared, round 0 again
+   (`CoarseHandover`). `total` carries over; `max-iterations` counts the
+   normal rounds only; the divergence rule looks at the phase's spreads.
+   An undo after the hand-over undoes `phase` only, in place as before,
+   and the message lists the coarse steps' corrections that stay applied
+   (Z stays homed: the reference of the hand-over is valid again).
+
+With the eddy probe, once a coarse step is applied and until the
+hand-over, the passes and parks travel at most `KEEP_HOMED_SPEED` (50
+mm/s): with mis-declared pivots the step tilts the bed further and the
+next travel can meet the guard; a stop at that speed keeps X and Y homed,
+so the undo can park and restore the start (at 200 mm/s the stop unhomed
+X and Y and the undo could not move). A pass failing after a step (a
+reading out of the window, a guard stop, a switch descent without
+trigger) is the old "the tilt grew" path, undone with the parking.
+Virtual time per coarse step with its pass: about 16 s on the eddy
+fixture (the slower travel), 18 s on the switch Trident. Tests:
+`crates/kiseki-machine/tests/ztilt_coarse.rs`,
+`crates/kiseki-config/tests/ztilt_coarse.rs` (`D_cap` against a brute
+force), `crates/kiseki-gcode/tests/mesh.rs`
+`trident_z_tilt_coarse_step_on_the_console`.
+
 **With the eddy probe** (bed probing slice b, ksk-61mc, PROPOSED on the
 recommended options of [bed-probing-proposal.md](bed-probing-proposal.md),
 none confirmed by the user). Z tilt runs with `endstop eddy-probe=` as the
@@ -1119,9 +1190,10 @@ racking after a fault, the messages) is the same code, fed by
   height)` again (the config checks it at load) and refuses with nothing
   corrected.
 * *A bed beyond the window:* a reading below or above the calibrated
-  range is refused at that point ("level it by hand first"). (Proposed,
-  not built: coarse steps for a need over `max-correction` within the
-  caps, `docs/ztilt-coarse-level-proposal.md`.) Before any
+  range is refused at that point ("level it by hand first"). (A need
+  over `max-correction` within the caps whose points read is levelled by
+  coarse steps, above; on every repo config every bed within the caps
+  reads, `docs/ztilt-coarse-level-proposal.md` section 2.) Before any
   correction: nothing was corrected, Z stays homed. After a correction:
   the run's corrections are undone (as a divergence) and the message
   mentions mis-declared pivots, since a doubled tilt looks like this.

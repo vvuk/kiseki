@@ -187,7 +187,7 @@ rule, `max-skew` or the undo: they see `PointProbe::z`. Differences:
 | topic | switch | eddy |
 |---|---|---|
 | depth | descent floor `position - max-correction - 0.5` | no meaning; the calibrated range bounds the reading instead (config window below) |
-| bed too far off level | "did not trigger within ..." | "below/above the calibrated range at X Y: the bed there is more than <D> mm from the homing point: level it by hand first" (a need over `max-correction` within the caps: coarse steps, proposed in `docs/ztilt-coarse-level-proposal.md`) |
+| bed too far off level | "did not trigger within ..." | "below/above the calibrated range at X Y: the bed there is more than <D> mm from the homing point: level it by hand first" (a need over `max-correction` within the caps: coarse steps, `docs/ztilt-coarse-level-proposal.md`, slice 1 built on the simulator) |
 | failure after a correction | undo the run (pivots mentioned) | the same; the pivots are mentioned only for an out-of-range reading (a sensor error is a sensor error) |
 | re-homing on success | ordinary Z homing at `xy-position` | **Z stays homed, its reference shifted by the predicted bed shift at the homing point**, then ordinary (homed) eddy Z homing at `xy-position` (decision 3 (b)) |
 
