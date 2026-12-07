@@ -168,3 +168,7 @@ required-features = ["sim"]
 [[test]]
 name = "planner_golden"
 required-features = ["sim"]
+
+[[test]]
+name = "g28_unhome"
+required-features = ["sim"]

@@ -2863,7 +2863,39 @@ impl Machine {
     }
 
     /// Home `axes` (empty: X, Y, Z in that order). See `homing`.
+    ///
+    /// Failure (user decision 2026-12-06, `docs/decisions.md`): once
+    /// anything moved, any failure (fault, abort, no trigger, a check
+    /// after a move, a refusal of a later axis) leaves **every** axis
+    /// unhomed, also an axis this call had just homed and axes it did not
+    /// name; the error is then never [`MachineError::Refused`]. A
+    /// [`MachineError::Refused`] means nothing moved and nothing changed
+    /// (a check of the homing plan can also fail as
+    /// [`MachineError::Homing`] before anything moved: see
+    /// [`Machine::home_moved`]).
     pub fn home(&self, axes: &[Axis]) -> Result<Vec<crate::HomingReport>, MachineError> {
+        self.home_moved(axes, &mut false)
+    }
+
+    /// [`Machine::home`] that also tells whether anything moved: `moved`
+    /// is set once any motion of this homing started (on success always,
+    /// and on every fault, which may cut a move before it reported back).
+    /// After a [`MachineError::Refused`] (`moved` false) the homed state
+    /// is as it was. Any other error with `moved` still false unhomes the
+    /// axis being homed and no other (an endstop that cannot be read or
+    /// reads triggered at the far end, an eddy probe reading that is not
+    /// plausible or a Z known to be below the approach floor, the eddy
+    /// trigger refused at arm or the first step's clock check, the move
+    /// to `xy-position` refused: `docs/host-architecture.md` "Homing").
+    /// Two rare cases set `moved` although nothing moved (a sensorless
+    /// DIAG active at arm, an eddy reading past the range entry height at
+    /// arm): on the safe side.
+    pub fn home_moved(
+        &self,
+        axes: &[Axis],
+        moved: &mut bool,
+    ) -> Result<Vec<crate::HomingReport>, MachineError> {
+        *moved = false;
         self.wait_idle()?;
         let mut g = lock(&self.inner);
         g.require_ready("home")?;
@@ -2880,7 +2912,38 @@ impl Machine {
         let mut out = Vec::new();
         self.forget_tail();
         for a in axes {
-            out.push(g.home_axis(a)?);
+            match g.home_axis(a, moved) {
+                Ok(r) => out.push(r),
+                Err(e) if !*moved => return Err(e),
+                Err(e) => {
+                    g.homed = [false; 3];
+                    // Z homing in place refused at the X/Y home corner
+                    // after X and Y homed (a bare `G28`): advice that
+                    // works with X and Y unhomed again.
+                    let coil = match &e {
+                        MachineError::Refused(m)
+                            if a == Axis::Z && m.contains("eddy probe coil is at") =>
+                        {
+                            g.eddy_probe_coil_outside_after_xy()
+                        }
+                        _ => None,
+                    };
+                    if let Some(msg) = coil {
+                        return Err(MachineError::Homing { axis: a, msg });
+                    }
+                    return Err(match e {
+                        // A later axis refused after an earlier one moved:
+                        // not a refusal any more.
+                        MachineError::Refused(m) => MachineError::Homing {
+                            axis: a,
+                            msg: format!(
+                                "{m} (after an earlier axis of this homing had moved: every axis is unhomed)"
+                            ),
+                        },
+                        e => e,
+                    });
+                }
+            }
         }
         Ok(out)
     }

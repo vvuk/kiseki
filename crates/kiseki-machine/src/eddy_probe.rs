@@ -108,6 +108,20 @@ pub fn coil_in_limits(
     xlim: (f64, f64),
     ylim: (f64, f64),
 ) -> Result<(), String> {
+    coil_check(nozzle, offset, xlim, ylim, false)
+}
+
+/// [`coil_in_limits`], worded for `xy_unhomed`: X and Y moved earlier in
+/// the same homing (a bare `G28` homing in place at the X/Y home corner),
+/// so the failure has just unhomed every axis and a `G1` alone would be
+/// refused: the advice names `G28 X Y` first.
+pub(crate) fn coil_check(
+    nozzle: (f64, f64),
+    offset: (f64, f64),
+    xlim: (f64, f64),
+    ylim: (f64, f64),
+    xy_unhomed: bool,
+) -> Result<(), String> {
     let (cx, cy) = (nozzle.0 + offset.0, nozzle.1 + offset.1);
     if (xlim.0..=xlim.1).contains(&cx) && (ylim.0..=ylim.1).contains(&cy) {
         return Ok(());
@@ -116,10 +130,19 @@ pub fn coil_in_limits(
     // limits (clamped so the toolhead itself stays inside them).
     let mid = |l: (f64, f64), o: f64| ((l.0 + l.1) / 2.0 - o).clamp(l.0, l.1);
     let (sx, sy) = (mid(xlim, offset.0), mid(ylim, offset.1));
-    Err(format!(
-        "homing z: the eddy probe coil is at X{cx:.2} Y{cy:.2} (toolhead X{:.2} Y{:.2} plus offset X{} Y{}), outside the X/Y limits X{}..{} Y{}..{}; Z did not move. Without `xy-position` Z homes where the toolhead is (after homing X and Y it is at their home corner): move the toolhead so the coil is over the bed first (for example `G1 X{sx:.1} Y{sy:.1}`), then home Z; or set `xy-position` in the Z homing block",
+    let at = format!(
+        "the eddy probe coil is at X{cx:.2} Y{cy:.2} (toolhead X{:.2} Y{:.2} plus offset X{} Y{}), outside the X/Y limits X{}..{} Y{}..{}; Z did not move",
         nozzle.0, nozzle.1, offset.0, offset.1, xlim.0, xlim.1, ylim.0, ylim.1
-    ))
+    );
+    Err(if xy_unhomed {
+        format!(
+            "{at}. X and Y moved in this homing, so every axis is unhomed now. Without `xy-position` Z homes where the toolhead is, and a homing of X, Y and Z together leaves it at the X/Y home corner: home X and Y (`G28 X Y`), move the toolhead so the coil is over the bed (for example `G1 X{sx:.1} Y{sy:.1}`), then home Z (`G28 Z`); or set `xy-position` in the Z homing block"
+        )
+    } else {
+        format!(
+            "homing z: {at}. Without `xy-position` Z homes where the toolhead is (after homing X and Y it is at their home corner): move the toolhead so the coil is over the bed first (for example `G1 X{sx:.1} Y{sy:.1}`), then home Z; or set `xy-position` in the Z homing block"
+        )
+    })
 }
 
 /// The unhomed approach bound, mm: the full Z travel `full_travel`
@@ -912,6 +935,27 @@ impl Inner {
 
     // ---------------------------------------------------------- homing
 
+    /// The text of a Z eddy probe homing in place (no `xy-position`)
+    /// refused because the coil is outside the X/Y limits, worded for a
+    /// homing in which X and Y had moved first ([`coil_check`]); `None`
+    /// for any other set-up or when the coil is inside the limits.
+    pub(crate) fn eddy_probe_coil_outside_after_xy(&mut self) -> Option<String> {
+        let z = self.cfg.axis(Axis::Z);
+        if z.eddy_probe.is_none() || z.homing.as_ref().is_none_or(|h| h.xy.is_some()) {
+            return None;
+        }
+        let offset = self.eddy_probe_ready().ok()?.cfg.offset;
+        let t = self.toolhead();
+        coil_check(
+            (t[0], t[1]),
+            offset,
+            (self.cfg.axis(Axis::X).min, self.cfg.axis(Axis::X).max),
+            (self.cfg.axis(Axis::Y).min, self.cfg.axis(Axis::Y).max),
+            true,
+        )
+        .err()
+    }
+
     /// Everything Z eddy probe homing needs, checked before any motion.
     pub(crate) fn validate_eddy_probe_homing(&mut self) -> Result<(), MachineError> {
         let axis = Axis::Z;
@@ -1254,6 +1298,8 @@ impl Inner {
                     return Err(MachineError::Faulted(msg));
                 }
             };
+            // Also when the far move's entry trigger was already met at
+            // arm (nothing moved): on the safe side.
             *moved = true;
             step_clock_retries = 0;
             for (r, &i) in rep.motors.iter().zip(&members) {

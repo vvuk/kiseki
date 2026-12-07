@@ -779,9 +779,11 @@ fn eddy_usb_config(text: &str) -> String {
 /// (`max-clock-uncertainty-us` of the device, here far below what its link
 /// gives): Z homing is refused as a homing error, not a machine fault
 /// (hardware session 2026-12-02, ksk-94fx: the Eddy USB's model at 290 to
-/// 350 us against 250 us faulted the machine and lost X/Y). Nothing was
-/// armed; X and Y stay homed and the machine takes the next command. The
-/// mainboard keeps the default limit, so its own moves are not refused.
+/// 350 us against 250 us faulted the machine). Nothing was armed and the
+/// machine takes the next command. The coil had moved to `xy-position`,
+/// so the homing had moved: every axis is unhomed (user decision
+/// 2026-12-06). The mainboard keeps the default limit, so its own moves
+/// are not refused.
 #[test]
 fn eddy_probe_device_clock_too_poor_is_a_refusal_not_a_fault() {
     let t = eddy_usb_config(
@@ -816,12 +818,8 @@ fn eddy_probe_device_clock_too_poor_is_a_refusal_not_a_fault() {
         msg.contains("too poor") && msg.contains("eddy-usb"),
         "{msg}"
     );
-    let pos = m.position();
-    assert!(
-        pos.toolhead[0].is_some() && pos.toolhead[1].is_some(),
-        "{pos:?}"
-    );
-    assert!(pos.toolhead[2].is_none(), "{pos:?}");
+    // The move to `xy-position` ran: every axis unhomed.
+    assert_eq!(m.homed(), [false; 3]);
     // Nothing left armed on either device, no relay route installed.
     assert_eq!(m.leftover_stop_state(), (vec![Some(0), Some(0)], 0));
     // Not faulted: the next command runs.
@@ -832,10 +830,11 @@ fn eddy_probe_device_clock_too_poor_is_a_refusal_not_a_fault() {
 
 /// The probe device's clock turns poor after the approach has started:
 /// a LATER step is refused (ksk-94fx review finding 3b). The refusal is a
-/// homing error, not a fault: Z moved down part of the way and stays
-/// unhomed, X/Y stay homed, the motor's tracked position is where the
-/// motor is (a move afterwards lands where asked), nothing is left armed
-/// on either device and no relay route stays installed.
+/// homing error, not a fault: Z moved down part of the way; every axis is
+/// unhomed (user decision 2026-12-06); the motor's tracked position is
+/// where the motor is (a move afterwards goes exactly as far as asked),
+/// nothing is left armed on either device and no relay route stays
+/// installed.
 #[test]
 fn eddy_probe_clock_refused_on_a_later_step_leaves_nothing_armed() {
     let t = eddy_usb_config(
@@ -906,14 +905,13 @@ fn eddy_probe_clock_refused_on_a_later_step_leaves_nothing_armed() {
         height(&sim)
     );
     assert_eq!(m.state(), State::Ready);
-    let pos = m.position();
-    assert!(pos.toolhead[0].is_some() && pos.toolhead[1].is_some());
-    assert!(pos.toolhead[2].is_none(), "{pos:?}");
-    assert!(!m.homed()[2]);
+    assert_eq!(m.homed(), [false; 3]);
     assert_eq!(m.leftover_stop_state(), (vec![Some(0), Some(0)], 0));
-    // The tracked motor position is the real one: an X move lands.
-    m.move_to([Some(50.0), None, None], 1e4).unwrap();
-    assert!((sim.toolhead()[0] - 50.0).abs() < 0.05);
+    // The tracked motor position is the real one: a Z force-move goes
+    // exactly as far as asked.
+    let z0 = height(&sim);
+    m.force_move([None, None, Some(1.0)], None).unwrap();
+    assert!((height(&sim) - z0 - 1.0).abs() < 0.01, "{}", height(&sim));
     drop(m);
     sim.stop();
 }
@@ -1681,9 +1679,11 @@ fn home_z_in_place_never_moves_x_or_y() {
 
 /// Homing in place after X/Y homing (review ksk-k3gr finding 2): at the
 /// X/Y home corner the coil (offset -40, -10) is outside the limits, so a
-/// plain `home` (all axes) and `home z` refuse with a message that says
-/// to move first; after a move `home z` works. The automatic move will
-/// come with pre-home commands (bean ksk-omuz).
+/// plain `home` (all axes) fails at Z with a message that says to move
+/// first (X and Y had homed, so every axis is unhomed again: user
+/// decision 2026-12-06), `home z` alone refuses with nothing moved; after
+/// a move `home z` works. The automatic move will come with pre-home
+/// commands (bean ksk-omuz).
 #[test]
 fn home_z_in_place_at_the_home_corner_refuses_until_moved() {
     let mut cfg = ender();
@@ -1691,22 +1691,35 @@ fn home_z_in_place_at_the_home_corner_refuses_until_moved() {
     cfg.axes[2].homing.as_mut().unwrap().xy = None;
     cfg.eddy_probe.as_mut().unwrap().offset = (-40.0, -10.0);
     let (m, sim) = bring_up(&cfg, &opts(BED_Z + 30.0));
-    let want = |e: &MachineError| {
-        matches!(e, MachineError::Refused(s)
-            if s.contains("outside the X/Y limits")
-                && s.contains("move the toolhead so the coil is over the bed first")
-                && s.contains("`G1 X")
-                && s.contains("xy-position"))
+    let text = |s: &str| {
+        s.contains("outside the X/Y limits")
+            && s.contains("move the toolhead so the coil is over the bed first")
+            && s.contains("`G1 X")
+            && s.contains("xy-position")
     };
-    // `home` with every axis: X and Y home, then Z refuses at the corner.
+    // `home` with every axis: X and Y home, then Z fails at the corner,
+    // after X and Y moved: a homing error, every axis unhomed.
     let e = m.home(&[Axis::X, Axis::Y, Axis::Z]).unwrap_err();
-    assert!(want(&e), "{e}");
+    // The advice works with X and Y unhomed again: home them first, then
+    // move, then `G28 Z` (not a `G1` alone, which would be refused).
+    assert!(
+        matches!(&e, MachineError::Homing { axis: Axis::Z, msg }
+            if msg.contains("outside the X/Y limits")
+                && msg.contains("every axis is unhomed")
+                && msg.contains("home X and Y (`G28 X Y`), move the toolhead so the coil is over the bed (for example `G1 X157.5 Y127.5`), then home Z (`G28 Z`)")
+                && msg.contains("xy-position")
+                && !msg.contains("homing z:")
+                && !msg.contains("over the bed first")),
+        "{e}"
+    );
     assert_eq!(m.state(), State::Ready);
-    assert_eq!(m.homed(), [true, true, false]);
-    // `home z` alone at the corner: the same refusal, nothing moves.
+    assert_eq!(m.homed(), [false; 3]);
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    // `home z` alone at the corner: a refusal, nothing moves or changes.
     let s0 = sim.motor_steps();
     let e = m.home(&[Axis::Z]).unwrap_err();
-    assert!(want(&e), "{e}");
+    assert!(matches!(&e, MachineError::Refused(s) if text(s)), "{e}");
+    assert_eq!(m.homed(), [true, true, false]);
     assert_eq!(s0, sim.motor_steps());
     // A move puts the coil over the bed; then `home z` homes.
     m.move_to([Some(157.5), Some(127.5), None], 3000.0).unwrap();

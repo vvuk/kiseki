@@ -630,11 +630,15 @@ without it, **home in place** (user decision 2026-12-02: no X/Y move),
 refused before any motion unless the coil (toolhead X/Y plus `offset`)
 lies inside the X/Y limits (`coil_in_limits`; the refusal names the coil
 position and the limits and a `G1` move that puts the coil over the
-middle of the limits; nothing is moved into bounds, no fault: "we can
+middle of the limits; when X and Y homed earlier in the same call, the
+error says every axis is unhomed and names `G28 X Y`, the `G1`, then
+`G28 Z`; nothing is moved into bounds, no fault: "we can
 add that later", bean ksk-omuz). Consequence: right after X/Y homing the
 toolhead is at the X/Y home corner, where an offset coil is usually
 outside the limits (Ender 3 bench: coil X-35 Y-5), so a plain `home` /
-`G28` homes X and Y and then refuses Z; move first, then `home z`; then
+`G28` homes X and Y and then fails at Z, which unhomes X and Y again
+(a failure after motion unhomes every axis, user decision 2026-12-06);
+`home x y`, move, then `home z`; then
 read the probe stationary (it must be plausible for the calibration):
 below trigger height + 1 mm (eddy-ng's safe start offset) -> lift first
 (bounded); approach: while the reading is far or above the calibrated
@@ -1018,8 +1022,9 @@ kiseki-cli console          # in another terminal: one command per line
    Without `xy-position` (homing in place) the coil must be over the bed
    where the head is: after `home x y` (or as part of `home`, G28) the
    head sits at the X/Y home corner, where the coil (toolhead +
-   `offset`) is usually outside the X/Y limits, so `home z` and a plain
-   `home`/G28 are refused (nothing moves). Move first (`G1 X157.5
+   `offset`) is usually outside the X/Y limits, so `home z` is refused
+   (nothing moves) and a plain `home`/G28 fails at Z after X and Y homed,
+   leaving every axis unhomed. Home X and Y, move (`G1 X157.5
    Y127.5`), then `home z`; or set `xy-position`. An automatic move
    before Z homing will come with pre- and post-home commands (bean
    ksk-omuz).

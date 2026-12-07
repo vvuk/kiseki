@@ -173,7 +173,15 @@ impl Inner {
         Ok(Some((es, level, triggered)))
     }
 
-    pub(crate) fn home_axis(&mut self, axis: Axis) -> Result<HomingReport, MachineError> {
+    /// Home one axis. `moved` is set once anything moved, and on every
+    /// fault (it is never cleared); a [`MachineError::Refused`] means nothing moved in this
+    /// call. On any other failure this axis is unhomed (a fault unhomes
+    /// every axis); [`crate::Machine::home`] then unhomes the rest.
+    pub(crate) fn home_axis(
+        &mut self,
+        axis: Axis,
+        moved_out: &mut bool,
+    ) -> Result<HomingReport, MachineError> {
         let ai = axis.index();
         let was = self.homed[ai];
         // Homing moves bypass `queue_move`: the last queued direction no
@@ -189,7 +197,14 @@ impl Inner {
             self.mesh = None;
         }
         let mut moved = false;
-        match self.home_axis_run(axis, &mut moved) {
+        let r = self.home_axis_run(axis, &mut moved);
+        // A successful homing always moved (at least one approach). A
+        // fault counts as moved too: it can cut a move that had already
+        // started (abort, link loss) before `moved` was set, and it has
+        // unhomed every axis anyway; counting it keeps the G-code layer's
+        // clearing on the safe side.
+        *moved_out |= moved || matches!(r, Ok(_) | Err(MachineError::Faulted(_)));
+        match r {
             Ok(r) => Ok(r),
             Err(MachineError::Refused(m)) if moved => {
                 // Not a refusal any more: the axis already moved.

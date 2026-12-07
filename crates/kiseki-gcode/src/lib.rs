@@ -1968,7 +1968,18 @@ impl Interpreter {
                     // lower).
                     self.hop = 0.0;
                 }
-                let reps = m.home(&axes)?;
+                let was = m.homed();
+                let mut moved = false;
+                let r = m.home_moved(&axes, &mut moved);
+                if r.is_err() {
+                    // A failure after motion started unhomed every axis
+                    // (`Machine::home`): each loses its G-code state, also
+                    // a named axis this G28 had just homed. One that
+                    // failed before anything moved changed nothing.
+                    let named = Axis::ALL.map(|a| axes.is_empty() || axes.contains(&a));
+                    self.clear_unhomed(was, m.homed(), named, !moved);
+                }
+                let reps = r?;
                 // Homing defines the machine frame: X/Y/Z offsets reset.
                 for i in 0..3 {
                     self.offset[i] = 0.0;
@@ -2030,21 +2041,8 @@ impl Interpreter {
                 // Another axis (CoreXY after a stall, every axis after a
                 // fault) loses its offset only when the command unhomed it.
                 let refused = matches!(r, Err(MachineError::Refused(_)));
-                let now = m.homed();
-                for j in 0..3 {
-                    let clear = if j == i {
-                        !now[j] && (was[j] || !refused)
-                    } else {
-                        was[j] && !now[j]
-                    };
-                    if clear {
-                        self.offset[j] = 0.0;
-                        self.offset_applied[j] = 0.0;
-                        if j == Axis::Z.index() {
-                            self.hop = 0.0;
-                        }
-                    }
-                }
+                let commanded = [0, 1, 2].map(|j| j == i);
+                self.clear_unhomed(was, m.homed(), commanded, refused);
                 return Ok(Some(format_stall_tune(&r?)));
             }
             Command::ZTiltAdjust => {
@@ -2797,6 +2795,33 @@ impl Interpreter {
         self.moves += 1;
         self.retracted = false;
         Ok(None)
+    }
+
+    /// After a failed homing-type command (G28, `STALLGUARD_TUNE`): clear
+    /// the per-axis G-code state (G92 offset, applied offset, and the
+    /// z-hop for Z) of every axis the command unhomed. `was` and `now`
+    /// are the homed state before and after. An axis the command moves
+    /// itself (`commanded`) is cleared when it is unhomed afterwards, also
+    /// if it was already unhomed before (it moved, or may have), unless
+    /// the command was `refused` (nothing moved, nothing changes); any
+    /// other axis only when it went from homed to unhomed (a fault, or
+    /// G28's every-axis rule).
+    fn clear_unhomed(
+        &mut self,
+        was: [bool; 3],
+        now: [bool; 3],
+        commanded: [bool; 3],
+        refused: bool,
+    ) {
+        for j in 0..3 {
+            if !now[j] && (was[j] || (commanded[j] && !refused)) {
+                self.offset[j] = 0.0;
+                self.offset_applied[j] = 0.0;
+                if j == Axis::Z.index() {
+                    self.hop = 0.0;
+                }
+            }
+        }
     }
 
     /// `SET_GCODE_OFFSET MOVE=1`: queue a move of just the offset change

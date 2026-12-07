@@ -259,7 +259,7 @@ Code: `crates/kiseki-machine/src/{machine,homing,planner,kinematics}.rs`.
   approach not queueable whole, a back-off the planner cannot represent, a
   retract target outside the limits): homing checks its whole plan before
   any motion. A failure after a homing stage moved the axis is a `Homing`
-  error (the axis is unhomed), never `Refused`. A device that does not
+  error (every axis is unhomed, "Homing"), never `Refused`. A device that does not
   answer while preparing is a fault.
 * Any device fault event, a failed link (`Hub::link_failed`), a device
   that stops answering (a clock sample or request times out), a move that
@@ -768,6 +768,39 @@ endstops reference error 0 µsteps; relayed toolhead Z probe with 1.0 /
 µm, error vs simulated truth 0.0 µstep with all four Z motors on the same
 physical microstep (the earlier +0.5 µstep was the boot-origin bug under
 "Position convention", not simulator modelling).
+
+**A failed homing unhomes every axis** (user decision 2026-12-06): once
+anything of a `Machine::home` call moved, any failure (fault, abort,
+link loss, no trigger, stays triggered after the back-off, a sensorless
+check after the approach, an eddy probe error, a later axis of the same
+call refused) leaves X, Y and Z unhomed, also an axis the same call had
+just homed and axes it did not name; the machine stays Ready unless the
+failure was a fault. A later axis refused after an earlier one moved is
+reported as a `Homing` error ("after an earlier axis of this homing had
+moved: every axis is unhomed"), never as `Refused` (for Z homing in
+place refused at the X/Y home corner the text names `G28 X Y`, the move
+and `G28 Z`). A refusal before anything moved changes nothing (a
+`Refused` plan, or a plan check that answers `Homing`, such as Z at an
+`xy-position` with X unhomed). Any other error before anything moved
+unhomes the axis being homed and no other: an endstop that cannot be
+read, a switch that reads triggered at the far end of the axis, an eddy
+probe reading that is not plausible or cannot be taken before the lift,
+a known Z at or below the approach floor, the device refusing to arm the
+eddy trigger or the first step's clock check (both before any Z step),
+the coil's move to `xy-position` refused by the limits. A fault counts
+as motion even when it cuts a move before it reported back (abort, link
+loss): it has unhomed every axis anyway. Two rare cases count as motion
+although nothing moved, on the safe side: a sensorless DIAG that turns
+active between the standstill check and the arm (the device reports it
+at arm time), and an eddy reading already past the range entry height
+when the far move is armed. `Machine::home_moved` also returns whether anything moved; the
+G-code layer uses it to clear the G92 offset, applied offset and z-hop
+of every axis the failed `G28` unhomed (the same rule as
+`STALLGUARD_TUNE`, `Interpreter::clear_unhomed`). Z tilt's re-home of Z
+keeps its own failure handling (only Z unhomed unless it faults).
+Tests: `crates/kiseki-machine/tests/g28_unhome.rs`,
+`crates/kiseki-gcode/tests/gcode.rs` `failed_g28_*`, `refused_g28_*`,
+`g28_*_clears_every_offset` (abort, link loss, device halt).
 
 **Z homing with an eddy probe** (PROPOSED, `crates/kiseki-machine/src/probe.rs`,
 [eddy-probe.md](eddy-probe.md)): an axis with `endstop eddy-probe=` homes

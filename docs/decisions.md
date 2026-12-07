@@ -94,6 +94,10 @@ history at revision `d90c92ab`.
 - The live G-code offset is separate from G92 and added before bed-mesh
   compensation; only a per-command change limit, no total bound; kept
   across recover, reconnect and reload (user, 2026-12-03).
+- A `G28` that fails after anything moved (any kind of failure) unhomes
+  every axis and clears their G-code state, like a failed
+  `STALLGUARD_TUNE`; one refused before anything moved changes nothing
+  (user, 2026-12-06).
 - Force-move accepts any relative X/Y/Z distance, homed or not, with no
   limit or direction check; every moved axis becomes unhomed. It replaced
   the budgeted eddy jog (user, 2026-12-02).

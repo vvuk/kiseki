@@ -610,3 +610,218 @@ fn stallguard_tune_on_corexy_clears_the_other_axis_offset_only_after_a_stall() {
     drop(m);
     sim.stop();
 }
+
+/// The Ender 3 test fixture with a Z switch instead of the eddy probe (no
+/// bed mesh), `edit` applied to the loaded config, spawned and brought up.
+fn ender_z_switch_printer(
+    name: &str,
+    edit: impl FnOnce(&mut PrinterConfig),
+) -> (Machine, SimPrinter, PrinterConfig) {
+    let t =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap();
+    let i = t.find("\nbed-mesh {").unwrap();
+    let j = i + t[i..].find("\n}\n").unwrap() + 3;
+    let t = format!("{}{}", &t[..i], &t[j..])
+        .replace(
+            "endstop eddy-probe=\"eddy\"",
+            "endstop \"main:Z-STOP\" trigger=\"high\"",
+        )
+        .replace("xy-position 117.5 117.5", "second-speed 1")
+        .replace(
+            "home-trigger-height 2",
+            "home-trigger-height 2\n    calibration-xy 117.5 117.5",
+        );
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("printer.kdl");
+    std::fs::write(&f, t).unwrap();
+    let mut cfg = kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            &f,
+            &LoadOptions {
+                board_dirs: vec![root().join("configs/boards")],
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    edit(&mut cfg);
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            clock: Some(kiseki_time::World::new(1)),
+            start: Some([100.0, 100.0, 50.0]),
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
+    (m, sim, cfg)
+}
+
+fn endstop_input(cfg: &PrinterConfig, axis: kiseki_config::Axis) -> usize {
+    usize::from(cfg.axis(axis).endstop.as_ref().unwrap().index)
+}
+
+/// A G28 that fails after it moved (user decision 2026-12-06) unhomes
+/// every axis, and every axis it unhomed loses its G92 offset and Z its
+/// hop, as after a failed `STALLGUARD_TUNE`: here `G28 X` misses its
+/// trigger, Y and Z were not named.
+#[test]
+fn failed_g28_clears_the_offsets_of_every_unhomed_axis() {
+    let (m, sim, cfg) = ender_z_switch_printer("gcode-g28-fail", |_| {});
+    let mut it = Interpreter::default();
+    it.run_line(&m, "M17", 1).unwrap();
+    it.run_line(&m, "G28", 2).unwrap();
+    it.run_line(&m, "G92 X10 Y20 Z5", 3).unwrap();
+    assert!(it.offset[..3].iter().all(|o| *o != 0.0), "{:?}", it.offset);
+    it.hop = 0.4;
+    sim.device(0).set_input(
+        endstop_input(&cfg, kiseki_config::Axis::X),
+        kiseki_sim::InputSource::Level(false),
+    );
+    match it.run_line(&m, "G28 X", 4) {
+        Err(GcodeError::Machine {
+            source: MachineError::Homing { .. },
+            ..
+        }) => {}
+        r => panic!("{r:?}"),
+    }
+    assert_eq!(m.homed(), [false; 3]);
+    assert_eq!(&it.offset[..3], &[0.0; 3]);
+    assert_eq!(it.offset_applied, [0.0; 3]);
+    assert_eq!(it.hop, 0.0);
+    let _ = m.shutdown();
+    drop(m);
+    sim.stop();
+}
+
+/// Multi-axis: `G28 X Y` where X (unhomed before, with a G92 offset) homes
+/// and Y then fails: X is unhomed again and loses its offset, as do Y
+/// and Z (homed before, Z not named).
+#[test]
+fn failed_g28_on_the_second_axis_clears_the_first_axis_offset() {
+    let (m, sim, cfg) = ender_z_switch_printer("gcode-g28-second", |_| {});
+    let mut it = Interpreter::default();
+    it.run_line(&m, "M17", 1).unwrap();
+    it.run_line(&m, "G28 Y Z", 2).unwrap();
+    it.run_line(&m, "G92 X10 Y20 Z5", 3).unwrap();
+    assert!(it.offset[..3].iter().all(|o| *o != 0.0), "{:?}", it.offset);
+    sim.device(0).set_input(
+        endstop_input(&cfg, kiseki_config::Axis::Y),
+        kiseki_sim::InputSource::Level(false),
+    );
+    assert!(it.run_line(&m, "G28 X Y", 4).is_err());
+    assert!(
+        sim.truths()
+            .iter()
+            .any(|t| t.axis == kiseki_config::Axis::X),
+        "X homed before Y failed"
+    );
+    assert_eq!(m.homed(), [false; 3]);
+    assert_eq!(&it.offset[..3], &[0.0; 3]);
+    let _ = m.shutdown();
+    drop(m);
+    sim.stop();
+}
+
+/// A G28 refused before anything moved changes nothing: homed state, G92
+/// offsets and the hop (Z not named) stay as they were.
+#[test]
+fn refused_g28_keeps_every_offset() {
+    let (m, sim, _) = ender_z_switch_printer("gcode-g28-refused", |cfg| {
+        // X's approach is far too long to queue whole: refused by its plan.
+        cfg.axes[0].homing.as_mut().unwrap().speed = 0.001;
+    });
+    let mut it = Interpreter::default();
+    it.run_line(&m, "M17", 1).unwrap();
+    it.run_line(&m, "G28 Y Z", 2).unwrap();
+    it.run_line(&m, "G92 X10 Y20 Z5", 3).unwrap();
+    it.hop = 0.4;
+    let before = it.offset;
+    match it.run_line(&m, "G28 X Y", 4) {
+        Err(GcodeError::Machine {
+            source: MachineError::Refused(_),
+            ..
+        }) => {}
+        r => panic!("{r:?}"),
+    }
+    assert_eq!(m.homed(), [false, true, true]);
+    assert_eq!(it.offset, before);
+    assert_eq!(it.hop, 0.4);
+    let _ = m.shutdown();
+    drop(m);
+    sim.stop();
+}
+
+/// How a fault cuts a running `G28 X` approach in
+/// [`g28_cut_mid_approach_by_a_fault`].
+#[derive(Clone, Copy, Debug)]
+enum Cut {
+    Abort,
+    LinkLoss,
+    DeviceHalt,
+}
+
+/// `G28 Y Z` (X stays unhomed), `G92 X10 Y20 Z5`, a hop, then `G28 X` cut
+/// mid-approach by a fault: every axis is unhomed and loses its offset,
+/// applied offset and hop, X included (named, unhomed before). A fault
+/// counts as motion even when it comes before the approach reported back.
+fn g28_cut_mid_approach_by_a_fault(cut: Cut) {
+    let (m, sim, cfg) = ender_z_switch_printer(&format!("gcode-g28-cut-{cut:?}"), |_| {});
+    let mut it = Interpreter::default();
+    it.run_line(&m, "M17", 1).unwrap();
+    it.run_line(&m, "G28 Y Z", 2).unwrap();
+    it.run_line(&m, "G92 X10 Y20 Z5", 3).unwrap();
+    assert!(it.offset[..3].iter().all(|o| *o != 0.0), "{:?}", it.offset);
+    it.hop = 0.4;
+    sim.device(0).set_input(
+        endstop_input(&cfg, kiseki_config::Axis::X),
+        kiseki_sim::InputSource::Level(false),
+    );
+    let r = std::thread::scope(|s| {
+        let h = m
+            .clock()
+            .spawn_scoped(s, "g28", || it.run_line(&m, "G28 X", 4).map_err(Box::new))
+            .unwrap();
+        m.clock().sleep(std::time::Duration::from_millis(300));
+        match cut {
+            Cut::Abort => m.abort(),
+            Cut::LinkLoss => sim.device(0).mute(true),
+            Cut::DeviceHalt => sim.device(0).halt_device(),
+        }
+        let r = h.join().unwrap();
+        sim.device(0).mute(false);
+        r
+    });
+    match r.map_err(|e| *e) {
+        Err(GcodeError::Machine {
+            source: MachineError::Faulted(_),
+            ..
+        }) => {}
+        r => panic!("{r:?}"),
+    }
+    assert_eq!(m.homed(), [false; 3]);
+    assert_eq!(&it.offset[..3], &[0.0; 3], "{cut:?}");
+    assert_eq!(it.offset_applied, [0.0; 3], "{cut:?}");
+    assert_eq!(it.hop, 0.0, "{cut:?}");
+    let _ = m.shutdown();
+    drop(m);
+    sim.stop();
+}
+
+#[test]
+fn g28_aborted_mid_approach_clears_every_offset() {
+    g28_cut_mid_approach_by_a_fault(Cut::Abort);
+}
+
+#[test]
+fn g28_cut_by_a_link_loss_clears_every_offset() {
+    g28_cut_mid_approach_by_a_fault(Cut::LinkLoss);
+}
+
+#[test]
+fn g28_cut_by_a_device_halt_clears_every_offset() {
+    g28_cut_mid_approach_by_a_fault(Cut::DeviceHalt);
+}

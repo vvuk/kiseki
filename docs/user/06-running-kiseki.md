@@ -368,9 +368,11 @@ continuously until the probe reads about 4 mm, then continues in checked
 * The probe must be calibrated first; see
   [Calibrating the eddy probe](#calibrating-the-eddy-probe).
 * The coil must be over the bed. Set `xy-position` in the Z axis's
-  `homing` block so that `G28` moves there first. Without it, `G28`
-  refuses to home Z when the coil is not over the bed and names a `G1`
-  that fixes it.
+  `homing` block so that `G28` moves there first. Without it, `G28 Z`
+  is refused when the coil is not over the bed (nothing moves) and names
+  a `G1` that fixes it. A bare `G28` homes X and Y, fails at Z and so
+  leaves every axis unhomed. Home in three steps instead: `G28 X Y`, a
+  `G1` that puts the coil over the bed, then `G28 Z`.
 * A probe that never sees the bed, for example with an unplugged coil,
   does not stop Z before the end of its travel. On a new setup, check
   `kiseki-cli eddy status` first.

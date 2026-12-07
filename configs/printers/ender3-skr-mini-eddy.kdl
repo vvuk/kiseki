@@ -149,8 +149,10 @@ axis "z" {
         // or `home z` needs this move until pre-home commands exist
         // (bean ksk-omuz; user decision 2026-12-02). Remove this line to
         // home Z in place instead (never moves X or Y; refused unless X/Y
-        // are homed and the coil is inside the limits: move the head
-        // first). VERIFY the coil is over the spring steel sheet here.
+        // are homed and the coil is inside the limits). Then a plain
+        // `home` fails at Z and leaves every axis unhomed: home in three
+        // steps, `home x y`, move the coil over the bed, `home z`.
+        // VERIFY the coil is over the spring steel sheet here.
         xy-position 117.5 117.5
     }
 }

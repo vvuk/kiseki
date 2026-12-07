@@ -24,7 +24,7 @@ An unsupported word on a known command is always an error:
 | `G0`, `G1` | `X` `Y` `Z` `E` `F` | A straight move. `F` is in mm/min and stays in effect; it starts at 3000. On a move with only `E`, `F` is the filament speed. The move is refused if an axis is not homed or the target is outside the axis limits. |
 | `G2`, `G3` | `X` `Y` `Z` `E` `F`, and `I` `J` or `R` | An arc in the XY plane; see [Arcs](#arcs). |
 | `G4` | `P<ms>` or `S<s>` | Dwell, at most 3600 s. |
-| `G28` | `X` `Y` `Z` | Home the named axes, or all with none named. Resets the `G92` offsets of X, Y and Z. |
+| `G28` | `X` `Y` `Z` | Home the named axes, or all with none named. Resets the `G92` offsets of X, Y and Z. If homing fails after anything moved (any error: a missed trigger, a fault, a cancel, a later axis refused), **every axis is unhomed**, also one this `G28` had just homed and axes it did not name, and each loses its `G92` offset (Z also its z-hop), as after a failed `STALLGUARD_TUNE`; a `G28` refused before anything moved changes nothing. With an eddy probe and no Z `xy-position`, `G28 Z` is refused while the coil is outside the bed; a bare `G28` homes X and Y, fails at Z there and unhomes every axis: run `G28 X Y`, move the coil over the bed, then `G28 Z`. |
 | `G90`, `G91` | | Absolute or relative positioning. `G91` also makes E relative. |
 | `M82`, `M83` | | Absolute or relative E. E is absolute only under both `G90` and `M82`. |
 | `G92` | `X` `Y` `Z` `E` | Set the logical position without moving. A bare `G92` sets everything to 0. |

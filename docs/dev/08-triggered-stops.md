@@ -226,7 +226,7 @@ are in `docs/eddy-probe.md`.
 | device: groups, triggers, filter, keepalive, idempotent and stale stops | `crates/kiseki-fw-core/src/tests_groups.rs`, `tests_eddy_probe.rs` |
 | two simulated devices with drift and link delay: local and relayed paths, reference against simulator ground truth, keepalive loss, races | `crates/kiseki-host/tests/triggered.rs` |
 | the relay over real link types (ptys; virtual CAN opt-in) | `crates/kiseki-host/tests/triggered_links.rs` |
-| homing outcomes on whole simulated printers | `crates/kiseki-machine/tests/motion.rs`, `single_approach.rs`, `sensorless.rs`, `stall_tune.rs`, `probe.rs`, `ztilt.rs`, `mesh.rs` |
+| homing outcomes on whole simulated printers (a failure after motion unhomes every axis: `g28_unhome.rs`) | `crates/kiseki-machine/tests/motion.rs`, `g28_unhome.rs`, `single_approach.rs`, `sensorless.rs`, `stall_tune.rs`, `probe.rs`, `ztilt.rs`, `mesh.rs` |
 
 ## Invariants
 

@@ -252,6 +252,7 @@ impl Inner {
                     return Err(MachineError::Faulted(format!("homing {axis}: {msg}")));
                 }
             };
+            // Also on `AlreadyTriggered` (nothing moved): on the safe side.
             *moved = true;
             for (r, &i) in rep.motors.iter().zip(&members) {
                 self.motors[i].raw = r.final_position;

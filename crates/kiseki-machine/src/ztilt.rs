@@ -546,7 +546,10 @@ impl Inner {
         }
         let rehome = if total.iter().any(|d| *d != 0.0) {
             // The bed moved under the homing point: Z again (PROPOSED).
-            match self.home_axis(Axis::Z) {
+            // Z tilt keeps its own failure handling (only Z unhomed, or
+            // every axis after a fault): not the G28 rule of
+            // `Machine::home`.
+            match self.home_axis(Axis::Z, &mut false) {
                 Ok(r) => Some(r),
                 Err(e) => {
                     return Err(Self::zt_err(format!(
