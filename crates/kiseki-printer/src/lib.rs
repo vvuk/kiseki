@@ -32,6 +32,7 @@ pub mod files;
 pub mod journal;
 mod model;
 pub mod oneshot;
+pub mod proxy;
 pub mod server;
 
 pub use crate::convert::SimDiag;

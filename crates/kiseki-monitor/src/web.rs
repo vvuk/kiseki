@@ -21,6 +21,10 @@
 //!   with `from <= t_s <= to` (the tap's `t_s`) as NDJSON, thinned to two
 //!   snapshots (minima, maxima) per `step` seconds (default: chosen so
 //!   that at most 3600 come back).
+//! * `/monitor/ws` and `/monitor/history` are the same two endpoints
+//!   ([`WS_ALIAS`], [`HISTORY_ALIAS`]): the paths the daemon forwards to
+//!   this server (`docs/daemon-front-door-proposal.md` section 4), so the
+//!   Monitor page uses one path whichever server served it.
 //! * Anything else is a file from the static directory (`index.html` for
 //!   `/`; files under `/assets/` carry a content hash in their name and are
 //!   cached for a year, everything else is revalidated; symbolic links
@@ -31,7 +35,9 @@
 //! The history lock is held only to copy `Arc` pointers. A client that does
 //! not keep up loses live records (a bounded queue per client, dropped
 //! when full); a client whose writes block for [`WRITE_TIMEOUT`] is
-//! disconnected.
+//! disconnected. A WebSocket client that has had nothing for
+//! [`PING_EVERY`] is sent a ping, so a proxy between the two (the
+//! daemon's) can tell a quiet feed from a hung monitor.
 
 use crate::history::{History, range_lines};
 use kiseki_httpd::{Query, Request, consume_request, refuse_non_get, reply, static_file};
@@ -44,6 +50,14 @@ use std::time::Duration;
 use tungstenite::Message;
 
 pub use kiseki_httpd::{WRITE_TIMEOUT, default_static_dir};
+
+/// The daemon's path of the feed, answered here too.
+pub const WS_ALIAS: &str = "/monitor/ws";
+/// The daemon's path of the history range, answered here too.
+pub const HISTORY_ALIAS: &str = "/monitor/history";
+/// Longest silence towards a WebSocket client before a ping (the daemon's
+/// proxy closes a connection whose monitor is silent for 90 s).
+pub const PING_EVERY: Duration = Duration::from_secs(30);
 
 /// Default listen address.
 pub const DEFAULT_ADDR: &str = "127.0.0.1:8765";
@@ -167,8 +181,20 @@ pub fn serve(
     history: Arc<Mutex<History>>,
     hub: Hub,
 ) -> std::io::Result<SocketAddr> {
+    serve_with(addr, static_dir, history, hub, PING_EVERY)
+}
+
+/// [`serve`] with the ping interval given ([`PING_EVERY`] in
+/// production; tests shorten it).
+pub fn serve_with(
+    addr: &str,
+    static_dir: Option<PathBuf>,
+    history: Arc<Mutex<History>>,
+    hub: Hub,
+    ping_every: Duration,
+) -> std::io::Result<SocketAddr> {
     kiseki_httpd::serve(addr, "web", move |s| {
-        handle(s, static_dir.as_deref(), &history, &hub)
+        handle(s, static_dir.as_deref(), &history, &hub, ping_every)
     })
 }
 
@@ -177,10 +203,11 @@ fn handle(
     dir: Option<&Path>,
     history: &Mutex<History>,
     hub: &Hub,
+    ping_every: Duration,
 ) -> std::io::Result<()> {
     let req = Request::peek(&s)?;
     let q = req.query();
-    if req.path == "/ws" {
+    if req.path == "/ws" || req.path == WS_ALIAS {
         let cap = q
             .num("cap")
             .map_or(BACKLOG_CAP, |c| (c.max(0.0) as usize).min(BACKLOG_CAP_MAX));
@@ -191,9 +218,10 @@ fn handle(
             q.num("full_s").unwrap_or(BACKLOG_FULL_S),
             q.num("every_s").unwrap_or(BACKLOG_EVERY_S),
             cap,
+            ping_every,
         );
     }
-    if req.path == "/history" {
+    if req.path == "/history" || req.path == HISTORY_ALIAS {
         return range(s, &req.method, &q, history);
     }
     static_file(s, &req.method, &req.path, dir, PLACEHOLDER)
@@ -212,6 +240,7 @@ fn websocket(
     full_s: f64,
     every_s: f64,
     cap: usize,
+    ping_every: Duration,
 ) -> std::io::Result<()> {
     // No Origin check: the feed is read-only (docs/monitor.md).
     let mut ws = kiseki_httpd::accept_websocket(s.try_clone()?, MAX_INBOUND, |_| true)?;
@@ -248,9 +277,11 @@ fn websocket(
     }
     ws.flush().map_err(std::io::Error::other)?;
     s.set_read_timeout(Some(Duration::from_millis(20)))?;
+    let mut sent = std::time::Instant::now();
     loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(l) => {
+                sent = std::time::Instant::now();
                 ws.write(Message::text(l.as_ref()))
                     .map_err(std::io::Error::other)?;
                 // Everything else queued, then one flush.
@@ -260,7 +291,13 @@ fn websocket(
                 }
                 ws.flush().map_err(std::io::Error::other)?;
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if sent.elapsed() >= ping_every {
+                    sent = std::time::Instant::now();
+                    ws.send(Message::Ping(Default::default()))
+                        .map_err(std::io::Error::other)?;
+                }
+            }
             Err(_) => return Ok(()),
         }
         // Answer pings, notice a close.

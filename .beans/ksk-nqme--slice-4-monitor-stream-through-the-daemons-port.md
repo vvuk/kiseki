@@ -1,7 +1,7 @@
 ---
 # ksk-nqme
 title: 'Slice 4: monitor stream through the daemon''s port'
-status: todo
+status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-07T04:19:12Z

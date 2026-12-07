@@ -40,6 +40,17 @@
 //! logged at most once a minute, never with the value presented. The Unix
 //! socket never needs a token.
 //!
+//! The monitor's stream (`docs/daemon-front-door-proposal.md` section 4,
+//! module [`crate::proxy`]): with [`ServerOptions::monitor`],
+//! [`crate::proxy::MONITOR_WS_PATH`] and
+//! [`crate::proxy::MONITOR_HISTORY_PATH`] are forwarded to
+//! `kiseki-monitor --web` on loopback, under the same token check as
+//! `/api/` and the Origin rule, both applied before the monitor is
+//! connected to; `502` when it does not answer, `503` beyond
+//! [`crate::proxy::MAX_PROXIED`] proxied connections (each also holds
+//! one of the [`MAX_CONNECTIONS`] places and two threads). A revoked
+//! token and the shutdown close proxied connections as any other.
+//!
 //! Uploads (slice 3a): `PUT /api/files/NAME` on the TCP port, under the
 //! same `Origin` rule as the WebSocket, with a `Content-Length` of at most
 //! [`kiseki_api::MAX_UPLOAD`]; written by [`crate::files::store`] on the
@@ -59,6 +70,7 @@
 
 use crate::auth::Tokens;
 use crate::core::{ClientId, DaemonHandle, Sink};
+use crate::proxy::{MONITOR_HISTORY_PATH, MONITOR_WS_PATH};
 use kiseki_api::{
     AUTH_PATH, ApiError, ErrorCode, FILES_PATH, LOGIN_PATH, LOGOUT_PATH, Level, Notification,
     ServerMessage, TOKEN_COOKIE, WS_PATH,
@@ -279,6 +291,9 @@ pub struct ServerOptions {
     /// Require a token on a loopback port too (`--require-token`); a port
     /// bound to any other address always requires one.
     pub require_token: bool,
+    /// The monitor whose stream the TCP port forwards (`--monitor`);
+    /// `None`: the monitor paths are not served (`404`).
+    pub monitor: Option<crate::proxy::Upstream>,
 }
 
 /// The running server. [`Server::shutdown`] or a drop stops it: no new
@@ -294,6 +309,8 @@ pub struct Server {
     token_required: bool,
     tokens: Option<Arc<Tokens>>,
     limit: Arc<kiseki_httpd::Limit>,
+    /// Proxied monitor connections ([`crate::proxy::MAX_PROXIED`]).
+    proxied: Arc<kiseki_httpd::Limit>,
     ctl: Arc<Ctl>,
     acceptors: Vec<JoinHandle<()>>,
 }
@@ -424,6 +441,12 @@ impl Server {
         self.limit.live()
     }
 
+    /// Monitor connections being forwarded now (each is also one of
+    /// [`Server::connections`]).
+    pub fn proxied(&self) -> usize {
+        self.proxied.live()
+    }
+
     /// Stop serving: the acceptors end, every open connection is closed
     /// (its socket shut down, its outbox closed) and every thread of this
     /// server is joined. Bounded by the connections' own timeouts (a
@@ -548,6 +571,7 @@ pub fn origin_allowed(origin: Option<&str>, allowed: &[String]) -> bool {
 /// path that is not a stale socket).
 pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Server> {
     let limit = kiseki_httpd::Limit::new(MAX_CONNECTIONS);
+    let proxied = kiseki_httpd::Limit::new(crate::proxy::MAX_PROXIED);
     let ctl = Arc::new(Ctl::default());
     let mut server = Server {
         unix: None,
@@ -556,6 +580,7 @@ pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Serv
         token_required: false,
         tokens: opts.tokens.clone(),
         limit: limit.clone(),
+        proxied: proxied.clone(),
         ctl: ctl.clone(),
         acceptors: Vec::new(),
     };
@@ -633,11 +658,20 @@ pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Serv
                 ));
             }
         }
+        if let Some(m) = &opts.monitor
+            && !m.addr.ip().is_loopback()
+        {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("monitor {}: not a loopback address", m.addr),
+            ));
+        }
         let auth = Arc::new(HttpAuth {
             tokens: opts.tokens.clone(),
             required,
             cookie: format!("{TOKEN_COOKIE}_{}", bound.port()),
             refusals: Refusals::default(),
+            monitor: opts.monitor.map(|up| (up, proxied.clone())),
         });
         if let (true, Some(tokens)) = (required, &opts.tokens) {
             server
@@ -970,6 +1004,8 @@ struct HttpAuth {
     /// scopes a cookie by host, not port).
     cookie: String,
     refusals: Refusals,
+    /// The monitor forwarded to, and the bound on proxied connections.
+    monitor: Option<(crate::proxy::Upstream, Arc<kiseki_httpd::Limit>)>,
 }
 
 impl HttpAuth {
@@ -1133,9 +1169,9 @@ fn http_conn(
         LOGOUT_PATH => return logout(s, &allowed, &auth.cookie),
         _ => {}
     }
-    // Every other `/api/` path needs a token where one is required; the
-    // web app's files never do.
-    let api = req.path.starts_with("/api/");
+    // Every other `/api/` path, and the monitor's, needs a token where one
+    // is required; the web app's files never do.
+    let api = req.path.starts_with("/api/") || req.path.starts_with("/monitor/");
     let mut name = None;
     if api && auth.required {
         match auth.name(&head) {
@@ -1159,6 +1195,11 @@ fn http_conn(
     if req.path.strip_prefix(FILES_PATH).is_some() {
         return upload(h, s, &allowed);
     }
+    if let Some((up, proxied)) = &auth.monitor
+        && (req.path == MONITOR_WS_PATH || req.path == MONITOR_HISTORY_PATH)
+    {
+        return monitor(h, ctl, s, &head, &allowed, up, proxied, left);
+    }
     if req.path != WS_PATH {
         // The rest of the head read keeps the same deadline (a client that
         // sent nothing is not served for 5 s either).
@@ -1179,6 +1220,94 @@ fn http_conn(
     h.disconnect(id);
     out.close();
     r
+}
+
+/// A monitor path ([`crate::proxy`]): the Origin rule, the request
+/// rebuilt, a place among the proxied connections, the client's head
+/// consumed, the monitor connected; then the byte pipe until either side
+/// ends. The token was checked by the caller. Every refusal reads at most
+/// the head, within what is left of the head wait.
+#[allow(clippy::too_many_arguments)]
+fn monitor(
+    h: &DaemonHandle,
+    ctl: &Arc<Ctl>,
+    mut s: TcpStream,
+    head: &kiseki_httpd::PeekedHead,
+    allowed: &[String],
+    up: &crate::proxy::Upstream,
+    proxied: &Arc<kiseki_httpd::Limit>,
+    left: Duration,
+) -> std::io::Result<()> {
+    let method = head.request.method.as_str();
+    let refuse = |mut s: TcpStream, status: &str, code: ErrorCode, msg: String| {
+        let within = set_head_timeout(&s, left);
+        kiseki_httpd::consume_request(&mut s, within);
+        let body = serde_json::to_vec(&ApiError::new(code, msg)).unwrap_or_default();
+        let r = kiseki_httpd::reply(&mut s, method, status, "application/json", &body);
+        let _ = s.shutdown(std::net::Shutdown::Write);
+        r
+    };
+    if !origin_allowed(head.get("origin"), allowed) {
+        return refuse(
+            s,
+            "403 Forbidden",
+            ErrorCode::Refused,
+            "origin not allowed".into(),
+        );
+    }
+    if !head.complete {
+        return refuse(
+            s,
+            "400 Bad Request",
+            ErrorCode::BadRequest,
+            "incomplete or oversized request head".into(),
+        );
+    }
+    let request = match crate::proxy::upstream_request(head, up.addr) {
+        Ok(r) => r,
+        Err(e) => return refuse(s, e.status, ErrorCode::BadRequest, e.message.into()),
+    };
+    let Some(_place) = proxied.admit() else {
+        return refuse(
+            s,
+            "503 Service Unavailable",
+            ErrorCode::Busy,
+            format!(
+                "too many monitor connections ({})",
+                crate::proxy::MAX_PROXIED
+            ),
+        );
+    };
+    // The head as peeked, consumed: what follows is the client's stream.
+    set_head_timeout(&s, left);
+    let mut consumed = vec![0u8; head.len];
+    s.read_exact(&mut consumed)?;
+    let upstream = match crate::proxy::connect(up) {
+        Ok(u) => u,
+        Err(e) => {
+            let body = serde_json::to_vec(&ApiError::new(
+                ErrorCode::Io,
+                crate::proxy::absent_message(up.addr, &e),
+            ))
+            .unwrap_or_default();
+            let r =
+                kiseki_httpd::reply(&mut s, method, "502 Bad Gateway", "application/json", &body);
+            let _ = s.shutdown(std::net::Shutdown::Write);
+            return r;
+        }
+    };
+    // The monitor's socket closes at shutdown too. A revocation closes
+    // the client's socket (the caller's closer tagged with the token):
+    // the pipe passes that on to the monitor as a half-close, the monitor
+    // closes, and both directions end; this one stays unnamed so
+    // one proxied connection counts as one in the revocation log.
+    let _reg = ctl.register(closer_tcp(&upstream, None));
+    if (&upstream).write_all(&request).is_err() {
+        let _ = s.shutdown(std::net::Shutdown::Both);
+        return Ok(());
+    }
+    crate::proxy::pipe(&s, &upstream, h.fatal_guard("api-monitor-up"), up.idle);
+    Ok(())
 }
 
 fn ws_loop(

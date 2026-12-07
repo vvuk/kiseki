@@ -179,6 +179,9 @@
 {#if meta.problem}
   <div class="banner fault" role="alert">{meta.problem}</div>
 {/if}
+{#if view.away && view.link !== 'open'}
+  <div class="banner warn" role="alert" data-testid="feed-away">{view.away.message} Retrying.</div>
+{/if}
 
 <header class="status">
   <div class="who">
@@ -480,6 +483,11 @@
     border: 1px solid var(--fault);
     color: var(--fault);
     background: color-mix(in srgb, var(--fault) 10%, var(--surface));
+  }
+  .banner.warn {
+    border-color: var(--warn);
+    color: var(--warn);
+    background: color-mix(in srgb, var(--warn) 10%, var(--surface));
   }
   .status {
     display: grid;

@@ -117,6 +117,39 @@ fn backlog_marker_then_live_and_history_range() {
     assert!(get(addr, "/history?from=abc").starts_with("HTTP/1.1 400"));
 }
 
+/// The daemon's paths (`/monitor/ws`, `/monitor/history`) are answered
+/// here too, so the Monitor page uses one path on either server.
+#[test]
+fn the_daemon_paths_are_aliases() {
+    let addr = web::serve("127.0.0.1:0", None, filled(), Hub::default()).unwrap();
+    let s = std::net::TcpStream::connect(addr).unwrap();
+    let (mut ws, _) =
+        tungstenite::client(format!("ws://{addr}{}?cap=10", web::WS_ALIAS), s).unwrap();
+    loop {
+        let Message::Text(t) = ws.read().unwrap() else {
+            continue;
+        };
+        if t.contains("\"backlog_end\"") {
+            break;
+        }
+    }
+    let _ = ws.close(None);
+    let r = get(
+        addr,
+        &format!("{}?from=10&to=20&step=1", web::HISTORY_ALIAS),
+    );
+    assert_eq!(
+        r.split_once("\r\n\r\n").unwrap().1,
+        get(addr, "/history?from=10&to=20&step=1")
+            .split_once("\r\n\r\n")
+            .unwrap()
+            .1
+    );
+    assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+    // Nothing else under /monitor/ is an endpoint.
+    assert!(get(addr, "/monitor/other").starts_with("HTTP/1.1 404"));
+}
+
 #[test]
 fn monitor_status_comes_first_and_on_change() {
     let hist = filled();
@@ -242,4 +275,37 @@ fn a_new_stream_is_a_new_session_before_its_data() {
     assert!(texts[0].contains("\"type\":\"monitor\""));
     let snaps = texts.iter().filter(|t| t.contains("\"snap\"")).count();
     assert_eq!(snaps, 1, "only the new session's data");
+}
+
+/// A WebSocket client with nothing to receive is pinged every
+/// `ping_every` (the daemon's proxy closes a connection whose monitor is
+/// silent for its idle timeout), and not before.
+#[test]
+fn a_quiet_client_is_pinged() {
+    let every = std::time::Duration::from_millis(300);
+    let addr = web::serve_with("127.0.0.1:0", None, filled(), Hub::default(), every).unwrap();
+    let s = std::net::TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .unwrap();
+    let (mut ws, _) = tungstenite::client(format!("ws://{addr}/ws?cap=10"), s).unwrap();
+    loop {
+        if let Message::Text(t) = ws.read().unwrap()
+            && t.contains("\"backlog_end\"")
+        {
+            break;
+        }
+    }
+    let t0 = std::time::Instant::now();
+    let mut pings = 0;
+    while pings < 2 {
+        match ws.read().unwrap() {
+            Message::Ping(_) => pings += 1,
+            m => panic!("only pings on a quiet feed, got {m:?}"),
+        }
+    }
+    let took = t0.elapsed();
+    assert!(
+        took >= every && took < std::time::Duration::from_secs(5),
+        "{took:?}"
+    );
 }

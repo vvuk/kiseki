@@ -18,8 +18,8 @@ export default defineConfig({
   base: './',
   server: {
     proxy: {
-      '/ws': { target: monitor.replace(/^http/, 'ws'), ws: true },
-      '/history': monitor,
+      '/monitor/ws': { target: monitor.replace(/^http/, 'ws'), ws: true },
+      '/monitor/history': monitor,
       '/api/ws': { target: daemon.replace(/^http/, 'ws'), ws: true },
       // Uploads and the token's login paths.
       '/api': daemon,

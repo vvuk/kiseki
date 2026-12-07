@@ -12,6 +12,7 @@
 //!               [--board-dir DIR]... [--include-dir DIR]... [--no-rt]
 //!               [--socket PATH] [--listen ADDR:PORT | --no-listen]
 //!               [--allow-origin ORIGIN]... [--require-token] [--static DIR]
+//!               [--monitor ADDR:PORT | --no-monitor]
 //!               [--data DIR] [--telemetry[=PATH|ADDR:PORT]]
 //! kiseki-printer --config FILE [COMMON] check
 //! kiseki-printer --config FILE [--data DIR] token add NAME | token list | token remove NAME
@@ -56,6 +57,11 @@
 //! * `--allow-origin ORIGIN`: a further origin a browser page may connect
 //!   from (the Vite dev server: `http://localhost:5173`; a host name the
 //!   daemon is reached by).
+//! * `--monitor ADDR:PORT`: the `kiseki-monitor --web` whose feed the TCP
+//!   port forwards on `/monitor/ws` and `/monitor/history` (default
+//!   `127.0.0.1:8765`; loopback only), under the same token check; `502`
+//!   while no monitor answers there. `--no-monitor`: those paths are not
+//!   served (`docs/daemon-front-door-proposal.md` section 4).
 //! * `--data DIR`: the data directory (default
 //!   `$XDG_DATA_HOME/kiseki/<printer>/`); G-code files are in `DIR/gcode/`
 //!   (uploads: `PUT /api/files/NAME` on the TCP port), the job journal is
@@ -161,6 +167,9 @@ struct Opts {
     allow_origins: Vec<String>,
     require_token: bool,
     static_dir: Option<PathBuf>,
+    /// The monitor the TCP port forwards to (daemon only; `None`:
+    /// `--no-monitor`).
+    monitor: Option<kiseki_printer::proxy::Upstream>,
     data: Option<PathBuf>,
     telemetry: Option<Listen>,
     quiet: bool,
@@ -195,7 +204,8 @@ const USAGE: &str = "usage: kiseki-printer --config FILE [--sim [--seed N] [--pa
 [--sim-pty] [--sim-scale S] [--sim-start X,Y,Z] [--sim-bed-tilt C,BX,BY] [--sim-bed-surface B,T,U]] \
 [--unknown POLICY] [--stop-at-corners] [--merge-tolerance U] [--allow-firmware-mismatch] [--force-can-reset] \
 [--board-dir DIR]... [--include-dir DIR]... [--no-rt] [--socket PATH] [--listen ADDR:PORT | --no-listen] \
-[--allow-origin ORIGIN]... [--require-token] [--static DIR] [--data DIR] [--telemetry[=PATH|ADDR:PORT]]
+[--allow-origin ORIGIN]... [--require-token] [--static DIR] [--monitor ADDR:PORT | --no-monitor] \
+[--data DIR] [--telemetry[=PATH|ADDR:PORT]]
        kiseki-printer --config FILE [COMMON] check
        kiseki-printer --config FILE [--data DIR] token add NAME | token list | token remove NAME
        kiseki-printer --config FILE [COMMON] [--socket PATH] [--listen ADDR:PORT] [--data DIR] [--quiet] \
@@ -235,6 +245,7 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
         allow_origins: Vec::new(),
         require_token: false,
         static_dir: None,
+        monitor: None,
         data: None,
         telemetry: None,
         quiet: false,
@@ -251,6 +262,8 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
         cmd: Cmd::Daemon,
     };
     let mut no_listen = false;
+    // `--monitor ADDR` as given, `--no-monitor`.
+    let (mut monitor, mut no_monitor) = (None::<String>, false);
     // Daemon-only options given (refused with a subcommand).
     let mut daemon_only: Option<&str> = None;
     let mut it = args.iter();
@@ -341,6 +354,14 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
             "--static" => {
                 o.static_dir = Some(val("--static")?.into());
                 daemon_only = Some("--static");
+            }
+            "--monitor" => {
+                monitor = Some(val("--monitor")?);
+                daemon_only = Some("--monitor");
+            }
+            "--no-monitor" => {
+                no_monitor = true;
+                daemon_only = Some("--no-monitor");
             }
             "--data" => o.data = Some(val("--data")?.into()),
             "--telemetry" => o.telemetry = Some(Listen::default_unix()),
@@ -471,6 +492,15 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
             }
             if no_listen {
                 o.listen = None;
+            }
+            if monitor.is_some() && no_monitor {
+                return Err("--monitor and --no-monitor exclude each other".into());
+            }
+            if !no_monitor {
+                let addr = monitor
+                    .as_deref()
+                    .unwrap_or(kiseki_printer::proxy::DEFAULT_MONITOR);
+                o.monitor = Some(kiseki_printer::proxy::Upstream::new(addr)?);
             }
         }
         Cmd::Check => {
@@ -957,6 +987,7 @@ fn run(o: Opts) -> Result<i32, String> {
                     static_dir: None,
                     tokens: Some(tokens.clone()),
                     require_token: false,
+                    monitor: None,
                 },
             ) {
                 Ok(s) => {
@@ -1017,6 +1048,7 @@ fn run(o: Opts) -> Result<i32, String> {
             static_dir: static_dir.clone(),
             tokens: Some(tokens.clone()),
             require_token: o.require_token,
+            monitor: o.monitor,
         },
     )
     .map_err(|e| format!("listen: {e}"));
@@ -1055,6 +1087,12 @@ fn run(o: Opts) -> Result<i32, String> {
                 d.display()
             ),
             None => errln!("api: ws://{a}/api/ws; web app not built (web/README.md)"),
+        }
+        if let Some(m) = &o.monitor {
+            errln!(
+                "api: the monitor page's feed is forwarded to kiseki-monitor --web at {} (--no-monitor: off)",
+                m.addr
+            );
         }
     }
     while !stop.load(Ordering::SeqCst) {
@@ -1565,6 +1603,33 @@ mod tests {
                 .ok()
                 .is_some_and(|o| o.require_token)
         );
+    }
+
+    #[test]
+    fn monitor_flags() {
+        let p = |a: &str| parse(&args(a));
+        let m = |s: &str| p(s).ok().map(|o| o.monitor.map(|u| u.addr.to_string()));
+        assert_eq!(
+            m("--config c.kdl --socket /s"),
+            Some(Some("127.0.0.1:8765".into()))
+        );
+        assert_eq!(
+            m("--config c.kdl --socket /s --monitor 127.0.0.1:9000"),
+            Some(Some("127.0.0.1:9000".into()))
+        );
+        assert_eq!(m("--config c.kdl --socket /s --no-monitor"), Some(None));
+        for bad in [
+            "--config c.kdl --socket /s --monitor 192.168.1.2:8765",
+            "--config c.kdl --socket /s --monitor 127.0.0.1:1 --no-monitor",
+            "--config c.kdl --socket /s --monitor",
+        ] {
+            assert!(p(bad).is_err(), "{bad}");
+        }
+        // Daemon only.
+        let e = p("--config c.kdl --no-monitor check").err().map(|u| u.code);
+        assert_eq!(e, Some(oneshot::EXIT_USAGE));
+        // A one-shot never forwards.
+        assert_eq!(m("--config c.kdl run f.gcode"), Some(None));
     }
 
     #[test]

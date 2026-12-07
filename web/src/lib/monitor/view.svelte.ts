@@ -4,7 +4,8 @@
 
 // Display state shared by every chart on the monitor page: the time
 // window, pause, zoom, hidden devices, and the redraw tick.
-import { Feed, fetchHistory } from './feed';
+import { auth } from '../auth.svelte';
+import { Feed, fetchHistory, probeFeed, wsUrl, type FeedProblem } from './feed';
 import { Store } from './store';
 import type { Snapshot } from '../telemetry/types';
 
@@ -29,6 +30,10 @@ export class MonitorView {
   hidden = $state<number[]>([]);
   loading = $state(false);
   note = $state<string | null>(null);
+  /** Why the feed is not open (a `502` from the daemon: no monitor
+   *  running), asked after every lost or refused connection; cleared when
+   *  the feed opens. */
+  away = $state<FeedProblem | null>(null);
   /** The snapshot the page's numbers show: the newest, frozen while
    *  paused (charts, header, bars and tables stop together). */
   snap = $state.raw<Snapshot | null>(null);
@@ -42,9 +47,32 @@ export class MonitorView {
    *  than what it answered exists), and the request in flight. */
   private fetchedFrom = Infinity;
   private inflight: Promise<void> | null = null;
+  /** Probes asked after a lost feed (the banner takes the latest's). */
+  private probes = 0;
 
   constructor() {
-    this.feed = new Feed(this.store, () => (this.link = this.feed.link));
+    this.feed = new Feed(
+      this.store,
+      () => {
+        this.link = this.feed.link;
+        if (this.link === 'open') this.away = null;
+      },
+      wsUrl(),
+      () => this.lost(),
+    );
+  }
+
+  /** The feed closed or was refused: the token may be gone (the login
+   *  form follows) or the monitor not running (the banner says so). The
+   *  socket's backoff bounds how often this asks. */
+  private lost(): void {
+    auth.lost();
+    // Two probes from two closes may answer out of order: only the
+    // latest is shown.
+    const seq = ++this.probes;
+    void probeFeed().then((p) => {
+      if (seq === this.probes && this.feed.link !== 'open') this.away = p;
+    });
   }
 
   start(): void {

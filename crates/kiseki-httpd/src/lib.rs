@@ -201,6 +201,9 @@ pub struct PeekedHead {
     /// The blank line ending the head arrived within the bounds; when
     /// `false` the headers are whatever arrived (possibly none).
     pub complete: bool,
+    /// Bytes of the head up to and including its blank line (`0` when not
+    /// complete): what a reader consumes to reach the body.
+    pub len: usize,
 }
 
 /// Least time one `peek` waits: a zero read timeout means "no timeout"
@@ -246,9 +249,9 @@ impl PeekedHead {
     /// Parse a head from `bytes` (anything after the blank line is
     /// ignored).
     pub fn parse(bytes: &[u8]) -> PeekedHead {
-        let (head, complete) = match head_end(bytes) {
-            Some(e) => (&bytes[..e], true),
-            None => (bytes, false),
+        let (head, complete, len) = match head_end(bytes) {
+            Some(e) => (&bytes[..e], true, e),
+            None => (bytes, false, 0),
         };
         let text = String::from_utf8_lossy(head);
         let mut lines = text.split('\n').map(|l| l.trim_end_matches('\r'));
@@ -275,6 +278,7 @@ impl PeekedHead {
             },
             headers,
             complete,
+            len,
         }
     }
 
@@ -691,11 +695,12 @@ mod tests {
 
     #[test]
     fn peeked_head_parses_headers_cookies_and_bearer() {
-        let h = PeekedHead::parse(
+        let raw: &[u8] =
             b"GET /api/ws?x=1 HTTP/1.1\r\nHost: a\r\nCookie: a=1; kiseki_token=abc\r\n\
-              Cookie: b=2\r\nAuthorization: Bearer  t0k \r\n\r\nBODY",
-        );
+              Cookie: b=2\r\nAuthorization: Bearer  t0k \r\n\r\nBODY";
+        let h = PeekedHead::parse(raw);
         assert!(h.complete);
+        assert_eq!(h.len, raw.len() - 4, "the head ends before BODY");
         assert_eq!(h.request.method, "GET");
         assert_eq!(h.request.path, "/api/ws");
         assert_eq!(h.request.query, "x=1");
@@ -710,6 +715,7 @@ mod tests {
         // Cut short: the partial last line is not a header.
         let cut = PeekedHead::parse(b"GET / HTTP/1.1\r\nCookie: kiseki_token=ab");
         assert!(!cut.complete);
+        assert_eq!(cut.len, 0);
         assert_eq!(cut.cookie("kiseki_token"), None);
         assert_eq!(PeekedHead::parse(b"").request.method, "");
     }
