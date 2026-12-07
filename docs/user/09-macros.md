@@ -173,13 +173,54 @@ built-in command or a G-code command. It cannot be a control word such as
 
 ## Printer state
 
-The names are the paths of the API's objects
-([the object model proposal](../api-object-model-proposal.md), section
-7.2): `printer.toolhead.*` is the active toolhead (toolhead 0, the only
-one today), `printer.motion.*` the planner's, `printer.machine.*` the
-machine's. An older name (`printer.homed.z`, `printer.state`,
-`printer.toolhead.velocity`, `printer.config.extruder.filament_diameter`,
-...) is a config error that names its new one.
+A macro can read every field of every object of the daemon's API: the
+name is `printer.` followed by the object's id and the field's path. For
+example `printer.heaters.bed.duty` is the field `duty` of the object
+`heaters.bed`, and `printer.toolhead.live_position.x` is the member `x` of
+the field `live_position` of the object `toolhead`. Where a macro and the
+API use the same path, they give the same value, unit and words
+([the object model proposal](../api-object-model-proposal.md), section 7).
+
+**Listing the names.** The objects of your printer and their fields are
+what the API's `objects.list` and `objects.schema` return (see
+[Running Kiseki](06-running-kiseki.md#scripting)): `objects.list` gives the
+ids (`heaters.bed`, `fans.part`, `toolheads.t0`, `daemon`, ...), and
+`objects.schema` gives each kind's fields with type, unit and a one-line
+description. A macro can read every field whose type is a number, an
+integer, a bool or a string. A structure is read member by member
+(`printer.toolhead.homed.z`, not `printer.toolhead.homed`). Arrays, such
+as `config.errors` or the file list, cannot be read. A name that does not
+exist is a config error that lists what does: the objects, or the fields
+of the object you named.
+
+**Toolheads.** `printer.toolhead.*` is the active toolhead, and
+`printer.toolheads.t0.*` is toolhead 0. Today they are the same, because
+toolhead 0 is the only one.
+
+**When a value is read.** A macro reads the printer's state at the moment
+the expression is evaluated. The fields of the machine, the heaters, the
+fans, the sensors, the LEDs, the devices, the steppers, the motion limits,
+the input shapers, the bed mesh and the toolheads are read from the
+machine at that moment, as are `daemon` and the job's fields other than
+`state` (`printer.daemon.summary`, `printer.daemon.queue_running`,
+`printer.job.name` and the rest are read now, so a job's first macro sees
+its own job). The daemon's remaining objects (`config`'s `ok` and `file`,
+`last_job`, `files`, `calibration.eddy`, `probes.*` and `sim`) are read as
+the daemon last published them, at most a quarter of a second earlier.
+`config.axes.*` and `config.kinematics.*` are fixed when the config loads.
+
+**No value.** A field that has no value at the moment (`null` in the API)
+is an error when a macro reads it, and the error says so ("the axis is not
+homed", "no input shaper on X", "no value now"). Two fields exist only for
+macros and are `null` in the API: `printer.toolhead.position.*` and
+`printer.motion.last_move.cruise`.
+
+**Extensions.** `printer.ext.<extension>.<key>` reads a value an extension
+publishes. It is checked when it runs, not when the config loads, and it
+is a string (a number reads as its text). Extensions are not built yet, so
+reading one is always the error "no extension `<name>` is running".
+
+The names used most:
 
 | name | type | meaning |
 |---|---|---|
@@ -187,7 +228,7 @@ machine's. An older name (`printer.homed.z`, `printer.state`,
 | `printer.toolhead.live_position.x` `.y` `.z` | number | Where the nozzle is now, in machine coordinates. An error if the axis is not homed. |
 | `printer.toolhead.homed.x` `.y` `.z` | bool | Whether the axis is homed. |
 | `printer.machine.state` | string | The machine state: `ready`, `faulted`, ... |
-| `printer.heaters.<name>.temp` `.target` | number | A heater's temperature and target. |
+| `printer.heaters.<name>.temp` `.target` `.duty` | number | A heater's temperature, target and output. |
 | `printer.sensors.<name>.temp` | number | A `temperature-sensor`. |
 | `printer.fans.<name>.duty` | number | 0 to 1. |
 | `printer.job.state` | string | The job's state: `running` while it runs; for a macro typed on the console during a pause `pausing` (while the pause drains) or `paused`; `none` outside a job. Other job states exist in the API but a macro never sees them. |
@@ -199,6 +240,20 @@ machine's. An older name (`printer.homed.z`, `printer.state`,
 | `printer.config.axes.<x\|y\|z>.min` `.max` | number | The axis limits from the config. |
 | `printer.config.kinematics.max_velocity` `.max_accel` `.square_corner_velocity` | number | The kinematics limits from the config. |
 | `printer.toolhead.filament_diameter` `.nozzle_diameter` | number | The active toolhead's extruder, from the config. A config without an `extruder` node cannot use them. |
+| `printer.daemon.summary` | string | What the daemon is doing: `idle`, `printing`, ... |
+
+Older names (`printer.homed.z`, `printer.state`,
+`printer.toolhead.velocity`, `printer.config.extruder.filament_diameter`,
+...) are config errors that name the new one.
+
+`kiseki-printer run` and `exec` run the daemon's core in the same
+process, so they read every name as the daemon does. Code that runs the
+G-code layer without the daemon (`kiseki-device`, the library's own tests)
+reads only the fields the G-code layer reads from the machine itself: the
+toolhead's `position`, `live_position`, `homed` and diameters,
+`machine.state`, `job.state`, `gcode_offset`, a heater's `temp` and
+`target`, a fan's `duty`, a sensor's `temp`, `motion` and `shaper`, and the
+`config` limits. Any other name is an error when the macro runs there.
 
 A name that contains a `-` is written with brackets:
 `printer.heaters["hotend-2"].temp`.

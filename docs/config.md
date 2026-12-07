@@ -1655,8 +1655,9 @@ gcode-macro "PA_TOWER" {
 
 The whole config is built first; then every body is compiled against it
 (`crates/kiseki-config/src/macros/`): expressions parsed and
-type-checked, `printer.` names resolved against the config's heaters,
-fans, sensors, axes and extruder, blocks matched, command words checked
+type-checked, `printer.` names resolved against the object model's
+schema and the objects this config gives (every field of every object;
+`docs/api-object-model-proposal.md` section 9, "As built: OM1b"), blocks matched, command words checked
 (built-in, harmless or a macro), the parameters of a call checked, the
 call graph searched for recursion, locals checked to be set on every
 path before they are read, a `*` outside `{}` in a command line refused.

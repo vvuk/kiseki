@@ -188,13 +188,14 @@ run on hardware.
 | resonance analysis library (`kiseki-machine::resonance`, slice 2): H1 response, orientation and scale checks, joint modal fit on the complex H1, shaper scoring with `shaping::residual` (predicted ringing after a corner and its worst case within ±5 %, decision 10), suggestion with an unresolved flag, config text; tested on synthetic plants only, driven by the slice 4 measurement on the simulator | 4 | `docs/resonance-measurement-proposal.md` "As built: slice 2" |
 | `kiseki-cli console` with its own line editor (history, completion, output above the prompt) and the full-screen `kiseki-cli tui` | 9 | `docs/binaries-proposal.md` section 25 |
 | API object model, slice OM1: objects per configured thing and singletons (`toolheads.t0` and the `toolhead` view, `motion` with the limits in force, `shaper`, `gcode_offset`, ...), `objects.list`/`schema`/`get`/`subscribe`/`unsubscribe`, topic `objects` with per-connection field deltas (diagnostics never alone, merged in a slow connection's outbox), `seq` on every answer, `generation`; the schema from the Rust types (`schemars`); the state document a view of the model; config names without `"` or control characters (simulator only; hardware test 307 measures the publisher pass) | 9 | `docs/api-object-model-proposal.md` section 9 "As built: OM1" |
+| API object model, slice OM1b: every field of every object is a macro name (`printer.<id>.<field path>`, `printer.toolheads.t0.*` beside `printer.toolhead.*`), resolved at config load through the schema (unknown names list what exists); read at evaluation, machine objects from a live look by the publisher's builders, the daemon's own from its last published model (`ObjectSource`); `printer.ext.<name>.<key>` a string resolved at run time (no extensions yet: always an error); the rule test of section 7.8 against `objects.get` (simulator only; no hardware dependency) | 9 | `docs/api-object-model-proposal.md` section 9 "As built: OM1b" |
 | printer diagnostics in the state document (clock figures, driver release, heater control and ADC resolution, forced fans, motor-frame position, mesh correction, microsteps, link counters, simulated toolhead and CAN bus; never a push by themselves) and the heater hold summary in batch statistics and job ends; `kiseki-cli status/temps --verbose` (hardware tests 038, 065, 145, 146, 180) | 9 | `docs/daemon-proposal.md` section 17 |
 
 ## Design only
 
 | subject | document |
 |---|---|
-| host daemon slices 4 and 5 (tokens, extensions), object model slices OM1b (macros through the model), OM2 (clients on objects), OM3 (extensions publish) | `docs/daemon-proposal.md`, `docs/host-architecture.md`, `docs/extensions-and-api.md` |
+| host daemon slices 4 and 5 (tokens, extensions), object model slices OM2 (clients on objects), OM3 (extensions publish) | `docs/daemon-proposal.md`, `docs/host-architecture.md`, `docs/extensions-and-api.md` |
 | Python extensions | `docs/extensions-and-api.md` |
 | CAN stop broadcast | `docs/triggered-stops.md` |
 | housekeeping in its own interrupt (contexts step 4), dual-core | `docs/firmware-contexts-proposal.md` |

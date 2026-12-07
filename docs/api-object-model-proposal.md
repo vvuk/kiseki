@@ -1,7 +1,7 @@
 # Remote API object model: proposal
 
-Status: **design accepted; OM0 and OM1 built on the simulator** (section
-9, "As built"); OM1b, OM2 and OM3 not built. Decisions 1 to 6 were DECIDED
+Status: **design accepted; OM0, OM1 and OM1b built on the simulator**
+(section 9, "As built"); OM2 and OM3 not built. Decisions 1 to 6 were DECIDED
 by the user on 2026-12-06 (section 11). The same day the user decided
 the naming rule between macros and the model (section 7.1) and asked for
 the model to be shaped for more than one toolhead (section 3.2). The
@@ -278,6 +278,13 @@ How `select` works:
   generation. `null` means every field.
 * An unknown id or field path is refused with `bad-request` naming it,
   so a typo is never a silent empty subscription.
+* A selection is normalised before it is used or stored: a repeated
+  field path is dropped, and so is a member path whose parent is also
+  selected (the parent covers it). A field list longer than the kind's
+  schema (every field and member, `objects.schema`) is refused with
+  `bad-request`; a list without repeats is never that long, so no
+  legitimate selection is refused, and the work of a pass stays bounded by
+  the model's size (as built in OM1).
 * **One selection per connection** (DECIDED 2026-12-06: no duplicates on
   the wire; a client multiplexes for itself). A new `objects.subscribe`
   replaces the old one and answers with the full values of the new
@@ -611,11 +618,9 @@ reserved and consistent, and the API returns `null` for them.
 
 ### 7.8 The test that enforces the rule
 
-The full test is in OM1b, after the generic resolver. Until then OM1
-has a weaker form: every name the closed resolver accepts is a schema
-path of the same type, and `printer.job.state` gives the model's words.
-The full test is in `kiseki-printer/tests`, virtual time, generated from
-the types, with no hand-kept table:
+Built in OM1b (`kiseki-printer/tests/macro_objects.rs`; section 9, "As
+built: OM1b"). It runs in virtual time, generated from the types, with no
+hand-kept table:
 
 1. Walk the schema of every kind and list every leaf path, for a
    simulated printer whose config has every kind (Trident on `--sim`
@@ -758,7 +763,14 @@ the design above, and why:
   `daemon.queue_pending` delta (the latch and the queue are daemon-sourced,
   so `queue.clear` needs no machine look and nothing waits on the machine
   lock; an `estop` with no machine has no lock to wait for, and after a
-  halt the abort flag has released it). Job pause/resume/cancel answer
+  halt the abort flag has released it). Before its halt an `estop` cancels
+  the queued commands, and the answer to each cancelled command takes the
+  clients lock; so does the eddy session's event when a calibration
+  session is open. A publisher pass holds that lock while it hands out
+  deltas, so the halt can wait for one pass. The wait is bounded: a pass is
+  the model's size times at most 64 connections (about 0.5 ms for 60
+  connections selecting `*` on a desktop, measured in the OM1 review), far
+  inside the one-second reaction rule. Job pause/resume/cancel answer
   "the request is taken" on the intake before the runner acts; the
   `job.state` delta follows the runner's next look (up to its interval
   later), which is the state the request actually caused, so an answer
@@ -783,7 +795,8 @@ the design above, and why:
   view with it from the same inputs; it is to be removed after one slice.
 * **Tests.** `kiseki-api`: schema per kind with unit and class, schema
   paths equal to each struct's fields, the weak macro rule (every name the
-  closed resolver accepts is a model path of the same type), delta and
+  closed resolver accepts is a model path of the same type; replaced by
+  the full test in OM1b), delta and
   merge functions, the fixture with every kind and its schema.
   `kiseki-printer/tests/objects.rs` (virtual time, simulator): snapshot
   plus deltas equals `objects.get "*"` through homing, moves, limits, the
@@ -796,6 +809,131 @@ the design above, and why:
   same seed gives the same deltas. `server.rs`: the outbox merge. Web:
   per-kind TypeScript types against the fixture's instances, the schemas
   in `schema.test.ts`.
+
+**As built: OM1b** (bean ksk-sfui). Macros resolve their `printer.`
+names through the model's schema, and every field of every object is
+readable. Where it differs from section 7.4, and why:
+
+* **Resolution** (`kiseki-config/src/macros/mod.rs`, `resolve_state`).
+  `kiseki-config` depends on `kiseki-api`. `object_ids(config)` gives the
+  model's ids for a config, in the model's order (the rule test checks
+  that they are the daemon's). A name is the longest id it starts with,
+  then a path of that kind's schema (`kind_schema`). The schema's type
+  gives the expression's: `number` and `integer` are numbers, `boolean` a
+  bool, `string` (with or without an enum) a string. A structure or an
+  array is a load error (a structure's error lists its members). An
+  unknown object lists the objects; an unknown collection member lists the
+  members; an unknown field lists the kind's readable leaves with a "did
+  you mean". The old names of section 7.2 are consulted only when this
+  fails, so `printer.toolhead.velocity` still names
+  `printer.motion.velocity`. `config.axes.*` and `config.kinematics.*` are
+  folded at load, as before; `toolhead.filament_diameter` and
+  `.nozzle_diameter` are still refused at load for a config without an
+  extruder. `StateRef` is now `Field { id, kind, path }` or
+  `Ext { name, key }`.
+* **Reads at evaluation come from two places, as section 7.4 says, but
+  split differently.** `kiseki-gcode` (`macros.rs`, `StateView::read`)
+  reads the fields it read before OM1b from the machine and the
+  interpreter, as before: the toolhead's `position` (macro-only),
+  `live_position`, `homed` and diameters, `machine.state`, `job.state`
+  (the runner's word), `gcode_offset`, heater `temp` and `target`, fan
+  `duty`, sensor `temp`, `motion` and `shaper`. Every other field comes
+  from an `ObjectSource` (`kiseki_gcode::macros::ObjectSource`, set on the
+  interpreter and on the job's options), which `kiseki-printer` gives the
+  console and every job (`core.rs`, `DaemonObjects`):
+  * **machine-sourced** objects (`machine`, `motion`, `toolhead`,
+    `toolheads.t<n>`, `shaper`, `mesh`, `heaters`, `fans`, `sensors`,
+    `leds`, `devices`, `steppers`) are built by the publisher's builders
+    (`model::live_object` calls the functions of `model.rs`) from a look
+    taken at that moment, on the thread that runs the macro:
+    `Machine::status` and `Machine::fans`, which take the same short
+    machine lock every macro read takes. `machine.age_s` is 0 there.
+  * the **daemon's own** objects `daemon` and `job` are read fresh at
+    evaluation (below); the rest (`config` apart from its folded limits,
+    `last_job`, `files`, `calibration.eddy`, `probes.*`, `sim`) are those
+    of the last published model, at most one publisher pass old (the
+    command thread refreshes it after every command).
+
+  `daemon` and `job` are built on demand, not from the published model, so
+  a job's first macro reads `printer.job.name` and `printer.daemon.summary`
+  at its own moment (before any publisher pass has seen the job), and
+  inside a console command `printer.daemon.queue_running` is the running
+  command, consistently. Each lock is taken alone and released before the
+  next, never nested and never while the machine lock is held: the
+  machine's `state` (for the summary), then `live` (its job-status read is
+  the same nesting the publisher's `daemon_part` already has), then the
+  queue. There is no cycle with the other lock orders: the publisher nests
+  `build` -> `published` -> `live` and a macro read holds none of those
+  while taking another; the intake, the job runner and the emergency stop
+  take `live`, the queue and the eddy lock each alone (an estop latches
+  under `live` before anything that can wait); and no daemon lock is held
+  across `run_line`. So nothing is added in front of the emergency stop,
+  and a read takes the machine lock exactly as every machine read of a
+  macro (`homed`, `temperatures`, `position`) already did: a macro read
+  blocks behind homing, the enable settle or a recover, never behind a
+  daemon lock held by another thread.
+* **Without the daemon** (the G-code layer alone: `kiseki-device`, the
+  library's tests) there is no source. The fields of the first list read
+  as before; every other name is a run-time error ("read through the
+  daemon's object model, which this program does not run").
+  `kiseki-printer run`, `exec` and `check` run the daemon's core in the
+  same process, so they have the source; `check` runs no macro.
+* **`printer.ext.<name>.<key>`** is accepted at load with the type
+  **string**: no type can be known before the extension registers, and the
+  expression language has no dynamic type. At evaluation a number reads
+  as its text and a bool as `true`/`false`; an unknown extension or key,
+  `null`, or a structure is an error. With no extensions built, every read
+  is the error "no extension `<name>` is running". Enforcing a declared
+  extension schema's type (section 7.6) is left to OM3.
+* **`toolheads.t<n>` other than `t0`** exists on no config, so it is a
+  load error ("no toolhead named `t1` (toolheads: t0)").
+* **`Status.position` is live.** The publisher's look had been filling
+  `Status.position` (and so `toolhead.live_position` and the state
+  document's `machine.position`) with the whole-microstep position a run
+  started from, so during a move those fields stayed frozen while
+  `machine.motor_position` followed. `Status.position` now carries the live
+  logical toolhead (the bed mesh in force removed, `None` for an unhomed
+  axis), the same value `Machine::position` gives a macro, so
+  `toolhead.live_position` and the state document's `machine.position`
+  follow a move too (a control page sees the toolhead move). This is a
+  user-visible change (finding 1 of the OM1b review).
+* **Values.** A JSON number becomes the shortest decimal that round-trips
+  (as every machine value does); `null` is the run-time error "no value
+  now".
+* **Tests.** `kiseki-printer/tests/macro_objects.rs` is the test of
+  section 7.8, generated from the types. It runs on two printers: the
+  Trident with its simulator extras, a neopixel chain and an X shaper, and
+  the Ender fixture (for the eddy kinds). Each is homed and idle after one
+  move. There is one macro per leaf of every object (212 leaves on the
+  Trident), and each is run from the console and compared with
+  `objects.get` of that leaf right after. The test checks:
+  * the values are equal, or both sides have no value;
+  * enum words are in the schema's list;
+  * `macro-only` leaves have a value in the macro and are `null` in the
+    API;
+  * `toolhead` equals `toolheads.t0`;
+  * `objects.list` equals `object_ids`;
+  * the two printers between them have every kind.
+
+  `diagnostic` numbers are compared by type only (clock and link figures
+  move between the two reads), as are the "sampling moment" leaves
+  (`daemon.queue_running`, `job.elapsed_s`, `job.paused_s`,
+  `job.remaining_s`), where a macro necessarily reads a fresher value than
+  the API's last look holds. The rule also runs beyond idle: `job.*` and
+  `daemon.*` during a paused job, `last_job.*` after a finished job, the
+  fault leaves after an `estop` (through the API: `gcode.run` is refused
+  while faulted), `machine.mesh_correction.*` with a mesh in force, and
+  `toolhead.live_position` mid-move (against `machine.motor_position`).
+  The other tests:
+  * `kiseki-config/tests/macros.rs`: every leaf of every object of the
+    fixture loads with the schema's type, and the load errors above;
+  * `kiseki-gcode/tests/macros.rs`: reads without a source and with one,
+    and `ext`;
+  * `kiseki-api/tests/fixture.rs`: selecting every path of every kind at
+    once is accepted and normalised (the bound of section 4.1).
+
+  The weak OM1 test is removed. The `kiseki-api` test that singleton and
+  collection words are disjoint stays.
 
 ## 10. Testing, costs, slices
 

@@ -12,3 +12,5 @@ blocked_by:
 ---
 
 Slice 4 of docs/extensions-proposal.md section 10 (about 1400 lines): wait.temperature, wait.state, ext.state.set, move handles with done and print times, Python PRINT_START as a test, web console lists macro and extension commands with help.
+
+OM1b (docs/api-object-model-proposal.md section 7.6) defers here: when `ext.state` builds the `ext.<name>` objects, a schema declared by `ext.register` must have its type enforced, both in `objects.schema` and for a macro reading `printer.ext.<name>.<key>` (which OM1b resolves as an untyped string at evaluation).
