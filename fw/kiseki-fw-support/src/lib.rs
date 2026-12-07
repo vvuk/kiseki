@@ -61,6 +61,13 @@
 #![warn(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 pub mod adc_seq;
+pub mod adxl345;
+// Also with `ldc1612-task` (the same dependencies): the STM32 firmware
+// enables only that one, so adding the task changed no feature set and no
+// image without the accelerometer (their symbol hashes, and so their
+// function order, follow the crate's features).
+#[cfg(any(feature = "adxl345-task", feature = "ldc1612-task", test))]
+pub mod adxl345_task;
 pub mod boot;
 pub mod boot_check;
 pub mod can_timing;
@@ -93,3 +100,10 @@ pub mod tx_room;
 
 #[cfg(feature = "build")]
 pub mod tables;
+
+/// embassy-time's mock driver is global: every host test that moves it
+/// (the LDC1612 and ADXL345 task tests) holds this lock.
+#[cfg(test)]
+extern crate std;
+#[cfg(test)]
+pub(crate) static MOCK_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());

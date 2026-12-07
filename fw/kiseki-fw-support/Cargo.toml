@@ -20,6 +20,9 @@ tx-room = ["dep:embassy-sync"]
 # The LDC1612 sampling task shared by the firmware crates (`ldc1612_task`):
 # async over `embedded_hal_async::i2c::I2c`, embassy-time timers.
 ldc1612-task = ["dep:embassy-time", "dep:embedded-hal", "dep:embedded-hal-async"]
+# The ADXL345 sampling task (`adxl345_task`): async over
+# `embedded_hal_async::spi::SpiDevice`, embassy-time timers.
+adxl345-task = ["dep:embassy-time", "dep:embedded-hal-async"]
 
 [dependencies]
 defmt = { version = "1.0.1", optional = true }

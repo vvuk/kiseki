@@ -26,10 +26,10 @@ use embedded_hal_async::i2c::{ErrorType, NoAcknowledgeSource, Operation};
 use kiseki_proto::{EddyProbeBus, EddyProbeBusMode, EddyProbeClock};
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Mutex;
 use std::vec::Vec;
 
-static SERIAL: Mutex<()> = Mutex::new(());
+/// Shared with the other mock-time tests of the crate.
+use crate::MOCK_TIME as SERIAL;
 
 const ADDR: u8 = 0x2A;
 
