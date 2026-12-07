@@ -5,8 +5,9 @@
 Host workspace (repo root; `fw/` is a separate workspace and not included):
 
 ```sh
-cargo test-quick                           # everyday: every test except the slow ones ("Slow tests" below)
-cargo test-gate                            # every test; landing gate, and tasks in a slow test's area
+cargo test-quick                           # everyday: every test except the slow ones and the serial step's ("Slow tests" below)
+cargo test-gate                            # every test except the serial step's; landing gate, and tasks in a slow test's area
+cargo test-realtime                        # the serial step: load-sensitive real-time tests, one at a time; run on its own
 cargo test --workspace --doc               # doc-tests (nextest does not run them)
 cargo clippy --workspace --all-targets
 cargo fmt --check
@@ -18,16 +19,35 @@ cargo test -p kiseki-host --test e2e -- --nocapture   # end-to-end, prints measu
 cargo test -p kiseki-machine --features sim -- --nocapture   # machine on the sim, prints skew/homing numbers
 ```
 
-The two test commands are aliases (`.cargo/config.toml`) for
-`cargo nextest run --workspace` with the profiles of `.config/nextest.toml`
-(`cargo install cargo-nextest --locked`, once per machine). nextest runs
-each test in its own process and the test binaries in parallel; the
-real-time tests (ptys, sockets, the real binary) are in a group that runs
-one at a time; a test still running after 300 s is killed and fails.
+The three test commands are aliases (`.cargo/config.toml`) for
+`cargo nextest run --workspace` with the profiles `default`, `gate` and
+`realtime` of `.config/nextest.toml` (`cargo install cargo-nextest
+--locked`, once per machine). nextest runs each test in its own process
+and the test binaries in parallel; the real-time tests (ptys, sockets, the
+real binary) are in a group that runs one at a time among themselves; a
+test still running after 300 s is killed and fails. Every test not marked
+`#[ignore]` is in exactly one of: the everyday run, the gate-only part of
+the gate run (the slow tests), the serial step.
+
+**The serial step** (`cargo test-realtime`, profile `realtime`, one test
+thread) holds the tests that assert absolute wall-clock latency bounds (a
+few ms of OS scheduling) and failed in full parallel runs on a loaded
+machine while passing alone (beans ksk-g92r, ksk-74xx). The `realtime`
+test group did not help: it keeps those tests apart from each other, not
+from the rest of the suite. Neither parallel run contains them; the step
+runs them one at a time with nothing else of the suite running. Run it on
+its own, never next to another test run. A failure in it on a quiet
+machine is a real failure to diagnose, not to rerun. When it fails, record
+the load average (`uptime`) and the failure output in the test's flake bean
+(ksk-74xx or ksk-g92r). If other work was loading the machine, run the step
+once more when it is quiet; a failure on a quiet machine stands. The tests
+are listed in "Slow tests" below.
+
 `cargo test` still works and runs everything, one binary after another
 (vcan tests skip if `vcan0` is absent either way). One test or binary:
 `cargo nextest run -p kiseki-machine --features sim -E 'binary(thermal)'`
-(add `--profile gate` when it is on the slow list).
+(add `--profile gate` when it is on the slow list, `--profile realtime`
+when it is in the serial step).
 
 ### Two levels of checking
 
@@ -38,6 +58,7 @@ process"; the rule itself is in `AGENTS.md` "Checks and tests").
 |---|---|---|
 | who, when | an agent validating its own work: builder, fixer, reviewer | once, on the rebased result, just before `main` is advanced |
 | tests | `cargo test-quick` and the doc-tests | `cargo test-gate` and the doc-tests |
+| serial step | `cargo test-realtime`, only by a task that touches its area ("Slow tests") | `cargo test-realtime`, as its own command after `cargo test-gate` has finished |
 | Miri | no | both lines |
 | clippy, fmt, thumbv6m build, `cargo build-fw --print` lines | yes | yes |
 | firmware block, web block | when the change touches what they build | the same |
@@ -51,19 +72,28 @@ that touches a test's area runs it itself before review, for example
 everything else meets these tests at the landing gate. A test goes on the
 list when it takes 10 s or more in the full parallel run.
 
+Rows marked **serial step** are also left out of `cargo test-gate` and run
+only in `cargo test-realtime` (profile `realtime`, filter repeated in the
+`default` and `gate` filters: keep the three in step); a task touching
+their area runs `cargo test-realtime` (all of it, about 45 s) on its own.
+A test goes in the serial step when it asserts an absolute wall-clock
+bound and has a recorded failure under parallel load.
+
 | test | area: a task touching this runs it |
 |---|---|
 | `kiseki-machine` `thermal`: `detachment_worst_cases`, `sensor_reading_low_is_caught_by_the_model`, `bed_heat_soak_does_not_fault_the_idle_hotend` | heaters, thermistors, controllers, the runaway monitor, device-side thermal safety (`kiseki-thermal`, the thermal parts of `kiseki-machine`, `kiseki-fw-core` and `kiseki-sim`) |
 | `kiseki-machine` `periph`: `cooling_fan_holds_the_sensor_and_never_faults_when_it_cannot` | fans bound to a sensor or to the motors, temperature sensors without a heater |
 | `kiseki-machine` `eddy_probe`: `reading_frozen_just_above_the_trigger_stops_above_half_the_trigger_height` | the eddy probe, probe homing, the probe trigger in fw-core |
 | `kiseki-machine` `ztilt`: `noise_near_the_tolerance_never_reads_as_divergence` | Z tilt, probing at a point |
-| `kiseki-machine` `realtime` (both tests; real time over ptys) | the serial link, clock sync, the relay threads, anything real-time in `kiseki-host` or `kiseki-link` |
+| **serial step:** `kiseki-machine` `realtime` (both tests; real time over ptys) | the serial link, clock sync, the relay hub and its threads, anything real-time in `kiseki-host` or `kiseki-link`, the machine's real-time threads |
+| **serial step:** `kiseki-host` `triggered_links`: `pty_to_pty_clean_trigger`, `pty_stalled_motor_link_does_not_delay_the_healthy_one` (relay latency bounds over ptys) | the same |
+| **serial step:** `kiseki-host` unit test `relay::tests::a_blocked_link_does_not_delay_the_stop_to_another` (a few ms latency bound) | the same |
 | `kiseki-gcode` `safety`: `motion_thread_panic_faults_and_turns_heaters_off`, `service_thread_panic_faults_and_turns_heaters_off`, `abort_during_m109_turns_heaters_off` | fault handling, panics in machine threads, halting, heater-off on abort (`kiseki-machine` supervision, the G-code heater waits) |
 | `kiseki-gcode` `job`: `range_wait_deadline_runs_through_pause_and_expires_while_paused` (30 virtual minutes) | `TEMPERATURE_WAIT` in a job: its deadline, pause and resume in the wait |
 | `kiseki-gcode` `mesh`: `trident_home_z_tilt_mesh_and_a_heated_print` | bed mesh, Z tilt, homing by probe, a whole print on the Trident example |
 | `kiseki-config` `config`: `mutated_configs_never_panic` | the printer config loader, `kiseki-kdl`, board files, the example configs |
 | `kiseki-printer` `ownership` (all tests; real time) | device ownership between processes, opening a device, `kiseki-cli` sessions against real links |
-| `kiseki-printer` `real_device` (real time, the real binary over a pty) | the daemon's real-device path: bring-up retry, link loss, reconnect, signals, shutdown |
+| **serial step:** `kiseki-printer` `real_device` (real time, the real binary over a pty) | the daemon's real-device path: bring-up retry, link loss, reconnect, signals, shutdown |
 | `kiseki-printer` `exclude_object`: `the_api_request_prints_what_the_gcode_command_prints` (three whole prints) | excluding an object of a running job: `job.exclude_object`, `EXCLUDE_OBJECT` in `kiseki-gcode` |
 | `kiseki-gcode` `resonance_towers`: `full_tower_on_the_ender`, `full_tower_on_the_trident` (whole default towers to the top), `towers_stay_on_the_bed` (both towers at the four extreme positions, both printers) | the resonance macros in `ender3-skr-mini-eddy.kdl` and `trident-manta-ebb36.kdl` (`RINGING_TOWER`, `SHAPER_TOWER`, `RINGING_RESULT`), the print-time planner's speed and acceleration limits they rely on |
 
@@ -267,20 +297,20 @@ covers:
 | test | covers |
 |---|---|
 | `kiseki-host` `tests/serial_pty.rs` | identify, clock fit and a dynamic call over a real pty with the stream framing |
-| `kiseki-host` `tests/triggered_links.rs` (4 run by default) | clean trigger over ptys, stalled and dying links, timestamp placement right after the read |
+| `kiseki-host` `tests/triggered_links.rs` (4 not ignored: `pty_sensor_link_dies_mid_move` and `pty_clock_sample_timestamps_are_tighter_than_caller_side` in `cargo test-quick`; `pty_to_pty_clean_trigger` and `pty_stalled_motor_link_does_not_delay_the_healthy_one` in the serial step, `cargo test-realtime`) | clean trigger over ptys, stalled and dying links, timestamp placement right after the read |
 | same file, `#[ignore]`d: `pty_relay_latency_distribution`, `pty_lost_first_stop_is_resent`, `pty_sensor_silent_stops_via_keepalive`, `pty_already_triggered_after_a_move`, `pty_error_path_stops_the_healthy_device_promptly` | real-time variants of logic covered in virtual time |
-| `kiseki-machine` `realtime.rs::real_time_home_and_move_over_ptys` | whole machine, homing and a move, devices on ptys |
-| `kiseki-machine` `realtime.rs::fault_from_an_earlier_session_is_reported_and_cleared_at_connect` | fault latched across sessions over ptys |
+| `kiseki-machine` `realtime.rs::real_time_home_and_move_over_ptys` (serial step) | whole machine, homing and a move, devices on ptys |
+| `kiseki-machine` `realtime.rs::fault_from_an_earlier_session_is_reported_and_cleared_at_connect` (serial step) | fault latched across sessions over ptys |
 | `kiseki-flash` `tests/pty.rs` (the `realtime` test group; about 8 s for the binary, no test over 10 s) | `--flash` end to end with a fake `probe-rs` and simulated boards on ptys: the identity check, refusals, the identity lock held against another process while the probe writes, a timeout killing the tool's process group |
 | `kiseki-flash` `src/tests*.rs`, `src/picoboot/` (default group, virtual time; about 3 s) | the three methods against fakes: `tests.rs` probe-rs, `tests_katapult.rs` Katapult (simulated Katapult, odd block sizes), `tests_rp2040.rs` the RP2040 ROM (a fake board that re-enumerates as the simulated ROM on the same fake port path; refusals; the identity-unchecked matrix of terminal x `--yes`; faults and interrupts at each stage; `--uf2-dir` including a drive that vanishes after the last byte), `picoboot/` (command vectors against datasheet tables 175-187, the client against `SimRom`: NOR semantics, alignment refusals, timeout and INTERFACE_RESET, sparse-image property), the sysfs scans against fake trees; nothing opens a real USB device |
 | `kiseki-uf2` `src/lib.rs` | ELF segments, RP2040-E14 fill and check (RP2040 family only), the UF2 structure check |
 | `kiseki-flash` `tests/katapult_pty.rs`, `tests/katapult_interrupt.rs` (the `realtime` test group; about 6 s together, no test over 10 s) | the `katapult` method end to end over ptys with a private sysfs, by-id and `/dev` tree: a simulated board re-enumerating as a simulated Katapult on its USB port path and coming back with the new build hash, a Katapult on another path refused, an energised board never reset, a board already in Katapult by `--port`, a held node, Ctrl-C between blocks |
 
 The real-time machine tests live in their own binary (`tests/realtime.rs`),
-run one at a time, so no heavy virtual test competes with them for the CPU,
+run in the serial step, so no heavy virtual test competes with them for the CPU,
 and retry an operation the clock policy refused ("try again") at most three
 times, as a real caller would; the limit (350 us by default) is unchanged.
-| relay unit tests in `kiseki-host/src/relay.rs`, link unit tests | real reader/writer threads, real link timing |
+| relay unit tests in `kiseki-host/src/relay.rs` (`a_blocked_link_does_not_delay_the_stop_to_another` in the serial step), link unit tests | real reader/writer threads, real link timing |
 
 `pty_relay_latency_distribution` is the **only** measurement of the real
 relay latency distribution (OS scheduling, pty I/O). It is `#[ignore]`d;

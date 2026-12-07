@@ -1256,6 +1256,7 @@ mod tests {
         assert!(l.get_mut(5).is_none(), "id 5 was dropped");
     }
 
+    // This test's name is listed in .config/nextest.toml (serial step): rename it there too.
     #[test]
     fn a_blocked_link_does_not_delay_the_stop_to_another() {
         let mut hub = Hub::new();

@@ -1,11 +1,23 @@
 # cargo-nextest configuration (docs/development.md "Checks").
 #
-# Two profiles:
-#   default  everyday validation: every test except the slowest ones
-#            (`cargo test-quick`)
-#   gate     everything; run once on the rebased result before `main` is
-#            advanced, and by a task that touches a slow test's area
-#            (`cargo test-gate`, or `cargo nextest run --profile gate -E ...`)
+# Three profiles; every test not marked #[ignore] is in exactly one of the
+# everyday run, the gate-only part of the gate run, or the serial step:
+#   default   everyday validation: every test except the slowest ones and
+#             the serial step's (`cargo test-quick`)
+#   gate      every test except the serial step's; run once on the rebased
+#             result before `main` is advanced, and by a task that touches a
+#             slow test's area (`cargo test-gate`, or
+#             `cargo nextest run --profile gate -E ...`)
+#   realtime  the serial step: only the load-sensitive real-time tests, one
+#             at a time and alone (`cargo test-realtime`); at the landing
+#             gate after `cargo test-gate` has finished, otherwise by a task
+#             that touches their area (docs/development.md "Slow tests")
+#
+# The serial step's tests assert absolute wall-clock latency bounds (a few
+# ms of OS scheduling) and fail when the parallel suite loads the machine
+# (ksk-g92r, ksk-74xx). The same filter appears three times below (excluded
+# from default and gate, selected by realtime): keep the three in step, and
+# in step with docs/development.md "Slow tests".
 #
 # nextest runs every test in its own process, test binaries in parallel.
 # It does not run doc-tests: `cargo test --workspace --doc` does.
@@ -26,7 +38,6 @@ default-filter = """
           & test(=noise_near_the_tolerance_never_reads_as_divergence))
     | (package(kiseki-machine) & binary(periph)
           & test(=cooling_fan_holds_the_sensor_and_never_faults_when_it_cannot))
-    | (package(kiseki-machine) & binary(realtime))
     | (package(kiseki-gcode) & binary(safety) & (
             test(=motion_thread_panic_faults_and_turns_heaters_off)
           | test(=service_thread_panic_faults_and_turns_heaters_off)
@@ -36,13 +47,20 @@ default-filter = """
     | (package(kiseki-gcode) & binary(mesh)
           & test(=trident_home_z_tilt_mesh_and_a_heated_print))
     | (package(kiseki-config) & binary(config) & test(=mutated_configs_never_panic))
-    | (package(kiseki-printer) & (binary(ownership) | binary(real_device)))
+    | (package(kiseki-printer) & binary(ownership))
     | (package(kiseki-printer) & binary(exclude_object)
           & test(=the_api_request_prints_what_the_gcode_command_prints))
     | (package(kiseki-gcode) & binary(resonance_towers) & (
             test(=full_tower_on_the_ender)
           | test(=full_tower_on_the_trident)
           | test(=towers_stay_on_the_bed)))
+    | (package(kiseki-host) & binary(triggered_links) & (
+            test(=pty_to_pty_clean_trigger)
+          | test(=pty_stalled_motor_link_does_not_delay_the_healthy_one)))
+    | (package(kiseki-host) & kind(lib)
+          & test(=relay::tests::a_blocked_link_does_not_delay_the_stop_to_another))
+    | (package(kiseki-machine) & binary(realtime))
+    | (package(kiseki-printer) & binary(real_device))
   )
 """
 # A bound on a hung test (a wait that cannot end): reported slow after
@@ -51,17 +69,46 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 fail-fast = false
 
 [profile.gate]
-default-filter = "all()"
+# Everything except the serial step (profile.realtime).
+default-filter = """
+  not (
+      (package(kiseki-host) & binary(triggered_links) & (
+            test(=pty_to_pty_clean_trigger)
+          | test(=pty_stalled_motor_link_does_not_delay_the_healthy_one)))
+    | (package(kiseki-host) & kind(lib)
+          & test(=relay::tests::a_blocked_link_does_not_delay_the_stop_to_another))
+    | (package(kiseki-machine) & binary(realtime))
+    | (package(kiseki-printer) & binary(real_device))
+  )
+"""
+
+[profile.realtime]
+# The serial step: exactly the tests the other two profiles leave out, one
+# test process at a time. Run it on its own, never alongside another test
+# run: its point is a quiet machine. A failure here on a quiet machine is a
+# real failure to diagnose, not to rerun.
+default-filter = """
+      (package(kiseki-host) & binary(triggered_links) & (
+            test(=pty_to_pty_clean_trigger)
+          | test(=pty_stalled_motor_link_does_not_delay_the_healthy_one)))
+    | (package(kiseki-host) & kind(lib)
+          & test(=relay::tests::a_blocked_link_does_not_delay_the_stop_to_another))
+    | (package(kiseki-machine) & binary(realtime))
+    | (package(kiseki-printer) & binary(real_device))
+"""
+test-threads = 1
 
 # Tests that run in real time over ptys, sockets or the real binary: one at
-# a time, so a loaded machine does not push them past their own deadlines.
+# a time among themselves. This does not keep them away from the rest of the
+# parallel suite; the tests whose bounds a loaded machine breaks are in the
+# serial step (profile.realtime) instead, which runs one test at a time by
+# its own test-threads and so needs no group.
 [test-groups]
 realtime = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = """
-    (package(kiseki-machine) & binary(realtime))
-  | (package(kiseki-printer) & (binary(real_device) | binary(server) | binary(signal) | binary(devices) | binary(oneshot_bin)))
+    (package(kiseki-printer) & (binary(server) | binary(signal) | binary(devices) | binary(oneshot_bin)))
   | (package(kiseki-host) & (binary(serial_pty) | binary(triggered_links)))
   | (package(kiseki-flash) & (binary(pty) | binary(katapult_pty) | binary(katapult_interrupt)))
   | (package(kiseki-cli) & binary(client_bin))

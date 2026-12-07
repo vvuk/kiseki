@@ -120,8 +120,12 @@ threads or real file descriptors:
 * the flash tool against simulated bootloaders over ptys (`kiseki-flash`
   `tests/`).
 
-nextest runs these one at a time (the `realtime` test group in
-`.config/nextest.toml`).
+nextest runs these one at a time among themselves (the `realtime` test
+group in `.config/nextest.toml`), except those with absolute latency
+bounds: `realtime.rs`, `real_device.rs` and two of the `triggered_links.rs`
+tests run only in the serial step `cargo test-realtime` (profile
+`realtime`, one test at a time, nothing else of the suite running;
+[development](../development.md) "Checks").
 
 ### Where the tests are
 
@@ -243,8 +247,10 @@ There are two levels of checking:
   `.config/nextest.toml`), the doc-tests, clippy and fmt, plus the
   firmware and web checks when the change touches them.
 * The **landing gate** runs once, on the rebased result, before `main` is
-  advanced. It adds the full test run (`cargo test-gate`) and both Miri
-  commands.
+  advanced. It adds the full test run (`cargo test-gate`), then the serial
+  step (`cargo test-realtime`: the real-time tests with absolute latency
+  bounds that parallel load breaks, one at a time, run once the gate run
+  has finished), and both Miri commands.
 
 A task that touches the area of a slow test runs that test itself. A new
 test that takes 10 s or more goes on the slow list. See "Slow tests" in
@@ -252,8 +258,8 @@ test that takes 10 s or more goes on the slow list. See "Slow tests" in
 
 | what | command |
 |---|---|
-| all host tests | `cargo test-gate`; `cargo test-quick` leaves out the slow tests |
-| one crate or test | `cargo nextest run -p kiseki-host --test e2e` (add `--profile gate` for a slow test) |
+| all host tests | `cargo test-gate`, then `cargo test-realtime` (the serial step, run on its own after the gate run); `cargo test-quick` leaves out the slow tests |
+| one crate or test | `cargo nextest run -p kiseki-host --test e2e` (add `--profile gate` for a slow test, `--profile realtime` for a serial-step test; `--test triggered_links` without it runs only two of its four tests) |
 | machine tests on the simulator | `cargo test -p kiseki-machine --features sim --test machine`; `cargo test -p kiseki-gcode --features sim --test print` |
 | lints, including the no-OS-clock rule | `cargo clippy --workspace --all-targets` |
 | formatting | `cargo fmt --check` |

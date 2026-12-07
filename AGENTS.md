@@ -183,12 +183,15 @@ Start with `docs/decisions.md` (what is decided and what is open) and
   checks**: `cargo test-quick`, doc-tests, clippy, fmt, and the firmware
   and web blocks when the change touches what they build. The **landing
   gate** runs once, on the rebased result, just before `main` is advanced:
-  `cargo test-gate` and both Miri lines on top of the everyday checks. Miri
-  is never part of an agent's own validation.
+  `cargo test-gate`, then the serial step `cargo test-realtime` on its own,
+  and both Miri lines on top of the everyday checks. Miri is never part of
+  an agent's own validation.
 - Slow tests (listed in `.config/nextest.toml` and `docs/development.md`
   "Slow tests", each with its area) run outside the gate only when a task
   touches their area; that task runs them itself before review. A new test
   that takes 10 s or more in the full parallel run goes on the list.
+- The serial step holds the load-sensitive real-time tests; outside the
+  gate it runs only for a task touching their area (same table).
 - Run each check once. Iterate on one crate or test first. No repeated-run
   or "under load" passes unless chasing a specific timing bug.
 - Long runs go under `timeout 600`; a timeout is a failure to diagnose,
@@ -235,7 +238,8 @@ Host workspace:
 
 ```sh
 cargo test-quick                         # everyday: every test except the slow ones
-cargo test-gate                          # landing gate: every test
+cargo test-gate                          # landing gate: every test but the serial step's
+cargo test-realtime                      # serial step, on its own: gate (after test-gate) or its area
 cargo test --workspace --doc             # doc-tests (nextest does not run them)
 cargo clippy --workspace --all-targets   # also: no direct clock/sleep/blocking in host code
 cargo fmt --check

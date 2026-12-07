@@ -21,6 +21,10 @@ build-fw = "run -q -p kiseki-fwbuild --"
 build-firmware = "run -q -p kiseki-fwbuild --"
 # Tests under cargo-nextest (.config/nextest.toml; `cargo install cargo-nextest
 # --locked`). test-quick: everyday validation, every test except the slow
-# ones. test-gate: every test, run before `main` is advanced (AGENTS.md).
+# ones and the serial step's. test-gate: every test except the serial step's,
+# run before `main` is advanced (AGENTS.md). test-realtime: the serial step,
+# the load-sensitive real-time tests one at a time; run on its own (at the
+# landing gate after test-gate has finished), never alongside another run.
 test-quick = "nextest run --workspace"
 test-gate = "nextest run --workspace --profile gate"
+test-realtime = "nextest run --workspace --profile realtime"

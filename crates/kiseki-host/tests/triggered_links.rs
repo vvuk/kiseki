@@ -494,6 +494,7 @@ fn clean_trigger(kinds: &[Kind]) {
     }
 }
 
+// This test's name is listed in .config/nextest.toml (serial step): rename it there too.
 #[test]
 fn pty_to_pty_clean_trigger() {
     // Never the system lock directory (review finding 4 of ksk-67fo).
@@ -710,6 +711,7 @@ fn fill(f: &mut std::fs::File) -> usize {
 /// trigger although B's priority writer is blocked from before the
 /// trigger. B's keepalive timeout is long here (2 s) so that B, once it
 /// reads again, is stopped by the queued stop rather than its keepalive.
+// This test's name is listed in .config/nextest.toml (serial step): rename it there too.
 #[test]
 fn pty_stalled_motor_link_does_not_delay_the_healthy_one() {
     // Never the system lock directory (review finding 4 of ksk-67fo).

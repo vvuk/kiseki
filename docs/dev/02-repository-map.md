@@ -15,8 +15,8 @@ depend on each other, and where to start reading.
 | `web/` | The web front end (Svelte 5, TypeScript, Vite, uPlot): the control, calibration and monitor pages. |
 | `docs/` | Design documents and decisions. `docs/user/` and `docs/dev/` are the two guides. |
 | `.beans/` | The work tracker: one Markdown file per work item. |
-| `.cargo/config.toml` | The cargo aliases `build-fw`, `test-quick` and `test-gate`. |
-| `.config/nextest.toml` | The test runner's configuration, including the list of slow tests. |
+| `.cargo/config.toml` | The cargo aliases `build-fw`, `test-quick`, `test-gate` and `test-realtime`. |
+| `.config/nextest.toml` | The test runner's configuration, including the list of slow tests and the serial step's. |
 | `clippy.toml` | The lint that forbids host code from using the OS clock, sleeps and blocking primitives directly. |
 | `AGENTS.md` | The working rules and the check commands. |
 
