@@ -95,7 +95,11 @@ fn segments_digest(segs: &[(usize, WireSegment)]) -> (usize, u64) {
 }
 
 fn run(test: &str) -> ((u64, u64), (usize, u64), u64) {
-    let cfg = config("ender3-skr-mini-test-fixture.kdl");
+    let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
+    // Recorded before eddy Z homing's move to the `xy-position` was
+    // guarded (eddy travel guard slice 2): the guard's arming shifts every
+    // time after homing, so it is off here (this pins the planner).
+    cfg.probing.guard.off = true;
     let so = sim_opts([100.0, 100.0, 20.0]);
     let (m, sim) = up_capture(&cfg, &so);
     m.take_captured_moves();
@@ -169,7 +173,9 @@ fn mixed_job(m: &Machine, log: &Log) {
 }
 
 fn run_mixed() -> ((u64, u64), (usize, u64), u64, Vec<&'static str>) {
-    let cfg = config("ender3-skr-mini-test-fixture.kdl");
+    let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
+    // As `run`: recorded before eddy Z homing's travel was guarded.
+    cfg.probing.guard.off = true;
     let so = sim_opts([100.0, 100.0, 20.0]);
     let (m, sim) = up_capture(&cfg, &so);
     m.take_captured_moves();

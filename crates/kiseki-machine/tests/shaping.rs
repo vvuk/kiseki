@@ -344,6 +344,10 @@ fn unshaped_run_at(
         z_steppers += 1;
     }
     assert!(z_steppers > 0, "the example has no Z stepper");
+    // Recorded before eddy Z homing's move to the `xy-position` was
+    // guarded (eddy travel guard slice 2): the guard's arming shifts every
+    // time after homing, so it is off here (this pins the planner).
+    cfg.probing.guard.off = true;
     let mut so = sim_opts([100.0, 100.0, 20.0]);
     so.record_segments = true;
     so.motion_tick_ticks = motion_tick_ticks;

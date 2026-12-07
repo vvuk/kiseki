@@ -445,6 +445,11 @@ fn eddy_failures() {
     m.home(&[]).unwrap();
     // A coil that sees nothing (amplitude error) mid-run: refused, no mesh.
     sim.eddy_probe().unwrap().lock().unwrap().fault = kiseki_sim::SimEddyProbeFault::Amplitude;
+    // Long enough for the device's latest sample to be an erroring one
+    // when the first guarded move (the descent) arms: a refusal. (A first
+    // erroring sample after the arm is a failure during the travel: a
+    // fault, `tests/eddy_guard.rs`.)
+    m.clock().sleep(Duration::from_millis(100));
     let (r, _) = calibrate(&m);
     println!("{r:?}");
     assert!(

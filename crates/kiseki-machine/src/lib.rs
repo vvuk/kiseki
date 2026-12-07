@@ -65,7 +65,8 @@ pub use eddy_probe::{
 };
 pub use error::MachineError;
 pub use guard::{
-    GUARD_HEIGHT_MAX, GUARD_LIFT_MARGIN, GuardReading, GuardStop, KEEP_HOMED_SPEED, guard_height,
+    GUARD_HEIGHT_MAX, GUARD_LIFT_MARGIN, GuardReading, GuardStop, GuardedTravel, KEEP_HOMED_SPEED,
+    guard_height,
 };
 pub use homing::{Approach, HomingReport};
 pub use kiseki_link::owner::Ownership;

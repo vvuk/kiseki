@@ -818,8 +818,9 @@ fn eddy_probe_device_clock_too_poor_is_a_refusal_not_a_fault() {
         msg.contains("too poor") && msg.contains("eddy-usb"),
         "{msg}"
     );
-    // The move to `xy-position` ran: every axis unhomed.
-    assert_eq!(m.homed(), [false; 3]);
+    // The move to `xy-position` is a guarded travel (eddy travel guard
+    // slice 2) and was refused before anything moved: X/Y stay homed.
+    assert_eq!(m.homed(), [true, true, false]);
     // Nothing left armed on either device, no relay route installed.
     assert_eq!(m.leftover_stop_state(), (vec![Some(0), Some(0)], 0));
     // Not faulted: the next command runs.
@@ -1090,6 +1091,69 @@ fn eddy_probe_on_an_eddy_probe_only_usb_device() {
             want,
             "{name}"
         );
+        drop(m);
+        sim.stop();
+    }
+}
+
+/// The homed approach's floor bound at microstep scale (review finding 5
+/// of ksk-hmok; less than one Z microstep left counts as none, ksk-k5sd):
+/// Z homed, every reading far, the known Z placed just above the approach
+/// floor. Less than a microstep above it: the approach does not start (a
+/// homing error, no Z step). More: it runs down to the floor and faults
+/// with the floor message. Never a success, and never below the floor by
+/// more than half a microstep (a move ends on the microstep nearest its
+/// target: 1.25 µm here, with the floor at least 0.3 mm above the bed).
+#[test]
+fn homed_approach_just_above_the_floor_never_steps_below_it() {
+    for above in [0.4, 1.6, 3.5] {
+        let cfg = ender();
+        let (m, sim) = bring_up(&cfg, &opts(BED_Z + 20.0));
+        m.home(&[Axis::X, Axis::Y, Axis::Z]).unwrap();
+        let trig = cfg.eddy_probe.as_ref().unwrap().trigger_height;
+        let floor = kiseki_machine::eddy_probe::homed_approach_floor(trig);
+        let us = 1.0 / spm(&cfg, Axis::Z);
+        let home = cfg.axis(Axis::Z).homing.clone().unwrap().xy.unwrap();
+        let off = cfg.probe_xy_offset();
+        m.move_to(
+            [
+                Some(home.0 - off.0),
+                Some(home.1 - off.1),
+                Some(floor + above * us),
+            ],
+            5.0,
+        )
+        .unwrap();
+        // The known Z lies on whole microsteps of the homed frame.
+        let left = m.position().toolhead[2].unwrap() - floor;
+        sim.eddy_probe().unwrap().lock().unwrap().spec.ahe_above_mm = f64::NEG_INFINITY;
+        let (h0, steps0) = (height(&sim), sim.motor_steps());
+        let e = m.home(&[Axis::Z]).unwrap_err();
+        let down = h0 - height(&sim);
+        println!(
+            "{above} us above (left {:.2} us): {e}; down {down:.5} mm",
+            left / us
+        );
+        assert!(!m.homed()[2]);
+        // Never below the floor of the known Z by more than half a
+        // microstep (1 nm of float slack).
+        assert!(
+            down <= left.max(0.0) + us / 2.0 + 1e-6,
+            "down {down}, {left} left"
+        );
+        if left < us {
+            assert!(
+                matches!(e, MachineError::Homing { ref msg, .. } if msg.contains("is at or below the approach floor")),
+                "{e:?}"
+            );
+            assert_eq!(sim.motor_steps(), steps0, "a motor stepped");
+        } else {
+            assert!(
+                matches!(e, MachineError::Faulted(ref s) if s.contains("did not trigger before the approach floor")),
+                "{e:?}"
+            );
+            assert!(down > 0.0);
+        }
         drop(m);
         sim.stop();
     }

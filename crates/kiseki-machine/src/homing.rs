@@ -205,7 +205,13 @@ impl Inner {
         // clearing on the safe side.
         *moved_out |= moved || matches!(r, Ok(_) | Err(MachineError::Faulted(_)));
         match r {
-            Ok(r) => Ok(r),
+            Ok(r) => {
+                if axis == Axis::Z {
+                    // Z's height is known again (`crate::guard`).
+                    self.guard_blind_lift = false;
+                }
+                Ok(r)
+            }
             Err(MachineError::Refused(m)) if moved => {
                 // Not a refusal any more: the axis already moved.
                 self.homed[ai] = false;

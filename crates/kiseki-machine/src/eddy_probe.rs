@@ -1129,15 +1129,14 @@ impl Inner {
         };
         let trig = p.cfg.trigger_height;
         let safe = trig + p.cfg.safe_start;
+        let lift = (2.0 * h.retract).max(safe + 1.0);
+        let mut lifted = false;
         // 1. The coil over the bed: `xy-position` is where the coil goes,
         // the nozzle goes there minus the coil offset (both inside the X/Y
         // limits, checked at config load).
         if let Some((x, y)) = h.xy {
             let (x, y) = (x - p.cfg.offset.0, y - p.cfg.offset.1);
-            let cur = self.toolhead();
-            let k = self.cfg.kinematics;
-            let homed = self.homed;
-            self.move_toolhead(cur, [x, y, cur[2]], k.max_velocity, None, homed)?;
+            lifted = self.eddy_homing_travel(&p, &h, (x, y), lift, moved)?;
             *moved = true;
             self.abort_point(axis)?;
         }
@@ -1147,8 +1146,6 @@ impl Inner {
         self.homed[2] = false;
         // 2. Too close already: lift first (bounded), then it must read
         // far enough.
-        let lift = (2.0 * h.retract).max(safe + 1.0);
-        let mut lifted = false;
         let near = |m: MapHeight| match m {
             MapHeight::Height(v) => v < safe,
             MapHeight::BelowRange => true,
@@ -1489,6 +1486,98 @@ impl Inner {
             eddy_probe: Some(m),
             notes,
         })
+    }
+
+    /// Eddy Z homing's move of the nozzle to `to` (the coil over the Z
+    /// `xy-position`), at Z unchanged and the kinematics' `max-velocity`.
+    /// With the travel guard on (`probing { guard-height }` not `"off"`)
+    /// it is a guarded travel ([`GuardedTravel::Homing`], the guard height
+    /// of a move at that speed with the `probe.at` depth's distance): when
+    /// the coil reads within the guard height (+ `GUARD_MARGIN`) before it, Z
+    /// first lifts by `lift` (blind unless Z is homed, as step 2's lift;
+    /// with Z not homed at most once until Z homes, together with the lift
+    /// after a stop: `Inner::guard_blind_lift`, else refused), and must
+    /// then read farther; a guard stop is a homing failure after
+    /// motion (`moved` set) containing the guard's message. Off: a plain
+    /// move, as before.
+    /// `Ok(true)`: Z lifted first.
+    fn eddy_homing_travel(
+        &mut self,
+        p: &EddyProbeRt,
+        h: &kiseki_config::HomingConfig,
+        to: (f64, f64),
+        lift: f64,
+        moved: &mut bool,
+    ) -> Result<bool, MachineError> {
+        let cur = self.toolhead();
+        // The kinematics' `max-velocity`, as the load check assumes.
+        let v = self.guard_speeds().homing;
+        let offset = p.cfg.offset;
+        let r = (to.0 - cur[0]).hypot(to.1 - cur[1]);
+        let g = self.travel_guard_height(
+            kiseki_config::probing::GuardNeed::xy_travel(offset, v),
+            self.default_probe_depth(),
+        );
+        let Some(g) = g.filter(|_| r > 1e-9) else {
+            let homed = self.homed;
+            self.move_toolhead(cur, [to.0, to.1, cur[2]], v, None, homed)?;
+            return Ok(false);
+        };
+        let close = |m: MapHeight| match m {
+            MapHeight::Height(v) => v <= g + kiseki_config::probing::GUARD_MARGIN,
+            MapHeight::BelowRange => true,
+            MapHeight::AboveRange => false,
+        };
+        let (m0, now) = self.eddy_probe_height_now()?;
+        let lifted = close(now);
+        if lifted {
+            // Z not homed: at most one blind lift by the travel guard until
+            // Z homes (`Inner::guard_blind_lift`).
+            let blind = !self.homed[2];
+            if blind && self.guard_blind_lift {
+                return Err(self.homing_error(format!(
+                    "the eddy probe reads near the bed (within the travel guard height {g:.2} mm + {} mm, {m0}) before the move to the Z `xy-position`, and Z is not homed and was already lifted blind once by the travel guard since it was last homed: it is not lifted blind again (its height is unknown); nothing moved. {}",
+                    kiseki_config::probing::GUARD_MARGIN,
+                    crate::guard::GUARD_RAISE_Z_ADVICE
+                )));
+            }
+            self.eddy_probe_lift(lift, self.homed[2], h)?;
+            if blind {
+                self.guard_blind_lift = true;
+            }
+            *moved = true;
+            let (m2, now2) = self.eddy_probe_height_now()?;
+            if close(now2) {
+                return Err(self.homing_error(format!(
+                    "the eddy probe still reads near the bed (within the travel guard height {g:.2} mm + {} mm) after lifting {lift} mm before the move to the Z `xy-position` ({m2}): check the eddy probe and what is under the coil",
+                    kiseki_config::probing::GUARD_MARGIN
+                )));
+            }
+        }
+        let z = self.toolhead()[2];
+        let z_known = self.homed[2];
+        self.guarded_travel(
+            "homing z",
+            crate::guard::GuardedTravel::Homing,
+            [to.0, to.1, z],
+            v,
+            offset,
+            g,
+            crate::guard::GuardLift { by: lift, z_known },
+        )
+        .map_err(|e| {
+            // A guard stop moved (X/Y, or Z's lift after a stop at the
+            // start): the homing failed after motion, which unhomes every
+            // axis in `Machine::home`.
+            if crate::guard::guard_stopped(&e) {
+                *moved = true;
+            }
+            match e {
+                MachineError::Probe(m) => self.homing_error(m),
+                e => e,
+            }
+        })?;
+        Ok(lifted)
     }
 
     /// Lift Z by `d` (blind unless the position is `known`: then never

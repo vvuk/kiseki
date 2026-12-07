@@ -660,6 +660,12 @@ pub(crate) struct Inner {
     /// The eddy travel guard's last stop (`crate::guard`); cleared when a
     /// probing procedure starts ([`Inner::bed_probe`]).
     pub guard_stop: Option<crate::GuardStop>,
+    /// The travel guard has lifted Z blind (Z not homed: before eddy Z
+    /// homing's move to its `xy-position`, or after a stop of that move)
+    /// since Z was last homed: it does not lift blind again until Z homes
+    /// (`crate::guard`, "at most one blind lift"), so repeated homing
+    /// attempts cannot walk an unhomed Z into its top.
+    pub guard_blind_lift: bool,
     pub state: State,
     pub homed: [bool; 3],
     /// A sensorless homing could not restore a driver's run settings (run
@@ -1422,6 +1428,7 @@ impl Machine {
                 hub,
                 zt_skew: Some(vec![0.0; motors.len()]),
                 guard_stop: None,
+                guard_blind_lift: false,
                 mesh: None,
                 toolhead: ToolheadLimits::of_config(&cfg),
                 motors,
@@ -2921,6 +2928,7 @@ impl Machine {
                 Err(e) if !*moved => return Err(e),
                 Err(e) => {
                     g.homed = [false; 3];
+                    let e = g.guard_stop_unhomed_every_axis(e);
                     // Z homing in place refused at the X/Y home corner
                     // after X and Y homed (a bare `G28`): advice that
                     // works with X and Y unhomed again.

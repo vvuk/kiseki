@@ -22,10 +22,12 @@
 //! readings minus the mean calibrated height.
 
 use crate::MachineError;
+use crate::guard::{GUARD_LIFT_MARGIN, GuardLift, GuardedTravel};
 use crate::homing::TrigErr;
 use crate::machine::Inner;
 use kiseki_config::Axis;
 use kiseki_config::eddy_probe::MapHeight;
+use kiseki_config::probing::GuardNeed;
 use kiseki_config::probing::ProbeHeight;
 use kiseki_config::ztilt::PROBE_DEPTH_MARGIN;
 use kiseki_host::HostError;
@@ -231,6 +233,20 @@ impl Inner {
             {
                 return Err(probe_err(m));
             }
+            // The travel guard's rule for the same depth (config load
+            // checks it for the bed mesh and Z tilt, and for `probe.at`
+            // when neither is configured).
+            if let Some((depth, name)) = window
+                && let Some((m, help)) = kiseki_config::probing::guard_problem(
+                    &self.cfg.probing,
+                    p.cfg.offset,
+                    self.guard_speeds(),
+                    (depth, name),
+                    p.cfg.calibrate.height,
+                )
+            {
+                return Err(probe_err(format!("{m}: {help}")));
+            }
             return Ok(BedProbe::Eddy {
                 offset: self.cfg.probe_xy_offset(),
                 scan_height,
@@ -326,9 +342,10 @@ impl Inner {
     /// travel height ([`BedProbe::travel_z`]). `depth`: switch, how far below the Z homing
     /// trigger position a descent may go, plus `PROBE_DEPTH_MARGIN`; eddy,
     /// the half-width of the procedure's reading window, from which the
-    /// travel guard height follows ([`crate::guard::guard_height`]; the
-    /// X/Y travel is [`Inner::guarded_travel`]: a guard stop is a `Probe`
-    /// refusal containing `GUARD_STOPPED`, the machine Ready). `op`
+    /// travel guard height follows ([`Inner::travel_guard_height`]; the
+    /// Z descent to the scan height and the X/Y travel are
+    /// [`Inner::guarded_travel`] unless the guard is off: a guard stop is a
+    /// `Probe` refusal containing `GUARD_STOPPED`, the machine Ready). `op`
     /// names the procedure in the abort fault. Requires X, Y, Z homed
     /// (`NotHomed` otherwise). A device fault, unconfirmed stop, link loss
     /// or abort faults the machine (`Faulted`); every other failure is
@@ -384,29 +401,70 @@ impl Inner {
         }
         // Up first, then across: the probe never travels low.
         let travel = p.travel_z();
-        if (self.toolhead()[2] - travel).abs() > 1e-9 {
-            self.probe_move_z(travel)?;
+        let z_now = self.toolhead()[2];
+        if (z_now - travel).abs() > 1e-9 {
+            match *p {
+                // The eddy probe watches the bed under the coil on the way
+                // down (`crate::guard`; nothing to watch going up).
+                BedProbe::Eddy {
+                    offset,
+                    scan_height,
+                } if z_now > travel => {
+                    let vz = self.guard_speeds().descent;
+                    match self.travel_guard_height(GuardNeed::z_descent(offset, vz), depth) {
+                        Some(g) => {
+                            let cur = self.toolhead();
+                            self.guarded_travel(
+                                op,
+                                GuardedTravel::Descent,
+                                [cur[0], cur[1], travel],
+                                vz,
+                                offset,
+                                g,
+                                GuardLift {
+                                    by: scan_height - g + GUARD_LIFT_MARGIN,
+                                    z_known: true,
+                                },
+                            )?;
+                        }
+                        None => self.probe_move_z(travel)?,
+                    }
+                }
+                _ => self.probe_move_z(travel)?,
+            }
             self.probe_abort_point(op)?;
         }
-        match *p {
-            // The eddy probe watches the bed under the coil on the way
-            // (`crate::guard`): a bed that comes within the guard height
-            // stops the travel.
+        let cur = self.toolhead();
+        let to = [nozzle.0, nozzle.1, travel];
+        // The eddy probe watches the bed under the coil on the way
+        // (`crate::guard`): a bed that comes within the guard height stops
+        // the travel. With `guard-height "off"`, and for a switch probe, a
+        // plain move.
+        let guarded = match *p {
             BedProbe::Eddy {
                 offset,
                 scan_height,
-            } => self.guarded_travel(
+            } => self
+                .travel_guard_height(GuardNeed::xy_travel(offset, t.speed), depth)
+                .map(|g| (offset, scan_height, g)),
+            BedProbe::Switch { .. } => None,
+        };
+        match guarded {
+            Some((offset, scan_height, g)) => self.guarded_travel(
                 op,
-                nozzle,
+                GuardedTravel::Travel,
+                [nozzle.0, nozzle.1, cur[2]],
                 t.speed,
                 offset,
-                scan_height,
-                crate::guard::guard_height(scan_height, depth),
+                g,
+                GuardLift {
+                    by: scan_height - g + GUARD_LIFT_MARGIN,
+                    z_known: true,
+                },
             )?,
-            BedProbe::Switch { .. } => {
-                let cur = self.toolhead();
+            None => {
                 let homed = self.homed;
-                self.move_toolhead(cur, [nozzle.0, nozzle.1, travel], t.speed, None, homed)?;
+                self.move_toolhead(cur, to, t.speed, None, homed)?;
             }
         }
         self.probe_abort_point(op)?;

@@ -339,8 +339,15 @@ impl Inner {
                     // failure in the final retract a measured one): Z is
                     // not trusted afterwards.
                     self.homed[2] = false;
+                    let advice = if crate::guard::guard_stopped(&e) {
+                        // The travel back to the homing point met a bed
+                        // that rose toward it (the travel guard).
+                        "level the bed by hand first, then home Z (G28 Z) before printing"
+                    } else {
+                        "check the eddy probe near the bed first (an unhomed approach is the long one), then home Z (G28 Z) before printing"
+                    };
                     let m = format!(
-                        "{}, but re-homing Z failed: {e}; Z is not homed: check the eddy probe near the bed first (an unhomed approach is the long one), then home Z (G28 Z) before printing",
+                        "{}, but re-homing Z failed: {e}; Z is not homed: {advice}",
                         levelled(&total)
                     );
                     return Err(if matches!(e, MachineError::Faulted(_)) {
@@ -414,6 +421,17 @@ impl Inner {
         ) {
             return Err(Self::zt_err(format!(
                 "{m}; nothing was corrected, Z stays homed"
+            )));
+        }
+        if let Some((m, help)) = kiseki_config::probing::guard_problem(
+            &self.cfg.probing,
+            offset,
+            self.guard_speeds(),
+            (d, &format!("the depth {d:.2}")),
+            height,
+        ) {
+            return Err(Self::zt_err(format!(
+                "{m}: {help}; nothing was corrected, Z stays homed"
             )));
         }
         Ok(d)

@@ -2,16 +2,26 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The eddy travel guard, slice 1 (bean ksk-3mdo,
-//! `docs/eddy-travel-guard-proposal.md`): the X/Y travel of a bed
-//! measurement with the eddy probe as the Z endstop ([`Inner::measure_bed`]:
-//! `probe.at`, Z tilt, bed mesh) runs as a triggered move. The trigger is the
+//! The eddy travel guard (beans ksk-3mdo, slice 1, and ksk-hmok, slice 2;
+//! `docs/eddy-travel-guard-proposal.md`): the low travels with the eddy
+//! probe as the Z endstop run as triggered moves ([`GuardedTravel`]): the
+//! X/Y travel of a bed measurement ([`Inner::measure_bed`]: `probe.at`, Z
+//! tilt, bed mesh), its Z descent to `scan-height`, and eddy Z homing's
+//! move to the Z `xy-position` (which is also Z tilt's travel back to the
+//! homing point when it homes Z again). The trigger is the
 //! device's eddy threshold ([`TriggerCondition::EddyProbe`], the one Z homing
 //! arms) at the **guard height** `g`: the calibrated height under the coil
 //! fell to `g` or below. The motors stop on the device (relayed by the host
 //! when the coil is on another device, with the keepalive), and the
 //! measurement is refused with where it happened and how close the bed was;
 //! the machine stays Ready.
+//!
+//! The guard height of each travel is
+//! [`kiseki_config::probing::TravelGuard::height_for`]: the larger of the
+//! `guard-height` distance and what `guard-slope` needs for that kind of
+//! move at its speed ([`kiseki_config::probing::GuardNeed`]: the same in
+//! every direction); with `guard-height "off"` the travels are plain
+//! moves.
 //!
 //! The travel is one straight toolhead move planned as
 //! [`Inner::move_toolhead`] plans it (the same limits and trapezoid, the
@@ -24,8 +34,13 @@
 //! 1. Every member's position is the device's read-back (bit-exact against
 //!    the mirror); the toolhead is forward kinematics of it.
 //! 2. A stationary reading at the stop (`settle-ms` + one `dwell-ms`).
-//! 3. Z up by `scan-height - g` + [`GUARD_LIFT_MARGIN`], clamped to Z's
-//!    `position-max`.
+//! 3. Z up (probing: by `scan-height - g` + [`GUARD_LIFT_MARGIN`]; homing:
+//!    by its own lift), clamped to Z's `position-max` when Z is homed, a
+//!    blind lift otherwise. The guard lifts an unhomed Z blind at most once
+//!    until Z homes (this lift and the one before eddy Z homing's move
+//!    together, [`Inner::guard_blind_lift`]): a later stop leaves Z where
+//!    it stopped and a later homing that would need the lift first is
+//!    refused, both with [`GUARD_RAISE_Z_ADVICE`].
 //! 4. The speed of the planned profile where the motors stopped above
 //!    [`KEEP_HOMED_SPEED`]: the axes the stopped motors drive (X and Y on
 //!    CoreXY, the travelling ones on a cartesian printer) are no longer
@@ -53,10 +68,8 @@ use kiseki_motion_eval::{FRAC_BITS, ONE, RawPosition};
 use kiseki_proto::{GroupError, TriggerCondition};
 use std::time::Duration;
 
-/// Largest default guard height, mm (calibrated height under the coil).
-/// PROPOSED (decision 3 of the proposal): the default per procedure is
-/// [`guard_height`].
-pub const GUARD_HEIGHT_MAX: f64 = 1.0;
+use kiseki_config::probing::GuardNeed;
+pub use kiseki_config::probing::{GUARD_HEIGHT_MAX, default_guard_height as guard_height};
 
 /// After a guard stop at or below this speed (mm/s, the planned profile's
 /// speed where the motors stopped) the stopped axes stay homed; above it
@@ -68,23 +81,43 @@ pub const KEEP_HOMED_SPEED: f64 = 50.0;
 /// Z after a guard stop rises by `scan-height - g` plus this, mm.
 pub const GUARD_LIFT_MARGIN: f64 = 1.0;
 
+/// What to do when the travel guard will not lift an unhomed Z blind
+/// again ([`Inner::guard_blind_lift`]).
+pub(crate) const GUARD_RAISE_Z_ADVICE: &str = "Raise Z yourself (`FORCE_MOVE Z=<mm>`, or by hand with the motors released) until `eddy probe` reads well above the bed, then home Z";
+
+/// Appended to a guard stop that failed `Machine::home`
+/// ([`Inner::guard_stop_unhomed_every_axis`]).
+pub(crate) const GUARD_HOMING_UNHOMED: &str = "Homing failed after it had moved, so X, Y and Z are not homed: home all axes (G28) once the bed is level.";
+
 /// In the message of every guard stop ([`guard_stopped`]).
 pub(crate) const GUARD_STOPPED: &str = "travel stopped by the eddy travel guard";
 
-/// Did a measurement fail because the travel guard stopped the travel
-/// (the bed came within the guard height under the coil)?
+/// Did a measurement (or a homing) fail because the travel guard stopped
+/// the travel (the bed came within the guard height under the coil)?
 pub(crate) fn guard_stopped(e: &MachineError) -> bool {
-    matches!(e, MachineError::Probe(m) if m.contains(GUARD_STOPPED))
+    matches!(e, MachineError::Probe(m) | MachineError::Homing { msg: m, .. } if m.contains(GUARD_STOPPED))
 }
 
-/// The default guard height of a procedure whose reading window has
-/// half-width `depth` (the bed mesh's `max-range`, Z tilt's window, the
-/// `probe.at` depth): `min(1.0, (scan-height - depth) / 2)`. The window
-/// rule keeps `scan-height - depth >= 0.5`, so it is at least 0.25 mm and
-/// a bed the procedure accepts (never closer than `scan-height - depth`
-/// under the coil) stays at least `g` away from it.
-pub fn guard_height(scan_height: f64, depth: f64) -> f64 {
-    GUARD_HEIGHT_MAX.min((scan_height - depth) / 2.0)
+/// Which low travel the guard watched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardedTravel {
+    /// The X/Y travel of a bed measurement, at `scan-height`.
+    Travel,
+    /// The Z descent to `scan-height` before a bed measurement's travel.
+    Descent,
+    /// Eddy Z homing's X/Y move to the Z `xy-position` (also Z tilt's
+    /// travel back to the homing point), at whatever Z the toolhead is.
+    Homing,
+}
+
+/// How Z is lifted after a guard stop.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GuardLift {
+    /// By how much, mm.
+    pub by: f64,
+    /// Z is homed: the lift is clamped to `position-max`; else a blind
+    /// lift of `by`.
+    pub z_known: bool,
 }
 
 /// The speed, mm/s, of trapezoid `p` at `s` mm from its start.
@@ -136,6 +169,8 @@ impl std::fmt::Display for GuardReading {
 /// it, + = higher, closer to the nozzle).
 #[derive(Debug, Clone, PartialEq)]
 pub struct GuardStop {
+    /// Which travel was stopped.
+    pub travel: GuardedTravel,
     /// Nozzle X/Y the travel was going to.
     pub target: (f64, f64),
     /// The guard height, mm (calibrated height under the coil).
@@ -148,13 +183,18 @@ pub struct GuardStop {
     pub trigger_nozzle: (f64, f64),
     /// Coil X/Y at the trigger tick (nozzle + the eddy probe's `offset`).
     pub trigger_coil: (f64, f64),
-    /// The bed's height under the coil at the trigger: the travel Z minus
-    /// the guard height.
-    pub bed_height: f64,
+    /// Toolhead Z at the trigger (the travel Z; the descent's Z at the
+    /// trigger). Meaningless when Z was not homed.
+    pub trigger_z: f64,
+    /// The bed's height under the coil at the trigger: the Z at the
+    /// trigger minus the guard height; `None` when Z was not homed.
+    pub bed_height: Option<f64>,
     /// Nozzle X/Y where the motors stopped.
     pub stop_nozzle: (f64, f64),
     /// Coil X/Y where the motors stopped.
     pub stop_coil: (f64, f64),
+    /// Toolhead Z where the motors stopped (before the lift).
+    pub stop_z: f64,
     /// The stationary reading at the stop.
     pub reading: GuardReading,
     /// Speed of the planned profile where the motors stopped, mm/s.
@@ -162,8 +202,11 @@ pub struct GuardStop {
     /// Trigger to stop on the motor devices, s (the largest over them),
     /// when the devices recorded it.
     pub stop_latency: Option<f64>,
-    /// X and Y still homed after the stop (stop speed at most
-    /// [`KEEP_HOMED_SPEED`]).
+    /// X and Y still homed after the stop and what followed it: false
+    /// after a stop faster than [`KEEP_HOMED_SPEED`] on an axis the
+    /// stopped motors drive, and after a stop of eddy Z homing's move in
+    /// `Machine::home` (`G28`), whose failure after motion unhomes every
+    /// axis. (Z tilt's re-homing keeps X/Y as the stop left them.)
     pub xy_homed: bool,
     /// Z after the lift, if it was lifted.
     pub z_lifted_to: Option<f64>,
@@ -187,27 +230,70 @@ fn mm(v: f64) -> String {
 /// What the travel planned before arming.
 struct Planned {
     from: [f64; 3],
+    to: [f64; 3],
     prof: Profile,
     motors: Vec<MotorMove>,
     members: Vec<usize>,
 }
 
 impl Inner {
-    /// Travel the nozzle in X/Y to `to` at Z unchanged and `speed`, watched
-    /// by the eddy probe at guard height `g` (see the module docs).
-    /// `scan_height` and `offset` are the probing scan height and the coil
-    /// offset. `Ok(())`: the travel reached `to`. A guard stop is
-    /// [`MachineError::Probe`] with [`GUARD_STOPPED`] (machine Ready);
-    /// every refusal before anything moved is `Probe` or `OutOfLimits`;
-    /// every failure of the stop path is `Faulted`.
+    /// The guard height of a travel with `need` (its kind and speed,
+    /// [`GuardNeed`]) for a procedure of reading-window half-width `depth`:
+    /// the `probing` settings' [`kiseki_config::probing::TravelGuard::height_for`]
+    /// at the configured `scan-height`; `None` when the guard is off.
+    pub(crate) fn travel_guard_height(&self, need: GuardNeed, depth: f64) -> Option<f64> {
+        let p = &self.cfg.probing;
+        p.guard.height_for(p.height.z(), depth, need)
+    }
+
+    /// A homing that failed after motion has just unhomed every axis
+    /// (`Machine::home`): when the failure is a guard stop, its record and
+    /// its message say so (`docs/eddy-travel-guard-proposal.md`, "As
+    /// built: slice 2"). Any other error is returned as it is.
+    pub(crate) fn guard_stop_unhomed_every_axis(&mut self, e: MachineError) -> MachineError {
+        if !guard_stopped(&e) {
+            return e;
+        }
+        if let Some(gs) = &mut self.guard_stop {
+            gs.xy_homed = false;
+        }
+        match e {
+            MachineError::Homing { axis, msg } => MachineError::Homing {
+                axis,
+                msg: format!("{msg} {GUARD_HOMING_UNHOMED}"),
+            },
+            e => e,
+        }
+    }
+
+    /// The speeds the guarded moves run at (the probing speed, Z's travel
+    /// speed, the kinematics' `max-velocity`): the same the load check
+    /// uses.
+    pub(crate) fn guard_speeds(&self) -> kiseki_config::probing::GuardSpeeds {
+        kiseki_config::probing::GuardSpeeds::of(
+            &self.cfg.probing,
+            self.cfg.axis(Axis::Z),
+            self.cfg.kinematics.max_velocity,
+        )
+    }
+
+    /// Move the toolhead straight to `to` at `speed`, watched by the eddy
+    /// probe at guard height `g` (see the module docs); `kind` says which
+    /// travel it is (messages, record), `offset` is the coil offset and
+    /// `lift` the Z lift after a stop. `Ok(())`: the travel reached `to`. A
+    /// guard stop is [`MachineError::Probe`] with [`GUARD_STOPPED`]
+    /// (machine Ready); every refusal before anything moved is `Probe` or
+    /// `OutOfLimits`; every failure of the stop path is `Faulted`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn guarded_travel(
         &mut self,
         op: &str,
-        to: (f64, f64),
+        kind: GuardedTravel,
+        to: [f64; 3],
         speed: f64,
         offset: (f64, f64),
-        scan_height: f64,
         g: f64,
+        lift: GuardLift,
     ) -> Result<(), MachineError> {
         let p = self
             .eddy_probe
@@ -219,7 +305,7 @@ impl Inner {
             .ok_or_else(|| probe_err(format!("probe `{}` is not calibrated", p.cfg.name)))?;
         let f = (g > 0.0).then(|| map.freq_at(g)).flatten().ok_or_else(|| {
             probe_err(format!(
-                "the travel guard height {g:.3} mm lies outside the calibrated range {:.3}..{:.3} mm of probe `{}` (scan-height {scan_height} too low for the procedure's reading window)",
+                "the travel guard height {g:.3} mm lies outside the calibrated range {:.3}..{:.3} mm of probe `{}`: check `probing {{ guard-height; guard-slope }}` against the calibration; nothing moved",
                 map.h_lo, map.h_hi, p.cfg.name
             ))
         })?;
@@ -343,27 +429,26 @@ impl Inner {
                 return Err(MachineError::Faulted(msg));
             }
         };
-        Err(self.guard_stop_handle(
-            op,
-            &plan,
-            &rep,
-            &members,
-            !stopped,
-            to,
-            offset,
-            scan_height,
-            g,
-        ))
+        Err(self.guard_stop_handle(op, kind, &plan, &rep, &members, !stopped, offset, g, lift))
     }
 
-    /// Plan the guarded travel to `to` (Z unchanged): `None` when no motor
-    /// changes its whole microstep (nothing to move). Refuses (nothing
-    /// sent) a target outside the X/Y limits, a profile or stream that
-    /// cannot be built, segments ending off target, a stream longer than
-    /// the device queue.
-    fn plan_guarded(&self, to: (f64, f64), speed: f64) -> Result<Option<Planned>, MachineError> {
+    /// Plan the guarded travel to `to`: `None` when no motor changes its
+    /// whole microstep (nothing to move). Refuses (nothing sent) a target
+    /// outside the X/Y limits or above Z's `position-max` (Z's lower limit
+    /// is not checked: a probe trigger can lie below it, as for
+    /// [`Inner::probe_move_z`]), a profile or stream that cannot be built,
+    /// segments ending off target, a stream longer than the device queue.
+    fn plan_guarded(&self, to: [f64; 3], speed: f64) -> Result<Option<Planned>, MachineError> {
         let from = self.toolhead();
-        let to = [to.0, to.1, from[2]];
+        let zc = self.cfg.axis(Axis::Z);
+        if to[2] > from[2] + 1e-9 && to[2] > zc.max + 1e-9 {
+            return Err(MachineError::OutOfLimits {
+                axis: Axis::Z,
+                value: to[2],
+                min: zc.min,
+                max: zc.max,
+            });
+        }
         for a in [Axis::X, Axis::Y] {
             let i = a.index();
             let c = self.cfg.axis(a);
@@ -376,8 +461,8 @@ impl Inner {
                 });
             }
         }
-        let d = [to[0] - from[0], to[1] - from[1], 0.0];
-        let dist = (d[0] * d[0] + d[1] * d[1]).sqrt();
+        let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+        let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         if !dist.is_finite() {
             return Err(MachineError::Refused(format!("bad target {to:?}")));
         }
@@ -397,7 +482,7 @@ impl Inner {
         if moving.is_empty() {
             return Ok(None);
         }
-        let u = [d[0] / dist, d[1] / dist, 0.0];
+        let u = [d[0] / dist, d[1] / dist, d[2] / dist];
         let (v, a) = self.limits(u, speed, None);
         let prof = planner::plan(dist, v, a).map_err(MachineError::Refused)?;
         let mut motors = Vec::new();
@@ -445,6 +530,7 @@ impl Inner {
         }
         Ok(Some(Planned {
             from,
+            to,
             prof,
             motors,
             members,
@@ -457,14 +543,14 @@ impl Inner {
     fn guard_stop_handle(
         &mut self,
         op: &str,
+        kind: GuardedTravel,
         plan: &Planned,
         rep: &TriggeredReport,
         members: &[usize],
         at_start: bool,
-        target: (f64, f64),
         offset: (f64, f64),
-        scan_height: f64,
         g: f64,
+        lift: GuardLift,
     ) -> MachineError {
         let mut at: Vec<f64> = self.motors.iter().map(crate::machine::Motor::mm).collect();
         for (r, &i) in rep.motors.iter().zip(members) {
@@ -473,7 +559,10 @@ impl Inner {
         }
         let trig = self.kin.toolhead_from_motors(&at);
         let stop = self.toolhead();
-        let s_stop = ((stop[0] - plan.from[0]).powi(2) + (stop[1] - plan.from[1]).powi(2)).sqrt();
+        let s_stop = (0..3)
+            .map(|k| (stop[k] - plan.from[k]).powi(2))
+            .sum::<f64>()
+            .sqrt();
         let stop_speed = if at_start {
             0.0
         } else {
@@ -497,14 +586,17 @@ impl Inner {
         let xy_homed = self.homed[0] && self.homed[1];
         let coil = |p: (f64, f64)| (p.0 + offset.0, p.1 + offset.1);
         let mut rec = GuardStop {
-            target,
+            travel: kind,
+            target: xy(plan.to),
             guard_height: g,
             at_start,
             trigger_nozzle: xy(trig),
             trigger_coil: coil(xy(trig)),
-            bed_height: plan.from[2] - g,
+            trigger_z: trig[2],
+            bed_height: lift.z_known.then(|| trig[2] - g),
             stop_nozzle: xy(stop),
             stop_coil: coil(xy(stop)),
+            stop_z: stop[2],
             reading: GuardReading::Failed("not read".into()),
             stop_speed,
             stop_latency: rep.stop_latency(),
@@ -545,15 +637,44 @@ impl Inner {
             Err(e) => GuardReading::Failed(e.to_string()),
         };
         self.guard_stop = Some(rec.clone());
-        // 3. Z up, clamped to position-max.
+        // 3. Z up: clamped to position-max when Z is known, else blind.
         let z_now = self.toolhead()[2];
         let zmax = self.cfg.axis(Axis::Z).max;
-        let z_to = (z_now + scan_height - g + GUARD_LIFT_MARGIN).min(zmax);
-        let lift = if z_to > z_now + 1e-6 {
-            match self.probe_move_z(z_to) {
+        let lift_text = if lift.z_known {
+            let z_to = (z_now + lift.by).min(zmax);
+            if z_to > z_now + 1e-6 {
+                match self.probe_move_z(z_to) {
+                    Ok(()) => {
+                        rec.z_lifted_to = Some(self.toolhead()[2]);
+                        format!("Z lifted to {}", mm(self.toolhead()[2]))
+                    }
+                    Err(e @ MachineError::Faulted(_)) => {
+                        self.guard_stop = Some(rec);
+                        return e;
+                    }
+                    Err(e) => format!("lifting Z failed ({e})"),
+                }
+            } else {
+                format!("Z not lifted (already at its position-max {})", mm(zmax))
+            }
+        } else if self.guard_blind_lift {
+            // At most one blind lift until Z homes (`Inner::guard_blind_lift`).
+            format!(
+                "Z not lifted (Z is not homed and was already lifted blind once by the travel guard since it was last homed). {GUARD_RAISE_Z_ADVICE}"
+            )
+        } else {
+            let zc = self.cfg.axis(Axis::Z).clone();
+            let (speed, accel) = zc
+                .homing
+                .as_ref()
+                .map_or((zc.max_velocity, zc.max_accel), |h| (h.speed, h.accel));
+            let r = self.axis_move(Axis::Z, lift.by, speed, accel);
+            // Counted even when the move failed part way.
+            self.guard_blind_lift = true;
+            match r {
                 Ok(()) => {
                     rec.z_lifted_to = Some(self.toolhead()[2]);
-                    format!("Z lifted to {}", mm(self.toolhead()[2]))
+                    format!("Z lifted by {} mm (Z not homed)", mm(lift.by))
                 }
                 Err(e @ MachineError::Faulted(_)) => {
                     self.guard_stop = Some(rec);
@@ -561,8 +682,6 @@ impl Inner {
                 }
                 Err(e) => format!("lifting Z failed ({e})"),
             }
-        } else {
-            format!("Z not lifted (already at its position-max {})", mm(zmax))
         };
         self.guard_stop = Some(rec.clone());
         let homed = if unhomed.is_empty() {
@@ -579,38 +698,55 @@ impl Inner {
                 axes.join(" ")
             )
         };
-        let rel = rec.bed_height;
-        let higher = if rel >= 0.0 {
-            format!("{rel:.2} mm higher than")
-        } else {
-            format!("{:.2} mm lower than", -rel)
+        let higher = match rec.bed_height {
+            Some(rel) if rel >= 0.0 => format!(", {rel:.2} mm higher than at the homing point"),
+            Some(rel) => format!(", {:.2} mm lower than at the homing point", -rel),
+            None => String::new(),
         };
         let (tc, tn, sn) = (rec.trigger_coil, rec.trigger_nozzle, rec.stop_nozzle);
+        let under = format!(
+            "under the coil at X{} Y{} (nozzle X{} Y{})",
+            mm(tc.0),
+            mm(tc.1),
+            mm(tn.0),
+            mm(tn.1)
+        );
+        let during = match kind {
+            GuardedTravel::Travel => String::new(),
+            GuardedTravel::Descent => {
+                format!(" while Z went down to the scan height Z{}", mm(plan.to[2]))
+            }
+            GuardedTravel::Homing => format!(
+                " on the way to the Z homing point (nozzle X{} Y{})",
+                mm(plan.to[0]),
+                mm(plan.to[1])
+            ),
+        };
         let what = if at_start {
+            let nothing = if kind == GuardedTravel::Descent {
+                "nothing moved"
+            } else {
+                "nothing moved in X/Y"
+            };
             format!(
-                "the bed was already within {g:.2} mm of the nozzle's level under the coil at X{} Y{} (nozzle X{} Y{}) before the travel, {higher} at the homing point; nothing moved in X/Y",
-                mm(tc.0),
-                mm(tc.1),
-                mm(tn.0),
-                mm(tn.1)
+                "the bed was already within {g:.2} mm of the nozzle's level {under} before the travel{during}{higher}; {nothing}"
             )
         } else {
             let latency = rec
                 .stop_latency
                 .map(|l| format!(" ({:.1} ms after the trigger)", l * 1000.0))
                 .unwrap_or_default();
+            let at = if kind == GuardedTravel::Descent {
+                format!("Z{}", mm(rec.stop_z))
+            } else {
+                format!("X{} Y{}", mm(sn.0), mm(sn.1))
+            };
             format!(
-                "the bed came within {g:.2} mm of the nozzle's level under the coil at X{} Y{} (nozzle X{} Y{}), {higher} at the homing point; stopped at X{} Y{}{latency}",
-                mm(tc.0),
-                mm(tc.1),
-                mm(tn.0),
-                mm(tn.1),
-                mm(sn.0),
-                mm(sn.1)
+                "the bed came within {g:.2} mm of the nozzle's level {under}{during}{higher}; stopped at {at}{latency}"
             )
         };
         probe_err(format!(
-            "{GUARD_STOPPED}: {what}, {}; {lift}. Level the bed by hand first.{homed}",
+            "{GUARD_STOPPED}: {what}, {}; {lift_text}. Level the bed by hand first.{homed}",
             rec.reading
         ))
     }

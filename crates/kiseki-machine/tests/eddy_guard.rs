@@ -2,19 +2,21 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The eddy travel guard, slice 1 (`docs/eddy-travel-guard-proposal.md`,
-//! bean ksk-3mdo), in virtual time: the X/Y travel of a bed measurement
-//! with the eddy probe stops before a bed that comes within the guard
-//! height under the coil, on the simulated eddy Trident (CoreXY, coil on the
-//! EBB36: the stop relayed by the host), the Ender 3 with the Eddy USB
-//! (cartesian, relayed) and the Ender test fixture (coil on the SKR: local).
-//! The crash check is the simulator's nozzle gap
+//! The eddy travel guard, slices 1 and 2 (`docs/eddy-travel-guard-proposal.md`,
+//! beans ksk-3mdo and ksk-hmok), in virtual time: the X/Y travel of a bed
+//! measurement, its Z descent to the scan height and eddy Z homing's move to
+//! the Z `xy-position` (also Z tilt's travel back to it) stop before a bed
+//! that comes within the guard height under the coil, on the simulated eddy
+//! Trident (CoreXY, coil on the EBB36: the stop relayed by the host), the
+//! Ender 3 with the Eddy USB (cartesian, relayed) and the Ender test fixture
+//! (coil on the SKR: local). The crash check is the simulator's nozzle gap
 //! (`SimPrinter::min_nozzle_gap`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 mod common;
 use common::*;
+use kiseki_config::probing::GuardNeed;
 use kiseki_config::{Axis, PrinterConfig};
 use kiseki_machine::sim::{BedSurface, SimOptions, SimPrinter};
 use kiseki_machine::*;
@@ -22,7 +24,17 @@ use kiseki_sim::SimEddyProbeFault;
 use std::time::Duration;
 
 fn trident(test: &str) -> PrinterConfig {
-    let text = std::fs::read_to_string(root().join("configs/sim/trident-eddy.kdl")).unwrap();
+    trident_with(test, "")
+}
+
+/// The Trident eddy fixture with `extra` added to its `probing` node.
+fn trident_with(test: &str, extra: &str) -> PrinterConfig {
+    let text = std::fs::read_to_string(root().join("configs/sim/trident-eddy.kdl"))
+        .unwrap()
+        .replace(
+            "    scan-height 3 ",
+            &format!("    {extra}\n    scan-height 3 "),
+        );
     let dir =
         std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("machine-guard-{test}"));
     std::fs::create_dir_all(&dir).unwrap();
@@ -62,6 +74,13 @@ fn rise_toward_minus(
     t[0] = -slope * zero;
     sim.set_bed_tilt(t);
     move |v| slope * (zero - v)
+}
+
+/// A coordinate as the messages print it: at most three decimals, no
+/// trailing zeros.
+fn mm3(v: f64) -> String {
+    let s = format!("{v:.3}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 fn xy_motor_steps(cfg: &PrinterConfig, sim: &SimPrinter) -> Vec<i64> {
@@ -146,9 +165,10 @@ fn bed_beyond_scan_height_stops_the_travel() {
     assert!(s.contains("travel stopped by the eddy travel guard"), "{s}");
     assert!(s.contains("within 1.00 mm"), "{s}");
     assert!(
-        s.contains(
-            &format!("under the coil at X150 Y{:.1}", gs.trigger_coil.1).replace(".0 ", " ")
-        ),
+        s.contains(&format!(
+            "under the coil at X150 Y{} ",
+            mm3(gs.trigger_coil.1)
+        )),
         "{s}"
     );
     assert!(s.contains("2.00 mm higher than at the homing point"), "{s}");
@@ -202,7 +222,7 @@ fn ender_guard_stop_keeps_xy_homed() {
     assert_eq!(m.homed(), [true, true, true]);
     assert_eq!(m.state(), State::Ready);
     // The bed under the coil at the trigger was g closer than the travel.
-    let g = guard_height(cfg.probing.height.z(), 1.0);
+    let g = ender_g(&cfg);
     assert_eq!(gs.guard_height, g);
     assert!(
         (rise(gs.trigger_coil.0) - (cfg.probing.height.z() - g)).abs() < 0.05,
@@ -267,6 +287,36 @@ fn local_guard_stop() {
     drop(m);
     sim.stop();
 }
+
+/// An example printer with `extra` added to its `probing` node.
+fn printer_with(test: &str, name: &str, extra: &str) -> PrinterConfig {
+    let text = std::fs::read_to_string(root().join("configs/printers").join(name))
+        .unwrap()
+        .replace(
+            "    scan-height 2.5 ",
+            &format!("    {extra}\n    scan-height 2.5 "),
+        );
+    assert!(text.contains(extra));
+    config_text(test, &text)
+}
+
+/// The Ender's guard height of an X/Y travel at its probing speed, depth
+/// 1 (the same in every direction): from the config.
+fn ender_g(cfg: &PrinterConfig) -> f64 {
+    let off = cfg.probe_xy_offset();
+    cfg.probing
+        .guard
+        .height_for(
+            cfg.probing.height.z(),
+            1.0,
+            GuardNeed::xy_travel(off, cfg.probing.speed),
+        )
+        .unwrap()
+}
+
+/// [`ender_g`] with the defaults: 2.5 % x (|(-40, -10)| + 50 x 11 ms) +
+/// 0.1.
+const ENDER_G: f64 = 0.025 * (41.231_056_256_176_6 + 0.55) + 0.1;
 
 fn assert_lifted(cfg: &PrinterConfig, gs: &GuardStop) {
     let z = gs.z_lifted_to.unwrap();
@@ -342,8 +392,9 @@ fn z_tilt_mesh_probe_at_are_guarded() {
 }
 
 /// A normal bed (bowl, twist and bumps within `max-range`, the coil's
-/// noise on): Z tilt and the full 5x5 mesh at 200 mm/s run with no guard
-/// stop, and the mesh matches the bed.
+/// noise on): Z tilt (with its travel back to the homing point), the full
+/// 5x5 mesh at 200 mm/s, probe-at with a guarded descent and an eddy Z
+/// homing run with no guard stop, and the mesh matches the bed.
 #[test]
 fn no_false_stop_on_a_normal_bed() {
     let cfg = trident("normal");
@@ -363,6 +414,16 @@ fn no_false_stop_on_a_normal_bed() {
     println!("z-tilt: {:?}", r.spreads);
     assert!(m.guard_stop().is_none());
     let mesh = m.bed_mesh_calibrate(&mut |_| {}).unwrap();
+    assert!(m.guard_stop().is_none());
+    // Probe-at at the corners and the middle, each starting with a guarded
+    // descent from Z6, and an eddy Z homing (its guarded move to the
+    // `xy-position`) from the far corner.
+    for (x, y) in [(20.0, 20.0), (280.0, 260.0), (150.0, 150.0), (280.0, 20.0)] {
+        m.move_to([None, None, Some(6.0)], 10.0).unwrap();
+        m.probe_point(x, y).unwrap();
+        assert!(m.guard_stop().is_none());
+    }
+    m.home(&[Axis::Z]).unwrap();
     assert!(m.guard_stop().is_none());
     assert_eq!(m.homed(), [true, true, true]);
     // The mesh against the bed at its grid points (bed X/Y, where the
@@ -494,6 +555,8 @@ fn probe_device_lost_mid_travel() {
 fn already_close_at_the_start_is_refused() {
     let cfg = trident("start");
     let (m, sim) = up(&cfg, &so(BedSurface::default()));
+    // At the scan height first (the descent after homing).
+    m.probe_point(150.0, 80.0).unwrap();
     // The whole bed 2.5 mm higher: the coil reads 0.5 mm at the scan height.
     sim.set_bed_tilt([-2.5, 0.0, 0.0]);
     let before = xy_motor_steps(&cfg, &sim);
@@ -529,6 +592,7 @@ fn guard_stop_record_for_dscn() {
     let _ = m.probe_point(150.0, -40.0).unwrap_err();
     let gs = m.guard_stop().unwrap();
     println!("{gs:?}");
+    assert_eq!(gs.travel, GuardedTravel::Travel);
     assert_eq!(gs.target, (150.0, -40.0));
     assert_eq!(gs.guard_height, G);
     assert!(!gs.at_start);
@@ -541,16 +605,15 @@ fn guard_stop_record_for_dscn() {
         (gs.stop_nozzle.0, gs.stop_nozzle.1 + OFFSET_Y)
     );
     // The travel Z (on a Z microstep) minus g.
+    let bed = gs.bed_height.unwrap();
     assert!(
-        (gs.bed_height - (SCAN - G)).abs() <= 1.0 / spm(&cfg, Axis::Z),
+        (bed - (SCAN - G)).abs() <= 1.0 / spm(&cfg, Axis::Z),
         "{gs:?}"
     );
+    assert!((gs.trigger_z - SCAN).abs() <= 1.0 / spm(&cfg, Axis::Z));
     // The simulator's bed at the trigger's coil X/Y: g below the scan
     // height within a conversion's averaging.
-    assert!(
-        (rise(gs.trigger_coil.1) - gs.bed_height).abs() < 0.05,
-        "{gs:?}"
-    );
+    assert!((rise(gs.trigger_coil.1) - bed).abs() < 0.05, "{gs:?}");
     // Stopped past the trigger, by at most the stop path at 200 mm/s.
     let past = gs.trigger_nozzle.1 - gs.stop_nozzle.1;
     println!("stop path {past:.3} mm, latency {:?}", gs.stop_latency);
@@ -628,32 +691,40 @@ fn far_readings_during_the_travel_are_ignored() {
 /// toward +X the NOZZLE leads by `L` = 40 mm. When the coil reads `g` the
 /// bed under the nozzle is `slope x L` closer, plus `slope x` the stop path
 /// after the trigger: the guard keeps the nozzle off a planar bed for
-/// slopes below `g / (L + stop path)` (0.75 / 40.2 = 1.87 % at 50 mm/s in
-/// the simulator; `docs/eddy-travel-guard-proposal.md` "Coverage by
-/// direction"). The bed is knocked after homing (pivoting about X60, so the
-/// guard can trigger inside the X range): at 1.75 % the guard stops with
-/// the nozzle 0.04 mm above the bed (within 0.02 of `g - slope (L + stop
-/// path)`); at 2.0 %, past the limit, the nozzle reaches the bed before the
-/// coil sees `g` (a known limit: see the next test).
+/// slopes below `g / (L + stop path)`. With the default `guard-slope` 2.5 %
+/// the guard height of every X/Y travel is `2.5 % x (|offset| 41.23 + 50 x
+/// 11 ms) + 0.1` = 1.145 mm (slice 2 after its review; 0.75 in slice 1),
+/// so for a slope along X the simulator covers up to 1.145 / 40.2 = 2.85 %
+/// (`docs/eddy-travel-guard-proposal.md` "Coverage"; the guarantee, for a
+/// slope in any direction, is 2.5 %). The bed is knocked after homing (pivoting
+/// about X90, so the guard can trigger inside the X range): at 2.5 % the
+/// guard stops with the nozzle about 0.11 mm above the bed (within 0.02 of
+/// `g - slope (L + stop path)`); at 3.0 %, past the limit, the nozzle
+/// reaches the bed before the coil sees `g`.
 #[test]
 fn ender_nozzle_leading_covered_slope_is_g_over_the_lead() {
-    for (slope, covered) in [(0.0175, true), (0.02, false)] {
+    for (slope, covered) in [(0.025, true), (0.03, false)] {
         let cfg = config("ender3-skr-mini-eddy.kdl");
         let off = cfg.probe_xy_offset();
         assert_eq!(off.0, -40.0);
         let home = cfg.axis(Axis::Z).homing.clone().unwrap().xy.unwrap();
         let scan = cfg.probing.height.z();
-        let g = guard_height(scan, 1.0);
+        let g = ender_g(&cfg);
+        assert!((g - ENDER_G).abs() < 1e-9, "{g}");
         let (m, sim) = bring_up(&cfg, &sim_opts([100.0, 100.0, 30.0]));
         m.home(&[]).unwrap();
-        // Rising toward +X, zero at X60 (bed X).
-        let rise = rise_toward_minus(&sim, 0, -slope, 60.0);
+        // At the scan height first (the descent at the homing point).
+        m.probe_point(home.0 - off.0, home.1 - off.1).unwrap();
+        // Rising toward +X, zero at X90 (bed X; at X60 the bed under the
+        // coil would already be within the larger g at the start).
+        let rise = rise_toward_minus(&sim, 0, -slope, 90.0);
         sim.reset_min_nozzle_gap();
         let e = m.probe_point(230.0, home.1 - off.1).unwrap_err();
         let low = sim.min_nozzle_gap();
         let gs = m.guard_stop().unwrap();
         println!("slope {slope}: {e}\n{gs:?}\nlowest nozzle gap {low:.3}");
         assert!(guard_stopped_msg(&e), "{e}");
+        assert_eq!(gs.guard_height, g);
         assert!(
             (rise(gs.trigger_coil.0) - (scan - g)).abs() < 0.05,
             "{gs:?}"
@@ -673,23 +744,28 @@ fn ender_nozzle_leading_covered_slope_is_g_over_the_lead() {
     }
 }
 
-/// KNOWN LIMIT of slice 1 (review finding 1; the remedy is the user's
-/// decision, `docs/handoff/ksk-3mdo.md` "Choices for the user"): on the
-/// Ender with the bed tilted before Z homing (so the bed is at Z 0 under
-/// the coil's homing point, X117.5), travelling toward +X with the nozzle
-/// leading the guard never stops the nozzle before the bed. A trigger needs
-/// the bed `scan - g` = 1.75 mm higher under the coil, and the coil reaches
-/// only X195: slope >= 1.75 / 77.5 = 2.26 %; the nozzle meets the bed first
-/// above `g / L` = 1.875 %. This test pins today's behaviour so that a
-/// remedy has to change it:
-/// - 2.2 %, probing at X235: no guard stop at all; the nozzle goes 0.085 mm
-///   into the bed and the measurement succeeds;
-/// - 2.6 %, probing at X230: a guard stop, but the nozzle was already
-///   0.3 mm into the bed; X/Y reported homed (stopped at 50 mm/s: the
-///   simulator loses no step in a collision, and the host cannot see one).
+/// The Ender's nozzle-leading +X side with the bed tilted before Z homing
+/// (the bed at Z 0 under the coil's homing point, X117.5): slice 1's known
+/// limit (review finding 1 of ksk-3mdo: with `g` 0.75 the guard could fire
+/// only from 2.26 %, the nozzle met the bed from 2.13 %), changed
+/// deliberately by slice 2: with the default `guard-slope` 2.5 % the guard
+/// height is 1.145 mm, so it fires from (2.5 - 1.145) / 77.5 = 1.75 % and
+/// keeps the nozzle off the bed up to the default slope (and in the
+/// simulator a little beyond). Below 1.75 % it does not fire and the
+/// nozzle cannot reach the bed (that needs 2.13 % at X235).
+/// - 1.5 % at X235: no stop, the measurement succeeds, the nozzle above;
+/// - 2.2 % at X235 (slice 1: no stop, the nozzle 0.085 mm into the bed):
+///   a guard stop with the nozzle above the bed;
+/// - 2.5 % (the default slope) and 2.6 % at X230 (slice 1: a stop after
+///   the nozzle was 0.3 mm in): a guard stop with the nozzle above it.
 #[test]
-fn known_limit_ender_nozzle_leading_meets_the_bed() {
-    for (slope, x, stops) in [(0.022, 235.0, false), (0.026, 230.0, true)] {
+fn ender_nozzle_leading_side_is_protected_at_the_default_slope() {
+    for (slope, x, stops, min_gap) in [
+        (0.015, 235.0, false, 0.5),
+        (0.022, 235.0, true, 0.2),
+        (0.025, 230.0, true, 0.09),
+        (0.026, 230.0, true, 0.05),
+    ] {
         let cfg = config("ender3-skr-mini-eddy.kdl");
         let off = cfg.probe_xy_offset();
         let home = cfg.axis(Axis::Z).homing.clone().unwrap().xy.unwrap();
@@ -703,16 +779,16 @@ fn known_limit_ender_nozzle_leading_meets_the_bed() {
             "slope {slope} to X{x}: {r:?}\n{:?}\nlowest nozzle gap {low:.3}",
             m.guard_stop()
         );
-        assert!(low < 0.0, "the nozzle stayed {low:.3} above the bed");
+        assert!(low > min_gap, "the nozzle came down to {low:.3}");
         if stops {
             let e = r.unwrap_err();
             assert!(guard_stopped_msg(&e), "{e}");
             let gs = m.guard_stop().unwrap();
+            assert_eq!(gs.travel, GuardedTravel::Travel);
+            assert!((gs.guard_height - ENDER_G).abs() < 1e-9, "{gs:?}");
             assert!(gs.xy_homed);
             assert_eq!(m.homed(), [true, true, true]);
         } else {
-            // The measurement succeeds: the coil at X195 reads the bed
-            // inside the window, 0.8 mm under the coil.
             assert!(m.guard_stop().is_none());
             assert!(r.is_ok(), "{r:?}");
         }
@@ -746,7 +822,8 @@ fn coil_already_erroring_when_a_probe_starts_is_refused() {
             s_has(&e, "refused to arm") && s_has(&e, "nothing moved"),
             "{e}"
         );
-        // Z went to the scan height first (unguarded until slice 2).
+        // The first guarded move (the Z descent to the scan height) is
+        // refused at its arm: nothing moved at all.
         assert_eq!(xy_motor_steps(&cfg, &sim), before, "{fault:?}: X/Y moved");
         assert_eq!(m.state(), State::Ready);
         assert_eq!(m.homed(), [true, true, true]);
@@ -808,4 +885,604 @@ fn coil_already_erroring_before_a_z_tilt_pass_is_refused() {
             sim.stop();
         }
     }
+}
+
+/// Slice 2: the Z descent to the scan height at the start of a bed
+/// measurement is guarded. The bed raised 2.5 mm (Trident, CoreXY, relayed)
+/// or 2 mm (Ender test fixture, local coil) after homing, the toolhead
+/// lifted to Z6: going down to the scan height would leave the coil 0.5 mm
+/// above the bed; the descent stops when the coil reads `g`, X/Y never
+/// move and stay homed, Z stays homed and lifts, the record says
+/// `Descent`.
+#[test]
+fn descent_to_the_scan_height_is_guarded() {
+    for (name, raise) in [("trident", 2.5), ("fixture", 2.0)] {
+        let cfg = if name == "trident" {
+            trident("descent")
+        } else {
+            config("ender3-skr-mini-test-fixture.kdl")
+        };
+        let scan = cfg.probing.height.z();
+        let (m, sim) = up(&cfg, &so(BedSurface::default()));
+        let p = m.position().toolhead.map(|v| v.unwrap());
+        m.move_to([None, None, Some(6.0)], 10.0).unwrap();
+        sim.set_bed_tilt([-raise, 0.0, 0.0]);
+        let before = xy_motor_steps(&cfg, &sim);
+        sim.reset_min_nozzle_gap();
+        let e = m.probe_point(p[0], p[1] + 30.0).unwrap_err();
+        let low = sim.min_nozzle_gap();
+        let gs = m.guard_stop().unwrap();
+        println!("{name}: {e}\n{gs:?}\nlowest nozzle gap {low:.3}");
+        assert!(guard_stopped_msg(&e), "{e}");
+        assert!(
+            s_has(&e, &format!("while Z went down to the scan height Z{scan}")),
+            "{e}"
+        );
+        assert_eq!(gs.travel, GuardedTravel::Descent);
+        assert!(!gs.at_start, "{gs:?}");
+        // Stopped with the coil about g above the bed: Z about raise + g,
+        // never down at the scan height.
+        let g = gs.guard_height;
+        assert!(
+            (gs.stop_z - (raise + g)).abs() < 0.1,
+            "{name}: stopped at Z{}, want about {}",
+            gs.stop_z,
+            raise + g
+        );
+        assert!(low > g - 0.1, "{name}: nozzle down to {low:.3}");
+        assert_eq!(xy_motor_steps(&cfg, &sim), before, "X/Y moved");
+        assert!(gs.xy_homed);
+        assert_eq!(m.homed(), [true, true, true]);
+        assert_eq!(m.state(), State::Ready);
+        assert!(gs.z_lifted_to.unwrap() > gs.stop_z + 1.0, "{gs:?}");
+        drop(m);
+        sim.stop();
+    }
+}
+
+/// Slice 2: eddy Z homing's move to the Z `xy-position` is guarded. From a
+/// point at Z3 the bed rises toward the homing point (knocked after the
+/// first homing) so the coil would reach it: the move stops when the coil
+/// reads `g`; Z homing fails, the machine Ready, the nozzle never on the
+/// bed. A homing that fails after motion unhomes every axis (review
+/// finding 2 of ksk-hmok): X, Y and Z not homed whatever the stop speed,
+/// the record (`xy_homed` false) and the message say so. Trident (CoreXY,
+/// relayed), the Ender with the Eddy USB (cartesian, relayed) and the
+/// Ender test fixture (local).
+#[test]
+fn homing_travel_to_the_xy_position_is_guarded() {
+    // (name, nozzle start X Y, axis, slope toward -axis, zero at)
+    for (name, start, axis, slope, zero) in [
+        ("trident", (150.0, 250.0), 1, 0.025, 270.0),
+        ("ender", (200.0, 127.5), 0, 0.07, 160.0),
+        ("fixture", (200.0, 117.5), 0, 0.04, 200.0),
+    ] {
+        let cfg = match name {
+            "trident" => trident("homing"),
+            "ender" => config("ender3-skr-mini-eddy.kdl"),
+            _ => config("ender3-skr-mini-test-fixture.kdl"),
+        };
+        let (m, sim) = up(&cfg, &so(BedSurface::default()));
+        m.move_to([Some(start.0), Some(start.1), Some(3.0)], 50.0)
+            .unwrap();
+        let _ = rise_toward_minus(&sim, axis, slope, zero);
+        sim.reset_min_nozzle_gap();
+        let e = m.home(&[Axis::Z]).unwrap_err();
+        let low = sim.min_nozzle_gap();
+        let gs = m.guard_stop().unwrap();
+        println!("{name}: {e}\n{gs:?}\nlowest nozzle gap {low:.3}");
+        assert!(matches!(e, MachineError::Homing { .. }), "{e:?}");
+        assert!(s_has(&e, "travel stopped by the eddy travel guard"), "{e}");
+        assert!(s_has(&e, "on the way to the Z homing point"), "{e}");
+        assert_eq!(gs.travel, GuardedTravel::Homing);
+        assert!(!gs.at_start);
+        assert!(low > 0.3, "{name}: nozzle down to {low:.3}");
+        assert_eq!(m.homed(), [false, false, false], "{name}");
+        assert!(!gs.xy_homed, "{name}: {gs:?}");
+        assert!(
+            s_has(&e, "X, Y and Z are not homed: home all axes (G28)"),
+            "{e}"
+        );
+        assert_eq!(m.state(), State::Ready);
+        drop(m);
+        sim.stop();
+    }
+}
+
+/// Slice 2: Z tilt's travel back to the homing point after its corrections
+/// (an eddy Z homing) is guarded: the bed knocked after the last pass,
+/// rising toward the homing point, stops it; Z tilt says re-homing Z
+/// failed, Z not homed, level by hand.
+#[test]
+fn z_tilt_travel_back_to_the_homing_point_is_guarded() {
+    let cfg = trident("zt-back");
+    let tilt = [0.0, 0.0025, -0.002];
+    let (m, sim) = up(
+        &cfg,
+        &SimOptions {
+            bed_tilt: tilt,
+            ..so(BedSurface::default())
+        },
+    );
+    let s = 0.025;
+    let mut knocked = 0;
+    let r = m.z_tilt_adjust(&mut |e| {
+        if let ZTiltEvent::Probed { round, spread, .. } = e
+            && *round >= 1
+            && *spread < 0.01
+        {
+            // The last pass: from the last point (coil X290) the bed now
+            // rises toward -X (the homing point's coil at X150).
+            knocked += 1;
+            sim.reset_min_nozzle_gap();
+            sim.set_bed_tilt([tilt[0] - s * 290.0, tilt[1] + s, tilt[2]]);
+        }
+    });
+    let low = sim.min_nozzle_gap();
+    let e = r.unwrap_err();
+    println!("{e}\n{:?}\nlowest nozzle gap {low:.3}", m.guard_stop());
+    assert_eq!(knocked, 1);
+    assert!(s_has(&e, "re-homing Z failed"), "{e}");
+    assert!(s_has(&e, "travel stopped by the eddy travel guard"), "{e}");
+    assert!(s_has(&e, "level the bed by hand first"), "{e}");
+    assert_eq!(m.guard_stop().unwrap().travel, GuardedTravel::Homing);
+    assert!(low > 0.3, "nozzle down to {low:.3}");
+    assert!(!m.homed()[2]);
+    assert_eq!(m.state(), State::Ready);
+    drop(m);
+    sim.stop();
+}
+
+/// `guard-height "off"`: no travel is watched. The bed of
+/// `bed_beyond_scan_height_stops_the_travel` drives the nozzle into the
+/// simulated bed (what the guard prevents), and nothing records a stop.
+#[test]
+fn guard_off_leaves_the_travels_unwatched() {
+    let cfg = trident_with("off", "guard-height \"off\"");
+    assert!(cfg.probing.guard.off);
+    let (m, sim) = up(&cfg, &so(BedSurface::default()));
+    let _ = rise_toward_minus(&sim, 1, 0.035, HOME_COIL.1);
+    sim.reset_min_nozzle_gap();
+    let r = m.probe_point(150.0, 0.0);
+    let low = sim.min_nozzle_gap();
+    println!("{r:?}\nlowest nozzle gap {low:.3}");
+    assert!(m.guard_stop().is_none());
+    assert!(low < 0.0, "the nozzle stayed {low:.3} above the bed");
+    if let Err(e) = &r {
+        assert!(!guard_stopped_msg(e), "{e}");
+    }
+    drop(m);
+    sim.stop();
+}
+
+/// Both settings (the Ender with the default slope 2.5 %): the larger
+/// wins, the same in every direction: with `guard-height 0.9` the slope's
+/// 1.145 mm toward +X (the nozzle leading 40 mm) and toward -X (the coil
+/// leading), with `guard-height 1.2` the distance.
+#[test]
+fn both_settings_the_larger_wins() {
+    for (dist, dir) in [(0.9, 1.0), (0.9, -1.0), (1.2, 1.0)] {
+        let cfg = printer_with(
+            "both",
+            "ender3-skr-mini-eddy.kdl",
+            &format!("guard-height {dist}"),
+        );
+        let want = ENDER_G.max(dist);
+        assert!((ender_g(&cfg) - want).abs() < 1e-9);
+        let off = cfg.probe_xy_offset();
+        let home = cfg.axis(Axis::Z).homing.clone().unwrap().xy.unwrap();
+        let (m, sim) = bring_up(&cfg, &sim_opts([100.0, 100.0, 30.0]));
+        m.home(&[]).unwrap();
+        // Knocked after homing, rising 2.2 % along the travel from the
+        // coil's homing point.
+        let _ = rise_toward_minus(&sim, 0, -dir * 0.022, home.0);
+        sim.reset_min_nozzle_gap();
+        let x = if dir > 0.0 { 230.0 } else { 45.0 };
+        let e = m.probe_point(x, home.1 - off.1).unwrap_err();
+        let gs = m.guard_stop().unwrap();
+        println!(
+            "distance {dist} dir {dir}: {e}\n{gs:?}\nlowest nozzle gap {:.3}",
+            sim.min_nozzle_gap()
+        );
+        assert!(guard_stopped_msg(&e), "{e}");
+        assert!((gs.guard_height - want).abs() < 1e-9, "{gs:?}");
+        assert!(sim.min_nozzle_gap() > 0.2);
+        drop(m);
+        sim.stop();
+    }
+}
+
+/// The run-time check (`bed_probe`, before any motion; config load checks
+/// the same for the configs it loads): a config built in code whose
+/// `guard-slope` the probe-at depth (the mesh's `max-range` 1) cannot cover
+/// at scan-height 3 is refused, naming the scan-height that would cover it.
+#[test]
+fn probe_at_refuses_a_slope_its_depth_cannot_cover_at_run_time() {
+    let mut cfg = trident("pa-depth");
+    // Needs 1.81 mm on its fastest guarded move (Z homing's at the
+    // kinematics' 300 mm/s), above 3 - 1 - 0.25 = 1.75.
+    assert_eq!(cfg.kinematics.max_velocity, 300.0);
+    cfg.probing.guard.slope_pct = (1.81 - 0.1) / (20.0 + 300.0 * 0.011) * 100.0;
+    let (m, sim) = up(&cfg, &so(BedSurface::default()));
+    let before = sim.motor_steps();
+    let e = m.probe_point(150.0, 200.0).unwrap_err();
+    println!("{e}");
+    assert!(s_has(&e, "cannot be covered at scan-height 3"), "{e}");
+    assert!(s_has(&e, "to at least 3.06 mm"), "{e}");
+    assert_eq!(sim.motor_steps(), before);
+    assert_eq!(m.state(), State::Ready);
+    drop(m);
+    sim.stop();
+}
+
+/// What the slice 2 guards cost in virtual time: eddy Z homing from the
+/// same start with the guard on and off (the move to the `xy-position`),
+/// and a probe whose Z descent is guarded vs not. Printed for the report;
+/// bounded.
+#[test]
+fn guard_cost_of_homing_and_descent() {
+    let mut t = Vec::new();
+    for off in [false, true] {
+        let cfg = if off {
+            trident_with("cost2-off", "guard-height \"off\"")
+        } else {
+            trident("cost2-on")
+        };
+        let (m, sim) = up(&cfg, &so(BedSurface::default()));
+        let clk = m.clock();
+        m.move_to([Some(150.0), Some(240.0), Some(6.0)], 200.0)
+            .unwrap();
+        let a = clk.now();
+        m.home(&[Axis::Z]).unwrap();
+        let home = clk.elapsed(a);
+        m.move_to([None, None, Some(6.0)], 10.0).unwrap();
+        let a = clk.now();
+        m.probe_point(150.0, 80.0).unwrap();
+        let descent = clk.elapsed(a);
+        t.push((home, descent));
+        drop(m);
+        sim.stop();
+    }
+    let dh = t[0].0.saturating_sub(t[1].0);
+    let dd = t[0].1.saturating_sub(t[1].1);
+    println!(
+        "homing Z: guarded {:?}, plain {:?}: +{dh:?}; probe with descent: guarded {:?}, plain {:?}: +{dd:?}",
+        t[0].0, t[1].0, t[0].1, t[1].1
+    );
+    assert!(dh < Duration::from_millis(500), "{dh:?}");
+    assert!(dd < Duration::from_millis(400), "{dd:?}");
+}
+
+/// The Trident eddy fixture with `replace` applied to its text.
+fn trident_text(test: &str, replace: &[(&str, &str)]) -> PrinterConfig {
+    let mut text = std::fs::read_to_string(root().join("configs/sim/trident-eddy.kdl")).unwrap();
+    for (a, b) in replace {
+        assert!(text.contains(a), "{a}");
+        text = text.replace(a, b);
+    }
+    let dir =
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("machine-guard-{test}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("printer.kdl");
+    std::fs::write(&f, text).unwrap();
+    let mut o = opts();
+    o.include_dirs.push(root().join("configs/sim"));
+    kiseki_machine::sim::with_model_calibration(PrinterConfig::load(&f, &o).unwrap())
+}
+
+/// The four printers of the oblique-slope tests: the Ender with the Eddy
+/// USB (cartesian, relayed) and the Trident eddy fixture (CoreXY,
+/// relayed), each with its coil offset as configured and mirrored.
+fn oblique_printer(name: &str) -> PrinterConfig {
+    match name {
+        "ender" => config("ender3-skr-mini-eddy.kdl"),
+        "ender-mirrored" => {
+            let text =
+                std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-eddy.kdl"))
+                    .unwrap();
+            assert!(text.contains("offset x=-40 y=-10"));
+            config_text(
+                "guard-ender-mirrored",
+                &text.replace("offset x=-40 y=-10", "offset x=40 y=10"),
+            )
+        }
+        "ender-fast" => {
+            let text =
+                std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-eddy.kdl"))
+                    .unwrap();
+            let line = "max-velocity 50         // mm/s, kept low for first runs";
+            assert!(text.contains(line));
+            config_text("guard-ender-fast", &text.replace(line, "max-velocity 100"))
+        }
+        "trident" => trident("oblique"),
+        "trident-mirrored" => trident_text(
+            "oblique-mirrored",
+            &[("offset x=0 y=20", "offset x=0 y=-20")],
+        ),
+        _ => unreachable!(),
+    }
+}
+
+/// Which travel an oblique-slope case watches.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ObliqueMove {
+    /// `probe.at`'s X/Y travel at the scan height (after its descent).
+    Probe,
+    /// Eddy Z homing's move to the Z `xy-position`, at Z3.
+    Homing,
+}
+
+/// One oblique-slope case (review finding 1 of ksk-hmok): a planar bed of
+/// slope `s` rising toward `w = -offset / |offset|`, the direction from
+/// the coil to the nozzle, so that everywhere the bed under the nozzle is
+/// `s |offset|` higher than under the coil (the worst slope direction for
+/// the nozzle, whatever the travel direction); the travel runs at `phi`
+/// degrees from `w` (0: along the slope, 90: across it). The bed is tied
+/// so that, without a stop, the nozzle meets it `a` mm into the travel,
+/// with the coil `>= 1.6 mm` off the bed at the start (no stop at the
+/// start, none on the descent, no lift before the homing move). Returns
+/// the lowest nozzle gap, the gap predicted from the stop record
+/// (`g - s |offset| - s cos(phi) x stop path`) and the record.
+fn oblique(
+    cfg: &PrinterConfig,
+    mv: ObliqueMove,
+    s: f64,
+    phi_deg: f64,
+) -> (f64, f64, Option<GuardStop>) {
+    let o = cfg.probe_xy_offset();
+    let r = o.0.hypot(o.1);
+    let w = (-o.0 / r, -o.1 / r);
+    let (sn, cs) = phi_deg.to_radians().sin_cos();
+    let u = (w.0 * cs - w.1 * sn, w.0 * sn + w.1 * cs);
+    let a = ((1.6 - s * r) / (s * cs)).max(5.0);
+    let len = a + 20.0;
+    let (xc, yc) = (cfg.axis(Axis::X), cfg.axis(Axis::Y));
+    let (start, end, z) = match mv {
+        ObliqueMove::Probe => {
+            let c = ((xc.min + xc.max) / 2.0, (yc.min + yc.max) / 2.0);
+            let st = (c.0 - len / 2.0 * u.0, c.1 - len / 2.0 * u.1);
+            (
+                st,
+                (st.0 + len * u.0, st.1 + len * u.1),
+                cfg.probing.height.z(),
+            )
+        }
+        ObliqueMove::Homing => {
+            let h = cfg.axis(Axis::Z).homing.clone().unwrap().xy.unwrap();
+            let e = (h.0 - o.0, h.1 - o.1);
+            ((e.0 - len * u.0, e.1 - len * u.1), e, 3.0)
+        }
+    };
+    for p in [start, end] {
+        assert!(
+            p.0 >= xc.min && p.0 <= xc.max && p.1 >= yc.min && p.1 <= yc.max,
+            "{p:?} outside the X/Y limits"
+        );
+    }
+    let k = (start.0 + a * u.0, start.1 + a * u.1);
+    let (m, sim) = bring_up(cfg, &sim_opts([100.0, 100.0, 30.0]));
+    m.home(&[]).unwrap();
+    m.move_to([Some(start.0), Some(start.1), Some(10.0)], 50.0)
+        .unwrap();
+    if mv == ObliqueMove::Homing {
+        m.move_to([None, None, Some(z)], 5.0).unwrap();
+    }
+    m.wait_idle().ok();
+    // gap = c + bx x + by y (a smaller gap is a higher bed): the rise
+    // s w.(p - P0) reaches the travel Z at k.
+    sim.set_bed_tilt([s * (w.0 * k.0 + w.1 * k.1) - z, -s * w.0, -s * w.1]);
+    sim.reset_min_nozzle_gap();
+    let res = match mv {
+        ObliqueMove::Probe => m.probe_point(end.0, end.1).map(|_| ()),
+        ObliqueMove::Homing => m.home(&[Axis::Z]).map(|_| ()),
+    };
+    let low = sim.min_nozzle_gap();
+    let gs = m.guard_stop();
+    println!("{mv:?} slope {s} phi {phi_deg}: {res:?}\n{gs:?}\nlowest nozzle gap {low:.3}");
+    let predicted = gs.as_ref().map_or(f64::NAN, |gs| {
+        let path =
+            (gs.stop_nozzle.0 - gs.trigger_nozzle.0).hypot(gs.stop_nozzle.1 - gs.trigger_nozzle.1);
+        gs.guard_height - s * r - s * cs * path
+    });
+    if let Some(gs) = &gs {
+        let want = if mv == ObliqueMove::Probe {
+            GuardedTravel::Travel
+        } else {
+            GuardedTravel::Homing
+        };
+        assert_eq!(gs.travel, want, "{gs:?}");
+        assert!(!gs.at_start, "{gs:?}");
+        assert!(
+            res.as_ref()
+                .is_err_and(|e| s_has(e, "travel stopped by the eddy travel guard"))
+        );
+    }
+    assert_eq!(m.state(), State::Ready);
+    drop(m);
+    sim.stop();
+    (low, predicted, gs)
+}
+
+/// Review finding 1 of ksk-hmok: the slope's guard height of an X/Y travel
+/// (and of the homing move) does not depend on the travel's direction. A
+/// bed sloped at the default 2.5 % toward the nozzle side of the coil,
+/// travelled along, diagonally to and mostly across (70 degrees) that
+/// slope: the guard stops every travel with the nozzle above the bed, at
+/// the gap `g - s |offset| - s cos(phi) x stop path` (within 0.03 mm). Just
+/// over what the guard height covers (`(g - 0.1) / (|offset| + v x 11 ms)`:
+/// Ender 2.5 %, Trident fixture 4.05 %; the simulator's stop path is
+/// shorter than 11 ms), the nozzle meets the bed before the coil reads `g`
+/// (Ender 3 %, Trident 5.5 %): the documented limit. Cartesian and CoreXY,
+/// each offset as configured and mirrored.
+fn oblique_cases(name: &str, over: f64) {
+    let cfg = oblique_printer(name);
+    for (mv, phi) in [
+        (ObliqueMove::Probe, 0.0),
+        (ObliqueMove::Probe, 45.0),
+        (ObliqueMove::Probe, 70.0),
+        (ObliqueMove::Homing, 70.0),
+    ] {
+        let (low, predicted, gs) = oblique(&cfg, mv, 0.025, phi);
+        assert!(gs.is_some(), "{name} {mv:?} phi {phi}: no stop");
+        assert!(
+            low > 0.05,
+            "{name} {mv:?} phi {phi}: nozzle down to {low:.3}"
+        );
+        assert!(
+            (low - predicted).abs() < 0.03,
+            "{name} {mv:?} phi {phi}: {low:.3} vs predicted {predicted:.3}"
+        );
+    }
+    let (low, _, _) = oblique(&cfg, ObliqueMove::Probe, over, 70.0);
+    assert!(
+        low < 0.0,
+        "{name} at {over}: the nozzle stayed {low:.3} above the bed"
+    );
+}
+
+#[test]
+fn oblique_slope_ender() {
+    oblique_cases("ender", 0.03);
+}
+
+#[test]
+fn oblique_slope_ender_mirrored_offset() {
+    oblique_cases("ender-mirrored", 0.03);
+}
+
+#[test]
+fn oblique_slope_trident() {
+    oblique_cases("trident", 0.055);
+}
+
+#[test]
+fn oblique_slope_trident_mirrored_offset() {
+    oblique_cases("trident-mirrored", 0.055);
+}
+
+/// Review findings 2 and 3 of ksk-hmok, on the Ender with the Eddy USB
+/// from power-on (Z not homed, nozzle 3 mm up), the bed rising 6 % toward
+/// +Y (the nozzle leads the coil by 10 mm in Y, 0.6 mm: covered), so eddy Z homing's move to its
+/// `xy-position` is stopped by the guard:
+/// 1. `G28`: the stop fails Z homing after motion, so every axis is
+///    unhomed; the record (`xy_homed` false) and the message say so. Z (not
+///    homed) is lifted blind once, by homing's lift (4 mm).
+/// 2. `G28` again: stopped again further on; Z is not lifted blind a
+///    second time (at most one blind lift until Z homes), the message says
+///    how to raise it.
+/// 3. `G28 X Y`, the bed raised under the coil, `G28 Z`: the coil reads
+///    near before the move, the lift it would need is refused, nothing
+///    moves.
+/// 4. A flat bed: `G28 Z` homes; after a release, a new stop lifts again
+///    (the count starts afresh once Z has homed).
+///
+/// Across 1-3 Z went up by one lift, not three.
+#[test]
+fn guard_stop_in_g28_unhomes_every_axis_and_lifts_an_unhomed_z_blind_once() {
+    let cfg = config("ender3-skr-mini-eddy.kdl");
+    // Nozzle at Y10 (the coil at Y0, where the bed is at the frame's 0).
+    let (m, sim) = bring_up(&cfg, &sim_opts([100.0, 10.0, 3.0]));
+    // gap = c + bx x + by y: the bed rises 0.06 x bed Y.
+    let tilt = [0.0, 0.0, -0.06];
+    sim.set_bed_tilt(tilt);
+    let z0 = sim.toolhead()[2];
+    sim.reset_min_nozzle_gap();
+    // 1.
+    let e = m.home(&[]).unwrap_err();
+    let gs = m.guard_stop().unwrap();
+    println!("1: {e}\n{gs:?}");
+    assert!(
+        matches!(e, MachineError::Homing { axis: Axis::Z, .. }),
+        "{e:?}"
+    );
+    assert!(guard_stopped_text(&e), "{e}");
+    assert_eq!(gs.travel, GuardedTravel::Homing);
+    assert!(gs.stop_speed <= KEEP_HOMED_SPEED + 1e-9, "{gs:?}");
+    assert_eq!(m.homed(), [false, false, false]);
+    assert!(!gs.xy_homed, "{gs:?}");
+    assert!(gs.bed_height.is_none());
+    assert!(
+        s_has(&e, "X, Y and Z are not homed: home all axes (G28)"),
+        "{e}"
+    );
+    assert!(s_has(&e, "Z lifted by 4 mm (Z not homed)"), "{e}");
+    let z1 = sim.toolhead()[2];
+    assert!((z1 - z0 - 4.0).abs() < 0.01, "{z0} -> {z1}");
+    // 2.
+    let e = m.home(&[]).unwrap_err();
+    let gs = m.guard_stop().unwrap();
+    println!("2: {e}\n{gs:?}");
+    assert!(guard_stopped_text(&e), "{e}");
+    assert!(gs.z_lifted_to.is_none(), "{gs:?}");
+    assert!(
+        s_has(
+            &e,
+            "Z not lifted (Z is not homed and was already lifted blind once"
+        ),
+        "{e}"
+    );
+    assert!(s_has(&e, "FORCE_MOVE Z=<mm>"), "{e}");
+    assert_eq!(m.homed(), [false, false, false]);
+    assert!((sim.toolhead()[2] - z1).abs() < 1e-6);
+    assert!(sim.min_nozzle_gap() > 0.3, "{}", sim.min_nozzle_gap());
+    // 3.
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    // The coil at the corner (bed Y-10) about 1 mm off the bed.
+    sim.set_bed_tilt([1.0 - z1 - 0.6, 0.0, -0.06]);
+    let before = sim.motor_steps();
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    println!("3: {e}");
+    assert!(s_has(&e, "it is not lifted blind again"), "{e}");
+    assert!(s_has(&e, "nothing moved"), "{e}");
+    assert_eq!(sim.motor_steps(), before);
+    assert_eq!(m.homed(), [true, true, false]);
+    assert!((sim.toolhead()[2] - z1).abs() < 1e-6);
+    // 4.
+    sim.set_bed_tilt([0.0; 3]);
+    m.home(&[Axis::Z]).unwrap();
+    assert_eq!(m.homed(), [true, true, true]);
+    // Back over the low side before the bed tilts again.
+    m.move_to([Some(100.0), Some(10.0), Some(4.0)], 50.0)
+        .unwrap();
+    m.disable().unwrap();
+    m.enable().unwrap();
+    sim.set_bed_tilt(tilt);
+    let z2 = sim.toolhead()[2];
+    sim.reset_min_nozzle_gap();
+    let e = m.home(&[]).unwrap_err();
+    println!("4: {e}");
+    assert!(s_has(&e, "Z lifted by 4 mm (Z not homed)"), "{e}");
+    assert!((sim.toolhead()[2] - z2 - 4.0).abs() < 0.01);
+    assert!(sim.min_nozzle_gap() > 0.3, "{}", sim.min_nozzle_gap());
+    drop(m);
+    sim.stop();
+}
+
+fn guard_stopped_text(e: &MachineError) -> bool {
+    s_has(e, "travel stopped by the eddy travel guard")
+}
+
+/// Review finding 4 of ksk-hmok: eddy Z homing's guarded move runs at the
+/// kinematics' `max-velocity` and its guard height uses that speed, the
+/// same the load check uses (`GuardSpeeds`). The Ender with `max-velocity
+/// 100` (probing speed 50): the homing move's guard height is 2.5 % x
+/// (41.23 + 100 x 11 ms) + 0.1 = 1.158 mm, the probe travel's 1.145; the
+/// homing move stops with the nozzle above a 2.5 % bed across it.
+#[test]
+fn homing_move_guard_height_uses_the_kinematics_max_velocity() {
+    use kiseki_config::probing::GuardSpeeds;
+    let cfg = oblique_printer("ender-fast");
+    let sp = GuardSpeeds::of(&cfg.probing, cfg.axis(Axis::Z), cfg.kinematics.max_velocity);
+    assert_eq!((sp.travel, sp.homing), (50.0, 100.0));
+    let off = cfg.probe_xy_offset();
+    let want = cfg.probing.guard.slope_height(sp.needs(off)[1]);
+    assert!((want - (0.025 * (off.0.hypot(off.1) + 1.1) + 0.1)).abs() < 1e-12);
+    let (low, predicted, gs) = oblique(&cfg, ObliqueMove::Homing, 0.025, 70.0);
+    let gs = gs.unwrap();
+    assert!((gs.guard_height - want).abs() < 1e-12, "{gs:?}");
+    assert!(gs.guard_height > ENDER_G);
+    assert!(
+        low > 0.05 && (low - predicted).abs() < 0.03,
+        "{low} vs {predicted}"
+    );
 }
