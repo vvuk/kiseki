@@ -386,6 +386,66 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
         self.l.flush_eddy_probe_batches(self.p.topic(), now, out);
     }
 
+    /// Accelerometer batches ([`crate::accel`]): board code calls this from
+    /// the L chore slot ([`Chore::EddyProbeFlush`]). Nothing in an image
+    /// without an accelerometer ([`crate::Accelerometers::ACCEL`]). The
+    /// stream state is the board's ([`crate::AccelPort`], lent by `hal`), as
+    /// for every accelerometer entry point below.
+    pub fn flush_accel_batches<H: LinkHal>(
+        &mut self,
+        hal: &mut H,
+        now: Tick,
+        out: &mut impl Outbox,
+    ) {
+        self.l.flush_accel_batches(hal, &self.p, now, out);
+    }
+    /// Take the pending accelerometer configuration job, if one waits.
+    pub fn take_accel_job<H: LinkHal>(&mut self, hal: &mut H) -> Option<crate::AccelJob> {
+        LinkCore::<M, Q, P>::take_accel_job(hal)
+    }
+    /// Finish the taken accelerometer job and send its reply.
+    pub fn finish_accel_job<H: LinkHal>(
+        &mut self,
+        hal: &mut H,
+        result: AccelConfigResult,
+        out: &mut impl Outbox,
+    ) {
+        self.l.finish_accel_job(hal, result, out);
+    }
+    /// Drop the pending or running accelerometer job without a reply.
+    pub fn cancel_accel_job<H: LinkHal>(&mut self, hal: &mut H) {
+        LinkCore::<M, Q, P>::cancel_accel_job(hal);
+    }
+    /// Accelerometer `accel`'s stream, if it runs: board code reads the
+    /// chip only then, and empties its FIFO when `run` changes.
+    pub fn accel_run<H: LinkHal>(&self, hal: &mut H, accel: u8) -> Option<crate::AccelRun> {
+        LinkCore::<M, Q, P>::accel_run(hal, accel)
+    }
+    /// One FIFO entry of accelerometer `accel`: the device tick at which its
+    /// read started, the entries left in the FIFO after it, the raw X, Y, Z
+    /// bytes. Constant work; ignored unless the stream runs.
+    pub fn accel_push<H: LinkHal>(
+        &mut self,
+        hal: &mut H,
+        accel: u8,
+        read_tick: Tick,
+        left: u8,
+        raw: [u8; 6],
+    ) {
+        LinkCore::<M, Q, P>::accel_push(hal, accel, read_tick, left, raw);
+    }
+    /// A FIFO overflow (`Overflow`: flagged in the next batch) or a bus
+    /// error / lost configuration (`Bus`, `NotConfigured`: the stream stops,
+    /// its last batch carries the status).
+    pub fn accel_event<H: LinkHal>(
+        &mut self,
+        hal: &mut H,
+        accel: u8,
+        status: kiseki_proto::AccelStatus,
+    ) {
+        LinkCore::<M, Q, P>::accel_event(hal, accel, status);
+    }
+
     /// Advance the addressable LED chain ([`crate::led`]): thread mode
     /// calls this after a frame was latched and then until it returns
     /// `false` (frame sent and the reset gap over, nothing waiting).

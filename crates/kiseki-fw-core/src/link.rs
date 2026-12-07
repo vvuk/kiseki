@@ -15,6 +15,9 @@
 //! against published words, serialisation and clock reads are L's.
 
 use crate::Leds;
+use crate::accel::{
+    self, AccelJob, AccelRun, AccelState, Accelerometers, MAX_ACCELS, PendingAccel,
+};
 use crate::eddy_probe::{self, EddyProbeState, PendingEddyProbe};
 use crate::house::HouseCmd;
 use crate::motion::{MotionCmd, heaters_safe};
@@ -40,11 +43,20 @@ const SYNC_EPOCH_TRIES: usize = 64;
 
 /// What L needs of the board.
 pub trait LinkHal:
-    Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + EddyProbes + Leds
+    Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + EddyProbes + Leds + Accelerometers
 {
 }
-impl<T: Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + EddyProbes + Leds> LinkHal
-    for T
+impl<
+    T: Clock
+        + Pins
+        + StepOutput
+        + Sensors
+        + DeviceIdentity
+        + Thermal
+        + EddyProbes
+        + Leds
+        + Accelerometers,
+> LinkHal for T
 {
 }
 
@@ -623,6 +635,9 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         // STOP_HEAT and H cannot drive a heater on after this write.
         p.lw().stop_req(p.tok(), &[STOP_HALT, STOP_HEAT]);
         heaters_safe(hal);
+        if H::ACCEL {
+            Self::stop_accels(hal);
+        }
         if busy {
             let tick = hal.now();
             self.raise(
@@ -796,8 +811,14 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 MotionCmd::Position(hdr, r.motor)
             ));
         } else if *k == HaltEp::REQ_ID {
+            if H::ACCEL {
+                Self::stop_accels(hal);
+            }
             self.forward_m(p, out, Some(&hdr), MotionCmd::Halt(hdr));
         } else if *k == ClearFaultEp::REQ_ID {
+            if H::ACCEL {
+                Self::stop_accels(hal);
+            }
             let cleared = self.clear_fault(p);
             // A locked-out device's fault goes out ahead of the ack (L is
             // the only fault publisher, so the order is decided here).
@@ -831,12 +852,14 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 MotionCmd::Join(hdr, r)
             ));
         } else if *k == TriggerArmEp::REQ_ID {
-            req!(TriggerArm, |r| self.forward_m(
-                p,
-                out,
-                Some(&hdr),
-                MotionCmd::Arm(hdr, r)
-            ));
+            req!(TriggerArm, |r| {
+                // A stream would queue its batches ahead of the trigger's
+                // messages on the link: arming ends it (review F1).
+                if H::ACCEL {
+                    Self::end_accels(hal, AccelStatus::TriggerArmed);
+                }
+                self.forward_m(p, out, Some(&hdr), MotionCmd::Arm(hdr, r))
+            });
         } else if *k == GroupListEp::REQ_ID {
             self.forward_m(p, out, Some(&hdr), MotionCmd::List(hdr));
         } else if *k == InputReadEp::REQ_ID {
@@ -997,6 +1020,18 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             req!(EddyProbeStream, |r| {
                 let res = self.eddy_probe_stream(hal, p, r);
                 self.reply(out, &hdr, EddyProbeStreamEp::RESP_ID, &res);
+            });
+        } else if H::ACCEL && *k == AccelConfigEp::REQ_ID {
+            req!(AccelConfig, |r| {
+                if let Err(e) = self.accel_request(hal, p, hdr, r) {
+                    let res: AccelConfigResult = Err(e);
+                    self.reply(out, &hdr, AccelConfigEp::RESP_ID, &res);
+                }
+            });
+        } else if H::ACCEL && *k == AccelStreamEp::REQ_ID {
+            req!(AccelStream, |r| {
+                let res = self.accel_stream(hal, p, r);
+                self.reply(out, &hdr, AccelStreamEp::RESP_ID, &res);
             });
         } else if H::LEDS && *k == LedInfoEp::REQ_ID {
             let info = hal.led_info();
@@ -1706,6 +1741,249 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 st.fill = 0;
                 st.dropped = 0;
                 st.last_batch = Some(now);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ accelerometer
+
+    fn accel_count<H: LinkHal>(hal: &H) -> u8 {
+        if H::ACCEL {
+            hal.accel_count().min(MAX_ACCELS as u8)
+        } else {
+            0
+        }
+    }
+
+    /// The board's stream state of accelerometer `accel` (index checked).
+    fn accel_state<H: LinkHal>(hal: &mut H, accel: u8) -> Option<&mut AccelState> {
+        if !H::ACCEL || accel >= Self::accel_count(hal) {
+            return None;
+        }
+        hal.accel_port()?.accels.get_mut(usize::from(accel))
+    }
+
+    /// Every stream off (halt, fault clear, host link lost, host-loss
+    /// timeout, a latched fault): `docs/resonance-measurement-proposal.md` 4.
+    fn stop_accels<H: LinkHal>(hal: &mut H) {
+        if let Some(port) = hal.accel_port() {
+            for st in port.accels.iter_mut() {
+                st.stop();
+            }
+        }
+    }
+
+    /// Every running stream ended with `status`, its unsent batches dropped
+    /// (a trigger was armed): only the empty terminal batch still goes out.
+    fn end_accels<H: LinkHal>(hal: &mut H, status: AccelStatus) {
+        if let Some(port) = hal.accel_port() {
+            for st in port.accels.iter_mut() {
+                st.end(status, true);
+            }
+        }
+    }
+
+    /// The bit rate the stream's bus share is bounded by: `Some(0)` on a
+    /// point-to-point link, `None` on a CAN link whose board gave none
+    /// (every rate refused, [`Accelerometers::accel_bus_bit_rate`]).
+    fn accel_bus<H: LinkHal>(&self, hal: &H) -> Option<u32> {
+        let b = hal.accel_bus_bit_rate();
+        (self.cfg.link != LinkKind::Can || b != 0).then_some(b)
+    }
+
+    /// A trigger is armed on this device (M's published words).
+    fn trigger_armed(p: &LinkPort<'_, M, Q>) -> bool {
+        p.mw().armed_inputs() != 0 || p.mw().armed_eddy_probes() != 0
+    }
+
+    fn accel_request<H: LinkHal>(
+        &mut self,
+        hal: &mut H,
+        p: &LinkPort<'_, M, Q>,
+        hdr: Header,
+        r: AccelConfig,
+    ) -> Result<(), AccelError> {
+        if p.mw().locked_out() {
+            return Err(AccelError::Faulted);
+        }
+        if Self::accel_state(hal, r.accel).is_none() {
+            return Err(AccelError::NoSuchAccel);
+        }
+        // The device's own bound on the bus share (review F3), whoever asks.
+        match self.accel_bus(hal) {
+            Some(b) if kiseki_proto::accel_rate_fits(r.rate, b) => {}
+            _ => return Err(AccelError::BusShare),
+        }
+        let port = hal.accel_port().ok_or(AccelError::NoSuchAccel)?;
+        if port.job.is_some() {
+            return Err(AccelError::Busy);
+        }
+        let st = port
+            .accels
+            .get_mut(usize::from(r.accel))
+            .ok_or(AccelError::NoSuchAccel)?;
+        if st.streaming {
+            return Err(AccelError::Streaming);
+        }
+        st.cfg = None;
+        port.job = Some(PendingAccel {
+            seq: hdr.seq_no,
+            job: AccelJob { cfg: r },
+            taken: false,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn take_accel_job<H: LinkHal>(hal: &mut H) -> Option<AccelJob> {
+        if !H::ACCEL {
+            return None;
+        }
+        let j = hal.accel_port()?.job.as_mut()?;
+        if j.taken {
+            return None;
+        }
+        j.taken = true;
+        Some(j.job)
+    }
+
+    pub(crate) fn finish_accel_job<H: LinkHal>(
+        &mut self,
+        hal: &mut H,
+        result: AccelConfigResult,
+        out: &mut impl Outbox,
+    ) {
+        if !H::ACCEL {
+            return;
+        }
+        let Some(port) = hal.accel_port() else {
+            return;
+        };
+        let Some(j) = port.job.filter(|j| j.taken) else {
+            return;
+        };
+        port.job = None;
+        if let Some(st) = port.accels.get_mut(usize::from(j.job.cfg.accel)) {
+            st.cfg = result.ok().map(|_| j.job.cfg);
+        }
+        let hdr = Header {
+            key: AccelConfigEp::RESP_ID,
+            seq_no: j.seq,
+        };
+        self.send(out, &hdr, &result);
+    }
+
+    pub(crate) fn cancel_accel_job<H: LinkHal>(hal: &mut H) {
+        if !H::ACCEL {
+            return;
+        }
+        if let Some(port) = hal.accel_port() {
+            port.job = None;
+        }
+    }
+
+    pub(crate) fn accel_run<H: LinkHal>(hal: &mut H, accel: u8) -> Option<AccelRun> {
+        let st = Self::accel_state(hal, accel)?;
+        if !st.streaming {
+            return None;
+        }
+        Some(AccelRun {
+            cfg: st.cfg?,
+            run: st.run,
+        })
+    }
+
+    fn accel_stream<H: LinkHal>(
+        &mut self,
+        hal: &mut H,
+        p: &LinkPort<'_, M, Q>,
+        r: AccelStream,
+    ) -> AccelStreamResult {
+        let faulted = self.faulted(p);
+        let armed = Self::trigger_armed(p);
+        let bus = self.accel_bus(hal).unwrap_or(1);
+        let min = accel::batch_min_ticks(self.cfg.tick_rate_hz, bus);
+        let limit = accel::limit_ticks(self.cfg.tick_rate_hz, r.seconds);
+        let now = hal.now();
+        let st = Self::accel_state(hal, r.accel).ok_or(AccelError::NoSuchAccel)?;
+        if !r.on {
+            st.stop();
+            return Ok(());
+        }
+        if faulted {
+            return Err(AccelError::Faulted);
+        }
+        if st.streaming {
+            return Err(AccelError::Streaming);
+        }
+        if st.cfg.is_none() {
+            return Err(AccelError::NotConfigured);
+        }
+        if r.seconds == 0 {
+            return Err(AccelError::NoDuration);
+        }
+        if armed {
+            return Err(AccelError::TriggerArmed);
+        }
+        st.start(min, limit, now);
+        Ok(())
+    }
+
+    pub(crate) fn accel_push<H: LinkHal>(
+        hal: &mut H,
+        accel: u8,
+        read_tick: Tick,
+        left: u8,
+        raw: [u8; ACCEL_SAMPLE_BYTES],
+    ) {
+        if let Some(st) = Self::accel_state(hal, accel) {
+            st.push(read_tick, left, raw);
+        }
+    }
+
+    pub(crate) fn accel_event<H: LinkHal>(hal: &mut H, accel: u8, status: AccelStatus) {
+        if let Some(st) = Self::accel_state(hal, accel) {
+            st.event(status);
+        }
+    }
+
+    /// Accelerometer batches (board code, from the L chore slot). Also
+    /// where a stream that outlived its host or a fault is stopped (the
+    /// host-loss timer expired, or a fault is latched), one that reached
+    /// its time limit or found a trigger armed is ended.
+    pub(crate) fn flush_accel_batches<H: LinkHal>(
+        &mut self,
+        hal: &mut H,
+        p: &LinkPort<'_, M, Q>,
+        now: Tick,
+        out: &mut impl Outbox,
+    ) {
+        if !H::ACCEL {
+            return;
+        }
+        if p.hw().host_expired() || self.faulted(p) {
+            Self::stop_accels(hal);
+        }
+        // An arming that raced a start (M publishes it after L forwarded it).
+        if Self::trigger_armed(p) {
+            Self::end_accels(hal, AccelStatus::TriggerArmed);
+        }
+        let bus = self.accel_bus(hal).unwrap_or(1);
+        let min = accel::batch_min_ticks(self.cfg.tick_rate_hz, bus);
+        for i in 0..Self::accel_count(hal) {
+            if let Some(st) = Self::accel_state(hal, i) {
+                st.advance(now, min);
+            }
+            // At most every buffer per call (the bucket allows a burst).
+            for _ in 0..accel::ACCEL_BUFS {
+                let Some(b) = Self::accel_state(hal, i).and_then(|st| st.due(i, min)) else {
+                    break;
+                };
+                if !self.publish(p.topic(), out, AccelTopic::TOPIC_ID, &b) {
+                    break;
+                }
+                if let Some(st) = Self::accel_state(hal, i) {
+                    st.sent(min);
+                }
             }
         }
     }

@@ -689,6 +689,7 @@ pub struct SimHal {
     thermal: Arc<Mutex<SimThermal>>,
     heat_without_watchdog: bool,
     eddy_probes: u8,
+    accels: u8,
     /// Bench image ([`SimConfig::bench`]).
     bench: bool,
     therm_last: Tick,
@@ -911,6 +912,15 @@ impl kiseki_fw_core::EddyProbes for SimHal {
     const EDDY_PROBE: bool = true;
     fn eddy_probe_count(&self) -> u8 {
         self.eddy_probes
+    }
+}
+
+/// The simulator is one "image" for every config: the accelerometer code is
+/// always in it, and the count follows the config ([`SimConfig::accel`]).
+impl kiseki_fw_core::Accelerometers for SimHal {
+    const ACCEL: bool = true;
+    fn accel_count(&self) -> u8 {
+        self.accels
     }
 }
 
@@ -1569,6 +1579,7 @@ impl<const M: usize> CoreN<M> {
             thermal: hooks.thermal.clone(),
             heat_without_watchdog: cfg.heat_without_watchdog,
             eddy_probes: u8::from(cfg.eddy_probe.is_some()),
+            accels: 0,
             bench: cfg.bench,
             therm_last: hooks.clock.now(),
             therm_secs: 0.0,

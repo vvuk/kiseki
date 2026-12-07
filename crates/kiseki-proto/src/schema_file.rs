@@ -111,6 +111,8 @@ impl SchemaFile {
                 ep::<EddyProbeStreamEp>(),
                 ep::<EddyProbeStatsEp>(),
                 ep::<LedInfoEp>(),
+                ep::<AccelConfigEp>(),
+                ep::<AccelStreamEp>(),
             ],
             topics_out: vec![
                 tp::<FaultTopic>(),
@@ -121,6 +123,7 @@ impl SchemaFile {
                 tp::<GroupStoppedTopic>(),
                 tp::<ThermalTopic>(),
                 tp::<EddyProbeTopic>(),
+                tp::<AccelTopic>(),
             ],
             topics_in: vec![
                 tp::<GroupStopTopic>(),

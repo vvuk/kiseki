@@ -1,10 +1,11 @@
 ---
 # ksk-qrcv
 title: 'Resonance slice 3: accelerometer wire types, fw-core module, simulated plant and sensor'
-status: todo
+status: in-progress
 type: task
+priority: normal
 created_at: 2026-12-06T20:46:28Z
-updated_at: 2026-12-06T20:46:28Z
+updated_at: 2026-12-07T00:49:55Z
 parent: ksk-2xzs
 ---
 

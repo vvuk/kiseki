@@ -1683,6 +1683,7 @@ impl StepOutput for BoardHal {
 /// `ldc1612.rs`); none otherwise (the eddy probe endpoints answer `UnknownKey`).
 /// The motion half has no part in the LED chain.
 impl kiseki_fw_core::Leds for BoardHal {}
+impl kiseki_fw_core::Accelerometers for BoardHal {}
 
 impl kiseki_fw_core::EddyProbes for BoardHal {
     const EDDY_PROBE: bool = cfg!(eddy_probe_bus);
@@ -2026,6 +2027,7 @@ impl kiseki_fw_core::Leds for BoardLink {
 /// No chain in this image: fw-core's LED requests are compiled out.
 #[cfg(not(neopixel))]
 impl kiseki_fw_core::Leds for BoardLink {}
+impl kiseki_fw_core::Accelerometers for BoardLink {}
 
 impl kiseki_fw_core::EddyProbes for BoardLink {
     const EDDY_PROBE: bool = cfg!(eddy_probe_bus);

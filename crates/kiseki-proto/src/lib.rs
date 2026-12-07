@@ -1805,6 +1805,366 @@ pub struct EddyProbeBatch {
     pub samples: [EddyProbeSample; EDDY_PROBE_BATCH_LEN],
 }
 
+// ---------------------------------------------------------------- accelerometer
+
+/// Samples per [`AccelBatch`] (8 x 6 bytes of data; the batch is exactly
+/// [`MIN_LINK_MESSAGE`] at its worst encoding, `docs/resonance-measurement-proposal.md` 3.4).
+pub const ACCEL_BATCH_LEN: usize = 8;
+/// Bytes of one raw sample in [`AccelBatch::data`]: X, Y, Z as little-endian `i16`.
+pub const ACCEL_SAMPLE_BYTES: usize = 6;
+/// Shortest mean interval between two [`AccelBatch`]es of one accelerometer,
+/// µs, on a link without a bus share ([`ACCEL_CAN_BATCH_BITS`]: USB, UART,
+/// virtual): the device's token bucket refills one batch per this interval and
+/// holds at most [`ACCEL_BATCH_BURST`]; above that, samples are dropped and
+/// counted (3200 Hz needs one batch per 2500 µs). On CAN the interval is
+/// longer where the bus share demands it ([`accel_batch_min_us`]).
+pub const ACCEL_BATCH_MIN_US: u32 = 2_000;
+/// CAN bits of one [`AccelBatch`] in the bus-share model: 10 classic frames
+/// (a START frame with 5 data bytes and 9 continuation frames of 7) at 125
+/// bits each, the average 8-byte frame with typical bit stuffing (the
+/// per-segment CAN cost model of `docs/protocol.md`). With worst-case bit
+/// stuffing a batch is 9 x 135 + 95 = 1310 bits, 4.8 % more.
+pub const ACCEL_CAN_BATCH_BITS: u32 = 1250;
+/// Largest share of a CAN bus one accelerometer stream may take, percent:
+/// the device refuses a rate above it ([`AccelError::BusShare`]) and its token
+/// bucket never sends faster than it (the rest of the bus is the motion,
+/// keepalives and replies of every device on it).
+pub const ACCEL_CAN_SHARE_PCT: u32 = 50;
+/// Longest stream the device runs, seconds: a start asks for a duration
+/// ([`AccelStream::seconds`]), the device clamps it to this and ends the
+/// stream by itself when it expires ([`AccelStatus::TimeLimit`]), whether or
+/// not the host is still there. Twice the resonance sweep (62.5 s) leaves
+/// room for its settling and margins; a host that dies mid-stream leaves the
+/// bus loaded for at most this long whatever its host-loss timeout.
+pub const ACCEL_STREAM_MAX_S: u16 = 120;
+
+/// The token bucket's interval, µs, for a stream on a link of `bit_rate`
+/// bit/s (0: a link without a bus share): [`ACCEL_BATCH_MIN_US`], or on CAN
+/// the interval at which batches of [`ACCEL_CAN_BATCH_BITS`] take
+/// [`ACCEL_CAN_SHARE_PCT`] of the bus if that is longer (2500 µs at 1 Mbit/s,
+/// 5000 µs at 500 kbit/s).
+pub const fn accel_batch_min_us(bit_rate: u32) -> u32 {
+    if bit_rate == 0 {
+        return ACCEL_BATCH_MIN_US;
+    }
+    let us = ACCEL_CAN_BATCH_BITS as u64 * 100 * 1_000_000
+        / (ACCEL_CAN_SHARE_PCT as u64 * bit_rate as u64);
+    let us = if us > u32::MAX as u64 {
+        u32::MAX
+    } else {
+        us as u32
+    };
+    if us > ACCEL_BATCH_MIN_US {
+        us
+    } else {
+        ACCEL_BATCH_MIN_US
+    }
+}
+
+/// Whether a stream at `rate` fits a link of `bit_rate` bit/s (0: no bus
+/// share): its nominal batch interval is at least [`accel_batch_min_us`].
+/// 3200 Hz fits 1 Mbit/s CAN (exactly 50 %), not 500 kbit/s; 1600 Hz fits
+/// 500 kbit/s.
+pub const fn accel_rate_fits(rate: AccelRate, bit_rate: u32) -> bool {
+    // Nominal batch interval, µs: 8 samples at `rate`.
+    let batch_us = ACCEL_BATCH_LEN as u64 * 1_000_000 / rate.hz() as u64;
+    bit_rate == 0 || batch_us >= accel_batch_min_us(bit_rate) as u64
+}
+/// Batches the device may send back to back after a pause (token bucket depth).
+pub const ACCEL_BATCH_BURST: u32 = 4;
+/// Largest FIFO fill a device reports in [`AccelBatch::left`] (the ADXL345's
+/// FIFO depth, [`adxl345::FIFO_DEPTH`]).
+pub const ACCEL_MAX_LEFT: u8 = 32;
+
+/// ADXL345 facts the wire, the simulator and the host client rely on.
+///
+/// Verified against the Analog Devices ADXL345 datasheet **Rev. 0** (2009,
+/// 24 pages; `~/proj/kiseki-docs/adxl345_datasheet_rev0.pdf`), page given on
+/// each item. Rev. 0 is the first revision; the current one could not be
+/// fetched. Slice 5 (the chip firmware) must check every value against the
+/// current revision before any of them reaches a chip. Nothing else in the
+/// code base may restate them.
+///
+/// Facts Rev. 0 does not state, so still UNVERIFIED: the tolerance of the
+/// output data rate (Table 1, page 3, gives only the selectable range 6.25 to
+/// 3200 Hz; the host fits the real rate, so nothing depends on it), and the
+/// noise at 800 to 3200 Hz (Table 1, page 3, gives < 1.0 LSB rms on X and Y
+/// and < 1.5 LSB rms on Z at 100 Hz only; the simulator's 4 mg is a test
+/// choice, not a datasheet value).
+pub mod adxl345 {
+    /// Value of register DEVID (0x00): 0xE5 (Rev. 0, Table 16 page 14,
+    /// "Register 0x00" page 15).
+    pub const DEVID: u8 = 0xE5;
+    /// FIFO entries: stream mode "holds the latest 32 samples", discarding
+    /// older data (Rev. 0, "FIFO" page 12, Table 19 page 18). One more entry
+    /// sits in the output filter, so up to 33 can be read at once (page 18,
+    /// "Entries Bits"); the wire reports at most 32 left.
+    pub const FIFO_DEPTH: u8 = 32;
+    /// Scale in full-resolution mode, g per LSB: 3.9 mg/LSB typical (3.5 min,
+    /// 4.3 max) at ±2 g (Rev. 0, Table 1 page 3), kept in every range by
+    /// FULL_RES (page 17, "FULL_RES Bit", which rounds it to "4 mg/LSB"; page
+    /// 21 uses 3.9 mg/LSB at ±16 g full resolution).
+    pub const G_PER_LSB: f64 = 0.0039;
+    /// Output resolution in full-resolution mode for ±2, ±4, ±8 and ±16 g:
+    /// 10, 11, 12, 13 bits (Rev. 0, Table 1 page 3). A reading saturates at
+    /// `±2^(bits-1)` LSB (the simulator's clamp; Rev. 0 page 17 says data of
+    /// every range but ±16 g "must be clipped to avoid rollover" and does not
+    /// say what the chip outputs beyond full scale: UNVERIFIED).
+    pub const FULL_RES_BITS: [u8; 4] = [10, 11, 12, 13];
+    /// BW_RATE rate codes for 800, 1600 and 3200 Hz output data rate:
+    /// 0b1101, 0b1110, 0b1111, bandwidth half the rate (400, 800, 1600 Hz)
+    /// (Rev. 0, Table 6 page 6; Table 1 note 3 page 3). LOW_POWER (bit 4) off.
+    pub const RATE_CODES: [(u16, u8); 3] = [(800, 0x0D), (1600, 0x0E), (3200, 0x0F)];
+    /// Register BW_RATE (Rev. 0, Table 16 page 14).
+    pub const REG_BW_RATE: u8 = 0x2C;
+    /// Register POWER_CTL; bit 3 `Measure` (Rev. 0, Table 16 page 14, page 16).
+    pub const REG_POWER_CTL: u8 = 0x2D;
+    /// Register INT_SOURCE; bit 0 `Overrun`: in FIFO, stream and trigger mode
+    /// set "when FIFO is filled", cleared when FIFO contents are read (Rev. 0,
+    /// "Overrun" page 12; "Register 0x30" page 17). So a full FIFO is the
+    /// overflow a driver can see.
+    pub const REG_INT_SOURCE: u8 = 0x30;
+    /// Register DATA_FORMAT: bit 3 `FULL_RES`, bit 2 `Justify` (0 = right
+    /// justified, sign extended), bits 1:0 range 0..3 = ±2, ±4, ±8, ±16 g
+    /// (Rev. 0, Table 16 page 14; page 17, Table 18).
+    pub const REG_DATA_FORMAT: u8 = 0x31;
+    /// First data register DATAX0; DATAX0..DATAZ1 are 0x32..0x37, X, Y, Z,
+    /// each two's complement with the least significant byte first; read all
+    /// six in one multiple-byte read, which pops one FIFO entry (Rev. 0, Table
+    /// 16 page 14; page 18; "Retrieving Data from FIFO" page 13).
+    pub const REG_DATAX0: u8 = 0x32;
+    /// Register FIFO_CTL: bits 7:6 mode, 0b10 = stream (Rev. 0, Table 16 page
+    /// 14; Table 19 page 18).
+    pub const REG_FIFO_CTL: u8 = 0x38;
+    /// Register FIFO_STATUS: bits 5:0 entries in the FIFO (Rev. 0, Table 16
+    /// page 14; page 18).
+    pub const REG_FIFO_STATUS: u8 = 0x39;
+}
+
+/// Accelerometer chip ([`AccelConfig::kind`]).
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum AccelKind {
+    /// Analog Devices ADXL345 on SPI (the only one built).
+    Adxl345,
+}
+
+/// Output data rate ([`AccelConfig::rate`]): the chip's own oscillator sets
+/// the real rate; the host fits it from the batches' ticks.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum AccelRate {
+    /// 800 Hz nominal.
+    Hz800,
+    /// 1600 Hz nominal (the default, user decision 4).
+    Hz1600,
+    /// 3200 Hz nominal.
+    Hz3200,
+}
+
+impl AccelRate {
+    /// Nominal samples per second.
+    pub const fn hz(self) -> u16 {
+        match self {
+            AccelRate::Hz800 => 800,
+            AccelRate::Hz1600 => 1600,
+            AccelRate::Hz3200 => 3200,
+        }
+    }
+}
+
+/// Measurement range ([`AccelConfig::range`]), full-resolution mode: the
+/// scale per LSB is the same in every range ([`adxl345::G_PER_LSB`]), the range
+/// only sets where readings saturate.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum AccelRange {
+    /// ±2 g.
+    G2,
+    /// ±4 g.
+    G4,
+    /// ±8 g.
+    G8,
+    /// ±16 g.
+    G16,
+}
+
+impl AccelRange {
+    /// Full scale, g.
+    pub const fn g(self) -> u8 {
+        match self {
+            AccelRange::G2 => 2,
+            AccelRange::G4 => 4,
+            AccelRange::G8 => 8,
+            AccelRange::G16 => 16,
+        }
+    }
+}
+
+/// Request of [`AccelConfigEp`]: (re)configure accelerometer `accel`. Board
+/// code runs it on the bus outside the device lock (check the chip id, set
+/// rate and range, FIFO stream mode, measure) and the reply follows. Refused
+/// while the accelerometer streams. RAM only.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccelConfig {
+    /// Accelerometer index on the device.
+    pub accel: u8,
+    /// Chip.
+    pub kind: AccelKind,
+    /// Output data rate.
+    pub rate: AccelRate,
+    /// Range.
+    pub range: AccelRange,
+}
+
+/// Chip id read at configuration.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccelChipId {
+    /// DEVID as read ([`adxl345::DEVID`] for an ADXL345).
+    pub devid: u8,
+}
+
+/// Why an accelerometer request failed.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum AccelError {
+    /// No such accelerometer (this image has none, or the index is out of range).
+    NoSuchAccel,
+    /// A configuration is already in progress.
+    Busy,
+    /// The chip did not answer (all-ones or all-zeros id: missing, unpowered, wiring).
+    NoChip,
+    /// The id read back is not the configured kind's (the value read).
+    WrongChip(u8),
+    /// Bus error or timeout.
+    Bus,
+    /// Not configured (no successful [`AccelConfigEp`] since boot).
+    NotConfigured,
+    /// The accelerometer streams: stop it first (also the answer to a second
+    /// stream start).
+    Streaming,
+    /// The device is locked out ([`FaultCode::TickOverrun`] or a boot check):
+    /// nothing is configured or started until reset.
+    Faulted,
+    /// The rate needs more than [`ACCEL_CAN_SHARE_PCT`] of the device's CAN
+    /// bus ([`accel_rate_fits`]): refused at configuration, whoever asks.
+    BusShare,
+    /// A stream start without a duration ([`AccelStream::seconds`] 0): a
+    /// stream always has a time limit.
+    NoDuration,
+    /// A trigger is armed on the device (homing or probing): a stream
+    /// would delay its `Triggered` and `TriggerAlive` messages on the link,
+    /// so it is not started (and arming stops a running one,
+    /// [`AccelStatus::TriggerArmed`]).
+    TriggerArmed,
+}
+
+/// Response of [`AccelConfigEp`].
+pub type AccelConfigResult = Result<AccelChipId, AccelError>;
+
+/// Request of [`AccelStreamEp`]: start (`on`) or stop streaming accelerometer
+/// `accel` in [`AccelBatch`]es. Boots off; the device stops it by itself on
+/// halt, fault clear, a latched fault, host link loss, host-loss timeout, a
+/// bus error, a trigger armed on the device and the stream's time limit
+/// (`docs/resonance-measurement-proposal.md` 4). The device sends nothing of
+/// a new stream before its reply.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccelStream {
+    /// Accelerometer index.
+    pub accel: u8,
+    /// Start (`true`) or stop.
+    pub on: bool,
+    /// Start: the stream's duration, seconds, clamped by the device to
+    /// [`ACCEL_STREAM_MAX_S`]; when it expires the device ends the stream
+    /// ([`AccelStatus::TimeLimit`]). 0 is refused ([`AccelError::NoDuration`]).
+    /// Ignored by a stop.
+    pub seconds: u16,
+}
+
+/// Response of [`AccelStreamEp`]. Stopping a stream that does not run is `Ok`.
+pub type AccelStreamResult = Result<(), AccelError>;
+
+/// State of an accelerometer stream reported in every [`AccelBatch`].
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum AccelStatus {
+    /// Running.
+    Ok,
+    /// A bus error: this is the stream's last batch (the device stopped it).
+    Bus,
+    /// The chip's FIFO overflowed since the previous batch: samples were lost
+    /// in the chip, before any index was given (their count is unknown).
+    Overflow,
+    /// The chip no longer answers as configured: the stream's last batch.
+    NotConfigured,
+    /// The stream's time limit expired ([`AccelStream::seconds`]): the
+    /// device ended it, the stream's last batch (not a fault).
+    TimeLimit,
+    /// A trigger was armed on the device: it ended the stream (the batches
+    /// not yet sent are dropped, so nothing of the stream queues ahead of
+    /// the trigger's messages), the stream's last batch.
+    TriggerArmed,
+}
+
+impl AccelStatus {
+    /// The stream ended with this batch.
+    pub const fn terminal(self) -> bool {
+        matches!(
+            self,
+            AccelStatus::Bus
+                | AccelStatus::NotConfigured
+                | AccelStatus::TimeLimit
+                | AccelStatus::TriggerArmed
+        )
+    }
+}
+
+/// Accelerometer samples (device -> host, [`AccelTopic`]).
+///
+/// Timing (review F18): `tick` is the device tick at which the read of the
+/// batch's last sample started and `left` the FIFO entries still in the chip
+/// after that read; a read that emptied the FIFO (`left == 0`) read the newest
+/// sample, under one sample period plus the read time after it was taken.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccelBatch {
+    /// Accelerometer index.
+    pub accel: u8,
+    /// Index of the first sample since the stream started (wrapping): a gap
+    /// between batches is samples dropped on the device (`dropped`) or batches
+    /// lost on the link.
+    pub first: u16,
+    /// Samples the device dropped (no batch buffer free) since the previous
+    /// batch, saturating; they are counted in the indices.
+    pub dropped: u8,
+    /// FIFO entries left after the read of the last sample (0..=32).
+    pub left: u8,
+    /// Stream state.
+    pub status: AccelStatus,
+    /// Device tick at the start of the read of the last sample.
+    pub tick: Tick,
+    /// Valid samples in `data` (0..=8; 0 only in a terminal batch).
+    pub count: u8,
+    /// Samples, oldest first: X, Y, Z little-endian `i16` each, raw as the chip
+    /// gives them (raw bytes, 48 on the wire: postcard would write `i16`s as up
+    /// to 3-byte varints).
+    pub data: [[u8; ACCEL_SAMPLE_BYTES]; ACCEL_BATCH_LEN],
+}
+
+impl AccelBatch {
+    /// Sample `i` (< `count`) as X, Y, Z raw counts.
+    pub fn sample(&self, i: usize) -> Option<[i16; 3]> {
+        if i >= usize::from(self.count).min(ACCEL_BATCH_LEN) {
+            return None;
+        }
+        let b = self.data.get(i)?;
+        Some([
+            i16::from_le_bytes([b[0], b[1]]),
+            i16::from_le_bytes([b[2], b[3]]),
+            i16::from_le_bytes([b[4], b[5]]),
+        ])
+    }
+}
+
 // ---------------------------------------------------------------- thermal
 
 /// Most ADC channels a [`ThermalReport`] carries.
@@ -2433,6 +2793,9 @@ kiseki_endpoints! {
     0x32 EddyProbeStatsEp: u8 => EddyProbeStatsResult, "kiseki/eddy-probe/stats", Never;
     // Addressable LEDs (0x38..).
     0x38 LedInfoEp: () => LedInfo, "kiseki/led/info", Never;
+    // Accelerometer (0x3c..; resonance measurement, ksk-qrcv).
+    0x3c AccelConfigEp: AccelConfig => AccelConfigResult, "kiseki/accel/cfg", Counts;
+    0x3d AccelStreamEp: AccelStream => AccelStreamResult, "kiseki/accel/stream", Counts;
 }
 
 kiseki_topics! {
@@ -2445,6 +2808,7 @@ kiseki_topics! {
     0x45 GroupStoppedTopic: GroupStopped, "kiseki/group/stopped", Never;
     0x48 ThermalTopic: ThermalReport, "kiseki/thermal/report", Never;
     0x4c EddyProbeTopic: EddyProbeBatch, "kiseki/eddy-probe/batch", Never;
+    0x50 AccelTopic: AccelBatch, "kiseki/accel/batch", Never;
 }
 
 kiseki_topics! {
@@ -2741,6 +3105,8 @@ mod tests {
             ("kiseki/eddy-probe/stream", Counts),
             ("kiseki/eddy-probe/stats", Never),
             ("kiseki/led/info", Never),
+            ("kiseki/accel/cfg", Counts),
+            ("kiseki/accel/stream", Counts),
             ("kiseki/group/stop", Counts),
             ("kiseki/group/alive", Counts),
             ("kiseki/heater/set", Counts),
@@ -2771,7 +3137,7 @@ mod tests {
     fn keys_unique_per_direction_and_complete() {
         // Derived from the declarations: every endpoint and topic is in
         // its direction's key list exactly once, and the lists are unique.
-        assert_eq!(ENDPOINTS.len(), 35);
+        assert_eq!(ENDPOINTS.len(), 37);
         assert_eq!(HOST_TO_DEVICE_KEYS.len(), ENDPOINTS.len() + TOPICS_IN.len());
         assert_eq!(
             DEVICE_TO_HOST_KEYS.len(),
@@ -3121,6 +3487,121 @@ mod tests {
             let n = encode(&mut buf, TimingEp::RESP_ID, 255, &r).unwrap();
             assert!(n <= MIN_LINK_MESSAGE, "{n}: {p:?}");
         }
+    }
+
+    #[test]
+    fn accel_batch_is_exactly_min_link_message_at_worst() {
+        let mut buf = [0u8; 256];
+        let worst = AccelBatch {
+            accel: u8::MAX,
+            first: u16::MAX,
+            dropped: u8::MAX,
+            left: u8::MAX,
+            status: AccelStatus::NotConfigured,
+            tick: u32::MAX,
+            count: u8::MAX,
+            data: [[0xFF; ACCEL_SAMPLE_BYTES]; ACCEL_BATCH_LEN],
+        };
+        let n = encode(&mut buf, AccelTopic::TOPIC_ID, 255, &worst).unwrap();
+        assert_eq!(n, MIN_LINK_MESSAGE, "the design's 64 B worst case");
+        let (h, body) = split(&buf[..n]).unwrap();
+        assert_eq!(h.key, AccelTopic::TOPIC_ID);
+        assert_eq!(decode::<AccelBatch>(body).unwrap(), worst);
+        // Typical: first and tick mid-range, small counters.
+        let typ = AccelBatch {
+            accel: 0,
+            first: 4000,
+            dropped: 0,
+            left: 0,
+            status: AccelStatus::Ok,
+            tick: 0x1234_5678,
+            ..worst
+        };
+        let n = encode(&mut buf, AccelTopic::TOPIC_ID, 7, &typ).unwrap();
+        assert_eq!(n, 63);
+        for r in [
+            AccelConfig {
+                accel: u8::MAX,
+                kind: AccelKind::Adxl345,
+                rate: AccelRate::Hz3200,
+                range: AccelRange::G16,
+            },
+            AccelConfig {
+                accel: 0,
+                kind: AccelKind::Adxl345,
+                rate: AccelRate::Hz800,
+                range: AccelRange::G2,
+            },
+        ] {
+            let n = encode(&mut buf, AccelConfigEp::REQ_ID, 255, &r).unwrap();
+            assert!(n <= MIN_LINK_MESSAGE);
+            assert_eq!(decode::<AccelConfig>(&buf[3..n]).unwrap(), r);
+        }
+        for res in [
+            Ok(AccelChipId { devid: 0xE5 }),
+            Err(AccelError::WrongChip(0xFF)),
+            Err(AccelError::Streaming),
+            Err(AccelError::Faulted),
+        ] {
+            let res: AccelConfigResult = res;
+            let n = encode(&mut buf, AccelConfigEp::RESP_ID, 255, &res).unwrap();
+            assert!(n <= MIN_LINK_MESSAGE);
+            assert_eq!(decode::<AccelConfigResult>(&buf[3..n]).unwrap(), res);
+        }
+        let s = AccelStream {
+            accel: 3,
+            on: true,
+            seconds: u16::MAX,
+        };
+        let n = encode(&mut buf, AccelStreamEp::REQ_ID, 1, &s).unwrap();
+        assert_eq!(decode::<AccelStream>(&buf[3..n]).unwrap(), s);
+        let res: AccelStreamResult = Err(AccelError::NotConfigured);
+        let n = encode(&mut buf, AccelStreamEp::RESP_ID, 1, &res).unwrap();
+        assert_eq!(decode::<AccelStreamResult>(&buf[3..n]).unwrap(), res);
+        // A trailing or truncated body is refused, never a panic.
+        assert!(decode::<AccelBatch>(&[0u8; 5]).is_err());
+    }
+
+    #[test]
+    fn accel_batch_samples_decode_little_endian_and_bounded() {
+        let mut data = [[0u8; ACCEL_SAMPLE_BYTES]; ACCEL_BATCH_LEN];
+        data[0] = [0x01, 0x00, 0xFF, 0xFF, 0x00, 0x80];
+        data[7] = [0x00, 0x01, 0x02, 0x00, 0xFE, 0x7F];
+        let mut b = AccelBatch {
+            accel: 0,
+            first: 0,
+            dropped: 0,
+            left: 0,
+            status: AccelStatus::Ok,
+            tick: 0,
+            count: 8,
+            data,
+        };
+        assert_eq!(b.sample(0), Some([1, -1, i16::MIN]));
+        assert_eq!(b.sample(7), Some([256, 2, 0x7FFE]));
+        assert_eq!(b.sample(8), None);
+        b.count = 255; // a bad count never reads past the array
+        assert_eq!(b.sample(8), None);
+        b.count = 2;
+        assert_eq!(b.sample(2), None);
+        assert!(AccelStatus::Bus.terminal() && AccelStatus::NotConfigured.terminal());
+        assert!(!AccelStatus::Overflow.terminal() && !AccelStatus::Ok.terminal());
+        assert!(AccelStatus::TimeLimit.terminal() && AccelStatus::TriggerArmed.terminal());
+        // The bus share (review F3): 50 % of the bus at 1250 bit per batch.
+        assert_eq!(accel_batch_min_us(0), ACCEL_BATCH_MIN_US);
+        assert_eq!(accel_batch_min_us(1_000_000), 2_500);
+        assert_eq!(accel_batch_min_us(500_000), 5_000);
+        assert_eq!(accel_batch_min_us(10_000_000), ACCEL_BATCH_MIN_US);
+        assert_eq!(accel_batch_min_us(1), 2_500_000_000);
+        assert!(accel_rate_fits(AccelRate::Hz3200, 1_000_000));
+        assert!(!accel_rate_fits(AccelRate::Hz3200, 500_000));
+        assert!(accel_rate_fits(AccelRate::Hz1600, 500_000));
+        assert!(!accel_rate_fits(AccelRate::Hz1600, 250_000));
+        assert!(accel_rate_fits(AccelRate::Hz800, 250_000));
+        assert!(accel_rate_fits(AccelRate::Hz3200, 0));
+        assert_eq!(AccelRate::Hz1600.hz(), 1600);
+        assert_eq!(AccelRange::G16.g(), 16);
+        assert_eq!(host_liveness(AccelStreamEp::REQ_ID), Some(Liveness::Counts));
     }
 
     #[test]

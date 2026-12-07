@@ -48,6 +48,7 @@ impl StepOutput for Mock {
 impl DeviceIdentity for Mock {}
 impl crate::EddyProbes for Mock {}
 impl crate::Leds for Mock {}
+impl crate::Accelerometers for Mock {}
 impl Thermal for Mock {}
 impl Sensors for Mock {
     fn sensor_count(&self) -> u8 {

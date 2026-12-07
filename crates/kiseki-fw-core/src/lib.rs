@@ -76,6 +76,7 @@ use kiseki_motion_eval::Prepared;
 use kiseki_proto::*;
 use serde::Serialize;
 
+pub mod accel;
 pub mod can_node;
 pub mod can_port;
 pub mod ctx;
@@ -90,6 +91,7 @@ pub mod shared;
 pub mod thermal;
 pub use thermal::Thermal;
 pub mod tmc_uart;
+pub use accel::{AccelJob, AccelPort, AccelRun, Accelerometers, MAX_ACCELS};
 pub use ctx::{LinkCtx, MotionCtx, TickDone};
 pub use eddy_probe::{EddyProbeJob, EddyProbes, MAX_EDDY_PROBES};
 pub use groups::MAX_GROUPS;
@@ -107,6 +109,8 @@ mod schedule;
 mod test_api;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_accel;
 #[cfg(test)]
 mod tests_ctx;
 #[cfg(test)]
@@ -443,14 +447,8 @@ pub trait DeviceIdentity {
 }
 
 /// Everything a board provides.
-pub trait Hal:
-    Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + EddyProbes + Leds
-{
-}
-impl<T: Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + EddyProbes + Leds> Hal
-    for T
-{
-}
+pub trait Hal: LinkHal {}
+impl<T: LinkHal> Hal for T {}
 
 /// Outgoing message sink full.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

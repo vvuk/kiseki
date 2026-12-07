@@ -59,6 +59,7 @@ impl Sensors for Tm {
 impl DeviceIdentity for Tm {}
 impl crate::EddyProbes for Tm {}
 impl crate::Leds for Tm {}
+impl crate::Accelerometers for Tm {}
 impl Thermal for Tm {
     fn adc_count(&self) -> u8 {
         1

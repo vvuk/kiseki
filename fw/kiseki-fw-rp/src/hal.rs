@@ -95,6 +95,7 @@ impl Thermal for Hal {
 }
 
 impl Leds for Hal {}
+impl kiseki_fw_core::Accelerometers for Hal {}
 
 impl EddyProbes for Hal {
     const EDDY_PROBE: bool = cfg!(eddy_probe_bus);

@@ -49,6 +49,7 @@ impl<const L: bool> StepOutput for Mock<L> {
 }
 impl<const L: bool> DeviceIdentity for Mock<L> {}
 impl<const L: bool> EddyProbes for Mock<L> {}
+impl<const L: bool> crate::Accelerometers for Mock<L> {}
 impl<const L: bool> Thermal for Mock<L> {}
 impl<const L: bool> Sensors for Mock<L> {
     fn sensor_count(&self) -> u8 {
