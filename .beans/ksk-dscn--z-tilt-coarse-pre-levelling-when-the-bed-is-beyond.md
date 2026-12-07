@@ -1,11 +1,11 @@
 ---
 # ksk-dscn
-title: 'Z tilt: coarse pre-levelling when the bed is beyond the eddy reading range'
-status: todo
+title: 'Z tilt: coarse steps for beds needing more than max-correction within the limits (both probe kinds)'
+status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-07T02:02:41Z
-updated_at: 2026-12-07T09:58:47Z
+updated_at: 2026-12-07T22:28:04Z
 parent: ksk-ppoi
 blocked_by:
     - ksk-qu3e
@@ -30,11 +30,23 @@ points that did read in range, that gives a rough plane.
   `max-total-correction`, `max-skew`, divergence with undo, unknown racking
   after a fault.
 
-## To settle in a design pass
+## Design (2026-12-07)
 
-- [ ] "Farther than the coil can see" gives only a lower bound on the error at that point: a rule for a step that is sure not to overshoot (for example correct by the bound, re-measure, repeat, each step capped).
-- [ ] A stop during travel gives a height at the stop X/Y, not at the configured point: the fit must use where it was measured.
-- [ ] How many coarse steps before giving up, and what the refusal then says.
-- [ ] Too few usable heights for a plane (fewer than three non-collinear): refuse as today.
-- [ ] Whether the switch probe gets an equivalent (a descent that hits its floor gives a bound too).
-- [ ] Simulator tests: beds beyond the window on the near side, the far side, both; mis-declared pivots during the coarse step.
+`docs/ztilt-coarse-level-proposal.md`, DECIDED by the user 2026-12-07 (all seven as recommended);
+handoff `docs/handoff/ksk-dscn-design.md`. Finding: with `max-skew` the
+caps keep every bed Z tilt may correct inside what a normal pass reads on
+every repo config (Trident geometry: `D_cap` 0.85 / 1.70 mm against 2 mm
+readable), so the feature is coarse steps for a need over
+`max-correction` within the caps, for both probe kinds; beds beyond the
+reading range stay refusals (the survey for them is a draft slice).
+Slices: ksk-kejx (slice 1, todo), ksk-zfc3 (slice 2, draft, deferred:
+not chosen, decision 1 (a)).
+
+## To settle in a design pass (each settled as PROPOSED in the design)
+
+- [x] "Farther than the coil can see" gives only a lower bound on the error at that point: a rule for a step that is sure not to overshoot (for example correct by the bound, re-measure, repeat, each step capped).
+- [x] A stop during travel gives a height at the stop X/Y, not at the configured point: the fit must use where it was measured.
+- [x] How many coarse steps before giving up, and what the refusal then says.
+- [x] Too few usable heights for a plane (fewer than three non-collinear): refuse as today.
+- [x] Whether the switch probe gets an equivalent (a descent that hits its floor gives a bound too).
+- [x] (proposal sections 2, 3, 9, 10) Simulator tests: beds beyond the window on the near side, the far side, both; mis-declared pivots during the coarse step.

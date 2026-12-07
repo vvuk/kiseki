@@ -1119,7 +1119,9 @@ racking after a fault, the messages) is the same code, fed by
   height)` again (the config checks it at load) and refuses with nothing
   corrected.
 * *A bed beyond the window:* a reading below or above the calibrated
-  range is refused at that point ("level it by hand first"). Before any
+  range is refused at that point ("level it by hand first"). (Proposed,
+  not built: coarse steps for a need over `max-correction` within the
+  caps, `docs/ztilt-coarse-level-proposal.md`.) Before any
   correction: nothing was corrected, Z stays homed. After a correction:
   the run's corrections are undone (as a divergence) and the message
   mentions mis-declared pivots, since a doubled tilt looks like this.

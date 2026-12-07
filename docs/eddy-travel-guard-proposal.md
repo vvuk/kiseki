@@ -33,6 +33,9 @@ Z homing's move to `xy-position`).
   `SCHEMA_HASH` and every image are unchanged.
 - Not a decelerating stop: the stop is the existing immediate stop.
 - Not coarse pre-levelling (ksk-dscn): the guard records what it needs.
+  (Its design, `docs/ztilt-coarse-level-proposal.md`, does not fit from
+  the record: on every repo config a bed that stops the guard is beyond
+  what Z tilt may correct.)
 - Not the switch probe (question "Switch probe" below: not recommended now).
 
 ## Answers to the design questions (verified in code)
@@ -539,7 +542,9 @@ PROPOSED: not built now; a draft bean (decision 7, OPEN).
 | 3 (built) | drop the racking travel clearance for the eddy path while the guard is on and covers the racking; narrow ksk-yieg to the switch path | kiseki-config (`ztilt.rs`), docs | about 100 lines |
 | (4) | switch probe guard, only if decision 7 says so | kiseki-machine | small |
 
-ksk-dscn builds on slice 1's `GuardStop`.
+ksk-dscn builds on slice 1's `GuardStop`. (Superseded in part: the
+ksk-dscn design, `docs/ztilt-coarse-level-proposal.md` section 2, uses the
+record only in messages.)
 
 ## As built: slice 1 (ksk-3mdo, simulator only)
 

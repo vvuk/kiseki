@@ -319,6 +319,14 @@ history at revision `d90c92ab`.
 - Calibration runs through typed `eddy.*` daemon methods; Z is brought to
   the bed with force-move; X/Y motion is refused during a session; disable,
   reload and reconnect end it (user, 2026-12-02).
+- Z tilt corrects a bed needing more than `max-correction` at a screw in
+  steps of at most `max-correction`, for both probe kinds, on by default
+  (`z-tilt { coarse #false }` turns it off). The whole need is checked
+  against `max-total-correction` and `max-skew` before the first step; each
+  step's measured change must match its prediction or the run is undone;
+  the toolhead waits over the pivots' centre while the Z motors move; Z is
+  homed again before the normal rounds. A bed the pass cannot read stays a
+  refusal (user, 2026-12-07; `ztilt-coarse-level-proposal.md`).
 
 ## Host daemon and binaries
 
