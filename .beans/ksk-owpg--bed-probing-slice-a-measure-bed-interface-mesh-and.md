@@ -27,7 +27,7 @@ docs/bed-probing-proposal.md, slice a. New crates/kiseki-machine/src/probe.rs: B
 - Machine::probe_point (probe.at, kiseki-cli probe-at) works with the eddy probe; ProbeAtResult gains kind ('switch'/'eddy'); output line names the kind and 'bed z'; web types.ts and fixture.json.
 - Tests: existing Z tilt, mesh, eddy, halt, G-code and daemon tests unchanged and green (no test asserted a raw trigger Z with a non-zero homing position; the Trident homes at position 0). New tests/probe.rs: switch and eddy agree on the same bed; eddy value with an offset coil over a non-planar bed, never below lift; refusals before motion; failures after travel; abort mid-reading.
 - Docs: host-architecture 'Probe at a point', 'Measuring'; eddy-probe 'Bed mesh by static readings'; dev/08; user guide 06 probe-at; daemon-proposal probe.at row; 12-status row; proposal 'As built (slice a)'.
-- Hardware: hwtest 282 (ksk-obj2). Flaky test seen during the run: ksk-3mqo.
+- Hardware: hwtest 289 (ksk-obj2). Flaky test seen during the run: ksk-3mqo.
 
 ## Fix round (review findings)
 

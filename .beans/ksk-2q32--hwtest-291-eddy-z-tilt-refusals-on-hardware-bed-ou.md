@@ -3,11 +3,13 @@
 title: 'hwtest 291: eddy Z tilt refusals on hardware: bed out of the reading window, coil unplugged mid-run (ksk-61mc)'
 status: todo
 type: task
+priority: normal
 created_at: 2026-12-06T22:10:32Z
-updated_at: 2026-12-06T22:10:32Z
+updated_at: 2026-12-07T02:02:41Z
 parent: ksk-jnvq
 blocked_by:
     - ksk-oxkf
+    - ksk-qu3e
 ---
 
 Closes: the eddy Z tilt refusal paths on hardware (ksk-61mc, docs/bed-probing-proposal.md 'Behaviour on fault', 'As built (slice b)').

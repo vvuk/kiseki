@@ -1,0 +1,56 @@
+---
+# ksk-qu3e
+title: 'Eddy probe: watch the coil during X/Y travel and stop before the bed gets too close'
+status: todo
+type: feature
+created_at: 2026-12-07T02:02:41Z
+updated_at: 2026-12-07T02:02:41Z
+parent: ksk-ppoi
+---
+
+Found while landing bed probing (ksk-k2ic); idea from the user, 2026-12-06.
+
+## The gap
+
+Probing at a point (Z tilt, bed mesh, probe-at; `measure_bed` in
+`crates/kiseki-machine/src/probe.rs`) travels in X/Y at the probing height
+and only learns the bed height once it is at the point. Nothing watches the
+probe during the travel. What protects the travel is a config rule: the
+height must exceed the largest tilt the firmware itself may have applied
+(`max-skew`, `max-total-correction`). That does not cover a bed that starts
+badly out (a screw turned by hand with the motors off): if the bed at a
+point is more than the travel height above where it is at the homing point,
+the nozzle reaches it on the way across. The switch probe has the same
+exposure (not in scope here unless nearly free: a switch probe that triggers
+during travel says the same thing).
+
+## The idea
+
+Run the eddy sensor while moving to each point and stop if the bed comes
+closer to the coil than a configurable threshold.
+
+- The device already stops a group of motors when the eddy reading crosses a
+  threshold (`TriggerCondition::Probe`, used by Z homing's approach, relayed
+  by the host when the probe is on another device). Run the X/Y travel of a
+  point measurement as that kind of move, with the threshold at a configured
+  minimum clearance.
+- Config: a minimum travel clearance on the eddy probe (name to choose with
+  the user; default from the calibration and the nozzle-to-coil height).
+- On a stop: the machine stays Ready (a refusal, not a fault), the toolhead
+  is where it stopped, Z lifts if it can, and the message says where the bed
+  came too close and how close. A stale or erroring stream during a guarded
+  travel stops it too.
+
+## To settle in a design pass (not verified)
+
+- [ ] Does the triggered stop work over X/Y motors with the sensor on a second device (Trident: coil on the EBB36, X/Y on the Manta) with no firmware or wire change?
+- [ ] Stopping distance at travel speed against the threshold: relay latency (about 2.7 ms measured in the simulator for the toolhead probe) plus deceleration; the threshold or the travel speed must cover the bed's worst slope. Numbers for the Trident (200 mm/s travel).
+- [ ] Position after a triggered X/Y stop (CoreXY: coupled motors; homing references them by a shift along the axis): X/Y must stay homed with the right position.
+- [ ] Reading validity while moving in X/Y (the calibration is stationary; edges, clips, bed holes read as far or as a jump): what is a stop, what is ignored.
+- [ ] The simulator: the simulated coil already follows the bed model along the travel; a test bed that starts beyond the travel height.
+- [ ] Whether the travel-clearance config rule can then be relaxed (and ksk-yieg, its amplification outside the pivot triangle, closed by this).
+
+## Then
+
+Coarse pre-levelling builds on this (its own bean, blocked by this one).
+hwtests 290 and 291 (eddy Z tilt on a three-Z printer) wait for this.

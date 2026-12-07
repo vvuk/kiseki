@@ -3,12 +3,14 @@
 title: 'hwtest 290: Z tilt with an eddy probe on a three-Z printer (ksk-61mc)'
 status: todo
 type: task
+priority: normal
 created_at: 2026-12-06T22:10:31Z
-updated_at: 2026-12-06T22:10:31Z
+updated_at: 2026-12-07T02:02:41Z
 parent: ksk-jnvq
 blocked_by:
     - ksk-61mc
     - ksk-obj2
+    - ksk-qu3e
 ---
 
 Closes: eddy Z tilt on hardware (ksk-61mc, docs/bed-probing-proposal.md 'As built (slice b)'). Needs a three-Z printer with an eddy coil (not on the bench as of 2026-12-06).
