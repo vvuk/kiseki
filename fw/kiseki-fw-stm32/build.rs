@@ -683,6 +683,35 @@ fn main() {
         }
         Family::H7 => None,
     };
+    // Accelerometer (KISEKI_ACCELEROMETER=<board accelerometer resource>;
+    // docs/resonance-measurement-proposal.md "As built: slice 5"): the
+    // ADXL345 task and its SPI bus, only in an image built for it (user
+    // decision 5). G0 only (no H7 board has a sensor fitted: slice 7).
+    // Marks its pins' input slots unavailable, so it goes before render.
+    println!("cargo::rustc-check-cfg=cfg(accelerometer)");
+    if let Some(spec) = opt(OptionKey::Accelerometer) {
+        if family != Family::G0 {
+            fail(format!(
+                "KISEKI_ACCELEROMETER: the accelerometer is read by the STM32G0 firmware only so far ({}; docs/resonance-measurement-proposal.md slice 7)",
+                mcu.chip
+            ));
+        }
+        let a = kiseki_fw_support::tables::accelerometer(&device, &spec, &mut res)
+            .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
+        if let Some(pb) = &eddy_probe {
+            let shared = [&a.sck, &a.miso, &a.mosi, &a.cs]
+                .into_iter()
+                .find(|p| **p == pb.scl || **p == pb.sda);
+            if let Some(p) = shared {
+                fail(format!(
+                    "board {}: KISEKI_ACCELEROMETER and KISEKI_EDDY_PROBE both use {p}",
+                    board.id
+                ));
+            }
+        }
+        println!("cargo::rustc-cfg=accelerometer");
+        rs.push_str(&kiseki_fw_support::tables::accelerometer_render(&a));
+    }
     // A logging image on a board that logs only when asked (`KISEKI_LOG=on`
     // on 128 KiB or less) is a debug image: only the FLASH region limits it.
     let debug_log = opts.get(OptionKey::Log).is_some_and(|v| v.trim() == "on")

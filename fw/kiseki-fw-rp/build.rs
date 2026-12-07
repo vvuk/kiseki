@@ -114,6 +114,14 @@ fn main() {
             board.id, mcu.chip
         ));
     }
+    // No accelerometer driver for the RP2040 (resonance measurement slice
+    // 7, only if decided): an image must not claim a sensor it cannot read.
+    if opt(OptionKey::Accelerometer).is_some() {
+        fail(
+            "KISEKI_ACCELEROMETER: the accelerometer is read by the STM32G0 firmware only so far \
+             (docs/resonance-measurement-proposal.md slice 7)",
+        );
+    }
     let target = std::env::var("TARGET").unwrap_or_default();
     if target != ChipFamily::Rp2040.target() {
         fail(format!(

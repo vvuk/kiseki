@@ -23,6 +23,8 @@
 #![deny(unsafe_code)]
 
 mod adc;
+#[cfg(accelerometer)]
+mod adxl345;
 mod boot;
 #[cfg(link_can)]
 mod can_link;
@@ -59,6 +61,8 @@ mod ramtext;
 mod sites;
 #[cfg(socket_bus)]
 mod socket_bus;
+#[cfg(accelerometer)]
+mod spi_bus;
 mod status;
 #[cfg(step_timed)]
 mod step_events;
@@ -501,6 +505,10 @@ async fn main(_spawner: Spawner) {
     let eddy_probe_task = ldc1612::run(board::eddy_probe_parts!(p));
     #[cfg(not(eddy_probe_bus))]
     let eddy_probe_task = async {};
+    // Accelerometer sampling (adxl345.rs), when the build has one
+    // (`KISEKI_ACCELEROMETER`).
+    #[cfg(accelerometer)]
+    let eddy_probe_task = join(eddy_probe_task, adxl345::run(board::accel_parts!(p)));
 
     // Addressable LED chain: frame sequencing (neopixel.rs), with the
     // link work when the image has a chain.

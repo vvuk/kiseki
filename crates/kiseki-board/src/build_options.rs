@@ -68,6 +68,7 @@ option_keys! {
     DeviceIdSuffix, "KISEKI_DEVICE_ID_SUFFIX", "device-id-suffix", false;
     CanBitrate, "KISEKI_CAN_BITRATE", "can-bitrate", false;
     EddyProbe, "KISEKI_EDDY_PROBE", "eddy-probe", false;
+    Accelerometer, "KISEKI_ACCELEROMETER", "accelerometer", false;
     Watchdog, "KISEKI_WATCHDOG", "watchdog", false;
     HeatWithoutWatchdog, "KISEKI_HEAT_WITHOUT_WATCHDOG", "heat-without-watchdog", false;
     TickInRam, "KISEKI_TICK_IN_RAM", "tick-in-ram", false;

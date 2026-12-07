@@ -1358,6 +1358,183 @@ pub fn eddy_probe_bus(
     Ok(bus)
 }
 
+/// The accelerometer of this build (`KISEKI_ACCELEROMETER`): an ADXL345 on
+/// one of the board's `spi-bus`es.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccelBus {
+    /// The board resource (`"ADXL345"`).
+    pub resource: String,
+    /// The board's `spi-bus` name.
+    pub bus: String,
+    /// Peripheral (`"SPI2"`).
+    pub periph: String,
+    /// SCK pin.
+    pub sck: String,
+    /// MISO pin.
+    pub miso: String,
+    /// MOSI pin.
+    pub mosi: String,
+    /// Chip select (a GPIO).
+    pub cs: String,
+}
+
+/// Hardware SPI SCK, MISO and MOSI alternate functions of the STM32G0B1
+/// (every package): (peripheral, SCK pins, MISO pins, MOSI pins). Source:
+/// ST DS13560 Rev 6 (STM32G0B1xB/xC/xE datasheet), Tables 13 to 18 "Port A
+/// to E alternate function mapping", pp. 56 to 62. SPI1: AF0 on PA1, PA2,
+/// PA5, PA6, PA7, PA11, PA12, PB3, PB4, PB5, PE13, PE14, PE15; AF1 on PD5,
+/// PD6, PD8. SPI2: AF0 on PA0, PA3, PA10, PB11, PB13, PB14, PB15; AF1 on
+/// PA4, PB2, PB7, PB8, PC2, PC3, PD1, PD3, PD4; AF4 on PA9, PB6; AF5 on
+/// PB10 (the EBB36's SPI2: SCK PB10 AF5, MISO PB2 AF1, MOSI PB11 AF0,
+/// Table 15 p. 58). SPI3: AF9 on PB3, PB4, PB5; AF4 on PC10, PC11, PC12. The
+/// alternate-function numbers themselves are embassy-stm32's (its pin
+/// traits, from stm32-metapac, refuse a wrong pin at compile time); this
+/// table gives the build a clear message first.
+pub const STM32G0B1_SPI: [SpiPins; 3] = [
+    (
+        "SPI1",
+        &["PA1", "PA5", "PB3", "PD8", "PE13"],
+        &["PA6", "PA11", "PB4", "PD5", "PE14"],
+        &["PA2", "PA7", "PA12", "PB5", "PD6", "PE15"],
+    ),
+    (
+        "SPI2",
+        &["PA0", "PB8", "PB10", "PB13", "PD1"],
+        &["PA3", "PA9", "PB2", "PB6", "PB14", "PC2", "PD3"],
+        &["PA4", "PA10", "PB7", "PB11", "PB15", "PC3", "PD4"],
+    ),
+    ("SPI3", &["PB3", "PC10"], &["PB4", "PC11"], &["PB5", "PC12"]),
+];
+
+/// (peripheral, SCK pins, MISO pins, MOSI pins).
+pub type SpiPins = (
+    &'static str,
+    &'static [&'static str],
+    &'static [&'static str],
+    &'static [&'static str],
+);
+
+/// Whether `periph` has SCK, MISO and MOSI on these pins
+/// ([`STM32G0B1_SPI`]).
+pub fn stm32g0_spi_fits(periph: &str, sck: &str, miso: &str, mosi: &str) -> bool {
+    STM32G0B1_SPI.iter().any(|(p, k, i, o)| {
+        *p == periph && k.contains(&sck) && i.contains(&miso) && o.contains(&mosi)
+    })
+}
+
+/// The accelerometer from `KISEKI_ACCELEROMETER=<board accelerometer
+/// resource>`: an `accelerometer` of the board with `kind="adxl345"` on a
+/// `spi-bus` whose pins a STM32G0B1 SPI peripheral serves. Input slots on
+/// its pins become unavailable.
+pub fn accelerometer(
+    device: &kiseki_board::Device<'_>,
+    spec: &str,
+    res: &mut Resources,
+) -> Result<AccelBus, String> {
+    use kiseki_board::model::{DeviceBus, ResourceKind};
+    let board = device.board;
+    let name = spec.trim();
+    let list = || {
+        let v: Vec<&str> = board
+            .resources
+            .iter()
+            .filter(|r| matches!(r.kind, ResourceKind::Accelerometer(_)))
+            .map(|r| r.name.as_str())
+            .collect();
+        if v.is_empty() {
+            "the board has none".to_string()
+        } else {
+            format!("the board's: {}", v.join(", "))
+        }
+    };
+    let Some(ResourceKind::Accelerometer(dev)) = board.resource(name).map(|r| &r.kind) else {
+        return Err(format!(
+            "KISEKI_ACCELEROMETER={name}: no accelerometer `{name}` on the board ({})",
+            list()
+        ));
+    };
+    if dev.kind.as_deref() != Some("adxl345") {
+        return Err(format!(
+            "KISEKI_ACCELEROMETER={name}: the chip is {}; only the ADXL345 is supported",
+            dev.kind
+                .as_deref()
+                .map_or("not named (no `kind=`)".to_string(), |k| format!("`{k}`"))
+        ));
+    }
+    let DeviceBus::Spi { bus, cs } = &dev.bus else {
+        return Err(format!(
+            "KISEKI_ACCELEROMETER={name}: only an ADXL345 on SPI is supported"
+        ));
+    };
+    let Some(BusKind::Spi {
+        periph,
+        sck,
+        miso,
+        mosi,
+    }) = board.bus("spi-bus", bus).map(|b| &b.kind)
+    else {
+        return Err(format!(
+            "KISEKI_ACCELEROMETER={name}: its spi-bus `{bus}` is not on the board"
+        ));
+    };
+    let (sck, miso, mosi, cs) = (sck.as_str(), miso.as_str(), mosi.as_str(), cs.as_str());
+    if !stm32g0_spi_fits(periph, sck, miso, mosi) {
+        return Err(format!(
+            "KISEKI_ACCELEROMETER={name}: spi-bus `{bus}` ({periph} on SCK {sck}, MISO {miso}, MOSI {mosi}) is not a STM32G0B1 SPI this build serves (kiseki_fw_support::tables::STM32G0B1_SPI)"
+        ));
+    }
+    let pins = [sck, miso, mosi, cs];
+    if pins.iter().any(|p| port_pin(p).is_none()) {
+        return Err(format!(
+            "KISEKI_ACCELEROMETER={name}: a pin of {pins:?} is not an STM32 port pin"
+        ));
+    }
+    if let Some(p) = pins
+        .iter()
+        .find(|p| res.pins.iter().any(|o| o.sig.pin == **p))
+    {
+        return Err(format!(
+            "KISEKI_ACCELEROMETER={name}: {p} is also a spare output pin (KISEKI_SPARE_PINS)"
+        ));
+    }
+    for i in res.inputs.iter_mut() {
+        if pins.contains(&i.pin.as_str()) {
+            i.available = false;
+        }
+    }
+    Ok(AccelBus {
+        resource: name.to_string(),
+        bus: bus.clone(),
+        periph: periph.clone(),
+        sck: sck.to_string(),
+        miso: miso.to_string(),
+        mosi: mosi.to_string(),
+        cs: cs.to_string(),
+    })
+}
+
+/// `board.rs` source for the accelerometer: its bus for the log, the parts
+/// macro (SPI, SCK, MISO, MOSI, CS, DMA1 channels 4 and 5) and the DMA
+/// interrupt binding (both channels share one vector on the STM32G0B1).
+pub fn accelerometer_render(a: &AccelBus) -> String {
+    format!(
+        "/// The accelerometer's SPI bus ({res} on spi-bus {bus:?}): name, SCK, MISO, MOSI, CS.\n\
+         pub const ACCEL_BUS: (&str, &str, &str, &str, &str) = ({bus:?}, {sck:?}, {miso:?}, {mosi:?}, {cs:?});\n\
+         /// The accelerometer's peripherals (`accel_parts!`).\n\
+         pub struct AccelParts {{ pub spi: embassy_stm32::Peri<'static, embassy_stm32::peripherals::{periph}>, pub sck: embassy_stm32::Peri<'static, embassy_stm32::peripherals::{sck}>, pub miso: embassy_stm32::Peri<'static, embassy_stm32::peripherals::{miso}>, pub mosi: embassy_stm32::Peri<'static, embassy_stm32::peripherals::{mosi}>, pub cs: embassy_stm32::Peri<'static, embassy_stm32::peripherals::{cs}>, pub tx: embassy_stm32::Peri<'static, embassy_stm32::peripherals::DMA1_CH4>, pub rx: embassy_stm32::Peri<'static, embassy_stm32::peripherals::DMA1_CH5> }}\n\
+         /// Takes the accelerometer's peripherals.\n\
+         macro_rules! accel_parts {{ ($p:ident) => {{ crate::board::AccelParts {{ spi: $p.{periph}, sck: $p.{sck}, miso: $p.{miso}, mosi: $p.{mosi}, cs: $p.{cs}, tx: $p.DMA1_CH4, rx: $p.DMA1_CH5 }} }}; }}\npub(crate) use accel_parts;\n\
+         embassy_stm32::bind_interrupts!(pub struct AccelIrqs {{ DMA1_CH4_7_DMA2_CH1_5_DMAMUX1_OVR => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH4>, embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH5>; }});\n",
+        res = a.resource,
+        bus = a.bus,
+        periph = a.periph,
+        sck = a.sck,
+        miso = a.miso,
+        mosi = a.mosi,
+        cs = a.cs,
+    )
+}
+
 /// Rust source for `board.rs`: counts, names and macros that move the pins
 /// out of Embassy's peripherals into `crate::hal` types. Expects
 /// `crate::hal::MotorPins::new(step, step_low, dir, dir_low, enable,
@@ -2566,6 +2743,47 @@ mod tests {
         assert!(eddy_probe_bus(&d, Some("EXP1.4,EXP1.5"), &mut r).is_err());
         assert_eq!(stm32g0_i2c("PB3", "PB4"), Some("I2C2"));
         assert_eq!(stm32g0_i2c_irq("I2C3"), Some("I2C2_3"));
+    }
+
+    #[test]
+    fn accelerometer_on_the_ebb36_and_refusals() {
+        let b = ebb36();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        let a = accelerometer(&d, "ADXL345", &mut r).unwrap();
+        assert_eq!(
+            (
+                a.periph.as_str(),
+                a.sck.as_str(),
+                a.miso.as_str(),
+                a.mosi.as_str(),
+                a.cs.as_str()
+            ),
+            ("SPI2", "PB10", "PB2", "PB11", "PB12")
+        );
+        let s = accelerometer_render(&a);
+        assert!(s.contains("spi: $p.SPI2, sck: $p.PB10, miso: $p.PB2, mosi: $p.PB11, cs: $p.PB12, tx: $p.DMA1_CH4, rx: $p.DMA1_CH5"), "{s}");
+        assert!(s.contains("DMA1_CH4_7_DMA2_CH1_5_DMAMUX1_OVR =>"), "{s}");
+        assert!(s.contains("pub const ACCEL_BUS: (&str, &str, &str, &str, &str) = (\"SPI2\", \"PB10\", \"PB2\", \"PB11\", \"PB12\");"), "{s}");
+        // Not an accelerometer, not on the board, another chip.
+        let e = accelerometer(&d, "PT100", &mut r).unwrap_err();
+        assert!(
+            e.contains("no accelerometer `PT100`") && e.contains("ADXL345"),
+            "{e}"
+        );
+        assert!(accelerometer(&d, "NOPE", &mut r).is_err());
+        // The SKR has none.
+        let s = skr();
+        let d = s.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        let e = accelerometer(&d, "ADXL345", &mut r).unwrap_err();
+        assert!(e.contains("the board has none"), "{e}");
+        // The pin table: the EBB36's SPI1 and SPI2, a mixed set refused.
+        assert!(stm32g0_spi_fits("SPI1", "PA5", "PA6", "PA7"));
+        assert!(stm32g0_spi_fits("SPI2", "PB10", "PB2", "PB11"));
+        assert!(stm32g0_spi_fits("SPI3", "PC10", "PC11", "PC12"));
+        assert!(!stm32g0_spi_fits("SPI1", "PB10", "PB2", "PB11"));
+        assert!(!stm32g0_spi_fits("SPI2", "PB10", "PB11", "PB2"));
     }
 
     #[test]

@@ -1282,6 +1282,13 @@ pub fn force_status_led_off() {
     write_level(port, n, !high);
 }
 
+/// The accelerometer stream state's storage, taken once at start-up
+/// (`BoardLink::new`; a second take panics like any `StaticCell` reuse,
+/// which cannot happen after init).
+#[cfg(accelerometer)]
+static ACCEL_PORT: static_cell::StaticCell<kiseki_fw_core::AccelPort> =
+    static_cell::StaticCell::new();
+
 /// Thread mode's half of the board (`motion.rs`, under the link lock).
 pub struct BoardLink {
     /// Status LED (firmware-owned, `status.rs`).
@@ -1306,6 +1313,10 @@ pub struct BoardLink {
     /// this struct, which the main task's future would carry too).
     #[cfg(neopixel)]
     leds: &'static mut kiseki_fw_core::LedPort<crate::neopixel::Driver>,
+    /// The accelerometer stream state (`adxl345.rs`), in a static like
+    /// the LED port's; only in an image with the accelerometer.
+    #[cfg(accelerometer)]
+    accel: &'static mut kiseki_fw_core::AccelPort,
     /// The last snapshot of the motion interrupt's statistics (means).
     #[cfg(feature = "bench-stream")]
     last: Stats,
@@ -1330,6 +1341,8 @@ impl BoardLink {
             handle_hold_max: 0,
             #[cfg(neopixel)]
             leds: crate::neopixel::port(),
+            #[cfg(accelerometer)]
+            accel: ACCEL_PORT.init_with(kiseki_fw_core::AccelPort::new),
             #[cfg(feature = "bench-stream")]
             last: Stats::default(),
             #[cfg(feature = "bench-stream")]
@@ -2027,6 +2040,32 @@ impl kiseki_fw_core::Leds for BoardLink {
 /// No chain in this image: fw-core's LED requests are compiled out.
 #[cfg(not(neopixel))]
 impl kiseki_fw_core::Leds for BoardLink {}
+
+/// The accelerometer (`KISEKI_ACCELEROMETER`, `adxl345.rs`): its stream
+/// state lives in a static the link half lends to fw-core.
+#[cfg(accelerometer)]
+impl kiseki_fw_core::Accelerometers for BoardLink {
+    const ACCEL: bool = true;
+    fn accel_count(&self) -> u8 {
+        1
+    }
+    fn accel_port(&mut self) -> Option<&mut kiseki_fw_core::AccelPort> {
+        Some(self.accel)
+    }
+    /// The CAN bit rate the image is built for (`KISEKI_CAN_BITRATE`):
+    /// fw-core holds the stream to its share of it. A USB image shares no
+    /// bus: 0.
+    fn accel_bus_bit_rate(&self) -> u32 {
+        if cfg!(link_can) {
+            board::CAN_BITRATE
+        } else {
+            0
+        }
+    }
+}
+/// No accelerometer in this image: its requests are compiled out (they
+/// answer like any unknown key).
+#[cfg(not(accelerometer))]
 impl kiseki_fw_core::Accelerometers for BoardLink {}
 
 impl kiseki_fw_core::EddyProbes for BoardLink {

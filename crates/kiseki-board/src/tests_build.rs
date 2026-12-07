@@ -89,8 +89,8 @@ fn chip_features_per_crate_and_fits() {
 // ------------------------------------------------------------------ keys
 
 #[test]
-fn keys_are_the_26_variables() {
-    assert_eq!(OptionKey::ALL.len(), 26);
+fn keys_are_the_27_variables() {
+    assert_eq!(OptionKey::ALL.len(), 27);
     let bench = OptionKey::ALL.iter().filter(|k| k.is_bench()).count();
     assert_eq!(
         bench, 8,
@@ -286,10 +286,11 @@ fn rerun_lines_watch_every_variable_and_the_file() {
     let env = BuildOptions::empty().rerun_lines();
     assert_eq!(
         env.len(),
-        31,
-        "26 options + 4 removed + KISEKI_BUILD_OPTIONS"
+        32,
+        "27 options + 4 removed + KISEKI_BUILD_OPTIONS"
     );
     assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_BUILD_OPTIONS".to_string()));
+    assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_ACCELEROMETER".to_string()));
     assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_EDDY_PROBE".to_string()));
     // A removed variable is still watched, so setting it fails the build.
     assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_EDDY_PROBE_KHZ".to_string()));
