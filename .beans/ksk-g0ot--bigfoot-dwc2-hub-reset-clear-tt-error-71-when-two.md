@@ -78,3 +78,7 @@ Manta-only config, candleLight plugged in with can0 up, toolheads powered but no
 | Manta only + CAN loop | 2 homings | heavy | storm within seconds |
 
 The toolhead's energised state is not needed. Motion on the Manta plus traffic through the candleLight is. Candidates: electrical (motor activity coupling into the candleLight's USB through the CAN wiring/ground, harmless while the adapter is idle) or a host/hub interaction specific to motion-time Manta traffic plus CAN traffic. Against pure noise: the previous stack ran the Manta over USB and both toolheads over can0 on this hub without storms (user; the old config confirms the topology).
+
+## 2026-12-07 15:42-15:44: newer candleLight firmware (user flashed it): still storms
+
+Same test as the one that stormed within seconds (Manta-only config, `kiseki-device --can can0 clock` loop, about 520 CAN frames/s, homing then the stall runs, no capture). Storm at 15:44:15 during Y #3 (about 18 stalls, 90 s of CAN traffic; before: about 11 s), hub reset 15:44:22, both devices back. One run each, so the later onset may be chance. The adapter firmware update does not fix it. Raw: ~/proj/kiseki-docs/bench-results/trident-sensorless-1/88-newcandle-cantraffic-rep.txt.
