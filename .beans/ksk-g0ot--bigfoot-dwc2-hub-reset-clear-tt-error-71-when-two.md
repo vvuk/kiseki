@@ -1,11 +1,11 @@
 ---
 # ksk-g0ot
 title: 'bigfoot: dwc2 hub reset (clear tt error -71) when two full-speed devices are polled every 10 ms'
-status: completed
+status: in-progress
 type: bug
 priority: critical
 created_at: 2026-12-06T18:23:00Z
-updated_at: 2026-12-07T18:47:38Z
+updated_at: 2026-12-07T23:07:29Z
 ---
 
 ksk-23tv diagnosis: sampling the Manta (cdc_acm) and the CAN adapter (gs_usb) at once every 10 ms gave 822 'clear tt ... error -71' kernel messages in 7 s, then the FE1.1S hub reset and all three full-speed devices re-enumerated. 100 ms with both, one device down to 2 ms, and the idle daemon were clean. Unknown whether streaming to both devices at print rates triggers it: measure under a realistic two-device stream (a print in air) before trusting long prints on the Trident. Raw: ~/proj/kiseki-docs/bench-results/RESULTS-ksk-23tv.md
@@ -38,3 +38,11 @@ About an hour of captured load (idle, both devices polled at once as in 23tv, 32
 ## Resolved 2026-12-07 (user): the J-Link on the hub
 
 The user judged the J-Link (a third full-speed device on the FE1.1S's single TT, polled by probe-rs) the cause, on hwtest 301 run 1; the reproduction with it plugged in is skipped for now. The J-Link moves off bigfoot (to the development machine). Kept open elsewhere: E6 (a print in air under capture) before real Trident prints (usb-traffic-proposal decision 8); the traffic slices (ksk-hfcm, ksk-mhxp) are not needed for this bug and stay as todo for later judgement.
+
+## Reopened 2026-12-07 15:10: storm without the J-Link; the capture seems to suppress it
+
+Main 56f5e696 (ksk-k5sd) on all three boards, J-Link unplugged, no capture: repeatability run (+80 into the end, -70 back), X 15 stalls clean, then at Y #11 (26th stall) 8 s of `clear tt 1 (...) error -71` (14:58:33.6-41.3; 1032, 1041, 9031, 9041 and 720 x 9042 = the Manta's bulk IN), `gs_usb failed to xmit URB: -EPROTO`, hub reset; both devices re-enumerated and the Manta answered (ksk-1kvk holds). The machine faulted mid-move. So the J-Link is not the cause (at most a contributor).
+
+With `scripts/usb-capture.sh` running (usbmon, function tracer on dwc2 channel interrupts and hub TT paths, dwc2 debugfs `state` read once a second): this morning 69 stalls (hwtest 301 run 1) and now 3 x 30 = 90 stalls, no storm. 159 clean under capture versus storms after 10-18, 10-18 and 26 stalls without: the capture very likely changes the timing enough to hide it. Points at a timing race in the host's dwc2 split-transaction handling (proposal H4), not traffic volume. Side effect: after a hub reset, each read of dwc2 debugfs `state` logs `Mode Mismatch Interrupt: currently in Host mode` (several per read; none before a reset).
+
+Next: find which part of the capture suppresses it (usbmon only; tracer only; neither), and look at dwc2 host-side settings on the CM5 kernel. Raw: ~/proj/kiseki-docs/bench-results/trident-sensorless-1/72-75, capture usbcap-20261207-145905 on bigfoot.
