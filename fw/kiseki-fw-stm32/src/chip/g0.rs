@@ -308,6 +308,14 @@ pub fn usb_driver<'d>(
     usb::Driver::new(periph, UsbIrqs, dp, dm)
 }
 
+/// The USB stack saw a bus reset: nothing to do on the FS device core. Its
+/// driver derives every endpoint's state from the USB_CHEPnR registers,
+/// which a USB reset clears in hardware (RM0444 Rev 6, section 37.6.7,
+/// p. 1280) and the host's SetConfiguration sets up again, so no transfer
+/// of the old session stays armed (the OTG core needs this, `chip/h7.rs`).
+#[cfg(link_usb)]
+pub fn usb_bus_reset() {}
+
 /// The thermistor inputs on ADC1 (12 bit, the wire's resolution).
 pub struct Thermistors {
     adc: Adc<'static, ADC1>,

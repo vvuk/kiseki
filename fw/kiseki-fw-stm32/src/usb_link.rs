@@ -62,6 +62,7 @@ pub async fn run(
     let mut bos_descriptor = [0u8; 256];
     let mut control_buf = [0u8; 64];
     let mut state = State::new();
+    let mut reset = BusReset;
     let mut builder = embassy_usb::Builder::new(
         driver,
         usb_config,
@@ -70,6 +71,7 @@ pub async fn run(
         &mut [],
         &mut control_buf,
     );
+    builder.handler(&mut reset);
     let class = CdcAcmClass::new(&mut builder, &mut state, PACKET as u16);
     let mut usb = builder.build();
     let (tx, rx, ctl) = class.split_with_control();
@@ -79,6 +81,19 @@ pub async fn run(
         tx_loop(tx, &motion::TX),
     )
     .await;
+}
+
+/// The USB stack's bus-reset callback: the chip stops the IN transfers the
+/// reset interrupted (`chip::usb_bus_reset`; on the OTG core the driver
+/// leaves them enabled and the transmit task would wait for them forever,
+/// ksk-1kvk). Runs in the USB task after the driver reconfigured the
+/// endpoints, before the host configures the device again.
+struct BusReset;
+
+impl embassy_usb::Handler for BusReset {
+    fn reset(&mut self) {
+        crate::chip::usb_bus_reset();
+    }
 }
 
 /// A host has the port open (DTR up), for the status LED.
@@ -152,6 +167,11 @@ fn line_changed<'d, D: Driver<'d>>(
     let ev = on_line_state(rx.line_coding(), dtr, ctl.rts(), touch);
     if ev.bootloader_request {
         boot::reboot_to_bootloader();
+    }
+    if ev.session_changed {
+        // At info, so a capture shows whether a host's port open reached
+        // the device (ksk-1kvk).
+        info!("USB host session: dtr {}", dtr);
     }
     ev.session_changed
 }
@@ -301,14 +321,16 @@ pub async fn tx_loop<'d, D: Driver<'d>>(mut tx: Sender<'d, D>, ch: &TxChannel) -
             // A host that closed the port without unplugging stops reading
             // (the IN endpoint NAKs): the write would finish only in the
             // next session. Its end drops the datagram mid-write instead.
+            // The session is looked at first on every poll, so a datagram
+            // of an ended session puts no packet on the new one's bus.
             match select(
-                write_frame(&mut tx, frame.get(..n).unwrap_or(&[])),
                 crate::outbox::session_ended(session),
+                write_frame(&mut tx, frame.get(..n).unwrap_or(&[])),
             )
             .await
             {
-                Either::First(Ok(())) | Either::Second(()) => {}
-                Either::First(Err(_)) => {
+                Either::Second(Ok(())) | Either::First(()) => {}
+                Either::Second(Err(_)) => {
                     // Disconnect or bus reset: the session is over. Drop
                     // what is queued for it and end a receive loop's wait
                     // for room (it then stops the old session's motion).

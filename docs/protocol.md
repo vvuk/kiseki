@@ -1506,6 +1506,43 @@ Guarantees now:
   once. Residual: one USB IN packet already in the controller's buffer
   when the port closes can still reach the next session (the host's
   framing drops a partial frame; unchanged from before the wait).
+  The transmit task checks the session before each write, so a datagram
+  it holds for an ended session puts nothing on the bus.
+- **A USB bus reset in the middle of a transmission** (ksk-1kvk, STM32H723
+  OTG core). An IN transfer the reset interrupts keeps its endpoint
+  enabled (DIEPCTLx.EPENA); only a disable clears it (RM0468 Rev 3,
+  p. 2730, p. 2807-2808). The USB driver (embassy-usb-synopsys-otg 0.3.3)
+  does not disable it on the reset and waits for EPENA to clear before each
+  write, so after the re-enumeration the transmit task would wait forever:
+  the device took requests and never answered (Manta M8P V2.0, hub resets
+  during driver traffic, 2026-12-06). The firmware registers a bus-reset
+  callback with the USB stack (`usb_link::BusReset` ->
+  `chip::usb_bus_reset`) that runs the RM's IN endpoint disable on every
+  IN endpoint still enabled, EP 0 included (a control status packet the
+  reset interrupted would block every later control transfer the same
+  way), and flushes its FIFO (`kiseki_fw_support::otg_in_abort`; a log
+  warning names the endpoints). Confirmed on hardware before the fix
+  (2026-12-06, SWD read of the deaf Manta: DIEPCTL2 EPENA = 1 with
+  NAKSTS = 1, DIEPTSIZ2 a pending zero-length packet). The register writes
+  and the FIFO flush run with interrupts masked, since the driver's
+  interrupt handler also writes GRSTCTL (under 17 us per stopped endpoint,
+  once per bus reset); the waits for the NAK and the disable run with
+  interrupts enabled (bounded, a few ms at worst, thread mode).
+  Residual: the callback runs from the USB stack's bus-event poll, which
+  does not run while the stack handles a control request. A reset that
+  arrives while a control request is mid-transfer on EP 0 (a multi-packet
+  IN data stage, or the wait for its status stage) is seen only once that
+  transfer ends; if its next EP 0 write waits on the interrupted packet,
+  it never ends. The requests a host sends after enumeration
+  (SET_CONTROL_LINE_STATE, SET_LINE_CODING) have no IN data stage, so this
+  needs a reset inside the enumeration's own descriptor reads. The driver
+  upgrade (bean ksk-uhx1) checks whether upstream covers it, and removes
+  this stopgap if so. The G0B1's FS device core clears its endpoint registers
+  on a reset in hardware (RM0444 Rev 6, p. 1280), and the RP2040 driver
+  rewrites the buffer control on SetConfiguration: neither needs it.
+  Not handled (bean ksk-vcxh): an OUT packet the driver held unread when the
+  reset came is delivered as the next session's first input, and the
+  first packet of that session is dropped.
 - **Topic sequence numbers count sent topics only.** A refused attempt
   does not take a number, so a gap in the topic seq means a topic was
   really dropped.

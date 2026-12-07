@@ -77,6 +77,7 @@ pub mod ldc1612_task;
 pub mod log_ring;
 pub mod mailbox;
 pub mod neopixel;
+pub mod otg_in_abort;
 pub mod pwm;
 pub mod rcc_reset;
 pub mod spsc;

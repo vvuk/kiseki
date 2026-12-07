@@ -939,3 +939,52 @@ fn a_taken_socket_job_refuses_nothing() {
     d.finish_driver_job(Ok(5), &mut o);
     assert_eq!(o.one::<DriverRegResult>(DriverRegEp::RESP_ID).1, Ok(5));
 }
+
+/// ksk-1kvk: the host session ends (USB bus reset, port closed) while a
+/// socket-line job is taken and the motors are enabled. The board code's
+/// session end (`cancel_driver_job`, `cancel_eddy_probe_job`,
+/// `host_link_lost`) must leave the link answering the next session: its
+/// identify is answered, a new driver request is accepted (not `Busy`),
+/// the old job's late finish sends nothing and does not take the new
+/// job's place, and the new job's reply carries the new request's seq.
+#[test]
+fn a_session_end_during_a_socket_job_leaves_the_link_answering() {
+    let mut d = socket_dev();
+    assert!(enable(&mut d, 0, true).unwrap().enabled);
+    let mut o = out();
+    socket_read(&mut d, &mut o);
+    let old = d.take_driver_job().unwrap();
+    assert!(old.socket);
+    // The session ends while the line transaction runs.
+    d.cancel_driver_job();
+    d.cancel_eddy_probe_job();
+    d.host_link_lost();
+    d.tick(&mut o);
+    let _ = o.0.drain(..).count();
+    // The next session: identify answered.
+    send(&mut d, &mut o, Identify::REQ_ID, 1, &());
+    let (seq, _) = o.one::<kiseki_proto::Identity>(Identify::RESP_ID);
+    assert_eq!(seq, VarSeq::Seq1(1));
+    // A new register read on the same line is accepted.
+    send(
+        &mut d,
+        &mut o,
+        DriverRegEp::REQ_ID,
+        2,
+        &DriverReg {
+            motor: 1,
+            reg: 6,
+            write: None,
+        },
+    );
+    assert!(o.0.is_empty(), "accepted, not refused Busy");
+    // The old transaction ends now: no reply, the new job stays.
+    d.finish_driver_job(Ok(0xDEAD), &mut o);
+    assert!(o.0.is_empty(), "nothing of the old session");
+    let new = d.take_driver_job().expect("the new job is still pending");
+    assert!(new.socket && new.write.is_none());
+    d.finish_driver_job(Ok(7), &mut o);
+    let (seq, r) = o.one::<DriverRegResult>(DriverRegEp::RESP_ID);
+    assert_eq!(r, Ok(7));
+    assert_eq!(seq, VarSeq::Seq1(2));
+}

@@ -708,6 +708,84 @@ pub fn usb_driver<'d>(
     usb::Driver::new_fs(periph, UsbIrqs, dp, dm, ep_out, config)
 }
 
+/// OTG_HS's IN endpoints, register by register
+/// (`kiseki_fw_support::otg_in_abort`). RM0468 Rev 3 section 62.14:
+/// OTG_DIEPCTLx (p. 2730) and OTG_DIEPINTx (p. 2731), x = 0 to 8;
+/// OTG_GRSTCTL.
+#[cfg(link_usb)]
+struct OtgHsIn(pac::otg::Otg);
+
+#[cfg(link_usb)]
+impl kiseki_fw_support::otg_in_abort::OtgIn for OtgHsIn {
+    fn endpoints(&self) -> usize {
+        9
+    }
+    fn critical<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        cortex_m::interrupt::free(|_| f(self))
+    }
+    fn armed(&mut self, ep: usize) -> bool {
+        self.0.diepctl(ep).read().epena()
+    }
+    fn set_nak(&mut self, ep: usize) {
+        self.0.diepctl(ep).modify(|w| w.set_snak(true));
+    }
+    fn nak_effective(&mut self, ep: usize) -> bool {
+        self.0.diepint(ep).read().inepne()
+    }
+    fn disable(&mut self, ep: usize) {
+        self.0.diepctl(ep).modify(|w| {
+            w.set_snak(true);
+            w.set_epdis(true);
+        });
+    }
+    fn clear_flags(&mut self, ep: usize) {
+        self.0.diepint(ep).write(|w| {
+            w.set_inepne(true);
+            w.set_epdisd(true);
+        });
+    }
+    fn fifo(&mut self, ep: usize) -> u8 {
+        self.0.diepctl(ep).read().txfnum()
+    }
+    fn ahb_idle(&mut self) -> bool {
+        self.0.grstctl().read().ahbidl()
+    }
+    fn flush(&mut self, fifo: u8) {
+        self.0.grstctl().write(|w| {
+            w.set_txfflsh(true);
+            w.set_txfnum(fifo);
+        });
+    }
+    fn flushing(&mut self) -> bool {
+        self.0.grstctl().read().txfflsh()
+    }
+}
+
+/// The USB stack saw a bus reset (`embassy_usb::Handler::reset`, after the
+/// driver reconfigured the endpoints): stop every IN transfer the reset
+/// interrupted, which the driver leaves enabled, so the transmit task can
+/// write again once the host configures the device (ksk-1kvk,
+/// `kiseki_fw_support::otg_in_abort`). Thread mode; EP 0 included. Each
+/// register write and the FIFO flush run with interrupts masked (under
+/// 17 us per stopped endpoint, `otg_in_abort::FLUSH_SPIN`), the waits for
+/// the NAK and the disable with interrupts enabled; a few register reads
+/// when nothing is in flight.
+#[cfg(link_usb)]
+pub fn usb_bus_reset() {
+    let r = kiseki_fw_support::otg_in_abort::abort_armed(
+        &mut OtgHsIn(pac::USB_OTG_HS),
+        kiseki_fw_support::otg_in_abort::SPIN_LIMIT,
+    );
+    if r.armed != 0 {
+        defmt::warn!(
+            "USB reset: IN endpoints {=u32:#x} had a transfer in flight: stopped (still enabled: {=u32:#x}, flush late: {=u32:#x})",
+            r.armed,
+            r.stuck,
+            r.flush_late
+        );
+    }
+}
+
 #[cfg(h7_adc = "adc1")]
 mod adc1;
 #[cfg(h7_adc = "adc1")]
