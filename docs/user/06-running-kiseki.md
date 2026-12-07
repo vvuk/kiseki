@@ -141,7 +141,7 @@ toolhead, and each device's clock and link counters.
 | command | does |
 |---|---|
 | `mesh [show\|calibrate\|clear]` | The bed mesh. |
-| `probe-at X Y` | Measure the bed with the nozzle at X, Y, using the Z probe (switch or eddy; X, Y and Z homed). It prints, for example, `probe at X150.000 Y125.000 (nozzle X150 Y100, switch probe): bed z=-0.0420 mm, samples -0.0418 -0.0422, spread 0.0004 mm`. `bed z` is the bed's height there relative to where Z homing measured it, + = higher (closer to the nozzle). The eddy probe reads at the `probing` lift height without descending. |
+| `probe-at X Y` | Measure the bed with the nozzle at X, Y, using the Z probe (switch or eddy; X, Y and Z homed). It prints, for example, `probe at X150.000 Y125.000 (nozzle X150 Y100, switch probe): bed z=-0.0420 mm, samples -0.0418 -0.0422, spread 0.0004 mm`. `bed z` is the bed's height there relative to where Z homing measured it, + = higher (closer to the nozzle). The eddy probe reads at the `probing` `scan-height` without descending; `probe-at` refuses, before moving, a `scan-height` whose readings could fall outside the calibration. |
 | `heater calibrate HEATER TARGET [FAN]` | Measure a heater's model. This takes several minutes and prints the `control "model" { ... }` text for the config. Start with a cold heater. |
 | `eddy status\|start\|accept\|abort` | Eddy probe calibration; see [below](#calibrating-the-eddy-probe). |
 
@@ -411,7 +411,7 @@ z-tilt: done after 1 round(s), spread 0.0006 mm; total ...; Z homed again
 ```
 
 With the eddy probe, a point whose bed lies outside what the calibration
-covers at `lift` is refused with "level it by hand first" (any
+covers at `scan-height` is refused with "level it by hand first" (any
 corrections of the run are undone first). After the corrections Z is
 homed again at the homing point (the bed moved there too), with Z still
 homed and shifted by the predicted move, so the homing stops at its

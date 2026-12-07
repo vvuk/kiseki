@@ -818,16 +818,23 @@ given; `lift` inside the Z limits above the trigger `position`;
 **Eddy reading window.** With the eddy probe as the Z endstop the readings
 at `scan-height` must stay inside the calibration for a bed up to `D` mm
 higher or lower than at the homing point: `scan-height - D >= 0.5` and
-`scan-height + D <= calibrate { height }`, with `D` the bed mesh's
-`max-range`, else Z tilt's `max-correction`, else 1 mm. The lower bound
-is also the clearance of X/Y travel, which happens at `scan-height`, and
-`scan-height` is at most `position-max`. Config load checks it for a
-printer with a `bed-mesh` (with `max-range`, below) or a `z-tilt` (with
-`max-correction` without a mesh, and again with Z tilt's own `D`, "Z
-tilt" above). A printer with neither loads whatever its `scan-height`:
-`probe-at` checks the rule (`D` 1 mm) when it runs, before any motion,
-and refuses with the same message. With the default calibration and `D`
-1, `scan-height` lies in 1.5..4 (e.g. `probing { scan-height 2.5 }`).
+`scan-height + D <= calibrate { height }`. The lower bound is also the
+clearance of X/Y travel, which happens at `scan-height`. Each procedure
+has its own `D`, the same at config load and when it runs (before any
+motion):
+
+* the bed mesh: its `max-range` (checked at load, below);
+* Z tilt: its own `D` for the geometry (checked at load, "Z tilt" above);
+* `probe-at`: the bed mesh's `max-range`, else Z tilt's `max-correction`,
+  else 1 mm. Not checked at load: `probe-at` refuses a `scan-height`
+  outside its window when it runs, before any motion.
+
+So a printer whose `scan-height` fits Z tilt's window loads and levels even
+if `probe-at` would refuse it, and the hint a load error gives names
+heights that procedure accepts. Separately, `scan-height` is at most
+`position-max`, checked at load for every eddy Z endstop. With the default
+calibration and `D` 1, `scan-height` lies in 1.5..4 (e.g. `probing {
+scan-height 2.5 }`).
 
 ### Live G-code offset
 

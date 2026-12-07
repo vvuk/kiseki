@@ -577,3 +577,22 @@ Departures and limits:
   toolhead at `lift` after a refusal, not by sampling every reading.
 
 Hardware: hwtests 290 (ksk-oxkf) and 291 (ksk-2q32).
+
+## As built (follow-up: `scan-height`, ksk-yrhe, simulator only)
+
+User decision 2026-12-06. Supersedes what the slice a and b sections say
+about `lift` for the eddy probe, about the probe-at window check at load
+and about one depth for every procedure (the "reading window" row above).
+
+| part | as built |
+|---|---|
+| config | `probing { scan-height }` is the eddy meaning of the old `lift` (coil Z for travel and the stationary readings); `lift` keeps the switch meaning only. Both in one node: error. `lift` with an eddy Z endstop: error (use `scan-height`); `scan-height` with any other Z endstop: error (use `lift`). Defaults: `lift` 5, `scan-height` 3 (`probing::DEFAULT_SCAN_HEIGHT`: inside the default calibration's window for depth 1 mm, 1.5..4, and the smallest height that keeps Z tilt's travel clearance with the default `max-total-correction` 2). A window or `position-max` message about an unset `scan-height` says it is the default |
+| code | `ProbingConfig::height: ProbeHeight { Lift(f64), ScanHeight(f64) }`, resolved at load from the Z endstop (one value, no second field the eddy path could read); `height_origin` points errors at the line. Every eddy check and message (window, Z tilt clearance and `position-max`, mesh, probe-at) reads it and names `scan-height`. `BedProbe::Switch { lift }` / `BedProbe::Eddy { scan_height }` carry the height into `measure_bed` (travel, the "already there" check, the safe move back, the switch descents); `bed_probe` refuses a height of the wrong kind in a config built in code |
+| change 2 | no load-time probe-at window check: a printer with neither `z-tilt` nor `bed-mesh` loads whatever its `scan-height`, and `bed_probe` refuses it at run time before any motion |
+| one depth per procedure (fix round) | the reading window is checked with the depth of the procedure that runs, the same at load and at run time: the mesh `max-range`, Z tilt its own `D`, `probe.at` `default_probe_depth`. `bed_probe(window)` takes the caller's depth (`None` for Z tilt, which checks its `D` in `zt_depth` right after, before motion). The load-time probe-at check that remained for `z-tilt` without a mesh is gone too: a `scan-height` Z tilt's rule (and its hint) accepts loads and levels; `probe.at` refuses it at run time if its own window does not fit. `scan-height <= position-max` is checked at load for every eddy Z endstop (`probing::check_scan_height_max`) |
+| configs | `ender3-skr-mini-eddy.kdl`, `ender3-skr-mini-test-fixture.kdl` (`scan-height 2.5`), `configs/sim/trident-eddy.kdl` (`scan-height 3`): same values, same motion |
+| tests | `kiseki-config` `probing_lift_and_scan_height_by_probe_kind` (each refusal, both defaults, the default's message), `bed_mesh_loads_and_diagnostics` (no-mesh eddy printer loads at any scan height); `kiseki-machine` `ztilt_eddy::scan_height_is_the_eddy_travel_and_reading_height` (coil gap on a flat bed through probe-at, Z tilt and mesh with `scan-height 3`, unset, and 3.5: every X/Y travel at the scan height, never above it once there), `probe::eddy_without_mesh_or_z_tilt_loads_and_probe_at_refuses_before_motion` (no motor step); fix round: `ztilt_eddy::z_tilt_and_probe_at_each_check_their_own_depth` (Trident eddy without a mesh, `calibrate { height 3.5 }`, `scan-height 2.7`: loads, Z tilt runs, `probe.at` refuses before motion), `kiseki-config` `eddy_window_depth_is_per_procedure` (Z tilt's hint range loads; `position-max` refused once, with and without a mesh), and the scan-height test also checks the coil is never below `scan-height` (within a Z microstep) while every motor stands still |
+
+Not built: naming the levelling probe explicitly (`probing { probe
+"<name>" }`, with `lift` or `scan-height` following from its kind) once
+several probes are supported (bean ksk-a23a).

@@ -886,9 +886,15 @@ node, config.md "Probing"). `Inner::bed_probe` resolves the probe once
 per procedure, before anything moves, and makes every refusal that needs
 no motion: no Z homing; Z homing not toward min or without `xy-position`;
 no probe as the Z endstop (sensorless or none); eddy probe not working,
-not calibrated, a calibration session open, or the `lift` outside the
-reading window (below). A switch probe is any
-switch endstop on Z, offset by `probe-offset` (0, 0 when absent).
+not calibrated, a calibration session open, or the `scan-height` outside
+the reading window (below). A switch probe is any
+switch endstop on Z, offset by `probe-offset` (0, 0 when absent). The
+travel height travels with the probe: `BedProbe::Switch { lift }` from
+`probing { lift }`, `BedProbe::Eddy { scan_height }` from `probing {
+scan-height }` (config load resolves `ProbingConfig::height` to one or
+the other from the Z endstop; `bed_probe` refuses a mismatch in a config
+built in code), so the eddy path has no switch value to read. "The
+travel height" below is that value.
 `Inner::measure_bed(probe, op, nozzle, depth)` measures one point and
 returns `PointProbe { nozzle, probe, z, samples, spread, kind }`:
 
@@ -900,36 +906,38 @@ returns `PointProbe { nozzle, probe, z, samples, spread, kind }`:
   (closer to the nozzle). Switch: logical Z at the trigger - Z homing
   `position`; eddy: toolhead Z during the readings - mean calibrated
   height. `samples` are per descent or reading in the same unit.
-* **Common steps:** X, Y, Z homed (`NotHomed` otherwise); Z up to `lift`
-  first, then X/Y at `speed` (the probe never travels low); abort points
+* **Common steps:** X, Y, Z homed (`NotHomed` otherwise); Z to the
+  travel height first, then X/Y at `speed` (the probe never travels low); abort points
   between stages (`Machine::abort`: the fault path, `"<op>: aborted"`);
   samples' spread over `sample-tolerance` refused. A non-fault failure
   comes back as `MachineError::Probe("probing at X.. Y.. (<kind> probe at
-  X.. Y..): <why>")` after a best-effort lift back to `lift` (said in the
-  message: "(bed moved back to Z<lift>)"); a device fault, an unconfirmed
+  X.. Y..): <why>")` after a best-effort move back up to the travel height
+  (said in the message: "(bed moved back to Z<height>)"); a device fault, an unconfirmed
   stop or a lost link faults the machine (as homing). On the eddy path a
   device or link error while reading (stream start, `pump`) is a
   refusal, the machine stays Ready: nothing moves during a reading (a
   lost link is still caught by the service thread and faults). Z tilt
   and the mesh wrap the text in their own errors.
-* **Eddy:** at `lift`, `settle-ms`, then `samples` stationary readings of
+* **Eddy:** at `scan-height`, `settle-ms`, then `samples` stationary readings of
   `dwell-ms` (eddy-probe.md, "Bed mesh by static readings"); nothing
   moves while reading. Refused: a reading with errors, far, below or above
   the calibrated range, no samples (stale stream). A reading below or
   above the calibrated range says how far the bed there at least lies
-  from its height at the homing point (`lift - h_lo`, `h_hi - lift` of the
+  from its height at the homing point (`scan-height - h_lo`, `h_hi - scan-height` of the
   calibration), that this is outside the eddy reading window, and "level
   it by hand first" (`probe::OUT_OF_WINDOW`, which Z tilt uses to tell it
   from a sensor error). `depth` does not change the readings. **Reading window**, the one rule for every eddy
-  measurement (`kiseki_config::probing::eddy_window_problem`; checked at
-  config load, for the mesh with `max-range`, for `probe-at` without a
-  mesh with the probe-at depth when Z homes at an `xy-position`, and
-  again by `bed_probe` before any motion): `lift - D >= 0.5` mm and
-  `lift + D <= calibrate { height }`, `D` = the mesh's `max-range`, else
-  Z tilt's `max-correction`, else 1 mm (Z tilt checks it once more with
-  its own `D`, "With the eddy probe" below). A bed up to `D` higher or
-  lower than at the homing point then reads inside the calibration, and
-  X/Y travel at `lift` keeps at least 0.5 mm over it.
+  measurement (`kiseki_config::probing::eddy_window_problem`):
+  `scan-height - D >= 0.5` mm and `scan-height + D <= calibrate { height }`,
+  with each procedure's own `D`, the same at config load and at run time:
+  the mesh `max-range` (`bed_probe(Some(max-range))`, and `mesh::resolve`
+  at load), Z tilt its own `D` (`zt_depth` right after `bed_probe(None)`,
+  "With the eddy probe" below, and `ztilt::resolve` at load), `probe.at`
+  `default_probe_depth` (the mesh's `max-range`, else Z tilt's
+  `max-correction`, else 1 mm; `bed_probe(Some(..))` only, not at load).
+  Every check comes before any motion. A bed up to `D` higher or lower
+  than at the homing point then reads inside the calibration, and X/Y
+  travel at `scan-height` keeps at least 0.5 mm over it.
 * **Switch** (the rest of this paragraph): the probe
   must read open (else "reads triggered at Z<lift> before the descent");
 then `samples` descents at `probe-speed`, each a homing-style triggered
@@ -1033,7 +1041,7 @@ none confirmed by the user). Z tilt runs with `endstop eddy-probe=` as the
 Z endstop; everything above (rounds, plane fit, `max-correction`,
 `max-total-correction`, `max-skew`, divergence and undo, the unknown
 racking after a fault, the messages) is the same code, fed by
-`PointProbe::z` from stationary readings at `lift`. The differences:
+`PointProbe::z` from stationary readings at `scan-height`. The differences:
 
 * *Measurement:* `measure_bed` with `BedProbe::Eddy`: no descent, no
   device trigger, nothing moves toward the bed while measuring. The probe
@@ -1042,7 +1050,7 @@ racking after a fault, the messages) is the same code, fed by
   X/Y, offset)`, how far a probe point's bed can lie from the homing
   point's for a first-round tilt within `max-correction` at every screw
   (the switch config's descent-floor bound, symmetric). Before anything
-  moves the run checks `eddy_window_problem(lift, D, .., calibrate
+  moves the run checks `eddy_window_problem(scan-height, D, .., calibrate
   height)` again (the config checks it at load) and refuses with nothing
   corrected.
 * *A bed beyond the window:* a reading below or above the calibrated
@@ -1091,7 +1099,7 @@ racking after a fault, the messages) is the same code, fed by
   since nothing is queued then, and the run goes on.
 
 Simulator (`configs/sim/trident-eddy.kdl`, the Trident with the coil on
-the EBB36 20 mm behind the nozzle, `lift 3`, `max-correction 1`, window
+the EBB36 20 mm behind the nozzle, `scan-height 3`, `max-correction 1`, window
 `3 +- 0.69` mm in 0.5..5): from a 0.75 mm spread one round reaches
 1.5 µm, the true gaps under the coil agree within 1.6 µm, a mesh
 afterwards spans 2.3 µm; with reading noise of ±150 Hz per conversion
@@ -1325,8 +1333,8 @@ does not change the logical position: the toolhead rests at the measuring
 height with compensation off (logical = motor there), so after the last
 point Z moves at that X/Y by `M F` (at most `max-range`) to where that
 logical Z is with the mesh: M114 and the start of the next (relative)
-move see the same Z as before G29. That move ends at the probing lift
-above the bed there, which the config keeps clear of it. Clearing keeps
+move see the same Z as before G29. That move ends at the probing `lift`
+(or `scan-height`) above the bed there, which the config keeps clear of it. Clearing keeps
 the motors where they are instead (moving them could lower the nozzle onto
 a high spot): where the compensation was not zero the logical Z becomes the
 motor Z, and `BED_MESH_CLEAR` / `mesh clear` print the old and new value.

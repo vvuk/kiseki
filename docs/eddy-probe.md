@@ -1053,7 +1053,7 @@ The bed mesh ([host-architecture.md](host-architecture.md), "Bed mesh";
 config `probing` and `bed-mesh`) with the eddy probe as the Z endstop
 measures each grid point without a descent and without a device trigger:
 
-1. Z to the `probing` `lift` (the reading height, e.g. 2.5 mm), then
+1. Z to the `probing` `scan-height` (the reading height, e.g. 2.5 mm), then
    across at `speed` with the coil over the grid point (the nozzle at
    point - `offset`); the toolhead stops.
 2. Wait `settle-ms` (the machine serviced), then `samples` readings, each
@@ -1081,7 +1081,7 @@ one point (steps 1 to 3 and 5; the refusals do not mention the mesh) and
 answers `kind "eddy"`; it is refused before anything moves when the probe
 is not working, not calibrated, or a calibration session is open.
 
-The config keeps `lift - max-range >= 0.5 mm` and `lift + max-range <=
+The config keeps `scan-height - max-range >= 0.5 mm` and `scan-height + max-range <=
 calibrate { height }`, so for every mesh the run accepts each reading lies
 inside the calibration. No continuous scan while moving (bean ksk-3is6).
 TEMPERATURE: the readings drift with coil and bed temperature exactly as
@@ -1100,7 +1100,7 @@ probe"; config [config.md](config.md) "Z tilt"): each point is the
 stationary reading above (no descent), at the coil (point + `offset`),
 relative to the bed under the coil at the Z homing `xy-position`. The
 config keeps every reading of a bed within one round's `max-correction`
-inside the calibration (`lift +- D` within 0.5..`calibrate { height }`,
+inside the calibration (`scan-height +- D` within 0.5..`calibrate { height }`,
 `D` from the pivot geometry); a reading outside the calibrated range at
 run time is refused ("level it by hand first") and undoes the run's
 corrections when there were any. After corrections Z stays homed, its

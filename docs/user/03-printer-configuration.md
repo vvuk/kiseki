@@ -352,26 +352,37 @@ probing { speed 100; lift 2.5; samples 2; sample-tolerance 0.01; }
 bed-mesh { min 20 20; max 215 215; count 5 5; max-range 1; fade-start 1; fade-end 10; }
 ```
 
-`probing` holds the settings every probing procedure shares. `bed-mesh`
+`probing` holds the settings every probing procedure shares. The height
+the probe travels at depends on the probe that is the Z endstop: `lift`
+for a switch probe (the Z it travels at and starts each descent from,
+default 5), `scan-height` for the eddy probe (the coil's height above the
+bed for travel and for the readings, nothing descends; default 3). Use the
+one for your probe: the other, or both, is a config error. With the eddy
+probe and the default `calibrate { height 5 }`, `scan-height` must lie in
+1.5..4 (the readings must stay inside the calibration). Each procedure
+checks the range for its own reach: the bed mesh and Z tilt when the
+config loads and again when they run, `probe-at` only when it runs,
+before moving. The example above is for a switch probe; with
+the eddy probe write `scan-height 2.5` instead of `lift 2.5`. `bed-mesh`
 defines the grid and the fade heights. `z-tilt` lists the pivot of each Z
 motor and the probe points; `trident-manta-ebb36.kdl` has an example.
 
 Z tilt works with a switch probe or with the eddy probe as the Z endstop
 (see `configs/sim/trident-eddy.kdl`). With the eddy probe the points are
-read without touching the bed, at `probing { lift }`, and the coil
+read without touching the bed, at `probing { scan-height }`, and the coil
 measures at point + the probe's `offset`. Z must home at an
 `xy-position` (where the coil goes), and the config checks that every
 reading of a bed tilted by up to `max-correction` stays inside the
-calibration (`lift` plus or minus a depth worked out from the pivots must
-stay within 0.5 mm .. `calibrate { height }`), and that `lift` clears a
-racked bed while travelling (`lift` at least `max-skew` + 1 mm). If it
-refuses, the message gives the `lift` range that fits. A small `lift`
+calibration (`scan-height` plus or minus a depth worked out from the pivots must
+stay within 0.5 mm .. `calibrate { height }`), and that `scan-height` clears a
+racked bed while travelling (`scan-height` at least `max-skew` + 1 mm). If it
+refuses, the message gives the `scan-height` range that fits. A small `scan-height`
 (3 mm on the simulated Trident) with a modest `max-correction` (1) is
 what fits a 5 mm calibration ([config reference](../config.md#z-tilt)).
 The real Trident's limits (`max-correction 2`, `max-total-correction 4`,
-`max-skew 4`) do not fit a 5 mm calibration: they need `lift 5` and a
+`max-skew 4`) do not fit a 5 mm calibration: they need `scan-height 5` and a
 calibration to about 6.4 mm (7 mm without a `bed-mesh`). Either lower
-the limits (for example 1.5 / 3 / 3 with `lift 4` and a 5 mm
+the limits (for example 1.5 / 3 / 3 with `scan-height 4` and a 5 mm
 calibration) or calibrate the coil higher, if it reads usefully that
 far.
 

@@ -155,7 +155,7 @@ Three kinds of endstop are supported by the config:
 
 Built on the same mechanism: **probing at a point** (`probe.rs`: the
 switch probe's triggered descents, or the eddy probe's stationary readings
-at the lift height; one measurement, the bed surface Z, for `probe-at`,
+at the probing `scan-height`; one measurement, the bed surface Z, for `probe-at`,
 Z tilt and the bed mesh), **Z tilt** (`ztilt.rs`: measure three or more
 points, compute each Z motor's correction, move the motors individually,
 repeat, home Z again; with either probe kind, and with the eddy probe Z

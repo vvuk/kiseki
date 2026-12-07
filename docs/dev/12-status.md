@@ -101,7 +101,7 @@ Everything else. In particular:
 | chip-suffixed device ids (one image for identical boards, ksk-mxnz): both Trident EBB36 toolheads flashed with one image, each back as `trident-ebb36-<suffix>`; simulator only so far | not run | 274 |
 | eddy probe on the SKR's or EBB36's own I2C, rapid scan, bed mesh by the probe | not run (97 partly: probe-reading scatter after 66 homings by the probe's own reading only, no gauge) | 90 to 95, 97 to 105 |
 | `probe-at` with the eddy probe (one bed measurement for both probe kinds, ksk-owpg; simulator only) | not run | 289 |
-| Z tilt with the eddy probe as the Z endstop (stationary readings at the lift, re-homing with Z homed and its reference shifted by the predicted bed shift, ksk-61mc; simulator only, `configs/sim/trident-eddy.kdl`; no three-Z printer with an eddy coil on the bench) | not run | 290, 291 |
+| Z tilt with the eddy probe as the Z endstop (stationary readings at the probing `scan-height`, re-homing with Z homed and its reference shifted by the predicted bed shift, ksk-61mc; simulator only, `configs/sim/trident-eddy.kdl`; no three-Z printer with an eddy coil on the bench) | not run | 290, 291 |
 | Octopus H723: everything (socket lines timed by DMA, reads during motion: 283, 284; 124, 129, 131 scrapped by that change) | not run | 74, 106 to 131, 283, 284 |
 | Manta M8P V2.0 (the Trident's main board): board facts before power-up, first boot, socket lines on every socket and reads during motion (285) | not run; the image builds (H723 thermistors on ADC1, ksk-eipv; readings: hwtest 272) | 270, 271, 272, 285 |
 | Trident host (Raspberry Pi CM5): host programs cross-built for aarch64 and deployed by `scripts/deploy.sh`; `--help` runs there, nothing has talked to a board from it | not run | 267 |
