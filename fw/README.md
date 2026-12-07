@@ -640,7 +640,10 @@ other boards keep it in place (the reference costs the tick a pointer
 load; their tick code is unchanged).
 
 **Size budget.** The link fails when an image uses more than 85 % of its
-FLASH region (the chip's flash after the bootloader offset,
+FLASH region, 95 % on the EBB36 (every EBB36 image, with or without the
+eddy probe; user decision 2026-12-06: 116 736 of its 122 880 bytes, in
+place of the 85 % of 2026-12-05 and of the switched-off budget of the
+eddy probe image described below) (the chip's flash after the bootloader offset,
 `kiseki_board::model::Mcu::window_kib`, on every board; user decision
 2026-12-05: Katapult's own default size is not modelled) (text + rodata + the `.data` load image; an `ASSERT` in the
 generated `size_budget.x`, `build.rs` `SIZE_BUDGET_PCT`), on every board
@@ -653,7 +656,9 @@ budget, only to the FLASH region (PROPOSED in ksk-npum, not a user
 decision yet). Debt exceptions, each with a bean that removes it: EBB36 with the eddy probe: budget off since 2026-11-29 (114 560 bytes, 93.2 %,
 after contexts step 3; user decision: sort its size out later, bean ksk-01vg). Before that 92 % (raised from 90 % on 2026-11-29,
 PROPOSED: 112 848 bytes, 91.8 %, after the transmit fix, the tick
-from SRAM and the session-bounded wait; bean ksk-01vg).
+from SRAM and the session-bounded wait; bean ksk-01vg). Since 2026-12-06
+that image is held to the EBB36's 95 % like the others (it is at about
+85 % with logging off).
 `KISEKI_SIZE_BUDGET_PCT=<1..100>` overrides the budget for an experiment.
 
 **Image size does not depend on the checkout path.** Panic locations put
@@ -701,12 +706,12 @@ KISEKI_EDDY_PROBE=I2C.3,I2C.4 cargo build-small`, `arm-none-eabi-size`
 The accelerometer's wire costs every image the two rows of the shared
 endpoint table (44 B each); its stream state and code are compiled out of
 an image without the sensor. About eight more endpoint rows fit the eddy
-image. **An EBB36 image with both the eddy probe and the accelerometer
-cannot fit today's budget on these figures**: the chip driver of the
-resonance measurement's slice 5 is estimated at 6 to 10 KiB and the probe
-image has under 0.4 KiB left. Whether to raise the budget for that image,
-shrink something, or not offer that combination is a question for the user
-before slice 5.
+image. The "left" figures in the table are against 85 % (104 448 bytes),
+the nominal budget when they were measured. Since 2026-12-06 every EBB36
+image is held to 95 % (116 736 bytes; user decision), which leaves the eddy
+probe image about 12.4 KiB (12 680 bytes): room for the chip driver of the resonance
+measurement's slice 5, estimated at 6 to 10 KiB (unmeasured until it is
+built).
 
 The SKR and H723 log by default (the "logging on" column); their gain is
 Part 1 of ksk-npum (the eddy-probe config and stream endpoints of a

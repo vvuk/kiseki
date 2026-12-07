@@ -270,7 +270,7 @@ cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash -
   && cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --flash --print | grep -q 'method        rp2040-rom' \
   && cargo build-fw configs/printers/trident-manta-ebb36.kdl --device main --flash --print | grep -q 'method        katapult' \
   && cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --flash --print | grep -q 'method        katapult over CAN'
-# one real image through the tool, the tightest (EBB36 CAN, 72 % of its 85 % budget with logging off)
+# one real image through the tool, the tightest (EBB36 CAN, 72 % of its flash; its budget is 95 % since 2026-12-06)
 cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool
 ```
 

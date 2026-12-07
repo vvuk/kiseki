@@ -1520,10 +1520,10 @@ before slice 3; each endpoint row costs 44 B). The bit rate the bus share
 needs comes from the board through the `Accelerometers` trait. A new
 `kiseki_fw_core::Config` field was tried first and cost the eddy image
 124 bytes (a larger `Config` copied at start, and a layout change in the
-receive loop). **An EBB36 image with both the eddy probe and the
-accelerometer cannot fit today's budget** (slice 5's driver is estimated at
-6 to 10 KiB). That is a question for the user before slice 5
-(`fw/README.md`).
+receive loop). Against that 85 % figure an EBB36 image with both the eddy
+probe and the accelerometer would not fit (slice 5's driver is estimated at
+6 to 10 KiB); the user raised the EBB36 budget to 95 % (116 736 bytes) on
+2026-12-06, which leaves the eddy image about 12.4 KiB (`fw/README.md`).
 
 ### 13.3 Notes for slice 4 (the measurement)
 

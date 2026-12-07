@@ -1024,9 +1024,13 @@ fn check_opt_level(opts: &BuildOptions, board: &str, flash_kib: u32) {
 /// the FLASH region, so growth shows when it happens.
 const SIZE_BUDGET_PCT: u32 = 85;
 
-/// Images allowed above [`SIZE_BUDGET_PCT`]: (board id, eddy probe bus built,
-/// percentage). Each is a debt with a bean that removes it.
+/// Images with a budget of their own instead of [`SIZE_BUDGET_PCT`]:
+/// (board id, eddy probe bus built, percentage).
 const SIZE_BUDGET_EXCEPTIONS: &[(&str, bool, u32)] = &[
+    // EBB36, every image: 95 % (user decision 2026-12-06: empty flash on
+    // the small toolhead board is of no use; the accelerometer driver has
+    // to fit beside the eddy probe). Both rows below.
+    ("btt-ebb36-v1.2", false, 95),
     // EBB36 with the eddy probe: 107 628 of 122 880 bytes (87.6 %,
     // 2026-11-28); 111 932 (91.1 %) on 2026-11-29 with the transmit fix
     // (+1.5 KiB) and the tick from SRAM (+0.8 KiB: long-branch thunks and
@@ -1038,8 +1042,9 @@ const SIZE_BUDGET_EXCEPTIONS: &[(&str, bool, u32)] = &[
     // the point of not fitting; sorted out later, bean ksk-01vg).
     // 2026-12-05 (ksk-npum): 104 192 bytes (84.8 %) with logging off, the
     // new default: inside 85 % by 256 bytes; whether this exception goes
-    // is open (bean ksk-k1u0).
-    ("btt-ebb36-v1.2", true, 100),
+    // is open (bean ksk-k1u0). 2026-12-06: 95 % like every EBB36 image
+    // (user decision), in place of the switched-off budget.
+    ("btt-ebb36-v1.2", true, 95),
 ];
 
 /// `tick-in-ram`: the functions run from SRAM, as (name for the link
