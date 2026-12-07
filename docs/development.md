@@ -59,7 +59,7 @@ process"; the rule itself is in `AGENTS.md` "Checks and tests").
 | who, when | an agent validating its own work: builder, fixer, reviewer | once, on the rebased result, just before `main` is advanced |
 | tests | `cargo test-quick` and the doc-tests | `cargo test-gate` and the doc-tests |
 | serial step | `cargo test-realtime`, only by a task that touches its area ("Slow tests") | `cargo test-realtime`, as its own command after `cargo test-gate` has finished |
-| Miri | no | both lines |
+| Miri | no | both lines, only when the branch touches what they cover (`AGENTS.md` "Checks": `fw/kiseki-fw-support`, `kiseki-fw-core`, `kiseki-proto`, `kiseki-motion-eval`, `kiseki-link`, or the Miri lines themselves) |
 | clippy, fmt, thumbv6m build, `cargo build-fw --print` lines | yes | yes |
 | firmware block, web block | when the change touches what they build | the same |
 

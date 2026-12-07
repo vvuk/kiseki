@@ -33,8 +33,9 @@ history at revision `d90c92ab`.
   hwtest bean says so.
 - Two levels of checking: everyday checks for an agent's own work, the
   landing gate (full tests, Miri) once on the rebased result (user,
-  2026-12-01). Tests run under cargo-nextest. Only the Miri line uses the
-  nightly toolchain (user, 2026-11-28).
+  2026-12-01). Miri runs at the gate only when the branch touches what the
+  Miri lines cover (user, 2026-12-06). Tests run under cargo-nextest. Only
+  the Miri line uses the nightly toolchain (user, 2026-11-28).
 - Fix rounds squash into the commits they correct (user, 2026-12-03).
 - Development on a printer host that cannot build (the Trident's Raspberry
   Pi CM5): host programs are cross-built on the development machine,

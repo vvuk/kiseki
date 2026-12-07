@@ -184,8 +184,9 @@ Start with `docs/decisions.md` (what is decided and what is open) and
   and web blocks when the change touches what they build. The **landing
   gate** runs once, on the rebased result, just before `main` is advanced:
   `cargo test-gate`, then the serial step `cargo test-realtime` on its own,
-  and both Miri lines on top of the everyday checks. Miri is never part of
-  an agent's own validation.
+  on top of the everyday checks, and both Miri lines when the branch
+  touches what they cover (the list is with the Miri lines under "Checks").
+  Miri is never part of an agent's own validation.
 - Slow tests (listed in `.config/nextest.toml` and `docs/development.md`
   "Slow tests", each with its area) run outside the gate only when a task
   touches their area; that task runs them itself before review. A new test
@@ -300,7 +301,11 @@ chip family and profile, fmt, fw-support tests:
 
 Miri (landing gate only; nightly toolchain, `rustup +nightly component add
 miri`), for the host-testable modules that contain or directly support
-`unsafe` code. Add each new such module to the filter:
+`unsafe` code. Add each new such module to the filter. Run both lines only
+when the branch's diff against `main` touches what they cover:
+`fw/kiseki-fw-support`, `crates/kiseki-fw-core`, a crate those build on
+(`kiseki-proto`, `kiseki-motion-eval`, `kiseki-link`), or the Miri lines
+themselves; otherwise skip them and say so in the landing report:
 
 ```sh
 (cd fw && CARGO_TARGET_DIR=$HOME/.cache/kiseki-miri timeout 600 cargo +nightly miri test \
