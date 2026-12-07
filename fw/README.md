@@ -29,6 +29,8 @@ fw/
     src/adc.rs           thermistor sampling task (ADC1), latest values for fw-core
     src/ldc1612.rs       LDC1612 driver seam: fw-support's shared task (ldc1612_task) with the fw-core hand-off (KISEKI_EDDY_PROBE)
     src/i2c_bus.rs       the build's I2C bus as the task's BusPort: async driver at the build's clock, GPIO bus clear
+    src/adxl345.rs       ADXL345 accelerometer seam: fw-support's shared task (adxl345_task) with the fw-core hand-off (KISEKI_ACCELEROMETER)
+    src/spi_bus.rs       the accelerometer's SPI bus as the task's SpiDevice: async SPI master (DMA), chip select as a GPIO
     src/status.rs        supervisor: IWDG feed, status LED patterns, reset cause, delayed reboot
     src/panic.rs         panic handler (outputs safe, LED on; the IWDG then resets)
     src/logger.rs        defmt global logger over a lock-free ring (RTT-compatible control block)
@@ -399,6 +401,7 @@ KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 cargo build --release                   # the us
 DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small                      # EBB36, CAN
 DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small      # EBB36, USB
 DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_EDDY_PROBE=I2C.3,I2C.4 cargo build-small   # EBB36, CAN, eddy probe
+DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_ACCELEROMETER=ADXL345 cargo build-small    # EBB36, CAN, on-board ADXL345
 KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7                  # Octopus H723, USB
 KISEKI_BOARD=btt-manta-m8p-v2.0 cargo build-h7                     # Manta M8P V2.0, USB (thermistors on ADC1)
 cargo clippy --release && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
@@ -664,7 +667,10 @@ that image is held to the EBB36's 95 % like the others (it is at about
 85 % with logging off).
 `KISEKI_SIZE_BUDGET_PCT=<1..100>` overrides the budget for an experiment.
 
-**Image size does not depend on the checkout path.** Panic locations put
+**Panic locations do not carry the checkout path** (the image still differs
+between two checkout directories through crate symbol hashes, which move
+the size by tens of bytes: bean ksk-05n5; compare images only when built in
+the same directory). Panic locations put
 the path of each source file into `.rodata`, so the size (and the margin
 under the budget) used to change with the directory the tree was checked
 out in and with the home directory (the cargo registry path). The
@@ -1148,7 +1154,8 @@ the drivers on board, each with its own EN pin.
 ### Tick code guard and bench variants (ksk-t9n3)
 
 `./check-tick-code.sh` (in the check block, right after `cargo build
---release`) disassembles the SKR image and fails if
+--release`; also on the EBB36 eddy probe + accelerometer image, the ELF as
+its argument) disassembles the SKR image (by default) and fails if
 `motion::run_chore` (the chore of the tick, out of line; since ksk-dhie
 step 3 the fast path is inlined into `SysTick`), `motion::start_segment`,
 `motion::segment_done`, `SysTick`, `BoardHal::emit_pending` or `pulse_run_one` call a
@@ -1682,6 +1689,93 @@ The board file has a 4-pin `I2C` header (PB3 SCL, PB4 SDA, 5 V, GND)
 but no `i2c-bus`: default EBB36 images have no probe.
 `KISEKI_EDDY_PROBE=I2C.3,I2C.4` builds one (I2C2, AF8); the toolhead-probe
 flow over CAN is bean ksk-b255.
+
+## Accelerometer (ADXL345, `KISEKI_ACCELEROMETER`) -- not run on hardware
+
+Resonance measurement slice 5 (`docs/resonance-measurement-proposal.md`,
+section 14). `KISEKI_ACCELEROMETER=<board accelerometer resource>` (options
+file: `accelerometer "<name>"`) builds the ADXL345 task and its SPI bus into
+the image; `cargo build-fw` sets it for the device a printer config's
+`accelerometer` node is on, and for no other device (user decision 5). The
+resource must be an `accelerometer kind="adxl345"` on a board `spi-bus`
+whose SCK, MISO and MOSI a STM32G0B1 SPI serves
+(`kiseki_fw_support::tables::STM32G0B1_SPI`, from DS13560 Rev 6 Tables 13 to
+18). STM32G0 only: an H723 or RP2040 build refuses the option (no sensor is
+fitted to such a board; slice 7). Without the option nothing of it is
+built, and the accelerometer endpoints answer as unknown keys: the EBB36
+CAN, USB and eddy-probe images and the RP2040 image are byte for byte those
+of the branch's base, built in the same directory (flash image compared,
+2026-12-07); the SKR image differs only in two panic-location line numbers
+of `main.rs`.
+
+* **EBB36 V1.2:** `ADXL345` on `SPI2`: SCK PB10 (AF5), MISO PB2 (AF1), MOSI
+  PB11 (AF0) (DS13560 Rev 6, Table 15 "Port B alternate function mapping
+  (AF0 to AF7)", p. 58), chip select PB12 driven as a GPIO. The INT pins
+  are not used (their wiring is not in the board file): the task polls.
+* **SPI:** embassy-stm32's async master, mode 3 (CPOL 1, CPHA 1), 4 MHz
+  (the 64 MHz bus clock / 16; the chip's maximum is 5 MHz), DMA for both
+  directions, no SPI interrupt. Each transaction is one chip-select-low
+  `transfer_in_place`; a drop guard raises chip select also when the
+  task's 1 ms timeout drops a transfer.
+* **DMA channels (STM32G0B1):**
+
+  | channel | user | image |
+  |---|---|---|
+  | DMA1 CH1, CH2 | eddy probe I2C (TX, RX), embassy | `KISEKI_EDDY_PROBE` |
+  | DMA1 CH3 | addressable LED chain (timer-paced, own code) | `neopixel` |
+  | DMA1 CH4, CH5 | accelerometer SPI (TX, RX), embassy; interrupt vector `DMA1_CH4_7_DMA2_CH1_5_DMAMUX1_OVR` (shared, at the HAL level like every driver line) | `KISEKI_ACCELEROMETER` |
+
+  Every combination builds (probe + chain + accelerometer use disjoint
+  channels; DMAMUX routes any request to any channel).
+* **Where it runs:** a thread-mode task joined with the eddy probe task in
+  `main.rs` (the local `eddy_probe_task` holds both then; not renamed,
+  because editing `main.rs` moves bytes of the SKR image); nothing in the
+  motion interrupt. While no stream runs it makes
+  no bus traffic (one standby write at boot and after each stream) and
+  wakes every 1 ms to look for work. While streaming it polls every 8
+  nominal sample periods (10 / 5 / 2.5 ms at 800 / 1600 / 3200 Hz): one
+  2-byte FIFO_STATUS transfer, then one 7-byte transfer per entry (at most
+  33), each entry pushed to fw-core under the link lock (site `other`,
+  constant work) with the tick read before its transfer. On the wire at
+  4 MHz: 4 µs for the status, 14 µs per entry, and at least 6 µs between an
+  entry's end and the next FIFO read (the chip's 5 µs pop time, Rev. 0
+  p. 13, waited on a timer, the CPU free): a normal poll at 1600 Hz (8
+  entries) is about 0.17 ms of bus time, a full FIFO about 0.7 ms, plus
+  embassy's per-transfer set-up (unmeasured; hwtest).
+* **A chip that reset** (power glitch, cable): every stream start writes the
+  run's whole configuration again and reads it back (7 writes, 5 reads;
+  `NotConfigured` on a mismatch). During a stream a chip that delivers fewer
+  than 16 samples (half the rate) in 4 polls is checked, so a reset is
+  reported (`NotConfigured`) within 8 poll periods (80 / 40 / 20 ms at 800
+  / 1600 / 3200 Hz), at no bus cost to a healthy stream. Samples read in
+  that time may be in the reset format.
+* **Motion tick:** unchanged except one compare. The batch flush runs in
+  the link work task woken by the tick's existing eddy-probe flush slot:
+  the tick's wake-up condition now also holds in an accelerometer image
+  (`cfg!(any(eddy_probe_bus, accelerometer))`), two instructions in
+  `SysTick` (`cmp`, `beq`) that the eddy image already had; `run_chore` is
+  instruction for instruction the same, and in the eddy + accelerometer
+  image `SysTick` is the eddy image's (compared by disassembly,
+  2026-12-07). `check-tick-code.sh` runs in the check block on that image
+  too (`SysTick` 2 396 instructions; 2 440 on the CAN + accelerometer
+  image).
+  The tick cost with a stream running on hardware is a hwtest.
+* **Sizes** (2026-12-07, `DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 ...
+  cargo build-small`, `arm-none-eabi-size`, text / data / bss; budget 95 %
+  = 116 736 bytes of text + data; both columns built in the same directory,
+  another checkout path moves them by tens of bytes, ksk-05n5):
+
+  | image | without | with `KISEKI_ACCELEROMETER=ADXL345` | flash cost | left of 116 736 |
+  |---|---|---|---|---|
+  | EBB36 CAN | 88 572 / 168 / 13 232 | 99 516 / 168 / 14 160 | +10 944 | 17 052 |
+  | EBB36 USB | 85 652 / 80 / 12 128 | 97 300 / 80 / 13 056 | +11 648 | 19 356 |
+  | EBB36 CAN, eddy probe I2C.3/I2C.4 | 103 968 / 168 / 14 072 | 114 252 / 168 / 14 848 | +10 284 | **2 316** |
+
+  Through `cargo build-fw btt-ebb36-v1.2 --board --config-node
+  'accelerometer "toolhead" from="main:ADXL345"'`: 99 516 / 168 / 14 160;
+  with the eddy probe on I2C.3/I2C.4 as well: 114 252 / 168 / 14 848
+  (114 420 bytes, 2 316 left). RAM: +928 bytes (+776 beside the probe):
+  fw-core's stream state (`AccelPort`, a static) and the task.
 
 ## CAN link (EBB36 CAN V1.2)
 

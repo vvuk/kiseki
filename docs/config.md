@@ -1069,10 +1069,17 @@ Z would be outside `position-min`..`position-max` (raise Z first). Clear at or a
 
 Parsed and bounded (ksk-qrcv); the measurement that uses them is not built
 yet ([resonance-measurement-proposal.md](resonance-measurement-proposal.md)
-slices 4 and 5), and a firmware build does not read them (no image reads an
-accelerometer yet): `cargo build-fw` builds the image without the
-accelerometer code, and the device answers a request for it with "this
-firmware image has no accelerometer".
+slice 4). The firmware reads the sensor since slice 5 (section 14 there;
+never run on hardware): `cargo build-fw` builds the ADXL345 driver into
+the image of the device an `accelerometer` is on (build option
+`accelerometer "<board resource>"`) and into no other image; a device
+without one keeps its image and build hash. STM32G0 devices only: an
+`accelerometer` on an STM32H723 or RP2040 device is refused by `cargo
+build-fw` and by the host's image check ("the accelerometer is read by the
+STM32G0 firmware only so far"). An image built without it answers a request
+for the sensor with "this firmware image has no accelerometer". The real
+printer configs do not declare one yet (the Trident's EBB36 has one: add
+`accelerometer "toolhead" from="tool:ADXL345"` and reflash the toolhead).
 
 ```kdl
 accelerometer "toolhead" from="tool:ADXL345"   // a board accelerometer (kind="adxl345", on SPI)

@@ -39,6 +39,15 @@ The tool reads these from the device's part of the config:
 * the device id (the link's `id=`). Without one, the image derives an id
   from the chip's unique ID,
 * the eddy probe's I2C bus, if the probe is on this device,
+* the accelerometer driver, if an `accelerometer` is on this device (STM32G0
+  boards only, e.g. the EBB36's on-board ADXL345; an accelerometer on an
+  H723 or RP2040 board is refused). The Trident config in
+  `configs/printers/` does not declare it yet: its toolhead image cannot
+  serve the sensor. Before a measurement there, add
+  `accelerometer "toolhead" from="tool:ADXL345"` to the config, then rebuild
+  and reflash the toolhead (`--device tool --flash`). On the EBB36 the
+  accelerometer leaves about 17 KiB of flash; only an image with both an
+  eddy probe and the accelerometer is tight (about 2.3 KiB left),
 * the addressable-LED driver, if a `neopixel` is on this device,
 * `heat-without-watchdog`,
 * the device's `firmware { }` node (below).
@@ -110,6 +119,7 @@ be separated by `;`, and `@FILE` reads the nodes from a file.
 | the bootloader or flash size | `'bootloader "none"'`, `'bootloader "sd-card" offset=0x2000'`, `'flash-kib 128'` |
 | an eddy probe bus | `'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"'` and `'eddy-probe "p" bus="b" {}'` |
 | an LED chain driver | `'neopixel "n" output="main:<chain>" { count 1 }'` |
+| the accelerometer driver (EBB36) | `'accelerometer "a" from="main:ADXL345"'` |
 | heating without the watchdog | `'heat-without-watchdog #true'` |
 | firmware options | `'firmware { log #true; status-pin "PB9" }'` |
 
@@ -139,7 +149,7 @@ arm-none-eabi-objcopy -O binary fw/target/thumbv6m-none-eabi/release/kiseki-fw-s
 ```
 
 The build fails if an image is larger than 85 % of the flash available to
-it.
+it (EBB36: 95 %).
 
 ## Checking a board file
 

@@ -24,8 +24,10 @@
 # call moved into some other out-of-line function they call passes unseen
 # (re-list a function here when it is split out of the tick). Calls are
 # found as `bl`/`blx <symbol>`; a `blx rN` through a register is not
-# resolved (rare on v6-M). Only the SKR image is checked, not the EBB36 or
-# the H723 images.
+# resolved (rare on v6-M). The check block (AGENTS.md) runs it on the SKR
+# images and on one EBB36 image with the accelerometer (which has the
+# accelerometer's flush wake-up in the tick; the bounds are the SKR's, well
+# above the EBB36's counts), not on the H723 images.
 #
 # Updating a bound deliberately: build, run this script, read the counts it
 # prints, and change the bound below in the same change that grew the code,

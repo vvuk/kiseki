@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-11-30T21:16:43Z
-updated_at: 2026-12-07T02:16:54Z
+updated_at: 2026-12-07T17:24:50Z
 parent: ksk-ppoi
 ---
 
@@ -24,6 +24,6 @@ Proposal: docs/resonance-measurement-proposal.md (ACCEPTED, not built). Decision
 - [x] slice 2: analysis library (ksk-uxk2)
 - [x] slice 3: wire, fw-core, simulator (ksk-qrcv, ksk-maqx, ksk-po2c)
 - [ ] slice 4: excitation generator, measurement run, daemon, CLI (bean when started)
-- [ ] slice 5: firmware SPI (G0B1) and ADXL345 task (bean when started)
+- [x] slice 5: firmware SPI (G0B1) and ADXL345 task (ksk-wwyf; built, never run on hardware)
 - [ ] slice 6: web section (bean when started)
 - [ ] slice 7: H723 SPI or Ender 3 sensor, only if decided later

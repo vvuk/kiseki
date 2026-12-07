@@ -1,6 +1,6 @@
-# Resonance measurement for input shaping (accepted, slices 1a, 1b, 2 and 3 built; ksk-2xzs)
+# Resonance measurement for input shaping (accepted, slices 1a, 1b, 2, 3 and 5 built; ksk-2xzs)
 
-Status: **ACCEPTED; slices 1a (2.5), 1b (2.6), 2 (section 12) and 3 (section 13) built, the rest not built.** The user took the recommended option
+Status: **ACCEPTED; slices 1a (2.5), 1b (2.6), 2 (section 12), 3 (section 13) and 5 (section 14) built, the rest not built.** The user took the recommended option
 (a) on all eight decisions of section 10 on 2026-12-06; those are DECIDED.
 Fix round 1 (2026-12-06, after the design review) redesigned the R1 tower
 mechanics and the R2 excitation; everything it added is PROPOSED. Every
@@ -9,7 +9,8 @@ round 1, is DECIDED (a) by the user on 2026-12-06. Slice 2 (the
 analysis library, section 12) is built; decision 10 is DECIDED (a), with the
 ±5 % tolerance PROPOSED. Slice 3 (the accelerometer wire, the fw-core
 module, the host client, the simulated ADXL345 and the plant, section 13) is
-built on the simulator.
+built on the simulator. Slice 5 (the STM32G0B1 firmware, section 14) is
+built and never run on hardware.
 Labels used: **DECIDED** (user), **PROPOSED** (designer), **OPEN**
 (unresolved).
 
@@ -275,7 +276,7 @@ config for the test when the macro warns.
 
 | printer | accelerometer | bus | firmware support today |
 |---|---|---|---|
-| Trident (EBB36 CAN V1.2 toolhead) | ADXL345 on board: `accelerometer "ADXL345" kind="adxl345" spi-bus="SPI2" cs="PB12"` (`configs/boards/btt-ebb36-v1.2.board.kdl:57-58,117`; SPI2 = PB10 SCK, PB2 MISO, PB11 MOSI) | SPI on the G0B1 | **none**: no SPI code anywhere in `fw/` |
+| Trident (EBB36 CAN V1.2 toolhead) | ADXL345 on board: `accelerometer "ADXL345" kind="adxl345" spi-bus="SPI2" cs="PB12"` (`configs/boards/btt-ebb36-v1.2.board.kdl:57-58,117`; SPI2 = PB10 SCK AF5, PB2 MISO AF1, PB11 MOSI AF0, checked against DS13560 Rev 6 Table 15 p. 58 in slice 5) | SPI on the G0B1 | **built, never run** (slice 5, section 14): `KISEKI_ACCELEROMETER=ADXL345` |
 | Trident (Manta M8P V2.0) | none on board; header P6 "SPI" (SPI3 PC10/PC11/PC12, CS PA15) meant for an external ADXL345 | SPI on the H723 | none |
 | Ender 3 (SKR Mini E3 V3.0, Eddy USB) | **none** (DECIDED, decision 2: the Ender uses R1 for now). Later options: a breakout on the SKR's `SPI1` header (shares SCK/MISO/MOSI with the SD socket; its own CS on PD9), or a USB accelerometer board with its own RP2040 | SPI on the G0B1, or a new board + RP2040 SPI | none |
 | Octopus H723 | none; "SPI" header on SPI3 | SPI on the H723 | none |
@@ -362,7 +363,7 @@ are not used.
 
 | chip | needed | notes |
 |---|---|---|
-| STM32G0B1 (EBB36; SKR later) | embassy-stm32 async SPI with DMA, CS as a GPIO; `SpiDevice` wrapper | DMA1 CH1/CH2 are the eddy probe's I2C (`i2c_bus.rs:31-44`), CH3 the neopixel (`neopixel.rs:73`); SPI takes CH4/CH5. SPI2 alternate functions for PB10/PB2/PB11 from the DS13560 Rev 6 pin table: VERIFY in slice 5 |
+| STM32G0B1 (EBB36; SKR later) | embassy-stm32 async SPI with DMA, CS as a GPIO; `SpiDevice` wrapper | DMA1 CH1/CH2 are the eddy probe's I2C (`i2c_bus.rs:31-44`), CH3 the neopixel (`neopixel.rs:73`); SPI takes CH4/CH5 (checked free in slice 5, section 14). SPI2 alternate functions PB10 AF5, PB2 AF1, PB11 AF0: DS13560 Rev 6 Table 15 p. 58 (verified in slice 5) |
 | STM32H723 (Manta, Octopus) | the same task over the H7 SPI peripheral | **left out of slice 5**: no sensor is fitted to any H7 board, so the code would ship unverified on hardware; added with a hwtest when one is fitted to P6 |
 | RP2040 | embassy-rp SPI | only if a USB accelerometer board is chosen later (decision 2) |
 
@@ -865,8 +866,9 @@ is built):
 
 ## 9. OPEN points (not user decisions unless raised)
 
-* ADXL345 datasheet facts (3.1) and page citations: fetch the PDF into
-  `~/proj/kiseki-docs/adxl345_datasheet_revG.pdf` before slice 5.
+* ADXL345 datasheet: only Rev. 0 is at hand (the vendor's site failed
+  again in slice 5); what rests on Rev. 0 alone is listed in 14.2. Fetch the
+  current revision when the site answers and re-check 14.2.
 * EBB36 INT1/INT2 wiring (not in the board file; polling needs neither).
 * Whether the tower may ever exceed the kinematics `max-accel` (2.4).
 * Whether one microstep of excitation is enough on real drivers (3.5;
@@ -1734,3 +1736,155 @@ probe and the accelerometer would not fit (slice 5's driver is estimated at
 * Call `LinkCtx::flush_accel_batches` with the `ChannelOutbox`: its
   `grant_stream` is what keeps the stream to one queued batch.
 * Flash: see 13.2.
+
+## 14. As built: slice 5 (ksk-wwyf; firmware, never run on hardware)
+
+Built: the STM32G0B1 SPI bus and the ADXL345 task, the build option and
+its derivation. No hardware has read the sensor; every claim that needs it
+is an hwtest (14.6). Handoff: `docs/handoff/ksk-2xzs-slice5.md`.
+
+### 14.1 What and where
+
+* **Task** (`fw/kiseki-fw-support`, `adxl345` pure, `adxl345_task` async
+  over `embedded_hal_async::spi::SpiDevice`, host-tested on embassy-time's
+  mock driver). It drives fw-core's `accel` module exactly as the
+  simulator's task does (13: `take_accel_job` / `finish_accel_job`,
+  `accel_run`, `accel_push` with the read tick and `left`, `accel_event`):
+  * at boot one write puts the chip into standby;
+  * configuration: DEVID (0xE5; 0x00 or 0xFF is `NoChip`, nothing drives
+    MISO; another value `WrongChip`), then POWER_CTL 0 (standby),
+    INT_ENABLE 0, BW_RATE, DATA_FORMAT (full resolution, 4-wire, right
+    justified), FIFO_CTL bypass (empties the FIFO); BW_RATE and DATA_FORMAT
+    read back (a mismatch is `Bus`: a chip that did not take the writes).
+    The chip stays in standby;
+  * stream start (a new `AccelRun::run`): the run's whole configuration
+    again (the chip may have reset since the job and be back at 100 Hz,
+    10-bit, ±2 g): the configuration writes above, stream mode, Measure;
+    then INT_ENABLE, BW_RATE, DATA_FORMAT, FIFO_CTL and POWER_CTL read back
+    (a mismatch ends the stream as `NotConfigured`); then a poll every 8 nominal sample periods (as the simulator):
+    FIFO_STATUS, then each counted entry in one 7-byte multiple-byte read
+    (DATAX0..DATAZ1), pushed with the tick read before its transfer and
+    `left` = the entries the status counted after it. A status of 32 or
+    more reports `Overflow` first (conservative, 13.4);
+  * stream end (fw-core's stop rules; the task only follows `accel_run`):
+    one standby write; idle costs no bus traffic, the task looks for work
+    every 1 ms;
+  * faults: a failed or timed-out transfer (1 ms bound each), or a
+    FIFO_STATUS no chip sends (bit 6 set, more than 33 entries: a floating
+    or stuck-high MISO) report `Bus`; fewer than 16 samples (half the
+    configured rate) in 4 polls make the task check the chip: DEVID wrong
+    is `Bus`, POWER_CTL or BW_RATE not as written (a chip that reset) is
+    `NotConfigured`, else `Bus`. A reset during a stream is so reported
+    within 8 poll periods (80 / 40 / 20 ms at 800 / 1600 / 3200 Hz),
+    whether the chip then delivers nothing or samples at 100 Hz. fw-core
+    ends the stream on either; the task then waits for its next poll time,
+    never retrying the bus in a loop.
+* **Chip crate** (`fw/kiseki-fw-stm32`): `spi_bus.rs` (embassy async SPI
+  master, mode 3, 4 MHz, DMA1 CH4/CH5, CS as a push-pull GPIO raised by a
+  drop guard), `adxl345.rs` (the hand-off under the link lock, site
+  `other`), `BoardLink` implements `Accelerometers` under
+  `cfg(accelerometer)` (`AccelPort` in a static, `accel_bus_bit_rate` the
+  image's `KISEKI_CAN_BITRATE` on CAN, 0 on USB), the batch flush in
+  `link_work` with the `ChannelOutbox` (its `grant_stream` keeps the
+  stream to one queued batch). Pins, DMA, sizes, timing: `fw/README.md`
+  "Accelerometer".
+* **Build option** (decision 5): `KISEKI_ACCELEROMETER=<board accelerometer
+  resource>` (`accelerometer` in an options file), checked by build.rs
+  (`kind="adxl345"`, a board `spi-bus` a G0B1 SPI serves; G0 only).
+  `kiseki-config::firmware_options::derive` sets it for the device whose
+  `accelerometer` node it is, and for no other device; a device without one
+  gets no option, so its build hash is unchanged. An accelerometer on an
+  H723 or RP2040 device is refused (`derive` and both build scripts) with
+  "the accelerometer is read by the STM32G0 firmware only so far". The
+  firmware view now reads `accelerometer` nodes (`FirmwareView::accelerometers`).
+  Board mode takes `--config-node 'accelerometer "a" from="main:ADXL345"'`.
+* **Trident config**: left without the `accelerometer` node. Declaring it
+  would put the plant and the simulated sensor into every Trident
+  simulator test (and their recorded results); slice 4, which needs it for
+  the measurement, or the user adds it. The option is exercised through
+  board mode instead (AGENTS.md "Checks").
+
+### 14.2 Datasheet facts the driver uses (ADXL345 Rev. 0 only)
+
+The current revision could not be fetched (the vendor's server reset the
+connection, then timed out, 2026-12-06). Every fact below is from **Rev. 0
+alone**; the driver decisions resting on each are named.
+
+| fact | Rev. 0 | driver decision |
+|---|---|---|
+| 4-wire SPI, at most 5 MHz, CPOL = 1, CPHA = 1 | p. 8 "SPI", Table 9 p. 8 | mode 3, 4 MHz |
+| first byte: bit 7 R/W, bit 6 MB, bits 5:0 address; 1 = read only by the figures' order | Figures 5 to 7 p. 9 | read = 0x80, multi-byte = 0x40 |
+| CS low for a transfer; > 1.6 MHz CS must go high between FIFO reads; tCS,DIS 250 ns | p. 8, p. 13, Table 9 | one transaction per entry, CS high between |
+| at least 5 µs from the end of a data read to the next FIFO or FIFO_STATUS read | p. 13 "Retrieving Data from FIFO" | 6 µs timer gap |
+| a single-byte data read loses the rest of the entry; read all axes in one burst | p. 13, p. 18 | one 7-byte read per entry |
+| DEVID 0xE5 | Table 16 p. 14 | identification |
+| powers up in standby; configure in standby, then Measure (POWER_CTL bit 3) | p. 6 "Power Sequencing", p. 16 | config writes in standby; standby when idle |
+| turn-on about `1/rate + 1.1 ms` | Table 1 note 5 p. 3 | first poll one poll period after Measure; stall check: under 16 samples in 4 polls |
+| BW_RATE codes 0xD/0xE/0xF, LOW_POWER bit 4 (higher noise) | Table 6 p. 6, p. 16 | LOW_POWER 0 |
+| DATA_FORMAT: SPI bit 6 (0 = 4-wire), FULL_RES bit 3, Justify bit 2, range bits 1:0 | p. 17, Table 18 | 0x08 to 0x0B |
+| FIFO_CTL stream mode 0b10 in bits 7:6; bypass clears the FIFO | Table 19 p. 18, p. 13 | start: bypass (in the configuration writes), then stream |
+| FIFO_STATUS entries bits 5:0, bit 6 reads 0; at most 33 entries available (32 + the output filter) | p. 18 | a status of more than 33 or with bit 6 set is `Bus` |
+| Overrun set "when FIFO is filled" in stream mode | p. 12 | overflow reported when the status is 32 or more |
+| INT_ENABLE 0 turns every interrupt output off | p. 17 | written 0; INT pins unused |
+
+Still not in Rev. 0 (unchanged from 13): the output data rate's
+tolerance, the noise above 100 Hz, what the chip outputs beyond full
+scale. The driver does not depend on them (the host fits the rate; the
+data is passed on raw).
+
+### 14.3 Timing
+
+The task runs in thread mode (joined with the eddy probe task); nothing of
+it runs in or delays the motion interrupt beyond the two instructions of
+the flush-slot wake-up an eddy image already has (`fw/README.md`). Per
+poll: 2 + 7 n bytes at 4 MHz (n <= 33) with a 6 µs gap per entry, about
+0.17 ms of bus time for 8 entries, 0.7 ms for a full FIFO, plus embassy's
+per-transfer set-up (unmeasured).
+
+**Timestamp jitter added.** A `left == 0` read's tick lags its sample by
+less than one sample period plus the earlier entries of its poll (about
+`(n - 1) x (14 + 6 + set-up) µs`, roughly 0.15 to 0.3 ms for 8 entries).
+The host's fit moves its line down to the earliest read and states one
+period plus the residual spread as its error (13); the constant part only
+rotates phase. That estimate assumes nothing else runs between two entry
+reads. The task awaits the pop-gap timer there, so other thread-mode work
+(a request, the CAN loops, the eddy task) can run in between, and the
+`left == 0` tick then lags by that too; the code gives no bound on it.
+What bounds the harm is the host fit, which drops reads more than two
+nominal periods above its line: late reads cost fit points, not accuracy.
+In the host assembler's terms (about 1.25 ms with the clock model's share,
+13) it stays inside at 1600 and 3200 Hz by this estimate; the hwtests
+measure it.
+
+### 14.4 Sizes (EBB36, 95 % budget 116 736 bytes)
+
+| image | without | with the accelerometer | left |
+|---|---|---|---|
+| CAN | 88 740 | 99 684 (+10 944) | 17 052 |
+| USB | 85 732 | 97 380 (+11 648) | 19 356 |
+| CAN + eddy probe | 104 136 | 114 420 (+10 284) | 2 316 |
+
+(text + data, `DEFMT_LOG=off ... cargo build-small`, 2026-12-07, built in
+one directory; the `cargo build-fw` images are 99 684 and 114 420.) The estimate
+of section 6 (6 to 10 KiB) was low by about 0.9 KiB on the CAN image. The
+images without the option are byte for byte those of the base, built in the
+same directory.
+
+### 14.5 Deviations from 3.1 and 3.3
+
+* The proposal's "one 7-byte transaction per entry" is kept; the status is
+  one more 2-byte transaction per poll. INT_SOURCE is not read: a full FIFO
+  stands for the Overrun bit (same condition, Rev. 0 p. 12).
+* Added: the read-back of BW_RATE and DATA_FORMAT at configuration, the
+  re-configuration and read-back at every stream start, the stall check,
+  the boot standby write.
+* The option's value is the board resource only (not `spi-bus`/`cs` pins):
+  no board without a declared accelerometer is supported yet.
+
+### 14.6 Hardware tests
+
+Listed in `docs/handoff/ksk-2xzs-slice5.md` with their numbers: DEVID,
+gravity and noise; rate, loss and CAN load at 1600 and 3200 Hz over CAN;
+what waits ahead of a fault and of a thermal report; the toolhead's clock
+model during a stream; tick cost with the task running; the two images'
+size and boot.

@@ -106,7 +106,7 @@ Start with `docs/decisions.md` (what is decided and what is open) and
 | `docs/hardware-test-queue.md` | board notes, common setup, how hwtest beans work |
 | `fw/README.md` | firmware: build tool, images, size budgets, flashing |
 | `docs/*-proposal.md` | accepted designs with "as built" sections: daemon, binaries, firmware build, flash, board mode, step timing, firmware contexts, eddy calibration, G-code offset, motion shaping |
-| `docs/resonance-measurement-proposal.md` | measuring axis resonances for input shaping: ringing tower and ruler formula, accelerometer (ADXL345 over SPI) sweep and analysis: accepted; slices 1a, 1b, 2 and 3 are built on the simulator (the ringing tower macros and host support; the analysis library, tested on synthetic data; the accelerometer wire, host client and simulated ADXL345), the excitation and measurement run, the chip firmware and the web section are not built |
+| `docs/resonance-measurement-proposal.md` | measuring axis resonances for input shaping: ringing tower and ruler formula, accelerometer (ADXL345 over SPI) sweep and analysis: accepted; slices 1a, 1b, 2 and 3 are built on the simulator (the ringing tower macros and host support; the analysis library, tested on synthetic data; the accelerometer wire, host client and simulated ADXL345); slice 5, the STM32G0 firmware that reads the ADXL345 (EBB36), is built and never run on hardware; the excitation and measurement run and the web section are not built |
 | `docs/bed-probing-proposal.md` | one "bed height at a point" measurement for both probe kinds (probe-at, bed mesh, Z tilt, later QGL) and Z tilt with the eddy probe: both slices built on the simulator, not run on hardware |
 | `docs/eddy-travel-guard-proposal.md` | the eddy coil watched during probing travel: a triggered X/Y move stops before the bed gets too close (relayed stop, stopping distance, position kept, config, slices): proposal, decisions open; slices 1 to 3 built on the simulator on its recommendations (guarded X/Y travel of every eddy bed measurement, its Z descent and eddy Z homing's move to `xy-position`; `probing { guard-height; guard-slope }`, default 2.5 %; Z tilt's racking clearance dropped where the guard covers the racking, its correction move bounded by its own rule) |
 | `docs/api-object-model-proposal.md` | the remote API's object model: objects per configured thing, discovery and schema, subscriptions with deltas, one model for pages, extensions, macros and generic clients (design accepted 2026-12-06, not built; revisits daemon decision 3) |
@@ -266,6 +266,9 @@ cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main -
   && cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --print >/dev/null \
   && cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device eddy --print >/dev/null \
   && cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --print >/dev/null
+# the accelerometer option (no real config declares one yet)
+cargo build-fw btt-ebb36-v1.2 --board --config-node 'accelerometer "a" from="main:ADXL345"' --print \
+  | grep -q 'accelerometer "ADXL345"'
 # the flash plan (dry run: touches no board, runs no probe-rs)
 cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash --flash-method probe-rs --print >/dev/null \
   && cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash --print | grep -q 'method        katapult' \
@@ -288,6 +291,8 @@ chip family and profile, fmt, fw-support tests:
   && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small \
   && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small \
   && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_EDDY_PROBE=I2C.3,I2C.4 cargo build-small \
+  && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_EDDY_PROBE=I2C.3,I2C.4 KISEKI_ACCELEROMETER=ADXL345 cargo build-small \
+  && ./check-tick-code.sh target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32 \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo build-h7 \
   && KISEKI_STEP_OUTPUT=timed KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream \
@@ -295,6 +300,7 @@ chip family and profile, fmt, fw-support tests:
   && KISEKI_STEP_OUTPUT=timed cargo build --release && ./check-tick-code.sh \
   && cargo clippy --release \
   && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
+  && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_ACCELEROMETER=ADXL345 cargo clippy-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo clippy-h7 \
   && cargo build-rp && (cd .. && cargo run -q -p kiseki-uf2 -- \
