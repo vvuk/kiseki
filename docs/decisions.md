@@ -209,6 +209,12 @@ history at revision `d90c92ab`.
   refused at commit time faults the machine (user, 2026-11-27).
 - Aborting a heat wait ends it with every target at 0 and the machine
   Ready, no fault (user, 2026-11-27).
+- "All heaters off" (`heater.off_all`) is a convenience, not a safety stop
+  (the emergency stop is), and works only while the printer is idle; it
+  does not look ahead in the queue. Sent while the printer is not idle it
+  is refused (an error, not a fault). One queued while idle that finds the
+  printer not idle when it runs faults the machine then (user,
+  2026-12-07).
 - A thermal fuse or hardware cut-off is required for unattended printing;
   the software does not enforce it (user).
 - A fan that cools a sensor (`cool`) never faults for failing to cool

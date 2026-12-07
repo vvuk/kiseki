@@ -30,6 +30,19 @@ keeps the store's immutable `Objects` look in `$state.raw` and reads
 `objs.get<HeaterObj>('heaters.bed')` or `objs.members<FanObj>('fans')`.
 The daemon has no `state` topic any more; `state.get` remains.
 
+The control page's buttons send one request per click and never re-send
+one (`src/lib/control/view.svelte.ts`); which are enabled follows the
+daemon's `summary` (`src/lib/control/controls.ts`, the table of
+`docs/daemon-front-door-proposal.md` section 5) and the daemon's refusal
+is shown in the banner. Jog (`machine.jog`, one at a time: disabled
+while one runs), per-axis home, heater targets and all off
+(`heater.set_target`, `heater.off_all`; all off enabled only while the
+printer is idle, `allOffBlocked`, with the reason as its tooltip), a slider per fan whose `rule` is null (`fan.set`; put back
+on the fan's duty after a refusal), the macros of `macros.list` that are
+visible (`src/lib/control/Macros.svelte`: a form for the parameters, run
+as a `gcode.run` line built by `macroLine`) and a download link per file
+(`GET /api/files/NAME`; the login cookie goes with it).
+
 ## Build (what `kiseki-monitor --web` and `kiseki-printer` serve)
 
 ```sh
@@ -89,7 +102,8 @@ set of methods differ. After a Rust change:
 (`src/lib/api/objects.test.ts`: snapshot then deltas, null fields, the full
 active-toolhead delta, added and removed ids, a new generation, merged
 wants, reconnect; pages' tests answer through `objects-testkit.ts`), the
-control page's state and the
+control page's state, its typed requests and its enable rules
+(`src/lib/control/controls.test.ts`: per summary, the macro call line), the
 eddy calibration's steps and request rules (`src/lib/calibration/eddy.test.ts`:
 one request per click, the step from `calibration.eddy`, nothing re-sent after a
 reconnect) against a fake socket, and `EddyProbe.test.ts` mounts the

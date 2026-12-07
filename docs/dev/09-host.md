@@ -434,11 +434,50 @@ per daemon session, separate from `G92`. The G-code layer adds it to every
 move target, before bed-mesh compensation
 ([`docs/gcode-offset-proposal.md`](../gcode-offset-proposal.md)).
 
+**Control page methods** (`core.rs`, `jog`, `typed_line`,
+`inject_typed`, `off_all_not_idle`, `Command::off_all`). `machine.jog` is queued and runs on the
+command thread: the queued pose plus the distances, one
+`Machine::queue_move` (which refuses an unhomed axis, a target outside the
+limits and a cold extrusion, queueing nothing), then `wait_idle`. It goes
+around the console interpreter, so the console's `G90`/`G91`, its G-code
+E and its offset bookkeeping are untouched and no G-code offset applies.
+`heater.set_target` and `fan.set` take the console route: queued when no
+job runs (through the interpreter's `SET_HEATER_TEMPERATURE` and `SET_FAN`
+commands), and while a job prints or is paused given to its runner as that
+console line, built only from a configured name after a range check, and
+answered to the caller alone (not on the `console` topic).
+`heater.off_all` is a convenience, not a safety stop (`estop` is; user
+decision 2026-12-07): queued, so heater changes queued before it run first,
+and taken at intake only while the printer is idle (`off_all_not_idle`,
+reading daemon state only, never the machine lock): summary `idle` (a
+machine as last seen Connected, Configured or Ready, no job printing,
+paused, starting or cancelling), no emergency stop latched, no eddy
+calibration session, and nothing running on the command thread. A command
+counts as ended once the command thread has answered it (`Shared::respond`
+clears `running_req` for that thread's answer only, not for another
+request that reuses the id), so a call sent right after an answer is not refused for the
+instant before the command thread clears `running`. Refused otherwise
+(`state`, with the reason; faulted and latched included: the fault turned
+every heater off). On the command thread (`Command::off_all`) the printer
+is checked again: no job, a machine Connected, Configured or Ready, no
+latch, no eddy session (a command queued before it may have opened one);
+not idle, the machine is faulted with the reason through `Machine::halt`,
+which turns every heater off as every fault does; already faulted, answered
+`fault`. Idle: `Machine::turn_off_heaters`. Test hook
+`DaemonHandle::hold_commands` (feature `test-hooks`) lines commands up in
+the queue with nothing running, `hold_after_command` holds the command
+thread between an answer and the command's end ([`docs/daemon-front-door-proposal.md`](../daemon-front-door-proposal.md)
+section 14).
+
 ### Files and the job journal
 
 Uploads (`PUT /api/files/NAME` on the TCP port) run on the server's
 connection threads. A file is written under a temporary name, synced and
 renamed. Uploads and deletes are refused for the file of the running job.
+`GET /api/files/NAME` (and `HEAD`) answers a listed G-code file as an
+attachment, streamed from the opened handle (`files::open_download`:
+regular file, not a symbolic link, the same inode as looked at), with the
+upload's `Origin` rule.
 
 The command thread records the job at its start, on state and layer
 changes and at its end. It hands the record to the journal writer and

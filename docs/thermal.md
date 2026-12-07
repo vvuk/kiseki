@@ -1047,6 +1047,12 @@ Simulated hotend: gain 607 (true 597), τ 231 s (224), dead time 1.8 s
   (`queue_temperature`, M104/M140 in a stream) is dropped when its print
   time comes, so an earlier line cannot reheat; a later set heats again.
   Every heaters-off (faults, shutdown, aborted heat waits) advances it too.
+* The daemon's `heater.off_all` is `turn_off_heaters` run by the command
+  queue in order, taken only while the printer is idle: a convenience, not
+  a safety stop (the emergency stop is; user decision 2026-12-07). One that
+  finds the printer not idle when it runs faults the machine, which turns
+  every heater off ([`docs/dev/09-host.md`](dev/09-host.md), "Control page
+  methods").
 * `wait_temperature_range(TemperatureSource, minimum, maximum, timeout)`
   and its nonblocking form `begin_temperature_range` /
   `poll_temperature_range`: a read-only wait for one source (a standalone

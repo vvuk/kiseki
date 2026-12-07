@@ -571,10 +571,52 @@ Things to know:
 ## The web pages
 
 `http://127.0.0.1:8780/#/control` shows the printer's state, position,
-heaters and fans, and has controls for enabling, homing, recovering and
-the emergency stop. It also has the shared console, the Files panel, the
-job with pause, resume and cancel, the live G-code offset with Z buttons,
-and the event log. The page reconnects by itself.
+heaters and fans, and has controls for enabling, homing (all axes or one),
+recovering and the emergency stop. It also has the shared console, the
+Files panel (print, download, delete, upload), the job with pause, resume
+and cancel, the live G-code offset with Z buttons, and the event log. The
+page reconnects by itself.
+
+* **Jog** moves one axis by the chosen step (0.1, 1, 10 or 50 mm) at
+  20 mm/s, in machine coordinates: the G-code offset does not apply and the
+  console's `G90`/`G91` stays as it was. Only homed axes move, and only
+  inside the configured limits: a jog that would leave them is refused and
+  nothing moves. Extrude and Retract move the filament by 1, 5 or 10 mm at
+  2 mm/s, and only when the hotend is hot enough. Jogging is refused while
+  a job prints or is paused. The jog buttons wait for the running jog to
+  end before they take another click. To stop a jog part way, press the
+  emergency stop or use `machine.abort`: both fault the machine (recover
+  afterwards), so prefer small steps to stopping a long one.
+* **Heaters**: type a target and press Set, or Off. A target above the
+  heater's `max-target` is refused. "All heaters off" sets every target
+  to 0, and only works when the printer is idle: no job printing or
+  paused, nothing running (no homing, probing, Z tilt, mesh, heater
+  calibration, console command), no eddy calibration session, not
+  faulted. Otherwise it is disabled and its tooltip says why. It is a
+  convenience, not a safety stop: in an emergency use the emergency stop.
+* **Fans**: a slider for each fan you set by hand. A fan driven by a
+  `with-motors` or `cool` rule shows the rule instead.
+* **Macros**: one button per macro that is not hidden. A macro with
+  parameters opens a small form first. It runs as a console line, so it
+  shows in the console.
+
+Which controls are enabled follows the daemon's state:
+
+| control | idle | printing or paused | faulted (also after an emergency stop) | no device, config error, connecting, shut down |
+|---|---|---|---|---|
+| jog, home | yes | no | no | no |
+| heater target, fan | yes | yes: given to the job | no | no |
+| all heaters off | only when nothing runs | no | no (a fault already turned every heater off) | no |
+| print | yes | no | no | no |
+| macros | yes | yes; the job refuses one not allowed during a print | no | no |
+| emergency stop | always | always | always | always |
+
+During a print a heater or fan change is handled like the console line
+`SET_HEATER_TEMPERATURE` or `SET_FAN`: at once, and a hotend target below
+the extrusion minimum is refused while printing (pause first). "All
+heaters off" is not available during a print, paused or not: use Off on
+each heater, cancel the job, or, in an emergency, the emergency stop. A
+refusal is shown in the banner at the top.
 
 While a job with labelled objects runs or is paused, the Objects panel
 shows the bed from above with each object's outline, or a dot at its
@@ -1045,6 +1087,29 @@ shell, one JSON document per line for `watch`:
 kiseki-cli model watch heaters.bed:temp,target | jq -c '.changed // .objects'
 ```
 
+Besides `gcode.run`, a few typed methods do what the control page's
+buttons do, without the console's parsing or its shared `G90`/`G91` state:
+
+| method | params | does |
+|---|---|---|
+| `machine.jog` | `x`, `y`, `z`, `e` (mm, relative), `speed` (mm/s) | one move in machine coordinates; homed axes, inside the limits, E only when hot; refused during a job |
+| `heater.set_target` | `heater`, `target` (°C) | as `SET_HEATER_TEMPERATURE`; above `max-target` refused |
+| `heater.off_all` | none | as `TURN_OFF_HEATERS`, only while the printer is idle (no job, nothing running, no eddy calibration session, not faulted): refused otherwise. Queued, so heater changes queued before it run first. Should it find the printer not idle when its turn comes (a command queued before it opened an eddy calibration session), the machine is faulted, which turns every heater off. Not a safety stop: that is `estop` |
+| `fan.set` | `fan`, `duty` (0 to 1) | as `SET_FAN`; a fan with a `with-motors` or `cool` rule is refused |
+
+```text
+> {"id":4,"method":"machine.jog","params":{"z":-0.1}}
+{"id":4,"result":{"output":[],"machine":"ready (motors enabled)"},"seq":431}
+```
+
+A G-code file of the directory downloads with
+`GET /api/files/NAME` on the TCP port (with the token where one is
+required):
+
+```sh
+curl -OJ http://127.0.0.1:8780/api/files/benchy.gcode
+```
+
 The control page, the calibration page, `kiseki-cli` and
 `kiseki-printer run` read these objects. `state.get` still answers the
 whole state document at once; there is no `state` topic any more
@@ -1060,7 +1125,6 @@ The API is not stable yet (`"api":0`). The message types are defined in
 * Pause does not park, retract or lift the toolhead.
 * A job cannot be resumed after a fault or a power loss.
 * There is no filament change and no support for more than one tool.
-* Heaters other than `hotend` and `bed` cannot be set from G-code.
 * The bed mesh has no rapid eddy scan, and the probe has no temperature
   compensation.
 * The [accelerometer measurement](#measuring-resonances) works on the

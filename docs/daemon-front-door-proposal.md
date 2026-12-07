@@ -3,9 +3,9 @@
 Status: **design accepted**; the token (section 3, slice 4 of section 9,
 ksk-a8pp) is built on the simulator and the in-process servers (section
 12), the monitor proxy (section 4, slice 5, ksk-nqme) on in-process
-servers with a stub and the real monitor's web server (section 13); the
-control page gaps are not built (feature ksk-htax, daemon slice 4, epic
-ksk-a7ay). Decisions 7 and 8 were DECIDED by the user on
+servers with a stub and the real monitor's web server (section 13), and
+the control page gaps (section 5, slice 6, ksk-rzgh) built on the
+simulator (section 14). Decisions 7 and 8 were DECIDED by the user on
 2026-12-06 (section 10); everything else here is PROPOSED. The main subject of slice 4 is the remote API object
 model, in [api-object-model-proposal.md](api-object-model-proposal.md);
 this document covers the rest of the slice and comes after it in the
@@ -143,7 +143,8 @@ shown, as today):
 | control | idle | printing / paused | faulted | estop latched | no-device, config-error, connecting |
 |---|---|---|---|---|---|
 | jog, home | yes (homed axes for jog) | no (moves are refused during a job; jogging while paused: OPEN) | no | no | no |
-| heater target, all off, fan | yes | yes, through the console injection path (the allow-list already takes heater and fan changes) | all off only | all off only (the machine has already turned heaters off) | no |
+| heater target, fan | yes | yes, through the console injection path (the allow-list already takes heater and fan changes) | no | no | no |
+| all off | idle only: nothing running, no eddy calibration session (as built, user decision 2026-12-07; section 14) | no | no (a fault turns every heater off) | no | no |
 | files: upload, delete | yes | yes, not the running job's file (existing rule) | yes | yes | yes |
 | print | yes | no | no | no | no |
 | macros | yes | refused unless the macro is on the allow-list (existing rule) | no | no | no |
@@ -178,7 +179,7 @@ shown, as today):
   inside limits, outside (refused, nothing moved), unhomed axis
   refused, the console's G90/G91 state unchanged after a jog;
   `heater.set_target` above `max_target` refused, during a print taken
-  through the injection path; `fan.set`; `heater.off_all` while faulted.
+  through the injection path; `fan.set`; `heater.off_all` only while idle.
 * **`web/`** (vitest): login flow (`/api/auth` then login, `401`
   handling), the control enable rules per summary, the Monitor page's
   `502` banner.
@@ -381,3 +382,70 @@ Not tested: the 30 s and 90 s values themselves (the tests shorten
 both); a failed start of the pipe's second thread; the banner in a
 browser; a proxied feed on the Pi under load and the example unit under
 systemd (hwtest 312).
+
+## 14. As built: the control page gaps (2026-12-07, ksk-rzgh)
+
+Code: `crates/kiseki-api` (`JogParams`, `HeaterSetTargetParams`,
+`FanSetParams`, `JOG_SPEED`, `JOG_E_SPEED`, the four calls, `FanObj::rule`,
+the methods per kind), `crates/kiseki-printer/src/core.rs` (`jog`,
+`typed_line`, `inject_typed`, `off_all_not_idle`, `Command::off_all`, the
+test hook `DaemonHandle::hold_commands`),
+`crates/kiseki-printer/src/files.rs` (`open_download`,
+`content_disposition`), `crates/kiseki-printer/src/server.rs` (`download`,
+one branch in the request routing), `crates/kiseki-printer/src/model.rs`
+(the fan's rule, `FanConfig::bound`), `web/src/lib/control/controls.ts`, `Macros.svelte`,
+`view.svelte.ts`, `web/src/routes/Control.svelte`. User guide:
+[user/06-running-kiseki.md](user/06-running-kiseki.md) "The web pages" and
+"Scripting".
+
+As section 5, with these details:
+
+| aspect | as built |
+|---|---|
+| `machine.jog {x?, y?, z?, e?, speed?}` | queued; at least one distance; unknown fields refused. The queued pose plus the distances as one `Machine::queue_move`, then the motion runs to its end. Machine coordinates: no G-code offset; the console interpreter is not used, so its `G90`/`G91`, `M82`/`M83`, G-code E and offset bookkeeping are unchanged. The machine refuses (nothing queued) an unhomed axis, an end outside `position-min`/`position-max`, a cold extrusion, a machine not Ready (motors released), X/Y during an eddy calibration session. Speed: `speed` mm/s, default 20 mm/s along the path (`JOG_SPEED`), 2 mm/s filament for an extruder-only jog (`JOG_E_SPEED`), capped by the configured limits. Refused while a job prints or is paused (the queued rule: `state`). `machine.abort` ends it like `machine.force_move` |
+| jogging while paused | refused (the OPEN point of section 5 taken the smaller way) |
+| `heater.set_target {heater, target}` | queued when no job runs: the interpreter's `SET_HEATER_TEMPERATURE` (the machine refuses above `max-target`, an unknown name). While a job prints or is paused: checked at intake against the config (a configured name, 0 to `max-target`), then given to the job's runner as `SET_HEATER_TEMPERATURE HEATER="<name>" TARGET=<t>`, so the injection rules hold: at once, a hotend below its extrusion minimum refused while printing. Faulted: refused by the command thread; latched: refused at intake |
+| `fan.set {fan, duty}` | the same routes with `SET_FAN FAN="<name>" SPEED=<duty>`; duty 0 to 1; a fan with `with-motors` or `cool` refused by the machine |
+| `heater.off_all` | a convenience, not a safety stop (the emergency stop is), and only while the printer is idle (user decision 2026-12-07; it replaces an earlier design of the same day that applied it at once in every state and cancelled heater changes queued before it). Queued: heater changes queued before it run first, so it wins over them in order. Taken at intake only when idle: summary `idle` (a machine as last seen Connected, Configured or Ready; no job printing, paused, starting (a queued `job.start`) or cancelling), no emergency stop latched, no eddy calibration session open, and nothing running on the command thread (any command: a console line may be a homing, a Z tilt, a mesh or a macro; `machine.home`, `probe.at`, `heater.calibrate`, `resonance.measure`, a jog likewise), a command already answered counting as ended. Commands queued and not started are allowed (in practice the queue holds commands only while one runs, so this matters for the instant around an answer). Otherwise refused `state` with the reason; faulted and latched included ("a fault turns every heater off"). The intake reads daemon state only, never the machine lock, so an `estop` behind it is not delayed. When it runs it checks again (no job, a machine Connected, Configured or Ready, no latch, no eddy session, which a command queued before it may have opened): not idle, the machine is faulted with the reason ("heater.off_all ran while the printer was not idle (...)", `Machine::halt`), which turns every heater off as every fault does, answered `fault`; already faulted: answered `fault`. Idle: `Machine::turn_off_heaters`, `info` event "heater.off_all by client N". A `heater.off_all` behind a queued `job.start` is refused at intake (printing from the `job.start` on), and jobs run on the command thread, so a queued all-off never meets a running job |
+| answers | `OutputResult` for all four; the typed calls given to a job are answered to the caller only, not on the `console` topic |
+| `fans.<name>.rule` | new static field: `with-motors`, `cool` or `null` (set by hand), from `FanConfig::bound` (the rule the machine refuses `set_fan` by); the page shows a slider only for `null` |
+| methods per kind | `machine.jog` on `machine`; `heater.set_target`, `heater.off_all` on `heater`; `fan.set` on `fan` |
+| `GET /api/files/NAME` | also `HEAD`; behind the token like every `/api/` path; the upload's Origin rule (`403`); a listed G-code file only (valid name, G-code extension, regular file, not a symbolic link, the opened handle's inode the one looked at): `400` otherwise, `404` when absent; `200` with `Content-Type: text/plain; charset=utf-8`, `Content-Length`, `Content-Disposition: attachment` (`filename` with an ASCII fallback and `filename*` percent-encoded), `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`; streamed from the handle on the connection's thread (the socket's write timeout bounds a stalled reader). The running job's file may be downloaded |
+| page | Machine panel: Home all and Home X/Y/Z; heater rows with a target field (0 to `max_target`), Set and Off; fan rows with a slider (5 % steps, sent on release; put back on the fan's duty after a refusal) or the rule; All heaters off (enabled only while idle as the page sees it: summary `idle`, `daemon.queue_running` null, no eddy calibration session; the tooltip says why otherwise). Jog buttons disabled while a jog runs (the view also sends no second one). Jog panel: step 0.1/1/10/50 mm, XY pad, Z+/Z−, Extrude/Retract 1/5/10 mm; each axis's buttons only when it is homed. Files: a Download link. Macros panel (only when a visible macro exists): one button per macro, a form for its parameters (numbers and booleans written bare, strings quoted with `\"` and `\\` escaped, a blank optional value left out, a blank required one refused on the page), run as a `gcode.run` line |
+| enable rules | `controls.ts`, the table of section 5: idle everything; printing and paused heater, fan, macros; faulted (an emergency stop latches as faulted) nothing; all off as above (`allOffBlocked`); no device, config error, connecting, shut down nothing; emergency stop always |
+
+Not built here: the monitor proxy (section 4, slice 5, ksk-nqme); a jog
+speed control on the page; a heater-target preset list.
+
+Tests: `crates/kiseki-printer/tests/control_page.rs` (virtual time):
+jog refused unhomed and with no distance, moves by the distances once
+homed, refused outside the limits (Z below 0, X past its maximum with a
+valid Y) with nothing moved, refused cold on E, the console's `G91` and
+`G90` unchanged around a jog, no G-code offset in a jog;
+`heater.set_target` above `max-target` and an unknown name refused, bed
+and hotend set, `fan.set` and its refusals, `heater.off_all` idle; during
+a print a bed target and a fan taken through the job, a hotend below the
+extrusion minimum refused, above `max-target` refused, all off refused,
+jog refused `state`; after an emergency stop a target and a fan refused,
+all off refused (already off) and every target 0. The idle rule:
+all off refused during a homing (the homing goes on, the target kept,
+taken once idle) and during a heater calibration; refused behind a queued
+`job.start`; queued behind a heater target and a console `M140` it runs
+after them and a target queued after it is taken; queued behind an
+`eddy.start` it finds a session open, faults the machine and every heater
+ends off and undriven; an `estop` right behind a refused all-off during a
+homing is answered as fast as one alone, and one behind a queued all-off
+at once, cancelling it. The intake's max-target message and the jog's
+speed check asserted. `model.rs` unit
+test: the fan rules equal `FanConfig::bound`.
+`crates/kiseki-printer/tests/upload.rs`: the download (content, the
+`Content-Disposition`, `HEAD`, `404`, a `.txt` and a path `400`, a foreign
+Origin `403`). A slow reader is bounded per write (2 s), not in total: a
+token holder trickling downloads can hold up to the server's 64
+connection places (accepted under the section 2 threat model). `files.rs` unit test (the header, the names, a symbolic
+link). Web (vitest): `controls.test.ts` (the enable rules per summary, all off only while idle,
+the macro line, the fan slider's snap-back position), `view.test.ts` (the
+typed requests and their params, one jog at a time, a refusal in the banner, a non-number not sent, a macro as a console
+line, the download URL); the fixture's four methods in `schema-check.ts`.
+Hardware: hwtest 315 (ksk-1qw4), not run.
+
