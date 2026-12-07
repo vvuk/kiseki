@@ -181,7 +181,7 @@ accepted), `motion.position` (queued and now views), `wait.*`
 | `await p.idle()` | `session.call {idle}` -> `wait_idle` | yes |
 | `await p.home(*axes)` | `session.call {home}` | `machine.home` yes (queued, separate command) |
 | `p.toolhead.position`, `p.toolhead.live_position` | `motion.position` | `queued_pose`, `position` yes; wire no |
-| `p.state` (last state document), `await p.state_changed()` | `subscribe state` | yes |
+| `p.state` (last state document), `await p.state_changed()` | `subscribe state` | yes (the `state` topic is retired: use `objects.subscribe` or `state.get`, api-object-model-proposal.md section 9) |
 | `await p.heaters["bed"].set_target(60)` | `heater.set_target` (immediate, refusal answered) | via G-code yes; typed method no |
 | `p.heaters["bed"].target`, `.temp` | state document | yes |
 | `await p.progress(fraction, text)` | `ext.progress` | no |

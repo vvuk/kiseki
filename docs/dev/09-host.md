@@ -6,8 +6,10 @@ one-shot command (`check`, `run`, `exec`), through the same core.
 `kiseki-cli` is the daemon's client. `kiseki-device` is the device-level
 debug tool, which talks to one device without a printer config.
 
-API tokens, extensions and the object model are designed but not built
-([`docs/extensions-and-api.md`](../extensions-and-api.md)).
+API tokens and extensions are designed but not built
+([`docs/extensions-and-api.md`](../extensions-and-api.md)). The object
+model is built ("State and sessions" below), except extensions
+publishing into it.
 
 The reference is [`docs/host-architecture.md`](../host-architecture.md).
 
@@ -392,8 +394,9 @@ of a kind with a fixed set of fields
 The kinds are structs in `kiseki-api` (`objects.rs`); the model is built
 from the publisher's look by one builder per kind (`model.rs`) at least
 every 250 ms and after every command. The typed state document is a view
-of the model (`Model::state_doc`) and goes to the subscribers of the
-`state` topic as before. `objects.get` reads any subset by id and field
+of the model (`Model::state_doc`), answered by `state.get`; there is no
+`state` topic any more (subscribing to it is refused like an unknown
+topic). `objects.get` reads any subset by id and field
 path; `objects.subscribe` sends the full values once and then per
 connection only what changed (topic `objects`), never for diagnostic
 fields alone, and queued before the answer to the command that caused it. The

@@ -146,13 +146,13 @@ fn unix_socket_serves_lines_with_typed_errors() {
     // written, the answer never read): the daemon and the other go on.
     let mut b = Conn::open(&path);
     assert_eq!(b.read()["type"], "hello");
+    // The retired `state` topic is refused like an unknown one.
     let r = b.call(r#"{"id":1,"method":"subscribe","params":{"topics":["state"]}}"#);
-    assert_eq!(r["result"]["topics"], json!(["state"]));
-    let n = b.read();
-    assert_eq!(
-        (n["topic"].clone(), n["data"]["summary"].clone()),
-        (json!("state"), json!("config-error"))
+    assert_eq!(r["error"]["code"], "bad-request");
+    let r = b.call(
+        r#"{"id":2,"method":"objects.subscribe","params":{"select":{"daemon":["summary"]}}}"#,
     );
+    assert_eq!(r["result"]["objects"]["daemon"]["summary"], "config-error");
     a.send(r#"{"id":6,"method":"state.get"}"#);
     drop(a);
     for i in 0..50 {

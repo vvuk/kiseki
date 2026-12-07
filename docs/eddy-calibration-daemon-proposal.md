@@ -146,6 +146,8 @@ probe):
 | `last_result` | the last accept's report or refusal reason, until the next `start` |
 
 Published at the state topic's rate and at once on every session change.
+(the `state` topic is retired; the `calibration.eddy` and `probes.*`
+objects carry these at the object model's rate, api-object-model-proposal.md section 9)
 Progress during the sweep comes from the callback (3.3), copied into the
 publisher's state, not from a machine read (the lock is held).
 

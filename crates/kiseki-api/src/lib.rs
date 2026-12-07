@@ -12,7 +12,7 @@
 //! request:             {"id":7,"method":"gcode.run","params":{"line":"G28 X"}}
 //! response:            {"id":7,"result":{"output":["..."]}}
 //!                      {"id":7,"error":{"code":"state","message":"printing","summary":"printing"}}
-//! notification:        {"topic":"state","data":{...}}        (no id; only to subscribers)
+//! notification:        {"topic":"event","data":{...}}        (no id; only to subscribers)
 //! ```
 //!
 //! * A request is parsed in two steps ([`RawRequest`], then
@@ -192,13 +192,10 @@ impl std::error::Error for ApiError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Topic {
-    /// The whole [`StateDoc`]: at most 4 per second, and at once on a
-    /// summary or job state change. Sent once on subscribing.
-    State,
     /// [`Event`]s; the kept ones (500 at most) are replayed on subscribing.
     Event,
     /// [`ConsoleEntry`]: every `gcode.run` line from any client with its
-    /// output.
+    /// output; the kept ones (200 at most) are replayed on subscribing.
     Console,
     /// [`JobStatus`] at the job's status interval while a job exists.
     Job,
@@ -208,13 +205,7 @@ pub enum Topic {
 }
 
 /// Every topic.
-pub const TOPICS: [Topic; 5] = [
-    Topic::State,
-    Topic::Event,
-    Topic::Console,
-    Topic::Job,
-    Topic::Objects,
-];
+pub const TOPICS: [Topic; 4] = [Topic::Event, Topic::Console, Topic::Job, Topic::Objects];
 
 /// `subscribe` / `unsubscribe` parameters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -862,8 +853,6 @@ impl Response {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "topic", content = "data", rename_all = "kebab-case")]
 pub enum Notification {
-    /// The state document.
-    State(Box<StateDoc>),
     /// An event.
     Event(Event),
     /// A console line and its output.
@@ -878,7 +867,6 @@ impl Notification {
     /// Its topic.
     pub fn topic(&self) -> Topic {
         match self {
-            Self::State(_) => Topic::State,
             Self::Event(_) => Topic::Event,
             Self::Console(_) => Topic::Console,
             Self::Job(_) => Topic::Job,
@@ -1807,7 +1795,7 @@ pub struct CanBusDiagnostics {
 }
 
 /// Diagnostic figures (`diagnostics`): refreshed with every look at the
-/// machine but never a reason by themselves for a `state` notification
+/// machine but never a reason by themselves for an `objects` delta
 /// (user decision 2026-12-03); `state.get` returns them as of the last
 /// look (`machine_age_s`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1995,7 +1983,7 @@ pub struct QueueState {
     pub pending: u32,
 }
 
-/// The state document (topic `state`, `state.get`).
+/// The state document (`state.get`): a view of the object model.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StateDoc {
     /// What most front ends need.
@@ -2280,6 +2268,10 @@ pub struct ConsoleEntry {
     pub output: Vec<String>,
     /// Why it failed, if it did.
     pub error: Option<ApiError>,
+    /// A replayed (kept) copy whose `line` or `output` was truncated; a
+    /// live entry is always whole.
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 #[cfg(test)]

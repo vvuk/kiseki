@@ -1193,7 +1193,7 @@ fn names_outside_the_schema_are_load_errors_saying_what_exists() {
                 "unknown printer name `printer.heatr.bed.temp`",
                 "heaters.<name>",
                 "toolhead",
-                "objects.list",
+                "`kiseki-cli model list` or the API's `objects.list` lists them",
             ],
         ),
         // Unknown field: the kind's leaves, with a guess.
@@ -1203,7 +1203,7 @@ fn names_outside_the_schema_are_load_errors_saying_what_exists() {
                 "heater `heaters.bed` has no field `tmp`",
                 "did you mean `temp`",
                 "max_target",
-                "objects.schema",
+                "`kiseki-cli model get heaters.bed` or the API's `objects.schema` shows them",
             ],
         ),
         // Unknown collection member.

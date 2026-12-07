@@ -46,7 +46,7 @@ export const ERROR_CODES = [
   'too-large',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
-export const TOPICS = ['state', 'event', 'console', 'job', 'objects'] as const;
+export const TOPICS = ['event', 'console', 'job', 'objects'] as const;
 export type Topic = (typeof TOPICS)[number];
 export const SESSIONS = ['none', 'connecting', 'up', 'closing'] as const;
 export type Session = (typeof SESSIONS)[number];
@@ -393,10 +393,11 @@ export interface ConsoleEntry {
   line: string;
   output: string[];
   error: ApiError | null;
+  /** A copy whose line, output or error was cut to fit a bound. */
+  truncated: boolean;
 }
 
 export type Notification =
-  | { topic: 'state'; data: StateDoc }
   | { topic: 'event'; data: Event }
   | { topic: 'console'; data: ConsoleEntry }
   | { topic: 'job'; data: JobStatus }

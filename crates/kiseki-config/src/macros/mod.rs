@@ -1073,7 +1073,7 @@ fn resolve_state(cfg: &PrinterConfig, p: &[&str]) -> Result<(Expr, Type), String
     let Some(f) = schema.fields.iter().find(|f| f.path == path) else {
         let names: Vec<String> = leaves.iter().map(|l| (*l).to_string()).collect();
         return Err(unknown(format!(
-            "{} `{id}` has no field `{path}`{} (fields: {}; the API's `objects.schema` describes them)",
+            "{} `{id}` has no field `{path}`{} (fields: {}; `kiseki-cli model get {id}` or the API's `objects.schema` shows them)",
             kind.name(),
             dym(&path, &names),
             leaves.join(", ")
@@ -1178,7 +1178,7 @@ fn no_object(ids: &[(String, Kind)], p: &[&str], full: &str) -> String {
     list.push("ext.<extension>".into());
     let names: Vec<String> = ids.iter().map(|(i, _)| i.clone()).collect();
     format!(
-        "unknown printer name `{full}`{} (objects: {}; the API's `objects.list` lists them)",
+        "unknown printer name `{full}`{} (objects: {}; `kiseki-cli model list` or the API's `objects.list` lists them)",
         dym(head, &names),
         list.join(", ")
     )

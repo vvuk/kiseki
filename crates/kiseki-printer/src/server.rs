@@ -73,8 +73,6 @@ in <code>web/</code> (see <code>web/README.md</code>), or pass <code>--static DI
 enum Tag {
     Other,
     Response,
-    /// A `state` notification: a newer one replaces it.
-    State,
     /// An `objects` delta: a newer one is merged into it, unless a
     /// response is queued after it (an answer never precedes the state it
     /// was given in, and the snapshot of an `objects.subscribe` answer
@@ -177,9 +175,13 @@ impl Outbox {
 
 impl Sink for Outbox {
     fn send(&self, m: &Arc<ServerMessage>) {
+        // A closed connection costs nothing, even for a large message:
+        // check `dead` before paying the serialisation below.
+        if self.lock().dead {
+            return;
+        }
         let line = m.to_line();
         let tag = match &**m {
-            ServerMessage::Notification(Notification::State(_)) => Tag::State,
             ServerMessage::Notification(Notification::Objects(d)) => {
                 Tag::Objects(Box::new(d.clone()))
             }
@@ -195,7 +197,6 @@ impl Sink for Outbox {
                 g.responses += 1;
             }
             let queued = match &tag {
-                Tag::State => g.items.iter().position(|(t, _)| matches!(t, Tag::State)),
                 Tag::Objects(_) => {
                     // The last queued delta, if nothing but other
                     // notifications follow it.
@@ -213,11 +214,6 @@ impl Sink for Outbox {
                 _ => None,
             };
             match (queued, tag) {
-                // Only the newest state document is worth sending.
-                (Some(i), Tag::State) => {
-                    g.bytes = g.bytes - g.items[i].1.len() + line.len();
-                    g.items[i].1 = line;
-                }
                 // Deltas merge: later values win, no change is lost.
                 (Some(i), Tag::Objects(later)) => {
                     let merged = match &mut g.items[i].0 {
@@ -1195,21 +1191,7 @@ mod tests {
             UPLOAD_TIME_BASE + Duration::from_secs(kiseki_api::MAX_UPLOAD / UPLOAD_MIN_RATE)
         );
     }
-    use kiseki_api::{Event, Response, StateDoc};
-
-    fn state(t: f64) -> Arc<ServerMessage> {
-        let doc: StateDoc = serde_json::from_value(serde_json::json!({
-            "summary": "idle", "t_s": t,
-            "config": {"ok": true, "file": "", "errors": []},
-            "session": "up", "last_error": null, "machine": null, "machine_age_s": 0.0,
-            "heaters": [], "fans": [], "job": null, "last_job": null,
-            "queue": {"running": null, "pending": 0}, "ext": {}
-        }))
-        .unwrap();
-        Arc::new(ServerMessage::Notification(Notification::State(Box::new(
-            doc,
-        ))))
-    }
+    use kiseki_api::{Event, Response};
 
     fn response(id: u64) -> Arc<ServerMessage> {
         Arc::new(ServerMessage::Response(Response {
@@ -1310,21 +1292,17 @@ mod tests {
     }
 
     /// A client that reads nothing costs the core nothing: sends never
-    /// block, a newer state replaces the queued one, responses and events
-    /// are kept in order, and past the bound the client is dropped.
+    /// block, responses are kept in order, and past the bound the client
+    /// is dropped.
     #[test]
     fn outbox_never_blocks_and_is_bounded() {
         let out = Outbox::default();
         out.send(&response(1));
-        for i in 0..1000 {
-            out.send(&state(f64::from(i)));
-        }
         out.send(&response(2));
         let lines = out.take(Duration::ZERO).unwrap();
-        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[0].contains("\"id\":1"));
-        assert!(lines[1].contains("\"t_s\":999.0"), "{}", lines[1]);
-        assert!(lines[2].contains("\"id\":2"));
+        assert!(lines[1].contains("\"id\":2"));
         assert_eq!(out.backlog(), 0);
         // Events are kept, so a dead reader runs into the bound.
         let ev = Arc::new(ServerMessage::Notification(Notification::Event(Event {

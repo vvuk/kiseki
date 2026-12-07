@@ -24,8 +24,8 @@
 //!   ([`crate::files::store`]), which ask [`DaemonHandle::file_in_use`].
 //! * **publisher** (daemon participant): every [`STATE_INTERVAL`] and on a
 //!   kick, one look at the machine if its lock is free (it never waits for
-//!   it); builds the state document, derives events, hands both to the
-//!   subscribers.
+//!   it); builds the object model and the state document (a view of it),
+//!   derives events, hands each object subscriber its delta.
 //!
 //! The emergency stop is a latch ([`Live::latched`]): see [`intake`]'s
 //! `estop` arm and `docs/daemon-proposal.md`, section 12.
@@ -68,8 +68,8 @@ use std::time::{Duration, Instant};
 /// thread outside a virtual world does not: see [`DaemonHandle::submit`]).
 pub const INTAKE_POLL: Duration = Duration::from_millis(10);
 /// Longest interval between two state documents (the publisher's period),
-/// and the shortest between two `state` notifications that are not a
-/// summary or job state change. The machine part of a document can be
+/// and the shortest default interval between two `objects` deltas that
+/// are not urgent. The machine part of a document can be
 /// older while an operation holds the machine lock (`machine_age_s`).
 pub const STATE_INTERVAL: Duration = Duration::from_millis(250);
 /// Commands that may wait in the queue; one more is refused `busy`.
@@ -79,6 +79,31 @@ pub const QUEUE_BOUND: usize = 64;
 pub const INBOX_BOUND: usize = 256;
 /// Events kept (and replayed to a new `event` subscriber).
 pub const EVENT_LOG: usize = 500;
+/// Console entries kept (and replayed to a new `console` subscriber).
+pub const CONSOLE_LOG: usize = 200;
+/// Bytes of one kept console entry's `line` copy (its `output` is kept to
+/// [`CONSOLE_OUTPUT_KEPT`] lines each at [`CONSOLE_TEXT_KEPT`]). A
+/// client-sized line (up to [`crate::server::MAX_REQUEST`]) is truncated to
+/// this in the kept copy.
+pub const CONSOLE_LINE_KEPT: usize = 4096;
+/// Output lines of one kept console entry.
+pub const CONSOLE_OUTPUT_KEPT: usize = 50;
+/// Bytes one kept output line and one kept `error` message are each cut
+/// to (a character boundary, marked `truncated`), so one long line or
+/// error cannot evict the whole kept log.
+pub const CONSOLE_TEXT_KEPT: usize = 4096;
+/// Serialised bytes the whole kept console log may hold, counted as sent
+/// ([`ServerMessage::to_line`], so an escaped control character costs 6,
+/// not 1): a replay to a new subscriber is at most this plus one framing
+/// byte per entry (≤ [`CONSOLE_LOG`]): 262 144 + 200 = 262 344 bytes, and
+/// with the subscribe response and one objects delta stays well under
+/// [`crate::server::MAX_BACKLOG`] (1 MiB).
+pub const CONSOLE_LOG_BYTES: usize = 256 * 1024;
+/// Serialised bytes one live `console` notification's entry is cut to
+/// (line, output and error trimmed as needed, marked `truncated`), so a
+/// client-sized line cannot close every console subscriber. The caller's
+/// own response stays whole.
+pub const CONSOLE_LIVE_BYTES: usize = 64 * 1024;
 /// Output lines of a finished job kept in `last_job`.
 pub const JOB_OUTPUT_KEPT: usize = 200;
 /// How often [`Daemon::shutdown`] repeats its cancel or abort while a
@@ -446,10 +471,13 @@ struct Snap {
 struct Published {
     doc: Arc<StateDoc>,
     snap: Option<Snap>,
-    /// The document last sent on the `state` topic, and when.
-    sent: Option<(Arc<StateDoc>, Instant)>,
     events: VecDeque<Event>,
     event_seq: u64,
+    /// The last [`CONSOLE_LOG`] console entries, truncated and capped to
+    /// [`CONSOLE_LOG_BYTES`] total (the live notification is whole).
+    console: VecDeque<Arc<ConsoleEntry>>,
+    /// `line` + `output` + `error` bytes of what `console` holds.
+    console_bytes: usize,
     console_seq: u64,
     /// The object model the document is a view of.
     built: Arc<Built>,
@@ -510,11 +538,6 @@ struct Shared {
     /// The sequence number of the last model whose deltas are queued:
     /// what a response carries.
     model_seq: AtomicU64,
-    /// Test hook: the first difference between the state document as a
-    /// view of the model and the one assembled directly (the oracle of
-    /// slice OM1).
-    #[cfg(feature = "test-hooks")]
-    doc_oracle: Mutex<(u64, Option<String>)>,
     /// A signal stop is in the inbox and not yet taken: repeated signals
     /// before the intake runs it add nothing.
     signal_estop: AtomicBool,
@@ -840,32 +863,35 @@ impl Shared {
         self.summary_of(&lock(&self.live), state.as_ref())
     }
 
-    /// What the daemon itself knows for the model, read now: session, job,
-    /// queue, config, latch, the eddy calibration state from the look.
-    fn daemon_part(&self, snap: Option<&Snap>) -> model::DaemonPart {
-        let (session, summary, job, last_job, last_error, estop_latched) = {
+    /// The `daemon` object read now, with what `with` reads under the same
+    /// `live` lock: the summary (from `machine`, the machine state as the
+    /// caller saw it), session, last error and latch under `live`; then,
+    /// with `live` released, the queue. The one build of the object for
+    /// the publisher ([`Shared::daemon_part`]) and a macro's fresh read
+    /// ([`daemon_object`]): the two never differ in how a field is made.
+    fn daemon_obj<T>(
+        &self,
+        machine: Option<&State>,
+        with: impl FnOnce(&Live) -> T,
+    ) -> (objects::DaemonObj, T) {
+        let (summary, session, last_error, estop_latched, t) = {
             let l = lock(&self.live);
             (
+                self.summary_of(&l, machine),
                 l.session,
-                self.summary_of(&l, snap.map(|s| &s.status.state)),
-                l.job.as_ref().map(|h| {
-                    convert::job_status_summary(&h.status(), &h.object_summary(), l.job_id.clone())
-                }),
-                l.last_job.clone(),
                 match (&l.last_error, &l.latch_file_error) {
                     (Some(a), Some(b)) => Some(format!("{a}; {b}")),
                     (a, b) => a.clone().or_else(|| b.clone()),
                 },
                 l.latched,
+                with(&l),
             )
         };
         let (queue_running, queue_pending) = {
             let q = self.queue.lock();
             (q.running.map(String::from), q.items.len() as u32)
         };
-        let busy = queue_running.is_some();
-        let eddy = snap.and_then(|s| self.eddy_doc(s, busy));
-        model::DaemonPart {
+        let o = objects::DaemonObj {
             summary,
             session,
             last_error,
@@ -875,6 +901,25 @@ impl Shared {
             instance: self.hello.instance.clone(),
             version: self.hello.daemon.clone(),
             started_wall: self.started_wall,
+        };
+        (o, t)
+    }
+
+    /// What the daemon itself knows for the model, read now: session, job,
+    /// queue, config, latch, the eddy calibration state from the look.
+    fn daemon_part(&self, snap: Option<&Snap>) -> model::DaemonPart {
+        let (daemon, (job, last_job)) = self.daemon_obj(snap.map(|s| &s.status.state), |l| {
+            (
+                l.job.as_ref().map(|h| {
+                    convert::job_status_summary(&h.status(), &h.object_summary(), l.job_id.clone())
+                }),
+                l.last_job.clone(),
+            )
+        });
+        let busy = daemon.queue_running.is_some();
+        let eddy = snap.and_then(|s| self.eddy_doc(s, busy));
+        model::DaemonPart {
+            daemon,
             config: lock(&self.config).clone(),
             job,
             last_job,
@@ -942,57 +987,6 @@ impl Shared {
         let objs = self.build_objects(None, &d, self.clock.now());
         // `store_model` sets `model_seq` too.
         let _b = self.store_model(objs);
-    }
-
-    /// The state document assembled directly from the look and the
-    /// daemon's reads, as before the object model: the oracle the view of
-    /// the model is checked against (test hook).
-    #[cfg(feature = "test-hooks")]
-    fn doc_direct(
-        &self,
-        snap: Option<&Snap>,
-        d: &model::DaemonPart,
-        t_s: f64,
-        now: Instant,
-    ) -> StateDoc {
-        let diagnostics = snap.map(|s| convert::diagnostics(&s.status, s.sim));
-        let (machine, heaters, fans, sensors, leds, machine_age_s) = match snap {
-            Some(s) => (
-                Some(kiseki_api::MachineState {
-                    lock_hold_max_s: s.lock_hold.as_secs_f64(),
-                    ..convert::machine_state(&s.status)
-                }),
-                s.status.heaters.iter().map(convert::heater).collect(),
-                s.fans.iter().map(convert::fan).collect(),
-                s.status.sensors.iter().map(convert::sensor).collect(),
-                convert::leds(&s.status),
-                now.saturating_duration_since(s.at).as_secs_f64(),
-            ),
-            None => (None, Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0.0),
-        };
-        StateDoc {
-            summary: d.summary,
-            t_s,
-            config: d.config.clone(),
-            session: d.session,
-            last_error: d.last_error.clone(),
-            machine,
-            machine_age_s,
-            heaters,
-            fans,
-            sensors,
-            leds,
-            job: d.job.clone(),
-            last_job: d.last_job.clone(),
-            queue: QueueState {
-                running: d.queue_running.clone(),
-                pending: d.queue_pending,
-            },
-            ext: BTreeMap::new(),
-            eddy: d.eddy.clone(),
-            gcode_offset: convert::gcode_offset(d.gcode_offset),
-            diagnostics,
-        }
     }
 
     /// The `eddy` object from a look at the machine. A session the daemon
@@ -1063,10 +1057,8 @@ impl Shared {
     }
 
     /// Look at the machine, build the object model and the state document
-    /// (a view of it), store both, derive events from what changed, send
-    /// the document to the `state` subscribers (at once on a summary or
-    /// job state change, else at most every [`STATE_INTERVAL`]) and each
-    /// object subscriber its delta.
+    /// (a view of it, for `state.get`), store both, derive events from what
+    /// changed and send each object subscriber its delta.
     ///
     /// `wait`: wait for the machine lock (the command thread after its own
     /// operation, the intake after a halt). Without it the look is taken
@@ -1131,36 +1123,7 @@ impl Shared {
         let t_s = self.t_s();
         let built = self.store_model(self.build_objects(snap.as_ref(), &d, now));
         let doc = Arc::new(built.model.state_doc(t_s));
-        #[cfg(feature = "test-hooks")]
-        {
-            let direct = self.doc_direct(snap.as_ref(), &d, t_s, now);
-            if direct != *doc {
-                let mut o = lock(&self.doc_oracle);
-                o.0 += 1;
-                if o.1.is_none() {
-                    o.1 = Some(format!("view {doc:?}\n!= direct {direct:?}"));
-                }
-            }
-        }
-        let (prev, send) = {
-            let mut p = lock(&self.published);
-            let prev = std::mem::replace(&mut p.doc, doc.clone());
-            let now = self.clock.now();
-            let send = match &p.sent {
-                None => true,
-                Some((s, at)) => {
-                    let job_state = |d: &StateDoc| d.job.as_ref().map(|j| j.state.clone());
-                    s.summary != doc.summary
-                        || job_state(s) != job_state(&doc)
-                        || (now.saturating_duration_since(*at) >= STATE_INTERVAL
-                            && !same_but_time(s, &doc))
-                }
-            };
-            if send {
-                p.sent = Some((doc.clone(), now));
-            }
-            (prev, send)
-        };
+        let prev = std::mem::replace(&mut lock(&self.published).doc, doc.clone());
         let fault = |d: &StateDoc| {
             d.machine
                 .as_ref()
@@ -1175,9 +1138,6 @@ impl Shared {
                 Level::Info,
                 format!("state: {} -> {}", prev.summary, doc.summary),
             );
-        }
-        if send {
-            self.notify(Notification::State(Box::new((*doc).clone())));
         }
         self.push_objects(&built, force);
         doc
@@ -1194,18 +1154,6 @@ impl Shared {
     fn estopped_since(&self, seq: u64) -> bool {
         lock(&self.live).estop_seq != seq
     }
-}
-
-fn same_but_time(a: &StateDoc, b: &StateDoc) -> bool {
-    let strip = |d: &StateDoc| StateDoc {
-        t_s: 0.0,
-        machine_age_s: 0.0,
-        // Diagnostics alone never make a notification (user decision
-        // 2026-12-03): a clock figure or a step count is not a change.
-        diagnostics: None,
-        ..d.clone()
-    };
-    strip(a) == strip(b)
 }
 
 fn to_value<T: serde::Serialize>(v: &T) -> Result<Value, ApiError> {
@@ -1399,9 +1347,10 @@ impl Daemon {
             published: Mutex::new(Published {
                 doc: Arc::new(first),
                 snap: None,
-                sent: None,
                 events: VecDeque::new(),
                 event_seq: 0,
+                console: VecDeque::new(),
+                console_bytes: 0,
                 console_seq: 0,
                 built: Arc::new(Built {
                     model: Model::default(),
@@ -1416,8 +1365,6 @@ impl Daemon {
             files_list: Mutex::new(None),
             started_wall,
             model_seq: AtomicU64::new(0),
-            #[cfg(feature = "test-hooks")]
-            doc_oracle: Mutex::new((0, None)),
             signal_estop: AtomicBool::new(false),
             signal_reload: AtomicBool::new(false),
             signal_refusal_ms: AtomicU64::new(0),
@@ -2045,14 +1992,6 @@ impl DaemonHandle {
         if s.clock.can_block() {
             s.files.notify_all();
         }
-    }
-
-    /// Test hook: how often the state document as a view of the object
-    /// model differed from the one assembled directly, and the first
-    /// difference.
-    #[cfg(feature = "test-hooks")]
-    pub fn doc_oracle(&self) -> (u64, Option<String>) {
-        lock(&self.shared.doc_oracle).clone()
     }
 
     /// Connected clients.
@@ -2848,7 +2787,6 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             let send = |n| sink.send(&Arc::new(ServerMessage::Notification(n)));
             for t in new {
                 match t {
-                    Topic::State => send(Notification::State(Box::new((*s.doc()).clone()))),
                     Topic::Event => {
                         let evs: Vec<Event> = lock(&s.published).events.iter().cloned().collect();
                         evs.into_iter().for_each(|e| send(Notification::Event(e)));
@@ -2862,7 +2800,16 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                             send(Notification::Job(convert::job_status(&j, jid)));
                         }
                     }
-                    Topic::Console | Topic::Objects => {}
+                    Topic::Console => {
+                        // The snapshot under `published` copies pointers, not
+                        // text; the (bounded) text is cloned only as each
+                        // entry is sent below.
+                        let es: Vec<Arc<ConsoleEntry>> =
+                            lock(&s.published).console.iter().cloned().collect();
+                        es.into_iter()
+                            .for_each(|e| send(Notification::Console((*e).clone())));
+                    }
+                    Topic::Objects => {}
                 }
             }
         }
@@ -3376,43 +3323,187 @@ fn console_answer(
         Ok(o) => (o.output.clone(), None),
         Err(e) => (Vec::new(), Some(e.clone())),
     };
+    console_entry(s, client, line, output, error);
+    s.respond(client, Some(id), r.and_then(|o| to_value(&o)));
+}
+
+/// One entry on the `console` topic, numbered and kept for a later
+/// subscriber's replay (the last [`CONSOLE_LOG`]).
+fn console_entry(
+    s: &Shared,
+    client: ClientId,
+    line: String,
+    output: Vec<String>,
+    error: Option<ApiError>,
+) {
     let entry = {
         let mut pb = lock(&s.published);
         pb.console_seq += 1;
-        ConsoleEntry {
-            seq: pb.console_seq,
-            t_s: s.t_s(),
-            client: client.0,
-            line,
-            output,
-            error,
+        let seq = pb.console_seq;
+        let t_s = s.t_s();
+        // The kept (replayed) copy is tightly bounded and counted at its
+        // serialised width; the live copy below is bounded per entry so
+        // one huge line cannot close every console subscriber.
+        let kept = Arc::new(bounded_console(
+            seq,
+            t_s,
+            client.0,
+            &line,
+            &output,
+            error.clone(),
+        ));
+        pb.console_bytes += console_size(&kept);
+        pb.console.push_back(kept);
+        while pb.console.len() > CONSOLE_LOG || pb.console_bytes > CONSOLE_LOG_BYTES {
+            if let Some(old) = pb.console.pop_front() {
+                pb.console_bytes = pb.console_bytes.saturating_sub(console_size(&old));
+            }
         }
+        bounded_live(seq, t_s, client.0, &line, &output, error)
     };
     s.notify(Notification::Console(entry));
-    s.respond(client, Some(id), r.and_then(|o| to_value(&o)));
+}
+
+/// One kept console entry: the line truncated to [`CONSOLE_LINE_KEPT`]
+/// bytes, the output to [`CONSOLE_OUTPUT_KEPT`] lines each truncated to
+/// [`CONSOLE_TEXT_KEPT`], the `error` text to [`CONSOLE_TEXT_KEPT`], with
+/// `truncated` marking any cut so a client can show it.
+fn bounded_console(
+    seq: u64,
+    t_s: f64,
+    client: u64,
+    line: &str,
+    output: &[String],
+    error: Option<ApiError>,
+) -> ConsoleEntry {
+    let (line, mut cut) = bounded_str(line, CONSOLE_LINE_KEPT);
+    cut |= output.len() > CONSOLE_OUTPUT_KEPT;
+    let output: Vec<String> = output
+        .iter()
+        .take(CONSOLE_OUTPUT_KEPT)
+        .map(|o| {
+            let (s, c) = bounded_str(o, CONSOLE_TEXT_KEPT);
+            cut |= c;
+            s
+        })
+        .collect();
+    let error = error.map(|e| {
+        let (message, c) = bounded_str(&e.message, CONSOLE_TEXT_KEPT);
+        cut |= c;
+        ApiError { message, ..e }
+    });
+    ConsoleEntry {
+        seq,
+        t_s,
+        client,
+        line,
+        output,
+        error,
+        truncated: cut,
+    }
+}
+
+/// The retained bytes of a kept console entry as sent: the serialised
+/// notification line, so escaped characters count at their wire width and
+/// the replay's bytes are bounded whatever the characters.
+fn console_size(e: &ConsoleEntry) -> usize {
+    ServerMessage::Notification(Notification::Console(e.clone()))
+        .to_line()
+        .len()
+}
+
+/// `s` cut to at most `max` bytes on a character boundary.
+fn bounded_str(s: &str, max: usize) -> (String, bool) {
+    if s.len() <= max {
+        return (s.to_string(), false);
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    (s[..end].to_string(), true)
+}
+
+/// One live `console` notification's entry: cut so it serialises within
+/// [`CONSOLE_LIVE_BYTES`] bytes ([`ServerMessage::to_line`], escaped
+/// characters counted). The largest field (the line, an output line, the
+/// error text) is halved on a character boundary until it fits, and any
+/// cut sets `truncated`; the loop is log-bounded. The caller's own
+/// response stays whole.
+fn bounded_live(
+    seq: u64,
+    t_s: f64,
+    client: u64,
+    line: &str,
+    output: &[String],
+    error: Option<ApiError>,
+) -> ConsoleEntry {
+    let mut e = ConsoleEntry {
+        seq,
+        t_s,
+        client,
+        line: line.to_string(),
+        output: output.to_vec(),
+        error,
+        truncated: false,
+    };
+    while console_size(&e) > CONSOLE_LIVE_BYTES {
+        e.truncated = true;
+        // The longest content: the line (0), an output line (its index +
+        // 1), or the error text (usize::MAX).
+        let mut pick = (0usize, e.line.len());
+        for (i, o) in e.output.iter().enumerate() {
+            if o.len() > pick.1 {
+                pick = (i + 1, o.len());
+            }
+        }
+        if let Some(er) = &e.error
+            && er.message.len() > pick.1
+        {
+            pick = (usize::MAX, er.message.len());
+        }
+        let keep = pick.1 / 2;
+        match pick.0 {
+            0 => {
+                let s = bounded_str(&e.line, keep).0;
+                e.line = s;
+            }
+            usize::MAX => {
+                if let Some(er) = &mut e.error {
+                    let s = bounded_str(&er.message, keep).0;
+                    er.message = s;
+                }
+            }
+            i => {
+                if let Some(o) = e.output.get_mut(i - 1) {
+                    if keep == 0 {
+                        e.output.remove(i - 1);
+                    } else {
+                        let s = bounded_str(o, keep).0;
+                        *o = s;
+                    }
+                }
+            }
+        }
+    }
+    e
 }
 
 /// A batch's answer: to the client, and one entry on the `console` topic
 /// (`gcode.batch: N lines`, its output and the failure, if any).
 fn batch_answer(s: &Shared, client: ClientId, id: u64, r: BatchResult) {
-    let entry = {
-        let mut pb = lock(&s.published);
-        pb.console_seq += 1;
-        ConsoleEntry {
-            seq: pb.console_seq,
-            t_s: s.t_s(),
-            client: client.0,
-            line: format!("gcode.batch: {} lines", r.lines),
-            output: r.output.iter().map(|o| o.text.clone()).collect(),
-            error: r.failed.as_ref().map(|f| {
-                ApiError::new(
-                    f.error.code,
-                    format!("line {} `{}`: {}", f.line, f.text, f.error.message),
-                )
-            }),
-        }
-    };
-    s.notify(Notification::Console(entry));
+    console_entry(
+        s,
+        client,
+        format!("gcode.batch: {} lines", r.lines),
+        r.output.iter().map(|o| o.text.clone()).collect(),
+        r.failed.as_ref().map(|f| {
+            ApiError::new(
+                f.error.code,
+                format!("line {} `{}`: {}", f.line, f.text, f.error.message),
+            )
+        }),
+    );
     s.respond(client, Some(id), to_value(&r));
 }
 
@@ -3445,42 +3536,17 @@ impl ObjectSource for DaemonObjects {
 }
 
 /// The `daemon` object read now, for a macro: `summary` from the live
-/// machine state and the live job, the rest from `live` and the queue.
-/// Each lock is taken alone and released before the next: the machine
-/// state, then `live` (with the job's status inside it, as the publisher's
-/// `daemon_part` already does), then the queue. Never nested with another
+/// machine state and the live job, the rest from `live` and the queue,
+/// built by the publisher's own [`Shared::daemon_obj`]. Each lock is taken
+/// alone and released before the next: the machine state, then `live`
+/// (with the job's status inside it, as the publisher's `daemon_part`
+/// does), then the queue. Never nested with another
 /// daemon lock and never held while the machine lock is held, so there is
 /// no order with the publisher (`build` -> `published` -> `live`), the
 /// intake or the emergency stop.
 fn daemon_object(s: &Shared, m: &Machine) -> objects::DaemonObj {
     let state = m.state();
-    let (summary, session, last_error, estop_latched) = {
-        let l = lock(&s.live);
-        (
-            s.summary_of(&l, Some(&state)),
-            l.session,
-            match (&l.last_error, &l.latch_file_error) {
-                (Some(a), Some(b)) => Some(format!("{a}; {b}")),
-                (a, b) => a.clone().or_else(|| b.clone()),
-            },
-            l.latched,
-        )
-    };
-    let (queue_running, queue_pending) = {
-        let q = s.queue.lock();
-        (q.running.map(String::from), q.items.len() as u32)
-    };
-    objects::DaemonObj {
-        summary,
-        session,
-        last_error,
-        queue_running,
-        queue_pending,
-        estop_latched,
-        instance: s.hello.instance.clone(),
-        version: s.hello.daemon.clone(),
-        started_wall: s.started_wall,
-    }
+    s.daemon_obj(Some(&state), |_| ()).0
 }
 
 /// The `job` object read now, for a macro: the same build as the
@@ -5446,74 +5512,5 @@ mod tests {
         d.steppers.pop();
         assert!(!same_config(&c, &d));
         assert!(same_config(&c, &c.clone()));
-    }
-}
-
-#[cfg(test)]
-mod diag_tests {
-    use super::same_but_time;
-    use kiseki_api::{
-        ConfigState, DeviceDiagnostics, Diagnostics, LinkCounters, QueueState, Session, StateDoc,
-        Summary,
-    };
-
-    fn doc(samples: u64, uncertainty_us: f64, t_s: f64) -> StateDoc {
-        StateDoc {
-            summary: Summary::Idle,
-            t_s,
-            config: ConfigState {
-                ok: true,
-                file: String::new(),
-                errors: Vec::new(),
-            },
-            session: Session::Up,
-            last_error: None,
-            machine: None,
-            machine_age_s: 0.0,
-            heaters: Vec::new(),
-            fans: Vec::new(),
-            sensors: Vec::new(),
-            leds: Vec::new(),
-            job: None,
-            last_job: None,
-            queue: QueueState {
-                running: None,
-                pending: 0,
-            },
-            ext: Default::default(),
-            eddy: None,
-            gcode_offset: Default::default(),
-            diagnostics: Some(Diagnostics {
-                devices: vec![DeviceDiagnostics {
-                    name: "main".into(),
-                    clock_ppm: 3.0,
-                    clock_uncertainty_us: uncertainty_us,
-                    clock_samples: samples,
-                    link: LinkCounters {
-                        sent_messages: samples,
-                        sent_bytes: 0,
-                        received_messages: samples,
-                        received_bytes: 0,
-                    },
-                }],
-                clock_samples: samples,
-                heaters: Vec::new(),
-                motor_position: [None; 3],
-                mesh: None,
-                motors: Vec::new(),
-                sim_toolhead: None,
-                can_bus: None,
-            }),
-        }
-    }
-
-    /// User decision 2026-12-03: a clock figure or a counter changing is
-    /// not a change for the publisher.
-    #[test]
-    fn diagnostics_are_not_a_change() {
-        assert!(same_but_time(&doc(1, 1.0, 0.0), &doc(9, 7.5, 3.0)));
-        let mut other = doc(9, 7.5, 3.0);
-        other.summary = Summary::Printing;
-        assert!(!same_but_time(&doc(1, 1.0, 0.0), &other));
     }
 }

@@ -15,7 +15,7 @@ import Objects from './Objects.svelte';
 import { ControlView } from './view.svelte';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
-const base = fixture.notifications.state.data as unknown as StateDoc;
+const base = fixture.results['state.get'] as unknown as StateDoc;
 const jobBase = fixture.notifications.job.data;
 
 const mounted: { c: object; view: ControlView }[] = [];

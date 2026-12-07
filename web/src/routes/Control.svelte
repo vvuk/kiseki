@@ -246,6 +246,7 @@
             <code class="in">{r.line}</code>
             {#each r.output as o, i (i)}<code class="out">{o}</code>{/each}
             {#if r.error}<code class="err">{r.error}</code>{/if}
+            {#if r.truncated}<span class="cut">(truncated)</span>{/if}
           </span>
         </li>
       {:else}
@@ -546,6 +547,9 @@
   }
   .err {
     color: var(--fault);
+  }
+  .cut {
+    color: var(--text-3);
   }
   .lvl {
     flex: none;

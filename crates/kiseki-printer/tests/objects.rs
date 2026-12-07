@@ -369,8 +369,6 @@ fn snapshot_plus_deltas_is_the_model() {
     assert_eq!(v["leds.strip"]["kind"], json!("neopixel"));
     assert_eq!(v["steppers.stepper-x"]["device"], json!("devices.main"));
     assert!(v["files"]["files"].as_array().is_some_and(|f| f.len() == 1));
-    let (n, first) = r.handle().doc_oracle();
-    assert_eq!(n, 0, "{first:?}");
 }
 
 /// For `gcode.run M104`, `machine.home` and `estop`, the delta carrying the

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! `kiseki-cli tui`: the console as a full-screen terminal interface. A
-//! status panel fed by the `state` topic, a scrollback log of typed
+//! status panel fed by `objects.subscribe`, a scrollback log of typed
 //! lines, answers and events, the console's input line (the same editor,
 //! history and completion) and a footer. It is a [`Front`] of the
 //! console's runner: the same line semantics, immediate words and Ctrl-C

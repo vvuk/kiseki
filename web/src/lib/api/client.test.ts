@@ -99,10 +99,10 @@ describe('api client', () => {
   });
   it('fails what was pending and subscribes again after a reconnect', async () => {
     const { client, sockets } = rig();
-    client.subscribe(['state', 'event']);
+    client.subscribe(['console', 'event']);
     client.start();
     sockets[0].open();
-    expect(sockets[0].sent).toEqual([{ id: 1, method: 'subscribe', params: { topics: ['state', 'event'] } }]);
+    expect(sockets[0].sent).toEqual([{ id: 1, method: 'subscribe', params: { topics: ['console', 'event'] } }]);
     client.subscribe(['job']);
     expect(sockets[0].sent[1].params).toEqual({ topics: ['job'] });
     const lost = client.call('machine.home', { axes: [] });
@@ -115,7 +115,7 @@ describe('api client', () => {
     client.start();
     sockets[1].open();
     const again = sockets[1].sent.filter((r) => r.method === 'subscribe');
-    expect(again.map((r) => r.params)).toEqual([{ topics: ['state', 'event', 'job'] }]);
+    expect(again.map((r) => r.params)).toEqual([{ topics: ['console', 'event', 'job'] }]);
     client.stop();
     expect(sockets[1].closed).toBe(true);
   });

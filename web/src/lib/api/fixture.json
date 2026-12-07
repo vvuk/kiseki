@@ -73,7 +73,6 @@
       "shutdown"
     ],
     "topic": [
-      "state",
       "event",
       "console",
       "job",
@@ -500,7 +499,8 @@
           "X:1.000 Y:2.000 Z:3.000 E:0.000"
         ],
         "seq": 4,
-        "t_s": 13.5
+        "t_s": 13.5,
+        "truncated": false
       },
       "topic": "console"
     },
@@ -566,270 +566,6 @@
         "seq": 42
       },
       "topic": "objects"
-    },
-    "state": {
-      "data": {
-        "config": {
-          "errors": [
-            "printers/trident.kdl:3:1: warning: example"
-          ],
-          "file": "printers/trident.kdl",
-          "ok": true
-        },
-        "diagnostics": {
-          "can_bus": {
-            "frames": 5000
-          },
-          "clock_samples": 64,
-          "devices": [
-            {
-              "clock_ppm": 12.5,
-              "clock_samples": 32,
-              "clock_uncertainty_us": 1.5,
-              "link": {
-                "received_bytes": 2048,
-                "received_messages": 130,
-                "sent_bytes": 4096,
-                "sent_messages": 120
-              },
-              "name": "main"
-            }
-          ],
-          "heaters": [
-            {
-              "c_per_code": 0.25,
-              "name": "hotend"
-            }
-          ],
-          "mesh": {
-            "fade": 1.0,
-            "logical_z": 0.5,
-            "mesh": 0.05,
-            "motor_z": 0.55,
-            "x": 10.5,
-            "y": 20.5
-          },
-          "motor_position": [
-            10.5,
-            20.5,
-            0.55
-          ],
-          "motors": [
-            {
-              "device": "main",
-              "index": 0,
-              "mm": 10.5,
-              "stepper": "x",
-              "usteps": 1680
-            }
-          ],
-          "sim_toolhead": [
-            10.5,
-            20.5,
-            0.55
-          ]
-        },
-        "eddy": {
-          "calibrated": {
-            "freq_hz": [
-              3000000.5,
-              3200000.5
-            ],
-            "max_residual_mm": 0.005,
-            "points": 51,
-            "range_mm": [
-              0.0,
-              5.0
-            ],
-            "rms_mm": 0.0025
-          },
-          "closed": "machine.disable: the motors were released",
-          "last_reading": {
-            "at": "height",
-            "errors": 1,
-            "far": 0,
-            "freq_hz": 3101234.5,
-            "height_mm": 1.25,
-            "samples": 40,
-            "std_hz": 2.5,
-            "text": "3101234.5 Hz (± 2.5 Hz, 40 samples, DATA 1234567), height 1.2500 mm"
-          },
-          "last_reading_t_s": 10.5,
-          "last_result": {
-            "calibration": {
-              "freq_hz": [
-                3000000.5,
-                3200000.5
-              ],
-              "max_residual_mm": 0.005,
-              "points": 51,
-              "range_mm": [
-                0.0,
-                5.0
-              ],
-              "rms_mm": 0.0025
-            },
-            "message": "51 points, fit RMS 0.0025 mm",
-            "ok": true
-          },
-          "name": "eddy",
-          "problem": "chip ids do not match",
-          "session": {
-            "id": 4503599627370495,
-            "started_by": 2,
-            "step": "sweeping"
-          },
-          "sweep": {
-            "index": 12,
-            "total": 51,
-            "z": 3.75
-          },
-          "uncalibrated": "not calibrated"
-        },
-        "ext": {},
-        "fans": [
-          {
-            "duty": 0.5,
-            "forced": true,
-            "name": "part"
-          }
-        ],
-        "gcode_offset": {
-          "x": 0.1,
-          "y": -0.2,
-          "z": -0.05
-        },
-        "heaters": [
-          {
-            "control": "bang-bang",
-            "duty": 0.5,
-            "name": "hotend",
-            "target": 205.5,
-            "temp": 204.5
-          }
-        ],
-        "job": {
-          "bytes": 4096,
-          "current_object": "b",
-          "elapsed_s": 30.5,
-          "excluded_objects": [
-            "a"
-          ],
-          "id": "i-1",
-          "layer": 2,
-          "line": 120,
-          "name": "benchy.gcode",
-          "object_count": 3,
-          "paused_s": 1.5,
-          "progress": 0.1,
-          "read_line": 150,
-          "reason": "line 12: cold extrusion",
-          "remaining_s": 270.5,
-          "state": "failed",
-          "total_bytes": 300000,
-          "total_lines": 9000,
-          "waiting": "heating hotend",
-          "z_mm": 0.4
-        },
-        "last_error": "device `main` does not answer",
-        "last_job": {
-          "heaters": [
-            {
-              "earlier": 0,
-              "max": 0.5,
-              "min": -0.5,
-              "name": "hotend",
-              "samples": 40,
-              "settled_now": true,
-              "target": 205.0,
-              "target_now": 205.0,
-              "temp": 204.5
-            }
-          ],
-          "output": [
-            "X:1.000 Y:2.000"
-          ],
-          "status": {
-            "bytes": 4096,
-            "current_object": "b",
-            "elapsed_s": 30.5,
-            "excluded_objects": [
-              "a"
-            ],
-            "id": "i-1",
-            "layer": 2,
-            "line": 120,
-            "name": "benchy.gcode",
-            "object_count": 3,
-            "paused_s": 1.5,
-            "progress": 0.1,
-            "read_line": 150,
-            "reason": "line 12: cold extrusion",
-            "remaining_s": 270.5,
-            "state": "failed",
-            "total_bytes": 300000,
-            "total_lines": 9000,
-            "waiting": "heating hotend",
-            "z_mm": 0.4
-          }
-        },
-        "leds": [
-          {
-            "brightness": 0.5,
-            "colors": [
-              [
-                0.0,
-                0.0,
-                0.0,
-                0.0
-              ]
-            ],
-            "kind": "led",
-            "name": "caselight"
-          }
-        ],
-        "machine": {
-          "devices": [
-            {
-              "board": "btt-skr-mini-e3-v3",
-              "drivers_unreleased": true,
-              "link_failed": "link lost",
-              "name": "main"
-            }
-          ],
-          "fault_released": false,
-          "homed": [
-            true,
-            true,
-            false
-          ],
-          "lock_hold_max_s": 0.25,
-          "position": [
-            10.5,
-            20.5,
-            0.5
-          ],
-          "reason": "emergency stop (api)",
-          "release_in_s": 590.5,
-          "state": "faulted"
-        },
-        "machine_age_s": 0.5,
-        "queue": {
-          "pending": 1,
-          "running": "job.start"
-        },
-        "sensors": [
-          {
-            "fault": "open circuit",
-            "name": "chamber",
-            "temp": 31.5
-          }
-        ],
-        "session": "up",
-        "summary": "printing",
-        "t_s": 12.5
-      },
-      "topic": "state"
     }
   },
   "requests": {
@@ -1132,7 +868,6 @@
       "method": "subscribe",
       "params": {
         "topics": [
-          "state",
           "event",
           "console",
           "job",
@@ -5289,21 +5024,21 @@
     "state.get": {
       "config": {
         "errors": [
-          "printers/trident.kdl:3:1: warning: example"
+          "warning: x"
         ],
-        "file": "printers/trident.kdl",
+        "file": "trident.kdl",
         "ok": true
       },
       "diagnostics": {
         "can_bus": {
-          "frames": 5000
+          "frames": 500
         },
-        "clock_samples": 64,
+        "clock_samples": 40,
         "devices": [
           {
-            "clock_ppm": 12.5,
-            "clock_samples": 32,
-            "clock_uncertainty_us": 1.5,
+            "clock_ppm": -12.5,
+            "clock_samples": 40,
+            "clock_uncertainty_us": 3.5,
             "link": {
               "received_bytes": 2048,
               "received_messages": 130,
@@ -5315,8 +5050,8 @@
         ],
         "heaters": [
           {
-            "c_per_code": 0.25,
-            "name": "hotend"
+            "c_per_code": 0.05,
+            "name": "bed"
           }
         ],
         "mesh": {
@@ -5328,23 +5063,23 @@
           "y": 20.5
         },
         "motor_position": [
-          10.5,
-          20.5,
-          0.55
+          10.0,
+          11.0,
+          12.0
         ],
         "motors": [
           {
             "device": "main",
             "index": 0,
-            "mm": 10.5,
-            "stepper": "x",
-            "usteps": 1680
+            "mm": 40.0,
+            "stepper": "stepper_x",
+            "usteps": 12800
           }
         ],
         "sim_toolhead": [
-          10.5,
-          20.5,
-          0.55
+          1.0,
+          2.0,
+          3.0
         ]
       },
       "eddy": {
@@ -5408,22 +5143,22 @@
       "fans": [
         {
           "duty": 0.5,
-          "forced": true,
+          "forced": false,
           "name": "part"
         }
       ],
       "gcode_offset": {
-        "x": 0.1,
-        "y": -0.2,
-        "z": -0.05
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.05
       },
       "heaters": [
         {
-          "control": "bang-bang",
-          "duty": 0.5,
-          "name": "hotend",
-          "target": 205.5,
-          "temp": 204.5
+          "control": "model",
+          "duty": 0.41,
+          "name": "bed",
+          "target": 60.0,
+          "temp": 59.8
         }
       ],
       "job": {
@@ -5449,7 +5184,7 @@
         "waiting": "heating hotend",
         "z_mm": 0.4
       },
-      "last_error": "device `main` does not answer",
+      "last_error": "no device",
       "last_job": {
         "heaters": [
           {
@@ -5465,7 +5200,7 @@
           }
         ],
         "output": [
-          "X:1.000 Y:2.000"
+          "done"
         ],
         "status": {
           "bytes": 4096,
@@ -5496,22 +5231,22 @@
           "brightness": 0.5,
           "colors": [
             [
-              0.0,
+              1.0,
               0.0,
               0.0,
               0.0
             ]
           ],
-          "kind": "led",
-          "name": "caselight"
+          "kind": "neopixel",
+          "name": "status"
         }
       ],
       "machine": {
         "devices": [
           {
-            "board": "btt-skr-mini-e3-v3",
+            "board": "btt-manta-m8p-v2.0",
             "drivers_unreleased": true,
-            "link_failed": "link lost",
+            "link_failed": "timeout",
             "name": "main"
           }
         ],
@@ -5521,17 +5256,17 @@
           true,
           false
         ],
-        "lock_hold_max_s": 0.25,
+        "lock_hold_max_s": 0.012,
         "position": [
-          10.5,
-          20.5,
-          0.5
+          1.0,
+          2.0,
+          3.0
         ],
         "reason": "emergency stop (api)",
-        "release_in_s": 590.5,
+        "release_in_s": 3.5,
         "state": "faulted"
       },
-      "machine_age_s": 0.5,
+      "machine_age_s": 0.25,
       "queue": {
         "pending": 1,
         "running": "job.start"
@@ -5540,7 +5275,7 @@
         {
           "fault": "open circuit",
           "name": "chamber",
-          "temp": 31.5
+          "temp": 31.0
         }
       ],
       "session": "up",
@@ -5549,7 +5284,6 @@
     },
     "subscribe": {
       "topics": [
-        "state",
         "event",
         "console",
         "job",
@@ -5558,7 +5292,6 @@
     },
     "unsubscribe": {
       "topics": [
-        "state",
         "event",
         "console",
         "job",

@@ -124,7 +124,7 @@ fn run_prints_a_file_by_path_and_exits_0() {
     assert_eq!(code, oneshot::EXIT_OK, "{outs:?}");
     let jobs = outs.iter().filter(|o| matches!(o, Out::Job(..))).count();
     assert!(jobs > 3, "progress shown: {jobs}");
-    // Heaters appear on the progress line (from the state topic).
+    // Heaters appear on the progress line (from the object model).
     assert!(
         outs.iter()
             .any(|o| matches!(o, Out::Job(_, h) if !h.is_empty())),

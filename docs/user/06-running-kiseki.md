@@ -880,7 +880,7 @@ echo '{"id":1,"method":"state.get"}' | nc -U "$XDG_RUNTIME_DIR/kiseki.sock"
 {"type":"hello","api":0,"daemon":"0.1.0","printer":"ender3-skr-mini-test-fixture","instance":"...","methods":[...]}
 > {"id":1,"method":"gcode.run","params":{"line":"M114"}}
 {"id":1,"result":{"output":["X:50.0000 Y:50.0000 Z:3.9991 E:0.0000"],"machine":"ready (motors enabled)"},"seq":412}
-> {"id":2,"method":"subscribe","params":{"topics":["state"]}}
+> {"id":2,"method":"subscribe","params":{"topics":["event"]}}
 ```
 
 The published state is also a set of named objects: one per configured
@@ -911,9 +911,11 @@ shell, one JSON document per line for `watch`:
 kiseki-cli model watch heaters.bed:temp,target | jq -c '.changed // .objects'
 ```
 
-The control page, the calibration page and `kiseki-cli` read these
-objects. The `state` topic (the whole state document on every change) is
-still served but no longer used by them; `state.get` stays.
+The control page, the calibration page, `kiseki-cli` and
+`kiseki-printer run` read these objects. `state.get` still answers the
+whole state document at once; there is no `state` topic any more
+(subscribing to it is refused as an unknown topic): follow the objects
+instead.
 
 The API is not stable yet (`"api":0`). The message types are defined in
 `crates/kiseki-api` and described in

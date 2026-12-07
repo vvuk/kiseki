@@ -23,6 +23,8 @@ values and then the deltas of topic `objects`, and subscribes again when
 the wants change, on a new `generation` and after a reconnect. A page
 keeps the store's immutable `Objects` look in `$state.raw` and reads
 `objs.get<HeaterObj>('heaters.bed')` or `objs.members<FanObj>('fans')`.
+The daemon has no `state` topic any more; `state.get` remains.
+
 ## Build (what `kiseki-monitor --web` and `kiseki-printer` serve)
 
 ```sh

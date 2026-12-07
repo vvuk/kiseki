@@ -82,7 +82,6 @@ export type Checks = [
   Assert<Equal<Shape<F['kinds']>, Shape<ObjectKinds>>>,
   Assert<Equal<Shape<Omit<F['response'], 'result'>>, Shape<{ id: number; error: ApiError; seq: number }>>>,
   Assert<Equal<keyof F['notifications'], Notification['topic']>>,
-  Assert<Equal<NoteShape<F['notifications']['state']>, NoteShape<Note<'state'>>>>,
   Assert<Equal<Shape<F['notifications']['event']>, Shape<Note<'event'>>>>,
   Assert<Equal<Shape<F['notifications']['console']>, Shape<Note<'console'>>>>,
   Assert<Equal<Shape<F['notifications']['job']>, Shape<Note<'job'>>>>,

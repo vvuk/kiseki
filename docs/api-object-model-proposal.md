@@ -1,7 +1,7 @@
 # Remote API object model: proposal
 
 Status: **design accepted; OM0, OM1, OM1b and OM2 built on the simulator**
-(section 9, "As built"); the `state` topic is not yet retired; OM3 not
+(section 9, "As built"); the `state` topic is retired; OM3 not
 built. Decisions 1 to 6 were DECIDED
 by the user on 2026-12-06 (section 11). The same day the user decided
 the naming rule between macros and the model (section 7.1) and asked for
@@ -662,7 +662,7 @@ serves; `daemon.version` names the build.
 | OM1 | the model (toolheads included), `objects.*`, topic `objects`, console replay, `seq` on responses, the new readings and static fields | `state.get` and topic `state` (built from the model), every existing method |
 | OM1b | macros resolve through the model's schema (`printer.toolheads.t0.*` and every other field); `ObjectSource`; the rule test | macro names as renamed in OM0 |
 | OM2 (built) | the `web/` control and calibration pages, `kiseki-cli status` and `tui` read objects | the `state` topic, for anything not moved (`kiseki-printer`'s one-shot `run`, the daemon's tests) |
-| later | the `state` topic is retired once no client in the repo subscribes to it (a bean then; decision 6); `state.get` stays as a one-shot snapshot | |
+| retire (built) | `kiseki-printer run` and the daemon's tests read objects; the `state` topic is removed (decision 6) | `state.get`, a one-shot snapshot built from the model |
 
 Methods that return parts of the state today (`files.list`, `mesh.get`)
 stay; their objects are the subscribable form.
@@ -791,9 +791,9 @@ the design above, and why:
   (`DaemonOptions::started_wall`), `null` in tests.
 * **Not in OM1** (beans): the `console` topic's replay of its last 200
   entries (section 4.5) and the publisher pass measurement. The old
-  document assembly is kept as a test-only oracle
-  (`Shared::doc_direct`, feature `test-hooks`): every refresh compares the
-  view with it from the same inputs; it is to be removed after one slice.
+  document assembly was kept as a test-only oracle
+  (`Shared::doc_direct`, feature `test-hooks`): every refresh compared the
+  view with it from the same inputs. It was removed after OM2 (ksk-25ga).
 * **Tests.** `kiseki-api`: schema per kind with unit and class, schema
   paths equal to each struct's fields, the weak macro rule (every name the
   closed resolver accepts is a model path of the same type; replaced by
@@ -863,12 +863,22 @@ readable. Where it differs from section 7.4, and why:
   next, never nested and never while the machine lock is held: the
   machine's `state` (for the summary), then `live` (its job-status read is
   the same nesting the publisher's `daemon_part` already has), then the
-  queue. There is no cycle with the other lock orders: the publisher nests
-  `build` -> `published` -> `live` and a macro read holds none of those
-  while taking another; the intake, the job runner and the emergency stop
-  take `live`, the queue and the eddy lock each alone (an estop latches
-  under `live` before anything that can wait); and no daemon lock is held
-  across `run_line`. So nothing is added in front of the emergency stop,
+  queue. Both reads build the `daemon` object with the publisher's own
+  helper (`Shared::daemon_obj`), so a macro and the API cannot make a
+  field differently. There is no cycle with the other lock orders: the
+  publisher nests `build` -> `published` -> `live` and a macro read holds
+  none of those while taking another; the intake, the job runner and the
+  emergency stop take `live`, the queue and the eddy lock each alone (an
+  estop latches under `live` before anything that can wait); and no daemon
+  lock is held across `run_line`. Two nestings of the machine lock and
+  `live` predate OM1b and this read adds to neither: the recover gate
+  (`Shared::recover_allowed`, taking `live`) runs under the machine lock
+  inside `Machine::recover` (machine -> `live`), and the replies of
+  `session.reconnect` and `config.reload` read `m.state()` while holding
+  `live` (`live` -> machine). They cannot meet: reconnect and reload end
+  the session first, so no job thread can be in an `M999` on that machine.
+  A later change must not rely on there being no order at all between the
+  machine lock and `live`. So nothing is added in front of the emergency stop,
   and a read takes the machine lock exactly as every machine read of a
   macro (`homed`, `temperatures`, `position`) already did: a macro read
   blocks behind homing, the enable settle or a recover, never behind a
@@ -917,10 +927,13 @@ readable. Where it differs from section 7.4, and why:
   * the two printers between them have every kind.
 
   `diagnostic` numbers are compared by type only (clock and link figures
-  move between the two reads), as are the "sampling moment" leaves
-  (`daemon.queue_running`, `job.elapsed_s`, `job.paused_s`,
-  `job.remaining_s`), where a macro necessarily reads a fresher value than
-  the API's last look holds. The rule also runs beyond idle: `job.*` and
+  move between the two reads). The "sampling moment" leaves, where a
+  macro reads a fresher value than the API's last look holds, are
+  checked by value: `job.elapsed_s`, `job.paused_s` and `job.remaining_s`
+  must both be non-negative numbers no further apart than the virtual
+  time between the two reads plus 0.5 s (one publisher period and a
+  margin), or both have no value; `daemon.queue_running` must be no value
+  or one of the daemon's method names on each side. The rule also runs beyond idle: `job.*` and
   `daemon.*` during a paused job, `last_job.*` after a finished job, the
   fault leaves after an `estop` (through the API: `gcode.run` is refused
   while faulted), `machine.mesh_correction.*` with a mesh in force, and
@@ -1002,11 +1015,57 @@ it differs from the design above, and why:
   line per message (the snapshot, then each delta) until interrupted or
   after `N` deltas. It is refused inside the console (it would not end).
   The word `objects` was taken by the job's labelled objects.
-* **Not in OM2.** The `state` topic stays: `kiseki-printer`'s one-shot
-  `run` mode (`oneshot.rs`) and the daemon's own tests still subscribe to
-  it; retiring it (decision 6) is bean ksk-ibis. The console replay
-  (ksk-i1pg) stays an OM1 leftover, and the test oracle (ksk-25ga) is
-  removed after this slice has landed.
+* **Not in OM2.** The `state` topic stayed for `kiseki-printer`'s
+  one-shot `run` mode and the daemon's own tests; it is retired since
+  (below), and the console replay is built with it.
+
+**As built: the `state` topic retired** (beans ksk-ibis, ksk-25ga;
+decision 6 (a)). No client in the repo subscribed to it any more:
+
+* `kiseki-printer run` follows `objects.subscribe "*"` with a `Mirror`
+  and takes the heaters of its progress line and the end-of-job fallback
+  from the state document built from it (`Model::state_doc`); its output
+  is unchanged.
+* `Topic::State` and `Notification::State` are gone from `kiseki-api`:
+  subscribing to `state` is refused `bad-request`, as an unknown topic
+  is. `state.get` is unchanged (the publisher still keeps the document,
+  a view of the model, and derives its events from it). The server's
+  outbox no longer replaces a queued `state` document; it merges
+  `objects` deltas as before.
+* The test-only oracle (`Shared::doc_direct`, `DaemonHandle::doc_oracle`)
+  is removed.
+* The daemon's tests that subscribed to `state` follow objects instead
+  (the fault seen as a `daemon.summary` delta, the eddy sweep's progress
+  in `calibration.eddy`, two clients' views compared through a `Mirror`),
+  or read `state.get`; `diagnostics.rs` keeps the fresh-diagnostics
+  check on `state.get` (that diagnostics alone send no delta is
+  `objects.rs`'s). The web fixture has no `state` notification; the
+  TypeScript `Topic` and `Notification` types follow.
+* **Console replay** (ksk-i1pg, the OM1 leftover of section 4.5): the
+  daemon keeps the last 200 console entries (`CONSOLE_LOG`; `gcode.run`
+  lines and `gcode.batch` summaries of every client), each bounded: the
+  line to `CONSOLE_LINE_KEPT` bytes, the output to `CONSOLE_OUTPUT_KEPT`
+  lines each cut to `CONSOLE_TEXT_KEPT`, the `error` text to
+  `CONSOLE_TEXT_KEPT` (every cut marked `truncated`), and the whole log
+  capped to `CONSOLE_LOG_BYTES` bytes counted at their serialised
+  (`to_line`, JSON-escaped) width, so a replay never closes a new
+  subscriber's outbox: worst case 262 144 bytes of entries + 200 framing
+  bytes = 262 344, well under `MAX_BACKLOG` (1 MiB). It replays them, in
+  `seq` order, to a new `console` subscriber, as `event` replays its 500.
+  The live `console` notification is bounded too: its entry is cut to
+  `CONSOLE_LIVE_BYTES` (64 KiB serialised) and marked `truncated`, so one
+  client-sized line cannot close every console subscriber; the caller's
+  own response stays whole. The web console shows `(truncated)` on a
+  marked entry. As with events, an entry made while the subscribe is
+  answered can arrive twice (replayed and live), and a live entry can
+  arrive before the replay that also carries it; `seq` tells entries
+  apart, and the control page drops a duplicate and orders its rows by
+  `seq` (a local refusal row is placed just after the highest `seq` seen,
+  not pinned to the bottom). Tests: `daemon.rs`
+  `a_console_subscriber_gets_the_last_200_entries`,
+  `a_large_console_log_replays_bounded`,
+  `a_replay_of_escaped_lines_is_bounded`,
+  `a_huge_live_console_line_is_bounded_not_the_caller`; `view.test.ts`.
 * **Tests.** `web`: the store (snapshot then deltas, null leaves, a
   structured field to null and back, the full active-toolhead delta,
   added and removed ids with a new generation and the re-subscribe,

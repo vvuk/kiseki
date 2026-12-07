@@ -15,7 +15,7 @@
 use kiseki_api::{
     ApiError, Call, EddyAcceptParams, EddyAcceptResult, EddyStartResult, EddyStatusResult,
     ErrorCode, ForceMoveParams, GcodeRunParams, HomeParams, Notification, ReloadOutcome,
-    ReloadResult, StateDoc, Summary, Topic, TopicsParams,
+    ReloadResult, StateDoc, Summary, objects::ObjectsSubscribeParams,
 };
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_machine::sim::SimOptions;
@@ -242,9 +242,15 @@ fn full_procedure_then_z_homes_without_a_restart() {
     fz(&c, 5.0).unwrap();
     assert!((r.toolhead()[2] - z0 - 1.0).abs() < 0.01);
     let h0 = paper(&r, &c);
-    // Accept, watching the sweep's progress on the state topic.
-    c.call(Call::Subscribe(TopicsParams {
-        topics: vec![Topic::State],
+    // Accept, watching the sweep's progress in the `calibration.eddy`
+    // object.
+    c.call(Call::ObjectsSubscribe(ObjectsSubscribeParams {
+        select: [(
+            "calibration.eddy".to_string(),
+            Some(vec!["sweep".to_string()]),
+        )]
+        .into(),
+        min_interval_s: None,
     }))
     .unwrap();
     c.take_notifications();
@@ -255,10 +261,13 @@ fn full_procedure_then_z_homes_without_a_restart() {
     .unwrap();
     let mut seen = Vec::new();
     for n in c.take_notifications() {
-        if let Notification::State(d) = n
-            && let Some(sw) = d.eddy.and_then(|e| e.sweep)
+        if let Notification::Objects(d) = n
+            && let Some(i) = d
+                .changed
+                .get("calibration.eddy")
+                .and_then(|e| e["sweep"]["index"].as_u64())
         {
-            seen.push(sw.index);
+            seen.push(i);
         }
     }
     println!(

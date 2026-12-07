@@ -117,6 +117,21 @@ describe('control view', () => {
     view.stop();
   });
 
+  it('sorts a local refusal before a later live entry', async () => {
+    const { view, s } = rig();
+    // A line refused before it ran is shown locally (no daemon seq).
+    const refused = view.send('G28');
+    s.push({ id: s.last('gcode.run').id, error: { code: 'state', message: 'not while printing', summary: 'printing' } });
+    await refused;
+    // A later live entry sorts after it, not above it forever.
+    s.push({ topic: 'console', data: { seq: 1, t_s: 1, client: 9, line: 'M105', output: ['ok'], error: null, truncated: false } });
+    expect(view.console.map((r) => [r.line, r.mine])).toEqual([
+      ['G28', true],
+      ['M105', false],
+    ]);
+    view.stop();
+  });
+
   it('marks the values as not live while a re-subscribe is refused', async () => {
     const { view, s } = rig();
     await serve(s);

@@ -86,7 +86,7 @@ describe('enum values', () => {
       expect(seen.some((p) => p.endsWith(`.${k}`)), k).toBe(true);
     }
     // The state document's session-state key is still checked as the enum.
-    for (const p of ['.results.state.get.session', '.notifications.state.data.session']) {
+    for (const p of ['.results.state.get.session']) {
       expect(seen, p).toContain(p);
     }
   });

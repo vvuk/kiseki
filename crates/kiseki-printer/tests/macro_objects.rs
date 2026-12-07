@@ -97,17 +97,26 @@ fn gcode(c: &LocalClient, line: &str) -> Result<Vec<String>, String> {
         .map_err(|e| e.message)
 }
 
-/// Leaves where the macro's live read and the API's last look can differ
-/// by the rule 7.1 "sampling moment" alone: `queue_running` names the
-/// command running *now* (a macro reading it is itself a running command),
-/// while the API holds whatever the last publisher pass saw. Compared by
-/// type only: the macro must give a value, not compare equal to the API's.
-const SAMPLING_MOMENT: &[(&str, &str)] = &[
-    ("daemon", "queue_running"),
-    ("job", "elapsed_s"),
-    ("job", "paused_s"),
-    ("job", "remaining_s"),
-];
+/// The job's clocks, where the macro's live read and the API's last look
+/// differ by the rule 7.1 "sampling moment" alone: the macro reads the
+/// job now, the API holds the last publisher pass. Both are numbers in
+/// seconds that differ by at most the virtual time between the two reads
+/// plus [`STALE_S`] (or both have no value).
+const JOB_CLOCKS: &[&str] = &["elapsed_s", "paused_s", "remaining_s"];
+
+/// How old the API's last look may be when it is read: one publisher
+/// period (`STATE_INTERVAL`, 0.25 s) and a margin.
+const STALE_S: f64 = 0.5;
+
+/// What a sampling-moment leaf is checked against.
+struct Moment<'a> {
+    /// Virtual seconds from the start of the macro's read to the end of
+    /// the API's.
+    dt_s: f64,
+    /// The daemon's method names (`hello.methods`): what
+    /// `daemon.queue_running` can name.
+    calls: &'a [String],
+}
 
 /// The macro's text against the API's leaf: `Err` says how they differ.
 fn agree(
@@ -116,20 +125,41 @@ fn agree(
     enums: Option<&[String]>,
     got: &Result<Vec<String>, String>,
     api: &Value,
+    at: &Moment<'_>,
 ) -> Result<(), String> {
-    if SAMPLING_MOMENT.contains(&(leaf.id.as_str(), leaf.path.as_str())) {
-        // Both no value, or the macro read a fresher value than the API
-        // holds: accepted. Only the API having a value the macro cannot
-        // read is a failure.
-        return match (matches!(got, Ok(o) if !o.is_empty()), api.is_null()) {
-            (true, _) | (_, true) => Ok(()),
-            _ => Err(format!("macro {got:?}, api {api}")),
-        };
-    }
     let text = match got {
         Ok(out) => Some(out.last().cloned().unwrap_or_default()),
         Err(_) => None,
     };
+    // `queue_running` names the command running *now* (a macro reading it
+    // is itself a running command), the API what the last pass saw:
+    // no value, or one of the daemon's calls, on each side.
+    if (leaf.id.as_str(), leaf.path.as_str()) == ("daemon", "queue_running") {
+        let known = |s: &str| at.calls.iter().any(|c| c == s);
+        let api_ok = match api {
+            Value::Null => true,
+            Value::String(s) => known(s),
+            _ => false,
+        };
+        return match &text {
+            Some(t) if !known(t) => Err(format!("macro `{t}` is not a call ({:?})", at.calls)),
+            _ if !api_ok => Err(format!("api {api} is not a call")),
+            _ => Ok(()),
+        };
+    }
+    if leaf.id == "job" && JOB_CLOCKS.contains(&leaf.path.as_str()) {
+        return match (&text, api.as_f64()) {
+            (None, None) if api.is_null() => Ok(()),
+            (Some(t), Some(a)) => match t.parse::<f64>() {
+                Ok(m) if m >= 0.0 && a >= 0.0 && (m - a).abs() <= at.dt_s + STALE_S => Ok(()),
+                _ => Err(format!(
+                    "macro `{t}`, api {a}: more than {:.3} s apart",
+                    at.dt_s + STALE_S
+                )),
+            },
+            _ => Err(format!("macro {got:?}, api {api}")),
+        };
+    }
     if class == FieldClass::MacroOnly {
         return match (text, api) {
             (Some(_), Value::Null) => Ok(()),
@@ -190,10 +220,13 @@ fn compare_where(c: &LocalClient, leaves: &[Leaf], keep: impl Fn(&Leaf) -> bool)
         valued: BTreeSet::new(),
         by_name: BTreeMap::new(),
     };
+    let calls = c.hello().unwrap().methods;
     for (i, leaf) in leaves.iter().enumerate() {
         if !keep(leaf) {
             continue;
         }
+        let clock = c.handle().clock();
+        let t0 = clock.now();
         let got = gcode(c, &format!("LEAF_{i}"));
         let res: ObjectsGetResult = serde_json::from_value(
             c.call(Call::ObjectsGet(ObjectsGetParams {
@@ -202,6 +235,10 @@ fn compare_where(c: &LocalClient, leaves: &[Leaf], keep: impl Fn(&Leaf) -> bool)
             .unwrap(),
         )
         .unwrap();
+        let at = Moment {
+            dt_s: clock.now().saturating_duration_since(t0).as_secs_f64(),
+            calls: &calls,
+        };
         let mut api = &res.objects[&leaf.id];
         for s in leaf.path.split('.') {
             api = api.get(s).unwrap_or(&Value::Null);
@@ -215,7 +252,7 @@ fn compare_where(c: &LocalClient, leaves: &[Leaf], keep: impl Fn(&Leaf) -> bool)
         if got.is_ok() && !api.is_null() {
             out.valued.insert((leaf.id.clone(), leaf.path.clone()));
         }
-        if let Err(why) = agree(leaf, class, fs.values.as_deref(), &got, api) {
+        if let Err(why) = agree(leaf, class, fs.values.as_deref(), &got, api, &at) {
             out.failures
                 .push(format!("printer.{}.{}: {why}", leaf.id, leaf.path));
         }

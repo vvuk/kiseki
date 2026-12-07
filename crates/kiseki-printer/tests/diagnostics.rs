@@ -5,14 +5,11 @@
 //! Printer diagnostics in the state document (the `diagnostics` object,
 //! the per-device, heater and fan flags) and the heater hold summary and
 //! link counters of `gcode.batch` statistics, on the simulator in virtual
-//! time. User decision 2026-12-03: diagnostics alone never cause a
-//! `state` notification; `state.get` returns them as of the last look.
+//! time. User decision 2026-12-03: diagnostics alone never cause an
+//! `objects` delta; `state.get` returns them as of the last look.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
-use kiseki_api::{
-    BatchResult, Call, GcodeBatchParams, GcodeRunParams, Notification, StateDoc, Summary, Topic,
-    TopicsParams, text,
-};
+use kiseki_api::{BatchResult, Call, GcodeBatchParams, GcodeRunParams, StateDoc, Summary, text};
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_machine::sim::SimOptions;
 use kiseki_printer::oneshot::{self, Signals};
@@ -125,10 +122,11 @@ fn strip(d: &StateDoc) -> StateDoc {
 }
 
 /// An idle machine whose only changing values are diagnostics (clock
-/// uncertainty, clock samples) sends no `state` notification for them,
-/// while `state.get` returns them fresh.
+/// uncertainty, clock samples): `state.get` returns them fresh, and
+/// nothing else changed. That they send no delta is
+/// `objects.rs`'s `diagnostics_alone_send_nothing`.
 #[test]
-fn diagnostics_alone_never_push_state_and_state_get_is_fresh() {
+fn state_get_has_fresh_diagnostics() {
     let r = Rig::new(
         41,
         load(&root().join("configs/printers/ender3-skr-mini-test-fixture.kdl")),
@@ -138,16 +136,10 @@ fn diagnostics_alone_never_push_state_and_state_get_is_fresh() {
     oneshot::wait_ready(&c, &Signals::default()).unwrap();
     run(&c, "M17");
     run(&c, "G28");
-    c.call(Call::Subscribe(TopicsParams {
-        topics: vec![Topic::State],
-    }))
-    .unwrap();
     // Let everything settle, then watch for 10 s of virtual time.
     r.sleep(2000);
-    c.take_notifications();
     let d0 = c.state().unwrap();
     r.sleep(10_000);
-    let notes = c.take_notifications();
     let d1 = c.state().unwrap();
     assert_eq!(d1.summary, Summary::Idle);
 
@@ -161,22 +153,6 @@ fn diagnostics_alone_never_push_state_and_state_get_is_fresh() {
     assert!(g1.devices[0].link.received_messages > g0.devices[0].link.received_messages);
     // ... as of the last look, at most one period old.
     assert!(d1.machine_age_s <= 0.3, "{}", d1.machine_age_s);
-    // Every state document sent differs from the one sent before it in
-    // more than the diagnostics (here: the heaters' room temperature
-    // creeping), and at most every period.
-    let states: Vec<&StateDoc> = notes
-        .iter()
-        .filter_map(|n| match n {
-            Notification::State(s) => Some(&**s),
-            _ => None,
-        })
-        .collect();
-    let mut prev = d0.clone();
-    for s in &states {
-        assert_ne!(strip(&prev), strip(s), "a push for diagnostics alone");
-        prev = (*s).clone();
-    }
-    assert!(states.len() <= 41, "{} state notifications", states.len());
     // With the heaters ignored as well, nothing but diagnostics changed.
     let calm = |d: &StateDoc| StateDoc {
         heaters: Vec::new(),
@@ -184,26 +160,14 @@ fn diagnostics_alone_never_push_state_and_state_get_is_fresh() {
     };
     assert_eq!(calm(&d0), calm(&d1));
 
-    // A real change still pushes, with the diagnostics of that moment.
+    // After a real change the diagnostics are those of that moment.
     run(&c, "G1 X50 F6000");
     r.sleep(1000);
-    let notes = c.take_notifications();
-    let pushed: Vec<&StateDoc> = notes
-        .iter()
-        .filter_map(|n| match n {
-            Notification::State(s) => Some(&**s),
-            _ => None,
-        })
-        .collect();
-    assert!(!pushed.is_empty());
-    let last = pushed.last().unwrap();
+    let last = c.state().unwrap();
     let g = last.diagnostics.as_ref().unwrap();
     assert!((g.motor_position[0].unwrap() - 50.0).abs() < 0.01, "{g:?}");
     assert!((g.sim_toolhead.unwrap()[0] - 50.0).abs() < 0.01, "{g:?}");
-    // Consecutive pushes differ in more than diagnostics.
-    for w in pushed.windows(2) {
-        assert_ne!(strip(w[0]), strip(w[1]));
-    }
+    assert_ne!(strip(&d1), strip(&last));
 }
 
 /// The Trident on a simulated CAN bus: two devices, a bed mesh in force,

@@ -34,12 +34,15 @@ export const CONTROL_WANT: Want = {
 /** A console row: a line with its outcome, or a refusal that never ran. */
 export interface ConsoleRow {
   key: string;
+  seq: number | null;
   t_s: number | null;
   line: string;
   output: string[];
   error: string | null;
   /** Sent from this page (other clients' lines are shown too). */
   mine: boolean;
+  /** The entry's copy was cut on the daemon (a long line or output). */
+  truncated: boolean;
 }
 
 export class ControlView {
@@ -292,15 +295,38 @@ export class ControlView {
     const key = `s${e.seq}`;
     if (this.console.some((r) => r.key === key)) return;
     const mine = this.forget(e.line);
-    const row: ConsoleRow = {
+    this.pushConsole({
       key,
+      seq: e.seq,
       t_s: e.t_s,
       line: e.line,
       output: e.output,
       error: e.error ? `${e.error.code}: ${e.error.message}` : null,
       mine,
-    };
-    this.console = [...this.console, row].slice(-KEPT);
+      truncated: e.truncated,
+    });
+  }
+
+  /** Add a console row in `seq` order. A row without a `seq` (a line
+   *  refused before it ran, shown locally) is placed just after the highest
+   *  daemon sequence seen so far (a fractional `seq`), so it stays the
+   *  newest until the next live entry arrives instead of pinning to the
+   *  bottom. This keeps the log in order even when a replayed entry arrives
+   *  after a live one of the same stretch (the daemon may deliver either
+   *  first). */
+  private pushConsole(row: ConsoleRow): void {
+    const rows = [...this.console];
+    if (row.seq === null) {
+      const high = rows.reduce(
+        (m, r) => (r.seq != null && Number.isInteger(r.seq) && r.seq > m ? r.seq : m),
+        0,
+      );
+      row.seq = high + 0.5;
+    }
+    const i = rows.findIndex((r) => (r.seq ?? Infinity) > (row.seq ?? Infinity));
+    if (i < 0) rows.push(row);
+    else rows.splice(i, 0, row);
+    this.console = rows.slice(-KEPT);
   }
 
   /** Run `method`; a refusal lands in `failure` (and resolves to null). */
@@ -349,8 +375,7 @@ export class ControlView {
       const ran = e instanceof ApiFailure && (e.code === 'refused' || e.code === 'fault');
       if (!ran) {
         this.forget(text);
-        const row: ConsoleRow = { key: `l${this.local++}`, t_s: null, line: text, output: [], error: describe(e), mine: true };
-        this.console = [...this.console, row].slice(-KEPT);
+        this.pushConsole({ key: `l${this.local++}`, seq: null, t_s: null, line: text, output: [], error: describe(e), mine: true, truncated: false });
       }
     }
   }

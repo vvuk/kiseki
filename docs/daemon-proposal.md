@@ -212,7 +212,7 @@ server, on connect:  {"type":"hello","api":0,"daemon":"0.1.0","printer":"trident
 request:             {"id":7,"method":"gcode.run","params":{"line":"G28 X"}}
 response:            {"id":7,"result":{"output":["..."]}}
                      {"id":7,"error":{"code":"state","message":"printing","summary":"printing"}}
-notification:        {"topic":"state","data":{...}}        (no id; only to subscribers)
+notification:        {"topic":"state","data":{...}}        (no id; only to subscribers)  (retired, see api-object-model-proposal.md section 9)
 ```
 
 * Error codes are a closed enum: `bad-request`, `unknown-method`, `state`,
@@ -264,6 +264,7 @@ renders nothing. The daemon therefore:
 * publishes its own low-rate `state` topic for control front ends. The
   overlap (state, job, heaters) is small and intended: a control page
   must not depend on a diagnostic stream whose fields change at will.
+  (the `state` topic is retired; see api-object-model-proposal.md section 9)
 
 The web app then has two data sources: the daemon (`/api/ws`, control)
 and, for the monitor page, `kiseki-monitor --web` (`/ws`, `/history`).
@@ -609,7 +610,7 @@ socket).
 | method | class | result | notes |
 |---|---|---|---|
 | `state.get` | read | `StateDoc` | the last published document (with `diagnostics` since ksk-5mvm, section 17) |
-| `subscribe`, `unsubscribe` `{topics}` | read | `{topics}` | a new `state` subscriber gets the document at once, a new `event` subscriber the kept log (500), a new `job` subscriber the running job's status |
+| `subscribe`, `unsubscribe` `{topics}` | read | `{topics}` | a new `event` subscriber gets the kept log (500), a new `console` subscriber the kept log (200), a new `job` subscriber the running job's status (`state` retired, see api-object-model-proposal.md section 9) |
 | (event) `thermal: ...` | — | `warn` event | added by the binaries slice 6 gap round (`docs/binaries-proposal.md` section 24): a thermal warning that is not a fault (a temperature sensor failing or reading again, a `cool` fan at its fault duty), drained by the publisher after each refresh without waiting for the machine lock, one event per change (PROPOSED) |
 | `files.list` | read | `{dir, files[{name,size}]}` | regular files `*.gcode`, `*.gco`, `*.g`; symbolic links are not listed or opened |
 | `gcode.run` `{line}` | queued | `{output, machine}` | answered when the line's motion has ended (`Machine::wait_idle`) |
@@ -647,7 +648,7 @@ section 4; a request without a readable `id` is answered with `"id":null`.
 | the tap survives a session change (`telemetry.rs`) | no change to `kiseki-machine`: there is one session per daemon run, the tap (`--telemetry`) is started on it as `kiseki-cli print` does |
 | signals follow the CLI rule | simulator: a signal cancels a running job, shuts the simulated machine down and removes the socket; the CLI rule for real devices is slice 2 |
 | `state` at most 4 per second | sent when it changed, at most every 250 ms, at once on a summary or job state change |
-| `console` topic | carries `gcode.run` lines; not replayed to a new subscriber |
+| `console` topic | carries `gcode.run` lines; now replayed (last 200) to a new subscriber (see api-object-model-proposal.md section 9) |
 | one WebSocket thread pair per connection | one thread per WebSocket (`tungstenite` cannot be split): outbound messages wait up to 20 ms |
 | WebSocket `Origin` equal to the daemon's own address | compared as text with the local address of the connection itself (the address the browser reached the daemon on; on loopback also its `localhost`, `127.0.0.1`, `[::1]` spellings) and `--allow-origin`; a request without `Origin` (not a browser) is accepted; `Host` is ignored (DNS rebinding). A daemon bound to `0.0.0.0` so serves its own page through any of the machine's addresses; a host name or a forwarded port needs `--allow-origin` |
 | Unix socket mode 0600 | bound inside a new 0700 directory, set to 0600, then hard-linked into place (fails instead of replacing a socket another daemon bound meanwhile), so it is never reachable with a wider mode; removed at exit only if it is still the same file |

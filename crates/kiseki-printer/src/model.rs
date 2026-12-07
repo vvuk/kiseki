@@ -14,7 +14,7 @@ use kiseki_api::objects::{
     KinematicsLimits, LastMove, LedObj, MachineObj, MeshObj, MotionObj, Object, ProbeObj,
     SensorObj, ShaperAxis, ShaperObj, SimObj, StepperObj, TOOLHEAD_VIEW, ToolheadObj,
 };
-use kiseki_api::{ConfigState, EddyState, FileInfo, JobReport, JobStatus, Session, Summary};
+use kiseki_api::{ConfigState, EddyState, FileInfo, JobReport, JobStatus};
 use kiseki_config::PrinterConfig;
 use kiseki_machine::{FanStatus, Machine, Status};
 use std::time::Duration;
@@ -144,15 +144,8 @@ pub(crate) struct Look<'a> {
 
 /// What the daemon itself knows, read at the same moment.
 pub(crate) struct DaemonPart {
-    pub summary: Summary,
-    pub session: Session,
-    pub last_error: Option<String>,
-    pub queue_running: Option<String>,
-    pub queue_pending: u32,
-    pub estop_latched: bool,
-    pub instance: String,
-    pub version: String,
-    pub started_wall: Option<f64>,
+    /// The `daemon` object.
+    pub daemon: DaemonObj,
     pub config: ConfigState,
     pub job: Option<JobStatus>,
     pub last_job: Option<JobReport>,
@@ -179,17 +172,7 @@ fn names<'a>(
 
 /// `daemon`.
 pub(crate) fn daemon(d: &DaemonPart) -> DaemonObj {
-    DaemonObj {
-        summary: d.summary,
-        session: d.session,
-        last_error: d.last_error.clone(),
-        queue_running: d.queue_running.clone(),
-        queue_pending: d.queue_pending,
-        estop_latched: d.estop_latched,
-        instance: d.instance.clone(),
-        version: d.version.clone(),
-        started_wall: d.started_wall,
-    }
+    d.daemon.clone()
 }
 
 /// `config`.
@@ -644,18 +627,21 @@ pub(crate) fn view(s: &Statics, look: Option<&Look<'_>>) -> ToolheadObj {
 mod tests {
     use super::*;
     use kiseki_api::objects::{Model, compute_delta, select_values};
+    use kiseki_api::{Session, Summary};
 
     fn daemon_part() -> DaemonPart {
         DaemonPart {
-            summary: Summary::Idle,
-            session: Session::Up,
-            last_error: None,
-            queue_running: None,
-            queue_pending: 0,
-            estop_latched: false,
-            instance: "i".into(),
-            version: "v".into(),
-            started_wall: None,
+            daemon: DaemonObj {
+                summary: Summary::Idle,
+                session: Session::Up,
+                last_error: None,
+                queue_running: None,
+                queue_pending: 0,
+                estop_latched: false,
+                instance: "i".into(),
+                version: "v".into(),
+                started_wall: None,
+            },
             config: ConfigState {
                 ok: true,
                 file: "p.kdl".into(),

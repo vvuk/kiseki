@@ -24,6 +24,7 @@ use crate::core::LocalClient;
 use kiseki_api::{
     ApiError, BatchResult, Call, GcodeBatchParams, GcodeRunParams, HeaterState, JobStatus,
     Notification, OutputResult, StateDoc, Summary, Topic, TopicsParams,
+    objects::{Mirror, ObjectsGetResult, ObjectsListResult, ObjectsSubscribeParams},
 };
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
@@ -146,6 +147,23 @@ fn stopped_code(sig: &Signals) -> Option<i32> {
     }
 }
 
+/// `objects.subscribe` to every object, as a [`Mirror`] of the answer;
+/// `None` if the daemon refused it (the run then shows no heaters).
+fn follow_objects(c: &LocalClient) -> Option<Mirror> {
+    let list: ObjectsListResult = serde_json::from_value(c.call(Call::ObjectsList).ok()?).ok()?;
+    let r: ObjectsGetResult = serde_json::from_value(
+        c.call(Call::ObjectsSubscribe(ObjectsSubscribeParams {
+            select: [("*".to_string(), None)].into(),
+            min_interval_s: None,
+        }))
+        .ok()?,
+    )
+    .ok()?;
+    let mut m = Mirror::new(&list);
+    m.snapshot(r);
+    Some(m)
+}
+
 /// `run FILE` (alias `print FILE`): `path` as a print job through the
 /// core (`start_job_path`), progress to `out`, until the job's final state.
 /// Returns the exit code.
@@ -156,11 +174,24 @@ pub fn run_job(
     out: &mut dyn FnMut(Out),
 ) -> i32 {
     let _ = c.call(Call::Subscribe(TopicsParams {
-        topics: vec![Topic::Job, Topic::State],
+        topics: vec![Topic::Job],
     }));
+    // The heaters and the summary follow the object model; the state
+    // document is its view (`Model::state_doc`). A refused subscribe or a
+    // model that fails to parse is reported once and falls back to
+    // `state.get`, never silently stale.
+    let mut mirror = follow_objects(c);
+    if mirror.is_none() {
+        out(Out::Error(
+            "objects.subscribe refused: the heaters and summary follow state.get".into(),
+        ));
+    }
+    let mut model_error = false;
     let id = c.start_job_path(path);
     let mut cancel_sent = false;
-    let mut heaters: Vec<HeaterState> = Vec::new();
+    let mut heaters: Vec<HeaterState> = current_doc(c, mirror.as_ref(), &mut model_error, out)
+        .map(|d| d.heaters)
+        .unwrap_or_default();
     // The answer to `job.start` (the job has started, or it was refused).
     loop {
         if let Some(code) = health(c, sig) {
@@ -202,16 +233,18 @@ pub fn run_job(
                         break 'run st;
                     }
                 }
-                Notification::State(d) => {
+                Notification::Objects(delta) => {
+                    if let Some(m) = mirror.as_mut() {
+                        m.apply(&delta);
+                    }
+                    let Some(d) = current_doc(c, mirror.as_ref(), &mut model_error, out) else {
+                        continue;
+                    };
                     heaters.clone_from(&d.heaters);
                     // The job's own final notification is the normal end;
                     // this catches one that was missed.
-                    if d.job.is_none()
-                        && !matches!(d.summary, Summary::Printing | Summary::Paused)
-                        && let Some(j) = d.last_job.as_ref()
-                        && last.is_some()
-                    {
-                        break 'run j.status.clone();
+                    if let Some(j) = missed_final(&d, last.is_some()) {
+                        break 'run j;
                     }
                 }
                 _ => {}
@@ -268,6 +301,41 @@ pub fn exit_code_after_shutdown(code: i32, sig: &Signals) -> i32 {
 
 fn is_final(state: &str) -> bool {
     matches!(state, "done" | "cancelled" | "failed")
+}
+
+/// The current state document for `run`: the mirror's model when it
+/// parses, else `state.get` (a model error is reported once to `out`).
+fn current_doc(
+    c: &LocalClient,
+    mirror: Option<&Mirror>,
+    err: &mut bool,
+    out: &mut dyn FnMut(Out),
+) -> Option<StateDoc> {
+    if let Some(m) = mirror {
+        match m.model() {
+            Ok(model) => return Some(model.state_doc(0.0)),
+            Err(what) if !*err => {
+                *err = true;
+                out(Out::Error(format!("objects: {what}; using state.get")));
+            }
+            Err(_) => {}
+        }
+    }
+    c.state().ok()
+}
+
+/// The job ended without its final `job` notification: the document has no
+/// running or queued job but does have a last job, once a job was seen.
+fn missed_final(d: &StateDoc, seen: bool) -> Option<JobStatus> {
+    if d.job.is_none()
+        && !matches!(d.summary, Summary::Printing | Summary::Paused)
+        && let Some(j) = d.last_job.as_ref()
+        && seen
+    {
+        Some(j.status.clone())
+    } else {
+        None
+    }
 }
 
 /// A failed daemon thread (70) or a second stop (131): the loops end at

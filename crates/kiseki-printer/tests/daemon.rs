@@ -11,11 +11,12 @@ use kiseki_api::{
     ApiError, Call, ErrorCode, EstopResult, FilesResult, GcodeRunParams, HomeParams,
     JobStartParams, JobStartResult, Level, Notification, OutputResult, StateDoc, Summary, Topic,
     TopicsParams,
+    objects::{Mirror, ObjectsGetResult, ObjectsListResult, ObjectsSubscribeParams},
 };
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_gcode::testprint::{Heat, TestPrint, generate};
 use kiseki_machine::sim::SimOptions;
-use kiseki_printer::{Daemon, DaemonOptions, LocalClient, SimSlot};
+use kiseki_printer::{Daemon, DaemonOptions, LocalClient, SimSlot, Sink};
 use kiseki_time::Clock;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -713,9 +714,10 @@ fn a_fault_during_a_print_needs_an_explicit_recover() {
     let hc = cfg.heaters.iter().find(|h| h.name == "hotend").unwrap();
     let (r, c) = Rig::up(9, &[("ring.gcode", &text)]);
     c.call(Call::Subscribe(TopicsParams {
-        topics: vec![Topic::Event, Topic::State],
+        topics: vec![Topic::Event],
     }))
     .unwrap();
+    follow_everything(&c);
     start(&c, "ring.gcode").unwrap();
     wait(&c, 600, |d| job_line(d) > third);
     let th = r
@@ -745,16 +747,14 @@ fn a_fault_during_a_print_needs_an_explicit_recover() {
         (e.code, e.summary),
         (ErrorCode::State, Some(Summary::Faulted))
     );
-    // The subscriber saw the fault as an error event and as a state.
+    // The subscriber saw the fault as an error event and as a summary.
     let notes = c.take_notifications();
     assert!(notes.iter().any(
         |n| matches!(n, Notification::Event(e) if e.level == Level::Error && e.message.starts_with("machine faulted"))
     ));
-    assert!(
-        notes
-            .iter()
-            .any(|n| matches!(n, Notification::State(s) if s.summary == Summary::Faulted))
-    );
+    assert!(notes.iter().any(|n| matches!(n, Notification::Objects(d)
+                if d.changed.get("daemon").and_then(|o| o.get("summary"))
+                    == Some(&serde_json::json!("faulted")))));
     // With the sensor still shorted the device faults again at once: a
     // recover cannot hide a standing fault.
     let _ = c.call(Call::MachineRecover);
@@ -769,8 +769,9 @@ fn a_fault_during_a_print_needs_an_explicit_recover() {
     assert_eq!(d.last_job.unwrap().status.state, "failed");
 }
 
-/// Two clients, one subscribed: the subscriber's stream and the other's
-/// `state.get` describe the same state; the console is shared.
+/// Two clients, one subscribed: the subscriber's object model and the
+/// other's `state.get` describe the same state; the console is shared;
+/// the retired `state` topic is refused like an unknown one.
 #[test]
 fn two_clients_see_one_consistent_state() {
     let (r, a) = Rig::up(10, &[]);
@@ -778,16 +779,20 @@ fn two_clients_see_one_consistent_state() {
     assert_ne!(a.id(), b.id());
     let v = a
         .call(Call::Subscribe(TopicsParams {
-            topics: vec![Topic::State, Topic::Console, Topic::Event],
+            topics: vec![Topic::Console, Topic::Event],
         }))
         .unwrap();
-    assert_eq!(
-        v["topics"],
-        serde_json::json!(["state", "event", "console"])
-    );
+    assert_eq!(v["topics"], serde_json::json!(["event", "console"]));
+    a.send_text(r#"{"id":99,"method":"subscribe","params":{"topics":["state"]}}"#);
+    let e = a.wait(Some(99), Duration::from_secs(1)).unwrap();
+    assert_eq!(e.error.map(|e| e.code), Some(ErrorCode::BadRequest));
     // The subscriber starts from the current state and the event log.
+    let mut mirror = follow_everything(&a);
+    assert_eq!(
+        mirror.model().unwrap().state_doc(0.0).summary,
+        Summary::Idle
+    );
     let first = a.take_notifications();
-    assert!(matches!(&first[0], Notification::State(s) if s.summary == Summary::Idle));
     let replay: Vec<u64> = first
         .iter()
         .filter_map(|n| match n {
@@ -815,38 +820,29 @@ fn two_clients_see_one_consistent_state() {
         "{p:?}"
     );
     let notes = a.take_notifications();
-    let last_state = notes
-        .iter()
-        .rev()
-        .find_map(|n| match n {
-            Notification::State(s) => Some((**s).clone()),
-            _ => None,
-        })
-        .expect("state notifications");
+    let mut deltas = 0;
+    for n in &notes {
+        if let Notification::Objects(d) = n {
+            deltas += 1;
+            mirror.apply(d);
+        }
+    }
+    assert!(deltas > 4, "{deltas} deltas");
+    let last_state = mirror.model().unwrap().state_doc(got.t_s);
+    // The view carries no diagnostics (diagnostic fields alone send no
+    // delta) and the age of the look at that moment.
     let strip = |d: &StateDoc| StateDoc {
         t_s: 0.0,
+        machine_age_s: 0.0,
         heaters: Vec::new(),
         diagnostics: None,
+        machine: d.machine.clone().map(|m| kiseki_api::MachineState {
+            lock_hold_max_s: 0.0,
+            ..m
+        }),
         ..d.clone()
     };
     assert_eq!(strip(&last_state), strip(&got));
-    // At most 4 state documents per second unless the summary changed.
-    let states: Vec<&StateDoc> = notes
-        .iter()
-        .filter_map(|n| match n {
-            Notification::State(s) => Some(&**s),
-            _ => None,
-        })
-        .collect();
-    assert!(states.len() > 4);
-    for w in states.windows(2) {
-        assert!(
-            w[1].t_s - w[0].t_s >= 0.249 || w[0].summary != w[1].summary,
-            "{} then {}",
-            w[0].t_s,
-            w[1].t_s
-        );
-    }
     let console: Vec<(u64, &str)> = notes
         .iter()
         .filter_map(|n| match n {
@@ -869,16 +865,178 @@ fn two_clients_see_one_consistent_state() {
     // Unsubscribing ends the stream.
     let v = a
         .call(Call::Unsubscribe(TopicsParams {
-            topics: vec![Topic::State, Topic::Event],
+            topics: vec![Topic::Event],
         }))
         .unwrap();
     assert_eq!(v["topics"], serde_json::json!(["console"]));
+    a.call(Call::ObjectsUnsubscribe).unwrap();
     a.take_notifications();
     gcode(&b, "G1 X60").unwrap();
     r.sleep(600);
     let notes = a.take_notifications();
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(matches!(&notes[0], Notification::Console(e) if e.line == "G1 X60"));
+}
+
+/// A new `console` subscriber gets the last 200 entries in order (lines
+/// and batches of any client), then the live ones.
+#[test]
+fn a_console_subscriber_gets_the_last_200_entries() {
+    let (_r, a) = Rig::up(14, &[]);
+    let b = a.handle().client();
+    for i in 0..204 {
+        gcode(&b, &format!("M118 line {i}")).unwrap();
+    }
+    b.call(Call::GcodeBatch(kiseki_api::GcodeBatchParams {
+        lines: vec!["G90".into(), "G91".into()],
+        stats: false,
+    }))
+    .unwrap();
+    a.call(Call::Subscribe(TopicsParams {
+        topics: vec![Topic::Console],
+    }))
+    .unwrap();
+    let replay: Vec<(u64, String)> = a
+        .take_notifications()
+        .into_iter()
+        .filter_map(|n| match n {
+            Notification::Console(e) => Some((e.seq, e.line)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(replay.len(), kiseki_printer::core::CONSOLE_LOG);
+    assert!(
+        replay.windows(2).all(|w| w[1].0 == w[0].0 + 1),
+        "{replay:?}"
+    );
+    assert_eq!(replay[0].1, "M118 line 5");
+    assert_eq!(replay[198].1, "M118 line 203");
+    assert_eq!(replay[199].1, "gcode.batch: 2 lines");
+    gcode(&b, "M118 live").unwrap();
+    let live = a.take_notifications();
+    assert!(
+        matches!(&live[..], [Notification::Console(e)] if e.line == "M118 live" && e.seq == replay[199].0 + 1),
+        "{live:?}"
+    );
+}
+
+/// A console log filled with client-sized lines stays bounded: the kept
+/// copies are truncated (and marked), and the replay is small, so a new
+/// subscriber is never dropped and an `estop` queued behind its subscribe
+/// is only delayed by that small, bounded serialisation.
+#[test]
+fn a_large_console_log_replays_bounded() {
+    let (_r, a) = Rig::up(15, &[]);
+    let b = a.handle().client();
+    let big = format!("M118 {}", "x".repeat(600_000));
+    for _ in 0..3 {
+        b.call(Call::GcodeRun(GcodeRunParams { line: big.clone() }))
+            .unwrap();
+    }
+    a.call(Call::Subscribe(TopicsParams {
+        topics: vec![Topic::Console],
+    }))
+    .unwrap();
+    let out = kiseki_printer::server::Outbox::default();
+    let mut total = 0usize;
+    let mut last_seq = 0;
+    for n in a.take_notifications() {
+        if let Notification::Console(e) = &n {
+            assert!(
+                e.line.len() <= kiseki_printer::core::CONSOLE_LINE_KEPT,
+                "kept line {} bytes",
+                e.line.len()
+            );
+            assert!(e.truncated, "a 600 KB line must be marked truncated");
+            last_seq = e.seq;
+        }
+        out.send(&std::sync::Arc::new(
+            kiseki_api::ServerMessage::Notification(n.clone()),
+        ));
+        total += kiseki_api::ServerMessage::Notification(n).to_line().len();
+    }
+    assert_eq!(last_seq, 3);
+    // A new subscriber's outbox stays open and the replay cost is bounded
+    // well under the connection's backlog bound.
+    assert!(!out.closed(), "a {total} byte replay closed the outbox");
+    // The cap counts serialised bytes; `total` is the entries without
+    // framing (one byte per entry at most [`CONSOLE_LOG`] of them).
+    assert!(
+        total <= kiseki_printer::core::CONSOLE_LOG_BYTES + kiseki_printer::core::CONSOLE_LOG,
+        "replay of {total} bytes is not bounded"
+    );
+}
+
+/// Regression (delta review): the kept log cap counts serialised bytes
+/// (JSON-escaped), so control characters, quotes and backslashes cannot
+/// push a replay over the wire into closing a new subscriber's outbox.
+#[test]
+fn a_replay_of_escaped_lines_is_bounded() {
+    let (_r, a) = Rig::up(18, &[]);
+    let b = a.handle().client();
+    // A control character costs 6 bytes serialised, a quote or backslash 2.
+    let ctl: String = (0..4000).map(|i| ['\u{1}', '"', '\\'][i % 3]).collect();
+    for _ in 0..80 {
+        b.call(Call::GcodeRun(GcodeRunParams {
+            line: format!("M118 {ctl}"),
+        }))
+        .unwrap();
+    }
+    a.call(Call::Subscribe(TopicsParams {
+        topics: vec![Topic::Console],
+    }))
+    .unwrap();
+    let out = kiseki_printer::server::Outbox::default();
+    let mut total = 0usize;
+    for n in a.take_notifications() {
+        out.send(&std::sync::Arc::new(
+            kiseki_api::ServerMessage::Notification(n.clone()),
+        ));
+        total += kiseki_api::ServerMessage::Notification(n).to_line().len();
+    }
+    assert!(!out.closed(), "a {total} byte replay closed the outbox");
+    assert!(
+        total <= kiseki_printer::core::CONSOLE_LOG_BYTES,
+        "replay of {total} bytes is not bounded"
+    );
+}
+
+/// A live console line longer than the per-entry cap is sent to
+/// subscribers as a truncated (and marked), bounded copy, so one huge line
+/// cannot close every console subscriber; the caller's own response stays
+/// whole.
+#[test]
+fn a_huge_live_console_line_is_bounded_not_the_caller() {
+    let (_r, a) = Rig::up(19, &[]);
+    let b = a.handle().client();
+    a.call(Call::Subscribe(TopicsParams {
+        topics: vec![Topic::Console],
+    }))
+    .unwrap();
+    a.take_notifications();
+    let big = format!("M118 {}", "x".repeat(100_000));
+    let r = b
+        .call(Call::GcodeRun(GcodeRunParams { line: big.clone() }))
+        .unwrap();
+    // The caller's response carries the full (short) output untruncated.
+    let OutputResult { output, .. } = serde_json::from_value(r).unwrap();
+    assert_eq!(output.len(), 1);
+    assert!(output[0].starts_with("note: skipped `M118`"));
+    // The other console subscriber gets a bounded copy, marked truncated.
+    let out = kiseki_printer::server::Outbox::default();
+    let mut truncated = false;
+    for n in a.take_notifications() {
+        if let Notification::Console(e) = &n {
+            assert!(e.truncated, "a 100 KB live line must be marked truncated");
+            assert!(e.line.len() < big.len(), "the live line was not cut");
+            truncated = true;
+        }
+        out.send(&std::sync::Arc::new(
+            kiseki_api::ServerMessage::Notification(n.clone()),
+        ));
+    }
+    assert!(truncated, "no console notification reached the subscriber");
+    assert!(!out.closed(), "the live entry closed the subscriber");
 }
 
 #[test]
@@ -946,9 +1104,10 @@ fn a_client_disconnecting_mid_request_disturbs_nothing() {
     gcode(&c, "G1 X20 Y20 F6000").unwrap();
     let gone = r.client();
     gone.call(Call::Subscribe(TopicsParams {
-        topics: vec![Topic::State, Topic::Console],
+        topics: vec![Topic::Console],
     }))
     .unwrap();
+    follow_everything(&gone);
     assert_eq!(handle.clients(), 2);
     gone.send(Call::GcodeRun(GcodeRunParams {
         line: "G1 X120 F3000".into(),
@@ -2090,4 +2249,21 @@ fn thermal_warnings_become_warn_events_once_per_change() {
         ]
     );
     assert_eq!(c.state().unwrap().summary, Summary::Idle);
+}
+
+/// `objects.subscribe` to every object; the answer as a [`Mirror`].
+fn follow_everything(c: &LocalClient) -> Mirror {
+    let list: ObjectsListResult =
+        serde_json::from_value(c.call(Call::ObjectsList).unwrap()).unwrap();
+    let r: ObjectsGetResult = serde_json::from_value(
+        c.call(Call::ObjectsSubscribe(ObjectsSubscribeParams {
+            select: [("*".to_string(), None)].into(),
+            min_interval_s: None,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut m = Mirror::new(&list);
+    m.snapshot(r);
+    m
 }

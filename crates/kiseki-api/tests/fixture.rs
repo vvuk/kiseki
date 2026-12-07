@@ -30,6 +30,9 @@ use kiseki_api::*;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
+/// `t_s` of the fixture's state document.
+const STATE_T: f64 = 12.5;
+
 fn job_status() -> JobStatus {
     JobStatus {
         name: "benchy.gcode".into(),
@@ -55,74 +58,11 @@ fn job_status() -> JobStatus {
 }
 
 fn state() -> StateDoc {
-    StateDoc {
-        summary: Summary::Printing,
-        t_s: 12.5,
-        config: ConfigState {
-            ok: true,
-            file: "printers/trident.kdl".into(),
-            errors: vec!["printers/trident.kdl:3:1: warning: example".into()],
-        },
-        session: Session::Up,
-        last_error: Some("device `main` does not answer".into()),
-        machine: Some(MachineState {
-            state: "faulted".into(),
-            reason: Some("emergency stop (api)".into()),
-            homed: [true, true, false],
-            position: [Some(10.5), Some(20.5), Some(0.5)],
-            release_in_s: Some(590.5),
-            fault_released: false,
-            devices: vec![DeviceState {
-                name: "main".into(),
-                board: "btt-skr-mini-e3-v3".into(),
-                link_failed: Some("link lost".into()),
-                drivers_unreleased: true,
-            }],
-            lock_hold_max_s: 0.25,
-        }),
-        machine_age_s: 0.5,
-        heaters: vec![HeaterState {
-            name: "hotend".into(),
-            temp: Some(204.5),
-            target: 205.5,
-            duty: 0.5,
-            control: Some("bang-bang".into()),
-        }],
-        fans: vec![FanState {
-            name: "part".into(),
-            duty: 0.5,
-            forced: true,
-        }],
-        sensors: vec![SensorState {
-            name: "chamber".into(),
-            temp: Some(31.5),
-            fault: Some("open circuit".into()),
-        }],
-        leds: vec![LedState {
-            name: "caselight".into(),
-            kind: "led".into(),
-            brightness: Some(0.5),
-            colors: vec![[0.0, 0.0, 0.0, 0.0]],
-        }],
-        job: Some(job_status()),
-        last_job: Some(JobReport {
-            status: job_status(),
-            output: vec!["X:1.000 Y:2.000".into()],
-            heaters: vec![heater_hold()],
-        }),
-        queue: QueueState {
-            running: Some("job.start".into()),
-            pending: 1,
-        },
-        ext: Default::default(),
-        eddy: Some(eddy_state()),
-        gcode_offset: GcodeOffsetState {
-            x: 0.1,
-            y: -0.2,
-            z: -0.05,
-        },
-        diagnostics: Some(diagnostics()),
-    }
+    // `state.get` is exactly the document view of the fixture's model: the
+    // daemon builds it with `Model::state_doc` (`core.rs` `store_model`).
+    // Deriving the fixture's state from the model pins that mapping (the
+    // committed fixture.json then changes if `state_doc` does).
+    model().state_doc(STATE_T)
 }
 
 fn link_counters() -> LinkCounters {
@@ -295,7 +235,7 @@ fn enums() -> Value {
     }
     for v in &TOPICS {
         match v {
-            Topic::State | Topic::Event | Topic::Console | Topic::Job | Topic::Objects => {}
+            Topic::Event | Topic::Console | Topic::Job | Topic::Objects => {}
         }
     }
     let session = [
@@ -1094,7 +1034,6 @@ fn fixture() -> Value {
             .map(|(_, o)| (o.kind().name().to_string(), o.to_value()))
             .collect::<serde_json::Map<String, Value>>(),
         "notifications": {
-            "state": note(Notification::State(Box::new(state()))),
             "event": note(Notification::Event(Event {
                 seq: 3,
                 t_s: 12.5,
@@ -1109,6 +1048,7 @@ fn fixture() -> Value {
                 line: "M114".into(),
                 output: vec!["X:1.000 Y:2.000 Z:3.000 E:0.000".into()],
                 error: Some(error()),
+                truncated: false,
             })),
             "job": note(Notification::Job(job_status())),
             "objects": note(Notification::Objects(ObjectsDelta {
@@ -1165,6 +1105,18 @@ fn fixture_messages_parse() {
     serde_json::from_value::<StateDoc>(f["results"]["state.get"].clone()).unwrap();
 }
 
+/// `state.get` in the fixture is exactly the document view of the
+/// fixture's model (the daemon builds it with `Model::state_doc`). The
+/// `state.get` oracle was removed, so this test plus the committed
+/// fixture.json now pin the model-to-document mapping.
+#[test]
+fn state_get_is_the_model_document() {
+    assert_eq!(
+        fixture()["results"]["state.get"],
+        serde_json::to_value(model().state_doc(STATE_T)).unwrap()
+    );
+}
+
 /// `kiseki-cli status` renders the sensors and LEDs of the state
 /// document (`kiseki_api::text`).
 #[test]
@@ -1174,7 +1126,7 @@ fn status_text_has_sensors_and_leds() {
         s.contains("\nsensor chamber: fault (open circuit)\n"),
         "{s}"
     );
-    assert!(s.contains("\nled caselight: 50 %\n"), "{s}");
+    assert!(s.contains("\nled status: 50 %\n"), "{s}");
     assert!(text::temps_text(&state()).contains("sensor chamber"), "{s}");
     let e = Event {
         seq: 3,
