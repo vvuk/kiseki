@@ -186,7 +186,9 @@ what the API's `objects.list` and `objects.schema` return (see
 [Running Kiseki](06-running-kiseki.md#scripting)): `objects.list` gives the
 ids (`heaters.bed`, `fans.part`, `toolheads.t0`, `daemon`, ...), and
 `objects.schema` gives each kind's fields with type, unit and a one-line
-description. A macro can read every field whose type is a number, an
+description. From the command line, `kiseki-cli model list` shows the ids
+and `kiseki-cli model get heaters.bed` shows an object's fields with their
+values. A macro can read every field whose type is a number, an
 integer, a bool or a string. A structure is read member by member
 (`printer.toolhead.homed.z`, not `printer.toolhead.homed`). Arrays, such
 as `config.errors` or the file list, cannot be read. A name that does not

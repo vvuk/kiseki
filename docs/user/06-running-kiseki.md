@@ -110,6 +110,9 @@ names another socket.
 | `temps` | Temperatures only. |
 | `endstops` | Reads every endstop now. |
 | `log [--after SEQ] [--limit N]` | The event log (the last 500 events). |
+| `model list` | Every object of the object model (see Scripting) with its kind. |
+| `model get [SELECT]...` | Objects as JSON. `SELECT` is an id (`heaters.bed`) or an id with field paths (`toolhead:live_position,homed`); none reads every object. |
+| `model watch [--count N] [SELECT]...` | The selection's values, then one line of JSON per change, until interrupted (or after `N` changes). Not in the console. |
 
 `status --verbose` and `temps --verbose` add diagnostics, such as heater
 duty, motor positions in microsteps, the bed mesh correction at the
@@ -858,6 +861,18 @@ message by themselves):
 
 Every answer carries `seq`, the state it was given in. A new `generation`
 means a reloaded config changed the set of objects (`added`, `removed`).
+
+`kiseki-cli model get` and `kiseki-cli model watch` do the same from the
+shell, one JSON document per line for `watch`:
+
+```sh
+# The first line is the snapshot (it has `.objects`, no `.changed`), so:
+kiseki-cli model watch heaters.bed:temp,target | jq -c '.changed // .objects'
+```
+
+The control page, the calibration page and `kiseki-cli` read these
+objects. The `state` topic (the whole state document on every change) is
+still served but no longer used by them; `state.get` stays.
 
 The API is not stable yet (`"api":0`). The message types are defined in
 `crates/kiseki-api` and described in

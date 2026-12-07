@@ -118,7 +118,7 @@ action the user saw.**
 | nothing running and nothing queued at intake | intake | a jog that would sit behind a homing or a status call and run seconds later |
 | at most 1 s between intake and the call on the command thread, else `stale` | command thread | the remaining case: the queue was empty but the thread was slow to take it |
 | `eddy.reset-jog` carries the same view (`session`/`jogs`, both absent with no session open) and the budget `down`/`up` it resets, under all of the above; the budget is compared with the machine's on the command thread (and at intake when the machine lock is free); a reset counts in the jog count (DECIDED 2026-12-02, review of slice 1) | intake and command thread | a reset queued behind a jog its sender never saw, a duplicated or delayed reset after further descent |
-| clients never retry `eddy.jog`, `eddy.accept` or `eddy.reset-jog` automatically; after a lost connection the page re-reads the state document and the user presses again | `kiseki-cli`, web | |
+| clients never retry `eddy.jog`, `eddy.accept` or `eddy.reset-jog` automatically; after a lost connection the page re-subscribes to the objects and the user presses again | `kiseki-cli`, web | |
 
 Why it is sufficient: the command thread is the only caller of the
 machine and runs one command at a time, so the count check and the jog are
@@ -402,18 +402,25 @@ tabs appear once there are two. The eddy section is
 | `wrong` | the user answered "No" on this page and the session is still open | the message (the Z direction is wrong: fix `invert-direction`, reload the config, start again); no jog button; Abort session (retry when the abort failed) |
 | `lower` | session `open`, `jogs` > 0, and the confirmation is held | Up 0.1, 1, 5 mm; Down 1, 2, 5 mm (coarse group) apart from Down 0.1, 0.02 mm (fine group, nearest the accept button); the blind-jog warning; budget meter (down used and left, up so far and up left); the reading after the last jog; accept; Abort session; Reset jog budget... |
 | `sweeping` | session `sweeping` | progress bar from `sweep` (point, total, Z); "Stop the sweep" (`machine.abort`); the emergency stop |
-| `result` | no session, `last_result` set, until "Done" or the next session | points, range, RMS, largest residual; from this page's own accept also warnings, file and output; a failed accept's message; when it was produced (the state carries no time for it: taken from the state topic when this page saw it appear, otherwise "produced earlier ... may be old"); "Home Z" |
+| `result` | no session, `last_result` set, until "Done" or the next session | points, range, RMS, largest residual; from this page's own accept also warnings, file and output; a failed accept's message; when it was produced (the objects carry no time for it: counted on the page from when it appeared, otherwise "produced earlier ... may be old"); "Home Z" |
 
 Request rules (section 4, decisions of 2026-12-02): one request per click;
-all session buttons disabled from the click until the answer and a fresh
-`state.get` are in; `eddy.jog`/`eddy.accept` carry the `session`/`jogs` of
-the state on screen, `eddy.reset-jog` also the budget (and null/null
-without a session); nothing is ever re-sent. `stale`: the state is read
-again, the buttons come back, a short note says the page was out of date.
-`busy`: a note that something else runs. A lost connection: the pending
-request fails, a note says it was not sent again; the new connection's
-hello reads the state. Estop and "Stop the sweep" are outside that gate
-(sent even while an accept is in flight).
+all session buttons disabled from the click until the answer is in (the
+objects delta of the connection being answered precedes the answer, so the
+state has changed by the time it arrives and nothing is read again);
+`eddy.jog`/`eddy.accept` carry the `session`/`jogs` of the objects on
+screen, `eddy.reset-jog` also the budget (and null/null without a session);
+nothing is ever re-sent. `stale`: the objects are read again, the buttons
+come back, a short note says the page was out of date. `busy`: a note that
+something else runs. A lost connection: the pending request fails, a note
+says it was not sent again; the new connection subscribes to the objects
+again. Estop and "Stop the sweep" are outside that gate (sent even while
+an accept is in flight).
+
+As built (OM2, `docs/api-object-model-proposal.md` section 9): the page
+reads `objects.subscribe`, not the `state` topic; it no longer reads
+`state.get` after each request, and the reading age is counted on the page.
+The rules above say "state" where the page now reads objects.
 
 Differences from section 9 (impl unless marked):
 

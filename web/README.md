@@ -11,6 +11,19 @@ talks to the server that served it: open the monitor on the monitor's
 port and the control page on the daemon's. A configuration front end is
 meant to grow here as a further route.
 
+The control and calibration pages read the daemon's object model
+(`docs/api-object-model-proposal.md`) through one store per connection,
+`src/lib/api/objects.ts`: each part of a page says which objects it wants
+(`store.want(owner, {daemon: null, 'heaters.*': null, ...})`; `null` is
+every field, `collection.*` every member); the store lists the objects
+(`objects.list`, which also gives the daemon's order), merges the wants
+into the one `objects.subscribe` the connection has, applies the full
+values and then the deltas of topic `objects`, and subscribes again when
+the wants change, on a new `generation` and after a reconnect. A page
+keeps the store's immutable `Objects` look in `$state.raw` and reads
+`objs.get<HeaterObj>('heaters.bed')` or `objs.members<FanObj>('fans')`.
+No page uses the `state` topic.
+
 ## Build (what `kiseki-monitor --web` and `kiseki-printer` serve)
 
 ```sh
@@ -64,9 +77,13 @@ method, the response envelope and a notification per topic, and
 `src/lib/api/schema-check.ts` fails `npm run check` when the shapes or the
 set of methods differ. After a Rust change:
 `KISEKI_UPDATE_FIXTURE=1 cargo test -p kiseki-api --test fixture`.
-`npm test` also runs the API client, the control page's state and the
+`npm test` also runs the API client, the object store
+(`src/lib/api/objects.test.ts`: snapshot then deltas, null fields, the full
+active-toolhead delta, added and removed ids, a new generation, merged
+wants, reconnect; pages' tests answer through `objects-testkit.ts`), the
+control page's state and the
 eddy calibration's steps and request rules (`src/lib/calibration/eddy.test.ts`:
-one request per click, `stale` re-reads, nothing re-sent after a
+one request per click, the step from `calibration.eddy`, nothing re-sent after a
 reconnect) against a fake socket, and `EddyProbe.test.ts` mounts the
 page (jsdom, a dev dependency) to pin which buttons exist and are
 disabled on each step.

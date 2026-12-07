@@ -955,7 +955,8 @@ User request 2026-12-03. `kiseki-cli` gained:
   returns through the same drop. Colours unless `NO_COLOR`.
 * `tui.rs`: `kiseki-cli tui`, a ratatui front end (`TuiFront`, generic
   over the back end so tests draw on `TestBackend`): status panel from
-  the `state` topic, scrollback log (5000 entries, wrapped, PgUp/PgDn,
+  the object model (`objects.subscribe`, drawn as the state document
+  view; OM2), scrollback log (5000 entries, wrapped, PgUp/PgDn,
   Shift-Up/Down, End follows), the editor's input line, a footer. Three
   panel columns from 90 columns, two below, one status line on small
   terminals, none on tiny ones. No mouse capture (it would take the

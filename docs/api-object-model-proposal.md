@@ -1,7 +1,8 @@
 # Remote API object model: proposal
 
-Status: **design accepted; OM0, OM1 and OM1b built on the simulator**
-(section 9, "As built"); OM2 and OM3 not built. Decisions 1 to 6 were DECIDED
+Status: **design accepted; OM0, OM1, OM1b and OM2 built on the simulator**
+(section 9, "As built"); the `state` topic is not yet retired; OM3 not
+built. Decisions 1 to 6 were DECIDED
 by the user on 2026-12-06 (section 11). The same day the user decided
 the naming rule between macros and the model (section 7.1) and asked for
 the model to be shaped for more than one toolhead (section 3.2). The
@@ -660,7 +661,7 @@ serves; `daemon.version` names the build.
 | OM0 | the macro renames and the job state words of section 7.2 (`kiseki-config`, `kiseki-gcode`, shipped configs, `docs/user/09-macros.md`); old names are load errors naming the new ones | everything else; the API is untouched |
 | OM1 | the model (toolheads included), `objects.*`, topic `objects`, console replay, `seq` on responses, the new readings and static fields | `state.get` and topic `state` (built from the model), every existing method |
 | OM1b | macros resolve through the model's schema (`printer.toolheads.t0.*` and every other field); `ObjectSource`; the rule test | macro names as renamed in OM0 |
-| OM2 | the `web/` control and calibration pages, `kiseki-cli status` and `tui` read objects | the `state` topic, for anything not moved |
+| OM2 (built) | the `web/` control and calibration pages, `kiseki-cli status` and `tui` read objects | the `state` topic, for anything not moved (`kiseki-printer`'s one-shot `run`, the daemon's tests) |
 | later | the `state` topic is retired once no client in the repo subscribes to it (a bean then; decision 6); `state.get` stays as a one-shot snapshot | |
 
 Methods that return parts of the state today (`files.list`, `mesh.get`)
@@ -934,6 +935,88 @@ readable. Where it differs from section 7.4, and why:
 
   The weak OM1 test is removed. The `kiseki-api` test that singleton and
   collection words are disjoint stays.
+
+**As built: OM2** (bean ksk-zj0g). The web pages and `kiseki-cli` read
+objects; no client in `web/` or `kiseki-cli` uses the `state` topic. Where
+it differs from the design above, and why:
+
+* **Web store** (`web/src/lib/api/objects.ts`, `ObjectStore`). A part of
+  a page declares a want (`{id | "collection.*": null | [field path]}`);
+  the store merges every want of the connection into its one selection
+  (field lists joined, every field wins), subscribes again only when the
+  merged selection changes, and drops every want's unsubscribe into
+  `objects.unsubscribe` when nothing is left. The `objects` method has no
+  per-collection wildcard (only `*`), so the store calls `objects.list`
+  first and expands `heaters.*` itself; ids a want names that the list
+  lacks (`calibration.eddy` without an eddy probe) are left out rather
+  than refused. The list also gives the daemon's order: the wire's
+  `objects` maps are sorted by id, so the order of heaters and fans on the
+  page comes from the list, as the state document's arrays did.
+  Deltas that arrive while a subscribe is in flight are dropped (its
+  answer replaces them), a delta not newer than the snapshot is ignored,
+  `added` ids take their full values, a new `generation` lists and
+  subscribes again (a `collection.*` want may name other ids now), and a
+  reconnect subscribes again (values stay on show until the new
+  snapshot). A refused or failed list or subscribe is retried — list
+  again, then subscribe — after a bounded backoff, with the error shown
+  meanwhile; a `subscribe` answer whose `generation` differs from the one
+  the list was taken at lists again (a reload between the two); and a want
+  dropped while its subscribe is in flight still unsubscribes, so its
+  deltas are never applied as bare partial objects. The look the pages
+  read (`Objects`) is immutable, replaced on every change and marked
+  whether it was a snapshot, for Svelte's `$state.raw`.
+* **Pages.** The control page wants `daemon`, `config`, `machine`,
+  `toolhead`, `heaters.*`, `fans.*`, `job`, `last_job` and
+  `gcode_offset`, every field; the job plate reads the job through
+  `jobStatus` (the `JobStatus` shape the page already used). The eddy
+  calibration wants `daemon`, `machine`, `toolhead` and
+  `calibration.eddy`. It no longer reads `state.get` after each request:
+  the delta of the connection being answered is sent before the answer
+  (section 4.4), so the step has changed by the time the answer arrives.
+  Visible changes: the eddy page's "(… ago)" after the probe reading is
+  counted on the page (from when the reading arrived to the last change
+  the page saw, as the old value was "as of the last push"), because no
+  object carries the daemon's clock; a reading that was already there when
+  the page subscribed shows no age, on a reconnect too. The control and
+  eddy pages mark the shown values when they are not current (a
+  "values not live" chip next to the connection chip) and say why:
+  reconnecting, re-subscribing, or the subscription refused. The emergency
+  stop stays gated on the connection only.
+* **`kiseki-cli`.** `kiseki_api::objects::Mirror` is the Rust store
+  (snapshot plus deltas, the daemon's order from `objects.list`,
+  `Mirror::model`); `status`, `temps` (with `--verbose`), the eddy words
+  and the console's connect line read `objects.get`, and print the state
+  document built from the objects (`Model::state_doc`), so their output is
+  unchanged (a test compares it with `state.get`'s). `offset` reads
+  `gcode_offset`, `print`'s heater hold summary reads `job` and
+  `last_job`. The TUI's panel follows `objects.subscribe "*"`; its log
+  stamps take the daemon's time once from `state.get`'s `t_s` at connect
+  (not the event log's last event, which can be hours old), advanced on the
+  client's clock, and refreshed by each live event. The watcher is
+  installed before any subscription, so replayed and live events during
+  the object calls are not lost. An object that does not parse is an error
+  (`Mirror::model` returns it), not a silent drop from `status`/`temps`.
+* **`kiseki-cli model list | get [SELECT]... | watch [--count N]
+  [SELECT]...`** for scripts: `SELECT` is `ID` or `ID:FIELD,FIELD` (none:
+  every object); `get` prints the answer as indented JSON, `watch` one
+  line per message (the snapshot, then each delta) until interrupted or
+  after `N` deltas. It is refused inside the console (it would not end).
+  The word `objects` was taken by the job's labelled objects.
+* **Not in OM2.** The `state` topic stays: `kiseki-printer`'s one-shot
+  `run` mode (`oneshot.rs`) and the daemon's own tests still subscribe to
+  it; retiring it (decision 6) is bean ksk-ibis. The console replay
+  (ksk-i1pg) stays an OM1 leftover, and the test oracle (ksk-25ga) is
+  removed after this slice has landed.
+* **Tests.** `web`: the store (snapshot then deltas, null leaves, a
+  structured field to null and back, the full active-toolhead delta,
+  added and removed ids with a new generation and the re-subscribe,
+  merged wants, unsubscribe, reconnect, a superseded answer, a refusal),
+  and the control and eddy page tests on objects. `kiseki-api`: the mirror
+  rebuilds the fixture's model from snapshot and deltas, in order.
+  `kiseki-cli` (virtual time, simulated daemon): `status`/`temps` equal
+  the state document's text, `model list/get/watch` and its argument
+  errors, and the existing TUI tests (job, estop latch) now through
+  objects.
 
 ## 10. Testing, costs, slices
 

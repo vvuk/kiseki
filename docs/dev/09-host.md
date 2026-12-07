@@ -396,7 +396,10 @@ of the model (`Model::state_doc`) and goes to the subscribers of the
 `state` topic as before. `objects.get` reads any subset by id and field
 path; `objects.subscribe` sends the full values once and then per
 connection only what changed (topic `objects`), never for diagnostic
-fields alone, and queued before the answer to the command that caused it.
+fields alone, and queued before the answer to the command that caused it. The
+web pages (`web/src/lib/api/objects.ts`) and `kiseki-cli`
+(`kiseki_api::objects::Mirror`) keep a copy from the subscribe answer and
+the deltas; `kiseki-cli` prints the state document built from its copy.
 `objects.schema` describes every field with type, unit and class, derived
 from the Rust types with `schemars`. Events, the shared console and job
 progress are further topics. The publisher never waits for the machine
