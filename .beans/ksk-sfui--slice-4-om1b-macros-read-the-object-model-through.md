@@ -1,11 +1,11 @@
 ---
 # ksk-sfui
 title: 'Slice 4 OM1b: macros read the object model through its schema'
-status: todo
+status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-07T05:07:23Z
-updated_at: 2026-12-07T06:41:21Z
+updated_at: 2026-12-07T18:36:00Z
 parent: ksk-htax
 blocked_by:
     - ksk-sg3o

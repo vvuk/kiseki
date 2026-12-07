@@ -170,9 +170,15 @@ fn state_names_are_the_object_models_and_old_ones_name_the_new() {
         ("printer.motion.last_move.cruise", Type::Number),
     ];
     for (i, (n, ty)) in new.iter().enumerate() {
+        // The second value type-checks only with the name's type.
+        let use_ = match ty {
+            Type::Number => "v + 1",
+            Type::Bool => "not v",
+            Type::Str => "v == printer.job.state",
+        };
         let c = load(
             &format!("om0-new-{i}"),
-            &format!("gcode-macro \"M\" {{\n    gcode \"LET v={{{n}}}\"\n}}\n"),
+            &format!("gcode-macro \"M\" {{\n    gcode \"LET v={{{n}}} w={{{use_}}}\"\n}}\n"),
             &[],
         )
         .unwrap_or_else(|e| panic!("{n}: {e}"));
@@ -183,7 +189,7 @@ fn state_names_are_the_object_models_and_old_ones_name_the_new() {
         let macros::Expr::State(r) = &l[0].1 else {
             panic!("{n}: not a state read: {:?}", l[0].1)
         };
-        assert_eq!(r.ty(), *ty, "{n}");
+        assert_eq!(r.name(), *n);
     }
     let old = [
         ("printer.position.x", "printer.toolhead.position.x"),
@@ -1097,4 +1103,155 @@ fn computed_line_text_escapes_values_in_quotes() {
     };
     let s = text.render(&StrEnv("q\"q\\r")).unwrap();
     assert_eq!(s, "T=\"q\\\"q\\\\r\" U=q\"q\\r");
+}
+
+/// OM1b (`docs/api-object-model-proposal.md` sections 7.4 and 7.8 item 6):
+/// every leaf of every object of the config's model is a macro name with
+/// the schema's type, `printer.toolheads.t0.*` beside `printer.toolhead.*`;
+/// a name that is no schema path is a load error saying what exists.
+#[test]
+fn every_object_leaf_is_a_macro_name_of_the_schemas_type() {
+    let base = load("om1b-base", "", &[]).unwrap();
+    let ids = macros::object_ids(&base);
+    for want in [
+        "toolhead",
+        "toolheads.t0",
+        "probes.eddy",
+        "calibration.eddy",
+    ] {
+        assert!(ids.iter().any(|(i, _)| i == want), "{want}: {ids:?}");
+    }
+    let mut lines = String::new();
+    let mut names = Vec::new();
+    for (id, kind) in &ids {
+        let schema = kiseki_api::objects::kind_schema(*kind);
+        for leaf in macros::macro_leaves(*kind) {
+            let f = schema.fields.iter().find(|f| f.path == leaf).unwrap();
+            let ty = macros::leaf_type(&f.ty).unwrap();
+            let n = format!("printer.{id}.{leaf}");
+            // A segment that is not an identifier is written `["..."]`.
+            let written: String = format!("{id}.{leaf}")
+                .split('.')
+                .map(|seg| {
+                    if seg.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                        format!(".{seg}")
+                    } else {
+                        format!("[\"{seg}\"]")
+                    }
+                })
+                .collect();
+            let i = names.len();
+            // `w` type-checks only with the name's type.
+            let use_ = match ty {
+                Type::Number => format!("v{i} + 1"),
+                Type::Bool => format!("not v{i}"),
+                Type::Str => format!("v{i} == printer.job.state"),
+            };
+            lines += &format!("LET v{i}={{printer{written}}} w{i}={{{use_}}}\n");
+            names.push(n);
+        }
+    }
+    assert!(names.len() > 150, "{}", names.len());
+    let c = load(
+        "om1b-all",
+        &format!("gcode-macro \"ALL\" {{\n    gcode #\"\"\"\n{lines}\"\"\"#\n}}\n"),
+        &[],
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let m = c.macros.get("ALL").unwrap();
+    for (step, n) in m.steps.iter().zip(&names) {
+        let StepKind::Let(l) = &step.kind else {
+            panic!("{n}: not a LET")
+        };
+        match &l[0].1 {
+            macros::Expr::State(r) => assert_eq!(r.name(), *n),
+            // The config's static limits are folded at load.
+            macros::Expr::Const(_) => assert!(
+                n.starts_with("printer.config.axes.")
+                    || n.starts_with("printer.config.kinematics."),
+                "{n}"
+            ),
+            e => panic!("{n}: {e:?}"),
+        }
+    }
+    // An extension's value is resolved at evaluation: a string at load.
+    load(
+        "om1b-ext",
+        "gcode-macro \"E\" {\n    gcode \"LET v={printer.ext.timelapse.frames} w={v == printer.job.state}\"\n}\n",
+        &[],
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[test]
+fn names_outside_the_schema_are_load_errors_saying_what_exists() {
+    let cases: &[(&str, &[&str])] = &[
+        // Unknown object: the objects are listed.
+        (
+            "printer.heatr.bed.temp",
+            &[
+                "unknown printer name `printer.heatr.bed.temp`",
+                "heaters.<name>",
+                "toolhead",
+                "objects.list",
+            ],
+        ),
+        // Unknown field: the kind's leaves, with a guess.
+        (
+            "printer.heaters.bed.tmp",
+            &[
+                "heater `heaters.bed` has no field `tmp`",
+                "did you mean `temp`",
+                "max_target",
+                "objects.schema",
+            ],
+        ),
+        // Unknown collection member.
+        ("printer.fans.nope.duty", &["no fan named `nope` (fans: "]),
+        (
+            "printer.toolheads.t1.homed.x",
+            &["no toolhead named `t1` (toolheads: t0)"],
+        ),
+        (
+            "printer.heaters",
+            &["is a collection; name one of its heaters"],
+        ),
+        // An object, a structure, an array.
+        (
+            "printer.toolhead",
+            &[
+                "`toolhead` is an object; read one of its fields",
+                "live_position.x",
+            ],
+        ),
+        (
+            "printer.toolhead.homed",
+            &["is a structure; read one of its members (x, y, z)"],
+        ),
+        (
+            "printer.config.errors",
+            &["is an array, not a value a macro can read"],
+        ),
+        (
+            "printer.ext.timelapse",
+            &["`printer.ext.<extension>.<key>`"],
+        ),
+        ("printer.sim.toolhead.w", &["has no field `toolhead.w`"]),
+        // Old names still name the new one, also under a valid object.
+        (
+            "printer.toolhead.velocity",
+            &["`printer.toolhead.velocity` is now `printer.motion.velocity`"],
+        ),
+        ("printer.homed.x", &["is now `printer.toolhead.homed.x`"]),
+    ];
+    for (i, (n, wants)) in cases.iter().enumerate() {
+        let e = error(
+            &format!("om1b-err-{i}"),
+            &format!("gcode-macro \"M\" {{\n    gcode \"ECHO {{{n}}}\"\n}}\n"),
+        );
+        assert_eq!((e.0.as_str(), e.1), ("top.kdl", 5), "{n}: {e:?}");
+        for w in *wants {
+            assert!(e.3.contains(w), "{n}: want `{w}` in {}", e.3);
+        }
+    }
 }

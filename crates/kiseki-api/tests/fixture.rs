@@ -1230,76 +1230,40 @@ fn every_kind_schema_matches_its_struct() {
     assert_eq!(seen.len(), KINDS.len(), "a kind has no instance");
 }
 
-/// The weak form of the macro rule (proposal section 7.8, until OM1b's
-/// generic resolver): every `printer.` name the closed resolver of
-/// `kiseki-config` accepts is a field path of the model with the same
-/// type (string, number, boolean). The list is that resolver's (its
-/// patterns in `macros/mod.rs`), with one config name per collection.
+/// The field-count bound of `resolve` cannot refuse a legitimate
+/// selection: every path of a kind's schema at once (every field and every
+/// member, the longest list without repeats) is accepted for every object
+/// of every kind, and normalised to the top-level fields, which cover
+/// their members (OM1 delta review, finding 2).
 #[test]
-fn every_macro_name_is_a_model_path_of_the_same_type() {
-    let names: &[(&str, &str)] = &[
-        ("toolhead.position.x", "number"),
-        ("toolhead.position.e", "number"),
-        ("toolhead.live_position.z", "number"),
-        ("toolhead.homed.y", "boolean"),
-        ("toolhead.filament_diameter", "number"),
-        ("toolhead.nozzle_diameter", "number"),
-        ("machine.state", "string"),
-        ("job.state", "string"),
-        ("gcode_offset.z", "number"),
-        ("heaters.bed.temp", "number"),
-        ("heaters.bed.target", "number"),
-        ("fans.part.duty", "number"),
-        ("sensors.chamber.temp", "number"),
-        ("motion.velocity", "number"),
-        ("motion.accel", "number"),
-        ("motion.square_corner_velocity", "number"),
-        ("motion.last_move.cruise", "number"),
-        ("shaper.x.type", "string"),
-        ("shaper.y.frequency", "number"),
-        ("shaper.x.damping", "number"),
-        ("config.axes.x.min", "number"),
-        ("config.axes.z.max", "number"),
-        ("config.kinematics.max_velocity", "number"),
-        ("config.kinematics.max_accel", "number"),
-        ("config.kinematics.square_corner_velocity", "number"),
-    ];
+fn selecting_every_path_of_every_kind_is_accepted() {
     let m = model();
-    for (name, ty) in names {
-        // The longest id the name starts with.
-        let (id, path) = m
-            .objects
-            .iter()
-            .filter_map(|(id, _)| {
-                Some((
-                    id.as_str(),
-                    name.strip_prefix(id.as_str())?.strip_prefix('.')?,
-                ))
-            })
-            .max_by_key(|(id, _)| id.len())
-            .unwrap_or_else(|| panic!("printer.{name}: no object"));
-        let kind = m.get(id).unwrap().kind();
-        let f = schema(kind)
-            .fields
-            .into_iter()
-            .find(|f| f.path == path)
-            .unwrap_or_else(|| panic!("printer.{name}: no field `{path}` in {}", kind.name()));
-        assert_eq!(f.ty, *ty, "printer.{name}");
+    let mut kinds = std::collections::BTreeSet::new();
+    for (id, o) in &m.objects {
+        kinds.insert(o.kind());
+        let s = kind_schema(o.kind());
+        let all: Vec<String> = s.fields.iter().map(|f| f.path.clone()).collect();
+        let select: Selection = [(id.clone(), Some(all.clone()))].into();
+        let r = resolve(&m, &select).unwrap_or_else(|e| panic!("{id}: {e:?}"));
+        let kept = r[id].clone().unwrap();
+        let top: Vec<String> = all.iter().filter(|p| !p.contains('.')).cloned().collect();
+        assert_eq!(kept, top, "{id}");
+        // Members before their parents normalise the same way.
+        let mut rev = all.clone();
+        rev.reverse();
+        let r = resolve(&m, &[(id.clone(), Some(rev))].into()).unwrap();
+        let mut kept = r[id].clone().unwrap();
+        kept.sort();
+        let mut top = top.clone();
+        top.sort();
+        assert_eq!(kept, top, "{id}");
+        // One more than the schema has is refused.
+        let mut over = all.clone();
+        over.push(all[0].clone());
+        let e = resolve(&m, &[(id.clone(), Some(over))].into()).unwrap_err();
+        assert_eq!(e.code, ErrorCode::BadRequest, "{id}");
     }
-    // `printer.job.state` gives the model's words.
-    let job = schema(Kind::Job);
-    let words = job
-        .fields
-        .iter()
-        .find(|f| f.path == "state")
-        .unwrap()
-        .values
-        .clone()
-        .unwrap();
-    for w in ["none", "running", "paused"] {
-        assert!(words.contains(&w.to_string()), "{w}");
-    }
-    assert!(!words.contains(&"printing".to_string()));
+    assert_eq!(kinds.len(), KINDS.len());
 }
 
 fn res_check() -> ResonanceCheckResult {

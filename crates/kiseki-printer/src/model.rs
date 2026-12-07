@@ -16,7 +16,7 @@ use kiseki_api::objects::{
 };
 use kiseki_api::{ConfigState, EddyState, FileInfo, JobReport, JobStatus, Session, Summary};
 use kiseki_config::PrinterConfig;
-use kiseki_machine::{FanStatus, Status};
+use kiseki_machine::{FanStatus, Machine, Status};
 use std::time::Duration;
 
 /// What the config fixes for a generation: the names of every collection
@@ -557,6 +557,66 @@ pub(crate) fn build(s: &Statics, d: &DaemonPart, look: Option<&Look<'_>>) -> Vec
     }
     v.push(("sim".into(), Object::Sim(sim(look))));
     v
+}
+
+/// A machine-sourced object built now from a live look at `m`, for a
+/// macro (`docs/api-object-model-proposal.md` section 7.4): the same
+/// builder the publisher calls, on a look taken now (`machine.age_s` 0).
+/// `None`: `id` is not machine-sourced (the daemon's own objects and
+/// `sim` come from the published model). `Some(None)`: no such object.
+pub(crate) fn live_object(s: &Statics, m: &Machine, id: &str) -> Option<Option<Object>> {
+    let (head, name) = match id.split_once('.') {
+        Some((h, n)) => (h, Some(n)),
+        None => (id, None),
+    };
+    let machine_sourced = matches!(
+        (head, name),
+        ("machine" | "motion" | "toolhead" | "shaper" | "mesh", None)
+            | (
+                "toolheads" | "heaters" | "fans" | "sensors" | "leds" | "devices" | "steppers",
+                Some(_)
+            )
+    );
+    if !machine_sourced {
+        return None;
+    }
+    let status = m.status();
+    let fans = if head == "fans" { m.fans() } else { Vec::new() };
+    let look = Look {
+        status: &status,
+        fans: &fans,
+        lock_hold: m.longest_lock_hold().0,
+        age_s: 0.0,
+        sim: None,
+    };
+    let l = Some(&look);
+    let known = |names: Vec<&str>, n: &str| names.contains(&n);
+    Some(match (head, name) {
+        ("machine", None) => Some(Object::Machine(machine(l))),
+        ("motion", None) => Some(Object::Motion(motion(l))),
+        ("toolhead", None) => Some(Object::Toolhead(view(s, l))),
+        ("shaper", None) => Some(Object::Shaper(shaper(l))),
+        ("mesh", None) => Some(Object::Mesh(mesh(l))),
+        ("toolheads", Some(t)) => t
+            .strip_prefix('t')
+            .and_then(|n| n.parse::<usize>().ok())
+            .filter(|n| *n < s.toolheads.len())
+            .map(|n| Object::Toolhead(toolhead(s, n, l))),
+        ("heaters", Some(n)) => known(s.heaters.iter().map(|h| h.0.as_str()).collect(), n)
+            .then(|| Object::Heater(heater(s, n, l))),
+        ("fans", Some(n)) => {
+            known(s.fans.iter().map(String::as_str).collect(), n).then(|| Object::Fan(fan(n, l)))
+        }
+        ("sensors", Some(n)) => known(s.sensors.iter().map(String::as_str).collect(), n)
+            .then(|| Object::Sensor(sensor(n, l))),
+        ("leds", Some(n)) => known(s.leds.iter().map(|x| x.0.as_str()).collect(), n)
+            .then(|| Object::Led(led(s, n, l))),
+        ("devices", Some(n)) => known(s.devices.iter().map(|x| x.0.as_str()).collect(), n)
+            .then(|| Object::Device(device(s, n, l))),
+        ("steppers", Some(n)) => known(s.steppers.iter().map(|x| x.0.as_str()).collect(), n)
+            .then(|| Object::Stepper(stepper(s, n, l))),
+        _ => None,
+    })
 }
 
 /// `toolhead`: the active member of the collection (its `id` names it);

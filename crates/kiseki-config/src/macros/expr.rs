@@ -103,57 +103,47 @@ pub use super::number::Num;
 
 /// A live state name (`printer.`), read when the expression is evaluated.
 /// The names are the object model's paths
-/// (`docs/api-object-model-proposal.md` section 7.2).
+/// (`docs/api-object-model-proposal.md` section 7): an object's id and one
+/// leaf of its kind's schema, so every field of every object is a name.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StateRef {
-    /// `printer.toolhead.position.<x|y|z|e>`: where the queue ends, in
-    /// G-code coordinates (0..=3).
-    Position(usize),
-    /// `printer.toolhead.live_position.<x|y|z>`: where the nozzle is now
-    /// (machine coordinates).
-    LivePosition(usize),
-    /// `printer.toolhead.homed.<x|y|z>`.
-    Homed(usize),
-    /// `printer.toolhead.<filament_diameter|nozzle_diameter>` (0, 1): the
-    /// active toolhead's extruder, read at evaluation.
-    Extruder(usize),
-    /// `printer.machine.state`: the machine state (`ready`, `faulted`,
-    /// ...).
-    MachineState,
-    /// `printer.heaters.<name>.temp`.
-    HeaterTemp(String),
-    /// `printer.heaters.<name>.target`.
-    HeaterTarget(String),
-    /// `printer.fans.<name>.duty` (0..1).
-    FanDuty(String),
-    /// `printer.sensors.<name>.temp`.
-    SensorTemp(String),
-    /// `printer.job.state`: the job's state in the model's words
-    /// (`running`, `paused`, ...), `none` outside a job.
-    JobState,
-    /// `printer.gcode_offset.<x|y|z>`.
-    GcodeOffset(usize),
-    /// `printer.motion.<velocity|accel|square_corner_velocity>` (0, 1,
-    /// 2): the limits in force.
-    Motion(usize),
-    /// `printer.motion.last_move.cruise`: the cruise speed limit of the
-    /// last move queued.
-    LastMoveCruise,
-    /// `printer.shaper.<x|y>.type` (0, 1): `zv`, `mzv`, `zvd` or `none`.
-    ShaperType(usize),
-    /// `printer.shaper.<x|y>.frequency`.
-    ShaperFrequency(usize),
-    /// `printer.shaper.<x|y>.damping`.
-    ShaperDamping(usize),
+    /// `printer.<id>.<path>`: the leaf `path` (`live_position.x`) of the
+    /// object `id` (`toolhead`, `toolheads.t0`, `heaters.bed`), of kind
+    /// `kind`; its type is the schema's.
+    Field {
+        /// The object's id.
+        id: String,
+        /// Its kind.
+        kind: kiseki_api::objects::Kind,
+        /// The field path (members joined by `.`).
+        path: String,
+    },
+    /// `printer.ext.<name>.<key>`: an extension's value, resolved at
+    /// evaluation (extensions register after the config loads; section
+    /// 7.6). A string at load: the value's text.
+    Ext {
+        /// The extension.
+        name: String,
+        /// Its key.
+        key: String,
+    },
 }
 
 impl StateRef {
-    /// Its type.
-    pub fn ty(&self) -> Type {
+    /// The name as written in a macro (`printer.heaters.bed.temp`).
+    pub fn name(&self) -> String {
         match self {
-            StateRef::Homed(_) => Type::Bool,
-            StateRef::MachineState | StateRef::JobState | StateRef::ShaperType(_) => Type::Str,
-            _ => Type::Number,
+            StateRef::Field { id, path, .. } => format!("printer.{id}.{path}"),
+            StateRef::Ext { name, key } => format!("printer.ext.{name}.{key}"),
+        }
+    }
+
+    /// The field path's segments (`["live_position", "x"]`); empty for an
+    /// extension value.
+    pub fn segments(&self) -> Vec<&str> {
+        match self {
+            StateRef::Field { path, .. } => path.split('.').collect(),
+            StateRef::Ext { .. } => Vec::new(),
         }
     }
 }
@@ -840,9 +830,20 @@ mod tests {
         }
         fn state(&self, path: &[String]) -> Result<(Expr, Type), String> {
             match path.join(".").as_str() {
-                "toolhead.homed.z" => Ok((Expr::State(StateRef::Homed(2)), Type::Bool)),
+                "toolhead.homed.z" => Ok((
+                    Expr::State(StateRef::Field {
+                        id: "toolhead".into(),
+                        kind: kiseki_api::objects::Kind::Toolhead,
+                        path: "homed.z".into(),
+                    }),
+                    Type::Bool,
+                )),
                 "heaters.hotend.temp" | "heaters.hot-end.temp" => Ok((
-                    Expr::State(StateRef::HeaterTemp("hotend".into())),
+                    Expr::State(StateRef::Field {
+                        id: "heaters.hotend".into(),
+                        kind: kiseki_api::objects::Kind::Heater,
+                        path: "temp".into(),
+                    }),
                     Type::Number,
                 )),
                 p => Err(format!("unknown printer name `printer.{p}`")),
@@ -858,8 +859,8 @@ mod tests {
             None
         }
         fn state(&self, r: &StateRef) -> Result<Value, String> {
-            match r {
-                StateRef::Homed(_) => Ok(Value::Bool(false)),
+            match r.segments().first() {
+                Some(&"homed") => Ok(Value::Bool(false)),
                 _ => Err("heater `hotend` has no reading".into()),
             }
         }

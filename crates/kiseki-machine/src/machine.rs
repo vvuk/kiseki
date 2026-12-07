@@ -475,7 +475,9 @@ pub struct Status {
     pub state: State,
     /// Homed axes (X, Y, Z).
     pub homed: [bool; 3],
-    /// Toolhead position per axis; `None` for an axis that is not homed.
+    /// Toolhead position per axis, logical (the bed mesh in force
+    /// removed), live (follows the streams mid-move); `None` for an axis
+    /// that is not homed.
     pub position: [Option<f64>; 3],
     /// Devices.
     pub devices: Vec<DeviceStatus>,
@@ -1842,10 +1844,16 @@ impl Machine {
                 .collect();
             g.kin.toolhead_from_motors(&mm)
         };
+        // The logical toolhead (the bed mesh removed) from the same live
+        // snapshot: what `Machine::position` reads, so the model's
+        // `toolhead.live_position` and the state document's
+        // `machine.position` follow the nozzle mid-move, not the frozen
+        // whole-microstep position a run started from.
+        let logical = g.to_logical4([live[0], live[1], live[2], 0.0]);
         Status {
             state: g.state.clone(),
             homed: g.homed,
-            position: g.known_toolhead(),
+            position: [0, 1, 2].map(|i| g.homed[i].then_some(logical[i])),
             devices: g
                 .devs
                 .iter()
@@ -4355,14 +4363,6 @@ impl Inner {
             v = (step * (v.ln() / step).floor()).exp();
         }
         v
-    }
-
-    /// [`Inner::toolhead`], logical (the bed mesh removed), with unhomed
-    /// axes as `None`.
-    pub(crate) fn known_toolhead(&self) -> [Option<f64>; 3] {
-        let t = self.toolhead();
-        let p = self.to_logical4([t[0], t[1], t[2], 0.0]);
-        [0, 1, 2].map(|i| self.homed[i].then_some(p[i]))
     }
 
     /// One service pass: pump every device's events (a fault is an

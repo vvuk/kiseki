@@ -414,6 +414,9 @@ pub struct JobOptions {
     /// The job is one macro call ([`Job::macro_call`]): its `PROGRESS`
     /// lines are the job's progress (in a file job they are ignored).
     pub macro_job: bool,
+    /// Where the job's macros read the object fields `kiseki-gcode` does
+    /// not read itself (the daemon's; [`crate::macros::ObjectSource`]).
+    pub object_source: Option<crate::macros::ObjectSourceRef>,
 }
 
 impl Default for JobOptions {
@@ -424,6 +427,7 @@ impl Default for JobOptions {
             gcode_offset: crate::GcodeOffset::default(),
             offset_applied: [0.0; 3],
             macro_job: false,
+            object_source: None,
         }
     }
 }
@@ -620,6 +624,7 @@ impl Job {
                 print_area: self.print_area,
                 objects: Some(self.handle.objects.clone()),
                 moves_before_job: m.last_queued_move().0,
+                object_source: self.opts.object_source.clone(),
                 ..Interpreter::default()
             },
             opts: self.opts.clone(),

@@ -1684,3 +1684,60 @@ fn interpreter_range_wait_stops_on_the_check_and_on_abort() {
     assert!(!m.abort_raised(), "consumed by the wait it ended");
     down(m, sim);
 }
+
+/// OM1b without the daemon (`kiseki-gcode` alone, as `kiseki-device`
+/// uses it): the fields this crate reads itself work, a field of the
+/// daemon's object model is a run-time error saying so, and with a source
+/// (`Interpreter::object_source`) it reads the source's object; an
+/// extension's value is resolved at evaluation (none is running).
+#[test]
+fn object_fields_without_and_with_a_source() {
+    use kiseki_api::objects::{FanObj, Object};
+    use kiseki_gcode::macros::{ObjectSource, ObjectSourceRef};
+    let extra = mac(
+        "OWN",
+        "        ECHO {printer.toolheads.t0.homed.x} {printer.toolhead.filament_diameter} {printer.machine.state}",
+    ) + &mac("DAEMON", "        ECHO {printer.daemon.summary}")
+        + &mac(
+            "FORCED",
+            "        ECHO {printer.fans.part.forced} {printer.fans.part.duty}",
+        )
+        + &mac("EXT", "        ECHO {printer.ext.timelapse.frames}");
+    let cfg = config("om1b-source", &extra);
+    let mut it = Interpreter::default();
+    let (out, err, m, sim) = run(&cfg, &mut it, &["OWN"]);
+    assert_eq!(err, None);
+    assert_eq!(out, ["false 1.75 ready"]);
+    let e = it.run_line(&m, "DAEMON", 2).unwrap_err().to_string();
+    assert!(
+        e.contains("printer.daemon.summary: this field is read through the daemon's object model"),
+        "{e}"
+    );
+    let e = it.run_line(&m, "EXT", 3).unwrap_err().to_string();
+    assert!(
+        e.contains("printer.ext.timelapse.frames: no extension `timelapse` is running"),
+        "{e}"
+    );
+    // A source: its object, read now; the fields this crate reads itself
+    // still come from the machine (`duty` 0, not the source's 0.5).
+    struct Src;
+    impl ObjectSource for Src {
+        fn object(&self, _: &kiseki_machine::Machine, id: &str) -> Option<Object> {
+            (id == "fans.part").then_some(Object::Fan(FanObj {
+                duty: Some(0.5),
+                forced: Some(true),
+            }))
+        }
+    }
+    it.object_source = Some(ObjectSourceRef(std::sync::Arc::new(Src)));
+    assert_eq!(
+        it.run_line(&m, "FORCED", 4).unwrap().as_deref(),
+        Some("true 0")
+    );
+    let e = it.run_line(&m, "DAEMON", 5).unwrap_err().to_string();
+    assert!(
+        e.contains("printer.daemon.summary: no object `daemon` now"),
+        "{e}"
+    );
+    down(m, sim);
+}

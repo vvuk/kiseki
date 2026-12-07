@@ -49,6 +49,7 @@ use kiseki_api::{
 };
 use kiseki_config::PrinterConfig;
 use kiseki_gcode::job::{InjectError, Job, JobHandle, JobOptions, JobState};
+use kiseki_gcode::macros::{ObjectSource, ObjectSourceRef};
 use kiseki_gcode::{Command, GcodeError, GcodeOffset, Interpreter, OffsetChange, UnknownPolicy};
 use kiseki_machine::telemetry::{BoundTap, Tap};
 use kiseki_machine::{
@@ -3415,6 +3416,89 @@ fn batch_answer(s: &Shared, client: ClientId, id: u64, r: BatchResult) {
     s.respond(client, Some(id), to_value(&r));
 }
 
+/// The daemon's [`ObjectSource`] for macros
+/// (`docs/api-object-model-proposal.md` section 7.4): every object field
+/// `kiseki-gcode` does not read itself. Machine-sourced objects are built
+/// by the publisher's builders from a live look at the machine (taken now,
+/// on the thread that runs the macro, under the machine lock every macro
+/// read takes); `daemon` and `job` are read live too ([`daemon_object`],
+/// [`job_object`]), so a job's first macro and a console command read
+/// their own values; the other daemon objects (`config`, `last_job`,
+/// `files`, `calibration.eddy`, `probes.*`, `sim`) are those of the last
+/// published model (at most one publisher pass old). Holds the daemon
+/// weakly: an interpreter outliving it reads nothing.
+struct DaemonObjects(std::sync::Weak<Shared>);
+
+impl ObjectSource for DaemonObjects {
+    fn object(&self, m: &Machine, id: &str) -> Option<objects::Object> {
+        let s = self.0.upgrade()?;
+        let statics = lock(&s.statics).clone();
+        if let Some(o) = model::live_object(&statics, m, id) {
+            return o;
+        }
+        match id {
+            "daemon" => Some(objects::Object::Daemon(daemon_object(&s, m))),
+            "job" => Some(objects::Object::Job(job_object(&s))),
+            _ => lock(&s.published).built.model.get(id).cloned(),
+        }
+    }
+}
+
+/// The `daemon` object read now, for a macro: `summary` from the live
+/// machine state and the live job, the rest from `live` and the queue.
+/// Each lock is taken alone and released before the next: the machine
+/// state, then `live` (with the job's status inside it, as the publisher's
+/// `daemon_part` already does), then the queue. Never nested with another
+/// daemon lock and never held while the machine lock is held, so there is
+/// no order with the publisher (`build` -> `published` -> `live`), the
+/// intake or the emergency stop.
+fn daemon_object(s: &Shared, m: &Machine) -> objects::DaemonObj {
+    let state = m.state();
+    let (summary, session, last_error, estop_latched) = {
+        let l = lock(&s.live);
+        (
+            s.summary_of(&l, Some(&state)),
+            l.session,
+            match (&l.last_error, &l.latch_file_error) {
+                (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+                (a, b) => a.clone().or_else(|| b.clone()),
+            },
+            l.latched,
+        )
+    };
+    let (queue_running, queue_pending) = {
+        let q = s.queue.lock();
+        (q.running.map(String::from), q.items.len() as u32)
+    };
+    objects::DaemonObj {
+        summary,
+        session,
+        last_error,
+        queue_running,
+        queue_pending,
+        estop_latched,
+        instance: s.hello.instance.clone(),
+        version: s.hello.daemon.clone(),
+        started_wall: s.started_wall,
+    }
+}
+
+/// The `job` object read now, for a macro: the same build as the
+/// publisher's `daemon_part`, the running job's status and object summary
+/// under the `live` lock alone.
+fn job_object(s: &Shared) -> objects::JobObj {
+    let l = lock(&s.live);
+    let job = l
+        .job
+        .as_ref()
+        .map(|h| convert::job_status_summary(&h.status(), &h.object_summary(), l.job_id.clone()));
+    objects::JobObj::from_status(job.as_ref())
+}
+
+fn object_source(s: &Arc<Shared>) -> ObjectSourceRef {
+    ObjectSourceRef(Arc::new(DaemonObjects(Arc::downgrade(s))))
+}
+
 struct CommandThread {
     s: Arc<Shared>,
     /// The console's interpreter (modal state shared by every client).
@@ -3437,6 +3521,7 @@ impl CommandThread {
     fn run(mut self) {
         self.it.unknown = self.s.unknown.clone();
         self.it.gcode_offset = self.s.gcode_offset.clone();
+        self.it.object_source = Some(object_source(&self.s));
         if let Some(c) = &self.cfg {
             self.s
                 .gcode_offset
@@ -4330,6 +4415,7 @@ impl CommandThread {
         self.it = Interpreter {
             unknown: self.s.unknown.clone(),
             gcode_offset: self.s.gcode_offset.clone(),
+            object_source: Some(object_source(&self.s)),
             ..Interpreter::default()
         };
         // A shutdown that arrived while the session ended: no new bring-up
@@ -4441,6 +4527,7 @@ impl CommandThread {
         self.it = Interpreter {
             unknown: s.unknown.clone(),
             gcode_offset: s.gcode_offset.clone(),
+            object_source: Some(object_source(&s)),
             ..Interpreter::default()
         };
         s.event(Level::Info, "config reload: a new config applies");
@@ -5076,6 +5163,7 @@ impl CommandThread {
                 gcode_offset: s.gcode_offset.clone(),
                 offset_applied: self.it.offset_applied,
                 macro_job: false,
+                object_source: Some(object_source(&s)),
             };
             match path {
                 None => Ok(Job::macro_call(file, opts)),

@@ -33,6 +33,7 @@
 //! ([`kiseki_config::macros::RESTORE_MODES_DEFAULT`], ASSUMED).
 
 use crate::Interpreter;
+use kiseki_api::objects::Kind;
 use kiseki_config::macros::{
     Arg, Env, MAX_CALL_DEPTH, MAX_WHILE_PASSES, MacroDef, Macros, Num, StateRef, StepKind, Value,
     WordT, line,
@@ -92,126 +93,202 @@ pub struct StateView<'a> {
     pub job: &'a str,
 }
 
+/// The objects a macro reads that this crate does not read itself
+/// (`docs/api-object-model-proposal.md` section 7.4): the daemon
+/// (`kiseki-printer`) supplies them, built by the same functions as its
+/// published model. Machine-sourced objects are built from a live look at
+/// the machine; the daemon builds `daemon` and `job` freshly at
+/// evaluation, the rest (`config`, `last_job`, `files`, `calibration.eddy`,
+/// ...) from its state as last published.
+pub trait ObjectSource: Send + Sync {
+    /// The object `id` now (`ext.<name>` for an extension's), as
+    /// `objects.get` gives it; `None`: no such object.
+    fn object(&self, m: &Machine, id: &str) -> Option<kiseki_api::objects::Object>;
+}
+
+/// A shared [`ObjectSource`] (an [`Interpreter`] field).
+#[derive(Clone)]
+pub struct ObjectSourceRef(pub Arc<dyn ObjectSource>);
+
+impl std::fmt::Debug for ObjectSourceRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ObjectSourceRef")
+    }
+}
+
+/// A JSON leaf as a macro value; `null` is an error naming `name`.
+fn json_value(name: &str, v: &serde_json::Value) -> Result<Value, String> {
+    match v {
+        serde_json::Value::Null => Err(format!("{name}: no value now (null)")),
+        serde_json::Value::Bool(b) => Ok(Value::Bool(*b)),
+        serde_json::Value::Number(n) => Num::from_f64(n.as_f64().unwrap_or(f64::NAN))
+            .map(Value::Number)
+            .map_err(|e| format!("{name}: {e}")),
+        serde_json::Value::String(s) => Ok(Value::Str(s.clone())),
+        _ => Err(format!("{name}: not a value (a structure)")),
+    }
+}
+
 impl StateView<'_> {
     fn read(&self, r: &StateRef) -> Result<Value, String> {
-        const AX: [&str; 4] = ["x", "y", "z", "e"];
+        let (id, kind, path) = match r {
+            StateRef::Field { id, kind, path } => (id.as_str(), *kind, path.as_str()),
+            StateRef::Ext { name, key } => return self.ext(name, key),
+        };
+        let name = r.name();
         // Machine values are f64: the shortest decimal that round-trips.
         let num = |x: f64| Num::from_f64(x).map(Value::Number);
-        match r {
-            StateRef::Position(3) => num(self.it.e),
-            StateRef::Position(i) => {
-                let i = (*i).min(2);
+        let axis = |a: &str| ["x", "y", "z", "e"].iter().position(|x| *x == a);
+        let named = |coll: &str| id.strip_prefix(coll).unwrap_or(id).to_string();
+        let segs: Vec<&str> = path.split('.').collect();
+        // The active toolhead (`toolhead`) is toolhead 0 on every printer
+        // until tool changing exists (section 3.2).
+        let toolhead0 = id == "toolhead" || id == "toolheads.t0";
+        match (kind, segs.as_slice()) {
+            (Kind::Toolhead, ["position", a]) if toolhead0 => {
+                let i = axis(a).unwrap_or(0);
+                if i == 3 {
+                    return num(self.it.e);
+                }
                 if !self.m.homed()[i] {
-                    return Err(format!(
-                        "printer.toolhead.position.{}: the axis is not homed",
-                        AX[i]
-                    ));
+                    return Err(format!("{name}: the axis is not homed"));
                 }
                 let q = self.m.queued_pose().map_err(|e| e.to_string())?;
                 num(self.it.logical(&q, i))
             }
-            StateRef::LivePosition(i) => {
-                let i = (*i).min(2);
+            (Kind::Toolhead, ["live_position", a]) if toolhead0 => {
+                let i = axis(a).unwrap_or(0).min(2);
                 self.m.position().toolhead[i]
-                    .ok_or_else(|| {
-                        format!(
-                            "printer.toolhead.live_position.{}: the axis is not homed",
-                            AX[i]
-                        )
-                    })
+                    .ok_or_else(|| format!("{name}: the axis is not homed"))
                     .and_then(num)
             }
-            StateRef::Homed(i) => Ok(Value::Bool(self.m.homed()[(*i).min(2)])),
-            StateRef::Extruder(i) => {
-                let f = if *i == 0 {
-                    "filament_diameter"
-                } else {
-                    "nozzle_diameter"
-                };
-                let x =
-                    self.m.config().extruder.as_ref().ok_or_else(|| {
-                        format!("printer.toolhead.{f}: this config has no extruder")
-                    })?;
-                num(if *i == 0 {
+            (Kind::Toolhead, ["homed", a]) if toolhead0 => {
+                Ok(Value::Bool(self.m.homed()[axis(a).unwrap_or(0).min(2)]))
+            }
+            (Kind::Toolhead, [f @ ("filament_diameter" | "nozzle_diameter")]) if toolhead0 => {
+                let x = self
+                    .m
+                    .config()
+                    .extruder
+                    .as_ref()
+                    .ok_or_else(|| format!("{name}: this config has no extruder"))?;
+                num(if *f == "filament_diameter" {
                     x.filament_diameter
                 } else {
                     x.nozzle_diameter
                 })
             }
-            StateRef::MachineState => Ok(Value::Str(state_name(&self.m.state()))),
-            StateRef::JobState => Ok(Value::Str(self.job.to_string())),
-            StateRef::GcodeOffset(i) => num(self.it.gcode_offset.get()[(*i).min(2)]),
-            StateRef::HeaterTemp(n) | StateRef::HeaterTarget(n) => {
+            (Kind::Machine, ["state"]) => Ok(Value::Str(state_name(&self.m.state()))),
+            (Kind::Job, ["state"]) => Ok(Value::Str(self.job.to_string())),
+            (Kind::GcodeOffset, [a @ ("x" | "y" | "z")]) => {
+                num(self.it.gcode_offset.get()[axis(a).unwrap_or(0)])
+            }
+            (Kind::Heater, [f @ ("temp" | "target")]) => {
+                let n = named("heaters.");
                 let h = self
                     .m
                     .temperatures()
                     .into_iter()
-                    .find(|h| &h.name == n)
+                    .find(|h| h.name == n)
                     .ok_or_else(|| format!("no heater `{n}`"))?;
-                if matches!(r, StateRef::HeaterTarget(_)) {
+                if *f == "target" {
                     num(h.target)
                 } else {
                     h.temp
-                        .ok_or_else(|| {
-                            format!("printer.heaters.{n}.temp: heater `{n}` has no reading")
-                        })
+                        .ok_or_else(|| format!("{name}: heater `{n}` has no reading"))
                         .and_then(num)
                 }
             }
-            StateRef::FanDuty(n) => self
-                .m
-                .fans()
-                .into_iter()
-                .find(|f| &f.name == n)
-                .ok_or_else(|| format!("no fan `{n}`"))
-                .and_then(|f| num(f.duty)),
-            StateRef::SensorTemp(n) => self
-                .m
-                .sensors()
-                .into_iter()
-                .find(|s| &s.name == n)
-                .and_then(|s| s.temp)
-                .ok_or_else(|| format!("printer.sensors.{n}.temp: sensor `{n}` has no reading"))
-                .and_then(num),
-            StateRef::Motion(i) => {
+            (Kind::Fan, ["duty"]) => {
+                let n = named("fans.");
+                self.m
+                    .fans()
+                    .into_iter()
+                    .find(|f| f.name == n)
+                    .ok_or_else(|| format!("no fan `{n}`"))
+                    .and_then(|f| num(f.duty))
+            }
+            (Kind::Sensor, ["temp"]) => {
+                let n = named("sensors.");
+                self.m
+                    .sensors()
+                    .into_iter()
+                    .find(|s| s.name == n)
+                    .and_then(|s| s.temp)
+                    .ok_or_else(|| format!("{name}: sensor `{n}` has no reading"))
+                    .and_then(num)
+            }
+            (Kind::Motion, [f @ ("velocity" | "accel" | "square_corner_velocity")]) => {
                 let l = self.m.toolhead_limits();
-                num(match i {
-                    0 => l.velocity,
-                    1 => l.accel,
+                num(match *f {
+                    "velocity" => l.velocity,
+                    "accel" => l.accel,
                     _ => l.square_corner_velocity,
                 })
             }
-            StateRef::LastMoveCruise => {
+            (Kind::Motion, ["last_move", "cruise"]) => {
                 let (n, cruise) = self.m.last_queued_move();
                 let fresh = !self.it.in_job || n > self.it.moves_before_job;
                 match cruise {
                     Some(v) if fresh => num(v),
-                    _ if self.it.in_job => Err(
-                        "printer.motion.last_move.cruise: no move queued in this job yet".into(),
-                    ),
-                    _ => Err("printer.motion.last_move.cruise: no move queued".into()),
+                    _ if self.it.in_job => Err(format!("{name}: no move queued in this job yet")),
+                    _ => Err(format!("{name}: no move queued")),
                 }
             }
-            StateRef::ShaperType(i) | StateRef::ShaperFrequency(i) | StateRef::ShaperDamping(i) => {
+            (Kind::Shaper, [a @ ("x" | "y"), f @ ("type" | "frequency" | "damping")]) => {
                 let sh = self.m.shapers();
-                let ax = if *i == 0 { "x" } else { "y" };
-                let s = if *i == 0 { sh.x } else { sh.y };
-                match (r, s) {
-                    (StateRef::ShaperType(_), None) => Ok(Value::Str("none".into())),
-                    (StateRef::ShaperType(_), Some(s)) => Ok(Value::Str(s.kind.name().into())),
+                let s = if *a == "x" { sh.x } else { sh.y };
+                match (*f, s) {
+                    ("type", None) => Ok(Value::Str("none".into())),
+                    ("type", Some(s)) => Ok(Value::Str(s.kind.name().into())),
                     (_, None) => Err(format!(
-                        "printer.shaper.{ax}.{}: no input shaper on {}",
-                        if matches!(r, StateRef::ShaperFrequency(_)) {
-                            "frequency"
-                        } else {
-                            "damping"
-                        },
-                        ax.to_ascii_uppercase()
+                        "{name}: no input shaper on {}",
+                        a.to_ascii_uppercase()
                     )),
-                    (StateRef::ShaperFrequency(_), Some(s)) => num(s.frequency),
+                    ("frequency", Some(s)) => num(s.frequency),
                     (_, Some(s)) => num(s.damping),
                 }
             }
+            _ => self.sourced(id, &segs, &name),
+        }
+    }
+
+    /// Any other field: from the daemon's [`ObjectSource`].
+    fn sourced(&self, id: &str, segs: &[&str], name: &str) -> Result<Value, String> {
+        let Some(src) = &self.it.object_source else {
+            return Err(format!(
+                "{name}: this field is read through the daemon's object model, which this program does not run"
+            ));
+        };
+        let o = src
+            .0
+            .object(self.m, id)
+            .ok_or_else(|| format!("{name}: no object `{id}` now"))?;
+        let mut v = &o.to_value();
+        for s in segs {
+            v = v.get(*s).unwrap_or(&serde_json::Value::Null);
+        }
+        json_value(name, v)
+    }
+
+    /// `printer.ext.<name>.<key>`: resolved now (section 7.6). A number,
+    /// string or boolean reads as its text; an unknown extension or key,
+    /// `null`, or a structure is an error.
+    fn ext(&self, ext: &str, key: &str) -> Result<Value, String> {
+        let name = format!("printer.ext.{ext}.{key}");
+        let o = self
+            .it
+            .object_source
+            .as_ref()
+            .and_then(|s| s.0.object(self.m, &format!("ext.{ext}")))
+            .ok_or_else(|| format!("{name}: no extension `{ext}` is running"))?;
+        let v = o.to_value();
+        let v = v
+            .get(key)
+            .ok_or_else(|| format!("{name}: extension `{ext}` has no `{key}`"))?;
+        match json_value(&name, v)? {
+            Value::Str(s) => Ok(Value::Str(s)),
+            other => Ok(Value::Str(other.render())),
         }
     }
 }

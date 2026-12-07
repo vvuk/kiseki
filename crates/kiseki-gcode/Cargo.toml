@@ -8,7 +8,9 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+kiseki-api.workspace = true
 kiseki-config.workspace = true
+serde_json.workspace = true
 kiseki-machine.workspace = true
 thiserror.workspace = true
 kiseki-time.workspace = true

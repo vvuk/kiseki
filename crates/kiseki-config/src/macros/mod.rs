@@ -24,7 +24,8 @@ pub use line::{Arg, ArgValue};
 pub use number::Num;
 
 use crate::{Origin, PrinterConfig};
-use expr::{ExprError, Scope};
+use expr::{ExprError, Scope, dym};
+use kiseki_api::objects::{self, Kind};
 use kiseki_kdl::kdl::{KdlNode, KdlValue};
 use kiseki_kdl::*;
 use std::path::{Path, PathBuf};
@@ -913,119 +914,273 @@ impl Scope for Names<'_> {
     }
     fn state(&self, path: &[String]) -> Result<(Expr, Type), String> {
         let p: Vec<&str> = path.iter().map(String::as_str).collect();
-        let full = format!("printer.{}", path.join("."));
-        let st = |r: StateRef| {
-            let t = r.ty();
-            Ok((Expr::State(r), t))
+        // The old names of section 7.2 are consulted only when nothing
+        // else matched.
+        resolve_state(self.cfg, &p).map_err(|e| match renamed(&p) {
+            Some(new) => format!("`printer.{}` is now `{new}`", p.join(".")),
+            None => e,
+        })
+    }
+}
+
+/// Every object of the model a config gives (`docs/api-object-model-proposal.md`
+/// section 3.3), in the model's order: id and kind. The daemon's model
+/// has exactly these ids (a test in `kiseki-printer` checks it); a macro
+/// name starts with one of them.
+pub fn object_ids(cfg: &PrinterConfig) -> Vec<(String, Kind)> {
+    let mut v: Vec<(String, Kind)> = vec![
+        ("daemon".into(), Kind::Daemon),
+        ("config".into(), Kind::Config),
+        ("machine".into(), Kind::Machine),
+        ("motion".into(), Kind::Motion),
+        // One toolhead until tool changing exists (section 3.2).
+        ("toolheads.t0".into(), Kind::Toolhead),
+        (objects::TOOLHEAD_VIEW.into(), Kind::Toolhead),
+        ("shaper".into(), Kind::Shaper),
+        ("gcode_offset".into(), Kind::GcodeOffset),
+    ];
+    let coll = |v: &mut Vec<(String, Kind)>, word: &str, kind: Kind, names: Vec<&str>| {
+        v.extend(names.into_iter().map(|n| (format!("{word}.{n}"), kind)));
+    };
+    coll(
+        &mut v,
+        "heaters",
+        Kind::Heater,
+        cfg.heaters.iter().map(|h| h.name.as_str()).collect(),
+    );
+    coll(
+        &mut v,
+        "fans",
+        Kind::Fan,
+        cfg.fans.iter().map(|f| f.name.as_str()).collect(),
+    );
+    coll(
+        &mut v,
+        "sensors",
+        Kind::Sensor,
+        cfg.sensors.iter().map(|s| s.name.as_str()).collect(),
+    );
+    coll(
+        &mut v,
+        "leds",
+        Kind::Led,
+        cfg.leds
+            .iter()
+            .map(|l| l.name.as_str())
+            .chain(cfg.neopixels.iter().map(|n| n.name.as_str()))
+            .collect(),
+    );
+    coll(
+        &mut v,
+        "devices",
+        Kind::Device,
+        cfg.devices.iter().map(|d| d.name.as_str()).collect(),
+    );
+    coll(
+        &mut v,
+        "steppers",
+        Kind::Stepper,
+        cfg.steppers.iter().map(|s| s.name.as_str()).collect(),
+    );
+    coll(
+        &mut v,
+        "probes",
+        Kind::Probe,
+        cfg.eddy_probe.iter().map(|p| p.name.as_str()).collect(),
+    );
+    v.push(("job".into(), Kind::Job));
+    v.push(("last_job".into(), Kind::JobReport));
+    v.push(("files".into(), Kind::Files));
+    v.push(("mesh".into(), Kind::Mesh));
+    if cfg.eddy_probe.is_some() {
+        v.push(("calibration.eddy".into(), Kind::EddyCalibration));
+    }
+    v.push(("sim".into(), Kind::Sim));
+    v
+}
+
+/// The macro type of a schema leaf type (`number`, `integer`, `boolean`,
+/// `string`); `None` for a structure or an array, which are not macro
+/// values.
+pub fn leaf_type(schema_type: &str) -> Option<Type> {
+    match schema_type {
+        "number" | "integer" => Some(Type::Number),
+        "boolean" => Some(Type::Bool),
+        "string" => Some(Type::Str),
+        _ => None,
+    }
+}
+
+/// The leaves of `kind` a macro can read (`printer.<id>.<leaf>`), in
+/// schema order.
+pub fn macro_leaves(kind: Kind) -> Vec<&'static str> {
+    objects::kind_schema(kind)
+        .fields
+        .iter()
+        .filter(|f| leaf_type(&f.ty).is_some())
+        .map(|f| f.path.as_str())
+        .collect()
+}
+
+/// Resolve `printer.<p>` through the object model's schema (section 7.4
+/// of the proposal): the longest object id `p` starts with, then a leaf of
+/// its kind. `config.axes.*` and `config.kinematics.*` are folded to
+/// constants (the config is fixed for the macro's life).
+fn resolve_state(cfg: &PrinterConfig, p: &[&str]) -> Result<(Expr, Type), String> {
+    let full = if p.is_empty() {
+        "printer".to_string()
+    } else {
+        format!("printer.{}", p.join("."))
+    };
+    let unknown = |why: String| format!("unknown printer name `{full}`: {why}");
+    if p.first() == Some(&"ext") {
+        return match p {
+            [_, name, key] => Ok((
+                Expr::State(StateRef::Ext {
+                    name: (*name).into(),
+                    key: (*key).into(),
+                }),
+                Type::Str,
+            )),
+            _ => Err(unknown(
+                "an extension's value is `printer.ext.<extension>.<key>`".into(),
+            )),
         };
-        let named = |kind: &str, names: Vec<&str>, n: &str| -> Result<(), String> {
-            if names.contains(&n) {
-                Ok(())
-            } else {
-                Err(format!(
-                    "`{full}`: no {kind} named `{n}` ({kind}s: {})",
-                    if names.is_empty() {
-                        "none".to_string()
-                    } else {
-                        names.join(", ")
-                    }
-                ))
-            }
-        };
-        let cfg = self.cfg;
-        match p.as_slice() {
-            ["toolhead", "position", a] if axis_of(a, true).is_some() => {
-                st(StateRef::Position(axis_of(a, true).unwrap_or(0)))
-            }
-            ["toolhead", "live_position", a] if axis_of(a, false).is_some() => {
-                st(StateRef::LivePosition(axis_of(a, false).unwrap_or(0)))
-            }
-            ["toolhead", "homed", a] if axis_of(a, false).is_some() => {
-                st(StateRef::Homed(axis_of(a, false).unwrap_or(0)))
-            }
-            ["toolhead", f @ ("filament_diameter" | "nozzle_diameter")] => {
-                if cfg.extruder.is_none() {
-                    return Err(format!("`{full}`: this config has no extruder"));
-                }
-                st(StateRef::Extruder(usize::from(*f == "nozzle_diameter")))
-            }
-            ["machine", "state"] => st(StateRef::MachineState),
-            ["job", "state"] => st(StateRef::JobState),
-            ["gcode_offset", a] if axis_of(a, false).is_some() => {
-                st(StateRef::GcodeOffset(axis_of(a, false).unwrap_or(0)))
-            }
-            ["heaters", n, f @ ("temp" | "target")] => {
-                named(
-                    "heater",
-                    cfg.heaters.iter().map(|h| h.name.as_str()).collect(),
-                    n,
-                )?;
-                st(if *f == "temp" {
-                    StateRef::HeaterTemp((*n).into())
-                } else {
-                    StateRef::HeaterTarget((*n).into())
-                })
-            }
-            ["fans", n, "duty"] => {
-                named("fan", cfg.fans.iter().map(|f| f.name.as_str()).collect(), n)?;
-                st(StateRef::FanDuty((*n).into()))
-            }
-            ["sensors", n, "temp"] => {
-                named(
-                    "sensor",
-                    cfg.sensors.iter().map(|s| s.name.as_str()).collect(),
-                    n,
-                )?;
-                st(StateRef::SensorTemp((*n).into()))
-            }
+    }
+    let ids = object_ids(cfg);
+    let segs = |id: &str| id.split('.').count();
+    let found = ids
+        .iter()
+        .filter(|(id, _)| {
+            let n = segs(id);
+            p.len() >= n && p[..n].join(".") == *id
+        })
+        .max_by_key(|(id, _)| segs(id));
+    let Some((id, kind)) = found else {
+        return Err(no_object(&ids, p, &full));
+    };
+    let rest = &p[segs(id)..];
+    let leaves = macro_leaves(*kind);
+    if rest.is_empty() {
+        return Err(unknown(format!(
+            "`{id}` is an object; read one of its fields ({})",
+            leaves.join(", ")
+        )));
+    }
+    let path = rest.join(".");
+    let schema = objects::kind_schema(*kind);
+    let Some(f) = schema.fields.iter().find(|f| f.path == path) else {
+        let names: Vec<String> = leaves.iter().map(|l| (*l).to_string()).collect();
+        return Err(unknown(format!(
+            "{} `{id}` has no field `{path}`{} (fields: {}; the API's `objects.schema` describes them)",
+            kind.name(),
+            dym(&path, &names),
+            leaves.join(", ")
+        )));
+    };
+    let Some(ty) = leaf_type(&f.ty) else {
+        let members: Vec<&str> = leaves
+            .iter()
+            .filter_map(|l| l.strip_prefix(path.as_str())?.strip_prefix('.'))
+            .collect();
+        return Err(if members.is_empty() {
+            format!("`{full}` is an {}, not a value a macro can read", f.ty)
+        } else {
+            format!(
+                "`{full}` is a structure; read one of its members ({})",
+                members.join(", ")
+            )
+        });
+    };
+    match (*kind, rest) {
+        (
+            Kind::Config,
             [
-                "motion",
-                f @ ("velocity" | "accel" | "square_corner_velocity"),
-            ] => st(StateRef::Motion(match *f {
-                "velocity" => 0,
-                "accel" => 1,
-                _ => 2,
-            })),
-            ["motion", "last_move", "cruise"] => st(StateRef::LastMoveCruise),
-            [
-                "shaper",
-                a @ ("x" | "y"),
-                f @ ("type" | "frequency" | "damping"),
-            ] => {
-                let i = usize::from(*a == "y");
-                st(match *f {
-                    "type" => StateRef::ShaperType(i),
-                    "frequency" => StateRef::ShaperFrequency(i),
-                    _ => StateRef::ShaperDamping(i),
-                })
-            }
-            [
-                "config",
                 "kinematics",
                 f @ ("max_velocity" | "max_accel" | "square_corner_velocity"),
-            ] => {
-                let k = &cfg.kinematics;
-                let v = match *f {
-                    "max_velocity" => k.max_velocity,
-                    "max_accel" => k.max_accel,
-                    _ => k.square_corner_velocity,
-                };
-                Ok((Expr::Const(Value::Number(Num::from_f64(v)?)), Type::Number))
+            ],
+        ) => {
+            let k = &cfg.kinematics;
+            let v = match *f {
+                "max_velocity" => k.max_velocity,
+                "max_accel" => k.max_accel,
+                _ => k.square_corner_velocity,
+            };
+            return Ok((Expr::Const(Value::Number(Num::from_f64(v)?)), Type::Number));
+        }
+        (Kind::Config, ["axes", a, f @ ("min" | "max")]) => {
+            let ax = cfg.axes.iter().find(|x| x.axis.name() == *a);
+            let ax = ax.ok_or_else(|| format!("`{full}`: no axis `{a}`"))?;
+            let v = if *f == "min" { ax.min } else { ax.max };
+            return Ok((Expr::Const(Value::Number(Num::from_f64(v)?)), Type::Number));
+        }
+        (Kind::Toolhead, ["filament_diameter" | "nozzle_diameter"]) if cfg.extruder.is_none() => {
+            return Err(format!("`{full}`: this config has no extruder"));
+        }
+        _ => {}
+    }
+    Ok((
+        Expr::State(StateRef::Field {
+            id: id.clone(),
+            kind: *kind,
+            path,
+        }),
+        ty,
+    ))
+}
+
+/// Why `printer.<p>` names no object of this config, and what exists.
+fn no_object(ids: &[(String, Kind)], p: &[&str], full: &str) -> String {
+    let Some(head) = p.first() else {
+        return format!(
+            "unknown printer name `{full}`: name an object's field (`printer.<object>.<field>`)"
+        );
+    };
+    if objects::COLLECTIONS.contains(head) {
+        let names: Vec<&str> = ids
+            .iter()
+            .filter_map(|(id, _)| id.strip_prefix(head)?.strip_prefix('.'))
+            .collect();
+        let list = if names.is_empty() {
+            "none".to_string()
+        } else {
+            names.join(", ")
+        };
+        let one = head.strip_suffix('s').unwrap_or(head);
+        return match p.get(1) {
+            Some(n) => format!("`{full}`: no {one} named `{n}` ({head}: {list})"),
+            None => format!("`{full}` is a collection; name one of its {head} ({list})"),
+        };
+    }
+    if let Some(s) = objects::SINGLETONS
+        .iter()
+        .find(|s| s.split('.').next() == Some(head))
+    {
+        return format!("unknown printer name `{full}`: this config has no `{s}`");
+    }
+    // What exists: the singletons, and each collection with its names.
+    let mut list: Vec<String> = Vec::new();
+    for (id, _) in ids {
+        match objects::COLLECTIONS
+            .iter()
+            .find(|c| id.strip_prefix(**c).is_some_and(|r| r.starts_with('.')))
+        {
+            Some(c) => {
+                let w = format!("{c}.<name>");
+                if !list.contains(&w) {
+                    list.push(w);
+                }
             }
-            ["config", "axes", a, f @ ("min" | "max")] if axis_of(a, false).is_some() => {
-                let ax = cfg.axes.iter().find(|x| x.axis.name() == *a);
-                let ax = ax.ok_or_else(|| format!("`{full}`: no axis `{a}`"))?;
-                let v = if *f == "min" { ax.min } else { ax.max };
-                Ok((Expr::Const(Value::Number(Num::from_f64(v)?)), Type::Number))
-            }
-            _ => match renamed(&p) {
-                Some(new) => Err(format!("`{full}` is now `{new}`")),
-                None => Err(format!(
-                    "unknown printer name `{full}` (printer.toolhead.position.<x|y|z|e>, toolhead.live_position.<x|y|z>, toolhead.homed.<x|y|z>, toolhead.<filament_diameter|nozzle_diameter>, machine.state, job.state, gcode_offset.<x|y|z>, heaters.<name>.<temp|target>, fans.<name>.duty, sensors.<name>.temp, motion.<velocity|accel|square_corner_velocity>, motion.last_move.cruise, shaper.<x|y>.<type|frequency|damping>, config.axes.<x|y|z>.<min|max>, config.kinematics.<max_velocity|max_accel|square_corner_velocity>)"
-                )),
-            },
+            None => list.push(id.clone()),
         }
     }
+    list.push("ext.<extension>".into());
+    let names: Vec<String> = ids.iter().map(|(i, _)| i.clone()).collect();
+    format!(
+        "unknown printer name `{full}`{} (objects: {}; the API's `objects.list` lists them)",
+        dym(head, &names),
+        list.join(", ")
+    )
 }
 
 /// The new name of a macro state name renamed to the object model's path

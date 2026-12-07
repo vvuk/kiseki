@@ -1706,6 +1706,10 @@ pub struct Interpreter {
     /// running job started: `printer.motion.last_move.cruise` reads only a move
     /// queued after it (0 outside a job: any move).
     pub moves_before_job: u64,
+    /// Where a macro reads the object fields this crate does not read
+    /// itself ([`macros::ObjectSource`]; `None`: no daemon, those names
+    /// are run-time errors).
+    pub object_source: Option<macros::ObjectSourceRef>,
 }
 
 /// The check a macro makes between its steps ([`Interpreter::macro_check`]).
@@ -1762,6 +1766,7 @@ impl Default for Interpreter {
             stretch: None,
             retraction_depth: 0.0,
             moves_before_job: 0,
+            object_source: None,
         }
     }
 }

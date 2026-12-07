@@ -746,6 +746,7 @@ dependencies = [
 name = "kiseki-config"
 version = "0.1.0"
 dependencies = [
+ "kiseki-api",
  "kiseki-board",
  "kiseki-kdl",
  "kiseki-proto",
@@ -824,11 +825,13 @@ dependencies = [
 name = "kiseki-gcode"
 version = "0.1.0"
 dependencies = [
+ "kiseki-api",
  "kiseki-config",
  "kiseki-machine",
  "kiseki-motion-eval",
  "kiseki-sim",
  "kiseki-time",
+ "serde_json",
  "thiserror",
 ]
 
