@@ -39,3 +39,5 @@ Capture over the whole run (usbmon 544k events, 2861 lost by the text reader; ft
 Only errors: -32 on the Manta's CDC notification endpoint at each port close (normal). E5 X stalls at 70.80 mm every time (one 71.13 first); Y: #1 ran its full 80 mm (start position or a missed stall: open), #2-#7 70.99-72.74, then 70.80.
 
 Reading: H1 (two devices) and H2 (our bursts) did not reproduce with the J-Link off the hub. All three earlier storms had the J-Link on the hub (23tv: all three FS devices re-enumerated; g0ot run 2: probe-rs RTT polling it, transport error at the same instant). Next: A/B with the J-Link plugged and RTT attached, same E1-both and E5. Raw: ~/proj/kiseki-docs/bench-results/g0ot-usb-1/ (capture usbcap-20261207-102803, summary-full.txt) and RESULTS-trident-sensorless-1.md part 6.
+
+Run 1 settles ksk-g0ot (user 2026-12-07: the J-Link was the cause; the J-Link-plugged A/B is skipped). Still to do here: E6, a print in air under capture, before the first real Trident print.

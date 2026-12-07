@@ -1,13 +1,11 @@
 ---
 # ksk-g0ot
 title: 'bigfoot: dwc2 hub reset (clear tt error -71) when two full-speed devices are polled every 10 ms'
-status: todo
+status: completed
 type: bug
 priority: critical
 created_at: 2026-12-06T18:23:00Z
-updated_at: 2026-12-07T18:18:20Z
-blocked_by:
-    - ksk-noih
+updated_at: 2026-12-07T18:47:38Z
 ---
 
 ksk-23tv diagnosis: sampling the Manta (cdc_acm) and the CAN adapter (gs_usb) at once every 10 ms gave 822 'clear tt ... error -71' kernel messages in 7 s, then the FE1.1S hub reset and all three full-speed devices re-enumerated. 100 ms with both, one device down to 2 ms, and the idle daemon were clean. Unknown whether streaming to both devices at print rates triggers it: measure under a realistic two-device stream (a print in air) before trusting long prints on the Trident. Raw: ~/proj/kiseki-docs/bench-results/RESULTS-ksk-23tv.md
@@ -36,3 +34,7 @@ The user checked the CM5 supply under heavy load (hwmon): stable; the boot `Unde
 ## 2026-12-07: hwtest 301 run 1, J-Link unplugged: no storm
 
 About an hour of captured load (idle, both devices polled at once as in 23tv, 32 free tune moves, 40 homings, 29 tune stalls) gave no transaction error, no clear tt and no hub reset. Every earlier storm had the J-Link as a third full-speed device on the FE1.1S (and in run 2 probe-rs RTT polling it). Leading hypothesis now: the J-Link's traffic on the single TT (H6, not in the proposal). To confirm: repeat E1-both and E5 with the J-Link plugged and RTT attached. The user plans to move the J-Link to the development machine anyway. Details: ksk-noih.
+
+## Resolved 2026-12-07 (user): the J-Link on the hub
+
+The user judged the J-Link (a third full-speed device on the FE1.1S's single TT, polled by probe-rs) the cause, on hwtest 301 run 1; the reproduction with it plugged in is skipped for now. The J-Link moves off bigfoot (to the development machine). Kept open elsewhere: E6 (a print in air under capture) before real Trident prints (usb-traffic-proposal decision 8); the traffic slices (ksk-hfcm, ksk-mhxp) are not needed for this bug and stay as todo for later judgement.
