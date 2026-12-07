@@ -21,6 +21,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+pub mod accel;
 pub mod can_discovery;
 pub mod clock;
 pub mod dynamic;
@@ -243,6 +244,37 @@ pub const MAX_THERMAL_REPORTS: usize = 64;
 /// Eddy-probe batches a [`Client`] keeps until taken (at most 50/s: 2 s).
 pub const MAX_EDDY_PROBE_BATCHES: usize = 100;
 
+/// Accelerometer batches a [`Client`] keeps until taken (at most about
+/// 400/s at 3200 Hz: 5 s).
+pub const MAX_ACCEL_BATCHES: usize = 2048;
+
+/// A user-facing reason for an accelerometer refusal.
+pub fn accel_error_text(e: AccelError) -> String {
+    match e {
+        AccelError::NoSuchAccel => {
+            "this firmware image has no accelerometer (or not this one)".into()
+        }
+        AccelError::Busy => "a configuration is already running".into(),
+        AccelError::NoChip => "no chip answers: wiring, power or chip select".into(),
+        AccelError::WrongChip(id) => format!(
+            "the chip id reads 0x{id:02x}, not an ADXL345's (0x{:02x})",
+            kiseki_proto::adxl345::DEVID
+        ),
+        AccelError::Bus => "bus error".into(),
+        AccelError::NotConfigured => "not configured".into(),
+        AccelError::Streaming => "it is streaming (stop it first)".into(),
+        AccelError::Faulted => "the device holds a fault".into(),
+        AccelError::BusShare => format!(
+            "the rate needs more than {} % of the device's CAN bus (lower the sample rate)",
+            kiseki_proto::ACCEL_CAN_SHARE_PCT
+        ),
+        AccelError::NoDuration => "a stream start needs a duration".into(),
+        AccelError::TriggerArmed => {
+            "a trigger is armed on the device (homing or probing): no stream until it ends".into()
+        }
+    }
+}
+
 /// A connection to one device over one link.
 pub struct Client<L> {
     link: L,
@@ -259,6 +291,10 @@ pub struct Client<L> {
     /// batches dropped because nobody took them.
     eddy_probe: VecDeque<EddyProbeBatch>,
     eddy_probe_dropped: u64,
+    /// Accelerometer batches, kept apart like `thermal` (oldest dropped
+    /// and counted past [`MAX_ACCEL_BATCHES`]).
+    accel: VecDeque<AccelBatch>,
+    accel_dropped: u64,
     clock: Clock,
     identity: Option<Identity>,
     /// A session: clock samples go out as `kiseki/host/alive` and restart
@@ -291,6 +327,8 @@ where
             thermal: VecDeque::new(),
             eddy_probe: VecDeque::new(),
             eddy_probe_dropped: 0,
+            accel: VecDeque::new(),
+            accel_dropped: 0,
             timeout: Duration::from_millis(500),
         }
     }
@@ -432,6 +470,13 @@ where
                 self.eddy_probe_dropped += 1;
             }
             self.eddy_probe.push_back(b);
+        } else if hdr.key == AccelTopic::TOPIC_ID {
+            let b = decode(body).map_err(|_| HostError::Decode("AccelBatch"))?;
+            if self.accel.len() >= MAX_ACCEL_BATCHES {
+                self.accel.pop_front();
+                self.accel_dropped += 1;
+            }
+            self.accel.push_back(b);
         } else if hdr.key == TriggerAliveTopic::TOPIC_ID {
             let t = decode(body).map_err(|_| HostError::Decode("TriggerAlive"))?;
             self.push_event(Event::TriggerAlive(t));
@@ -794,6 +839,72 @@ where
     /// Eddy-probe batches dropped because they were not taken in time.
     pub fn eddy_probe_batches_dropped(&self) -> u64 {
         self.eddy_probe_dropped
+    }
+
+    /// Configure an accelerometer (the chip id is checked, rate and range
+    /// set); the reply comes once the device's bus job finished.
+    pub fn configure_accel(&mut self, c: &AccelConfig) -> Result<AccelChipId, HostError> {
+        self.request::<AccelConfigEp>(c)?.map_err(|e| {
+            HostError::Invalid(format!(
+                "accelerometer {}: configuration refused: {}",
+                c.accel,
+                accel_error_text(e)
+            ))
+        })
+    }
+
+    /// Start accelerometer `accel`'s stream for `seconds` (the device clamps
+    /// it to [`kiseki_proto::ACCEL_STREAM_MAX_S`] and ends the stream by
+    /// itself then, [`kiseki_proto::AccelStatus::TimeLimit`]; 0 is refused).
+    /// Batches arrive as topics: [`Client::take_accel`].
+    ///
+    /// Every batch of `accel` still queued here, and every one received
+    /// before the reply, belongs to an earlier stream (the device sends
+    /// nothing of the new one before its reply, and the link keeps order):
+    /// they are dropped, so after `Ok` [`Client::take_accel`] yields only
+    /// the new stream's batches. Take the old stream's tail before
+    /// starting again.
+    pub fn accel_start(&mut self, accel: u8, seconds: u16) -> Result<(), HostError> {
+        self.accel.retain(|b| b.accel != accel);
+        let r = self.request::<AccelStreamEp>(&AccelStream {
+            accel,
+            on: true,
+            seconds,
+        });
+        self.accel.retain(|b| b.accel != accel);
+        r?.map_err(|e| {
+            HostError::Invalid(format!(
+                "accelerometer {accel}: stream start refused: {}",
+                accel_error_text(e)
+            ))
+        })
+    }
+
+    /// Stop accelerometer `accel`'s stream (`Ok` if it was not running).
+    /// Batches already received stay until taken.
+    pub fn accel_stop(&mut self, accel: u8) -> Result<(), HostError> {
+        self.request::<AccelStreamEp>(&AccelStream {
+            accel,
+            on: false,
+            seconds: 0,
+        })?
+        .map_err(|e| {
+            HostError::Invalid(format!(
+                "accelerometer {accel}: stream stop refused: {}",
+                accel_error_text(e)
+            ))
+        })
+    }
+
+    /// Take the accelerometer batches received so far (arrival order; feed
+    /// them to an [`accel::AccelStream`]).
+    pub fn take_accel(&mut self) -> Vec<AccelBatch> {
+        self.accel.drain(..).collect()
+    }
+
+    /// Accelerometer batches dropped because they were not taken in time.
+    pub fn accel_batches_dropped(&self) -> u64 {
+        self.accel_dropped
     }
 
     /// The device's thermal resources.
