@@ -1025,6 +1025,9 @@ byte stream. Each datagram is one frame:
 - Firmware writes each frame as 64-byte USB packets plus a short or
   zero-length last packet, so the host's CDC driver passes the bytes on
   without waiting for more.
+  (A proposal to pack several queued frames per transfer and pad instead
+  of a zero-length packet, same byte stream: `docs/usb-traffic-proposal.md`
+  C3, PROPOSED, ksk-g0ot.)
 - The host opens the port at 115200 baud (ignored by CDC-ACM), never 1200.
 - Sessions: replies queued for an earlier host session must not answer the
   next one. The firmware clears its outgoing queue and decoder on USB

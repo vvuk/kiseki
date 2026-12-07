@@ -5,7 +5,9 @@ status: todo
 type: bug
 priority: critical
 created_at: 2026-12-06T18:23:00Z
-updated_at: 2026-12-07T05:43:51Z
+updated_at: 2026-12-07T18:18:20Z
+blocked_by:
+    - ksk-noih
 ---
 
 ksk-23tv diagnosis: sampling the Manta (cdc_acm) and the CAN adapter (gs_usb) at once every 10 ms gave 822 'clear tt ... error -71' kernel messages in 7 s, then the FE1.1S hub reset and all three full-speed devices re-enumerated. 100 ms with both, one device down to 2 ms, and the idle daemon were clean. Unknown whether streaming to both devices at print rates triggers it: measure under a realistic two-device stream (a print in air) before trusting long prints on the Trident. Raw: ~/proj/kiseki-docs/bench-results/RESULTS-ksk-23tv.md
@@ -21,3 +23,12 @@ During the 8th Y stall of a repeatability run (X 10 stalls and Y 7 before it fin
 ## 2026-12-07: 5 V ruled out (user)
 
 The user checked the CM5 supply under heavy load (hwmon): stable; the boot `Undervoltage detected` is a brief inrush dip. Not the cause. The CM5's USB 2.0 port is dwc2 only (no xhci mode on the CM5, unlike the CM4), so the fix has to come from the traffic pattern. The Manta no longer goes deaf after a hub reset (ksk-1kvk, hwtest 296), but a reset still faults the machine mid-motion.
+
+## Design pass 2026-12-07 (docs/usb-traffic-proposal.md, PROPOSED)
+
+- Correction: the 120 s 'repro without the daemon' (part 3, file 38) was not 10 ms polling. One process per call (port open with DTR edge, identify, one read answered NoBus at once, close): about 28 calls/s on the Manta, a CAN discovery walk per call. It ruled out less than stated. ksk-23tv's storm (both boards at 100 exchanges/s, ports held open, no motion, no daemon) shows that traffic alone can do it.
+- The clear-TT requests to the hub itself failed for 8 s: the hub's HS side stopped answering, so the fault is at hub level, whatever starts it. The 5 V check covered the CM5's supply, not the hub's own rail (HUB_3.3V on the Manta) at a stall.
+- From the code: the stall cycle has request bursts no clean run had. Setup and restore retune run about 15-20 synchronous socket-line exchanges per motor back to back (about 400/s for 40-60 ms); clock re-sync is 8 exchanges about 2 ms apart; the triggered move is queued at the round trip. The tune sampler adds a steady 200 exchanges/s (TSTEP + SG_RESULT every 10 ms). Storm 1 began at the start of a homing (setup), storm 2 at a stall followed by the restore.
+- Hypotheses ranked: H2 bursts on one device while another has steady traffic; H1 steady two-device concurrency through the single TT; H3 electrical at the stall; H4 dwc2 split handling under interrupt load; H5 device-side malformed IN.
+- Measurement: hwtest 301 (ksk-noih), scripts/usb-capture.sh + scripts/usbmon-summary.py; experiments E0-E6 separate the hypotheses.
+- Fix side: feature ksk-hfcm (slice 1 ksk-mhxp: host burst spreading and a lighter tune sampler; slice 2 coalescing without a wire change; 3 wire batching; 4 topology), gated on hwtest 301.
