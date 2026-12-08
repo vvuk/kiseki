@@ -1125,7 +1125,8 @@ host's discovery timeouts by `link "can" ... bitrate=` in the printer
 config (`DiscoveryOptions::for_bitrate`); all three must agree. (A
 mainboard bridge takes its rate from the OS and has no built rate; the
 toolhead's built rate and the config must still agree with the OS:
-`can-bridge-proposal.md` "Bit rate", decided 2026-12-08, not built.)
+`can-bridge-proposal.md` "Bit rate", decided 2026-12-08; built, not run
+on hardware.)
 
 ### CAN discovery (DECIDED 2026-11-26/27, protocol PROPOSED)
 

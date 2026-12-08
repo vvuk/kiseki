@@ -106,14 +106,14 @@ in the hwtest beans (`beans list -S hwtest`).
   reboots into Katapult in a `katapult` build (see "Flash with Katapult").
 * USB ids: VID 0x1209 / PID 0x0001, the pid.codes **test** id, a placeholder
   for private testing only (bean blt-pq1s). An image with a CAN bridge
-  (`KISEKI_CAN_BRIDGE`, not built yet: ksk-dkgu) presents 1d50:606f, which
+  (`KISEKI_CAN_BRIDGE`, see "CAN bridge") presents 1d50:606f, which
   the kernel's `gs_usb` table lists, with gs_usb at interface 0, so its tty
   is `-if01` instead of `-if00` (`docs/can-bridge-proposal.md`). The host
   identifies Kiseki boards by the strings below, never by VID:PID.
   Manufacturer "Kiseki", product "Kiseki device", serial number = the
   device id (`docs/protocol.md` "Device id"; a printer config's
-  `link "usb" id="..."`). A build with `KISEKI_CAN_BRIDGE` set fails
-  until the bridge firmware exists (both build scripts; the RP2040 always).
+  `link "usb" id="..."`). `KISEKI_CAN_BRIDGE` builds on the H723 only
+  (the G0 and the RP2040 refuse it).
 * Thermal (`docs/thermal.md`): every board `thermistor` is converted on
   ADC1 once per millisecond by a thread-mode task (`adc.rs`, 12 bit,
   160.5-cycle sample time, ~11 µs busy wait per conversion, never in the
@@ -392,6 +392,7 @@ KISEKI_BOARD=path/to/skr-rc.board.kdl cargo build --release --no-default-feature
 KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7      # Octopus V1.1 H723 (STM32H723ZE), USB
 KISEKI_BOARD=btt-manta-m8p-v2.0 cargo build-h7         # Manta M8P V2.0 (STM32H723ZE), USB
 KISEKI_BOARD=sovol-zero-main cargo build-h750          # Sovol Zero main board (STM32H750VB), USB
+KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7   # the same, also the host's CAN adapter ("CAN bridge")
 ```
 
 ELF: `target/thumbv6m-none-eabi/release/kiseki-fw-stm32` (G0),
@@ -414,10 +415,12 @@ DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_ACCELEROMETER=ADXL345 cargo bui
 KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7                  # Octopus H723, USB
 KISEKI_BOARD=btt-manta-m8p-v2.0 cargo build-h7                     # Manta M8P V2.0, USB (thermistors on ADC1)
 KISEKI_BOARD=sovol-zero-main cargo build-h750                      # Sovol Zero main board (STM32H750), USB
+KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7   # Manta with the CAN bridge
 cargo clippy --release && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo clippy-h7 \
-  && KISEKI_BOARD=sovol-zero-main cargo clippy-h750               # one clippy per family and profile (H7: per thermistor ADC and part)
+  && KISEKI_BOARD=sovol-zero-main cargo clippy-h750 \
+  && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo clippy-h7   # one clippy per family and profile (H7: per thermistor ADC and part, and the bridge)
 cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu
 ```
 
@@ -2328,6 +2331,59 @@ image is under 128 KiB, so it does not exercise flash above the
 datasheet's; hardware test 327 does that with the bench image. The
 hardware tests are 323 to 328 (epic `hwtest: Sovol Zero main board
 (H750)`), the way back to the stock firmware first.
+
+## CAN bridge (`KISEKI_CAN_BRIDGE`, H723) -- not run on hardware
+
+An H723 image can also be the host's CAN adapter: the board's CAN link
+(FDCAN1; on the Manta PD0/PD1 through its SN65HVD1050) as a gs_usb
+interface beside the CDC-ACM link, so Linux's `gs_usb` driver makes it
+`can0` (`docs/can-bridge-proposal.md`, "As built: slice 2"; user setup in
+`docs/user/03-printer-configuration.md`, "A mainboard as the CAN
+adapter"). A printer config's `bridge "can" interface="can0"` on the
+device makes `cargo build-fw` build it; by hand:
+
+```sh
+KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7
+```
+
+* The value is the board file's CAN link name. Refused: G0, RP2040, an
+  H7 other than the STM32H723 (H750: ksk-px0s), a CAN host link, an FDCAN other than FDCAN1, CAN pins shared with the USB
+  link, a board without `hse-hz` (the FDCAN kernel clock is the crystal).
+  No build-time bit rate: the OS sets it (`ip link`, systemd-networkd).
+* USB: 1d50:606f (in the kernel's gs_usb table; no udev rule), gs_usb at
+  interface 0 (bulk IN 0x81, OUT 0x02), CDC-ACM at 1 and 2, so the tty is
+  `usb-Kiseki_Kiseki_device_<id>-if01`. Same strings as any image. Three
+  interfaces and three handlers against embassy-usb's default
+  `MAX_INTERFACE_COUNT` and `MAX_HANDLER_COUNT` of 4: one spare each; a
+  fifth would make the builder panic at start-up.
+* FDCAN1 stays off the bus (INIT) from boot until the host brings the
+  interface up, and returns to INIT+CCE when it goes down (everything
+  pending dropped), and the same on a USB reset, deconfiguration, suspend
+  (a pulled cable) or power removal; resume waits for the host's MODE
+  start. A frame is written to the Tx FIFO only when the put index's
+  buffer has no pending request (TXBRP), else the next host frame waits. Bus off recovers by itself. A failed crystal check
+  refuses `ip link set can0 up`; other boot-check lockouts and the
+  Manta's own faults do not stop forwarding.
+* `src/can_bridge.rs`: own register-level FDCAN driver and
+  `FDCAN1_IT0` (HAL level, below the motion tick; its only critical
+  sections are the waker wakes) into SPSC rings; the gs_usb state
+  (`kiseki_fw_support::gs_usb`) in thread mode; the message RAM layout and
+  element formats in `kiseki_fw_support::fdcan_bridge` (host-tested). Two
+  `unsafe` items: the clock calibration unit's CCFG register, which
+  `stm32-metapac` does not describe, and `NVIC::unmask(FDCAN1_IT0)`, done
+  only once the interrupt priorities were set and read back
+  (`docs/decisions.md`, register).
+* Log: `CAN bridge on FDCAN1 ...` at boot, `started (prescaler ...)` and
+  `stopped (MODE reset)`, bus state changes, counters every 10 s when they
+  moved.
+* Size (2026-12-08): Manta `--board` with the bridge 153 976 / 364 /
+  50 712 (text / data / bss), 39.3 % of the 384 KiB window (+11.8 KiB
+  flash, +3.7 KiB RAM against the plain image).
+
+Hardware tests, in order: 322 (pins, clock, CCU bypass, transceiver),
+316 (enumeration and binding), 317 (EBB36 through the bridge), 318 (flow
+control, bus faults, the tick), 319 (Manta reset and faults), 320
+(flashing), 321 (ksk-g0ot).
 
 ## Flash with Katapult (switching between Klipper and Kiseki)
 

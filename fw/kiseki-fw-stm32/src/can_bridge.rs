@@ -29,7 +29,8 @@
 //!
 //! Worst-case interrupt work (UNMEASURED; hwtest 318 reads the
 //! tick-lateness log under a saturated bus): per received frame one status
-//! read, four message RAM reads, the element decode and timestamp
+//! read, one time read (embassy's TIM3 driver: an atomic and the counter),
+//! four message RAM reads, the element decode and timestamp
 //! extension (about 40 instructions), the ring push (about 20), a barrier
 //! and the acknowledge write; per Tx event one status read, one RAM read,
 //! the push and the acknowledge. At most 32 frames and 16 events per
@@ -265,9 +266,11 @@ impl Bridge {
             };
         }
         info!(
-            "CAN bridge on {} ({}, PD0/PD1 AF {}/{}): FDCAN clock {} Hz, controller {}",
+            "CAN bridge on {} ({}, RX {} TX {}, AF {}/{}): FDCAN clock {} Hz, controller {}",
             crate::board::BRIDGE_PERIPH,
             crate::board::BRIDGE_LINK,
+            crate::board::BRIDGE_PINS.0,
+            crate::board::BRIDGE_PINS.1,
             af_rx,
             af_tx,
             crate::board::BRIDGE_CLOCK_HZ,

@@ -154,13 +154,17 @@ are not the USB link's; `interface=` is a Linux interface name (1 to 15
 characters, no `/`, `:` or white space); no two bridges name one interface;
 no `bitrate=` (the OS sets the bridge's rate; the toolhead's `bitrate=` and
 firmware must agree with it). `cargo build-fw` derives `can-bridge "<link>"`
-(`KISEKI_CAN_BRIDGE`, in the build hash) and refuses a chip other than the
-STM32H7 and a board without `hse-hz`. While the bridge firmware does not
-exist (`kiseki_config::firmware_options::CAN_BRIDGE_FIRMWARE`, slice 2,
-ksk-dkgu), `refuse_unbuilt` refuses the node in `cargo build-fw`, in a
-bring-up of real devices and in `kiseki-printer check` without `--sim`;
-the firmware build scripts refuse `KISEKI_CAN_BRIDGE` themselves; the
-simulator takes it. Bring-up opens the
+(`KISEKI_CAN_BRIDGE`, in the build hash) and refuses a board without
+`hse-hz`; the firmware build script refuses a CAN link on FDCAN other than
+FDCAN1 and pins shared with the USB link
+(`kiseki_fw_support::chip::can_bridge_link`). The bridge firmware exists
+for the STM32H723 only (slice 2, ksk-dkgu; not run on hardware): a bridge
+on any other chip (the Sovol Zero's STM32H750: ksk-px0s) is refused by
+`cargo build-fw` (`--print` too), by every real bring-up and by
+`kiseki-printer check` without `--sim`
+(`firmware_options::refuse_unbuilt`), with the reason the firmware build
+scripts give (one rule: `kiseki_board::build_target::can_bridge_refusal`);
+the simulator takes it. Bring-up opens the
 bridging device first, waits up to 5 s for the interface to exist and be
 up, and checks in sysfs that its USB device has manufacturer `Kiseki` and
 serial = the bridging device's id (`kiseki_machine::bridge`); a missing

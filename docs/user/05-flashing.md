@@ -331,8 +331,8 @@ the 1200-baud touch (`stty -F "$DEV" 1200`).
 The board appears as a USB serial device with the id `1209:0001`, the
 product name `Kiseki device` and the device id as its serial number. Its
 node is `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`, and
-`kiseki-device devices` lists it. An image with a CAN bridge (not built
-yet) presents `1d50:606f` instead. Its node ends in `-if01`, and its CAN
+`kiseki-device devices` lists it. An image with a CAN bridge (built, not
+run on hardware) presents `1d50:606f` instead. Its node ends in `-if01`, and its CAN
 interface also appears (see
 [A mainboard as the CAN adapter](03-printer-configuration.md#a-mainboard-as-the-can-adapter)).
 Kiseki finds its boards by the manufacturer `Kiseki` and the serial

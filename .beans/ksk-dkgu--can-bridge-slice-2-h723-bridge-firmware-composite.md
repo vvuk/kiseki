@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-08T19:34:14Z
-updated_at: 2026-12-08T21:39:14Z
+updated_at: 2026-12-08T22:44:15Z
 parent: ksk-pg52
 blocked_by:
     - ksk-hy0x
@@ -30,3 +30,10 @@ Not safety-critical by the rule, but adds an interrupt beside the motion tick: s
 - [ ] fw/README and proposal as-built
 - [ ] lift slice 3's refusals: kiseki_config::firmware_options::CAN_BRIDGE_FIRMWARE = true (then refuse_unbuilt passes; cargo build-fw, the real bring-up and kiseki-printer check accept the node; the tests in kiseki-config tests/bridge.rs, kiseki-fwbuild tests/printer.rs and kiseki-printer tests/oneshot_bin.rs switch on that constant); replace the STM32 branch of kiseki_fw_support::chip::can_bridge_refusal with the bridge (the RP2040 branch stays: no CAN, it refuses until someone builds an RP2040 bridge) and update its test
 - [ ] real-path bring-up test once the refusal is lifted: open_links_with with a pty as the bridging device's tty and a fake sysfs through an identity_roots override (absent, foreign, OK), so the tty opened before the gate and the socket opened after it are covered (the gate itself, kiseki_machine::bridge::gate_bridged, is shared with the simulator and tested over a fake sysfs since ksk-pa3a)
+
+## Fix round (review ksk-dkgu-review.md)
+
+- Tx FIFO: a frame is written at the put index only when its TXBRP bit is clear (fdcan_bridge::fifo_free_put_index, host-tested); otherwise back-pressure (the next host frame is not read), re-checked on the next Tx event or the status task's 10 ms tick.
+- USB suspend (cable pull without VBUS sensing) and power removal stop the channel as interface down (Handler::suspended / enabled); resume restarts nothing. hwtest 319 covers pull and suspend.
+- One chip rule for the bridge (kiseki_board::build_target::can_bridge_refusal: STM32H723 only) read by the build scripts and by refuse_unbuilt / the derivation; CAN_BRIDGE_FIRMWARE removed; a Sovol Zero bridge config fails in kiseki-printer check and cargo build-fw naming ksk-px0s.
+- hwtest 317: timestamp correctness checks. Interrupt bound stated as about 1.5 us per element, about 70 us per full entry (UNMEASURED). FDCAN1_IT0 unmasked only when the priorities were set and read back. fdcan_bridge out of the Miri filter. usb_in_abort uses USB_REGS.

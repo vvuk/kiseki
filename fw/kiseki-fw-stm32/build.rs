@@ -577,9 +577,10 @@ fn main() {
             rs,
             "/// The bridged CAN link (`KISEKI_CAN_BRIDGE`).\npub const BRIDGE_LINK: &str = {name:?};\n\
              /// Its FDCAN instance (FDCAN1 only: `chip::can_bridge_link`).\npub const BRIDGE_PERIPH: &str = {:?};\n\
+             /// Its RX and TX pins (for the log).\npub const BRIDGE_PINS: (&str, &str) = ({:?}, {:?});\n\
              /// FDCAN kernel clock of the bridge (HSE).\npub const BRIDGE_CLOCK_HZ: u32 = {};\n\
              /// Takes the bridge's FDCAN peripheral, RX and TX pins.\nmacro_rules! bridge_parts {{ ($p:ident) => {{ ($p.{}, $p.{}, $p.{}) }}; }}\npub(crate) use bridge_parts;",
-            b.periph, b.kernel_hz, b.periph, b.rx, b.tx
+            b.periph, b.rx, b.tx, b.kernel_hz, b.periph, b.rx, b.tx
         );
     }
     let _ = writeln!(

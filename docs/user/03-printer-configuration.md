@@ -528,16 +528,16 @@ Next steps for this device:
 
 ## A mainboard as the CAN adapter
 
-**Not usable yet.** The host side described here is built and tested on
-the simulator. The firmware that makes a mainboard a CAN adapter is not
-built yet (bean ksk-dkgu). Until it is, `cargo build-fw`,
-`kiseki-printer check` and a bring-up on real hardware refuse a `bridge`
-node with "not built yet". Keep using a
-USB CAN adapter (candleLight) until then. The design is in
+**Not run on hardware yet.** The host side described here is built and
+tested on the simulator, and the firmware that makes the mainboard a CAN
+adapter is built (STM32H7 boards: the Manta M8P V2.0, the Octopus V1.1
+H723), but none of it has run on a real board (hardware tests 316 to
+322). Keep a USB CAN adapter (candleLight) at hand until they pass. The
+design and what was built are in
 [`docs/can-bridge-proposal.md`](../can-bridge-proposal.md).
 
 A mainboard on USB whose board file has a CAN link (the BTT Manta M8P
-V2.0, STM32H7 only) can carry the toolhead's CAN bus to the host itself.
+V2.0, STM32H723 only; not the Sovol Zero's H750 yet) can carry the toolhead's CAN bus to the host itself.
 No separate USB CAN adapter is needed. The board then shows up twice on
 USB: once as the Kiseki device, and once as a CAN interface that Linux
 names `can0`, the same kind of interface a candleLight gives.

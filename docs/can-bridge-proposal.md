@@ -1,6 +1,9 @@
 # CAN bridge: a USB mainboard as the host's CAN interface (proposal)
 
-Bean ksk-pg52. Status: **design decided 2026-12-08, not built**. Marks:
+Bean ksk-pg52. Status: **design decided 2026-12-08; slices 1 (gs_usb
+protocol core) and 3 (host and config) built and tested on the host and
+the simulator, slice 2 (the H723 bridge firmware) built, not run on
+hardware** (hwtests 316 to 322; "As built" sections at the end). Marks:
 DECIDED (with the date of the user's decision), PROPOSED (the designer's
 choice within a decision, open to review), OPEN (unresolved), UNVERIFIED
 (a fact not confirmed by a cited source or by hardware). Interface facts
@@ -188,14 +191,15 @@ Build option `KISEKI_CAN_BRIDGE=<board CAN link name>` (for example
 `KISEKI_LINK=usb` (cfg `can_bridge`). As built in slice 3 the value is the
 name of the board file's CAN link, like `KISEKI_LINK`'s, not the FDCAN
 instance: `build.rs` takes the peripheral (FDCAN1 on the Manta), pins and
-transceiver from that link of the board file. Until slice 2 builds the
-bridge, both firmware build scripts refuse the option
-(`kiseki_fw_support::chip::can_bridge_refusal`), because it is in the
-build hash and an image built with it would claim a bridge it lacks; the
-RP2040 refusal stays (no CAN). `build.rs` refuses it with a CAN
-link, on a chip family without the bridge (G0 for now), on a board whose
-`link "can"` pins overlap the chosen USB link (the SKR Mini E3's
-PA11/PA12), and without a crystal (`hse-hz`, the FDCAN kernel clock). A
+transceiver from that link of the board file. The build scripts refuse
+the option where no bridge is built (`kiseki_fw_support::chip`
+`can_bridge_refusal`: the RP2040 always, no CAN; the G0 for now), and
+`build.rs` refuses it (`can_bridge_link`) with a CAN host link, a link
+name that is not a CAN link of the board, an FDCAN other than FDCAN1, on
+a board whose `link "can"` pins overlap the chosen USB link (the SKR Mini
+E3's PA11/PA12), and without a crystal (`hse-hz`, the FDCAN kernel
+clock). Before slice 2 every chip refused it, because it is in the build
+hash and an image built with it would have claimed a bridge it lacked. A
 bridge image takes no build-time bit rate (decision 3): `KISEKI_CAN_BITRATE`
 is not used by it.
 
@@ -338,7 +342,10 @@ and the timestamp ignored).
 1 Mbit/s, 6 ms of the shortest), sized for thread-mode holds: a TMC socket
 transaction holds thread mode up to 0.81 ms (triggered-stops.md) and a
 host that stops polling the IN endpoint (it normally keeps 30 reads
-posted). A full ring drops the newest frame and sets the OVERFLOW flag on
+posted). The driver SPI bus (TMC5160, when a config declares
+`spi-bus`) also runs in thread mode: a job holds it about 0.1 ms on a
+hardware bus and up to about 0.2 ms bit-banged (the Manta's MOT-SPI;
+`driver_spi.rs`), well inside the ring. A full ring drops the newest frame and sets the OVERFLOW flag on
 the next frame delivered (the kernel counts it as an RX overflow);
 hardware FIFO overruns (IR.RF0L) are counted the same way. TX-event ring
 16 (the FIFO holds 12).
@@ -658,8 +665,10 @@ is at the top):
 
 Still OPEN:
 
-- Whether `stm32-metapac` gives a typed message RAM block or one `unsafe`
-  item is needed: found in slice 2, listed in the `unsafe` register if so.
+- (Settled in slice 2: `stm32-metapac` 21 has a typed message RAM block,
+  `FDCANRAM`, so the message RAM needs no `unsafe`; the clock calibration
+  unit's CCFG register has no block and takes one small `unsafe` item, in
+  the register; "As built: slice 2".)
 - For blt-q5qq / ksk-zpqc: whether the local listener ever needs the bus
   while the host has the interface down (decision 3 keeps it off then).
 - UNVERIFIED facts listed in place: no other kernel driver lists
@@ -754,14 +763,16 @@ reference, `docs/config.md` the `bridge` node's.
 
 - `bridge "<board CAN link>" interface="<if>"`: `cargo build-fw` derives
   `can-bridge "<link>"` (`KISEKI_CAN_BRIDGE`, in the build hash; the value
-  is the link name, see "Firmware (H723)"); STM32H7 with `hse-hz` only.
-- Not built yet: `kiseki_config::firmware_options::CAN_BRIDGE_FIRMWARE`
-  is `false`, and `refuse_unbuilt` refuses a `bridge` node in
+  is the link name, see "Firmware (H723)"); STM32H723 with `hse-hz` only.
+- Until slice 2 landed, `kiseki_config::firmware_options::CAN_BRIDGE_FIRMWARE`
+  was `false`, and `refuse_unbuilt` refused a `bridge` node in
   `cargo build-fw` (`--print` too), in every real bring-up
   (`open_links_with`) and in `kiseki-printer check` without `--sim`; the
-  firmware build scripts refuse `KISEKI_CAN_BRIDGE` themselves
-  (`kiseki_fw_support::chip::can_bridge_refusal`). The simulator takes
-  the node.
+  firmware build scripts refused `KISEKI_CAN_BRIDGE` themselves. Slice 2
+  removed the constant: `refuse_unbuilt` now refuses a bridge on a chip
+  the firmware is not built for, in the same places, with the build
+  scripts' own rule and reason (`kiseki_board::build_target::
+  can_bridge_refusal`: the STM32H723 only; the H750 is ksk-px0s).
 - `kiseki_machine::bridge::gate_bridged` is the one bring-up gate, called
   by the real bring-up (probe: sysfs) and the simulator (probe: its model
   of the interface): when a device bridges the interface, wait up to
@@ -779,3 +790,155 @@ reference, `docs/config.md` the `bridge` node's.
   `can1`. A simulated reset mutes the bridging device's link instead of
   closing it.
 
+
+## As built: slice 2 (ksk-dkgu)
+
+The STM32H723 bridge firmware. Built and checked by the firmware block and
+host tests; **nothing of it has run on hardware** (hwtests 322 first, then
+316 to 321). Build: `cargo build-fw <config> --device main` for a config
+with `bridge "can"`, or `cargo build-fw btt-manta-m8p-v2.0 --board
+--config-node 'bridge "can" interface="can0"'`, or in `fw/`
+`KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7`.
+
+**Build option** (`kiseki-fw-stm32/build.rs`,
+`kiseki_fw_support::chip::{can_bridge_refusal, can_bridge_link}`, host
+tests `chip::can_bridge_tests`): `KISEKI_CAN_BRIDGE=<board CAN link>` sets
+`cfg(can_bridge)` and generates `BRIDGE_LINK`, `BRIDGE_PERIPH`,
+`BRIDGE_CLOCK_HZ` (= `hse-hz`) and `bridge_parts!` (FDCAN1, RX, TX pins).
+Refused: the RP2040 (no CAN), the G0, an H7 part other than the STM32H723
+(the H750 is ksk-px0s), a CAN host link, a name that is not
+a CAN link of the board, an FDCAN other than FDCAN1, CAN pins shared with
+the USB link, no `hse-hz`. `KISEKI_CAN_BITRATE` is not used by the bridge.
+The Octopus V1.1 H723 builds a bridge image too (FDCAN1 on PD0/PD1).
+
+**USB** (`usb_link.rs`, `can_bridge::interface`): with `cfg(can_bridge)`
+the device is 1d50:606f, the gs_usb function (vendor class 0xFF/0/0, an
+IAD like the CDC function's, since embassy-usb writes one per function)
+is added first, so it is interface 0 with bulk IN 0x81 and OUT 0x02, 64 B;
+CDC-ACM follows (interfaces 1 and 2; its endpoints are allocated after
+the fixed ones: 0x82 notification, 0x01 OUT, 0x83 IN, by the driver's
+first-free rule, UNVERIFIED until `lsusb -v` in hwtest 316). The strings
+are unchanged. Non-bridge images keep 1209:0001 and their single CDC
+function (`cfg(not(can_bridge))`).
+
+**FDCAN1 bring-up** (`can_bridge::Bridge::new`, after the interrupt
+priorities are set): `rcc.mux.fdcansel = HSE` (crystal tree only), the
+FDCAN peripheral clock and reset (`rcc::enable_and_reset`), INIT then CCE
+(`fdcan_bridge::enter_config`, bounded waits), the CCU bypass (CCFG read,
+BCC set, CDIV and SWR cleared, written; a warning in the log if BCC does
+not read back 1), the message RAM zeroed and laid out as the proposal's
+table (`fdcan_bridge::layout`: filters 0..2 reserved and not enabled,
+`SIDFC.LSS` = 0; Rx FIFO 0 32 at word 2, blocking mode; Rx FIFO 1 4
+reserved; Tx event FIFO 16; Tx buffers at word 178, 2 dedicated reserved +
+12 FIFO; 234 words), the global filter (non-matching standard and
+extended frames, remote frames too, into FIFO 0), classic CAN with
+automatic retransmission, TSCC.TSS = 10 (TIM3), interrupts RF0N, RF0L,
+TEFN, TEFL, EP, EW, BO on line 0 (FDCAN1_IT0; IT1 unused), then PD0/PD1 to
+their alternate function (the AF number from embassy's typed
+`can::RxPin`/`TxPin` traits, so a wrong pin does not compile; the boot log
+prints it). The controller stays in INIT+CCE until a MODE start. With a
+failed crystal check (before or after init) none of the kernel-clock
+steps run and `GsUsb::set_lockout` refuses MODE start; other boot-check
+lockouts do not affect the bridge (decision 4: it forwards through the
+Manta's own faults). The message RAM is reached through `stm32-metapac`'s
+`FDCANRAM` block (no `unsafe`); the CCU's CCFG register is not in the PAC
+and is the one register built from its address (`unsafe`, in the
+register).
+
+**Interrupt and tasks** (`can_bridge.rs`): `FDCAN1_IT0` at the HAL level
+(below SysTick, like every NVIC line) owns the two SPSC producers through
+an `IrqCell`; it drains Rx FIFO 0 (up to 32) and the Tx event FIFO (up to
+16) into a 128-frame and a 16-event ring, stamping each with
+`extend_timestamp` of a time read after the FIFO status (so every element
+it counts is older), counts ring and FIFO losses, clears INIT (never CCE)
+after a bus off while the channel is started, and wakes the tasks through
+embassy-sync `AtomicWaker`s (their PRIMASK sections are its only critical
+sections). Thread mode (the USB task's join): the EP0 handler `Ep0`,
+`gs_out`, `gs_in` and `status` share one `Bridge` in a `RefCell` in the
+task's frame (no lock; no borrow across an await). `gs_out` waits for Tx
+FIFO room (or a stopped channel), reads one packet, takes `session()` in
+the same poll and calls `host_frame`; a frame to send goes to the put
+index (`fifo_put_index` never returns a reserved dedicated buffer; a
+refusal there is echoed unsent and logged), then TXBAR. `gs_in` turns Tx
+events into echoes (`tx_done`), lost frames into the overflow flag, takes
+the next IN frame (`next_in`, 20 or 24 B) with its session, and arms it in
+a `select` whose first branch is "the session is over", so a frame taken
+before a MODE reset is never armed after it. `status` reads PSR/ECR every
+10 ms and at once on EP/EW/BO, hands the state to `bus_status`, clears
+INIT after a bus off the interrupt did not end, and logs the counters every
+10 s when they moved.
+
+**MODE start**: NBTP from `BitTiming::nbtp()` (the controller is in
+INIT+CCE), INIT cleared (`leave_init`, bounded wait); on failure
+`start_failed()`, back to INIT+CCE, STALL. **MODE reset** (and, through
+a synthesised MODE reset from embassy-usb's `Handler` callbacks, a USB
+bus reset, deconfiguration, suspend or power removal: decision 4's
+"unplug, host suspend" row): channel flag off, INIT then CCE, both rings
+discarded, the lost-frame mark reset, the gs_usb IN endpoint's armed
+transfer aborted, tasks woken. A cable pull shows up as a suspend (the
+images do not sense VBUS, so the bus just goes idle; with VBUS sensing it
+would be "power removed", handled the same). Resume restarts nothing: the
+channel stays stopped until the host's next MODE start. On the host side
+(UNVERIFIED, hwtest 319): a Linux system suspend unbinds gs_usb, which
+has no suspend callback, so the interface is closed (MODE reset) before
+the bus suspends, and after resume the driver binds again and the
+interface comes up (MODE start) through the hotplug setup below; gs_usb
+does not allow runtime autosuspend, so an open interface is never
+selectively suspended. **TX FIFO put index**: a frame goes to the put
+index only when that buffer has no pending add request (TXBRP; TXFQS lags
+it during a Tx scan, RM0468 Rev 3 p. 2595); otherwise it is no room, and
+the OUT task does not read the next host frame (back-pressure, so no echo
+is owed), re-checking on the next Tx event or at the latest after 10 ms.
+
+**IN-endpoint flush.** embassy-usb-synopsys-otg 0.3.3 has no per-endpoint
+IN abort for the application (its only cancel is inside
+`endpoint_set_enabled(.., false)`, which the stack calls at configuration
+changes). Slice 2 uses both fallbacks: `otg_in_abort::abort_one` (the
+RM's IN-endpoint disable sequence of `abort_armed`, ksk-1kvk, on EP 1
+alone, host-tested) for a transfer the core already holds, and the
+session check before arming for a frame the IN task holds across the
+write's wait (the driver's `write` arms only after EPENA clears, and the
+abort clears it, so without the check a held frame could be armed after
+the next MODE start).
+
+**Worst-case interrupt work** (UNMEASURED; reasoned bound in
+`can_bridge.rs`'s module docs): per received frame a status read, a time
+read, four message RAM reads, the decode and ring push (roughly 100
+instructions and 7 APB1 accesses, at an estimated 50 to 60 core cycles
+per APB1 access about 1.5 us per element); at most 32 frames and 16
+events per entry, so about 70 us for a full 48-element entry, reachable
+only as a burst after a hold (in steady state at 1 Mbit/s an entry
+handles one or two elements); preempted by the motion tick except inside
+the wakes' PRIMASK sections. The tick code guard covers the G0
+images only (the H723 has no tick-in-RAM); the bridge adds nothing to the
+motion tick's code. hwtest 318 reads the tick-lateness log under a
+saturated bus.
+
+**Sizes** (2026-12-08, `llvm-size`, text / data / bss, bytes): Manta M8P
+V2.0 `--board` 142 200 / 364 / 46 952 (142 204 before: the refactored
+`abort_armed`), with the bridge 153 976 / 364 / 50 712: +11.8 KiB flash
+(39.3 % of the 384 KiB window, budget 85 %), +3.7 KiB RAM. Octopus H723
+140 960 (140 968 before). The G0 images are unchanged (SKR 158 972).
+
+**Host tests** (`kiseki-fw-support`, host target):
+`fdcan_bridge_tests` (layout against the proposal's table and the RAM,
+Tx/Rx/Tx-event element encode and decode both ways, DLC 9..15, remote
+frames, the timestamp extension at every age below a wrap and across both
+wraps, the bus state, the put index never a reserved buffer, the CCU value
+from both documented reset values, INIT/CCE sequences on a model of the
+clock-domain delay including a controller that never answers),
+`otg_in_abort::one_endpoint_alone_is_stopped`,
+`chip::can_bridge_tests`; `kiseki-machine::bridge
+the_real_bring_up_opens_the_tty_then_gates_then_opens_the_socket` (the
+real `open_links_with` with a pty as the `-if01` tty and a fake sysfs:
+the tty first, the gate, the socket after it; the absent and down cases,
+which wait the whole 5 s in real time on this path, are covered by the
+virtual-time gate test).
+
+Choices made here (not in the proposal): DEVICE_CONFIG `sw_version` and
+`hw_version` 1; HW_TIMESTAMP and GET_STATE offered, no build option to
+turn the timestamp feature off (hwtest 316's 20-byte case on a 6.1+
+kernel needs a one-line test change); the standard filters reserved but
+not enabled; Rx FIFO 0 in blocking mode (a full FIFO loses the newest
+frame); the TX pin at medium speed; the bridge locked out only by a failed
+crystal check; the Octopus builds a bridge image as well.
