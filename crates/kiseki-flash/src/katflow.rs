@@ -47,7 +47,8 @@ pub const MAX_BLOCK: u32 = 112;
 /// Whether Katapult's MCU string names the board file's chip family: the
 /// chip name up to its family and line (`STM32G0B1RE` -> `stm32g0b1`),
 /// lower case, must occur in the string with everything but letters and
-/// digits removed.
+/// digits removed. A board chip that is one die with others
+/// ([`SAME_DIE`]) also accepts a Katapult built for those.
 pub fn mcu_matches(chip: &str, reported: &str) -> bool {
     let want: String = chip
         .to_ascii_lowercase()
@@ -59,8 +60,26 @@ pub fn mcu_matches(chip: &str, reported: &str) -> bool {
         .chars()
         .filter(char::is_ascii_alphanumeric)
         .collect();
-    !want.is_empty() && got.contains(&want)
+    if want.is_empty() {
+        return false;
+    }
+    let also = SAME_DIE
+        .iter()
+        .find(|(board, _)| *board == want)
+        .map_or(&[][..], |(_, others)| *others);
+    got.contains(&want) || also.iter().any(|o| got.contains(o))
 }
+
+/// Board chip (family and line, lower case) -> the Katapult MCU strings of
+/// the same die it also accepts.
+///
+/// STM32H750: the H742/H743/H753 die (RM0433 Rev 9 covers all four).
+/// Katapult offers its 128 KiB application offset only for H7 parts other
+/// than the H750 (docs/katapult-interface.md), and the Sovol Zero's stock
+/// layout uses that offset, so its Katapult was most likely built as an
+/// H743 or H753 (user decision 2026-12-08: accept those; hardware test
+/// 323 records the string). Unrelated chips (H723, G0B1, ...) stay refused.
+const SAME_DIE: &[(&str, &[&str])] = &[("stm32h750", &["stm32h743", "stm32h753"])];
 
 /// What a CONNECT reply must say for this target; `Err` names the mismatch.
 pub fn check_connect(p: &FlashPlan, info: &ConnectInfo) -> Result<(), String> {
@@ -630,6 +649,18 @@ mod tests {
         assert!(mcu_matches("STM32G0B1RE", "stm32g0b1xx"));
         assert!(mcu_matches("STM32G0B1RE", "STM32G0B1"));
         assert!(mcu_matches("STM32H723ZG", "stm32h723xx"));
+        // Sovol Zero main board: an H750 Katapult, or one built as an H743
+        // or H753 (the same die; user decision 2026-12-08) is accepted.
+        assert!(mcu_matches("STM32H750VB", "stm32h750xx"));
+        assert!(mcu_matches("STM32H750VB", "stm32h743xx"));
+        assert!(mcu_matches("STM32H750VB", "STM32H753"));
+        // Other chips stay refused for the H750 ...
+        assert!(!mcu_matches("STM32H750VB", "stm32h723xx"));
+        assert!(!mcu_matches("STM32H750VB", "stm32g0b1xx"));
+        assert!(!mcu_matches("STM32H750VB", "stm32h742xx"));
+        // ... and the H750's die list is not accepted the other way round.
+        assert!(!mcu_matches("STM32H723ZG", "stm32h743xx"));
+        assert!(!mcu_matches("STM32H723ZG", "stm32h750xx"));
         assert!(!mcu_matches("STM32G0B1RE", "stm32f446xx"));
         assert!(!mcu_matches("STM32G0B1RE", ""));
         assert!(mcu_matches("RP2040", "rp2040"));

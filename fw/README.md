@@ -2225,31 +2225,58 @@ Rev 8); it shares `src/chip/h7.rs` with the H723, and `build.rs` sets
   (user decision 2026-12-08: the part is treated as 1 MiB, flash bank 1 of
   the H743 die). Katapult takes the first 128 KiB, so the FLASH region is
   0x0802_0000 + 896 KiB (917 504 bytes) and the 85 % budget is 779 878
-  bytes. probe-rs knows the part as 128 KiB, so flashing with a debug probe
-  (`--flash-method probe-rs`) cannot write an image this size; Katapult is
-  the path.
+  bytes. probe-rs knows the part's flash as 0x0800_0000..0x0801_FFFF, so
+  flashing with a debug probe (`--flash-method probe-rs`) cannot write any
+  image linked at 0x0802_0000, whatever its size (the flash plan does not
+  refuse it; the board has no SWD header anyway); Katapult is the path.
+* **Katapult**: installed by Sovol. It enumerates as plain USB serial
+  (CDC-ACM), not as a USB-to-CAN bridge (stated by the user 2026-12-08, not
+  measured; hardware test 323 records its VID:PID). Katapult offers the
+  128 KiB offset only for H7 parts other than the H750
+  (docs/katapult-interface.md), so it is probably built as an H743: Kiseki's
+  Katapult client accepts the MCU strings `stm32h750`, `stm32h743` and
+  `stm32h753` for this board (user decision 2026-12-08;
+  `kiseki_flash::mcu_matches`), and refuses any other chip.
 * **RAM**: the first 128 KiB of the 512 KiB AXI SRAM at 0x2400_0000, as on
   the H723 (every DMA master reaches it; `kiseki_fw_support::chip::ram`),
   with the Katapult request slot at 0x2401_FFF8. The stock firmware uses
-  the DTCM at 0x2000_0000; whether the installed Katapult reads the slot
-  at the AXI SRAM's address is hardware test 325.
+  the DTCM at 0x2000_0000, and the installed Katapult may have been built
+  the same way, so the request is also written at the DTCM's end,
+  0x2001_FFF8 (user decision 2026-12-08; `store_katapult_request_dtcm` in
+  `src/chip/h7.rs`: the image links nothing in the DTCM). A Katapult reads
+  only its own slot; which one this one reads is hardware test 325. The
+  way back that does not depend on the running image is hardware test 323
+  (required before the first Kiseki flash, 324).
 * **USB**: PA11/PA12 are the OTG_FS core's (OTG2), not OTG_HS
   (`USB_OTG_FS`, interrupt `OTG_FS`); the same synopsys core and endpoint
-  count, so the bus-reset recovery is unchanged.
+  count, so the bus-reset recovery is unchanged. USB's 48 MHz is HSI48
+  trimmed by the CRS, whose sync input must be OTG2's SOF:
+  CRS_CFGR.SYNCSRC = 00, not the 10 embassy writes (OTG HS1 on RM0433
+  parts; RM0433 Rev 9 Table 87 "CRS interconnection", p. 507). The image
+  rewrites it, with the counter stopped, before the USB driver starts;
+  hardware test 325 checks the trim.
 * **ADC**: thermistors on ADC1 only (`chip/h7/adc1.rs`); the H750's ADC3
   is not the H723's 12-bit ADC3 and is not built. ADC1's register use is
-  the H723's on silicon revision V; on any other revision (DBGMCU_IDC
-  REV_ID other than 0x2003) ADC1 stays out of service and nothing heats.
+  the H723's except ADC_CR's BOOST, which the image writes by silicon
+  revision (DBGMCU_IDC REV_ID): revision V (0x2003) BOOST\[1:0\] = 10 as
+  on the H723, revision Y (0x1003) its one BOOST bit = 1 (RM0433 Rev 9
+  §25.6.3). On any other revision ADC1 stays out of service and nothing
+  heats. The host sees only stale readings (`SensorStale` once a heater
+  uses one), the same as any other ADC1 bring-up failure; the revision and
+  the cause go to the defmt log, which this board (no SWD) cannot show
+  (bean ksk-1y34).
 * **NVIC**: 150 lines (the H723 has 163).
 * **Not built here**: the CAN link (FDCAN1 on PB8/PB9, bean ksk-dg21) and
   the USB-to-CAN bridge the stock firmware runs for the toolhead (ksk-pg52);
   the X/Y TMC5160 on a bit-banged SPI (ksk-4jik) and the Z TMC2209 on
-  PA6, so Kiseki sets no motor current on this board. The board has no
+  PA6 (ksk-on50). X and Y do not run at all: a TMC5160 keeps its driver
+  off (CHOPCONF.TOFF = 0, the reset value) until configured over SPI. Z
+  runs at the TMC2209's default current. The board has no
   status LED: its `led` is the `LED1` light on PD13.
 
 Size 2026-12-08 (flash = vector table + `.text` + `.rodata` + `.data`,
-bytes): `cargo build-fw sovol-zero-main --board` 129 156 of 917 504
-(14.1 %, logging on); with `--features bench-stream` 137 724. The normal
+bytes): `cargo build-fw sovol-zero-main --board` 129 560 of 917 504
+(14.1 %, logging on); with `--features bench-stream` 137 884. The normal
 image is under 128 KiB, so it does not exercise flash above the
 datasheet's; hardware test 327 does that with the bench image. The
 hardware tests are 323 to 328 (epic `hwtest: Sovol Zero main board

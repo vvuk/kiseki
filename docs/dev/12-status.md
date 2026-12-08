@@ -138,7 +138,7 @@ budget, 85 % by default.
 | EBB36, CAN, logging on (debug image) | `cargo build-fw btt-ebb36-v1.2 --board --config-node 'firmware { log #true }'` | 104 848 B | 120 KiB (85 %, not held to the budget: PROPOSED) |
 | EBB36, CAN, eddy probe | `cargo build-fw btt-ebb36-v1.2 --board --config-node 'i2c-bus "b" scl="main:I2C.3" sda="main:I2C.4"' --config-node 'eddy-probe "p" bus="b" {}'` | 104 192 B, logging off (ksk-npum) | 120 KiB (85 %; listed exception, ksk-k1u0) |
 | Octopus V1.1 H723, USB | `cargo build-fw btt-octopus-v1.1-h723 --board` | 139 812 B, logging on (ksk-exc3, 2026-12-06) | 384 KiB, the chip's flash after Katapult's offset (35.6 %) |
-| Sovol Zero main board (STM32H750), USB | `cargo build-fw sovol-zero-main --board` | 129 156 B, logging on (ksk-dobv, 2026-12-08) | 896 KiB, the 1 MiB assumed (user decision 2026-12-08) after Katapult's offset (14.1 %) |
+| Sovol Zero main board (STM32H750), USB | `cargo build-fw sovol-zero-main --board` | 129 560 B, logging on (ksk-dobv, 2026-12-08) | 896 KiB, the 1 MiB assumed (user decision 2026-12-08) after Katapult's offset (14.1 %) |
 
 ## Implemented
 
