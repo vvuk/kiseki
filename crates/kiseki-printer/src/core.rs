@@ -80,6 +80,12 @@ pub const QUEUE_BOUND: usize = 64;
 pub const INBOX_BOUND: usize = 256;
 /// Events kept (and replayed to a new `event` subscriber).
 pub const EVENT_LOG: usize = 500;
+/// Bytes one event's message is cut to (live and kept; a cut one ends in
+/// `" (truncated)"`).
+pub const EVENT_TEXT_KEPT: usize = 4096;
+/// Serialised bytes the whole kept event log may hold, counted as
+/// [`CONSOLE_LOG_BYTES`] is.
+pub const EVENT_LOG_BYTES: usize = 256 * 1024;
 /// Console entries kept (and replayed to a new `console` subscriber).
 pub const CONSOLE_LOG: usize = 200;
 /// Bytes of one kept console entry's `line` copy (its `output` is kept to
@@ -96,9 +102,10 @@ pub const CONSOLE_TEXT_KEPT: usize = 4096;
 /// Serialised bytes the whole kept console log may hold, counted as sent
 /// ([`ServerMessage::to_line`], so an escaped control character costs 6,
 /// not 1): a replay to a new subscriber is at most this plus one framing
-/// byte per entry (≤ [`CONSOLE_LOG`]): 262 144 + 200 = 262 344 bytes, and
-/// with the subscribe response and one objects delta stays well under
-/// [`crate::server::MAX_BACKLOG`] (1 MiB).
+/// byte per entry (≤ [`CONSOLE_LOG`]): 262 144 + 200 = 262 344 bytes. One
+/// `subscribe` may also replay the event log ([`EVENT_LOG_BYTES`] +
+/// [`EVENT_LOG`] = 262 644 bytes): both, with the subscribe response and one
+/// objects delta, stay well under [`crate::server::MAX_BACKLOG`] (1 MiB).
 pub const CONSOLE_LOG_BYTES: usize = 256 * 1024;
 /// Serialised bytes one live `console` notification's entry is cut to
 /// (line, output and error trimmed as needed, marked `truncated`), so a
@@ -480,6 +487,8 @@ struct Published {
     doc: Arc<StateDoc>,
     snap: Option<Snap>,
     events: VecDeque<Event>,
+    /// [`event_size`] of what `events` holds.
+    event_bytes: usize,
     event_seq: u64,
     /// The last [`CONSOLE_LOG`] console entries, truncated and capped to
     /// [`CONSOLE_LOG_BYTES`] total (the live notification is whole).
@@ -802,7 +811,10 @@ impl Shared {
         self.event_of(Level::Info, format!("{op}: {line}"), Some(op.to_string()));
     }
 
-    fn event_of(&self, level: Level, message: String, progress: Option<String>) {
+    fn event_of(&self, level: Level, mut message: String, progress: Option<String>) {
+        if let (cut, true) = bounded_str(&message, EVENT_TEXT_KEPT) {
+            message = cut + " (truncated)";
+        }
         let ev = {
             let mut p = lock(&self.published);
             p.event_seq += 1;
@@ -813,9 +825,12 @@ impl Shared {
                 message,
                 progress,
             };
+            p.event_bytes += event_size(&ev);
             p.events.push_back(ev.clone());
-            while p.events.len() > EVENT_LOG {
-                p.events.pop_front();
+            while p.events.len() > EVENT_LOG || p.event_bytes > EVENT_LOG_BYTES {
+                if let Some(old) = p.events.pop_front() {
+                    p.event_bytes = p.event_bytes.saturating_sub(event_size(&old));
+                }
             }
             ev
         };
@@ -1371,6 +1386,7 @@ impl Daemon {
                 doc: Arc::new(first),
                 snap: None,
                 events: VecDeque::new(),
+                event_bytes: 0,
                 event_seq: 0,
                 console: VecDeque::new(),
                 console_bytes: 0,
@@ -3618,6 +3634,13 @@ fn console_size(e: &ConsoleEntry) -> usize {
         .len()
 }
 
+/// The bytes of a kept event as sent (as [`console_size`]).
+fn event_size(e: &Event) -> usize {
+    ServerMessage::Notification(Notification::Event(e.clone()))
+        .to_line()
+        .len()
+}
+
 /// `s` cut to at most `max` bytes on a character boundary.
 fn bounded_str(s: &str, max: usize) -> (String, bool) {
     if s.len() <= max {
@@ -4781,13 +4804,13 @@ impl CommandThread {
                 s.event(
                     Level::Error,
                     format!(
-                        "config reload: the file does not load ({}); {}",
-                        errors.join("; "),
+                        "config reload: the file does not load; {} ({})",
                         if self.cfg.is_some() {
                             "the running config stays"
                         } else {
                             "still no config"
-                        }
+                        },
+                        errors.join("; ")
                     ),
                 );
                 if self.cfg.is_none() {

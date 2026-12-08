@@ -11,8 +11,9 @@
 // messages as they come, and reads the state again on every new connection.
 // The state is the daemon's objects (`daemon`, `machine`, `toolhead`).
 // A passed check is a snapshot: it is dropped on any sign that the machine
-// changed, and Measure sends the check's range and acceleration, so the
-// daemon runs what the page announced or refuses.
+// changed (a shaper apply drops the check of its own axis only), and
+// Measure sends the check's range and acceleration, so the daemon runs what
+// the page announced or refuses.
 // A running measurement is the queue's running command
 // (`daemon.queue_running == "resonance.measure"`), whoever started it; its progress
 // is the `resonance` progress events.
@@ -222,6 +223,8 @@ export class ResonanceView {
   differs = $state.raw<Record<Axis, string[] | null>>({ x: null, y: null });
   /** The objects of this connection's subscription are here and live. */
   current = $state(false);
+  /** The store's error (a refused list or subscribe). */
+  refused = $state<string | null>(null);
   /** A refusal of this page's `resonance.measure` (pre-flight refusals are
    *  not kept by the daemon), per axis, until the next measure. */
   measureError = $state.raw<Record<Axis, string | null>>({ x: null, y: null });
@@ -235,8 +238,9 @@ export class ResonanceView {
   progress = $state.raw<string[]>([]);
   note = $state<string | null>(null);
   failure = $state<string | null>(null);
-  /** Bumped by every drop: a check answered across one does not stand. */
-  private epoch = 0;
+  /** Bumped by every drop of an axis: a check answered across one does not
+   *  stand. */
+  private epoch: Record<Axis, number> = { x: 0, y: 0 };
   private expiry: Partial<Record<Axis, { timer: ReturnType<typeof setTimeout>; at: number }>> = {};
   private announced: { axis: Axis; check: ResonanceCheckResult } | null = null;
   private reading: Promise<void> | null = null;
@@ -298,7 +302,7 @@ export class ResonanceView {
   get staleWhy(): string | null {
     if (this.live) return null;
     if (this.link !== 'open') return 'reconnecting to the daemon';
-    if (this.store.error) return this.store.error;
+    if (this.refused) return this.refused;
     return 'waiting for the current values';
   }
 
@@ -311,7 +315,11 @@ export class ResonanceView {
   get blocked(): string | null {
     if (!this.linked) return 'Not connected to the daemon.';
     const d = this.state;
-    if (!d || !this.current) return "Waiting for the daemon's state.";
+    if (!d || !this.current) {
+      // The store gives up after a few retries: say why nothing arrives.
+      if (this.refused) return `The daemon refused the page's object subscription: ${this.refused}. If this stays, reload the page.`;
+      return "Waiting for the daemon's state.";
+    }
     if (jobBlocks(d)) return `A print is ${d.summary === 'paused' ? 'paused' : 'running'}: the daemon refuses a measurement and apply until it has ended.`;
     if (this.running) return 'A measurement is running.';
     if (!d.machine) return `No machine: the daemon is ${d.summary}.`;
@@ -347,8 +355,18 @@ export class ResonanceView {
 
   /** Drop every passed check: something it was a snapshot of changed. */
   private drop(why: string): void {
-    this.epoch += 1;
-    for (const a of AXES) this.dropOne(a, why);
+    for (const a of AXES) this.dropAxis(a, why);
+  }
+
+  /** The same for one axis, a check of it in flight included. */
+  private dropAxis(a: Axis, why: string): void {
+    this.epoch[a] += 1;
+    this.dropOne(a, why);
+  }
+
+  /** A shaper apply changes its own axis only. */
+  private applying(a: Axis): void {
+    this.dropAxis(a, `a shaper was applied to ${a.toUpperCase()}`);
   }
 
   private dropOne(a: Axis, why: string): void {
@@ -391,6 +409,10 @@ export class ResonanceView {
       this.progress = /^[XY]: sweep /.test(m) ? [m] : [...this.progress, m];
       const f = this.announced && lineFigures(m);
       if (this.announced && f) this.noteDifferences(this.announced.axis, this.announced.check, f);
+    } else if (/^resonance\.apply: [XY] /.test(n.data.message)) {
+      // Every client's apply, with its axis (`daemon.queue_running` has
+      // none); a refused apply says nothing and changed nothing.
+      this.applying(n.data.message.charAt('resonance.apply: '.length) === 'X' ? 'x' : 'y');
     } else if (/^(config reload: a new config applies|session ended)/.test(n.data.message)) {
       this.drop('the config was reloaded or the session ended');
       this.forget();
@@ -404,6 +426,7 @@ export class ResonanceView {
   }
 
   private onObjects(): void {
+    this.refused = this.store.error;
     if (!this.store.live) this.current = false;
     else if (this.store.view !== this.looked) {
       this.looked = this.store.view;
@@ -435,7 +458,8 @@ export class ResonanceView {
       this.cap = null;
       this.band = null;
     } else if (jobBlocks(d)) this.drop('a print started');
-    else if (running && !HARMLESS.includes(running)) this.drop(`the daemon ran ${running}`);
+    // An apply is left to its event, which names the axis.
+    else if (running && running !== 'resonance.apply' && !HARMLESS.includes(running)) this.drop(`the daemon ran ${running}`);
     else if (prev?.machine && moved(prev.machine, m)) this.drop('the toolhead moved or its homing changed');
     if (!prev) return;
     // Anything that can change or clear the results: read them again.
@@ -497,10 +521,10 @@ export class ResonanceView {
     this.failure = null;
     this.dropOne(axis, '');
     this.dropped = { ...this.dropped, [axis]: null };
-    const epoch = this.epoch;
+    const epoch = this.epoch[axis];
     try {
       const r = await this.client.call('resonance.check', p);
-      if (epoch !== this.epoch) {
+      if (epoch !== this.epoch[axis]) {
         this.dropped = { ...this.dropped, [axis]: 'the machine changed while it was being checked' };
         return;
       }
@@ -565,6 +589,7 @@ export class ResonanceView {
     this.note = null;
     this.failure = null;
     this.applied = { ...this.applied, [axis]: null };
+    this.applying(axis);
     try {
       const r = await this.client.call('resonance.apply', { axis, shaper });
       this.applied = { ...this.applied, [axis]: { ok: r, error: null } };

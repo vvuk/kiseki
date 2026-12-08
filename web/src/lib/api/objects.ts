@@ -170,6 +170,9 @@ export class ObjectStore {
     this.connected = true;
     this.subscribed = null;
     this.retries = 0;
+    // An old connection's refusal says nothing about this one.
+    this.error = null;
+    this.changed();
     void this.sync(true);
   }
 

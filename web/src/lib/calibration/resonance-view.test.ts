@@ -345,6 +345,8 @@ describe('a check is a snapshot (review 1)', () => {
     ['G-code from any client', note('console', fixture.notifications.console.data), /G-code was run/],
     ['a reload event', event('config reload: a new config applies'), /reloaded/],
     ['the session ending', event('session ended (motors released, heaters off)'), /reloaded or the session ended/],
+    ["any client's apply to the same axis", event('resonance.apply: X input-shaper "mzv" in force until restart (not in the config)'), /a shaper was applied to X/],
+    ['a config.reload command', doc(state({ running: 'config.reload' })), /the daemon ran config.reload/],
   ];
 
   for (const [name, trigger, why] of triggers) {
@@ -362,6 +364,42 @@ describe('a check is a snapshot (review 1)', () => {
       r.view.stop();
     });
   }
+
+  const appliedY = event('resonance.apply: Y input-shaper "zv" in force until restart (not in the config)');
+
+  it("stands through this page's apply to the other axis; the same axis discards it", async () => {
+    const r = await rig(state(), result('last-after-x'));
+    await checked(r);
+    const y = r.view.apply('y', 'zv');
+    r.s.push(delta(state({ running: 'resonance.apply' })));
+    appliedY(r);
+    r.s.push(delta(state()));
+    r.s.answer('resonance.apply', result('apply-x'));
+    await y;
+    expect(r.view.passedCheck('x')).not.toBeNull();
+    // Dropped at the click, whatever the daemon answers.
+    const x = r.view.apply('x', 'zv');
+    expect(r.view.passedCheck('x')).toBeNull();
+    expect(r.view.dropped.x).toBe('a shaper was applied to X');
+    replay(r.s, 'resonance.apply', 'apply-none');
+    await x;
+    r.view.stop();
+  });
+
+  it("stands through another client's apply to the other axis, also while being checked", async () => {
+    const r = await rig();
+    await checked(r);
+    r.s.push(delta(state({ running: 'resonance.apply' })));
+    appliedY(r);
+    r.s.push(delta(state()));
+    expect(r.view.passedCheck('x')).not.toBeNull();
+    const c = r.view.check('x');
+    appliedY(r);
+    replay(r.s, 'resonance.check', 'check-narrow');
+    await c;
+    expect(r.view.passedCheck('x')).not.toBeNull();
+    r.view.stop();
+  });
 
   it('stands through its own queue entry and an unchanged state', async () => {
     const r = await rig();

@@ -59,6 +59,28 @@ describe('resonance section', () => {
     expect(p.s.of('resonance.measure').length).toBe(0);
   });
 
+  it('a refused object subscription is said, not only "waiting"', async () => {
+    const r = await rig();
+    const s2 = await reconnect(r);
+    const p = await page(r);
+    expect(p.q('blocked')!.textContent).toBe("Waiting for the daemon's state.");
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    // The first try and its five retries.
+    for (let i = 0; i < 6; i++) {
+      await vi.advanceTimersByTimeAsync(60_000);
+      s2.refuse('objects.list', 'refused', 'no such objects');
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    const tries = s2.of('objects.list').length;
+    await vi.advanceTimersByTimeAsync(600_000);
+    vi.useRealTimers();
+    flushSync();
+    expect(s2.of('objects.list').length).toBe(tries);
+    expect(p.q('blocked')!.textContent).toContain("refused the page's object subscription:");
+    expect(p.q('blocked')!.textContent).toContain('no such objects');
+    expect(p.b('check-x')!.disabled).toBe(true);
+  });
+
   it('a passing check: the figures, the cap, and what measuring will do', async () => {
     const p = await page(await rig());
     const c = p.view.check('x');

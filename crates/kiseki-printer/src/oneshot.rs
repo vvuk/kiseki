@@ -148,7 +148,7 @@ fn stopped_code(sig: &Signals) -> Option<i32> {
 }
 
 /// `objects.subscribe` to every object, as a [`Mirror`] of the answer;
-/// `None` if the daemon refused it (the run then shows no heaters).
+/// `None` if the daemon refused it (the run then polls `state.get`).
 fn follow_objects(c: &LocalClient) -> Option<Mirror> {
     let list: ObjectsListResult = serde_json::from_value(c.call(Call::ObjectsList).ok()?).ok()?;
     let r: ObjectsGetResult = serde_json::from_value(
@@ -173,14 +173,28 @@ pub fn run_job(
     sig: &Signals,
     out: &mut dyn FnMut(Out),
 ) -> i32 {
+    run_job_with(c, path, sig, follow_objects, out)
+}
+
+/// [`run_job`] with the object subscription as an argument, so a test can
+/// refuse it (the local daemon never does).
+#[doc(hidden)]
+pub fn run_job_with(
+    c: &LocalClient,
+    path: &std::path::Path,
+    sig: &Signals,
+    follow: fn(&LocalClient) -> Option<Mirror>,
+    out: &mut dyn FnMut(Out),
+) -> i32 {
     let _ = c.call(Call::Subscribe(TopicsParams {
         topics: vec![Topic::Job],
     }));
     // The heaters and the summary follow the object model; the state
-    // document is its view (`Model::state_doc`). A refused subscribe or a
-    // model that fails to parse is reported once and falls back to
-    // `state.get`, never silently stale.
-    let mut mirror = follow_objects(c);
+    // document is its view (`Model::state_doc`). A model that fails to
+    // parse is reported once and `state.get` is read for each delta; after
+    // a refused subscribe (reported once) `state.get` is read on every turn
+    // of the loop below, at least every [`POLL`].
+    let mut mirror = follow(c);
     if mirror.is_none() {
         out(Out::Error(
             "objects.subscribe refused: the heaters and summary follow state.get".into(),
@@ -218,10 +232,7 @@ pub fn run_job(
             cancel_sent = true;
             c.send(Call::JobCancel);
         }
-        let Some(n) = c.next_notification(POLL) else {
-            continue;
-        };
-        let mut batch = vec![n];
+        let mut batch: Vec<Notification> = c.next_notification(POLL).into_iter().collect();
         batch.extend(c.take_notifications());
         for n in batch {
             match n {
@@ -243,11 +254,19 @@ pub fn run_job(
                     heaters.clone_from(&d.heaters);
                     // The job's own final notification is the normal end;
                     // this catches one that was missed.
-                    if let Some(j) = missed_final(&d, last.is_some()) {
+                    if let Some(j) = missed_final(&d, last.as_ref()) {
                         break 'run j;
                     }
                 }
                 _ => {}
+            }
+        }
+        if mirror.is_none()
+            && let Ok(d) = c.state()
+        {
+            heaters.clone_from(&d.heaters);
+            if let Some(j) = missed_final(&d, last.as_ref()) {
+                break 'run j;
             }
         }
     };
@@ -325,12 +344,14 @@ fn current_doc(
 }
 
 /// The job ended without its final `job` notification: the document has no
-/// running or queued job but does have a last job, once a job was seen.
-fn missed_final(d: &StateDoc, seen: bool) -> Option<JobStatus> {
+/// running or queued job and its last job is the one `seen` in `job`
+/// notifications (a document published before this job started still has an
+/// earlier one).
+fn missed_final(d: &StateDoc, seen: Option<&JobStatus>) -> Option<JobStatus> {
     if d.job.is_none()
         && !matches!(d.summary, Summary::Printing | Summary::Paused)
         && let Some(j) = d.last_job.as_ref()
-        && seen
+        && seen.is_some_and(|s| s.id == j.status.id)
     {
         Some(j.status.clone())
     } else {
@@ -594,6 +615,42 @@ mod tests {
                 .contains("could not be read")
         );
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_missed_final_job_notification_is_found_in_the_document() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../web/src/lib/api/fixture.json")).unwrap();
+        let mut d: StateDoc =
+            serde_json::from_value(fixture["results"]["state.get"].clone()).unwrap();
+        let status: JobStatus =
+            serde_json::from_value(fixture["notifications"]["job"]["data"].clone()).unwrap();
+        d.summary = Summary::Idle;
+        d.job = None;
+        d.last_job = Some(kiseki_api::JobReport {
+            status: status.clone(),
+            output: Vec::new(),
+            heaters: Vec::new(),
+        });
+        assert_eq!(missed_final(&d, Some(&status)), Some(status.clone()));
+        // No `job` notification seen yet, or the document's last job is an
+        // earlier one: not the end of this job.
+        assert_eq!(missed_final(&d, None), None);
+        let newer = JobStatus {
+            id: Some("newer".into()),
+            ..status.clone()
+        };
+        assert_eq!(missed_final(&d, Some(&newer)), None);
+        for summary in [Summary::Printing, Summary::Paused] {
+            d.summary = summary;
+            assert_eq!(missed_final(&d, Some(&status)), None);
+        }
+        d.summary = Summary::Idle;
+        d.job = Some(status.clone());
+        assert_eq!(missed_final(&d, Some(&status)), None);
+        d.job = None;
+        d.last_job = None;
+        assert_eq!(missed_final(&d, Some(&status)), None);
     }
 
     #[test]

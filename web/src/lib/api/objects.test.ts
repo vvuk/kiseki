@@ -199,6 +199,10 @@ describe('object store', () => {
     second.reject(new Error('bad-request: unknown object `job`'));
     await tick();
     expect(store.error).toMatch(/unknown object/);
+    // A new connection starts clean.
+    store.disconnect();
+    store.connect();
+    expect(store.error).toBeNull();
   });
 
   it('a refused subscribe is retried: it lists and subscribes again after a backoff', async () => {

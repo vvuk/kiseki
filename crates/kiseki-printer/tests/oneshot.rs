@@ -9,14 +9,15 @@
 //! first error, bring-up once with the not-ready code and the owner hint.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
-use kiseki_api::{Call, Summary};
+use kiseki_api::{Call, Summary, Topic, TopicsParams};
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_machine::sim::SimOptions;
 use kiseki_printer::oneshot::{self, Out, Signals};
 use kiseki_printer::{Daemon, DaemonOptions, LocalClient, SimSlot};
 use kiseki_time::Clock;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 fn root() -> PathBuf {
@@ -36,7 +37,7 @@ fn config() -> PrinterConfig {
 static DIRS: AtomicU32 = AtomicU32::new(0);
 
 struct Rig {
-    _clock: Clock,
+    clock: Clock,
     daemon: Option<Daemon>,
     sim: SimSlot,
     dir: PathBuf,
@@ -69,7 +70,7 @@ impl Rig {
         opts.retry = None;
         let daemon = Daemon::spawn(&clock, opts).unwrap();
         Rig {
-            _clock: clock,
+            clock,
             daemon: Some(daemon),
             sim,
             dir,
@@ -124,12 +125,8 @@ fn run_prints_a_file_by_path_and_exits_0() {
     assert_eq!(code, oneshot::EXIT_OK, "{outs:?}");
     let jobs = outs.iter().filter(|o| matches!(o, Out::Job(..))).count();
     assert!(jobs > 3, "progress shown: {jobs}");
-    // Heaters appear on the progress line (from the object model).
-    assert!(
-        outs.iter()
-            .any(|o| matches!(o, Out::Job(_, h) if !h.is_empty())),
-        "{outs:?}"
-    );
+    // The progress lines follow the object model's deltas.
+    assert_bed_heats(&outs);
     // The end line, then the heater hold summary.
     let finals: Vec<&str> = outs
         .iter()
@@ -153,6 +150,79 @@ fn run_prints_a_file_by_path_and_exits_0() {
     assert_eq!(std::fs::read_dir(r.dir.as_path()).unwrap().count(), 0);
     let d = c.state().unwrap();
     assert_eq!(d.last_job.unwrap().status.name, "small-print.gcode");
+}
+
+/// The bed's temperature on the progress lines rises from the one before
+/// the job towards its 60 °C target.
+fn assert_bed_heats(outs: &[Out]) {
+    let temps: Vec<f64> = outs
+        .iter()
+        .filter_map(|o| match o {
+            Out::Job(_, h) => h.iter().find(|h| h.name == "bed")?.temp,
+            _ => None,
+        })
+        .collect();
+    let first = *temps.first().expect("the bed on a progress line");
+    assert!(first < 40.0, "{temps:?}");
+    assert!(temps.iter().any(|t| *t > 55.0), "{temps:?}");
+}
+
+/// A refused `objects.subscribe` (injected) is said once, and the run then
+/// follows `state.get`.
+#[test]
+fn run_follows_state_get_when_the_object_subscription_is_refused() {
+    let r = Rig::new(6, None);
+    let c = r.client();
+    oneshot::wait_ready(&c, &Signals::default()).unwrap();
+    let mut outs = Vec::new();
+    let code = oneshot::run_job_with(&c, &print_file(), &Signals::default(), |_| None, &mut |o| {
+        outs.push(o)
+    });
+    assert_eq!(code, oneshot::EXIT_OK, "{outs:?}");
+    let errors = outs.iter().filter(|o| matches!(o, Out::Error(_))).count();
+    assert_eq!(errors, 1, "{outs:?}");
+    assert_bed_heats(&outs);
+}
+
+/// With the subscription refused and the `job` notifications gone after
+/// the first, only the `state.get` poll can see the job end.
+#[test]
+fn run_ends_from_state_get_when_the_final_job_notification_is_missed() {
+    let r = Rig::new(7, None);
+    let c = r.client();
+    oneshot::wait_ready(&c, &Signals::default()).unwrap();
+    // A run that never ends is stopped after 10 virtual minutes (131).
+    let sig = Arc::new(Signals::default());
+    let done = Arc::new(AtomicBool::new(false));
+    let (s, d, clock) = (sig.clone(), done.clone(), r.clock.clone());
+    let watchdog = r
+        .clock
+        .spawn("watchdog", move || {
+            for _ in 0..600 {
+                if d.load(Ordering::SeqCst) {
+                    return;
+                }
+                clock.sleep(Duration::from_secs(1));
+            }
+            s.stop();
+            s.stop();
+        })
+        .unwrap();
+    let mut jobs = 0;
+    let code = oneshot::run_job_with(&c, &print_file(), &sig, |_| None, &mut |o| {
+        if matches!(o, Out::Job(..)) {
+            jobs += 1;
+            if jobs == 1 {
+                c.call(Call::Unsubscribe(TopicsParams {
+                    topics: vec![Topic::Job],
+                }))
+                .unwrap();
+            }
+        }
+    });
+    done.store(true, Ordering::SeqCst);
+    watchdog.join().unwrap();
+    assert_eq!(code, oneshot::EXIT_OK);
 }
 
 /// The first stop cancels the job cleanly (heaters off) and the code is

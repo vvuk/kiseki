@@ -242,6 +242,13 @@ fn measure_x_and_y_through_the_api() {
     )
     .unwrap();
     assert_eq!(a.shaper, x.candidates[x.suggested]);
+    // The web page reads the applied axis from this event.
+    assert!(
+        c.take_notifications().iter().any(
+            |n| matches!(n, Notification::Event(e) if e.message.starts_with("resonance.apply: X "))
+        ),
+        "no apply event"
+    );
     assert!(a.output[0].contains("not in the config"), "{:?}", a.output);
     let shown = run(&c, "SET_INPUT_SHAPER").join("\n");
     assert!(

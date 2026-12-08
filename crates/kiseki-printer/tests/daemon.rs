@@ -2267,3 +2267,84 @@ fn follow_everything(c: &LocalClient) -> Mirror {
     m.snapshot(r);
     m
 }
+
+/// One `subscribe` to `event` and `console` replays both logs: with both
+/// filled by huge, escape-heavy text, each event message is cut and the two
+/// replays together leave the new subscriber's outbox open (ksk-m1vw).
+#[test]
+fn event_and_console_replays_together_are_bounded() {
+    use kiseki_printer::core::{CONSOLE_LOG_BYTES, EVENT_LOG_BYTES, EVENT_TEXT_KEPT};
+    const FAILS: u32 = 20;
+    let dir = std::env::temp_dir().join(format!("kiseki-printer-replays-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let clock = kiseki_time::World::new(21);
+    let (mut source, sim) = kiseki_printer::sim_source(SimOptions {
+        clock: Some(clock.clone()),
+        seed: 21,
+        ..SimOptions::default()
+    });
+    // The first bring-ups fail with a huge error, each one an event.
+    let mut calls = 0;
+    let source: kiseki_printer::LinkSource = Box::new(move |cfg| {
+        calls += 1;
+        if calls <= FAILS {
+            Err("\u{1}".repeat(100_000))
+        } else {
+            source(cfg)
+        }
+    });
+    let mut opts = DaemonOptions::new("ender3-skr-mini-test-fixture", Ok(config()), source, &dir);
+    opts.retry = None;
+    let daemon = Daemon::spawn(&clock, opts).unwrap();
+    let rig = Rig {
+        clock,
+        daemon: Some(daemon),
+        sim,
+        dir,
+    };
+    let b = rig.client();
+    for _ in 0..FAILS {
+        wait(&b, 30, |d| d.summary == Summary::NoDevice);
+        // The last one succeeds; the others answer with the error.
+        let _ = b.call(Call::SessionReconnect);
+    }
+    wait(&b, 30, |d| d.summary == Summary::Idle);
+    let ctl = "\u{1}".repeat(4000);
+    for _ in 0..20 {
+        gcode(&b, &format!("M118 {ctl}")).unwrap();
+    }
+    let a = rig.client();
+    a.call(Call::Subscribe(TopicsParams {
+        topics: vec![Topic::Event, Topic::Console],
+    }))
+    .unwrap();
+    let out = kiseki_printer::server::Outbox::default();
+    let (mut events, mut console, mut cut) = (0, 0, 0);
+    for n in a.take_notifications() {
+        let m = kiseki_api::ServerMessage::Notification(n.clone());
+        match &n {
+            Notification::Event(e) => {
+                assert!(e.message.len() <= EVENT_TEXT_KEPT + " (truncated)".len());
+                cut += usize::from(e.message.ends_with(" (truncated)"));
+                events += m.to_line().len();
+            }
+            Notification::Console(_) => console += m.to_line().len(),
+            _ => {}
+        }
+        out.send(&std::sync::Arc::new(m));
+    }
+    assert!(cut > 3, "long messages replayed cut: {cut}");
+    assert!(
+        events > EVENT_LOG_BYTES / 2 && events <= EVENT_LOG_BYTES,
+        "{events}"
+    );
+    assert!(
+        console > CONSOLE_LOG_BYTES / 2 && console <= CONSOLE_LOG_BYTES,
+        "{console}"
+    );
+    assert!(
+        !out.closed(),
+        "{events} + {console} bytes closed the outbox"
+    );
+}
