@@ -3,8 +3,35 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Thermistors on ADC1 (16 bit; boards whose thermistor pins are
-//! ADC12_INPx inputs: the Manta M8P V2.0). Built when `build.rs` sets
-//! `cfg(h7_adc = "adc1")` (`kiseki_fw_support::chip::h7_thermistor_adc`).
+//! ADC12_INPx inputs: the Manta M8P V2.0, every STM32H750 board: the Sovol
+//! Zero main board). Built when `build.rs` sets `cfg(h7_adc = "adc1")`
+//! (`kiseki_fw_support::chip::h7_thermistor_adc`).
+//!
+//! **STM32H750** (RM0433 Rev 9, chapter 25 "Analog-to-digital converters
+//! (ADC)"; DS12556 Rev 8): the H750 build reads DBGMCU_IDC.REV_ID first
+//! (§60.5.8, p. 3195: 0x1003 revision Y, 0x2003 revision V) and leaves
+//! ADC1 out of service on any other value. On both revisions every
+//! register and bit used below is as on the H723 except BOOST
+//! (`kiseki_fw_support::adc_seq::h7_adc12_cr::h750_boost`, host-tested):
+//! RES = 000 is 16 bit (§25.6.4, p. 1016); SMP = 101 is 64.5 clocks
+//! (§25.6.6, p. 1019); CCR CKMODE = 00 and PRESC as below (§25.7.2,
+//! p. 1039); the linearity calibration with ADCALLIN (bit 16) and
+//! LINCALRDYW1..6 (CR bits 27:22) on both layouts.
+//!
+//! * **Revision V**: ADC_CR with BOOST\[1:0\] at bits 9:8, the same four
+//!   ranges (§25.6.3, pp. 1007, 1009), written 10 as on the H723; the
+//!   kernel clock divided by 2 for the analog block (§25.4.3, p. 920).
+//! * **Revision Y**: one BOOST bit at bit 8, bits 15:9 reserved (§25.6.3,
+//!   pp. 1003-1005): BOOST = 1 ("must be used when ADC clock > 20 MHz";
+//!   0 only saves power below that), bit 9 written 0 and not checked. No
+//!   divide-by-2 for the analog block on revision Y (§25.4.3, pp. 921-922),
+//!   so the ADC runs at 16 MHz: within fADC max 20 MHz (BOOST = 0) and
+//!   36 MHz (BOOST = 1) (DS12556 Rev 8 Table 75, p. 156). Sample time
+//!   64.5 clocks = 4 µs, conversion about 4.6 µs; tCAL 165 010 clocks =
+//!   10.3 ms (Table 75, p. 157), inside the 60 ms bound. LDORDY is a
+//!   revision V feature (Table 206 note 1, p. 917): on revision Y the
+//!   1 ms LDORDY wait below ends with its warning, after which bring-up
+//!   continues as designed.
 //!
 //! RM0468 Rev 3, chapter 28 "Analog-to-digital converters (ADC1/ADC2)";
 //! DS13313 Rev 5, section 6.3.21, Table 80 "16-bit ADC characteristics"
@@ -72,9 +99,10 @@ use kiseki_fw_support::adc_seq::{CR_ADSTART, CR_ADSTP};
 const ISR_ADRDY: u32 = 1 << 0;
 const ISR_LDORDY: u32 = 1 << 12;
 const CR_ADEN: u32 = h7_adc12_cr::ADEN;
-const CR_BOOST_MASK: u32 = 0b11 << 8;
-/// BOOST = 10: ADC clock 12.5 to 25 MHz (see the module docs).
-const CR_BOOST: u32 = 0b10 << 8;
+/// BOOST = 10: ADC clock 12.5 to 25 MHz (see the module docs); the
+/// STM32H750 picks its own by silicon revision.
+#[cfg(not(h7_part = "h750"))]
+const CR_BOOST: h7_adc12_cr::Boost = h7_adc12_cr::BOOST_2BIT_10;
 const CR_ADCALLIN: u32 = 1 << 16;
 const CR_ADVREGEN: u32 = 1 << 28;
 const CR_DEEPPWD: u32 = 1 << 29;
@@ -145,6 +173,27 @@ impl Thermistors {
     }
 
     fn init(&mut self) -> Result<(), &'static str> {
+        // STM32H750: ADC_CR's BOOST by silicon revision, V or Y only
+        // (module docs).
+        #[cfg(h7_part = "h750")]
+        let boost = {
+            let rev = pac::DBGMCU.idc().read().rev_id();
+            match h7_adc12_cr::h750_boost(rev) {
+                Some(b) => {
+                    defmt::info!("ADC1: STM32H750 silicon revision {=u16:#06x}", rev);
+                    b
+                }
+                None => {
+                    defmt::error!(
+                        "ADC1: STM32H750 silicon revision {=u16:#06x}, neither Y (0x1003) nor V (0x2003): ADC_CR layout unknown",
+                        rev
+                    );
+                    return Err("STM32H750 silicon revision is neither Y nor V");
+                }
+            }
+        };
+        #[cfg(not(h7_part = "h750"))]
+        let boost = CR_BOOST;
         let rcc = pac::RCC;
         rcc.ahb1enr().modify(|w| w.set_adc12en(true));
         let _ = rcc.ahb1enr().read();
@@ -169,7 +218,7 @@ impl Thermistors {
         // bits and BOOST first, then ADCAL.
         // (Whole-register writes are fine up to here: the LINCALRDYWx bits
         // are 0 since the block reset and written 0, no toggle.)
-        let cal_mode = CR_ADVREGEN | CR_BOOST | CR_ADCALLIN;
+        let cal_mode = CR_ADVREGEN | boost.bits | CR_ADCALLIN;
         adc.cr().write_value(regs::Cr(cal_mode));
         adc.cr().write_value(regs::Cr(cal_mode | CR_ADCAL));
         if !wait_us(CAL_US, || adc.cr().read().0 & CR_ADCAL == 0) {
@@ -194,8 +243,8 @@ impl Thermistors {
         let cr = adc.cr().read().0;
         // For hwtest 272: LINCALRDYW1..6 are CR bits 27:22.
         defmt::info!("ADC1: CR {=u32:#010x} after ADRDY, LDORDY {}", cr, ldordy);
-        let held = cr & (CR_DEEPPWD | CR_ADVREGEN | CR_BOOST_MASK | CR_ADEN | CR_ACTION_BITS);
-        let ok = held == (CR_ADVREGEN | CR_BOOST | CR_ADEN)
+        let held = cr & (CR_DEEPPWD | CR_ADVREGEN | boost.mask | CR_ADEN | CR_ACTION_BITS);
+        let ok = held == (CR_ADVREGEN | boost.bits | CR_ADEN)
             && pac::ADC12_COMMON.ccr().read().0 == CCR
             && adc.cfgr().read().0 == CFGR
             && adc.cfgr2().read().0 == 0

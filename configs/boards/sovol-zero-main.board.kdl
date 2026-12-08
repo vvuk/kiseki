@@ -1,0 +1,201 @@
+// Board definition: Sovol Zero main board (STM32H750, Allwinner H616 host on the same PCB)
+// Format: Kiseki board definition (docs/board-definition.md). KDL v2.
+//
+// Describes what is soldered on the board and how its connectors are labelled.
+// Sources:
+//   [PIN] Sovol's "Mcu_Pin_definition.pdf" (1 page, a labelled board photo), from
+//         https://github.com/Sovol3d/SOVOL-ZERO (folder Motherboard, read 2026-12-08; local
+//         copy in the reference directory, never committed). The PCB silkscreen in its photo
+//         reads "H616_JC_3Z_5160_V1.22" (UNVERIFIED: small print).
+//   [STOCK] The user's stock printer configuration and the main MCU's stock build options,
+//         read for printer facts only (pins, polarities, currents, crystal, bootloader offset).
+//   [DS]  DS12556 Rev 8 (STM32H750xB datasheet), Table 7 "STM32H750xB pin/ball definition".
+// No schematic is published: every electrical fact below that is not in [PIN] (pulls,
+// polarities, what an undriven pin does) is from [STOCK] or UNVERIFIED.
+//
+// Names: [PIN] labels the connectors in English on the photo ("X-axis motor", "Hot bed
+// sensing"); the silkscreen labels are mostly unreadable there. Where the photo shows a
+// silkscreen label (LED1, RGB1, RGB2, K_FAN3, the side legend PLA_DET, TWINE_DET, DOOR_DET,
+// LIMIT_X, LIMIT_Y) it is used; the rest are short names after [PIN]'s English label.
+// UNVERIFIED: every name against the board itself.
+//
+// On the Zero this board is also the host's USB-to-CAN bridge to the toolhead (bean
+// ksk-pg52); that role is not described here (docs/board-definition.md "Deferred").
+
+format-version 1
+
+board {
+    name "Sovol Zero main board"
+    vendor "Sovol"
+    revision "1.22"
+}
+
+// ---------------------------------------------------------------- MCU
+
+mcu "STM32H750VB" {
+    // [STOCK]: STM32H750, built for a 25 MHz crystal and 400 MHz. Package UNVERIFIED: every
+    // pin used is on ports A..E, which the LQFP100 (VB) has; "VB" is assumed.
+    hse-hz 25_000_000
+    // [STOCK]: Katapult is installed with the application at 0x0802_0000 (128 KiB offset).
+    bootloader "katapult" offset=0x20000
+    // DS12556 gives the H750 128 KiB of flash. The part is treated as 1 MiB (flash bank 1 of
+    // the H743 die; user decision 2026-12-08), so the image has the 896 KiB after Katapult.
+    // UNVERIFIED on this board: a write above 0x0802_0000 + 128 KiB (hardware test).
+    flash-kib 1024
+    // No SWD header is shown in [PIN]: no `swd`.
+}
+
+// ---------------------------------------------------------------- Links to the host
+
+// The firmware build picks one link. The first one listed is the default.
+link "usb" {
+    // PA12 (D+) / PA11 (D-): the H750's OTG_FS (DS12556 Rev 8 Table 7, p. 72), wired on the
+    // PCB to the H616 host [STOCK: "USB on PA11/PA12"]. Not shown on [PIN].
+    usb dp="PA12" dm="PA11"
+}
+link "can" {
+    // Two 3-pin connectors "Extrude communication interface" and "Can communication
+    // interface" (CANL, GND, CANH; [PIN]: "CAN_RX:PB8 CAN_TX:PB9"), plus CANH/CANL on the
+    // "Pressure sensor" connector. PB8 FDCAN1_RX, PB9 FDCAN1_TX (DS12556 Rev 8 Table 7,
+    // p. 76). Transceiver and termination UNVERIFIED (not shown). The H7 firmware has no CAN
+    // link yet (beans ksk-dg21, ksk-pg52); this records the wiring.
+    can "FDCAN1" rx="PB8" tx="PB9"
+    connector "CAN"
+}
+
+// ---------------------------------------------------------------- Stepper drivers
+
+// Three soldered drivers. The board format has no driver kind for either of them yet, so
+// `driver` is left out: the host cannot set their currents, and a printer config must not
+// rely on it (docs/board-definition.md "Socketed drivers" covers sockets only).
+// * X and Y: TMC5160 [STOCK], chip select PE0 (X) and PD4 (Y), on a shared SPI with SCK
+//   PB4, MISO PB5, MOSI PB6 [PIN]. Those pins are not one hardware SPI's pin set; the stock
+//   firmware drives them as a software SPI (bean ksk-4jik). Sense resistor 0.05 ohm [STOCK].
+// * Z: TMC2209 [STOCK] on a single-wire UART line PA6 [PIN: "UART:PA6"], address 3, sense
+//   resistor 0.150 ohm [STOCK]. PA6 is not a USART pin; the stock firmware bit-bangs it.
+// ENABLE is active low on all three [STOCK]. DIR polarity is a printer fact (printer config).
+
+stepper "X" connector="X-axis motor" {
+    step "PE1"
+    dir "PD7"
+    enable "PD5" active-low=#true
+}
+
+stepper "Y" connector="Y-axis motor" {
+    step "PD3"
+    dir "PD2"
+    enable "PD0" active-low=#true
+}
+
+stepper "Z" connector="Z-axis motor" {
+    step "PA5"
+    dir "PA4"
+    enable "PA7" active-low=#true
+}
+
+// ---------------------------------------------------------------- Power outputs
+
+// "Hot bed control line" [PIN]: a 1-pin signal PD12 to the bed's own switch. High = on
+// [STOCK, not inverted]. UNVERIFIED: what an undriven PD12 does (as during Katapult's wait
+// and across a reset, when nothing drives it; hardware test 324 watches it).
+heater "BED" pin="PD12" active-low=#false connector="Hot bed control line"
+
+// 4-pin fan connectors (PWM, FG tachometer, 24V, GND) [PIN]. High = on [STOCK, not
+// inverted]. The stock build drives PE11 and PB0 at startup [STOCK]; this firmware drives
+// every pwm-output inactive from boot. Tachometers (FG) not modelled: PB1, PE13, PB10.
+pwm-output "EXHAUST-FAN" pin="PB0" active-low=#false   // [PIN] "Exhaust Fan", FG PB1
+pwm-output "AUX-FAN" pin="PE11" active-low=#false      // [PIN] "Aux fan", FG PE13
+pwm-output "K_FAN3" pin="PE14" active-low=#false       // [PIN] "K_FAN3", FG PB10; unused in [STOCK]
+// The two "Motherboard cooling fan" connectors are 24V and GND only [PIN]: always on.
+
+// ---------------------------------------------------------------- Analog inputs
+
+// "Hot bed sensing" (PC5, GND) and "Chamber sensing" (PC4, GND) [PIN]. ADC12_INP8 and
+// ADC12_INP4 (DS12556 Rev 8 Table 7, pp. 63-64).
+// UNVERIFIED: the pull-up. [STOCK] names none for either, so the stock firmware used its
+// default of 4.7K; no schematic says what is fitted. Comparing with the stock firmware's
+// readings cannot check it (both assume 4.7K): hardware test 328 measures it independently.
+// A smaller real pull-up reads cold, the overheating direction.
+thermistor "TB" pin="PC5" pullup-ohm=4700     // [PIN] "Hot bed sensing"
+thermistor "TC" pin="PC4" pullup-ohm=4700     // [PIN] "Chamber sensing"
+
+// ---------------------------------------------------------------- Digital inputs
+
+// 3-pin connectors on the left edge [PIN]; names from the side legend in [PIN]'s photo
+// (PLA_DET, TWINE_DET, DOOR_DET, LIMIT_X, LIMIT_Y, in that order down the edge; UNVERIFIED
+// that the order matches). No external pull is shown: external-pull="none" UNVERIFIED
+// (measure). [STOCK] reads the Y endstop with the MCU pull-up and the filament switch
+// without one.
+input "PLA_DET" pin="PB2" external-pull="none"                // [PIN] "Filament Detector", 3V3 GND PB2
+input "TWINE_DET" pin="PE7" external-pull="none"              // [PIN] 3V3 GND PE7
+input "DOOR_DET" pin="PE8" external-pull="none"               // [PIN] 3V3 GND PE8
+input "LIMIT_X" pin="PD6" external-pull="none" pull="up"      // [PIN] "X-axis limit", 5V GND PD6
+input "LIMIT_Y" pin="PD1" external-pull="none" pull="up"      // [PIN] "y-axis limit", 5V GND PD1
+
+// ---------------------------------------------------------------- Lights and LEDs
+
+// "LED1" [PIN: PD13], the 2-pin light connector by the network port; [STOCK] switches it on
+// as a plain output. It is the only light the MCU drives, so it is this board's status LED
+// (the firmware's; a printer config cannot also use it). High = on [STOCK].
+led "LED1" pin="PD13"
+
+// Camera light "K_LED_CAMERA-: PE2" on the camera connector [PIN]: PE2 on the light's
+// minus side. Polarity UNVERIFIED (not in [STOCK]); left undriven until a config assigns it.
+output "CAMERA-LED" pin="PE2"
+
+// Addressable LED data lines "RGB" (5V, PD14, GND) and "RGB2" (5V, PB11, GND) [PIN]. No
+// `timer=`: the H7 firmware has no LED driver yet (bean ksk-zp13).
+neopixel "RGB1" pin="PD14"
+neopixel "RGB2" pin="PB11"
+
+// ---------------------------------------------------------------- Headers
+
+// "Knob screen exp1" and "exp2" [PIN] carry the Zero's built-in display and knob. Pin
+// numbers: [PIN] shows each header as two rows of five (even pins on top, odd pins below,
+// column by column). For EXP1 that reading and [STOCK]'s EXP1_n names agree on every pin.
+// For EXP2 they disagree on pins 3 and 5: [PIN]'s bottom row reads PB14, PC6, PC7, PC8, GND
+// (pin 3 = PC6, pin 5 = PC7), while [STOCK]'s EXP2_n names give pin 3 = PC7, pin 5 = PC6.
+// [STOCK] uses the two as the knob's encoder pair, where a swap only reverses the knob, so it
+// says nothing about the physical order; [PIN] is used. UNVERIFIED: EXP2 pins 3 and 5
+// (continuity from the header to the MCU, or turning the knob with a known direction).
+// [PIN] shows 5V on EXP1 and 3V3 on EXP2's power pin ([STOCK] names it 5V): [PIN] is used.
+header "EXP1" {
+    pin 1 "PA8"
+    pin 2 "PC9"
+    pin 3 "PA10"
+    pin 4 "PA9"
+    pin 5 "PC11"
+    pin 6 "PC10"
+    pin 7 "PD8"
+    pin 8 "PC12"
+    pin 9 gnd=#true
+    pin 10 power="5V"
+}
+
+header "EXP2" {
+    pin 1 "PB14"
+    pin 2 "PB13"
+    pin 3 "PC6"     // UNVERIFIED: [STOCK] says PC7 (above)
+    pin 4 "PB12"
+    pin 5 "PC7"     // UNVERIFIED: [STOCK] says PC6 (above)
+    pin 6 "PB15"
+    pin 7 "PC8"
+    pin 8 reset=#true
+    pin 9 gnd=#true
+    pin 10 power="3V3"
+}
+
+// "Pressure sensor" [PIN]: 5V, GND, CANH, CANL (the CAN link's bus), PD10, PD9. Pin
+// numbers in [PIN]'s order.
+header "PRESSURE" {
+    pin 1 power="5V"
+    pin 2 gnd=#true
+    pin 5 "PD10"
+    pin 6 "PD9"
+}
+
+// ---------------------------------------------------------------- Not modelled
+
+// * The stepper drivers' configuration lines (above): PB4, PB5, PB6, PE0, PD4, PA6. They
+//   are named nowhere else in this file, so the firmware never drives them.
+// * The camera connector's USB (SOC_USB3) and SOC_UART0 belong to the H616 host [PIN].

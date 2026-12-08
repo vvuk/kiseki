@@ -78,7 +78,7 @@ fn main() {
     // Chip family (kiseki_fw_support::chip): the code in src/chip/<family>.rs.
     let Some(family) = Family::of_chip(&mcu.chip) else {
         fail(format!(
-            "board {}: mcu \"{}\" is not a chip family this crate supports (STM32G0B1, STM32H723; F4 is bean ksk-rm47)",
+            "board {}: mcu \"{}\" is not a chip family this crate supports (STM32G0B1, STM32H723, STM32H750; F4 is bean ksk-rm47)",
             board.id, mcu.chip
         ))
     };
@@ -88,6 +88,16 @@ fn main() {
         .unwrap_or_else(|e| fail(e));
     println!("cargo::rustc-check-cfg=cfg(chip_family, values(\"g0\", \"h7\"))");
     println!("cargo::rustc-cfg=chip_family=\"{}\"", family.name());
+    // The H7 part (`chip/h7.rs` differs per part in a few places).
+    println!("cargo::rustc-check-cfg=cfg(h7_part, values(\"h723\", \"h750\"))");
+    let h7_part = kiseki_fw_support::chip::H7Part::of_chip(&mcu.chip);
+    if let Some(part) = h7_part {
+        println!("cargo::rustc-cfg=h7_part=\"{}\"", part.cfg());
+    }
+    // The documented build command of this part (the H750 has its own
+    // alias beside the family's).
+    let build_command = kiseki_board::build_target::build_target(&mcu.chip)
+        .map_or(family.build_command(), |t| t.build_command());
     // The target and the chip feature are fixed before this script runs:
     // check both and name the one command that builds this board.
     let target = std::env::var("TARGET").unwrap_or_default();
@@ -100,7 +110,7 @@ fn main() {
             family.name(),
             family.target(),
             board.id,
-            family.build_command()
+            build_command
         ));
     }
 
@@ -125,7 +135,7 @@ fn main() {
             board.id,
             mcu.chip,
             enabled,
-            family.build_command(),
+            build_command,
             if chip_feats.contains(&want.as_str()) {
                 ""
             } else {
@@ -135,10 +145,14 @@ fn main() {
     }
 
     check_opt_level(&opts, &board.id, mcu.flash_kib);
-    let command = if mcu.flash_kib <= SMALL_FLASH_KIB {
+    // `build-small` is the G0's alias (thumbv6m); no fw/ alias builds a
+    // small H7 board (none exists), `cargo build-fw` resolves it.
+    let command = if mcu.flash_kib <= SMALL_FLASH_KIB && family.name() == "g0" {
         "cargo build-small"
+    } else if mcu.flash_kib <= SMALL_FLASH_KIB {
+        "cargo build-fw <board> --board (no fw/ alias for a small H7)"
     } else {
-        family.build_command()
+        build_command
     };
     log_cfg(&opts, &board.id, mcu.window_kib(), command);
 
@@ -477,7 +491,12 @@ fn main() {
     match &device.link.kind {
         LinkKind::Usb { dp, dm } => {
             println!("cargo::rustc-cfg=link_usb");
-            let periph = family.usb_periph();
+            let Some(periph) = kiseki_fw_support::chip::usb_periph(&mcu.chip) else {
+                fail(format!(
+                    "board {}: no USB peripheral known for {}",
+                    board.id, mcu.chip
+                ))
+            };
             let _ = writeln!(
                 rs,
                 "/// Takes the USB peripheral and the D+ and D- pins out of the peripherals.\nmacro_rules! usb_parts {{ ($p:ident) => {{ ($p.{periph}, $p.{dp}, $p.{dm}) }}; }}\npub(crate) use usb_parts;"
@@ -909,14 +928,14 @@ fn main() {
     }
     rs.push_str(&kiseki_fw_support::tables::render(&res));
     rs.push_str(
-        &kiseki_fw_support::chip::adc_parts(family, &res.adc)
+        &kiseki_fw_support::chip::adc_parts(&mcu.chip, &res.adc)
             .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id))),
     );
-    // H723: the thermistor ADC (ADC3 or ADC1) from the pins (adc_parts has
-    // refused a mix above).
+    // H7: the thermistor ADC (ADC3 or ADC1 on the H723, ADC1 on the H750)
+    // from the pins (adc_parts has refused a mix above).
     println!("cargo::rustc-check-cfg=cfg(h7_adc, values(\"adc1\", \"adc3\"))");
-    if family == Family::H7 {
-        let (which, _) = kiseki_fw_support::chip::h7_thermistor_adc(&res.adc)
+    if let Some(part) = h7_part {
+        let (which, _) = kiseki_fw_support::chip::h7_thermistor_adc(part, &res.adc)
             .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
         println!("cargo::rustc-cfg=h7_adc=\"{}\"", which.cfg());
     }
@@ -934,11 +953,12 @@ fn main() {
         }
         // The line is moved by timer-paced DMA to and from the GPIO port
         // (socket_bus.rs): the H723's DMA1/DMA2 reach the GPIO ports
-        // (RM0468 Rev 3 Table 2, p. 106); the G0's DMA does not (RM0444
-        // Rev 6 section 2.1, p. 58).
+        // (RM0468 Rev 3 Table 2, p. 106), and so do the H750's (AHB4
+        // peripherals, RM0433 Rev 9 Table 3, p. 104); the G0's DMA does not
+        // (RM0444 Rev 6 section 2.1, p. 58).
         if family != Family::H7 {
             fail(format!(
-                "board {}: socket lines (`comm-pin`) are built for the STM32H723 only",
+                "board {}: socket lines (`comm-pin`) are built for the STM32H7 only",
                 board.id
             ));
         }
@@ -1039,14 +1059,14 @@ fn check_opt_level(opts: &BuildOptions, board: &str, flash_kib: u32) {
         None => ("2".into(), format!("{flash_kib} KiB flash")),
     };
     if built != want {
-        let cmd = if small {
-            "cargo build-small"
+        let hint = if small {
+            "cargo build-small (G0; a small H7 board has no fw/ alias: use cargo build-fw)"
         } else {
-            "cargo build --release"
+            "cargo build --release (H723: cargo build-h7, H750: cargo build-h750)"
         };
         fail(format!(
             "board {board}: optimisation level {built} built, {want} expected ({why}).\n\
-             Build it from fw/ with: KISEKI_BOARD={board} {cmd} (H723: cargo build-h7)"
+             Build it from fw/ with: KISEKI_BOARD={board} {hint}"
         ));
     }
     println!("cargo::warning=optimisation level {built} ({why}; motion evaluator at 2)");

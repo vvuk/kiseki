@@ -211,7 +211,8 @@ impl Sequencer {
 }
 
 /// H723 ADC1/ADC2 CR bits the bring-up checks (RM0468 Rev 3, 28.6.3
-/// ADC_CR, pp. 1062-1064).
+/// ADC_CR, pp. 1062-1064), and the STM32H750's per revision (RM0433 Rev
+/// 9 §25.6.3: the same bits but BOOST).
 pub mod h7_adc12_cr {
     /// ADC enable.
     pub const ADEN: u32 = 1 << 0;
@@ -239,6 +240,45 @@ pub mod h7_adc12_cr {
     /// bring-up failure.
     pub fn linearity_kept(cr: u32) -> bool {
         cr & LINCALRDYW_ALL == LINCALRDYW_ALL
+    }
+
+    /// The BOOST field of ADC_CR: the bits that hold it (`mask`) and the
+    /// value written there (`bits`), both in CR position.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Boost {
+        pub mask: u32,
+        pub bits: u32,
+    }
+
+    /// BOOST\[1:0\] at bits 9:8 = 10 (12.5 to 25 MHz): the H723 (RM0468
+    /// Rev 3, 28.6.3) and STM32H750 revision V (RM0433 Rev 9 §25.6.3,
+    /// pp. 1007, 1009).
+    pub const BOOST_2BIT_10: Boost = Boost {
+        mask: 0b11 << 8,
+        bits: 0b10 << 8,
+    };
+
+    /// DBGMCU_IDC.REV_ID of STM32H742/743/750 revision Y and V (RM0433
+    /// Rev 9 §60.5.8, p. 3195).
+    pub const H750_REV_Y: u16 = 0x1003;
+    pub const H750_REV_V: u16 = 0x2003;
+
+    /// The STM32H750's BOOST field for silicon revision `rev_id`, or
+    /// `None` for a revision whose ADC_CR layout is not known here (ADC1
+    /// then stays out of service). Revision V: BOOST\[1:0\] = 10 at bits
+    /// 9:8. Revision Y: one BOOST bit at bit 8, bit 9 reserved (RM0433
+    /// Rev 9 §25.6.3, pp. 1003-1005), written 1 (allowed at any ADC clock
+    /// up to 36 MHz, required above 20 MHz; DS12556 Rev 8 Table 75,
+    /// p. 156).
+    pub fn h750_boost(rev_id: u16) -> Option<Boost> {
+        match rev_id {
+            H750_REV_V => Some(BOOST_2BIT_10),
+            H750_REV_Y => Some(Boost {
+                mask: 1 << 8,
+                bits: 1 << 8,
+            }),
+            _ => None,
+        }
     }
 }
 
@@ -512,6 +552,27 @@ mod tests {
             assert!(!linearity_kept(enable(cr)));
         }
         assert!(!linearity_kept(0));
+    }
+
+    #[test]
+    fn h750_boost_per_revision() {
+        use h7_adc12_cr::*;
+        // Revision V: the H723's two-bit field.
+        assert_eq!(h750_boost(0x2003), Some(BOOST_2BIT_10));
+        assert_eq!(BOOST_2BIT_10.bits, 0b10 << 8);
+        // Revision Y: bit 8 only, reserved bit 9 never written or checked.
+        let y = h750_boost(0x1003).unwrap();
+        assert_eq!(y.bits, 1 << 8);
+        assert_eq!(y.mask, 1 << 8);
+        assert_eq!(y.bits & (1 << 9), 0);
+        // Revisions Z and X, and anything else: refused.
+        for rev in [0x1001, 0x2001, 0, 0xFFFF, 0x2004] {
+            assert_eq!(h750_boost(rev), None);
+        }
+        // The value always lies inside its mask.
+        for b in [BOOST_2BIT_10, y] {
+            assert_eq!(b.bits & !b.mask, 0);
+        }
     }
 
     #[test]

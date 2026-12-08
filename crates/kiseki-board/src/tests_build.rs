@@ -44,6 +44,13 @@ fn table_rows_are_what_the_aliases_build() {
     assert_eq!(h7.target(), "thumbv7em-none-eabihf");
     assert_eq!(h7.feature, "stm32h723ze");
     assert_eq!(h7.profile.profile(1024), "release");
+    let h750 = row("STM32H750VB");
+    assert_eq!(h750.family, ChipFamily::H7);
+    assert_eq!(h750.target(), "thumbv7em-none-eabihf");
+    assert_eq!(h750.feature, "stm32h750vb");
+    // built as the 1 MiB part of the board file (user decision 2026-12-08)
+    assert_eq!(h750.profile.profile(1024), "release");
+    assert_eq!(h750.build_feature(), "stm32h750vb");
     let rp = row("RP2040");
     assert_eq!(rp.crate_name(), "kiseki-fw-rp");
     assert_eq!(rp.target(), "thumbv6m-none-eabi");
@@ -56,6 +63,8 @@ fn table_rows_are_what_the_aliases_build() {
 fn family_is_by_prefix_and_agrees_with_the_rows() {
     assert_eq!(ChipFamily::of_chip("stm32g0b1ke"), Some(ChipFamily::G0));
     assert_eq!(ChipFamily::of_chip("STM32H723VG"), Some(ChipFamily::H7));
+    assert_eq!(ChipFamily::of_chip("stm32h750vb"), Some(ChipFamily::H7));
+    assert_eq!(ChipFamily::of_chip("STM32H743ZI"), None);
     assert_eq!(ChipFamily::of_chip("RP2040"), Some(ChipFamily::Rp2040));
     assert_eq!(ChipFamily::of_chip("RP2350"), None);
     assert_eq!(ChipFamily::of_chip("STM32F4"), None);
@@ -73,7 +82,13 @@ fn chip_features_per_crate_and_fits() {
     let stm: Vec<_> = chip_features("kiseki-fw-stm32").collect();
     assert_eq!(
         stm,
-        ["stm32g0b1re", "stm32g0b1rc", "stm32g0b1cb", "stm32h723ze"]
+        [
+            "stm32g0b1re",
+            "stm32g0b1rc",
+            "stm32g0b1cb",
+            "stm32h723ze",
+            "stm32h750vb"
+        ]
     );
     assert_eq!(
         chip_features("kiseki-fw-rp").collect::<Vec<_>>(),
@@ -425,17 +440,35 @@ fn table_agrees_with_the_fw_aliases_and_features() {
                 if fam == ChipFamily::Rp2040 {
                     assert!(body.contains(&format!("-p {}", fam.crate_name())), "{body}");
                 }
-                for t in BUILD_TARGETS.iter().filter(|t| t.family == fam) {
-                    if fam == ChipFamily::H7 {
-                        assert!(
-                            body.contains(&format!("--features {}", t.feature)),
-                            "{body}"
-                        );
-                    }
-                }
             }
         }
     }
+    // every H7 part has its own build alias naming its chip feature, and
+    // a clippy alias next to it
+    for t in BUILD_TARGETS.iter().filter(|t| t.family == ChipFamily::H7) {
+        let cmd = t.build_command();
+        let a = cmd
+            .strip_prefix("cargo build-")
+            .unwrap_or_else(|| panic!("{}: {cmd}", t.chip));
+        for kind in ["build", "clippy"] {
+            let body = alias(&format!("{kind}-{a}"));
+            assert!(body.contains("--release"), "{cmd}: {body}");
+            assert!(body.contains(ChipFamily::H7.target()), "{cmd}: {body}");
+            assert!(
+                body.contains(&format!("--features {}", t.feature)),
+                "{}: {body}",
+                t.chip
+            );
+        }
+    }
+    assert_eq!(
+        build_target("STM32H750VB").map(BuildTarget::build_command),
+        Some("cargo build-h750")
+    );
+    assert_eq!(
+        build_target("STM32H723ZE").map(BuildTarget::build_command),
+        Some("cargo build-h7")
+    );
     assert!(alias("build-small").contains("--profile release-small"));
     // every chip feature of the table is a `[features]` key of its crate
     for t in BUILD_TARGETS {

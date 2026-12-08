@@ -24,6 +24,12 @@ run-small = "run --profile release-small"
 build-h7 = "build --release --target thumbv7em-none-eabihf --no-default-features --features stm32h723ze"
 clippy-h7 = "clippy --release --target thumbv7em-none-eabihf --no-default-features --features stm32h723ze"
 run-h7 = "run --release --target thumbv7em-none-eabihf --no-default-features --features stm32h723ze"
+# STM32H750 (Sovol Zero main board): the same family and target, its own
+# chip feature. probe-rs knows the part's flash as 0x0800_0000..0x0801_FFFF
+# (128 KiB), so `run-h750` cannot write any image linked at Katapult's
+# 0x0802_0000, whatever its size (fw/README.md "STM32H750").
+build-h750 = "build --release --target thumbv7em-none-eabihf --no-default-features --features stm32h750vb"
+clippy-h750 = "clippy --release --target thumbv7em-none-eabihf --no-default-features --features stm32h750vb"
 
 # RP-series boards (kiseki-fw-rp; RP2040: thumbv6m like the G0, the
 # workspace's default target). KISEKI_BOARD names the board (default

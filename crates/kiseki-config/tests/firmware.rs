@@ -524,7 +524,7 @@ fn the_accelerometer_is_built_into_its_device_only() {
 }
 
 /// An accelerometer on a chip family whose firmware cannot read one yet
-/// (STM32H723, RP2040) is refused with the reason, not built into an image
+/// (STM32H7, RP2040) is refused with the reason, not built into an image
 /// that would claim it.
 #[test]
 fn an_accelerometer_on_an_h723_or_rp2040_device_is_refused() {
@@ -538,7 +538,7 @@ fn an_accelerometer_on_an_h723_or_rp2040_device_is_refused() {
             "btt-octopus-v1.1-h723",
             "accelerometer \"A\" kind=\"adxl345\" spi-bus=\"SPI1\" cs=\"PD9\"",
             "link \"usb\" id=\"m\"",
-            "STM32H723",
+            "STM32H7",
         ),
         (
             "btt-eddy-usb",

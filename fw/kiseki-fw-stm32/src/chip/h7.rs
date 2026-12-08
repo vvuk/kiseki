@@ -2,7 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! STM32H723 (Cortex-M7): Octopus V1.1 H723, Manta M8P V2.0.
+//! STM32H723 and STM32H750 (Cortex-M7): Octopus V1.1 H723, Manta M8P
+//! V2.0; Sovol Zero main board (H750). `cfg(h7_part = "h723" | "h750")`
+//! (`build.rs`, `kiseki_fw_support::chip::H7Part`) selects what differs;
+//! the H750 notes are in the "STM32H750" section below.
 //!
 //! References: RM0468 (STM32H723/733, H725/735, H730 reference manual),
 //! DS13313 (STM32H723xE/G datasheet). Section names are given, not page
@@ -58,6 +61,48 @@
 //!   32 kHz nominal); frozen while a debug probe halts the core
 //!   (DBGMCU_APB4FZ1.WDGLSD1).
 //! * **Reset cause**: RCC_RSR, cleared with RMVF.
+//!
+//! ## STM32H750
+//!
+//! References: RM0433 Rev 9 (STM32H742, H743/753, H750 reference manual),
+//! DS12556 Rev 8 (STM32H750xB datasheet). The H750 is the H743 die. What
+//! is the same as above, checked against those:
+//!
+//! * **Clocks**: the same tree. VOS1 allows a 400 MHz CPU and 200 MHz AHB
+//!   (DS12556 Rev 8 Table 110 "General operating conditions", rev V,
+//!   pp. 199-200); PLL1 input 2..16 MHz and VCO 192..836 MHz (rev Y,
+//!   Table 38, p. 120) or 192..960 MHz (rev V, Table 135, p. 224): the
+//!   Zero's 25 MHz crystal / 4 = 6.25 MHz x 128 = 800 MHz VCO, / 2 =
+//!   400 MHz (`kiseki_fw_support::clock::h7_pll1`). TIM2 200 MHz, the
+//!   8 MHz device tick and the 20 kHz motion tick as above.
+//! * **Supply**: LDO (`SupplyConfig::LDO`; DS12556 Table 110 lists the LDO
+//!   and the external-VCORE bypass, no SMPS). That the Zero's board leaves
+//!   the LDO on is not documented (VERIFY with the clock tree's hardware
+//!   test).
+//! * **RAM**: the first 128 KiB of the 512 KiB AXI SRAM at 0x2400_0000,
+//!   which DMA1, DMA2 and the CPU reach (RM0433 Rev 9 Table 3, p. 104);
+//!   its ECC covers 64-bit words and loses an incomplete word at a reset
+//!   unless a dummy write follows (§2.4 "Embedded SRAM", p. 136), the
+//!   rule [`store_katapult_request`] follows for the H723.
+//! * **USB**: the OTG_FS core (OTG2) on PA11/PA12 (DS12556 Rev 8 Table 7,
+//!   p. 72), not OTG_HS: `USB_OTG_FS`, interrupt `OTG_FS`. The same
+//!   synopsys core with 9 endpoints (RM0433 Table 517, p. 2590), so
+//!   [`usb_bus_reset`] runs unchanged on its registers. USB from HSI48,
+//!   but the CRS must trim it against OTG2's SOF, CRS_CFGR.SYNCSRC = 00,
+//!   not the 10 (OTG HS1) embassy writes (RM0433 Rev 9 Table 87, p. 507;
+//!   `crs_sync_from_otg_fs`). The VDD33USB check
+//!   (PWR_CR3.USB33DEN/USB33RDY) as above.
+//! * **ADC**: ADC1 only (`h7/adc1.rs`); the H750's ADC3 is a third 16-bit
+//!   ADC, not the H723's 12-bit ADC3, and is not built (`build.rs` refuses
+//!   its pins). ADC_CR's BOOST differs by revision (RM0433 Rev 9 §25.6.3: Y one bit at bit 8, pp. 1003-1005;
+//!   V BOOST\[1:0\] at bits 9:8, pp. 1007, 1009): `adc1.rs` reads DBGMCU_IDC.REV_ID (§60.5.8, p. 3195),
+//!   writes Y's or V's field, and leaves ADC1 out of service on any other revision (no readings, nothing
+//!   heats). The clock tree above is within revision Y's limits too (VOS1 400 MHz, PLL1 input 6.25 MHz,
+//!   VCO 800 MHz <= 836 MHz: DS12556 Rev 8 Table 38, pp. 119-120).
+//! * **Flash**: 128 KiB by DS12556; built as 1 MiB (flash bank 1, the H743
+//!   die; bank 2 "is not available on STM32H750xB devices", RM0433 Table 3
+//!   note 3) by the board file's `flash-kib` (user decision 2026-12-08).
+//!   The image only runs from it; nothing here writes flash.
 
 use crate::board;
 use crate::hal::TickTimer;
@@ -111,7 +156,7 @@ pub fn rcc_config() -> embassy_stm32::rcc::Config {
 /// The 400 MHz tree from PLL1 on `source` (reference / `m` x `n` / 2),
 /// USB from HSI48 + CRS, ADC3 and LPTIM1 from the HSI.
 fn pll1_tree(rcc: &mut embassy_stm32::rcc::Config, source: PllSource, m: u8, n: u16) {
-    use embassy_stm32::rcc::{AHBPrescaler, APBPrescaler, SupplyConfig, VoltageScale};
+    use embassy_stm32::rcc::{AHBPrescaler, APBPrescaler, VoltageScale};
     rcc.pll1 = Some(Pll {
         source,
         prediv: PllPreDiv::from_bits(m),
@@ -128,7 +173,13 @@ fn pll1_tree(rcc: &mut embassy_stm32::rcc::Config, source: PllSource, m: u8, n: 
     rcc.apb3_pre = APBPrescaler::DIV2;
     rcc.apb4_pre = APBPrescaler::DIV2;
     rcc.voltage_scale = VoltageScale::Scale1;
-    rcc.supply_config = SupplyConfig::LDO;
+    // H723: LDO, chosen here. H750: embassy-stm32 0.6.0 has no supply
+    // choice for RM0433 parts and always writes SCUEN = 1, LDOEN = 1 (the
+    // LDO; `src/rcc/h.rs`, `cfg(pwr_h7rm0433)`).
+    #[cfg(h7_part = "h723")]
+    {
+        rcc.supply_config = embassy_stm32::rcc::SupplyConfig::LDO;
+    }
     rcc.hsi48 = Some(Hsi48Config {
         sync_from_usb: true,
     });
@@ -647,6 +698,61 @@ pub fn store_katapult_request(slot: &crate::boot::RequestSlot, [lo, hi]: [u32; 2
     // drops the store (seen in the disassembly).
     core::hint::black_box(&AXI_FLUSH).store(lo, Ordering::SeqCst);
     cortex_m::asm::dsb();
+    #[cfg(h7_part = "h750")]
+    store_katapult_request_dtcm([lo, hi]);
+}
+
+/// H750 only: the request also at the end of the DTCM, `0x2001_FFF8`.
+///
+/// Katapult's slot is the last 8 bytes of the RAM it was built with
+/// (docs/katapult-interface.md). Its H7 default is the AXI SRAM
+/// (`0x2401_FFF8`, written above), but the Zero's stock firmware links its
+/// RAM in the DTCM (`RAM_START 0x20000000`, `RAM_SIZE 0x20000`), and the
+/// installed Katapult may have been built the same way; then it reads
+/// `0x2001_FFF8` (user decision 2026-12-08: write both; hardware test 323
+/// records which one works). A Katapult reads only its own slot, so the
+/// other copy is ignored.
+///
+/// Our image does not use the DTCM at all: `memory.x` places RAM (data,
+/// bss, heap-free, the stack at its top) and the slot in the AXI SRAM
+/// (`kiseki_fw_support::chip::ram`), no section is linked at 0x2000_xxxx,
+/// and no DMA can reach the DTCM. So nothing live is at either address
+/// written here, and nothing reads them before the reset that follows.
+/// The DTCM (128 KiB) is on the M7's TCM interface, needs no enable
+/// (RM0433 Rev 9 §2.4 "Embedded SRAM", p. 136: "DTCM-RAM on TCM interface
+/// is mapped at the address 0x2000 0000 and accessible by Cortex-M7"; the
+/// stock firmware runs its RAM there from reset). Its ECC word is 32 bits
+/// (p. 137: 7 ECC bits per 32-bit word; 64-bit words only for the AXI
+/// SRAM and ITCM), so both words of the `STRD` are complete ECC words;
+/// the dummy write to `0x2001_FFF0` follows p. 137's rule for a reset
+/// after a write anyway.
+#[cfg(h7_part = "h750")]
+fn store_katapult_request_dtcm([lo, hi]: [u32; 2]) {
+    /// The last 8 bytes of the 128 KiB DTCM.
+    const DTCM_SLOT: usize = 0x2001_FFF8;
+    /// Another DTCM word, below the slot: the dummy write.
+    const DTCM_FLUSH: usize = 0x2001_FFF0;
+    // SAFETY: both addresses are inside the H750's DTCM (0x2000_0000 +
+    // 128 KiB, RM0433 Rev 9 §2.4, pp. 136-137),
+    // which is always mapped and accessible to the core; DTCM_SLOT is
+    // 8-aligned for STRD. No object of this program lives in the DTCM
+    // (`memory.x` links nothing there; see the doc comment), so these
+    // stores alias nothing Rust knows about. Interrupts are masked by the
+    // caller and the reset follows. The asm reads no memory, leaves the
+    // stack and flags alone, and is a compiler barrier (no `nomem`).
+    #[allow(unsafe_code)]
+    unsafe {
+        core::arch::asm!(
+            "strd {lo}, {hi}, [{slot}]",
+            "str {lo}, [{flush}]",
+            "dsb sy",
+            slot = in(reg) DTCM_SLOT,
+            flush = in(reg) DTCM_FLUSH,
+            lo = in(reg) lo,
+            hi = in(reg) hi,
+            options(nostack, preserves_flags),
+        );
+    }
 }
 
 /// Read and clear the reset flags (RCC_RSR; RMVF clears them). The H7
@@ -680,14 +786,31 @@ pub fn take_reset_cause() -> ResetCause {
 #[cfg(link_usb)]
 pub const USB_EP_OUT_BYTES: usize = 256;
 
-#[cfg(link_usb)]
+#[cfg(all(link_usb, h7_part = "h723"))]
 bind_interrupts!(pub struct UsbIrqs {
     OTG_HS => usb::InterruptHandler<peripherals::USB_OTG_HS>;
 });
 
 /// The USB device peripheral: OTG_HS with the internal FS PHY.
-#[cfg(link_usb)]
+#[cfg(all(link_usb, h7_part = "h723"))]
 pub type UsbPeriph = peripherals::USB_OTG_HS;
+
+/// Its registers (for [`usb_bus_reset`]).
+#[cfg(all(link_usb, h7_part = "h723"))]
+const USB_REGS: pac::otg::Otg = pac::USB_OTG_HS;
+
+#[cfg(all(link_usb, h7_part = "h750"))]
+bind_interrupts!(pub struct UsbIrqs {
+    OTG_FS => usb::InterruptHandler<peripherals::USB_OTG_FS>;
+});
+
+/// The USB device peripheral on the H750's PA11/PA12: OTG_FS (module docs).
+#[cfg(all(link_usb, h7_part = "h750"))]
+pub type UsbPeriph = peripherals::USB_OTG_FS;
+
+/// Its registers (for [`usb_bus_reset`]).
+#[cfg(all(link_usb, h7_part = "h750"))]
+const USB_REGS: pac::otg::Otg = pac::USB_OTG_FS;
 
 /// The USB device driver.
 #[cfg(link_usb)]
@@ -703,15 +826,46 @@ pub fn usb_driver<'d>(
     dm: Peri<'d, impl usb::DmPin<UsbPeriph>>,
     ep_out: &'d mut [u8],
 ) -> UsbDriver<'d> {
+    #[cfg(h7_part = "h750")]
+    crs_sync_from_otg_fs();
     let mut config = usb::Config::default();
     config.vbus_detection = false;
     usb::Driver::new_fs(periph, UsbIrqs, dp, dm, ep_out, config)
 }
 
-/// OTG_HS's IN endpoints, register by register
+/// H750: point the CRS (HSI48 trimming, the USB clock) at the SOFs of the
+/// core that is actually used, before the USB driver starts.
+///
+/// embassy-stm32 0.6.0 (`Hsi48Config { sync_from_usb: true }`,
+/// `src/rcc/hsi48.rs`) writes CRS_CFGR.SYNCSRC = 10, metapac's `USB`, for
+/// every chip. On RM0433 parts that input is OTG HS1's SOF; OTG2 (the
+/// OTG_FS core on PA11/PA12 used here) is input 00 (RM0433 Rev 9, Table 87
+/// "CRS interconnection", p. 507: crs_sync_in_0 = USB2 SOF, crs_sync_in_2 =
+/// OTG HS1 SOF, the default). OTG_HS is never enabled on this board, so
+/// with 10 HSI48 would never be trimmed: ±1 % at 30 °C and -4.5..+3.5 %
+/// over temperature (DS12556 Rev 8 Table 34, p. 117) against the ±0.25 %
+/// USB full speed needs. SYNCSRC is writable only while CRS_CR.CEN = 0
+/// (§9.7.2 CRS_CFGR, p. 512), so: counter off, source 00 (metapac calls
+/// it `GPIO`, the name of input 0 on other parts), counter and automatic
+/// trimming on again. The H723 (one OTG core, USB1) keeps embassy's 10.
+#[cfg(all(link_usb, h7_part = "h750"))]
+fn crs_sync_from_otg_fs() {
+    use embassy_stm32::pac::crs::vals::Syncsrc;
+    let crs = pac::CRS;
+    crs.cr().modify(|w| w.set_cen(false));
+    crs.cfgr().modify(|w| w.set_syncsrc(Syncsrc::GPIO));
+    crs.cr().modify(|w| {
+        w.set_autotrimen(true);
+        w.set_cen(true);
+    });
+}
+
+/// The OTG core's IN endpoints, register by register
 /// (`kiseki_fw_support::otg_in_abort`). RM0468 Rev 3 section 62.14:
 /// OTG_DIEPCTLx (p. 2730) and OTG_DIEPINTx (p. 2731), x = 0 to 8;
-/// OTG_GRSTCTL.
+/// OTG_GRSTCTL. The H750's OTG_FS (RM0433's OTG_HS2) has the same
+/// registers and 9 device endpoints (RM0433 Rev 9, Table 517 "OTG_HS
+/// implementation", p. 2590).
 #[cfg(link_usb)]
 struct OtgHsIn(pac::otg::Otg);
 
@@ -773,7 +927,7 @@ impl kiseki_fw_support::otg_in_abort::OtgIn for OtgHsIn {
 #[cfg(link_usb)]
 pub fn usb_bus_reset() {
     let r = kiseki_fw_support::otg_in_abort::abort_armed(
-        &mut OtgHsIn(pac::USB_OTG_HS),
+        &mut OtgHsIn(USB_REGS),
         kiseki_fw_support::otg_in_abort::SPIN_LIMIT,
     );
     if r.armed != 0 {
@@ -1003,8 +1157,16 @@ impl kiseki_fw_support::adc_seq::AdcRegs for Adc3Regs {
 
 /// NVIC lines on the STM32H723: positions 0 to 162 (stm32-metapac 21.0.0
 /// `stm32h723ze` `Interrupt`, last `TIM24 = 162`).
+#[cfg(h7_part = "h723")]
 pub const NVIC_LINES: u16 = 163;
+#[cfg(h7_part = "h723")]
 const _: () = assert!(embassy_stm32::interrupt::Interrupt::TIM24 as u16 + 1 == NVIC_LINES);
+/// NVIC lines on the STM32H750: positions 0 to 149 (stm32-metapac 21.0.0
+/// `stm32h750vb` `Interrupt`, last `WAKEUP_PIN = 149`).
+#[cfg(h7_part = "h750")]
+pub const NVIC_LINES: u16 = 150;
+#[cfg(h7_part = "h750")]
+const _: () = assert!(embassy_stm32::interrupt::Interrupt::WAKEUP_PIN as u16 + 1 == NVIC_LINES);
 
 /// Implemented priority bits (4 on the H723: 16 levels; the scheme uses
 /// the top four, `kiseki_fw_support::irq_prio`).

@@ -15,7 +15,7 @@
 pub enum ChipFamily {
     /// STM32G0B1 (Cortex-M0+): `kiseki-fw-stm32`.
     G0,
-    /// STM32H723 (Cortex-M7): `kiseki-fw-stm32`.
+    /// STM32H723 and STM32H750 (Cortex-M7): `kiseki-fw-stm32`.
     H7,
     /// RP2040 (dual Cortex-M0+): `kiseki-fw-rp`.
     Rp2040,
@@ -28,7 +28,7 @@ impl ChipFamily {
         let c = chip.to_ascii_uppercase();
         if c.starts_with("STM32G0B1") {
             Some(ChipFamily::G0)
-        } else if c.starts_with("STM32H723") {
+        } else if c.starts_with("STM32H723") || c.starts_with("STM32H750") {
             Some(ChipFamily::H7)
         } else if c == "RP2040" {
             Some(ChipFamily::Rp2040)
@@ -56,7 +56,8 @@ impl ChipFamily {
     /// STM32G0B1: RM0444 Rev 6, section 41.1 "Unique device ID register
     /// (96 bits)", p. 1368: base 0x1FFF 7590. STM32H723: RM0468 Rev 3,
     /// section 66.1 "Unique device ID register (96 bits)", p. 3315: base
-    /// 0x1FF1 E800.
+    /// 0x1FF1 E800. STM32H750: RM0433 Rev 9, section 61.1 "Unique device
+    /// ID register (96 bits)", p. 3276: the same base.
     pub fn uid_address(self) -> Option<u32> {
         match self {
             ChipFamily::G0 => Some(0x1FFF_7590),
@@ -167,6 +168,17 @@ impl BuildTarget {
             self.feature
         }
     }
+
+    /// The documented build command for this part from `fw/`
+    /// (`fw/.cargo/config.toml` aliases), without the build options: the
+    /// family's, except for a second part of a family whose alias picks
+    /// another chip feature (the STM32H750: `cargo build-h750`).
+    pub fn build_command(&self) -> &'static str {
+        match self.feature {
+            "stm32h750vb" => "cargo build-h750",
+            _ => self.family.build_command(),
+        }
+    }
 }
 
 /// Every chip a firmware crate has a feature for.
@@ -194,6 +206,16 @@ pub const BUILD_TARGETS: &[BuildTarget] = &[
         family: ChipFamily::H7,
         feature: "stm32h723ze",
         profile: ProfileRule::Release,
+    },
+    // Sovol Zero main board. 128 KiB of flash by its datasheet; built as a
+    // 1 MiB part (the board file's `flash-kib`, user decision 2026-12-08).
+    // A `flash-kib 128` override gets the size profile, as build.rs expects
+    // for any board of 128 KiB or less.
+    BuildTarget {
+        chip: "STM32H750VB",
+        family: ChipFamily::H7,
+        feature: "stm32h750vb",
+        profile: ProfileRule::SmallAtMost128Kib,
     },
     BuildTarget {
         chip: "RP2040",

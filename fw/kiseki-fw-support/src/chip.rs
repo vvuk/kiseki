@@ -27,8 +27,56 @@ use kiseki_board::build_target::ChipFamily;
 pub enum Family {
     /// STM32G0B1 (Cortex-M0+): SKR Mini E3 V3.0, EBB36.
     G0,
-    /// STM32H723 (Cortex-M7): Octopus V1.1 H723, Manta M8P V2.0.
+    /// STM32H723 and STM32H750 (Cortex-M7): Octopus V1.1 H723, Manta M8P
+    /// V2.0; Sovol Zero main board. The parts differ in a few places
+    /// ([`H7Part`], `cfg(h7_part)`).
     H7,
+}
+
+/// A part of the H7 family: what `chip/h7.rs` does differently per part
+/// (`cfg(h7_part = "h723" | "h750")`, set by `build.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum H7Part {
+    /// STM32H723 (RM0468, DS13313).
+    H723,
+    /// STM32H750 (RM0433, DS12556): the H742/H743/H753 die.
+    H750,
+}
+
+impl H7Part {
+    /// The part of a board file `mcu` chip name; `None` outside the H7 family.
+    pub fn of_chip(chip: &str) -> Option<H7Part> {
+        let c = chip.to_ascii_uppercase();
+        if c.starts_with("STM32H723") {
+            Some(H7Part::H723)
+        } else if c.starts_with("STM32H750") {
+            Some(H7Part::H750)
+        } else {
+            None
+        }
+    }
+
+    /// The `cfg(h7_part = "...")` value.
+    pub fn cfg(self) -> &'static str {
+        match self {
+            H7Part::H723 => "h723",
+            H7Part::H750 => "h750",
+        }
+    }
+
+    /// Embassy peripheral of the USB device on PA11/PA12.
+    ///
+    /// * H723: the OTG_HS core with its internal full-speed PHY (it has no
+    ///   OTG_FS; RM0468), run full speed only.
+    /// * H750: the OTG_FS core (OTG2): PA11 is OTG_FS_DM, PA12 OTG_FS_DP
+    ///   (DS12556 Rev 8, Table 7 "STM32H750xB pin/ball definition", p. 72);
+    ///   its OTG_HS core is on PB14/PB15 or ULPI.
+    pub fn usb_periph(self) -> &'static str {
+        match self {
+            H7Part::H723 => "USB_OTG_HS",
+            H7Part::H750 => "USB_OTG_FS",
+        }
+    }
 }
 
 impl Family {
@@ -100,15 +148,15 @@ impl Family {
             Family::H7 => &[0, 1, 2, 3, 4, 5, 6, 7],
         }
     }
+}
 
-    /// Embassy peripheral of the USB device on the board's D+/D- pins.
-    /// H723: PA11/PA12 belong to the OTG_HS core's internal full-speed PHY
-    /// (it has no OTG_FS; RM0468), run full speed only.
-    pub fn usb_periph(self) -> &'static str {
-        match self {
-            Family::G0 => "USB",
-            Family::H7 => "USB_OTG_HS",
-        }
+/// Embassy peripheral of the USB device on the board's D+/D- pins (PA11 /
+/// PA12 on every chip here): the G0B1's USB, on the H7 per part
+/// ([`H7Part::usb_periph`]). `None` for a chip of neither family.
+pub fn usb_periph(chip: &str) -> Option<&'static str> {
+    match Family::of_chip(chip)? {
+        Family::G0 => Some("USB"),
+        Family::H7 => H7Part::of_chip(chip).map(H7Part::usb_periph),
     }
 }
 
@@ -122,6 +170,13 @@ impl Family {
 ///   RAM_START 0x24000000, RAM_SIZE 0x20000: docs/katapult-interface.md),
 ///   so the request slot is its last 8 bytes; and every DMA master can
 ///   reach it, unlike the DTCM (DTCM is unused for now).
+/// * STM32H750: the same 128 KiB at 0x2400_0000, the first quarter of its
+///   512 KiB AXI SRAM, "accessible by all system masters except BDMA"
+///   (RM0433 Rev 9, section 2.4 "Embedded SRAM", p. 135), so the Katapult
+///   request slot is where Katapult's H7 default puts it. The stock
+///   firmware links its RAM in the DTCM at 0x2000_0000 instead (which
+///   neither DMA1/DMA2 nor the OTG core reach); which slot the installed
+///   Katapult reads is a hardware test.
 pub fn ram(chip: &str) -> Option<(u32, u32)> {
     match Family::of_chip(chip)? {
         Family::G0 => Some((0x2000_0000, 144)),
@@ -191,14 +246,36 @@ impl H7Adc {
     }
 }
 
-/// The H723's thermistor ADC and each thermistor's channel (board order),
-/// from the pins: all on ADC3 inputs, or all on ADC1 inputs. A pin that is
-/// neither, or a mix of the two, is refused (one ADC per image; a mix
-/// would need both brought up). No thermistors: ADC3 (nothing converts).
-pub fn h7_thermistor_adc(adc: &[(String, String)]) -> Result<(H7Adc, Vec<u8>), String> {
+/// An H7 image's thermistor ADC and each thermistor's channel (board
+/// order), from the pins: all on ADC3 inputs, or all on ADC1 inputs. A pin
+/// that is neither, or a mix of the two, is refused (one ADC per image; a
+/// mix would need both brought up). No thermistors: ADC3 on the H723
+/// (nothing converts), ADC1 on the H750.
+///
+/// The ADC3 code is the H723's separate 12-bit ADC3; the H750's ADC3 is a
+/// third 16-bit ADC like ADC1 and is not built, so on the H750 only the
+/// ADC12_INPx pins of [`h723_adc12_channel`] are taken. They have the same
+/// channels on the H750: PC4 ADC12_INP4, PC5 ADC12_INP8, PA7 ADC12_INP7,
+/// PB0 ADC12_INP9, PB1 ADC12_INP5 (DS12556 Rev 8, Table 7 "STM32H750xB
+/// pin/ball definition", pp. 63-64).
+pub fn h7_thermistor_adc(
+    part: H7Part,
+    adc: &[(String, String)],
+) -> Result<(H7Adc, Vec<u8>), String> {
     let mut on3 = Vec::new();
     let mut on1 = Vec::new();
     for (name, pin) in adc {
+        if part == H7Part::H750 {
+            match h723_adc12_channel(pin) {
+                Some(ch) => on1.push((name, pin, ch)),
+                None => {
+                    return Err(format!(
+                        "thermistor `{name}` on {pin}: not an ADC1 input this build supports on the STM32H750 (PA7, PB0, PB1, PC4, PC5)"
+                    ));
+                }
+            }
+            continue;
+        }
         if let Some(ch) = h723_adc3_channel(pin) {
             on3.push((name, pin, ch));
         } else if let Some(ch) = h723_adc12_channel(pin) {
@@ -208,6 +285,9 @@ pub fn h7_thermistor_adc(adc: &[(String, String)]) -> Result<(H7Adc, Vec<u8>), S
                 "thermistor `{name}` on {pin}: not an ADC1 or ADC3 input this build supports"
             ));
         }
+    }
+    if part == H7Part::H750 {
+        return Ok((H7Adc::Adc1, on1.iter().map(|c| c.2).collect()));
     }
     match (on3.first(), on1.first()) {
         (Some(a), Some(b)) => Err(format!(
@@ -221,8 +301,10 @@ pub fn h7_thermistor_adc(adc: &[(String, String)]) -> Result<(H7Adc, Vec<u8>), S
 
 /// Rust source of the `adc_parts!` macro: takes (ADC peripheral, the
 /// thermistor channels) out of Embassy's peripherals for the family's
-/// `chip::Thermistors::new`. `adc` = (name, pin) in board order.
-pub fn adc_parts(family: Family, adc: &[(String, String)]) -> Result<String, String> {
+/// `chip::Thermistors::new`. `adc` = (name, pin) in board order, `chip`
+/// the board file's `mcu`.
+pub fn adc_parts(chip: &str, adc: &[(String, String)]) -> Result<String, String> {
+    let family = Family::of_chip(chip).ok_or_else(|| format!("{chip}: no chip family"))?;
     let (periph, chans) = match family {
         Family::G0 => (
             "ADC1",
@@ -231,7 +313,8 @@ pub fn adc_parts(family: Family, adc: &[(String, String)]) -> Result<String, Str
                 .collect::<Vec<_>>(),
         ),
         Family::H7 => {
-            let (which, chs) = h7_thermistor_adc(adc)?;
+            let part = H7Part::of_chip(chip).ok_or_else(|| format!("{chip}: no H7 part"))?;
+            let (which, chs) = h7_thermistor_adc(part, adc)?;
             let v = adc
                 .iter()
                 .zip(chs)
@@ -271,11 +354,11 @@ mod tests {
         assert_eq!(ch, [5, 9, 4, 8, 3]);
         assert_eq!(h723_adc3_channel("PA0"), None);
         let adc = vec![("TB".to_string(), "PF3".to_string())];
-        let s = adc_parts(Family::H7, &adc).unwrap();
+        let s = adc_parts("STM32H723ZE", &adc).unwrap();
         assert!(s.contains("($p.ADC3, [crate::chip::AnalogIn::new($p.PF3, 5)])"));
         let bad = vec![("X".to_string(), "PA0".to_string())];
-        assert!(adc_parts(Family::H7, &bad).is_err());
-        let g0 = adc_parts(Family::G0, &[("T".to_string(), "PA0".to_string())]).unwrap();
+        assert!(adc_parts("STM32H723ZE", &bad).is_err());
+        let g0 = adc_parts("STM32G0B1RE", &[("T".to_string(), "PA0".to_string())]).unwrap();
         assert!(g0.contains("($p.ADC1, [embassy_stm32::adc::AdcChannel::degrade_adc($p.PA0)])"));
     }
 
@@ -296,10 +379,10 @@ mod tests {
             ("TH3", "PA7"),
         ]);
         assert_eq!(
-            h7_thermistor_adc(&adc).unwrap(),
+            h7_thermistor_adc(H7Part::H723, &adc).unwrap(),
             (H7Adc::Adc1, vec![5, 9, 8, 4, 7])
         );
-        let s = adc_parts(Family::H7, &adc).unwrap();
+        let s = adc_parts("STM32H723ZE", &adc).unwrap();
         assert!(s.contains(
             "($p.ADC1, [crate::chip::AnalogIn::new($p.PB1, 5), crate::chip::AnalogIn::new($p.PB0, 9), \
              crate::chip::AnalogIn::new($p.PC5, 8), crate::chip::AnalogIn::new($p.PC4, 4), \
@@ -315,21 +398,61 @@ mod tests {
     }
 
     #[test]
+    fn zero_thermistors_are_adc1_channels_and_adc3_pins_are_refused() {
+        // The Sovol Zero main board file's order: TB (PC5), TC (PC4).
+        let zero = named(&[("TB", "PC5"), ("TC", "PC4")]);
+        assert_eq!(
+            h7_thermistor_adc(H7Part::H750, &zero).unwrap(),
+            (H7Adc::Adc1, vec![8, 4])
+        );
+        let s = adc_parts("STM32H750VB", &zero).unwrap();
+        assert!(s.contains(
+            "($p.ADC1, [crate::chip::AnalogIn::new($p.PC5, 8), crate::chip::AnalogIn::new($p.PC4, 4)])"
+        ));
+        // No thermistors: ADC1 on the H750 (its ADC3 code is the H723's).
+        assert_eq!(
+            h7_thermistor_adc(H7Part::H750, &[]).unwrap(),
+            (H7Adc::Adc1, vec![])
+        );
+        // An H723 ADC3 pin is refused on the H750, naming the pins it takes.
+        let e = h7_thermistor_adc(H7Part::H750, &named(&[("T", "PF3")])).unwrap_err();
+        assert!(e.contains("`T` on PF3") && e.contains("STM32H750"), "{e}");
+        assert!(adc_parts("STM32H750VB", &named(&[("T", "PF3")])).is_err());
+    }
+
+    #[test]
+    fn h7_parts_and_usb_peripherals() {
+        assert_eq!(H7Part::of_chip("STM32H723ZE"), Some(H7Part::H723));
+        assert_eq!(H7Part::of_chip("stm32h750vb"), Some(H7Part::H750));
+        assert_eq!(H7Part::of_chip("STM32G0B1RE"), None);
+        assert_eq!(H7Part::H750.cfg(), "h750");
+        assert_eq!(usb_periph("STM32H723ZE"), Some("USB_OTG_HS"));
+        assert_eq!(usb_periph("STM32H750VB"), Some("USB_OTG_FS"));
+        assert_eq!(usb_periph("STM32G0B1CB"), Some("USB"));
+        assert_eq!(usb_periph("STM32F446ZE"), None);
+        assert_eq!(Family::of_chip("STM32H750VB"), Some(Family::H7));
+        assert_eq!(ram("STM32H750VB"), Some((0x2400_0000, 128)));
+    }
+
+    #[test]
     fn octopus_still_reads_adc3_and_a_mix_or_unknown_pin_is_refused() {
         let octo = named(&[("TB", "PF3"), ("T0", "PF4"), ("T1", "PF5")]);
         assert_eq!(
-            h7_thermistor_adc(&octo).unwrap(),
+            h7_thermistor_adc(H7Part::H723, &octo).unwrap(),
             (H7Adc::Adc3, vec![5, 9, 4])
         );
-        assert_eq!(h7_thermistor_adc(&[]).unwrap(), (H7Adc::Adc3, vec![]));
+        assert_eq!(
+            h7_thermistor_adc(H7Part::H723, &[]).unwrap(),
+            (H7Adc::Adc3, vec![])
+        );
         let mix = named(&[("TB", "PF3"), ("TH0", "PB0")]);
-        let e = h7_thermistor_adc(&mix).unwrap_err();
+        let e = h7_thermistor_adc(H7Part::H723, &mix).unwrap_err();
         assert!(
             e.contains("two ADCs") && e.contains("PF3") && e.contains("PB0"),
             "{e}"
         );
-        assert!(adc_parts(Family::H7, &mix).is_err());
-        let e = h7_thermistor_adc(&named(&[("X", "PA0")])).unwrap_err();
+        assert!(adc_parts("STM32H723ZE", &mix).is_err());
+        let e = h7_thermistor_adc(H7Part::H723, &named(&[("X", "PA0")])).unwrap_err();
         assert!(e.contains("`X` on PA0"), "{e}");
         assert_eq!(H7Adc::Adc1.cfg(), "adc1");
         assert_eq!(H7Adc::Adc3.cfg(), "adc3");

@@ -26,6 +26,9 @@ stm32g0b1rc = ["embassy-stm32/stm32g0b1rc", "embassy-stm32/single-bank", "embass
 stm32g0b1cb = ["embassy-stm32/stm32g0b1cb", "embassy-stm32/time-driver-tim4"]
 # STM32H723ZE (Octopus V1.1 H723), thumbv7em-none-eabihf: `cargo build-h7`.
 stm32h723ze = ["embassy-stm32/stm32h723ze", "embassy-stm32/time-driver-tim3"]
+# STM32H750VB (Sovol Zero main board), thumbv7em-none-eabihf: `cargo
+# build-h750`. Same family code as the H723 (src/chip/h7.rs, `cfg(h7_part)`).
+stm32h750vb = ["embassy-stm32/stm32h750vb", "embassy-stm32/time-driver-tim3"]
 
 # Hardware test only (docs/hardware-test-queue.md): panic in the motion
 # tick 0.1 s after a driver is enabled, to check the panic safe state.
