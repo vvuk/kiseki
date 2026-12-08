@@ -1136,6 +1136,27 @@ pub type InputConfigResult = Result<Option<InputPull>, InputConfigError>;
 pub enum DriverKind {
     /// Trinamic TMC2209 on a single-wire UART.
     Tmc2209,
+    /// Trinamic TMC5160 on SPI (40-bit datagrams, mode 3), with its own
+    /// chip select: a board driver on a `spi-bus` or a module in a socket
+    /// whose line is its chip select.
+    Tmc5160,
+}
+
+impl DriverKind {
+    /// The chip talks SPI (its own chip select on a shared SPI bus) rather
+    /// than an addressed single-wire UART.
+    pub const fn spi(self) -> bool {
+        matches!(self, DriverKind::Tmc5160)
+    }
+
+    /// Highest bus address the chip can have (SPI chips: 0 only, the chip
+    /// select picks the chip).
+    pub const fn max_address(self) -> u8 {
+        match self {
+            DriverKind::Tmc2209 => 3,
+            DriverKind::Tmc5160 => 0,
+        }
+    }
 }
 
 /// Reply to [`DriverInfoEp`]: what sits behind a motor's register bus.
@@ -1143,7 +1164,7 @@ pub enum DriverKind {
 pub struct DriverInfo {
     /// Chip.
     pub kind: DriverKind,
-    /// Address on its bus (TMC2209: 0..=3).
+    /// Address on its bus (TMC2209: 0..=3; SPI chips: 0).
     pub address: u8,
     /// Marked configured ([`DriverConfiguredEp`]) since boot.
     pub configured: bool,
@@ -1184,7 +1205,9 @@ pub struct DriverAttach {
     pub motor: u8,
     /// Module chip.
     pub kind: DriverKind,
-    /// Address on the line (TMC2209: 0..=3, MS1/MS2 of the module).
+    /// Address on the line (TMC2209: 0..=3, MS1/MS2 of the module; SPI
+    /// chips: 0, and the socket must have an SPI bus, else `NoBus`: the
+    /// line is then the module's chip select).
     pub address: u8,
 }
 
@@ -1222,7 +1245,8 @@ pub enum DriverError {
     Busy,
     /// No (complete) reply within the timeout. On a TMC2209 this is also
     /// what an unpowered driver looks like: its logic runs from the motor
-    /// supply.
+    /// supply. On SPI: every bit read back high (MISO not driven), or a
+    /// write's check datagram read all-zero.
     NoReply,
     /// Reply CRC wrong.
     BadCrc,
@@ -1230,6 +1254,8 @@ pub enum DriverError {
     BadReply,
     /// The bytes read back while transmitting differ from those sent
     /// (single-wire bus: own transmission is echoed): wiring or collision.
+    /// On SPI: the datagram after a write did not mirror the written data
+    /// (TMC5160 datasheet Rev. 1.17 section 4.1.1, p. 23).
     BadEcho,
     /// UART error (framing, overrun, noise) reported by the peripheral, or
     /// the bus could not be brought up.
@@ -1237,7 +1263,9 @@ pub enum DriverError {
     /// Register write on a moving motor (a stream queued or running), a
     /// write on an enabled motor to a register outside the retune set
     /// (TMC2209: GCONF, GSTAT, IHOLD_IRUN, TPOWERDOWN, TPWMTHRS,
-    /// TCOOLTHRS, SGTHRS, COOLCONF, CHOPCONF, PWMCONF), or "configuration
+    /// TCOOLTHRS, SGTHRS, COOLCONF, CHOPCONF, PWMCONF; TMC5160: GCONF,
+    /// GSTAT, GLOBALSCALER, IHOLD_IRUN, TPOWERDOWN, TPWMTHRS, TCOOLTHRS,
+    /// THIGH, CHOPCONF, COOLCONF, PWMCONF), or "configuration
     /// done" on an enabled or moving motor; reads are always allowed.
     MotorActive,
     /// "Configuration done" without a successful register write to the

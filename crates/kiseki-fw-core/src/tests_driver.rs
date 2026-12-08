@@ -18,6 +18,8 @@ struct Mock {
     unavailable: Option<u8>,
     /// No socket comm lines at all.
     no_line: bool,
+    /// The socket lines have no SPI bus (no SPI module can be attached).
+    no_spi: bool,
 }
 
 impl Clock for Mock {
@@ -60,6 +62,9 @@ impl StepOutput for Mock {
         // Motor 1's socket has a dedicated line; motor 0 (board driver)
         // claims one too, to prove the board driver wins.
         motor <= 1 && !self.no_line
+    }
+    fn comm_spi(&self, _motor: u8) -> bool {
+        !self.no_spi
     }
 }
 impl DeviceIdentity for Mock {}
@@ -670,6 +675,10 @@ fn an_unavailable_motor_keeps_its_index_and_refuses_every_motor_request() {
 }
 
 fn attach(d: &mut Dev, motor: u8, address: u8) -> ConfiguredResult {
+    attach_kind(d, motor, DriverKind::Tmc2209, address)
+}
+
+fn attach_kind(d: &mut Dev, motor: u8, kind: DriverKind, address: u8) -> ConfiguredResult {
     let mut o = out();
     send(
         d,
@@ -678,7 +687,7 @@ fn attach(d: &mut Dev, motor: u8, address: u8) -> ConfiguredResult {
         3,
         &DriverAttach {
             motor,
-            kind: DriverKind::Tmc2209,
+            kind,
             address,
         },
     );
@@ -788,6 +797,104 @@ fn socket_attach_refusals() {
     );
     assert_eq!(attach(&mut d, 1, 0), Err(DriverError::Unavailable));
     assert!(d.hal().enables.is_empty());
+}
+
+/// An SPI module (TMC5160) in a socket: its line is the chip select, so
+/// the socket needs the board's SPI bus; address 0 only; gated like any
+/// attached module; its jobs carry the kind so the board code picks the
+/// SPI path; a TMC2209 attach on the same socket replaces it.
+#[test]
+fn spi_module_attach() {
+    let mut d = dev();
+    assert_eq!(
+        attach_kind(&mut d, 1, DriverKind::Tmc5160, 1),
+        Err(DriverError::BadAddress)
+    );
+    assert_eq!(attach_kind(&mut d, 1, DriverKind::Tmc5160, 0), Ok(()));
+    assert_eq!(
+        info(&mut d, 1),
+        Ok(DriverInfo {
+            kind: DriverKind::Tmc5160,
+            address: 0,
+            configured: false
+        })
+    );
+    assert_eq!(enable(&mut d, 1, true), Err(EnableError::NotConfigured));
+    let (r, job) = reg_on(&mut d, 1, Some(0x0A));
+    assert_eq!(r, Ok(0x0A));
+    let job = job.unwrap();
+    assert!(job.socket && job.driver.kind.spi());
+    assert_eq!(
+        job.spi_op(),
+        tmc_spi::Op::Write {
+            reg: 0,
+            value: 0x0A
+        }
+    );
+    assert_eq!(set_configured(&mut d, 1, true), Ok(()));
+    assert_eq!(enable(&mut d, 1, true).map(|a| a.enabled), Ok(true));
+    // Another kind on an enabled motor: refused; released: restarts
+    // unconfigured.
+    assert_eq!(attach(&mut d, 1, 0), Err(DriverError::MotorActive));
+    assert_eq!(enable(&mut d, 1, false).map(|a| a.enabled), Ok(false));
+    assert_eq!(attach(&mut d, 1, 0), Ok(()));
+    assert_eq!(info(&mut d, 1).map(|i| i.kind), Ok(DriverKind::Tmc2209));
+    assert_eq!(enable(&mut d, 1, true), Err(EnableError::NotConfigured));
+    // A socket line without an SPI bus takes UART modules only.
+    let mut d = Device::new(
+        Mock {
+            no_spi: true,
+            ..Mock::default()
+        },
+        cfg(),
+    );
+    assert_eq!(
+        attach_kind(&mut d, 1, DriverKind::Tmc5160, 0),
+        Err(DriverError::NoBus)
+    );
+    assert_eq!(attach(&mut d, 1, 0), Ok(()));
+}
+
+/// TMC5160 retune set: current and chopper registers on an enabled idle
+/// motor; GLOBALSCALER, protection, gate drive, OTP and the motion
+/// controller refused.
+#[test]
+fn tmc5160_retune_registers() {
+    let mut d = dev();
+    assert_eq!(attach_kind(&mut d, 1, DriverKind::Tmc5160, 0), Ok(()));
+    let (r, _) = reg_on(&mut d, 1, Some(1));
+    assert_eq!(r, Ok(1));
+    assert_eq!(set_configured(&mut d, 1, true), Ok(()));
+    assert_eq!(enable(&mut d, 1, true).map(|a| a.enabled), Ok(true));
+    for reg in 0u8..=0x7F {
+        let mut o = out();
+        send(
+            &mut d,
+            &mut o,
+            DriverRegEp::REQ_ID,
+            6,
+            &DriverReg {
+                motor: 1,
+                reg,
+                write: Some(0),
+            },
+        );
+        let allowed = [0x00, 0x01, 0x10, 0x11, 0x13, 0x14, 0x15, 0x6C, 0x6D, 0x70].contains(&reg);
+        if let Some(j) = d.take_driver_job() {
+            assert!(allowed, "reg {reg:#x} accepted");
+            d.finish_driver_job(Ok(0), &mut o);
+            assert_eq!(o.one::<DriverRegResult>(DriverRegEp::RESP_ID).1, Ok(0));
+            assert_eq!(j.reg, reg);
+        } else {
+            assert!(!allowed, "reg {reg:#x} refused");
+            assert_eq!(
+                o.one::<DriverRegResult>(DriverRegEp::RESP_ID).1,
+                Err(DriverError::MotorActive)
+            );
+        }
+    }
+    // Still configured and enabled after the retunes.
+    assert_eq!(info(&mut d, 1).map(|i| i.configured), Ok(true));
 }
 
 /// Socket jobs follow the board-bus rules alone (ksk-exc3: the line is

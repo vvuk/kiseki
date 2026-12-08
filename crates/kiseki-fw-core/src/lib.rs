@@ -94,6 +94,7 @@ mod ring;
 pub mod shared;
 pub mod thermal;
 pub use thermal::Thermal;
+pub mod tmc_spi;
 pub mod tmc_uart;
 pub use accel::{AccelJob, AccelPort, AccelRun, Accelerometers, MAX_ACCELS};
 pub use ctx::{LinkCtx, MotionCtx, TickDone};
@@ -370,6 +371,13 @@ pub trait StepOutput {
     fn comm_line(&self, _motor: u8) -> bool {
         false
     }
+    /// Whether `motor`'s socket line can also serve as the chip select of
+    /// an SPI module (`kiseki/driver/attach` with an SPI kind): the board
+    /// code has an SPI bus for the sockets. Only consulted when
+    /// [`StepOutput::comm_line`] is `true`. Default: no.
+    fn comm_spi(&self, _motor: u8) -> bool {
+        false
+    }
     /// Whether this image drives `motor` (< `M`). `false`: an inert slot
     /// (`KISEKI_UNUSED_MOTORS`): the index keeps its place, fw-core never
     /// enables, steps or addresses it and refuses every motor request to
@@ -397,6 +405,17 @@ pub struct DriverJob {
 }
 
 impl DriverJob {
+    /// As a [`tmc_spi::Op`] (SPI chips, [`kiseki_proto::DriverKind::spi`]).
+    pub fn spi_op(&self) -> tmc_spi::Op {
+        match self.write {
+            Some(value) => tmc_spi::Op::Write {
+                reg: self.reg,
+                value,
+            },
+            None => tmc_spi::Op::Read { reg: self.reg },
+        }
+    }
+
     /// As a [`tmc_uart::Op`].
     pub fn op(&self) -> tmc_uart::Op {
         match self.write {

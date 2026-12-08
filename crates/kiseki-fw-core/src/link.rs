@@ -1187,6 +1187,20 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 reg,
                 0x00 | 0x01 | 0x10 | 0x11 | 0x13 | 0x14 | 0x40 | 0x42 | 0x6C | 0x70
             ),
+            // GCONF, GSTAT, IHOLD_IRUN, TPOWERDOWN, TPWMTHRS, TCOOLTHRS,
+            // THIGH, CHOPCONF, COOLCONF, PWMCONF (TMC5160 datasheet Rev.
+            // 1.17 pp. 32-38, 51-56): the TMC2209's set carried over (the
+            // 2026-12-06 decision was made for the TMC2209). Left out:
+            // GLOBALSCALER (0 is full scale and 1..31 "not allowed for
+            // operation", p. 36, and nothing on the host retunes a TMC5160
+            // yet: a raw write on an energised motor could jump it to full
+            // scale), OTP_PROG, FACTORY_CONF, SHORT_CONF and DRV_CONF
+            // (protection and gate drive), the motion controller (0x20..),
+            // DCCTRL and the read-only registers.
+            DriverKind::Tmc5160 => matches!(
+                reg,
+                0x00 | 0x01 | 0x10 | 0x11 | 0x13 | 0x14 | 0x15 | 0x6C | 0x6D | 0x70
+            ),
         }
     }
 
@@ -1221,13 +1235,10 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         if hal.driver(r.motor).is_some() {
             return Err(DriverError::BoardDriver);
         }
-        if !hal.comm_line(r.motor) {
+        if !hal.comm_line(r.motor) || (r.kind.spi() && !hal.comm_spi(r.motor)) {
             return Err(DriverError::NoBus);
         }
-        let max = match r.kind {
-            DriverKind::Tmc2209 => 3,
-        };
-        if r.address > max {
+        if r.address > r.kind.max_address() {
             return Err(DriverError::BadAddress);
         }
         if self.driver_job.is_some_and(|j| j.job.motor == r.motor) {

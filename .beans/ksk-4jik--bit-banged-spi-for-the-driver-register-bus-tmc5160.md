@@ -1,10 +1,11 @@
 ---
 # ksk-4jik
 title: Bit-banged SPI for the driver register bus (TMC5160 on non-SPI pins)
-status: todo
+status: in-progress
 type: feature
+priority: normal
 created_at: 2026-12-08T19:20:45Z
-updated_at: 2026-12-08T19:20:45Z
+updated_at: 2026-12-08T19:34:13Z
 ---
 
 A software (bit-banged) SPI master for the driver register bus, for boards that wire SPI stepper drivers to pins that are not a hardware SPI set.
