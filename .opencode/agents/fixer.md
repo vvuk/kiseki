@@ -1,6 +1,6 @@
 ---
 name: fixer
-description: "Acts on a review findings file for an existing branch: reproduce, fix, add the regression test, report per finding. Default deepseek-flash-latest for straightforward rounds; the coordinator passes model deepseek-pro-latest for safety-critical findings or ones that need design."
+description: "Acts on a review findings file for an existing branch: reproduce, fix, add the regression test, report per finding. Default claude-agent/sonnet for straightforward rounds; the coordinator passes model claude-agent/opus for safety-critical findings or ones that need design."
 model: claude-agent/opus
 mode: subagent
 ---

@@ -1,6 +1,6 @@
 ---
 name: implementer
-description: "Builds one feature or change end to end in its own jj workspace: code, tests, docs, beans, and its own green checks. Use for new capability and for safety-critical building. Use model deepseek-flash-latest instead for mechanical ports."
+description: "Builds one feature or change end to end in its own jj workspace: code, tests, docs, beans, and its own green checks. Use for new capability and for safety-critical building. Use model claude-agent/sonnet instead for mechanical ports."
 model: claude-agent/opus
 mode: subagent
 ---
