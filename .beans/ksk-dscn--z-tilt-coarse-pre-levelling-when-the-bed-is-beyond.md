@@ -1,11 +1,11 @@
 ---
 # ksk-dscn
 title: 'Z tilt: coarse steps for beds needing more than max-correction within the limits (both probe kinds)'
-status: in-progress
+status: completed
 type: feature
 priority: normal
 created_at: 2026-12-07T02:02:41Z
-updated_at: 2026-12-07T22:28:04Z
+updated_at: 2026-12-08T00:28:46Z
 parent: ksk-ppoi
 blocked_by:
     - ksk-qu3e
@@ -50,3 +50,7 @@ not chosen, decision 1 (a)).
 - [x] Too few usable heights for a plane (fewer than three non-collinear): refuse as today.
 - [x] Whether the switch probe gets an equivalent (a descent that hits its floor gives a bound too).
 - [x] (proposal sections 2, 3, 9, 10) Simulator tests: beds beyond the window on the near side, the far side, both; mis-declared pivots during the coarse step.
+
+## Summary of Changes
+
+Design (docs/ztilt-coarse-level-proposal.md, decided by the user 2026-12-07, decisions.md 'Probing') and slice 1 (ksk-kejx) built on the simulator: Z tilt coarse steps for a need over max-correction within max-total-correction and max-skew, both probe kinds, on by default (coarse #false). Every cap in the coarse phase, the step limit included, undoes the steps with Z homed. Hardware: hwtest 313 (ksk-er81) and 314 (ksk-ndsg) on the Trident. The eddy survey (ksk-zfc3, deferred) moved to ksk-ppoi; follow-ups ksk-xv46, ksk-2o7c (drafts).
