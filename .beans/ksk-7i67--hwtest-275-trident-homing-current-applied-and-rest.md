@@ -1,11 +1,11 @@
 ---
 # ksk-7i67
 title: 'hwtest 275: Trident: homing current applied and restored on the belt drivers'
-status: todo
+status: completed
 type: task
 priority: normal
 created_at: 2026-12-06T07:32:34Z
-updated_at: 2026-12-06T18:59:37Z
+updated_at: 2026-12-08T03:56:28Z
 parent: ksk-2l99
 blocked_by:
     - ksk-kd6v
@@ -39,3 +39,14 @@ Not run.
 ## Result 2026-12-06 (coordinator, main 81afe167): baseline only
 
 Step 1 (released, daemon stopped): M1/M2 CS_ACTUAL 6, CHOPCONF 0x03010005, vsense 0. Steps 2-4 not done: the session ended in the hub reset (ksk-g0ot), during which the homing current restore itself failed on both belt motors (link lost; the machine faulted as designed). Raw: ~/proj/kiseki-docs/bench-results/RESULTS-trident-sensorless-1.md (part 2).
+
+## Result 2026-12-07 19:55 (coordinator, host main b67df8be, firmware 56f5e696 = Manta a01fda16e08d4444, kernel 6.12.25): PASSED (registers)
+
+Config `tune-trident` (the repo config, X/Y `threshold=100 current=0.4`). One run of each step, as the user asked.
+- Step 2: `home x` completed (X 240.000).
+- Step 3: daemon stopped after the homing: motors 0 and 1 CS_ACTUAL 6, CHOPCONF 0x03010005 (vsense 0), GSTAT 0: run current restored.
+- Step 4: `home y`, `kiseki-cli abort` 2 s into the approach: the machine faulted as designed ("homing Y: triggered move failed: aborted; all devices halted"); `recover`, `enable`, daemon stopped: motors 0 and 1 CS_ACTUAL 6, CHOPCONF 0x03010005 (vsense 0), GSTAT 0.
+- Not measured: the motor-supply current (no meter used); step 5 skipped (the device cannot be read while the daemon holds it).
+- Caveat: step 4 reads after `recover` and `enable`, as the steps say; if bring-up rewrites the run current on recover, this step shows the recovered state, not the restore on the abort path itself.
+- "open load true" appeared on one motor at standstill in each reading (motor 0 then motor 1): the open-load flags are only meaningful while moving, so this is not a fault.
+Raw: ~/proj/kiseki-docs/bench-results/trident-sensorless-1/104-hw275-homex.txt, 106-hw275-abort.txt.
