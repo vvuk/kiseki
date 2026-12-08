@@ -1,11 +1,11 @@
 ---
 # ksk-g0ot
 title: 'bigfoot: dwc2 hub reset (clear tt error -71) when two full-speed devices are polled every 10 ms'
-status: in-progress
+status: completed
 type: bug
 priority: critical
 created_at: 2026-12-06T18:23:00Z
-updated_at: 2026-12-07T23:07:29Z
+updated_at: 2026-12-08T01:15:25Z
 ---
 
 ksk-23tv diagnosis: sampling the Manta (cdc_acm) and the CAN adapter (gs_usb) at once every 10 ms gave 822 'clear tt ... error -71' kernel messages in 7 s, then the FE1.1S hub reset and all three full-speed devices re-enumerated. 100 ms with both, one device down to 2 ms, and the idle daemon were clean. Unknown whether streaming to both devices at print rates triggers it: measure under a realistic two-device stream (a print in air) before trusting long prints on the Trident. Raw: ~/proj/kiseki-docs/bench-results/RESULTS-ksk-23tv.md
@@ -106,3 +106,14 @@ Daemon stopped, motors off, `kiseki-device clock` loops on the Manta (USB) and t
 ## 2026-12-07 16:49-16:59: kernel 6.12.25: the 10-minute no-motion test is clean
 
 The user installed linux-image-6.12.25+rpt-rpi-2712 (close to the previous stack's 6.12.20); booted via `kernel=kernel-6.12.25.img` and `initramfs initramfs-6.12.25 followkernel` in config.txt's [cm5] section (backup config.txt.bak-20261207). Still dwc2 (the bus number is 5 now, probe order only). Same test that stormed after 340 s on 6.18.65: Manta and CAN clock loops at once for 600 s, no motion, no capture: 1884 + 1167 runs, 0 failed, no clear tt. One run: points at a dwc2/hub regression between 6.12.25 and 6.12.119 (storms on 6.12.119 and 6.18.65), not yet proven. Next: the motion tests that stormed fastest (Manta-only + CAN loop + stall runs; full config stall runs). Raw: ~/proj/kiseki-docs/bench-results/trident-sensorless-1/96-nomotion-10min-6.12.25.txt.
+
+## Resolved 2026-12-07 17:15: host kernel regression; bigfoot pinned to 6.12.25
+
+On 6.12.25, all three tests that stormed on 6.12.119/6.18.65 are clean, no capture:
+- 10 min of two-device polling without motion (stormed at 340 s on 6.18.65): 3051 runs, 0 failed.
+- Manta-only + CAN clock loop (about 540 frames/s) + 90 stalls, 418 s (stormed in 11 s to 3 min): 0 failed, no clear tt.
+- Full config (toolhead session over the candleLight) + 90 stalls (stormed after 15-58 stalls): no clear tt.
+
+Cause: a regression in the host's dwc2/hub split-transaction handling between 6.12.25 and 6.12.119 (the previous stack ran 6.12.20). Our traffic only sets the rate. The J-Link, the adapter's firmware, cable and ground were coincidental (each change landed on runs that stormed anyway); the adapter's ground wire stays, as correct wiring.
+
+Pin: config.txt [cm5] `kernel=kernel-6.12.25.img` + `initramfs initramfs-6.12.25 followkernel` (copies in /boot/firmware, untouched by kernel package updates; backup config.txt.bak-20261207); linux-image-6.12.25+rpt-rpi-2712 is marked manually installed, so autoremove keeps its modules. Later kernels keep installing but do not boot. Follow-up: ksk bean for bisecting and reporting upstream. The traffic slices (ksk-hfcm) are not needed for this bug. Raw: ~/proj/kiseki-docs/bench-results/trident-sensorless-1/96, 98, 100.
