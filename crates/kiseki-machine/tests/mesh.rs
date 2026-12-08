@@ -43,7 +43,8 @@ fn trident(test: &str, edit: impl Fn(String) -> String) -> PrinterConfig {
 fn offset_probe(t: String) -> String {
     let edits = [
         ("    probe-offset x=0 y=0\n", "    probe-offset x=0 y=25\n"),
-        ("    position-min -2.5\n", "    position-min 0\n"),
+        ("    position-min -0.5\n", "    position-min 0\n"),
+        ("        position -0.2\n", "        position 0\n"),
         (
             "        xy-position 150 100\n",
             "        xy-position 150 150\n",

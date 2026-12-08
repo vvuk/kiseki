@@ -487,10 +487,13 @@ fn z_tilt_clearance_unchanged_for_the_switch_probe() {
         "probing { speed 200; lift 3; probe-speed 5; samples 3; sample-retract 2; sample-tolerance 0.02; }",
     ));
     assert!(
-        e.contains("z-tilt: probing lift 3 is only 3 mm above the trigger position 0, less than the largest racking 4"),
+        e.contains("z-tilt: probing lift 3 is only 3.2 mm above the trigger position -0.2, less than the largest racking 4"),
         "{e}"
     );
-    assert!(e.contains("raise `probing { lift }` to at least 5"), "{e}");
+    assert!(
+        e.contains("raise `probing { lift }` to at least 4.8"),
+        "{e}"
+    );
     assert!(!e.contains("guard"), "{e}");
     PrinterConfig::load(root().join(TRIDENT), &opts()).unwrap();
 }

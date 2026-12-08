@@ -216,12 +216,12 @@ fn swapped_pivots_diverge_and_are_undone() {
 fn no_trigger_within_the_travel_bound() {
     let cfg = trident("notrig", |t| t);
     // The rear point's bed 3.5 mm lower than at the homing point: beyond
-    // the descent bound (trigger position - max-correction - 0.5 = -2.5).
+    // the descent bound (trigger position - max-correction - 0.5 = -2.7).
     let (m, sim) = up(&cfg, &tilted([0.0, 0.0, 0.025], 0.0));
     let (r, _) = run(&m);
     let s = r.unwrap_err().to_string();
     println!("{s}");
-    assert!(s.contains("did not trigger within 7.50 mm"), "{s}");
+    assert!(s.contains("did not trigger within 7.70 mm"), "{s}");
     assert!(s.contains("bed moved back to Z5"), "{s}");
     assert!(s.contains("nothing was corrected, Z stays homed"), "{s}");
     assert_eq!(m.homed(), [true, true, true]);

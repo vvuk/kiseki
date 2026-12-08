@@ -18,9 +18,10 @@
 //   kiseki-printer --config configs/printers/trident-manta-ebb36.kdl --sim   (daemon; `kiseki-cli console`)
 //   kiseki-printer --config configs/printers/trident-manta-ebb36.kdl --sim run configs/printers/test-print.gcode
 //
-// NOTHING here has run on hardware with Kiseki. SAFETY: Z = 0 after homing
-// means "the probe triggered", NOT "nozzle on the bed". Check the trigger
-// height (homing `position` of the z axis) BEFORE any print. BEFORE THE
+// NOTHING here has run on hardware with Kiseki. SAFETY: the Z probe is a
+// nozzle contact probe; Z = 0 after homing means "nozzle on the bed" only if
+// the homing `position` of the z axis (the Z at which the switch fires,
+// below the touch) is right. Check it BEFORE any print. BEFORE THE
 // FIRST REAL RUN, VERIFY every value marked VERIFY (endstop polarity with
 // `machine "endstops"`, directions by a short jog, thermistor readings).
 //
@@ -193,25 +194,23 @@ axis "y" {
     }
 }
 axis "z" {
-    // VERIFY together with the homing `position` below: the owner's -2.5
-    // pairs with their measured trigger height; with `position 0` G-code
-    // may drive the nozzle 2.5 mm below the trigger point until hwtest 134
-    // measures it.
-    position-min -2.5
+    // Z 0 is the nozzle touching the bed; a little room below it for a
+    // negative Z adjustment. Must stay at or below the homing `position`.
+    position-min -0.5
     position-max 250
     max-velocity 15
     max-accel 350
     // Z homes on the toolhead's probe: the EBB36 endstop input PB6 (10K
     // pull-up on the board), high when triggered.
     endstop "tool:ENDSTOP-PB6" trigger="high"
-    // The probe sits at the nozzle.
+    // Nozzle contact probe: the nozzle is the probe.
     probe-offset x=0 y=0
     homing {
         direction "min"
-        // VERIFY: the nozzle height when the probe triggers (paper test).
-        // The owner's previous setup measured the trigger about 0.27 mm
-        // from the touch; 0 here until measured with Kiseki.
-        position 0
+        // The switch fires shortly after the nozzle touches the bed: about
+        // 0.2 mm of travel past the touch, so Z = -0.2 at the trigger and
+        // Z 0 is the touch. VERIFY with a paper test (hardware test 134).
+        position -0.2
         speed 5
         second-speed 2
         retract 3

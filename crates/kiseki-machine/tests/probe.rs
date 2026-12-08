@@ -139,7 +139,10 @@ fn switch_probe_at_a_nonzero_homing_position() {
     for pos in ["0.8", "-0.4"] {
         let t = text("trident-manta-ebb36.kdl");
         let edited = t
-            .replace("        position 0\n", &format!("        position {pos}\n"))
+            .replace(
+                "        position -0.2\n",
+                &format!("        position {pos}\n"),
+            )
             .replacen("    lift 5 ", "    lift 6 ", 1);
         assert_eq!(edited.matches(&format!("position {pos}\n")).count(), 1);
         assert!(edited.contains("    lift 6 "));

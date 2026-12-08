@@ -520,7 +520,8 @@ fn the_measuring_note_names_the_grown_grid() {
     // homing point off the bed's front edge.
     for (from, to) in [
         ("    probe-offset x=0 y=0\n", "    probe-offset x=0 y=25\n"),
-        ("    position-min -2.5\n", "    position-min 0\n"),
+        ("    position-min -0.5\n", "    position-min 0\n"),
+        ("        position -0.2\n", "        position 0\n"),
         (
             "        xy-position 150 100\n",
             "        xy-position 150 -50\n",
