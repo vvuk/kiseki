@@ -90,3 +90,7 @@ The user replaced the adapter's USB cable (the old one long and coiled under the
 ## 2026-12-07 15:51-15:57: plain moves (no homing switch, no stall) with CAN traffic: storms too
 
 Manta-only config, X/Y homed before the CAN loop started, then G0 moves across the bed at 150 mm/s in SpreadCycle at run current (9 moves + M400 per batch), with the `kiseki-device --can` clock loop (about 540 CAN frames/s): storm during batch 27 at 15:57:14, after 320 s (with stall runs: 90-103 s). The homing current switch, StealthChop and the stall impact are not needed; motion plus traffic through the candleLight is. Not the J-Link, the adapter's firmware, nor its cable and routing. Raw: ~/proj/kiseki-docs/bench-results/trident-sensorless-1/92-freemoves-cantraffic.txt.
+
+## 2026-12-07 16:14-16:17: adapter GND wired to common ground: still storms
+
+The user wired the UCAN's CAN-side GND to the common (24 V negative) ground the toolheads use; before, the adapter's only ground was through USB. Termination checked correct. Same test (Manta-only, CAN clock loop, homing, stall runs, no capture), after a power cycle: storm at 16:17:23 during the return move of X #8 in the second run (about 38 stalls, about 3 min). The missing CAN ground was not the cause (the wire stays). Raw: ~/proj/kiseki-docs/bench-results/trident-sensorless-1/94-gnd-rep1.txt.
