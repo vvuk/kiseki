@@ -666,3 +666,49 @@ fn a_panic_in_any_oneshot_thread_halts_and_exits_70() {
         );
     }
 }
+
+/// `check` refuses what every real start refuses before opening anything
+/// (a `bridge` node while no firmware has the bridge); `--sim` takes it.
+#[test]
+fn check_reports_what_a_real_start_refuses() {
+    let (tmp, rt) = (Dir::new("tmp"), Dir::new("rt"));
+    let kdl = std::fs::read_to_string(root().join("configs/printers/trident-manta-ebb36.kdl"))
+        .unwrap()
+        .replacen(
+            "    link \"usb\" id=\"trident-manta\"\n",
+            "    link \"usb\" id=\"trident-manta\"\n    bridge \"can\" interface=\"can0\"\n",
+            1,
+        );
+    assert!(kdl.contains("bridge \"can\""));
+    let cfgp = tmp.0.join("bridged.kdl");
+    std::fs::write(&cfgp, kdl).unwrap();
+    let boards = root().join("configs/boards");
+    let dirs = root().join("configs/printers");
+    let with = |extra: &[&str]| {
+        let mut args = vec![
+            "--board-dir",
+            boards.to_str().unwrap(),
+            "--include-dir",
+            dirs.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        let mut c = cmd_with(&cfgp, &tmp, &rt, &args);
+        finish(Proc::new(&mut c), 60)
+    };
+    let o = with(&["check"]);
+    if kiseki_config::firmware_options::CAN_BRIDGE_FIRMWARE {
+        assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    } else {
+        assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            err.contains("device `main`")
+                && err.contains("not built yet")
+                && err.contains("a real start refuses it"),
+            "{}",
+            text(&o)
+        );
+    }
+    let o = with(&["--sim", "check"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+}

@@ -67,6 +67,7 @@ option_keys! {
     DeviceId, "KISEKI_DEVICE_ID", "device-id", false;
     DeviceIdSuffix, "KISEKI_DEVICE_ID_SUFFIX", "device-id-suffix", false;
     CanBitrate, "KISEKI_CAN_BITRATE", "can-bitrate", false;
+    CanBridge, "KISEKI_CAN_BRIDGE", "can-bridge", false;
     EddyProbe, "KISEKI_EDDY_PROBE", "eddy-probe", false;
     Accelerometer, "KISEKI_ACCELEROMETER", "accelerometer", false;
     Watchdog, "KISEKI_WATCHDOG", "watchdog", false;

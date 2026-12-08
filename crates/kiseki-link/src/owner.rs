@@ -79,16 +79,137 @@ pub const USB_BY_ID_DIR: &str = "/dev/serial/by-id";
 /// Name prefix udev gives a Kiseki device (manufacturer `Kiseki`, product
 /// `Kiseki device`, then the serial number = device id).
 pub const USB_NAME_PREFIX: &str = "usb-Kiseki_Kiseki_device_";
-/// Suffix of the CDC-ACM interface.
+/// Suffix of the CDC-ACM interface of an image without a CAN bridge (the
+/// CDC interfaces come first).
 pub const USB_NAME_SUFFIX: &str = "-if00";
+/// Suffix of the CDC-ACM interface of a CAN bridge image: its gs_usb
+/// interface is interface 0, the CDC interfaces follow
+/// (`docs/can-bridge-proposal.md`, user decision 2026-12-08).
+pub const USB_NAME_SUFFIX_BRIDGE: &str = "-if01";
+/// Every suffix a Kiseki device's tty can have.
+pub const USB_NAME_SUFFIXES: &[&str] = &[USB_NAME_SUFFIX, USB_NAME_SUFFIX_BRIDGE];
+/// The USB manufacturer string of every Kiseki image.
+pub const USB_MANUFACTURER: &str = "Kiseki";
 
 /// The device id in a `/dev/serial/by-id` entry name, if it is a Kiseki
 /// device. The one mapping from a USB name to a device id: the by-id
 /// lookup and the identity of a node ([`usb_ids_of_node`]) both use it.
+/// Both tty suffixes count ([`USB_NAME_SUFFIXES`]): `-if00` for a plain
+/// image, `-if01` for a CAN bridge image. Nothing here looks at the USB
+/// VID:PID (bridge images present another one).
 pub fn usb_id_of(name: &str) -> Option<&str> {
-    name.strip_prefix(USB_NAME_PREFIX)?
-        .strip_suffix(USB_NAME_SUFFIX)
+    let rest = name.strip_prefix(USB_NAME_PREFIX)?;
+    USB_NAME_SUFFIXES
+        .iter()
+        .find_map(|s| rest.strip_suffix(s))
         .filter(|s| !s.is_empty())
+}
+
+/// A network interface as sysfs shows it, for the CAN bridge check
+/// ([`net_interface`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NetInterface {
+    /// `/sys/class/net/<if>` exists.
+    pub present: bool,
+    /// Administratively up (`IFF_UP` in its `flags`).
+    pub up: bool,
+    /// The USB device the interface belongs to (`None`: no USB device
+    /// behind it: a `vcan`, a SPI controller, or absent).
+    pub usb: Option<UsbStrings>,
+}
+
+/// The strings of a USB device (sysfs attributes; empty when absent).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UsbStrings {
+    /// `manufacturer`.
+    pub manufacturer: String,
+    /// `product`.
+    pub product: String,
+    /// `serial` (a Kiseki device's id).
+    pub serial: String,
+}
+
+impl UsbStrings {
+    /// The Kiseki device id, if the manufacturer is Kiseki's.
+    pub fn kiseki_id(&self) -> Option<&str> {
+        (self.manufacturer == USB_MANUFACTURER && !self.serial.is_empty())
+            .then_some(self.serial.as_str())
+    }
+}
+
+impl std::fmt::Display for UsbStrings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = |v: &str| {
+            if v.is_empty() {
+                "(none)".to_string()
+            } else {
+                format!("`{v}`")
+            }
+        };
+        write!(
+            f,
+            "manufacturer {}, product {}, serial {}",
+            s(&self.manufacturer),
+            s(&self.product),
+            s(&self.serial)
+        )
+    }
+}
+
+/// Network interface `iface` from `<sys>/class/net/<iface>`: whether it
+/// exists and is up, and the strings of the USB device it belongs to (the
+/// first ancestor of `<iface>/device` with an `idVendor`: for a gs_usb
+/// interface the USB device whose interface 0 it is). Nothing is opened but
+/// sysfs attribute files; the VID:PID is not read.
+pub fn net_interface(sys: &Path, iface: &str) -> NetInterface {
+    if iface.is_empty() || iface.contains('/') || iface == "." || iface == ".." {
+        return NetInterface::default();
+    }
+    let dir = sys.join("class/net").join(iface);
+    if !dir.exists() {
+        return NetInterface::default();
+    }
+    let up = attr(&dir, "flags")
+        .and_then(|f| u64::from_str_radix(f.trim_start_matches("0x"), 16).ok())
+        .is_some_and(|f| f & 0x1 != 0);
+    let usb = std::fs::canonicalize(dir.join("device"))
+        .ok()
+        .and_then(|d| {
+            let root = std::fs::canonicalize(sys).ok()?;
+            d.ancestors()
+                .take_while(|a| a.starts_with(&root) && *a != root)
+                .find(|a| a.join("idVendor").is_file())
+                .map(Path::to_path_buf)
+        })
+        .map(|d| UsbStrings {
+            manufacturer: attr(&d, "manufacturer").unwrap_or_default(),
+            product: attr(&d, "product").unwrap_or_default(),
+            serial: attr(&d, "serial").unwrap_or_default(),
+        });
+    NetInterface {
+        present: true,
+        up,
+        usb,
+    }
+}
+
+/// Every network interface under `<sys>/class/net` whose USB device is a
+/// Kiseki device (manufacturer `Kiseki`): (interface, device id, up),
+/// sorted by interface. The CAN bridges of `kiseki-device devices`.
+pub fn kiseki_net_interfaces(sys: &Path) -> Vec<(String, String, bool)> {
+    let mut v: Vec<(String, String, bool)> = std::fs::read_dir(sys.join("class/net"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let n = net_interface(sys, &name);
+            let id = n.usb.as_ref()?.kiseki_id()?.to_string();
+            Some((name, id, n.up))
+        })
+        .collect();
+    v.sort();
+    v
 }
 
 /// Why a device could not be claimed.
@@ -1824,5 +1945,94 @@ mod tests {
         std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o770)).unwrap();
         let e = claim("dev", &d.join("x.lock")).unwrap_err().to_string();
         assert!(e.contains("sticky"), "{e}");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod bridge_tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("kiseki-owner-br-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn both_tty_suffixes_map_to_the_id() {
+        assert_eq!(
+            usb_id_of("usb-Kiseki_Kiseki_device_manta-if00"),
+            Some("manta")
+        );
+        assert_eq!(
+            usb_id_of("usb-Kiseki_Kiseki_device_manta-if01"),
+            Some("manta")
+        );
+        assert_eq!(usb_id_of("usb-Kiseki_Kiseki_device_manta-if02"), None);
+        assert_eq!(usb_id_of("usb-Kiseki_Kiseki_device_-if01"), None);
+        assert_eq!(usb_id_of("usb-Other_x_manta-if01"), None);
+    }
+
+    /// A fake sysfs: a USB device `1-1.4` with strings, its interface 0
+    /// carrying network interface `iface` with `flags`, and a `vcan0`
+    /// without a device.
+    fn fake_net(d: &Path, manufacturer: &str, serial: &str, iface: &str, flags: &str) -> PathBuf {
+        let sys = d.join("sys");
+        let dev = sys.join("devices/pci0000:00/usb1/1-1/1-1.4");
+        let net = dev.join("1-1.4:1.0/net").join(iface);
+        std::fs::create_dir_all(&net).unwrap();
+        std::fs::write(dev.join("idVendor"), "1d50\n").unwrap();
+        std::fs::write(dev.join("manufacturer"), format!("{manufacturer}\n")).unwrap();
+        std::fs::write(dev.join("product"), "Kiseki device\n").unwrap();
+        std::fs::write(dev.join("serial"), format!("{serial}\n")).unwrap();
+        std::fs::write(net.join("flags"), format!("{flags}\n")).unwrap();
+        std::os::unix::fs::symlink("../../../1-1.4:1.0", net.join("device")).unwrap();
+        let class = sys.join("class/net");
+        std::fs::create_dir_all(&class).unwrap();
+        std::os::unix::fs::symlink(
+            format!("../../devices/pci0000:00/usb1/1-1/1-1.4/1-1.4:1.0/net/{iface}"),
+            class.join(iface),
+        )
+        .unwrap();
+        let vcan = sys.join("devices/virtual/net/vcan0");
+        std::fs::create_dir_all(&vcan).unwrap();
+        std::fs::write(vcan.join("flags"), "0xc1\n").unwrap();
+        std::os::unix::fs::symlink("../../devices/virtual/net/vcan0", class.join("vcan0")).unwrap();
+        sys
+    }
+
+    #[test]
+    fn a_can_interface_and_the_strings_of_its_usb_device() {
+        let d = tmp("net");
+        let sys = fake_net(&d, "Kiseki", "trident-manta", "can0", "0xc1");
+        let n = net_interface(&sys, "can0");
+        assert!(n.present && n.up, "{n:?}");
+        let usb = n.usb.unwrap();
+        assert_eq!(usb.kiseki_id(), Some("trident-manta"));
+        assert_eq!(usb.product, "Kiseki device");
+        // No USB device behind it.
+        let v = net_interface(&sys, "vcan0");
+        assert!(v.present && v.up && v.usb.is_none(), "{v:?}");
+        // Absent, and names that are not one interface.
+        for name in ["can1", "", "..", "../class"] {
+            assert_eq!(net_interface(&sys, name), NetInterface::default(), "{name}");
+        }
+        assert_eq!(
+            kiseki_net_interfaces(&sys),
+            [("can0".to_string(), "trident-manta".to_string(), true)]
+        );
+        // Down; another manufacturer (a candleLight with the same VID:PID).
+        let d2 = tmp("net-other");
+        let sys2 = fake_net(&d2, "bytewerk", "003C00435141", "can0", "0x1080");
+        let n2 = net_interface(&sys2, "can0");
+        assert!(n2.present && !n2.up);
+        let u = n2.usb.unwrap();
+        assert_eq!(u.kiseki_id(), None);
+        assert!(u.to_string().contains("manufacturer `bytewerk`"), "{u}");
+        assert!(kiseki_net_interfaces(&sys2).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&d2);
     }
 }

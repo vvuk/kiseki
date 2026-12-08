@@ -1452,6 +1452,38 @@ mod tests {
         assert!(hub.link_failed(1).is_none());
     }
 
+    /// A CAN link whose host interface vanishes (a USB CAN adapter or a
+    /// mainboard's CAN bridge reset: its raw sockets fail): the hub counts
+    /// it as link lost, the other links stay (docs/can-bridge-proposal.md,
+    /// "The daemon while `can0` is down or absent").
+    #[test]
+    fn a_vanished_can_interface_fails_the_link() {
+        use kiseki_link::canlink::CanLink;
+        use kiseki_link::membus::MemCanBus;
+        let mut hub = Hub::new();
+        let bus = MemCanBus::new(&kiseki_time::Clock::real(), 1);
+        let _device = bus.endpoint();
+        let l0 = hub
+            .attach(CanLink::new(bus.host_endpoint(), 0x100, 0x101))
+            .unwrap();
+        let (_l1, _d1, _, _) = fake(&mut hub, Duration::ZERO);
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(hub.link_failed(0).is_none());
+        bus.remove_interface();
+        let t0 = Instant::now();
+        while hub.link_failed(0).is_none() {
+            assert!(
+                t0.elapsed() < Duration::from_secs(2),
+                "failure not observed"
+            );
+            std::thread::sleep(Duration::from_micros(500));
+        }
+        let why = hub.link_failed(0).unwrap();
+        assert!(why.contains("Disconnected"), "{why}");
+        assert!(hub.link_failed(1).is_none());
+        drop(l0);
+    }
+
     #[test]
     fn the_client_inbox_is_bounded() {
         let mut hub = Hub::new();

@@ -14,6 +14,14 @@
 //! delivery hook ([`crate::vlink::VirtualIo`]). With a real clock frames
 //! are delivered at once.
 //!
+//! A host's network interface onto the bus can be taken away and given back
+//! ([`MemCanBus::remove_interface`], [`MemCanBus::restore_interface`]), as
+//! a USB CAN adapter's netdev vanishes when the adapter resets: every host
+//! endpoint ([`MemCanBus::host_endpoint`]) made before the removal fails
+//! from then on (as a raw socket bound to the old interface does), and a
+//! new one made while the interface is gone fails at once. Device
+//! endpoints keep the bus.
+//!
 //! Fault injection ([`MemCanBus::set_fault`]) decides per (frame, receiver)
 //! whether it arrives: loss as seen by one receiver, as with a receive
 //! overflow. Not modelled: arbitration order, bit timing, error frames.
@@ -35,10 +43,14 @@ pub type BusFault = Box<dyn FnMut(&CanFrame, u64, u64) -> bool + Send>;
 #[derive(Default)]
 struct Queue {
     frames: VecDeque<CanFrame>,
+    /// A host endpoint whose interface was removed: every read fails.
+    dead: bool,
 }
 
 struct Inbox {
     id: u64,
+    /// A host endpoint (fails when the interface is removed).
+    host: bool,
     q: Monitor<Queue>,
     hook: Mutex<Option<DeliveryHook>>,
     /// Latest due time (ns) scheduled to this inbox: keeps order.
@@ -64,6 +76,10 @@ struct Bus {
     jitter: Duration,
     rng: u64,
     fault: Option<BusFault>,
+    /// Generation of the host interface; bumped at every removal.
+    iface_gen: u64,
+    /// The host interface exists.
+    iface_present: bool,
 }
 
 struct Shared {
@@ -111,6 +127,8 @@ impl MemCanBus {
                 jitter: Duration::ZERO,
                 rng: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xCA4B,
                 fault: None,
+                iface_gen: 0,
+                iface_present: true,
             }),
         }))
     }
@@ -137,11 +155,76 @@ impl MemCanBus {
     /// Attach a new endpoint. It receives every frame sent after this call
     /// by any other endpoint.
     pub fn endpoint(&self) -> MemBusEnd {
+        self.attach(None)
+    }
+
+    /// Attach a new endpoint of the host's network interface: as
+    /// [`endpoint`](Self::endpoint), but it fails (`MemError::Disconnected`)
+    /// once the interface is removed, and at once if it is absent now.
+    pub fn host_endpoint(&self) -> MemBusEnd {
+        let g = {
+            let b = lock(&self.0.bus);
+            if b.iface_present {
+                b.iface_gen
+            } else {
+                // A generation that never matches: an endpoint made while
+                // the interface is gone never works.
+                b.iface_gen.wrapping_sub(1)
+            }
+        };
+        self.attach(Some(g))
+    }
+
+    /// The host's interface vanishes: every host endpoint fails from now
+    /// on, until [`restore_interface`](Self::restore_interface); those made
+    /// before stay failed (a new interface needs new sockets).
+    pub fn remove_interface(&self) {
+        let hosts: Vec<Arc<Inbox>> = {
+            let mut b = lock(&self.0.bus);
+            b.iface_present = false;
+            b.iface_gen = b.iface_gen.wrapping_add(1);
+            b.ends.iter().filter(|e| e.host).cloned().collect()
+        };
+        // Wake their readers now (a blocked read fails at once).
+        for e in hosts {
+            e.q.lock().dead = true;
+            e.q.notify_all();
+            let h = e.hook.lock().ok().and_then(|h| h.clone());
+            if let Some(h) = h {
+                h();
+            }
+        }
+    }
+
+    /// The host's interface is back (a new one): host endpoints made from
+    /// now on work.
+    pub fn restore_interface(&self) {
+        lock(&self.0.bus).iface_present = true;
+    }
+
+    /// Whether the host's interface exists.
+    pub fn interface_present(&self) -> bool {
+        lock(&self.0.bus).iface_present
+    }
+
+    /// Whether a host endpoint of generation `g` still works.
+    fn host_ok(&self, g: Option<u64>) -> bool {
+        match g {
+            None => true,
+            Some(g) => {
+                let b = lock(&self.0.bus);
+                b.iface_present && b.iface_gen == g
+            }
+        }
+    }
+
+    fn attach(&self, host: Option<u64>) -> MemBusEnd {
         let mut b = lock(&self.0.bus);
         let id = b.next;
         b.next += 1;
         let inbox = Arc::new(Inbox {
             id,
+            host: host.is_some(),
             q: Monitor::new(&self.0.clock, Queue::default()),
             hook: Mutex::new(None),
             last_due: Mutex::new(0),
@@ -151,10 +234,12 @@ impl MemCanBus {
             tx: MemBusTx {
                 bus: self.clone(),
                 id,
+                host,
             },
             rx: MemBusRx {
                 bus: self.clone(),
                 inbox,
+                host,
             },
         }
     }
@@ -225,12 +310,16 @@ pub struct MemBusEnd {
 pub struct MemBusTx {
     bus: MemCanBus,
     id: u64,
+    /// Interface generation of a host endpoint.
+    host: Option<u64>,
 }
 
 /// Receive half of a [`MemBusEnd`]. Dropping it leaves the bus.
 pub struct MemBusRx {
     bus: MemCanBus,
     inbox: Arc<Inbox>,
+    /// Interface generation of a host endpoint.
+    host: Option<u64>,
 }
 
 impl std::fmt::Debug for MemBusRx {
@@ -247,10 +336,34 @@ impl Drop for MemBusRx {
 
 impl MemBusRx {
     fn recv(&mut self, timeout: Duration) -> Result<Option<CanFrame>, MemError> {
+        if !self.bus.host_ok(self.host) {
+            return Err(MemError::Disconnected);
+        }
         if timeout.is_zero() {
             return Ok(self.inbox.q.lock().frames.pop_front());
         }
-        Ok(self.inbox.q.wait_timeout(timeout, |q| q.frames.pop_front()))
+        match self.inbox.q.wait_timeout(timeout, |q| {
+            if q.dead {
+                Some(None)
+            } else {
+                q.frames.pop_front().map(Some)
+            }
+        }) {
+            Some(None) => Err(MemError::Disconnected),
+            Some(Some(f)) => Ok(Some(f)),
+            None if !self.bus.host_ok(self.host) => Err(MemError::Disconnected),
+            None => Ok(None),
+        }
+    }
+}
+
+impl MemBusTx {
+    fn send(&self, f: &CanFrame) -> Result<(), TrySendError<MemError>> {
+        if !self.bus.host_ok(self.host) {
+            return Err(TrySendError::Io(MemError::Disconnected));
+        }
+        self.bus.send(self.id, f);
+        Ok(())
     }
 }
 
@@ -272,8 +385,7 @@ impl VirtualIo for MemBusEnd {
 impl CanFrameIo for MemBusEnd {
     type Error = MemError;
     fn try_send_frame(&mut self, f: &CanFrame) -> Result<(), TrySendError<MemError>> {
-        self.tx.bus.send(self.tx.id, f);
-        Ok(())
+        self.tx.send(f)
     }
     fn try_recv_frame(&mut self) -> Result<Option<CanFrame>, MemError> {
         self.rx.recv(Duration::ZERO)
@@ -289,8 +401,7 @@ impl BlockingCanIo for MemBusEnd {
 impl crate::canlink::CanFrameTx for MemBusTx {
     type Error = MemError;
     fn try_send_frame(&mut self, f: &CanFrame) -> Result<(), TrySendError<MemError>> {
-        self.bus.send(self.id, f);
-        Ok(())
+        self.send(f)
     }
 }
 
@@ -350,5 +461,68 @@ mod tests {
             None
         );
         assert_eq!(bus.frames(), 2);
+    }
+
+    #[test]
+    fn a_removed_interface_fails_its_host_endpoints_for_good() {
+        let clock = World::new(3);
+        let bus = MemCanBus::new(&clock, 1);
+        let mut dev = bus.endpoint();
+        let mut host = bus.host_endpoint();
+        let f = CanFrame::new(0x10, &[1]).unwrap();
+        host.try_send_frame(&f).unwrap();
+        assert_eq!(
+            dev.recv_frame_timeout(Duration::from_millis(1)).unwrap(),
+            Some(f)
+        );
+        bus.remove_interface();
+        assert!(!bus.interface_present());
+        assert!(matches!(
+            host.try_send_frame(&f),
+            Err(TrySendError::Io(MemError::Disconnected))
+        ));
+        assert!(matches!(host.try_recv_frame(), Err(MemError::Disconnected)));
+        assert!(matches!(
+            host.recv_frame_timeout(Duration::from_millis(5)),
+            Err(MemError::Disconnected)
+        ));
+        // A reader blocked when the interface goes is woken at once.
+        let mut blocked = bus.host_endpoint();
+        bus.restore_interface();
+        let mut blocked2 = bus.host_endpoint();
+        let b2 = bus.clone();
+        let t0 = clock.now();
+        let j = clock
+            .spawn("remover", move || {
+                kiseki_time::Clock::sleep(&b2.clock().clone(), Duration::from_millis(3));
+                b2.remove_interface();
+            })
+            .unwrap();
+        assert!(matches!(
+            blocked2.recv_frame_timeout(Duration::from_secs(10)),
+            Err(MemError::Disconnected)
+        ));
+        assert_eq!(clock.now() - t0, Duration::from_millis(3));
+        j.join().unwrap();
+        assert!(blocked.try_recv_frame().is_err());
+        // Made while it is gone: fails too, also after it is back.
+        let mut early = bus.host_endpoint();
+        assert!(early.try_recv_frame().is_err());
+        // Devices keep the bus.
+        let mut dev2 = bus.endpoint();
+        dev.try_send_frame(&f).unwrap();
+        assert_eq!(
+            dev2.recv_frame_timeout(Duration::from_millis(1)).unwrap(),
+            Some(f)
+        );
+        bus.restore_interface();
+        assert!(host.try_recv_frame().is_err(), "old sockets stay dead");
+        assert!(early.try_recv_frame().is_err());
+        let mut fresh = bus.host_endpoint();
+        fresh.try_send_frame(&f).unwrap();
+        assert_eq!(
+            dev.recv_frame_timeout(Duration::from_millis(1)).unwrap(),
+            Some(f)
+        );
     }
 }

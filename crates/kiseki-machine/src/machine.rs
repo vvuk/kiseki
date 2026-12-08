@@ -232,6 +232,15 @@ pub fn open_links_with(
             ),
         });
     }
+    // What the config describes but no firmware builds yet (a CAN bridge
+    // before its firmware exists): refused before anything is touched.
+    for d in &cfg.devices {
+        kiseki_config::firmware_options::refuse_unbuilt(d).map_err(|msg| MachineError::Open {
+            device: d.name.clone(),
+            link: d.link.transport.to_string(),
+            msg,
+        })?;
+    }
     // Every device's lock before any device is touched (the links take
     // their own handles of the same locks as they open).
     let _claims = claim_devices(cfg)?;
@@ -239,6 +248,13 @@ pub fn open_links_with(
     let mut notes = Vec::new();
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut can: Vec<Option<MachineLink>> = cfg.devices.iter().map(|_| None).collect();
+    // A device that bridges a CAN interface comes up before discovery on
+    // that interface (docs/can-bridge-proposal.md): its tty is opened first.
+    for (i, d) in cfg.devices.iter().enumerate() {
+        if d.bridge.is_some() {
+            can[i] = Some(open_serial(d)?);
+        }
+    }
     #[cfg(target_os = "linux")]
     {
         let mut ifaces: Vec<&str> = Vec::new();
@@ -259,6 +275,12 @@ pub fn open_links_with(
                 link: format!("CAN {iface}"),
                 msg: e,
             };
+            // A bridged interface: wait for it, and check that it is the
+            // bridging device's (by its USB strings), in sysfs.
+            let probe = crate::bridge::SysfsNet {
+                sys: kiseki_link::owner::identity_roots().sys,
+            };
+            crate::bridge::gate_bridged(cfg, iface, &probe, &Clock::real(), |bi| can[bi].take())?;
             let mut io = kiseki_link::socketcan_io::SocketCanIo::open_discovery(iface)
                 .map_err(|e| open_err(format!("{e:?}")))?;
             let dopts = opts
@@ -292,29 +314,11 @@ pub fn open_links_with(
         .iter()
         .zip(&mut can)
         .map(|(d, slot)| match &d.link.transport {
-            Transport::Serial { path } => kiseki_link::serial::SerialLink::open(path)
-                .map(MachineLink::Serial)
-                .map_err(|e| MachineError::Open {
-                    device: d.name.clone(),
-                    link: path.clone(),
-                    msg: e.to_string(),
-                }),
-            Transport::UsbId { id } => crate::devices::find_usb_for(
-                &kiseki_link::owner::identity_roots().by_id,
-                &d.name,
-                id,
-                d.link.previous_id.as_deref(),
-            )
-            .and_then(|p| {
-                kiseki_link::serial::SerialLink::open(&p.to_string_lossy()).map_err(|e| {
-                    MachineError::Open {
-                        device: d.name.clone(),
-                        link: format!("USB device `{id}`"),
-                        msg: format!("{}: {e}", p.display()),
-                    }
-                })
-            })
-            .map(MachineLink::Serial),
+            // Opened already (a bridging device), or now.
+            Transport::Serial { .. } | Transport::UsbId { .. } => match slot.take() {
+                Some(l) => Ok(l),
+                None => open_serial(d),
+            },
             #[cfg(target_os = "linux")]
             Transport::Can { interface, .. } => slot.take().ok_or_else(|| MachineError::Open {
                 device: d.name.clone(),
@@ -338,6 +342,40 @@ pub fn open_links_with(
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok((links, notes))
+}
+
+/// Open the serial link of a device on a `path=` or `id=` link.
+fn open_serial(d: &DeviceConfig) -> Result<MachineLink, MachineError> {
+    match &d.link.transport {
+        Transport::Serial { path } => kiseki_link::serial::SerialLink::open(path)
+            .map(MachineLink::Serial)
+            .map_err(|e| MachineError::Open {
+                device: d.name.clone(),
+                link: path.clone(),
+                msg: e.to_string(),
+            }),
+        Transport::UsbId { id } => crate::devices::find_usb_for(
+            &kiseki_link::owner::identity_roots().by_id,
+            &d.name,
+            id,
+            d.link.previous_id.as_deref(),
+        )
+        .and_then(|p| {
+            kiseki_link::serial::SerialLink::open(&p.to_string_lossy()).map_err(|e| {
+                MachineError::Open {
+                    device: d.name.clone(),
+                    link: format!("USB device `{id}`"),
+                    msg: format!("{}: {e}", p.display()),
+                }
+            })
+        })
+        .map(MachineLink::Serial),
+        t => Err(MachineError::Open {
+            device: d.name.clone(),
+            link: t.to_string(),
+            msg: "not a serial link".into(),
+        }),
+    }
 }
 
 /// Options.

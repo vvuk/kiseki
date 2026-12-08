@@ -99,6 +99,10 @@ pub struct SimOptions {
     /// and its device id as on hardware (instead of a point-to-point
     /// in-memory link per device). Ignored with `pty`.
     pub can_bus: bool,
+    /// The host's interface onto the CAN bus when a device bridges it
+    /// (`bridge "can"`, with `can_bus`): when it appears, whether the OS
+    /// brought it up, and whose USB strings it carries.
+    pub bridge_net: SimBridgeNet,
     /// Discovery timing on the simulated bus.
     pub discovery: kiseki_host::can_discovery::DiscoveryOptions,
     /// Thermal plant per config heater name (default: a bed plant for a
@@ -369,6 +373,7 @@ impl Default for SimOptions {
             unused_motors: Vec::new(),
             wiring: [None; 3],
             can_bus: false,
+            bridge_net: SimBridgeNet::default(),
             discovery: kiseki_host::can_discovery::DiscoveryOptions::default(),
             plants: Vec::new(),
             adc_noise: 1.0,
@@ -389,6 +394,62 @@ impl Default for SimOptions {
             device_id: Vec::new(),
             chip_suffix: Vec::new(),
             boot_fault: Vec::new(),
+        }
+    }
+}
+
+/// The simulated host interface of a bridged CAN bus
+/// ([`SimOptions::bridge_net`]); the bus itself carries its presence
+/// ([`kiseki_link::membus::MemCanBus::remove_interface`]).
+///
+/// Bring-up runs the real path's gate (`bridge::gate_bridged`) with this
+/// as its probe. Where the simulation differs from a real host:
+/// - there is one simulated bus: it stands for every interface the
+///   config's CAN devices name, and this one model answers for each;
+/// - without a bus (`can_bus` off, as with `--sim-pty`) every device has
+///   its own link and the `bridge` node has no effect;
+/// - a reset of the bridging device ([`SimPrinter::unplug_device`])
+///   removes the bus's interface (when a CAN device uses the bridged
+///   interface) and mutes its link; a real reset closes its tty instead.
+#[derive(Clone, Debug)]
+pub struct SimBridgeNet {
+    /// When the interface appears after the spawn (`None`: never, as with
+    /// an image without the bridge). Default at once.
+    pub appears_after: Option<Duration>,
+    /// Whether the OS brings it up. Default yes.
+    pub up: bool,
+    /// The strings of the USB device behind it; `None` (default): the
+    /// bridging device's (`Kiseki`, `Kiseki device`, its reported id).
+    pub usb: Option<kiseki_link::owner::UsbStrings>,
+}
+
+impl Default for SimBridgeNet {
+    fn default() -> Self {
+        Self {
+            appears_after: Some(Duration::ZERO),
+            up: true,
+            usb: None,
+        }
+    }
+}
+
+/// The bridge's interface as bring-up sees it ([`crate::bridge::NetProbe`]).
+struct SimNet {
+    bus: kiseki_link::membus::MemCanBus,
+    clock: kiseki_time::Clock,
+    appear: Option<Instant>,
+    up: bool,
+    usb: kiseki_link::owner::UsbStrings,
+}
+
+impl crate::bridge::NetProbe for SimNet {
+    fn interface(&self, _iface: &str) -> kiseki_link::owner::NetInterface {
+        let present =
+            self.bus.interface_present() && self.appear.is_some_and(|t| self.clock.now() >= t);
+        kiseki_link::owner::NetInterface {
+            present,
+            up: present && self.up,
+            usb: present.then(|| self.usb.clone()),
         }
     }
 }
@@ -495,6 +556,8 @@ pub struct SimPrinter {
     truths: Arc<Mutex<Vec<TriggerTruth>>>,
     clock: kiseki_time::Clock,
     bus: Option<kiseki_link::membus::MemCanBus>,
+    /// The device that bridges `bus` (`bridge "can"`), if one does.
+    bridging: Option<usize>,
     notes: Vec<String>,
     /// Lowest nozzle-to-bed gap under the NOZZLE seen
     /// ([`SimPrinter::min_nozzle_gap`]).
@@ -547,6 +610,8 @@ impl SimPrinter {
             b
         });
         let mut on_bus: Vec<(usize, &str, String)> = Vec::new();
+        // Per device, the id its simulated image reports (its USB serial).
+        let mut reported_ids: Vec<String> = Vec::new();
         for (i, d) in cfg.devices.iter().enumerate() {
             let resolved = d.board.resolve(&d.choices)?;
             let mut res = SimResources::from_device(&resolved)?;
@@ -701,6 +766,7 @@ impl SimPrinter {
                 },
                 ..SimConfig::default()
             };
+            reported_ids.push(sc.reported_device_id().to_string());
             let cycle = |v: &[Duration]| {
                 if v.is_empty() {
                     None
@@ -762,6 +828,44 @@ impl SimPrinter {
             }
         }
         let mut notes = Vec::new();
+        // A device that bridges the bus: its link is up already (spawned
+        // above); bring-up waits for the bridge's interface and checks it
+        // is that device's, through the real path's gate
+        // (`bridge::gate_bridged`, docs/can-bridge-proposal.md) with the
+        // simulated interface as its probe. The one simulated bus stands
+        // for every interface the config's CAN devices name.
+        let mut bridging = None;
+        if let Some(bus) = &bus {
+            let mut ifaces: Vec<&str> = Vec::new();
+            for d in &cfg.devices {
+                if let kiseki_config::Transport::Can { interface, .. } = &d.link.transport
+                    && !ifaces.contains(&interface.as_str())
+                {
+                    ifaces.push(interface);
+                }
+            }
+            for iface in ifaces {
+                let Some((b, _)) = crate::bridge::bridging_device(cfg, iface) else {
+                    continue;
+                };
+                bridging = Some(b);
+                let net = SimNet {
+                    bus: bus.clone(),
+                    clock: clock.clone(),
+                    appear: opts.bridge_net.appears_after.map(|d| clock.now() + d),
+                    up: opts.bridge_net.up,
+                    usb: opts.bridge_net.usb.clone().unwrap_or_else(|| {
+                        kiseki_link::owner::UsbStrings {
+                            manufacturer: kiseki_link::owner::USB_MANUFACTURER.into(),
+                            product: "Kiseki device".into(),
+                            serial: reported_ids[b].clone(),
+                        }
+                    }),
+                };
+                crate::bridge::gate_bridged(cfg, iface, &net, &clock, |i| slots[i].take())
+                    .map_err(|e| e.to_string())?;
+            }
+        }
         if let Some(bus) = &bus {
             let want: Vec<crate::devices::Wanted<'_>> = on_bus
                 .iter()
@@ -771,7 +875,7 @@ impl SimPrinter {
                 .iter()
                 .filter_map(|(i, ..)| Some((*i, cfg.devices[*i].link.previous_id.as_deref()?)))
                 .collect();
-            let mut host = bus.endpoint();
+            let mut host = bus.host_endpoint();
             let (found, n) = crate::devices::open_can_bus(
                 &want,
                 &previous,
@@ -783,7 +887,7 @@ impl SimPrinter {
                 |node| {
                     let (tx, rx) = crate::can_ids(node);
                     Ok(kiseki_link::canlink::CanLink::with_clock(
-                        bus.endpoint(),
+                        bus.host_endpoint(),
                         tx,
                         rx,
                         clock.clone(),
@@ -1021,6 +1125,7 @@ impl SimPrinter {
                 truths,
                 clock,
                 bus,
+                bridging,
                 notes,
                 min_nozzle,
                 nozzle_track: Mutex::new(None),
@@ -1028,6 +1133,29 @@ impl SimPrinter {
             },
             links,
         ))
+    }
+
+    /// Test hook: device `i` leaves USB (a reset, a reflash, a hub reset):
+    /// it vanishes from its link ([`SimHandle::mute`]: everything it sends
+    /// or receives is dropped; it keeps running) and, if it bridges the CAN
+    /// bus, the bridge's interface goes with it: every host socket on the
+    /// bus fails from now on ([`kiseki_link::membus::MemCanBus::remove_interface`]),
+    /// while the devices keep their bus. A new interface needs a new
+    /// bring-up (a restart of the machine spawns a new simulated printer).
+    pub fn unplug_device(&self, i: usize) {
+        if let Some(h) = self.sims.get(i) {
+            h.mute(true);
+        }
+        if self.bridging == Some(i)
+            && let Some(b) = &self.bus
+        {
+            b.remove_interface();
+        }
+    }
+
+    /// The device that bridges the simulated CAN bus, if one does.
+    pub fn bridging_device(&self) -> Option<usize> {
+        self.bridging
     }
 
     /// The simulated CAN bus (with [`SimOptions::can_bus`]): attach more

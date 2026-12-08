@@ -96,11 +96,12 @@ pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, de
 /// does not have yet (reported as such rather than as typos).
 const NOT_YET: &[&str] = &[];
 
-const DEVICE_CHILDREN: &str = "link, jumper, bootloader, flash-kib, host-loss-timeout, heat-without-watchdog, merge-tolerance, max-clock-uncertainty-us, firmware";
+const DEVICE_CHILDREN: &str = "link, bridge, jumper, bootloader, flash-kib, host-loss-timeout, heat-without-watchdog, merge-tolerance, max-clock-uncertainty-us, firmware";
 
 /// The children a `device` node takes (the same list as its diagnostics).
 pub const DEVICE_CHILD_NAMES: &[&str] = &[
     "link",
+    "bridge",
     "jumper",
     "bootloader",
     "flash-kib",
@@ -549,6 +550,7 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
         merge_tolerance: None,
         max_clock_uncertainty_us: None,
         firmware: FirmwareConfig::default(),
+        bridge: None,
     };
     let mut seen = Vec::new();
     let mut ok = true;
@@ -635,6 +637,40 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
                         );
                         ok = false;
                     }
+                }
+            }
+            "bridge" => {
+                // `bridge "<board CAN link>" interface="<host interface>"`
+                // (docs/can-bridge-proposal.md); no `bitrate=`: the OS sets
+                // the bridge's rate.
+                // `bitrate` is listed so that it gets its own message below.
+                shape(ctx, c, 1, &["interface", "bitrate"], false);
+                if let Some(e) = prop(c, "bitrate") {
+                    ctx.err_help(
+                        e.span().offset(),
+                        "`bridge` takes no `bitrate=`",
+                        Some("the OS sets the bridge's bit rate (systemd-networkd or `ip link`, see the user guide); the toolhead's `link \"can\" bitrate=` must match it"),
+                    );
+                }
+                let lname = str_arg(ctx, c, 0, "the board's CAN link to bridge (\"can\")");
+                let iface = opt_str(ctx, c, "interface");
+                match (lname, iface) {
+                    (Some(_), Some(None)) => {
+                        ctx.err_help(
+                            c.span().offset(),
+                            "`bridge` needs `interface=` (the host's name of the bridged bus)",
+                            Some("e.g. `bridge \"can\" interface=\"can0\"`, the interface the toolhead's `link \"can\" interface=` names"),
+                        );
+                        ok = false;
+                    }
+                    (Some(link), Some(Some(interface))) => {
+                        d.bridge = Some(crate::RawBridge {
+                            link,
+                            interface,
+                            origin: ctx.origin(c.span().offset()),
+                        });
+                    }
+                    _ => ok = false,
                 }
             }
             "bootloader" => {

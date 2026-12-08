@@ -381,3 +381,47 @@ mod rp_tests {
         );
     }
 }
+
+/// The `KISEKI_CAN_BRIDGE` build option (`can-bridge "<board CAN link>"`,
+/// derived from a printer config's `bridge` node): `Err` with the message
+/// a build script fails with when this firmware cannot build it.
+///
+/// The option is in the build hash, so an image built with it set reports
+/// the hash a bridge config expects: a build script that ignored it would
+/// make an image that claims the bridge without having it. No image has
+/// the bridge yet (docs/can-bridge-proposal.md slice 2, bean ksk-dkgu), so
+/// every chip refuses it; slice 2 replaces the STM32 refusal with the
+/// bridge. The RP2040 has no CAN controller: its refusal is permanent.
+pub fn can_bridge_refusal(chip: &str, bridge: Option<&str>) -> Result<(), String> {
+    let Some(link) = bridge else {
+        return Ok(());
+    };
+    match ChipFamily::of_chip(chip) {
+        Some(ChipFamily::Rp2040) => Err(format!(
+            "KISEKI_CAN_BRIDGE={link}: the RP2040 has no CAN controller; no RP2040 image bridges CAN"
+        )),
+        _ => Err(format!(
+            "KISEKI_CAN_BRIDGE={link}: the USB-to-CAN bridge firmware is not built yet \
+             (docs/can-bridge-proposal.md slice 2, bean ksk-dkgu)"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod can_bridge_tests {
+    use super::*;
+
+    #[test]
+    fn every_chip_refuses_the_can_bridge_until_it_is_built() {
+        for chip in ["STM32G0B1RE", "STM32G0B1CB", "STM32H723ZE", "RP2040"] {
+            assert_eq!(can_bridge_refusal(chip, None), Ok(()), "{chip}");
+        }
+        for chip in ["STM32G0B1RE", "STM32H723ZE"] {
+            let e = can_bridge_refusal(chip, Some("can")).unwrap_err();
+            assert!(e.contains("KISEKI_CAN_BRIDGE=can"), "{e}");
+            assert!(e.contains("not built yet") && e.contains("ksk-dkgu"), "{e}");
+        }
+        let e = can_bridge_refusal("RP2040", Some("can")).unwrap_err();
+        assert!(e.contains("no CAN controller"), "{e}");
+    }
+}

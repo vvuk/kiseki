@@ -1,7 +1,7 @@
 ---
 # ksk-pa3a
 title: 'CAN bridge slice 3: host and config (bridge "can", -if01, bring-up ordering, sysfs check)'
-status: todo
+status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-08T19:34:15Z

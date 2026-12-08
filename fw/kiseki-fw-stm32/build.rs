@@ -82,6 +82,10 @@ fn main() {
             board.id, mcu.chip
         ))
     };
+    // The CAN bridge (KISEKI_CAN_BRIDGE) is in the build hash: refused
+    // until the firmware has it (kiseki_fw_support::chip::can_bridge_refusal).
+    kiseki_fw_support::chip::can_bridge_refusal(&mcu.chip, opts.get(OptionKey::CanBridge))
+        .unwrap_or_else(|e| fail(e));
     println!("cargo::rustc-check-cfg=cfg(chip_family, values(\"g0\", \"h7\"))");
     println!("cargo::rustc-cfg=chip_family=\"{}\"", family.name());
     // The target and the chip feature are fixed before this script runs:

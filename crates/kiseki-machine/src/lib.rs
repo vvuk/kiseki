@@ -27,6 +27,7 @@ macro_rules! note {
     }};
 }
 
+pub mod bridge;
 pub mod devices;
 mod error;
 mod guard;

@@ -93,6 +93,15 @@ pub(crate) struct RawDevice {
     pub merge_tolerance: Option<f64>,
     pub max_clock_uncertainty_us: Option<u32>,
     pub firmware: FirmwareConfig,
+    pub bridge: Option<RawBridge>,
+}
+
+/// `bridge "<board link>" interface="<if>"` of a device.
+#[derive(Clone, Debug)]
+pub(crate) struct RawBridge {
+    pub link: String,
+    pub interface: String,
+    pub origin: Origin,
 }
 
 /// `machine { ... }`: machine-level settings.
@@ -569,7 +578,26 @@ pub struct DeviceConfig {
     pub can_bitrate: Option<u32>,
     /// The `firmware` node (build options of this device's image).
     pub firmware: FirmwareConfig,
+    /// `bridge "can" interface="can0"`: the device's image forwards the
+    /// board's CAN link to the host as a USB CAN interface
+    /// (`docs/can-bridge-proposal.md`); `None` for most devices.
+    pub bridge: Option<BridgeConfig>,
     /// Where it is defined.
+    pub origin: Origin,
+}
+
+/// A device's CAN bridge (`bridge "<board link>" interface="<if>"`): its
+/// USB device carries a gs_usb CAN interface next to its Kiseki tty. The
+/// devices whose `link "can" interface=` is this interface are reached
+/// through it; the host brings the bridging device up first and checks
+/// that the interface belongs to it (by its USB strings).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BridgeConfig {
+    /// The board's CAN link that is bridged (`"can"`).
+    pub link: String,
+    /// The host's network interface of the bridged bus (`"can0"`).
+    pub interface: String,
+    /// The `bridge` node.
     pub origin: Origin,
 }
 
@@ -1763,6 +1791,118 @@ impl Errs {
     }
 }
 
+/// Whether a device's `bridge` node fits its board and link (problems go to
+/// `e`): the device is on a USB link, the board has the named CAN link, the
+/// two links share no pin, and the interface name is one a network
+/// interface can have. What depends on the chip (the bridge firmware exists
+/// for the STM32H7 only) is the firmware derivation's to refuse.
+fn check_bridge(
+    e: &mut Errs,
+    board: &Board,
+    chosen: &kiseki_board::model::Link,
+    class: LinkClass,
+    device: &str,
+    b: &RawBridge,
+) -> bool {
+    let mut ok = true;
+    if class != LinkClass::Usb {
+        e.at(
+            &b.origin,
+            format!(
+                "device `{device}`: `bridge` needs the device on its USB link (it is on `{}`): the bridge is a USB CAN interface beside the device's Kiseki tty",
+                chosen.name
+            ),
+            None,
+        );
+        ok = false;
+    }
+    let can_links: Vec<&str> = board
+        .links
+        .iter()
+        .filter(|l| matches!(l.kind, BoardLinkKind::Can { .. }))
+        .map(|l| l.name.as_str())
+        .collect();
+    match board.links.iter().find(|l| l.name == b.link) {
+        Some(l) => match (&l.kind, &chosen.kind) {
+            (BoardLinkKind::Can { rx, tx, .. }, BoardLinkKind::Usb { dp, dm }) => {
+                let shared: Vec<String> = [rx, tx]
+                    .into_iter()
+                    .filter(|p| *p == dp || *p == dm)
+                    .map(ToString::to_string)
+                    .collect();
+                if !shared.is_empty() {
+                    e.at(
+                        &b.origin,
+                        format!(
+                            "device `{device}`: board {}'s link `{}` shares {} with its USB link `{}`: the board cannot run both",
+                            board.id,
+                            b.link,
+                            shared.join(", "),
+                            chosen.name
+                        ),
+                        None,
+                    );
+                    ok = false;
+                }
+            }
+            (BoardLinkKind::Can { .. }, _) => {}
+            _ => {
+                e.at(
+                    &b.origin,
+                    format!(
+                        "device `{device}`: board {}'s link `{}` is not a CAN link",
+                        board.id, b.link
+                    ),
+                    Some(format!(
+                        "the board's CAN links: {}",
+                        if can_links.is_empty() {
+                            "none".to_string()
+                        } else {
+                            can_links.join(", ")
+                        }
+                    )),
+                );
+                ok = false;
+            }
+        },
+        None => {
+            e.at(
+                &b.origin,
+                format!(
+                    "device `{device}`: board {} has no link `{}` to bridge",
+                    board.id, b.link
+                ),
+                Some(format!(
+                    "{}the board's CAN links: {}",
+                    kiseki_kdl::did_you_mean(&b.link, can_links.iter().copied()),
+                    if can_links.is_empty() {
+                        "none".to_string()
+                    } else {
+                        can_links.join(", ")
+                    }
+                )),
+            );
+            ok = false;
+        }
+    }
+    let i = &b.interface;
+    // Linux: 1 to 15 bytes, no `/`, `:` or white space, not `.` or `..`.
+    if i.is_empty()
+        || i.len() > 15
+        || i == "."
+        || i == ".."
+        || i.chars().any(|c| c == '/' || c == ':' || c.is_whitespace())
+    {
+        e.at(
+            &b.origin,
+            format!("`interface=\"{i}\"` is not a network interface name"),
+            Some("1 to 15 characters without `/`, `:` or spaces, e.g. `can0`".into()),
+        );
+        ok = false;
+    }
+    ok
+}
+
 /// The `device` nodes against the board files: one [`DeviceConfig`] each, or
 /// the problems found in `e`.
 fn build_devices(
@@ -2062,6 +2202,13 @@ fn build_devices(
         let Some(transport) = transport else {
             continue;
         };
+        let bridge = d.bridge.as_ref().and_then(|b| {
+            check_bridge(e, &board, &blink, class, &d.name, b).then(|| BridgeConfig {
+                link: b.link.clone(),
+                interface: b.interface.clone(),
+                origin: b.origin.clone(),
+            })
+        });
         let link = LinkConfig {
             name: blink.name.clone(),
             kind: class,
@@ -2095,8 +2242,28 @@ fn build_devices(
                     .unwrap_or(DEFAULT_CAN_BITRATE)
             }),
             firmware: d.firmware.clone(),
+            bridge,
             origin,
         });
+    }
+    // One bridge per interface name.
+    for (i, a) in devices.iter().enumerate() {
+        if let Some(ba) = &a.bridge
+            && let Some(b) = devices[..i].iter().find(|b| {
+                b.bridge
+                    .as_ref()
+                    .is_some_and(|bb| bb.interface == ba.interface)
+            })
+        {
+            e.at(
+                &ba.origin,
+                format!(
+                    "device `{}` bridges `{}`, already bridged by device `{}`",
+                    a.name, ba.interface, b.name
+                ),
+                Some("each bridge is its own interface: name them apart (`can0`, `can1`) with the OS's interface naming (see the user guide)".into()),
+            );
+        }
     }
     if devices.is_empty() && e.0.is_empty() {
         e.at(

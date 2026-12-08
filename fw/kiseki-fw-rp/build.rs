@@ -122,6 +122,10 @@ fn main() {
              (docs/resonance-measurement-proposal.md slice 7)",
         );
     }
+    // No CAN on the RP2040: an image must not claim the bridge (in the
+    // build hash) it cannot have.
+    kiseki_fw_support::chip::can_bridge_refusal(&mcu.chip, opts.get(OptionKey::CanBridge))
+        .unwrap_or_else(|e| fail(e));
     let target = std::env::var("TARGET").unwrap_or_default();
     if target != ChipFamily::Rp2040.target() {
         fail(format!(
