@@ -9,8 +9,11 @@
 //! kiseki-device devices [--by-id-dir DIR] [--usb-details]
 //!                    [--can IFNAME]... [--bitrate N] [--reset [--force]] [--sim-bus N [--sim-busy]]
 //! ```
-//! * USB: every `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`,
-//!   listed by name (the id is in the name; no port is opened). With
+//! * USB: every `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`
+//!   (`-if01` on an image with a CAN bridge), listed by name (the id is in
+//!   the name; no port is opened). Then every network interface whose USB
+//!   device is a Kiseki device (a mainboard's CAN bridge), found by the USB
+//!   strings in sysfs (`/sys/class/net/<if>/device/..`), never the VID:PID. With
 //!   `--usb-details` each port is opened and asked for its stable identity
 //!   (board hash, firmware, compatibility); a port a running host holds
 //!   then fails to open or is disturbed, so only use it with no host
@@ -108,6 +111,26 @@ fn usb(dir: &Path, details: bool) -> String {
             }
         };
         let _ = writeln!(out, "  {line}  {}", path.display());
+    }
+    out
+}
+
+/// The CAN bridges of Kiseki devices under the sysfs root `sys`: every
+/// network interface whose USB device has manufacturer `Kiseki` (its serial
+/// is the device id), up or down. Nothing is opened but sysfs attributes.
+fn bridges(sys: &Path) -> String {
+    let all = kiseki_link::owner::kiseki_net_interfaces(sys);
+    let mut out = String::new();
+    if all.is_empty() {
+        return out;
+    }
+    let _ = writeln!(out, "CAN bridges: {} interface(s)", all.len());
+    for (iface, id, up) in all {
+        let _ = writeln!(
+            out,
+            "  {iface}  {}  bridge of id {id}",
+            if up { "up  " } else { "DOWN" }
+        );
     }
     out
 }
@@ -298,6 +321,7 @@ pub fn main(args: &[String]) -> Res {
     }
     if sim.is_none() {
         print!("{}", usb(Path::new(&dir), details));
+        print!("{}", bridges(&kiseki_link::owner::identity_roots().sys));
     }
     for c in cans {
         print!("{}", can(&c, do_reset, force, bitrate)?);
@@ -385,6 +409,52 @@ mod tests {
             d.contains("id old") && d.contains("INCOMPATIBLE") && d.contains("reflash"),
             "{d}"
         );
+    }
+
+    #[test]
+    fn bridges_are_listed_by_their_usb_strings() {
+        let d = std::env::temp_dir().join(format!("kiseki-dev-bridges-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for (n, (usbdev, manufacturer, serial, flags)) in [
+            ("1-1", "Kiseki", "trident-manta", "0x1"),
+            ("1-2", "bytewerk", "003C00435141", "0x1"),
+            ("1-3", "Kiseki", "octopus", "0x0"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dev = d.join("devices/usb1").join(usbdev);
+            let iface = format!("can{n}");
+            let net = dev.join(format!("{usbdev}:1.0/net/{iface}"));
+            std::fs::create_dir_all(&net).unwrap();
+            for (f, v) in [
+                ("idVendor", "1d50"),
+                ("manufacturer", manufacturer),
+                ("serial", serial),
+            ] {
+                std::fs::write(dev.join(f), format!("{v}\n")).unwrap();
+            }
+            std::fs::write(net.join("flags"), format!("{flags}\n")).unwrap();
+            std::os::unix::fs::symlink(format!("../../../{usbdev}:1.0"), net.join("device"))
+                .unwrap();
+            std::fs::create_dir_all(d.join("class/net")).unwrap();
+            std::os::unix::fs::symlink(
+                format!("../../devices/usb1/{usbdev}/{usbdev}:1.0/net/{iface}"),
+                d.join("class/net").join(&iface),
+            )
+            .unwrap();
+        }
+        let r = bridges(&d);
+        println!("{r}");
+        assert!(r.contains("CAN bridges: 2 interface(s)"), "{r}");
+        assert!(r.contains("can0  up    bridge of id trident-manta"), "{r}");
+        assert!(r.contains("can2  DOWN  bridge of id octopus"), "{r}");
+        assert!(
+            !r.contains("can1"),
+            "a candleLight is not a Kiseki bridge: {r}"
+        );
+        assert_eq!(bridges(&d.join("nothing")), "");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

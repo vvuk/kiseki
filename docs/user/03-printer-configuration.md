@@ -516,6 +516,177 @@ Next steps for this device:
 * calibrate the probe; see
   [Calibrating the eddy probe](06-running-kiseki.md#calibrating-the-eddy-probe).
 
+## A mainboard as the CAN adapter
+
+**Not usable yet.** The host side described here is built and tested on
+the simulator. The firmware that makes a mainboard a CAN adapter is not
+built yet (bean ksk-dkgu). Until it is, `cargo build-fw`,
+`kiseki-printer check` and a bring-up on real hardware refuse a `bridge`
+node with "not built yet". Keep using a
+USB CAN adapter (candleLight) until then. The design is in
+[`docs/can-bridge-proposal.md`](../can-bridge-proposal.md).
+
+A mainboard on USB whose board file has a CAN link (the BTT Manta M8P
+V2.0, STM32H7 only) can carry the toolhead's CAN bus to the host itself.
+No separate USB CAN adapter is needed. The board then shows up twice on
+USB: once as the Kiseki device, and once as a CAN interface that Linux
+names `can0`, the same kind of interface a candleLight gives.
+
+```kdl
+device "main" board="btt-manta-m8p-v2.0" {
+    link "usb" id="trident-manta"
+    bridge "can" interface="can0"
+}
+device "tool" board="btt-ebb36-v1.2" {
+    link "can" interface="can0" id="trident-ebb36-7572" id-suffix="chip"
+}
+```
+
+`bridge "can"` names the board's CAN link (the pins and transceiver from
+the board file). `interface=` is the host's name for the bridged bus: the
+`interface=` of the devices behind it. There is no `bitrate=`: the
+operating system sets the bus rate (below). The toolhead's
+`link "can" bitrate=` and its firmware must use the same rate.
+
+The rules: the bridging device is on its USB link; its board has the named
+CAN link, on pins other than the USB pins; the chip is an STM32H7; one
+bridge per interface name. `cargo build-fw --device main` builds the
+bridge into the image (`can-bridge "can"` in `--print`).
+
+What the host does at every start:
+
+1. It opens the bridging device (`main`) first.
+2. It waits up to 5 s for `can0` to exist and be up.
+3. It checks that `can0` belongs to `main`. It reads the USB device's
+   strings in sysfs: manufacturer `Kiseki`, serial = `main`'s id. A
+   candleLight or another board named `can0` is refused, and the error
+   names what was found.
+4. Then CAN discovery runs as with any adapter.
+
+If `can0` does not come up and `main` itself is the reason, the error
+names that. Examples: `main` runs an image without the bridge, does not
+answer, or is locked out by its boot check.
+
+A bridge image's Kiseki serial port is
+`/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if01`, not `-if00`: the
+CAN interface is USB interface 0. The host, `kiseki-device` and the flash
+tool find either name by the device id. A bridge image presents the USB
+id `1d50:606f`, the id Linux's `gs_usb` driver knows. So no udev rule is
+needed to bind the driver. Every other Kiseki image presents `1209:0001`.
+Kiseki never identifies its boards by these ids, only by the strings.
+
+`kiseki-device devices` lists the bridges it finds:
+
+```
+CAN bridges: 1 interface(s)
+  can0  up    bridge of id trident-manta
+```
+
+### Setting up the interface so that it survives a reset
+
+A new `can0` appears every time the mainboard re-enumerates: at a reset,
+a reflash, Katapult, and a USB hub reset. Each new interface starts down,
+with no bit rate and a transmit queue of 10. A one-off
+`ip link set can0 up type can bitrate 1000000` is lost at the next reset.
+Let systemd-networkd set it up instead. It applies the settings every
+time the interface appears:
+
+```ini
+# /etc/systemd/network/10-kiseki-can.link
+[Match]
+Property=ID_VENDOR=Kiseki
+Type=can
+
+[Link]
+TransmitQueueLength=128
+```
+
+```ini
+# /etc/systemd/network/80-kiseki-can.network
+[Match]
+Name=can0
+
+[CAN]
+BitRate=1M
+
+[Link]
+RequiredForOnline=no
+```
+
+Then `sudo systemctl enable --now systemd-networkd`. After a reset of the
+board, `ip -details link show can0` shows `UP`, `bitrate 1000000` and
+`qlen 128` without any manual step.
+
+Sources: the systemd 259 manual pages `systemd.link(5)` and
+`systemd.network(5)`.
+
+* `.link` files are applied by udev when the device is added. The first
+  matching file in lexical order wins, and the manual recommends a prefix
+  below 70. `Property=` matches udev properties (since version 243).
+  `TransmitQueueLength=` sets the queue length (since version 248).
+* `.network` files: `[CAN] BitRate=` (since version 239). With no
+  `ActivationPolicy=`, networkd brings the link up (the default `up`).
+  Leave `RestartSec=` unset: the bridge recovers from bus-off itself.
+* `[Link] RequiredForOnline=no`: without it a CAN interface counts as
+  required for "online", at operational state `carrier` (the CAN case
+  since version 256; the default is `yes` when `ActivationPolicy=` is not
+  set). `systemd-networkd-wait-online.service` waits for every link it
+  knows and networkd manages (`systemd-networkd-wait-online.service(8)`).
+  So a `can0` that is present without carrier, for example with the
+  toolhead off, would hold back `network-online.target` until the wait
+  times out. With `no`, networkd still brings `can0` up, and the wait
+  ignores it. Kiseki waits for `can0` itself at every start.
+
+UNVERIFIED (hwtest 316): which udev properties the bridge's interface
+carries. If the `.link` does not match, match on `Driver=gs_usb` instead
+of `Property=`. That form also matches a candleLight. Also UNVERIFIED
+(hwtest 316): that `systemd-networkd-wait-online` neither waits for a
+`can0` that is absent at boot (the mainboard off) nor, with
+`RequiredForOnline=no`, for one that is present without carrier. This is
+read from the manual pages, not tried.
+
+Without networkd, a udev rule on the same match can run
+`ip link set <if> txqueuelen 128 type can bitrate 1000000 up`, or ifupdown's
+`allow-hotplug` can do the same. Neither is tested.
+
+**Two CAN interfaces** (a bridge and a candleLight, or two bridges): give
+each a name of its own in its `.link` file, with `Name=` next to the
+match, and put that name in `interface=`. Example: match
+`Property=ID_SERIAL_SHORT=trident-manta` and set `Name=canmanta`. The
+manual warns against names the kernel itself hands out, such as `can1`.
+Interface names have at most 15 characters. Three more things:
+
+* Only the first matching `.link` file (in lexical order) applies. The
+  per-board files must sort before a generic one such as
+  `10-kiseki-can.link` (for example `05-canmanta.link`), or the generic
+  one must go, since `Property=ID_VENDOR=Kiseki` matches every Kiseki
+  bridge. Each per-board file needs its own `TransmitQueueLength=128`.
+* The `.network` file must match the new names, or the renamed
+  interface never gets its bit rate and stays down: `Name=canmanta
+  canlight` (a space-separated list), or one `.network` file per name.
+* UNTESTED: this recipe as a whole (hwtest 316). The match on
+  `ID_SERIAL_SHORT` rests on the udev properties above, which are
+  UNVERIFIED.
+
+```ini
+# /etc/systemd/network/05-canmanta.link
+[Match]
+Property=ID_VENDOR=Kiseki ID_SERIAL_SHORT=trident-manta
+Type=can
+
+[Link]
+Name=canmanta
+TransmitQueueLength=128
+```
+
+**While the interface is gone** (the mainboard reset, or its cable was
+pulled), the toolhead's link is lost. The machine faults with
+"device `tool` link lost", the same as when a candleLight is unplugged.
+The toolhead's own host-loss timeout stops it and turns its heaters off.
+Recover by restarting the machine (`kiseki-cli reconnect`, or the web
+page). The restart waits for the new `can0` as above. The daemon never
+changes the interface itself: it has no network administration rights.
+
 ## Sharing settings between configs
 
 A config can begin with `include "common.kdl"` lines and then `remove` or

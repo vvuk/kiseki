@@ -204,7 +204,9 @@ UUID as Katapult prints it (`1c5d71fffcd7` -> `1c5d`;
 or an id of all 0x00 or all 0xFF bytes, `identity::uid_hash_is_informative`;
 `uid_hash` itself is unchanged) gets `<prefix>-none` (bean ksk-mxnz, user decision 2026-12-05). Nothing on
 the wire changes: the device reports the full id. The firmware uses the same string as the USB serial number,
-so the port shows as `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`.
+so the port shows as `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`
+(`-if01` on an image with a CAN bridge, whose gs_usb interface is interface
+0: `docs/can-bridge-proposal.md`).
 Simulated devices take the config's `id=`, else the device name, or
 `kiseki-sim --id`.
 

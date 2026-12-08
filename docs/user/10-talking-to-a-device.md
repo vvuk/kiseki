@@ -15,7 +15,7 @@ kiseki-device [--serial PATH | --can IFNAME [--id ID] | --sim-bench] COMMAND
 | option | talks to |
 |---|---|
 | none | a simulated device inside the tool, for this one command |
-| `--serial PATH` | a USB device, at `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00` |
+| `--serial PATH` | a USB device, at `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00` (`-if01` for an image with a CAN bridge) |
 | `--can IFNAME [--id ID]` | a device on CAN (Linux SocketCAN) |
 | `--sim-bench` | a simulated bench device, for `bench stream` only |
 
@@ -27,7 +27,7 @@ instead, or stop that program.
 
 | command | does |
 |---|---|
-| `devices [--can IF]...` | List Kiseki devices on USB and CAN. The `id` shown is what goes into a printer config's `link ... id=`. |
+| `devices [--can IF]...` | List Kiseki devices on USB and CAN, and the CAN interfaces that Kiseki mainboards bridge (found by their USB strings). The `id` shown is what goes into a printer config's `link ... id=`. |
 | `identify` | Show the board's identity, capabilities, bootloader, reset cause, watchdog and any latched fault. |
 | `clock` | Estimate the device's clock against the host's. |
 | `halt` | Stop all motion. |

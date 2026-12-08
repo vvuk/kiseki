@@ -5,7 +5,7 @@ status: todo
 type: task
 priority: normal
 created_at: 2026-12-08T19:34:14Z
-updated_at: 2026-12-08T19:59:26Z
+updated_at: 2026-12-08T20:55:34Z
 parent: ksk-pg52
 blocked_by:
     - ksk-hy0x
@@ -13,7 +13,7 @@ blocked_by:
 
 docs/can-bridge-proposal.md, slice 2 (design decided 2026-12-08). Blocked by ksk-hy0x only (ksk-no9u is not a prerequisite).
 
-- KISEKI_CAN_BRIDGE build option; build.rs refusals: with a CAN link, on G0, overlapping USB/CAN pins, no crystal. No build-time bit rate for a bridge image.
+- KISEKI_CAN_BRIDGE build option. Its value is the board file's CAN link name (`can`; `can-bridge "can"` in `cargo build-fw --print`), as slice 3 (ksk-pa3a) derives it, not the FDCAN instance: build.rs takes the peripheral, pins and transceiver from that link. build.rs refusals: with a CAN link, on G0, overlapping USB/CAN pins, no crystal. No build-time bit rate for a bridge image.
 - What the bridge brings up itself (moved from ksk-no9u's list): FDCAN kernel clock mux rcc.mux.fdcansel = HSE (25 MHz on the Manta); FDCAN1_IT0/IT1 interrupt names for the H7 in build.rs; PD0/PD1 alternate function AF9 (DS13313 Rev 5 Table 8; embassy's pin traits confirm at compile time; first proven on hardware by hwtest 322); peripheral clock enable and reset; the FDCAN clock calibration unit bypassed explicitly (CCU CCFG.BCC = 1, CDIV = 0, written at boot with FDCAN1 in INIT+CCE: RM0468 Rev 3 p. 2628 calls bypass the default but its register map gives reset value 0 = calibration active, which needs fdcan_ker_ck > 80 MHz, p. 2533; hwtest 322 checks it).
 - Composite USB: gs_usb vendor interface 0 (EP 0x81 IN / 0x02 OUT, 64 B), CDC-ACM behind it; bridge images present VID:PID 1d50:606f (non-bridge images keep 1209:0001), same manufacturer/product/serial strings.
 - can_bridge.rs: own register-level FDCAN1 driver: 2 dedicated TX buffers reserved, 12-deep TX FIFO for forwarded frames, RX FIFO 0 32 + FIFO 1 4 reserved, TX event FIFO 16, TIM3 timestamps (TSS=10); controller in INIT from boot until MODE start, BITTIMING from the kernel applied at MODE start; MODE reset = INIT then CCE (RM0468 Rev 3 p. 2508: resets TXBRP, TXFQS, TXEFS and the RX FIFO status, so no frame of the closed session reaches the bus; no TXBCR), rings and stored echoes dropped, OUT packets discarded until MODE start, the gs_usb IN endpoint (EP 1 only) flushed so no stale echo is delivered after the next start (per-endpoint IN abort in the OTG driver; if embassy-usb-synopsys-otg has none, the smallest addition, or a session generation checked before arming); bus-off recovery clears INIT only, never CCE, and not while the channel is in reset; frames to the host 20 or 24 B by the MODE flags (slice 1); FDCAN1_IT0 at HAL level into SPSC rings, its only critical section the waker's (embassy-sync AtomicWaker/Signal, a few dozen cycles); gs_out/gs_in tasks; echo on TX event; error frames; HW_TIMESTAMP offered; unsafe register entry if message RAM needs it.
@@ -28,3 +28,5 @@ Not safety-critical by the rule, but adds an interrupt beside the motion tick: s
 - [ ] FDCAN bridge driver and interrupt
 - [ ] forwarding tasks, bit timing at MODE start, errors, timestamps
 - [ ] fw/README and proposal as-built
+- [ ] lift slice 3's refusals: kiseki_config::firmware_options::CAN_BRIDGE_FIRMWARE = true (then refuse_unbuilt passes; cargo build-fw, the real bring-up and kiseki-printer check accept the node; the tests in kiseki-config tests/bridge.rs, kiseki-fwbuild tests/printer.rs and kiseki-printer tests/oneshot_bin.rs switch on that constant); replace the STM32 branch of kiseki_fw_support::chip::can_bridge_refusal with the bridge (the RP2040 branch stays: no CAN, it refuses until someone builds an RP2040 bridge) and update its test
+- [ ] real-path bring-up test once the refusal is lifted: open_links_with with a pty as the bridging device's tty and a fake sysfs through an identity_roots override (absent, foreign, OK), so the tty opened before the gate and the socket opened after it are covered (the gate itself, kiseki_machine::bridge::gate_bridged, is shared with the simulator and tested over a fake sysfs since ksk-pa3a)

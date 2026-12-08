@@ -183,8 +183,16 @@ Consequences of 1d50:606f, worked through:
 
 ### Firmware (H723)
 
-Build option `KISEKI_CAN_BRIDGE=<FDCAN instance>` next to
-`KISEKI_LINK=usb` (cfg `can_bridge`). `build.rs` refuses it with a CAN
+Build option `KISEKI_CAN_BRIDGE=<board CAN link name>` (for example
+`can`; `can-bridge "can"` in `cargo build-fw --print`) next to
+`KISEKI_LINK=usb` (cfg `can_bridge`). As built in slice 3 the value is the
+name of the board file's CAN link, like `KISEKI_LINK`'s, not the FDCAN
+instance: `build.rs` takes the peripheral (FDCAN1 on the Manta), pins and
+transceiver from that link of the board file. Until slice 2 builds the
+bridge, both firmware build scripts refuse the option
+(`kiseki_fw_support::chip::can_bridge_refusal`), because it is in the
+build hash and an image built with it would claim a bridge it lacks; the
+RP2040 refusal stays (no CAN). `build.rs` refuses it with a CAN
 link, on a chip family without the bridge (G0 for now), on a board whose
 `link "can"` pins overlap the chosen USB link (the SKR Mini E3's
 PA11/PA12), and without a crystal (`hse-hz`, the FDCAN kernel clock). A
@@ -421,7 +429,7 @@ The documented setup (slice 3, user guide) is systemd-networkd, which
 applies at every hotplug:
 
 ```ini
-# /etc/systemd/network/80-kiseki-can.link   (applied by udev at every add)
+# /etc/systemd/network/10-kiseki-can.link   (applied by udev at every add)
 [Match]
 Property=ID_VENDOR=Kiseki
 Type=can
@@ -433,7 +441,18 @@ TransmitQueueLength=128
 Name=can0
 [CAN]
 BitRate=1M
+[Link]
+RequiredForOnline=no
 ```
+
+(As built in slice 3, the user guide's "A mainboard as the CAN adapter"
+is the reference: the `.link` prefix is below 70 as `systemd.link(5)`
+recommends; `RequiredForOnline=no` because a CAN link otherwise counts as
+required for "online" at `carrier` (`systemd.network(5)`, systemd 259,
+`RequiredForOnline=`, the CAN case since 256), so a `can0` present
+without carrier would hold `systemd-networkd-wait-online.service` until
+its timeout; with two interfaces each `.link` sets `Name=`, sorts before
+the generic one, and the `.network` matches the new names.)
 
 Sources, systemd 259 man pages: `systemd.link(5)`: `TransmitQueueLength=`
 (since 248), `Property=` match on udev properties (since 243), the first
@@ -579,10 +598,10 @@ follow.
 | hwtest | bean | what |
 |---|---|---|
 | 322 | ksk-0x03 | first: FDCAN1 on PD0/PD1 through the transceiver: bit timing on the analyser at 1 Mbit/s (and 500 k) as the OS set it, ACK from the EBB36; the CCU bypass (CCFG.BCC reads 1, the bus runs at 25 MHz kernel clock) |
-| 316 | ksk-h7mn | enumeration as 1d50:606f, gs_usb bound by the kernel with no rule, `-if01` tty, `can0`, bit timing applied at `ip link up`, MODE start/stop, controller off before start; 20-byte frames with the HW_TIMESTAMP flag not set (an older kernel, 5.15 to 6.0, or a test build that leaves the feature unoffered) and 24-byte frames with it; the udev properties the `.link` match uses; the host's sysfs ownership check on the real tree (accepts the Manta, refuses a real candleLight by name); `kiseki-device devices` shows the bridge interface |
+| 316 | ksk-h7mn | enumeration as 1d50:606f, gs_usb bound by the kernel with no rule, `-if01` tty, `can0`, bit timing applied at `ip link up`, MODE start/stop, controller off before start; 20-byte frames with the HW_TIMESTAMP flag not set (an older kernel, 5.15 to 6.0, or a test build that leaves the feature unoffered) and 24-byte frames with it; the udev properties the `.link` match uses; the host's sysfs ownership check on the real tree (accepts the Manta, refuses a real candleLight by name); `kiseki-device devices` shows the bridge interface; `systemd-networkd-wait-online` with `can0` absent or without carrier, and the two-interface networkd recipe |
 | 317 | ksk-zwcc | EBB36 through the bridge: bring-up, discovery, a print in air; counters, echo and RX timestamps, toolhead clock uncertainty against the candleLight figures (the bridge's thread-mode hop is a new jitter source); sustained host-to-toolhead frames/s through the bridge against the candleLight (echo on transmit with 10 slots) |
 | 318 | ksk-2opu | faults and flow: toolhead unpowered (no ACK: FIFO full, ENOBUFS, interface down with INIT+CCE empties it: nothing of the old session on the bus or echoed after the next up), bus shorted (bus-off, recovery, pending frames sent and echoed after it, error frames), host stops reading; Manta tick lateness and RX losses under a saturated bus; relayed stop latency (toolhead sensor, Manta motors) through the bridge |
-| 319 | ksk-t6af | Manta session end, fault and reset while the toolhead is live; after a Manta reset and a hub reset `can0` comes back UP at the rate with `txqueuelen` 128 with nobody touching the host (networkd setup), the daemon reports link lost and a machine restart brings the toolhead back |
+| 319 | ksk-t6af | Manta session end, fault and reset while the toolhead is live; after a Manta reset and a hub reset `can0` comes back UP at the rate with `txqueuelen` 128 with nobody touching the host (networkd setup), the daemon reports link lost and a machine restart brings the toolhead back; the time from the `-if01` tty to `can0` UP against the 5 s bring-up wait, a restart right after the tty appears; `can0` downed mid-session is link lost |
 | 320 | ksk-1a5u | flashing: EBB36 Katapult over CAN through the bridge; Manta Katapult over USB with the bridge image |
 | 321 | ksk-vuze | ksk-g0ot: the stall repetition run with the candleLight removed and CAN through the bridge |
 
@@ -602,7 +621,7 @@ follow.
 | slice | bean | content | crates | size | blocked by | safety-critical |
 |---|---|---|---|---|---|---|
 | 1 | ksk-hy0x | `kiseki_fw_support::gs_usb`: requests, codec (20/24 B by MODE flags), BITTIMING ranges and MODE state machine, the echo rule, error frames; host tests | `fw/kiseki-fw-support` | about 600 lines with tests | nothing | no |
-| 2 | ksk-dkgu | the bridge firmware: build option, FDCAN1 clock, CCU bypass, pins, interrupt names, composite USB with the bridge's VID:PID, `can_bridge.rs` driver and interrupt (MODE reset by INIT+CCE, IN-endpoint flush), tasks; images and size budget; the bridge image in the AGENTS.md firmware block and a `cargo build-fw ... --print` line; hwtests 322, 316-321 | `fw/kiseki-fw-stm32`, `fw/kiseki-fw-support` (build) | about 1000 lines | ksk-hy0x | no by the rule (it can keep nothing energised), but it adds an interrupt beside the tick: review with the strongest model and check the tick-lateness log |
+| 2 | ksk-dkgu | the bridge firmware: build option (`KISEKI_CAN_BRIDGE=<board CAN link name>`; lift the refusals slice 3 left: `CAN_BRIDGE_FIRMWARE`, the STM32 branch of `can_bridge_refusal`), FDCAN1 clock, CCU bypass, pins, interrupt names, composite USB with the bridge's VID:PID, `can_bridge.rs` driver and interrupt (MODE reset by INIT+CCE, IN-endpoint flush), tasks; images and size budget; the bridge image in the AGENTS.md firmware block and a `cargo build-fw ... --print` line; hwtests 322, 316-321 | `fw/kiseki-fw-stm32`, `fw/kiseki-fw-support` (build) | about 1000 lines | ksk-hy0x | no by the rule (it can keep nothing energised), but it adds an interrupt beside the tick: review with the strongest model and check the tick-lateness log |
 | 3 | ksk-pa3a | host and config: `bridge "can"`, `cargo build-fw` derivation, `-if01`, sysfs check by manufacturer and serial, bring-up ordering and wait, simulator gate, `kiseki-device devices`, user docs and the docs naming 1209:0001 | `kiseki-config`, `kiseki-board`, `kiseki-fwbuild`, `kiseki-link`, `kiseki-machine`, `kiseki-device`, `kiseki-flash`, `docs/user`, `fw/README.md` | about 500 lines | nothing to build; if it lands before slice 2, `bridge "can"` is refused by the config ("not built yet") until slice 2 lands, so no one gets an image without the bridge and a host waiting for it | no |
 | later | blt-q5qq, ksk-zpqc, ksk-e9cv | local listener and own broadcasts on the reserved buffers; timestamps reported to the host | | | | **yes** (stops motors) |
 
@@ -725,3 +744,38 @@ carry DLC 9..15, which is refused here; Kiseki's host never sets it).
 `tx_flushed` echoes in echo-id order (only for CCE while started, which
 the design never does). An error frame carries the time it goes to the
 IN endpoint and goes ahead of received frames already in the ring.
+
+## As built: slice 3 (ksk-pa3a)
+
+Host and config, built on the simulator and in unit tests; nothing ran on
+hardware (hwtests 316, 317, 319, 320). The user guide's "A mainboard as
+the CAN adapter" (`docs/user/03-printer-configuration.md`) is the user
+reference, `docs/config.md` the `bridge` node's.
+
+- `bridge "<board CAN link>" interface="<if>"`: `cargo build-fw` derives
+  `can-bridge "<link>"` (`KISEKI_CAN_BRIDGE`, in the build hash; the value
+  is the link name, see "Firmware (H723)"); STM32H7 with `hse-hz` only.
+- Not built yet: `kiseki_config::firmware_options::CAN_BRIDGE_FIRMWARE`
+  is `false`, and `refuse_unbuilt` refuses a `bridge` node in
+  `cargo build-fw` (`--print` too), in every real bring-up
+  (`open_links_with`) and in `kiseki-printer check` without `--sim`; the
+  firmware build scripts refuse `KISEKI_CAN_BRIDGE` themselves
+  (`kiseki_fw_support::chip::can_bridge_refusal`). The simulator takes
+  the node.
+- `kiseki_machine::bridge::gate_bridged` is the one bring-up gate, called
+  by the real bring-up (probe: sysfs) and the simulator (probe: its model
+  of the interface): when a device bridges the interface, wait up to
+  `BRIDGE_WAIT` (5 s, PROPOSED) for it present and up, owned by
+  manufacturer `Kiseki` and serial = the bridging device's id; a foreign
+  or non-USB interface is refused at once; on absent or down the bridging
+  device's open link is asked why (identify, a short pump for a held
+  lock-out, id and build hash; nothing cleared) and that cause is named
+  first. The real path opens the bridging device's tty before the gate.
+- Choices made here: a bridging device on a `path=` link with no `id=`
+  whose id sysfs cannot tell accepts any Kiseki-owned interface; a wrong
+  bridge is still caught, because discovery on it does not find the
+  toolhead's id. The `.link` file is `10-kiseki-can.link` (prefix below
+  70); two interfaces get names of their own by `Name=` (`canmanta`), not
+  `can1`. A simulated reset mutes the bridging device's link instead of
+  closing it.
+

@@ -289,9 +289,14 @@ mod tests {
         std::os::unix::fs::symlink(&node, d.join("usb-Other_Thing_123-if00")).unwrap();
         std::os::unix::fs::symlink(d.join("gone"), d.join("usb-Kiseki_Kiseki_device_old-if00"))
             .unwrap();
+        // A CAN bridge image's tty is interface 1 (gs_usb is interface 0).
+        std::os::unix::fs::symlink(&node, d.join("usb-Kiseki_Kiseki_device_manta-if01")).unwrap();
+        std::os::unix::fs::symlink(&node, d.join("usb-Kiseki_Kiseki_device_manta-if02")).unwrap();
         let v = kiseki_devices(&d);
-        assert_eq!(v.len(), 1);
-        assert_eq!(v[0].0, "skr-1");
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0].0, "manta");
+        assert_eq!(v[0].1, d.join("usb-Kiseki_Kiseki_device_manta-if01"));
+        assert_eq!(v[1].0, "skr-1");
         assert!(kiseki_devices(&d.join("missing")).is_empty());
     }
 

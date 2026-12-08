@@ -125,8 +125,9 @@ Devices are named by their **device id** (DECIDED 2026-11-26; the id is
 the USB serial number and is returned by the stable identify, see
 protocol.md "Identify: the stable part"). `kiseki-device devices [--can
 can0]` lists the ids present (passive: it changes nothing on the bus).
-* USB: `id="<id>"` finds `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`
-  (bean blt-ftxm); or `path=` (any serial path, also UART), optionally
+* USB: `id="<id>"` finds `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`,
+  or `-if01` for an image with a CAN bridge (bean blt-ftxm; both suffixes,
+  `kiseki_link::owner::usb_id_of`); or `path=` (any serial path, also UART), optionally
   with `id=` to check. UART takes `path=`.
 * CAN: `interface="can0" id="<id>"`, both required. Node ids are not
   user-facing: the host resets and assigns them by discovery at every
@@ -141,6 +142,29 @@ can0]` lists the ids present (passive: it changes nothing on the bus).
   bring-up error naming the device and listing the ids found; CAN devices
   not in the config are listed as notes and ignored.
 * Simulated devices report `id=` if given, else the device name.
+
+**`bridge "<board CAN link>" interface="<if>"`** (device node, at most one;
+`docs/can-bridge-proposal.md`, user decision 2026-12-08): the device's
+image forwards the board's CAN link to the host as a gs_usb CAN interface
+on the same USB device; the devices whose `link "can" interface=` is
+`<if>` are reached through it. Rules (load errors, with file and line): the
+device is on its USB link; the board has a CAN link of that name whose pins
+are not the USB link's; `interface=` is a Linux interface name (1 to 15
+characters, no `/`, `:` or white space); no two bridges name one interface;
+no `bitrate=` (the OS sets the bridge's rate; the toolhead's `bitrate=` and
+firmware must agree with it). `cargo build-fw` derives `can-bridge "<link>"`
+(`KISEKI_CAN_BRIDGE`, in the build hash) and refuses a chip other than the
+STM32H7 and a board without `hse-hz`. While the bridge firmware does not
+exist (`kiseki_config::firmware_options::CAN_BRIDGE_FIRMWARE`, slice 2,
+ksk-dkgu), `refuse_unbuilt` refuses the node in `cargo build-fw`, in a
+bring-up of real devices and in `kiseki-printer check` without `--sim`;
+the firmware build scripts refuse `KISEKI_CAN_BRIDGE` themselves; the
+simulator takes it. Bring-up opens the
+bridging device first, waits up to 5 s for the interface to exist and be
+up, and checks in sysfs that its USB device has manufacturer `Kiseki` and
+serial = the bridging device's id (`kiseki_machine::bridge`); a missing
+interface names a failed bridging device (no answer, wrong id, an image
+not built for the config, a boot-check lockout) as the cause.
 
 **`max-clock-uncertainty-us`** (device node, whole microseconds 50 to
 5000; default 350, user decision 2026-12-02): the largest uncertainty of

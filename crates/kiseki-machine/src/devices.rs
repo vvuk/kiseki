@@ -22,7 +22,9 @@ pub use kiseki_link::owner::{USB_BY_ID_DIR, USB_NAME_PREFIX, USB_NAME_SUFFIX, us
 /// Every Kiseki USB device in `dir`: (device id, path), sorted by id. A
 /// missing directory is an empty list (udev creates it only while some
 /// USB serial device is present); any other error (permissions) is
-/// returned.
+/// returned. A dangling link (the board just left, or a stale `-if00`
+/// beside the `-if01` of the same board reflashed with a bridge image) is
+/// not a device.
 pub fn try_list_usb_in(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     let rd = match std::fs::read_dir(dir) {
         Ok(rd) => rd,
@@ -34,6 +36,7 @@ pub fn try_list_usb_in(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
         let e = e.map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
         if let Ok(name) = e.file_name().into_string()
             && let Some(id) = usb_id_of(&name)
+            && std::fs::metadata(e.path()).is_ok()
         {
             v.push((id.to_string(), e.path()));
         }
@@ -429,6 +432,11 @@ mod tests {
         assert_eq!(usb_id_of("usb-Kiseki_Kiseki_device_-if00"), None);
         assert_eq!(usb_id_of("usb-Other_thing_123-if00"), None);
         assert_eq!(usb_id_of("usb-Kiseki_Kiseki_device_abc-if02"), None);
+        // A CAN bridge image's tty (gs_usb is interface 0).
+        assert_eq!(
+            usb_id_of("usb-Kiseki_Kiseki_device_trident-manta-if01"),
+            Some("trident-manta")
+        );
     }
 
     #[test]
@@ -439,14 +447,26 @@ mod tests {
         for n in [
             "usb-Kiseki_Kiseki_device_main-if00",
             "usb-Kiseki_Kiseki_device_tool-2-if00",
+            "usb-Kiseki_Kiseki_device_manta-if01",
             "usb-Vendor_Other_123-if00",
         ] {
             std::fs::write(dir.join(n), b"").unwrap();
         }
+        // A stale link of the same board's plain image beside its bridge
+        // image's tty: not a second device.
+        std::os::unix::fs::symlink(
+            "../../ttyACM9",
+            dir.join("usb-Kiseki_Kiseki_device_manta-if00"),
+        )
+        .unwrap();
         let l = try_list_usb_in(&dir).unwrap();
         assert_eq!(
             l.iter().map(|(i, _)| i.as_str()).collect::<Vec<_>>(),
-            ["main", "tool-2"]
+            ["main", "manta", "tool-2"]
+        );
+        assert_eq!(
+            find_usb_in(&dir, "manta").unwrap(),
+            dir.join("usb-Kiseki_Kiseki_device_manta-if01")
         );
         assert_eq!(
             find_usb_in(&dir, "tool-2").unwrap(),
@@ -474,7 +494,8 @@ mod tests {
         );
         let e = find_usb_in(&dir, "nope").unwrap_err();
         assert!(
-            e.contains("no Kiseki USB device with id `nope`") && e.contains("found: main, tool-2"),
+            e.contains("no Kiseki USB device with id `nope`")
+                && e.contains("found: main, manta, tool-2"),
             "{e}"
         );
         // Unreadable directory: an error, not "found: none".

@@ -1,11 +1,11 @@
 ---
 # ksk-pa3a
 title: 'CAN bridge slice 3: host and config (bridge "can", -if01, bring-up ordering, sysfs check)'
-status: in-progress
+status: completed
 type: task
 priority: normal
 created_at: 2026-12-08T19:34:15Z
-updated_at: 2026-12-08T19:59:38Z
+updated_at: 2026-12-08T20:23:24Z
 parent: ksk-pg52
 ---
 
@@ -21,15 +21,15 @@ docs/can-bridge-proposal.md, slice 3 (design decided 2026-12-08). No blockers; c
 Not safety-critical.
 
 ## Todo
-- [ ] config and build derivation
-- [ ] -if01 in the by-id mapping and kiseki-flash
-- [ ] bring-up order, wait, sysfs check by strings
-- [ ] simulator gate and tests
-- [ ] user docs and the 1209:0001 places
-- [ ] hotplug setup (networkd .link/.network) in the user guide
-- [ ] link lost on a vanished interface; failed bridging device named as the cause
-- [ ] the -if00 / endpoint places listed above, usbmon-summary.py endpoint filter
-- [ ] bridge "can" refused until ksk-dkgu has landed (if this lands first)
+- [x] config and build derivation
+- [x] -if01 in the by-id mapping and kiseki-flash
+- [x] bring-up order, wait, sysfs check by strings
+- [x] simulator gate and tests
+- [x] user docs and the 1209:0001 places
+- [x] hotplug setup (networkd .link/.network) in the user guide
+- [x] link lost on a vanished interface; failed bridging device named as the cause
+- [x] the -if00 / endpoint places listed above, usbmon-summary.py endpoint filter
+- [x] bridge "can" refused until ksk-dkgu has landed (if this lands first)
 
 
 ## From the design review (2026-12-08, findings 2, 8, 18, 20)
@@ -43,3 +43,20 @@ Not safety-critical.
   - scripts/usbmon-summary.py `--cdc DEV` decodes every bulk transfer of the device address as Kiseki COBS: on a bridge image gs_usb frames on EP 1/2 share the address; add an endpoint filter (needed by hwtest 321);
   - docs/usb-traffic-proposal.md lines 63-81 give the Manta's CDC endpoints as 0x81/0x01/0x82; on a bridge image they are 0x82/0x01/0x83: add the bridge image's map.
   (Line numbers as of the review, branch can-bridge 33839d05.)
+
+
+## Summary of Changes
+
+Built on the simulator and in unit tests (branch `bridge-host`); nothing ran on hardware (hwtests 316, 317, 319, 320 cover the hardware claims).
+
+- Config: `bridge "<board CAN link>" interface="<if>"` device child (`DeviceConfig::bridge`, `BridgeConfig`): needs the device on its USB link, a CAN link of that name on pins other than the USB link's, a Linux interface name, one bridge per interface, no `bitrate=`. `firmware_options::derive` sets `can-bridge "<link>"` (`OptionKey::CanBridge`, `KISEKI_CAN_BRIDGE`, in the build hash); STM32H7 and `hse-hz` only.
+- Not built yet: `firmware_options::CAN_BRIDGE_FIRMWARE = false` and `refuse_unbuilt`, the one place slice 2 lifts; called by `cargo build-fw` (printer and board mode) and by the real bring-up (`open_links_with`); the simulator takes the node so the host side is tested.
+- `kiseki_link::owner::usb_id_of` accepts `-if00` and `-if01`; `net_interface` / `kiseki_net_interfaces` read a network interface's state and its USB device's strings from sysfs.
+- `kiseki_machine::bridge`: `NetProbe` seam (sysfs on a real host, the simulator's model), `wait_interface` (5 s, present and up, owner by manufacturer `Kiseki` and serial = id; a foreign owner refused at once), `diagnose_bridging` (identify, a short pump for a held lock-out, id and build hash; nothing cleared), `bridge_error` (the bridging device's failure named first). `open_links_with` opens the bridging device first, then waits and checks before discovery.
+- Simulator: `SimOptions::bridge_net` (when the interface appears, up or down, its USB strings); host sockets on the bus are `MemCanBus::host_endpoint`s; `MemCanBus::remove_interface` fails them for good and wakes blocked readers; `SimPrinter::unplug_device` mutes a device and removes its bridge's interface.
+- `kiseki-device devices` lists the CAN bridges of Kiseki devices by their USB strings.
+- `scripts/usbmon-summary.py`: `--cdc-eps` / `--gs-eps` endpoint filters for a bridge image's one device address.
+- Docs: user guide section "A mainboard as the CAN adapter" (config, host checks, systemd-networkd `.link`/`.network` setup with man-page facts, two interfaces, behaviour while the interface is gone); the `-if00` / `1209:0001` places in docs/user/05 and 10, fw/README.md, docs/config.md, protocol.md, host-architecture.md, hardware-test-queue.md, development.md; the bridge image's endpoint map in usb-traffic-proposal.md; status row in docs/dev/12-status.md.
+- Tests: config (`tests/bridge.rs`), fwbuild refusal, owner sysfs and suffix, membus interface removal, hub link lost on a vanished interface, machine bring-up in virtual time (wait, foreign owner, absent/down with the bridging device's cause incl. a boot-check lock-out, toolhead link lost on unplug and a restart), daemon (`no-device` with the cause, fault and reconnect), kiseki-flash Katapult flow with a `-if01` image, kiseki-device bridge listing.
+
+Review fix round (review ~/proj/kiseki-docs/reviews/ksk-pa3a-review.md): one bring-up gate `kiseki_machine::bridge::gate_bridged` shared by the real path (sysfs probe) and the simulator (which now gates per interface, as the real path does), tested over a fake sysfs tree; `kiseki-printer check` refuses a `bridge` node without `--sim`; both firmware build scripts refuse `KISEKI_CAN_BRIDGE` (`kiseki_fw_support::chip::can_bridge_refusal`, host-tested; the RP2040 permanently); `try_list_usb_in` skips dangling by-id links; the user guide's networkd setup gained `RequiredForOnline=no` and a complete two-interface recipe (link-file order, `.network` names, marked untested); `KISEKI_CAN_BRIDGE`'s value (the board's CAN link name) recorded in the proposal and ksk-dkgu, with slice 2's lifting of the refusals as todos there; hwtests 316 and 319 extended (wait-online, the 5 s wait measured, can0 downed mid-session); 320 on the status row; proposal "As built: slice 3".

@@ -20,6 +20,13 @@ that device's bulk endpoints are COBS-decoded (as far as usbmon captured
 them, 32 bytes by default) and counted by message key; with --gs DEV the
 gs_usb host frames are counted by CAN id.
 
+A Kiseki CAN bridge image (docs/can-bridge-proposal.md) carries both on
+one device: gs_usb on bulk IN 1 / OUT 2, the Kiseki CDC data on bulk IN 3 /
+OUT 1 (interrupt IN 2). Give the device to both options and the endpoints
+to each: `--cdc 5 --cdc-eps i3,o1 --gs 5 --gs-eps i1,o2`. Without
+--cdc-eps/--gs-eps every bulk endpoint of the device counts (a plain image,
+whose CDC data is on bulk IN 2 / OUT 1, or a separate adapter).
+
 --marks: lines `<usbmon_ts> <label>` (take the timestamp from the last
 line of the capture when the phase starts, see the proposal's procedure).
 --ftrace: a `trace_pipe` capture of the function tracer; counted per
@@ -160,6 +167,29 @@ def ep_name(e, names):
     return f"{d} {e.xfer}{e.dir} ep{e.ep}"
 
 
+def parse_eps(spec):
+    """`i3,o1` -> {("i", 3), ("o", 1)}; None or empty -> None (every endpoint)."""
+    if not spec:
+        return None
+    out = set()
+    for item in spec.split(","):
+        item = item.strip()
+        if len(item) < 2 or item[0] not in "io" or not item[1:].isdigit():
+            sys.exit(f"bad endpoint `{item}`: write i<n> (bulk IN n) or o<n> (bulk OUT n)")
+        out.add((item[0], int(item[1:])))
+    return out
+
+
+def on(e, dev, eps):
+    """Whether bulk event `e` is on device `dev` (and on one of `eps`, if given)."""
+    return (
+        dev is not None
+        and e.dev == dev
+        and e.xfer == "B"
+        and (eps is None or (e.dir, e.ep) in eps)
+    )
+
+
 def summarise(evs, a, names, label, t_from, t_to):
     dur = max(1e-6, (t_to - t_from) / 1e6)
     comp = [e for e in evs if e.kind == "C" and t_from <= e.ts < t_to]
@@ -186,22 +216,22 @@ def summarise(evs, a, names, label, t_from, t_to):
             f"  gap ms p10/p50/p90 {pct(gaps, 10):.2f}/{pct(gaps, 50):.2f}/{pct(gaps, 90):.2f}"
             f"  max in 10 ms {dense}" + (f"  ERRORS {dict(errs)}" if errs else "")
         )
-        if a.cdc is not None and k[0] == a.cdc and k[1] == "B":
+        if on(es[0], a.cdc, a.cdc_eps):
             keys = collections.Counter(kiseki_key(e.data) for e in es)
             if k[2] == "i" and keys:
                 print(f"      IN message keys: {dict(keys.most_common(12))}")
-        if a.gs is not None and k[0] == a.gs and k[1] == "B" and k[2] == "i":
+        if on(es[0], a.gs, a.gs_eps) and k[2] == "i":
             ids = collections.Counter(gs_can_id(e.data) for e in es)
             print(f"      CAN ids (gs_usb IN): {dict(ids.most_common(12))}")
     # OUT data is in the submit event.
     subs = [e for e in evs if e.kind == "S" and t_from <= e.ts < t_to and e.dir == "o" and e.xfer == "B"]
     if a.cdc is not None:
-        keys = collections.Counter(kiseki_key(e.data) for e in subs if e.dev == a.cdc)
+        keys = collections.Counter(kiseki_key(e.data) for e in subs if on(e, a.cdc, a.cdc_eps))
         if keys:
-            sizes = collections.Counter(bucket(e.length) for e in subs if e.dev == a.cdc)
+            sizes = collections.Counter(bucket(e.length) for e in subs if on(e, a.cdc, a.cdc_eps))
             print(f"  {names.get(a.cdc, 'cdc')} OUT writes: keys {dict(keys.most_common(12))} sizes {dict(sorted(sizes.items()))}")
     if a.gs is not None:
-        ids = collections.Counter(gs_can_id(e.data) for e in subs if e.dev == a.gs)
+        ids = collections.Counter(gs_can_id(e.data) for e in subs if on(e, a.gs, a.gs_eps))
         if ids:
             print(f"  {names.get(a.gs, 'gs')} OUT CAN ids: {dict(ids.most_common(12))}")
     # Concurrency: 1 ms frames with completions on two or more FS devices.
@@ -235,9 +265,9 @@ def first_error_timeline(evs, a, names):
             extra = ""
             if e.setup:
                 extra = f" setup {' '.join('%x' % s for s in e.setup)}"
-            elif a.cdc is not None and e.dev == a.cdc and e.xfer == "B" and e.data:
+            elif on(e, a.cdc, a.cdc_eps) and e.data:
                 extra = f" key {kiseki_key(e.data)}"
-            elif a.gs is not None and e.dev == a.gs and e.xfer == "B" and e.data:
+            elif on(e, a.gs, a.gs_eps) and e.data:
                 extra = f" can {gs_can_id(e.data)}"
             flag = "  <<<" if is_error(e, a.hub) else ""
             print(f"   {(e.ts - first.ts) / 1000:9.3f} {e.kind} {ep_name(e, names):<22} {e.status:5d} {e.length:4d}{extra}{flag}")
@@ -287,9 +317,13 @@ def main():
     ap.add_argument("--names", default="", help="device names, e.g. 5=manta,3=can,4=jlink,2=hub")
     ap.add_argument("--hub", type=int, default=2, help="the hub's device address (default 2)")
     ap.add_argument("--cdc", type=int, help="device address of the Kiseki CDC-ACM board")
+    ap.add_argument("--cdc-eps", help="bulk endpoints of the Kiseki stream on --cdc, e.g. i3,o1 (a CAN bridge image); default every bulk endpoint")
     ap.add_argument("--gs", type=int, help="device address of the gs_usb CAN adapter")
+    ap.add_argument("--gs-eps", help="bulk endpoints of gs_usb on --gs, e.g. i1,o2 (a CAN bridge image); default every bulk endpoint")
     ap.add_argument("--window", type=int, default=300, help="ms of timeline before the first error")
     a = ap.parse_args()
+    a.cdc_eps = parse_eps(a.cdc_eps)
+    a.gs_eps = parse_eps(a.gs_eps)
     names = {}
     for kv in filter(None, a.names.split(",")):
         k, v = kv.split("=", 1)

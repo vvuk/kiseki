@@ -66,6 +66,11 @@ pub struct Bench {
     pub by_id: PathBuf,
     pub sys: PathBuf,
     pub dev: PathBuf,
+    /// The application's by-id name (`-if00`; `-if01` for a CAN bridge
+    /// image, [`Bench::bridge_image`]).
+    pub tty: String,
+    /// The application's USB VID:PID (bridge images present 1d50:606f).
+    pub app_id: String,
 }
 
 fn rdev(path: &str) -> (u64, u64) {
@@ -190,6 +195,8 @@ impl Bench {
             sys: dir.join("sys"),
             dev: dir.join("dev"),
             dir,
+            tty: "usb-Kiseki_Kiseki_device_skr-if00".into(),
+            app_id: "1209:4b53".into(),
         };
         for d in [&b.by_id, &b.sys, &b.dev] {
             std::fs::create_dir_all(d).unwrap();
@@ -203,6 +210,14 @@ impl Bench {
             by_id: b.by_id.clone(),
         }));
         b
+    }
+
+    /// The board runs a CAN bridge image: its tty is interface 1 and it
+    /// presents the gs_usb VID:PID (docs/can-bridge-proposal.md).
+    pub fn bridge_image(mut self) -> Self {
+        self.tty = "usb-Kiseki_Kiseki_device_skr-if01".into();
+        self.app_id = "1d50:606f".into();
+        self
     }
 
     /// Register a pty as tty `name` of the USB device on `usb` with `id`
@@ -267,12 +282,13 @@ impl Bench {
             .unwrap();
             c.enable_motor(0, true).unwrap();
         }
-        self.register("ttyACM0", &old.path, board_usb, "1209:4b53");
-        let link = self.by_id.join("usb-Kiseki_Kiseki_device_skr-if00");
+        self.register("ttyACM0", &old.path, board_usb, &self.app_id);
+        let link = self.by_id.join(&self.tty);
         std::os::unix::fs::symlink(&old.path, &link).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let (sys, dev, by_id) = (self.sys.clone(), self.dev.clone(), self.by_id.clone());
         let (board_usb, kat_usb) = (board_usb.to_string(), kat_usb.to_string());
+        let (tty, app_id) = (self.tty.clone(), self.app_id.clone());
         let st = stop.clone();
         let join = std::thread::spawn(move || {
             let mut out = Outcome::default();
@@ -315,9 +331,8 @@ impl Bench {
             }
             // The new image starts.
             let new = board_sim("skr", NEW);
-            register(&sys, &dev, "ttyACM2", &new.path, &board_usb, "1209:4b53");
-            std::os::unix::fs::symlink(&new.path, by_id.join("usb-Kiseki_Kiseki_device_skr-if00"))
-                .unwrap();
+            register(&sys, &dev, "ttyACM2", &new.path, &board_usb, &app_id);
+            std::os::unix::fs::symlink(&new.path, by_id.join(&tty)).unwrap();
             while !st.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -346,6 +361,7 @@ impl Bench {
             self.by_id.clone(),
             usb.to_string(),
         );
+        let (tty, app_id) = (self.tty.clone(), self.app_id.clone());
         let st = stop.clone();
         let join = std::thread::spawn(move || {
             let mut out = Outcome::default();
@@ -368,9 +384,8 @@ impl Bench {
                 return out;
             }
             let new = board_sim("skr", NEW);
-            register(&sys, &dev, "ttyACM2", &new.path, &usb, "1209:4b53");
-            std::os::unix::fs::symlink(&new.path, by_id.join("usb-Kiseki_Kiseki_device_skr-if00"))
-                .unwrap();
+            register(&sys, &dev, "ttyACM2", &new.path, &usb, &app_id);
+            std::os::unix::fs::symlink(&new.path, by_id.join(&tty)).unwrap();
             while !st.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(5));
             }

@@ -969,3 +969,53 @@ fn a_bootloader_flash_size_is_refused() {
     let e = plan::plan(&args::parse(&v).unwrap(), &at()).unwrap_err();
     assert!(e.contains("flash-size"), "{e}");
 }
+
+/// `bridge "can"` (docs/can-bridge-proposal.md): `can-bridge` is derived
+/// from the config; while no firmware builds it the plan is refused, in
+/// printer-config and board mode alike (so no image claims a bridge it
+/// lacks).
+#[test]
+fn a_bridge_is_refused_until_its_firmware_exists() {
+    let f = write(
+        "bridge",
+        "format-version 1\ndevice \"main\" board=\"btt-manta-m8p-v2.0\" {\n    link \"usb\" id=\"manta\"\n    bridge \"can\" interface=\"can0\"\n}\n",
+    );
+    let r = plan_file(&f, "");
+    let board = {
+        let v: Vec<String> = [
+            "btt-manta-m8p-v2.0",
+            "--board",
+            "--config-node",
+            r#"bridge "can" interface="can0""#,
+        ]
+        .map(str::to_string)
+        .to_vec();
+        args::parse(&v).and_then(|a| plan::plan(&a, &at()))
+    };
+    if kiseki_config::firmware_options::CAN_BRIDGE_FIRMWARE {
+        let p = r.unwrap();
+        assert_eq!(opt(&p, OptionKey::CanBridge), Some("can"));
+        assert!(p.sources.iter().any(|s| s.starts_with("can-bridge")));
+    } else {
+        let e = r.unwrap_err();
+        assert!(e.contains("not built yet") && e.contains("ksk-dkgu"), "{e}");
+    }
+    // Board mode goes through the same derivation.
+    match board {
+        Ok(p) => assert!(
+            kiseki_config::firmware_options::CAN_BRIDGE_FIRMWARE
+                && opt(&p, OptionKey::CanBridge).is_some()
+        ),
+        Err(e) => assert!(
+            !kiseki_config::firmware_options::CAN_BRIDGE_FIRMWARE && e.contains("not built yet"),
+            "{e}"
+        ),
+    }
+    // A G0 board: the chip has no bridge firmware, whatever slice 2 does.
+    let f = write(
+        "bridge-g0",
+        "format-version 1\ndevice \"main\" board=\"btt-ebb36-v1.2\" {\n    link \"usb\" id=\"e\"\n    bridge \"can\" interface=\"can0\"\n}\n",
+    );
+    let e = plan_file(&f, "").unwrap_err();
+    assert!(e.contains("STM32H7 only"), "{e}");
+}

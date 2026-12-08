@@ -120,7 +120,7 @@ cargo build -p kiseki-device -p kiseki-cli
 cargo run -p kiseki-proto --features std --bin kiseki-schema-dump   # writes schema-out/
 DEVICE=target/debug/kiseki-device   # device-level commands (kiseki-cli: the printer client)
 CLI=target/debug/kiseki-cli
-DEV=$(ls /dev/serial/by-id/usb-Kiseki_Kiseki_device_*-if00)
+DEV=$(ls /dev/serial/by-id/usb-Kiseki_Kiseki_device_*-if0[01])   # -if01: an image with a CAN bridge
 ```
 
 Equipment: debug probe (SWD), logic analyser (>= 24 MS/s, 3.3 V logic),

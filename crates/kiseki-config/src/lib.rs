@@ -2203,7 +2203,7 @@ fn build_devices(
             continue;
         };
         let bridge = d.bridge.as_ref().and_then(|b| {
-            check_bridge(e, &board, &blink, class, &d.name, b).then(|| BridgeConfig {
+            check_bridge(e, &board, blink, class, &d.name, b).then(|| BridgeConfig {
                 link: b.link.clone(),
                 interface: b.interface.clone(),
                 origin: b.origin.clone(),

@@ -118,6 +118,12 @@ sudo ip link set can0 up type can bitrate 1000000
 cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --flash
 ```
 
+The `ip link` line lasts until the adapter leaves USB. For a printer, set
+the interface up with systemd-networkd so that it comes back by itself.
+That matters most for a mainboard that is the CAN adapter, since its
+interface is new after every reset. See
+[A mainboard as the CAN adapter](03-printer-configuration.md#setting-up-the-interface-so-that-it-survives-a-reset).
+
 The tool finds the board by its id, asks it to reset into Katapult, waits
 for the board's Katapult UUID to appear, then writes and verifies. Other
 nodes on the bus are not addressed.
@@ -304,7 +310,7 @@ Katapult's `scripts/flashtool.py` also works, with a raw binary (see
 [Building firmware](04-building-firmware.md#where-the-image-goes)):
 
 ```sh
-# USB
+# USB (-if01 for an image with a CAN bridge)
 kiseki-device --serial /dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00 bootloader
 python3 flashtool.py -d /dev/serial/by-id/usb-katapult_<...>-if00 -f kiseki.bin
 
@@ -323,7 +329,12 @@ the 1200-baud touch (`stty -F "$DEV" 1200`).
 The board appears as a USB serial device with the id `1209:0001`, the
 product name `Kiseki device` and the device id as its serial number. Its
 node is `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`, and
-`kiseki-device devices` lists it.
+`kiseki-device devices` lists it. An image with a CAN bridge (not built
+yet) presents `1d50:606f` instead. Its node ends in `-if01`, and its CAN
+interface also appears (see
+[A mainboard as the CAN adapter](03-printer-configuration.md#a-mainboard-as-the-can-adapter)).
+Kiseki finds its boards by the manufacturer `Kiseki` and the serial
+number, never by the USB id.
 
 The status LED shows the state. The plain slow blink (1 s on / 1 s off)
 means normal operation; every other pattern, the fast blink included,

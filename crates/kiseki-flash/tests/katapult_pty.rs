@@ -36,6 +36,21 @@ fn flashes_through_katapult_and_comes_back() {
     assert!(out.completed);
 }
 
+/// A CAN bridge image (tty at `-if01`, USB id 1d50:606f): the reboot finds
+/// the application by its by-id name and so does the wait for the new
+/// image; the VID:PID is never consulted (docs/can-bridge-proposal.md).
+#[test]
+fn a_bridge_image_is_found_at_if01_before_and_after() {
+    let _g = lock();
+    let b = Bench::new("bridge").bridge_image();
+    let w = b.board_then_katapult("1-1.3", "1-1.3");
+    let r = b.run(Request::default());
+    let out = w.finish();
+    let ok = r.unwrap();
+    assert!(ok.contains("came back as skr"), "{ok}");
+    assert_eq!(out.flash.as_deref(), Some(image().as_slice()));
+}
+
 #[test]
 fn a_bootloader_on_another_usb_path_is_refused() {
     let _g = lock();

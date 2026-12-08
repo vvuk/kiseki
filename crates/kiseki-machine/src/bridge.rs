@@ -379,15 +379,15 @@ mod tests {
         );
         // Another device's: refused at once, by its strings.
         let t0 = clock.now();
-        let other = Some(UsbStrings {
+        let other = UsbStrings {
             manufacturer: "bytewerk".into(),
             product: "candleLight USB to CAN adapter".into(),
             serial: "003C00435141".into(),
-        });
-        let p = fake(&clock, Some(0), true, other.clone());
+        };
+        let p = fake(&clock, Some(0), true, Some(other.clone()));
         assert_eq!(
             wait_interface(&p, &clock, "can0", &ids, BRIDGE_WAIT),
-            Err(BridgeProblem::Foreign(other.unwrap()))
+            Err(BridgeProblem::Foreign(other))
         );
         assert_eq!(clock.now(), t0);
         // Another Kiseki board's bridge.

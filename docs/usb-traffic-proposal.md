@@ -81,6 +81,14 @@ Endpoints on bigfoot (sysfs, read 2026-12-07):
 | | 0x81 IN | bulk, 32 B | gs_usb keeps read URBs posted: polled all the time; one IN per CAN frame received and one echo per frame sent |
 | J-Link (FS) | 0x02 / 0x81 | bulk, 64 B | idle unless probe-rs is attached (RTT polling is continuous) |
 
+The Manta's map above is a plain image's. An image with the CAN bridge
+(`docs/can-bridge-proposal.md`, not built yet) puts gs_usb first and moves
+the CDC endpoints: gs_usb bulk IN 0x81 / OUT 0x02 (interface 0), CDC
+notification interrupt IN 0x82, CDC data OUT 0x01 and IN 0x83 (interfaces 1
+and 2), all on the one device address. `scripts/usbmon-summary.py` then
+needs the endpoints of each: `--cdc DEV --cdc-eps i3,o1 --gs DEV --gs-eps
+i1,o2` (without them every bulk endpoint of the device is decoded as both).
+
 How our bytes become transfers:
 
 - **Host to Manta.** `SerialTx::send` (`crates/kiseki-link/src/serial.rs`) COBS-encodes one

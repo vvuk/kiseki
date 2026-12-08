@@ -199,7 +199,12 @@ Code: `crates/kiseki-machine/src/{machine,homing,planner,kinematics}.rs`.
 
 * **open links** (`open_links_report`, before connect; `devices.rs`):
   `path=` opens that serial port; USB `id=` finds
-  `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`; for each CAN
+  `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00` (or `-if01`, an
+  image with a CAN bridge); a device with a `bridge "can"` node is opened
+  first, then its interface is waited for (up to 5 s, existing and up) and
+  checked by its USB strings in sysfs (`bridge.rs`, the simulator's model
+  behind the same `NetProbe` seam; a missing interface names a failed
+  bridging device as the cause: `docs/can-bridge-proposal.md`); for each CAN
   interface, **bring-up discovery** (`kiseki_host::can_discovery::bring_up`:
   guard listen, refused if another host is active unless
   `OpenOptions::force_can_reset` / `--force-can-reset`; reset every node

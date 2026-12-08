@@ -103,9 +103,15 @@ in the hwtest beans (`beans list -S hwtest`).
   `usb_link::on_line_state`: closing the port while it is set to 1200 baud
   reboots into Katapult in a `katapult` build (see "Flash with Katapult").
 * USB ids: VID 0x1209 / PID 0x0001, the pid.codes **test** id, a placeholder
-  for private testing only (bean blt-pq1s). Manufacturer "Kiseki", product
-  "Kiseki device", serial number = the MCU's 96-bit unique id as 24 hex
-  digits (what a printer config's `link "usb" serial="..."` will match).
+  for private testing only (bean blt-pq1s). An image with a CAN bridge
+  (`KISEKI_CAN_BRIDGE`, not built yet: ksk-dkgu) presents 1d50:606f, which
+  the kernel's `gs_usb` table lists, with gs_usb at interface 0, so its tty
+  is `-if01` instead of `-if00` (`docs/can-bridge-proposal.md`). The host
+  identifies Kiseki boards by the strings below, never by VID:PID.
+  Manufacturer "Kiseki", product "Kiseki device", serial number = the
+  device id (`docs/protocol.md` "Device id"; a printer config's
+  `link "usb" id="..."`). A build with `KISEKI_CAN_BRIDGE` set fails
+  until the bridge firmware exists (both build scripts; the RP2040 always).
 * Thermal (`docs/thermal.md`): every board `thermistor` is converted on
   ADC1 once per millisecond by a thread-mode task (`adc.rs`, 12 bit,
   160.5-cycle sample time, ~11 µs busy wait per conversion, never in the
@@ -1831,7 +1837,11 @@ hwtest 75-87):
   off, answers, and resets into Katapult by the same RAM request as on USB
   (the request does not depend on the transport). Flashing: below.
 
-Host side (Linux SocketCAN, USB-CAN adapter or CAN bridge board):
+Host side (Linux SocketCAN, USB-CAN adapter or CAN bridge board). These
+`ip link` lines last until the adapter leaves USB; a printer sets the
+interface up with systemd-networkd instead (`docs/user/03-printer-configuration.md`,
+"Setting up the interface so that it survives a reset"), which a Kiseki
+mainboard's CAN bridge needs (a new interface after every reset):
 
 ```sh
 sudo ip link set can0 type can bitrate 1000000 sample-point 0.75   # = KISEKI_CAN_BITRATE; 0.875 at 500k and below
@@ -2237,7 +2247,7 @@ recognise Kiseki's USB id, so Kiseki reboots itself into Katapult on
 request (from the repository root):
 
 ```sh
-DEV=$(ls /dev/serial/by-id/usb-Kiseki_Kiseki_device_*-if00)
+DEV=$(ls /dev/serial/by-id/usb-Kiseki_Kiseki_device_*-if0[01])   # -if01: an image with a CAN bridge
 cargo run -p kiseki-device -- --serial "$DEV" bootloader
 # device accepted: resetting into Katapult in 100 ms; it leaves the link now
 # (then prints the flashtool command below)
@@ -2295,9 +2305,10 @@ charge-only one). The board can be powered from USB alone for this.
 
    ```sh
    ls -l /dev/serial/by-id/          # usb-Kiseki_Kiseki_device_<device id>-if00 -> ../../ttyACM0
+                                     # (-if01 on an image with a CAN bridge)
    # or: cargo run -p kiseki-device -- devices
    # or: dmesg | tail                # "cdc_acm ...: ttyACM0: USB ACM device"
-   # or: lsusb | grep 1209:0001
+   # or: lsusb | grep 1209:0001      # 1d50:606f on an image with a CAN bridge
    ```
 
    Use the `/dev/serial/by-id/...` path, or in a printer config just
@@ -2308,7 +2319,7 @@ charge-only one). The board can be powered from USB alone for this.
 2. From the repository root, identify the device:
 
    ```sh
-   cargo run -p kiseki-device -- --serial /dev/serial/by-id/usb-Kiseki_Kiseki_device_*-if00 identify
+   cargo run -p kiseki-device -- --serial /dev/serial/by-id/usb-Kiseki_Kiseki_device_*-if0[01] identify
    ```
 
    Expected (hashes from this tree; your `schema_hash` is whatever the current
