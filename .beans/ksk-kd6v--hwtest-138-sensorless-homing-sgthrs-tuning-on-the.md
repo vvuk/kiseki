@@ -7,8 +7,6 @@ priority: normal
 created_at: 2026-12-02T12:00:00Z
 updated_at: 2026-12-06T20:52:51Z
 parent: ksk-2l99
-blocked_by:
-    - ksk-5bzs
 ---
 
 Hardware test 138 (moved verbatim from `docs/hardware-test-queue.md`, 2026-12-02; references like "test 138" or "#138" mean this bean).

@@ -1,11 +1,11 @@
 ---
 # ksk-5bzs
 title: 'hwtest 280: Trident: clock uncertainty under the limit on bigfoot with the dithered min-RTT model; enable accepted'
-status: todo
+status: completed
 type: task
 priority: normal
 created_at: 2026-12-06T18:58:42Z
-updated_at: 2026-12-06T20:07:03Z
+updated_at: 2026-12-08T04:05:33Z
 parent: ksk-ucrl
 ---
 
@@ -30,3 +30,11 @@ After this passes, remove ksk-23tv from the blocked-by of hwtests 137 (ksk-pmoc)
 ## Result 2026-12-06 (coordinator, main 81afe167): idle part passed with a finding; streaming part not run
 
 10 min idle, readings every 10 s: Manta 140-465 us, 4/60 over 350; EBB36 107-516 us, 5/60 over 350; peak 516 us. Enable 3/3 accepted. No `clear tt` during the idle 10 min. Finding: about 8 % of readings over the limit, far more than the simulated false-break rate (6e-5 per sample); the rate estimate wanders by 10-15 ppm between readings. Step 3 (streaming) not done: the session ended in the hub reset (ksk-g0ot). Raw: ~/proj/kiseki-docs/bench-results/RESULTS-trident-sensorless-1.md (part 2).
+
+## Result 2026-12-07 20:00-20:08 (coordinator, host main b67df8be, firmware 56f5e696, kernel 6.12.25 pinned): PASSED
+
+Config `trident-manta-ebb36.kdl` from the deploy. Uncertainty from `kiseki-cli status --verbose` (it does not print RTTs; no telemetry recording, so the RTT spread was not checked).
+- Idle, 5 min, every 5 s: Manta 101-315 us (median 180), 0/59 over 350; EBB36 88-364 us (median 190), 1/59 over 350. Enable 4/4 accepted. No clear tt. On 2026-12-06 (kernel 6.12.119, before the storm fix) 9/120 were over; the higher rate then was plausibly the storms' link disturbance.
+- Streaming: X/Y homed, 8 squares of 60 mm at 30 mm/s around the bed centre (about 64 s of motion), a reading every ~1 s: Manta 111-328 us (median 181), 0/69 over; EBB36 100-351 us (median 209), 1/69 over (351 us). Same range as idle, never near zero (no frame-phase lock). No clear tt, no fault.
+- Rate estimate between readings: Manta -13..+6.5 ppm idle, -11.6..-2.0 streaming; EBB36 -2.9..+15 idle, -2.5..+10.7 streaming (the wander of the 2026-12-06 finding, smaller). Host time sync: frequency +1.423 ppm before and after, no NTP poll during the run (poll interval 34 min).
+Raw: ~/proj/kiseki-docs/bench-results/trident-sensorless-1/108-hw280-idle.txt, 109-hw280-stream.txt.

@@ -9,7 +9,6 @@ updated_at: 2026-12-08T03:56:28Z
 parent: ksk-2l99
 blocked_by:
     - ksk-kd6v
-    - ksk-5bzs
 ---
 
 Implementation: ksk-9dz8
