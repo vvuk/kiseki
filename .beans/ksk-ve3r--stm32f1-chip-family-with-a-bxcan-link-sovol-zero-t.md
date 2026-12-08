@@ -1,11 +1,11 @@
 ---
 # ksk-ve3r
 title: STM32F1 chip family with a bxCAN link (Sovol Zero toolhead, STM32F103)
-status: in-progress
+status: completed
 type: feature
 priority: normal
 created_at: 2026-12-08T19:20:45Z
-updated_at: 2026-12-08T20:56:34Z
+updated_at: 2026-12-09T01:35:31Z
 ---
 
 New chip family for the Sovol Zero toolhead: STM32F103 (Cortex-M3, `thumbv7m-none-eabi`), 8 MHz crystal, 72 MHz, CAN on PB8/PB9 at 1 Mbit/s through bxCAN (not FDCAN), USB link: follow-up ksk-pirk (exclusive with CAN: on the F103 USB and CAN share packet RAM).
@@ -19,7 +19,7 @@ Needed:
 - Later, for the Zero toolhead: I2C for the eddy probe (LDC1612 on I2C2) and SPI2 for its LIS2DW accelerometer (PB12..PB15); separate beans.
 
 ## Todo
-- [ ] read the toolhead's exact part number (bench, with the user's OK): now hwtest 333 (ksk-1r0z). The part is assumed an STM32F103xE (512 KiB flash, 64 KiB RAM; user decision 2026-12-08); if the read shows a smaller part, the sizing is revisited
+- [x] (moved to hwtest 333) read the toolhead's exact part number (bench, with the user's OK): now hwtest 333 (ksk-1r0z). The part is assumed an STM32F103xE (512 KiB flash, 64 KiB RAM; user decision 2026-12-08); if the read shows a smaller part, the sizing is revisited
 - [x] F1 family in kiseki-board and the firmware chip boundary
 - [x] bxCAN link backend
 - [x] Sovol Zero toolhead board file (configs/boards/)
@@ -60,3 +60,7 @@ Built on the simulator-free path only (firmware builds, host tests); nothing has
 - bxCAN FIFO overruns latched in the RX interrupts before embassy's drain clears FOVR (`FovrLatch`, bound first in `CanIrqs`); `can-overrun-test` feature for hwtest 335.
 - F1 fallback tree: SysTick reload and the grid check's cycles per tick follow the real core clock (`chip::sysclk_hz`). A PLL a bootloader left running is stopped before the clock setup (`stop_pll`; a failure records BootCheck RCC_RESET but most likely ends in embassy's unbounded clock-setup waits: an IWDG reset loop, outputs safe).
 - hwtests 334, 335, 338 extended (same clock through Katapult and SWD; no spurious faults on the fallback; DLC 9/15; overrun test; stuck bus at boot; flash past 0x0801_0000; JTAG pins).
+
+## Landed
+
+Landed on main 2026-12-08 (commits 4c81a8b4, 5366fbd8, 2b57a17d) after review, a fix round, a delta review and the landing gate. Only the hwtests under ksk-klkn (333-338) remain. Follow-ups: ksk-pirk (USB link, exclusive with CAN), ksk-nadl (F1 driver SPI pin checks), ksk-fxtx (toolhead pins), ksk-hyb4, ksk-6afm, ksk-iwoq.
