@@ -234,10 +234,15 @@ pub enum BusKind {
         /// Wiring mode.
         mode: Option<UartMode>,
     },
-    /// `spi-bus`.
+    /// `spi-bus`: `spi "<periph>" sck= miso= mosi=` (a hardware SPI) or
+    /// `gpio sck= miso= mosi=` (plain GPIO pins, bit-banged by the
+    /// firmware; only driver register buses use it).
     Spi {
-        /// Peripheral instance.
-        periph: String,
+        /// Peripheral instance; `None` for a bit-banged (`gpio`) bus.
+        /// Serialised as the bare name when present, so boards written
+        /// before the `gpio` form keep their hash.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        periph: Option<String>,
         /// SCK pin.
         sck: Pin,
         /// MISO pin.
@@ -401,6 +406,23 @@ pub struct Driver {
     /// bus. Left out of the hash when absent, so older boards keep theirs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comm_pin: Option<Pin>,
+    /// SPI bus (`spi-bus "<bus>" cs=`): a soldered SPI driver's bus and
+    /// chip select, or a socket's SPI bus for SPI modules (no `cs=`: the
+    /// socket's `comm-pin` is the module's chip select). Left out of the
+    /// hash when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spi: Option<DriverSpi>,
+}
+
+/// `spi-bus "<bus>" cs=` under a driver.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct DriverSpi {
+    /// Name of a `spi-bus`.
+    pub bus: String,
+    /// Chip select (soldered driver); `None` under a socket (its
+    /// `comm-pin`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cs: Option<Pin>,
 }
 
 /// Driver chip or socket.
@@ -408,6 +430,8 @@ pub struct Driver {
 pub enum DriverKind {
     /// Soldered TMC2209.
     Tmc2209,
+    /// Soldered TMC5160 on a `spi-bus` with its own chip select.
+    Tmc5160,
     /// A driver module slot; the printer config names the module.
     Socket,
 }

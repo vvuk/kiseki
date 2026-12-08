@@ -142,6 +142,14 @@ impl Board {
                     if let Some(p) = s.driver.as_ref().and_then(|d| d.comm_pin.as_ref()) {
                         v.push((p.clone(), PinOwner::Other));
                     }
+                    if let Some(p) = s
+                        .driver
+                        .as_ref()
+                        .and_then(|d| d.spi.as_ref())
+                        .and_then(|s| s.cs.as_ref())
+                    {
+                        v.push((p.clone(), PinOwner::Other));
+                    }
                 }
                 ResourceKind::Eeprom(d)
                 | ResourceKind::SdCard(d)

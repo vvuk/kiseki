@@ -617,6 +617,7 @@ fn bus(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str) -> Option<Bus> {
     let want = &ty[..ty.len() - 4]; // "uart" / "spi" / "i2c"
     let allowed = match want {
         "uart" => "uart, mode",
+        "spi" => "spi, gpio",
         "i2c" => "i2c, speed-khz, internal-pull-ups",
         _ => want,
     };
@@ -629,26 +630,26 @@ fn bus(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str) -> Option<Bus> {
             continue;
         }
         let cn = c.name().value();
-        if cn == want {
+        if cn == "gpio" && want == "spi" {
+            shape(ctx, c, 0, &["sck", "miso", "mosi"], false);
+            kind = spi_pins(ctx, c).map(|(sck, miso, mosi)| BusKind::Spi {
+                periph: None,
+                sck,
+                miso,
+                mosi,
+            });
+        } else if cn == want {
             kind = match want {
                 "uart" => comm_pins(ctx, c).map(|pins| BusKind::Uart { pins, mode: None }),
                 "spi" => {
                     shape(ctx, c, 1, &["sck", "miso", "mosi"], false);
                     let p = str_arg(ctx, c, 0, "the peripheral instance");
-                    let (sck, miso, mosi) = (
-                        req_pin(ctx, c, "sck"),
-                        req_pin(ctx, c, "miso"),
-                        req_pin(ctx, c, "mosi"),
-                    );
-                    match (p, sck, miso, mosi) {
-                        (Some(periph), Some(sck), Some(miso), Some(mosi)) => Some(BusKind::Spi {
-                            periph,
-                            sck,
-                            miso,
-                            mosi,
-                        }),
-                        _ => None,
-                    }
+                    spi_pins(ctx, c).zip(p).map(|((sck, miso, mosi), periph)| BusKind::Spi {
+                        periph: Some(periph),
+                        sck,
+                        miso,
+                        mosi,
+                    })
                 }
                 _ => {
                     shape(ctx, c, 1, &["scl", "sda"], false);
@@ -687,7 +688,15 @@ fn bus(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str) -> Option<Bus> {
             unknown_child(ctx, ty, c, allowed);
         }
     }
-    if !seen.iter().any(|s| s == want) {
+    if want == "spi" && seen.iter().any(|s| s == "spi") && seen.iter().any(|s| s == "gpio") {
+        ctx.err_help(
+            node.span().offset(),
+            format!("spi-bus `{name}`: either `spi \"<periph>\"` (a hardware SPI) or `gpio` (bit-banged pins), not both"),
+            None::<&str>,
+        );
+        return None;
+    }
+    if !seen.iter().any(|s| s == want || (want == "spi" && s == "gpio")) {
         missing(ctx, node, want);
     }
     let mut kind = kind?;
@@ -700,6 +709,16 @@ fn bus(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str) -> Option<Bus> {
         speed_khz: speed_khz?,
         internal_pull_ups: internal_pull_ups?,
     })
+}
+
+/// `sck= miso= mosi=` of an SPI bus.
+fn spi_pins(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<(Pin, Pin, Pin)> {
+    let (sck, miso, mosi) = (
+        req_pin(ctx, c, "sck"),
+        req_pin(ctx, c, "miso"),
+        req_pin(ctx, c, "mosi"),
+    );
+    Some((sck?, miso?, mosi?))
 }
 
 /// `speed-khz` of an I2C bus: 100 (standard mode) or 400 (fast mode).
@@ -782,12 +801,14 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
             e,
             &[
                 ("tmc2209", DriverKind::Tmc2209),
+                ("tmc5160", DriverKind::Tmc5160),
                 ("socket", DriverKind::Socket),
             ],
         )
     });
     let (mut uart, mut sense, mut diag) = (Some(None), Some(None), Some(None));
     let mut comm_pin = Some(None);
+    let mut spi = Some(None);
     let mut seen = Vec::new();
     for c in children(node) {
         if !once(ctx, &mut seen, c) {
@@ -829,7 +850,21 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
                 shape(ctx, c, 1, &[], false);
                 comm_pin = pin_arg(ctx, c).map(Some);
             }
-            _ => unknown_child(ctx, "driver", c, "uart-bus, comm-pin, sense-ohm, diag"),
+            "spi-bus" => {
+                shape(ctx, c, 1, &["cs"], false);
+                let bus = str_arg(ctx, c, 0, "the spi-bus name");
+                let cs = match prop(c, "cs") {
+                    Some(_) => req_pin(ctx, c, "cs").map(Some),
+                    None => Some(None),
+                };
+                spi = bus.zip(cs).map(|(bus, cs)| Some(DriverSpi { bus, cs }));
+            }
+            _ => unknown_child(
+                ctx,
+                "driver",
+                c,
+                "uart-bus, spi-bus, comm-pin, sense-ohm, diag",
+            ),
         }
     }
     let has = |n: &str| seen.iter().any(|s| s == n);
@@ -849,6 +884,33 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
         );
         return None;
     }
+    let spi_cs = spi.as_ref().and_then(|s| s.as_ref()).map(|s| s.cs.is_some());
+    let bad = match kind {
+        Some(DriverKind::Tmc2209) if has("spi-bus") => {
+            Some(("a TMC2209 talks UART: no `spi-bus`", "use `uart-bus \"<bus>\" address=`"))
+        }
+        Some(DriverKind::Tmc5160) if !has("spi-bus") || has("uart-bus") || has("comm-pin") => Some((
+            "a TMC5160 needs `spi-bus \"<bus>\" cs=\"<pin>\"` (and no `uart-bus` or `comm-pin`)",
+            "for example `spi-bus \"DRV\" cs=\"PE0\"`",
+        )),
+        Some(DriverKind::Tmc5160) if spi_cs == Some(false) => Some((
+            "a soldered TMC5160 needs its chip select: `cs=\"<pin>\"` on its `spi-bus`",
+            "for example `spi-bus \"DRV\" cs=\"PE0\"`",
+        )),
+        Some(DriverKind::Socket) if spi_cs == Some(true) => Some((
+            "a socket's `spi-bus` takes no `cs=`: its `comm-pin` is the module's chip select",
+            "write `spi-bus \"<bus>\"` next to `comm-pin \"<pin>\"`",
+        )),
+        Some(DriverKind::Socket) if has("spi-bus") && !has("comm-pin") => Some((
+            "a socket's `spi-bus` needs its `comm-pin` (the module's chip select)",
+            "add `comm-pin \"<pin>\"`",
+        )),
+        _ => None,
+    };
+    if let Some((msg, help)) = bad {
+        ctx.err_help(node.span().offset(), msg.to_string(), Some(help));
+        return None;
+    }
     if kind == Some(DriverKind::Socket) && has("uart-bus") {
         ctx.err_help(
             node.span().offset(),
@@ -863,6 +925,7 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
         sense_ohm: sense?,
         diag: diag?,
         comm_pin: comm_pin?,
+        spi: spi?,
     })
 }
 

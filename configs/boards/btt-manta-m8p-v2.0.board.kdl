@@ -96,10 +96,15 @@ spi-bus "SPI3" {
     spi "SPI3" sck="PC10" miso="PC11" mosi="PC12"
 }
 
+// The driver sockets' SPI (MOT_MOSI PG6, MOT_MISO PG7, MOT_SCK PG8) [SCH p. 6]: no
+// SPI peripheral has SCK/MISO/MOSI on these pins, so the firmware bit-bangs them
+// (`gpio`); buffered to 5V by U22 74LVC2G17 (MOSI, SCK) and U23 74LVC1G17 (MISO back to
+// 3.3V) [SCH p. 8]. Each socket's Mn_CS (`comm-pin`) is its SPI module's chip select.
+spi-bus "MOT-SPI" {
+    gpio sck="PG8" miso="PG7" mosi="PG6"
+}
+
 // Not modelled as buses:
-// * The driver sockets' SPI (MOT_MOSI PG6, MOT_MISO PG7, MOT_SCK PG8) [SCH p. 6]: no
-//   SPI peripheral has SCK/MISO/MOSI on these pins (a software SPI), buffered to 5V by
-//   U22 74LVC2G17 (MOSI, SCK) and U23 74LVC1G17 (MISO back to 3.3V) [SCH p. 8].
 // * The MCU micro-SD socket "MCU-CARD1" on SPI2 (PB12 CS, PB13 SCK, PB14 MISO, PB15
 //   MOSI; 47K pull-up on CS) [SCH p. 5, p. 6]: no use yet.
 
@@ -144,6 +149,7 @@ stepper "M1" connector="M1" {
     enable "PC14" active-low=#true
     driver "socket" {
         comm-pin "PC13"                      // net M1-CS
+        spi-bus "MOT-SPI"                    // SPI modules: comm-pin is their CS
         diag "PF4" jumper="M1-DIAG"
     }
 }
@@ -154,6 +160,7 @@ stepper "M2" connector="M2" {
     enable "PE4" active-low=#true
     driver "socket" {
         comm-pin "PE3"                       // net M2-CS
+        spi-bus "MOT-SPI"                    // SPI modules: comm-pin is their CS
         diag "PF3" jumper="M2-DIAG"
     }
 }
@@ -167,6 +174,7 @@ stepper "M3" connector="M3A" {
     enable "PE0" active-low=#true
     driver "socket" {
         comm-pin "PB9"                       // net M3-CS
+        spi-bus "MOT-SPI"                    // SPI modules: comm-pin is their CS
         diag "PF2" jumper="M3-DIAG"
     }
 }
@@ -177,6 +185,7 @@ stepper "M4" connector="M4" {
     enable "PB6" active-low=#true
     driver "socket" {
         comm-pin "PB5"                       // net M4-CS
+        spi-bus "MOT-SPI"                    // SPI modules: comm-pin is their CS
         diag "PF1" jumper="M4-DIAG"
     }
 }
@@ -187,6 +196,7 @@ stepper "M5" connector="M5" {
     enable "PG15" active-low=#true
     driver "socket" {
         comm-pin "PG14"                      // net M5-CS
+        spi-bus "MOT-SPI"                    // SPI modules: comm-pin is their CS
         diag "PF0" jumper="M5-DIAG"
     }
 }
@@ -197,6 +207,7 @@ stepper "M6" connector="M6" {
     enable "PG11" active-low=#true
     driver "socket" {
         comm-pin "PG10"                      // net M6-CS
+        spi-bus "MOT-SPI"                    // SPI modules: comm-pin is their CS
         diag "PC15" jumper="M6-DIAG"
     }
 }
@@ -207,6 +218,7 @@ stepper "M7" connector="M7" {
     enable "PD6" active-low=#true
     driver "socket" {
         comm-pin "PD5"                       // net M7-CS
+        spi-bus "MOT-SPI"                    // SPI modules: comm-pin is their CS
     }
 }
 
@@ -216,6 +228,7 @@ stepper "M8" connector="M8" {
     enable "PD2" active-low=#true
     driver "socket" {
         comm-pin "PC6"                       // net M8-CS
+        spi-bus "MOT-SPI"                    // SPI modules: comm-pin is their CS
     }
 }
 

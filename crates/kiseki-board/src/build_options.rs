@@ -70,6 +70,7 @@ option_keys! {
     CanBridge, "KISEKI_CAN_BRIDGE", "can-bridge", false;
     EddyProbe, "KISEKI_EDDY_PROBE", "eddy-probe", false;
     Accelerometer, "KISEKI_ACCELEROMETER", "accelerometer", false;
+    SpiBus, "KISEKI_SPI_BUS", "spi-bus", false;
     Watchdog, "KISEKI_WATCHDOG", "watchdog", false;
     HeatWithoutWatchdog, "KISEKI_HEAT_WITHOUT_WATCHDOG", "heat-without-watchdog", false;
     TickInRam, "KISEKI_TICK_IN_RAM", "tick-in-ram", false;
@@ -687,7 +688,7 @@ pub fn extra_features(
 /// tool, the host and both build scripts, so that equal firmware gets one
 /// hash: whitespace, list separators, numbers (`01000000`), the bootloader
 /// offset (`0x2000` or `8192`), and the context-free defaults (`step-output burst`, `hardware-pwm
-/// on`, `can-bitrate 1000000`, `heat-without-watchdog 0`, `watchdog on`). The values
+/// on`, `can-bitrate 1000000`, `heat-without-watchdog 0`, `watchdog on`, `spi-bus off`). The values
 /// the build scripts match are case-sensitive, so case is not folded. NOT
 /// folded: `eddy-probe off` and `neopixel off` (equal to unset only on
 /// some boards), which are kept as written.
@@ -707,6 +708,8 @@ pub fn canonical_value(key: OptionKey, v: &str) -> Option<String> {
         OptionKey::StepOutput => dflt(v.trim(), "burst"),
         OptionKey::HardwarePwm => dflt(v.trim(), "on"),
         OptionKey::HeatWithoutWatchdog => dflt(v.trim(), "0"),
+        // No bus is the same as leaving the option out.
+        OptionKey::SpiBus => list(v).filter(|s| s != "off"),
         OptionKey::CanBitrate => match v.trim().parse::<u32>() {
             Ok(1_000_000) => None,
             Ok(n) => Some(n.to_string()),

@@ -1037,6 +1037,95 @@ fn socket_comm_pin_rules() {
     assert!(!serde_json::to_string(&skr).unwrap().contains("comm_pin"));
 }
 
+/// SPI drivers (ksk-fu66, ksk-4jik): a bit-banged `gpio` spi-bus, a
+/// soldered TMC5160 with its chip select, a socket's SPI bus, and the
+/// refusals.
+#[test]
+fn spi_driver_rules() {
+    let drv = |bus: &str, body: &str| {
+        MINI.replace(
+            "driver \"tmc2209\" {\n        uart-bus \"TMC\" address=0\n        sense-ohm 0.11\n",
+            &format!("driver {body}\n"),
+        )
+        .replace("format-version 1\n", &format!("format-version 1\n{bus}\n"))
+    };
+    let gpio = "spi-bus \"DRV\" {\n    gpio sck=\"PB3\" miso=\"PB4\" mosi=\"PB5\"\n}";
+    let b = load_text(&drv(
+        gpio,
+        "\"tmc5160\" {\nspi-bus \"DRV\" cs=\"PA3\"\nsense-ohm 0.075",
+    ))
+    .unwrap();
+    let ResourceKind::Stepper(s) = &b.resources.iter().find(|r| r.name == "X").unwrap().kind else {
+        panic!()
+    };
+    let d = s.driver.as_ref().unwrap();
+    assert_eq!(d.kind, DriverKind::Tmc5160);
+    let sp = d.spi.as_ref().unwrap();
+    assert_eq!(
+        (sp.bus.as_str(), sp.cs.as_ref().unwrap().as_str()),
+        ("DRV", "PA3")
+    );
+    let bus = b.buses.iter().find(|x| x.name == "DRV").unwrap();
+    assert!(matches!(&bus.kind, BusKind::Spi { periph: None, .. }));
+    // The chip select is a claimed pin: a clash is an error.
+    assert!(has(
+        &errors(&drv(
+            gpio,
+            "\"tmc5160\" {\nspi-bus \"DRV\" cs=\"PB4\"\nsense-ohm 0.075"
+        )),
+        "PB4"
+    ));
+    // A gpio bus's pins are claimed too, and must be pins.
+    assert!(has(
+        &errors(&drv(
+            "spi-bus \"DRV\" {\n    gpio sck=\"PB3\" miso=\"PB4\" mosi=\"PZ99\"\n}",
+            "\"tmc5160\" {\nspi-bus \"DRV\" cs=\"PA3\"\nsense-ohm 0.075"
+        )),
+        "PZ99"
+    ));
+    for (body, why) in [
+        ("\"tmc5160\" {\nsense-ohm 0.075", "needs `spi-bus"),
+        (
+            "\"tmc5160\" {\nspi-bus \"DRV\"\nsense-ohm 0.075",
+            "chip select",
+        ),
+        (
+            "\"tmc5160\" {\nspi-bus \"NOPE\" cs=\"PA3\"\nsense-ohm 0.075",
+            "NOPE",
+        ),
+        (
+            "\"tmc2209\" {\nspi-bus \"DRV\" cs=\"PA3\"\nsense-ohm 0.11",
+            "talks UART",
+        ),
+        ("\"socket\" {\nspi-bus \"DRV\"", "needs its `comm-pin`"),
+        (
+            "\"socket\" {\ncomm-pin \"PA3\"\nspi-bus \"DRV\" cs=\"PA2\"",
+            "takes no `cs=`",
+        ),
+    ] {
+        assert!(has(&errors(&drv(gpio, body)), why), "{body}");
+    }
+    // A socket's SPI bus: the comm-pin is the module's chip select.
+    let b = load_text(&drv(gpio, "\"socket\" {\ncomm-pin \"PA3\"\nspi-bus \"DRV\"")).unwrap();
+    let ResourceKind::Stepper(s) = &b.resources.iter().find(|r| r.name == "X").unwrap().kind else {
+        panic!()
+    };
+    assert_eq!(s.driver.as_ref().unwrap().spi.as_ref().unwrap().cs, None);
+    // Both forms on one bus: refused.
+    assert!(has(
+        &errors(&drv(
+            "spi-bus \"DRV\" {\n    gpio sck=\"PB3\" miso=\"PB4\" mosi=\"PB5\"\n    spi \"SPI1\" sck=\"PB3\" miso=\"PB4\" mosi=\"PB5\"\n}",
+            "\"tmc5160\" {\nspi-bus \"DRV\" cs=\"PA3\"\nsense-ohm 0.075"
+        )),
+        "not both"
+    ));
+    // Older boards keep their hash: a hardware bus serialises its
+    // peripheral as before, and no driver serialises an absent `spi`.
+    let skr = Board::load(boards_dir().join("btt-skr-mini-e3-v3.0.board.kdl")).unwrap();
+    let j = serde_json::to_string(&skr).unwrap();
+    assert!(j.contains("\"periph\":\"SPI1\"") && !j.contains("\"spi\":"));
+}
+
 /// The hashes of the boards that existed before the Octopus, as computed on
 /// `main` before this branch. A format change that alters them breaks every
 /// firmware flashed against them: bump these only on purpose. Bumped on
@@ -1053,17 +1142,21 @@ fn socket_comm_pin_rules() {
 /// `"SPI1-BUS"` and the EBB36's inputs `PB5`/`PB6`/`PB7` are `ENDSTOP-PB5`..
 /// Bumped on purpose (2026-12-04, ksk-m0d6, user decision "generic PWM
 /// outputs"): every board's `fan` resources are `pwm-output`s. Added
-/// (2026-12-05, ksk-jszm): the Manta M8P V2.0.
+/// (2026-12-05, ksk-jszm): the Manta M8P V2.0. Bumped (2026-12-08,
+/// ksk-fu66/ksk-4jik, a consequence of the SPI driver work, not a
+/// decision of its own): the Octopus variants' and the Manta's sockets
+/// name their SPI bus (`spi-bus`), the Manta's a new `gpio` bus
+/// `MOT-SPI`; a Manta or Octopus flashed before must be flashed again.
 #[test]
 fn existing_board_hashes_are_pinned() {
     for (id, hash) in [
         ("btt-skr-mini-e3-v3.0", 0xfbf2_727d_8f33_1277_u64),
         ("btt-ebb36-v1.2", 0x95d5_6063_b7af_b060),
-        ("btt-octopus-v1.1-f446", 0x403e_af05_d149_5693),
-        ("btt-octopus-v1.1-f407", 0x7cf6_e084_9ac8_84a2),
-        ("btt-octopus-v1.1-f429", 0x33ee_f50c_d804_e30c),
-        ("btt-octopus-v1.1-h723", 0x7280_0ade_83fa_6f98),
-        ("btt-manta-m8p-v2.0", 0x23fa_0945_54b1_19eb),
+        ("btt-octopus-v1.1-f446", 0x181f_5148_59a6_8d16),
+        ("btt-octopus-v1.1-f407", 0xfb01_16b1_1e96_0387),
+        ("btt-octopus-v1.1-f429", 0x7c92_54aa_27a0_3bce),
+        ("btt-octopus-v1.1-h723", 0x1bbc_e1e1_d0ae_967d),
+        ("btt-manta-m8p-v2.0", 0x76f7_e7d2_ff7d_2143),
     ] {
         let b = Board::load(boards_dir().join(format!("{id}.board.kdl"))).unwrap();
         assert_eq!(b.hash(), hash, "{id}: {:#018x}", b.hash());

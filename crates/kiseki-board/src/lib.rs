@@ -809,6 +809,15 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
                             None,
                         );
                     }
+                    if let Some(sp) = &d.spi
+                        && b.bus("spi-bus", &sp.bus).is_none()
+                    {
+                        err(
+                            o(ty, &r.name),
+                            format!("stepper `{}`: {}", r.name, b.wrong_kind(&sp.bus, "spi-bus")),
+                            None,
+                        );
+                    }
                     if let Some(j) = d.diag.as_ref().and_then(|d| d.jumper.as_ref())
                         && !jumper_names.contains(&j.as_str())
                     {
@@ -947,6 +956,14 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
                 add(&s.enable.pin, format!("{n}.enable"), ro.clone());
                 if let Some(p) = s.driver.as_ref().and_then(|d| d.comm_pin.as_ref()) {
                     add(p, format!("{n}.comm"), ro.clone());
+                }
+                if let Some(p) = s
+                    .driver
+                    .as_ref()
+                    .and_then(|d| d.spi.as_ref())
+                    .and_then(|s| s.cs.as_ref())
+                {
+                    add(p, format!("{n} cs"), ro.clone());
                 }
                 if let Some(d) = s.driver.as_ref().and_then(|d| d.diag.as_ref()) {
                     add(&d.pin, format!("{n}.diag"), ro);

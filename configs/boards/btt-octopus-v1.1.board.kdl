@@ -119,6 +119,7 @@ stepper "MOTOR0" connector="MOTOR0" {
     enable "PF14" active-low=#true
     driver "socket" {
         comm-pin "PC4"                       // net DRIVER0_CS
+        spi-bus "SPI1"                       // SPI modules: comm-pin is their CS
         diag "PG6" jumper="MOTOR0-DIAG"      // J16
     }
 }
@@ -129,6 +130,7 @@ stepper "MOTOR1" connector="MOTOR1" {
     enable "PF15" active-low=#true
     driver "socket" {
         comm-pin "PD11"                      // net DRIVER1_CS
+        spi-bus "SPI1"                       // SPI modules: comm-pin is their CS
         diag "PG9" jumper="MOTOR1-DIAG"      // J17
     }
 }
@@ -142,6 +144,7 @@ stepper "MOTOR2" connector="MOTOR2_1" {
     enable "PG5" active-low=#true
     driver "socket" {
         comm-pin "PC6"                       // net DRIVER2_CS
+        spi-bus "SPI1"                       // SPI modules: comm-pin is their CS
         diag "PG10" jumper="MOTOR2-DIAG"     // J18
     }
 }
@@ -152,6 +155,7 @@ stepper "MOTOR3" connector="MOTOR3" {
     enable "PA0" active-low=#true
     driver "socket" {
         comm-pin "PC7"                       // net DRIVER3_CS
+        spi-bus "SPI1"                       // SPI modules: comm-pin is their CS
         diag "PG11" jumper="MOTOR3-DIAG"     // J19
     }
 }
@@ -162,6 +166,7 @@ stepper "MOTOR4" connector="MOTOR4" {
     enable "PG2" active-low=#true
     driver "socket" {
         comm-pin "PF2"                       // net DRIVER4_CS
+        spi-bus "SPI1"                       // SPI modules: comm-pin is their CS
         diag "PG12" jumper="MOTOR4-DIAG"     // J20
     }
 }
@@ -172,6 +177,7 @@ stepper "MOTOR5" connector="MOTOR5" {
     enable "PF1" active-low=#true
     driver "socket" {
         comm-pin "PE4"                       // net DRIVER5_CS
+        spi-bus "SPI1"                       // SPI modules: comm-pin is their CS
         diag "PG13" jumper="MOTOR5-DIAG"     // J21
     }
 }
@@ -182,6 +188,7 @@ stepper "MOTOR6" connector="MOTOR6" {
     enable "PD4" active-low=#true
     driver "socket" {
         comm-pin "PE1"                       // net DRIVER6_CS
+        spi-bus "SPI1"                       // SPI modules: comm-pin is their CS
         diag "PG14" jumper="MOTOR6-DIAG"     // J22
     }
 }
@@ -193,6 +200,7 @@ stepper "MOTOR7" connector="MOTOR7" {
     enable "PE0" active-low=#true
     driver "socket" {
         comm-pin "PD3"                       // net DRIVER7_CS
+        spi-bus "SPI1"                       // SPI modules: comm-pin is their CS
         diag "PG15" jumper="MOTOR7-DIAG"     // J23
     }
 }
