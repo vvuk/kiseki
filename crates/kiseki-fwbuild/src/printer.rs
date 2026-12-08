@@ -232,7 +232,6 @@ pub fn plan_view(
     let d = &view.devices[index];
     refuse_unbuildable(d)?;
     let derived = derive(view, index)?;
-    kiseki_config::firmware_options::refuse_unbuilt(d)?;
     check_stm32(d, &derived)?;
 
     let mut options = BuildOptions::empty();

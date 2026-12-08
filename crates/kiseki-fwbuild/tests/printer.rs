@@ -1067,19 +1067,23 @@ fn a_bootloader_flash_size_is_refused() {
 }
 
 /// `bridge "can"` (docs/can-bridge-proposal.md): `can-bridge` is derived
-/// from the config; while no firmware builds it the plan is refused, in
-/// printer-config and board mode alike (so no image claims a bridge it
-/// lacks).
+/// from the config, in printer-config and board mode alike, for the chip
+/// the bridge firmware exists for (the STM32H723); any other chip is
+/// refused with the firmware build scripts' own reason (so no image claims
+/// a bridge it lacks).
 #[test]
-fn a_bridge_is_refused_until_its_firmware_exists() {
+fn a_bridge_is_derived_on_the_h723_and_refused_elsewhere() {
     let f = write(
         "bridge",
         "format-version 1\ndevice \"main\" board=\"btt-manta-m8p-v2.0\" {\n    link \"usb\" id=\"manta\"\n    bridge \"can\" interface=\"can0\"\n}\n",
     );
-    let r = plan_file(&f, "");
-    let board = {
+    let p = plan_file(&f, "").unwrap();
+    assert_eq!(opt(&p, OptionKey::CanBridge), Some("can"));
+    assert!(p.sources.iter().any(|s| s.starts_with("can-bridge")));
+    // Board mode goes through the same derivation.
+    let board = |id: &str| {
         let v: Vec<String> = [
-            "btt-manta-m8p-v2.0",
+            id,
             "--board",
             "--config-node",
             r#"bridge "can" interface="can0""#,
@@ -1088,30 +1092,24 @@ fn a_bridge_is_refused_until_its_firmware_exists() {
         .to_vec();
         args::parse(&v).and_then(|a| plan::plan(&a, &at()))
     };
-    if kiseki_config::firmware_options::CAN_BRIDGE_FIRMWARE {
-        let p = r.unwrap();
-        assert_eq!(opt(&p, OptionKey::CanBridge), Some("can"));
-        assert!(p.sources.iter().any(|s| s.starts_with("can-bridge")));
-    } else {
-        let e = r.unwrap_err();
-        assert!(e.contains("not built yet") && e.contains("ksk-dkgu"), "{e}");
-    }
-    // Board mode goes through the same derivation.
-    match board {
-        Ok(p) => assert!(
-            kiseki_config::firmware_options::CAN_BRIDGE_FIRMWARE
-                && opt(&p, OptionKey::CanBridge).is_some()
-        ),
-        Err(e) => assert!(
-            !kiseki_config::firmware_options::CAN_BRIDGE_FIRMWARE && e.contains("not built yet"),
-            "{e}"
-        ),
-    }
-    // A G0 board: the chip has no bridge firmware, whatever slice 2 does.
+    let p = board("btt-manta-m8p-v2.0").unwrap();
+    assert_eq!(opt(&p, OptionKey::CanBridge), Some("can"));
+    // A G0 board: the chip has no bridge firmware.
     let f = write(
         "bridge-g0",
         "format-version 1\ndevice \"main\" board=\"btt-ebb36-v1.2\" {\n    link \"usb\" id=\"e\"\n    bridge \"can\" interface=\"can0\"\n}\n",
     );
     let e = plan_file(&f, "").unwrap_err();
-    assert!(e.contains("STM32H7 only"), "{e}");
+    assert!(e.contains("STM32H723 only"), "{e}");
+    // The Sovol Zero's H750: an H7 with a crystal and a CAN link, no bridge
+    // firmware yet (ksk-px0s); refused here, not inside the build script.
+    let why = kiseki_board::build_target::can_bridge_refusal("STM32H750VB").unwrap();
+    let f = write(
+        "bridge-h750",
+        "format-version 1\ndevice \"main\" board=\"sovol-zero-main\" {\n    link \"usb\" id=\"z\"\n    bridge \"can\" interface=\"can0\"\n}\n",
+    );
+    let e = plan_file(&f, "").unwrap_err();
+    assert!(e.contains(&why) && e.contains("ksk-px0s"), "{e}");
+    let e = board("sovol-zero-main").unwrap_err();
+    assert!(e.contains(&why), "{e}");
 }

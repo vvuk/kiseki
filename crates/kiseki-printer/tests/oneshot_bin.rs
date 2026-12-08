@@ -668,7 +668,9 @@ fn a_panic_in_any_oneshot_thread_halts_and_exits_70() {
 }
 
 /// `check` refuses what every real start refuses before opening anything
-/// (a `bridge` node while no firmware has the bridge); `--sim` takes it.
+/// (a `bridge` node on a chip no bridge firmware is built for: the Sovol
+/// Zero's STM32H750, ksk-px0s); `--sim` takes it. A bridge on the Manta's
+/// STM32H723 passes.
 #[test]
 fn check_reports_what_a_real_start_refuses() {
     let (tmp, rt) = (Dir::new("tmp"), Dir::new("rt"));
@@ -680,11 +682,16 @@ fn check_reports_what_a_real_start_refuses() {
             1,
         );
     assert!(kdl.contains("bridge \"can\""));
+    // A third device on the H750 with a bridge of its own.
+    let h750 = format!(
+        "{kdl}device \"zero\" board=\"sovol-zero-main\" {{\n    link \"usb\" id=\"z\"\n    \
+         bridge \"can\" interface=\"can1\"\n}}\n"
+    );
     let cfgp = tmp.0.join("bridged.kdl");
     std::fs::write(&cfgp, kdl).unwrap();
     let boards = root().join("configs/boards");
     let dirs = root().join("configs/printers");
-    let with = |extra: &[&str]| {
+    let with = |cfgp: &std::path::Path, extra: &[&str]| {
         let mut args = vec![
             "--board-dir",
             boards.to_str().unwrap(),
@@ -692,23 +699,26 @@ fn check_reports_what_a_real_start_refuses() {
             dirs.to_str().unwrap(),
         ];
         args.extend_from_slice(extra);
-        let mut c = cmd_with(&cfgp, &tmp, &rt, &args);
+        let mut c = cmd_with(cfgp, &tmp, &rt, &args);
         finish(Proc::new(&mut c), 60)
     };
-    let o = with(&["check"]);
-    if kiseki_config::firmware_options::CAN_BRIDGE_FIRMWARE {
-        assert_eq!(o.status.code(), Some(0), "{}", text(&o));
-    } else {
-        assert_eq!(o.status.code(), Some(1), "{}", text(&o));
-        let err = String::from_utf8_lossy(&o.stderr);
-        assert!(
-            err.contains("device `main`")
-                && err.contains("not built yet")
-                && err.contains("a real start refuses it"),
-            "{}",
-            text(&o)
-        );
-    }
-    let o = with(&["--sim", "check"]);
+    let o = with(&cfgp, &["check"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let o = with(&cfgp, &["--sim", "check"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let zero = tmp.0.join("bridged-h750.kdl");
+    std::fs::write(&zero, h750).unwrap();
+    let o = with(&zero, &["check"]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("device `zero`")
+            && err.contains("STM32H723 only")
+            && err.contains("ksk-px0s")
+            && err.contains("a real start refuses it"),
+        "{}",
+        text(&o)
+    );
+    let o = with(&zero, &["--sim", "check"]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
 }

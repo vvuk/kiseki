@@ -31,6 +31,8 @@ kiseki-time.workspace = true
 proptest.workspace = true
 kiseki-sim = { workspace = true, features = ["serial"] }
 kiseki-fw-support = { path = "../../fw/kiseki-fw-support" }
+# A pty as the bridging device's tty in the real bring-up test (tests/bridge.rs).
+serialport.workspace = true
 
 [lints]
 workspace = true

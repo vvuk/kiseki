@@ -1281,8 +1281,8 @@ fn code(c: i32) -> std::process::ExitCode {
 /// `check`: load and check the config, print its summary (exit 0), or
 /// the diagnostics (exit 1). Opens nothing. Without `--sim` it also
 /// refuses what every real start refuses before opening anything: what the
-/// config describes but no firmware builds yet (a CAN bridge before its
-/// firmware exists, `firmware_options::refuse_unbuilt`).
+/// config describes but no firmware can be built for (a CAN bridge on a
+/// chip without bridge firmware, `firmware_options::refuse_unbuilt`).
 fn check(o: &Opts) -> i32 {
     match load_config(&o.config, &o.board_dirs, &o.include_dirs, o.sim) {
         Ok(cfg) => {

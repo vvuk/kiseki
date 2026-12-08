@@ -38,33 +38,28 @@ fn on_off(b: bool) -> &'static str {
     if b { "on" } else { "off" }
 }
 
-/// Whether firmware with the CAN bridge exists (`docs/can-bridge-proposal.md`
-/// slice 2, bean ksk-dkgu). While it does not, [`refuse_unbuilt`] refuses a
-/// device's `bridge` node for anything real (an image build, a bring-up on
-/// hardware); the simulator and the derivation take it, so the host side is
-/// tested. Slice 2 sets this to `true` (and may then remove the refusal).
-pub const CAN_BRIDGE_FIRMWARE: bool = false;
-
-/// The one refusal of what the config describes but no firmware builds yet:
-/// a `bridge` node while [`CAN_BRIDGE_FIRMWARE`] is `false`. Called by
-/// `cargo build-fw` (so no image claims a bridge it lacks), by the host's
-/// bring-up of real devices (so no host waits for an interface that cannot
-/// appear) and by `kiseki-printer check` without `--sim`. The firmware
-/// build scripts refuse `KISEKI_CAN_BRIDGE` on their own
-/// (`kiseki_fw_support::chip::can_bridge_refusal`), for a build in `fw/`
-/// that does not come through `cargo build-fw`.
+/// The one refusal of what the config describes but no firmware can be
+/// built for: a `bridge` node on a device whose chip has no bridge
+/// firmware (`kiseki_board::build_target::can_bridge_refusal`, the rule the
+/// firmware build scripts read too: today the STM32H723 only; the H750 is
+/// bean ksk-px0s). Called by `cargo build-fw` and by the derivation (so no
+/// image claims a bridge it lacks), by the host's bring-up of real devices
+/// (so no host waits for an interface that cannot appear) and by
+/// `kiseki-printer check` without `--sim`. The simulator takes the node on
+/// any chip.
 pub fn refuse_unbuilt(d: &crate::DeviceConfig) -> Result<(), String> {
-    match &d.bridge {
-        Some(b) if !CAN_BRIDGE_FIRMWARE => Err(format!(
-            "device `{}`: `bridge \"{}\" interface=\"{}\"` ({}): the CAN bridge firmware is not \
-             built yet (bean ksk-dkgu, docs/can-bridge-proposal.md), so no image has the bridge; \
-             until it lands, remove the `bridge` node and reach the bus through a USB CAN adapter",
+    let Some(b) = &d.bridge else {
+        return Ok(());
+    };
+    match kiseki_board::build_target::can_bridge_refusal(&d.board.mcu.chip) {
+        None => Ok(()),
+        Some(why) => Err(format!(
+            "device `{}`: bridge \"{}\" ({}): {why} (board {})",
             d.name,
             b.link,
-            b.interface,
-            at(&b.origin)
+            at(&b.origin),
+            d.board.id
         )),
-        _ => Ok(()),
     }
 }
 
@@ -153,13 +148,8 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
     // gs_usb interface beside the USB link. No bit rate: the OS sets it.
     if let Some(b) = &d.bridge {
         let node = format!("bridge \"{}\" ({})", b.link, at(&b.origin));
-        if family != ChipFamily::H7 {
-            return Err(format!(
-                "device `{}`: {node}: the CAN bridge firmware is built for the STM32H7 only \
-                 (board {} is {})",
-                d.name, d.board.id, d.board.mcu.chip
-            ));
-        }
+        // The firmware build scripts' own rule (one definition).
+        refuse_unbuilt(d)?;
         if d.board.mcu.hse_hz.is_none() {
             return Err(format!(
                 "device `{}`: {node}: board {} declares no crystal (`hse-hz`), which the bridge's \

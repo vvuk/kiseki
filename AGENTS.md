@@ -115,7 +115,7 @@ Start with `docs/decisions.md` (what is decided and what is open) and
 | `docs/api-object-model-proposal.md` | the remote API's object model: objects per configured thing, discovery and schema, subscriptions with deltas, one model for pages, extensions, macros and generic clients (design accepted 2026-12-06; OM0 (macro names), OM1 (the object model, `objects.*` reads and topic, schema), OM1b (macros read the model) and OM2 (web pages, `kiseki-cli`, `kiseki-cli model`) built on the simulator, the `state` topic retired; revisits daemon decision 3) |
 | `docs/daemon-front-door-proposal.md` | daemon slice 4 apart from the object model: intranet threat model, API tokens, the monitor's stream through the daemon's port, control page gaps (design accepted 2026-12-06; API tokens, the monitor proxy and the control page gaps built on the simulator and in-process servers) |
 | `docs/usb-traffic-proposal.md` | the Trident's FE1.1S hub resets during stall moves (ksk-g0ot): what our code puts on each USB endpoint per phase, ranked hypotheses, the usbmon/ftrace measurement on the host (`scripts/usb-capture.sh`, `scripts/usbmon-summary.py`), ranked traffic changes: proposal, decisions open, not built |
-| `docs/can-bridge-proposal.md`, `docs/gs-usb-interface.md` | a USB mainboard (Manta M8P, later H750) as the host's CAN interface: a gs_usb interface next to CDC-ACM, bridge images as 1d50:606f, the OS sets the bit rate, own FDCAN driver, sessions and faults, config, flashing, slices (design decided 2026-12-08); the kernel gs_usb interface facts with sources: not built |
+| `docs/can-bridge-proposal.md`, `docs/gs-usb-interface.md` | a USB mainboard (Manta M8P, later H750) as the host's CAN interface: a gs_usb interface next to CDC-ACM, bridge images as 1d50:606f, the OS sets the bit rate, own FDCAN driver, sessions and faults, config, flashing, slices (design decided 2026-12-08); the kernel gs_usb interface facts with sources: slices 1 (the gs_usb protocol core) and 3 (host and config) built and tested on the host and the simulator, slice 2 (the H723 bridge firmware) built, not run on hardware |
 | `docs/extensions-proposal.md` | extensions (Python host process, `printer` object, lockstep virtual time) and extended G-code macros: proposal, not built |
 | `docs/extensions-and-api.md`, `docs/prior-art.md` | extension and API design (not built); Prunt and printhor compared |
 
@@ -281,6 +281,9 @@ cargo build-fw configs/machines/deadender.kdl --device main --print >/dev/null \
   && cargo build-fw configs/machines/deadender.kdl --device eddy --print >/dev/null \
   && cargo build-fw configs/machines/bigfoot.kdl --device main --print >/dev/null \
   && cargo build-fw configs/machines/bigfoot.kdl --device tool --print >/dev/null
+# the CAN bridge option (no repo config declares a bridge)
+cargo build-fw btt-manta-m8p-v2.0 --board --config-node 'bridge "can" interface="can0"' --print \
+  | grep -q 'can-bridge "can"'
 # the accelerometer option (no real config declares one yet)
 cargo build-fw btt-ebb36-v1.2 --board --config-node 'accelerometer "a" from="main:ADXL345"' --print \
   | grep -q 'accelerometer "ADXL345"'
@@ -313,6 +316,7 @@ chip family and profile, fmt, fw-support tests:
   && KISEKI_BOARD=btt-octopus-v1.1-h723 KISEKI_SPI_BUS=SPI1 cargo build-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_SPI_BUS=MOT-SPI cargo build-h7 \
   && KISEKI_BOARD=sovol-zero-main cargo build-h750 \
+  && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7 \
   && KISEKI_STEP_OUTPUT=timed KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream \
   && KISEKI_STEP_OUTPUT=timed cargo clippy --release \
   && KISEKI_STEP_OUTPUT=timed cargo build --release && ./check-tick-code.sh \
@@ -324,6 +328,7 @@ chip family and profile, fmt, fw-support tests:
   && KISEKI_BOARD=btt-octopus-v1.1-h723 KISEKI_SPI_BUS=SPI1 cargo clippy-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_SPI_BUS=MOT-SPI cargo clippy-h7 \
   && KISEKI_BOARD=sovol-zero-main cargo clippy-h750 \
+  && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo clippy-h7 \
   && cargo build-rp && (cd .. && cargo run -q -p kiseki-uf2 -- \
        fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp fw/target/kiseki-eddy-usb.uf2) \
   && cargo clippy-rp \

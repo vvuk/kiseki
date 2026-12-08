@@ -222,6 +222,15 @@ fn an_interface_of_another_usb_device_is_refused_by_its_strings() {
 /// A fake sysfs tree: `can0`, if given, is a netdev of a USB device with
 /// these strings and flags (`0x1` up, `0x0` down).
 fn fake_sysfs(test: &str, can0: Option<(&str, &str, &str)>) -> std::path::PathBuf {
+    fake_sysfs_named(test, "can0", can0)
+}
+
+/// [`fake_sysfs`] with the interface named `iface`.
+fn fake_sysfs_named(
+    test: &str,
+    iface: &str,
+    can0: Option<(&str, &str, &str)>,
+) -> std::path::PathBuf {
     use std::os::unix::fs::symlink;
     let sys = std::env::temp_dir().join(format!("kiseki-{test}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&sys);
@@ -229,7 +238,7 @@ fn fake_sysfs(test: &str, can0: Option<(&str, &str, &str)>) -> std::path::PathBu
     if let Some((manufacturer, serial, flags)) = can0 {
         let dev = sys.join("devices/pci0000:00/usb1/1-1");
         let intf = dev.join("1-1:1.0");
-        let net = intf.join("net/can0");
+        let net = intf.join("net").join(iface);
         std::fs::create_dir_all(&net).unwrap();
         for (f, v) in [
             ("idVendor", "1d50"),
@@ -242,8 +251,8 @@ fn fake_sysfs(test: &str, can0: Option<(&str, &str, &str)>) -> std::path::PathBu
         std::fs::write(net.join("flags"), format!("{flags}\n")).unwrap();
         symlink("../../../1-1:1.0", net.join("device")).unwrap();
         symlink(
-            "../../devices/pci0000:00/usb1/1-1/1-1:1.0/net/can0",
-            sys.join("class/net/can0"),
+            format!("../../devices/pci0000:00/usb1/1-1/1-1:1.0/net/{iface}"),
+            sys.join("class/net").join(iface),
         )
         .unwrap();
     }
@@ -253,8 +262,8 @@ fn fake_sysfs(test: &str, can0: Option<(&str, &str, &str)>) -> std::path::PathBu
 /// The real bring-up's gate (`gate_bridged` with the sysfs probe, as
 /// `open_links_with` calls it) over a fake sysfs tree, with the Manta's
 /// link from a simulated printer for the diagnosis. The rest of the real
-/// path (the tty opened first, the socket after the gate) needs the
-/// refusal lifted (bean ksk-dkgu).
+/// path (the tty opened first, the socket after the gate) is
+/// `the_real_bring_up_opens_the_tty_then_gates_then_opens_the_socket`.
 #[test]
 fn the_real_gate_reads_sysfs_and_diagnoses_the_bridging_device() {
     use kiseki_machine::bridge::{BRIDGE_WAIT, SysfsNet, gate_bridged};
@@ -353,6 +362,101 @@ fn the_real_gate_reads_sysfs_and_diagnoses_the_bridging_device() {
     assert!(e.contains("is present but down"), "{e}");
     sim.stop();
     for d in [ok, foreign, absent, down] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+/// The real bring-up (`open_links_with`) of a bridged config, with a pty
+/// as the Manta's tty (`-if01`, a bridge image's) and a fake sysfs, both
+/// through the identity roots: the bridging device's tty is opened before
+/// the gate (no tty: its error, before any look at the interface), the
+/// gate refuses a foreign interface at once, and only after a passed gate
+/// is the CAN socket opened (here on an interface name no host has, so
+/// that open fails and no frame reaches a real bus). The absent and down
+/// cases wait the whole `BRIDGE_WAIT` in real time on this path; the same
+/// gate over the same sysfs probe is tested in virtual time above.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_real_bring_up_opens_the_tty_then_gates_then_opens_the_socket() {
+    const IFACE: &str = "kskbrtest9";
+    let text = std::fs::read_to_string(root().join("configs/printers/trident-manta-ebb36.kdl"))
+        .unwrap()
+        .replacen(
+            "    link \"usb\" id=\"trident-manta\"\n",
+            "    link \"usb\" id=\"trident-manta\"\n    bridge \"can\" interface=\"can0\"\n",
+            1,
+        )
+        .replace("interface=\"can0\"", &format!("interface=\"{IFACE}\""));
+    let cfg = config_text("bridge-real-path", &text);
+    assert!(cfg.devices[0].bridge.is_some());
+    assert!(kiseki_config::firmware_options::refuse_unbuilt(&cfg.devices[0]).is_ok());
+    let _locks = kiseki_link::owner::private_lock_dir_for_tests();
+    let dir = std::env::temp_dir().join(format!("kiseki-bridge-real-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let by_id = dir.join("by-id");
+    std::fs::create_dir_all(&by_id).unwrap();
+    let roots = |sys: &std::path::Path| {
+        kiseki_link::owner::set_identity_roots(Some(kiseki_link::owner::IdentityRoots {
+            sys: sys.to_path_buf(),
+            by_id: by_id.clone(),
+        }))
+    };
+    let open = |cfg: &kiseki_config::PrinterConfig| -> String {
+        match open_links_with(cfg, &OpenOptions::default()) {
+            Ok(_) => panic!("bring-up was expected to fail"),
+            Err(e) => {
+                println!("{e}");
+                e.to_string()
+            }
+        }
+    };
+    let foreign = fake_sysfs_named(
+        "bridge-real-foreign",
+        IFACE,
+        Some(("bytewerk", "003C00435141", "0x1")),
+    );
+    let ok = fake_sysfs_named(
+        "bridge-real-ok",
+        IFACE,
+        Some(("Kiseki", "trident-manta", "0x1003")),
+    );
+
+    // No tty for the Manta: its open fails first, the interface (foreign
+    // here) is never looked at.
+    roots(&foreign);
+    let e = open(&cfg);
+    assert!(
+        e.contains("`main`") && !e.contains("belongs to another USB device"),
+        "{e}"
+    );
+
+    // The Manta's tty as a bridge image names it.
+    let (_master, slave) = serialport::TTYPort::pair().unwrap();
+    let node = serialport::SerialPort::name(&slave).unwrap();
+    std::os::unix::fs::symlink(
+        &node,
+        by_id.join("usb-Kiseki_Kiseki_device_trident-manta-if01"),
+    )
+    .unwrap();
+
+    // Tty open, interface foreign: refused by the gate at once.
+    let e = open(&cfg);
+    assert!(
+        e.contains("belongs to another USB device (manufacturer `bytewerk`")
+            && e.contains("`tool`"),
+        "{e}"
+    );
+
+    // Tty open, interface the Manta's and up: through the gate; the socket
+    // is opened next and fails on this host (no such interface).
+    roots(&ok);
+    let e = open(&cfg);
+    assert!(
+        e.contains(&format!("CAN {IFACE}")) && !e.contains("belongs to another USB device"),
+        "{e}"
+    );
+    kiseki_link::owner::set_identity_roots(None);
+    for d in [foreign, ok, dir] {
         let _ = std::fs::remove_dir_all(d);
     }
 }

@@ -899,6 +899,7 @@ dependencies = [
  "kiseki-thermal",
  "kiseki-time",
  "proptest",
+ "serialport",
  "thiserror",
 ]
 

@@ -205,7 +205,7 @@ fn a_can_link_on_the_usb_pins_cannot_be_bridged() {
 }
 
 #[test]
-fn the_bridge_firmware_is_for_the_h7_only() {
+fn the_bridge_firmware_is_for_the_stm32h723_only() {
     // The EBB36 (STM32G0) has a USB and a CAN link on distinct pins: the
     // config is valid, the derivation refuses (no G0 bridge firmware).
     let v = view(
@@ -215,31 +215,40 @@ fn the_bridge_firmware_is_for_the_h7_only() {
     )
     .unwrap();
     let e = firmware_options::derive(&v, 0).unwrap_err();
-    assert!(e.contains("built for the STM32H7 only"), "{e}");
+    assert!(e.contains("built for the STM32H723 only"), "{e}");
     let b = firmware_options::expected_build(&v, 0);
-    assert!(b.error.is_some_and(|e| e.contains("STM32H7 only")));
+    assert!(b.error.is_some_and(|e| e.contains("STM32H723 only")));
+}
+
+/// The Sovol Zero's STM32H750 is an H7 with a crystal and a CAN link, but no
+/// bridge firmware exists for it (ksk-px0s): refused by the same rule the
+/// firmware build scripts read, with the same reason, before any build or
+/// real start.
+#[test]
+fn a_bridge_on_the_h750_is_refused_with_the_build_scripts_reason() {
+    let v = view(
+        "h750",
+        "format-version 1\ndevice \"main\" board=\"sovol-zero-main\" {\n    \
+         link \"usb\" id=\"z\"\n    bridge \"can\" interface=\"can0\"\n}\n",
+    )
+    .unwrap();
+    let why = kiseki_board::build_target::can_bridge_refusal("STM32H750VB").unwrap();
+    let e = firmware_options::derive(&v, 0).unwrap_err();
+    assert!(e.contains(&why) && e.contains("ksk-px0s"), "{e}");
+    let r = firmware_options::refuse_unbuilt(&v.devices[0]).unwrap_err();
+    assert!(
+        r.contains("device `main`") && r.contains(&why) && r.contains("p.kdl:4"),
+        "{r}"
+    );
 }
 
 #[test]
-fn the_bridge_is_refused_for_real_use_until_its_firmware_exists() {
+fn refuse_unbuilt_passes_a_bridge_on_the_h723_and_a_device_without_one() {
     let v = view(
-        "unbuilt",
+        "h723",
         &manta("    link \"usb\" id=\"manta\"\n    bridge \"can\" interface=\"can0\""),
     )
     .unwrap();
-    let r = firmware_options::refuse_unbuilt(&v.devices[0]);
-    // A device without a bridge is never refused.
+    assert!(firmware_options::refuse_unbuilt(&v.devices[0]).is_ok());
     assert!(firmware_options::refuse_unbuilt(&v.devices[1]).is_ok());
-    if firmware_options::CAN_BRIDGE_FIRMWARE {
-        assert!(r.is_ok());
-    } else {
-        let e = r.unwrap_err();
-        assert!(
-            e.contains("device `main`")
-                && e.contains("not built yet")
-                && e.contains("ksk-dkgu")
-                && e.contains("p.kdl:4"),
-            "{e}"
-        );
-    }
 }

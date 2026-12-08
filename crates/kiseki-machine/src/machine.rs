@@ -232,8 +232,9 @@ pub fn open_links_with(
             ),
         });
     }
-    // What the config describes but no firmware builds yet (a CAN bridge
-    // before its firmware exists): refused before anything is touched.
+    // What the config describes but no firmware can be built for (a CAN
+    // bridge on a chip without bridge firmware): refused before anything
+    // is touched.
     for d in &cfg.devices {
         kiseki_config::firmware_options::refuse_unbuilt(d).map_err(|msg| MachineError::Open {
             device: d.name.clone(),

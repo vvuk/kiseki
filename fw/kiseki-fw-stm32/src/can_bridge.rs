@@ -477,7 +477,6 @@ fn FDCAN1_IT0() {
     // Clear what is handled below (write 1 to clear) before draining, so a
     // frame arriving meanwhile raises the line again.
     CAN.ir().write_value(ir);
-    let now = now_us();
     let mut events = false;
     let _ = ISR.with(|s| {
         for _ in 0..layout::RX0 {
@@ -485,6 +484,9 @@ fn FDCAN1_IT0() {
             if st.ffl() == 0 {
                 break;
             }
+            // After the status read: every element it counts was stored
+            // (and stamped) before this time, so its age is positive.
+            let now = now_us();
             let gi = usize::from(st.fgi());
             if gi < layout::RX0 {
                 let base = layout::RX0_SA + gi * layout::ELEMENT_WORDS;
@@ -515,6 +517,7 @@ fn FDCAN1_IT0() {
             if st.effl() == 0 {
                 break;
             }
+            let now = now_us();
             let gi = usize::from(st.efgi());
             if gi < layout::TX_EVENTS {
                 let w1 = ram_read(layout::TX_EVENT_SA + gi * layout::EVENT_WORDS + 1);
