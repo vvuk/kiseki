@@ -914,11 +914,14 @@ images only (the H723 has no tick-in-RAM); the bridge adds nothing to the
 motion tick's code. hwtest 318 reads the tick-lateness log under a
 saturated bus.
 
-**Sizes** (2026-12-08, `llvm-size`, text / data / bss, bytes): Manta M8P
-V2.0 `--board` 142 200 / 364 / 46 952 (142 204 before: the refactored
-`abort_armed`), with the bridge 153 976 / 364 / 50 712: +11.8 KiB flash
-(39.3 % of the 384 KiB window, budget 85 %), +3.7 KiB RAM. Octopus H723
-140 960 (140 968 before). The G0 images are unchanged (SKR 158 972).
+**Sizes** (2026-12-08, after the fix round on top of the SPI-bus and
+H750 work; `llvm-size`, text / data / bss, bytes): Manta M8P V2.0
+`--board` 142 452 / 364 / 46 952, with the bridge 154 808 / 364 / 50 712:
++12.1 KiB flash (39.5 % of the 384 KiB window, budget 85 %), +3.7 KiB
+RAM; with the bridge and the MOT-SPI bus 155 812 / 364 / 50 728. Octopus
+H723 141 300. The refactored `abort_armed` changed the plain images by a
+few bytes (-4 and -8 when measured on the earlier base); the G0 images do
+not contain the bridge.
 
 **Host tests** (`kiseki-fw-support`, host target):
 `fdcan_bridge_tests` (layout against the proposal's table and the RAM,

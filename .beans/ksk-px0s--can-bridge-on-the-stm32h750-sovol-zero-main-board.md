@@ -5,7 +5,7 @@ status: todo
 type: task
 priority: normal
 created_at: 2026-12-08T20:00:54Z
-updated_at: 2026-12-08T22:44:14Z
+updated_at: 2026-12-08T22:13:06Z
 parent: ksk-pg52
 blocked_by:
     - ksk-dobv

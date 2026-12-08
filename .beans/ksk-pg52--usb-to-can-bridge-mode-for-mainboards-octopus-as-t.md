@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-11-28T00:57:30Z
-updated_at: 2026-12-08T20:00:57Z
+updated_at: 2026-12-09T00:54:41Z
 parent: ksk-ppoi
 ---
 
@@ -50,3 +50,7 @@ Review: ~/proj/kiseki-docs/reviews/ksk-pg52-design-review.md (0 blocker, 3 major
 Blockers: ksk-dg21 and ksk-dobv removed (decision 9: the bridge brings up FDCAN1 itself; the H723 slices do not need the H750). The H750 (Sovol Zero) bridge is its own bean, ksk-px0s, blocked by ksk-dobv and ksk-dkgu.
 
 hwtest numbers 316 to 321 collide with the in-flight `h750` branch's hwtests. Not renumbered now: whichever branch lands second is renumbered by the integrator, and the proposal's "Testing" table, this bean and the hwtest titles follow.
+
+## State at the landing of slice 2 (2026-12-08)
+
+All three slices are built (ksk-hy0x, ksk-dkgu, ksk-pa3a); none has run on hardware (hwtests 316 to 322). The bean stays in-progress: besides the hwtests it has two open children that are not hwtests, ksk-px0s (the H750 bridge) and ksk-e7ln (host reads CAN error frames), and completing it would mark both done implicitly.

@@ -2376,9 +2376,11 @@ KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7
 * Log: `CAN bridge on FDCAN1 ...` at boot, `started (prescaler ...)` and
   `stopped (MODE reset)`, bus state changes, counters every 10 s when they
   moved.
-* Size (2026-12-08): Manta `--board` with the bridge 153 976 / 364 /
-  50 712 (text / data / bss), 39.3 % of the 384 KiB window (+11.8 KiB
-  flash, +3.7 KiB RAM against the plain image).
+* Size (2026-12-08): Manta `--board` with the bridge 154 808 / 364 /
+  50 712 (text / data / bss), 39.5 % of the 384 KiB window (+12.1 KiB
+  flash, +3.7 KiB RAM against the plain image, 142 452 / 364 / 46 952).
+  The bridge and a driver SPI bus combine (both H723 boards build with
+  `KISEKI_CAN_BRIDGE` and `KISEKI_SPI_BUS`; no shared pins).
 
 Hardware tests, in order: 322 (pins, clock, CCU bypass, transceiver),
 316 (enumeration and binding), 317 (EBB36 through the bridge), 318 (flow
