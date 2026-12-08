@@ -60,6 +60,16 @@ every motor and input exists, and that each driver answers.
 Values that you must check on the real machine are marked `VERIFY` in
 these files.
 
+`configs/machines/` holds two configs of individual printers,
+`deadender.kdl` (an Ender 3) and `bigfoot.kdl` (a Trident). Each one
+`include`s the matching config above and gives again only the nodes that
+differ on that one machine: device ids, probe offsets, the Z homing
+position. A node given in the including file replaces the included node of
+the same type and name whole, so copy the full node before you change a
+value in it. Keep your own printer the same way: include an example, give
+again only the nodes you tune, and calibrate there. The eddy probe
+calibration file is named after the top file (`deadender.eddy-probe.kdl`).
+
 ## A worked example
 
 The sections below go through

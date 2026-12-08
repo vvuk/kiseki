@@ -64,7 +64,7 @@ config, at present toolhead 1, `trident-ebb36-7572`; nothing is built on the CM5
 thermistors on ADC1, ksk-eipv; readings: hwtest 272), and hwtest 270 (board facts)
 comes before its first Kiseki power-up. The Octopus H723 tests (74, 106 to
 131) are for an Octopus, which the Trident does not have. Deploy the tree from this machine with `scripts/deploy.sh bigfoot
-configs/printers/trident-manta-ebb36.kdl` (host programs, the `main` and
+configs/machines/bigfoot.kdl` (host programs, the `main` and
 `tool` images under `fw/`, configs, web app into `~/kiseki/<id>/`,
 `~/kiseki/current` pointing at it), then run the commands of a test there
 from the deployed directory: `ssh -t bigfoot 'cd ~/kiseki/current &&
@@ -83,6 +83,29 @@ this config ...` (hardware test 223). Tests that talk to the board without a
 config (`--serial`, `--can`, `devices`) take any image. Where an entry below
 says "the default image" and then runs a config, build the config's image
 instead (the hardware session of 2026-11-30 ran before this check existed).
+
+**Run hardware tests with the owner's machine configs** (user decision
+2026-12-08): `configs/machines/bigfoot.kdl` (the Trident) and
+`configs/machines/deadender.kdl` (the Ender 3). Each includes the tested,
+representative config in `configs/printers/` and replaces the nodes that
+belong to that one machine; a test that names
+`configs/printers/trident-manta-ebb36.kdl` or `ender3-skr-mini-eddy.kdl` runs
+with the machine config instead (same images: the overrides change no
+firmware option). A config change a hardware test leads to goes:
+
+* into the machine config when it is specific to that instance of the
+  printer: a calibration or tuning result (probe Z offset, homing
+  `position`, eddy drive current, StallGuard threshold, rotation distance
+  measured with a ruler, PID or model values, input-shaper frequencies),
+  device ids, positions measured on that frame. Replace the whole node
+  (copy it from the included config first);
+* into the representative config only when it holds for every printer of
+  that configuration: a wrong pin or board fact, a direction fixed by the
+  build, a missing node a new feature needs, a limit that is wrong for the
+  design. Such a change can break tests; it goes through the normal
+  branch, review and checks.
+
+When in doubt, the machine config, and say so in the report.
 
 The image of a config is the image of its options, not of the printer: the two
 Ender 3 configs derive different options (`ender3-skr-mini-test-fixture.kdl`, the

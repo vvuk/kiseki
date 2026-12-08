@@ -31,6 +31,13 @@ history at revision `d90c92ab`.
 - Hardware tests are beans, one per test, titled `hwtest NNN: ...`, old
   numbers kept (user, 2026-12-02). Nothing has "run on hardware" unless its
   hwtest bean says so.
+- Two kinds of printer config: representative, tested configs
+  (`configs/printers/`) and the owner's machines (`configs/machines/`:
+  `bigfoot` the Trident, `deadender` the Ender 3), each including its
+  representative config and replacing what is specific to that one machine.
+  Hardware tests run with the machine configs; their calibration and other
+  per-instance results go only there, never into the representative configs
+  (user, 2026-12-08).
 - Two levels of checking: everyday checks for an agent's own work, the
   landing gate (full tests, Miri) once on the rebased result (user,
   2026-12-01). Miri runs at the gate only when the branch touches what the

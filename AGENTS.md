@@ -74,7 +74,8 @@ Nothing has run on hardware unless its hwtest bean says so.
 | `fw/` | separate Cargo workspace for firmware: `kiseki-fw-stm32` (G0B1, H723; chip code in `src/chip/`), `kiseki-fw-rp` (RP2040), `kiseki-fw-support` (host-testable pieces) |
 | `web/` | web front end (Svelte 5, TypeScript, Vite, uPlot): monitor, control and calibration pages |
 | `configs/boards/` | real board definition files `<id>.board.kdl` |
-| `configs/printers/` | printer configs for real hardware (they also run under `--sim`) and the test G-code files |
+| `configs/printers/` | representative printer configs for real hardware, pinned by tests (they also run under `--sim`), and the test G-code files |
+| `configs/machines/` | the owner's printers, `bigfoot` (Trident) and `deadender` (Ender 3): include a `configs/printers/` config and replace per-machine nodes; hardware tests run with these, calibrations go here |
 | `configs/sim/` | simulator-only board files and the example printers that need them |
 | `docs/` | design and decisions; `docs/dev/` developer guide, `docs/user/` user guide |
 | `.beans/` | work tracking; completed beans carry change summaries |
@@ -275,6 +276,11 @@ cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main -
 ! cargo build-fw btt-manta-m8p-v2.0 --board --print | grep -q 'spi-bus' \
   && cargo build-fw btt-manta-m8p-v2.0 --board --config-node 'spi-bus "drivers" from="main:MOT-SPI"' --print \
      | grep -q 'spi-bus "MOT-SPI"'
+# the owner's machines (configs/machines/): they resolve, nothing more
+cargo build-fw configs/machines/deadender.kdl --device main --print >/dev/null \
+  && cargo build-fw configs/machines/deadender.kdl --device eddy --print >/dev/null \
+  && cargo build-fw configs/machines/bigfoot.kdl --device main --print >/dev/null \
+  && cargo build-fw configs/machines/bigfoot.kdl --device tool --print >/dev/null
 # the accelerometer option (no real config declares one yet)
 cargo build-fw btt-ebb36-v1.2 --board --config-node 'accelerometer "a" from="main:ADXL345"' --print \
   | grep -q 'accelerometer "ADXL345"'
