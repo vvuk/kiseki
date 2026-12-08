@@ -5,7 +5,7 @@ status: todo
 type: feature
 priority: normal
 created_at: 2026-12-08T19:20:45Z
-updated_at: 2026-12-08T19:20:53Z
+updated_at: 2026-12-08T20:56:34Z
 ---
 
 New chip family for the Sovol Zero toolhead: STM32F103 (Cortex-M3, `thumbv7m-none-eabi`), 8 MHz crystal, 72 MHz, CAN on PB8/PB9 at 1 Mbit/s through bxCAN (not FDCAN), no USB in use (on the F103 USB and CAN share packet RAM and cannot run together).
@@ -24,3 +24,8 @@ Needed:
 - [ ] bxCAN link backend
 - [ ] Sovol Zero toolhead board file (configs/boards/)
 - [ ] check block lines (fw README, AGENTS.md checks) and hwtest beans
+
+
+## Recovery path (user, 2026-12-08)
+
+The Sovol Zero toolhead board enters Katapult by double reset, and the ROM DFU by its boot button. Not yet checked on the bench.
