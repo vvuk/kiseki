@@ -263,7 +263,8 @@ cargo build-fw configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board --print >/d
   && cargo build-fw btt-ebb36-v1.2 --board --print >/dev/null \
   && cargo build-fw btt-octopus-v1.1-h723 --board --print >/dev/null \
   && cargo build-fw btt-manta-m8p-v2.0 --board --print >/dev/null \
-  && cargo build-fw btt-eddy-usb --board --print >/dev/null
+  && cargo build-fw btt-eddy-usb --board --print >/dev/null \
+  && cargo build-fw sovol-zero-main --board --print >/dev/null
 cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main --print >/dev/null \
   && cargo build-fw configs/printers/trident-manta-ebb36.kdl --device main --print >/dev/null \
   && cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --print >/dev/null \
@@ -298,6 +299,7 @@ chip family and profile, fmt, fw-support tests:
   && ./check-tick-code.sh target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32 \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo build-h7 \
+  && KISEKI_BOARD=sovol-zero-main cargo build-h750 \
   && KISEKI_STEP_OUTPUT=timed KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream \
   && KISEKI_STEP_OUTPUT=timed cargo clippy --release \
   && KISEKI_STEP_OUTPUT=timed cargo build --release && ./check-tick-code.sh \
@@ -306,6 +308,7 @@ chip family and profile, fmt, fw-support tests:
   && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_ACCELEROMETER=ADXL345 cargo clippy-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo clippy-h7 \
+  && KISEKI_BOARD=sovol-zero-main cargo clippy-h750 \
   && cargo build-rp && (cd .. && cargo run -q -p kiseki-uf2 -- \
        fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp fw/target/kiseki-eddy-usb.uf2) \
   && cargo clippy-rp \

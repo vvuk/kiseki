@@ -8,7 +8,9 @@ Examples, in `configs/boards/`: `btt-skr-mini-e3-v3.0.board.kdl`,
 `btt-ebb36-v1.2.board.kdl`, `btt-eddy-usb.board.kdl` (RP2040, with an
 on-board eddy probe) and `btt-octopus-v1.1.board.kdl` (an abstract base
 with driver sockets) with its MCU variants
-`btt-octopus-v1.1-{f446,f429,f407,h723}`.
+`btt-octopus-v1.1-{f446,f429,f407,h723}`; `btt-manta-m8p-v2.0` and
+`sovol-zero-main` (STM32H750; no schematic published, sourced from the
+vendor's pin definition and the stock configuration).
 
 ## Goals
 

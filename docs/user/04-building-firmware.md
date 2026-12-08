@@ -12,6 +12,7 @@ Firmware exists for these boards:
 | BTT EBB36 CAN V1.2 | STM32G0B1CB |
 | BTT Octopus V1.1 with the H723 | STM32H723ZE |
 | BTT Manta M8P V2.0 | STM32H723ZE |
+| Sovol Zero main board | STM32H750VB (built as 1 MiB of flash; USB link only, never run) |
 | BTT Eddy USB (probe only) | RP2040 |
 
 The Octopus F407, F429 and F446 cannot be built: there is no STM32F4
@@ -136,7 +137,7 @@ options.
 |---|---|
 | SKR Mini E3 V3.0 | `fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32` |
 | EBB36 | `fw/target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32` |
-| Octopus H723, Manta M8P | `fw/target/thumbv7em-none-eabihf/release/kiseki-fw-stm32` |
+| Octopus H723, Manta M8P, Sovol Zero main board | `fw/target/thumbv7em-none-eabihf/release/kiseki-fw-stm32` |
 | Eddy USB | `fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp`, with `kiseki-fw-rp.uf2` beside it |
 
 `--out DIR` copies the image to a directory of your choice.

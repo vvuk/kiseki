@@ -39,8 +39,8 @@ E3 V3.0 and a BTT Eddy USB (RP2040), both on USB, in sessions from
 * **Simple G-code files (a square, a cube) have printed without issues**
   as daemon print jobs.
 
-The EBB36 (CAN), Octopus H723 and Manta M8P images build and have never
-run.
+The EBB36 (CAN), Octopus H723, Manta M8P and Sovol Zero main board
+(STM32H750) images build and have never run.
 
 ## What has run on hardware
 
@@ -106,6 +106,7 @@ Everything else. In particular:
 | eddy travel guard (guarded X/Y travel of every eddy bed measurement, ksk-3mdo; the Z descent and eddy Z homing's move to `xy-position`, ksk-hmok; Z tilt's racking clearance dropped where the guard covers it, ksk-ipvt; simulator only): the stop on the Ender (incl. a bed sloped toward the nozzle's side at the 2.5 % default), abrupt stops at speed keeping steps (the keep-homed speed), readings while moving, the relay over CAN, the descent and homing-move stops, eddy Z tilt below the old clearance on a three-Z printer | not run | 292 to 295, 299, 300 |
 | Octopus H723: everything (socket lines timed by DMA, reads during motion: 283, 284; 124, 129, 131 scrapped by that change) | not run | 74, 106 to 131, 283, 284 |
 | Manta M8P V2.0 (the Trident's main board): board facts before power-up, first boot, socket lines on every socket and reads during motion (285) | not run; the image builds (H723 thermistors on ADC1, ksk-eipv; readings: hwtest 272) | 270, 271, 272, 285 |
+| Sovol Zero main board (STM32H750, ksk-dobv): the way back to the stock firmware first, first boot from Katapult at 0x0802_0000, USB enumeration on OTG_FS and the Katapult request slot, crystal and clock tree, flash above 128 KiB, thermistors on ADC1 | not run; the image builds (USB link only; no CAN bridge, ksk-pg52; no driver configuration, ksk-4jik) | 323 to 328 |
 | Trident host (Raspberry Pi CM5): host programs cross-built for aarch64 and deployed by `scripts/deploy.sh`; `--help` runs there, nothing has talked to a board from it | not run | 267 |
 | two-device printers, sensorless homing (with its homing current: 275; without a motor release: 298; the device's driver gate on an enabled motor: 297; the `STALLGUARD_TUNE` threshold helper on a shared driver UART: 281, on the Trident's socket-line modules: 286), Z tilt, bed mesh (adaptive: 278, 279) | not run | 132 to 147, 275, 278, 279, 281, 286, 296, 297 |
 | clock model on the Trident host (ksk-23tv): fit over the lowest-RTT samples, every sample instant dithered by 0 to 1 ms (also the queue's samples during a print), gap and wander terms, break test; the old model's 0.65 to 1.1 ms figure refused every enable there (blocking 137, 138, 275) | not run; replayed on traces recorded on the Trident (at most 266 / 326 µs, limit 350) and simulated on a 1 ms frame-locked link, idle and printing | 280 |
@@ -137,6 +138,7 @@ budget, 85 % by default.
 | EBB36, CAN, logging on (debug image) | `cargo build-fw btt-ebb36-v1.2 --board --config-node 'firmware { log #true }'` | 104 848 B | 120 KiB (85 %, not held to the budget: PROPOSED) |
 | EBB36, CAN, eddy probe | `cargo build-fw btt-ebb36-v1.2 --board --config-node 'i2c-bus "b" scl="main:I2C.3" sda="main:I2C.4"' --config-node 'eddy-probe "p" bus="b" {}'` | 104 192 B, logging off (ksk-npum) | 120 KiB (85 %; listed exception, ksk-k1u0) |
 | Octopus V1.1 H723, USB | `cargo build-fw btt-octopus-v1.1-h723 --board` | 139 812 B, logging on (ksk-exc3, 2026-12-06) | 384 KiB, the chip's flash after Katapult's offset (35.6 %) |
+| Sovol Zero main board (STM32H750), USB | `cargo build-fw sovol-zero-main --board` | 129 156 B, logging on (ksk-dobv, 2026-12-08) | 896 KiB, the 1 MiB assumed (user decision 2026-12-08) after Katapult's offset (14.1 %) |
 
 ## Implemented
 

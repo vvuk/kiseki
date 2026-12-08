@@ -16,7 +16,7 @@ fw/
   .cargo/config.toml     target thumbv6m-none-eabi (G0), probe-rs runners, build-h7/clippy-h7/run-h7 aliases, DEFMT_LOG
   kiseki-fw-stm32/       the STM32 firmware crate, several chip families (Embassy HAL)
     build.rs             board file -> chip family, memory.x + board.rs (constants, pin tables)
-    src/chip/            the chip boundary: mod.rs (what each family provides), g0.rs (STM32G0B1), h7.rs (STM32H723)
+    src/chip/            the chip boundary: mod.rs (what each family provides), g0.rs (STM32G0B1), h7.rs (STM32H723, STM32H750)
     src/main.rs          init order, pins, link choice, task wiring
     src/motion.rs        execution contexts: MotionCtx owned by SysTick (no lock), LinkCtx in thread mode
     src/outbox.rs        outgoing datagram channel shared by every link
@@ -57,7 +57,8 @@ One crate for every **STM32 chip family** (`kiseki-fw-stm32`; another vendor
 would get its own crate, e.g. `kiseki-fw-rp2040`), not per board: boards
 differ in data, and the data comes from the board file (`KISEKI_BOARD`)
 through `kiseki-board` in `build.rs`. `build.rs` maps the board's `mcu` to a
-family (`kiseki_fw_support::chip::Family`: G0 = STM32G0B1, H7 = STM32H723)
+family (`kiseki_fw_support::chip::Family`: G0 = STM32G0B1, H7 = STM32H723
+and STM32H750, told apart by `cfg(h7_part)`)
 and sets `cfg(chip_family = "g0" | "h7")`; everything chip-specific is in
 `src/chip/<family>.rs` behind the items listed in `src/chip/mod.rs` (clock
 tree, GPIO clocks and blocks for the safe-pins-first sequence, IWDG, reset
@@ -66,7 +67,8 @@ The Rust target and the chip Cargo feature must be chosen before `build.rs`
 runs, so each family has **one build command** (below): the G0 is the
 default `cargo build --release`, the H7 is the alias `cargo build-h7`
 (`.cargo/config.toml`: `--target thumbv7em-none-eabihf --no-default-features
---features stm32h723ze`). `build.rs` checks target and feature against the
+--features stm32h723ze`; the H750 has its own alias `cargo build-h750`,
+`--features stm32h750vb`). `build.rs` checks target and feature against the
 board file and, if they do not fit, fails naming the command that does.
 G0 chip features: `stm32g0b1re` (default, builds every STM32G0B1 package:
 one die; memory.x takes the flash size from the board file; a cargo warning
@@ -389,6 +391,7 @@ KISEKI_BOARD=path/to/skr-rc.board.kdl cargo build --release --no-default-feature
                                                        # a board file whose mcu is "STM32G0B1RC"
 KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7      # Octopus V1.1 H723 (STM32H723ZE), USB
 KISEKI_BOARD=btt-manta-m8p-v2.0 cargo build-h7         # Manta M8P V2.0 (STM32H723ZE), USB
+KISEKI_BOARD=sovol-zero-main cargo build-h750          # Sovol Zero main board (STM32H750VB), USB
 ```
 
 ELF: `target/thumbv6m-none-eabi/release/kiseki-fw-stm32` (G0),
@@ -410,9 +413,11 @@ DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_EDDY_PROBE=I2C.3,I2C.4 cargo bu
 DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_ACCELEROMETER=ADXL345 cargo build-small    # EBB36, CAN, on-board ADXL345
 KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7                  # Octopus H723, USB
 KISEKI_BOARD=btt-manta-m8p-v2.0 cargo build-h7                     # Manta M8P V2.0, USB (thermistors on ADC1)
+KISEKI_BOARD=sovol-zero-main cargo build-h750                      # Sovol Zero main board (STM32H750), USB
 cargo clippy --release && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
-  && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo clippy-h7               # one clippy per family and profile (H7: per thermistor ADC)
+  && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo clippy-h7 \
+  && KISEKI_BOARD=sovol-zero-main cargo clippy-h750               # one clippy per family and profile (H7: per thermistor ADC and part)
 cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu
 ```
 
@@ -2200,6 +2205,55 @@ configs/printers/trident-manta-ebb36.kdl --device main` 138 028 (35.1 %).
 The Octopus H723 image is unchanged in size by the ADC1 path (137 520).
 Before the first Kiseki power-up: hardware test 270 (board facts), then
 271 (first boot).
+
+## STM32H750 (Sovol Zero main board) -- not run on hardware
+
+Board file `configs/boards/sovol-zero-main.board.kdl`, built with `cargo
+build-fw sovol-zero-main --board` or, from `fw/`, `KISEKI_BOARD=sovol-zero-main
+cargo build-h750` (chip feature `stm32h750vb`, target
+`thumbv7em-none-eabihf`). The H750 is the H743 die (RM0433 Rev 9, DS12556
+Rev 8); it shares `src/chip/h7.rs` with the H723, and `build.rs` sets
+`cfg(h7_part = "h750")` for what differs (`kiseki_fw_support::chip::H7Part`;
+`src/chip/h7.rs` module docs, section "STM32H750", has the sources):
+
+* **Clock tree**: the H723's, 400 MHz at VOS1 from PLL1; the board's 25 MHz
+  crystal / 4 x 128 = 800 MHz VCO, / 2. TIM2 200 MHz, the 8 MHz device
+  tick, the 20 kHz motion tick and the step-rate estimate are the H723's
+  (same core and clock). The supply is the LDO: embassy-stm32 writes it
+  itself for RM0433 parts.
+* **Flash**: DS12556 says 128 KiB; the board file says `flash-kib 1024`
+  (user decision 2026-12-08: the part is treated as 1 MiB, flash bank 1 of
+  the H743 die). Katapult takes the first 128 KiB, so the FLASH region is
+  0x0802_0000 + 896 KiB (917 504 bytes) and the 85 % budget is 779 878
+  bytes. probe-rs knows the part as 128 KiB, so flashing with a debug probe
+  (`--flash-method probe-rs`) cannot write an image this size; Katapult is
+  the path.
+* **RAM**: the first 128 KiB of the 512 KiB AXI SRAM at 0x2400_0000, as on
+  the H723 (every DMA master reaches it; `kiseki_fw_support::chip::ram`),
+  with the Katapult request slot at 0x2401_FFF8. The stock firmware uses
+  the DTCM at 0x2000_0000; whether the installed Katapult reads the slot
+  at the AXI SRAM's address is hardware test 325.
+* **USB**: PA11/PA12 are the OTG_FS core's (OTG2), not OTG_HS
+  (`USB_OTG_FS`, interrupt `OTG_FS`); the same synopsys core and endpoint
+  count, so the bus-reset recovery is unchanged.
+* **ADC**: thermistors on ADC1 only (`chip/h7/adc1.rs`); the H750's ADC3
+  is not the H723's 12-bit ADC3 and is not built. ADC1's register use is
+  the H723's on silicon revision V; on any other revision (DBGMCU_IDC
+  REV_ID other than 0x2003) ADC1 stays out of service and nothing heats.
+* **NVIC**: 150 lines (the H723 has 163).
+* **Not built here**: the CAN link (FDCAN1 on PB8/PB9, bean ksk-dg21) and
+  the USB-to-CAN bridge the stock firmware runs for the toolhead (ksk-pg52);
+  the X/Y TMC5160 on a bit-banged SPI (ksk-4jik) and the Z TMC2209 on
+  PA6, so Kiseki sets no motor current on this board. The board has no
+  status LED: its `led` is the `LED1` light on PD13.
+
+Size 2026-12-08 (flash = vector table + `.text` + `.rodata` + `.data`,
+bytes): `cargo build-fw sovol-zero-main --board` 129 156 of 917 504
+(14.1 %, logging on); with `--features bench-stream` 137 724. The normal
+image is under 128 KiB, so it does not exercise flash above the
+datasheet's; hardware test 327 does that with the bench image. The
+hardware tests are 323 to 328 (epic `hwtest: Sovol Zero main board
+(H750)`), the way back to the stock firmware first.
 
 ## Flash with Katapult (switching between Klipper and Kiseki)
 

@@ -16,6 +16,7 @@ The tool chooses the method from the board's bootloader and link.
 | SKR Mini E3 V3.0 (USB) | Katapult over USB | debug probe |
 | Octopus H723 (USB) | Katapult over USB | debug probe |
 | Manta M8P V2.0 (USB) | Katapult over USB | debug probe (SWD header J24) |
+| Sovol Zero main board (USB) | Katapult over USB (never run; Sovol's Katapult enumerates as a plain USB serial device, as the user reports; hardware test 323 records its USB id) | none: probe-rs knows the H750's flash as ending at `0x0801_FFFF`, and the image starts at `0x0802_0000` |
 | EBB36 (CAN) | Katapult over CAN | |
 | Eddy USB (RP2040) | the RP2040 ROM bootloader | copying a UF2 file |
 
@@ -287,6 +288,7 @@ settings and, on CAN, Kiseki's bit rate (1 Mbit/s by default):
 |---|---|---|
 | SKR Mini E3 V3.0, EBB36 | `0x0800_2000` | 8 KiB |
 | Octopus V1.1 H723, Manta M8P V2.0 | `0x0802_0000` | 128 KiB; set `CONFIG_FLASH_SIZE=0x80000` |
+| Sovol Zero main board | `0x0802_0000` | 128 KiB; installed by Sovol (keep it; the Kiseki image assumes the part has 1 MiB of flash). It is probably built as an STM32H743 (the same die): Kiseki accepts a Katapult that reports `stm32h750`, `stm32h743` or `stm32h753` for this board |
 
 Write it through the STM32's ROM bootloader. Hold BOOT, or fit the BOOT0
 jumper, while powering up. The board enumerates as `0483:df11`:
