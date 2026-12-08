@@ -60,6 +60,27 @@ fn table_rows_are_what_the_aliases_build() {
 }
 
 #[test]
+fn the_can_bridge_is_built_for_the_stm32h723_only() {
+    assert_eq!(can_bridge_refusal("STM32H723ZE"), None);
+    assert_eq!(can_bridge_refusal("stm32h723zg"), None);
+    let h750 = can_bridge_refusal("STM32H750VB").unwrap();
+    assert!(
+        h750.contains("STM32H723 only") && h750.contains("ksk-px0s"),
+        "{h750}"
+    );
+    for chip in ["STM32G0B1RE", "STM32G0B1CB"] {
+        let e = can_bridge_refusal(chip).unwrap();
+        assert!(e.contains("STM32H723 only") && e.contains("STM32G0"), "{e}");
+    }
+    assert!(
+        can_bridge_refusal("RP2040")
+            .unwrap()
+            .contains("no CAN controller")
+    );
+    assert!(can_bridge_refusal("STM32F446ZE").is_some());
+}
+
+#[test]
 fn family_is_by_prefix_and_agrees_with_the_rows() {
     assert_eq!(ChipFamily::of_chip("stm32g0b1ke"), Some(ChipFamily::G0));
     assert_eq!(ChipFamily::of_chip("STM32H723VG"), Some(ChipFamily::H7));

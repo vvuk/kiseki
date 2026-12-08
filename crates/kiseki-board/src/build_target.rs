@@ -96,6 +96,36 @@ impl ChipFamily {
     }
 }
 
+/// Why no firmware for `chip` (a board file `mcu`) can be the host's
+/// USB-to-CAN bridge (`docs/can-bridge-proposal.md`), or `None` when one
+/// can. The one rule both sides read: the firmware build scripts
+/// (`kiseki_fw_support::chip::can_bridge_refusal`, for `KISEKI_CAN_BRIDGE`)
+/// and the printer config's derivation of the build options (a `bridge`
+/// node, so `kiseki-printer check` and `cargo build-fw` refuse what no image
+/// can be built for).
+///
+/// The bridge firmware exists for the STM32H723 only (`kiseki-fw-stm32`
+/// `can_bridge.rs`); another H7 part waits for its own port (the H750:
+/// bean ksk-px0s); the STM32G0 is refused for now (no G0 board needs a
+/// bridge, and its FDCAN driver differs); the RP2040 has no CAN controller.
+pub fn can_bridge_refusal(chip: &str) -> Option<String> {
+    match ChipFamily::of_chip(chip) {
+        Some(ChipFamily::H7) if chip.to_ascii_uppercase().starts_with("STM32H723") => None,
+        Some(ChipFamily::H7) => Some(format!(
+            "the USB-to-CAN bridge is built for the STM32H723 only ({chip}: bean ksk-px0s; \
+             docs/can-bridge-proposal.md)"
+        )),
+        Some(ChipFamily::G0) => Some(format!(
+            "the USB-to-CAN bridge is built for the STM32H723 only ({chip} is an STM32G0; \
+             docs/can-bridge-proposal.md)"
+        )),
+        Some(ChipFamily::Rp2040) => {
+            Some("the RP2040 has no CAN controller; no RP2040 image bridges CAN".to_string())
+        }
+        None => Some(format!("{chip} has no firmware with the USB-to-CAN bridge")),
+    }
+}
+
 /// How the Cargo profile follows from the resolved flash size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProfileRule {

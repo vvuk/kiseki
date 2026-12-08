@@ -506,45 +506,206 @@ mod rp_tests {
 }
 
 /// The `KISEKI_CAN_BRIDGE` build option (`can-bridge "<board CAN link>"`,
-/// derived from a printer config's `bridge` node): `Err` with the message
-/// a build script fails with when this firmware cannot build it.
+/// derived from a printer config's `bridge` node), the chip-level part:
+/// `Err` with the message a build script fails with when this chip cannot
+/// bridge. The option is in the build hash, so an image built with it set
+/// reports the hash a bridge config expects: a build script that ignored it
+/// would make an image that claims the bridge without having it.
 ///
-/// The option is in the build hash, so an image built with it set reports
-/// the hash a bridge config expects: a build script that ignored it would
-/// make an image that claims the bridge without having it. No image has
-/// the bridge yet (docs/can-bridge-proposal.md slice 2, bean ksk-dkgu), so
-/// every chip refuses it; slice 2 replaces the STM32 refusal with the
-/// bridge. The RP2040 has no CAN controller: its refusal is permanent.
+/// The rule (the STM32H723 only) is `kiseki_board::build_target::
+/// can_bridge_refusal`, which the printer config's derivation reads too, so
+/// the config and the build scripts cannot disagree. The board-level
+/// checks are [`can_bridge_link`].
 pub fn can_bridge_refusal(chip: &str, bridge: Option<&str>) -> Result<(), String> {
     let Some(link) = bridge else {
         return Ok(());
     };
-    match ChipFamily::of_chip(chip) {
-        Some(ChipFamily::Rp2040) => Err(format!(
-            "KISEKI_CAN_BRIDGE={link}: the RP2040 has no CAN controller; no RP2040 image bridges CAN"
-        )),
-        _ => Err(format!(
-            "KISEKI_CAN_BRIDGE={link}: the USB-to-CAN bridge firmware is not built yet \
-             (docs/can-bridge-proposal.md slice 2, bean ksk-dkgu)"
-        )),
+    match kiseki_board::build_target::can_bridge_refusal(chip) {
+        None => Ok(()),
+        Some(why) => Err(format!("KISEKI_CAN_BRIDGE={link}: {why}")),
     }
+}
+
+/// The board CAN link a bridge image forwards (`KISEKI_CAN_BRIDGE`): its
+/// FDCAN instance, pins and the FDCAN kernel clock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BridgeLink {
+    /// FDCAN instance (`"FDCAN1"`).
+    pub periph: String,
+    /// RX pin.
+    pub rx: String,
+    /// TX pin.
+    pub tx: String,
+    /// FDCAN kernel clock in Hz: the crystal (`rcc.mux.fdcansel` = HSE).
+    pub kernel_hz: u32,
+}
+
+/// The board-level checks of a bridge build and what it bridges: the board
+/// file's link `name` (`links`), next to the image's own host link
+/// `chosen`. Refused: a CAN host link (the bridge is a second USB
+/// interface), a name that is not a CAN link of the board, an FDCAN other
+/// than FDCAN1 (the bridge brings up FDCAN1 together with the clock
+/// calibration unit, which only FDCAN1's INIT+CCE opens: RM0468 Rev 3
+/// p. 2529), CAN pins that are also the USB link's, and a board without a
+/// crystal (`hse_hz`), the FDCAN kernel clock.
+pub fn can_bridge_link(
+    board: &str,
+    links: &[kiseki_board::model::Link],
+    chosen: &kiseki_board::model::Link,
+    name: &str,
+    hse_hz: Option<u32>,
+) -> Result<BridgeLink, String> {
+    use kiseki_board::model::LinkKind;
+    let (dp, dm) = match &chosen.kind {
+        LinkKind::Usb { dp, dm } => (dp.as_str(), dm.as_str()),
+        _ => {
+            return Err(format!(
+                "KISEKI_CAN_BRIDGE={name}: board {board}'s host link \"{}\" is not USB; the bridge \
+                 is a gs_usb interface beside the USB link (build with KISEKI_LINK=<the USB link>)",
+                chosen.name
+            ));
+        }
+    };
+    let Some(link) = links.iter().find(|l| l.name == name) else {
+        let cans: Vec<&str> = links
+            .iter()
+            .filter(|l| matches!(l.kind, LinkKind::Can { .. }))
+            .map(|l| l.name.as_str())
+            .collect();
+        return Err(format!(
+            "KISEKI_CAN_BRIDGE={name}: board {board} has no link \"{name}\" (its CAN links: {cans:?})"
+        ));
+    };
+    let LinkKind::Can { periph, rx, tx } = &link.kind else {
+        return Err(format!(
+            "KISEKI_CAN_BRIDGE={name}: link \"{name}\" of board {board} is not a CAN link"
+        ));
+    };
+    if periph != "FDCAN1" {
+        return Err(format!(
+            "KISEKI_CAN_BRIDGE={name}: link \"{name}\" of board {board} is on {periph}; the bridge \
+             drives FDCAN1 only"
+        ));
+    }
+    for p in [rx.as_str(), tx.as_str()] {
+        if p == dp || p == dm {
+            return Err(format!(
+                "KISEKI_CAN_BRIDGE={name}: link \"{name}\" of board {board} uses {p}, which the USB \
+                 link \"{}\" uses too (USB and CAN cannot both run on these pins)",
+                chosen.name
+            ));
+        }
+    }
+    let Some(kernel_hz) = hse_hz else {
+        return Err(format!(
+            "KISEKI_CAN_BRIDGE={name}: board {board} declares no crystal (`hse-hz`), which the \
+             bridge's FDCAN clock runs from"
+        ));
+    };
+    Ok(BridgeLink {
+        periph: periph.clone(),
+        rx: rx.as_str().to_string(),
+        tx: tx.as_str().to_string(),
+        kernel_hz,
+    })
 }
 
 #[cfg(test)]
 mod can_bridge_tests {
     use super::*;
+    use kiseki_board::model::{Link, LinkKind, Pin};
 
     #[test]
-    fn every_chip_refuses_the_can_bridge_until_it_is_built() {
+    fn the_bridge_is_built_for_the_h723_only() {
         for chip in ["STM32G0B1RE", "STM32G0B1CB", "STM32H723ZE", "RP2040"] {
             assert_eq!(can_bridge_refusal(chip, None), Ok(()), "{chip}");
         }
-        for chip in ["STM32G0B1RE", "STM32H723ZE"] {
+        assert_eq!(can_bridge_refusal("STM32H723ZE", Some("can")), Ok(()));
+        for chip in ["STM32G0B1RE", "STM32G0B1CB"] {
             let e = can_bridge_refusal(chip, Some("can")).unwrap_err();
             assert!(e.contains("KISEKI_CAN_BRIDGE=can"), "{e}");
-            assert!(e.contains("not built yet") && e.contains("ksk-dkgu"), "{e}");
+            assert!(e.contains("STM32H723 only"), "{e}");
         }
         let e = can_bridge_refusal("RP2040", Some("can")).unwrap_err();
         assert!(e.contains("no CAN controller"), "{e}");
+        assert!(can_bridge_refusal("STM32F446ZE", Some("can")).is_err());
+        assert_eq!(can_bridge_refusal("stm32h723zg", Some("can")), Ok(()));
+        // Another H7 part: the Sovol Zero's H750.
+        assert_eq!(ChipFamily::of_chip("STM32H750VB"), Some(ChipFamily::H7));
+        let e = can_bridge_refusal("STM32H750VB", Some("can")).unwrap_err();
+        assert!(
+            e.contains("STM32H723 only") && e.contains("ksk-px0s"),
+            "{e}"
+        );
+    }
+
+    fn pin(s: &str) -> Pin {
+        Pin::parse(s).unwrap()
+    }
+
+    fn usb(dp: &str, dm: &str) -> Link {
+        Link {
+            name: "usb".into(),
+            kind: LinkKind::Usb {
+                dp: pin(dp),
+                dm: pin(dm),
+            },
+            connector: None,
+            termination_jumper: None,
+        }
+    }
+
+    fn can(name: &str, periph: &str, rx: &str, tx: &str) -> Link {
+        Link {
+            name: name.into(),
+            kind: LinkKind::Can {
+                periph: periph.into(),
+                rx: pin(rx),
+                tx: pin(tx),
+            },
+            connector: None,
+            termination_jumper: None,
+        }
+    }
+
+    #[test]
+    fn the_manta_bridges_fdcan1_on_pd0_pd1() {
+        let links = [usb("PA12", "PA11"), can("can", "FDCAN1", "PD0", "PD1")];
+        let b = can_bridge_link("manta", &links, &links[0], "can", Some(25_000_000)).unwrap();
+        assert_eq!(
+            b,
+            BridgeLink {
+                periph: "FDCAN1".into(),
+                rx: "PD0".into(),
+                tx: "PD1".into(),
+                kernel_hz: 25_000_000,
+            }
+        );
+    }
+
+    #[test]
+    fn bridge_builds_that_cannot_work_are_refused() {
+        let links = [
+            usb("PA12", "PA11"),
+            can("can", "FDCAN1", "PD0", "PD1"),
+            can("can2", "FDCAN2", "PB5", "PB6"),
+            // The SKR Mini E3's CAN pins are its USB pins.
+            can("shared", "FDCAN1", "PA11", "PA12"),
+        ];
+        let err = |chosen: &Link, name: &str, hse: Option<u32>| {
+            can_bridge_link("b", &links, chosen, name, hse).unwrap_err()
+        };
+        let e = err(&links[1], "can", Some(25_000_000));
+        assert!(e.contains("is not USB"), "{e}");
+        let e = err(&links[0], "nope", Some(25_000_000));
+        assert!(e.contains("no link \"nope\"") && e.contains("can2"), "{e}");
+        let e = err(&links[0], "usb", Some(25_000_000));
+        assert!(e.contains("not a CAN link"), "{e}");
+        let e = err(&links[0], "can2", Some(25_000_000));
+        assert!(e.contains("FDCAN1 only"), "{e}");
+        let e = err(&links[0], "shared", Some(25_000_000));
+        assert!(e.contains("PA11") && e.contains("uses too"), "{e}");
+        let e = err(&links[0], "can", None);
+        assert!(e.contains("no crystal"), "{e}");
     }
 }

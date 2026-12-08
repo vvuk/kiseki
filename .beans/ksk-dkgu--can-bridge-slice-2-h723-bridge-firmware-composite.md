@@ -1,11 +1,11 @@
 ---
 # ksk-dkgu
 title: 'CAN bridge slice 2: H723 bridge firmware (composite USB, own FDCAN bridge driver)'
-status: todo
+status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-08T19:34:14Z
-updated_at: 2026-12-08T20:55:34Z
+updated_at: 2026-12-08T21:39:14Z
 parent: ksk-pg52
 blocked_by:
     - ksk-hy0x

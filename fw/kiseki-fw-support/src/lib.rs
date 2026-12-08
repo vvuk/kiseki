@@ -79,6 +79,7 @@ pub mod can_timing;
 pub mod chip;
 pub mod clock;
 pub mod entropy;
+pub mod fdcan_bridge;
 pub mod gs_usb;
 pub mod i2c;
 pub mod irq_cell;

@@ -125,27 +125,46 @@ fn wait(spin: u32, mut done: impl FnMut() -> bool) -> bool {
 pub fn abort_armed<R: OtgIn>(r: &mut R, spin: u32) -> Aborted {
     let mut found = Aborted::default();
     for ep in 0..r.endpoints().min(32) {
-        if !r.armed(ep) {
-            continue;
-        }
-        let bit = 1u32 << ep;
-        found.armed |= bit;
-        r.critical(|r| r.set_nak(ep));
-        let _ = wait(spin, || r.nak_effective(ep));
-        r.critical(|r| r.disable(ep));
-        if !wait(spin, || !r.armed(ep)) {
-            found.stuck |= bit;
-        }
-        let flushed = r.critical(|r| {
-            r.clear_flags(ep);
-            let fifo = r.fifo(ep);
-            let _ = wait(FLUSH_SPIN, || r.ahb_idle());
-            r.flush(fifo);
-            wait(FLUSH_SPIN, || !r.flushing())
-        });
-        if !flushed {
-            found.flush_late |= bit;
-        }
+        let one = abort_one(r, ep, spin);
+        found.armed |= one.armed;
+        found.stuck |= one.stuck;
+        found.flush_late |= one.flush_late;
+    }
+    found
+}
+
+/// The same sequence for IN endpoint `ep` alone, if it has a transfer
+/// enabled: what the CAN bridge runs on its gs_usb IN endpoint at a MODE
+/// reset (`docs/can-bridge-proposal.md`, "MODE reset"), so a frame of the
+/// closed session that the core already holds is never delivered after
+/// the next MODE start. embassy-usb-synopsys-otg 0.3.3 has no per-endpoint
+/// IN abort of its own (its only cancel is inside
+/// `endpoint_set_enabled(.., false)`, which the USB stack calls at
+/// configuration changes, not the application). An endpoint outside the
+/// core (or at 32 and above) is left alone. The bits of [`Aborted`] are
+/// `1 << ep`.
+pub fn abort_one<R: OtgIn>(r: &mut R, ep: usize, spin: u32) -> Aborted {
+    let mut found = Aborted::default();
+    if ep >= r.endpoints().min(32) || !r.armed(ep) {
+        return found;
+    }
+    let bit = 1u32 << ep;
+    found.armed |= bit;
+    r.critical(|r| r.set_nak(ep));
+    let _ = wait(spin, || r.nak_effective(ep));
+    r.critical(|r| r.disable(ep));
+    if !wait(spin, || !r.armed(ep)) {
+        found.stuck |= bit;
+    }
+    let flushed = r.critical(|r| {
+        r.clear_flags(ep);
+        let fifo = r.fifo(ep);
+        let _ = wait(FLUSH_SPIN, || r.ahb_idle());
+        r.flush(fifo);
+        wait(FLUSH_SPIN, || !r.flushing())
+    });
+    if !flushed {
+        found.flush_late |= bit;
     }
     found
 }
@@ -404,6 +423,34 @@ mod tests {
         let mut core = Core::new();
         let r = abort_armed(&mut core, SPIN_LIMIT);
         assert_eq!(r, Aborted::default());
+        assert!(core.log.is_empty());
+    }
+
+    /// The CAN bridge's MODE reset: only its own IN endpoint is stopped
+    /// (here EP 1 while EP 3, the CDC data endpoint, has a transfer in
+    /// flight that must go on); an idle or absent endpoint is left alone.
+    #[test]
+    fn one_endpoint_alone_is_stopped() {
+        let mut core = Core::new();
+        core.arm(1, 24);
+        core.arm(3, 64);
+        let r = abort_one(&mut core, 1, SPIN_LIMIT);
+        assert_eq!(r.armed, 1 << 1);
+        assert_eq!((r.stuck, r.flush_late), (0, 0));
+        assert!(core.write_may_start(1));
+        assert!(
+            !core.write_may_start(3),
+            "the other endpoint keeps its transfer"
+        );
+        assert_eq!(core.ep[3].fifo_bytes, 64);
+        assert!(core.names().iter().all(|&(_, ep)| ep == 1));
+        // Idle now: nothing to do, nothing written.
+        core.log.clear();
+        assert_eq!(abort_one(&mut core, 1, SPIN_LIMIT), Aborted::default());
+        assert!(core.log.is_empty());
+        // Outside the core.
+        assert_eq!(abort_one(&mut core, 4, SPIN_LIMIT), Aborted::default());
+        assert_eq!(abort_one(&mut core, 40, SPIN_LIMIT), Aborted::default());
         assert!(core.log.is_empty());
     }
 

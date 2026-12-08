@@ -32,21 +32,35 @@ use kiseki_link::cobs::{self, Decoder};
 /// USB vendor id: pid.codes (0x1209). PLACEHOLDER: together with
 /// [`USB_PID`] this is pid.codes' shared test id, for private testing only;
 /// a real id is tracked by bean blt-pq1s.
+#[cfg(not(can_bridge))]
 const USB_VID: u16 = 0x1209;
 /// USB product id: pid.codes test PID 0x0001. PLACEHOLDER, see [`USB_VID`].
+#[cfg(not(can_bridge))]
 const USB_PID: u16 = 0x0001;
+/// A CAN bridge image (`cfg(can_bridge)`) presents 1d50:606f, an id in the
+/// kernel's gs_usb table, so gs_usb binds its interface 0 with no udev rule
+/// (user decision 2026-12-08, docs/can-bridge-proposal.md decision 2). The
+/// strings stay Kiseki's: the host tells a Kiseki bridge by them.
+#[cfg(can_bridge)]
+const USB_VID: u16 = 0x1d50;
+/// See [`USB_VID`].
+#[cfg(can_bridge)]
+const USB_PID: u16 = 0x606f;
 
 /// Bring up the USB device (the chip's driver, `chip::usb_driver`) and
 /// run the link forever.
 ///
 /// CDC-ACM; strings identify the board; the device id is the serial
 /// number, so /dev/serial/by-id shows `usb-Kiseki_Kiseki_device_<id>-if00`
-/// (what the printer config's `link "usb" id=` finds).
+/// (what the printer config's `link "usb" id=` finds). A CAN bridge image
+/// puts the gs_usb interface first (interface 0, `can_bridge.rs`), so its
+/// tty is `...-if01`, and runs the bridge's tasks beside the link's.
 pub async fn run(
     periph: Peri<'static, crate::chip::UsbPeriph>,
     dp: Peri<'static, impl usb::DpPin<crate::chip::UsbPeriph>>,
     dm: Peri<'static, impl usb::DmPin<crate::chip::UsbPeriph>>,
     device_id: &kiseki_proto::DeviceId,
+    #[cfg(can_bridge)] bridge: &core::cell::RefCell<crate::can_bridge::Bridge>,
 ) {
     // OUT packet staging for cores that need it (`chip::USB_EP_OUT_BYTES`).
     let mut ep_out = [0u8; crate::chip::USB_EP_OUT_BYTES];
@@ -63,6 +77,8 @@ pub async fn run(
     let mut control_buf = [0u8; 64];
     let mut state = State::new();
     let mut reset = BusReset;
+    #[cfg(can_bridge)]
+    let mut gs_ep0 = crate::can_bridge::Ep0(bridge);
     let mut builder = embassy_usb::Builder::new(
         driver,
         usb_config,
@@ -72,15 +88,28 @@ pub async fn run(
         &mut control_buf,
     );
     builder.handler(&mut reset);
+    // The gs_usb interface before CDC-ACM: interface 0, endpoints 0x81 and
+    // 0x02 (CDC then takes 0x82, 0x01, 0x83).
+    #[cfg(can_bridge)]
+    let (gs_in, gs_out) = crate::can_bridge::interface(&mut builder);
+    #[cfg(can_bridge)]
+    builder.handler(&mut gs_ep0);
     let class = CdcAcmClass::new(&mut builder, &mut state, PACKET as u16);
     let mut usb = builder.build();
     let (tx, rx, ctl) = class.split_with_control();
-    join3(
+    let link = join3(
         usb.run(),
         rx_loop(rx, ctl, &motion::TX),
         tx_loop(tx, &motion::TX),
+    );
+    #[cfg(can_bridge)]
+    embassy_futures::join::join(
+        link,
+        crate::can_bridge::run::<crate::chip::UsbDriver<'_>>(bridge, gs_in, gs_out),
     )
     .await;
+    #[cfg(not(can_bridge))]
+    link.await;
 }
 
 /// The USB stack's bus-reset callback: the chip stops the IN transfers the

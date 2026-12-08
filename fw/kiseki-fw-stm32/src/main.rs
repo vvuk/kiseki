@@ -26,6 +26,8 @@ mod adc;
 #[cfg(accelerometer)]
 mod adxl345;
 mod boot;
+#[cfg(can_bridge)]
+mod can_bridge;
 #[cfg(link_can)]
 mod can_link;
 mod chip;
@@ -405,13 +407,40 @@ async fn main(_spawner: Spawner) {
     // USB: not started without its supply (embassy's driver would wait
     // for it forever); the device then runs locked out, reachable by the
     // LED only, and the watchdog stays fed.
+    // The USB-to-CAN bridge (`cfg(can_bridge)`): FDCAN1 off the bus until
+    // the host's MODE start; locked out (MODE start refused) when a crystal
+    // check failed, since the crystal is its kernel clock.
+    #[cfg(can_bridge)]
+    let bridge = {
+        let (periph, rx, tx) = board::bridge_parts!(p);
+        let crystal_ok = matches!(checks, [Ok(()), _, Ok(()), ..]);
+        // `prio_ok`: the priorities were set (core peripherals present) and
+        // read back as right, so FDCAN1_IT0 may be unmasked.
+        core::cell::RefCell::new(can_bridge::Bridge::new(
+            periph,
+            rx,
+            tx,
+            !crystal_ok,
+            prio_ok,
+        ))
+    };
     #[cfg(link_usb)]
     let link_task = {
         let (periph, dp, dm) = board::usb_parts!(p);
         let up = boot.link;
+        #[cfg(can_bridge)]
+        let bridge = &bridge;
         async move {
             if up {
-                usb_link::run(periph, dp, dm, &device_id).await;
+                usb_link::run(
+                    periph,
+                    dp,
+                    dm,
+                    &device_id,
+                    #[cfg(can_bridge)]
+                    bridge,
+                )
+                .await;
             } else {
                 core::future::pending::<()>().await;
             }

@@ -150,6 +150,14 @@ pub fn rcc_config() -> embassy_stm32::rcc::Config {
         None => PllSource::HSI,
     };
     pll1_tree(&mut rcc, source, board::PLL_M, board::PLL_N);
+    // The CAN bridge's FDCAN kernel clock: the crystal (RCC_D2CCIP1R
+    // FDCANSEL = HSE, the reset value, set explicitly), so its bit rate is
+    // as accurate as the crystal and independent of the PLLs. Only on the
+    // crystal tree: without it the bridge is locked out (`can_bridge.rs`).
+    #[cfg(can_bridge)]
+    if board::HSE_HZ.is_some() {
+        rcc.mux.fdcansel = mux::Fdcansel::HSE;
+    }
     rcc
 }
 
@@ -949,6 +957,19 @@ pub fn usb_bus_reset() {
             r.flush_late
         );
     }
+}
+
+/// Stop the transfer armed on IN endpoint `ep` alone and flush its FIFO
+/// (`kiseki_fw_support::otg_in_abort::abort_one`): the CAN bridge's MODE
+/// reset on its gs_usb IN endpoint (embassy-usb-synopsys-otg 0.3.3 has no
+/// per-endpoint IN abort). Thread mode; masked as [`usb_bus_reset`].
+#[cfg(can_bridge)]
+pub fn usb_in_abort(ep: usize) -> kiseki_fw_support::otg_in_abort::Aborted {
+    kiseki_fw_support::otg_in_abort::abort_one(
+        &mut OtgHsIn(USB_REGS),
+        ep,
+        kiseki_fw_support::otg_in_abort::SPIN_LIMIT,
+    )
 }
 
 #[cfg(h7_adc = "adc1")]

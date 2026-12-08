@@ -82,8 +82,9 @@ fn main() {
             board.id, mcu.chip
         ))
     };
-    // The CAN bridge (KISEKI_CAN_BRIDGE) is in the build hash: refused
-    // until the firmware has it (kiseki_fw_support::chip::can_bridge_refusal).
+    // The CAN bridge (KISEKI_CAN_BRIDGE, in the build hash): the chip-level
+    // refusal first (STM32H723 only); the board-level checks are with the link
+    // below (kiseki_fw_support::chip::can_bridge_link).
     kiseki_fw_support::chip::can_bridge_refusal(&mcu.chip, opts.get(OptionKey::CanBridge))
         .unwrap_or_else(|e| fail(e));
     println!("cargo::rustc-check-cfg=cfg(chip_family, values(\"g0\", \"h7\"))");
@@ -556,6 +557,30 @@ fn main() {
             "link \"{}\" of board {}: UART links are not implemented in kiseki-fw-stm32 yet",
             device.link.name, board.id
         )),
+    }
+    // The USB-to-CAN bridge (docs/can-bridge-proposal.md): the board's CAN
+    // link named by KISEKI_CAN_BRIDGE as a gs_usb interface beside the USB
+    // link (`cfg(can_bridge)`, `can_bridge.rs`). No build-time bit rate: the
+    // OS sets it (KISEKI_CAN_BITRATE is not used by the bridge).
+    println!("cargo::rustc-check-cfg=cfg(can_bridge)");
+    if let Some(name) = opts.get(OptionKey::CanBridge) {
+        let b = kiseki_fw_support::chip::can_bridge_link(
+            &board.id,
+            &board.links,
+            device.link,
+            name,
+            mcu.hse_hz,
+        )
+        .unwrap_or_else(|e| fail(e));
+        println!("cargo::rustc-cfg=can_bridge");
+        let _ = writeln!(
+            rs,
+            "/// The bridged CAN link (`KISEKI_CAN_BRIDGE`).\npub const BRIDGE_LINK: &str = {name:?};\n\
+             /// Its FDCAN instance (FDCAN1 only: `chip::can_bridge_link`).\npub const BRIDGE_PERIPH: &str = {:?};\n\
+             /// FDCAN kernel clock of the bridge (HSE).\npub const BRIDGE_CLOCK_HZ: u32 = {};\n\
+             /// Takes the bridge's FDCAN peripheral, RX and TX pins.\nmacro_rules! bridge_parts {{ ($p:ident) => {{ ($p.{}, $p.{}, $p.{}) }}; }}\npub(crate) use bridge_parts;",
+            b.periph, b.kernel_hz, b.periph, b.rx, b.tx
+        );
     }
     let _ = writeln!(
         rs,
