@@ -3,9 +3,13 @@
 title: USB-to-CAN bridge mode for mainboards (Octopus as the Pi's CAN interface)
 status: todo
 type: feature
+priority: normal
 created_at: 2026-11-28T00:57:30Z
-updated_at: 2026-11-28T00:57:30Z
+updated_at: 2026-12-08T19:20:53Z
 parent: ksk-ppoi
+blocked_by:
+    - ksk-dg21
+    - ksk-dobv
 ---
 
 User 2026-11-27: the Voron Trident's Pi 5 reaches the EBB36 either through a separate USB-CAN adapter (user believes they have one: works today via SocketCAN) or through the Octopus acting as a USB-to-CAN bridge; 'we may need to do it'. To be confirmed by the user which is wired.
