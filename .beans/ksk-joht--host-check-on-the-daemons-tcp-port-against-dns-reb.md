@@ -3,8 +3,9 @@
 title: Host check on the daemon's TCP port against DNS rebinding
 status: todo
 type: task
+priority: deferred
 created_at: 2026-12-07T23:19:47Z
-updated_at: 2026-12-07T23:19:47Z
+updated_at: 2026-12-08T01:32:11Z
 parent: ksk-htax
 ---
 
