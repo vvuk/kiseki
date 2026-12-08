@@ -155,13 +155,13 @@ declares is flashed as usual. One that it does not declare is flashed in
 board mode with the same link node:
 
 ```sh
-# toolhead 0, declared in the config as trident-ebb36-1c5d
+# toolhead 1, declared in the config as trident-ebb36-7572
 cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --flash
 
-# toolhead 1, waiting in Katapult
+# toolhead 0, waiting in Katapult
 cargo build-fw btt-ebb36-v1.2 --board \
-    --config-node 'link "can" interface="can0" id="trident-ebb36-7572" id-suffix="chip"' \
-    --flash --katapult-uuid 7572a3173ee8 --yes
+    --config-node 'link "can" interface="can0" id="trident-ebb36-1c5d" id-suffix="chip"' \
+    --flash --katapult-uuid 1c5d71fffcd7 --yes
 ```
 
 Board mode produces the same image only if the config's device has nothing

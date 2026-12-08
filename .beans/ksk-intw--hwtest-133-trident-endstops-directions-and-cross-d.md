@@ -1,11 +1,11 @@
 ---
 # ksk-intw
-title: "hwtest 133: Trident: endstops, directions and cross-device X homing"
+title: 'hwtest 133: Trident: endstops, directions and cross-device X homing'
 status: todo
 type: task
 priority: normal
 created_at: 2026-12-02T12:00:00Z
-updated_at: 2026-12-02T12:00:00Z
+updated_at: 2026-12-08T21:08:18Z
 parent: ksk-ucrl
 ---
 
@@ -44,3 +44,7 @@ Procedure rewritten 2026-12-03 for the current binaries (ksk-s4w3); not run sinc
 ## Note 2026-12-06
 
 A/B directions and roles checked by the homing session of hwtest 138: the CoreXY roles were mirrored and are swapped in the config; X and Y now home the right way. The endstop/jog parts of this test still stand.
+
+## Note 2026-12-08 (ksk-7q8d)
+
+The Trident config now homes X toward **min** (toolhead 1, 5221d4b0). Sensorless X homing has only run on hardware toward max, with `threshold=100` at 0.4 A tuned there: the `home x` repeats of this test must be run again homing toward min (hand on the power switch).

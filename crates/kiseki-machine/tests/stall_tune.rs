@@ -550,7 +550,8 @@ fn trident_x_samples_belt_b_over_its_socket_line_during_the_move() {
     let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
     m.home(&[Axis::X, Axis::Y]).unwrap();
     let th0 = sim.toolhead();
-    assert!((th0[0] - 240.0).abs() < 0.05 && (th0[1] - 240.0).abs() < 0.05);
+    assert!((th0[0] - retracted(&cfg, Axis::X)).abs() < 0.05, "{th0:?}");
+    assert!((th0[1] - retracted(&cfg, Axis::Y)).abs() < 0.05, "{th0:?}");
     {
         let t = sim.device(0).tmc();
         let t = t.lock().unwrap();
@@ -561,11 +562,12 @@ fn trident_x_samples_belt_b_over_its_socket_line_during_the_move() {
     let i0 = (irun_writes(&sim, b).len(), irun_writes(&sim, a).len());
     let steps0 = sim.motor_steps();
     let r = m.stall_tune(Axis::X, None).unwrap();
-    // Default: half the axis (300 mm) away from the homing end (max).
-    assert!((r.distance + 150.0).abs() < 1e-9, "{r:?}");
-    assert!((r.moved + 150.0).abs() < 0.01, "{r:?}");
+    // Default: half the axis (300 mm) away from the homing end.
+    let away = -homing_sign(&cfg, Axis::X) * 150.0;
+    assert!((r.distance - away).abs() < 1e-9, "{r:?}");
+    assert!((r.moved - away).abs() < 0.01, "{r:?}");
     let th = sim.toolhead();
-    assert!((th[0] - 90.0).abs() < 0.05, "{th:?}");
+    assert!((th[0] - (th0[0] + away)).abs() < 0.05, "{th:?}");
     assert!((th[1] - th0[1]).abs() < 0.05, "Y untouched: {th:?}");
     let steps = sim.motor_steps();
     // A pure X move on CoreXY turns both belt motors by the same amount
@@ -655,7 +657,7 @@ fn trident_unhomed_y_needs_a_distance_and_samples_belt_a() {
     sim.stop();
 }
 
-/// The Trident's X runs into its end (max): DIAG on the socket module
+/// The Trident's X runs into its homing end: DIAG on the socket module
 /// stops both belt motors there, the report says stalled, both belt
 /// drivers back (belt-b SpreadCycle, both at the run current). Y was homed:
 /// the belt motors ran into the end until the stop and also drive Y, so Y
@@ -669,10 +671,12 @@ fn trident_a_stall_at_the_end_stops_both_belt_motors() {
     m.home(&[Axis::Y]).unwrap();
     assert_eq!(m.homed(), [false, true, false]);
     let y0 = sim.toolhead()[1];
-    let r = m.stall_tune(Axis::X, Some(250.0)).unwrap();
+    let toward = homing_sign(&cfg, Axis::X) * 250.0;
+    let r = m.stall_tune(Axis::X, Some(toward)).unwrap();
     assert!(r.stalled, "{r:?}");
     let th = sim.toolhead();
-    assert!((th[0] - 300.0).abs() < 0.5, "stopped at the end: {th:?}");
+    let end = cfg.axis(Axis::X).homing.as_ref().unwrap().position;
+    assert!((th[0] - end).abs() < 0.5, "stopped at the end: {th:?}");
     assert!((th[1] - y0).abs() < 0.05, "both motors stopped: {th:?}");
     assert_eq!((r.suggested(), r.limit()), (None, None));
     let g = gconf_writes(&sim, b);

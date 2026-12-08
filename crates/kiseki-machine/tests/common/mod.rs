@@ -107,6 +107,22 @@ pub fn bring_up(cfg: &PrinterConfig, so: &SimOptions) -> (Machine, SimPrinter) {
     (m, sim)
 }
 
+/// Which way `axis` homes: -1 toward min, +1 toward max. The simulator's
+/// endstop (or stall obstacle) is at that end only.
+pub fn homing_sign(cfg: &PrinterConfig, axis: Axis) -> f64 {
+    match cfg.axis(axis).homing.as_ref().unwrap().direction {
+        kiseki_config::Direction::Min => -1.0,
+        kiseki_config::Direction::Max => 1.0,
+    }
+}
+
+/// Where the toolhead ends up on `axis` after homing: the homing position
+/// less the retract.
+pub fn retracted(cfg: &PrinterConfig, axis: Axis) -> f64 {
+    let h = cfg.axis(axis).homing.as_ref().unwrap();
+    h.position - homing_sign(cfg, axis) * h.retract
+}
+
 pub fn spm(cfg: &PrinterConfig, axis: Axis) -> f64 {
     cfg.steppers
         .iter()

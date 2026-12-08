@@ -581,6 +581,17 @@ fn stallguard_tune_on_corexy_clears_the_other_axis_offset_only_after_a_stall() {
         },
     )
     .unwrap();
+    // The simulated X end is the homing end only.
+    let dir = match cfg
+        .axis(kiseki_config::Axis::X)
+        .homing
+        .as_ref()
+        .unwrap()
+        .direction
+    {
+        kiseki_config::Direction::Min => -1,
+        kiseki_config::Direction::Max => 1,
+    };
     let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
     let mut it = Interpreter::default();
     it.run_line(&m, "M17", 1).unwrap();
@@ -590,7 +601,11 @@ fn stallguard_tune_on_corexy_clears_the_other_axis_offset_only_after_a_stall() {
     assert!((y(&it) - 10.0).abs() < 1e-6, "{}", y(&it));
     // Clean end: Y keeps its homing and its offset.
     let r = it
-        .run_line(&m, "STALLGUARD_TUNE AXIS=X DISTANCE=-100", 4)
+        .run_line(
+            &m,
+            &format!("STALLGUARD_TUNE AXIS=X DISTANCE={}", -dir * 100),
+            4,
+        )
         .unwrap()
         .unwrap();
     assert!(!r.contains("also unhomed"), "{r}");
@@ -598,7 +613,11 @@ fn stallguard_tune_on_corexy_clears_the_other_axis_offset_only_after_a_stall() {
     assert!((y(&it) - 10.0).abs() < 1e-6, "Y offset kept: {}", y(&it));
     // Stall at the X end: Y unhomed, its offset cleared.
     let r = it
-        .run_line(&m, "STALLGUARD_TUNE AXIS=X DISTANCE=280", 5)
+        .run_line(
+            &m,
+            &format!("STALLGUARD_TUNE AXIS=X DISTANCE={}", dir * 280),
+            5,
+        )
         .unwrap()
         .unwrap();
     assert!(r.contains("DIAG fired after"), "{r}");

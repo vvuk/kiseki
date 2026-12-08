@@ -189,8 +189,8 @@ fn trident_homes_x_and_y_on_stallguard_and_restores_spreadcycle() {
     // Physically at position - retract on both axes: the stop covered A
     // and B (a motor that kept running would have moved the head off).
     let th = sim.toolhead();
-    assert!((th[0] - 240.0).abs() < 0.05, "{th:?}");
-    assert!((th[1] - 240.0).abs() < 0.05, "{th:?}");
+    assert!((th[0] - retracted(&cfg, Axis::X)).abs() < 0.05, "{th:?}");
+    assert!((th[1] - retracted(&cfg, Axis::Y)).abs() < 0.05, "{th:?}");
     let truths = sim.truths();
     assert!(truths.iter().any(|t| t.axis == Axis::X));
     assert!(truths.iter().any(|t| t.axis == Axis::Y));
@@ -332,8 +332,10 @@ fn a_stall_never_detected_ends_at_the_travel_bound_and_restores() {
             "motor {motor}: run current restored after the missed stall"
         );
     }
-    // At most travel + 2 x retract (420 mm) from 150 mm.
-    assert!(sim.toolhead()[0] <= 150.0 + 420.0 + 0.1);
+    // At most travel + 2 x retract (420 mm) from 150 mm, toward the
+    // homing end.
+    let moved = (sim.toolhead()[0] - 150.0) * homing_sign(&cfg, Axis::X);
+    assert!(moved > 0.0 && moved <= 420.0 + 0.1, "{moved}");
     assert_eq!(m.state(), State::Ready);
     drop(m);
     sim.stop();
@@ -401,14 +403,7 @@ fn ender3_x_homes_sensorless_on_the_shared_uart() {
     let (m, sim) = bring_up(&cfg, &sim_opts([100.0, 100.0, 50.0]));
     let r = m.home(&[Axis::X]).unwrap();
     assert_eq!(r[0].approaches.len(), 1);
-    let h = cfg.axis(Axis::X).homing.clone().unwrap();
-    let want = h.position
-        - h.retract
-            * if h.direction == kiseki_config::Direction::Min {
-                -1.0
-            } else {
-                1.0
-            };
+    let want = retracted(&cfg, Axis::X);
     assert!(
         (sim.toolhead()[0] - want).abs() < 0.05,
         "{:?}",
@@ -447,6 +442,18 @@ fn bring_up_refuses_an_axis_speed_above_the_device_step_rate() {
         Ok(_) => panic!("bring-up accepted 384k steps/s"),
     }
     sim.stop();
+}
+
+/// X at `at` is under way from 150 mm toward its homing end, still more
+/// than 10 mm short of it.
+#[track_caller]
+fn assert_mid_approach(cfg: &kiseki_config::PrinterConfig, at: f64) {
+    let dir = homing_sign(cfg, Axis::X);
+    let end = cfg.axis(Axis::X).homing.as_ref().unwrap().position;
+    assert!(
+        (at - 150.0) * dir > 0.5 && (end - at) * dir > 10.0,
+        "not mid-approach at {at}"
+    );
 }
 
 /// Run `f` (homing) on a thread and do `act` after `after` of virtual
@@ -672,7 +679,7 @@ fn homing_current_is_applied_to_both_belt_motors_during_the_move() {
     });
     r.unwrap();
     let (at, c) = during;
-    assert!(at > 150.5 && at < 290.0, "sampled mid-approach at {at}");
+    assert_mid_approach(&cfg, at);
     for (motor, (i, a)) in AB.iter().zip(c) {
         assert_amps(i, 0.4, &format!("motor {motor} set during the approach"));
         assert_amps(a, 0.4, &format!("motor {motor} driven during the approach"));
@@ -800,7 +807,7 @@ fn abort_during_the_approach_restores_spreadcycle_without_re_enabling() {
     });
     let e = r.unwrap_err();
     assert!(matches!(e, MachineError::Faulted(_)), "{e:?}");
-    assert!(at > 150.5 && at < 290.0, "aborted mid-approach at {at}");
+    assert_mid_approach(&cfg, at);
     assert!(matches!(m.state(), State::Faulted(_)));
     assert_eq!(m.homed(), [false; 3]);
     assert!(sim.truths().iter().all(|t| t.axis != Axis::X));

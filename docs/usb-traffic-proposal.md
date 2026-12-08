@@ -227,9 +227,9 @@ the load).
 | mark | what | daemon | motion | answers |
 |---|---|---|---|---|
 | E0-idle | daemon idle, motors enabled, 5 min | yes | no | the baseline rates per endpoint |
-| E1b-manta, E1b-can | one device alone: `for i in $(seq 120); do ./bin/kiseki-device --serial <manta by-id> clock; done` (each run 50 exchanges about 5 ms apart), then the same on `--can can0 --id trident-ebb36-1c5d` | stopped | no | one device at about 200/s: clean expected (23tv) |
+| E1b-manta, E1b-can | one device alone: `for i in $(seq 120); do ./bin/kiseki-device --serial <manta by-id> clock; done` (each run 50 exchanges about 5 ms apart), then the same on `--can can0 --id trident-ebb36-7572` | stopped | no | one device at about 200/s: clean expected (23tv) |
 | E1-both | both loops at once, 120 runs each | stopped | no | H1: 23tv's storm with today's images; the timeline before the first error |
-| E3-tune-free | daemon, X and Y homed; 30 `STALLGUARD_TUNE` moves that end in free space (e.g. `AXIS=X DISTANCE=-100`, then back with a plain move) | yes | yes, no stall | H2 vs H3: the full tune traffic (setup, re-sync, queuing, sampler, restore) without a stall |
+| E3-tune-free | daemon, X and Y homed; 30 `STALLGUARD_TUNE` moves that end in free space (alternate `AXIS=X DISTANCE=100`, away from the homing end, and `AXIS=X DISTANCE=-100` back; a tune leaves X unhomed, so no plain move) | yes | yes, no stall | H2 vs H3: the full tune traffic (setup, re-sync, queuing, sampler, restore) without a stall |
 | E4-home | 20 × `home x` and `home y` | yes | stalls, no sampler | H3: stalls with light traffic |
 | E5-tune-end | the repeatability run as before: chained tune moves into the end, X then Y, up to 30 stalls | yes | yes | the original reproduction, captured |
 | E6-print-air (optional) | a short print in air (Z high, extruder cold-extrusion override only if the user wants it, else XY only) | yes | yes | the print-rate stream on both devices (the bean's open question) |
