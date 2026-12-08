@@ -77,6 +77,24 @@ impl BitTiming {
     pub const fn bitrate(&self, clock_hz: u32) -> u32 {
         clock_hz / (self.prescaler as u32 * self.quanta())
     }
+
+    /// The FDCAN_NBTP register word (RM0468 Rev 3 61.5.7, p. 2571; the
+    /// same layout in RM0444): NSJW[31:25], NBRP[24:16], NTSEG1[15:8],
+    /// NTSEG2[6:0], each field the value minus one. Values outside the
+    /// fields' ranges (0 or above 128/512/256/128) are masked, never
+    /// carried into a neighbour: callers validate first
+    /// (`gs_usb::validate_timing`, [`nominal`]).
+    pub const fn nbtp(&self) -> u32 {
+        (nbtp_field(self.sjw, 0x7f) << 25)
+            | (nbtp_field(self.prescaler, 0x1ff) << 16)
+            | (nbtp_field(self.seg1, 0xff) << 8)
+            | nbtp_field(self.seg2, 0x7f)
+    }
+}
+
+/// One NBTP field: `value - 1`, masked to the field.
+const fn nbtp_field(value: u16, mask: u32) -> u32 {
+    (value as u32).wrapping_sub(1) & mask
 }
 
 /// Why no timing exists.

@@ -19,6 +19,10 @@
 //!   interrupt and the supervisor task (heater safe state without the IWDG).
 //! * [`can_timing`] (no_std): classic CAN bit timing for the FDCAN from the
 //!   kernel clock (exact rates only), sample point and tolerance.
+//! * [`gs_usb`] (no_std): the CAN bridge's gs_usb device side without
+//!   the hardware: control requests, bit-timing checks, the host-frame
+//!   codec (20/24 bytes by the MODE flags), echo slots (each accepted
+//!   frame echoed exactly once), error frames, the overflow flag.
 //! * [`adc_seq`] (no_std): one bounded ADC conversion at a time with
 //!   every failure discarded (H723 ADC3: no channel shift after a timeout).
 //! * [`clock`] (no_std): H723 PLL1 settings, the crystal plausibility
@@ -75,6 +79,7 @@ pub mod can_timing;
 pub mod chip;
 pub mod clock;
 pub mod entropy;
+pub mod gs_usb;
 pub mod i2c;
 pub mod irq_cell;
 pub mod irq_prio;

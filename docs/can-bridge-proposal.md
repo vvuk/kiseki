@@ -652,3 +652,76 @@ Still OPEN:
   statistics, which `SocketCanIo` drops today (no `CAN_RAW_ERR_FILTER`);
   the daemon learns of them only by protocol timeouts, as with a
   candleLight. A follow-up bean has the host read and log them.
+
+## As built: slice 1 (ksk-hy0x)
+
+`kiseki_fw_support::gs_usb` (`fw/kiseki-fw-support/src/gs_usb.rs`, tests
+in `gs_usb_tests.rs`, host target): no `unsafe`, no allocation, no panics.
+One `GsUsb` per channel; the firmware drives it from three places:
+
+- EP0: `control_out(Control, data)` and `control_in(Control, buf, now_us)`
+  for vendor requests to an interface. `NotMine` (wIndex does not address
+  us: HOST_FORMAT/DEVICE_CONFIG must name `Config::interface`, every other
+  request wIndex 0), `Refused(reason)` = STALL, `Accepted(Command)` /
+  `Data(n)`. `Command::Start(BitTiming)` carries the timing in quanta
+  (TSEG1 = prop_seg + phase_seg1 summed here); `BitTiming::nbtp()`
+  (`can_timing`) gives the FDCAN_NBTP word. `Command::Reset`: INIT+CCE,
+  empty the rings, abort the gs_usb IN endpoint, discard OUT data. If the
+  controller then fails to start, `start_failed()` puts the channel back
+  to stopped (nothing echoed) and the request is STALLed; the next MODE
+  start works.
+- Bulk OUT: `host_frame(bytes, now_us, session)` -> `Transmit { frame,
+  marker }` (marker = session in bits 7:4, echo id in 3:0), `Echoed`
+  (refused: echo queued, not sent) or `Dropped(reason)` (stopped, read in
+  an earlier session, < 4 bytes, echo id >= 10, id still outstanding).
+  `session` is `session()` taken as the OUT read completes, with no await
+  between: a packet read before a MODE reset and handled after the next
+  MODE start is dropped without an echo (`OldSession`, counted in
+  `dropped`).
+- Controller and bulk IN: `tx_done(marker, ts)`, `tx_unsent(marker, now)`,
+  `tx_flushed(now)`, `rx_overflow()`, `bus_status(BusStatus)`, then
+  `next_in(buf, now_us, || ring.pop())` writes the next IN transfer
+  (echo, then error frame, then a received frame), `frame_len()` bytes.
+  `session()`/`is_session(s)` let a caller that holds a frame across an
+  await drop it if a MODE reset came in between.
+- Execution context: `GsUsb` is thread-mode state (EP0 handler, bulk OUT
+  and IN tasks, one blocking mutex never held across an await). The FDCAN
+  interrupt never calls it: it fills the RX and TX-event rings and counts
+  losses in atomics; the draining task calls `tx_done` per event and
+  `rx_overflow` when the lost-frame count moved. There is no call for a
+  lost TX event: the TX event FIFO and its ring stay at least 10 deep
+  (the kernel's outstanding limit), so none is lost.
+
+Behaviour as the proposal states it: limits `Limits::fdcan(fclk)` (tseg1
+2..64, tseg2 1..16, sjw 1..16, brp 1..512); every BITTIMING is also held
+to the FDCAN's own range (fields, 4..81 tq) whatever limits the caller
+passes; sjw > tseg2 refused; BITTIMING and MODE start refused while
+started; MODE start refused without a timing, in lockout, or with a flag
+other than HW_TIMESTAMP (only when offered); the timing survives MODE
+reset. Frames to the host are 24 bytes only when the MODE start carried
+HW_TIMESTAMP, always channel 0. Echo rule: one echo per frame accepted
+while started. The session is 4 bits (the FDCAN marker is 8 bits and the
+echo id takes four), so a TX event or OUT packet from an earlier session
+matches nothing for the next 15 MODE starts and would match after 16;
+the reset sequence (TX event FIFO reset by INIT+CCE, the TX-event ring
+emptied) keeps every event inside its session, and an OUT packet would
+have to be held unhandled across 32 control transfers. Error frames: `CRTL` warning/passive (TX/RX bits
+from the counters, both when neither counter is at the level), `BUSOFF`,
+`RESTARTED` on leaving bus off, `CRTL` active on returning to active, all
+with the counters (`CNT`); at most 4 queued, the oldest dropped. GET_STATE
+returns the last `bus_status` (STOPPED while in reset).
+
+Choices made here (not in the proposal): host frames of 20 to 24 bytes are
+frames, other lengths from 4 bytes up are refused and echoed; a standard
+identifier above 11 bits is refused like the other unsendable frames; a
+control IN whose wLength is shorter than the structure is refused, a
+longer one gets the structure; MODE start while started is refused; echo
+and remote-frame data past the DLC is zeroed. Refused frames are echoed,
+so they show up in local sockets and the interface's `tx_packets` as
+sent while the device counts them as `refused`: identifiers 0x800 and up
+without EFF, error frames written by an application, and `can_dlc` 9..15
+(Linux offers `cc-len8-dlc` on gs_usb; with it on, an 8-byte frame can
+carry DLC 9..15, which is refused here; Kiseki's host never sets it).
+`tx_flushed` echoes in echo-id order (only for CCE while started, which
+the design never does). An error frame carries the time it goes to the
+IN endpoint and goes ahead of received frames already in the ring.
