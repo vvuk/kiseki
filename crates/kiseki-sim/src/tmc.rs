@@ -452,6 +452,9 @@ pub struct SimTmcBus {
     pub chips: Vec<SimTmc2209>,
     /// Transactions run.
     pub transactions: u64,
+    /// Simulated TMC5160 per motor (`None`: no SPI driver there), on the
+    /// device's SPI bus ([`crate::SimTmc5160`]).
+    pub spi: Vec<Option<crate::SimTmc5160>>,
 }
 
 impl SimTmcBus {
@@ -460,6 +463,7 @@ impl SimTmcBus {
         Self {
             chips: (0..n).map(|i| SimTmc2209::new(i as u8)).collect(),
             transactions: 0,
+            spi: Vec::new(),
         }
     }
 
@@ -477,6 +481,7 @@ impl SimTmcBus {
                 })
                 .collect(),
             transactions: 0,
+            spi: Vec::new(),
         }
     }
 

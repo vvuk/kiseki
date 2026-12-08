@@ -28,6 +28,8 @@ pub mod exclude_object;
 pub mod firmware_options;
 pub mod gcode_offset;
 pub(crate) mod i2c_bus;
+pub(crate) mod spi_bus;
+pub use spi_bus::SpiBusConfig;
 pub mod macros;
 pub mod mesh;
 pub mod neopixel;
@@ -135,6 +137,8 @@ pub(crate) struct RawStepper {
     pub interpolate: bool,
     pub max_accel: Option<f64>,
     pub module: Option<DriverModule>,
+    /// `driver ... bus="<printer spi-bus>"` and where it is written.
+    pub spi_bus: Option<(String, Origin)>,
     /// Child node names as written (to tell an explicit default from none).
     pub written: Vec<String>,
     pub origin: Origin,
@@ -447,6 +451,33 @@ pub fn tmc2209_max_current(sense_ohm: f64) -> f64 {
     0.325 / (sense_ohm + 0.020) / std::f64::consts::SQRT_2
 }
 
+/// Largest RMS current a TMC5160 drives with sense resistor `sense_ohm`:
+/// GLOBALSCALER full scale, CS 31, V_FS 0.325 V over R_sense, divided by
+/// sqrt 2 (TMC5160A datasheet Rev. 1.17 section 9, p. 74; VSRT p. 123).
+/// 3.06 A for 0.075 Ohm (the table on p. 74: 3.1 A).
+pub fn tmc5160_max_current(sense_ohm: f64) -> f64 {
+    0.325 / sense_ohm / std::f64::consts::SQRT_2
+}
+
+/// Largest RMS current of `kind` with sense resistor `sense_ohm`.
+pub fn driver_max_current(kind: ModuleKind, sense_ohm: f64) -> f64 {
+    match kind {
+        ModuleKind::Tmc5160 => tmc5160_max_current(sense_ohm),
+        _ => tmc2209_max_current(sense_ohm),
+    }
+}
+
+impl ModuleKind {
+    /// Chip name for messages.
+    pub fn chip(self) -> &'static str {
+        match self {
+            ModuleKind::Tmc2209 => "TMC2209",
+            ModuleKind::Tmc5160 => "TMC5160",
+            ModuleKind::Plain => "plain module",
+        }
+    }
+}
+
 /// The link a device instance uses.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinkConfig {
@@ -643,6 +674,9 @@ pub struct MotorRef {
 pub enum ModuleKind {
     /// A TMC2209 stepstick module, configured over the socket's line.
     Tmc2209,
+    /// A TMC5160 module in SPI mode: the socket's line is its chip select
+    /// on the board's socket SPI bus (`driver "socket" { spi-bus }`).
+    Tmc5160,
     /// A module without a register interface (A4988, DRV8825, or any
     /// module left in STEP/DIR mode): current from its VREF.
     Plain,
@@ -660,10 +694,14 @@ pub struct DriverModule {
     pub address: u8,
 }
 
-/// TMC2209 settings of one stepper.
+/// Driver settings of one stepper (TMC2209 or TMC5160).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DriverConfig {
-    /// UART address (board file, or the socket module's `address`).
+    /// Chip: [`ModuleKind::Tmc2209`] or [`ModuleKind::Tmc5160`] (never
+    /// `Plain`).
+    pub kind: ModuleKind,
+    /// UART address (board file, or the socket module's `address`); 0 for
+    /// a TMC5160 (its chip select picks it).
     pub address: u8,
     /// Sense resistor (board file, or the socket module's), ohms.
     pub sense_ohm: f64,
@@ -1083,6 +1121,9 @@ pub struct PrinterConfig {
     pub exclude_object: exclude_object::ExcludeObjectConfig,
     /// Accelerometers (`accelerometer`; at most one per device).
     pub accelerometers: Vec<accelerometer::AccelerometerConfig>,
+    /// Declared SPI buses (`spi-bus`; at most one per device, the board's
+    /// driver SPI bus).
+    pub spi_buses: Vec<SpiBusConfig>,
     /// The resonance measurement's settings (`resonance-test`; defaults
     /// without the node).
     pub resonance_test: accelerometer::ResonanceTestConfig,
@@ -1579,6 +1620,9 @@ pub struct FirmwareView {
     pub neopixels: Vec<FirmwareNeopixel>,
     /// Accelerometers (each device's image reads the one it carries).
     pub accelerometers: Vec<accelerometer::AccelerometerConfig>,
+    /// The declared SPI buses (`spi-bus`): each opens its device's
+    /// driver SPI bus (build option `spi-bus`).
+    pub spi_buses: Vec<SpiBusConfig>,
 }
 
 /// `board_mode`: the config was made by `cargo build-fw --board`; a link
@@ -1615,9 +1659,11 @@ fn build_firmware(
     let (mut raw_devices, mut raw_neopixels, mut raw_probes) = (Vec::new(), Vec::new(), Vec::new());
     let mut raw_buses = Vec::new();
     let mut raw_accels = Vec::new();
+    let mut raw_spi = Vec::new();
     for it in items {
         match it.top {
             Top::Device(d) => raw_devices.push((*d, it.origin)),
+            Top::SpiBus(b) => raw_spi.push(b),
             Top::Neopixel(n) => raw_neopixels.push(n),
             Top::EddyProbe(p) => raw_probes.push(p),
             Top::I2cBus(b) => raw_buses.push(b),
@@ -1690,6 +1736,7 @@ fn build_firmware(
         }
     }
     let accelerometers = accelerometer::resolve_sensors(&devices, &mut find, raw_accels, &mut e);
+    let spi_buses = spi_bus::resolve(&devices, &mut find, raw_spi, &mut e);
     if e.0.is_empty() {
         Ok(FirmwareView {
             file: path.to_path_buf(),
@@ -1697,6 +1744,7 @@ fn build_firmware(
             eddy_probe: eddy,
             neopixels,
             accelerometers,
+            spi_buses,
         })
     } else {
         Err(Error(e.0))
@@ -2298,6 +2346,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let mut raw_neopixels = Vec::new();
     let mut raw_eddy_probes = Vec::new();
     let mut raw_i2c_buses = Vec::new();
+    let mut raw_spi_buses = Vec::new();
     let mut raw_ztilt = None;
     let mut raw_probing = None;
     let mut raw_gcode_offset = None;
@@ -2336,6 +2385,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             Top::ResonanceTest(r) => raw_resonance_test = Some(r),
             Top::BedMesh(m) => raw_mesh = Some(m),
             Top::Macro(m) => raw_macros.push(m),
+            Top::SpiBus(b) => raw_spi_buses.push(b),
             Top::Skipped => {}
         }
     }
@@ -2495,6 +2545,20 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             }
         }
     }
+    // Declared SPI buses (`spi-bus`): their pins are claimed; a TMC5160
+    // names its bus below.
+    let spi_buses = spi_bus::resolve(&devices, &mut |e, r| find_dev(e, r), raw_spi_buses, &mut e);
+    for b in &spi_buses {
+        for p in &b.pins {
+            claim(
+                &mut e,
+                &b.origin,
+                b.device,
+                p,
+                format!("spi-bus `{}`", b.name),
+            );
+        }
+    }
     for s in raw_steppers {
         let Some(&role) = role_of.get(&s.name) else {
             if kin.is_some() {
@@ -2581,9 +2645,18 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         let socket = bs.driver.as_ref().filter(|d| d.kind == DriverKind::Socket);
         // A socketed TMC2209 on a socket with a line is configured like a
         // soldered one (address and sense resistor from the module).
+        // A TMC5160 module needs the socket's SPI bus (its line is the
+        // chip select).
         let socket_tmc = match (&s.module, socket) {
             (Some(m), Some(sock)) if m.kind == ModuleKind::Tmc2209 && sock.comm_pin.is_some() => {
-                m.sense_ohm.map(|sense| (m.address, sense))
+                m.sense_ohm.map(|sense| (m.kind, m.address, sense))
+            }
+            (Some(m), Some(sock))
+                if m.kind == ModuleKind::Tmc5160
+                    && sock.comm_pin.is_some()
+                    && sock.spi.is_some() =>
+            {
+                m.sense_ohm.map(|sense| (m.kind, 0, sense))
             }
             _ => None,
         };
@@ -2618,6 +2691,9 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                     "holds a `plain` module (no register interface)".to_string()
                 }
                 (Some(_), None) => "has no UART line (`comm-pin`) on this board".to_string(),
+                (Some(m), Some(_)) if m.kind == ModuleKind::Tmc5160 => {
+                    "has no SPI bus on this board (a TMC5160 module needs the socket's `spi-bus` in the board file)".to_string()
+                }
                 (Some(_), Some(_)) => "cannot be configured".to_string(),
             };
             for key in [
@@ -2655,6 +2731,97 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         {
             claim(&mut e, &mref.origin, di, p.as_str(), user.clone());
         }
+        // The SPI bus of a TMC5160 (soldered, or a module in a socket on
+        // the board's SPI bus): declared in the config and named by the
+        // driver (`bus=`), else the device firmware has no bus for it.
+        let spi_wires = match &bs.driver {
+            Some(d) if d.kind == DriverKind::Tmc5160 => d.spi.as_ref(),
+            Some(d)
+                if d.kind == DriverKind::Socket
+                    && socket_tmc.is_some_and(|t| t.0 == ModuleKind::Tmc5160) =>
+            {
+                d.spi.as_ref()
+            }
+            _ => None,
+        };
+        let soldered_5160 = bs
+            .driver
+            .as_ref()
+            .is_some_and(|d| d.kind == DriverKind::Tmc5160);
+        match (spi_wires, &s.spi_bus) {
+            (Some(sp), None) => {
+                let dn = &dev_names[di];
+                let example = if soldered_5160 {
+                    "driver bus=\"drivers\"".to_string()
+                } else {
+                    "driver \"tmc5160\" sense-ohm=<ohm> bus=\"drivers\"".to_string()
+                };
+                let declared = spi_buses
+                    .iter()
+                    .find(|b| b.device == di)
+                    .map(|b| format!(" (declared here as spi-bus `{}`)", b.name))
+                    .unwrap_or_default();
+                e.at(
+                    &s.origin,
+                    format!(
+                        "stepper `{}`: its TMC5160 is on board spi-bus `{}` of device `{dn}`{declared}, which the driver does not name: the device opens an SPI bus only when the config declares it",
+                        s.name, sp.bus
+                    ),
+                    Some(format!(
+                        "declare the bus and name it on the driver: `spi-bus \"drivers\" from=\"{dn}:{}\"` and, in the stepper, `{example}`",
+                        sp.bus
+                    )),
+                );
+            }
+            (Some(sp), Some((name, o))) => match spi_buses.iter().find(|b| b.name == *name) {
+                None => {
+                    let names: Vec<&str> = spi_buses.iter().map(|b| b.name.as_str()).collect();
+                    e.at(
+                        o,
+                        format!(
+                            "stepper `{}`: no spi-bus `{name}` in the printer config{}",
+                            s.name,
+                            e.found(name, "spi-bus")
+                        ),
+                        Some(format!(
+                            "{}declare it: `spi-bus \"{name}\" from=\"{}:{}\"`",
+                            kiseki_kdl::did_you_mean(name, names.iter().copied()),
+                            dev_names[di],
+                            sp.bus
+                        )),
+                    );
+                }
+                Some(b) => {
+                    let wires = spi_bus::driver_bus(board).map(|x| x.1);
+                    if b.device != di || wires.as_ref() != Some(&b.pins) {
+                        e.at(
+                            o,
+                            format!(
+                                "stepper `{}`: spi-bus `{name}` is not the bus its TMC5160 is on (board spi-bus `{}` of device `{}`)",
+                                s.name, sp.bus, dev_names[di]
+                            ),
+                            None,
+                        );
+                    }
+                }
+            },
+            (None, Some((_, o))) => e.at(
+                o,
+                format!(
+                    "stepper `{}`: `bus=` names the SPI bus of a TMC5160; board stepper `{}` {}",
+                    s.name,
+                    res.name,
+                    if socket.is_some() {
+                        "is a socket without a TMC5160 module on an SPI bus"
+                    } else {
+                        "has no TMC5160"
+                    }
+                ),
+                Some("remove `bus=`".into()),
+            ),
+            (None, None) => {}
+        }
+
         // Driver.
         let mut driver = None;
         let tmc = match &bs.driver {
@@ -2670,10 +2837,27 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                     );
                     continue;
                 };
-                Some((u.address, sense, None))
+                Some((ModuleKind::Tmc2209, u.address, sense, None))
+            }
+            Some(d) if d.kind == DriverKind::Tmc5160 && d.spi.is_some() => {
+                let Some(sense) = d.sense_ohm else {
+                    e.at(
+                        &s.origin,
+                        format!(
+                            "board stepper `{}` has a TMC5160 on SPI but no `sense-ohm`",
+                            res.name
+                        ),
+                        None,
+                    );
+                    continue;
+                };
+                if let Some(cs) = d.spi.as_ref().and_then(|x| x.cs.as_ref()) {
+                    claim(&mut e, &mref.origin, di, cs.as_str(), user.clone());
+                }
+                Some((ModuleKind::Tmc5160, 0, sense, None))
             }
             Some(d) if d.kind == DriverKind::Socket => {
-                socket_tmc.map(|(a, sense)| (a, sense, Some(res.name.clone())))
+                socket_tmc.map(|(k, a, sense)| (k, a, sense, Some(res.name.clone())))
             }
             _ => {
                 if s.run_current.is_some() || s.max_current.is_some() {
@@ -2689,21 +2873,22 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 None
             }
         };
-        if let Some((address, sense, socket_name)) = tmc {
+        if let Some((kind, address, sense, socket_name)) = tmc {
             match s.run_current {
                 None => e.at(
                     &s.origin,
-                    format!("stepper `{}` needs `run-current` (A RMS): its TMC2209 must be configured before the motor can be enabled", s.name),
+                    format!("stepper `{}` needs `run-current` (A RMS): its {} must be configured before the motor can be enabled", s.name, kind.chip()),
                     Some("e.g. `run-current 0.8`; check the motor's rating".into()),
                 ),
                 Some(i) => {
-                    let hw = tmc2209_max_current(sense);
+                    let hw = driver_max_current(kind, sense);
                     if i > hw {
                         e.at(
                             &s.origin,
                             format!(
-                                "stepper `{}`: run-current {i} A is above the TMC2209's {hw:.3} A with a {sense} Ohm sense resistor",
-                                s.name
+                                "stepper `{}`: run-current {i} A is above the {}'s {hw:.3} A with a {sense} Ohm sense resistor",
+                                s.name,
+                                kind.chip()
                             ),
                             None,
                         );
@@ -2718,6 +2903,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                         );
                     }
                     driver = Some(DriverConfig {
+                        kind,
                         address,
                         sense_ohm: sense,
                         socket: socket_name,
@@ -3481,6 +3667,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         gcode_offset: raw_gcode_offset.unwrap_or_default(),
         exclude_object: raw_exclude_object.unwrap_or_default(),
         accelerometers,
+        spi_buses,
         resonance_test,
         macros: macros::Macros::default(),
         warnings,

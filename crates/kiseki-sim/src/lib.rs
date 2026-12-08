@@ -13,11 +13,13 @@ pub mod eddy_probe;
 pub mod thermal;
 pub mod timed;
 pub mod tmc;
+pub mod tmc5160;
 pub use accel::{AccelSource, AccelTruth, SimAccel, SimAccelFault, SimAccelSpec};
 pub use eddy_probe::{HeightFn, SimEddyProbe, SimEddyProbeFault, SimEddyProbeSpec};
 pub use thermal::{ChannelFault, SimChannelSpec, SimThermal, SimThermalSpec};
 pub use timed::{SimStepOutput, SimTimedSpec, TimedStats};
 pub use tmc::{DriverFlag, SimTmc2209, SimTmcBus, StallFault, TmcFault};
+pub use tmc5160::{SimTmc5160, SpiFault};
 
 use kiseki_fw_core::{
     Clock, Config, DeviceIdentity, Outbox, OutboxFull, Pins, Sensors, StepOutput, Thermal,
@@ -152,6 +154,14 @@ pub struct SimResources {
     /// [`socket_bus`]`(i)`), reachable once the host attaches it; tests
     /// change its address or fault through [`SimHooks::tmc`].
     pub comm_lines: u8,
+    /// Motors with a soldered TMC5160 on SPI (bit i = motor i; board
+    /// `driver "tmc5160" { spi-bus cs= }`): `DriverInfo { Tmc5160, 0 }`,
+    /// a [`SimTmc5160`] each.
+    pub spi_drivers: u8,
+    /// Sockets with a line whose board names an SPI bus (bit i = motor
+    /// i): a TMC5160 module can be attached there; each gets a
+    /// [`SimTmc5160`] (reached once attached as `Tmc5160`).
+    pub comm_spi: u8,
 }
 
 /// The simulated bus number of motor `motor`'s socket line.
@@ -171,6 +181,8 @@ impl Default for SimResources {
             board_hash: 0,
             unavailable_motors: 0,
             comm_lines: 0,
+            spi_drivers: 0,
+            comm_spi: 0,
         }
     }
 }
@@ -238,8 +250,21 @@ impl SimResources {
                             .is_some_and(|d| d.kind == DriverKind::Socket && d.comm_pin.is_some())
                 })
                 .fold(0u8, |a, (i, _)| a | (1 << i)),
+            spi_drivers: bits(board, |d| d.kind == DriverKind::Tmc5160 && d.spi.is_some()),
+            comm_spi: bits(board, |d| {
+                d.kind == DriverKind::Socket && d.comm_pin.is_some() && d.spi.is_some()
+            }),
         })
     }
+}
+
+/// Bit i set for the i-th stepper (i < 8) whose driver passes `f`.
+fn bits(board: &kiseki_board::Board, f: impl Fn(&kiseki_board::model::Driver) -> bool) -> u8 {
+    board
+        .steppers()
+        .enumerate()
+        .filter(|(i, (_, s))| *i < 8 && s.driver.as_ref().is_some_and(&f))
+        .fold(0u8, |a, (i, _)| a | (1 << i))
 }
 
 /// Simulator configuration.
@@ -1184,10 +1209,13 @@ impl StepOutput for SimHal {
                 }
             }
         }
-        if let Ok(mut t) = self.tmc.lock()
-            && let Some(c) = t.chips.get_mut(usize::from(motor))
-        {
-            c.enabled = on;
+        if let Ok(mut t) = self.tmc.lock() {
+            if let Some(c) = t.chips.get_mut(usize::from(motor)) {
+                c.enabled = on;
+            }
+            if let Some(Some(c)) = t.spi.get_mut(usize::from(motor)) {
+                c.enabled = on;
+            }
         }
     }
     /// Per [`SimResources::unavailable_motors`].
@@ -1198,10 +1226,21 @@ impl StepOutput for SimHal {
     fn comm_line(&self, motor: u8) -> bool {
         !self.bench && motor < 8 && self.resources.comm_lines & (1 << motor) != 0
     }
-    /// Per [`SimResources::motors`].
+    /// Per [`SimResources::comm_spi`].
+    fn comm_spi(&self, motor: u8) -> bool {
+        !self.bench && motor < 8 && self.resources.comm_spi & (1 << motor) != 0
+    }
+    /// Per [`SimResources::motors`] and [`SimResources::spi_drivers`].
     fn driver(&self, motor: u8) -> Option<DriverInfo> {
         if self.bench {
             return None;
+        }
+        if motor < 8 && self.resources.spi_drivers & (1 << motor) != 0 {
+            return Some(DriverInfo {
+                kind: DriverKind::Tmc5160,
+                address: 0,
+                configured: false,
+            });
         }
         let (_, address) = (*self.resources.motors.get(usize::from(motor))?)?;
         Some(DriverInfo {
@@ -1558,6 +1597,10 @@ fn new_tmc(r: &SimResources) -> Arc<Mutex<SimTmcBus>> {
             c.address = 0;
         }
     }
+    // A TMC5160 per soldered SPI driver and per socket with an SPI bus.
+    b.spi = (0..r.motors.len())
+        .map(|i| (i < 8 && (r.spi_drivers | r.comm_spi) & (1 << i) != 0).then(SimTmc5160::new))
+        .collect();
     Arc::new(Mutex::new(b))
 }
 
@@ -1952,6 +1995,10 @@ impl<const M: usize> Core for CoreN<M> {
                     .map_or(0, |(b, _)| b)
             };
             let r = match hooks.tmc.lock() {
+                Ok(mut b) if job.driver.kind.spi() => match b.spi.get_mut(usize::from(job.motor)) {
+                    Some(Some(c)) => c.job(job.spi_op()),
+                    _ => Err(kiseki_proto::DriverError::NoBus),
+                },
                 Ok(mut b) => b.transact_on(bus, job.driver.address, job.op()),
                 Err(_) => Err(kiseki_proto::DriverError::Bus),
             };

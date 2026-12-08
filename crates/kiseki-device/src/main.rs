@@ -30,9 +30,11 @@
 //!                            timeout (1 s to 86400 s, or off = never release;
 //!                            RAM only, a device reset restores 5 s)
 //!   driver info <motor>      driver kind and bus address
-//!   driver attach <motor> [address]  a TMC2209 module in a socket with its own
-//!                            line (Octopus): gated until `driver setup` (use
-//!                            --sense-ohm there; RAM only)
+//!   driver attach <motor> [tmc2209|tmc5160] [address]  a module in a socket
+//!                            with its own line (Octopus, Manta; a TMC5160 on
+//!                            the sockets' SPI bus, the line its chip select):
+//!                            gated until `driver setup` (use --sense-ohm
+//!                            there; RAM only)
 //!   driver read <motor> <reg>        read a register (name or number)
 //!   driver write <motor> <reg> <val> write a register, checked by IFCNT
 //!   driver status <motor>    GSTAT and DRV_STATUS decoded; a driver reset
@@ -686,17 +688,28 @@ where
         2,
         "driver info|attach|read|write|status|setup <motor> ...",
     )?;
+    // A TMC5160 (SPI) on this motor: write and status take its path.
+    let spi = !matches!(sub, "attach" | "info")
+        && c.driver_info(motor)?
+            .is_some_and(|i| i.kind == kiseki_proto::DriverKind::Tmc5160);
     match sub {
         "attach" => {
-            // A TMC2209 module in a socket with its own line (Octopus):
-            // gated from now on until `driver setup`.
-            let address: u8 = match cmd.get(3) {
+            // A module in a socket with its own line (Octopus, Manta): a
+            // TMC2209 on the line, or (`tmc5160`) a TMC5160 with the line
+            // as its SPI chip select. Gated from now on until `driver
+            // setup`.
+            let (kind, rest) = match cmd.get(3).map(String::as_str) {
+                Some("tmc5160") => (kiseki_proto::DriverKind::Tmc5160, 4),
+                Some("tmc2209") => (kiseki_proto::DriverKind::Tmc2209, 4),
+                _ => (kiseki_proto::DriverKind::Tmc2209, 3),
+            };
+            let address: u8 = match cmd.get(rest) {
                 Some(a) => a.parse().map_err(|e| format!("address `{a}`: {e}"))?,
                 None => 0,
             };
-            c.attach_driver(motor, kiseki_proto::DriverKind::Tmc2209, address)?;
+            c.attach_driver(motor, kind, address)?;
             println!(
-                "motor {motor}: TMC2209 module attached at address {address} (unconfigured: run `driver setup {motor} ...`)"
+                "motor {motor}: {kind:?} module attached at address {address} (unconfigured: run `driver setup {motor} ...`)"
             );
         }
         "info" => match c.driver_info(motor)? {
@@ -707,6 +720,31 @@ where
             let r = parse_reg(cmd.get(3).ok_or("driver read <motor> <reg>")?)?;
             let v = c.read_driver_reg(motor, r)?;
             println!("motor {motor} reg {r:#04x} = {v:#010x} ({v})");
+        }
+        "write" if spi => {
+            // SPI: the device checks the mirrored value; no write counter.
+            let r = parse_reg(cmd.get(3).ok_or("driver write <motor> <reg> <value>")?)?;
+            let v = parse_u32(cmd.get(4).ok_or("driver write <motor> <reg> <value>")?)?;
+            c.write_driver_reg(motor, r, v)?;
+            println!("motor {motor} reg {r:#04x} <- {v:#010x} (mirrored back)");
+        }
+        "status" if spi => {
+            let checked = kiseki_host::tmc5160::check_status(c, motor);
+            match checked {
+                Ok(st) => println!(
+                    "motor {motor}: GSTAT {:#x}, DRV_STATUS {:#010x} (standstill {}, stealth {}, CS_ACTUAL {}); {}",
+                    st.gstat,
+                    st.drv_status,
+                    st.standstill(),
+                    st.stealth(),
+                    st.cs_actual(),
+                    match st.check() {
+                        Ok(()) => "status ok".to_string(),
+                        Err(e) => e.to_string(),
+                    }
+                ),
+                Err(e) => println!("{e}"),
+            }
         }
         "write" => {
             let r = parse_reg(cmd.get(3).ok_or("driver write <motor> <reg> <value>")?)?;
@@ -766,6 +804,23 @@ where
                 Some(r) => r,
                 None => board_sense(&board, motor)?,
             };
+            if spi {
+                let a = kiseki_host::tmc5160::setup(c, motor, &s)?;
+                println!(
+                    "motor {motor}: TMC5160 run {:.3} A, hold {:.3} A rms (sense {} ohm), {} microsteps, {:?}; GCONF {:#010x} CHOPCONF {:#010x} GLOBALSCALER {} IHOLD_IRUN {:#010x}; was reset {}",
+                    a.registers.run_current,
+                    a.registers.hold_current,
+                    s.sense_ohm,
+                    s.microsteps,
+                    s.chopper,
+                    a.registers.gconf,
+                    a.registers.chopconf,
+                    a.registers.globalscaler,
+                    a.registers.ihold_irun,
+                    a.was_reset
+                );
+                return Ok(());
+            }
             let a = tmc2209::setup(c, motor, &s)?;
             println!(
                 "motor {motor}: run {:.3} A, hold {:.3} A rms (sense {} ohm), {} microsteps{}, {:?}; GCONF {:#010x} CHOPCONF {:#010x} IHOLD_IRUN {:#010x}; IFCNT {}; was reset {}",
@@ -1323,9 +1378,9 @@ COMMANDS (default: identify):
   host-timeout [off|<seconds>]  query or set the host-loss timeout
   driver info|read|write|status|unconfigure|attach|setup <motor> ...
       info <motor>                    driver kind and bus address
-      attach <motor> [address]        TMC2209 module in a socket (Octopus)
+      attach <motor> [kind] [address] module in a socket (tmc2209, default, or tmc5160)
       read <motor> <reg>              read a register (name or number)
-      write <motor> <reg> <val>       write a register, checked by IFCNT
+      write <motor> <reg> <val>       write a register, checked by IFCNT (TMC5160: mirrored)
       status <motor>                  GSTAT and DRV_STATUS decoded
       unconfigure <motor>             mark unconfigured (releases the motor)
       setup <motor> --current A [--hold F] [--microsteps N] [--spreadcycle]

@@ -1106,7 +1106,11 @@ fn spi_driver_rules() {
         assert!(has(&errors(&drv(gpio, body)), why), "{body}");
     }
     // A socket's SPI bus: the comm-pin is the module's chip select.
-    let b = load_text(&drv(gpio, "\"socket\" {\ncomm-pin \"PA3\"\nspi-bus \"DRV\"")).unwrap();
+    let b = load_text(&drv(
+        gpio,
+        "\"socket\" {\ncomm-pin \"PA3\"\nspi-bus \"DRV\"",
+    ))
+    .unwrap();
     let ResourceKind::Stepper(s) = &b.resources.iter().find(|r| r.name == "X").unwrap().kind else {
         panic!()
     };

@@ -1,5 +1,6 @@
 // NOT A REAL BOARD. SIMULATOR-ONLY MODEL of the main board of a fast CoreXY
-// (configs/sim/sovol-zero-sim.kdl): three TMC2209 stepper ports (X, Y, Z), a bed
+// (configs/sim/sovol-zero-sim.kdl): X and Y on TMC5160s on a bit-banged SPI bus
+// (as the real board has them; the pins are not), Z on a TMC2209, a bed
 // heater, a bed thermistor and a USB link. The pins are placeholders chosen
 // only to be distinct (and valid for the stand-in chip); this is NOT the real
 // board's pinout. The real main MCU is an STM32H750, which the firmware does
@@ -35,13 +36,19 @@ uart-bus "TMC1" {
     mode "single-wire-resistor"
 }
 
+// X/Y drivers' SPI on plain GPIO pins (bit-banged), one chip select each. The
+// sense resistor value is a placeholder too.
+spi-bus "DRV-SPI" {
+    gpio sck="PE2" miso="PE3" mosi="PE4"
+}
+
 stepper "X" connector="M1" {
     step "PB13"; dir "PB12"; enable "PB14" active-low=#true
-    driver "tmc2209" { uart-bus "TMC1" address=0; sense-ohm 0.11 }
+    driver "tmc5160" { spi-bus "DRV-SPI" cs="PE5"; sense-ohm 0.075 }
 }
 stepper "Y" connector="M2" {
     step "PB10"; dir "PB2"; enable "PB11" active-low=#true
-    driver "tmc2209" { uart-bus "TMC1" address=1; sense-ohm 0.11 }
+    driver "tmc5160" { spi-bus "DRV-SPI" cs="PE6"; sense-ohm 0.075 }
 }
 stepper "Z" connector="M3" {
     step "PB0"; dir "PC5"; enable "PB1" active-low=#true

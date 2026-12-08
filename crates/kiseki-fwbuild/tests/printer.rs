@@ -149,6 +149,102 @@ fn the_accelerometer_is_built_only_into_the_device_that_carries_it() {
     assert_eq!(opt(&p, OptionKey::Accelerometer), Some("ADXL345"));
 }
 
+/// The SPI bus is built only into the image of a device the config
+/// declares an `spi-bus` on (user decision 2026-12-08), never inferred from
+/// the steppers: no declaration, no `spi-bus` option, and the image never
+/// touches SPI1 or its pins.
+#[test]
+fn the_spi_bus_is_built_only_when_declared() {
+    let octopus = |rest: &str| {
+        format!(
+            "format-version 1\n\
+             device \"main\" board=\"btt-octopus-v1.1-h723\" {{\n    link \"usb\" id=\"m\"\n}}\n\
+             stepper \"y\" motor=\"main:MOTOR1\" {{\n    rotation-distance 40\n    driver \"tmc2209\" sense-ohm=0.11\n}}\n{rest}"
+        )
+    };
+    // No declaration: no option (TMC2209 only, or nothing else at all).
+    for (name, cfg) in [
+        ("spi-none", octopus("")),
+        (
+            "spi-none-empty",
+            "format-version 1\ndevice \"main\" board=\"btt-octopus-v1.1-h723\" {\n    link \"usb\" id=\"m\"\n}\n"
+                .to_string(),
+        ),
+    ] {
+        let p = plan_file(&write(name, &cfg), "").unwrap();
+        assert_eq!(opt(&p, OptionKey::SpiBus), None, "{name}");
+        assert!(!text_has(&p, "spi-bus"), "{name}: {}", text(&p));
+    }
+    // A TMC5160 module whose bus is not declared: the firmware view does
+    // not read steppers, so the plan has no option either; the host's
+    // full load refuses the config (kiseki-config tests).
+    let p = plan_file(
+        &write(
+            "spi-undeclared",
+            &octopus("stepper \"x\" motor=\"main:MOTOR0\" {\n    rotation-distance 40\n    driver \"tmc5160\" sense-ohm=0.075\n}\n"),
+        ),
+        "",
+    )
+    .unwrap();
+    assert_eq!(opt(&p, OptionKey::SpiBus), None);
+    // Declared: the option, and where it came from.
+    let p = plan_file(
+        &write(
+            "spi-decl",
+            &octopus("spi-bus \"drivers\" from=\"main:SPI1\"\n"),
+        ),
+        "",
+    )
+    .unwrap();
+    assert_eq!(opt(&p, OptionKey::SpiBus), Some("SPI1"));
+    assert!(text_has(&p, "spi-bus \"SPI1\"\n"), "{}", text(&p));
+    assert!(
+        p.sources
+            .iter()
+            .any(|s| s.starts_with("spi-bus") && s.contains("spi-bus \"drivers\"")),
+        "{:?}",
+        p.sources
+    );
+    // Declared by pins: the same wires bit-banged.
+    let p = plan_file(
+        &write(
+            "spi-pins",
+            &octopus(
+                "spi-bus \"drivers\" sck=\"main:@PA5\" miso=\"main:@PA6\" mosi=\"main:@PA7\"\n",
+            ),
+        ),
+        "",
+    )
+    .unwrap();
+    assert_eq!(opt(&p, OptionKey::SpiBus), Some("@PA5,@PA6,@PA7"));
+    // A bus that is not the drivers' bus: refused by the firmware view too.
+    let e = plan_file(
+        &write(
+            "spi-wrong",
+            &octopus("spi-bus \"d\" sck=\"main:@PB13\" miso=\"main:@PB14\" mosi=\"main:@PB15\"\n"),
+        ),
+        "",
+    )
+    .unwrap_err();
+    assert!(e.contains("is not the bus of board"), "{e}");
+    // The repo's Trident (Manta, TMC2209 modules): no bus.
+    let p = plan_of("configs/printers/trident-manta-ebb36.kdl --device main").unwrap();
+    assert_eq!(opt(&p, OptionKey::SpiBus), None);
+    // Board mode: none from the board alone; an `spi-bus` --config-node
+    // builds it in.
+    let board = |nodes: &[&str]| {
+        let mut v: Vec<String> = vec!["btt-manta-m8p-v2.0".into(), "--board".into()];
+        for n in nodes {
+            v.push("--config-node".into());
+            v.push((*n).into());
+        }
+        plan::plan(&args::parse(&v).unwrap(), &at()).unwrap()
+    };
+    assert_eq!(opt(&board(&[]), OptionKey::SpiBus), None);
+    let p = board(&["spi-bus \"drivers\" from=\"main:MOT-SPI\""]);
+    assert_eq!(opt(&p, OptionKey::SpiBus), Some("MOT-SPI"));
+}
+
 fn text_has(p: &Plan, s: &str) -> bool {
     p.options_text.contains(s)
 }

@@ -37,6 +37,10 @@ device "tool" board="sovol-zero-sim-tool" {
     link "can" interface="can0" id="zero-sim-tool"
 }
 
+// The X/Y TMC5160s' SPI bus (bit-banged on the board): declared, so the
+// main device's image opens it; each driver names it.
+spi-bus "drivers" from="main:DRV-SPI"
+
 kinematics "corexy" {
     max-velocity 1200
     max-accel 40000
@@ -50,6 +54,7 @@ kinematics "corexy" {
 stepper "belt-a" motor="main:X" {
     rotation-distance 40
     microsteps 16
+    driver bus="drivers"
     run-current 1.0
     max-current 1.5
     driver-mode "spreadcycle"
@@ -57,6 +62,7 @@ stepper "belt-a" motor="main:X" {
 stepper "belt-b" motor="main:Y" {
     rotation-distance 40
     microsteps 16
+    driver bus="drivers"
     run-current 1.0
     max-current 1.5
     driver-mode "spreadcycle"

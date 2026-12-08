@@ -254,6 +254,19 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
         }
     }
 
+    // SPI bus: opened (clocked, configured, its pins taken) only by the
+    // image of a device the config declares an `spi-bus` on (user decision
+    // 2026-12-08). No declaration, no option: the image leaves the bus and
+    // its pins alone, and its build hash stays what it was. The loader
+    // allows one per device.
+    for b in view.spi_buses.iter().filter(|b| b.device == index) {
+        out.set(
+            OptionKey::SpiBus,
+            b.option_value(),
+            format!("spi-bus \"{}\" ({})", b.name, at(&b.origin)),
+        );
+    }
+
     if !rp {
         // The LED chain driver is built only when a `neopixel` is on the device.
         let neo = view.neopixels.iter().find(|n| n.device == index);
@@ -466,6 +479,7 @@ impl crate::PrinterConfig {
                 })
                 .collect(),
             accelerometers: self.accelerometers.clone(),
+            spi_buses: self.spi_buses.clone(),
         }
     }
 

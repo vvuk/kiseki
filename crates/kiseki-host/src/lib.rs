@@ -29,6 +29,7 @@ pub mod inflight;
 pub mod motion;
 pub mod relay;
 pub mod tmc2209;
+pub mod tmc5160;
 pub mod trigger;
 
 use kiseki_link::BlockingLink;

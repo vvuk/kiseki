@@ -31,6 +31,7 @@ pub(crate) enum Top {
     Extruder(RawExtruder),
     EddyProbe(crate::eddy_probe::RawEddyProbe),
     I2cBus(crate::i2c_bus::RawI2cBus),
+    SpiBus(crate::spi_bus::RawSpiBus),
     ZTilt(crate::ztilt::RawZTilt),
     Probing(crate::probing::RawProbing),
     GcodeOffset(crate::gcode_offset::GcodeOffsetConfig),
@@ -83,6 +84,7 @@ pub(crate) const NAMED_TYPES: &[&str] = &[
     "fan",
     "eddy-probe",
     "i2c-bus",
+    "spi-bus",
     "temperature-sensor",
     "led",
     "neopixel",
@@ -90,7 +92,7 @@ pub(crate) const NAMED_TYPES: &[&str] = &[
     crate::macros::NODE,
 ];
 
-pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, temperature-sensor, fan, led, neopixel, extruder, i2c-bus, eddy-probe, probing, z-tilt, bed-mesh, gcode-offset, exclude-object, accelerometer, resonance-test, gcode-macro";
+pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, temperature-sensor, fan, led, neopixel, extruder, i2c-bus, spi-bus, eddy-probe, probing, z-tilt, bed-mesh, gcode-offset, exclude-object, accelerometer, resonance-test, gcode-macro";
 
 /// Top-level node types of the planned vocabulary that this format version
 /// does not have yet (reported as such rather than as typos).
@@ -138,6 +140,7 @@ pub(crate) enum Mode {
 const FIRMWARE_TYPES: &[&str] = &[
     "device",
     "i2c-bus",
+    "spi-bus",
     "eddy-probe",
     "neopixel",
     "accelerometer",
@@ -327,6 +330,12 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode, mode: Mode) -> Option<Item> {
             let name = name_arg(ctx, node)?;
             let b = crate::i2c_bus::i2c_bus(ctx, node, name.clone())?;
             ("i2c-bus", Some(name), Top::I2cBus(b))
+        }
+        "spi-bus" => {
+            shape(ctx, node, 1, &["from", "sck", "miso", "mosi"], false);
+            let name = name_arg(ctx, node)?;
+            let b = crate::spi_bus::spi_bus(ctx, node, name.clone())?;
+            ("spi-bus", Some(name), Top::SpiBus(b))
         }
         "z-tilt" => {
             shape(ctx, node, 0, &[], true);
@@ -994,6 +1003,7 @@ fn stepper(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawStepper
         interpolate: true,
         max_accel: None,
         module: None,
+        spi_bus: None,
         written: Vec::new(),
         origin: ctx.origin(node.span().offset()),
     };
@@ -1079,10 +1089,38 @@ fn stepper(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawStepper
                 Some(b) => s.interpolate = b,
                 None => ok = false,
             },
-            "driver" => match driver_module(ctx, c) {
-                Some(m) => s.module = Some(m),
-                None => ok = false,
-            },
+            "driver" => {
+                // `bus="<printer spi-bus>"`: the SPI bus of a TMC5160
+                // (a soldered one, written `driver bus=...` without a
+                // kind, or a `tmc5160` module).
+                if let Some(e) = prop(c, "bus") {
+                    match v_str(ctx, e) {
+                        Some(b) => s.spi_bus = Some((b, ctx.origin(e.span().offset()))),
+                        None => ok = false,
+                    }
+                }
+                let kinded = c.entries().iter().any(|e| e.name().is_none());
+                if !kinded && prop(c, "bus").is_some() {
+                    shape(ctx, c, 0, &["bus"], false);
+                } else {
+                    match driver_module(ctx, c) {
+                        Some(m) => {
+                            if m.kind != crate::ModuleKind::Tmc5160
+                                && let Some(e) = prop(c, "bus")
+                            {
+                                ctx.err_help(
+                                    e.span().offset(),
+                                    "`bus=` names the SPI bus of a TMC5160; this module has none",
+                                    Some("remove `bus=`"),
+                                );
+                                ok = false;
+                            }
+                            s.module = Some(m);
+                        }
+                        None => ok = false,
+                    }
+                }
+            }
             "endstop" => {
                 ctx.err_help(
                     off,
@@ -1110,16 +1148,23 @@ fn stepper(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawStepper
     ok.then_some(s)
 }
 
-/// `driver "tmc2209" sense-ohm=0.11 [address=0]` or `driver "plain"`: the
-/// module in a board socket.
+/// `driver "tmc2209" sense-ohm=0.11 [address=0]`, `driver "tmc5160"
+/// sense-ohm=0.075` or `driver "plain"`: the module in a board socket.
 fn driver_module(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<crate::DriverModule> {
-    shape(ctx, node, 1, &["sense-ohm", "address"], false);
-    let kind = arg(ctx, node, 0, "the module kind (\"tmc2209\" or \"plain\")").and_then(|e| {
+    shape(ctx, node, 1, &["sense-ohm", "address", "bus"], false);
+    let kind = arg(
+        ctx,
+        node,
+        0,
+        "the module kind (\"tmc2209\", \"tmc5160\" or \"plain\")",
+    )
+    .and_then(|e| {
         v_enum(
             ctx,
             e,
             &[
                 ("tmc2209", crate::ModuleKind::Tmc2209),
+                ("tmc5160", crate::ModuleKind::Tmc5160),
                 ("plain", crate::ModuleKind::Plain),
             ],
         )
@@ -1155,6 +1200,14 @@ fn driver_module(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<crate::DriverModul
     };
     let address = match prop(node, "address") {
         None => Some(0),
+        Some(e) if kind == crate::ModuleKind::Tmc5160 => {
+            ctx.err(
+                e.span().offset(),
+                "a TMC5160 module has no `address`: its chip select (the socket's line) picks it"
+                    .to_string(),
+            );
+            None
+        }
         Some(e) => match v_int::<u8>(ctx, e) {
             Some(v) if v <= 3 => Some(v),
             None => None,

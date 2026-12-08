@@ -109,7 +109,9 @@ pub struct Reply {
 /// * Write: the data must mirror the value written; if it does not, an
 ///   all-zero or all-ones reply is `NoReply`, anything else `BadEcho` (bits
 ///   lost or flipped on the way: wiring, a wrong chip select, clock too
-///   fast).
+///   fast). A written 0 cannot be told from a MISO held low (nor all ones
+///   from one held high): the host writes full-scale GLOBALSCALER as 256
+///   for that reason, and its setup reads VERSION before any write.
 pub fn finish(op: Op, second_reply: &Datagram) -> Result<Reply, DriverError> {
     let (status, data) = parse(second_reply);
     let silent = |v: u8| second_reply.iter().all(|&b| b == v);
@@ -118,7 +120,10 @@ pub fn finish(op: Op, second_reply: &Datagram) -> Result<Reply, DriverError> {
             if silent(0xFF) {
                 Err(DriverError::NoReply)
             } else {
-                Ok(Reply { status, value: data })
+                Ok(Reply {
+                    status,
+                    value: data,
+                })
             }
         }
         Op::Write { value, .. } => {
@@ -157,13 +162,14 @@ mod tests {
         assert_eq!(datagram(0x6C | WRITE, 0x0001_00C3), [0xEC, 0, 1, 0, 0xC3]);
         // The write's check datagram reads the same register (no write bit).
         assert_eq!(
-            plan(Op::Write { reg: 0x10, value: 1 }).unwrap()[1],
+            plan(Op::Write {
+                reg: 0x10,
+                value: 1
+            })
+            .unwrap()[1],
             [0x10, 0, 0, 0, 0]
         );
-        assert_eq!(
-            plan(Op::Read { reg: 0x80 }),
-            Err(DriverError::BadRegister)
-        );
+        assert_eq!(plan(Op::Read { reg: 0x80 }), Err(DriverError::BadRegister));
     }
 
     #[test]

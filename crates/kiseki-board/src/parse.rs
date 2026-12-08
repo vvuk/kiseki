@@ -644,12 +644,14 @@ fn bus(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str) -> Option<Bus> {
                 "spi" => {
                     shape(ctx, c, 1, &["sck", "miso", "mosi"], false);
                     let p = str_arg(ctx, c, 0, "the peripheral instance");
-                    spi_pins(ctx, c).zip(p).map(|((sck, miso, mosi), periph)| BusKind::Spi {
-                        periph: Some(periph),
-                        sck,
-                        miso,
-                        mosi,
-                    })
+                    spi_pins(ctx, c)
+                        .zip(p)
+                        .map(|((sck, miso, mosi), periph)| BusKind::Spi {
+                            periph: Some(periph),
+                            sck,
+                            miso,
+                            mosi,
+                        })
                 }
                 _ => {
                     shape(ctx, c, 1, &["scl", "sda"], false);
@@ -696,7 +698,10 @@ fn bus(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str) -> Option<Bus> {
         );
         return None;
     }
-    if !seen.iter().any(|s| s == want || (want == "spi" && s == "gpio")) {
+    if !seen
+        .iter()
+        .any(|s| s == want || (want == "spi" && s == "gpio"))
+    {
         missing(ctx, node, want);
     }
     let mut kind = kind?;
@@ -884,15 +889,21 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
         );
         return None;
     }
-    let spi_cs = spi.as_ref().and_then(|s| s.as_ref()).map(|s| s.cs.is_some());
+    let spi_cs = spi
+        .as_ref()
+        .and_then(|s| s.as_ref())
+        .map(|s| s.cs.is_some());
     let bad = match kind {
-        Some(DriverKind::Tmc2209) if has("spi-bus") => {
-            Some(("a TMC2209 talks UART: no `spi-bus`", "use `uart-bus \"<bus>\" address=`"))
-        }
-        Some(DriverKind::Tmc5160) if !has("spi-bus") || has("uart-bus") || has("comm-pin") => Some((
-            "a TMC5160 needs `spi-bus \"<bus>\" cs=\"<pin>\"` (and no `uart-bus` or `comm-pin`)",
-            "for example `spi-bus \"DRV\" cs=\"PE0\"`",
+        Some(DriverKind::Tmc2209) if has("spi-bus") => Some((
+            "a TMC2209 talks UART: no `spi-bus`",
+            "use `uart-bus \"<bus>\" address=`",
         )),
+        Some(DriverKind::Tmc5160) if !has("spi-bus") || has("uart-bus") || has("comm-pin") => {
+            Some((
+                "a TMC5160 needs `spi-bus \"<bus>\" cs=\"<pin>\"` (and no `uart-bus` or `comm-pin`)",
+                "for example `spi-bus \"DRV\" cs=\"PE0\"`",
+            ))
+        }
         Some(DriverKind::Tmc5160) if spi_cs == Some(false) => Some((
             "a soldered TMC5160 needs its chip select: `cs=\"<pin>\"` on its `spi-bus`",
             "for example `spi-bus \"DRV\" cs=\"PE0\"`",

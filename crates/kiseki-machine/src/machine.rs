@@ -1310,10 +1310,20 @@ impl Machine {
                     });
                 }
                 if s.motor.index < 8 && caps.unavailable_motors & (1 << s.motor.index) != 0 {
+                    // A soldered SPI driver is also left unused by an image
+                    // built without the driver SPI bus.
+                    let soldered_spi = s.driver.as_ref().is_some_and(|d| {
+                        d.kind == kiseki_config::ModuleKind::Tmc5160 && d.socket.is_none()
+                    });
+                    let spi = if soldered_spi {
+                        ", or the image was built without its driver SPI bus (no `spi-bus` declared for the device when it was built: KISEKI_SPI_BUS unset)"
+                    } else {
+                        ""
+                    };
                     return Err(MachineError::MissingResource {
                         device: dname.clone(),
                         what: format!(
-                            "stepper `{}` uses socket {} (motor {}), which this firmware image leaves unused (`unused-motors` of the device's `firmware` node, or KISEKI_UNUSED_MOTORS, naming {}): remove it there and run `cargo build-fw <printer config> --device <name>`, or move the stepper to another socket",
+                            "stepper `{}` uses socket {} (motor {}), which this firmware image leaves unused (`unused-motors` of the device's `firmware` node, or KISEKI_UNUSED_MOTORS, naming {}{spi}): remove it there and run `cargo build-fw <printer config> --device <name>`, or move the stepper to another socket",
                             s.name, s.motor.name, s.motor.index, s.motor.name
                         ),
                     });
@@ -1342,12 +1352,14 @@ impl Machine {
                     && info.is_none()
                 {
                     let c = &mut devs[s.motor.device].client;
-                    c.attach_driver(s.motor.index, DriverKind::Tmc2209, want.address)
+                    c.attach_driver(s.motor.index, wire_kind(want.kind), want.address)
                     .map_err(|e| MachineError::DriverMismatch {
                         stepper: s.name.clone(),
                         msg: format!(
-                            "the device refused the TMC2209 module in socket {sock} (motor {}): {e} (firmware without socket lines for this board?)",
-                            s.motor.index
+                            "the device refused the {} module in socket {sock} (motor {}): {e} (firmware without socket lines{} for this board?)",
+                            want.kind.chip(),
+                            s.motor.index,
+                            if wire_kind(want.kind).spi() { " or the sockets' SPI bus" } else { "" }
                         ),
                     })?;
                     info = c
@@ -1359,11 +1371,11 @@ impl Machine {
                 }
                 match (&s.driver, info) {
                     (Some(want), Some(got)) => {
-                        if got.kind != DriverKind::Tmc2209 || got.address != want.address {
+                        if got.kind != wire_kind(want.kind) || got.address != want.address {
                             return Err(MachineError::DriverMismatch {
                                 stepper: s.name.clone(),
                                 msg: format!(
-                                    "device reports {:?} at address {}, the {} says TMC2209 at {}",
+                                    "device reports {:?} at address {}, the {} says {} at {}",
                                     got.kind,
                                     got.address,
                                     if want.socket.is_some() {
@@ -1371,6 +1383,7 @@ impl Machine {
                                     } else {
                                         "board file"
                                     },
+                                    want.kind.chip(),
                                     want.address
                                 ),
                             });
@@ -1717,14 +1730,17 @@ impl Machine {
             let Some(settings) = driver_settings(&cfg, si, None, None) else {
                 continue;
             };
-            kiseki_host::tmc2209::setup(c, s.motor.index, &settings).map_err(|e| {
-                MachineError::DriverSetup {
-                    stepper: s.name.clone(),
-                    source: match &d.socket {
-                        Some(sock) => socket_hint(sock, d.address, e),
-                        None => e,
-                    },
-                }
+            let set = if d.kind == kiseki_config::ModuleKind::Tmc5160 {
+                kiseki_host::tmc5160::setup(c, s.motor.index, &settings).map(|_| ())
+            } else {
+                kiseki_host::tmc2209::setup(c, s.motor.index, &settings).map(|_| ())
+            };
+            set.map_err(|e| MachineError::DriverSetup {
+                stepper: s.name.clone(),
+                source: match &d.socket {
+                    Some(sock) => socket_hint(sock, d.address, e),
+                    None => e,
+                },
             })?;
         }
         g.drivers_stale = false;
@@ -3721,6 +3737,14 @@ pub(crate) fn driver_settings(
         stall,
         ..tmc2209::Settings::new(d.sense_ohm, run_current)
     })
+}
+
+/// The wire kind of a configured driver chip.
+fn wire_kind(k: kiseki_config::ModuleKind) -> DriverKind {
+    match k {
+        kiseki_config::ModuleKind::Tmc5160 => DriverKind::Tmc5160,
+        _ => DriverKind::Tmc2209,
+    }
 }
 
 /// Bring-up check: every axis's configured velocity must be reachable

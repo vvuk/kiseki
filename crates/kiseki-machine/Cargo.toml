@@ -40,6 +40,10 @@ name = "machine"
 required-features = ["sim"]
 
 [[test]]
+name = "tmc5160"
+required-features = ["sim"]
+
+[[test]]
 name = "sensorless"
 required-features = ["sim"]
 

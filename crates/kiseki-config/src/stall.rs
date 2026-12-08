@@ -88,6 +88,20 @@ pub(crate) fn resolve_stall(
         );
         return None;
     }
+    if s.driver
+        .as_ref()
+        .is_some_and(|d| d.kind == crate::ModuleKind::Tmc5160)
+    {
+        e.at(
+            o,
+            format!(
+                "axis {ax}: stepper `{}` has a TMC5160: sensorless homing is built for the TMC2209 only so far",
+                s.name
+            ),
+            Some("home this axis with a switch".into()),
+        );
+        return None;
+    }
     if s.driver.is_none() {
         e.at(
             o,
@@ -231,6 +245,21 @@ fn homing_current_ok(
 ) -> bool {
     let mut ok = true;
     for s in steppers.iter().filter(|s| s.role.moves(ax)) {
+        if s.driver
+            .as_ref()
+            .is_some_and(|d| d.kind == crate::ModuleKind::Tmc5160)
+        {
+            e.at(
+                o,
+                format!(
+                    "axis {ax}: homing `current={i}`: stepper `{}` has a TMC5160, whose current is not changed for homing yet",
+                    s.name
+                ),
+                Some("remove `current=`".into()),
+            );
+            ok = false;
+            continue;
+        }
         let Some(d) = &s.driver else {
             e.at(
                 o,

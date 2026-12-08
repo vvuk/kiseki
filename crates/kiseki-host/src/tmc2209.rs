@@ -428,10 +428,19 @@ where
 {
     /// The driver of `motor`; fails unless it is a TMC2209 on a bus.
     pub fn new(client: &'a mut Client<L>, motor: u8) -> Result<Self, HostError> {
+        Self::of_kind(client, motor, kiseki_proto::DriverKind::Tmc2209)
+    }
+
+    /// The driver of `motor`; fails unless the device reports `kind`.
+    pub fn of_kind(
+        client: &'a mut Client<L>,
+        motor: u8,
+        kind: kiseki_proto::DriverKind,
+    ) -> Result<Self, HostError> {
         match client.driver_info(motor)? {
-            Some(i) if i.kind == kiseki_proto::DriverKind::Tmc2209 => Ok(Self { client, motor }),
+            Some(i) if i.kind == kind => Ok(Self { client, motor }),
             Some(i) => Err(HostError::DriverCheck(format!(
-                "motor {motor}: driver {:?} is not a TMC2209",
+                "motor {motor}: driver {:?} is not a {kind:?}",
                 i.kind
             ))),
             None => Err(HostError::DriverCheck(format!(
@@ -684,6 +693,17 @@ where
     L::Error: std::fmt::Debug,
 {
     registers(s, 0)?;
+    ensure_idle(client, motor)?;
+    let a = apply(&mut MotorBus::new(client, motor)?, s)?;
+    client.set_driver_configured(motor, true)?;
+    Ok(a)
+}
+
+/// Refuse (before any bus traffic) unless `motor` is released and idle.
+pub fn ensure_idle<L: BlockingLink>(client: &mut Client<L>, motor: u8) -> Result<(), HostError>
+where
+    L::Error: std::fmt::Debug,
+{
     let p = client
         .request::<kiseki_proto::Position>(&kiseki_proto::GetPosition { motor })?
         .map_err(|e| HostError::Invalid(format!("motor {motor}: {e:?}")))?;
@@ -693,9 +713,25 @@ where
             if p.moving { "moving" } else { "enabled" }
         )));
     }
-    let a = apply(&mut MotorBus::new(client, motor)?, s)?;
-    client.set_driver_configured(motor, true)?;
-    Ok(a)
+    Ok(())
+}
+
+/// Set up every driver of the device by the kind it reports: TMC2209
+/// ([`setup`]) or TMC5160 ([`crate::tmc5160::setup`]).
+pub fn setup_any<L: BlockingLink>(
+    client: &mut Client<L>,
+    motor: u8,
+    s: &Settings,
+) -> Result<(), HostError>
+where
+    L::Error: std::fmt::Debug,
+{
+    match client.driver_info(motor)?.map(|i| i.kind) {
+        Some(kiseki_proto::DriverKind::Tmc5160) => {
+            crate::tmc5160::setup(client, motor, s).map(|_| ())
+        }
+        _ => setup(client, motor, s).map(|_| ()),
+    }
 }
 
 /// A failed [`retune`].
@@ -1001,7 +1037,7 @@ where
             continue;
         }
         if client.driver_info(m)?.is_some() {
-            setup(client, m, s)?;
+            setup_any(client, m, s)?;
         }
     }
     Ok(())

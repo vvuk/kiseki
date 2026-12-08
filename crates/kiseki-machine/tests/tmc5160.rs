@@ -1,0 +1,250 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! TMC5160 drivers on SPI on the simulator, in virtual time (ksk-fu66,
+//! ksk-4jik): soldered ones on a bit-banged bus (the Sovol Zero
+//! simulation board, configs/sim/sovol-zero-sim-main.board.kdl) and
+//! modules in Octopus sockets (their line is the chip select on SPI1).
+//! Bring-up configures them through the real fw-core datagram code
+//! (`tmc_spi`) and the simulated chip; a driver that does not answer or
+//! does not mirror a write leaves its motor unconfigured, released and
+//! gated, and bring-up fails.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
+
+mod common;
+use common::*;
+use kiseki_config::Axis;
+use kiseki_machine::*;
+use kiseki_sim::SpiFault;
+
+/// Belts as TMC5160 modules (0.075 Ohm, 1.5 A), Z as TMC2209 modules.
+fn octopus() -> String {
+    let base = r#"
+format-version 1
+device "main" board="btt-octopus-v1.1-h723" {
+    link "usb" id="spi-main"
+}
+spi-bus "drivers" from="main:SPI1"
+kinematics "corexy" {
+    max-velocity 300
+    max-accel 3000
+    a "belt-a"
+    b "belt-b"
+    z "z0"
+}
+stepper "belt-a" motor="main:MOTOR0" {
+    rotation-distance 40
+    microsteps 16
+    driver "tmc5160" sense-ohm=0.075 bus="drivers"
+    run-current 1.5
+}
+stepper "belt-b" motor="main:MOTOR1" {
+    rotation-distance 40
+    microsteps 16
+    driver "tmc5160" sense-ohm=0.075 bus="drivers"
+    run-current 1.5
+    driver-mode "spreadcycle"
+}
+stepper "z0" motor="main:MOTOR2" {
+    rotation-distance 8
+    microsteps 16
+    driver "tmc2209" sense-ohm=0.11
+    run-current 0.8
+}
+axis "x" {
+    position-min 0
+    position-max 300
+    endstop "main:DIAG4" trigger="low"
+    homing { direction "max"; speed 60; second-speed 10; retract 5; }
+}
+axis "y" {
+    position-min 0
+    position-max 300
+    endstop "main:DIAG5" trigger="low"
+    homing { direction "max"; speed 60; second-speed 10; retract 5; }
+}
+axis "z" {
+    position-min 0
+    position-max 250
+    max-velocity 15
+    max-accel 200
+    endstop "main:DIAG6" trigger="low"
+    homing { direction "min"; position 0; speed 8; second-speed 2; retract 3; }
+}
+"#;
+    base.to_string()
+}
+
+#[test]
+fn socket_modules_are_attached_configured_and_move() {
+    let cfg = config_text("tmc5160-octopus", &octopus());
+    let (m, sim) = bring_up(&cfg, &sim_opts([280.0, 280.0, 5.0]));
+    m.with_devices(|devs, _| {
+        let d = &mut devs[0];
+        for i in 0..2 {
+            let info = d.client.driver_info(i).unwrap().unwrap();
+            assert_eq!(info.kind, kiseki_proto::DriverKind::Tmc5160);
+            assert!(info.configured, "{info:?}");
+        }
+        let z = d.client.driver_info(2).unwrap().unwrap();
+        assert_eq!(z.kind, kiseki_proto::DriverKind::Tmc2209);
+    });
+    {
+        let t = sim.device(0).tmc();
+        let t = t.lock().unwrap();
+        for i in 0..2 {
+            let c = t.spi[i].as_ref().unwrap();
+            // 1.5 A on 0.075 Ohm: IRUN 31, GLOBALSCALER 125
+            // (docs/tmc5160.md "Current").
+            assert_eq!((c.raw(0x10) >> 8) & 0x1F, 31, "IRUN {i}");
+            assert_eq!(c.raw(0x0B), 125, "GLOBALSCALER {i}");
+            // MRES 16 microsteps = 4, TOFF 3.
+            assert_eq!((c.raw(0x6C) >> 24) & 0xF, 4);
+            assert_eq!(c.raw(0x6C) & 0xF, 3);
+            assert!(c.enabled && c.cs_actual() == 31);
+            // GSTAT cleared.
+            assert_eq!(c.raw(0x01), 0);
+        }
+        // StealthChop on belt-a (the default), SpreadCycle on belt-b.
+        assert_ne!(t.spi[0].as_ref().unwrap().raw(0x00) & 4, 0);
+        assert_eq!(t.spi[1].as_ref().unwrap().raw(0x00) & 4, 0);
+        // The TMC2209 socket keeps its UART line.
+        assert_eq!((t.chips[2].raw(0x10) >> 8) & 0x1F, 25);
+    }
+    m.home(&[Axis::X, Axis::Y, Axis::Z]).unwrap();
+    let before = sim.motor_steps();
+    m.move_to([Some(100.0), Some(120.0), Some(10.0)], 1e4)
+        .unwrap();
+    let after = sim.motor_steps();
+    for i in 0..3 {
+        assert_ne!(after[i], before[i], "{before:?} -> {after:?}");
+    }
+    drop(m);
+    sim.stop();
+}
+
+/// Bring `cfg` up on the simulator with `fault` on the SPI chip of
+/// `motor` of device 0: bring-up must fail naming `stepper`, and no motor
+/// may be energised. Then a fresh host session asks the device to enable
+/// that motor: refused (`NotConfigured`), which only the device's gate
+/// stands behind (the failed host is gone), and the chip stays released.
+fn failed_setup_is_gated(
+    cfg: &kiseki_config::PrinterConfig,
+    motor: u8,
+    stepper: &str,
+    fault: SpiFault,
+) {
+    use kiseki_machine::sim::Reattach;
+    let (sim, links) =
+        kiseki_machine::sim::SimPrinter::spawn(cfg, &sim_opts([100.0, 100.0, 5.0])).unwrap();
+    let mut ports: Vec<Reattach> = links
+        .into_iter()
+        .map(|l| Reattach::new(l).expect("a virtual link"))
+        .collect();
+    sim.device(0).tmc().lock().unwrap().spi[usize::from(motor)]
+        .as_mut()
+        .unwrap()
+        .fault = fault;
+    let links = ports.iter_mut().map(Reattach::link).collect();
+    let e = match Machine::start(cfg.clone(), links, MachineOptions::default()) {
+        Ok(_) => panic!("{fault:?}: bring-up accepted a failed TMC5160"),
+        Err(e) => e.to_string(),
+    };
+    assert!(e.contains(stepper), "{fault:?}: {e}");
+    let energised =
+        |sim: &kiseki_machine::sim::SimPrinter| sim.device(0).outputs().enabled.iter().any(|e| *e);
+    assert!(!energised(&sim), "{fault:?}: a motor was energised");
+    // A new session asks for the motor directly.
+    let MachineLink::Virtual(l) = ports[0].link() else {
+        unreachable!()
+    };
+    let mut c = kiseki_host::Client::new(l);
+    c.identify().unwrap();
+    let info = c.driver_info(motor).unwrap().unwrap();
+    assert_eq!(info.kind, kiseki_proto::DriverKind::Tmc5160, "{fault:?}");
+    assert!(!info.configured, "{fault:?}: marked configured");
+    let r = c.enable_motor(motor, true);
+    assert!(
+        matches!(r, Err(kiseki_host::HostError::NotConfigured(m)) if m == motor),
+        "{fault:?}: enable after a failed setup: {r:?}"
+    );
+    assert!(!energised(&sim), "{fault:?}: a motor was energised");
+    assert!(
+        !sim.device(0).tmc().lock().unwrap().spi[usize::from(motor)]
+            .as_ref()
+            .unwrap()
+            .enabled
+    );
+    drop(c);
+    sim.stop();
+}
+
+/// Every fault, on the Octopus (a module in a socket on hardware SPI1):
+/// absent (MISO high), MISO held low, writes corrupted on the wire, only
+/// the write-only current registers corrupted (nothing but the device's
+/// mirror check sees that), a driver error. Bring-up fails naming the
+/// stepper, the motor is not configured, and the device refuses to enable
+/// it afterwards.
+#[test]
+fn a_failed_tmc5160_setup_leaves_the_motor_released_and_gated() {
+    let cfg = config_text("tmc5160-octopus-fault", &octopus());
+    for fault in FAULTS {
+        failed_setup_is_gated(&cfg, 1, "belt-b", fault);
+    }
+}
+
+/// The same on the Sovol Zero simulation (a soldered TMC5160 on a
+/// bit-banged bus): the board driver is gated from boot.
+#[test]
+fn a_failed_soldered_tmc5160_setup_leaves_the_motor_released_and_gated() {
+    let cfg = config("sovol-zero-sim.kdl");
+    for fault in FAULTS {
+        failed_setup_is_gated(&cfg, 0, "belt-a", fault);
+    }
+}
+
+const FAULTS: [SpiFault; 5] = [
+    SpiFault::Absent,
+    SpiFault::MisoLow,
+    SpiFault::CorruptWrites,
+    SpiFault::CorruptWriteOnly,
+    SpiFault::DriverError,
+];
+
+/// The Sovol Zero simulation: X/Y soldered TMC5160s on a bit-banged SPI
+/// bus with their own chip selects, Z on a TMC2209.
+#[test]
+fn soldered_tmc5160s_on_a_gpio_bus() {
+    let cfg = config("sovol-zero-sim.kdl");
+    let (m, sim) = bring_up(&cfg, &sim_opts([100.0, 100.0, 5.0]));
+    m.with_devices(|devs, _| {
+        for i in 0..2 {
+            let info = devs[0].client.driver_info(i).unwrap().unwrap();
+            assert_eq!(info.kind, kiseki_proto::DriverKind::Tmc5160);
+            assert!(info.configured);
+        }
+    });
+    {
+        let t = sim.device(0).tmc();
+        let t = t.lock().unwrap();
+        for i in 0..2 {
+            let c = t.spi[i].as_ref().unwrap();
+            // Whatever the config's run current, it decodes to at most it.
+            let gs = match c.raw(0x0B) {
+                0 => 256,
+                g => g,
+            };
+            let irun = (c.raw(0x10) >> 8) & 0x1F;
+            let amps = f64::from(gs) / 256.0 * f64::from(irun + 1) / 32.0 * 0.325
+                / 0.075
+                / std::f64::consts::SQRT_2;
+            let want = cfg.steppers[i].driver.as_ref().unwrap().run_current;
+            assert!(amps <= want && amps > want * 0.98, "{amps} vs {want}");
+            assert!(c.enabled);
+        }
+    }
+    drop(m);
+    sim.stop();
+}

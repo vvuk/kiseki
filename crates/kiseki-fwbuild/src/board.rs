@@ -133,12 +133,12 @@ pub fn board_config(board: &Board, values: &[String], cwd: &Path) -> Result<Boar
             if !DEVICE_CHILD_NAMES.contains(&n) {
                 if !matches!(
                     n,
-                    "i2c-bus" | "eddy-probe" | "neopixel" | "accelerometer" | "remove"
+                    "i2c-bus" | "spi-bus" | "eddy-probe" | "neopixel" | "accelerometer" | "remove"
                 ) {
                     return Err(format!(
                         "{origin}: `{n}` is not a node of a firmware build: board mode takes the device's \
                          children (link, jumper, bootloader, flash-kib, host-loss-timeout, \
-                         heat-without-watchdog, merge-tolerance, max-clock-uncertainty-us, firmware) and `i2c-bus`, `eddy-probe`, `neopixel` and `accelerometer`"
+                         heat-without-watchdog, merge-tolerance, max-clock-uncertainty-us, firmware) and `i2c-bus`, `spi-bus` (builds the driver SPI bus in), `eddy-probe`, `neopixel` and `accelerometer`"
                     ));
                 }
                 continue;

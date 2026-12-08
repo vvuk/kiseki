@@ -885,9 +885,9 @@ fn config_node_interface_stray_nodes_and_empty_file() {
     assert_eq!(p.flash.can_interface.as_deref(), Some("can1"));
     let p = plan_nodes("btt-ebb36-v1.2", &[r#"link "can" id="tool""#], &[]).unwrap();
     assert_eq!(p.flash.can_interface, None);
-    let e = plan_nodes("btt-skr-mini-e3-v3.0", &[r#"stepper "x" { bogus 1 }"#], &[]).unwrap_err();
+    let e = plan_nodes("btt-skr-mini-e3-v3.0", &[r#"heater "x" { bogus 1 }"#], &[]).unwrap_err();
     assert!(
-        e.contains("`stepper` is not a node of a firmware build"),
+        e.contains("`heater` is not a node of a firmware build"),
         "{e}"
     );
     let e = plan_nodes("btt-skr-mini-e3-v3.0", &["@"], &[]).unwrap_err();
