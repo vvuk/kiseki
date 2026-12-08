@@ -94,7 +94,7 @@ All three are active at once; whichever arrives first wins and the rest are igno
 | Path | When it applies | Expected delay (estimate, not measured) |
 |---|---|---|
 | **Local** | sensor and motors on the same device (endstop on the mainboard, sensorless homing) | within one motion tick: 100 us on a G0 burst image (10 kHz), 50 us on the H723 (20 kHz) |
-| **CAN broadcast, received directly** | motor device is on the same CAN bus as the sensor device, **including a mainboard acting as the USB-CAN bridge** | about 0.15 to 0.4 ms: wait for a frame already on the wire, send ours, act within one motion tick |
+| **CAN broadcast, received directly** | motor device is on the same CAN bus as the sensor device, **including a mainboard acting as the USB-CAN bridge** (the bridge's part is not built: blt-q5qq, ksk-zpqc; see below) | about 0.15 to 0.4 ms: wait for a frame already on the wire, send ours, act within one motion tick |
 | **Through the host** | always (decided: halts go through the host) | about 1 to 3 ms typical, with no hard upper bound, since it crosses Linux |
 
 On an STM32H723 image with driver socket lines (Octopus V1.1 H723, Manta
@@ -115,6 +115,16 @@ The bridge case is the important one. The common layout for the flying-gantry
 printer is a mainboard that bridges USB to CAN, with the toolhead on that bus. The
 mainboard forwards CAN frames to the host, so it sees the stop broadcast itself
 and can act on it directly. The host is not in the stop path at all.
+
+**Not built.** The bridge design ([can-bridge-proposal.md](can-bridge-proposal.md),
+ksk-pg52) forwards frames only; the mainboard receiving and acting on the stop
+broadcast itself is blt-q5qq and ksk-zpqc, and the bridge's controller is off
+the bus while the host has the interface down. Until those land, a toolhead
+sensor reaches the mainboard's motors only **through the host**, and on a bridge
+that path crosses the mainboard's thread mode twice: once forwarding the
+toolhead's frame to the host (the bridge's USB task), once handling the relayed
+stop on its own link. Each can wait for a socket transaction (above). hwtest 318
+measures the relayed-stop latency through the bridge.
 
 At 5 mm/s, 0.4 ms is 2 um of overshoot and 3 ms is 15 um. At 20 mm/s they are
 8 um and 60 um.

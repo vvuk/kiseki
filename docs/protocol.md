@@ -1120,7 +1120,10 @@ headroom; 500 k / 250 k remain available for long or noisy runs. The
 interface's bit rate is set by the OS (`ip link set can0 type can bitrate
 1000000`), the firmware's by `KISEKI_CAN_BITRATE` at build time, and the
 host's discovery timeouts by `link "can" ... bitrate=` in the printer
-config (`DiscoveryOptions::for_bitrate`); all three must agree.
+config (`DiscoveryOptions::for_bitrate`); all three must agree. (A
+mainboard bridge takes its rate from the OS and has no built rate; the
+toolhead's built rate and the config must still agree with the OS:
+`can-bridge-proposal.md` "Bit rate", decided 2026-12-08, not built.)
 
 ### CAN discovery (DECIDED 2026-11-26/27, protocol PROPOSED)
 

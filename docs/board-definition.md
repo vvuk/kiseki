@@ -639,7 +639,9 @@ Decided 2026-11-25.
   mainboard's CAN port) as composable fragments.
 * Current and thermal ratings per output (MOSFET limits, fuse ratings).
 * USB-to-CAN bridge description. It needs a link-to-link `bridge` node once a bridge
-  board exists.
+  board exists. (The CAN bridge proposal, `can-bridge-proposal.md`, proposes
+  instead a `bridge "can"` node in the printer config's device, with no board-file
+  change: the board's existing `link "can"` and `link "usb"` suffice.)
 * Display and encoder descriptions. Displays are attachments and belong in printer
   config or a module file.
 * Non-STM32 capability tables (RP2040).

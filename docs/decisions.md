@@ -259,6 +259,21 @@ history at revision `d90c92ab`.
   of each device (user, 2026-12-02).
 - One host process owns a device at a time (exclusive `flock` taken before
   any open); one daemon per CAN interface (user, 2026-12-02).
+- USB mainboard as the host's CAN interface (ksk-pg52): a gs_usb interface
+  on the same composite USB device, next to the CDC-ACM interface, which
+  keeps carrying the mainboard's own Kiseki stream unchanged; the host
+  reaches the bridged bus through SocketCAN with the existing `link "can"
+  interface=`, no new host link type. Rejected: forwarding inside the
+  Kiseki protocol (may come separately later); gs_usb only with the
+  mainboard as a node on its own bus. Design decisions the same day: gs_usb
+  is interface 0, so a bridge image's tty is `-if01`; bridge images present
+  VID:PID 1d50:606f (in the kernel's gs_usb table, no udev rule), so the
+  host identifies Kiseki devices by their USB strings (manufacturer,
+  serial = device id), never by VID:PID; the OS sets the bridge's bit rate
+  (no build-time rate; the toolhead's built rate and the config must
+  agree with it); the bridge keeps forwarding through the mainboard's own
+  session end and faults (user, 2026-12-08). Design:
+  `docs/can-bridge-proposal.md`.
 
 ## Boards, firmware build, flashing
 
@@ -471,8 +486,8 @@ fw-core stays `forbid`), and is listed here.
   on hardware (hwtest 198).
 - How the monitor's stream and the control API share one port.
 - Katapult or another bootloader on the RP2040.
-- A real USB VID/PID; 0x1209/0x0001 is a private-testing placeholder
-  (blt-pq1s).
+- A real USB VID/PID for non-bridge images; 0x1209/0x0001 is a
+  private-testing placeholder (blt-pq1s). Bridge images use 1d50:606f.
 - Smallest targets (STM32F042 sensor-only, STM32F072 motion): unproven
   (blt-6qce).
 - PS-ON and other config-named outputs.
