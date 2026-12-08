@@ -1,11 +1,11 @@
 ---
 # ksk-4jik
 title: Bit-banged SPI for the driver register bus (TMC5160 on non-SPI pins)
-status: in-progress
+status: completed
 type: feature
 priority: normal
 created_at: 2026-12-08T19:20:45Z
-updated_at: 2026-12-08T19:47:17Z
+updated_at: 2026-12-08T20:10:06Z
 ---
 
 A software (bit-banged) SPI master for the driver register bus, for boards that wire SPI stepper drivers to pins that are not a hardware SPI set.
@@ -17,5 +17,9 @@ ksk-fu66 (TMC5160/TMC2130 over hardware SPI1 with per-socket CS) has the TMC5160
 ## Todo
 - [x] board vocabulary and validation for a GPIO SPI bus
 - [x] device-side bit-banged transfer behind the driver register bus interface
-- [ ] host side: TMC5160 over it (with ksk-fu66)
-- [ ] hwtest beans
+- [x] host side: TMC5160 over it (with ksk-fu66)
+- [x] hwtest beans
+
+## Summary of Changes
+
+Board `spi-bus { gpio sck= miso= mosi= }`; fw-support soft_spi: bit-banged SPI master (mode 3, half period >= 500 ns, embedded-hal SpiBus) and the shared datagram transaction (CS high >= 1 us), host-tested against a pin-level TMC5160 model; the firmware uses it for a gpio driver SPI bus (Manta M8P sockets on PG8/PG7/PG6; the Sovol Zero main board's PB4/PB5/PB6 when ksk-dobv adds that board). Never from the motion interrupt; tick code guard unchanged. Host side with ksk-fu66. Hardware tests: hwtest 329 (ksk-hxy4). See docs/tmc5160.md.

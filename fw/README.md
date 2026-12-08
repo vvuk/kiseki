@@ -1701,6 +1701,53 @@ but no `i2c-bus`: default EBB36 images have no probe.
 `KISEKI_EDDY_PROBE=I2C.3,I2C.4` builds one (I2C2, AF8); the toolhead-probe
 flow over CAN is bean ksk-b255.
 
+## Driver SPI bus (TMC5160) -- not run on hardware
+
+SPI stepper drivers (TMC5160; docs/tmc5160.md) on the board's driver SPI
+bus: soldered drivers (`driver "tmc5160" { spi-bus cs= }`) and socket
+modules (`driver "socket" { comm-pin; spi-bus }`, attached at run time).
+**Only with the build option** `spi-bus "<value>"` (`KISEKI_SPI_BUS`),
+which `cargo build-fw` derives from the printer config's `spi-bus`
+declaration on the device (user decision 2026-12-08; docs/config.md "SPI
+buses"): the board bus name (`SPI1`, `MOT-SPI`), or `@<sck>,@<miso>,@<mosi>`
+for the same wires bit-banged. Without it the image never clocks,
+configures or takes the pins of the bus: no socket takes SPI modules
+(`kiseki/driver/attach` with `Tmc5160` is `NoBus`), and soldered SPI
+drivers are left unused (parked, with a build warning; a printer config
+with a TMC5160 and no declared bus is refused at load, so only a direct
+`fw/` build gets there). With it, it must be the bus the board's SPI
+drivers are on. While the bus runs, the chip selects of soldered SPI
+drivers the image leaves unused are held high (`driver_spi_parked_cs!`).
+`cargo build-fw <board> --board` declares nothing, so a board-mode image
+has no bus; `--config-node 'spi-bus "drivers" from="main:MOT-SPI"'` builds
+it in. `src/driver_spi.rs`:
+
+- the bus is a hardware SPI (`spi-bus { spi "SPI1" ... }`; embassy's
+  blocking `Spi`, mode 3, no DMA, no interrupt, MISO pulled up;
+  `cfg(driver_spi_hw)`; SCK exactly 1 MHz from a 64 MHz kernel clock:
+  on the H723 `pll1_tree` sets SPI123SEL to per_ck = HSI, whose reset
+  value pll1_q_ck is not running and would make embassy panic at boot,
+  RM0468 Rev 3 §8.7.19 p. 393; the build asserts embassy's divider gives
+  at most 1 MHz and start-up checks it again) or bit-banged (`spi-bus { gpio ... }`;
+  `kiseki_fw_support::soft_spi::SoftSpi`, mode 3, half period at least
+  500 ns by a core-clock cycle wait, so at most 1 MHz); a hardware bus's
+  pins are checked against the chip's SPI pin sets (G0B1, H723 SPI1);
+- a job is two 40-bit datagrams with the chip select low for each (at
+  least 500 ns before the first clock edge) and high at least 1 us after (`soft_spi::datagrams`, `kiseki_fw_core::tmc_spi`),
+  in thread mode from the driver task, never from the motion interrupt,
+  nothing masked (`./check-tick-code.sh` unchanged);
+- socket modules run inside the socket task (`socket_bus::run` takes the
+  SPI bus): the line becomes the chip select for the job and returns to
+  input with pull-up; soldered drivers have their own task
+  (`driver_spi::run`, `cfg(driver_spi_board)`); both on one board with a
+  UART driver bus or socket lines is a build error for now (bean ksk-4oze).
+
+Boards with a driver SPI bus: Octopus V1.1 H723 (SPI1, PA5/PA6/PA7) and
+Manta M8P V2.0 (bit-banged on PG8/PG7/PG6); their images contain it only
+with `KISEKI_SPI_BUS=SPI1` / `=MOT-SPI` (the firmware check block builds
+both). No G0 board has SPI drivers. Hardware tests
+329 to 332.
+
 ## Accelerometer (ADXL345, `KISEKI_ACCELEROMETER`) -- not run on hardware
 
 Resonance measurement slice 5 (`docs/resonance-measurement-proposal.md`,

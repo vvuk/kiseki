@@ -100,6 +100,7 @@ Start with `docs/decisions.md` (what is decided and what is open) and
 | `docs/exclude-object-proposal.md` | cancel one labelled object of a running print: accepted markers, dropped stretch and rejoin, API/CLI/web (all three slices built on the simulator: the G-code layer, API and `kiseki-cli`, the web plate view) |
 | `docs/triggered-stops.md` | homing and probing stops, keepalive, host relay |
 | `docs/eddy-probe.md`, `docs/rp2040.md`, `docs/tmc2209.md` | the eddy probe (LDC1612), the RP2040 port and Eddy USB, TMC2209 support, each with datasheet references |
+| `docs/tmc5160.md` | TMC5160 over SPI: soldered or socket modules, hardware or bit-banged (`gpio`) SPI bus, the 40-bit datagram job, current rule and setup (built on the simulator and in the H723 images, not run on hardware) |
 | `docs/board-definition.md`, `docs/config.md` | board file and printer config formats |
 | `docs/monitor.md` | telemetry tap and `kiseki-monitor` |
 | `docs/katapult-interface.md` | Katapult interface facts and their sources |
@@ -270,6 +271,10 @@ cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main -
   && cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --print >/dev/null \
   && cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device eddy --print >/dev/null \
   && cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --print >/dev/null
+# the SPI bus option: only from an `spi-bus` declaration (none in the repo's real configs)
+! cargo build-fw btt-manta-m8p-v2.0 --board --print | grep -q 'spi-bus' \
+  && cargo build-fw btt-manta-m8p-v2.0 --board --config-node 'spi-bus "drivers" from="main:MOT-SPI"' --print \
+     | grep -q 'spi-bus "MOT-SPI"'
 # the accelerometer option (no real config declares one yet)
 cargo build-fw btt-ebb36-v1.2 --board --config-node 'accelerometer "a" from="main:ADXL345"' --print \
   | grep -q 'accelerometer "ADXL345"'
@@ -299,6 +304,8 @@ chip family and profile, fmt, fw-support tests:
   && ./check-tick-code.sh target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32 \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo build-h7 \
+  && KISEKI_BOARD=btt-octopus-v1.1-h723 KISEKI_SPI_BUS=SPI1 cargo build-h7 \
+  && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_SPI_BUS=MOT-SPI cargo build-h7 \
   && KISEKI_BOARD=sovol-zero-main cargo build-h750 \
   && KISEKI_STEP_OUTPUT=timed KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream \
   && KISEKI_STEP_OUTPUT=timed cargo clippy --release \
@@ -308,6 +315,8 @@ chip family and profile, fmt, fw-support tests:
   && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_ACCELEROMETER=ADXL345 cargo clippy-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo clippy-h7 \
+  && KISEKI_BOARD=btt-octopus-v1.1-h723 KISEKI_SPI_BUS=SPI1 cargo clippy-h7 \
+  && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_SPI_BUS=MOT-SPI cargo clippy-h7 \
   && KISEKI_BOARD=sovol-zero-main cargo clippy-h750 \
   && cargo build-rp && (cd .. && cargo run -q -p kiseki-uf2 -- \
        fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp fw/target/kiseki-eddy-usb.uf2) \

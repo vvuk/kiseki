@@ -203,10 +203,7 @@ const POLL: embassy_time::Duration = embassy_time::Duration::from_micros(500);
 /// Run the soldered SPI drivers forever (a board whose only driver
 /// register bus is SPI: `driver "tmc5160" { spi-bus cs= }`).
 #[cfg(driver_spi_board)]
-pub async fn run(
-    mut bus: Bus,
-    mut cs: [Option<Output<'static>>; crate::board::MOTOR_COUNT],
-) -> ! {
+pub async fn run(mut bus: Bus, mut cs: [Option<Output<'static>>; crate::board::MOTOR_COUNT]) -> ! {
     use crate::motion;
     use crate::outbox::ChannelOutbox;
     defmt::info!("driver SPI bus {}", Bus::describe());

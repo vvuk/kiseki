@@ -1560,7 +1560,18 @@ fn socketed_tmc2209_modules() {
     // sense-ohm is required; module kinds are a closed list.
     let t = OCTO.replacen("driver \"tmc2209\" sense-ohm=0.11", "driver \"tmc2209\"", 1);
     assert!(has(&errors("octo_nosense", &[("p.kdl", &t)]), "sense-ohm"));
-    let t = OCTO.replacen("driver \"tmc2209\"", "driver \"tmc5160\"", 1);
+    // A TMC5160 module in an Octopus socket (SPI1, the line its chip
+    // select): no `address`, and a run current within its full scale.
+    let t = OCTO.replacen(
+        "driver \"tmc2209\" sense-ohm=0.11",
+        "driver \"tmc5160\" sense-ohm=0.075 address=1",
+        1,
+    );
+    assert!(has(
+        &errors("octo_5160_addr", &[("p.kdl", &t)]),
+        "no `address`"
+    ));
+    let t = OCTO.replacen("driver \"tmc2209\"", "driver \"tmc4242\"", 1);
     errors("octo_kind", &[("p.kdl", &t)]);
     // A module on a soldered driver is refused.
     let t = MIN.replacen(
@@ -3826,6 +3837,151 @@ accelerometer "t2" from="tool2:ADXL345""#;
             &e,
             "accelerometers `t`, `t2` share CAN bus `can0`: 3200 Hz each would take 100 % of its 1000 kbit/s together on average"
         ),
+        "{e:?}"
+    );
+}
+
+/// TMC5160 modules in Octopus sockets (ksk-fu66): accepted with a sense
+/// resistor and a run current up to the chip's full scale; refused above
+/// it and for sensorless homing.
+#[test]
+fn tmc5160_modules() {
+    let t = OCTO.replacen(
+        "driver \"tmc2209\" sense-ohm=0.11",
+        "driver \"tmc5160\" sense-ohm=0.075 bus=\"drivers\"",
+        1,
+    ) + "spi-bus \"drivers\" from=\"main:SPI1\"\n";
+    let c = load("tmc5160_ok", &[("p.kdl", &t)]).unwrap();
+    let d = c.steppers[0].driver.as_ref().unwrap();
+    assert_eq!(
+        (d.kind, d.address, d.sense_ohm),
+        (kiseki_config::ModuleKind::Tmc5160, 0, 0.075)
+    );
+    assert!((kiseki_config::tmc5160_max_current(0.075) - 3.064).abs() < 0.001);
+    // Above full scale (3.06 A with 0.075 Ohm).
+    let big = t.replacen("run-current 0.8", "run-current 3.2", 1);
+    if big != t {
+        assert!(has(&errors("tmc5160_big", &[("p.kdl", &big)]), "TMC5160's"));
+    }
+    // Sensorless homing on a TMC5160: refused.
+    let stall = t
+        .replacen("jumper \"MOTOR0-DIAG\" off", "jumper \"MOTOR0-DIAG\" on", 1)
+        .replacen(
+            "endstop \"main:DIAG0\" trigger=\"high\"",
+            "endstop stall=\"stepper-x\" threshold=50",
+            1,
+        );
+    assert!(has(
+        &errors("tmc5160_stall", &[("p.kdl", &stall)]),
+        "TMC5160"
+    ));
+}
+
+/// The SPI bus of a TMC5160 is declared in the printer config (`spi-bus`)
+/// and named by the driver (`bus=`); user decision 2026-12-08.
+#[test]
+fn spi_bus_declared_and_named() {
+    let module = |bus: &str| {
+        OCTO.replacen(
+            "driver \"tmc2209\" sense-ohm=0.11",
+            &format!("driver \"tmc5160\" sense-ohm=0.075{bus}"),
+            1,
+        )
+    };
+    let decl = "spi-bus \"drivers\" from=\"main:SPI1\"\n";
+    // Declared and named: the bus is in the config.
+    let c = load("spi_ok", &[("p.kdl", &(module(" bus=\"drivers\"") + decl))]).unwrap();
+    assert_eq!(c.spi_buses.len(), 1);
+    assert_eq!(c.spi_buses[0].option_value(), "SPI1");
+    assert_eq!(c.spi_buses[0].pins, ["PA5", "PA6", "PA7"].map(String::from));
+    // Not declared: an error naming the spi-bus to declare.
+    let e = errors("spi_undeclared", &[("p.kdl", &module(""))]);
+    assert!(
+        has(
+            &e,
+            "its TMC5160 is on board spi-bus `SPI1` of device `main`"
+        ) && e.iter().any(|d| d
+            .help
+            .as_deref()
+            .is_some_and(|h| h.contains("spi-bus \"drivers\" from=\"main:SPI1\""))),
+        "{e:?}"
+    );
+    // Declared but not named by the driver: still an error.
+    let e = errors("spi_unnamed", &[("p.kdl", &(module("") + decl))]);
+    assert!(has(&e, "declared here as spi-bus `drivers`"), "{e:?}");
+    // A name the config does not declare.
+    let e = errors(
+        "spi_typo",
+        &[("p.kdl", &(module(" bus=\"driver\"") + decl))],
+    );
+    assert!(
+        has(&e, "no spi-bus `driver` in the printer config"),
+        "{e:?}"
+    );
+    // `bus=` on a module without SPI.
+    let t = OCTO.replacen(
+        "driver \"tmc2209\" sense-ohm=0.11",
+        "driver \"tmc2209\" sense-ohm=0.11 bus=\"drivers\"",
+        1,
+    ) + decl;
+    assert!(has(
+        &errors("spi_2209", &[("p.kdl", &t)]),
+        "`bus=` names the SPI bus of a TMC5160"
+    ));
+    // A declared bus no driver names: accepted silently (as an unused
+    // `i2c-bus`); it still opens the bus in the image.
+    let c = load("spi_unused", &[("p.kdl", &(OCTO.to_string() + decl))]).unwrap();
+    assert_eq!(c.spi_buses.len(), 1);
+    // The pin form on the same wires (bit-banged).
+    let pins = "spi-bus \"drivers\" sck=\"main:@PA5\" miso=\"main:@PA6\" mosi=\"main:@PA7\"\n";
+    let c = load(
+        "spi_pins",
+        &[("p.kdl", &(module(" bus=\"drivers\"") + pins))],
+    )
+    .unwrap();
+    assert_eq!(c.spi_buses[0].option_value(), "@PA5,@PA6,@PA7");
+    // Refused: a bus that is not the drivers' bus, a board bus that does
+    // not exist, two buses on one device, from= with pins, missing pins.
+    for (name, text, needle) in [
+        (
+            "spi_other",
+            "spi-bus \"d\" sck=\"main:@PB13\" miso=\"main:@PB14\" mosi=\"main:@PB15\"\n",
+            "is not the bus of board `btt-octopus-v1.1-h723`'s SPI drivers",
+        ),
+        (
+            "spi_nobus",
+            "spi-bus \"d\" from=\"main:SPI9\"\n",
+            "has no spi-bus `SPI9`",
+        ),
+        (
+            "spi_two",
+            "spi-bus \"d\" from=\"main:SPI1\"\nspi-bus \"e\" sck=\"main:@PA5\" miso=\"main:@PA6\" mosi=\"main:@PA7\"\n",
+            "is on the same wires as spi-bus `d`",
+        ),
+        (
+            "spi_both",
+            "spi-bus \"d\" from=\"main:SPI1\" sck=\"main:@PA5\"\n",
+            "`from=` gives the wiring",
+        ),
+        (
+            "spi_half",
+            "spi-bus \"d\" sck=\"main:@PA5\"\n",
+            "needs its wiring",
+        ),
+    ] {
+        let e = errors(name, &[("p.kdl", &(OCTO.to_string() + text))]);
+        assert!(has(&e, needle), "{name}: {e:?}");
+    }
+    // A board without SPI drivers: no driver SPI bus to declare.
+    let skr = r#"format-version 1
+device "main" board="btt-skr-mini-e3-v3.0" {
+    link "usb" sim=#true
+}
+spi-bus "d" from="main:SPI1-BUS"
+"#;
+    let e = errors("spi_skr", &[("p.kdl", skr)]);
+    assert!(
+        has(&e, "has no SPI stepper driver or socket on an SPI bus"),
         "{e:?}"
     );
 }

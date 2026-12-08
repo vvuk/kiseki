@@ -303,8 +303,26 @@ board socket. Kinds:
 
 * `tmc2209`: `sense-ohm=` required, 0.01..=1.0 ohm (the range of
   stepper-module sense resistors); `address=` 0..=3, default 0.
+* `tmc5160`: `sense-ohm=` required (as above); no `address=` (its chip
+  select picks it). Only on a socket whose board entry names an SPI bus
+  (`driver "socket" { comm-pin ...; spi-bus ... }`: the Octopus and the
+  Manta M8P sockets); the socket's line is then its SPI chip select.
+  `run-current` at most the chip's full scale, 0.325 V / sense-ohm /
+  sqrt 2 (3.06 A with 0.075 ohm). Sensorless homing (`endstop stall=`) and
+  the homing `current=` are refused on a TMC5160 stepper (not built).
+  Its SPI bus must be declared (`spi-bus`, "SPI buses" below) and named:
+  `driver "tmc5160" sense-ohm=0.075 bus="drivers"`; otherwise the config
+  is refused, naming the `spi-bus` to declare. Declaring the first
+  `spi-bus` on a device changes its build hash: it needs a new image
+  (bring-up says so). [tmc5160.md](tmc5160.md).
 * `plain`: no register interface (A4988, DRV8825, any module in STEP/DIR
   mode); no properties.
+
+A soldered TMC5160 (board `driver "tmc5160" { spi-bus cs= }`) takes the same
+stepper keys as a soldered TMC2209 (`run-current` required, `max-current`,
+`hold-fraction`, `driver-mode`, `interpolate`); its sense resistor comes from
+the board file. It names its declared SPI bus with `driver bus="<spi-bus>"`
+(a `driver` node without a kind: the board says which chip it is).
 
 A `tmc2209` module on a socket with a `comm-pin` is configured over that
 line (PROPOSED 2026-11-28): bring-up attaches it (`kiseki/driver/attach`),
@@ -546,7 +564,7 @@ every other named node by name, so the same check refuses the same clashes there
 
 The inventory (`crates/kiseki-config/src/parse.rs` `NAMED_TYPES`):
 `device`, `stepper`, `axis`, `heater`, `fan`, `temperature-sensor`,
-`led`, `neopixel`, `i2c-bus`, `eddy-probe`, `gcode-macro`. Not in it: the
+`led`, `neopixel`, `i2c-bus`, `spi-bus`, `eddy-probe`, `gcode-macro`. Not in it: the
 singleton nodes (`machine`, `kinematics`, `extruder`, `probing`, `z-tilt`,
 `bed-mesh`) and children (a kinematics role, a `homing` block).
 Board objects are not in the config's namespace: they live in the
@@ -1635,6 +1653,48 @@ the board file's value, then the default.
 * The old forms on the probe (`sensor=`, `scl=`/`sda=`, the children
   `i2c-khz` and `i2c-internal-pull-ups`, also in a board file's probe) are
   refused with a message naming the new one.
+
+#### SPI buses
+
+User decision 2026-12-08 ([decisions.md](decisions.md)): a device's
+firmware opens an SPI bus only when the printer config declares it. An
+`spi-bus` mirrors an `i2c-bus`:
+
+```kdl
+spi-bus "drivers" from="main:SPI1"     // a board `spi-bus` by name: its wiring, hardware or bit-banged as the board says
+// spi-bus "drivers" sck="main:@PA5" miso="main:@PA6" mosi="main:@PA7"   // pins: bit-banged
+stepper "x" motor="main:MOTOR0" {
+    driver "tmc5160" sense-ohm=0.075 bus="drivers"   // a TMC5160 module in a socket on that bus
+}
+stepper "y" motor="main:Y" {
+    driver bus="drivers"                             // a soldered TMC5160 (no kind: the board says it)
+}
+```
+
+* **Forms.** `from="<device>:<board spi-bus>"` names a board bus (the
+  wiring is the board's; `sck=`/`miso=`/`mosi=` next to it are refused),
+  or three single-pin references on one device, bit-banged. No children.
+* **One per board bus and per device.** At most one printer bus per board
+  bus, one per wire set, and one per device (the firmware has one driver
+  SPI bus).
+* **On the drivers' bus.** The device firmware drives an SPI bus for SPI
+  stepper drivers only, so the bus must be on the wires of the board's
+  driver SPI bus (the `spi-bus` its TMC5160 and socket entries name);
+  another bus, or a board without SPI drivers, is refused. Unlike an
+  `i2c-bus`, the pin form may be on a board bus's wires: it means those
+  wires bit-banged instead of the board's hardware SPI.
+* **Named by the drivers.** Every TMC5160 (soldered, or a module in a
+  socket on the bus) names the declared bus with `bus=`; a TMC5160 whose
+  bus is not declared, a `bus=` naming no declared bus or another bus,
+  and `bus=` on a driver without SPI are errors at load.
+* **An `spi-bus` no driver names** is accepted silently, as an unused
+  `i2c-bus` is. Unlike an unused `i2c-bus` (the image builds the I2C bus
+  only for the probe on it), it still opens the bus in the image: the
+  declaration is what opens it.
+* **Build option.** `cargo build-fw` derives the device's `spi-bus` build
+  option (`KISEKI_SPI_BUS`) from the declaration: the board bus name, or
+  `@<sck>,@<miso>,@<mosi>`. No declaration, no option: the image never
+  clocks, configures or takes the pins of the bus.
 
 #### Rules
 

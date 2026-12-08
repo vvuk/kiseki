@@ -1605,7 +1605,10 @@ pub fn driver_spi(res: &mut Resources, g0: bool) -> Result<(), String> {
     let mut pins = vec![sck, miso, mosi];
     pins.extend(res.motors.iter().filter_map(|m| m.spi_cs.as_deref()));
     if let Some(p) = pins.iter().find(|p| port_pin(p).is_none()) {
-        return Err(format!("driver spi-bus `{}`: {p} is not an STM32 port pin", b.name));
+        return Err(format!(
+            "driver spi-bus `{}`: {p} is not an STM32 port pin",
+            b.name
+        ));
     }
     if let Some(p) = pins
         .iter()
@@ -1635,7 +1638,12 @@ pub fn driver_spi_render(r: &Resources) -> String {
     let mut s = format!(
         "/// Soldered SPI driver (TMC5160) per motor.\n#[allow(dead_code)]\npub const DRIVER_SPI: [bool; MOTOR_COUNT] = [{}];\n\
          /// Socket that takes SPI modules (its line is their chip select) per motor.\n#[allow(dead_code)]\npub const SOCKET_SPI: [bool; MOTOR_COUNT] = [{}];\n",
-        list(r.motors.iter().map(|m| (live(m) && m.spi_cs.is_some()).to_string()).collect()),
+        list(
+            r.motors
+                .iter()
+                .map(|m| (live(m) && m.spi_cs.is_some()).to_string())
+                .collect()
+        ),
         list(
             r.motors
                 .iter()
@@ -1649,11 +1657,20 @@ pub fn driver_spi_render(r: &Resources) -> String {
     let (desc, open) = match &b.periph {
         Some(p) => (
             format!("{p} (SCK {}, MISO {}, MOSI {})", b.sck, b.miso, b.mosi),
-            format!("crate::driver_spi::Bus::hardware($p.{p}, $p.{}, $p.{}, $p.{})", b.sck, b.miso, b.mosi),
+            format!(
+                "crate::driver_spi::Bus::hardware($p.{p}, $p.{}, $p.{}, $p.{})",
+                b.sck, b.miso, b.mosi
+            ),
         ),
         None => (
-            format!("bit-banged (SCK {}, MISO {}, MOSI {})", b.sck, b.miso, b.mosi),
-            format!("crate::driver_spi::Bus::gpio($p.{}, $p.{}, $p.{})", b.sck, b.miso, b.mosi),
+            format!(
+                "bit-banged (SCK {}, MISO {}, MOSI {})",
+                b.sck, b.miso, b.mosi
+            ),
+            format!(
+                "crate::driver_spi::Bus::gpio($p.{}, $p.{}, $p.{})",
+                b.sck, b.miso, b.mosi
+            ),
         ),
     };
     s.push_str(&format!(
@@ -2258,16 +2275,22 @@ mod tests {
         assert!(r.motors.iter().all(|m| m.socket_spi && m.spi_cs.is_none()));
         let bus = r.driver_spi.clone().unwrap();
         assert_eq!(
-            (bus.periph.as_deref(), bus.sck.as_str(), bus.miso.as_str(), bus.mosi.as_str()),
+            (
+                bus.periph.as_deref(),
+                bus.sck.as_str(),
+                bus.miso.as_str(),
+                bus.mosi.as_str()
+            ),
             (Some("SPI1"), "PA5", "PA6", "PA7")
         );
         // On the G0 table SPI1 has the same pins; on the H723's: fits.
         driver_spi(&mut r, false).unwrap();
-        assert!(r
-            .inputs
-            .iter()
-            .filter(|i| ["PA5", "PA6", "PA7"].contains(&i.pin.as_str()))
-            .all(|i| !i.available));
+        assert!(
+            r.inputs
+                .iter()
+                .filter(|i| ["PA5", "PA6", "PA7"].contains(&i.pin.as_str()))
+                .all(|i| !i.available)
+        );
         let s = driver_spi_render(&r);
         assert!(s.contains("pub const SOCKET_SPI: [bool; MOTOR_COUNT] = [true, true, true, true, true, true, true, true];"));
         assert!(s.contains("pub const DRIVER_SPI: [bool; MOTOR_COUNT] = [false, false, false, false, false, false, false, false];"));
@@ -2287,7 +2310,12 @@ mod tests {
         let mut r = resources(&d, &[], None).unwrap();
         let bus = r.driver_spi.clone().unwrap();
         assert_eq!(
-            (bus.periph, bus.sck.as_str(), bus.miso.as_str(), bus.mosi.as_str()),
+            (
+                bus.periph,
+                bus.sck.as_str(),
+                bus.miso.as_str(),
+                bus.mosi.as_str()
+            ),
             (None, "PG8", "PG7", "PG6")
         );
         driver_spi(&mut r, false).unwrap();
@@ -2317,7 +2345,9 @@ mod tests {
         assert_eq!(r.motors[0].driver_address, None);
         driver_spi(&mut r, true).unwrap();
         let s = driver_spi_render(&r);
-        assert!(s.contains("pub const DRIVER_SPI: [bool; MOTOR_COUNT] = [true, false, false, false];"));
+        assert!(
+            s.contains("pub const DRIVER_SPI: [bool; MOTOR_COUNT] = [true, false, false, false];")
+        );
         assert!(s.contains("[Some(crate::driver_spi::cs($p.PC2)), None, None, None]"));
         // The bus selected by name: kept, nothing parked.
         let mut on = resources(&d, &[], None).unwrap();

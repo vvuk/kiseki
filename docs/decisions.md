@@ -299,6 +299,15 @@ history at revision `d90c92ab`.
   into the build hash and the host refuses an image built with others. The
   direct `fw/` builds with `KISEKI_*` variables stay as the development
   path (user, 2026-12-01 and 2026-12-02).
+- An SPI or I2C bus is opened by device firmware (clocked, configured,
+  its pins taken) only when the printer config declares it: a top-level
+  `spi-bus` / `i2c-bus` node, either a board bus by `from=` or pins. Each
+  declared bus becomes its own build option, derived from the declaration
+  and never inferred from what is on the bus. The devices on a bus name
+  the declared bus (`bus=`); one on a bus the config does not declare is a
+  config error. Built for SPI stepper drivers (TMC5160); the eddy probe's
+  I2C bus and the accelerometer's SPI bus follow in ksk-kery (user,
+  2026-12-08).
 - `configs/printers/` holds configs for real hardware, `configs/sim/`
   simulator-only boards and printers; a board is named by bare id and
   searched in a fixed order (user, 2026-12-01). The real Ender 3 has one

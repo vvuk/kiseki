@@ -89,14 +89,14 @@ pub mod ldc1612_task;
 // Built with the firmware's existing feature set (`ldc1612-task` brings
 // `embedded-hal`): a new feature in the firmware's dependency would change
 // every image's symbol hashes and with them the function order.
-#[cfg(any(feature = "ldc1612-task", test))]
-pub mod soft_spi;
 pub mod log_ring;
 pub mod mailbox;
 pub mod neopixel;
 pub mod otg_in_abort;
 pub mod pwm;
 pub mod rcc_reset;
+#[cfg(any(feature = "ldc1612-task", test))]
+pub mod soft_spi;
 pub mod spsc;
 pub mod stall;
 pub mod status_led;
