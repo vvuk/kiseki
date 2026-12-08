@@ -1,11 +1,11 @@
 ---
 # ksk-kd6v
 title: 'hwtest 138: Sensorless homing: SGTHRS tuning on the Trident'
-status: todo
+status: completed
 type: task
 priority: normal
 created_at: 2026-12-02T12:00:00Z
-updated_at: 2026-12-06T20:52:51Z
+updated_at: 2026-12-08T04:08:15Z
 parent: ksk-2l99
 ---
 
@@ -71,3 +71,7 @@ Note (ksk-jl3z, 2026-12-06): `STALLGUARD_TUNE AXIS=X|Y` now runs on the Trident'
 - The user sees the gantry jump back about 1-2 mm when X stalls (ksk-k5sd below).
 - Not done: Y repeatability, the comparison at 65/66: the Y run started the hub reset (ksk-g0ot).
 Raw: ~/proj/kiseki-docs/bench-results/RESULTS-trident-sensorless-1.md (part 2).
+
+## Closed 2026-12-07 (user decision): rest skipped, threshold 100 kept
+
+The user closed this hwtest without the remaining steps (window upper bound, ten-homing repeatability): `threshold=100 current=0.4` at 40 mm/s stays for X and Y, as in the repo config. Evidence it works: X/Y home cleanly at 100 (2026-12-06, and every homing on 2026-12-07); stall stops X 70.0-70.4 mm, Y 70.0 or 70.8 mm over 90 stall moves per test run (spread up to 4 full steps on Y); threshold 70 detected late (X 80.00/80.00/76.88, Y 73.99/74.00: carriage into the frame) and is not used; STALLGUARD_TUNE caps it at about 130-139. Raw: ~/proj/kiseki-docs/bench-results/RESULTS-trident-sensorless-1.md (parts 6-7). Not to be revisited.
