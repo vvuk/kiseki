@@ -68,9 +68,9 @@ runs, so each family has **one build command** (below): the G0 is the
 default `cargo build --release`, the H7 is the alias `cargo build-h7`
 (`.cargo/config.toml`: `--target thumbv7em-none-eabihf --no-default-features
 --features stm32h723ze`; the H750 has its own alias `cargo build-h750`,
-`--features stm32h750vb`), the F1 the alias `cargo build-f1` (`--profile
-release-z --target thumbv7m-none-eabi --no-default-features --features
-stm32f103c8`; "Sovol Zero toolhead (STM32F103)" below). `build.rs` checks target and feature against the
+`--features stm32h750vb`), the F1 the alias `cargo build-f1` (`--release
+--target thumbv7m-none-eabi --no-default-features --features
+stm32f103re`; "Sovol Zero toolhead (STM32F103)" below). `build.rs` checks target and feature against the
 board file and, if they do not fit, fails naming the command that does.
 G0 chip features: `stm32g0b1re` (default, builds every STM32G0B1 package:
 one die; memory.x takes the flash size from the board file; a cargo warning
@@ -395,14 +395,14 @@ KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7      # Octopus V1.1 H723 (STM3
 KISEKI_BOARD=btt-manta-m8p-v2.0 cargo build-h7         # Manta M8P V2.0 (STM32H723ZE), USB
 KISEKI_BOARD=sovol-zero-main cargo build-h750          # Sovol Zero main board (STM32H750VB), USB
 KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7   # the same, also the host's CAN adapter ("CAN bridge")
-DEFMT_LOG=off KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1   # Sovol Zero toolhead (STM32F103), CAN; build check only (no led in the board file yet)
+KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1   # Sovol Zero toolhead (STM32F103, assumed xE), CAN; build check only (no led in the board file yet)
 ```
 
 ELF: `target/thumbv6m-none-eabi/release/kiseki-fw-stm32` (G0),
 `target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32` (G0, 128 KiB
 boards: `cargo build-small`, see "Size"),
 `target/thumbv7em-none-eabihf/release/kiseki-fw-stm32` (H7),
-`target/thumbv7m-none-eabi/release-z/kiseki-fw-stm32` (F1).
+`target/thumbv7m-none-eabi/release/kiseki-fw-stm32` (F1).
 
 Targets: `rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf thumbv7m-none-eabi`.
 
@@ -420,13 +420,13 @@ KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7                  # Octopus H72
 KISEKI_BOARD=btt-manta-m8p-v2.0 cargo build-h7                     # Manta M8P V2.0, USB (thermistors on ADC1)
 KISEKI_BOARD=sovol-zero-main cargo build-h750                      # Sovol Zero main board (STM32H750), USB
 KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7   # Manta with the CAN bridge
-DEFMT_LOG=off KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1   # Sovol Zero toolhead, CAN (STM32F103)
+KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1   # Sovol Zero toolhead, CAN (STM32F103)
 cargo clippy --release && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo clippy-h7 \
   && KISEKI_BOARD=sovol-zero-main cargo clippy-h750 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo clippy-h7 \
-  && DEFMT_LOG=off KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo clippy-f1   # one clippy per family and profile (H7: per thermistor ADC and part, and the bridge)
+  && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo clippy-f1   # one clippy per family and profile (H7: per thermistor ADC and part, and the bridge)
 cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu
 ```
 
@@ -684,9 +684,9 @@ after contexts step 3; user decision: sort its size out later, bean ksk-01vg). B
 PROPOSED: 112 848 bytes, 91.8 %, after the transmit fix, the tick
 from SRAM and the session-bounded wait; bean ksk-01vg). Since 2026-12-06
 that image is held to the EBB36's 95 % like the others (it is at about
-85 % with logging off). The Sovol Zero toolhead (STM32F103) is at 95 % and
-builds at size level `z` (user decision 2026-12-08; "Sovol Zero toolhead
-(STM32F103)" below).
+85 % with logging off). The Sovol Zero toolhead (STM32F103, assumed an
+F103xE with 512 KiB) builds at the standing level 2 and is held to the
+standard 85 % ("Sovol Zero toolhead (STM32F103)" below).
 `KISEKI_SIZE_BUDGET_PCT=<1..100>` overrides the budget for an experiment.
 
 **Panic locations do not carry the checkout path** (the image still differs
@@ -1992,10 +1992,11 @@ board can be tested with `kiseki-device --serial ...` like the SKR.
 
 Bean ksk-ve3r; board file `configs/boards/sovol-zero-toolhead.board.kdl`;
 chip module `src/chip/f1.rs`, CAN controller `src/can_link/bxcan.rs`.
-References: RM0008 Rev 21 and DS5319 Rev 20 (in `~/proj/kiseki-docs/`).
+References: RM0008 Rev 21, DS5792 Rev 13 (F103xC/D/E) and DS5319 Rev 20
+(F103x8/xB), in `~/proj/kiseki-docs/`.
 
 ```sh
-DEFMT_LOG=off KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1
+KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1
 ```
 
 * **What is known and built.** STM32F103 with an 8 MHz crystal, run at
@@ -2003,8 +2004,8 @@ DEFMT_LOG=off KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo buil
   (RX) / PB9 (TX) at 1 Mbit/s through the bxCAN (AFIO remap), Katapult
   of 8 KiB with the application at 0x0800_2000. These facts come from the
   user's working stock setup (2026-12-08), not from a document or a
-  measurement. No USB link: on the F103 USB and CAN share their packet
-  SRAM.
+  measurement. USB link: follow-up ksk-pirk (exclusive with CAN: on the
+  F103 USB and CAN share their packet SRAM).
 * **What is not.** The board file has no stepper, heater, thermistor, fan,
   endstop or LED: those pins are not known yet (the stock printer config
   or a vendor document will give them). So the image drives none of them,
@@ -2013,16 +2014,43 @@ DEFMT_LOG=off KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo buil
   the toolhead). The eddy probe (LDC1612 on I2C2) and the accelerometer
   (LIS2DW on SPI2) are beans of their own; hardware PWM and the TMC
   driver UART are not built for the F1 yet (software PWM only).
-* **Part number and size.** The exact F103 is not read yet. The board file
-  says `STM32F103C8` with 64 KiB flash and 20 KiB RAM, the conservative
-  layout the stock build uses (user decision 2026-12-08: build now, size
-  later). At opt-level `s` the image is 59.4 KiB for a 56 KiB window, so
-  F1 images build at `z` (`release-z`; motion evaluator at 2) with a 95 %
-  budget (user decision 2026-12-08): 49 708 of 57 344 bytes (86.7 %) on
-  2026-12-08 with the CAN link only. A full toolhead image (extruder and
-  its UART, heater, fans) needs more; the eddy probe and the
-  accelerometer will not fit in 64 KiB. Revisit once the part is read
-  (hwtest bean).
+* **Part number and size.** The exact F103 is not read yet. It is
+  **assumed an STM32F103xE** (512 KiB flash, 64 KiB RAM; user decision
+  2026-12-08) and built as the STM32F103RE (the smallest xE package,
+  LQFP64; feature `stm32f103re`), unverified until hwtest 333 (ksk-1r0z)
+  reads it; that test gates every other toolhead test, and if the part is
+  smaller the sizing is revisited before anything is flashed (an image
+  for 64 KiB of RAM does not run on a 20 KiB part). **Do not flash the
+  F103xE image until hwtest 333 passes:** on a 20 KiB part the core locks up
+  silently at the first stack push, with the outputs undriven. (The stock setup's
+  "stm32f103xe, 64 KiB flash, 20 KiB RAM" is Katapult's default name and
+  sizing for every F103, `docs/katapult-interface.md` "STM32F103", not
+  evidence of the part.) With 504 KiB after Katapult the F1 builds at the
+  standing opt-level 2 (`--release`) with the standard 85 % budget and
+  logging on by default (a window over 128 KiB): 2026-12-08, CAN link
+  only, 90 276 bytes with logging (17.5 %), 74 856 bytes without (14.5 %);
+  the review's toolhead-like board (one stepper without its UART, a
+  heater, two fans, a thermistor, an input, an LED; logging off) is
+  97 368 bytes (18.9 %), RAM 12.3 KiB.
+* **RAM and the Katapult request slot.** Katapult's F103 build is
+  configured for 20 KiB of RAM on every F103 but the x6 (its Kconfig
+  `RAM_SIZE` 0x5000), so it reads a request from 0x2000_4FF8 whatever the
+  part; the image keeps its request slot there and links its RAM above it,
+  0x2000_5000..0x2001_0000 (44 KiB; `kiseki_fw_support::boot::katapult_layout`).
+  The 20 KiB below are unused (Katapult's own RAM while it runs).
+* **Katapult's flash window.** Katapult's F103 `FLASH_SIZE` is 0x10000
+  (64 KiB) on every F103 (not a menuconfig choice), and every image above
+  is larger than the 56 KiB behind its 8 KiB. Its write path refuses only
+  addresses below the application start, so the image is probably
+  written past 0x0801_0000 (`docs/katapult-interface.md` "STM32F103");
+  the flash window assumes it (user decision 2026-12-05). hwtest 335
+  flashes such an image and verifies it; if Katapult refuses, it needs a
+  build for the part.
+* **Debug pins.** The image keeps SWD and releases JTAG (AFIO_MAPR.SWJ_CFG
+  = 010, `chip::release_jtag_pins`, before the safe levels are written,
+  and embassy's `Config::swj = SwdOnly` so its init keeps it): PA15, PB3
+  and PB4 are ordinary GPIO; build.rs refuses anything on PA13/PA14
+  (`kiseki_fw_support::tables::f1_swd_pin_users`).
 * **Device tick.** The F103 has no 32-bit timer: TIM2 counts the low 16
   bits at 8 MHz, TIM3 the high 16 bits, clocked by TIM2's update through
   its internal trigger ITR1 (RM0008 Rev 21, section 15.3.15, p. 398; Table
@@ -2031,29 +2059,40 @@ DEFMT_LOG=off KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo buil
   is at least 2 ticks past a wrap (the slave's few clocks of trigger delay;
   the margin is a design argument, checked on hardware). TIM4 is the
   embassy time driver.
-* **Clocks after a failed crystal check.** The fallback tree is HSI / 2 x 16
-  = 64 MHz (the F103's PLL cannot make 72 MHz from the HSI): the device
-  tick stays 8 MHz, the bxCAN uses its own 32 MHz timing, the motion tick
-  runs 1/9 slow; the device is locked out (`BootCheck`) there anyway.
+* **Clocks.** A PLL a bootloader left running is stopped before the clock
+  setup (SYSCLK to the HSI, PLL off, each wait bounded; a failure is
+  `BootCheck` `RCC_RESET`), because embassy's F1 RCC would otherwise write
+  its PLL settings while the PLL runs, where they are ignored. After a
+  failed crystal check the fallback tree is HSI / 2 x 16 = 64 MHz (the
+  F103's PLL cannot make 72 MHz from the HSI): the device tick stays
+  8 MHz, the bxCAN uses its own 32 MHz timing, the motion tick keeps its
+  rate (SysTick reload and the grid check's cycles per tick from
+  `chip::sysclk_hz`); the device is locked out (`BootCheck`) there anyway.
 * **CAN bit timing** (`kiseki_fw_support::can_timing::nominal_bxcan`): the
   bxCAN's fields are narrower than the FDCAN's (TSEG1 <= 16, TSEG2 <= 8,
   SJW <= 4), and the timing with the sample point closest to the target is
   taken: 1 Mbit/s from 36 MHz is prescaler 3, 1 + 8 + 3 quanta, 75 %, SJW
   3, 9803 ppm (the same point as the G0 and the host adapter's
   `sample-point 0.75`).
+* **CAN receive.** A frame's DLC of 9..15 is taken as 8 bytes
+  (`kiseki_fw_support::can_rx`; embassy's bxCAN frame would otherwise
+  panic in `data()`). FIFO overruns are latched in the RX interrupts
+  before embassy's drain clears the flag (`FovrLatch`) and counted as
+  `rx lost`; the `can-overrun-test` feature forces some for the hardware
+  test.
 * **IWDG** from the LSI of 30..60 kHz (40 typical): /8, reload 2499, so
   500 ms typical, 333..667 ms over the LSI's range.
 * **Thermistor ADC** by register writes (ADC1, 12 bit, 239.5 ADC clocks of
-  sample time, calibrated at start; DS5319 Table 5 for the channels). The
+  sample time, calibrated at start; DS5792 Table 5 for the channels). The
   CAN nonce mixes ADC noise (temperature sensor and VREFINT) and the tick;
-  the F103C8 has no timer input for the LSI, so the LSI jitter source of
-  the G0 is missing.
+  the LSI jitter source of the G0 is not built for the F1 (the xE's TIM5
+  channel 4 could take the LSI; not used).
 * **Motion tick** 10 kHz (the G0's burst period and step-slot cost model:
   unmeasured on the F103). Interrupt priorities: 4 bits, the H723's
   register values.
 * Hardware tests: the Sovol Zero toolhead hwtest epic (part number and
-  sizing, boot and clocks, CAN at 1 Mbit/s with Katapult flashing,
-  ADC/thermistor, IWDG and reset cause, safe pins).
+  sizing first, then boot and clocks, CAN at 1 Mbit/s with Katapult
+  flashing, ADC/thermistor, IWDG and reset cause, safe pins).
 
 ## RP2040 (`kiseki-fw-rp`, BTT Eddy USB) -- not run on hardware
 

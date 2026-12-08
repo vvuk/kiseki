@@ -19,7 +19,7 @@ Blocked by: hwtest 334.
 
 Do:
 1. Boot normally: system info reports the reset cause (pin or power after a power cycle) and watchdog on.
-2. Build with --features watchdog-test (hangs the executor 10 s after boot): the chip resets; the next boot reports independent_watchdog; the time from the hang to the reset (RTT timestamps, or a scope on CAN silence) is 333..667 ms.
+2. Build with --features watchdog-test (hangs the executor 10 s after boot): the chip resets; the next boot reports independent_watchdog; the time from the hang to the reset (a scope or candump -t d on the CAN silence; RTT only on a part with room for a logging image) is 333..667 ms.
 3. Halt the core with the probe for 5 s: no reset (DBG_IWDG_STOP).
 4. kiseki/bootloader/enter: Katapult is not reset by the IWDG Kiseki started while it waits (if it is, record it: the G0 behaves differently, hwtest 45).
 

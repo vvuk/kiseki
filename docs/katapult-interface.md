@@ -206,6 +206,21 @@ line is not written back by the reset (the code notes this at
 `enable_icache` and at the store). The G0 keeps its two 32-bit stores. Whether the request now lands on the
 Manta: hwtest 273, **uncertain until tested**.
 
+## STM32F103 (Sovol Zero toolhead, ksk-ve3r)
+
+Read 2026-12-08 from `src/stm32/Kconfig`, `src/flashcmd.c`,
+`src/stm32/flash.c` and `src/generic/armcm_link.lds.S` (`master`, commit
+not shown), for the F1 fix round of ksk-ve3r.
+
+| fact | source | basis |
+|---|---|---|
+| Every F103 build is named `stm32f103xe` (the `MCU` default `if MACH_STM32F103`), whatever the part: the name in a stock F103 setup says nothing about the part | `src/stm32/Kconfig` (`MCU`) | src |
+| `RAM_SIZE` is `0x5000` (20 KiB, "Ram size of stm32f103x8") on every F103 but the x6 (`0x2800`), `RAM_START` `0x20000000`: the request slot is `0x2000_4FF8`..`0x2000_4FFF` on an F103xE too. Kiseki's F1 image keeps its slot there and links its RAM above it (`0x2000_5000`, 44 KiB on a 64 KiB part; `kiseki_fw_support::boot::katapult_layout`) | `src/stm32/Kconfig` (`RAM_START`, `RAM_SIZE`) | src |
+| `FLASH_SIZE` is `0x10000` (64 KiB, "Flash size of stm32f103x8") for every F103, with no prompt (not a menuconfig choice); it sizes Katapult's own link region (`rom` in the linker script) | `src/stm32/Kconfig` (`FLASH_SIZE`), `src/generic/armcm_link.lds.S` | src |
+| The block write refuses only addresses below the application start (`CONFIG_LAUNCH_APP_ADDRESS`); no upper bound from `FLASH_SIZE` was found in the write path, and the F103 erase-page size is read from the chip's own flash-size register (1 KiB below 256 KiB, else 2 KiB). So an F103xE image past `0x0801_0000` is probably written; **uncertain** until hwtest 335 flashes one (assumption 6 below) | `src/flashcmd.c`, `src/stm32/flash.c` | src |
+| Application offsets offered for the F103: 8 KiB (`0x2000`), 20, 28, 32, 34 (Chitu) and 64 KiB, and 2 and 16 KiB HID-bootloader layouts; the Sovol stock setup uses 8 KiB | `src/stm32/Kconfig` (`STM32_FLASH_START_*`) | src |
+| Clock: 72 MHz from a crystal by default (`CLOCK_FREQ` 72000000 `if MACH_STM32F103`, 64 MHz with the internal reference), so Katapult hands over with the PLL running; Kiseki stops it before its own clock setup (`chip/f1.rs` `stop_pll`) | `src/stm32/Kconfig` (`CLOCK_FREQ`) | src |
+
 ## USB enumeration
 
 | fact | source | basis |

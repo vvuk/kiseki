@@ -19,10 +19,11 @@ Equipment: the toolhead on CAN with a debug probe on SWD (for RTT), a host with 
 Blocked by: hwtest 333 (part number) and the toolhead's board file with its LED pin.
 
 Do:
-1. Build a logging image (cargo build-fw ... --config-node 'firmware { log #true; }'), flash it with Katapult over CAN.
-2. Read the boot log over RTT: clock 'HSE -> 72 MHz', 'device tick 8000000 Hz on TIM2 (timer clock 72000000 Hz)', FLASH_ACR latency 2 and prefetch on, no 'boot check failed', interrupt priorities as the scheme (SysTick 0x00, every line 0x20).
+1. Build the image (logging is on by default on the F103xE's 504 KiB window), flash it with Katapult over CAN.
+2. Read the boot log over RTT: clock 'HSE -> 72 MHz', 'device tick 8000000 Hz on TIM2 (timer clock 72000000 Hz)', FLASH_ACR latency 2 and prefetch on, no 'boot check failed' (in particular no RCC_RESET: Katapult hands over with its 72 MHz PLL running and chip/f1.rs stop_pll turns it off before the clock setup), interrupt priorities as the scheme (SysTick 0x00, every line 0x20).
+2b. Same clock either way: boot once through Katapult and once directly (SWD reset with the probe, no Katapult wait): the same FLASH_ACR line and the same tick rate against the host in step 3 (a PLL left running would otherwise keep Katapult's settings).
 3. kiseki-device identify and clock sync over CAN for 20 minutes: the tick rate against the host stays within the crystal's tolerance (tens of ppm), and the device tick never runs backwards (TIM2 wraps every 8.2 ms, so 20 minutes is about 146 000 wraps through the cascade's read guard).
-4. Crystal check, only if the user agrees (otherwise skip): with the crystal disabled the device comes up locked out (BootCheck, HSE_START) on the fallback 64 MHz tree and still answers on CAN.
+4. Crystal check, only if the user agrees (otherwise skip; or build with --features boot-crystal-test, which runs the same fallback tree with the crystal present): the device comes up locked out (BootCheck, HSE_START) on the fallback 64 MHz tree and still answers on CAN; no other fault besides BootCheck (no motion-tick late or overrun diagnostics: the SysTick reload and the grid check take the 64 MHz clock, chip::sysclk_hz), and the motion tick count from system info grows at 10 kHz.
 
 Expected: as described.
 

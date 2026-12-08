@@ -1370,7 +1370,9 @@ also runs (one implementation). **Not run on hardware**
   tick catches up, a sustained storm that starves the executor trips the
   supervisor check (heaters off). The firmware logs the largest tick entry
   lateness (test #83); bean ksk-03gf removes the critical section.
-  Counted losses: hardware overruns (IR.RF0L/RF1L, `rx lost`) exactly;
+  Counted losses: hardware overruns (`rx lost`: FDCAN IR.RF0L/RF1L
+  exactly; bxCAN RFxR.FOVR, latched in the receive interrupts before
+  embassy's drain clears it, at least one per overrun);
   lost node fragments (`rx gaps`) when the next fragment arrives (a lost
   last fragment: at the next message or never); NOT counted: frames
   dropped when the 64-frame RAM channel is full (embassy discards them
