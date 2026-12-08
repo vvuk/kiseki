@@ -116,7 +116,7 @@ may drop. Automatic bring-up happens only with no session (`no-device`).
 **What survives a device disconnect:** the process, the API connections
 and subscriptions, the loaded config, the file store, the record of the
 job that failed (file, executed line and byte, layer, Z, reason), the
-event log (last 500), the console log. **Lost:** homing, heater targets
+event log (last 500, bounded in bytes), the console log. **Lost:** homing, heater targets
 (off), the bed mesh and anything else held by the `Machine` value. The
 telemetry tap survives but starts a new stream (new `hello`) per session,
 which `kiseki-monitor` already treats as a new session.

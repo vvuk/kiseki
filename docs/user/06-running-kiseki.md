@@ -114,7 +114,7 @@ names another socket.
 | `status` | The state of the printer: devices, position, heaters, sensors, fans, LEDs and the job. |
 | `temps` | Temperatures only. |
 | `endstops` | Reads every endstop now. |
-| `log [--after SEQ] [--limit N]` | The event log (the last 500 events). |
+| `log [--after SEQ] [--limit N]` | The event log (the last 500 events, fewer if their messages are long; a message over 4 KiB is cut). |
 | `model list` | Every object of the object model (see Scripting) with its kind. |
 | `model get [SELECT]...` | Objects as JSON. `SELECT` is an id (`heaters.bed`) or an id with field paths (`toolhead:live_position,homed`); none reads every object. |
 | `model watch [--count N] [SELECT]...` | The selection's values, then one line of JSON per change, until interrupted (or after `N` changes). Not in the console. |
@@ -785,7 +785,9 @@ the page says how long the axis will shake and at what acceleration before
 you press it, and sends that range and acceleration. A check is a snapshot:
 it is discarded after 60 s, and sooner when the page sees the machine
 change (a config reload or reconnect, the machine leaving ready, a print,
-another command or G-code, the toolhead moving). Check again then. The page
+another command or G-code, the toolhead moving). Applying a shaper, from
+this page or another client, discards the check of that axis only. Check
+again then. The page
 cannot see everything, so if the daemon's figures for a run differ from the
 announced ones (the toolhead was somewhere else, say), it says so in a red
 box while the run goes on and with the result. If the config now allows

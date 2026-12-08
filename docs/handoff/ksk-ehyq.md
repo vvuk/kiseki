@@ -23,8 +23,15 @@ kept. The daemon builds the state document as a view of these objects
 | `queue.running` | `daemon.queue_running` | running card, blocking, discard check, re-read |
 | first document of a connection | the subscription's snapshot (`store.live`) | Check, Measure, Apply wait for it; lost-connection note cleared |
 
-Nothing lacked an equivalent. All the fields are class `live`, so each
-change sends a delta.
+Nothing lacked an equivalent. All the fields are class `live`. Sent at once:
+`daemon.summary`, `machine.state`, `job.state`, added or removed objects, and
+the calling connection's delta, which is forced out before its answer (the
+delta of this page's own command arrives before the answer). Other changes
+reach other subscribers coalesced to `STATE_INTERVAL` (250 ms), so a change
+that is undone within the interval (a short command) can leave no delta. The
+page's discard of a check is therefore best-effort across other clients'
+short commands; the daemon's own pre-flight of `resonance.measure` is what
+binds.
 
 ## Points of the port
 
@@ -35,8 +42,9 @@ change sends a delta.
   page is not current: Check, Measure and Apply wait, with the existing
   sentence "Waiting for the daemon's state." The `state` topic had no such
   window.
-* Timing differs as for the other pages: a `machine.state` change is sent at
-  once, and the delta of this page's own command arrives before its answer.
+* Timing differs as for the other pages: a `machine.state` change and the
+  delta of this page's own command are sent at once, other changes at most
+  every 250 ms (above).
 
 ## Tests
 

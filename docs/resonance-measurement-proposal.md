@@ -2327,7 +2327,11 @@ Rules the page keeps:
   connection, a reload or session-end event, a state without a ready
   machine, a print, any other queued command, a changed position or homing,
   a `console` entry, or results newly `cleared`. A check answered across
-  one of these is discarded too.
+  one of these is discarded too. `resonance.apply` is the exception (user,
+  2026-12-07): it discards the check of its own axis only, read from the
+  daemon's `resonance.apply: X ...` event (any client's) and from this
+  page's own click; a refused apply from another client has no event and
+  discards nothing.
 * **Measure sends the check's range and acceleration** (`f_min`, `f_max`,
   `max_accel`), so a config that now allows more still runs what was
   announced and one that allows less refuses. The daemon computes travel

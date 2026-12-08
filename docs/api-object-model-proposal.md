@@ -1025,7 +1025,9 @@ decision 6 (a)). No client in the repo subscribed to it any more:
 * `kiseki-printer run` follows `objects.subscribe "*"` with a `Mirror`
   and takes the heaters of its progress line and the end-of-job fallback
   from the state document built from it (`Model::state_doc`); its output
-  is unchanged.
+  is unchanged. If the subscribe is refused (the in-process daemon never
+  does), it says so once and reads `state.get` on every turn of its loop,
+  at least every 100 ms, for the heaters and the end-of-job fallback.
 * `Topic::State` and `Notification::State` are gone from `kiseki-api`:
   subscribing to `state` is refused `bad-request`, as an unknown topic
   is. `state.get` is unchanged (the publisher still keeps the document,
@@ -1052,6 +1054,10 @@ decision 6 (a)). No client in the repo subscribed to it any more:
   subscriber's outbox: worst case 262 144 bytes of entries + 200 framing
   bytes = 262 344, well under `MAX_BACKLOG` (1 MiB). It replays them, in
   `seq` order, to a new `console` subscriber, as `event` replays its 500.
+  The event log is bounded the same way (ksk-m1vw): a message is cut to
+  `EVENT_TEXT_KEPT` (4 KiB, live and kept, ending `(truncated)`) and the
+  kept log to `EVENT_LOG_BYTES` (256 KiB serialised), so one `subscribe`
+  to both topics replays about 512 KiB at most.
   The live `console` notification is bounded too: its entry is cut to
   `CONSOLE_LIVE_BYTES` (64 KiB serialised) and marked `truncated`, so one
   client-sized line cannot close every console subscriber; the caller's

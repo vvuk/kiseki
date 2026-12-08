@@ -115,8 +115,8 @@ same text.
 main -> load config -> DaemonOptions { retry: None, latch_file/journal: per data dir,
                                         source: sim | config's devices }
      -> Daemon::start -> LocalClient (in process, no server unless opted in)
-     -> wait session ready (state topic) | not ready -> exit 3
-     -> run:  internal call `start_job_path(PATH)` (not on the wire) -> follow job topic
+     -> wait session ready (polls state.get) | not ready -> exit 3
+     -> run:  internal call `start_job_path(PATH)` (not on the wire) -> follow job and objects topics
         exec: one `gcode.batch` request (section 4) -> output -> exit code
      -> DaemonHandle::shutdown -> exit
 ```
