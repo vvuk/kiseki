@@ -1262,6 +1262,86 @@ pub fn stm32g0_fdcan_irqs(periph: &str) -> Option<(&'static str, &'static str)> 
     }
 }
 
+/// STM32F103: what this image would drive or read on PA13/PA14 (SW-DP's
+/// pins, kept by the image): the status pin, spare pins, every board
+/// resource and bus pin. Empty when nothing is there. build.rs refuses
+/// the image otherwise: SW-DP stays on (`chip/f1.rs` releases only the
+/// JTAG pins), and a GPIO write never reaches its pins.
+pub fn f1_swd_pin_users(
+    device: &kiseki_board::Device<'_>,
+    led_pin: &str,
+    spare: &[&str],
+) -> Vec<String> {
+    use kiseki_board::model::DeviceBus;
+    let swd = |p: &str| p == "PA13" || p == "PA14";
+    let mut users = Vec::new();
+    if swd(led_pin) {
+        users.push(format!("the status LED ({led_pin})"));
+    }
+    for s in spare.iter().filter(|s| swd(s)) {
+        users.push(format!("spare pin {s}"));
+    }
+    for r in &device.board.resources {
+        let pins: Vec<String> = match &r.kind {
+            ResourceKind::Stepper(s) => {
+                let mut v = vec![
+                    s.step.pin.to_string(),
+                    s.dir.pin.to_string(),
+                    s.enable.pin.to_string(),
+                ];
+                if let Some(d) = &s.driver {
+                    v.extend(d.diag.iter().map(|d| d.pin.to_string()));
+                    v.extend(d.comm_pin.iter().map(ToString::to_string));
+                }
+                v
+            }
+            ResourceKind::Eeprom(d)
+            | ResourceKind::SdCard(d)
+            | ResourceKind::Accelerometer(d)
+            | ResourceKind::Rtd(d) => match &d.bus {
+                DeviceBus::Spi { cs, .. } => vec![cs.to_string()],
+                _ => Vec::new(),
+            },
+            ResourceKind::Header(_) => Vec::new(),
+            k => k.pin().map(ToString::to_string).into_iter().collect(),
+        };
+        for p in pins.iter().filter(|p| swd(p)) {
+            users.push(format!("{} `{}` ({p})", r.kind.node_type(), r.name));
+        }
+    }
+    for b in &device.board.buses {
+        let pins: Vec<String> = match &b.kind {
+            BusKind::Uart { pins, .. } => pins
+                .tx
+                .iter()
+                .chain(pins.rx.iter())
+                .map(ToString::to_string)
+                .collect(),
+            BusKind::Spi {
+                sck, miso, mosi, ..
+            } => vec![sck.to_string(), miso.to_string(), mosi.to_string()],
+            BusKind::I2c { scl, sda, .. } => vec![scl.to_string(), sda.to_string()],
+        };
+        for p in pins.iter().filter(|p| swd(p)) {
+            users.push(format!("{} `{}` ({p})", b.kind.node_type(), b.name));
+        }
+    }
+    users
+}
+
+/// The bxCAN's four interrupt lines on the STM32F103 (TX, RX0, RX1, SCE;
+/// stm32-metapac 21.0.0 `stm32f103re` `Interrupt`, the same numbers on
+/// every F103: TX and RX0 are shared with the USB device, which the F1
+/// image does not enable (USB link: follow-up ksk-pirk, exclusive with
+/// CAN); RM0008 Rev 21,
+/// Table 63 "Vector table for other STM32F10xxx devices", p. 205).
+pub fn stm32f1_bxcan_irqs(periph: &str) -> Option<[&'static str; 4]> {
+    match periph {
+        "CAN" => Some(["USB_HP_CAN1_TX", "USB_LP_CAN1_RX0", "CAN1_RX1", "CAN1_SCE"]),
+        _ => None,
+    }
+}
+
 /// The eddy probe's I2C bus of this build (`KISEKI_EDDY_PROBE`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EddyProbeBus {
@@ -2253,6 +2333,24 @@ mod tests {
             "/../../configs/boards/btt-skr-mini-e3-v3.0.board.kdl"
         );
         Board::load(p).unwrap()
+    }
+
+    /// The Sovol Zero toolhead's board file with `extra` appended (and
+    /// `edit` applied), loaded from a file of its own under the temp dir.
+    fn sovol_toolhead_with(name: &str, edit: (&str, &str), extra: &str) -> Board {
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../configs/boards/sovol-zero-toolhead.board.kdl"
+        );
+        let text = std::fs::read_to_string(p).unwrap().replace(edit.0, edit.1) + extra;
+        let dir = std::env::temp_dir().join(format!("kiseki-tables-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join(format!("{name}.board.kdl"));
+        std::fs::write(&f, text).unwrap();
+        let b = Board::load(&f).unwrap();
+        let _ = std::fs::remove_file(&f);
+        let _ = std::fs::remove_dir(&dir); // fails while another test uses it
+        b
     }
 
     fn octopus_h723() -> Board {
@@ -3321,5 +3419,33 @@ mod tests {
         assert!(step_mirror(&d, &mut r, "PB5,PB8,PB8", &[]).is_err());
         assert!(step_mirror(&d, &mut r, "PB5", &[]).is_err());
         assert!(step_mirror(&d, &mut r, "PB5,PB8", &["PB8"]).is_err());
+    }
+
+    /// Review of ksk-ve3r, finding 2: the JTAG-only pins (PA15, PB3, PB4)
+    /// are released by the F1 image and may carry anything; SWD's PA13 and
+    /// PA14 stay with the debug port and are refused for every use.
+    #[test]
+    fn f1_jtag_pins_are_usable_and_swd_pins_refused() {
+        let jtag = sovol_toolhead_with(
+            "f1-jtag",
+            ("", ""),
+            "stepper \"E\" connector=\"E\" {\n    step \"PB4\"\n    dir \"PB3\"\n    enable \"PA15\" active-low=#true\n}\n\
+             heater \"HE0\" pin=\"PA1\" active-low=#false\n",
+        );
+        let d = jtag.resolve(&DeviceChoices::default()).unwrap();
+        assert!(f1_swd_pin_users(&d, "PC13", &[]).is_empty());
+        assert_eq!(
+            f1_swd_pin_users(&d, "PA13", &["PA14", "PB5"]),
+            ["the status LED (PA13)", "spare pin PA14"]
+        );
+        // A board file without `swd` (so no pin conflict in the board
+        // check) and a heater on SWCLK.
+        let swd = sovol_toolhead_with(
+            "f1-swd",
+            ("    swd swdio=\"PA13\" swclk=\"PA14\"\n", ""),
+            "heater \"HE0\" pin=\"PA14\" active-low=#false\n",
+        );
+        let d = swd.resolve(&DeviceChoices::default()).unwrap();
+        assert_eq!(f1_swd_pin_users(&d, "PC13", &[]), ["heater `HE0` (PA14)"]);
     }
 }

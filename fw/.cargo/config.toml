@@ -12,6 +12,9 @@ runner = "probe-rs run --chip STM32G0B1RE"
 [target.thumbv7em-none-eabihf]
 runner = "probe-rs run --chip STM32H723ZETx"
 
+[target.thumbv7m-none-eabi]
+runner = "probe-rs run --chip STM32F103RE"
+
 # One command per chip family (the board comes from KISEKI_BOARD and the
 # other KISEKI_* variables; build.rs checks that the board's `mcu` fits and
 # names the right command otherwise). The G0 family is the default build:
@@ -30,6 +33,11 @@ run-h7 = "run --release --target thumbv7em-none-eabihf --no-default-features --f
 # 0x0802_0000, whatever its size (fw/README.md "STM32H750").
 build-h750 = "build --release --target thumbv7em-none-eabihf --no-default-features --features stm32h750vb"
 clippy-h750 = "clippy --release --target thumbv7em-none-eabihf --no-default-features --features stm32h750vb"
+# STM32F103 (Sovol Zero toolhead, assumed an F103xE with 512 KiB: the
+# standing `release` profile).
+build-f1 = "build --release --target thumbv7m-none-eabi --no-default-features --features stm32f103re"
+clippy-f1 = "clippy --release --target thumbv7m-none-eabi --no-default-features --features stm32f103re"
+run-f1 = "run --release --target thumbv7m-none-eabi --no-default-features --features stm32f103re"
 
 # RP-series boards (kiseki-fw-rp; RP2040: thumbv6m like the G0, the
 # workspace's default target). KISEKI_BOARD names the board (default

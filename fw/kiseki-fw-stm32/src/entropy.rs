@@ -19,6 +19,17 @@
 //! 3. The device-tick counter (TIM2) after each ADC conversion, and the
 //!    UID (distinguishes non-clones only; never the sole input).
 //!
+//! **STM32F103** (`chip_family = "f1"`): sources 1 and 3 only. The ADC's
+//! internal channels are 16 (temperature) and 17 (VREFINT), read through
+//! `chip::Thermistors::convert` at the thermistors' sample time (239.5 ADC
+//! clocks: less noise per sample than 1.5, same mixing); the device tick is
+//! read after each. Source 2 is not built for the F1: the LSI reaches a
+//! timer input only on TIM5 channel 4 (AFIO_MAPR TIM5CH4_IREMAP; RM0008
+//! Rev 21, section 7.2.5 "LSI clock", "LSI calibration", p. 97), on the
+//! high-density parts only (the assumed F103xE has it, but that route is
+//! not built), so it is skipped and the nonce's entropy is lower; the
+//! hardware test of the nonce covers it.
+//!
 //! **Not used: uninitialised RAM.** cortex-m-rt zeroes `.bss` and copies
 //! `.data` before `main`, and reading RAM outside a Rust object needs a raw
 //! pointer (`unsafe`), which this crate forbids. So the power-on RAM
@@ -44,17 +55,39 @@
 //! (error frames, framing loss, supervision faults) rather than running
 //! quietly. That is a likely symptom, not a guaranteed detection.
 
+#[cfg(not(chip_family = "f1"))]
 use embassy_stm32::adc::{Adc, SampleTime};
+#[cfg(not(chip_family = "f1"))]
 use embassy_stm32::pac;
+#[cfg(not(chip_family = "f1"))]
 use embassy_stm32::peripherals::ADC1;
 use kiseki_fw_support::entropy::Entropy;
 
 /// LSI capture samples.
+#[cfg(not(chip_family = "f1"))]
 const LSI_SAMPLES: usize = 64;
 /// ADC samples per internal channel.
 const ADC_SAMPLES: usize = 64;
 
+/// Gather the nonce (F1: ADC noise and the tick only; about 3 ms).
+#[cfg(chip_family = "f1")]
+pub fn nonce(adc: &mut crate::chip::Thermistors, uid: &[u8]) -> (u32, u32) {
+    let mut e = Entropy::new();
+    e.add_bytes(uid);
+    for _ in 0..ADC_SAMPLES {
+        e.add(u32::from(
+            adc.convert(crate::chip::ADC_TEMPERATURE).unwrap_or(0),
+        ));
+        e.add(crate::hal::TickTimer::now_raw());
+        e.add(u32::from(
+            adc.convert(crate::chip::ADC_VREFINT).unwrap_or(0),
+        ));
+    }
+    (e.finish(), 0)
+}
+
 /// Gather the nonce (about 3 ms at boot).
+#[cfg(not(chip_family = "f1"))]
 pub fn nonce(adc: &mut Adc<'_, ADC1>, uid: &[u8]) -> (u32, u32) {
     let mut e = Entropy::new();
     e.add_bytes(uid);
@@ -74,6 +107,7 @@ pub fn nonce(adc: &mut Adc<'_, ADC1>, uid: &[u8]) -> (u32, u32) {
 }
 
 /// TIM16 channel 1 captures of LSI edges; returns how many were taken.
+#[cfg(not(chip_family = "f1"))]
 fn lsi_jitter(e: &mut Entropy) -> u32 {
     pac::RCC.csr().modify(|w| w.set_lsion(true));
     // LSI start-up is at most a few hundred microseconds (datasheet

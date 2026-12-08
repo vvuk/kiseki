@@ -38,6 +38,46 @@ pub const fn katapult_slot_addr(origin: u32, len: u32) -> Option<u32> {
     }
 }
 
+/// A Katapult image's RAM: the region the application links into and the
+/// request slot, for a part with `part_len` bytes of RAM at `origin` whose
+/// Katapult build was configured with `katapult_len` bytes there (the slot
+/// is the last 8 bytes of Katapult's RAM, `docs/katapult-interface.md`).
+/// Returns `(ram_origin, ram_len, slot)`.
+///
+/// * Katapult sized for the whole RAM (every chip so far): the RAM less
+///   its last 8 bytes, the slot above it.
+/// * Katapult sized for less (its STM32F103 build: 20 KiB on every F103
+///   but the x6, while an F103xE has 64): the larger of the two parts the
+///   slot splits RAM into: below the slot, or from the end of Katapult's
+///   RAM to the end of the part. The other part is unused.
+///
+/// `None` if Katapult's RAM is larger than the part's, too small for the
+/// slot, or an address would overflow.
+pub const fn katapult_layout(
+    origin: u32,
+    part_len: u32,
+    katapult_len: u32,
+) -> Option<(u32, u32, u32)> {
+    if katapult_len > part_len {
+        return None;
+    }
+    let Some(slot) = katapult_slot_addr(origin, katapult_len) else {
+        return None;
+    };
+    // Neither saturates: `slot` exists, so katapult_len >= 8, and
+    // katapult_len <= part_len.
+    let below = katapult_len.saturating_sub(KATAPULT_SLOT_BYTES);
+    let above = part_len.saturating_sub(katapult_len);
+    if above > below {
+        match slot.checked_add(KATAPULT_SLOT_BYTES) {
+            Some(start) => Some((start, above, slot)),
+            None => None,
+        }
+    } else {
+        Some((origin, below, slot))
+    }
+}
+
 /// What a control-line change means.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LineEvent {
@@ -97,6 +137,42 @@ mod tests {
         );
         assert_eq!(katapult_slot_addr(0x2000_0000, 4), None);
         assert_eq!(katapult_slot_addr(u32::MAX - 3, 16), None);
+    }
+
+    #[test]
+    fn katapult_for_the_whole_ram_puts_the_slot_at_its_end() {
+        // STM32G0B1: unchanged from the slot rule above.
+        assert_eq!(
+            katapult_layout(0x2000_0000, 144 * 1024, 144 * 1024),
+            Some((0x2000_0000, 144 * 1024 - 8, 0x2002_3FF8))
+        );
+    }
+
+    #[test]
+    fn a_smaller_katapult_ram_leaves_the_larger_part_to_the_application() {
+        // STM32F103xE (64 KiB) with Katapult's F103 build (20 KiB): the
+        // slot at 0x2000_4FF8, the application in the 44 KiB above it.
+        assert_eq!(
+            katapult_layout(0x2000_0000, 64 * 1024, 20 * 1024),
+            Some((0x2000_5000, 44 * 1024, 0x2000_4FF8))
+        );
+        // The same Katapult on a 20 KiB part (F103C8/CB): the old layout.
+        assert_eq!(
+            katapult_layout(0x2000_0000, 20 * 1024, 20 * 1024),
+            Some((0x2000_0000, 20 * 1024 - 8, 0x2000_4FF8))
+        );
+        // A small part above a large Katapult RAM: below wins.
+        assert_eq!(
+            katapult_layout(0x2000_0000, 24 * 1024, 20 * 1024),
+            Some((0x2000_0000, 20 * 1024 - 8, 0x2000_4FF8))
+        );
+    }
+
+    #[test]
+    fn impossible_katapult_layouts_are_refused() {
+        assert_eq!(katapult_layout(0x2000_0000, 20 * 1024, 64 * 1024), None);
+        assert_eq!(katapult_layout(0x2000_0000, 1024, 4), None);
+        assert_eq!(katapult_layout(u32::MAX - 15, 16, 16), None);
     }
 
     #[test]

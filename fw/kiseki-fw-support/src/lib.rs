@@ -74,6 +74,7 @@ pub mod adxl345;
 pub mod adxl345_task;
 pub mod boot;
 pub mod boot_check;
+pub mod can_rx;
 pub mod can_timing;
 #[cfg(feature = "build")]
 pub mod chip;

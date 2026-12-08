@@ -17,6 +17,8 @@ pub enum ChipFamily {
     G0,
     /// STM32H723 and STM32H750 (Cortex-M7): `kiseki-fw-stm32`.
     H7,
+    /// STM32F103 (Cortex-M3): `kiseki-fw-stm32`.
+    F1,
     /// RP2040 (dual Cortex-M0+): `kiseki-fw-rp`.
     Rp2040,
 }
@@ -30,6 +32,8 @@ impl ChipFamily {
             Some(ChipFamily::G0)
         } else if c.starts_with("STM32H723") || c.starts_with("STM32H750") {
             Some(ChipFamily::H7)
+        } else if c.starts_with("STM32F103") {
+            Some(ChipFamily::F1)
         } else if c == "RP2040" {
             Some(ChipFamily::Rp2040)
         } else {
@@ -42,6 +46,7 @@ impl ChipFamily {
         match self {
             ChipFamily::G0 => "g0",
             ChipFamily::H7 => "h7",
+            ChipFamily::F1 => "f1",
             ChipFamily::Rp2040 => "rp2040",
         }
     }
@@ -57,11 +62,14 @@ impl ChipFamily {
     /// (96 bits)", p. 1368: base 0x1FFF 7590. STM32H723: RM0468 Rev 3,
     /// section 66.1 "Unique device ID register (96 bits)", p. 3315: base
     /// 0x1FF1 E800. STM32H750: RM0433 Rev 9, section 61.1 "Unique device
-    /// ID register (96 bits)", p. 3276: the same base.
+    /// ID register (96 bits)", p. 3276: the same base. STM32F103: RM0008
+    /// Rev 21, section 30.2 "Unique device ID register (96 bits)", p. 1077:
+    /// base 0x1FFF F7E8.
     pub fn uid_address(self) -> Option<u32> {
         match self {
             ChipFamily::G0 => Some(0x1FFF_7590),
             ChipFamily::H7 => Some(0x1FF1_E800),
+            ChipFamily::F1 => Some(0x1FFF_F7E8),
             // The RP2040 has no unique id in its memory map (its firmware
             // reports the flash chip's, read by a flash command): no probe
             // read, so the flash step cannot check the identity.
@@ -72,7 +80,7 @@ impl ChipFamily {
     /// The firmware crate that builds the family.
     pub fn crate_name(self) -> &'static str {
         match self {
-            ChipFamily::G0 | ChipFamily::H7 => "kiseki-fw-stm32",
+            ChipFamily::G0 | ChipFamily::H7 | ChipFamily::F1 => "kiseki-fw-stm32",
             ChipFamily::Rp2040 => "kiseki-fw-rp",
         }
     }
@@ -82,6 +90,7 @@ impl ChipFamily {
         match self {
             ChipFamily::G0 | ChipFamily::Rp2040 => "thumbv6m-none-eabi",
             ChipFamily::H7 => "thumbv7em-none-eabihf",
+            ChipFamily::F1 => "thumbv7m-none-eabi",
         }
     }
 
@@ -91,6 +100,7 @@ impl ChipFamily {
         match self {
             ChipFamily::G0 => "cargo build --release",
             ChipFamily::H7 => "cargo build-h7",
+            ChipFamily::F1 => "cargo build-f1",
             ChipFamily::Rp2040 => "cargo build-rp",
         }
     }
@@ -117,6 +127,10 @@ pub fn can_bridge_refusal(chip: &str) -> Option<String> {
         )),
         Some(ChipFamily::G0) => Some(format!(
             "the USB-to-CAN bridge is built for the STM32H723 only ({chip} is an STM32G0; \
+             docs/can-bridge-proposal.md)"
+        )),
+        Some(ChipFamily::F1) => Some(format!(
+            "the USB-to-CAN bridge is built for the STM32H723 only ({chip} is an STM32F1; \
              docs/can-bridge-proposal.md)"
         )),
         Some(ChipFamily::Rp2040) => {
@@ -245,6 +259,17 @@ pub const BUILD_TARGETS: &[BuildTarget] = &[
         chip: "STM32H750VB",
         family: ChipFamily::H7,
         feature: "stm32h750vb",
+        profile: ProfileRule::SmallAtMost128Kib,
+    },
+    // STM32F103RE (512 KiB flash, 64 KiB RAM): the Sovol Zero toolhead,
+    // assumed an F103xE (user decision 2026-12-08), unverified until its
+    // part is read (hwtest 333, ksk-1r0z); RE is the smallest package of
+    // the xE parts (LQFP64). A `flash-kib` of 128 or less gets the size
+    // profile, as build.rs expects for any board of 128 KiB or less.
+    BuildTarget {
+        chip: "STM32F103RE",
+        family: ChipFamily::F1,
+        feature: "stm32f103re",
         profile: ProfileRule::SmallAtMost128Kib,
     },
     BuildTarget {

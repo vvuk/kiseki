@@ -40,9 +40,12 @@
 
 use crate::board;
 use embassy_stm32::Peri;
-use embassy_stm32::gpio::{Flex, Input, Level, Output, Pin, Pull, Speed};
+use embassy_stm32::gpio::{Flex, Input, Level, Output, Pin, Pull};
+#[cfg(not(chip_family = "f1"))]
 use embassy_stm32::peripherals::TIM2;
+#[cfg(not(chip_family = "f1"))]
 use embassy_stm32::time::Hertz;
+#[cfg(not(chip_family = "f1"))]
 use embassy_stm32::timer::low_level::Timer;
 use kiseki_fw_core::{Clock, DeviceIdentity, Pins, Sensors, StepOutput, Thermal};
 use kiseki_fw_support::step::{self, StepIo, StepPin, StepTiming};
@@ -59,11 +62,19 @@ pub const TICK_HZ: u32 = 8_000_000;
 
 /// Free-running device tick counter on TIM2 (32-bit, up-counting, no
 /// interrupts). TIM2 is used for nothing else; Embassy's time driver is on
-/// TIM4 (G0B1) or TIM3 (H723), chosen by the chip feature.
+/// TIM4 (G0B1) or TIM3 (H723), chosen by the chip feature. The F103 has
+/// no 32-bit timer: its tick is the chip module's cascaded TIM2/TIM3 pair
+/// (`chip/f1.rs`), with the same interface.
+#[cfg(chip_family = "f1")]
+pub use crate::chip::TickTimer;
+
+/// See the F1's: TIM2 as one 32-bit counter.
+#[cfg(not(chip_family = "f1"))]
 pub struct TickTimer {
     tim: Timer<'static, TIM2>,
 }
 
+#[cfg(not(chip_family = "f1"))]
 impl TickTimer {
     /// Configure and start TIM2 at [`TICK_HZ`]; the counter starts at 0.
     pub fn new(tim2: Peri<'static, TIM2>) -> Self {
@@ -154,7 +165,11 @@ impl OutPin {
     pub fn new(pin: Peri<'static, impl Pin>, active_low: bool) -> Self {
         let raw = RawPin::of(&pin, active_low);
         Self {
-            out: Output::new(pin, lvl(step::level(false, active_low)), Speed::High),
+            out: Output::new(
+                pin,
+                lvl(step::level(false, active_low)),
+                crate::chip::OUT_SPEED,
+            ),
             active_low,
             raw,
         }
@@ -212,6 +227,7 @@ pub struct InputSlot {
 
 impl InputSlot {
     /// A usable slot, released.
+    #[allow(dead_code)] // boards without inputs (the Sovol Zero toolhead file so far)
     pub fn new(pin: Peri<'static, impl Pin>) -> Self {
         let raw = RawPin::of(&pin, false);
         let mut f = Flex::new(pin);
@@ -391,15 +407,10 @@ pub(crate) use pwm_timer;
 /// output would drive it inactive.
 #[allow(dead_code)] // boards without a hardware-PWM output (EBB36)
 pub fn pin_to_timer(port: u8, n: u8, af: u8) {
-    use embassy_stm32::pac::gpio::vals::Moder;
     let Some(g) = crate::chip::gpio_block(port) else {
         return;
     };
-    let n = usize::from(n);
-    if n < 16 {
-        g.afr(n / 8).modify(|w| w.set_afr(n % 8, af));
-        g.moder().modify(|w| w.set_moder(n, Moder::ALTERNATE));
-    }
+    crate::chip::pin_alternate(g, usize::from(n), af);
 }
 
 /// A hardware-PWM output pin from the timer back to a GPIO output (terminal
@@ -408,14 +419,10 @@ pub fn pin_to_timer(port: u8, n: u8, af: u8) {
 #[allow(dead_code)] // boards without a hardware-PWM output (EBB36)
 #[inline(always)]
 pub fn pin_to_output(port: u8, n: u8) {
-    use embassy_stm32::pac::gpio::vals::Moder;
     let Some(g) = crate::chip::gpio_block(port) else {
         return;
     };
-    let n = usize::from(n);
-    if n < 16 {
-        g.moder().modify(|w| w.set_moder(n, Moder::OUTPUT));
-    }
+    crate::chip::pin_output(g, usize::from(n));
 }
 
 /// Bench boot-stage marker (`KISEKI_BOOT_MARKER`, test images): drive the
@@ -423,13 +430,11 @@ pub fn pin_to_output(port: u8, n: u8) {
 /// works from the first statement of `main`). Stages in `main.rs`.
 #[cfg(boot_marker)]
 pub fn boot_marker(high: bool) {
-    use embassy_stm32::pac::gpio::vals::Moder;
     crate::chip::enable_gpio_clocks();
     let (port, n) = board::BOOT_MARKER;
     write_level(port, n, high);
     if let Some(g) = crate::chip::gpio_block(port) {
-        g.moder()
-            .modify(|w| w.set_moder(usize::from(n), Moder::OUTPUT));
+        crate::chip::pin_output(g, usize::from(n));
     }
 }
 
@@ -466,7 +471,6 @@ fn write_level(port: u8, n: u8, high: bool) {
 /// enables the GPIO clocks again (no port reset, `gpio-init-analog` is
 /// off), and every later `Output::new` drives the same inactive level.
 pub fn safe_outputs_early() {
-    use embassy_stm32::pac::gpio::vals::Moder;
     crate::chip::enable_gpio_clocks();
     // Includes `hw_pwm_safe`: the PWM timers' clocks are still off here
     // (enabled by `hw_pwm_init!` after `embassy_stm32::init`), so those
@@ -477,10 +481,7 @@ pub fn safe_outputs_early() {
         let Some(gpio) = crate::chip::gpio_block(port) else {
             continue;
         };
-        let n = usize::from(n);
-        if n < 16 {
-            gpio.moder().modify(|w| w.set_moder(n, Moder::OUTPUT));
-        }
+        crate::chip::pin_output(gpio, usize::from(n));
     }
 }
 
@@ -489,7 +490,6 @@ pub fn safe_outputs_early() {
 /// build.rs checked that nothing else uses them).
 #[cfg(step_mirror)]
 fn mirror_init() {
-    use embassy_stm32::pac::gpio::vals::{Moder, Ospeedr};
     let (mp, mn) = board::MIRROR_MARKER;
     let step_port = board::STEP_PORTS.first().copied().unwrap_or(0);
     let pins =
@@ -498,9 +498,8 @@ fn mirror_init() {
         write_level(port, n, false);
         if let Some(g) = crate::chip::gpio_block(port) {
             let n = usize::from(n);
-            g.ospeedr()
-                .modify(|w| w.set_ospeedr(n, Ospeedr::HIGH_SPEED));
-            g.moder().modify(|w| w.set_moder(n, Moder::OUTPUT));
+            crate::chip::pin_high_speed(g, n);
+            crate::chip::pin_output(g, n);
         }
     }
 }
@@ -1196,9 +1195,9 @@ impl BoardHal {
             );
             kiseki_fw_support::tick_grid::systick_trigger(
                 now,
-                crate::motion::SYSTICK_RELOAD,
+                crate::motion::systick_reload(),
                 cur,
-                crate::motion::SYSCLK_HZ / TICK_HZ,
+                crate::motion::sysclk_hz() / TICK_HZ,
             )
         });
         if p.late > 0 {
@@ -1743,6 +1742,8 @@ impl Thermal for BoardHal {
     /// is the normal one minus one GPIO store. fw-core also refuses every
     /// heater request (`Config::bench`), so the duty is 0 anyway.
     #[cfg(feature = "bench-stream")]
+    // A board without heaters or PWM outputs has a count of 0.
+    #[allow(clippy::absurd_extreme_comparisons)]
     fn set_heater(&mut self, heater: u8, on: bool) {
         if usize::from(heater) < board::HEATER_COUNT
             && let Some(p) = self.held.get_mut(usize::from(heater))
@@ -1752,6 +1753,8 @@ impl Thermal for BoardHal {
         }
     }
     #[cfg(not(feature = "bench-stream"))]
+    // A board without heaters or PWM outputs has a count of 0.
+    #[allow(clippy::absurd_extreme_comparisons)]
     fn set_heater(&mut self, heater: u8, on: bool) {
         if usize::from(heater) < board::HEATER_COUNT
             && let Some(p) = self.held.get_mut(usize::from(heater))
@@ -1764,6 +1767,8 @@ impl Thermal for BoardHal {
     }
     /// `bench-stream`: no pin write (as `set_heater`).
     #[cfg(feature = "bench-stream")]
+    // A board without heaters or PWM outputs has a count of 0.
+    #[allow(clippy::absurd_extreme_comparisons)]
     fn set_pwm_output(&mut self, output: u8, on: bool) {
         if usize::from(output) < board::PWM_OUTPUT_COUNT
             && let Some(p) = self.held.get_mut(board::HEATER_COUNT + usize::from(output))
@@ -1773,6 +1778,8 @@ impl Thermal for BoardHal {
         }
     }
     #[cfg(not(feature = "bench-stream"))]
+    // A board without heaters or PWM outputs has a count of 0.
+    #[allow(clippy::absurd_extreme_comparisons)]
     fn set_pwm_output(&mut self, output: u8, on: bool) {
         if usize::from(output) < board::PWM_OUTPUT_COUNT
             && let Some(p) = self.held.get_mut(board::HEATER_COUNT + usize::from(output))
@@ -2129,6 +2136,8 @@ impl Thermal for BoardLink {
     }
     /// Off: one BSRR write (atomic against the motion half's writes of the
     /// same pin); on: ignored (never asked by the link core).
+    // A board without heaters or PWM outputs has a count of 0.
+    #[allow(clippy::absurd_extreme_comparisons)]
     fn set_heater(&mut self, heater: u8, on: bool) {
         if !on && let Some(Some(p)) = self.heaters.get(usize::from(heater)) {
             p.set(false);

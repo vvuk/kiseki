@@ -57,12 +57,14 @@ pub const SYSCLK_HZ: u32 = crate::chip::SYSCLK_HZ;
 /// decision 2026-11-30, replacing 20 kHz so that four motors fit, hardware
 /// test #73). G0 timed (`KISEKI_STEP_OUTPUT=timed`): 5 kHz
 /// (`step_interval::G0_TIMED_PERIOD`; user decision 2026-11-30;
-/// `docs/step-timing-proposal.md` section 4). H723: 20 kHz. The
+/// `docs/step-timing-proposal.md` section 4). F103 burst: 10 kHz, the
+/// G0's (unmeasured on the F103; hardware test beans of ksk-ve3r). H723:
+/// 20 kHz. The
 /// housekeeping rotation's rates follow the motion tick.
-#[cfg(all(chip_family = "g0", not(step_timed)))]
+#[cfg(all(any(chip_family = "g0", chip_family = "f1"), not(step_timed)))]
 pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step::G0_BURST_PERIOD;
 /// Motion tick rate (H723 burst: 20 kHz).
-#[cfg(all(not(chip_family = "g0"), not(step_timed)))]
+#[cfg(all(not(any(chip_family = "g0", chip_family = "f1")), not(step_timed)))]
 pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step::H7_BURST_PERIOD;
 /// Motion tick rate (timed step output: 5 kHz).
 #[cfg(step_timed)]
@@ -72,15 +74,37 @@ pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step_interval::G0_TIMED_
 /// 800, G0 timed 1600, H723 400).
 pub const MOTION_TICK_TICKS: u32 = TICK_HZ / MOTION_HZ;
 
-#[cfg(all(chip_family = "g0", not(step_timed)))]
+#[cfg(all(any(chip_family = "g0", chip_family = "f1"), not(step_timed)))]
 const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step::G0_BURST_PERIOD);
-#[cfg(all(not(chip_family = "g0"), not(step_timed)))]
+#[cfg(all(not(any(chip_family = "g0", chip_family = "f1")), not(step_timed)))]
 const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step::H7_BURST_PERIOD);
 #[cfg(step_timed)]
 const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step_interval::G0_TIMED_PERIOD);
 
-/// SysTick reload for [`MOTION_HZ`] (period = reload + 1 core cycles).
+/// SysTick reload for [`MOTION_HZ`] (period = reload + 1 core cycles) at
+/// [`SYSCLK_HZ`]; the reload the image uses is [`systick_reload`].
 pub const SYSTICK_RELOAD: u32 = SYSCLK_HZ / MOTION_HZ - 1;
+
+/// The core clock now: [`SYSCLK_HZ`], except on an F1 that runs its
+/// crystal-free fallback tree (`chip::sysclk_hz`, 64 MHz).
+#[inline(always)]
+pub fn sysclk_hz() -> u32 {
+    #[cfg(chip_family = "f1")]
+    {
+        crate::chip::sysclk_hz()
+    }
+    #[cfg(not(chip_family = "f1"))]
+    {
+        SYSCLK_HZ
+    }
+}
+
+/// SysTick reload for [`MOTION_HZ`] at the core clock the image runs at
+/// ([`SYSTICK_RELOAD`] except on the F1's fallback tree).
+#[inline(always)]
+pub fn systick_reload() -> u32 {
+    sysclk_hz() / MOTION_HZ - 1
+}
 
 const _: () = {
     assert!(TICK_HZ.is_multiple_of(MOTION_HZ) && SYSCLK_HZ.is_multiple_of(MOTION_HZ));
@@ -351,7 +375,7 @@ pub fn install(
     #[cfg(step_timed)]
     crate::step_events::start();
     syst.set_clock_source(SystClkSource::Core);
-    syst.set_reload(SYSTICK_RELOAD);
+    syst.set_reload(systick_reload());
     syst.clear_current();
     syst.enable_interrupt();
     syst.enable_counter();

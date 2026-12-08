@@ -4,7 +4,7 @@
 
 #![allow(clippy::arithmetic_side_effects)] // bounded: clock <= u32, quanta <= 25
 //! Classic CAN nominal bit timing for the STM32 FDCAN (run in classic
-//! mode: no FD frames, no bit-rate switching).
+//! mode: no FD frames, no bit-rate switching) and the bxCAN.
 //!
 //! Register facts (RM0444, FDCAN "Nominal bit timing and prescaler
 //! register (FDCAN_NBTP)"): one bit is `1 + TSEG1 + TSEG2` time quanta
@@ -33,6 +33,19 @@
 //! | 125 kbit/s | 4 | 1+13+2 = 16 | 87.5 % | 2 | 4854 ppm |
 //!
 //! A crystal (tens of ppm) is far inside every one of these.
+//!
+//! **bxCAN** ([`nominal_bxcan`]; STM32F1, RM0008 Rev 21, section 24.7.7
+//! "Bit timing", p. 670, and "CAN bit timing register (CAN_BTR)", p. 683):
+//! the same bit layout (sync, BS1 = TSEG1, BS2 = TSEG2), but narrower
+//! fields: BRP 1..=1024, TS1 1..=16, TS2 1..=8, SJW 1..=4. The same policy
+//! picks the smallest prescaler whose segments fit those fields, and SJW
+//! is TSEG2 capped at 4. From the F103's 36 MHz APB1 clock (its 72 MHz
+//! tree) and from the 32 MHz of its crystal-free fallback tree:
+//!
+//! | clock | rate | prescaler | quanta (sync+TSEG1+TSEG2) | SP | SJW | tolerance |
+//! |---|---|---|---|---|---|---|
+//! | 36 MHz | 1 Mbit/s | 2 | 1+12+5 = 18 | 72.2 % | 4 | 10917 ppm |
+//! | 32 MHz | 1 Mbit/s | 2 | 1+11+4 = 16 | 75 % | 4 | 9803 ppm |
 //!
 //! Oscillator tolerance (ISO 11898-1 conditions, as in Bosch's "The
 //! Configuration of the CAN Bit Timing"): each node's clock may deviate by
@@ -123,8 +136,53 @@ pub const fn target_sample_point(bitrate: u32) -> u32 {
     }
 }
 
-/// The timing for `bitrate` from a kernel clock of `clock_hz`.
+/// Field limits of a CAN controller's bit timing register, in quanta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Largest prescaler.
+    pub prescaler: u32,
+    /// Largest TSEG1.
+    pub seg1: u32,
+    /// Largest TSEG2.
+    pub seg2: u32,
+    /// Largest SJW.
+    pub sjw: u32,
+}
+
+/// The FDCAN's nominal timing fields (RM0444, FDCAN_NBTP).
+pub const FDCAN: Limits = Limits {
+    prescaler: 512,
+    seg1: 256,
+    seg2: 128,
+    sjw: 128,
+};
+
+/// The bxCAN's (RM0008 Rev 21, CAN_BTR, p. 683).
+pub const BXCAN: Limits = Limits {
+    prescaler: 1024,
+    seg1: 16,
+    seg2: 8,
+    sjw: 4,
+};
+
+/// The FDCAN timing for `bitrate` from a kernel clock of `clock_hz`.
 pub const fn nominal(clock_hz: u32, bitrate: u32) -> Result<BitTiming, TimingError> {
+    nominal_with(clock_hz, bitrate, FDCAN)
+}
+
+/// The bxCAN timing for `bitrate` from its APB clock `clock_hz`.
+pub const fn nominal_bxcan(clock_hz: u32, bitrate: u32) -> Result<BitTiming, TimingError> {
+    nominal_with(clock_hz, bitrate, BXCAN)
+}
+
+/// The timing for `bitrate` from a kernel clock of `clock_hz` within the
+/// controller's `limits`: the smallest prescaler whose quanta per bit are
+/// 8..=25 and whose segments fit.
+pub const fn nominal_with(
+    clock_hz: u32,
+    bitrate: u32,
+    limits: Limits,
+) -> Result<BitTiming, TimingError> {
     if bitrate == 0 || bitrate > 1_000_000 {
         return Err(TimingError::OutOfRange);
     }
@@ -133,7 +191,7 @@ pub const fn nominal(clock_hz: u32, bitrate: u32) -> Result<BitTiming, TimingErr
     }
     let per_bit = clock_hz / bitrate;
     let mut p: u32 = 1;
-    while p <= 512 {
+    while p <= limits.prescaler {
         if per_bit.is_multiple_of(p) {
             let n = per_bit / p;
             if n >= MIN_QUANTA && n <= MAX_QUANTA {
@@ -157,12 +215,15 @@ pub const fn nominal(clock_hz: u32, bitrate: u32) -> Result<BitTiming, TimingErr
                 // before = 1 + seg1; seg2 >= 1.
                 let seg1 = before - 1;
                 let seg2 = n - before;
-                return Ok(BitTiming {
-                    prescaler: p as u16,
-                    seg1: seg1 as u16,
-                    seg2: seg2 as u16,
-                    sjw: seg2 as u16,
-                });
+                if seg1 <= limits.seg1 && seg2 <= limits.seg2 {
+                    let sjw = if seg2 < limits.sjw { seg2 } else { limits.sjw };
+                    return Ok(BitTiming {
+                        prescaler: p as u16,
+                        seg1: seg1 as u16,
+                        seg2: seg2 as u16,
+                        sjw: sjw as u16,
+                    });
+                }
             }
         }
         p += 1;
@@ -238,5 +299,54 @@ mod tests {
         // 64 MHz PCLK at 1 Mbit/s: prescaler 4, 16 quanta.
         let t = nominal(64_000_000, 1_000_000).unwrap();
         assert_eq!((t.prescaler, t.quanta()), (4, 16));
+    }
+
+    #[test]
+    fn fdcan_results_unchanged_by_the_limits() {
+        // The 8 MHz table of the module docs, through `nominal_with`.
+        for rate in [1_000_000u32, 500_000, 250_000, 125_000] {
+            assert_eq!(
+                nominal(8_000_000, rate),
+                nominal_with(8_000_000, rate, FDCAN)
+            );
+        }
+    }
+
+    #[test]
+    fn bxcan_f103_clocks() {
+        // 36 MHz APB1 (72 MHz tree), 1 Mbit/s: 18 quanta, SJW capped at 4.
+        let t = nominal_bxcan(36_000_000, 1_000_000).unwrap();
+        assert_eq!((t.prescaler, t.seg1, t.seg2, t.sjw), (2, 12, 5, 4));
+        assert_eq!(t.sample_point_permille(), 722);
+        assert_eq!(t.tolerance_ppm(), 10917);
+        assert_eq!(t.bitrate(36_000_000), 1_000_000);
+        // 32 MHz (the fallback tree), 1 Mbit/s: 16 quanta.
+        let t = nominal_bxcan(32_000_000, 1_000_000).unwrap();
+        assert_eq!((t.prescaler, t.seg1, t.seg2, t.sjw), (2, 11, 4, 4));
+        assert_eq!(t.sample_point_permille(), 750);
+        assert_eq!(t.tolerance_ppm(), 9803);
+        // 500 kbit/s from 36 MHz: 24 quanta at prescaler 3 would need
+        // TSEG1 20 (> 16); prescaler 4 gives 18 quanta.
+        let t = nominal_bxcan(36_000_000, 500_000).unwrap();
+        assert_eq!((t.prescaler, t.quanta()), (4, 18));
+        assert!(t.seg1 <= 16 && t.seg2 <= 8 && t.sjw <= 4);
+    }
+
+    #[test]
+    fn bxcan_results_fit_the_register() {
+        for clock in [8_000_000u32, 32_000_000, 36_000_000, 42_000_000, 45_000_000] {
+            for rate in [
+                10_000u32, 20_000, 50_000, 100_000, 125_000, 250_000, 500_000, 800_000, 1_000_000,
+            ] {
+                if let Ok(t) = nominal_bxcan(clock, rate) {
+                    assert_eq!(t.bitrate(clock), rate);
+                    assert_eq!(t.bitrate(clock) * t.prescaler as u32 * t.quanta(), clock);
+                    assert!(t.prescaler >= 1 && t.prescaler <= 1024);
+                    assert!((1..=16).contains(&t.seg1), "{clock} {rate}: {t:?}");
+                    assert!((1..=8).contains(&t.seg2), "{clock} {rate}: {t:?}");
+                    assert!((1..=4).contains(&t.sjw) && t.sjw <= t.seg2);
+                }
+            }
+        }
     }
 }

@@ -78,7 +78,7 @@ fn main() {
     // Chip family (kiseki_fw_support::chip): the code in src/chip/<family>.rs.
     let Some(family) = Family::of_chip(&mcu.chip) else {
         fail(format!(
-            "board {}: mcu \"{}\" is not a chip family this crate supports (STM32G0B1, STM32H723, STM32H750; F4 is bean ksk-rm47)",
+            "board {}: mcu \"{}\" is not a chip family this crate supports (STM32G0B1, STM32H723, STM32H750, STM32F103; F4 is bean ksk-rm47)",
             board.id, mcu.chip
         ))
     };
@@ -87,7 +87,7 @@ fn main() {
     // below (kiseki_fw_support::chip::can_bridge_link).
     kiseki_fw_support::chip::can_bridge_refusal(&mcu.chip, opts.get(OptionKey::CanBridge))
         .unwrap_or_else(|e| fail(e));
-    println!("cargo::rustc-check-cfg=cfg(chip_family, values(\"g0\", \"h7\"))");
+    println!("cargo::rustc-check-cfg=cfg(chip_family, values(\"g0\", \"h7\", \"f1\"))");
     println!("cargo::rustc-cfg=chip_family=\"{}\"", family.name());
     // The H7 part (`chip/h7.rs` differs per part in a few places).
     println!("cargo::rustc-check-cfg=cfg(h7_part, values(\"h723\", \"h750\"))");
@@ -145,13 +145,13 @@ fn main() {
         )),
     }
 
-    check_opt_level(&opts, &board.id, mcu.flash_kib);
+    check_opt_level(&opts, &board.id, mcu.flash_kib, family);
     // `build-small` is the G0's alias (thumbv6m); no fw/ alias builds a
-    // small H7 board (none exists), `cargo build-fw` resolves it.
+    // small H7 or F1 board (none exists), `cargo build-fw` resolves it.
     let command = if mcu.flash_kib <= SMALL_FLASH_KIB && family.name() == "g0" {
         "cargo build-small"
     } else if mcu.flash_kib <= SMALL_FLASH_KIB {
-        "cargo build-fw <board> --board (no fw/ alias for a small H7)"
+        "cargo build-fw <board> --board (no fw/ alias for a small H7 or F1)"
     } else {
         build_command
     };
@@ -184,15 +184,24 @@ fn main() {
     // by its symbol name, so no `#[link_section]` and no `unsafe`), and RAM
     // (and so the stack) ends below them. The ASSERTs fail the link if the
     // static is not placed exactly there.
+    // Katapult's own RAM size may be smaller than the part's (its F103
+    // build: 20 KiB on an F103xE's 64); the slot is at the end of Katapult's
+    // RAM and the image takes the larger side of it
+    // (kiseki_fw_support::boot::katapult_layout).
     let katapult = matches!(&mcu.bootloader, Bootloader::Kind { kind, .. } if kind == "katapult");
     let ram_len = ram_kib * 1024;
-    let (ram_len, bootreq) = if katapult {
-        let Some(slot) = kiseki_fw_support::boot::katapult_slot_addr(ram_origin, ram_len) else {
+    let (ram_origin, ram_len, bootreq) = if katapult {
+        let kat_len =
+            kiseki_fw_support::chip::katapult_ram_kib(&mcu.chip).unwrap_or(ram_kib) * 1024;
+        let Some((origin, len, slot)) =
+            kiseki_fw_support::boot::katapult_layout(ram_origin, ram_len, kat_len)
+        else {
             fail("RAM too small for the Katapult request slot")
         };
         let n = kiseki_fw_support::boot::KATAPULT_SLOT_BYTES;
         (
-            ram_len - n,
+            origin,
+            len,
             format!(
                 "  BOOTREQ : ORIGIN = {slot:#010x}, LENGTH = {n} /* Katapult request slot */\n}}\n\
                  SECTIONS\n{{\n  .kiseki_bootreq {slot:#010x} (NOLOAD) : ALIGN(4)\n  {{\n    \
@@ -202,7 +211,7 @@ fn main() {
             ),
         )
     } else {
-        (ram_len, "}\n".to_string())
+        (ram_origin, ram_len, "}\n".to_string())
     };
     // `tick-in-ram` (board build option, DECIDED 2026-11-29, default on for
     // the G0): the motion tick's code runs from SRAM. Its output section
@@ -282,6 +291,8 @@ fn main() {
     // Clock: the PLL settings are firmware policy per chip family, not
     // board data. G0: 64 MHz SYSCLK from a 4 MHz PLL input (VCO 128 MHz,
     // R /2). H7: 400 MHz from PLL1 (kiseki_fw_support::clock::h7_pll1).
+    // F1: 72 MHz from the crystal times PLLMUL (PLL_M 1, PLL_N the
+    // multiplier 2..=16; chip/f1.rs).
     let (pll_m, pll_n) = match family {
         Family::G0 => {
             let src_hz = mcu.hse_hz.unwrap_or(16_000_000);
@@ -302,6 +313,26 @@ fn main() {
                 ))
             };
             (u32::from(p.m), u32::from(p.n))
+        }
+        Family::F1 => {
+            // The F103's PLL takes HSE (or HSE / 2) times 2..=16 and its
+            // fallback tree (HSI / 2 x 16 = 64 MHz) cannot make 72 MHz, so
+            // the image needs a crystal that 72 MHz is a whole multiple of
+            // (RM0008 Rev 21, section 7.2 "Clocks", Figure 8, p. 93).
+            let Some(src_hz) = mcu.hse_hz else {
+                fail(format!(
+                    "board {}: an STM32F103 image needs a crystal (`hse-hz`): its 72 MHz tree is built from it",
+                    board.id
+                ))
+            };
+            let mul = 72_000_000 / src_hz;
+            if !72_000_000u32.is_multiple_of(src_hz) || !(2..=16).contains(&mul) {
+                fail(format!(
+                    "board {}: crystal {src_hz} Hz: 72 MHz is not 2..=16 times it (8 MHz: x9)",
+                    board.id
+                ));
+            }
+            (1, mul)
         }
     };
 
@@ -489,8 +520,16 @@ fn main() {
     // Link pins and the link cfg (`link_usb` / `link_can`).
     println!("cargo::rustc-check-cfg=cfg(link_usb)");
     println!("cargo::rustc-check-cfg=cfg(link_can)");
+    // The CAN controller: FDCAN (G0) unless `can_bxcan` (F1).
+    println!("cargo::rustc-check-cfg=cfg(can_bxcan)");
     match &device.link.kind {
         LinkKind::Usb { dp, dm } => {
+            if family == Family::F1 {
+                fail(format!(
+                    "link \"{}\" of board {}: the STM32F103 USB link is not built yet (follow-up ksk-pirk; an F1 image will have USB or CAN, not both: they share their packet SRAM)",
+                    device.link.name, board.id
+                ));
+            }
             println!("cargo::rustc-cfg=link_usb");
             let Some(periph) = kiseki_fw_support::chip::usb_periph(&mcu.chip) else {
                 fail(format!(
@@ -501,6 +540,53 @@ fn main() {
             let _ = writeln!(
                 rs,
                 "/// Takes the USB peripheral and the D+ and D- pins out of the peripherals.\nmacro_rules! usb_parts {{ ($p:ident) => {{ ($p.{periph}, $p.{dp}, $p.{dm}) }}; }}\npub(crate) use usb_parts;"
+            );
+        }
+        LinkKind::Can { periph, rx, tx } if family == Family::F1 => {
+            println!("cargo::rustc-cfg=link_can");
+            println!("cargo::rustc-cfg=can_bxcan");
+            let Some(irqs) = kiseki_fw_support::tables::stm32f1_bxcan_irqs(periph) else {
+                fail(format!(
+                    "link \"{}\" of board {}: {periph} is not a bxCAN this build supports (CAN)",
+                    device.link.name, board.id
+                ))
+            };
+            // bxCAN clock: APB1 (36 MHz on the 72 MHz tree, 32 MHz on the
+            // crystal-free fallback tree; chip/f1.rs). Both timings are
+            // built; the fallback one is used after a failed crystal check.
+            let timing = |clock: u32| {
+                kiseki_fw_support::can_timing::nominal_bxcan(clock, can_bitrate).unwrap_or_else(|e| {
+                    fail(format!(
+                        "KISEKI_CAN_BITRATE={can_bitrate}: {e:?}: no bxCAN bit timing with {} to {} quanta per bit hits it exactly from the {clock} Hz APB1 clock (try 1000000, 500000, 250000 or 125000)",
+                        kiseki_fw_support::can_timing::MIN_QUANTA,
+                        kiseki_fw_support::can_timing::MAX_QUANTA
+                    ))
+                })
+            };
+            let (clock, fb_clock) = (36_000_000u32, 32_000_000u32);
+            let (t, f) = (timing(clock), timing(fb_clock));
+            let [tx_irq, rx0, rx1, sce] = irqs;
+            let _ = writeln!(
+                rs,
+                "/// bxCAN instance of the CAN link.\npub const CAN_PERIPH: &str = {periph:?};\n\
+                 /// The CAN link's registers (filters, TSR, RFxR, ESR).\npub const CAN_REGS: embassy_stm32::pac::can::Can = embassy_stm32::pac::{periph};\n\
+                 /// Takes the CAN peripheral, RX and TX pins.\nmacro_rules! can_parts {{ ($p:ident) => {{ ($p.{periph}, $p.{rx}, $p.{tx}) }}; }}\npub(crate) use can_parts;\n\
+                 embassy_stm32::bind_interrupts!(pub struct CanIrqs {{ {tx_irq} => embassy_stm32::can::TxInterruptHandler<embassy_stm32::peripherals::{periph}>; {rx0} => crate::can_link::FovrLatch<0>, embassy_stm32::can::Rx0InterruptHandler<embassy_stm32::peripherals::{periph}>; {rx1} => crate::can_link::FovrLatch<1>, embassy_stm32::can::Rx1InterruptHandler<embassy_stm32::peripherals::{periph}>; {sce} => embassy_stm32::can::SceInterruptHandler<embassy_stm32::peripherals::{periph}>; }});\n\
+                 /// The bxCAN's interrupt lines (TX, RX0, RX1, SCE).\npub const CAN_IRQS: [embassy_stm32::interrupt::Interrupt; 4] = [embassy_stm32::interrupt::Interrupt::{tx_irq}, embassy_stm32::interrupt::Interrupt::{rx0}, embassy_stm32::interrupt::Interrupt::{rx1}, embassy_stm32::interrupt::Interrupt::{sce}];\n\
+                 /// bxCAN clock (APB1).\npub const CAN_CLOCK_HZ: u32 = {clock};\n\
+                 /// Nominal bit timing (kiseki_fw_support::can_timing::nominal_bxcan): prescaler, TSEG1, TSEG2, SJW in quanta.\npub const CAN_TIMING: (u16, u16, u16, u16) = ({}, {}, {}, {});\n\
+                 /// Sample point (per mille) and oscillator tolerance (ppm) of [`CAN_TIMING`].\npub const CAN_SAMPLE_PERMILLE: u32 = {};\npub const CAN_TOLERANCE_PPM: u32 = {};\n\
+                 /// APB1 clock of the crystal-free fallback tree and the timing used there.\npub const CAN_FALLBACK_CLOCK_HZ: u32 = {fb_clock};\npub const CAN_TIMING_FALLBACK: (u16, u16, u16, u16) = ({}, {}, {}, {});",
+                t.prescaler,
+                t.seg1,
+                t.seg2,
+                t.sjw,
+                t.sample_point_permille(),
+                t.tolerance_ppm(),
+                f.prescaler,
+                f.seg1,
+                f.seg2,
+                f.sjw,
             );
         }
         LinkKind::Can { periph, rx, tx } => {
@@ -631,6 +717,20 @@ fn main() {
             parked_spi.join(", ")
         );
     }
+    // F1: the image keeps SW-DP (AFIO_MAPR.SWJ_CFG = 010, chip/f1.rs
+    // `release_jtag_pins`), which owns PA13 and PA14: a GPIO write never
+    // reaches them, so nothing the firmware drives or reads may be there.
+    // PA15, PB3 and PB4 (JTAG only) are released and usable.
+    if family == Family::F1 {
+        let users = kiseki_fw_support::tables::f1_swd_pin_users(&device, &led_pin, &spare);
+        if !users.is_empty() {
+            fail(format!(
+                "board {}: {} on PA13/PA14: on the STM32F103 these stay the SWD pins (SWDIO/SWCLK; the image releases only the JTAG pins PA15, PB3, PB4), so the firmware cannot drive or read them",
+                board.id,
+                users.join(", ")
+            ));
+        }
+    }
     // A motor pin on an SWD pin (Octopus: MOTOR7's DIR on SWCLK PA14)
     // takes SWD away once the motor table is set up.
     if let Some(swd) = &device.mcu.swd {
@@ -747,7 +847,7 @@ fn main() {
             kiseki_fw_support::tables::eddy_probe_bus(&device, eddy_probe_spec.as_deref(), &mut res)
                 .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)))
         }
-        Family::H7 => None,
+        Family::H7 | Family::F1 => None,
     };
     // Accelerometer (KISEKI_ACCELEROMETER=<board accelerometer resource>;
     // docs/resonance-measurement-proposal.md "As built: slice 5"): the
@@ -932,6 +1032,15 @@ fn main() {
         Some("off") => true,
         Some(v) => fail(format!("KISEKI_HARDWARE_PWM={v}: expected `on` or `off`")),
     };
+    // F1: software PWM only (its timers' pin routing goes through the AFIO
+    // remap, not built; bean ksk-ve3r's follow-ups).
+    if family == Family::F1 && !pwm_sw && res.hw_pwm.iter().any(Option::is_some) {
+        println!(
+            "cargo::warning=board {}: hardware PWM is not built for the STM32F103 yet: every PWM output runs software PWM",
+            board.id
+        );
+    }
+    let pwm_sw = pwm_sw || family == Family::F1;
     for w in kiseki_fw_support::tables::hw_pwm(&mut res, family.reserved_timers(), pwm_sw)
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)))
     {
@@ -1117,7 +1226,7 @@ fn write(path: &Path, text: &str) {
 /// board, `KISEKI_OPT_LEVEL=z CARGO_PROFILE_RELEASE_SMALL_OPT_LEVEL=z` for a
 /// 128 KiB one).
 /// Debug builds are not checked.
-fn check_opt_level(opts: &BuildOptions, board: &str, flash_kib: u32) {
+fn check_opt_level(opts: &BuildOptions, board: &str, flash_kib: u32, family: Family) {
     let built = std::env::var("OPT_LEVEL").unwrap_or_default();
     let small = flash_kib <= SMALL_FLASH_KIB;
     println!("cargo::rustc-check-cfg=cfg(small_flash)");
@@ -1134,8 +1243,10 @@ fn check_opt_level(opts: &BuildOptions, board: &str, flash_kib: u32) {
         None => ("2".into(), format!("{flash_kib} KiB flash")),
     };
     if built != want {
-        let hint = if small {
-            "cargo build-small (G0; a small H7 board has no fw/ alias: use cargo build-fw)"
+        let hint = if family == Family::F1 && !small {
+            family.build_command()
+        } else if small {
+            "cargo build-small (G0; a small H7 or F1 board has no fw/ alias: use cargo build-fw)"
         } else {
             "cargo build --release (H723: cargo build-h7, H750: cargo build-h750)"
         };

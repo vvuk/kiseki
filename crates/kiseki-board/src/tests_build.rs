@@ -89,6 +89,9 @@ fn family_is_by_prefix_and_agrees_with_the_rows() {
     assert_eq!(ChipFamily::of_chip("RP2040"), Some(ChipFamily::Rp2040));
     assert_eq!(ChipFamily::of_chip("RP2350"), None);
     assert_eq!(ChipFamily::of_chip("STM32F4"), None);
+    assert_eq!(ChipFamily::of_chip("stm32f103c8"), Some(ChipFamily::F1));
+    assert_eq!(ChipFamily::of_chip("STM32F103RE"), Some(ChipFamily::F1));
+    assert_eq!(ChipFamily::of_chip("STM32F105RC"), None);
     for t in BUILD_TARGETS {
         assert_eq!(ChipFamily::of_chip(t.chip), Some(t.family), "{}", t.chip);
         assert_eq!(t.feature, t.chip.to_ascii_lowercase());
@@ -96,6 +99,16 @@ fn family_is_by_prefix_and_agrees_with_the_rows() {
     assert_eq!(ChipFamily::G0.build_command(), "cargo build --release");
     assert_eq!(ChipFamily::H7.build_command(), "cargo build-h7");
     assert_eq!(ChipFamily::Rp2040.build_command(), "cargo build-rp");
+    assert_eq!(ChipFamily::F1.build_command(), "cargo build-f1");
+    assert_eq!(ChipFamily::F1.target(), "thumbv7m-none-eabi");
+    assert_eq!(ChipFamily::F1.uid_address(), Some(0x1FFF_F7E8));
+    // The Sovol Zero toolhead, assumed an F103xE (512 KiB): the standing
+    // `release` profile; 128 KiB or less would take the size profile.
+    assert!(build_target("STM32F103C8").is_none());
+    let f1 = build_target("STM32F103RE").unwrap();
+    assert_eq!(f1.profile.profile(512), "release");
+    assert_eq!(f1.profile.profile(64), "release-small");
+    assert_eq!(f1.crate_name(), "kiseki-fw-stm32");
 }
 
 #[test]
@@ -108,7 +121,8 @@ fn chip_features_per_crate_and_fits() {
             "stm32g0b1rc",
             "stm32g0b1cb",
             "stm32h723ze",
-            "stm32h750vb"
+            "stm32h750vb",
+            "stm32f103re"
         ]
     );
     assert_eq!(
@@ -449,7 +463,12 @@ fn table_agrees_with_the_fw_aliases_and_features() {
             .unwrap_or_else(|| panic!("alias `{name}` missing in fw/.cargo/config.toml"))
     };
     // a family's build command is `cargo <alias>` (or plain `cargo build`)
-    for fam in [ChipFamily::G0, ChipFamily::H7, ChipFamily::Rp2040] {
+    for fam in [
+        ChipFamily::G0,
+        ChipFamily::H7,
+        ChipFamily::F1,
+        ChipFamily::Rp2040,
+    ] {
         let cmd = fam.build_command();
         match cmd.strip_prefix("cargo build-") {
             None => assert_eq!(fam, ChipFamily::G0, "only the G0 is the plain build: {cmd}"),
@@ -461,6 +480,14 @@ fn table_agrees_with_the_fw_aliases_and_features() {
                 }
                 if fam == ChipFamily::Rp2040 {
                     assert!(body.contains(&format!("-p {}", fam.crate_name())), "{body}");
+                }
+                for t in BUILD_TARGETS.iter().filter(|t| t.family == fam) {
+                    if fam == ChipFamily::F1 {
+                        assert!(
+                            body.contains(&format!("--features {}", t.feature)),
+                            "{body}"
+                        );
+                    }
                 }
             }
         }
@@ -541,6 +568,7 @@ fn table_agrees_with_the_fw_aliases_and_features() {
         "same die: the default build"
     );
     assert_eq!(bf("STM32H723ZE"), "stm32h723ze");
+    assert_eq!(bf("STM32F103RE"), "stm32f103re");
     assert_eq!(bf("RP2040"), "rp2040");
 }
 

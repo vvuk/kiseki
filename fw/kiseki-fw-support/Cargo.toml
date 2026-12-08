@@ -44,5 +44,7 @@ embedded-hal = "1.0.0"
 embedded-hal-async = "1.0.0"
 # Datagram codec for the software UART tests (host only).
 kiseki-fw-core = { path = "../../crates/kiseki-fw-core" }
+# The CAN receive path's frame type (`can_rx` tests, host only).
+kiseki-link = { path = "../../crates/kiseki-link" }
 # Timed step placement tests against the evaluator (host only).
 kiseki-motion-eval = { path = "../../crates/kiseki-motion-eval" }

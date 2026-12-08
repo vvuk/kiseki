@@ -2,10 +2,23 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The CAN link: the board's FDCAN in **classic** mode (no FD frames, no
-//! bit-rate switching) carrying the Kiseki CAN framing, discovery and node
-//! traffic through `kiseki_fw_core::can_port::CanPort` (the same glue the
-//! simulator runs).
+//! The CAN link: the board's CAN controller in **classic** mode carrying
+//! the Kiseki CAN framing, discovery and node traffic through
+//! `kiseki_fw_core::can_port::CanPort` (the same glue the simulator runs).
+//!
+//! Two controllers behind one boundary, chosen by the chip: the G0's FDCAN
+//! (`can_link/fdcan.rs`, run in classic mode: no FD frames, no bit-rate
+//! switching) and the F1's bxCAN (`can_link/bxcan.rs`; also the F4's later,
+//! ksk-rm47). This file holds what does not depend on the controller: the
+//! port, the receive and transmit loops, the session handling and the
+//! monitor. A backend provides `Raw` (the driver `main` creates), `start`
+//! (bit timing, filters, buffered receive), `Ctl` (`set_filters`,
+//! `cancel_pending`, `take_rx_lost`, `error_state`) and `Tx` (`send`: one
+//! frame, waited for, cancelled after `TX_TIMEOUT_US`).
+//!
+//! The notes below describe the FDCAN; the bxCAN's differences (bit
+//! timing fields, filter banks, three mailboxes, error reporting) are in
+//! its file.
 //!
 //! * Clock and timing: FDCAN kernel clock = HSE (CCIPR2.FDCANSEL), nominal
 //!   bit timing from `KISEKI_CAN_BITRATE` by `kiseki_fw_support::can_timing`
@@ -62,7 +75,9 @@
 //!   arrives (`rx_gaps`); a lost *last* fragment is noticed at the next
 //!   message, or never if none follows; lost discovery frames are not
 //!   counted anywhere (the host retries). Hardware FIFO overruns are
-//!   counted exactly (`rx lost`).
+//!   counted (`rx lost`): exactly on the FDCAN (IR.RF0L/RF1L, untouched
+//!   by its driver), on the bxCAN by a latch in the receive interrupts
+//!   (`can_link/bxcan.rs`, `FovrLatch`).
 //! * Interrupt priority and the motion tick (HONEST LIMIT): the FDCAN
 //!   interrupts run at level 2 (`set_can_priorities`, below SysTick at 0), but
 //!   that does **not** keep it from delaying the motion tick. embassy-stm32
@@ -112,7 +127,6 @@
 //!   deadlines in `Device::poll` (motion interrupt), exactly the paths a
 //!   USB disconnect also relies on for heaters and drivers.
 
-use crate::board;
 use crate::motion;
 use crate::outbox::{Datagram, TxChannel};
 use core::cell::RefCell;
@@ -120,21 +134,27 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use defmt::{debug, info, warn};
 use embassy_futures::join::join3;
 use embassy_futures::select::{Either, select};
-use embassy_stm32::can::config::{
-    FdCanConfig, FrameTransmissionConfig, GlobalFilter, NominalBitTiming, TxBufferMode,
-};
-use embassy_stm32::can::filter::{Action, FilterType, StandardFilter, StandardFilterSlot};
-use embassy_stm32::can::{
-    BufferedCanReceiver, BufferedCanSender, CanConfigurator, Frame, Properties, RxBuf, TxBuf,
-};
-use embassy_stm32::interrupt::InterruptExt;
+use embassy_stm32::can::{BufferedCanReceiver, Frame};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
 use embassy_sync::signal::Signal;
-use embassy_time::{Duration, Instant, Timer};
-use embedded_can::{Id, StandardId};
-use kiseki_fw_core::can_port::{CanPort, Queued, TX_TIMEOUT_US};
+use embassy_time::Timer;
+use embedded_can::Id;
+use kiseki_fw_core::can_port::{CanPort, Queued};
 use kiseki_link::can::CanFrame;
+
+/// The controller of this chip.
+#[cfg(not(can_bxcan))]
+#[path = "can_link/fdcan.rs"]
+mod backend;
+#[cfg(can_bxcan)]
+#[path = "can_link/bxcan.rs"]
+mod backend;
+
+/// The bxCAN's receive-interrupt overrun latch (`board::CanIrqs`).
+#[cfg(can_bxcan)]
+pub(crate) use backend::FovrLatch;
+pub(crate) use backend::{Raw, set_can_priorities};
 
 /// Largest message the device accepts on this link: the CAN framing's
 /// limit (`kiseki_link::can::MAX_MESSAGE`).
@@ -145,29 +165,6 @@ pub type Port = Mutex<NoopRawMutex, RefCell<CanPort>>;
 
 /// Receive buffer depth in frames (see the module docs for the sizing).
 pub const RX_BUF_FRAMES: usize = 64;
-
-/// Both FDCAN interrupt lines (IT0 and IT1, shared with TIM16 and
-/// TIM17, which nothing else enables) to the HAL level (2, below SysTick
-/// and the reserved housekeeping level 1; `kiseki_fw_support::irq_prio`).
-/// Boot already set every NVIC line to it (`chip::set_interrupt_priorities`);
-/// set again by `main` just before `CanConfigurator::new`, which is what
-/// unpends and enables the two lines (not `into_normal_mode`), so this
-/// link does not depend on boot's order. Through `chip::hal_priority`: a named
-/// `Priority::P2` is the byte 0x20, which the G0B1's two priority bits
-/// store as level 0, above SysTick, and the boot-time re-check then locked
-/// the board out (ksk-azro, hwtest 268).
-pub(crate) fn set_can_priorities() {
-    board::CAN_IT0.set_priority(crate::chip::hal_priority());
-    board::CAN_IT1.set_priority(crate::chip::hal_priority());
-}
-
-/// Frames drained from the hardware FIFOs by the FDCAN interrupt.
-static RX_BUF: static_cell::ConstStaticCell<RxBuf<RX_BUF_FRAMES>> =
-    static_cell::ConstStaticCell::new(embassy_sync::channel::Channel::new());
-
-/// One frame to transmit (one in flight: one slot).
-static TX_BUF: static_cell::ConstStaticCell<TxBuf<1>> =
-    static_cell::ConstStaticCell::new(embassy_sync::channel::Channel::new());
 
 /// The node holds a node id (for the status LED).
 static ASSIGNED: AtomicBool = AtomicBool::new(false);
@@ -180,98 +177,39 @@ pub fn session_open() -> bool {
     ASSIGNED.load(Ordering::Relaxed)
 }
 
-/// The FDCAN runs from the crystal-free fallback tree
+/// The controller runs from the crystal-free fallback tree
 /// (`chip::fallback_rcc_config`, a failed crystal check): set once at
-/// boot before [`run`]; the prescaler is scaled to the fallback clock.
+/// boot before [`run`]; the backend then uses the fallback clock's timing.
 pub static FALLBACK_CLOCK: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
-/// Configure and start the FDCAN, then run the link forever.
-pub async fn run(mut can: CanConfigurator<'static>, port: &Port) {
-    can.set_config(config(can.config()));
-    port.lock(|p| {
-        if let Ok(p) = p.try_borrow() {
-            set_filters(can.properties(), &p);
-        }
-    });
-    info!(
-        "CAN {} at {} bit/s from {} Hz: prescaler/TSEG1/TSEG2/SJW {}, sample point {} per mille, tolerance {} ppm",
-        board::CAN_PERIPH,
-        board::CAN_BITRATE,
-        board::CAN_CLOCK_HZ,
-        board::CAN_TIMING,
-        board::CAN_SAMPLE_PERMILLE,
-        board::CAN_TOLERANCE_PPM
-    );
-    let (Some(rxb), Some(txb)) = (RX_BUF.try_take(), TX_BUF.try_take()) else {
+/// Error state of the controller.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ErrState {
+    /// Bus-off.
+    pub bus_off: bool,
+    /// Error passive.
+    pub passive: bool,
+    /// Transmit error counter.
+    pub tec: u8,
+    /// Receive error counter.
+    pub rec: u8,
+}
+
+/// Configure and start the controller, then run the link forever.
+pub async fn run(raw: Raw, port: &Port) {
+    let Some((rx, ctl, tx)) = backend::start(raw, port).await else {
         // Only reachable if `run` were called twice. The device's own
         // timers still act (heater deadlines, host-loss timer).
         defmt::error!("CAN buffers already taken: link not started");
         return core::future::pending().await;
     };
-    let can = can.into_normal_mode().buffered(txb, rxb);
     join3(
-        rx_loop(can.reader(), can.properties(), port, &motion::TX),
-        tx_loop(can.writer(), port, &motion::TX),
-        monitor(port),
+        rx_loop(rx, &ctl, port, &motion::TX),
+        tx_loop(tx, port, &motion::TX),
+        monitor(&ctl, port),
     )
     .await;
-}
-
-/// The FDCAN configuration: classic only, board bit timing, queue mode,
-/// reject everything not matched by a filter.
-pub fn config(base: FdCanConfig) -> FdCanConfig {
-    let (prescaler, seg1, seg2, sjw) = board::CAN_TIMING;
-    let prescaler = if FALLBACK_CLOCK.load(core::sync::atomic::Ordering::Relaxed) {
-        prescaler.saturating_mul(crate::chip::CAN_FALLBACK_PRESCALER_MUL)
-    } else {
-        prescaler
-    };
-    let nz16 = |v: u16| core::num::NonZeroU16::new(v).unwrap_or(core::num::NonZeroU16::MIN);
-    let nz8 = |v: u16| {
-        core::num::NonZeroU8::new(u8::try_from(v).unwrap_or(u8::MAX))
-            .unwrap_or(core::num::NonZeroU8::MIN)
-    };
-    base.set_nominal_bit_timing(NominalBitTiming {
-        prescaler: nz16(prescaler),
-        seg1: nz8(seg1),
-        seg2: nz8(seg2),
-        sync_jump_width: nz8(sjw),
-    })
-    .set_frame_transmit(FrameTransmissionConfig::ClassicCanOnly)
-    .set_tx_buffer_mode(TxBufferMode::Priority)
-    .set_automatic_retransmit(true)
-    .set_automatic_bus_off_recovery(true)
-    .set_global_filter(GlobalFilter::reject_all())
-}
-
-fn single(id: u32, action: Action) -> StandardFilter {
-    match u16::try_from(id).ok().and_then(StandardId::new) {
-        Some(sid) => StandardFilter {
-            filter: FilterType::DedicatedSingle(sid),
-            action,
-        },
-        None => StandardFilter::disable(),
-    }
-}
-
-/// Program the accept filters for the port's ids.
-pub fn set_filters(props: &Properties, port: &CanPort) {
-    let ids = port.accept_ids();
-    props.set_standard_filter(
-        StandardFilterSlot::_0,
-        single(ids.discovery, Action::StoreInFifo1),
-    );
-    let node = match ids.node {
-        Some(id) => single(id, Action::StoreInFifo0),
-        None => StandardFilter::disable(),
-    };
-    props.set_standard_filter(StandardFilterSlot::_1, node);
-}
-
-/// Cancel whatever is pending in the transmit buffers.
-fn cancel_pending() {
-    board::CAN_REGS.txbcr().write(|w| w.0 = 0b111);
 }
 
 /// Hand the node message the port just completed (`n` bytes, `arrived`:
@@ -309,7 +247,7 @@ fn handle_message(
 /// Receive loop: frames -> port -> device.
 pub async fn rx_loop(
     rx: BufferedCanReceiver,
-    props: &Properties,
+    ctl: &backend::Ctl,
     port: &Port,
     ch: &TxChannel,
 ) -> ! {
@@ -328,7 +266,7 @@ pub async fn rx_loop(
         let env = match rx.receive().await {
             Ok(e) => e,
             Err(e) => {
-                // The last error code (PSR.LEC) seen alongside the read:
+                // The last error code (FDCAN PSR.LEC) seen alongside the read:
                 // the controller's own handling (error frames, counters)
                 // already happened; this is diagnostics only.
                 bus_errors = bus_errors.wrapping_add(1);
@@ -343,7 +281,12 @@ pub async fn rx_loop(
         if frame.header().rtr() {
             continue;
         }
-        let Some(f) = CanFrame::new(u32::from(sid.as_raw()), frame.data()) else {
+        // Never `frame.data()`: embassy's bxCAN frame keeps a DLC of 9..15
+        // as its length and `data()` would slice past its 8-byte buffer
+        // (`kiseki_fw_support::can_rx`).
+        let payload =
+            kiseki_fw_support::can_rx::classic_payload(frame.header().len(), frame.raw_data());
+        let Some(f) = CanFrame::new(u32::from(sid.as_raw()), payload) else {
             continue;
         };
         let host_alive =
@@ -355,10 +298,10 @@ pub async fn rx_loop(
             };
             let r = p.on_frame(&f, host_alive);
             if r.filters_changed {
-                set_filters(props, &p);
+                ctl.set_filters(&p);
                 ASSIGNED.store(p.node().node().is_some(), Ordering::Relaxed);
                 if p.in_flight_is_stale() {
-                    cancel_pending();
+                    ctl.cancel_pending();
                 }
             }
             Some(r)
@@ -432,94 +375,19 @@ pub async fn rx_loop(
 
 /// Longest classic data frame on the bus in bit times (8 data bytes,
 /// standard id, worst-case stuffing, interframe space).
-const FRAME_BITS: u32 = 135;
+pub(crate) const FRAME_BITS: u32 = 135;
 
 /// Longest wait for the controller to release a cancelled buffer.
-const CANCEL_WAIT_MS: u32 = 2000;
+pub(crate) const CANCEL_WAIT_MS: u32 = 2000;
 
 /// How a transmission ended.
-enum Sent {
+pub(crate) enum Sent {
     Ok,
     TimedOut,
 }
 
-/// Wait until the frame in flight in transmit buffer `idx` has left
-/// (TXBRP clear), or cancel it after [`TX_TIMEOUT_US`]. TXBTO.TOn says
-/// whether it was sent; it is reset when the buffer is requested again
-/// (RM0444, FDCAN_TXBTO), so only bit `idx` is meaningful.
-async fn wait_sent(idx: usize) -> Sent {
-    let regs = board::CAN_REGS;
-    let start = Instant::now();
-    let timeout = Duration::from_micros(u64::from(TX_TIMEOUT_US));
-    // Look every frame time (135 bit times, the longest 8-byte standard
-    // frame with stuffing and interframe space: 135 us at 1 Mbit/s) while
-    // the controller is error active; while error passive (no ACK: a lone
-    // node or a dead bus) the step doubles up to 1 ms, so a dead bus costs
-    // at most 1 kHz of wake-ups.
-    let frame = Duration::from_micros(u64::from(FRAME_BITS * 1_000_000 / board::CAN_BITRATE));
-    let mut step = frame;
-    loop {
-        if !regs.txbrp().read().trp(idx) {
-            return if regs.txbto().read().to(idx) {
-                Sent::Ok
-            } else {
-                // Cleared by a cancellation (node id forgotten meanwhile).
-                Sent::TimedOut
-            };
-        }
-        if start.elapsed() >= timeout {
-            break;
-        }
-        // Woken early by new work only to look again (the work itself is
-        // picked up after this frame).
-        let _ = select(Timer::after(step), KICK.wait()).await;
-        // Error passive by the counters (ECR): reading PSR here would
-        // reset its last-error code (LEC), which the driver's error path
-        // reports.
-        let ecr = regs.ecr().read();
-        step = if ecr.tec() >= 128 || ecr.rp() {
-            (step * 2).min(Duration::from_millis(1))
-        } else {
-            frame
-        };
-    }
-    // Cancellation finishes at the end of an attempt in progress (at most
-    // one frame time) or at once in bus-off / when idle (RM0444). Until the
-    // controller has released the buffer the port stays busy: a new frame
-    // written next to a still-pending same-id one could leave out of order.
-    // Bounded: if the controller still has not released the buffer after
-    // `CANCEL_WAIT_MS` (stuck in INIT on a dead bus), give up waiting and
-    // report the message as failed, so the transmit side keeps draining
-    // (and dropping) work instead of wedging; a later frame may then
-    // overtake a stale pending one (ordering is not guaranteed on a link
-    // that broken). Heater safety is device-local and unaffected.
-    cancel_pending();
-    let mut waited: u32 = 0;
-    while regs.txbrp().read().trp(idx) {
-        if waited >= CANCEL_WAIT_MS * 5 {
-            warn!(
-                "CAN: cancelled frame still pending after {} ms: link treated as failed",
-                CANCEL_WAIT_MS
-            );
-            return Sent::TimedOut;
-        }
-        Timer::after_micros(200).await;
-        waited = waited.saturating_add(1);
-        if waited.is_multiple_of(50) {
-            // Every 10 ms: ask again, and say so once a second.
-            cancel_pending();
-        }
-    }
-    // The last attempt may have succeeded after all.
-    if regs.txbto().read().to(idx) {
-        Sent::Ok
-    } else {
-        Sent::TimedOut
-    }
-}
-
 /// Transmit loop: datagrams -> port -> one frame at a time.
-pub async fn tx_loop(mut tx: BufferedCanSender, port: &Port, ch: &TxChannel) -> ! {
+pub async fn tx_loop(mut tx: backend::Tx, port: &Port, ch: &TxChannel) -> ! {
     let mut held: Option<(Datagram, u32)> = None;
     loop {
         if held.is_none() {
@@ -561,26 +429,7 @@ pub async fn tx_loop(mut tx: BufferedCanSender, port: &Port, ch: &TxChannel) -> 
             .ok()
             .and_then(|id| Frame::new_standard(id, f.bytes()).ok());
         let sent = match frame {
-            Some(frame) => {
-                // One frame in flight: the controller's queue is empty, so
-                // the interrupt writes it into the buffer at the put index
-                // read here, displacing nothing. The slot is free (the
-                // previous frame was taken before it was sent).
-                core::future::poll_fn(|cx| tx.poll_ready_to_send(cx)).await;
-                let idx = usize::from(board::CAN_REGS.txfqs().read().tfqpi()).min(2);
-                match tx.try_write(frame) {
-                    Ok(()) => {
-                        // `try_write` pended the interrupt, which moves the
-                        // frame into the controller; wait until it has.
-                        core::future::poll_fn(|cx| tx.poll_ready_to_send(cx)).await;
-                        wait_sent(idx).await
-                    }
-                    Err(_) => {
-                        warn!("CAN: transmit slot unexpectedly full");
-                        Sent::TimedOut
-                    }
-                }
-            }
+            Some(frame) => tx.send(frame).await,
             None => Sent::Ok,
         };
         port.lock(|p| {
@@ -595,18 +444,12 @@ pub async fn tx_loop(mut tx: BufferedCanSender, port: &Port, ch: &TxChannel) -> 
 }
 
 /// Error state, overrun counting and a counter log every 10 s.
-pub async fn monitor(port: &Port) -> ! {
-    let regs = board::CAN_REGS;
+pub async fn monitor(ctl: &backend::Ctl, port: &Port) -> ! {
     let mut last = (false, false);
     let mut ticks: u32 = 0;
     loop {
-        let ir = regs.ir().read();
-        let lost = u32::from(ir.rfl(0)) + u32::from(ir.rfl(1));
+        let lost = ctl.take_rx_lost();
         if lost > 0 {
-            regs.ir().write(|w| {
-                w.set_rfl(0, ir.rfl(0));
-                w.set_rfl(1, ir.rfl(1));
-            });
             port.lock(|p| {
                 if let Ok(mut p) = p.try_borrow_mut() {
                     p.note_rx_lost(lost);
@@ -614,19 +457,18 @@ pub async fn monitor(port: &Port) -> ! {
             });
             warn!("CAN receive FIFO overrun: frame(s) lost");
         }
-        let psr = regs.psr().read();
-        let state = (psr.bo(), psr.ep());
+        let e = ctl.error_state();
+        let state = (e.bus_off, e.passive);
         if state != last {
-            let ecr = regs.ecr().read();
             if state.0 {
                 port.lock(|p| {
                     if let Ok(mut p) = p.try_borrow_mut() {
                         p.note_bus_off();
                     }
                 });
-                warn!("CAN bus-off (TEC {}): recovering automatically", ecr.tec());
+                warn!("CAN bus-off (TEC {}): recovering automatically", e.tec);
             } else if state.1 {
-                warn!("CAN error passive (TEC {}, REC {})", ecr.tec(), ecr.rec());
+                warn!("CAN error passive (TEC {}, REC {})", e.tec, e.rec);
             } else {
                 info!("CAN error active");
             }
@@ -635,11 +477,10 @@ pub async fn monitor(port: &Port) -> ! {
         ticks = ticks.wrapping_add(1);
         if ticks.is_multiple_of(100) {
             let c = port.lock(|p| p.try_borrow().map(|p| p.counters()).unwrap_or_default());
-            let ecr = regs.ecr().read();
             info!(
                 "CAN: TEC {} REC {}, rx lost {} (hardware FIFO), rx gaps {} (messages), tx timeouts {}, bus-off {}, reassigned {}, dropped unassigned {}, READ_ID ignored {}",
-                ecr.tec(),
-                ecr.rec(),
+                e.tec,
+                e.rec,
                 c.rx_lost,
                 c.rx_gaps,
                 c.tx_timeouts,

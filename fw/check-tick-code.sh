@@ -25,9 +25,10 @@
 # (re-list a function here when it is split out of the tick). Calls are
 # found as `bl`/`blx <symbol>`; a `blx rN` through a register is not
 # resolved (rare on v6-M). The check block (AGENTS.md) runs it on the SKR
-# images and on one EBB36 image with the accelerometer (which has the
+# images, on one EBB36 image with the accelerometer (which has the
 # accelerometer's flush wake-up in the tick; the bounds are the SKR's, well
-# above the EBB36's counts), not on the H723 images.
+# above the EBB36's counts) and on the STM32F103 image (below), not on the
+# H723 images.
 #
 # Updating a bound deliberately: build, run this script, read the counts it
 # prints, and change the bound below in the same change that grew the code,
@@ -102,7 +103,22 @@ kiseki_fw_support::step_interval::recip_change|300|'
 # segment first (`MMotor::staged`, a copy instead of the ring pop on the
 # boundary tick); the pop moved to `stage_one` (one motor per tick).
 
+# STM32F103 image (thumbv7m, `cargo build-f1`; ksk-ve3r): the Sovol Zero
+# toolhead's board file has no stepper yet, so the image has no segment or
+# step functions (start_segment, segment_done, emit_pending, pulse_run_one
+# are not built); checked are SysTick and the chore. The cascaded device
+# tick read (`TickTimer::now_raw`) is inlined into them at opt-level 2, so
+# their counts include it. The v7-M has a hardware divide, so no 32-bit
+# division helper is allowed in SysTick; run_chore keeps the G0's
+# allowance for H's 64-bit arithmetic. 2026-12-08, opt-level 2 (F103xE):
+# SysTick 2221, run_chore 343 (at opt-level z for the 64 KiB layout it
+# was 1340 and 434). Add the motion functions here when the board file
+# gets its extruder.
+CHECKS_F1='kiseki_fw_stm32::motion::run_chore|3200|__aeabi_lmul=9 __aeabi_uldivmod=10
+SysTick|3550|'
+
 NM=${NM:-llvm-nm}
+READELF=${READELF:-llvm-readelf}
 dis=$(mktemp)
 syms=$(mktemp)
 trap 'rm -f "$dis" "$syms"' EXIT
@@ -114,6 +130,9 @@ trap 'rm -f "$dis" "$syms"' EXIT
 if "$NM" -C --defined-only "$ELF" | grep -q 'kiseki_fw_stm32::step_events::QUEUES$'; then
   echo "check-tick-code: timed step output image"
   CHECKS=$CHECKS_TIMED
+elif "$READELF" -A "$ELF" | grep -A1 'TagName: CPU_arch$' | grep -q 'Description: ARM v7$'; then
+  echo "check-tick-code: STM32F103 (ARMv7-M) image"
+  CHECKS=$CHECKS_F1
 fi
 fail=0
 echo "$CHECKS" | while IFS='|' read -r name max allow; do

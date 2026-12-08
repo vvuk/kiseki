@@ -1006,6 +1006,21 @@ fn the_writable_window_is_the_same_in_plan_print_and_flash_target() {
             Ok(p) => p,
             // Boards whose chip has no firmware crate yet cannot be planned.
             Err(e) if e.contains("has no firmware crate") => continue,
+            // No `led` (Sovol Zero toolhead): board mode needs a status pin.
+            Err(e) if e.contains("has no `led`") => {
+                let v: Vec<String> = [
+                    id,
+                    "--board",
+                    "--config-node",
+                    "firmware { status-pin \"PC13\"; }",
+                ]
+                .map(str::to_string)
+                .to_vec();
+                match args::parse(&v).and_then(|a| plan::plan(&a, &at())) {
+                    Ok(p) => p,
+                    Err(e) => panic!("{id}: {e}"),
+                }
+            }
             Err(e) => panic!("{id}: {e}"),
         };
         n += 1;

@@ -29,6 +29,11 @@ stm32h723ze = ["embassy-stm32/stm32h723ze", "embassy-stm32/time-driver-tim3"]
 # STM32H750VB (Sovol Zero main board), thumbv7em-none-eabihf: `cargo
 # build-h750`. Same family code as the H723 (src/chip/h7.rs, `cfg(h7_part)`).
 stm32h750vb = ["embassy-stm32/stm32h750vb", "embassy-stm32/time-driver-tim3"]
+# STM32F103RE (Sovol Zero toolhead, assumed an F103xE: 512 KiB / 64 KiB,
+# user decision 2026-12-08, unverified until hwtest 333), thumbv7m-none-eabi:
+# `cargo build-f1`. TIM2 and TIM3 are the device tick (cascaded 16-bit
+# pair), so the time driver is on TIM4.
+stm32f103re = ["embassy-stm32/stm32f103re", "embassy-stm32/time-driver-tim4"]
 
 # Hardware test only (docs/hardware-test-queue.md): panic in the motion
 # tick 0.1 s after a driver is enabled, to check the panic safe state.
@@ -54,6 +59,10 @@ boot-crystal-test = []
 boot-tick-clock-test = []
 boot-after-test = []
 boot-usb-supply-test = []
+# Hardware test only (ksk-ve3r, hwtest 335): bxCAN images hold the receive
+# FIFO 0 interrupt off for 100 ms every 10 s, so node traffic overruns the
+# FIFO and `rx lost` must count it (`can_link/bxcan.rs`).
+can-overrun-test = []
 # Hardware test only (ksk-z0tu): flood the log to show drops and the drop
 # report. Every 10 s the supervisor writes 200 lines in a burst (more than
 # the 1 KiB RTT ring holds), and the motion interrupt writes one line every
@@ -99,7 +108,7 @@ embassy-usb = { version = "0.6.0", default-features = false, features = ["defmt"
 embassy-sync = "0.8.0"
 embassy-futures = "0.1.2"
 embedded-can = "0.4.1"
-# `&'static mut` receive/transmit buffers for embassy's buffered FDCAN without `unsafe`.
+# `&'static mut` receive/transmit buffers for embassy's buffered FDCAN and bxCAN without `unsafe`.
 static_cell = "2.1.1"
 # Atomics for static_cell on the M0+ (no CAS): through the critical section.
 portable-atomic = { version = "1.15.0", features = ["critical-section"] }

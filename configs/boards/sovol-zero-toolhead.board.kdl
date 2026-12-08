@@ -1,0 +1,54 @@
+// Board definition: Sovol Zero toolhead board (STM32F103, CAN).
+// Format: Kiseki board definition (docs/board-definition.md). KDL v2.
+//
+// INCOMPLETE ON PURPOSE. This file holds only what is known: the facts
+// below come from the user's working stock setup (read 2026-12-08, not
+// measured by us; bean ksk-ve3r). No pinout or schematic of the toolhead
+// has been read, so the heater, thermistor, fan, extruder stepper and its
+// driver, endstop and LED pins are NOT here: an image built from this file
+// drives none of them. They are added when the toolhead's pin facts are
+// known (the user's stock printer config, or a vendor document).
+//
+// Known from the stock setup:
+//   * MCU STM32F103 (Cortex-M3) with an 8 MHz crystal, run at 72 MHz.
+//   * CAN on PB8 (RX) / PB9 (TX) at 1 Mbit/s (bxCAN). USB link: follow-up
+//     ksk-pirk (exclusive with CAN: on the F103 USB and CAN share their
+//     packet SRAM).
+//   * Katapult bootloader of 8 KiB, application at 0x0800_2000, flashed
+//     over CAN.
+//   * Later (separate beans): an LDC1612 eddy probe on I2C2 and a LIS2DW
+//     accelerometer on SPI2 (PB12..PB15).
+
+format-version 1
+
+board {
+    name "Sovol Zero toolhead"
+    vendor "Sovol"
+    revision "unknown"              // no revision marking read yet
+}
+
+// UNVERIFIED PART NUMBER: the exact F103 is not read yet (marking or ID
+// registers; hwtest 333, ksk-1r0z, gates every other toolhead hwtest).
+// Assumed an STM32F103xE, 512 KiB flash and 64 KiB RAM (user decision
+// 2026-12-08), built as the RE, the smallest xE package (LQFP64). If the
+// read shows a smaller part, the sizing is revisited before anything is
+// flashed: an image for 64 KiB of RAM does not run on a 20 KiB part.
+// (The stock build's "stm32f103xe" with 64 KiB flash and 20 KiB RAM is
+// Katapult's default naming and sizing for every F103, not evidence of
+// the part: docs/katapult-interface.md, "STM32F103".)
+mcu "STM32F103RE" {
+    hse-hz 8_000_000                // stock setup: 8 MHz crystal
+    // Katapult, 8 KiB (stock setup): application at 0x0800_2000. Katapult
+    // must run CAN at the same rate as KISEKI_CAN_BITRATE (1 Mbit/s).
+    bootloader "katapult" offset=0x2000
+    flash-kib 512
+    // SWD is PA13/PA14 on every F103 (RM0008 Rev 21, section 31.4.1,
+    // Table 219, p. 1082); whether the toolhead brings them out is not known.
+    swd swdio="PA13" swclk="PA14"
+}
+
+link "can" {
+    // bxCAN with the AFIO remap to PB8/PB9 (CAN_REMAP = 10; RM0008 Rev 21,
+    // section 9.3.3, p. 176). Transceiver and termination not known.
+    can "CAN" rx="PB8" tx="PB9"
+}

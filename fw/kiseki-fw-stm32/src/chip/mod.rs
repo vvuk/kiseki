@@ -25,16 +25,23 @@
 //!   `kiseki_fw_support::boot_check`);
 //! * pins before init: `enable_gpio_clocks()`, `gpio_block(port)`: the
 //!   safe-pins-first PAC sequence (`hal::safe_outputs_early`) and the
-//!   fault handlers' BSRR writes;
+//!   fault handlers' BSRR writes; `pin_output`, `pin_alternate`,
+//!   `pin_high_speed`: a pin's mode by register writes (the MODER/AFR/
+//!   OSPEEDR versions below for the G0 and H7, CRL/CRH in `f1.rs`);
 //! * IWDG: `start_watchdog()`, `feed()`; reset flags: `take_reset_cause()`;
 //! * USB: `UsbIrqs`, `UsbPeriph`, `UsbDriver<'d>`, `usb_driver(...)`;
 //! * thermistor ADC: `Thermistors` (`new(adc, channels)`, `read(i)` as a
 //!   12-bit value, the wire's scale), plus `AnalogIn` where the family
 //!   needs its own channel type.
 //!
+//! The F1 has no 32-bit timer; it also provides the device tick
+//! (`TickTimer`, a cascaded TIM2/TIM3 pair) that `hal.rs` builds on TIM2
+//! for the others.
+//!
 //! The Katapult request slot is placed by `build.rs` (memory.x) from the
-//! family's RAM (`kiseki_fw_support::chip::ram`); the CAN link and the
-//! eddy probe bus exist for the G0 only (build.rs refuses them elsewhere).
+//! family's RAM (`kiseki_fw_support::chip::ram`); the CAN link exists for
+//! the G0 (FDCAN) and the F1 (bxCAN), the eddy probe bus for the G0 only
+//! (build.rs refuses them elsewhere).
 
 #[cfg(chip_family = "g0")]
 mod g0;
@@ -45,6 +52,48 @@ pub use g0::*;
 mod h7;
 #[cfg(chip_family = "h7")]
 pub use h7::*;
+
+#[cfg(chip_family = "f1")]
+mod f1;
+#[cfg(chip_family = "f1")]
+pub use f1::*;
+
+/// The drive speed of the firmware's outputs (`hal::OutPin`): OSPEEDR
+/// "high" on the G0 and H7.
+#[cfg(not(chip_family = "f1"))]
+pub const OUT_SPEED: embassy_stm32::gpio::Speed = embassy_stm32::gpio::Speed::High;
+
+/// Pin `n` of `g` a general-purpose output (MODER; the output data
+/// register keeps its level). G0 and H7: the same GPIO block.
+#[cfg(not(chip_family = "f1"))]
+#[inline(always)]
+pub fn pin_output(g: embassy_stm32::pac::gpio::Gpio, n: usize) {
+    if n < 16 {
+        g.moder()
+            .modify(|w| w.set_moder(n, embassy_stm32::pac::gpio::vals::Moder::OUTPUT));
+    }
+}
+
+/// Pin `n` of `g` to alternate function `af`: AFR first, then MODER.
+#[cfg(not(chip_family = "f1"))]
+#[allow(dead_code)] // boards without a hardware-PWM output
+pub fn pin_alternate(g: embassy_stm32::pac::gpio::Gpio, n: usize, af: u8) {
+    if n < 16 {
+        g.afr(n / 8).modify(|w| w.set_afr(n % 8, af));
+        g.moder()
+            .modify(|w| w.set_moder(n, embassy_stm32::pac::gpio::vals::Moder::ALTERNATE));
+    }
+}
+
+/// Pin `n` of `g` at its fastest output edges (OSPEEDR).
+#[cfg(not(chip_family = "f1"))]
+#[allow(dead_code)] // bench images only (step mirror)
+pub fn pin_high_speed(g: embassy_stm32::pac::gpio::Gpio, n: usize) {
+    if n < 16 {
+        g.ospeedr()
+            .modify(|w| w.set_ospeedr(n, embassy_stm32::pac::gpio::vals::Ospeedr::HIGH_SPEED));
+    }
+}
 
 /// The HAL level ([`kiseki_fw_support::irq_prio::HAL`]) as the register
 /// byte of this chip, in the form embassy-stm32's `Priority` carries it.

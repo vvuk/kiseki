@@ -1,7 +1,7 @@
 ---
 # ksk-ve3r
 title: STM32F1 chip family with a bxCAN link (Sovol Zero toolhead, STM32F103)
-status: todo
+status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-08T19:20:45Z

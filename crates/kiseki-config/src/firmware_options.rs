@@ -185,6 +185,14 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
                 probe_node(p)
             ));
         }
+        (Some(p), ChipFamily::F1) => {
+            return Err(format!(
+                "device `{}`: {} is on an STM32F103 device: the eddy probe bus is built for the STM32G0 \
+                 only so far (the Sovol Zero toolhead's LDC1612 on I2C2 is a bean of its own)",
+                d.name,
+                probe_node(p)
+            ));
+        }
         (Some(p), ChipFamily::Rp2040) => {
             // The RP2040 image drives the board's first `i2c-bus`.
             let first = d
@@ -232,13 +240,17 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
                 a.resource.clone(),
                 format!("from= of {node}"),
             ),
-            ChipFamily::H7 | ChipFamily::Rp2040 => {
+            ChipFamily::H7 | ChipFamily::F1 | ChipFamily::Rp2040 => {
                 return Err(format!(
                     "device `{}`: {node} is on an {} device: the accelerometer is read by the STM32G0 \
                      firmware only so far (docs/resonance-measurement-proposal.md slice 7); \
                      an image would claim a sensor it cannot read",
                     d.name,
-                    if rp { "RP2040" } else { "STM32H7" }
+                    match family {
+                        ChipFamily::Rp2040 => "RP2040",
+                        ChipFamily::F1 => "STM32F103",
+                        _ => "STM32H7",
+                    }
                 ));
             }
         }

@@ -31,6 +31,8 @@ pub enum Family {
     /// V2.0; Sovol Zero main board. The parts differ in a few places
     /// ([`H7Part`], `cfg(h7_part)`).
     H7,
+    /// STM32F103 (Cortex-M3): the Sovol Zero toolhead (CAN through bxCAN).
+    F1,
 }
 
 /// A part of the H7 family: what `chip/h7.rs` does differently per part
@@ -85,6 +87,7 @@ impl Family {
         match ChipFamily::of_chip(chip)? {
             ChipFamily::G0 => Some(Family::G0),
             ChipFamily::H7 => Some(Family::H7),
+            ChipFamily::F1 => Some(Family::F1),
             ChipFamily::Rp2040 => None,
         }
     }
@@ -94,6 +97,7 @@ impl Family {
         match self {
             Family::G0 => ChipFamily::G0,
             Family::H7 => ChipFamily::H7,
+            Family::F1 => ChipFamily::F1,
         }
     }
 
@@ -119,6 +123,17 @@ impl Family {
                     "Embassy time driver (`time-driver-tim3` from the chip feature)",
                 ),
             ],
+            // The F103 has no 32-bit timer: the device tick is TIM2 (low
+            // half) cascaded into TIM3 (high half, clocked by TIM2's
+            // update through ITR1; `chip/f1.rs`).
+            Family::F1 => &[
+                (2, "device tick, low 16 bits"),
+                (3, "device tick, high 16 bits (slave of TIM2)"),
+                (
+                    4,
+                    "Embassy time driver (`time-driver-tim4` from the chip feature)",
+                ),
+            ],
         }
     }
 
@@ -141,22 +156,28 @@ impl Family {
     /// GPIO ports the family's safe-level code maps (A = 0): the G0B1 has
     /// A..F (E only on the 100-pin package, never named by a board file
     /// here), the H723 A..H in LQFP144 (RM0468 memory map; J and K are
-    /// not bonded on LQFP144).
+    /// not bonded on LQFP144), the F103 A..E (RM0008 Rev 21, memory map:
+    /// GPIOA..GPIOE on every F103; F and G only on high density parts).
     pub fn ports(self) -> &'static [u8] {
         match self {
             Family::G0 => &[0, 1, 2, 3, 5],
             Family::H7 => &[0, 1, 2, 3, 4, 5, 6, 7],
+            Family::F1 => &[0, 1, 2, 3, 4],
         }
     }
 }
 
 /// Embassy peripheral of the USB device on the board's D+/D- pins (PA11 /
 /// PA12 on every chip here): the G0B1's USB, on the H7 per part
-/// ([`H7Part::usb_periph`]). `None` for a chip of neither family.
+/// ([`H7Part::usb_periph`]). `None` for a chip of no family here.
 pub fn usb_periph(chip: &str) -> Option<&'static str> {
     match Family::of_chip(chip)? {
         Family::G0 => Some("USB"),
         Family::H7 => H7Part::of_chip(chip).map(H7Part::usb_periph),
+        // USB link: follow-up ksk-pirk (exclusive with CAN: on the F103
+        // USB and bxCAN share their packet SRAM); build.rs refuses it until
+        // then.
+        Family::F1 => Some("USB"),
     }
 }
 
@@ -177,10 +198,44 @@ pub fn usb_periph(chip: &str) -> Option<&'static str> {
 ///   firmware links its RAM in the DTCM at 0x2000_0000 instead (which
 ///   neither DMA1/DMA2 nor the OTG core reach); which slot the installed
 ///   Katapult reads is a hardware test.
+/// * STM32F103: the only F103 with a build row is the STM32F103RE, 64 KiB
+///   at 0x2000_0000 (DS5792 Rev 13, Table 2, p. 11; the 512 KiB parts).
+///   The Sovol Zero toolhead is assumed to be an F103xE (user decision
+///   2026-12-08), unverified until its part is read (hwtest 333,
+///   ksk-1r0z). The medium-density C8/CB have 20 KiB (DS5319 Rev 20,
+///   Table 2, p. 10) and no build row.
 pub fn ram(chip: &str) -> Option<(u32, u32)> {
     match Family::of_chip(chip)? {
         Family::G0 => Some((0x2000_0000, 144)),
         Family::H7 => Some((0x2400_0000, 128)),
+        Family::F1 => Some((0x2000_0000, 64)),
+    }
+}
+
+/// RAM in KiB as a Katapult build for the chip is configured (its request
+/// slot is the last 8 bytes of it, `boot::katapult_layout`). The same as
+/// [`ram`] except the STM32F103: Katapult's STM32 Kconfig sets `RAM_SIZE`
+/// 0x5000 (20 KiB, "Ram size of stm32f103x8") for every F103 but the x6,
+/// whatever the part (`docs/katapult-interface.md`, "STM32F103").
+pub fn katapult_ram_kib(chip: &str) -> Option<u32> {
+    match Family::of_chip(chip)? {
+        Family::F1 => Some(20),
+        _ => ram(chip).map(|(_, kib)| kib),
+    }
+}
+
+/// ADC1 input channel of a pin on the STM32F103 (ADC12_INx / ADC123_INx;
+/// DS5792 Rev 13, Table 5 "High-density STM32F103xC/D/E pin definitions",
+/// from p. 31, and the same on the medium-density parts, DS5319 Rev 20,
+/// Table 5, pp. 28-31: PA0..PA7 IN0..IN7, PB0 IN8, PB1 IN9, PC0..PC5
+/// IN10..IN15).
+pub fn f103_adc_channel(pin: &str) -> Option<u8> {
+    let (port, n) = (pin.get(..2)?, pin.get(2..)?.parse::<u8>().ok()?);
+    match (port, n) {
+        ("PA", 0..=7) => Some(n),
+        ("PB", 0..=1) => n.checked_add(8),
+        ("PC", 0..=5) => n.checked_add(10),
+        _ => None,
     }
 }
 
@@ -322,6 +377,16 @@ pub fn adc_parts(chip: &str, adc: &[(String, String)]) -> Result<String, String>
                 .collect();
             (which.name(), v)
         }
+        Family::F1 => {
+            let mut v = Vec::new();
+            for (name, pin) in adc {
+                let ch = f103_adc_channel(pin).ok_or_else(|| {
+                    format!("thermistor `{name}` on {pin}: not an ADC1 input of the STM32F103")
+                })?;
+                v.push(format!("crate::chip::AnalogIn::new($p.{pin}, {ch})"));
+            }
+            ("ADC1", v)
+        }
     };
     Ok(format!(
         "/// Takes the ADC ({periph}) and the thermistor channels.\n\
@@ -345,6 +410,48 @@ mod tests {
         assert_eq!(ram("STM32H723ZE"), Some((0x2400_0000, 128)));
         assert_eq!(ram("STM32G0B1CB"), Some((0x2000_0000, 144)));
         assert_eq!(ram("STM32F407ZE"), None);
+        assert_eq!(Family::of_chip("STM32F103RE"), Some(Family::F1));
+        assert_eq!(Family::F1.target(), "thumbv7m-none-eabi");
+        assert_eq!(ram("STM32F103RE"), Some((0x2000_0000, 64)));
+    }
+
+    #[test]
+    fn katapult_ram_is_the_part_s_except_on_the_f103() {
+        assert_eq!(katapult_ram_kib("STM32G0B1CB"), Some(144));
+        assert_eq!(katapult_ram_kib("STM32H723ZE"), Some(128));
+        assert_eq!(katapult_ram_kib("STM32F103RE"), Some(20));
+        assert_eq!(katapult_ram_kib("STM32F407ZE"), None);
+    }
+
+    #[test]
+    fn f103_thermistors_are_adc1_channels() {
+        let ch: Vec<Option<u8>> = [
+            "PA0", "PA7", "PB0", "PB1", "PC0", "PC5", "PB2", "PA8", "PC6", "X",
+        ]
+        .iter()
+        .map(|p| f103_adc_channel(p))
+        .collect();
+        assert_eq!(
+            ch,
+            [
+                Some(0),
+                Some(7),
+                Some(8),
+                Some(9),
+                Some(10),
+                Some(15),
+                None,
+                None,
+                None,
+                None
+            ]
+        );
+        let s = adc_parts("STM32F103RE", &named(&[("T0", "PA3"), ("T1", "PB1")])).unwrap();
+        assert!(s.contains(
+            "($p.ADC1, [crate::chip::AnalogIn::new($p.PA3, 3), crate::chip::AnalogIn::new($p.PB1, 9)])"
+        ));
+        let e = adc_parts("STM32F103RE", &named(&[("T", "PB5")])).unwrap_err();
+        assert!(e.contains("`T` on PB5"), "{e}");
     }
 
     #[test]

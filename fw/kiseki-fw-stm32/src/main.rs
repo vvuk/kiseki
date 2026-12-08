@@ -8,8 +8,9 @@
 //! TIM2, the board's steppers and exposed output pins, the motion interrupt
 //! (SysTick, `motion.rs`) and the board's link chosen at build time
 //! (`KISEKI_LINK`): USB as a CDC-ACM serial device carrying the Kiseki
-//! stream framing (`usb_link.rs`), or CAN, the FDCAN in classic mode
-//! carrying the Kiseki CAN framing and discovery (`can_link.rs`); only the
+//! stream framing (`usb_link.rs`), or CAN, the FDCAN in classic mode or
+//! the F1's bxCAN carrying the Kiseki CAN framing and discovery
+//! (`can_link.rs`); only the
 //! chosen link is compiled in. A supervisor task
 //! (`status.rs`) feeds the independent watchdog and shows the device state
 //! on the status LED; defmt logs go over RTT.
@@ -19,8 +20,8 @@
 // listed in the `unsafe` register in docs/decisions.md (the exception
 // handlers in panic.rs, the defmt logger and ring in logger.rs, the
 // step-event player in step_events.rs, the chip priority switches in
-// chip/g0.rs and chip/h7.rs, the RAM copy in ramtext.rs, and the CAN
-// bridge's CCU register and interrupt unmask in can_bridge.rs).
+// chip/g0.rs, chip/h7.rs and chip/f1.rs, the RAM copy in ramtext.rs, and the
+// CAN bridge's CCU register and interrupt unmask in can_bridge.rs).
 #![deny(unsafe_code)]
 
 mod adc;
@@ -170,7 +171,9 @@ async fn main(_spawner: Spawner) {
     }
     // Safety first: heaters and PWM outputs driven inactive, `output`s (PS-ON)
     // explicitly hi-Z, before anything else runs. Until this line every pin
-    // is in its reset state (analog, hi-Z).
+    // but the early safe ones (`hal::safe_outputs_early`) is in its reset
+    // state (G0/H7: analog, hi-Z; F1: floating input, the JTAG pins
+    // released to the GPIO before that, `chip::release_jtag_pins`).
     let held = board::hold_power_outputs!(p);
     let hiz = board::hiz_outputs!(p);
     hal::boot_marker(false);
@@ -447,13 +450,18 @@ async fn main(_spawner: Spawner) {
             }
         }
     };
-    // CAN (G0 only): every boot check leaves its link runnable (FDCAN from
-    // the crystal, which no G0 check fails; `Fail::link_ok`).
+    // CAN (G0: FDCAN, F1: bxCAN): every boot check leaves its link
+    // runnable (G0: FDCAN from the crystal, which no G0 check fails; F1:
+    // the bxCAN on APB1, with its own timing on the fallback tree;
+    // `Fail::link_ok`).
     #[cfg(link_can)]
     let link_task = {
         let (periph, rx_pin, tx_pin) = board::can_parts!(p);
         can_link::set_can_priorities();
+        #[cfg(not(can_bxcan))]
         let can = embassy_stm32::can::CanConfigurator::new(periph, rx_pin, tx_pin, board::CanIrqs);
+        #[cfg(can_bxcan)]
+        let can = embassy_stm32::can::Can::new(periph, rx_pin, tx_pin, board::CanIrqs);
         can_link::run(can, &port)
     };
 
