@@ -5,8 +5,7 @@ status: todo
 type: task
 priority: deferred
 created_at: 2026-12-07T23:19:47Z
-updated_at: 2026-12-08T01:32:11Z
-parent: ksk-htax
+updated_at: 2026-12-08T02:14:29Z
 ---
 
 From the ksk-nqme review (finding 7, note). The daemon has no Host check. Same-origin fetch GETs carry no Origin header, so the Origin rule does not apply to them: on a loopback daemon without --require-token, a web page that rebinds its own name to 127.0.0.1 can read GET paths through port 8780, among them /monitor/history (the monitor's history range).
