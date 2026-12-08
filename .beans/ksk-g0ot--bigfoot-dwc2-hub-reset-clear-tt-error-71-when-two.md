@@ -102,3 +102,7 @@ Daemon stopped, motors off, `kiseki-device clock` loops on the Manta (USB) and t
 ## 2026-12-07: kernel history on bigfoot (apt history)
 
 6.12.20 from 2025-04-12 (the previous stack's era); 6.12.119 installed 2026-12-05 (every storm until today's afternoon); `apt full-upgrade` 2026-12-07 14:39 installed 6.18.65, running since the 15:06 power cycle (every storm after that). 6.12.20 is no longer installed. Storms on both 6.12.119 and 6.18.65; the user recalls at least one storm with the previous stack on its kernel, so a kernel regression alone is unlikely. Next (user): put the previous stack back on and load both devices for comparison.
+
+## 2026-12-07 16:49-16:59: kernel 6.12.25: the 10-minute no-motion test is clean
+
+The user installed linux-image-6.12.25+rpt-rpi-2712 (close to the previous stack's 6.12.20); booted via `kernel=kernel-6.12.25.img` and `initramfs initramfs-6.12.25 followkernel` in config.txt's [cm5] section (backup config.txt.bak-20261207). Still dwc2 (the bus number is 5 now, probe order only). Same test that stormed after 340 s on 6.18.65: Manta and CAN clock loops at once for 600 s, no motion, no capture: 1884 + 1167 runs, 0 failed, no clear tt. One run: points at a dwc2/hub regression between 6.12.25 and 6.12.119 (storms on 6.12.119 and 6.18.65), not yet proven. Next: the motion tests that stormed fastest (Manta-only + CAN loop + stall runs; full config stall runs). Raw: ~/proj/kiseki-docs/bench-results/trident-sensorless-1/96-nomotion-10min-6.12.25.txt.
