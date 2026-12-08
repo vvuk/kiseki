@@ -28,10 +28,12 @@ pulled into `cargo test --workspace`.
 | (none) `cargo build --release` | default target, default feature `stm32g0b1re` | G0 boards with more than 128 KiB flash |
 | `cargo build-small` | `build --profile release-small` | G0 boards with 128 KiB or less |
 | `cargo build-h7` | `build --release --target thumbv7em-none-eabihf --no-default-features --features stm32h723ze` | H723 boards |
+| `cargo build-f1` | `build --release --target thumbv7m-none-eabi --no-default-features --features stm32f103re` | STM32F103 boards (the Sovol Zero toolhead, assumed an F103xE: 512 KiB, user decision 2026-12-08) |
 | `cargo build-rp` | `build --release -p kiseki-fw-rp` | RP2040 boards (the Eddy USB); the UF2 file is made by `kiseki-uf2` |
 
-Matching `clippy-small`, `clippy-h7`, `clippy-rp`, `run-small` and `run-h7`
-exist.
+Matching `clippy-small`, `clippy-h7`, `clippy-f1`, `clippy-rp`,
+`run-small`, `run-h7` and `run-f1` exist. The F1 target needs
+`rustup target add thumbv7m-none-eabi`.
 
 The Rust target and the chip feature have to be chosen before `build.rs`
 runs, so Cargo cannot derive them from the board file. Instead `build.rs`
@@ -199,6 +201,7 @@ the checks before and after init, and the interrupt priorities.
 |---|---|---|---|---|
 | `g0` | `chip/g0.rs` | STM32G0B1 (RE, RC, CB packages are one die) | `thumbv6m-none-eabi` | 64 MHz, device tick 8 MHz, USB from HSI48, FDCAN |
 | `h7` | `chip/h7.rs` | STM32H723 | `thumbv7em-none-eabihf` | 400 MHz, device tick 8 MHz, USB only; no CAN, no probe bus, no LED driver yet; STEP on several GPIO ports |
+| `f1` | `chip/f1.rs` | STM32F103 (built as the RE: 512 KiB, 64 KiB RAM, of which 44 KiB above Katapult's 20 KiB request slot) | `thumbv7m-none-eabi` | 72 MHz from the crystal (one is required), device tick 8 MHz from TIM2 cascaded into TIM3 (no 32-bit timer), CAN through the bxCAN (USB link: follow-up ksk-pirk, exclusive with CAN), JTAG pins released (SWD kept), software PWM only, no driver bus, probe bus or LED driver yet; never run on hardware (ksk-ve3r) |
 | (own crate) | `fw/kiseki-fw-rp` | RP2040 | `thumbv6m-none-eabi` | device tick 1 MHz, probe-only (no motors), USB; [`docs/rp2040.md`](../rp2040.md) |
 
 Board files for the Octopus V1.1 with F407, F429 and F446 chips exist in
@@ -220,8 +223,9 @@ For a board with a supported chip no code changes:
 
 The build enforces these constraints today:
 
-* A G0 board must have all STEP pins on one GPIO port. The H723 allows
-  several.
+* A G0 or F1 board must have all STEP pins on one GPIO port. The H723
+  allows several. The F1 uses the G0's step-slot cost model (unmeasured
+  on the F103).
 * At most four heaters, four PWM outputs and four ADC channels are exposed
   on the wire (`THERMAL_WIRE_MAX`).
 * A `uart` link fails the build.

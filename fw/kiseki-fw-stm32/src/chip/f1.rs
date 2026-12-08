@@ -87,6 +87,7 @@ pub const CLOCK_DESC: &str = "72 MHz";
 /// (DS5792 Table 23, tSU(HSE), p. 60). `Err` = run from
 /// [`fallback_rcc_config`], locked out (`BootCheck`, `HSE_START`).
 pub fn before_init() -> Result<(), kiseki_fw_support::boot_check::Fail> {
+    stop_pll()?;
     if board::HSE_HZ.is_none() {
         return Ok(());
     }
@@ -116,6 +117,59 @@ pub fn before_init() -> Result<(), kiseki_fw_support::boot_check::Fail> {
         0,
         "crystal check: the HSE did not start within 10 ms (no crystal?)",
     ))
+}
+
+/// Polls for each step of [`stop_pll`]: the SYSCLK switch takes a few
+/// cycles of both clocks, the PLL stops within microseconds; 100 000
+/// polls are at least several milliseconds at any SYSCLK the PLL can make.
+const PLL_STOP_POLLS: u32 = 100_000;
+
+/// A bootloader (Katapult builds for the F103 run at 72 MHz from the PLL)
+/// may hand over with the PLL running. The PLL's configuration bits
+/// (CFGR.PLLMUL, PLLSRC, PLLXTPRE) are writable only while it is off
+/// (RM0008 Rev 21, section 7.3.2 "Clock configuration register
+/// (RCC_CFGR)", p. 102), and embassy-stm32 0.6's F1 RCC writes them and
+/// sets PLLON without ever clearing it: its settings would be ignored and
+/// the clock would be the bootloader's, with nothing noticing (its clock
+/// numbers are computed, not measured). So: the HSI on, SYSCLK switched
+/// to it, the PLL off, PLLRDY dropped; each wait bounded. A failure is
+/// `RCC_RESET` (value: the step, 0 = HSI, 1 = switch, 2 = PLL off) and
+/// selects the fallback tree, but the boot is not expected to get there:
+/// `embassy_stm32::init` follows, and its F1 RCC setup waits without a
+/// bound for the HSI, the SYSCLK switch and the PLL. A failure here most
+/// likely ends in those waits and an IWDG reset loop with the link down and
+/// the outputs at their early safe levels.
+fn stop_pll() -> Result<(), kiseki_fw_support::boot_check::Fail> {
+    let (cr, cfgr) = (pac::RCC.cr(), pac::RCC.cfgr());
+    if !cr.read().pllon() {
+        return Ok(());
+    }
+    let fail = |step: u32, why: &'static str| {
+        Err(kiseki_fw_support::boot_check::Fail::new(
+            kiseki_proto::boot_check::RCC_RESET,
+            step,
+            why,
+        ))
+    };
+    cr.modify(|w| w.set_hsion(true));
+    if !(0..PLL_STOP_POLLS).any(|_| cr.read().hsirdy()) {
+        return fail(0, "clock reset: the HSI did not start (PLL left running)");
+    }
+    cfgr.modify(|w| w.set_sw(pac::rcc::vals::Sw::HSI));
+    if !(0..PLL_STOP_POLLS).any(|_| cfgr.read().sws() == pac::rcc::vals::Sw::HSI) {
+        return fail(
+            1,
+            "clock reset: SYSCLK did not switch to the HSI (PLL left running)",
+        );
+    }
+    cr.modify(|w| w.set_pllon(false));
+    if !(0..PLL_STOP_POLLS).any(|_| !cr.read().pllrdy()) {
+        return fail(
+            2,
+            "clock reset: the PLL a bootloader left running did not stop",
+        );
+    }
+    Ok(())
 }
 
 /// 72 MHz SYSCLK from the PLL: crystal x `PLL_N` (8 MHz x 9; build.rs

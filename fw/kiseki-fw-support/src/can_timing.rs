@@ -37,14 +37,17 @@
 //! **bxCAN** ([`nominal_bxcan`]; STM32F1, RM0008 Rev 21, section 24.7.7
 //! "Bit timing", p. 670, and "CAN bit timing register (CAN_BTR)", p. 683):
 //! the same bit layout (sync, BS1 = TSEG1, BS2 = TSEG2), but narrower
-//! fields: BRP 1..=1024, TS1 1..=16, TS2 1..=8, SJW 1..=4. The same policy
-//! picks the smallest prescaler whose segments fit those fields, and SJW
-//! is TSEG2 capped at 4. From the F103's 36 MHz APB1 clock (its 72 MHz
-//! tree) and from the 32 MHz of its crystal-free fallback tree:
+//! fields: BRP 1..=1024, TS1 1..=16, TS2 1..=8, SJW 1..=4. Of the
+//! prescalers with 8..=25 quanta whose segments fit those fields, the one
+//! whose sample point is closest to the same target is taken (ties: the
+//! smaller prescaler), and SJW is TSEG2 capped at 4. From the F103's
+//! 36 MHz APB1 clock (its 72 MHz tree) and from the 32 MHz of its
+//! crystal-free fallback tree:
 //!
 //! | clock | rate | prescaler | quanta (sync+TSEG1+TSEG2) | SP | SJW | tolerance |
 //! |---|---|---|---|---|---|---|
-//! | 36 MHz | 1 Mbit/s | 2 | 1+12+5 = 18 | 72.2 % | 4 | 10917 ppm |
+//! | 36 MHz | 1 Mbit/s | 3 | 1+8+3 = 12 | 75 % | 3 | 9803 ppm |
+//! | 36 MHz | 500 kbit/s | 9 | 1+6+1 = 8 (24 quanta would need TSEG1 20) | 87.5 % | 1 | 4854 ppm |
 //! | 32 MHz | 1 Mbit/s | 2 | 1+11+4 = 16 | 75 % | 4 | 9803 ppm |
 //!
 //! Oscillator tolerance (ISO 11898-1 conditions, as in Bosch's "The
@@ -170,9 +173,38 @@ pub const fn nominal(clock_hz: u32, bitrate: u32) -> Result<BitTiming, TimingErr
     nominal_with(clock_hz, bitrate, FDCAN)
 }
 
-/// The bxCAN timing for `bitrate` from its APB clock `clock_hz`.
+/// The bxCAN timing for `bitrate` from its APB clock `clock_hz`: among the
+/// prescalers whose quanta and segments fit, the one whose sample point is
+/// closest to the target (ties: the smaller prescaler, more quanta). The
+/// bxCAN's narrow TSEG1 often rules out the smallest prescaler's exact
+/// point (36 MHz at 1 Mbit/s: 18 quanta give 72.2 %, 12 quanta 75 %), and
+/// every node should sample at the same point as the host adapter.
 pub const fn nominal_bxcan(clock_hz: u32, bitrate: u32) -> Result<BitTiming, TimingError> {
-    nominal_with(clock_hz, bitrate, BXCAN)
+    if bitrate == 0 || bitrate > 1_000_000 {
+        return Err(TimingError::OutOfRange);
+    }
+    if !clock_hz.is_multiple_of(bitrate) {
+        return Err(TimingError::NotExact);
+    }
+    let per_bit = clock_hz / bitrate;
+    let target = target_sample_point(bitrate);
+    let mut best: Option<BitTiming> = None;
+    let mut best_err = u32::MAX;
+    let mut p: u32 = 1;
+    while p <= BXCAN.prescaler {
+        if let Some(t) = at_prescaler(per_bit, p, bitrate, BXCAN) {
+            let err = t.sample_point_permille().abs_diff(target);
+            if err < best_err {
+                best_err = err;
+                best = Some(t);
+            }
+        }
+        p += 1;
+    }
+    match best {
+        Some(t) => Ok(t),
+        None => Err(TimingError::NotExact),
+    }
 }
 
 /// The timing for `bitrate` from a kernel clock of `clock_hz` within the
@@ -192,43 +224,55 @@ pub const fn nominal_with(
     let per_bit = clock_hz / bitrate;
     let mut p: u32 = 1;
     while p <= limits.prescaler {
-        if per_bit.is_multiple_of(p) {
-            let n = per_bit / p;
-            if n >= MIN_QUANTA && n <= MAX_QUANTA {
-                // Sample point closest to the target t (per mille):
-                // (1 + seg1) / n ~ t / 1000. Candidates floor and ceil of
-                // t n / 1000; ties to the earlier.
-                let t = target_sample_point(bitrate);
-                let lo = t * n / 1000;
-                let hi = (t * n).div_ceil(1000);
-                let err_lo = t * n - 1000 * lo;
-                let err_hi = 1000 * hi - t * n;
-                let mut before = if err_hi < err_lo { hi } else { lo };
-                // Keep seg1 >= 1 and seg2 >= 1 (n >= 8 makes both hold
-                // for every target above; clamp anyway).
-                if before < 2 {
-                    before = 2;
-                }
-                if before > n - 1 {
-                    before = n - 1;
-                }
-                // before = 1 + seg1; seg2 >= 1.
-                let seg1 = before - 1;
-                let seg2 = n - before;
-                if seg1 <= limits.seg1 && seg2 <= limits.seg2 {
-                    let sjw = if seg2 < limits.sjw { seg2 } else { limits.sjw };
-                    return Ok(BitTiming {
-                        prescaler: p as u16,
-                        seg1: seg1 as u16,
-                        seg2: seg2 as u16,
-                        sjw: sjw as u16,
-                    });
-                }
-            }
+        if let Some(t) = at_prescaler(per_bit, p, bitrate, limits) {
+            return Ok(t);
         }
         p += 1;
     }
     Err(TimingError::NotExact)
+}
+
+/// The timing at prescaler `p` (`per_bit` clocks per bit), if its quanta
+/// per bit are 8..=25 and its segments fit `limits`: the sample point
+/// closest to the target, SJW = TSEG2 capped at the field.
+const fn at_prescaler(per_bit: u32, p: u32, bitrate: u32, limits: Limits) -> Option<BitTiming> {
+    if !per_bit.is_multiple_of(p) {
+        return None;
+    }
+    let n = per_bit / p;
+    if n < MIN_QUANTA || n > MAX_QUANTA {
+        return None;
+    }
+    // Sample point closest to the target t (per mille): (1 + seg1) / n ~
+    // t / 1000. Candidates floor and ceil of t n / 1000; ties to the
+    // earlier.
+    let t = target_sample_point(bitrate);
+    let lo = t * n / 1000;
+    let hi = (t * n).div_ceil(1000);
+    let err_lo = t * n - 1000 * lo;
+    let err_hi = 1000 * hi - t * n;
+    let mut before = if err_hi < err_lo { hi } else { lo };
+    // Keep seg1 >= 1 and seg2 >= 1 (n >= 8 makes both hold for every
+    // target above; clamp anyway).
+    if before < 2 {
+        before = 2;
+    }
+    if before > n - 1 {
+        before = n - 1;
+    }
+    // before = 1 + seg1; seg2 >= 1.
+    let seg1 = before - 1;
+    let seg2 = n - before;
+    if seg1 > limits.seg1 || seg2 > limits.seg2 {
+        return None;
+    }
+    let sjw = if seg2 < limits.sjw { seg2 } else { limits.sjw };
+    Some(BitTiming {
+        prescaler: p as u16,
+        seg1: seg1 as u16,
+        seg2: seg2 as u16,
+        sjw: sjw as u16,
+    })
 }
 
 #[cfg(test)]
@@ -314,22 +358,27 @@ mod tests {
 
     #[test]
     fn bxcan_f103_clocks() {
-        // 36 MHz APB1 (72 MHz tree), 1 Mbit/s: 18 quanta, SJW capped at 4.
+        // 36 MHz APB1 (72 MHz tree), 1 Mbit/s: prescaler 2 (18 quanta)
+        // would sample at 72.2 %; prescaler 3 (12 quanta) hits 75 %.
         let t = nominal_bxcan(36_000_000, 1_000_000).unwrap();
-        assert_eq!((t.prescaler, t.seg1, t.seg2, t.sjw), (2, 12, 5, 4));
-        assert_eq!(t.sample_point_permille(), 722);
-        assert_eq!(t.tolerance_ppm(), 10917);
+        assert_eq!((t.prescaler, t.seg1, t.seg2, t.sjw), (3, 8, 3, 3));
+        assert_eq!(t.sample_point_permille(), 750);
+        assert_eq!(t.tolerance_ppm(), 9803);
         assert_eq!(t.bitrate(36_000_000), 1_000_000);
-        // 32 MHz (the fallback tree), 1 Mbit/s: 16 quanta.
+        // 32 MHz (the fallback tree), 1 Mbit/s: 16 quanta, SJW capped at 4.
         let t = nominal_bxcan(32_000_000, 1_000_000).unwrap();
         assert_eq!((t.prescaler, t.seg1, t.seg2, t.sjw), (2, 11, 4, 4));
         assert_eq!(t.sample_point_permille(), 750);
         assert_eq!(t.tolerance_ppm(), 9803);
         // 500 kbit/s from 36 MHz: 24 quanta at prescaler 3 would need
-        // TSEG1 20 (> 16); prescaler 4 gives 18 quanta.
+        // TSEG1 20 (> 16); 8 quanta at prescaler 9 hit 87.5 %.
         let t = nominal_bxcan(36_000_000, 500_000).unwrap();
-        assert_eq!((t.prescaler, t.quanta()), (4, 18));
-        assert!(t.seg1 <= 16 && t.seg2 <= 8 && t.sjw <= 4);
+        assert_eq!((t.prescaler, t.seg1, t.seg2, t.sjw), (9, 6, 1, 1));
+        assert_eq!(t.sample_point_permille(), 875);
+        assert_eq!(t.tolerance_ppm(), 4854);
+        // The FDCAN's choice (smallest prescaler) would not fit the bxCAN.
+        let f = nominal(36_000_000, 500_000).unwrap();
+        assert!(f.seg1 > 16);
     }
 
     #[test]

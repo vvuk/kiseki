@@ -46,7 +46,7 @@ The same cores run in two arrangements:
 ```mermaid
 flowchart TB
     M["Motion interrupt: SysTick, priority 0<br/>MotionCtx: M fast path, then one H chore"]:::motionctx
-    I["Peripheral interrupts, priority 2<br/>USB, FDCAN, timers, UART, I2C, DMA"]:::irqctx
+    I["Peripheral interrupts, priority 2<br/>USB, FDCAN or bxCAN, timers, UART, I2C, DMA"]:::irqctx
     L["Thread mode: LinkCtx<br/>requests, jobs, transmit pump"]:::threadctx
     S["Thread mode: other tasks<br/>supervisor, ADC, driver bus, probe"]:::threadctx
     M <-- "SPSC rings and<br/>single-writer words" --> L
@@ -61,7 +61,7 @@ and the stop words go the other way.
 | context | what runs | may be delayed by |
 |---|---|---|
 | **Motion interrupt** (SysTick, logical priority 0) | `motion.rs` `tick`: M's fast path, H's intake and one chore, overrun checks | only a section that masks interrupts |
-| **Peripheral interrupts** (priority 2) | Embassy's handlers for USB, FDCAN, its time driver (TIM4 on the G0B1, TIM3 on the H723), the driver UART, I2C and DMA | the motion interrupt |
+| **Peripheral interrupts** (priority 2) | Embassy's handlers for USB, FDCAN or bxCAN (F103), its time driver (TIM4 on the G0B1 and the F103, TIM3 on the H723), the driver UART, I2C and DMA | the motion interrupt |
 | **Thread mode** | the Embassy executor: link receive and transmit tasks, `link_work`, supervisor, ADC sampling, driver bus, probe | everything above |
 
 Priority 1 is left free for a future housekeeping interrupt. Today H runs
@@ -218,7 +218,7 @@ resets the chip in that case.
 Set explicitly at boot, the same logical levels on every chip
 (`kiseki_fw_support::irq_prio`, `chip::set_interrupt_priorities`):
 
-| level | G0B1 register value | H723 | what |
+| level | G0B1 register value | H723 and F103 | what |
 |---|---|---|---|
 | 0 | 0x00 | 0x00 | SysTick, the motion tick |
 | 1 | 0x40 | 0x10 | free (future housekeeping interrupt) |
@@ -268,8 +268,8 @@ shows the fault on the LED only.
 | `main.rs` | boot order, task wiring |
 | `motion.rs` | the motion interrupt, the two contexts, `link_work`, the overrun guard wiring |
 | `hal.rs` | fw-core's traits for this board in two halves: `BoardHal` (motion interrupt) and `BoardLink` (thread mode); step output; tick statistics |
-| `chip/mod.rs`, `chip/g0.rs`, `chip/h7.rs` | the chip boundary: clock trees, GPIO blocks for the early safe levels, watchdog, reset cause, USB driver, ADC, boot checks, priorities |
-| `usb_link.rs`, `can_link.rs`, `outbox.rs` | the link tasks and the transmit queue |
+| `chip/mod.rs`, `chip/g0.rs`, `chip/h7.rs`, `chip/f1.rs` | the chip boundary: clock trees, GPIO blocks and pin modes for the early safe levels, watchdog, reset cause, USB driver, ADC, boot checks, priorities; on the F103 also the device tick (TIM2 cascaded into TIM3: no 32-bit timer) |
+| `usb_link.rs`, `can_link.rs`, `outbox.rs` | the link tasks and the transmit queue; `can_link.rs` is the controller-independent part, `can_link/fdcan.rs` (G0) and `can_link/bxcan.rs` (F103) the controllers |
 | `status.rs` | supervisor: watchdog feed, status LED patterns, reset cause, delayed reboot, statistics log |
 | `adc.rs` | thermistor sampling task |
 | `driver_bus.rs`, `socket_bus.rs` | TMC2209 UART: a shared bus, or one line per driver socket moved by timer-paced DMA (H723) |
@@ -322,7 +322,7 @@ only, has a `SAFETY:` comment, and is recorded in `docs/decisions.md`.
 | `fw/kiseki-fw-stm32/src/logger.rs` | the `_SEGGER_RTT` symbol, `Sync` for the RTT header and the frame-state cells, one `&mut` into a frame cell, the `defmt::Logger` impl | defmt's logger trait is `unsafe`; the control block is found by symbol |
 | `fw/kiseki-fw-stm32/src/panic.rs` | `HardFault`, `DefaultHandler` | cortex-m-rt requires `unsafe fn` for these handlers |
 | `fw/kiseki-fw-stm32/src/ramtext.rs` | linker symbols and the word copy and read-back in `init` | copying code between linker-defined addresses |
-| `fw/kiseki-fw-stm32/src/chip/g0.rs`, `h7.rs` | NVIC priority register stores and `SCB::set_priority` in `set_interrupt_priorities` | the cortex-m API marks priority changes `unsafe` |
+| `fw/kiseki-fw-stm32/src/chip/g0.rs`, `h7.rs`, `f1.rs` | NVIC priority register stores and `SCB::set_priority` in `set_interrupt_priorities` | the cortex-m API marks priority changes `unsafe` |
 
 `kiseki-fw-core`, `kiseki-proto`, `kiseki-motion-eval` and `kiseki-link`
 contain no `unsafe`. The ring and cell modules are run under Miri

@@ -11,10 +11,11 @@
 //! * **Clock and bit timing**: the bxCAN runs from APB1 (36 MHz on the
 //!   F103's 72 MHz tree). `board::CAN_TIMING` comes from
 //!   `kiseki_fw_support::can_timing::nominal_bxcan`, which keeps TSEG1 <=
-//!   16, TSEG2 <= 8, SJW <= 4 (CAN_BTR, p. 683): 1 Mbit/s is prescaler 2,
-//!   1 + 12 + 5 quanta, sample point 72.2 %, SJW 4. After a failed crystal
-//!   check APB1 is 32 MHz and `board::CAN_TIMING_FALLBACK` is used
-//!   (prescaler 2, 1 + 11 + 4, 75 %).
+//!   16, TSEG2 <= 8, SJW <= 4 (CAN_BTR, p. 683) and takes the sample point
+//!   closest to the target: 1 Mbit/s is prescaler 3, 1 + 8 + 3 quanta,
+//!   sample point 75 % (as on the G0 and the host adapter), SJW 3. After a
+//!   failed crystal check APB1 is 32 MHz and `board::CAN_TIMING_FALLBACK`
+//!   is used (prescaler 2, 1 + 11 + 4, 75 %, SJW 4).
 //! * **Driver**: embassy-stm32 0.6's bxCAN driver for bring-up (pins and
 //!   the AFIO remap, clock and reset, init/sleep sequencing, automatic
 //!   bus-off management ABOM, its RX0/RX1 interrupts draining both FIFOs

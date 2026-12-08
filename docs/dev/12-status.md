@@ -40,7 +40,9 @@ E3 V3.0 and a BTT Eddy USB (RP2040), both on USB, in sessions from
   as daemon print jobs.
 
 The EBB36 (CAN), Octopus H723, Manta M8P and Sovol Zero main board
-(STM32H750) images build and have never run.
+(STM32H750) images build and have never run. The STM32F103 family (the Sovol
+Zero toolhead, CAN through the bxCAN) builds since ksk-ve3r and has never
+run; its board file has the CAN link only (its other pins are not known yet).
 
 ## What has run on hardware
 
@@ -108,6 +110,7 @@ Everything else. In particular:
 | Manta M8P V2.0 (the Trident's main board): board facts before power-up, first boot, socket lines on every socket and reads during motion (285) | not run; the image builds (H723 thermistors on ADC1, ksk-eipv; readings: hwtest 272) | 270, 271, 272, 285 |
 | Sovol Zero main board (STM32H750, ksk-dobv): the way back to the stock firmware first, first boot from Katapult at 0x0802_0000, USB enumeration on OTG_FS and the Katapult request slot, crystal and clock tree, flash above 128 KiB, thermistors on ADC1 | not run; the image builds (USB link only; no CAN bridge, ksk-pg52; no driver configuration, ksk-4jik) | 323 to 328 |
 | TMC5160 over SPI (ksk-fu66, ksk-4jik): bit-banged SPI to a socket module (Manta), hardware SPI1 (Octopus), the current on a motor, the setup failure path; the Octopus and Manta images build with the driver SPI bus (built in only when the printer config declares an `spi-bus` on the device: `spi-bus` build option; a TMC5160 with no declared bus is a config error); the Manta's and Octopus's board hashes changed (sockets name their SPI bus) | not run | 329 to 332 |
+| Sovol Zero toolhead (STM32F103, ksk-ve3r): the part number and the 64 KiB sizing, 72 MHz clocks and the cascaded TIM2/TIM3 device tick, the bxCAN link at 1 Mbit/s and Katapult over CAN, the thermistor ADC, IWDG and reset cause, safe pins | not run; the image builds with the CAN link only (no other pins in the board file yet) | 333 to 338 |
 | Trident host (Raspberry Pi CM5): host programs cross-built for aarch64 and deployed by `scripts/deploy.sh`; `--help` runs there, nothing has talked to a board from it | not run | 267 |
 | two-device printers, sensorless homing (with its homing current: 275; without a motor release: 298; the device's driver gate on an enabled motor: 297; the `STALLGUARD_TUNE` threshold helper on a shared driver UART: 281, on the Trident's socket-line modules: 286), Z tilt, bed mesh (adaptive: 278, 279) | not run | 132 to 147, 275, 278, 279, 281, 286, 296, 297 |
 | clock model on the Trident host (ksk-23tv): fit over the lowest-RTT samples, every sample instant dithered by 0 to 1 ms (also the queue's samples during a print), gap and wander terms, break test; the old model's 0.65 to 1.1 ms figure refused every enable there (blocking 137, 138, 275) | not run; replayed on traces recorded on the Trident (at most 266 / 326 µs, limit 350) and simulated on a 1 ms frame-locked link, idle and printing | 280 |
@@ -140,6 +143,7 @@ budget, 85 % by default.
 | EBB36, CAN, eddy probe | `cargo build-fw btt-ebb36-v1.2 --board --config-node 'i2c-bus "b" scl="main:I2C.3" sda="main:I2C.4"' --config-node 'eddy-probe "p" bus="b" {}'` | 104 192 B, logging off (ksk-npum) | 120 KiB (85 %; listed exception, ksk-k1u0) |
 | Octopus V1.1 H723, USB | `cargo build-fw btt-octopus-v1.1-h723 --board` | 139 812 B, logging on (ksk-exc3, 2026-12-06) | 384 KiB, the chip's flash after Katapult's offset (35.6 %) |
 | Sovol Zero main board (STM32H750), USB | `cargo build-fw sovol-zero-main --board` | 129 560 B, logging on (ksk-dobv, 2026-12-08) | 896 KiB, the 1 MiB assumed (user decision 2026-12-08) after Katapult's offset (14.1 %) |
+| Sovol Zero toolhead (STM32F103), CAN only (build check: no pins but CAN in the board file) | `cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { status-pin "PC13"; }'` | 49 708 B at opt-level z, logging off (ksk-ve3r, 2026-12-08) | 56 KiB, the assumed 64 KiB after Katapult's 8 KiB (86.7 %; budget 95 %, user decision 2026-12-08) |
 
 ## Implemented
 
@@ -250,6 +254,7 @@ defects.
 | ksk-7q0o | virtual time cannot model a slow host |
 | ksk-bzol | a device that resets mid-session is not re-discovered on CAN by `recover` |
 | ksk-rm47, ksk-no9u, ksk-19g5, ksk-fqp8 | Octopus: no F4 family; H723 has no CAN, no probe bus, and only four heaters, fans and thermistors |
+| ksk-ve3r follow-ups | Sovol Zero toolhead: exact STM32F103 part not read (built for 64 KiB at opt-level z), board file has only the CAN link; F1 has no hardware PWM, driver UART, probe bus or accelerometer bus yet |
 
 ## Documents that disagree with the code
 

@@ -71,7 +71,7 @@ Nothing has run on hardware unless its hwtest bean says so.
 | `crates/kiseki-fwbuild` | `cargo build-fw`: resolves build options from a printer config or board and runs cargo in `fw/` |
 | `crates/kiseki-flash` | the `--flash` step: probe-rs, Katapult over USB and CAN, RP2040 PICOBOOT |
 | `crates/kiseki-uf2` | UF2 files for the RP2040 ROM bootloader |
-| `fw/` | separate Cargo workspace for firmware: `kiseki-fw-stm32` (G0B1, H723; chip code in `src/chip/`), `kiseki-fw-rp` (RP2040), `kiseki-fw-support` (host-testable pieces) |
+| `fw/` | separate Cargo workspace for firmware: `kiseki-fw-stm32` (G0B1, H723, F103; chip code in `src/chip/`), `kiseki-fw-rp` (RP2040), `kiseki-fw-support` (host-testable pieces) |
 | `web/` | web front end (Svelte 5, TypeScript, Vite, uPlot): monitor, control and calibration pages |
 | `configs/boards/` | real board definition files `<id>.board.kdl` |
 | `configs/printers/` | representative printer configs for real hardware, pinned by tests (they also run under `--sim`), and the test G-code files |
@@ -253,7 +253,7 @@ cargo test-realtime                      # serial step, on its own: gate (after 
 cargo test --workspace --doc             # doc-tests (nextest does not run them)
 cargo clippy --workspace --all-targets   # also: no direct clock/sleep/blocking in host code
 cargo fmt --check
-cargo build --release --target thumbv6m-none-eabi \
+cargo build --release --target thumbv6m-none-eabi --target thumbv7m-none-eabi \
     -p kiseki-proto -p kiseki-motion-eval -p kiseki-link -p kiseki-fw-core
 ```
 
@@ -266,7 +266,8 @@ cargo build-fw configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board --print >/d
   && cargo build-fw btt-octopus-v1.1-h723 --board --print >/dev/null \
   && cargo build-fw btt-manta-m8p-v2.0 --board --print >/dev/null \
   && cargo build-fw btt-eddy-usb --board --print >/dev/null \
-  && cargo build-fw sovol-zero-main --board --print >/dev/null
+  && cargo build-fw sovol-zero-main --board --print >/dev/null \
+  && cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { status-pin "PC13"; }' --print >/dev/null
 cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main --print >/dev/null \
   && cargo build-fw configs/printers/trident-manta-ebb36.kdl --device main --print >/dev/null \
   && cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --print >/dev/null \
@@ -317,6 +318,8 @@ chip family and profile, fmt, fw-support tests:
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_SPI_BUS=MOT-SPI cargo build-h7 \
   && KISEKI_BOARD=sovol-zero-main cargo build-h750 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7 \
+  && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1 \
+  && ./check-tick-code.sh target/thumbv7m-none-eabi/release/kiseki-fw-stm32 \
   && KISEKI_STEP_OUTPUT=timed KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream \
   && KISEKI_STEP_OUTPUT=timed cargo clippy --release \
   && KISEKI_STEP_OUTPUT=timed cargo build --release && ./check-tick-code.sh \
@@ -329,6 +332,7 @@ chip family and profile, fmt, fw-support tests:
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_SPI_BUS=MOT-SPI cargo clippy-h7 \
   && KISEKI_BOARD=sovol-zero-main cargo clippy-h750 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo clippy-h7 \
+  && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo clippy-f1 \
   && cargo build-rp && (cd .. && cargo run -q -p kiseki-uf2 -- \
        fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp fw/target/kiseki-eddy-usb.uf2) \
   && cargo clippy-rp \

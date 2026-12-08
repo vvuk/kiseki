@@ -46,6 +46,15 @@ card flashing, `NotSupported` in #46 (c)) needs `--config-node 'bootloader "sd-c
 on the build.
 
 
+**Sovol Zero toolhead (STM32F103, CAN)**, hwtest epic ksk-klkn (333 to
+338): the board file `configs/boards/sovol-zero-toolhead.board.kdl` holds
+the CAN link only, and the exact F103 part is not read (built as an
+F103xE, 512 KiB flash and 64 KiB RAM, user decision 2026-12-08). Read
+the part first (333): nothing is flashed before it confirms an xE (an
+image for 64 KiB of RAM does not run on a 20 KiB part); then complete the
+board file with the toolhead's pins before any test that needs them.
+Images: `cargo build-f1` (opt-level 2, logging on by default).
+
 ## Common setup
 
 From the repository root unless noted. Firmware images are built with

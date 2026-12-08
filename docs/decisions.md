@@ -156,6 +156,11 @@ history at revision `d90c92ab`.
   image (user, 2026-12-06: empty flash there is of no use; this replaces
   its 85 % of 2026-12-05 and 90 % of 2026-12-01). The motion tick runs
   from SRAM by default on the G0 (`tick-in-ram`, user, 2026-11-29).
+- STM32F103 (Sovol Zero toolhead): the part is assumed an STM32F103xE
+  (512 KiB flash, 64 KiB RAM), unverified until it is read (hwtest 333);
+  if it is smaller, the sizing is revisited. Its images build like every
+  other large board (opt-level 2, 85 %) (user, 2026-12-08; this replaces
+  the same day's 64 KiB layout at opt-level `z` with a 95 % budget).
 - Boards with 128 KiB flash or less (after the bootloader offset) build
   without defmt logging by default; a rebuild with logging on is the way to
   debug such a board with a probe (user, 2026-12-05).
@@ -468,9 +473,10 @@ fw-core stays `forbid`), and is listed here.
 | `fw/kiseki-fw-stm32/src/panic.rs` | `HardFault` and `DefaultHandler` | cortex-m-rt requires `unsafe fn`; they only force the safe levels and halt |
 | `fw/kiseki-fw-stm32/src/logger.rs` | `_SEGGER_RTT` symbol, `Sync` impls for the RTT header and the frame-state cells, the `&mut` in `with_frame`, `impl defmt::Logger` | a global logger cannot be written without them |
 | `fw/kiseki-fw-stm32/src/ramtext.rs` | the `tick-in-ram` boot copy (word copy and read-back between linker symbols, before SysTick starts) | code must be placed in RAM before it runs |
-| `fw/kiseki-fw-stm32/src/chip/g0.rs`, `h7.rs`; `fw/kiseki-fw-rp/src/main.rs` | NVIC priority register stores and the SysTick priority in `set_interrupt_priorities` | no safe API sets priorities |
+| `fw/kiseki-fw-stm32/src/chip/g0.rs`, `h7.rs`, `f1.rs`; `fw/kiseki-fw-rp/src/main.rs` | NVIC priority register stores and the SysTick priority in `set_interrupt_priorities` | no safe API sets priorities |
 | `fw/kiseki-fw-stm32/src/chip/h7.rs` | `store_katapult_request`: one `STRD` (inline asm) of the Katapult request to its slot | the AXI SRAM's ECC word is 64 bits and a narrower write is lost across the reset (ST AN5342 Rev 9 p. 4, RM0468 Rev 3 p. 140, ksk-rjfh); no safe API makes a single 64-bit store on the M7 (no `AtomicU64`) |
 | `fw/kiseki-fw-stm32/src/chip/h7.rs` | `store_katapult_request_dtcm` (H750 only): the Katapult request also at the DTCM's end, `0x2001_FFF8`, plus a dummy word store, by inline asm to fixed addresses | the installed Katapult may read its slot there (the stock RAM layout); the image links nothing in the DTCM, so no Rust object exists at those addresses to write through (RM0433 Rev 9 §2.4, pp. 136-137) |
+| `fw/kiseki-fw-stm32/src/can_link/bxcan.rs` | `FovrLatch::on_interrupt`: the `unsafe fn` of embassy's interrupt `Handler` trait (two register accesses and an atomic add inside) | the bxCAN's FIFO overrun flag has to be read in the receive interrupt before embassy's handler clears it; a handler bound with `bind_interrupts!` implements that trait |
 | `fw/kiseki-fw-stm32/src/step_events.rs` | `NVIC::unmask(TIM2)`; the TIM2 handler's `UnsafeCell` state (`Owned`) | no safe unmask; an `IrqCell` claim would cost every handler entry (timed step output only) |
 | `fw/kiseki-fw-stm32/src/can_bridge.rs` | `ccu_ccfg`: FDCAN_CCU_CCFG built from its address (0x4000_A804, RM0468 Rev 3 pp. 137, 2628); `NVIC::unmask(FDCAN1_IT0)` | `stm32-metapac` 21 has no block for the clock calibration unit, whose bypass the CAN bridge writes once at boot (its supporting value `fdcan_bridge::ccfg_bypass` is host-tested; the register access itself is in the firmware crate, which neither the host tests nor Miri run); no safe unmask (H723 CAN bridge only) |
 | `fw/kiseki-fw-support/src/spsc.rs` | slot write and read of the SPSC ring, `Sync` impl (Miri-tested) | shared ring storage needs interior mutability |

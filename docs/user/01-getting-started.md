@@ -16,7 +16,7 @@ programs and the simulator. The rest depends on what you want to do:
 
 | to | you need |
 |---|---|
-| build firmware | the Rust targets `thumbv6m-none-eabi` (STM32G0, RP2040) and `thumbv7em-none-eabihf` (STM32H723) |
+| build firmware | the Rust targets `thumbv6m-none-eabi` (STM32G0, RP2040), `thumbv7em-none-eabihf` (STM32H723) and `thumbv7m-none-eabi` (STM32F103) |
 | flash an STM32 board | Katapult installed on the board, or [`probe-rs`](https://probe.rs) and an SWD probe |
 | install Katapult the first time, or recover a board | `dfu-util` |
 | flash an RP2040 board | nothing extra; the chip's ROM bootloader is used |
@@ -25,7 +25,7 @@ programs and the simulator. The rest depends on what you want to do:
 | build the web pages | Node 22 |
 
 ```sh
-rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf
+rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf thumbv7m-none-eabi
 ```
 
 Kiseki does not build or ship Katapult. Install it on the board yourself,
