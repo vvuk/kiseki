@@ -86,6 +86,11 @@ pub mod irq_prio;
 pub mod ldc1612;
 #[cfg(any(feature = "ldc1612-task", test))]
 pub mod ldc1612_task;
+// Built with the firmware's existing feature set (`ldc1612-task` brings
+// `embedded-hal`): a new feature in the firmware's dependency would change
+// every image's symbol hashes and with them the function order.
+#[cfg(any(feature = "ldc1612-task", test))]
+pub mod soft_spi;
 pub mod log_ring;
 pub mod mailbox;
 pub mod neopixel;

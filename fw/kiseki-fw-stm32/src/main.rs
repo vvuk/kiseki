@@ -31,6 +31,8 @@ mod can_link;
 mod chip;
 #[cfg(driver_bus)]
 mod driver_bus;
+#[cfg(driver_spi)]
+mod driver_spi;
 #[cfg(link_can)]
 mod entropy;
 mod hal;
@@ -488,13 +490,22 @@ async fn main(_spawner: Spawner) {
             }
         }
     };
+    // Chip selects of soldered SPI drivers this image leaves unused: held
+    // high for as long as the bus runs (the binding lives as long as main).
+    #[cfg(driver_spi)]
+    let _parked_spi_cs = board::driver_spi_parked_cs!(p);
     // Socket lines (timer-paced DMA on every module socket's line).
     #[cfg(socket_bus)]
     let bus = socket_bus::run(
         board::socket_lines!(p),
         socket_bus::Hw::new(p.TIM6, p.TIM7, p.DMA2_CH0, p.DMA2_CH1),
+        #[cfg(driver_spi)]
+        board::driver_spi_bus!(p),
     );
-    #[cfg(not(any(driver_bus, socket_bus)))]
+    // Soldered SPI drivers only (driver_spi.rs).
+    #[cfg(driver_spi_board)]
+    let bus = driver_spi::run(board::driver_spi_bus!(p), board::driver_spi_cs!(p));
+    #[cfg(not(any(driver_bus, socket_bus, driver_spi_board)))]
     let bus = async {};
 
     // Thermistor sampling (adc.rs).

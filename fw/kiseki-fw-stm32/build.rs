@@ -588,6 +588,23 @@ fn main() {
         .collect();
     kiseki_fw_support::tables::park_motors(&mut res, &unused)
         .unwrap_or_else(|e| fail(format!("KISEKI_UNUSED_MOTORS: board {}: {e}", board.id)));
+    // The driver SPI bus only with KISEKI_SPI_BUS=<board bus or pins>
+    // (`cargo build-fw` derives it from the printer config's `spi-bus`
+    // declaration on this device): without it the image never clocks,
+    // configures or takes the pins of any SPI bus for drivers, and soldered
+    // SPI drivers are left unused.
+    let parked_spi = kiseki_fw_support::tables::select_driver_spi(
+        &board,
+        &mut res,
+        opt(OptionKey::SpiBus).as_deref(),
+    )
+    .unwrap_or_else(|e| fail(format!("KISEKI_SPI_BUS: board {}: {e}", board.id)));
+    if !parked_spi.is_empty() {
+        println!(
+            "cargo::warning=no driver SPI bus in this image (KISEKI_SPI_BUS unset: no `spi-bus` declared for this device): its soldered SPI drivers' motors {} are left unused",
+            parked_spi.join(", ")
+        );
+    }
     // A motor pin on an SWD pin (Octopus: MOTOR7's DIR on SWCLK PA14)
     // takes SWD away once the motor table is set up.
     if let Some(swd) = &device.mcu.swd {
@@ -926,6 +943,39 @@ fn main() {
             .unwrap_or_else(|e| fail(format!("KISEKI_STEP_OUTPUT=timed: board {}: {e}", board.id)));
         rs.push_str(&t);
     }
+    // Driver SPI bus (TMC5160 drivers and socket modules; driver_spi.rs):
+    // a hardware bus's pins checked against the chip's SPI pin sets, its
+    // pins out of the input table, and the per-motor tables.
+    println!("cargo::rustc-check-cfg=cfg(driver_spi)");
+    println!("cargo::rustc-check-cfg=cfg(driver_spi_board)");
+    println!("cargo::rustc-check-cfg=cfg(driver_spi_hw)");
+    kiseki_fw_support::tables::driver_spi(&mut res, family == Family::G0)
+        .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
+    if res.driver_spi.is_some() {
+        let soldered = res.motors.iter().any(|m| m.spi_cs.is_some() && !m.unused);
+        let socket_spi = res
+            .motors
+            .iter()
+            .any(|m| m.socket_spi && m.comm_pin.is_some() && !m.unused);
+        if soldered
+            && (res.driver_bus.is_some() || res.motors.iter().any(|m| m.comm_pin.is_some()))
+        {
+            fail(format!(
+                "board {}: soldered SPI drivers beside a UART driver bus or socket lines: one driver task is supported so far",
+                board.id
+            ));
+        }
+        if soldered || socket_spi {
+            println!("cargo::rustc-cfg=driver_spi");
+            if res.driver_spi.as_ref().is_some_and(|b| b.periph.is_some()) {
+                println!("cargo::rustc-cfg=driver_spi_hw");
+            }
+        }
+        if soldered {
+            println!("cargo::rustc-cfg=driver_spi_board");
+        }
+    }
+    rs.push_str(&kiseki_fw_support::tables::driver_spi_render(&res));
     rs.push_str(&kiseki_fw_support::tables::render(&res));
     rs.push_str(
         &kiseki_fw_support::chip::adc_parts(&mcu.chip, &res.adc)

@@ -26,6 +26,11 @@ pub const SYSCLK_HZ: u32 = 64_000_000;
 /// TIM2's clock (APB timer clock = SYSCLK at these prescalers).
 pub const TIM2_CLOCK_HZ: u32 = 64_000_000;
 
+/// SPI1/SPI2 kernel clock: PCLK = SYSCLK at these prescalers (the driver
+/// SPI bus, `driver_spi.rs`, asserts its SCK from it).
+#[allow(dead_code)]
+pub const SPI_KERNEL_HZ: u32 = SYSCLK_HZ;
+
 /// Before `embassy_stm32::init`: start the crystal through the PAC and
 /// wait for HSERDY with a bound, because embassy's own wait
 /// (`while !hserdy`) has none and a dead or missing crystal would hang the

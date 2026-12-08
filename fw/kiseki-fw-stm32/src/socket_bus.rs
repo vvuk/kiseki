@@ -285,11 +285,25 @@ fn stop_all() {
 }
 
 /// Run the socket lines forever (`hw`: `None` answers every job `Bus`).
-pub async fn run(mut lines: [Option<Flex<'static>>; board::MOTOR_COUNT], hw: Option<Hw>) -> ! {
+///
+/// `spi`: the sockets' SPI bus (board `driver "socket" { spi-bus }`), on
+/// which an attached SPI module's jobs run with its line as the chip
+/// select (`driver_spi::transact_socket`); UART modules' jobs run on the
+/// line as before.
+pub async fn run(
+    mut lines: [Option<Flex<'static>>; board::MOTOR_COUNT],
+    hw: Option<Hw>,
+    #[cfg(driver_spi)] mut spi: crate::driver_spi::Bus,
+) -> ! {
     info!(
         "socket driver lines {} at {} baud (timer-paced DMA)",
         board::SOCKET_LINE_PINS,
         BAUD
+    );
+    #[cfg(driver_spi)]
+    info!(
+        "socket SPI modules on {}",
+        crate::driver_spi::Bus::describe()
     );
     loop {
         // A session end only ends the wait early (the queue is empty then).
@@ -307,10 +321,24 @@ pub async fn run(mut lines: [Option<Flex<'static>>; board::MOTOR_COUNT], hw: Opt
             .copied()
             .flatten();
         let r = match (line, at, hw.as_ref()) {
-            (Some(pin), Some(at), Some(hw)) if job.socket => {
+            #[cfg(driver_spi)]
+            (Some(pin), Some(_), _) if job.socket && job.driver.kind.spi() => {
+                let ok = board::SOCKET_SPI
+                    .get(usize::from(job.motor))
+                    .copied()
+                    .unwrap_or(false);
+                if ok {
+                    crate::driver_spi::transact_socket(&mut spi, pin, job.spi_op())
+                } else {
+                    Err(DriverError::NoBus)
+                }
+            }
+            (Some(pin), Some(at), Some(hw)) if job.socket && !job.driver.kind.spi() => {
                 transact(hw, pin, at, job.driver.address, job.op()).await
             }
-            (Some(_), Some(_), None) if job.socket => Err(DriverError::Bus),
+            (Some(_), Some(_), None) if job.socket && !job.driver.kind.spi() => {
+                Err(DriverError::Bus)
+            }
             // A board-bus job in a socket-only build, or a motor without a
             // line: fw-core never issues these.
             _ => Err(DriverError::NoBus),

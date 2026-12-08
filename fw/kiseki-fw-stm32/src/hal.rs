@@ -1611,6 +1611,10 @@ impl StepOutput for BoardHal {
         comm_line(motor)
     }
 
+    fn comm_spi(&self, motor: u8) -> bool {
+        comm_spi(motor)
+    }
+
     /// Buffer the sample's steps for `flush_steps`. A sample above the
     /// limit is still emitted in full and recorded as an overrun. A second
     /// sample for a motor before the flush (fw-core catching up after a
@@ -1809,6 +1813,17 @@ fn driver(motor: u8) -> Option<DriverInfo> {
     if cfg!(feature = "bench-stream") {
         return None;
     }
+    if board::DRIVER_SPI
+        .get(usize::from(motor))
+        .copied()
+        .unwrap_or(false)
+    {
+        return Some(DriverInfo {
+            kind: DriverKind::Tmc5160,
+            address: 0,
+            configured: false,
+        });
+    }
     board::DRIVER_ADDRESS
         .get(usize::from(motor))
         .copied()
@@ -1819,6 +1834,18 @@ fn driver(motor: u8) -> Option<DriverInfo> {
             // Filled in by fw-core.
             configured: false,
         })
+}
+
+/// The socket's line can be an SPI module's chip select (`board::SOCKET_SPI`,
+/// `driver_spi.rs`).
+fn comm_spi(motor: u8) -> bool {
+    if cfg!(feature = "bench-stream") {
+        return false;
+    }
+    board::SOCKET_SPI
+        .get(usize::from(motor))
+        .copied()
+        .unwrap_or(false)
 }
 
 /// The socket's dedicated line (`board::SOCKET_LINE`, `socket_bus.rs`).
@@ -1989,6 +2016,10 @@ impl StepOutput for BoardLink {
 
     fn comm_line(&self, motor: u8) -> bool {
         comm_line(motor)
+    }
+
+    fn comm_spi(&self, motor: u8) -> bool {
+        comm_spi(motor)
     }
 }
 

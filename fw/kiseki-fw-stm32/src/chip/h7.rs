@@ -30,8 +30,8 @@
 //!   exact). Conservative against the 520/550 MHz maximum; the motion
 //!   tick stays 20 kHz (faster tick: bean ksk-v2wx). USB's 48 MHz: HSI48
 //!   trimmed by the CRS against the host's start-of-frame packets, as on
-//!   the G0 (independent of the crystal). ADC kernel clock: per_ck = HSI
-//!   64 MHz. A wrong `hse-hz` is caught by [`before_init`] (crystal
+//!   the G0 (independent of the crystal). ADC and SPI1/2/3 kernel clocks:
+//!   per_ck = HSI 64 MHz. A wrong `hse-hz` is caught by [`before_init`] (crystal
 //!   against the HSI, before the PLL is configured from it): the image
 //!   then runs the same 400 MHz tree from the HSI
 //!   ([`fallback_rcc_config`]; USB unaffected) locked out (`BootCheck`)
@@ -189,7 +189,18 @@ fn pll1_tree(rcc: &mut embassy_stm32::rcc::Config, source: PllSource, m: u8, n: 
     rcc.mux.persel = mux::Persel::HSI;
     rcc.mux.adcsel = mux::Adcsel::PER;
     rcc.mux.lptim1sel = mux::Lptim1sel::PER;
+    // SPI1/2/3 kernel clock: per_ck (the HSI, above). Its reset value is
+    // pll1_q_ck (RM0468 Rev 3 §8.7.19 RCC_D2CCIP1R, SPI123SEL bits 14:12,
+    // p. 393), which this tree does not run (`divq: None`): embassy's
+    // `Spi::new` would then panic on the clock it cannot find. Both trees
+    // (crystal and fallback) go through here.
+    rcc.mux.spi123sel = mux::Saisel::PER;
 }
+
+/// The SPI1/2/3 kernel clock [`pll1_tree`] selects: per_ck = HSI 64 MHz
+/// (the driver SPI bus, `driver_spi.rs`, asserts its SCK from it).
+#[allow(dead_code)]
+pub const SPI_KERNEL_HZ: u32 = HSI_HZ;
 
 /// Before `embassy_stm32::init`, while SYSCLK is still the HSI: start the
 /// HSE and measure it against the HSI, so a wrong crystal (faster or

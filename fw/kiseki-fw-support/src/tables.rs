@@ -77,6 +77,12 @@ pub struct Motor {
     /// comm-pin }`), if any: idle as input with pull-up, driven only after
     /// the host attached a module (`kiseki/driver/attach`).
     pub comm_pin: Option<String>,
+    /// A soldered SPI driver's chip select (board `driver "tmc5160" {
+    /// spi-bus cs= }`): the motor reports `DriverInfo { Tmc5160, 0 }`.
+    pub spi_cs: Option<String>,
+    /// The socket's line can be an SPI module's chip select (the socket
+    /// names an SPI bus): `kiseki/driver/attach` with an SPI kind.
+    pub socket_spi: bool,
     /// Left unused by this build ([`park_motors`]): an inert slot that
     /// keeps its index; ENABLE held inactive, STEP left at its safe level,
     /// DIR never configured, reported unavailable.
@@ -153,6 +159,24 @@ pub struct Resources {
     pub inputs: Vec<InPin>,
     /// Driver register bus, if any motor has one.
     pub driver_bus: Option<DriverBus>,
+    /// The SPI bus of the SPI drivers and socket modules, if any motor has
+    /// one (one per board).
+    pub driver_spi: Option<DriverSpiBus>,
+}
+
+/// The SPI bus of SPI drivers (ksk-fu66, ksk-4jik).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DriverSpiBus {
+    /// Bus name.
+    pub name: String,
+    /// Hardware SPI peripheral; `None`: bit-banged on the pins (`gpio`).
+    pub periph: Option<String>,
+    /// SCK pin.
+    pub sck: String,
+    /// MISO pin.
+    pub miso: String,
+    /// MOSI pin.
+    pub mosi: String,
 }
 
 /// A PWM output's hardware PWM channel: timer, channel and the pin's alternate
@@ -282,10 +306,38 @@ pub fn resources(
     let mut hiz = Vec::new();
     let mut inputs = Vec::new();
     let mut driver_bus: Option<DriverBus> = None;
+    let mut driver_spi: Option<DriverSpiBus> = None;
     for r in &board.resources {
         match &r.kind {
             ResourceKind::Stepper(s) => {
                 let mut driver_address = None;
+                let (mut spi_cs, mut socket_spi) = (None, false);
+                if let Some(d) = &s.driver
+                    && let Some(sp) = &d.spi
+                    && matches!(d.kind, DriverKind::Tmc5160 | DriverKind::Socket)
+                {
+                    let bus = driver_spi_bus(board, &sp.bus)
+                        .map_err(|e| format!("stepper `{}`: {e}", r.name))?;
+                    if let Some(b) = &driver_spi
+                        && *b != bus
+                    {
+                        return Err(format!(
+                            "stepper `{}`: SPI drivers on two buses (`{}`, `{}`); one driver SPI bus is supported",
+                            r.name, b.name, bus.name
+                        ));
+                    }
+                    driver_spi = Some(bus);
+                    match (&sp.cs, d.kind) {
+                        (Some(cs), DriverKind::Tmc5160) => spi_cs = Some(cs.as_str().to_string()),
+                        (None, DriverKind::Socket) if d.comm_pin.is_some() => socket_spi = true,
+                        _ => {
+                            return Err(format!(
+                                "stepper `{}`: SPI driver without a chip select",
+                                r.name
+                            ));
+                        }
+                    }
+                }
                 if let Some(d) = &s.driver
                     && d.kind == DriverKind::Tmc2209
                     && let Some(u) = &d.uart
@@ -321,6 +373,8 @@ pub fn resources(
                         .filter(|d| d.kind == DriverKind::Socket)
                         .and_then(|d| d.comm_pin.as_ref())
                         .map(|p| p.as_str().to_string()),
+                    spi_cs,
+                    socket_spi,
                     unused: false,
                 });
             }
@@ -451,6 +505,27 @@ pub fn resources(
         hiz,
         inputs,
         driver_bus,
+        driver_spi,
+    })
+}
+
+/// The `spi-bus` named by an SPI driver.
+fn driver_spi_bus(board: &kiseki_board::Board, name: &str) -> Result<DriverSpiBus, String> {
+    let Some(BusKind::Spi {
+        periph,
+        sck,
+        miso,
+        mosi,
+    }) = board.bus("spi-bus", name).map(|b| &b.kind)
+    else {
+        return Err(format!("no spi-bus `{name}`"));
+    };
+    Ok(DriverSpiBus {
+        name: name.to_string(),
+        periph: periph.clone(),
+        sck: sck.as_str().to_string(),
+        miso: miso.as_str().to_string(),
+        mosi: mosi.as_str().to_string(),
     })
 }
 
@@ -1422,6 +1497,204 @@ pub fn stm32g0_spi_fits(periph: &str, sck: &str, miso: &str, mosi: &str) -> bool
     })
 }
 
+/// SPI1 of the STM32H723 (stm32-metapac 21.0.0 `metadata_0422.rs`, from
+/// ST's pin data, the source docs/tmc2209.md "Socket lines" uses): SCK
+/// PA5, PB3, PG11; MISO PA6, PB4, PG9; MOSI PA7, PB5, PD7, all AF5 (the
+/// Octopus's driver sockets: PA5, PA6, PA7). Only SPI1 so far: no other
+/// H723 board names a hardware driver SPI.
+pub const STM32H723_SPI: [SpiPins; 1] = [(
+    "SPI1",
+    &["PA5", "PB3", "PG11"],
+    &["PA6", "PB4", "PG9"],
+    &["PA7", "PB5", "PD7"],
+)];
+
+/// Whether this build has the driver SPI bus: the `spi-bus` option
+/// (`KISEKI_SPI_BUS`), which `cargo build-fw` derives from a printer
+/// config's `spi-bus` declaration on this device (user decision
+/// 2026-12-08); `off` or unset: none. The bus is opened (clocked,
+/// configured, its pins taken) only with the option. Its value is the
+/// board `spi-bus` the board's SPI drivers are on, or that bus's three
+/// pins as `<sck>,<miso>,<mosi>` (header references or `@<pin>`): the
+/// same wires bit-banged.
+///
+/// Without it: no bus, no socket takes SPI modules (an SPI attach is
+/// `NoBus`), and the board's soldered SPI drivers are left unused (parked:
+/// [`park_motors`]; their names are returned so the build can say so),
+/// since nothing could configure them.
+pub fn select_driver_spi(
+    board: &kiseki_board::Board,
+    res: &mut Resources,
+    option: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let want = option
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && *v != "off");
+    match (want, &mut res.driver_spi) {
+        (Some(w), Some(b)) if w == b.name => Ok(Vec::new()),
+        (Some(w), Some(b)) if w.contains(',') => {
+            let refs: Vec<&str> = w.split(',').map(str::trim).collect();
+            let [sck, miso, mosi] = refs[..] else {
+                return Err(format!("spi-bus `{w}`: expected `<sck>,<miso>,<mosi>`"));
+            };
+            let pins = [
+                signal_pin(board, sck)?,
+                signal_pin(board, miso)?,
+                signal_pin(board, mosi)?,
+            ];
+            if pins != [b.sck.clone(), b.miso.clone(), b.mosi.clone()] {
+                return Err(format!(
+                    "spi-bus `{w}` (SCK {}, MISO {}, MOSI {}): the board's SPI drivers are on spi-bus `{}` (SCK {}, MISO {}, MOSI {})",
+                    pins[0], pins[1], pins[2], b.name, b.sck, b.miso, b.mosi
+                ));
+            }
+            // The same wires, bit-banged.
+            b.periph = None;
+            Ok(Vec::new())
+        }
+        (Some(w), Some(b)) => Err(format!(
+            "spi-bus `{w}`: the board's SPI drivers are on spi-bus `{}`",
+            b.name
+        )),
+        (Some(w), None) => Err(format!(
+            "spi-bus `{w}`: the board has no SPI drivers or sockets on an SPI bus"
+        )),
+        (None, _) => {
+            res.driver_spi = None;
+            let soldered: Vec<String> = res
+                .motors
+                .iter()
+                .filter(|m| m.spi_cs.is_some() && !m.unused)
+                .map(|m| m.name.clone())
+                .collect();
+            let names: Vec<&str> = soldered.iter().map(String::as_str).collect();
+            park_motors(res, &names).map_err(|e| {
+                format!("without the driver SPI bus its soldered SPI drivers are left unused: {e}")
+            })?;
+            for m in &mut res.motors {
+                m.spi_cs = None;
+                m.socket_spi = false;
+            }
+            Ok(soldered)
+        }
+    }
+}
+
+/// Check the driver SPI bus for this build: a hardware bus's pins must be
+/// that peripheral's on the chip (`g0`: [`STM32G0B1_SPI`], else
+/// [`STM32H723_SPI`]); every pin a port pin and no spare output pin. The
+/// input slots on its pins become unavailable (the bus drives them).
+pub fn driver_spi(res: &mut Resources, g0: bool) -> Result<(), String> {
+    let Some(b) = res.driver_spi.clone() else {
+        return Ok(());
+    };
+    let (sck, miso, mosi) = (b.sck.as_str(), b.miso.as_str(), b.mosi.as_str());
+    if let Some(periph) = &b.periph {
+        let table: &[SpiPins] = if g0 { &STM32G0B1_SPI } else { &STM32H723_SPI };
+        let fits = table.iter().any(|(p, k, i, o)| {
+            p == periph && k.contains(&sck) && i.contains(&miso) && o.contains(&mosi)
+        });
+        if !fits {
+            return Err(format!(
+                "driver spi-bus `{}` ({periph} on SCK {sck}, MISO {miso}, MOSI {mosi}) is not a hardware SPI this build serves (kiseki_fw_support::tables::{}); a bus on other pins is written `gpio sck= miso= mosi=` (bit-banged)",
+                b.name,
+                if g0 { "STM32G0B1_SPI" } else { "STM32H723_SPI" }
+            ));
+        }
+    }
+    let mut pins = vec![sck, miso, mosi];
+    pins.extend(res.motors.iter().filter_map(|m| m.spi_cs.as_deref()));
+    if let Some(p) = pins.iter().find(|p| port_pin(p).is_none()) {
+        return Err(format!("driver spi-bus `{}`: {p} is not an STM32 port pin", b.name));
+    }
+    if let Some(p) = pins
+        .iter()
+        .find(|p| res.pins.iter().any(|o| o.sig.pin == **p))
+    {
+        return Err(format!(
+            "driver spi-bus `{}`: {p} is also a spare output pin (KISEKI_SPARE_PINS)",
+            b.name
+        ));
+    }
+    for i in res.inputs.iter_mut() {
+        if pins.contains(&i.pin.as_str()) {
+            i.available = false;
+        }
+    }
+    Ok(())
+}
+
+/// `board.rs` source for the driver SPI bus: per motor, a soldered SPI
+/// driver (`DRIVER_SPI`) and a socket that takes SPI modules
+/// (`SOCKET_SPI`); with a bus, its description for the log, the macro
+/// that opens it (`driver_spi_bus!`) and, with soldered SPI drivers, the
+/// chip selects (`driver_spi_cs!`, high = deselected from the start).
+pub fn driver_spi_render(r: &Resources) -> String {
+    let list = |v: Vec<String>| v.join(", ");
+    let live = |m: &Motor| !m.unused;
+    let mut s = format!(
+        "/// Soldered SPI driver (TMC5160) per motor.\n#[allow(dead_code)]\npub const DRIVER_SPI: [bool; MOTOR_COUNT] = [{}];\n\
+         /// Socket that takes SPI modules (its line is their chip select) per motor.\n#[allow(dead_code)]\npub const SOCKET_SPI: [bool; MOTOR_COUNT] = [{}];\n",
+        list(r.motors.iter().map(|m| (live(m) && m.spi_cs.is_some()).to_string()).collect()),
+        list(
+            r.motors
+                .iter()
+                .map(|m| (live(m) && m.socket_spi && m.comm_pin.is_some()).to_string())
+                .collect()
+        ),
+    );
+    let Some(b) = &r.driver_spi else {
+        return s;
+    };
+    let (desc, open) = match &b.periph {
+        Some(p) => (
+            format!("{p} (SCK {}, MISO {}, MOSI {})", b.sck, b.miso, b.mosi),
+            format!("crate::driver_spi::Bus::hardware($p.{p}, $p.{}, $p.{}, $p.{})", b.sck, b.miso, b.mosi),
+        ),
+        None => (
+            format!("bit-banged (SCK {}, MISO {}, MOSI {})", b.sck, b.miso, b.mosi),
+            format!("crate::driver_spi::Bus::gpio($p.{}, $p.{}, $p.{})", b.sck, b.miso, b.mosi),
+        ),
+    };
+    s.push_str(&format!(
+        "/// The driver SPI bus for the log.\npub const DRIVER_SPI_BUS: &str = {:?};\n\
+         /// Opens the driver SPI bus.\nmacro_rules! driver_spi_bus {{ ($p:ident) => {{ {open} }}; }}\npub(crate) use driver_spi_bus;\n",
+        format!("{} {desc}", b.name)
+    ));
+    // Chip selects of soldered SPI drivers left unused while the bus runs:
+    // taken as outputs held high (deselected) for the life of the image,
+    // so no parked chip floats onto the bus (the TMC5160's CSN has no
+    // internal pull, datasheet p. 12). Nothing addresses them
+    // (`DRIVER_SPI` is false for an unused motor).
+    let parked: Vec<String> = r
+        .motors
+        .iter()
+        .filter(|m| m.unused)
+        .filter_map(|m| m.spi_cs.as_ref())
+        .map(|p| format!("crate::driver_spi::cs($p.{p})"))
+        .collect();
+    s.push_str(&format!(
+        "/// Takes the chip selects of unused soldered SPI drivers (held high).\nmacro_rules! driver_spi_parked_cs {{ ($p:ident) => {{ {{ let cs: [crate::driver_spi::Cs; {}] = [{}]; cs }} }}; }}\npub(crate) use driver_spi_parked_cs;\n",
+        parked.len(),
+        list(parked)
+    ));
+    if r.motors.iter().any(|m| live(m) && m.spi_cs.is_some()) {
+        s.push_str(&format!(
+            "/// Takes the soldered SPI drivers' chip selects (high).\nmacro_rules! driver_spi_cs {{ ($p:ident) => {{ [{}] }}; }}\npub(crate) use driver_spi_cs;\n",
+            list(
+                r.motors
+                    .iter()
+                    .map(|m| match m.spi_cs.as_deref().filter(|_| live(m)) {
+                        Some(p) => format!("Some(crate::driver_spi::cs($p.{p}))"),
+                        None => "None".to_string(),
+                    })
+                    .collect()
+            )
+        ));
+    }
+    s
+}
+
 /// The accelerometer from `KISEKI_ACCELEROMETER=<board accelerometer
 /// resource>`: an `accelerometer` of the board with `kind="adxl345"` on a
 /// `spi-bus` whose pins a STM32G0B1 SPI peripheral serves. Input slots on
@@ -1475,6 +1748,11 @@ pub fn accelerometer(
     else {
         return Err(format!(
             "KISEKI_ACCELEROMETER={name}: its spi-bus `{bus}` is not on the board"
+        ));
+    };
+    let Some(periph) = periph else {
+        return Err(format!(
+            "KISEKI_ACCELEROMETER={name}: spi-bus `{bus}` is bit-banged (`gpio`); the accelerometer needs a hardware SPI"
         ));
     };
     let (sck, miso, mosi, cs) = (sck.as_str(), miso.as_str(), mosi.as_str(), cs.as_str());
@@ -1966,6 +2244,201 @@ mod tests {
             "/../../configs/boards/btt-octopus-v1.1-h723.board.kdl"
         );
         Board::load(p).unwrap()
+    }
+
+    /// Driver SPI (ksk-fu66, ksk-4jik): the Octopus's sockets on SPI1
+    /// (hardware), the Manta's on the bit-banged MOT-SPI; the pins leave
+    /// the input table; a bus not on a hardware pin set is refused; a
+    /// soldered SPI driver gets its chip select.
+    #[test]
+    fn driver_spi_buses() {
+        let b = octopus_h723();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        assert!(r.motors.iter().all(|m| m.socket_spi && m.spi_cs.is_none()));
+        let bus = r.driver_spi.clone().unwrap();
+        assert_eq!(
+            (bus.periph.as_deref(), bus.sck.as_str(), bus.miso.as_str(), bus.mosi.as_str()),
+            (Some("SPI1"), "PA5", "PA6", "PA7")
+        );
+        // On the G0 table SPI1 has the same pins; on the H723's: fits.
+        driver_spi(&mut r, false).unwrap();
+        assert!(r
+            .inputs
+            .iter()
+            .filter(|i| ["PA5", "PA6", "PA7"].contains(&i.pin.as_str()))
+            .all(|i| !i.available));
+        let s = driver_spi_render(&r);
+        assert!(s.contains("pub const SOCKET_SPI: [bool; MOTOR_COUNT] = [true, true, true, true, true, true, true, true];"));
+        assert!(s.contains("pub const DRIVER_SPI: [bool; MOTOR_COUNT] = [false, false, false, false, false, false, false, false];"));
+        assert!(s.contains("crate::driver_spi::Bus::hardware($p.SPI1, $p.PA5, $p.PA6, $p.PA7)"));
+        assert!(!s.contains("driver_spi_cs"));
+        // A hardware bus on pins its peripheral does not have: refused.
+        let mut bad = r.clone();
+        bad.driver_spi.as_mut().unwrap().mosi = "PG6".into();
+        assert!(driver_spi(&mut bad, false).unwrap_err().contains("gpio"));
+
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../configs/boards/btt-manta-m8p-v2.0.board.kdl"
+        );
+        let b = Board::load(p).unwrap();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        let bus = r.driver_spi.clone().unwrap();
+        assert_eq!(
+            (bus.periph, bus.sck.as_str(), bus.miso.as_str(), bus.mosi.as_str()),
+            (None, "PG8", "PG7", "PG6")
+        );
+        driver_spi(&mut r, false).unwrap();
+        let s = driver_spi_render(&r);
+        assert!(s.contains("crate::driver_spi::Bus::gpio($p.PG8, $p.PG7, $p.PG6)"));
+        assert!(s.contains("bit-banged (SCK PG8, MISO PG7, MOSI PG6)"));
+
+        // A soldered TMC5160 (the shape of a board like the Sovol Zero's).
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../configs/boards/btt-skr-mini-e3-v3.0.board.kdl"
+        ))
+        .unwrap()
+        .replacen(
+            "driver \"tmc2209\" {\n        uart-bus \"TMC\" address=0",
+            "driver \"tmc5160\" {\n        spi-bus \"SPI1-BUS\" cs=\"PC2\"",
+            1,
+        );
+        let dir = std::env::temp_dir().join(format!("kiseki-spi-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("spi-test.board.kdl");
+        std::fs::write(&f, text).unwrap();
+        let b = Board::load(&f).unwrap();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        assert_eq!(r.motors[0].spi_cs.as_deref(), Some("PC2"));
+        assert_eq!(r.motors[0].driver_address, None);
+        driver_spi(&mut r, true).unwrap();
+        let s = driver_spi_render(&r);
+        assert!(s.contains("pub const DRIVER_SPI: [bool; MOTOR_COUNT] = [true, false, false, false];"));
+        assert!(s.contains("[Some(crate::driver_spi::cs($p.PC2)), None, None, None]"));
+        // The bus selected by name: kept, nothing parked.
+        let mut on = resources(&d, &[], None).unwrap();
+        assert_eq!(select_driver_spi(&b, &mut on, Some("SPI1-BUS")), Ok(vec![]));
+        assert_eq!(on.motors[0].spi_cs.as_deref(), Some("PC2"));
+        // Without the option the soldered driver is left unused.
+        let mut off = resources(&d, &[], None).unwrap();
+        assert_eq!(
+            select_driver_spi(&b, &mut off, None),
+            Ok(vec![off.motors[0].name.clone()])
+        );
+        assert!(off.motors[0].unused && off.motors[0].spi_cs.is_none());
+        assert!(off.driver_spi.is_none());
+        let s = driver_spi_render(&off);
+        assert!(!s.contains("driver_spi_bus") && !s.contains("driver_spi_cs"));
+        // No unused driver while the bus runs: the parked list is empty.
+        driver_spi(&mut on, true).unwrap();
+        assert!(driver_spi_render(&on).contains("let cs: [crate::driver_spi::Cs; 0] = []; cs"));
+
+        // Two soldered TMC5160s on the bus, one left unused while the bus
+        // runs for the other (delta review 1): the unused one's chip select
+        // is taken and held high, never left floating, and nothing
+        // addresses it.
+        let text2 = std::fs::read_to_string(&f).unwrap().replacen(
+            "driver \"tmc2209\" {\n        uart-bus \"TMC\" address=2",
+            "driver \"tmc5160\" {\n        spi-bus \"SPI1-BUS\" cs=\"PA15\"",
+            1,
+        );
+        assert!(
+            text2.contains("cs=\"PA15\""),
+            "the second driver was not replaced"
+        );
+        let f2 = dir.join("spi-test2.board.kdl");
+        std::fs::write(&f2, text2).unwrap();
+        let b2 = Board::load(&f2).unwrap();
+        let d2 = b2.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d2, &[], None).unwrap();
+        let y = r.motors[1].name.clone();
+        assert_eq!(r.motors[1].spi_cs.as_deref(), Some("PA15"));
+        park_motors(&mut r, &[y.as_str()]).unwrap();
+        assert_eq!(select_driver_spi(&b2, &mut r, Some("SPI1-BUS")), Ok(vec![]));
+        driver_spi(&mut r, true).unwrap();
+        let s = driver_spi_render(&r);
+        assert!(
+            s.contains("DRIVER_SPI: [bool; MOTOR_COUNT] = [true, false, false, false];"),
+            "{s}"
+        );
+        assert!(
+            s.contains("[Some(crate::driver_spi::cs($p.PC2)), None, None, None]"),
+            "{s}"
+        );
+        assert!(
+            s.contains("let cs: [crate::driver_spi::Cs; 1] = [crate::driver_spi::cs($p.PA15)]; cs"),
+            "{s}"
+        );
+        assert!(
+            r.inputs
+                .iter()
+                .filter(|i| i.pin == "PA15")
+                .all(|i| !i.available)
+        );
+        // The same wires given as pins: bit-banged on the hardware bus's pins.
+        let mut pins = resources(&d, &[], None).unwrap();
+        let bus = pins.driver_spi.clone().unwrap();
+        let spec = format!("@{},@{},@{}", bus.sck, bus.miso, bus.mosi);
+        assert_eq!(select_driver_spi(&b, &mut pins, Some(&spec)), Ok(vec![]));
+        assert_eq!(pins.driver_spi.as_ref().unwrap().periph, None);
+        let mut other = resources(&d, &[], None).unwrap();
+        assert!(
+            select_driver_spi(&b, &mut other, Some("@PA0,@PA1,@PA2"))
+                .unwrap_err()
+                .contains("SPI1-BUS")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The driver SPI bus is opened only when the build's option names it
+    /// (`spi-bus`, derived from a config that declares the bus):
+    /// without it no bus, no pins taken, no socket takes SPI modules.
+    #[test]
+    fn driver_spi_bus_only_with_the_option() {
+        let b = octopus_h723();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        for v in [None, Some("off"), Some("")] {
+            let mut r = r.clone();
+            assert_eq!(select_driver_spi(&b, &mut r, v), Ok(vec![]));
+            assert!(r.driver_spi.is_none());
+            assert!(r.motors.iter().all(|m| !m.socket_spi && !m.unused));
+            driver_spi(&mut r, false).unwrap();
+            // SPI1's pins stay where the board puts them (inputs kept).
+            assert!(
+                r.inputs
+                    .iter()
+                    .filter(|i| ["PA5", "PA6", "PA7"].contains(&i.pin.as_str()))
+                    .all(|i| i.available)
+            );
+            let s = driver_spi_render(&r);
+            assert!(s.contains("pub const SOCKET_SPI: [bool; MOTOR_COUNT] = [false, false, false, false, false, false, false, false];"));
+            assert!(!s.contains("driver_spi_bus"), "{s}");
+        }
+        // A bus the board's drivers are not on, or on a board without one.
+        assert!(
+            select_driver_spi(&b, &mut r.clone(), Some("SPI3"))
+                .unwrap_err()
+                .contains("`SPI1`")
+        );
+        assert_eq!(select_driver_spi(&b, &mut r, Some("SPI1")), Ok(vec![]));
+        assert!(r.driver_spi.is_some() && r.motors.iter().all(|m| m.socket_spi));
+        let skr = Board::load(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../configs/boards/btt-skr-mini-e3-v3.0.board.kdl"
+        ))
+        .unwrap();
+        let d = skr.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        assert!(
+            select_driver_spi(&skr, &mut r, Some("SPI1-BUS"))
+                .unwrap_err()
+                .contains("no SPI drivers")
+        );
     }
 
     #[test]
