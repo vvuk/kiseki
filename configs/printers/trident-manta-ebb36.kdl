@@ -63,7 +63,10 @@ device "tool" board="btt-ebb36-v1.2" {
     // both toolheads run one image. Toolhead 0 (Katapult UUID 1c5d71fffcd7)
     // is `trident-ebb36-1c5d`; toolhead 1 (7572a3173ee8) would be
     // `trident-ebb36-7572` and is not declared yet.
-    link "can" interface="can0" id="trident-ebb36-1c5d" id-suffix="chip"
+    // toolhead 0
+    //link "can" interface="can0" id="trident-ebb36-1c5d" id-suffix="chip"
+    // toolhead 1
+    link "can" interface="can0" id="trident-ebb36-7572" id-suffix="chip"
 }
 
 // CoreXY: `a` moves x + y, `b` moves x - y (docs/config.md). The stepper
@@ -177,7 +180,8 @@ axis "x" {
     position-max 300
     endstop stall="belt-b" threshold=100 current=0.4   // homes cleanly (2026-12-06); STALLGUARD_TUNE suggests 66
     homing {
-        direction "max"
+        // direction "max"
+        direction "min" // toolhead 1 has to home min or its mount hits the edge
         speed 40
         retract 60
     }
