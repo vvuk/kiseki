@@ -1288,7 +1288,7 @@ fn a_bridge_is_derived_on_the_h723_and_h750_and_refused_elsewhere() {
 fn an_f103_usb_device_is_planned_and_a_bridge_beside_it_refused() {
     let v = |nodes: &[&str]| {
         let mut v: Vec<String> = vec![
-            "fw/check-boards/stm32f103-usb-check.board.kdl".into(),
+            "fw/test-configs/boards/stm32f103-usb-check.board.kdl".into(),
             "--board".into(),
         ];
         for n in nodes {

@@ -11,7 +11,7 @@ of 10 s or more and the total; agents report these numbers (`AGENTS.md`
 |---|---|
 | `scripts/check-host.sh [gate]` | the host workspace block below: tests (`cargo test-quick`; `gate`: `cargo test-gate`), doc-tests, clippy, fmt, the device crates' no_std cross-build |
 | `scripts/check-fw-config.sh` | `cargo build-fw ... --print` for every board, printer config device and build option, and the flash plans; builds no image |
-| `scripts/check-fw.sh [full]` | the firmware workspace: normal set or every variation ("Firmware checks: normal and full" below) |
+| `scripts/check-fw.sh [full] [--out DIR] [NAME...]` | the firmware workspace: the test configs of the normal set or of every variation ("Firmware checks: normal and full" below); `--out DIR` keeps each image in `DIR/<name>/`, `NAME` builds only those files |
 | `scripts/check-web.sh` | `npm ci`, check, lint, test, build in `web/` |
 | `scripts/check-miri.sh` | the two Miri lines (landing gate only) |
 | `scripts/landing-gate.sh [WORD...]` | the landing gate, one at a time ("The landing gate" below) |
@@ -167,22 +167,38 @@ the branch's workspace, on the chain rebased onto the latest `main`:
 
 ### Firmware checks: normal and full
 
+Every firmware image a check builds is a **test config** file
+(`docs/fw-test-configs-proposal.md`): `fw/test-configs/<name>.kdl` (normal
+set) or `fw/test-configs/full/<name>.kdl` (full set), one image each, a
+`test-build` header (the board, or a printer config and device; the checks:
+`clippy`, `tick-code`; cargo `features`; bench `set` options) followed by
+board-mode config nodes. `cargo build-fw <file>` builds it; `--print` shows
+its `test:` checks and the `same as:` command line, the board-mode or
+printer-config command that gives the same options and build hash.
+
 Building every firmware variation takes long, and most variations differ
-from another image by one option. `scripts/check-fw.sh` builds the
-**normal** set: the build tool's tightest real image (EBB36 CAN), fmt, the
-fw-support tests and, per chip family, the images of the repo's printers
-and the most complete feature images (so every optional feature, I2C,
-SPI, accelerometer, socket modules, CAN bridge, timed steps, F1 USB, is in
-at least one built and linted image), with the tick-code guard.
-`scripts/check-fw.sh full` adds every variation: other boards of a family
-(Octopus H723), a feature on another bus or board (G0 I2C pins, H723 SPI1
-and SPI3, the H750 CAN bridge), features left out (the plain EBB36, H750
-and toolhead images: the "off" side of each `cfg`), the EBB36 USB image,
-the bench image and the F1 USB/CAN refusals in `build.rs` and
-`compile_error!`. The full set runs on demand or daily (CI), and at a
-landing gate for a change to build options or board selection
-(`fw-full`). A new board or option: its most complete image in the normal
-set, further variations in the full set.
+from another image by one option. `scripts/check-fw.sh` runs fmt and the
+fw-support tests, then builds the **normal** set: the build tool's tightest
+real image (`trident-tool`, EBB36 CAN) and, per chip family, the images of
+the repo's printers and the most complete feature images (so every optional
+feature, I2C, SPI, accelerometer, socket modules, CAN bridge, timed steps,
+F1 USB, is in at least one built and linted image). For each file it runs
+`cargo build-fw <file> --print` (reading the `test:` and `elf:` lines), the
+build, `fw/check-tick-code.sh <elf>` at once when the header has
+`tick-code`, and `--clippy` when it has `clippy`. `scripts/check-fw.sh full`
+adds `fw/test-configs/full/`: other boards of a family (Octopus H723), a
+feature on another bus or board (G0 I2C pins, H723 SPI1 and SPI3, the H750
+CAN bridge), features left out (the plain EBB36, H750 and toolhead images,
+the Eddy USB without its probe: the "off" side of each `cfg`), the EBB36
+USB image, the bench image, and the F1 USB/CAN refusals in `build.rs` and
+`compile_error!` (the only raw cargo builds left, fed by the options files
+in `fw/test-configs/refusals/`). The full set runs on demand or daily
+(CI), and at a landing gate for a change to build options or board
+selection (`fw-full`). A new board or option: its most complete image a
+test config in the normal set, further variations in the full set.
+`scripts/check-fw.sh --out DIR` keeps every image (and its `--print` text)
+in `DIR/<name>/`; without it each build overwrites the last of its target
+and profile in `fw/target`.
 
 ### Slow tests
 

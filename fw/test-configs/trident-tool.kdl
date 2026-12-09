@@ -1,0 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The Trident's toolhead (EBB36 on CAN) from its printer config: one real
+// printer image through printer-config mode, and the tightest (size budget).
+test-build config="../../configs/printers/trident-manta-ebb36.kdl" device="tool"

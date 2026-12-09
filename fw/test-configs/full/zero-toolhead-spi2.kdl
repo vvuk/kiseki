@@ -1,0 +1,11 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Sovol Zero toolhead (STM32F103, CAN) with SPI2 (the LIS2DW's bus) opened
+// and no accelerometer on it.
+test-build board="sovol-zero-toolhead" {
+    clippy
+}
+firmware { status-pin "PC13"; unused-motors "E"; }
+spi-bus "s" from="main:SPI2"

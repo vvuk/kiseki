@@ -1,0 +1,10 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// BTT Eddy USB without its probe and bus (the "off" side of the I2C cfg).
+test-build board="btt-eddy-usb" {
+    clippy
+}
+remove "eddy-probe" "LDC"
+remove "i2c-bus" "LDC-I2C"

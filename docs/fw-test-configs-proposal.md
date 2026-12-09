@@ -409,14 +409,15 @@ Checks: b = build (every file), c = `clippy`, t = `tick-code`.
 | Zero main build-h750 + clippy | full | `zero-main` | | b c |
 | Zero main `CAN_BRIDGE=can` build-h750 + clippy | full | `zero-main-can-bridge` | `bridge "can" interface="can0"` | b c |
 | F1 USB fixture + `STATUS_PIN=PC13` build-f1 + clippy | normal | `f1-usb` | `board="boards/stm32f103-usb-check.board.kdl"`; `FW{status-pin "PC13"}` | b c |
-| Zero toolhead + `SPI2` build-f1 + tick + clippy | normal | `zero-toolhead-spi2` | `board="sovol-zero-toolhead"`; `FW{status-pin "PC13"; unused-motors "E"}`, `SPI(SPI2)` | b c t |
+| Zero toolhead + `SPI2` + `LIS2DW` build-f1 + tick + clippy (ksk-iwoq, added on the rebase onto it) | normal | `zero-toolhead-lis2dw` | `board="sovol-zero-toolhead"`; `FW{status-pin "PC13"; unused-motors "E"}`, `SPI(SPI2)`, `ACC(LIS2DW)` | b c t |
+| Zero toolhead + `SPI2` build-f1 + clippy | full | `full/zero-toolhead-spi2` | `board="sovol-zero-toolhead"`; `FW{status-pin "PC13"; unused-motors "E"}`, `SPI(SPI2)` | b c |
 | Zero toolhead build-f1 + clippy | full | `zero-toolhead` | `FW{status-pin "PC13"; unused-motors "E"}` | b c |
 | F1 USB + `CAN_BRIDGE` refused by `build.rs` | full | raw step, `refusals/f1-usb-can-bridge.options.kdl` (5.4) | | refusal |
 | F1 USB `--cfg link_can` refused by `compile_error` | full | raw step, `refusals/f1-usb.options.kdl` (5.4) | | refusal |
 | RP `I2C_BUS=LDC-I2C` build-rp + UF2 + clippy-rp | normal | `eddy-usb` | `board="btt-eddy-usb"` (board mode declares the board's probe and its `LDC-I2C` bus) | b c |
 | `cargo clippy-rp` (no I2C) | full | `eddy-usb-no-probe` | `remove` nodes for the board's probe and its bus (names from the board file) | b c (now also built, Decision 1) |
 
-Normal set: 13 files. Full set adds 15 files and 2 refusals. The total
+Normal set: 13 files. Full set adds 16 files and 2 refusals (29 in all since the rebase onto ksk-iwoq, which added the toolhead's LIS2DW image to the normal set and moved the plain `SPI2` one to the full set). The total
 number of images built rises by 3 (`skr-i2c-exp1-4` moves into normal, and
 `ebb36-adxl345` and `eddy-usb-no-probe` are now built). That cost is
 Decision 1.
@@ -749,3 +750,42 @@ boards are self-contained, 8 (a) only open beans are rewritten.
   printer-config test config each plan to the options, hash and cargo
   command of their `same as:` line; relative paths; refused flags; node
   errors at the test config's line; `tick-code` family; `opt-level`).
+
+### Slice 2: files and script
+
+* The 29 test configs of the section 7 table (13 normal, 16 full; 28 before
+  the rebase onto ksk-iwoq) and the
+  two refusal options files; the fixture boards moved to
+  `fw/test-configs/boards/` (their `KISEKI_*` comments reworded).
+* **Migration check** (`migration_each_test_config_reproduces_its_old_variable_set`
+  in `kiseki-fwbuild/tests/testcfg.rs`, removed in slice 4 with the
+  variables): for each file, the options the build script acts on, with
+  every default the old variables left out filled in as `build.rs` fills
+  it, equal those of the old step's variables. The **text** is not equal,
+  and so the **build hash** of every STM32 image differs from the old
+  variable image's (the two RP2040 images keep theirs), because board mode
+  states what the variables left to the build script: `link` (the board's
+  first link), `can-bitrate "1000000"` on CAN, and `neopixel "off"` when
+  the device has no `neopixel`; and an `i2c-bus` given by pins is derived
+  as the pins it resolves to (`@PB8,@PB9` where the variable said
+  `EXP1.4,EXP1.5`). Found and fixed in the files: the old default on a
+  board above 128 KiB was the board's LED chain (`neopixel` unset =
+  `board`), which only the SKR's (a G0 chain with a timer) drives; so the
+  five SKR files declare `neopixel "led" output="main:Neopixel1" { count 1;
+  }` to keep the LED driver in the checked images. On the H7 boards the
+  old default built no driver either but held the RGB pin low; the new
+  images leave it alone (accepted).
+* The build hash of each file equals that of its `same as:` command
+  (`every_test_config_is_its_same_as_command`, all 29 files; also checks
+  the names and that `--clippy` plans clippy). Fixture boards
+  self-contained: `fixture_boards_are_self_contained`.
+* `scripts/check-fw.sh [full] [--out DIR] [NAME...]` as section 6; the
+  per-file `--print` runs as a timed step that keeps its output.
+  `fw/check-tick-code.sh` takes the ELF as a required argument.
+  `check-fw-config.sh` gained four test config lines (`test:`, `same as:`
+  for both modes, a refused flag).
+* Durations (warm cache, this machine): normal 2m 48s (steps of 10 s or
+  more: the fw-support tests 16 s, `ebb36-adxl345` 15 s, `eddy-usb` 18 s,
+  `manta-can-bridge` 15 s, `zero-main-drv-spi` 15 s); full 2m 20s with
+  the normal images' dependencies warm (no step of 10 s or more). Each
+  `--print` call takes under a second.

@@ -1,0 +1,11 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Manta M8P V2.0 (STM32H723) with the driver SPI bus and a mix of socket
+// modules: TMC2209 (UART) and TMC5160 (SPI).
+test-build board="btt-manta-m8p-v2.0" {
+    clippy
+}
+spi-bus "d" from="main:MOT-SPI"
+firmware { socket-modules "M1=tmc2209" "M2=tmc5160"; }

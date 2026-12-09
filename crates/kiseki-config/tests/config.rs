@@ -3860,7 +3860,7 @@ accelerometer "t" from="tool:ADXL345" bus="accel""#
 }
 
 /// The simulator example with its toolhead on the LIS2DW12 fixture board
-/// (`fw/check-boards/stm32g0b1-lis2dw-check.board.kdl`: the EBB36 with a
+/// (`fw/test-configs/boards/stm32g0b1-lis2dw-check.board.kdl`: the EBB36 with a
 /// LIS2DW12 where its ADXL345 is), plus `extra`.
 fn lis2dw_cfg(test: &str, extra: &str) -> Result<PrinterConfig, Error> {
     let base = std::fs::read_to_string(root().join("configs/sim/corexy-4z-ebb36.kdl"))
@@ -3880,7 +3880,7 @@ fn lis2dw_cfg(test: &str, extra: &str) -> Result<PrinterConfig, Error> {
             board_dirs: vec![
                 root().join("configs/boards"),
                 root().join("configs/sim"),
-                root().join("fw/check-boards"),
+                root().join("fw/test-configs/boards"),
             ],
             include_dirs: vec![root().join("configs/sim")],
         },

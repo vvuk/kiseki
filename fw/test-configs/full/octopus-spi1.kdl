@@ -1,0 +1,9 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Octopus V1.1 H723 with SPI1 opened.
+test-build board="btt-octopus-v1.1-h723" {
+    clippy
+}
+spi-bus "s" from="main:SPI1"

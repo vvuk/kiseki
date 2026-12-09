@@ -4023,7 +4023,7 @@ mod tests {
     fn a_lis2dw12_accelerometer_renders_its_chip() {
         let p = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../check-boards/stm32g0b1-lis2dw-check.board.kdl"
+            "/../test-configs/boards/stm32g0b1-lis2dw-check.board.kdl"
         );
         let b = Board::load(p).unwrap();
         let d = b.resolve(&DeviceChoices::default()).unwrap();

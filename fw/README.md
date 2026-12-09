@@ -446,7 +446,7 @@ KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7   # Manta w
 KISEKI_BOARD=sovol-zero-main KISEKI_CAN_BRIDGE=can cargo build-h750    # Sovol Zero main board with the CAN bridge
 KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E cargo build-f1   # Sovol Zero toolhead, CAN (STM32F103)
 KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E KISEKI_SPI_BUS=SPI2 cargo build-f1   # the same with its hardware SPI2 opened (ksk-nadl)
-KISEKI_BOARD=fw/check-boards/stm32f103-usb-check.board.kdl KISEKI_STATUS_PIN=PC13 cargo build-f1   # STM32F103 USB link (fixture board, never flash)
+KISEKI_BOARD=fw/test-configs/boards/stm32f103-usb-check.board.kdl KISEKI_STATUS_PIN=PC13 cargo build-f1   # STM32F103 USB link (fixture board, never flash)
 cargo clippy --release && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo clippy-h7 \
@@ -1840,9 +1840,9 @@ of `main.rs`.
 
 * **LIS2DW12** (ksk-bthe): no real board in the repo carries one yet; the
   Sovol Zero toolhead's (F1) is built (ksk-iwoq, "STM32F103" below). The build-check fixture
-  `fw/check-boards/stm32g0b1-lis2dw-check.board.kdl` (the EBB36 with a
+  `fw/test-configs/boards/stm32g0b1-lis2dw-check.board.kdl` (the EBB36 with a
   LIS2DW12 for its ADXL345, never flashed) builds the image:
-  `DEFMT_LOG=off KISEKI_BOARD=fw/check-boards/stm32g0b1-lis2dw-check.board.kdl
+  `DEFMT_LOG=off KISEKI_BOARD=fw/test-configs/boards/stm32g0b1-lis2dw-check.board.kdl
   KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=LIS2DW cargo build-small`
   (100 352 + 168 bytes, 2026-12-09, after ksk-iwoq). Same SPI mode, clock, pins and DMA as
   below; 800 or 1600 Hz only; the first 3 entries of a stream are dropped
@@ -2241,12 +2241,12 @@ KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E c
   (`KISEKI_LINK=usb` with `KISEKI_CAN_BRIDGE`), and a `compile_error!` in
   `main.rs`. No F103 board with its USB wired is known yet, so the USB
   path is proven by builds of a fixture board only,
-  `fw/check-boards/stm32f103-usb-check.board.kdl` (the toolhead's MCU
+  `fw/test-configs/boards/stm32f103-usb-check.board.kdl` (the toolhead's MCU
   facts, the chip's only USB pins PA12/PA11, no other pin; never flash
   it):
 
   ```sh
-  KISEKI_BOARD=fw/check-boards/stm32f103-usb-check.board.kdl KISEKI_STATUS_PIN=PC13 cargo build-f1
+  KISEKI_BOARD=fw/test-configs/boards/stm32f103-usb-check.board.kdl KISEKI_STATUS_PIN=PC13 cargo build-f1
   ```
 
   2026-12-09: 94 876 bytes with logging (18.4 % of the 504 KiB window),

@@ -2509,7 +2509,7 @@ hwtest 349 (WHO_AM_I, gravity and noise at 800 and 1600 Hz, FIFO order,
 3200 Hz refused), hwtest 350 (1600 Hz for 120 s over CAN: rate, no
 overflow, no lost batch, CAN load, clock model; through the bridge),
 hwtest 351 (axis signs and mapping, a measurement of X and Y with g1
-near 1). The fixture board (`fw/check-boards/stm32g0b1-lis2dw-check.board.kdl`)
+near 1). The fixture board (`fw/test-configs/boards/stm32g0b1-lis2dw-check.board.kdl`)
 is no board and is never flashed.
 
 ## 18. As built: the LIS2DW12 on the Sovol Zero toolhead (ksk-iwoq; never run on hardware)

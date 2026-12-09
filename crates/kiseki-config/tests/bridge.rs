@@ -269,7 +269,7 @@ fn refuse_unbuilt_passes_a_bridge_on_the_h723_and_a_device_without_one() {
 #[test]
 fn usb_and_can_together_are_refused_on_the_f103() {
     let opts = LoadOptions {
-        board_dirs: vec![root().join("fw/check-boards")],
+        board_dirs: vec![root().join("fw/test-configs/boards")],
         ..Default::default()
     };
     let cfg = |body: &str| {

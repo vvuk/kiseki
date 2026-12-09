@@ -1,0 +1,12 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// EBB36 (STM32G0B1, 128 KiB, CAN) with the eddy-probe bus and the on-board
+// ADXL345: the tightest image (size budget) and the accelerometer's tick path.
+test-build board="btt-ebb36-v1.2" {
+    tick-code
+}
+i2c-bus "probe" scl="main:I2C.3" sda="main:I2C.4"
+spi-bus "accel" from="main:SPI2"
+accelerometer "a" from="main:ADXL345" bus="accel"

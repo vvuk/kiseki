@@ -1,0 +1,13 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Sovol Zero toolhead (STM32F103, CAN) with its LIS2DW12 accelerometer on
+// SPI2 (ksk-iwoq): the F1 tick path.
+test-build board="sovol-zero-toolhead" {
+    clippy
+    tick-code
+}
+firmware { status-pin "PC13"; unused-motors "E"; }
+spi-bus "s" from="main:SPI2"
+accelerometer "a" from="main:LIS2DW" bus="s"

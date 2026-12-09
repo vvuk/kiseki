@@ -1,0 +1,10 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// EBB36 with SPI1 (the MAX31865's bus) opened.
+test-build board="btt-ebb36-v1.2" {
+    clippy
+    tick-code
+}
+spi-bus "s" from="main:SPI1"

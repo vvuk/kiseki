@@ -5,7 +5,9 @@
 
 # Regression guard for the motion tick's code (ksk-t9n3), no hardware needed.
 #
-# In the SKR image (default `cargo build --release`), checks by disassembly:
+# Usage: fw/check-tick-code.sh <ELF> (scripts/check-fw.sh passes the ELF
+# of each test config whose `test-build` has `tick-code`, straight after
+# building it). In that image, checks by disassembly:
 #  * the segment-start and segment-end functions of the motion core
 #    (`kiseki_fw_core::motion::start_segment`, `segment_done`, out of line)
 #    exist, call no wide-arithmetic helper and stay under an instruction
@@ -24,18 +26,22 @@
 # call moved into some other out-of-line function they call passes unseen
 # (re-list a function here when it is split out of the tick). Calls are
 # found as `bl`/`blx <symbol>`; a `blx rN` through a register is not
-# resolved (rare on v6-M). The check block (AGENTS.md) runs it on the SKR
-# images, on one EBB36 image with the accelerometer (which has the
-# accelerometer's flush wake-up in the tick; the bounds are the SKR's, well
-# above the EBB36's counts), on an EBB36 image with no driven motor
-# (below), and on the STM32F103 image (below), not on the H723 images.
+# resolved (rare on v6-M). scripts/check-fw.sh runs it on the SKR images,
+# on one EBB36 image with the accelerometer (which has the accelerometer's
+# flush wake-up in the tick; the bounds are the SKR's, well above the
+# EBB36's counts), on an EBB36 image with no driven motor (below), and on
+# the STM32F103 image (below), not on the H7 or RP2040 images.
 #
 # Updating a bound deliberately: build, run this script, read the counts it
 # prints, and change the bound below in the same change that grew the code,
 # with the reason in the commit message (and a bench run if the per-tick path
 # grew). An allowed helper is added only with the call site named here.
 set -eu
-ELF=${1:-target/thumbv6m-none-eabi/release/kiseki-fw-stm32}
+if [ $# -ne 1 ]; then
+    echo "usage: $0 <ELF> (the image to check; scripts/check-fw.sh passes it)" >&2
+    exit 2
+fi
+ELF=$1
 OBJDUMP=${OBJDUMP:-llvm-objdump}
 WIDE='__aeabi_uidiv|__aeabi_uidivmod|__aeabi_idiv|__aeabi_idivmod|__multi3|__aeabi_lmul|__muldi3|__aeabi_uldivmod|__aeabi_ldivmod|__udivti3|__divti3|__umodti3|__modti3|__udivmodti4|__ashlti3|__lshrti3|__ashrti3|__mulodi4|__muloti4'
 
@@ -50,7 +56,7 @@ kiseki_fw_core::motion::segment_done|180|
 SysTick|3550|__aeabi_uidiv=1
 <kiseki_fw_stm32::hal::BoardHal>::emit_pending|700|
 ~::pulse_run_one::<|70|'
-# A timed step output image (KISEKI_STEP_OUTPUT=timed: it has the
+# A timed step output image (`firmware { step-output "timed" }`: it has the
 # `step_events::QUEUES`; every image has a `TIM2` symbol, the default
 # handler's alias) has no burst path; instead the step event interrupt and
 # the fill the motion tick calls are checked. Interval mechanism (ksk-3kkc,
@@ -103,7 +109,7 @@ kiseki_fw_support::step_interval::recip_change|300|'
 # segment first (`MMotor::staged`, a copy instead of the ring pop on the
 # boundary tick); the pop moved to `stage_one` (one motor per tick).
 
-# STM32F103 image (thumbv7m, `cargo build-f1`; ksk-ve3r): the Sovol Zero
+# STM32F103 image (thumbv7m, fw/test-configs/zero-toolhead-lis2dw.kdl; ksk-ve3r): the Sovol Zero
 # toolhead's extruder is built unused until the F1 runs its TMC2209's own
 # line (ksk-hyb4), so the image has no segment or step functions (start_segment, segment_done, emit_pending, pulse_run_one
 # are not built); checked are SysTick and the chore. The cascaded device

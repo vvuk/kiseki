@@ -1,0 +1,12 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// SKR Mini E3 V3.0 with timed step output (the G0's tick path for it).
+// The LED chain driver is built in (the board's first chain, one LED).
+test-build board="btt-skr-mini-e3-v3.0" {
+    clippy
+    tick-code
+}
+firmware { step-output "timed"; }
+neopixel "led" output="main:Neopixel1" { count 1; }

@@ -1,0 +1,9 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The STM32F103 USB link on its fixture board (no real board: never flash).
+test-build board="boards/stm32f103-usb-check.board.kdl" {
+    clippy
+}
+firmware { status-pin "PC13"; }

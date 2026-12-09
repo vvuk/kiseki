@@ -1,0 +1,11 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// SKR Mini E3 V3.0 (STM32G0B1, 512 KiB, USB) with only its LED chain: the
+// plain G0 image and its tick path.
+// The LED chain driver is built in (the board's first chain, one LED).
+test-build board="btt-skr-mini-e3-v3.0" {
+    tick-code
+}
+neopixel "led" output="main:Neopixel1" { count 1; }

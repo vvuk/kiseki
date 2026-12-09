@@ -71,7 +71,7 @@ Nothing has run on hardware unless its hwtest bean says so.
 | `crates/kiseki-fwbuild` | `cargo build-fw`: resolves build options from a printer config or board and runs cargo in `fw/` |
 | `crates/kiseki-flash` | the `--flash` step: probe-rs, Katapult over USB and CAN, RP2040 PICOBOOT |
 | `crates/kiseki-uf2` | UF2 files for the RP2040 ROM bootloader |
-| `fw/` | separate Cargo workspace for firmware: `kiseki-fw-stm32` (G0B1, H723, F103; chip code in `src/chip/`), `kiseki-fw-rp` (RP2040), `kiseki-fw-support` (host-testable pieces); `fw/check-boards/` build-check fixture boards (no real board: the F103 USB link, the LIS2DW12 accelerometer) |
+| `fw/` | separate Cargo workspace for firmware: `kiseki-fw-stm32` (G0B1, H723, F103; chip code in `src/chip/`), `kiseki-fw-rp` (RP2040), `kiseki-fw-support` (host-testable pieces); `fw/test-configs/` the firmware test configs (one image per file, built by `scripts/check-fw.sh`) and, in `boards/`, the build-check fixture boards (no real board: the F103 USB link, the LIS2DW12 accelerometer) |
 | `web/` | web front end (Svelte 5, TypeScript, Vite, uPlot): monitor, control and calibration pages |
 | `configs/boards/` | real board definition files `<id>.board.kdl` |
 | `configs/printers/` | representative printer configs for real hardware, pinned by tests (they also run under `--sim`), and the test G-code files |
@@ -280,8 +280,8 @@ or newer; `.config/nextest.toml`).
 |---|---|---|
 | `scripts/check-host.sh` | `cargo test-quick`, doc-tests, clippy (also: no direct clock/sleep/blocking in host code), fmt, the device crates' no_std cross-build | everyday |
 | `scripts/check-fw-config.sh` | `cargo build-fw ... --print` for every board, config device and build option, and the flash plans (dry runs; builds nothing) | everyday; add a line when a board, config, device or option is added |
-| `scripts/check-fw.sh` | firmware, normal set: one real image through `cargo build-fw`, fmt, fw-support tests, and per chip family the images of the repo's printers and the most complete feature images, the tick-code guard, clippy | when the change touches what `fw/` builds |
-| `scripts/check-fw.sh full` | also every variation (other boards of a family, a feature on another bus, features off, the bench image, the F1 USB/CAN refusals) | rarely: on demand, daily CI |
+| `scripts/check-fw.sh [--out DIR] [NAME...]` | firmware, normal set: fmt, fw-support tests, then every test config in `fw/test-configs/` (one image per file through `cargo build-fw`: the images of the repo's printers and per chip family the most complete feature images; the tick-code guard and clippy where the file's `test-build` header asks); `--out DIR` keeps the images, `NAME` builds only those | when the change touches what `fw/` builds |
+| `scripts/check-fw.sh full` | also `fw/test-configs/full/` (other boards of a family, a feature on another bus, features off, the bench image) and the F1 USB/CAN refusals | rarely: on demand, daily CI, or a change to build options or board selection |
 | `scripts/check-web.sh` | web front end (Node 22) | when `web/`, the telemetry format or `kiseki-api` changed |
 | `scripts/check-miri.sh` | both Miri lines (nightly, `rustup +nightly component add miri`) | landing gate only, when the branch touches `fw/kiseki-fw-support`, `kiseki-fw-core`, `kiseki-proto`, `kiseki-motion-eval` or `kiseki-link` |
 | `scripts/landing-gate.sh [fw\|fw-full] [web] [miri\|skip-miri] [land]` | `check-fw-config.sh`, `check-host.sh gate` (`cargo test-gate`), then `cargo test-realtime` alone, then the named sets; `land` advances `main` on success | landing; one at a time per machine |
@@ -295,7 +295,7 @@ its durations (steps of 10 s or more, and the total), the gate with each
 part's: report them.
 
 New board or build option: a `--print` line in `check-fw-config.sh`; its
-most complete image in the normal set of `check-fw.sh`, further variations
+most complete image a test config in `fw/test-configs/`, further variations
 in the full set. A new module with or supporting `unsafe`: add it to the
 Miri filter in `check-miri.sh`.
 

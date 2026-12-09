@@ -1,0 +1,10 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// EBB36 with the on-board ADXL345 only.
+test-build board="btt-ebb36-v1.2" {
+    clippy
+}
+spi-bus "accel" from="main:SPI2"
+accelerometer "a" from="main:ADXL345" bus="accel"

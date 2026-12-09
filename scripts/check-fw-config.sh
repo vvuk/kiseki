@@ -16,7 +16,7 @@ cd "$ROOT"
 
 bfw() { step cargo build-fw "$@" --print; }
 ZERO_TOOL_FW='firmware { status-pin "PC13"; unused-motors "E"; }'
-F1_USB=fw/check-boards/stm32f103-usb-check.board.kdl
+F1_USB=fw/test-configs/boards/stm32f103-usb-check.board.kdl
 
 # Every board, board mode.
 bfw configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board
@@ -71,7 +71,7 @@ expect_no_out 'accelerometer "' \
 # The LIS2DW12 accelerometer (ksk-bthe; build-check fixture board, no real
 # board): the chip from the board resource's kind.
 expect_out 'accelerometer "LIS2DW"' \
-    cargo build-fw fw/check-boards/stm32g0b1-lis2dw-check.board.kdl --board \
+    cargo build-fw fw/test-configs/boards/stm32g0b1-lis2dw-check.board.kdl --board \
     --config-node 'spi-bus "accel" from="main:SPI2"' \
     --config-node 'accelerometer "a" from="main:LIS2DW" bus="accel"' --print
 
@@ -101,6 +101,15 @@ expect_refusal 'share one 512-byte packet SRAM' \
 # board probe's).
 expect_no_out 'i2c-bus' cargo build-fw configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board --print
 expect_out 'i2c-bus "LDC-I2C"' cargo build-fw btt-eddy-usb --board --print
+
+# Test config mode (fw/test-configs/): the header's checks and the
+# equivalent command; a test config refuses the flags it names itself.
+expect_out 'test:     clippy tick-code' cargo build-fw fw/test-configs/skr-timed.kdl --print
+expect_out "same as:  cargo build-fw btt-ebb36-v1.2 --board --config-node 'i2c-bus" \
+    cargo build-fw fw/test-configs/ebb36-i2c-spi-adxl.kdl --print
+expect_out 'same as:  cargo build-fw fw/test-configs/../../configs/printers/trident-manta-ebb36.kdl --device tool' \
+    cargo build-fw fw/test-configs/trident-tool.kdl --print
+expect_refusal 'is a test config' cargo build-fw fw/test-configs/skr.kdl --set step-mirror=PB5 --print
 
 # The flash plan (dry run: touches no board, runs no probe-rs).
 bfw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash --flash-method probe-rs

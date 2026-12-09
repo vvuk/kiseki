@@ -1,0 +1,11 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// An options file (not a test config) for scripts/check-fw.sh full: USB and
+// a CAN bridge on the F103 share one packet SRAM, which the firmware's
+// build.rs refuses. cargo build-fw refuses this earlier, at plan time, so
+// the script feeds build.rs this file directly.
+board "fw/test-configs/boards/stm32f103-usb-check.board.kdl"
+status-pin "PC13"
+can-bridge "can"
