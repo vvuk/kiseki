@@ -245,6 +245,9 @@ bound and has a recorded failure under parallel load.
 
 ### Test speed
 
+Newer measurements (2026-12-09: build cost, debug info, test binaries,
+sccache) and proposed changes: `docs/iteration-speed-proposal.md`.
+
 Measured once on 2026-12-01 (16 logical CPUs, dev profile, the machine
 under load from other builds, so read the figures as rough; 1181 tests):
 
