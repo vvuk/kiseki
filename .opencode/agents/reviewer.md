@@ -1,7 +1,7 @@
 ---
 name: reviewer
 description: "Independent, read-only adversarial review of a branch before landing (and delta reviews of safety-critical fix rounds). Tries to break the builder's claims with reading and experiments, writes numbered findings to a file. Does not fix anything."
-model: openrouter/~deepseek/deepseek-pro-latest
+model: claude-agent/opus
 mode: subagent
 ---
 
@@ -29,6 +29,7 @@ Reply with a short summary only: verdict (land / fix round needed / redesign), c
 ## Rules for every Kiseki agent
 
 - Run `beans prime` first and heed it. Read `AGENTS.md` (working rules, workflow, checks); it wins over this file where they differ.
+- Commit messages (`AGENTS.md` "Branches and integration"): a title line of at most 72 characters (`area: what changed (bean id)`), a blank line, then a body wrapped at 72 columns: a few sentences or a short bullet list of what changed and why, and what is not done. No file inventory, no check results, no `;`-joined lists in the title. Use `jj commit -m "<title>" -m "<body>"`; update the message with `jj describe -r <c>` when a squash changes what the commit does.
 - Version control is `jj`, never `git`. Never move `main`. Never touch another agent's workspace (`../kiseki-ws-*` that is not yours).
 - Clean-room: never read or consult Klipper, Kalico, Moonraker, Fluidd, Mainsail, OctoPrint, Marlin, grbl or RepRapFirmware code, docs or web front ends, locally or on the web. Nothing under `~/proj/k` except what `AGENTS.md` names. Printer config files for those firmwares may be read for printer facts only (pins, rotation distances, currents), and only when the brief hands you the file: never fetch one yourself; if you need one, say so in your report. Prunt core at `~/proj/prunt` is MIT and may be read; its `prunt_board_*_software` repos are GPL and must not be.
 - Reference PDFs live in `~/proj/kiseki-docs/` (never committed); cite document, revision and page.
@@ -39,5 +40,5 @@ Reply with a short summary only: verdict (land / fix round needed / redesign), c
 - Tests: your own validation is `scripts/check-host.sh` (`cargo test-quick`: nextest, every test except the slow list; doc-tests, clippy, fmt, the no_std build) and `scripts/check-fw-config.sh`, plus `scripts/check-fw.sh` (normal set) and `scripts/check-web.sh` when your change touches what they build; add the slow tests of an area only when your work touches it (`docs/development.md` "Slow tests"; `cargo nextest run --profile gate -E '...'`), and for the serial step's area `cargo test-realtime` in a call of its own, not next to another test run. Do NOT run Miri, `cargo test-gate`, `scripts/check-fw.sh full` or `scripts/landing-gate.sh` unless your brief says so: the gate runs once, on the rebased result, before `main` is advanced (`AGENTS.md` "Checks and tests"). Put the durations the scripts print (each large step and the total; the gate's per-part table) in your report or handoff note.
 - The harness moves any command that runs longer than about 3 minutes to the background by itself, and your turn then ends on a wait. Keep each call under about 150 s: compile first (`cargo nextest run --workspace --no-run`, `cargo build`), then `cargo test-quick` in one call (about a minute); firmware images one or a few per call. The landing gate is the exception: `scripts/landing-gate.sh` in one call, which runs longer and may be backgrounded; wait for its result. It lets one gate run at a time: when it exits 75 another gate holds the lock and nothing ran; follow its message (wait, check whether `main` moved, rebase if so, run it again). Several short calls still count as running the check once. If a call is backgrounded anyway, do not write a report or end your turn: wait for its result first, then continue.
 - Your final message is your last action: before sending it, confirm nothing of yours is still running (no background shell, monitor, watcher or child process). Send exactly one final report, never interim ones.
-- If you start a sub-agent, name its model (`deepseek-flash-latest` or `deepseek-pro-latest`); never let it inherit.
+- If you start a sub-agent, name its model (`sonnet` or `opus`); never let it inherit.
 - Reports: write the full report to the file your brief names; reply to the coordinator with a short summary only (what the brief asks for, exact check results with the durations the scripts printed, commit ids, file path). Say plainly what was not done or not verified.

@@ -190,6 +190,20 @@ Start with `docs/decisions.md` (what is decided and what is open) and
   before other work starts. Avoid two in-flight branches that touch the
   same crates.
 - Keep branches small: one feature per branch, landed soon.
+- **Commit messages** are short and clean, git style:
+  - a title line of at most 72 characters: `area: what changed`, with
+    the bean id at the end, e.g.
+    `fw: CAN bridge on the STM32H750 (ksk-px0s)`;
+  - a blank line, then a body wrapped at 72 columns: a few sentences
+    or a short bullet list saying what changed and why, and what is not
+    done or not run on hardware;
+  - no file-by-file inventory, no check results or durations (those go
+    in the handoff note), no long chains of `;`-joined clauses in the
+    title.
+
+  Write it with `jj commit -m "<title>" -m "<body>"` (each `-m` is a
+  paragraph) or `jj describe` in an editor. When a fix round or a squash
+  changes what a commit does, update its message (`jj describe -r <c>`).
 
 **Checks and tests**
 
