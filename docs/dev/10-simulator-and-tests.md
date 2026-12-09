@@ -122,7 +122,7 @@ builds a `SimPrinter` and a `Machine` from one of the example configs.
 
 Properties that follow from virtual time (chapter 9):
 
-* Tests are deterministic. `crates/kiseki-machine/tests/determinism.rs` runs
+* Tests are deterministic. `crates/kiseki-machine/tests/integration/determinism.rs` runs
   one scenario three times, once with random real delays injected at every
   thread hand-off, and requires bit-identical traces.
 * Bounds are exact. A test derives its bound from the drift, delay and
@@ -291,8 +291,8 @@ test that takes 10 s or more goes on the slow list. See "Slow tests" in
 | what | command |
 |---|---|
 | all host tests | `cargo test-gate`, then `cargo test-realtime` (the serial step, run on its own after the gate run); `cargo test-quick` leaves out the slow tests |
-| one crate or test | `cargo nextest run -p kiseki-host --test e2e` (add `--profile gate` for a slow test, `--profile realtime` for a serial-step test; `--test triggered_links` without it runs only two of its four tests) |
-| machine tests on the simulator | `cargo test -p kiseki-machine --features sim --test machine`; `cargo test -p kiseki-gcode --features sim --test print` |
+| one crate or test | `cargo test-quick -E 'package(kiseki-host) & binary(e2e)'` (add `--profile gate` for a slow test, `--profile realtime` for a serial-step test; `binary(triggered_links)` without it runs only two of its four tests); not `-p`, which builds a second copy of the dependencies (`docs/development.md` "Checks") |
+| machine tests on the simulator | `cargo test-quick -E 'binary(integration) & package(kiseki-machine) & test(/^machine::/)'`; `cargo test-quick -E 'binary(integration) & package(kiseki-gcode) & test(/^print::/)'` (one `integration` binary per crate, nextest only: `docs/development.md` "Checks") |
 | lints, including the no-OS-clock rule | `cargo clippy --workspace --all-targets` |
 | formatting | `cargo fmt --check` |
 | doc-tests (nextest does not run them) | `cargo test --workspace --doc` |

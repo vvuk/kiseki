@@ -9,7 +9,7 @@ of 10 s or more and the total; agents report these numbers (`AGENTS.md`
 
 | script | contents |
 |---|---|
-| `scripts/check-host.sh [gate]` | the host workspace block below: tests (`cargo test-quick`; `gate`: `cargo test-gate`), doc-tests, clippy, fmt, the device crates' no_std cross-build |
+| `scripts/check-host.sh [gate \| affected]` | the host workspace block below: tests (`cargo test-quick`; `gate`: `cargo test-gate`; `affected`: `cargo test-quick` limited to the changed crates and their dependents, "Test speed"), doc-tests, clippy, fmt, the device crates' no_std cross-build |
 | `scripts/check-fw-config.sh` | `cargo build-fw ... --print` for every board, printer config device and build option, and the flash plans; builds no image |
 | `scripts/check-fw.sh [full] [--out DIR] [NAME...]` | the firmware workspace: the test configs of the normal set or of every variation ("Firmware checks: normal and full" below); `--out DIR` keeps each image in `DIR/<name>/`, `NAME` builds only those files |
 | `scripts/check-web.sh` | `npm ci`, check, lint, test, build in `web/` |
@@ -27,10 +27,10 @@ cargo clippy --workspace --all-targets
 cargo fmt --check
 cargo build --release --target thumbv6m-none-eabi \
     -p kiseki-proto -p kiseki-motion-eval -p kiseki-link -p kiseki-fw-core   # device crates stay no_std
-cargo test -p kiseki-host --test e2e -- --nocapture   # end-to-end, prints measurements
+cargo test-quick -E 'package(kiseki-host) & binary(e2e)' --no-capture   # end-to-end, prints measurements
 # no direct system clock / sleeps / std blocking in host code: enforced by
 # the clippy run above (clippy.toml `disallowed-methods`, see "Time in tests")
-cargo test -p kiseki-machine --features sim -- --nocapture   # machine on the sim, prints skew/homing numbers
+cargo test-quick -E 'package(kiseki-machine)' --no-capture   # machine on the sim, prints skew/homing numbers
 ```
 
 The three test commands are aliases (`.cargo/config.toml`) for
@@ -118,11 +118,32 @@ moment. Only running takes the lock: `cargo nextest list` does not, and
   only. It does not protect the step from the load of builds and parallel
   test runs in other workspaces; "run it on its own" above still holds.
 
-`cargo test` still works and runs everything, one binary after another
-(vcan tests skip if `vcan0` is absent either way). One test or binary:
-`cargo nextest run -p kiseki-machine --features sim -E 'binary(thermal)'`
-(add `--profile gate` when it is on the slow list, `--profile realtime`
-when it is in the serial step).
+**nextest only.** The integration tests of `kiseki-machine`,
+`kiseki-gcode` and `kiseki-printer` are one test binary per crate,
+`tests/integration/main.rs` with each former `tests/<name>.rs` as the
+module `<name>` (user decision 2026-12-09,
+`docs/iteration-speed-proposal.md`): binary `integration`, tests named
+`<name>::<test>`. Kept as binaries of their own because a nextest filter
+names them: `kiseki-machine` `realtime`, `kiseki-printer` `ownership`,
+`real_device`, and the `realtime` test group's `server`, `signal`,
+`devices`, `oneshot_bin`. The `kiseki-machine` `integration` binary
+needs the `sim` feature, which every workspace build turns on. Run tests
+through nextest (the aliases and scripts do): it runs each test in its own
+process. Plain `cargo test` runs a binary's tests as threads of one
+process, and some of these modules install panic hooks, set environment
+variables or hold process-global state, so it is not supported for these
+crates.
+
+Iterate in the workspace's feature set: one crate is
+`cargo test-quick -E 'package(kiseki-host)'`, one former test file
+`cargo test-quick -E 'package(kiseki-machine) & test(/^thermal::/)'`, one
+test `cargo test-quick -E 'test(=thermal::detachment_worst_cases)'` (add
+`--profile gate` when it is on the slow list, `--profile realtime` when it
+is in the serial step). Do not use `cargo nextest run -p <crate>` or
+`cargo test -p <crate>`: a single package resolves other features of its
+dependencies, so cargo builds a second copy of them next to the
+workspace's, and every later edit compiles both (measured in
+`docs/iteration-speed-proposal.md` §2.4).
 
 ### Two levels of checking
 
@@ -211,9 +232,18 @@ and profile in `fw/target`.
 Left out of `cargo test-quick` (the `default-filter` in
 `.config/nextest.toml`; keep that list and this table in step). A task
 that touches a test's area runs it itself before review, for example
-`cargo nextest run --profile gate -p kiseki-machine --features sim -E 'binary(thermal)'`;
+`cargo nextest run --workspace --profile gate -E 'package(kiseki-machine) & test(/^thermal::/)'`;
 everything else meets these tests at the landing gate. A test goes on the
-list when it takes 10 s or more in the full parallel run.
+list when it takes 10 s or more in the full parallel run. In the
+`kiseki-machine`, `kiseki-gcode` and `kiseki-printer` rows the test file
+is a module of the `integration` binary: `thermal`: `x` below is the test
+`thermal::x` of `binary(integration)` in the filter.
+
+A test on this list that is also in the `realtime` test group (the
+`[[profile.default.overrides]]` of `.config/nextest.toml`, which every
+profile inherits) still runs one at a time among that group at the gate;
+the test group and the serial step (profile `realtime`) are different
+things.
 
 Rows marked **serial step** are also left out of `cargo test-gate` and run
 only in `cargo test-realtime` (profile `realtime`, filter repeated in the
@@ -242,11 +272,53 @@ bound and has a recorded failure under parallel load.
 | **serial step:** `kiseki-printer` `real_device` (real time, the real binary over a pty) | the daemon's real-device path: bring-up retry, link loss, reconnect, signals, shutdown |
 | `kiseki-printer` `exclude_object`: `the_api_request_prints_what_the_gcode_command_prints` (three whole prints) | excluding an object of a running job: `job.exclude_object`, `EXCLUDE_OBJECT` in `kiseki-gcode` |
 | `kiseki-gcode` `resonance_towers`: `full_tower_on_the_ender`, `full_tower_on_the_trident` (whole default towers to the top), `towers_stay_on_the_bed` (both towers at the four extreme positions, both printers) | the resonance macros in `ender3-skr-mini-eddy.kdl` and `trident-manta-ebb36.kdl` (`RINGING_TOWER`, `SHAPER_TOWER`, `RINGING_RESULT`), the print-time planner's speed and acceleration limits they rely on |
+| `kiseki-cli` `client_bin`: `commands_batch_skip_dwell_console_and_exit_codes` (about 30 s after an edit below `kiseki-printer`, about 2 s otherwise: the test builds `kiseki-printer` with `test-hooks` itself; also in the `realtime` test group) | `kiseki-cli` commands against a running daemon: `batch`, dwell skipping, `console`, exit codes |
+| `kiseki-fwbuild` `testcfg`: `every_test_config_is_its_same_as_command` (about 12 s) | the firmware test configs (`fw/test-configs/`), board-mode and printer-config option resolution in `kiseki-fwbuild` |
 
 ### Test speed
 
-Newer measurements (2026-12-09: build cost, debug info, test binaries,
-sccache) and proposed changes: `docs/iteration-speed-proposal.md`.
+Build cost, measured 2026-12-09 with the changes of
+`docs/iteration-speed-proposal.md` (user decisions 2026-12-09; its "As
+built" section has the figures before and after):
+
+- **Line tables only.** `[profile.dev] debug = "line-tables-only"` in
+  `Cargo.toml` (the test profile inherits it). A panic still shows
+  `panicked at file:line:col` and every backtrace frame keeps its
+  file:line; frame names are shorter. Lost: local variables and types in
+  a debugger. For a debugger session build with full debug info, in a
+  target directory of its own so the everyday one is not rebuilt twice:
+  `CARGO_PROFILE_DEV_DEBUG=true CARGO_PROFILE_TEST_DEBUG=true cargo
+  nextest run --workspace --target-dir target/debuginfo --no-run` (or
+  `cargo build` with the same variables), then run the binary under the
+  debugger.
+- **One test binary per large crate** (see "nextest only" under
+  "Checks"). Editing one test file of those crates recompiles that crate's
+  whole test binary (a few seconds); an edit to a library relinks one
+  binary instead of dozens.
+- **The workspace feature set.** Iterate with `cargo test-quick -E
+  'package(x)'`, not `-p x` ("Checks").
+- **Niced everyday checks.** `scripts/check-host.sh`, `check-fw.sh`,
+  `check-web.sh` and `check-fw-config.sh` run at `nice -n 10` when an
+  agent runs them; the landing gate runs them, and its serial step, at
+  normal priority, so with several agents building at once the run that
+  advances `main` gets the CPU first (`scripts/checks-lib.sh`,
+  `KISEKI_CHECK_NICE`).
+- **Affected crates only, opt-in.** `scripts/check-host.sh affected` runs
+  only the tests of the crates the branch changed and of the crates that
+  depend on them: it maps `jj diff --summary --from 'heads(::@ & ::main)'
+  --to @` (or `KISEKI_AFFECTED_REV` as the start; both sides of a rename)
+  to packages and runs `cargo test-quick -E 'rdeps(a) | rdeps(b)'`. A
+  changed path outside a single `crates/<crate>/` directory (configs,
+  board files, `fw/`, scripts, `Cargo.lock`, `.config/`,
+  `docs/user/examples/`) selects every test, because tests read those
+  files at run time. A diff of documentation only (`*.md` outside
+  `crates/`, `.claude/`, `docs/` except `docs/user/examples/`) runs no
+  test and no doc-test: it says so and still runs clippy, fmt and the
+  no_std build. No change at all runs every test. It prints what it
+  chose and why. `KISEKI_CHECK_NICE` must be an integer, 0 (off) to 19;
+  without `nice` on the path the checks run un-niced with a warning. For
+  iterating only: the check before review and the reports stay the full
+  `scripts/check-host.sh`.
 
 Measured once on 2026-12-01 (16 logical CPUs, dev profile, the machine
 under load from other builds, so read the figures as rough; 1181 tests):
@@ -318,6 +390,10 @@ CAN device is refused at bring-up. The tests that need a real `vcan`
 interface are `#[ignore]`d (reason "needs a vcan interface: ...") and run
 only when asked:
 
+These two keep `-p` and `cargo test --test` (the "never `-p`" rule is for
+the merged `kiseki-machine`, `kiseki-gcode` and `kiseki-printer`
+binaries; `kiseki-host` and `kiseki-link` still have one binary per file):
+
 ```sh
 sudo ip link add dev vcan0 type vcan && sudo ip link set up vcan0
 cargo nextest run -p kiseki-link -p kiseki-host --run-ignored only -E 'test(/vcan/)'
@@ -366,31 +442,31 @@ discovery and timeouts are the same as on vcan (`DiscoveryOptions::for_bitrate`)
 | `crates/kiseki-board/src/tests.rs` | board file loader |
 | `crates/kiseki-kdl/src/lib.rs` | did-you-mean, line/column |
 | `crates/kiseki-config/tests/config.rs` | printer config: both examples, include/replace/remove, error messages with locations and suggestions |
-| `crates/kiseki-machine/tests/planner.rs` | trapezoid -> order-2 segments exactly (cartesian, CoreXY) within the rounding bound, ends at rest, wire limit |
-| `crates/kiseki-machine/tests/bringup.rs` | board-hash mismatch, missing device, driver not answering, state machine, background clock service |
-| `crates/kiseki-machine/tests/slow_uplink.rs` | enable, homing and a move with 20 and 40 ms up-links on one or both devices, and with an up-link that slows after enable (the start lead counts each device's recent round trip per request) |
-| `crates/kiseki-machine/tests/machine.rs` | both example printers end to end on the sim: home, square, diagonal; sim motors == host == kinematic targets |
-| `crates/kiseki-machine/tests/motion.rs` | cross-device start/end skew vs stated bound, device vanishing mid-move, homing outcomes, relayed 4-Z reference accuracy |
-| `crates/kiseki-gcode` (`src/lib.rs`, `tests/gcode.rs`) | G-code parsing (slicer lines, unknown commands); `configs/printers/square.gcode` and `configs/printers/small-print.gcode` (extrusion, G92, M83, policies) on the sim |
-| `crates/kiseki-machine/tests/lookahead.rs` | junction speeds vs closed form; property tests of the passes (axis/motor limits, continuity, geometry, time bounds, committed prefix); sampled segments vs the ideal trajectory |
-| `crates/kiseki-machine/tests/continuous.rs` | print-time queue: one run with stop-at-corners, lookahead through a circle, input pause and resume, step-rate limit on CoreXY diagonals |
-| `crates/kiseki-machine/tests/extruder.rs` | extrusion on both examples ending on every target, cross-device skew with E on the toolhead, cold-extrusion guard, refusal / abort / device loss mid-queue, host stall vs device underrun |
-| `crates/kiseki-machine/tests/shaping.rs` | input shaping and pressure advance on the captured wire segments: final positions equal with and without, settings toggled off are bit-identical, residual vibration of a simulated mode per shaper, advance = K x filament speed, junctions and retractions, extruder limits under a large advance, stop and dwell, run-time setters |
+| `crates/kiseki-machine/tests/integration/planner.rs` | trapezoid -> order-2 segments exactly (cartesian, CoreXY) within the rounding bound, ends at rest, wire limit |
+| `crates/kiseki-machine/tests/integration/bringup.rs` | board-hash mismatch, missing device, driver not answering, state machine, background clock service |
+| `crates/kiseki-machine/tests/integration/slow_uplink.rs` | enable, homing and a move with 20 and 40 ms up-links on one or both devices, and with an up-link that slows after enable (the start lead counts each device's recent round trip per request) |
+| `crates/kiseki-machine/tests/integration/machine.rs` | both example printers end to end on the sim: home, square, diagonal; sim motors == host == kinematic targets |
+| `crates/kiseki-machine/tests/integration/motion.rs` | cross-device start/end skew vs stated bound, device vanishing mid-move, homing outcomes, relayed 4-Z reference accuracy |
+| `crates/kiseki-gcode` (`src/lib.rs`, `tests/integration/gcode.rs`) | G-code parsing (slicer lines, unknown commands); `configs/printers/square.gcode` and `configs/printers/small-print.gcode` (extrusion, G92, M83, policies) on the sim |
+| `crates/kiseki-machine/tests/integration/lookahead.rs` | junction speeds vs closed form; property tests of the passes (axis/motor limits, continuity, geometry, time bounds, committed prefix); sampled segments vs the ideal trajectory |
+| `crates/kiseki-machine/tests/integration/continuous.rs` | print-time queue: one run with stop-at-corners, lookahead through a circle, input pause and resume, step-rate limit on CoreXY diagonals |
+| `crates/kiseki-machine/tests/integration/extruder.rs` | extrusion on both examples ending on every target, cross-device skew with E on the toolhead, cold-extrusion guard, refusal / abort / device loss mid-queue, host stall vs device underrun |
+| `crates/kiseki-machine/tests/integration/shaping.rs` | input shaping and pressure advance on the captured wire segments: final positions equal with and without, settings toggled off are bit-identical, residual vibration of a simulated mode per shaper, advance = K x filament speed, junctions and retractions, extruder limits under a large advance, stop and dwell, run-time setters |
 
-| `crates/kiseki-machine/tests/determinism.rs` | the same scenario (relayed homing, moves, device vanishing, recovery) three times, once with random real yields/sleeps at every thread hand-off: bit-identical traces (step logs with ticks, relay records, clock models, reports) |
-| `crates/kiseki-gcode/tests/gcode.rs` | generated 300-move program through the whole stack in virtual time (2000-move variant `--ignored`) |
-| `crates/kiseki-printer/tests/daemon.rs` | the daemon core on the simulated Ender 3 in virtual time through in-process clients: bring-up, console, a print with pause/resume/cancel, console refused while printing, estop (bound asserted) in every state, a device fault with explicit recover, two clients, typed errors, a vanished client, queue bound, same seed same event log; the stop latch (a stop behind queued commands and a recover, a stop racing a recover at 18 instants, a job file of `M999` against the recover gate), the bound during enable, homing and a heat wait, the state document advancing during homing, job control orderings, shutdown during a `job.start`, the inbox bound |
-| `crates/kiseki-printer/tests/exclude_object.rs` | `job.objects` and `job.exclude_object` on the OrcaSlicer test files in virtual time: no job, no labels, the rules and their messages, state and `last_job` fields, event lines, a request while paused, a cancel, and an API exclusion printing the same as the G-code line |
+| `crates/kiseki-machine/tests/integration/determinism.rs` | the same scenario (relayed homing, moves, device vanishing, recovery) three times, once with random real yields/sleeps at every thread hand-off: bit-identical traces (step logs with ticks, relay records, clock models, reports) |
+| `crates/kiseki-gcode/tests/integration/gcode.rs` | generated 300-move program through the whole stack in virtual time (2000-move variant `--ignored`) |
+| `crates/kiseki-printer/tests/integration/daemon.rs` | the daemon core on the simulated Ender 3 in virtual time through in-process clients: bring-up, console, a print with pause/resume/cancel, console refused while printing, estop (bound asserted) in every state, a device fault with explicit recover, two clients, typed errors, a vanished client, queue bound, same seed same event log; the stop latch (a stop behind queued commands and a recover, a stop racing a recover at 18 instants, a job file of `M999` against the recover gate), the bound during enable, homing and a heat wait, the state document advancing during homing, job control orderings, shutdown during a `job.start`, the inbox bound |
+| `crates/kiseki-printer/tests/integration/exclude_object.rs` | `job.objects` and `job.exclude_object` on the OrcaSlicer test files in virtual time: no job, no labels, the rules and their messages, state and `last_job` fields, event lines, a request while paused, a cancel, and an API exclusion printing the same as the G-code line |
 | `crates/kiseki-printer/tests/server.rs` | real sockets: Unix socket framing, mode 0600 and typed errors, WebSocket Origin check (also on a wildcard bind), an oversized WebSocket frame cut at its header, the connection bound, a half-closing Unix client, a socket client driving a daemon in virtual time |
 | `crates/kiseki-printer/tests/devices.rs` | slice 2 in virtual time, a link source that behaves as an absent, present or unplugged device: retry in `no-device` (one error event), a device lost mid-job (faulted, prompt estop, recover refused, reconnect absent then present under the latch), reconnect from idle (tap socket kept, lock hold reported), reconnect refused while printing, estop after a reconnect, shutdown with no device and with a lost link |
 | `crates/kiseki-printer/tests/real_device.rs` | real time: the `kiseki-printer` binary WITHOUT `--sim` against the simulated printer on a pty behind a symbolic link: `no-device`, bring-up by the retry, a move, an estop, the pty closed, `session.reconnect` to a new device, SIGTERM (load sensitive like ksk-74xx) |
-| `crates/kiseki-printer/tests/outside_wake.rs` | `Monitor::notify_all` from outside a virtual world: delivered, not deterministic (why the intake polls) |
+| `crates/kiseki-printer/tests/integration/outside_wake.rs` | `Monitor::notify_all` from outside a virtual world: delivered, not deterministic (why the intake polls) |
 | `crates/kiseki-api/tests/fixture.rs` | the API fixture for the web types (`KISEKI_UPDATE_FIXTURE=1` rewrites it) |
 | `crates/kiseki-time/src/lib.rs` | scheduler: virtual sleeps, deterministic interleaving with perturbation; fail-fast tests (deadlock with daemons, budget, stale deadlines, panicking callbacks and participants, watchdog, shutdown) |
 | `crates/kiseki-fw-core/src/tests_thermal.rs` | device thermal: gate, PWM duty, deadlines and the 3 s cap, every limit and runaway rule, stale ADC, host loss, disconnect, fault latching and recovery, tighten-only reconfiguration, linked fans |
 | `crates/kiseki-thermal` (`src/sensor.rs`, `tests/control.rs`) | datasheet spot values and round trips; controllers on the plant (bang-bang band, model overshoot, ±30 % mismatch, part fan), identification, monitor |
 | `crates/kiseki-host/tests/thermal.rs` | protocol level on the sim plant: hold, detached sensor, host silence, open/short sensor, stuck heater + cut-off |
-| `crates/kiseki-machine/tests/thermal.rs` | whole machine: waits, linked fan, model vs bang-bang, calibration, fault injection with time bounds, heaters off on machine faults, control during homing |
+| `crates/kiseki-machine/tests/integration/thermal.rs` | whole machine: waits, linked fan, model vs bang-bang, calibration, fault injection with time bounds, heaters off on machine faults, control during homing |
 
 The simulator (`crates/kiseki-sim`) runs `kiseki-fw-core` with a
 deliberately drifting clock (default 75 ppm): on a thread in real time, or

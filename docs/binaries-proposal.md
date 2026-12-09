@@ -419,7 +419,7 @@ user 2026-12-03, `docs/decisions.md` "Host binaries"):
 - `--sim-pty`, `--sim-scale` and the other slice-2 options do not exist yet
   (built in slice 2, section 16).
 
-Tests: `crates/kiseki-printer/tests/oneshot.rs` (in process, virtual time:
+Tests: `crates/kiseki-printer/tests/integration/oneshot.rs` (in process, virtual time:
 `run` by path, codes 0/2/130/131/1 for done, cancel by another client,
 first stop, second stop, emergency stop with heaters off; `exec` order,
 first-error stop, abort of a running move; bring-up once with code 3 and
@@ -506,7 +506,7 @@ user 2026-12-03; the `G4` point since decided, ksk-gkco):
   `cancelled` (ksk-gkco, user decision 2026-12-03; daemon proposal
   section 14).
 
-Tests: `crates/kiseki-printer/tests/batch.rs` (in process, virtual time:
+Tests: `crates/kiseki-printer/tests/integration/batch.rs` (in process, virtual time:
 lookahead and the statistics, the first-error stop and `exec_batch`'s exit
 codes, refusal during a job, a first stop aborting a running batch with 130,
 an emergency stop ending a batch with the machine faulted and heaters off);
@@ -574,7 +574,7 @@ Differences from section 4 (smaller options taken; DECIDED by the user
 - `machine.endstops` is refused while faulted (the standalone prompt reads
   it there).
 
-Tests: `crates/kiseki-printer/tests/gaps.rs` (virtual time, in process):
+Tests: `crates/kiseki-printer/tests/integration/gaps.rs` (virtual time, in process):
 the state arrays on the Trident example with a neopixel added (`led` and
 neopixel values after `SET_LED`, sensors reading, `SET_FAN` and its
 refusals); `machine.endstops`, `probe.at` (refused unhomed and outside the
@@ -816,8 +816,8 @@ Tests:
 
 | removed / changed | what it proved | covered now by |
 |---|---|---|
-| `kiseki-cli/tests/eddy_session.rs` | X/Y refused during an eddy calibration session (machine layer, CLI path) | `kiseki-printer/tests/eddy.rs` `xy_motion_is_refused_during_a_session` (in-process through the daemon: G1/G0/G28 X, `machine.home` X/Y, X/Y `machine.force_move`, Z homing, nothing moved) |
-| `kiseki-cli/tests/interactive_liveness.rs` | a session with motors enabled that sends nothing keeps the drivers (1 s host-loss timeout, bare config) | new `kiseki-printer/tests/idle_liveness.rs` (daemon enabled, then 30 s virtual idle, bare config at 1 s: still `ready`, no error); device-side gap measurements in `kiseki-machine/tests/liveness.rs` (ten virtual minutes, USB, CAN, RP2040) |
+| `kiseki-cli/tests/eddy_session.rs` | X/Y refused during an eddy calibration session (machine layer, CLI path) | `kiseki-printer/tests/integration/eddy.rs` `xy_motion_is_refused_during_a_session` (in-process through the daemon: G1/G0/G28 X, `machine.home` X/Y, X/Y `machine.force_move`, Z homing, nothing moved) |
+| `kiseki-cli/tests/interactive_liveness.rs` | a session with motors enabled that sends nothing keeps the drivers (1 s host-loss timeout, bare config) | new `kiseki-printer/tests/integration/idle_liveness.rs` (daemon enabled, then 30 s virtual idle, bare config at 1 s: still `ready`, no error); device-side gap measurements in `kiseki-machine/tests/integration/liveness.rs` (ten virtual minutes, USB, CAN, RP2040) |
 | `kiseki-printer/tests/ownership.rs`, standalone `--config ... machine` as the second owner (two tests) | a second owner is refused before it sends a byte, naming the owner | the same tests with a `kiseki-printer ... exec M114` one-shot as the second owner (refused, owner named, the pty master still has 0 bytes) |
 | `ownership.rs` `an_interactive_cli_session_owns_its_printer_until_it_ends` | the owner holds the lock for its whole life with motors enabled; released after it ends | `a_running_oneshot_owns_its_printer_until_it_ends` (a one-shot `exec M17 "G4 S120"` owns it; a second one-shot and `kiseki-device` refused; SIGINT ends it; `kiseki-device identify` then works) |
 | `ownership.rs` `a_cli_session_keeps_its_boards_identity_across_a_reset` | an owner keeps the board's USB identity across a reset | `the_daemon_keeps_a_usb_board_while_absent_and_across_re_enumeration` (the daemon is the owner that spans resets; a one-shot ends on a lost link) |
@@ -903,8 +903,8 @@ Gap round (simulator only; the shapes in B and C are PROPOSED in
 | gap | what was built | where | tests |
 |---|---|---|---|
 | CAN build of the daemon | no feature (fix round, PROPOSED in `docs/decisions.md`): SocketCAN is compiled whenever the target is Linux (`kiseki-link`'s `socketcan_io` under `cfg(all(feature = "std", target_os = "linux"))`, the `socketcan` dependency Linux-only; every crate above gates by `cfg(target_os = "linux")`); the `socketcan` feature is gone from `kiseki-link`, `kiseki-host`, `kiseki-sim`, `kiseki-machine`, `kiseki-device` and `kiseki-printer`; on another OS a CAN device is refused at bring-up; the vcan tests are `#[ignore]`d with their setup named | the crates' `Cargo.toml`; `docs/development.md` "SocketCAN"; user guide pages 1, 4 and 5 | builds; vcan tests not run (no `vcan0` here); no CAN hardware run |
-| 1. eddy poll timing | `EddyStatusResult` gains `polls` (`EddyPolls`: `polls`, `poll_min_us`, `poll_typical_us`, `poll_max_us`, `interval_max_us`; `null` when the probe is not working) and `polls_error`; `output` gains the line `  eddy probe polls with data since the previous \`eddy status\` by any client: N, each MIN..MAX us (typical T us), longest interval between polls I us` (or `  eddy probe polls with data: none measured (simulator, or no conversion)`), and for a far reading `  reading: far (amplitude-high): ...` followed by `  Before homing Z, hold the nozzle a few mm above the bed and check that a numeric height appears here.`; `kiseki-cli eddy status` prints `output`. Each `eddy.status` starts a new poll window, one for the whole device (not per client: a second client's call takes the window; the first call after bring-up covers the time since boot) | `kiseki-api`, `kiseki-printer` `core.rs`/`eddy.rs`, web types and fixture | `kiseki-printer/tests/eddy.rs` `status_reports_poll_timing_and_far_advice` |
-| 3. thermal warnings | the publisher thread drains `Machine::try_take_thermal_warnings` after each state refresh (never waiting for the machine lock) into one `warn` event `thermal: <warning>` each, kept in the event log (`log.get`); the machine already writes its `machine: WARNING: ...` line to stderr. The machine raises each warning once per change, so a standing fault gives one event, not one per poll. Read-only: no fault or heater path changed | `kiseki-machine` `machine.rs`, `kiseki-printer` `core.rs` | `kiseki-printer/tests/daemon.rs` `thermal_warnings_become_warn_events_once_per_change` (Trident example, `bay` sensor open for 10 s: two events, machine idle; reading again: two events) |
+| 1. eddy poll timing | `EddyStatusResult` gains `polls` (`EddyPolls`: `polls`, `poll_min_us`, `poll_typical_us`, `poll_max_us`, `interval_max_us`; `null` when the probe is not working) and `polls_error`; `output` gains the line `  eddy probe polls with data since the previous \`eddy status\` by any client: N, each MIN..MAX us (typical T us), longest interval between polls I us` (or `  eddy probe polls with data: none measured (simulator, or no conversion)`), and for a far reading `  reading: far (amplitude-high): ...` followed by `  Before homing Z, hold the nozzle a few mm above the bed and check that a numeric height appears here.`; `kiseki-cli eddy status` prints `output`. Each `eddy.status` starts a new poll window, one for the whole device (not per client: a second client's call takes the window; the first call after bring-up covers the time since boot) | `kiseki-api`, `kiseki-printer` `core.rs`/`eddy.rs`, web types and fixture | `kiseki-printer/tests/integration/eddy.rs` `status_reports_poll_timing_and_far_advice` |
+| 3. thermal warnings | the publisher thread drains `Machine::try_take_thermal_warnings` after each state refresh (never waiting for the machine lock) into one `warn` event `thermal: <warning>` each, kept in the event log (`log.get`); the machine already writes its `machine: WARNING: ...` line to stderr. The machine raises each warning once per change, so a standing fault gives one event, not one per poll. Read-only: no fault or heater path changed | `kiseki-machine` `machine.rs`, `kiseki-printer` `core.rs` | `kiseki-printer/tests/integration/daemon.rs` `thermal_warnings_become_warn_events_once_per_change` (Trident example, `bay` sensor open for 10 s: two events, machine idle; reading again: two events) |
 
 ### Printer diagnostics in the state document (ksk-5mvm; simulator only)
 

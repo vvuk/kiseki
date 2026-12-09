@@ -355,7 +355,7 @@ sample and, in virtual time, every 100 µs once the reset has been called,
 so the figure no longer misses the lowest point between two coil samples
 or while the coil is silent.)
 
-Tests (virtual time, `crates/kiseki-machine/tests/eddy_guard.rs`):
+Tests (virtual time, `crates/kiseki-machine/tests/integration/eddy_guard.rs`):
 
 | test | printer | asserts |
 |---|---|---|
@@ -768,7 +768,7 @@ evaluator or API change (`SCHEMA_HASH` unchanged).
   µm on the Ender).
 - **Tests** (`kiseki-config/tests/travel_guard.rs`: settings, defaults,
   the slope need without a direction, the homing move at its own speed,
-  refusals, every repo config loads; `kiseki-machine/tests/eddy_guard.rs`:
+  refusals, every repo config loads; `kiseki-machine/tests/integration/eddy_guard.rs`:
   the descent (Trident relayed, fixture local), the homing move (Trident,
   Ender, fixture), Z tilt's travel back, off, both settings, `probe-at`'s
   run-time refusal, no false stop on a normal bed in Z tilt, the mesh,
@@ -1020,7 +1020,7 @@ limits load at `scan-height 3` with the 5 mm calibration and `probe-at`'s
 run-time window and guard hold, and need 5 with the guard off.
 `kiseki-config/tests/config.rs` `z_tilt_with_the_eddy_probe`: `max-skew
 2.5` now loads with the guard on and is refused with it off. Every repo
-config loads unchanged. `kiseki-machine/tests/ztilt_eddy.rs` (virtual
+config loads unchanged. `kiseki-machine/tests/integration/ztilt_eddy.rs` (virtual
 time, the fixture at `scan-height 2`):
 `a_scan_height_below_the_old_clearance_converges_with_the_nozzle_clear`
 (first round 0.944 mm at a screw, near `max-correction 1`; one round to

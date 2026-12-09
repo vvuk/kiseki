@@ -537,7 +537,7 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   used, neopixel, firmware keys, id baked or not, CAN, refusals, the PLACEHOLDER config, bench
   options, every device of every example printer), 9 in `crates/kiseki-config/tests/firmware.rs`
   (node, property, errors, the view and its skipping, includes), 2 in
-  `crates/kiseki-machine/tests/identity.rs` (a simulated device answering under its previous id,
+  `crates/kiseki-machine/tests/integration/identity.rs` (a simulated device answering under its previous id,
   in virtual time; CAN discovery) and the USB directory case in `devices.rs`.
 * Not built: `build_hash` folding (slice 4), switching the hardware-test queue and agent
   definitions (slice 5), flashing (bean ksk-qec4).

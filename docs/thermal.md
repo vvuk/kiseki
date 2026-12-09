@@ -17,7 +17,7 @@ PROPOSED unless marked (`docs/decisions.md`, "Thermal"). Epic ksk-11g0.
 | machine: waits, calibration | `crates/kiseki-machine/src/machine.rs` (end) |
 | simulator plant + fault injection | `crates/kiseki-sim/src/thermal.rs`, `kiseki-machine/src/sim.rs::thermal_spec` |
 | STM32 ADC and outputs | `fw/kiseki-fw-stm32/src/adc.rs`, `hal.rs` (`impl Thermal`) |
-| end-to-end tests | `kiseki-host/tests/thermal.rs` (protocol), `kiseki-machine/tests/thermal.rs`, `kiseki-gcode/tests/gcode.rs` |
+| end-to-end tests | `kiseki-host/tests/thermal.rs` (protocol), `kiseki-machine/tests/integration/thermal.rs`, `kiseki-gcode/tests/integration/gcode.rs` |
 
 ## Architecture
 
@@ -278,7 +278,7 @@ most `max-temp` - `stuck-rise`; a default above that bound is lowered to
 it, an explicit value above it is refused). What the default rests on:
 the idle hotend over a 110 °C bed reaches 52 °C in the simulator, with
 its plant ambient following the bed (22 + 0.35 × (bed - 22), an
-assumption: `kiseki-machine/tests/thermal.rs::bed_heat_soak_does_not_fault_the_idle_hotend`),
+assumption: `kiseki-machine/tests/integration/thermal.rs::bed_heat_soak_does_not_fault_the_idle_hotend`),
 a margin of 23 °C; hwtest 277 (ksk-stgy) measures the real rise,
 including the nozzle lowered over a soaked bed. A chamber heater counts as
 a bed (`max-temp` ≤ 150) and reads chamber air, which the bed can warm to
@@ -355,7 +355,7 @@ minimum: raise the ceiling.
 
 ### Worst cases (simulator, virtual time, sensor lag 2 s and 15 s)
 
-`kiseki-machine/tests/thermal.rs::detachment_worst_cases`: sensor
+`kiseki-machine/tests/integration/thermal.rs::detachment_worst_cases`: sensor
 detached after 60 s at the target (the detached sensor cools with the
 same lag), bang-bang (hotend `lead` 5 s, bed 0) unless noted; the model
 controller runs with `dead-time` = the lag.
@@ -590,7 +590,7 @@ fan "controller" output="main:FAN2" {
   within the host-loss timeout): not built. A dead host leaves the fan in
   its last state, which is on if it had enabled the drivers; a restarted
   host seeds the state from the device (above).
-* Tests: `kiseki-machine/tests/periph.rs` (follows enable outside a
+* Tests: `kiseki-machine/tests/integration/periph.rs` (follows enable outside a
   print, off-delay and its restart on re-enable, Faulted, faulted release
   then off, recover, drivers energised before the session, unknown driver
   state, refresh, shutdown, config errors). Not run on
@@ -718,7 +718,7 @@ fan "bay-fan" output="main:FAN1" {
   (`sim::ELECTRONICS_PLANT`: 10 W at full `ext_heat`, 50 °C rise, 250 s,
   a full fan quadruples the loss), warmed through `SimThermal::ext_heat`
   and cooled by the `cool` fan naming it. Tests:
-  `kiseki-thermal/src/cooling.rs`, `kiseki-machine/tests/periph.rs`. Not
+  `kiseki-thermal/src/cooling.rs`, `kiseki-machine/tests/integration/periph.rs`. Not
   run on hardware (hwtest 180).
 
 ## LEDs on PWM outputs (`led`)
@@ -763,7 +763,7 @@ led "case" output="main:FAN0" {
   fault, device fault, host loss, session end: unchanged (the fan rule:
   only heaters go off); panic, HardFault, tick-overrun and bootloader
   entry: forced inactive with the other PWM output pins.
-* Tests: `kiseki-gcode/tests/periph.rs`. Not run on hardware (#181).
+* Tests: `kiseki-gcode/tests/integration/periph.rs`. Not run on hardware (#181).
 
 ## Addressable LEDs (`neopixel`)
 
@@ -911,7 +911,7 @@ Tests: `fw/kiseki-fw-support/src/neopixel.rs` (timing per clock, encoder
 against the datasheet windows, decode), `crates/kiseki-fw-core/src/tests_led.rs`
 (chunks, latch, latest wins, gap, refusals, faulted, image without the
 code), `crates/kiseki-host/tests/led.rs`, `crates/kiseki-config/tests/config.rs`
-(`neopixel_*`), `crates/kiseki-gcode/tests/neopixel.rs` (end to end
+(`neopixel_*`), `crates/kiseki-gcode/tests/integration/neopixel.rs` (end to end
 through the simulated chain, which decodes the encoder's waveform
 against both datasheets), and the CLI `led` and
 `bench stream --leds` against a simulated device with a chain).
@@ -997,7 +997,7 @@ max_power) -> duty`), run once per report.
 
 Results on the simulated hotend (40 W, 15 J/K, 0.067 W/K, 2 s sensor
 lag; 210 °C; `kiseki-thermal/tests/control.rs`, machine numbers from
-`kiseki-machine/tests/thermal.rs` through the device and link):
+`kiseki-machine/tests/integration/thermal.rs` through the device and link):
 
 | | overshoot | hold band | notes |
 |---|---|---|---|
@@ -1122,7 +1122,7 @@ Simulated hotend: gain 607 (true 597), τ 231 s (224), dead time 1.8 s
   reading only, so such a move passes it and is stopped at commit. Long
   extruding moves are queued in pieces of at
   most 1 s, so the check repeats at least every second (PROPOSED). Tests:
-  `crates/kiseki-gcode/tests/safety.rs`.
+  `crates/kiseki-gcode/tests/integration/safety.rs`.
 * Console heater changes during a daemon job (`docs/daemon-proposal.md`
   section 16, PROPOSED): `M104`/`M140`/`M106`/`M107` from the console act
   at once through `set_temperature`/`set_fan` (the same checks as an idle

@@ -604,7 +604,7 @@ object".
    retraction oozes on the travel, and a mismatch every layer can creep
    the filament. The interpreter reads the flag from the machine's config
    (no hand-over from the daemon). Tests: `off_*` in
-   `crates/kiseki-gcode/tests/exclude_object.rs` (retract inside and
+   `crates/kiseki-gcode/tests/integration/exclude_object.rs` (retract inside and
    deretract outside in both E modes, the reverse, the end of the file,
    `M84`, `G10` inside with `G11` outside and back, a balanced stretch
    identical to the default, a retraction/prime after END, a mid-object
@@ -616,7 +616,7 @@ Not built in slice 1: the event-log lines, the state-document fields,
 `job.objects`, `job.exclude_object`, `last_job` fields, `kiseki-cli`,
 the web view (slices 2 and 3; slice 2 is section 15).
 
-**Tests** (`crates/kiseki-gcode/tests/exclude_object.rs`, simulator,
+**Tests** (`crates/kiseki-gcode/tests/integration/exclude_object.rs`, simulator,
 virtual time). Each file runs plain and with an exclusion in identical
 worlds; after every line outside an open stretch the queued X/Y/Z, the
 G-code E and the retraction state are equal, and the machine E differs by
@@ -735,7 +735,7 @@ is untouched.
    the outlines.
 3. *Outlines in the `job` topic.* None, as in section 7.
 
-**Tests.** `crates/kiseki-printer/tests/exclude_object.rs` (daemon, virtual
+**Tests.** `crates/kiseki-printer/tests/integration/exclude_object.rs` (daemon, virtual
 time, OrcaSlicer test file): no job, no labels, after the job; the list,
 rules, messages, state fields, events, `last_job` and the output line; a
 request while paused, then a cancel; an API exclusion in the heating wait

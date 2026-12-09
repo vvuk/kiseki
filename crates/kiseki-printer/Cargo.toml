@@ -34,7 +34,7 @@ kiseki-printer = { path = ".", features = ["test-hooks"] }
 kiseki-sim.workspace = true
 kiseki-link = { workspace = true, features = ["std"] }
 serialport.workspace = true
-# The real monitor's web server behind the proxy (tests/monitor_proxy.rs).
+# The real monitor's web server behind the proxy (tests/integration/monitor_proxy.rs).
 kiseki-monitor = { path = "../kiseki-monitor" }
 kiseki-telemetry.workspace = true
 

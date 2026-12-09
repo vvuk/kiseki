@@ -889,7 +889,7 @@ re-arms. On the simulator a homing from 200 mm above the bed takes
 steps, the stationary readings and the retract). The trigger check
 during a step is unchanged (overshoot and latency as above).
 
-Simulated (`crates/kiseki-machine/tests/eddy_probe.rs`):
+Simulated (`crates/kiseki-machine/tests/integration/eddy_probe.rs`):
 `trigger_never_comes_ends_at_the_z_travel_and_faults` (always far,
 default bound: one move of exactly 254 mm, fault naming the Z travel),
 `coil_lifted_during_the_far_move_runs_to_the_bound` (the accepted
@@ -1176,8 +1176,8 @@ same bed at the toolhead's X/Y) and its minimum over the run
 (`SimPrinter::nozzle_gap`, `min_nozzle_gap`, `reset_min_nozzle_gap`; in
 virtual time, once reset, also every 100 µs by its own event chain, so
 the minimum does not depend on when the coil samples):
-the crash check of the travel guard's tests (`tests/eddy_guard.rs`;
-`min_height` of the simulated chip is the coil's). Numbers (`crates/kiseki-machine/tests/probe.rs`, virtual
+the crash check of the travel guard's tests (`tests/integration/eddy_guard.rs`;
+`min_height` of the simulated chip is the coil's). Numbers (`crates/kiseki-machine/tests/integration/probe.rs`, virtual
 time): a calibration run by the paper procedure fits 51 points with RMS
 0.9 µm (largest 2.4 µm); Z homing then agrees with the true height above
 the paper-test zero within 1 µm (stated tolerance 10 µm); overshoot 13 µm

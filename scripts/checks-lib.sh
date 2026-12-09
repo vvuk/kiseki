@@ -11,6 +11,30 @@
 # report to the user.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# The everyday checks run niced (docs/development.md "Test speed"): with
+# several agents building at once, the landing gate, which runs at normal
+# priority, gets the CPU first. A check script re-executes itself once under
+# `nice -n $KISEKI_CHECK_NICE` (default 10); the environment marks it so
+# nested check scripts do not nice again. landing-gate.sh sets
+# KISEKI_CHECK_NICE=0 for itself and every check it runs.
+_nice="${KISEKI_CHECK_NICE:-10}"
+case "$_nice" in
+    0) ;;
+    [1-9] | 1[0-9]) # nice -n 1..19
+        if [ -z "${KISEKI_CHECK_NICED:-}" ]; then
+            if command -v nice >/dev/null 2>&1; then
+                export KISEKI_CHECK_NICED=1
+                exec nice -n "$_nice" "$BASH" "$0" "$@"
+            fi
+            echo "warning: nice not found; running at normal priority" >&2
+        fi
+        ;;
+    *)
+        echo "KISEKI_CHECK_NICE must be an integer from 0 (no nice) to 19, not '$_nice'" >&2
+        exit 2
+        ;;
+esac
 STEP_TIMEOUT=600
 LONG_STEP=10
 SCRIPT_NAME="$(basename "$0" .sh)"

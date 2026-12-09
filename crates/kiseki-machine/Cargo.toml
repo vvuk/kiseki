@@ -31,162 +31,22 @@ kiseki-time.workspace = true
 proptest.workspace = true
 kiseki-sim = { workspace = true, features = ["serial"] }
 kiseki-fw-support = { path = "../../fw/kiseki-fw-support" }
-# A pty as the bridging device's tty in the real bring-up test (tests/bridge.rs).
+# A pty as the bridging device's tty in the real bring-up test (tests/integration/bridge.rs).
 serialport.workspace = true
 
 [lints]
 workspace = true
 
+# The integration tests are one binary (tests/integration/main.rs, the
+# former tests/*.rs as modules); it needs `sim`, which every workspace build
+# turns on. Run it through nextest only (docs/development.md "Checks").
 [[test]]
-name = "machine"
-required-features = ["sim"]
-
-[[test]]
-name = "tmc5160"
-required-features = ["sim"]
-
-[[test]]
-name = "sensorless"
-required-features = ["sim"]
-
-[[test]]
-name = "stall_tune"
-required-features = ["sim"]
-
-[[test]]
-name = "bringup"
-required-features = ["sim"]
-
-[[test]]
-name = "motion"
-required-features = ["sim"]
-
-[[test]]
-name = "host_loss"
-required-features = ["sim"]
-
-[[test]]
-name = "failed_bringup"
-required-features = ["sim"]
-
-[[test]]
-name = "review"
-required-features = ["sim"]
-
-[[test]]
-name = "inputs"
-required-features = ["sim"]
-
-[[test]]
-name = "single_approach"
-required-features = ["sim"]
-
-[[test]]
-name = "faulted_release"
-required-features = ["sim"]
-
-[[test]]
-name = "rt_default"
-required-features = ["sim"]
-
-[[test]]
-name = "corexy_mapping"
-required-features = ["sim"]
-
-[[test]]
-name = "determinism"
+name = "integration"
 required-features = ["sim"]
 
 # Deliberately real-time tests (ptys, real threads): their own binary, run
-# one at a time, so no heavy virtual world shares the process with them.
+# one at a time in the serial step, so no heavy virtual world shares the
+# process with them.
 [[test]]
 name = "realtime"
-required-features = ["sim"]
-
-[[test]]
-name = "continuous"
-required-features = ["sim"]
-
-[[test]]
-name = "extruder"
-required-features = ["sim"]
-
-[[test]]
-name = "identity"
-required-features = ["sim"]
-
-[[test]]
-name = "thermal"
-required-features = ["sim"]
-
-[[test]]
-name = "review2"
-required-features = ["sim"]
-
-[[test]]
-name = "eddy_probe"
-required-features = ["sim"]
-
-[[test]]
-name = "octopus"
-required-features = ["sim"]
-
-[[test]]
-name = "telemetry"
-required-features = ["sim"]
-
-[[test]]
-name = "ztilt"
-required-features = ["sim"]
-
-[[test]]
-name = "ztilt_eddy"
-required-features = ["sim"]
-
-[[test]]
-name = "ztilt_coarse"
-required-features = ["sim"]
-
-[[test]]
-name = "mesh"
-required-features = ["sim"]
-
-[[test]]
-name = "shaping"
-required-features = ["sim"]
-
-[[test]]
-name = "tx_backpressure"
-required-features = ["sim"]
-
-[[test]]
-name = "shaping_limits"
-required-features = ["sim"]
-
-[[test]]
-name = "advance_live"
-required-features = ["sim"]
-
-[[test]]
-name = "periph"
-required-features = ["sim"]
-
-[[test]]
-name = "liveness"
-required-features = ["sim"]
-
-[[test]]
-name = "slow_uplink"
-required-features = ["sim"]
-
-[[test]]
-name = "planner_golden"
-required-features = ["sim"]
-
-[[test]]
-name = "g28_unhome"
-required-features = ["sim"]
-
-[[test]]
-name = "resonance"
 required-features = ["sim"]

@@ -1,0 +1,41 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Integration tests of the daemon. The tests that nextest filters name by
+//! binary stay binaries of their own: `ownership`, `real_device` and the
+//! `realtime` test group's `server`, `signal`, `devices`, `oneshot_bin`.
+//!
+//! One test binary for the crate's integration tests: each module was a
+//! test binary of its own, merged so the crate's tests compile and link
+//! once (docs/iteration-speed-proposal.md). A test is named
+//! `<module>::<test>`, e.g. `cargo test-quick -E 'test(/^daemon::/)'`.
+//! Run these through nextest only (one process per test); plain
+//! `cargo test` would run them as threads of one process, and some
+//! modules hold process-global state (docs/development.md "Checks").
+#![allow(missing_docs)]
+
+mod batch;
+mod can_bridge;
+mod control;
+mod control_page;
+mod daemon;
+mod diagnostics;
+mod eddy;
+mod exclude_object;
+mod failed_bringup;
+mod fatal;
+mod files;
+mod gaps;
+mod idle_liveness;
+mod macro_objects;
+mod macros;
+mod monitor_proxy;
+mod objects;
+mod oneshot;
+mod outside_wake;
+mod panic_hook;
+mod resonance;
+mod shutdown_host_lost;
+mod token;
+mod upload;

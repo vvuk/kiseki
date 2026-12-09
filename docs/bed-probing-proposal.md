@@ -338,7 +338,7 @@ Slice a (refactor; behaviour unchanged except `probe.at`):
 
 - Every existing test in `kiseki-machine/tests/{ztilt,mesh,eddy_probe,halt}.rs`,
   `kiseki-gcode/tests/{mesh,gcode_offset,print}.rs`,
-  `kiseki-printer/tests/gaps.rs` passes unchanged except the `probe.at`
+  `kiseki-printer/tests/integration/gaps.rs` passes unchanged except the `probe.at`
   `z` values (shifted by `position`, asserted against the simulated gap).
 - New: the same simulated tilted bed measured by `probe_point` on the
   switch fixture and on the Ender eddy config gives the same `z` at the
@@ -363,7 +363,7 @@ Slice b (eddy Z tilt, on `configs/sim/trident-eddy.kdl`):
 | re-homing after corrections | the predicted shift is what the re-homing finds; a bed off the prediction by more than the floor faults at the floor; a coil failing (far, no metal, stale, errors, frozen, bus), an abort or a device fault at the final pass, before the re-homing or during its approach never takes the coil below 0.45 mm (decision 3 (b)) |
 | refusals before motion | session open, uncalibrated, not ready, unhomed, no `xy-position` (config) |
 | config | window check, coil outside limits, lift clearance, the error texts |
-| G-code | `G28` + `Z_TILT_ADJUST` + a short heated print on the eddy Trident (`kiseki-gcode/tests/print.rs`) |
+| G-code | `G28` + `Z_TILT_ADJUST` + a short heated print on the eddy Trident (`kiseki-gcode/tests/integration/print.rs`) |
 
 Slow-test list: each Z tilt run is a few seconds of virtual time; any new
 test over 10 s in the parallel run goes on the list (`docs/development.md`).
@@ -481,7 +481,7 @@ Tests: the existing Z tilt, mesh, eddy, halt, G-code and daemon tests
 pass unchanged; no test asserted the old raw trigger Z with a non-zero
 homing `position` (the Trident example homes at `position 0`, so its
 `probe.at` values are numerically unchanged). New
-`crates/kiseki-machine/tests/probe.rs`: the switch Trident and the eddy
+`crates/kiseki-machine/tests/integration/probe.rs`: the switch Trident and the eddy
 Ender measure the same planar tilt at the same displacements from their
 homing points and agree with the injected bed and each other (sign
 included); eddy `probe_point` over a non-planar bed with a 20 mm coil
@@ -517,7 +517,7 @@ a; all still PROPOSED, nothing added to `docs/decisions.md`.
 | progress lines | `z-tilt: probe pass N (<kind> probe): X.. Y.. z=..`: the kind is new, for both kinds (the X/Y printed was already the probe's) |
 | sim printer | `configs/sim/trident-eddy.kdl`: includes the Trident; replaces `axis "z"` (eddy endstop, `position-min 0`, homing speed 5, retract 3, coil `xy-position 150 100`, the switch's `probe-offset` and endstop gone); `i2c-bus "probe-bus"` on `tool:I2C.3`/`I2C.4`; `eddy-probe "probe"` with `offset x=0 y=20`, `calibrate { height 5 }`; `probing { lift 3; samples 2; sample-tolerance 0.01; settle-ms 50; dwell-ms 100 }`; `z-tilt` with the Trident's pivots and points, `tolerance 0.01`, `max-correction 1`, `max-total-correction 2`, `max-skew 2` (the Trident's 2/4/4 cannot fit lift 3 and a 5 mm calibration). `D` = 0.69 mm. `--sim` runs it with the model calibration. Its `tool` image resolves to EBB36, CAN, `eddy-probe "I2C.3,I2C.4"`, logging off: the variant the firmware block builds. No line in the AGENTS resolve block (a simulator fixture, as above) |
 
-Simulator numbers (`crates/kiseki-machine/tests/ztilt_eddy.rs`, virtual
+Simulator numbers (`crates/kiseki-machine/tests/integration/ztilt_eddy.rs`, virtual
 time): from a 0.75 mm spread at the coil points (a tilt needing 0.76 mm at
 the right screw) one round reaches 1.5 µm measured, 1.6 µm true gap spread
 under the coil; afterwards Z at the homing point matches the gap within
@@ -554,7 +554,7 @@ left (unknown, at most the run's real totals); refusals before motion (unhomed, 
 (`kiseki-config/tests/config.rs` `z_tilt_with_the_eddy_probe`): loads,
 no descent floor, no `xy-position`, coil outside, nozzle outside (coil in
 the hint), clearance, window top, window bottom, no lift fits. G-code
-(`kiseki-gcode/tests/mesh.rs`
+(`kiseki-gcode/tests/integration/mesh.rs`
 `trident_eddy_home_z_tilt_mesh_and_a_heated_print`): G28, Z_TILT_ADJUST,
 BED_MESH_CALIBRATE, the short heated print.
 

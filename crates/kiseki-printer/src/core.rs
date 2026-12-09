@@ -2643,7 +2643,7 @@ fn is_abortable(method: &str) -> bool {
 /// its link was cut; the device stopped motion and, after the timeout,
 /// released its drivers on its own). A normal daemon stop releases and
 /// turns off everything first and leaves none
-/// (`tests/shutdown_host_lost.rs`). Every other fault latches the daemon.
+/// (`tests/integration/shutdown_host_lost.rs`). Every other fault latches the daemon.
 pub fn bring_up_fault_is_benign(f: &kiseki_proto::Fault) -> bool {
     f.code == kiseki_proto::FaultCode::HostLost
 }

@@ -213,7 +213,7 @@ Differences from the design above:
 - Z tilt keeping `u` and `probe_point` ignoring it: tested on the Trident
   config (`ztilt_and_probe_point_ignore_the_offset`).
 
-Tests: `crates/kiseki-gcode/tests/gcode_offset.rs` (target rule G90/G91,
+Tests: `crates/kiseki-gcode/tests/integration/gcode_offset.rs` (target rule G90/G91,
 option A, E-only, X/Y; G28, G92, force-move, homing ignores; MOVE=1 (also unhomed, atomic); partial G28;
 limits incl. config and travel; mesh at the shifted XY and unfaded; jobs:
 across jobs, summary, console during print and pause, MOVE=1 refused),

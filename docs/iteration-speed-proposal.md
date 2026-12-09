@@ -1,7 +1,8 @@
 # Faster iteration: the build and test cycle (proposal)
 
 Status: ACCEPTED 2026-12-09: the user took every recommendation below
-and asked for slices 1 to 4 to be built as one slice. Not built yet.
+and asked for slices 1 to 4 to be built as one slice. BUILT 2026-12-09
+(all four slices and the slow-list side finding; "As built" at the end).
 Tracking: Lific K-585 (build), K-586 (firmware warm rebuilds, deferred).
 
 ## What this is
@@ -408,3 +409,130 @@ each).
      image now.
    - Recommendation: (a). It only costs when nothing in `fw/` changed,
      when agents should not be running `check-fw.sh` at all.
+
+## As built (2026-12-09, K-585)
+
+**Slice 1.** `[profile.dev] debug = "line-tables-only"` in `Cargo.toml`;
+the test profile inherits it. A debugger session sets
+`CARGO_PROFILE_DEV_DEBUG=true CARGO_PROFILE_TEST_DEBUG=true` with its own
+`--target-dir` (`docs/development.md` "Test speed"). The workspace
+feature-set rule (`cargo test-quick -E 'package(x)'`, never `-p x`) is in
+`docs/development.md` "Checks", `AGENTS.md` "Checks and tests", and the
+implementer and fixer roles.
+
+**Slice 2.** `crates/<crate>/tests/integration/main.rs` in
+`kiseki-machine`, `kiseki-gcode` and `kiseki-printer`, with each former
+`tests/<name>.rs` moved unchanged into that directory as the module
+`<name>` (the only edit in the moved files: `mod common;` became
+`use crate::common;`). The binary is `integration` in all three crates;
+a test that was `<test>` of binary `<name>` is now `<name>::<test>` of
+binary `integration`. `kiseki-machine`'s `tests/common/mod.rs` stays where
+it was, included by `#[path]`, because the separate `realtime` binary also
+uses it. Kept as their own binaries: `kiseki-machine` `realtime`,
+`kiseki-printer` `ownership`, `real_device`, `server`, `signal`,
+`devices`, `oneshot_bin`. The `[[test]]` lists collapsed to
+`integration` (`required-features = ["sim"]` in `kiseki-machine` and
+`kiseki-gcode`) plus `realtime`. Integration-test binaries: 145 before,
+51 after; nextest test suites (binaries incl. lib unit tests and bins): 88.
+
+The slow-test filter of `.config/nextest.toml` names the merged tests as
+`binary(integration) & test(=<module>::<test>)`; the gate and realtime
+filters and the `realtime` test group name only binaries that stayed
+separate, so they are unchanged. nextest checks `binary(...)` workspace-wide
+(a name no package has is an error, but `package(a) & binary(b)` is
+accepted when another package has a binary `b`), and `test(=...)` naming no
+test is silent: a stale slow-list name can linger unnoticed. Every clause
+was checked to match at least one test on 2026-12-09.
+
+Acceptance (`cargo nextest list --message-format oneline`, sorted, the
+before list mapped `kiseki-<c>::<name> <test>` to
+`kiseki-<c>::integration <name>::<test>` for the merged binaries):
+
+| profile | before | after (merge only) | lists identical |
+|---|---|---|---|
+| default | 2495 | 2495 | yes |
+| gate | 2524 | 2524 | yes |
+| realtime | 6 | 6 | yes |
+
+All tests, including `#[ignore]`d ones: 2536 before and after. Then the
+side finding (§6) moved `kiseki-cli::client_bin
+commands_batch_skip_dwell_console_and_exit_codes` and
+`kiseki-fwbuild::testcfg every_test_config_is_its_same_as_command` to the
+slow list: default 2493, gate 2524, realtime 6; the diff is exactly those
+two lines. `client_bin` stays in the `realtime` test group, which every
+profile inherits from `profile.default.overrides`, so at the gate it still
+runs one at a time among the group; the group is not the serial step. Its
+30 s is its own `cargo build -p kiseki-printer --features test-hooks`
+after an edit; warm it took 2.3 s in the gate run below.
+
+**Slice 3.** `scripts/checks-lib.sh` re-executes a check script once under
+`nice -n ${KISEKI_CHECK_NICE:-10}` (marked by `KISEKI_CHECK_NICED` so
+nested scripts do not nice again); `scripts/landing-gate.sh` exports
+`KISEKI_CHECK_NICE=0`, so the gate and every check it runs, the serial step
+included, keep normal priority. Every script that sources the library is
+niced when run on its own: `check-host`, `check-fw`, `check-fw-config`,
+`check-web`, and `check-miri` (the gate's only user).
+
+**Slice 4.** `scripts/check-host.sh affected` takes its filter from
+`scripts/affected-filter.sh`: the paths of `jj diff --summary` from the
+fork point with `main` (`heads(::@ & ::main)`, or `KISEKI_AFFECTED_REV`)
+to `@`, both sides of a rename. A path under `crates/<dir>/` selects that
+crate's package (its `Cargo.toml` `name`). Documentation selects no test:
+`*.md` outside `crates/`, `.claude/`, and `docs/` except
+`docs/user/examples/` (kiseki-flash's `shipped_udev_rule_matches`
+`include_str!`s the udev rule there, so that directory counts as code and
+selects every test). A diff of documentation only runs **no test** (user
+decision, 2026-12-09, during the review): the helper prints `none`,
+`check-host.sh` skips `cargo test-quick` and the doc-tests (doc-tests come
+from Rust sources, which such a diff cannot change), prints why, still runs
+clippy, fmt and the no_std build, and ends `test-quick (affected: none)`.
+An empty diff selects every test. A guard in the helper greps `crates/` and
+`fw/kiseki-fw-support` for `include_str!`/`include_bytes!` of a path naming
+docs, `.claude`, `.md`, `AGENTS` or `README` other than
+`docs/user/examples/`, and selects every test if it finds one, so a future
+include cannot join the documentation-only set unseen. Anything else
+selects every test. The filter is
+`rdeps(=a) | rdeps(=b)`, which nextest ANDs with the profile's
+default filter. It prints its choice and reason. Tested by hand on four
+`main` commits (`Cargo.lock`, a board file, `.cargo/`, `fw/`: every
+test; a `kiseki-fwbuild`-only commit: `rdeps(=kiseki-fwbuild)`;
+beans/docs-only: every test, before the docs-only rule; the rule was
+tested again on working-copy edits: docs only, the udev rule, a low crate,
+`configs/`) and with a stubbed `jj` for renames within
+and across crates, a crate directory without a package, a crate's
+`Cargo.toml`, `web/`, and an empty diff.
+
+**Deviation from §2.6.** The rule "any path outside a single crate
+selects everything" exempts documentation, or every real branch (which
+always edits docs) would select everything. `docs/user/examples/` is not
+exempt (a test reads it). A documentation-only diff selects no test, not
+every test (user decision, 2026-12-09).
+
+### Measured after (2026-12-09, same method as §1.2 and §1.3)
+
+Cold, in a fresh `--target-dir`, `cargo build --workspace --lib` then
+`cargo nextest run --workspace --no-run`; load 0.7 at the start, 10.6 at
+the end (other agents started building during it):
+
+| variant | wall | CPU | `target/` |
+|---|---|---|---|
+| before: full debug (§1.2) | 118 s | 1060 CPU-s | 23 GB |
+| before: line tables only (§1.2) | 75 s | 835 CPU-s | 11 GB |
+| as built: line tables + merged binaries | 20.0 + 31.1 = 51 s | 174 + 430 = 604 CPU-s | 5.2 GB (deps 2.9 GB, of which executables 2.57 GB, 9 over 50 MB; incremental 2.2 GB) |
+
+One edit (a `pub const` appended to `lib.rs`), then
+`cargo nextest run --workspace --no-run`, load 9 to 13 (other agents):
+
+| edited crate | before, full debug | before, line tables | as built |
+|---|---|---|---|
+| kiseki-proto | 35 to 60 s / 47 to 51 CPU-s | 14 to 16 s / 50 CPU-s | 9.2 s / 26 CPU-s |
+| kiseki-machine | 42 to 48 s / 30 CPU-s | 7 to 9 s / 33 CPU-s | 4.2 s / 10 CPU-s |
+| kiseki-printer | 11.4 s / 11 CPU-s | 5.1 s / 11 CPU-s | 1.8 s / 5 CPU-s |
+
+The before figures were taken at loads of 40 to 78, so the wall columns
+compare loosely; the CPU columns are the steadier comparison.
+
+Test runs: `scripts/check-host.sh` 2 m 39 s in all, its `cargo test-quick`
+2 m 19 s (load 11 rising to about 17: other agents); `cargo test-gate`
+152 s, 2524 passed (load 14 to 18). Not compared with §1.5, whose load
+differed.

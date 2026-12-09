@@ -305,7 +305,7 @@ gcode-macro "PA_TOWER" group="calibration" {
 // docs/resonance-measurement-proposal.md section 2, docs/user/09-macros.md
 // "Ringing tower"). This block is the same text in ender3-skr-mini-eddy.kdl
 // and trident-manta-ebb36.kdl, from BEGIN to END (a test compares them:
-// crates/kiseki-gcode/tests/resonance_towers.rs); nothing in it is
+// crates/kiseki-gcode/tests/integration/resonance_towers.rs); nothing in it is
 // printer-specific: limits, travel and the extruder come from the config
 // through `printer.` names.
 //

@@ -29,42 +29,9 @@ kiseki-motion-eval.workspace = true
 [lints]
 workspace = true
 
+# The integration tests are one binary (tests/integration/main.rs, the
+# former tests/*.rs as modules). Run it through nextest only
+# (docs/development.md "Checks").
 [[test]]
-name = "gcode"
-required-features = ["sim"]
-
-[[test]]
-name = "print"
-required-features = ["sim"]
-
-[[test]]
-name = "timed"
-required-features = ["sim"]
-
-[[test]]
-name = "safety"
-required-features = ["sim"]
-
-[[test]]
-name = "job"
-required-features = ["sim"]
-
-[[test]]
-name = "mesh"
-required-features = ["sim"]
-
-[[test]]
-name = "job_shaping"
-required-features = ["sim"]
-
-[[test]]
-name = "periph"
-required-features = ["sim"]
-
-[[test]]
-name = "macros"
-required-features = ["sim"]
-
-[[test]]
-name = "exclude_object"
+name = "integration"
 required-features = ["sim"]

@@ -222,7 +222,7 @@ The normal rounds after the hand-over keep today's parking and `H` rule.
 | host CPU | negligible |
 | host code | slice 1 about 300 lines plus about as much in tests |
 
-## 8. Tests (virtual time, `crates/kiseki-machine/tests/ztilt_coarse.rs`)
+## 8. Tests (virtual time, `crates/kiseki-machine/tests/integration/ztilt_coarse.rs`)
 
 Both kinds: the eddy fixture `configs/sim/trident-eddy.kdl` and the switch
 Trident `configs/printers/trident-manta-ebb36.kdl` under `--sim`, each also
@@ -459,7 +459,7 @@ implementation settled or changed:
   can lie beyond one pass's reach, a note (none of the repo configs).
   `D_cap` matches the brute force within 5e-4 relative, and the table of
   section 2 (0.85 and 1.70) is a test.
-- **Tests:** `crates/kiseki-machine/tests/ztilt_coarse.rs` (both probe
+- **Tests:** `crates/kiseki-machine/tests/integration/ztilt_coarse.rs` (both probe
   kinds, plain and real limits: convergence with the nozzle at least
   0.95 mm clear during every step, the near and far bands at 1.6 mm, both
   sides, the caps refused before moving, swapped pivots caught by the
@@ -470,6 +470,6 @@ implementation settled or changed:
   hand-over re-homing reported once, the nozzle's clearance through the
   undo),
   `crates/kiseki-config/tests/ztilt_coarse.rs`,
-  `crates/kiseki-gcode/tests/mesh.rs`
+  `crates/kiseki-gcode/tests/integration/mesh.rs`
   `trident_z_tilt_coarse_step_on_the_console`; the two older
   "beyond max-correction" tests now run with `coarse #false`.

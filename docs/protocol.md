@@ -564,8 +564,8 @@ yet confirmed by the user).
     simulator with a dead host's mainboard energised and heating and the
     toolhead locked out, retried every 2 s for 60 s: released and heater
     off by the end of the first failed attempt (0.18 to 0.31 s after the
-    host died, never re-enabled; `kiseki-machine/tests/failed_bringup.rs`,
-    `kiseki-printer/tests/failed_bringup.rs`); before the fix the drivers
+    host died, never re-enabled; `kiseki-machine/tests/integration/failed_bringup.rs`,
+    `kiseki-printer/tests/integration/failed_bringup.rs`); before the fix the drivers
     stayed enabled for all 60 s.
   - A host that has only identified is not an active host (PROPOSED,
     ksk-qung fix round): the device sends no thermal reports until the
@@ -721,9 +721,9 @@ it gates enable and heater commands. Tests:
   a 1 s timeout held 10 minutes on a USB board, a USB mainboard with a
   CAN toolhead (point to point and on a shared bus) and a mainboard with
   a probe-only RP2040, with jitter and up-links up to 40 ms
-  (`kiseki-machine/tests/liveness.rs`); a 12 s `G4` and a 12 s pause in
-  a print at 1 s (`kiseki-gcode/tests/job.rs`); homing and dwell as
-  before (`kiseki-machine/tests/host_loss.rs`).
+  (`kiseki-machine/tests/integration/liveness.rs`); a 12 s `G4` and a 12 s pause in
+  a print at 1 s (`kiseki-gcode/tests/integration/job.rs`); homing and dwell as
+  before (`kiseki-machine/tests/integration/host_loss.rs`).
 - **Tests that depend on the lifeline** (review of ksk-ah7s): heaters,
   fans and LEDs send `heater/set`/`pwm/set`/`led/write` periodically,
   and those count, so a test on a config with them holds even with no
@@ -747,7 +747,7 @@ it gates enable and heater commands. Tests:
   1 s (mutations listed in the fix round of the ksk-ah7s handoff). A
   daemon waiting for its next client command sends nothing of its own:
   the `Machine`'s service thread keeps the session alive meanwhile
-  (`kiseki-printer/tests/idle_liveness.rs`: enabled, then 30 s of
+  (`kiseki-printer/tests/integration/idle_liveness.rs`: enabled, then 30 s of
   virtual time idle on a bare config at 1 s; it replaced the standalone
   prompt's test, removed in slice 6 of `docs/binaries-proposal.md`).
 

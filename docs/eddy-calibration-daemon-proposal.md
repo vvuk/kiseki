@@ -378,7 +378,7 @@ Tests: `crates/kiseki-daemon/tests/eddy.rs` (16, virtual time),
 `crates/kiseki-daemon/tests/server.rs`
 `a_duplicated_eddy_jog_on_the_socket_moves_once` (a real Unix socket),
 `kiseki-daemon` bin `the_simulator_writes_its_eddy_calibration_to_the_temp_dir`,
-`crates/kiseki-machine/tests/eddy_probe.rs`
+`crates/kiseki-machine/tests/integration/eddy_probe.rs`
 `session_refuses_xy_motion_and_disable_closes_it`,
 `crates/kiseki-cli/tests/eddy_session.rs` (the CLI `machine` path).
 Measured in virtual time: `machine.abort` and `estop` mid-sweep answer the

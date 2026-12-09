@@ -380,7 +380,7 @@ The first look emits the current machine and job state.
   stays deterministic (the sampler is an ordinary participant) but is not
   the same interleaving as an untapped run: the sampler takes the machine
   lock, which costs no virtual time but can reorder events at the same
-  instant. `crates/kiseki-machine/tests/telemetry.rs` runs the same
+  instant. `crates/kiseki-machine/tests/integration/telemetry.rs` runs the same
   scenario twice tapped (identical plan, queue minima, guarantee times,
   sync checkpoints), twice with no tap constructed (identical in all of
   that), and compares tapped with untapped (identical plan, queue minima

@@ -192,9 +192,9 @@ config for the test when the macro warns.
   read.
 * The names are resolved in `kiseki-config` (the macro compiler, as every
   `printer.` name) and read in `kiseki-gcode`.
-* Tests: `crates/kiseki-gcode/tests/job_shaper_restore.rs` (done, no-op,
+* Tests: `crates/kiseki-gcode/tests/integration/job_shaper_restore.rs` (done, no-op,
   cancel, abort, emergency stop, fault, failed start; the names; cruise
-  scoped to the job), `crates/kiseki-machine/tests/shaping.rs`
+  scoped to the job), `crates/kiseki-machine/tests/integration/shaping.rs`
   (`restore_shaping_*`: Faulted and idle, motion queued, a fault ending
   the wait).
 
@@ -268,7 +268,7 @@ config for the test when the macro warns.
 * **`SHAPER_TOWER`:** one `TYPE` per tower (default `mzv`; `zv`/`zvd` by
   running again), factors `FROM` 0.7 to `TO` 1.3 over `BANDS` 7, one
   `SPEED`; table first.
-* **Tests:** `crates/kiseki-gcode/tests/resonance_towers.rs` (both
+* **Tests:** `crates/kiseki-gcode/tests/integration/resonance_towers.rs` (both
   printers, on the planned moves of the queue's capture hook): among them
   the required layout of `RINGING_RESULT`, the echoed line run for a known
   spacing, towers refused off the bed and every move on the bed at the four
@@ -1406,7 +1406,7 @@ reads a sensor (slice 5); nothing here has run on hardware.
 * **`SimHandle::reboot`**: a simulated chip reset (fresh fw-core contexts
   on the same link; the tick counter keeps counting and the peripheral
   chips keep their state, a simplification).
-* **End-to-end tests** (`crates/kiseki-machine/tests/accel.rs`, virtual
+* **End-to-end tests** (`crates/kiseki-machine/tests/integration/accel.rs`, virtual
   time, `configs/sim/corexy-accel-ebb36.kdl` brought up and homed, ordinary
   queued moves at 250 mm/s): each plant form (single mode with the sensor
   turned 30° and upside down; two masses, sensor at -75°, rate error -1 %;
@@ -1446,7 +1446,7 @@ The standing rule: safety reaction times up to about 1 s are fine; an
 unbounded or silent delay, or a device kept busy with no host, is not. The
 figures below come from the code as built and the simulated CAN link
 (`crates/kiseki-host/tests/accel_can.rs`, `accel_can_share.rs`,
-`crates/kiseki-machine/tests/accel_share.rs`). Those tests drain the
+`crates/kiseki-machine/tests/integration/accel_share.rs`). Those tests drain the
 transmit queue as the firmware's CAN path does
 (`kiseki_sim::SimTx::can_bit_rate`: 135 bits per frame, two frame times per
 frame for the one frame in flight and its completion poll, and, since the

@@ -34,6 +34,9 @@
 # failed; 2 usage; 3 the branch is not on the current main (rebase, then
 # run again); 75 another landing gate holds the lock (nothing was run).
 set -euo pipefail
+# Normal priority for the gate and every check it runs (the everyday checks
+# run niced; scripts/checks-lib.sh, docs/development.md "Test speed").
+export KISEKI_CHECK_NICE=0
 source "$(dirname "$0")/checks-lib.sh"
 cd "$ROOT"
 

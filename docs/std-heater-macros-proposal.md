@@ -149,8 +149,8 @@ not its rule against injected waits.
 | Config | Load a test-only layer over the Trident printer (Manta M8P V2.0 + EBB36 since ksk-jszm; it was the Octopus/EBB36 example): keep `hotend`, `bed`, standalone `temperature-sensor "chamber"` (`main:TH1`); add heater `chamber_heat` on unused `main:HE1`/`main:TH0`. Its sensor is **not** `chamber`. In `crates/kiseki-config/tests/macros.rs` verify that a config macro cannot claim any of the three builtin names. |
 | Parser/expander | `kiseki-gcode/src/lib.rs` tests and `tests/macros.rs`: both selector variants, neither/both, empty/duplicate/wrong keys, quoting/case, missing target, negative target, omitted/equal/reversed bounds, booleans, quoted/typed numeric strings, NaN/Inf. Confirm equivalent direct and typed macro dispatch and no success ECHO. |
 | Machine | Extend `kiseki-machine/tests/{thermal,periph}.rs` with `World` + `SimPrinter`. Heat `chamber_heat`, wait on its attached reading; wait on independent `chamber` using controlled sensor plant input. Verify inclusivity at observed endpoints, immediate in-range, cooling with zero target, unchanged targets, initial None then sample, faulted sensor, stale/missing timeout for both kinds; wrong-kind lookups list only the chosen kind. Short test deadlines; interrupt before/after first poll. Reject target above max without changing previous target. All-off across devices, including already-off/no heaters; confirm targets, subsequently reported duties, unchanged fans, stale queued set suppressed, later new set allowed, partial-link error with remaining outputs attempted. |
-| End to end | `kiseki-gcode/tests/job.rs`: run `SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=45` → `TEMPERATURE_WAIT HEATER=chamber_heat MINIMUM=35 MAXIMUM=46` → `TEMPERATURE_WAIT SENSOR=chamber MINIMUM=20 MAXIMUM=30` → `TURN_OFF_HEATERS`. Arrange standalone ambient in-band; assert virtual elapsed time advances during first wait, temperature in-band before off, all targets zero **before** EOF cleanup (a following test macro checks state). A separate cold standalone probe crosses its range after a scheduled simulated change while the heater reading stays outside; no heater target changes. |
-| Stop/clients | Extend `kiseki-gcode/tests/job_console.rs` and `kiseki-printer/tests/macros.rs`: exercise builtins in idle console, job and injection; extrusion refusal, pause/resume, cancel and machine abort during drain and during range wait, machine fault, shutdown/restart. Assert no post-wait marker on failure, Cancelled vs Failed, console responsive, paused deadline not reset. Use a capped loop, machine clock, no wall sleeps. Existing host-loss tests remain the device backstop. |
+| End to end | `kiseki-gcode/tests/integration/job.rs`: run `SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=45` → `TEMPERATURE_WAIT HEATER=chamber_heat MINIMUM=35 MAXIMUM=46` → `TEMPERATURE_WAIT SENSOR=chamber MINIMUM=20 MAXIMUM=30` → `TURN_OFF_HEATERS`. Arrange standalone ambient in-band; assert virtual elapsed time advances during first wait, temperature in-band before off, all targets zero **before** EOF cleanup (a following test macro checks state). A separate cold standalone probe crosses its range after a scheduled simulated change while the heater reading stays outside; no heater target changes. |
+| Stop/clients | Extend `kiseki-gcode/tests/integration/job_console.rs` and `kiseki-printer/tests/integration/macros.rs`: exercise builtins in idle console, job and injection; extrusion refusal, pause/resume, cancel and machine abort during drain and during range wait, machine fault, shutdown/restart. Assert no post-wait marker on failure, Cancelled vs Failed, console responsive, paused deadline not reset. Use a capped loop, machine clock, no wall sleeps. Existing host-loss tests remain the device backstop. |
 
 ## Costs and slices
 
@@ -231,7 +231,7 @@ crate root:
   (`include`s `trident-manta-extras.kdl`, the Trident example with its
   simulator-only fans and sensors; adds `chamber_heat` on `main:HE1` /
   `main:TH0` since ksk-jszm (`main:HE0` / `main:T0` on the Octopus
-  before), max-target 80 °C). Tests: `kiseki-machine/tests/thermal.rs`
+  before), max-target 80 °C). Tests: `kiseki-machine/tests/integration/thermal.rs`
   (`range_wait_*`, `turn_off_heaters_*`,
   `named_target_above_max_keeps_the_previous_one`) and unit tests
   `machine::range_tests`.
@@ -362,7 +362,7 @@ crate root:
   displays as a range wait (review nit 7). The wire shape is unchanged
   (`waiting` stays a string or null); its content changed: a client that
   read it as a bare heater name now gets `heating <name>`.
-* End to end (`kiseki-gcode/tests/job.rs`): `heater_commands_end_to_end`
+* End to end (`kiseki-gcode/tests/integration/job.rs`): `heater_commands_end_to_end`
   (the four-line job of the acceptance row, then a config test macro
   `CHECK_STATE` echoing every target and both readings before the
   end-of-file cleanup: targets `0 0 0`, the heater still in band, the
@@ -371,7 +371,7 @@ crate root:
   chamber plant set to 5 °C, a wait for 40 to 60 °C, the plant moved to
   50 °C at 5 s: the wait ends within 2 s of it; the heater's readings, all
   outside the range, never end it; targets unchanged).
-* Daemon (`kiseki-printer/tests/macros.rs`, the chamber fixture under the
+* Daemon (`kiseki-printer/tests/integration/macros.rs`, the chamber fixture under the
   daemon): `heater_builtins_in_the_idle_console` (success with no output,
   the errors of each kind), `heater_builtins_in_a_job_with_injection_and_pause`
   (injected refusals and accepts during the job's wait, pause shows the
@@ -392,7 +392,7 @@ crate root:
   answers the line and ends within the 1.5 s halt bound.
 * Not repeated under the daemon: the paused deadline (the 30-minute slow
   test in `kiseki-gcode`), the console wait timeout (30 min). Injection
-  at the job level is `kiseki-gcode/tests/job_console.rs` (slice 2).
+  at the job level is `kiseki-gcode/tests/integration/job_console.rs` (slice 2).
 * Guides: user guide "Supported G-code", "Any heater or sensor by name",
   and "Running Kiseki", "What the console accepts during a print"; `docs/thermal.md` "Machine and
   G-code".

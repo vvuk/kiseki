@@ -175,7 +175,7 @@ shown, as today):
   the path is rewritten; monitor absent gives `502`; the ninth proxied
   connection `503`. One test against a real `kiseki-monitor --replay`
   serving a sample recording.
-* **Virtual time** (`kiseki-printer/tests/daemon.rs`): `machine.jog`
+* **Virtual time** (`kiseki-printer/tests/integration/daemon.rs`): `machine.jog`
   inside limits, outside (refused, nothing moved), unhomed axis
   refused, the console's G90/G91 state unchanged after a jog;
   `heater.set_target` above `max_target` refused, during a print taken
@@ -291,7 +291,7 @@ Not built here: the monitor paths (section 4, slice 5, ksk-nqme; built
 since under the same check, section 13); a TCP mode for `kiseki-cli`;
 token expiry, scopes, rate limiting (section 3: none).
 
-Tests: `crates/kiseki-printer/tests/token.rs` (in-process servers on real
+Tests: `crates/kiseki-printer/tests/integration/token.rs` (in-process servers on real
 sockets, a config-error daemon on the real clock, one fixture printer in
 virtual time): start refused off loopback without a token store, with an
 empty file, on loopback with `--require-token`, with a mode-0644 file
@@ -353,7 +353,7 @@ As section 4, with these details:
 | web | the Monitor page uses `/monitor/ws` and `/monitor/history` on the server that served it. A browser does not see a refused handshake's status, so after every closed or failed feed connection (bounded by the socket's backoff) the page asks `/api/auth` again (the login form follows a removed token) and `GET /monitor/history?from=0&to=0`: an answer means the monitor is there; otherwise a banner shows the `502`'s message, "Log in to see the monitor." (`401`), the `--no-monitor` note (`404`), the `503`'s message, or that the server does not answer; it goes when the feed opens. The dev server proxies the two paths to the monitor |
 | service | `docs/user/examples/kiseki-monitor.service`: a user unit `kiseki-monitor --web 127.0.0.1:8765 --plain`, independent of the daemon's (either restarts alone) |
 
-Tests: `crates/kiseki-printer/tests/monitor_proxy.rs` (in-process
+Tests: `crates/kiseki-printer/tests/integration/monitor_proxy.rs` (in-process
 servers on real sockets, a stub monitor recording what reaches it, and
 `kiseki_monitor::web::serve`): the rebuilt head (path, query, key; no
 token, cookie or authorization) and bytes both ways, the place freed when
@@ -417,7 +417,7 @@ As section 5, with these details:
 Not built here: the monitor proxy (section 4, slice 5, ksk-nqme); a jog
 speed control on the page; a heater-target preset list.
 
-Tests: `crates/kiseki-printer/tests/control_page.rs` (virtual time):
+Tests: `crates/kiseki-printer/tests/integration/control_page.rs` (virtual time):
 jog refused unhomed and with no distance, moves by the distances once
 homed, refused outside the limits (Z below 0, X past its maximum with a
 valid Y) with nothing moved, refused cold on E, the console's `G91` and
@@ -438,7 +438,7 @@ homing is answered as fast as one alone, and one behind a queued all-off
 at once, cancelling it. The intake's max-target message and the jog's
 speed check asserted. `model.rs` unit
 test: the fan rules equal `FanConfig::bound`.
-`crates/kiseki-printer/tests/upload.rs`: the download (content, the
+`crates/kiseki-printer/tests/integration/upload.rs`: the download (content, the
 `Content-Disposition`, `HEAD`, `404`, a `.txt` and a path `400`, a foreign
 Origin `403`). A slow reader is bounded per write (2 s), not in total: a
 token holder trickling downloads can hold up to the server's 64

@@ -90,7 +90,7 @@ mirror stays bit-exact.
 ## Planner: trapezoid to segments (implemented, PROPOSED)
 
 Code: `crates/kiseki-machine/src/planner.rs`, tests
-`crates/kiseki-machine/tests/planner.rs`.
+`crates/kiseki-machine/tests/integration/planner.rs`.
 
 * One straight toolhead move from rest to rest: continuous symmetric
   trapezoid (or triangle) in host seconds within the toolhead limits, each
@@ -700,7 +700,7 @@ handler against a `StepIo` trait, the limit; host-tested),
 `fw/kiseki-fw-stm32/src/step_events.rs` (TIM2 glue), fw-core's
 `StepOutput::step_lead` / `step_timed` / `discard_steps`,
 `crates/kiseki-sim/src/timed.rs` (the same handler on a simulated
-counter), `crates/kiseki-gcode/tests/timed.rs` (end to end).
+counter), `crates/kiseki-gcode/tests/integration/timed.rs` (end to end).
 
 **Entries.** fw-core evaluates every sample `LEAD_TICKS` = 2 motion
 ticks ahead (`step_lead`); the evaluator's count is the truth. For a

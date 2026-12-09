@@ -2807,7 +2807,7 @@ fn bed_mesh_loads_and_diagnostics() {
     // Without a bed mesh (and no Z tilt) nothing checks the scan height
     // at load: any loads, at an `xy-position` or in place; `probe.at`
     // refuses one outside the window at run time (kiseki-machine
-    // tests/probe.rs).
+    // tests/integration/probe.rs).
     let start = ender.find("bed-mesh {").unwrap();
     let end = start + ender[start..].find("\n}\n").unwrap() + 3;
     let no_mesh = format!("{}{}", &ender[..start], &ender[end..]);

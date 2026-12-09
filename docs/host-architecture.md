@@ -371,8 +371,8 @@ Details: [thermal.md](thermal.md).
   hold the lock across their waits. Short entries (`M104`, fans, status)
   hold it for microseconds and cannot start while the halt waits. Without
   a daemon nothing else changes: `kiseki-cli`'s signal halt is now prompt
-  too. Tests: `crates/kiseki-machine/tests/halt.rs`; daemon sweeps in
-  `crates/kiseki-printer/tests/daemon.rs` (docs/daemon-proposal.md
+  too. Tests: `crates/kiseki-machine/tests/integration/halt.rs`; daemon sweeps in
+  `crates/kiseki-printer/tests/integration/daemon.rs` (docs/daemon-proposal.md
   section 12).
 * The standalone `kiseki-cli --config` (removed in slice 6 of
   `docs/binaries-proposal.md`; the one-shots of `kiseki-printer` have
@@ -548,7 +548,7 @@ Details: [thermal.md](thermal.md).
   (`vlink::VirtualLink::frame_handle`, `SimOptions::frame_up`): idle, the
   figure covers the error and the Trident config enables; during a
   queued print the figure covers the error at every check (47 to 227 µs
-  stated, worst error/figure 0.35) (`kiseki-machine/tests/clock_frame.rs`);
+  stated, worst error/figure 0.35) (`kiseki-machine/tests/integration/clock_frame.rs`);
   with the dither off both idle checks fail (error 440 µs, figure 10 µs),
   and with the asynchronous samples sent at the next pass the print check
   fails (it said 0.3 µs against a real 440 µs before this was fixed).
@@ -572,10 +572,10 @@ Sources of traffic, and the gaps found and fixed:
 
 * Idle, `sleep`, G4 dwell, a paused print, a blocked stdin read in the
   daemon waiting for its next client command (Z held; it replaced the
-  standalone interactive prompt, `kiseki-printer/tests/idle_liveness.rs`): the background clock service (a lifeline to every device every
+  standalone interactive prompt, `kiseki-printer/tests/integration/idle_liveness.rs`): the background clock service (a lifeline to every device every
   100 ms; it runs whenever the machine lock is free). Nothing to fix.
   Held for 10 minutes at a 1 s timeout on the simulator
-  (`kiseki-machine/tests/liveness.rs`, USB, CAN, probe-only RP2040).
+  (`kiseki-machine/tests/integration/liveness.rs`, USB, CAN, probe-only RP2040).
 * Moves (`execute`): the wait loop runs the service pass for all devices.
   Nothing to fix.
 * Driver setup (`Machine::configure`, holds the lock for the TMC setup of
@@ -627,7 +627,7 @@ Sources of traffic, and the gaps found and fixed:
   does not get through, the device releases its drivers at its timeout.
   `Machine::shutdown` does the same and reports errors.
 
-Tests: `crates/kiseki-machine/tests/host_loss.rs` (1 s timeout on both
+Tests: `crates/kiseki-machine/tests/integration/host_loss.rs` (1 s timeout on both
 devices of the CoreXY example: 3.5 s idle, 3.5 s dwell, a 4.5 s homing
 of X with the toolhead device uninvolved; no fault, nothing released),
 `crates/kiseki-host/tests/host_loss.rs` (streamer over a 3 s segment with
@@ -755,10 +755,10 @@ faults the machine like a device fault (halt all, homing lost,
 `Faulted("homing X: device(s) ... stopped the motors before the end of
 the approach with no trigger (halted from outside, ...)")`); switch,
 sensorless and eddy-probe homing share this (`Inner::ended_early`,
-`halted_approach`; test `tests/homing_halted.rs`, eddy
+`halted_approach`; test `tests/integration/homing_halted.rs`, eddy
 `a_device_halted_from_outside_mid_approach_...`); probe-at-point
 descents (Z tilt, switch-probe bed mesh) do the same, worded "probing:
-device(s) ... stopped the motors ..." (`tests/ztilt.rs`
+device(s) ... stopped the motors ..." (`tests/integration/ztilt.rs`
 `a_device_halted_mid_descent_...`). Each device is named once. Known
 limit: only a halt of a device that drives a motor of the approach is
 detected. A device that holds only the sensor (relayed trigger: the
@@ -803,8 +803,8 @@ G-code layer uses it to clear the G92 offset, applied offset and z-hop
 of every axis the failed `G28` unhomed (the same rule as
 `STALLGUARD_TUNE`, `Interpreter::clear_unhomed`). Z tilt's re-home of Z
 keeps its own failure handling (only Z unhomed unless it faults).
-Tests: `crates/kiseki-machine/tests/g28_unhome.rs`,
-`crates/kiseki-gcode/tests/gcode.rs` `failed_g28_*`, `refused_g28_*`,
+Tests: `crates/kiseki-machine/tests/integration/g28_unhome.rs`,
+`crates/kiseki-gcode/tests/integration/gcode.rs` `failed_g28_*`, `refused_g28_*`,
 `g28_*_clears_every_offset` (abort, link loss, device halt).
 
 **Z homing with an eddy probe** (PROPOSED, `crates/kiseki-machine/src/probe.rs`,
@@ -1103,8 +1103,8 @@ applied; before any correction, Z stays homed. Refused while motion is
 queued (G-code flushes first); `Machine::abort` takes the fault path.
 Simulator (`SimOptions::bed_tilt`, `probe_noise`): from a 1.3 mm spread
 one round reaches 2.5 µm (a microstep) on the Trident example; tests in
-`crates/kiseki-machine/tests/ztilt.rs` and
-`crates/kiseki-gcode/tests/print.rs` (G28, Z_TILT_ADJUST, heated print).
+`crates/kiseki-machine/tests/integration/ztilt.rs` and
+`crates/kiseki-gcode/tests/integration/print.rs` (G28, Z_TILT_ADJUST, heated print).
 
 **Coarse steps** (ksk-kejx, slice 1 of
 [ztilt-coarse-level-proposal.md](ztilt-coarse-level-proposal.md), decided
@@ -1171,9 +1171,9 @@ reading out of the window, a guard stop, a switch descent without
 trigger) is the old "the tilt grew" path, undone with the parking.
 Virtual time per coarse step with its pass: about 16 s on the eddy
 fixture (the slower travel), 18 s on the switch Trident. Tests:
-`crates/kiseki-machine/tests/ztilt_coarse.rs`,
+`crates/kiseki-machine/tests/integration/ztilt_coarse.rs`,
 `crates/kiseki-config/tests/ztilt_coarse.rs` (`D_cap` against a brute
-force), `crates/kiseki-gcode/tests/mesh.rs`
+force), `crates/kiseki-gcode/tests/integration/mesh.rs`
 `trident_z_tilt_coarse_step_on_the_console`.
 
 **With the eddy probe** (bed probing slice b, ksk-61mc, PROPOSED on the
@@ -1249,11 +1249,11 @@ the EBB36 20 mm behind the nozzle, `scan-height 3`, `max-correction 1`, window
 afterwards spans 2.3 µm; with reading noise of ±150 Hz per conversion
 (a point's three readings spread up to 7.2 µm against `sample-tolerance`
 0.01) six runs over three tilts converge, none reads as divergence.
-Tests: `crates/kiseki-machine/tests/ztilt_eddy.rs` (every guard, the
+Tests: `crates/kiseki-machine/tests/integration/ztilt_eddy.rs` (every guard, the
 window before and after a correction, stale, bus and amplitude errors,
 abort, device fault and halt during a reading, the re-homing with the bed
 dropped 1.7 mm under the homing point, which a homed approach refuses at
-its floor) and `crates/kiseki-gcode/tests/mesh.rs`
+its floor) and `crates/kiseki-gcode/tests/integration/mesh.rs`
 `trident_eddy_home_z_tilt_mesh_and_a_heated_print`.
 
 ### Bed mesh (implemented, PROPOSED, 2026-11-28, ksk-lddy)
@@ -1527,7 +1527,7 @@ over moves): the extra pieces (fade-height and grid-line breaks of Z hops
 and travels) generate few segments each, so the learned density drops and
 the cap on the dense 0.1 mm arcs rises (14.6 to 21.6 mm/s on the same arc);
 the queue still never drops below 150 ms. Tests:
-`crates/kiseki-machine/tests/mesh.rs` (both probes against an injected
+`crates/kiseki-machine/tests/integration/mesh.rs` (both probes against an injected
 surface: shape error 3 µm switch with ±2 µm noise, 1 µm eddy; a 340 mm
 diagonal sampled every 2 ms: worst 3.3 µm from `0.2 + M` against the bound
 `tolerance` + a Z microstep; a 240 mm diagonal at 150 mm/s: least cruise
@@ -1535,7 +1535,7 @@ speed 149.4 mm/s with and without the mesh (5 ms windows); the physical
 nozzle gap at grid points equal to the mesh-off gap at the homing point,
 switch probe and eddy probe with a 20 mm offset; applying keeps logical
 Z; fade; limits and `below-min`; lifetime; refusals, range, noise, abort,
-eddy faults) and `crates/kiseki-gcode/tests/mesh.rs` (G28, Z_TILT_ADJUST,
+eddy faults) and `crates/kiseki-gcode/tests/integration/mesh.rs` (G28, Z_TILT_ADJUST,
 BED_MESH_CALIBRATE, heated print on the Trident; G28, G29, print on the
 Ender).
 
@@ -1989,7 +1989,7 @@ the shortest stop along the path and commit it through the same stage; a
 job's pause lets the motion already queued run to its end at rest (the
 job runner drains the queue, it does not cut it). Both end at rest on the
 commanded pose `span` later (`shaped_job_pause_resume_and_cancel` in
-`crates/kiseki-gcode/tests/job_shaping.rs`). A fault halts the devices
+`crates/kiseki-gcode/tests/integration/job_shaping.rs`). A fault halts the devices
 as before, tail included (position lost until `recover`;
 `shaped_job_fault_mid_print`). Dwells inside a run are standing
 pieces like any other. Homing, probing, Z tilt, mesh probing and single
@@ -2036,7 +2036,7 @@ superpose.
 
 **Limits: the proofs.** `Inner::mixed_axis_caps`, `Inner::advance_limits`
 (`machine.rs`), `Cornering::e_window` (`lookahead.rs`); read back with
-`Machine::shaped_limits`. Tests: `crates/kiseki-machine/tests/shaping_limits.rs`.
+`Machine::shaped_limits`. Tests: `crates/kiseki-machine/tests/integration/shaping_limits.rs`.
 
 1. *One impulse set per motor: nothing to add.* A shaper's amplitudes are
    positive and sum to 1 (unit test), so a shaped axis velocity
@@ -2199,7 +2199,7 @@ window has passed its start; across the boundary the lead moves from
 `K` changes). Old epochs are dropped once no impulse sees them. Plain
 filament, X, Y and Z are untouched. Tests:
 `shaping::tests::advance_epochs_are_continuous_and_end_on_the_plan`,
-`crates/kiseki-machine/tests/advance_live.rs`.
+`crates/kiseki-machine/tests/integration/advance_live.rs`.
 
 Limits through a change (`Inner::advance_change_cap`): outside
 `|t - T| <= max(h)` of the boundary only one epoch's term is non-zero and

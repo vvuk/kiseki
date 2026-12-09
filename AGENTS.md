@@ -118,7 +118,7 @@ Start with `docs/decisions.md` (what is decided and what is open) and
 | `docs/can-bridge-proposal.md`, `docs/gs-usb-interface.md` | a USB mainboard (Manta M8P, Sovol Zero H750) as the host's CAN interface: a gs_usb interface next to CDC-ACM, bridge images as 1d50:606f, the OS sets the bit rate, own FDCAN driver, sessions and faults, config, flashing, slices (design decided 2026-12-08); the kernel gs_usb interface facts with sources: slices 1 (the gs_usb protocol core) and 3 (host and config) built and tested on the host and the simulator, slice 2 (the H723 bridge firmware) and its H750 port built, not run on hardware |
 | `docs/driver-table-proposal.md` | every stepper driver known at build time: a per-motor table from board file + printer config (`socket-modules` build option), one driver task for any mix of UART, line and SPI drivers, every register-bus driver gated from boot, motors no stepper uses inert, `comm-pin-idle` for module-less socket pins, `kiseki/driver/attach` removed (design accepted 2026-12-08; slices 1 (the table at build time) and 2 (one driver task) built, not run on hardware) |
 | `docs/fw-test-configs-proposal.md` | every firmware image through `cargo build-fw`: test config files (`fw/test-configs/`, a `test-build` header plus config nodes) replace the `KISEKI_*` variables and per-chip aliases; `check-fw.sh` loops over them; `--run`, rust-analyzer view, fixture boards moved (decided 2026-12-08; not built) |
-| `docs/iteration-speed-proposal.md` | faster build and test cycle with several agents on one machine: measured baseline (debug info is 87 % of the test executables, 145 test binaries, sccache 0 cross-workspace hits), line-tables-only debug info, one test binary per large crate, niced everyday checks, opt-in affected-only tests (accepted 2026-12-09, K-585; not built) |
+| `docs/iteration-speed-proposal.md` | faster build and test cycle with several agents on one machine: measured baseline (debug info is 87 % of the test executables, 145 test binaries, sccache 0 cross-workspace hits), line-tables-only debug info, one test binary per large crate, niced everyday checks, opt-in affected-only tests (accepted 2026-12-09, K-585; all four slices built: `debug = "line-tables-only"`, one `integration` test binary each in kiseki-machine, kiseki-gcode and kiseki-printer, niced everyday checks, `scripts/check-host.sh affected`) |
 | `docs/extensions-proposal.md` | extensions (Python host process, `printer` object, lockstep virtual time) and extended G-code macros: proposal, not built |
 | `docs/extensions-and-api.md`, `docs/prior-art.md` | extension and API design (not built); Prunt and printhor compared |
 
@@ -235,6 +235,9 @@ Start with `docs/decisions.md` (what is decided and what is open) and
   cost of the checks can be tracked.
 - Run each check once. Iterate on one crate or test first. No repeated-run
   or "under load" passes unless chasing a specific timing bug.
+- Iterate in the workspace feature set: `cargo test-quick -E
+  'package(x)'` (or `scripts/check-host.sh affected`), never `-p x`
+  (a second build of the dependencies; `docs/development.md` "Checks").
 - Long runs go under `timeout 600`; a timeout is a failure to diagnose,
   never retried. Every wait loop in a threaded test has an iteration cap.
 - Leave no background processes behind.
@@ -280,7 +283,7 @@ or newer; `.config/nextest.toml`).
 
 | script | what | when |
 |---|---|---|
-| `scripts/check-host.sh` | `cargo test-quick`, doc-tests, clippy (also: no direct clock/sleep/blocking in host code), fmt, the device crates' no_std cross-build | everyday |
+| `scripts/check-host.sh` | `cargo test-quick`, doc-tests, clippy (also: no direct clock/sleep/blocking in host code), fmt, the device crates' no_std cross-build | everyday (niced, like the other everyday scripts; `affected`: opt-in for iterating, the tests of the changed crates and their dependents) |
 | `scripts/check-fw-config.sh` | `cargo build-fw ... --print` for every board, config device and build option, and the flash plans (dry runs; builds nothing) | everyday; add a line when a board, config, device or option is added |
 | `scripts/check-fw.sh [--out DIR] [NAME...]` | firmware, normal set: fmt, fw-support tests, then every test config in `fw/test-configs/` (one image per file through `cargo build-fw`: the images of the repo's printers and per chip family the most complete feature images; the tick-code guard and clippy where the file's `test-build` header asks); `--out DIR` keeps the images, `NAME` builds only those | when the change touches what `fw/` builds |
 | `scripts/check-fw.sh full` | also `fw/test-configs/full/` (other boards of a family, a feature on another bus, features off, the bench image) and the F1 USB/CAN refusals | rarely: on demand, daily CI, or a change to build options or board selection |

@@ -68,9 +68,19 @@ lto = true
 codegen-units = 1
 debug = false
 
+# Line tables only in dev and test builds (the test profile inherits): a
+# panic and every backtrace frame keep their file:line, but the test
+# executables are about half the size and an edit that relinks many of them
+# is several times faster (docs/iteration-speed-proposal.md). A debugger
+# session wants full debug info: CARGO_PROFILE_DEV_DEBUG=true
+# CARGO_PROFILE_TEST_DEBUG=true, best with its own --target-dir
+# (docs/development.md "Test speed").
+[profile.dev]
+debug = "line-tables-only"
+
 # The simulated devices poll fw-core at every motion tick (20 kHz) of
 # virtual time: optimise the per-tick path even in test/dev builds so long
-# simulations (G-code files, the long tests) run fast. Debug info stays.
+# simulations (G-code files, the long tests) run fast. Line tables stay.
 [profile.dev.package.kiseki-fw-core]
 opt-level = 2
 [profile.dev.package.kiseki-motion-eval]

@@ -50,6 +50,15 @@ history at revision `d90c92ab`.
   a branch touching Miri's paths may land without Miri when the user says
   so; agents report the durations the check scripts print (user,
   2026-12-08).
+- Build and test cycle (user, 2026-12-09,
+  `docs/iteration-speed-proposal.md`): dev and test builds carry line
+  tables only; `kiseki-machine`, `kiseki-gcode` and `kiseki-printer` have
+  one integration-test binary each and their tests run under nextest only, not plain `cargo test`; everyday
+  checks run niced, the landing gate at normal priority; affected-only
+  tests are opt-in, the default everyday run stays full, and an affected
+  run whose diff is documentation only runs no tests (2026-12-09); no sharing of
+  compiled artefacts across workspaces (sccache, shared or seeded
+  `target/`).
 - Fix rounds squash into the commits they correct (user, 2026-12-03).
 - Development on a printer host that cannot build (the Trident's Raspberry
   Pi CM5): host programs are cross-built on the development machine,

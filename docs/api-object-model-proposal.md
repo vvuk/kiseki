@@ -619,7 +619,7 @@ reserved and consistent, and the API returns `null` for them.
 
 ### 7.8 The test that enforces the rule
 
-Built in OM1b (`kiseki-printer/tests/macro_objects.rs`; section 9, "As
+Built in OM1b (`kiseki-printer/tests/integration/macro_objects.rs`; section 9, "As
 built: OM1b"). It runs in virtual time, generated from the types, with no
 hand-kept table:
 
@@ -799,7 +799,7 @@ the design above, and why:
   closed resolver accepts is a model path of the same type; replaced by
   the full test in OM1b), delta and
   merge functions, the fixture with every kind and its schema.
-  `kiseki-printer/tests/objects.rs` (virtual time, simulator): snapshot
+  `kiseki-printer/tests/integration/objects.rs` (virtual time, simulator): snapshot
   plus deltas equals `objects.get "*"` through homing, moves, limits, the
   offset, a fan, an emergency stop and a recover, with the document view
   equal to the oracle; the answer never before its delta (`M104`,
@@ -911,7 +911,7 @@ readable. Where it differs from section 7.4, and why:
 * **Values.** A JSON number becomes the shortest decimal that round-trips
   (as every machine value does); `null` is the run-time error "no value
   now".
-* **Tests.** `kiseki-printer/tests/macro_objects.rs` is the test of
+* **Tests.** `kiseki-printer/tests/integration/macro_objects.rs` is the test of
   section 7.8, generated from the types. It runs on two printers: the
   Trident with its simulator extras, a neopixel chain and an X shaper, and
   the Ender fixture (for the eddy kinds). Each is homed and idle after one
@@ -941,7 +941,7 @@ readable. Where it differs from section 7.4, and why:
   The other tests:
   * `kiseki-config/tests/macros.rs`: every leaf of every object of the
     fixture loads with the schema's type, and the load errors above;
-  * `kiseki-gcode/tests/macros.rs`: reads without a source and with one,
+  * `kiseki-gcode/tests/integration/macros.rs`: reads without a source and with one,
     and `ext`;
   * `kiseki-api/tests/fixture.rs`: selecting every path of every kind at
     once is accepted and normalised (the bound of section 4.1).
