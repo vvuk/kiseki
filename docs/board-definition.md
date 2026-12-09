@@ -447,9 +447,11 @@ mode jumpers (step/dir, UART, SPI) are not modelled. A `tmc2209` module
 on a socket with a `comm-pin` is configured over that line: the firmware
 build puts the module in the image's driver table (`socket-modules`,
 derived from the config; a `Line` entry, the line idle as input with
-pull-up), the host attaches the module at bring-up (`kiseki/driver/attach`)
-and configures it ([tmc2209.md](tmc2209.md) "Socket lines"; the attach
-step goes in slice 3 of [driver-table-proposal.md](driver-table-proposal.md)).
+pull-up), so its motor is gated from boot, and bring-up configures it
+([tmc2209.md](tmc2209.md) "Socket lines";
+[driver-table-proposal.md](driver-table-proposal.md)). A module fitted
+where the config names none (or `plain`) is not in the table: never
+addressed, ungated, current from VREF.
 The comm pin of a socket without a module is an input with pull-up from
 boot (the printer config's `firmware { comm-pin-idle }` can set another
 state per socket, [config.md](config.md)). Socket lines on a chip other than the STM32H7 are refused by the
@@ -473,11 +475,8 @@ Address and sense resistor are board facts here, as for a driver on a
 module line on that stepper is an error) and gives only the settings
 (`run-current`, `driver-mode`, ...). Below the config it runs exactly
 like a socket line: the firmware build gives it a `Line` entry in its
-driver table, and
-the host attaches the driver at bring-up (`kiseki/driver/attach` with the
-board's address) and configures it. Until then the motor is not gated,
-as an unattached socket's (only the host enables motors, and bring-up
-attaches before it enables any). `address=` (0..3) is required on a
+driver table with the board's address, so the motor is gated from boot,
+and bring-up configures it. `address=` (0..3) is required on a
 `tmc2209`'s `comm-pin` and refused on a `socket`'s. An absent address is
 left out of the board hash.
 

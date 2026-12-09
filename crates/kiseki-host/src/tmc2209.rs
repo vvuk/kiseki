@@ -437,8 +437,35 @@ where
         motor: u8,
         kind: kiseki_proto::DriverKind,
     ) -> Result<Self, HostError> {
+        Self::checked(client, motor, kind, false)
+    }
+
+    /// [`MotorBus::of_kind`] for a setup: a motor the device reports
+    /// configured (from an earlier session) is first marked unconfigured,
+    /// before any register access, so a setup that then fails anywhere
+    /// (even at a first read, which never touches the flag on the device)
+    /// leaves it gated. A motor already unconfigured costs no request.
+    pub fn for_setup(
+        client: &'a mut Client<L>,
+        motor: u8,
+        kind: kiseki_proto::DriverKind,
+    ) -> Result<Self, HostError> {
+        Self::checked(client, motor, kind, true)
+    }
+
+    fn checked(
+        client: &'a mut Client<L>,
+        motor: u8,
+        kind: kiseki_proto::DriverKind,
+        unconfigure: bool,
+    ) -> Result<Self, HostError> {
         match client.driver_info(motor)? {
-            Some(i) if i.kind == kind => Ok(Self { client, motor }),
+            Some(i) if i.kind == kind => {
+                if unconfigure && i.configured {
+                    client.set_driver_configured(motor, false)?;
+                }
+                Ok(Self { client, motor })
+            }
             Some(i) => Err(HostError::DriverCheck(format!(
                 "motor {motor}: driver {:?} is not a {kind:?}",
                 i.kind
@@ -682,8 +709,10 @@ pub fn apply(bus: &mut impl RegBus, s: &Settings) -> Result<Applied, HostError> 
 
 /// Configure `motor`'s TMC2209 and mark it configured on the device:
 /// refuses (before touching the bus) when the motor is enabled or moving,
-/// then [`apply`], then "configuration done" (`kiseki/driver/configured`),
-/// which the device accepts only after a successful write.
+/// marks it unconfigured, then [`apply`], then "configuration done"
+/// (`kiseki/driver/configured`), which the device accepts only after a
+/// successful write. On any failure the motor stays unconfigured, whatever
+/// an earlier session left.
 pub fn setup<L: BlockingLink>(
     client: &mut Client<L>,
     motor: u8,
@@ -694,7 +723,10 @@ where
 {
     registers(s, 0)?;
     ensure_idle(client, motor)?;
-    let a = apply(&mut MotorBus::new(client, motor)?, s)?;
+    let a = apply(
+        &mut MotorBus::for_setup(client, motor, kiseki_proto::DriverKind::Tmc2209)?,
+        s,
+    )?;
     client.set_driver_configured(motor, true)?;
     Ok(a)
 }

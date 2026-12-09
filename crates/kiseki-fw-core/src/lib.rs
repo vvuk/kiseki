@@ -25,7 +25,10 @@
 //! time; others get `Busy`.
 //!
 //! Configuration gate: a motor whose driver has a register bus
-//! ([`StepOutput::driver`] is `Some`) starts unconfigured. Until
+//! ([`StepOutput::driver`] is `Some`: the image's build-time driver table
+//! holds an entry for it, whether a soldered driver on a UART bus, a
+//! soldered TMC2209 on its own line, an SPI driver or a socket module the
+//! printer config names) starts unconfigured, from boot. Until
 //! `kiseki/driver/configured` marks it configured (accepted only after a
 //! successful register write), enable, stream start and group join are
 //! refused with `NotConfigured`. Register writes are refused while the
@@ -34,21 +37,10 @@
 //! chopper, StallGuard; user decision 2026-12-06) and keep the motor
 //! configured, and no stream may start while such a write is pending.
 //! The configured flag is refused while the motor is enabled or moving.
-//! Motors without a register bus are not gated.
-//!
-//! Socket lines: a motor with a dedicated single-wire line
-//! ([`StepOutput::comm_line`]: a board socket, or a soldered TMC2209 on its
-//! own line) has no bus until the host attaches the driver
-//! (`kiseki/driver/attach`; a socket's module kind is a printer-config
-//! fact, a soldered driver's kind and address are board facts), so until
-//! then it is not gated; from then on it is gated exactly like a board driver, and its
-//! jobs carry [`DriverJob::socket`]. The board code times the line with
-//! timer-paced DMA and masks no interrupts for it, so a socket job follows
-//! the board-bus rules alone (reads at any time, writes as on the board
-//! bus); `SocketBusy` is no longer produced (kept
-//! on the wire). Attaching is refused on an enabled or moving motor,
-//! so there is no window in which an attached, unconfigured motor is
-//! enabled.
+//! Motors without a register bus (plain STEP/DIR: no table entry) are not
+//! gated. fw-core does not know a driver's transport: board code routes
+//! each job by its motor; every job follows the same rules (reads at any
+//! time, writes as above).
 //!
 //! Host-loss watchdog ([`HostTimeout`], `kiseki/host/timeout`): every
 //! request or topic from the host with a known key restarts it. When it
@@ -361,24 +353,12 @@ pub trait StepOutput {
     /// Energise (`true`) or release `motor`'s driver. Called only when the
     /// state changes; every driver starts released. Default: no enable pin.
     fn set_enabled(&mut self, _motor: u8, _on: bool) {}
-    /// The register bus behind `motor`'s driver, if any. Default: none
-    /// (plain STEP/DIR driver).
+    /// The register-bus driver of `motor`, if any: the image's build-time
+    /// driver table (kind and address; `configured` is ignored). Fixed for
+    /// the life of the image: a motor with an entry is gated from boot
+    /// until configured. Default: none (plain STEP/DIR driver).
     fn driver(&self, _motor: u8) -> Option<DriverInfo> {
         None
-    }
-    /// Whether `motor`'s socket has a dedicated driver line the board code
-    /// can run a register bus on once a module is attached
-    /// (`kiseki/driver/attach`). Only consulted when [`StepOutput::driver`]
-    /// is `None`. Default: no line.
-    fn comm_line(&self, _motor: u8) -> bool {
-        false
-    }
-    /// Whether `motor`'s socket line can also serve as the chip select of
-    /// an SPI module (`kiseki/driver/attach` with an SPI kind): the board
-    /// code has an SPI bus for the sockets. Only consulted when
-    /// [`StepOutput::comm_line`] is `true`. Default: no.
-    fn comm_spi(&self, _motor: u8) -> bool {
-        false
     }
     /// Whether this image drives `motor` (< `M`). `false`: an inert slot
     /// (`unused-motors`): the index keeps its place, fw-core never
@@ -401,9 +381,6 @@ pub struct DriverJob {
     pub reg: u8,
     /// Value to write, or `None` to read.
     pub write: Option<u32>,
-    /// On the motor's socket line (an attached module,
-    /// [`StepOutput::comm_line`]), not on a board driver bus.
-    pub socket: bool,
 }
 
 impl DriverJob {
@@ -1044,7 +1021,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// Everything stops at once as for any `Shutdown` fault, the fault
     /// replaces whatever was latched and can never be cleared (`ClearFault`
     /// answers `None` until reset); motion, enables, heating, PWM output
-    /// configuration, driver attach/register/configured, eddy probe and sensor
+    /// configuration, driver register/configured, eddy probe and sensor
     /// and input configuration stay refused.
     pub fn tick_overrun(&mut self, cost: u32) {
         {

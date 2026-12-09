@@ -338,12 +338,14 @@ fn a_panic_during_bring_up_still_releases_the_started_devices() {
         let caps = c.identify().unwrap().caps;
         kiseki_host::tmc2209::setup_all(&mut c, &kiseki_host::tmc2209::Settings::new(0.11, 0.5))
             .unwrap();
-        for m in 0..caps.motors {
+        // Every motor a stepper uses (the image leaves the others inert).
+        for m in (0..caps.motors).filter(|m| caps.unavailable_motors & (1 << m) == 0) {
             assert!(c.enable_motor(m, true).unwrap().enabled);
         }
         ports[0].sever();
+        let on = sim.device(0).outputs().enabled;
+        assert!((0..on.len()).all(|m| on[m] == (caps.unavailable_motors & (1 << m) == 0)));
     }
-    assert!(sim.device(0).outputs().enabled.iter().all(|e| *e));
     let links: Vec<MachineLink> = ports.iter_mut().map(Reattach::link).collect();
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         Machine::connect_with(cfg.clone(), links, MachineOptions::default(), &mut |f| {

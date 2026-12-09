@@ -5,7 +5,7 @@ status: todo
 type: task
 priority: normal
 created_at: 2026-12-09T01:05:09Z
-updated_at: 2026-12-09T06:46:12Z
+updated_at: 2026-12-09T18:04:33Z
 parent: ksk-uxtd
 blocked_by:
     - ksk-zxbe
@@ -23,3 +23,5 @@ Closes: the timer-paced DMA single-wire line on the STM32H750 (docs/tmc2209.md '
 
 
 Note (ksk-0dnm, driver-table slice 2): the line constants are now the driver table's: the build shows DRIVER_PINS ["-", "-", "PA6"] (SOCKET_LINE_PINS is gone); the Z line is a soldered entry, so board mode needs no socket-modules. The job runs in the one driver task (drivers.rs).
+
+Note (ksk-bg41, driver-table slice 3): `kiseki/driver/attach` and `kiseki-device driver attach` are gone (the command now fails naming cargo build-fw). Build the image with the modules instead (a printer config naming them, or board mode with --config-node 'firmware { socket-modules "..."; }'); `driver info` then shows each one, gated until `driver setup`. A soldered line driver (Sovol Z) is in every image of its board. Images built before slice 3 are refused (SCHEMA_HASH changed): rebuild. Slice 4 (ksk-qu3g) rewrites the steps.

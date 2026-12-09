@@ -75,14 +75,14 @@ pub struct Motor {
     pub driver_address: Option<u8>,
     /// The socket's dedicated single-wire line (board `driver "socket" {
     /// comm-pin }`, or a soldered TMC2209's own line, `driver "tmc2209" {
-    /// comm-pin address= }`), if any: idle as input with pull-up, driven
-    /// only after the host attached the driver (`kiseki/driver/attach`).
+    /// comm-pin address= }`), if any: the line or chip select of the
+    /// motor's table entry, else idle (input with pull-up).
     pub comm_pin: Option<String>,
     /// A soldered SPI driver's chip select (board `driver "tmc5160" {
     /// spi-bus cs= }`): the motor reports `DriverInfo { Tmc5160, 0 }`.
     pub spi_cs: Option<String>,
     /// The socket's line can be an SPI module's chip select (the socket
-    /// names an SPI bus): `kiseki/driver/attach` with an SPI kind.
+    /// names an SPI bus): a `tmc5160` socket module is allowed there.
     pub socket_spi: bool,
     /// Left unused by this build ([`park_motors`]): an inert slot that
     /// keeps its index; ENABLE held inactive, STEP left at its safe level,
@@ -393,8 +393,7 @@ pub fn resources(
                         .driver
                         .as_ref()
                         // A socket's line, or a soldered TMC2209's own
-                        // line: both run as a socket line (the host
-                        // attaches the driver, `docs/tmc2209.md`).
+                        // line: both run as a line (`docs/tmc2209.md`).
                         .filter(|d| matches!(d.kind, DriverKind::Socket | DriverKind::Tmc2209))
                         .and_then(|d| d.comm_pin.as_ref())
                         .map(|p| p.as_str().to_string()),
@@ -1768,8 +1767,8 @@ pub fn f1_swd_option_pins(option: &str, spec: &str) -> Result<(), String> {
 /// other than the driver bus's leaves the drivers without a bus here (that
 /// bus is [`spi_bus_open`]'s or the accelerometer's).
 ///
-/// Without it: no bus, no socket takes SPI modules (an SPI attach is
-/// `NoBus`), and the board's soldered SPI drivers are left unused (parked:
+/// Without it: no bus, no socket takes SPI modules (a `tmc5160` socket
+/// module is refused by [`driver_table`]), and the board's soldered SPI drivers are left unused (parked:
 /// [`park_motors`]; their names are returned so the build can say so),
 /// since nothing could configure them.
 pub fn select_driver_spi(
@@ -2232,11 +2231,8 @@ pub fn comm_pin_idle(
 ///
 /// * `DRIVER` (per motor, the chip and its address) and `DRIVER_ROUTE`
 ///   (per motor, how it is reached; the driver task dispatches on it);
-/// * `DRIVER_ATTACH`: per motor, whether its entry is reached through
-///   `kiseki/driver/attach` (an entry on a comm pin: a socket module or a
-///   soldered TMC2209 on its own line), until slice 3 of the driver table
-///   gates every entry from boot; the other entries are the board's
-///   drivers (`StepOutput::driver`);
+///   `StepOutput::driver` reads `DRIVER`, so every entry is gated from
+///   boot until configured;
 /// * `DRIVER_PINS`: per motor, the pin its driver is reached by (line or
 ///   chip select), for the log;
 /// * the pin macros, every pin taken at boot and held for the life of the
@@ -2285,11 +2281,6 @@ pub fn driver_table_render(r: &Resources) -> String {
             )
         })
         .collect();
-    let attach: Vec<String> = r
-        .motors
-        .iter()
-        .map(|m| (m.driver.is_some() && m.comm_pin.is_some()).to_string())
-        .collect();
     // The pin a motor's driver is reached by.
     let pin_of = |m: &Motor| -> Option<String> {
         match m.driver?.route {
@@ -2308,13 +2299,10 @@ pub fn driver_table_render(r: &Resources) -> String {
          #[allow(dead_code)]\npub const DRIVER: [Option<(kiseki_proto::DriverKind, u8)>; MOTOR_COUNT] = [{}];\n\
          /// Per motor, how its driver is reached.\n\
          #[allow(dead_code)]\npub const DRIVER_ROUTE: [kiseki_fw_support::driver_route::Route; MOTOR_COUNT] = [{}];\n\
-         /// Per motor, whether its entry is reached through `kiseki/driver/attach` (a comm pin's).\n\
-         #[allow(dead_code)]\npub const DRIVER_ATTACH: [bool; MOTOR_COUNT] = [{}];\n\
          /// Per motor, the line or chip select of its driver, for the log.\n\
          #[allow(dead_code)]\npub const DRIVER_PINS: [&str; MOTOR_COUNT] = [{}];\n",
         drivers.join(", "),
         routes.join(", "),
-        attach.join(", "),
         pins.join(", "),
     );
     let per_motor = |want: Route, f: &dyn Fn(&str) -> String| -> Option<String> {
@@ -4850,9 +4838,8 @@ mod tests {
 
     /// The pins of slice 2's driver task, rendered from the table: per
     /// entry its line or chip select, the comm pins without an entry (an
-    /// unused motor's included) idle with pull-up, `DRIVER_ATTACH` for the
-    /// entries on a comm pin, the SPI bus opened for the drivers only with
-    /// an SPI entry.
+    /// unused motor's included) idle with pull-up, the routes, the SPI bus
+    /// opened for the drivers only with an SPI entry.
     #[test]
     fn driver_table_pins() {
         let b = board_file("btt-manta-m8p-v2.0");
@@ -4873,7 +4860,7 @@ mod tests {
             s.contains("let cs: [embassy_stm32::gpio::Output<'static>; 0] = []; cs"),
             "{s}"
         );
-        assert!(s.contains("pub const DRIVER_ATTACH: [bool; MOTOR_COUNT] = [true, true, false, false, true, false, false, false];"), "{s}");
+        assert!(!s.contains("DRIVER_ATTACH"), "{s}");
         assert!(s.contains("pub const DRIVER_PINS: [&str; MOTOR_COUNT] = [\"PC13\", \"PE3\", \"-\", \"-\", \"PG14\", \"-\", \"-\", \"-\"];"), "{s}");
         assert!(
             driver_spi_render(&r).contains("crate::driver_spi::Bus::gpio($p.PG8, $p.PG7, $p.PG6)")
@@ -4896,8 +4883,7 @@ mod tests {
             None
         );
 
-        // The Sovol Zero main board: X/Y chip selects and Z's line; no
-        // attach for the soldered SPI drivers, attach for the line.
+        // The Sovol Zero main board: X/Y chip selects and Z's line.
         let b = board_file("sovol-zero-main");
         let r = table(&b, &[], Some("DRV-SPI"), "", H7).unwrap();
         let s = driver_table_render(&r);
@@ -4912,7 +4898,7 @@ mod tests {
             "{s}"
         );
         assert!(
-            s.contains("DRIVER_ATTACH: [bool; MOTOR_COUNT] = [false, false, true];"),
+            s.contains("Route::Spi, kiseki_fw_support::driver_route::Route::Spi, kiseki_fw_support::driver_route::Route::Line]"),
             "{s}"
         );
         assert!(s.contains("; 0] = []; pins"), "{s}");
@@ -4934,10 +4920,6 @@ mod tests {
         let s = driver_table_render(&table(&skr(), &[], None, "", G0).unwrap());
         assert!(
             !s.contains("driver_lines") && !s.contains("driver_cs"),
-            "{s}"
-        );
-        assert!(
-            s.contains("DRIVER_ATTACH: [bool; MOTOR_COUNT] = [false, false, false, false];"),
             "{s}"
         );
     }

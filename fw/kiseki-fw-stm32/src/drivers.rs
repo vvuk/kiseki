@@ -24,8 +24,8 @@
 //! timer clocks, a hardware SPI clock above 1 MHz) answers its jobs `Bus`:
 //! those motors are never configured and stay gated. A job whose motor the
 //! table does not route, or whose chip the route cannot carry, is answered
-//! `NoBus`: while `kiseki/driver/attach` exists (until slice 3) the job's
-//! chip comes from the attach on socket motors.
+//! `NoBus` (fw-core takes every job's chip from the same table, so it
+//! never issues one).
 //!
 //! Pins (taken at boot, before any driver traffic, and held for the life of
 //! the image; `main.rs`): lines idle as inputs with pull-up; SPI chip

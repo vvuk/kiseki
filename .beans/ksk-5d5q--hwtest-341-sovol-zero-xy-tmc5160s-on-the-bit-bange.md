@@ -5,7 +5,7 @@ status: todo
 type: task
 priority: normal
 created_at: 2026-12-09T01:05:31Z
-updated_at: 2026-12-09T06:46:12Z
+updated_at: 2026-12-09T18:04:33Z
 parent: ksk-uxtd
 blocked_by:
     - ksk-2bth
@@ -24,3 +24,5 @@ Closes: the Zero's X/Y driver facts (configs/boards/sovol-zero-main.board.kdl: T
 
 
 Note (ksk-0dnm, driver-table slice 2): the X/Y SPI jobs and the Z line jobs now run in the one driver task (fw/kiseki-fw-stm32/src/drivers.rs, dispatch by board::DRIVER_ROUTE), not in socket_bus.rs; X/Y chip selects PE0/PD4 push-pull high from boot. Implementation also: ksk-0dnm.
+
+Note (ksk-bg41, driver-table slice 3): `kiseki/driver/attach` and `kiseki-device driver attach` are gone (the command now fails naming cargo build-fw). Build the image with the modules instead (a printer config naming them, or board mode with --config-node 'firmware { socket-modules "..."; }'); `driver info` then shows each one, gated until `driver setup`. A soldered line driver (Sovol Z) is in every image of its board. Images built before slice 3 are refused (SCHEMA_HASH changed): rebuild. Slice 4 (ksk-qu3g) rewrites the steps.

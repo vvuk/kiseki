@@ -300,10 +300,9 @@ in the hwtest beans (`beans list -S hwtest`).
   option names (`pull-down`, `float`, `low`, `high`; `untouched` pins are
   not taken: `drivers::idle_*`, `idle_comm_pins!`; a board file with `pull-up-ohm` on the line refuses `low` and `pull-down`), an unused soldered SPI driver's chip
   select push-pull high while its bus is selected (user decisions
-  2026-12-08). `kiseki/driver/attach` still exists until slice 3: it is
-  accepted only for a motor whose comm pin carries a table entry (else
-  `NoBus`), with an SPI chip only on an `Spi` entry; a job whose chip the
-  route cannot carry is answered `NoBus`.
+  2026-12-08). `StepOutput::driver` reads `board::DRIVER`, so every
+  entry's motor is gated from boot until the host configured it (slice 3:
+  no `kiseki/driver/attach`, no unattached state).
 * ENABLE: every driver starts released (pins inactive from init); only
   `kiseki/motor/enable` energises one (fw-core calls
   `StepOutput::set_enabled`). Halt and `StopMotion` faults keep the drivers
@@ -1220,7 +1219,7 @@ literal-pool addresses):
 | site | bench image |
 |---|---|
 | `hal.rs` `StepOutput::set_enabled` | a separate empty function: the ENABLE pin is never written. It keeps the inactive level `safe_outputs_early` and `MotorPins::new` gave it at boot; the only other writers (`all_off`, `force_safe_levels`) drive it inactive |
-| `hal.rs` `StepOutput::driver`, `comm_line` | `None` / `false`: no driver register bus, so fw-core's "driver configured" gate does not apply (it gates only motors with a bus) and every `kiseki/driver/*` request is refused (`NoBus`): no UART datagram is ever sent to a driver |
+| `hal.rs` `StepOutput::driver` | `None`: no driver register bus, so fw-core's "driver configured" gate does not apply (it gates only motors with a bus) and every `kiseki/driver/*` request is refused (`NoBus`): no UART datagram is ever sent to a driver |
 | `hal.rs` `Thermal::set_heater`, `set_pwm_output` | the pin write is skipped (behind `core::hint::black_box(false)`, so the optimiser keeps the work before it); the pins stay at their boot-time inactive level. Heater and PWM output counts are the board's, so the thermal chore (ADC sampling, PWM bookkeeping, reports) runs as in the normal image |
 | fw-core `link.rs` (feature `bench`, `Config::bench`) | `kiseki/heater/cfg` and `kiseki/pwm/cfg` refused (`ThermalError::Bench`): no heater is ever armed, no fan link set; `kiseki/heater/set` and `kiseki/pwm/set` dropped |
 | `hal.rs` `Clock::timing`, fw-core `kiseki/system/timing` | answered (normal images: `UnknownKey`); statistics windows for it and the 10 s log (`hal::Window`, `status.rs` `log_stats`) exist only here |
@@ -1829,14 +1828,15 @@ flow over CAN is bean ksk-b255.
 
 SPI stepper drivers (TMC5160; docs/tmc5160.md) on the board's driver SPI
 bus: soldered drivers (`driver "tmc5160" { spi-bus cs= }`) and socket
-modules (`driver "socket" { comm-pin; spi-bus }`, attached at run time).
+modules (`driver "socket" { comm-pin; spi-bus }`, from the config's
+`socket-modules`).
 **Only with the build option** `spi-bus "<value>"` (`spi-bus`),
 which `cargo build-fw` derives from the printer config's `spi-bus`
 declaration on the device (user decision 2026-12-08; docs/config.md "SPI
 buses"): the board bus name (`SPI1`, `MOT-SPI`), or `@<sck>,@<miso>,@<mosi>`
 for the same wires bit-banged. Without it the image never clocks,
 configures or takes the pins of the bus: no socket takes SPI modules
-(`kiseki/driver/attach` with `Tmc5160` is `NoBus`), and soldered SPI
+(a `tmc5160` module is refused by the build), and soldered SPI
 drivers are left unused (parked, with a build warning; a printer config
 with a TMC5160 and no declared bus is refused at load, so only a direct
 `fw/` build gets there). The option may also name any other board
@@ -2497,9 +2497,8 @@ which is SWDIO: `status-pin "<free pin>"` keeps SWD/RTT), IWDG
 C, E, F, G: 16 steps per motor per tick = 320 000 steps/s (estimate,
 `docs/motion.md`). Socket modules: a socket whose stepper names
 `driver "tmc2209" sense-ohm=...` is in the image's driver table
-(`KISEKI_SOCKET_MODULES`, which `cargo build-fw` derives from the config),
-is attached at bring-up (`kiseki/driver/attach`; refused `NoBus` for a
-socket the image has no module for), gated, and configured over the socket's own
+(`socket-modules`, which `cargo build-fw` derives from the config), gated
+from boot, and configured at bring-up over the socket's own
 line (DRIVERn_CS: PC4, PD11, PC6, PC7, PF2, PE4, PE1, PD3) at 115200
 baud, moved by timer-paced DMA (TIM6, TIM7, DMA2 streams 0 and 1; no
 interrupt; `src/socket_bus.rs`, design in `docs/tmc2209.md` "Socket
@@ -2710,8 +2709,9 @@ Rev 8); it shares `src/chip/h7.rs` with the H723, and `build.rs` sets
 * **Drivers** (ksk-on50): the Z TMC2209 on its own line PA6 runs as a
   socket line (timer-paced DMA, `socket_bus.rs`; the H750's DMA2, DMAMUX1
   and TIM6/TIM7 as the H723's, RM0433 Rev 9 section 17.3.2 p. 696, Table
-  124 p. 697), attached and configured by the host at bring-up; until then
-  it runs at the TMC2209's default current if enabled. The X/Y TMC5160s on
+  124 p. 697), in the driver table with the board's address, so gated from
+  boot until the host has configured it at bring-up (before driver-table
+  slice 3 it was ungated until attached). The X/Y TMC5160s on
   the bit-banged `DRV-SPI` are in the image only when the printer config
   declares the bus (`--config-node 'spi-bus "drivers"
   from="main:DRV-SPI"'`); without it X and Y are unused motors and do not

@@ -1735,7 +1735,7 @@ mod tests {
             SimConfig {
                 bench,
                 resources: kiseki_sim::SimResources {
-                    motors: (0..4).map(|m| Some((0, m))).collect(),
+                    motors: kiseki_sim::SimResources::uart_motors(4),
                     ..kiseki_sim::SimResources::default()
                 },
                 // An addressable LED chain (`--leds`, `led`).
@@ -1763,7 +1763,7 @@ mod tests {
                 bench: true,
                 tx: Some(tx),
                 resources: kiseki_sim::SimResources {
-                    motors: (0..4).map(|m| Some((0, m))).collect(),
+                    motors: kiseki_sim::SimResources::uart_motors(4),
                     ..kiseki_sim::SimResources::default()
                 },
                 ..SimConfig::default()

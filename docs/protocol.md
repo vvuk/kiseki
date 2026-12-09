@@ -241,7 +241,6 @@ and invalidates users' configs. Golden vectors: UID `00 01 .. 0b` ->
 | `kiseki/driver/info` | `u8` (motor) | `Result<DriverInfo { kind: DriverKind, address }, DriverError>` |
 | `kiseki/driver/reg` | `DriverReg { motor, reg, write: Option<u32> }` | `Result<u32, DriverError>` (value read, or value written) |
 | `kiseki/driver/configured` | `DriverConfigured { motor, configured }` | `Result<(), DriverError>` |
-| `kiseki/driver/attach` (key 0x16) | `DriverAttach { motor, kind: DriverKind, address }` | `Result<(), DriverError>` |
 | `kiseki/bootloader/enter` (key 0x1e) | `BootloaderEnter { magic }` (`BOOTLOADER_MAGIC` = 0x4B53424C) | `Result<BootloaderAck { kind: BootloaderKind, reboot_after_ms }, BootloaderError>` |
 | `kiseki/system/info` (key 0x1f) | `()` | `SystemInfo { bootloader: BootloaderKind, reset_cause: ResetCause, watchdog, bench }` |
 | `kiseki/system/timing` (key 0x21) | `TimingReq { page, reset }` | `Result<TimingPage, TimingError>` (`Costs { period, ticks, tick, fast, chore_max, chore_typical }`, `Waits { late_max, lost, rx_dropped, late_site, holds, overruns, tripped }` or `Motion { start_fast, plain_fast, start_ticks, seg, rx_bad, tx_dropped, rx_reset }`; see "Timing pages") |
@@ -682,7 +681,7 @@ it gates enable and heater commands. Tests:
 
 | class | messages |
 |---|---|
-| counts | `host/alive`, `pin/toggle`, `sensor/cfg`, `motion/start`, `motion/enq`, `motion/end`, `halt`, `fault/clear`, `group/join`, `trigger/arm`, `group/disarm`, `motor/enable`, `driver/configured`, `driver/attach`, `bootloader/enter`, `input/cfg`, `heater/cfg`, `pwm/cfg`, `heater/release`, `eddy-probe/cfg`, `eddy-probe/stream`, `accel/cfg`, `accel/stream`; topics `group/stop`, `group/alive`, `heater/set`, `pwm/set`, `led/write` |
+| counts | `host/alive`, `pin/toggle`, `sensor/cfg`, `motion/start`, `motion/enq`, `motion/end`, `halt`, `fault/clear`, `group/join`, `trigger/arm`, `group/disarm`, `motor/enable`, `driver/configured`, `bootloader/enter`, `input/cfg`, `heater/cfg`, `pwm/cfg`, `heater/release`, `eddy-probe/cfg`, `eddy-probe/stream`, `accel/cfg`, `accel/stream`; topics `group/stop`, `group/alive`, `heater/set`, `pwm/set`, `led/write` |
 | never (reads) | `identify`, `describe`, `clock`, `motion/pos`, `group/list`, `input/levels`, `driver/info`, `system/info`, `system/timing`, `thermal/info`, `eddy-probe/stats`, `led/info` |
 | on write | `driver/reg` (a write counts, a read does not), `host/timeout` (a set counts, a query does not) |
 
@@ -793,49 +792,29 @@ which registers and values ([tmc2209.md](tmc2209.md)).
   its late finish is a no-op.
   If the bus UART cannot be configured every request gets `Bus`.
 
-### Socket lines and `kiseki/driver/attach` (2026-11-28, PROPOSED)
+### Drivers fixed at build time; `kiseki/driver/attach` removed (2026-12-09)
 
-> Proposed replacement (2026-12-08): [driver-table-proposal.md](driver-table-proposal.md)
-> removes `kiseki/driver/attach`: the module becomes a build fact and every
-> register-bus driver is gated from boot. This section describes what is built.
+Every register-bus driver of an image is fixed when it is built: the
+build-time driver table (board file plus the printer config's socket
+modules, [driver-table-proposal.md](driver-table-proposal.md)) gives each
+motor its chip, address and transport (a soldered TMC2209 on the UART
+driver bus or on its own line, a soldered TMC5160 on SPI, a module in a
+socket: a TMC2209 on the socket's line or a TMC5160 on SPI with the line as
+chip select). `driver/info` reports the entry, `NoBus` for a motor without
+one (plain STEP/DIR: ungated, current from VREF). Every entry is gated from
+boot (below); there is no window in which a register-bus driver can be
+enabled before its setup. A job runs on the entry's transport; every job
+follows the same rules: reads at any time, writes refused while that motor
+moves and limited to the retune registers while it is enabled
+(`MotorActive`), one driver job at a time (`Busy`).
 
-A board socket with a dedicated single-wire line (board file `driver
-"socket" { comm-pin }`, BTT Octopus H723, Manta M8P V2.0) has no driver bus until the host says
-what module sits in it: the module kind is a printer-config fact, not a
-board fact. `kiseki/driver/attach { motor, kind, address }`:
-
-- refused with `Unavailable` (inert slot), `NoSuchMotor`, `BoardDriver`
-  (the board file has a driver with its own bus there), `NoBus` (no comm
-  line in this image; on the STM32 firmware since driver-table slice 2
-  also a socket the image's driver table has no module for, and a
-  `Tmc5160` on a socket whose module is a TMC2209),
-  `BadAddress` (TMC2209 > 3), `Busy` (a job for that
-  motor in flight), `MotorActive` (enabled or moving: the gate must hold
-  from attach on, so there is never an attached, unconfigured, enabled
-  motor);
-- `Ok`: `driver/info` reports the module; the motor is **gated** exactly as
-  a board driver (unconfigured until a write and `driver/configured`);
-  `driver/reg` jobs carry `DriverJob::socket` and board code runs them on
-  that socket's line;
-- the same attach again is a no-op (allowed enabled); another address
-  restarts unconfigured; RAM only (a device reset forgets it; host loss
-  does not, like the configured flags);
-- a socket job follows the board-bus rules alone (since ksk-exc3): reads
-  at any time, writes as on the board bus (refused while that motor
-  moves, retune registers only while it is enabled; `MotorActive`), one
-  driver job at a time (`Busy`). The firmware moves
-  the line with timer-paced DMA and masks no interrupts for it
-  ([tmc2209.md](tmc2209.md) "Socket lines"). Before ksk-exc3 a socket job
-  needed a quiet device (no stream, no stop group slot, no pin toggle;
-  `MotorActive` or `Busy` otherwise) and, while one was taken, stream
-  starts, group joins, trigger arms and pin toggles were refused with
-  `SocketBusy` (`EnqueueError`, `GroupError`, `PinError`); the variants
-  stay on the wire and are no longer produced. No wire change.
-
-The host attaches at bring-up for every stepper whose config names a
-`tmc2209` module on a socket with a line, then configures and verifies as
-for a soldered driver. Sockets without a module, with a `plain` module or
-without a line are never attached: ungated, current from VREF.
+Removed with driver-table slice 3 (2026-12-09; `SCHEMA_HASH` changed,
+`PROTOCOL_VERSION` unchanged): `kiseki/driver/attach` (key 0x16, not
+reassigned) and its `DriverAttach`, the attach-only `DriverError::BoardDriver`
+and `DriverError::BadAddress`, and the `SocketBusy` variants of
+`EnqueueError`, `GroupError` and `PinError` (no longer produced since
+socket lines are timed by DMA, ksk-exc3). Before, a socket's module was
+attached by the host at bring-up and the motor was ungated until then.
 
 ## Configuration gate (protocol 8, DECIDED 2026-11-27)
 
@@ -843,8 +822,9 @@ The device requires a configuration step before a motor with a driver
 register bus can be used. Motors without a driver bus (plain STEP/DIR
 drivers, `driver/info` = `NoBus`) are **not gated**.
 
-- At boot every motor with a driver bus is unconfigured (RAM only: any
-  device reset needs setup again).
+- At boot every motor with a driver bus (an entry in the image's driver
+  table: soldered drivers and socket modules alike) is unconfigured (RAM
+  only: any device reset needs setup again; host loss keeps the flags).
 - While unconfigured: `motor/enable` -> `EnableError::NotConfigured`,
   `motion/start` -> `EnqueueError::DriverUnconfigured`, `group/join` ->
   `GroupError::NotConfigured`. (Enq/end need a started stream; pin and
@@ -937,7 +917,7 @@ Design and safety argument: [thermal.md](thermal.md). Keys chosen from
   guard tripped. Latched until reset (`ClearFault` answers `None`); it
   replaces a fault latched before (that one was sent when raised). After
   it, motion, enables and heating are refused as for any fault, and PWM output
-  configuration, driver attach/register/configured, probe configuration
+  configuration, driver register/configured, probe configuration
   and streams and sensor configuration answer `Faulted`
   (`ThermalError`, `DriverError`, `EddyProbeError`, `SensorError`;
   `pwm/set` is ignored). The device stops polling, so the fault goes out
@@ -1698,7 +1678,6 @@ case incl. the 3-byte header (unit test `group_messages_are_small`):
 test `driver_messages_are_small`): `driver/reg` write 11 B, read 6 B, reply
 9 B (`Ok(u32::MAX)`) or 5 B (error); `motor/enable` 5 B, reply 10 B;
 `driver/info` reply 7 B; `driver/configured` 5 B, reply 4 B (`Ok`) or 5 B;
-`driver/attach` 6 B, reply 4 B or 5 B;
 `host/timeout` set 9 B, query 4 B, reply 9 B or 5 B;
 all at most two classic CAN frames. Device state measured on the
 host: 1,672 B device state, 48 B queue slot; thumbv6m numbers pending

@@ -204,7 +204,6 @@ struct LMotor {
     epoch: u32,
     configured: bool,
     wrote: bool,
-    attached: Option<DriverInfo>,
 }
 
 impl LMotor {
@@ -216,7 +215,6 @@ impl LMotor {
             epoch: 0,
             configured: false,
             wrote: false,
-            attached: None,
         }
     }
 }
@@ -931,11 +929,6 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                     writes = write;
                 }
             });
-        } else if *k == DriverAttachEp::REQ_ID {
-            req!(DriverAttach, |r| {
-                let res = self.driver_attach(hal, p, r);
-                self.reply(out, &hdr, DriverAttachEp::RESP_ID, &res);
-            });
         } else if *k == DriverConfiguredEp::REQ_ID {
             req!(DriverConfigured, |r| {
                 let res = self.driver_configured(hal, p, out, r);
@@ -1138,18 +1131,11 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
 
     // ------------------------------------------------------------ drivers
 
-    fn bus<H: LinkHal>(&self, hal: &H, motor: u8) -> Option<(DriverInfo, bool)> {
-        if let Some(d) = hal.driver(motor) {
-            return Some((d, false));
-        }
-        self.motors
-            .get(usize::from(motor))
-            .and_then(|m| m.attached)
-            .map(|d| (d, true))
-    }
-
+    /// The configuration gate: `motor` has a register-bus driver (an
+    /// entry in the image's driver table, fixed at build time) that is not
+    /// configured. True from boot for every entry.
     fn gated<H: LinkHal>(&self, hal: &H, motor: u8) -> bool {
-        self.bus(hal, motor).is_some()
+        hal.driver(motor).is_some()
             && self
                 .motors
                 .get(usize::from(motor))
@@ -1159,11 +1145,6 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
     fn write_pending(&self, motor: u8) -> bool {
         self.driver_job
             .is_some_and(|p| p.job.motor == motor && p.job.write.is_some())
-    }
-
-    fn motor_active(p: &LinkPort<'_, M, Q>, motor: u8) -> bool {
-        let i = usize::from(motor);
-        i < M && (Self::motor_enabled(p, i) || Self::busy(p, i))
     }
 
     fn motor_enabled(p: &LinkPort<'_, M, Q>, i: usize) -> bool {
@@ -1212,58 +1193,9 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             .motors
             .get(usize::from(motor))
             .ok_or(DriverError::NoSuchMotor)?;
-        let (mut info, _) = self.bus(hal, motor).ok_or(DriverError::NoBus)?;
+        let mut info = hal.driver(motor).ok_or(DriverError::NoBus)?;
         info.configured = m.configured;
         Ok(info)
-    }
-
-    fn driver_attach<H: LinkHal>(
-        &mut self,
-        hal: &H,
-        p: &LinkPort<'_, M, Q>,
-        r: DriverAttach,
-    ) -> ConfiguredResult {
-        if p.mw().locked_out() {
-            return Err(DriverError::Faulted);
-        }
-        if Self::unavailable(hal, r.motor) {
-            return Err(DriverError::Unavailable);
-        }
-        if usize::from(r.motor) >= M {
-            return Err(DriverError::NoSuchMotor);
-        }
-        if hal.driver(r.motor).is_some() {
-            return Err(DriverError::BoardDriver);
-        }
-        if !hal.comm_line(r.motor) || (r.kind.spi() && !hal.comm_spi(r.motor)) {
-            return Err(DriverError::NoBus);
-        }
-        if r.address > r.kind.max_address() {
-            return Err(DriverError::BadAddress);
-        }
-        if self.driver_job.is_some_and(|j| j.job.motor == r.motor) {
-            return Err(DriverError::Busy);
-        }
-        let want = DriverInfo {
-            kind: r.kind,
-            address: r.address,
-            configured: false,
-        };
-        let active = Self::motor_active(p, r.motor);
-        let m = self
-            .motors
-            .get_mut(usize::from(r.motor))
-            .ok_or(DriverError::NoSuchMotor)?;
-        if m.attached == Some(want) {
-            return Ok(());
-        }
-        if active {
-            return Err(DriverError::MotorActive);
-        }
-        m.attached = Some(want);
-        m.configured = false;
-        m.wrote = false;
-        Ok(())
     }
 
     fn driver_request<H: LinkHal>(
@@ -1277,7 +1209,6 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             return Err(DriverError::Faulted);
         }
         let driver = self.driver_info(hal, r.motor)?;
-        let socket = self.bus(hal, r.motor).is_some_and(|(_, s)| s);
         if r.reg > 0x7F {
             return Err(DriverError::BadRegister);
         }
@@ -1302,7 +1233,6 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 driver,
                 reg: r.reg,
                 write: r.write,
-                socket,
             },
             taken: false,
             retune,

@@ -165,7 +165,7 @@ run on hardware.
 | bit-exact streaming, credit, faults | 3, 4 | `docs/motion.md` |
 | print-time queue with lookahead, extruder as a motion axis | 4, 9 | `docs/host-architecture.md` |
 | cartesian and CoreXY kinematics | 4 | `kinematics.rs` |
-| TMC2209 socket lines (H7: Octopus, Manta; the H750 since ksk-on50) timed by DMA, no masked software UART: register reads during motion, homing and probing; the decoder host-tested against a simulated line and chip, the device rule in fw-core and the simulator; a soldered TMC2209 on its own line (board `comm-pin ... address=`, the Sovol Zero's Z) attached with the board's facts, end to end on the Sovol Zero simulation (hardware tests 283 to 285, 339 to 341) | 6 | `docs/tmc2209.md` "Socket lines" |
+| TMC2209 socket lines (H7: Octopus, Manta; the H750 since ksk-on50) timed by DMA, no masked software UART: register reads during motion, homing and probing; the decoder host-tested against a simulated line and chip, the device rule in fw-core and the simulator; a soldered TMC2209 on its own line (board `comm-pin ... address=`, the Sovol Zero's Z) in the image's driver table with the board's facts and gated from boot, end to end on the Sovol Zero simulation (hardware tests 283 to 285, 339 to 341) | 6 | `docs/tmc2209.md` "Socket lines" |
 | TMC5160 drivers on SPI (soldered with their own chip select, or modules in sockets whose line is the chip select) on a hardware or bit-banged (`gpio`) SPI bus: the two-datagram job with the write mirror check in fw-core, the bit-banged master host-tested against a pin-level chip model, the host's GLOBALSCALER/IRUN rule and verified setup, a simulated TMC5160 and end-to-end bring-up and failure tests (Octopus modules, the Sovol Zero simulation's soldered X/Y); no sensorless homing or retune on the TMC5160 yet (hardware tests 329 to 332) | 6 | `docs/tmc5160.md` |
 | triggered stops, local and relayed; homing; sensorless homing; the `STALLGUARD_TUNE` helper on a shared UART and on socket lines (Trident, CoreXY X and Y; hardware tests 281, 286) | 8 | `docs/triggered-stops.md` |
 | driver current and chopper changed on an enabled motor at standstill, no release (ksk-k5sd): the device accepts the retune registers on an enabled idle motor, the host writes only what differs without raising a coil current above the higher of the two; sensorless homing and `STALLGUARD_TUNE` release no motor, so Z may home sensorlessly with a SpreadCycle DIAG stepper and `current=` (ksk-cibe; hardware tests 297, 298) | 6, 8 | `docs/tmc2209.md` "Changing the drive of an enabled motor" |
@@ -233,19 +233,22 @@ run on hardware.
 
 ## In progress
 
-* **Driver table** (`docs/driver-table-proposal.md`). Slices 1 and 2 are
+* **Driver table** (`docs/driver-table-proposal.md`). Slices 1 to 3 are
   built: the `socket-modules` build option from the steppers' socket
   modules (board mode: `firmware { socket-modules }`), motors no stepper
   uses left unused in the image, the per-motor table resolved and rendered
   by build.rs, and one driver task in the STM32 firmware that runs every
   driver job on the route the table gives (any mix of UART bus, lines and
   SPI drivers builds; SPI chip selects high and module-less comm pins
-  pulled up from boot). `kiseki/driver/attach` remains, accepted only for
-  a socket the image has a module for. The Trident's Manta image has a new
-  build hash (its parked M6..M8 are hardware test 346, not run); the one
-  task is hardware tests 354 and 355, not run. `firmware { comm-pin-idle }`
-  (slice 2b) sets the idle state of module-less comm pins (hardware test
-  356, not run). Slices 3 and 4 are open.
+  pulled up from boot), every driver in the table gated from boot (socket
+  modules and the Sovol Zero's Z line included; `kiseki/driver/attach`
+  and the `SocketBusy` variants removed, `SCHEMA_HASH` changed, every image
+  must be rebuilt), the simulator building the same table from the same
+  options. The Trident's Manta image has a new build hash (its parked
+  M6..M8 are hardware test 346, not run); the one task is hardware tests
+  354 and 355, gated from boot hardware tests 357 and 358, not run.
+  `firmware { comm-pin-idle }` (slice 2b) sets the idle state of
+  module-less comm pins (hardware test 356, not run). Slice 4 is open.
 * **Precisely timed step output.** The design is
   `docs/step-timing-proposal.md`. On the STM32G0 it is an experimental
   build option ([chapter 6](06-step-output-and-drivers.md)) that has been

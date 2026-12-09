@@ -6,18 +6,21 @@
 //! file (8 driver sockets, STEP pins on 4 GPIO ports) as one device of a
 //! Trident-like printer (CoreXY, 3 Z, extruder). Test fixture only, not
 //! the Trident printer config (bean ksk-ximf). Checks that all 8 sockets
-//! come up as motors, that TMC2209 modules in sockets are attached
-//! (`kiseki/driver/attach`), configured over their own line and gated, that
-//! a socket without a configurable module stays ungated, and that the
-//! device's reduced step limit (the H723 multi-port build reports 16 steps
-//! per tick) reaches the planner.
+//! come up as motors, that the TMC2209 modules the config names are in the
+//! image's driver table (`socket-modules`), gated from boot and configured
+//! over their own line, that a socket whose module the config calls
+//! `plain` stays ungated and is never addressed, that sockets no stepper
+//! uses are inert, and that the device's reduced step limit (the H723
+//! multi-port build reports 16 steps per tick) reaches the planner.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 mod common;
 use common::*;
 use kiseki_config::Axis;
+use kiseki_machine::sim::{Reattach, SimPrinter};
 use kiseki_machine::*;
+use kiseki_proto::{DriverError, GroupError, GroupJoin, GroupJoinEp, GroupRef};
 
 const TRIDENT_LIKE: &str = r#"
 format-version 1
@@ -125,15 +128,24 @@ fn eight_socket_motors_with_the_multi_port_step_limit() {
         let d = &mut devs[0];
         assert_eq!(d.info.caps.motors, 8, "all 8 sockets are motors");
         assert_eq!(d.info.caps.max_steps_per_tick, 16);
-        // Sockets 0..4 hold attached, configured TMC2209 modules; the
-        // extruder's `plain` module (socket 5) and the empty sockets 6 and
-        // 7 have no bus (ungated, current from VREF).
+        // Sockets 0..4 hold configured TMC2209 modules (the image's
+        // table); the extruder's `plain` module (socket 5) has no bus
+        // (ungated, current from VREF); sockets 6 and 7, used by no
+        // stepper, are inert.
         for i in 0..5 {
             let info = d.client.driver_info(i).unwrap().unwrap();
             assert!(info.configured && info.address == 0, "socket {i}: {info:?}");
         }
-        for i in 5..8 {
-            assert_eq!(d.client.driver_info(i).unwrap(), None, "socket {i}");
+        assert_eq!(d.client.driver_info(5).unwrap(), None, "socket 5");
+        assert_eq!(d.info.caps.unavailable_motors, 0b1100_0000);
+        for i in 6..8 {
+            assert!(
+                matches!(
+                    d.client.driver_info(i),
+                    Err(kiseki_host::HostError::Driver(DriverError::Unavailable))
+                ),
+                "socket {i}"
+            );
         }
     });
     // Each module got its run current over its own line (IRUN 25 for
@@ -216,7 +228,8 @@ fn an_unused_socket_keeps_the_other_motor_indices() {
     m.with_devices(|devs, _| {
         let caps = devs[0].info.caps;
         assert_eq!(caps.motors, 8);
-        assert_eq!(caps.unavailable_motors, 0b0000_0100);
+        // MOTOR2 by the image's `unused-motors`, MOTOR7 used by no stepper.
+        assert_eq!(caps.unavailable_motors, 0b1000_0100);
     });
     m.home(&[Axis::X, Axis::Y, Axis::Z]).unwrap();
     // Device outputs by motor index (= board socket order), not by stepper.
@@ -252,46 +265,100 @@ fn an_unused_socket_keeps_the_other_motor_indices() {
     sim.stop();
 }
 
-/// A socket the config leaves empty can still be attached by hand (bench
-/// use): from then on it is gated; enabling before configuration is
-/// refused. Attaching an unused (inert) socket is refused.
-#[test]
-fn attached_socket_is_gated_until_configured_and_unused_attach_is_refused() {
-    let text = TRIDENT_LIKE
-        .replace("main:MOTOR5", "main:MOTOR6")
-        .replace("main:MOTOR4", "main:MOTOR5")
-        .replace("main:MOTOR3", "main:MOTOR4")
-        .replace("main:MOTOR2", "main:MOTOR3");
-    let cfg = config_text("octopus-gate", &text);
-    let mut so = sim_opts([280.0, 280.0, 5.0]);
-    so.unused_motors = vec![vec!["MOTOR2".into()]];
-    let (m, sim) = bring_up(&cfg, &so);
-    m.with_devices(|devs, _| {
-        let c = &mut devs[0].client;
-        let e = c
-            .attach_driver(2, kiseki_proto::DriverKind::Tmc2209, 0)
-            .unwrap_err();
+/// What a fresh host session sees on device 0 before any bring-up has
+/// configured the socket modules: every socket motor the image's table
+/// holds (`gated`) refuses enable and group join (`NotConfigured`); the
+/// `plain` socket (MOTOR5) enables at once (no register bus). No attach
+/// exists, so there is no ungated window.
+fn assert_gated(port: &mut Reattach, gated: &[u8]) {
+    let MachineLink::Virtual(l) = port.link() else {
+        unreachable!("a virtual link")
+    };
+    let mut c = kiseki_host::Client::new(l);
+    c.identify().unwrap();
+    for &m in gated {
+        let info = c.driver_info(m).unwrap().unwrap();
+        assert!(!info.configured, "motor {m}: {info:?}");
+        let e = c.enable_motor(m, true).unwrap_err();
         assert!(
-            matches!(
-                e,
-                kiseki_host::HostError::Driver(kiseki_proto::DriverError::Unavailable)
-            ),
-            "{e:?}"
+            matches!(e, kiseki_host::HostError::NotConfigured(n) if n == m),
+            "motor {m}: {e:?}"
         );
-        // MOTOR7: empty socket, ungated until attached.
-        assert_eq!(c.driver_info(7).unwrap(), None);
-        c.attach_driver(7, kiseki_proto::DriverKind::Tmc2209, 0)
+        let j = c
+            .request::<GroupJoinEp>(&GroupJoin {
+                group: GroupRef { group: 7, seq: 1 },
+                motors: 1 << m,
+                keepalive_ticks: 0,
+            })
             .unwrap();
-        let e = c.enable_motor(7, true).unwrap_err();
-        assert!(
-            matches!(e, kiseki_host::HostError::NotConfigured(7)),
-            "{e:?}"
-        );
-        // Configure it like bring-up does; then it enables.
-        kiseki_host::tmc2209::setup(c, 7, &kiseki_host::tmc2209::Settings::new(0.11, 0.5)).unwrap();
-        assert!(c.enable_motor(7, true).unwrap().enabled);
-        c.enable_motor(7, false).unwrap();
-    });
+        assert_eq!(j, Err(GroupError::NotConfigured), "motor {m}");
+    }
+    assert!(c.enable_motor(5, true).unwrap().enabled, "plain socket");
+    c.enable_motor(5, false).unwrap();
+}
+
+/// The socket modules are gated from boot (driver table slice 3; was
+/// ksk-pukh's concern): before any setup a fresh session cannot enable
+/// them; a module that does not answer fails bring-up and its motor stays
+/// gated; after the host is lost the device releases every driver and
+/// keeps the configured flags (RAM), and a new host's bring-up sets every
+/// module up again.
+#[test]
+fn socket_modules_are_gated_from_boot_and_after_a_failed_setup() {
+    let cfg = config_text("octopus-gated-from-boot", TRIDENT_LIKE);
+    let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([280.0, 280.0, 5.0])).unwrap();
+    let mut ports: Vec<Reattach> = links
+        .into_iter()
+        .map(|l| Reattach::new(l).expect("a virtual link"))
+        .collect();
+    assert_gated(&mut ports[0], &[0, 1, 2, 3, 4]);
+    assert!(
+        sim.device(0).outputs().ever_enabled[..5].iter().all(|e| !e),
+        "a socket motor was energised before its setup"
+    );
+    // MOTOR3's module does not answer: bring-up fails, MOTOR3 stays gated.
+    sim.device(0).tmc().lock().unwrap().chips[3].fault = kiseki_sim::TmcFault::Unpowered;
+    let links: Vec<MachineLink> = ports.iter_mut().map(Reattach::link).collect();
+    let e = match Machine::start(cfg.clone(), links, MachineOptions::default()) {
+        Ok(_) => panic!("bring-up accepted a silent module"),
+        Err(e) => e.to_string(),
+    };
+    assert!(e.contains("socket MOTOR3"), "{e}");
+    assert_gated(&mut ports[0], &[3]);
+    assert!(
+        !sim.device(0).outputs().ever_enabled[3],
+        "MOTOR3 energised after its failed setup"
+    );
+    // Fitted again: bring-up passes and enables; then the host dies.
+    sim.device(0).tmc().lock().unwrap().chips[3].fault = kiseki_sim::TmcFault::None;
+    let links: Vec<MachineLink> = ports.iter_mut().map(Reattach::link).collect();
+    let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    assert!(sim.device(0).outputs().enabled[..5].iter().all(|e| *e));
+    for p in &ports {
+        p.sever();
+    }
+    let clk = sim.clock().clone();
+    let _ = clk.spawn_daemon("dead-host-drop", move || drop(m));
+    // The device's host-loss timeout (default 5 s) releases every driver;
+    // the configured flags stay.
+    clk.sleep(std::time::Duration::from_secs(7));
+    assert!(sim.device(0).outputs().enabled.iter().all(|e| !e));
+    {
+        let MachineLink::Virtual(l) = ports[0].link() else {
+            unreachable!()
+        };
+        let mut c = kiseki_host::Client::new(l);
+        c.identify().unwrap();
+        for i in 0..5 {
+            assert!(c.driver_info(i).unwrap().unwrap().configured, "motor {i}");
+        }
+    }
+    // A new host sets every module up again and runs.
+    let links: Vec<MachineLink> = ports.iter_mut().map(Reattach::link).collect();
+    let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    assert_eq!(m.state(), State::Ready);
     drop(m);
     sim.stop();
 }

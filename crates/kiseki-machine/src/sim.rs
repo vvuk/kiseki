@@ -70,8 +70,10 @@ pub struct SimOptions {
     /// Report this board hash instead of the board file's (per device).
     pub board_hash: Vec<Option<u64>>,
     /// Motors each device's image leaves unused (inert slots, as built with
-    /// `unused-motors`), as board stepper names, per device
-    /// (missing entries: none).
+    /// `unused-motors`), as board stepper names, per device (missing
+    /// entries: none), on top of those the config leaves unused (its
+    /// `firmware { unused-motors }` and the motors no stepper uses, as
+    /// `cargo build-fw` derives them).
     pub unused_motors: Vec<Vec<String>>,
     /// The device id each simulated device reports instead of the config's
     /// (per device; missing or `None`: the config's), as a board that still
@@ -331,6 +333,62 @@ impl EndstopWiring {
             }
         }
     }
+}
+
+/// Device `index`'s image as `cargo build-fw` builds it from the config:
+/// its socket modules (the `socket-modules` option) and its unused motors
+/// (the `unused-motors` option: the `firmware` node's list and, outside
+/// board mode, every motor no stepper uses), plus the test's
+/// [`SimOptions::unused_motors`].
+fn image_drivers(
+    view: &kiseki_config::FirmwareView,
+    index: usize,
+    d: &kiseki_config::DeviceConfig,
+    opts: &SimOptions,
+) -> Result<(Vec<kiseki_board::build_options::SocketModule>, Vec<String>), String> {
+    let mut modules: Vec<_> = view
+        .socket_modules
+        .iter()
+        .filter(|m| m.device == index)
+        .map(|m| kiseki_board::build_options::SocketModule {
+            motor: m.socket.clone(),
+            kind: m.kind,
+            address: m.address,
+        })
+        .collect();
+    modules.sort_by_key(|m| d.board.motor_index(&m.motor));
+    let written: Vec<String> = d
+        .firmware
+        .unused_motors
+        .as_ref()
+        .map(|s| s.value.clone())
+        .unwrap_or_default();
+    let extra = opts.unused_motors.get(index).cloned().unwrap_or_default();
+    let mut unused = Vec::new();
+    for (i, (r, _)) in d.board.steppers().enumerate() {
+        let free = !view.board_mode
+            && !view
+                .motors_used
+                .iter()
+                .any(|&(di, m)| di == index && usize::from(m) == i);
+        if free || written.contains(&r.name) || extra.contains(&r.name) {
+            unused.push(r.name.clone());
+        }
+    }
+    if let Some(name) = written
+        .iter()
+        .chain(&extra)
+        .find(|n| d.board.motor_index(n).is_none())
+    {
+        return Err(format!(
+            "unused motor `{name}`: no such stepper on board {}",
+            d.board.id
+        ));
+    }
+    // The test's unused motors stand for an image built from another
+    // config: it has no module there.
+    modules.retain(|m| !extra.contains(&m.motor));
+    Ok((modules, unused))
 }
 
 /// The device id a simulated device reports: the config's `id=`, else
@@ -613,25 +671,20 @@ impl SimPrinter {
         let mut on_bus: Vec<(usize, &str, String)> = Vec::new();
         // Per device, the id its simulated image reports (its USB serial).
         let mut reported_ids: Vec<String> = Vec::new();
+        // The images' driver tables and inert motors, from the same view
+        // `cargo build-fw` derives the build options from.
+        let view = cfg.firmware_view();
         for (i, d) in cfg.devices.iter().enumerate() {
             let resolved = d.board.resolve(&d.choices)?;
-            let mut res = SimResources::from_device(&resolved)?;
+            let (modules, unused) = image_drivers(&view, i, d, opts)?;
+            let unused: Vec<&str> = unused.iter().map(String::as_str).collect();
+            let mut res = SimResources::from_device(&resolved, &modules, &unused)
+                .map_err(|e| format!("device `{}`: {e}", d.name))?;
             // The hash the config implies, as the image `cargo build-fw`
             // builds for this device reports it.
             res.board_hash = cfg.expected_build(i).hash;
             if let Some(Some(h)) = opts.board_hash.get(i) {
                 res.board_hash = *h;
-            }
-            for name in opts.unused_motors.get(i).into_iter().flatten() {
-                let m = d.board.motor_index(name).ok_or_else(|| {
-                    format!(
-                        "unused motor `{name}`: no such stepper on board {}",
-                        d.board.id
-                    )
-                })?;
-                if m < 8 {
-                    res.unavailable_motors |= 1 << m;
-                }
             }
             let pick = |v: &[f64], dflt: f64| {
                 if v.is_empty() { dflt } else { v[i % v.len()] }
@@ -1583,4 +1636,137 @@ impl Reattach {
             *g = None;
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The simulator's image ([`image_drivers`]) has the socket modules and
+    /// unused motors `cargo build-fw` derives for every device of the
+    /// repo's configs whose options derive (the firmware view's
+    /// `socket-modules` and `unused-motors`).
+    #[test]
+    fn image_drivers_are_the_derived_build_options() {
+        use kiseki_board::build_options::{OptionKey, parse_socket_modules};
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let o = kiseki_config::LoadOptions {
+            board_dirs: vec![root.join("configs/sim"), root.join("configs/boards")],
+            include_dirs: Vec::new(),
+        };
+        let mut files = Vec::new();
+        for dir in ["configs/printers", "configs/machines", "configs/sim"] {
+            for e in std::fs::read_dir(root.join(dir)).unwrap() {
+                let p = e.unwrap().path();
+                let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                if name.ends_with(".kdl") && !name.ends_with(".board.kdl") {
+                    files.push(p);
+                }
+            }
+        }
+        // No repo config has a TMC5160 socket module: an Octopus with two
+        // (and a TMC2209 module) is a case of its own.
+        let dir = std::env::temp_dir().join(format!("kiseki-image-drivers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let octopus = dir.join("octopus.kdl");
+        std::fs::write(&octopus, OCTOPUS_TMC5160).unwrap();
+        files.push(octopus);
+        let mut n = 0;
+        let mut spi_modules = 0;
+        for p in &files {
+            let cfg = PrinterConfig::load(p, &o).unwrap();
+            let view = cfg.firmware_view();
+            for (i, d) in cfg.devices.iter().enumerate() {
+                let Ok(derived) = kiseki_config::firmware_options::derive(&view, i) else {
+                    continue;
+                };
+                let get = |k: OptionKey| {
+                    derived
+                        .options
+                        .iter()
+                        .find(|(o, _, _)| *o == k)
+                        .map(|(_, v, _)| v.clone())
+                        .unwrap_or_default()
+                };
+                let modules = parse_socket_modules(&get(OptionKey::SocketModules)).unwrap();
+                let unused: Vec<String> = get(OptionKey::UnusedMotors)
+                    .split(',')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                spi_modules += modules
+                    .iter()
+                    .filter(|m| m.kind == kiseki_board::build_options::SocketModuleKind::Tmc5160)
+                    .count();
+                let got = image_drivers(&view, i, d, &SimOptions::default()).unwrap();
+                assert_eq!(
+                    got,
+                    (modules, unused),
+                    "{} device `{}`",
+                    p.display(),
+                    d.name
+                );
+                n += 1;
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(n >= 7, "{n} devices");
+        assert_eq!(spi_modules, 2, "the Octopus's TMC5160 modules were checked");
+    }
+
+    /// An Octopus with two TMC5160 socket modules on SPI1 and a TMC2209
+    /// module (the e2e tests' `tmc5160.rs` printer).
+    const OCTOPUS_TMC5160: &str = r#"
+format-version 1
+device "main" board="btt-octopus-v1.1-h723" {
+    link "usb" id="image-drivers"
+}
+spi-bus "drivers" from="main:SPI1"
+kinematics "corexy" {
+    max-velocity 300
+    max-accel 3000
+    a "belt-a"
+    b "belt-b"
+    z "z0"
+}
+stepper "belt-a" motor="main:MOTOR0" {
+    rotation-distance 40
+    microsteps 16
+    driver "tmc5160" sense-ohm=0.075 bus="drivers"
+    run-current 1.5
+}
+stepper "belt-b" motor="main:MOTOR1" {
+    rotation-distance 40
+    microsteps 16
+    driver "tmc5160" sense-ohm=0.075 bus="drivers"
+    run-current 1.5
+    driver-mode "spreadcycle"
+}
+stepper "z0" motor="main:MOTOR2" {
+    rotation-distance 8
+    microsteps 16
+    driver "tmc2209" sense-ohm=0.11
+    run-current 0.8
+}
+axis "x" {
+    position-min 0
+    position-max 300
+    endstop "main:DIAG4" trigger="low"
+    homing { direction "max"; speed 60; second-speed 10; retract 5; }
+}
+axis "y" {
+    position-min 0
+    position-max 300
+    endstop "main:DIAG5" trigger="low"
+    homing { direction "max"; speed 60; second-speed 10; retract 5; }
+}
+axis "z" {
+    position-min 0
+    position-max 250
+    max-velocity 15
+    max-accel 200
+    endstop "main:DIAG6" trigger="low"
+    homing { direction "min"; position 0; speed 8; second-speed 2; retract 3; }
+}
+"#;
 }

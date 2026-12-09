@@ -25,7 +25,7 @@ use kiseki_fw_core::{
     Clock, Config, DeviceIdentity, Outbox, OutboxFull, Pins, Sensors, StepOutput, Thermal,
 };
 use kiseki_link::BlockingLink;
-use kiseki_proto::{DriverInfo, DriverKind, InputPull, LinkKind, Tick};
+use kiseki_proto::{DriverInfo, InputPull, LinkKind, Tick};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -129,13 +129,46 @@ pub fn firmware_burst_motion_tick_ticks(
 /// Digital inputs (trigger sources) of the default simulated device.
 pub const SIM_INPUTS: usize = 2;
 
-/// What a simulated device has: its motors (each with or without a
-/// TMC2209 on a driver bus), inputs, pins and the board hash it reports.
+/// One entry of a simulated image's driver table: the register-bus driver
+/// of a motor, as the firmware's build-time table holds it
+/// (`docs/driver-table-proposal.md` section 2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SimDriver {
+    /// The chip.
+    pub kind: kiseki_proto::DriverKind,
+    /// Its address (TMC2209 0..=3; 0 for an SPI chip).
+    pub address: u8,
+    /// How it is reached (never [`Route::None`] in an entry).
+    pub route: Route,
+    /// The simulated UART bus number of a [`Route::Uart`] entry (the
+    /// board bus's position among the board's buses); unused otherwise.
+    pub bus: u8,
+}
+
+pub use kiseki_fw_support::driver_route::Route;
+pub use kiseki_proto::DriverKind;
+
+impl SimDriver {
+    /// A TMC2209 at `address` on UART driver bus `bus`.
+    pub const fn uart(bus: u8, address: u8) -> Self {
+        Self {
+            kind: kiseki_proto::DriverKind::Tmc2209,
+            address,
+            route: Route::Uart,
+            bus,
+        }
+    }
+}
+
+/// What a simulated device has: its motors with the image's driver table,
+/// the simulated driver chips, inputs, pins and the board hash it reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SimResources {
-    /// Per motor: `Some((bus, address))` of its TMC2209, or `None` for a
-    /// plain STEP/DIR driver (no register bus, not gated).
-    pub motors: Vec<Option<(u8, u8)>>,
+    /// Per motor (the motor count): the image's driver table entry, or
+    /// `None` for a plain STEP/DIR driver (no register bus, not gated).
+    /// Fixed for the life of the device, as a firmware image's: every
+    /// entry is gated from boot until configured.
+    pub motors: Vec<Option<SimDriver>>,
     /// Digital trigger inputs (the device's input table).
     pub inputs: usize,
     /// Pull resistor fitted on the board per input (missing entries: none);
@@ -148,27 +181,21 @@ pub struct SimResources {
     /// Motors that keep their index but are not driven (bit i = motor i):
     /// a firmware image built with `unused-motors`.
     pub unavailable_motors: u8,
-    /// Motors whose socket has a dedicated driver line (bit i = motor i;
-    /// board `driver "socket" { comm-pin }`). Each such socket holds a
-    /// simulated TMC2209 module at address 0 on its own line (bus
-    /// [`socket_bus`]`(i)`), reachable once the host attaches it; tests
-    /// change its address or fault through [`SimHooks::tmc`]. A soldered
+    /// The simulated hardware, not the image: per motor (index < 8), the
+    /// address of the TMC2209 on the motor's own line (bus
+    /// [`socket_bus`]`(i)`), if one is fitted. Every socket with a line
+    /// (board `driver "socket" { comm-pin }`) holds one, at the address
+    /// of its table entry or else 0 (a module the config calls `plain`
+    /// or leaves out is simulated too, never addressed); a soldered
     /// TMC2209 on its own line (board `driver "tmc2209" { comm-pin
-    /// address= }`) is a line too, its chip at the board's address
-    /// ([`SimResources::line_addresses`]).
-    pub comm_lines: u8,
-    /// Per motor (index < 8): the address of the simulated TMC2209 on its
-    /// line ([`SimResources::comm_lines`]): 0 for a socket's module, the
-    /// board's `address=` for a soldered line driver.
-    pub line_addresses: [u8; 8],
-    /// Motors with a soldered TMC5160 on SPI (bit i = motor i; board
-    /// `driver "tmc5160" { spi-bus cs= }`): `DriverInfo { Tmc5160, 0 }`,
-    /// a [`SimTmc5160`] each.
-    pub spi_drivers: u8,
-    /// Sockets with a line whose board names an SPI bus (bit i = motor
-    /// i): a TMC5160 module can be attached there; each gets a
-    /// [`SimTmc5160`] (reached once attached as `Tmc5160`).
-    pub comm_spi: u8,
+    /// address= }`) sits at the board's address. Tests change an address
+    /// or fault a chip through [`SimHooks::tmc`].
+    pub line_chips: [Option<u8>; 8],
+    /// The simulated hardware: motors with a TMC5160 fitted (bit i = motor
+    /// i): a soldered one on SPI (board `driver "tmc5160" { spi-bus cs= }`)
+    /// or a socket with a line whose board names an SPI bus. Each gets a
+    /// [`SimTmc5160`], reached when the table routes the motor to SPI.
+    pub spi_chips: u8,
 }
 
 /// The simulated bus number of motor `motor`'s socket line.
@@ -181,65 +208,114 @@ impl Default for SimResources {
     /// 4 pins, board hash 0.
     fn default() -> Self {
         Self {
-            motors: (0..SIM_MOTORS as u8).map(|m| Some((0, m))).collect(),
+            motors: Self::uart_motors(SIM_MOTORS),
             inputs: SIM_INPUTS,
             external_pulls: Vec::new(),
             pins: 4,
             board_hash: 0,
             unavailable_motors: 0,
-            comm_lines: 0,
-            line_addresses: [0; 8],
-            spi_drivers: 0,
-            comm_spi: 0,
+            line_chips: [None; 8],
+            spi_chips: 0,
         }
     }
 }
 
 impl SimResources {
-    /// The resources a firmware image built from `board` exposes: motor i
-    /// = i-th `stepper` (with its TMC2209 if the board has it on a
-    /// `uart-bus`, bus number = that bus's position among the board's
-    /// buses), inputs = the input table with the board's first link, no
-    /// toggle pins (the firmware keeps `led`s for its status patterns and
-    /// exposes only build-time spare pins, which a board file does not
-    /// name), and the board hash. Errors when the board has more than
-    /// [`MAX_SIM_MOTORS`] steppers.
-    pub fn from_board(board: &kiseki_board::Board) -> Result<Self, String> {
-        let d = board.resolve(&kiseki_board::DeviceChoices::default())?;
-        Self::from_device(&d)
+    /// `n` motors, each with a TMC2209 at address = motor on UART bus 0.
+    pub fn uart_motors(n: usize) -> Vec<Option<SimDriver>> {
+        (0..n).map(|m| Some(SimDriver::uart(0, m as u8))).collect()
     }
 
-    /// As [`SimResources::from_board`], for a board resolved with a
-    /// device instance's choices (the input table depends on the link).
-    pub fn from_device(device: &kiseki_board::Device<'_>) -> Result<Self, String> {
+    /// The resources a firmware image built from `board` with no socket
+    /// modules exposes: [`SimResources::from_device`] with the default
+    /// device choices.
+    pub fn from_board(board: &kiseki_board::Board) -> Result<Self, String> {
+        let d = board.resolve(&kiseki_board::DeviceChoices::default())?;
+        Self::from_device(&d, &[], &[])
+    }
+
+    /// The resources a firmware image built for `device` exposes: motor i =
+    /// i-th `stepper`; the driver table from the board's soldered drivers
+    /// plus `modules` (the `socket-modules` build option), with the motors
+    /// in `unused` (the `unused-motors` build option, board stepper names)
+    /// inert and without an entry, as the firmware's resolver
+    /// (`kiseki_fw_support::tables::driver_table`) builds them; inputs =
+    /// the input table with the device's link, no toggle pins (the firmware
+    /// keeps `led`s for its status patterns and exposes only build-time
+    /// spare pins, which a board file does not name), and the board hash.
+    ///
+    /// Refused as by the firmware's resolver: a module on a motor that is
+    /// no board stepper, on a soldered driver or no socket, on a socket
+    /// without a line, on an unused motor, a `tmc5160` module on a socket
+    /// whose board names no SPI bus, modules out of board motor order, a
+    /// TMC2209 address above 3. Not checked here: the chip-family rules
+    /// (lines on the STM32H7 only, a UART bus on the STM32G0 only) and
+    /// the image's SPI bus selection, which simulated boards need not
+    /// follow (a config's real boards are checked by `cargo build-fw`;
+    /// `kiseki-fwbuild` tests that both tables agree on the repo's configs).
+    /// Errors also when the board has more than [`MAX_SIM_MOTORS`]
+    /// steppers.
+    pub fn from_device(
+        device: &kiseki_board::Device<'_>,
+        modules: &[kiseki_board::build_options::SocketModule],
+        unused: &[&str],
+    ) -> Result<Self, String> {
         let board = device.board;
         let table: Vec<_> = device
             .input_table()
             .into_iter()
             .take(kiseki_board::MAX_INPUTS)
             .collect();
-        use kiseki_board::model::DriverKind;
-        let motors: Vec<Option<(u8, u8)>> = board
-            .steppers()
-            .map(|(_, s)| {
-                let d = s.driver.as_ref()?;
-                let u = d.uart.as_ref()?;
-                (d.kind == DriverKind::Tmc2209).then_some(())?;
-                let bus = board
-                    .buses
-                    .iter()
-                    .position(|b| b.name == u.bus)
-                    .unwrap_or(0) as u8;
-                Some((bus, u.address))
-            })
-            .collect();
+        let steppers: Vec<_> = board.steppers().collect();
         // 0 steppers: an eddy-probe-only device (BTT Eddy USB, ksk-aqh1).
-        if motors.len() > MAX_SIM_MOTORS {
+        if steppers.len() > MAX_SIM_MOTORS {
             return Err(format!(
                 "board {} has {} steppers; the simulator takes 0..={MAX_SIM_MOTORS}",
                 board.id,
-                motors.len()
+                steppers.len()
             ));
+        }
+        let mut unavailable_motors = 0u8;
+        let mut is_unused = vec![false; steppers.len()];
+        for name in unused {
+            let i = board.motor_index(name).ok_or_else(|| {
+                format!(
+                    "unused motor `{name}`: no such stepper on board {}",
+                    board.id
+                )
+            })?;
+            if let Some(u) = is_unused.get_mut(usize::from(i)) {
+                *u = true;
+            }
+            if i < 8 {
+                unavailable_motors |= 1 << i;
+            }
+        }
+        let motors = sim_driver_table(board, &steppers, modules, &is_unused)?;
+        use kiseki_board::model::DriverKind;
+        let mut line_chips = [None; 8];
+        let mut spi_chips = 0u8;
+        for (i, (_, s)) in steppers.iter().enumerate().take(8) {
+            let Some(d) = s.driver.as_ref() else {
+                continue;
+            };
+            let entry = motors.get(i).copied().flatten();
+            match d.kind {
+                DriverKind::Socket if d.comm_pin.is_some() => {
+                    let at = entry
+                        .filter(|e| e.route == Route::Line)
+                        .map_or(0, |e| e.address);
+                    line_chips[i] = Some(at);
+                    if d.spi.is_some() {
+                        spi_chips |= 1 << i;
+                    }
+                }
+                DriverKind::Tmc2209 if d.comm_pin.is_some() => {
+                    line_chips[i] = Some(d.comm_address.unwrap_or(0));
+                }
+                DriverKind::Tmc5160 if d.spi.is_some() => spi_chips |= 1 << i,
+                _ => {}
+            }
         }
         Ok(Self {
             motors,
@@ -247,34 +323,129 @@ impl SimResources {
             external_pulls: table.iter().map(|s| s.external_pull).collect(),
             pins: 0,
             board_hash: device.build_hash(),
-            unavailable_motors: 0,
-            comm_lines: bits(board, |d| {
-                matches!(d.kind, DriverKind::Socket | DriverKind::Tmc2209) && d.comm_pin.is_some()
-            }),
-            line_addresses: {
-                let mut a = [0u8; 8];
-                for (i, (_, s)) in board.steppers().enumerate().take(8) {
-                    if let Some(addr) = s.driver.as_ref().and_then(|d| d.comm_address) {
-                        a[i] = addr;
-                    }
-                }
-                a
-            },
-            spi_drivers: bits(board, |d| d.kind == DriverKind::Tmc5160 && d.spi.is_some()),
-            comm_spi: bits(board, |d| {
-                d.kind == DriverKind::Socket && d.comm_pin.is_some() && d.spi.is_some()
-            }),
+            unavailable_motors,
+            line_chips,
+            spi_chips,
         })
     }
 }
 
-/// Bit i set for the i-th stepper (i < 8) whose driver passes `f`.
-fn bits(board: &kiseki_board::Board, f: impl Fn(&kiseki_board::model::Driver) -> bool) -> u8 {
-    board
-        .steppers()
+/// The simulated image's driver table ([`SimResources::from_device`]):
+/// per board stepper, the entry the firmware's resolver gives it.
+fn sim_driver_table(
+    board: &kiseki_board::Board,
+    steppers: &[(
+        &kiseki_board::model::Resource,
+        &kiseki_board::model::Stepper,
+    )],
+    modules: &[kiseki_board::build_options::SocketModule],
+    unused: &[bool],
+) -> Result<Vec<Option<SimDriver>>, String> {
+    use kiseki_board::build_options::SocketModuleKind;
+    use kiseki_board::model::DriverKind;
+    use kiseki_proto::DriverKind as Chip;
+    let mut by_motor: Vec<Option<&kiseki_board::build_options::SocketModule>> =
+        vec![None; steppers.len()];
+    let mut last: Option<usize> = None;
+    for m in modules {
+        let what = format!("socket module `{}`", m.render());
+        let i = steppers
+            .iter()
+            .position(|(r, _)| r.name == m.motor)
+            .ok_or_else(|| format!("{what}: no stepper `{}` on board {}", m.motor, board.id))?;
+        if last.is_some_and(|l| l >= i) {
+            return Err(format!(
+                "{what}: the modules are listed in board motor order, each motor once"
+            ));
+        }
+        last = Some(i);
+        let sock = match steppers[i].1.driver.as_ref() {
+            Some(d) if d.kind == DriverKind::Socket => d,
+            Some(_) => {
+                return Err(format!(
+                    "{what}: stepper `{}` has a soldered driver",
+                    m.motor
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "{what}: stepper `{}` has no driver socket",
+                    m.motor
+                ));
+            }
+        };
+        if sock.comm_pin.is_none() {
+            return Err(format!(
+                "{what}: socket `{}` has no line (`comm-pin`)",
+                m.motor
+            ));
+        }
+        if unused.get(i).copied().unwrap_or(false) {
+            return Err(format!(
+                "{what}: motor `{}` is left unused (`unused-motors`)",
+                m.motor
+            ));
+        }
+        match m.kind {
+            SocketModuleKind::Tmc2209 if m.address > 3 => {
+                return Err(format!("{what}: TMC2209 address {} above 3", m.address));
+            }
+            SocketModuleKind::Tmc5160 if sock.spi.is_none() => {
+                return Err(format!("{what}: socket `{}` names no SPI bus", m.motor));
+            }
+            _ => {}
+        }
+        by_motor[i] = Some(m);
+    }
+    steppers
+        .iter()
         .enumerate()
-        .filter(|(i, (_, s))| *i < 8 && s.driver.as_ref().is_some_and(&f))
-        .fold(0u8, |a, (i, _)| a | (1 << i))
+        .map(|(i, (r, s))| {
+            if unused.get(i).copied().unwrap_or(false) {
+                return Ok(None);
+            }
+            let drv = s.driver.as_ref();
+            let entry = match (by_motor[i], drv) {
+                (Some(m), _) => Some(match m.kind {
+                    SocketModuleKind::Tmc2209 => (Chip::Tmc2209, m.address, Route::Line, 0),
+                    SocketModuleKind::Tmc5160 => (Chip::Tmc5160, 0, Route::Spi, 0),
+                }),
+                (None, Some(d)) if d.kind == DriverKind::Tmc2209 => match (&d.uart, &d.comm_pin) {
+                    (Some(u), _) => {
+                        let bus = board
+                            .buses
+                            .iter()
+                            .position(|b| b.name == u.bus)
+                            .unwrap_or(0);
+                        Some((Chip::Tmc2209, u.address, Route::Uart, bus as u8))
+                    }
+                    (None, Some(_)) => {
+                        Some((Chip::Tmc2209, d.comm_address.unwrap_or(0), Route::Line, 0))
+                    }
+                    (None, None) => None,
+                },
+                (None, Some(d)) if d.kind == DriverKind::Tmc5160 && d.spi.is_some() => {
+                    Some((Chip::Tmc5160, 0, Route::Spi, 0))
+                }
+                _ => None,
+            };
+            let Some((kind, address, route, bus)) = entry else {
+                return Ok(None);
+            };
+            if kind == Chip::Tmc2209 && address > 3 {
+                return Err(format!(
+                    "stepper `{}`: TMC2209 address {address} above 3",
+                    r.name
+                ));
+            }
+            Ok(Some(SimDriver {
+                kind,
+                address,
+                route,
+                bus,
+            }))
+        })
+        .collect()
 }
 
 /// Simulator configuration.
@@ -1232,30 +1403,15 @@ impl StepOutput for SimHal {
     fn motor_available(&self, motor: u8) -> bool {
         motor >= 8 || self.resources.unavailable_motors & (1 << motor) == 0
     }
-    /// Per [`SimResources::comm_lines`].
-    fn comm_line(&self, motor: u8) -> bool {
-        !self.bench && motor < 8 && self.resources.comm_lines & (1 << motor) != 0
-    }
-    /// Per [`SimResources::comm_spi`].
-    fn comm_spi(&self, motor: u8) -> bool {
-        !self.bench && motor < 8 && self.resources.comm_spi & (1 << motor) != 0
-    }
-    /// Per [`SimResources::motors`] and [`SimResources::spi_drivers`].
+    /// The driver table ([`SimResources::motors`]); none on a bench image.
     fn driver(&self, motor: u8) -> Option<DriverInfo> {
         if self.bench {
             return None;
         }
-        if motor < 8 && self.resources.spi_drivers & (1 << motor) != 0 {
-            return Some(DriverInfo {
-                kind: DriverKind::Tmc5160,
-                address: 0,
-                configured: false,
-            });
-        }
-        let (_, address) = (*self.resources.motors.get(usize::from(motor))?)?;
+        let e = (*self.resources.motors.get(usize::from(motor))?)?;
         Some(DriverInfo {
-            kind: DriverKind::Tmc2209,
-            address,
+            kind: e.kind,
+            address: e.address,
             configured: false,
         })
     }
@@ -1599,18 +1755,27 @@ fn new_eddy_probe(cfg: &SimConfig) -> Arc<Mutex<SimEddyProbe>> {
 }
 
 fn new_tmc(r: &SimResources) -> Arc<Mutex<SimTmcBus>> {
-    let mut b = SimTmcBus::for_motors(&r.motors);
-    // A module at address 0 in every socket with a line; a soldered line
-    // driver at its board address.
+    // A TMC2209 per UART bus entry, at its bus and address.
+    let uart: Vec<Option<(u8, u8)>> = r
+        .motors
+        .iter()
+        .map(|m| {
+            m.filter(|e| e.route == Route::Uart)
+                .map(|e| (e.bus, e.address))
+        })
+        .collect();
+    let mut b = SimTmcBus::for_motors(&uart);
+    // A chip on every motor's own line (a socket's module, a soldered line
+    // driver), at its address.
     for (i, c) in b.chips.iter_mut().enumerate().take(8) {
-        if r.comm_lines & (1 << i) != 0 {
+        if let Some(address) = r.line_chips[i] {
             c.bus = socket_bus(i as u8);
-            c.address = r.line_addresses[i];
+            c.address = address;
         }
     }
     // A TMC5160 per soldered SPI driver and per socket with an SPI bus.
     b.spi = (0..r.motors.len())
-        .map(|i| (i < 8 && (r.spi_drivers | r.comm_spi) & (1 << i) != 0).then(SimTmc5160::new))
+        .map(|i| (i < 8 && r.spi_chips & (1 << i) != 0).then(SimTmc5160::new))
         .collect();
     Arc::new(Mutex::new(b))
 }
@@ -1991,27 +2156,38 @@ impl<const M: usize> Core for CoreN<M> {
                 }
             }
         }
-        // The driver bus runs outside `handle`, as on hardware; socket
-        // jobs are taken the same way.
+        // The driver task runs outside `handle`, as on hardware: one job
+        // at a time, on the transport the table's route names (the
+        // firmware's `job_route`).
         if let Some(job) = l.take_driver_job() {
-            let bus = if job.socket {
-                socket_bus(job.motor)
-            } else {
-                self.cfg
-                    .resources
-                    .motors
-                    .get(usize::from(job.motor))
-                    .copied()
-                    .flatten()
-                    .map_or(0, |(b, _)| b)
-            };
-            let r = match hooks.tmc.lock() {
-                Ok(mut b) if job.driver.kind.spi() => match b.spi.get_mut(usize::from(job.motor)) {
+            let m = usize::from(job.motor);
+            let entry = self.cfg.resources.motors.get(m).copied().flatten();
+            let routes: Vec<Route> = self
+                .cfg
+                .resources
+                .motors
+                .iter()
+                .map(|e| e.map_or(Route::None, |e| e.route))
+                .collect();
+            let route = kiseki_fw_support::driver_route::job_route(
+                &routes,
+                job.motor,
+                job.driver.kind.spi(),
+            );
+            let r = match (hooks.tmc.lock(), route) {
+                (Err(_), _) => Err(kiseki_proto::DriverError::Bus),
+                (Ok(mut b), Some(Route::Spi)) => match b.spi.get_mut(m) {
                     Some(Some(c)) => c.job(job.spi_op()),
-                    _ => Err(kiseki_proto::DriverError::NoBus),
+                    _ => Err(kiseki_proto::DriverError::NoReply),
                 },
-                Ok(mut b) => b.transact_on(bus, job.driver.address, job.op()),
-                Err(_) => Err(kiseki_proto::DriverError::Bus),
+                (Ok(mut b), Some(Route::Uart)) => {
+                    let bus = entry.map_or(0, |e| e.bus);
+                    b.transact_on(bus, job.driver.address, job.op())
+                }
+                (Ok(mut b), Some(Route::Line)) => {
+                    b.transact_on(socket_bus(job.motor), job.driver.address, job.op())
+                }
+                (Ok(_), Some(Route::None) | None) => Err(kiseki_proto::DriverError::NoBus),
             };
             l.finish_driver_job(hal, r, out);
         }

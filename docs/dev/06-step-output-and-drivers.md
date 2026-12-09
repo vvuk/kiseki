@@ -171,10 +171,11 @@ Three kinds of bus exist:
 | SPI (TMC5160), one chip select per driver: a soldered `cs=` or a socket module's comm pin, push-pull high from boot | Octopus and Manta sockets with a `tmc5160` module, Sovol Zero main board X/Y; only when the config declares the bus | `driver_spi.rs`, `kiseki_fw_support::soft_spi` ([tmc5160.md](../tmc5160.md)) |
 
 A socket's module is a build fact (the image's driver table, from the
-printer config's `socket-modules`; `docs/driver-table-proposal.md`), but
-until slice 3 of that proposal the host still attaches it at bring-up
-(`kiseki/driver/attach`, refused `NoBus` for a socket the image has no
-module for), and the motor is gated from the attach. The comm pin of a
+printer config's `socket-modules`; `docs/driver-table-proposal.md`): like
+a soldered driver, its motor is gated from boot until configured, and
+bring-up sets up every driver alike (there is no attach). A module fitted
+where the config says `plain` or nothing has no entry: never addressed,
+ungated, current from VREF. The comm pin of a
 socket without a module is an input with pull-up from boot. Nothing is masked and nothing runs in an
 interrupt for the line (two timer starts excepted), so a socket job follows
 the board-bus rules: reads at any time (during motion, homing, probing),

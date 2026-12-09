@@ -96,7 +96,6 @@ impl SchemaFile {
                 ep::<DriverInfoEp>(),
                 ep::<DriverRegEp>(),
                 ep::<DriverConfiguredEp>(),
-                ep::<DriverAttachEp>(),
                 ep::<HostTimeoutEp>(),
                 ep::<BootloaderEnterEp>(),
                 ep::<SystemInfoEp>(),

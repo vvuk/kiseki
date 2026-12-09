@@ -130,15 +130,6 @@ fn injected_overrun_latches_refuses_and_stays_reachable() {
         Err(InputConfigError::Faulted)
     );
     assert_eq!(
-        c.request::<DriverAttachEp>(&DriverAttach {
-            motor: 0,
-            kind: DriverKind::Tmc2209,
-            address: 0,
-        })
-        .unwrap(),
-        Err(DriverError::Faulted)
-    );
-    assert_eq!(
         c.request::<DriverConfiguredEp>(&DriverConfigured {
             motor: 0,
             configured: true,

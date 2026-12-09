@@ -332,8 +332,9 @@ pub fn apply(bus: &mut impl RegBus, s: &Settings) -> Result<Applied, HostError> 
 
 /// Configure `motor`'s TMC5160 and mark it configured on the device:
 /// refused before any bus traffic when the motor is enabled or moving;
-/// [`apply`]; then "configuration done". On any failure the motor stays
-/// unconfigured: the device keeps it released and refuses to enable it.
+/// marked unconfigured; [`apply`]; then "configuration done". On any
+/// failure the motor stays unconfigured, whatever an earlier session left:
+/// the device keeps it released and refuses to enable it.
 pub fn setup<L: BlockingLink>(
     client: &mut crate::Client<L>,
     motor: u8,
@@ -344,8 +345,11 @@ where
 {
     registers(s)?;
     crate::tmc2209::ensure_idle(client, motor)?;
+    // `for_setup` marks a motor configured by an earlier session
+    // unconfigured before the first register access (a read here, which
+    // never clears the flag on the device).
     let a = apply(
-        &mut MotorBus::of_kind(client, motor, kiseki_proto::DriverKind::Tmc5160)?,
+        &mut MotorBus::for_setup(client, motor, kiseki_proto::DriverKind::Tmc5160)?,
         s,
     )?;
     client.set_driver_configured(motor, true)?;

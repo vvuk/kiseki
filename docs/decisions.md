@@ -195,7 +195,9 @@ history at revision `d90c92ab`.
   inert slots in the image. Every motor whose driver is in the image's
   table is gated from boot (the rule above), sockets and soldered lines
   included; a changed module needs a new image (user, 2026-12-08;
-  [driver-table-proposal.md](driver-table-proposal.md), not built yet).
+  [driver-table-proposal.md](driver-table-proposal.md); built on the
+  simulator and in the images since slice 3, 2026-12-09, not run on
+  hardware).
 - Host loss is detected on the device. After the timeout (default 5 s,
   configurable, can be off) it halts and releases the motors (user,
   2026-11-27). Only commands and configuration restart the timer; reads

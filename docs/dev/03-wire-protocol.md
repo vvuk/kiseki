@@ -65,7 +65,7 @@ The endpoints by area (the full table with types is `ENDPOINTS` in the code):
 |---|---|
 | identity and system | `kiseki/identify`, `kiseki/describe`, `kiseki/clock`, `kiseki/system/info`, `kiseki/system/timing`, `kiseki/bootloader/enter`, `kiseki/host/timeout`, `kiseki/host/alive` |
 | motion | `kiseki/motion/start`, `kiseki/motion/enq`, `kiseki/motion/end`, `kiseki/motion/pos`, `kiseki/halt`, `kiseki/fault/clear` |
-| motors and drivers | `kiseki/motor/enable`, `kiseki/driver/info`, `kiseki/driver/reg`, `kiseki/driver/configured`, `kiseki/driver/attach` |
+| motors and drivers | `kiseki/motor/enable`, `kiseki/driver/info`, `kiseki/driver/reg`, `kiseki/driver/configured` |
 | stop groups and inputs | `kiseki/group/join`, `kiseki/trigger/arm`, `kiseki/group/disarm`, `kiseki/group/list`, `kiseki/input/levels`, `kiseki/input/cfg` |
 | pins and sensors | `kiseki/pin/toggle`, `kiseki/sensor/cfg` |
 | thermal | `kiseki/thermal/info`, `kiseki/heater/cfg`, `kiseki/pwm/cfg`, `kiseki/heater/release` |

@@ -3,8 +3,9 @@
 title: 'hwtest 355: Manta mixed sockets in one image (ksk-0dnm): TMC2209 module lines and a TMC5160 module on MOT-SPI through the one driver task; the SPI module''s CS high from boot, module-less comm pins pulled up'
 status: todo
 type: task
+priority: normal
 created_at: 2026-12-09T06:45:59Z
-updated_at: 2026-12-09T06:45:59Z
+updated_at: 2026-12-09T18:04:34Z
 parent: ksk-2l99
 blocked_by:
     - ksk-hxy4
@@ -27,3 +28,5 @@ Do:
 Expected: as above; IOIN VERSION 0x21 on M1 and 0x30 on M2; no error in the interleaved reads.
 
 Implementation: ksk-0dnm
+
+Note (ksk-bg41, driver-table slice 3): `kiseki/driver/attach` and `kiseki-device driver attach` are gone (the command now fails naming cargo build-fw). Build the image with the modules instead (a printer config naming them, or board mode with --config-node 'firmware { socket-modules "..."; }'); `driver info` then shows each one, gated until `driver setup`. A soldered line driver (Sovol Z) is in every image of its board. Images built before slice 3 are refused (SCHEMA_HASH changed): rebuild. Slice 4 (ksk-qu3g) rewrites the steps.

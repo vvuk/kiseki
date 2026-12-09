@@ -40,10 +40,9 @@ impl Route {
 /// The route a driver job for `motor` runs on: the table's route when it
 /// carries the job's chip (`spi`), else `None` (the job is answered
 /// `NoBus`): a motor past the table, a motor without an entry, or a chip
-/// the route cannot carry (e.g. a TMC2209 attached to a socket whose table
-/// entry is an SPI module). While `kiseki/driver/attach` exists (driver
-/// table slice 2), the job's chip comes from the attach for socket motors,
-/// so the check is not redundant.
+/// the route cannot carry. fw-core takes a job's chip from the same table
+/// (`StepOutput::driver`), so the last two never happen; the check stays
+/// as a guard.
 pub fn job_route(routes: &[Route], motor: u8, spi: bool) -> Option<Route> {
     routes
         .get(usize::from(motor))

@@ -77,8 +77,11 @@ axis "z" {
     base.to_string()
 }
 
+/// The TMC5160 modules (the image's table: `Spi` entries, the socket's
+/// line their chip select) and the TMC2209 module are configured by
+/// bring-up and move.
 #[test]
-fn socket_modules_are_attached_configured_and_move() {
+fn socket_modules_are_configured_and_move() {
     let cfg = config_text("tmc5160-octopus", &octopus());
     let (m, sim) = bring_up(&cfg, &sim_opts([280.0, 280.0, 5.0]));
     m.with_devices(|devs, _| {
@@ -205,6 +208,67 @@ fn a_failed_soldered_tmc5160_setup_leaves_the_motor_released_and_gated() {
     }
 }
 
+/// A failed re-setup after host loss leaves the motor gated (review
+/// finding 1 of driver table slice 3): session 1 configures the Sovol
+/// Zero's soldered TMC5160s, the host is lost (the device releases the
+/// motors and keeps their flags), the chip on motor 0 then goes silent
+/// (motor supply cycled). Session 2's bring-up fails on it, and a raw
+/// enable must be refused: setup marks the motor unconfigured before its
+/// first register access, which for the TMC5160 is a read that would
+/// otherwise leave session 1's flag standing.
+#[test]
+fn a_failed_resetup_after_host_loss_leaves_the_motor_gated() {
+    use kiseki_machine::sim::Reattach;
+    let cfg = config("sovol-zero-sim.kdl");
+    let (sim, links) =
+        kiseki_machine::sim::SimPrinter::spawn(&cfg, &sim_opts([100.0, 100.0, 5.0])).unwrap();
+    let mut ports: Vec<Reattach> = links
+        .into_iter()
+        .map(|l| Reattach::new(l).expect("a virtual link"))
+        .collect();
+    let links = ports.iter_mut().map(Reattach::link).collect();
+    let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    for p in &ports {
+        p.sever();
+    }
+    let clk = sim.clock().clone();
+    let _ = clk.spawn_daemon("dead-host-drop", move || drop(m));
+    clk.sleep(std::time::Duration::from_secs(7));
+    assert!(
+        sim.device(0).outputs().enabled.iter().all(|e| !e),
+        "host loss released the motors"
+    );
+    sim.device(0).tmc().lock().unwrap().spi[0]
+        .as_mut()
+        .unwrap()
+        .fault = SpiFault::Absent;
+    let links = ports.iter_mut().map(Reattach::link).collect();
+    let e = match Machine::start(cfg.clone(), links, MachineOptions::default()) {
+        Ok(_) => panic!("bring-up accepted a silent TMC5160"),
+        Err(e) => e.to_string(),
+    };
+    assert!(e.contains("belt-a"), "{e}");
+    let MachineLink::Virtual(l) = ports[0].link() else {
+        unreachable!()
+    };
+    let mut c = kiseki_host::Client::new(l);
+    c.identify().unwrap();
+    let info = c.driver_info(0).unwrap().unwrap();
+    assert!(!info.configured, "stale configured flag: {info:?}");
+    let r = c.enable_motor(0, true);
+    assert!(
+        matches!(r, Err(kiseki_host::HostError::NotConfigured(0))),
+        "enable after a failed re-setup: {r:?}"
+    );
+    assert!(
+        sim.device(0).outputs().enabled.iter().all(|e| !e),
+        "a motor was energised"
+    );
+    drop(c);
+    sim.stop();
+}
+
 const FAULTS: [SpiFault; 5] = [
     SpiFault::Absent,
     SpiFault::MisoLow,
@@ -214,9 +278,9 @@ const FAULTS: [SpiFault; 5] = [
 ];
 
 /// The Sovol Zero simulation's Z (ksk-on50): a soldered TMC2209 on its own
-/// single-wire line (`comm-pin "PD8" address=3`, 0.150 Ohm), attached by
-/// bring-up with the board's address and configured over the line beside
-/// the soldered SPI drivers.
+/// single-wire line (`comm-pin "PD8" address=3`, 0.150 Ohm), in the
+/// image's table with the board's address and configured over the line
+/// beside the soldered SPI drivers.
 #[test]
 fn a_soldered_tmc2209_on_its_own_line_comes_up_configured() {
     let cfg = config("sovol-zero-sim.kdl");
@@ -253,6 +317,52 @@ fn a_soldered_tmc2209_on_its_own_line_comes_up_configured() {
     m.home(&[Axis::Z]).unwrap();
     drop(m);
     sim.stop();
+}
+
+/// Before any setup, a fresh host session cannot enable a driver the
+/// image's table holds (driver table slice 3, user decision 2026-12-08;
+/// the regression test for ksk-pukh, where the Sovol Z line was ungated
+/// until an attach): the Sovol Zero's Z on its own line and its soldered
+/// TMC5160s, and the Octopus's TMC5160 and TMC2209 socket modules. The
+/// enable is refused `NotConfigured` and no ENABLE pin moves.
+#[test]
+fn every_table_driver_is_gated_before_setup() {
+    for (cfg, motors) in [
+        (config("sovol-zero-sim.kdl"), [0u8, 1, 2]),
+        (config_text("tmc5160-octopus-gated", &octopus()), [0, 1, 2]),
+    ] {
+        let (sim, links) =
+            kiseki_machine::sim::SimPrinter::spawn(&cfg, &sim_opts([100.0, 100.0, 5.0])).unwrap();
+        let mut ports: Vec<kiseki_machine::sim::Reattach> = links
+            .into_iter()
+            .map(|l| kiseki_machine::sim::Reattach::new(l).expect("a virtual link"))
+            .collect();
+        let MachineLink::Virtual(l) = ports[0].link() else {
+            unreachable!()
+        };
+        let mut c = kiseki_host::Client::new(l);
+        c.identify().unwrap();
+        for m in motors {
+            let info = c.driver_info(m).unwrap().unwrap();
+            assert!(!info.configured, "motor {m}: {info:?}");
+            let r = c.enable_motor(m, true);
+            assert!(
+                matches!(r, Err(kiseki_host::HostError::NotConfigured(n)) if n == m),
+                "motor {m}: {r:?}"
+            );
+        }
+        // The Sovol Z: the board's TMC2209 at address 3 on its line.
+        if cfg.steppers[2].module.is_none() {
+            let z = c.driver_info(2).unwrap().unwrap();
+            assert_eq!((z.kind, z.address), (kiseki_proto::DriverKind::Tmc2209, 3));
+        }
+        assert!(
+            sim.device(0).outputs().ever_enabled.iter().all(|e| !e),
+            "a driver was energised before its setup"
+        );
+        drop(c);
+        sim.stop();
+    }
 }
 
 /// A soldered line driver that does not answer (no motor supply): the

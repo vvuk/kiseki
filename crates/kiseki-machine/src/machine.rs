@@ -1338,51 +1338,24 @@ impl Machine {
                         ),
                     });
                 }
-                let mut info = devs[s.motor.device]
+                // Every driver alike: the image's build-time driver table
+                // (board file + the config's socket modules) says what is
+                // there; a motor with an entry is gated from boot until
+                // configured below.
+                let info = devs[s.motor.device]
                     .client
                     .driver_info(s.motor.index)
                     .map_err(|e| MachineError::Device {
                         device: dname.clone(),
                         source: e,
                     })?;
-                // A module in a socket with a line, or a soldered driver on
-                // its own line: tell the device what sits there
-                // (`kiseki/driver/attach`); the motor is gated from now
-                // until configured.
-                if let Some(want) = &s.driver
-                    && let Some(sock) = &want.socket
-                    && info.is_none()
-                {
-                    let c = &mut devs[s.motor.device].client;
-                    let what = if s.module.is_some() {
-                        format!("module in socket {sock}")
-                    } else {
-                        format!("soldered driver on stepper {sock}'s line")
-                    };
-                    c.attach_driver(s.motor.index, wire_kind(want.kind), want.address)
-                    .map_err(|e| MachineError::DriverMismatch {
-                        stepper: s.name.clone(),
-                        msg: format!(
-                            "the device refused the {} {what} (motor {}): {e} (firmware without socket lines{} for this board?)",
-                            want.kind.chip(),
-                            s.motor.index,
-                            if wire_kind(want.kind).spi() { " or the sockets' SPI bus" } else { "" }
-                        ),
-                    })?;
-                    info = c
-                        .driver_info(s.motor.index)
-                        .map_err(|e| MachineError::Device {
-                            device: dname.clone(),
-                            source: e,
-                        })?;
-                }
                 match (&s.driver, info) {
                     (Some(want), Some(got)) => {
                         if got.kind != wire_kind(want.kind) || got.address != want.address {
                             return Err(MachineError::DriverMismatch {
                                 stepper: s.name.clone(),
                                 msg: format!(
-                                    "device reports {:?} at address {}, the {} says {} at {}",
+                                    "device reports {:?} at address {}, the {} says {} at {} (an image built for another config? rebuild it: `cargo build-fw <printer config> --device {dname}`)",
                                     got.kind,
                                     got.address,
                                     if s.module.is_some() {
@@ -1402,18 +1375,23 @@ impl Machine {
                         s.name, dname, s.motor.name
                     ));
                     }
-                    (Some(_), None) => {
+                    (Some(want), None) => {
                         return Err(MachineError::DriverMismatch {
                             stepper: s.name.clone(),
-                            msg: "the device has no driver register bus for this motor".into(),
+                            msg: format!(
+                                "the device's image has no {} for motor {} (its driver table is built from the printer config): rebuild the image: `cargo build-fw <printer config> --device {dname}`",
+                                want.kind.chip(),
+                                s.motor.index
+                            ),
                         });
                     }
-                    (None, Some(_)) => {
+                    (None, Some(got)) => {
                         return Err(MachineError::DriverMismatch {
                             stepper: s.name.clone(),
-                            msg:
-                                "the device has a driver register bus the config does not configure"
-                                    .into(),
+                            msg: format!(
+                                "the device's image has a {:?} for motor {} that the config does not configure (its driver table is built from the printer config): rebuild the image: `cargo build-fw <printer config> --device {dname}`",
+                                got.kind, s.motor.index
+                            ),
                         });
                     }
                 }
@@ -6683,7 +6661,7 @@ fn socket_hint(socket: &str, address: u8, e: HostError) -> HostError {
             "garbled replies from the module in socket {socket}: wiring or noise on the line"
         ),
         HostError::Driver(D::Busy) => format!(
-            "socket {socket}'s line was refused as busy: another driver transaction is running on its device; retry (firmware built before socket lines were timed by DMA also refuses while a stop group, trigger, keepalive or pin toggle is active)"
+            "socket {socket}'s line was refused as busy: another driver transaction is running on its device; retry"
         ),
         HostError::DriverCheck(m) if m.contains("VERSION") => {
             format!("the module in socket {socket} is not a TMC2209 ({m})")

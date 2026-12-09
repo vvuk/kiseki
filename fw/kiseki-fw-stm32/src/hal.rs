@@ -15,10 +15,10 @@
 //!   firmware's (`status.rs` patterns).
 //! * Driver enables: fw-core's `StepOutput::set_enabled` (protocol
 //!   `kiseki/motor/enable`); every driver starts released.
-//! * Driver register buses: `StepOutput::driver`, `comm_line` and
-//!   `comm_spi` read the build-time driver table (`board::DRIVER`,
-//!   `DRIVER_ROUTE`, `DRIVER_ATTACH`); the jobs run in the one driver task
-//!   (`drivers.rs`).
+//! * Driver register buses: `StepOutput::driver` reads the build-time
+//!   driver table (`board::DRIVER`): every entry, soldered or a socket
+//!   module, is gated by fw-core from boot until configured; the jobs run
+//!   in the one driver task (`drivers.rs`), routed by `DRIVER_ROUTE`.
 //! * Sensors: none (`Sensors::SENSORS` false: `kiseki/sensor/cfg` is
 //!   answered as an unknown key).
 //! * Thermal (`Thermal`): ADC channel i = i-th board `thermistor` (values
@@ -51,7 +51,7 @@ use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::low_level::Timer;
 use kiseki_fw_core::{Clock, DeviceIdentity, Pins, Sensors, StepOutput, Thermal};
 use kiseki_fw_support::step::{self, StepIo, StepPin, StepTiming};
-use kiseki_proto::{DeviceId, DriverInfo, DriverKind, FirmwareVersion, InputPull, Tick};
+use kiseki_proto::{DeviceId, DriverInfo, FirmwareVersion, InputPull, Tick};
 
 /// Device tick rate: TIM2 counts at 8 MHz (timer clock / 8 on the G0's
 /// 64 MHz, / 25 on the H723's 200 MHz; `chip::rcc_config`).
@@ -1608,14 +1608,6 @@ impl StepOutput for BoardHal {
         driver(motor)
     }
 
-    fn comm_line(&self, motor: u8) -> bool {
-        comm_line(motor)
-    }
-
-    fn comm_spi(&self, motor: u8) -> bool {
-        comm_spi(motor)
-    }
-
     /// Buffer the sample's steps for `flush_steps`. A sample above the
     /// limit is still emitted in full and recorded as an overrun. A second
     /// sample for a motor before the flush (fw-core catching up after a
@@ -1815,47 +1807,22 @@ fn motor_available(motor: u8) -> bool {
         .unwrap_or(false)
 }
 
-/// The motor's entry in the driver table (`board::DRIVER`), and whether it
-/// is reached through `kiseki/driver/attach` (`board::DRIVER_ATTACH`: an
-/// entry on a comm pin). `None` in a `bench-stream` image (no driver
-/// traffic; the configured gate does not apply to a motor without one).
-fn table(motor: u8) -> Option<((DriverKind, u8), bool)> {
+/// The motor's entry in the driver table (`board::DRIVER`): a soldered
+/// TMC2209 on the UART bus or its own line, a soldered TMC5160 on the SPI
+/// bus, or a socket module the printer config names. `None` in a
+/// `bench-stream` image (no driver traffic; the configured gate does not
+/// apply to a motor without one).
+fn driver(motor: u8) -> Option<DriverInfo> {
     if cfg!(feature = "bench-stream") {
         return None;
     }
-    let i = usize::from(motor);
-    let entry = board::DRIVER.get(i).copied().flatten()?;
-    Some((entry, board::DRIVER_ATTACH.get(i).copied().unwrap_or(false)))
-}
-
-/// The board's driver: a table entry not reached through attach (a
-/// soldered TMC2209 on the UART bus, a soldered TMC5160 on the SPI bus).
-fn driver(motor: u8) -> Option<DriverInfo> {
-    match table(motor)? {
-        ((kind, address), false) => Some(DriverInfo {
-            kind,
-            address,
-            // Filled in by fw-core.
-            configured: false,
-        }),
-        (_, true) => None,
-    }
-}
-
-/// The motor's comm pin carries a table entry: a module the image routes
-/// (or a soldered TMC2209's own line), attached by the host until slice 3
-/// of the driver table. A socket without a module has none: its attach is
-/// refused (`NoBus`).
-fn comm_line(motor: u8) -> bool {
-    matches!(table(motor), Some((_, true)))
-}
-
-/// The motor's comm pin is an SPI module's chip select (its entry's route
-/// is `Spi`).
-fn comm_spi(motor: u8) -> bool {
-    comm_line(motor)
-        && board::DRIVER_ROUTE.get(usize::from(motor)).copied()
-            == Some(kiseki_fw_support::driver_route::Route::Spi)
+    let (kind, address) = board::DRIVER.get(usize::from(motor)).copied().flatten()?;
+    Some(DriverInfo {
+        kind,
+        address,
+        // Filled in by fw-core.
+        configured: false,
+    })
 }
 
 impl Clock for BoardLink {
@@ -2011,14 +1978,6 @@ impl StepOutput for BoardLink {
 
     fn driver(&self, motor: u8) -> Option<DriverInfo> {
         driver(motor)
-    }
-
-    fn comm_line(&self, motor: u8) -> bool {
-        comm_line(motor)
-    }
-
-    fn comm_spi(&self, motor: u8) -> bool {
-        comm_spi(motor)
     }
 }
 

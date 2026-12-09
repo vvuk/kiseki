@@ -16,10 +16,19 @@ struct Mock {
     enables: Vec<(u8, bool)>,
     /// A motor this image does not drive (inert slot), if any.
     unavailable: Option<u8>,
-    /// No socket comm lines at all.
-    no_line: bool,
-    /// The socket lines have no SPI bus (no SPI module can be attached).
-    no_spi: bool,
+    /// Motor 1's entry in the driver table (a socket module the printer
+    /// config names, a soldered line driver), if any; `None`: plain
+    /// STEP/DIR.
+    m1: Option<DriverInfo>,
+}
+
+/// A table entry of `kind` at `address`.
+const fn entry(kind: DriverKind, address: u8) -> DriverInfo {
+    DriverInfo {
+        kind,
+        address,
+        configured: false,
+    }
 }
 
 impl Clock for Mock {
@@ -48,23 +57,15 @@ impl StepOutput for Mock {
         self.enables.push((motor, on));
     }
     fn driver(&self, motor: u8) -> Option<DriverInfo> {
-        // Motor 0 has a TMC2209 at address 2; motor 1 is plain STEP/DIR.
-        (motor == 0).then_some(DriverInfo {
-            kind: DriverKind::Tmc2209,
-            address: 2,
-            configured: false,
-        })
+        // Motor 0 has a TMC2209 at address 2; motor 1 is per `m1`.
+        match motor {
+            0 => Some(entry(DriverKind::Tmc2209, 2)),
+            1 => self.m1,
+            _ => None,
+        }
     }
     fn motor_available(&self, motor: u8) -> bool {
         self.unavailable != Some(motor)
-    }
-    fn comm_line(&self, motor: u8) -> bool {
-        // Motor 1's socket has a dedicated line; motor 0 (board driver)
-        // claims one too, to prove the board driver wins.
-        motor <= 1 && !self.no_line
-    }
-    fn comm_spi(&self, _motor: u8) -> bool {
-        !self.no_spi
     }
 }
 impl DeviceIdentity for Mock {}
@@ -401,7 +402,6 @@ fn driver_job_lifecycle() {
             },
             reg: 0x06,
             write: None,
-            socket: false,
         }
     );
     assert_eq!(job.op(), tmc_uart::Op::Read { reg: 0x06 });
@@ -674,24 +674,28 @@ fn an_unavailable_motor_keeps_its_index_and_refuses_every_motor_request() {
     assert_eq!(join(&mut d, 0b10), Err(GroupError::MotorBusy));
 }
 
-fn attach(d: &mut Dev, motor: u8, address: u8) -> ConfiguredResult {
-    attach_kind(d, motor, DriverKind::Tmc2209, address)
+/// A device whose motor 1 has the table entry `m1`.
+fn dev_with(m1: DriverInfo) -> Dev {
+    let mut d = Device::new(
+        Mock {
+            m1: Some(m1),
+            ..Mock::default()
+        },
+        cfg(),
+    );
+    d.hal_mut().now = 500;
+    d
 }
 
-fn attach_kind(d: &mut Dev, motor: u8, kind: DriverKind, address: u8) -> ConfiguredResult {
+fn join(d: &mut Dev, motors: u8) -> JoinResult {
     let mut o = out();
-    send(
-        d,
-        &mut o,
-        DriverAttachEp::REQ_ID,
-        3,
-        &DriverAttach {
-            motor,
-            kind,
-            address,
-        },
-    );
-    o.one::<ConfiguredResult>(DriverAttachEp::RESP_ID).1
+    let j = GroupJoin {
+        group: GroupRef { group: 1, seq: 1 },
+        motors,
+        keepalive_ticks: 0,
+    };
+    send(d, &mut o, GroupJoinEp::REQ_ID, 1, &j);
+    o.one::<JoinResult>(GroupJoinEp::RESP_ID).1
 }
 
 fn info(d: &mut Dev, motor: u8) -> DriverInfoResult {
@@ -721,109 +725,104 @@ fn reg_on(d: &mut Dev, motor: u8, write: Option<u32>) -> (DriverRegResult, Optio
     (o.one::<DriverRegResult>(DriverRegEp::RESP_ID).1, job)
 }
 
+/// Every table entry is gated from boot (driver table slice 3, user
+/// decision 2026-12-08): a socket module or a soldered line driver on
+/// motor 1, exactly like a board-bus driver. Before any register write, enable,
+/// stream start and group join are refused; a failed setup leaves it
+/// gated; a write and "configured" open the gate. There is no attach and no
+/// window in which an entry is ungated.
 #[test]
-fn socket_attach_turns_the_gate_on() {
+fn a_table_entry_is_gated_from_boot() {
+    for kind in [DriverKind::Tmc2209, DriverKind::Tmc5160] {
+        let address = if kind.spi() { 0 } else { 1 };
+        let mut d = dev_with(entry(kind, address));
+        assert_eq!(info(&mut d, 1), Ok(entry(kind, address)), "{kind:?}");
+        assert_eq!(enable(&mut d, 1, true), Err(EnableError::NotConfigured));
+        assert_eq!(
+            start(&mut d, 1, 1000),
+            Err(EnqueueError::DriverUnconfigured)
+        );
+        assert_eq!(join(&mut d, 0b10), Err(GroupError::NotConfigured));
+        assert!(d.hal().enables.is_empty(), "ENABLE never moved");
+        // A failed setup write leaves it gated.
+        let mut o = out();
+        send(
+            &mut d,
+            &mut o,
+            DriverRegEp::REQ_ID,
+            2,
+            &DriverReg {
+                motor: 1,
+                reg: 0,
+                write: Some(1),
+            },
+        );
+        d.take_driver_job().unwrap();
+        d.finish_driver_job(Err(DriverError::NoReply), &mut o);
+        assert_eq!(
+            set_configured(&mut d, 1, true),
+            Err(DriverError::NotWritten)
+        );
+        assert_eq!(enable(&mut d, 1, true), Err(EnableError::NotConfigured));
+        // A job carries the table's chip and address.
+        let (r, job) = reg_on(&mut d, 1, Some(0x1C0));
+        assert_eq!(r, Ok(0x1C0));
+        let job = job.unwrap();
+        assert_eq!(
+            (job.motor, job.driver.kind, job.driver.address),
+            (1, kind, address)
+        );
+        assert_eq!(set_configured(&mut d, 1, true), Ok(()));
+        assert_eq!(enable(&mut d, 1, true).map(|a| a.enabled), Ok(true));
+        assert_eq!(d.hal().enables, [(1, true)]);
+    }
+    // Without an entry: no bus, ungated (plain STEP/DIR: VREF current).
     let mut d = dev();
-    // Unattached socket: no bus, ungated (VREF module or plain stepstick).
     assert_eq!(info(&mut d, 1), Err(DriverError::NoBus));
     assert_eq!(enable(&mut d, 1, true).map(|a| a.enabled), Ok(true));
-    // Attach is refused while energised: the gate must never close on
-    // an enabled motor.
-    assert_eq!(attach(&mut d, 1, 0), Err(DriverError::MotorActive));
-    assert_eq!(enable(&mut d, 1, false).map(|a| a.enabled), Ok(false));
-    assert_eq!(attach(&mut d, 1, 4), Err(DriverError::BadAddress));
-    assert_eq!(attach(&mut d, 1, 0), Ok(()));
-    assert_eq!(
-        info(&mut d, 1),
-        Ok(DriverInfo {
-            kind: DriverKind::Tmc2209,
-            address: 0,
-            configured: false
-        })
-    );
-    // Attached but not configured: enable, stream and group refused.
-    assert_eq!(enable(&mut d, 1, true), Err(EnableError::NotConfigured));
-    assert_eq!(
-        start(&mut d, 1, 1000),
-        Err(EnqueueError::DriverUnconfigured)
-    );
-    assert_eq!(
-        set_configured(&mut d, 1, true),
-        Err(DriverError::NotWritten)
-    );
-    // A job on the socket line says so.
-    let (r, job) = reg_on(&mut d, 1, Some(0x1C0));
-    assert_eq!(r, Ok(0x1C0));
-    let job = job.unwrap();
-    assert!(job.socket);
-    assert_eq!(job.driver.address, 0);
-    assert_eq!(set_configured(&mut d, 1, true), Ok(()));
-    assert_eq!(enable(&mut d, 1, true).map(|a| a.enabled), Ok(true));
-    // Same attach again: a no-op, even enabled; another address is refused
-    // while enabled.
-    assert_eq!(attach(&mut d, 1, 0), Ok(()));
-    assert_eq!(info(&mut d, 1).map(|i| i.configured), Ok(true));
-    assert_eq!(attach(&mut d, 1, 1), Err(DriverError::MotorActive));
-    assert_eq!(enable(&mut d, 1, false).map(|a| a.enabled), Ok(false));
-    // Re-attach at another address restarts unconfigured.
-    assert_eq!(attach(&mut d, 1, 1), Ok(()));
-    assert_eq!(enable(&mut d, 1, true), Err(EnableError::NotConfigured));
-    // Host loss leaves attach and gate in place.
-    d.host_link_lost();
-    assert_eq!(info(&mut d, 1).map(|i| i.address), Ok(1));
 }
 
+/// Host loss: the host-loss timeout halts and releases every driver; the
+/// configured flags stay (RAM, docs/driver-table-proposal.md section 5),
+/// and an unconfigured entry stays gated.
 #[test]
-fn socket_attach_refusals() {
-    let mut d = dev();
-    // Board driver: refused, and its info is unchanged.
-    assert_eq!(attach(&mut d, 0, 0), Err(DriverError::BoardDriver));
-    assert_eq!(info(&mut d, 0).map(|i| i.address), Ok(2));
-    assert_eq!(attach(&mut d, 2, 0), Err(DriverError::NoSuchMotor));
-    let mut d = Device::new(
-        Mock {
-            no_line: true,
-            ..Mock::default()
-        },
-        cfg(),
+fn host_loss_releases_and_keeps_the_flags() {
+    let mut d = dev_with(entry(DriverKind::Tmc2209, 0));
+    configure(&mut d);
+    assert!(enable(&mut d, 0, true).unwrap().enabled);
+    let mut o = out();
+    send(
+        &mut d,
+        &mut o,
+        HostTimeoutEp::REQ_ID,
+        1,
+        &Some(HostTimeout::Millis(1000)),
     );
-    assert_eq!(attach(&mut d, 1, 0), Err(DriverError::NoBus));
-    let mut d = Device::new(
-        Mock {
-            unavailable: Some(1),
-            ..Mock::default()
-        },
-        cfg(),
-    );
-    assert_eq!(attach(&mut d, 1, 0), Err(DriverError::Unavailable));
-    assert!(d.hal().enables.is_empty());
+    for _ in 0..1100 {
+        d.hal_mut().now = d.hal().now.wrapping_add(1000);
+        d.tick(&mut o);
+    }
+    assert!(!d.motor_enabled(0), "released on host loss");
+    assert_eq!(d.fault().map(|f| f.code), Some(FaultCode::HostLost));
+    assert_eq!(info(&mut d, 0).map(|i| i.configured), Ok(true));
+    assert_eq!(info(&mut d, 1).map(|i| i.configured), Ok(false));
+    // A new session: once the fault is cleared, the unconfigured entry is
+    // still refused, the configured one may be enabled.
+    let mut o = out();
+    send(&mut d, &mut o, ClearFaultEp::REQ_ID, 2, &());
+    assert_eq!(enable(&mut d, 1, true), Err(EnableError::NotConfigured));
+    assert!(enable(&mut d, 0, true).unwrap().enabled);
 }
 
-/// An SPI module (TMC5160) in a socket: its line is the chip select, so
-/// the socket needs the board's SPI bus; address 0 only; gated like any
-/// attached module; its jobs carry the kind so the board code picks the
-/// SPI path; a TMC2209 attach on the same socket replaces it.
+/// An SPI entry (a TMC5160 module in a socket, its line the chip select):
+/// its jobs carry the kind so the board code's route runs SPI.
 #[test]
-fn spi_module_attach() {
-    let mut d = dev();
-    assert_eq!(
-        attach_kind(&mut d, 1, DriverKind::Tmc5160, 1),
-        Err(DriverError::BadAddress)
-    );
-    assert_eq!(attach_kind(&mut d, 1, DriverKind::Tmc5160, 0), Ok(()));
-    assert_eq!(
-        info(&mut d, 1),
-        Ok(DriverInfo {
-            kind: DriverKind::Tmc5160,
-            address: 0,
-            configured: false
-        })
-    );
-    assert_eq!(enable(&mut d, 1, true), Err(EnableError::NotConfigured));
+fn spi_entry_jobs_carry_the_kind() {
+    let mut d = dev_with(entry(DriverKind::Tmc5160, 0));
     let (r, job) = reg_on(&mut d, 1, Some(0x0A));
     assert_eq!(r, Ok(0x0A));
     let job = job.unwrap();
-    assert!(job.socket && job.driver.kind.spi());
+    assert!(job.driver.kind.spi());
     assert_eq!(
         job.spi_op(),
         tmc_spi::Op::Write {
@@ -831,28 +830,6 @@ fn spi_module_attach() {
             value: 0x0A
         }
     );
-    assert_eq!(set_configured(&mut d, 1, true), Ok(()));
-    assert_eq!(enable(&mut d, 1, true).map(|a| a.enabled), Ok(true));
-    // Another kind on an enabled motor: refused; released: restarts
-    // unconfigured.
-    assert_eq!(attach(&mut d, 1, 0), Err(DriverError::MotorActive));
-    assert_eq!(enable(&mut d, 1, false).map(|a| a.enabled), Ok(false));
-    assert_eq!(attach(&mut d, 1, 0), Ok(()));
-    assert_eq!(info(&mut d, 1).map(|i| i.kind), Ok(DriverKind::Tmc2209));
-    assert_eq!(enable(&mut d, 1, true), Err(EnableError::NotConfigured));
-    // A socket line without an SPI bus takes UART modules only.
-    let mut d = Device::new(
-        Mock {
-            no_spi: true,
-            ..Mock::default()
-        },
-        cfg(),
-    );
-    assert_eq!(
-        attach_kind(&mut d, 1, DriverKind::Tmc5160, 0),
-        Err(DriverError::NoBus)
-    );
-    assert_eq!(attach(&mut d, 1, 0), Ok(()));
 }
 
 /// TMC5160 retune set: current and chopper registers on an enabled idle
@@ -860,8 +837,7 @@ fn spi_module_attach() {
 /// controller refused.
 #[test]
 fn tmc5160_retune_registers() {
-    let mut d = dev();
-    assert_eq!(attach_kind(&mut d, 1, DriverKind::Tmc5160, 0), Ok(()));
+    let mut d = dev_with(entry(DriverKind::Tmc5160, 0));
     let (r, _) = reg_on(&mut d, 1, Some(1));
     assert_eq!(r, Ok(1));
     assert_eq!(set_configured(&mut d, 1, true), Ok(()));
@@ -897,14 +873,13 @@ fn tmc5160_retune_registers() {
     assert_eq!(info(&mut d, 1).map(|i| i.configured), Ok(true));
 }
 
-/// Socket jobs follow the board-bus rules alone (ksk-exc3: the line is
-/// timed by DMA, nothing is masked): reads while every motor moves,
-/// writes refused only while their own motor moves (on an enabled idle
-/// motor: the retune registers, ksk-k5sd).
+/// Every entry follows the same rules, whatever its transport (ksk-exc3:
+/// a line is timed by DMA, nothing is masked): reads while every motor
+/// moves, writes refused only while their own motor moves (on an enabled
+/// idle motor: the retune registers, ksk-k5sd).
 #[test]
 fn socket_reads_run_during_motion_and_writes_follow_the_board_bus_rule() {
-    let mut d = dev();
-    assert_eq!(attach(&mut d, 1, 0), Ok(()));
+    let mut d = dev_with(entry(DriverKind::Tmc2209, 0));
     // Configure the socket motor (one write, then the flag) and motor 0.
     assert_eq!(reg_on(&mut d, 1, Some(0x1C0)).0, Ok(0x1C0));
     assert_eq!(set_configured(&mut d, 1, true), Ok(()));
@@ -916,10 +891,10 @@ fn socket_reads_run_during_motion_and_writes_follow_the_board_bus_rule() {
     assert!(!d.motion_idle());
     let (r, job) = reg_on(&mut d, 1, None);
     assert_eq!(r, Ok(7));
-    assert!(job.is_some_and(|j| j.socket && j.write.is_none()));
+    assert!(job.is_some_and(|j| j.motor == 1 && j.write.is_none()));
     let (r, job) = reg_on(&mut d, 1, Some(0x10));
     assert_eq!(r, Ok(0x10));
-    assert!(job.is_some_and(|j| j.socket));
+    assert!(job.is_some_and(|j| j.motor == 1));
     // The write cleared the configured flag (as on the board bus).
     assert_eq!(set_configured(&mut d, 1, true), Ok(()));
     // The socket motor enabled at standstill: a retune write (GCONF) goes
@@ -927,7 +902,7 @@ fn socket_reads_run_during_motion_and_writes_follow_the_board_bus_rule() {
     assert_eq!(enable(&mut d, 1, true).map(|a| a.enabled), Ok(true));
     let (r, job) = reg_on(&mut d, 1, Some(0x1C4));
     assert_eq!(r, Ok(0x1C4));
-    assert!(job.is_some_and(|j| j.socket));
+    assert!(job.is_some_and(|j| j.motor == 1));
     assert_eq!(info(&mut d, 1).map(|i| i.configured), Ok(true));
     // Enabled and moving: reads yes, writes no.
     assert!(start(&mut d, 1, 100_000).is_ok());
@@ -957,8 +932,7 @@ fn socket_read(d: &mut Dev, o: &mut Out) {
 const SG: GroupRef = GroupRef { group: 3, seq: 1 };
 
 fn socket_dev() -> Dev {
-    let mut d = dev();
-    assert_eq!(attach(&mut d, 1, 0), Ok(()));
+    let mut d = dev_with(entry(DriverKind::Tmc2209, 0));
     configure(&mut d);
     d.configure_input(InputConfig {
         input: 0,
@@ -1020,7 +994,7 @@ fn socket_jobs_run_alongside_tick_timed_work() {
         setup(&mut d);
         let (r, job) = reg_on(&mut d, 1, None);
         assert_eq!(r, Ok(7), "{what}");
-        assert!(job.is_some_and(|j| j.socket), "{what}");
+        assert!(job.is_some_and(|j| j.motor == 1), "{what}");
     }
 }
 
@@ -1035,7 +1009,7 @@ fn a_taken_socket_job_refuses_nothing() {
     socket_read(&mut d, &mut o);
     assert!(o.0.is_empty(), "accepted, no reply yet");
     let job = d.take_driver_job().unwrap();
-    assert!(job.socket);
+    assert_eq!(job.motor, 1);
     assert_eq!(
         d.group_join(GroupJoin {
             group: SG,
@@ -1071,7 +1045,7 @@ fn a_session_end_during_a_socket_job_leaves_the_link_answering() {
     let mut o = out();
     socket_read(&mut d, &mut o);
     let old = d.take_driver_job().unwrap();
-    assert!(old.socket);
+    assert_eq!(old.motor, 1);
     // The session ends while the line transaction runs.
     d.cancel_driver_job();
     d.cancel_eddy_probe_job();
@@ -1099,7 +1073,7 @@ fn a_session_end_during_a_socket_job_leaves_the_link_answering() {
     d.finish_driver_job(Ok(0xDEAD), &mut o);
     assert!(o.0.is_empty(), "nothing of the old session");
     let new = d.take_driver_job().expect("the new job is still pending");
-    assert!(new.socket && new.write.is_none());
+    assert!(new.motor == 1 && new.write.is_none());
     d.finish_driver_job(Ok(7), &mut o);
     let (seq, r) = o.one::<DriverRegResult>(DriverRegEp::RESP_ID);
     assert_eq!(r, Ok(7));

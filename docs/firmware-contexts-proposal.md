@@ -155,7 +155,7 @@ copy maintained from the owner's published values.
 | `motors[].closed, tail_position, expected_seq` | L | stream bookkeeping for `enqueue` validation |
 | `motors[].reported_free, credit_due` | H | computed from M's published `completed` and the ring indices |
 | `motors[].enabled, enabled_since` | M | L keeps a mirror for replies and the driver-job gate |
-| `motors[].configured, wrote, attached` | L | driver state |
+| `motors[].configured, wrote` | L | driver state |
 | `pins` | M | L counts outstanding toggles against M's published fired count |
 | `sensors` | H | |
 | `groups` | split | configuration and arm validation in L (mirror); runtime (trigger checks, keepalive, stopped, reports) in M |

@@ -18,5 +18,9 @@ kiseki-uf2 = { path = "../kiseki-uf2" }
 kiseki-flash = { path = "../kiseki-flash" }
 kiseki-time.workspace = true
 
+[dev-dependencies]
+# the simulator's driver table, checked against the build script's
+kiseki-sim.workspace = true
+
 [lints]
 workspace = true

@@ -29,12 +29,10 @@
 //!   host-timeout [off|<seconds>]   query or set the device's host-loss
 //!                            timeout (1 s to 86400 s, or off = never release;
 //!                            RAM only, a device reset restores 5 s)
-//!   driver info <motor>      driver kind and bus address
-//!   driver attach <motor> [tmc2209|tmc5160] [address]  a module in a socket
-//!                            with its own line (Octopus, Manta; a TMC5160 on
-//!                            the sockets' SPI bus, the line its chip select):
-//!                            gated until `driver setup` (use --sense-ohm
-//!                            there; RAM only)
+//!   driver info <motor>      driver kind and bus address: the image's
+//!                            driver table entry (board file plus the socket
+//!                            modules it was built with: `cargo build-fw`);
+//!                            every entry is gated until `driver setup`
 //!   driver read <motor> <reg>        read a register (name or number)
 //!   driver write <motor> <reg> <val> write a register, checked by IFCNT
 //!   driver status <motor>    GSTAT and DRV_STATUS decoded; a driver reset
@@ -683,33 +681,16 @@ where
 {
     use kiseki_host::tmc2209::{self, Chopper, MotorBus, Settings};
     let sub = cmd.get(1).map(String::as_str).unwrap_or("");
-    let motor: u8 = arg(
-        cmd,
-        2,
-        "driver info|attach|read|write|status|setup <motor> ...",
-    )?;
+    let motor: u8 = arg(cmd, 2, "driver info|read|write|status|setup <motor> ...")?;
     // A TMC5160 (SPI) on this motor: write and status take its path.
     let spi = !matches!(sub, "attach" | "info")
         && c.driver_info(motor)?
             .is_some_and(|i| i.kind == kiseki_proto::DriverKind::Tmc5160);
     match sub {
         "attach" => {
-            // A module in a socket with its own line (Octopus, Manta): a
-            // TMC2209 on the line, or (`tmc5160`) a TMC5160 with the line
-            // as its SPI chip select. Gated from now on until `driver
-            // setup`.
-            let (kind, rest) = match cmd.get(3).map(String::as_str) {
-                Some("tmc5160") => (kiseki_proto::DriverKind::Tmc5160, 4),
-                Some("tmc2209") => (kiseki_proto::DriverKind::Tmc2209, 4),
-                _ => (kiseki_proto::DriverKind::Tmc2209, 3),
-            };
-            let address: u8 = match cmd.get(rest) {
-                Some(a) => a.parse().map_err(|e| format!("address `{a}`: {e}"))?,
-                None => 0,
-            };
-            c.attach_driver(motor, kind, address)?;
-            println!(
-                "motor {motor}: {kind:?} module attached at address {address} (unconfigured: run `driver setup {motor} ...`)"
+            return Err(
+                "`driver attach` is gone: the drivers of an image are fixed when it is built (board file plus the printer config's socket modules); build it with `cargo build-fw <printer config> --device <name>`, or for a bare board `cargo build-fw <board-id> --board --config-node 'firmware { socket-modules \"<socket>=tmc2209\" }'`"
+                    .into(),
             );
         }
         "info" => match c.driver_info(motor)? {
@@ -842,9 +823,7 @@ where
             println!("motor {motor}: marked unconfigured (and released)");
         }
         _ => {
-            return Err(
-                "driver info|attach|read|write|status|setup|unconfigure <motor> ...".into(),
-            );
+            return Err("driver info|read|write|status|setup|unconfigure <motor> ...".into());
         }
     }
     Ok(())
@@ -1376,9 +1355,8 @@ COMMANDS (default: identify):
                               enable the motor and move <usteps> microsteps in <s> seconds
   motor enable|disable <motor>
   host-timeout [off|<seconds>]  query or set the host-loss timeout
-  driver info|read|write|status|unconfigure|attach|setup <motor> ...
-      info <motor>                    driver kind and bus address
-      attach <motor> [kind] [address] module in a socket (tmc2209, default, or tmc5160)
+  driver info|read|write|status|unconfigure|setup <motor> ...
+      info <motor>                    driver kind and bus address (the image's table)
       read <motor> <reg>              read a register (name or number)
       write <motor> <reg> <val>       write a register, checked by IFCNT (TMC5160: mirrored)
       status <motor>                  GSTAT and DRV_STATUS decoded
@@ -1476,7 +1454,7 @@ fn real_main() -> Res {
                 // A chain, so `led` and `bench stream --leds` can be tried.
                 neopixel: true,
                 resources: kiseki_sim::SimResources {
-                    motors: (0..4).map(|m| Some((0, m))).collect(),
+                    motors: kiseki_sim::SimResources::uart_motors(4),
                     ..kiseki_sim::SimResources::default()
                 },
                 ..kiseki_sim::SimConfig::default()

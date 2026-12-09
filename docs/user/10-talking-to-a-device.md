@@ -112,9 +112,8 @@ position the host computed.
 | `driver` subcommand | does |
 |---|---|
 | `setup M --current A` | Configure the driver. Options: `--hold F`, `--microsteps N`, `--spreadcycle`, `--no-interpolate`, and the sense resistor as `--sense-ohm R` or `--board FILE`. |
-| `status M`, `info M` | Show the driver's state. |
+| `status M`, `info M` | Show the driver's state. `info` shows the image's driver for the motor: which drivers an image has is fixed when it is built (the board file plus the socket modules of the printer config, `cargo build-fw <config>`, or in board mode `--config-node 'firmware { socket-modules "M1=tmc2209" }'`); every one of them refuses to be enabled until `setup` has configured it. There is no `attach`. |
 | `read M REG`, `write M REG VAL` | Access one register. |
-| `attach M [ADDR]` | Declare a socket module that has its own UART line (Octopus). The image must have been built with that module (`cargo build-fw <config>` from a config naming it, or board mode with `firmware { socket-modules "..." }`), else the device answers `NoBus`. |
 | `unconfigure M` | Forget the driver's configuration. |
 
 ## A simulated device that keeps its state

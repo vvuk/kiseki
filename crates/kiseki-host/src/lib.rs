@@ -1034,23 +1034,6 @@ where
         }
     }
 
-    /// Attach a driver module of `kind` at `address` to `motor`'s socket
-    /// line (`kiseki/driver/attach`): from then on the motor has a driver
-    /// register bus and is gated until configured.
-    pub fn attach_driver(
-        &mut self,
-        motor: u8,
-        kind: kiseki_proto::DriverKind,
-        address: u8,
-    ) -> Result<(), HostError> {
-        self.request::<kiseki_proto::DriverAttachEp>(&kiseki_proto::DriverAttach {
-            motor,
-            kind,
-            address,
-        })?
-        .map_err(HostError::Driver)
-    }
-
     /// Read driver register `reg` of `motor`.
     pub fn read_driver_reg(&mut self, motor: u8, reg: u8) -> Result<u32, HostError> {
         self.request::<DriverRegEp>(&DriverReg {

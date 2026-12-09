@@ -4,9 +4,10 @@ Status: **design accepted 2026-12-08**; the user's seven decisions are
 recorded at the end ("Decisions (user, 2026-12-08)") and the constraints
 among them are in [decisions.md](decisions.md). Implementation details
 that are not decisions stay PROPOSED here; the points marked OPEN are
-unresolved. Slices 1 and 2 are built (sections "As built: slice 1" and
-"As built: slice 2" at the end): the firmware runs every driver job in one
-task dispatched by the table; `kiseki/driver/attach` remains until slice 3.
+unresolved. Slices 1 to 3 are built (sections "As built: slice 1" to
+"As built: slice 3" at the end): the firmware runs every driver job in one
+task dispatched by the table, every entry is gated from boot, and
+`kiseki/driver/attach` is gone.
 
 Direction agreed with the user (2026-12-08):
 
@@ -273,13 +274,13 @@ never enabled, stepped or addressed.
 | situation | device | host |
 |---|---|---|
 | boot | every driver released (ENABLE inactive from first GPIO init, unchanged); every entry unconfigured | - |
-| driver setup fails (no reply, wrong VERSION, IFCNT, read-back, status) | motor stays unconfigured, so it cannot be enabled; a failed write after the first leaves it unconfigured (any write clears the flag) | bring-up fails naming the stepper, as today; the machine does not start |
+| driver setup fails (no reply, wrong VERSION, IFCNT, read-back, status) | motor stays unconfigured, so it cannot be enabled; a failed write after the first leaves it unconfigured (any write clears the flag) | every setup (TMC2209 and TMC5160, `kiseki_host::tmc2209::setup`, `tmc5160::setup`) first marks the motor unconfigured when the device reports it configured (`driver/configured` false, after the idle check and the `driver/info` kind check, before any register access; nothing is sent for a motor already unconfigured), so a setup that fails anywhere, even at a first read, leaves it gated whatever an earlier session left; bring-up fails naming the stepper, as today; the machine does not start |
 | transport cannot open (UART config error, SPI above 1 MHz, line hardware missing) | every job on that route `Bus`; those motors never get configured, so stay gated | bring-up fails |
 | module in the table but not fitted, wrong jumpers, VM off | `NoReply`/`BadEcho`; gated | bring-up fails naming socket and what to check (existing message) |
 | config names a driver the image lacks (image built for another config) | - | refused by the build-hash check before any driver traffic; `driver/info` mismatch as a second check |
 | a TMC module fitted where the config says `plain` or nothing | no entry: ungated, VREF current, comm pin per section 2.4 (pull-up by default) | load-time VREF warning (unchanged) |
 | a socket no stepper names | inert motor (decision 1): ENABLE held inactive, never enabled; comm pin per section 2.4 | nothing to check: no stepper uses it |
-| host loss | unchanged: after the host-loss timeout halt and release every driver; configured flags stay (RAM) | a new host re-runs setup and verification at bring-up (unchanged); there is no attach state left to survive |
+| host loss | unchanged: after the host-loss timeout halt and release every driver; configured flags stay (RAM) | a new host re-runs setup and verification at bring-up (unchanged), each setup clearing the flag first, so a driver that fails its re-setup is gated again; there is no attach state left to survive |
 | device reset | all flags cleared; gated again | full bring-up |
 | driver-only reset (VM dip) | unchanged known gap (blt-svab) | GSTAT.reset at the next bring-up |
 
@@ -389,8 +390,9 @@ config, no runtime attach, only the config's drivers in an image, unused
 motors inert, every in-table driver's motor gated from boot) are recorded
 in [decisions.md](decisions.md).
 
-OPEN (to settle in the build): the `DriverConfig::socket` rename. (The
-G0 UART + SPI mix got a fixture image as a test config in slice 2.)
+The `DriverConfig::socket` rename was left open; slice 3 kept the name
+(error messages only). (The G0 UART + SPI mix got a fixture image as a
+test config in slice 2.)
 
 ## As built: slice 1 (ksk-2056)
 
@@ -646,3 +648,65 @@ G0 UART + SPI mix got a fixture image as a test config in slice 2.)
   (`comm_pin_idle_states_and_refusals`: the Manta's rendered macro,
   refusals, warnings).
 - **Hardware:** hwtest 356.
+
+## As built: slice 3 (ksk-bg41)
+
+- **fw-core.** `StepOutput::driver` is the table entry of every motor
+  (soldered or socket module); `StepOutput::comm_line`/`comm_spi`,
+  `DriverJob::socket`, `LMotor::attached` and `driver_attach` are gone.
+  `gated` is `hal.driver(motor).is_some() && !configured`, true from boot
+  for every entry; the rest of the gate is unchanged. Host loss releases
+  every driver and keeps the flags (RAM).
+- **Wire.** `kiseki/driver/attach` (key 0x16, not reassigned),
+  `DriverAttach`, `DriverError::{BoardDriver, BadAddress}` and the
+  `SocketBusy` variants of `EnqueueError`, `GroupError`, `PinError`
+  removed. `SCHEMA_HASH` 0x676b10889b7a5b78 -> 0xcc2634bfa22a7cb4;
+  `PROTOCOL_VERSION` unchanged; every image must be rebuilt. Build hashes
+  unchanged (no build option changed).
+- **Firmware.** `hal.rs` `driver()` reads `board::DRIVER` (none in a
+  `bench-stream` image, as before); `DRIVER_ATTACH` is no longer rendered.
+  Nothing else in the firmware changed (pins, task, routes as slice 2).
+- **Host.** `Client::attach_driver` and bring-up's attach branch are gone:
+  bring-up reads `driver/info` for every stepper and sets every driver up
+  alike. A motor the config gives a driver but the image does not (or the
+  other way round) fails bring-up with "rebuild the image: `cargo build-fw
+  <printer config> --device <name>`" (the build-hash check normally refuses
+  such an image first). `DriverConfig::socket` keeps its name, for error
+  messages. `kiseki-device driver attach` answers with an error naming
+  `cargo build-fw` and board mode's `socket-modules`.
+- **Simulator.** `SimResources::motors` is the image's table
+  (`Vec<Option<SimDriver>>`: kind, address, `Route`, UART bus number),
+  built by `SimResources::from_device(device, modules, unused)` from the
+  board plus the `socket-modules` and `unused-motors` the config derives
+  (`kiseki-machine` `sim.rs` `image_drivers`, from the firmware view, plus
+  a test's `SimOptions::unused_motors`, which stand for an image built from
+  another config and so drop modules on those motors). The simulated chips
+  are separate (`line_chips`, `spi_chips`: every socket with a line holds a
+  TMC2209, at its entry's address or 0, so a fitted module the config calls
+  `plain` is simulated and never addressed). Jobs run on the transport
+  `driver_route::job_route` gives (the firmware's function); an `Spi`
+  entry without a simulated chip answers `NoReply`, as hardware with the
+  module absent. The simulator applies the resolver's board refusals, not
+  the chip-family rules (simulated boards need not follow them); motors no
+  stepper uses are now unavailable on the simulator as in the image
+  (decision 1). Cross-checks: `kiseki-fwbuild` `tests/sim_table.rs` (the
+  simulator's table and unavailable mask equal the build script's
+  resolver's for every buildable device of the repo's configs and an
+  Octopus with mixed modules: 18 devices) and `kiseki-machine` `sim.rs`
+  `image_drivers_are_the_derived_build_options`.
+- **Tests.** fw-core `tests_driver`: `a_table_entry_is_gated_from_boot`
+  (TMC2209 and TMC5160 entries: enable, stream, join refused; a failed
+  write leaves it gated; jobs carry the table's chip and address; no entry
+  ungated), `host_loss_releases_and_keeps_the_flags`,
+  `spi_entry_jobs_carry_the_kind`; the attach tests went. `kiseki-machine`
+  `octopus.rs` `socket_modules_are_gated_from_boot_and_after_a_failed_setup`
+  (fresh session before setup: enable and join refused, the `plain`
+  socket enables; a silent module fails bring-up and stays gated; host loss
+  releases and keeps the flags; a new host comes up), `tmc5160.rs`
+  `every_table_driver_is_gated_before_setup` (the Sovol Z line, the Sovol
+  TMC5160s and the Octopus TMC5160/TMC2209 modules: ksk-pukh's regression
+  test). With `gated` forced to `false`, six fw-core tests and four
+  end-to-end tests fail (tried, then restored).
+- **Hardware:** hwtests 357 (Manta socket modules, bigfoot) and 358 (Sovol
+  Z line); the attach-using hwtests (122, 149, 329, 330, 339, 340, 341,
+  355) carry a note, slice 4 rewrites them. ksk-2g0h scrapped (moot).

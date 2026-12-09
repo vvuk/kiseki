@@ -53,10 +53,20 @@ pub fn refuse_unbuildable(d: &DeviceConfig) -> Result<(), String> {
 /// config's file and line instead of a build script failure. (The build script
 /// stays the last word: timers, budgets and the rest are checked there.)
 pub fn check_stm32(d: &DeviceConfig, derived: &Derived) -> Result<(), String> {
+    resolve_stm32(d, derived).map(|_| ())
+}
+
+/// [`check_stm32`], returning the tables the build script resolves for the
+/// device (the driver table among them; `None` for a device that is no
+/// STM32), so tests can compare them with the simulator's.
+pub fn resolve_stm32(
+    d: &DeviceConfig,
+    derived: &Derived,
+) -> Result<Option<kiseki_fw_support::tables::Resources>, String> {
     use kiseki_fw_support::tables;
     let family = target_of(&d.board)?.family;
     if family == ChipFamily::Rp2040 {
-        return Ok(());
+        return Ok(None);
     }
     let g0 = family == ChipFamily::G0;
     let fw: &FirmwareConfig = &d.firmware;
@@ -161,7 +171,7 @@ pub fn check_stm32(d: &DeviceConfig, derived: &Derived) -> Result<(), String> {
     let spec = spi.map(|(_, v, _)| v.as_str());
     // The firmware's chip family (an STM32 here: the RP2040 returned above).
     let Some(fam) = kiseki_fw_support::chip::Family::of_chip(&d.board.mcu.chip) else {
-        return Ok(());
+        return Ok(None);
     };
     // Socket lines: the STM32H7 only (the build script's check).
     tables::socket_lines(&res, fam).map_err(|e| {
@@ -234,7 +244,7 @@ pub fn check_stm32(d: &DeviceConfig, derived: &Derived) -> Result<(), String> {
         tables::spi_bus_open(&d.board, &mut res, spec, accel.is_some(), fam)
             .map_err(|e| err(from, e))?;
     }
-    Ok(())
+    Ok(Some(res))
 }
 
 /// The load options of the tool: exactly the host's, the `--board-dir` and

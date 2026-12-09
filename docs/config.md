@@ -334,15 +334,17 @@ A soldered TMC2209 on its own line (board `driver "tmc2209" { comm-pin
 "PA6" address=3; sense-ohm 0.150 }`: the Sovol Zero main board's Z) is
 configured like one on a `uart-bus`: no `driver` line in the printer
 config (address and sense resistor are the board's; a module line there
-is an error), `run-current` required, the same other keys. Bring-up
-attaches it over its line with the board's address, then sets it up; the
-line's pin is claimed.
+is an error), `run-current` required, the same other keys. The image's
+driver table holds it with the board's address (gated from boot);
+bring-up sets it up over its line; the line's pin is claimed.
 
 A `tmc2209` module on a socket with a `comm-pin` is configured over that
-line (PROPOSED 2026-11-28; the attach step is proposed to go, the module
-becoming a build fact: [driver-table-proposal.md](driver-table-proposal.md)):
-bring-up attaches it (`kiseki/driver/attach`),
-then sets it up and verifies it like a soldered TMC2209. `run-current` is
+line. The module is a build fact: `cargo build-fw` puts it in the image's
+driver table (`socket-modules` below,
+[driver-table-proposal.md](driver-table-proposal.md)), so its motor is
+gated from boot, and bring-up sets it up and verifies it like a soldered
+TMC2209 (a config whose modules differ from the image's is refused by the
+build-hash check: rebuild the image). `run-current` is
 required, `max-current`, `hold-fraction`, `driver-mode` and `interpolate`
 apply, and the comm pin is claimed. A module that does not answer fails
 bring-up, naming the socket and what to check (UART jumpers, motor supply,
@@ -695,11 +697,11 @@ device applies them at run time, user decision 2026-12-02) (see `docs/user/04-bu
   file and this list; `cargo build-fw` refuses what the table cannot hold
   (a TMC5160 module whose socket's SPI bus the device does not declare, a
   line on a chip other than the STM32H7), with the source of the option.
-  The firmware does not use the table yet (slice 2); `kiseki/driver/attach`
-  still attaches at bring-up until slice 3.
 * `comm-pin-idle`: the state of the comm pin of a socket no module uses
   (no module on its stepper, a `plain` one, or no stepper at all), from
   boot for the life of the image; see below.
+  Every entry's motor is gated from boot until bring-up has configured
+  it; there is no run-time attach (slice 3).
 
 Both are in the build hash, so a config whose modules or used motors change
 needs a new image (the host's build-hash check says so at bring-up).

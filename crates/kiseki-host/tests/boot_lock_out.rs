@@ -76,12 +76,11 @@ fn locked_out_at_boot_identifies_reports_refuses_and_enters_bootloader() {
         })
         .unwrap();
     assert_eq!(r, Err(EnqueueError::Faulted));
-    // No driver can be attached, so none can be enabled.
+    // No driver can be configured, so none can be enabled.
     assert_eq!(
-        c.request::<DriverAttachEp>(&DriverAttach {
+        c.request::<DriverConfiguredEp>(&DriverConfigured {
             motor: 0,
-            kind: DriverKind::Tmc2209,
-            address: 0,
+            configured: true,
         })
         .unwrap(),
         Err(DriverError::Faulted)

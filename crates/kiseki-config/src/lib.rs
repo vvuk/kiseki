@@ -718,10 +718,12 @@ pub struct DriverConfig {
     pub address: u8,
     /// Sense resistor (board file, or the socket module's), ohms.
     pub sense_ohm: f64,
-    /// `Some(stepper)`: on that board stepper's dedicated line, configured
-    /// after `kiseki/driver/attach`: a module in a socket (the
+    /// `Some(stepper)`: on that board stepper's dedicated line (or, for a
+    /// TMC5160 module, its line as chip select): a module in a socket (the
     /// [`StepperConfig::module`] is then `Some`), or a soldered TMC2209 on
-    /// its own `comm-pin` line (address and sense resistor from the board).
+    /// its own `comm-pin` line (address and sense resistor from the
+    /// board). Used for error messages only: the image's driver table
+    /// holds every driver, set up alike.
     pub socket: Option<String>,
     /// RMS run current, A.
     pub run_current: f64,

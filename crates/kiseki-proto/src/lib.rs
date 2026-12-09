@@ -211,10 +211,6 @@ pub enum PinError {
     InPast,
     /// Device is faulted.
     Faulted,
-    /// A driver job on a socket line was running (the old masked software
-    /// UART). No longer produced since socket lines are timed by DMA
-    /// (ksk-exc3); kept on the wire.
-    SocketBusy,
 }
 
 // ---------------------------------------------------------------- sensors
@@ -368,10 +364,6 @@ pub enum EnqueueError {
     /// The motor has a driver register bus and its driver has not been
     /// configured since boot ([`DriverConfiguredEp`]).
     DriverUnconfigured,
-    /// [`StartStream`] while a driver job on a socket line was running (the
-    /// old masked software UART). No longer produced since socket lines are
-    /// timed by DMA (ksk-exc3); kept on the wire.
-    SocketBusy,
 }
 
 /// Credit wake-up (device -> host topic). Not sent per segment: the
@@ -1187,30 +1179,6 @@ pub struct DriverConfigured {
     pub configured: bool,
 }
 
-/// Attach a driver module to a motor whose board socket has a dedicated
-/// single-wire line (board file `driver "socket" { comm-pin ... }`)
-/// ([`DriverAttachEp`]). The module kind is a printer-config fact, so the
-/// host says what sits in the socket at bring-up. From then on the motor
-/// has a driver register bus ([`DriverInfoEp`] reports it) and is gated
-/// like a board-soldered driver: unconfigured until a register write and
-/// [`DriverConfiguredEp`]. Refused for a board-soldered driver
-/// (`BoardDriver`), a motor without a comm line (`NoBus`), an unavailable
-/// motor, an address out of range (`BadAddress`) and an enabled or moving
-/// motor (`MotorActive`). Repeating the same attach is a no-op; a
-/// different address restarts unconfigured. RAM only: a device reset
-/// forgets it (the line is then idle again: input with pull-up).
-#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DriverAttach {
-    /// Motor index.
-    pub motor: u8,
-    /// Module chip.
-    pub kind: DriverKind,
-    /// Address on the line (TMC2209: 0..=3, MS1/MS2 of the module; SPI
-    /// chips: 0, and the socket must have an SPI bus, else `NoBus`: the
-    /// line is then the module's chip select).
-    pub address: u8,
-}
-
 /// Read (`write: None`) or write one driver register ([`DriverRegEp`]).
 /// The device frames the bus transaction (TMC2209: datagram, CRC, reply
 /// check); the host decides which registers and values.
@@ -1238,10 +1206,7 @@ pub enum DriverError {
     NoBus,
     /// Register address out of range for the chip.
     BadRegister,
-    /// Another driver transaction is in progress; retry. (Firmware from
-    /// before socket lines were timed by DMA, ksk-exc3, also answered it on
-    /// a socket line while a stop group, trigger, keepalive or pin toggle
-    /// was active.)
+    /// Another driver transaction is in progress; retry.
     Busy,
     /// No (complete) reply within the timeout. On a TMC2209 this is also
     /// what an unpowered driver looks like: its logic runs from the motor
@@ -1271,11 +1236,6 @@ pub enum DriverError {
     /// "Configuration done" without a successful register write to the
     /// driver since boot (or since the flag last changed).
     NotWritten,
-    /// Attach on a motor whose driver is on the board (it already has its
-    /// bus from the board file).
-    BoardDriver,
-    /// Attach with an address the chip cannot have (TMC2209: > 3).
-    BadAddress,
     /// The device tripped its motion-interrupt overrun guard
     /// ([`FaultCode::TickOverrun`]): nothing is configured until reset.
     Faulted,
@@ -1407,10 +1367,6 @@ pub enum GroupError {
     /// latest sample is older than its `stale_ticks` or carries an error:
     /// nothing was armed.
     EddyProbeNotReady,
-    /// Join or trigger arm while a driver job on a socket line was running
-    /// (the old masked software UART). No longer produced since socket lines
-    /// are timed by DMA (ksk-exc3); kept on the wire.
-    SocketBusy,
 }
 
 /// Why a group's motors stopped.
@@ -2940,7 +2896,8 @@ kiseki_endpoints! {
     0x11 DriverInfoEp: u8 => DriverInfoResult, "kiseki/driver/info", Never;
     0x12 DriverRegEp: DriverReg => DriverRegResult, "kiseki/driver/reg", OnWrite;
     0x13 DriverConfiguredEp: DriverConfigured => ConfiguredResult, "kiseki/driver/configured", Counts;
-    0x16 DriverAttachEp: DriverAttach => ConfiguredResult, "kiseki/driver/attach", Counts;
+    // 0x16: retired (`kiseki/driver/attach`, removed with the build-time
+    // driver table); never reassigned.
     0x14 HostTimeoutEp: HostTimeoutReq => HostTimeoutResult, "kiseki/host/timeout", OnWrite;
     // 0x1e/0x1f: chosen away from the next free key (0x15) on purpose, so
     // endpoints added in parallel work do not collide.
@@ -3259,7 +3216,6 @@ mod tests {
             ("kiseki/driver/info", Never),
             ("kiseki/driver/reg", OnWrite),
             ("kiseki/driver/configured", Counts),
-            ("kiseki/driver/attach", Counts),
             ("kiseki/host/timeout", OnWrite),
             ("kiseki/bootloader/enter", Counts),
             ("kiseki/system/info", Never),
@@ -3306,7 +3262,7 @@ mod tests {
     fn keys_unique_per_direction_and_complete() {
         // Derived from the declarations: every endpoint and topic is in
         // its direction's key list exactly once, and the lists are unique.
-        assert_eq!(ENDPOINTS.len(), 37);
+        assert_eq!(ENDPOINTS.len(), 36);
         assert_eq!(HOST_TO_DEVICE_KEYS.len(), ENDPOINTS.len() + TOPICS_IN.len());
         assert_eq!(
             DEVICE_TO_HOST_KEYS.len(),
@@ -3904,12 +3860,6 @@ mod tests {
             encode(&mut buf, DriverConfiguredEp::REQ_ID, 0, &c).unwrap(),
             5
         );
-        let a = DriverAttach {
-            motor: 7,
-            kind: DriverKind::Tmc2209,
-            address: 3,
-        };
-        assert_eq!(encode(&mut buf, DriverAttachEp::REQ_ID, 0, &a).unwrap(), 6);
         let r: ConfiguredResult = Err(DriverError::NotWritten);
         assert_eq!(
             encode(&mut buf, DriverConfiguredEp::RESP_ID, 0, &r).unwrap(),
