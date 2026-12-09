@@ -29,6 +29,8 @@ struct Child {
     key: (String, Option<String>),
     text: String,
     from: String,
+    /// The layer it came from (0: the base; the test config's layer is 1).
+    layer: usize,
 }
 
 /// The config board mode builds: the generated base (with the device
@@ -69,7 +71,7 @@ fn link_node(board: &Board) -> Result<String, String> {
 
 /// Blank `range` of `src` (spaces, newlines kept) so offsets and lines of the
 /// rest stay where they were.
-fn blank(src: &mut String, start: usize, end: usize) {
+pub(crate) fn blank(src: &mut String, start: usize, end: usize) {
     // byte for byte: a multi-byte char becomes as many spaces as it has
     // bytes, so every later offset of the same text still holds
     let tail: String = src[start..end]
@@ -101,17 +103,32 @@ fn read_value(i: usize, v: &str, cwd: &Path) -> Result<(PathBuf, String), String
     }
 }
 
-/// The in-memory config of a board and the `--config-node` values.
-pub fn board_config(board: &Board, values: &[String], cwd: &Path) -> Result<BoardConfig, String> {
+/// The in-memory config of a board, a test config's body (`test_layer`: its
+/// path and its text with the header blanked; one layer, in which a device
+/// child given twice is an error) and the `--config-node` values.
+pub fn board_config(
+    board: &Board,
+    test_layer: Option<&(PathBuf, String)>,
+    values: &[String],
+    cwd: &Path,
+) -> Result<BoardConfig, String> {
     let mut children = vec![Child {
         key: ("link".into(), None),
         text: link_node(board)?,
         from: "the board's first link".into(),
+        layer: 0,
     }];
     let mut layers = Vec::new();
     let mut own_probe = false;
+    let mut inputs: Vec<(PathBuf, String, bool)> = test_layer
+        .iter()
+        .map(|(n, t)| (n.clone(), t.clone(), true))
+        .collect();
     for (i, v) in values.iter().enumerate() {
         let (name, src) = read_value(i + 1, v, cwd)?;
+        inputs.push((name, src, false));
+    }
+    for (li, (name, src, one_layer)) in inputs.into_iter().enumerate() {
         let mut ctx = Ctx::new(&name, &src);
         let Some(doc) = kiseki_kdl::parse_document(&mut ctx) else {
             return Err(kiseki_kdl::Error(ctx.errors).to_string());
@@ -158,6 +175,7 @@ pub fn board_config(board: &Board, values: &[String], cwd: &Path) -> Result<Boar
                 })
                 .flatten();
             let c = Child {
+                layer: li + 1,
                 key: (n.to_string(), sub),
                 text,
                 from: format!(
@@ -172,6 +190,12 @@ pub fn board_config(board: &Board, values: &[String], cwd: &Path) -> Result<Boar
             };
             match children.iter().position(|o| o.key == c.key) {
                 Some(p) => {
+                    if one_layer && children[p].layer == c.layer {
+                        return Err(format!(
+                            "{origin}: duplicate `{n}` (also at {}): a test config states each node once",
+                            children[p].from
+                        ));
+                    }
                     // the generated base link is meant to be replaced
                     if p > 0 {
                         eprintln!(
@@ -229,7 +253,7 @@ pub fn plan_board_config(
     board: &Board,
     board_file: &Path,
 ) -> Result<Plan, String> {
-    let cfg = board_config(board, &args.config_nodes, &at.cwd)?;
+    let cfg = board_config(board, args.test_layer.as_ref(), &args.config_nodes, &at.cwd)?;
     let dir = board_file
         .parent()
         .map(Path::to_path_buf)

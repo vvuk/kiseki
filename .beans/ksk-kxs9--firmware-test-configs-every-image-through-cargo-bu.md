@@ -1,10 +1,11 @@
 ---
 # ksk-kxs9
 title: 'Firmware test configs: every image through cargo build-fw, KISEKI_* variables removed'
-status: todo
+status: in-progress
 type: feature
+priority: normal
 created_at: 2026-12-09T07:54:51Z
-updated_at: 2026-12-09T07:54:51Z
+updated_at: 2026-12-09T07:56:37Z
 ---
 
 Design: docs/fw-test-configs-proposal.md (user decisions 2026-12-08 recorded in docs/decisions.md; the proposal's 'Decisions needed from the user' list is still open).

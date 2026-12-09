@@ -705,3 +705,47 @@ changes build options and board selection). Slice 2 touches
 8. **Old bean commands.** (a) rewrite the 16 open beans that spell
    `KISEKI_*` commands and leave the completed ones as records; (b)
    rewrite all 40. Recommend (a): completed beans record what was run.
+
+## As built
+
+The open decisions above were settled as their recommendations
+(coordinator, 2026-12-08): 1 (a) every test config builds, 2 (a) `config=`
+relative to the test config file, 3 (a) a checked-in golden options file
+and a relative `KISEKI_BUILD_OPTIONS`, 4 (a) `--run` reuses the flash
+step's probe-rs pre-flight, 5 (a) a bare `cargo build` fails at the first
+statement of both `build.rs`, 6 (a) `fw/.cargo/config.toml` keeps
+`[build] target`, the rustc wrapper and `[env] DEFMT_LOG`, 7 (a) fixture
+boards are self-contained, 8 (a) only open beans are rewritten.
+
+### Slice 1: test config mode
+
+* `kiseki-fwbuild::testcfg`: `detect` (a `.kdl` input, not a board file,
+  that parses and holds a `test-build` node), `parse` (section 3.3's
+  errors, each with file:line:column; did-you-mean on properties and
+  children), `TestConfig::args` (the equivalent `Args`) and
+  `TestConfig::same_as` (the `same as:` line), `plan` (flag refusals, the
+  plan of the equivalent command, the `tick-code` family check). The
+  dispatch is the first statement of `plan::plan`, so `--elf` and `--flash`
+  go through it too.
+* Deviation from 4.1: instead of turning `config_nodes` into an enum,
+  `Args` has one more field, `test_layer: Option<(PathBuf, String)>` (the
+  file's path and its text with the header blanked), which board mode
+  takes as the first layer before any `--config-node`. Same effect, the
+  existing `config_nodes` tests unchanged. A device child (`firmware`,
+  `link`, ...) given twice in that layer is an error ("duplicate");
+  top-level duplicates were already one.
+* `same as:` writes each body node on one line (a multi-line node's lines
+  joined with `; `, or a space after `{` and before `}`), single-quoted
+  for the shell; paths inside the repository are written repo-relative.
+* `--config-node` without `--board` is still refused by the argument
+  parser (before a file is read), so a test config given `--config-node`
+  gets that message, which now also says "a test config holds its nodes
+  itself". Every other flag of 3.3 gets the test config message.
+* `--set opt-level=V` adds `--config profile.<profile>.opt-level=V` to the
+  cargo command (`2`, or `"s"`/`"z"`); any other value is refused before
+  cargo runs.
+* Tests: `testcfg` unit tests (header, every error row, blanking,
+  `same as:` quoting) and `tests/testcfg.rs` (a board-mode and a
+  printer-config test config each plan to the options, hash and cargo
+  command of their `same as:` line; relative paths; refused flags; node
+  errors at the test config's line; `tick-code` family; `opt-level`).

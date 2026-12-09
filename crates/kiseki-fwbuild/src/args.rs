@@ -7,6 +7,7 @@
 //! ```text
 //! cargo build-fw <printer.kdl> [--device <name>] [common]
 //! cargo build-fw <board.board.kdl | board-id> --board [--config-node KDL].. [common]
+//! cargo build-fw <test-config.kdl> [common]
 //! ```
 
 use kiseki_board::build_options::OptionKey;
@@ -138,6 +139,10 @@ pub struct Args {
     /// `--elf FILE` (with `--flash`): flash this prebuilt image instead of
     /// building one (relative to the caller's directory).
     pub elf: Option<String>,
+    /// A test config's body (board mode): its path, and its text with the
+    /// `test-build` header blanked; one config layer before `config_nodes`
+    /// (set by [`crate::testcfg`], never by the command line).
+    pub test_layer: Option<(std::path::PathBuf, String)>,
 }
 
 /// The flags of the flash step (`docs/firmware-flash-proposal.md` section 5).
@@ -170,6 +175,15 @@ pub struct FlashArgs {
 /// The usage text.
 pub const USAGE: &str = r#"usage: cargo build-fw <printer.kdl> --device NAME [common]
        cargo build-fw <board.board.kdl | board-id> --board [--config-node KDL].. [common]
+       cargo build-fw <test-config.kdl> [--print] [--clippy] [--out DIR] [flash]
+
+test config mode (fw/test-configs/, docs/fw-test-configs-proposal.md): a .kdl file whose
+first node is `test-build board="<id or path>"` (board mode; the rest of the file is its
+config nodes) or `test-build config="<printer.kdl>" device="<name>"`; paths are relative
+to the file. Children: `clippy`, `tick-code` (the checks scripts/check-fw.sh runs; --print
+lists them on its `test:` line), `features "<f>"..`, `set "<bench-key>" <value>`. --print
+also shows `same as:`, the equivalent command. --board, --device, --config-node, --set,
+--features, --board-dir and --include-dir are refused: the file names them itself.
 
 printer-config mode (the usual way): the options come from the config
   <printer.kdl> a printer config (configs/printers/...); its `device` NAME is built:
@@ -201,7 +215,8 @@ common:
   --set KEY=VALUE     a bench/test option, repeatable: test-pwm-outputs, test-neopixel,
                       boot-marker, step-mirror, burst-limit, allow-placeholder,
                       opt-level, size-budget-pct. The first five change the image and
-                      enter its build hash (a printer config's bring-up refuses it)
+                      enter its build hash (a printer config's bring-up refuses it);
+                      opt-level also sets the cargo profile's (cargo --config)
   --board-dir DIR     printer-config mode: a directory searched for boards before the
                       config's own, ./boards and ../boards (repeatable, as kiseki-printer)
   --include-dir DIR   printer-config mode: a directory searched for `include` files not
@@ -364,18 +379,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             "features" => {
                 let v = value("a comma-separated list")?;
                 for f in v.split(',').filter(|f| !f.is_empty()) {
-                    if !f
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-                    {
-                        return Err(format!("--features: `{f}` is not a feature name"));
-                    }
-                    if is_chip_feature(f) {
-                        return Err(format!(
-                            "--features {f}: chip features are chosen from the board's mcu; \
-                             to build another part give a board file for it (by hand: fw/README.md)"
-                        ));
-                    }
+                    check_feature(f, "--features")?;
                     a.features.push(f.to_string());
                 }
             }
@@ -384,25 +388,8 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                 let Some((k, val)) = v.split_once('=') else {
                     return Err(format!("--set {v}: expected KEY=VALUE"));
                 };
-                let Some(key) = OptionKey::ALL.iter().find(|o| o.file_name() == k) else {
-                    let names: Vec<&str> = bench_keys().map(OptionKey::file_name).collect();
-                    return Err(format!(
-                        "--set {k}: not an option (bench options: {})",
-                        names.join(", ")
-                    ));
-                };
-                if !key.is_bench() {
-                    return Err(format!(
-                        "--set {k}: `{k}` is a firmware option, not a bench option; it comes from the config \
-                         (with --board: --config-node, see --help)"
-                    ));
-                }
-                if val.is_empty() {
-                    return Err(format!(
-                        "--set {k}=: the value is empty; leave the option out to use the default"
-                    ));
-                }
-                a.add(*key, val.to_string(), &format!("--set {k}"))?;
+                let key = bench_key(k, val, "--set", "with --board: --config-node, see --help")?;
+                a.add(key, val.to_string(), &format!("--set {k}"))?;
             }
             _ => {
                 if let Some((_, node)) = REMOVED_FLAGS.iter().find(|(n, _)| *n == name) {
@@ -498,6 +485,50 @@ impl Args {
         self.options.push((key, value));
         Ok(())
     }
+}
+
+/// A cargo feature given by `--features` (or a test config's `features`):
+/// a plain name, never a chip feature. `how` names the source in the error.
+pub fn check_feature(f: &str, how: &str) -> Result<(), String> {
+    if f.is_empty()
+        || !f
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(format!("{how}: `{f}` is not a feature name"));
+    }
+    if is_chip_feature(f) {
+        return Err(format!(
+            "{how} {f}: chip features are chosen from the board's mcu; \
+             to build another part give a board file for it"
+        ));
+    }
+    Ok(())
+}
+
+/// The bench option `k` with value `val` (`--set k=val`, or a test config's
+/// `set "k" val`): a bench key with a value. `how` names the source,
+/// `firmware_hint` where a firmware option goes instead.
+pub fn bench_key(k: &str, val: &str, how: &str, firmware_hint: &str) -> Result<OptionKey, String> {
+    let Some(key) = OptionKey::ALL.iter().find(|o| o.file_name() == k) else {
+        let names: Vec<&str> = bench_keys().map(OptionKey::file_name).collect();
+        return Err(format!(
+            "{how} {k}: not an option (bench options: {})",
+            names.join(", ")
+        ));
+    };
+    if !key.is_bench() {
+        return Err(format!(
+            "{how} {k}: `{k}` is a firmware option, not a bench option; it comes from the config \
+             ({firmware_hint})"
+        ));
+    }
+    if val.is_empty() {
+        return Err(format!(
+            "{how} {k}=: the value is empty; leave the option out to use the default"
+        ));
+    }
+    Ok(*key)
 }
 
 /// A chip feature of a firmware crate (the tool selects it from the board).

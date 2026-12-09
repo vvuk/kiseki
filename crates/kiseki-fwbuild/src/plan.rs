@@ -55,6 +55,36 @@ pub struct Plan {
     /// `--elf`: `elf` is a prebuilt image given by the caller; nothing is
     /// built and its build identity is checked before the flash.
     pub prebuilt: bool,
+    /// A test config: its checks and the equivalent command (`--print`).
+    pub test: Option<TestInfo>,
+}
+
+/// What `--print` says of a test config (`docs/fw-test-configs-proposal.md`
+/// 4.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestInfo {
+    /// The header's `clippy`.
+    pub clippy: bool,
+    /// The header's `tick-code`.
+    pub tick_code: bool,
+    /// The equivalent command line (board or printer-config mode).
+    pub same_as: String,
+}
+
+impl TestInfo {
+    /// The `test:` line's value: the checks in a fixed order, or `none`.
+    pub fn checks(&self) -> String {
+        let v: Vec<&str> = [(self.clippy, "clippy"), (self.tick_code, "tick-code")]
+            .iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, n)| *n)
+            .collect();
+        if v.is_empty() {
+            "none".into()
+        } else {
+            v.join(" ")
+        }
+    }
 }
 
 /// What the flash step needs from the build: the chip, the resolved
@@ -255,6 +285,9 @@ fn fnv64(text: &str) -> u64 {
 
 /// Resolve the arguments.
 pub fn plan(args: &Args, at: &Where) -> Result<Plan, String> {
+    if let Some(h) = crate::testcfg::detect(args, at)? {
+        return crate::testcfg::plan(args, at, &h);
+    }
     if args.board_mode {
         plan_board(args, at)
     } else {
@@ -396,6 +429,19 @@ pub fn assemble(
         cargo_args.push("--features".into());
         cargo_args.push(features.join(","));
     }
+    // `opt-level` (a bench option) is the cargo profile's level: the build
+    // script checks the two agree, so the tool sets the profile's through
+    // cargo's own `--config`, not through the caller's environment.
+    if let Some(v) = options.get(OptionKey::OptLevel) {
+        let toml = match v.trim() {
+            "2" => "2",
+            "s" => "\"s\"",
+            "z" => "\"z\"",
+            other => return Err(format!("--set opt-level={other}: expected 2, s or z")),
+        };
+        cargo_args.push("--config".into());
+        cargo_args.push(format!("profile.{profile}.opt-level={toml}"));
+    }
     // defmt reads DEFMT_LOG in every crate at macro expansion; the build
     // scripts check it against the `log` option (fw/README.md, "Logging").
     let log = options
@@ -489,6 +535,7 @@ pub fn assemble(
         flash,
         config: None,
         prebuilt: false,
+        test: None,
     })
 }
 
@@ -521,6 +568,10 @@ impl Plan {
             "hash:     {:#018x} (the build hash the image reports, `BOARD_HASH`)\n",
             self.build_hash
         ));
+        if let Some(t) = &self.test {
+            s.push_str(&format!("test:     {}\n", t.checks()));
+            s.push_str(&format!("same as:  {}\n", t.same_as));
+        }
         if let Some(c) = &self.config {
             s.push_str("config:   made by board mode:\n");
             s.push_str(c);
