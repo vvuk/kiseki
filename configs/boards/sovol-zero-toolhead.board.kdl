@@ -25,8 +25,9 @@
 //
 // What the firmware does with them today: the F103 image holds the heater
 // and the fans inactive from boot and reads the thermistor and the
-// endstop; the TMC2209's line (ksk-hyb4), the I2C2 bus (ksk-6afm) and the
-// LIS2DW12 (ksk-iwoq; the driver is built, ksk-bthe, for the G0 only) are not built for the F103 yet.
+// endstop; it reads the LIS2DW12 on SPI2 when the printer config declares
+// it (ksk-iwoq; not run on hardware); the TMC2209's line (ksk-hyb4) and
+// the I2C2 bus (ksk-6afm) are not built for the F103 yet.
 
 format-version 1
 
@@ -87,9 +88,12 @@ i2c-bus "I2C2" {
     i2c "I2C2" scl="PB10" sda="PB11"
 }
 
-// The LIS2DW12 on SPI2, chip select PB12 (stock setup). The F103 image
-// does not read it yet (ksk-iwoq; the driver, ksk-bthe, is built for the
-// G0 only); a printer config naming it is refused.
+// The LIS2DW12 on SPI2, chip select PB12 (stock setup). Read by the F103
+// image built for it (a printer config's `spi-bus ... from="tool:SPI2"`
+// and `accelerometer ... from="tool:LIS2DW"`): SPI2 with DMA1 channels 4
+// (RX) and 5 (TX) (RM0008 Rev 21, Table 78, p. 282), mode 3 at 2.25 MHz
+// (APB1 36 MHz / 16). UNVERIFIED: the chip answering on these pins
+// (hardware tests 349 to 351).
 accelerometer "LIS2DW" kind="lis2dw12" spi-bus="SPI2" cs="PB12"
 
 // ---------------------------------------------------------------- Stepper driver

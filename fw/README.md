@@ -1825,10 +1825,13 @@ on the accelerometer's wires is refused (hardware SPI with DMA). The
 resource must be an `accelerometer kind="adxl345"` or `kind="lis2dw12"`
 (the kind picks the chip the task reads: build.rs writes
 `board::AccelChip`, ksk-bthe; proposal section 17) on a board `spi-bus`
-whose SCK, MISO and MOSI a STM32G0B1 SPI serves
+whose SCK, MISO and MOSI a SPI of the chip serves
 (`kiseki_fw_support::tables::STM32G0B1_SPI`, from DS13560 Rev 6 Tables 13 to
-18). STM32G0 only: `cargo build-fw` refuses an accelerometer on an H723 or RP2040 device, and the RP2040 build refuses any `KISEKI_SPI_BUS` (no sensor is
-fitted to such a board; slice 7). Without the option nothing of it is
+18; on the F103 `STM32F103_SPI`, and SPI2 only, see "STM32F103" below).
+STM32G0 and STM32F103 only (the F103 since ksk-iwoq): `cargo build-fw`
+refuses an accelerometer on an H7 or RP2040 device, the STM32 build an H7
+one, and the RP2040 build any `KISEKI_SPI_BUS` (no sensor is fitted to
+such a board; slice 7). Without the option nothing of it is
 built, and the accelerometer endpoints answer as unknown keys: the EBB36
 CAN, USB and eddy-probe images and the RP2040 image are byte for byte those
 of the branch's base, built in the same directory (flash image compared,
@@ -1836,12 +1839,12 @@ of the branch's base, built in the same directory (flash image compared,
 of `main.rs`.
 
 * **LIS2DW12** (ksk-bthe): no real board in the repo carries one yet; the
-  Sovol Zero toolhead's is ksk-iwoq (F1). The build-check fixture
+  Sovol Zero toolhead's (F1) is built (ksk-iwoq, "STM32F103" below). The build-check fixture
   `fw/check-boards/stm32g0b1-lis2dw-check.board.kdl` (the EBB36 with a
   LIS2DW12 for its ADXL345, never flashed) builds the image:
   `DEFMT_LOG=off KISEKI_BOARD=fw/check-boards/stm32g0b1-lis2dw-check.board.kdl
   KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=LIS2DW cargo build-small`
-  (100 264 + 168 bytes, 2026-12-09). Same SPI mode, clock, pins and DMA as
+  (100 352 + 168 bytes, 2026-12-09, after ksk-iwoq). Same SPI mode, clock, pins and DMA as
   below; 800 or 1600 Hz only; the first 3 entries of a stream are dropped
   (DS11811 Rev 9 Table 13 p. 22).
 * **EBB36 V1.2:** `ADXL345` on `SPI2`: SCK PB10 (AF5), MISO PB2 (AF1), MOSI
@@ -1863,6 +1866,32 @@ of `main.rs`.
 
   Every combination builds (probe + chain + accelerometer use disjoint
   channels; DMAMUX routes any request to any channel).
+* **STM32F103 (Sovol Zero toolhead, ksk-iwoq):** `LIS2DW` on `SPI2`: SCK
+  PB13, MISO PB14, MOSI PB15 (SPI2's only pin set, no AFIO remap; DS5792
+  Rev 13, Table 5, pp. 33-34), chip select PB12 as a GPIO. The F1 has no
+  DMAMUX: SPI2's requests are fixed, RX on DMA1 channel 4 and TX on
+  channel 5 (RM0008 Rev 21, section 13.3.7, Table 78 "Summary of DMA1
+  requests for each channel", p. 282), each with its own interrupt line
+  (`DMA1_CHANNEL4`, `DMA1_CHANNEL5`, at the HAL level like every line).
+  No other F1 user takes them today (the F1 image has no I2C, no LED
+  chain and no DMA on its link or driver line); the same two channels
+  carry I2C2 and USART1 (Table 78), so the F1 I2C bus (ksk-6afm, the
+  toolhead's eddy probe on I2C2) has to share or do without DMA. SPI1 and
+  SPI3 are refused for the accelerometer on the F1 (their DMA mappings are
+  not wired up). SPI2 is clocked from APB1 (DS5792 Rev 13, Table 20,
+  p. 56; RM0008 section 7.3.8, SPI2EN, p. 116), 36 MHz on the crystal
+  tree: the SPI clock is the fastest divider at or below the chip's 4 MHz,
+  36 MHz / 16 = **2.25 MHz** (RM0008 section 25.5.1, SPI_CR1 BR,
+  pp. 742-743; /8 would be 4.5 MHz), 32 / 8 = 4 MHz on the 64 MHz
+  fallback tree (`accel_chip::spi_clock_at_most`; the G0 stays 64 / 16 =
+  4 MHz). A poll at 1600 Hz (2 + 7 x 8 bytes) is then about 0.21 ms of
+  bus time, plus embassy's per-transfer set-up. Image
+  (CAN, logging on, motor E unused, 2026-12-09): 125 508 + 188 bytes, 24 %
+  of the 504 KiB window (+17.8 KiB over the image with SPI2 only opened).
+  `KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13
+  KISEKI_UNUSED_MOTORS=E KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=LIS2DW
+  cargo build-f1`, or `cargo build-fw` with the config's `spi-bus` and
+  `accelerometer` nodes.
 * **Where it runs:** a thread-mode task joined with the eddy probe task in
   `main.rs` (the local `eddy_probe_task` holds both then; not renamed,
   because editing `main.rs` moves bytes of the SKR image); nothing in the
@@ -2093,8 +2122,9 @@ KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E c
   setup names none), so the build needs a status pin
   (`KISEKI_STATUS_PIN=PC13` above is a build-check choice, **not** the
   board's LED: do not flash that image to the toolhead). The I2C2 bus
-  (ksk-6afm) and the LIS2DW (ksk-bthe, ksk-iwoq) are refused when a
-  config declares them; hardware PWM is not built for the F1 yet.
+  (ksk-6afm) is refused when a config declares it; the LIS2DW12 on SPI2
+  is read (ksk-iwoq, "Accelerometer"); hardware PWM is not built for the
+  F1 yet.
 * **Part number and size.** The exact F103 is not read yet. It is
   **assumed an STM32F103xE** (512 KiB flash, 64 KiB RAM; user decision
   2026-12-08) and built as the STM32F103RE (the smallest xE package,
@@ -2154,8 +2184,9 @@ KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E c
   embassy-stm32 writes the remap when it takes the pins (its F1 pin traits
   carry it as a type parameter, `spi_open.rs`). The board file has SPI2
   (the LIS2DW's bus); a printer config that declares it
-  (`spi-bus "accel" from="tool:SPI2"`) only opens it (no sensor driver
-  yet, ksk-iwoq). SPI drivers (TMC5160, socket modules) on a hardware SPI
+  (`spi-bus "accel" from="tool:SPI2"`) only opens it, unless its
+  `accelerometer` node asks for the LIS2DW12 on it (ksk-iwoq,
+  "Accelerometer"). SPI drivers (TMC5160, socket modules) on a hardware SPI
   bus are refused on the F1 (no F1 board has them; their SPI1 and
   SPI2/SPI3 run from different bus clocks); a `gpio` bus builds.
 

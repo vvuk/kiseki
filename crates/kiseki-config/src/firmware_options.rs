@@ -199,19 +199,19 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
     // Accelerometer: the image has the accelerometer task only with an
     // `accelerometer` node on the device (user decision 2026-12-08). The
     // option names the board resource and no bus: the bus is the `spi-bus`
-    // option's. Only the STM32G0 firmware reads one.
+    // option's. The STM32G0 and STM32F103 firmware read one (the F103 on
+    // SPI2 only: the firmware build checks the bus).
     if let Some(a) = view.accelerometers.iter().find(|a| a.device == index) {
-        if family != ChipFamily::G0 {
+        if !matches!(family, ChipFamily::G0 | ChipFamily::F1) {
             return Err(format!(
                 "device `{}`: accelerometer \"{}\" ({}) is on an {} device: the accelerometer is read by the \
-                 STM32G0 firmware only so far (docs/resonance-measurement-proposal.md slice 7); \
+                 STM32G0 and STM32F103 firmware only so far (docs/resonance-measurement-proposal.md slice 7); \
                  an image would claim a sensor it cannot read",
                 d.name,
                 a.name,
                 at(&a.origin),
                 match family {
                     ChipFamily::Rp2040 => "RP2040",
-                    ChipFamily::F1 => "STM32F103",
                     _ => "STM32H7",
                 }
             ));

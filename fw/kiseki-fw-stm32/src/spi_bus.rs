@@ -7,10 +7,16 @@
 //! its tests are `kiseki_fw_support::accel_task`).
 //!
 //! [`open`] builds the embassy-stm32 async SPI master once (DMA for both
-//! directions, no SPI interrupt), mode 3 at the chip's `SPI_HZ`
-//! (`board::AccelChip`; 4 MHz for both chips: the 64 MHz bus clock divided
-//! by 16; embassy-stm32 0.6.0 `compute_baud_rate`), and chip
-//! select as a push-pull GPIO, high (idle) from the start. [`Dev`] drives
+//! directions, no SPI interrupt), mode 3 at the fastest clock the SPI's
+//! divider makes at or below the chip's `SPI_HZ` (`board::AccelChip`,
+//! 4 MHz for both chips; `kiseki_fw_support::accel_chip::spi_clock_at_most`):
+//! STM32G0B1, the 64 MHz bus clock / 16 = 4 MHz; STM32F103, SPI2 on APB1
+//! (DS5792 Rev 13, Table 20, p. 56; RM0008 Rev 21, section 7.3.8, SPI2EN,
+//! p. 116) at 36 MHz / 16 = 2.25 MHz, on the 64 MHz fallback tree 32 MHz /
+//! 8 = 4 MHz. Chip
+//! select as a push-pull GPIO, high (idle) from the start. The DMA
+//! channels are `board.rs`'s (`kiseki_fw_support::tables::accelerometer_render`).
+//! On the F1 the pins' AFIO remap is embassy's (SPI2 has one pin set). [`Dev`] drives
 //! chip select low for one transaction and high again when it ends, also
 //! when the transaction future is dropped mid-flight (the task's timeout):
 //! the guard's `Drop` releases it, and the next transfer starts from a
@@ -71,7 +77,14 @@ impl SpiDevice for Dev {
 pub fn open(p: board::AccelParts) -> Dev {
     let mut c = spi::Config::default();
     c.mode = spi::MODE_3;
-    c.frequency = Hertz(board::AccelChip::SPI_HZ);
+    // The SPI's kernel clock (its APB clock), as embassy computes the
+    // divider from it.
+    let hz = kiseki_fw_support::accel_chip::spi_clock_at_most(
+        embassy_stm32::rcc::frequency::<board::AccelSpi>().0,
+        board::AccelChip::SPI_HZ,
+    );
+    defmt::info!("{}: SPI clock {=u32} Hz", board::AccelChip::NAME, hz);
+    c.frequency = Hertz(hz);
     // CPOL = 1, CPHA = 1 (ADXL345 Rev. 0 p. 8; LIS2DW12 DS11811 Rev 9
     // p. 29), the constants the chip modules' tests check; the clock under
     // the chip's maximum.

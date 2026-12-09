@@ -369,7 +369,7 @@ fn toolhead_plan(nodes: &[&str]) -> Result<Plan, String> {
 /// ksk-fxtx: the toolhead's extruder TMC2209 is on its own line (PA12),
 /// which the F1 image does not build (ksk-hyb4): the plan refuses it with
 /// the motor, the bean and the way out, and builds with the motor unused.
-/// Its I2C2 is refused naming its bean, its LIS2DW12 as G0-only.
+/// Its I2C2 is refused naming its bean; its LIS2DW12 on SPI2 is built.
 #[test]
 fn the_f1_toolhead_refuses_what_its_image_cannot_run() {
     let e = toolhead_plan(&["firmware { status-pin \"PC13\"; }"]).unwrap_err();
@@ -382,16 +382,16 @@ fn the_f1_toolhead_refuses_what_its_image_cannot_run() {
     assert_eq!(opt(&p, OptionKey::UnusedMotors), Some("E"));
     let e = toolhead_plan(&[unused, "i2c-bus \"b\" from=\"main:I2C2\""]).unwrap_err();
     assert!(e.contains("STM32F103") && e.contains("ksk-6afm"), "{e}");
-    let e = toolhead_plan(&[
+    // The LIS2DW12 on SPI2 is read (ksk-iwoq): the plan names it and its
+    // bus (the build script's own checks run in the F1 image build).
+    let p = toolhead_plan(&[
         unused,
         "spi-bus \"s\" from=\"main:SPI2\"",
         "accelerometer \"a\" from=\"main:LIS2DW\" bus=\"s\"",
     ])
-    .unwrap_err();
-    assert!(
-        e.contains("STM32F103") && e.contains("STM32G0 firmware only"),
-        "{e}"
-    );
+    .unwrap();
+    assert_eq!(opt(&p, OptionKey::Accelerometer), Some("LIS2DW"));
+    assert_eq!(opt(&p, OptionKey::SpiBus), Some("SPI2"));
 }
 
 fn text_has(p: &Plan, s: &str) -> bool {

@@ -201,13 +201,13 @@ pub fn check_stm32(d: &DeviceConfig, derived: &Derived) -> Result<(), String> {
         if accel.is_none() { spec } else { None },
     )
     .map_err(|e| err(spi_from, e))?;
-    if g0 {
-        if let Some((_, spec, from)) = get(OptionKey::I2cBus) {
-            tables::eddy_probe_bus(&device, Some(spec), &mut res).map_err(|e| err(from, e))?;
-        }
-        if let (Some(a), Some((_, _, from))) = (&accel, spi) {
-            tables::accelerometer(&device, a, &mut res).map_err(|e| err(from, e))?;
-        }
+    if g0 && let Some((_, spec, from)) = get(OptionKey::I2cBus) {
+        tables::eddy_probe_bus(&device, Some(spec), &mut res).map_err(|e| err(from, e))?;
+    }
+    // The accelerometer's bus and pins (the G0 and the F1; the H7 is
+    // refused by the config before this).
+    if let (Some(a), Some((_, _, from))) = (&accel, spi) {
+        tables::accelerometer(&device, a, &mut res, fam).map_err(|e| err(from, e))?;
     }
     if let Some((_, _, from)) = spi
         && accel.is_none()

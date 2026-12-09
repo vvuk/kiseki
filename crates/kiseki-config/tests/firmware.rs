@@ -599,7 +599,7 @@ fn an_accelerometer_on_an_h723_or_rp2040_device_is_refused() {
         let e = kiseki_config::firmware_options::derive(&v, 0).unwrap_err();
         assert!(
             e.contains(&format!("is on an {chip} device"))
-                && e.contains("STM32G0 firmware only")
+                && e.contains("STM32G0 and STM32F103 firmware only")
                 && e.contains("accelerometer \"a\""),
             "{e}"
         );

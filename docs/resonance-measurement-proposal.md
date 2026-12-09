@@ -1805,7 +1805,8 @@ is an hwtest (14.6). Handoff: `docs/handoff/ksk-2xzs-slice5.md`.
   `accelerometer` node it is, and for no other device; a device without one
   gets no option, so its build hash is unchanged. An accelerometer on an
   H723 or RP2040 device is refused (`derive` and both build scripts) with
-  "the accelerometer is read by the STM32G0 firmware only so far". The
+  "the accelerometer is read by the STM32G0 firmware only so far" (since
+  ksk-iwoq "... STM32G0 and STM32F103 ...": section 18). The
   firmware view now reads `accelerometer` nodes (`FirmwareView::accelerometers`).
   Board mode takes `--config-node 'accelerometer "a" from="main:ADXL345"'`.
 * **As built: declared bus** (ksk-kery, user decision 2026-12-08; replaces
@@ -2399,8 +2400,7 @@ through by hand against `--sim --pace 2`, handoff
 A driver for the ST LIS2DW12 beside the ADXL345, end to end: firmware
 (G0 image only, on a fixture board), wire, config, host client, simulator.
 Its first user is the Sovol Zero toolhead (STM32F103, SPI2); wiring it
-there (the board file's accelerometer entry, the F1 SPI2 accelerometer
-build) is ksk-iwoq. Every fact is from the ST datasheet **DS11811 Rev 9**
+there (the F1 SPI2 accelerometer build) is ksk-iwoq, section 18. Every fact is from the ST datasheet **DS11811 Rev 9**
 (September 2024, `~/proj/kiseki-docs/lis2dw12_datasheet_rev9.pdf`), page
 cited where used. Handoff: `docs/handoff/ksk-bthe.md`.
 
@@ -2511,3 +2511,59 @@ overflow, no lost batch, CAN load, clock model; through the bridge),
 hwtest 351 (axis signs and mapping, a measurement of X and Y with g1
 near 1). The fixture board (`fw/check-boards/stm32g0b1-lis2dw-check.board.kdl`)
 is no board and is never flashed.
+
+## 18. As built: the LIS2DW12 on the Sovol Zero toolhead (ksk-iwoq; never run on hardware)
+
+The STM32F103 image reads the toolhead's LIS2DW12 on SPI2 (SCK PB13, MISO
+PB14, MOSI PB15, CS PB12; the stock setup's pins, board file
+`configs/boards/sovol-zero-toolhead.board.kdl`, resource `LIS2DW`). The
+driver and the sampling task are section 17's, unchanged: what is per chip
+family is only the bus glue. Handoff: `docs/handoff/ksk-iwoq.md`.
+
+* **Config:** `spi-bus "accel" from="tool:SPI2"` and `accelerometer "a"
+  from="tool:LIS2DW" bus="accel"` on the toolhead's device, as on the
+  EBB36. `kiseki-config::firmware_options` and `cargo build-fw` accept an
+  accelerometer on an F103 device; an H7 or RP2040 one stays refused
+  ("read by the STM32G0 and STM32F103 firmware only so far").
+* **Build:** `kiseki_fw_support::tables::accelerometer` takes the chip
+  family: the pins must be an SPI of the family's table (`STM32F103_SPI`
+  on the F1), the F1 accelerometer must be on SPI2 (the only DMA mapping
+  wired up), the H7 is refused. `accelerometer_render` writes the F1's
+  DMA channels and interrupt lines into `board.rs`; build.rs's
+  "STM32G0 only" check is gone (the H7 refusal moved into `accelerometer`).
+* **DMA:** fixed on the F1 (no DMAMUX): SPI2 RX on DMA1 channel 4, TX on
+  channel 5 (RM0008 Rev 21, section 13.3.7, Table 78, p. 282), the lines
+  `DMA1_CHANNEL4` and `DMA1_CHANNEL5`. No other F1 user takes them today;
+  I2C2 and USART1 have the same two channels (Table 78), which the F1 I2C
+  bus for the toolhead's eddy probe (ksk-6afm) has to settle.
+* **SPI clock:** SPI2 is on APB1 (DS5792 Rev 13, Table 20, p. 56; RM0008
+  section 7.3.8 RCC_APB1ENR SPI2EN, p. 116), 36 MHz on the crystal tree
+  (its maximum: DS5792 Table 10 "General operating conditions", p. 44,
+  `fPCLK1`). The divider is a power of
+  two from 2 to 256 (RM0008 section 25.5.1, SPI_CR1 BR, pp. 742-743).
+  `spi_bus.rs` now asks for the fastest divider at or below the chip's
+  `SPI_HZ` (4 MHz; `accel_chip::spi_clock_at_most`) from the SPI's real
+  kernel clock, because embassy-stm32 0.6.0's `compute_baud_rate` rounds
+  to the nearest divider and would give 4.5 MHz from 36 MHz: **2.25 MHz**
+  (/16) on the F1, 4 MHz (32 / 8) on its 64 MHz fallback tree, and still
+  4 MHz (64 / 16) on the G0. The chip allows 10 MHz (DS11811 Rev 9,
+  Table 6 p. 9), the F103 18 MHz (DS5792 Table 53, p. 98). A poll at
+  1600 Hz (2 + 7 x 8 bytes) is about 0.21 ms of bus time at 2.25 MHz. The
+  image logs the clock at start ("lis2dw12: SPI clock 2250000 Hz").
+* **Mode 3, pins:** embassy-stm32's F1 SPI takes the AFIO remap as a type
+  parameter of the three pins (SPI2 has one pin set); chip select is a
+  GPIO as on the G0.
+* **Size** (CAN, logging on, motor E unused, `release`, 2026-12-09):
+  125 508 + 188 bytes, 24 % of the 504 KiB window; +17.8 KiB over the
+  same image with SPI2 only opened (107 692). G0: the eddy + ADXL345
+  EBB36 image 115 136 + 168 (95 % budget 116 736: 1 432 bytes left), the
+  LIS2DW fixture 100 352 + 168 (+100 and +88 bytes from the clock
+  choice; sizes of section 17.4 were 115 036 and 100 264).
+* **Checks:** AGENTS.md has the toolhead's `cargo build-fw --print` line
+  with the accelerometer and its `build-f1` (with the tick-code check)
+  and `clippy-f1` lines.
+
+Hardware tests: hwtests 349 to 351 (section 17.5) are this image's; 349
+also checks the SPI clock and mode on the F1. The exact F103 part
+(hwtest 333) gates them all.
+

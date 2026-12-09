@@ -120,7 +120,7 @@ fn main() {
     if opt(OptionKey::SpiBus).is_some_and(|v| v.trim() != "off") {
         fail(
             "KISEKI_SPI_BUS: the RP2040 image has no SPI bus (no SPI stepper driver; the \
-             accelerometer is read by the STM32G0 firmware only so far, \
+             accelerometer is read by the STM32G0 and STM32F103 firmware only so far, \
              docs/resonance-measurement-proposal.md slice 7)",
         );
     }

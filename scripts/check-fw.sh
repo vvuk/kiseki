@@ -117,10 +117,12 @@ fi
 # --- STM32F103 (Sovol Zero toolhead; the USB fixture board) ---
 fwstep "KISEKI_BOARD=$F1_USB KISEKI_STATUS_PIN=PC13" cargo build-f1
 fwstep "KISEKI_BOARD=$F1_USB KISEKI_STATUS_PIN=PC13" cargo clippy-f1
-fwstep "$ZERO_TOOL KISEKI_SPI_BUS=SPI2" cargo build-f1
+fwstep "$ZERO_TOOL KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=LIS2DW" cargo build-f1
 step ./check-tick-code.sh "$F1_ELF"
-fwstep "$ZERO_TOOL KISEKI_SPI_BUS=SPI2" cargo clippy-f1
+fwstep "$ZERO_TOOL KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=LIS2DW" cargo clippy-f1
 if [ "$full" = 1 ]; then
+    fwstep "$ZERO_TOOL KISEKI_SPI_BUS=SPI2" cargo build-f1
+    fwstep "$ZERO_TOOL KISEKI_SPI_BUS=SPI2" cargo clippy-f1
     fwstep "$ZERO_TOOL" cargo build-f1
     fwstep "$ZERO_TOOL" cargo clippy-f1
     # USB and CAN share the F103's packet SRAM: refused by build.rs ...

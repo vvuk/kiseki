@@ -81,6 +81,12 @@ expect_out 'spi-bus "SPI2"' \
     cargo build-fw sovol-zero-toolhead --board --config-node "$ZERO_TOOL_FW" \
     --config-node 'spi-bus "accel" from="main:SPI2"' --print
 
+# The toolhead's LIS2DW12 on that SPI2 (ksk-iwoq).
+expect_out 'accelerometer "LIS2DW"' \
+    cargo build-fw sovol-zero-toolhead --board --config-node "$ZERO_TOOL_FW" \
+    --config-node 'spi-bus "accel" from="main:SPI2"' \
+    --config-node 'accelerometer "a" from="main:LIS2DW" bus="accel"' --print
+
 # The F1 USB link (ksk-pirk; build-check fixture board, no real board):
 # Katapult over USB, and USB with a CAN bridge refused (they share the
 # F103's packet SRAM).

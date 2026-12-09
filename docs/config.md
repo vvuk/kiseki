@@ -1224,10 +1224,12 @@ That declaration is the device's `spi-bus` build option (`KISEKI_SPI_BUS`,
 `accelerometer` (`KISEKI_ACCELEROMETER`, the board resource's name and
 nothing about the bus): only with it does the image contain the
 accelerometer task (user decision 2026-12-08). A declared bus without the node is opened
-and nothing reads it. STM32G0 devices only: an
-`accelerometer` on an STM32H723 or RP2040 device is refused by `cargo
-build-fw` and by the host's image check ("the accelerometer is read by the
-STM32G0 firmware only so far"). An image built without it answers a request
+and nothing reads it. STM32G0 and STM32F103 devices only (the F103 build
+accepts SPI2 only, the Sovol Zero toolhead's LIS2DW12: the firmware build
+refuses another bus, the host check does not look at which): an `accelerometer` on an STM32H7
+or RP2040 device is refused by `cargo build-fw` and by the host's image
+check ("the accelerometer is read by the STM32G0 and STM32F103 firmware
+only so far"). An image built without it answers a request
 for the sensor with "this firmware image has no accelerometer". The real
 printer configs do not declare one yet (the Trident's EBB36 has one: add
 the two lines below and reflash the toolhead).

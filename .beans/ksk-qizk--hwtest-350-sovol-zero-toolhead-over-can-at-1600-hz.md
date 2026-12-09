@@ -15,4 +15,4 @@ Equipment: Sovol Zero, toolhead image with the LIS2DW12 (ksk-iwoq), host on the 
 Setup: stream 1600 Hz, ±16 g, 120 s (the device's limit), toolhead at rest; candump or a bus-load tool on the interface.
 Do: record every batch; fit the real rate (AccelStream::fit); count FIFO overflow flags, index gaps and dropped counts; measure the CAN bus load; log the toolhead clock model's uncertainty through the stream; record the fit residuals and the largest lag.
 Expected: measured rate within a few % of 1600 Hz (the datasheet gives no ODR tolerance: record it); zero overflow flags, zero gaps; CAN load about 25 % (+ keepalives) at 1 Mbit/s; last batch TimeLimit at 120 s; clock model uncertainty under the 350 µs limit (record the maximum). Through the bridge: the same, and record what the bridge adds to the batch latency.
-Implementation: ksk-bthe
+Implementation: ksk-bthe, ksk-iwoq

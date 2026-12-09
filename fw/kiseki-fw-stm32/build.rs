@@ -938,20 +938,16 @@ fn main() {
     };
     // Accelerometer (KISEKI_ACCELEROMETER on the bus KISEKI_SPI_BUS names;
     // docs/resonance-measurement-proposal.md "As built: slice 5"): the
-    // accelerometer task (the board resource's chip) and its SPI bus, only in an image built for it. G0 only
-    // (no H7 board has a sensor fitted: slice 7). Marks its pins' input
-    // slots unavailable, so it goes before render.
+    // accelerometer task (the board resource's chip) and its SPI bus, only
+    // in an image built for it. STM32G0 and STM32F103 (SPI2) only;
+    // `tables::accelerometer` refuses the H7 (no H7 board has a sensor
+    // fitted: slice 7). Marks its pins' input slots unavailable, so it
+    // goes before render.
     println!("cargo::rustc-check-cfg=cfg(accelerometer)");
     let has_accel = accel_resource.is_some();
     if let Some(spec) = accel_resource {
-        if family != Family::G0 {
-            fail(format!(
-                "KISEKI_ACCELEROMETER: the accelerometer is read by the STM32G0 firmware only so far ({}; docs/resonance-measurement-proposal.md slice 7)",
-                mcu.chip
-            ));
-        }
-        let a = kiseki_fw_support::tables::accelerometer(&device, &spec, &mut res)
-            .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
+        let a = kiseki_fw_support::tables::accelerometer(&device, &spec, &mut res, family)
+            .unwrap_or_else(|e| fail(format!("KISEKI_ACCELEROMETER: board {}: {e}", board.id)));
         if let Some(pb) = &eddy_probe {
             let shared = [&a.sck, &a.miso, &a.mosi, &a.cs]
                 .into_iter()

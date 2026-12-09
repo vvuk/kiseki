@@ -87,6 +87,23 @@ pub const fn poll_us(rate: AccelRate) -> u32 {
     }
 }
 
+/// The SPI clock to ask for on an STM32 SPI clocked at `kernel_hz`: the
+/// fastest the baud-rate divider makes (the kernel clock / 2, 4, ... 256;
+/// SPI_CR1 BR; on the F1 RM0008 Rev 21, section 25.5.1, pp. 742-743)
+/// at or below `at_most` (the chip's [`AccelChip::SPI_HZ`]). An exact
+/// divider, so the HAL's rounding (embassy-stm32 0.6.0 `compute_baud_rate`
+/// rounds to the nearest divider, and from 36 MHz would give 4.5 MHz for a
+/// 4 MHz request) cannot go above it. The slowest divider (256) when even
+/// that is too fast, which no STM32 kernel clock up to 1 GHz is for any
+/// `at_most` of 4 MHz. 1 for a kernel clock below 2 Hz (never 0).
+pub fn spi_clock_at_most(kernel_hz: u32, at_most: u32) -> u32 {
+    let mut div: u32 = 2;
+    while div < 256 && kernel_hz.checked_div(div).unwrap_or(0) > at_most {
+        div = div.wrapping_mul(2);
+    }
+    kernel_hz.checked_div(div).unwrap_or(0).max(1)
+}
+
 /// The result of an id read: no chip when nothing drives MISO (0x00 or
 /// 0xFF), another chip for any other value but `want`.
 pub fn check_id(id: u8, want: u8) -> Result<(), AccelError> {
@@ -165,5 +182,39 @@ mod tests {
         assert!(!Regs::of(&[(1, 1); MAX_REGS + 1]).is_complete());
         assert!(!Regs::of(&full).then(&[(2, 2)]).is_complete());
         assert!(Regs::of(&[(1, 1)]).then(&[(2, 2)]).is_complete());
+    }
+
+    /// The SPI clock never above what is asked, a power-of-two divider of
+    /// the kernel clock, and the fastest such: the G0's 64 MHz bus gives
+    /// 4 MHz (/16), the F103's 36 MHz APB1 2.25 MHz (/16; /8 would be
+    /// 4.5 MHz), its 32 MHz fallback APB1 4 MHz (/8).
+    #[test]
+    fn the_spi_clock_is_the_fastest_divider_at_or_below_the_target() {
+        assert_eq!(spi_clock_at_most(64_000_000, 4_000_000), 4_000_000);
+        assert_eq!(spi_clock_at_most(36_000_000, 4_000_000), 2_250_000);
+        assert_eq!(spi_clock_at_most(32_000_000, 4_000_000), 4_000_000);
+        assert_eq!(spi_clock_at_most(8_000_000, 10_000_000), 4_000_000);
+        assert_eq!(spi_clock_at_most(1_000_000_000, 1), 1_000_000_000 / 256);
+        assert_eq!(spi_clock_at_most(0, 4_000_000), 1);
+        for k in [
+            8_000_000u32,
+            16_000_000,
+            32_000_000,
+            36_000_000,
+            48_000_000,
+            64_000_000,
+            72_000_000,
+            137_500_000,
+        ] {
+            for t in [1_000_000u32, 2_000_000, 4_000_000, 5_000_000, 10_000_000] {
+                let f = spi_clock_at_most(k, t);
+                let div = k / f;
+                assert!(
+                    f <= t && div.is_power_of_two() && (2..=256).contains(&div),
+                    "{k} {t}"
+                );
+                assert!(div == 2 || k / (div / 2) > t, "{k} {t}: /{} fits", div / 2);
+            }
+        }
     }
 }
