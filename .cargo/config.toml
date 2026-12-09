@@ -1,13 +1,14 @@
-# Aliases and one cross target: nothing here may set build.target, a rustc wrapper or flags
-# (they would change the host workspace's builds). The firmware has its own
-# cargo workspace and configuration in fw/.cargo/config.toml.
+# Aliases and target sections: nothing here may set build.target, a rustc
+# wrapper or build-wide flags (they would change the host workspace's
+# builds). The firmware has its own cargo workspace and configuration in
+# fw/.cargo/config.toml.
 #
 # `cargo build-fw ...` builds a firmware image (docs/firmware-build-proposal.md);
 # it runs this checkout's tool, so there is nothing to install. No `--release`:
 # the tool only drives cargo in fw/ (and is not in a hurry).
 #
-# The one target section: aarch64 Linux, the printer's computer when it cannot
-# build (a Raspberry Pi CM5 on Debian 12). It touches no host build. The linker
+# aarch64 Linux, the printer's computer when it cannot build (a Raspberry
+# Pi CM5 on Debian 12). It touches no host build. The linker
 # is zig for glibc 2.36 (for `cargo nextest archive`; `cargo zigbuild` brings
 # its own), the runner copies the binary to KISEKI_REMOTE_HOST and runs it
 # there over ssh (docs/development.md "Developing for a printer host that
@@ -15,6 +16,12 @@
 [target.aarch64-unknown-linux-gnu]
 linker = "scripts/zig-cc-aarch64.sh"
 runner = "scripts/remote-run.sh"
+
+# Host builds on x86_64 Linux link with mold (faster incremental links); the
+# system cc stays the linker driver, gcc 12+ or clang pick mold with
+# -fuse-ld. Needs mold on PATH. Firmware targets are unaffected.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]
 
 [alias]
 build-fw = "run -q -p kiseki-fwbuild --"

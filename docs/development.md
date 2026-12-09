@@ -37,8 +37,9 @@ The three test commands are aliases (`.cargo/config.toml`) for
 `cargo nextest run --workspace` with the profiles `default`, `gate` and
 `realtime` of `.config/nextest.toml` (`cargo install cargo-nextest
 --locked`, once per machine; 0.9.123 or newer, see "The machine-wide
-lock"). nextest runs each test in its own process
-and the test binaries in parallel; the real-time tests (ptys, sockets, the
+lock"). Host builds on x86_64 Linux link with mold
+(`.cargo/config.toml`), so `mold` must be on `PATH`. nextest runs each
+test in its own process and the test binaries in parallel; the real-time tests (ptys, sockets, the
 real binary) are in a group that runs one at a time among themselves; a
 test still running after 300 s is killed and fails. Every test not marked
 `#[ignore]` is in exactly one of: the everyday run, the gate-only part of
