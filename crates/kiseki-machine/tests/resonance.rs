@@ -1322,3 +1322,81 @@ fn the_can_remedy_names_the_rate_that_fits_the_bus() {
     );
     assert_eq!(r.m.state(), State::Ready);
 }
+
+/// The config with the toolhead's accelerometer turned into a LIS2DW12 (the
+/// board resource's chip as the config carries it; the simulated chip
+/// follows it), on 1 Mbit/s CAN through the firmware's transmit path.
+fn lis2dw_rig(spec: SimAccelSpec) -> Rig {
+    let mut cfg = config("corexy-accel-ebb36.kdl");
+    cfg.accelerometers[0].kind = kiseki_proto::AccelKind::Lis2dw12;
+    assert_eq!(cfg.resonance_test.sample_rate, 1600);
+    let mut so = sim_opts([150.0, 150.0, 20.0]);
+    so.plant = Some(SimPlantSpec::default());
+    so.accel_spec = Some(spec);
+    so.tx_can = Some(SimTx::firmware_can(1_000_000));
+    let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
+    let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    m.home(&[]).unwrap();
+    m.move_to([Some(150.0), Some(150.0), None], 100.0).unwrap();
+    Rig { m, sim }
+}
+
+/// A LIS2DW12 at 1600 Hz over 1 Mbit/s CAN, mounted with its axes as the
+/// Sovol Zero's stock setup maps them (sensor X, Y, Z along world X, Z, Y),
+/// measures X and Y: the chip configured as a LIS2DW12 (id 0x44), its first
+/// samples dropped, nothing lost, the alignment inside its bound, the modes
+/// found and the scale right (g1 near 1: the 14-bit left-justified counts
+/// scaled per range).
+#[test]
+fn a_lis2dw12_measures_both_axes_with_the_zero_axis_mapping() {
+    let spec = SimAccelSpec {
+        rotation: [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]],
+        ..SimAccelSpec::default()
+    };
+    let r = lis2dw_rig(spec);
+    for (axis, f, band) in [(Axis::X, 48.0, (20.0, 70.0)), (Axis::Y, 37.0, (15.0, 60.0))] {
+        let res =
+            r.m.resonance_measure(&req(axis, band), &mut |_| {})
+                .unwrap();
+        let m0 = res.result.modes[0];
+        eprintln!(
+            "{axis:?}: {:.2} Hz g1 {:.3} lost {} align {:.2} ms",
+            m0.frequency, res.result.orientation.scale, res.lost, res.alignment_ms
+        );
+        assert_eq!(res.check.chip_id, Some(0x44));
+        assert!((m0.frequency / f - 1.0).abs() < 0.03, "{axis:?} {m0:?}");
+        let g1 = res.result.orientation.scale;
+        assert!((0.95..=1.05).contains(&g1), "{axis:?} {g1}");
+        assert_eq!(res.lost, 0);
+        assert!(
+            res.alignment_ms < kiseki_machine::ALIGN_MAX_MS,
+            "{}",
+            res.alignment_ms
+        );
+    }
+    let a = r.sim.accel().unwrap();
+    let a = a.lock().unwrap();
+    assert_eq!(a.spec.chip, kiseki_proto::AccelKind::Lis2dw12);
+    // The stream's first samples were read and dropped, as the firmware does.
+    assert_eq!(
+        a.pushed().first().copied(),
+        Some(kiseki_sim::accel::LIS2DW12_START_DISCARD)
+    );
+}
+
+/// A LIS2DW12 where the image or the board expects another chip: the
+/// measurement refuses before anything moves, naming the id read.
+#[test]
+fn a_lis2dw12_config_against_another_chip_is_refused() {
+    let r = lis2dw_rig(SimAccelSpec::default());
+    r.sim.accel().unwrap().lock().unwrap().spec.chip = kiseki_proto::AccelKind::Adxl345;
+    let before = r.m.position();
+    let e =
+        r.m.resonance_measure(&req(Axis::X, (20.0, 60.0)), &mut |_| {})
+            .unwrap_err()
+            .to_string();
+    assert!(e.contains("0xe5"), "{e}");
+    assert_eq!(r.m.state(), State::Ready);
+    assert_eq!(before.motors, r.m.position().motors);
+}

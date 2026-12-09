@@ -2,9 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! A simulated ADXL345 accelerometer (`docs/resonance-measurement-proposal.md`
-//! section 5), read by the simulated device's accelerometer task as the
-//! firmware's will read the chip.
+//! A simulated accelerometer, an ADXL345 or a LIS2DW12
+//! ([`SimAccelSpec::chip`]; `docs/resonance-measurement-proposal.md`
+//! section 5 and "LIS2DW12"), read by the simulated device's accelerometer
+//! task as the firmware's reads the chip.
 //!
 //! The chip's oscillator runs from the configuration at its nominal output
 //! data rate times `1 + rate_error`, in world time (it is not the device
@@ -12,18 +13,26 @@
 //! sample period ending at its instant, from the attachment's velocity
 //! history ([`AccelSource`]: `(v(t) - v(t - T)) / T`), seen through the
 //! mounting rotation, plus gravity (an accelerometer at rest reads +1 g
-//! upwards), plus Gaussian noise, quantised at the full-resolution scale and
-//! clamped at the range's full scale. Samples go into a 32-entry FIFO that
-//! keeps the newest (stream mode); a poll that finds it full reports the
-//! overflow as the chip's Overrun bit does (set when the FIFO is filled).
-//! Every constant comes from [`kiseki_proto::adxl345`] (datasheet Rev. 0).
+//! upwards), plus Gaussian noise, quantised at the chip's scale and
+//! clamped at the range's full scale: the ADXL345 in full resolution
+//! (right justified, 10 to 13 bits by range), the LIS2DW12 in
+//! high-performance mode (14 bits, left justified in the 16-bit word).
+//! Samples go into a 32-entry FIFO that keeps the newest (stream mode); a
+//! poll that finds it full reports the overflow, as the firmware's task
+//! does. The LIS2DW12's first [`LIS2DW12_START_DISCARD`] samples of a
+//! stream are read and not pushed, as the firmware's task drops them.
+//! Every constant comes from [`kiseki_proto::adxl345`] (datasheet Rev. 0)
+//! and [`kiseki_proto::lis2dw12`] (DS11811 Rev 9).
 //!
 //! A truth log keeps, per sample of the current run, its world instant, the
 //! true value in g in the sensor frame before noise, the raw reading and
 //! whether it was read; [`SimAccel::pushed`] maps every entry the task
 //! pushed (the host's indices) to its sample.
 
-use kiseki_proto::{AccelChipId, AccelConfig, AccelConfigResult, AccelError, adxl345};
+use kiseki_proto::{
+    AccelChipId, AccelConfig, AccelConfigResult, AccelError, AccelKind, AccelRange, adxl345,
+    lis2dw12,
+};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -41,9 +50,19 @@ pub trait AccelSource: Send + Sync {
     fn velocity(&self, t: Instant) -> Option<[f64; 3]>;
 }
 
+/// Samples a stream of the LIS2DW12 reads and drops at its start (the
+/// firmware's `kiseki_fw_support::lis2dw12::START_DISCARD`: the output
+/// settling after power-down, DS11811 Rev 9 Table 13 p. 22, and the first
+/// FIFO sample, section 5.3 p. 23).
+pub const LIS2DW12_START_DISCARD: u64 = 3;
+
 /// The simulated chip's model.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SimAccelSpec {
+    /// The chip (default the ADXL345). A configuration of another kind is
+    /// refused as the firmware refuses it (`WrongChip` with this chip's id),
+    /// a rate it lacks with `NoSuchAccel`.
+    pub chip: AccelKind,
     /// Real output data rate over nominal, minus one (default +0.7 %: the
     /// host must fit the real rate, not trust the nominal one).
     pub rate_error: f64,
@@ -70,6 +89,7 @@ pub struct SimAccelSpec {
 impl Default for SimAccelSpec {
     fn default() -> Self {
         Self {
+            chip: AccelKind::Adxl345,
             rate_error: 0.007,
             rotation: IDENTITY,
             gravity: true,
@@ -175,6 +195,9 @@ pub struct SimAccel {
     pub overflows: u64,
     /// Polls of this run.
     pub polls: u64,
+    /// Samples of this run still to be read and dropped (the LIS2DW12's
+    /// settling samples).
+    discard: u64,
     /// The task does not poll before this world instant (a busy thread).
     pub stall_until: Option<Instant>,
 }
@@ -211,12 +234,13 @@ impl SimAccel {
             discarded: 0,
             overflows: 0,
             polls: 0,
+            discard: 0,
             stall_until: None,
         }
     }
 
-    /// The configuration job (DEVID check, rate, range, stream mode,
-    /// measure): the oscillator starts at `now`.
+    /// The configuration job (id check, the kind and rate, range, stream
+    /// mode, measure): the oscillator starts at `now`.
     pub fn configure(&mut self, cfg: AccelConfig, now: Instant) -> AccelConfigResult {
         match self.fault {
             SimAccelFault::Missing => return Err(AccelError::NoChip),
@@ -224,13 +248,39 @@ impl SimAccel {
             SimAccelFault::Bus => return Err(AccelError::Bus),
             SimAccelFault::None | SimAccelFault::Stuck => {}
         }
+        let id = self.spec.chip.chip_id();
+        if cfg.kind != self.spec.chip {
+            return Err(AccelError::WrongChip(id));
+        }
+        if !self.spec.chip.has_rate(cfg.rate) {
+            return Err(AccelError::NoSuchAccel);
+        }
         self.cfg = Some(cfg);
         self.t_cfg = Some(now);
         self.fifo.clear();
         self.next_k = 1;
-        Ok(AccelChipId {
-            devid: adxl345::DEVID,
-        })
+        Ok(AccelChipId { devid: id })
+    }
+
+    /// The raw reading of `g` at `range` (clamped at full scale): the
+    /// ADXL345's full-resolution count, the LIS2DW12's 14-bit result left
+    /// justified.
+    fn quantise(&self, g: f64, range: AccelRange) -> i16 {
+        match self.spec.chip {
+            AccelKind::Adxl345 => {
+                let bits = adxl345::FULL_RES_BITS[range.index()];
+                let hi = f64::from((1i32 << (bits - 1)) - 1);
+                let lo = -f64::from(1i32 << (bits - 1));
+                (g / adxl345::G_PER_LSB).round().clamp(lo, hi) as i16
+            }
+            AccelKind::Lis2dw12 => {
+                let bits = lis2dw12::BITS;
+                let hi = f64::from((1i32 << (bits - 1)) - 1);
+                let lo = -f64::from(1i32 << (bits - 1));
+                let so = lis2dw12::SENSITIVITY_G[range.index()];
+                ((g / so).round().clamp(lo, hi) as i16) << (16 - bits)
+            }
+        }
     }
 
     /// The configuration in force.
@@ -254,6 +304,10 @@ impl SimAccel {
         self.discarded = 0;
         self.overflows = 0;
         self.polls = 0;
+        self.discard = match self.spec.chip {
+            AccelKind::Adxl345 => 0,
+            AccelKind::Lis2dw12 => LIS2DW12_START_DISCARD,
+        };
     }
 
     fn instant_of(&self, k: u64, period: f64) -> Option<Instant> {
@@ -318,7 +372,7 @@ impl SimAccel {
             return;
         }
         // Only the newest FIFO-depth samples can still be read.
-        let depth = u64::from(adxl345::FIFO_DEPTH);
+        let depth = u64::from(self.spec.chip.fifo_depth());
         let first = self.next_k.max(last.saturating_sub(depth));
         let skipped = first - self.next_k;
         if skipped > 0 {
@@ -326,14 +380,6 @@ impl SimAccel {
             self.discarded += skipped + self.fifo.len() as u64;
             self.fifo.clear();
         }
-        let bits = match cfg.range {
-            kiseki_proto::AccelRange::G2 => adxl345::FULL_RES_BITS[0],
-            kiseki_proto::AccelRange::G4 => adxl345::FULL_RES_BITS[1],
-            kiseki_proto::AccelRange::G8 => adxl345::FULL_RES_BITS[2],
-            kiseki_proto::AccelRange::G16 => adxl345::FULL_RES_BITS[3],
-        };
-        let hi = f64::from((1i32 << (bits - 1)) - 1);
-        let lo = -f64::from(1i32 << (bits - 1));
         for k in first..=last {
             let Some(t) = self.instant_of(k, period) else {
                 return;
@@ -342,7 +388,7 @@ impl SimAccel {
             let mut raw = [0i16; 3];
             for (i, r) in raw.iter_mut().enumerate() {
                 let n = self.gauss() * self.spec.noise_g;
-                *r = ((g[i] + n) / adxl345::G_PER_LSB).round().clamp(lo, hi) as i16;
+                *r = self.quantise(g[i] + n, cfg.range);
             }
             if self.fault == SimAccelFault::Stuck {
                 raw = *self.stuck.get_or_insert(raw);
@@ -369,7 +415,7 @@ impl SimAccel {
                 });
             }
             self.fifo.push_back((k, raw));
-            if self.fifo.len() > usize::from(adxl345::FIFO_DEPTH) {
+            if self.fifo.len() > usize::from(self.spec.chip.fifo_depth()) {
                 self.fifo.pop_front();
                 self.discarded += 1;
             }
@@ -387,12 +433,18 @@ impl SimAccel {
         self.advance(now);
         self.polls += 1;
         let n = self.fifo.len();
-        let overflow = n >= usize::from(adxl345::FIFO_DEPTH);
+        let overflow = n >= usize::from(self.spec.chip.fifo_depth());
         if overflow {
             self.overflows += 1;
         }
         let mut out = Vec::with_capacity(n);
-        for (i, (k, raw)) in self.fifo.drain(..).enumerate() {
+        let fifo = std::mem::take(&mut self.fifo);
+        for (i, (k, raw)) in fifo.into_iter().enumerate() {
+            if self.discard > 0 {
+                // Read and dropped, as the firmware's task drops it.
+                self.discard -= 1;
+                continue;
+            }
             let mut b = [0u8; 6];
             for (a, v) in raw.iter().enumerate() {
                 b[2 * a..2 * a + 2].copy_from_slice(&v.to_le_bytes());
@@ -550,5 +602,62 @@ mod tests {
             s.configure(cfg(AccelRange::G16), t0),
             Err(AccelError::WrongChip(0))
         );
+    }
+
+    fn lis(rate: AccelRate, range: AccelRange) -> AccelConfig {
+        AccelConfig {
+            accel: 0,
+            kind: AccelKind::Lis2dw12,
+            rate,
+            range,
+        }
+    }
+
+    #[test]
+    fn a_lis2dw12_reads_14_bits_left_justified_and_drops_its_first_samples() {
+        let t0 = Instant::now();
+        let mut s = SimAccel::new(SimAccelSpec {
+            chip: AccelKind::Lis2dw12,
+            noise_g: 0.0,
+            gravity: false,
+            ..Default::default()
+        });
+        // The kind and the rate are checked as the firmware checks them.
+        assert_eq!(
+            s.configure(cfg(AccelRange::G16), t0),
+            Err(AccelError::WrongChip(0x44))
+        );
+        assert_eq!(
+            s.configure(lis(AccelRate::Hz3200, AccelRange::G16), t0),
+            Err(AccelError::NoSuchAccel)
+        );
+        let c = lis(AccelRate::Hz1600, AccelRange::G16);
+        assert_eq!(s.configure(c, t0).unwrap().devid, 0x44);
+        s.source = Some(Arc::new(Ramp(t0, 0.5 * G_MM_S2)));
+        s.start_run(t0);
+        let (e, _) = s.poll(t0 + Duration::from_millis(5)).unwrap();
+        // 8 samples made, the first 3 dropped.
+        assert_eq!(e.len(), 8 - 3);
+        assert_eq!(s.pushed()[0], LIS2DW12_START_DISCARD);
+        for (b, _) in &e {
+            let x = i16::from_le_bytes([b[0], b[1]]);
+            // 0.5 g / 1.952 mg = 256 digits, left justified: 1024.
+            assert_eq!(x, 256 << 2);
+            assert_eq!(x & 3, 0);
+            let g = f64::from(x) * AccelKind::Lis2dw12.g_per_lsb(AccelRange::G16);
+            assert!((g - 0.5).abs() < 0.001, "{g}");
+        }
+        // ±2 g saturates at the 14-bit full scale.
+        s.configure(lis(AccelRate::Hz1600, AccelRange::G2), t0)
+            .unwrap();
+        s.source = Some(Arc::new(Ramp(t0, 3.0 * G_MM_S2)));
+        s.start_run(t0 + Duration::from_millis(10));
+        let (e, _) = s.poll(t0 + Duration::from_millis(20)).unwrap();
+        let x = i16::from_le_bytes([e[0].0[0], e[0].0[1]]);
+        assert_eq!(x, 8191 << 2);
+        s.source = Some(Arc::new(Ramp(t0, -9.0 * G_MM_S2)));
+        let (e, _) = s.poll(t0 + Duration::from_millis(30)).unwrap();
+        let x = i16::from_le_bytes([e[3].0[0], e[3].0[1]]);
+        assert_eq!(x, i16::MIN);
     }
 }

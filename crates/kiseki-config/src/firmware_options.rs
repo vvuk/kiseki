@@ -196,7 +196,7 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
     // The bus's clock and pull-ups are not build options: the device sets
     // them at run time from the configuration (user decision 2026-12-02).
 
-    // Accelerometer: the image has the ADXL345 task only with an
+    // Accelerometer: the image has the accelerometer task only with an
     // `accelerometer` node on the device (user decision 2026-12-08). The
     // option names the board resource and no bus: the bus is the `spi-bus`
     // option's. Only the STM32G0 firmware reads one.

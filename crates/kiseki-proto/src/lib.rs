@@ -1904,8 +1904,8 @@ pub const fn accel_rate_fits(rate: AccelRate, bit_rate: u32) -> bool {
 }
 /// Batches the device may send back to back after a pause (token bucket depth).
 pub const ACCEL_BATCH_BURST: u32 = 4;
-/// Largest FIFO fill a device reports in [`AccelBatch::left`] (the ADXL345's
-/// FIFO depth, [`adxl345::FIFO_DEPTH`]).
+/// Largest FIFO fill a device reports in [`AccelBatch::left`] (the FIFO
+/// depth of every chip built, [`AccelKind::fifo_depth`]).
 pub const ACCEL_MAX_LEFT: u8 = 32;
 
 /// ADXL345 facts the wire, the simulator and the host client rely on.
@@ -1973,12 +1973,118 @@ pub mod adxl345 {
     pub const REG_FIFO_STATUS: u8 = 0x39;
 }
 
+/// ST LIS2DW12 facts the wire, the simulator and the host client rely on.
+///
+/// From the ST LIS2DW12 datasheet **DS11811 Rev 9** (September 2024, 65
+/// pages; `~/proj/kiseki-docs/lis2dw12_datasheet_rev9.pdf`), page given on
+/// each item. The driver's register values are in
+/// `kiseki_fw_support::lis2dw12`. The device is run in high-performance
+/// mode (14-bit), the only mode with 800 and 1600 Hz (Table 10 p. 14).
+pub mod lis2dw12 {
+    /// Value of register WHO_AM_I (0x0F): 0x44 (section 8.3 p. 35, Table 21
+    /// p. 33).
+    pub const WHO_AM_I: u8 = 0x44;
+    /// FIFO slots of X, Y, Z data (section 5.3 p. 23): FIFO_SAMPLES counts
+    /// 0 to 32 unread (section 8.19 p. 45). Nothing beyond the FIFO is
+    /// readable at once.
+    pub const FIFO_DEPTH: u8 = 32;
+    /// Sensitivity in high-performance mode at ±2, ±4, ±8 and ±16 g, g per
+    /// digit of the 14-bit result: 0.244, 0.488, 0.976, 1.952 mg/digit
+    /// (Table 3 p. 6). The output registers hold the 14-bit result left
+    /// justified in a 16-bit two's complement word (OUT_X_L bits 1:0 read 0,
+    /// sections 8.12 to 8.17 pp. 43-44), so one LSB of the 16-bit word as
+    /// the wire carries it is a quarter of these ([`g_per_lsb`]).
+    pub const SENSITIVITY_G: [f64; 4] = [0.000244, 0.000488, 0.000976, 0.001952];
+    /// Bits of the result in high-performance mode (Table 10 p. 14).
+    pub const BITS: u8 = 14;
+    /// The output data rates this driver uses, Hz: 800 and 1600 (ODR codes
+    /// 0b1000 and 0b1001 in CTRL1 in high-performance mode, Table 29 p. 36).
+    /// The chip's highest rate is 1600 Hz; it has no 3200 Hz.
+    pub const RATES: [u16; 2] = [800, 1600];
+
+    /// g per LSB of the raw 16-bit word at range index `range` (0..=3 for
+    /// ±2, ±4, ±8, ±16 g): [`SENSITIVITY_G`] / 4.
+    pub const fn g_per_lsb(range: usize) -> f64 {
+        let s = match range {
+            0 => SENSITIVITY_G[0],
+            1 => SENSITIVITY_G[1],
+            2 => SENSITIVITY_G[2],
+            _ => SENSITIVITY_G[3],
+        };
+        s / 4.0
+    }
+}
+
 /// Accelerometer chip ([`AccelConfig::kind`]).
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum AccelKind {
-    /// Analog Devices ADXL345 on SPI (the only one built).
+    /// Analog Devices ADXL345 on SPI.
     Adxl345,
+    /// ST LIS2DW12 on SPI (800 and 1600 Hz only).
+    Lis2dw12,
+}
+
+impl AccelKind {
+    /// Every kind built.
+    pub const ALL: [AccelKind; 2] = [AccelKind::Adxl345, AccelKind::Lis2dw12];
+
+    /// The kind a board file names in `accelerometer ... kind="..."`:
+    /// `adxl345`, `lis2dw12`.
+    pub const fn board_kind(self) -> &'static str {
+        match self {
+            AccelKind::Adxl345 => "adxl345",
+            AccelKind::Lis2dw12 => "lis2dw12",
+        }
+    }
+
+    /// The kind of a board file's `kind="..."`, `None` for a chip not built.
+    pub fn from_board_kind(s: &str) -> Option<AccelKind> {
+        Self::ALL.into_iter().find(|k| k.board_kind() == s)
+    }
+
+    /// The chip's id register value ([`AccelChipId::devid`]).
+    pub const fn chip_id(self) -> u8 {
+        match self {
+            AccelKind::Adxl345 => adxl345::DEVID,
+            AccelKind::Lis2dw12 => lis2dw12::WHO_AM_I,
+        }
+    }
+
+    /// The chip's name for messages.
+    pub const fn name(self) -> &'static str {
+        match self {
+            AccelKind::Adxl345 => "ADXL345",
+            AccelKind::Lis2dw12 => "LIS2DW12",
+        }
+    }
+
+    /// The chip has output data rate `rate`.
+    pub const fn has_rate(self, rate: AccelRate) -> bool {
+        match self {
+            AccelKind::Adxl345 => true,
+            AccelKind::Lis2dw12 => !matches!(rate, AccelRate::Hz3200),
+        }
+    }
+
+    /// FIFO entries the chip holds.
+    pub const fn fifo_depth(self) -> u8 {
+        match self {
+            AccelKind::Adxl345 => adxl345::FIFO_DEPTH,
+            AccelKind::Lis2dw12 => lis2dw12::FIFO_DEPTH,
+        }
+    }
+
+    /// g per LSB of a raw sample ([`AccelBatch::sample`]) at `range`, in
+    /// the mode the driver sets: the ADXL345 in full resolution (one scale
+    /// for every range, [`adxl345::G_PER_LSB`]); the LIS2DW12 in
+    /// high-performance mode ([`lis2dw12::g_per_lsb`]).
+    pub const fn g_per_lsb(self, range: AccelRange) -> f64 {
+        match self {
+            AccelKind::Adxl345 => adxl345::G_PER_LSB,
+            AccelKind::Lis2dw12 => lis2dw12::g_per_lsb(range.index()),
+        }
+    }
 }
 
 /// Output data rate ([`AccelConfig::rate`]): the chip's own oscillator sets
@@ -2005,9 +2111,10 @@ impl AccelRate {
     }
 }
 
-/// Measurement range ([`AccelConfig::range`]), full-resolution mode: the
-/// scale per LSB is the same in every range ([`adxl345::G_PER_LSB`]), the range
-/// only sets where readings saturate.
+/// Measurement range ([`AccelConfig::range`]). The scale per LSB is the
+/// chip's ([`AccelKind::g_per_lsb`]): the ADXL345 in full-resolution mode
+/// has one scale for every range (the range only sets where readings
+/// saturate), the LIS2DW12's scale grows with the range.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum AccelRange {
@@ -2022,6 +2129,16 @@ pub enum AccelRange {
 }
 
 impl AccelRange {
+    /// 0, 1, 2, 3 for ±2, ±4, ±8, ±16 g.
+    pub const fn index(self) -> usize {
+        match self {
+            AccelRange::G2 => 0,
+            AccelRange::G4 => 1,
+            AccelRange::G8 => 2,
+            AccelRange::G16 => 3,
+        }
+    }
+
     /// Full scale, g.
     pub const fn g(self) -> u8 {
         match self {
@@ -2052,7 +2169,8 @@ pub struct AccelConfig {
 /// Chip id read at configuration.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AccelChipId {
-    /// DEVID as read ([`adxl345::DEVID`] for an ADXL345).
+    /// The id register as read ([`AccelKind::chip_id`]: DEVID of an
+    /// ADXL345, WHO_AM_I of a LIS2DW12).
     pub devid: u8,
 }
 
@@ -2060,13 +2178,16 @@ pub struct AccelChipId {
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum AccelError {
-    /// No such accelerometer (this image has none, or the index is out of range).
+    /// No such accelerometer (this image has none, or the index is out of
+    /// range), or none with the asked rate (a LIS2DW12 asked for 3200 Hz,
+    /// [`AccelKind::has_rate`]).
     NoSuchAccel,
     /// A configuration is already in progress.
     Busy,
     /// The chip did not answer (all-ones or all-zeros id: missing, unpowered, wiring).
     NoChip,
-    /// The id read back is not the configured kind's (the value read).
+    /// The id read back is not the configured kind's (the value read), or
+    /// the image reads another chip than the configured kind.
     WrongChip(u8),
     /// Bus error or timeout.
     Bus,
@@ -3535,6 +3656,28 @@ mod tests {
             let n = encode(&mut buf, TimingEp::RESP_ID, 255, &r).unwrap();
             assert!(n <= MIN_LINK_MESSAGE, "{n}: {p:?}");
         }
+    }
+
+    #[test]
+    fn accel_kinds_name_their_facts() {
+        assert_eq!(AccelKind::Adxl345.chip_id(), 0xE5);
+        assert_eq!(AccelKind::Lis2dw12.chip_id(), 0x44);
+        for k in AccelKind::ALL {
+            assert_eq!(AccelKind::from_board_kind(k.board_kind()), Some(k));
+            assert_eq!(k.fifo_depth(), ACCEL_MAX_LEFT);
+            assert!(k.has_rate(AccelRate::Hz800) && k.has_rate(AccelRate::Hz1600));
+        }
+        assert_eq!(AccelKind::from_board_kind("lis2dw"), None);
+        assert!(AccelKind::Adxl345.has_rate(AccelRate::Hz3200));
+        assert!(!AccelKind::Lis2dw12.has_rate(AccelRate::Hz3200));
+        // ADXL345 full resolution: one scale; LIS2DW12: DS11811 Rev 9 Table
+        // 3 p. 6 over 4 (left justified 14 bits).
+        for r in [AccelRange::G2, AccelRange::G16] {
+            assert_eq!(AccelKind::Adxl345.g_per_lsb(r), 0.0039);
+        }
+        assert_eq!(AccelKind::Lis2dw12.g_per_lsb(AccelRange::G2), 0.000061);
+        assert_eq!(AccelKind::Lis2dw12.g_per_lsb(AccelRange::G16), 0.000488);
+        assert_eq!(lis2dw12::RATES.map(|r| r <= 1600), [true, true]);
     }
 
     #[test]

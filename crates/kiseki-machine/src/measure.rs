@@ -26,7 +26,7 @@ use kiseki_proto::{AccelConfig, AccelKind, AccelRange, AccelRate, AccelStatus};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-/// Standard gravity, mm/s² (the ADXL345's counts are in g).
+/// Standard gravity, mm/s² (the accelerometer's readings are in g).
 const G_MM_S2: f64 = 9806.65;
 /// The stream runs this long at rest before the excitation starts: the
 /// first reads for the timing fit, and the first sign of a stream that
@@ -405,20 +405,24 @@ impl Drop for Holding<'_> {
     }
 }
 
-/// Configure accelerometer `acc` for the run (rate, ±16 g): the device
-/// checks the chip id. Returns it; `Err` names the sensor and what failed.
+/// The range every run configures.
+const RANGE: AccelRange = AccelRange::G16;
+
+/// Configure accelerometer `acc` for the run (its chip, rate, ±16 g): the
+/// device checks the chip id. Returns it; `Err` names the sensor and what
+/// failed.
 fn configure_accel(g: &mut Inner, acc: usize, check: &MeasureCheck) -> Result<u8, MachineError> {
-    let (dev, idx) = {
+    let (dev, idx, kind) = {
         let a = &g.cfg.accelerometers[acc];
-        (a.device, a.index)
+        (a.device, a.index, a.kind)
     };
     g.devs[dev]
         .client
         .configure_accel(&AccelConfig {
             accel: idx,
-            kind: AccelKind::Adxl345,
+            kind,
             rate: accel_rate(check.sample_rate),
-            range: AccelRange::G16,
+            range: RANGE,
         })
         .map(|id| id.devid)
         .map_err(|e| {
@@ -745,9 +749,11 @@ impl Machine {
         };
         let (rec, lost, align) = {
             let mut g = self.inner.lock();
+            let kind = g.cfg.accelerometers[acc].kind;
             let r = recording(
                 &g,
                 dev,
+                kind,
                 &stream,
                 &end,
                 check.sample_rate,
@@ -803,6 +809,7 @@ impl Machine {
 fn recording(
     g: &Inner,
     dev: usize,
+    kind: AccelKind,
     stream: &AccelStream,
     end: &crate::queue::ExciteEnd,
     rate: u16,
@@ -859,7 +866,7 @@ fn recording(
             }
             worst_err =
                 worst_err.max(fit.error / tick_rate + dv.clock.uncertainty(at).as_secs_f64());
-            let gv = raw_to_g(s.raw);
+            let gv = raw_to_g(kind, RANGE, s.raw);
             out.0.push(t);
             out.1.push(gv.map(|v| v * G_MM_S2));
             out.2.push(sched.accel_at(t));

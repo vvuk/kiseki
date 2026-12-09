@@ -356,7 +356,7 @@ flushed from the housekeeping rotation, drops and counts what does not
 fit. No fault code: the accelerometer has no safety role; a bus error
 arrives in the batch and the host ends the measurement (section 4).
 
-**Firmware task** (`kiseki-fw-support`, feature `adxl345-task`,
+**Firmware task** (`kiseki-fw-support`, feature `accel-task` (`adxl345-task` before ksk-bthe, section 17),
 host-tested against a mock SPI device on embassy-time's mock driver, as
 `ldc1612_task`): configure (DEVID, BW_RATE, DATA_FORMAT, FIFO stream mode,
 Measure), then every poll period (5 ms at 1600 Hz: about 8 entries, a
@@ -1756,7 +1756,8 @@ is an hwtest (14.6). Handoff: `docs/handoff/ksk-2xzs-slice5.md`.
 
 * **Task** (`fw/kiseki-fw-support`, `adxl345` pure, `adxl345_task` async
   over `embedded_hal_async::spi::SpiDevice`, host-tested on embassy-time's
-  mock driver). It drives fw-core's `accel` module exactly as the
+  mock driver; since ksk-bthe the task is the chip-independent
+  `accel_task` and `adxl345::Adxl345` its chip description, section 17). It drives fw-core's `accel` module exactly as the
   simulator's task does (13: `take_accel_job` / `finish_accel_job`,
   `accel_run`, `accel_push` with the read tick and `left`, `accel_event`):
   * at boot one write puts the chip into standby;
@@ -1790,7 +1791,7 @@ is an hwtest (14.6). Handoff: `docs/handoff/ksk-2xzs-slice5.md`.
     never retrying the bus in a loop.
 * **Chip crate** (`fw/kiseki-fw-stm32`): `spi_bus.rs` (embassy async SPI
   master, mode 3, 4 MHz, DMA1 CH4/CH5, CS as a push-pull GPIO raised by a
-  drop guard), `adxl345.rs` (the hand-off under the link lock, site
+  drop guard), `adxl345.rs` (since ksk-bthe `accel.rs`; the hand-off under the link lock, site
   `other`), `BoardLink` implements `Accelerometers` under
   `cfg(accelerometer)` (`AccelPort` in a static, `accel_bus_bit_rate` the
   image's `KISEKI_CAN_BITRATE` on CAN, 0 on USB), the batch flush in
@@ -2393,3 +2394,120 @@ daemon in the suite (the repo has no such path; the section was walked
 through by hand against `--sim --pace 2`, handoff
 `docs/handoff/ksk-2xzs-slice6.md`).
 
+## 17. As built: LIS2DW12 (ksk-bthe; never run on hardware)
+
+A driver for the ST LIS2DW12 beside the ADXL345, end to end: firmware
+(G0 image only, on a fixture board), wire, config, host client, simulator.
+Its first user is the Sovol Zero toolhead (STM32F103, SPI2); wiring it
+there (the board file's accelerometer entry, the F1 SPI2 accelerometer
+build) is ksk-iwoq. Every fact is from the ST datasheet **DS11811 Rev 9**
+(September 2024, `~/proj/kiseki-docs/lis2dw12_datasheet_rev9.pdf`), page
+cited where used. Handoff: `docs/handoff/ksk-bthe.md`.
+
+### 17.1 What is shared, what is per chip
+
+* **One task for every chip** (`fw/kiseki-fw-support/src/accel_task.rs`,
+  feature `accel-task`, renamed from `adxl345-task`, also built by
+  `ldc1612-task`): the slice 5 task unchanged in behaviour, generic over an
+  `AccelChip` (`accel_chip.rs`, pure): the SPI frames, the id register, the
+  write lists of a configuration and of a stream start, the read-backs, the
+  stall check, the FIFO count decoding, the pop gap, the samples dropped
+  after a start. `adxl345::Adxl345` and `lis2dw12::Lis2dw12` implement it;
+  `adxl345_task::run` is `accel_task::run::<Adxl345, ..>`, and its 18
+  tests pass unchanged against their register-level ADXL345; 10 new ones
+  run the same task against a register-level LIS2DW12
+  (`lis2dw12_task_tests.rs`).
+* **Added to the task for both chips:** a configuration of another kind
+  than the image reads is refused with `WrongChip(<id read>)`, and a rate
+  the chip lacks with `NoSuchAccel`, both after the id read and before any
+  write.
+* **Firmware chip choice:** the board resource's `kind=` (`adxl345`,
+  `lis2dw12`) picks the type: build.rs writes `board::AccelChip` (a type
+  alias) next to the bus parts; `fw/kiseki-fw-stm32/src/accel.rs` (was
+  `adxl345.rs`) runs `accel_task::run::<board::AccelChip, ..>`; `spi_bus.rs`
+  takes the chip's mode and clock and checks the clock against its
+  maximum at compile time. The build option is unchanged
+  (`KISEKI_ACCELEROMETER=<board resource>`).
+* **Wire:** `AccelKind::Lis2dw12` (SCHEMA_HASH changes; nothing else on the
+  wire). The batch is the same: raw X, Y, Z little-endian 16-bit words as
+  the chip gives them. `AccelKind` carries the per-chip facts the host and
+  the simulator share: `chip_id`, `has_rate`, `fifo_depth`, `g_per_lsb`
+  (`kiseki_proto::lis2dw12` holds the LIS2DW12's).
+* **Host:** `kiseki_host::accel::raw_to_g(kind, range, raw)`; the
+  measurement configures the config's chip (`AccelerometerConfig::kind`)
+  at ±16 g and scales its samples by it.
+* **Config:** the board's `kind="lis2dw12"` is accepted
+  (`accelerometer ... from="<dev>:<resource>"`); `resonance-test
+  sample-rate 3200` is refused when a LIS2DW12 is declared ("whose highest
+  rate is 1600 Hz"). There is no axis mapping: the measurement fits the
+  sensor's orientation (3.6), so a sensor mounted with its axes as x, z, y
+  (the Zero's stock setup) measures without one; the simulator test
+  `a_lis2dw12_measures_both_axes_with_the_zero_axis_mapping` runs that
+  mounting.
+* **Simulator:** `SimAccelSpec::chip` (the board's kind, set by the
+  simulated printer from the config): the id, the rates, the quantisation
+  (14 bits at the range's sensitivity, left justified) and the 3 samples
+  dropped at a start follow the chip.
+
+### 17.2 Datasheet facts the driver uses (DS11811 Rev 9)
+
+| fact | Rev 9 | driver decision |
+|---|---|---|
+| SPI mode 3 (SPC idle high, data captured on the rising edge), at most 10 MHz | 6.2 p. 29, Table 6 p. 9 | mode 3, 4 MHz (the ADXL345's clock) |
+| first byte: bit 7 RW (1 = read), bits 6:0 address; more bytes go to the next addresses with CTRL2 IF_ADD_INC | 6.2 p. 29, Figures 13 to 16 | read = 0x80 \| address; no multi-byte bit |
+| WHO_AM_I (0x0F) = 0x44 | 8.3 p. 35 | identification; 0x00 or 0xFF is `NoChip` |
+| register map, reset values (CTRL1 0x00 power-down, CTRL2 0x04) | Table 21 p. 33 | stall check: CTRL1 and FIFO_CTRL back at 0 is a reset chip |
+| CTRL1 ODR 0b1000 / 0b1001 = 800 / 1600 Hz in high-performance mode; MODE 01 = high performance, 14 bits; no 3200 Hz | Tables 29, 30 p. 36; Table 10 p. 14 | 0x84 / 0x94; 3200 Hz refused |
+| CTRL2: BDU bit 3, IF_ADD_INC bit 2, I2C_DISABLE bit 1, SIM bit 0 (0 = 4-wire), bit 5 must be 0 | Table 32 p. 37 | 0x0E |
+| CTRL6: BW_FILT bits 7:6 (00 = ODR/2, 400 Hz at 1600 Hz), FS bits 5:4, FDS bit 3, LOW_NOISE bit 2 | Tables 40 to 42 p. 41 | FS by range, low-noise on, low-pass path at ODR/2 |
+| low noise: 90 against 110 µg/√Hz in high-performance mode | Tables 10, 11 pp. 14-15 | LOW_NOISE on |
+| CTRL3, CTRL4, CTRL5, CTRL7 at 0: self-test, interrupt pads and functions off | 8.6 to 8.8, 8.35 | written 0; INT pins unused |
+| sensitivity 0.244 / 0.488 / 0.976 / 1.952 mg per digit at ±2 / 4 / 8 / 16 g, high performance | Table 3 p. 6 | host scale per range, over 4 (left-justified word) |
+| OUT_X_L..OUT_Z_H: two's complement, left justified, bits 1:0 of the L byte 0 in 14 bits | 8.12 to 8.17 pp. 43-44 | the raw word on the wire |
+| FIFO 32 samples; continuous mode (FMode 110) keeps the newest; bypass (000) resets it; reading 0x28..0x2D in FIFO mode gives the oldest sample, the address rolls back to 0x28 after 0x2D | 5.3 pp. 23-24, Table 55 p. 44 | bypass in the configuration, continuous at a start; one 7-byte read per entry |
+| FIFO_SAMPLES: Diff bits 5:0 (0 to 32), FIFO_OVR bit 6, FIFO_FTH bit 7 (0 with FTH 0) | Table 57 p. 45, 5.3 p. 23 | more than 32 is `Bus`; OVR or 32 is `Overflow`; FTH not looked at |
+| samples to discard after an ODR change in high performance with BW_FILT 00: 1 (100 to 800 Hz), 2 (1600 Hz); the first sample after switching into the FIFO | Table 13 p. 22, 5.3 p. 23 | 3 entries read and dropped at every stream start |
+
+Not in Rev 9, so not relied on: an output data rate tolerance (the host
+fits the rate), a soft-reset or boot time (the driver uses neither), a
+gap between FIFO reads (none is kept), how FIFO_OVR clears (the overflow
+is also reported on a full FIFO, as for the ADXL345). Whether BDU delays
+the FIFO's advance when OUT_X_L..OUT_Z_H are read in one burst is not
+stated; the driver always reads all six bytes, so BDU's condition (both
+bytes of each axis read) holds; hwtest 349 checks the order.
+
+### 17.3 Rate and traffic
+
+The LIS2DW12's highest rate is 1600 Hz. Its batches are the ADXL345's:
+8 samples of 6 bytes, so at 1600 Hz the same 200 batches/s, 10 classic
+CAN frames each, 250 kbit/s in the bus-share model: 25 % of a 1 Mbit/s
+bus, the rate hwtest 303 measures for the ADXL345 on the EBB36 and the
+one `KNOWN_CAN_SHARE` names as known to fit. 3200 Hz (50 %, the ADXL345
+case of hwtest 304) cannot be asked of it. On the SPI side a poll at
+1600 Hz is 2 + 7 x 8 bytes, as for the ADXL345 but without the 6 µs gap
+per entry (the LIS2DW12 needs none), about 0.12 ms of bus time at 4 MHz
+plus embassy's per-transfer set-up. The Zero toolhead's CAN traffic
+reaches the host through the H750 main board's bridge when the host uses
+it (ksk-px0s); what the bridge adds is hwtest 350's to record.
+
+### 17.4 Sizes (G0B1, release-small, `DEFMT_LOG=off`, 2026-12-09)
+
+| image | base (`bfb33a09`) | this branch |
+|---|---|---|
+| EBB36 CAN + ADXL345 | 99 880 + 168 | 100 480 + 168 (+600) |
+| EBB36 CAN + eddy probe + ADXL345 (95 % budget 116 736) | 114 412 + 168 | 115 036 + 168 (+624; 1 532 bytes left) |
+| fixture `stm32g0b1-lis2dw-check` CAN + LIS2DW12 | none | 100 264 + 168 |
+
+The ADXL345 images grow by about 0.6 KiB with the shared task (the
+register lists built at run time, the kind and rate checks, the start
+discard); images without an accelerometer are unchanged in code.
+
+### 17.5 Hardware tests
+
+None has run. Under the Sovol Zero toolhead epic, blocked by ksk-iwoq:
+hwtest 349 (WHO_AM_I, gravity and noise at 800 and 1600 Hz, FIFO order,
+3200 Hz refused), hwtest 350 (1600 Hz for 120 s over CAN: rate, no
+overflow, no lost batch, CAN load, clock model; through the bridge),
+hwtest 351 (axis signs and mapping, a measurement of X and Y with g1
+near 1). The fixture board (`fw/check-boards/stm32g0b1-lis2dw-check.board.kdl`)
+is no board and is never flashed.

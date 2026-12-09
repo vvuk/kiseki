@@ -152,8 +152,9 @@ pub struct SimOptions {
     /// Every device's step output (`kiseki_sim::SimStepOutput`; default
     /// burst).
     pub step_output: kiseki_sim::SimStepOutput,
-    /// The simulated ADXL345's model, for a config with an `accelerometer`
-    /// (default [`kiseki_sim::SimAccelSpec::default`]).
+    /// The simulated accelerometer's model, for a config with an
+    /// `accelerometer` (default [`kiseki_sim::SimAccelSpec::default`]; its
+    /// `chip` is always the board resource's `kind=`).
     pub accel_spec: Option<kiseki_sim::SimAccelSpec>,
     /// The mechanical plant the accelerometer reads ([`plant`]; default
     /// [`plant::SimPlantSpec::default`]). It runs only in virtual time and
@@ -732,11 +733,13 @@ impl SimPrinter {
                         None => Default::default(),
                     })
                 }),
-                accel: cfg
-                    .accelerometers
-                    .iter()
-                    .any(|a| a.device == i)
-                    .then(|| opts.accel_spec.unwrap_or_default()),
+                // The chip is the board's (`kind=`), whatever the spec says.
+                accel: cfg.accelerometers.iter().find(|a| a.device == i).map(|a| {
+                    kiseki_sim::SimAccelSpec {
+                        chip: a.kind,
+                        ..opts.accel_spec.unwrap_or_default()
+                    }
+                }),
                 boot_lock_out: opts.boot_lock_out.get(i).cloned().unwrap_or_default(),
                 boot_fault: opts.boot_fault.get(i).cloned().unwrap_or_default(),
                 tx: match d.link.kind {

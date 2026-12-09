@@ -1222,8 +1222,8 @@ bus of the board's SPI drivers (one SPI bus per device; bean ksk-lcxp).
 That declaration is the device's `spi-bus` build option (`KISEKI_SPI_BUS`,
 "SPI buses" below). The `accelerometer` node itself gives the build option
 `accelerometer` (`KISEKI_ACCELEROMETER`, the board resource's name and
-nothing about the bus): only with it does the image contain the ADXL345
-task (user decision 2026-12-08). A declared bus without the node is opened
+nothing about the bus): only with it does the image contain the
+accelerometer task (user decision 2026-12-08). A declared bus without the node is opened
 and nothing reads it. STM32G0 devices only: an
 `accelerometer` on an STM32H723 or RP2040 device is refused by `cargo
 build-fw` and by the host's image check ("the accelerometer is read by the
@@ -1234,14 +1234,20 @@ the two lines below and reflash the toolhead).
 
 ```kdl
 spi-bus "accel" from="tool:SPI2"               // the bus the EBB36's ADXL345 is on: opened by the toolhead image
-accelerometer "toolhead" from="tool:ADXL345" bus="accel"   // a board accelerometer (kind="adxl345", on SPI)
+accelerometer "toolhead" from="tool:ADXL345" bus="accel"   // a board accelerometer (kind="adxl345" or "lis2dw12", on SPI)
 resonance-test {
     accel "toolhead" axes="x y"   // which sensor measures which axis; repeatable
     max-accel 6000                // mm/s^2, > 0 and <= 50000; default the kinematics max-accel
     frequency-range 5 130         // Hz: 5 <= min < max <= min(150, sample-rate / 4); default 5 130
-    sample-rate 1600              // 800, 1600 (default) or 3200
+    sample-rate 1600              // 800, 1600 (default) or 3200 (not with a LIS2DW12)
 }
 ```
+
+The chip is the board's (`kind=` of its `accelerometer` resource): the
+ADXL345 (800, 1600, 3200 Hz) or the ST LIS2DW12 (800 and 1600 Hz; a
+`sample-rate 3200` with a LIS2DW12 declared is refused). There is no axis
+mapping: the measurement fits the sensor's orientation, however it is
+mounted (`docs/resonance-measurement-proposal.md` 3.6 and 17).
 
 What the measurement does with each value:
 
@@ -1259,7 +1265,7 @@ Ender-like `max-accel` of 500 with 80 steps/mm needs `max-accel` 5070 for
 
 At most one `accelerometer` per device; an axis is measured by one sensor.
 Refused with a message: a board without that `accelerometer` resource, a
-chip other than `adxl345` or not on SPI, a value out of bounds, and CAN
+chip other than `adxl345` or `lis2dw12` or not on SPI, a value out of bounds, and CAN
 buses the streams would load above 50 % on average (10 frames of 125 bits,
 the average frame, per 8 samples; with worst-case bit stuffing a batch is
 4.8 % more: 52.4 % at the limit). The streams of every accelerometer on

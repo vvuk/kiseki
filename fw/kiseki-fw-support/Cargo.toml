@@ -21,9 +21,9 @@ tx-room = ["dep:embassy-sync"]
 # async over `embedded_hal_async::i2c::I2c`, embassy-time timers. Also
 # builds `soft_spi` (the SPI driver register bus over `embedded_hal`).
 ldc1612-task = ["dep:embassy-time", "dep:embedded-hal", "dep:embedded-hal-async"]
-# The ADXL345 sampling task (`adxl345_task`): async over
-# `embedded_hal_async::spi::SpiDevice`, embassy-time timers.
-adxl345-task = ["dep:embassy-time", "dep:embedded-hal-async"]
+# The accelerometer sampling task (`accel_task`, `adxl345_task`): async
+# over `embedded_hal_async::spi::SpiDevice`, embassy-time timers.
+accel-task = ["dep:embassy-time", "dep:embedded-hal-async"]
 
 [dependencies]
 defmt = { version = "1.0.1", optional = true }

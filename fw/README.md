@@ -29,7 +29,7 @@ fw/
     src/adc.rs           thermistor sampling task (ADC1), latest values for fw-core
     src/ldc1612.rs       LDC1612 driver seam: fw-support's shared task (ldc1612_task) with the fw-core hand-off (KISEKI_I2C_BUS)
     src/i2c_bus.rs       the build's I2C bus as the task's BusPort: async driver at the build's clock, GPIO bus clear
-    src/adxl345.rs       ADXL345 accelerometer seam: fw-support's shared task (adxl345_task) with the fw-core hand-off (KISEKI_ACCELEROMETER)
+    src/accel.rs         accelerometer seam: fw-support's shared task (accel_task) for the board's chip (ADXL345 or LIS2DW12) with the fw-core hand-off (KISEKI_ACCELEROMETER)
     src/spi_open.rs      a declared SPI bus nothing drives: opened, never used
     src/spi_bus.rs       the accelerometer's SPI bus as the task's SpiDevice: async SPI master (DMA), chip select as a GPIO
     src/status.rs        supervisor: IWDG feed, status LED patterns, reset cause, delayed reboot
@@ -1808,11 +1808,11 @@ Manta M8P V2.0 (bit-banged on PG8/PG7/PG6) and the Sovol Zero main board
 builds the first two, and the Sovol image with `DRV-SPI`). No G0 board has
 SPI drivers. Hardware tests 329 to 332, and 341 for the Sovol Zero.
 
-## Accelerometer (ADXL345, `KISEKI_ACCELEROMETER`) -- not run on hardware
+## Accelerometer (ADXL345, LIS2DW12, `KISEKI_ACCELEROMETER`) -- not run on hardware
 
 Resonance measurement slice 5 (`docs/resonance-measurement-proposal.md`,
 section 14). `KISEKI_ACCELEROMETER=<board resource>` (EBB36: `ADXL345`)
-builds the ADXL345 task into the image; its bus must be opened too,
+builds the accelerometer task for the resource's chip (`kind=`) into the image; its bus must be opened too,
 `KISEKI_SPI_BUS=<the resource's board spi-bus>` (EBB36: `SPI2`), else the
 build fails. `cargo build-fw` sets the first from the printer config's
 `accelerometer` node (the resource only) and the second from its `spi-bus`
@@ -1821,7 +1821,9 @@ One SPI bus per image: a bus carrying both
 the board's SPI drivers and an accelerometer is refused, and an image with
 the accelerometer's bus has no driver SPI bus (bean ksk-lcxp). The pin form
 on the accelerometer's wires is refused (hardware SPI with DMA). The
-resource must be an `accelerometer kind="adxl345"` on a board `spi-bus`
+resource must be an `accelerometer kind="adxl345"` or `kind="lis2dw12"`
+(the kind picks the chip the task reads: build.rs writes
+`board::AccelChip`, ksk-bthe; proposal section 17) on a board `spi-bus`
 whose SCK, MISO and MOSI a STM32G0B1 SPI serves
 (`kiseki_fw_support::tables::STM32G0B1_SPI`, from DS13560 Rev 6 Tables 13 to
 18). STM32G0 only: `cargo build-fw` refuses an accelerometer on an H723 or RP2040 device, and the RP2040 build refuses any `KISEKI_SPI_BUS` (no sensor is
@@ -1832,6 +1834,15 @@ of the branch's base, built in the same directory (flash image compared,
 2026-12-07); the SKR image differs only in two panic-location line numbers
 of `main.rs`.
 
+* **LIS2DW12** (ksk-bthe): no real board in the repo carries one yet; the
+  Sovol Zero toolhead's is ksk-iwoq (F1). The build-check fixture
+  `fw/check-boards/stm32g0b1-lis2dw-check.board.kdl` (the EBB36 with a
+  LIS2DW12 for its ADXL345, never flashed) builds the image:
+  `DEFMT_LOG=off KISEKI_BOARD=fw/check-boards/stm32g0b1-lis2dw-check.board.kdl
+  KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=LIS2DW cargo build-small`
+  (100 264 + 168 bytes, 2026-12-09). Same SPI mode, clock, pins and DMA as
+  below; 800 or 1600 Hz only; the first 3 entries of a stream are dropped
+  (DS11811 Rev 9 Table 13 p. 22).
 * **EBB36 V1.2:** `ADXL345` on `SPI2`: SCK PB10 (AF5), MISO PB2 (AF1), MOSI
   PB11 (AF0) (DS13560 Rev 6, Table 15 "Port B alternate function mapping
   (AF0 to AF7)", p. 58), chip select PB12 driven as a GPIO. The INT pins

@@ -72,6 +72,8 @@ pub struct AccelerometerConfig {
     pub index: u8,
     /// Board resource name.
     pub resource: String,
+    /// The chip (the board resource's `kind=`).
+    pub kind: kiseki_proto::AccelKind,
     /// Where.
     pub origin: Origin,
 }
@@ -95,7 +97,7 @@ pub struct ResonanceTestConfig {
     pub max_accel: f64,
     /// Sweep band, Hz: `5 <= min < max <= min(150, sample-rate / 4)`.
     pub frequency_range: (f64, f64),
-    /// 800, 1600 or 3200 Hz.
+    /// 800, 1600 or 3200 Hz (3200 only when no LIS2DW12 is measured).
     pub sample_rate: u16,
 }
 
@@ -237,7 +239,7 @@ pub(crate) fn resonance_test(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawRes
                     Some(v) => {
                         ctx.err(
                             off,
-                            format!("`sample-rate` {v}: the ADXL345 rates are 800, 1600 or 3200"),
+                            format!("`sample-rate` {v}: the rates are 800, 1600 or 3200 (the LIS2DW12: 800 or 1600)"),
                         );
                         ok = false;
                     }
@@ -334,30 +336,29 @@ pub(crate) fn resolve_sensors(
             );
             continue;
         };
-        if dev.kind.as_deref() != Some("adxl345") {
+        let Some(kind) = dev
+            .kind
+            .as_deref()
+            .and_then(kiseki_proto::AccelKind::from_board_kind)
+        else {
             e.at(
                 &o.origin,
                 format!(
-                    "accelerometer `{}`: the board's chip is {}, only the ADXL345 is supported{}",
+                    "accelerometer `{}`: the board's chip is {}, only the ADXL345 (`adxl345`) and the LIS2DW12 (`lis2dw12`) are supported",
                     a.name,
                     dev.kind
                         .as_deref()
-                        .map_or("not named (no `kind=`)".to_string(), |k| format!("`{k}`")),
-                    if dev.kind.as_deref() == Some("lis2dw") {
-                        " (the LIS2DW: beans ksk-bthe, ksk-iwoq)"
-                    } else {
-                        ""
-                    }
+                        .map_or("not named (no `kind=`)".to_string(), |k| format!("`{k}`"))
                 ),
                 None,
             );
             continue;
-        }
+        };
         let kiseki_board::model::DeviceBus::Spi { bus: board_bus, .. } = &dev.bus else {
             e.at(
                 &o.origin,
                 format!(
-                    "accelerometer `{}`: only an ADXL345 on SPI is supported",
+                    "accelerometer `{}`: only an accelerometer on SPI is supported",
                     a.name
                 ),
                 None,
@@ -439,6 +440,7 @@ pub(crate) fn resolve_sensors(
             device: di,
             index: 0,
             resource: res.name.clone(),
+            kind,
             origin: a.origin.clone(),
         });
     }
@@ -466,6 +468,27 @@ fn resolve_test(
         check_links(devices, &out, rt.sample_rate, None, warnings, e);
         return (out, rt);
     };
+    // A rate one of the chips does not have (the LIS2DW12 has no 3200 Hz).
+    if let Some(rate) = r.rate {
+        for a in &out {
+            let has = match rate {
+                800 => a.kind.has_rate(kiseki_proto::AccelRate::Hz800),
+                1600 => a.kind.has_rate(kiseki_proto::AccelRate::Hz1600),
+                _ => a.kind.has_rate(kiseki_proto::AccelRate::Hz3200),
+            };
+            if !has {
+                e.at(
+                    &r.origin,
+                    format!(
+                        "resonance-test: `sample-rate {rate}`: accelerometer `{}` is a {}, whose highest rate is 1600 Hz",
+                        a.name,
+                        a.kind.name()
+                    ),
+                    Some("`sample-rate 1600`".into()),
+                );
+            }
+        }
+    }
     rt.sample_rate = r.rate.unwrap_or(SAMPLE_RATE_DEFAULT);
     rt.max_accel = r.max_accel.unwrap_or(kin_max_accel);
     let top = RESONANCE_F_MAX.min(f64::from(rt.sample_rate) / 4.0);

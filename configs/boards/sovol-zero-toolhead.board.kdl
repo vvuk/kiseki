@@ -26,7 +26,7 @@
 // What the firmware does with them today: the F103 image holds the heater
 // and the fans inactive from boot and reads the thermistor and the
 // endstop; the TMC2209's line (ksk-hyb4), the I2C2 bus (ksk-6afm) and the
-// LIS2DW (ksk-bthe, ksk-iwoq) are not built for the F103 yet.
+// LIS2DW12 (ksk-iwoq; the driver is built, ksk-bthe, for the G0 only) are not built for the F103 yet.
 
 format-version 1
 
@@ -87,10 +87,10 @@ i2c-bus "I2C2" {
     i2c "I2C2" scl="PB10" sda="PB11"
 }
 
-// The LIS2DW on SPI2, chip select PB12 (stock setup). Not read by any
-// Kiseki firmware yet (ksk-bthe, ksk-iwoq); a printer config naming it is
-// refused.
-accelerometer "LIS2DW" kind="lis2dw" spi-bus="SPI2" cs="PB12"
+// The LIS2DW12 on SPI2, chip select PB12 (stock setup). The F103 image
+// does not read it yet (ksk-iwoq; the driver, ksk-bthe, is built for the
+// G0 only); a printer config naming it is refused.
+accelerometer "LIS2DW" kind="lis2dw12" spi-bus="SPI2" cs="PB12"
 
 // ---------------------------------------------------------------- Stepper driver
 

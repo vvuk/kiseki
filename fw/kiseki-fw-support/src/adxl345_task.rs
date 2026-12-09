@@ -2,327 +2,49 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The ADXL345 sampling task (feature `adxl345-task`, or `ldc1612-task`,
-//! which the firmware crates enable;
-//! `docs/resonance-measurement-proposal.md` 3.3 and "As built: slice 5"):
-//! the hardware counterpart of the simulator's accelerometer task, driving
-//! fw-core's accelerometer module (`kiseki_fw_core::accel`) the same way.
+//! The ADXL345 sampling task: the shared accelerometer task
+//! ([`crate::accel_task`]) with the ADXL345's chip description
+//! ([`crate::adxl345::Adxl345`]). What the task does for this chip
+//! (`docs/resonance-measurement-proposal.md` "As built: slice 5"):
 //!
-//! Generic over the bus (`embedded_hal_async::spi::SpiDevice`: the device
-//! owns chip select, low for one transaction) and timed by embassy-time.
-//! A chip crate supplies the SPI device (mode 3, at most 5 MHz) and the
-//! hand-off to fw-core ([`AccelLink`]).
+//! * at start: standby (POWER_CTL 0);
+//! * a configuration job: DEVID (0xE5), then standby, interrupt outputs
+//!   off, BW_RATE, DATA_FORMAT and the FIFO in bypass, then BW_RATE and
+//!   DATA_FORMAT read back; the chip stays in standby;
+//! * a stream start: the configuration again, stream mode, measurement
+//!   mode, then INT_ENABLE, BW_RATE, DATA_FORMAT, FIFO_CTL and POWER_CTL
+//!   read back; polls of FIFO_STATUS and every entry it counts; a count of
+//!   32 or more reports `Overflow`; at least 5 µs (Rev. 0 p. 13) between an
+//!   entry read and the next FIFO or FIFO_STATUS read;
+//! * a stall check: DEVID, then POWER_CTL and BW_RATE (a chip back in its
+//!   reset state: standby, 100 Hz, is `NotConfigured`).
 //!
-//! What it does:
-//!
-//! * at start: one write puts the chip into standby (a chip a reset left
-//!   measuring stops);
-//! * a configuration job: read DEVID (0xE5, else `NoChip` when nothing
-//!   drives MISO, `WrongChip` for another value), then standby, interrupt
-//!   outputs off, BW_RATE, DATA_FORMAT and the FIFO in bypass
-//!   ([`adxl345::config_writes`]), then BW_RATE and DATA_FORMAT read back
-//!   (a mismatch is `Bus`: the chip did not take the writes); the chip
-//!   stays in standby;
-//! * a stream start (a new [`Run::run`]): the run's whole configuration
-//!   again (the chip may have reset since the job; [`adxl345::config_writes`],
-//!   which also empties the FIFO), stream mode, measurement mode
-//!   ([`adxl345::START_WRITES`]), then INT_ENABLE, BW_RATE, DATA_FORMAT,
-//!   FIFO_CTL and POWER_CTL read back (a mismatch ends the stream as
-//!   `NotConfigured`); then a poll every
-//!   [`adxl345::POLL_SAMPLES`] nominal sample periods: FIFO_STATUS, and
-//!   every entry it counts read in one 7-byte transaction, pushed with the
-//!   device tick at which its read started and the entries the status
-//!   counted after it (`left`); a status of 32 or more (the FIFO full)
-//!   reports `Overflow` before the entries (conservative: nothing may have
-//!   been lost yet);
-//! * when fw-core says the stream ended (a stop, its time limit, a fault,
-//!   host loss, an armed trigger, a bus error): one write puts the chip back
-//!   into standby; while idle the task makes no bus traffic and checks for
-//!   work every [`IDLE_POLL_US`].
-//!
-//! Faults end the stream with the status fw-core defines: a failed or timed
-//! out transfer, or a FIFO_STATUS no chip sends (bit 6 set, more than 33
-//! entries: a floating or stuck MISO line), report `Bus`; a chip that
-//! delivers fewer than [`STALL_ENTRIES`] samples (half the configured rate)
-//! in [`STALL_POLLS`] polls is checked: DEVID wrong or unreadable is `Bus`,
-//! BW_RATE or POWER_CTL not what the start wrote (a chip that lost power
-//! and came back in its reset state: standby, 100 Hz) is `NotConfigured`,
-//! otherwise `Bus`. A reset during a stream is so found within 8 poll
-//! periods (80, 40, 20 ms at 800, 1600, 3200 Hz), whether the chip then
-//! delivers nothing or samples at its reset rate; a healthy stream pays no
-//! bus traffic for it.
-//!
-//! Bounds: every transfer is under [`TRANSFER_TIMEOUT_US`]; a poll reads at
-//! most 33 entries; every loop iteration awaits a timer or a transfer.
-//! Nothing here runs in an interrupt. Between the end of one entry's read
-//! and the next FIFO or FIFO_STATUS read the task leaves at least
-//! [`adxl345::FIFO_POP_US`] (Rev. 0 p. 13).
+//! Its tests (`adxl345_task_tests`) run the shared task against a
+//! register-level ADXL345.
 
-/// The SPI device trait the task takes, re-exported for the chip crates
-/// (which then need no dependency of their own on it).
-pub use embedded_hal_async::spi;
+pub use crate::accel_task::{
+    AccelLink, IDLE_POLL_US, Run, STALL_ENTRIES, STALL_POLLS, TRANSFER_TIMEOUT_US, next_poll, spi,
+};
 
-use crate::adxl345::{self as chip, FIFO_POP_US};
-use embassy_time::{Duration, Instant, Timer, with_timeout};
-use embedded_hal_async::spi::{Operation, SpiDevice};
-use kiseki_proto::{AccelChipId, AccelConfig, AccelConfigResult, AccelError, AccelStatus};
-use kiseki_proto::{AccelRate, adxl345 as dev};
+use crate::adxl345::Adxl345;
+use embedded_hal_async::spi::SpiDevice;
 
-/// Bound on one SPI transaction, µs (the longest, 7 bytes, takes 14 µs at
-/// 4 MHz plus the driver's set-up).
-pub const TRANSFER_TIMEOUT_US: u64 = 1_000;
-/// While no stream runs: how often the task looks for a job or a start, µs.
-pub const IDLE_POLL_US: u64 = 1_000;
-/// Polls (four poll periods: 32 sample periods) in which the chip must
-/// deliver [`STALL_ENTRIES`] samples, else it is checked (the turn-on time
-/// of `1/rate + 1.1 ms`, Rev. 0 Table 1 note 5, costs under 5 of the 32).
-pub const STALL_POLLS: u8 = 4;
-/// Half the nominal samples of [`STALL_POLLS`] polls.
-pub const STALL_ENTRIES: u8 = STALL_POLLS * (chip::POLL_SAMPLES as u8) / 2;
-
-/// A running stream as the task sees it (fw-core's `AccelRun`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Run {
-    /// The configuration in force.
-    pub cfg: AccelConfig,
-    /// Changes at every stream start: the task empties the FIFO then.
-    pub run: u32,
-}
-
-/// The hand-off to fw-core (the chip crate wraps its device lock).
-#[allow(async_fn_in_trait)]
-pub trait AccelLink {
-    /// A configuration job, if one is pending (marks it taken).
-    fn take_job(&mut self) -> Option<AccelConfig>;
-    /// The running stream, `None` when none runs.
-    fn run(&mut self) -> Option<Run>;
-    /// The device tick now.
-    fn tick(&mut self) -> u32;
-    /// One FIFO entry: the tick at which its read started, the entries
-    /// after it, the raw X, Y, Z bytes.
-    fn push(&mut self, tick: u32, left: u8, raw: [u8; 6]);
-    /// A FIFO overflow, or the end of the stream (`Bus`, `NotConfigured`).
-    fn event(&mut self, status: AccelStatus);
-    /// Finish the taken job with `r` once the reply has room.
-    async fn finish(&mut self, r: AccelConfigResult);
-}
-
-/// A failed transfer (an error or the timeout).
-struct Failed;
-
-/// The chip's registers with the per-transfer bound and the FIFO pop gap.
-struct Bus<'a, S> {
-    spi: &'a mut S,
-    /// End of the last entry read (CS high), for the pop gap.
-    popped: Option<Instant>,
-}
-
-impl<S: SpiDevice> Bus<'_, S> {
-    async fn xfer(&mut self, buf: &mut [u8]) -> Result<(), Failed> {
-        let mut ops = [Operation::TransferInPlace(buf)];
-        let r = with_timeout(
-            Duration::from_micros(TRANSFER_TIMEOUT_US),
-            self.spi.transaction(&mut ops),
-        )
-        .await;
-        match r {
-            Ok(Ok(())) => Ok(()),
-            _ => Err(Failed),
-        }
-    }
-
-    async fn read(&mut self, reg: u8) -> Result<u8, Failed> {
-        let mut b = [chip::read_cmd(reg), 0];
-        self.xfer(&mut b).await?;
-        let [_, v] = b;
-        Ok(v)
-    }
-
-    async fn write(&mut self, (reg, v): (u8, u8)) -> Result<(), Failed> {
-        let mut b = chip::write_frame(reg, v);
-        self.xfer(&mut b).await
-    }
-
-    /// Wait out the FIFO pop time after the last entry read (one µs more
-    /// than the datasheet's 5: the timer counts whole µs).
-    async fn pop_gap(&mut self) {
-        if let Some(t) = self.popped.take() {
-            let gap = Duration::from_micros(u64::from(FIFO_POP_US) + 1);
-            Timer::at(t.checked_add(gap).unwrap_or(Instant::MAX)).await;
-        }
-    }
-
-    async fn fifo_status(&mut self) -> Result<u8, Failed> {
-        self.pop_gap().await;
-        self.read(dev::REG_FIFO_STATUS).await
-    }
-
-    /// One FIFO entry (DATAX0..DATAZ1 in one multiple-byte read).
-    async fn entry(&mut self) -> Result<[u8; 6], Failed> {
-        self.pop_gap().await;
-        let mut f = chip::entry_frame();
-        let r = self.xfer(&mut f).await;
-        self.popped = Some(Instant::now());
-        r?;
-        let [_, a, b, c, d, e, g] = f;
-        Ok([a, b, c, d, e, g])
-    }
-}
-
-/// Whether every register reads back as `want`.
-async fn holds<S: SpiDevice>(bus: &mut Bus<'_, S>, want: &[(u8, u8)]) -> Result<bool, Failed> {
-    for &(reg, v) in want {
-        if bus.read(reg).await? != v {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-/// The configuration job (the chip left in standby).
-async fn configure<S: SpiDevice>(bus: &mut Bus<'_, S>, cfg: &AccelConfig) -> AccelConfigResult {
-    let failed = |_: Failed| AccelError::Bus;
-    let id = bus.read(chip::REG_DEVID).await.map_err(failed)?;
-    chip::check_devid(id)?;
-    let writes = chip::config_writes(cfg);
-    for w in writes {
-        bus.write(w).await.map_err(failed)?;
-    }
-    let [_, _, rate, format, _] = writes;
-    if !holds(bus, &[rate, format]).await.map_err(failed)? {
-        return Err(AccelError::Bus);
-    }
-    Ok(AccelChipId { devid: id })
-}
-
-/// Configure (the FIFO emptied), stream mode, measure, read back. The
-/// status that ends the stream, if one of these fails.
-async fn start<S: SpiDevice>(bus: &mut Bus<'_, S>, cfg: &AccelConfig) -> Result<(), AccelStatus> {
-    let failed = |_: Failed| AccelStatus::Bus;
-    let writes = chip::config_writes(cfg);
-    let on = chip::START_WRITES;
-    for w in writes.into_iter().chain(on) {
-        bus.write(w).await.map_err(failed)?;
-    }
-    let [_, int, rate, format, _] = writes;
-    let [fifo, power] = on;
-    if !holds(bus, &[int, rate, format, fifo, power])
-        .await
-        .map_err(failed)?
-    {
-        return Err(AccelStatus::NotConfigured);
-    }
-    Ok(())
-}
-
-/// One poll: FIFO_STATUS and every entry it counts. The entries read, or
-/// the status that ends the stream.
-async fn poll<S: SpiDevice, L: AccelLink>(
-    bus: &mut Bus<'_, S>,
-    link: &mut L,
-) -> Result<u8, AccelStatus> {
-    let status = bus.fifo_status().await.map_err(|_| AccelStatus::Bus)?;
-    let n = chip::fifo_entries(status).ok_or(AccelStatus::Bus)?;
-    if n >= chip::FULL_ENTRIES {
-        link.event(AccelStatus::Overflow);
-    }
-    for i in 0..n {
-        let tick = link.tick();
-        let raw = bus.entry().await.map_err(|_| AccelStatus::Bus)?;
-        link.push(tick, n.saturating_sub(1).saturating_sub(i), raw);
-    }
-    Ok(n)
-}
-
-/// A chip that delivered too little ([`STALL_ENTRIES`]): why.
-async fn stalled<S: SpiDevice>(bus: &mut Bus<'_, S>, cfg: &AccelConfig) -> AccelStatus {
-    match bus.read(chip::REG_DEVID).await {
-        Ok(dev::DEVID) => {}
-        _ => return AccelStatus::Bus,
-    }
-    let [_, power] = chip::START_WRITES;
-    let rate = (dev::REG_BW_RATE, chip::bw_rate(cfg.rate));
-    match holds(bus, &[power, rate]).await {
-        Ok(false) => AccelStatus::NotConfigured,
-        _ => AccelStatus::Bus,
-    }
-}
-
-/// The poll rule: one period after the scheduled start, but at least a
-/// quarter period after the poll ended (a slow poll stretches the period,
-/// a late one does not cause a burst).
-pub fn next_poll(scheduled: Instant, end: Instant, period: Duration) -> Instant {
-    let a = scheduled.checked_add(period).unwrap_or(Instant::MAX);
-    let b = end
-        .checked_add(Duration::from_ticks(period.as_ticks() / 4))
-        .unwrap_or(Instant::MAX);
-    if a > b { a } else { b }
-}
-
-fn period(rate: AccelRate) -> Duration {
-    Duration::from_micros(u64::from(chip::poll_us(rate)))
-}
-
-/// The sampling task (never returns).
+/// The ADXL345 sampling task (never returns).
 pub async fn run<S: SpiDevice, L: AccelLink>(spi: &mut S, link: &mut L) -> ! {
-    let mut bus = Bus { spi, popped: None };
-    // A chip a reset left measuring goes back to standby (no chip: the
-    // write goes nowhere, harmlessly).
-    let _ = bus.write(chip::STANDBY).await;
-    // The stream being served (its run), if any.
-    let mut serving: Option<u32> = None;
-    let mut next = Instant::now();
-    // Polls and samples since the chip last delivered enough.
-    let (mut polls, mut got) = (0u8, 0u8);
-    loop {
-        if let Some(cfg) = link.take_job() {
-            // fw-core takes no job while a stream runs; the chip ends in
-            // standby either way.
-            let r = configure(&mut bus, &cfg).await;
-            link.finish(r).await;
-            serving = None;
-            continue;
-        }
-        let Some(run) = link.run() else {
-            if serving.take().is_some() {
-                let _ = bus.write(chip::STANDBY).await;
-            }
-            Timer::after_micros(IDLE_POLL_US).await;
-            continue;
-        };
-        // A status that ends the stream is reported and the task still
-        // waits for the next poll time: fw-core has ended the stream by
-        // then, and the next round puts the chip into standby. The bus is
-        // never retried in a loop.
-        let p = period(run.cfg.rate);
-        if serving != Some(run.run) {
-            serving = Some(run.run);
-            (polls, got) = (0, 0);
-            bus.popped = None;
-            if let Err(st) = start(&mut bus, &run.cfg).await {
-                link.event(st);
-            }
-            next = Instant::now().checked_add(p).unwrap_or(Instant::MAX);
-        } else {
-            match poll(&mut bus, link).await {
-                Ok(n) => {
-                    polls = polls.saturating_add(1);
-                    got = got.saturating_add(n);
-                    if got >= STALL_ENTRIES {
-                        (polls, got) = (0, 0);
-                    } else if polls >= STALL_POLLS {
-                        (polls, got) = (0, 0);
-                        let st = stalled(&mut bus, &run.cfg).await;
-                        link.event(st);
-                    }
-                }
-                Err(st) => link.event(st),
-            }
-            next = next_poll(next, Instant::now(), p);
-        }
-        Timer::at(next).await;
-    }
+    crate::accel_task::run::<Adxl345, S, L>(spi, link).await
 }
+
+// What the tests take from here (`use super::*`).
+#[cfg(test)]
+use {
+    crate::adxl345 as chip,
+    embassy_time::{Duration, Instant, Timer},
+    embedded_hal_async::spi::Operation,
+    kiseki_proto::{
+        AccelChipId, AccelConfig, AccelConfigResult, AccelError, AccelRate, AccelStatus,
+        adxl345 as dev,
+    },
+};
 
 #[cfg(test)]
 #[path = "adxl345_task_tests.rs"]

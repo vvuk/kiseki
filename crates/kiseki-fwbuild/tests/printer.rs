@@ -369,7 +369,7 @@ fn toolhead_plan(nodes: &[&str]) -> Result<Plan, String> {
 /// ksk-fxtx: the toolhead's extruder TMC2209 is on its own line (PA12),
 /// which the F1 image does not build (ksk-hyb4): the plan refuses it with
 /// the motor, the bean and the way out, and builds with the motor unused.
-/// Its I2C2 and LIS2DW are refused naming their beans.
+/// Its I2C2 is refused naming its bean, its LIS2DW12 as G0-only.
 #[test]
 fn the_f1_toolhead_refuses_what_its_image_cannot_run() {
     let e = toolhead_plan(&["firmware { status-pin \"PC13\"; }"]).unwrap_err();
@@ -388,7 +388,10 @@ fn the_f1_toolhead_refuses_what_its_image_cannot_run() {
         "accelerometer \"a\" from=\"main:LIS2DW\" bus=\"s\"",
     ])
     .unwrap_err();
-    assert!(e.contains("`lis2dw`") && e.contains("ksk-bthe"), "{e}");
+    assert!(
+        e.contains("STM32F103") && e.contains("STM32G0 firmware only"),
+        "{e}"
+    );
 }
 
 fn text_has(p: &Plan, s: &str) -> bool {

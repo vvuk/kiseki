@@ -1,0 +1,127 @@
+// Board definition: STM32G0B1 LIS2DW12 build check (NOT A REAL BOARD).
+// Format: Kiseki board definition (docs/board-definition.md). KDL v2.
+//
+// A build-check fixture for the LIS2DW12 accelerometer driver (bean
+// ksk-bthe): the BigTreeTech EBB36 CAN V1.2 file
+// (configs/boards/btt-ebb36-v1.2.board.kdl, whose sources the bracketed
+// tags below name) with its on-board ADXL345 replaced by a LIS2DW12 on the
+// same SPI2 bus and chip select. No such board exists; the first real
+// LIS2DW12 is on the Sovol Zero toolhead (STM32F103, bean ksk-iwoq). Never
+// flash an image built from this file; it exists to compile and size the
+// LIS2DW12 image on the chip family that reads accelerometers today.
+
+format-version 1
+
+board {
+    name "STM32G0B1 LIS2DW12 build check (no real board)"
+    vendor "none"
+    revision "none"
+}
+
+// U3 STM32G0B1CBT6 per [SCH]: LQFP48, 128 KiB flash. Same family as the SKR, different part.
+mcu "STM32G0B1CB" {
+    hse-hz 8_000_000            // X1 8MHz [SCH]
+    // No vendor bootloader is preinstalled. The board has a BOOT button for ST's ROM DFU [SCH]
+    // (first install of Katapult, and recovery).
+    // Katapult is assumed installed (user decision 2026-11-27). Application offset 0x2000:
+    // the first of the two G0B1 application-start choices (8 KiB / 4 KiB) in Katapult src/stm32/Kconfig (github.com/Arksine/katapult, read 2026-11-27; docs/katapult-interface.md);
+    // the Kconfig has no explicit default. Katapult must be built with the same offset (and,
+    // for CAN, the same bit rate as KISEKI_CAN_BITRATE, 1 Mbit/s); KISEKI_BOOTLOADER
+    // overrides it, `KISEKI_BOOTLOADER=none` builds for a board without Katapult.
+    bootloader "katapult" offset=0x2000
+    flash-kib 128
+    swd swdio="PA13" swclk="PA14"
+}
+
+
+link "can" {
+    // FDCAN2 on PB0 (RX) / PB1 (TX) per the [SCH] alternate-function annotation.
+    // Transceiver U7 SN65HVD230. The 120R termination is on jumper JP1 ("120R").
+    can "FDCAN2" rx="PB0" tx="PB1"
+    termination jumper="120R"
+}
+link "usb" {
+    usb dp="PA12" dm="PA11"     // USB-C [PIN][SCH]
+}
+
+uart-bus "TMC" {
+    // Single pin PA15 wired to PDN_UART [PIN][SCH]. PA15 is USART2_RX (AF1) on the
+    // G0B1 (datasheet DS13560, alternate function table), so it is named as rx=: the
+    // firmware runs USART2 single-wire half duplex (CR3.HDSEL) with TX/RX swapped
+    // (CR2.SWAP), which puts the transmitter on the RX pin (RM0444, USART "Single-wire
+    // half-duplex communication" and "Swapping TX/RX pins"). Hardware test queue.
+    uart "USART2" rx="PA15"
+    mode "single-wire"
+}
+
+spi-bus "SPI1" {
+    spi "SPI1" sck="PA5" miso="PA6" mosi="PA7"
+}
+spi-bus "SPI2" {
+    spi "SPI2" sck="PB10" miso="PB2" mosi="PB11"
+}
+
+stepper "E" connector="E-Motor" {
+    step "PD0"
+    dir "PD1"
+    enable "PD2" active-low=#true
+    driver "tmc2209" {
+        uart-bus "TMC" address=0      // MS1_AD0 = MS2_AD1 = GND [SCH]
+        sense-ohm 0.11                // R46/R47 0R11 [SCH]
+        // DIAG is not routed to the MCU.
+    }
+}
+
+// Polarity: the heater through a non-inverting SN74LVC1G17 into a MOSFET
+// (high = on) per [SCH]; the fans UNVERIFIED (assumed the same low-side
+// MOSFET drive). Hardware test #52 (heaters disconnected) is the gate.
+heater "HE0" pin="PB13" active-low=#false connector="Hotend 0"   // via SN74LVC1G17 buffer, then a MOSFET
+
+pwm-output "FAN1" pin="PA0" active-low=#false
+pwm-output "FAN2" pin="PA1" active-low=#false
+
+// 4.7K pull-up (R39). Jumper JP2 "PT1000" adds 4.12K (R38) in parallel. 2 x 2.37K series [SCH].
+// UNVERIFIED: 2188 below. 4.7K || 4.12K is 2195 ohm (the Manta's identical PT1000
+// circuit uses 2195), but the EBB36 schematic is not in the reference directory to
+// re-read R38/R39, and changing the value changes the board hash (every EBB36 image
+// would need a reflash). A 0.34 % pull-up error is about 1 to 2 C on a PT1000 at
+// 100..300 C; no config uses this jumper yet.
+thermistor "TH0" pin="PA3" pullup-ohm=4700 {
+    jumper "PT1000" pullup-ohm=2188   // 4.7K || 4.12K
+}
+
+// Endstop connector: +5V, GND, PB6, PB5, PB7 [PIN]. 10K pull-ups to 3.3V, 1K series, 22nF [SCH].
+input "ENDSTOP-PB6" pin="PB6" external-pull="up" filter="rc" connector="Endstop"
+input "ENDSTOP-PB5" pin="PB5" external-pull="up" filter="rc" connector="Endstop"
+input "ENDSTOP-PB7" pin="PB7" external-pull="up" filter="rc" connector="Endstop"
+
+header "Probe" {
+    pin 1 "PB8" label="PROBE" external-pull="up"   // 4.7K pull-up to 3.3V [SCH]
+    pin 2 gnd=#true
+    pin 3 "PB9" label="SERVOS"
+    pin 4 power="5V"
+    pin 5 gnd=#true
+}                                     // UNVERIFIED: pin numbering follows the [PIN] image order.
+
+header "I2C" {
+    pin 1 power="5V"
+    pin 2 gnd=#true
+    pin 3 "PB3" label="SCL"
+    pin 4 "PB4" label="SDA"
+}
+
+neopixel "RGB" pin="PD3" timer="TIM1_CH2N"    // SN74LVC1G17 buffer to 5V [SCH]
+
+// The status LED (LED2) sits on SWDIO (PA13): debugging and the LED are mutually exclusive.
+led "STATUS" pin="PA13"
+shared "STATUS-SWDIO" connects="STATUS" to="@PA13"
+
+// The fixture's one change: a LIS2DW12 where the EBB36 has its ADXL345.
+accelerometer "LIS2DW" kind="lis2dw12" spi-bus="SPI2" cs="PB12"
+
+// On-board MAX31865 (PT100/PT1000 RTD) on SPI1, CS PA4. The 4-way DIP switch S1
+// selects 2/4-wire and PT100/PT1000 [PIN].
+rtd "PT100" kind="max31865" spi-bus="SPI1" cs="PA4" connector="PT100 or PT1000" {
+    reference-ohm 430      // R12 430R for PT100, or 4300R with S1 set for PT1000 [SCH]
+    // UNVERIFIED: the reference resistor reading from the [SCH] image (430R / 4300R).
+}

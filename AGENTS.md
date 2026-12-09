@@ -71,7 +71,7 @@ Nothing has run on hardware unless its hwtest bean says so.
 | `crates/kiseki-fwbuild` | `cargo build-fw`: resolves build options from a printer config or board and runs cargo in `fw/` |
 | `crates/kiseki-flash` | the `--flash` step: probe-rs, Katapult over USB and CAN, RP2040 PICOBOOT |
 | `crates/kiseki-uf2` | UF2 files for the RP2040 ROM bootloader |
-| `fw/` | separate Cargo workspace for firmware: `kiseki-fw-stm32` (G0B1, H723, F103; chip code in `src/chip/`), `kiseki-fw-rp` (RP2040), `kiseki-fw-support` (host-testable pieces); `fw/check-boards/` build-check fixture boards (no real board) |
+| `fw/` | separate Cargo workspace for firmware: `kiseki-fw-stm32` (G0B1, H723, F103; chip code in `src/chip/`), `kiseki-fw-rp` (RP2040), `kiseki-fw-support` (host-testable pieces); `fw/check-boards/` build-check fixture boards (no real board: the F103 USB link, the LIS2DW12 accelerometer) |
 | `web/` | web front end (Svelte 5, TypeScript, Vite, uPlot): monitor, control and calibration pages |
 | `configs/boards/` | real board definition files `<id>.board.kdl` |
 | `configs/printers/` | representative printer configs for real hardware, pinned by tests (they also run under `--sim`), and the test G-code files |
@@ -300,6 +300,10 @@ cargo build-fw btt-ebb36-v1.2 --board --config-node 'spi-bus "accel" from="main:
   | grep -q 'accelerometer "ADXL345"' \
   && ! cargo build-fw btt-ebb36-v1.2 --board --config-node 'spi-bus "accel" from="main:SPI2"' --print \
      | grep -q 'accelerometer "'
+# the LIS2DW12 accelerometer (ksk-bthe; build-check fixture board, no real board): the chip
+# from the board resource's kind
+cargo build-fw fw/check-boards/stm32g0b1-lis2dw-check.board.kdl --board --config-node 'spi-bus "accel" from="main:SPI2"' \
+    --config-node 'accelerometer "a" from="main:LIS2DW" bus="accel"' --print | grep -q 'accelerometer "LIS2DW"'
 # the F1's hardware SPI bus (ksk-nadl): the toolhead's SPI2, opened when declared
 cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { status-pin "PC13"; unused-motors "E"; }' \
     --config-node 'spi-bus "accel" from="main:SPI2"' --print | grep -q 'spi-bus "SPI2"'
@@ -336,6 +340,7 @@ chip family and profile, fmt, fw-support tests:
   && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small \
   && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_I2C_BUS=I2C.3,I2C.4 cargo build-small \
   && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_I2C_BUS=I2C.3,I2C.4 KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=ADXL345 cargo build-small \
+  && DEFMT_LOG=off KISEKI_BOARD=fw/check-boards/stm32g0b1-lis2dw-check.board.kdl KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=LIS2DW cargo build-small \
   && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_SPI_BUS=SPI1 cargo build-small \
   && ./check-tick-code.sh target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32 \
   && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_UNUSED_MOTORS=E cargo build-small \
@@ -364,6 +369,7 @@ chip family and profile, fmt, fw-support tests:
   && KISEKI_I2C_BUS=EXP1.4,EXP1.5 cargo clippy --release \
   && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
   && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=ADXL345 cargo clippy-small \
+  && DEFMT_LOG=off KISEKI_BOARD=fw/check-boards/stm32g0b1-lis2dw-check.board.kdl KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=LIS2DW cargo clippy-small \
   && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_SPI_BUS=SPI1 cargo clippy-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo clippy-h7 \

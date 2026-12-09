@@ -2,10 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! ADXL345 accelerometer driver: the shared sampling task
-//! (`kiseki_fw_support::adxl345_task`, host-tested) on this crate's SPI bus
-//! ([`crate::spi_bus`]) and link lock (`docs/resonance-measurement-proposal.md`
-//! "As built: slice 5").
+//! Accelerometer driver: the shared sampling task
+//! (`kiseki_fw_support::accel_task`, host-tested) for the build's chip
+//! (`board::AccelChip`, from the board resource's `kind=`: the ADXL345 or
+//! the LIS2DW12) on this crate's SPI bus ([`crate::spi_bus`]) and link lock
+//! (`docs/resonance-measurement-proposal.md` "As built: slice 5" and
+//! "LIS2DW12").
 //!
 //! A thread-mode task, never the motion interrupt. Each hand-off below
 //! takes the link lock (site `Other`) for a few µs: one FIFO entry stored
@@ -14,11 +16,13 @@
 //! tick and log lines are outside the lock. The read tick is taken before
 //! each entry's transfer starts, as fw-core's batch `tick` means.
 
+use crate::board::AccelChip as Chip;
 use crate::hal::TickTimer;
 use crate::motion;
 use crate::outbox::ChannelOutbox;
 use crate::sites::Site;
-use kiseki_fw_support::adxl345_task::{self as task, AccelLink, Run};
+use kiseki_fw_support::accel_chip::AccelChip;
+use kiseki_fw_support::accel_task::{self as task, AccelLink, Run};
 use kiseki_proto::{AccelConfig, AccelConfigResult, AccelStatus};
 
 /// Accelerometer index this task reads.
@@ -54,7 +58,7 @@ impl AccelLink for Link {
 
     fn event(&mut self, status: AccelStatus) {
         if status != AccelStatus::Overflow {
-            defmt::warn!("adxl345: stream ended: {}", status);
+            defmt::warn!("{}: stream ended: {}", Chip::NAME, status);
         }
         motion::with_link_at(Site::Other, |l| {
             l.ctx.accel_event(&mut l.hal, ACCEL, status);
@@ -63,8 +67,8 @@ impl AccelLink for Link {
 
     async fn finish(&mut self, r: AccelConfigResult) {
         match &r {
-            Ok(_) => defmt::info!("adxl345: configured"),
-            Err(_e) => defmt::warn!("adxl345: configuration failed: {}", _e),
+            Ok(_) => defmt::info!("{}: configured", Chip::NAME),
+            Err(_e) => defmt::warn!("{}: configuration failed: {}", Chip::NAME, _e),
         }
         // The session ended meanwhile: finishing is then a no-op.
         let _ = crate::outbox::wait_room(&motion::TX).await;
@@ -79,7 +83,8 @@ impl AccelLink for Link {
 pub async fn run(parts: crate::board::AccelParts) -> ! {
     let (name, sck, miso, mosi, cs) = crate::board::ACCEL_BUS;
     defmt::info!(
-        "adxl345 on {} (SCK {}, MISO {}, MOSI {}, CS {})",
+        "{} on {} (SCK {}, MISO {}, MOSI {}, CS {})",
+        Chip::NAME,
         name,
         sck,
         miso,
@@ -87,5 +92,5 @@ pub async fn run(parts: crate::board::AccelParts) -> ! {
         cs
     );
     let mut dev = crate::spi_bus::open(parts);
-    task::run(&mut dev, &mut Link).await
+    task::run::<Chip, _, _>(&mut dev, &mut Link).await
 }

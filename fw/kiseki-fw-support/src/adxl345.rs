@@ -3,7 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! ADXL345 accelerometer over 4-wire SPI: the frames, the register values
-//! and the decoding the sampling task (`adxl345_task`) uses. Pure (no bus,
+//! and the decoding the sampling task (`accel_task`, for this chip
+//! `adxl345_task`) uses, as its [`AccelChip`] ([`Adxl345`]). Pure (no bus,
 //! no time); host-tested.
 //!
 //! Every fact is from the Analog Devices ADXL345 datasheet **Rev. 0**
@@ -12,7 +13,9 @@
 //! and the values slice 3 already uses live in [`kiseki_proto::adxl345`];
 //! the ones only a driver needs are here.
 
-use kiseki_proto::{AccelConfig, AccelError, AccelRange, AccelRate, adxl345 as dev};
+use crate::accel_chip::{AccelChip, Regs};
+pub use crate::accel_chip::{ENTRY_FRAME, POLL_SAMPLES, poll_us};
+use kiseki_proto::{AccelConfig, AccelError, AccelKind, AccelRange, AccelRate, adxl345 as dev};
 
 /// Register DEVID (Rev. 0, Table 16 p. 14).
 pub const REG_DEVID: u8 = 0x00;
@@ -71,8 +74,6 @@ pub const FULL_ENTRIES: u8 = dev::FIFO_DEPTH;
 /// 5 µs"; above 1.6 MHz CS must be deasserted to make it up). The task
 /// waits one µs more, since the timer counts whole µs.
 pub const FIFO_POP_US: u32 = 5;
-/// Bytes of one FIFO entry read: the first byte and DATAX0..DATAZ1.
-pub const ENTRY_FRAME: usize = 7;
 
 /// Byte that reads register `reg` (one byte follows).
 pub const fn read_cmd(reg: u8) -> u8 {
@@ -148,11 +149,7 @@ pub const STANDBY: (u8, u8) = (dev::REG_POWER_CTL, 0);
 /// nothing drives MISO (0x00 or 0xFF), another chip for any other value
 /// but 0xE5.
 pub fn check_devid(id: u8) -> Result<(), AccelError> {
-    match id {
-        dev::DEVID => Ok(()),
-        0x00 | 0xFF => Err(AccelError::NoChip),
-        other => Err(AccelError::WrongChip(other)),
-    }
+    crate::accel_chip::check_id(id, dev::DEVID)
 }
 
 /// The FIFO_STATUS byte as entries, or `None` when it cannot come from the
@@ -166,26 +163,76 @@ pub const fn fifo_entries(status: u8) -> Option<u8> {
     }
 }
 
-/// The poll period at `rate`, µs: [`POLL_SAMPLES`] nominal sample periods
-/// (5 ms at 1600 Hz), as the simulator's task polls.
-pub const fn poll_us(rate: AccelRate) -> u32 {
-    match rate {
-        AccelRate::Hz800 => POLL_SAMPLES * 1_250,
-        AccelRate::Hz1600 => POLL_SAMPLES * 625,
-        // 312.5 µs a sample: 2 500 µs exactly.
-        AccelRate::Hz3200 => POLL_SAMPLES * 625 / 2,
+/// The ADXL345 as the sampling task's chip.
+#[derive(Debug, Clone, Copy)]
+pub struct Adxl345;
+
+impl AccelChip for Adxl345 {
+    const KIND: AccelKind = AccelKind::Adxl345;
+    const NAME: &'static str = "adxl345";
+    const SPI_HZ: u32 = SPI_HZ;
+    const SPI_MAX_HZ: u32 = SPI_MAX_HZ;
+    const SPI_CPOL_IDLE_HIGH: bool = SPI_CPOL_IDLE_HIGH;
+    const SPI_CPHA_SECOND_EDGE: bool = SPI_CPHA_SECOND_EDGE;
+    const ID_REG: u8 = REG_DEVID;
+    const FIFO_STATUS_REG: u8 = dev::REG_FIFO_STATUS;
+    const FIFO_POP_US: u32 = FIFO_POP_US;
+    const START_DISCARD: u8 = 0;
+    const STANDBY: (u8, u8) = STANDBY;
+
+    fn read_cmd(reg: u8) -> u8 {
+        read_cmd(reg)
+    }
+    fn write_frame(reg: u8, value: u8) -> [u8; 2] {
+        write_frame(reg, value)
+    }
+    fn entry_frame() -> [u8; ENTRY_FRAME] {
+        entry_frame()
+    }
+    fn config_writes(cfg: &AccelConfig) -> Regs {
+        Regs::of(&config_writes(cfg))
+    }
+    /// BW_RATE and DATA_FORMAT.
+    fn config_check(cfg: &AccelConfig) -> Regs {
+        let [_, _, rate, format, _] = config_writes(cfg);
+        Regs::of(&[rate, format])
+    }
+    fn start_writes(cfg: &AccelConfig) -> Regs {
+        Regs::of(&config_writes(cfg)).then(&START_WRITES)
+    }
+    /// INT_ENABLE, BW_RATE, DATA_FORMAT, FIFO_CTL, POWER_CTL.
+    fn start_check(cfg: &AccelConfig) -> Regs {
+        let [_, int, rate, format, _] = config_writes(cfg);
+        let [fifo, power] = START_WRITES;
+        Regs::of(&[int, rate, format, fifo, power])
+    }
+    /// POWER_CTL and BW_RATE: a chip that lost power and came back in its
+    /// reset state (standby, 100 Hz).
+    fn stall_check(cfg: &AccelConfig) -> Regs {
+        let [_, power] = START_WRITES;
+        Regs::of(&[power, (dev::REG_BW_RATE, bw_rate(cfg.rate))])
+    }
+    /// A count of 32 or more (the FIFO full) is an overflow (conservative:
+    /// nothing may have been lost yet).
+    fn fifo(status: u8) -> Option<(u8, bool)> {
+        fifo_entries(status).map(|n| (n, n >= FULL_ENTRIES))
     }
 }
-
-/// Nominal samples between two polls: a quarter of the FIFO, so a poll may
-/// be 24 sample periods late before the FIFO is full
-/// (`docs/resonance-measurement-proposal.md` 3.3).
-pub const POLL_SAMPLES: u32 = 8;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use kiseki_proto::AccelKind;
+
+    #[test]
+    fn every_list_fits_the_regs_capacity() {
+        let c = cfg(AccelRate::Hz1600, AccelRange::G16);
+        assert!(Adxl345::config_writes(&c).is_complete());
+        assert!(Adxl345::config_check(&c).is_complete());
+        assert!(Adxl345::start_writes(&c).is_complete());
+        assert!(Adxl345::start_check(&c).is_complete());
+        assert!(Adxl345::stall_check(&c).is_complete());
+    }
 
     fn cfg(rate: AccelRate, range: AccelRange) -> AccelConfig {
         AccelConfig {

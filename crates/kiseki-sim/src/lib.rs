@@ -335,7 +335,7 @@ pub struct SimConfig {
     pub heat_without_watchdog: bool,
     /// A simulated LDC1612 eddy-current probe (eddy probe 0), or none.
     pub eddy_probe: Option<SimEddyProbeSpec>,
-    /// A simulated ADXL345 (accelerometer 0, [`accel`]), or none: the
+    /// A simulated accelerometer (accelerometer 0, [`accel`]), or none: the
     /// device then reports no accelerometer and holds no stream state.
     pub accel: Option<SimAccelSpec>,
     /// Latched with `MotionCtx::lock_out` right after start, in order, as

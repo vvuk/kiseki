@@ -1410,7 +1410,7 @@ pub struct ResonanceCheckResult {
     pub min_lobe_usteps: f64,
     /// The stream's duration asked of the device, s.
     pub stream_s: u16,
-    /// The accelerometer's chip id (DEVID) as it answered its
+    /// The accelerometer's chip id (DEVID of an ADXL345, WHO_AM_I of a LIS2DW12) as it answered its
     /// configuration: `resonance.check` contacts the sensor (no stream, no
     /// motion). Absent when it was not asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]

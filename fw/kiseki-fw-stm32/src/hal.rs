@@ -1312,7 +1312,7 @@ pub struct BoardLink {
     /// this struct, which the main task's future would carry too).
     #[cfg(neopixel)]
     leds: &'static mut kiseki_fw_core::LedPort<crate::neopixel::Driver>,
-    /// The accelerometer stream state (`adxl345.rs`), in a static like
+    /// The accelerometer stream state (`accel.rs`), in a static like
     /// the LED port's; only in an image with the accelerometer.
     #[cfg(accelerometer)]
     accel: &'static mut kiseki_fw_core::AccelPort,
@@ -2079,7 +2079,7 @@ impl kiseki_fw_core::Leds for BoardLink {
 #[cfg(not(neopixel))]
 impl kiseki_fw_core::Leds for BoardLink {}
 
-/// The accelerometer (`KISEKI_ACCELEROMETER`, `adxl345.rs`): its stream
+/// The accelerometer (`KISEKI_ACCELEROMETER`, `accel.rs`): its stream
 /// state lives in a static the link half lends to fw-core.
 #[cfg(accelerometer)]
 impl kiseki_fw_core::Accelerometers for BoardLink {

@@ -3859,6 +3859,70 @@ accelerometer "t" from="tool:ADXL345" bus="accel""#
     }
 }
 
+/// The simulator example with its toolhead on the LIS2DW12 fixture board
+/// (`fw/check-boards/stm32g0b1-lis2dw-check.board.kdl`: the EBB36 with a
+/// LIS2DW12 where its ADXL345 is), plus `extra`.
+fn lis2dw_cfg(test: &str, extra: &str) -> Result<PrinterConfig, Error> {
+    let base = std::fs::read_to_string(root().join("configs/sim/corexy-4z-ebb36.kdl"))
+        .unwrap()
+        .replace(
+            "device \"tool\" board=\"btt-ebb36-v1.2\"",
+            "device \"tool\" board=\"stm32g0b1-lis2dw-check\"",
+        );
+    assert!(base.contains("stm32g0b1-lis2dw-check"));
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("config-{test}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("p.kdl"), format!("{base}\n{extra}\n")).unwrap();
+    PrinterConfig::load(
+        dir.join("p.kdl"),
+        &LoadOptions {
+            board_dirs: vec![
+                root().join("configs/boards"),
+                root().join("configs/sim"),
+                root().join("fw/check-boards"),
+            ],
+            include_dirs: vec![root().join("configs/sim")],
+        },
+    )
+}
+
+/// A LIS2DW12 (`kind="lis2dw12"`) loads with its kind; a sample rate it
+/// lacks (3200 Hz) is refused naming it; the ADXL345's kind is carried too.
+#[test]
+fn a_lis2dw12_accelerometer_loads_and_its_rates_are_checked() {
+    let a = r#"spi-bus "accel" from="tool:SPI2"
+accelerometer "t" from="tool:LIS2DW" bus="accel""#;
+    let c = lis2dw_cfg(
+        "lis_ok",
+        &format!("{a}\nresonance-test {{ accel \"t\" axes=\"x y\"; }}"),
+    )
+    .unwrap();
+    assert_eq!(c.accelerometers[0].kind, kiseki_proto::AccelKind::Lis2dw12);
+    assert_eq!(c.accelerometers[0].resource, "LIS2DW");
+    assert_eq!(c.resonance_test.sample_rate, 1600);
+    lis2dw_cfg(
+        "lis_800",
+        &format!("{a}\nresonance-test {{ sample-rate 800; }}"),
+    )
+    .unwrap();
+    let e = match lis2dw_cfg(
+        "lis_3200",
+        &format!("{a}\nresonance-test {{ sample-rate 3200; }}"),
+    ) {
+        Ok(_) => panic!("3200 Hz on a LIS2DW12 loads"),
+        Err(e) => e.0,
+    };
+    assert!(has(&e, "LIS2DW12, whose highest rate is 1600 Hz"), "{e:?}");
+    let c = accel_cfg(
+        "adxl_kind",
+        r#"spi-bus "accel" from="tool:SPI2"
+accelerometer "t" from="tool:ADXL345" bus="accel""#,
+    )
+    .unwrap();
+    assert_eq!(c.accelerometers[0].kind, kiseki_proto::AccelKind::Adxl345);
+}
+
 #[test]
 fn a_can_bus_that_cannot_carry_the_rate_is_refused() {
     use kiseki_config::accelerometer::can_share;

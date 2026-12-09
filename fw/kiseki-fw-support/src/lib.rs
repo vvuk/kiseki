@@ -64,13 +64,16 @@
 #![deny(unsafe_code)]
 #![warn(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
-pub mod adc_seq;
-pub mod adxl345;
+pub mod accel_chip;
 // Also with `ldc1612-task` (the same dependencies): the STM32 firmware
 // enables only that one, so adding the task changed no feature set and no
 // image without the accelerometer (their symbol hashes, and so their
 // function order, follow the crate's features).
-#[cfg(any(feature = "adxl345-task", feature = "ldc1612-task", test))]
+#[cfg(any(feature = "accel-task", feature = "ldc1612-task", test))]
+pub mod accel_task;
+pub mod adc_seq;
+pub mod adxl345;
+#[cfg(any(feature = "accel-task", feature = "ldc1612-task", test))]
 pub mod adxl345_task;
 pub mod boot;
 pub mod boot_check;
@@ -89,6 +92,11 @@ pub mod irq_prio;
 pub mod ldc1612;
 #[cfg(any(feature = "ldc1612-task", test))]
 pub mod ldc1612_task;
+pub mod lis2dw12;
+// The LIS2DW12 task's tests: the shared task against a register-level
+// LIS2DW12 (the firmware runs `accel_task::run::<lis2dw12::Lis2dw12, ..>`).
+#[cfg(test)]
+mod lis2dw12_task_tests;
 // Built with the firmware's existing feature set (`ldc1612-task` brings
 // `embedded-hal`): a new feature in the firmware's dependency would change
 // every image's symbol hashes and with them the function order.

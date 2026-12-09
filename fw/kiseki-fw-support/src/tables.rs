@@ -1526,12 +1526,15 @@ pub fn eddy_probe_bus(
     Ok(bus)
 }
 
-/// The accelerometer of this build: an ADXL345 on the board `spi-bus` the
-/// `spi-bus` option (`KISEKI_SPI_BUS`) names ([`spi_bus_accelerometer`]).
+/// The accelerometer of this build: an ADXL345 or LIS2DW12 on the board
+/// `spi-bus` the `spi-bus` option (`KISEKI_SPI_BUS`) names
+/// ([`spi_bus_accelerometer`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccelBus {
     /// The board resource (`"ADXL345"`).
     pub resource: String,
+    /// The chip (the board resource's `kind=`).
+    pub kind: kiseki_proto::AccelKind,
     /// The board's `spi-bus` name.
     pub bus: String,
     /// Peripheral (`"SPI2"`).
@@ -2278,9 +2281,9 @@ pub fn spi_bus_open_render(b: &DriverSpiBus) -> String {
 }
 
 /// The accelerometer `name` (from [`spi_bus_accelerometer`]): an
-/// `accelerometer` of the board with `kind="adxl345"` on a `spi-bus` whose
-/// pins a STM32G0B1 SPI peripheral serves. Input slots on its pins become
-/// unavailable.
+/// `accelerometer` of the board with `kind="adxl345"` or `kind="lis2dw12"`
+/// on a `spi-bus` whose pins a STM32G0B1 SPI peripheral serves. Input slots
+/// on its pins become unavailable.
 pub fn accelerometer(
     device: &kiseki_board::Device<'_>,
     spec: &str,
@@ -2308,17 +2311,21 @@ pub fn accelerometer(
             list()
         ));
     };
-    if dev.kind.as_deref() != Some("adxl345") {
+    let Some(kind) = dev
+        .kind
+        .as_deref()
+        .and_then(kiseki_proto::AccelKind::from_board_kind)
+    else {
         return Err(format!(
-            "accelerometer `{name}`: the chip is {}; only the ADXL345 is supported",
+            "accelerometer `{name}`: the chip is {}; only the ADXL345 (`adxl345`) and the LIS2DW12 (`lis2dw12`) are supported",
             dev.kind
                 .as_deref()
                 .map_or("not named (no `kind=`)".to_string(), |k| format!("`{k}`"))
         ));
-    }
+    };
     let DeviceBus::Spi { bus, cs } = &dev.bus else {
         return Err(format!(
-            "accelerometer `{name}`: only an ADXL345 on SPI is supported"
+            "accelerometer `{name}`: only an accelerometer on SPI is supported"
         ));
     };
     let Some(BusKind::Spi {
@@ -2364,6 +2371,7 @@ pub fn accelerometer(
     }
     Ok(AccelBus {
         resource: name.to_string(),
+        kind,
         bus: bus.clone(),
         periph: periph.clone(),
         sck: sck.to_string(),
@@ -2373,12 +2381,19 @@ pub fn accelerometer(
     })
 }
 
-/// `board.rs` source for the accelerometer: its bus for the log, the parts
-/// macro (SPI, SCK, MISO, MOSI, CS, DMA1 channels 4 and 5) and the DMA
-/// interrupt binding (both channels share one vector on the STM32G0B1).
+/// `board.rs` source for the accelerometer: the chip's type for the
+/// sampling task, its bus for the log, the parts macro (SPI, SCK, MISO,
+/// MOSI, CS, DMA1 channels 4 and 5) and the DMA interrupt binding (both
+/// channels share one vector on the STM32G0B1).
 pub fn accelerometer_render(a: &AccelBus) -> String {
+    let chip = match a.kind {
+        kiseki_proto::AccelKind::Adxl345 => "adxl345::Adxl345",
+        kiseki_proto::AccelKind::Lis2dw12 => "lis2dw12::Lis2dw12",
+    };
     format!(
-        "/// The accelerometer's SPI bus ({res} on spi-bus {bus:?}): name, SCK, MISO, MOSI, CS.\n\
+        "/// The accelerometer's chip ({res}, `kind=\"{kind}\"`): the sampling task's `AccelChip`.\n\
+         pub type AccelChip = kiseki_fw_support::{chip};\n\
+         /// The accelerometer's SPI bus ({res} on spi-bus {bus:?}): name, SCK, MISO, MOSI, CS.\n\
          pub const ACCEL_BUS: (&str, &str, &str, &str, &str) = ({bus:?}, {sck:?}, {miso:?}, {mosi:?}, {cs:?});\n\
          /// The accelerometer's peripherals (`accel_parts!`).\n\
          pub struct AccelParts {{ pub spi: embassy_stm32::Peri<'static, embassy_stm32::peripherals::{periph}>, pub sck: embassy_stm32::Peri<'static, embassy_stm32::peripherals::{sck}>, pub miso: embassy_stm32::Peri<'static, embassy_stm32::peripherals::{miso}>, pub mosi: embassy_stm32::Peri<'static, embassy_stm32::peripherals::{mosi}>, pub cs: embassy_stm32::Peri<'static, embassy_stm32::peripherals::{cs}>, pub tx: embassy_stm32::Peri<'static, embassy_stm32::peripherals::DMA1_CH4>, pub rx: embassy_stm32::Peri<'static, embassy_stm32::peripherals::DMA1_CH5> }}\n\
@@ -2386,6 +2401,7 @@ pub fn accelerometer_render(a: &AccelBus) -> String {
          macro_rules! accel_parts {{ ($p:ident) => {{ crate::board::AccelParts {{ spi: $p.{periph}, sck: $p.{sck}, miso: $p.{miso}, mosi: $p.{mosi}, cs: $p.{cs}, tx: $p.DMA1_CH4, rx: $p.DMA1_CH5 }} }}; }}\npub(crate) use accel_parts;\n\
          embassy_stm32::bind_interrupts!(pub struct AccelIrqs {{ DMA1_CH4_7_DMA2_CH1_5_DMAMUX1_OVR => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH4>, embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH5>; }});\n",
         res = a.resource,
+        kind = a.kind.board_kind(),
         bus = a.bus,
         periph = a.periph,
         sck = a.sck,
@@ -3864,6 +3880,11 @@ mod tests {
         assert!(s.contains("spi: $p.SPI2, sck: $p.PB10, miso: $p.PB2, mosi: $p.PB11, cs: $p.PB12, tx: $p.DMA1_CH4, rx: $p.DMA1_CH5"), "{s}");
         assert!(s.contains("DMA1_CH4_7_DMA2_CH1_5_DMAMUX1_OVR =>"), "{s}");
         assert!(s.contains("pub const ACCEL_BUS: (&str, &str, &str, &str, &str) = (\"SPI2\", \"PB10\", \"PB2\", \"PB11\", \"PB12\");"), "{s}");
+        assert_eq!(a.kind, kiseki_proto::AccelKind::Adxl345);
+        assert!(
+            s.contains("pub type AccelChip = kiseki_fw_support::adxl345::Adxl345;"),
+            "{s}"
+        );
         // Not an accelerometer, not on the board, another chip.
         let e = accelerometer(&d, "PT100", &mut r).unwrap_err();
         assert!(
@@ -3887,6 +3908,41 @@ mod tests {
         assert!(stm32g0_spi_fits("SPI3", "PC10", "PC11", "PC12"));
         assert!(!stm32g0_spi_fits("SPI1", "PB10", "PB2", "PB11"));
         assert!(!stm32g0_spi_fits("SPI2", "PB10", "PB11", "PB2"));
+    }
+
+    /// The LIS2DW12 fixture board (the EBB36 with a LIS2DW12 for its
+    /// ADXL345): the chip type the image's task takes; a kind no driver
+    /// reads is refused naming the two that are.
+    #[test]
+    fn a_lis2dw12_accelerometer_renders_its_chip() {
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../check-boards/stm32g0b1-lis2dw-check.board.kdl"
+        );
+        let b = Board::load(p).unwrap();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        let a = accelerometer(&d, "LIS2DW", &mut r).unwrap();
+        assert_eq!(a.kind, kiseki_proto::AccelKind::Lis2dw12);
+        assert_eq!((a.periph.as_str(), a.cs.as_str()), ("SPI2", "PB12"));
+        let s = accelerometer_render(&a);
+        assert!(
+            s.contains("pub type AccelChip = kiseki_fw_support::lis2dw12::Lis2dw12;"),
+            "{s}"
+        );
+        let text = std::fs::read_to_string(p)
+            .unwrap()
+            .replace("kind=\"lis2dw12\"", "kind=\"mma8452\"");
+        let dir = std::env::temp_dir().join(format!("kiseki-tables-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("stm32g0b1-other-accel.board.kdl");
+        std::fs::write(&f, text).unwrap();
+        let b = Board::load(&f).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        let e = accelerometer(&d, "LIS2DW", &mut r).unwrap_err();
+        assert!(e.contains("`mma8452`") && e.contains("`lis2dw12`"), "{e}");
     }
 
     /// The SPI bus option picks the accelerometer: the EBB36's SPI2 carries

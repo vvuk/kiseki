@@ -253,13 +253,16 @@ pub const MAX_ACCEL_BATCHES: usize = 2048;
 pub fn accel_error_text(e: AccelError) -> String {
     match e {
         AccelError::NoSuchAccel => {
-            "this firmware image has no accelerometer (or not this one)".into()
+            "this firmware image has no accelerometer (or not this one, or the chip lacks the rate)"
+                .into()
         }
         AccelError::Busy => "a configuration is already running".into(),
         AccelError::NoChip => "no chip answers: wiring, power or chip select".into(),
         AccelError::WrongChip(id) => format!(
-            "the chip id reads 0x{id:02x}, not an ADXL345's (0x{:02x})",
-            kiseki_proto::adxl345::DEVID
+            "the chip id reads 0x{id:02x}, not the configured chip's ({}), or the firmware image reads another chip",
+            kiseki_proto::AccelKind::ALL
+                .map(|k| format!("{} 0x{:02x}", k.name(), k.chip_id()))
+                .join(", ")
         ),
         AccelError::Bus => "bus error".into(),
         AccelError::NotConfigured => "not configured".into(),

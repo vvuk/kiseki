@@ -117,8 +117,8 @@ kiseki-fw-core = { path = "../../crates/kiseki-fw-core" }
 kiseki-motion-eval = { path = "../../crates/kiseki-motion-eval" }
 kiseki-proto = { path = "../../crates/kiseki-proto", default-features = false, features = ["defmt"] }
 kiseki-link = { path = "../../crates/kiseki-link", default-features = false, features = ["defmt"] }
-# `ldc1612-task` also builds fw-support's `adxl345_task`; do not add
-# `adxl345-task` here: it changes every image's symbol hashes and with them
+# `ldc1612-task` also builds fw-support's `accel_task`; do not add
+# `accel-task` here: it changes every image's symbol hashes and with them
 # the function order.
 kiseki-fw-support = { path = "../kiseki-fw-support", features = ["defmt", "tx-room", "single-core", "ldc1612-task"] }
 

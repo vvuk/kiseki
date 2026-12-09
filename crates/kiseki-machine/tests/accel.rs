@@ -259,7 +259,7 @@ fn check(r: &Rig, s: &AccelStream) -> Report {
         let t = &truth[k];
         assert!(t.read);
         assert_eq!(x.raw, t.raw, "sample {} is the chip's", x.index);
-        let g = raw_to_g(x.raw);
+        let g = raw_to_g(AccelKind::Adxl345, AccelRange::G16, x.raw);
         for (i, (gi, ti)) in g.iter().zip(t.g).enumerate() {
             let d = gi - ti;
             assert!(d.abs() <= tol, "sample {} axis {i}: {d} g", x.index);
@@ -464,7 +464,7 @@ fn corexy_cross_term_shows_x_motion_at_the_sensor_in_y() {
     // is world -X at 90 degrees): slope 0.05 within the noise (8 % of it).
     let (mut sxy, mut sxx) = (0.0, 0.0);
     for x in s.samples() {
-        let g = raw_to_g(x.raw);
+        let g = raw_to_g(AccelKind::Adxl345, AccelRange::G16, x.raw);
         let (wx, wy) = (-g[1], g[0]);
         sxy += wx * wy;
         sxx += wx * wx;

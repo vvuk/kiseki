@@ -938,7 +938,7 @@ fn main() {
     };
     // Accelerometer (KISEKI_ACCELEROMETER on the bus KISEKI_SPI_BUS names;
     // docs/resonance-measurement-proposal.md "As built: slice 5"): the
-    // ADXL345 task and its SPI bus, only in an image built for it. G0 only
+    // accelerometer task (the board resource's chip) and its SPI bus, only in an image built for it. G0 only
     // (no H7 board has a sensor fitted: slice 7). Marks its pins' input
     // slots unavailable, so it goes before render.
     println!("cargo::rustc-check-cfg=cfg(accelerometer)");

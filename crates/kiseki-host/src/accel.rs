@@ -39,7 +39,7 @@
 //! is refused. [`crate::Client::accel_start`] also drops every batch of an
 //! earlier stream, so a stream the host starts never sees one.
 
-use kiseki_proto::{AccelBatch, AccelStatus, extend_tick};
+use kiseki_proto::{AccelBatch, AccelKind, AccelRange, AccelStatus, extend_tick};
 
 /// One sample.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -370,10 +370,13 @@ fn lsq(pts: &[(f64, f64)]) -> Option<(f64, f64)> {
     Some((mt - p * mk, p))
 }
 
-/// Raw counts to g with the ADXL345 full-resolution scale
-/// ([`kiseki_proto::adxl345::G_PER_LSB`], datasheet Rev. 0 page 3).
-pub fn raw_to_g(raw: [i16; 3]) -> [f64; 3] {
-    raw.map(|v| f64::from(v) * kiseki_proto::adxl345::G_PER_LSB)
+/// Raw counts of chip `kind` at `range` to g ([`AccelKind::g_per_lsb`]:
+/// the ADXL345's full-resolution scale, datasheet Rev. 0 page 3; the
+/// LIS2DW12's high-performance sensitivity, DS11811 Rev 9 Table 3 p. 6,
+/// over the left-justified 16-bit word).
+pub fn raw_to_g(kind: AccelKind, range: AccelRange, raw: [i16; 3]) -> [f64; 3] {
+    let s = kind.g_per_lsb(range);
+    raw.map(|v| f64::from(v) * s)
 }
 
 #[cfg(test)]
@@ -584,7 +587,18 @@ mod tests {
         assert_eq!(s.gaps()[0].at, 0);
         assert_eq!(s.gaps()[0].count, 24);
         assert!(s.fit(NOM).is_none(), "one read is not a fit");
-        assert_eq!(raw_to_g([256, -256, 0])[0], 256.0 * 0.0039);
+        let (a, r16) = (AccelKind::Adxl345, AccelRange::G16);
+        assert_eq!(raw_to_g(a, r16, [256, -256, 0])[0], 256.0 * 0.0039);
+        // Full resolution: the same scale in every range.
+        assert_eq!(raw_to_g(a, AccelRange::G2, [256, 0, 0])[0], 256.0 * 0.0039);
+        // LIS2DW12: 1.952 mg per 14-bit digit at ±16 g, a quarter of it per
+        // LSB of the left-justified word; 0.244 mg per digit at ±2 g.
+        let l = AccelKind::Lis2dw12;
+        assert!((raw_to_g(l, r16, [4, 0, 0])[0] - 0.001952).abs() < 1e-12);
+        assert!((raw_to_g(l, AccelRange::G2, [4, 0, 0])[0] - 0.000244).abs() < 1e-12);
+        // Full scale: 8191 digits at ±16 g is just under 16 g.
+        let fs = raw_to_g(l, r16, [8191 << 2, 0, 0])[0];
+        assert!(fs > 15.98 && fs < 16.0, "{fs}");
     }
 
     /// Every sample's fitted tick against the truth: inside the stated

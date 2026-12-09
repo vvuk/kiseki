@@ -702,7 +702,8 @@ and suggests an `input-shaper` line. Without a sensor, print the
 
 ### What you need
 
-* An ADXL345 on a board of your printer, declared in the config:
+* An ADXL345 or an ST LIS2DW12 (800 or 1600 Hz only) on a board of your
+  printer, declared in the config:
 
   ```kdl
   spi-bus "accel" from="tool:SPI2"     // the bus the sensor is on

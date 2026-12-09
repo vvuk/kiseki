@@ -33,9 +33,9 @@ compile_error!(
     "STM32F103: USB and CAN in one image: the USB device and the bxCAN share one 512-byte packet SRAM and cannot be used at the same time (RM0008 Rev 21, section 23.2); build one link"
 );
 
-mod adc;
 #[cfg(accelerometer)]
-mod adxl345;
+mod accel;
+mod adc;
 mod boot;
 #[cfg(can_bridge)]
 mod can_bridge;
@@ -579,10 +579,10 @@ async fn main(_spawner: Spawner) {
     let eddy_probe_task = ldc1612::run(board::eddy_probe_parts!(p));
     #[cfg(not(eddy_probe_bus))]
     let eddy_probe_task = async {};
-    // Accelerometer sampling (adxl345.rs), when the build has one
+    // Accelerometer sampling (accel.rs), when the build has one
     // (`KISEKI_ACCELEROMETER`).
     #[cfg(accelerometer)]
-    let eddy_probe_task = join(eddy_probe_task, adxl345::run(board::accel_parts!(p)));
+    let eddy_probe_task = join(eddy_probe_task, accel::run(board::accel_parts!(p)));
 
     // Addressable LED chain: frame sequencing (neopixel.rs), with the
     // link work when the image has a chain.

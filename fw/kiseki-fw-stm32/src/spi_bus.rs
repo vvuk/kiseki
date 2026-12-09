@@ -2,14 +2,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The build's accelerometer SPI bus as the shared ADXL345 task's
+//! The build's accelerometer SPI bus as the shared accelerometer task's
 //! `SpiDevice` (`KISEKI_ACCELEROMETER`, on the bus `KISEKI_SPI_BUS` names, `board::ACCEL_BUS`; the task and
-//! its tests are `kiseki_fw_support::adxl345_task`).
+//! its tests are `kiseki_fw_support::accel_task`).
 //!
 //! [`open`] builds the embassy-stm32 async SPI master once (DMA for both
-//! directions, no SPI interrupt), mode 3 at
-//! `kiseki_fw_support::adxl345::SPI_HZ` (4 MHz: the 64 MHz bus clock
-//! divided by 16; embassy-stm32 0.6.0 `compute_baud_rate`), and chip
+//! directions, no SPI interrupt), mode 3 at the chip's `SPI_HZ`
+//! (`board::AccelChip`; 4 MHz for both chips: the 64 MHz bus clock divided
+//! by 16; embassy-stm32 0.6.0 `compute_baud_rate`), and chip
 //! select as a push-pull GPIO, high (idle) from the start. [`Dev`] drives
 //! chip select low for one transaction and high again when it ends, also
 //! when the transaction future is dropped mid-flight (the task's timeout):
@@ -26,7 +26,8 @@ use embassy_stm32::gpio::{Level, Output, Speed};
 use embassy_stm32::mode::Async;
 use embassy_stm32::spi::{self, Spi};
 use embassy_stm32::time::Hertz;
-use kiseki_fw_support::adxl345_task::spi::{ErrorKind, ErrorType, Operation, SpiDevice};
+use kiseki_fw_support::accel_chip::AccelChip;
+use kiseki_fw_support::accel_task::spi::{ErrorKind, ErrorType, Operation, SpiDevice};
 
 /// The SPI master and its chip-select line.
 pub struct Dev {
@@ -70,12 +71,14 @@ impl SpiDevice for Dev {
 pub fn open(p: board::AccelParts) -> Dev {
     let mut c = spi::Config::default();
     c.mode = spi::MODE_3;
-    c.frequency = Hertz(kiseki_fw_support::adxl345::SPI_HZ);
-    // CPOL = 1, CPHA = 1 (ADXL345 Rev. 0 p. 8), the constants the task's
-    // tests check.
+    c.frequency = Hertz(board::AccelChip::SPI_HZ);
+    // CPOL = 1, CPHA = 1 (ADXL345 Rev. 0 p. 8; LIS2DW12 DS11811 Rev 9
+    // p. 29), the constants the chip modules' tests check; the clock under
+    // the chip's maximum.
     const _: () = assert!(
-        kiseki_fw_support::adxl345::SPI_CPOL_IDLE_HIGH
-            && kiseki_fw_support::adxl345::SPI_CPHA_SECOND_EDGE
+        board::AccelChip::SPI_CPOL_IDLE_HIGH
+            && board::AccelChip::SPI_CPHA_SECOND_EDGE
+            && board::AccelChip::SPI_HZ <= board::AccelChip::SPI_MAX_HZ
     );
     let cs = Output::new(p.cs, Level::High, Speed::VeryHigh);
     let spi = Spi::new(
