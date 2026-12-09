@@ -65,3 +65,5 @@ Review: findings 1 to 8 (review file not committed). Base `main` bfb33a09 (no mo
 8. Errata not checked: recorded as OPEN in the proposal and as bean ksk-fnum (ES0392 and the H723's sheet).
 
 Choices for the user: none new. Checks: see the report.
+
+**Renumbered later (main, 2026-12-09):** the bridge's ksk-be59 was a second hwtest 346 (ksk-nxdj, the Trident Manta image, keeps 346) and is now hwtest 353; read "346" above as 353.

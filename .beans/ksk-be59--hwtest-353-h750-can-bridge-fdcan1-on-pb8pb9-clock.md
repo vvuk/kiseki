@@ -1,6 +1,6 @@
 ---
 # ksk-be59
-title: 'hwtest 346: H750 CAN bridge: FDCAN1 on PB8/PB9, clock, CCU bypass, enumeration on OTG_FS'
+title: 'hwtest 353: H750 CAN bridge: FDCAN1 on PB8/PB9, clock, CCU bypass, enumeration on OTG_FS'
 status: todo
 type: task
 priority: normal

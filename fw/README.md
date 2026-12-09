@@ -2689,7 +2689,7 @@ Rev 8); it shares `src/chip/h7.rs` with the H723, and `build.rs` sets
 * **CAN bridge** (ksk-px0s): the USB-to-CAN bridge to the toolhead, as
   the stock firmware runs it, is built: FDCAN1 on PB8/PB9 as a gs_usb
   interface (`can-bridge "can"`, a config's `bridge "can"`; section
-  "CAN bridge" below; hardware tests 346 to 348). **Not built here**: the
+  "CAN bridge" below; hardware tests 347, 348 and 353). **Not built here**: the
   CAN link (the board as a CAN node, bean ksk-dg21).
   The board has no status LED: its `led` is the `LED1` light on PD13.
 
@@ -2766,7 +2766,7 @@ cargo build-fw sovol-zero-main --board --config-node 'bridge "can" interface="ca
 Hardware tests, in order: 322 (pins, clock, CCU bypass, transceiver),
 316 (enumeration and binding), 317 (EBB36 through the bridge), 318 (flow
 control, bus faults, the tick), 319 (Manta reset and faults), 320
-(flashing), 321 (ksk-g0ot). Sovol Zero: 346 (pins, clock, CCU bypass,
+(flashing), 321 (ksk-g0ot). Sovol Zero: 353 (pins, clock, CCU bypass,
 enumeration on OTG_FS), 347 (toolhead session, flow control, faults,
 timestamps, tick), 348 (flashing).
 

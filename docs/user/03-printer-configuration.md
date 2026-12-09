@@ -535,7 +535,7 @@ Next steps for this device:
 tested on the simulator, and the firmware that makes the mainboard a CAN
 adapter is built (STM32H7 boards: the Manta M8P V2.0, the Octopus V1.1
 H723, the Sovol Zero main board), but none of it has run on a real board
-(hardware tests 316 to 322; the Sovol Zero's 346 to 348). Keep a USB CAN adapter (candleLight) at hand until they pass. The
+(hardware tests 316 to 322; the Sovol Zero's 347, 348 and 353). Keep a USB CAN adapter (candleLight) at hand until they pass. The
 design and what was built are in
 [`docs/can-bridge-proposal.md`](../can-bridge-proposal.md).
 

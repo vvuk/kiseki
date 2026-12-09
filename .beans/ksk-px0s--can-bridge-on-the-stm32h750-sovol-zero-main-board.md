@@ -21,7 +21,7 @@ Hardware tests: added when built (the H723 ones, hwtests 316-322, are the model)
 Note from the ksk-dkgu fix round: the chip rule is one function, kiseki_board::build_target::can_bridge_refusal, read by the firmware build scripts (kiseki_fw_support::chip::can_bridge_refusal) and by the printer config (firmware_options::refuse_unbuilt: cargo build-fw, kiseki-printer check, real bring-up); lifting the H750 refusal is a change there plus its tests (kiseki-board tests_build, kiseki-config tests/bridge.rs, kiseki-fwbuild tests/printer.rs, kiseki-printer tests/oneshot_bin.rs check_reports_what_a_real_start_refuses). chip/h7.rs usb_in_abort already takes the part's USB core (USB_REGS: OTG_FS on the H750).
 
 
-Hardware tests: hwtest 346 (ksk-be59: pins, clock, CCU bypass, enumeration on OTG_FS), hwtest 347 (ksk-87ae: toolhead session, flow control, faults, timestamps, tick), hwtest 348 (ksk-1typ: flashing through and of the bridge), under the CAN hwtest epic ksk-r7oy.
+Hardware tests: hwtest 353 (ksk-be59: pins, clock, CCU bypass, enumeration on OTG_FS), hwtest 347 (ksk-87ae: toolhead session, flow control, faults, timestamps, tick), hwtest 348 (ksk-1typ: flashing through and of the bridge), under the CAN hwtest epic ksk-r7oy.
 
 ## Summary of Changes
 

@@ -3,7 +3,7 @@
 Bean ksk-pg52. Status: **design decided 2026-12-08; slices 1 (gs_usb
 protocol core) and 3 (host and config) built and tested on the host and
 the simulator, slice 2 (the H723 bridge firmware) and the H750 port
-(ksk-px0s) built, not run on hardware** (hwtests 316 to 322, 346 to 348;
+(ksk-px0s) built, not run on hardware** (hwtests 316 to 322, 347, 348, 353;
 "As built" sections at the end). Marks:
 DECIDED (with the date of the user's decision), PROPOSED (the designer's
 choice within a decision, open to review), OPEN (unresolved), UNVERIFIED
@@ -952,7 +952,7 @@ crystal check; the Octopus builds a bridge image as well.
 The Sovol Zero main board (STM32H750VB) runs slice 2's bridge unchanged:
 the same `can_bridge.rs` driver and tasks, the same gs_usb core and
 message RAM layout, FDCAN1 on PB8/PB9. Built and checked by the firmware
-block and host tests; **nothing of it has run on hardware** (hwtests 346
+block and host tests; **nothing of it has run on hardware** (hwtests 353
 first, then 347 and 348). Build: `cargo build-fw sovol-zero-main --board
 --config-node 'bridge "can" interface="can0"'`, a Zero config with
 `bridge "can"` on the main device.
@@ -987,7 +987,7 @@ manual) and DS12556 Rev 8 (STM32H750xB datasheet):
 | IN abort | embassy-usb-synopsys-otg 0.3.3 has no per-endpoint IN abort (as on the H723); `chip::usb_in_abort` runs `otg_in_abort::abort_one` on OTG_FS's own OTG_DIEPCTLx, OTG_DIEPINTx and OTG_GRSTCTL | RM0433 §57.14.55, p. 2684; §57.14.56, p. 2686; §57.14.5, p. 2627 |
 | APB1 | 100 MHz, the H723's tree (`pll1_tree`), so the interrupt bound in `can_bridge.rs` carries over (UNMEASURED) | `chip/h7.rs` |
 
-UNVERIFIED (no source, the board's own facts; hwtest 346): the Zero's
+UNVERIFIED (no source, the board's own facts; hwtest 353): the Zero's
 CAN transceiver and its termination, and that the transceiver needs no
 enable pin (no schematic is published; the board file records the
 connectors only). The CCU write is the one `unsafe` register access, as

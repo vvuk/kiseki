@@ -11,7 +11,7 @@ blocked_by:
     - ksk-z2yb
 ---
 
-The H750 bridge (ksk-px0s) carrying the Sovol Zero's toolhead (STM32F103, bxCAN) to the host, with the main board's own motion running; the H723's hwtests 317, 318 and 319 are the model. Blocked by hwtest 346 (the bridge up) and hwtest 335 (the toolhead's CAN on its own, with a candleLight or through this bridge once 346 passed).
+The H750 bridge (ksk-px0s) carrying the Sovol Zero's toolhead (STM32F103, bxCAN) to the host, with the main board's own motion running; the H723's hwtests 317, 318 and 319 are the model. Blocked by hwtest 353 (the bridge up) and hwtest 335 (the toolhead's CAN on its own, with a candleLight or through this bridge once 353 passed).
 
 Equipment: the Zero (main board with the bridge image, toolhead on the board's CAN connector, termination checked), its host, candump/cangen, a logic analyser on the bus.
 
