@@ -182,23 +182,38 @@ fn main() {
     // (docs/katapult-interface.md). For a Katapult build those bytes become
     // their own region holding only `boot::KATAPULT_REQUEST_SLOT` (matched
     // by its symbol name, so no `#[link_section]` and no `unsafe`), and RAM
-    // (and so the stack) ends below them. The ASSERTs fail the link if the
-    // static is not placed exactly there.
+    // (and so the stack, at its top) ends below them. The ASSERTs fail the
+    // link if the static is not placed exactly there.
     // Katapult's own RAM size may be smaller than the part's (its F103
     // build: 20 KiB on an F103xE's 64); the slot is at the end of Katapult's
-    // RAM and the image takes the larger side of it
+    // RAM. The image then puts `.data`/`.bss` above the slot and the stack
+    // below it (ksk-151w): `_stack_start` (cortex-m-rt's initial SP, here
+    // the slot address) and `_stack_end` (its lowest address, the start of
+    // the SRAM) are set here, before link.x's PROVIDEs, and ASSERTs check
+    // that nothing linked lands below the slot or on it
     // (kiseki_fw_support::boot::katapult_layout).
     let katapult = matches!(&mcu.bootloader, Bootloader::Kind { kind, .. } if kind == "katapult");
     let ram_len = ram_kib * 1024;
     let (ram_origin, ram_len, bootreq) = if katapult {
         let kat_len =
             kiseki_fw_support::chip::katapult_ram_kib(&mcu.chip).unwrap_or(ram_kib) * 1024;
-        let Some((origin, len, slot)) =
-            kiseki_fw_support::boot::katapult_layout(ram_origin, ram_len, kat_len)
-        else {
+        let Some(k) = kiseki_fw_support::boot::katapult_layout(ram_origin, ram_len, kat_len) else {
             fail("RAM too small for the Katapult request slot")
         };
+        let (origin, len, slot) = (k.ram_origin, k.ram_len, k.slot);
         let n = kiseki_fw_support::boot::KATAPULT_SLOT_BYTES;
+        let stack = match k.stack {
+            None => String::new(),
+            Some((bottom, top)) => format!(
+                "/* The stack below the Katapult slot (ksk-151w): from the slot down to the start of the SRAM. */\n\
+                 _stack_start = {top:#010x};\n\
+                 _stack_end = {bottom:#010x};\n\
+                 ASSERT(_stack_start == ADDR(.kiseki_bootreq), \"stack top not at the Katapult slot\");\n\
+                 ASSERT(_stack_start - _stack_end == {:#x}, \"stack region not the RAM below the Katapult slot\");\n\
+                 ASSERT(__sdata >= ADDR(.kiseki_bootreq) + {n} && __sbss >= ADDR(.kiseki_bootreq) + {n} && __suninit >= ADDR(.kiseki_bootreq) + {n}, \".data/.bss linked at or below the Katapult slot (they belong above it, the stack below)\");\n",
+                top - bottom
+            ),
+        };
         (
             origin,
             len,
@@ -207,7 +222,7 @@ fn main() {
                  SECTIONS\n{{\n  .kiseki_bootreq {slot:#010x} (NOLOAD) : ALIGN(4)\n  {{\n    \
                  KEEP(*(.bss.*KATAPULT_REQUEST_SLOT*))\n  }} > BOOTREQ\n}}\n\
                  ASSERT(ADDR(.kiseki_bootreq) == {slot:#010x}, \"Katapult slot misplaced\");\n\
-                 ASSERT(SIZEOF(.kiseki_bootreq) == {n}, \"KATAPULT_REQUEST_SLOT not placed in the Katapult slot\");\n"
+                 ASSERT(SIZEOF(.kiseki_bootreq) == {n}, \"KATAPULT_REQUEST_SLOT not placed in the Katapult slot\");\n{stack}"
             ),
         )
     } else {

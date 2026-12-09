@@ -2053,8 +2053,10 @@ KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1
   reads it; that test gates every other toolhead test, and if the part is
   smaller the sizing is revisited before anything is flashed (an image
   for 64 KiB of RAM does not run on a 20 KiB part). **Do not flash the
-  F103xE image until hwtest 333 passes:** on a 20 KiB part the core locks up
-  silently at the first stack push, with the outputs undriven. (The stock setup's
+  F103xE image until hwtest 333 passes:** on a 20 KiB part the startup code's `.data`/`.bss`
+  initialisation (above 0x2000_5000, past a 20 KiB part's SRAM) faults, the
+  HardFault handler faults too and the core locks up, with the outputs
+  undriven until the watchdog resets it. (The stock setup's
   "stm32f103xe, 64 KiB flash, 20 KiB RAM" is Katapult's default name and
   sizing for every F103, `docs/katapult-interface.md` "STM32F103", not
   evidence of the part.) With 504 KiB after Katapult the F1 builds at the
@@ -2067,9 +2069,19 @@ KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1
 * **RAM and the Katapult request slot.** Katapult's F103 build is
   configured for 20 KiB of RAM on every F103 but the x6 (its Kconfig
   `RAM_SIZE` 0x5000), so it reads a request from 0x2000_4FF8 whatever the
-  part; the image keeps its request slot there and links its RAM above it,
-  0x2000_5000..0x2001_0000 (44 KiB; `kiseki_fw_support::boot::katapult_layout`).
-  The 20 KiB below are unused (Katapult's own RAM while it runs).
+  part; the image keeps its request slot there and uses both sides of it
+  (ksk-151w, `kiseki_fw_support::boot::katapult_layout`): `.data` and
+  `.bss` in 0x2000_5000..0x2001_0000 (44 KiB), the stack below the slot,
+  from 0x2000_4FF8 (cortex-m-rt's `_stack_start`, the initial SP) down to
+  0x2000_0000 (`_stack_end`), almost 20 KiB. Link ASSERTs in the generated
+  `memory.x` check the stack top is the slot and that `.data`, `.bss` and
+  `.uninit` start above the slot. A stack overflow now runs off the bottom
+  of the SRAM into the reserved region below it instead of over the
+  statics; on the Cortex-M3 that is expected to be a bus fault whose
+  exception entry cannot stack either, so a lockup: the outputs keep their
+  levels until the IWDG resets the chip (333..667 ms; hwtest 334 step 6
+  checks it). Every other chip keeps its layout (Katapult's RAM is the
+  part's there: the stack at the top of RAM).
 * **Katapult's flash window.** Katapult's F103 `FLASH_SIZE` is 0x10000
   (64 KiB) on every F103 (not a menuconfig choice), and every image above
   is larger than the 56 KiB behind its 8 KiB. Its write path refuses only

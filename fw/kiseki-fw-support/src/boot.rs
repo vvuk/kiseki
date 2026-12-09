@@ -38,18 +38,40 @@ pub const fn katapult_slot_addr(origin: u32, len: u32) -> Option<u32> {
     }
 }
 
-/// A Katapult image's RAM: the region the application links into and the
-/// request slot, for a part with `part_len` bytes of RAM at `origin` whose
-/// Katapult build was configured with `katapult_len` bytes there (the slot
-/// is the last 8 bytes of Katapult's RAM, `docs/katapult-interface.md`).
-/// Returns `(ram_origin, ram_len, slot)`.
+/// A Katapult image's RAM ([`katapult_layout`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KatapultLayout {
+    /// Start of the region `.data`, `.bss` and the rest link into (the
+    /// linker's `RAM`).
+    pub ram_origin: u32,
+    /// Its length in bytes.
+    pub ram_len: u32,
+    /// The request slot's address (8 bytes).
+    pub slot: u32,
+    /// The stack on its own below the slot, as (lowest address, top =
+    /// `slot`), when the application's RAM is above the slot; `None`: the
+    /// stack at the end of `RAM` as usual.
+    pub stack: Option<(u32, u32)>,
+}
+
+/// A Katapult image's RAM: the region the application links into, the
+/// request slot and where the stack goes, for a part with `part_len` bytes
+/// of RAM at `origin` whose Katapult build was configured with
+/// `katapult_len` bytes there (the slot is the last 8 bytes of Katapult's
+/// RAM, `docs/katapult-interface.md`).
 ///
-/// * Katapult sized for the whole RAM (every chip so far): the RAM less
-///   its last 8 bytes, the slot above it.
+/// * Katapult sized for the whole RAM (every chip but the F103xE): the RAM
+///   less its last 8 bytes, the slot above it, the stack at the top of
+///   that RAM (cortex-m-rt's default). No stack region.
 /// * Katapult sized for less (its STM32F103 build: 20 KiB on every F103
-///   but the x6, while an F103xE has 64): the larger of the two parts the
-///   slot splits RAM into: below the slot, or from the end of Katapult's
-///   RAM to the end of the part. The other part is unused.
+///   but the x6, while an F103xE has 64): both parts are used when the part
+///   above Katapult's RAM is the larger (ksk-151w, user 2026-12-08): the
+///   application's RAM (`.data`, `.bss`) from the end of Katapult's RAM to
+///   the end of the part, and the stack below the slot, from the slot down
+///   to `origin`, so a stack overflow runs off the bottom of the SRAM
+///   instead of over the statics. Otherwise (a part not larger than twice
+///   Katapult's RAM) the part below the slot with the stack at its top, as
+///   for the whole RAM.
 ///
 /// `None` if Katapult's RAM is larger than the part's, too small for the
 /// slot, or an address would overflow.
@@ -57,7 +79,7 @@ pub const fn katapult_layout(
     origin: u32,
     part_len: u32,
     katapult_len: u32,
-) -> Option<(u32, u32, u32)> {
+) -> Option<KatapultLayout> {
     if katapult_len > part_len {
         return None;
     }
@@ -70,11 +92,27 @@ pub const fn katapult_layout(
     let above = part_len.saturating_sub(katapult_len);
     if above > below {
         match slot.checked_add(KATAPULT_SLOT_BYTES) {
-            Some(start) => Some((start, above, slot)),
+            Some(start) => Some(KatapultLayout {
+                ram_origin: start,
+                ram_len: above,
+                slot,
+                // `below` > 0 is not guaranteed (Katapult's RAM of exactly
+                // 8 bytes): no stack region then.
+                stack: if below > 0 {
+                    Some((origin, slot))
+                } else {
+                    None
+                },
+            }),
             None => None,
         }
     } else {
-        Some((origin, below, slot))
+        Some(KatapultLayout {
+            ram_origin: origin,
+            ram_len: below,
+            slot,
+            stack: None,
+        })
     }
 }
 
@@ -139,32 +177,56 @@ mod tests {
         assert_eq!(katapult_slot_addr(u32::MAX - 3, 16), None);
     }
 
+    fn l(ram_origin: u32, ram_len: u32, slot: u32, stack: Option<(u32, u32)>) -> KatapultLayout {
+        KatapultLayout {
+            ram_origin,
+            ram_len,
+            slot,
+            stack,
+        }
+    }
+
     #[test]
     fn katapult_for_the_whole_ram_puts_the_slot_at_its_end() {
-        // STM32G0B1: unchanged from the slot rule above.
+        // STM32G0B1: unchanged from the slot rule above, the stack at the
+        // top of RAM (no stack region).
         assert_eq!(
             katapult_layout(0x2000_0000, 144 * 1024, 144 * 1024),
-            Some((0x2000_0000, 144 * 1024 - 8, 0x2002_3FF8))
+            Some(l(0x2000_0000, 144 * 1024 - 8, 0x2002_3FF8, None))
         );
     }
 
     #[test]
-    fn a_smaller_katapult_ram_leaves_the_larger_part_to_the_application() {
+    fn a_smaller_katapult_ram_uses_both_sides_of_the_slot() {
         // STM32F103xE (64 KiB) with Katapult's F103 build (20 KiB): the
-        // slot at 0x2000_4FF8, the application in the 44 KiB above it.
+        // slot at 0x2000_4FF8, .data/.bss in the 44 KiB above it, the
+        // stack in the 20 KiB below it (ksk-151w).
         assert_eq!(
             katapult_layout(0x2000_0000, 64 * 1024, 20 * 1024),
-            Some((0x2000_5000, 44 * 1024, 0x2000_4FF8))
+            Some(l(
+                0x2000_5000,
+                44 * 1024,
+                0x2000_4FF8,
+                Some((0x2000_0000, 0x2000_4FF8))
+            ))
         );
+        // The stack top is the slot (8-aligned, as cortex-m-rt asserts).
+        let k = katapult_layout(0x2000_0000, 64 * 1024, 20 * 1024).unwrap();
+        assert_eq!(k.stack.unwrap().1 % 8, 0);
         // The same Katapult on a 20 KiB part (F103C8/CB): the old layout.
         assert_eq!(
             katapult_layout(0x2000_0000, 20 * 1024, 20 * 1024),
-            Some((0x2000_0000, 20 * 1024 - 8, 0x2000_4FF8))
+            Some(l(0x2000_0000, 20 * 1024 - 8, 0x2000_4FF8, None))
         );
-        // A small part above a large Katapult RAM: below wins.
+        // A small part above a large Katapult RAM: below wins, no stack region.
         assert_eq!(
             katapult_layout(0x2000_0000, 24 * 1024, 20 * 1024),
-            Some((0x2000_0000, 20 * 1024 - 8, 0x2000_4FF8))
+            Some(l(0x2000_0000, 20 * 1024 - 8, 0x2000_4FF8, None))
+        );
+        // Katapult's RAM only the slot: nothing below it for a stack.
+        assert_eq!(
+            katapult_layout(0x2000_0000, 1024, 8),
+            Some(l(0x2000_0008, 1016, 0x2000_0000, None))
         );
     }
 
