@@ -60,7 +60,7 @@ R = required, O = optional. Every top-level node is optional unless marked R.
 | `input` | name, `pin=`, `external-pull=` R (`none`\|`up`\|`down`: resistor fitted on the board), `pull=` O (default MCU pull, `none`\|`up`\|`down`, default `none`), `filter=` O (`"rc"`), `connector=` O | | endstops, detect lines |
 | `output`, `led` | name, `pin=`, `active-low=` O | | |
 | `neopixel` | name, `pin=`, `timer=` O (`"TIMx_CHy"` or `"TIMx_CHyN"`) | | addressable LED data line; "Neopixel timer" below |
-| `eeprom`, `sd-card`, `accelerometer`, `rtd` | name, `kind=` (optional for `sd-card` only), exactly one of `spi-bus= cs=` or `i2c-bus= address=`, `connector=` O; `sd-card`: `detect=` O (name of an `input`) | `rtd`: `reference-ohm` O | on-board devices; an `accelerometer kind="adxl345"` on a `spi-bus` is what the STM32G0 firmware reads (`KISEKI_ACCELEROMETER`, `fw/README.md`; its bus's pins must be a G0B1 SPI's, `cs=` is driven as a GPIO) |
+| `eeprom`, `sd-card`, `accelerometer`, `rtd` | name, `kind=` (optional for `sd-card` only), exactly one of `spi-bus= cs=` or `i2c-bus= address=`, `connector=` O; `sd-card`: `detect=` O (name of an `input`) | `rtd`: `reference-ohm` O | on-board devices; an `accelerometer kind="adxl345"` on a `spi-bus` is what the STM32G0 firmware reads (`KISEKI_ACCELEROMETER` with its bus in `KISEKI_SPI_BUS`, `fw/README.md`; its bus's pins must be a G0B1 SPI's, `cs=` is driven as a GPIO) |
 | `header` | name | `label` O; `pin <n> "<mcu pin>" label= external-pull= pull=` (all O; pulls as on `input`, default `none`) or `pin <n> power=`\|`gnd=#true`\|`reset=#true` | generic connectors |
 | `jumper` | name, `connects=`, `to=` (references) | | a user-selectable shared path; the position is set in the printer config |
 | `shared` | name, `connects=`, `to=` (references) | | a fixed shared path (no jumper), e.g. a status LED on SWDIO |
@@ -149,8 +149,12 @@ children are `chip` and `reference-clock`, in the printer config's grammar
   config's parser (at printer load, in board mode and by `kiseki-device
   board check`).
 * It is not a printer object until a printer config names it with
-  `eddy-probe "<n>" from="<device>:<name>"`. A board-mode build (`cargo
-  build-fw <board> --board`) compiles it in.
+  `eddy-probe "<n>" from="<device>:<name>" bus="<printer i2c-bus>"`, the
+  bus declared on the probe's board bus (`i2c-bus "<printer i2c-bus>"
+  from="<device>:<board i2c-bus>"`; a device opens a bus only when the
+  config declares it). A board-mode build (`cargo build-fw <board>
+  --board`) declares that bus, under the board bus's name, and compiles
+  the probe in.
 * It is in the hash as its children in a canonical text (formatting and
   comments do not count), and absent from the hash when the board has
   none.

@@ -39,7 +39,7 @@ only, **(e)** derived by the tool.
 | `KISEKI_FLASH_KIB` | stm32 | flash size override | board file's | (a) default; (b) `device { flash-kib }` (exists); (c) `--flash-kib` |
 | `KISEKI_DEVICE_ID` | stm32, rp | fixed device id | from MCU UID | (b) `link ... id=` (exists; baked into the image when set, 4.3; unset: derived from the chip UID); (c) `--device-id` |
 | `KISEKI_CAN_BITRATE` | stm32 | CAN bit rate | 1000000 | (b) `link "can" bitrate=` (exists); (c) `--can-bitrate` |
-| `KISEKI_EDDY_PROBE` | stm32 | eddy probe I2C pins: `off`, bus name, `<scl>,<sda>` | board's first `i2c-bus` (G0) | (b) top-level `eddy-probe scl="dev:PIN" sda="dev:PIN"` (exists): the device gets the bus iff a probe names it; (c) `--eddy-probe` |
+| ~~`KISEKI_EDDY_PROBE`~~ | replaced by `KISEKI_I2C_BUS` (ksk-kery, user decision 2026-12-08) | the I2C bus: `off`, bus name, `<scl>,<sda>`; no default bus | (b) the config's `i2c-bus` declaration on the device, never the probe node; refused if set | - |
 | ~~`KISEKI_EDDY_PROBE_KHZ`~~ | removed (ksk-i5di, user decision 2026-12-02) | probe bus clock | now set at run time from the config's `i2c-bus { speed-khz }`; refused if set | - |
 | ~~`KISEKI_EDDY_PROBE_PULLUPS`~~ | removed (ksk-i5di) | internal/external pull-ups | now at run time from `i2c-bus { internal-pull-ups }`; refused if set | - |
 | `KISEKI_WATCHDOG` | stm32, rp | IWDG on/off | on (every bootloader since 2026-12-03; off with Katapult before) | (b) new `firmware { watchdog }`; (c) `--watchdog` |

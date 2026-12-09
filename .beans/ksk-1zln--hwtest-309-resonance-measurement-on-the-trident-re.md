@@ -20,7 +20,7 @@ Implementation: ksk-wrp4 (resonance slice 4; docs/resonance-measurement-proposal
 
 **Equipment:** Trident (Manta M8P V2.0 + EBB36 over CAN at 1 Mbit/s), its on-board ADXL345.
 
-**Setup:** the EBB36 image with the accelerometer (resonance slice 5). Add to the Trident config (it declares none today) `accelerometer "toolhead" from="tool:ADXL345"` and `resonance-test { accel "toolhead" axes="x y"; sample-rate 1600 }` (one child per line). Home, toolhead in the middle, Z well clear of the bed.
+**Setup:** the EBB36 image with the accelerometer (resonance slice 5). Add to the Trident config (it declares none today) `spi-bus "accel" from="tool:SPI2"` and `accelerometer "toolhead" from="tool:ADXL345" bus="accel"` (ksk-kery: the bus is declared) and `resonance-test { accel "toolhead" axes="x y"; sample-rate 1600 }` (one child per line). Home, toolhead in the middle, Z well clear of the bed.
 
 **Needs first (slice 5's hwtests):** its "sizes and boot" test (ksk-fs4k, hwtest 301), its "DEVID, gravity and noise" test (ksk-oaxx, hwtest 302), and its "CAN at 1600 Hz for 120 s" test (ksk-m3eg, hwtest 303).
 

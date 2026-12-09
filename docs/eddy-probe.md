@@ -165,8 +165,8 @@ The STM32 image drives one bus, fixed at build time; it compares the
 requested bus with it (`i2c::check_bus`: board number, or both pin
 codes) before any bus traffic, answers `Bus` on a mismatch (no bus
 recovery) and logs the pins it was built for. The reply carries no pins,
-so the host message says to rebuild with `KISEKI_EDDY_PROBE=<the config's
-pins>`.
+so the host message says to rebuild the image from the config (`cargo
+build-fw`, which takes the bus from the config's `i2c-bus`).
 
 `EddyProbeReading` = `Data(u32)` (MSB << 16 | LSB as read, flags in 31:28),
 `Status(u16)` (STATUS with a fatal error bit), `Bus` (I2C failure),
@@ -247,10 +247,17 @@ default, 100 kHz as an option, below) in a thread-mode task, never in
 the motion interrupt. `eddy_probe_count` is 1 when the build has a
 probe bus, 0 otherwise.
 
-* **Bus selection is a build-time choice** (`KISEKI_EDDY_PROBE`, `build.rs`):
-  unset = the board's first `i2c-bus` (SKR: I2C1 on PB6/PB7); `off`; an
-  `i2c-bus` name; or `<scl>,<sda>` as header references (`EXP1.4,EXP1.5`)
-  or `@<pin>`. Header pins must be free (not on-board, not a spare output
+* **Bus selection is a build-time choice** (`KISEKI_I2C_BUS`, `build.rs`;
+  until 2026-12-08 `KISEKI_EDDY_PROBE`, now refused with the new name):
+  unset or `off` = no I2C bus and no probe (there is no default bus: user
+  decision 2026-12-08, a device opens a bus only when the printer config
+  declares it); an `i2c-bus` name; or `<scl>,<sda>` as header references
+  (`EXP1.4,EXP1.5`) or `@<pin>`. `cargo build-fw` derives it from the
+  config's `i2c-bus` declaration on the device alone (the board bus's name,
+  or `@<scl>,@<sda>`), never from the `eddy-probe` node, which names that
+  declaration with `bus=` (a board probe taken by `from=` too); a declared
+  bus no probe uses is built in all the same. The RP2040 image (Eddy USB)
+  takes a board bus name only (`KISEKI_I2C_BUS=LDC-I2C`). Header pins must be free (not on-board, not a spare output
   pin) and must have a **hardware** I2C function on the STM32G0B1
   (`tables::STM32G0B1_I2C`, from ST DS13560's alternate-function tables
   as encoded in stm32-metapac 21; embassy's pin traits check it again at
@@ -264,9 +271,9 @@ probe bus, 0 otherwise.
   refuses such an image earlier, on its hash, and this device-side check is
   defence in depth; it is reached only with `kiseki-printer --config ...
   --allow-firmware-mismatch` (hardware test 91). Ender 3 example config: `i2c-bus "probe" scl="main:EXP1.4" sda="main:EXP1.5"`
-  and `KISEKI_EDDY_PROBE=EXP1.4,EXP1.5`; a coil board on EXP1.8/EXP1.6 (the user's former bare-coil setup,
+  and `KISEKI_I2C_BUS=EXP1.4,EXP1.5`; a coil board on EXP1.8/EXP1.6 (the user's former bare-coil setup,
   whose config was removed 2026-12-03): `scl="main:EXP1.8"
-  sda="main:EXP1.6"` and `KISEKI_EDDY_PROBE=EXP1.8,EXP1.6`.
+  sda="main:EXP1.6"` and `KISEKI_I2C_BUS=EXP1.8,EXP1.6`.
 * **Bus clock and pull-ups are set at run time** (user decision
   2026-12-02, ksk-i5di; it replaces the build options of 2026-12-01).
   The printer config states them on the bus (`i2c-bus { speed-khz 100;
@@ -294,7 +301,7 @@ probe bus, 0 otherwise.
   or the pull-ups, so one image serves both modes (and the Eddy USB
   images built with different options in the session of 2026-12-02,
   ksk-ekpa, are one image now). The EBB36 image with the probe bus
-  (`KISEKI_EDDY_PROBE=I2C.3,I2C.4`) grew by about 1 KiB with the run-time
+  (`KISEKI_I2C_BUS=I2C.3,I2C.4`) grew by about 1 KiB with the run-time
   mode (text + data 122940 bytes, from 121884) and no longer links into
   the 120 KiB Katapult region (60 bytes over; budget ignored for now,
   user 2026-12-02; bean ksk-k1u0).
@@ -407,7 +414,7 @@ probe bus, 0 otherwise.
 (board file, [PIN]); they carry the on-board AT24C32 EEPROM (0x50) with
 4.7 kOhm pull-ups (R75/R76). Header pins with a hardware I2C function
 (DS13560 AF tables): **EXP1.4 = PB8 (I2C1_SCL, AF6) and EXP1.5 = PB9
-(I2C1_SDA, AF6)**, the recommended wiring (`KISEKI_EDDY_PROBE=EXP1.4,EXP1.5`),
+(I2C1_SDA, AF6)**, the recommended wiring (`KISEKI_I2C_BUS=EXP1.4,EXP1.5`),
 or EXP1.8 = PA9 (I2C1_SCL) / EXP1.6 = PA10 (I2C1_SDA). Either takes the
 EXP1 display header (no Ender display then). The SPI1 header's PA6/PA7
 (I2C2/I2C3 at AF8/AF9) are shared with the SD card: not recommended.
@@ -425,7 +432,7 @@ pin 6 (PA10), 5 V from EXP1 pin 1, GND on pin 2. DS13560 Rev 6 Table 13
 at AF1; Table 14, p. 57: I2C2 at AF8). The SKR image uses no USART1
 (the board file's links: USART2 for the TFT header, USART4 for the TMC
 drivers; EXP1 pins 6 and 8 are only labelled RX1/TX1), and
-`KISEKI_EDDY_PROBE=EXP1.8,EXP1.6` resolves to I2C1 on PA9/PA10
+`KISEKI_I2C_BUS=EXP1.8,EXP1.6` resolves to I2C1 on PA9/PA10
 (`tables::eddy_probe_bus`, host-tested). Pull-ups: the STM32's internal ones
 (`internal-pull-ups #true` on the config's `i2c-bus`), R_PU 25/40/55 kOhm min/typ/max
 (DS13560 Rev 6, I/O static characteristics, p. 93), so the bus runs at
@@ -447,7 +454,7 @@ oscilloscope (optional step there).
 
 **EBB36 V1.2**: its board file has a 4-pin `I2C` header (PB3 SCL, PB4
 SDA, 5 V, GND) but no `i2c-bus`, so default EBB36 images have no probe;
-`KISEKI_EDDY_PROBE=I2C.3,I2C.4` builds one on I2C2 (AF8) and fits. Probe on
+`KISEKI_I2C_BUS=I2C.3,I2C.4` builds one on I2C2 (AF8) and fits. Probe on
 the toolhead over CAN is bean ksk-b255.
 
 **Reference clock**: a board/config fact, so the config **must** say it

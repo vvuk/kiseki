@@ -216,7 +216,7 @@ Firmware: images are built with `cargo build-fw` from the top directory (`docs/u
 cd fw && cargo build --release     # default board: SKR Mini E3 V3.0
 cd fw && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7   # H7 family (every image: fw/README.md "Build")
 cd fw && cargo clippy --release && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 && cargo fmt --check
-cd fw && cargo build-rp && cargo clippy-rp   # RP2040 (BTT Eddy USB; docs/rp2040.md)
+cd fw && KISEKI_I2C_BUS=LDC-I2C cargo build-rp && cargo clippy-rp   # RP2040 (BTT Eddy USB with its probe; docs/rp2040.md)
 cd fw && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu
 ```
 

@@ -705,7 +705,8 @@ and suggests an `input-shaper` line. Without a sensor, print the
 * An ADXL345 on a board of your printer, declared in the config:
 
   ```kdl
-  accelerometer "toolhead" from="tool:ADXL345"
+  spi-bus "accel" from="tool:SPI2"     // the bus the sensor is on
+  accelerometer "toolhead" from="tool:ADXL345" bus="accel"
   resonance-test {
       accel "toolhead" axes="x y"
       max-accel 6000

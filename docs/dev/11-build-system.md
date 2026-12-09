@@ -125,7 +125,9 @@ what `cargo build-fw` writes, or from the environment variables below.
 | `KISEKI_STATUS_PIN` | status LED pin |
 | `KISEKI_SPARE_PINS` | header pins exposed to the host as toggle pins |
 | `KISEKI_UNUSED_MOTORS` | steppers kept as inert slots |
-| `KISEKI_EDDY_PROBE` | the pins of the eddy probe's I2C bus; the bus clock and pull-ups are set at run time |
+| `KISEKI_I2C_BUS` | the I2C bus (the eddy probe's): a board `i2c-bus` name or `<scl>,<sda>`; unset: no bus. `cargo build-fw` derives it from the config's `i2c-bus` declaration; the bus clock and pull-ups are set at run time (was `KISEKI_EDDY_PROBE` until 2026-12-08) |
+| `KISEKI_SPI_BUS` | the SPI bus: any board `spi-bus` name, or `<sck>,<miso>,<mosi>` for the driver bus's wires bit-banged; unset: no bus. From the config's `spi-bus` declaration |
+| `KISEKI_ACCELEROMETER` | the board accelerometer to read (EBB36 `ADXL345`): builds the task; its bus must be in `KISEKI_SPI_BUS`. From the config's `accelerometer` node |
 | `KISEKI_STEP_OUTPUT` | `burst` (default) or `timed` (G0, experimental; [chapter 6](06-step-output-and-drivers.md)) |
 | `KISEKI_STEP_MIRROR` | analyser mirror pins for a timed bench image |
 | `KISEKI_HARDWARE_PWM` | `on` (default: hardware PWM where the pin has a timer channel) or `off` (software PWM on every output) |
@@ -278,7 +280,9 @@ compute the build hash it expects.
 
 A board file can declare a probe as part of the board, as the Eddy USB's
 file does (`eddy-probe "LDC" bus="LDC-I2C"`). Board mode compiles it in,
-and a printer config refers to it with `eddy-probe ... from="eddy:LDC"`.
+and a printer config declares the bus (`i2c-bus "ldc-i2c"
+from="eddy:LDC-I2C"`) and refers to the probe with `eddy-probe ...
+from="eddy:LDC" bus="ldc-i2c"`.
 
 ### Flashing (`--flash`)
 

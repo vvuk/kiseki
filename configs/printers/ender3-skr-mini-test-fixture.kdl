@@ -162,7 +162,7 @@ axis "z" {
 // pull-ups are set at run time from the bus node):
 //     cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main
 // (it takes the pins from the bus node; the variable is the development
-// path: KISEKI_EDDY_PROBE=EXP1.4,EXP1.5)
+// path: KISEKI_I2C_BUS=EXP1.4,EXP1.5)
 // VERIFY the wiring: SCL on EXP1 pin 4, SDA on EXP1 pin 5, GND on EXP1
 //   pin 2; no Ender display on that header at the same time.
 // VERIFY the supply: 3.3 V (SKR SPI1 pin 7). EXP1 pin 1 is 5 V: use it

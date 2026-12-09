@@ -282,7 +282,7 @@ config for the test when the macro warns.
 
 | printer | accelerometer | bus | firmware support today |
 |---|---|---|---|
-| Trident (EBB36 CAN V1.2 toolhead) | ADXL345 on board: `accelerometer "ADXL345" kind="adxl345" spi-bus="SPI2" cs="PB12"` (`configs/boards/btt-ebb36-v1.2.board.kdl:57-58,117`; SPI2 = PB10 SCK AF5, PB2 MISO AF1, PB11 MOSI AF0, checked against DS13560 Rev 6 Table 15 p. 58 in slice 5) | SPI on the G0B1 | **built, never run** (slice 5, section 14): `KISEKI_ACCELEROMETER=ADXL345` |
+| Trident (EBB36 CAN V1.2 toolhead) | ADXL345 on board: `accelerometer "ADXL345" kind="adxl345" spi-bus="SPI2" cs="PB12"` (`configs/boards/btt-ebb36-v1.2.board.kdl:57-58,117`; SPI2 = PB10 SCK AF5, PB2 MISO AF1, PB11 MOSI AF0, checked against DS13560 Rev 6 Table 15 p. 58 in slice 5) | SPI on the G0B1 | **built, never run** (slice 5, section 14): `KISEKI_SPI_BUS=SPI2` |
 | Trident (Manta M8P V2.0) | none on board; header P6 "SPI" (SPI3 PC10/PC11/PC12, CS PA15) meant for an external ADXL345 | SPI on the H723 | none |
 | Ender 3 (SKR Mini E3 V3.0, Eddy USB) | **none** (DECIDED, decision 2: the Ender uses R1 for now). Later options: a breakout on the SKR's `SPI1` header (shares SCK/MISO/MOSI with the SD socket; its own CS on PD9), or a USB accelerometer board with its own RP2040 | SPI on the G0B1, or a new board + RP2040 SPI | none |
 | Octopus H723 | none; "SPI" header on SPI3 | SPI on the H723 | none |
@@ -377,7 +377,10 @@ are not used.
 resource>` (or `spi-bus`/`cs` pins), derived by `cargo build-fw` from the
 config's `accelerometer` node on that device, in the build hash like the
 eddy probe bus. Images without it compile the module and endpoints out
-(answer unknown key), as ksk-npum does for the eddy probe.
+(answer unknown key), as ksk-npum does for the eddy probe. *Superseded
+2026-12-08 (user decision, ksk-kery): the option names the board resource
+only, and the bus is the declared SPI bus, `KISEKI_SPI_BUS`; see "As
+built: declared bus" in section 14.*
 
 ### 3.4 Wire
 
@@ -1655,7 +1658,7 @@ Text / data / bss before and after fix round 1:
 |---|---|---|
 | CAN | 88 436 / 168 / 13 224 | 88 428 / 168 / 13 224 |
 | USB (`KISEKI_LINK=usb`) | 85 500 / 80 / 12 120 | 85 492 / 80 / 12 120 |
-| eddy probe (`KISEKI_EDDY_PROBE=I2C.3,I2C.4`) | 103 896 / 168 / 14 064 | 103 888 / 168 / 14 064 |
+| eddy probe (`KISEKI_I2C_BUS=I2C.3,I2C.4`) | 103 896 / 168 / 14 064 | 103 888 / 168 / 14 064 |
 
 After the delta review (ksk-dq4h): CAN 88 436 / 168 / 13 224, USB
 85 500 / 80 / 12 120, eddy 103 896 / 168 / 14 064, 8 bytes of text more in
@@ -1804,6 +1807,23 @@ is an hwtest (14.6). Handoff: `docs/handoff/ksk-2xzs-slice5.md`.
   "the accelerometer is read by the STM32G0 firmware only so far". The
   firmware view now reads `accelerometer` nodes (`FirmwareView::accelerometers`).
   Board mode takes `--config-node 'accelerometer "a" from="main:ADXL345"'`.
+* **As built: declared bus** (ksk-kery, user decision 2026-12-08; replaces
+  the build option above): an image opens an SPI bus only when the printer
+  config declares it, so the sensor's bus is declared and named:
+  `spi-bus "accel" from="tool:SPI2"` and `accelerometer "toolhead"
+  from="tool:ADXL345" bus="accel"` (`bus=` required; the declared bus must
+  be the board bus the resource is on, by `from=`, on its device, and not
+  the bus of the board's SPI drivers). The declaration is the device's
+  `spi-bus` build option (`KISEKI_SPI_BUS=SPI2`); the `accelerometer` node
+  gives `KISEKI_ACCELEROMETER=ADXL345`, the resource and no bus detail.
+  build.rs builds the same ADXL345 task as before only with the latter, and
+  only on its bus (`kiseki_fw_support::tables::spi_bus_accelerometer`); the
+  bus alone is opened and not read. One SPI bus per image: drivers and an accelerometer
+  on one device are refused (bean ksk-lcxp). The EBB36 image with the
+  sensor is the same code as before (114 492 B text with the eddy probe as
+  well); its build hash changed (option text). Board mode:
+  `--config-node 'spi-bus "accel" from="main:SPI2"' --config-node
+  'accelerometer "a" from="main:ADXL345" bus="accel"'`.
 * **Trident config**: left without the `accelerometer` node. Declaring it
   would put the plant and the simulated sensor into every Trident
   simulator test (and their recorded results); slice 4, which needs it for

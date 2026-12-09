@@ -1164,19 +1164,27 @@ simulator only, [user/06-running-kiseki.md](user/06-running-kiseki.md#measuring-
 [resonance-measurement-proposal.md](resonance-measurement-proposal.md) "As
 built: slice 4"). The firmware reads the sensor since slice 5 (section 14
 there;
-never run on hardware): `cargo build-fw` builds the ADXL345 driver into
-the image of the device an `accelerometer` is on (build option
-`accelerometer "<board resource>"`) and into no other image; a device
-without one keeps its image and build hash. STM32G0 devices only: an
+never run on hardware). The accelerometer names the declared `spi-bus` it
+is on (`bus=`, required; user decision 2026-12-08): the board bus the
+sensor's board resource names, by `from=` (the sensor is read with
+hardware SPI, so the pin form is refused), on the same device, and not the
+bus of the board's SPI drivers (one SPI bus per device; bean ksk-lcxp).
+That declaration is the device's `spi-bus` build option (`KISEKI_SPI_BUS`,
+"SPI buses" below). The `accelerometer` node itself gives the build option
+`accelerometer` (`KISEKI_ACCELEROMETER`, the board resource's name and
+nothing about the bus): only with it does the image contain the ADXL345
+task (user decision 2026-12-08). A declared bus without the node is opened
+and nothing reads it. STM32G0 devices only: an
 `accelerometer` on an STM32H723 or RP2040 device is refused by `cargo
 build-fw` and by the host's image check ("the accelerometer is read by the
 STM32G0 firmware only so far"). An image built without it answers a request
 for the sensor with "this firmware image has no accelerometer". The real
 printer configs do not declare one yet (the Trident's EBB36 has one: add
-`accelerometer "toolhead" from="tool:ADXL345"` and reflash the toolhead).
+the two lines below and reflash the toolhead).
 
 ```kdl
-accelerometer "toolhead" from="tool:ADXL345"   // a board accelerometer (kind="adxl345", on SPI)
+spi-bus "accel" from="tool:SPI2"               // the bus the EBB36's ADXL345 is on: opened by the toolhead image
+accelerometer "toolhead" from="tool:ADXL345" bus="accel"   // a board accelerometer (kind="adxl345", on SPI)
 resonance-test {
     accel "toolhead" axes="x y"   // which sensor measures which axis; repeatable
     max-accel 6000                // mm/s^2, > 0 and <= 50000; default the kinematics max-accel
@@ -1617,10 +1625,15 @@ axis "z" {
 
 A board file may declare the probe (`eddy-probe "<name>" bus=...`,
 [board-definition.md](board-definition.md); ksk-m73k). `eddy-probe "eddy"
-from="<device>:<board probe>" { ... }` takes the board probe's bus and its
-children (`chip`, `reference-clock`), and the bus's `speed-khz` and
-`internal-pull-ups` from the board's `i2c-bus`. `from=` is exclusive with
-`bus=` (the wiring is not overridable). Each child the printer node writes replaces the board's child
+from="<device>:<board probe>" bus="<printer i2c-bus>" { ... }` takes the
+board probe's children (`chip`, `reference-clock`). Its bus is still
+declared and named (user decision 2026-12-08: a device opens a bus only
+when the config declares it): `bus=` must name the printer `i2c-bus`
+declared on the board probe's bus (`i2c-bus "ldc" from="eddy-usb:LDC-I2C"`),
+whose `speed-khz` and `internal-pull-ups` apply (the board's where it
+writes none). Without `bus=` the probe is refused with the two lines to
+write; a `bus=` naming another bus is refused (the wiring is not
+overridable). Each child the printer node writes replaces the board's child
 of that name whole (`reference-clock "external" hz=20_000_000` replaces the
 board's `reference-clock`, no property merge); the other children are
 added. A board child's error names the board file's line. A board probe no
@@ -1631,7 +1644,7 @@ invisible to the machine.
 i2c-bus "ldc" from="eddy-usb:LDC-I2C" {   // the Eddy USB's bus (device "eddy-usb"): its settings overridden
     speed-khz 100                     // replaces the board's 400; internal-pull-ups stays the board's
 }
-eddy-probe "eddy" from="eddy-usb:LDC" {   // the Eddy USB's probe (configs/boards/btt-eddy-usb.board.kdl)
+eddy-probe "eddy" from="eddy-usb:LDC" bus="ldc" {   // the Eddy USB's probe (configs/boards/btt-eddy-usb.board.kdl) on that bus
     drive-current 15
     offset x=0 y=20
 }
@@ -1656,8 +1669,18 @@ the board file's value, then the default.
 * At most one printer bus per board bus, and one `i2c-bus` per wire pair:
   a second node on the same pins, or on the pins of a board bus however
   written, is refused.
+* One `i2c-bus` per device (the firmware drives one I2C bus, the eddy
+  probe's).
 * An `i2c-bus` no probe uses is accepted silently (user decision
-  2026-12-02).
+  2026-12-02), and it is built into the device's image all the same: the
+  declaration is what opens it.
+* **Build option.** `cargo build-fw` derives the device's `i2c-bus` build
+  option (`KISEKI_I2C_BUS`) from the declaration alone: the board bus name,
+  or `@<scl>,@<sda>`. No declaration, no option: the image never clocks,
+  configures or takes the pins of an I2C bus (there is no default bus).
+  An RP2040 device takes a board bus by `from=` only; an STM32H7 device
+  (bean ksk-19g5) or STM32F103 device none yet. Until 2026-12-08 the option was `eddy-probe`
+  (`KISEKI_EDDY_PROBE`), read from the probe.
 * The device applies both settings at run time when the probe is
   configured (user decision 2026-12-02). The image holds only the pins,
   and the build hash none of the settings; before any configuration the
@@ -1688,32 +1711,35 @@ stepper "y" motor="main:Y" {
   wiring is the board's; `sck=`/`miso=`/`mosi=` next to it are refused),
   or three single-pin references on one device, bit-banged. No children.
 * **One per board bus and per device.** At most one printer bus per board
-  bus, one per wire set, and one per device (the firmware has one driver
-  SPI bus).
-* **On the drivers' bus.** The device firmware drives an SPI bus for SPI
-  stepper drivers only, so the bus must be on the wires of the board's
-  driver SPI bus (the `spi-bus` its TMC5160 and socket entries name);
-  another bus, or a board without SPI drivers, is refused. Unlike an
-  `i2c-bus`, the pin form may be on a board bus's wires: it means those
-  wires bit-banged instead of the board's hardware SPI.
-* **Named by the drivers.** Every TMC5160 (soldered, or a module in a
-  socket on the bus) names the declared bus with `bus=`; a TMC5160 whose
-  bus is not declared, a `bus=` naming no declared bus or another bus,
-  and `bus=` on a driver without SPI are errors at load.
-* **An `spi-bus` no driver names** is accepted silently, as an unused
-  `i2c-bus` is. Unlike an unused `i2c-bus` (the image builds the I2C bus
-  only for the probe on it), it still opens the bus in the image: the
-  declaration is what opens it.
+  bus, one per wire set, and one per device (the firmware has one SPI bus:
+  the drivers' or the accelerometer's; bean ksk-lcxp for both).
+* **Any board bus.** `from=` may name any SPI bus of the board, whether
+  or not anything on it is used (EBB36 `SPI1`, the PT100 amplifier's).
+* **The pin form** is only the wires of the board's driver SPI bus (the
+  `spi-bus` its TMC5160 and socket entries name), bit-banged instead of
+  the board's hardware SPI. The firmware has no bit-banged master for
+  anything else, so other pins are refused, naming the `from=` to write.
+* **Named by its users.** Every TMC5160 (soldered, or a module in a
+  socket on the bus) names the declared bus with `bus=`, as does an
+  `accelerometer`; a TMC5160 whose bus is not declared, a `bus=` naming
+  no declared bus or another bus, and `bus=` on a driver without SPI are
+  errors at load, and `cargo build-fw` refuses them too (it reads each
+  stepper's motor and driver for this check, nothing else of it).
+* **An `spi-bus` nothing names** is accepted silently, as an unused
+  `i2c-bus` is, and still opens the bus in the image: the declaration is
+  what opens it.
 * **Build option.** `cargo build-fw` derives the device's `spi-bus` build
   option (`KISEKI_SPI_BUS`) from the declaration: the board bus name, or
   `@<sck>,@<miso>,@<mosi>`. No declaration, no option: the image never
-  clocks, configures or takes the pins of the bus.
+  clocks, configures or takes the pins of the bus. A declared bus that no
+  driver or accelerometer task uses is clocked, configured and its pins
+  taken, with no transfers and no chip select driven.
 
 #### Rules
 
-* **One `eddy-probe`.** It names its bus with `bus="<printer i2c-bus>"`, or
-  takes its board probe's bus by `from=` (with the settings of a printer
-  `i2c-bus` that names that board bus, if one does). The bus pins are
+* **One `eddy-probe`.** It names its bus with `bus="<printer i2c-bus>"`,
+  always (a board probe by `from=` too, on the bus declared on the board
+  probe's bus). The bus pins are
   claimed like every other pin use. The firmware decides whether it can
   drive the chosen bus; it refuses `Bus` at bring-up otherwise.
 * **Chip settings.** `reference-clock` is required; an external one must

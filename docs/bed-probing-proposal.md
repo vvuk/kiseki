@@ -322,7 +322,7 @@ Reaction times are those of the existing paths (a reading is at most
   "../printers/trident-manta-ebb36.kdl"`, replace `axis "z"` with `endstop
   eddy-probe="probe"` and the same homing `xy-position`, add an
   `eddy-probe "probe"` on the EBB36's I2C header (the
-  `KISEKI_EDDY_PROBE=I2C.3,I2C.4` pins the firmware block already builds)
+  `KISEKI_I2C_BUS=I2C.3,I2C.4` pins the firmware block already builds)
   with an `offset`, `calibrate { height 5 }`, and replace `probing` (`lift
   3`, `samples 2`, `dwell-ms 100`, `settle-ms 50`). The coil is on the
   toolhead device and the Z motors on the Manta, so eddy Z homing also

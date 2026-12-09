@@ -40,13 +40,20 @@ The tool reads these from the device's part of the config:
 * the bootloader and flash size,
 * the device id (the link's `id=`). Without one, the image derives an id
   from the chip's unique ID,
-* the eddy probe's I2C bus, if the probe is on this device,
-* the accelerometer driver, if an `accelerometer` is on this device (STM32G0
-  boards only, e.g. the EBB36's on-board ADXL345; an accelerometer on an
-  H723 or RP2040 board is refused). The Trident config in
+* the I2C and SPI buses declared on this device (`i2c-bus`, `spi-bus`): an
+  image opens a bus only when the config declares it. The eddy probe runs
+  on the declared I2C bus; the SPI stepper drivers or the board's
+  accelerometer on the declared SPI bus. A declared SPI bus may be any of
+  the board's, and is opened even if nothing uses it. The accelerometer is
+  read only when the config also has its `accelerometer` node (STM32G0
+  boards only, e.g. the EBB36's on-board ADXL345 on its `SPI2`; an
+  accelerometer on an H723 or RP2040 board is refused). A config that
+  leaves a TMC5160 or the probe or accelerometer without its declared bus
+  is refused, as `kiseki-printer check` refuses it. The Trident config in
   `configs/printers/` does not declare it yet: its toolhead image cannot
   serve the sensor. Before a measurement there, add
-  `accelerometer "toolhead" from="tool:ADXL345"` to the config, then rebuild
+  `spi-bus "accel" from="tool:SPI2"` and
+  `accelerometer "toolhead" from="tool:ADXL345" bus="accel"` to the config, then rebuild
   and reflash the toolhead (`--device tool --flash`). On the EBB36 the
   accelerometer leaves about 17 KiB of flash; only an image with both an
   eddy probe and the accelerometer is tight (2 136 bytes left (114 600 of 116 736) when slice 5 landed),
@@ -121,7 +128,7 @@ be separated by `;`, and `@FILE` reads the nodes from a file.
 | the bootloader or flash size | `'bootloader "none"'`, `'bootloader "sd-card" offset=0x2000'`, `'flash-kib 128'` |
 | an eddy probe bus | `'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"'` and `'eddy-probe "p" bus="b" {}'` |
 | an LED chain driver | `'neopixel "n" output="main:<chain>" { count 1 }'` |
-| the accelerometer driver (EBB36) | `'accelerometer "a" from="main:ADXL345"'` |
+| the accelerometer driver (EBB36) | `'spi-bus "accel" from="main:SPI2"'` and `'accelerometer "a" from="main:ADXL345" bus="accel"'` |
 | heating without the watchdog | `'heat-without-watchdog #true'` |
 | firmware options | `'firmware { log #true; status-pin "PB9" }'` |
 

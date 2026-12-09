@@ -317,9 +317,13 @@ history at revision `d90c92ab`.
   declared bus becomes its own build option, derived from the declaration
   and never inferred from what is on the bus. The devices on a bus name
   the declared bus (`bus=`); one on a bus the config does not declare is a
-  config error. Built for SPI stepper drivers (TMC5160); the eddy probe's
-  I2C bus and the accelerometer's SPI bus follow in ksk-kery (user,
-  2026-12-08).
+  config error. An eddy probe always names a declared `i2c-bus` (a board
+  probe taken by `from=` too); naming pins or a board bus on the probe is
+  a config error that names the `i2c-bus` to declare. `cargo build-fw`
+  reads no bus details from an eddy-probe or accelerometer node. Any
+  board SPI bus may be declared, and a declared bus nothing uses is still
+  opened. The accelerometer task is built in only when the config has an
+  `accelerometer` node on the declared bus (user, 2026-12-08).
 - `configs/printers/` holds configs for real hardware, `configs/sim/`
   simulator-only boards and printers; a board is named by bare id and
   searched in a fixed order (user, 2026-12-01). The real Ender 3 has one

@@ -27,9 +27,10 @@ fw/
     src/driver_bus.rs    TMC2209 UART (USART4 + resistor on the SKR; USART2 half duplex on PA15 on the EBB36), outside the link lock
     src/boot.rs          reboot into Katapult (1200-baud touch, kiseki/bootloader/enter)
     src/adc.rs           thermistor sampling task (ADC1), latest values for fw-core
-    src/ldc1612.rs       LDC1612 driver seam: fw-support's shared task (ldc1612_task) with the fw-core hand-off (KISEKI_EDDY_PROBE)
+    src/ldc1612.rs       LDC1612 driver seam: fw-support's shared task (ldc1612_task) with the fw-core hand-off (KISEKI_I2C_BUS)
     src/i2c_bus.rs       the build's I2C bus as the task's BusPort: async driver at the build's clock, GPIO bus clear
     src/adxl345.rs       ADXL345 accelerometer seam: fw-support's shared task (adxl345_task) with the fw-core hand-off (KISEKI_ACCELEROMETER)
+    src/spi_open.rs      a declared SPI bus nothing drives: opened, never used
     src/spi_bus.rs       the accelerometer's SPI bus as the task's SpiDevice: async SPI master (DMA), chip select as a GPIO
     src/status.rs        supervisor: IWDG feed, status LED patterns, reset cause, delayed reboot
     src/panic.rs         panic handler (outputs safe, LED on; the IWDG then resets)
@@ -409,13 +410,13 @@ Targets: `rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf thumbv7m-no
 **Every image** (what a CI run builds; each command once, from `fw/`):
 
 ```sh
-cargo build --release                                              # SKR Mini E3 V3.0, USB
-KISEKI_EDDY_PROBE=EXP1.4,EXP1.5 cargo build --release                   # SKR with the eddy probe bus
-KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 cargo build --release                   # the user's Ender 3 (100 kHz, internal pull-ups set at run time)
+cargo build --release                                              # SKR Mini E3 V3.0, USB (no I2C or SPI bus)
+KISEKI_I2C_BUS=EXP1.4,EXP1.5 cargo build --release                   # SKR with the eddy probe bus
+KISEKI_I2C_BUS=EXP1.8,EXP1.6 cargo build --release                   # the user's Ender 3 (100 kHz, internal pull-ups set at run time)
 DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small                      # EBB36, CAN
 DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small      # EBB36, USB
-DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_EDDY_PROBE=I2C.3,I2C.4 cargo build-small   # EBB36, CAN, eddy probe
-DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_ACCELEROMETER=ADXL345 cargo build-small    # EBB36, CAN, on-board ADXL345
+DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_I2C_BUS=I2C.3,I2C.4 cargo build-small   # EBB36, CAN, eddy probe
+DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=ADXL345 cargo build-small    # EBB36, CAN, on-board ADXL345
 KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7                  # Octopus H723, USB
 KISEKI_BOARD=btt-manta-m8p-v2.0 cargo build-h7                     # Manta M8P V2.0, USB (thermistors on ADC1)
 KISEKI_BOARD=sovol-zero-main cargo build-h750                      # Sovol Zero main board (STM32H750), USB
@@ -460,7 +461,7 @@ Both `build.rs` files read every option through `kiseki_board::build_options::Bu
 * the `KISEKI_*` variables above (the development path, unchanged), or
 * `KISEKI_BUILD_OPTIONS=<absolute path>` naming an options file: KDL, one
   node per option, the node name the variable's name in lower case with `-`
-  (`KISEKI_EDDY_PROBE` is `eddy-probe`), one string or integer
+  (`KISEKI_I2C_BUS` is `i2c-bus`), one string or integer
   argument. The values are the strings the variables carry:
 
   ```kdl
@@ -586,7 +587,14 @@ the tool only with every variable `cargo build-fw ... --print` shows
 (`KISEKI_LOG` and `DEFMT_LOG` among them). Since the ksk-b7tb fix round
 a direct build hashes its resolved `log` (on or off by default), so
 `KISEKI_LOG` need not be given for the default. Only the EBB36 CAN and
-H723 rows were re-measured; the other rows are the slice 2 result:
+H723 rows were re-measured; the other rows are the slice 2 result.
+
+The table is history (slice 2, and 2026-12-05 for the re-measured rows),
+with the commands of then. `--eddy-probe*`, `--link` and
+`KISEKI_EDDY_PROBE` are refused now. Since 2026-12-08 (ksk-kery) the I2C
+bus is `KISEKI_I2C_BUS`, and the RP2040 row no longer holds: a bare
+`cargo build-rp` has no bus, while `btt-eddy-usb --board` declares
+`LDC-I2C`.
 
 | image | direct command | tool | result |
 |---|---|---|---|
@@ -727,7 +735,7 @@ EBB36 then logging):
 
 **EBB36 margin with the eddy probe, and the accelerometer (2026-12-06,
 ksk-qrcv fix round 1).** `DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2
-KISEKI_EDDY_PROBE=I2C.3,I2C.4 cargo build-small`, `arm-none-eabi-size`
+KISEKI_I2C_BUS=I2C.3,I2C.4 cargo build-small`, `arm-none-eabi-size`
 (text / data / bss, bytes; the budget is 104 448 bytes of text + data):
 
 | image | before ksk-qrcv | ksk-qrcv as reviewed | after its fix round 1 |
@@ -758,11 +766,11 @@ text + data):
 | image | profile | text / data / bss | flash used | app region | used |
 |---|---|---|---|---|---|
 | SKR Mini E3 V3.0 (default, probe on I2C1) | `release` | 138 332 / 16 328 / 21 872 | 154 660 | 504 KiB | 30 % |
-| SKR, `KISEKI_EDDY_PROBE=EXP1.4,EXP1.5` | `release` | 138 296 / 16 328 / 21 872 | 154 624 | 504 KiB | 30 % |
+| SKR, `KISEKI_I2C_BUS=EXP1.4,EXP1.5` | `release` | 138 296 / 16 328 / 21 872 | 154 624 | 504 KiB | 30 % |
 | EBB36 CAN | `release-small` | 95 996 / 272 / 18 560 | 96 268 | 120 KiB | 78 % |
-| EBB36 CAN, `KISEKI_EDDY_PROBE=I2C.3,I2C.4` | `release-small` | 107 356 / 272 / 19 104 | 107 628 | 120 KiB | 88 % |
+| EBB36 CAN, `KISEKI_I2C_BUS=I2C.3,I2C.4` | `release-small` | 107 356 / 272 / 19 104 | 107 628 | 120 KiB | 88 % |
 | EBB36 USB | `release-small` | 94 300 / 184 / 17 464 | 94 484 | 120 KiB | 77 % |
-| EBB36 USB, `KISEKI_EDDY_PROBE=I2C.3,I2C.4` | `release-small` | 105 840 / 184 / 18 008 | 106 024 | 120 KiB | 86 % |
+| EBB36 USB, `KISEKI_I2C_BUS=I2C.3,I2C.4` | `release-small` | 105 840 / 184 / 18 008 | 106 024 | 120 KiB | 86 % |
 | Octopus H723 | `release` | 131 292 / 29 780 / 34 944 | 161 072 | 384 KiB | 41 % |
 
 Before (2026-11-28, all at level 2): SKR 157 732, EBB36 CAN 119 580
@@ -929,10 +937,10 @@ feature (hardware test only) floods the log to show the drop report.
 
 Earlier figures (opt-level `"s"`): eddy probe driver (2026-11-27, `llvm-size`): SKR default (probe on I2C1)
 text 93032, data 12032, bss 17244 (was 81340 / 12032 / 16720 before the
-driver; `KISEKI_EDDY_PROBE=EXP1.4,EXP1.5` 92952 / 12032 / 17244, `off` 81436 /
+driver; `KISEKI_I2C_BUS=EXP1.4,EXP1.5` 92952 / 12032 / 17244, `off` 81436 /
 12032 / 16728); EBB36 CAN 82552 / 4040 / 9668 (was 82420 / 4040 / 9660),
 EBB36 USB 80636 / 3952 / 8556 (was 80484 / 3952 / 8548), EBB36 CAN with
-`KISEKI_EDDY_PROBE=I2C.3,I2C.4` 93616 / 4040 / 10180. The driver costs about
+`KISEKI_I2C_BUS=I2C.3,I2C.4` 93616 / 4040 / 10180. The driver costs about
 11.6 KiB flash and 0.5 KiB RAM.
 Thermal (heaters, PWM outputs, ADC) with the motion queue depth 64
 (2026-11-27, `motion` on thermal `main`): text 77572, data 11832, bss 16456
@@ -1283,7 +1291,7 @@ the 144 KiB is the stack):
 |---|---|---|---|---|---|
 | SKR (release) | flash | 141 512 / 16 488 / 22 336 | 0 | 158 000 (30.6 %) | 38 824 / 108 624 |
 | SKR (release) | SRAM | 142 296 / 16 488 / 22 336 | 12 924 | 158 784 (30.8 %) | 51 748 / 95 700 |
-| SKR + probe (`KISEKI_EDDY_PROBE=EXP1.4,EXP1.5`) | flash | 141 536 / 16 488 / 22 336 | 0 | 158 024 (30.6 %) | 38 824 / 108 624 |
+| SKR + probe (`KISEKI_I2C_BUS=EXP1.4,EXP1.5`) | flash | 141 536 / 16 488 / 22 336 | 0 | 158 024 (30.6 %) | 38 824 / 108 624 |
 | SKR + probe | SRAM | 142 304 / 16 488 / 22 336 | 12 924 | 158 792 (30.8 %) | 51 748 / 95 700 |
 | EBB36 CAN (`build-small`) | flash | 100 324 / 272 / 19 080 | 0 | 100 596 (81.9 %) | 19 352 / 128 096 |
 | EBB36 CAN | SRAM | 100 980 / 272 / 19 080 | 8 408 | 101 252 (82.4 %) | 27 760 / 119 688 |
@@ -1640,14 +1648,22 @@ default and is back at 85 %: the timed image is 93 652 bytes).
 Design and register facts: `docs/eddy-probe.md`. **Not run on hardware**
 (hardware tests 90 to 105).
 
-The probe bus is chosen at build time with `KISEKI_EDDY_PROBE`:
+The probe bus is the image's I2C bus, `KISEKI_I2C_BUS` (options file:
+`i2c-bus`). The image opens an I2C bus only with the option, and `cargo
+build-fw` sets it only from a printer config's `i2c-bus` declaration on the
+device (user decision 2026-12-08); a declared bus no probe uses is built in
+all the same. The option was `KISEKI_EDDY_PROBE` until 2026-12-08 (now
+refused with this name); unset no longer means the board's first `i2c-bus`.
 
-| `KISEKI_EDDY_PROBE` | bus |
+| `KISEKI_I2C_BUS` | bus |
 |---|---|
-| unset | the board's first `i2c-bus` (SKR: I2C1 on PB6/PB7, the EEPROM pads; EBB36: none, so no probe) |
-| `off` | no probe (`eddy_probe_count` 0; the probe cfg, stream and stats endpoints are compiled out and answered as an unknown key, `UnknownKey`) |
-| `<name>` | the board's `i2c-bus` of that name |
-| `<scl>,<sda>` | header pins (`EXP1.4,EXP1.5`) or `@PB8,@PB9`; must be free and have a hardware I2C function (build error otherwise) |
+| unset or `off` | no bus, no probe (`eddy_probe_count` 0; the probe cfg, stream and stats endpoints are compiled out and answered as an unknown key, `UnknownKey`); no I2C block clocked, no pin taken |
+| `<name>` | the board's `i2c-bus` of that name (`cargo build-fw`: `i2c-bus "x" from="<device>:<name>"`) |
+| `<scl>,<sda>` | header pins (`EXP1.4,EXP1.5`) or `@PB8,@PB9`; must be free and have a hardware I2C function (build error otherwise); `cargo build-fw` writes the MCU pins (`@PB8,@PB9`) of `i2c-bus "x" scl= sda=` |
+
+The RP2040 image (Eddy USB) takes a board bus by name only
+(`KISEKI_I2C_BUS=LDC-I2C`); without it, it has no probe either. STM32H7:
+refused (bean ksk-19g5).
 
 The printer config names the bus too (`i2c-bus "probe" scl=... sda=...` or
 `from=` a board bus, used by `eddy-probe "eddy" bus="probe"`); the host sends it with the probe configuration and the firmware
@@ -1674,7 +1690,7 @@ pull-ups off. `docs/eddy-probe.md` "Firmware".
 ### Wiring on the SKR Mini E3 V3.0
 
 ```sh
-(cd fw && KISEKI_EDDY_PROBE=EXP1.4,EXP1.5 cargo build --release)
+(cd fw && KISEKI_I2C_BUS=EXP1.4,EXP1.5 cargo build --release)
 ```
 
 | coil board | SKR Mini E3 V3.0 | note |
@@ -1685,12 +1701,12 @@ pull-ups off. `docs/eddy-probe.md` "Firmware".
 | VCC | SPI1 pin 7 (3.3 V) | EXP1 pin 1 is **5 V**: only for a coil board with its own regulator. A bare LDC1612 needs 2.7 to 3.6 V (SNOSCY9A §6.3). VERIFY the coil board |
 
 Alternative: EXP1 pin 8 (PA9, SCL) and pin 6 (PA10, SDA), also I2C1 at
-AF6 (`KISEKI_EDDY_PROBE=EXP1.8,EXP1.6`; DS13560 Rev 6 Table 13, p. 56; the
+AF6 (`KISEKI_I2C_BUS=EXP1.8,EXP1.6`; DS13560 Rev 6 Table 13, p. 56; the
 image uses no USART1, whose TX/RX these pins also carry). **The user's
 Ender 3 uses this** (user-stated 2026-12-01): a BTT Eddy coil board with
 its own 3.3 V regulator fed from EXP1 pin 1 (5 V), GND pin 2, address
 0x2A, own 12 MHz oscillator, and no pull-ups (none can be added), built
-with `KISEKI_EDDY_PROBE=EXP1.8,EXP1.6` (100 kHz and internal pull-ups from the config's `i2c-bus`); its config was removed 2026-12-03 (the printer now uses the Eddy USB, `configs/printers/ender3-skr-mini-eddy.kdl`). Either uses the display header: no Ender
+with `KISEKI_I2C_BUS=EXP1.8,EXP1.6` (100 kHz and internal pull-ups from the config's `i2c-bus`); its config was removed 2026-12-03 (the printer now uses the Eddy USB, `configs/printers/ender3-skr-mini-eddy.kdl`). Either uses the display header: no Ender
 display at the same time. Not PB6/PB7: no header has them; they carry the
 on-board AT24C32 EEPROM (0x50, never used by this firmware) with 4.7 kOhm
 pull-ups R75/R76 to 3.3 V ([SCH], board file).
@@ -1711,7 +1727,7 @@ coil board's ADDR pin picks 0x2A (low) or 0x2B (high).
 
 The board file has a 4-pin `I2C` header (PB3 SCL, PB4 SDA, 5 V, GND)
 but no `i2c-bus`: default EBB36 images have no probe.
-`KISEKI_EDDY_PROBE=I2C.3,I2C.4` builds one (I2C2, AF8); the toolhead-probe
+`KISEKI_I2C_BUS=I2C.3,I2C.4` builds one (I2C2, AF8); the toolhead-probe
 flow over CAN is bean ksk-b255.
 
 ## Driver SPI bus (TMC5160) -- not run on hardware
@@ -1728,8 +1744,11 @@ configures or takes the pins of the bus: no socket takes SPI modules
 (`kiseki/driver/attach` with `Tmc5160` is `NoBus`), and soldered SPI
 drivers are left unused (parked, with a build warning; a printer config
 with a TMC5160 and no declared bus is refused at load, so only a direct
-`fw/` build gets there). With it, it must be the bus the board's SPI
-drivers are on. While the bus runs, the chip selects of soldered SPI
+`fw/` build gets there). The option may also name any other board
+`spi-bus`: the image then has no driver SPI bus, and unless the
+accelerometer is on it (below) only opens it (`src/spi_open.rs`: clocked,
+configured, pins taken, no transfer, no chip select; user decision
+2026-12-08). The pin form is only the driver bus's wires. While the bus runs, the chip selects of soldered SPI
 drivers the image leaves unused are held high (`driver_spi_parked_cs!`).
 `cargo build-fw <board> --board` declares nothing, so a board-mode image
 has no bus; `--config-node 'spi-bus "drivers" from="main:MOT-SPI"'` builds
@@ -1744,7 +1763,7 @@ it in. `src/driver_spi.rs`:
   at most 1 MHz and start-up checks it again) or bit-banged (`spi-bus { gpio ... }`;
   `kiseki_fw_support::soft_spi::SoftSpi`, mode 3, half period at least
   500 ns by a core-clock cycle wait, so at most 1 MHz); a hardware bus's
-  pins are checked against the chip's SPI pin sets (G0B1, H723 SPI1);
+  pins are checked against the chip's SPI pin sets (G0B1, H723 SPI1 and SPI3);
 - a job is two 40-bit datagrams with the chip select low for each (at
   least 500 ns before the first clock edge) and high at least 1 us after (`soft_spi::datagrams`, `kiseki_fw_core::tmc_spi`),
   in thread mode from the driver task, never from the motion interrupt,
@@ -1767,14 +1786,20 @@ SPI drivers. Hardware tests 329 to 332, and 341 for the Sovol Zero.
 ## Accelerometer (ADXL345, `KISEKI_ACCELEROMETER`) -- not run on hardware
 
 Resonance measurement slice 5 (`docs/resonance-measurement-proposal.md`,
-section 14). `KISEKI_ACCELEROMETER=<board accelerometer resource>` (options
-file: `accelerometer "<name>"`) builds the ADXL345 task and its SPI bus into
-the image; `cargo build-fw` sets it for the device a printer config's
-`accelerometer` node is on, and for no other device (user decision 5). The
+section 14). `KISEKI_ACCELEROMETER=<board resource>` (EBB36: `ADXL345`)
+builds the ADXL345 task into the image; its bus must be opened too,
+`KISEKI_SPI_BUS=<the resource's board spi-bus>` (EBB36: `SPI2`), else the
+build fails. `cargo build-fw` sets the first from the printer config's
+`accelerometer` node (the resource only) and the second from its `spi-bus`
+declaration; the bus alone builds no task (user decision 2026-12-08).
+One SPI bus per image: a bus carrying both
+the board's SPI drivers and an accelerometer is refused, and an image with
+the accelerometer's bus has no driver SPI bus (bean ksk-lcxp). The pin form
+on the accelerometer's wires is refused (hardware SPI with DMA). The
 resource must be an `accelerometer kind="adxl345"` on a board `spi-bus`
 whose SCK, MISO and MOSI a STM32G0B1 SPI serves
 (`kiseki_fw_support::tables::STM32G0B1_SPI`, from DS13560 Rev 6 Tables 13 to
-18). STM32G0 only: an H723 or RP2040 build refuses the option (no sensor is
+18). STM32G0 only: `cargo build-fw` refuses an accelerometer on an H723 or RP2040 device, and the RP2040 build refuses any `KISEKI_SPI_BUS` (no sensor is
 fitted to such a board; slice 7). Without the option nothing of it is
 built, and the accelerometer endpoints answer as unknown keys: the EBB36
 CAN, USB and eddy-probe images and the RP2040 image are byte for byte those
@@ -1795,7 +1820,7 @@ of `main.rs`.
 
   | channel | user | image |
   |---|---|---|
-  | DMA1 CH1, CH2 | eddy probe I2C (TX, RX), embassy | `KISEKI_EDDY_PROBE` |
+  | DMA1 CH1, CH2 | eddy probe I2C (TX, RX), embassy | `KISEKI_I2C_BUS` |
   | DMA1 CH3 | addressable LED chain (timer-paced, own code) | `neopixel` |
   | DMA1 CH4, CH5 | accelerometer SPI (TX, RX), embassy; interrupt vector `DMA1_CH4_7_DMA2_CH1_5_DMAMUX1_OVR` (shared, at the HAL level like every driver line) | `KISEKI_ACCELEROMETER` |
 
@@ -1839,7 +1864,7 @@ of `main.rs`.
   = 116 736 bytes of text + data; both columns built in the same directory,
   another checkout path moves them by tens of bytes, ksk-05n5):
 
-  | image | without | with `KISEKI_ACCELEROMETER=ADXL345` | flash cost | left of 116 736 |
+  | image | without | with `KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=ADXL345` | flash cost | left of 116 736 |
   |---|---|---|---|---|
   | EBB36 CAN | 88 572 / 168 / 13 232 | 99 516 / 168 / 14 160 | +10 944 | 17 052 |
   | EBB36 USB | 85 652 / 80 / 12 128 | 97 300 / 80 / 13 056 | +11 648 | 19 356 |
@@ -2104,9 +2129,14 @@ KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1
 Design, board facts and latency: `docs/rp2040.md`. Build from `fw/`:
 
 ```sh
-cargo build-rp            # KISEKI_BOARD defaults to btt-eddy-usb
-cargo clippy-rp
+KISEKI_I2C_BUS=LDC-I2C cargo build-rp    # KISEKI_BOARD defaults to btt-eddy-usb
+KISEKI_I2C_BUS=LDC-I2C cargo clippy-rp
 ```
+
+Without `KISEKI_I2C_BUS` the image has no I2C bus and **no probe** (its
+probe endpoints answer `UnknownKey`): do not flash such an image onto an
+Eddy USB. `cargo build-fw btt-eddy-usb --board` (from the repository root)
+sets the option itself.
 
 Toolchain: stable Rust with the `thumbv6m-none-eabi` target (the same as
 the G0). Flash budget 512 KiB (user decision 2026-12-01; the link fails
@@ -2127,7 +2157,7 @@ no other tool; it checks the file it wrote: magics, RP2040 family id
 0xe48bff56, block numbering, first block at 0x1000_0000) and copy:
 
 ```sh
-# from the repository root, after `cargo build-rp` in fw/
+# from the repository root, after `KISEKI_I2C_BUS=LDC-I2C cargo build-rp` in fw/
 cargo run -q -p kiseki-uf2 -- fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp kiseki-eddy.uf2
 cp kiseki-eddy.uf2 /media/$USER/RPI-RP2/
 ```

@@ -360,7 +360,7 @@ software PWM. Heaters always use software PWM.
 ### Z tilt, probing and bed mesh
 
 ```kdl
-probing { speed 100; lift 2.5; samples 2; sample-tolerance 0.01; }
+probing { speed 100; lift 5; samples 2; sample-tolerance 0.01; }
 bed-mesh { min 20 20; max 215 215; count 5 5; max-range 1; fade-start 1; fade-end 10; }
 ```
 
@@ -375,7 +375,7 @@ probe and the default `calibrate { height 5 }`, `scan-height` must lie in
 checks the range for its own reach: the bed mesh and Z tilt when the
 config loads and again when they run, `probe-at` only when it runs,
 before moving. The example above is for a switch probe; with
-the eddy probe write `scan-height 2.5` instead of `lift 2.5`. `bed-mesh`
+the eddy probe write `scan-height 2.5` instead of `lift 5`. `bed-mesh`
 defines the grid and the fade heights. `z-tilt` lists the pivot of each Z
 motor and the probe points; `trident-manta-ebb36.kdl` has an example.
 
@@ -489,7 +489,9 @@ axis "z" {
     ...
 }
 
-eddy-probe "probe" from="eddy:LDC" {
+i2c-bus "ldc-i2c" from="eddy:LDC-I2C"   // the probe's bus: declared, so the eddy device opens it
+
+eddy-probe "probe" from="eddy:LDC" bus="ldc-i2c" {
     fin-divider 2           // coil near 3.1 MHz, above f_REF / 4 at divider 1
     fref-divider 1          // f_REF 12 MHz
     drive-current 15
@@ -503,13 +505,14 @@ temperature-sensor "coil" sensor="eddy:TH0" { sensor-type "ntc-100k-3950"; }
 ```
 
 The board file already declares the probe (`LDC`) and its I2C bus
-(`LDC-I2C`). `from="eddy:LDC"` takes those settings, and any child node
-you write replaces the board's value. `from=` cannot be combined with
-`bus=`. To change the bus speed or pull-ups, override the bus the same
-way:
+(`LDC-I2C`). `from="eddy:LDC"` takes the probe's settings, and any child
+node you write replaces the board's value. The bus must still be declared
+and named with `bus=`: the device opens only a bus the config declares. To
+change the bus speed or pull-ups, put them on that same `i2c-bus` node (do
+not add a second one):
 
 ```kdl
-i2c-bus "ldc" from="eddy:LDC-I2C" { speed-khz 100; internal-pull-ups #true; }
+i2c-bus "ldc-i2c" from="eddy:LDC-I2C" { speed-khz 100; internal-pull-ups #true; }
 ```
 
 **Keep both dividers as shown.** With this board's 12 MHz clock and a coil
