@@ -165,8 +165,8 @@ fn chip_features_per_crate_and_fits() {
 // ------------------------------------------------------------------ keys
 
 #[test]
-fn keys_are_the_30_variables() {
-    assert_eq!(OptionKey::ALL.len(), 30);
+fn keys_are_the_31_variables() {
+    assert_eq!(OptionKey::ALL.len(), 31);
     let bench = OptionKey::ALL.iter().filter(|k| k.is_bench()).count();
     assert_eq!(
         bench, 8,
@@ -437,8 +437,8 @@ fn rerun_lines_watch_every_variable_and_the_file() {
     let env = BuildOptions::empty().rerun_lines();
     assert_eq!(
         env.len(),
-        36,
-        "30 options + 5 removed + KISEKI_BUILD_OPTIONS"
+        37,
+        "31 options + 5 removed + KISEKI_BUILD_OPTIONS"
     );
     assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_BUILD_OPTIONS".to_string()));
     assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_I2C_BUS".to_string()));
@@ -1174,4 +1174,69 @@ fn socket_modules_in_build_hash() {
     let mut e = BuildOptions::empty();
     e.set(SocketModules, "M1=tmc2209");
     assert_eq!(e.build_hash(7), f.build_hash(7));
+}
+
+// ------------------------------------------------------------------ comm-pin-idle
+
+/// `comm-pin-idle` entries: parse, canonical print (`pull-up` dropped),
+/// bad values.
+#[test]
+fn comm_pin_idle_parse_and_render() {
+    let m =
+        parse_comm_pin_idle(" M2=low , M3 = float,M4=pull-up,M5=untouched,M6=high,M7=pull-down ")
+            .unwrap();
+    assert_eq!(m.len(), 6);
+    assert_eq!(m[1], ("M3".to_string(), CommPinIdle::Float));
+    assert_eq!(
+        render_comm_pin_idle(&m),
+        "M2=low,M3=float,M5=untouched,M6=high,M7=pull-down"
+    );
+    assert_eq!(parse_comm_pin_idle("").unwrap(), vec![]);
+    assert_eq!(
+        render_comm_pin_idle(&parse_comm_pin_idle("M1=pull-up").unwrap()),
+        ""
+    );
+    for s in CommPinIdle::ALL {
+        assert_eq!(CommPinIdle::parse(s.name()), Ok(s));
+    }
+    for (v, want) in [
+        ("M1", "expected `<motor>=<state>`"),
+        ("=low", "no motor"),
+        ("M1=up", "unknown idle state `up`"),
+        ("M1=low,M1=high", "listed twice"),
+    ] {
+        let e = parse_comm_pin_idle(v).unwrap_err();
+        assert!(e.contains(want), "{v}: {e}");
+    }
+}
+
+/// The option enters the build hash; its spelling and the default state
+/// do not.
+#[test]
+fn comm_pin_idle_in_build_hash() {
+    use OptionKey::*;
+    assert!(CommPinIdle.in_build_hash());
+    assert_eq!(CommPinIdle.env_name(), "KISEKI_COMM_PIN_IDLE");
+    assert_eq!(CommPinIdle.file_name(), "comm-pin-idle");
+    let hash = |v: &str| {
+        let mut o = BuildOptions::empty();
+        o.set(CommPinIdle, v);
+        o.build_hash(7)
+    };
+    let none = BuildOptions::empty().build_hash(7);
+    assert_ne!(hash("M2=low"), none);
+    assert_ne!(hash("M2=low"), hash("M2=high"));
+    // the default is the same as no entry
+    assert_eq!(hash("M2=pull-up"), none);
+    assert_eq!(hash(""), none);
+    assert_eq!(hash("M2=low, M3=pull-up"), hash("M2 = low"));
+    assert_eq!(
+        canonical_value(CommPinIdle, "M2=pull-up, M3=float").as_deref(),
+        Some("M3=float")
+    );
+    // a value that does not parse keeps its list form (the build refuses it)
+    assert_eq!(
+        canonical_value(CommPinIdle, " M1=up , M2 ").as_deref(),
+        Some("M1=up,M2")
+    );
 }

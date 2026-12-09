@@ -412,6 +412,14 @@ pub struct Driver {
     /// out of the hash when absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comm_address: Option<u8>,
+    /// Value in ohms of a pull-up resistor the board puts on the comm line
+    /// (`comm-pin "<pin>" pull-up-ohm=`), on the MCU side of any level
+    /// shifter. It decides what an idle state can do (a strong pull-up
+    /// beats the MCU's pull-down, and driving the line low sinks current
+    /// through it). Not in the board hash: it adds no pin, only a fact the
+    /// idle-state checks read, so boards keep their hashes.
+    #[serde(skip)]
+    pub comm_pull_up_ohm: Option<u32>,
     /// SPI bus (`spi-bus "<bus>" cs=`): a soldered SPI driver's bus and
     /// chip select, or a socket's SPI bus for SPI modules (no `cs=`: the
     /// socket's `comm-pin` is the module's chip select). Left out of the

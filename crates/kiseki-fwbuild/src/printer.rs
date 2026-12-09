@@ -224,6 +224,12 @@ pub fn check_stm32(d: &DeviceConfig, derived: &Derived) -> Result<(), String> {
         None => (Vec::new(), "the board's drivers"),
     };
     tables::driver_table(&d.board, &mut res, &modules, fam).map_err(|e| err(modules_from, e))?;
+    // The comm pins of module-less sockets (`comm-pin-idle`); the warnings
+    // are the build script's to print.
+    if let Some((_, v, from)) = get(OptionKey::CommPinIdle) {
+        let idle = kiseki_board::build_options::parse_comm_pin_idle(v).map_err(|e| err(from, e))?;
+        tables::comm_pin_idle(&d.board, &mut res, &idle, spec).map_err(|e| err(from, e))?;
+    }
     if let Some((_, _, from)) = spi {
         tables::spi_bus_open(&d.board, &mut res, spec, accel.is_some(), fam)
             .map_err(|e| err(from, e))?;

@@ -539,6 +539,11 @@ pub struct FirmwareConfig {
     /// (a printer config names them on each stepper's `driver` line; user
     /// decision 2026-12-08, `docs/driver-table-proposal.md` section 2.2).
     pub socket_modules: Option<Setting<Vec<String>>>,
+    /// `comm-pin-idle "<socket>=<state>" ...`: the state of the comm pin of
+    /// a socket no module uses (`pull-up` default, `pull-down`, `float`,
+    /// `untouched`, `low`, `high`; `docs/driver-table-proposal.md`
+    /// section 2.4).
+    pub comm_pin_idle: Option<Setting<Vec<String>>>,
     /// `hardware-pwm #true|#false`: hardware PWM where a PWM output's pin
     /// has a timer channel (`#false`: every PWM output on software PWM).
     pub hardware_pwm: Option<Setting<bool>>,
@@ -560,6 +565,7 @@ impl FirmwareConfig {
             && self.spare_pins.is_none()
             && self.unused_motors.is_none()
             && self.socket_modules.is_none()
+            && self.comm_pin_idle.is_none()
             && self.hardware_pwm.is_none()
             && self.log.is_none()
     }
@@ -1966,6 +1972,14 @@ fn build_firmware(
         }
     }
     socket_modules.sort_by_key(|m| (m.device, m.motor));
+    for (di, d) in devices.iter().enumerate() {
+        let with: Vec<u8> = socket_modules
+            .iter()
+            .filter(|m| m.device == di)
+            .map(|m| m.motor)
+            .collect();
+        check_comm_pin_idle(&mut e, d, &with);
+    }
     if e.0.is_empty() {
         Ok(FirmwareView {
             file: path.to_path_buf(),
@@ -2077,6 +2091,133 @@ fn board_mode_modules(
             origin: sm.origin.clone(),
         });
     }
+}
+
+/// `firmware { comm-pin-idle "M2=low" ... }` of device `di` (the full
+/// load's and the firmware view's one check, `docs/driver-table-proposal.md`
+/// section 2.4): each entry names a board socket with a comm pin that no
+/// module of the table uses (`with_module`: the motor indices that have
+/// one), with a known state, each socket once. What needs the image (the
+/// SPI bus it opens, a pin another feature claims) is `cargo build-fw`'s
+/// and the full load's claim. Returns the entries that passed: (socket
+/// name, comm pin).
+fn check_comm_pin_idle(
+    e: &mut Errs,
+    d: &DeviceConfig,
+    with_module: &[u8],
+) -> Vec<(String, String, Origin)> {
+    use kiseki_board::build_options::parse_comm_pin_idle;
+    let Some(ci) = &d.firmware.comm_pin_idle else {
+        return Vec::new();
+    };
+    let board = &d.board;
+    let sockets: Vec<&str> = board
+        .steppers()
+        .filter(|(_, s)| {
+            s.driver
+                .as_ref()
+                .is_some_and(|d| d.kind == DriverKind::Socket && d.comm_pin.is_some())
+        })
+        .map(|(r, _)| r.name.as_str())
+        .collect();
+    let mut out: Vec<(String, String, Origin)> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for entry in &ci.value {
+        let (motor, state) = match parse_comm_pin_idle(entry).map(|mut v| v.pop()) {
+            Ok(Some(x)) => x,
+            Ok(None) => {
+                e.at(
+                    &ci.origin,
+                    "`comm-pin-idle`: an empty entry (expected `<socket>=<state>`)",
+                    None,
+                );
+                continue;
+            }
+            Err(why) => {
+                e.at(&ci.origin, format!("`comm-pin-idle`: {why}"), None);
+                continue;
+            }
+        };
+        let (Some(index), Some(ResourceKind::Stepper(bs))) = (
+            board.motor_index(&motor),
+            board.resource(&motor).map(|r| &r.kind),
+        ) else {
+            e.at(
+                &ci.origin,
+                format!(
+                    "`comm-pin-idle`: board {} has no stepper `{motor}`",
+                    board.id
+                ),
+                Some(format!(
+                    "{}sockets with a comm pin on this board: {}",
+                    kiseki_kdl::did_you_mean(&motor, sockets.iter().copied()),
+                    if sockets.is_empty() {
+                        "none".to_string()
+                    } else {
+                        sockets.join(", ")
+                    }
+                )),
+            );
+            continue;
+        };
+        let why = match bs.driver.as_ref() {
+            Some(drv) if drv.kind != DriverKind::Socket => Some(
+                "has a soldered driver (a soldered driver's line is not a socket: an unused one stays pulled up)",
+            ),
+            None => Some("has no driver socket"),
+            Some(drv) if drv.comm_pin.is_none() => {
+                Some("is a socket without a line (`comm-pin`) on this board")
+            }
+            Some(_) if with_module.contains(&index) => Some(
+                "has a register-bus module (`driver` on a stepper, or `socket-modules`): its line is that driver's",
+            ),
+            Some(_) => None,
+        };
+        if let Some(why) = why {
+            e.at(
+                &ci.origin,
+                format!("`comm-pin-idle`: `{entry}`: board stepper `{motor}` {why}"),
+                None,
+            );
+            continue;
+        }
+        if seen.contains(&motor) {
+            e.at(
+                &ci.origin,
+                format!("`comm-pin-idle`: socket `{motor}` is named twice"),
+                None,
+            );
+            continue;
+        }
+        if let Some(ohm) = bs.driver.as_ref().and_then(|d| d.comm_pull_up_ohm)
+            && matches!(
+                state,
+                kiseki_board::build_options::CommPinIdle::Low
+                    | kiseki_board::build_options::CommPinIdle::PullDown
+            )
+        {
+            e.at(
+                &ci.origin,
+                format!(
+                    "`comm-pin-idle`: `{entry}`: board {} puts a {ohm} ohm pull-up on socket `{motor}`'s line (`pull-up-ohm` in {}): `low` would sink about the line's pull-up current for the life of the image and `pull-down` is overpowered by it",
+                    board.id,
+                    d.board_file.display()
+                ),
+                Some("on this board only `pull-up` and `high` change anything (`pull-down`, `float` and `untouched` read high)".into()),
+            );
+            continue;
+        }
+        seen.push(motor.clone());
+        if let Some(pin) = bs
+            .driver
+            .as_ref()
+            .and_then(|d| d.comm_pin.as_ref())
+            .map(|p| p.as_str().to_string())
+        {
+            out.push((motor, pin, ci.origin.clone()));
+        }
+    }
+    out
 }
 
 // ------------------------------------------------------------------ build + validate
@@ -3220,6 +3361,30 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             .map(|s| (s.motor.device, s.motor.index, s.name.as_str()))
             .collect::<Vec<_>>(),
     );
+    // `comm-pin-idle`: the idle state of module-less sockets' comm pins;
+    // the pin is the entry's, so another user of it is an error.
+    for (di, d) in devices.iter().enumerate() {
+        let with: Vec<u8> = steppers
+            .iter()
+            .filter(|s| s.motor.device == di)
+            .filter(|s| {
+                matches!(
+                    d.board.resource(&s.motor.name).map(|r| &r.kind),
+                    Some(ResourceKind::Stepper(bs)) if socket_tmc(s.module.as_ref(), bs).is_some()
+                )
+            })
+            .map(|s| s.motor.index)
+            .collect();
+        for (socket, pin, origin) in check_comm_pin_idle(&mut e, d, &with) {
+            claim(
+                &mut e,
+                &origin,
+                di,
+                &pin,
+                format!("`comm-pin-idle` on socket `{socket}`"),
+            );
+        }
+    }
 
     // Axes.
     let mut axes: [Option<AxisConfig>; 3] = [None, None, None];

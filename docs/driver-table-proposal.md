@@ -172,10 +172,14 @@ device "main" board="btt-manta-m8p-v2.0" {
   that socket has no table entry (no `tmc2209`/`tmc5160` module on a
   stepper using it: its pin is then the driver's); unknown value,
   duplicate socket; the comm pin claimed by anything else in the config is
-  an error (two owners). `low` on a socket whose board names the SPI bus
+  an error (two owners). `low` (and `pull-down`, which asserts the chip select too) on a socket whose board names the SPI bus
   this image opens is refused: a fitted SPI module would be selected and
   answer every datagram on the bus. `float` and `untouched` there give a
   build warning (a fitted SPI module's CSN has no pull of its own).
+  Fix round 2026-12-09: a board file's pull-up on the comm line
+  (`comm-pin ... pull-up-ohm=`, the Manta's 470 ohm) makes `low` and
+  `pull-down` errors (see "As built: slice 2b"). `low`/`high` on a socket
+  whose module is fitted but not configured reach that module (config.md).
 - **Soldered line drivers** (`driver "tmc2209" { comm-pin address= }`) are
   not sockets: a used one is in the table, an inert one keeps `pull-up`
   (refused in `comm-pin-idle`).
@@ -576,3 +580,69 @@ G0 UART + SPI mix got a fixture image as a test config in slice 2.)
   (Manta: a TMC2209 line and a TMC5160 module in one image, the chip select
   high from boot, module-less comm pins pulled up); notes on 122, 329,
   330, 339, 341 and 346.
+
+## As built: slice 2b (ksk-d7w0)
+
+- **Option.** `OptionKey::CommPinIdle` (`comm-pin-idle`,
+  `KISEKI_COMM_PIN_IDLE`) in `kiseki-board` `build_options.rs`, in the build
+  hash; `CommPinIdle` (`pull-up`, `pull-down`, `float`, `untouched`, `low`,
+  `high`), `parse_comm_pin_idle` and `render_comm_pin_idle` there too. The
+  hash takes the parsed value re-rendered with the `pull-up` entries
+  dropped (`canonical_value`), so spelling the default, spaces or `M2 =
+  low` leave the hash alone; a value that does not parse keeps its list
+  form and is refused by the build. No repo config sets it: no build hash
+  of the repo's printers or test configs changed.
+- **Config.** `firmware { comm-pin-idle "M2=low" "M6=float" }`
+  (`FirmwareConfig::comm_pin_idle`, a name list like `unused-motors`),
+  accepted in a printer config and in board mode. `check_comm_pin_idle`
+  (`kiseki-config` `lib.rs`), called by the firmware view and the full
+  load, refuses an entry that is malformed, an unknown state, a name that
+  is no board stepper (with the board's sockets), a soldered driver, a
+  stepper with no socket, a socket without a `comm-pin`, a socket with a
+  module in the table (a stepper's `driver` or board mode's
+  `socket-modules`) and a duplicate, each at the key's line. The full
+  load also claims the comm pin like any other pin (`MCU pin ... is used
+  twice`). `derive` sorts the entries into board motor order and sets the
+  option, `pull-up` entries dropped.
+- **Resolver** (`tables::comm_pin_idle`, after `driver_table`; run by
+  build.rs and by `cargo build-fw`'s check): board facts again (the name,
+  a socket with a comm pin and no table entry, board motor order, the pin
+  used once in the build: other socket pins, endstop and header inputs and
+  the opened bus's wires) plus the SPI rule: a socket whose SPI bus has the
+  same wires as the bus the image opens (`bus_option_pins` of the `spi-bus`
+  option: a board bus by name, or the same wires by pins; the
+  accelerometer's bus too) refuses `low` and `pull-down` and warns for
+  `float` and `untouched` (build.rs prints it as `cargo::warning`).
+  `Motor::comm_idle` carries the state.
+- **Pull-up on the line (user decision 2026-12-09; fix round).** The board
+  file can say `comm-pin "PC13" pull-up-ohm=470` (the Manta's 470 ohm to
+  3.3 V per line; not in the board hash). `low` and `pull-down` on such a
+  socket are refused by both loads and the resolver, naming the resistor
+  and the board file: `low` sinks about 13 mA per socket for the life of
+  the image (PC13 is specified for 3 mA) and the resistor overpowers a
+  pull-down; `float` and `untouched` read high too, so only `pull-up` and
+  `high` have an effect there. A TMC2209 fitted where the config names no
+  module is on PDN_UART: `low` enables its standstill current reduction
+  (config.md).
+- **Firmware.** `idle_comm_pins!` takes each entry-less comm pin in its
+  state through `drivers::idle` (pull-up), `idle_pull_down`, `idle_float`,
+  `idle_low` and `idle_high`; an `untouched` pin is left out of the macro
+  (never configured). The UART driver bus's unused pins keep their
+  pull-up. `main.rs` and the rest of `drivers.rs` are unchanged. The
+  simulator models no comm pin levels.
+- **Choices beyond the design.** `pull-down` is refused with `low` on the
+  image's SPI bus (it too asserts a fitted module's chip select); the
+  design named `low` only. The pin-clash check in the firmware view is the
+  full load's claim (the firmware view has no claims); the resolver
+  counts the pin in the build's other users.
+- **Test config** `fw/test-configs/full/manta-comm-pin-idle.kdl` (every
+  state on the Manta, one TMC2209 module, no SPI bus; full set), a
+  `check-fw-config.sh` line for the option and for the SPI refusal.
+- **Tests.** `kiseki-board` `tests_build` (parse, print, hash);
+  `kiseki-config` `tests/firmware.rs` (both modes, the loads'
+  refusals at the line, the default's hash); `kiseki-fwbuild`
+  `tests/tool.rs` (option, hash, the SPI refusal with its source, the
+  warning case, a module on the socket); `kiseki-fw-support` `tables`
+  (`comm_pin_idle_states_and_refusals`: the Manta's rendered macro,
+  refusals, warnings).
+- **Hardware:** hwtest 356.

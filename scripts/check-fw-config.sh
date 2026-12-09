@@ -54,6 +54,24 @@ expect_out 'socket-modules "M2=tmc5160,M5=tmc2209@1"' \
     cargo build-fw btt-manta-m8p-v2.0 --board --config-node 'spi-bus "d" from="main:MOT-SPI"' \
     --config-node 'firmware { socket-modules "M5=tmc2209@1" "M2=tmc5160"; }' --print
 
+# The comm pins of sockets no module uses: board order, the default dropped
+# (the unit tests pin that `pull-up` alone leaves no option).
+expect_out 'comm-pin-idle "M2=high,M6=float"' \
+    cargo build-fw btt-manta-m8p-v2.0 --board \
+    --config-node 'firmware { comm-pin-idle "M6=float" "M2=high" "M3=pull-up"; }' --print
+# `low` on a socket whose SPI bus the image opens (by name and by pins), and
+# on the Manta's 470 ohm pull-up.
+expect_refusal 'chip select asserted' \
+    cargo build-fw btt-octopus-v1.1-h723 --board --config-node 'spi-bus "s" from="main:SPI1"' \
+    --config-node 'firmware { comm-pin-idle "MOTOR3=low"; }' --print
+expect_refusal 'chip select asserted' \
+    cargo build-fw btt-octopus-v1.1-h723 --board \
+    --config-node 'spi-bus "s" sck="main:@PA5" miso="main:@PA6" mosi="main:@PA7"' \
+    --config-node 'firmware { comm-pin-idle "MOTOR3=low"; }' --print
+expect_refusal '470 ohm pull-up' \
+    cargo build-fw btt-manta-m8p-v2.0 --board --config-node 'firmware { comm-pin-idle "M3=low"; }' --print
+bfw fw/test-configs/full/manta-comm-pin-idle.kdl
+
 # The CAN bridge option (no repo config declares a bridge).
 expect_out 'can-bridge "can"' \
     cargo build-fw btt-manta-m8p-v2.0 --board --config-node 'bridge "can" interface="can0"' --print

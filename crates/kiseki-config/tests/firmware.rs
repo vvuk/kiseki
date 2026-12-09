@@ -878,3 +878,102 @@ fn timed_step_output_without_a_driven_motor_is_refused() {
     let v = PrinterConfig::load_firmware(write("timed-one", &[("p.kdl", text)]), &opts()).unwrap();
     assert!(kiseki_config::firmware_options::derive(&v, 0).is_ok());
 }
+
+/// `comm-pin-idle` (driver table slice 2b): board mode and a printer
+/// config give the option in board motor order with the default dropped;
+/// the loaders refuse what they can check, at the key's line; the
+/// default spelled out does not change the build hash.
+#[test]
+fn comm_pin_idle_in_both_modes_and_its_refusals() {
+    use kiseki_board::build_options::OptionKey::CommPinIdle;
+    let layers = |fw: &str| -> Result<FirmwareView, Error> {
+        let base = format!(
+            "format-version 1\ndevice \"main\" board=\"btt-manta-m8p-v2.0\" {{\n    link \"usb\"\n    firmware {{ {fw} }}\n}}\n"
+        );
+        PrinterConfig::load_firmware_layers(
+            root().join("configs/boards/board mode config"),
+            &[(PathBuf::from("board mode config"), base)],
+            &opts(),
+        )
+    };
+    let v =
+        layers(r#"socket-modules "M1=tmc2209"; comm-pin-idle "M6=float" "M2=high" "M4=pull-up""#)
+            .unwrap();
+    assert_eq!(
+        option_of(&v, 0, CommPinIdle).as_deref(),
+        Some("M2=high,M6=float")
+    );
+    let v = layers(r#"comm-pin-idle "M4=pull-up""#).unwrap();
+    assert_eq!(option_of(&v, 0, CommPinIdle), None);
+    let h = |v: &FirmwareView| kiseki_config::firmware_options::expected_build(v, 0).hash;
+    assert_eq!(h(&v), h(&layers("log #true").unwrap()));
+    for (fw, want) in [
+        (r#"comm-pin-idle "M9=low""#, "has no stepper `M9`"),
+        (r#"comm-pin-idle "M2=up""#, "unknown idle state `up`"),
+        (r#"comm-pin-idle "M2=high" "M2=float""#, "named twice"),
+        (r#"comm-pin-idle "M2""#, "expected `<motor>=<state>`"),
+        (
+            r#"socket-modules "M2=tmc2209"; comm-pin-idle "M2=low""#,
+            "has a register-bus module",
+        ),
+        // the Manta's 470 ohm pull-up on every comm line (board file)
+        (r#"comm-pin-idle "M2=low""#, "470 ohm pull-up"),
+        (r#"comm-pin-idle "M2=pull-down""#, "`pull-up-ohm` in"),
+    ] {
+        let e = layers(fw).unwrap_err().to_string();
+        assert!(e.contains(want), "{fw}: {e}");
+    }
+    // a soldered driver is no socket
+    let base = "format-version 1\ndevice \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\"\n    firmware { comm-pin-idle \"X=low\"; }\n}\n";
+    let e = PrinterConfig::load_firmware_layers(
+        root().join("configs/boards/board mode config"),
+        &[(PathBuf::from("board mode config"), base.to_string())],
+        &opts(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("board stepper `X` has a soldered driver"), "{e}");
+
+    // The Trident's Manta: M7 and M8 are unused sockets, M1..M5 hold modules.
+    let text = std::fs::read_to_string(root().join("configs/printers/trident-manta-ebb36.kdl"))
+        .unwrap()
+        .replace(
+            "device \"main\" board=\"btt-manta-m8p-v2.0\" {",
+            "device \"main\" board=\"btt-manta-m8p-v2.0\" {\n    firmware { comm-pin-idle \"M7=high\" \"M6=float\" \"M8=pull-up\"; }",
+        );
+    let p = write("cpi-trident", &[("p.kdl", &text)]);
+    let full = PrinterConfig::load(&p, &opts()).unwrap();
+    let fw = PrinterConfig::load_firmware(&p, &opts()).unwrap();
+    assert_eq!(
+        option_of(&fw, 0, CommPinIdle).as_deref(),
+        Some("M6=float,M7=high")
+    );
+    assert_eq!(
+        kiseki_config::firmware_options::derive(&fw, 0)
+            .unwrap()
+            .options,
+        kiseki_config::firmware_options::derive(&full.firmware_view(), 0)
+            .unwrap()
+            .options
+    );
+    // a socket whose module a stepper uses: refused by both loads, at the line
+    let bad = text.replace("\"M7=high\"", "\"M1=high\"");
+    let line = bad
+        .lines()
+        .position(|l| l.contains("comm-pin-idle"))
+        .unwrap()
+        + 1;
+    let p = write("cpi-trident-bad", &[("p.kdl", &bad)]);
+    for e in [
+        PrinterConfig::load(&p, &opts()).unwrap_err().to_string(),
+        PrinterConfig::load_firmware(&p, &opts())
+            .unwrap_err()
+            .to_string(),
+    ] {
+        assert!(e.contains(&format!("p.kdl:{line}:")), "{e}");
+        assert!(
+            e.contains("board stepper `M1` has a register-bus module"),
+            "{e}"
+        );
+    }
+}

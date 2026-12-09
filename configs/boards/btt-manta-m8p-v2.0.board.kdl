@@ -148,7 +148,7 @@ stepper "M1" connector="M1" {
     dir "PE5"
     enable "PC14" active-low=#true
     driver "socket" {
-        comm-pin "PC13"                      // net M1-CS
+        comm-pin "PC13" pull-up-ohm=470                      // net M1-CS
         spi-bus "MOT-SPI"                    // SPI modules: comm-pin is their CS
         diag "PF4" jumper="M1-DIAG"
     }
@@ -159,7 +159,7 @@ stepper "M2" connector="M2" {
     dir "PE1"
     enable "PE4" active-low=#true
     driver "socket" {
-        comm-pin "PE3"                       // net M2-CS
+        comm-pin "PE3" pull-up-ohm=470                       // net M2-CS
         spi-bus "MOT-SPI"                    // SPI modules: comm-pin is their CS
         diag "PF3" jumper="M2-DIAG"
     }
@@ -173,7 +173,7 @@ stepper "M3" connector="M3A" {
     dir "PB7"
     enable "PE0" active-low=#true
     driver "socket" {
-        comm-pin "PB9"                       // net M3-CS
+        comm-pin "PB9" pull-up-ohm=470                       // net M3-CS
         spi-bus "MOT-SPI"                    // SPI modules: comm-pin is their CS
         diag "PF2" jumper="M3-DIAG"
     }
@@ -184,7 +184,7 @@ stepper "M4" connector="M4" {
     dir "PB3"
     enable "PB6" active-low=#true
     driver "socket" {
-        comm-pin "PB5"                       // net M4-CS
+        comm-pin "PB5" pull-up-ohm=470                       // net M4-CS
         spi-bus "MOT-SPI"                    // SPI modules: comm-pin is their CS
         diag "PF1" jumper="M4-DIAG"
     }
@@ -195,7 +195,7 @@ stepper "M5" connector="M5" {
     dir "PG12"
     enable "PG15" active-low=#true
     driver "socket" {
-        comm-pin "PG14"                      // net M5-CS
+        comm-pin "PG14" pull-up-ohm=470                      // net M5-CS
         spi-bus "MOT-SPI"                    // SPI modules: comm-pin is their CS
         diag "PF0" jumper="M5-DIAG"
     }
@@ -206,7 +206,7 @@ stepper "M6" connector="M6" {
     dir "PD7"
     enable "PG11" active-low=#true
     driver "socket" {
-        comm-pin "PG10"                      // net M6-CS
+        comm-pin "PG10" pull-up-ohm=470                      // net M6-CS
         spi-bus "MOT-SPI"                    // SPI modules: comm-pin is their CS
         diag "PC15" jumper="M6-DIAG"
     }
@@ -217,7 +217,7 @@ stepper "M7" connector="M7" {
     dir "PD3"
     enable "PD6" active-low=#true
     driver "socket" {
-        comm-pin "PD5"                       // net M7-CS
+        comm-pin "PD5" pull-up-ohm=470                       // net M7-CS
         spi-bus "MOT-SPI"                    // SPI modules: comm-pin is their CS
     }
 }
@@ -227,7 +227,7 @@ stepper "M8" connector="M8" {
     dir "PC8"
     enable "PD2" active-low=#true
     driver "socket" {
-        comm-pin "PC6"                       // net M8-CS
+        comm-pin "PC6" pull-up-ohm=470                       // net M8-CS
         spi-bus "MOT-SPI"                    // SPI modules: comm-pin is their CS
     }
 }

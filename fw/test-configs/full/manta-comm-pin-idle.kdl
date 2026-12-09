@@ -1,0 +1,15 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Manta M8P V2.0 with one TMC2209 module and every idle state of the
+// module-less sockets' comm pins that the board's 470 ohm pull-ups leave
+// allowed: `low` and `pull-down` are refused on the Manta (ksk-d7w0). M5
+// `pull-up` is the default and does not reach the build hash.
+test-build board="btt-manta-m8p-v2.0" {
+    clippy
+}
+firmware {
+    socket-modules "M1=tmc2209"
+    comm-pin-idle "M2=high" "M3=float" "M4=untouched" "M5=pull-up" "M6=high"
+}

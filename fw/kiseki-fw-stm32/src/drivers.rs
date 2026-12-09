@@ -56,6 +56,40 @@ pub fn idle(pin: Peri<'static, impl Pin>) -> Flex<'static> {
     f
 }
 
+/// A comm pin at rest: input with pull-down (`comm-pin-idle`).
+#[allow(dead_code)] // only a config's `comm-pin-idle` names it
+pub fn idle_pull_down(pin: Peri<'static, impl Pin>) -> Flex<'static> {
+    let mut f = Flex::new(pin);
+    f.set_as_input(Pull::Down);
+    f
+}
+
+/// A comm pin at rest: input, no pull (`comm-pin-idle`).
+#[allow(dead_code)] // only a config's `comm-pin-idle` names it
+pub fn idle_float(pin: Peri<'static, impl Pin>) -> Flex<'static> {
+    let mut f = Flex::new(pin);
+    f.set_as_input(Pull::None);
+    f
+}
+
+/// A comm pin at rest: push-pull output, low (`comm-pin-idle`).
+#[allow(dead_code)] // only a config's `comm-pin-idle` names it
+pub fn idle_low(pin: Peri<'static, impl Pin>) -> Flex<'static> {
+    let mut f = Flex::new(pin);
+    f.set_low();
+    f.set_as_output(Speed::Medium);
+    f
+}
+
+/// A comm pin at rest: push-pull output, high (`comm-pin-idle`).
+#[allow(dead_code)] // only a config's `comm-pin-idle` names it
+pub fn idle_high(pin: Peri<'static, impl Pin>) -> Flex<'static> {
+    let mut f = Flex::new(pin);
+    f.set_high();
+    f.set_as_output(Speed::Medium);
+    f
+}
+
 /// A driver's own single-wire line and its (port, pin), port A = 0 (the
 /// line's DMA addresses its port's BSRR and IDR).
 #[cfg(driver_lines)]

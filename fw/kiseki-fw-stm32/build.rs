@@ -1159,6 +1159,23 @@ fn main() {
     .unwrap_or_else(|e| fail(format!("`socket-modules`: {e}")));
     kiseki_fw_support::tables::driver_table(&board, &mut res, &modules, family)
         .unwrap_or_else(|e| fail(format!("driver table: board {}: {e}", board.id)));
+    // The comm pins of sockets with no module, in the state the config
+    // asks for (`comm-pin-idle`, default pull-up): rendered as
+    // `idle_comm_pins!`.
+    let idle = kiseki_board::build_options::parse_comm_pin_idle(
+        opt(OptionKey::CommPinIdle).as_deref().unwrap_or_default(),
+    )
+    .unwrap_or_else(|e| fail(format!("`comm-pin-idle`: {e}")));
+    for w in kiseki_fw_support::tables::comm_pin_idle(
+        &board,
+        &mut res,
+        &idle,
+        opt(OptionKey::SpiBus).as_deref(),
+    )
+    .unwrap_or_else(|e| fail(format!("`comm-pin-idle`: board {}: {e}", board.id)))
+    {
+        println!("cargo::warning=board {}: {w}", board.id);
+    }
     rs.push_str(&kiseki_fw_support::tables::driver_table_render(&res));
     // The transports the table routes a driver to: one cfg each, and
     // `drivers` (the task is built) with any. A transport no entry uses is

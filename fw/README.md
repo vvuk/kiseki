@@ -296,7 +296,9 @@ in the hwtest beans (`beans list -S hwtest`).
   held): an SPI entry's chip select (a soldered `cs=` or a socket
   module's comm pin) push-pull high, a line input with pull-up, every comm
   pin without an entry (a socket with no module or a `plain` one, an
-  unused motor's) input with pull-up, an unused soldered SPI driver's chip
+  unused motor's) input with pull-up or the state the `comm-pin-idle`
+  option names (`pull-down`, `float`, `low`, `high`; `untouched` pins are
+  not taken: `drivers::idle_*`, `idle_comm_pins!`; a board file with `pull-up-ohm` on the line refuses `low` and `pull-down`), an unused soldered SPI driver's chip
   select push-pull high while its bus is selected (user decisions
   2026-12-08). `kiseki/driver/attach` still exists until slice 3: it is
   accepted only for a motor whose comm pin carries a table entry (else
@@ -494,7 +496,7 @@ body); `cargo build-fw` writes them to the options file `build.rs` reads:
 
 The other options (`i2c-bus`, `spi-bus`, `accelerometer`, `can-bridge`,
 `step-output`, `tick-in-ram`, `unused-motors`, `socket-modules`,
-`hardware-pwm`, `neopixel`, `heat-without-watchdog`) are described in their
+`comm-pin-idle`, `hardware-pwm`, `neopixel`, `heat-without-watchdog`) are described in their
 sections below, and the bench options (`test-pwm-outputs`, `test-neopixel`,
 `boot-marker`, `step-mirror`, `burst-limit`, `allow-placeholder`,
 `opt-level`, `size-budget-pct`) are `--set name=value` (or `set "name"

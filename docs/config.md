@@ -697,6 +697,9 @@ device applies them at run time, user decision 2026-12-02) (see `docs/user/04-bu
   line on a chip other than the STM32H7), with the source of the option.
   The firmware does not use the table yet (slice 2); `kiseki/driver/attach`
   still attaches at bring-up until slice 3.
+* `comm-pin-idle`: the state of the comm pin of a socket no module uses
+  (no module on its stepper, a `plain` one, or no stepper at all), from
+  boot for the life of the image; see below.
 
 Both are in the build hash, so a config whose modules or used motors change
 needs a new image (the host's build-hash check says so at bring-up).
@@ -714,7 +717,61 @@ socket with a `comm-pin`, a `tmc5160` needs the socket's `spi-bus` (and the
 bus declared, `--config-node 'spi-bus "drivers" from="main:MOT-SPI"'`), a
 TMC2209 address is 0 to 3, each socket once.
 
-### Z tilt
+**Idle comm pins** (`comm-pin-idle`, driver table slice 2b; user decision
+2026-12-08). A socket's comm pin (`comm-pin` in the board file: its UART
+line or its SPI module's chip select) with no module is an input with the
+MCU's pull-up from boot. `firmware { comm-pin-idle "M2=low" "M6=float" }`
+(printer config and board mode alike) sets another state per socket, by
+its board stepper name:
+
+| value | pin from boot |
+|---|---|
+| `pull-up` (default) | input, MCU pull-up |
+| `pull-down` | input, MCU pull-down |
+| `float` | input, no pull |
+| `untouched` | never configured by the image: whatever state reset or the bootloader left (analog at reset on most pins; the debug pins have other reset states) |
+| `low`, `high` | push-pull output at that level |
+
+Each socket once, only a socket with a `comm-pin` and no module (an unused
+motor's included; a soldered driver's line is not a socket and stays
+pulled up). Entries naming a socket that a stepper's `driver` or
+`socket-modules` gives a module, an unknown name or state, a duplicate, and
+a comm pin another part of the config claims are errors at the key's line
+(`kiseki-printer check` and `cargo build-fw` give the same text; the
+duplicate check of the name list reads `"M2=low,M3=high"` in one string as
+one entry, so give one string per socket). `cargo build-fw` adds the checks
+that need the image: on a socket whose SPI bus is the one the image opens
+(`spi-bus`, whether named by the board bus or by the same wires given as
+pins; an accelerometer's bus counts), `low` and `pull-down` are refused (a
+fitted SPI module would see its chip select asserted and answer every
+datagram on the bus), and `float` and `untouched` give a warning (a
+module's chip select has no pull of its own). The warning is printed by the
+build of the image (`cargo build-fw` without `--print`), not by `--print`
+or `kiseki-printer check`. The option is in the build hash in board motor
+order with `pull-up` entries left out, so writing the default changes
+nothing.
+
+**Boards with a pull-up on the comm line.** A board file can declare a
+resistor on the MCU side of a socket's line (`comm-pin "PC13"
+pull-up-ohm=470`; the Manta M8P: 470 ohm to 3.3 V on every socket, behind a
+level shifter with another 806 ohm to 5 V on the module side). Such a
+resistor overpowers the MCU's 25 to 55 kOhm pull-down, so `pull-down`,
+`float` and `untouched` all read high, and driving the line low sinks about
+13 mA through it for the life of the image (the Manta's M1 line is a
+backup-domain pin specified only to 3 mA). So on such a board `low` and
+`pull-down` are refused, in `kiseki-printer check` and `cargo build-fw`,
+with an error naming the resistor and the board file, and only `pull-up`
+and `high` have an effect (the others are accepted and read high).
+
+**A module that is fitted but not configured.** The idle state reaches
+whatever sits in the socket. A TMC2209 left in a socket whose stepper says
+`plain` or has no stepper has its line on PDN_UART: `low` turns its
+standstill current reduction on, `high` and `pull-up` leave it off (no
+contention: the chip never transmits unless addressed). A fitted SPI module
+on a socket whose bus the image does not open is selected by `low` and
+drives its SDO onto the board's MISO wire.
+
+### Z tilt### Z tilt
 
 Vocabulary PROPOSED 2026-11-28 (ksk-o3tw).
 

@@ -91,6 +91,9 @@ pub struct Motor {
     /// The motor's entry in the driver table ([`driver_table`]; `None`
     /// before it ran, for plain STEP/DIR and for an unused motor).
     pub driver: Option<DriverEntry>,
+    /// The state of the comm pin while no driver entry uses it
+    /// ([`comm_pin_idle`]; `pull-up` unless the config says otherwise).
+    pub comm_idle: kiseki_board::build_options::CommPinIdle,
 }
 
 /// One entry of the build-time driver table: the register-bus driver of a
@@ -399,6 +402,7 @@ pub fn resources(
                     socket_spi,
                     unused: false,
                     driver: None,
+                    comm_idle: kiseki_board::build_options::CommPinIdle::PullUp,
                 });
             }
             // `led`s are the firmware's (status LED, build.rs); never
@@ -2102,6 +2106,128 @@ pub fn driver_table(
     Ok(())
 }
 
+/// The `comm-pin-idle` option (`docs/driver-table-proposal.md` section
+/// 2.4; user decision 2026-12-08): the state of each listed socket's comm
+/// pin while no driver uses it, set as [`Motor::comm_idle`]. `spi` is the
+/// image's `spi-bus` option. Call after [`driver_table`]. Returns the
+/// build warnings.
+///
+/// Refused: a name that is no board stepper, a soldered driver, no socket
+/// or a socket without a `comm-pin`; a socket with a table entry (a
+/// module); entries not in board motor order (the canonical order `cargo
+/// build-fw` writes), so a duplicate too; a comm pin another part of the
+/// build uses; `low` and `pull-down` on a socket whose SPI bus is the one
+/// this image opens (`spi`): a fitted SPI module would see its chip select
+/// asserted and answer every datagram on the bus. `float` and `untouched`
+/// there warn: a fitted SPI module's CSN has no pull of its own.
+pub fn comm_pin_idle(
+    board: &kiseki_board::Board,
+    res: &mut Resources,
+    entries: &[(String, kiseki_board::build_options::CommPinIdle)],
+    spi: Option<&str>,
+) -> Result<Vec<String>, String> {
+    use kiseki_board::build_options::CommPinIdle as Idle;
+    let names = || {
+        let v: Vec<&str> = res.motors.iter().map(|m| m.name.as_str()).collect();
+        v.join(", ")
+    };
+    let all = names();
+    // The wires of the SPI bus the image opens, whatever opens it (the
+    // drivers' bus, an accelerometer's, a declared bus only opened): the
+    // option names a board bus or the pins, so compare wires.
+    let opened = bus_option_pins(board, "spi-bus", spi)?;
+    let mut warnings = Vec::new();
+    let mut last: Option<usize> = None;
+    for (name, state) in entries {
+        let what = format!("comm-pin-idle `{name}={}`", state.name());
+        let Some(i) = res.motors.iter().position(|m| m.name == *name) else {
+            return Err(format!(
+                "{what}: no stepper `{name}` on this board (steppers: {})",
+                all
+            ));
+        };
+        if last.is_some_and(|l| l >= i) {
+            return Err(format!(
+                "{what}: the entries are listed in board motor order ({}), each socket once",
+                all
+            ));
+        }
+        last = Some(i);
+        let drv = board
+            .steppers()
+            .find(|(r, _)| r.name == *name)
+            .and_then(|(_, s)| s.driver.as_ref());
+        let sock = match drv {
+            Some(d) if d.kind == DriverKind::Socket => d,
+            Some(_) => {
+                return Err(format!(
+                    "{what}: stepper `{name}` has a soldered driver, not a socket"
+                ));
+            }
+            None => return Err(format!("{what}: stepper `{name}` has no driver socket")),
+        };
+        let Some(pin) = sock.comm_pin.as_ref().map(|p| p.as_str().to_string()) else {
+            return Err(format!(
+                "{what}: socket `{name}` has no line (`comm-pin`) on this board"
+            ));
+        };
+        if res.motors.get(i).is_some_and(|m| m.driver.is_some()) {
+            return Err(format!(
+                "{what}: socket `{name}` has a module in the driver table: its line is that driver's"
+            ));
+        }
+        if let Some(ohm) = sock.comm_pull_up_ohm
+            && matches!(state, Idle::Low | Idle::PullDown)
+        {
+            return Err(format!(
+                "{what}: this board puts a {ohm} ohm pull-up on socket `{name}`'s line (`pull-up-ohm` in the board file): `low` would sink about the line's pull-up current for the life of the image and `pull-down` is overpowered by it; only `pull-up` and `high` change anything here"
+            ));
+        }
+        // Every owner of the pin counted: its motor's own comm pin is one;
+        // the endstop and header inputs and the opened bus's wires too.
+        let others = res
+            .inputs
+            .iter()
+            .filter(|x| x.available && x.pin == pin)
+            .count()
+            + opened.iter().filter(|w| **w == pin).count();
+        if others > 0 || used_pins(res, &[]).iter().filter(|u| **u == pin).count() > 1 {
+            return Err(format!(
+                "{what}: pin {pin} is also used by another part of this build"
+            ));
+        }
+        let sock_wires = match &sock.spi {
+            Some(sp) => bus_option_pins(board, "spi-bus", Some(&sp.bus))?,
+            None => Vec::new(),
+        };
+        if let Some(sp) = &sock.spi
+            && !opened.is_empty()
+            && opened == sock_wires
+        {
+            let bus = sp.bus.as_str();
+            match state {
+                Idle::Low | Idle::PullDown => {
+                    return Err(format!(
+                        "{what}: socket `{name}` is on spi-bus `{bus}`, which this image opens: \
+                         a fitted SPI module would see its chip select asserted and answer every \
+                         datagram on the bus (use `pull-up`, `high` or leave it out)"
+                    ));
+                }
+                Idle::Float | Idle::Untouched => warnings.push(format!(
+                    "{what}: socket `{name}` is on spi-bus `{bus}`, which this image opens: a \
+                     fitted SPI module's chip select (pin {pin}) has no pull of its own and \
+                     would float"
+                )),
+                Idle::PullUp | Idle::High => {}
+            }
+        }
+        if let Some(m) = res.motors.get_mut(i) {
+            m.comm_idle = *state;
+        }
+    }
+    Ok(warnings)
+}
+
 /// `board.rs` source for the driver table ([`driver_table`]):
 ///
 /// * `DRIVER` (per motor, the chip and its address) and `DRIVER_ROUTE`
@@ -2232,12 +2358,25 @@ pub fn driver_table_render(r: &Resources) -> String {
         parked.len(),
         parked.join(", ")
     );
+    // The comm pins without a driver entry in their idle state
+    // (`comm-pin-idle`, default pull-up); `untouched` ones are not taken.
     let idle: Vec<String> = r
         .motors
         .iter()
         .filter(|m| m.driver.is_none())
-        .filter_map(|m| m.comm_pin.as_ref())
-        .cloned()
+        .filter_map(|m| m.comm_pin.as_ref().map(|p| (p, m.comm_idle)))
+        .filter_map(|(p, st)| {
+            use kiseki_board::build_options::CommPinIdle as I;
+            let f = match st {
+                I::PullUp => "idle",
+                I::PullDown => "idle_pull_down",
+                I::Float => "idle_float",
+                I::Low => "idle_low",
+                I::High => "idle_high",
+                I::Untouched => return None,
+            };
+            Some(format!("crate::drivers::{f}($p.{p})"))
+        })
         .collect();
     // The UART driver bus's pins when no entry uses the bus (the EBB36's
     // only motor unused): the same rest state as any entry-less comm pin.
@@ -2254,13 +2393,16 @@ pub fn driver_table_render(r: &Resources) -> String {
         None => Vec::new(),
     };
     let idle: Vec<String> = idle
-        .iter()
-        .chain(&bus_pins)
-        .map(|p| format!("crate::drivers::idle($p.{p})"))
+        .into_iter()
+        .chain(
+            bus_pins
+                .iter()
+                .map(|p| format!("crate::drivers::idle($p.{p})")),
+        )
         .collect();
     let _ = writeln!(
         s,
-        "/// Takes the comm pins without a driver entry (input with pull-up).\nmacro_rules! idle_comm_pins {{ ($p:ident) => {{ {{ let pins: [embassy_stm32::gpio::Flex<'static>; {}] = [{}]; pins }} }}; }}\npub(crate) use idle_comm_pins;",
+        "/// Takes the comm pins without a driver entry, each in its `comm-pin-idle` state (default: input with pull-up).\nmacro_rules! idle_comm_pins {{ ($p:ident) => {{ {{ let pins: [embassy_stm32::gpio::Flex<'static>; {}] = [{}]; pins }} }}; }}\npub(crate) use idle_comm_pins;",
         idle.len(),
         idle.join(", ")
     );
@@ -4587,6 +4729,106 @@ mod tests {
         assert_eq!(entries(&r)[3], Some((T5160, 0, Route::Spi)));
     }
 
+    /// `comm-pin-idle` (slice 2b): the states rendered into
+    /// `idle_comm_pins!` for the Manta (`untouched` pins not taken, the
+    /// default `pull-up` as before) and every refusal of section 2.4.
+    #[test]
+    fn comm_pin_idle_states_and_refusals() {
+        use kiseki_board::model::ResourceKind;
+        let manta = board_file("btt-manta-m8p-v2.0");
+        // The same board with no pull-up on the comm lines (the Manta's
+        // 470 ohm ones make `low` and `pull-down` refused).
+        let mut b = manta.clone();
+        for r in &mut b.resources {
+            if let ResourceKind::Stepper(s) = &mut r.kind
+                && let Some(d) = &mut s.driver
+            {
+                d.comm_pull_up_ohm = None;
+            }
+        }
+        let idle = |b: &Board, r: &mut Resources, spi: Option<&str>, v: &str| {
+            let e = kiseki_board::build_options::parse_comm_pin_idle(v)?;
+            comm_pin_idle(b, r, &e, spi)
+        };
+        // M1 PC13 (module), M2 PE3, M3 PB9, M4 PB5, M5 PG14, M6 PG10, M7 PD5, M8 PC6.
+        let mut r = table(&b, &[], None, "M1=tmc2209", H7).unwrap();
+        let w = idle(
+            &b,
+            &mut r,
+            None,
+            "M2=low,M3=float,M4=untouched,M5=pull-down,M6=high,M7=pull-up",
+        )
+        .unwrap();
+        assert!(w.is_empty(), "{w:?}");
+        let s = driver_table_render(&r);
+        assert!(s.contains("; 6] = [crate::drivers::idle_low($p.PE3), crate::drivers::idle_float($p.PB9), crate::drivers::idle_pull_down($p.PG14), crate::drivers::idle_high($p.PG10), crate::drivers::idle($p.PD5), crate::drivers::idle($p.PC6)]; pins"), "{s}");
+        // No entry: every module-less pin pulled up, as before the option.
+        let mut r = table(&b, &[], None, "M1=tmc2209", H7).unwrap();
+        idle(&b, &mut r, None, "").unwrap();
+        assert!(driver_table_render(&r).contains("; 7] = [crate::drivers::idle($p.PE3)"));
+        // An unused motor's pin takes its state too.
+        let mut r = table(&b, &["M8"], None, "", H7).unwrap();
+        idle(&b, &mut r, None, "M8=low").unwrap();
+        assert!(driver_table_render(&r).contains("crate::drivers::idle_low($p.PC6)]; pins"));
+
+        let err = |b: &Board, modules: &str, spi: Option<&str>, v: &str| {
+            let mut r = table(b, &[], spi, modules, H7).unwrap();
+            idle(b, &mut r, spi, v).unwrap_err()
+        };
+        assert!(err(&b, "", None, "M9=low").contains("no stepper `M9`"));
+        assert!(err(&b, "M1=tmc2209", None, "M1=low").contains("has a module"));
+        assert!(err(&b, "", None, "M3=low,M2=low").contains("board motor order"));
+        assert!(err(&b, "", None, "M2=low,M2=high").contains("listed twice"));
+        // The Manta's own 470 ohm pull-ups: `low` and `pull-down` refused,
+        // the others accepted.
+        for v in ["M3=low", "M3=pull-down"] {
+            assert!(err(&manta, "", None, v).contains("470 ohm pull-up"), "{v}");
+        }
+        let mut r = table(&manta, &[], None, "", H7).unwrap();
+        idle(
+            &manta,
+            &mut r,
+            None,
+            "M2=high,M3=float,M4=untouched,M5=pull-up",
+        )
+        .unwrap();
+        // `low` and `pull-down` on the bus the image opens: a fitted SPI
+        // module would be selected; float and untouched warn. The bus is
+        // named by the board bus or by the same wires declared by pins
+        // (bit-banged): both open it.
+        for spi in ["MOT-SPI", "@PG8,@PG7,@PG6"] {
+            for v in ["M3=low", "M3=pull-down"] {
+                assert!(
+                    err(&b, "", Some(spi), v).contains("chip select asserted"),
+                    "{spi} {v}"
+                );
+            }
+            let mut r = table(&b, &[], Some(spi), "", H7).unwrap();
+            let w = idle(
+                &b,
+                &mut r,
+                Some(spi),
+                "M2=float,M3=untouched,M4=high,M5=pull-up",
+            )
+            .unwrap();
+            assert_eq!(w.len(), 2, "{spi}: {w:?}");
+            assert!(
+                w[0].contains("M2=float") && w[0].contains("no pull"),
+                "{w:?}"
+            );
+        }
+        // Another bus (SPI3) is not the sockets': `low` is fine there.
+        let mut r = table(&b, &[], None, "", H7).unwrap();
+        idle(&b, &mut r, Some("SPI3"), "M3=low").unwrap();
+        // A soldered driver is no socket.
+        let skr = board_file("btt-skr-mini-e3-v3.0");
+        let d = skr.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        let e = kiseki_board::build_options::parse_comm_pin_idle("X=low").unwrap();
+        let e = comm_pin_idle(&skr, &mut r, &e, None).unwrap_err();
+        assert!(e.contains("soldered driver"), "{e}");
+    }
+
     /// The Sovol Zero main board: two soldered TMC5160s on the declared
     /// SPI bus and a soldered TMC2209 on its own line; without the bus the
     /// SPI drivers are parked and have no entry.
@@ -4776,7 +5018,7 @@ mod tests {
             "btt-manta-m8p-v2.0",
             "no-line",
             &[(
-                "        comm-pin \"PC13\"                      // net M1-CS\n        spi-bus \"MOT-SPI\"                    // SPI modules: comm-pin is their CS\n",
+                "        comm-pin \"PC13\" pull-up-ohm=470                      // net M1-CS\n        spi-bus \"MOT-SPI\"                    // SPI modules: comm-pin is their CS\n",
                 "",
             )],
         );

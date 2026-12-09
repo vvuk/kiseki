@@ -436,7 +436,11 @@ stepper "MOTOR0" connector="MOTOR0" {
 ```
 
 `comm-pin` (named so it also fits SPI chip-select use of the same line)
-is a claimed MCU pin (`MOTOR0.comm` in references). The
+may carry `pull-up-ohm=<ohms>`: a pull-up resistor the board puts on the
+line on the MCU side (the Manta M8P: 470). It is read by the `comm-pin-idle`
+checks (config.md "Idle comm pins": `low` and `pull-down` are refused on
+such a line) and is not in the board hash.
+`comm-pin` is a claimed MCU pin (`MOTOR0.comm` in references). The
 printer config says which module is plugged in, on the stepper:
 `driver "tmc2209" sense-ohm=0.11` ([config.md](config.md)). The socket's
 mode jumpers (step/dir, UART, SPI) are not modelled. A `tmc2209` module
@@ -447,7 +451,8 @@ pull-up), the host attaches the module at bring-up (`kiseki/driver/attach`)
 and configures it ([tmc2209.md](tmc2209.md) "Socket lines"; the attach
 step goes in slice 3 of [driver-table-proposal.md](driver-table-proposal.md)).
 The comm pin of a socket without a module is an input with pull-up from
-boot. Socket lines on a chip other than the STM32H7 are refused by the
+boot (the printer config's `firmware { comm-pin-idle }` can set another
+state per socket, [config.md](config.md)). Socket lines on a chip other than the STM32H7 are refused by the
 firmware build (H723, H750: they are moved by DMA to and from the GPIO
 port, which the G0's DMA cannot reach). One driver task runs every
 driver of an image, so any mix of a UART driver bus, lines and SPI

@@ -814,6 +814,7 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
     let (mut uart, mut sense, mut diag) = (Some(None), Some(None), Some(None));
     let mut comm_pin = Some(None);
     let mut comm_address = Some(None);
+    let mut comm_pull_up = Some(None);
     let mut spi = Some(None);
     let mut seen = Vec::new();
     for c in children(node) {
@@ -853,7 +854,11 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
                 diag = pin.zip(j).map(|(pin, jumper)| Some(Diag { pin, jumper }));
             }
             "comm-pin" => {
-                shape(ctx, c, 1, &["address"], false);
+                shape(ctx, c, 1, &["address", "pull-up-ohm"], false);
+                comm_pull_up = match prop(c, "pull-up-ohm") {
+                    Some(e) => v_int::<u32>(ctx, e).map(Some),
+                    None => Some(None),
+                };
                 comm_pin = pin_arg(ctx, c).map(Some);
                 comm_address = match prop(c, "address") {
                     Some(e) => v_int::<u8>(ctx, e).map(Some),
@@ -954,6 +959,7 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
         diag: diag?,
         comm_pin: comm_pin?,
         comm_address: comm_address?,
+        comm_pull_up_ohm: comm_pull_up?,
         spi: spi?,
     })
 }

@@ -421,6 +421,42 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
         };
         out.set(OptionKey::SocketModules, value, from);
     }
+    // Idle comm pins (section 2.4): the firmware node's entries in board
+    // motor order, the default `pull-up` ones dropped (one spelling, one
+    // hash). The loads have refused what they can check.
+    if let Some(s) = &fw.comm_pin_idle {
+        use kiseki_board::build_options::{parse_comm_pin_idle, render_comm_pin_idle};
+        let mut entries: Vec<(usize, (String, kiseki_board::build_options::CommPinIdle))> =
+            Vec::new();
+        for item in &s.value {
+            for (motor, state) in parse_comm_pin_idle(item).map_err(|e| {
+                format!(
+                    "device `{}`: `comm-pin-idle` ({}): {e}",
+                    d.name,
+                    at(&s.origin)
+                )
+            })? {
+                let i = d.board.motor_index(&motor).ok_or_else(|| {
+                    format!(
+                        "device `{}`: `comm-pin-idle` ({}): board {} has no stepper `{motor}`",
+                        d.name,
+                        at(&s.origin),
+                        d.board.id
+                    )
+                })?;
+                entries.push((usize::from(i), (motor, state)));
+            }
+        }
+        entries.sort_by_key(|e| e.0);
+        let value = render_comm_pin_idle(&entries.into_iter().map(|e| e.1).collect::<Vec<_>>());
+        if !value.is_empty() {
+            out.set(
+                OptionKey::CommPinIdle,
+                value,
+                node("comm-pin-idle of the firmware node", &s.origin),
+            );
+        }
+    }
     if let Some(s) = &fw.hardware_pwm {
         set_fw(
             &mut out,

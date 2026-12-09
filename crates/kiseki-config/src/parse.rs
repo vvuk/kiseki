@@ -113,7 +113,7 @@ pub const DEVICE_CHILD_NAMES: &[&str] = &[
     "max-clock-uncertainty-us",
     "firmware",
 ];
-const FIRMWARE_CHILDREN: &str = "watchdog, tick-in-ram, step-output, status-pin, spare-pins, unused-motors, hardware-pwm, log, socket-modules (board mode only)";
+const FIRMWARE_CHILDREN: &str = "watchdog, tick-in-ram, step-output, status-pin, spare-pins, unused-motors, hardware-pwm, log, socket-modules (board mode only), comm-pin-idle";
 const STEPPER_CHILDREN: &str = "rotation-distance, full-steps-per-rotation, microsteps, \
      invert-direction, run-current, hold-fraction, max-current, driver-mode, interpolate, max-accel, driver";
 const KIN_CHILDREN: &str = "max-velocity, max-accel, square-corner-velocity, and the roles (cartesian: x, y, z; corexy: a, b, z; both: e for the extruder)";
@@ -881,6 +881,7 @@ fn firmware(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<FirmwareConfig> {
             "spare-pins" => list(ctx, c).map(|s| f.spare_pins = Some(s)),
             "unused-motors" => list(ctx, c).map(|s| f.unused_motors = Some(s)),
             "socket-modules" => list(ctx, c).map(|s| f.socket_modules = Some(s)),
+            "comm-pin-idle" => list(ctx, c).map(|s| f.comm_pin_idle = Some(s)),
             _ => {
                 unknown_child(ctx, "firmware", c, FIRMWARE_CHILDREN);
                 None

@@ -1174,3 +1174,74 @@ fn socket_modules_reach_the_options() {
     .unwrap_err();
     assert!(e.contains("board stepper `X` has a soldered driver"), "{e}");
 }
+
+/// `comm-pin-idle` through `cargo build-fw` (driver table slice 2b): board
+/// order and no default entries in the option; the board facts the
+/// resolver checks are refused before cargo runs, naming the source.
+#[test]
+fn comm_pin_idle_reaches_the_options() {
+    let node = r#"firmware { socket-modules "M1=tmc2209"; comm-pin-idle "M6=float" "M2=high" "M3=pull-up"; }"#;
+    let p = plan_nodes("btt-manta-m8p-v2.0", &[node], &[]).unwrap();
+    assert_eq!(
+        p.options.get(OptionKey::CommPinIdle),
+        Some("M2=high,M6=float")
+    );
+    // the default spelled out: no option, the hash of no entry
+    let a = plan_nodes(
+        "btt-manta-m8p-v2.0",
+        &[r#"firmware { comm-pin-idle "M3=pull-up"; }"#],
+        &[],
+    )
+    .unwrap();
+    let b = plan_nodes("btt-manta-m8p-v2.0", &[], &[]).unwrap();
+    assert_eq!(a.options.get(OptionKey::CommPinIdle), None);
+    assert_eq!(a.options.build_hash(1), b.options.build_hash(1));
+    // `low` on the bus the image opens: the resolver's refusal, with the node
+    // (the Octopus has no pull-up on its comm lines; the bus by its board
+    // name and by the same wires declared by pins)
+    for spi in [
+        r#"spi-bus "s" from="main:SPI1""#,
+        r#"spi-bus "s" sck="main:@PA5" miso="main:@PA6" mosi="main:@PA7""#,
+    ] {
+        let e = plan_nodes(
+            "btt-octopus-v1.1-h723",
+            &[spi, r#"firmware { comm-pin-idle "MOTOR3=low"; }"#],
+            &[],
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("comm-pin-idle of the firmware node"),
+            "{spi}: {e}"
+        );
+        assert!(e.contains("chip select asserted"), "{spi}: {e}");
+    }
+    // `float` there is a build warning, not a refusal
+    plan_nodes(
+        "btt-octopus-v1.1-h723",
+        &[
+            r#"spi-bus "s" from="main:SPI1""#,
+            r#"firmware { comm-pin-idle "MOTOR3=float" "MOTOR4=high"; }"#,
+        ],
+        &[],
+    )
+    .unwrap();
+    // the Manta's 470 ohm pull-ups: `low` refused with the board file named
+    let e = plan_nodes(
+        "btt-manta-m8p-v2.0",
+        &[r#"firmware { comm-pin-idle "M3=low"; }"#],
+        &[],
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("470 ohm pull-up") && e.contains("btt-manta-m8p-v2.0.board.kdl"),
+        "{e}"
+    );
+    // a module on the socket
+    let e = plan_nodes(
+        "btt-manta-m8p-v2.0",
+        &[r#"firmware { socket-modules "M1=tmc2209"; comm-pin-idle "M1=low"; }"#],
+        &[],
+    )
+    .unwrap_err();
+    assert!(e.contains("has a register-bus module"), "{e}");
+}

@@ -81,6 +81,7 @@ option_keys! {
     SparePins, "KISEKI_SPARE_PINS", "spare-pins", false;
     UnusedMotors, "KISEKI_UNUSED_MOTORS", "unused-motors", false;
     SocketModules, "KISEKI_SOCKET_MODULES", "socket-modules", false;
+    CommPinIdle, "KISEKI_COMM_PIN_IDLE", "comm-pin-idle", false;
     HardwarePwm, "KISEKI_HARDWARE_PWM", "hardware-pwm", false;
     Neopixel, "KISEKI_NEOPIXEL", "neopixel", false;
     Log, "KISEKI_LOG", "log", false;
@@ -250,6 +251,9 @@ impl OptionKey {
             }
             OptionKey::SocketModules => {
                 r#"the steppers' `driver` modules in a printer config, or --config-node 'firmware { socket-modules "M1=tmc2209" }'"#.into()
+            }
+            OptionKey::CommPinIdle => {
+                r#"--config-node 'firmware { comm-pin-idle "M2=low" "M6=float" }'"#.into()
             }
             OptionKey::Log => "--config-node 'firmware { log #true }'".into(),
             OptionKey::CanBridge => r#"--config-node 'bridge "can" interface="can0"'"#.into(),
@@ -947,6 +951,101 @@ pub fn render_socket_modules(modules: &[SocketModule]) -> String {
         .join(",")
 }
 
+/// The state a socket's comm pin is held in while no module uses it (the
+/// `comm-pin-idle` option, `docs/driver-table-proposal.md` section 2.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommPinIdle {
+    /// Input with the MCU's pull-up (the default).
+    PullUp,
+    /// Input with the MCU's pull-down.
+    PullDown,
+    /// Input, no pull.
+    Float,
+    /// Never configured by the image.
+    Untouched,
+    /// Push-pull output, low.
+    Low,
+    /// Push-pull output, high.
+    High,
+}
+
+impl CommPinIdle {
+    /// Every state, in the order the docs list them.
+    pub const ALL: [CommPinIdle; 6] = [
+        CommPinIdle::PullUp,
+        CommPinIdle::PullDown,
+        CommPinIdle::Float,
+        CommPinIdle::Untouched,
+        CommPinIdle::Low,
+        CommPinIdle::High,
+    ];
+
+    /// The name in the option and in the config.
+    pub fn name(self) -> &'static str {
+        match self {
+            CommPinIdle::PullUp => "pull-up",
+            CommPinIdle::PullDown => "pull-down",
+            CommPinIdle::Float => "float",
+            CommPinIdle::Untouched => "untouched",
+            CommPinIdle::Low => "low",
+            CommPinIdle::High => "high",
+        }
+    }
+
+    /// Parse a state name.
+    pub fn parse(s: &str) -> Result<CommPinIdle, String> {
+        CommPinIdle::ALL
+            .into_iter()
+            .find(|v| v.name() == s.trim())
+            .ok_or_else(|| {
+                format!(
+                    "unknown idle state `{}` (states: pull-up, pull-down, float, untouched, low, high)",
+                    s.trim()
+                )
+            })
+    }
+
+    /// Whether the pin is a push-pull output.
+    pub fn is_output(self) -> bool {
+        matches!(self, CommPinIdle::Low | CommPinIdle::High)
+    }
+}
+
+/// Parse a `comm-pin-idle` value: a comma list of `<motor>=<state>`, each
+/// motor at most once. Entries naming `pull-up` are kept (callers drop
+/// them with [`render_comm_pin_idle`]).
+pub fn parse_comm_pin_idle(v: &str) -> Result<Vec<(String, CommPinIdle)>, String> {
+    let mut out: Vec<(String, CommPinIdle)> = Vec::new();
+    for e in v.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let Some((motor, state)) = e.split_once('=') else {
+            return Err(format!(
+                "comm pin idle `{e}`: expected `<motor>=<state>`, e.g. `M2=low`"
+            ));
+        };
+        let motor = motor.trim();
+        if motor.is_empty() {
+            return Err(format!("comm pin idle `{e}`: no motor before `=`"));
+        }
+        let state = CommPinIdle::parse(state).map_err(|m| format!("comm pin idle `{e}`: {m}"))?;
+        if out.iter().any(|o| o.0 == motor) {
+            return Err(format!("comm pin idle: motor `{motor}` is listed twice"));
+        }
+        out.push((motor.to_string(), state));
+    }
+    Ok(out)
+}
+
+/// The `comm-pin-idle` value of `entries` in the order given (callers give
+/// board motor order), the default `pull-up` entries dropped.
+pub fn render_comm_pin_idle(entries: &[(String, CommPinIdle)]) -> String {
+    entries
+        .iter()
+        .filter(|e| e.1 != CommPinIdle::PullUp)
+        .map(|e| format!("{}={}", e.0, e.1.name()))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// The value of a hashed option in its canonical spelling, or `None` when
 /// it is the same as leaving the option out. The one function for the
 /// tool, the host and both build scripts, so that equal firmware gets one
@@ -974,6 +1073,13 @@ pub fn canonical_value(key: OptionKey, v: &str) -> Option<String> {
         // the order is kept (the resolver refuses any but board order).
         OptionKey::SocketModules => match parse_socket_modules(v) {
             Ok(m) => (!m.is_empty()).then(|| render_socket_modules(&m)),
+            Err(_) => list(v),
+        },
+        // Parsed and rendered with the `pull-up` entries dropped when it
+        // parses; the order is kept (the resolver refuses any but board
+        // order).
+        OptionKey::CommPinIdle => match parse_comm_pin_idle(v) {
+            Ok(m) => Some(render_comm_pin_idle(&m)).filter(|s| !s.is_empty()),
             Err(_) => list(v),
         },
         OptionKey::StepOutput => dflt(v.trim(), "burst"),

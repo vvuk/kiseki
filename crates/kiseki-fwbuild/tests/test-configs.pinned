@@ -106,6 +106,14 @@
     neopixel "off"
     log "on"
 
+[manta-comm-pin-idle] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0xc1c0dc6106e3c197
+    board "btt-manta-m8p-v2.0"
+    link "usb"
+    socket-modules "M1=tmc2209"
+    comm-pin-idle "M2=high,M3=float,M4=untouched,M6=high"
+    neopixel "off"
+    log "on"
+
 [manta-mot-spi] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x7a51c1e1e2ffb6b1
     board "btt-manta-m8p-v2.0"
     link "usb"

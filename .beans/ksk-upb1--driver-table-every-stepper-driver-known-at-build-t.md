@@ -13,7 +13,7 @@ Design: docs/driver-table-proposal.md (design accepted 2026-12-08, the user's se
 ## Slices
 - [x] 1. The table at build time (ksk-2056) (option, config derivation, board-mode node, fw-support resolver, build.rs constants; firmware does not use them yet)
 - [x] 2. One driver task (ksk-0dnm) (drivers.rs, dispatch by DRIVER_ROUTE; lifts the one-driver-task refusals, ksk-4oze)
-- [ ] 2b. comm-pin-idle for module-less socket pins (ksk-d7w0)
+- [x] 2b. comm-pin-idle for module-less socket pins (ksk-d7w0)
 - [ ] 3. Gated from boot, attach removed (ksk-bg41; fw-core, proto, sim, host, kiseki-device; safety-critical: delta review)
 - [ ] 4. Docs sweep and hwtests (ksk-qu3g) (rewrite 122, 329, 330, 339, 340, 341, 149; new: socket motor and Sovol Z line refused before setup)
 

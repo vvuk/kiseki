@@ -408,6 +408,7 @@ Checks: b = build (every file), c = `clippy`, t = `tick-code`.
 | G0 UART bus + SPI TMC5160 fixture build + tick + clippy (ksk-0dnm) | normal | `g0-uart-spi` | `board="boards/stm32g0b1-uart-spi-check.board.kdl"`; `FW{status-pin "PC13"}`, `SPI(SPI1-BUS)` | b c t |
 | Octopus `SPI1` + mixed socket modules build-h7 + clippy (ksk-0dnm) | full | `octopus-mixed-modules` | `SPI(SPI1)`, `FW{socket-modules "MOTOR0=tmc2209" "MOTOR1=tmc5160" "MOTOR2=tmc2209@1"}` | b c |
 | Manta `MOT-SPI`, no socket modules, build-h7 + clippy (ksk-0dnm) | full | `manta-mot-spi` | `SPI(MOT-SPI)` | b c |
+| Manta, one TMC2209 module and every `comm-pin-idle` state build-h7 + clippy (ksk-d7w0) | full | `manta-comm-pin-idle` | `FW{socket-modules "M1=tmc2209"; comm-pin-idle "M2=low" "M3=float" "M4=untouched" "M5=pull-down" "M6=high" "M7=pull-up"}` | b c |
 | Octopus build-h7 + clippy | full | `octopus` | `board="btt-octopus-v1.1-h723"` | b c |
 | Manta build-h7 + clippy | full | `manta` | | b c |
 | Octopus `SPI1` build-h7 + clippy | full | `octopus-spi1` | `SPI(SPI1)` | b c |

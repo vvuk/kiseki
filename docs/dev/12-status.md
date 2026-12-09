@@ -243,8 +243,9 @@ run on hardware.
   pulled up from boot). `kiseki/driver/attach` remains, accepted only for
   a socket the image has a module for. The Trident's Manta image has a new
   build hash (its parked M6..M8 are hardware test 346, not run); the one
-  task is hardware tests 354 and 355, not run. Slices 2b, 3 and 4 are
-  open.
+  task is hardware tests 354 and 355, not run. `firmware { comm-pin-idle }`
+  (slice 2b) sets the idle state of module-less comm pins (hardware test
+  356, not run). Slices 3 and 4 are open.
 * **Precisely timed step output.** The design is
   `docs/step-timing-proposal.md`. On the STM32G0 it is an experimental
   build option ([chapter 6](06-step-output-and-drivers.md)) that has been
