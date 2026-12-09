@@ -103,6 +103,8 @@ pub struct ResonanceTestConfig {
 pub(crate) struct RawAccelerometer {
     name: String,
     from: Option<Ref>,
+    /// `bus="<printer spi-bus>"` and where it is written.
+    bus: Option<(String, Origin)>,
     origin: Origin,
 }
 
@@ -121,12 +123,24 @@ pub(crate) fn accelerometer(
     name: String,
 ) -> Option<RawAccelerometer> {
     let from = req(ctx, node, "from").and_then(|e| parse::reference(ctx, e));
+    let bus = match prop(node, "bus") {
+        Some(e) => Some((v_str(ctx, e)?, ctx.origin(e.span().offset()))),
+        None => {
+            ctx.err_help(
+                node.span().offset(),
+                format!("accelerometer `{name}` needs its SPI bus: `bus=\"<printer spi-bus>\"`"),
+                Some("declare the bus it is on and name it: e.g. `spi-bus \"accel\" from=\"tool:SPI2\"` with `accelerometer \"toolhead\" from=\"tool:ADXL345\" bus=\"accel\"` (the device opens an SPI bus only when the config declares it)"),
+            );
+            return None;
+        }
+    };
     for c in children(node) {
         unknown_child(ctx, "accelerometer", c, "(none)");
     }
     Some(RawAccelerometer {
         name,
         from,
+        bus,
         origin: ctx.origin(node.span().offset()),
     })
 }
@@ -247,16 +261,18 @@ pub fn can_share(rate: u16, bitrate: u32) -> f64 {
 }
 
 /// Resolve the nodes against the boards and the kinematics.
+#[allow(clippy::too_many_arguments)] // the resolver context, the buses and the test node
 pub(crate) fn resolve(
     devices: &[crate::DeviceConfig],
     find_dev: &mut dyn FnMut(&mut Errs, &Ref) -> Option<usize>,
+    spi_buses: &[crate::SpiBusConfig],
     raw: Vec<RawAccelerometer>,
     raw_rt: Option<RawResonanceTest>,
     kin_max_accel: f64,
     warnings: &mut Vec<Diagnostic>,
     e: &mut Errs,
 ) -> (Vec<AccelerometerConfig>, ResonanceTestConfig) {
-    let out = resolve_sensors(devices, find_dev, raw, e);
+    let out = resolve_sensors(devices, find_dev, spi_buses, raw, e);
     resolve_test(devices, out, raw_rt, kin_max_accel, warnings, e)
 }
 
@@ -266,6 +282,7 @@ pub(crate) fn resolve(
 pub(crate) fn resolve_sensors(
     devices: &[crate::DeviceConfig],
     find_dev: &mut dyn FnMut(&mut Errs, &Ref) -> Option<usize>,
+    spi_buses: &[crate::SpiBusConfig],
     raw: Vec<RawAccelerometer>,
     e: &mut Errs,
 ) -> Vec<AccelerometerConfig> {
@@ -331,12 +348,63 @@ pub(crate) fn resolve_sensors(
             );
             continue;
         }
-        if !matches!(dev.bus, kiseki_board::model::DeviceBus::Spi { .. }) {
+        let kiseki_board::model::DeviceBus::Spi { bus: board_bus, .. } = &dev.bus else {
             e.at(
                 &o.origin,
                 format!(
                     "accelerometer `{}`: only an ADXL345 on SPI is supported",
                     a.name
+                ),
+                None,
+            );
+            continue;
+        };
+        // The declared bus it names (`bus=`): the board bus the sensor is
+        // on, by name (hardware SPI: the pin form is refused), on its
+        // device, and not the bus of the board's SPI drivers.
+        let Some((bus_name, bo)) = &a.bus else {
+            continue;
+        };
+        let declare = format!("`spi-bus \"{bus_name}\" from=\"{}:{board_bus}\"`", o.device);
+        let Some(sb) = spi_buses.iter().find(|b| b.name == *bus_name) else {
+            let names: Vec<&str> = spi_buses.iter().map(|b| b.name.as_str()).collect();
+            e.at(
+                bo,
+                format!(
+                    "accelerometer `{}`: no spi-bus `{bus_name}` in the printer config{}",
+                    a.name,
+                    e.found(bus_name, "spi-bus")
+                ),
+                Some(format!(
+                    "{}declare it: {declare}",
+                    did_you_mean(bus_name, names.iter().copied())
+                )),
+            );
+            continue;
+        };
+        if sb.device != di || sb.board_bus.as_deref() != Some(board_bus.as_str()) {
+            e.at(
+                bo,
+                format!(
+                    "accelerometer `{}`: spi-bus `{bus_name}` is not the bus the sensor is on (board spi-bus `{board_bus}` of device `{}`{})",
+                    a.name,
+                    o.device,
+                    if sb.board_bus.is_none() && sb.device == di {
+                        "; the accelerometer is read with hardware SPI: name the board bus with `from=`, not its pins"
+                    } else {
+                        ""
+                    }
+                ),
+                Some(format!("declare that bus: {declare}")),
+            );
+            continue;
+        }
+        if crate::spi_bus::driver_bus(board).is_some_and(|(n, _)| n == *board_bus) {
+            e.at(
+                bo,
+                format!(
+                    "accelerometer `{}`: board spi-bus `{board_bus}` also carries board `{}`'s SPI stepper drivers; one SPI bus is not shared between the drivers and the accelerometer (bean ksk-lcxp)",
+                    a.name, board.id
                 ),
                 None,
             );
@@ -422,7 +490,7 @@ fn resolve_test(
                 &origin,
                 format!("resonance-test: no accelerometer `{n}`"),
                 Some(if names.is_empty() {
-                    "declare it first: `accelerometer \"toolhead\" from=\"tool:ADXL345\"`".into()
+                    "declare it first: `accelerometer \"toolhead\" from=\"tool:ADXL345\" bus=\"accel\"` with `spi-bus \"accel\" from=\"tool:SPI2\"`".into()
                 } else {
                     format!("accelerometers: {}", names.join(", "))
                 }),

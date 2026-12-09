@@ -1346,7 +1346,7 @@ pub fn stm32f1_bxcan_irqs(periph: &str) -> Option<[&'static str; 4]> {
     }
 }
 
-/// The eddy probe's I2C bus of this build (`KISEKI_EDDY_PROBE`).
+/// The I2C bus of this build (`KISEKI_I2C_BUS`), the eddy probe's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EddyProbeBus {
     /// Peripheral (`"I2C1"`).
@@ -1423,10 +1423,13 @@ fn signal_pin(board: &kiseki_board::Board, reference: &str) -> Result<String, St
     }
 }
 
-/// The eddy probe bus from `KISEKI_EDDY_PROBE`: unset = the board's first `i2c-bus`
-/// (none: no eddy probe); `off`; an `i2c-bus` name; or `<scl>,<sda>` as header
-/// references (`EXP1.4,EXP1.5`) or `@<pin>`, which must be free (not used
-/// on-board, not a spare output pin) and have a hardware I2C function
+/// The I2C bus from `KISEKI_I2C_BUS` (`cargo build-fw` derives it from the
+/// printer config's `i2c-bus` declaration on this device, user decision
+/// 2026-12-08); the eddy probe runs on it. Unset or `off`: no bus (the
+/// image never clocks, configures or takes the pins of an I2C bus); a
+/// board `i2c-bus` name; or `<scl>,<sda>` as header references
+/// (`EXP1.4,EXP1.5`) or `@<pin>`, which must be free (not used on-board,
+/// not a spare output pin) and have a hardware I2C function
 /// ([`stm32g0_i2c`]). Input slots on those pins become unavailable.
 pub fn eddy_probe_bus(
     device: &kiseki_board::Device<'_>,
@@ -1434,18 +1437,6 @@ pub fn eddy_probe_bus(
     res: &mut Resources,
 ) -> Result<Option<EddyProbeBus>, String> {
     let board = device.board;
-    let first_bus = || {
-        board.buses.iter().find_map(|b| match &b.kind {
-            BusKind::I2c { periph, scl, sda } => Some(EddyProbeBus {
-                periph: periph.clone(),
-                scl: scl.as_str().to_string(),
-                sda: sda.as_str().to_string(),
-                source: format!("board i2c-bus \"{}\"", b.name),
-                board_index: Some(0),
-            }),
-            _ => None,
-        })
-    };
     let index_of = |name: &str| {
         board
             .buses
@@ -1455,8 +1446,7 @@ pub fn eddy_probe_bus(
             .and_then(|i| u8::try_from(i).ok())
     };
     let bus = match spec.map(str::trim) {
-        None | Some("") => first_bus(),
-        Some("off") => None,
+        None | Some("") | Some("off") => None,
         Some(s) if !s.contains(',') => match board.bus("i2c-bus", s).map(|b| &b.kind) {
             Some(BusKind::I2c { periph, scl, sda }) => Some(EddyProbeBus {
                 periph: periph.clone(),
@@ -1466,36 +1456,36 @@ pub fn eddy_probe_bus(
                 board_index: index_of(s),
             }),
             _ => {
-                return Err(format!(
-                    "KISEKI_EDDY_PROBE={s}: no i2c-bus `{s}` on the board"
-                ));
+                return Err(format!("KISEKI_I2C_BUS={s}: no i2c-bus `{s}` on the board"));
             }
         },
         Some(s) => {
             let mut it = s.split(',').map(str::trim);
             let (Some(a), Some(b), None) = (it.next(), it.next(), it.next()) else {
-                return Err(format!("KISEKI_EDDY_PROBE={s}: expected `<scl>,<sda>`"));
+                return Err(format!(
+                    "KISEKI_I2C_BUS={s}: expected a board i2c-bus name or `<scl>,<sda>`"
+                ));
             };
-            let scl = signal_pin(board, a).map_err(|e| format!("KISEKI_EDDY_PROBE SCL: {e}"))?;
-            let sda = signal_pin(board, b).map_err(|e| format!("KISEKI_EDDY_PROBE SDA: {e}"))?;
+            let scl = signal_pin(board, a).map_err(|e| format!("KISEKI_I2C_BUS SCL: {e}"))?;
+            let sda = signal_pin(board, b).map_err(|e| format!("KISEKI_I2C_BUS SDA: {e}"))?;
             for p in [&scl, &sda] {
                 let used = kiseki_board::model::Pin::parse(p)
                     .is_some_and(|pin| device.reserved_pins.contains(&pin));
                 if used {
-                    return Err(format!("KISEKI_EDDY_PROBE: {p} is used on-board"));
+                    return Err(format!("KISEKI_I2C_BUS: {p} is used on-board"));
                 }
                 if res.pins.iter().any(|o| o.sig.pin == *p) {
                     return Err(format!(
-                        "KISEKI_EDDY_PROBE: {p} is also a spare output pin (KISEKI_SPARE_PINS)"
+                        "KISEKI_I2C_BUS: {p} is also a spare output pin (KISEKI_SPARE_PINS)"
                     ));
                 }
             }
             if scl == sda {
-                return Err("KISEKI_EDDY_PROBE: SCL and SDA are the same pin".into());
+                return Err("KISEKI_I2C_BUS: SCL and SDA are the same pin".into());
             }
             let periph = stm32g0_i2c(&scl, &sda).ok_or_else(|| {
                 format!(
-                    "KISEKI_EDDY_PROBE: no STM32G0B1 I2C has SCL on {scl} and SDA on {sda} (hardware I2C only; candidates in kiseki_fw_support::tables::STM32G0B1_I2C)"
+                    "KISEKI_I2C_BUS: no STM32G0B1 I2C has SCL on {scl} and SDA on {sda} (hardware I2C only; candidates in kiseki_fw_support::tables::STM32G0B1_I2C)"
                 )
             })?;
             Some(EddyProbeBus {
@@ -1517,8 +1507,8 @@ pub fn eddy_probe_bus(
     Ok(bus)
 }
 
-/// The accelerometer of this build (`KISEKI_ACCELEROMETER`): an ADXL345 on
-/// one of the board's `spi-bus`es.
+/// The accelerometer of this build: an ADXL345 on the board `spi-bus` the
+/// `spi-bus` option (`KISEKI_SPI_BUS`) names ([`spi_bus_accelerometer`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccelBus {
     /// The board resource (`"ADXL345"`).
@@ -1581,26 +1571,36 @@ pub fn stm32g0_spi_fits(periph: &str, sck: &str, miso: &str, mosi: &str) -> bool
     })
 }
 
-/// SPI1 of the STM32H723 (stm32-metapac 21.0.0 `metadata_0422.rs`, from
+/// SPI1 and SPI3 of the STM32H723 (stm32-metapac 21.0.0 `metadata_0422.rs`, from
 /// ST's pin data, the source docs/tmc2209.md "Socket lines" uses): SCK
 /// PA5, PB3, PG11; MISO PA6, PB4, PG9; MOSI PA7, PB5, PD7, all AF5 (the
-/// Octopus's driver sockets: PA5, PA6, PA7). Only SPI1 so far: no other
-/// H723 board names a hardware driver SPI.
-pub const STM32H723_SPI: [SpiPins; 1] = [(
-    "SPI1",
-    &["PA5", "PB3", "PG11"],
-    &["PA6", "PB4", "PG9"],
-    &["PA7", "PB5", "PD7"],
-)];
+/// Octopus's driver sockets: PA5, PA6, PA7). SPI3: SCK PB3, PC10 (AF6);
+/// MISO PB4, PC11 (AF6); MOSI PB2, PB5 (AF7), PC12 (AF6), PD6 (AF5) (the
+/// Manta's SPI3: PC10, PC11, PC12).
+pub const STM32H723_SPI: [SpiPins; 2] = [
+    (
+        "SPI1",
+        &["PA5", "PB3", "PG11"],
+        &["PA6", "PB4", "PG9"],
+        &["PA7", "PB5", "PD7"],
+    ),
+    (
+        "SPI3",
+        &["PB3", "PC10"],
+        &["PB4", "PC11"],
+        &["PB2", "PB5", "PC12", "PD6"],
+    ),
+];
 
 /// Whether this build has the driver SPI bus: the `spi-bus` option
 /// (`KISEKI_SPI_BUS`), which `cargo build-fw` derives from a printer
 /// config's `spi-bus` declaration on this device (user decision
 /// 2026-12-08); `off` or unset: none. The bus is opened (clocked,
-/// configured, its pins taken) only with the option. Its value is the
-/// board `spi-bus` the board's SPI drivers are on, or that bus's three
-/// pins as `<sck>,<miso>,<mosi>` (header references or `@<pin>`): the
-/// same wires bit-banged.
+/// configured, its pins taken) only with the option. Its value is a board
+/// `spi-bus` name, or the driver bus's three pins as `<sck>,<miso>,<mosi>`
+/// (header references or `@<pin>`): the same wires bit-banged. A name
+/// other than the driver bus's leaves the drivers without a bus here (that
+/// bus is [`spi_bus_open`]'s or the accelerometer's).
 ///
 /// Without it: no bus, no socket takes SPI modules (an SPI attach is
 /// `NoBus`), and the board's soldered SPI drivers are left unused (parked:
@@ -1613,7 +1613,11 @@ pub fn select_driver_spi(
 ) -> Result<Vec<String>, String> {
     let want = option
         .map(str::trim)
-        .filter(|v| !v.is_empty() && *v != "off");
+        .filter(|v| !v.is_empty() && *v != "off")
+        .filter(|v| {
+            let drivers = res.driver_spi.as_ref().is_some_and(|b| b.name == *v);
+            drivers || board.bus("spi-bus", v).is_none()
+        });
     match (want, &mut res.driver_spi) {
         (Some(w), Some(b)) if w == b.name => Ok(Vec::new()),
         (Some(w), Some(b)) if w.contains(',') => {
@@ -1672,6 +1676,16 @@ pub fn driver_spi(res: &mut Resources, g0: bool) -> Result<(), String> {
     let Some(b) = res.driver_spi.clone() else {
         return Ok(());
     };
+    take_spi_pins(res, &b, g0, "driver spi-bus")
+}
+
+/// The checks of [`driver_spi`] on bus `b` (`what` names it in errors).
+fn take_spi_pins(
+    res: &mut Resources,
+    b: &DriverSpiBus,
+    g0: bool,
+    what: &str,
+) -> Result<(), String> {
     let (sck, miso, mosi) = (b.sck.as_str(), b.miso.as_str(), b.mosi.as_str());
     if let Some(periph) = &b.periph {
         let table: &[SpiPins] = if g0 { &STM32G0B1_SPI } else { &STM32H723_SPI };
@@ -1680,7 +1694,7 @@ pub fn driver_spi(res: &mut Resources, g0: bool) -> Result<(), String> {
         });
         if !fits {
             return Err(format!(
-                "driver spi-bus `{}` ({periph} on SCK {sck}, MISO {miso}, MOSI {mosi}) is not a hardware SPI this build serves (kiseki_fw_support::tables::{}); a bus on other pins is written `gpio sck= miso= mosi=` (bit-banged)",
+                "{what} `{}` ({periph} on SCK {sck}, MISO {miso}, MOSI {mosi}) is not a hardware SPI this build serves (kiseki_fw_support::tables::{}); a bus on other pins is written `gpio sck= miso= mosi=` (bit-banged)",
                 b.name,
                 if g0 { "STM32G0B1_SPI" } else { "STM32H723_SPI" }
             ));
@@ -1689,17 +1703,14 @@ pub fn driver_spi(res: &mut Resources, g0: bool) -> Result<(), String> {
     let mut pins = vec![sck, miso, mosi];
     pins.extend(res.motors.iter().filter_map(|m| m.spi_cs.as_deref()));
     if let Some(p) = pins.iter().find(|p| port_pin(p).is_none()) {
-        return Err(format!(
-            "driver spi-bus `{}`: {p} is not an STM32 port pin",
-            b.name
-        ));
+        return Err(format!("{what} `{}`: {p} is not an STM32 port pin", b.name));
     }
     if let Some(p) = pins
         .iter()
         .find(|p| res.pins.iter().any(|o| o.sig.pin == **p))
     {
         return Err(format!(
-            "driver spi-bus `{}`: {p} is also a spare output pin (KISEKI_SPARE_PINS)",
+            "{what} `{}`: {p} is also a spare output pin (KISEKI_SPARE_PINS)",
             b.name
         ));
     }
@@ -1796,10 +1807,98 @@ pub fn driver_spi_render(r: &Resources) -> String {
     s
 }
 
-/// The accelerometer from `KISEKI_ACCELEROMETER=<board accelerometer
-/// resource>`: an `accelerometer` of the board with `kind="adxl345"` on a
-/// `spi-bus` whose pins a STM32G0B1 SPI peripheral serves. Input slots on
-/// its pins become unavailable.
+/// The accelerometer of this build: the `accelerometer` option
+/// (`KISEKI_ACCELEROMETER`, a board resource; `cargo build-fw` sets it from
+/// an `accelerometer` node, user decision 2026-12-08), read on the SPI bus
+/// the `spi-bus` option names, which must be the board bus the sensor is
+/// on. `None`: no accelerometer option. Refused: the sensor's bus not
+/// named (the pin form included: hardware SPI and DMA), and a bus that
+/// carries the board's SPI drivers as well (the two tasks do not share one
+/// SPI peripheral; bean ksk-lcxp). A name that is no SPI accelerometer is
+/// passed on for [`accelerometer`] to refuse. Call before
+/// [`select_driver_spi`], which then gets no bus.
+pub fn spi_bus_accelerometer(
+    board: &kiseki_board::Board,
+    res: &Resources,
+    spi: Option<&str>,
+    accel: Option<&str>,
+) -> Result<Option<String>, String> {
+    use kiseki_board::model::{DeviceBus, ResourceKind};
+    let set = |v: Option<&str>| {
+        v.map(str::trim)
+            .filter(|v| !v.is_empty() && *v != "off")
+            .map(str::to_string)
+    };
+    let Some(a) = set(accel) else {
+        return Ok(None);
+    };
+    if let Some(ResourceKind::Accelerometer(d)) = board.resource(&a).map(|r| &r.kind)
+        && let DeviceBus::Spi { bus, .. } = &d.bus
+    {
+        if set(spi).as_deref() != Some(bus.as_str()) {
+            return Err(format!(
+                "accelerometer `{a}` is on spi-bus `{bus}`, which the build does not open: declare it (KISEKI_SPI_BUS={bus}; the board bus by name, it is read with hardware SPI)"
+            ));
+        }
+        if res.driver_spi.as_ref().is_some_and(|d| d.name == *bus) {
+            return Err(format!(
+                "spi-bus `{bus}` carries both the board's SPI drivers and accelerometer `{a}`: one SPI bus is not shared between the drivers and the accelerometer"
+            ));
+        }
+    }
+    Ok(Some(a))
+}
+
+/// A declared bus that no task of this build drives, to be opened all the
+/// same (clocked, configured, its pins taken; user decision 2026-12-08):
+/// the `spi-bus` option without an accelerometer, naming a board bus other
+/// than the driver bus (or the driver bus with every motor on it left
+/// unused). Call after [`select_driver_spi`] and [`driver_spi`]. Checks the
+/// pins and takes their input slots as [`driver_spi`] does.
+pub fn spi_bus_open(
+    board: &kiseki_board::Board,
+    res: &mut Resources,
+    spi: Option<&str>,
+    accel: bool,
+    g0: bool,
+) -> Result<Option<DriverSpiBus>, String> {
+    let Some(w) = spi.map(str::trim).filter(|v| !v.is_empty() && *v != "off") else {
+        return Ok(None);
+    };
+    if accel {
+        return Ok(None);
+    }
+    if let Some(b) = &res.driver_spi {
+        let used = res
+            .motors
+            .iter()
+            .any(|m| !m.unused && (m.spi_cs.is_some() || (m.socket_spi && m.comm_pin.is_some())));
+        return Ok((!used).then(|| b.clone()));
+    }
+    let b = driver_spi_bus(board, w)?;
+    take_spi_pins(res, &b, g0, "spi-bus")?;
+    Ok(Some(b))
+}
+
+/// `board.rs` source for a bus [`spi_bus_open`] gives: its description for
+/// the log and the macro that opens it.
+pub fn spi_bus_open_render(b: &DriverSpiBus) -> String {
+    let pins = format!("$p.{}, $p.{}, $p.{}", b.sck, b.miso, b.mosi);
+    let open = match &b.periph {
+        Some(p) => format!("crate::spi_open::hardware($p.{p}, {pins})"),
+        None => format!("crate::spi_open::gpio({pins})"),
+    };
+    format!(
+        "/// The declared SPI bus nothing here drives, for the log.\npub const OPEN_SPI_BUS: &str = {:?};\n\
+         /// Opens it.\nmacro_rules! open_spi_bus {{ ($p:ident) => {{ {open} }}; }}\npub(crate) use open_spi_bus;\n",
+        b.name
+    )
+}
+
+/// The accelerometer `name` (from [`spi_bus_accelerometer`]): an
+/// `accelerometer` of the board with `kind="adxl345"` on a `spi-bus` whose
+/// pins a STM32G0B1 SPI peripheral serves. Input slots on its pins become
+/// unavailable.
 pub fn accelerometer(
     device: &kiseki_board::Device<'_>,
     spec: &str,
@@ -1823,13 +1922,13 @@ pub fn accelerometer(
     };
     let Some(ResourceKind::Accelerometer(dev)) = board.resource(name).map(|r| &r.kind) else {
         return Err(format!(
-            "KISEKI_ACCELEROMETER={name}: no accelerometer `{name}` on the board ({})",
+            "accelerometer `{name}`: no accelerometer `{name}` on the board ({})",
             list()
         ));
     };
     if dev.kind.as_deref() != Some("adxl345") {
         return Err(format!(
-            "KISEKI_ACCELEROMETER={name}: the chip is {}; only the ADXL345 is supported",
+            "accelerometer `{name}`: the chip is {}; only the ADXL345 is supported",
             dev.kind
                 .as_deref()
                 .map_or("not named (no `kind=`)".to_string(), |k| format!("`{k}`"))
@@ -1837,7 +1936,7 @@ pub fn accelerometer(
     }
     let DeviceBus::Spi { bus, cs } = &dev.bus else {
         return Err(format!(
-            "KISEKI_ACCELEROMETER={name}: only an ADXL345 on SPI is supported"
+            "accelerometer `{name}`: only an ADXL345 on SPI is supported"
         ));
     };
     let Some(BusKind::Spi {
@@ -1848,24 +1947,24 @@ pub fn accelerometer(
     }) = board.bus("spi-bus", bus).map(|b| &b.kind)
     else {
         return Err(format!(
-            "KISEKI_ACCELEROMETER={name}: its spi-bus `{bus}` is not on the board"
+            "accelerometer `{name}`: its spi-bus `{bus}` is not on the board"
         ));
     };
     let Some(periph) = periph else {
         return Err(format!(
-            "KISEKI_ACCELEROMETER={name}: spi-bus `{bus}` is bit-banged (`gpio`); the accelerometer needs a hardware SPI"
+            "accelerometer `{name}`: spi-bus `{bus}` is bit-banged (`gpio`); the accelerometer needs a hardware SPI"
         ));
     };
     let (sck, miso, mosi, cs) = (sck.as_str(), miso.as_str(), mosi.as_str(), cs.as_str());
     if !stm32g0_spi_fits(periph, sck, miso, mosi) {
         return Err(format!(
-            "KISEKI_ACCELEROMETER={name}: spi-bus `{bus}` ({periph} on SCK {sck}, MISO {miso}, MOSI {mosi}) is not a STM32G0B1 SPI this build serves (kiseki_fw_support::tables::STM32G0B1_SPI)"
+            "accelerometer `{name}`: spi-bus `{bus}` ({periph} on SCK {sck}, MISO {miso}, MOSI {mosi}) is not a STM32G0B1 SPI this build serves (kiseki_fw_support::tables::STM32G0B1_SPI)"
         ));
     }
     let pins = [sck, miso, mosi, cs];
     if pins.iter().any(|p| port_pin(p).is_none()) {
         return Err(format!(
-            "KISEKI_ACCELEROMETER={name}: a pin of {pins:?} is not an STM32 port pin"
+            "accelerometer `{name}`: a pin of {pins:?} is not an STM32 port pin"
         ));
     }
     if let Some(p) = pins
@@ -1873,7 +1972,7 @@ pub fn accelerometer(
         .find(|p| res.pins.iter().any(|o| o.sig.pin == **p))
     {
         return Err(format!(
-            "KISEKI_ACCELEROMETER={name}: {p} is also a spare output pin (KISEKI_SPARE_PINS)"
+            "accelerometer `{name}`: {p} is also a spare output pin (KISEKI_SPARE_PINS)"
         ));
     }
     for i in res.inputs.iter_mut() {
@@ -2551,9 +2650,10 @@ mod tests {
             assert!(s.contains("pub const SOCKET_SPI: [bool; MOTOR_COUNT] = [false, false, false, false, false, false, false, false];"));
             assert!(!s.contains("driver_spi_bus"), "{s}");
         }
-        // A bus the board's drivers are not on, or on a board without one.
+        // A name the board does not have is refused (another board bus
+        // leaves the drivers without one: the SKR below).
         assert!(
-            select_driver_spi(&b, &mut r.clone(), Some("SPI3"))
+            select_driver_spi(&b, &mut r.clone(), Some("SPI9"))
                 .unwrap_err()
                 .contains("`SPI1`")
         );
@@ -2566,11 +2666,11 @@ mod tests {
         .unwrap();
         let d = skr.resolve(&DeviceChoices::default()).unwrap();
         let mut r = resources(&d, &[], None).unwrap();
-        assert!(
-            select_driver_spi(&skr, &mut r, Some("SPI1-BUS"))
-                .unwrap_err()
-                .contains("no SPI drivers")
+        assert_eq!(
+            select_driver_spi(&skr, &mut r, Some("SPI1-BUS")),
+            Ok(vec![])
         );
+        assert!(r.driver_spi.is_none());
     }
 
     #[test]
@@ -3307,13 +3407,16 @@ mod tests {
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
         let mut r = resources(&d, &[], None).unwrap();
-        let def = eddy_probe_bus(&d, None, &mut r).unwrap().unwrap();
+        // No option: no bus (no default bus since 2026-12-08).
+        assert_eq!(eddy_probe_bus(&d, None, &mut r).unwrap(), None);
+        assert_eq!(eddy_probe_bus(&d, Some(""), &mut r).unwrap(), None);
+        assert_eq!(eddy_probe_bus(&d, Some("off"), &mut r).unwrap(), None);
+        let def = eddy_probe_bus(&d, Some("I2C1"), &mut r).unwrap().unwrap();
         assert_eq!(
             (def.periph.as_str(), def.scl.as_str(), def.sda.as_str()),
             ("I2C1", "PB6", "PB7")
         );
-        assert_eq!(eddy_probe_bus(&d, Some("off"), &mut r).unwrap(), None);
-        assert_eq!(eddy_probe_bus(&d, Some("I2C1"), &mut r).unwrap(), Some(def));
+        assert_eq!(def.board_index, Some(0));
         assert!(eddy_probe_bus(&d, Some("I2C9"), &mut r).is_err());
         // EXP1 pins 4/5 (PB8/PB9): I2C1 AF6.
         let exp = eddy_probe_bus(&d, Some("EXP1.4,EXP1.5"), &mut r)
@@ -3383,12 +3486,86 @@ mod tests {
         let mut r = resources(&d, &[], None).unwrap();
         let e = accelerometer(&d, "ADXL345", &mut r).unwrap_err();
         assert!(e.contains("the board has none"), "{e}");
+        assert_eq!(
+            spi_bus_accelerometer(&s, &r, Some("SPI1-BUS"), None),
+            Ok(None)
+        );
         // The pin table: the EBB36's SPI1 and SPI2, a mixed set refused.
         assert!(stm32g0_spi_fits("SPI1", "PA5", "PA6", "PA7"));
         assert!(stm32g0_spi_fits("SPI2", "PB10", "PB2", "PB11"));
         assert!(stm32g0_spi_fits("SPI3", "PC10", "PC11", "PC12"));
         assert!(!stm32g0_spi_fits("SPI1", "PB10", "PB2", "PB11"));
         assert!(!stm32g0_spi_fits("SPI2", "PB10", "PB11", "PB2"));
+    }
+
+    /// The SPI bus option picks the accelerometer: the EBB36's SPI2 carries
+    /// the ADXL345, its SPI1 (the PT100 amplifier) nothing the firmware
+    /// reads; no option, no accelerometer; the pin form on the
+    /// accelerometer's wires is refused (hardware SPI only); a bus with the
+    /// board's SPI drivers on it as well is refused.
+    #[test]
+    fn spi_bus_option_selects_the_accelerometer() {
+        let b = ebb36();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let r = resources(&d, &[], None).unwrap();
+        let a = Some("ADXL345");
+        assert_eq!(
+            spi_bus_accelerometer(&b, &r, Some("SPI2"), a),
+            Ok(Some("ADXL345".into()))
+        );
+        // The bus alone builds no accelerometer.
+        assert_eq!(spi_bus_accelerometer(&b, &r, Some("SPI2"), None), Ok(None));
+        assert_eq!(
+            spi_bus_accelerometer(&b, &r, Some("SPI2"), Some("off")),
+            Ok(None)
+        );
+        // The sensor without its bus, on another, or on its wires as pins.
+        for spi in [None, Some("SPI1"), Some("@PB10,@PB2,@PB11")] {
+            let e = spi_bus_accelerometer(&b, &r, spi, a).unwrap_err();
+            assert!(e.contains("hardware SPI") && e.contains("`SPI2`"), "{e}");
+        }
+        // The same bus as the board's SPI drivers.
+        let mut shared = r.clone();
+        shared.driver_spi = Some(DriverSpiBus {
+            name: "SPI2".into(),
+            periph: Some("SPI2".into()),
+            sck: "PB10".into(),
+            miso: "PB2".into(),
+            mosi: "PB11".into(),
+        });
+        let e = spi_bus_accelerometer(&b, &shared, Some("SPI2"), a).unwrap_err();
+        assert!(e.contains("not shared"), "{e}");
+    }
+
+    #[test]
+    fn a_declared_bus_nothing_drives_is_opened() {
+        let b = ebb36();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        for (name, open) in [
+            ("SPI1", "hardware($p.SPI1, $p.PA5, $p.PA6, $p.PA7)"),
+            ("SPI2", "hardware($p.SPI2, $p.PB10, $p.PB2, $p.PB11)"),
+        ] {
+            let mut r = resources(&d, &[], None).unwrap();
+            assert_eq!(select_driver_spi(&b, &mut r, Some(name)), Ok(vec![]));
+            let bus = spi_bus_open(&b, &mut r, Some(name), false, true)
+                .unwrap()
+                .unwrap();
+            assert!(spi_bus_open_render(&bus).contains(open), "{name}");
+        }
+        let mut r = resources(&d, &[], None).unwrap();
+        // With the accelerometer's task, unset or `off`: nothing extra.
+        for (spi, accel) in [(Some("SPI2"), true), (None, false), (Some("off"), false)] {
+            assert_eq!(spi_bus_open(&b, &mut r, spi, accel, true), Ok(None));
+        }
+        assert!(spi_bus_open(&b, &mut r, Some("SPI9"), false, true).is_err());
+        // A driver bus a motor uses is the driver task's.
+        let b = octopus_h723();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        assert_eq!(
+            spi_bus_open(&b, &mut r, Some("SPI1"), false, false),
+            Ok(None)
+        );
     }
 
     #[test]

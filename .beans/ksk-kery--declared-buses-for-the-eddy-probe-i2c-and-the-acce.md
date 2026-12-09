@@ -1,10 +1,11 @@
 ---
 # ksk-kery
 title: Declared buses for the eddy probe (I2C) and the accelerometer (SPI); build-fw refuses invalid configs
-status: todo
+status: in-progress
 type: feature
+priority: normal
 created_at: 2026-12-08T22:11:17Z
-updated_at: 2026-12-08T22:11:17Z
+updated_at: 2026-12-08T22:34:01Z
 ---
 
 Follow-up to ksk-fu66/ksk-4jik and the user decision of 2026-12-08 in docs/decisions.md (bus opened only when the printer config declares it).

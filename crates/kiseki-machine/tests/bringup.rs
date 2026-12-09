@@ -181,7 +181,7 @@ fn generic_image_is_refused_with_what_differs() {
                  was built with no firmware options (a direct `fw/` build without the \
                  `KISEKI_*` variables), and the config asks for "
             ));
-            assert!(msg.contains("eddy-probe"), "{msg}");
+            assert!(msg.contains("i2c-bus"), "{msg}");
             assert!(msg.ends_with(
                 ". Rebuild and flash the firmware for this device \
                  (`cargo build-fw <printer config> --device main`)"

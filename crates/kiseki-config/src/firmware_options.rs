@@ -9,7 +9,6 @@
 //! (`docs/firmware-build-proposal.md`, sections 2 to 4 and 6). One function
 //! for both, so the two cannot drift.
 
-use crate::eddy_probe::EddyProbeBusConfig;
 use crate::{FirmwareView, Setting};
 use kiseki_board::build_options::{BuildOptions, OptionKey, log_default};
 use kiseki_board::build_target::{ChipFamily, build_target};
@@ -160,113 +159,87 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
         out.set(OptionKey::CanBridge, b.link.clone(), node);
     }
 
-    // Eddy probe: the bus is built only for a device a probe is on.
-    let probe = view.eddy_probe.as_ref().filter(|p| p.device == index);
-    let probe_node =
-        |p: &crate::FirmwareProbe| format!("eddy-probe \"{}\" ({})", p.name, at(&p.origin));
-    match (probe, family) {
-        (Some(p), ChipFamily::G0) => {
-            let spec = match (&p.bus, &p.pin_refs) {
-                (EddyProbeBusConfig::Board { name, .. }, _) => name.clone(),
-                (EddyProbeBusConfig::Pins { .. }, Some((a, b))) => format!("{a},{b}"),
-                (EddyProbeBusConfig::Pins { scl, sda }, None) => format!("{scl},{sda}"),
-            };
-            out.set(
-                OptionKey::EddyProbe,
-                spec,
-                format!("bus of {}", probe_node(p)),
-            );
-        }
-        (Some(p), ChipFamily::H7) => {
-            return Err(format!(
-                "device `{}`: {} is on an STM32H7 device: the eddy probe bus is built for the STM32G0 \
-                 only so far (bean ksk-19g5)",
-                d.name,
-                probe_node(p)
-            ));
-        }
-        (Some(p), ChipFamily::F1) => {
-            return Err(format!(
-                "device `{}`: {} is on an STM32F103 device: the eddy probe bus is built for the STM32G0 \
-                 only so far (the Sovol Zero toolhead's LDC1612 on I2C2 is a bean of its own)",
-                d.name,
-                probe_node(p)
-            ));
-        }
-        (Some(p), ChipFamily::Rp2040) => {
-            // The RP2040 image drives the board's first `i2c-bus`.
-            let first = d
-                .board
-                .buses
-                .iter()
-                .find(|b| matches!(b.kind, kiseki_board::model::BusKind::I2c { .. }))
-                .map(|b| b.name.as_str());
-            match &p.bus {
-                EddyProbeBusConfig::Board { name, .. } if Some(name.as_str()) == first => {}
-                _ => {
+    // I2C bus (the eddy probe's): opened only by the image of a device the
+    // config declares an `i2c-bus` on (user decision 2026-12-08), from the
+    // declaration alone; an unused declared bus is built in. No
+    // declaration, no option: the image leaves every I2C block and its
+    // pins alone. The loader allows one per device.
+    for b in view.i2c_buses.iter().filter(|b| b.device == index) {
+        let node = format!("i2c-bus \"{}\" ({})", b.name, at(&b.origin));
+        match family {
+            ChipFamily::G0 => {}
+            ChipFamily::H7 => {
+                return Err(format!(
+                    "device `{}`: {node} is on an STM32H7 device: the I2C bus (the eddy probe's) is built \
+                     for the STM32G0 and the RP2040 only so far (bean ksk-19g5)",
+                    d.name
+                ));
+            }
+            ChipFamily::F1 => {
+                return Err(format!(
+                    "device `{}`: {node} is on an STM32F103 device: the I2C bus (the eddy probe's) is built \
+                     for the STM32G0 and the RP2040 only so far (the Sovol Zero toolhead's LDC1612 on I2C2 \
+                     is a bean of its own)",
+                    d.name
+                ));
+            }
+            ChipFamily::Rp2040 => {
+                if b.board_bus.is_none() {
                     return Err(format!(
-                        "device `{}`: {}: an RP2040 image drives the board's first i2c-bus ({}); \
-                         put the probe on that bus with `i2c-bus \"<bus>\" from=\"{}:{}\"` and `bus=\"<bus>\"`",
-                        d.name,
-                        probe_node(p),
-                        first.unwrap_or("none"),
-                        d.name,
-                        first.unwrap_or("<bus>")
+                        "device `{}`: {node}: an RP2040 image drives a board i2c-bus by name, not pins; \
+                         write `i2c-bus \"{}\" from=\"{}:<board i2c-bus>\"`",
+                        d.name, b.name, d.name
                     ));
                 }
             }
         }
-        // G0 without a probe: the bus is off (the generic default would be the
-        // board's first i2c-bus; DECIDED 2026-12-01). Other families have no
-        // probe bus to turn off, and the build refuses the option there.
-        (None, ChipFamily::G0) => out.set(
-            OptionKey::EddyProbe,
-            "off",
-            format!("no eddy-probe on device \"{}\"", d.name),
-        ),
-        (None, _) => {}
+        out.set(OptionKey::I2cBus, b.option_value(), node);
     }
     // The bus's clock and pull-ups are not build options: the device sets
     // them at run time from the configuration (user decision 2026-12-02).
 
-    // Accelerometer: its driver is built only into the image of the device
-    // that carries it (user decision 5 of the resonance measurement). No
-    // option for a device without one: its build hash stays what it was.
+    // Accelerometer: the image has the ADXL345 task only with an
+    // `accelerometer` node on the device (user decision 2026-12-08). The
+    // option names the board resource and no bus: the bus is the `spi-bus`
+    // option's. Only the STM32G0 firmware reads one.
     if let Some(a) = view.accelerometers.iter().find(|a| a.device == index) {
-        let node = format!("accelerometer \"{}\" ({})", a.name, at(&a.origin));
-        match family {
-            ChipFamily::G0 => out.set(
-                OptionKey::Accelerometer,
-                a.resource.clone(),
-                format!("from= of {node}"),
-            ),
-            ChipFamily::H7 | ChipFamily::F1 | ChipFamily::Rp2040 => {
-                return Err(format!(
-                    "device `{}`: {node} is on an {} device: the accelerometer is read by the STM32G0 \
-                     firmware only so far (docs/resonance-measurement-proposal.md slice 7); \
-                     an image would claim a sensor it cannot read",
-                    d.name,
-                    match family {
-                        ChipFamily::Rp2040 => "RP2040",
-                        ChipFamily::F1 => "STM32F103",
-                        _ => "STM32H7",
-                    }
-                ));
-            }
+        if family != ChipFamily::G0 {
+            return Err(format!(
+                "device `{}`: accelerometer \"{}\" ({}) is on an {} device: the accelerometer is read by the \
+                 STM32G0 firmware only so far (docs/resonance-measurement-proposal.md slice 7); \
+                 an image would claim a sensor it cannot read",
+                d.name,
+                a.name,
+                at(&a.origin),
+                match family {
+                    ChipFamily::Rp2040 => "RP2040",
+                    ChipFamily::F1 => "STM32F103",
+                    _ => "STM32H7",
+                }
+            ));
         }
+        out.set(
+            OptionKey::Accelerometer,
+            a.resource.clone(),
+            format!("accelerometer \"{}\" ({})", a.name, at(&a.origin)),
+        );
     }
 
     // SPI bus: opened (clocked, configured, its pins taken) only by the
     // image of a device the config declares an `spi-bus` on (user decision
-    // 2026-12-08). No declaration, no option: the image leaves the bus and
-    // its pins alone, and its build hash stays what it was. The loader
-    // allows one per device.
+    // 2026-12-08), from the declaration alone, whether or not anything on
+    // the config uses it. No declaration, no option: the image
+    // leaves the bus and its pins alone, and its build hash stays what it
+    // was. The loader allows one per device.
     for b in view.spi_buses.iter().filter(|b| b.device == index) {
-        out.set(
-            OptionKey::SpiBus,
-            b.option_value(),
-            format!("spi-bus \"{}\" ({})", b.name, at(&b.origin)),
-        );
+        let node = format!("spi-bus \"{}\" ({})", b.name, at(&b.origin));
+        if rp {
+            return Err(format!(
+                "device `{}`: {node} is on an RP2040 device: the RP2040 image has no SPI bus",
+                d.name
+            ));
+        }
+        out.set(OptionKey::SpiBus, b.option_value(), node);
     }
 
     if !rp {
@@ -482,6 +455,7 @@ impl crate::PrinterConfig {
                 .collect(),
             accelerometers: self.accelerometers.clone(),
             spi_buses: self.spi_buses.clone(),
+            i2c_buses: self.i2c_buses.clone(),
         }
     }
 

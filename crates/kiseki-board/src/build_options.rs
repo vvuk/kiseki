@@ -68,9 +68,9 @@ option_keys! {
     DeviceIdSuffix, "KISEKI_DEVICE_ID_SUFFIX", "device-id-suffix", false;
     CanBitrate, "KISEKI_CAN_BITRATE", "can-bitrate", false;
     CanBridge, "KISEKI_CAN_BRIDGE", "can-bridge", false;
-    EddyProbe, "KISEKI_EDDY_PROBE", "eddy-probe", false;
-    Accelerometer, "KISEKI_ACCELEROMETER", "accelerometer", false;
+    I2cBus, "KISEKI_I2C_BUS", "i2c-bus", false;
     SpiBus, "KISEKI_SPI_BUS", "spi-bus", false;
+    Accelerometer, "KISEKI_ACCELEROMETER", "accelerometer", false;
     Watchdog, "KISEKI_WATCHDOG", "watchdog", false;
     HeatWithoutWatchdog, "KISEKI_HEAT_WITHOUT_WATCHDOG", "heat-without-watchdog", false;
     TickInRam, "KISEKI_TICK_IN_RAM", "tick-in-ram", false;
@@ -125,6 +125,11 @@ pub const REMOVED: &[(&str, &str, &str)] = &[
         "eddy-probe-pullups",
         "KISEKI_EDDY_PROBE_PULLUPS",
         "the MCU's pull-ups on the eddy probe bus are no longer built into the image: the device sets them at run time from the bus's `internal-pull-ups` (board file or printer config `i2c-bus`)",
+    ),
+    (
+        "eddy-probe",
+        "KISEKI_EDDY_PROBE",
+        "replaced by `i2c-bus` (KISEKI_I2C_BUS) since user decision 2026-12-08: the image opens an I2C bus, and runs the eddy probe on it, only when the printer config declares an `i2c-bus` on the device; the value is the same (a board i2c-bus name, or `<scl>,<sda>` pins), and no value means no bus (the board's first i2c-bus is no longer the default)",
     ),
     (
         "fan-pwm",
@@ -688,10 +693,10 @@ pub fn extra_features(
 /// tool, the host and both build scripts, so that equal firmware gets one
 /// hash: whitespace, list separators, numbers (`01000000`), the bootloader
 /// offset (`0x2000` or `8192`), and the context-free defaults (`step-output burst`, `hardware-pwm
-/// on`, `can-bitrate 1000000`, `heat-without-watchdog 0`, `watchdog on`, `spi-bus off`). The values
-/// the build scripts match are case-sensitive, so case is not folded. NOT
-/// folded: `eddy-probe off` and `neopixel off` (equal to unset only on
-/// some boards), which are kept as written.
+/// on`, `can-bitrate 1000000`, `heat-without-watchdog 0`, `watchdog on`, `spi-bus off`,
+/// `i2c-bus off`). The values the build scripts match are case-sensitive, so
+/// case is not folded. NOT folded: `neopixel off` (equal to unset only on
+/// some boards), which is kept as written.
 pub fn canonical_value(key: OptionKey, v: &str) -> Option<String> {
     let list = |v: &str| {
         let items: Vec<&str> = v
@@ -704,12 +709,14 @@ pub fn canonical_value(key: OptionKey, v: &str) -> Option<String> {
     let dflt = |v: &str, d: &str| (v != d).then(|| v.to_string());
     match key {
         OptionKey::Watchdog => dflt(v.trim(), "on"),
-        OptionKey::EddyProbe | OptionKey::SparePins | OptionKey::UnusedMotors => list(v),
+        OptionKey::SparePins | OptionKey::UnusedMotors => list(v),
         OptionKey::StepOutput => dflt(v.trim(), "burst"),
         OptionKey::HardwarePwm => dflt(v.trim(), "on"),
         OptionKey::HeatWithoutWatchdog => dflt(v.trim(), "0"),
         // No bus is the same as leaving the option out.
-        OptionKey::SpiBus => list(v).filter(|s| s != "off"),
+        OptionKey::SpiBus | OptionKey::I2cBus | OptionKey::Accelerometer => {
+            list(v).filter(|s| s != "off")
+        }
         OptionKey::CanBitrate => match v.trim().parse::<u32>() {
             Ok(1_000_000) => None,
             Ok(n) => Some(n.to_string()),

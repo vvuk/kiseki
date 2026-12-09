@@ -285,9 +285,15 @@ cargo build-fw configs/machines/deadender.kdl --device main --print >/dev/null \
 # the CAN bridge option (no repo config declares a bridge)
 cargo build-fw btt-manta-m8p-v2.0 --board --config-node 'bridge "can" interface="can0"' --print \
   | grep -q 'can-bridge "can"'
-# the accelerometer option (no real config declares one yet)
-cargo build-fw btt-ebb36-v1.2 --board --config-node 'accelerometer "a" from="main:ADXL345"' --print \
-  | grep -q 'accelerometer "ADXL345"'
+# the accelerometer option: only with the node, not from its declared bus (no real config declares one yet)
+cargo build-fw btt-ebb36-v1.2 --board --config-node 'spi-bus "accel" from="main:SPI2"' \
+    --config-node 'accelerometer "a" from="main:ADXL345" bus="accel"' --print \
+  | grep -q 'accelerometer "ADXL345"' \
+  && ! cargo build-fw btt-ebb36-v1.2 --board --config-node 'spi-bus "accel" from="main:SPI2"' --print \
+     | grep -q 'accelerometer "'
+# the I2C bus: only from an `i2c-bus` declaration (board mode declares the board probe's)
+! cargo build-fw configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board --print | grep -q 'i2c-bus' \
+  && cargo build-fw btt-eddy-usb --board --print | grep -q 'i2c-bus "LDC-I2C"'
 # the flash plan (dry run: touches no board, runs no probe-rs)
 cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash --flash-method probe-rs --print >/dev/null \
   && cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash --print | grep -q 'method        katapult' \
@@ -305,17 +311,19 @@ chip family and profile, fmt, fw-support tests:
 
 ```sh
 (cd fw && cargo fmt --check && cargo build --release && ./check-tick-code.sh \
-  && KISEKI_EDDY_PROBE=EXP1.4,EXP1.5 cargo build --release \
-  && KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 cargo build --release \
+  && KISEKI_I2C_BUS=EXP1.4,EXP1.5 cargo build --release \
+  && KISEKI_I2C_BUS=EXP1.8,EXP1.6 cargo build --release \
   && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small \
   && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small \
-  && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_EDDY_PROBE=I2C.3,I2C.4 cargo build-small \
-  && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_EDDY_PROBE=I2C.3,I2C.4 KISEKI_ACCELEROMETER=ADXL345 cargo build-small \
+  && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_I2C_BUS=I2C.3,I2C.4 cargo build-small \
+  && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_I2C_BUS=I2C.3,I2C.4 KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=ADXL345 cargo build-small \
+  && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_SPI_BUS=SPI1 cargo build-small \
   && ./check-tick-code.sh target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32 \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo build-h7 \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 KISEKI_SPI_BUS=SPI1 cargo build-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_SPI_BUS=MOT-SPI cargo build-h7 \
+  && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_SPI_BUS=SPI3 cargo build-h7 \
   && KISEKI_BOARD=sovol-zero-main cargo build-h750 \
   && KISEKI_BOARD=sovol-zero-main KISEKI_SPI_BUS=DRV-SPI cargo build-h750 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7 \
@@ -324,20 +332,22 @@ chip family and profile, fmt, fw-support tests:
   && KISEKI_STEP_OUTPUT=timed KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream \
   && KISEKI_STEP_OUTPUT=timed cargo clippy --release \
   && KISEKI_STEP_OUTPUT=timed cargo build --release && ./check-tick-code.sh \
-  && cargo clippy --release \
+  && KISEKI_I2C_BUS=EXP1.4,EXP1.5 cargo clippy --release \
   && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
-  && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_ACCELEROMETER=ADXL345 cargo clippy-small \
+  && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=ADXL345 cargo clippy-small \
+  && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_SPI_BUS=SPI1 cargo clippy-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo clippy-h7 \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 KISEKI_SPI_BUS=SPI1 cargo clippy-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_SPI_BUS=MOT-SPI cargo clippy-h7 \
+  && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_SPI_BUS=SPI3 cargo clippy-h7 \
   && KISEKI_BOARD=sovol-zero-main cargo clippy-h750 \
   && KISEKI_BOARD=sovol-zero-main KISEKI_SPI_BUS=DRV-SPI cargo clippy-h750 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo clippy-h7 \
   && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo clippy-f1 \
-  && cargo build-rp && (cd .. && cargo run -q -p kiseki-uf2 -- \
+  && KISEKI_I2C_BUS=LDC-I2C cargo build-rp && (cd .. && cargo run -q -p kiseki-uf2 -- \
        fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp fw/target/kiseki-eddy-usb.uf2) \
-  && cargo clippy-rp \
+  && KISEKI_I2C_BUS=LDC-I2C cargo clippy-rp && cargo clippy-rp \
   && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)
 ```
 

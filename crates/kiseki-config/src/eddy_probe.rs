@@ -846,10 +846,28 @@ fn eddy_probe_node(
         .filter(|k| prop(node, k).is_some())
         .collect();
     if !old.is_empty() {
-        let help = if prop(node, "sensor").is_some() {
-            "name a printer bus: `i2c-bus \"<bus>\" from=\"<device>:<board i2c-bus>\"` and `eddy-probe \"<name>\" bus=\"<bus>\"`"
+        // The help spells out the declaration from what the node says.
+        let given = |k: &str| {
+            prop(node, k)
+                .and_then(|e| e.value().as_string())
+                .map(str::to_owned)
+        };
+        let help = if let Some(from) = given("from") {
+            let dev = from.split(':').next().unwrap_or("<device>");
+            format!(
+                "drop them: declare the board probe's bus, `i2c-bus \"{name}\" from=\"{dev}:<board i2c-bus>\"`, and write `eddy-probe \"{name}\" from=\"{from}\" bus=\"{name}\"`"
+            )
+        } else if let Some(sensor) = given("sensor") {
+            format!(
+                "declare the board bus and name it: `i2c-bus \"{name}\" from=\"{sensor}\"` and `eddy-probe \"{name}\" bus=\"{name}\"` (`from=` there takes a board i2c-bus; a board's own probe is `eddy-probe ... from=` with `bus=` naming its declared bus)"
+            )
         } else {
-            "define the bus on its pins: `i2c-bus \"<bus>\" scl=\"<device>:<pin>\" sda=\"<device>:<pin>\" { speed-khz ...; internal-pull-ups ... }` and use it with `eddy-probe \"<name>\" bus=\"<bus>\"`"
+            let pin = |k| given(k).unwrap_or_else(|| "<device>:<pin>".into());
+            format!(
+                "declare the bus on its pins and name it: `i2c-bus \"{name}\" scl=\"{}\" sda=\"{}\"` and `eddy-probe \"{name}\" bus=\"{name}\"` (`speed-khz` and `internal-pull-ups` go in the `i2c-bus`)",
+                pin("scl"),
+                pin("sda")
+            )
         };
         ctx.err_help(
             off,
@@ -860,28 +878,21 @@ fn eddy_probe_node(
                     .collect::<Vec<_>>()
                     .join(" and ")
             ),
-            Some(help),
+            Some(&help),
         );
         ok = false;
     } else {
-        match (prop(node, "from").is_some(), prop(node, "bus").is_some()) {
-            (true, true) => {
-                ctx.err_help(
-                    off,
-                    format!("eddy probe `{name}`: `from=` gives the wiring (the board's eddy-probe node and its bus); drop `bus=`"),
-                    Some("the wiring of a board probe is not overridable; its bus's clock and pull-ups are: `i2c-bus \"<bus>\" from=\"<device>:<board i2c-bus>\" { speed-khz 100 }`"),
-                );
-                ok = false;
-            }
-            (false, false) => {
-                ctx.err_help(
-                    off,
-                    format!("eddy probe `{name}` needs its I2C bus: `bus=\"<printer i2c-bus>\"`, or a board's probe by `from=\"<device>:<board eddy-probe>\"`"),
-                    Some("e.g. `i2c-bus \"probe\" scl=\"main:EXP1.8\" sda=\"main:EXP1.6\"` with `eddy-probe \"eddy\" bus=\"probe\"`; a board's own probe (board mode: the one the board file declares) is `from=\"main:LDC\"`, which a `--config-node` eddy-probe of the same name needs to override its children (board mode drops the generated probe when you write one)"),
-                );
-                ok = false;
-            }
-            _ => {}
+        // The bus is always a declared `i2c-bus` (user decision 2026-12-08),
+        // a board probe's (`from=`) too: without `bus=` a board probe's
+        // bus is named in the error at resolve (`merge_board_probe`), where
+        // the board is known.
+        if prop(node, "from").is_none() && prop(node, "bus").is_none() {
+            ctx.err_help(
+                off,
+                format!("eddy probe `{name}` needs its I2C bus: `bus=\"<printer i2c-bus>\"`"),
+                Some("declare the bus and name it: e.g. `i2c-bus \"probe\" scl=\"main:EXP1.8\" sda=\"main:EXP1.6\"` with `eddy-probe \"eddy\" bus=\"probe\"`; a board's own probe (board mode: the one the board file declares) is `from=\"main:LDC\"` with `bus=` naming its declared bus (`i2c-bus \"LDC-I2C\" from=\"main:LDC-I2C\"`), which a `--config-node` eddy-probe of the same name needs to override its children (board mode drops the generated probe when you write one)"),
+            );
+            ok = false;
         }
     }
     let mut p = RawEddyProbe::empty(name, ctx.origin(off));
@@ -1109,8 +1120,10 @@ fn apply_child(ctx: &mut Ctx<'_>, c: &KdlNode, p: &mut RawEddyProbe, bus_only: b
 }
 
 /// `from="<device>:<board probe>"`: the board's eddy-probe node merged into
-/// the printer's (decided 2026-12-02): the bus becomes the board probe's
-/// `i2c-bus`, and every board child the
+/// the printer's (decided 2026-12-02): the probe's `bus=` must be the
+/// printer `i2c-bus` declared on the board probe's bus (checked in
+/// [`resolve_bus`]; no `bus=` is an error here naming the declaration),
+/// and every board child the
 /// printer node did not write is read by the same parser, its diagnostics
 /// at the board file's line. A printer child replaces the board child of
 /// the same name whole. With `bus_only`, the children are checked by name
@@ -1178,6 +1191,24 @@ pub(crate) fn merge_board_probe(
         );
         ok = false;
     }
+    if r.bus.is_none() {
+        // Naming a board bus through the board probe is not a declaration:
+        // the device opens a bus only when the config declares it (user
+        // decision 2026-12-08).
+        let bus = bp.bus.to_ascii_lowercase();
+        e.at(
+            &r.origin,
+            format!(
+                "eddy probe `{}`: board `{}`'s eddy-probe `{}` is on board i2c-bus `{}`, which the config does not declare: the device opens an I2C bus only when the config declares it",
+                r.name, b.id, bp.name, bp.bus
+            ),
+            Some(format!(
+                "declare the bus and name it on the probe: `i2c-bus \"{bus}\" from=\"{}:{}\"` and `eddy-probe \"{}\" from=\"{}:{}\" bus=\"{bus}\"`",
+                from.device, bp.bus, r.name, from.device, bp.name
+            )),
+        );
+        ok = false;
+    }
     ok
 }
 
@@ -1208,7 +1239,6 @@ pub fn check_board_probes(board: &kiseki_board::Board) -> Vec<Diagnostic> {
 /// pins for the probe. Shared by the full resolve and by a firmware build,
 /// which needs nothing else of the node.
 pub(crate) fn resolve_bus(
-    devices: &[crate::DeviceConfig],
     find_dev: &mut dyn FnMut(&mut Errs, &Ref) -> Option<usize>,
     claim: &mut dyn FnMut(&mut Errs, &Origin, usize, &str, String),
     buses: &[crate::i2c_bus::I2cBus],
@@ -1216,75 +1246,57 @@ pub(crate) fn resolve_bus(
     e: &mut Errs,
 ) -> Option<ProbeBus> {
     let user = format!("eddy probe `{}`", r.name);
-    let (origin, pb) = if let Some((name, o)) = &r.bus {
-        let Some(b) = buses.iter().find(|b| b.name == *name) else {
-            let names: Vec<&str> = buses.iter().map(|b| b.name.as_str()).collect();
+    let (name, origin) = r.bus.as_ref()?;
+    let Some(b) = buses.iter().find(|b| b.name == *name) else {
+        let names: Vec<&str> = buses.iter().map(|b| b.name.as_str()).collect();
+        e.at(
+            origin,
+            format!("eddy probe `{}`: no i2c-bus `{name}` in the printer config{}", r.name, e.found(name, "i2c-bus")),
+            Some(format!(
+                "{}define it: `i2c-bus \"{name}\" scl=\"<device>:<pin>\" sda=\"<device>:<pin>\"` or `i2c-bus \"{name}\" from=\"<device>:<board i2c-bus>\"`{}",
+                did_you_mean(name, names.iter().copied()),
+                if names.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (printer i2c buses: {})", names.join(", "))
+                }
+            )),
+        );
+        return None;
+    };
+    // A board probe (`from=`) is wired to its board bus: the declared bus
+    // must be that one.
+    if let Some(s) = &r.board_bus {
+        let d = find_dev(e, s)?;
+        if b.board_bus.as_ref() != Some(&(d, s.resource.clone())) {
             e.at(
-                o,
-                format!("eddy probe `{}`: no i2c-bus `{name}` in the printer config{}", r.name, e.found(name, "i2c-bus")),
+                origin,
+                format!(
+                    "eddy probe `{}`: i2c-bus `{name}` is not the bus the board's probe is on (board i2c-bus `{}` of device `{}`)",
+                    r.name, s.resource, s.device
+                ),
                 Some(format!(
-                    "{}define it: `i2c-bus \"{name}\" scl=\"<device>:<pin>\" sda=\"<device>:<pin>\"` or `i2c-bus \"{name}\" from=\"<device>:<board i2c-bus>\"`{}",
-                    did_you_mean(name, names.iter().copied()),
-                    if names.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" (printer i2c buses: {})", names.join(", "))
-                    }
+                    "declare that bus: `i2c-bus \"{name}\" from=\"{}:{}\"`",
+                    s.device, s.resource
                 )),
             );
             return None;
-        };
-        (
-            o.clone(),
-            ProbeBus {
-                device: b.device,
-                bus: b.bus.clone(),
-                i2c_khz: b.speed_khz,
-                internal_pull_ups: b.internal_pull_ups,
-                pin_refs: b.pin_refs.clone(),
-            },
-        )
-    } else if let Some(s) = &r.board_bus {
-        let d = find_dev(e, s)?;
-        let b = &devices[d].board;
-        let Some((bus, khz, pu)) = crate::i2c_bus::board_bus(b, &s.resource) else {
-            e.at(
-                &s.origin,
-                format!(
-                    "eddy probe `{}`: board `{}` has no i2c-bus `{}`{}",
-                    r.name,
-                    b.id,
-                    s.resource,
-                    b.found(&s.resource)
-                ),
-                None,
-            );
-            return None;
-        };
-        // A printer `i2c-bus` naming this board bus overrides its settings.
-        let over = buses
-            .iter()
-            .find(|x| x.board_bus.as_ref() == Some(&(d, s.resource.clone())));
-        (
-            s.origin.clone(),
-            ProbeBus {
-                device: d,
-                bus,
-                i2c_khz: over.map_or(khz, |x| x.speed_khz),
-                internal_pull_ups: over.map_or(pu, |x| x.internal_pull_ups),
-                pin_refs: None,
-            },
-        )
-    } else {
-        return None;
+        }
+    }
+    let pb = ProbeBus {
+        device: b.device,
+        bus: b.bus.clone(),
+        i2c_khz: b.speed_khz,
+        internal_pull_ups: b.internal_pull_ups,
+        pin_refs: b.pin_refs.clone(),
     };
     let (scl, sda) = match &pb.bus {
         EddyProbeBusConfig::Board { scl, sda, .. } | EddyProbeBusConfig::Pins { scl, sda } => {
             (scl.clone(), sda.clone())
         }
     };
-    claim(e, &origin, pb.device, &scl, format!("{user} scl"));
-    claim(e, &origin, pb.device, &sda, format!("{user} sda"));
+    claim(e, origin, pb.device, &scl, format!("{user} scl"));
+    claim(e, origin, pb.device, &sda, format!("{user} sda"));
     Some(pb)
 }
 
@@ -1320,7 +1332,7 @@ pub(crate) fn resolve(
         if !merge_board_probe(devices, find_dev, &mut r, false, e) {
             continue;
         }
-        let Some(pb) = resolve_bus(devices, find_dev, claim, buses, &r, e) else {
+        let Some(pb) = resolve_bus(find_dev, claim, buses, &r, e) else {
             continue;
         };
         let (device, bus) = (pb.device, pb.bus.clone());

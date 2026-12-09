@@ -69,6 +69,8 @@ mod sites;
 mod socket_bus;
 #[cfg(accelerometer)]
 mod spi_bus;
+#[cfg(spi_open)]
+mod spi_open;
 mod status;
 #[cfg(step_timed)]
 mod step_events;
@@ -532,6 +534,12 @@ async fn main(_spawner: Spawner) {
     // high for as long as the bus runs (the binding lives as long as main).
     #[cfg(driver_spi)]
     let _parked_spi_cs = board::driver_spi_parked_cs!(p);
+    // A declared SPI bus nothing here drives.
+    #[cfg(spi_open)]
+    {
+        board::open_spi_bus!(p);
+        defmt::info!("SPI bus {=str} open, no device", board::OPEN_SPI_BUS);
+    }
     // Socket lines (timer-paced DMA on every module socket's line).
     #[cfg(socket_bus)]
     let bus = socket_bus::run(

@@ -6,7 +6,8 @@
 //! options of its image (`docs/firmware-build-proposal.md` sections 2 to 4).
 //!
 //! The config is read with [`PrinterConfig::load_firmware`]: the devices, the
-//! eddy probe's bus and the `neopixel` nodes, nothing else, so a config whose
+//! declared buses and their users' bus facts, and the `neopixel` nodes,
+//! nothing else, so a config whose
 //! measured values are still PLACEHOLDERs builds (the measuring needs the
 //! firmware). The derivation, [`derive`], is a pure function of that view; the
 //! board-dependent checks of the `firmware` node, [`check_stm32`], call the
@@ -146,18 +147,38 @@ pub fn check_stm32(d: &DeviceConfig, derived: &Derived) -> Result<(), String> {
             .unwrap_or(&d.origin);
         fail(o, format!("`unused-motors`: board {}: {e}", d.board.id))
     })?;
-    // The probe bus, with the spare pins and the motors settled as the build
-    // script does.
+    // The buses, with the spare pins and the motors settled as the build
+    // script does: the accelerometer and its SPI bus, the drivers' bus, the
+    // I2C bus, the accelerometer's pins, then a bus that is only opened.
+    let get = |k: OptionKey| derived.options.iter().find(|(o, _, _)| *o == k);
+    let err =
+        |from: &str, e: String| format!("device `{}`: {from}: board {}: {e}", d.name, d.board.id);
+    let spi = get(OptionKey::SpiBus);
+    let spec = spi.map(|(_, v, _)| v.as_str());
+    let accel = match get(OptionKey::Accelerometer) {
+        Some((_, a, from)) => tables::spi_bus_accelerometer(&d.board, &res, spec, Some(a))
+            .map_err(|e| err(from, e))?,
+        None => None,
+    };
+    if accel.is_none()
+        && let Some((_, spec, from)) = spi
+    {
+        tables::select_driver_spi(&d.board, &mut res, Some(spec)).map_err(|e| err(from, e))?;
+    }
     if g0 {
-        let get = |k: OptionKey| derived.options.iter().find(|(o, _, _)| *o == k);
-        if let Some((_, spec, from)) = get(OptionKey::EddyProbe) {
-            tables::eddy_probe_bus(&device, Some(spec), &mut res)
-                .map_err(|e| format!("device `{}`: {from}: board {}: {e}", d.name, d.board.id))?;
+        if let Some((_, spec, from)) = get(OptionKey::I2cBus) {
+            tables::eddy_probe_bus(&device, Some(spec), &mut res).map_err(|e| err(from, e))?;
         }
-        if let Some((_, spec, from)) = get(OptionKey::Accelerometer) {
-            tables::accelerometer(&device, spec, &mut res)
-                .map_err(|e| format!("device `{}`: {from}: board {}: {e}", d.name, d.board.id))?;
+        if let (Some(a), Some((_, _, from))) = (&accel, spi) {
+            tables::accelerometer(&device, a, &mut res).map_err(|e| err(from, e))?;
         }
+    }
+    if let Some((_, _, from)) = spi {
+        if accel.is_none() {
+            tables::driver_spi(&mut res, g0).map_err(|e| err(from, e))?;
+        }
+        tables::spi_bus_open(&d.board, &mut res, spec, accel.is_some(), g0)
+            .map_err(|e| err(from, e))?;
     }
     Ok(())
 }

@@ -1695,7 +1695,7 @@ impl StepOutput for BoardHal {
     }
 }
 
-/// One LDC1612 eddy probe when the build has an eddy probe bus (`KISEKI_EDDY_PROBE`,
+/// One LDC1612 eddy probe when the build has an I2C bus (`KISEKI_I2C_BUS`,
 /// `ldc1612.rs`); none otherwise (the eddy probe endpoints answer `UnknownKey`).
 /// The motion half has no part in the LED chain.
 impl kiseki_fw_core::Leds for BoardHal {}

@@ -114,12 +114,14 @@ fn main() {
             board.id, mcu.chip
         ));
     }
-    // No accelerometer driver for the RP2040 (resonance measurement slice
-    // 7, only if decided): an image must not claim a sensor it cannot read.
-    if opt(OptionKey::Accelerometer).is_some() {
+    // No SPI bus on the RP2040 image (no SPI driver, no accelerometer
+    // driver: resonance measurement slice 7, only if decided): an image
+    // must not claim (in its build hash) a bus it does not open.
+    if opt(OptionKey::SpiBus).is_some_and(|v| v.trim() != "off") {
         fail(
-            "KISEKI_ACCELEROMETER: the accelerometer is read by the STM32G0 firmware only so far \
-             (docs/resonance-measurement-proposal.md slice 7)",
+            "KISEKI_SPI_BUS: the RP2040 image has no SPI bus (no SPI stepper driver; the \
+             accelerometer is read by the STM32G0 firmware only so far, \
+             docs/resonance-measurement-proposal.md slice 7)",
         );
     }
     // No CAN on the RP2040: an image must not claim the bridge (in the
@@ -290,18 +292,36 @@ fn main() {
         }
     }
 
-    // The eddy probe bus: the board's first `i2c-bus` (pin functions:
+    // The I2C bus, the eddy probe's: only with KISEKI_I2C_BUS=<board
+    // i2c-bus> (`cargo build-fw` derives it from the printer config's
+    // `i2c-bus` declaration on this device; user decision 2026-12-08).
+    // Without it the image never touches an I2C block or its pins. A board
+    // bus only: pins (`<scl>,<sda>`) are refused (pin functions:
     // `kiseki_fw_support::chip::rp2040_i2c_pin`, host-tested).
-    let i2c = board
-        .buses
-        .iter()
-        .enumerate()
-        .find_map(|(i, b)| match &b.kind {
-            BusKind::I2c { periph, scl, sda } => {
-                Some((i, b.name.clone(), periph.clone(), scl.clone(), sda.clone()))
-            }
-            _ => None,
-        });
+    let i2c = match opt(OptionKey::I2cBus).as_deref().map(str::trim) {
+        None | Some("off") => None,
+        Some(w) if w.contains(',') => fail(format!(
+            "KISEKI_I2C_BUS={w}: the RP2040 image drives a board i2c-bus by name, not pins"
+        )),
+        Some(w) => Some(
+            board
+                .buses
+                .iter()
+                .enumerate()
+                .find_map(|(i, b)| match &b.kind {
+                    BusKind::I2c { periph, scl, sda } if b.name == w => {
+                        Some((i, b.name.clone(), periph.clone(), scl.clone(), sda.clone()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    fail(format!(
+                        "KISEKI_I2C_BUS={w}: board {} has no i2c-bus `{w}`",
+                        board.id
+                    ))
+                }),
+        ),
+    };
     // The bus clock and the internal pull-ups are not build options: the
     // device applies the printer config's mode at run time (the
     // `bus_mode` byte; power-on default 400 kHz, external pull-ups; user
@@ -327,8 +347,8 @@ fn main() {
         };
         let (scl_n, sda_n) = (pin(scl, "SCL", 1), pin(sda, "SDA", 0));
         println!("cargo::rustc-cfg=eddy_probe_bus");
-        // Board bus index as the printer config's `sensor="<dev>:<bus>"`
-        // sends it (`EddyProbeBus::Board`); a pin request never matches
+        // Board bus index as the printer config's `i2c-bus from=` sends
+        // it (`EddyProbeBus::Board`); a pin request never matches
         // (0xFE: no STM32-style pin code exists for an RP2040 GPIO).
         let index = board
             .buses

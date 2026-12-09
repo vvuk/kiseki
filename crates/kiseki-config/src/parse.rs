@@ -128,7 +128,9 @@ const HOMING_CHILDREN: &str =
     "direction, position, speed, second-speed, second-approach, retract, accel, xy-position";
 
 /// What a parse keeps: the whole config, or only what a firmware build needs
-/// (`device`, `i2c-bus`, `eddy-probe` bus facts, `neopixel`; every other top-level node
+/// (`device`, the buses and their users' bus facts: `i2c-bus`, `spi-bus`,
+/// `eddy-probe`, `accelerometer`, a `stepper`'s motor and driver; and
+/// `neopixel`; every other top-level node, and every other child of those,
 /// is skipped unread, so a placeholder elsewhere does not stop a build).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -139,6 +141,7 @@ pub(crate) enum Mode {
 /// Top-level node types a firmware build reads.
 const FIRMWARE_TYPES: &[&str] = &[
     "device",
+    "stepper",
     "i2c-bus",
     "spi-bus",
     "eddy-probe",
@@ -262,7 +265,7 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode, mode: Mode) -> Option<Item> {
         "stepper" => {
             shape(ctx, node, 1, &["motor"], true);
             let name = name_arg(ctx, node)?;
-            let s = stepper(ctx, node, name.clone())?;
+            let s = stepper(ctx, node, name.clone(), mode == Mode::Firmware)?;
             ("stepper", Some(name), Top::Stepper(s))
         }
         "machine" => {
@@ -366,7 +369,7 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode, mode: Mode) -> Option<Item> {
             )
         }
         "accelerometer" => {
-            shape(ctx, node, 1, &["from"], true);
+            shape(ctx, node, 1, &["from", "bus"], true);
             let name = name_arg(ctx, node)?;
             let a = crate::accelerometer::accelerometer(ctx, node, name.clone())?;
             ("accelerometer", Some(name), Top::Accelerometer(a))
@@ -984,7 +987,10 @@ fn machine(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawMachine> {
     ok.then_some(m)
 }
 
-fn stepper(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawStepper> {
+/// A `stepper` node. With `bus_only` (a firmware build), only `motor=` and
+/// the `driver` child are read (the SPI bus check,
+/// `spi_bus::check_stepper_bus`); every other child is skipped unread.
+fn stepper(ctx: &mut Ctx<'_>, node: &KdlNode, name: String, bus_only: bool) -> Option<RawStepper> {
     let motor = match req(ctx, node, "motor") {
         Some(e) => reference(ctx, e),
         None => None,
@@ -1014,6 +1020,9 @@ fn stepper(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawStepper
             continue;
         }
         let off = c.span().offset();
+        if bus_only && c.name().value() != "driver" {
+            continue;
+        }
         match c.name().value() {
             "rotation-distance" => {
                 s.rotation_distance = positive(ctx, c);
@@ -1135,7 +1144,8 @@ fn stepper(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawStepper
             }
         }
     }
-    if s.rotation_distance.is_none() && !seen.iter().any(|n| n == "rotation-distance") {
+    if !bus_only && s.rotation_distance.is_none() && !seen.iter().any(|n| n == "rotation-distance")
+    {
         ctx.err_help(
             node.span().offset(),
             format!("stepper `{}` needs `rotation-distance`", s.name),

@@ -700,20 +700,33 @@ fn main() {
         .collect();
     kiseki_fw_support::tables::park_motors(&mut res, &unused)
         .unwrap_or_else(|e| fail(format!("KISEKI_UNUSED_MOTORS: board {}: {e}", board.id)));
-    // The driver SPI bus only with KISEKI_SPI_BUS=<board bus or pins>
-    // (`cargo build-fw` derives it from the printer config's `spi-bus`
-    // declaration on this device): without it the image never clocks,
-    // configures or takes the pins of any SPI bus for drivers, and soldered
-    // SPI drivers are left unused.
+    // The SPI bus only with KISEKI_SPI_BUS=<board bus or pins> (`cargo
+    // build-fw` derives it from the printer config's `spi-bus` declaration
+    // on this device): without it the image never clocks, configures or
+    // takes the pins of any SPI bus, and soldered SPI drivers are left
+    // unused. One SPI bus per image: the driver bus, the accelerometer's
+    // (read only with KISEKI_ACCELEROMETER), or another that is only opened.
+    let accel_resource = kiseki_fw_support::tables::spi_bus_accelerometer(
+        &board,
+        &res,
+        opt(OptionKey::SpiBus).as_deref(),
+        opt(OptionKey::Accelerometer).as_deref(),
+    )
+    .unwrap_or_else(|e| fail(format!("KISEKI_ACCELEROMETER: board {}: {e}", board.id)));
     let parked_spi = kiseki_fw_support::tables::select_driver_spi(
         &board,
         &mut res,
-        opt(OptionKey::SpiBus).as_deref(),
+        if accel_resource.is_some() {
+            None
+        } else {
+            opt(OptionKey::SpiBus)
+        }
+        .as_deref(),
     )
     .unwrap_or_else(|e| fail(format!("KISEKI_SPI_BUS: board {}: {e}", board.id)));
     if !parked_spi.is_empty() {
         println!(
-            "cargo::warning=no driver SPI bus in this image (KISEKI_SPI_BUS unset: no `spi-bus` declared for this device): its soldered SPI drivers' motors {} are left unused",
+            "cargo::warning=no driver SPI bus in this image (KISEKI_SPI_BUS unset or naming another bus: no `spi-bus` declared for the drivers): its soldered SPI drivers' motors {} are left unused",
             parked_spi.join(", ")
         );
     }
@@ -832,30 +845,33 @@ fn main() {
     }
     kiseki_fw_support::tables::check_safe_ports(&res, family.ports())
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
-    // Eddy probe I2C bus (KISEKI_EDDY_PROBE; docs/eddy-probe.md "Firmware"):
-    // marks its pins' input slots unavailable, so it goes before render.
-    let eddy_probe_spec = opt(OptionKey::EddyProbe);
-    if eddy_probe_spec.is_some() && family != Family::G0 {
+    // The I2C bus, the eddy probe's (KISEKI_I2C_BUS; docs/eddy-probe.md
+    // "Firmware"): only with the option (`cargo build-fw` derives it from the
+    // printer config's `i2c-bus` declaration on this device; user decision
+    // 2026-12-08). Marks its pins' input slots unavailable, so it goes
+    // before render.
+    let i2c_spec = opt(OptionKey::I2cBus);
+    if i2c_spec.as_deref().is_some_and(|v| v.trim() != "off") && family != Family::G0 {
         fail(format!(
-            "KISEKI_EDDY_PROBE: the eddy probe bus is built for the STM32G0 only so far (I2C/DMA on {}: bean ksk-19g5)",
+            "KISEKI_I2C_BUS: the I2C bus (the eddy probe's) is built for the STM32G0 only so far (I2C/DMA on {}: bean ksk-19g5)",
             mcu.chip
         ));
     }
-    // Without KISEKI_EDDY_PROBE the board's default bus is used (G0 only).
     let eddy_probe = match family {
         Family::G0 => {
-            kiseki_fw_support::tables::eddy_probe_bus(&device, eddy_probe_spec.as_deref(), &mut res)
+            kiseki_fw_support::tables::eddy_probe_bus(&device, i2c_spec.as_deref(), &mut res)
                 .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)))
         }
         Family::H7 | Family::F1 => None,
     };
-    // Accelerometer (KISEKI_ACCELEROMETER=<board accelerometer resource>;
+    // Accelerometer (KISEKI_ACCELEROMETER on the bus KISEKI_SPI_BUS names;
     // docs/resonance-measurement-proposal.md "As built: slice 5"): the
-    // ADXL345 task and its SPI bus, only in an image built for it (user
-    // decision 5). G0 only (no H7 board has a sensor fitted: slice 7).
-    // Marks its pins' input slots unavailable, so it goes before render.
+    // ADXL345 task and its SPI bus, only in an image built for it. G0 only
+    // (no H7 board has a sensor fitted: slice 7). Marks its pins' input
+    // slots unavailable, so it goes before render.
     println!("cargo::rustc-check-cfg=cfg(accelerometer)");
-    if let Some(spec) = opt(OptionKey::Accelerometer) {
+    let has_accel = accel_resource.is_some();
+    if let Some(spec) = accel_resource {
         if family != Family::G0 {
             fail(format!(
                 "KISEKI_ACCELEROMETER: the accelerometer is read by the STM32G0 firmware only so far ({}; docs/resonance-measurement-proposal.md slice 7)",
@@ -870,7 +886,7 @@ fn main() {
                 .find(|p| **p == pb.scl || **p == pb.sda);
             if let Some(p) = shared {
                 fail(format!(
-                    "board {}: KISEKI_ACCELEROMETER and KISEKI_EDDY_PROBE both use {p}",
+                    "board {}: the accelerometer's SPI bus and the I2C bus (KISEKI_I2C_BUS) both use {p}",
                     board.id
                 ));
             }
@@ -1111,6 +1127,30 @@ fn main() {
         }
     }
     rs.push_str(&kiseki_fw_support::tables::driver_spi_render(&res));
+    // A declared bus no task drives is opened all the same (spi_open.rs).
+    println!("cargo::rustc-check-cfg=cfg(spi_open)");
+    if let Some(b) = kiseki_fw_support::tables::spi_bus_open(
+        &board,
+        &mut res,
+        opt(OptionKey::SpiBus).as_deref(),
+        has_accel,
+        family == Family::G0,
+    )
+    .unwrap_or_else(|e| fail(format!("KISEKI_SPI_BUS: board {}: {e}", board.id)))
+    {
+        if let Some(pb) = &eddy_probe
+            && let Some(p) = [&b.sck, &b.miso, &b.mosi]
+                .into_iter()
+                .find(|p| **p == pb.scl || **p == pb.sda)
+        {
+            fail(format!(
+                "board {}: the SPI bus {} and the I2C bus (KISEKI_I2C_BUS) both use {p}",
+                board.id, b.name
+            ));
+        }
+        println!("cargo::rustc-cfg=spi_open");
+        rs.push_str(&kiseki_fw_support::tables::spi_bus_open_render(&b));
+    }
     rs.push_str(&kiseki_fw_support::tables::render(&res));
     rs.push_str(
         &kiseki_fw_support::chip::adc_parts(&mcu.chip, &res.adc)

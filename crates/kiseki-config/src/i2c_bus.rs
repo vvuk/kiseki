@@ -14,9 +14,12 @@
 //!   file's value, then the default).
 //!
 //! Defaults: `speed-khz 400`, `internal-pull-ups #false` (the device's
-//! power-on mode). An `eddy-probe` names a printer bus with `bus="<name>"`;
-//! a probe taken from a board (`from=`) is on its board bus, with the
-//! settings of the printer bus that names that board bus, if one does.
+//! power-on mode). An `eddy-probe` always names a printer bus with
+//! `bus="<name>"`, a probe taken from a board (`from=`) too: the printer
+//! bus must then be the board probe's bus (user decision 2026-12-08: a
+//! device opens a bus only when the config declares it). Each declared bus
+//! is its device's `i2c-bus` build option ([`I2cBus::option_value`]); one
+//! per device (the firmware drives one I2C bus, the eddy probe's).
 //!
 //! Node and child names PROPOSED (`docs/decisions.md`).
 
@@ -106,7 +109,8 @@ pub(crate) fn i2c_bus(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option
 
 /// A resolved `i2c-bus`.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct I2cBus {
+pub struct I2cBus {
+    /// Its name in the printer config.
     pub name: String,
     /// Index of the device the bus is on.
     pub device: usize,
@@ -120,7 +124,20 @@ pub(crate) struct I2cBus {
     pub speed_khz: u16,
     /// The MCU's internal pull-ups on SCL and SDA.
     pub internal_pull_ups: bool,
+    /// Where the node is.
     pub origin: Origin,
+}
+
+impl I2cBus {
+    /// The value of the image's `i2c-bus` build option: the board bus's
+    /// name, or the two MCU pins, `@<scl>,@<sda>` (however they were
+    /// written, so equal wiring gives one image).
+    pub fn option_value(&self) -> String {
+        match &self.bus {
+            EddyProbeBusConfig::Board { name, .. } => name.clone(),
+            EddyProbeBusConfig::Pins { scl, sda } => format!("@{scl},@{sda}"),
+        }
+    }
 }
 
 /// A board's `i2c-bus` by name: its wiring and its settings as the board
@@ -162,7 +179,7 @@ pub(crate) fn board_bus_names(b: &kiseki_board::Board) -> Vec<&str> {
 
 /// Resolve the printer's `i2c-bus` nodes against the devices. Names are
 /// unique (the layering keeps one node per name); a board bus may be named
-/// by at most one printer bus.
+/// by at most one printer bus; one bus per device.
 pub(crate) fn resolve(
     devices: &[crate::DeviceConfig],
     find_dev: &mut dyn FnMut(&mut Errs, &Ref) -> Option<usize>,
@@ -297,6 +314,17 @@ pub(crate) fn resolve(
                     resolved.name, o.name
                 ),
                 Some("one `i2c-bus` per wire pair; set the clock and pull-ups on one node".into()),
+            );
+            continue;
+        }
+        if let Some(o) = out.iter().find(|o| o.device == resolved.device) {
+            e.at(
+                &resolved.origin,
+                format!(
+                    "i2c-bus `{}`: device `{}` already has i2c-bus `{}`; one I2C bus per device is supported (the eddy probe's)",
+                    resolved.name, devices[resolved.device].name, o.name
+                ),
+                Some("one `i2c-bus` per device".into()),
             );
             continue;
         }

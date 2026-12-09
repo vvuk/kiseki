@@ -29,6 +29,7 @@ pub mod firmware_options;
 pub mod gcode_offset;
 pub(crate) mod i2c_bus;
 pub(crate) mod spi_bus;
+pub use i2c_bus::I2cBus as I2cBusConfig;
 pub use spi_bus::SpiBusConfig;
 pub mod macros;
 pub mod mesh;
@@ -1123,9 +1124,12 @@ pub struct PrinterConfig {
     pub exclude_object: exclude_object::ExcludeObjectConfig,
     /// Accelerometers (`accelerometer`; at most one per device).
     pub accelerometers: Vec<accelerometer::AccelerometerConfig>,
-    /// Declared SPI buses (`spi-bus`; at most one per device, the board's
-    /// driver SPI bus).
+    /// Declared SPI buses (`spi-bus`; at most one per device: the board's
+    /// driver SPI bus or its accelerometer's).
     pub spi_buses: Vec<SpiBusConfig>,
+    /// Declared I2C buses (`i2c-bus`; at most one per device, the eddy
+    /// probe's).
+    pub i2c_buses: Vec<I2cBusConfig>,
     /// The resonance measurement's settings (`resonance-test`; defaults
     /// without the node).
     pub resonance_test: accelerometer::ResonanceTestConfig,
@@ -1622,9 +1626,12 @@ pub struct FirmwareView {
     pub neopixels: Vec<FirmwareNeopixel>,
     /// Accelerometers (each device's image reads the one it carries).
     pub accelerometers: Vec<accelerometer::AccelerometerConfig>,
-    /// The declared SPI buses (`spi-bus`): each opens its device's
-    /// driver SPI bus (build option `spi-bus`).
+    /// The declared SPI buses (`spi-bus`): each opens its device's SPI
+    /// bus (build option `spi-bus`).
     pub spi_buses: Vec<SpiBusConfig>,
+    /// The declared I2C buses (`i2c-bus`): each opens its device's I2C bus
+    /// (build option `i2c-bus`).
+    pub i2c_buses: Vec<I2cBusConfig>,
 }
 
 /// `board_mode`: the config was made by `cargo build-fw --board`; a link
@@ -1662,9 +1669,11 @@ fn build_firmware(
     let mut raw_buses = Vec::new();
     let mut raw_accels = Vec::new();
     let mut raw_spi = Vec::new();
+    let mut raw_steppers = Vec::new();
     for it in items {
         match it.top {
             Top::Device(d) => raw_devices.push((*d, it.origin)),
+            Top::Stepper(s) => raw_steppers.push(s),
             Top::SpiBus(b) => raw_spi.push(b),
             Top::Neopixel(n) => raw_neopixels.push(n),
             Top::EddyProbe(p) => raw_probes.push(p),
@@ -1725,9 +1734,7 @@ fn build_firmware(
         if !eddy_probe::merge_board_probe(&devices, &mut find, &mut r, true, &mut e) {
             continue;
         }
-        if let Some(pb) =
-            eddy_probe::resolve_bus(&devices, &mut find, &mut no_claim, &buses, &r, &mut e)
-        {
+        if let Some(pb) = eddy_probe::resolve_bus(&mut find, &mut no_claim, &buses, &r, &mut e) {
             eddy = Some(FirmwareProbe {
                 device: pb.device,
                 name: r.name().to_string(),
@@ -1737,8 +1744,44 @@ fn build_firmware(
             });
         }
     }
-    let accelerometers = accelerometer::resolve_sensors(&devices, &mut find, raw_accels, &mut e);
     let spi_buses = spi_bus::resolve(&devices, &mut find, raw_spi, &mut e);
+    let accelerometers =
+        accelerometer::resolve_sensors(&devices, &mut find, &spi_buses, raw_accels, &mut e);
+    // A TMC5160 names its declared SPI bus, as in the full load: an image
+    // is not built for a config the host refuses for it. The rest of a
+    // stepper is the full load's check.
+    for s in raw_steppers {
+        let Some(mref) = &s.motor else { continue };
+        let Some(di) = find(&mut e, mref) else {
+            continue;
+        };
+        let board = &devices[di].board;
+        let Some(res) = board.resource(&mref.resource) else {
+            continue;
+        };
+        let ResourceKind::Stepper(bs) = &res.kind else {
+            continue;
+        };
+        let socket_5160 = bs.driver.as_ref().is_some_and(|d| {
+            d.kind == DriverKind::Socket && d.comm_pin.is_some() && d.spi.is_some()
+        }) && s
+            .module
+            .as_ref()
+            .is_some_and(|m| m.kind == ModuleKind::Tmc5160);
+        spi_bus::check_stepper_bus(
+            &mut e,
+            &s.name,
+            &s.origin,
+            board,
+            di,
+            &devices[di].name,
+            &res.name,
+            bs,
+            socket_5160,
+            s.spi_bus.as_ref(),
+            &spi_buses,
+        );
+    }
     if e.0.is_empty() {
         Ok(FirmwareView {
             file: path.to_path_buf(),
@@ -1747,6 +1790,7 @@ fn build_firmware(
             neopixels,
             accelerometers,
             spi_buses,
+            i2c_buses: buses,
         })
     } else {
         Err(Error(e.0))
@@ -2737,93 +2781,19 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         // The SPI bus of a TMC5160 (soldered, or a module in a socket on
         // the board's SPI bus): declared in the config and named by the
         // driver (`bus=`), else the device firmware has no bus for it.
-        let spi_wires = match &bs.driver {
-            Some(d) if d.kind == DriverKind::Tmc5160 => d.spi.as_ref(),
-            Some(d)
-                if d.kind == DriverKind::Socket
-                    && socket_tmc.is_some_and(|t| t.0 == ModuleKind::Tmc5160) =>
-            {
-                d.spi.as_ref()
-            }
-            _ => None,
-        };
-        let soldered_5160 = bs
-            .driver
-            .as_ref()
-            .is_some_and(|d| d.kind == DriverKind::Tmc5160);
-        match (spi_wires, &s.spi_bus) {
-            (Some(sp), None) => {
-                let dn = &dev_names[di];
-                let example = if soldered_5160 {
-                    "driver bus=\"drivers\"".to_string()
-                } else {
-                    "driver \"tmc5160\" sense-ohm=<ohm> bus=\"drivers\"".to_string()
-                };
-                let declared = spi_buses
-                    .iter()
-                    .find(|b| b.device == di)
-                    .map(|b| format!(" (declared here as spi-bus `{}`)", b.name))
-                    .unwrap_or_default();
-                e.at(
-                    &s.origin,
-                    format!(
-                        "stepper `{}`: its TMC5160 is on board spi-bus `{}` of device `{dn}`{declared}, which the driver does not name: the device opens an SPI bus only when the config declares it",
-                        s.name, sp.bus
-                    ),
-                    Some(format!(
-                        "declare the bus and name it on the driver: `spi-bus \"drivers\" from=\"{dn}:{}\"` and, in the stepper, `{example}`",
-                        sp.bus
-                    )),
-                );
-            }
-            (Some(sp), Some((name, o))) => match spi_buses.iter().find(|b| b.name == *name) {
-                None => {
-                    let names: Vec<&str> = spi_buses.iter().map(|b| b.name.as_str()).collect();
-                    e.at(
-                        o,
-                        format!(
-                            "stepper `{}`: no spi-bus `{name}` in the printer config{}",
-                            s.name,
-                            e.found(name, "spi-bus")
-                        ),
-                        Some(format!(
-                            "{}declare it: `spi-bus \"{name}\" from=\"{}:{}\"`",
-                            kiseki_kdl::did_you_mean(name, names.iter().copied()),
-                            dev_names[di],
-                            sp.bus
-                        )),
-                    );
-                }
-                Some(b) => {
-                    let wires = spi_bus::driver_bus(board).map(|x| x.1);
-                    if b.device != di || wires.as_ref() != Some(&b.pins) {
-                        e.at(
-                            o,
-                            format!(
-                                "stepper `{}`: spi-bus `{name}` is not the bus its TMC5160 is on (board spi-bus `{}` of device `{}`)",
-                                s.name, sp.bus, dev_names[di]
-                            ),
-                            None,
-                        );
-                    }
-                }
-            },
-            (None, Some((_, o))) => e.at(
-                o,
-                format!(
-                    "stepper `{}`: `bus=` names the SPI bus of a TMC5160; board stepper `{}` {}",
-                    s.name,
-                    res.name,
-                    if socket.is_some() {
-                        "is a socket without a TMC5160 module on an SPI bus"
-                    } else {
-                        "has no TMC5160"
-                    }
-                ),
-                Some("remove `bus=`".into()),
-            ),
-            (None, None) => {}
-        }
+        spi_bus::check_stepper_bus(
+            &mut e,
+            &s.name,
+            &s.origin,
+            board,
+            di,
+            &dev_names[di],
+            &res.name,
+            bs,
+            socket_tmc.is_some_and(|t| t.0 == ModuleKind::Tmc5160),
+            s.spi_bus.as_ref(),
+            &spi_buses,
+        );
 
         // Driver.
         let mut driver = None;
@@ -3406,6 +3376,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let (accelerometers, resonance_test) = accelerometer::resolve(
         &devices,
         &mut find,
+        &spi_buses,
         raw_accels,
         raw_resonance_test,
         kin.as_ref().map_or(0.0, |k| k.max_accel),
@@ -3691,6 +3662,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         exclude_object: raw_exclude_object.unwrap_or_default(),
         accelerometers,
         spi_buses,
+        i2c_buses,
         resonance_test,
         macros: macros::Macros::default(),
         warnings,

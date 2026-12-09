@@ -55,7 +55,7 @@ pub fn config_error(nack: bool) -> EddyProbeError {
     }
 }
 
-/// The I2C bus this image was built for (`KISEKI_EDDY_PROBE`): the pins
+/// The I2C bus this image was built for (`KISEKI_I2C_BUS`): the pins
 /// are fixed at build time, so the host's requested bus is only checked
 /// against them ([`check_bus`]). Clock and pull-ups are not part of the
 /// build: the device applies the requested mode at run time (user

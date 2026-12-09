@@ -160,7 +160,7 @@ fn example_printers_load() {
         (0x2A, 0, 3000, 750, 0x2001)
     );
     // Wired to EXP1.4 (PB8) / EXP1.5 (PB9): raw pins, which the firmware
-    // must have been built for (`KISEKI_EDDY_PROBE=EXP1.4,EXP1.5`).
+    // must have been built for (`KISEKI_I2C_BUS=@PB8,@PB9`).
     assert!(matches!(
         &p.bus,
         eddy_probe::EddyProbeBusConfig::Pins { scl, sda } if scl == "PB8" && sda == "PB9"
@@ -3340,18 +3340,27 @@ fn eddy_probe_bus_is_a_printer_i2c_bus() {
     .unwrap();
     let p = c.eddy_probe.unwrap();
     assert_eq!((p.i2c_khz, p.i2c_internal_pull_ups), (100, true));
-    // A bus no probe uses loads.
-    load(
-        "bus-unused",
+    // One I2C bus per device (the firmware drives one, the eddy probe's;
+    // an unused bus on another device loads: tests/board_probe.rs).
+    let e = errors(
+        "bus-two",
         &[(
             "p.kdl",
             &eddy_probe_cfg(
-                &format!("i2c-bus \"b\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"\ni2c-bus \"c\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} }}"),
+                &format!(
+                    "i2c-bus \"b\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"\ni2c-bus \"c\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} }}"
+                ),
                 ok_h,
             ),
         )],
-    )
-    .unwrap();
+    );
+    assert!(
+        has(
+            &e,
+            "device `main` already has i2c-bus `b`; one I2C bus per device"
+        ),
+        "{e:?}"
+    );
     // Refusals: an unknown bus name, a bus without wiring, an unknown
     // child, the old forms on the probe.
     for (name, text, needle) in [
@@ -3710,14 +3719,20 @@ fn accelerometer_example_loads_with_its_settings() {
 
 #[test]
 fn resonance_test_defaults_follow_the_kinematics_and_decision_4() {
-    let c = accel_cfg("rt_defaults", r#"accelerometer "t" from="tool:ADXL345""#).unwrap();
+    let c = accel_cfg(
+        "rt_defaults",
+        r#"spi-bus "accel" from="tool:SPI2"
+accelerometer "t" from="tool:ADXL345" bus="accel""#,
+    )
+    .unwrap();
     assert_eq!(c.resonance_test.max_accel, c.kinematics.max_accel);
     assert_eq!(c.resonance_test.sample_rate, 1600);
     assert_eq!(c.resonance_test.frequency_range, (5.0, 130.0));
     assert!(c.resonance_test.accels.is_empty());
     let c = accel_cfg(
         "rt_800",
-        r#"accelerometer "t" from="tool:ADXL345"
+        r#"spi-bus "accel" from="tool:SPI2"
+accelerometer "t" from="tool:ADXL345" bus="accel"
 resonance-test { sample-rate 800; accel "t" axes="y"; }"#,
     )
     .unwrap();
@@ -3731,28 +3746,51 @@ resonance-test { sample-rate 800; accel "t" axes="y"; }"#,
 
 #[test]
 fn accelerometer_refusals_are_explained() {
-    let a = r#"accelerometer "t" from="tool:ADXL345""#;
+    let a = r#"spi-bus "accel" from="tool:SPI2"
+accelerometer "t" from="tool:ADXL345" bus="accel""#;
     let cases: Vec<(String, &str)> = vec![
         (
-            r#"accelerometer "t" from="main:ADXL345""#.into(),
+            r#"accelerometer "t" from="main:ADXL345" bus="accel""#.into(),
             "has no accelerometer",
         ),
         (
-            r#"accelerometer "t" from="tool:ADXL34""#.into(),
+            r#"accelerometer "t" from="tool:ADXL34" bus="accel""#.into(),
             "did you mean",
         ),
         (
-            r#"accelerometer "t" from="tool:TH0""#.into(),
+            r#"accelerometer "t" from="tool:TH0" bus="accel""#.into(),
             "not an accelerometer",
         ),
         (r#"accelerometer "t""#.into(), "from"),
         (
-            format!("{a}\naccelerometer \"u\" from=\"tool:ADXL345\""),
+            format!("{a}\naccelerometer \"u\" from=\"tool:ADXL345\" bus=\"accel\""),
             "one per device",
         ),
         (
-            r#"accelerometer "t" from="tool:ADXL345" { rate 5; }"#.into(),
+            r#"accelerometer "t" from="tool:ADXL345" bus="accel" { rate 5; }"#.into(),
             "unknown",
+        ),
+        // Its bus (user decision 2026-12-08): named, declared, the one it
+        // is on, by name (hardware SPI).
+        (
+            r#"accelerometer "t" from="tool:ADXL345""#.into(),
+            "needs its SPI bus",
+        ),
+        (
+            r#"accelerometer "t" from="tool:ADXL345" bus="accel""#.into(),
+            "no spi-bus `accel`",
+        ),
+        (
+            r#"spi-bus "accel" from="tool:SPI1"
+accelerometer "t" from="tool:ADXL345" bus="accel""#
+                .into(),
+            "is not the bus the sensor is on",
+        ),
+        (
+            r#"spi-bus "accel" sck="tool:@PB10" miso="tool:@PB2" mosi="tool:@PB11"
+accelerometer "t" from="tool:ADXL345" bus="accel""#
+                .into(),
+            "the pin form is only the board's driver SPI bus",
         ),
         (
             format!("{a}\nresonance-test {{ max-accel 0; }}"),
@@ -3829,7 +3867,8 @@ fn a_can_bus_that_cannot_carry_the_rate_is_refused() {
     // 3200 Hz fits a 1 Mbit/s bus (50 %).
     accel_cfg(
         "can_3200",
-        r#"accelerometer "t" from="tool:ADXL345"
+        r#"spi-bus "accel" from="tool:SPI2"
+accelerometer "t" from="tool:ADXL345" bus="accel"
 resonance-test { sample-rate 3200; }"#,
     )
     .unwrap();
@@ -3838,7 +3877,8 @@ resonance-test { sample-rate 3200; }"#,
     jumper "PT1000" off
     link "can" interface="can0" id="corexy-tool" bitrate=500000
 }
-accelerometer "t" from="tool:ADXL345""#;
+spi-bus "accel" from="tool:SPI2"
+accelerometer "t" from="tool:ADXL345" bus="accel""#;
     let e = accel_cfg(
         "can_slow",
         &format!("{slow}\nresonance-test {{ sample-rate 3200; }}"),
@@ -3871,14 +3911,16 @@ fn a_can_rate_above_the_known_fit_is_accepted_with_a_warning() {
     };
     let c = accel_cfg(
         "can_fit_1600",
-        r#"accelerometer "t" from="tool:ADXL345"
+        r#"spi-bus "accel" from="tool:SPI2"
+accelerometer "t" from="tool:ADXL345" bus="accel"
 resonance-test { sample-rate 1600; }"#,
     )
     .unwrap();
     assert!(warns(&c).is_empty(), "{:?}", c.warnings);
     let c = accel_cfg(
         "can_warn_3200",
-        r#"accelerometer "t" from="tool:ADXL345"
+        r#"spi-bus "accel" from="tool:SPI2"
+accelerometer "t" from="tool:ADXL345" bus="accel"
 resonance-test { sample-rate 3200; }"#,
     )
     .unwrap();
@@ -3893,7 +3935,8 @@ resonance-test { sample-rate 3200; }"#,
     jumper "PT1000" off
     link "can" interface="can0" id="corexy-tool" bitrate=500000
 }
-accelerometer "t" from="tool:ADXL345""#;
+spi-bus "accel" from="tool:SPI2"
+accelerometer "t" from="tool:ADXL345" bus="accel""#;
     let c = accel_cfg(
         "can_warn_slow",
         &format!("{slow}\nresonance-test {{ sample-rate 1600; }}"),
@@ -3910,8 +3953,10 @@ fn accelerometers_on_one_can_bus_share_its_half() {
     jumper "PT1000" off
     link "can" interface="can0" id="corexy-tool2"
 }
-accelerometer "t" from="tool:ADXL345"
-accelerometer "t2" from="tool2:ADXL345""#;
+spi-bus "accel" from="tool:SPI2"
+accelerometer "t" from="tool:ADXL345" bus="accel"
+spi-bus "accel2" from="tool2:SPI2"
+accelerometer "t2" from="tool2:ADXL345" bus="accel2""#;
     let rt = |rate: u16| {
         format!(
             "{two}\nresonance-test {{ accel \"t\" axes=\"x\"; accel \"t2\" axes=\"y\"; sample-rate {rate}; }}"
@@ -4034,7 +4079,7 @@ fn spi_bus_declared_and_named() {
         (
             "spi_other",
             "spi-bus \"d\" sck=\"main:@PB13\" miso=\"main:@PB14\" mosi=\"main:@PB15\"\n",
-            "is not the bus of board `btt-octopus-v1.1-h723`'s SPI drivers",
+            "the pin form is only the board's driver SPI bus",
         ),
         (
             "spi_nobus",
@@ -4060,16 +4105,16 @@ fn spi_bus_declared_and_named() {
         let e = errors(name, &[("p.kdl", &(OCTO.to_string() + text))]);
         assert!(has(&e, needle), "{name}: {e:?}");
     }
-    // A board without SPI drivers: no driver SPI bus to declare.
-    let skr = r#"format-version 1
-device "main" board="btt-skr-mini-e3-v3.0" {
-    link "usb" sim=#true
-}
-spi-bus "d" from="main:SPI1-BUS"
-"#;
-    let e = errors("spi_skr", &[("p.kdl", skr)]);
-    assert!(
-        has(&e, "has no SPI stepper driver or socket on an SPI bus"),
-        "{e:?}"
-    );
+    // Any board SPI bus may be declared (user decision 2026-12-08), used or
+    // not: the EBB36's SPI1 (the PT100 amplifier's), the SKR's SD card bus.
+    for (name, board, bus) in [
+        ("spi_ebb", "btt-ebb36-v1.2", "SPI1"),
+        ("spi_skr", "btt-skr-mini-e3-v3.0", "SPI1-BUS"),
+    ] {
+        let t = format!(
+            "{OCTO}device \"other\" board=\"{board}\" {{\n    link \"usb\" sim=#true\n}}\nspi-bus \"d\" from=\"other:{bus}\"\n"
+        );
+        let c = load(name, &[("p.kdl", &t)]).unwrap();
+        assert_eq!(c.spi_buses[0].option_value(), bus);
+    }
 }

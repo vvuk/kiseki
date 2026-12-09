@@ -336,10 +336,12 @@ fn rerun_lines_watch_every_variable_and_the_file() {
     let env = BuildOptions::empty().rerun_lines();
     assert_eq!(
         env.len(),
-        34,
-        "29 options + 4 removed + KISEKI_BUILD_OPTIONS"
+        35,
+        "28 options + 6 removed + KISEKI_BUILD_OPTIONS"
     );
     assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_BUILD_OPTIONS".to_string()));
+    assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_I2C_BUS".to_string()));
+    // Removed (2026-12-08), still watched so setting one fails the build.
     assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_ACCELEROMETER".to_string()));
     assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_EDDY_PROBE".to_string()));
     assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_CAN_BRIDGE".to_string()));
@@ -584,14 +586,14 @@ fn build_hash_is_the_same_for_variables_and_a_file() {
             ("KISEKI_BOARD", "btt-skr-mini-e3-v3.0"),
             ("KISEKI_LINK", "usb"),
             ("KISEKI_DEVICE_ID", "abc"),
-            ("KISEKI_EDDY_PROBE", "EXP1.4,EXP1.5"),
+            ("KISEKI_I2C_BUS", "EXP1.4,EXP1.5"),
             ("KISEKI_STEP_OUTPUT", "timed"),
             ("KISEKI_NEOPIXEL", "off"),
         ]),
         &no_file,
     )
     .unwrap();
-    let src = "neopixel \"off\"\nstep-output \"timed\"\neddy-probe \"EXP1.4,EXP1.5\"\ndevice-id \"other\"\nlink \"usb\"\nboard \"x\"\n";
+    let src = "neopixel \"off\"\nstep-output \"timed\"\ni2c-bus \"EXP1.4,EXP1.5\"\ndevice-id \"other\"\nlink \"usb\"\nboard \"x\"\n";
     let from_file = parse(src).unwrap();
     assert_eq!(from_env.shaping_text(), from_file.shaping_text());
     assert_eq!(from_env.build_hash(7), from_file.build_hash(7));
@@ -688,12 +690,12 @@ fn text_of(pairs: &[(OptionKey, &str)]) -> String {
 fn shaping_text_canonicalises_spelling() {
     use OptionKey::*;
     assert_eq!(
-        text_of(&[(EddyProbe, "EXP1.4, EXP1.5")]),
-        text_of(&[(EddyProbe, "EXP1.4,EXP1.5")])
+        text_of(&[(I2cBus, "EXP1.4, EXP1.5")]),
+        text_of(&[(I2cBus, "EXP1.4,EXP1.5")])
     );
     assert_eq!(
-        text_of(&[(EddyProbe, " EXP1.4 ,EXP1.5 ,")]),
-        "eddy-probe \"EXP1.4,EXP1.5\"\n"
+        text_of(&[(I2cBus, " EXP1.4 ,EXP1.5 ,")]),
+        "i2c-bus \"EXP1.4,EXP1.5\"\n"
     );
     assert_eq!(
         text_of(&[(Bootloader, "katapult@8192")]),
@@ -727,6 +729,8 @@ fn shaping_text_equates_context_free_defaults_with_unset() {
         (CanBitrate, "1000000"),
         (CanBitrate, "01000000"),
         (HeatWithoutWatchdog, "0"),
+        (I2cBus, "off"),
+        (SpiBus, "off"),
     ] {
         assert_eq!(text_of(&[(k, v)]), "", "{k:?} {v}");
         assert_eq!(
@@ -750,7 +754,6 @@ fn shaping_text_equates_context_free_defaults_with_unset() {
     }
     // Board-dependent: `off` is not unset. The watchdog is on by default in
     // every image (user decision 2026-12-03): `on` is unset, `off` is kept.
-    assert_eq!(text_of(&[(EddyProbe, "off")]), "eddy-probe \"off\"\n");
     assert_eq!(text_of(&[(Neopixel, "off")]), "neopixel \"off\"\n");
     assert_eq!(text_of(&[(Neopixel, "board")]), "neopixel \"board\"\n");
     assert_eq!(text_of(&[(Watchdog, "on")]), "");
@@ -764,14 +767,14 @@ fn shaping_text_equates_context_free_defaults_with_unset() {
 fn spelling_agrees_between_variables_and_file() {
     let env = BuildOptions::from_env_with(
         &env_of(&[
-            ("KISEKI_EDDY_PROBE", "EXP1.8, EXP1.6"),
+            ("KISEKI_I2C_BUS", "EXP1.8, EXP1.6"),
             ("KISEKI_BOOTLOADER", "katapult@8192"),
             ("KISEKI_STEP_OUTPUT", "burst"),
         ]),
         &no_file,
     )
     .unwrap();
-    let file = parse("eddy-probe \"EXP1.8,EXP1.6\"\nbootloader \"katapult@0x2000\"\n").unwrap();
+    let file = parse("i2c-bus \"EXP1.8,EXP1.6\"\nbootloader \"katapult@0x2000\"\n").unwrap();
     assert_eq!(env.build_hash(3), file.build_hash(3));
 }
 
@@ -826,6 +829,26 @@ fn removed_eddy_probe_bus_options_are_refused() {
     // Set but empty is unset.
     assert!(
         BuildOptions::from_env_with(&env_of(&[("KISEKI_EDDY_PROBE_KHZ", "")]), &no_file).is_ok()
+    );
+}
+
+/// `eddy-probe` was replaced by the declared I2C bus (user decision
+/// 2026-12-08): refused with the replacement, in a file and as a variable.
+#[test]
+fn removed_probe_option_is_refused_with_the_bus_option() {
+    let e = parse("board \"x\"\neddy-probe \"EXP1.4,EXP1.5\"\n")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("was removed") && e.contains("KISEKI_I2C_BUS"),
+        "{e}"
+    );
+    let e = BuildOptions::from_env_with(&env_of(&[("KISEKI_EDDY_PROBE", "x")]), &no_file)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("KISEKI_EDDY_PROBE") && e.contains("KISEKI_I2C_BUS"),
+        "{e}"
     );
 }
 

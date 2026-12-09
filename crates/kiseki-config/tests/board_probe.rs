@@ -22,6 +22,10 @@ fn eddy_board(probe: &str) -> String {
     )
 }
 
+/// The Eddy USB's probe bus, declared (a device opens a bus only when the
+/// config declares it, user decision 2026-12-08).
+const LDC_BUS: &str = "i2c-bus \"ldc\" from=\"eddy:LDC-I2C\"\n";
+
 /// The Ender 3 without a probe (`tests/data/ender3-no-probe.kdl`) plus an Eddy USB device on `board`, then `tail`.
 fn printer(board: &str, tail: &str) -> String {
     format!(
@@ -81,7 +85,7 @@ fn from_takes_the_boards_bus_and_children() {
             "p.kdl",
             &printer(
                 "btt-eddy-usb",
-                "eddy-probe \"e\" from=\"eddy:LDC\" { calibration-xy 100 100;  }",
+                &format!("{LDC_BUS}eddy-probe \"e\" from=\"eddy:LDC\" bus=\"ldc\" {{ calibration-xy 100 100;  }}"),
             ),
         )],
     )
@@ -104,7 +108,7 @@ fn a_printer_child_replaces_the_board_child_whole() {
             "p.kdl",
             &printer(
                 "btt-eddy-usb",
-                "eddy-probe \"e\" from=\"eddy:LDC\" {\ncalibration-xy 100 100;\n    reference-clock \"external\" hz=20_000_000\n    offset x=1 y=2\n}",
+                &format!("{LDC_BUS}eddy-probe \"e\" from=\"eddy:LDC\" bus=\"ldc\" {{\ncalibration-xy 100 100;\n    reference-clock \"external\" hz=20_000_000\n    offset x=1 y=2\n}}"),
             ),
         )],
     )
@@ -120,7 +124,7 @@ fn a_printer_child_replaces_the_board_child_whole() {
 /// probe on that board bus (by its board probe) gets them.
 #[test]
 fn a_printer_bus_overrides_the_board_bus_child_by_child() {
-    let probe = "eddy-probe \"e\" from=\"eddy:LDC\" { calibration-xy 100 100; }";
+    let probe = "eddy-probe \"e\" from=\"eddy:LDC\" bus=\"ldc\" { calibration-xy 100 100; }";
     let c = load(
         "bus-both",
         &[(
@@ -167,7 +171,7 @@ fn a_printer_bus_overrides_the_board_bus_child_by_child() {
     let c = load(
         "bus-board-partial",
         &[
-            ("p.kdl", &printer("t-eddy", probe)),
+            ("p.kdl", &printer("t-eddy", &format!("{LDC_BUS}{probe}"))),
             ("t-eddy.board.kdl", board),
         ],
     );
@@ -265,6 +269,14 @@ fn the_old_bus_children_are_refused_with_the_new_form() {
     }
 }
 
+fn helped(e: &[Diagnostic], want: &str) {
+    assert!(
+        e.iter()
+            .any(|d| d.help.as_deref().unwrap_or("").contains(want)),
+        "{e:?}"
+    );
+}
+
 #[test]
 fn from_refuses_wiring_and_unknown_probes() {
     for (k, extra) in [
@@ -284,19 +296,78 @@ fn from_refuses_wiring_and_unknown_probes() {
             )],
         ));
         assert!(has(&e, "moved to an `i2c-bus` node"), "{k}");
+        helped(
+            &e,
+            "`i2c-bus \"e\" from=\"eddy:<board i2c-bus>\"`, and write `eddy-probe \"e\" from=\"eddy:LDC\" bus=\"e\"`",
+        );
     }
+    // Without `from=`, the help is the declaration of what the node says.
+    for (k, extra, want) in [
+        (
+            "sensor",
+            "sensor=\"main:I2C1\"",
+            "`i2c-bus \"e\" from=\"main:I2C1\"` and `eddy-probe \"e\" bus=\"e\"`",
+        ),
+        (
+            "pins",
+            "scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"",
+            "`i2c-bus \"e\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"` and `eddy-probe \"e\" bus=\"e\"`",
+        ),
+    ] {
+        let node = format!("eddy-probe \"e\" {extra} {{ calibration-xy 100 100; }}");
+        let e = errs(load(
+            &format!("old-{k}"),
+            &[("p.kdl", &printer("btt-eddy-usb", &node))],
+        ));
+        helped(&e, want);
+    }
+    // A board probe names its declared bus (user decision 2026-12-08):
+    // without `bus=`, the error names the declaration to write.
+    for t in ["wiring-nobus", "wiring-nobus-view"] {
+        let files: &[(&str, &str)] = &[(
+            "p.kdl",
+            &printer(
+                "btt-eddy-usb",
+                "eddy-probe \"e\" from=\"eddy:LDC\" { calibration-xy 100 100; }",
+            ),
+        )];
+        let e = if t.ends_with("view") {
+            errs(view(t, files))
+        } else {
+            errs(load(t, files))
+        };
+        assert!(
+            has(
+                &e,
+                "is on board i2c-bus `LDC-I2C`, which the config does not declare"
+            ),
+            "{e:?}"
+        );
+        assert!(
+            e.iter().any(|d| d.help.as_deref().unwrap_or("").contains(
+                "`i2c-bus \"ldc-i2c\" from=\"eddy:LDC-I2C\"` and `eddy-probe \"e\" from=\"eddy:LDC\" bus=\"ldc-i2c\"`"
+            )),
+            "{e:?}"
+        );
+    }
+    // Its bus must be the board probe's.
     let e = errs(load(
-        "wiring-bus",
+        "wiring-otherbus",
         &[(
             "p.kdl",
             &printer(
                 "btt-eddy-usb",
-                "i2c-bus \"b\" from=\"eddy:LDC-I2C\"\neddy-probe \"e\" from=\"eddy:LDC\" bus=\"b\" { calibration-xy 100 100; }",
+                "i2c-bus \"b\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"\neddy-probe \"e\" from=\"eddy:LDC\" bus=\"b\" { calibration-xy 100 100; }",
             ),
         )],
     ));
-    assert!(has(&e, "`from=` gives the wiring"));
-    assert!(has(&e, "drop `bus=`"));
+    assert!(
+        has(
+            &e,
+            "i2c-bus `b` is not the bus the board's probe is on (board i2c-bus `LDC-I2C` of device `eddy`)"
+        ),
+        "{e:?}"
+    );
     let e = errs(load(
         "unknown",
         &[(
@@ -361,7 +432,7 @@ fn a_bad_board_value_is_reported_at_the_board_files_line() {
                 "p.kdl",
                 &printer(
                     "t-eddy",
-                    "eddy-probe \"e\" from=\"eddy:LDC\" { calibration-xy 100 100;  reference-clock \"external\" hz=20_000_000; chip \"ldc1612\"; }",
+                    &format!("{LDC_BUS}eddy-probe \"e\" from=\"eddy:LDC\" bus=\"ldc\" {{ calibration-xy 100 100;  reference-clock \"external\" hz=20_000_000; chip \"ldc1612\"; }}"),
                 ),
             ),
             ("t-eddy.board.kdl", &board),
@@ -409,7 +480,7 @@ fn chip_is_needed_from_one_side() {
                 "p.kdl",
                 &printer(
                     "t-eddy",
-                    "eddy-probe \"e\" from=\"eddy:LDC\" { calibration-xy 100 100;  chip \"ldc1612\"; reference-clock \"external\" hz=20_000_000; }",
+                    &format!("{LDC_BUS}eddy-probe \"e\" from=\"eddy:LDC\" bus=\"ldc\" {{ calibration-xy 100 100;  chip \"ldc1612\"; reference-clock \"external\" hz=20_000_000; }}"),
                 ),
             ),
             ("t-eddy.board.kdl", &board),
@@ -430,7 +501,7 @@ fn an_unnamed_board_probe_is_invisible() {
 /// the summary shows the clock and pull-ups in force.
 #[test]
 fn one_description_per_wire_pair_unused_bus_silent_summary_shows_mode() {
-    let probe = "eddy-probe \"e\" from=\"eddy:LDC\" { calibration-xy 100 100; }";
+    let probe = "eddy-probe \"e\" from=\"eddy:LDC\" bus=\"ldc\" { calibration-xy 100 100; }";
     // A pin-form bus on the wires of a named board bus: refused.
     let e = errs(load(
         "wires-named",
@@ -482,7 +553,9 @@ fn one_description_per_wire_pair_unused_bus_silent_summary_shows_mode() {
             "p.kdl",
             &printer(
                 "btt-eddy-usb",
-                &format!("i2c-bus \"spare\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"\n{probe}"),
+                &format!(
+                    "i2c-bus \"spare\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"\n{LDC_BUS}{probe}"
+                ),
             ),
         )],
     )

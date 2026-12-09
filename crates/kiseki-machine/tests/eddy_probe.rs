@@ -771,7 +771,7 @@ fn eddy_probe_on_another_device_than_the_z_motors() {
 fn eddy_usb_config(text: &str) -> String {
     text.replace(
         "eddy-probe \"eddy\" bus=\"probe\" {",
-        "device \"eddy-usb\" board=\"btt-eddy-usb\" {\n    link \"usb\" id=\"eddy-usb\"\n}\ntemperature-sensor \"coil\" sensor=\"eddy-usb:TH0\" {\n    sensor-type \"ntc-100k-3950\"\n}\ni2c-bus \"ldc\" from=\"eddy-usb:LDC-I2C\" {\n    speed-khz 100\n    internal-pull-ups #true\n}\neddy-probe \"eddy\" from=\"eddy-usb:LDC\" {",
+        "device \"eddy-usb\" board=\"btt-eddy-usb\" {\n    link \"usb\" id=\"eddy-usb\"\n}\ntemperature-sensor \"coil\" sensor=\"eddy-usb:TH0\" {\n    sensor-type \"ntc-100k-3950\"\n}\ni2c-bus \"ldc\" from=\"eddy-usb:LDC-I2C\" {\n    speed-khz 100\n    internal-pull-ups #true\n}\neddy-probe \"eddy\" from=\"eddy-usb:LDC\" bus=\"ldc\" {",
     )
 }
 

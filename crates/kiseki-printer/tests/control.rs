@@ -320,12 +320,17 @@ fn reload_to_a_config_the_image_was_not_built_for_is_no_device() {
     // The same printer, the eddy probe on other pins: another image (its
     // clock and pull-ups would not be: they are set at run time).
     let mut other = config();
-    let p = other.eddy_probe.as_mut().unwrap();
-    p.pin_refs = Some(("EXP1.8".into(), "EXP1.6".into()));
-    p.bus = kiseki_config::eddy_probe::EddyProbeBusConfig::Pins {
+    let pins = kiseki_config::eddy_probe::EddyProbeBusConfig::Pins {
         scl: "PA9".into(),
         sda: "PA10".into(),
     };
+    let p = other.eddy_probe.as_mut().unwrap();
+    p.pin_refs = Some(("EXP1.8".into(), "EXP1.6".into()));
+    p.bus = pins.clone();
+    // the image is built for the declared bus (its `i2c-bus` option)
+    let b = &mut other.i2c_buses[0];
+    b.pin_refs = Some(("EXP1.8".into(), "EXP1.6".into()));
+    b.bus = pins;
     assert_ne!(other.expected_build(0).hash, flashed);
     r.set_next(Ok(other));
     let x = reload(&c).unwrap();

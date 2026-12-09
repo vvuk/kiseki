@@ -192,7 +192,8 @@ board mode: a board with no printer config (an in-memory config with one device
                   --config-node 'firmware { step-output "timed"; watchdog #false }'
                   --config-node 'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"'
                   --config-node 'eddy-probe "p" bus="b" {}'
-                  --config-node 'accelerometer "a" from="main:ADXL345"'
+                  --config-node 'spi-bus "s" from="main:SPI2"'
+                  --config-node 'accelerometer "a" from="main:ADXL345" bus="s"'
                 (`--print` shows the config made)
 
 common:

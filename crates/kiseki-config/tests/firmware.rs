@@ -246,8 +246,14 @@ fn typos_in_skipped_names_are_refused() {
         assert!(e.contains(line), "{e}");
     }
     // a known skipped node with a placeholder value is still fine
-    let text = format!("{head}stepper \"x\" motor=\"main:X\" rotation-distance=\"PLACEHOLDER\"\n");
+    let text = format!("{head}heater \"h\" output=\"main:X\" max-power=\"PLACEHOLDER\"\n");
     PrinterConfig::load_firmware(write("known", &[("p.kdl", &text)]), &opts()).unwrap();
+    // a stepper is read for its motor and driver only (the SPI bus check):
+    // a placeholder in another child is not read
+    let text = format!(
+        "{head}stepper \"x\" motor=\"main:X\" {{\n    rotation-distance \"PLACEHOLDER\"\n    run-current \"PLACEHOLDER\"\n}}\n"
+    );
+    PrinterConfig::load_firmware(write("known-stepper", &[("p.kdl", &text)]), &opts()).unwrap();
 }
 
 #[test]
@@ -323,7 +329,7 @@ eddy-probe "e" bus="b"
 device "main" board="btt-skr-mini-e3-v3.0" {
     link "usb" id="a"
 }
-stepper "x" motor="main:X" rotation-distance="PLACEHOLDER"
+heater "x" output="main:X" max-powr="PLACEHOLDER"
 "#;
     PrinterConfig::load_firmware(write("skipped", &[("p.kdl", text)]), &opts()).unwrap();
 }
@@ -453,9 +459,12 @@ fn log_is_derived_by_flash_size_and_overridden_by_the_firmware_node() {
     assert_ne!(h_on, h_off);
 }
 
-/// `accelerometer`: the option names the board resource on the device that
-/// carries it and on no other; a device without one keeps the hash it had
-/// (no `off`). The full load's firmware view derives the same.
+/// `accelerometer`: it names its declared `spi-bus`, which is the device's
+/// `spi-bus` option, and gives the `accelerometer` option (the board
+/// resource: the image has the task); the bus alone gives no
+/// `accelerometer` option; no other device gets either; a device without a declared bus
+/// keeps the hash it had (no `off`). The full load's firmware view derives
+/// the same.
 #[test]
 fn the_accelerometer_is_built_into_its_device_only() {
     use kiseki_board::build_options::OptionKey;
@@ -472,7 +481,7 @@ fn the_accelerometer_is_built_into_its_device_only() {
             "accel-with",
             &[(
                 "p.kdl",
-                &two("accelerometer \"toolhead\" from=\"tool:ADXL345\"\n"),
+                &two("spi-bus \"accel\" from=\"tool:SPI2\"\naccelerometer \"toolhead\" from=\"tool:ADXL345\" bus=\"accel\"\n"),
             )],
         ),
         &opts(),
@@ -488,12 +497,12 @@ fn the_accelerometer_is_built_into_its_device_only() {
             .unwrap()
             .options
             .into_iter()
-            .find(|(k, _, _)| *k == OptionKey::Accelerometer)
+            .find(|(k, _, _)| *k == OptionKey::SpiBus)
     };
     let (_, val, from) = opt(&with, 1).unwrap();
-    assert_eq!(val, "ADXL345");
+    assert_eq!(val, "SPI2");
     assert!(
-        from.starts_with("from= of accelerometer \"toolhead\" (") && from.ends_with("p.kdl:8)"),
+        from.starts_with("spi-bus \"accel\" (") && from.ends_with("p.kdl:8)"),
         "{from}"
     );
     assert!(opt(&with, 0).is_none());
@@ -510,9 +519,34 @@ fn the_accelerometer_is_built_into_its_device_only() {
     assert!(
         expected_build(&with, 1)
             .options
-            .contains("accelerometer \"ADXL345\""),
+            .contains("spi-bus \"SPI2\""),
         "{}",
         expected_build(&with, 1).options
+    );
+    // The resource alone, no bus detail; and none from the bus alone.
+    let accel = |v: &FirmwareView| {
+        derive(v, 1)
+            .unwrap()
+            .options
+            .into_iter()
+            .find(|(k, _, _)| *k == OptionKey::Accelerometer)
+            .map(|(_, val, _)| val)
+    };
+    assert_eq!(accel(&with).as_deref(), Some("ADXL345"));
+    assert_eq!(accel(&without), None);
+    let bus_only = PrinterConfig::load_firmware(
+        write(
+            "accel-bus-only",
+            &[("p.kdl", &two("spi-bus \"accel\" from=\"tool:SPI2\"\n"))],
+        ),
+        &opts(),
+    )
+    .unwrap();
+    assert_eq!(opt(&bus_only, 1).unwrap().1, "SPI2");
+    assert_eq!(accel(&bus_only), None);
+    assert_ne!(
+        expected_build(&bus_only, 1).hash,
+        expected_build(&with, 1).hash
     );
     // The simulator example: full load and firmware view agree.
     let p = root().join("configs/sim/corexy-accel-ebb36.kdl");
@@ -520,7 +554,7 @@ fn the_accelerometer_is_built_into_its_device_only() {
     let view = PrinterConfig::load_firmware(&p, &opts()).unwrap();
     let t = view.devices.iter().position(|d| d.name == "tool").unwrap();
     assert_eq!(derive(&full.firmware_view(), t), derive(&view, t));
-    assert_eq!(opt(&view, t).unwrap().1, "ADXL345");
+    assert_eq!(opt(&view, t).unwrap().1, "SPI2");
 }
 
 /// An accelerometer on a chip family whose firmware cannot read one yet
@@ -535,8 +569,8 @@ fn an_accelerometer_on_an_h723_or_rp2040_device_is_refused() {
     };
     for (id, extra, link, chip) in [
         (
-            "btt-octopus-v1.1-h723",
-            "accelerometer \"A\" kind=\"adxl345\" spi-bus=\"SPI1\" cs=\"PD9\"",
+            "btt-manta-m8p-v2.0",
+            "accelerometer \"A\" kind=\"adxl345\" spi-bus=\"SPI3\" cs=\"PA15\"",
             "link \"usb\" id=\"m\"",
             "STM32H7",
         ),
@@ -547,8 +581,9 @@ fn an_accelerometer_on_an_h723_or_rp2040_device_is_refused() {
             "RP2040",
         ),
     ] {
+        let bus = if id == "btt-eddy-usb" { "S" } else { "SPI3" };
         let text = format!(
-            "format-version 1\ndevice \"main\" board=\"accel-{id}\" {{\n    {link}\n}}\naccelerometer \"a\" from=\"main:A\"\n"
+            "format-version 1\ndevice \"main\" board=\"accel-{id}\" {{\n    {link}\n}}\nspi-bus \"accel\" from=\"main:{bus}\"\naccelerometer \"a\" from=\"main:A\" bus=\"accel\"\n"
         );
         // The Octopus H723 file extends the Octopus V1.1 file: copied too.
         let base = std::fs::read_to_string(boards.join("btt-octopus-v1.1.board.kdl")).unwrap();

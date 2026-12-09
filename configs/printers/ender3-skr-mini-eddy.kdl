@@ -157,11 +157,15 @@ axis "z" {
     }
 }
 
+// The Eddy USB's I2C bus to its LDC1612: declared, so the `eddy` image
+// opens it (a device opens a bus only when the config declares it); the
+// board's 400 kHz with its external pull-ups (test 217).
+i2c-bus "ldc-i2c" from="eddy:LDC-I2C"
+
 // Eddy-current probe: the BTT Eddy USB's LDC1612, taken from the board
-// file (`from="eddy:LDC"`: chip, reference clock and bus, 400 kHz with the
-// board's external pull-ups, test 217). Its trigger reaches the Z motor
-// on `main` through the host relay.
-eddy-probe "probe" from="eddy:LDC" {
+// file (`from="eddy:LDC"`: chip and reference clock) on the bus above.
+// Its trigger reaches the Z motor on `main` through the host relay.
+eddy-probe "probe" from="eddy:LDC" bus="ldc-i2c" {
     fin-divider 2           // coil below 6 MHz (f_IN < f_REF / 4)
     fref-divider 1          // f_REF 12 MHz (docs/eddy-probe.md, "Dividers with a 12 MHz CLKIN")
     drive-current 15        // VERIFY: no amplitude flag at 0..5 mm (test 94)

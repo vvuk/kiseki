@@ -49,7 +49,7 @@ axis "z" {
     }
 }
 
-eddy-probe "probe" from="eddy:LDC" {
+eddy-probe "probe" from="eddy:LDC" bus="ldc-i2c" {
     fin-divider 2
     fref-divider 1
     drive-current 15

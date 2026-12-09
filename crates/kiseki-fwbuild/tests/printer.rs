@@ -71,7 +71,7 @@ fn a_device_with_nothing_special() {
     let p = plan_file(&f, "").unwrap();
     assert_eq!(
         text(&p),
-        "board \"btt-skr-mini-e3-v3.0\"\nlink \"usb\"\ndevice-id \"my-skr\"\neddy-probe \"off\"\nneopixel \"off\"\nlog \"on\"\n"
+        "board \"btt-skr-mini-e3-v3.0\"\nlink \"usb\"\ndevice-id \"my-skr\"\nneopixel \"off\"\nlog \"on\"\n"
     );
     assert_eq!(p.copy_name, "p-main");
     assert_eq!(p.profile, "release");
@@ -103,7 +103,14 @@ fn the_probe_and_the_led_driver_are_built_only_when_used() {
         &format!("{probe}{neo}"),
     );
     let p = plan_file(&f, "").unwrap();
-    assert_eq!(opt(&p, OptionKey::EddyProbe), Some("EXP1.4,EXP1.5"));
+    assert_eq!(opt(&p, OptionKey::I2cBus), Some("@PB8,@PB9"));
+    assert!(
+        p.sources
+            .iter()
+            .any(|s| s.starts_with("i2c-bus") && s.contains("i2c-bus \"b\"")),
+        "{:?}",
+        p.sources
+    );
     // The bus's clock and pull-ups are run-time settings: no option, no
     // hash term (user decision 2026-12-02).
     assert!(!p.options_text.contains("khz") && !p.options_text.contains("pullups"));
@@ -112,8 +119,25 @@ fn the_probe_and_the_led_driver_are_built_only_when_used() {
     let probe = "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"e\" bus=\"b\" {\n}\n";
     let f = skr("bus", "    link \"usb\" id=\"a\"", probe);
     let p = plan_file(&f, "").unwrap();
-    assert_eq!(opt(&p, OptionKey::EddyProbe), Some("I2C1"));
+    assert_eq!(opt(&p, OptionKey::I2cBus), Some("I2C1"));
     assert_eq!(opt(&p, OptionKey::Neopixel), Some("off"));
+    // A declared bus with no probe on it is built in all the same.
+    let f = skr(
+        "bus-unused",
+        "    link \"usb\" id=\"a\"",
+        "i2c-bus \"b\" from=\"main:I2C1\"\n",
+    );
+    let p = plan_file(&f, "").unwrap();
+    assert_eq!(opt(&p, OptionKey::I2cBus), Some("I2C1"));
+    // No declaration: no bus (no default bus, no `off`).
+    let f = skr("bus-none", "    link \"usb\" id=\"a\"", "");
+    let p = plan_file(&f, "").unwrap();
+    assert_eq!(opt(&p, OptionKey::I2cBus), None);
+    assert!(
+        !text_has(&p, "i2c-bus") && !text_has(&p, "eddy-probe"),
+        "{}",
+        text(&p)
+    );
 }
 
 #[test]
@@ -121,32 +145,65 @@ fn the_accelerometer_is_built_only_into_the_device_that_carries_it() {
     let cfg = "format-version 1\n\
         device \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\" id=\"m\"\n}\n\
         device \"tool\" board=\"btt-ebb36-v1.2\" {\n    link \"can\" interface=\"can0\" id=\"t\"\n}\n\
-        accelerometer \"toolhead\" from=\"tool:ADXL345\"\n";
+        spi-bus \"accel\" from=\"tool:SPI2\"\n\
+        accelerometer \"toolhead\" from=\"tool:ADXL345\" bus=\"accel\"\n";
     let f = write("accel", cfg);
     let p = plan_file(&f, "--device tool").unwrap();
-    assert_eq!(opt(&p, OptionKey::Accelerometer), Some("ADXL345"));
+    assert_eq!(opt(&p, OptionKey::SpiBus), Some("SPI2"));
+    assert!(text_has(&p, "spi-bus \"SPI2\"\n"), "{}", text(&p));
     assert!(text_has(&p, "accelerometer \"ADXL345\"\n"), "{}", text(&p));
+    // The bus alone: opened, no accelerometer option; the EBB36's other
+    // SPI bus too.
+    for (name, bus) in [("accel-bus-only", "SPI2"), ("spi-unused", "SPI1")] {
+        let t = cfg
+            .replace(
+                "accelerometer \"toolhead\" from=\"tool:ADXL345\" bus=\"accel\"\n",
+                "",
+            )
+            .replace("tool:SPI2", &format!("tool:{bus}"));
+        let p = plan_file(&write(name, &t), "--device tool").unwrap();
+        assert_eq!(opt(&p, OptionKey::SpiBus), Some(bus), "{name}");
+        assert_eq!(opt(&p, OptionKey::Accelerometer), None, "{name}");
+    }
     assert!(
         p.sources
             .iter()
-            .any(|s| s.starts_with("accelerometer") && s.contains("accelerometer \"toolhead\"")),
+            .any(|s| s.starts_with("spi-bus") && s.contains("spi-bus \"accel\"")),
         "{:?}",
         p.sources
     );
     let p = plan_file(&f, "--device main").unwrap();
-    assert_eq!(opt(&p, OptionKey::Accelerometer), None);
-    // Board mode: the same option from a --config-node.
+    assert_eq!(opt(&p, OptionKey::SpiBus), None);
+    // The accelerometer without its bus: refused by the firmware view.
+    let e = plan_file(
+        &write(
+            "accel-nobus",
+            &cfg.replace("spi-bus \"accel\" from=\"tool:SPI2\"\n", ""),
+        ),
+        "--device tool",
+    )
+    .unwrap_err();
+    assert!(e.contains("no spi-bus `accel`"), "{e}");
+    let e = plan_file(
+        &write("accel-unnamed", &cfg.replace(" bus=\"accel\"", "")),
+        "--device tool",
+    )
+    .unwrap_err();
+    assert!(e.contains("needs its SPI bus"), "{e}");
+    // Board mode: the same option from --config-node.
     let v: Vec<String> = [
         "btt-ebb36-v1.2",
         "--board",
         "--config-node",
-        "accelerometer \"a\" from=\"main:ADXL345\"",
+        "spi-bus \"accel\" from=\"main:SPI2\"",
+        "--config-node",
+        "accelerometer \"a\" from=\"main:ADXL345\" bus=\"accel\"",
     ]
     .iter()
     .map(|s| s.to_string())
     .collect();
     let p = plan::plan(&args::parse(&v).unwrap(), &at()).unwrap();
-    assert_eq!(opt(&p, OptionKey::Accelerometer), Some("ADXL345"));
+    assert_eq!(opt(&p, OptionKey::SpiBus), Some("SPI2"));
 }
 
 /// The SPI bus is built only into the image of a device the config
@@ -175,18 +232,50 @@ fn the_spi_bus_is_built_only_when_declared() {
         assert_eq!(opt(&p, OptionKey::SpiBus), None, "{name}");
         assert!(!text_has(&p, "spi-bus"), "{name}: {}", text(&p));
     }
-    // A TMC5160 module whose bus is not declared: the firmware view does
-    // not read steppers, so the plan has no option either; the host's
-    // full load refuses the config (kiseki-config tests).
-    let p = plan_file(
+    // A TMC5160 module whose bus is not declared: refused, as the host's
+    // full load refuses it (no bus-less image for it).
+    let e = plan_file(
         &write(
             "spi-undeclared",
             &octopus("stepper \"x\" motor=\"main:MOTOR0\" {\n    rotation-distance 40\n    driver \"tmc5160\" sense-ohm=0.075\n}\n"),
         ),
         "",
     )
+    .unwrap_err();
+    assert!(
+        e.contains("stepper `x`: its TMC5160 is on board spi-bus `SPI1`")
+            && e.contains("declare the bus"),
+        "{e}"
+    );
+    // Declared but not named on the driver, or another name: refused too.
+    let e = plan_file(
+        &write(
+            "spi-unnamed",
+            &octopus("spi-bus \"drivers\" from=\"main:SPI1\"\nstepper \"x\" motor=\"main:MOTOR0\" {\n    rotation-distance 40\n    driver \"tmc5160\" sense-ohm=0.075\n}\n"),
+        ),
+        "",
+    )
+    .unwrap_err();
+    assert!(e.contains("declared here as spi-bus `drivers`"), "{e}");
+    let e = plan_file(
+        &write(
+            "spi-misnamed",
+            &octopus("spi-bus \"drivers\" from=\"main:SPI1\"\nstepper \"x\" motor=\"main:MOTOR0\" {\n    rotation-distance PLACEHOLDER\n    driver \"tmc5160\" sense-ohm=0.075 bus=\"drvers\"\n}\n"),
+        ),
+        "",
+    )
+    .unwrap_err();
+    assert!(e.contains("no spi-bus `drvers`"), "{e}");
+    // Named: builds, and a placeholder elsewhere in the stepper is not read.
+    let p = plan_file(
+        &write(
+            "spi-named",
+            &octopus("spi-bus \"drivers\" from=\"main:SPI1\"\nstepper \"x\" motor=\"main:MOTOR0\" {\n    rotation-distance PLACEHOLDER\n    driver \"tmc5160\" sense-ohm=0.075 bus=\"drivers\"\n}\n"),
+        ),
+        "",
+    )
     .unwrap();
-    assert_eq!(opt(&p, OptionKey::SpiBus), None);
+    assert_eq!(opt(&p, OptionKey::SpiBus), Some("SPI1"));
     // Declared: the option, and where it came from.
     let p = plan_file(
         &write(
@@ -226,7 +315,10 @@ fn the_spi_bus_is_built_only_when_declared() {
         "",
     )
     .unwrap_err();
-    assert!(e.contains("is not the bus of board"), "{e}");
+    assert!(
+        e.contains("the pin form is only the board's driver SPI bus"),
+        "{e}"
+    );
     // The repo's Trident (Manta, TMC2209 modules): no bus.
     let p = plan_of("configs/printers/trident-manta-ebb36.kdl --device main").unwrap();
     assert_eq!(opt(&p, OptionKey::SpiBus), None);

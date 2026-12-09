@@ -194,7 +194,7 @@ fn resolution_of_the_check_block_images() {
     // the link, no probe bus, no LED chain driver
     assert_eq!(
         skr.options_text,
-        "board \"btt-skr-mini-e3-v3.0\"\nlink \"usb\"\neddy-probe \"off\"\nneopixel \"off\"\nlog \"on\"\n"
+        "board \"btt-skr-mini-e3-v3.0\"\nlink \"usb\"\nneopixel \"off\"\nlog \"on\"\n"
     );
     // logging on above 128 KiB: the tool sets DEFMT_LOG to match
     assert_eq!(defmt_log(&skr), "info");
@@ -229,7 +229,7 @@ fn resolution_of_the_check_block_images() {
     assert_eq!(usb.link, "usb");
     assert_eq!(
         usb.options_text,
-        "board \"btt-ebb36-v1.2\"\nlink \"usb\"\neddy-probe \"off\"\nneopixel \"off\"\nlog \"off\"\n"
+        "board \"btt-ebb36-v1.2\"\nlink \"usb\"\nneopixel \"off\"\nlog \"off\"\n"
     );
 
     let h7 = plan_of("btt-octopus-v1.1-h723 --board").unwrap();
@@ -291,7 +291,7 @@ fn options_become_the_file_and_features_are_added() {
     // canonical order, strings, no paths
     assert_eq!(
         p.options_text,
-        "board \"btt-skr-mini-e3-v3.0\"\nlink \"usb\"\neddy-probe \"EXP1.8,EXP1.6\"\n\
+        "board \"btt-skr-mini-e3-v3.0\"\nlink \"usb\"\ni2c-bus \"@PA9,@PA10\"\n\
          step-output \"timed\"\n\
          neopixel \"off\"\nlog \"on\"\nstep-mirror \"PB5,PB8,PB9\"\n"
     );
@@ -650,34 +650,45 @@ fn config_nodes_are_placed_replaced_and_removed() {
     assert!(!c.contains(r#"jumper "X-DIAG" off"#), "{c}");
     // top-level: same type and name replaces, remove takes out
     let bus = r#"i2c-bus "b" from="main:I2C1""#;
-    let probe = |n: &str| format!(r#"eddy-probe "p" bus="{n}" {{}}"#);
+    let probe = r#"eddy-probe "p" bus="b" {}"#;
     let p = plan_nodes(
         "btt-skr-mini-e3-v3.0",
         &[
             bus,
-            r#"i2c-bus "c" scl="main:EXP1.4" sda="main:EXP1.5""#,
-            &probe("b"),
-            &probe("c"),
+            probe,
+            r#"i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5""#,
         ],
         &[],
     )
     .unwrap();
     assert!(
-        p.options_text.contains("eddy-probe \"EXP1.4,EXP1.5\""),
+        p.options_text.contains("i2c-bus \"@PB8,@PB9\""),
+        "{}",
+        p.options_text
+    );
+    // the probe removed: its declared bus stays built in (unused)
+    let p = plan_nodes(
+        "btt-skr-mini-e3-v3.0",
+        &[bus, probe, r#"remove "eddy-probe" "p""#],
+        &[],
+    )
+    .unwrap();
+    assert!(
+        p.options_text.contains("i2c-bus \"I2C1\""),
         "{}",
         p.options_text
     );
     let p = plan_nodes(
         "btt-skr-mini-e3-v3.0",
-        &[bus, &probe("b"), r#"remove "eddy-probe" "p""#],
+        &[
+            bus,
+            probe,
+            r#"remove "eddy-probe" "p"; remove "i2c-bus" "b""#,
+        ],
         &[],
     )
     .unwrap();
-    assert!(
-        p.options_text.contains("eddy-probe \"off\""),
-        "{}",
-        p.options_text
-    );
+    assert!(!p.options_text.contains("i2c-bus"), "{}", p.options_text);
     let e = plan_nodes("btt-skr-mini-e3-v3.0", &[r#"remove "eddy-probe" "q""#], &[]).unwrap_err();
     assert!(
         e.contains("--config-node #1:1:1") && e.contains("cannot remove eddy-probe \"q\""),
@@ -691,7 +702,7 @@ fn config_nodes_are_placed_replaced_and_removed() {
     )
     .unwrap();
     assert!(p.options_text.contains("device-id \"x1\""));
-    assert!(p.options_text.contains("eddy-probe \"I2C1\""));
+    assert!(p.options_text.contains("i2c-bus \"I2C1\""));
     // refused nodes
     for n in [
         r#"device "x" board="btt-skr-mini-e3-v3.0" {}"#,
@@ -905,7 +916,20 @@ fn config_node_interface_stray_nodes_and_empty_file() {
 fn board_mode_compiles_the_boards_probe_in() {
     let p = plan_of("btt-eddy-usb --board").unwrap();
     let c = p.config.as_deref().unwrap();
-    assert!(c.contains(r#"eddy-probe "LDC" from="main:LDC" { }"#), "{c}");
+    assert!(
+        c.contains(r#"eddy-probe "LDC" from="main:LDC" bus="LDC-I2C" { }"#),
+        "{c}"
+    );
+    // its bus declared (a device opens a bus only when declared)
+    assert!(
+        c.contains(r#"i2c-bus "LDC-I2C" from="main:LDC-I2C""#),
+        "{c}"
+    );
+    assert!(
+        p.options_text.contains("i2c-bus \"LDC-I2C\"\n"),
+        "{}",
+        p.options_text
+    );
     assert!(
         !p.options_text.contains("khz") && !p.options_text.contains("pullups"),
         "{}",
@@ -927,7 +951,7 @@ fn board_mode_compiles_the_boards_probe_in() {
     // image (the device applies them at run time)
     let o = plan_nodes(
         "btt-eddy-usb",
-        &[r#"i2c-bus "b" from="main:LDC-I2C" { speed-khz 100; internal-pull-ups #true }"#],
+        &[r#"i2c-bus "LDC-I2C" from="main:LDC-I2C" { speed-khz 100; internal-pull-ups #true }"#],
         &[],
     )
     .unwrap();
@@ -936,13 +960,25 @@ fn board_mode_compiles_the_boards_probe_in() {
     // a --config-node probe of the same name overrides children
     plan_nodes(
         "btt-eddy-usb",
-        &[r#"eddy-probe "LDC" from="main:LDC" { drive-current 12 }"#],
+        &[
+            r#"i2c-bus "LDC-I2C" from="main:LDC-I2C""#,
+            r#"eddy-probe "LDC" from="main:LDC" bus="LDC-I2C" { drive-current 12 }"#,
+        ],
         &[],
     )
     .unwrap();
     // and `remove` leaves the image without one
     let r = plan_nodes("btt-eddy-usb", &[r#"remove "eddy-probe" "LDC""#], &[]).unwrap();
     assert!(r.config.unwrap().contains(r#"remove "eddy-probe" "LDC""#));
+    // (its bus stays declared and built in, unused, until removed too)
+    assert!(r.options_text.contains("i2c-bus"), "{}", r.options_text);
+    let r = plan_nodes(
+        "btt-eddy-usb",
+        &[r#"remove "eddy-probe" "LDC"; remove "i2c-bus" "LDC-I2C""#],
+        &[],
+    )
+    .unwrap();
+    assert!(!r.options_text.contains("i2c-bus"), "{}", r.options_text);
     // a board without a probe gets none
     let skr = plan_of("btt-skr-mini-e3-v3.0 --board").unwrap();
     assert!(!skr.config.unwrap().contains("from="));
@@ -970,8 +1006,12 @@ fn board_mode_probe_hash_is_the_printer_configs() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let printers = repo().join("configs/printers");
-    let text = std::fs::read_to_string(repo().join(file)).unwrap()
-        + "\ni2c-bus \"ldc\" from=\"eddy:LDC-I2C\" { speed-khz 100; internal-pull-ups #true; }\n";
+    let orig = std::fs::read_to_string(repo().join(file)).unwrap();
+    let text = orig.replace(
+        "i2c-bus \"ldc-i2c\" from=\"eddy:LDC-I2C\"\n",
+        "i2c-bus \"ldc-i2c\" from=\"eddy:LDC-I2C\" { speed-khz 100; internal-pull-ups #true; }\n",
+    );
+    assert_ne!(text, orig, "the config's i2c-bus line is not found");
     let f = dir.join("p.kdl");
     std::fs::write(&f, text).unwrap();
     let opts = kiseki_config::LoadOptions {
@@ -993,10 +1033,10 @@ fn bus_settings_give_one_image_and_one_hash() {
     let base = r#"link "usb" id="eddy""#;
     let hashes: Vec<u64> = [
         "",
-        r#"i2c-bus "b" from="main:LDC-I2C" { internal-pull-ups #false }"#,
-        r#"i2c-bus "b" from="main:LDC-I2C" { speed-khz 400; internal-pull-ups #false }"#,
-        r#"i2c-bus "b" from="main:LDC-I2C" { internal-pull-ups #true }"#,
-        r#"i2c-bus "b" from="main:LDC-I2C" { speed-khz 100 }"#,
+        r#"i2c-bus "LDC-I2C" from="main:LDC-I2C" { internal-pull-ups #false }"#,
+        r#"i2c-bus "LDC-I2C" from="main:LDC-I2C" { speed-khz 400; internal-pull-ups #false }"#,
+        r#"i2c-bus "LDC-I2C" from="main:LDC-I2C" { internal-pull-ups #true }"#,
+        r#"i2c-bus "LDC-I2C" from="main:LDC-I2C" { speed-khz 100 }"#,
     ]
     .iter()
     .map(|n| {

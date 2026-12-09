@@ -138,7 +138,7 @@ pub fn board_config(board: &Board, values: &[String], cwd: &Path) -> Result<Boar
                     return Err(format!(
                         "{origin}: `{n}` is not a node of a firmware build: board mode takes the device's \
                          children (link, jumper, bootloader, flash-kib, host-loss-timeout, \
-                         heat-without-watchdog, merge-tolerance, max-clock-uncertainty-us, firmware) and `i2c-bus`, `spi-bus` (builds the driver SPI bus in), `eddy-probe`, `neopixel` and `accelerometer`"
+                         heat-without-watchdog, merge-tolerance, max-clock-uncertainty-us, firmware) and `i2c-bus` and `spi-bus` (build the bus in), `eddy-probe`, `neopixel` and `accelerometer`"
                     ));
                 }
                 continue;
@@ -205,12 +205,15 @@ pub fn board_config(board: &Board, values: &[String], cwd: &Path) -> Result<Boar
     }
     base.push_str("}\n");
     // A probe the board declares is compiled in (user decision 2026-12-02),
-    // unless a --config-node gives the eddy-probe node itself.
+    // with its bus declared (a bus is opened only when the config declares
+    // it, user decision 2026-12-08: the printer `i2c-bus` takes the board
+    // bus's name), unless a --config-node gives the eddy-probe node itself.
     if !own_probe {
         for p in &board.eddy_probes {
             base.push_str(&format!(
-                "eddy-probe \"{0}\" from=\"{DEVICE}:{0}\" {{ }} // the board's eddy-probe\n",
-                p.name
+                "i2c-bus \"{1}\" from=\"{DEVICE}:{1}\" // the bus of the board's eddy-probe\n\
+                 eddy-probe \"{0}\" from=\"{DEVICE}:{0}\" bus=\"{1}\" {{ }} // the board's eddy-probe\n",
+                p.name, p.bus
             ));
         }
     }

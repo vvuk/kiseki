@@ -209,7 +209,7 @@ where
                     // RP2040 ROM: BOOTSEL mode, a USB drive taking UF2.
                     println!(
                         "next: wait ~2 s for the RPI-RP2 USB drive (BOOTSEL mode, USB 2e8a:0003), then\n  \
-                         (cd fw && cargo build-rp) && cargo run -q -p kiseki-uf2 -- fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp kiseki-fw-rp.uf2\n  \
+                         (cd fw && KISEKI_I2C_BUS=LDC-I2C cargo build-rp) && cargo run -q -p kiseki-uf2 -- fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp kiseki-fw-rp.uf2\n  \
                          cp kiseki-fw-rp.uf2 /media/$USER/RPI-RP2/      # the drive reboots into the new image"
                     );
                 } else if ack.kind == BootloaderKind::Katapult {
