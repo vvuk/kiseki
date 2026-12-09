@@ -1,10 +1,11 @@
 ---
 # ksk-nadl
 title: 'F1: driver SPI bus pin check and SWD-pin check cover the F1'
-status: todo
+status: in-progress
 type: task
+priority: normal
 created_at: 2026-12-09T01:01:15Z
-updated_at: 2026-12-09T01:01:15Z
+updated_at: 2026-12-09T04:09:37Z
 blocked_by:
     - ksk-ve3r
 ---

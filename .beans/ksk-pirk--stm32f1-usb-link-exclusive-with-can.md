@@ -1,10 +1,11 @@
 ---
 # ksk-pirk
 title: 'STM32F1: USB link, exclusive with CAN'
-status: todo
+status: in-progress
 type: feature
+priority: normal
 created_at: 2026-12-08T22:22:12Z
-updated_at: 2026-12-08T22:22:12Z
+updated_at: 2026-12-09T04:09:37Z
 blocked_by:
     - ksk-ve3r
 ---
