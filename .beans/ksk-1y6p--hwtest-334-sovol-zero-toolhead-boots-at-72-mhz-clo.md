@@ -16,7 +16,7 @@ Closes: the STM32F103 bring-up of ksk-ve3r (chip/f1.rs): 72 MHz from the 8 MHz c
 
 Equipment: the toolhead on CAN with a debug probe on SWD (for RTT), a host with can0 at 1 Mbit/s.
 
-Blocked by: hwtest 333 (part number) and the toolhead's board file with its LED pin.
+Blocked by: hwtest 333 (part number). The board file has no status LED (none in the user's stock setup, ksk-fxtx): the build needs a `status-pin` known to be free on the toolhead (PC13 is the check lines' choice, not a known-free pin), and `unused-motors "E"` until ksk-hyb4.
 
 Do:
 1. Build the image (logging is on by default on the F103xE's 504 KiB window), flash it with Katapult over CAN.

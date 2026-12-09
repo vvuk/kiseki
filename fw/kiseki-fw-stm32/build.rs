@@ -1242,13 +1242,9 @@ fn main() {
         // (socket_bus.rs): the H723's DMA1/DMA2 reach the GPIO ports
         // (RM0468 Rev 3 Table 2, p. 106), and so do the H750's (AHB4
         // peripherals, RM0433 Rev 9 Table 3, p. 104); the G0's DMA does not
-        // (RM0444 Rev 6 section 2.1, p. 58).
-        if family != Family::H7 {
-            fail(format!(
-                "board {}: socket lines (`comm-pin`) are built for the STM32H7 only",
-                board.id
-            ));
-        }
+        // (RM0444 Rev 6 section 2.1, p. 58). The F103: bean ksk-hyb4.
+        kiseki_fw_support::tables::socket_lines(&res, family)
+            .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
         println!("cargo::rustc-cfg=socket_bus");
     }
     println!(

@@ -345,7 +345,7 @@ fn the_f1_toolhead_opens_a_declared_spi_bus() {
         "sovol-zero-toolhead",
         "--board",
         "--config-node",
-        "firmware { status-pin \"PC13\"; }",
+        "firmware { status-pin \"PC13\"; unused-motors \"E\"; }",
         "--config-node",
         "spi-bus \"accel\" from=\"main:SPI2\"",
     ]
@@ -354,6 +354,40 @@ fn the_f1_toolhead_opens_a_declared_spi_bus() {
     .collect();
     let p = plan::plan(&args::parse(&v).unwrap(), &at()).unwrap();
     assert_eq!(opt(&p, OptionKey::SpiBus), Some("SPI2"));
+}
+
+fn toolhead_plan(nodes: &[&str]) -> Result<Plan, String> {
+    let mut v = vec!["sovol-zero-toolhead".to_string(), "--board".to_string()];
+    for n in nodes {
+        v.push("--config-node".into());
+        v.push(n.to_string());
+    }
+    plan::plan(&args::parse(&v).unwrap(), &at())
+}
+
+/// ksk-fxtx: the toolhead's extruder TMC2209 is on its own line (PA12),
+/// which the F1 image does not build (ksk-hyb4): the plan refuses it with
+/// the motor, the bean and the way out, and builds with the motor unused.
+/// Its I2C2 and LIS2DW are refused naming their beans.
+#[test]
+fn the_f1_toolhead_refuses_what_its_image_cannot_run() {
+    let e = toolhead_plan(&["firmware { status-pin \"PC13\"; }"]).unwrap_err();
+    assert!(
+        e.contains("E (PA12)") && e.contains("ksk-hyb4") && e.contains("unused-motors \"E\""),
+        "{e}"
+    );
+    let unused = "firmware { status-pin \"PC13\"; unused-motors \"E\"; }";
+    let p = toolhead_plan(&[unused]).unwrap();
+    assert_eq!(opt(&p, OptionKey::UnusedMotors), Some("E"));
+    let e = toolhead_plan(&[unused, "i2c-bus \"b\" from=\"main:I2C2\""]).unwrap_err();
+    assert!(e.contains("STM32F103") && e.contains("ksk-6afm"), "{e}");
+    let e = toolhead_plan(&[
+        unused,
+        "spi-bus \"s\" from=\"main:SPI2\"",
+        "accelerometer \"a\" from=\"main:LIS2DW\" bus=\"s\"",
+    ])
+    .unwrap_err();
+    assert!(e.contains("`lis2dw`") && e.contains("ksk-bthe"), "{e}");
 }
 
 fn text_has(p: &Plan, s: &str) -> bool {
@@ -1117,13 +1151,14 @@ fn the_writable_window_is_the_same_in_plan_print_and_flash_target() {
             Ok(p) => p,
             // Boards whose chip has no firmware crate yet cannot be planned.
             Err(e) if e.contains("has no firmware crate") => continue,
-            // No `led` (Sovol Zero toolhead): board mode needs a status pin.
+            // No `led` (Sovol Zero toolhead): board mode needs a status pin;
+            // its extruder's driver line is not built on the F1 (ksk-hyb4).
             Err(e) if e.contains("has no `led`") => {
                 let v: Vec<String> = [
                     id,
                     "--board",
                     "--config-node",
-                    "firmware { status-pin \"PC13\"; }",
+                    "firmware { status-pin \"PC13\"; unused-motors \"E\"; }",
                 ]
                 .map(str::to_string)
                 .to_vec();

@@ -396,7 +396,7 @@ KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7      # Octopus V1.1 H723 (STM3
 KISEKI_BOARD=btt-manta-m8p-v2.0 cargo build-h7         # Manta M8P V2.0 (STM32H723ZE), USB
 KISEKI_BOARD=sovol-zero-main cargo build-h750          # Sovol Zero main board (STM32H750VB), USB
 KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7   # the same, also the host's CAN adapter ("CAN bridge")
-KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1   # Sovol Zero toolhead (STM32F103, assumed xE), CAN; build check only (no led in the board file yet)
+KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E cargo build-f1   # Sovol Zero toolhead (STM32F103, assumed xE), CAN; build check only (no led known, extruder unused until ksk-hyb4)
 ```
 
 ELF: `target/thumbv6m-none-eabi/release/kiseki-fw-stm32` (G0),
@@ -422,8 +422,8 @@ KISEKI_BOARD=btt-manta-m8p-v2.0 cargo build-h7                     # Manta M8P V
 KISEKI_BOARD=sovol-zero-main cargo build-h750                      # Sovol Zero main board (STM32H750), USB
 KISEKI_BOARD=sovol-zero-main KISEKI_SPI_BUS=DRV-SPI cargo build-h750   # the same with X/Y on the bit-banged SPI beside the Z line
 KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7   # Manta with the CAN bridge
-KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1   # Sovol Zero toolhead, CAN (STM32F103)
-KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_SPI_BUS=SPI2 cargo build-f1   # the same with its hardware SPI2 opened (ksk-nadl)
+KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E cargo build-f1   # Sovol Zero toolhead, CAN (STM32F103)
+KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E KISEKI_SPI_BUS=SPI2 cargo build-f1   # the same with its hardware SPI2 opened (ksk-nadl)
 KISEKI_BOARD=fw/check-boards/stm32f103-usb-check.board.kdl KISEKI_STATUS_PIN=PC13 cargo build-f1   # STM32F103 USB link (fixture board, never flash)
 cargo clippy --release && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
@@ -431,7 +431,7 @@ cargo clippy --release && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy
   && KISEKI_BOARD=sovol-zero-main cargo clippy-h750 \
   && KISEKI_BOARD=sovol-zero-main KISEKI_SPI_BUS=DRV-SPI cargo clippy-h750 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo clippy-h7 \
-  && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo clippy-f1   # one clippy per family and profile (H7: per thermistor ADC and part, and the bridge)
+  && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E cargo clippy-f1   # one clippy per family and profile (H7: per thermistor ADC and part, and the bridge)
 cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu
 ```
 
@@ -2028,7 +2028,7 @@ References: RM0008 Rev 21, DS5792 Rev 13 (F103xC/D/E) and DS5319 Rev 20
 (F103x8/xB), in `~/proj/kiseki-docs/`.
 
 ```sh
-KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1
+KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E cargo build-f1
 ```
 
 * **What is known and built.** STM32F103 with an 8 MHz crystal, run at
@@ -2036,16 +2036,30 @@ KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1
   (RX) / PB9 (TX) at 1 Mbit/s through the bxCAN (AFIO remap), Katapult
   of 8 KiB with the application at 0x0800_2000. These facts come from the
   user's working stock setup (2026-12-08), not from a document or a
-  measurement. The toolhead stays CAN; the F1 USB link is below ("USB
-  link (ksk-pirk)").
-* **What is not.** The board file has no stepper, heater, thermistor, fan,
-  endstop or LED: those pins are not known yet (the stock printer config
-  or a vendor document will give them). So the image drives none of them,
-  and the build needs a status pin (`KISEKI_STATUS_PIN=PC13` above is a
-  build-check choice, **not** the board's LED: do not flash that image to
-  the toolhead). The eddy probe (LDC1612 on I2C2) and the accelerometer
-  (LIS2DW on SPI2) are beans of their own; hardware PWM and the TMC
-  driver UART are not built for the F1 yet (software PWM only).
+  measurement. The toolhead stays CAN: PA11/PA12, the F103's USB pins,
+  are the extruder's enable and its driver's line on this board, so the
+  board file has no USB link (the F1 USB link is below, "USB link
+  (ksk-pirk)", on a fixture board).
+* **The pins (ksk-fxtx).** From the user's stock setup, checked against
+  DS5792 Rev 13 Table 5: the hotend heater PB7, the part fan PB0 and the
+  hotend fan PA6 (software PWM; the hotend fan's tachometer PA1 is not
+  modelled), the thermistor PA5 (ADC12_IN5, 11 500 ohm pull-up), the X
+  endstop PA10 (MCU pull-up), the extruder (step PA8, dir PA9, enable
+  PA11 active low) with a soldered TMC2209 on its own line PA12 (address
+  3, 0.150 ohm), I2C2 (SCL PB10, SDA PB11) for the LDC1612 and the
+  LIS2DW's chip select PB12 on SPI2. The image holds the heater and fans
+  inactive from boot, drives them for the host and reads the thermistor
+  and the endstop.
+* **What is not.** The TMC2209's own line is a socket line, built for
+  the H7 only: the build refuses the extruder on the F1 (bean ksk-hyb4)
+  and builds with it left unused (`KISEKI_UNUSED_MOTORS=E`, `firmware {
+  unused-motors "E"; }`: its enable held inactive, PA12 never driven), so
+  an F1 image has no motion code yet. No status LED is known (the stock
+  setup names none), so the build needs a status pin
+  (`KISEKI_STATUS_PIN=PC13` above is a build-check choice, **not** the
+  board's LED: do not flash that image to the toolhead). The I2C2 bus
+  (ksk-6afm) and the LIS2DW (ksk-bthe, ksk-iwoq) are refused when a
+  config declares them; hardware PWM is not built for the F1 yet.
 * **Part number and size.** The exact F103 is not read yet. It is
   **assumed an STM32F103xE** (512 KiB flash, 64 KiB RAM; user decision
   2026-12-08) and built as the STM32F103RE (the smallest xE package,
@@ -2111,7 +2125,7 @@ KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1
   SPI2/SPI3 run from different bus clocks); a `gpio` bus builds.
 
   ```sh
-  KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_SPI_BUS=SPI2 cargo build-f1
+  KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E KISEKI_SPI_BUS=SPI2 cargo build-f1
   ```
 * **Device tick.** The F103 has no 32-bit timer: TIM2 counts the low 16
   bits at 8 MHz, TIM3 the high 16 bits, clocked by TIM2's update through

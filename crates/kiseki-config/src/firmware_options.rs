@@ -178,8 +178,7 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
             ChipFamily::F1 => {
                 return Err(format!(
                     "device `{}`: {node} is on an STM32F103 device: the I2C bus (the eddy probe's) is built \
-                     for the STM32G0 and the RP2040 only so far (the Sovol Zero toolhead's LDC1612 on I2C2 \
-                     is a bean of its own)",
+                     for the STM32G0 and the RP2040 only so far (the STM32F103: bean ksk-6afm)",
                     d.name
                 ));
             }

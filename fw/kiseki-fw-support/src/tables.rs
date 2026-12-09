@@ -1668,6 +1668,50 @@ pub fn f1_swd_bus_pins(what: &str, pins: &[String]) -> Result<(), String> {
     }
 }
 
+/// Refuse socket lines (a driver's own `comm-pin`) where the image cannot
+/// run them: the line is moved by timer-paced DMA to and from the GPIO port
+/// (socket_bus.rs), built for the STM32H7 only. Motors left unused
+/// ([`park_motors`]) do not count. The message names the motors, the bean
+/// that lifts the refusal on the STM32F103 (ksk-hyb4) and the way to build
+/// without them (`unused-motors`). The build script and `cargo build-fw`
+/// both call this.
+pub fn socket_lines(r: &Resources, family: crate::chip::Family) -> Result<(), String> {
+    use crate::chip::Family;
+    if family == Family::H7 {
+        return Ok(());
+    }
+    let on: Vec<String> = r
+        .motors
+        .iter()
+        .filter(|m| !m.unused)
+        .filter_map(|m| m.comm_pin.as_ref().map(|p| format!("{} ({p})", m.name)))
+        .collect();
+    if on.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<&str> = r
+        .motors
+        .iter()
+        .filter(|m| !m.unused && m.comm_pin.is_some())
+        .map(|m| m.name.as_str())
+        .collect();
+    let lifted = if family == Family::F1 {
+        " (STM32F103: bean ksk-hyb4)"
+    } else {
+        ""
+    };
+    Err(format!(
+        "driver socket lines (`comm-pin`) of stepper {} are built for the STM32H7 only{lifted}; to build without them leave the motor unused (`firmware {{ unused-motors {}; }}`, KISEKI_UNUSED_MOTORS={})",
+        on.join(", "),
+        names
+            .iter()
+            .map(|n| format!("\"{n}\""))
+            .collect::<Vec<_>>()
+            .join(" "),
+        names.join(",")
+    ))
+}
+
 /// STM32F103: refuse a bench option spec (`KISEKI_TEST_PWM_OUTPUTS`,
 /// `KISEKI_TEST_NEOPIXEL`, `KISEKI_STEP_MIRROR`) that names PA13/PA14, the
 /// SWD pins the image keeps. Pins are the alphanumeric tokens of the spec
@@ -2536,13 +2580,18 @@ mod tests {
     }
 
     /// The Sovol Zero toolhead's board file with `extra` appended (and
-    /// `edit` applied), loaded from a file of its own under the temp dir.
-    fn sovol_toolhead_with(name: &str, edit: (&str, &str), extra: &str) -> Board {
+    /// `edits` applied), loaded from a file of its own under the temp dir.
+    fn sovol_toolhead_with(name: &str, edits: &[(&str, &str)], extra: &str) -> Board {
         let p = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../configs/boards/sovol-zero-toolhead.board.kdl"
         );
-        let text = std::fs::read_to_string(p).unwrap().replace(edit.0, edit.1) + extra;
+        let mut text = std::fs::read_to_string(p).unwrap();
+        for (old, new) in edits {
+            assert!(text.contains(old), "{old}");
+            text = text.replace(old, new);
+        }
+        text += extra;
         let dir = std::env::temp_dir().join(format!("kiseki-tables-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join(format!("{name}.board.kdl"));
@@ -3713,8 +3762,8 @@ mod tests {
     fn f1_jtag_pins_are_usable_and_swd_pins_refused() {
         let jtag = sovol_toolhead_with(
             "f1-jtag",
-            ("", ""),
-            "stepper \"E\" connector=\"E\" {\n    step \"PB4\"\n    dir \"PB3\"\n    enable \"PA15\" active-low=#true\n}\n\
+            &[],
+            "stepper \"J\" connector=\"J\" {\n    step \"PB4\"\n    dir \"PB3\"\n    enable \"PA15\" active-low=#true\n}\n\
              heater \"HE0\" pin=\"PA1\" active-low=#false\n",
         );
         let d = jtag.resolve(&DeviceChoices::default()).unwrap();
@@ -3727,11 +3776,73 @@ mod tests {
         // check) and a heater on SWCLK.
         let swd = sovol_toolhead_with(
             "f1-swd",
-            ("    swd swdio=\"PA13\" swclk=\"PA14\"\n", ""),
+            &[("    swd swdio=\"PA13\" swclk=\"PA14\"\n", "")],
             "heater \"HE0\" pin=\"PA14\" active-low=#false\n",
         );
         let d = swd.resolve(&DeviceChoices::default()).unwrap();
         assert_eq!(f1_swd_pin_users(&d, "PC13", &[]), ["heater `HE0` (PA14)"]);
+    }
+
+    /// ksk-fxtx: the toolhead's resources from the stock setup reach the
+    /// tables (motor, heater, fans, thermistor ADC, endstop), and its
+    /// extruder driver's own line PA12 is refused on the F1 (and the G0)
+    /// naming the motor and ksk-hyb4, accepted once the motor is unused and
+    /// on the H7.
+    #[test]
+    fn f1_toolhead_resources_and_its_socket_line() {
+        use crate::chip::Family;
+        let b = sovol_toolhead_with("f1-toolhead", &[], "");
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], Some("PC13")).unwrap();
+        assert_eq!(r.motors.len(), 1);
+        let e = &r.motors[0];
+        assert_eq!(
+            (e.name.as_str(), e.comm_pin.as_deref()),
+            ("E", Some("PA12"))
+        );
+        assert_eq!(r.adc, [("TH".to_string(), "PA5".to_string())]);
+        assert_eq!(r.heaters, 1);
+        let held: Vec<&str> = r.held.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(held, ["HE", "PART-FAN", "HOTEND-FAN"]);
+        assert!(
+            r.inputs
+                .iter()
+                .any(|i| i.name == "X-STOP" && i.pin == "PA10")
+        );
+        let err = socket_lines(&r, Family::F1).unwrap_err();
+        assert!(
+            err.contains("E (PA12)")
+                && err.contains("ksk-hyb4")
+                && err.contains("unused-motors \"E\"")
+                && err.contains("KISEKI_UNUSED_MOTORS=E"),
+            "{err}"
+        );
+        let g0 = socket_lines(&r, Family::G0).unwrap_err();
+        assert!(!g0.contains("ksk-hyb4"), "{g0}");
+        assert!(socket_lines(&r, Family::H7).is_ok());
+        park_motors(&mut r, &["E"]).unwrap();
+        assert!(socket_lines(&r, Family::F1).is_ok());
+        // Nothing on the SWD pins.
+        assert!(f1_swd_pin_users(&d, "PC13", &[]).is_empty());
+        // A USB link added to the board is refused by the loader: PA11 and
+        // PA12 are the extruder's enable and its driver's line.
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../configs/boards/sovol-zero-toolhead.board.kdl"
+        );
+        let text = std::fs::read_to_string(p).unwrap()
+            + "link \"usb\" {\n    usb dp=\"PA12\" dm=\"PA11\"\n}\n";
+        let dir = std::env::temp_dir().join(format!("kiseki-tables-usb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("f1-toolhead-usb.board.kdl");
+        std::fs::write(&f, text).unwrap();
+        let e = format!("{}", Board::load(&f).unwrap_err());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            e.contains("PA11 is used by link `usb` dm and E.enable")
+                && e.contains("PA12 is used by link `usb` dp and E.comm"),
+            "{e}"
+        );
     }
 
     /// Bench pin options on a board without `swd` (review finding 4).
@@ -3786,7 +3897,19 @@ mod tests {
     fn f1_spi_bus_accepted_and_refused() {
         use crate::chip::Family;
         let open = |extra: &str, name: &str| {
-            let b = sovol_toolhead_with(&format!("f1-spi-{name}"), ("", ""), extra);
+            // PA5 and PA6 (the thermistor and the hotend fan) freed for
+            // SPI1's first pin set.
+            let b = sovol_toolhead_with(
+                &format!("f1-spi-{name}"),
+                &[
+                    ("thermistor \"TH\" pin=\"PA5\" pullup-ohm=11500\n", ""),
+                    (
+                        "pwm-output \"HOTEND-FAN\" pin=\"PA6\"",
+                        "pwm-output \"HOTEND-FAN\" pin=\"PC6\"",
+                    ),
+                ],
+                extra,
+            );
             let d = b.resolve(&DeviceChoices::default()).unwrap();
             let mut r = resources(&d, &[], None).unwrap();
             assert_eq!(select_driver_spi(&b, &mut r, Some(name)), Ok(vec![]));
@@ -3829,7 +3952,7 @@ mod tests {
         let swd_bus = "spi-bus \"S1\" { gpio sck=\"PA14\" miso=\"PC1\" mosi=\"PC2\"; }\n";
         let b = sovol_toolhead_with(
             "f1-spi-swd",
-            ("    swd swdio=\"PA13\" swclk=\"PA14\"\n", ""),
+            &[("    swd swdio=\"PA13\" swclk=\"PA14\"\n", "")],
             swd_bus,
         );
         let d = b.resolve(&DeviceChoices::default()).unwrap();
@@ -3846,15 +3969,15 @@ mod tests {
     fn f1_bus_option_pins_and_swd() {
         let b = sovol_toolhead_with(
             "f1-bus-pins",
-            ("    swd swdio=\"PA13\" swclk=\"PA14\"\n", ""),
-            "i2c-bus \"I2\" { i2c \"I2C2\" scl=\"PB10\" sda=\"PB11\"; }\n",
+            &[("    swd swdio=\"PA13\" swclk=\"PA14\"\n", "")],
+            "",
         );
         assert_eq!(
             bus_option_pins(&b, "spi-bus", Some("SPI2")).unwrap(),
             ["PB13", "PB14", "PB15"]
         );
         assert_eq!(
-            bus_option_pins(&b, "i2c-bus", Some("I2")).unwrap(),
+            bus_option_pins(&b, "i2c-bus", Some("I2C2")).unwrap(),
             ["PB10", "PB11"]
         );
         let pins = bus_option_pins(&b, "i2c-bus", Some("@PA13,@PA14")).unwrap();

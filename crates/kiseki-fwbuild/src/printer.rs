@@ -159,6 +159,15 @@ pub fn check_stm32(d: &DeviceConfig, derived: &Derived) -> Result<(), String> {
     let Some(fam) = kiseki_fw_support::chip::Family::of_chip(&d.board.mcu.chip) else {
         return Ok(());
     };
+    // Socket lines: the STM32H7 only (the build script's check).
+    tables::socket_lines(&res, fam).map_err(|e| {
+        let o = fw
+            .unused_motors
+            .as_ref()
+            .map(|s| &s.origin)
+            .unwrap_or(&d.origin);
+        fail(o, format!("board {}: {e}", d.board.id))
+    })?;
     // F1: no bus on the SWD pins (the build script's check, with the
     // config's file and line).
     if fam == kiseki_fw_support::chip::Family::F1 {

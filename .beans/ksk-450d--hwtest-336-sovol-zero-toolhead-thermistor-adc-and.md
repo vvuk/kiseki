@@ -15,7 +15,7 @@ Closes: the F1 thermistor ADC of ksk-ve3r (chip/f1.rs Thermistors: register-leve
 
 Equipment: the toolhead on CAN, its hotend thermistor connected, a reference thermometer; heater disconnected or never commanded.
 
-Blocked by: hwtest 334, and the board file with the thermistor pin and pull-up.
+Blocked by: hwtest 334. The board file has the thermistor since ksk-fxtx: TH on PA5 (ADC12_IN5) with an 11 500 ohm pull-up (the user's stock setup, not measured); a reading that is off by a constant factor points at the pull-up. Build with `firmware { unused-motors "E"; }` until ksk-hyb4.
 
 Do:
 1. Read the thermistor through the host (thermal report) at room temperature and with the hotend warmed by a hot-air tool; compare with the reference: within 2 °C at room temperature.

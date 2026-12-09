@@ -338,11 +338,16 @@ pub(crate) fn resolve_sensors(
             e.at(
                 &o.origin,
                 format!(
-                    "accelerometer `{}`: the board's chip is {}, only the ADXL345 is supported",
+                    "accelerometer `{}`: the board's chip is {}, only the ADXL345 is supported{}",
                     a.name,
                     dev.kind
                         .as_deref()
-                        .map_or("not named (no `kind=`)".to_string(), |k| format!("`{k}`"))
+                        .map_or("not named (no `kind=`)".to_string(), |k| format!("`{k}`")),
+                    if dev.kind.as_deref() == Some("lis2dw") {
+                        " (the LIS2DW: beans ksk-bthe, ksk-iwoq)"
+                    } else {
+                        ""
+                    }
                 ),
                 None,
             );

@@ -47,12 +47,13 @@ on the build.
 
 
 **Sovol Zero toolhead (STM32F103, CAN)**, hwtest epic ksk-klkn (333 to
-338): the board file `configs/boards/sovol-zero-toolhead.board.kdl` holds
-the CAN link only, and the exact F103 part is not read (built as an
-F103xE, 512 KiB flash and 64 KiB RAM, user decision 2026-12-08). Read
-the part first (333): nothing is flashed before it confirms an xE (an
-image for 64 KiB of RAM does not run on a 20 KiB part); then complete the
-board file with the toolhead's pins before any test that needs them.
+338, 343 to 345): the board file `configs/boards/sovol-zero-toolhead.board.kdl` has
+the stock setup's pins (ksk-fxtx) but no status LED, and the exact F103
+part is not read (built as an F103xE, 512 KiB flash and 64 KiB RAM, user
+decision 2026-12-08). Read the part first (333): nothing is flashed before
+it confirms an xE (an image for 64 KiB of RAM does not run on a 20 KiB
+part). Build with `firmware { status-pin "<a free pin>"; unused-motors "E"; }`:
+the extruder's TMC2209 line is not built for the F103 yet (ksk-hyb4).
 Images: `cargo build-f1` (opt-level 2, logging on by default).
 
 ## Common setup

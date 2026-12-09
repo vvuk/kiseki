@@ -104,16 +104,16 @@ kiseki_fw_support::step_interval::recip_change|300|'
 # boundary tick); the pop moved to `stage_one` (one motor per tick).
 
 # STM32F103 image (thumbv7m, `cargo build-f1`; ksk-ve3r): the Sovol Zero
-# toolhead's board file has no stepper yet, so the image has no segment or
-# step functions (start_segment, segment_done, emit_pending, pulse_run_one
+# toolhead's extruder is built unused until the F1 runs its TMC2209's own
+# line (ksk-hyb4), so the image has no segment or step functions (start_segment, segment_done, emit_pending, pulse_run_one
 # are not built); checked are SysTick and the chore. The cascaded device
 # tick read (`TickTimer::now_raw`) is inlined into them at opt-level 2, so
 # their counts include it. The v7-M has a hardware divide, so no 32-bit
 # division helper is allowed in SysTick; run_chore keeps the G0's
 # allowance for H's 64-bit arithmetic. 2026-12-08, opt-level 2 (F103xE):
 # SysTick 2221, run_chore 343 (at opt-level z for the 64 KiB layout it
-# was 1340 and 434). Add the motion functions here when the board file
-# gets its extruder.
+# was 1340 and 434). Add the motion functions here when an F1 image
+# drives the extruder (ksk-hyb4).
 CHECKS_F1='kiseki_fw_stm32::motion::run_chore|3200|__aeabi_lmul=9 __aeabi_uldivmod=10
 SysTick|3550|'
 

@@ -268,7 +268,7 @@ cargo build-fw configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board --print >/d
   && cargo build-fw btt-manta-m8p-v2.0 --board --print >/dev/null \
   && cargo build-fw btt-eddy-usb --board --print >/dev/null \
   && cargo build-fw sovol-zero-main --board --print >/dev/null \
-  && cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { status-pin "PC13"; }' --print >/dev/null
+  && cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { status-pin "PC13"; unused-motors "E"; }' --print >/dev/null
 cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main --print >/dev/null \
   && cargo build-fw configs/printers/trident-manta-ebb36.kdl --device main --print >/dev/null \
   && cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --print >/dev/null \
@@ -293,7 +293,7 @@ cargo build-fw btt-ebb36-v1.2 --board --config-node 'spi-bus "accel" from="main:
   && ! cargo build-fw btt-ebb36-v1.2 --board --config-node 'spi-bus "accel" from="main:SPI2"' --print \
      | grep -q 'accelerometer "'
 # the F1's hardware SPI bus (ksk-nadl): the toolhead's SPI2, opened when declared
-cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { status-pin "PC13"; }' \
+cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { status-pin "PC13"; unused-motors "E"; }' \
     --config-node 'spi-bus "accel" from="main:SPI2"' --print | grep -q 'spi-bus "SPI2"'
 # the F1 USB link (ksk-pirk; build-check fixture board, no real board): Katapult over USB,
 # and USB with a CAN bridge refused (they share the F103's packet SRAM)
@@ -338,8 +338,8 @@ chip family and profile, fmt, fw-support tests:
   && KISEKI_BOARD=sovol-zero-main cargo build-h750 \
   && KISEKI_BOARD=sovol-zero-main KISEKI_SPI_BUS=DRV-SPI cargo build-h750 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7 \
-  && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1 \
-  && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_SPI_BUS=SPI2 cargo build-f1 \
+  && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E cargo build-f1 \
+  && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E KISEKI_SPI_BUS=SPI2 cargo build-f1 \
   && KISEKI_BOARD=fw/check-boards/stm32f103-usb-check.board.kdl KISEKI_STATUS_PIN=PC13 cargo build-f1 \
   && (KISEKI_BOARD=fw/check-boards/stm32f103-usb-check.board.kdl KISEKI_STATUS_PIN=PC13 KISEKI_CAN_BRIDGE=can \
       cargo build-f1 2>&1 | grep -q 'share one 512-byte packet SRAM') \
@@ -362,8 +362,8 @@ chip family and profile, fmt, fw-support tests:
   && KISEKI_BOARD=sovol-zero-main cargo clippy-h750 \
   && KISEKI_BOARD=sovol-zero-main KISEKI_SPI_BUS=DRV-SPI cargo clippy-h750 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo clippy-h7 \
-  && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo clippy-f1 \
-  && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_SPI_BUS=SPI2 cargo clippy-f1 \
+  && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E cargo clippy-f1 \
+  && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E KISEKI_SPI_BUS=SPI2 cargo clippy-f1 \
   && KISEKI_BOARD=fw/check-boards/stm32f103-usb-check.board.kdl KISEKI_STATUS_PIN=PC13 cargo clippy-f1 \
   && KISEKI_I2C_BUS=LDC-I2C cargo build-rp && (cd .. && cargo run -q -p kiseki-uf2 -- \
        fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp fw/target/kiseki-eddy-usb.uf2) \

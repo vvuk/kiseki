@@ -14,7 +14,7 @@ Firmware exists for these boards:
 | BTT Manta M8P V2.0 | STM32H723ZE |
 | Sovol Zero main board | STM32H750VB (built as 1 MiB of flash; USB link only, never run) |
 | BTT Eddy USB (probe only) | RP2040 |
-| Sovol Zero toolhead (CAN link only so far: its other pins are not known yet) | STM32F103, built as an F103xE (512 KiB) until its part is read |
+| Sovol Zero toolhead (CAN; the extruder's driver, the eddy probe and the accelerometer are not built for it yet, and it has no known status LED) | STM32F103, built as an F103xE (512 KiB) until its part is read |
 
 The Octopus F407, F429 and F446 cannot be built: there is no STM32F4
 support.

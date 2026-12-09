@@ -1,24 +1,32 @@
 // Board definition: Sovol Zero toolhead board (STM32F103, CAN).
 // Format: Kiseki board definition (docs/board-definition.md). KDL v2.
 //
-// INCOMPLETE ON PURPOSE. This file holds only what is known: the facts
-// below come from the user's working stock setup (read 2026-12-08, not
-// measured by us; bean ksk-ve3r). No pinout or schematic of the toolhead
-// has been read, so the heater, thermistor, fan, extruder stepper and its
-// driver, endstop and LED pins are NOT here: an image built from this file
-// drives none of them. They are added when the toolhead's pin facts are
-// known (the user's stock printer config, or a vendor document).
+// Sources: the user's working stock setup, read for printer facts only
+// (pins, polarities, pull-ups, driver address and sense resistor; read
+// 2026-12-08, not measured by us; beans ksk-ve3r, ksk-fxtx), and for the
+// chip facts DS5792 Rev 13 (STM32F103xC/D/E datasheet), Table 5
+// "High-density STM32F103xC/D/E pin definitions", pp. 31-37, and RM0008
+// Rev 21. No pinout, photo or schematic of the toolhead has been read:
+// connector labels, external pulls and what an undriven pin does are
+// UNVERIFIED, and the resource names below are ours.
 //
 // Known from the stock setup:
 //   * MCU STM32F103 (Cortex-M3) with an 8 MHz crystal, run at 72 MHz.
-//   * CAN on PB8 (RX) / PB9 (TX) at 1 Mbit/s (bxCAN). USB link: follow-up
-//     ksk-pirk (exclusive with CAN: on the F103 USB and CAN share their
-//     packet SRAM).
+//   * CAN on PB8 (RX) / PB9 (TX) at 1 Mbit/s (bxCAN). There is no USB
+//     link: PA11/PA12, the F103's USB pins, are the extruder's enable and
+//     its driver's UART line on this board (below), and USB and CAN are
+//     exclusive on the F103 anyway (they share the packet SRAM).
 //   * Katapult bootloader of 8 KiB, application at 0x0800_2000, flashed
 //     over CAN.
-//   * Later (separate beans): an LDC1612 eddy probe on I2C2 and a LIS2DW
-//     accelerometer on SPI2 (PB12..PB15). The bus itself is below (ksk-nadl);
-//     the sensor is not (ksk-iwoq).
+//   * The extruder stepper and its TMC2209, the hotend heater and
+//     thermistor, the part and hotend fans, the X endstop, an LDC1612 eddy
+//     probe on I2C2 and a LIS2DW accelerometer on SPI2 (PB12..PB15).
+//   * No status LED is named in the stock setup: the file has no `led`.
+//
+// What the firmware does with them today: the F103 image holds the heater
+// and the fans inactive from boot and reads the thermistor and the
+// endstop; the TMC2209's line (ksk-hyb4), the I2C2 bus (ksk-6afm) and the
+// LIS2DW (ksk-bthe, ksk-iwoq) are not built for the F103 yet.
 
 format-version 1
 
@@ -54,12 +62,79 @@ link "can" {
     can "CAN" rx="PB8" tx="PB9"
 }
 
+// ---------------------------------------------------------------- Buses
+
 // SPI2, the LIS2DW accelerometer's bus (stock setup: SPI2 on PB12..PB15).
 // On the F103 SPI2 has one pin set, no remap: SCK PB13, MISO PB14, MOSI
 // PB15 (PB12 is its NSS, the sensor's chip select; DS5792 Rev 13, Table 5,
-// pp. 33-34). The accelerometer itself is not described yet (ksk-iwoq);
-// a printer config may declare the bus (`spi-bus ... from="tool:SPI2"`),
-// which only opens it.
+// pp. 33-34). The stock setup runs the LIS2DW on these four pins by
+// software SPI; the hardware SPI2 has the same pins. A printer config may
+// declare the bus (`spi-bus ... from="tool:SPI2"`), which only opens it.
 spi-bus "SPI2" {
     spi "SPI2" sck="PB13" miso="PB14" mosi="PB15"
 }
+
+// I2C2, the LDC1612 eddy probe's bus (stock setup: the probe on the
+// toolhead MCU's hardware "i2c2"). On the F103 I2C2 has one pin set, no
+// remap (RM0008 Rev 21 section 9.3.9, p. 181, remaps I2C1 only): SCL PB10,
+// SDA PB11 (DS5792 Rev 13, Table 5, p. 33). Pull-ups, bus speed and the
+// LDC1612's reference clock are UNVERIFIED (not in the stock setup), so
+// neither `speed-khz` nor `internal-pull-ups` is given and there is no
+// `eddy-probe` node: whether the LDC1612 sits on this board or on a coil
+// board of its own is not known. The F103 firmware has no I2C yet: a
+// printer config that declares this bus is refused (ksk-6afm).
+i2c-bus "I2C2" {
+    i2c "I2C2" scl="PB10" sda="PB11"
+}
+
+// The LIS2DW on SPI2, chip select PB12 (stock setup). Not read by any
+// Kiseki firmware yet (ksk-bthe, ksk-iwoq); a printer config naming it is
+// refused.
+accelerometer "LIS2DW" kind="lis2dw" spi-bus="SPI2" cs="PB12"
+
+// ---------------------------------------------------------------- Stepper driver
+
+// The extruder: step PA8, dir PA9, enable PA11 active low (stock setup;
+// DS5792 Rev 13, Table 5, pp. 34-35). DIR polarity is a printer fact. A
+// soldered TMC2209 (stock setup) on its own single-wire UART line PA12,
+// address 3, sense resistor 0.150 ohm. PA12 is not a USART pin (its
+// alternate functions are USBDP, CAN_TX, TIM1_ETR, USART1_RTS: Table 5,
+// p. 35), so the line is a socket line (docs/tmc2209.md "Socket lines"),
+// which the F103 firmware does not build yet (ksk-hyb4).
+// UNVERIFIED: the connector label; the driver answering (hardware test).
+stepper "E" connector="extruder motor" {
+    step "PA8"
+    dir "PA9"
+    enable "PA11" active-low=#true
+    driver "tmc2209" {
+        comm-pin "PA12" address=3
+        sense-ohm 0.150
+    }
+}
+
+// ---------------------------------------------------------------- Power outputs
+
+// Hotend heater on PB7, high = on (stock setup, not inverted). Heaters run
+// software PWM. UNVERIFIED: what an undriven PB7 does (during Katapult's
+// wait and across a reset; hardware test 338).
+heater "HE" pin="PB7" active-low=#false
+
+// Fans, high = on (stock setup, not inverted), software PWM on the F103
+// (no `pwm=`: hardware PWM there is ksk-hyb4). Tachometers are not
+// modelled (ksk-04vg): the hotend fan's is on PA1 (stock setup).
+pwm-output "PART-FAN" pin="PB0" active-low=#false     // the stock part-cooling fan
+pwm-output "HOTEND-FAN" pin="PA6" active-low=#false   // the stock hotend fan, tachometer PA1
+
+// ---------------------------------------------------------------- Analog inputs
+
+// Hotend thermistor on PA5 = ADC12_IN5 (DS5792 Rev 13, Table 5, p. 32),
+// 11 500 ohm pull-up (stock setup). The sensor curve is a printer-config
+// fact. UNVERIFIED: the pull-up against the board (a smaller real pull-up
+// reads cold, the overheating direction).
+thermistor "TH" pin="PA5" pullup-ohm=11500
+
+// ---------------------------------------------------------------- Digital inputs
+
+// The X endstop switch on PA10 (stock setup, read with the MCU pull-up).
+// No external pull is known: external-pull="none" UNVERIFIED.
+input "X-STOP" pin="PA10" external-pull="none" pull="up"
