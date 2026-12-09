@@ -78,6 +78,7 @@ Nothing has run on hardware unless its hwtest bean says so.
 | `configs/machines/` | the owner's printers, `bigfoot` (Trident) and `deadender` (Ender 3): include a `configs/printers/` config and replace per-machine nodes; hardware tests run with these, calibrations go here |
 | `configs/sim/` | simulator-only board files and the example printers that need them |
 | `docs/` | design and decisions; `docs/dev/` developer guide, `docs/user/` user guide |
+| `scripts/` | the check scripts (`check-*.sh`) and the landing gate (`landing-gate.sh`); deploy, remote runner, USB capture, agent sync |
 | `.beans/` | work tracking; completed beans carry change summaries |
 | `.claude/agents/` | agent role definitions |
 
@@ -178,9 +179,12 @@ Start with `docs/decisions.md` (what is decided and what is open) and
   there, keep the bookmark on the latest commit
   (`jj bookmark set <n> -r @-`). Never move `main` from a work branch.
 - Landing is gated: the work is finished and reviewed, its chain is rebased
-  onto the latest `main` with no conflicted commit, and the landing gate
-  passes on the rebased result; only then is `main` advanced. Afterwards
-  `jj workspace forget <n>` and remove the directory.
+  onto the latest `main` with no conflicted commit, and
+  `scripts/landing-gate.sh ... land` passes in the branch's workspace: it
+  runs the gate and advances `main` itself. Only one gate runs at a time;
+  if another holds the lock it says so and runs nothing: follow its
+  message (wait, check whether `main` moved, rebase if it did, retry).
+  Afterwards `jj workspace forget <n>` and remove the directory.
 - A cross-cutting change to shared foundations (test infrastructure, a
   rename, the protocol framework, the time abstraction) lands on `main`
   before other work starts. Avoid two in-flight branches that touch the
@@ -190,19 +194,29 @@ Start with `docs/decisions.md` (what is decided and what is open) and
 **Checks and tests**
 
 - Two levels. An agent validating its own work runs the **everyday
-  checks**: `cargo test-quick`, doc-tests, clippy, fmt, and the firmware
-  and web blocks when the change touches what they build. The **landing
-  gate** runs once, on the rebased result, just before `main` is advanced:
-  `cargo test-gate`, then the serial step `cargo test-realtime` on its own,
-  on top of the everyday checks, and both Miri lines when the branch
-  touches what they cover (the list is with the Miri lines under "Checks").
-  Miri is never part of an agent's own validation.
+  checks**: `scripts/check-host.sh` and `scripts/check-fw-config.sh`, plus
+  `scripts/check-fw.sh` and `scripts/check-web.sh` when the change touches
+  what they build. The **landing gate** runs once, on the rebased result,
+  just before `main` is advanced: `scripts/landing-gate.sh` (`cargo
+  test-gate`, then the serial step `cargo test-realtime` on its own, on
+  top of the everyday checks; words add `fw`, `web`, `miri`). Miri is
+  never part of an agent's own validation. `skip-miri` lands without Miri
+  where the branch touches its paths: only when the user said so.
+- The firmware checks have two sets: normal (`scripts/check-fw.sh`, one
+  image per chip family and feature) and full (`scripts/check-fw.sh full`,
+  every variation; on demand or daily CI, not in everyday work or a
+  normal gate unless the change is to build options or board selection).
 - Slow tests (listed in `.config/nextest.toml` and `docs/development.md`
   "Slow tests", each with its area) run outside the gate only when a task
   touches their area; that task runs them itself before review. A new test
   that takes 10 s or more in the full parallel run goes on the list.
 - The serial step holds the load-sensitive real-time tests; outside the
   gate it runs only for a task touching their area (same table).
+- **Report the durations.** Every check script prints how long each large
+  step (each test suite, each image over 10 s) and the whole run took;
+  the landing gate prints each part's. Put those numbers in every report
+  and handoff, and the coordinator passes them on to the user, so the
+  cost of the checks can be tracked.
 - Run each check once. Iterate on one crate or test first. No repeated-run
   or "under load" passes unless chasing a specific timing bug.
 - Long runs go under `timeout 600`; a timeout is a failure to diagnose,
@@ -242,173 +256,33 @@ Start with `docs/decisions.md` (what is decided and what is open) and
 
 ## Checks
 
-Tests run under `cargo-nextest` (`cargo install cargo-nextest --locked`, 0.9.123 or newer;
-`.config/nextest.toml`). Details: `docs/development.md`.
+The check commands live in `scripts/` (each step under `timeout 600`,
+stopping at the first failure; details in `docs/development.md`). Tests
+run under `cargo-nextest` (`cargo install cargo-nextest --locked`, 0.9.123
+or newer; `.config/nextest.toml`).
 
-Host workspace:
+| script | what | when |
+|---|---|---|
+| `scripts/check-host.sh` | `cargo test-quick`, doc-tests, clippy (also: no direct clock/sleep/blocking in host code), fmt, the device crates' no_std cross-build | everyday |
+| `scripts/check-fw-config.sh` | `cargo build-fw ... --print` for every board, config device and build option, and the flash plans (dry runs; builds nothing) | everyday; add a line when a board, config, device or option is added |
+| `scripts/check-fw.sh` | firmware, normal set: one real image through `cargo build-fw`, fmt, fw-support tests, and per chip family the images of the repo's printers and the most complete feature images, the tick-code guard, clippy | when the change touches what `fw/` builds |
+| `scripts/check-fw.sh full` | also every variation (other boards of a family, a feature on another bus, features off, the bench image, the F1 USB/CAN refusals) | rarely: on demand, daily CI |
+| `scripts/check-web.sh` | web front end (Node 22) | when `web/`, the telemetry format or `kiseki-api` changed |
+| `scripts/check-miri.sh` | both Miri lines (nightly, `rustup +nightly component add miri`) | landing gate only, when the branch touches `fw/kiseki-fw-support`, `kiseki-fw-core`, `kiseki-proto`, `kiseki-motion-eval` or `kiseki-link` |
+| `scripts/landing-gate.sh [fw\|fw-full] [web] [miri\|skip-miri] [land]` | `check-fw-config.sh`, `check-host.sh gate` (`cargo test-gate`), then `cargo test-realtime` alone, then the named sets; `land` advances `main` on success | landing; one at a time per machine |
 
-```sh
-cargo test-quick                         # everyday: every test except the slow ones
-cargo test-gate                          # landing gate: every test but the serial step's
-cargo test-realtime                      # serial step, on its own: gate (after test-gate) or its area
-cargo test --workspace --doc             # doc-tests (nextest does not run them)
-cargo clippy --workspace --all-targets   # also: no direct clock/sleep/blocking in host code
-cargo fmt --check
-cargo build --release --target thumbv6m-none-eabi --target thumbv7m-none-eabi \
-    -p kiseki-proto -p kiseki-motion-eval -p kiseki-link -p kiseki-fw-core
-```
+`scripts/landing-gate.sh --help` has the details: it refuses to start when
+the branch is not on the current `main`, has a conflicted commit, or
+touches Miri's paths without `miri` or `skip-miri` (the latter only on the
+user's word; the summary then says Miri was skipped); it exits 75 without
+running anything when another gate holds the lock. Each script ends with
+its durations (steps of 10 s or more, and the total), the gate with each
+part's: report them.
 
-The firmware build tool, resolve only (builds nothing). Add a line when a
-board, config or device is added:
-
-```sh
-cargo build-fw configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board --print >/dev/null \
-  && cargo build-fw btt-ebb36-v1.2 --board --print >/dev/null \
-  && cargo build-fw btt-octopus-v1.1-h723 --board --print >/dev/null \
-  && cargo build-fw btt-manta-m8p-v2.0 --board --print >/dev/null \
-  && cargo build-fw btt-eddy-usb --board --print >/dev/null \
-  && cargo build-fw sovol-zero-main --board --print >/dev/null \
-  && cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { status-pin "PC13"; unused-motors "E"; }' --print >/dev/null
-cargo build-fw configs/printers/ender3-skr-mini-test-fixture.kdl --device main --print >/dev/null \
-  && cargo build-fw configs/printers/trident-manta-ebb36.kdl --device main --print >/dev/null \
-  && cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --print >/dev/null \
-  && cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device eddy --print >/dev/null \
-  && cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --print >/dev/null
-# the SPI bus option: only from an `spi-bus` declaration (none in the repo's real configs)
-! cargo build-fw btt-manta-m8p-v2.0 --board --print | grep -q 'spi-bus' \
-  && cargo build-fw btt-manta-m8p-v2.0 --board --config-node 'spi-bus "drivers" from="main:MOT-SPI"' --print \
-     | grep -q 'spi-bus "MOT-SPI"'
-# the owner's machines (configs/machines/): they resolve, nothing more
-cargo build-fw configs/machines/deadender.kdl --device main --print >/dev/null \
-  && cargo build-fw configs/machines/deadender.kdl --device eddy --print >/dev/null \
-  && cargo build-fw configs/machines/bigfoot.kdl --device main --print >/dev/null \
-  && cargo build-fw configs/machines/bigfoot.kdl --device tool --print >/dev/null
-# the driver table's socket modules: from the steppers, or board mode's firmware node
-cargo build-fw configs/printers/trident-manta-ebb36.kdl --device main --print \
-  | grep -q 'socket-modules "M1=tmc2209,M2=tmc2209,M3=tmc2209,M4=tmc2209,M5=tmc2209"' \
-  && cargo build-fw btt-manta-m8p-v2.0 --board --config-node 'spi-bus "d" from="main:MOT-SPI"' \
-     --config-node 'firmware { socket-modules "M5=tmc2209@1" "M2=tmc5160"; }' --print \
-     | grep -q 'socket-modules "M2=tmc5160,M5=tmc2209@1"'
-# the CAN bridge option (no repo config declares a bridge)
-cargo build-fw btt-manta-m8p-v2.0 --board --config-node 'bridge "can" interface="can0"' --print \
-  | grep -q 'can-bridge "can"' \
-  && cargo build-fw sovol-zero-main --board --config-node 'bridge "can" interface="can0"' --print \
-  | grep -q 'can-bridge "can"'
-# the accelerometer option: only with the node, not from its declared bus (no real config declares one yet)
-cargo build-fw btt-ebb36-v1.2 --board --config-node 'spi-bus "accel" from="main:SPI2"' \
-    --config-node 'accelerometer "a" from="main:ADXL345" bus="accel"' --print \
-  | grep -q 'accelerometer "ADXL345"' \
-  && ! cargo build-fw btt-ebb36-v1.2 --board --config-node 'spi-bus "accel" from="main:SPI2"' --print \
-     | grep -q 'accelerometer "'
-# the LIS2DW12 accelerometer (ksk-bthe; build-check fixture board, no real board): the chip
-# from the board resource's kind
-cargo build-fw fw/check-boards/stm32g0b1-lis2dw-check.board.kdl --board --config-node 'spi-bus "accel" from="main:SPI2"' \
-    --config-node 'accelerometer "a" from="main:LIS2DW" bus="accel"' --print | grep -q 'accelerometer "LIS2DW"'
-# the F1's hardware SPI bus (ksk-nadl): the toolhead's SPI2, opened when declared
-cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { status-pin "PC13"; unused-motors "E"; }' \
-    --config-node 'spi-bus "accel" from="main:SPI2"' --print | grep -q 'spi-bus "SPI2"'
-# the F1 USB link (ksk-pirk; build-check fixture board, no real board): Katapult over USB,
-# and USB with a CAN bridge refused (they share the F103's packet SRAM)
-cargo build-fw fw/check-boards/stm32f103-usb-check.board.kdl --board --config-node 'link "usb" id="f1"' \
-    --config-node 'firmware { status-pin "PC13"; }' --flash --print | grep -q 'method        katapult (bootloader katapult, USB link)' \
-  && cargo build-fw fw/check-boards/stm32f103-usb-check.board.kdl --board --config-node 'link "usb"' \
-    --config-node 'bridge "can" interface="can0"' --config-node 'firmware { status-pin "PC13"; }' --print 2>&1 \
-  | grep -q 'share one 512-byte packet SRAM'
-# the I2C bus: only from an `i2c-bus` declaration (board mode declares the board probe's)
-! cargo build-fw configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board --print | grep -q 'i2c-bus' \
-  && cargo build-fw btt-eddy-usb --board --print | grep -q 'i2c-bus "LDC-I2C"'
-# the flash plan (dry run: touches no board, runs no probe-rs)
-cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash --flash-method probe-rs --print >/dev/null \
-  && cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash --print | grep -q 'method        katapult' \
-  && cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device eddy --flash --print | grep -q 'method        rp2040-rom' \
-  && cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --flash --print | grep -q 'method        rp2040-rom' \
-  && cargo build-fw configs/printers/trident-manta-ebb36.kdl --device main --flash --print | grep -q 'method        katapult' \
-  && cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --flash --print | grep -q 'method        katapult over CAN'
-# one real image through the tool, the tightest (EBB36 CAN, 72 % of its flash; its budget is 95 % since 2026-12-06)
-cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool
-```
-
-Firmware (when the change touches what `fw/` builds): every image (each
-link fails above its flash budget), the tick code guard, one clippy per
-chip family and profile, fmt, fw-support tests:
-
-```sh
-(cd fw && cargo fmt --check && cargo build --release && ./check-tick-code.sh \
-  && KISEKI_I2C_BUS=EXP1.4,EXP1.5 cargo build --release \
-  && KISEKI_I2C_BUS=EXP1.8,EXP1.6 cargo build --release \
-  && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small \
-  && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small \
-  && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_I2C_BUS=I2C.3,I2C.4 cargo build-small \
-  && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_I2C_BUS=I2C.3,I2C.4 KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=ADXL345 cargo build-small \
-  && DEFMT_LOG=off KISEKI_BOARD=fw/check-boards/stm32g0b1-lis2dw-check.board.kdl KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=LIS2DW cargo build-small \
-  && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_SPI_BUS=SPI1 cargo build-small \
-  && ./check-tick-code.sh target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32 \
-  && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_UNUSED_MOTORS=E cargo build-small \
-  && ./check-tick-code.sh target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32 \
-  && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7 \
-  && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo build-h7 \
-  && KISEKI_BOARD=btt-octopus-v1.1-h723 KISEKI_SPI_BUS=SPI1 cargo build-h7 \
-  && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_SPI_BUS=MOT-SPI KISEKI_SOCKET_MODULES=M1=tmc2209,M2=tmc5160 cargo build-h7 \
-  && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_SPI_BUS=SPI3 cargo build-h7 \
-  && KISEKI_BOARD=sovol-zero-main cargo build-h750 \
-  && KISEKI_BOARD=sovol-zero-main KISEKI_SPI_BUS=DRV-SPI cargo build-h750 \
-  && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7 \
-  && KISEKI_BOARD=sovol-zero-main KISEKI_CAN_BRIDGE=can cargo build-h750 \
-  && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E cargo build-f1 \
-  && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E KISEKI_SPI_BUS=SPI2 cargo build-f1 \
-  && KISEKI_BOARD=fw/check-boards/stm32f103-usb-check.board.kdl KISEKI_STATUS_PIN=PC13 cargo build-f1 \
-  && (KISEKI_BOARD=fw/check-boards/stm32f103-usb-check.board.kdl KISEKI_STATUS_PIN=PC13 KISEKI_CAN_BRIDGE=can \
-      cargo build-f1 2>&1 | grep -q 'share one 512-byte packet SRAM') \
-  && (KISEKI_BOARD=fw/check-boards/stm32f103-usb-check.board.kdl KISEKI_STATUS_PIN=PC13 cargo rustc -p kiseki-fw-stm32 \
-      --release --target thumbv7m-none-eabi --no-default-features --features stm32f103re -- --cfg link_can 2>&1 \
-      | grep -q 'share one 512-byte packet SRAM') \
-  && ./check-tick-code.sh target/thumbv7m-none-eabi/release/kiseki-fw-stm32 \
-  && KISEKI_STEP_OUTPUT=timed KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream \
-  && KISEKI_STEP_OUTPUT=timed cargo clippy --release \
-  && KISEKI_STEP_OUTPUT=timed cargo build --release && ./check-tick-code.sh \
-  && KISEKI_I2C_BUS=EXP1.4,EXP1.5 cargo clippy --release \
-  && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
-  && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=ADXL345 cargo clippy-small \
-  && DEFMT_LOG=off KISEKI_BOARD=fw/check-boards/stm32g0b1-lis2dw-check.board.kdl KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=LIS2DW cargo clippy-small \
-  && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_SPI_BUS=SPI1 cargo clippy-small \
-  && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
-  && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo clippy-h7 \
-  && KISEKI_BOARD=btt-octopus-v1.1-h723 KISEKI_SPI_BUS=SPI1 cargo clippy-h7 \
-  && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_SPI_BUS=MOT-SPI KISEKI_SOCKET_MODULES=M1=tmc2209,M2=tmc5160 cargo clippy-h7 \
-  && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_SPI_BUS=SPI3 cargo clippy-h7 \
-  && KISEKI_BOARD=sovol-zero-main cargo clippy-h750 \
-  && KISEKI_BOARD=sovol-zero-main KISEKI_SPI_BUS=DRV-SPI cargo clippy-h750 \
-  && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo clippy-h7 \
-  && KISEKI_BOARD=sovol-zero-main KISEKI_CAN_BRIDGE=can cargo clippy-h750 \
-  && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E cargo clippy-f1 \
-  && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E KISEKI_SPI_BUS=SPI2 cargo clippy-f1 \
-  && KISEKI_BOARD=fw/check-boards/stm32f103-usb-check.board.kdl KISEKI_STATUS_PIN=PC13 cargo clippy-f1 \
-  && KISEKI_I2C_BUS=LDC-I2C cargo build-rp && (cd .. && cargo run -q -p kiseki-uf2 -- \
-       fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp fw/target/kiseki-eddy-usb.uf2) \
-  && KISEKI_I2C_BUS=LDC-I2C cargo clippy-rp && cargo clippy-rp \
-  && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)
-```
-
-Miri (landing gate only; nightly toolchain, `rustup +nightly component add
-miri`), for the host-testable modules that contain or directly support
-`unsafe` code. Add each new such module to the filter. Run both lines only
-when the branch's diff against `main` touches what they cover:
-`fw/kiseki-fw-support`, `crates/kiseki-fw-core`, a crate those build on
-(`kiseki-proto`, `kiseki-motion-eval`, `kiseki-link`), or the Miri lines
-themselves; otherwise skip them and say so in the landing report:
-
-```sh
-(cd fw && CARGO_TARGET_DIR=$HOME/.cache/kiseki-miri timeout 600 cargo +nightly miri test \
-    -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu -- log_ring spsc irq_cell mailbox)
-timeout 600 cargo +nightly miri test -p kiseki-fw-core -- ctx_ tests_schedule
-```
-
-Web front end (Node 22; only when `web/`, the telemetry format or
-`kiseki-api` changed):
-
-```sh
-(cd web && npm ci && npm run check && npm run lint && npm test && npm run build)
-```
+New board or build option: a `--print` line in `check-fw-config.sh`; its
+most complete image in the normal set of `check-fw.sh`, further variations
+in the full set. A new module with or supporting `unsafe`: add it to the
+Miri filter in `check-miri.sh`.
 
 HTML site of the guides (only to read them or after changing
 `docs/tools/`): `docs/build-html.sh` writes `docs/_site/` (ignored).

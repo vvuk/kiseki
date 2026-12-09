@@ -1,0 +1,107 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# Helpers sourced by the scripts/check-*.sh scripts and landing-gate.sh.
+# Every step runs under `timeout 600` (AGENTS.md: a timeout is a failure to
+# diagnose, never retried). The first failing step stops the script.
+#
+# Every step prints its duration; `finish NAME` (and a failure) prints the
+# steps that took LONG_STEP seconds or more and the script's total, for the
+# report to the user.
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+STEP_TIMEOUT=600
+LONG_STEP=10
+SCRIPT_NAME="$(basename "$0" .sh)"
+SCRIPT_START=$SECONDS
+STEP_TIMES=()
+
+say() { printf '\n==> %s\n' "$*" >&2; }
+
+# Durations as "1m 05s" or "42 s".
+fmt_secs() {
+    if [ "$1" -ge 60 ]; then printf '%dm %02ds' $(($1 / 60)) $(($1 % 60)); else printf '%d s' "$1"; fi
+}
+
+# timing_summary: the long steps and the total so far, on stderr.
+timing_summary() {
+    local line
+    {
+        printf '\n%s durations (steps of %d s or more):\n' "$SCRIPT_NAME" "$LONG_STEP"
+        for line in "${STEP_TIMES[@]}"; do
+            [ "${line%%$'\t'*}" -lt "$LONG_STEP" ] || printf '  %10s  %s\n' "$(fmt_secs "${line%%$'\t'*}")" "${line#*$'\t'}"
+        done
+        printf '  %10s  total\n' "$(fmt_secs $((SECONDS - SCRIPT_START)))"
+    } >&2
+}
+
+# Record a step's duration (seconds since $1) under the label $2.
+record() {
+    local d=$((SECONDS - $1))
+    STEP_TIMES+=("$d"$'\t'"$2")
+    printf '    (%s)\n' "$(fmt_secs "$d")" >&2
+}
+
+fail() {
+    printf '\nFAILED: %s\n' "$*" >&2
+    timing_summary
+    exit 1
+}
+
+# finish: the closing line and the durations.
+finish() {
+    say "$SCRIPT_NAME: all passed${1:+ ($1)}"
+    timing_summary
+}
+
+# step CMD...: run CMD; fail if it fails.
+step() {
+    local t=$SECONDS rc=0
+    say "$*"
+    timeout "$STEP_TIMEOUT" "$@" || rc=$?
+    record "$t" "$*"
+    [ "$rc" -eq 0 ] || fail "$* (exit $rc)"
+}
+
+# expect_out PATTERN CMD...: CMD succeeds and its standard output contains
+# PATTERN (a fixed string).
+expect_out() {
+    local pat="$1" out rc=0 t=$SECONDS
+    shift
+    say "$* | grep -q '$pat'"
+    out="$(timeout "$STEP_TIMEOUT" "$@")" || rc=$?
+    record "$t" "$*"
+    [ "$rc" -eq 0 ] || { printf '%s\n' "$out" >&2; fail "$* (exit $rc)"; }
+    grep -qF -- "$pat" <<<"$out" || { printf '%s\n' "$out" >&2; fail "output of '$*' lacks '$pat'"; }
+}
+
+# expect_no_out PATTERN CMD...: CMD succeeds and its standard output lacks
+# PATTERN.
+expect_no_out() {
+    local pat="$1" out rc=0 t=$SECONDS
+    shift
+    say "$* | ! grep -q '$pat'"
+    out="$(timeout "$STEP_TIMEOUT" "$@")" || rc=$?
+    record "$t" "$*"
+    [ "$rc" -eq 0 ] || { printf '%s\n' "$out" >&2; fail "$* (exit $rc)"; }
+    if grep -qF -- "$pat" <<<"$out"; then
+        printf '%s\n' "$out" >&2
+        fail "output of '$*' contains '$pat'"
+    fi
+}
+
+# expect_refusal PATTERN CMD...: CMD fails and its output (stdout and stderr)
+# contains PATTERN.
+expect_refusal() {
+    local pat="$1" out t=$SECONDS
+    shift
+    say "$* (expected to fail with '$pat')"
+    if out="$(timeout "$STEP_TIMEOUT" "$@" 2>&1)"; then
+        record "$t" "$*"
+        printf '%s\n' "$out" >&2
+        fail "'$*' succeeded; a refusal was expected"
+    fi
+    record "$t" "$*"
+    grep -qF -- "$pat" <<<"$out" || { printf '%s\n' "$out" >&2; fail "refusal of '$*' lacks '$pat'"; }
+}

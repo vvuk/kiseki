@@ -8,8 +8,9 @@ clock that can be virtual.
 This chapter describes the simulator, how the tests are built, the checks
 that guard the firmware, and how to run each of them.
 
-The reference is [`docs/development.md`](../development.md). The full
-block of check commands is in `AGENTS.md`.
+The reference is [`docs/development.md`](../development.md). The check
+commands are the scripts `scripts/check-*.sh` and
+`scripts/landing-gate.sh` (table in `AGENTS.md` "Checks").
 
 ## What is and is not covered
 
@@ -199,7 +200,8 @@ interrupt's `IrqCell` and the statistics mailbox. The second covers the
 code in fw-core that uses them. A new module with `unsafe` must be added
 to the filter.
 
-Miri is part of the landing gate only.
+Miri is part of the landing gate only (`scripts/check-miri.sh`, the
+`miri` word of `scripts/landing-gate.sh`).
 
 ## The bench image
 
@@ -265,14 +267,20 @@ From the repository root unless noted.
 There are two levels of checking:
 
 * The **everyday checks** are what you run on your own work:
-  `cargo test-quick` (every test except the slow ones listed in
-  `.config/nextest.toml`), the doc-tests, clippy and fmt, plus the
-  firmware and web checks when the change touches them.
+  `scripts/check-host.sh` (`cargo test-quick`, every test except the slow
+  ones listed in `.config/nextest.toml`; the doc-tests, clippy and fmt)
+  and `scripts/check-fw-config.sh`, plus `scripts/check-fw.sh` and
+  `scripts/check-web.sh` when the change touches what they build.
 * The **landing gate** runs once, on the rebased result, before `main` is
-  advanced. It adds the full test run (`cargo test-gate`), then the serial
-  step (`cargo test-realtime`: the real-time tests with absolute latency
-  bounds that parallel load breaks, one at a time, run once the gate run
-  has finished), and both Miri commands.
+  advanced: `scripts/landing-gate.sh`. It adds the full test run (`cargo
+  test-gate`), then the serial step (`cargo test-realtime`: the real-time
+  tests with absolute latency bounds that parallel load breaks, one at a
+  time, run once the gate run has finished), and the firmware, web and
+  Miri checks named by its words. One gate runs at a time per machine;
+  with `land` it advances `main` before releasing the lock.
+* The firmware checks have a **normal** set (one image per chip family
+  and feature) and a **full** set (`scripts/check-fw.sh full`: every
+  variation), run on demand or daily.
 
 A task that touches the area of a slow test runs that test itself. A new
 test that takes 10 s or more goes on the slow list. See "Slow tests" in
@@ -288,11 +296,12 @@ test that takes 10 s or more goes on the slow list. See "Slow tests" in
 | doc-tests (nextest does not run them) | `cargo test --workspace --doc` |
 | device crates stay `no_std` | `cargo build --release --target thumbv6m-none-eabi -p kiseki-proto -p kiseki-motion-eval -p kiseki-link -p kiseki-fw-core` |
 | firmware support tests | `(cd fw && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)` |
-| every firmware image | the build commands of chapter 11 |
-| build tool and flash plan, resolve only | `cargo build-fw <board> --board --print`, `cargo build-fw <config> --device NAME --flash --print` (chapter 11) |
-| tick-code guard | `(cd fw && cargo build --release && ./check-tick-code.sh)` |
-| Miri | the two commands above |
-| web front end | `(cd web && npm ci && npm run check && npm run lint && npm test && npm run build)` |
+| firmware images | `scripts/check-fw.sh` (normal set), `scripts/check-fw.sh full` (every variation); one image: the build commands of chapter 11 |
+| build tool and flash plan, resolve only | `scripts/check-fw-config.sh`; one: `cargo build-fw <board> --board --print`, `cargo build-fw <config> --device NAME --flash --print` (chapter 11) |
+| tick-code guard | `(cd fw && cargo build --release && ./check-tick-code.sh)` (also in `scripts/check-fw.sh`) |
+| Miri | `scripts/check-miri.sh` (the two commands above) |
+| web front end | `scripts/check-web.sh` |
+| the landing gate | `scripts/landing-gate.sh [fw\|fw-full] [web] [miri\|skip-miri] [land]` (`--help`) |
 
 Tests that need a virtual CAN interface (`vcan0`) skip themselves when it is
 absent.

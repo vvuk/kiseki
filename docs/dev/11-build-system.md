@@ -220,8 +220,9 @@ For a board with a supported chip no code changes:
    derive it from an existing file. Check it with
    `kiseki-device board check configs/boards/<id>.board.kdl`.
 2. Build with `cargo build-fw <id> --board`.
-3. Add the image and a `--print` line to the check block in `AGENTS.md` and
-   to `fw/README.md`.
+3. Add a `--print` line to `scripts/check-fw-config.sh`, the image to
+   `scripts/check-fw.sh` (normal set if it is the board's most complete
+   image, otherwise the full set), and the board to `fw/README.md`.
 4. Add entries to the hardware test queue for the board's first power-up.
 
 The build enforces these constraints today:

@@ -1,6 +1,6 @@
 # Kiseki device firmware
 
-> **The way to build firmware is `cargo build-fw`** ("The build tool" below, run from the top directory; `docs/firmware-build-proposal.md`, all five slices built). The `KISEKI_*` variables and aliases described in the rest of this file are the development path: building by hand in `fw/` gives the same image (measured byte-identical), and the AGENTS.md check block keeps those direct builds. Parts: slice 1 (the options and the chip table behind `build.rs`, "Build options file" below), slice 2 (the tool `cargo build-fw` for a board, "The build tool" below) and slice 3 (building one device of a printer config, "From a printer config" below).
+> **The way to build firmware is `cargo build-fw`** ("The build tool" below, run from the top directory; `docs/firmware-build-proposal.md`, all five slices built). The `KISEKI_*` variables and aliases described in the rest of this file are the development path: building by hand in `fw/` gives the same image (measured byte-identical), and the firmware checks (`scripts/check-fw.sh`) keep those direct builds. Parts: slice 1 (the options and the chip table behind `build.rs`, "Build options file" below), slice 2 (the tool `cargo build-fw` for a board, "The build tool" below) and slice 3 (building one device of a printer config, "From a printer config" below).
 
 A separate Cargo workspace (its own `Cargo.toml`, `Cargo.lock`, `target/` and
 `.cargo/config.toml` with `target = "thumbv6m-none-eabi"` and one build
@@ -1210,7 +1210,7 @@ the drivers on board, each with its own EN pin.
 
 ### Tick code guard and bench variants (ksk-t9n3)
 
-`./check-tick-code.sh` (in the check block, right after `cargo build
+`./check-tick-code.sh` (in `scripts/check-fw.sh`, right after `cargo build
 --release`; also on the EBB36 eddy probe + accelerometer image, the ELF as
 its argument) disassembles the SKR image (by default) and fails if
 `motion::run_chore` (the chore of the tick, out of line; since ksk-dhie
@@ -1804,8 +1804,9 @@ it in. `src/driver_spi.rs`:
 Boards with a driver SPI bus: Octopus V1.1 H723 (SPI1, PA5/PA6/PA7),
 Manta M8P V2.0 (bit-banged on PG8/PG7/PG6) and the Sovol Zero main board
 (`DRV-SPI`, bit-banged); their images contain it only with
-`KISEKI_SPI_BUS=SPI1` / `=MOT-SPI` / `=DRV-SPI` (the firmware check block
-builds the first two, and the Sovol image with `DRV-SPI`). No G0 board has
+`KISEKI_SPI_BUS=SPI1` / `=MOT-SPI` / `=DRV-SPI` (`scripts/check-fw.sh`
+builds the Manta and Sovol images with their bus in the normal set, the
+Octopus one in the full set). No G0 board has
 SPI drivers. Hardware tests 329 to 332, and 341 for the Sovol Zero.
 
 ## Accelerometer (ADXL345, LIS2DW12, `KISEKI_ACCELEROMETER`) -- not run on hardware
@@ -1891,7 +1892,7 @@ of `main.rs`.
   `SysTick` (`cmp`, `beq`) that the eddy image already had; `run_chore` is
   instruction for instruction the same, and in the eddy + accelerometer
   image `SysTick` is the eddy image's (compared by disassembly,
-  2026-12-07). `check-tick-code.sh` runs in the check block on that image
+  2026-12-07). `check-tick-code.sh` runs in `scripts/check-fw.sh` on that image
   too (`SysTick` 2 396 instructions; 2 440 on the CAN + accelerometer
   image).
   The tick cost with a stream running on hardware is a hwtest.

@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# The firmware configurations: every board, printer config device and build
+# option resolved by the build tool (`cargo build-fw ... --print`), and the
+# flash plans. It builds no image and touches no board (the flash plans are
+# dry runs). Part of the everyday checks. Add a line when a board, config,
+# device or build option is added.
+#
+# Usage: scripts/check-fw-config.sh
+set -euo pipefail
+source "$(dirname "$0")/checks-lib.sh"
+cd "$ROOT"
+
+bfw() { step cargo build-fw "$@" --print; }
+ZERO_TOOL_FW='firmware { status-pin "PC13"; unused-motors "E"; }'
+F1_USB=fw/check-boards/stm32f103-usb-check.board.kdl
+
+# Every board, board mode.
+bfw configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board
+bfw btt-ebb36-v1.2 --board
+bfw btt-octopus-v1.1-h723 --board
+bfw btt-manta-m8p-v2.0 --board
+bfw btt-eddy-usb --board
+bfw sovol-zero-main --board
+bfw sovol-zero-toolhead --board --config-node "$ZERO_TOOL_FW"
+
+# Every device of the representative printer configs.
+bfw configs/printers/ender3-skr-mini-test-fixture.kdl --device main
+bfw configs/printers/trident-manta-ebb36.kdl --device main
+bfw configs/printers/ender3-skr-mini-eddy.kdl --device main
+bfw configs/printers/ender3-skr-mini-eddy.kdl --device eddy
+bfw configs/printers/trident-manta-ebb36.kdl --device tool
+
+# The owner's machines (configs/machines/): they resolve, nothing more.
+bfw configs/machines/deadender.kdl --device main
+bfw configs/machines/deadender.kdl --device eddy
+bfw configs/machines/bigfoot.kdl --device main
+bfw configs/machines/bigfoot.kdl --device tool
+
+# The SPI bus option: only from an `spi-bus` declaration (none in the repo's
+# real configs).
+expect_no_out 'spi-bus' cargo build-fw btt-manta-m8p-v2.0 --board --print
+expect_out 'spi-bus "MOT-SPI"' cargo build-fw btt-manta-m8p-v2.0 --board \
+    --config-node 'spi-bus "drivers" from="main:MOT-SPI"' --print
+
+# The driver table's socket modules: from the steppers, or board mode's
+# firmware node.
+expect_out 'socket-modules "M1=tmc2209,M2=tmc2209,M3=tmc2209,M4=tmc2209,M5=tmc2209"' \
+    cargo build-fw configs/printers/trident-manta-ebb36.kdl --device main --print
+expect_out 'socket-modules "M2=tmc5160,M5=tmc2209@1"' \
+    cargo build-fw btt-manta-m8p-v2.0 --board --config-node 'spi-bus "d" from="main:MOT-SPI"' \
+    --config-node 'firmware { socket-modules "M5=tmc2209@1" "M2=tmc5160"; }' --print
+
+# The CAN bridge option (no repo config declares a bridge).
+expect_out 'can-bridge "can"' \
+    cargo build-fw btt-manta-m8p-v2.0 --board --config-node 'bridge "can" interface="can0"' --print
+expect_out 'can-bridge "can"' \
+    cargo build-fw sovol-zero-main --board --config-node 'bridge "can" interface="can0"' --print
+
+# The accelerometer option: only with the node, not from its declared bus
+# (no real config declares one yet).
+expect_out 'accelerometer "ADXL345"' \
+    cargo build-fw btt-ebb36-v1.2 --board --config-node 'spi-bus "accel" from="main:SPI2"' \
+    --config-node 'accelerometer "a" from="main:ADXL345" bus="accel"' --print
+expect_no_out 'accelerometer "' \
+    cargo build-fw btt-ebb36-v1.2 --board --config-node 'spi-bus "accel" from="main:SPI2"' --print
+
+# The LIS2DW12 accelerometer (ksk-bthe; build-check fixture board, no real
+# board): the chip from the board resource's kind.
+expect_out 'accelerometer "LIS2DW"' \
+    cargo build-fw fw/check-boards/stm32g0b1-lis2dw-check.board.kdl --board \
+    --config-node 'spi-bus "accel" from="main:SPI2"' \
+    --config-node 'accelerometer "a" from="main:LIS2DW" bus="accel"' --print
+
+# The F1's hardware SPI bus (ksk-nadl): the toolhead's SPI2, opened when
+# declared.
+expect_out 'spi-bus "SPI2"' \
+    cargo build-fw sovol-zero-toolhead --board --config-node "$ZERO_TOOL_FW" \
+    --config-node 'spi-bus "accel" from="main:SPI2"' --print
+
+# The F1 USB link (ksk-pirk; build-check fixture board, no real board):
+# Katapult over USB, and USB with a CAN bridge refused (they share the
+# F103's packet SRAM).
+expect_out 'method        katapult (bootloader katapult, USB link)' \
+    cargo build-fw "$F1_USB" --board --config-node 'link "usb" id="f1"' \
+    --config-node 'firmware { status-pin "PC13"; }' --flash --print
+expect_refusal 'share one 512-byte packet SRAM' \
+    cargo build-fw "$F1_USB" --board --config-node 'link "usb"' \
+    --config-node 'bridge "can" interface="can0"' --config-node 'firmware { status-pin "PC13"; }' --print
+
+# The I2C bus: only from an `i2c-bus` declaration (board mode declares the
+# board probe's).
+expect_no_out 'i2c-bus' cargo build-fw configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board --print
+expect_out 'i2c-bus "LDC-I2C"' cargo build-fw btt-eddy-usb --board --print
+
+# The flash plan (dry run: touches no board, runs no probe-rs).
+bfw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash --flash-method probe-rs
+expect_out 'method        katapult' \
+    cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash --print
+expect_out 'method        rp2040-rom' \
+    cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device eddy --flash --print
+expect_out 'method        rp2040-rom' \
+    cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --flash --print
+expect_out 'method        katapult' \
+    cargo build-fw configs/printers/trident-manta-ebb36.kdl --device main --flash --print
+expect_out 'method        katapult over CAN' \
+    cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --flash --print
+
+finish

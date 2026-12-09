@@ -2,6 +2,20 @@
 
 ## Checks
 
+The checks are scripts (each step under `timeout 600`, stopping at the
+first failure). Each prints every step's duration and ends with the steps
+of 10 s or more and the total; agents report these numbers (`AGENTS.md`
+"Checks and tests") so the cost of the checks can be tracked:
+
+| script | contents |
+|---|---|
+| `scripts/check-host.sh [gate]` | the host workspace block below: tests (`cargo test-quick`; `gate`: `cargo test-gate`), doc-tests, clippy, fmt, the device crates' no_std cross-build |
+| `scripts/check-fw-config.sh` | `cargo build-fw ... --print` for every board, printer config device and build option, and the flash plans; builds no image |
+| `scripts/check-fw.sh [full]` | the firmware workspace: normal set or every variation ("Firmware checks: normal and full" below) |
+| `scripts/check-web.sh` | `npm ci`, check, lint, test, build in `web/` |
+| `scripts/check-miri.sh` | the two Miri lines (landing gate only) |
+| `scripts/landing-gate.sh [WORD...]` | the landing gate, one at a time ("The landing gate" below) |
+
 Host workspace (repo root; `fw/` is a separate workspace and not included):
 
 ```sh
@@ -120,8 +134,55 @@ process"; the rule itself is in `AGENTS.md` "Checks and tests").
 | tests | `cargo test-quick` and the doc-tests | `cargo test-gate` and the doc-tests |
 | serial step | `cargo test-realtime`, only by a task that touches its area ("Slow tests") | `cargo test-realtime`, as its own command after `cargo test-gate` has finished |
 | Miri | no | both lines, only when the branch touches what they cover (`AGENTS.md` "Checks": `fw/kiseki-fw-support`, `kiseki-fw-core`, `kiseki-proto`, `kiseki-motion-eval`, `kiseki-link`, or the Miri lines themselves) |
-| clippy, fmt, thumbv6m build, `cargo build-fw --print` lines | yes | yes |
-| firmware block, web block | when the change touches what they build | the same |
+| clippy, fmt, thumbv6m build, `cargo build-fw --print` lines | yes (`scripts/check-host.sh`, `scripts/check-fw-config.sh`) | yes |
+| firmware, web | `scripts/check-fw.sh`, `scripts/check-web.sh` when the change touches what they build | the words `fw`, `web` (`fw-full` for a change to build options or board selection) |
+| the whole | the scripts above | `scripts/landing-gate.sh` |
+
+### The landing gate
+
+`scripts/landing-gate.sh [fw|fw-full] [web] [miri|skip-miri] [land]` (`--help`), in
+the branch's workspace, on the chain rebased onto the latest `main`:
+
+1. It takes a lock (`flock` on `/tmp/kiseki-landing-gate-<uid>.lock`).
+   When another gate holds it, it runs nothing, prints who holds it and
+   what to do (wait about 30 s, check whether `main` moved, rebase if it
+   did, run again) and exits 75. Without the lock several agents raced to
+   land, each ran the long gate, found `main` had moved and started over.
+2. It refuses to start (exit 3) when the working copy does not contain the
+   current `main`, a commit between them is conflicted, or there is
+   nothing to land; and (exit 2) when the branch touches what Miri covers
+   and neither `miri` nor `skip-miri` was given. `skip-miri` runs no Miri
+   and is only for a branch the user said to land without it; the summary
+   says Miri was skipped. It notes `fw/`, `web/` or `kiseki-api`
+   changes when `fw`/`web` were not given.
+3. It runs `check-fw-config.sh`, `check-host.sh gate`, `cargo test-realtime`
+   on its own, then the sets the words name, and prints each part's
+   duration and the total at the end (also on a failure).
+4. It fails (exit 3) when `main` or the working copy changed during the
+   run.
+5. With `land` (the working copy `@` must be empty; the tested commit is
+   `@-`) it advances `main` to the tested commit before releasing the
+   lock, so the next gate starts from the new `main`. Without `land` it
+   prints the command to do it.
+
+### Firmware checks: normal and full
+
+Building every firmware variation takes long, and most variations differ
+from another image by one option. `scripts/check-fw.sh` builds the
+**normal** set: the build tool's tightest real image (EBB36 CAN), fmt, the
+fw-support tests and, per chip family, the images of the repo's printers
+and the most complete feature images (so every optional feature, I2C,
+SPI, accelerometer, socket modules, CAN bridge, timed steps, F1 USB, is in
+at least one built and linted image), with the tick-code guard.
+`scripts/check-fw.sh full` adds every variation: other boards of a family
+(Octopus H723), a feature on another bus or board (G0 I2C pins, H723 SPI1
+and SPI3, the H750 CAN bridge), features left out (the plain EBB36, H750
+and toolhead images: the "off" side of each `cfg`), the EBB36 USB image,
+the bench image and the F1 USB/CAN refusals in `build.rs` and
+`compile_error!`. The full set runs on demand or daily (CI), and at a
+landing gate for a change to build options or board selection
+(`fw-full`). A new board or option: its most complete image in the normal
+set, further variations in the full set.
 
 ### Slow tests
 
@@ -210,7 +271,7 @@ jitter; `--pace N` holds it to N times real time); the daemon, `--sim-pty`
 and `--realtime` run in real time (`--sim-scale` applies there only).
 `docs/user/07-other-commands.md` and `06-running-kiseki.md` have the full grammar.
 
-Firmware: images are built with `cargo build-fw` from the top directory (`docs/user/04-building-firmware.md`); the commands below are the development path (direct builds in `fw/`, target thumbv6m-none-eabi set in `fw/.cargo/config.toml`) that the check block keeps, and checks:
+Firmware: images are built with `cargo build-fw` from the top directory (`docs/user/04-building-firmware.md`); the commands below are the development path (direct builds in `fw/`, target thumbv6m-none-eabi set in `fw/.cargo/config.toml`) that `scripts/check-fw.sh` keeps, and checks:
 
 ```sh
 cd fw && cargo build --release     # default board: SKR Mini E3 V3.0

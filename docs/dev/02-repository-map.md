@@ -18,7 +18,8 @@ depend on each other, and where to start reading.
 | `.cargo/config.toml` | The cargo aliases `build-fw`, `test-quick`, `test-gate` and `test-realtime`. |
 | `.config/nextest.toml` | The test runner's configuration, including the list of slow tests and the serial step's. |
 | `clippy.toml` | The lint that forbids host code from using the OS clock, sleeps and blocking primitives directly. |
-| `AGENTS.md` | The working rules and the check commands. |
+| `scripts/` | The check scripts (`check-host.sh`, `check-fw-config.sh`, `check-fw.sh` normal and full, `check-web.sh`, `check-miri.sh`), the landing gate `landing-gate.sh`, and helpers: deploy and remote runner for the printer host, USB capture, agent sync. |
+| `AGENTS.md` | The working rules, and which check script runs when. |
 
 ## Crates and their dependencies
 

@@ -42,7 +42,14 @@ history at revision `d90c92ab`.
   landing gate (full tests, Miri) once on the rebased result (user,
   2026-12-01). Miri runs at the gate only when the branch touches what the
   Miri lines cover (user, 2026-12-06). Tests run under cargo-nextest. Only
-  the Miri line uses the nightly toolchain (user, 2026-11-28).
+  the Miri line uses the nightly toolchain (user, 2026-11-28). The check
+  commands are scripts in `scripts/`, not command blocks in `AGENTS.md`;
+  the firmware checks have a normal set and a full set of every variation
+  run only rarely (on demand, or daily in CI); one landing gate runs at a
+  time on the machine, and a second refuses to start rather than wait;
+  a branch touching Miri's paths may land without Miri when the user says
+  so; agents report the durations the check scripts print (user,
+  2026-12-08).
 - Fix rounds squash into the commits they correct (user, 2026-12-03).
 - Development on a printer host that cannot build (the Trident's Raspberry
   Pi CM5): host programs are cross-built on the development machine,
