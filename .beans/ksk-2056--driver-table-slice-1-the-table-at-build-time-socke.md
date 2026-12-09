@@ -1,11 +1,11 @@
 ---
 # ksk-2056
 title: 'Driver table slice 1: the table at build time (socket-modules option)'
-status: todo
+status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-09T04:32:24Z
-updated_at: 2026-12-09T04:40:28Z
+updated_at: 2026-12-09T04:46:54Z
 parent: ksk-upb1
 ---
 

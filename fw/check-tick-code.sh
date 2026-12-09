@@ -27,8 +27,8 @@
 # resolved (rare on v6-M). The check block (AGENTS.md) runs it on the SKR
 # images, on one EBB36 image with the accelerometer (which has the
 # accelerometer's flush wake-up in the tick; the bounds are the SKR's, well
-# above the EBB36's counts) and on the STM32F103 image (below), not on the
-# H723 images.
+# above the EBB36's counts), on an EBB36 image with no driven motor
+# (below), and on the STM32F103 image (below), not on the H723 images.
 #
 # Updating a bound deliberately: build, run this script, read the counts it
 # prints, and change the bound below in the same change that grew the code,
@@ -117,6 +117,21 @@ kiseki_fw_support::step_interval::recip_change|300|'
 CHECKS_F1='kiseki_fw_stm32::motion::run_chore|3200|__aeabi_lmul=9 __aeabi_uldivmod=10
 SysTick|3550|'
 
+# A G0 image with no driven motor (the F103 image above has its own list) (every motor unused, e.g. an EBB36 the
+# config uses for heaters and fans only; build.rs defines the absolute
+# symbol `__kiseki_no_motors`) has no step path: the step functions
+# (emit_pending, pulse_run_one, or the timed output's) are not built;
+# checked are the tick, its chore and the segment functions. SysTick's
+# bound is above the full image's: with the step path gone the compiler
+# inlines more (`BoardHal::read_input`, out of line in the full image, is
+# no longer a function) (2026-12-08: the SKR image with every motor unused
+# 3648, the EBB36 small image 2552; the SKR with its motors 3164); its
+# per-tick work is less, not more.
+CHECKS_NO_MOTORS='kiseki_fw_stm32::motion::run_chore|3200|__aeabi_lmul=9 __aeabi_uldivmod=10
+kiseki_fw_core::motion::start_segment|200|
+kiseki_fw_core::motion::segment_done|180|
+SysTick|3800|__aeabi_uidiv=1'
+
 NM=${NM:-llvm-nm}
 READELF=${READELF:-llvm-readelf}
 dis=$(mktemp)
@@ -127,12 +142,15 @@ trap 'rm -f "$dis" "$syms"' EXIT
 # `tick-in-ram` image the linker's global section markers share the tick
 # functions' addresses and would hide their names in objdump's labels).
 "$NM" -C -S --defined-only "$ELF" | awk '$3 ~ /^[tT]$/' >"$syms"
-if "$NM" -C --defined-only "$ELF" | grep -q 'kiseki_fw_stm32::step_events::QUEUES$'; then
-  echo "check-tick-code: timed step output image"
-  CHECKS=$CHECKS_TIMED
-elif "$READELF" -A "$ELF" | grep -A1 'TagName: CPU_arch$' | grep -q 'Description: ARM v7$'; then
+if "$READELF" -A "$ELF" | grep -A1 'TagName: CPU_arch$' | grep -q 'Description: ARM v7$'; then
   echo "check-tick-code: STM32F103 (ARMv7-M) image"
   CHECKS=$CHECKS_F1
+elif "$NM" --defined-only "$ELF" | grep -q ' __kiseki_no_motors$'; then
+  echo "check-tick-code: image with no driven motor"
+  CHECKS=$CHECKS_NO_MOTORS
+elif "$NM" -C --defined-only "$ELF" | grep -q 'kiseki_fw_stm32::step_events::QUEUES$'; then
+  echo "check-tick-code: timed step output image"
+  CHECKS=$CHECKS_TIMED
 fi
 fail=0
 echo "$CHECKS" | while IFS='|' read -r name max allow; do

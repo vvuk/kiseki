@@ -78,6 +78,7 @@ option_keys! {
     StatusPin, "KISEKI_STATUS_PIN", "status-pin", false;
     SparePins, "KISEKI_SPARE_PINS", "spare-pins", false;
     UnusedMotors, "KISEKI_UNUSED_MOTORS", "unused-motors", false;
+    SocketModules, "KISEKI_SOCKET_MODULES", "socket-modules", false;
     HardwarePwm, "KISEKI_HARDWARE_PWM", "hardware-pwm", false;
     Neopixel, "KISEKI_NEOPIXEL", "neopixel", false;
     Log, "KISEKI_LOG", "log", false;
@@ -688,11 +689,136 @@ pub fn extra_features(
     out
 }
 
+/// A register-bus driver module of the `socket-modules` option.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SocketModuleKind {
+    /// A TMC2209 module on the socket's single-wire line.
+    Tmc2209,
+    /// A TMC5160 module in SPI mode: the socket's line is its chip select.
+    Tmc5160,
+}
+
+impl SocketModuleKind {
+    /// The name in the option and in a printer config's `driver` line.
+    pub fn name(self) -> &'static str {
+        match self {
+            SocketModuleKind::Tmc2209 => "tmc2209",
+            SocketModuleKind::Tmc5160 => "tmc5160",
+        }
+    }
+}
+
+/// One entry of the `socket-modules` option (`KISEKI_SOCKET_MODULES`): the
+/// register-bus driver module a printer config puts into a board socket
+/// (`docs/driver-table-proposal.md` section 2.2). `plain` modules and
+/// sockets without a module are not listed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SocketModule {
+    /// The socket's board stepper name (`"M1"`).
+    pub motor: String,
+    /// The module.
+    pub kind: SocketModuleKind,
+    /// TMC2209 UART address, 0..=3 (0 for a TMC5160).
+    pub address: u8,
+}
+
+impl SocketModule {
+    /// Parse one entry, `<motor>=<kind>[@<address>]` (`M5=tmc2209@1`;
+    /// address 0 when left out; a TMC5160 takes none).
+    pub fn parse(entry: &str) -> Result<SocketModule, String> {
+        let e = entry.trim();
+        let Some((motor, rest)) = e.split_once('=') else {
+            return Err(format!(
+                "socket module `{e}`: expected `<motor>=<kind>[@<address>]`, e.g. `M1=tmc2209`"
+            ));
+        };
+        let motor = motor.trim();
+        if motor.is_empty() {
+            return Err(format!("socket module `{e}`: no motor before `=`"));
+        }
+        let (kind, address) = match rest.split_once('@') {
+            Some((k, a)) => (k.trim(), Some(a.trim())),
+            None => (rest.trim(), None),
+        };
+        let kind = match kind {
+            "tmc2209" => SocketModuleKind::Tmc2209,
+            "tmc5160" => SocketModuleKind::Tmc5160,
+            "plain" => {
+                return Err(format!(
+                    "socket module `{e}`: a `plain` module has no register interface and is not listed (leave the socket out)"
+                ));
+            }
+            k => {
+                return Err(format!(
+                    "socket module `{e}`: unknown module `{k}` (modules: tmc2209, tmc5160)"
+                ));
+            }
+        };
+        let address = match (kind, address) {
+            (_, None) => 0,
+            (SocketModuleKind::Tmc5160, Some(_)) => {
+                return Err(format!(
+                    "socket module `{e}`: a TMC5160 module has no address (its chip select picks it)"
+                ));
+            }
+            (SocketModuleKind::Tmc2209, Some(a)) => match a.parse::<u8>() {
+                Ok(n) if n <= 3 => n,
+                _ => {
+                    return Err(format!(
+                        "socket module `{e}`: TMC2209 address `{a}`: expected 0 to 3 (the module's MS1/MS2)"
+                    ));
+                }
+            },
+        };
+        Ok(SocketModule {
+            motor: motor.to_string(),
+            kind,
+            address,
+        })
+    }
+
+    /// The entry in its canonical spelling (no `@0`).
+    pub fn render(&self) -> String {
+        match self.address {
+            0 => format!("{}={}", self.motor, self.kind.name()),
+            a => format!("{}={}@{a}", self.motor, self.kind.name()),
+        }
+    }
+}
+
+/// Parse a `socket-modules` value: a comma list of [`SocketModule`]
+/// entries, each motor at most once. Empty: no modules.
+pub fn parse_socket_modules(v: &str) -> Result<Vec<SocketModule>, String> {
+    let mut out: Vec<SocketModule> = Vec::new();
+    for e in v.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let m = SocketModule::parse(e)?;
+        if out.iter().any(|o| o.motor == m.motor) {
+            return Err(format!(
+                "socket modules: motor `{}` is listed twice",
+                m.motor
+            ));
+        }
+        out.push(m);
+    }
+    Ok(out)
+}
+
+/// The `socket-modules` value of `modules`, in the order given (callers
+/// give board motor order, the canonical one).
+pub fn render_socket_modules(modules: &[SocketModule]) -> String {
+    modules
+        .iter()
+        .map(SocketModule::render)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// The value of a hashed option in its canonical spelling, or `None` when
 /// it is the same as leaving the option out. The one function for the
 /// tool, the host and both build scripts, so that equal firmware gets one
 /// hash: whitespace, list separators, numbers (`01000000`), the bootloader
-/// offset (`0x2000` or `8192`), and the context-free defaults (`step-output burst`, `hardware-pwm
+/// offset (`0x2000` or `8192`), the socket modules (`M1=tmc2209@0` is
+/// `M1=tmc2209`), and the context-free defaults (`step-output burst`, `hardware-pwm
 /// on`, `can-bitrate 1000000`, `heat-without-watchdog 0`, `watchdog on`, `spi-bus off`,
 /// `i2c-bus off`). The values the build scripts match are case-sensitive, so
 /// case is not folded. NOT folded: `neopixel off` (equal to unset only on
@@ -710,6 +836,12 @@ pub fn canonical_value(key: OptionKey, v: &str) -> Option<String> {
     match key {
         OptionKey::Watchdog => dflt(v.trim(), "on"),
         OptionKey::SparePins | OptionKey::UnusedMotors => list(v),
+        // Parsed and rendered (`@0` dropped, spaces gone) when it parses;
+        // the order is kept (the resolver refuses any but board order).
+        OptionKey::SocketModules => match parse_socket_modules(v) {
+            Ok(m) => (!m.is_empty()).then(|| render_socket_modules(&m)),
+            Err(_) => list(v),
+        },
         OptionKey::StepOutput => dflt(v.trim(), "burst"),
         OptionKey::HardwarePwm => dflt(v.trim(), "on"),
         OptionKey::HeatWithoutWatchdog => dflt(v.trim(), "0"),

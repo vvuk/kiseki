@@ -45,7 +45,8 @@ fn corexy_toolhead_found_by_id_on_the_can_bus_and_homes() {
 }
 
 /// The CoreXY example with its toolhead chip-suffixed (`corexy-tool-1c5d`)
-/// and a second EBB36 whose link is `tool2_link`.
+/// and a second EBB36 whose link is `tool2_link`, using none of its motors
+/// (heaters, fans or a probe only): its image leaves its motor unused.
 fn suffixed(test: &str, tool2_link: &str) -> kiseki_config::PrinterConfig {
     let text = std::fs::read_to_string(root().join("configs/sim/corexy-4z-ebb36.kdl"))
         .unwrap()
@@ -59,36 +60,45 @@ fn suffixed(test: &str, tool2_link: &str) -> kiseki_config::PrinterConfig {
     config_text(test, &text)
 }
 
-/// Two identical toolheads with one chip-suffixed image (ksk-mxnz): the
-/// config derives the same options and build hash for both (the image
-/// carries the prefix and the suffix flag, never the suffix), the simulated
-/// devices run it (each appends the suffix of its simulated chip UID), and
-/// bring-up finds each under its full id and homes over CAN.
+/// Two toolheads with one chip-suffixed image (ksk-mxnz): the config
+/// derives the same options for both (the image carries the prefix and the
+/// suffix flag, never the suffix) except the motors each leaves unused (the
+/// second uses no motor, so its image parks its extruder motor, ksk-2056),
+/// the simulated devices run them (each appends the suffix of its simulated
+/// chip UID), and bring-up finds each under its full id and homes over CAN.
+/// The second toolhead's image (an EBB36 with every motor unused) is built
+/// by the firmware check block (AGENTS.md).
 #[test]
-fn chip_suffixed_toolheads_share_one_image_and_are_found_by_their_full_ids() {
+fn chip_suffixed_toolheads_differ_only_in_unused_motors_and_are_found_by_their_full_ids() {
     use kiseki_board::build_options::{BuildOptions, OptionKey};
     let cfg = suffixed("chip-suffix", "id=\"corexy-tool-7572\" id-suffix=\"chip\"");
     let view = cfg.firmware_view();
-    let opts = |i: usize| {
+    // The derived options of device `i`, without `skip`.
+    let opts = |i: usize, skip: Option<OptionKey>| {
         let mut o = BuildOptions::empty();
         for (k, v, _) in kiseki_config::firmware_options::derive(&view, i)
             .unwrap()
             .options
         {
-            o.set(k, v);
+            if Some(k) != skip {
+                o.set(k, v);
+            }
         }
         o
     };
-    let (a, b) = (opts(1), opts(2));
+    let (a, b) = (opts(1, None), opts(2, None));
     assert_eq!(a.get(OptionKey::DeviceId), Some("corexy-tool"));
     assert_eq!(a.get(OptionKey::DeviceIdSuffix), Some("chip"));
-    // The whole options file (what `cargo build-fw` hands the firmware
-    // build) is byte for byte the same: one image.
-    assert_eq!(a.render(), b.render());
+    assert_eq!(a.get(OptionKey::UnusedMotors), None);
+    // The second toolhead uses no motor: its image leaves the EBB36's one
+    // motor unused, and that is the only difference between the options
+    // files (what `cargo build-fw` hands the firmware build).
+    assert_eq!(b.get(OptionKey::UnusedMotors), Some("E"));
+    assert_eq!(a.render(), opts(2, Some(OptionKey::UnusedMotors)).render());
     let (ha, hb) = (cfg.expected_build(1), cfg.expected_build(2));
     assert!(ha.derived && ha.error.is_none(), "{ha:?}");
-    assert_eq!(ha.hash, hb.hash);
-    assert_eq!(ha, hb);
+    assert!(hb.derived && hb.error.is_none(), "{hb:?}");
+    assert_ne!(ha.hash, hb.hash);
 
     let (sim, links) = SimPrinter::spawn(&cfg, &bus_opts()).unwrap();
     assert!(sim.notes().is_empty(), "{:?}", sim.notes());

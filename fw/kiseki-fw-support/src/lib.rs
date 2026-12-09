@@ -79,6 +79,7 @@ pub mod can_timing;
 #[cfg(feature = "build")]
 pub mod chip;
 pub mod clock;
+pub mod driver_route;
 pub mod entropy;
 pub mod fdcan_bridge;
 pub mod gs_usb;

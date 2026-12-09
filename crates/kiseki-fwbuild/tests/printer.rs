@@ -69,9 +69,10 @@ fn a_device_with_nothing_special() {
     let f = skr("plain", "    link \"usb\" id=\"my-skr\"", "");
     // one device: --device may be left out
     let p = plan_file(&f, "").unwrap();
+    // no stepper: every motor is left unused (user decision 2026-12-08)
     assert_eq!(
         text(&p),
-        "board \"btt-skr-mini-e3-v3.0\"\nlink \"usb\"\ndevice-id \"my-skr\"\nneopixel \"off\"\nlog \"on\"\n"
+        "board \"btt-skr-mini-e3-v3.0\"\nlink \"usb\"\ndevice-id \"my-skr\"\nunused-motors \"X,Y,Z,E\"\nneopixel \"off\"\nlog \"on\"\n"
     );
     assert_eq!(p.copy_name, "p-main");
     assert_eq!(p.profile, "release");
@@ -399,7 +400,8 @@ fn the_firmware_node_keys_become_options() {
     let f = skr(
         "keys",
         "    link \"usb\" id=\"a\"\n    heat-without-watchdog #true\n    firmware {\n        watchdog #false\n        tick-in-ram #false\n        step-output \"timed\"\n        status-pin \"PC8\"\n        spare-pins \"IO.1\" \"EXP1.3\"\n        unused-motors \"E\"\n        hardware-pwm #false\n    }",
-        "",
+        // timed step output needs a driven motor
+        "stepper \"x\" motor=\"main:X\" { }",
     );
     let e = plan_file(&f, "").unwrap_err();
     // PB9 is used on this board: the build script's own check, run by the tool
@@ -407,7 +409,8 @@ fn the_firmware_node_keys_become_options() {
     let f = skr(
         "keys2",
         "    link \"usb\" id=\"a\"\n    heat-without-watchdog #true\n    firmware {\n        watchdog #false\n        tick-in-ram #false\n        step-output \"timed\"\n        spare-pins \"IO.1\" \"EXP1.3\"\n        hardware-pwm #false\n    }",
-        "",
+        // timed step output needs a driven motor
+        "stepper \"x\" motor=\"main:X\" { }",
     );
     let p = plan_file(&f, "").unwrap();
     let t = text(&p);

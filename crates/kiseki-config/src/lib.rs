@@ -534,6 +534,11 @@ pub struct FirmwareConfig {
     pub spare_pins: Option<Setting<Vec<String>>>,
     /// `unused-motors "<stepper>" ...`: steppers kept inert.
     pub unused_motors: Option<Setting<Vec<String>>>,
+    /// `socket-modules "<motor>=<kind>[@<address>]" ...`: the register-bus
+    /// modules in the board's sockets, board mode of `cargo build-fw` only
+    /// (a printer config names them on each stepper's `driver` line; user
+    /// decision 2026-12-08, `docs/driver-table-proposal.md` section 2.2).
+    pub socket_modules: Option<Setting<Vec<String>>>,
     /// `hardware-pwm #true|#false`: hardware PWM where a PWM output's pin
     /// has a timer channel (`#false`: every PWM output on software PWM).
     pub hardware_pwm: Option<Setting<bool>>,
@@ -554,6 +559,7 @@ impl FirmwareConfig {
             && self.status_pin.is_none()
             && self.spare_pins.is_none()
             && self.unused_motors.is_none()
+            && self.socket_modules.is_none()
             && self.hardware_pwm.is_none()
             && self.log.is_none()
     }
@@ -1613,6 +1619,124 @@ pub struct FirmwareNeopixel {
     pub origin: Origin,
 }
 
+/// A register-bus driver module in a board socket as a firmware image sees
+/// it: one entry of the `socket-modules` build option
+/// (`docs/driver-table-proposal.md` section 2.2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FirmwareModule {
+    /// Index of the device it is on.
+    pub device: usize,
+    /// The socket's motor index (board order).
+    pub motor: u8,
+    /// The socket's board stepper name.
+    pub socket: String,
+    /// The module.
+    pub kind: kiseki_board::build_options::SocketModuleKind,
+    /// TMC2209 address (0 for a TMC5160).
+    pub address: u8,
+    /// Where it was named: the stepper (printer config) or the board-mode
+    /// `firmware { socket-modules }` key.
+    pub origin: Origin,
+}
+
+/// The register-bus module of a socket that Kiseki configures: a TMC2209
+/// on a socket with a line, a TMC5160 on a socket with a line and an SPI
+/// bus, each with its sense resistor; `None` for a `plain` module, no
+/// module, or a socket that cannot carry it. The full load's and the
+/// firmware view's one rule.
+fn socket_tmc(
+    module: Option<&DriverModule>,
+    bs: &kiseki_board::model::Stepper,
+) -> Option<(ModuleKind, u8, f64)> {
+    let sock = bs
+        .driver
+        .as_ref()
+        .filter(|d| d.kind == DriverKind::Socket)?;
+    let m = module?;
+    match m.kind {
+        ModuleKind::Tmc2209 if sock.comm_pin.is_some() => {
+            m.sense_ohm.map(|s| (m.kind, m.address, s))
+        }
+        ModuleKind::Tmc5160 if sock.comm_pin.is_some() && sock.spi.is_some() => {
+            m.sense_ohm.map(|s| (m.kind, 0, s))
+        }
+        _ => None,
+    }
+}
+
+fn build_option_kind(k: ModuleKind) -> Option<kiseki_board::build_options::SocketModuleKind> {
+    use kiseki_board::build_options::SocketModuleKind as K;
+    match k {
+        ModuleKind::Tmc2209 => Some(K::Tmc2209),
+        ModuleKind::Tmc5160 => Some(K::Tmc5160),
+        ModuleKind::Plain => None,
+    }
+}
+
+/// `firmware { unused-motors }` naming a motor a stepper uses (`used`:
+/// device, motor index, stepper name): the full load's and the firmware
+/// view's one error, at the `unused-motors` line. Names that are no board
+/// stepper are `cargo build-fw`'s to refuse.
+fn unused_motors_in_use(e: &mut Errs, devices: &[DeviceConfig], used: &[(usize, u8, &str)]) {
+    for (di, d) in devices.iter().enumerate() {
+        let Some(s) = &d.firmware.unused_motors else {
+            continue;
+        };
+        for name in &s.value {
+            let Some(index) = d.board.motor_index(name) else {
+                continue;
+            };
+            if let Some((_, _, stepper)) = used.iter().find(|u| u.0 == di && u.1 == index) {
+                e.at(
+                    &s.origin,
+                    format!(
+                        "device `{}`: `unused-motors` names motor `{name}`, which stepper `{stepper}` uses",
+                        d.name
+                    ),
+                    Some(
+                        "a motor no stepper uses is left unused by the image anyway; \
+                         remove it from `unused-motors` or move the stepper"
+                            .into(),
+                    ),
+                );
+            }
+        }
+    }
+}
+
+/// A `driver "<module>"` line on a stepper whose board stepper is no
+/// socket: the full load's and the firmware view's one error.
+#[allow(clippy::too_many_arguments)]
+fn module_without_socket(
+    e: &mut Errs,
+    stepper: &str,
+    origin: &Origin,
+    module: Option<&DriverModule>,
+    res_name: &str,
+    bs: &kiseki_board::model::Stepper,
+) {
+    if module.is_none()
+        || bs
+            .driver
+            .as_ref()
+            .is_some_and(|d| d.kind == DriverKind::Socket)
+    {
+        return;
+    }
+    e.at(
+        origin,
+        format!(
+            "stepper `{stepper}`: `driver` names a module, but board stepper `{res_name}` has {}",
+            if bs.driver.is_some() {
+                "a soldered driver"
+            } else {
+                "no driver socket"
+            }
+        ),
+        Some("remove the `driver` line; the board file describes this driver".into()),
+    );
+}
+
 /// What [`PrinterConfig::load_firmware`] returns.
 #[derive(Clone, Debug)]
 pub struct FirmwareView {
@@ -1632,6 +1756,15 @@ pub struct FirmwareView {
     /// The declared I2C buses (`i2c-bus`): each opens its device's I2C bus
     /// (build option `i2c-bus`).
     pub i2c_buses: Vec<I2cBusConfig>,
+    /// The register-bus modules in board sockets, from the steppers'
+    /// `driver` lines (or board mode's `firmware { socket-modules }`), in
+    /// device then board motor order (build option `socket-modules`).
+    pub socket_modules: Vec<FirmwareModule>,
+    /// `(device, motor index)` of every motor a stepper uses: the others
+    /// are left unused (inert) by the image, except in board mode.
+    pub motors_used: Vec<(usize, u8)>,
+    /// Made by `cargo build-fw --board`: no stepper, every motor kept.
+    pub board_mode: bool,
 }
 
 /// `board_mode`: the config was made by `cargo build-fw --board`; a link
@@ -1748,8 +1881,12 @@ fn build_firmware(
     let accelerometers =
         accelerometer::resolve_sensors(&devices, &mut find, &spi_buses, raw_accels, &mut e);
     // A TMC5160 names its declared SPI bus, as in the full load: an image
-    // is not built for a config the host refuses for it. The rest of a
-    // stepper is the full load's check.
+    // is not built for a config the host refuses for it. The motor a
+    // stepper uses and its socket's module are the image's (the driver
+    // table); a module on a board stepper that is no socket is refused as
+    // in the full load. The rest of a stepper is the full load's check.
+    let mut socket_modules: Vec<FirmwareModule> = Vec::new();
+    let mut motors_used: Vec<(usize, u8, String, Origin)> = Vec::new();
     for s in raw_steppers {
         let Some(mref) = &s.motor else { continue };
         let Some(di) = find(&mut e, mref) else {
@@ -1762,6 +1899,34 @@ fn build_firmware(
         let ResourceKind::Stepper(bs) = &res.kind else {
             continue;
         };
+        let Some(index) = board.motor_index(&res.name) else {
+            continue;
+        };
+        if let Some((_, _, other, _)) = motors_used.iter().find(|u| u.0 == di && u.1 == index) {
+            e.at(
+                &s.origin,
+                format!(
+                    "stepper `{}` uses motor `{}:{}`, already used by stepper `{other}`",
+                    s.name, devices[di].name, res.name
+                ),
+                None,
+            );
+            continue;
+        }
+        motors_used.push((di, index, s.name.clone(), s.origin.clone()));
+        module_without_socket(&mut e, &s.name, &s.origin, s.module.as_ref(), &res.name, bs);
+        if let Some((kind, address, _)) = socket_tmc(s.module.as_ref(), bs)
+            && let Some(kind) = build_option_kind(kind)
+        {
+            socket_modules.push(FirmwareModule {
+                device: di,
+                motor: index,
+                socket: res.name.clone(),
+                kind,
+                address,
+                origin: s.origin.clone(),
+            });
+        }
         let socket_5160 = bs.driver.as_ref().is_some_and(|d| {
             d.kind == DriverKind::Socket && d.comm_pin.is_some() && d.spi.is_some()
         }) && s
@@ -1782,6 +1947,25 @@ fn build_firmware(
             &spi_buses,
         );
     }
+    unused_motors_in_use(
+        &mut e,
+        &devices,
+        &motors_used
+            .iter()
+            .map(|u| (u.0, u.1, u.2.as_str()))
+            .collect::<Vec<_>>(),
+    );
+    // Board mode names the socket modules in the firmware node (user
+    // decision 2026-12-08), each checked as a config's module is (the
+    // loader refuses the key outside board mode).
+    if board_mode {
+        for (di, d) in devices.iter().enumerate() {
+            if let Some(sm) = &d.firmware.socket_modules {
+                board_mode_modules(&mut e, di, d, sm, &mut socket_modules);
+            }
+        }
+    }
+    socket_modules.sort_by_key(|m| (m.device, m.motor));
     if e.0.is_empty() {
         Ok(FirmwareView {
             file: path.to_path_buf(),
@@ -1791,9 +1975,107 @@ fn build_firmware(
             accelerometers,
             spi_buses,
             i2c_buses: buses,
+            socket_modules,
+            motors_used: motors_used.into_iter().map(|u| (u.0, u.1)).collect(),
+            board_mode,
         })
     } else {
         Err(Error(e.0))
+    }
+}
+
+/// Board mode's `firmware { socket-modules "M1=tmc2209" ... }` of device
+/// `di`: each entry a board socket with a line, an SPI bus on the socket
+/// for a `tmc5160`, a TMC2209 address 0 to 3, each socket once and not
+/// named by a stepper as well.
+fn board_mode_modules(
+    e: &mut Errs,
+    di: usize,
+    d: &DeviceConfig,
+    sm: &Setting<Vec<String>>,
+    out: &mut Vec<FirmwareModule>,
+) {
+    use kiseki_board::build_options::{SocketModule, SocketModuleKind};
+    let board = &d.board;
+    let sockets: Vec<&str> = board
+        .steppers()
+        .filter(|(_, s)| {
+            s.driver
+                .as_ref()
+                .is_some_and(|d| d.kind == DriverKind::Socket)
+        })
+        .map(|(r, _)| r.name.as_str())
+        .collect();
+    for entry in &sm.value {
+        let m = match SocketModule::parse(entry) {
+            Ok(m) => m,
+            Err(why) => {
+                e.at(&sm.origin, format!("`socket-modules`: {why}"), None);
+                continue;
+            }
+        };
+        let (Some(index), Some(ResourceKind::Stepper(bs))) = (
+            board.motor_index(&m.motor),
+            board.resource(&m.motor).map(|r| &r.kind),
+        ) else {
+            e.at(
+                &sm.origin,
+                format!(
+                    "`socket-modules`: board {} has no stepper `{}`",
+                    board.id, m.motor
+                ),
+                Some(format!(
+                    "{}sockets on this board: {}",
+                    kiseki_kdl::did_you_mean(&m.motor, sockets.iter().copied()),
+                    if sockets.is_empty() {
+                        "none".to_string()
+                    } else {
+                        sockets.join(", ")
+                    }
+                )),
+            );
+            continue;
+        };
+        let why = match bs.driver.as_ref() {
+            Some(drv) if drv.kind != DriverKind::Socket => Some("has a soldered driver".to_string()),
+            None => Some("has no driver socket".to_string()),
+            Some(drv) if drv.comm_pin.is_none() => {
+                Some("is a socket without a line (`comm-pin`) on this board".to_string())
+            }
+            Some(drv) if m.kind == SocketModuleKind::Tmc5160 && drv.spi.is_none() => Some(
+                "has no SPI bus on this board (a TMC5160 module needs the socket's `spi-bus` in the board file)"
+                    .to_string(),
+            ),
+            Some(_) => None,
+        };
+        if let Some(why) = why {
+            e.at(
+                &sm.origin,
+                format!(
+                    "`socket-modules`: `{}`: board stepper `{}` {why}",
+                    m.render(),
+                    m.motor
+                ),
+                None,
+            );
+            continue;
+        }
+        if out.iter().any(|o| o.device == di && o.motor == index) {
+            e.at(
+                &sm.origin,
+                format!("`socket-modules`: socket `{}` is named twice", m.motor),
+                None,
+            );
+            continue;
+        }
+        out.push(FirmwareModule {
+            device: di,
+            motor: index,
+            socket: m.motor.clone(),
+            kind: m.kind,
+            address: m.address,
+            origin: sm.origin.clone(),
+        });
     }
 }
 
@@ -2340,6 +2622,17 @@ fn build_devices(
             bridge,
             origin,
         });
+        if let Some(sm) = d.firmware.socket_modules.as_ref().filter(|_| !board_mode) {
+            e.at(
+                &sm.origin,
+                "`socket-modules` is taken in board mode only (`cargo build-fw <board> --board`)",
+                Some(
+                    "in a printer config each stepper's `driver` line names its socket's module \
+                     (`driver \"tmc2209\" sense-ohm=0.11`); delete this line"
+                        .into(),
+                ),
+            );
+        }
     }
     // One bridge per interface name.
     for (i, a) in devices.iter().enumerate() {
@@ -2694,30 +2987,9 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         // soldered one (address and sense resistor from the module).
         // A TMC5160 module needs the socket's SPI bus (its line is the
         // chip select).
-        let socket_tmc = match (&s.module, socket) {
-            (Some(m), Some(sock)) if m.kind == ModuleKind::Tmc2209 && sock.comm_pin.is_some() => {
-                m.sense_ohm.map(|sense| (m.kind, m.address, sense))
-            }
-            (Some(m), Some(sock))
-                if m.kind == ModuleKind::Tmc5160
-                    && sock.comm_pin.is_some()
-                    && sock.spi.is_some() =>
-            {
-                m.sense_ohm.map(|sense| (m.kind, 0, sense))
-            }
-            _ => None,
-        };
+        let socket_tmc = socket_tmc(s.module.as_ref(), bs);
+        module_without_socket(&mut e, &s.name, &s.origin, s.module.as_ref(), &res.name, bs);
         match (&s.module, socket) {
-            (Some(_), None) => e.at(
-                &s.origin,
-                format!(
-                    "stepper `{}`: `driver` names a module, but board stepper `{}` has {}",
-                    s.name,
-                    res.name,
-                    if bs.driver.is_some() { "a soldered driver" } else { "no driver socket" }
-                ),
-                Some("remove the `driver` line; the board file describes this driver".into()),
-            ),
             (None, Some(_)) if s.run_current.is_some() || s.max_current.is_some() => e.at(
                 &s.origin,
                 format!(
@@ -2940,6 +3212,14 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             );
         }
     }
+    unused_motors_in_use(
+        &mut e,
+        &devices,
+        &steppers
+            .iter()
+            .map(|s| (s.motor.device, s.motor.index, s.name.as_str()))
+            .collect::<Vec<_>>(),
+    );
 
     // Axes.
     let mut axes: [Option<AxisConfig>; 3] = [None, None, None];

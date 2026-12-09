@@ -134,10 +134,14 @@ pub fn check_stm32(d: &DeviceConfig, derived: &Derived) -> Result<(), String> {
             .unwrap_or(&d.origin);
         fail(o, format!("board {}: {e}", d.board.id))
     })?;
-    let unused: Vec<&str> = fw
-        .unused_motors
-        .as_ref()
-        .map(|s| s.value.iter().map(String::as_str).collect())
+    // The unused motors as derived (the firmware node's and the motors no
+    // stepper uses), as the build script parks them.
+    let derived_unused = derived
+        .options
+        .iter()
+        .find(|(k, _, _)| *k == OptionKey::UnusedMotors);
+    let unused: Vec<&str> = derived_unused
+        .map(|(_, v, _)| v.split(',').collect())
         .unwrap_or_default();
     tables::park_motors(&mut res, &unused).map_err(|e| {
         let o = fw
@@ -188,11 +192,15 @@ pub fn check_stm32(d: &DeviceConfig, derived: &Derived) -> Result<(), String> {
             .map_err(|e| err(from, e))?,
         None => None,
     };
-    if accel.is_none()
-        && let Some((_, spec, from)) = spi
-    {
-        tables::select_driver_spi(&d.board, &mut res, Some(spec)).map_err(|e| err(from, e))?;
-    }
+    // As the build script: no driver bus without the option or beside the
+    // accelerometer (soldered SPI drivers then parked, socket SPI off).
+    let spi_from = spi.map_or("the board's drivers", |(_, _, from)| from.as_str());
+    tables::select_driver_spi(
+        &d.board,
+        &mut res,
+        if accel.is_none() { spec } else { None },
+    )
+    .map_err(|e| err(spi_from, e))?;
     if g0 {
         if let Some((_, spec, from)) = get(OptionKey::I2cBus) {
             tables::eddy_probe_bus(&device, Some(spec), &mut res).map_err(|e| err(from, e))?;
@@ -201,10 +209,22 @@ pub fn check_stm32(d: &DeviceConfig, derived: &Derived) -> Result<(), String> {
             tables::accelerometer(&device, a, &mut res).map_err(|e| err(from, e))?;
         }
     }
+    if let Some((_, _, from)) = spi
+        && accel.is_none()
+    {
+        tables::driver_spi(&mut res, fam).map_err(|e| err(from, e))?;
+    }
+    // The driver table (the build script's resolver): the socket modules on
+    // usable sockets, every route built for this chip.
+    let (modules, modules_from) = match get(OptionKey::SocketModules) {
+        Some((_, v, from)) => (
+            kiseki_board::build_options::parse_socket_modules(v).map_err(|e| err(from, e))?,
+            from.as_str(),
+        ),
+        None => (Vec::new(), "the board's drivers"),
+    };
+    tables::driver_table(&d.board, &mut res, &modules, fam).map_err(|e| err(modules_from, e))?;
     if let Some((_, _, from)) = spi {
-        if accel.is_none() {
-            tables::driver_spi(&mut res, fam).map_err(|e| err(from, e))?;
-        }
         tables::spi_bus_open(&d.board, &mut res, spec, accel.is_some(), fam)
             .map_err(|e| err(from, e))?;
     }

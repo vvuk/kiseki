@@ -314,13 +314,113 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
     if let Some(s) = &fw.spare_pins {
         set_fw(&mut out, OptionKey::SparePins, s.value.join(","), &s.origin);
     }
-    if let Some(s) = &fw.unused_motors {
-        set_fw(
-            &mut out,
-            OptionKey::UnusedMotors,
-            s.value.join(","),
-            &s.origin,
-        );
+    // Unused motors: the firmware node's, and every motor no stepper uses
+    // (inert in the image, user decision 2026-12-08; not in board mode,
+    // whose bench image keeps every motor), in board order. Only motors
+    // 0..7 can be left unused (the 8-bit availability mask on the wire):
+    // a motor past them that no stepper uses is refused rather than left
+    // live (no repo board has more than 8 motors). Names that are no board
+    // stepper are kept, after the rest, for `cargo build-fw` to refuse.
+    let all_unused = {
+        let written: &[String] = fw.unused_motors.as_ref().map_or(&[], |s| &s.value);
+        let mut derived = Vec::new();
+        let mut list = Vec::new();
+        for (i, (r, _)) in d.board.steppers().enumerate() {
+            let free = !view.board_mode
+                && !view
+                    .motors_used
+                    .iter()
+                    .any(|&(di, m)| di == index && usize::from(m) == i);
+            if free && i >= 8 {
+                return Err(format!(
+                    "device `{}`: motor `{}` (board motor {}) is used by no stepper, and an image \
+                     leaves only the board's first 8 motors unused (the device's 8-bit motor \
+                     availability mask): give it a stepper or build a board-mode image",
+                    d.name,
+                    r.name,
+                    i + 1
+                ));
+            }
+            if written.contains(&r.name) {
+                list.push(r.name.clone());
+            } else if free {
+                list.push(r.name.clone());
+                derived.push(r.name.clone());
+            }
+        }
+        let all_unused = list.len() == d.board.steppers().count();
+        let unknown: Vec<String> = written
+            .iter()
+            .filter(|w| !list.contains(w))
+            .cloned()
+            .collect();
+        list.extend(unknown);
+        let from = match (&fw.unused_motors, derived.is_empty()) {
+            (Some(s), true) => node("unused-motors of the firmware node", &s.origin),
+            (Some(s), false) => format!(
+                "{} and motors no stepper uses ({})",
+                node("unused-motors of the firmware node", &s.origin),
+                derived.join(", ")
+            ),
+            (None, _) => format!("motors no stepper uses ({})", derived.join(", ")),
+        };
+        if !list.is_empty() {
+            out.set(OptionKey::UnusedMotors, list.join(","), from);
+        }
+        all_unused
+    };
+    // Timed step output times the steps of driven motors: with none, the
+    // image has no step path to time.
+    if let Some(s) = &fw.step_output
+        && s.value == "timed"
+        && all_unused
+    {
+        return Err(format!(
+            "device `{}`: `step-output \"timed\"` ({}) on a device whose image drives no motor \
+             (no stepper uses one): remove it",
+            d.name,
+            at(&s.origin)
+        ));
+    }
+    // Socket modules (the driver table, docs/driver-table-proposal.md
+    // section 2.2): the steppers' register-bus modules, or board mode's
+    // `firmware { socket-modules }`, in board motor order.
+    let modules: Vec<&crate::FirmwareModule> = view
+        .socket_modules
+        .iter()
+        .filter(|m| m.device == index)
+        .collect();
+    if !modules.is_empty() {
+        use kiseki_board::build_options::{SocketModule, render_socket_modules};
+        let mut entries: Vec<(u8, SocketModule)> = modules
+            .iter()
+            .map(|m| {
+                (
+                    m.motor,
+                    SocketModule {
+                        motor: m.socket.clone(),
+                        kind: m.kind,
+                        address: m.address,
+                    },
+                )
+            })
+            .collect();
+        entries.sort_by_key(|e| e.0);
+        let value = render_socket_modules(&entries.into_iter().map(|e| e.1).collect::<Vec<_>>());
+        let from = if view.board_mode {
+            let o = &modules[0].origin;
+            node("socket-modules of the firmware node", o)
+        } else {
+            format!(
+                "the steppers' `driver` modules ({})",
+                modules
+                    .iter()
+                    .map(|m| format!("{}: {}", m.socket, at(&m.origin)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        out.set(OptionKey::SocketModules, value, from);
     }
     if let Some(s) = &fw.hardware_pwm {
         set_fw(
@@ -455,6 +555,37 @@ impl crate::PrinterConfig {
             accelerometers: self.accelerometers.clone(),
             spi_buses: self.spi_buses.clone(),
             i2c_buses: self.i2c_buses.clone(),
+            socket_modules: {
+                let mut v: Vec<crate::FirmwareModule> = self
+                    .steppers
+                    .iter()
+                    .filter_map(|st| {
+                        let board = &self.devices[st.motor.device].board;
+                        let kiseki_board::model::ResourceKind::Stepper(bs) =
+                            &board.resource(&st.motor.name)?.kind
+                        else {
+                            return None;
+                        };
+                        let (kind, address, _) = crate::socket_tmc(st.module.as_ref(), bs)?;
+                        Some(crate::FirmwareModule {
+                            device: st.motor.device,
+                            motor: st.motor.index,
+                            socket: st.motor.name.clone(),
+                            kind: crate::build_option_kind(kind)?,
+                            address,
+                            origin: st.origin.clone(),
+                        })
+                    })
+                    .collect();
+                v.sort_by_key(|m| (m.device, m.motor));
+                v
+            },
+            motors_used: self
+                .steppers
+                .iter()
+                .map(|st| (st.motor.device, st.motor.index))
+                .collect(),
+            board_mode: false,
         }
     }
 

@@ -840,7 +840,11 @@ fn board_mode_hash_is_the_equivalent_configs_expected_hash() {
             "configs/printers/trident-manta-ebb36.kdl",
             0,
             "btt-manta-m8p-v2.0",
-            &[r#"link "usb" id="trident-manta""#],
+            &[
+                r#"link "usb" id="trident-manta""#,
+                // the config's socket modules and the motors no stepper uses
+                r#"firmware { unused-motors "M8" "M6" "M7"; socket-modules "M5=tmc2209" "M1=tmc2209" "M2=tmc2209" "M3=tmc2209" "M4=tmc2209@0"; }"#,
+            ],
         ),
     ];
     for (file, index, board, nodes) in cases {
@@ -1114,4 +1118,51 @@ fn watchdog_is_on_by_default_for_every_bootloader_and_chip() {
             );
         }
     }
+}
+
+/// The driver table's `socket-modules` (docs/driver-table-proposal.md 2.2):
+/// the Trident's Manta carries its five modules and leaves the three
+/// motors no stepper uses unused; board mode takes `firmware {
+/// socket-modules }` and keeps every motor; what the build script's
+/// resolver refuses is refused before cargo runs, naming the source.
+#[test]
+fn socket_modules_reach_the_options() {
+    let p = plan_of("configs/printers/trident-manta-ebb36.kdl --device main").unwrap();
+    assert_eq!(
+        p.options.get(OptionKey::SocketModules),
+        Some("M1=tmc2209,M2=tmc2209,M3=tmc2209,M4=tmc2209,M5=tmc2209")
+    );
+    assert_eq!(p.options.get(OptionKey::UnusedMotors), Some("M6,M7,M8"));
+    let b = plan_nodes(
+        "btt-manta-m8p-v2.0",
+        &[
+            r#"spi-bus "drivers" from="main:MOT-SPI""#,
+            r#"firmware { socket-modules "M4=tmc5160" "M1=tmc2209@2"; }"#,
+        ],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        b.options.get(OptionKey::SocketModules),
+        Some("M1=tmc2209@2,M4=tmc5160")
+    );
+    assert_eq!(b.options.get(OptionKey::UnusedMotors), None);
+    // a TMC5160 module without the socket's SPI bus declared: the
+    // resolver's refusal, with the node it came from
+    let e = plan_nodes(
+        "btt-manta-m8p-v2.0",
+        &[r#"firmware { socket-modules "M4=tmc5160"; }"#],
+        &[],
+    )
+    .unwrap_err();
+    assert!(e.contains("socket-modules of the firmware node"), "{e}");
+    assert!(e.contains("which this image does not open"), "{e}");
+    // a module on a soldered driver: the loader's check
+    let e = plan_nodes(
+        "btt-skr-mini-e3-v3.0",
+        &[r#"firmware { socket-modules "X=tmc2209"; }"#],
+        &[],
+    )
+    .unwrap_err();
+    assert!(e.contains("board stepper `X` has a soldered driver"), "{e}");
 }

@@ -608,3 +608,273 @@ fn an_accelerometer_on_an_h723_or_rp2040_device_is_refused() {
         assert!(b.error.is_some());
     }
 }
+
+// ------------------------------------------------------------------ driver table (socket-modules)
+
+/// The derived `(option, value)` pairs of device `i` of a view.
+fn option_of(
+    v: &FirmwareView,
+    i: usize,
+    k: kiseki_board::build_options::OptionKey,
+) -> Option<String> {
+    kiseki_config::firmware_options::derive(v, i)
+        .unwrap()
+        .options
+        .into_iter()
+        .find(|(o, _, _)| *o == k)
+        .map(|(_, v, _)| v)
+}
+
+/// A Manta M8P config with the given top-level nodes after the device.
+fn manta(test: &str, rest: &str) -> Result<FirmwareView, Error> {
+    let text = format!(
+        "format-version 1\ndevice \"main\" board=\"btt-manta-m8p-v2.0\" {{\n    link \"usb\" id=\"m\"\n}}\n{rest}\n"
+    );
+    PrinterConfig::load_firmware(write(test, &[("p.kdl", &text)]), &opts())
+}
+
+/// The Trident's Manta: five TMC2209 modules in board motor order, the
+/// three sockets no stepper uses left unused; the EBB36 (soldered driver
+/// on its UART bus, its one motor used) gets neither. The full load's view
+/// derives the same.
+#[test]
+fn socket_modules_and_unused_motors_of_the_trident() {
+    use kiseki_board::build_options::OptionKey::{SocketModules, UnusedMotors};
+    let file = root().join("configs/printers/trident-manta-ebb36.kdl");
+    let v = PrinterConfig::load_firmware(&file, &LoadOptions::default()).unwrap();
+    assert_eq!(
+        option_of(&v, 0, SocketModules).as_deref(),
+        Some("M1=tmc2209,M2=tmc2209,M3=tmc2209,M4=tmc2209,M5=tmc2209")
+    );
+    assert_eq!(option_of(&v, 0, UnusedMotors).as_deref(), Some("M6,M7,M8"));
+    assert_eq!(option_of(&v, 1, SocketModules), None);
+    assert_eq!(option_of(&v, 1, UnusedMotors), None);
+    let full = PrinterConfig::load(&file, &LoadOptions::default()).unwrap();
+    let fv = full.firmware_view();
+    for i in 0..2 {
+        assert_eq!(
+            kiseki_config::firmware_options::derive(&v, i)
+                .unwrap()
+                .options,
+            kiseki_config::firmware_options::derive(&fv, i)
+                .unwrap()
+                .options
+        );
+        assert_eq!(
+            full.expected_build(i).hash,
+            kiseki_config::firmware_options::expected_build(&v, i).hash
+        );
+    }
+    let d = kiseki_config::firmware_options::derive(&v, 0).unwrap();
+    let from = &d.options.iter().find(|o| o.0 == SocketModules).unwrap().2;
+    assert!(
+        from.contains("M1: ") && from.contains("trident-manta-ebb36.kdl:"),
+        "{from}"
+    );
+    let from = &d.options.iter().find(|o| o.0 == UnusedMotors).unwrap().2;
+    assert!(
+        from.contains("motors no stepper uses (M6, M7, M8)"),
+        "{from}"
+    );
+}
+
+/// `plain` modules and sockets without a module are not listed; a TMC2209
+/// address and a TMC5160 module are; the firmware node's unused motors are
+/// joined with the derived ones in board order.
+#[test]
+fn socket_modules_list_only_register_bus_modules() {
+    use kiseki_board::build_options::OptionKey::{SocketModules, UnusedMotors};
+    let v = manta(
+        "sm-kinds",
+        r#"spi-bus "drivers" from="main:MOT-SPI"
+stepper "a" motor="main:M5" { driver "tmc2209" sense-ohm=0.11 address=2; }
+stepper "b" motor="main:M2" { driver "tmc5160" sense-ohm=0.075 bus="drivers"; }
+stepper "c" motor="main:M3" { driver "plain"; }
+stepper "d" motor="main:M4" { }
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        option_of(&v, 0, SocketModules).as_deref(),
+        Some("M2=tmc5160,M5=tmc2209@2")
+    );
+    assert_eq!(
+        option_of(&v, 0, UnusedMotors).as_deref(),
+        Some("M1,M6,M7,M8")
+    );
+    let text = "format-version 1\ndevice \"main\" board=\"btt-manta-m8p-v2.0\" {\n    link \"usb\" id=\"m\"\n    firmware { unused-motors \"M7\" \"M2\"; }\n}\nstepper \"a\" motor=\"main:M1\" { }\n";
+    let v = PrinterConfig::load_firmware(write("sm-union", &[("p.kdl", text)]), &opts()).unwrap();
+    assert_eq!(
+        option_of(&v, 0, UnusedMotors).as_deref(),
+        Some("M2,M3,M4,M5,M6,M7,M8")
+    );
+    assert_eq!(option_of(&v, 0, SocketModules), None);
+}
+
+/// A module on a board stepper that is no socket is refused by the
+/// firmware view as by the full load; so is one motor used twice.
+#[test]
+fn socket_module_refusals_in_the_firmware_view() {
+    let text = "format-version 1\ndevice \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\" id=\"a\"\n}\nstepper \"x\" motor=\"main:X\" { driver \"tmc2209\" sense-ohm=0.11; }\n";
+    let e = PrinterConfig::load_firmware(write("sm-soldered", &[("p.kdl", text)]), &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("`driver` names a module, but board stepper `X` has a soldered driver"),
+        "{e}"
+    );
+    let e = manta(
+        "sm-twice",
+        "stepper \"a\" motor=\"main:M1\" { }\nstepper \"b\" motor=\"main:M1\" { }",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("already used by stepper `a`"), "{e}");
+}
+
+/// `socket-modules` in a printer config's firmware node is refused,
+/// pointing at the steppers' `driver` lines; the full load refuses it too.
+#[test]
+fn socket_modules_are_refused_in_a_printer_config() {
+    let body =
+        "    link \"usb\" id=\"a\"\n    firmware {\n        socket-modules \"M1=tmc2209\"\n    }";
+    let e = view_err("sm-printer", body);
+    assert!(e.contains("p.kdl:5:"), "{e}");
+    assert!(
+        e.contains("`socket-modules` is taken in board mode only"),
+        "{e}"
+    );
+    assert!(e.contains("`driver \"tmc2209\" sense-ohm=0.11`"), "{e}");
+}
+
+/// Board mode (decision 2): `firmware { socket-modules }` gives the option
+/// in board motor order, no `@0`; no motor is left unused; each entry is
+/// checked as a config's module.
+#[test]
+fn socket_modules_in_board_mode() {
+    use kiseki_board::build_options::OptionKey::{SocketModules, UnusedMotors};
+    let layers = |fw: &str| -> Result<FirmwareView, Error> {
+        let base = format!(
+            "format-version 1\ndevice \"main\" board=\"btt-manta-m8p-v2.0\" {{\n    link \"usb\"\n    firmware {{ {fw} }}\n}}\n"
+        );
+        PrinterConfig::load_firmware_layers(
+            root().join("configs/boards/board mode config"),
+            &[(PathBuf::from("board mode config"), base)],
+            &opts(),
+        )
+    };
+    let v = layers(r#"socket-modules "M5=tmc2209@1" "M1=tmc2209@0" "M3=tmc5160""#).unwrap();
+    assert_eq!(
+        option_of(&v, 0, SocketModules).as_deref(),
+        Some("M1=tmc2209,M3=tmc5160,M5=tmc2209@1")
+    );
+    assert_eq!(option_of(&v, 0, UnusedMotors), None);
+    let v = layers(r#"log #true"#).unwrap();
+    assert_eq!(option_of(&v, 0, UnusedMotors), None);
+    for (fw, want) in [
+        (r#"socket-modules "M9=tmc2209""#, "has no stepper `M9`"),
+        (r#"socket-modules "M1=tmc2209@4""#, "expected 0 to 3"),
+        (r#"socket-modules "M1=plain""#, "`plain` module"),
+        (r#"socket-modules "M1=tmc2209" "M1=tmc5160""#, "named twice"),
+        (r#"socket-modules "M1""#, "expected `<motor>=<kind>"),
+    ] {
+        let e = layers(fw).unwrap_err().to_string();
+        assert!(e.contains(want), "{fw}: {e}");
+    }
+    // on a board whose stepper is no socket
+    let base = "format-version 1\ndevice \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\"\n    firmware { socket-modules \"X=tmc2209\"; }\n}\n";
+    let e = PrinterConfig::load_firmware_layers(
+        root().join("configs/boards/board mode config"),
+        &[(PathBuf::from("board mode config"), base.to_string())],
+        &opts(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("board stepper `X` has a soldered driver"), "{e}");
+}
+
+/// `unused-motors` naming a motor a stepper uses is refused at the
+/// `unused-motors` line, by the firmware view (`cargo build-fw`) and the
+/// full load (`kiseki-printer check`) alike, naming the stepper.
+#[test]
+fn unused_motors_naming_a_used_motor_are_refused_by_both_loads() {
+    let text = std::fs::read_to_string(root().join("configs/printers/trident-manta-ebb36.kdl"))
+        .unwrap()
+        .replace(
+            "device \"main\" board=\"btt-manta-m8p-v2.0\" {",
+            "device \"main\" board=\"btt-manta-m8p-v2.0\" {\n    firmware { unused-motors \"M6\" \"M1\"; }",
+        );
+    let line = text
+        .lines()
+        .position(|l| l.contains("unused-motors"))
+        .unwrap()
+        + 1;
+    let p = write("um-used", &[("p.kdl", &text)]);
+    let full = PrinterConfig::load(&p, &opts()).unwrap_err().to_string();
+    let fw = PrinterConfig::load_firmware(&p, &opts())
+        .unwrap_err()
+        .to_string();
+    for e in [&full, &fw] {
+        assert!(e.contains(&format!("p.kdl:{line}:")), "{e}");
+        assert!(
+            e.contains("device `main`: `unused-motors` names motor `M1`, which stepper `"),
+            "{e}"
+        );
+        assert!(!e.contains("`M6`"), "{e}");
+    }
+}
+
+/// A board with more than 8 motors: a motor past the 8-bit availability
+/// mask that no stepper uses is refused (not left live); with a stepper
+/// on it, or in board mode, it builds.
+#[test]
+fn a_ninth_motor_no_stepper_uses_is_refused() {
+    let board = std::fs::read_to_string(root().join("configs/boards/btt-manta-m8p-v2.0.board.kdl"))
+        .unwrap()
+        + "\nstepper \"M9\" connector=\"M9\" {\n    step \"PG2\"\n    dir \"PG3\"\n    enable \"PG4\" active-low=#true\n}\n";
+    let cfg = |rest: &str| {
+        format!(
+            "format-version 1\ndevice \"main\" board=\"nine\" {{\n    link \"usb\" id=\"m\"\n}}\n{rest}\n"
+        )
+    };
+    let used8 = (1..=8)
+        .map(|i| format!("stepper \"s{i}\" motor=\"main:M{i}\" {{ }}\n"))
+        .collect::<String>();
+    let p = write(
+        "nine-free",
+        &[("p.kdl", &cfg(&used8)), ("nine.board.kdl", &board)],
+    );
+    let v = PrinterConfig::load_firmware(&p, &opts()).unwrap();
+    let e = kiseki_config::firmware_options::derive(&v, 0).unwrap_err();
+    assert!(
+        e.contains("motor `M9` (board motor 9) is used by no stepper")
+            && e.contains("first 8 motors"),
+        "{e}"
+    );
+    let all = format!("{used8}stepper \"s9\" motor=\"main:M9\" {{ }}\n");
+    let p = write(
+        "nine-used",
+        &[("p.kdl", &cfg(&all)), ("nine.board.kdl", &board)],
+    );
+    let v = PrinterConfig::load_firmware(&p, &opts()).unwrap();
+    assert!(kiseki_config::firmware_options::derive(&v, 0).is_ok());
+}
+
+/// `step-output "timed"` on a device whose image drives no motor is
+/// refused (the firmware has no step path to time).
+#[test]
+fn timed_step_output_without_a_driven_motor_is_refused() {
+    let v = view(
+        "timed-none",
+        "    link \"usb\" id=\"a\"\n    firmware { step-output \"timed\"; }",
+    )
+    .unwrap();
+    let e = kiseki_config::firmware_options::derive(&v, 0).unwrap_err();
+    assert!(
+        e.contains("`step-output \"timed\"`") && e.contains("drives no motor"),
+        "{e}"
+    );
+    let text = "format-version 1\ndevice \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\" id=\"a\"\n    firmware { step-output \"timed\"; }\n}\nstepper \"e\" motor=\"main:E\" { }\n";
+    let v = PrinterConfig::load_firmware(write("timed-one", &[("p.kdl", text)]), &opts()).unwrap();
+    assert!(kiseki_config::firmware_options::derive(&v, 0).is_ok());
+}

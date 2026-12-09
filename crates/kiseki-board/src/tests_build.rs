@@ -160,8 +160,8 @@ fn chip_features_per_crate_and_fits() {
 // ------------------------------------------------------------------ keys
 
 #[test]
-fn keys_are_the_29_variables() {
-    assert_eq!(OptionKey::ALL.len(), 29);
+fn keys_are_the_30_variables() {
+    assert_eq!(OptionKey::ALL.len(), 30);
     let bench = OptionKey::ALL.iter().filter(|k| k.is_bench()).count();
     assert_eq!(
         bench, 8,
@@ -357,8 +357,8 @@ fn rerun_lines_watch_every_variable_and_the_file() {
     let env = BuildOptions::empty().rerun_lines();
     assert_eq!(
         env.len(),
-        35,
-        "28 options + 6 removed + KISEKI_BUILD_OPTIONS"
+        36,
+        "30 options + 5 removed + KISEKI_BUILD_OPTIONS"
     );
     assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_BUILD_OPTIONS".to_string()));
     assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_I2C_BUS".to_string()));
@@ -1044,4 +1044,109 @@ fn bench_options_that_change_the_image_add_their_terms() {
         o.set(k, "1");
         assert_eq!(o.image_build_hash(9, &[]), plain.build_hash(9), "{k:?}");
     }
+}
+
+// ------------------------------------------------------------------ socket-modules
+
+/// `socket-modules` entries: parse, canonical print (no `@0`), round trip.
+#[test]
+fn socket_modules_parse_and_render() {
+    let m = parse_socket_modules(" M1=tmc2209 , M3 = tmc5160,M5=tmc2209@1,M6=tmc2209@0 ").unwrap();
+    assert_eq!(
+        m,
+        vec![
+            SocketModule {
+                motor: "M1".into(),
+                kind: SocketModuleKind::Tmc2209,
+                address: 0
+            },
+            SocketModule {
+                motor: "M3".into(),
+                kind: SocketModuleKind::Tmc5160,
+                address: 0
+            },
+            SocketModule {
+                motor: "M5".into(),
+                kind: SocketModuleKind::Tmc2209,
+                address: 1
+            },
+            SocketModule {
+                motor: "M6".into(),
+                kind: SocketModuleKind::Tmc2209,
+                address: 0
+            },
+        ]
+    );
+    let text = render_socket_modules(&m);
+    assert_eq!(text, "M1=tmc2209,M3=tmc5160,M5=tmc2209@1,M6=tmc2209");
+    assert_eq!(parse_socket_modules(&text).unwrap(), m);
+    assert_eq!(parse_socket_modules("").unwrap(), vec![]);
+    assert_eq!(parse_socket_modules(" , ").unwrap(), vec![]);
+}
+
+#[test]
+fn socket_modules_bad_values() {
+    for (v, want) in [
+        ("M1", "expected `<motor>=<kind>"),
+        ("=tmc2209", "no motor"),
+        ("M1=tmc2208", "unknown module `tmc2208`"),
+        ("M1=plain", "`plain` module"),
+        ("M1=tmc2209@4", "expected 0 to 3"),
+        ("M1=tmc2209@x", "expected 0 to 3"),
+        ("M1=tmc5160@1", "no address"),
+        ("M1=tmc2209,M1=tmc5160", "listed twice"),
+    ] {
+        let e = parse_socket_modules(v).unwrap_err();
+        assert!(e.contains(want), "{v}: {e}");
+    }
+}
+
+/// The option enters the build hash; its spelling (spaces) does not.
+#[test]
+fn socket_modules_in_build_hash() {
+    use OptionKey::*;
+    assert!(SocketModules.in_build_hash());
+    assert_eq!(SocketModules.env_name(), "KISEKI_SOCKET_MODULES");
+    assert_eq!(SocketModules.file_name(), "socket-modules");
+    assert_eq!(
+        text_of(&[(SocketModules, " M1=tmc2209 , M3=tmc5160 ")]),
+        "socket-modules \"M1=tmc2209,M3=tmc5160\"\n"
+    );
+    let hash = |v: &str| {
+        let mut o = BuildOptions::empty();
+        o.set(SocketModules, v);
+        o.build_hash(7)
+    };
+    assert_ne!(hash("M1=tmc2209"), BuildOptions::empty().build_hash(7));
+    assert_ne!(hash("M1=tmc2209"), hash("M1=tmc2209@1"));
+    assert_eq!(hash("M1=tmc2209 ,"), hash("M1=tmc2209"));
+    assert_eq!(hash(""), BuildOptions::empty().build_hash(7));
+    // Spellings that parse to the same modules: one hash (review of
+    // ksk-2056, finding 2); a value that does not parse keeps its list form.
+    for (a, b) in [
+        ("M1=tmc2209", "M1=tmc2209@0"),
+        ("M1=tmc2209", "M1 = tmc2209"),
+        ("M1=tmc2209,M5=tmc2209@1", "M1=tmc2209, M5=tmc2209 @ 1"),
+        ("M1=tmc2209,M5=tmc2209@1", "M1=tmc2209@0,M5 = tmc2209@1"),
+    ] {
+        assert_eq!(hash(a), hash(b), "{a} / {b}");
+    }
+    assert_eq!(
+        canonical_value(SocketModules, "M1=tmc2209 @ 0, M5=tmc5160").as_deref(),
+        Some("M1=tmc2209,M5=tmc5160")
+    );
+    assert_eq!(
+        canonical_value(SocketModules, " M1=nope , M2 ").as_deref(),
+        Some("M1=nope,M2")
+    );
+    assert_eq!(canonical_value(SocketModules, " , "), None);
+    // Read from the options file and from the variable alike.
+    let f = parse("socket-modules \"M1=tmc2209\"\n").unwrap();
+    assert_eq!(f.get(SocketModules), Some("M1=tmc2209"));
+    let e = BuildOptions::from_env_with(
+        &env_of(&[("KISEKI_SOCKET_MODULES", "M1=tmc2209")]),
+        &no_file,
+    )
+    .unwrap();
+    assert_eq!(e.build_hash(7), f.build_hash(7));
 }

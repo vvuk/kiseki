@@ -88,7 +88,25 @@ pub struct Motor {
     /// keeps its index; ENABLE held inactive, STEP left at its safe level,
     /// DIR never configured, reported unavailable.
     pub unused: bool,
+    /// The motor's entry in the driver table ([`driver_table`]; `None`
+    /// before it ran, for plain STEP/DIR and for an unused motor).
+    pub driver: Option<DriverEntry>,
 }
+
+/// One entry of the build-time driver table: the register-bus driver of a
+/// motor, from the board file and the printer config's socket modules
+/// (`docs/driver-table-proposal.md` section 2.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DriverEntry {
+    /// The chip.
+    pub kind: kiseki_proto::DriverKind,
+    /// TMC2209 address 0..=3 (0 for an SPI chip).
+    pub address: u8,
+    /// How it is reached (never [`Route::None`] in an entry).
+    pub route: Route,
+}
+
+pub use crate::driver_route::Route;
 
 /// The single-wire UART shared by the motors' drivers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -380,6 +398,7 @@ pub fn resources(
                     spi_cs,
                     socket_spi,
                     unused: false,
+                    driver: None,
                 });
             }
             // `led`s are the firmware's (status LED, build.rs); never
@@ -1946,6 +1965,228 @@ pub fn driver_spi_render(r: &Resources) -> String {
         ));
     }
     s
+}
+
+/// The build-time driver table (`docs/driver-table-proposal.md` section 2):
+/// per motor, the register-bus driver from the board file (a soldered
+/// TMC2209 on the UART driver bus or on its own line, a soldered TMC5160
+/// on the image's SPI bus) or from `modules`, the `socket-modules` option
+/// (a TMC2209 module on the socket's line, a TMC5160 module on the image's
+/// SPI bus with the socket's line as chip select). Sets [`Motor::driver`];
+/// a socket without a listed module, a plain driver and an unused motor
+/// get none. Call after [`park_motors`] (unused motors final),
+/// [`select_driver_spi`] (the image's SPI bus final) and [`driver_spi`].
+///
+/// Refused: a module on a motor that is not a board stepper, on a
+/// soldered driver or no socket, on a socket without a line, on an unused
+/// motor; a `tmc5160` module on a socket whose board names no SPI bus or
+/// whose bus is not the image's driver bus (`KISEKI_SPI_BUS`); modules not
+/// in board motor order (the canonical order `cargo build-fw` writes); a
+/// TMC2209 address above 3; a line entry on a chip other than the STM32H7,
+/// a UART bus entry on a chip other than the STM32G0, an SPI entry on the
+/// STM32F103's hardware SPI (its bit-banged bus is built).
+pub fn driver_table(
+    board: &kiseki_board::Board,
+    res: &mut Resources,
+    modules: &[kiseki_board::build_options::SocketModule],
+    family: crate::chip::Family,
+) -> Result<(), String> {
+    use crate::chip::Family;
+    use kiseki_board::build_options::SocketModuleKind;
+    use kiseki_proto::DriverKind as Chip;
+    let names = || {
+        res.motors
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    // The modules: each on a usable socket, in board motor order.
+    let mut last: Option<usize> = None;
+    let mut by_motor: Vec<Option<&kiseki_board::build_options::SocketModule>> =
+        vec![None; res.motors.len()];
+    for m in modules {
+        let what = format!("socket module `{}`", m.render());
+        let Some(i) = res.motors.iter().position(|x| x.name == m.motor) else {
+            return Err(format!(
+                "{what}: no stepper `{}` on this board (steppers: {})",
+                m.motor,
+                names()
+            ));
+        };
+        if last.is_some_and(|l| l >= i) {
+            return Err(format!(
+                "{what}: the modules are listed in board motor order ({}), each motor once",
+                names()
+            ));
+        }
+        last = Some(i);
+        let drv = board
+            .steppers()
+            .find(|(r, _)| r.name == m.motor)
+            .and_then(|(_, s)| s.driver.as_ref());
+        let sock = match drv {
+            Some(d) if d.kind == DriverKind::Socket => d,
+            Some(_) => {
+                return Err(format!(
+                    "{what}: stepper `{}` has a soldered driver",
+                    m.motor
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "{what}: stepper `{}` has no driver socket",
+                    m.motor
+                ));
+            }
+        };
+        if sock.comm_pin.is_none() {
+            return Err(format!(
+                "{what}: socket `{}` has no line (`comm-pin`) on this board",
+                m.motor
+            ));
+        }
+        let motor = res.motors.get(i).ok_or("motor index")?;
+        if motor.unused {
+            return Err(format!(
+                "{what}: motor `{}` is left unused by this image (KISEKI_UNUSED_MOTORS)",
+                m.motor
+            ));
+        }
+        match m.kind {
+            SocketModuleKind::Tmc2209 if m.address > 3 => {
+                return Err(format!("{what}: TMC2209 address {} above 3", m.address));
+            }
+            SocketModuleKind::Tmc5160 => match &sock.spi {
+                None => {
+                    return Err(format!(
+                        "{what}: socket `{}` names no SPI bus on this board (a TMC5160 module needs the socket's `spi-bus`)",
+                        m.motor
+                    ));
+                }
+                Some(sp) if !motor.socket_spi || res.driver_spi.is_none() => {
+                    return Err(format!(
+                        "{what}: socket `{}` is on spi-bus `{}`, which this image does not open for its drivers (KISEKI_SPI_BUS={}; a printer config declares it with `spi-bus`)",
+                        m.motor, sp.bus, sp.bus
+                    ));
+                }
+                Some(_) => {}
+            },
+            SocketModuleKind::Tmc2209 => {}
+        }
+        if let Some(slot) = by_motor.get_mut(i) {
+            *slot = Some(m);
+        }
+    }
+    let stepper_drivers: Vec<Option<&kiseki_board::model::Driver>> =
+        board.steppers().map(|(_, s)| s.driver.as_ref()).collect();
+    for (i, motor) in res.motors.iter_mut().enumerate() {
+        motor.driver = None;
+        if motor.unused {
+            continue;
+        }
+        let drv = stepper_drivers.get(i).copied().flatten();
+        let entry = match (by_motor.get(i).copied().flatten(), drv) {
+            (Some(m), _) => Some(match m.kind {
+                SocketModuleKind::Tmc2209 => (Chip::Tmc2209, m.address, Route::Line),
+                SocketModuleKind::Tmc5160 => (Chip::Tmc5160, 0, Route::Spi),
+            }),
+            (None, Some(d)) if d.kind == DriverKind::Tmc2209 => {
+                match (motor.driver_address, &d.comm_pin) {
+                    (Some(a), _) => Some((Chip::Tmc2209, a, Route::Uart)),
+                    (None, Some(_)) => {
+                        Some((Chip::Tmc2209, d.comm_address.unwrap_or(0), Route::Line))
+                    }
+                    (None, None) => None,
+                }
+            }
+            (None, Some(d)) if d.kind == DriverKind::Tmc5160 && motor.spi_cs.is_some() => {
+                Some((Chip::Tmc5160, 0, Route::Spi))
+            }
+            _ => None,
+        };
+        let Some((kind, address, route)) = entry else {
+            continue;
+        };
+        if kind == Chip::Tmc2209 && address > 3 {
+            return Err(format!(
+                "stepper `{}`: TMC2209 address {address} above 3",
+                motor.name
+            ));
+        }
+        let refusal = match (route, family) {
+            (Route::Line, Family::G0 | Family::F1) => Some(
+                "a driver on its own line (`comm-pin`) is built for the STM32H7 only (its line is moved by timer-paced DMA to the GPIO port)",
+            ),
+            (Route::Uart, Family::H7 | Family::F1) => {
+                Some("a UART driver bus is built for the STM32G0 only so far")
+            }
+            (Route::Spi, Family::F1)
+                if res.driver_spi.as_ref().is_some_and(|b| b.periph.is_some()) =>
+            {
+                Some(
+                    "SPI drivers on a hardware SPI bus are not built for the STM32F103; write the bus `gpio sck= miso= mosi=` (bit-banged)",
+                )
+            }
+            _ => None,
+        };
+        if let Some(why) = refusal {
+            return Err(format!("stepper `{}`: {why}", motor.name));
+        }
+        motor.driver = Some(DriverEntry {
+            kind,
+            address,
+            route,
+        });
+    }
+    Ok(())
+}
+
+/// `board.rs` source for the driver table ([`driver_table`]): `DRIVER`
+/// (per motor, the chip and its address) and `DRIVER_ROUTE` (per motor,
+/// how it is reached). Not read by the firmware yet (slice 2 of the
+/// driver table).
+pub fn driver_table_render(r: &Resources) -> String {
+    let kind = |k: kiseki_proto::DriverKind| match k {
+        kiseki_proto::DriverKind::Tmc2209 => "Tmc2209",
+        kiseki_proto::DriverKind::Tmc5160 => "Tmc5160",
+    };
+    let route = |x: Route| match x {
+        Route::None => "None",
+        Route::Uart => "Uart",
+        Route::Line => "Line",
+        Route::Spi => "Spi",
+    };
+    let drivers: Vec<String> = r
+        .motors
+        .iter()
+        .map(|m| match &m.driver {
+            Some(e) => format!(
+                "Some((kiseki_proto::DriverKind::{}, {}))",
+                kind(e.kind),
+                e.address
+            ),
+            None => "None".to_string(),
+        })
+        .collect();
+    let routes: Vec<String> = r
+        .motors
+        .iter()
+        .map(|m| {
+            format!(
+                "kiseki_fw_support::driver_route::Route::{}",
+                route(m.driver.map_or(Route::None, |e| e.route))
+            )
+        })
+        .collect();
+    format!(
+        "/// The driver table: per motor, its register-bus driver (chip, address); board file + socket modules.\n\
+         #[allow(dead_code)]\npub const DRIVER: [Option<(kiseki_proto::DriverKind, u8)>; MOTOR_COUNT] = [{}];\n\
+         /// Per motor, how its driver is reached.\n\
+         #[allow(dead_code)]\npub const DRIVER_ROUTE: [kiseki_fw_support::driver_route::Route; MOTOR_COUNT] = [{}];\n",
+        drivers.join(", "),
+        routes.join(", ")
+    )
 }
 
 /// The accelerometer of this build: the `accelerometer` option
@@ -3995,5 +4236,244 @@ mod tests {
             assert!(bus_option_pins(&b, "spi-bus", none).unwrap().is_empty());
         }
         assert!(bus_option_pins(&b, "spi-bus", Some("@PA13,nope")).is_err());
+    }
+
+    // ------------------------------------------------------------ driver table
+
+    fn board_file(name: &str) -> Board {
+        Board::load(format!(
+            "{}/../../configs/boards/{name}.board.kdl",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    /// A board file edited in a temporary file of its own.
+    fn board_edited(base: &str, test: &str, edits: &[(&str, &str)]) -> Board {
+        let mut text = std::fs::read_to_string(format!(
+            "{}/../../configs/boards/{base}.board.kdl",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        for (a, b) in edits {
+            assert!(text.contains(a), "{test}: `{a}` not in {base}");
+            text = text.replacen(a, b, 1);
+        }
+        let dir = std::env::temp_dir().join(format!("kiseki-dt-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join(format!("{test}.board.kdl"));
+        std::fs::write(&f, text).unwrap();
+        let b = Board::load(&f).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        b
+    }
+
+    /// `resources` -> `park_motors` -> `select_driver_spi` -> `driver_spi`
+    /// -> `driver_table`, as build.rs runs them.
+    fn table(
+        b: &Board,
+        unused: &[&str],
+        spi: Option<&str>,
+        modules: &str,
+        family: crate::chip::Family,
+    ) -> Result<Resources, String> {
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None)?;
+        park_motors(&mut r, unused)?;
+        select_driver_spi(b, &mut r, spi)?;
+        driver_spi(&mut r, family)?;
+        let m = kiseki_board::build_options::parse_socket_modules(modules)?;
+        driver_table(b, &mut r, &m, family)?;
+        Ok(r)
+    }
+
+    fn entries(r: &Resources) -> Vec<Option<(kiseki_proto::DriverKind, u8, Route)>> {
+        r.motors
+            .iter()
+            .map(|m| m.driver.map(|e| (e.kind, e.address, e.route)))
+            .collect()
+    }
+
+    use crate::chip::Family::{F1, G0, H7};
+    use kiseki_proto::DriverKind::{Tmc2209 as T2209, Tmc5160 as T5160};
+
+    /// The SKR's and the EBB36's soldered TMC2209s: all on the UART bus,
+    /// with their board addresses; the rendered constants pinned.
+    #[test]
+    fn driver_table_soldered_uart() {
+        let r = table(&skr(), &[], None, "", G0).unwrap();
+        assert_eq!(
+            entries(&r),
+            vec![
+                Some((T2209, 0, Route::Uart)),
+                Some((T2209, 2, Route::Uart)),
+                Some((T2209, 1, Route::Uart)),
+                Some((T2209, 3, Route::Uart)),
+            ]
+        );
+        let s = driver_table_render(&r);
+        assert!(s.contains("pub const DRIVER: [Option<(kiseki_proto::DriverKind, u8)>; MOTOR_COUNT] = [Some((kiseki_proto::DriverKind::Tmc2209, 0)), Some((kiseki_proto::DriverKind::Tmc2209, 2)), Some((kiseki_proto::DriverKind::Tmc2209, 1)), Some((kiseki_proto::DriverKind::Tmc2209, 3))];"), "{s}");
+        assert!(s.contains("pub const DRIVER_ROUTE: [kiseki_fw_support::driver_route::Route; MOTOR_COUNT] = [kiseki_fw_support::driver_route::Route::Uart, kiseki_fw_support::driver_route::Route::Uart, kiseki_fw_support::driver_route::Route::Uart, kiseki_fw_support::driver_route::Route::Uart];"), "{s}");
+        // an unused motor has no entry
+        let r = table(&skr(), &["E"], None, "", G0).unwrap();
+        assert_eq!(entries(&r)[3], None);
+        let r = table(&board_file("btt-ebb36-v1.2"), &[], None, "", G0).unwrap();
+        assert_eq!(entries(&r), vec![Some((T2209, 0, Route::Uart))]);
+    }
+
+    /// The Manta's sockets: a TMC2209 module on its line, a TMC5160 module
+    /// on the image's (bit-banged) SPI bus, an address; a socket without a
+    /// module and an unused motor have none. The Octopus alike on its
+    /// hardware SPI1.
+    #[test]
+    fn driver_table_socket_modules() {
+        let b = board_file("btt-manta-m8p-v2.0");
+        let r = table(
+            &b,
+            &["M8"],
+            Some("MOT-SPI"),
+            "M1=tmc2209,M2=tmc5160,M5=tmc2209@1",
+            H7,
+        )
+        .unwrap();
+        assert_eq!(
+            entries(&r),
+            vec![
+                Some((T2209, 0, Route::Line)),
+                Some((T5160, 0, Route::Spi)),
+                None,
+                None,
+                Some((T2209, 1, Route::Line)),
+                None,
+                None,
+                None,
+            ]
+        );
+        let s = driver_table_render(&r);
+        assert!(s.contains("[Some((kiseki_proto::DriverKind::Tmc2209, 0)), Some((kiseki_proto::DriverKind::Tmc5160, 0)), None, None, Some((kiseki_proto::DriverKind::Tmc2209, 1)), None, None, None]"), "{s}");
+        assert!(s.contains("Route::Line, kiseki_fw_support::driver_route::Route::Spi, kiseki_fw_support::driver_route::Route::None,"), "{s}");
+        // TMC2209 modules need no SPI bus
+        let r = table(&b, &[], None, "M1=tmc2209,M2=tmc2209", H7).unwrap();
+        assert_eq!(entries(&r)[1], Some((T2209, 0, Route::Line)));
+        // no modules: no entry at all
+        let r = table(&b, &[], Some("MOT-SPI"), "", H7).unwrap();
+        assert!(entries(&r).iter().all(Option::is_none));
+        let r = table(&octopus_h723(), &[], Some("SPI1"), "MOTOR3=tmc5160", H7).unwrap();
+        assert_eq!(entries(&r)[3], Some((T5160, 0, Route::Spi)));
+    }
+
+    /// The Sovol Zero main board: two soldered TMC5160s on the declared
+    /// SPI bus and a soldered TMC2209 on its own line; without the bus the
+    /// SPI drivers are parked and have no entry.
+    #[test]
+    fn driver_table_sovol_main() {
+        let b = board_file("sovol-zero-main");
+        let r = table(&b, &[], Some("DRV-SPI"), "", H7).unwrap();
+        assert_eq!(
+            entries(&r),
+            vec![
+                Some((T5160, 0, Route::Spi)),
+                Some((T5160, 0, Route::Spi)),
+                Some((T2209, 3, Route::Line)),
+            ]
+        );
+        let r = table(&b, &[], None, "", H7).unwrap();
+        assert_eq!(entries(&r), vec![None, None, Some((T2209, 3, Route::Line))]);
+    }
+
+    /// A G0 board with the UART driver bus and a soldered TMC5160 (no repo
+    /// board has it: the new mix of slice 2): both routes in one table.
+    #[test]
+    fn driver_table_g0_uart_and_soldered_spi() {
+        let b = board_edited(
+            "btt-skr-mini-e3-v3.0",
+            "g0-mix",
+            &[(
+                "driver \"tmc2209\" {\n        uart-bus \"TMC\" address=0",
+                "driver \"tmc5160\" {\n        spi-bus \"SPI1-BUS\" cs=\"PC2\"",
+            )],
+        );
+        let r = table(&b, &[], Some("SPI1-BUS"), "", G0).unwrap();
+        assert_eq!(
+            entries(&r),
+            vec![
+                Some((T5160, 0, Route::Spi)),
+                Some((T2209, 2, Route::Uart)),
+                Some((T2209, 1, Route::Uart)),
+                Some((T2209, 3, Route::Uart)),
+            ]
+        );
+        let s = driver_table_render(&r);
+        assert!(s.contains("[kiseki_fw_support::driver_route::Route::Spi, kiseki_fw_support::driver_route::Route::Uart,"), "{s}");
+    }
+
+    /// Every refusal of the resolver (`docs/driver-table-proposal.md` 2.3).
+    #[test]
+    fn driver_table_refusals() {
+        let manta = board_file("btt-manta-m8p-v2.0");
+        let err = |b: &Board, unused: &[&str], spi: Option<&str>, m: &str, f| {
+            table(b, unused, spi, m, f).unwrap_err()
+        };
+        for (e, want) in [
+            (err(&manta, &[], None, "M9=tmc2209", H7), "no stepper `M9`"),
+            (
+                err(&skr(), &[], None, "X=tmc2209", G0),
+                "stepper `X` has a soldered driver",
+            ),
+            (
+                err(&manta, &["M2"], None, "M2=tmc2209", H7),
+                "left unused by this image",
+            ),
+            (
+                err(&manta, &[], None, "M2=tmc5160", H7),
+                "on spi-bus `MOT-SPI`, which this image does not open",
+            ),
+            (
+                err(&manta, &[], None, "M3=tmc2209,M1=tmc2209", H7),
+                "board motor order",
+            ),
+            (err(&manta, &[], None, "M1=tmc2209", G0), "STM32H7 only"),
+            (err(&manta, &[], None, "M1=tmc2209", F1), "STM32H7 only"),
+            (err(&skr(), &[], None, "", H7), "STM32G0 only"),
+            (
+                err(&octopus_h723(), &[], Some("SPI1"), "MOTOR0=tmc5160", F1),
+                "not built for the STM32F103",
+            ),
+        ] {
+            assert!(e.contains(want), "{want}: {e}");
+        }
+        // a module in the plain (no SPI bus) socket shape
+        let no_spi = board_edited(
+            "btt-manta-m8p-v2.0",
+            "no-spi",
+            &[(
+                "        spi-bus \"MOT-SPI\"                    // SPI modules: comm-pin is their CS\n        diag \"PF4\"",
+                "        diag \"PF4\"",
+            )],
+        );
+        assert!(err(&no_spi, &[], Some("MOT-SPI"), "M1=tmc5160", H7).contains("names no SPI bus"),);
+        // a socket without a line
+        let no_line = board_edited(
+            "btt-manta-m8p-v2.0",
+            "no-line",
+            &[(
+                "        comm-pin \"PC13\"                      // net M1-CS\n        spi-bus \"MOT-SPI\"                    // SPI modules: comm-pin is their CS\n",
+                "",
+            )],
+        );
+        assert!(err(&no_line, &[], None, "M1=tmc2209", H7).contains("has no line"));
+        // a TMC2209 address above 3 (the option parser refuses it first)
+        let d = manta.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        let m = [kiseki_board::build_options::SocketModule {
+            motor: "M1".into(),
+            kind: kiseki_board::build_options::SocketModuleKind::Tmc2209,
+            address: 4,
+        }];
+        assert!(
+            driver_table(&manta, &mut r, &m, H7)
+                .unwrap_err()
+                .contains("above 3")
+        );
     }
 }
