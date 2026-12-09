@@ -94,6 +94,13 @@ device "main" board="btt-skr-mini-e3-v3.0" {
 | `step-output "timed"` | The experimental timed step output. |
 | `tick-in-ram`, `spare-pins`, `unused-motors`, `hardware-pwm` | See [`fw/README.md`](../../fw/README.md). |
 
+Two things in the rest of the config also shape the image: every motor
+that no stepper uses is left unused (held disabled, reported unavailable;
+`kiseki-device` refuses to move it, so use a board-mode image to try a
+motor out), and the driver modules of socketed steppers (`driver
+"tmc2209"`, `driver "tmc5160"`) are built in. Changing either means a new
+build.
+
 A board built without logging shows a fault only on its status LED and
 over the protocol. To debug such a board with a probe, build with
 `log #true` and move the status LED off the SWD pins with `status-pin`.

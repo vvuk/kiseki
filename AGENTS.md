@@ -283,6 +283,12 @@ cargo build-fw configs/machines/deadender.kdl --device main --print >/dev/null \
   && cargo build-fw configs/machines/deadender.kdl --device eddy --print >/dev/null \
   && cargo build-fw configs/machines/bigfoot.kdl --device main --print >/dev/null \
   && cargo build-fw configs/machines/bigfoot.kdl --device tool --print >/dev/null
+# the driver table's socket modules: from the steppers, or board mode's firmware node
+cargo build-fw configs/printers/trident-manta-ebb36.kdl --device main --print \
+  | grep -q 'socket-modules "M1=tmc2209,M2=tmc2209,M3=tmc2209,M4=tmc2209,M5=tmc2209"' \
+  && cargo build-fw btt-manta-m8p-v2.0 --board --config-node 'spi-bus "d" from="main:MOT-SPI"' \
+     --config-node 'firmware { socket-modules "M5=tmc2209@1" "M2=tmc5160"; }' --print \
+     | grep -q 'socket-modules "M2=tmc5160,M5=tmc2209@1"'
 # the CAN bridge option (no repo config declares a bridge)
 cargo build-fw btt-manta-m8p-v2.0 --board --config-node 'bridge "can" interface="can0"' --print \
   | grep -q 'can-bridge "can"'
@@ -330,10 +336,12 @@ chip family and profile, fmt, fw-support tests:
   && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_I2C_BUS=I2C.3,I2C.4 KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=ADXL345 cargo build-small \
   && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_SPI_BUS=SPI1 cargo build-small \
   && ./check-tick-code.sh target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32 \
+  && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_UNUSED_MOTORS=E cargo build-small \
+  && ./check-tick-code.sh target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32 \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo build-h7 \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 KISEKI_SPI_BUS=SPI1 cargo build-h7 \
-  && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_SPI_BUS=MOT-SPI cargo build-h7 \
+  && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_SPI_BUS=MOT-SPI KISEKI_SOCKET_MODULES=M1=tmc2209,M2=tmc5160 cargo build-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_SPI_BUS=SPI3 cargo build-h7 \
   && KISEKI_BOARD=sovol-zero-main cargo build-h750 \
   && KISEKI_BOARD=sovol-zero-main KISEKI_SPI_BUS=DRV-SPI cargo build-h750 \
@@ -357,7 +365,7 @@ chip family and profile, fmt, fw-support tests:
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo clippy-h7 \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 KISEKI_SPI_BUS=SPI1 cargo clippy-h7 \
-  && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_SPI_BUS=MOT-SPI cargo clippy-h7 \
+  && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_SPI_BUS=MOT-SPI KISEKI_SOCKET_MODULES=M1=tmc2209,M2=tmc5160 cargo clippy-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_SPI_BUS=SPI3 cargo clippy-h7 \
   && KISEKI_BOARD=sovol-zero-main cargo clippy-h750 \
   && KISEKI_BOARD=sovol-zero-main KISEKI_SPI_BUS=DRV-SPI cargo clippy-h750 \

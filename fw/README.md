@@ -265,6 +265,26 @@ in the hwtest beans (`beans list -S hwtest`).
   inactive and STEP/DIR untouched, the device reports it in
   `Capabilities::unavailable_motors`, fw-core refuses every request to it
   (`Unavailable`), and host bring-up refuses a config that uses it.
+  `cargo build-fw <printer.kdl>` leaves every motor no stepper uses unused
+  (user decision 2026-12-08; not in board mode). With every motor unused
+  the image has no step path: `tick-in-ram` then places only SysTick and
+  the segment functions, the image carries `__kiseki_no_motors` for
+  `check-tick-code.sh`, and `KISEKI_STEP_OUTPUT=timed` is refused.
+* Driver table (`docs/driver-table-proposal.md`, slice 1):
+  `KISEKI_SOCKET_MODULES=M1=tmc2209,M3=tmc5160,M5=tmc2209@1` names the
+  register-bus modules in the board's sockets (board motor order, address
+  0 left out; `cargo build-fw` derives it from the steppers' `driver`
+  lines). build.rs resolves the board's soldered drivers and these modules
+  into one entry per motor (`kiseki_fw_support::tables::driver_table`):
+  chip, address and route (`Uart`: the G0's UART driver bus, `Line`: the
+  motor's own line, H7 only, `Spi`: the image's SPI bus, chip select the
+  soldered `cs=` or the socket's comm pin; F1 only on a bit-banged bus),
+  rendered as `board::DRIVER` and `board::DRIVER_ROUTE`. It refuses a
+  module on a motor that is no socket, on a socket without a line, on an
+  unused motor, a `tmc5160` module whose socket's bus is not the image's
+  `KISEKI_SPI_BUS`, and modules out of board order. The firmware does not
+  read the table yet (slice 2): the driver tasks below and
+  `kiseki/driver/attach` still work as before.
 * ENABLE: every driver starts released (pins inactive from init); only
   `kiseki/motor/enable` energises one (fw-core calls
   `StepOutput::set_enabled`). Halt and `StopMotion` faults keep the drivers

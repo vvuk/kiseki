@@ -173,7 +173,11 @@ cargo build-fw btt-ebb36-v1.2 --board \
 
 Board mode produces the same image only if the config's device has nothing
 else that changes the image, such as a `neopixel`, a `firmware { }` node
-or a probe bus. Compare the build hash that `--print` shows for both.
+or a probe bus, a motor no stepper uses (the config's image leaves it
+unused; board mode keeps every motor) or a register-bus driver module in a
+socket (`driver "tmc2209"` or `"tmc5160"` on a socketed stepper). Compare
+the build hash that `--print` shows for both. Toolheads that share an image
+must use the same motors with the same modules.
 
 The flash refuses a wrong board before writing whenever it can read the
 chip's ID first. The exception is a board already waiting in Katapult over

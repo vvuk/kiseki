@@ -124,7 +124,8 @@ what `cargo build-fw` writes, or from the environment variables below.
 | `KISEKI_DEVICE_ID` | a fixed device id instead of one derived from the chip's unique id |
 | `KISEKI_STATUS_PIN` | status LED pin |
 | `KISEKI_SPARE_PINS` | header pins exposed to the host as toggle pins |
-| `KISEKI_UNUSED_MOTORS` | steppers kept as inert slots |
+| `KISEKI_UNUSED_MOTORS` | steppers kept as inert slots. `cargo build-fw` adds every motor no config stepper uses (not in board mode) |
+| `KISEKI_SOCKET_MODULES` | the register-bus modules in board sockets, `<socket>=<kind>[@<address>]` in board motor order (`M1=tmc2209,M3=tmc5160,M5=tmc2209@1`). From the steppers' `driver` modules, or board mode's `firmware { socket-modules }`. With the board file it gives the per-motor driver table, `tables::driver_table`, rendered as `board::DRIVER` and `board::DRIVER_ROUTE`; the firmware does not read them yet ([driver-table-proposal.md](../driver-table-proposal.md), slice 1) |
 | `KISEKI_I2C_BUS` | the I2C bus (the eddy probe's): a board `i2c-bus` name or `<scl>,<sda>`; unset: no bus. `cargo build-fw` derives it from the config's `i2c-bus` declaration; the bus clock and pull-ups are set at run time (was `KISEKI_EDDY_PROBE` until 2026-12-08) |
 | `KISEKI_SPI_BUS` | the SPI bus: any board `spi-bus` name, or `<sck>,<miso>,<mosi>` for the driver bus's wires bit-banged; unset: no bus. From the config's `spi-bus` declaration |
 | `KISEKI_ACCELEROMETER` | the board accelerometer to read (EBB36 `ADXL345`): builds the task; its bus must be in `KISEKI_SPI_BUS`. From the config's `accelerometer` node |

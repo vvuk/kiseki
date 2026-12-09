@@ -53,7 +53,7 @@ device "main" board="btt-skr-mini-e3-v3.0" {
         step-output "burst"            // "burst" | "timed" (EXPERIMENTAL, STM32G0 only)
         status-pin "PB9"               // status LED pin (board without `led`, or to free SWD)
         spare-pins "IO.1" "EXP1.3"     // header pins as host toggle pins 0, 1, ...
-        unused-motors "MOTOR7"         // steppers kept inert
+        unused-motors "MOTOR7"         // steppers kept inert (besides those no stepper uses, always inert)
         hardware-pwm #true             // hardware PWM where a pwm-output names a timer channel (default); #false: all software
         log #true                      // defmt logging over RTT (default: off when the flash after the bootloader offset is 128 KiB or less, on above)
     }
@@ -631,7 +631,9 @@ terms bytes 0 and 1 of `uid_hash`, low byte first, `docs/protocol.md`
 "uid_hash"). The image is built with the prefix and the suffix flag only
 (`device-id "trident-ebb36"`, `device-id-suffix "chip"`), so every device with
 the same prefix, board and other options gets the same image and the same
-build hash; each board appends its own suffix at start (USB serial number and
+build hash (the steppers count among the options: a motor no stepper uses is
+left unused and the socket modules are built in, so two toolheads share an
+image only when their configs use the same motors with the same modules); each board appends its own suffix at start (USB serial number and
 identify alike). The host finds and checks the full id, as for any `id=`.
 Rules, each an error on load with the line: `id=` is required, it must end in
 `-` and four lowercase hex digits, the prefix is a valid id of at most 15
@@ -665,6 +667,51 @@ the key. The other build options come from facts the config already has: the lin
 `eddy-probe`'s bus pins, and a `neopixel` on the
 device (the bus's `speed-khz` and `internal-pull-ups` are not build options: the
 device applies them at run time, user decision 2026-12-02) (see `docs/user/04-building-firmware.md`).
+
+**Steppers and the image** (driver table slice 1,
+[driver-table-proposal.md](driver-table-proposal.md) section 2.2; user decisions
+2026-12-08). Two build options come from the steppers:
+
+* `unused-motors`: every board stepper (motor 0 to 7) that no config stepper
+  uses is left unused in the image (an inert slot: ENABLE held inactive,
+  never stepped, reported unavailable), together with the `firmware` node's
+  own `unused-motors`, in board order. A device without steppers has all its
+  motors unused (its image has no step path; `step-output "timed"` is
+  refused there). Board mode (`cargo build-fw <board> --board`) adds none: a
+  bench image keeps every motor, and `kiseki-device` can drive a motor only
+  in such an image (or one whose config uses it). `unused-motors` naming a
+  motor a stepper uses is an error at that line (both `kiseki-printer check`
+  and `cargo build-fw`). A motor past the eighth (index 8 and up; the device
+  reports availability in an 8-bit mask) that no stepper uses is refused by
+  `cargo build-fw` and the host's expected-hash derivation: give it a stepper
+  or build a board-mode image (no repo board has more than 8 motors).
+* `socket-modules`: the register-bus module of every socket a stepper
+  configures (`driver "tmc2209"` on a socket with a `comm-pin`, `driver
+  "tmc5160"` on a socket with a `comm-pin` and an `spi-bus`), as
+  `<socket>=<kind>[@<address>]` in board motor order (`M1=tmc2209,M3=tmc5160,M5=tmc2209@1`;
+  address 0 is not written). `plain` modules and sockets without a module
+  are not listed. The image's per-motor driver table is built from the board
+  file and this list; `cargo build-fw` refuses what the table cannot hold
+  (a TMC5160 module whose socket's SPI bus the device does not declare, a
+  line on a chip other than the STM32H7), with the source of the option.
+  The firmware does not use the table yet (slice 2); `kiseki/driver/attach`
+  still attaches at bring-up until slice 3.
+
+Both are in the build hash, so a config whose modules or used motors change
+needs a new image (the host's build-hash check says so at bring-up).
+`socket-modules` is never written in a printer config's `firmware` node
+(an error naming the stepper `driver` line instead); board mode, which has
+no steppers, names the modules there:
+
+```sh
+cargo build-fw btt-manta-m8p-v2.0 --board \
+    --config-node 'firmware { socket-modules "M1=tmc2209" "M5=tmc2209@1" }'
+```
+
+Each board-mode entry is checked as a config's module: the name is a board
+socket with a `comm-pin`, a `tmc5160` needs the socket's `spi-bus` (and the
+bus declared, `--config-node 'spi-bus "drivers" from="main:MOT-SPI"'`), a
+TMC2209 address is 0 to 3, each socket once.
 
 ### Z tilt
 

@@ -3,8 +3,9 @@
 title: 'Driver table slice 3: gated from boot, attach removed'
 status: todo
 type: task
+priority: normal
 created_at: 2026-12-09T04:40:46Z
-updated_at: 2026-12-09T04:40:46Z
+updated_at: 2026-12-09T05:13:31Z
 parent: ksk-upb1
 blocked_by:
     - ksk-0dnm
@@ -20,3 +21,6 @@ docs/driver-table-proposal.md sections 3, 5, 6, 7 and slice 3. Safety-critical (
 - [ ] docs: protocol.md, tmc2209.md, config.md, board-definition.md, dev/03, dev/06, user/10
 - [ ] scrap ksk-2g0h (moot)
 Covers ksk-pukh (scrapped 2026-12-08).
+
+
+Note from slice 1 (ksk-2056): derive now leaves every motor no stepper uses unused (unused-motors), but the simulator (kiseki-machine sim.rs) still marks only SimOptions::unused_motors unavailable; build SimResources' table and unavailable mask from the same derived options here.

@@ -4,7 +4,8 @@ Status: **design accepted 2026-12-08**; the user's seven decisions are
 recorded at the end ("Decisions (user, 2026-12-08)") and the constraints
 among them are in [decisions.md](decisions.md). Implementation details
 that are not decisions stay PROPOSED here; the points marked OPEN are
-unresolved. Nothing is built.
+unresolved. Slice 1 is built (section "As built: slice 1" at the end);
+the firmware does not use the table yet.
 
 Direction agreed with the user (2026-12-08):
 
@@ -387,3 +388,92 @@ OPEN (to settle in the build): whether the
 G0 UART + SPI mix gets an image in the check block before a real board
 needs it (no repo board has it; only the fw-support test covers it); the
 `DriverConfig::socket` rename.
+
+## As built: slice 1 (ksk-2056)
+
+- **Option.** `OptionKey::SocketModules` (`socket-modules`,
+  `KISEKI_SOCKET_MODULES`) in `kiseki-board` `build_options.rs`, in the
+  build hash; its parser and printer there too (`SocketModule`,
+  `SocketModuleKind`, `parse_socket_modules`, `render_socket_modules`),
+  used by `kiseki-config`, `cargo build-fw` and build.rs (the simulator in
+  slice 3). The parser refuses `plain`, an unknown kind, a TMC2209 address
+  above 3, any address on a `tmc5160`, a motor listed twice. The hash takes
+  the parsed value re-rendered (`canonical_value`: spaces gone, `@0`
+  dropped; a value that does not parse keeps its list form and is refused
+  by the build); the canonical board order is written by `derive`, and the
+  resolver refuses another order, so a direct build cannot get a second
+  hash for the same modules.
+- **Config.** `FirmwareView` gains `socket_modules` (device, motor index,
+  socket name, kind, address, origin), `motors_used` and `board_mode`. The
+  firmware view reads every stepper's motor and module: a module on a
+  board stepper that is no socket and one motor used by two steppers are
+  refused as in the full load (shared code: `socket_tmc`,
+  `module_without_socket`); only modules Kiseki configures are listed (a
+  TMC2209 on a socket with a line, a TMC5160 on a socket with a line and
+  an SPI bus). `PrinterConfig::firmware_view` fills the same from the full
+  load, so the host's expected hash is the image's. `derive` sets
+  `socket-modules` and `unused-motors`: the firmware node's list joined
+  with every motor no stepper uses (decision 1), board order; board mode
+  adds none. A motor past index 7 that no stepper uses is refused by
+  `derive` (fix round: it cannot be left unused, the availability mask on
+  the wire is 8 bits, and leaving it live would break decision 1; widening
+  the mask is a wire change; no repo board has more than 8 motors). Both
+  loads refuse `firmware { unused-motors }` naming a motor a stepper uses,
+  at that line (`unused_motors_in_use`), so the resolver's "unused motor"
+  refusal is not reachable from a config. `step-output "timed"` on a
+  device whose image drives no motor is refused by `derive` (and build.rs).
+- **No driven motor.** A device whose config uses none of its motors (an
+  EBB36 for heaters, fans and a probe only) gets every motor unused. On
+  the G0 the compiler then drops the step path, so build.rs (fix round)
+  writes memory.x once the motor table is known: with no driven motor
+  `tick-in-ram` places only SysTick and the segment functions, and the
+  image carries the absolute symbol `__kiseki_no_motors`, from which
+  `check-tick-code.sh` picks its list without the step functions. The
+  firmware block builds and checks such an EBB36 image.
+- **Board mode.** `firmware { socket-modules "M1=tmc2209" ... }` is parsed
+  in every config and refused by the loader outside board mode (the error
+  names the stepper `driver` line). In board mode each entry is checked
+  against the board (a socket with a `comm-pin`, the socket's `spi-bus` for
+  a `tmc5160`, each socket once); entries may be given in any order and
+  `@0` is dropped.
+- **Resolver.** `kiseki_fw_support::tables::driver_table(board, res,
+  modules, family)` sets `Motor::driver: Option<DriverEntry>` (`kind`:
+  `kiseki_proto::DriverKind`, `address`, `route`), run after
+  `park_motors`, `select_driver_spi` and `driver_spi`; `Route` is
+  `kiseki_fw_support::driver_route::Route` (no_std, `#[repr(u8)]`,
+  `None`/`Uart`/`Line`/`Spi`). Refusals as section 2.3, with F1 following
+  ksk-nadl: an `Spi` entry is refused on the F1's hardware SPI and
+  allowed on a bit-banged bus. `driver_table_render` gives `board::DRIVER`
+  and `board::DRIVER_ROUTE` (`#[allow(dead_code)]`); build.rs emits them
+  for every STM32 image. `cargo build-fw`'s `check_stm32` runs the same
+  resolver, with the derived unused motors and the build script's SPI bus
+  selection, so its refusals carry the option's source.
+- **Not in this slice** (smaller option taken): the pin macros
+  `driver_lines!`, `driver_cs!` and `idle_comm_pins!` are not rendered yet
+  (nothing would expand them; slice 2 and 2b add them with their users);
+  the old per-motor fields and constants (`DRIVER_ADDRESS`, `DRIVER_SPI`,
+  `SOCKET_SPI`, `SOCKET_LINE*`) stay until slice 2 reads the table; the
+  "one driver task" refusals stay in build.rs until slice 2; the simulator
+  does not mark the derived unused motors unavailable (slice 3 builds its
+  table from the same option).
+- **Hashes.** Of the repo's configs only the Trident's Manta
+  (`trident-manta-ebb36.kdl` and `machines/bigfoot.kdl`, device `main`)
+  changes its build hash (`unused-motors "M6,M7,M8"`, `socket-modules
+  "M1=tmc2209,...,M5=tmc2209"`: now `0x80f00419b2a8e299`); the SKR, EBB36
+  and Eddy USB images keep theirs (every motor used, no socket). Any
+  config with a device whose motors are not all used gets a new hash, as
+  does any config whose `unused-motors` were not written in board order
+  (now rendered in board order).
+- **Tests.** `kiseki-board` `tests_build` (parse, print, refusals, hash);
+  `kiseki-config` `tests/firmware.rs` (the Trident's derivation and the
+  full load's agreeing, module kinds and the unused-motor union, the
+  view's refusals, the printer-config refusal, board mode and its
+  refusals, `unused-motors` naming a used motor in both loads, a ninth
+  unused motor, timed output without a motor); `kiseki-machine`
+  `tests/identity.rs` (two chip-suffixed toolheads, the second using no
+  motor: options equal but `unused-motors`); `kiseki-fwbuild` `tests/tool.rs` and `tests/printer.rs`
+  (options, board-mode equivalence of the Trident's Manta, resolver
+  refusals through `cargo build-fw`); `kiseki-fw-support` `tables` (SKR,
+  EBB36, Manta and Octopus modules, Sovol main, a G0 board with a UART bus
+  and a soldered TMC5160, every refusal, rendered constants pinned).
+

@@ -230,6 +230,14 @@ run on hardware.
 
 ## In progress
 
+* **Driver table** (`docs/driver-table-proposal.md`). Slice 1 is built:
+  the `socket-modules` build option from the steppers' socket modules
+  (board mode: `firmware { socket-modules }`), motors no stepper uses left
+  unused in the image, and the per-motor table resolved and rendered by
+  build.rs (`board::DRIVER`, `board::DRIVER_ROUTE`), not yet read by the
+  firmware; `kiseki/driver/attach` still works as before. The Trident's
+  Manta image has a new build hash (its parked M6..M8 are hardware test
+  346, not run). Slices 2, 2b, 3 and 4 are open.
 * **Precisely timed step output.** The design is
   `docs/step-timing-proposal.md`. On the STM32G0 it is an experimental
   build option ([chapter 6](06-step-output-and-drivers.md)) that has been
