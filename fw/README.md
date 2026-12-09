@@ -423,6 +423,7 @@ KISEKI_BOARD=sovol-zero-main cargo build-h750                      # Sovol Zero 
 KISEKI_BOARD=sovol-zero-main KISEKI_SPI_BUS=DRV-SPI cargo build-h750   # the same with X/Y on the bit-banged SPI beside the Z line
 KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7   # Manta with the CAN bridge
 KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1   # Sovol Zero toolhead, CAN (STM32F103)
+KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_SPI_BUS=SPI2 cargo build-f1   # the same with its hardware SPI2 opened (ksk-nadl)
 cargo clippy --release && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo clippy-h7 \
@@ -2080,7 +2081,25 @@ KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1
   = 010, `chip::release_jtag_pins`, before the safe levels are written,
   and embassy's `Config::swj = SwdOnly` so its init keeps it): PA15, PB3
   and PB4 are ordinary GPIO; build.rs refuses anything on PA13/PA14
-  (`kiseki_fw_support::tables::f1_swd_pin_users`).
+  (`kiseki_fw_support::tables::f1_swd_pin_users`), the pins a `spi-bus`
+  or `i2c-bus` option names included (`f1_swd_bus_pins`; `cargo build-fw`
+  runs the same check with the config's file and line).
+* **SPI** (ksk-nadl). A hardware SPI bus is checked against the F1's own
+  pin table (`kiseki_fw_support::tables::STM32F103_SPI`, RM0008 Rev 21
+  Table 56 p. 181 and DS5792 Rev 13 Table 5): SPI1 on PA5/PA6/PA7 or, with
+  the AFIO remap, PB3/PB4/PB5; SPI2 on PB13/PB14/PB15; SPI3 on PB3/PB4/PB5
+  (no remap on an F103). A bus mixing the two SPI1 sets is refused.
+  embassy-stm32 writes the remap when it takes the pins (its F1 pin traits
+  carry it as a type parameter, `spi_open.rs`). The board file has SPI2
+  (the LIS2DW's bus); a printer config that declares it
+  (`spi-bus "accel" from="tool:SPI2"`) only opens it (no sensor driver
+  yet, ksk-iwoq). SPI drivers (TMC5160, socket modules) on a hardware SPI
+  bus are refused on the F1 (no F1 board has them; their SPI1 and
+  SPI2/SPI3 run from different bus clocks); a `gpio` bus builds.
+
+  ```sh
+  KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_SPI_BUS=SPI2 cargo build-f1
+  ```
 * **Device tick.** The F103 has no 32-bit timer: TIM2 counts the low 16
   bits at 8 MHz, TIM3 the high 16 bits, clocked by TIM2's update through
   its internal trigger ITR1 (RM0008 Rev 21, section 15.3.15, p. 398; Table

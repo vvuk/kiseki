@@ -743,6 +743,17 @@ fn main() {
                 users.join(", ")
             ));
         }
+        // The bench pin options, whether or not the board declares `swd`.
+        for key in [
+            OptionKey::TestPwmOutputs,
+            OptionKey::TestNeopixel,
+            OptionKey::StepMirror,
+        ] {
+            if let Some(spec) = opt(key) {
+                kiseki_fw_support::tables::f1_swd_option_pins(key.env_name(), &spec)
+                    .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
+            }
+        }
     }
     // A motor pin on an SWD pin (Octopus: MOTOR7's DIR on SWCLK PA14)
     // takes SWD away once the motor table is set up.
@@ -851,6 +862,24 @@ fn main() {
     // 2026-12-08). Marks its pins' input slots unavailable, so it goes
     // before render.
     let i2c_spec = opt(OptionKey::I2cBus);
+    // F1: no bus option may name the SWD pins (by board bus or as pins),
+    // checked before the bus kinds the F1 does not build are refused, so
+    // the reason a user meets first is the one that stays.
+    if family == Family::F1 {
+        for (kind, key) in [
+            ("spi-bus", OptionKey::SpiBus),
+            ("i2c-bus", OptionKey::I2cBus),
+        ] {
+            let spec = opt(key);
+            let pins = kiseki_fw_support::tables::bus_option_pins(&board, kind, spec.as_deref())
+                .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
+            kiseki_fw_support::tables::f1_swd_bus_pins(
+                &format!("{kind} `{}`", spec.as_deref().unwrap_or_default()),
+                &pins,
+            )
+            .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
+        }
+    }
     if i2c_spec.as_deref().is_some_and(|v| v.trim() != "off") && family != Family::G0 {
         fail(format!(
             "KISEKI_I2C_BUS: the I2C bus (the eddy probe's) is built for the STM32G0 only so far (I2C/DMA on {}: bean ksk-19g5)",
@@ -1100,7 +1129,7 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(driver_spi)");
     println!("cargo::rustc-check-cfg=cfg(driver_spi_board)");
     println!("cargo::rustc-check-cfg=cfg(driver_spi_hw)");
-    kiseki_fw_support::tables::driver_spi(&mut res, family == Family::G0)
+    kiseki_fw_support::tables::driver_spi(&mut res, family)
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
     if res.driver_spi.is_some() {
         let soldered = res.motors.iter().any(|m| m.spi_cs.is_some() && !m.unused);
@@ -1113,6 +1142,18 @@ fn main() {
         if soldered && res.driver_bus.is_some() {
             fail(format!(
                 "board {}: soldered SPI drivers beside a UART driver bus: one driver task is supported so far",
+                board.id
+            ));
+        }
+        // F1: the drivers' task is not built on a hardware SPI there (its
+        // SPI1 and SPI2/SPI3 run from different bus clocks; no F1 board has
+        // SPI drivers); the bit-banged bus is.
+        if (soldered || socket_spi)
+            && family == Family::F1
+            && res.driver_spi.as_ref().is_some_and(|b| b.periph.is_some())
+        {
+            fail(format!(
+                "board {}: SPI drivers on a hardware SPI bus are not built for the STM32F103 (only a declared bus that nothing drives is opened there); write the bus `gpio sck= miso= mosi=` (bit-banged)",
                 board.id
             ));
         }
@@ -1134,7 +1175,7 @@ fn main() {
         &mut res,
         opt(OptionKey::SpiBus).as_deref(),
         has_accel,
-        family == Family::G0,
+        family,
     )
     .unwrap_or_else(|e| fail(format!("KISEKI_SPI_BUS: board {}: {e}", board.id)))
     {

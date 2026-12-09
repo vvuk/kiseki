@@ -13,12 +13,35 @@ use embassy_stm32::gpio::{Input, Level, Output, Pin, Pull, Speed};
 use embassy_stm32::spi::{self, MisoPin, MosiPin, SckPin, Spi};
 
 /// The peripheral on its pins, embassy's default settings (mode 0, 1 MHz).
+#[cfg(not(chip_family = "f1"))]
 #[allow(dead_code)] // one of the two per image
 pub fn hardware<T: spi::Instance>(
     p: Peri<'static, T>,
     sck: Peri<'static, impl SckPin<T>>,
     miso: Peri<'static, impl MisoPin<T>>,
     mosi: Peri<'static, impl MosiPin<T>>,
+) {
+    core::mem::forget(Spi::new_blocking(
+        p,
+        sck,
+        mosi,
+        miso,
+        spi::Config::default(),
+    ));
+}
+
+/// [`hardware`] on the STM32F103: embassy-stm32's F1 pin traits carry the
+/// AFIO remap as a second type parameter `A`, one for all three pins, so a
+/// set that mixes remap settings does not compile (build.rs refuses it
+/// first, `kiseki_fw_support::tables::STM32F103_SPI`). The driver writes
+/// the remap (SPI1_REMAP) when it takes the pins.
+#[cfg(chip_family = "f1")]
+#[allow(dead_code)] // one of the two per image
+pub fn hardware<T: spi::Instance, A>(
+    p: Peri<'static, T>,
+    sck: Peri<'static, impl SckPin<T, A>>,
+    miso: Peri<'static, impl MisoPin<T, A>>,
+    mosi: Peri<'static, impl MosiPin<T, A>>,
 ) {
     core::mem::forget(Spi::new_blocking(
         p,

@@ -17,7 +17,8 @@
 //   * Katapult bootloader of 8 KiB, application at 0x0800_2000, flashed
 //     over CAN.
 //   * Later (separate beans): an LDC1612 eddy probe on I2C2 and a LIS2DW
-//     accelerometer on SPI2 (PB12..PB15).
+//     accelerometer on SPI2 (PB12..PB15). The bus itself is below (ksk-nadl);
+//     the sensor is not (ksk-iwoq).
 
 format-version 1
 
@@ -51,4 +52,14 @@ link "can" {
     // bxCAN with the AFIO remap to PB8/PB9 (CAN_REMAP = 10; RM0008 Rev 21,
     // section 9.3.3, p. 176). Transceiver and termination not known.
     can "CAN" rx="PB8" tx="PB9"
+}
+
+// SPI2, the LIS2DW accelerometer's bus (stock setup: SPI2 on PB12..PB15).
+// On the F103 SPI2 has one pin set, no remap: SCK PB13, MISO PB14, MOSI
+// PB15 (PB12 is its NSS, the sensor's chip select; DS5792 Rev 13, Table 5,
+// pp. 33-34). The accelerometer itself is not described yet (ksk-iwoq);
+// a printer config may declare the bus (`spi-bus ... from="tool:SPI2"`),
+// which only opens it.
+spi-bus "SPI2" {
+    spi "SPI2" sck="PB13" miso="PB14" mosi="PB15"
 }

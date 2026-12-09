@@ -337,6 +337,25 @@ fn the_spi_bus_is_built_only_when_declared() {
     assert_eq!(opt(&p, OptionKey::SpiBus), Some("MOT-SPI"));
 }
 
+/// ksk-nadl: the Sovol Zero toolhead (STM32F103) opens its board SPI2 when
+/// a config declares it, checked against the F1's own pin table.
+#[test]
+fn the_f1_toolhead_opens_a_declared_spi_bus() {
+    let v: Vec<String> = [
+        "sovol-zero-toolhead",
+        "--board",
+        "--config-node",
+        "firmware { status-pin \"PC13\"; }",
+        "--config-node",
+        "spi-bus \"accel\" from=\"main:SPI2\"",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let p = plan::plan(&args::parse(&v).unwrap(), &at()).unwrap();
+    assert_eq!(opt(&p, OptionKey::SpiBus), Some("SPI2"));
+}
+
 fn text_has(p: &Plan, s: &str) -> bool {
     p.options_text.contains(s)
 }

@@ -155,6 +155,25 @@ pub fn check_stm32(d: &DeviceConfig, derived: &Derived) -> Result<(), String> {
         |from: &str, e: String| format!("device `{}`: {from}: board {}: {e}", d.name, d.board.id);
     let spi = get(OptionKey::SpiBus);
     let spec = spi.map(|(_, v, _)| v.as_str());
+    // The firmware's chip family (an STM32 here: the RP2040 returned above).
+    let Some(fam) = kiseki_fw_support::chip::Family::of_chip(&d.board.mcu.chip) else {
+        return Ok(());
+    };
+    // F1: no bus on the SWD pins (the build script's check, with the
+    // config's file and line).
+    if fam == kiseki_fw_support::chip::Family::F1 {
+        for (kind, key) in [
+            ("spi-bus", OptionKey::SpiBus),
+            ("i2c-bus", OptionKey::I2cBus),
+        ] {
+            if let Some((_, v, from)) = get(key) {
+                let pins =
+                    tables::bus_option_pins(&d.board, kind, Some(v)).map_err(|e| err(from, e))?;
+                tables::f1_swd_bus_pins(&format!("{kind} `{v}`"), &pins)
+                    .map_err(|e| err(from, e))?;
+            }
+        }
+    }
     let accel = match get(OptionKey::Accelerometer) {
         Some((_, a, from)) => tables::spi_bus_accelerometer(&d.board, &res, spec, Some(a))
             .map_err(|e| err(from, e))?,
@@ -175,9 +194,9 @@ pub fn check_stm32(d: &DeviceConfig, derived: &Derived) -> Result<(), String> {
     }
     if let Some((_, _, from)) = spi {
         if accel.is_none() {
-            tables::driver_spi(&mut res, g0).map_err(|e| err(from, e))?;
+            tables::driver_spi(&mut res, fam).map_err(|e| err(from, e))?;
         }
-        tables::spi_bus_open(&d.board, &mut res, spec, accel.is_some(), g0)
+        tables::spi_bus_open(&d.board, &mut res, spec, accel.is_some(), fam)
             .map_err(|e| err(from, e))?;
     }
     Ok(())

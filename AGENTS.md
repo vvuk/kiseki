@@ -292,6 +292,9 @@ cargo build-fw btt-ebb36-v1.2 --board --config-node 'spi-bus "accel" from="main:
   | grep -q 'accelerometer "ADXL345"' \
   && ! cargo build-fw btt-ebb36-v1.2 --board --config-node 'spi-bus "accel" from="main:SPI2"' --print \
      | grep -q 'accelerometer "'
+# the F1's hardware SPI bus (ksk-nadl): the toolhead's SPI2, opened when declared
+cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { status-pin "PC13"; }' \
+    --config-node 'spi-bus "accel" from="main:SPI2"' --print | grep -q 'spi-bus "SPI2"'
 # the I2C bus: only from an `i2c-bus` declaration (board mode declares the board probe's)
 ! cargo build-fw configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board --print | grep -q 'i2c-bus' \
   && cargo build-fw btt-eddy-usb --board --print | grep -q 'i2c-bus "LDC-I2C"'
@@ -329,6 +332,7 @@ chip family and profile, fmt, fw-support tests:
   && KISEKI_BOARD=sovol-zero-main KISEKI_SPI_BUS=DRV-SPI cargo build-h750 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7 \
   && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1 \
+  && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_SPI_BUS=SPI2 cargo build-f1 \
   && ./check-tick-code.sh target/thumbv7m-none-eabi/release/kiseki-fw-stm32 \
   && KISEKI_STEP_OUTPUT=timed KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream \
   && KISEKI_STEP_OUTPUT=timed cargo clippy --release \
@@ -346,6 +350,7 @@ chip family and profile, fmt, fw-support tests:
   && KISEKI_BOARD=sovol-zero-main KISEKI_SPI_BUS=DRV-SPI cargo clippy-h750 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo clippy-h7 \
   && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo clippy-f1 \
+  && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_SPI_BUS=SPI2 cargo clippy-f1 \
   && KISEKI_I2C_BUS=LDC-I2C cargo build-rp && (cd .. && cargo run -q -p kiseki-uf2 -- \
        fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp fw/target/kiseki-eddy-usb.uf2) \
   && KISEKI_I2C_BUS=LDC-I2C cargo clippy-rp && cargo clippy-rp \
