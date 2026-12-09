@@ -110,7 +110,9 @@ merged into the one `device "main"` node before load.
   `eddy-probe "eddy" from="eddy:LDC" { offset ... }` give the same options
   text and hash. The "generic-board image" (empty option set) is now only a
   direct `fw/` build with no `KISEKI_*`; the host refusal keeps naming it,
-  reworded "a direct `fw/` build with no options".
+  reworded "a direct `fw/` build with no options". (Superseded 2026-12-08:
+  direct `fw/` builds go away, see `docs/fw-test-configs-proposal.md`
+  section 15.)
 * **Consequence**: the generated config sets explicit values where a printer
   config does: `eddy-probe off` on a G0 without a probe, `neopixel off`
   without a `neopixel`, the link, the CAN bit rate. A plain

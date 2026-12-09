@@ -325,7 +325,27 @@ history at revision `d90c92ab`.
   in-memory printer config with `--config-node`. The options are folded
   into the build hash and the host refuses an image built with others. The
   direct `fw/` builds with `KISEKI_*` variables stay as the development
-  path (user, 2026-12-01 and 2026-12-02).
+  path (user, 2026-12-01 and 2026-12-02; that last sentence is superseded
+  by the next bullet, 2026-12-08).
+- Every firmware image is built through `cargo build-fw`; the individual
+  `KISEKI_*` build variables are removed and refused naming `cargo
+  build-fw` (`KISEKI_BUILD_OPTIONS` stays as the tool-to-`build.rs`
+  transport). No hidden defaults: no default board in the build scripts,
+  no default chip feature, no per-chip cargo aliases; a bare `cargo build`
+  in `fw/` fails naming `cargo build-fw`. Check and test images are test
+  config files, `fw/test-configs/<name>.kdl` (normal set) and
+  `fw/test-configs/full/<name>.kdl` (full set): a `test-build` header node
+  first (`board=` or `config=`/`device=`; children `clippy` (opt-in per
+  file), `tick-code`, `features`, `set`) and then ordinary config nodes;
+  `cargo build-fw <file>` builds that one image and `--print` names its
+  checks; the tool never loops and never runs the tick check;
+  `scripts/check-fw.sh [full] [--out DIR] [NAME...]` loops, and keeps
+  images only with `--out`. The fixture boards live in
+  `fw/test-configs/boards/`, named by a path relative to the test config.
+  A checked-in `fw/rust-analyzer.toml` names one test config. `cargo
+  build-fw --run` replaces the `run-*` aliases with the flash path's safety
+  posture where it applies (user, 2026-12-08). Design:
+  `docs/fw-test-configs-proposal.md`.
 - An SPI or I2C bus is opened by device firmware (clocked, configured,
   its pins taken) only when the printer config declares it: a top-level
   `spi-bus` / `i2c-bus` node, either a board bus by `from=` or pins. Each

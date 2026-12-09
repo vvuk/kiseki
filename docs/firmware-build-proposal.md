@@ -680,6 +680,11 @@ Unmeasured: none relevant.
 
 ## Decisions (the user's answers, 2026-12-01)
 
+> Decisions 4 (a) and 7 (a) below (keep the direct `fw/` builds with
+> `KISEKI_*` variables) are superseded by the user decision of 2026-12-08:
+> every image through `cargo build-fw`, test config files for the checks.
+> See `docs/fw-test-configs-proposal.md`.
+
 All eight recommendations were accepted: each "Recommend" below is the
 decision, and they are DECIDED in `docs/decisions.md`.
 
