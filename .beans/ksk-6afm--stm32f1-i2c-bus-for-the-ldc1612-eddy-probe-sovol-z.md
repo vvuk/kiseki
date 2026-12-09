@@ -5,7 +5,7 @@ status: todo
 type: feature
 priority: normal
 created_at: 2026-12-08T21:16:16Z
-updated_at: 2026-12-09T07:15:29Z
+updated_at: 2026-12-09T16:46:56Z
 blocked_by:
     - ksk-1r0z
     - ksk-fxtx
@@ -25,4 +25,22 @@ one of the two needs another plan: I2C without DMA (interrupt-driven or
 blocking reads in the task), sharing the channels between the two tasks,
 or images with one sensor each. Decide before building.
 
-- [ ] Todo (review ksk-iwoq): lifting the F1 I2C refusal must add a named build-time refusal (or a sharing scheme) for DMA1 channels 4/5 against the F1 accelerometer on SPI2, so the two cannot both be built silently.
+- [ ] Todo (review ksk-iwoq): lifting the F1 I2C refusal must add the sharing scheme below (or else a named build-time refusal) for DMA1 channels 4/5 against the F1 accelerometer on SPI2, so the two cannot both be built silently.
+
+
+## DMA1 channels 4/5 shared with the accelerometer (decided 2026-12-09)
+
+Options considered: (a) one of the two buses without DMA (I2C on
+interrupts or blocking reads, or the accelerometer's SPI without DMA);
+(b) share DMA1 channels 4 and 5 between the eddy probe's I2C2 and the
+accelerometer's SPI2; (c) images with one sensor each.
+
+**Decided (user, 2026-12-09): (b), one sensor active at a time.** Both
+sensors are built into the toolhead image. The handover is simple: when a
+sensor is activated (an eddy probe stream or probing session starts, an
+accelerometer stream starts), its task checks that the DMA channels are
+free; if the other sensor holds them, the activation fails with a fault
+(an error reply naming the busy sensor), nothing waits or preempts. A
+sensor releases the channels when it stops. No scheduling or arbitration
+beyond that. The review todo above becomes: the build accepts both on
+the F1 only with this sharing in place.
