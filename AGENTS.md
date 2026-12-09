@@ -317,6 +317,7 @@ chip family and profile, fmt, fw-support tests:
   && KISEKI_BOARD=btt-octopus-v1.1-h723 KISEKI_SPI_BUS=SPI1 cargo build-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_SPI_BUS=MOT-SPI cargo build-h7 \
   && KISEKI_BOARD=sovol-zero-main cargo build-h750 \
+  && KISEKI_BOARD=sovol-zero-main KISEKI_SPI_BUS=DRV-SPI cargo build-h750 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7 \
   && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1 \
   && ./check-tick-code.sh target/thumbv7m-none-eabi/release/kiseki-fw-stm32 \
@@ -331,6 +332,7 @@ chip family and profile, fmt, fw-support tests:
   && KISEKI_BOARD=btt-octopus-v1.1-h723 KISEKI_SPI_BUS=SPI1 cargo clippy-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_SPI_BUS=MOT-SPI cargo clippy-h7 \
   && KISEKI_BOARD=sovol-zero-main cargo clippy-h750 \
+  && KISEKI_BOARD=sovol-zero-main KISEKI_SPI_BUS=DRV-SPI cargo clippy-h750 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo clippy-h7 \
   && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo clippy-f1 \
   && cargo build-rp && (cd .. && cargo run -q -p kiseki-uf2 -- \

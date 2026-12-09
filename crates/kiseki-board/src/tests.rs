@@ -1037,6 +1037,64 @@ fn socket_comm_pin_rules() {
     assert!(!serde_json::to_string(&skr).unwrap().contains("comm_pin"));
 }
 
+/// A soldered TMC2209 on its own line (ksk-on50): `comm-pin "<pin>"
+/// address=`, the address and sense resistor board facts.
+#[test]
+fn soldered_tmc2209_line_rules() {
+    let drv = |body: &str| {
+        MINI.replace(
+            "driver \"tmc2209\" {\n        uart-bus \"TMC\" address=0\n        sense-ohm 0.11\n",
+            &format!("driver {body}\n"),
+        )
+    };
+    let b = load_text(&drv(
+        "\"tmc2209\" {\ncomm-pin \"PA3\" address=3\nsense-ohm 0.150",
+    ))
+    .unwrap();
+    let ResourceKind::Stepper(s) = &b.resources.iter().find(|r| r.name == "X").unwrap().kind else {
+        panic!()
+    };
+    let d = s.driver.as_ref().unwrap();
+    assert_eq!(
+        (
+            d.kind,
+            d.comm_pin.as_ref().map(|p| p.as_str()),
+            d.comm_address,
+            d.sense_ohm
+        ),
+        (DriverKind::Tmc2209, Some("PA3"), Some(3), Some(0.150))
+    );
+    assert_eq!(b.lookup("X.comm").unwrap().pin().unwrap().as_str(), "PA3");
+    for (body, msg) in [
+        (
+            "\"tmc2209\" {\ncomm-pin \"PA3\"\nsense-ohm 0.15",
+            "needs its UART address",
+        ),
+        (
+            "\"tmc2209\" {\ncomm-pin \"PA3\" address=4\nsense-ohm 0.15",
+            "0..3",
+        ),
+        (
+            "\"socket\" {\ncomm-pin \"PA3\" address=1",
+            "takes no `address=`",
+        ),
+        (
+            "\"tmc2209\" {\ncomm-pin \"PA3\" address=1\nuart-bus \"TMC\" address=0",
+            "not both",
+        ),
+    ] {
+        let e = errors(&drv(body));
+        assert!(has(&e, msg), "{body}: {e:?}");
+    }
+    // Older boards keep their hash: an absent address is not serialized.
+    let skr = Board::load(boards_dir().join("btt-skr-mini-e3-v3.0.board.kdl")).unwrap();
+    assert!(
+        !serde_json::to_string(&skr)
+            .unwrap()
+            .contains("comm_address")
+    );
+}
+
 /// SPI drivers (ksk-fu66, ksk-4jik): a bit-banged `gpio` spi-bus, a
 /// soldered TMC5160 with its chip select, a socket's SPI bus, and the
 /// refusals.

@@ -36,10 +36,12 @@
 //! The configured flag is refused while the motor is enabled or moving.
 //! Motors without a register bus are not gated.
 //!
-//! Socket lines: a motor whose board socket has a dedicated single-wire
-//! line ([`StepOutput::comm_line`]) has no bus until the host attaches a
-//! module (`kiseki/driver/attach`, the module kind is a printer-config
-//! fact); from then on it is gated exactly like a board driver, and its
+//! Socket lines: a motor with a dedicated single-wire line
+//! ([`StepOutput::comm_line`]: a board socket, or a soldered TMC2209 on its
+//! own line) has no bus until the host attaches the driver
+//! (`kiseki/driver/attach`; a socket's module kind is a printer-config
+//! fact, a soldered driver's kind and address are board facts), so until
+//! then it is not gated; from then on it is gated exactly like a board driver, and its
 //! jobs carry [`DriverJob::socket`]. The board code times the line with
 //! timer-paced DMA and masks no interrupts for it, so a socket job follows
 //! the board-bus rules alone (reads at any time, writes as on the board

@@ -329,6 +329,14 @@ stepper keys as a soldered TMC2209 (`run-current` required, `max-current`,
 the board file. It names its declared SPI bus with `driver bus="<spi-bus>"`
 (a `driver` node without a kind: the board says which chip it is).
 
+A soldered TMC2209 on its own line (board `driver "tmc2209" { comm-pin
+"PA6" address=3; sense-ohm 0.150 }`: the Sovol Zero main board's Z) is
+configured like one on a `uart-bus`: no `driver` line in the printer
+config (address and sense resistor are the board's; a module line there
+is an error), `run-current` required, the same other keys. Bring-up
+attaches it over its line with the board's address, then sets it up; the
+line's pin is claimed.
+
 A `tmc2209` module on a socket with a `comm-pin` is configured over that
 line (PROPOSED 2026-11-28): bring-up attaches it (`kiseki/driver/attach`),
 then sets it up and verifies it like a soldered TMC2209. `run-current` is

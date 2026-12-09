@@ -97,8 +97,8 @@ All three are active at once; whichever arrives first wins and the rest are igno
 | **CAN broadcast, received directly** | motor device is on the same CAN bus as the sensor device, **including a mainboard acting as the USB-CAN bridge** (the bridge's part is not built: blt-q5qq, ksk-zpqc; see below) | about 0.15 to 0.4 ms: wait for a frame already on the wire, send ours, act within one motion tick |
 | **Through the host** | always (decided: halts go through the host) | about 1 to 3 ms typical, with no hard upper bound, since it crosses Linux |
 
-On an STM32H723 image with driver socket lines (Octopus V1.1 H723, Manta
-M8P V2.0), a socket transaction holds the device's thread mode for its
+On an STM32H7 image with driver socket lines (Octopus V1.1 H723, Manta
+M8P V2.0, the Sovol Zero main board's Z line), a socket transaction holds the device's thread mode for its
 transmit phase: up to 0.46 ms for a register read, 0.81 ms for a write
 ([tmc2209.md](tmc2209.md) "Socket lines"). The motion tick that stops the
 motors is never held, so the local path is unaffected. But a stop the

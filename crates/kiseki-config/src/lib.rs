@@ -705,8 +705,10 @@ pub struct DriverConfig {
     pub address: u8,
     /// Sense resistor (board file, or the socket module's), ohms.
     pub sense_ohm: f64,
-    /// `Some(socket)`: a module in that board socket, configured over the
-    /// socket's dedicated line after `kiseki/driver/attach`.
+    /// `Some(stepper)`: on that board stepper's dedicated line, configured
+    /// after `kiseki/driver/attach`: a module in a socket (the
+    /// [`StepperConfig::module`] is then `Some`), or a soldered TMC2209 on
+    /// its own `comm-pin` line (address and sense resistor from the board).
     pub socket: Option<String>,
     /// RMS run current, A.
     pub run_current: f64,
@@ -2839,6 +2841,26 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                     continue;
                 };
                 Some((ModuleKind::Tmc2209, u.address, sense, None))
+            }
+            // A soldered TMC2209 on its own line: address and sense
+            // resistor from the board, attached over the line like a
+            // socket module.
+            Some(d) if d.kind == DriverKind::Tmc2209 && d.comm_pin.is_some() => {
+                let (Some(p), Some(address), Some(sense)) =
+                    (&d.comm_pin, d.comm_address, d.sense_ohm)
+                else {
+                    e.at(
+                        &s.origin,
+                        format!(
+                            "board stepper `{}` has a TMC2209 on its own line but no `sense-ohm`",
+                            res.name
+                        ),
+                        None,
+                    );
+                    continue;
+                };
+                claim(&mut e, &mref.origin, di, p.as_str(), user.clone());
+                Some((ModuleKind::Tmc2209, address, sense, Some(res.name.clone())))
             }
             Some(d) if d.kind == DriverKind::Tmc5160 && d.spi.is_some() => {
                 let Some(sense) = d.sense_ohm else {

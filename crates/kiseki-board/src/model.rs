@@ -406,6 +406,12 @@ pub struct Driver {
     /// bus. Left out of the hash when absent, so older boards keep theirs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comm_pin: Option<Pin>,
+    /// UART address of a soldered TMC2209 on its dedicated line
+    /// (`comm-pin "<pin>" address=`): set by the board's MS1/MS2 wiring.
+    /// `None` under a socket (the module's, in the printer config). Left
+    /// out of the hash when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comm_address: Option<u8>,
     /// SPI bus (`spi-bus "<bus>" cs=`): a soldered SPI driver's bus and
     /// chip select, or a socket's SPI bus for SPI modules (no `cs=`: the
     /// socket's `comm-pin` is the module's chip select). Left out of the

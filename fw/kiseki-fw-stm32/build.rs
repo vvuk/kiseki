@@ -1092,10 +1092,11 @@ fn main() {
             .motors
             .iter()
             .any(|m| m.socket_spi && m.comm_pin.is_some() && !m.unused);
-        if soldered && (res.driver_bus.is_some() || res.motors.iter().any(|m| m.comm_pin.is_some()))
-        {
+        // Beside socket lines, the socket task also runs the soldered SPI
+        // drivers' jobs (socket_bus.rs): still one driver task.
+        if soldered && res.driver_bus.is_some() {
             fail(format!(
-                "board {}: soldered SPI drivers beside a UART driver bus or socket lines: one driver task is supported so far",
+                "board {}: soldered SPI drivers beside a UART driver bus: one driver task is supported so far",
                 board.id
             ));
         }

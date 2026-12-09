@@ -1,12 +1,12 @@
 // NOT A REAL BOARD. SIMULATOR-ONLY MODEL of the main board of a fast CoreXY
 // (configs/sim/sovol-zero-sim.kdl): X and Y on TMC5160s on a bit-banged SPI bus
-// (as the real board has them; the pins are not), Z on a TMC2209, a bed
-// heater, a bed thermistor and a USB link. The pins are placeholders chosen
-// only to be distinct (and valid for the stand-in chip); this is NOT the real
-// board's pinout. The real main MCU is an STM32H750, which the firmware does
-// not support (hardware unsupported, nothing here has run on hardware); the
-// chip below is the supported STM32H723 (same core, 550 MHz class) as a
-// stand-in so that the file loads. What the simulator models for it is NOT
+// (as the real board has them; the pins are not), Z on a TMC2209 on its own
+// single-wire line (as the real board has it), a bed heater, a bed thermistor
+// and a USB link. The pins are placeholders chosen only to be distinct (and
+// valid for the stand-in chip); this is NOT the real board's pinout (that is
+// configs/boards/sovol-zero-main.board.kdl). The real main MCU is an
+// STM32H750 (nothing here has run on hardware); the chip below is the
+// STM32H723 (same core) as a stand-in. What the simulator models for it is NOT
 // set here but by the simulator: a 20 kHz motion tick (500 ticks of its
 // 10 MHz clock) and a step limit per motor per tick: the firmware's own for
 // this file (kiseki_sim::firmware_step_limit: H723, STEP pins on one port:
@@ -31,11 +31,6 @@ link "usb" {
     usb dp="PA12" dm="PA11"
 }
 
-uart-bus "TMC1" {
-    uart "USART3" tx="PD8" rx="PD9"
-    mode "single-wire-resistor"
-}
-
 // X/Y drivers' SPI on plain GPIO pins (bit-banged), one chip select each. The
 // sense resistor value is a placeholder too.
 spi-bus "DRV-SPI" {
@@ -52,7 +47,9 @@ stepper "Y" connector="M2" {
 }
 stepper "Z" connector="M3" {
     step "PB0"; dir "PC5"; enable "PB1" active-low=#true
-    driver "tmc2209" { uart-bus "TMC1" address=2; sense-ohm 0.11 }
+    // On its own single-wire line, as on the real board (address and sense
+    // resistor as the real board's; the pin is a placeholder).
+    driver "tmc2209" { comm-pin "PD8" address=3; sense-ohm 0.150 }
 }
 
 input "X-STOP" pin="PC0" external-pull="up" filter="rc"

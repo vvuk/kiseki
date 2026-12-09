@@ -152,8 +152,15 @@ pub struct SimResources {
     /// board `driver "socket" { comm-pin }`). Each such socket holds a
     /// simulated TMC2209 module at address 0 on its own line (bus
     /// [`socket_bus`]`(i)`), reachable once the host attaches it; tests
-    /// change its address or fault through [`SimHooks::tmc`].
+    /// change its address or fault through [`SimHooks::tmc`]. A soldered
+    /// TMC2209 on its own line (board `driver "tmc2209" { comm-pin
+    /// address= }`) is a line too, its chip at the board's address
+    /// ([`SimResources::line_addresses`]).
     pub comm_lines: u8,
+    /// Per motor (index < 8): the address of the simulated TMC2209 on its
+    /// line ([`SimResources::comm_lines`]): 0 for a socket's module, the
+    /// board's `address=` for a soldered line driver.
+    pub line_addresses: [u8; 8],
     /// Motors with a soldered TMC5160 on SPI (bit i = motor i; board
     /// `driver "tmc5160" { spi-bus cs= }`): `DriverInfo { Tmc5160, 0 }`,
     /// a [`SimTmc5160`] each.
@@ -181,6 +188,7 @@ impl Default for SimResources {
             board_hash: 0,
             unavailable_motors: 0,
             comm_lines: 0,
+            line_addresses: [0; 8],
             spi_drivers: 0,
             comm_spi: 0,
         }
@@ -240,16 +248,18 @@ impl SimResources {
             pins: 0,
             board_hash: device.build_hash(),
             unavailable_motors: 0,
-            comm_lines: board
-                .steppers()
-                .enumerate()
-                .filter(|(i, (_, s))| {
-                    *i < 8
-                        && s.driver
-                            .as_ref()
-                            .is_some_and(|d| d.kind == DriverKind::Socket && d.comm_pin.is_some())
-                })
-                .fold(0u8, |a, (i, _)| a | (1 << i)),
+            comm_lines: bits(board, |d| {
+                matches!(d.kind, DriverKind::Socket | DriverKind::Tmc2209) && d.comm_pin.is_some()
+            }),
+            line_addresses: {
+                let mut a = [0u8; 8];
+                for (i, (_, s)) in board.steppers().enumerate().take(8) {
+                    if let Some(addr) = s.driver.as_ref().and_then(|d| d.comm_address) {
+                        a[i] = addr;
+                    }
+                }
+                a
+            },
             spi_drivers: bits(board, |d| d.kind == DriverKind::Tmc5160 && d.spi.is_some()),
             comm_spi: bits(board, |d| {
                 d.kind == DriverKind::Socket && d.comm_pin.is_some() && d.spi.is_some()
@@ -1590,11 +1600,12 @@ fn new_eddy_probe(cfg: &SimConfig) -> Arc<Mutex<SimEddyProbe>> {
 
 fn new_tmc(r: &SimResources) -> Arc<Mutex<SimTmcBus>> {
     let mut b = SimTmcBus::for_motors(&r.motors);
-    // A module at address 0 in every socket with a line.
+    // A module at address 0 in every socket with a line; a soldered line
+    // driver at its board address.
     for (i, c) in b.chips.iter_mut().enumerate().take(8) {
         if r.comm_lines & (1 << i) != 0 {
             c.bus = socket_bus(i as u8);
-            c.address = 0;
+            c.address = r.line_addresses[i];
         }
     }
     // A TMC5160 per soldered SPI driver and per socket with an SPI bus.

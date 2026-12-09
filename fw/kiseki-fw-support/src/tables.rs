@@ -74,8 +74,9 @@ pub struct Motor {
     /// TMC2209 address on the driver bus, if the driver has one.
     pub driver_address: Option<u8>,
     /// The socket's dedicated single-wire line (board `driver "socket" {
-    /// comm-pin }`), if any: idle as input with pull-up, driven only after
-    /// the host attached a module (`kiseki/driver/attach`).
+    /// comm-pin }`, or a soldered TMC2209's own line, `driver "tmc2209" {
+    /// comm-pin address= }`), if any: idle as input with pull-up, driven
+    /// only after the host attached the driver (`kiseki/driver/attach`).
     pub comm_pin: Option<String>,
     /// A soldered SPI driver's chip select (board `driver "tmc5160" {
     /// spi-bus cs= }`): the motor reports `DriverInfo { Tmc5160, 0 }`.
@@ -370,7 +371,10 @@ pub fn resources(
                     comm_pin: s
                         .driver
                         .as_ref()
-                        .filter(|d| d.kind == DriverKind::Socket)
+                        // A socket's line, or a soldered TMC2209's own
+                        // line: both run as a socket line (the host
+                        // attaches the driver, `docs/tmc2209.md`).
+                        .filter(|d| matches!(d.kind, DriverKind::Socket | DriverKind::Tmc2209))
                         .and_then(|d| d.comm_pin.as_ref())
                         .map(|p| p.as_str().to_string()),
                     spi_cs,

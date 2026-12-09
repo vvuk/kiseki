@@ -65,32 +65,48 @@ link "can" {
 
 // ---------------------------------------------------------------- Stepper drivers
 
-// Three soldered drivers. The board format has no driver kind for either of them yet, so
-// `driver` is left out: the host cannot set their currents, and a printer config must not
-// rely on it (docs/board-definition.md "Socketed drivers" covers sockets only).
+// Three soldered drivers. ENABLE is active low on all three [STOCK]. DIR polarity is a
+// printer fact (printer config).
 // * X and Y: TMC5160 [STOCK], chip select PE0 (X) and PD4 (Y), on a shared SPI with SCK
-//   PB4, MISO PB5, MOSI PB6 [PIN]. Those pins are not one hardware SPI's pin set; the stock
-//   firmware drives them as a software SPI (bean ksk-4jik). Sense resistor 0.05 ohm [STOCK].
-// * Z: TMC2209 [STOCK] on a single-wire UART line PA6 [PIN: "UART:PA6"], address 3, sense
-//   resistor 0.150 ohm [STOCK]. PA6 is not a USART pin; the stock firmware bit-bangs it.
-// ENABLE is active low on all three [STOCK]. DIR polarity is a printer fact (printer config).
+//   PB4, MISO PB5, MOSI PB6 [PIN]. Those pins are not one hardware SPI's pin set, so the
+//   bus is bit-banged (`gpio`; docs/tmc5160.md). Sense resistor 0.05 ohm [STOCK]. The
+//   firmware opens the bus only when the printer config declares it (`spi-bus ... from=`).
+// * Z: TMC2209 [STOCK] on its own single-wire UART line PA6 [PIN: "UART:PA6"], address 3
+//   (its MS1/MS2 wiring), sense resistor 0.150 ohm [STOCK]. PA6 is not a USART pin: the
+//   firmware runs it as a socket line (timer-paced DMA; docs/tmc2209.md "Socket lines").
+// UNVERIFIED on this board: all three answering (hardware tests).
+spi-bus "DRV-SPI" {
+    gpio sck="PB4" miso="PB5" mosi="PB6"
+}
 
 stepper "X" connector="X-axis motor" {
     step "PE1"
     dir "PD7"
     enable "PD5" active-low=#true
+    driver "tmc5160" {
+        spi-bus "DRV-SPI" cs="PE0"
+        sense-ohm 0.05
+    }
 }
 
 stepper "Y" connector="Y-axis motor" {
     step "PD3"
     dir "PD2"
     enable "PD0" active-low=#true
+    driver "tmc5160" {
+        spi-bus "DRV-SPI" cs="PD4"
+        sense-ohm 0.05
+    }
 }
 
 stepper "Z" connector="Z-axis motor" {
     step "PA5"
     dir "PA4"
     enable "PA7" active-low=#true
+    driver "tmc2209" {
+        comm-pin "PA6" address=3
+        sense-ohm 0.150
+    }
 }
 
 // ---------------------------------------------------------------- Power outputs
@@ -196,6 +212,4 @@ header "PRESSURE" {
 
 // ---------------------------------------------------------------- Not modelled
 
-// * The stepper drivers' configuration lines (above): PB4, PB5, PB6, PE0, PD4, PA6. They
-//   are named nowhere else in this file, so the firmware never drives them.
 // * The camera connector's USB (SOC_USB3) and SOC_UART0 belong to the H616 host [PIN].

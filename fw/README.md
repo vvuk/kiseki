@@ -36,7 +36,7 @@ fw/
     src/logger.rs        defmt global logger over a lock-free ring (RTT-compatible control block)
     src/ramtext.rs       boot copy of the motion tick's code into SRAM (`tick-in-ram`)
     src/sites.rs         lateness attribution: which thread-mode site held the motion interrupt off
-    src/socket_bus.rs    H723 socket modules (Octopus, Manta): TMC2209 per socket line by timer-paced DMA
+    src/socket_bus.rs    H7 single-wire driver lines (Octopus, Manta sockets; Sovol Zero Z): TMC2209 per line by timer-paced DMA
   kiseki-fw-rp/          RP2040 firmware crate (stage 1: probe-only device, BTT Eddy USB; docs/rp2040.md)
     build.rs             board file -> memory.x (boot2 + flash + RAM), board.rs; refuses placeholder boards
     src/main.rs          clocks, flash unique id, priorities, task wiring
@@ -419,12 +419,14 @@ DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_ACCELEROMETER=ADXL345 cargo bui
 KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7                  # Octopus H723, USB
 KISEKI_BOARD=btt-manta-m8p-v2.0 cargo build-h7                     # Manta M8P V2.0, USB (thermistors on ADC1)
 KISEKI_BOARD=sovol-zero-main cargo build-h750                      # Sovol Zero main board (STM32H750), USB
+KISEKI_BOARD=sovol-zero-main KISEKI_SPI_BUS=DRV-SPI cargo build-h750   # the same with X/Y on the bit-banged SPI beside the Z line
 KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7   # Manta with the CAN bridge
 KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1   # Sovol Zero toolhead, CAN (STM32F103)
 cargo clippy --release && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo clippy-h7 \
   && KISEKI_BOARD=sovol-zero-main cargo clippy-h750 \
+  && KISEKI_BOARD=sovol-zero-main KISEKI_SPI_BUS=DRV-SPI cargo clippy-h750 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo clippy-h7 \
   && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo clippy-f1   # one clippy per family and profile (H7: per thermistor ADC and part, and the bridge)
 cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu
@@ -1750,8 +1752,10 @@ it in. `src/driver_spi.rs`:
 - socket modules run inside the socket task (`socket_bus::run` takes the
   SPI bus): the line becomes the chip select for the job and returns to
   input with pull-up; soldered drivers have their own task
-  (`driver_spi::run`, `cfg(driver_spi_board)`); both on one board with a
-  UART driver bus or socket lines is a build error for now (bean ksk-4oze).
+  (`driver_spi::run`, `cfg(driver_spi_board)`) or, on a board with socket
+  lines as well (the Sovol Zero: X/Y TMC5160s and the Z TMC2209's own
+  line), run inside the socket task (ksk-on50); soldered SPI drivers with a
+  UART driver bus on one board is a build error for now (bean ksk-4oze).
 
 Boards with a driver SPI bus: Octopus V1.1 H723 (SPI1, PA5/PA6/PA7) and
 Manta M8P V2.0 (bit-banged on PG8/PG7/PG6); their images contain it only
@@ -2430,13 +2434,20 @@ Rev 8); it shares `src/chip/h7.rs` with the H723, and `build.rs` sets
   the cause go to the defmt log, which this board (no SWD) cannot show
   (bean ksk-1y34).
 * **NVIC**: 150 lines (the H723 has 163).
+* **Drivers** (ksk-on50): the Z TMC2209 on its own line PA6 runs as a
+  socket line (timer-paced DMA, `socket_bus.rs`; the H750's DMA2, DMAMUX1
+  and TIM6/TIM7 as the H723's, RM0433 Rev 9 section 17.3.2 p. 696, Table
+  124 p. 697), attached and configured by the host at bring-up; until then
+  it runs at the TMC2209's default current if enabled. The X/Y TMC5160s on
+  the bit-banged `DRV-SPI` are in the image only when the printer config
+  declares the bus (`--config-node 'spi-bus "drivers"
+  from="main:DRV-SPI"'`); without it X and Y are unused motors and do not
+  run at all (a TMC5160 keeps its driver off, CHOPCONF.TOFF = 0, until
+  configured). With it the socket-line task also runs their jobs (one
+  driver task). Hardware tests 339 to 341.
 * **Not built here**: the CAN link (FDCAN1 on PB8/PB9, bean ksk-dg21) and
-  the USB-to-CAN bridge the stock firmware runs for the toolhead (ksk-pg52);
-  the X/Y TMC5160 on a bit-banged SPI (ksk-4jik) and the Z TMC2209 on
-  PA6 (ksk-on50). X and Y do not run at all: a TMC5160 keeps its driver
-  off (CHOPCONF.TOFF = 0, the reset value) until configured over SPI. Z
-  runs at the TMC2209's default current. The board has no
-  status LED: its `led` is the `LED1` light on PD13.
+  the USB-to-CAN bridge the stock firmware runs for the toolhead (ksk-pg52).
+  The board has no status LED: its `led` is the `LED1` light on PD13.
 
 Size 2026-12-08 (flash = vector table + `.text` + `.rodata` + `.data`,
 bytes): `cargo build-fw sovol-zero-main --board` 129 560 of 917 504

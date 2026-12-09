@@ -2,9 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Driver register jobs on a module socket's dedicated line (board
-//! `driver "socket" { comm-pin }`: Octopus H723 DRIVERn_CS, Manta M8P V2.0
-//! Mn_CS), STM32H723 only (`build.rs`).
+//! Driver register jobs on a dedicated single-wire line: a module
+//! socket's (board `driver "socket" { comm-pin }`: Octopus H723 DRIVERn_CS,
+//! Manta M8P V2.0 Mn_CS) or a soldered TMC2209's own (`driver "tmc2209" {
+//! comm-pin address= }`: Sovol Zero Z on PA6), STM32H7 only (`build.rs`):
+//! the H723 and the H750. On a board with soldered SPI drivers as well
+//! (Sovol Zero X/Y), this task also runs their jobs (one driver task).
 //!
 //! The line is moved by hardware, not by the CPU (`docs/tmc2209.md`
 //! "Socket lines"; the decoder is host-tested in
@@ -20,7 +23,11 @@
 //! * routing: DMAMUX1 channels 8 and 9 feed DMA2 streams 0 and 1 (RM0468
 //!   Rev 3 section 17.3.2, p. 672), request inputs TIM7_UP = 70 and
 //!   TIM6_UP = 69 (Table 118, p. 673). DMA2 reaches the GPIO ports (AHB4)
-//!   and the AXI SRAM that holds the buffers (Table 2, p. 106). No stream
+//!   and the AXI SRAM that holds the buffers (Table 2, p. 106). The H750
+//!   (the H743 die) is the same: DMAMUX1 channels 8 to 15 feed DMA2
+//!   streams 0 to 7 (RM0433 Rev 9 section 17.3.2, p. 696), TIM6_UP = 69,
+//!   TIM7_UP = 70 (Table 124, p. 697), and DMA2 reaches the GPIO ports and
+//!   the AXI SRAM (Table 3, p. 104); its timer clock is the same 200 MHz. No stream
 //!   and no timer has an interrupt-enable bit set (TCIE, HTIE, TEIE,
 //!   DMEIE, FEIE, DIER.UIE all 0): nothing here runs in an interrupt and
 //!   this module adds no handler. Note that embassy-stm32 0.6.0 enables
@@ -290,10 +297,14 @@ fn stop_all() {
 /// which an attached SPI module's jobs run with its line as the chip
 /// select (`driver_spi::transact_socket`); UART modules' jobs run on the
 /// line as before.
+///
+/// `cs`: the soldered SPI drivers' chip selects (board `driver "tmc5160"
+/// { spi-bus cs= }`), whose jobs run here on the same bus.
 pub async fn run(
     mut lines: [Option<Flex<'static>>; board::MOTOR_COUNT],
     hw: Option<Hw>,
     #[cfg(driver_spi)] mut spi: crate::driver_spi::Bus,
+    #[cfg(driver_spi_board)] mut cs: [Option<crate::driver_spi::Cs>; board::MOTOR_COUNT],
 ) -> ! {
     info!(
         "socket driver lines {} at {} baud (timer-paced DMA)",
@@ -313,35 +324,48 @@ pub async fn run(
             Timer::after(POLL).await;
             continue;
         };
-        let line = lines
-            .get_mut(usize::from(job.motor))
-            .and_then(Option::as_mut);
-        let at = board::SOCKET_LINE_PORT_PIN
-            .get(usize::from(job.motor))
-            .copied()
-            .flatten();
-        let r = match (line, at, hw.as_ref()) {
-            #[cfg(driver_spi)]
-            (Some(pin), Some(_), _) if job.socket && job.driver.kind.spi() => {
-                let ok = board::SOCKET_SPI
-                    .get(usize::from(job.motor))
-                    .copied()
-                    .unwrap_or(false);
-                if ok {
-                    crate::driver_spi::transact_socket(&mut spi, pin, job.spi_op())
-                } else {
-                    Err(DriverError::NoBus)
+        // The label is only broken out of with soldered SPI drivers.
+        #[allow(unused_labels)]
+        let r = 'job: {
+            // A soldered SPI driver's job: on the bus with its own chip
+            // select (no line).
+            #[cfg(driver_spi_board)]
+            if !job.socket && job.driver.kind.spi() {
+                break 'job match cs.get_mut(usize::from(job.motor)).and_then(Option::as_mut) {
+                    Some(pin) => crate::driver_spi::transact(&mut spi, pin, job.spi_op()),
+                    None => Err(DriverError::NoBus),
+                };
+            }
+            let line = lines
+                .get_mut(usize::from(job.motor))
+                .and_then(Option::as_mut);
+            let at = board::SOCKET_LINE_PORT_PIN
+                .get(usize::from(job.motor))
+                .copied()
+                .flatten();
+            match (line, at, hw.as_ref()) {
+                #[cfg(driver_spi)]
+                (Some(pin), Some(_), _) if job.socket && job.driver.kind.spi() => {
+                    let ok = board::SOCKET_SPI
+                        .get(usize::from(job.motor))
+                        .copied()
+                        .unwrap_or(false);
+                    if ok {
+                        crate::driver_spi::transact_socket(&mut spi, pin, job.spi_op())
+                    } else {
+                        Err(DriverError::NoBus)
+                    }
                 }
+                (Some(pin), Some(at), Some(hw)) if job.socket && !job.driver.kind.spi() => {
+                    transact(hw, pin, at, job.driver.address, job.op()).await
+                }
+                (Some(_), Some(_), None) if job.socket && !job.driver.kind.spi() => {
+                    Err(DriverError::Bus)
+                }
+                // A UART board-bus job in a socket-line build, or a motor
+                // without a line: fw-core never issues these.
+                _ => Err(DriverError::NoBus),
             }
-            (Some(pin), Some(at), Some(hw)) if job.socket && !job.driver.kind.spi() => {
-                transact(hw, pin, at, job.driver.address, job.op()).await
-            }
-            (Some(_), Some(_), None) if job.socket && !job.driver.kind.spi() => {
-                Err(DriverError::Bus)
-            }
-            // A board-bus job in a socket-only build, or a motor without a
-            // line: fw-core never issues these.
-            _ => Err(DriverError::NoBus),
         };
         if let Err(e) = r {
             debug!(

@@ -1668,6 +1668,94 @@ fn unconfigurable_socket_modules_refuse_settings_and_warn_about_current() {
     }
 }
 
+/// The Sovol Zero main board (ksk-on50): X/Y soldered TMC5160s on the
+/// bit-banged `DRV-SPI`, Z a soldered TMC2209 on its own line PA6.
+const SOVOL: &str = r#"format-version 1
+device "main" board="sovol-zero-main" {
+    link "usb" id="sovol-main"
+}
+spi-bus "drivers" from="main:DRV-SPI"
+kinematics "corexy" {
+    max-velocity 300
+    max-accel 3000
+    a "belt-a"
+    b "belt-b"
+    z "stepper-z"
+}
+stepper "belt-a" motor="main:X" {
+    rotation-distance 40
+    driver bus="drivers"
+    run-current 1.5
+}
+stepper "belt-b" motor="main:Y" {
+    rotation-distance 40
+    driver bus="drivers"
+    run-current 1.5
+}
+stepper "stepper-z" motor="main:Z" {
+    rotation-distance 8
+    run-current 0.8
+}
+axis "x" {
+    position-min 0
+    position-max 150
+    endstop "main:LIMIT_X" trigger="low"
+    homing { direction "min"; speed 20; }
+}
+axis "y" {
+    position-min 0
+    position-max 150
+    endstop "main:LIMIT_Y" trigger="low"
+    homing { direction "min"; speed 20; }
+}
+axis "z" {
+    position-min 0
+    position-max 150
+    endstop "main:DOOR_DET" trigger="low"
+    homing { direction "min"; speed 5; }
+}
+"#;
+
+#[test]
+fn soldered_tmc2209_on_its_own_line() {
+    let c = load("sovol_ok", &[("p.kdl", SOVOL)]).unwrap();
+    let z = &c.steppers[2];
+    assert!(z.module.is_none());
+    let d = z.driver.as_ref().unwrap();
+    assert_eq!(
+        (d.kind, d.address, d.sense_ohm, d.socket.as_deref()),
+        (ModuleKind::Tmc2209, 3, 0.150, Some("Z"))
+    );
+    assert!(c.warnings.iter().all(|w| !w.message.contains("VREF")));
+    // Board facts: a printer config cannot name a module there (address
+    // and sense resistor are the board's).
+    let t = SOVOL.replacen(
+        "rotation-distance 8\n",
+        "rotation-distance 8\n    driver \"tmc2209\" sense-ohm=0.11 address=0\n",
+        1,
+    );
+    assert!(has(
+        &errors("sovol_module", &[("p.kdl", &t)]),
+        "a soldered driver"
+    ));
+    // It must get its current; above the chip's maximum with 0.150 Ohm
+    // (1.35 A RMS) is refused.
+    let t = SOVOL.replacen("    run-current 0.8\n", "", 1);
+    assert!(has(
+        &errors("sovol_nocurrent", &[("p.kdl", &t)]),
+        "needs `run-current`"
+    ));
+    let t = SOVOL.replacen("run-current 0.8", "run-current 1.5", 1);
+    assert!(has(
+        &errors("sovol_hw", &[("p.kdl", &t)]),
+        "above the TMC2209"
+    ));
+    // The line is the stepper's pin: nothing else may use it.
+    let t = SOVOL.replace("main:DOOR_DET", "main:@PA6");
+    let e = errors("sovol_pin", &[("p.kdl", &t)]);
+    assert!(has(&e, "PA6"), "{e:?}");
+}
+
 /// `MIN` with Z homing against probe `p` (`probe` text appended).
 fn eddy_probe_cfg(probe: &str, homing: &str) -> String {
     let z = MIN.replace(

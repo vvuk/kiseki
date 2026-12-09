@@ -54,7 +54,7 @@ R = required, O = optional. Every top-level node is optional unless marked R.
 | `link` | `"usb"`\|`"can"`\|`"uart"`\|any name | exactly one of `usb dp= dm=`, `can "<periph>" rx= tx=`, `uart "<periph>" tx= rx=` (`tx=`/`rx=` each optional, at least one); `connector "<label>"` O, `termination jumper=` O | at least one; the first listed is the default |
 | `uart-bus`/`spi-bus`/`i2c-bus` | name | `uart "<periph>" tx= rx=` (as above), `spi "<periph>" sck= miso= mosi=` or (`spi-bus` only) `gpio sck= miso= mosi=` (plain pins the firmware bit-bangs; driver buses only), `i2c "<periph>" scl= sda=`; `uart-bus` only: `mode` O (`"single-wire"`\|`"single-wire-resistor"`); `i2c-bus` only: `speed-khz` O, `internal-pull-ups` O | only buses that the board wiring dedicates to something; "I2C bus settings" below |
 | `stepper` | name, `connector=` R | `step` R, `dir` R, `enable` R (each `"<pin>"`, `active-low=` O), `also-connector` O (repeatable), `driver` O | |
-| `driver` (in `stepper`) | `"tmc2209"`\|`"tmc5160"`\|`"socket"` | `uart-bus "<bus>" address=` O, `spi-bus "<bus>" cs=` O (`tmc5160`: required, with its chip select; `socket`: without `cs=`, the socket's SPI bus, its `comm-pin` being an SPI module's chip select), `comm-pin "<pin>"` O (dedicated single-wire UART line; not with `uart-bus`), `sense-ohm` O, `diag "<pin>" jumper=` O | `"socket"` = a module slot: no `sense-ohm` and no `uart-bus` (module facts; the printer config names the module, see below); more kinds are added as boards need them |
+| `driver` (in `stepper`) | `"tmc2209"`\|`"tmc5160"`\|`"socket"` | `uart-bus "<bus>" address=` O, `spi-bus "<bus>" cs=` O (`tmc5160`: required, with its chip select; `socket`: without `cs=`, the socket's SPI bus, its `comm-pin` being an SPI module's chip select), `comm-pin "<pin>"` O (dedicated single-wire UART line; not with `uart-bus`; `address=` required on a `tmc2209`, refused on a `socket`), `sense-ohm` O, `diag "<pin>" jumper=` O | `"socket"` = a module slot: no `sense-ohm` and no `uart-bus` (module facts; the printer config names the module, see below); a soldered `tmc2209` on its own line is `comm-pin "<pin>" address=<0..3>` (see "Socketed drivers"); more kinds are added as boards need them |
 | `heater`, `pwm-output` | name, `pin=`, `connector=` O, `active-low=` R (polarity from the schematic, no default); `pwm-output` only: `pwm="TIMx_CHy"` O, `pwm-hz=` O | | PWM-capable switched power output; a `pwm-output` is generic (a fan or a light is a printer-config role placed on one; the old keyword `fan` is an error); "Hardware PWM" below |
 | `thermistor` | name, `pin=`, `pullup-ohm=` (integer ohms), `series-ohm=` O | `jumper "<name>" pullup-ohm=` O (repeatable; declares that jumper) | the sensor type belongs to the printer config; "Thermistors" below |
 | `input` | name, `pin=`, `external-pull=` R (`none`\|`up`\|`down`: resistor fitted on the board), `pull=` O (default MCU pull, `none`\|`up`\|`down`, default `none`), `filter=` O (`"rc"`), `connector=` O | | endstops, detect lines |
@@ -440,10 +440,33 @@ on a socket with a `comm-pin` is configured over that line: the firmware
 build gets the line per motor (`SOCKET_LINE`, idle as input with pull-up),
 the host attaches the module at bring-up (`kiseki/driver/attach`) and
 configures it ([tmc2209.md](tmc2209.md) "Socket lines"). A board with both
-a driver bus and socket lines is refused by the firmware build (one
-driver task), and so are socket lines on a chip other than the STM32H723
-(they are moved by DMA to and from the GPIO port, which the G0's DMA
-cannot reach).
+a UART driver bus and socket lines is refused by the firmware build (one
+driver task), and so are socket lines on a chip other than the STM32H7
+(H723, H750: they are moved by DMA to and from the GPIO port, which the
+G0's DMA cannot reach). Soldered SPI drivers beside socket lines are
+built: the socket-line task runs their jobs too.
+
+A **soldered TMC2209 on its own line** (the Sovol Zero main board's Z:
+PA6, not a USART pin) is written
+
+```kdl
+driver "tmc2209" {
+    comm-pin "PA6" address=3              // its own single-wire line; MS1/MS2 give 3
+    sense-ohm 0.150
+}
+```
+
+Address and sense resistor are board facts here, as for a driver on a
+`uart-bus`: the printer config names no module for it (a `driver "..."`
+module line on that stepper is an error) and gives only the settings
+(`run-current`, `driver-mode`, ...). Below the config it runs exactly
+like a socket line: the firmware build makes the pin a `SOCKET_LINE`, and
+the host attaches the driver at bring-up (`kiseki/driver/attach` with the
+board's address) and configures it. Until then the motor is not gated,
+as an unattached socket's (only the host enables motors, and bring-up
+attaches before it enables any). `address=` (0..3) is required on a
+`tmc2209`'s `comm-pin` and refused on a `socket`'s. An absent address is
+left out of the board hash.
 
 A socket that also takes SPI modules names its SPI bus: `driver "socket" {
 comm-pin "PC4"; spi-bus "SPI1" }`. A `tmc5160` module there talks SPI on

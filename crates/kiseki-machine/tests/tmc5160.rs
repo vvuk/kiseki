@@ -213,8 +213,75 @@ const FAULTS: [SpiFault; 5] = [
     SpiFault::DriverError,
 ];
 
+/// The Sovol Zero simulation's Z (ksk-on50): a soldered TMC2209 on its own
+/// single-wire line (`comm-pin "PD8" address=3`, 0.150 Ohm), attached by
+/// bring-up with the board's address and configured over the line beside
+/// the soldered SPI drivers.
+#[test]
+fn a_soldered_tmc2209_on_its_own_line_comes_up_configured() {
+    let cfg = config("sovol-zero-sim.kdl");
+    let z = &cfg.steppers[2];
+    let d = z.driver.as_ref().unwrap();
+    assert_eq!(
+        (d.address, d.sense_ohm, d.socket.as_deref()),
+        (3, 0.150, Some("Z"))
+    );
+    assert!(
+        z.module.is_none(),
+        "a board fact, not a printer-config module"
+    );
+    let (m, sim) = bring_up(&cfg, &sim_opts([100.0, 100.0, 5.0]));
+    m.with_devices(|devs, _| {
+        let info = devs[0].client.driver_info(2).unwrap().unwrap();
+        assert_eq!(info.kind, kiseki_proto::DriverKind::Tmc2209);
+        assert_eq!(info.address, 3);
+        assert!(info.configured);
+    });
+    {
+        let t = sim.device(0).tmc();
+        let t = t.lock().unwrap();
+        let c = &t.chips[2];
+        assert_eq!((c.bus, c.address), (kiseki_sim::socket_bus(2), 3));
+        // The run current (0.8 A) with the board's 0.150 Ohm (docs/tmc2209.md
+        // current rule): vsense 1 tops out at 32/32 x 0.18 / 0.17 / sqrt 2 =
+        // 0.75 A, so vsense 0 and IRUN 17: 18/32 x 0.325 / 0.17 / sqrt 2 =
+        // 0.76 A.
+        assert_eq!((c.raw(0x10) >> 8) & 0x1F, 17, "IRUN");
+        assert_eq!(c.raw(0x6C) & (1 << 17), 0, "vsense 0");
+        assert!(c.enabled);
+    }
+    m.home(&[Axis::Z]).unwrap();
+    drop(m);
+    sim.stop();
+}
+
+/// A soldered line driver that does not answer (no motor supply): the
+/// error says what to check, and the motor is never energised.
+#[test]
+fn a_silent_soldered_line_driver_says_what_to_check() {
+    let cfg = config("sovol-zero-sim.kdl");
+    let so = sim_opts([100.0, 100.0, 5.0]);
+    let (sim, links) = kiseki_machine::sim::SimPrinter::spawn(&cfg, &so).unwrap();
+    sim.device(0).tmc().lock().unwrap().chips[2].fault = kiseki_sim::TmcFault::Unpowered;
+    let Err(e) = Machine::start(cfg.clone(), links, MachineOptions::default()) else {
+        panic!("accepted");
+    };
+    let e = e.to_string();
+    for want in [
+        "stepper `stepper-z`",
+        "soldered TMC2209 on stepper Z's line",
+        "address 3",
+        "motor supply",
+        "board file's address",
+    ] {
+        assert!(e.contains(want), "{want:?} missing: {e}");
+    }
+    assert!(!sim.device(0).outputs().ever_enabled[2]);
+    sim.stop();
+}
+
 /// The Sovol Zero simulation: X/Y soldered TMC5160s on a bit-banged SPI
-/// bus with their own chip selects, Z on a TMC2209.
+/// bus with their own chip selects, Z on a TMC2209 on its own line.
 #[test]
 fn soldered_tmc5160s_on_a_gpio_bus() {
     let cfg = config("sovol-zero-sim.kdl");

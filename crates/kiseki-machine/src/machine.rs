@@ -1345,19 +1345,25 @@ impl Machine {
                         device: dname.clone(),
                         source: e,
                     })?;
-                // A module in a socket with a line: tell the device what sits
-                // there (`kiseki/driver/attach`); the motor is gated from now
+                // A module in a socket with a line, or a soldered driver on
+                // its own line: tell the device what sits there
+                // (`kiseki/driver/attach`); the motor is gated from now
                 // until configured.
                 if let Some(want) = &s.driver
                     && let Some(sock) = &want.socket
                     && info.is_none()
                 {
                     let c = &mut devs[s.motor.device].client;
+                    let what = if s.module.is_some() {
+                        format!("module in socket {sock}")
+                    } else {
+                        format!("soldered driver on stepper {sock}'s line")
+                    };
                     c.attach_driver(s.motor.index, wire_kind(want.kind), want.address)
                     .map_err(|e| MachineError::DriverMismatch {
                         stepper: s.name.clone(),
                         msg: format!(
-                            "the device refused the {} module in socket {sock} (motor {}): {e} (firmware without socket lines{} for this board?)",
+                            "the device refused the {} {what} (motor {}): {e} (firmware without socket lines{} for this board?)",
                             want.kind.chip(),
                             s.motor.index,
                             if wire_kind(want.kind).spi() { " or the sockets' SPI bus" } else { "" }
@@ -1379,7 +1385,7 @@ impl Machine {
                                     "device reports {:?} at address {}, the {} says {} at {}",
                                     got.kind,
                                     got.address,
-                                    if want.socket.is_some() {
+                                    if s.module.is_some() {
                                         "config's socket module"
                                     } else {
                                         "board file"
@@ -1738,8 +1744,10 @@ impl Machine {
             };
             set.map_err(|e| MachineError::DriverSetup {
                 stepper: s.name.clone(),
+                // The socket hints (jumpers, module kinds) are for modules.
                 source: match &d.socket {
-                    Some(sock) => socket_hint(sock, d.address, e),
+                    Some(sock) if s.module.is_some() => socket_hint(sock, d.address, e),
+                    Some(sock) => line_hint(sock, d.address, e),
                     None => e,
                 },
             })?;
@@ -6683,6 +6691,21 @@ fn socket_hint(socket: &str, address: u8, e: HostError) -> HostError {
         _ => return e,
     };
     HostError::DriverCheck(format!("{why} ({e})"))
+}
+
+/// The same for a soldered TMC2209 on its own line, where there is no
+/// module or jumper to check.
+fn line_hint(stepper: &str, address: u8, e: HostError) -> HostError {
+    use kiseki_proto::DriverError as D;
+    if !matches!(
+        e,
+        HostError::Driver(D::NoReply | D::BadCrc | D::BadReply | D::Bus)
+    ) {
+        return e;
+    }
+    HostError::DriverCheck(format!(
+        "the soldered TMC2209 on stepper {stepper}'s line does not answer properly at address {address}: check that the motor supply is on (the TMC2209's logic runs from VM) and that the board file's address (MS1/MS2 wiring) is right ({e})"
+    ))
 }
 
 /// The cause in words if `f` is a lock-out fault (latched until reset).

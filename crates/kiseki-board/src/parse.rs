@@ -813,6 +813,7 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
     });
     let (mut uart, mut sense, mut diag) = (Some(None), Some(None), Some(None));
     let mut comm_pin = Some(None);
+    let mut comm_address = Some(None);
     let mut spi = Some(None);
     let mut seen = Vec::new();
     for c in children(node) {
@@ -852,8 +853,12 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
                 diag = pin.zip(j).map(|(pin, jumper)| Some(Diag { pin, jumper }));
             }
             "comm-pin" => {
-                shape(ctx, c, 1, &[], false);
+                shape(ctx, c, 1, &["address"], false);
                 comm_pin = pin_arg(ctx, c).map(Some);
+                comm_address = match prop(c, "address") {
+                    Some(e) => v_int::<u8>(ctx, e).map(Some),
+                    None => Some(None),
+                };
             }
             "spi-bus" => {
                 shape(ctx, c, 1, &["cs"], false);
@@ -912,6 +917,18 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
             "a socket's `spi-bus` takes no `cs=`: its `comm-pin` is the module's chip select",
             "write `spi-bus \"<bus>\"` next to `comm-pin \"<pin>\"`",
         )),
+        Some(DriverKind::Tmc2209) if has("comm-pin") && comm_address == Some(None) => Some((
+            "a soldered TMC2209 on its own line needs its UART address: `comm-pin \"<pin>\" address=<0..3>`",
+            "the address is set by the board's MS1/MS2 wiring, for example `comm-pin \"PA6\" address=3`",
+        )),
+        Some(DriverKind::Tmc2209) if comm_address.flatten().is_some_and(|a| a > 3) => Some((
+            "a TMC2209's UART address is 0..3",
+            "for example `comm-pin \"PA6\" address=3`",
+        )),
+        Some(DriverKind::Socket) if comm_address.flatten().is_some() => Some((
+            "a socket's `comm-pin` takes no `address=`: the address belongs to the module",
+            "state it in the printer config: `stepper ... { driver \"tmc2209\" address=1 }`",
+        )),
         Some(DriverKind::Socket) if has("spi-bus") && !has("comm-pin") => Some((
             "a socket's `spi-bus` needs its `comm-pin` (the module's chip select)",
             "add `comm-pin \"<pin>\"`",
@@ -936,6 +953,7 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
         sense_ohm: sense?,
         diag: diag?,
         comm_pin: comm_pin?,
+        comm_address: comm_address?,
         spi: spi?,
     })
 }

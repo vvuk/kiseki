@@ -164,7 +164,7 @@ Two kinds of bus exist:
 | bus | boards | code |
 |---|---|---|
 | a shared UART for all drivers, addressed | SKR Mini E3 V3.0 (USART4, shared line through resistors), EBB36 (USART2 half duplex on one pin) | `driver_bus.rs` |
-| one single-wire line per driver socket at 115200 baud, moved by timer-paced DMA (TIM7 + DMA2 writing BSRR, TIM6 + DMA2 sampling IDR at 16x) and decoded afterwards; STM32H723 only | Octopus V1.1 H723, Manta M8P V2.0 (the module in each socket is a config fact) | `socket_bus.rs`, `kiseki_fw_support::sw_uart` |
+| one single-wire line per driver socket at 115200 baud, moved by timer-paced DMA (TIM7 + DMA2 writing BSRR, TIM6 + DMA2 sampling IDR at 16x) and decoded afterwards; STM32H7 only (H723, H750) | Octopus V1.1 H723, Manta M8P V2.0 (the module in each socket is a config fact); Sovol Zero main board (a soldered TMC2209 on its own line PA6, board facts) | `socket_bus.rs`, `kiseki_fw_support::sw_uart` |
 
 A socket's driver is unknown to the firmware until the host attaches a module
 (`kiseki/driver/attach`). Nothing is masked and nothing runs in an

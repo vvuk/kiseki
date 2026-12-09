@@ -539,9 +539,11 @@ async fn main(_spawner: Spawner) {
         socket_bus::Hw::new(p.TIM6, p.TIM7, p.DMA2_CH0, p.DMA2_CH1),
         #[cfg(driver_spi)]
         board::driver_spi_bus!(p),
+        #[cfg(driver_spi_board)]
+        board::driver_spi_cs!(p),
     );
     // Soldered SPI drivers only (driver_spi.rs).
-    #[cfg(driver_spi_board)]
+    #[cfg(all(driver_spi_board, not(socket_bus)))]
     let bus = driver_spi::run(board::driver_spi_bus!(p), board::driver_spi_cs!(p));
     #[cfg(not(any(driver_bus, socket_bus, driver_spi_board)))]
     let bus = async {};
