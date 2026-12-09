@@ -6,8 +6,8 @@
 # Copy the Claude agent definitions in `.claude/agents/*.md` to OpenCode's
 # `.opencode/agents/`, rewriting them for this repo's models.
 #
-#   opus   -> openrouter/~deepseek/deepseek-pro-latest
-#   sonnet -> openrouter/~deepseek/deepseek-flash-latest
+#   opus   -> claude-agent/opus
+#   sonnet -> claude-agent/sonnet
 #
 # What is rewritten:
 #
@@ -16,7 +16,7 @@
 #   * `mode: subagent` is added when the file has no `mode:`, because these
 #     agents are launched by the coordinator through the subagent tool;
 #   * model names in the body text are replaced with the short model names
-#     (`deepseek-pro-latest`, `deepseek-flash-latest`), so the in-prompt
+#     (`opus`, `sonnet`), so the in-prompt
 #     dispatch instructions ("name its model (`sonnet` or `opus`)") stay true.
 #
 # Everything else (description, prompt) is copied verbatim. Re-run after
@@ -32,10 +32,10 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 src_dir="$root/.claude/agents"
 dst_dir="$root/.opencode/agents"
 
-pro_model="openrouter/~deepseek/deepseek-pro-latest"
-flash_model="openrouter/~deepseek/deepseek-flash-latest"
-pro_short="deepseek-pro-latest"
-flash_short="deepseek-flash-latest"
+pro_model="claude-agent/opus"
+flash_model="claude-agent/sonnet"
+pro_short="opus"
+flash_short="sonnet"
 
 check=0
 case "${1:-}" in
