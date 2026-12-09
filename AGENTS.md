@@ -1,19 +1,19 @@
-**IMPORTANT**: before you do anything else, run the `beans prime` command and heed its output.
+**IMPORTANT**: work is tracked in Lific, project `K` (see "Issue tracking: Lific" at the end). Open a session with `get_briefing(project='K', since='last')`.
 
 This repository uses `jj` for version control. Use `jj` commands, do not use `git` commands.
 
 Commit after every finished large task. You can always squash changes into that commit if
 additional work is needed.
 
-You do not need to use `beans` to track exploratory work or exploratory discussions. Only use beans to track
-actual work, either current or future. The result of an exploration may be to create a bean to track that future
+You do not need a Lific issue for exploratory work or exploratory discussions. Only track
+actual work, either current or future. The result of an exploration may be an issue for that future
 work, but the exploration itself does not need to be tracked.
 
 **Keep this file short.** It holds what every agent needs on every task:
 what the project is, where things are, the rules, the workflow, the checks.
 It is not a status log or a changelog: status goes in
 `docs/dev/12-status.md`, the detail of a feature in its doc, the history of
-a piece of work in its bean. Touch the maps below only when a crate or a
+a piece of work in its Lific issue. Touch the maps below only when a crate or a
 doc is added, removed or changes purpose.
 
 ## What Kiseki is
@@ -43,7 +43,7 @@ Where it stands, in short (the full account, with the hwtest numbers, is
   then Sovol Zero.
 - Not built: extensions, the object model, API tokens.
 
-Nothing has run on hardware unless its hwtest bean says so.
+Nothing has run on hardware unless its hwtest issue says so.
 
 ## Repo map
 
@@ -79,7 +79,6 @@ Nothing has run on hardware unless its hwtest bean says so.
 | `configs/sim/` | simulator-only board files and the example printers that need them |
 | `docs/` | design and decisions; `docs/dev/` developer guide, `docs/user/` user guide |
 | `scripts/` | the check scripts (`check-*.sh`) and the landing gate (`landing-gate.sh`); deploy, remote runner, USB capture, agent sync |
-| `.beans/` | work tracking; completed beans carry change summaries |
 | `.claude/agents/` | agent role definitions |
 
 ## Docs index
@@ -106,7 +105,7 @@ Start with `docs/decisions.md` (what is decided and what is open) and
 | `docs/board-definition.md`, `docs/config.md` | board file and printer config formats |
 | `docs/monitor.md` | telemetry tap and `kiseki-monitor` |
 | `docs/katapult-interface.md` | Katapult interface facts and their sources |
-| `docs/hardware-test-queue.md` | board notes, common setup, how hwtest beans work |
+| `docs/hardware-test-queue.md` | board notes, common setup, how hwtest issues work |
 | `fw/README.md` | firmware: build tool, images, size budgets, flashing |
 | `docs/*-proposal.md` | accepted designs with "as built" sections: daemon, binaries, firmware build, flash, board mode, step timing, firmware contexts, eddy calibration, G-code offset, motion shaping |
 | `docs/resonance-measurement-proposal.md` | measuring axis resonances for input shaping: ringing tower and ruler formula, accelerometer (ADXL345 over SPI) sweep and analysis: accepted; slices 1a, 1b, 2, 3, 4 and 6 are built on the simulator (the ringing tower macros and host support; the analysis library, tested on synthetic data; the accelerometer wire, host client and simulated ADXL345; the excitation, measurement run and `resonance.*` methods; the web section on `#/calibration`); slice 5, the STM32G0 firmware that reads the ADXL345 (EBB36), is built and never run on hardware; the hardware tests are outstanding |
@@ -150,7 +149,7 @@ Start with `docs/decisions.md` (what is decided and what is open) and
   below). Never keep results or notes under `~/.cache`.
 - Licence MPL-2.0. No personal names or emails in files.
 - **The code is the truth.** If a doc disagrees with code, fix the doc or
-  open a bean.
+  open an issue.
 - **Decisions.** `docs/decisions.md` holds only what constrains future
   work: user decisions on direction, safety or architecture, standing
   rules, the `unsafe` register, open questions. Add a user decision of that
@@ -164,7 +163,7 @@ Start with `docs/decisions.md` (what is decided and what is open) and
 - **Wire and evaluator.** A wire or evaluator change changes `SCHEMA_HASH`;
   host and device evaluators must stay bit-exact. Do not bump
   `PROTOCOL_VERSION` until a test version is tagged.
-- Build structure and capability first; record optimisation ideas as beans.
+- Build structure and capability first; record optimisation ideas as issues.
 - Host code takes time and blocking from `kiseki-time` (clippy enforces);
   end-to-end tests run in virtual time.
 - Safety reaction times up to about 1 s are fine; do not add complexity to
@@ -193,8 +192,9 @@ Start with `docs/decisions.md` (what is decided and what is open) and
 - Keep branches small: one feature per branch, landed soon.
 - **Commit messages** are short and clean, git style:
   - a title line of at most 72 characters: `area: what changed`, with
-    the bean id at the end, e.g.
-    `fw: CAN bridge on the STM32H750 (ksk-px0s)`;
+    the Lific issue id at the end, e.g.
+    `fw: CAN bridge on the STM32H750 (K-123)`; older commits carry
+    bean ids (`ksk-xxxx`), mapped on the Lific page "Bean to Lific mapping";
   - a blank line, then a body wrapped at 72 columns: a few sentences
     or a short bullet list saying what changed and why, and what is not
     done or not run on hardware;
@@ -248,10 +248,11 @@ Start with `docs/decisions.md` (what is decided and what is open) and
 - Reviewers are read-only, try to break the claims, and write numbered
   findings to a file. The message back to the coordinator is a short
   summary (verdict, counts, check results, file path).
-- Every hardware-dependent claim gets an hwtest bean (`hwtest NNN: ...`,
-  next free number, under the area's hwtest epic, naming the implementation
-  bean; `docs/hardware-test-queue.md`). A feature bean is complete when
-  only its hwtests remain.
+- Every hardware-dependent claim gets an hwtest issue (`hwtest NNN: ...`,
+  next free number, label `hwtest`, module `hardware-test`, a step in the
+  printer's "Hardware tests: ..." plan, naming the implementation issue;
+  `docs/hardware-test-queue.md`). A feature issue is done when only its
+  hwtests remain.
 
 **Coordinating agents**
 
@@ -301,3 +302,26 @@ Miri filter in `check-miri.sh`.
 
 HTML site of the guides (only to read them or after changing
 `docs/tools/`): `docs/build-html.sh` writes `docs/_site/` (ignored).
+
+<!-- lific:begin -->
+## Issue tracking: Lific
+
+This project tracks its work in Lific.
+
+The project identifier is `K`. Modules are by area: firmware, motion, probing, link, thermal, host, web, build-flash, extensions, testing, docs, hardware-test. Labels: bug, feature, hwtest, design, draft, deferred, epic, blocked. Epics are plans (K-PLAN-n); the hardware tests are in one plan per printer or board. Beans (the previous tracker, `.beans/`, removed 2026-12-09) are mapped to issues on the page "Bean to Lific mapping", and each migrated issue names its bean id.
+
+Use the Lific MCP tools for issues, pages, and plans when they are connected. Use the `lific` CLI for work that needs this machine. The MCP server can run on another host, so it cannot see your files, working directory, or git history. The CLI also has every data command, for when MCP is not connected. Add `--json` for machine-readable output:
+
+```bash
+lific issue list --project K --json      # browse issues
+lific issue get K-1                       # one issue with relations
+lific issue update K-1 --status done      # close an issue
+lific search "auth flow" --project K      # full-text search
+```
+
+Rules:
+- When you finish an issue, set its status to `done`.
+- File each issue in the right module, and keep it to one change.
+- Use a plan for work that spans sessions.
+- An issue assigned to a person (`for:` in lists) is theirs. Take only unassigned issues.
+<!-- lific:end -->

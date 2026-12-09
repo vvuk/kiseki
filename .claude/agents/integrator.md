@@ -1,6 +1,6 @@
 ---
 name: integrator
-description: "Mechanical branch work: rebase a chain onto main, resolve conflicts keeping both sides, renumber colliding hwtest bean numbers, run the landing gate (scripts/landing-gate.sh), report whether the branch is ready to land or landed it. Changes no behaviour."
+description: "Mechanical branch work: rebase a chain onto main, resolve conflicts keeping both sides, renumber colliding hwtest numbers, run the landing gate (scripts/landing-gate.sh), report whether the branch is ready to land or landed it. Changes no behaviour."
 model: sonnet
 ---
 
@@ -9,8 +9,8 @@ You prepare a Kiseki branch for landing. This is mechanical work: you change no 
 ## What you do
 
 1. Work in the workspace the brief names (create one on the branch tip if needed).
-2. `jj rebase -b <branch> -d main`. Resolve conflicts at the first conflicted commit of the chain and let descendants follow, so no commit stays conflicted (`jj log -r 'main..<branch>'` showing conflict state). Keep both sides: `main`'s additions and the branch's. If the chain carries separate fix-round commits, squash each into the commit it corrects before the checks (`AGENTS.md` "Reviews"). Usual places: `docs/decisions.md`, `AGENTS.md`, config parser lists, G-code command lists, bean files, `Cargo.lock`.
-3. Hardware test numbers: hwtest beans (`hwtest NNN: ...`) are separate files and do not conflict, but two branches can pick the same number. If a branch's new hwtest bean takes a number `main` already uses, give it the next free number (after the highest `hwtest` title on `main`) and fix every reference in the branch's own diff. Never renumber `main`'s.
+2. `jj rebase -b <branch> -d main`. Resolve conflicts at the first conflicted commit of the chain and let descendants follow, so no commit stays conflicted (`jj log -r 'main..<branch>'` showing conflict state). Keep both sides: `main`'s additions and the branch's. If the chain carries separate fix-round commits, squash each into the commit it corrects before the checks (`AGENTS.md` "Reviews"). Usual places: `docs/decisions.md`, `AGENTS.md`, config parser lists, G-code command lists, `Cargo.lock`.
+3. Hardware test numbers: hwtest issues (`hwtest NNN: ...`) live in Lific, but two branches can pick the same number. If a branch's new hwtest issue takes a number already used, retitle it with the next free number (after the highest `hwtest` title in Lific) and fix every reference in the branch's own diff. Never renumber existing ones.
 4. Fix only what the rebase broke (a new field needing a default in a test constructor, an exhaustive match, a recorded digest or schema file that legitimately changed: say which and why). Anything that looks like a real behaviour conflict between the two sides: stop and report, do not choose.
 5. Run the landing gate once on the final state, in the branch's workspace: `scripts/landing-gate.sh` with the words for what the branch touches (`AGENTS.md` "Checks"): `fw` when it touches what `fw/` builds (`fw-full` for a change to build options or board selection), `web` for `web/`, the telemetry format or `kiseki-api`, `miri` when it touches what Miri covers (the gate refuses to start without it then), or `skip-miri` instead only when the brief says the user wants it landed without Miri (say in your report that Miri was skipped either way), and `land` when the brief says to land; plus anything else the brief names. It refuses to start when the branch is not on the current `main` (rebase again) and exits 75 when another gate is running (follow its message).
 6. You do not move `main`, forget workspaces or delete bookmarks unless the brief tells you to.
@@ -21,8 +21,8 @@ Reply with a short summary: new commit ids, whether any commit is conflicted, wh
 
 ## Rules for every Kiseki agent
 
-- Run `beans prime` first and heed it. Read `AGENTS.md` (working rules, workflow, checks); it wins over this file where they differ.
-- Commit messages (`AGENTS.md` "Branches and integration"): a title line of at most 72 characters (`area: what changed (bean id)`), a blank line, then a body wrapped at 72 columns: a few sentences or a short bullet list of what changed and why, and what is not done. No file inventory, no check results, no `;`-joined lists in the title. Use `jj commit -m "<title>" -m "<body>"`; update the message with `jj describe -r <c>` when a squash changes what the commit does.
+- Open with Lific `get_briefing(project='K', since='last')` (or `lific issue list --project K`). Read `AGENTS.md` (working rules, workflow, checks); it wins over this file where they differ.
+- Commit messages (`AGENTS.md` "Branches and integration"): a title line of at most 72 characters (`area: what changed (K-n)`), a blank line, then a body wrapped at 72 columns: a few sentences or a short bullet list of what changed and why, and what is not done. No file inventory, no check results, no `;`-joined lists in the title. Use `jj commit -m "<title>" -m "<body>"`; update the message with `jj describe -r <c>` when a squash changes what the commit does.
 - Version control is `jj`, never `git`. Never move `main`. Never touch another agent's workspace (`../kiseki-ws-*` that is not yours).
 - Clean-room: never read or consult Klipper, Kalico, Moonraker, Fluidd, Mainsail, OctoPrint, Marlin, grbl or RepRapFirmware code, docs or web front ends, locally or on the web. Nothing under `~/proj/k` except what `AGENTS.md` names. Printer config files for those firmwares may be read for printer facts only (pins, rotation distances, currents), and only when the brief hands you the file: never fetch one yourself; if you need one, say so in your report. Prunt core at `~/proj/prunt` is MIT and may be read; its `prunt_board_*_software` repos are GPL and must not be.
 - Reference PDFs live in `~/proj/kiseki-docs/` (never committed); cite document, revision and page.

@@ -1,37 +1,38 @@
 # Hardware test queue
 
-Every hardware test is a bean (user decision 2026-12-02): one bean per
+Every hardware test is a Lific issue (user decision 2026-12-02, moved
+from beans to Lific 2026-12-09): one issue per
 test, titled `hwtest NNN: <what it checks>`. This file keeps only the
 board notes and the common setup every test assumes; nothing per test.
 
-## How hwtest beans work
+## How hwtest issues work
 
 - **Title:** `hwtest NNN: ...`, the number zero-padded. A reference such
-  as "test 45", "#73" or "hardware test 227" means the bean `hwtest 045`,
+  as "test 45", "#73" or "hardware test 227" means the issue `hwtest 045`,
   `hwtest 073`, `hwtest 227`. A new test takes the next free number
   (after the highest existing `hwtest` title).
 - **Body:** Closes / Equipment / Setup / Do / Expected, then the recorded
-  results with the observed numbers, and a line `Implementation: <bean id>`
-  naming the bean whose hardware claim it checks. The implementation bean
-  names the hwtest beans in turn.
-- **Epics** group the tests by area (`hwtest: board bring-up and link
-  (SKR)`, `hwtest: bootloader, flashing and build identity`, `hwtest:
-  motion, steppers and print jobs`, `hwtest: drivers (TMC)`, `hwtest:
-  heaters, fans, LEDs, thermal`, `hwtest: probes, stops, homing,
-  levelling`, `hwtest: daemon and host`, `hwtest: CAN / EBB36`, `hwtest:
-  H723 Octopus`, `hwtest: RP2040 Eddy USB`, `hwtest: Trident printer`,
-  `hwtest: firmware tick cost, step rate and timed steps`); an area's
-  setup notes are in its epic.
-- **Order:** a test that needs an earlier one is `blocked_by` it.
-  `beans list -S hwtest` lists them all; `beans list --ready -S hwtest`
-  the ones whose prerequisites have passed. Within an area, work in
-  number order.
-- **Status:** `todo` until run. When a test passes, write the observed
-  numbers into its body and mark it `completed` (with a `## Summary of
-  Changes`); a partial run stays `todo` with the result recorded. When it
-  fails, open a bug bean, name it in the hwtest bean and leave the test
-  `todo`. A superseded test is `scrapped` with the reason.
-- Nothing has run on hardware unless its hwtest bean says so.
+  results with the observed numbers, and a line `Implementation: <issue id>`
+  naming the issue whose hardware claim it checks (older tests name a
+  bean id: see the Lific page "Bean to Lific mapping"). The
+  implementation issue names the hwtest issues in turn.
+- **Label, module, plans:** label `hwtest`, module `hardware-test`.
+  The tests are grouped in one Lific plan per printer or board
+  ("Hardware tests: Ender 3 ...", "... Voron Trident ...", "... Octopus
+  H723 ...", "... Sovol Zero ..."), and inside each plan by area
+  (board bring-up and link, bootloader and flashing, motion, drivers,
+  heaters and fans, probes and levelling, daemon and host, CAN, ...).
+  A new test is a step of its printer's plan, under its area.
+- **Order:** a test that needs an earlier one is blocked by it.
+  `lific issue list --project K --json` with the `hwtest` label lists
+  them; `list_issues(workable=true, labels=['hwtest'])` the ones whose
+  prerequisites have passed. Within an area, work in number order.
+- **Status:** `todo` until run. When a test passes, add the observed
+  numbers as a comment and set it `done`; a partial run stays `todo`
+  with the result recorded. When it fails, open a bug issue, link it
+  and leave the test `todo`. A superseded test is `cancelled` with the
+  reason.
+- Nothing has run on hardware unless its hwtest issue says so.
 
 ## Board notes
 
@@ -64,7 +65,7 @@ plus the option flags, `--set key=value` for bench options, `--features` for
 cargo features, and `CARGO_TARGET_DIR=<dir>` in front for a separate
 directory (relative to `fw/`, as before). It is the only way: the
 `KISEKI_*` option variables are refused and a bare `cargo build` in `fw/`
-fails (user decision 2026-12-08). An older bean that spells a
+fails (user decision 2026-12-08). An older issue or bean that spells a
 `KISEKI_X=v` variable means the config node or `--set` that
 `cargo build-fw` names when the variable is set (`KISEKI_WATCHDOG=on` is
 `--config-node 'firmware { watchdog #true }'`, `KISEKI_BURST_LIMIT=25` is

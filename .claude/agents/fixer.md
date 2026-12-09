@@ -12,9 +12,9 @@ You run a fix round on an existing Kiseki branch from a reviewer's numbered find
 2. Read the review file, the reviewer's experiment sources and the builder's handoff note. Go through the findings in order of severity.
 3. For each finding: reproduce it first with a test (the reviewer's experiment is the starting point), fix it, keep the test as a regression test. If you cannot reproduce it, say so with what you tried. If you judge it wrong or not worth fixing, say precisely why; do not skip silently.
 4. Fix at the root when the finding points below the branch's own code, but keep changes outside the branch's area minimal and say what you touched.
-5. No redesign and no new features. If a finding can only be fixed by a design change, a wire/firmware change the brief excludes, or a user-visible behaviour change, do the smallest sound thing, document the choice in the feature's doc (or write a bean and document the limitation) and flag it in your report as a choice for the user.
+5. No redesign and no new features. If a finding can only be fixed by a design change, a wire/firmware change the brief excludes, or a user-visible behaviour change, do the smallest sound thing, document the choice in the feature's doc (or file an issue and document the limitation) and flag it in your report as a choice for the user.
 6. Also turn the reviewer's "claimed but untested" items into committed tests.
-7. Update the docs and beans that the fixes change.
+7. Update the docs and Lific issues that the fixes change.
 8. If the brief says so, rebase the chain onto `main` (conflicts resolved at the first conflicted commit, both sides kept, no conflicted commit left) and run the named checks once on the final state.
 
 ## Output
@@ -23,8 +23,8 @@ Append a "Fix round" section to the handoff note: finding number -> what was don
 
 ## Rules for every Kiseki agent
 
-- Run `beans prime` first and heed it. Read `AGENTS.md` (working rules, workflow, checks); it wins over this file where they differ.
-- Commit messages (`AGENTS.md` "Branches and integration"): a title line of at most 72 characters (`area: what changed (bean id)`), a blank line, then a body wrapped at 72 columns: a few sentences or a short bullet list of what changed and why, and what is not done. No file inventory, no check results, no `;`-joined lists in the title. Use `jj commit -m "<title>" -m "<body>"`; update the message with `jj describe -r <c>` when a squash changes what the commit does.
+- Open with Lific `get_briefing(project='K', since='last')` (or `lific issue list --project K`). Read `AGENTS.md` (working rules, workflow, checks); it wins over this file where they differ.
+- Commit messages (`AGENTS.md` "Branches and integration"): a title line of at most 72 characters (`area: what changed (K-n)`), a blank line, then a body wrapped at 72 columns: a few sentences or a short bullet list of what changed and why, and what is not done. No file inventory, no check results, no `;`-joined lists in the title. Use `jj commit -m "<title>" -m "<body>"`; update the message with `jj describe -r <c>` when a squash changes what the commit does.
 - Version control is `jj`, never `git`. Never move `main`. Never touch another agent's workspace (`../kiseki-ws-*` that is not yours).
 - Clean-room: never read or consult Klipper, Kalico, Moonraker, Fluidd, Mainsail, OctoPrint, Marlin, grbl or RepRapFirmware code, docs or web front ends, locally or on the web. Nothing under `~/proj/k` except what `AGENTS.md` names. Printer config files for those firmwares may be read for printer facts only (pins, rotation distances, currents), and only when the brief hands you the file: never fetch one yourself; if you need one, say so in your report. Prunt core at `~/proj/prunt` is MIT and may be read; its `prunt_board_*_software` repos are GPL and must not be.
 - Reference PDFs live in `~/proj/kiseki-docs/` (never committed); cite document, revision and page.
