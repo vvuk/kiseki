@@ -17,25 +17,16 @@
 #
 # Rule: a changed path under `crates/<crate>/` selects that crate and its
 # reverse dependencies. Documentation selects no test: `*.md` outside
-# `crates/`, `.claude/`, and `docs/` except `docs/user/examples/` (the udev
-# rule there is read by a kiseki-flash test, so that directory counts as
-# code). A diff of documentation only runs no test. Any other path
+# `crates/`, `.claude/`, and everything under `docs/` (user decision
+# 2026-12-09, even though a kiseki-flash test reads the udev rule in
+# `docs/user/examples/`). A diff of documentation only runs no test. Any
+# other path
 # (configs, board files, `fw/`, `web/`, `scripts/`, `Cargo.toml`,
 # `Cargo.lock`, `.cargo/`, `.config/`) selects every test, because tests read
 # such files at run time or they change the build. No change at all selects
 # every test (the decision to run none is about documentation-only diffs).
-#
-# Guard: if any Rust source under `crates/` or `fw/kiseki-fw-support`
-# includes a file under `docs/` other than `docs/user/examples/`, the
-# documentation rule is unsafe and every test runs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-
-if grep -rEn --include='*.rs' '(include_str|include_bytes)!\(.*(docs|\.claude|\.md|AGENTS|README)' \
-    crates fw/kiseki-fw-support 2>/dev/null | grep -v 'docs/user/examples/' >&2; then
-    echo "affected: a source includes a documentation file (above); running every test" >&2
-    exit 0
-fi
 
 from="${KISEKI_AFFECTED_REV:-heads(::@ & ::main)}"
 summary="$(jj diff --from "$from" --to @ --summary)" || {
@@ -81,10 +72,6 @@ for p in "${paths[@]}"; do
             fi
             crates+=("$name")
             ;;
-        docs/user/examples/*)
-            echo "affected: $p is read by a test; running every test" >&2
-            exit 0
-            ;;
         docs/* | .claude/* | *.md) ;;
         *)
             echo "affected: $p is outside a single crate's directory; running every test" >&2
@@ -94,7 +81,7 @@ for p in "${paths[@]}"; do
 done
 
 if [ "${#crates[@]}" -eq 0 ]; then
-    echo "affected: only documentation changed against $from; no test reads it, so no test is selected" >&2
+    echo "affected: only documentation changed against $from; no test is selected" >&2
     echo none
     exit 0
 fi

@@ -478,19 +478,15 @@ niced when run on its own: `check-host`, `check-fw`, `check-fw-config`,
 fork point with `main` (`heads(::@ & ::main)`, or `KISEKI_AFFECTED_REV`)
 to `@`, both sides of a rename. A path under `crates/<dir>/` selects that
 crate's package (its `Cargo.toml` `name`). Documentation selects no test:
-`*.md` outside `crates/`, `.claude/`, and `docs/` except
-`docs/user/examples/` (kiseki-flash's `shipped_udev_rule_matches`
-`include_str!`s the udev rule there, so that directory counts as code and
-selects every test). A diff of documentation only runs **no test** (user
+`*.md` outside `crates/`, `.claude/`, and everything under `docs/`. That
+includes `docs/user/examples/`, although kiseki-flash's
+`shipped_udev_rule_matches` `include_str!`s the udev rule there: the user
+decided on 2026-12-09 that no documentation change runs tests. A diff of documentation only runs **no test** (user
 decision, 2026-12-09, during the review): the helper prints `none`,
 `check-host.sh` skips `cargo test-quick` and the doc-tests (doc-tests come
 from Rust sources, which such a diff cannot change), prints why, still runs
 clippy, fmt and the no_std build, and ends `test-quick (affected: none)`.
-An empty diff selects every test. A guard in the helper greps `crates/` and
-`fw/kiseki-fw-support` for `include_str!`/`include_bytes!` of a path naming
-docs, `.claude`, `.md`, `AGENTS` or `README` other than
-`docs/user/examples/`, and selects every test if it finds one, so a future
-include cannot join the documentation-only set unseen. Anything else
+An empty diff selects every test. Anything else
 selects every test. The filter is
 `rdeps(=a) | rdeps(=b)`, which nextest ANDs with the profile's
 default filter. It prints its choice and reason. Tested by hand on four
@@ -504,8 +500,8 @@ and across crates, a crate directory without a package, a crate's
 
 **Deviation from §2.6.** The rule "any path outside a single crate
 selects everything" exempts documentation, or every real branch (which
-always edits docs) would select everything. `docs/user/examples/` is not
-exempt (a test reads it). A documentation-only diff selects no test, not
+always edits docs) would select everything. `docs/user/examples/` is
+exempt too, although a test reads it (user decision). A documentation-only diff selects no test, not
 every test (user decision, 2026-12-09).
 
 ### Measured after (2026-12-09, same method as §1.2 and §1.3)

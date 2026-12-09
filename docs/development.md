@@ -309,11 +309,11 @@ built" section has the figures before and after):
   --to @` (or `KISEKI_AFFECTED_REV` as the start; both sides of a rename)
   to packages and runs `cargo test-quick -E 'rdeps(a) | rdeps(b)'`. A
   changed path outside a single `crates/<crate>/` directory (configs,
-  board files, `fw/`, scripts, `Cargo.lock`, `.config/`,
-  `docs/user/examples/`) selects every test, because tests read those
-  files at run time. A diff of documentation only (`*.md` outside
-  `crates/`, `.claude/`, `docs/` except `docs/user/examples/`) runs no
-  test and no doc-test: it says so and still runs clippy, fmt and the
+  board files, `fw/`, scripts, `Cargo.lock`, `.config/`) selects every
+  test, because tests read those files at run time. A diff of
+  documentation only (`*.md` outside `crates/`, `.claude/`, anything
+  under `docs/`) runs no test, even the one test that reads a file
+  under `docs/user/examples/` (user decision), and no doc-test and no doc-test: it says so and still runs clippy, fmt and the
   no_std build. No change at all runs every test. It prints what it
   chose and why. `KISEKI_CHECK_NICE` must be an integer, 0 (off) to 19;
   without `nice` on the path the checks run un-niced with a warning. For
