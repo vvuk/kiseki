@@ -167,7 +167,8 @@ Two kinds of bus exist:
 | one single-wire line per driver socket at 115200 baud, moved by timer-paced DMA (TIM7 + DMA2 writing BSRR, TIM6 + DMA2 sampling IDR at 16x) and decoded afterwards; STM32H7 only (H723, H750) | Octopus V1.1 H723, Manta M8P V2.0 (the module in each socket is a config fact); Sovol Zero main board (a soldered TMC2209 on its own line PA6, board facts) | `socket_bus.rs`, `kiseki_fw_support::sw_uart` |
 
 A socket's driver is unknown to the firmware until the host attaches a module
-(`kiseki/driver/attach`). Nothing is masked and nothing runs in an
+(`kiseki/driver/attach`; proposed to become a build-time table with no
+attach: `docs/driver-table-proposal.md`). Nothing is masked and nothing runs in an
 interrupt for the line (two timer starts excepted), so a socket job follows
 the board-bus rules: reads at any time (during motion, homing, probing),
 writes refused while that motor moves (on an enabled idle motor only to the

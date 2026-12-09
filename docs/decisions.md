@@ -181,6 +181,14 @@ history at revision `d90c92ab`.
 - A motor with a driver register bus is refused (enable, stream, group)
   until the host configured its driver since boot. The firmware enforces
   this, with no build option to bypass it (user, 2026-11-26).
+- Stepper drivers are fixed at build time from the printer config: a
+  device image carries only the drivers its config uses (board-soldered
+  ones and the config's socket modules alike), and there is no run-time
+  attach (`kiseki/driver/attach` goes). Motors no config stepper uses are
+  inert slots in the image. Every motor whose driver is in the image's
+  table is gated from boot (the rule above), sockets and soldered lines
+  included; a changed module needs a new image (user, 2026-12-08;
+  [driver-table-proposal.md](driver-table-proposal.md), not built yet).
 - Host loss is detected on the device. After the timeout (default 5 s,
   configurable, can be off) it halts and releases the motors (user,
   2026-11-27). Only commands and configuration restart the timer; reads

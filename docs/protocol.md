@@ -795,6 +795,10 @@ which registers and values ([tmc2209.md](tmc2209.md)).
 
 ### Socket lines and `kiseki/driver/attach` (2026-11-28, PROPOSED)
 
+> Proposed replacement (2026-12-08): [driver-table-proposal.md](driver-table-proposal.md)
+> removes `kiseki/driver/attach`: the module becomes a build fact and every
+> register-bus driver is gated from boot. This section describes what is built.
+
 A board socket with a dedicated single-wire line (board file `driver
 "socket" { comm-pin }`, BTT Octopus H723, Manta M8P V2.0) has no driver bus until the host says
 what module sits in it: the module kind is a printer-config fact, not a

@@ -443,7 +443,8 @@ mode jumpers (step/dir, UART, SPI) are not modelled. A `tmc2209` module
 on a socket with a `comm-pin` is configured over that line: the firmware
 build gets the line per motor (`SOCKET_LINE`, idle as input with pull-up),
 the host attaches the module at bring-up (`kiseki/driver/attach`) and
-configures it ([tmc2209.md](tmc2209.md) "Socket lines"). A board with both
+configures it ([tmc2209.md](tmc2209.md) "Socket lines"; the attach step
+is proposed to go: [driver-table-proposal.md](driver-table-proposal.md)). A board with both
 a UART driver bus and socket lines is refused by the firmware build (one
 driver task), and so are socket lines on a chip other than the STM32H7
 (H723, H750: they are moved by DMA to and from the GPIO port, which the

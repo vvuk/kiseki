@@ -1,0 +1,389 @@
+# Driver table: every stepper driver known at build time (proposal)
+
+Status: **design accepted 2026-12-08**; the user's seven decisions are
+recorded at the end ("Decisions (user, 2026-12-08)") and the constraints
+among them are in [decisions.md](decisions.md). Implementation details
+that are not decisions stay PROPOSED here; the points marked OPEN are
+unresolved. Nothing is built.
+
+Direction agreed with the user (2026-12-08):
+
+- Socketed and soldered drivers are treated alike. What sits in a socket
+  cannot change while the device runs; a new image when it changes is
+  acceptable.
+- `kiseki/driver/attach` is a leftover: socket lines (2026-11-28) were
+  designed before images were built from the printer config (2026-12-01/02).
+  It goes, with the unattached state.
+- An image carries only the drivers the printer config uses: a per-motor
+  table generated at build time from the board file plus the config.
+- One driver task takes fw-core's single driver job, looks up the motor's
+  entry and runs it on its transport; any mix of SPI and UART drivers on a
+  device works. Buses are still opened only when declared
+  ([decisions.md](decisions.md), declared buses, 2026-12-08).
+- Every built-in driver's motor is gated from boot. Wire change: the
+  attach endpoint goes, `SCHEMA_HASH` changes, `PROTOCOL_VERSION` does not.
+
+This retires ksk-4oze (soldered SPI beside a UART driver bus), covers
+ksk-pukh (soldered line TMC2209 gated from boot) and makes ksk-2g0h (what
+is valid before an attach) moot.
+
+**Older text this contradicts** (to be rewritten as the slices land, each
+has a pointer here): [protocol.md](protocol.md) "Socket lines and
+`kiseki/driver/attach`"; [tmc2209.md](tmc2209.md) "Socket lines" (the
+attach paragraphs, "Host loss and motor-supply cycles", "VREF vs UART
+current" on unattached sockets, the soldered-line paragraph: "As for an
+unattached socket, the motor is not gated before the attach");
+[tmc5160.md](tmc5160.md) "Device side" (the one-driver-task refusal and the
+socket attach bullets); [board-definition.md](board-definition.md)
+"Socketed drivers"; [config.md](config.md) stepper drivers (bring-up
+attaches); [docs/dev/06-step-output-and-drivers.md](dev/06-step-output-and-drivers.md).
+
+## 1. What it is and is not
+
+| is | is not |
+|---|---|
+| a build-time table: per motor, driver kind, address and transport, from board file + printer config | a run-time discovery of modules (no probing a socket to see what answers) |
+| one build option, `socket-modules`, carrying the config's socket modules into the image and the build hash | a new printer-config syntax: configs keep `driver "tmc2209" sense-ohm=0.11` on the stepper |
+| one driver task per STM32 image owning every driver transport the image opens | a change to how buses are declared, or to which chips support which transport (UART bus G0 only, lines H7 only, as today) |
+| gating from boot for every motor with a table entry | a change to the configuration gate itself (protocol 8 rules stay) |
+| removal of `kiseki/driver/attach`, the attach state in fw-core and the host's attach step | a change to driver setup, retune or StallGuard code on the host |
+
+## 2. The table
+
+### 2.1 What one entry holds
+
+Per motor index (board order, as today):
+
+| field | values | source |
+|---|---|---|
+| kind | `Tmc2209`, `Tmc5160` (the wire `DriverKind`) | board file for soldered drivers; config module for sockets |
+| address | TMC2209 0..3; 0 for SPI chips | board (`uart-bus ... address=`, `comm-pin ... address=`) or the module's `address=` |
+| route | `Uart` (the board's UART driver bus), `Line` (the motor's own single-wire line, its comm pin), `Spi` (the image's SPI bus, chip select = the soldered `cs=` or the socket's comm pin) | board file: the driver node, or for a socket its `comm-pin` / `spi-bus` and the module kind |
+
+No entry: plain STEP/DIR (a soldered driver without a register bus, a
+socket with no module or a `plain` module). Inert (unused) motors never
+have an entry.
+
+| board driver | config | entry |
+|---|---|---|
+| `tmc2209 { uart-bus address=N }` | any stepper on it | `Tmc2209, N, Uart` |
+| `tmc2209 { comm-pin address=N }` (Sovol Z) | any | `Tmc2209, N, Line` |
+| `tmc5160 { spi-bus cs= }` | stepper with `driver bus=` on the declared bus | `Tmc5160, 0, Spi` |
+| `socket { comm-pin }` | `driver "tmc2209" [address=N]` | `Tmc2209, N, Line` |
+| `socket { comm-pin; spi-bus }` | `driver "tmc5160" bus=` | `Tmc5160, 0, Spi` (cs = comm pin) |
+| `socket` | none, `driver "plain"` | none |
+| soldered `tmc5160`, bus not declared | (config refuses the stepper, [config.md](config.md) "SPI buses") | motor parked unused, as today (`select_driver_spi`) |
+
+### 2.2 How the config reaches the build: `socket-modules`
+
+Soldered drivers are board facts, already in the board hash. Socket
+modules are config facts, so they need a build option (PROPOSED):
+
+- name `socket-modules` (`KISEKI_SOCKET_MODULES`), value a comma list
+  `<motor>=<kind>[@<address>]`, e.g. `M0=tmc2209,M1=tmc2209,M3=tmc5160`;
+  address omitted for 0; `plain` modules and sockets without a module are
+  not listed. Canonical order: board motor order, so the hash is stable.
+- derived by `kiseki-config` `firmware_options::derive`
+  (`crates/kiseki-config/src/firmware_options.rs:67`) from the steppers'
+  module nodes on that device, never written by hand in a printer config
+  (the `firmware` node refuses it there, naming the stepper `driver`
+  line instead). Board mode (decision 2): `firmware { socket-modules
+  "M0=tmc2209" "M3=tmc5160" "M5=tmc2209@1" }`, accepted only in the
+  in-memory config of `cargo build-fw <board> --board`; each entry is
+  checked like a config module (socket with a comm pin, SPI bus for a
+  `tmc5160`, address 0..3).
+- Motors no stepper names (decision 1) are inert: `derive` adds them to
+  `unused-motors` (union with the `firmware` node's own list, board
+  order), so the image holds ENABLE inactive, never steps or addresses
+  them, and reports them unavailable. Board mode adds none (a bench image
+  keeps every motor).
+- folded into the build hash like every option
+  (`ExpectedBuild`, `firmware_options.rs:390`), so the host's existing
+  build-hash check proves the image's table matches the config. No extra
+  host check is needed; bring-up's per-motor `driver/info` comparison stays
+  as a second line (`crates/kiseki-machine/src/machine.rs:1379`).
+- `FirmwareView` (`crates/kiseki-config/src/lib.rs:1618`) gains the
+  socket modules per device (motor index, kind, address, origin):
+  `load_firmware` must then read the stepper nodes' `motor=` and `driver`
+  module (today it reads devices, buses, probe, neopixels, accelerometers
+  only). The full loader's validation of modules (comm line present, SPI
+  bus named and declared, `run-current`) stays where it is
+  (`crates/kiseki-config/src/lib.rs:2693`..`2735`); the firmware view
+  reuses the same checks so `cargo build-fw` refuses what bring-up would.
+- The option parser lives in `kiseki-board` (`build_options.rs`, beside
+  `OptionKey`, `crates/kiseki-board/src/build_options.rs:62`), shared by
+  `build.rs` (through `kiseki-fw-support`) and the simulator.
+
+Configs change hash where they name socket modules: the Trident's Manta
+(`configs/printers/trident-manta-ebb36.kdl`, `configs/machines/bigfoot.kdl`)
+and the Octopus simulations. The Manta needs a new image before its next
+bring-up (it needs one for every slice that changes its image anyway).
+
+### 2.3 Where it lives
+
+| piece | place |
+|---|---|
+| resolver: board resources + parsed `socket-modules` -> per-motor entries, all refusals | `fw/kiseki-fw-support/src/tables.rs`: a `driver_table(&mut Resources, &SocketModules, family)` beside `resources` (`tables.rs:300`) and `driver_spi` |
+| rendered constants | `board.rs` (build.rs output): `DRIVER: [Option<(DriverKind, u8)>; MOTOR_COUNT]`, `DRIVER_ROUTE: [Route; MOTOR_COUNT]`; pin macros `driver_lines!(p)` (Flex per `Line` entry), `driver_cs!(p)` (Output push-pull high from boot per `Spi` entry, a socket module's comm pin included: decision 4), `idle_comm_pins!(p)` (section 2.4, decision 3) |
+| replaced | `DRIVER_ADDRESS`, `DRIVER_SPI`, `SOCKET_SPI`, `SOCKET_LINE`, `SOCKET_LINE_PINS`, `SOCKET_LINE_PORT_PIN` (`tables.rs:1734`, `2156`..`2199`) and `Motor::{driver_address, comm_pin, spi_cs, socket_spi}` (`tables.rs:64`..`87`) become one `Motor::driver: Option<DriverEntry>` plus the comm pin for idling |
+| build refusals | resolver: module on a motor without a socket, on a soldered driver, on an unused motor; `Line` on a non-H7 chip (`build.rs:1184`); `Uart` on a non-G0 chip (`build.rs:1196`); `tmc5160` module on a socket whose board names no SPI bus or whose bus is not the image's (`KISEKI_SPI_BUS`); TMC2209 address > 3. The two "one driver task" refusals (`build.rs:1113`, `build.rs:1174`) go |
+
+`Route` is a small `#[repr(u8)]` enum in `kiseki-fw-support` (host-tested),
+used by firmware only; fw-core never sees routes.
+
+### 2.4 Comm pins of sockets with no module: `comm-pin-idle`
+
+Decision 3: such a pin is an input with the MCU pull-up from boot, and the
+config can choose another state. No generic pin-state node exists
+([config.md](config.md): `spare-pins` and `unused-motors` in the
+`firmware` node are the nearest pattern, name lists of image properties
+that nothing else in the config says), so this follows that pattern
+(syntax PROPOSED):
+
+```kdl
+device "main" board="btt-manta-m8p-v2.0" {
+    firmware {
+        comm-pin-idle "M2=low" "M6=float" "M7=untouched"
+    }
+}
+```
+
+| value | pin from boot |
+|---|---|
+| `pull-up` (default; may be written) | input, MCU pull-up |
+| `pull-down` | input, MCU pull-down |
+| `float` | input, no pull |
+| `untouched` | never configured by the image (the chip's reset state; analog on the STM32 families here) |
+| `low`, `high` | push-pull output at that level, for the life of the image |
+
+- **Where.** A key of the device's `firmware` node, one entry per socket
+  by its board stepper name (the socket, not the stepper: an inert motor
+  has no stepper node). Board mode takes the same key (the firmware node
+  is shared). Each socket at most once.
+- **Build option.** `comm-pin-idle` (`KISEKI_COMM_PIN_IDLE`), value
+  `M2=low,M6=float` in board motor order, `pull-up` entries dropped (so
+  writing the default does not change the hash); in the build hash.
+  Without it every module-less comm pin is `pull-up`.
+- **Validation** (the loader for what it knows, `cargo build-fw` with
+  build.rs's own functions for board facts, each with the key's line):
+  the name is a board stepper whose driver is `socket` with a `comm-pin`;
+  that socket has no table entry (no `tmc2209`/`tmc5160` module on a
+  stepper using it: its pin is then the driver's); unknown value,
+  duplicate socket; the comm pin claimed by anything else in the config is
+  an error (two owners). `low` on a socket whose board names the SPI bus
+  this image opens is refused: a fitted SPI module would be selected and
+  answer every datagram on the bus. `float` and `untouched` there give a
+  build warning (a fitted SPI module's CSN has no pull of its own).
+- **Soldered line drivers** (`driver "tmc2209" { comm-pin address= }`) are
+  not sockets: a used one is in the table, an inert one keeps `pull-up`
+  (refused in `comm-pin-idle`).
+- **Firmware.** `idle_comm_pins!(p)` takes every module-less comm pin
+  whose state is not `untouched` and holds it as given for the life of the
+  image (a `Flex` or `Output` kept alive in `main`, as the parked chip
+  selects are today, `main.rs:536`). The simulator does not model comm pin
+  levels; nothing there changes.
+
+It is its own small slice (2b), after slice 2, which rewrites comm-pin
+handling in the firmware: an option that the firmware did not yet apply
+would put a false claim into the build hash.
+
+## 3. fw-core: the table replaces attach
+
+fw-core keeps learning a motor's driver through `StepOutput::driver`
+(`crates/kiseki-fw-core/src/lib.rs:366`); only its source changes (the
+generated `DRIVER` table instead of `DRIVER_ADDRESS`/`DRIVER_SPI`,
+`fw/kiseki-fw-stm32/src/hal.rs:1817`). Removed:
+
+| removed | at |
+|---|---|
+| `StepOutput::comm_line`, `StepOutput::comm_spi` | `lib.rs:373`, `lib.rs:380` |
+| `DriverJob::socket` (board code finds the route by motor) | `lib.rs:406` |
+| `LMotor::attached`; `bus()` collapses to `hal.driver(motor)` | `link.rs:207`, `link.rs:1141` |
+| `driver_attach` and its dispatch | `link.rs:1220`, `link.rs:934` |
+
+`gated` (`link.rs:1151`) is then "has a table entry and not configured",
+true from boot for every entry. Nothing else in the gate changes
+(`driver_request`, `finish_driver_job`, `cancel_driver_job`,
+`driver_configured`: `link.rs:1269`..`1400`).
+
+## 4. Firmware: one driver task
+
+`fw/kiseki-fw-stm32/src/drivers.rs` (new) holds the loop; the transports
+keep their transaction code where it is:
+
+| transport | transaction (kept) | owned by the task |
+|---|---|---|
+| UART driver bus (G0) | `driver_bus::transact` (`driver_bus.rs:98`) | the `BufferedUart`, or the error if it failed to configure (every `Uart` job then `Bus`, as `run_failed` today, `driver_bus.rs:56`) |
+| lines (H7) | `socket_bus::transact` (`socket_bus.rs:386`) | TIM6, TIM7, DMA2 ch0/ch1 (`socket_bus::Hw`), the `Line` entries' pins as `Flex` |
+| SPI (any family whose SPI is built) | `driver_spi::transact` (`driver_spi.rs:162`) | the declared bus (`driver_spi::Bus`, hardware or bit-banged), the `Spi` entries' chip selects as `Output` held high |
+
+```text
+loop {
+    wait outbox room
+    job = take_driver_job()              // fw-core's single slot
+    r = match DRIVER_ROUTE[job.motor] {
+        Uart => uart transact (or Err(Bus) if the UART failed)
+        Line => line transact (or Err(Bus) if the line hardware is absent)
+        Spi  => spi transact with cs[job.motor] (or Err(Bus) if the bus is out of service)
+        None => Err(NoBus)               // fw-core never issues this
+    }
+    wait outbox room; finish_driver_job(r)
+}
+```
+
+cfgs from build.rs: `drivers` (any entry: the task is built), and per
+transport `driver_uart` (today `driver_bus`), `driver_lines` (today
+`socket_bus`), `driver_spi`, `driver_spi_hw`. `driver_bus::run`,
+`driver_bus::run_failed`, `socket_bus::run` (`socket_bus.rs:303`) and
+`driver_spi::run` (`driver_spi.rs:207`) go; `main.rs:477`..`556` builds one
+`drivers::Transports` and runs one future.
+
+Per chip family:
+
+| family | transports the table may use | notes |
+|---|---|---|
+| G0 (G0B1: SKR, EBB36) | `Uart`, `Spi` | the new mix (ksk-4oze): USART + SPI in one task; no `Line` (G0 DMA cannot reach GPIO, RM0444 Rev 6 section 2.1, p. 58) |
+| H7 (H723, H750: Octopus, Manta, Sovol main) | `Line`, `Spi` | as the socket task today; no `Uart` (the USART driver bus is G0 only so far) |
+| F1 (Sovol toolhead) | none today | a table entry is refused; SPI on F1 is ksk-nadl |
+| RP2040 (Eddy USB) | none | no steppers |
+
+The SPI bus is the image's one declared SPI bus (`KISEKI_SPI_BUS`); the
+accelerometer bus rule (one SPI bus per device, `build.rs:703`..`730`) is
+unchanged, so an image cannot have SPI drivers and an accelerometer on two
+buses (today's rule, not this proposal's).
+
+## 5. Safety: gating, failures, host loss
+
+**Gating rule (user, 2026-12-08; extends the 2026-11-26 decision without
+changing it).** At boot every motor with a table entry is unconfigured: enable,
+stream start and group join are refused (`NotConfigured`,
+`DriverUnconfigured`) until a register write succeeded and the host sent
+`driver/configured`. There is no window in which a register-bus driver is
+ungated: the unattached state is gone, for sockets and soldered lines alike.
+Motors without an entry (plain STEP/DIR) are ungated, as today, with the
+config's load-time warning that VREF sets their current. Inert motors are
+never enabled, stepped or addressed.
+
+| situation | device | host |
+|---|---|---|
+| boot | every driver released (ENABLE inactive from first GPIO init, unchanged); every entry unconfigured | - |
+| driver setup fails (no reply, wrong VERSION, IFCNT, read-back, status) | motor stays unconfigured, so it cannot be enabled; a failed write after the first leaves it unconfigured (any write clears the flag) | bring-up fails naming the stepper, as today; the machine does not start |
+| transport cannot open (UART config error, SPI above 1 MHz, line hardware missing) | every job on that route `Bus`; those motors never get configured, so stay gated | bring-up fails |
+| module in the table but not fitted, wrong jumpers, VM off | `NoReply`/`BadEcho`; gated | bring-up fails naming socket and what to check (existing message) |
+| config names a driver the image lacks (image built for another config) | - | refused by the build-hash check before any driver traffic; `driver/info` mismatch as a second check |
+| a TMC module fitted where the config says `plain` or nothing | no entry: ungated, VREF current, comm pin per section 2.4 (pull-up by default) | load-time VREF warning (unchanged) |
+| a socket no stepper names | inert motor (decision 1): ENABLE held inactive, never enabled; comm pin per section 2.4 | nothing to check: no stepper uses it |
+| host loss | unchanged: after the host-loss timeout halt and release every driver; configured flags stay (RAM) | a new host re-runs setup and verification at bring-up (unchanged); there is no attach state left to survive |
+| device reset | all flags cleared; gated again | full bring-up |
+| driver-only reset (VM dip) | unchanged known gap (blt-svab) | GSTAT.reset at the next bring-up |
+
+What current a driver runs at is unchanged: a configured TMC runs at the
+host's IRUN/IHOLD (GCONF.I_scale_analog = 0 verified), and a gated one can
+never be energised. The only change is that sockets and soldered lines no
+longer have a pre-attach window at the power-on default (VREF) current.
+
+## 6. Wire change
+
+| change | effect |
+|---|---|
+| `kiseki/driver/attach` (key 0x16), `DriverAttach`, `DriverAttachEp` removed (`crates/kiseki-proto/src/lib.rs:1190`..`1213`, `2822`, `3141`; `schema_file.rs:99`) | key 0x16 stays unused (not reassigned) |
+| `DriverError::BoardDriver`, `DriverError::BadAddress` removed (`lib.rs:1274`..`1277`): only attach produced them | |
+| `SocketBusy` variants (`EnqueueError`, `GroupError`, `PinError`), no longer produced since ksk-exc3 | removed in the same change (decision 6, user 2026-12-08) |
+| `SCHEMA_HASH` changes; `PROTOCOL_VERSION` unchanged | every image must be rebuilt (the host refuses a schema mismatch) |
+
+## 7. Host, tools, simulator
+
+- **Bring-up** (`crates/kiseki-machine/src/machine.rs:1346`..`1378`): the
+  attach branch goes; every driver is read with `driver/info` and set up
+  alike. `DriverConfig::socket` (`crates/kiseki-config/src/lib.rs:708`)
+  stays only for error messages (rename to `line_of`, or drop: implementer's
+  choice). Messages that suggest "firmware without socket lines" become
+  "rebuild the image: `cargo build-fw <config> --device <name>`".
+- **kiseki-host**: `Client::attach_driver` goes
+  (`crates/kiseki-host/src/lib.rs:1037`).
+- **kiseki-device**: `driver attach` goes
+  (`crates/kiseki-device/src/main.rs:33`, `689`..`713`, `1381`); `driver
+  info` reports the image's entry (no change in code); docs say the module
+  is a build fact (`docs/user/10-talking-to-a-device.md:117`). `driver
+  setup`, `read`, `write`, `status`, `unconfigure` work on every entry.
+- **Simulator** (`crates/kiseki-sim/src/lib.rs`): `SimResources`'s
+  `comm_lines`, `comm_spi`, `line_addresses`, `spi_drivers` (`lib.rs:150`..`171`,
+  `251`..`266`) become one per-motor `drivers: Vec<Option<(DriverInfo,
+  SimRoute)>>` built from the board plus the parsed `socket-modules`
+  (`SimResources::from_device` takes the modules; `kiseki-machine`'s
+  `sim.rs:617` passes the config's, from the same derivation the image
+  uses). `driver()` (`lib.rs:1244`) reads it; `comm_line`/`comm_spi`
+  (`lib.rs:1236`, `1240`) go; the job loop (`lib.rs:1995`..`2014`) picks the
+  simulated bus by route instead of `job.socket`. Every socket still holds a
+  simulated chip (tests change address or fault it through
+  `SimHooks::tmc`), so a fitted module the config calls `plain` is
+  simulated too.
+
+## 8. Tests (virtual time where timed)
+
+| level | tests |
+|---|---|
+| `kiseki-board` | `socket-modules` parse/print round trip, canonical order, bad values; hash changes with the option |
+| `kiseki-config` | derivation from `trident-manta-ebb36.kdl` (`M0=tmc2209,...`); `plain` and module-less sockets not listed; refused in a printer `firmware` node; board-mode node (decision 2); automatic unused motors (decision 1) |
+| slice 2b | `comm-pin-idle` parse and every refusal of section 2.4 (loader and `cargo build-fw`); `pull-up` entries leave the hash unchanged; rendered idle states pinned for the Manta; the `low`-on-the-image's-SPI-bus refusal |
+| `kiseki-fw-support` `tables` | entries for SKR (all `Uart`), EBB36, Octopus/Manta with modules (`Line`, `Spi` with comm-pin cs), Sovol main (`Spi` + `Line`); a G0 board with a UART bus and a soldered TMC5160 (in-test KDL: the new mix); every refusal of 2.3; rendered constants pinned |
+| `kiseki-fw-core` `tests_driver` | an entry is gated from boot (enable, stream, group refused); no entry ungated; jobs carry the table's kind/address; host-loss release keeps the flags; the attach tests go |
+| `kiseki-machine` e2e (`tests/octopus.rs`, `tests/tmc5160.rs`, Sovol simulation) | bring-up sends no attach (none exists) and configures every module; a fresh session's enable before setup refused `NotConfigured` on a socket motor and on the Sovol Z line (today it is allowed before attach: the regression test for ksk-pukh); a module absent (`SpiFault::Absent`, UART no reply) fails bring-up and leaves the motor gated; a fitted module the config calls `plain` is never addressed |
+| firmware | the check block's images, plus direct-build lines with `KISEKI_SOCKET_MODULES` for the Octopus and Manta (without the option they build no line task, so the line code would go unchecked); `check-tick-code.sh` unchanged |
+| hardware | hwtests in slice 4 (below) |
+
+## 9. Costs
+
+| | estimate |
+|---|---|
+| flash | table: 2 B + 1 B per motor (≤ 24 B); attach handler and its codec removed (estimate 0.3 to 0.5 KiB saved, unmeasured); one task instead of two or three on the Sovol main board (small saving, unmeasured). EBB36 (tightest, 72 %) not worse |
+| RAM | `LMotor::attached` gone (4 B per motor); task futures merged (unmeasured, small) |
+| wire | one endpoint fewer; bring-up saves one round trip per socket motor |
+| CPU | none (a table index instead of a flag test) |
+| build | one more build option; the firmware view reads stepper nodes |
+
+## 10. Slices
+
+Each lands on its own; main works after each (decision 7). Order: 1, 2, then 2b and 3 in either order, then 4.
+
+| slice | what | crates | size (rough) |
+|---|---|---|---|
+| **1. The table at build time** | `socket-modules` option (key, parser, hash); `FirmwareView` reads socket modules; `derive` sets it; board-mode `firmware { socket-modules }` (decision 2); derived `unused-motors` for motors no stepper names (decision 1); `tables::driver_table` resolver and rendering; build.rs emits `DRIVER`/`DRIVER_ROUTE` (firmware does not use them yet); `cargo build-fw` check lines; tests | kiseki-board, kiseki-config, kiseki-fwbuild, fw-support, fw-stm32 `build.rs` | ~600 lines with tests |
+| **2. One driver task** | `drivers.rs`; dispatch by `DRIVER_ROUTE`; `driver_bus`/`socket_bus`/`driver_spi` keep only transactions; the two "one driver task" refusals lifted (ksk-4oze); module-less comm pins input with pull-up (the default of section 2.4), a socket SPI module's chip select push-pull high from boot (decision 4). Attach still exists: a job for an attached motor runs if the table routes it, else `NoBus` | fw-stm32, fw-support | ~500 lines (mostly moved) |
+| **3. Gated from boot, attach removed** | `hal.driver()` from `DRIVER` (firmware) and from `SimResources::drivers` (simulator); fw-core drops attach state, `comm_line`/`comm_spi`, `DriverJob::socket`; proto drops the endpoint and variants (`SCHEMA_HASH`); host bring-up, kiseki-host, kiseki-device; e2e tests of section 8; `SocketBusy` variants removed (decision 6). Covers what ksk-pukh was for (scrapped 2026-12-08); ksk-2g0h scrapped | kiseki-proto, kiseki-fw-core, kiseki-sim, kiseki-host, kiseki-machine, kiseki-device, fw-stm32 | ~400 added, ~700 removed |
+| **2b. Comm pin idle states** | `comm-pin-idle` in the `firmware` node (config parse, loader checks), build option and hash (kiseki-board), `cargo build-fw` checks, resolver and `idle_comm_pins!` states (fw-support), firmware holds them; tests (section 2.4) | kiseki-board, kiseki-config, kiseki-fwbuild, fw-support, fw-stm32 | ~250 lines with tests |
+| **4. Docs and hwtests** | the older text listed at the top rewritten (each slice updates what it changes; this slice sweeps the rest); open hwtest beans that use `driver attach` (122, 329, 330, 339, 340, 341, 149) rewritten to build the image from the config (or board mode with `socket-modules`); new hwtests: a socket motor refused before setup on the Manta, the Sovol Z line refused before setup | docs, .beans | docs only |
+
+Overlaps:
+
+- **ksk-nadl** (F1 SPI, workspace `f1-usb`, in progress) touches
+  `fw/kiseki-fw-stm32/build.rs` (SPI pin table, SWD check) and
+  `spi_open.rs`; slices 1 and 2 touch `build.rs`'s driver sections and
+  `driver_spi.rs`. Land ksk-nadl first, or rebase slice 1 on it; the F1
+  row of section 4 then follows whatever ksk-nadl builds.
+- **ksk-pukh** (soldered line TMC2209 gated from boot): scrapped
+  2026-12-08 (decision 5); slice 3 covers it.
+
+## Decisions (user, 2026-12-08)
+
+1. Motors no config stepper uses are inert slots automatically (derived
+   `unused-motors`; board mode adds none).
+2. Board mode names socket modules with `firmware { socket-modules
+   "M0=tmc2209" ... }`, accepted in board mode only.
+3. Comm pins of sockets with no module are inputs with pull-up from boot
+   by default, and the config can declare another state per pin (syntax
+   in section 2.4: `comm-pin-idle`, slice 2b).
+4. An SPI module's chip select in a socket is push-pull high from boot.
+5. ksk-pukh is scrapped; slice 3 covers it.
+6. The `SocketBusy` wire variants are removed in slice 3.
+7. Slices 1, 2, 3 and 4 land separately (2b added for decision 3).
+
+The constraints among these (drivers fixed at build time from the printer
+config, no runtime attach, only the config's drivers in an image, unused
+motors inert, every in-table driver's motor gated from boot) are recorded
+in [decisions.md](decisions.md).
+
+OPEN (to settle in the build): whether the
+G0 UART + SPI mix gets an image in the check block before a real board
+needs it (no repo board has it; only the fw-support test covers it); the
+`DriverConfig::socket` rename.

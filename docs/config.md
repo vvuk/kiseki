@@ -338,7 +338,9 @@ attaches it over its line with the board's address, then sets it up; the
 line's pin is claimed.
 
 A `tmc2209` module on a socket with a `comm-pin` is configured over that
-line (PROPOSED 2026-11-28): bring-up attaches it (`kiseki/driver/attach`),
+line (PROPOSED 2026-11-28; the attach step is proposed to go, the module
+becoming a build fact: [driver-table-proposal.md](driver-table-proposal.md)):
+bring-up attaches it (`kiseki/driver/attach`),
 then sets it up and verifies it like a soldered TMC2209. `run-current` is
 required, `max-current`, `hold-fraction`, `driver-mode` and `interpolate`
 apply, and the comm pin is claimed. A module that does not answer fails
