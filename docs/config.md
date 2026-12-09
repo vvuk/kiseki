@@ -158,8 +158,9 @@ firmware must agree with it). `cargo build-fw` derives `can-bridge "<link>"`
 `hse-hz`; the firmware build script refuses a CAN link on FDCAN other than
 FDCAN1 and pins shared with the USB link
 (`kiseki_fw_support::chip::can_bridge_link`). The bridge firmware exists
-for the STM32H723 only (slice 2, ksk-dkgu; not run on hardware): a bridge
-on any other chip (the Sovol Zero's STM32H750: ksk-px0s) is refused by
+for the STM32H723 (slice 2, ksk-dkgu) and the STM32H750 (the Sovol Zero,
+ksk-px0s), neither run on hardware: a bridge on any other chip (an
+STM32G0, F1 or the RP2040) is refused by
 `cargo build-fw` (`--print` too), by every real bring-up and by
 `kiseki-printer check` without `--sim`
 (`firmware_options::refuse_unbuilt`), with the reason the firmware build

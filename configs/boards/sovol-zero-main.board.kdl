@@ -19,8 +19,9 @@
 // LIMIT_X, LIMIT_Y) it is used; the rest are short names after [PIN]'s English label.
 // UNVERIFIED: every name against the board itself.
 //
-// On the Zero this board is also the host's USB-to-CAN bridge to the toolhead (bean
-// ksk-pg52); that role is not described here (docs/board-definition.md "Deferred").
+// On the Zero this board is also the host's USB-to-CAN bridge to the toolhead: that role is
+// the printer config's (`bridge "can" interface="can0"` on the device, bean ksk-px0s), not
+// described here.
 
 format-version 1
 
@@ -57,8 +58,9 @@ link "can" {
     // Two 3-pin connectors "Extrude communication interface" and "Can communication
     // interface" (CANL, GND, CANH; [PIN]: "CAN_RX:PB8 CAN_TX:PB9"), plus CANH/CANL on the
     // "Pressure sensor" connector. PB8 FDCAN1_RX, PB9 FDCAN1_TX (DS12556 Rev 8 Table 7,
-    // p. 76). Transceiver and termination UNVERIFIED (not shown). The H7 firmware has no CAN
-    // link yet (beans ksk-dg21, ksk-pg52); this records the wiring.
+    // p. 76). Transceiver and termination UNVERIFIED (not shown). Used by the USB-to-CAN
+    // bridge (a config's `bridge "can"`, ksk-px0s); the H7 firmware has no CAN host link yet
+    // (bean ksk-dg21).
     can "FDCAN1" rx="PB8" tx="PB9"
     connector "CAN"
 }

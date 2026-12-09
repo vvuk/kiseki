@@ -205,7 +205,7 @@ fn a_can_link_on_the_usb_pins_cannot_be_bridged() {
 }
 
 #[test]
-fn the_bridge_firmware_is_for_the_stm32h723_only() {
+fn the_bridge_firmware_is_for_the_stm32h723_and_h750_only() {
     // The EBB36 (STM32G0) has a USB and a CAN link on distinct pins: the
     // config is valid, the derivation refuses (no G0 bridge firmware).
     let v = view(
@@ -215,31 +215,41 @@ fn the_bridge_firmware_is_for_the_stm32h723_only() {
     )
     .unwrap();
     let e = firmware_options::derive(&v, 0).unwrap_err();
-    assert!(e.contains("built for the STM32H723 only"), "{e}");
+    assert!(
+        e.contains("built for the STM32H723 and STM32H750 only"),
+        "{e}"
+    );
     let b = firmware_options::expected_build(&v, 0);
-    assert!(b.error.is_some_and(|e| e.contains("STM32H723 only")));
+    assert!(
+        b.error
+            .is_some_and(|e| e.contains("STM32H723 and STM32H750 only"))
+    );
 }
 
-/// The Sovol Zero's STM32H750 is an H7 with a crystal and a CAN link, but no
-/// bridge firmware exists for it (ksk-px0s): refused by the same rule the
-/// firmware build scripts read, with the same reason, before any build or
-/// real start.
+/// The Sovol Zero's STM32H750 (ksk-px0s): a bridge on its FDCAN1 link
+/// (PB8/PB9) derives the build option and passes the real-start check, by
+/// the same rule the firmware build scripts read.
 #[test]
-fn a_bridge_on_the_h750_is_refused_with_the_build_scripts_reason() {
+fn a_bridge_on_the_h750_is_built() {
     let v = view(
         "h750",
         "format-version 1\ndevice \"main\" board=\"sovol-zero-main\" {\n    \
          link \"usb\" id=\"z\"\n    bridge \"can\" interface=\"can0\"\n}\n",
     )
     .unwrap();
-    let why = kiseki_board::build_target::can_bridge_refusal("STM32H750VB").unwrap();
-    let e = firmware_options::derive(&v, 0).unwrap_err();
-    assert!(e.contains(&why) && e.contains("ksk-px0s"), "{e}");
-    let r = firmware_options::refuse_unbuilt(&v.devices[0]).unwrap_err();
-    assert!(
-        r.contains("device `main`") && r.contains(&why) && r.contains("p.kdl:4"),
-        "{r}"
+    assert_eq!(
+        kiseki_board::build_target::can_bridge_refusal("STM32H750VB"),
+        None
     );
+    let d = firmware_options::derive(&v, 0).unwrap();
+    let got = d
+        .options
+        .iter()
+        .find(|(k, _, _)| *k == OptionKey::CanBridge);
+    assert_eq!(got.map(|(_, v, _)| v.as_str()), Some("can"));
+    let b = firmware_options::expected_build(&v, 0);
+    assert!(b.error.is_none(), "{:?}", b.error);
+    assert!(firmware_options::refuse_unbuilt(&v.devices[0]).is_ok());
 }
 
 #[test]

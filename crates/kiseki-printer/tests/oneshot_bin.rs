@@ -668,9 +668,10 @@ fn a_panic_in_any_oneshot_thread_halts_and_exits_70() {
 }
 
 /// `check` refuses what every real start refuses before opening anything
-/// (a `bridge` node on a chip no bridge firmware is built for: the Sovol
-/// Zero's STM32H750, ksk-px0s); `--sim` takes it. A bridge on the Manta's
-/// STM32H723 passes.
+/// (a `bridge` node on a chip no bridge firmware is built for: an EBB36's
+/// STM32G0 on a USB link); `--sim` takes it. A bridge on the Manta's
+/// STM32H723 passes, and so does one on the Sovol Zero's STM32H750
+/// (ksk-px0s).
 #[test]
 fn check_reports_what_a_real_start_refuses() {
     let (tmp, rt) = (Dir::new("tmp"), Dir::new("rt"));
@@ -682,9 +683,14 @@ fn check_reports_what_a_real_start_refuses() {
             1,
         );
     assert!(kdl.contains("bridge \"can\""));
-    // A third device on the H750 with a bridge of its own.
+    // A third device on the H750 with a bridge of its own: built.
     let h750 = format!(
         "{kdl}device \"zero\" board=\"sovol-zero-main\" {{\n    link \"usb\" id=\"z\"\n    \
+         bridge \"can\" interface=\"can1\"\n}}\n"
+    );
+    // A third device on a G0 (an EBB36 on USB) with a bridge: no firmware.
+    let g0 = format!(
+        "{kdl}device \"extra\" board=\"btt-ebb36-v1.2\" {{\n    link \"usb\" id=\"x\"\n    \
          bridge \"can\" interface=\"can1\"\n}}\n"
     );
     let cfgp = tmp.0.join("bridged.kdl");
@@ -709,16 +715,20 @@ fn check_reports_what_a_real_start_refuses() {
     let zero = tmp.0.join("bridged-h750.kdl");
     std::fs::write(&zero, h750).unwrap();
     let o = with(&zero, &["check"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let extra = tmp.0.join("bridged-g0.kdl");
+    std::fs::write(&extra, g0).unwrap();
+    let o = with(&extra, &["check"]);
     assert_eq!(o.status.code(), Some(1), "{}", text(&o));
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(
-        err.contains("device `zero`")
-            && err.contains("STM32H723 only")
-            && err.contains("ksk-px0s")
+        err.contains("device `extra`")
+            && err.contains("STM32H723 and STM32H750 only")
+            && err.contains("STM32G0")
             && err.contains("a real start refuses it"),
         "{}",
         text(&o)
     );
-    let o = with(&zero, &["--sim", "check"]);
+    let o = with(&extra, &["--sim", "check"]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
 }

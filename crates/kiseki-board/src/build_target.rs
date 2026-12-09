@@ -106,6 +106,14 @@ impl ChipFamily {
     }
 }
 
+/// The H7 parts whose bridge facts were checked against their reference
+/// manual: named here so a part added to [`ChipFamily::of_chip`] is not
+/// accepted for a bridge until someone decides.
+pub(crate) fn h7_bridge_part(chip: &str) -> bool {
+    let c = chip.to_ascii_uppercase();
+    c.starts_with("STM32H723") || c.starts_with("STM32H750")
+}
+
 /// Why no firmware for `chip` (a board file `mcu`) can be the host's
 /// USB-to-CAN bridge (`docs/can-bridge-proposal.md`), or `None` when one
 /// can. The one rule both sides read: the firmware build scripts
@@ -114,19 +122,20 @@ impl ChipFamily {
 /// node, so `kiseki-printer check` and `cargo build-fw` refuse what no image
 /// can be built for).
 ///
-/// The bridge firmware exists for the STM32H723 only (`kiseki-fw-stm32`
-/// `can_bridge.rs`); another H7 part waits for its own port (the H750:
-/// bean ksk-px0s); the STM32G0 is refused for now (no G0 board needs a
-/// bridge, and its FDCAN driver differs); the RP2040 has no CAN controller.
+/// The bridge firmware exists for the two H7 parts the firmware builds,
+/// the STM32H723 and the STM32H750 (`kiseki-fw-stm32` `can_bridge.rs`;
+/// the H750 port: bean ksk-px0s); the STM32G0 is refused for now (no G0
+/// board needs a bridge, and its FDCAN driver differs); the STM32F103
+/// cannot run USB and CAN at once; the RP2040 has no CAN controller.
 pub fn can_bridge_refusal(chip: &str) -> Option<String> {
     match ChipFamily::of_chip(chip) {
-        Some(ChipFamily::H7) if chip.to_ascii_uppercase().starts_with("STM32H723") => None,
+        Some(ChipFamily::H7) if h7_bridge_part(chip) => None,
         Some(ChipFamily::H7) => Some(format!(
-            "the USB-to-CAN bridge is built for the STM32H723 only ({chip}: bean ksk-px0s; \
-             docs/can-bridge-proposal.md)"
+            "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only ({chip} is another H7 part; \
+             its FDCAN and OTG facts are not checked; docs/can-bridge-proposal.md)"
         )),
         Some(ChipFamily::G0) => Some(format!(
-            "the USB-to-CAN bridge is built for the STM32H723 only ({chip} is an STM32G0; \
+            "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only ({chip} is an STM32G0; \
              docs/can-bridge-proposal.md)"
         )),
         // A bridge is USB and CAN at once, which the F103 cannot run.

@@ -60,17 +60,26 @@ fn table_rows_are_what_the_aliases_build() {
 }
 
 #[test]
-fn the_can_bridge_is_built_for_the_stm32h723_only() {
+fn the_can_bridge_is_built_for_the_stm32h723_and_h750_only() {
     assert_eq!(can_bridge_refusal("STM32H723ZE"), None);
     assert_eq!(can_bridge_refusal("stm32h723zg"), None);
-    let h750 = can_bridge_refusal("STM32H750VB").unwrap();
-    assert!(
-        h750.contains("STM32H723 only") && h750.contains("ksk-px0s"),
-        "{h750}"
-    );
+    // The Sovol Zero's H750 (ksk-px0s).
+    assert_eq!(can_bridge_refusal("STM32H750VB"), None);
+    assert_eq!(can_bridge_refusal("stm32h750vb"), None);
+    // An H7 the firmware does not build has no bridge either.
+    assert!(can_bridge_refusal("STM32H743ZI").is_some());
+    // Another H7 part that `of_chip` may one day accept for a plain image is
+    // not accepted for a bridge until it is named in `h7_bridge_part`.
+    assert!(h7_bridge_part("STM32H723ZE") && h7_bridge_part("STM32H750VB"));
+    for chip in ["STM32H743ZI", "STM32H753XI", "STM32H7A3ZI", "STM32H725IG"] {
+        assert!(!h7_bridge_part(chip), "{chip}");
+    }
     for chip in ["STM32G0B1RE", "STM32G0B1CB"] {
         let e = can_bridge_refusal(chip).unwrap();
-        assert!(e.contains("STM32H723 only") && e.contains("STM32G0"), "{e}");
+        assert!(
+            e.contains("STM32H723 and STM32H750 only") && e.contains("STM32G0"),
+            "{e}"
+        );
     }
     assert!(
         can_bridge_refusal("RP2040")

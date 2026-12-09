@@ -1236,7 +1236,7 @@ fn a_bootloader_flash_size_is_refused() {
 /// refused with the firmware build scripts' own reason (so no image claims
 /// a bridge it lacks).
 #[test]
-fn a_bridge_is_derived_on_the_h723_and_refused_elsewhere() {
+fn a_bridge_is_derived_on_the_h723_and_h750_and_refused_elsewhere() {
     let f = write(
         "bridge",
         "format-version 1\ndevice \"main\" board=\"btt-manta-m8p-v2.0\" {\n    link \"usb\" id=\"manta\"\n    bridge \"can\" interface=\"can0\"\n}\n",
@@ -1264,18 +1264,17 @@ fn a_bridge_is_derived_on_the_h723_and_refused_elsewhere() {
         "format-version 1\ndevice \"main\" board=\"btt-ebb36-v1.2\" {\n    link \"usb\" id=\"e\"\n    bridge \"can\" interface=\"can0\"\n}\n",
     );
     let e = plan_file(&f, "").unwrap_err();
-    assert!(e.contains("STM32H723 only"), "{e}");
-    // The Sovol Zero's H750: an H7 with a crystal and a CAN link, no bridge
-    // firmware yet (ksk-px0s); refused here, not inside the build script.
-    let why = kiseki_board::build_target::can_bridge_refusal("STM32H750VB").unwrap();
+    assert!(e.contains("STM32H723 and STM32H750 only"), "{e}");
+    // The Sovol Zero's H750 (ksk-px0s): its FDCAN1 link bridged, from a
+    // config and in board mode.
     let f = write(
         "bridge-h750",
         "format-version 1\ndevice \"main\" board=\"sovol-zero-main\" {\n    link \"usb\" id=\"z\"\n    bridge \"can\" interface=\"can0\"\n}\n",
     );
-    let e = plan_file(&f, "").unwrap_err();
-    assert!(e.contains(&why) && e.contains("ksk-px0s"), "{e}");
-    let e = board("sovol-zero-main").unwrap_err();
-    assert!(e.contains(&why), "{e}");
+    let p = plan_file(&f, "").unwrap();
+    assert_eq!(opt(&p, OptionKey::CanBridge), Some("can"));
+    let p = board("sovol-zero-main").unwrap();
+    assert_eq!(opt(&p, OptionKey::CanBridge), Some("can"));
 }
 
 /// ksk-pirk: an STM32F103 USB image (the build-check fixture board, no

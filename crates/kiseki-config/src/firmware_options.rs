@@ -40,8 +40,7 @@ fn on_off(b: bool) -> &'static str {
 /// The one refusal of what the config describes but no firmware can be
 /// built for: a `bridge` node on a device whose chip has no bridge
 /// firmware (`kiseki_board::build_target::can_bridge_refusal`, the rule the
-/// firmware build scripts read too: today the STM32H723 only; the H750 is
-/// bean ksk-px0s). Called by `cargo build-fw` and by the derivation (so no
+/// firmware build scripts read too: the STM32H723 and the STM32H750). Called by `cargo build-fw` and by the derivation (so no
 /// image claims a bridge it lacks), by the host's bring-up of real devices
 /// (so no host waits for an interface that cannot appear) and by
 /// `kiseki-printer check` without `--sim`. The simulator takes the node on

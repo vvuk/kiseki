@@ -89,7 +89,7 @@
 //!   synopsys core with 9 endpoints (RM0433 Table 517, p. 2590), so
 //!   [`usb_bus_reset`] runs unchanged on its registers. USB from HSI48,
 //!   but the CRS must trim it against OTG2's SOF, CRS_CFGR.SYNCSRC = 00,
-//!   not the 10 (OTG HS1) embassy writes (RM0433 Rev 9 Table 87, p. 507;
+//!   not the 10 (OTG HS1) embassy writes (RM0433 Rev 9 Table 87, p. 508;
 //!   `crs_sync_from_otg_fs`). The VDD33USB check
 //!   (PWR_CR3.USB33DEN/USB33RDY) as above.
 //! * **ADC**: ADC1 only (`h7/adc1.rs`); the H750's ADC3 is a third 16-bit
@@ -99,6 +99,15 @@
 //!   writes Y's or V's field, and leaves ADC1 out of service on any other revision (no readings, nothing
 //!   heats). The clock tree above is within revision Y's limits too (VOS1 400 MHz, PLL1 input 6.25 MHz,
 //!   VCO 800 MHz <= 836 MHz: DS12556 Rev 8 Table 38, pp. 119-120).
+//! * **CAN bridge** (`can_bridge.rs`, `cfg(can_bridge)`): FDCAN1 on PB8
+//!   (RX) / PB9 (TX), AF9 (DS12556 Rev 8 Table 7, pp. 76-77; Table 8
+//!   "Alternate functions", port B, p. 80); kernel clock the crystal
+//!   (RCC_D2CCIP1R FDCANSEL = 00 = hse_ck, the reset value, RM0433 Rev 9
+//!   p. 413). Same FDCAN, CCU and message RAM addresses and registers as
+//!   the H723 (RM0433 p. 135, chapter 56); the gs_usb interface's extra IN
+//!   and OUT endpoints fit OTG_FS's 9 endpoints and 4 KB FIFO RAM (Table
+//!   517, p. 2590), and [`usb_in_abort`] runs on its registers like
+//!   [`usb_bus_reset`].
 //! * **Flash**: 128 KiB by DS12556; built as 1 MiB (flash bank 1, the H743
 //!   die; bank 2 "is not available on STM32H750xB devices", RM0433 Table 3
 //!   note 3) by the board file's `flash-kib` (user decision 2026-12-08).
@@ -151,7 +160,8 @@ pub fn rcc_config() -> embassy_stm32::rcc::Config {
     };
     pll1_tree(&mut rcc, source, board::PLL_M, board::PLL_N);
     // The CAN bridge's FDCAN kernel clock: the crystal (RCC_D2CCIP1R
-    // FDCANSEL = HSE, the reset value, set explicitly), so its bit rate is
+    // FDCANSEL = HSE, the reset value, set explicitly; RM0433 Rev 9
+    // p. 413 on the H750), so its bit rate is
     // as accurate as the crystal and independent of the PLLs. Only on the
     // crystal tree: without it the bridge is locked out (`can_bridge.rs`).
     #[cfg(can_bridge)]
@@ -859,7 +869,7 @@ pub fn usb_driver<'d>(
 /// `src/rcc/hsi48.rs`) writes CRS_CFGR.SYNCSRC = 10, metapac's `USB`, for
 /// every chip. On RM0433 parts that input is OTG HS1's SOF; OTG2 (the
 /// OTG_FS core on PA11/PA12 used here) is input 00 (RM0433 Rev 9, Table 87
-/// "CRS interconnection", p. 507: crs_sync_in_0 = USB2 SOF, crs_sync_in_2 =
+/// "CRS interconnection", p. 508: crs_sync_in_0 = USB2 SOF, crs_sync_in_2 =
 /// OTG HS1 SOF, the default). OTG_HS is never enabled on this board, so
 /// with 10 HSI48 would never be trimmed: ±1 % at 30 °C and -4.5..+3.5 %
 /// over temperature (DS12556 Rev 8 Table 34, p. 117) against the ±0.25 %

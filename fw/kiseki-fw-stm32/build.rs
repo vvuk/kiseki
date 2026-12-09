@@ -83,7 +83,7 @@ fn main() {
         ))
     };
     // The CAN bridge (KISEKI_CAN_BRIDGE, in the build hash): the chip-level
-    // refusal first (STM32H723 only); the board-level checks are with the link
+    // refusal first (STM32H723 and STM32H750); the board-level checks are with the link
     // below (kiseki_fw_support::chip::can_bridge_link).
     kiseki_fw_support::chip::can_bridge_refusal(&mcu.chip, opts.get(OptionKey::CanBridge))
         .unwrap_or_else(|e| fail(e));

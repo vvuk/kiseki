@@ -115,8 +115,8 @@ in the hwtest beans (`beans list -S hwtest`).
   identifies Kiseki boards by the strings below, never by VID:PID.
   Manufacturer "Kiseki", product "Kiseki device", serial number = the
   device id (`docs/protocol.md` "Device id"; a printer config's
-  `link "usb" id="..."`). `KISEKI_CAN_BRIDGE` builds on the H723 only
-  (the G0 and the RP2040 refuse it).
+  `link "usb" id="..."`). `KISEKI_CAN_BRIDGE` builds on the H723 and
+  the H750 (the G0, the F1 and the RP2040 refuse it).
 * Thermal (`docs/thermal.md`): every board `thermistor` is converted on
   ADC1 once per millisecond by a thread-mode task (`adc.rs`, 12 bit,
   160.5-cycle sample time, ~11 µs busy wait per conversion, never in the
@@ -416,6 +416,7 @@ KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7      # Octopus V1.1 H723 (STM3
 KISEKI_BOARD=btt-manta-m8p-v2.0 cargo build-h7         # Manta M8P V2.0 (STM32H723ZE), USB
 KISEKI_BOARD=sovol-zero-main cargo build-h750          # Sovol Zero main board (STM32H750VB), USB
 KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7   # the same, also the host's CAN adapter ("CAN bridge")
+KISEKI_BOARD=sovol-zero-main KISEKI_CAN_BRIDGE=can cargo build-h750   # Sovol Zero main board, also the host's CAN adapter
 KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E cargo build-f1   # Sovol Zero toolhead (STM32F103, assumed xE), CAN; build check only (no led known, extruder unused until ksk-hyb4)
 ```
 
@@ -442,6 +443,7 @@ KISEKI_BOARD=btt-manta-m8p-v2.0 cargo build-h7                     # Manta M8P V
 KISEKI_BOARD=sovol-zero-main cargo build-h750                      # Sovol Zero main board (STM32H750), USB
 KISEKI_BOARD=sovol-zero-main KISEKI_SPI_BUS=DRV-SPI cargo build-h750   # the same with X/Y on the bit-banged SPI beside the Z line
 KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7   # Manta with the CAN bridge
+KISEKI_BOARD=sovol-zero-main KISEKI_CAN_BRIDGE=can cargo build-h750    # Sovol Zero main board with the CAN bridge
 KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E cargo build-f1   # Sovol Zero toolhead, CAN (STM32F103)
 KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E KISEKI_SPI_BUS=SPI2 cargo build-f1   # the same with its hardware SPI2 opened (ksk-nadl)
 KISEKI_BOARD=fw/check-boards/stm32f103-usb-check.board.kdl KISEKI_STATUS_PIN=PC13 cargo build-f1   # STM32F103 USB link (fixture board, never flash)
@@ -451,6 +453,7 @@ cargo clippy --release && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy
   && KISEKI_BOARD=sovol-zero-main cargo clippy-h750 \
   && KISEKI_BOARD=sovol-zero-main KISEKI_SPI_BUS=DRV-SPI cargo clippy-h750 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo clippy-h7 \
+  && KISEKI_BOARD=sovol-zero-main KISEKI_CAN_BRIDGE=can cargo clippy-h750 \
   && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E cargo clippy-f1   # one clippy per family and profile (H7: per thermistor ADC and part, and the bridge)
 cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu
 ```
@@ -2590,8 +2593,11 @@ Rev 8); it shares `src/chip/h7.rs` with the H723, and `build.rs` sets
   run at all (a TMC5160 keeps its driver off, CHOPCONF.TOFF = 0, until
   configured). With it the socket-line task also runs their jobs (one
   driver task). Hardware tests 339 to 341.
-* **Not built here**: the CAN link (FDCAN1 on PB8/PB9, bean ksk-dg21) and
-  the USB-to-CAN bridge the stock firmware runs for the toolhead (ksk-pg52).
+* **CAN bridge** (ksk-px0s): the USB-to-CAN bridge to the toolhead, as
+  the stock firmware runs it, is built: FDCAN1 on PB8/PB9 as a gs_usb
+  interface (`KISEKI_CAN_BRIDGE=can`, a config's `bridge "can"`; section
+  "CAN bridge" below; hardware tests 346 to 348). **Not built here**: the
+  CAN link (the board as a CAN node, bean ksk-dg21).
   The board has no status LED: its `led` is the `LED1` light on PD13.
 
 Size 2026-12-08 (flash = vector table + `.text` + `.rodata` + `.data`,
@@ -2606,10 +2612,11 @@ the first boot (hardware test 324) now writes it first. The
 hardware tests are 323 to 328 (epic `hwtest: Sovol Zero main board
 (H750)`), the way back to the stock firmware first.
 
-## CAN bridge (`KISEKI_CAN_BRIDGE`, H723) -- not run on hardware
+## CAN bridge (`KISEKI_CAN_BRIDGE`, H723 and H750) -- not run on hardware
 
-An H723 image can also be the host's CAN adapter: the board's CAN link
-(FDCAN1; on the Manta PD0/PD1 through its SN65HVD1050) as a gs_usb
+An H723 or H750 image can also be the host's CAN adapter: the board's CAN
+link (FDCAN1; on the Manta PD0/PD1 through its SN65HVD1050, on the Sovol
+Zero main board PB8/PB9, transceiver not documented) as a gs_usb
 interface beside the CDC-ACM link, so Linux's `gs_usb` driver makes it
 `can0` (`docs/can-bridge-proposal.md`, "As built: slice 2"; user setup in
 `docs/user/03-printer-configuration.md`, "A mainboard as the CAN
@@ -2618,10 +2625,11 @@ device makes `cargo build-fw` build it; by hand:
 
 ```sh
 KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7
+KISEKI_BOARD=sovol-zero-main KISEKI_CAN_BRIDGE=can cargo build-h750
 ```
 
-* The value is the board file's CAN link name. Refused: G0, RP2040, an
-  H7 other than the STM32H723 (H750: ksk-px0s), a CAN host link, an FDCAN other than FDCAN1, CAN pins shared with the USB
+* The value is the board file's CAN link name. Refused: G0, F1, RP2040,
+  a CAN host link, an FDCAN other than FDCAN1, CAN pins shared with the USB
   link, a board without `hse-hz` (the FDCAN kernel clock is the crystal).
   No build-time bit rate: the OS sets it (`ip link`, systemd-networkd).
 * USB: 1d50:606f (in the kernel's gs_usb table; no udev rule), gs_usb at
@@ -2654,12 +2662,20 @@ KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7
   50 712 (text / data / bss), 39.5 % of the 384 KiB window (+12.1 KiB
   flash, +3.7 KiB RAM against the plain image, 142 452 / 364 / 46 952).
   The bridge and a driver SPI bus combine (both H723 boards build with
-  `KISEKI_CAN_BRIDGE` and `KISEKI_SPI_BUS`; no shared pins).
+  `KISEKI_CAN_BRIDGE` and `KISEKI_SPI_BUS`; no shared pins). Sovol Zero
+  main board `--board` with the bridge 146 908 / 364 / 32 568, 16.1 % of
+  the 896 KiB window (+12.1 KiB flash, +3.7 KiB RAM against 134 492 /
+  364 / 28 792; 2026-12-09); with the bridge and DRV-SPI 148 148 / 364 / 32 592.
+* H750 (ksk-px0s): the same driver; FDCAN, CCU, message RAM, timestamp
+  source and OTG_FS checked against RM0433 Rev 9 and DS12556 Rev 8
+  (`docs/can-bridge-proposal.md`, "As built: the H750 bridge").
 
 Hardware tests, in order: 322 (pins, clock, CCU bypass, transceiver),
 316 (enumeration and binding), 317 (EBB36 through the bridge), 318 (flow
 control, bus faults, the tick), 319 (Manta reset and faults), 320
-(flashing), 321 (ksk-g0ot).
+(flashing), 321 (ksk-g0ot). Sovol Zero: 346 (pins, clock, CCU bypass,
+enumeration on OTG_FS), 347 (toolhead session, flow control, faults,
+timestamps, tick), 348 (flashing).
 
 ## Flash with Katapult (switching between Klipper and Kiseki)
 

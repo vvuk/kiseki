@@ -2,8 +2,9 @@
 
 Bean ksk-pg52. Status: **design decided 2026-12-08; slices 1 (gs_usb
 protocol core) and 3 (host and config) built and tested on the host and
-the simulator, slice 2 (the H723 bridge firmware) built, not run on
-hardware** (hwtests 316 to 322; "As built" sections at the end). Marks:
+the simulator, slice 2 (the H723 bridge firmware) and the H750 port
+(ksk-px0s) built, not run on hardware** (hwtests 316 to 322, 346 to 348;
+"As built" sections at the end). Marks:
 DECIDED (with the date of the user's decision), PROPOSED (the designer's
 choice within a decision, open to review), OPEN (unresolved), UNVERIFIED
 (a fact not confirmed by a cited source or by hardware). Interface facts
@@ -633,8 +634,8 @@ follow.
 | later | blt-q5qq, ksk-zpqc, ksk-e9cv | local listener and own broadcasts on the reserved buffers; timestamps reported to the host | | | | **yes** (stops motors) |
 
 H750 (Sovol Zero) reuses slice 2's driver with its own pins (PB8/PB9):
-ksk-px0s, after ksk-dobv and slice 2 (its FDCAN, message RAM and USB
-core differences are checked against RM0433 there). ksk-no9u (the H723 as a CAN-linked device) is independent
+ksk-px0s, built ("As built: the H750 bridge"; its FDCAN, message RAM and
+USB core checked against RM0433 there: no difference the driver sees). ksk-no9u (the H723 as a CAN-linked device) is independent
 and can reuse slice 2's clock, pin and interrupt pieces.
 
 ## Decided 2026-12-08
@@ -772,7 +773,7 @@ reference, `docs/config.md` the `bridge` node's.
   removed the constant: `refuse_unbuilt` now refuses a bridge on a chip
   the firmware is not built for, in the same places, with the build
   scripts' own rule and reason (`kiseki_board::build_target::
-  can_bridge_refusal`: the STM32H723 only; the H750 is ksk-px0s).
+  can_bridge_refusal`: the STM32H723, and since ksk-px0s the STM32H750).
 - `kiseki_machine::bridge::gate_bridged` is the one bring-up gate, called
   by the real bring-up (probe: sysfs) and the simulator (probe: its model
   of the interface): when a device bridges the interface, wait up to
@@ -805,8 +806,8 @@ with `bridge "can"`, or `cargo build-fw btt-manta-m8p-v2.0 --board
 tests `chip::can_bridge_tests`): `KISEKI_CAN_BRIDGE=<board CAN link>` sets
 `cfg(can_bridge)` and generates `BRIDGE_LINK`, `BRIDGE_PERIPH`,
 `BRIDGE_CLOCK_HZ` (= `hse-hz`) and `bridge_parts!` (FDCAN1, RX, TX pins).
-Refused: the RP2040 (no CAN), the G0, an H7 part other than the STM32H723
-(the H750 is ksk-px0s), a CAN host link, a name that is not
+Refused: the RP2040 (no CAN), the G0, the F1 (its USB and CAN share one
+packet SRAM, ksk-pirk), a CAN host link, a name that is not
 a CAN link of the board, an FDCAN other than FDCAN1, CAN pins shared with
 the USB link, no `hse-hz`. `KISEKI_CAN_BITRATE` is not used by the bridge.
 The Octopus V1.1 H723 builds a bridge image too (FDCAN1 on PD0/PD1).
@@ -945,3 +946,70 @@ kernel needs a one-line test change); the standard filters reserved but
 not enabled; Rx FIFO 0 in blocking mode (a full FIFO loses the newest
 frame); the TX pin at medium speed; the bridge locked out only by a failed
 crystal check; the Octopus builds a bridge image as well.
+
+## As built: the H750 bridge (ksk-px0s)
+
+The Sovol Zero main board (STM32H750VB) runs slice 2's bridge unchanged:
+the same `can_bridge.rs` driver and tasks, the same gs_usb core and
+message RAM layout, FDCAN1 on PB8/PB9. Built and checked by the firmware
+block and host tests; **nothing of it has run on hardware** (hwtests 346
+first, then 347 and 348). Build: `cargo build-fw sovol-zero-main --board
+--config-node 'bridge "can" interface="can0"'`, a Zero config with
+`bridge "can"` on the main device, or in `fw/` `KISEKI_BOARD=sovol-zero-main
+KISEKI_CAN_BRIDGE=can cargo build-h750`.
+
+**What changed**: the chip rule (`kiseki_board::build_target::
+can_bridge_refusal`) takes every H7 part the firmware builds (the H723
+and the H750); the G0 is still refused, with "built for the STM32H723
+and STM32H750 only", the F1 for its shared USB/CAN packet SRAM
+(ksk-pirk) and the RP2040 for having no CAN controller. No firmware code changed
+beyond comments and citations: the H750's FDCAN block, CCU, message RAM,
+interrupt name, timestamp source and OTG core registers are those the
+H723 driver already uses (table below), and `chip::usb_in_abort` already
+took the part's USB core (OTG_FS on the H750, ksk-dobv).
+
+**Facts checked** against RM0433 Rev 9 (STM32H742/743/750/753 reference
+manual) and DS12556 Rev 8 (STM32H750xB datasheet):
+
+| fact | H750 | source |
+|---|---|---|
+| FDCAN instances | FDCAN1 (TT-capable) and FDCAN2, a shared message RAM and one clock calibration unit | DS12556 §3.40, p. 49 |
+| addresses | FDCAN1 0x4000_A000, FDCAN2 0x4000_A400, CAN CCU 0x4000_A800, message RAM 0x4000_AC00..0x4000_D3FF: the H723's (RM0468 Rev 3 p. 137), so `CCU_CCFG_ADDR` 0x4000_A804 holds | RM0433 Table 8 (register boundary addresses), p. 135 |
+| message RAM | 10 KB, up to 2560 words, shared by FDCAN1 and FDCAN2; the layout's 234 words from word 0 fit (FDCAN2 is never enabled by an image) | DS12556 p. 49; RM0433 p. 2470 |
+| kernel clock | RCC_D2CCIP1R FDCANSEL = 00 is hse_ck, the reset value (the driver sets it explicitly on the crystal tree); the Zero's crystal is 25 MHz by the stock build options (UNVERIFIED on the board, hwtest 326) | RM0433 p. 413 |
+| bit timing / BT_CONST | NBTP: NSJW 7 bits, NBRP 9 bits, NTSEG1 8 bits, NTSEG2 7 bits; the nominal bit "may be programmed in the range of 4 to 81 tq": `Limits::fdcan` (TSEG1 2..64, TSEG2 1..16, SJW up to 16, BRP 1..512) is inside both | RM0433 §56.5 FDCAN_NBTP, p. 2526 |
+| CCU | CCFG at offset 0x0004, reset value 0x0000_0004 (BCC = 0, calibration not bypassed, although the BCC text calls the bypass the default; the same two readings as RM0468 p. 2628); writable only with FDCAN1 INIT = CCE = 1. The driver writes BCC = 1, CDIV = 0 there and warns if BCC reads 0 | RM0433 §56.7.2, pp. 2581-2582 |
+| INIT/CCE | setting CCE resets TXFQS, TXBRP, TXBTO, TXBCF, TXEFS, RXF0S, RXF1S, HPMS and holds the Tx/Rx handlers idle: the MODE reset's basis, as on the H723 | RM0433 p. 2462 |
+| Tx FIFO put index | TXFQS may lag a running Tx scan (TXBRP not yet updated): the TXBRP check before a put holds | RM0433 p. 2550 |
+| timestamps | TSCC.TSS = 10 selects TIM3's counter (tim3_cnt\[15:0\]); the H750 images use embassy's TIM3 time driver at 1 MHz (`stm32h750vb` feature, `time-driver-tim3`), so `now_us` and the FDCAN timestamps share one counter | RM0433 p. 2527 |
+| interrupt | FDCAN1_IT0 at NVIC position 19 | RM0433 Table 147 (NVIC), p. 754 |
+| pins | PB8 FDCAN1_RX, PB9 FDCAN1_TX, AF9 (embassy's typed pin traits pick the AF; the boot log prints it) | DS12556 Table 7, pp. 76-77; Table 8 (alternate functions, port B), p. 80 |
+| USB core | OTG_FS (RM0433's OTG_HS2, FS only) on PA11/PA12: 9 bidirectional endpoints including EP0, 4 KB of FIFO RAM; embassy-stm32 0.6.0 gives it 1024 words and 9 endpoints. The bridge image needs EP0 + 3 IN (0x81 gs_usb, CDC notification, CDC IN) + 2 OUT: inside both | RM0433 Table 517, p. 2590 |
+| IN abort | embassy-usb-synopsys-otg 0.3.3 has no per-endpoint IN abort (as on the H723); `chip::usb_in_abort` runs `otg_in_abort::abort_one` on OTG_FS's own OTG_DIEPCTLx, OTG_DIEPINTx and OTG_GRSTCTL | RM0433 §57.14.55, p. 2684; §57.14.56, p. 2686; §57.14.5, p. 2627 |
+| APB1 | 100 MHz, the H723's tree (`pll1_tree`), so the interrupt bound in `can_bridge.rs` carries over (UNMEASURED) | `chip/h7.rs` |
+
+UNVERIFIED (no source, the board's own facts; hwtest 346): the Zero's
+CAN transceiver and its termination, and that the transceiver needs no
+enable pin (no schematic is published; the board file records the
+connectors only). The CCU write is the one `unsafe` register access, as
+on the H723 (`docs/decisions.md` register, now naming both parts).
+
+OPEN: ST's errata sheets (ES0392 for the H742/743/750/753, the H723's own)
+were not checked for FDCAN, CCU or OTG entries the driver depends on, for
+either part (bean ksk-fnum).
+
+**Sizes** (2026-12-09, `llvm-size`, text / data / bss, bytes): Sovol Zero
+main board `--board` 134 492 / 364 / 28 792; with the bridge 146 908 /
+364 / 32 568 (+12.1 KiB flash, +3.7 KiB RAM; 16.1 % of the 896 KiB window,
+budget 85 %); with the bridge and the DRV-SPI bus 148 148 / 364 / 32 592.
+Every H750 image is past the datasheet's 128 KiB, so hwtest 327 (flash
+above 128 KiB) comes first.
+
+**Host tests**: `kiseki-board tests_build::
+the_can_bridge_is_built_for_the_stm32h723_and_h750_only`,
+`kiseki-fw-support chip::can_bridge_tests`, `kiseki-config::bridge
+a_bridge_on_the_h750_is_built`, `kiseki-fwbuild::printer
+a_bridge_is_derived_on_the_h723_and_h750_and_refused_elsewhere` (config
+and board mode), `kiseki-printer::oneshot_bin
+check_reports_what_a_real_start_refuses` (the H750 passes `check`, a G0
+bridge is refused).

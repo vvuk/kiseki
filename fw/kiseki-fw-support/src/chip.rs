@@ -618,7 +618,7 @@ mod rp_tests {
 /// reports the hash a bridge config expects: a build script that ignored it
 /// would make an image that claims the bridge without having it.
 ///
-/// The rule (the STM32H723 only) is `kiseki_board::build_target::
+/// The rule (the STM32H723 and the STM32H750) is `kiseki_board::build_target::
 /// can_bridge_refusal`, which the printer config's derivation reads too, so
 /// the config and the build scripts cannot disagree. The board-level
 /// checks are [`can_bridge_link`].
@@ -722,7 +722,7 @@ mod can_bridge_tests {
     use kiseki_board::model::{Link, LinkKind, Pin};
 
     #[test]
-    fn the_bridge_is_built_for_the_h723_only() {
+    fn the_bridge_is_built_for_the_h723_and_h750_only() {
         for chip in ["STM32G0B1RE", "STM32G0B1CB", "STM32H723ZE", "RP2040"] {
             assert_eq!(can_bridge_refusal(chip, None), Ok(()), "{chip}");
         }
@@ -730,19 +730,15 @@ mod can_bridge_tests {
         for chip in ["STM32G0B1RE", "STM32G0B1CB"] {
             let e = can_bridge_refusal(chip, Some("can")).unwrap_err();
             assert!(e.contains("KISEKI_CAN_BRIDGE=can"), "{e}");
-            assert!(e.contains("STM32H723 only"), "{e}");
+            assert!(e.contains("STM32H723 and STM32H750 only"), "{e}");
         }
         let e = can_bridge_refusal("RP2040", Some("can")).unwrap_err();
         assert!(e.contains("no CAN controller"), "{e}");
         assert!(can_bridge_refusal("STM32F446ZE", Some("can")).is_err());
         assert_eq!(can_bridge_refusal("stm32h723zg", Some("can")), Ok(()));
-        // Another H7 part: the Sovol Zero's H750.
+        // The other H7 part: the Sovol Zero's H750 (ksk-px0s).
         assert_eq!(ChipFamily::of_chip("STM32H750VB"), Some(ChipFamily::H7));
-        let e = can_bridge_refusal("STM32H750VB", Some("can")).unwrap_err();
-        assert!(
-            e.contains("STM32H723 only") && e.contains("ksk-px0s"),
-            "{e}"
-        );
+        assert_eq!(can_bridge_refusal("STM32H750VB", Some("can")), Ok(()));
         // ksk-pirk: the F103's USB and CAN share the packet SRAM (the
         // build option level: KISEKI_LINK=usb with KISEKI_CAN_BRIDGE).
         let e = can_bridge_refusal("STM32F103RE", Some("can")).unwrap_err();

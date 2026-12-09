@@ -534,13 +534,13 @@ Next steps for this device:
 **Not run on hardware yet.** The host side described here is built and
 tested on the simulator, and the firmware that makes the mainboard a CAN
 adapter is built (STM32H7 boards: the Manta M8P V2.0, the Octopus V1.1
-H723), but none of it has run on a real board (hardware tests 316 to
-322). Keep a USB CAN adapter (candleLight) at hand until they pass. The
+H723, the Sovol Zero main board), but none of it has run on a real board
+(hardware tests 316 to 322; the Sovol Zero's 346 to 348). Keep a USB CAN adapter (candleLight) at hand until they pass. The
 design and what was built are in
 [`docs/can-bridge-proposal.md`](../can-bridge-proposal.md).
 
 A mainboard on USB whose board file has a CAN link (the BTT Manta M8P
-V2.0, STM32H723 only; not the Sovol Zero's H750 yet) can carry the toolhead's CAN bus to the host itself.
+V2.0 or the Sovol Zero main board; STM32H723 and STM32H750 boards only) can carry the toolhead's CAN bus to the host itself.
 No separate USB CAN adapter is needed. The board then shows up twice on
 USB: once as the Kiseki device, and once as a CAN interface that Linux
 names `can0`, the same kind of interface a candleLight gives.

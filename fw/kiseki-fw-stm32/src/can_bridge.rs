@@ -3,13 +3,21 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The USB-to-CAN bridge (`docs/can-bridge-proposal.md`, slice 2; build
-//! option `KISEKI_CAN_BRIDGE`, `cfg(can_bridge)`, STM32H723 only): the
-//! board's CAN link (FDCAN1) as a gs_usb interface (interface 0, bulk IN
+//! option `KISEKI_CAN_BRIDGE`, `cfg(can_bridge)`, STM32H7: the H723 and
+//! the H750): the board's CAN link (FDCAN1) as a gs_usb interface (interface 0, bulk IN
 //! 0x81 / OUT 0x02) beside the CDC-ACM link, so Linux's `gs_usb` driver
 //! sees a CAN adapter. The protocol state is `kiseki_fw_support::gs_usb`
 //! (slice 1); the message RAM layout, element formats and INIT/CCE
 //! sequences are `kiseki_fw_support::fdcan_bridge` (host-tested); this
 //! module is the register-level driver and the tasks.
+//!
+//! The H750 (RM0433 Rev 9) has the same FDCAN, CCU and message RAM at the
+//! same addresses as the H723 (RM0468 Rev 3), checked fact by fact in
+//! `docs/can-bridge-proposal.md` ("As built: the H750 bridge"): FDCAN1 at
+//! 0x4000_A000, the CCU at 0x4000_A800, the message RAM (2560 words, shared
+//! with FDCAN2, which no image uses) at 0x4000_AC00 (RM0433 p. 135); the
+//! same register layout; TIM3 as the external timestamp counter and as
+//! embassy's time driver on both parts.
 //!
 //! Execution contexts (slice 1's calling rules):
 //!
@@ -27,8 +35,8 @@
 //!   [`Bridge`] in a `RefCell` that lives in the task's frame; no borrow
 //!   is held across an await, so there is no lock and no critical section.
 //!
-//! Worst-case interrupt work (UNMEASURED; hwtest 318 reads the
-//! tick-lateness log under a saturated bus): per received frame one status
+//! Worst-case interrupt work (UNMEASURED; hwtests 318 (H723) and 344
+//! (H750) read the tick-lateness log under a saturated bus): per received frame one status
 //! read, one time read (embassy's TIM3 driver: an atomic and the counter),
 //! four message RAM reads, the element decode and timestamp
 //! extension (about 40 instructions), the ring push (about 20), a barrier
@@ -160,8 +168,9 @@ impl fb::Cccr for Cccr {
     }
 }
 
-/// FDCAN_CCU_CCFG (RM0468 Rev 3, 61.7.2, p. 2628): the clock calibration
-/// unit at 0x4000_A800 (memory map, p. 137), register offset 0x004.
+/// FDCAN_CCU_CCFG (RM0468 Rev 3, 61.7.2, p. 2628; RM0433 Rev 9, 56.7.2,
+/// p. 2581): the clock calibration unit at 0x4000_A800 (memory maps:
+/// RM0468 p. 137, RM0433 p. 135), register offset 0x004.
 /// `stm32-metapac` 21 has no block for the CCU, so the register is built
 /// from its address.
 const CCU_CCFG_ADDR: usize = 0x4000_A804;
@@ -169,8 +178,9 @@ const CCU_CCFG_ADDR: usize = 0x4000_A804;
 fn ccu_ccfg() -> pac::common::Reg<u32, pac::common::RW> {
     // SAFETY: CCU_CCFG_ADDR is FDCAN_CCU_CCFG, a 32-bit read/write
     // peripheral register of the STM32H723 (RM0468 Rev 3: CAN CCU at
-    // 0x4000_A800..0x4000_ABFF, p. 137; CCFG at offset 0x004, p. 2628),
-    // always mapped and word-aligned. `Reg` only performs volatile word
+    // 0x4000_A800..0x4000_ABFF, p. 137; CCFG at offset 0x004, p. 2628) and
+    // of the STM32H750 (RM0433 Rev 9: the same range, p. 135; CCFG at
+    // offset 0x0004, p. 2581), always mapped and word-aligned. `Reg` only performs volatile word
     // reads and writes of it; it is not memory any Rust object lives in, so
     // no reference aliases it. Written only from `Bridge::new` in thread
     // mode with FDCAN1 in INIT+CCE (the RM's condition for the write);
@@ -312,7 +322,7 @@ impl Bridge {
 
     /// MODE reset (and USB reset): the controller to INIT then CCE (every
     /// pending Tx request, the Tx FIFO and Tx event FIFO and the Rx FIFO
-    /// status reset: RM0468 Rev 3 p. 2508), both rings emptied, the
+    /// status reset: RM0468 Rev 3 p. 2508, RM0433 Rev 9 p. 2462), both rings emptied, the
     /// gs_usb IN endpoint's armed transfer aborted, the tasks woken. `gs`
     /// has already been reset (`Command::Reset`). The interrupt may run
     /// between these steps; once CCE is set it finds nothing new, and it
@@ -375,15 +385,17 @@ impl Bridge {
 }
 
 /// The controller's configuration, written once in INIT+CCE (RM0468 Rev 3,
-/// 61.5): CCU bypass, message RAM layout, global filter, timestamps,
+/// 61.5; RM0433 Rev 9, 56.5): CCU bypass, message RAM layout, global filter, timestamps,
 /// classic CAN with automatic retransmission, the interrupt on line 0.
 /// `false` if INIT+CCE was not reached.
 fn configure() -> bool {
     if !fb::enter_config(&mut Cccr, fb::SPIN_LIMIT) {
         return false;
     }
-    // CCU bypass (CCFG writable with FDCAN1 in INIT+CCE, p. 2529): the
-    // kernel clock straight to the time-quanta clock.
+    // CCU bypass (CCFG writable with FDCAN1 in INIT+CCE, RM0468 p. 2529,
+    // RM0433 p. 2582): the kernel clock straight to the time-quanta clock.
+    // CCFG resets to 0x0000_0004 on both parts (BCC = 0, RM0468 p. 2628,
+    // RM0433 p. 2581), so the bypass is written, not assumed.
     let c = ccu_ccfg();
     let ccfg = fb::ccfg_bypass(c.read());
     c.write_value(ccfg);
@@ -448,7 +460,8 @@ fn configure() -> bool {
         w.set_efs(layout::TX_EVENTS as u8);
         w.set_efwm(0);
     });
-    // Timestamps from TIM3's counter (TSS = 10, 61.5.8 p. 2572).
+    // Timestamps from TIM3's counter (TSS = 10: RM0468 61.5.8 p. 2572,
+    // RM0433 p. 2527).
     CAN.tscc().write(|w| {
         w.set_tss(0b10);
         w.set_tcp(0);

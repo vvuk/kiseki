@@ -2171,7 +2171,7 @@ impl Errs {
 /// `e`): the device is on a USB link, the board has the named CAN link, the
 /// two links share no pin, and the interface name is one a network
 /// interface can have. What depends on the chip (the bridge firmware exists
-/// for the STM32H723 only) is `firmware_options::refuse_unbuilt`'s to
+/// for the STM32H723 and the STM32H750 only) is `firmware_options::refuse_unbuilt`'s to
 /// refuse.
 fn check_bridge(
     e: &mut Errs,
