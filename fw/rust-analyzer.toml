@@ -1,0 +1,30 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# Firmware view for rust-analyzer: the image of test-configs/skr-i2c-exp1-4.kdl.
+# Regenerate after changing that file or the build options (from the top directory):
+#   cargo build-fw fw/test-configs/skr-i2c-exp1-4.kdl --options-file fw/rust-analyzer.options.kdl
+# (test rust_analyzer_view_is_current in kiseki-fwbuild checks this file and the options file)
+#
+# One chip family at a time: kiseki-fw-rp is not checked here (its build
+# script refuses a G0 board). For the RP2040, point the lines above at
+# test-configs/eddy-usb.kdl, regenerate, and change target, features and
+# the -p below to its (thumbv6m-none-eabi, rp2040, kiseki-fw-rp).
+# The fw/ workspace is checked per package, never with --workspace or
+# --all-targets: the two firmware crates' dependencies unify into a
+# conflicting `critical-section` feature set, and the no_std binaries have
+# no test target.
+# If your editor ignores this file (rust-analyzer.toml support is young),
+# put the same keys in its rust-analyzer settings (fw/README.md, "Editor").
+
+[cargo]
+target = "thumbv6m-none-eabi"
+features = ["stm32g0b1re"]
+allTargets = false
+extraEnv = { KISEKI_BUILD_OPTIONS = "rust-analyzer.options.kdl", DEFMT_LOG = "info" }
+buildScripts.overrideCommand = ["cargo", "check", "--quiet", "-p", "kiseki-fw-stm32", "-p", "kiseki-fw-support", "--message-format=json", "--target", "thumbv6m-none-eabi", "--features", "stm32g0b1re"]
+
+[check]
+command = "clippy"
+workspace = false

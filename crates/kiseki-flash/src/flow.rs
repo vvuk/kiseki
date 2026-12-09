@@ -14,6 +14,12 @@ use std::path::{Path, PathBuf};
 /// The identity locks of a run: the new id and the previous one.
 pub(crate) fn identity_claims(p: &FlashPlan) -> Vec<Claim> {
     let mut v = Vec::new();
+    // Not looked for on its link (`--run --dead-board` on a CAN or UART
+    // link, or without an id): no claim names it (a CAN claim needs the
+    // interface, which --run does not take).
+    if matches!(p.finding, Finding::ProbeOnly { .. }) {
+        return v;
+    }
     let can = match (p.target.link, p.can_interface()) {
         (crate::LinkClass::Can, Some(i)) => {
             // The interface for the whole run: no other Kiseki host on
@@ -149,6 +155,12 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
             )));
         }
         Finding::Port(port) => Some(PathBuf::from(port)),
+        Finding::ProbeOnly { why } => {
+            env.say(&format!(
+                "{name}: not looked for on its link ({why}); --dead-board: through the debug probe without asking it anything"
+            ));
+            None
+        }
         Finding::ById { id, previous } => {
             let devs = env.usb_devices();
             if let Some((_, path)) = devs.iter().find(|(i, _)| i == id) {
@@ -201,9 +213,12 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
     let mut usb_before: Option<String> = None;
     let mut answered_id: Option<String> = None;
     let mut schema_ok = false;
-    let known = match &path {
-        None => Known::Unknown("the board was not found on its link".into()),
-        Some(path) => {
+    let known = match (&path, &p.finding) {
+        (None, Finding::ProbeOnly { .. }) => {
+            Known::Unknown("the board is not looked for on its link".into())
+        }
+        (None, _) => Known::Unknown("the board was not found on its link".into()),
+        (Some(path), _) => {
             usb_before = env.usb_path(path);
             let shown = path.display().to_string();
             match env.open(&shown) {
@@ -275,6 +290,8 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
 
     let new_id = match p.new_id.clone().or_else(|| answered_id.clone()) {
         Some(i) => i,
+        // --run has no come-back check: nothing waits for an id.
+        None if req.run => "<no id: not checked>".into(),
         None => {
             return Err(Failure::refused(format!(
                 "{name}: the image has no device id and the board did not answer: there would be nothing to check after the flash. Nothing was touched"
@@ -701,6 +718,35 @@ fn probe_rest(
                 }
             )));
         }
+    }
+    if req.run {
+        // --run: the image is written and verified above with --flash's
+        // interrupt handling; `probe-rs run --preverify` reads it back,
+        // skips the write, resets and streams the defmt log from the
+        // start until the user stops it (env passes the interrupt on as
+        // SIGINT). No come-back check.
+        let elf = copy.as_ref().map_or(p.target.elf.as_path(), |c| c.path());
+        let run = probe::run_command(&p.target.chip, &sel, elf);
+        env.say(&format!("running: {}", run.render()));
+        let r = env.run(&run, crate::RUN_TIMEOUT);
+        drop(copy);
+        if env.interrupted() {
+            return Ok(format!(
+                "stopped (interrupt): `probe-rs run` ended; {name} runs the new image (written and verified before the run). \
+                 If the stop came before probe-rs had started it, it may be left halted: power-cycle it or run again"
+            ));
+        }
+        return match r {
+            Ok(Some(0)) => Ok(format!("`probe-rs run` ended; {name} runs the new image")),
+            r => Err(Failure::failed(format!(
+                "`probe-rs run` ended ({}): the new image is written and verified, but {name} may be halted; \
+                 run it again, or flash with --flash for the come-back check",
+                match r {
+                    Ok(code) => code.map_or("killed".into(), |c| format!("exit {c}")),
+                    Err(e) => e,
+                }
+            ))),
+        };
     }
     // The copy is not needed past the write: removed now, before the
     // reset and the come-back wait.

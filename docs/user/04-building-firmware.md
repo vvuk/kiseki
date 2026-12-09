@@ -177,11 +177,28 @@ kiseki-device board check configs/boards/btt-skr-mini-e3-v3.0.board.kdl
 
 This prints the board's resources and the hash of the board file.
 
-## Building without the tool
+## Test configs and bench images
 
-The images can also be built directly in `fw/` with `KISEKI_*` environment
-variables, and there are extra options for bench and test images
-(`--set KEY=VALUE`, `--features bench-stream`). Both are for firmware
-development and are described in [`fw/README.md`](../../fw/README.md).
-`cargo build-fw ... --print` shows the variables a direct build needs to
-match a config.
+Every image the firmware checks build is a **test config**, a file in
+`fw/test-configs/` (`full/` for the rarer variations): a `test-build` header
+naming a board (or a printer config and device), followed by board-mode
+config nodes.
+
+```sh
+cargo build-fw fw/test-configs/ebb36-i2c-spi-adxl.kdl --print
+cargo build-fw fw/test-configs/full/skr-bench-timed-mirror.kdl --out /tmp/img
+```
+
+`--print` shows the image's options, its build hash and a `same as:` line:
+the board-mode command that gives the same image. Bench and test images
+take extra options (`--set KEY=VALUE`, `--features bench-stream`,
+described in [`fw/README.md`](../../fw/README.md)); `--set opt-level=s`
+also sets the cargo profile's level.
+
+`cargo build-fw <input> --run` builds the image and runs it under a debug
+probe, streaming the firmware's log ([Flashing](05-flashing.md), "Debug
+probe").
+
+`cargo build-fw <input> --options-file FILE` writes the resolved options
+file and prints the variables and cargo flags that build with it, for an
+editor's view of the firmware (`fw/rust-analyzer.toml`).

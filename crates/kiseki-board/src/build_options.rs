@@ -8,8 +8,8 @@
 //! Both firmware `build.rs` files read every option through
 //! [`BuildOptions`] (`docs/firmware-build-proposal.md`, section 5):
 //!
-//! * `KISEKI_BUILD_OPTIONS=<absolute path>` names an options file (KDL, one
-//!   node per option: `link "usb"`), or
+//! * `KISEKI_BUILD_OPTIONS=<path>` names an options file (KDL, one node per
+//!   option: `link "usb"`; a relative path is relative to `fw/`), or
 //! * the individual `KISEKI_*` variables are read (the development path),
 //! * both at once is an error.
 //!
@@ -542,13 +542,29 @@ impl BuildOptions {
                 )),
             )]));
         }
-        if !path.is_absolute() {
-            return Err(Error(vec![Diagnostic::file(
-                &path,
-                format!("{BUILD_OPTIONS_VAR} must be an absolute path"),
-                None,
-            )]));
-        }
+        // A relative path is resolved against the `fw/` workspace root, the
+        // parent of the firmware crate's manifest directory (a checked-in
+        // file for rust-analyzer: `fw/rust-analyzer.toml`).
+        let path = if path.is_absolute() {
+            path
+        } else {
+            match var("CARGO_MANIFEST_DIR").filter(|v| !v.is_empty()) {
+                Some(m) => match Path::new(&m).parent() {
+                    Some(fw) => fw.join(&path),
+                    None => path,
+                },
+                None => {
+                    return Err(Error(vec![Diagnostic::file(
+                        &path,
+                        format!(
+                            "{BUILD_OPTIONS_VAR} is a relative path and CARGO_MANIFEST_DIR is not set: \
+                             give an absolute path, or one relative to fw/ from a cargo build"
+                        ),
+                        None,
+                    )]));
+                }
+            }
+        };
         let src = read(&path).map_err(|e| {
             Error(vec![Diagnostic::file(
                 &path,

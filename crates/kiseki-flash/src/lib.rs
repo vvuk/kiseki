@@ -215,7 +215,15 @@ pub struct Request {
     /// `--can-interface IF`: the CAN interface (a board without a printer
     /// config; with one it must equal the config's).
     pub can_interface: Option<String>,
+    /// `--run` (`cargo build-fw`): the probe-rs method's pre-flight
+    /// unchanged, then `probe-rs run` in the foreground (the defmt log)
+    /// instead of `probe-rs download`, the reset and the come-back check.
+    pub run: bool,
 }
+
+/// The longest `probe-rs run` (`--run`): until the user stops it; a bound
+/// only so the wait has one.
+pub const RUN_TIMEOUT: Duration = Duration::from_secs(30 * 24 * 3600);
 
 /// Timeouts of the run (PROPOSED values; tests shorten them).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,6 +284,14 @@ pub enum Finding {
         interface: String,
         /// Its CAN UUID, wire order.
         uuid: [u8; 6],
+    },
+    /// Not looked for on its link at all (`--run --dead-board` where the
+    /// link cannot be reached: a CAN or UART link, or an image without a
+    /// device id and no `--port`): the probe-only path, state and identity
+    /// unknown, the `--dead-board` confirmation rules. `why` says why.
+    ProbeOnly {
+        /// Why the link is not used.
+        why: String,
     },
 }
 
@@ -463,6 +479,12 @@ impl FlashPlan {
             t.elf.display(),
             t.build_hash
         ));
+        if self.request.run {
+            line(
+                "  run           after the checks below: the write as --flash's, then `probe-rs run` in the foreground (resets, streams the defmt log until stopped); no come-back check"
+                    .into(),
+            );
+        }
         match &self.finding {
             Finding::ById { id, previous } => {
                 line(format!(
@@ -474,49 +496,65 @@ impl FlashPlan {
                 ));
             }
             Finding::Port(p) => line(format!("  find          the Kiseki device on {p}")),
+            Finding::ProbeOnly { why } => line(format!(
+                "  find          not looked for on its link ({why}); --dead-board: through the debug probe only, state and identity unknown"
+            )),
             // Never planned for probe-rs.
             Finding::Can { .. } | Finding::KatapultUuid { .. } => {}
         }
-        if self.request.dead_board {
+        if self.request.dead_board && !matches!(self.finding, Finding::ProbeOnly { .. }) {
             line(
                 "                --dead-board: if it does not answer, flash it anyway (state unknown)"
                     .into(),
             );
         }
-        let locks: Vec<String> = flow::identity_claims(self)
-            .iter()
-            .map(|c| match c {
-                kiseki_link::owner::Claim::UsbId(i) => format!("`{i}`"),
-                c => format!("{c:?}"),
-            })
-            .collect();
-        line(format!(
-            "  lock          {} for the whole run (refused while a daemon or another session owns it)",
-            if locks.is_empty() {
-                "the serial device".to_string()
-            } else {
-                format!("device id {}", locks.join(" and "))
-            }
-        ));
-        line("  check         Identify; on a matching schema (reads only, none restarts the board's host-loss timer):".into());
-        line("                every motor's enable and stream state, the heaters' duty/armed state, the chip UID's hash".into());
-        line("                moving: refused; a heater on: refused (the probe halts the MCU with its outputs frozen)".into());
-        line(format!(
-            "                driver enabled: {}",
-            if self.request.force_release {
-                "proceed after the warning (--force-release)"
-            } else {
-                "refused (--force-release proceeds after the warning)"
-            }
-        ));
-        line(format!(
-            "                state unknown: {}",
-            if self.request.accept_unknown_state {
-                "proceed after the warning (--accept-unknown-state)"
-            } else {
-                "asks on a terminal, else refused (--accept-unknown-state)"
-            }
-        ));
+        let probe_only = matches!(self.finding, Finding::ProbeOnly { .. });
+        if probe_only {
+            line("  lock          none (the board is not looked for on its link)".into());
+            line(format!(
+                "  check         none: the state is unknown: {}",
+                if self.request.accept_unknown_state {
+                    "proceed after the warning (--accept-unknown-state)"
+                } else {
+                    "asks on a terminal, else refused (--accept-unknown-state)"
+                }
+            ));
+        } else {
+            let locks: Vec<String> = flow::identity_claims(self)
+                .iter()
+                .map(|c| match c {
+                    kiseki_link::owner::Claim::UsbId(i) => format!("`{i}`"),
+                    c => format!("{c:?}"),
+                })
+                .collect();
+            line(format!(
+                "  lock          {} for the whole run (refused while a daemon or another session owns it)",
+                if locks.is_empty() {
+                    "the serial device".to_string()
+                } else {
+                    format!("device id {}", locks.join(" and "))
+                }
+            ));
+            line("  check         Identify; on a matching schema (reads only, none restarts the board's host-loss timer):".into());
+            line("                every motor's enable and stream state, the heaters' duty/armed state, the chip UID's hash".into());
+            line("                moving: refused; a heater on: refused (the probe halts the MCU with its outputs frozen)".into());
+            line(format!(
+                "                driver enabled: {}",
+                if self.request.force_release {
+                    "proceed after the warning (--force-release)"
+                } else {
+                    "refused (--force-release proceeds after the warning)"
+                }
+            ));
+            line(format!(
+                "                state unknown: {}",
+                if self.request.accept_unknown_state {
+                    "proceed after the warning (--accept-unknown-state)"
+                } else {
+                    "asks on a terminal, else refused (--accept-unknown-state)"
+                }
+            ));
+        }
         let sel = self
             .request
             .probe
@@ -533,6 +571,9 @@ impl FlashPlan {
             t.chip
         ));
         match self.uid_address() {
+            _ if probe_only => line(
+                "  identity      not checked (nothing was reported over the link): a confirmation naming probe and chip".into(),
+            ),
             Some(a) => line(format!(
                 "  identity      {}: the UID through the probe must equal the one the board reported; a mismatch refuses",
                 probe::read_uid_command(&t.chip, &sel, a).render()
@@ -543,27 +584,36 @@ impl FlashPlan {
             )),
         }
         line("                (not checked: the confirmation is required; --yes answers it only with --probe)".into());
+        let private = if t.prebuilt {
+            " (run on a private copy of the bytes checked at the start, not on this path)"
+        } else {
+            ""
+        };
         line(format!(
-            "  write         {}{}",
-            self.download_command(&sel).render(),
-            if t.prebuilt {
-                " (run on a private copy of the bytes checked at the start, not on this path)"
-            } else {
-                ""
-            }
+            "  write         {}{private}",
+            self.download_command(&sel).render()
         ));
-        line(format!(
-            "  reset         {}",
-            self.reset_command(&sel).render()
-        ));
-        line(format!(
-            "  verify        the device answers under id `{}` within {} s (on the same USB path when known), Identify, build hash {:#018x}",
-            self.new_id
-                .clone()
-                .unwrap_or_else(|| "<the id it answered with before>".into()),
-            self.timeouts.come_back.as_secs(),
-            t.build_hash
-        ));
+        if self.request.run {
+            line(format!(
+                "  run           {} (reads the image back, no second write; resets; the defmt log until stopped)",
+                probe::run_command(&t.chip, &sel, &t.elf).render()
+            ));
+            line("  interrupt     during the write as --flash: the first Ctrl-C is held until the write ends, then nothing more is done (the board is NOT reset); a second stops the write".into());
+            line("                during the run: Ctrl-C is passed on to probe-rs as SIGINT and ends the run normally (exit 0); a second stops it at once".into());
+        } else {
+            line(format!(
+                "  reset         {}",
+                self.reset_command(&sel).render()
+            ));
+            line(format!(
+                "  verify        the device answers under id `{}` within {} s (on the same USB path when known), Identify, build hash {:#018x}",
+                self.new_id
+                    .clone()
+                    .unwrap_or_else(|| "<the id it answered with before>".into()),
+                self.timeouts.come_back.as_secs(),
+                t.build_hash
+            ));
+        }
         line("  nothing is touched by --print".into());
         s
     }
@@ -600,7 +650,7 @@ impl FlashPlan {
                 usb::KATAPULT_USB_ID.1
             )),
             // CAN plans are described by canflow.
-            Finding::Can { .. } | Finding::KatapultUuid { .. } => {}
+            Finding::Can { .. } | Finding::KatapultUuid { .. } | Finding::ProbeOnly { .. } => {}
         }
         let locks: Vec<String> = flow::identity_claims(self)
             .iter()
@@ -671,7 +721,38 @@ impl FlashPlan {
 /// Resolve what the user asked for: method, finding, refusals that need no
 /// board (proposal sections 3 and 5). Pure.
 pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
-    let (method, why) = choose_method(&target, request.method)?;
+    if request.run {
+        if request.method.is_some_and(|m| m != Method::ProbeRs) {
+            return Err(Failure::refused(
+                "--run flashes and runs through a debug probe (probe-rs); --flash-method is probe-rs or left out",
+            ));
+        }
+        if request.usb_path.is_some()
+            || request.uf2_dir.is_some()
+            || request.katapult_uuid.is_some()
+            || request.can_interface.is_some()
+        {
+            return Err(Failure::refused(
+                "--usb-path, --uf2-dir, --katapult-uuid and --can-interface belong to other flash methods, not to --run (probe-rs)",
+            ));
+        }
+        if target.chip.to_ascii_uppercase().starts_with("STM32H750") {
+            return Err(Failure::refused(format!(
+                "--run on the {}: the image sits in the Katapult slot (0x0802_0000), outside the flash map probe-rs has for the part; \
+                 flash it with Katapult and read the log with `probe-rs attach` (fw/README.md, STM32H750)",
+                target.chip
+            )));
+        }
+    }
+    let over = if request.run {
+        Some(Method::ProbeRs)
+    } else {
+        request.method
+    };
+    let (method, mut method_why) = choose_method(&target, over)?;
+    if request.run && request.method.is_none() {
+        method_why = "--run: through a debug probe".into();
+    }
     let built = match method {
         Method::ProbeRs => true,
         Method::Katapult => matches!(target.link, LinkClass::Usb | LinkClass::Can),
@@ -688,7 +769,7 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
         ));
     }
     if method == Method::Katapult && target.link == LinkClass::Can {
-        return canflow::plan(target, request, method, why);
+        return canflow::plan(target, request, method, method_why);
     }
     if method == Method::Katapult && request.dead_board {
         return Err(Failure::refused(
@@ -716,6 +797,66 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
         return Err(Failure::refused(
             "--usb-path names a board already in its ROM bootloader, --port a running one: give one of them",
         ));
+    }
+    if request.run {
+        // --run has no come-back check, so it needs no id to wait for. Where
+        // the board cannot be reached on its link, only the probe-only
+        // path is left: --dead-board's (state and identity unknown).
+        let name = target
+            .device
+            .as_deref()
+            .unwrap_or(&target.board)
+            .to_string();
+        let link_name = match target.link {
+            LinkClass::Can => "CAN",
+            LinkClass::Uart => "UART",
+            LinkClass::Usb => "USB",
+        };
+        let unreachable = match target.link {
+            LinkClass::Can | LinkClass::Uart => {
+                if request.port.is_some() {
+                    return Err(Failure::refused(format!(
+                        "{name}: --port names a USB serial device; this board's link is {link_name}"
+                    )));
+                }
+                Some((
+                    format!("--run does not look for a device on a {link_name} link"),
+                    "With the debug probe wired to it, add --dead-board",
+                ))
+            }
+            LinkClass::Usb
+                if request.port.is_none()
+                    && target.config_path.is_none()
+                    && target.id.is_none() =>
+            {
+                Some((
+                    "the image has no device id (a board-mode build or a config without `link id=`) and no --port names its serial device"
+                        .to_string(),
+                    "Name the board's serial device with --port TTY (its state is then read), \
+                     or, with the debug probe wired to it, add --dead-board",
+                ))
+            }
+            LinkClass::Usb => None,
+        };
+        if let Some((why, fix)) = unreachable {
+            if !request.dead_board {
+                return Err(Failure::refused(format!(
+                    "{name}: {why}, so its state and identity cannot be checked. Nothing was touched. \
+                     {fix}: state and identity unknown (a terminal confirmation, or, after supporting the axes, \
+                     --accept-unknown-state with --probe VID:PID:SERIAL --yes)"
+                )));
+            }
+            let new_id = target.id.clone();
+            return Ok(FlashPlan {
+                target,
+                request,
+                method,
+                why: method_why,
+                finding: Finding::ProbeOnly { why },
+                new_id,
+                timeouts: Timeouts::default(),
+            });
+        }
     }
     if target.link != LinkClass::Usb {
         return Err(Failure::refused(format!(
@@ -753,7 +894,7 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
         target,
         request,
         method,
-        why,
+        why: method_why,
         finding,
         new_id,
         timeouts,

@@ -50,6 +50,7 @@ pub fn request(a: &FlashArgs) -> Request {
         uf2_dir: a.uf2_dir.clone().map(std::path::PathBuf::from),
         katapult_uuid: a.katapult_uuid,
         can_interface: a.can_interface.clone(),
+        run: a.run,
     }
 }
 

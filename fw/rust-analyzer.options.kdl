@@ -1,0 +1,5 @@
+board "btt-skr-mini-e3-v3.0"
+link "usb"
+i2c-bus "@PB8,@PB9"
+neopixel "board"
+log "on"

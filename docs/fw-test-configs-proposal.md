@@ -789,3 +789,45 @@ boards are self-contained, 8 (a) only open beans are rewritten.
   `manta-can-bridge` 15 s, `zero-main-drv-spi` 15 s); full 2m 20s with
   the normal images' dependencies warm (no step of 10 s or more). Each
   `--print` call takes under a second.
+
+### Slice 3: `--run`, `--options-file`, rust-analyzer
+
+* `--run`: deviation from 4.5's `Method::ProbeRsRun`: a `run` flag on
+  `kiseki_flash::Request` instead of a fourth method. `plan` forces the
+  probe-rs method for it (refusing another `--flash-method`, the other
+  methods' flags and the STM32H750), the flow is the probe-rs flow
+  unchanged up to the write, where `probe-rs run --chip C --probe P
+  --non-interactive ELF` replaces download, reset and the come-back check
+  (a private copy of an `--elf` image as for `--flash`). One safety
+  implementation, as decided; the flash plan's `--print` says "run".
+  `--run` takes the probe-rs flags (`--probe`, `--port`,
+  `--force-release`, `--accept-unknown-state`, `--dead-board`, `--yes`)
+  and `--elf`; with `--flash` or `--clippy` it is refused. Its exit status
+  is 0 when `probe-rs run` exits 0, else the flash step's "failed" (1).
+  Tests: `kiseki-flash` (the pre-flight order, no download or reset, the
+  shared refusals, the refusals of `plan`), `kiseki-fwbuild` (flags).
+  Not run on hardware: hwtest 352 (ksk-496y).
+* `--options-file PATH` (relative to the caller): writes the options text,
+  prints `options:`, `env:` and `cargo:` lines, builds nothing; refused
+  with `--print`, `--clippy`, `--flash`, `--run`, `--out` and `--elf`.
+* `KISEKI_BUILD_OPTIONS` may be relative: resolved against the parent of
+  `CARGO_MANIFEST_DIR` (`fw/`); relative with no `CARGO_MANIFEST_DIR` is
+  an error.
+* The golden options file is `fw/rust-analyzer.options.kdl`, beside
+  `fw/rust-analyzer.toml`, not under `fw/test-configs/` (where the
+  check script's `*.kdl` loop would take it for a test config). The toml
+  names `test-configs/skr-i2c-exp1-4.kdl`; `rust_analyzer_view_is_current`
+  checks the options text, target, feature, `DEFMT_LOG` and the
+  build-script command.
+* The two OPEN points of section 9: `cargo check --workspace --features
+  stm32g0b1re` in `fw/` **fails** (accepted by cargo, but the STM32 and
+  RP2040 crates' dependencies unify into a conflicting `critical-section`
+  feature set), and `--all-targets` fails on the no_std binaries' test
+  target. So the toml also sets `cargo.allTargets = false`,
+  `check.workspace = false` and a `cargo.buildScripts.overrideCommand`
+  (`cargo check -p kiseki-fw-stm32 -p kiseki-fw-support --target ...
+  --features stm32g0b1re`); that command was run by hand with the relative
+  options path and passes. Whether an editor's rust-analyzer honours
+  `rust-analyzer.toml` was not verified (no editor session here): the
+  editor-settings fallback is in fw/README "Editor (rust-analyzer)", and a
+  bean tracks the check.

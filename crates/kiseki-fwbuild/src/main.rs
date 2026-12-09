@@ -87,6 +87,12 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
         target_dir: Some(run::target_dir(&repo)?),
     };
     let p = plan::plan(&a, &at)?;
+    if let Some(f) = &a.options_file {
+        let path = cwd.join(f);
+        run::write_options_to(&p, &path)?;
+        print!("{}", p.describe_options_file(&path));
+        return Ok(None);
+    }
     let fp = match &a.flash {
         Some(f) => Some(flash::plan(&p, f).map_err(Stop::Flash)?),
         None => None,

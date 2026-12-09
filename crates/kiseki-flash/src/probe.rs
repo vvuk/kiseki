@@ -44,6 +44,18 @@ pub fn download_command(chip: &str, probe: &str, elf: &Path) -> ExtCommand {
     ExtCommand::new(PROGRAM, args)
 }
 
+/// `probe-rs run --chip C --probe P --non-interactive --preverify ELF`
+/// (`--run`, after [`download_command`] wrote the image): read it back
+/// (no second write when it matches), reset and stream the defmt log until
+/// stopped.
+pub fn run_command(chip: &str, probe: &str, elf: &Path) -> ExtCommand {
+    let mut args = target_args("run", chip, probe);
+    // after `download --verify` wrote it: read back, no second write
+    args.push("--preverify".into());
+    args.push(elf.display().to_string());
+    ExtCommand::new(PROGRAM, args)
+}
+
 /// `probe-rs reset --chip C --probe P --non-interactive`.
 pub fn reset_command(chip: &str, probe: &str) -> ExtCommand {
     ExtCommand::new(PROGRAM, target_args("reset", chip, probe))

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // SKR Mini E3 V3.0 with an I2C bus (an eddy probe on EXP1.4/EXP1.5).
-// fw/rust-analyzer.toml's view.
+// fw/rust-analyzer.toml's view (rust_analyzer_view_is_current).
 // The LED chain driver is built in (the board's first chain, one LED).
 test-build board="btt-skr-mini-e3-v3.0" {
     clippy

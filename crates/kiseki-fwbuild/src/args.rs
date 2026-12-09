@@ -102,6 +102,8 @@ const KNOWN: &[&str] = &[
     "katapult-uuid",
     "can-interface",
     "elf",
+    "run",
+    "options-file",
 ];
 
 /// The parsed command line.
@@ -139,6 +141,8 @@ pub struct Args {
     /// `--elf FILE` (with `--flash`): flash this prebuilt image instead of
     /// building one (relative to the caller's directory).
     pub elf: Option<String>,
+    /// `--options-file PATH`: write the resolved options there, build nothing.
+    pub options_file: Option<String>,
     /// A test config's body (board mode): its path, and its text with the
     /// `test-build` header blanked; one config layer before `config_nodes`
     /// (set by [`crate::testcfg`], never by the command line).
@@ -170,6 +174,8 @@ pub struct FlashArgs {
     pub katapult_uuid: Option<[u8; 6]>,
     /// `--can-interface IF`.
     pub can_interface: Option<String>,
+    /// `--run`: the probe-rs pre-flight, then `probe-rs run`.
+    pub run: bool,
 }
 
 /// The usage text.
@@ -223,6 +229,9 @@ common:
                       found beside the including file (repeatable, as kiseki-printer)
   --out DIR           copy the ELF (and UF2) to DIR as <board>-<link>.elf
   --clippy            run clippy instead of build, same options
+  --options-file PATH write the resolved options file to PATH (relative to the current
+                      directory) and print the variables and cargo flags that build with
+                      it; build nothing (fw/rust-analyzer.toml's view, fw/README.md)
   --print             print the resolved options and the cargo command; build nothing
                       (with --flash also the flash plan; with --elf the ELF's build hash
                       and whether it matches, no cargo command; nothing is touched)
@@ -260,6 +269,17 @@ flash (docs/user/05-flashing.md; probe-rs, katapult over USB and CAN, rp2040-rom
                       the target (--probe, --port, --usb-path, --uf2-dir, --katapult-uuid)
   --dead-board        the board need not answer on its link (blank or crashed image);
                       its state and identity are then unknown
+  --run               build (or take --elf), run the probe-rs method's checks of --flash
+                      (board state, chip UID through the probe; the same refusals and
+                      flags: --probe, --port, --force-release, --accept-unknown-state,
+                      --dead-board, --yes), then `probe-rs run` in the foreground: it
+                      writes the image, resets and streams the defmt log until stopped.
+                      No come-back check (use --flash for that). A board it cannot
+                      reach on its link (a CAN or UART link; no device id and no
+                      --port) needs --dead-board: state and identity unknown, asked on
+                      a terminal (or --accept-unknown-state --probe ... --yes).
+                      Ctrl-C stops it (exit 0). Not with --flash, --clippy or another
+                      --flash-method; refused on the STM32H750
   --elf FILE          with --flash: flash this prebuilt ELF instead of building (on a printer
                       host without fw/ or cargo: the binary, configs/ and the ELF suffice).
                       The options are resolved from the config as for a build; before
@@ -367,6 +387,11 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             }
             "can-interface" => a.flash_mut().can_interface = Some(value("a CAN interface (can0)")?),
             "elf" => a.elf = Some(value("a firmware ELF file")?),
+            "run" => {
+                no_value(name, &inline)?;
+                a.flash_mut().run = true;
+            }
+            "options-file" => a.options_file = Some(value("a file to write")?),
             "uuid" | "flash-only" => {
                 return Err(match name {
                     "uuid" => "--uuid does not exist: a board waiting in Katapult on CAN is named by --katapult-uuid".into(),
@@ -405,20 +430,36 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             }
         }
     }
+    let run = a.flash.as_ref().is_some_and(|f| f.run);
     if a.flash.is_some() {
-        if !a.flash_on {
+        if run && a.flash_on {
+            return Err("--run flashes and runs: give one of --run and --flash".into());
+        }
+        if !a.flash_on && !run {
             return Err(
-                "--flash-method, --port, --probe, --usb-path, --uf2-dir, --katapult-uuid, --can-interface, --force-release, --accept-unknown-state, --yes and --dead-board belong to --flash".into(),
+                "--flash-method, --port, --probe, --usb-path, --uf2-dir, --katapult-uuid, --can-interface, --force-release, --accept-unknown-state, --yes and --dead-board belong to --flash (or --run)".into(),
             );
         }
         if a.clippy {
-            return Err("--flash and --clippy: clippy builds no image to flash".into());
+            return Err(if run {
+                "--run and --clippy: clippy builds no image to run".into()
+            } else {
+                "--flash and --clippy: clippy builds no image to flash".into()
+            });
         }
     }
+    if a.options_file.is_some()
+        && (a.print || a.clippy || a.flash.is_some() || a.out.is_some() || a.elf.is_some())
+    {
+        return Err(
+            "--options-file writes the options file and builds nothing: --print, --clippy, --flash, --run, --out and --elf do not go with it"
+                .into(),
+        );
+    }
     if a.elf.is_some() {
-        if !a.flash_on {
+        if !a.flash_on && !run {
             return Err(
-                "--elf names a prebuilt image to flash: give --flash with it (`--flash --elf FILE`)"
+                "--elf names a prebuilt image to flash: give --flash with it (`--flash --elf FILE`, or `--run --elf FILE`)"
                     .into(),
             );
         }

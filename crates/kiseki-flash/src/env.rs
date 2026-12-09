@@ -321,7 +321,8 @@ impl SystemEnv {
     fn spawn(&self, mut c: Command, cmd: &ExtCommand) -> Result<std::process::Child, String> {
         let irq = interrupt::install();
         if let Some(i) = irq {
-            i.arm(cmd.args.first().is_some_and(|a| a == "download"));
+            let sub = cmd.args.first().map(String::as_str);
+            i.arm(sub == Some("download"), sub == Some("run"));
         }
         c.spawn().map_err(|e| {
             if let Some(i) = irq {
@@ -354,6 +355,12 @@ impl SystemEnv {
     ) -> Result<Option<i32>, String> {
         let end = self.clock.now() + timeout;
         let deferrable = cmd.args.first().is_some_and(|a| a == "download");
+        // `probe-rs run` (--run) streams the log until the user stops it:
+        // the first interrupt is passed on as SIGINT, probe-rs's own way
+        // out (it leaves the board running); a second one, or no end
+        // within STOP_GRACE, stops its group as below.
+        let forwards = cmd.args.first().is_some_and(|a| a == "run");
+        let mut forwarded: Option<std::time::Instant> = None;
         loop {
             match child.try_wait() {
                 Ok(Some(st)) => return Ok(st.code()),
@@ -361,7 +368,17 @@ impl SystemEnv {
                 Err(e) => return Err(format!("{}: {e}", cmd.program)),
             }
             let n = irq.map_or(0, interrupt::Interrupts::count);
-            if n >= 2 || (n >= 1 && !deferrable) {
+            if forwards && n == 1 && forwarded.is_none() {
+                if let Ok(pid) = i32::try_from(child.id()) {
+                    let _ = nix::sys::signal::killpg(
+                        nix::unistd::Pid::from_raw(pid),
+                        nix::sys::signal::Signal::SIGINT,
+                    );
+                }
+                forwarded = Some(self.clock.now());
+            }
+            let grace_over = forwarded.is_some_and(|t| self.clock.now() >= t + STOP_GRACE);
+            if n >= 2 || (n >= 1 && !deferrable && !forwards) || grace_over {
                 self.stop_group(child);
                 return Err(format!(
                     "interrupted: `{}` was stopped (SIGTERM to its process group, SIGKILL after {} s) and reaped",
@@ -450,6 +467,8 @@ pub mod interrupt {
         idle: Arc<AtomicBool>,
         /// The running tool is `probe-rs download`.
         download: AtomicBool,
+        /// The running tool is `probe-rs run` (an interrupt is passed on).
+        run: AtomicBool,
         /// Signals counted while the current tool ran.
         count: AtomicUsize,
         /// A signal was counted at some point.
@@ -475,9 +494,10 @@ pub mod interrupt {
             self.transfer.store(false, Ordering::SeqCst);
             self.idle.store(true, Ordering::SeqCst);
         }
-        pub(crate) fn arm(&self, download: bool) {
+        pub(crate) fn arm(&self, download: bool, run: bool) {
             self.count.store(0, Ordering::SeqCst);
             self.download.store(download, Ordering::SeqCst);
+            self.run.store(run, Ordering::SeqCst);
             self.idle.store(false, Ordering::SeqCst);
         }
         pub(crate) fn disarm(&self) {
@@ -533,6 +553,11 @@ pub mod interrupt {
                             "\n{name}: interrupt held until `probe-rs download` ends (a cut-off write leaves a partial image); \
                              the board will NOT be reset afterwards. Interrupt again to stop the write now."
                         );
+                    } else if n == 1 && s.run.load(Ordering::SeqCst) {
+                        let _ = writeln!(
+                            e,
+                            "\n{name}: passed on to `probe-rs run` as SIGINT (it ends and leaves the board running). Interrupt again to stop it at once."
+                        );
                     } else {
                         let _ = writeln!(e, "\n{name}: stopping the running probe-rs");
                     }
@@ -542,6 +567,7 @@ pub mod interrupt {
         Some(Interrupts {
             idle,
             download: AtomicBool::new(false),
+            run: AtomicBool::new(false),
             count: AtomicUsize::new(0),
             ever: AtomicBool::new(false),
             transfer: AtomicBool::new(false),

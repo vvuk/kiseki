@@ -1383,3 +1383,303 @@ fn prebuilt_image_replaced_after_the_check_is_not_what_probe_rs_writes() {
     assert_eq!(f.downloaded.unwrap().0, path);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- --run (cargo build-fw): the probe-rs pre-flight, then `probe-rs run` ----
+
+fn run_req() -> Request {
+    Request {
+        run: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn run_shares_the_probe_preflight_then_runs_instead_of_download() {
+    let mut f = Fake::new("ok-1");
+    // a Katapult board: --run still takes the probe
+    let r = run(target("ok-1"), run_req(), &mut f).unwrap();
+    assert!(r.contains("`probe-rs run` ended"), "{r}");
+    let log = f.log();
+    let i = |s: &str| {
+        log.iter()
+            .position(|l| l.starts_with(s))
+            .unwrap_or_else(|| panic!("{s} in {log:?}"))
+    };
+    assert!(i("identify /dev/ttyACM0") < i("state") && i("state") < i("capture probe-rs list"));
+    // The write is --flash's (its interrupt handling), then `run` reads it
+    // back instead of writing it again (review finding 3).
+    assert!(
+        i("say identity: the chip behind the probe has the unique ID mcu reported")
+            < i(
+                "run probe-rs download --chip STM32G0B1RE --probe 1366:0101:000801 --non-interactive --verify /fw/kiseki-fw-stm32"
+            )
+            && i("run probe-rs download")
+                < i(
+                    "run probe-rs run --chip STM32G0B1RE --probe 1366:0101:000801 --non-interactive --preverify /fw/kiseki-fw-stm32"
+                ),
+        "{log:?}"
+    );
+    assert!(!log.iter().any(|l| l.contains("probe-rs reset")));
+    assert!(!log.iter().any(|l| l.starts_with("identify /dev/ttyACM1")));
+}
+
+#[test]
+fn run_is_refused_where_flash_is() {
+    let mut f = Fake::new("mv-9");
+    f.now.get_mut("/dev/ttyACM0").unwrap().1.state = Ok(BoardState {
+        uid_hash: Some(kiseki_proto::identity::uid_hash(&UID)),
+        moving: vec![1],
+        ..Default::default()
+    });
+    let e = run(target("mv-9"), run_req(), &mut f).unwrap_err();
+    assert!(e.message.contains("is moving (motor 1"), "{e}");
+    refused_untouched(&f, &e);
+}
+
+#[test]
+fn run_refuses_other_methods_and_the_h750() {
+    let e = plan(
+        target("x"),
+        Request {
+            method: Some(Method::Katapult),
+            ..run_req()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        e.message.contains("--flash-method is probe-rs or left out"),
+        "{e}"
+    );
+    let e = plan(
+        target("x"),
+        Request {
+            usb_path: Some("1-1".into()),
+            ..run_req()
+        },
+    )
+    .unwrap_err();
+    assert!(e.message.contains("not to --run"), "{e}");
+    let mut t = target("x");
+    t.chip = "STM32H750VB".into();
+    let e = plan(t, run_req()).unwrap_err();
+    assert!(
+        e.message.contains("outside the flash map probe-rs has"),
+        "{e}"
+    );
+    let p = plan(target("x"), run_req()).unwrap();
+    assert_eq!(p.method, Method::ProbeRs);
+    assert!(p.describe().contains("`probe-rs run` in the foreground"));
+}
+
+/// Review finding 1 (ksk-kxs9): --run reaches every image the old `run-*`
+/// runners did. A board-mode image (no id) with --port reads its state as
+/// --flash does; without --port, and on a CAN or UART link, only
+/// --dead-board's probe-only path is left, with its rules (state and
+/// identity unknown: a terminal question, or --accept-unknown-state with
+/// --probe --yes).
+#[test]
+fn run_without_an_id_or_on_can_takes_the_dead_board_route() {
+    let board_mode = || {
+        let mut t = target("x");
+        t.id = None;
+        t.device = None;
+        t
+    };
+    // No id, no --port, no --dead-board: refused at plan time, naming both ways.
+    let e = plan(board_mode(), run_req()).unwrap_err();
+    assert!(
+        e.message.contains("no device id")
+            && e.message.contains("--port TTY")
+            && e.message.contains("--dead-board")
+            && e.message.contains("Nothing was touched"),
+        "{e}"
+    );
+    // With --port: found and checked on that port, like --flash.
+    let p = plan(
+        board_mode(),
+        Request {
+            port: Some("/dev/ttyACM0".into()),
+            ..run_req()
+        },
+    )
+    .unwrap();
+    assert_eq!(p.finding, Finding::Port("/dev/ttyACM0".into()));
+    let mut f = Fake::new("bm-1");
+    let r = run(
+        board_mode(),
+        Request {
+            port: Some("/dev/ttyACM0".into()),
+            ..run_req()
+        },
+        &mut f,
+    )
+    .unwrap();
+    assert!(r.contains("`probe-rs run` ended"), "{r}");
+    assert!(
+        f.log()
+            .iter()
+            .any(|l| l.starts_with("identify /dev/ttyACM0"))
+    );
+    // With --dead-board: probe only, nothing opened, and the state-unknown
+    // rule: refused without a terminal unless --accept-unknown-state ...
+    let p = plan(
+        board_mode(),
+        Request {
+            dead_board: true,
+            ..run_req()
+        },
+    )
+    .unwrap();
+    assert!(matches!(p.finding, Finding::ProbeOnly { .. }));
+    let d = p.describe();
+    assert!(
+        d.contains("not looked for on its link")
+            && d.contains("lock          none")
+            && !d.contains("Identify;"),
+        "{d}"
+    );
+    let mut f = Fake::new("bm-2");
+    let e = run(
+        board_mode(),
+        Request {
+            dead_board: true,
+            yes: true,
+            force_release: true,
+            ..run_req()
+        },
+        &mut f,
+    )
+    .unwrap_err();
+    assert!(e.message.contains("state is unknown"), "{e}");
+    refused_untouched(&f, &e);
+    assert!(
+        !f.log()
+            .iter()
+            .any(|l| l.starts_with("open") || l.starts_with("identify"))
+    );
+    // ... and the identity rule: --accept-unknown-state alone is not enough
+    // without a terminal (--probe with --yes) ...
+    let mut f = Fake::new("bm-3");
+    let e = run(
+        board_mode(),
+        Request {
+            dead_board: true,
+            accept_unknown_state: true,
+            ..run_req()
+        },
+        &mut f,
+    )
+    .unwrap_err();
+    assert!(
+        e.message.contains("identity is not checked")
+            && e.message.contains("--probe VID:PID:SERIAL --yes"),
+        "{e}"
+    );
+    assert!(!f.log().iter().any(|l| l.contains("probe-rs run")));
+    // ... with all three it runs, identity reported as not checked.
+    let mut f = Fake::new("bm-4");
+    run(
+        board_mode(),
+        Request {
+            dead_board: true,
+            accept_unknown_state: true,
+            yes: true,
+            probe: Some("1366:0101:000801".into()),
+            ..run_req()
+        },
+        &mut f,
+    )
+    .unwrap();
+    let log = f.log();
+    assert!(
+        log.iter().any(|l| l.contains("IDENTITY NOT CHECKED")),
+        "{log:?}"
+    );
+    assert!(log.iter().any(|l| l.contains("probe-rs run")), "{log:?}");
+    assert!(!log.iter().any(|l| l.starts_with("identify")), "{log:?}");
+    // An interactive run asks once, naming the unknown state.
+    let mut f = Fake::new("bm-5");
+    f.interactive = true;
+    f.answer = true;
+    run(
+        board_mode(),
+        Request {
+            dead_board: true,
+            ..run_req()
+        },
+        &mut f,
+    )
+    .unwrap();
+    assert!(
+        f.log().iter().any(|l| l.starts_with("ask ")),
+        "{:?}",
+        f.log()
+    );
+
+    // A CAN board (the EBB36, the Sovol Zero toolhead), with or without an id.
+    for id in [Some("tool"), None] {
+        let mut t = target("tool");
+        t.id = id.map(str::to_string);
+        t.link = LinkClass::Can;
+        t.board = "btt-ebb36-v1.2".into();
+        t.can_interface = Some("can0".into());
+        let e = plan(t.clone(), run_req()).unwrap_err();
+        assert!(
+            e.message.contains("on a CAN link")
+                && e.message.contains("--dead-board")
+                && !e.message.contains("--port"),
+            "{e}"
+        );
+        let e = plan(
+            t.clone(),
+            Request {
+                port: Some("/dev/ttyACM0".into()),
+                dead_board: true,
+                ..run_req()
+            },
+        )
+        .unwrap_err();
+        assert!(
+            e.message.contains("--port names a USB serial device"),
+            "{e}"
+        );
+        let p = plan(
+            t.clone(),
+            Request {
+                dead_board: true,
+                ..run_req()
+            },
+        )
+        .unwrap();
+        assert!(matches!(p.finding, Finding::ProbeOnly { .. }));
+        // no claim on a USB id for a CAN device
+        assert!(flow::identity_claims(&p).is_empty());
+        let mut f = Fake::new("x");
+        run(
+            t,
+            Request {
+                dead_board: true,
+                accept_unknown_state: true,
+                yes: true,
+                probe: Some("1366:0101:000801".into()),
+                ..run_req()
+            },
+            &mut f,
+        )
+        .unwrap();
+        assert!(f.log().iter().any(|l| l.contains("probe-rs run")));
+        // --flash on CAN stays the katapult method's (unchanged)
+    }
+    // Where the link is reachable nothing changed: an id on USB is still
+    // looked for by id, and --dead-board there still means "if it does not
+    // answer".
+    let p = plan(
+        target("ok-2"),
+        Request {
+            dead_board: true,
+            ..run_req()
+        },
+    )
+    .unwrap();
+    assert!(matches!(p.finding, Finding::ById { .. }));
+}

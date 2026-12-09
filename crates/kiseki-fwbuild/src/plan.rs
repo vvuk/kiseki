@@ -590,6 +590,41 @@ impl Plan {
         s
     }
 
+    /// The features cargo is given (`--features`), the chip's first.
+    pub fn cargo_features(&self) -> Vec<String> {
+        let mut v = vec![self.target.build_feature().to_string()];
+        if let Some(i) = self.cargo_args.iter().position(|a| a == "--features") {
+            for f in self.cargo_args[i + 1].split(',') {
+                if !v.iter().any(|x| x == f) {
+                    v.push(f.to_string());
+                }
+            }
+        }
+        v
+    }
+
+    /// The `DEFMT_LOG` value of the build.
+    pub fn defmt_log(&self) -> &str {
+        self.env_set
+            .iter()
+            .find(|(k, _)| k == "DEFMT_LOG")
+            .map_or("", |(_, v)| v.as_str())
+    }
+
+    /// What `--options-file` prints: the file, and the variables and cargo
+    /// flags that build with it.
+    pub fn describe_options_file(&self, path: &Path) -> String {
+        format!(
+            "options:  {} (written)\nenv:      {BUILD_OPTIONS_VAR}={} DEFMT_LOG={}\ncargo:    --target {} --features {} --profile {}\n",
+            path.display(),
+            path.display(),
+            self.defmt_log(),
+            self.target.target(),
+            self.cargo_features().join(","),
+            self.profile
+        )
+    }
+
     /// The text `--print` shows with `--elf`: the board, chip, options and
     /// build hash the config resolves to, and the ELF; no build.
     pub fn describe_prebuilt(&self) -> String {

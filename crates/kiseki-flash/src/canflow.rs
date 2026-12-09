@@ -190,7 +190,7 @@ pub(crate) fn describe(p: &FlashPlan) -> String {
                 p.timeouts.bootloader.as_secs()
             ));
         }
-        Finding::ById { .. } | Finding::Port(_) => {}
+        Finding::ById { .. } | Finding::Port(_) | Finding::ProbeOnly { .. } => {}
     }
     line(format!(
         "  bus-wide      sent on 0x3F0: query [0x00] (only Katapult nodes without a node id answer) and set node id \

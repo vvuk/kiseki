@@ -80,11 +80,17 @@ impl Bench {
 
     /// The fake probe-rs with `read`'s output and `download`'s shell.
     fn tool_with(&self, probes: &str, read: &str, download: &str, on_reset: &str) {
+        self.tool_script(probes, read, download, "exit 0", on_reset);
+    }
+
+    /// The fake probe-rs with `run`'s shell too (`--run`).
+    fn tool_script(&self, probes: &str, read: &str, download: &str, run: &str, on_reset: &str) {
         let s = format!(
             "#!/bin/sh\necho \"$*\" >> '{log}'\ncase \"$1\" in\n\
              list) printf '%s' '{probes}' ;;\n\
              read) echo '{read}' ;;\n\
              download) echo 'fake probe-rs: Erasing ...'; {download} ;;\n\
+             run) {run} ;;\n\
              reset) {on_reset} ;;\nesac\nexit 0\n",
             log = self.log.display()
         );
@@ -600,6 +606,17 @@ fn uid_vector_through_the_firmware_report() {
 // fake `probe-rs` runs in its own group (`process_group(0)`), so only the
 // tool's handler can stop it.
 
+/// Where the interrupt tests hold the fake probe-rs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// `--flash`: `probe-rs download`.
+    FlashDownload,
+    /// `--run`: its `probe-rs download`.
+    RunDownload,
+    /// `--run`: `probe-rs run` (the log).
+    RunRun,
+}
+
 struct Interrupted {
     b: Bench,
     _old: PtySim,
@@ -625,6 +642,13 @@ impl Interrupted {
     /// A flash in its own session on a pty; returns once the fake
     /// `download` runs (it waits, bounded at 20 s, for `done`).
     fn start(name: &str) -> Self {
+        Self::start_as(name, Phase::FlashDownload)
+    }
+
+    /// As [`Interrupted::start`], for `phase`: `--flash`'s or `--run`'s
+    /// download, or `--run`'s `probe-rs run` (which then records a SIGINT
+    /// in `sigint` and ends with exit 0, as probe-rs does on Ctrl-C).
+    fn start_as(name: &str, phase: Phase) -> Self {
         let b = Bench::new(name);
         let old = board_sim("skr", OLD);
         let new = board_sim("skr", NEW);
@@ -632,15 +656,25 @@ impl Interrupted {
         let started = b.dir.join("download-started");
         let done = b.dir.join("download-may-end");
         let fake_pid_file = b.dir.join("download.pid");
-        b.tool_with(
+        let wait = format!(
+            "echo $$ > '{}'; touch '{}'; i=0; while [ ! -e '{}' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done; exit 0",
+            fake_pid_file.display(),
+            started.display(),
+            done.display()
+        );
+        let sigint = b.dir.join("sigint");
+        let (download, run) = match phase {
+            Phase::RunRun => (
+                "exit 0".to_string(),
+                format!("trap \"touch '{}'; exit 0\" INT; {wait}", sigint.display()),
+            ),
+            _ => (wait, "exit 0".to_string()),
+        };
+        b.tool_script(
             ONE_PROBE,
             &uid_words(&UID),
-            &format!(
-                "echo $$ > '{}'; touch '{}'; i=0; while [ ! -e '{}' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done; exit 0",
-                fake_pid_file.display(),
-                started.display(),
-                done.display()
-            ),
+            &download,
+            &run,
             &b.reboot_into("skr", "skr", &new.path),
         );
         use serialport::SerialPort as _;
@@ -664,6 +698,14 @@ impl Interrupted {
             .arg(std::env::current_exe().unwrap())
             .args(["--exact", "helper_flash", "--ignored", "--nocapture"])
             .env("KISEKI_FLASH_TEST_FLASH_PATH", b.env().path.unwrap())
+            .env(
+                "KISEKI_FLASH_TEST_RUN",
+                if phase == Phase::FlashDownload {
+                    ""
+                } else {
+                    "1"
+                },
+            )
             .env(owner::LOCK_DIR_ENV, owner::lock_dir())
             .env(owner::TEST_BY_ID_ENV, &b.by_id)
             .env(owner::TEST_SYS_ENV, b.dir.join("sys"))
@@ -895,6 +937,57 @@ fn sigterm_during_the_write_is_held_then_a_second_stops_it() {
     assert!(!log.contains("reset"), "{log}");
 }
 
+/// `--run` (review finding 3): Ctrl-C during the write is --flash's (held,
+/// the write let finish, nothing more: no `probe-rs run`), exit 1.
+#[test]
+fn run_ctrl_c_during_the_write_is_held_as_flash() {
+    let _g = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let mut t = Interrupted::start_as("runw", Phase::RunDownload);
+    t.ctrl_c();
+    t.held_for(500);
+    assert!(
+        t.output().contains("interrupt held until"),
+        "{}",
+        t.output()
+    );
+    std::fs::write(&t.done, "").unwrap();
+    let (code, out, log, _b) = t.finish(Duration::from_secs(10));
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("flash interrupted") && out.contains("NOT reset"),
+        "{out}"
+    );
+    assert!(
+        log.contains("download") && !log.contains("run --chip") && !log.contains("reset"),
+        "{log}"
+    );
+}
+
+/// `--run`: Ctrl-C while `probe-rs run` streams the log reaches probe-rs as
+/// SIGINT (its own way out), and the run ends normally, exit 0.
+#[test]
+fn run_ctrl_c_during_the_log_is_passed_on_and_ends_normally() {
+    let _g = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let mut t = Interrupted::start_as("runr", Phase::RunRun);
+    let sigint = t.b.dir.join("sigint");
+    t.ctrl_c();
+    let (code, out, log, b) = t.finish(Duration::from_secs(5));
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        b.dir.join("sigint").exists() || sigint.exists(),
+        "probe-rs got no SIGINT: {out}"
+    );
+    assert!(
+        out.contains("passed on to `probe-rs run` as SIGINT"),
+        "{out}"
+    );
+    assert!(out.contains("HELPER FLASHED: stopped (interrupt)"), "{out}");
+    assert!(
+        log.contains("run --chip") && log.contains("--preverify"),
+        "{log}"
+    );
+}
+
 /// Run by the interrupt tests in their own session; does nothing on its own.
 #[test]
 #[ignore]
@@ -902,7 +995,15 @@ fn helper_flash() {
     let Some(path) = std::env::var_os("KISEKI_FLASH_TEST_FLASH_PATH") else {
         return;
     };
-    let mut p = plan(target("skr"), req()).unwrap();
+    let r = if std::env::var_os("KISEKI_FLASH_TEST_RUN").is_some_and(|v| !v.is_empty()) {
+        Request {
+            run: true,
+            ..Default::default()
+        }
+    } else {
+        req()
+    };
+    let mut p = plan(target("skr"), r).unwrap();
     p.timeouts.come_back = Duration::from_secs(2);
     p.timeouts.download = Duration::from_secs(30);
     p.timeouts.short_tool = Duration::from_secs(10);

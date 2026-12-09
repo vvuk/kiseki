@@ -513,6 +513,42 @@ A new `KISEKI_*` name in a build script or firmware source must be a row of
 `OptionKey` (test `every_kiseki_variable_in_the_firmware_build_is_in_the_table`
 in `kiseki-board`), or it would bypass the both-sources rule and the rerun lines.
 
+### Editor (rust-analyzer)
+
+rust-analyzer runs cargo and the build scripts in `fw/` itself, so it needs
+an options file, the chip feature, the target and `DEFMT_LOG`. The
+checked-in `fw/rust-analyzer.toml` gives them for one image, the test
+config it names (`test-configs/skr-i2c-exp1-4.kdl`: G0, USB, I2C), with the
+checked-in options file `fw/rust-analyzer.options.kdl` (no machine paths;
+`KISEKI_BUILD_OPTIONS` may be relative, it is resolved against `fw/`).
+After a change to that test config or to the build options, regenerate it
+from the top directory:
+
+```sh
+cargo build-fw fw/test-configs/skr-i2c-exp1-4.kdl --options-file fw/rust-analyzer.options.kdl
+```
+
+The test `rust_analyzer_view_is_current` (`kiseki-fwbuild`) fails until the
+two files agree with the test config. The view checks one package
+(`check.workspace = false`, `cargo.allTargets = false`, a
+`buildScripts.overrideCommand` with `-p kiseki-fw-stm32 -p
+kiseki-fw-support`): `cargo check --workspace` in `fw/` fails (the STM32
+and RP2040 crates' dependencies unify into a conflicting `critical-section`
+feature set), and the no_std binaries have no test target. One chip family
+at a time: for the RP2040 crate, point the file at
+`test-configs/eddy-usb.kdl` (feature `rp2040`, `-p kiseki-fw-rp`) and
+regenerate.
+
+Not verified: whether the rust-analyzer in your editor reads
+`rust-analyzer.toml` (its manual calls that support work in progress). If
+it does not, put the same keys in the editor's rust-analyzer settings,
+prefixed `rust-analyzer.` (`rust-analyzer.cargo.target`,
+`rust-analyzer.cargo.features`, `rust-analyzer.cargo.allTargets`,
+`rust-analyzer.cargo.extraEnv`, `rust-analyzer.cargo.buildScripts.overrideCommand`,
+`rust-analyzer.check.command`, `rust-analyzer.check.workspace`), with the
+editor opened on `fw/` (the relative options path is resolved against
+`fw/` either way).
+
 ### The build tool (`cargo build-fw`)
 
 **Build hash, features and the config check** (slice 4 and its fix round): the

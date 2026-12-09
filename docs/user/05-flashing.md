@@ -199,6 +199,32 @@ compares it with the ID the board reported over USB, so a probe wired to
 another board is refused. Only the application area is written; the
 bootloader stays.
 
+To watch the firmware's log while it runs, use `--run` instead of
+`--flash`:
+
+```sh
+cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --run
+```
+
+It makes the same checks as `--flash --flash-method probe-rs` (the board's
+state, the chip ID through the probe, the same flags: `--probe`, `--port`,
+`--force-release`, `--accept-unknown-state`, `--dead-board`, `--yes`) and
+the same write (a Ctrl-C during the write is held until the write ends;
+then nothing more is done and the board is not reset), then runs `probe-rs
+run`: it reads the image back, resets the board and prints the defmt log
+until you stop it with Ctrl-C (the run ends normally and the board keeps
+running the new image). There is no come-back check; `--flash` makes one.
+
+An image built with `--board` or from a test config has no device id, so
+the tool cannot find the board by itself: name its serial device with
+`--port /dev/ttyACM0`, or, for a board that does not answer, add
+`--dead-board`. `--run` does not search a CAN link, so a CAN board (EBB36,
+Sovol Zero toolhead) also needs `--dead-board`. With `--dead-board` the
+board's state and identity are not known: the tool asks on the terminal
+(without one: `--accept-unknown-state --probe VID:PID:SERIAL --yes`, after
+supporting the axes). `--run` is refused on the Sovol Zero main board
+(H750), whose image is outside the flash probe-rs knows for the part.
+
 On the EBB36 and the Octopus the status LED shares a pin with the debug
 port (PA13, SWDIO), so once the firmware runs the probe cannot attach.
 Build with `firmware { status-pin "<free pin>" }`, or connect under reset

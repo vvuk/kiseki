@@ -21,6 +21,14 @@ pub fn write_options(plan: &Plan) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", plan.options_path.display()))
 }
 
+/// `--options-file`: write the plan's options text to `path`.
+pub fn write_options_to(plan: &Plan, path: &Path) -> Result<(), String> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(path, &plan.options_text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// A cargo command run in `fw/` with the caller's build-shaping variables, the
 /// `KISEKI_*` ones and the outer `cargo run`'s removed (one source for the
 /// build: `fw/.cargo/config.toml`).

@@ -607,7 +607,12 @@ pub(crate) fn describe(p: &FlashPlan) -> String {
                 line(format!("  find          the Kiseki device on {port}"));
             }
             // Never planned for the RP2040 ROM.
-            (None, crate::Finding::Can { .. } | crate::Finding::KatapultUuid { .. }) => {}
+            (
+                None,
+                crate::Finding::Can { .. }
+                | crate::Finding::KatapultUuid { .. }
+                | crate::Finding::ProbeOnly { .. },
+            ) => {}
         }
         if p.request.usb_path.is_none() {
             line("  check         Identify; on a matching schema (reads only): motors' enable and stream state, heaters".into());

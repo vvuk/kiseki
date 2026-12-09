@@ -374,7 +374,8 @@ fn migration_each_test_config_reproduces_its_old_variable_set() {
     const MANTA: &str = "KISEKI_BOARD=btt-manta-m8p-v2.0";
     const OCT: &str = "KISEKI_BOARD=btt-octopus-v1.1-h723";
     const ZM: &str = "KISEKI_BOARD=sovol-zero-main";
-    const ZT: &str = "KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E";
+    const ZT: &str =
+        "KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E";
     const F1: &str = "KISEKI_BOARD=fw/test-configs/boards/stm32f103-usb-check.board.kdl";
     const LIS: &str = "KISEKI_BOARD=fw/test-configs/boards/stm32g0b1-lis2dw-check.board.kdl";
     // (file, the old step's variables, its cargo features beyond the chip's)
@@ -390,7 +391,9 @@ fn migration_each_test_config_reproduces_its_old_variable_set() {
         ),
         (
             "ebb36-i2c-spi-adxl",
-            format!("{EBB} KISEKI_I2C_BUS=I2C.3,I2C.4 KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=ADXL345"),
+            format!(
+                "{EBB} KISEKI_I2C_BUS=I2C.3,I2C.4 KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=ADXL345"
+            ),
             &[],
         ),
         (
@@ -405,29 +408,53 @@ fn migration_each_test_config_reproduces_its_old_variable_set() {
         ),
         ("ebb36", EBB.into(), &[]),
         ("ebb36-usb", format!("{EBB} KISEKI_LINK=usb"), &[]),
-        ("ebb36-i2c", format!("{EBB} KISEKI_I2C_BUS=I2C.3,I2C.4"), &[]),
+        (
+            "ebb36-i2c",
+            format!("{EBB} KISEKI_I2C_BUS=I2C.3,I2C.4"),
+            &[],
+        ),
         ("ebb36-spi1", format!("{EBB} KISEKI_SPI_BUS=SPI1"), &[]),
-        ("ebb36-unused-e", format!("{EBB} KISEKI_UNUSED_MOTORS=E"), &[]),
+        (
+            "ebb36-unused-e",
+            format!("{EBB} KISEKI_UNUSED_MOTORS=E"),
+            &[],
+        ),
         (
             "manta-sockets",
             format!("{MANTA} KISEKI_SPI_BUS=MOT-SPI KISEKI_SOCKET_MODULES=M1=tmc2209,M2=tmc5160"),
             &[],
         ),
-        ("manta-can-bridge", format!("{MANTA} KISEKI_CAN_BRIDGE=can"), &[]),
+        (
+            "manta-can-bridge",
+            format!("{MANTA} KISEKI_CAN_BRIDGE=can"),
+            &[],
+        ),
         ("octopus", OCT.into(), &[]),
         ("manta", MANTA.into(), &[]),
         ("octopus-spi1", format!("{OCT} KISEKI_SPI_BUS=SPI1"), &[]),
         ("manta-spi3", format!("{MANTA} KISEKI_SPI_BUS=SPI3"), &[]),
-        ("zero-main-drv-spi", format!("{ZM} KISEKI_SPI_BUS=DRV-SPI"), &[]),
+        (
+            "zero-main-drv-spi",
+            format!("{ZM} KISEKI_SPI_BUS=DRV-SPI"),
+            &[],
+        ),
         ("zero-main", ZM.into(), &[]),
-        ("zero-main-can-bridge", format!("{ZM} KISEKI_CAN_BRIDGE=can"), &[]),
+        (
+            "zero-main-can-bridge",
+            format!("{ZM} KISEKI_CAN_BRIDGE=can"),
+            &[],
+        ),
         ("f1-usb", format!("{F1} KISEKI_STATUS_PIN=PC13"), &[]),
         (
             "zero-toolhead-lis2dw",
             format!("{ZT} KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=LIS2DW"),
             &[],
         ),
-        ("zero-toolhead-spi2", format!("{ZT} KISEKI_SPI_BUS=SPI2"), &[]),
+        (
+            "zero-toolhead-spi2",
+            format!("{ZT} KISEKI_SPI_BUS=SPI2"),
+            &[],
+        ),
         ("zero-toolhead", ZT.into(), &[]),
         ("eddy-usb", "KISEKI_I2C_BUS=LDC-I2C".into(), &[]),
         ("eddy-usb-no-probe", String::new(), &[]),
@@ -447,7 +474,11 @@ fn migration_each_test_config_reproduces_its_old_variable_set() {
             .map(|kv| kv.split_once('=').unwrap())
             .collect();
         let o = BuildOptions::from_env_with(
-            &|k| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()),
+            &|k| {
+                env.iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            },
             &|_| unreachable!(),
         )
         .unwrap();
@@ -472,8 +503,22 @@ fn migration_each_test_config_reproduces_its_old_variable_set() {
             })
             .unwrap();
         let feats: Vec<String> = features.iter().map(|s| s.to_string()).collect();
-        let old_eff = effective(&o, &board, &device.link.name, device.mcu.window_kib(), device.mcu.flash_kib, rp);
-        let new_eff = effective(&p.options, &board, &device.link.name, device.mcu.window_kib(), device.mcu.flash_kib, rp);
+        let old_eff = effective(
+            &o,
+            &board,
+            &device.link.name,
+            device.mcu.window_kib(),
+            device.mcu.flash_kib,
+            rp,
+        );
+        let new_eff = effective(
+            &p.options,
+            &board,
+            &device.link.name,
+            device.mcu.window_kib(),
+            device.mcu.flash_kib,
+            rp,
+        );
         if old_eff != new_eff {
             bad.push(format!(
                 "{name} (old: {vars}):\n  old: {old_eff:?}\n  new: {new_eff:?}\n  options: {:?}",
@@ -488,7 +533,10 @@ fn migration_each_test_config_reproduces_its_old_variable_set() {
             .with_resolved_log(device.mcu.window_kib())
             .unwrap()
             .image_build_hash(device.build_hash(), &feats);
-        hashes.push(format!("{name}: old {old_hash:#018x} new {:#018x}", p.build_hash));
+        hashes.push(format!(
+            "{name}: old {old_hash:#018x} new {:#018x}",
+            p.build_hash
+        ));
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
     println!("{}", hashes.join("\n"));
@@ -496,7 +544,10 @@ fn migration_each_test_config_reproduces_its_old_variable_set() {
     let (_, f) = files.iter().find(|(n, _)| n == "trident-tool").unwrap();
     let p = plan_file(f, "").unwrap();
     let q = plan_line("configs/printers/trident-manta-ebb36.kdl --device tool").unwrap();
-    assert_eq!((p.options_text, p.build_hash), (q.options_text, q.build_hash));
+    assert_eq!(
+        (p.options_text, p.build_hash),
+        (q.options_text, q.build_hash)
+    );
 }
 
 /// The options as the firmware build script acts on them: every default
@@ -532,7 +583,11 @@ fn effective(
                 Some(if v == "board" && !driven { "off" } else { v }.to_string())
             }
             OptionKey::I2cBus | OptionKey::SpiBus => {
-                let kind = if *k == OptionKey::I2cBus { "i2c-bus" } else { "spi-bus" };
+                let kind = if *k == OptionKey::I2cBus {
+                    "i2c-bus"
+                } else {
+                    "spi-bus"
+                };
                 let pins = kiseki_fw_support::tables::bus_option_pins(board, kind, raw).unwrap();
                 (!pins.is_empty()).then(|| pins.join(","))
             }
@@ -568,4 +623,100 @@ fn fixture_boards_are_self_contained() {
             .unwrap_or_else(|e| panic!("{}: {e}", p.display()));
     }
     assert!(n >= 2);
+}
+
+/// `fw/rust-analyzer.toml` and `fw/rust-analyzer.options.kdl` are the view
+/// of the test config the toml's comment names (proposal section 9): the
+/// options text, the target, the chip feature and `DEFMT_LOG`.
+#[test]
+fn rust_analyzer_view_is_current() {
+    let toml = std::fs::read_to_string(repo().join("fw/rust-analyzer.toml")).unwrap();
+    let name = toml
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("# Firmware view for rust-analyzer: the image of ")
+                .and_then(|r| r.strip_suffix('.'))
+        })
+        .expect("the toml names its test config");
+    let regen = format!(
+        "regenerate: cargo build-fw fw/{name} --options-file fw/rust-analyzer.options.kdl, and fix fw/rust-analyzer.toml"
+    );
+    assert!(
+        toml.contains(&format!(
+            "cargo build-fw fw/{name} --options-file fw/rust-analyzer.options.kdl"
+        )),
+        "the regenerate line names fw/{name}"
+    );
+    let p = plan_file(&repo().join("fw").join(name), "").unwrap();
+    let golden = std::fs::read_to_string(repo().join("fw/rust-analyzer.options.kdl")).unwrap();
+    assert_eq!(golden, p.options_text, "{regen}");
+    let feature = p.target.build_feature();
+    for want in [
+        format!("target = \"{}\"", p.target.target()),
+        format!("features = [\"{feature}\"]"),
+        format!(
+            "extraEnv = {{ KISEKI_BUILD_OPTIONS = \"rust-analyzer.options.kdl\", DEFMT_LOG = \"{}\" }}",
+            p.defmt_log()
+        ),
+        format!(
+            "\"-p\", \"{}\", \"-p\", \"kiseki-fw-support\", \"--message-format=json\", \"--target\", \"{}\", \"--features\", \"{feature}\"]",
+            p.target.crate_name(),
+            p.target.target()
+        ),
+    ] {
+        assert!(
+            toml.contains(&want),
+            "fw/rust-analyzer.toml lacks `{want}`; {regen}"
+        );
+    }
+    // no machine paths in the checked-in options
+    assert!(!golden.contains('/'), "{golden}");
+}
+
+#[test]
+fn run_and_options_file_flags() {
+    let ok = |l: &str| args::parse(&shell_split(l)).unwrap_or_else(|e| panic!("{l}: {e}"));
+    let err = |l: &str| args::parse(&shell_split(l)).unwrap_err();
+    let a = ok("fw/test-configs/skr.kdl --run --probe 1366:0101 --force-release");
+    let f = a.flash.unwrap();
+    assert!(f.run && f.force_release && !a.flash_on);
+    assert!(ok("x.kdl --run --elf fw.elf").elf.is_some());
+    assert!(err("x.kdl --run --flash").contains("give one of --run and --flash"));
+    assert!(err("x.kdl --run --clippy").contains("no image to run"));
+    assert!(err("x.kdl --probe 1:2").contains("belong to --flash (or --run)"));
+    for extra in ["--print", "--clippy", "--run", "--out d", "--flash"] {
+        assert!(
+            err(&format!("x.kdl --options-file o.kdl {extra}")).contains("builds nothing"),
+            "{extra}"
+        );
+    }
+    // --run's own refusals come from the flash plan (kiseki-flash)
+    let p = plan_line("fw/test-configs/skr.kdl --run --flash-method katapult").unwrap();
+    let a = args::parse(&shell_split(
+        "fw/test-configs/skr.kdl --run --flash-method katapult",
+    ))
+    .unwrap();
+    let e = kiseki_fwbuild::flash::plan(&p, a.flash.as_ref().unwrap()).unwrap_err();
+    assert!(e.message.contains("probe-rs or left out"), "{e}");
+    let p = plan_line("fw/test-configs/zero-main-drv-spi.kdl --run").unwrap();
+    let a = args::parse(&shell_split("fw/test-configs/zero-main-drv-spi.kdl --run")).unwrap();
+    let e = kiseki_fwbuild::flash::plan(&p, a.flash.as_ref().unwrap()).unwrap_err();
+    assert!(e.message.contains("outside the flash map"), "{e}");
+}
+
+#[test]
+fn options_file_text_and_lines() {
+    let p = plan_line("fw/test-configs/eddy-usb.kdl").unwrap();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("testcfg-optfile");
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("sub/o.kdl");
+    kiseki_fwbuild::run::write_options_to(&p, &path).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), p.options_text);
+    let d = p.describe_options_file(&path);
+    assert!(d.contains("(written)"), "{d}");
+    assert!(d.contains("DEFMT_LOG=info"), "{d}");
+    assert!(
+        d.contains("cargo:    --target thumbv6m-none-eabi --features rp2040 --profile release"),
+        "{d}"
+    );
 }

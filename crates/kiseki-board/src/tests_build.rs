@@ -348,11 +348,25 @@ fn both_sources_set_is_an_error_naming_the_variables() {
 }
 
 #[test]
-fn options_file_path_must_be_absolute_and_readable() {
+fn options_file_path_relative_to_fw_and_readable() {
+    // relative: against fw/, the parent of the firmware crate's manifest dir
+    let read = |p: &Path| {
+        assert_eq!(p, Path::new("/repo/fw/test-configs/ra.kdl"));
+        Ok("link \"usb\"\n".to_string())
+    };
+    let o = BuildOptions::from_env_with(
+        &env_of(&[
+            (BUILD_OPTIONS_VAR, "test-configs/ra.kdl"),
+            ("CARGO_MANIFEST_DIR", "/repo/fw/kiseki-fw-stm32"),
+        ]),
+        &read,
+    )
+    .unwrap();
+    assert_eq!(o.get(OptionKey::Link), Some("usb"));
     let e = BuildOptions::from_env_with(&env_of(&[(BUILD_OPTIONS_VAR, "rel.kdl")]), &no_file)
         .unwrap_err()
         .to_string();
-    assert!(e.contains("must be an absolute path"), "{e}");
+    assert!(e.contains("CARGO_MANIFEST_DIR is not set"), "{e}");
     let e = BuildOptions::from_env_with(&env_of(&[(BUILD_OPTIONS_VAR, "/o/x.kdl")]), &no_file)
         .unwrap_err()
         .to_string();
