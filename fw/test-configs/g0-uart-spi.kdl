@@ -1,0 +1,13 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The STM32G0 with a TMC2209 on its UART driver bus and a TMC5160 on a
+// hardware SPI bus in one image (driver table slice 2, ksk-0dnm), on its
+// fixture board (no real board: never flash).
+test-build board="boards/stm32g0b1-uart-spi-check.board.kdl" {
+    clippy
+    tick-code
+}
+firmware { status-pin "PC13"; }
+spi-bus "s" from="main:SPI1-BUS"

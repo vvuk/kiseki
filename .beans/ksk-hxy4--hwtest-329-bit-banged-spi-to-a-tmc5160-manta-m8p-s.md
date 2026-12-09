@@ -3,8 +3,9 @@
 title: 'hwtest 329: bit-banged SPI to a TMC5160 (Manta M8P socket module)'
 status: todo
 type: task
+priority: normal
 created_at: 2026-12-08T20:09:06Z
-updated_at: 2026-12-08T23:00:00Z
+updated_at: 2026-12-09T06:46:12Z
 parent: ksk-2l99
 ---
 
@@ -14,3 +15,7 @@ Setup: image built from the branch with the bus declared (an image opens an SPI 
 Do: kiseki-device driver attach 0 tmc5160; driver read 0 ioin; driver write 0 gconf 0x8; driver read 0 gconf; capture each.
 Expected: mode 3 (SCK idle high, MOSI stable at the rising edge), SCK at most 1 MHz, CS low for exactly 40 clocks per datagram and high at least 1 us between them; IOIN bits 31..24 = 0x30; the write mirrored (no BadEcho); GCONF reads 0x8. Record: the measured SCK frequency, the job duration (thread-mode hold), the time from CS falling to the first SCK edge (at least 500 ns), the status byte of the replies at setup (standstill b3 set?: decides whether the device may refuse an all-zero reply to any write, docs/tmc5160.md 'One job'), and GLOBALSCALER written as 256 mirrored as 256 (driver write 0 0x0b 256). On a scope: one MISO 0-to-1 edge at the MCU pin (MOT_MISO comes back through U23 74LVC1G17 with R191 10K nearby; rise time against the 500 ns half period). With the module removed: what the empty socket reads (NoReply expected; record what it is).
 Implementation: ksk-4jik
+
+
+
+Note (ksk-0dnm, driver-table slice 2): a board-mode image routes a socket only when its module is named: add `--config-node 'firmware { socket-modules \"...\"; }'` (e.g. "MOTOR0=tmc2209" ... for the Octopus, "M2=tmc5160" for the Manta, with the SPI bus declared for a tmc5160); without it `driver attach` on that socket is refused NoBus. Slice 4 (ksk-qu3g) rewrites this test.

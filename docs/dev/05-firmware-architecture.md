@@ -272,7 +272,8 @@ shows the fault on the LED only.
 | `usb_link.rs`, `can_link.rs`, `outbox.rs` | the link tasks and the transmit queue; `can_link.rs` is the controller-independent part, `can_link/fdcan.rs` (G0) and `can_link/bxcan.rs` (F103) the controllers |
 | `status.rs` | supervisor: watchdog feed, status LED patterns, reset cause, delayed reboot, statistics log |
 | `adc.rs` | thermistor sampling task |
-| `driver_bus.rs`, `socket_bus.rs` | TMC2209 UART: a shared bus, or one line per driver socket or soldered driver moved by timer-paced DMA (H723, H750) |
+| `drivers.rs` | the one driver task: every driver register job, dispatched by the build-time driver table's route (`board::DRIVER_ROUTE`); the drivers' pins at boot (chip selects high, lines and module-less comm pins pulled up) |
+| `driver_bus.rs`, `socket_bus.rs`, `driver_spi.rs` | the transactions: TMC2209 UART on a shared bus, or on one line per driver socket or soldered driver moved by timer-paced DMA (H723, H750); TMC5160 SPI (hardware or bit-banged) |
 | `ldc1612.rs`, `i2c_bus.rs` | LDC1612 driver seams (fw-core hand-off; the I2C bus as a `BusPort`) for the shared task `kiseki_fw_support::ldc1612_task` (configure, poll, recovery; generic over `embedded_hal_async::i2c::I2c`) |
 | `boot.rs` | reboot into Katapult (the request `cargo build-fw --flash` sends) |
 | `logger.rs` | the defmt logger |

@@ -25,13 +25,16 @@
 //! for its two datagrams (about 0.1 ms in hardware, up to about 0.2 ms
 //! bit-banged); it masks nothing, so the motion tick preempts it like any
 //! thread-mode code and only stretches a clock phase. It never runs from
-//! the motion interrupt: the jobs come from the bus task
-//! (`LinkCtx::take_driver_job`), like the UART bus's.
+//! the motion interrupt: the jobs come from the one driver task
+//! (`drivers.rs`), like the UART bus's and the lines'. The chip selects
+//! are push-pull outputs held high from boot (`board::driver_cs!`: a
+//! soldered driver's `cs=` or a socket module's comm pin, user decision
+//! 2026-12-08).
 
 use embassy_stm32::Peri;
+use embassy_stm32::gpio::Pull;
 #[cfg(not(driver_spi_hw))]
-use embassy_stm32::gpio::Input;
-use embassy_stm32::gpio::{Flex, Level, Output, Pin, Pull, Speed};
+use embassy_stm32::gpio::{Input, Level, Output, Pin, Speed};
 #[cfg(driver_spi_hw)]
 use embassy_stm32::{
     mode::Blocking,
@@ -148,16 +151,6 @@ impl Bus {
     }
 }
 
-/// A chip select pin taken by the image.
-pub type Cs = Output<'static>;
-
-/// A soldered SPI driver's chip select: push-pull, high (deselected) from
-/// the start.
-#[allow(dead_code)]
-pub fn cs(pin: Peri<'static, impl Pin>) -> Cs {
-    Output::new(pin, Level::High, Speed::Medium)
-}
-
 /// One job on the bus with `cs` as the chip select.
 pub fn transact(
     bus: &mut Bus,
@@ -177,61 +170,4 @@ pub fn transact(
     .map_err(|_| DriverError::Bus)?;
     let [_, second] = back;
     tmc_spi::finish(op, &second).map(|r| r.value)
-}
-
-/// One job on a socket line used as the module's chip select: the line is
-/// driven high first (level before the mode switch: no glitch, as the
-/// UART path does), then the job, then released to its idle state (input
-/// with pull-up, which keeps an SPI module deselected).
-pub fn transact_socket(
-    bus: &mut Bus,
-    line: &mut Flex<'static>,
-    op: tmc_spi::Op,
-) -> Result<u32, DriverError> {
-    line.set_high();
-    line.set_as_output(Speed::Medium);
-    let r = transact(bus, line, op);
-    line.set_high();
-    line.set_as_input(Pull::Up);
-    r
-}
-
-/// How often the task looks for a job while idle (as the UART bus).
-#[cfg(all(driver_spi_board, not(socket_bus)))]
-const POLL: embassy_time::Duration = embassy_time::Duration::from_micros(500);
-
-/// Run the soldered SPI drivers forever (a board whose only driver
-/// register bus is SPI: `driver "tmc5160" { spi-bus cs= }`). With socket
-/// lines as well, `socket_bus::run` runs these jobs instead.
-#[cfg(all(driver_spi_board, not(socket_bus)))]
-pub async fn run(mut bus: Bus, mut cs: [Option<Output<'static>>; crate::board::MOTOR_COUNT]) -> ! {
-    use crate::motion;
-    use crate::outbox::ChannelOutbox;
-    defmt::info!("driver SPI bus {}", Bus::describe());
-    loop {
-        let Some(job) =
-            motion::with_link_at(crate::sites::Site::DriverBus, |l| l.ctx.take_driver_job())
-                .flatten()
-        else {
-            embassy_time::Timer::after(POLL).await;
-            continue;
-        };
-        let pin = cs.get_mut(usize::from(job.motor)).and_then(Option::as_mut);
-        let r = match pin {
-            Some(pin) if job.driver.kind.spi() && !job.socket => {
-                transact(&mut bus, pin, job.spi_op())
-            }
-            // fw-core never issues these on this board.
-            _ => Err(DriverError::NoBus),
-        };
-        if let Err(e) = r {
-            defmt::debug!("driver SPI: motor {} reg {:#x}: {}", job.motor, job.reg, &e);
-        }
-        // A session end cancelled the job: finishing it is then a no-op.
-        let _ = crate::outbox::wait_room(&motion::TX).await;
-        motion::with_link_at(crate::sites::Site::DriverBus, |l| {
-            let mut out = ChannelOutbox::new(&motion::TX);
-            l.ctx.finish_driver_job(&l.hal, r, &mut out);
-        });
-    }
 }

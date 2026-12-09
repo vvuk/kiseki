@@ -42,10 +42,11 @@ mod can_bridge;
 #[cfg(link_can)]
 mod can_link;
 mod chip;
-#[cfg(driver_bus)]
+#[cfg(driver_uart)]
 mod driver_bus;
 #[cfg(driver_spi)]
 mod driver_spi;
+mod drivers;
 #[cfg(link_can)]
 mod entropy;
 mod hal;
@@ -74,7 +75,7 @@ mod panic;
 #[cfg(tick_in_ram)]
 mod ramtext;
 mod sites;
-#[cfg(socket_bus)]
+#[cfg(driver_lines)]
 mod socket_bus;
 #[cfg(accelerometer)]
 mod spi_bus;
@@ -187,6 +188,17 @@ async fn main(_spawner: Spawner) {
     // released to the GPIO before that, `chip::release_jtag_pins`).
     let held = board::hold_power_outputs!(p);
     let hiz = board::hiz_outputs!(p);
+    // The stepper drivers' pins (drivers.rs), before any driver traffic and
+    // held for the life of the image: SPI chip selects push-pull high (a
+    // socket module's comm pin included), lines and comm pins without a
+    // driver entry inputs with pull-up, unused soldered SPI drivers' chip
+    // selects high.
+    #[cfg(driver_spi)]
+    let driver_cs = board::driver_cs!(p);
+    #[cfg(driver_lines)]
+    let driver_lines = board::driver_lines!(p);
+    let _parked_cs = board::parked_cs!(p);
+    let _idle_comm_pins = board::idle_comm_pins!(p);
     hal::boot_marker(false);
     info!(
         "kiseki-fw-stm32 {} on {} ({}, opt-level {}), board hash {=u64:016x}, UID {}",
@@ -489,13 +501,14 @@ async fn main(_spawner: Spawner) {
     }
     let supervisor = status::run(watchdog, nvic);
 
-    // Driver register bus (TMC2209 UART), when the board has one.
-    #[cfg(driver_bus)]
+    // The UART driver bus (TMC2209), when the driver table routes a driver
+    // to it.
+    #[cfg(driver_uart)]
     let mut bus_tx_buf = [0u8; 16];
-    #[cfg(driver_bus)]
+    #[cfg(driver_uart)]
     let mut bus_rx_buf = [0u8; 32];
-    #[cfg(driver_bus)]
-    let bus = async {
+    #[cfg(driver_uart)]
+    let uart = {
         let mut cfg = embassy_stm32::usart::Config::default();
         cfg.baudrate = driver_bus::BAUD;
         #[cfg(driver_bus_wiring = "resistor")]
@@ -536,39 +549,35 @@ async fn main(_spawner: Spawner) {
                 embassy_stm32::usart::HalfDuplexReadback::Readback,
             )
         };
-        match uart {
-            Ok(uart) => driver_bus::run(uart).await,
-            // Every driver request is then answered with `Bus`.
-            Err(_) => {
-                error!("driver bus UART config failed");
-                driver_bus::run_failed().await
-            }
+        // Every job on the bus is then answered with `Bus`.
+        if uart.is_err() {
+            error!("driver bus UART config failed");
         }
+        uart.ok()
     };
-    // Chip selects of soldered SPI drivers this image leaves unused: held
-    // high for as long as the bus runs (the binding lives as long as main).
-    #[cfg(driver_spi)]
-    let _parked_spi_cs = board::driver_spi_parked_cs!(p);
     // A declared SPI bus nothing here drives.
     #[cfg(spi_open)]
     {
         board::open_spi_bus!(p);
         defmt::info!("SPI bus {=str} open, no device", board::OPEN_SPI_BUS);
     }
-    // Socket lines (timer-paced DMA on every module socket's line).
-    #[cfg(socket_bus)]
-    let bus = socket_bus::run(
-        board::socket_lines!(p),
-        socket_bus::Hw::new(p.TIM6, p.TIM7, p.DMA2_CH0, p.DMA2_CH1),
+    // The one driver task (drivers.rs): every transport the table uses.
+    #[cfg(drivers)]
+    let bus = drivers::run(drivers::Transports {
+        #[cfg(driver_uart)]
+        uart,
+        #[cfg(driver_lines)]
+        line_hw: socket_bus::Hw::new(p.TIM6, p.TIM7, p.DMA2_CH0, p.DMA2_CH1),
+        #[cfg(driver_lines)]
+        lines: driver_lines,
         #[cfg(driver_spi)]
-        board::driver_spi_bus!(p),
-        #[cfg(driver_spi_board)]
-        board::driver_spi_cs!(p),
-    );
-    // Soldered SPI drivers only (driver_spi.rs).
-    #[cfg(all(driver_spi_board, not(socket_bus)))]
-    let bus = driver_spi::run(board::driver_spi_bus!(p), board::driver_spi_cs!(p));
-    #[cfg(not(any(driver_bus, socket_bus, driver_spi_board)))]
+        spi: board::driver_spi_bus!(p),
+        #[cfg(driver_spi)]
+        cs: driver_cs,
+        #[cfg(not(driver_uart))]
+        _d: core::marker::PhantomData,
+    });
+    #[cfg(not(drivers))]
     let bus = async {};
 
     // Thermistor sampling (adc.rs).

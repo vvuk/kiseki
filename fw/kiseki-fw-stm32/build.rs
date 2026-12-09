@@ -1144,18 +1144,15 @@ fn main() {
     }
     // Driver SPI bus (TMC5160 drivers and socket modules; driver_spi.rs):
     // a hardware bus's pins checked against the chip's SPI pin sets, its
-    // pins out of the input table, and the per-motor tables.
-    println!("cargo::rustc-check-cfg=cfg(driver_spi)");
-    println!("cargo::rustc-check-cfg=cfg(driver_spi_board)");
-    println!("cargo::rustc-check-cfg=cfg(driver_spi_hw)");
+    // pins out of the input table.
     kiseki_fw_support::tables::driver_spi(&mut res, family)
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
     // The driver table (docs/driver-table-proposal.md section 2): per motor,
     // its register-bus driver from the board file and the socket modules
     // (`socket-modules`, which `cargo build-fw` derives from the
-    // printer config's stepper `driver` lines). Rendered as `DRIVER` and
-    // `DRIVER_ROUTE`; the firmware's driver path does not read them yet
-    // (slice 2).
+    // printer config's stepper `driver` lines). Rendered as `DRIVER`,
+    // `DRIVER_ROUTE` and the pins of the one driver task (drivers.rs), which
+    // dispatches every job by `DRIVER_ROUTE`.
     let modules = kiseki_board::build_options::parse_socket_modules(
         opt(OptionKey::SocketModules).as_deref().unwrap_or_default(),
     )
@@ -1163,40 +1160,33 @@ fn main() {
     kiseki_fw_support::tables::driver_table(&board, &mut res, &modules, family)
         .unwrap_or_else(|e| fail(format!("driver table: board {}: {e}", board.id)));
     rs.push_str(&kiseki_fw_support::tables::driver_table_render(&res));
-    if res.driver_spi.is_some() {
-        let soldered = res.motors.iter().any(|m| m.spi_cs.is_some() && !m.unused);
-        let socket_spi = res
-            .motors
+    // The transports the table routes a driver to: one cfg each, and
+    // `drivers` (the task is built) with any. A transport no entry uses is
+    // not built (its UART, timers, DMA streams or SPI bus are not taken;
+    // a declared SPI bus is then opened by spi_open.rs).
+    use kiseki_fw_support::tables::Route;
+    let route = |r: Route| {
+        res.motors
             .iter()
-            .any(|m| m.socket_spi && m.comm_pin.is_some() && !m.unused);
-        // Beside socket lines, the socket task also runs the soldered SPI
-        // drivers' jobs (socket_bus.rs): still one driver task.
-        if soldered && res.driver_bus.is_some() {
-            fail(format!(
-                "board {}: soldered SPI drivers beside a UART driver bus: one driver task is supported so far",
-                board.id
-            ));
-        }
-        // F1: the drivers' task is not built on a hardware SPI there (its
-        // SPI1 and SPI2/SPI3 run from different bus clocks; no F1 board has
-        // SPI drivers); the bit-banged bus is.
-        if (soldered || socket_spi)
-            && family == Family::F1
-            && res.driver_spi.as_ref().is_some_and(|b| b.periph.is_some())
-        {
-            fail(format!(
-                "board {}: SPI drivers on a hardware SPI bus are not built for the STM32F103 (only a declared bus that nothing drives is opened there); write the bus `gpio sck= miso= mosi=` (bit-banged)",
-                board.id
-            ));
-        }
-        if soldered || socket_spi {
-            println!("cargo::rustc-cfg=driver_spi");
-            if res.driver_spi.as_ref().is_some_and(|b| b.periph.is_some()) {
-                println!("cargo::rustc-cfg=driver_spi_hw");
-            }
-        }
-        if soldered {
-            println!("cargo::rustc-cfg=driver_spi_board");
+            .any(|m| m.driver.is_some_and(|e| e.route == r))
+    };
+    for c in [
+        "drivers",
+        "driver_uart",
+        "driver_lines",
+        "driver_spi",
+        "driver_spi_hw",
+    ] {
+        println!("cargo::rustc-check-cfg=cfg({c})");
+    }
+    let (uart, lines, spi) = (route(Route::Uart), route(Route::Line), route(Route::Spi));
+    if uart || lines || spi {
+        println!("cargo::rustc-cfg=drivers");
+    }
+    if spi {
+        println!("cargo::rustc-cfg=driver_spi");
+        if res.driver_spi.as_ref().is_some_and(|b| b.periph.is_some()) {
+            println!("cargo::rustc-cfg=driver_spi_hw");
         }
     }
     rs.push_str(&kiseki_fw_support::tables::driver_spi_render(&res));
@@ -1237,18 +1227,10 @@ fn main() {
             .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
         println!("cargo::rustc-cfg=h7_adc=\"{}\"", which.cfg());
     }
-    // Driver register bus: interrupt binding (chip-family knowledge) and a
-    // cfg so main.rs builds the bus task only when the board has one.
-    println!("cargo::rustc-check-cfg=cfg(driver_bus)");
-    println!("cargo::rustc-check-cfg=cfg(socket_bus)");
+    // Driver lines and the UART driver bus: chip-family checks, the UART's
+    // interrupt binding and its wiring cfg, only when an entry uses them.
     let sockets = res.motors.iter().any(|m| m.comm_pin.is_some() && !m.unused);
     if sockets {
-        if res.driver_bus.is_some() {
-            fail(format!(
-                "board {}: a driver bus and socket lines on one board: one driver task is supported",
-                board.id
-            ));
-        }
         // The line is moved by timer-paced DMA to and from the GPIO port
         // (socket_bus.rs): the H723's DMA1/DMA2 reach the GPIO ports
         // (RM0468 Rev 3 Table 2, p. 106), and so do the H750's (AHB4
@@ -1256,12 +1238,14 @@ fn main() {
         // (RM0444 Rev 6 section 2.1, p. 58). The F103: bean ksk-hyb4.
         kiseki_fw_support::tables::socket_lines(&res, family)
             .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
-        println!("cargo::rustc-cfg=socket_bus");
+    }
+    if lines {
+        println!("cargo::rustc-cfg=driver_lines");
     }
     println!(
         "cargo::rustc-check-cfg=cfg(driver_bus_wiring, values(\"resistor\", \"half_duplex_tx\", \"half_duplex_rx\"))"
     );
-    if let Some(b) = &res.driver_bus {
+    if let Some(b) = res.driver_bus.as_ref().filter(|_| uart) {
         if family != Family::G0 {
             fail(format!(
                 "board {}: driver bus `{}`: built for the STM32G0 only so far",
@@ -1280,7 +1264,7 @@ fn main() {
                 board.id, b.name, b.periph
             ))
         });
-        println!("cargo::rustc-cfg=driver_bus");
+        println!("cargo::rustc-cfg=driver_uart");
         let _ = writeln!(
             rs,
             "embassy_stm32::bind_interrupts!(pub struct DriverIrqs {{ {irq} => embassy_stm32::usart::BufferedInterruptHandler<embassy_stm32::peripherals::{}>; }});",

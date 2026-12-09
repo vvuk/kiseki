@@ -87,7 +87,9 @@ does this, in order:
    board resources to code is in `kiseki_fw_support::tables` (feature
    `build`), which is host-tested.
 6. **Emit `cfg` flags** that select code: `chip_family`, `link_usb` or
-   `link_can`, `eddy_probe_bus`, `driver_bus` or `socket_bus`, `driver_bus_wiring`,
+   `link_can`, `eddy_probe_bus`, the driver transports the driver table
+   uses (`drivers`, `driver_uart`, `driver_lines`, `driver_spi`,
+   `driver_spi_hw`), `driver_bus_wiring`,
    `tick_in_ram`, `small_flash`.
 7. **Generate the linker scripts**: `memory.x` (flash origin after the
    bootloader, RAM, and for Katapult builds a region for the bootloader

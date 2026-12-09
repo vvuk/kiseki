@@ -3,8 +3,9 @@
 title: 'hwtest 346: Trident Manta image with M6..M8 unused (ksk-2056): bring-up passes, M6..M8 unavailable and ENABLE inactive, M1..M5 unchanged'
 status: todo
 type: task
+priority: normal
 created_at: 2026-12-09T05:42:50Z
-updated_at: 2026-12-09T05:42:50Z
+updated_at: 2026-12-09T06:46:12Z
 parent: ksk-ucrl
 ---
 
@@ -19,7 +20,7 @@ Do:
 2. With the motor supply on, meter the ENABLE pins of M6, M7, M8 (PG11, PD6, PD2 per the board file): high (inactive, active-low), before and after bring-up.
 3. `kiseki-printer --config configs/machines/bigfoot.kdl`: connect (no build-identity refusal, no unavailable-motor refusal), enable, home X Y Z, a few moves on every axis.
 4. `kiseki-device --usb <id> motor 5 ...` (M6): refused as unavailable.
-5. Optional: with nothing in sockets M6..M8, their comm pins (PG10, PD5, PC6) are not driven (reset state until driver-table slice 2b).
+5. Optional: with nothing in sockets M6..M8, their comm pins (PG10, PD5, PC6) are inputs with the MCU pull-up from boot (since ksk-0dnm, driver-table slice 2: high, but a 10k to GND pulls them low).
 
 Expected: as above; motion on M1..M5 as before the change (homing, moves, driver setup over the socket lines).
 

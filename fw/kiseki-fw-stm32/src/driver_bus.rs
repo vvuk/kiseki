@@ -24,19 +24,16 @@
 //! spoils the next. The reply comes SENDDELAY after the request (8 to 120
 //! bit times); [`tmc_uart::read_timeout_us`] covers the longest.
 //!
-//! Concurrency: this is an Embassy task in thread mode. It takes a job from
-//! the device (`Device::take_driver_job`, a few microseconds under the
-//! device lock), runs the UART I/O **without** the lock, then hands the
-//! result back (`Device::finish_driver_job`, under the lock), which sends
-//! the reply. The motion interrupt is never blocked by the bus. The UART's
+//! Concurrency: the one driver task (`drivers.rs`) takes a job from fw-core
+//! (`LinkCtx::take_driver_job`, a few microseconds under the link lock),
+//! runs [`transact`] **without** the lock, then hands the result back
+//! (`LinkCtx::finish_driver_job`, under the lock), which sends the reply.
+//! The motion interrupt is never blocked by the bus. The UART's
 //! own interrupt is masked while the device lock is held (critical
 //! section); a motion tick costs well under one byte time (87 us at 115200),
 //! so the RX register does not overrun; if it did, the transaction fails
 //! with `Bus` and the host retries.
 
-use crate::motion;
-use crate::outbox::ChannelOutbox;
-use defmt::{debug, info};
 use embassy_stm32::usart::BufferedUart;
 use embassy_time::{Duration, Instant, Timer, with_deadline};
 use embedded_io_async::{Read, ReadReady, Write};
@@ -47,55 +44,8 @@ use kiseki_proto::DriverError;
 /// for the RC of the series resistors and the line; hardware test queue.
 pub const BAUD: u32 = 115_200;
 
-/// How often the task looks for a job while idle. A request then waits at
-/// most this long before its datagram starts.
-const POLL: Duration = Duration::from_micros(500);
-
-/// Without a working UART: answer every driver request with `Bus`, so the
-/// host sees an error instead of `Busy` forever.
-pub async fn run_failed() -> ! {
-    loop {
-        if let Some(Some(_)) =
-            motion::with_link_at(crate::sites::Site::DriverBus, |l| l.ctx.take_driver_job())
-        {
-            // A session end cancelled the job: finishing it is then a no-op.
-            let _ = crate::outbox::wait_room(&motion::TX).await;
-            motion::with_link_at(crate::sites::Site::DriverBus, |l| {
-                let mut out = ChannelOutbox::new(&motion::TX);
-                l.ctx
-                    .finish_driver_job(&l.hal, Err(DriverError::Bus), &mut out);
-            });
-        }
-        Timer::after(POLL).await;
-    }
-}
-
-/// Run the bus forever.
-pub async fn run(mut uart: BufferedUart<'_>) -> ! {
-    info!("driver bus {} at {} baud", crate::board::DRIVER_BUS, BAUD);
-    loop {
-        let Some(job) =
-            motion::with_link_at(crate::sites::Site::DriverBus, |l| l.ctx.take_driver_job())
-                .flatten()
-        else {
-            Timer::after(POLL).await;
-            continue;
-        };
-        let r = transact(&mut uart, job.driver.address, job.op()).await;
-        if let Err(e) = r {
-            debug!("driver bus: motor {} reg {:#x}: {}", job.motor, job.reg, &e);
-        }
-        // A session end cancelled the job: finishing it is then a no-op.
-        let _ = crate::outbox::wait_room(&motion::TX).await;
-        motion::with_link_at(crate::sites::Site::DriverBus, |l| {
-            let mut out = ChannelOutbox::new(&motion::TX);
-            l.ctx.finish_driver_job(&l.hal, r, &mut out);
-        });
-    }
-}
-
 /// One datagram, its echo and (for a read) the reply.
-async fn transact(
+pub async fn transact(
     uart: &mut BufferedUart<'_>,
     address: u8,
     op: tmc_uart::Op,

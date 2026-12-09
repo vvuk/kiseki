@@ -24,7 +24,8 @@ fw/
     src/can_link.rs      CAN framing/discovery via kiseki-fw-core CanPort (link "can"); the controller in can_link/fdcan.rs (G0, classic) or can_link/bxcan.rs (F103)
     src/entropy.rs       per-boot CAN twin-check nonce (ADC noise, LSI jitter)
     src/hal.rs           fw-core traits in two halves: BoardHal (motion interrupt), BoardLink (thread mode)
-    src/driver_bus.rs    TMC2209 UART (USART4 + resistor on the SKR; USART2 half duplex on PA15 on the EBB36), outside the link lock
+    src/drivers.rs       the one driver task: every driver job dispatched by the driver table's route (UART bus, line, SPI); the drivers' pins at boot
+    src/driver_bus.rs    TMC2209 UART transaction (USART4 + resistor on the SKR; USART2 half duplex on PA15 on the EBB36), outside the link lock
     src/boot.rs          reboot into Katapult (1200-baud touch, kiseki/bootloader/enter)
     src/adc.rs           thermistor sampling task (ADC1), latest values for fw-core
     src/ldc1612.rs       LDC1612 driver seam: fw-support's shared task (ldc1612_task) with the fw-core hand-off (i2c-bus)
@@ -37,7 +38,8 @@ fw/
     src/logger.rs        defmt global logger over a lock-free ring (RTT-compatible control block)
     src/ramtext.rs       boot copy of the motion tick's code into SRAM (`tick-in-ram`)
     src/sites.rs         lateness attribution: which thread-mode site held the motion interrupt off
-    src/socket_bus.rs    H7 single-wire driver lines (Octopus, Manta sockets; Sovol Zero Z): TMC2209 per line by timer-paced DMA
+    src/socket_bus.rs    H7 single-wire driver line transaction (Octopus, Manta sockets; Sovol Zero Z): TMC2209 per line by timer-paced DMA
+    src/driver_spi.rs    SPI driver transaction (TMC5160): hardware or bit-banged bus, two 40-bit datagrams per job
   kiseki-fw-rp/          RP2040 firmware crate (stage 1: probe-only device, BTT Eddy USB; docs/rp2040.md)
     build.rs             board file -> memory.x (boot2 + flash + RAM), board.rs; refuses placeholder boards
     src/main.rs          clocks, flash unique id, priorities, task wiring
@@ -269,7 +271,7 @@ in the hwtest beans (`beans list -S hwtest`).
   the image has no step path: `tick-in-ram` then places only SysTick and
   the segment functions, the image carries `__kiseki_no_motors` for
   `check-tick-code.sh`, and `step-output "timed"` is refused.
-* Driver table (`docs/driver-table-proposal.md`, slice 1):
+* Driver table (`docs/driver-table-proposal.md`, slices 1 and 2):
   `socket-modules "M1=tmc2209,M3=tmc5160,M5=tmc2209@1"` names the
   register-bus modules in the board's sockets (board motor order, address
   0 left out; `cargo build-fw` derives it from the steppers' `driver`
@@ -281,20 +283,38 @@ in the hwtest beans (`beans list -S hwtest`).
   rendered as `board::DRIVER` and `board::DRIVER_ROUTE`. It refuses a
   module on a motor that is no socket, on a socket without a line, on an
   unused motor, a `tmc5160` module whose socket's bus is not the image's
-  `spi-bus`, and modules out of board order. The firmware does not
-  read the table yet (slice 2): the driver tasks below and
-  `kiseki/driver/attach` still work as before.
+  `spi-bus`, and modules out of board order. The firmware runs
+  every driver job in one task (`src/drivers.rs`, slice 2): the job's
+  motor is looked up in `DRIVER_ROUTE` and the job runs on that
+  transport, so any mix of UART bus, lines and SPI drivers builds and
+  runs in one image. Each transport is built only when an entry uses it
+  (`cfg(drivers)`, `cfg(driver_uart)`, `cfg(driver_lines)`,
+  `cfg(driver_spi)`, `cfg(driver_spi_hw)`): an Octopus or Manta image
+  without socket modules has no line hardware (TIM6, TIM7, DMA2 stay
+  free) and no driver SPI bus (a declared bus is then only opened,
+  `src/spi_open.rs`). Pins from boot (right after the power outputs are
+  held): an SPI entry's chip select (a soldered `cs=` or a socket
+  module's comm pin) push-pull high, a line input with pull-up, every comm
+  pin without an entry (a socket with no module or a `plain` one, an
+  unused motor's) input with pull-up, an unused soldered SPI driver's chip
+  select push-pull high while its bus is selected (user decisions
+  2026-12-08). `kiseki/driver/attach` still exists until slice 3: it is
+  accepted only for a motor whose comm pin carries a table entry (else
+  `NoBus`), with an SPI chip only on an `Spi` entry; a job whose chip the
+  route cannot carry is answered `NoBus`.
 * ENABLE: every driver starts released (pins inactive from init); only
   `kiseki/motor/enable` energises one (fw-core calls
   `StepOutput::set_enabled`). Halt and `StopMotion` faults keep the drivers
   enabled; a stream start on a released motor is refused (`MotorDisabled`).
   Panic and the reboot into Katapult release all.
 * Driver register bus (`kiseki/driver/reg`, `driver_bus.rs`): built when the
-  board file has TMC2209s on a `uart-bus` (`cfg(driver_bus)`). SKR: USART4,
+  driver table routes a TMC2209 to the board's `uart-bus`
+  (`cfg(driver_uart)`). SKR: USART4,
   TX PC10 / RX PC11, full duplex at 115200 baud; the MCU reads back its own
   bytes (the line is shared through resistors) and checks them, then the
-  reply. One transaction at a time in an Embassy task: the job is taken and
-  finished under the device lock, the UART I/O runs without it. Datagram
+  reply. One transaction at a time in the one driver task (`drivers.rs`):
+  the job is taken and finished under the link lock, the UART I/O runs
+  without it. Datagram
   codec: `kiseki_fw_core::tmc_uart`. Facts and citations: `docs/tmc2209.md`.
   The drivers answer only with motor power (VM) on. If the UART cannot be
   configured every driver request is answered with `Bus`. A USB session
@@ -1821,8 +1841,13 @@ with a TMC5160 and no declared bus is refused at load, so only a direct
 `spi-bus`: the image then has no driver SPI bus, and unless the
 accelerometer is on it (below) only opens it (`src/spi_open.rs`: clocked,
 configured, pins taken, no transfer, no chip select; user decision
-2026-12-08). The pin form is only the driver bus's wires. While the bus runs, the chip selects of soldered SPI
-drivers the image leaves unused are held high (`driver_spi_parked_cs!`).
+2026-12-08). The pin form is only the driver bus's wires. While the bus
+is selected, the chip selects of soldered SPI drivers the image leaves
+unused are held high (`parked_cs!`). The drivers' task opens the bus
+only when the driver table routes a driver to it (a soldered driver in
+use, or a `tmc5160` socket module); a selected bus with no such driver
+(e.g. the Manta's `MOT-SPI` with only TMC2209 modules) is opened by
+`src/spi_open.rs` instead.
 `cargo build-fw <board> --board` declares nothing, so a board-mode image
 has no bus; `--config-node 'spi-bus "drivers" from="main:MOT-SPI"'` builds
 it in. `src/driver_spi.rs`:
@@ -1841,21 +1866,22 @@ it in. `src/driver_spi.rs`:
   least 500 ns before the first clock edge) and high at least 1 us after (`soft_spi::datagrams`, `kiseki_fw_core::tmc_spi`),
   in thread mode from the driver task, never from the motion interrupt,
   nothing masked (`./check-tick-code.sh` unchanged);
-- socket modules run inside the socket task (`socket_bus::run` takes the
-  SPI bus): the line becomes the chip select for the job and returns to
-  input with pull-up; soldered drivers have their own task
-  (`driver_spi::run`, `cfg(driver_spi_board)`) or, on a board with socket
-  lines as well (the Sovol Zero: X/Y TMC5160s and the Z TMC2209's own
-  line), run inside the socket task (ksk-on50); soldered SPI drivers with a
-  UART driver bus on one board is a build error for now (bean ksk-4oze).
+- every SPI job runs in the one driver task (`drivers.rs`) beside the
+  image's UART and line jobs: a socket module's comm pin is its chip
+  select, push-pull high from boot like a soldered driver's `cs=` (user
+  decision 2026-12-08); soldered SPI drivers beside a UART driver bus
+  build (the G0 fixture board `fw/test-configs/boards/stm32g0b1-uart-spi-check`,
+  no real board; ksk-4oze) and beside lines (the Sovol Zero: X/Y TMC5160s
+  and the Z TMC2209's own line).
 
 Boards with a driver SPI bus: Octopus V1.1 H723 (SPI1, PA5/PA6/PA7),
 Manta M8P V2.0 (bit-banged on PG8/PG7/PG6) and the Sovol Zero main board
 (`DRV-SPI`, bit-banged); their images contain it only with
-`spi-bus "SPI1"` / `=MOT-SPI` / `=DRV-SPI` (`scripts/check-fw.sh`
-builds the Manta and Sovol images with their bus in the normal set, the
-Octopus one in the full set). No G0 board has
-SPI drivers. Hardware tests 329 to 332, and 341 for the Sovol Zero.
+`spi-bus "SPI1"` / `=MOT-SPI` / `=DRV-SPI` (`scripts/check-fw.sh` builds
+the Manta (with and without socket modules) and Sovol images with their
+bus in the normal set, the Octopus ones in the full set). No G0 board has
+SPI drivers; the G0 fixture board (UART bus plus a TMC5160) is a normal
+test config. Hardware tests 329 to 332, and 341 for the Sovol Zero.
 
 ## Accelerometer (ADXL345, LIS2DW12, `accelerometer`) -- not run on hardware
 
@@ -2468,13 +2494,17 @@ which is SWDIO: `status-pin "<free pin>"` keeps SWD/RTT), IWDG
 (on by default, as everywhere; the reset into Katapult stopping it is not measured on the H723, hardware test 110). Motors: all 8 sockets (MOTOR0..MOTOR7) are steppers, STEP pins on ports
 C, E, F, G: 16 steps per motor per tick = 320 000 steps/s (estimate,
 `docs/motion.md`). Socket modules: a socket whose stepper names
-`driver "tmc2209" sense-ohm=...` is attached at bring-up
-(`kiseki/driver/attach`), gated, and configured over the socket's own
+`driver "tmc2209" sense-ohm=...` is in the image's driver table
+(`KISEKI_SOCKET_MODULES`, which `cargo build-fw` derives from the config),
+is attached at bring-up (`kiseki/driver/attach`; refused `NoBus` for a
+socket the image has no module for), gated, and configured over the socket's own
 line (DRIVERn_CS: PC4, PD11, PC6, PC7, PF2, PE4, PE1, PD3) at 115200
 baud, moved by timer-paced DMA (TIM6, TIM7, DMA2 streams 0 and 1; no
 interrupt; `src/socket_bus.rs`, design in `docs/tmc2209.md` "Socket
 lines"), reads also during motion; other sockets (no module, `plain`)
-keep their VREF current, ungated. Lines idle as inputs with pull-up.
+keep their VREF current, ungated. Lines and the comm pins of sockets
+without a module idle as inputs with pull-up; an image without socket
+modules has no line hardware (TIM6, TIM7, DMA2 free).
 **Jumpers for UART mode** (per socket, the board's 2x4 mode block, J1A..J1D
 for MOTOR0, per the vendor user guide section 3 and schematic sheet 1 as
 read for the board file): fit the UART jumper that joins DRIVERn_CS to
@@ -2684,8 +2714,8 @@ Rev 8); it shares `src/chip/h7.rs` with the H723, and `build.rs` sets
   declares the bus (`--config-node 'spi-bus "drivers"
   from="main:DRV-SPI"'`); without it X and Y are unused motors and do not
   run at all (a TMC5160 keeps its driver off, CHOPCONF.TOFF = 0, until
-  configured). With it the socket-line task also runs their jobs (one
-  driver task). Hardware tests 339 to 341.
+  configured). Their jobs and the Z line's run in the one driver task
+  (`drivers.rs`). Hardware tests 339 to 341.
 * **CAN bridge** (ksk-px0s): the USB-to-CAN bridge to the toolhead, as
   the stock firmware runs it, is built: FDCAN1 on PB8/PB9 as a gs_usb
   interface (`can-bridge "can"`, a config's `bridge "can"`; section
@@ -2697,7 +2727,10 @@ Size 2026-12-08 (flash = vector table + `.text` + `.rodata` + `.data`,
 bytes): `cargo build-fw sovol-zero-main --board` 129 560 of 917 504
 (14.1 %, logging on); with `--features bench-stream` 137 884. Since
 ksk-on50 (the Z line's socket-line task, 2026-12-09): 134 868 (14.7 %),
-and 136 620 (14.9 %) with the X/Y SPI bus declared. Any application at
+and 136 620 (14.9 %) with the X/Y SPI bus declared. Since the one driver
+task (driver table slice 2, ksk-0dnm): 134 824 without the bus, 136 628
+with it (`llvm-size` text + data; on the same measure the images before
+were 134 880 and 136 616). Any application at
 `0x0802_0000` is already past the datasheet's 128 KiB (which Katapult
 fills); the normal image is now larger than 131 072 bytes, so it also ends
 past `0x0804_0000`. That region is what hardware test 327 is about, and

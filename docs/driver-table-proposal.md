@@ -4,8 +4,9 @@ Status: **design accepted 2026-12-08**; the user's seven decisions are
 recorded at the end ("Decisions (user, 2026-12-08)") and the constraints
 among them are in [decisions.md](decisions.md). Implementation details
 that are not decisions stay PROPOSED here; the points marked OPEN are
-unresolved. Slice 1 is built (section "As built: slice 1" at the end);
-the firmware does not use the table yet.
+unresolved. Slices 1 and 2 are built (sections "As built: slice 1" and
+"As built: slice 2" at the end): the firmware runs every driver job in one
+task dispatched by the table; `kiseki/driver/attach` remains until slice 3.
 
 Direction agreed with the user (2026-12-08):
 
@@ -330,7 +331,7 @@ longer have a pre-attach window at the power-on default (VREF) current.
 | `kiseki-fw-support` `tables` | entries for SKR (all `Uart`), EBB36, Octopus/Manta with modules (`Line`, `Spi` with comm-pin cs), Sovol main (`Spi` + `Line`); a G0 board with a UART bus and a soldered TMC5160 (in-test KDL: the new mix); every refusal of 2.3; rendered constants pinned |
 | `kiseki-fw-core` `tests_driver` | an entry is gated from boot (enable, stream, group refused); no entry ungated; jobs carry the table's kind/address; host-loss release keeps the flags; the attach tests go |
 | `kiseki-machine` e2e (`tests/octopus.rs`, `tests/tmc5160.rs`, Sovol simulation) | bring-up sends no attach (none exists) and configures every module; a fresh session's enable before setup refused `NotConfigured` on a socket motor and on the Sovol Z line (today it is allowed before attach: the regression test for ksk-pukh); a module absent (`SpiFault::Absent`, UART no reply) fails bring-up and leaves the motor gated; a fitted module the config calls `plain` is never addressed |
-| firmware | the check block's images, plus direct-build lines with `socket-modules` for the Octopus and Manta (without the option they build no line task, so the line code would go unchecked); `check-tick-code.sh` unchanged |
+| firmware | the test configs (`fw/test-configs/`), plus direct-build lines with `socket-modules` for the Octopus and Manta (without the option they build no line task, so the line code would go unchecked); `check-tick-code.sh` unchanged |
 | hardware | hwtests in slice 4 (below) |
 
 ## 9. Costs
@@ -384,10 +385,8 @@ config, no runtime attach, only the config's drivers in an image, unused
 motors inert, every in-table driver's motor gated from boot) are recorded
 in [decisions.md](decisions.md).
 
-OPEN (to settle in the build): whether the
-G0 UART + SPI mix gets an image in the check block before a real board
-needs it (no repo board has it; only the fw-support test covers it); the
-`DriverConfig::socket` rename.
+OPEN (to settle in the build): the `DriverConfig::socket` rename. (The
+G0 UART + SPI mix got a fixture image as a test config in slice 2.)
 
 ## As built: slice 1 (ksk-2056)
 
@@ -429,7 +428,7 @@ needs it (no repo board has it; only the fw-support test covers it); the
   `tick-in-ram` places only SysTick and the segment functions, and the
   image carries the absolute symbol `__kiseki_no_motors`, from which
   `check-tick-code.sh` picks its list without the step functions. The
-  firmware block builds and checks such an EBB36 image.
+  test config `full/ebb36-unused-e` builds and checks such an EBB36 image.
 - **Board mode.** `firmware { socket-modules "M1=tmc2209" ... }` is parsed
   in every config and refused by the loader outside board mode (the error
   names the stepper `driver` line). In board mode each entry is checked
@@ -477,3 +476,103 @@ needs it (no repo board has it; only the fw-support test covers it); the
   EBB36, Manta and Octopus modules, Sovol main, a G0 board with a UART bus
   and a soldered TMC5160, every refusal, rendered constants pinned).
 
+## As built: slice 2 (ksk-0dnm)
+
+- **One driver task.** `fw/kiseki-fw-stm32/src/drivers.rs`: one loop
+  (wait for outbox room, `take_driver_job`, run, wait, `finish_driver_job`;
+  the link lock only around the take and the finish) and one
+  `drivers::Transports` built in `main.rs`, holding what the image builds:
+  the UART driver bus (`Option<BufferedUart>`, `None` when its
+  configuration failed: every `Uart` job `Bus`), the lines' `socket_bus::Hw`
+  (`None` without usable timing: every `Line` job `Bus`) and the per-motor
+  lines, the declared SPI bus (`driver_spi::Bus`, `Refused` above 1 MHz:
+  every `Spi` job `Bus`) and the per-motor chip selects. The route is
+  `kiseki_fw_support::driver_route::job_route(&DRIVER_ROUTE, motor,
+  kind.spi())` (host-tested): the table's route when it carries the job's
+  chip, else `NoBus`. `driver_bus::run`, `driver_bus::run_failed`,
+  `socket_bus::run`, `driver_spi::run`, `driver_spi::transact_socket` and
+  `socket_bus::idle_line` are gone; the transactions are unchanged
+  (`driver_bus::transact`, `socket_bus::transact`, `driver_spi::transact`).
+  The lock site is `DriverBus` for every transport (`SocketBus` kept in the
+  site list, no longer marked).
+- **cfgs** from the table (build.rs): `drivers` (any entry), `driver_uart`
+  (a `Uart` entry; was `driver_bus`), `driver_lines` (a `Line` entry; was
+  `socket_bus`), `driver_spi` (an `Spi` entry), `driver_spi_hw`;
+  `driver_spi_board` is gone. A transport no entry uses is not built: an
+  Octopus or Manta image without socket modules has no line hardware
+  (TIM6, TIM7, DMA2 free) and no driver task at all, an EBB36 image whose
+  motor is unused no USART, and the UART's interrupt is bound only with a
+  `Uart` entry. A declared SPI bus no entry uses is opened by
+  `spi_open.rs` (`spi_bus_open` now asks the table). The two "one driver
+  task" refusals are gone (ksk-4oze); `tables::socket_lines` (comm pins of
+  used motors off the H7) stays.
+- **Pins** (rendered by `driver_table_render`, taken in `main.rs` right
+  after the power outputs are held, before any driver traffic, held for
+  the life of the image): `driver_cs!` (per `Spi` entry: the soldered `cs=`
+  or the socket module's comm pin, push-pull high: decision 4),
+  `driver_lines!` (per `Line` entry: input with pull-up, with its (port,
+  pin)), `parked_cs!` (unused soldered SPI drivers' chip selects while
+  their bus is selected, push-pull high; before, they were taken only with
+  the driver task), `idle_comm_pins!` (every comm pin with no entry, an
+  unused motor's included: input with pull-up, decision 3; before, only
+  the comm pins of used motors on an H7 image were taken). Before this
+  slice a socket SPI module's line was driven high only for its job and
+  otherwise an input with pull-up.
+- **Constants.** `DRIVER_ADDRESS`, `DRIVER_SPI`, `SOCKET_SPI`,
+  `SOCKET_LINE`, `SOCKET_LINE_PINS`, `SOCKET_LINE_PORT_PIN` and the
+  macros `socket_lines!`, `driver_spi_cs!`, `driver_spi_parked_cs!` are
+  gone; new are `DRIVER_ATTACH` (per motor: its entry is on a comm pin,
+  reached through attach until slice 3) and `DRIVER_PINS` (the log). The
+  resolver's input fields on `tables::Motor` (`driver_address`,
+  `comm_pin`, `spi_cs`, `socket_spi`) stay: they are what the resolver
+  reads (smaller option than folding them into `Motor::driver`).
+- **Attach until slice 3** (`hal.rs`): `StepOutput::driver` is the table
+  entry of a motor not on a comm pin (the soldered UART and SPI drivers,
+  as before); `comm_line` is "the comm pin carries a table entry" and
+  `comm_spi` "that entry is `Spi`". So an attach is accepted only for a
+  socket the image has a module for (else `NoBus`, before: accepted on any
+  socket line), with a TMC5160 only on an `Spi` entry; a TMC2209 attached
+  on an `Spi` entry is accepted by fw-core and its jobs answered `NoBus` by
+  the task. The job's address is the attach's (the Sovol Z address check
+  of hwtest 340 still works). A board-mode image therefore needs
+  `firmware { socket-modules }` for any socket attach.
+- **The simulator keeps the old attach set** until slice 3
+  (`kiseki-sim` `SimResources::comm_lines`/`comm_spi`: every socket with a
+  comm pin or `spi-bus`). So it still accepts what the firmware now
+  refuses: an attach on a module-less socket, a TMC5160 on a `Line` entry,
+  and a TMC2209 on an `Spi` entry (answered, where the device answers
+  `NoBus`). No current host flow hits the difference (host and config
+  derive the same modules); slice 3 builds the simulator's table and its
+  attach/route rules from the same options as the firmware.
+- **The dispatch** (`driver_route::dispatch`, generic over a
+  `Transports` trait the task implements) is host-tested with recording
+  fakes: each route reaches its own transport with the job's motor index,
+  refused jobs reach none (`transport_per_route_and_motor`).
+- **Unused UART bus pins.** `driver_uart!` and `DRIVER_BUS` are rendered
+  only when a `Uart` entry exists; a declared bus no entry uses (the
+  EBB36 with `E` unused) has its pin(s) idled with pull-up with the other
+  entry-less comm pins (`idle_comm_pins!`), as the bus did on `main`
+  before the slice (there USART2 was open with PA15 idle high).
+- **Images** (flash = `llvm-size` text + data, bytes, before -> after):
+  SKR 134 756 -> 134 768; EBB36 (`build-small`) 89 036 -> 88 764; Sovol
+  Zero main 134 880 -> 134 824, with `DRV-SPI` 136 616 -> 136 628; Manta
+  with `MOT-SPI` and `M1=tmc2209,M2=tmc5160` 144 312 -> 144 304; Octopus
+  without modules 141 656 -> 135 480 (no line hardware; RAM 47 248 ->
+  39 560). The `cargo build-fw` hashes do not change (no build option
+  changed); images differ.
+- **Check block.** New: the G0 fixture board
+  `fw/test-configs/boards/stm32g0b1-uart-spi-check.board.kdl` (a TMC5160 on SPI1
+  beside a TMC2209 on the USART4 bus; build, `check-tick-code.sh`,
+  clippy), the Octopus with mixed modules
+  (`MOTOR0=tmc2209,MOTOR1=tmc5160,MOTOR2=tmc2209@1` on SPI1; build,
+  clippy), and the Manta with `MOT-SPI` and no module (the bus opened by
+  `spi_open.rs`; the slice 1 review's note 8).
+- **Tests.** `kiseki-fw-support` `driver_route::tests::route_selection`
+  (`job_route`), `tables::tests::driver_table_pins` (Manta, Sovol main,
+  SKR: line, chip-select, parked and idle macros, `DRIVER_ATTACH`,
+  `DRIVER_PINS`, the bus opened by the drivers only with an `Spi` entry);
+  the SPI bus tests follow the new rendering.
+- **Hardware:** hwtest 354 (SKR, EBB36 UART bus through the one task), 355
+  (Manta: a TMC2209 line and a TMC5160 module in one image, the chip select
+  high from boot, module-less comm pins pulled up); notes on 122, 329,
+  330, 339, 341 and 346.

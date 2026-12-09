@@ -138,7 +138,7 @@ they mean.
 sequenceDiagram
     participant H as Host: tmc2209::setup
     participant L as Device: link core
-    participant B as Device: bus task
+    participant B as Device: driver task
     participant T as TMC2209
     H->>L: kiseki/driver/reg (write GCONF)
     L->>B: driver job
@@ -153,22 +153,29 @@ sequenceDiagram
 
 **Device side.** `kiseki/driver/reg` reads or writes one register. The bus
 transaction takes milliseconds, so it does not run inside request
-handling. The link core records a job, a thread-mode task takes it
-(`LinkCtx::take_driver_job`), runs the UART exchange, and hands back the
-result (`finish_driver_job`), which sends the reply. One job runs at a
-time. The datagram codec with its CRC is
+handling. The link core records a job, the one driver task takes it
+(`LinkCtx::take_driver_job`, `fw/kiseki-fw-stm32/src/drivers.rs`), runs
+the exchange on the transport the build-time driver table gives the motor
+(`board::DRIVER_ROUTE`: the UART bus, the motor's line or the SPI bus),
+and hands back the result (`finish_driver_job`), which sends the reply.
+One job runs at a time, whatever the mix of transports in the image; a
+transport no entry uses is not built. The datagram codec with its CRC is
 `kiseki_fw_core::tmc_uart`, shared by the firmware and the simulator.
 
-Two kinds of bus exist:
+Three kinds of bus exist:
 
 | bus | boards | code |
 |---|---|---|
 | a shared UART for all drivers, addressed | SKR Mini E3 V3.0 (USART4, shared line through resistors), EBB36 (USART2 half duplex on one pin) | `driver_bus.rs` |
 | one single-wire line per driver socket at 115200 baud, moved by timer-paced DMA (TIM7 + DMA2 writing BSRR, TIM6 + DMA2 sampling IDR at 16x) and decoded afterwards; STM32H7 only (H723, H750) | Octopus V1.1 H723, Manta M8P V2.0 (the module in each socket is a config fact); Sovol Zero main board (a soldered TMC2209 on its own line PA6, board facts) | `socket_bus.rs`, `kiseki_fw_support::sw_uart` |
+| SPI (TMC5160), one chip select per driver: a soldered `cs=` or a socket module's comm pin, push-pull high from boot | Octopus and Manta sockets with a `tmc5160` module, Sovol Zero main board X/Y; only when the config declares the bus | `driver_spi.rs`, `kiseki_fw_support::soft_spi` ([tmc5160.md](../tmc5160.md)) |
 
-A socket's driver is unknown to the firmware until the host attaches a module
-(`kiseki/driver/attach`; proposed to become a build-time table with no
-attach: `docs/driver-table-proposal.md`). Nothing is masked and nothing runs in an
+A socket's module is a build fact (the image's driver table, from the
+printer config's `socket-modules`; `docs/driver-table-proposal.md`), but
+until slice 3 of that proposal the host still attaches it at bring-up
+(`kiseki/driver/attach`, refused `NoBus` for a socket the image has no
+module for), and the motor is gated from the attach. The comm pin of a
+socket without a module is an input with pull-up from boot. Nothing is masked and nothing runs in an
 interrupt for the line (two timer starts excepted), so a socket job follows
 the board-bus rules: reads at any time (during motion, homing, probing),
 writes refused while that motor moves (on an enabled idle motor only to the

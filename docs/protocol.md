@@ -806,7 +806,10 @@ board fact. `kiseki/driver/attach { motor, kind, address }`:
 
 - refused with `Unavailable` (inert slot), `NoSuchMotor`, `BoardDriver`
   (the board file has a driver with its own bus there), `NoBus` (no comm
-  line in this image), `BadAddress` (TMC2209 > 3), `Busy` (a job for that
+  line in this image; on the STM32 firmware since driver-table slice 2
+  also a socket the image's driver table has no module for, and a
+  `Tmc5160` on a socket whose module is a TMC2209),
+  `BadAddress` (TMC2209 > 3), `Busy` (a job for that
   motor in flight), `MotorActive` (enabled or moving: the gate must hold
   from attach on, so there is never an attached, unconfigured, enabled
   motor);

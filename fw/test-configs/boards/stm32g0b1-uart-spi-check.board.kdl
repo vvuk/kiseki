@@ -1,0 +1,60 @@
+// Board definition: STM32G0B1 UART + SPI drivers build check (NOT A REAL BOARD).
+// Format: Kiseki board definition (docs/board-definition.md). KDL v2.
+//
+// A build-check fixture for the one driver task (driver table slice 2,
+// bean ksk-0dnm; docs/driver-table-proposal.md section 4): a soldered
+// TMC2209 on a USART driver bus and a soldered TMC5160 on a hardware SPI
+// bus in one STM32G0 image. No repo board has that mix yet. The pins are
+// the SKR Mini E3 V3.0's (its TMC bus on USART4, its SPI1 header bus), the
+// chip select a free pin; no heater, LED or other pin: an image built from
+// this file needs a status pin (`status-pin`) and the SPI bus
+// (`spi-bus "SPI1-BUS"`). Never flash such an image; it exists to
+// compile and size the mix.
+
+format-version 1
+
+board {
+    name "STM32G0B1 UART + SPI drivers build check (no real board)"
+    vendor "none"
+    revision "none"
+}
+
+mcu "STM32G0B1RE" {
+    hse-hz 8_000_000
+    bootloader "katapult" offset=0x2000
+    flash-kib 512
+    swd swdio="PA13" swclk="PA14"
+}
+
+link "usb" {
+    usb dp="PA12" dm="PA11"
+}
+
+uart-bus "TMC" {
+    uart "USART4" tx="PC10" rx="PC11"
+    mode "single-wire-resistor"
+}
+
+spi-bus "SPI1-BUS" {
+    spi "SPI1" sck="PA5" miso="PA6" mosi="PA7"
+}
+
+stepper "X" connector="XM" {
+    step "PB13"
+    dir "PB12"
+    enable "PB14" active-low=#true
+    driver "tmc5160" {
+        spi-bus "SPI1-BUS" cs="PA4"
+        sense-ohm 0.075
+    }
+}
+
+stepper "Y" connector="YM" {
+    step "PB10"
+    dir "PB2"
+    enable "PB11" active-low=#true
+    driver "tmc2209" {
+        uart-bus "TMC" address=0
+        sense-ohm 0.11
+    }
+}

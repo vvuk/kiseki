@@ -374,7 +374,7 @@ fn test_configs() -> Vec<(String, PathBuf)> {
 #[test]
 fn every_test_config_is_its_same_as_command() {
     let all = test_configs();
-    assert_eq!(all.len(), 29, "the proposal's section 7 table");
+    assert_eq!(all.len(), 32, "the proposal's section 7 table");
     let mut names: Vec<&str> = all.iter().map(|(n, _)| n.as_str()).collect();
     names.sort_unstable();
     names.dedup();

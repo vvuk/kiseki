@@ -1,0 +1,10 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Manta M8P V2.0 with the driver SPI bus declared and no socket modules:
+// no driver SPI bus is built, the bus is only opened (ksk-0dnm).
+test-build board="btt-manta-m8p-v2.0" {
+    clippy
+}
+spi-bus "d" from="main:MOT-SPI"

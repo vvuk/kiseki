@@ -45,11 +45,13 @@ pub enum Site {
     UsbHandle,
     /// `LinkCtx::handle` and node traffic from the CAN receive task.
     CanHandle,
-    /// Driver register jobs (driver bus task). Under the lock: take the job
-    /// (a copy) and finish it (reply encode); the UART transfer and its log
-    /// line are outside.
+    /// Driver register jobs (the one driver task, `drivers.rs`, every
+    /// transport). Under the lock: take the job (a copy) and finish it
+    /// (reply encode); the transfer and its log line are outside.
     DriverBus,
-    /// Socket line jobs.
+    /// Socket line jobs: no longer marked since the one driver task (driver
+    /// table slice 2) marks `DriverBus` for every transport; the number is
+    /// kept (the statistics' site order).
     SocketBus,
     /// EddyProbe sampling and configuration task. Under the lock: store one
     /// sample (`eddy_probe_sample`), take a job or copy the configuration,

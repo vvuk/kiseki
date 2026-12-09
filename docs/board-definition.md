@@ -441,15 +441,17 @@ printer config says which module is plugged in, on the stepper:
 `driver "tmc2209" sense-ohm=0.11` ([config.md](config.md)). The socket's
 mode jumpers (step/dir, UART, SPI) are not modelled. A `tmc2209` module
 on a socket with a `comm-pin` is configured over that line: the firmware
-build gets the line per motor (`SOCKET_LINE`, idle as input with pull-up),
-the host attaches the module at bring-up (`kiseki/driver/attach`) and
-configures it ([tmc2209.md](tmc2209.md) "Socket lines"; the attach step
-is proposed to go: [driver-table-proposal.md](driver-table-proposal.md)). A board with both
-a UART driver bus and socket lines is refused by the firmware build (one
-driver task), and so are socket lines on a chip other than the STM32H7
-(H723, H750: they are moved by DMA to and from the GPIO port, which the
-G0's DMA cannot reach). Soldered SPI drivers beside socket lines are
-built: the socket-line task runs their jobs too.
+build puts the module in the image's driver table (`socket-modules`,
+derived from the config; a `Line` entry, the line idle as input with
+pull-up), the host attaches the module at bring-up (`kiseki/driver/attach`)
+and configures it ([tmc2209.md](tmc2209.md) "Socket lines"; the attach
+step goes in slice 3 of [driver-table-proposal.md](driver-table-proposal.md)).
+The comm pin of a socket without a module is an input with pull-up from
+boot. Socket lines on a chip other than the STM32H7 are refused by the
+firmware build (H723, H750: they are moved by DMA to and from the GPIO
+port, which the G0's DMA cannot reach). One driver task runs every
+driver of an image, so any mix of a UART driver bus, lines and SPI
+drivers builds (only the chips decide which transports exist).
 
 A **soldered TMC2209 on its own line** (the Sovol Zero main board's Z:
 PA6, not a USART pin) is written
@@ -465,7 +467,8 @@ Address and sense resistor are board facts here, as for a driver on a
 `uart-bus`: the printer config names no module for it (a `driver "..."`
 module line on that stepper is an error) and gives only the settings
 (`run-current`, `driver-mode`, ...). Below the config it runs exactly
-like a socket line: the firmware build makes the pin a `SOCKET_LINE`, and
+like a socket line: the firmware build gives it a `Line` entry in its
+driver table, and
 the host attaches the driver at bring-up (`kiseki/driver/attach` with the
 board's address) and configures it. Until then the motor is not gated,
 as an unattached socket's (only the host enables motors, and bring-up

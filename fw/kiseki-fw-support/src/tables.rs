@@ -1888,32 +1888,18 @@ fn take_spi_pins(
     Ok(())
 }
 
-/// `board.rs` source for the driver SPI bus: per motor, a soldered SPI
-/// driver (`DRIVER_SPI`) and a socket that takes SPI modules
-/// (`SOCKET_SPI`); with a bus, its description for the log, the macro
-/// that opens it (`driver_spi_bus!`) and, with soldered SPI drivers, the
-/// chip selects (`driver_spi_cs!`, high = deselected from the start).
+/// `board.rs` source for the driver SPI bus, when the driver table routes a
+/// driver to it ([`driver_table`] ran: an [`Route::Spi`] entry): its
+/// description for the log and the macro that opens it
+/// (`driver_spi_bus!`). The chip selects are [`driver_table_render`]'s.
+/// A selected bus that no entry uses is [`spi_bus_open`]'s.
 pub fn driver_spi_render(r: &Resources) -> String {
-    let list = |v: Vec<String>| v.join(", ");
-    let live = |m: &Motor| !m.unused;
-    let mut s = format!(
-        "/// Soldered SPI driver (TMC5160) per motor.\n#[allow(dead_code)]\npub const DRIVER_SPI: [bool; MOTOR_COUNT] = [{}];\n\
-         /// Socket that takes SPI modules (its line is their chip select) per motor.\n#[allow(dead_code)]\npub const SOCKET_SPI: [bool; MOTOR_COUNT] = [{}];\n",
-        list(
-            r.motors
-                .iter()
-                .map(|m| (live(m) && m.spi_cs.is_some()).to_string())
-                .collect()
-        ),
-        list(
-            r.motors
-                .iter()
-                .map(|m| (live(m) && m.socket_spi && m.comm_pin.is_some()).to_string())
-                .collect()
-        ),
-    );
-    let Some(b) = &r.driver_spi else {
-        return s;
+    let routed = r
+        .motors
+        .iter()
+        .any(|m| m.driver.is_some_and(|e| e.route == Route::Spi));
+    let Some(b) = r.driver_spi.as_ref().filter(|_| routed) else {
+        return String::new();
     };
     let (desc, open) = match &b.periph {
         Some(p) => (
@@ -1934,43 +1920,11 @@ pub fn driver_spi_render(r: &Resources) -> String {
             ),
         ),
     };
-    s.push_str(&format!(
+    format!(
         "/// The driver SPI bus for the log.\npub const DRIVER_SPI_BUS: &str = {:?};\n\
          /// Opens the driver SPI bus.\nmacro_rules! driver_spi_bus {{ ($p:ident) => {{ {open} }}; }}\npub(crate) use driver_spi_bus;\n",
         format!("{} {desc}", b.name)
-    ));
-    // Chip selects of soldered SPI drivers left unused while the bus runs:
-    // taken as outputs held high (deselected) for the life of the image,
-    // so no parked chip floats onto the bus (the TMC5160's CSN has no
-    // internal pull, datasheet p. 12). Nothing addresses them
-    // (`DRIVER_SPI` is false for an unused motor).
-    let parked: Vec<String> = r
-        .motors
-        .iter()
-        .filter(|m| m.unused)
-        .filter_map(|m| m.spi_cs.as_ref())
-        .map(|p| format!("crate::driver_spi::cs($p.{p})"))
-        .collect();
-    s.push_str(&format!(
-        "/// Takes the chip selects of unused soldered SPI drivers (held high).\nmacro_rules! driver_spi_parked_cs {{ ($p:ident) => {{ {{ let cs: [crate::driver_spi::Cs; {}] = [{}]; cs }} }}; }}\npub(crate) use driver_spi_parked_cs;\n",
-        parked.len(),
-        list(parked)
-    ));
-    if r.motors.iter().any(|m| live(m) && m.spi_cs.is_some()) {
-        s.push_str(&format!(
-            "/// Takes the soldered SPI drivers' chip selects (high).\nmacro_rules! driver_spi_cs {{ ($p:ident) => {{ [{}] }}; }}\npub(crate) use driver_spi_cs;\n",
-            list(
-                r.motors
-                    .iter()
-                    .map(|m| match m.spi_cs.as_deref().filter(|_| live(m)) {
-                        Some(p) => format!("Some(crate::driver_spi::cs($p.{p}))"),
-                        None => "None".to_string(),
-                    })
-                    .collect()
-            )
-        ));
-    }
-    s
+    )
 }
 
 /// The build-time driver table (`docs/driver-table-proposal.md` section 2):
@@ -2148,10 +2102,30 @@ pub fn driver_table(
     Ok(())
 }
 
-/// `board.rs` source for the driver table ([`driver_table`]): `DRIVER`
-/// (per motor, the chip and its address) and `DRIVER_ROUTE` (per motor,
-/// how it is reached). Not read by the firmware yet (slice 2 of the
-/// driver table).
+/// `board.rs` source for the driver table ([`driver_table`]):
+///
+/// * `DRIVER` (per motor, the chip and its address) and `DRIVER_ROUTE`
+///   (per motor, how it is reached; the driver task dispatches on it);
+/// * `DRIVER_ATTACH`: per motor, whether its entry is reached through
+///   `kiseki/driver/attach` (an entry on a comm pin: a socket module or a
+///   soldered TMC2209 on its own line), until slice 3 of the driver table
+///   gates every entry from boot; the other entries are the board's
+///   drivers (`StepOutput::driver`);
+/// * `DRIVER_PINS`: per motor, the pin its driver is reached by (line or
+///   chip select), for the log;
+/// * the pin macros, every pin taken at boot and held for the life of the
+///   image: `driver_lines!` (per [`Route::Line`] entry its line, idle as
+///   input with pull-up, with its (port, pin) for the line's DMA),
+///   `driver_cs!` (per [`Route::Spi`] entry its chip select: the soldered
+///   `cs=` or the socket's comm pin, push-pull high, user decision
+///   2026-12-08), `parked_cs!` (the chip selects of soldered SPI drivers
+///   left unused while their bus is selected: push-pull high, so no chip
+///   floats onto the bus; the TMC5160's CSN has no internal pull, datasheet
+///   Rev. 1.17 p. 12) and `idle_comm_pins!` (every comm pin without an
+///   entry, unused motors' included: input with pull-up, user decision
+///   2026-12-08; `docs/driver-table-proposal.md` section 2.4). The first
+///   two are rendered only when an entry uses them (their users are built
+///   under `cfg(driver_lines)` and `cfg(driver_spi)`).
 pub fn driver_table_render(r: &Resources) -> String {
     let kind = |k: kiseki_proto::DriverKind| match k {
         kiseki_proto::DriverKind::Tmc2209 => "Tmc2209",
@@ -2185,14 +2159,112 @@ pub fn driver_table_render(r: &Resources) -> String {
             )
         })
         .collect();
-    format!(
+    let attach: Vec<String> = r
+        .motors
+        .iter()
+        .map(|m| (m.driver.is_some() && m.comm_pin.is_some()).to_string())
+        .collect();
+    // The pin a motor's driver is reached by.
+    let pin_of = |m: &Motor| -> Option<String> {
+        match m.driver?.route {
+            Route::Line => m.comm_pin.clone(),
+            Route::Spi => m.spi_cs.clone().or_else(|| m.comm_pin.clone()),
+            Route::Uart | Route::None => None,
+        }
+    };
+    let pins: Vec<String> = r
+        .motors
+        .iter()
+        .map(|m| format!("{:?}", pin_of(m).unwrap_or_else(|| "-".into())))
+        .collect();
+    let mut s = format!(
         "/// The driver table: per motor, its register-bus driver (chip, address); board file + socket modules.\n\
          #[allow(dead_code)]\npub const DRIVER: [Option<(kiseki_proto::DriverKind, u8)>; MOTOR_COUNT] = [{}];\n\
          /// Per motor, how its driver is reached.\n\
-         #[allow(dead_code)]\npub const DRIVER_ROUTE: [kiseki_fw_support::driver_route::Route; MOTOR_COUNT] = [{}];\n",
+         #[allow(dead_code)]\npub const DRIVER_ROUTE: [kiseki_fw_support::driver_route::Route; MOTOR_COUNT] = [{}];\n\
+         /// Per motor, whether its entry is reached through `kiseki/driver/attach` (a comm pin's).\n\
+         #[allow(dead_code)]\npub const DRIVER_ATTACH: [bool; MOTOR_COUNT] = [{}];\n\
+         /// Per motor, the line or chip select of its driver, for the log.\n\
+         #[allow(dead_code)]\npub const DRIVER_PINS: [&str; MOTOR_COUNT] = [{}];\n",
         drivers.join(", "),
-        routes.join(", ")
-    )
+        routes.join(", "),
+        attach.join(", "),
+        pins.join(", "),
+    );
+    let per_motor = |want: Route, f: &dyn Fn(&str) -> String| -> Option<String> {
+        let v: Vec<String> = r
+            .motors
+            .iter()
+            .map(
+                |m| match pin_of(m).filter(|_| m.driver.is_some_and(|e| e.route == want)) {
+                    Some(p) => format!("Some({})", f(&p)),
+                    None => "None".to_string(),
+                },
+            )
+            .collect();
+        v.iter().any(|x| x != "None").then(|| v.join(", "))
+    };
+    if let Some(v) = per_motor(Route::Line, &|p| {
+        let (port, n) = port_pin(p).unwrap_or((u8::MAX, u8::MAX));
+        format!("crate::drivers::line($p.{p}, ({port}, {n}))")
+    }) {
+        let _ = writeln!(
+            s,
+            "/// Takes the drivers' lines (idle: input with pull-up).\nmacro_rules! driver_lines {{ ($p:ident) => {{ [{v}] }}; }}\npub(crate) use driver_lines;"
+        );
+    }
+    if let Some(v) = per_motor(Route::Spi, &|p| format!("crate::drivers::cs($p.{p})")) {
+        let _ = writeln!(
+            s,
+            "/// Takes the SPI drivers' chip selects (push-pull high).\nmacro_rules! driver_cs {{ ($p:ident) => {{ [{v}] }}; }}\npub(crate) use driver_cs;"
+        );
+    }
+    let parked: Vec<String> = r
+        .motors
+        .iter()
+        .filter(|m| m.unused)
+        .filter_map(|m| m.spi_cs.as_ref())
+        .map(|p| format!("crate::drivers::cs($p.{p})"))
+        .collect();
+    let _ = writeln!(
+        s,
+        "/// Takes the chip selects of unused soldered SPI drivers (held high).\nmacro_rules! parked_cs {{ ($p:ident) => {{ {{ let cs: [embassy_stm32::gpio::Output<'static>; {}] = [{}]; cs }} }}; }}\npub(crate) use parked_cs;",
+        parked.len(),
+        parked.join(", ")
+    );
+    let idle: Vec<String> = r
+        .motors
+        .iter()
+        .filter(|m| m.driver.is_none())
+        .filter_map(|m| m.comm_pin.as_ref())
+        .cloned()
+        .collect();
+    // The UART driver bus's pins when no entry uses the bus (the EBB36's
+    // only motor unused): the same rest state as any entry-less comm pin.
+    let bus_pins: Vec<String> = match r.driver_bus.as_ref().map(|b| &b.wiring) {
+        Some(_)
+            if r.motors
+                .iter()
+                .any(|m| m.driver.is_some_and(|e| e.route == Route::Uart)) =>
+        {
+            Vec::new()
+        }
+        Some(BusWiring::Resistor { tx, rx }) => vec![tx.clone(), rx.clone()],
+        Some(BusWiring::HalfDuplexTx(p) | BusWiring::HalfDuplexRx(p)) => vec![p.clone()],
+        None => Vec::new(),
+    };
+    let idle: Vec<String> = idle
+        .iter()
+        .chain(&bus_pins)
+        .map(|p| format!("crate::drivers::idle($p.{p})"))
+        .collect();
+    let _ = writeln!(
+        s,
+        "/// Takes the comm pins without a driver entry (input with pull-up).\nmacro_rules! idle_comm_pins {{ ($p:ident) => {{ {{ let pins: [embassy_stm32::gpio::Flex<'static>; {}] = [{}]; pins }} }}; }}\npub(crate) use idle_comm_pins;",
+        idle.len(),
+        idle.join(", ")
+    );
+    s
 }
 
 /// The accelerometer of this build: the `accelerometer` option
@@ -2240,9 +2312,11 @@ pub fn spi_bus_accelerometer(
 /// A declared bus that no task of this build drives, to be opened all the
 /// same (clocked, configured, its pins taken; user decision 2026-12-08):
 /// the `spi-bus` option without an accelerometer, naming a board bus other
-/// than the driver bus (or the driver bus with every motor on it left
-/// unused). Call after [`select_driver_spi`] and [`driver_spi`]. Checks the
-/// pins and takes their input slots as [`driver_spi`] does.
+/// than the driver bus, or the driver bus when the driver table routes no
+/// driver to it (every motor on it left unused, or sockets on it with no
+/// SPI module). Call after [`select_driver_spi`], [`driver_spi`] and
+/// [`driver_table`]. Checks the pins and takes their input slots as
+/// [`driver_spi`] does.
 pub fn spi_bus_open(
     board: &kiseki_board::Board,
     res: &mut Resources,
@@ -2260,7 +2334,7 @@ pub fn spi_bus_open(
         let used = res
             .motors
             .iter()
-            .any(|m| !m.unused && (m.spi_cs.is_some() || (m.socket_spi && m.comm_pin.is_some())));
+            .any(|m| m.driver.is_some_and(|e| e.route == Route::Spi));
         return Ok((!used).then(|| b.clone()));
     }
     let b = driver_spi_bus(board, w)?;
@@ -2594,65 +2668,13 @@ pub fn render(r: &Resources) -> String {
                 .collect()
         )
     );
-    let _ = writeln!(
-        s,
-        "/// TMC2209 address on the driver bus per motor (`None`: no register bus).\n\
-         pub const DRIVER_ADDRESS: [Option<u8>; MOTOR_COUNT] = [{}];",
-        list(
-            r.motors
-                .iter()
-                .map(|m| format!("{:?}", m.driver_address.filter(|_| !m.unused)))
-                .collect()
-        )
-    );
-    let lines: Vec<Option<&str>> = r
+    // Only a bus some entry routes to is opened; a declared bus no entry
+    // uses has its pins idled by `driver_table_render` (`idle_comm_pins!`).
+    let uart_used = r
         .motors
         .iter()
-        .map(|m| m.comm_pin.as_deref().filter(|_| !m.unused))
-        .collect();
-    let _ = writeln!(
-        s,
-        "/// Socket comm line per motor (`kiseki/driver/attach` possible).\n\
-         #[allow(dead_code)]\n\
-         pub const SOCKET_LINE: [bool; MOTOR_COUNT] = [{}];\n\
-         /// Socket line pins for the boot log.\n\
-         #[allow(dead_code)]\n\
-         pub const SOCKET_LINE_PINS: [&str; MOTOR_COUNT] = [{}];\n\
-         /// Socket line pins as (port, pin), port A = 0 (the line's DMA\n\
-         /// addresses its port's BSRR and IDR).\n\
-         #[allow(dead_code)]\n\
-         pub const SOCKET_LINE_PORT_PIN: [Option<(u8, u8)>; MOTOR_COUNT] = [{}];",
-        list(lines.iter().map(|l| l.is_some().to_string()).collect()),
-        list(
-            lines
-                .iter()
-                .map(|l| format!("{:?}", l.unwrap_or("-")))
-                .collect()
-        ),
-        list(
-            lines
-                .iter()
-                .map(|l| format!("{:?}", l.and_then(port_pin)))
-                .collect()
-        )
-    );
-    if lines.iter().any(Option::is_some) {
-        let _ = writeln!(
-            s,
-            "/// Takes the socket lines (idle: input with pull-up).\n\
-             macro_rules! socket_lines {{ ($p:ident) => {{ [{}] }}; }}\npub(crate) use socket_lines;",
-            list(
-                lines
-                    .iter()
-                    .map(|l| match l {
-                        Some(p) => format!("Some(crate::socket_bus::idle_line($p.{p}))"),
-                        None => "None".to_string(),
-                    })
-                    .collect()
-            )
-        );
-    }
-    match &r.driver_bus {
+        .any(|m| m.driver.is_some_and(|e| e.route == Route::Uart));
+    match r.driver_bus.as_ref().filter(|_| uart_used) {
         Some(b) => {
             let (desc, pins) = match &b.wiring {
                 BusWiring::Resistor { tx, rx } => (
@@ -2942,11 +2964,19 @@ mod tests {
                 .filter(|i| ["PA5", "PA6", "PA7"].contains(&i.pin.as_str()))
                 .all(|i| !i.available)
         );
-        let s = driver_spi_render(&r);
-        assert!(s.contains("pub const SOCKET_SPI: [bool; MOTOR_COUNT] = [true, true, true, true, true, true, true, true];"));
-        assert!(s.contains("pub const DRIVER_SPI: [bool; MOTOR_COUNT] = [false, false, false, false, false, false, false, false];"));
+        // No SPI entry in the table yet: nothing to open for the drivers.
+        assert_eq!(driver_spi_render(&r), "");
+        let mut with = r.clone();
+        let m = kiseki_board::build_options::parse_socket_modules("MOTOR0=tmc5160").unwrap();
+        driver_table(&b, &mut with, &m, crate::chip::Family::H7).unwrap();
+        let s = driver_spi_render(&with);
         assert!(s.contains("crate::driver_spi::Bus::hardware($p.SPI1, $p.PA5, $p.PA6, $p.PA7)"));
-        assert!(!s.contains("driver_spi_cs"));
+        // The socket's comm pin is the module's chip select, push-pull high.
+        let t = driver_table_render(&with);
+        assert!(t.contains("macro_rules! driver_cs { ($p:ident) => { [Some(crate::drivers::cs($p.PC4)), None, None, None, None, None, None, None] }; }"), "{t}");
+        assert!(!t.contains("driver_lines"), "{t}");
+        // The other sockets' comm pins idle with pull-up.
+        assert!(t.contains("let pins: [embassy_stm32::gpio::Flex<'static>; 7] = [crate::drivers::idle($p.PD11), "), "{t}");
         // A hardware bus on pins its peripheral does not have: refused.
         let mut bad = r.clone();
         bad.driver_spi.as_mut().unwrap().mosi = "PG6".into();
@@ -2974,6 +3004,8 @@ mod tests {
             (None, "PG8", "PG7", "PG6")
         );
         driver_spi(&mut r, crate::chip::Family::H7).unwrap();
+        let m = kiseki_board::build_options::parse_socket_modules("M2=tmc5160").unwrap();
+        driver_table(&b, &mut r, &m, crate::chip::Family::H7).unwrap();
         let s = driver_spi_render(&r);
         assert!(s.contains("crate::driver_spi::Bus::gpio($p.PG8, $p.PG7, $p.PG6)"));
         assert!(s.contains("bit-banged (SCK PG8, MISO PG7, MOSI PG6)"));
@@ -2999,11 +3031,13 @@ mod tests {
         assert_eq!(r.motors[0].spi_cs.as_deref(), Some("PC2"));
         assert_eq!(r.motors[0].driver_address, None);
         driver_spi(&mut r, crate::chip::Family::G0).unwrap();
-        let s = driver_spi_render(&r);
+        driver_table(&b, &mut r, &[], crate::chip::Family::G0).unwrap();
+        let s = driver_table_render(&r);
         assert!(
-            s.contains("pub const DRIVER_SPI: [bool; MOTOR_COUNT] = [true, false, false, false];")
+            s.contains("[Some(crate::drivers::cs($p.PC2)), None, None, None]"),
+            "{s}"
         );
-        assert!(s.contains("[Some(crate::driver_spi::cs($p.PC2)), None, None, None]"));
+        assert!(driver_spi_render(&r).contains("driver_spi_bus"));
         // The bus selected by name: kept, nothing parked.
         let mut on = resources(&d, &[], None).unwrap();
         assert_eq!(select_driver_spi(&b, &mut on, Some("SPI1-BUS")), Ok(vec![]));
@@ -3016,11 +3050,17 @@ mod tests {
         );
         assert!(off.motors[0].unused && off.motors[0].spi_cs.is_none());
         assert!(off.driver_spi.is_none());
-        let s = driver_spi_render(&off);
-        assert!(!s.contains("driver_spi_bus") && !s.contains("driver_spi_cs"));
+        driver_table(&b, &mut off, &[], crate::chip::Family::G0).unwrap();
+        assert_eq!(driver_spi_render(&off), "");
+        let s = driver_table_render(&off);
+        assert!(!s.contains("driver_cs") && !s.contains("$p.PC2"), "{s}");
         // No unused driver while the bus runs: the parked list is empty.
         driver_spi(&mut on, crate::chip::Family::G0).unwrap();
-        assert!(driver_spi_render(&on).contains("let cs: [crate::driver_spi::Cs; 0] = []; cs"));
+        driver_table(&b, &mut on, &[], crate::chip::Family::G0).unwrap();
+        assert!(
+            driver_table_render(&on)
+                .contains("let cs: [embassy_stm32::gpio::Output<'static>; 0] = []; cs")
+        );
 
         // Two soldered TMC5160s on the bus, one left unused while the bus
         // runs for the other (delta review 1): the unused one's chip select
@@ -3045,17 +3085,14 @@ mod tests {
         park_motors(&mut r, &[y.as_str()]).unwrap();
         assert_eq!(select_driver_spi(&b2, &mut r, Some("SPI1-BUS")), Ok(vec![]));
         driver_spi(&mut r, crate::chip::Family::G0).unwrap();
-        let s = driver_spi_render(&r);
+        driver_table(&b2, &mut r, &[], crate::chip::Family::G0).unwrap();
+        let s = driver_table_render(&r);
         assert!(
-            s.contains("DRIVER_SPI: [bool; MOTOR_COUNT] = [true, false, false, false];"),
+            s.contains("[Some(crate::drivers::cs($p.PC2)), None, None, None]"),
             "{s}"
         );
         assert!(
-            s.contains("[Some(crate::driver_spi::cs($p.PC2)), None, None, None]"),
-            "{s}"
-        );
-        assert!(
-            s.contains("let cs: [crate::driver_spi::Cs; 1] = [crate::driver_spi::cs($p.PA15)]; cs"),
+            s.contains("let cs: [embassy_stm32::gpio::Output<'static>; 1] = [crate::drivers::cs($p.PA15)]; cs"),
             "{s}"
         );
         assert!(
@@ -3100,9 +3137,7 @@ mod tests {
                     .filter(|i| ["PA5", "PA6", "PA7"].contains(&i.pin.as_str()))
                     .all(|i| i.available)
             );
-            let s = driver_spi_render(&r);
-            assert!(s.contains("pub const SOCKET_SPI: [bool; MOTOR_COUNT] = [false, false, false, false, false, false, false, false];"));
-            assert!(!s.contains("driver_spi_bus"), "{s}");
+            assert_eq!(driver_spi_render(&r), "");
         }
         // A name the board does not have is refused (another board bus
         // leaves the drivers without one: the SKR below).
@@ -3176,16 +3211,9 @@ mod tests {
             r.motors[7].enable.pin
         )));
         assert!(!s.contains("$p.PA14"), "PA14 left alone");
-        // The unused socket's line is never taken.
-        assert!(s.contains(
-            "SOCKET_LINE: [bool; MOTOR_COUNT] = [true, true, true, true, true, true, true, false];"
-        ));
-        assert!(s.contains("Some(crate::socket_bus::idle_line($p.PC4))"));
-        // PC4, PD11, PC6, PC7, PF2, PE4, PE1; MOTOR7 (PD3) unused.
-        assert!(s.contains(
-            "SOCKET_LINE_PORT_PIN: [Option<(u8, u8)>; MOTOR_COUNT] = [Some((2, 4)), Some((3, 11)), Some((2, 6)), Some((2, 7)), Some((5, 2)), Some((4, 4)), Some((4, 1)), None];"
-        ), "{s}");
-        assert!(!s.contains("$p.PD3"), "unused socket's PD3 left alone");
+        // The comm pins are the driver table's (driver_table_render), never
+        // the motor table's.
+        assert!(!s.contains("$p.PD3") && !s.contains("$p.PC4"), "{s}");
         // A middle motor keeps the others' indices: MOTOR2 unused, MOTOR3
         // is still index 3.
         let mut r2 = resources(&d, &[], None).unwrap();
@@ -3799,7 +3827,8 @@ mod tests {
     fn render_mentions_every_pin() {
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
-        let r = resources(&d, &["IO.1"], None).unwrap();
+        let mut r = resources(&d, &["IO.1"], None).unwrap();
+        driver_table(&b, &mut r, &[], crate::chip::Family::G0).unwrap();
         let s = render(&r);
         assert!(s.contains("pub const MOTOR_COUNT: usize = 4;"));
         assert!(s.contains("[\"X\", \"Y\", \"Z\", \"E\"]"));
@@ -3808,9 +3837,6 @@ mod tests {
             s.contains("out_pins { ($p:ident) => { [crate::hal::OutPin::new($p.PD5, false)] }")
         );
         assert!(!s.contains("PD8"));
-        assert!(s.contains(
-            "DRIVER_ADDRESS: [Option<u8>; MOTOR_COUNT] = [Some(0), Some(2), Some(1), Some(3)];"
-        ));
         assert!(s.contains("($p.USART4, $p.PC11, $p.PC10)"));
     }
 
@@ -3822,7 +3848,8 @@ mod tests {
         )
         .unwrap();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
-        let r = resources(&d, &[], None).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        driver_table(&b, &mut r, &[], crate::chip::Family::G0).unwrap();
         let bus = r.driver_bus.clone().unwrap();
         assert_eq!(bus.periph, "USART2");
         assert_eq!(bus.wiring, BusWiring::HalfDuplexRx("PA15".into()));
@@ -3830,6 +3857,31 @@ mod tests {
         assert!(s.contains("($p.USART2, $p.PA15)"));
         assert_eq!(r.motors.len(), 1);
         assert_eq!(r.motors[0].driver_address, Some(0));
+    }
+
+    /// The EBB36's only motor unused: no entry uses the UART bus, so no
+    /// `driver_uart!`/`DRIVER_BUS` is rendered (they would be dead code)
+    /// and the bus pin idles with pull-up like any entry-less comm pin; with
+    /// the motor in use it is the bus's, not idled.
+    #[test]
+    fn unused_driver_bus_pins_idle() {
+        let b = Board::load(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../configs/boards/btt-ebb36-v1.2.board.kdl"),
+        )
+        .unwrap();
+        let on = table(&b, &[], None, "", G0).unwrap();
+        let (so, to) = (render(&on), driver_table_render(&on));
+        assert!(so.contains("macro_rules! driver_uart"), "{so}");
+        assert!(to.contains("; 0] = []"), "{to}");
+        let off = table(&b, &["E"], None, "", G0).unwrap();
+        let (so, to) = (render(&off), driver_table_render(&off));
+        assert!(!so.contains("driver_uart"), "{so}");
+        assert!(so.contains("DRIVER_BUS: &str = \"none\""), "{so}");
+        assert!(
+            to.contains("; 1] = [crate::drivers::idle($p.PA15)]"),
+            "{to}"
+        );
     }
 
     #[test]
@@ -4114,10 +4166,24 @@ mod tests {
             );
         }
         assert!(spi_bus_open(&b, &mut r, Some("SPI9"), false, crate::chip::Family::G0).is_err());
-        // A driver bus a motor uses is the driver task's.
+        // A driver bus the driver table routes a driver to is the driver
+        // task's; without an SPI entry it is opened here.
         let b = octopus_h723();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
         let mut r = resources(&d, &[], None).unwrap();
+        assert!(
+            spi_bus_open(
+                &b,
+                &mut r.clone(),
+                Some("SPI1"),
+                false,
+                crate::chip::Family::H7
+            )
+            .unwrap()
+            .is_some()
+        );
+        let m = kiseki_board::build_options::parse_socket_modules("MOTOR3=tmc5160").unwrap();
+        driver_table(&b, &mut r, &m, crate::chip::Family::H7).unwrap();
         assert_eq!(
             spi_bus_open(&b, &mut r, Some("SPI1"), false, crate::chip::Family::H7),
             Ok(None)
@@ -4538,6 +4604,100 @@ mod tests {
         );
         let r = table(&b, &[], None, "", H7).unwrap();
         assert_eq!(entries(&r), vec![None, None, Some((T2209, 3, Route::Line))]);
+    }
+
+    /// The pins of slice 2's driver task, rendered from the table: per
+    /// entry its line or chip select, the comm pins without an entry (an
+    /// unused motor's included) idle with pull-up, `DRIVER_ATTACH` for the
+    /// entries on a comm pin, the SPI bus opened for the drivers only with
+    /// an SPI entry.
+    #[test]
+    fn driver_table_pins() {
+        let b = board_file("btt-manta-m8p-v2.0");
+        let r = table(
+            &b,
+            &["M8"],
+            Some("MOT-SPI"),
+            "M1=tmc2209,M2=tmc5160,M5=tmc2209@1",
+            H7,
+        )
+        .unwrap();
+        let s = driver_table_render(&r);
+        // M1 PC13, M2 PE3, M3 PB9, M4 PB5, M5 PG14, M6 PG10, M7 PD5, M8 PC6.
+        assert!(s.contains("macro_rules! driver_lines { ($p:ident) => { [Some(crate::drivers::line($p.PC13, (2, 13))), None, None, None, Some(crate::drivers::line($p.PG14, (6, 14))), None, None, None] }; }"), "{s}");
+        assert!(s.contains("macro_rules! driver_cs { ($p:ident) => { [None, Some(crate::drivers::cs($p.PE3)), None, None, None, None, None, None] }; }"), "{s}");
+        assert!(s.contains("let pins: [embassy_stm32::gpio::Flex<'static>; 5] = [crate::drivers::idle($p.PB9), crate::drivers::idle($p.PB5), crate::drivers::idle($p.PG10), crate::drivers::idle($p.PD5), crate::drivers::idle($p.PC6)]; pins"), "{s}");
+        assert!(
+            s.contains("let cs: [embassy_stm32::gpio::Output<'static>; 0] = []; cs"),
+            "{s}"
+        );
+        assert!(s.contains("pub const DRIVER_ATTACH: [bool; MOTOR_COUNT] = [true, true, false, false, true, false, false, false];"), "{s}");
+        assert!(s.contains("pub const DRIVER_PINS: [&str; MOTOR_COUNT] = [\"PC13\", \"PE3\", \"-\", \"-\", \"PG14\", \"-\", \"-\", \"-\"];"), "{s}");
+        assert!(
+            driver_spi_render(&r).contains("crate::driver_spi::Bus::gpio($p.PG8, $p.PG7, $p.PG6)")
+        );
+        // The bus selected, no SPI module: the drivers do not open it (the
+        // declared bus is then `spi_bus_open`'s), every comm pin idles.
+        let mut r = table(&b, &[], Some("MOT-SPI"), "M1=tmc2209", H7).unwrap();
+        assert_eq!(driver_spi_render(&r), "");
+        let s = driver_table_render(&r);
+        assert!(
+            !s.contains("driver_cs") && s.contains("; 7] = [crate::drivers::idle($p.PE3)"),
+            "{s}"
+        );
+        let open = spi_bus_open(&b, &mut r, Some("MOT-SPI"), false, H7).unwrap();
+        assert_eq!(open.map(|o| o.name), Some("MOT-SPI".to_string()));
+        // An SPI module: the bus is the drivers', not opened twice.
+        let mut r = table(&b, &[], Some("MOT-SPI"), "M2=tmc5160", H7).unwrap();
+        assert_eq!(
+            spi_bus_open(&b, &mut r, Some("MOT-SPI"), false, H7).unwrap(),
+            None
+        );
+
+        // The Sovol Zero main board: X/Y chip selects and Z's line; no
+        // attach for the soldered SPI drivers, attach for the line.
+        let b = board_file("sovol-zero-main");
+        let r = table(&b, &[], Some("DRV-SPI"), "", H7).unwrap();
+        let s = driver_table_render(&r);
+        assert!(
+            s.contains(
+                "[Some(crate::drivers::cs($p.PE0)), Some(crate::drivers::cs($p.PD4)), None]"
+            ),
+            "{s}"
+        );
+        assert!(
+            s.contains("[None, None, Some(crate::drivers::line($p.PA6, (0, 6)))]"),
+            "{s}"
+        );
+        assert!(
+            s.contains("DRIVER_ATTACH: [bool; MOTOR_COUNT] = [false, false, true];"),
+            "{s}"
+        );
+        assert!(s.contains("; 0] = []; pins"), "{s}");
+        // X unused while the bus runs for Y: X's chip select parked high.
+        let r = table(&b, &["X"], Some("DRV-SPI"), "", H7).unwrap();
+        let s = driver_table_render(&r);
+        assert!(s.contains("[crate::drivers::cs($p.PE0)]; cs"), "{s}");
+        assert!(
+            s.contains("[None, Some(crate::drivers::cs($p.PD4)), None]"),
+            "{s}"
+        );
+        // Z unused: its line idles with pull-up, no line macro.
+        let r = table(&b, &["Z"], Some("DRV-SPI"), "", H7).unwrap();
+        let s = driver_table_render(&r);
+        assert!(!s.contains("driver_lines"), "{s}");
+        assert!(s.contains("[crate::drivers::idle($p.PA6)]; pins"), "{s}");
+
+        // The SKR: UART entries only, no pin macros but the empty lists.
+        let s = driver_table_render(&table(&skr(), &[], None, "", G0).unwrap());
+        assert!(
+            !s.contains("driver_lines") && !s.contains("driver_cs"),
+            "{s}"
+        );
+        assert!(
+            s.contains("DRIVER_ATTACH: [bool; MOTOR_COUNT] = [false, false, false, false];"),
+            "{s}"
+        );
     }
 
     /// A G0 board with the UART driver bus and a soldered TMC5160 (no repo

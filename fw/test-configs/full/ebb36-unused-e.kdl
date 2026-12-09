@@ -4,6 +4,7 @@
 
 // EBB36 with its one motor parked.
 test-build board="btt-ebb36-v1.2" {
+    clippy
     tick-code
 }
 firmware { unused-motors "E"; }

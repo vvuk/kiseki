@@ -5,9 +5,10 @@
 //! Driver register jobs on a dedicated single-wire line: a module
 //! socket's (board `driver "socket" { comm-pin }`: Octopus H723 DRIVERn_CS,
 //! Manta M8P V2.0 Mn_CS) or a soldered TMC2209's own (`driver "tmc2209" {
-//! comm-pin address= }`: Sovol Zero Z on PA6), STM32H7 only (`build.rs`):
-//! the H723 and the H750. On a board with soldered SPI drivers as well
-//! (Sovol Zero X/Y), this task also runs their jobs (one driver task).
+//! comm-pin address= }`: Sovol Zero Z on PA6), STM32H7 only (the driver
+//! table's `Line` route, `build.rs`): the H723 and the H750. The one driver
+//! task (`drivers.rs`) runs [`transact`] for every job the table routes to
+//! a line, beside the SPI and UART jobs of the same image.
 //!
 //! The line is moved by hardware, not by the CPU (`docs/tmc2209.md`
 //! "Socket lines"; the decoder is host-tested in
@@ -69,20 +70,18 @@
 //! would remove both the overlap and the busy-wait: bean ksk-jmxg.
 //! It then waits for the capture without blocking the executor.
 //!
-//! Concurrency: this is an Embassy task in thread mode. It takes a job
-//! with `LinkCtx::take_driver_job` under the link lock and runs the
-//! transaction without it; fw-core treats a socket job exactly like a
+//! Concurrency: the one driver task (`drivers.rs`, thread mode) takes a
+//! job with `LinkCtx::take_driver_job` under the link lock and runs the
+//! transaction without it; fw-core treats a line job exactly like a
 //! board-bus job (a write is refused while its motor is enabled or
-//! moving; reads at any time).
+//! moving; reads at any time). The lines are taken at boot as inputs with
+//! pull-up (`board::driver_lines!`).
 
-use crate::board;
 use crate::hal::{TICK_HZ, TickTimer};
-use crate::motion;
-use crate::outbox::ChannelOutbox;
 use core::sync::atomic::{AtomicU16, AtomicU32, Ordering, fence};
 use defmt::{debug, error, info};
 use embassy_stm32::Peri;
-use embassy_stm32::gpio::{Flex, Pin, Pull, Speed};
+use embassy_stm32::gpio::{Flex, Pull, Speed};
 use embassy_stm32::pac;
 use embassy_stm32::peripherals::{DMA2_CH0, DMA2_CH1, TIM6, TIM7};
 use embassy_time::{Duration, Timer};
@@ -93,9 +92,6 @@ use kiseki_proto::DriverError;
 /// Line baud rate. PROPOSED: the board bus's 115200 (datasheet range 9000
 /// .. fCLK/16, p. 18); hardware test queue.
 pub const BAUD: u32 = 115_200;
-
-/// How often the task looks for a job while idle.
-const POLL: Duration = Duration::from_micros(500);
 
 /// DMA2 streams (0-based) and their DMAMUX1 channels (8 + stream).
 const TX_STREAM: usize = 0;
@@ -116,13 +112,6 @@ const _: () =
 static TX_BUF: [AtomicU32; TX_CAP] = [const { AtomicU32::new(0) }; TX_CAP];
 /// IDR samples (written by DMA2 stream 1).
 static RX_BUF: [AtomicU16; RX_CAP] = [const { AtomicU16::new(0) }; RX_CAP];
-
-/// A socket line at rest: input with pull-up.
-pub fn idle_line(pin: Peri<'static, impl Pin>) -> Flex<'static> {
-    let mut f = Flex::new(pin);
-    f.set_as_input(Pull::Up);
-    f
-}
 
 /// The timers and DMA streams of the socket lines.
 pub struct Hw {
@@ -291,99 +280,8 @@ fn stop_all() {
     }
 }
 
-/// Run the socket lines forever (`hw`: `None` answers every job `Bus`).
-///
-/// `spi`: the sockets' SPI bus (board `driver "socket" { spi-bus }`), on
-/// which an attached SPI module's jobs run with its line as the chip
-/// select (`driver_spi::transact_socket`); UART modules' jobs run on the
-/// line as before.
-///
-/// `cs`: the soldered SPI drivers' chip selects (board `driver "tmc5160"
-/// { spi-bus cs= }`), whose jobs run here on the same bus.
-pub async fn run(
-    mut lines: [Option<Flex<'static>>; board::MOTOR_COUNT],
-    hw: Option<Hw>,
-    #[cfg(driver_spi)] mut spi: crate::driver_spi::Bus,
-    #[cfg(driver_spi_board)] mut cs: [Option<crate::driver_spi::Cs>; board::MOTOR_COUNT],
-) -> ! {
-    info!(
-        "socket driver lines {} at {} baud (timer-paced DMA)",
-        board::SOCKET_LINE_PINS,
-        BAUD
-    );
-    #[cfg(driver_spi)]
-    info!(
-        "socket SPI modules on {}",
-        crate::driver_spi::Bus::describe()
-    );
-    loop {
-        // A session end only ends the wait early (the queue is empty then).
-        let _ = crate::outbox::wait_room(&motion::TX).await;
-        let job = motion::with_link_at(crate::sites::Site::SocketBus, |l| l.ctx.take_driver_job());
-        let Some(job) = job.flatten() else {
-            Timer::after(POLL).await;
-            continue;
-        };
-        // The label is only broken out of with soldered SPI drivers.
-        #[allow(unused_labels)]
-        let r = 'job: {
-            // A soldered SPI driver's job: on the bus with its own chip
-            // select (no line).
-            #[cfg(driver_spi_board)]
-            if !job.socket && job.driver.kind.spi() {
-                break 'job match cs.get_mut(usize::from(job.motor)).and_then(Option::as_mut) {
-                    Some(pin) => crate::driver_spi::transact(&mut spi, pin, job.spi_op()),
-                    None => Err(DriverError::NoBus),
-                };
-            }
-            let line = lines
-                .get_mut(usize::from(job.motor))
-                .and_then(Option::as_mut);
-            let at = board::SOCKET_LINE_PORT_PIN
-                .get(usize::from(job.motor))
-                .copied()
-                .flatten();
-            match (line, at, hw.as_ref()) {
-                #[cfg(driver_spi)]
-                (Some(pin), Some(_), _) if job.socket && job.driver.kind.spi() => {
-                    let ok = board::SOCKET_SPI
-                        .get(usize::from(job.motor))
-                        .copied()
-                        .unwrap_or(false);
-                    if ok {
-                        crate::driver_spi::transact_socket(&mut spi, pin, job.spi_op())
-                    } else {
-                        Err(DriverError::NoBus)
-                    }
-                }
-                (Some(pin), Some(at), Some(hw)) if job.socket && !job.driver.kind.spi() => {
-                    transact(hw, pin, at, job.driver.address, job.op()).await
-                }
-                (Some(_), Some(_), None) if job.socket && !job.driver.kind.spi() => {
-                    Err(DriverError::Bus)
-                }
-                // A UART board-bus job in a socket-line build, or a motor
-                // without a line: fw-core never issues these.
-                _ => Err(DriverError::NoBus),
-            }
-        };
-        if let Err(e) = r {
-            debug!(
-                "socket line: motor {} reg {:#x}: {}",
-                job.motor, job.reg, &e
-            );
-        }
-        // A session end cancelled the job: finishing it is then a no-op.
-        let _ = crate::outbox::wait_room(&motion::TX).await;
-        motion::with_link_at(crate::sites::Site::SocketBus, |l| {
-            let mut out = ChannelOutbox::new(&motion::TX);
-            l.ctx.finish_driver_job(&l.hal, r, &mut out);
-        });
-    }
-}
-
 /// One datagram and, for a read, the reply.
-async fn transact(
+pub async fn transact(
     hw: &Hw,
     line: &mut Flex<'static>,
     (port, n): (u8, u8),

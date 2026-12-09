@@ -114,7 +114,7 @@ Everything else. In particular:
 | Octopus H723: everything (socket lines timed by DMA, reads during motion: 283, 284; 124, 129, 131 scrapped by that change) | not run | 74, 106 to 131, 283, 284 |
 | Manta M8P V2.0 (the Trident's main board): board facts before power-up, first boot, socket lines on every socket and reads during motion (285) | not run; the image builds (H723 thermistors on ADC1, ksk-eipv; readings: hwtest 272) | 270, 271, 272, 285 |
 | Sovol Zero main board (STM32H750, ksk-dobv): the way back to the stock firmware first, first boot from Katapult at 0x0802_0000, USB enumeration on OTG_FS and the Katapult request slot, crystal and clock tree, flash past 0x0804_0000, thermistors on ADC1 | not run; the image builds (USB link, optionally with the CAN bridge, ksk-px0s) | 323 to 328 |
-| Sovol Zero main board drivers (ksk-on50): the Z TMC2209 on its own line PA6 (the H750's DMA-timed line, the board's address 3 and 0.150 Ohm), the X/Y TMC5160s on the bit-banged SPI beside it in one driver task | not run; both images build (without and with the `DRV-SPI` bus) | 339 to 341 |
+| Sovol Zero main board drivers (ksk-on50): the Z TMC2209 on its own line PA6 (the H750's DMA-timed line, the board's address 3 and 0.150 Ohm), the X/Y TMC5160s on the bit-banged SPI beside it in one driver task (`drivers.rs` since ksk-0dnm) | not run; both images build (without and with the `DRV-SPI` bus) | 339 to 341 |
 | TMC5160 over SPI (ksk-fu66, ksk-4jik): bit-banged SPI to a socket module (Manta), hardware SPI1 (Octopus), the current on a motor, the setup failure path; the Octopus and Manta images build with the driver SPI bus (built in only when the printer config declares an `spi-bus` on the device: `spi-bus` build option; a TMC5160 with no declared bus is a config error); the Manta's and Octopus's board hashes changed (sockets name their SPI bus) | not run | 329 to 332 |
 | Sovol Zero toolhead (STM32F103, ksk-ve3r): the part number (assumed an xE, 512 KiB; gates the rest), 72 MHz clocks and the cascaded TIM2/TIM3 device tick, the bxCAN link at 1 Mbit/s and Katapult over CAN, the thermistor ADC, IWDG and reset cause, safe pins | not run; the image builds with the extruder unused (its TMC2209's line is ksk-hyb4), no status LED known | 333 to 338, 345 (X endstop) |
 | STM32F103 USB link (ksk-pirk): CDC-ACM on the F103's USB device, exclusive with CAN (shared packet SRAM; refused by the config, build.rs and a compile_error), not started on the 64 MHz fallback clock, D+ detach pulse for a fixed pull-up, Katapult over USB; the F1 hardware SPI pin table and SWD check over bus pins (ksk-nadl) | not run; builds only, for a fixture board (no F103 USB board yet) | 343, 344 |
@@ -233,14 +233,18 @@ run on hardware.
 
 ## In progress
 
-* **Driver table** (`docs/driver-table-proposal.md`). Slice 1 is built:
-  the `socket-modules` build option from the steppers' socket modules
-  (board mode: `firmware { socket-modules }`), motors no stepper uses left
-  unused in the image, and the per-motor table resolved and rendered by
-  build.rs (`board::DRIVER`, `board::DRIVER_ROUTE`), not yet read by the
-  firmware; `kiseki/driver/attach` still works as before. The Trident's
-  Manta image has a new build hash (its parked M6..M8 are hardware test
-  346, not run). Slices 2, 2b, 3 and 4 are open.
+* **Driver table** (`docs/driver-table-proposal.md`). Slices 1 and 2 are
+  built: the `socket-modules` build option from the steppers' socket
+  modules (board mode: `firmware { socket-modules }`), motors no stepper
+  uses left unused in the image, the per-motor table resolved and rendered
+  by build.rs, and one driver task in the STM32 firmware that runs every
+  driver job on the route the table gives (any mix of UART bus, lines and
+  SPI drivers builds; SPI chip selects high and module-less comm pins
+  pulled up from boot). `kiseki/driver/attach` remains, accepted only for
+  a socket the image has a module for. The Trident's Manta image has a new
+  build hash (its parked M6..M8 are hardware test 346, not run); the one
+  task is hardware tests 354 and 355, not run. Slices 2b, 3 and 4 are
+  open.
 * **Precisely timed step output.** The design is
   `docs/step-timing-proposal.md`. On the STM32G0 it is an experimental
   build option ([chapter 6](06-step-output-and-drivers.md)) that has been

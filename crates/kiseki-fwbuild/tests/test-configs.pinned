@@ -85,6 +85,14 @@
     neopixel "off"
     log "off"
 
+[g0-uart-spi] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0xe107782a5270b0b8
+    board "fw/test-configs/boards/stm32g0b1-uart-spi-check.board.kdl"
+    link "usb"
+    spi-bus "SPI1-BUS"
+    status-pin "PC13"
+    neopixel "off"
+    log "on"
+
 [manta] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0xd3b83a8de63f346e
     board "btt-manta-m8p-v2.0"
     link "usb"
@@ -95,6 +103,13 @@
     board "btt-manta-m8p-v2.0"
     link "usb"
     can-bridge "can"
+    neopixel "off"
+    log "on"
+
+[manta-mot-spi] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x7a51c1e1e2ffb6b1
+    board "btt-manta-m8p-v2.0"
+    link "usb"
+    spi-bus "MOT-SPI"
     neopixel "off"
     log "on"
 
@@ -116,6 +131,14 @@
 [octopus] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0xc4f2ebccdb6be5b0
     board "btt-octopus-v1.1-h723"
     link "usb"
+    neopixel "off"
+    log "on"
+
+[octopus-mixed-modules] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x4d5be285acf68d2e
+    board "btt-octopus-v1.1-h723"
+    link "usb"
+    spi-bus "SPI1"
+    socket-modules "MOTOR0=tmc2209,MOTOR1=tmc5160,MOTOR2=tmc2209@1"
     neopixel "off"
     log "on"
 

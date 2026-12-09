@@ -15,8 +15,10 @@
 //!   firmware's (`status.rs` patterns).
 //! * Driver enables: fw-core's `StepOutput::set_enabled` (protocol
 //!   `kiseki/motor/enable`); every driver starts released.
-//! * Driver register bus: `StepOutput::driver` reports the board file's
-//!   TMC2209 addresses; the bus itself runs in `driver_bus.rs`.
+//! * Driver register buses: `StepOutput::driver`, `comm_line` and
+//!   `comm_spi` read the build-time driver table (`board::DRIVER`,
+//!   `DRIVER_ROUTE`, `DRIVER_ATTACH`); the jobs run in the one driver task
+//!   (`drivers.rs`).
 //! * Sensors: none (`Sensors::SENSORS` false: `kiseki/sensor/cfg` is
 //!   answered as an unknown key).
 //! * Thermal (`Thermal`): ADC channel i = i-th board `thermistor` (values
@@ -1813,57 +1815,47 @@ fn motor_available(motor: u8) -> bool {
         .unwrap_or(false)
 }
 
-/// TMC2209 address from the board file (`driver "tmc2209" { uart-bus ... }`).
-fn driver(motor: u8) -> Option<DriverInfo> {
-    // `bench-stream`: no driver bus (no UART traffic; the configured
-    // gate does not apply to a motor without one).
+/// The motor's entry in the driver table (`board::DRIVER`), and whether it
+/// is reached through `kiseki/driver/attach` (`board::DRIVER_ATTACH`: an
+/// entry on a comm pin). `None` in a `bench-stream` image (no driver
+/// traffic; the configured gate does not apply to a motor without one).
+fn table(motor: u8) -> Option<((DriverKind, u8), bool)> {
     if cfg!(feature = "bench-stream") {
         return None;
     }
-    if board::DRIVER_SPI
-        .get(usize::from(motor))
-        .copied()
-        .unwrap_or(false)
-    {
-        return Some(DriverInfo {
-            kind: DriverKind::Tmc5160,
-            address: 0,
-            configured: false,
-        });
-    }
-    board::DRIVER_ADDRESS
-        .get(usize::from(motor))
-        .copied()
-        .flatten()
-        .map(|address| DriverInfo {
-            kind: DriverKind::Tmc2209,
+    let i = usize::from(motor);
+    let entry = board::DRIVER.get(i).copied().flatten()?;
+    Some((entry, board::DRIVER_ATTACH.get(i).copied().unwrap_or(false)))
+}
+
+/// The board's driver: a table entry not reached through attach (a
+/// soldered TMC2209 on the UART bus, a soldered TMC5160 on the SPI bus).
+fn driver(motor: u8) -> Option<DriverInfo> {
+    match table(motor)? {
+        ((kind, address), false) => Some(DriverInfo {
+            kind,
             address,
             // Filled in by fw-core.
             configured: false,
-        })
-}
-
-/// The socket's line can be an SPI module's chip select (`board::SOCKET_SPI`,
-/// `driver_spi.rs`).
-fn comm_spi(motor: u8) -> bool {
-    if cfg!(feature = "bench-stream") {
-        return false;
+        }),
+        (_, true) => None,
     }
-    board::SOCKET_SPI
-        .get(usize::from(motor))
-        .copied()
-        .unwrap_or(false)
 }
 
-/// The socket's dedicated line (`board::SOCKET_LINE`, `socket_bus.rs`).
+/// The motor's comm pin carries a table entry: a module the image routes
+/// (or a soldered TMC2209's own line), attached by the host until slice 3
+/// of the driver table. A socket without a module has none: its attach is
+/// refused (`NoBus`).
 fn comm_line(motor: u8) -> bool {
-    if cfg!(feature = "bench-stream") {
-        return false;
-    }
-    board::SOCKET_LINE
-        .get(usize::from(motor))
-        .copied()
-        .unwrap_or(false)
+    matches!(table(motor), Some((_, true)))
+}
+
+/// The motor's comm pin is an SPI module's chip select (its entry's route
+/// is `Spi`).
+fn comm_spi(motor: u8) -> bool {
+    comm_line(motor)
+        && board::DRIVER_ROUTE.get(usize::from(motor)).copied()
+            == Some(kiseki_fw_support::driver_route::Route::Spi)
 }
 
 impl Clock for BoardLink {

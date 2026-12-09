@@ -402,9 +402,12 @@ Checks: b = build (every file), c = `clippy`, t = `tick-code`.
 | EBB `LINK=usb` build-small | full | `ebb36-usb` | `link "usb"` | b |
 | EBB `I2C.3,I2C.4` build-small | full | `ebb36-i2c` | `I2C(I2C.3,I2C.4)` | b |
 | EBB `SPI1` build-small + tick; its clippy | full | `ebb36-spi1` | `SPI(SPI1)` | b c t |
-| EBB `UNUSED_MOTORS=E` build-small + tick | full | `ebb36-unused-e` | `FW{unused-motors "E"}` | b t |
+| EBB `UNUSED_MOTORS=E` build-small + tick; its clippy-small (ksk-0dnm) | full | `ebb36-unused-e` | `FW{unused-motors "E"}` | b c t |
 | Manta `MOT-SPI` + `SOCKET_MODULES=M1=tmc2209,M2=tmc5160` build-h7 + clippy | normal | `manta-sockets` | `board="btt-manta-m8p-v2.0"`; `SPI(MOT-SPI)`, `FW{socket-modules "M1=tmc2209" "M2=tmc5160"}` | b c |
 | Manta `CAN_BRIDGE=can` build-h7 + clippy | normal | `manta-can-bridge` | `bridge "can" interface="can0"` | b c |
+| G0 UART bus + SPI TMC5160 fixture build + tick + clippy (ksk-0dnm) | normal | `g0-uart-spi` | `board="boards/stm32g0b1-uart-spi-check.board.kdl"`; `FW{status-pin "PC13"}`, `SPI(SPI1-BUS)` | b c t |
+| Octopus `SPI1` + mixed socket modules build-h7 + clippy (ksk-0dnm) | full | `octopus-mixed-modules` | `SPI(SPI1)`, `FW{socket-modules "MOTOR0=tmc2209" "MOTOR1=tmc5160" "MOTOR2=tmc2209@1"}` | b c |
+| Manta `MOT-SPI`, no socket modules, build-h7 + clippy (ksk-0dnm) | full | `manta-mot-spi` | `SPI(MOT-SPI)` | b c |
 | Octopus build-h7 + clippy | full | `octopus` | `board="btt-octopus-v1.1-h723"` | b c |
 | Manta build-h7 + clippy | full | `manta` | | b c |
 | Octopus `SPI1` build-h7 + clippy | full | `octopus-spi1` | `SPI(SPI1)` | b c |
@@ -421,7 +424,7 @@ Checks: b = build (every file), c = `clippy`, t = `tick-code`.
 | RP `I2C_BUS=LDC-I2C` build-rp + UF2 + clippy-rp | normal | `eddy-usb` | `board="btt-eddy-usb"` (board mode declares the board's probe and its `LDC-I2C` bus) | b c |
 | `cargo clippy-rp` (no I2C) | full | `eddy-usb-no-probe` | `remove` nodes for the board's probe and its bus (names from the board file) | b c (now also built, Decision 1) |
 
-Normal set: 13 files. Full set adds 16 files and 2 refusals (29 in all since the rebase onto ksk-iwoq, which added the toolhead's LIS2DW image to the normal set and moved the plain `SPI2` one to the full set). The total
+Normal set: 14 files. Full set adds 18 files and 2 refusals (32 in all since ksk-0dnm added the G0 UART + SPI fixture image to the normal set and two H7 images to the full set; 29 before, since the rebase onto ksk-iwoq, which added the toolhead's LIS2DW image to the normal set and moved the plain `SPI2` one to the full set). The total
 number of images built rises by 3 (`skr-i2c-exp1-4` moves into normal, and
 `ebb36-adxl345` and `eddy-usb-no-probe` are now built). That cost is
 Decision 1.

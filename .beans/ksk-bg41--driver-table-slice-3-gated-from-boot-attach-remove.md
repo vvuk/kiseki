@@ -24,3 +24,5 @@ Covers ksk-pukh (scrapped 2026-12-08).
 
 
 Note from slice 1 (ksk-2056): derive now leaves every motor no stepper uses unused (unused-motors), but the simulator (kiseki-machine sim.rs) still marks only SimOptions::unused_motors unavailable; build SimResources' table and unavailable mask from the same derived options here.
+
+Note from slice 2 (ksk-0dnm): the simulator (kiseki-sim `SimResources::comm_lines`/`comm_spi`) still accepts the pre-slice-2 attach set (any socket with a comm pin or spi-bus, any chip), while the firmware now accepts an attach only for a comm pin with a table entry, a TMC5160 only on an `Spi` entry. The simulator must follow the firmware's attach/route rules (the same table), not its own.
