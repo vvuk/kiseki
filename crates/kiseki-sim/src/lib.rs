@@ -146,7 +146,7 @@ pub struct SimResources {
     /// Board hash reported at Identify.
     pub board_hash: u64,
     /// Motors that keep their index but are not driven (bit i = motor i):
-    /// a firmware image built with `KISEKI_UNUSED_MOTORS`.
+    /// a firmware image built with `unused-motors`.
     pub unavailable_motors: u8,
     /// Motors whose socket has a dedicated driver line (bit i = motor i;
     /// board `driver "socket" { comm-pin }`). Each such socket holds a
@@ -295,7 +295,7 @@ pub struct SimConfig {
     /// Link kind reported at Identify.
     pub link: LinkKind,
     /// Bit rate of the device's CAN bus (as the firmware's
-    /// `KISEKI_CAN_BITRATE`), bit/s; 0 (the default): a point-to-point
+    /// `can-bitrate`), bit/s; 0 (the default): a point-to-point
     /// link. fw-core bounds the accelerometer stream's bus share with it
     /// (`kiseki_fw_core::Accelerometers::accel_bus_bit_rate`; on a CAN link
     /// 0 refuses every rate).
@@ -313,7 +313,7 @@ pub struct SimConfig {
     /// Device id reported at identify (default [`DEFAULT_SIM_ID`]); with
     /// [`SimConfig::chip_suffix`] the prefix.
     pub device_id: kiseki_proto::DeviceId,
-    /// Behave as an image built with `KISEKI_DEVICE_ID_SUFFIX=chip`: report
+    /// Behave as an image built with `device-id-suffix "chip"`: report
     /// `device_id` plus `-xxxx` from the [`kiseki_proto::identity::uid_hash`]
     /// of `unique_id` ([`SimConfig::reported_device_id`]).
     pub chip_suffix: bool,
@@ -331,7 +331,7 @@ pub struct SimConfig {
     /// The simulated device reports a running hardware watchdog (default
     /// `true`); `false` simulates a build without one: it refuses heating.
     pub watchdog: bool,
-    /// The image was built with `KISEKI_HEAT_WITHOUT_WATCHDOG`.
+    /// The image was built with `heat-without-watchdog`.
     pub heat_without_watchdog: bool,
     /// A simulated LDC1612 eddy-current probe (eddy probe 0), or none.
     pub eddy_probe: Option<SimEddyProbeSpec>,
@@ -2712,7 +2712,7 @@ mod tests {
 
     /// The firmware keeps `led`s for status patterns: a board-derived
     /// simulated device has no toggle pins, like a firmware image built
-    /// without `KISEKI_SPARE_PINS`.
+    /// without `spare-pins`.
     #[test]
     fn board_leds_are_not_host_pins() {
         let p = concat!(

@@ -23,8 +23,8 @@ mcu "STM32G0B1CB" {
     // Katapult is assumed installed (user decision 2026-11-27). Application offset 0x2000:
     // the first of the two G0B1 application-start choices (8 KiB / 4 KiB) in Katapult src/stm32/Kconfig (github.com/Arksine/katapult, read 2026-11-27; docs/katapult-interface.md);
     // the Kconfig has no explicit default. Katapult must be built with the same offset (and,
-    // for CAN, the same bit rate as KISEKI_CAN_BITRATE, 1 Mbit/s); KISEKI_BOOTLOADER
-    // overrides it, `KISEKI_BOOTLOADER=none` builds for a board without Katapult.
+    // for CAN, the same bit rate as the link's `bitrate=`, 1 Mbit/s); the printer config's
+    // `bootloader` node overrides it, `bootloader "none"` builds for a board without Katapult.
     bootloader "katapult" offset=0x2000
     flash-kib 128
     swd swdio="PA13" swclk="PA14"

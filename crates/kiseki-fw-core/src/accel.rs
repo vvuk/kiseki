@@ -77,7 +77,7 @@ pub trait Accelerometers {
         None
     }
     /// Bit rate of the bus the device's link shares, bit/s (CAN: the
-    /// image's `KISEKI_CAN_BITRATE`); 0 (the default) for a point-to-point
+    /// image's `can-bitrate`); 0 (the default) for a point-to-point
     /// link. fw-core holds the stream to
     /// [`kiseki_proto::ACCEL_CAN_SHARE_PCT`] of it
     /// ([`kiseki_proto::accel_rate_fits`], the token bucket). On a CAN link

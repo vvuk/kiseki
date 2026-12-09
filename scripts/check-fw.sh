@@ -135,11 +135,11 @@ if [ "$full" = 1 ] && [ ${#names[@]} -eq 0 ]; then
     expect_refusal 'share one 512-byte packet SRAM' \
         env "KISEKI_BUILD_OPTIONS=$TC/refusals/f1-usb-can-bridge.options.kdl" DEFMT_LOG=info \
         cargo build --release -p kiseki-fw-stm32 --target thumbv7m-none-eabi \
-        --no-default-features --features stm32f103re
+        --features stm32f103re
     expect_refusal 'share one 512-byte packet SRAM' \
         env "KISEKI_BUILD_OPTIONS=$TC/refusals/f1-usb.options.kdl" DEFMT_LOG=info \
         cargo rustc -p kiseki-fw-stm32 --release --target thumbv7m-none-eabi \
-        --no-default-features --features stm32f103re -- --cfg link_can
+        --features stm32f103re -- --cfg link_can
 fi
 
 if [ ${#names[@]} -gt 0 ]; then

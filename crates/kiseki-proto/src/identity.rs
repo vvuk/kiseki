@@ -27,12 +27,12 @@
 //! `a-z`, `0-9` and `-`, not starting or ending with `-`. By default the
 //! firmware derives it from the MCU unique id ([`derive_device_id`]: 12
 //! base-32 characters, 60 bits of a hash of the UID); a build can override
-//! it (`KISEKI_DEVICE_ID`). The same string is the USB serial number, so
+//! it (`device-id`). The same string is the USB serial number, so
 //! `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00` shows it, and it
 //! names CAN devices in the printer config.
 //!
 //! A build can also give a prefix and ask for a chip suffix
-//! (`KISEKI_DEVICE_ID_SUFFIX=chip`): the id is then `<prefix>-xxxx`, `xxxx`
+//! (`device-id-suffix "chip"`): the id is then `<prefix>-xxxx`, `xxxx`
 //! the first four hex digits of the chip's Katapult CAN UUID
 //! ([`chip_suffixed_id`]), so identical boards (a toolchanger's tools) run
 //! one image and still report distinct ids.

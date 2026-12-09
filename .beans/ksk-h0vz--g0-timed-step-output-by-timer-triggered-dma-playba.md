@@ -10,7 +10,7 @@ updated_at: 2026-12-01T07:09:41Z
 
 Idea (user question 2026-11-30, recorded for later; not designed, not decided).
 
-Today the G0's timed step output (`KISEKI_STEP_OUTPUT=timed`, experimental) plays one entry per step from a TIM2 compare interrupt at a 5 kHz motion tick. Each isolated step costs about 70 device ticks of interrupt time (hardware #173), which caps the SKR with four motors at 2 steps per tick = 10,000 steps/s per motor (DECIDED 2026-11-30): 125 mm/s at 80 steps/mm, below the Ender 3's 200 mm/s. The burst build has no such cap but emits each tick's steps back to back (tick moved to 10 kHz, ksk-afus).
+Today the G0's timed step output (`step-output "timed"`, experimental) plays one entry per step from a TIM2 compare interrupt at a 5 kHz motion tick. Each isolated step costs about 70 device ticks of interrupt time (hardware #173), which caps the SKR with four motors at 2 steps per tick = 10,000 steps/s per motor (DECIDED 2026-11-30): 125 mm/s at 80 steps/mm, below the Ender 3's 200 mm/s. The burst build has no such cap but emits each tick's steps back to back (tick moved to 10 kHz, ksk-afus).
 
 Proposal to evaluate: on the G0, a timer-triggered DMA writes the STEP pins (GPIO BSRR words, or timer compare values) from a buffer the motion tick fills, so precise step timing costs no interrupt per step. `docs/step-timing-proposal.md` gives DMA playback as the H723 design and the event interrupt as the G0 design; this would bring the G0 to the same mechanism. The neopixel driver (ksk-qlgv) already runs timer + DMA on this chip (DMA1 channel 3, no interrupt).
 

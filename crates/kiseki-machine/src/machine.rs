@@ -1317,14 +1317,14 @@ impl Machine {
                         d.kind == kiseki_config::ModuleKind::Tmc5160 && d.socket.is_none()
                     });
                     let spi = if soldered_spi {
-                        ", or the image was built without its driver SPI bus (no `spi-bus` declared for the device when it was built: KISEKI_SPI_BUS unset)"
+                        ", or the image was built without its driver SPI bus (no `spi-bus` declared for the device when it was built: `spi-bus` unset)"
                     } else {
                         ""
                     };
                     return Err(MachineError::MissingResource {
                         device: dname.clone(),
                         what: format!(
-                            "stepper `{}` uses socket {} (motor {}), which this firmware image leaves unused (`unused-motors` of the device's `firmware` node, or KISEKI_UNUSED_MOTORS, naming {}{spi}): remove it there and run `cargo build-fw <printer config> --device <name>`, or move the stepper to another socket",
+                            "stepper `{}` uses socket {} (motor {}), which this firmware image leaves unused (`unused-motors` of the device's `firmware` node, naming {}{spi}): remove it there and run `cargo build-fw <printer config> --device <name>`, or move the stepper to another socket",
                             s.name, s.motor.name, s.motor.index, s.motor.name
                         ),
                     });

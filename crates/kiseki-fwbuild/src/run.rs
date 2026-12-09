@@ -30,7 +30,7 @@ pub fn write_options_to(plan: &Plan, path: &Path) -> Result<(), String> {
 }
 
 /// A cargo command run in `fw/` with the caller's build-shaping variables, the
-/// `KISEKI_*` ones and the outer `cargo run`'s removed (one source for the
+/// build option ones and the outer `cargo run`'s removed (one source for the
 /// build: `fw/.cargo/config.toml`).
 pub fn cargo_command(repo: &Path) -> Command {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());

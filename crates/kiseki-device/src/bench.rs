@@ -42,7 +42,7 @@
 //!   per series, the highest CLEAN pass (every run at that count and below
 //!   passed first time) and, separately, the counts that passed only on
 //!   retry (they failed first: intermittent, never reported as a clean
-//!   pass). With a bench image built with `KISEKI_BURST_LIMIT=25` it
+//!   pass). With a bench image built with `--set burst-limit=25` it
 //!   measures the real burst limit. `--series NAME` (repeatable:
 //!   `steady1`, `steady2`, `steady3`, `steady4`, `rev4`; default all) runs
 //!   only the named series, and `--from N` applies to each of them. A
@@ -1259,7 +1259,7 @@ where
                     && n > caps.max_steps_per_tick
                 {
                     return Err(format!(
-                        "--steps {n}: above the device's limit {} (a bench image built with KISEKI_BURST_LIMIT raises it)",
+                        "--steps {n}: above the device's limit {} (a bench image built with `burst-limit` raises it)",
                         caps.max_steps_per_tick
                     )
                     .into());

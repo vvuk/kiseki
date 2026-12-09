@@ -93,17 +93,6 @@ impl ChipFamily {
             ChipFamily::F1 => "thumbv7m-none-eabi",
         }
     }
-
-    /// The documented build command from `fw/` (`fw/.cargo/config.toml`
-    /// aliases), without the build options.
-    pub fn build_command(self) -> &'static str {
-        match self {
-            ChipFamily::G0 => "cargo build --release",
-            ChipFamily::H7 => "cargo build-h7",
-            ChipFamily::F1 => "cargo build-f1",
-            ChipFamily::Rp2040 => "cargo build-rp",
-        }
-    }
 }
 
 /// The H7 parts whose bridge facts were checked against their reference
@@ -117,7 +106,7 @@ pub(crate) fn h7_bridge_part(chip: &str) -> bool {
 /// Why no firmware for `chip` (a board file `mcu`) can be the host's
 /// USB-to-CAN bridge (`docs/can-bridge-proposal.md`), or `None` when one
 /// can. The one rule both sides read: the firmware build scripts
-/// (`kiseki_fw_support::chip::can_bridge_refusal`, for `KISEKI_CAN_BRIDGE`)
+/// (`kiseki_fw_support::chip::can_bridge_refusal`, for `can-bridge`)
 /// and the printer config's derivation of the build options (a `bridge`
 /// node, so `kiseki-printer check` and `cargo build-fw` refuse what no image
 /// can be built for).
@@ -155,7 +144,7 @@ pub fn can_bridge_refusal(chip: &str) -> Option<String> {
 /// an F1 image carries one link, USB or CAN, and no USB-to-CAN bridge. The
 /// one rule every layer reads: the printer config's derivation of the
 /// build options ([`can_bridge_refusal`]), the firmware build script
-/// (`KISEKI_LINK` with `KISEKI_CAN_BRIDGE`), and the firmware's own
+/// (`link` with `can-bridge`), and the firmware's own
 /// `compile_error!`.
 pub fn usb_can_refusal(chip: &str, usb: bool, can: bool) -> Option<String> {
     (usb && can && ChipFamily::of_chip(chip) == Some(ChipFamily::F1)).then(|| {
@@ -215,40 +204,26 @@ impl BuildTarget {
         self.family.target()
     }
 
-    /// The crate's `default` chip feature (the first row of its crate:
+    /// The crate's base chip feature (the first row of its crate:
     /// `stm32g0b1re`, `rp2040`).
-    pub fn crate_default_feature(&self) -> &'static str {
+    pub fn crate_base_feature(&self) -> &'static str {
         BUILD_TARGETS
             .iter()
             .find(|t| t.crate_name() == self.crate_name())
             .map_or(self.feature, |t| t.feature)
     }
 
-    /// The chip feature the documented build commands use for this part: the
-    /// crate's default whenever it fits ([`feature_fits`]: one die, only the
-    /// package differs, as `cargo build-small` does for the EBB36), else the
-    /// row's own. Building the default feature with the default features on
-    /// is also what keeps the ELF equal to the plain commands of
-    /// `fw/README.md` (turning the default features off changes the crate's
-    /// symbol hash and so the debug sections, and an exact-part feature
-    /// changes the code of the chip support).
+    /// The chip feature `cargo build-fw` builds this part with: the crate's
+    /// base feature whenever it fits ([`feature_fits`]: one die, only the
+    /// package differs, so the EBB36's G0B1CB builds with `stm32g0b1re`),
+    /// else the row's own. One feature per die keeps one image per die (an
+    /// exact-part feature would change the code of the chip support).
     pub fn build_feature(&self) -> &'static str {
-        let d = self.crate_default_feature();
+        let d = self.crate_base_feature();
         if feature_fits(d, self.chip) {
             d
         } else {
             self.feature
-        }
-    }
-
-    /// The documented build command for this part from `fw/`
-    /// (`fw/.cargo/config.toml` aliases), without the build options: the
-    /// family's, except for a second part of a family whose alias picks
-    /// another chip feature (the STM32H750: `cargo build-h750`).
-    pub fn build_command(&self) -> &'static str {
-        match self.feature {
-            "stm32h750vb" => "cargo build-h750",
-            _ => self.family.build_command(),
         }
     }
 }

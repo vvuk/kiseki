@@ -4,9 +4,11 @@
 
 //! Reads the board definition file and generates `memory.x` and `board.rs`.
 //!
-//! The board file is `KISEKI_BOARD`: a board id (`btt-ebb36-v1.2`, the
-//! file `configs/boards/<id>.board.kdl`) or a path (relative paths are taken from
-//! the repository root), defaulting to the SKR Mini E3 V3.0.
+//! Every option comes from the options file `cargo build-fw` writes
+//! (`KISEKI_BUILD_OPTIONS`); without one the build fails at once. The board
+//! is its `board`: a board id (`btt-ebb36-v1.2`, the file
+//! `configs/boards/<id>.board.kdl`) or a path (relative paths are taken
+//! from the repository root). There is no default board.
 
 use kiseki_board::build_options::{BuildOptions, OptionKey, SMALL_FLASH_KIB, extra_features};
 use kiseki_board::build_target::{chip_features, feature_fits};
@@ -16,20 +18,26 @@ use kiseki_fw_support::chip::Family;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-const DEFAULT_BOARD: &str = "configs/boards/btt-skr-mini-e3-v3.0.board.kdl";
-
 fn fail(msg: impl AsRef<str>) -> ! {
-    eprintln!("\nerror: {}\n", msg.as_ref());
+    let msg = msg.as_ref();
+    // A file diagnostic (`<file>[:l:c]: error: ...`) says "error" itself.
+    if msg.lines().next().is_some_and(|l| l.contains(": error: ")) {
+        eprintln!("\n{msg}\n");
+    } else {
+        eprintln!("\nerror: {msg}\n");
+    }
     std::process::exit(1);
 }
 
 fn main() {
+    // Every option comes through `BuildOptions`, from the options file
+    // `KISEKI_BUILD_OPTIONS` names. First, so that a bare `cargo build` in
+    // fw/ (no file) or a set `KISEKI_*` option variable fails at once,
+    // before anything else is read (user decision 2026-12-08).
+    let opts = BuildOptions::from_process_env().unwrap_or_else(|e| fail(e.to_string()));
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
     let repo = manifest.join("../..");
     println!("cargo:rerun-if-changed=build.rs");
-    // Every option comes through `BuildOptions`: the options file
-    // `KISEKI_BUILD_OPTIONS` names or the `KISEKI_*` variables, not both.
-    let opts = BuildOptions::from_process_env().unwrap_or_else(|e| fail(e.to_string()));
     for l in opts.rerun_lines() {
         println!("{l}");
     }
@@ -40,7 +48,9 @@ fn main() {
             repo.join("configs/boards").join(format!("{p}.board.kdl"))
         }
         Some(p) => repo.join(p),
-        None => repo.join(DEFAULT_BOARD),
+        None => {
+            fail("the options file has no `board`: write it with `cargo build-fw` (fw/README.md)")
+        }
     };
     // Bases live next to the file; watch the whole directory.
     if let Some(dir) = board_path.parent() {
@@ -66,7 +76,7 @@ fn main() {
         bootloader: opt(OptionKey::Bootloader).map(|v| parse_bootloader(&v)),
         flash_kib: opt(OptionKey::FlashKib).map(|v| {
             v.parse()
-                .unwrap_or_else(|_| fail(format!("KISEKI_FLASH_KIB={v} is not a number")))
+                .unwrap_or_else(|_| fail(format!("flash-kib \"{v}\" is not a number")))
         }),
         jumpers: Default::default(),
     };
@@ -82,7 +92,7 @@ fn main() {
             board.id, mcu.chip
         ))
     };
-    // The CAN bridge (KISEKI_CAN_BRIDGE, in the build hash): the chip-level
+    // The CAN bridge (`can-bridge`, in the build hash): the chip-level
     // refusal first (STM32H723 and STM32H750); the board-level checks are with the link
     // below (kiseki_fw_support::chip::can_bridge_link).
     kiseki_fw_support::chip::can_bridge_refusal(&mcu.chip, opts.get(OptionKey::CanBridge))
@@ -95,23 +105,17 @@ fn main() {
     if let Some(part) = h7_part {
         println!("cargo::rustc-cfg=h7_part=\"{}\"", part.cfg());
     }
-    // The documented build command of this part (the H750 has its own
-    // alias beside the family's).
-    let build_command = kiseki_board::build_target::build_target(&mcu.chip)
-        .map_or(family.build_command(), |t| t.build_command());
     // The target and the chip feature are fixed before this script runs:
-    // check both and name the one command that builds this board.
+    // check both (a mismatch only happens to a cargo run by hand).
     let target = std::env::var("TARGET").unwrap_or_default();
     if target != family.target() {
         fail(format!(
             "board {} has an {} ({} family) and builds for {}, not {target}.\n\
-             Build it from fw/ with: KISEKI_BOARD={} {}",
+             Build it with `cargo build-fw`: it picks the target and the chip feature",
             board.id,
             mcu.chip,
             family.name(),
             family.target(),
-            board.id,
-            build_command
         ));
     }
 
@@ -126,17 +130,18 @@ fn main() {
     match enabled.as_slice() {
         [one] if *one == want => {}
         [one] if feature_fits(one, &want) => println!(
-            "cargo::warning=building {} with the `{one}` chip feature (same die, larger package); `--no-default-features --features {want}` builds for the exact part",
+            "cargo::warning=building {} with the `{one}` chip feature (same die, larger package); `--features {want}` builds for the exact part",
             mcu.chip
         ),
-        [] => fail("no chip feature enabled; enable exactly one of the stm32* features"),
+        [] => fail(
+            "no chip feature enabled: build it with `cargo build-fw`, which picks the chip feature",
+        ),
         _ => fail(format!(
             "chip feature mismatch: board {} has mcu \"{}\" but the enabled chip feature(s) are {:?}.\n\
-             Build with `{}` (G0 variants: `--no-default-features --features {want}`){}.",
+             Build it with `cargo build-fw`: it picks the chip feature{}.",
             board.id,
             mcu.chip,
             enabled,
-            build_command,
             if chip_feats.contains(&want.as_str()) {
                 ""
             } else {
@@ -145,17 +150,8 @@ fn main() {
         )),
     }
 
-    check_opt_level(&opts, &board.id, mcu.flash_kib, family);
-    // `build-small` is the G0's alias (thumbv6m); no fw/ alias builds a
-    // small H7 or F1 board (none exists), `cargo build-fw` resolves it.
-    let command = if mcu.flash_kib <= SMALL_FLASH_KIB && family.name() == "g0" {
-        "cargo build-small"
-    } else if mcu.flash_kib <= SMALL_FLASH_KIB {
-        "cargo build-fw <board> --board (no fw/ alias for a small H7 or F1)"
-    } else {
-        build_command
-    };
-    log_cfg(&opts, &board.id, mcu.window_kib(), command);
+    check_opt_level(&opts, &board.id, mcu.flash_kib);
+    log_cfg(&opts, &board.id, mcu.window_kib());
 
     // memory.x
     let offset = mcu.app_offset();
@@ -238,13 +234,13 @@ fn main() {
     let ram_tick = match opt(OptionKey::TickInRam).as_deref() {
         Some("on") => true,
         Some("off") => false,
-        Some(v) => fail(format!("KISEKI_TICK_IN_RAM={v}: expected `on` or `off`")),
+        Some(v) => fail(format!("tick-in-ram \"{v}\": expected `on` or `off`")),
         None => mcu.tick_in_ram.unwrap_or(matches!(family, Family::G0)),
     };
     if ram_tick && !matches!(family, Family::G0) {
         fail(format!(
             "board {}: tick-in-ram is implemented for the STM32G0 only ({} family: not measured, \
-             OPEN in docs/decisions.md); set `tick-in-ram #false` or KISEKI_TICK_IN_RAM=off",
+             OPEN in docs/decisions.md); set `firmware {{ tick-in-ram #false }}`",
             board.id,
             family.name()
         ));
@@ -261,13 +257,11 @@ fn main() {
     let timed = match opt(OptionKey::StepOutput).as_deref() {
         None | Some("burst") => false,
         Some("timed") => true,
-        Some(v) => fail(format!(
-            "KISEKI_STEP_OUTPUT={v}: expected `burst` or `timed`"
-        )),
+        Some(v) => fail(format!("step-output \"{v}\": expected `burst` or `timed`")),
     };
     if timed && !matches!(family, Family::G0) {
         fail(format!(
-            "board {}: KISEKI_STEP_OUTPUT=timed is built for the STM32G0 only ({} family: DMA \
+            "board {}: step-output \"timed\" is built for the STM32G0 only ({} family: DMA \
              playback, bean ksk-3kkc round D); build without it",
             board.id,
             family.name()
@@ -278,7 +272,7 @@ fn main() {
         println!("cargo::rustc-cfg=step_timed");
         if !ram_tick {
             println!(
-                "cargo::warning=KISEKI_STEP_OUTPUT=timed without tick-in-ram: the step event interrupt runs from flash (wait states; not the measured configuration)"
+                "cargo::warning=step-output \"timed\" without tick-in-ram: the step event interrupt runs from flash (wait states; not the measured configuration)"
             );
         }
     }
@@ -348,7 +342,7 @@ fn main() {
     };
 
     // Status LED.
-    // KISEKI_STATUS_PIN overrides the board's `led` too: on the EBB36 the
+    // `status-pin` overrides the board's `led` too: on the EBB36 the
     // LED is on SWDIO (PA13), so a build that keeps SWD and RTT usable moves
     // the blink to a free pin.
     let status_env = opt(OptionKey::StatusPin);
@@ -357,8 +351,8 @@ fn main() {
             // Same on-board check as the spare pins: never a heater,
             // PWM output, output, stepper, bus, link or SWD pin.
             let s = kiseki_fw_support::tables::status_pin(&device, &p)
-                .unwrap_or_else(|e| fail(format!("KISEKI_STATUS_PIN: board {}: {e}", board.id)));
-            (s.pin, false, "KISEKI_STATUS_PIN".to_string())
+                .unwrap_or_else(|e| fail(format!("`status-pin`: board {}: {e}", board.id)));
+            (s.pin, false, "`status-pin`".to_string())
         }
         (Some((r, o)), None) => (
             o.pin.to_string(),
@@ -366,7 +360,7 @@ fn main() {
             format!("led \"{}\"", r.name),
         ),
         (None, None) => fail(format!(
-            "board {} has no `led`; set KISEKI_STATUS_PIN=<pin> to choose a blink pin",
+            "board {} has no `led`; set status-pin \"<pin>\" to choose a blink pin",
             board.id
         )),
     };
@@ -376,7 +370,7 @@ fn main() {
         && (led_pin == swd.swdio.to_string() || led_pin == swd.swclk.to_string())
     {
         println!(
-            "cargo::warning=status LED on {led_pin}, an SWD pin: no SWD/RTT while this image runs (flash under reset); KISEKI_STATUS_PIN=<free pin> keeps the debug port usable"
+            "cargo::warning=status LED on {led_pin}, an SWD pin: no SWD/RTT while this image runs (flash under reset); status-pin \"<free pin>\" keeps the debug port usable"
         );
     }
 
@@ -411,24 +405,20 @@ fn main() {
             v.parse()
                 .ok()
                 .filter(|b| (10_000..=1_000_000).contains(b))
-                .unwrap_or_else(|| {
-                    fail(format!(
-                        "KISEKI_CAN_BITRATE={v}: a bit rate 10000..=1000000"
-                    ))
-                })
+                .unwrap_or_else(|| fail(format!("can-bitrate \"{v}\": a bit rate 10000..=1000000")))
         })
         .unwrap_or(1_000_000);
     let _ = writeln!(
         rs,
-        "/// CAN bit rate (`KISEKI_CAN_BITRATE`, default 1 Mbit/s); used by CAN links.\n#[allow(dead_code)]\npub const CAN_BITRATE: u32 = {can_bitrate};"
+        "/// CAN bit rate (`can-bitrate`, default 1 Mbit/s); used by CAN links.\n#[allow(dead_code)]\npub const CAN_BITRATE: u32 = {can_bitrate};"
     );
     let _ = writeln!(
         rs,
-        "/// Device id set at build time (`KISEKI_DEVICE_ID`); `None`: derived\n/// from the MCU UID.\npub const DEVICE_ID_OVERRIDE: Option<&str> = {device_id:?};"
+        "/// Device id set at build time (`device-id`); `None`: derived\n/// from the MCU UID.\npub const DEVICE_ID_OVERRIDE: Option<&str> = {device_id:?};"
     );
     let _ = writeln!(
         rs,
-        "/// `KISEKI_DEVICE_ID_SUFFIX=chip`: `DEVICE_ID_OVERRIDE` is a prefix and the\n/// id is `<prefix>-xxxx` from the chip's UID hash.\npub const DEVICE_ID_CHIP_SUFFIX: bool = {chip_suffix};"
+        "/// `device-id-suffix \"chip\"`: `DEVICE_ID_OVERRIDE` is a prefix and the\n/// id is `<prefix>-xxxx` from the chip's UID hash.\npub const DEVICE_ID_CHIP_SUFFIX: bool = {chip_suffix};"
     );
     let _ = writeln!(
         rs,
@@ -497,36 +487,36 @@ fn main() {
     // Independent watchdog (IWDG): on in every image, whatever the
     // bootloader (user decision 2026-12-03; docs/decisions.md). The reset
     // into Katapult stops it on the SKR Mini E3 V3.0 (hardware test #45);
-    // other boards are not measured. KISEKI_WATCHDOG=off opts out (bench).
+    // other boards are not measured. `watchdog "off"` opts out (bench).
     let watchdog = match opt(OptionKey::Watchdog).as_deref() {
         None | Some("on") => true,
         Some("off") => false,
-        Some(v) => fail(format!("KISEKI_WATCHDOG={v}: expected `on` or `off`")),
+        Some(v) => fail(format!("watchdog \"{v}\": expected `on` or `off`")),
     };
     if !watchdog {
         println!(
-            "cargo::warning=build without the IWDG (KISEKI_WATCHDOG=off): hangs are not reset and the image refuses to heat unless built with KISEKI_HEAT_WITHOUT_WATCHDOG=1."
+            "cargo::warning=build without the IWDG (watchdog \"off\"): hangs are not reset and the image refuses to heat unless built with heat-without-watchdog \"1\"."
         );
     }
     let _ = writeln!(
         rs,
-        "/// Start the independent watchdog (KISEKI_WATCHDOG).\npub const WATCHDOG: bool = {watchdog};"
+        "/// Start the independent watchdog (`watchdog`).\npub const WATCHDOG: bool = {watchdog};"
     );
     // Heating without the IWDG: refused by fw-core unless this user
     // override is set (docs/thermal.md, "No watchdog, no heating").
     let heat_unguarded = match opt(OptionKey::HeatWithoutWatchdog).as_deref() {
         None | Some("0") => false,
         Some("1") => true,
-        Some(v) => fail(format!("KISEKI_HEAT_WITHOUT_WATCHDOG={v}: expected 1 or 0")),
+        Some(v) => fail(format!("heat-without-watchdog \"{v}\": expected 1 or 0")),
     };
     if heat_unguarded && !watchdog {
         println!(
-            "cargo::warning=KISEKI_HEAT_WITHOUT_WATCHDOG=1 without the IWDG: this image HEATS WITHOUT A WATCHDOG. A dead motion interrupt is covered only by the supervisor task, a full hang (HardFault aside) by nothing. The printer config must say `heat-without-watchdog #true` for this device. Never leave it unattended."
+            "cargo::warning=heat-without-watchdog \"1\" without the IWDG: this image HEATS WITHOUT A WATCHDOG. A dead motion interrupt is covered only by the supervisor task, a full hang (HardFault aside) by nothing. The printer config must say `heat-without-watchdog #true` for this device. Never leave it unattended."
         );
     }
     let _ = writeln!(
         rs,
-        "/// Heat even without a watchdog (KISEKI_HEAT_WITHOUT_WATCHDOG, user override).\npub const HEAT_WITHOUT_WATCHDOG: bool = {heat_unguarded};"
+        "/// Heat even without a watchdog (`heat-without-watchdog`, user override).\npub const HEAT_WITHOUT_WATCHDOG: bool = {heat_unguarded};"
     );
     // Link pins and the link cfg (`link_usb` / `link_can`).
     println!("cargo::rustc-check-cfg=cfg(link_usb)");
@@ -574,7 +564,7 @@ fn main() {
             let timing = |clock: u32| {
                 kiseki_fw_support::can_timing::nominal_bxcan(clock, can_bitrate).unwrap_or_else(|e| {
                     fail(format!(
-                        "KISEKI_CAN_BITRATE={can_bitrate}: {e:?}: no bxCAN bit timing with {} to {} quanta per bit hits it exactly from the {clock} Hz APB1 clock (try 1000000, 500000, 250000 or 125000)",
+                        "can-bitrate \"{can_bitrate}\": {e:?}: no bxCAN bit timing with {} to {} quanta per bit hits it exactly from the {clock} Hz APB1 clock (try 1000000, 500000, 250000 or 125000)",
                         kiseki_fw_support::can_timing::MIN_QUANTA,
                         kiseki_fw_support::can_timing::MAX_QUANTA
                     ))
@@ -609,7 +599,7 @@ fn main() {
         LinkKind::Can { periph, rx, tx } => {
             if family != Family::G0 {
                 fail(format!(
-                    "link \"{}\" of board {}: the CAN link is built for the STM32G0 only so far (FDCAN on {}: bean ksk-no9u); build KISEKI_LINK=usb",
+                    "link \"{}\" of board {}: the CAN link is built for the STM32G0 only so far (FDCAN on {}: bean ksk-no9u); build it with `link \"usb\"`",
                     device.link.name, board.id, mcu.chip
                 ));
             }
@@ -632,7 +622,7 @@ fn main() {
             let t = kiseki_fw_support::can_timing::nominal(kernel_hz, can_bitrate)
                 .unwrap_or_else(|e| {
                     fail(format!(
-                        "KISEKI_CAN_BITRATE={can_bitrate}: {e:?}: no bit timing with {} to {} quanta per bit hits it exactly from the {kernel_hz} Hz FDCAN clock (try 1000000, 500000, 250000 or 125000)",
+                        "can-bitrate \"{can_bitrate}\": {e:?}: no bit timing with {} to {} quanta per bit hits it exactly from the {kernel_hz} Hz FDCAN clock (try 1000000, 500000, 250000 or 125000)",
                         kiseki_fw_support::can_timing::MIN_QUANTA,
                         kiseki_fw_support::can_timing::MAX_QUANTA
                     ))
@@ -662,9 +652,9 @@ fn main() {
         )),
     }
     // The USB-to-CAN bridge (docs/can-bridge-proposal.md): the board's CAN
-    // link named by KISEKI_CAN_BRIDGE as a gs_usb interface beside the USB
+    // link named by `can-bridge` as a gs_usb interface beside the USB
     // link (`cfg(can_bridge)`, `can_bridge.rs`). No build-time bit rate: the
-    // OS sets it (KISEKI_CAN_BITRATE is not used by the bridge).
+    // OS sets it (`can-bitrate` is not used by the bridge).
     println!("cargo::rustc-check-cfg=cfg(can_bridge)");
     if let Some(name) = opts.get(OptionKey::CanBridge) {
         let b = kiseki_fw_support::chip::can_bridge_link(
@@ -678,7 +668,7 @@ fn main() {
         println!("cargo::rustc-cfg=can_bridge");
         let _ = writeln!(
             rs,
-            "/// The bridged CAN link (`KISEKI_CAN_BRIDGE`).\npub const BRIDGE_LINK: &str = {name:?};\n\
+            "/// The bridged CAN link (`can-bridge`).\npub const BRIDGE_LINK: &str = {name:?};\n\
              /// Its FDCAN instance (FDCAN1 only: `chip::can_bridge_link`).\npub const BRIDGE_PERIPH: &str = {:?};\n\
              /// Its RX and TX pins (for the log).\npub const BRIDGE_PINS: (&str, &str) = ({:?}, {:?});\n\
              /// FDCAN kernel clock of the bridge (HSE).\npub const BRIDGE_CLOCK_HZ: u32 = {};\n\
@@ -698,14 +688,14 @@ fn main() {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
-    // A KISEKI_STATUS_PIN (board without `led`) is driven by the firmware:
+    // A `status-pin` (board without `led`) is driven by the firmware:
     // its input slot, if any, is unavailable (index kept).
     let status_only = (board.status_led().is_none() || opt(OptionKey::StatusPin).is_some())
         .then_some(led_pin.as_str());
     let res = kiseki_fw_support::tables::resources(&device, &spare, status_only)
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
     let mut res = res;
-    // Motors left unused on purpose (KISEKI_UNUSED_MOTORS=MOTOR7,...):
+    // Motors left unused on purpose (`unused-motors "MOTOR7,..."`):
     // inert slots that keep their board-file index (ENABLE held inactive,
     // STEP/DIR untouched); the device reports them unavailable and the
     // host refuses a config that uses one.
@@ -716,20 +706,20 @@ fn main() {
         .filter(|s| !s.is_empty())
         .collect();
     kiseki_fw_support::tables::park_motors(&mut res, &unused)
-        .unwrap_or_else(|e| fail(format!("KISEKI_UNUSED_MOTORS: board {}: {e}", board.id)));
-    // The SPI bus only with KISEKI_SPI_BUS=<board bus or pins> (`cargo
+        .unwrap_or_else(|e| fail(format!("`unused-motors`: board {}: {e}", board.id)));
+    // The SPI bus only with `spi-bus "<board bus or pins>"` (`cargo
     // build-fw` derives it from the printer config's `spi-bus` declaration
     // on this device): without it the image never clocks, configures or
     // takes the pins of any SPI bus, and soldered SPI drivers are left
     // unused. One SPI bus per image: the driver bus, the accelerometer's
-    // (read only with KISEKI_ACCELEROMETER), or another that is only opened.
+    // (read only with `accelerometer`), or another that is only opened.
     let accel_resource = kiseki_fw_support::tables::spi_bus_accelerometer(
         &board,
         &res,
         opt(OptionKey::SpiBus).as_deref(),
         opt(OptionKey::Accelerometer).as_deref(),
     )
-    .unwrap_or_else(|e| fail(format!("KISEKI_ACCELEROMETER: board {}: {e}", board.id)));
+    .unwrap_or_else(|e| fail(format!("`accelerometer`: board {}: {e}", board.id)));
     let parked_spi = kiseki_fw_support::tables::select_driver_spi(
         &board,
         &mut res,
@@ -740,10 +730,10 @@ fn main() {
         }
         .as_deref(),
     )
-    .unwrap_or_else(|e| fail(format!("KISEKI_SPI_BUS: board {}: {e}", board.id)));
+    .unwrap_or_else(|e| fail(format!("`spi-bus`: board {}: {e}", board.id)));
     if !parked_spi.is_empty() {
         println!(
-            "cargo::warning=no driver SPI bus in this image (KISEKI_SPI_BUS unset or naming another bus: no `spi-bus` declared for the drivers): its soldered SPI drivers' motors {} are left unused",
+            "cargo::warning=no driver SPI bus in this image (`spi-bus` unset or naming another bus: no `spi-bus` declared for the drivers): its soldered SPI drivers' motors {} are left unused",
             parked_spi.join(", ")
         );
     }
@@ -767,7 +757,7 @@ fn main() {
             OptionKey::StepMirror,
         ] {
             if let Some(spec) = opt(key) {
-                kiseki_fw_support::tables::f1_swd_option_pins(key.env_name(), &spec)
+                kiseki_fw_support::tables::f1_swd_option_pins(key.file_name(), &spec)
                     .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
             }
         }
@@ -780,7 +770,7 @@ fn main() {
             for p in [&m.step.pin, &m.dir.pin, &m.enable.pin] {
                 if *p == dio || *p == clk {
                     println!(
-                        "cargo::warning=stepper {} uses {p}, an SWD pin: no SWD/RTT after init (flash and debug under reset); KISEKI_UNUSED_MOTORS={} keeps the debug port usable",
+                        "cargo::warning=stepper {} uses {p}, an SWD pin: no SWD/RTT after init (flash and debug under reset); unused-motors \"{}\" keeps the debug port usable",
                         m.name, m.name
                     );
                 }
@@ -799,7 +789,7 @@ fn main() {
     // `__kiseki_no_motors` marker `check-tick-code.sh` reads.
     if timed && driven == 0 {
         fail(format!(
-            "board {}: KISEKI_STEP_OUTPUT=timed with no driven motor (every motor unused): \
+            "board {}: step-output \"timed\" with no driven motor (every motor unused): \
              there is no step to time; build without it",
             board.id
         ));
@@ -866,20 +856,20 @@ fn main() {
         None => (max_steps, why),
         Some(v) => {
             if std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_none() {
-                fail("KISEKI_BURST_LIMIT is for bench images only (--features bench-stream)");
+                fail("`burst-limit` is for bench images only (--features bench-stream)");
             }
             if timed {
-                fail("KISEKI_BURST_LIMIT: burst step output only (not KISEKI_STEP_OUTPUT=timed)");
+                fail("`burst-limit`: burst step output only (not step-output \"timed\")");
             }
             let n: u32 = v
                 .parse()
                 .ok()
                 .filter(|n| (1..=kiseki_fw_support::step::MAX_STEPS_PER_TICK).contains(n))
-                .unwrap_or_else(|| fail(format!("KISEKI_BURST_LIMIT={v}: 1..=25")));
+                .unwrap_or_else(|| fail(format!("--set burst-limit={v}: 1..=25")));
             println!(
-                "cargo::warning=KISEKI_BURST_LIMIT={n}: bench image advertises {n} steps/tick instead of the build's {max_steps}"
+                "cargo::warning=--set burst-limit={n}: bench image advertises {n} steps/tick instead of the build's {max_steps}"
             );
-            (n, "KISEKI_BURST_LIMIT (bench image)")
+            (n, "`burst-limit` (bench image)")
         }
     };
     let _ = writeln!(
@@ -899,7 +889,7 @@ fn main() {
     }
     kiseki_fw_support::tables::check_safe_ports(&res, family.ports())
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
-    // The I2C bus, the eddy probe's (KISEKI_I2C_BUS; docs/eddy-probe.md
+    // The I2C bus, the eddy probe's (`i2c-bus`; docs/eddy-probe.md
     // "Firmware"): only with the option (`cargo build-fw` derives it from the
     // printer config's `i2c-bus` declaration on this device; user decision
     // 2026-12-08). Marks its pins' input slots unavailable, so it goes
@@ -925,7 +915,7 @@ fn main() {
     }
     if i2c_spec.as_deref().is_some_and(|v| v.trim() != "off") && family != Family::G0 {
         fail(format!(
-            "KISEKI_I2C_BUS: the I2C bus (the eddy probe's) is built for the STM32G0 only so far (I2C/DMA on {}: bean ksk-19g5)",
+            "`i2c-bus`: the I2C bus (the eddy probe's) is built for the STM32G0 only so far (I2C/DMA on {}: bean ksk-19g5)",
             mcu.chip
         ));
     }
@@ -936,7 +926,7 @@ fn main() {
         }
         Family::H7 | Family::F1 => None,
     };
-    // Accelerometer (KISEKI_ACCELEROMETER on the bus KISEKI_SPI_BUS names;
+    // Accelerometer (`accelerometer` on the bus `spi-bus` names;
     // docs/resonance-measurement-proposal.md "As built: slice 5"): the
     // accelerometer task (the board resource's chip) and its SPI bus, only
     // in an image built for it. STM32G0 and STM32F103 (SPI2) only;
@@ -947,14 +937,14 @@ fn main() {
     let has_accel = accel_resource.is_some();
     if let Some(spec) = accel_resource {
         let a = kiseki_fw_support::tables::accelerometer(&device, &spec, &mut res, family)
-            .unwrap_or_else(|e| fail(format!("KISEKI_ACCELEROMETER: board {}: {e}", board.id)));
+            .unwrap_or_else(|e| fail(format!("`accelerometer`: board {}: {e}", board.id)));
         if let Some(pb) = &eddy_probe {
             let shared = [&a.sck, &a.miso, &a.mosi, &a.cs]
                 .into_iter()
                 .find(|p| **p == pb.scl || **p == pb.sda);
             if let Some(p) = shared {
                 fail(format!(
-                    "board {}: the accelerometer's SPI bus and the I2C bus (KISEKI_I2C_BUS) both use {p}",
+                    "board {}: the accelerometer's SPI bus and the I2C bus (`i2c-bus`) both use {p}",
                     board.id
                 ));
             }
@@ -962,7 +952,7 @@ fn main() {
         println!("cargo::rustc-cfg=accelerometer");
         rs.push_str(&kiseki_fw_support::tables::accelerometer_render(&a));
     }
-    // A logging image on a board that logs only when asked (`KISEKI_LOG=on`
+    // A logging image on a board that logs only when asked (`log "on"`
     // on 128 KiB or less) is a debug image: only the FLASH region limits it.
     let debug_log = opts.get(OptionKey::Log).is_some_and(|v| v.trim() == "on")
         && !kiseki_board::build_options::log_default(mcu.window_kib());
@@ -1019,12 +1009,12 @@ fn main() {
             );
         }
     }
-    // Bench analyser pins (KISEKI_STEP_MIRROR, bench images only; marks
+    // Bench analyser pins (`step-mirror`, bench images only; marks
     // their input slots unavailable, so before render).
     println!("cargo::rustc-check-cfg=cfg(step_mirror)");
     if let Some(spec) = opt(OptionKey::StepMirror) {
         if std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_none() {
-            fail("KISEKI_STEP_MIRROR is for bench images only (--features bench-stream)");
+            fail("`step-mirror` is for bench images only (--features bench-stream)");
         }
         let mut taken = vec![led_pin.clone()];
         if let Some(pb) = &eddy_probe {
@@ -1032,21 +1022,16 @@ fn main() {
         }
         let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
         let m = kiseki_fw_support::tables::step_mirror(&device, &mut res, &spec, &taken)
-            .unwrap_or_else(|e| {
-                fail(format!(
-                    "KISEKI_STEP_MIRROR={spec}: board {}: {e}",
-                    board.id
-                ))
-            });
+            .unwrap_or_else(|e| fail(format!("--set step-mirror={spec}: board {}: {e}", board.id)));
         rs.push_str(&m);
         println!("cargo::rustc-cfg=step_mirror");
     }
-    // Bench test PWM outputs (KISEKI_TEST_PWM_OUTPUTS, docs/hardware-test-queue.md):
+    // Bench test PWM outputs (`test-pwm-outputs`, docs/hardware-test-queue.md):
     // free pins become this build's PWM outputs, the board's outputs stay held off.
     if let Some(spec) = opt(OptionKey::TestPwmOutputs) {
         if std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_some() {
             fail(
-                "KISEKI_TEST_PWM_OUTPUTS: a bench-stream image drops every PWM output command; build without --features bench-stream",
+                "`test-pwm-outputs`: a bench-stream image drops every PWM output command; build without --features bench-stream",
             );
         }
         let mut taken = vec![led_pin.clone()];
@@ -1057,15 +1042,15 @@ fn main() {
         kiseki_fw_support::tables::test_pwm_outputs(&device, &mut res, &spec, &taken)
             .unwrap_or_else(|e| {
                 fail(format!(
-                    "KISEKI_TEST_PWM_OUTPUTS={spec}: board {}: {e}",
+                    "--set test-pwm-outputs={spec}: board {}: {e}",
                     board.id
                 ))
             });
         println!(
-            "cargo::warning=TEST PWM OUTPUT IMAGE (KISEKI_TEST_PWM_OUTPUTS={spec}): the board's PWM outputs are held off; PWM output indices are the test pins"
+            "cargo::warning=TEST PWM OUTPUT IMAGE (--set test-pwm-outputs={spec}): the board's PWM outputs are held off; PWM output indices are the test pins"
         );
     }
-    // Bench test chain (KISEKI_TEST_NEOPIXEL, docs/hardware-test-queue.md):
+    // Bench test chain (`test-neopixel`, docs/hardware-test-queue.md):
     // a free pin carries the LED data line instead of the board's
     // `neopixel` pin. After the test PWM outputs, so their pins count as used.
     if let Some(spec) = opt(OptionKey::TestNeopixel) {
@@ -1077,16 +1062,16 @@ fn main() {
         kiseki_fw_support::tables::test_neopixel(&device, &mut res, &spec, &taken).unwrap_or_else(
             |e| {
                 fail(format!(
-                    "KISEKI_TEST_NEOPIXEL={spec}: board {}: {e}",
+                    "--set test-neopixel={spec}: board {}: {e}",
                     board.id
                 ))
             },
         );
         println!(
-            "cargo::warning=TEST CHAIN IMAGE (KISEKI_TEST_NEOPIXEL={spec}): the LED data line is the test pin, not the board's neopixel pin"
+            "cargo::warning=TEST CHAIN IMAGE (--set test-neopixel={spec}): the LED data line is the test pin, not the board's neopixel pin"
         );
     }
-    // Boot-stage marker (KISEKI_BOOT_MARKER, bench/test images only):
+    // Boot-stage marker (`boot-marker`, bench/test images only):
     // after the test PWM outputs, so their pins count as used.
     println!("cargo::rustc-check-cfg=cfg(boot_marker)");
     if let Some(spec) = opt(OptionKey::BootMarker) {
@@ -1096,25 +1081,20 @@ fn main() {
         }
         let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
         let m = kiseki_fw_support::tables::boot_marker(&device, &mut res, &spec, &taken)
-            .unwrap_or_else(|e| {
-                fail(format!(
-                    "KISEKI_BOOT_MARKER={spec}: board {}: {e}",
-                    board.id
-                ))
-            });
+            .unwrap_or_else(|e| fail(format!("--set boot-marker={spec}: board {}: {e}", board.id)));
         rs.push_str(&m);
         println!("cargo::rustc-cfg=boot_marker");
         println!(
-            "cargo::warning=BOOT MARKER IMAGE (KISEKI_BOOT_MARKER={spec}): the pin is driven at boot stages (fw/README.md)"
+            "cargo::warning=BOOT MARKER IMAGE (--set boot-marker={spec}): the pin is driven at boot stages (fw/README.md)"
         );
     }
     // PWM outputs: hardware PWM where the board file names a timer channel, unless
-    // KISEKI_HARDWARE_PWM=off; never in a bench-stream image (no PWM output pin
+    // `hardware-pwm "off"`; never in a bench-stream image (no PWM output pin
     // is written there).
     let pwm_sw = match opt(OptionKey::HardwarePwm).as_deref() {
         None | Some("on") => std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_some(),
         Some("off") => true,
-        Some(v) => fail(format!("KISEKI_HARDWARE_PWM={v}: expected `on` or `off`")),
+        Some(v) => fail(format!("hardware-pwm \"{v}\": expected `on` or `off`")),
     };
     // F1: software PWM only (its timers' pin routing goes through the AFIO
     // remap, not built; bean ksk-ve3r's follow-ups).
@@ -1132,7 +1112,7 @@ fn main() {
     }
     rs.push_str(&kiseki_fw_support::tables::hw_pwm_render(&res));
     // Addressable LEDs: the board's `neopixel ... timer=` (or the test
-    // chain), unless KISEKI_NEOPIXEL=off. After the PWM outputs: an output's PWM
+    // chain), unless `neopixel "off"`. After the PWM outputs: an output's PWM
     // timer cannot also make the LED waveform.
     println!("cargo::rustc-check-cfg=cfg(neopixel)");
     // Default: on, except on a board of 128 KiB flash or less (the EBB36
@@ -1141,10 +1121,10 @@ fn main() {
         None => mcu.flash_kib <= 128 && opt(OptionKey::TestNeopixel).is_none(),
         Some("board") => false,
         Some("off") => true,
-        Some(v) => fail(format!("KISEKI_NEOPIXEL={v}: expected `board` or `off`")),
+        Some(v) => fail(format!("neopixel \"{v}\": expected `board` or `off`")),
     };
     if neo_off && opt(OptionKey::TestNeopixel).is_some() {
-        fail("KISEKI_TEST_NEOPIXEL with KISEKI_NEOPIXEL=off: the test chain would not be built");
+        fail("`test-neopixel` with neopixel \"off\": the test chain would not be built");
     }
     let neo_g0 = matches!(family, kiseki_fw_support::chip::Family::G0);
     for w in
@@ -1159,7 +1139,7 @@ fn main() {
     rs.push_str(&kiseki_fw_support::tables::neopixel_render(&res, neo_g0));
     if timed {
         let t = kiseki_fw_support::tables::timed_bits(&res)
-            .unwrap_or_else(|e| fail(format!("KISEKI_STEP_OUTPUT=timed: board {}: {e}", board.id)));
+            .unwrap_or_else(|e| fail(format!("step-output \"timed\": board {}: {e}", board.id)));
         rs.push_str(&t);
     }
     // Driver SPI bus (TMC5160 drivers and socket modules; driver_spi.rs):
@@ -1172,14 +1152,14 @@ fn main() {
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
     // The driver table (docs/driver-table-proposal.md section 2): per motor,
     // its register-bus driver from the board file and the socket modules
-    // (KISEKI_SOCKET_MODULES, which `cargo build-fw` derives from the
+    // (`socket-modules`, which `cargo build-fw` derives from the
     // printer config's stepper `driver` lines). Rendered as `DRIVER` and
     // `DRIVER_ROUTE`; the firmware's driver path does not read them yet
     // (slice 2).
     let modules = kiseki_board::build_options::parse_socket_modules(
         opt(OptionKey::SocketModules).as_deref().unwrap_or_default(),
     )
-    .unwrap_or_else(|e| fail(format!("KISEKI_SOCKET_MODULES: {e}")));
+    .unwrap_or_else(|e| fail(format!("`socket-modules`: {e}")));
     kiseki_fw_support::tables::driver_table(&board, &mut res, &modules, family)
         .unwrap_or_else(|e| fail(format!("driver table: board {}: {e}", board.id)));
     rs.push_str(&kiseki_fw_support::tables::driver_table_render(&res));
@@ -1229,7 +1209,7 @@ fn main() {
         has_accel,
         family,
     )
-    .unwrap_or_else(|e| fail(format!("KISEKI_SPI_BUS: board {}: {e}", board.id)))
+    .unwrap_or_else(|e| fail(format!("`spi-bus`: board {}: {e}", board.id)))
     {
         if let Some(pb) = &eddy_probe
             && let Some(p) = [&b.sck, &b.miso, &b.mosi]
@@ -1237,7 +1217,7 @@ fn main() {
                 .find(|p| **p == pb.scl || **p == pb.sda)
         {
             fail(format!(
-                "board {}: the SPI bus {} and the I2C bus (KISEKI_I2C_BUS) both use {p}",
+                "board {}: the SPI bus {} and the I2C bus (`i2c-bus`) both use {p}",
                 board.id, b.name
             ));
         }
@@ -1320,7 +1300,7 @@ fn main() {
     write(&out.join("board.rs"), &rs);
 }
 
-/// `KISEKI_BOOTLOADER`: `none` or `<kind>@<offset>` (offset decimal or 0x hex).
+/// `bootloader`: `none` or `<kind>@<offset>` (offset decimal or 0x hex).
 fn parse_bootloader(v: &str) -> Bootloader {
     if v == "none" {
         return Bootloader::None;
@@ -1337,7 +1317,7 @@ fn parse_bootloader(v: &str) -> Bootloader {
     });
     parsed.unwrap_or_else(|| {
         fail(format!(
-            "KISEKI_BOOTLOADER={v}: expected `none` or `<kind>@<offset>`, e.g. `katapult@0x2000`"
+            "bootloader \"{v}\": expected `none` or `<kind>@<offset>`, e.g. `katapult@0x2000`"
         ))
     })
 }
@@ -1350,13 +1330,12 @@ fn write(path: &Path, text: &str) {
 
 /// The optimisation level must fit the board's flash size (ksk-184d):
 /// level 2 (`--release`) above [`SMALL_FLASH_KIB`], `s` (`--profile
-/// release-small`, `cargo build-small`) at or below. `KISEKI_OPT_LEVEL`
-/// names the level an experiment expects instead (`2`, `s`, `z`; set the
-/// profile's level to match, e.g. `KISEKI_OPT_LEVEL=z CARGO_PROFILE_RELEASE_OPT_LEVEL=z` for a large
-/// board, `KISEKI_OPT_LEVEL=z CARGO_PROFILE_RELEASE_SMALL_OPT_LEVEL=z` for a
-/// 128 KiB one).
+/// release-small`) at or below; `cargo build-fw` picks the profile. The
+/// `opt-level` option names the level an experiment expects instead (`2`,
+/// `s`, `z`): `cargo build-fw ... --set opt-level=z` sets it and the
+/// profile's level together.
 /// Debug builds are not checked.
-fn check_opt_level(opts: &BuildOptions, board: &str, flash_kib: u32, family: Family) {
+fn check_opt_level(opts: &BuildOptions, board: &str, flash_kib: u32) {
     let built = std::env::var("OPT_LEVEL").unwrap_or_default();
     let small = flash_kib <= SMALL_FLASH_KIB;
     println!("cargo::rustc-check-cfg=cfg(small_flash)");
@@ -1367,22 +1346,15 @@ fn check_opt_level(opts: &BuildOptions, board: &str, flash_kib: u32, family: Fam
         return;
     }
     let (want, why) = match opts.get(OptionKey::OptLevel).map(str::to_string) {
-        Some(v) if ["2", "s", "z"].contains(&v.as_str()) => (v, "KISEKI_OPT_LEVEL".to_string()),
-        Some(v) => fail(format!("KISEKI_OPT_LEVEL={v}: expected 2, s or z")),
+        Some(v) if ["2", "s", "z"].contains(&v.as_str()) => (v, "--set opt-level".to_string()),
+        Some(v) => fail(format!("--set opt-level={v}: expected 2, s or z")),
         None if small => ("s".into(), format!("{flash_kib} KiB flash")),
         None => ("2".into(), format!("{flash_kib} KiB flash")),
     };
     if built != want {
-        let hint = if family == Family::F1 && !small {
-            family.build_command()
-        } else if small {
-            "cargo build-small (G0; a small H7 or F1 board has no fw/ alias: use cargo build-fw)"
-        } else {
-            "cargo build --release (H723: cargo build-h7, H750: cargo build-h750)"
-        };
         fail(format!(
             "board {board}: optimisation level {built} built, {want} expected ({why}).\n\
-             Build it from fw/ with: KISEKI_BOARD={board} {hint}"
+             Build it with `cargo build-fw`: it picks the profile"
         ));
     }
     println!("cargo::warning=optimisation level {built} ({why}; motion evaluator at 2)");
@@ -1452,7 +1424,7 @@ const RAMTEXT_BURST: &[(&str, &str)] = &[
     ),
 ];
 
-/// `tick-in-ram` with `KISEKI_STEP_OUTPUT=timed`: the step event
+/// `tick-in-ram` with `step-output "timed"`: the step event
 /// interrupt (TIM2, everything it calls inlined into it) and the fill's
 /// out-of-line functions the motion tick calls (the hand-over with
 /// `Filler::push` inlined into it, the reciprocal update on a speed
@@ -1546,7 +1518,7 @@ fn size_budget(
             .parse()
             .ok()
             .filter(|p| (1..=100).contains(p))
-            .unwrap_or_else(|| fail(format!("KISEKI_SIZE_BUDGET_PCT={v}: expected 1..=100"))),
+            .unwrap_or_else(|| fail(format!("--set size-budget-pct={v}: expected 1..=100"))),
         None => pct,
     };
     let budget = u64::from(flash_len) * u64::from(pct) / 100;
@@ -1560,16 +1532,16 @@ fn size_budget(
 
 /// defmt logging (user decision 2026-12-05): off by default when the
 /// writable window (chip flash after the bootloader offset) is 128 KiB or
-/// less, on above; `KISEKI_LOG` overrides
+/// less, on above; the `log` option (`firmware { log }`) overrides
 /// (`BuildOptions::check_log`, which also checks `DEFMT_LOG`). Emits
 /// `cfg(log)` when on: the logger, its drop report and the statistics line
 /// are compiled only then.
-fn log_cfg(opts: &BuildOptions, board: &str, flash_kib: u32, command: &str) {
+fn log_cfg(opts: &BuildOptions, board: &str, flash_kib: u32) {
     println!("cargo:rerun-if-env-changed=DEFMT_LOG");
     println!("cargo::rustc-check-cfg=cfg(log)");
     let env = std::env::var("DEFMT_LOG").ok();
     if opts
-        .check_log(board, flash_kib, command, env.as_deref())
+        .check_log(board, flash_kib, env.as_deref())
         .unwrap_or_else(|e| fail(e))
     {
         println!("cargo::rustc-cfg=log");

@@ -60,7 +60,7 @@ R = required, O = optional. Every top-level node is optional unless marked R.
 | `input` | name, `pin=`, `external-pull=` R (`none`\|`up`\|`down`: resistor fitted on the board), `pull=` O (default MCU pull, `none`\|`up`\|`down`, default `none`), `filter=` O (`"rc"`), `connector=` O | | endstops, detect lines |
 | `output`, `led` | name, `pin=`, `active-low=` O | | |
 | `neopixel` | name, `pin=`, `timer=` O (`"TIMx_CHy"` or `"TIMx_CHyN"`) | | addressable LED data line; "Neopixel timer" below |
-| `eeprom`, `sd-card`, `accelerometer`, `rtd` | name, `kind=` (optional for `sd-card` only), exactly one of `spi-bus= cs=` or `i2c-bus= address=`, `connector=` O; `sd-card`: `detect=` O (name of an `input`) | `rtd`: `reference-ohm` O | on-board devices; an `accelerometer kind="adxl345"` or `kind="lis2dw12"` on a `spi-bus` is what the STM32G0 firmware reads (the kind picks the driver) (`KISEKI_ACCELEROMETER` with its bus in `KISEKI_SPI_BUS`, `fw/README.md`; its bus's pins must be a G0B1 SPI's, `cs=` is driven as a GPIO) |
+| `eeprom`, `sd-card`, `accelerometer`, `rtd` | name, `kind=` (optional for `sd-card` only), exactly one of `spi-bus= cs=` or `i2c-bus= address=`, `connector=` O; `sd-card`: `detect=` O (name of an `input`) | `rtd`: `reference-ohm` O | on-board devices; an `accelerometer kind="adxl345"` or `kind="lis2dw12"` on a `spi-bus` is what the STM32G0 firmware reads (the kind picks the driver) (`accelerometer` with its bus in `spi-bus`, `fw/README.md`; its bus's pins must be a G0B1 SPI's, `cs=` is driven as a GPIO) |
 | `header` | name | `label` O; `pin <n> "<mcu pin>" label= external-pull= pull=` (all O; pulls as on `input`, default `none`) or `pin <n> power=`\|`gnd=#true`\|`reset=#true` | generic connectors |
 | `jumper` | name, `connects=`, `to=` (references) | | a user-selectable shared path; the position is set in the printer config |
 | `shared` | name, `connects=`, `to=` (references) | | a fixed shared path (no jumper), e.g. a status LED on SWDIO |
@@ -275,7 +275,7 @@ firmware) reads the file in `build.rs` and generates the following:
    The `mcu` node's `tick-in-ram` is a build option, not a board fact
    (decided 2026-11-29): run the motion tick's code from SRAM. Absent means
    the family's default (STM32G0 on; H723 off, not implemented there,
-   OPEN). `KISEKI_TICK_IN_RAM=on|off` overrides it per build, like the
+   OPEN). `tick-in-ram "on|off"` overrides it per build, like the
    other device-instance choices. It is not in the board hash. Details:
    `fw/README.md` "Tick from SRAM".
 4. **Link init** for the chosen `link` (a build option, defaulting to the first
@@ -311,7 +311,7 @@ firmware) reads the file in `build.rs` and generates the following:
    `crates/kiseki-board/src/inputs.rs`):
 
    * **Motors**: the order of the `stepper` nodes.
-   * **Toggle pins**: the build's spare header pins (`KISEKI_SPARE_PINS`,
+   * **Toggle pins**: the build's spare header pins (`spare-pins`,
      not in the board hash) in the order given, and nothing else, so a
      default image has **zero** toggle pins. The simulator's board-derived
      device (`SimResources::from_board`) follows the same rule.
@@ -376,8 +376,8 @@ PROPOSED.
   pins the board file does not break out have no slot (no chip database
   yet; add them with a board file `based-on` the vendor one).
 * **Unavailable slots.** A slot whose pin is a build-time spare output pin
-  (`KISEKI_SPARE_PINS`) or the build-time status LED pin
-  (`KISEKI_STATUS_PIN`, for boards without an `led`; an `led` is a
+  (`spare-pins`) or the build-time status LED pin
+  (`status-pin`, for boards without an `led`; an `led` is a
   resource and so never in the table) keeps its index but is unavailable:
   `kiseki/input/cfg` answers `Unavailable` and bring-up fails with that.
   Indices therefore never depend on those unhashed build options.
@@ -664,7 +664,7 @@ Decided 2026-11-25.
   `Board::resolve(&DeviceChoices { link, bootloader, flash_kib, jumpers })`,
   which returns the overridden MCU, the chosen link and the reserved-pin set
   (non-chosen links' pins are left out). The firmware build script takes
-  these choices as `KISEKI_LINK`, `KISEKI_BOOTLOADER` and `KISEKI_FLASH_KIB`,
+  these choices as `link`, `bootloader` and `flash-kib`,
   which `cargo build-fw` sets from the printer config (`fw/README.md`).
 
 

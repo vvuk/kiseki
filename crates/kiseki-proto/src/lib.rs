@@ -135,7 +135,7 @@ pub struct Capabilities {
     /// (protocol 10)
     pub max_steps_per_tick: u8,
     /// Motors that exist as an index but are not driven by this image
-    /// (bit i = motor i; firmware built with `KISEKI_UNUSED_MOTORS`). An
+    /// (bit i = motor i; firmware built with `unused-motors`). An
     /// unavailable motor keeps its board-file index; its driver is held
     /// disabled and every motor request to it is refused with
     /// `Unavailable`. 0 on most images.
@@ -329,7 +329,7 @@ pub enum EnqueueError {
     NoSuchMotor,
     /// The motor index exists but this image does not drive it (an inert
     /// slot: `Capabilities::unavailable_motors`, firmware built with
-    /// `KISEKI_UNUSED_MOTORS`).
+    /// `unused-motors`).
     Unavailable,
     /// Queue full: host exceeded its credit.
     QueueFull,
@@ -424,7 +424,7 @@ pub enum MotorError {
     NoSuchMotor,
     /// The motor index exists but this image does not drive it (an inert
     /// slot: `Capabilities::unavailable_motors`, firmware built with
-    /// `KISEKI_UNUSED_MOTORS`).
+    /// `unused-motors`).
     Unavailable,
 }
 
@@ -489,7 +489,7 @@ pub enum EnableError {
     NoSuchMotor,
     /// The motor index exists but this image does not drive it (an inert
     /// slot: `Capabilities::unavailable_motors`, firmware built with
-    /// `KISEKI_UNUSED_MOTORS`).
+    /// `unused-motors`).
     Unavailable,
     /// Disable of a motor with a stream running or queued (would lose
     /// steps); halt it or wait for the end first.
@@ -721,7 +721,7 @@ pub enum TimingPage {
         /// positions exact), since boot (wrapping).
         catch_up: u32,
     },
-    /// Timed step output (`KISEKI_STEP_OUTPUT=timed`): the step event
+    /// Timed step output (`step-output "timed"`): the step event
     /// interrupt in the window (all zero and `timed` false otherwise). The
     /// counters come from one consistent snapshot (one handler run's
     /// publish), so `busy / entries` is the mean cost per entry and never
@@ -1232,7 +1232,7 @@ pub enum DriverError {
     NoSuchMotor,
     /// The motor index exists but this image does not drive it (an inert
     /// slot: `Capabilities::unavailable_motors`, firmware built with
-    /// `KISEKI_UNUSED_MOTORS`).
+    /// `unused-motors`).
     Unavailable,
     /// The motor has no driver register bus (plain STEP/DIR driver).
     NoBus,
@@ -2377,7 +2377,7 @@ pub struct ThermalInfo {
     /// A hardware watchdog runs (heaters are refused without one ...).
     pub watchdog: bool,
     /// ... unless the image was built with the user override
-    /// `KISEKI_HEAT_WITHOUT_WATCHDOG` (then this is `true`).
+    /// `heat-without-watchdog` (then this is `true`).
     pub heat_without_watchdog: bool,
 }
 

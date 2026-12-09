@@ -282,7 +282,7 @@ config for the test when the macro warns.
 
 | printer | accelerometer | bus | firmware support today |
 |---|---|---|---|
-| Trident (EBB36 CAN V1.2 toolhead) | ADXL345 on board: `accelerometer "ADXL345" kind="adxl345" spi-bus="SPI2" cs="PB12"` (`configs/boards/btt-ebb36-v1.2.board.kdl:57-58,117`; SPI2 = PB10 SCK AF5, PB2 MISO AF1, PB11 MOSI AF0, checked against DS13560 Rev 6 Table 15 p. 58 in slice 5) | SPI on the G0B1 | **built, never run** (slice 5, section 14): `KISEKI_SPI_BUS=SPI2` |
+| Trident (EBB36 CAN V1.2 toolhead) | ADXL345 on board: `accelerometer "ADXL345" kind="adxl345" spi-bus="SPI2" cs="PB12"` (`configs/boards/btt-ebb36-v1.2.board.kdl:57-58,117`; SPI2 = PB10 SCK AF5, PB2 MISO AF1, PB11 MOSI AF0, checked against DS13560 Rev 6 Table 15 p. 58 in slice 5) | SPI on the G0B1 | **built, never run** (slice 5, section 14): `spi-bus "SPI2"` |
 | Trident (Manta M8P V2.0) | none on board; header P6 "SPI" (SPI3 PC10/PC11/PC12, CS PA15) meant for an external ADXL345 | SPI on the H723 | none |
 | Ender 3 (SKR Mini E3 V3.0, Eddy USB) | **none** (DECIDED, decision 2: the Ender uses R1 for now). Later options: a breakout on the SKR's `SPI1` header (shares SCK/MISO/MOSI with the SD socket; its own CS on PD9), or a USB accelerometer board with its own RP2040 | SPI on the G0B1, or a new board + RP2040 SPI | none |
 | Octopus H723 | none; "SPI" header on SPI3 | SPI on the H723 | none |
@@ -373,13 +373,13 @@ are not used.
 | STM32H723 (Manta, Octopus) | the same task over the H7 SPI peripheral | **left out of slice 5**: no sensor is fitted to any H7 board, so the code would ship unverified on hardware; added with a hwtest when one is fitted to P6 |
 | RP2040 | embassy-rp SPI | only if a USB accelerometer board is chosen later (decision 2) |
 
-**Build option** (DECIDED, decision 5): `KISEKI_ACCELEROMETER=<board
+**Build option** (DECIDED, decision 5): `accelerometer "<board"
 resource>` (or `spi-bus`/`cs` pins), derived by `cargo build-fw` from the
 config's `accelerometer` node on that device, in the build hash like the
 eddy probe bus. Images without it compile the module and endpoints out
 (answer unknown key), as ksk-npum does for the eddy probe. *Superseded
 2026-12-08 (user decision, ksk-kery): the option names the board resource
-only, and the bus is the declared SPI bus, `KISEKI_SPI_BUS`; see "As
+only, and the bus is the declared SPI bus, `spi-bus`; see "As
 built: declared bus" in section 14.*
 
 ### 3.4 Wire
@@ -1585,7 +1585,7 @@ taking part of it.
   configuration whose rate needs more than 50 % of its own CAN bus
   (`BusShare`), whoever asks. It uses the config's model (1250 bits per
   batch) and the bit rate its board gives
-  (`Accelerometers::accel_bus_bit_rate`: the image's `KISEKI_CAN_BITRATE`;
+  (`Accelerometers::accel_bus_bit_rate`: the image's `can-bitrate`;
   on a CAN link 0 refuses every rate). Its token bucket never sends faster
   than that share. Refused: 3200 Hz at 500 kbit/s, 1600 Hz at 250 kbit/s.
   Accepted: 3200 Hz at 1 Mbit/s (exactly 50 %), 1600 Hz at 500 kbit/s,
@@ -1657,8 +1657,8 @@ Text / data / bss before and after fix round 1:
 | image | before | after |
 |---|---|---|
 | CAN | 88 436 / 168 / 13 224 | 88 428 / 168 / 13 224 |
-| USB (`KISEKI_LINK=usb`) | 85 500 / 80 / 12 120 | 85 492 / 80 / 12 120 |
-| eddy probe (`KISEKI_I2C_BUS=I2C.3,I2C.4`) | 103 896 / 168 / 14 064 | 103 888 / 168 / 14 064 |
+| USB (`link "usb"`) | 85 500 / 80 / 12 120 | 85 492 / 80 / 12 120 |
+| eddy probe (`i2c-bus "I2C.3,I2C.4"`) | 103 896 / 168 / 14 064 | 103 888 / 168 / 14 064 |
 
 After the delta review (ksk-dq4h): CAN 88 436 / 168 / 13 224, USB
 85 500 / 80 / 12 120, eddy 103 896 / 168 / 14 064, 8 bytes of text more in
@@ -1725,7 +1725,7 @@ probe and the accelerometer would not fit (slice 5's driver is estimated at
 
 * Implement `Accelerometers` with `ACCEL = cfg!(...)`, hold the
   `AccelPort` in the link half's HAL, and on CAN return the image's
-  `KISEKI_CAN_BITRATE` from `accel_bus_bit_rate` (0 there refuses every
+  `can-bitrate` from `accel_bus_bit_rate` (0 there refuses every
   rate).
 * Read FIFO_STATUS and allow 33 entries (32 in the FIFO, one in the output
   register). The overflow is flagged when a poll finds the FIFO full, even
@@ -1794,11 +1794,11 @@ is an hwtest (14.6). Handoff: `docs/handoff/ksk-2xzs-slice5.md`.
   drop guard), `adxl345.rs` (since ksk-bthe `accel.rs`; the hand-off under the link lock, site
   `other`), `BoardLink` implements `Accelerometers` under
   `cfg(accelerometer)` (`AccelPort` in a static, `accel_bus_bit_rate` the
-  image's `KISEKI_CAN_BITRATE` on CAN, 0 on USB), the batch flush in
+  image's `can-bitrate` on CAN, 0 on USB), the batch flush in
   `link_work` with the `ChannelOutbox` (its `grant_stream` keeps the
   stream to one queued batch). Pins, DMA, sizes, timing: `fw/README.md`
   "Accelerometer".
-* **Build option** (decision 5): `KISEKI_ACCELEROMETER=<board accelerometer
+* **Build option** (decision 5): `accelerometer "<board" accelerometer
   resource>` (`accelerometer` in an options file), checked by build.rs
   (`kind="adxl345"`, a board `spi-bus` a G0B1 SPI serves; G0 only).
   `kiseki-config::firmware_options::derive` sets it for the device whose
@@ -1816,8 +1816,8 @@ is an hwtest (14.6). Handoff: `docs/handoff/ksk-2xzs-slice5.md`.
   from="tool:ADXL345" bus="accel"` (`bus=` required; the declared bus must
   be the board bus the resource is on, by `from=`, on its device, and not
   the bus of the board's SPI drivers). The declaration is the device's
-  `spi-bus` build option (`KISEKI_SPI_BUS=SPI2`); the `accelerometer` node
-  gives `KISEKI_ACCELEROMETER=ADXL345`, the resource and no bus detail.
+  `spi-bus` build option (`spi-bus "SPI2"`); the `accelerometer` node
+  gives `accelerometer "ADXL345"`, the resource and no bus detail.
   build.rs builds the same ADXL345 task as before only with the latter, and
   only on its bus (`kiseki_fw_support::tables::spi_bus_accelerometer`); the
   bus alone is opened and not read. One SPI bus per image: drivers and an accelerometer
@@ -2427,7 +2427,7 @@ cited where used. Handoff: `docs/handoff/ksk-bthe.md`.
   `adxl345.rs`) runs `accel_task::run::<board::AccelChip, ..>`; `spi_bus.rs`
   takes the chip's mode and clock and checks the clock against its
   maximum at compile time. The build option is unchanged
-  (`KISEKI_ACCELEROMETER=<board resource>`).
+  (`accelerometer "<board resource>"`).
 * **Wire:** `AccelKind::Lis2dw12` (SCHEMA_HASH changes; nothing else on the
   wire). The batch is the same: raw X, Y, Z little-endian 16-bit words as
   the chip gives them. `AccelKind` carries the per-chip facts the host and

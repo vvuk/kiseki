@@ -5,11 +5,13 @@
 //! Reads the board definition file and generates `memory.x` and `board.rs`
 //! for an RP-series board (RP2040).
 //!
-//! The board file is `KISEKI_BOARD`: a board id (`btt-eddy-usb`, the file
-//! `configs/boards/<id>.board.kdl`) or a path (relative paths are taken from the
-//! repository root), defaulting to the BTT Eddy USB. A board file that
+//! Every option comes from the options file `cargo build-fw` writes
+//! (`KISEKI_BUILD_OPTIONS`); without one the build fails at once. The board
+//! is its `board`: a board id (`btt-eddy-usb`, the file
+//! `configs/boards/<id>.board.kdl`) or a path (relative paths are taken
+//! from the repository root). There is no default board. A board file that
 //! still holds placeholders (`board { placeholder "..." }`) is refused
-//! unless `KISEKI_ALLOW_PLACEHOLDER=1` (a test build that is never to be
+//! unless `--set allow-placeholder=1` (a test build that is never to be
 //! flashed: its identify reports the firmware version with `-placeholder`).
 
 use kiseki_board::build_options::{BuildOptions, OptionKey, extra_features};
@@ -19,8 +21,6 @@ use kiseki_board::model::{BusKind, LinkKind, ResourceKind};
 use kiseki_board::{Board, DeviceChoices};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-
-const DEFAULT_BOARD: &str = "configs/boards/btt-eddy-usb.board.kdl";
 
 /// The crystal frequency embassy-rp's `ClockConfig::crystal` set-up is
 /// made for (its system PLL: refdiv 1, feedback divider 125, VCO 1500 MHz,
@@ -44,7 +44,13 @@ const BOOT2_BYTES: u32 = 256;
 const SIZE_BUDGET: u32 = 512 * 1024;
 
 fn fail(msg: impl AsRef<str>) -> ! {
-    eprintln!("\nerror: {}\n", msg.as_ref());
+    let msg = msg.as_ref();
+    // A file diagnostic (`<file>[:l:c]: error: ...`) says "error" itself.
+    if msg.lines().next().is_some_and(|l| l.contains(": error: ")) {
+        eprintln!("\n{msg}\n");
+    } else {
+        eprintln!("\nerror: {msg}\n");
+    }
     std::process::exit(1);
 }
 
@@ -54,12 +60,14 @@ fn gpio(pin: &str) -> Option<u8> {
 }
 
 fn main() {
+    // Every option comes through `BuildOptions`, from the options file
+    // `KISEKI_BUILD_OPTIONS` names. First, so that a bare `cargo build` (no
+    // file) or a set `KISEKI_*` option variable fails at once (user
+    // decision 2026-12-08).
+    let opts = BuildOptions::from_process_env().unwrap_or_else(|e| fail(e.to_string()));
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
     let repo = manifest.join("../..");
     println!("cargo:rerun-if-changed=build.rs");
-    // Every option comes through `BuildOptions`: the options file
-    // `KISEKI_BUILD_OPTIONS` names or the `KISEKI_*` variables, not both.
-    let opts = BuildOptions::from_process_env().unwrap_or_else(|e| fail(e.to_string()));
     for l in opts.rerun_lines() {
         println!("{l}");
     }
@@ -69,7 +77,9 @@ fn main() {
             repo.join("configs/boards").join(format!("{p}.board.kdl"))
         }
         Some(p) => repo.join(p),
-        None => repo.join(DEFAULT_BOARD),
+        None => {
+            fail("the options file has no `board`: write it with `cargo build-fw` (fw/README.md)")
+        }
     };
     if let Some(dir) = board_path.parent() {
         println!("cargo:rerun-if-changed={}", dir.display());
@@ -94,7 +104,7 @@ fn main() {
                 "board file {} still holds placeholders ({what}).\n\
                  Every line marked PLACEHOLDER must be replaced from the board's schematic and the \
                  `placeholder` line removed (docs/rp2040.md, \"Board facts needed\").\n\
-                 KISEKI_ALLOW_PLACEHOLDER=1 builds a test image that must never be flashed.",
+                 `--set allow-placeholder=1` builds a test image that must never be flashed.",
                 board_path.display()
             ));
         }
@@ -119,7 +129,7 @@ fn main() {
     // must not claim (in its build hash) a bus it does not open.
     if opt(OptionKey::SpiBus).is_some_and(|v| v.trim() != "off") {
         fail(
-            "KISEKI_SPI_BUS: the RP2040 image has no SPI bus (no SPI stepper driver; the \
+            "`spi-bus`: the RP2040 image has no SPI bus (no SPI stepper driver; the \
              accelerometer is read by the STM32G0 and STM32F103 firmware only so far, \
              docs/resonance-measurement-proposal.md slice 7)",
         );
@@ -131,9 +141,8 @@ fn main() {
     let target = std::env::var("TARGET").unwrap_or_default();
     if target != ChipFamily::Rp2040.target() {
         fail(format!(
-            "the RP2040 builds for {}, not {target}: from fw/, `{}`",
+            "the RP2040 builds for {}, not {target}: build it with `cargo build-fw`",
             ChipFamily::Rp2040.target(),
-            ChipFamily::Rp2040.build_command()
         ));
     }
     if mcu.hse_hz != Some(XOSC_HZ) {
@@ -155,7 +164,7 @@ fn main() {
         ));
     }
 
-    log_cfg(&opts, &board.id, mcu.window_kib(), "cargo build-rp");
+    log_cfg(&opts, &board.id, mcu.window_kib());
 
     // memory.x
     let flash_len = mcu
@@ -214,7 +223,7 @@ fn main() {
     );
     let _ = writeln!(
         rs,
-        "/// Built from a board file that still holds placeholders (`KISEKI_ALLOW_PLACEHOLDER=1`).\npub const PLACEHOLDER: bool = {};",
+        "/// Built from a board file that still holds placeholders (`--set allow-placeholder=1`).\npub const PLACEHOLDER: bool = {};",
         board.info.placeholder.is_some()
     );
     let _ = writeln!(
@@ -239,22 +248,22 @@ fn main() {
     };
     let _ = writeln!(
         rs,
-        "/// Device id set at build time (`KISEKI_DEVICE_ID`); `None`: derived from the flash unique id.\npub const DEVICE_ID_OVERRIDE: Option<&str> = {device_id:?};"
+        "/// Device id set at build time (`device-id`); `None`: derived from the flash unique id.\npub const DEVICE_ID_OVERRIDE: Option<&str> = {device_id:?};"
     );
     let _ = writeln!(
         rs,
-        "/// `KISEKI_DEVICE_ID_SUFFIX=chip`: `DEVICE_ID_OVERRIDE` is a prefix and the\n/// id is `<prefix>-xxxx` from the flash unique id's hash.\npub const DEVICE_ID_CHIP_SUFFIX: bool = {chip_suffix};"
+        "/// `device-id-suffix \"chip\"`: `DEVICE_ID_OVERRIDE` is a prefix and the\n/// id is `<prefix>-xxxx` from the flash unique id's hash.\npub const DEVICE_ID_CHIP_SUFFIX: bool = {chip_suffix};"
     );
-    // Watchdog: on unless KISEKI_WATCHDOG=off (no bootloader that could
+    // Watchdog: on unless `watchdog "off"` (no bootloader that could
     // be reset by it: the ROM's BOOTSEL mode does not run the watchdog).
     let watchdog = match opt(OptionKey::Watchdog).as_deref() {
         None | Some("on") => true,
         Some("off") => false,
-        Some(v) => fail(format!("KISEKI_WATCHDOG={v}: on or off")),
+        Some(v) => fail(format!("watchdog \"{v}\": on or off")),
     };
     let _ = writeln!(
         rs,
-        "/// Hardware watchdog (`KISEKI_WATCHDOG`, default on).\npub const WATCHDOG: bool = {watchdog};"
+        "/// Hardware watchdog (`watchdog`, default on).\npub const WATCHDOG: bool = {watchdog};"
     );
 
     // Status LED: the board's first `led`.
@@ -292,8 +301,8 @@ fn main() {
         }
     }
 
-    // The I2C bus, the eddy probe's: only with KISEKI_I2C_BUS=<board
-    // i2c-bus> (`cargo build-fw` derives it from the printer config's
+    // The I2C bus, the eddy probe's: only with the `i2c-bus` option (a
+    // board i2c-bus name; `cargo build-fw` derives it from the printer config's
     // `i2c-bus` declaration on this device; user decision 2026-12-08).
     // Without it the image never touches an I2C block or its pins. A board
     // bus only: pins (`<scl>,<sda>`) are refused (pin functions:
@@ -301,7 +310,7 @@ fn main() {
     let i2c = match opt(OptionKey::I2cBus).as_deref().map(str::trim) {
         None | Some("off") => None,
         Some(w) if w.contains(',') => fail(format!(
-            "KISEKI_I2C_BUS={w}: the RP2040 image drives a board i2c-bus by name, not pins"
+            "i2c-bus \"{w}\": the RP2040 image drives a board i2c-bus by name, not pins"
         )),
         Some(w) => Some(
             board
@@ -316,7 +325,7 @@ fn main() {
                 })
                 .unwrap_or_else(|| {
                     fail(format!(
-                        "KISEKI_I2C_BUS={w}: board {} has no i2c-bus `{w}`",
+                        "i2c-bus \"{w}\": board {} has no i2c-bus `{w}`",
                         board.id
                     ))
                 }),
@@ -419,16 +428,16 @@ fn main() {
 
 /// defmt logging (user decision 2026-12-05): off by default when the
 /// writable window (chip flash after the bootloader offset) is 128 KiB or
-/// less, on above; `KISEKI_LOG` overrides
+/// less, on above; the `log` option (`firmware { log }`) overrides
 /// (`BuildOptions::check_log`, which also checks `DEFMT_LOG`). Emits
 /// `cfg(log)` when on: the logger, its drop report and the statistics line
 /// are compiled only then.
-fn log_cfg(opts: &BuildOptions, board: &str, flash_kib: u32, command: &str) {
+fn log_cfg(opts: &BuildOptions, board: &str, flash_kib: u32) {
     println!("cargo:rerun-if-env-changed=DEFMT_LOG");
     println!("cargo::rustc-check-cfg=cfg(log)");
     let env = std::env::var("DEFMT_LOG").ok();
     if opts
-        .check_log(board, flash_kib, command, env.as_deref())
+        .check_log(board, flash_kib, env.as_deref())
         .unwrap_or_else(|e| fail(e))
     {
         println!("cargo::rustc-cfg=log");

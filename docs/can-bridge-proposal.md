@@ -187,10 +187,10 @@ Consequences of 1d50:606f, worked through:
 
 ### Firmware (H723)
 
-Build option `KISEKI_CAN_BRIDGE=<board CAN link name>` (for example
+Build option `can-bridge "<board CAN link name>"` (for example
 `can`; `can-bridge "can"` in `cargo build-fw --print`) next to
-`KISEKI_LINK=usb` (cfg `can_bridge`). As built in slice 3 the value is the
-name of the board file's CAN link, like `KISEKI_LINK`'s, not the FDCAN
+`link "usb"` (cfg `can_bridge`). As built in slice 3 the value is the
+name of the board file's CAN link, like `link`'s, not the FDCAN
 instance: `build.rs` takes the peripheral (FDCAN1 on the Manta), pins and
 transceiver from that link of the board file. The build scripts refuse
 the option where no bridge is built (`kiseki_fw_support::chip`
@@ -201,7 +201,7 @@ a board whose `link "can"` pins overlap the chosen USB link (the SKR Mini
 E3's PA11/PA12), and without a crystal (`hse-hz`, the FDCAN kernel
 clock). Before slice 2 every chip refused it, because it is in the build
 hash and an image built with it would have claimed a bridge it lacked. A
-bridge image takes no build-time bit rate (decision 3): `KISEKI_CAN_BITRATE`
+bridge image takes no build-time bit rate (decision 3): `can-bitrate`
 is not used by it.
 
 What the bridge brings up itself (it does not wait for ksk-no9u): the
@@ -395,7 +395,7 @@ offered from slice 2 on (TIM3, 1 µs; TIMESTAMP returns the extended
   refused (the FDCAN clock is the crystal; decision 4's table).
 - Not validated: the rate itself. Any rate the kernel computes within the
   advertised limits is applied. As with an adapter today, the toolhead's built
-  `KISEKI_CAN_BITRATE` and the config's `link "can" ... bitrate=` must
+  `can-bitrate` and the config's `link "can" ... bitrate=` must
   agree with what the OS sets (`ip link` / networkd); a mismatch shows as
   a silent or erroring bus, not as a refusal.
 - Consequence for later work: with the controller off until the host
@@ -763,13 +763,13 @@ the CAN adapter" (`docs/user/03-printer-configuration.md`) is the user
 reference, `docs/config.md` the `bridge` node's.
 
 - `bridge "<board CAN link>" interface="<if>"`: `cargo build-fw` derives
-  `can-bridge "<link>"` (`KISEKI_CAN_BRIDGE`, in the build hash; the value
+  `can-bridge "<link>"` (`can-bridge`, in the build hash; the value
   is the link name, see "Firmware (H723)"); STM32H723 with `hse-hz` only.
 - Until slice 2 landed, `kiseki_config::firmware_options::CAN_BRIDGE_FIRMWARE`
   was `false`, and `refuse_unbuilt` refused a `bridge` node in
   `cargo build-fw` (`--print` too), in every real bring-up
   (`open_links_with`) and in `kiseki-printer check` without `--sim`; the
-  firmware build scripts refused `KISEKI_CAN_BRIDGE` themselves. Slice 2
+  firmware build scripts refused `can-bridge` themselves. Slice 2
   removed the constant: `refuse_unbuilt` now refuses a bridge on a chip
   the firmware is not built for, in the same places, with the build
   scripts' own rule and reason (`kiseki_board::build_target::
@@ -798,18 +798,18 @@ The STM32H723 bridge firmware. Built and checked by the firmware block and
 host tests; **nothing of it has run on hardware** (hwtests 322 first, then
 316 to 321). Build: `cargo build-fw <config> --device main` for a config
 with `bridge "can"`, or `cargo build-fw btt-manta-m8p-v2.0 --board
---config-node 'bridge "can" interface="can0"'`, or in `fw/`
-`KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7`.
+--config-node 'bridge "can" interface="can0"'` (the `fw/` alias build of
+then is gone since slice 4 of `docs/fw-test-configs-proposal.md`).
 
 **Build option** (`kiseki-fw-stm32/build.rs`,
 `kiseki_fw_support::chip::{can_bridge_refusal, can_bridge_link}`, host
-tests `chip::can_bridge_tests`): `KISEKI_CAN_BRIDGE=<board CAN link>` sets
+tests `chip::can_bridge_tests`): `can-bridge "<board CAN link>"` sets
 `cfg(can_bridge)` and generates `BRIDGE_LINK`, `BRIDGE_PERIPH`,
 `BRIDGE_CLOCK_HZ` (= `hse-hz`) and `bridge_parts!` (FDCAN1, RX, TX pins).
 Refused: the RP2040 (no CAN), the G0, the F1 (its USB and CAN share one
 packet SRAM, ksk-pirk), a CAN host link, a name that is not
 a CAN link of the board, an FDCAN other than FDCAN1, CAN pins shared with
-the USB link, no `hse-hz`. `KISEKI_CAN_BITRATE` is not used by the bridge.
+the USB link, no `hse-hz`. `can-bitrate` is not used by the bridge.
 The Octopus V1.1 H723 builds a bridge image too (FDCAN1 on PD0/PD1).
 
 **USB** (`usb_link.rs`, `can_bridge::interface`): with `cfg(can_bridge)`
@@ -955,8 +955,7 @@ message RAM layout, FDCAN1 on PB8/PB9. Built and checked by the firmware
 block and host tests; **nothing of it has run on hardware** (hwtests 346
 first, then 347 and 348). Build: `cargo build-fw sovol-zero-main --board
 --config-node 'bridge "can" interface="can0"'`, a Zero config with
-`bridge "can"` on the main device, or in `fw/` `KISEKI_BOARD=sovol-zero-main
-KISEKI_CAN_BRIDGE=can cargo build-h750`.
+`bridge "can"` on the main device.
 
 **What changed**: the chip rule (`kiseki_board::build_target::
 can_bridge_refusal`) takes every H7 part the firmware builds (the H723

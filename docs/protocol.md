@@ -48,7 +48,7 @@ Source of truth is the code; this doc explains it and records why.
   has no raw sensors (`Sensors::SENSORS`, false on every real board; the
   sensor chore does nothing there), `kiseki/pin/toggle` in an image
   without schedule slots (`P` = 0: an STM32 image without
-  `KISEKI_SPARE_PINS`, and the RP2040). The simulator serves them all.
+  `spare-pins`, and the RP2040). The simulator serves them all.
   The schema and `SCHEMA_HASH` are unchanged. A host sees `UnknownKey`
   there only for a request the image was not built for: an eddy probe
   configured on a device whose image has no probe bus (bring-up warns
@@ -194,8 +194,8 @@ characters from `0123456789abcdefghjkmnpqrstvwxyz` (no `i l o u`), e.g.
 `q0eysk1s87ex` for an all-zero UID. Collision chance for `n` devices
 about `n^2 / 2^61` (1e-15 for 50). Hashing rather than truncating because
 STM32 UIDs are structured (lot, wafer, x/y) and differ in few bits.
-Override at firmware build time: `KISEKI_DEVICE_ID=<id>` (validated by the
-build script). With `KISEKI_DEVICE_ID_SUFFIX=chip` the override is a prefix
+Override at firmware build time: `device-id "<id>"` (validated by the
+build script). With `device-id-suffix "chip"` the override is a prefix
 (at most 15 characters) and the id is `<prefix>-xxxx`, `xxxx` the chip
 suffix: bytes 0 and 1 of `uid_hash` (below) as four lowercase hex digits,
 low byte first, i.e. the first four hex digits of the board's Katapult CAN
@@ -381,7 +381,7 @@ and the canonical text of the options that shape the firmware (every build
 option except the bench and test ones, `board`, `link`, `device-id` and
 `device-id-suffix`:
 `OptionKey::in_build_hash`), first eight bytes big-endian; the bench terms
-(`KISEKI_TEST_PWM_OUTPUTS`, `KISEKI_TEST_NEOPIXEL`, `KISEKI_BURST_LIMIT`) are
+(`test-pwm-outputs`, `test-neopixel`, `burst-limit`) are
 folded on top as before. The firmware build script computes it from its
 resolved options (an options file or the `KISEKI_*` variables, same text
 either way); the host computes the same value from the printer config with
@@ -478,7 +478,7 @@ input table"), guarded by the device build hash reported in identify
 
 `Capabilities::unavailable_motors` (no version bump; schema hash
 changed): bit i set means motor i exists as an index but this image does
-not drive it (firmware built with `KISEKI_UNUSED_MOTORS`). Motor indices
+not drive it (firmware built with `unused-motors`). Motor indices
 always follow the board file's stepper order, so an unused motor keeps
 its index; the device refuses every motor request to it with
 `Unavailable` (`EnableError`, `EnqueueError`, `DriverError`,
@@ -1124,7 +1124,7 @@ gives the node it flashes id 128 (`0x200`/`0x201`).
 and CAN bridge firmware supports it, and the motion traffic needs the
 headroom; 500 k / 250 k remain available for long or noisy runs. The
 interface's bit rate is set by the OS (`ip link set can0 type can bitrate
-1000000`), the firmware's by `KISEKI_CAN_BITRATE` at build time, and the
+1000000`), the firmware's by `can-bitrate` at build time, and the
 host's discovery timeouts by `link "can" ... bitrate=` in the printer
 config (`DiscoveryOptions::for_bitrate`); all three must agree. (A
 mainboard bridge takes its rate from the OS and has no built rate; the
@@ -1349,7 +1349,7 @@ also runs (one implementation). **Not run on hardware**
 - Accept filters: `0x7E0` and the node's host id. **Done** in hardware
   (all else, including extended and remote frames, rejected); the stop
   broadcast `0x000` is not accepted yet (blt-q5qq).
-- Bit rate from `KISEKI_CAN_BITRATE` (default 1 Mbit/s). **Done**: timing
+- Bit rate from `can-bitrate` (default 1 Mbit/s). **Done**: timing
   derived at build time from the crystal (FDCAN kernel clock = HSE),
   exact rates only, sample point by rate as CiA 301 and Linux: 75 %
   above 800 kbit/s, 80 % above 500 kbit/s, else 87.5 % (8 MHz, 1 Mbit/s:

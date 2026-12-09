@@ -7,16 +7,15 @@
 //! The board file's `mcu` names the chip; this module maps it to the
 //! family whose code `kiseki-fw-stm32` compiles (`cfg(chip_family = ...)`),
 //! the Rust target and Cargo chip feature the build must have been started
-//! with (both are fixed before `build.rs` runs, so the build checks them
-//! and names the right command), the RAM the linker may use, and the bits
+//! with (both are fixed before `build.rs` runs, so the build checks them;
+//! `cargo build-fw` picks both), the RAM the linker may use, and the bits
 //! of per-family code generation (ADC channels) that depend on it.
 //!
 //! Adding a family (F4 next, bean ksk-rm47): a row in `kiseki-board`'s
 //! chip -> build table (`build_target`: crate, target, chip feature,
-//! profile), a variant here, its RAM and ports, a Cargo feature, a build and
-//! a clippy alias in `fw/.cargo/config.toml` (`build_command` names the
-//! build alias; the test `table_agrees_with_the_fw_aliases_and_features` in
-//! `kiseki-board` pins table, aliases and features together), and
+//! profile), a variant here, its RAM and ports, a Cargo feature (the test
+//! `table_agrees_with_the_fw_config_and_features` in `kiseki-board` pins
+//! table and features together), a test config in `fw/test-configs/`, and
 //! `kiseki-fw-stm32/src/chip/<family>.rs` implementing the same items as
 //! `chip/g0.rs`.
 
@@ -145,12 +144,6 @@ impl Family {
     /// Rust target the family builds for (`kiseki-board`'s table).
     pub fn target(self) -> &'static str {
         self.table().target()
-    }
-
-    /// The documented build command (from `fw/`, `fw/.cargo/config.toml`
-    /// aliases), without the board's environment variables.
-    pub fn build_command(self) -> &'static str {
-        self.table().build_command()
     }
 
     /// GPIO ports the family's safe-level code maps (A = 0): the G0B1 has
@@ -611,7 +604,7 @@ mod rp_tests {
     }
 }
 
-/// The `KISEKI_CAN_BRIDGE` build option (`can-bridge "<board CAN link>"`,
+/// The `can-bridge` build option (`can-bridge "<board CAN link>"`,
 /// derived from a printer config's `bridge` node), the chip-level part:
 /// `Err` with the message a build script fails with when this chip cannot
 /// bridge. The option is in the build hash, so an image built with it set
@@ -628,11 +621,11 @@ pub fn can_bridge_refusal(chip: &str, bridge: Option<&str>) -> Result<(), String
     };
     match kiseki_board::build_target::can_bridge_refusal(chip) {
         None => Ok(()),
-        Some(why) => Err(format!("KISEKI_CAN_BRIDGE={link}: {why}")),
+        Some(why) => Err(format!("can-bridge \"{link}\": {why}")),
     }
 }
 
-/// The board CAN link a bridge image forwards (`KISEKI_CAN_BRIDGE`): its
+/// The board CAN link a bridge image forwards (`can-bridge`): its
 /// FDCAN instance, pins and the FDCAN kernel clock.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BridgeLink {
@@ -666,8 +659,8 @@ pub fn can_bridge_link(
         LinkKind::Usb { dp, dm } => (dp.as_str(), dm.as_str()),
         _ => {
             return Err(format!(
-                "KISEKI_CAN_BRIDGE={name}: board {board}'s host link \"{}\" is not USB; the bridge \
-                 is a gs_usb interface beside the USB link (build with KISEKI_LINK=<the USB link>)",
+                "can-bridge \"{name}\": board {board}'s host link \"{}\" is not USB; the bridge \
+                 is a gs_usb interface beside the USB link (build with link \"<the USB link>\")",
                 chosen.name
             ));
         }
@@ -679,24 +672,24 @@ pub fn can_bridge_link(
             .map(|l| l.name.as_str())
             .collect();
         return Err(format!(
-            "KISEKI_CAN_BRIDGE={name}: board {board} has no link \"{name}\" (its CAN links: {cans:?})"
+            "can-bridge \"{name}\": board {board} has no link \"{name}\" (its CAN links: {cans:?})"
         ));
     };
     let LinkKind::Can { periph, rx, tx } = &link.kind else {
         return Err(format!(
-            "KISEKI_CAN_BRIDGE={name}: link \"{name}\" of board {board} is not a CAN link"
+            "can-bridge \"{name}\": link \"{name}\" of board {board} is not a CAN link"
         ));
     };
     if periph != "FDCAN1" {
         return Err(format!(
-            "KISEKI_CAN_BRIDGE={name}: link \"{name}\" of board {board} is on {periph}; the bridge \
+            "can-bridge \"{name}\": link \"{name}\" of board {board} is on {periph}; the bridge \
              drives FDCAN1 only"
         ));
     }
     for p in [rx.as_str(), tx.as_str()] {
         if p == dp || p == dm {
             return Err(format!(
-                "KISEKI_CAN_BRIDGE={name}: link \"{name}\" of board {board} uses {p}, which the USB \
+                "can-bridge \"{name}\": link \"{name}\" of board {board} uses {p}, which the USB \
                  link \"{}\" uses too (USB and CAN cannot both run on these pins)",
                 chosen.name
             ));
@@ -704,7 +697,7 @@ pub fn can_bridge_link(
     }
     let Some(kernel_hz) = hse_hz else {
         return Err(format!(
-            "KISEKI_CAN_BRIDGE={name}: board {board} declares no crystal (`hse-hz`), which the \
+            "can-bridge \"{name}\": board {board} declares no crystal (`hse-hz`), which the \
              bridge's FDCAN clock runs from"
         ));
     };
@@ -729,7 +722,7 @@ mod can_bridge_tests {
         assert_eq!(can_bridge_refusal("STM32H723ZE", Some("can")), Ok(()));
         for chip in ["STM32G0B1RE", "STM32G0B1CB"] {
             let e = can_bridge_refusal(chip, Some("can")).unwrap_err();
-            assert!(e.contains("KISEKI_CAN_BRIDGE=can"), "{e}");
+            assert!(e.contains("can-bridge \"can\""), "{e}");
             assert!(e.contains("STM32H723 and STM32H750 only"), "{e}");
         }
         let e = can_bridge_refusal("RP2040", Some("can")).unwrap_err();
@@ -740,10 +733,10 @@ mod can_bridge_tests {
         assert_eq!(ChipFamily::of_chip("STM32H750VB"), Some(ChipFamily::H7));
         assert_eq!(can_bridge_refusal("STM32H750VB", Some("can")), Ok(()));
         // ksk-pirk: the F103's USB and CAN share the packet SRAM (the
-        // build option level: KISEKI_LINK=usb with KISEKI_CAN_BRIDGE).
+        // build option level: `link "usb"` with `can-bridge`).
         let e = can_bridge_refusal("STM32F103RE", Some("can")).unwrap_err();
         assert!(
-            e.starts_with("KISEKI_CAN_BRIDGE=can: ") && e.contains("packet SRAM"),
+            e.starts_with("can-bridge \"can\": ") && e.contains("packet SRAM"),
             "{e}"
         );
         assert_eq!(can_bridge_refusal("STM32F103RE", None), Ok(()));

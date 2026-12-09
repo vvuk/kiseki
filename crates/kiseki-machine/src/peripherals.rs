@@ -216,15 +216,16 @@ impl Peripherals {
             if info.heat_without_watchdog && !info.watchdog && !cfg.devices[i].heat_without_watchdog
             {
                 return Err(MachineError::Refused(format!(
-                    "device `{}` runs firmware built with KISEKI_HEAT_WITHOUT_WATCHDOG and no hardware watchdog: \
+                    "device `{}` runs firmware built with `heat-without-watchdog` and no hardware watchdog: \
                      a hung firmware could leave a heater on. Add `heat-without-watchdog #true` to the device \
-                     to accept that, or flash an image with KISEKI_WATCHDOG=on",
-                    cfg.devices[i].name
+                     to accept that, or flash an image built with the watchdog on (`cargo build-fw <printer config> --device {}` \
+                     without `firmware {{ watchdog #false }}`)",
+                    cfg.devices[i].name, cfg.devices[i].name
                 )));
             }
             if info.heat_without_watchdog && !info.watchdog {
                 notices.push(format!(
-                    "WARNING: device `{}` heats WITHOUT a hardware watchdog (KISEKI_HEAT_WITHOUT_WATCHDOG): \
+                    "WARNING: device `{}` heats WITHOUT a hardware watchdog (built with `heat-without-watchdog`): \
                      a full firmware hang with a heater on is not stopped by the device; never leave it unattended",
                     cfg.devices[i].name
                 ));

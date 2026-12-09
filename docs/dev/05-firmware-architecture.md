@@ -211,7 +211,7 @@ resets the chip in that case.
 | independent watchdog (IWDG) | 500 ms timeout. The supervisor task feeds it every 50 ms, but **only if the motion interrupt ran since the last feed**. An executor hang, a dead motion interrupt, a panic and a HardFault therefore all end in a reset. On in every image unless the device's config says `firmware { watchdog #false; }`. | `status.rs` |
 | motion stall | the supervisor sees the motion-tick counter frozen for 100 ms (`MOTION_STALL_MS`): forces the safe levels, latches `MotionStalled` | `status.rs` |
 | supervisor stall | the motion interrupt sees the supervisor's beat frozen for 300 ms (`SUPERVISOR_STALL_MS`): `SupervisorLost`, heaters off and disarmed | `MotionSide::supervisor_stalled` |
-| no watchdog, no heating | without the IWDG fw-core refuses every heater configuration (`NoWatchdog`) unless the image was built with `KISEKI_HEAT_WITHOUT_WATCHDOG=1` | fw-core `thermal.rs`, `build.rs` |
+| no watchdog, no heating | without the IWDG fw-core refuses every heater configuration (`NoWatchdog`) unless the image was built with `heat-without-watchdog "1"` | fw-core `thermal.rs`, `build.rs` |
 
 ## Interrupt priorities
 

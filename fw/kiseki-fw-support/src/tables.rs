@@ -10,7 +10,7 @@
 //! * **Motor `i`** is the `i`-th `stepper` resource in resolved board order.
 //!   It is fully determined by the board file, so the board hash covers it.
 //! * **Pin `j`** (scheduled toggles, `kiseki/pin/toggle`): the build's spare
-//!   pins (`KISEKI_SPARE_PINS`) in the order given, and nothing else (zero
+//!   pins (`spare-pins`) in the order given, and nothing else (zero
 //!   pins by default). `led`s belong to the firmware (status patterns; user
 //!   decision 2026-11-26, the first `led` is the status LED, others stay
 //!   untouched); `heater` and `pwm-output` are safety-relevant power outputs and an
@@ -26,8 +26,8 @@
 //!   link. Every input boots released (input, MCU pull off); the host
 //!   configures the pull of the ones it uses at run time
 //!   (`kiseki/input/cfg`). A slot whose pin is a build-time spare output
-//!   pin (`KISEKI_SPARE_PINS`) or the build-time status pin
-//!   (`KISEKI_STATUS_PIN`) keeps its index but is unavailable, so the
+//!   pin (`spare-pins`) or the build-time status pin
+//!   (`status-pin`) keeps its index but is unavailable, so the
 //!   indices do not depend on those unhashed options. PROPOSED.
 //!
 //! * **Driver register bus** (`kiseki/driver/reg`): a stepper whose `driver`
@@ -160,7 +160,7 @@ pub struct Resources {
     /// Number of heaters at the front of `held`.
     pub heaters: usize,
     /// Number of pins at the end of `held` that are held inactive but are
-    /// no PWM output of this build (the board's PWM outputs in a `KISEKI_TEST_PWM_OUTPUTS`
+    /// no PWM output of this build (the board's PWM outputs in a `test-pwm-outputs`
     /// image): PWM outputs are `held[heaters..held.len() - parked]`.
     pub parked: usize,
     /// Per PWM output (same order): hardware PWM channel, `None` for software
@@ -283,7 +283,7 @@ pub fn safe_levels(r: &Resources) -> Vec<(u8, u8, bool)> {
     v
 }
 
-/// Check a blink pin given by `KISEKI_STATUS_PIN` (boards without `led`):
+/// Check a blink pin given by `status-pin` (boards without `led`):
 /// a valid MCU pin not used on-board (heater, pwm-output, output, stepper, bus,
 /// link, SWD, any resource).
 pub fn status_pin(device: &kiseki_board::Device<'_>, name: &str) -> Result<Sig, String> {
@@ -307,7 +307,7 @@ fn sig(s: &kiseki_board::model::Signal) -> Sig {
 /// Build the tables for a resolved device. `spare` are board references
 /// (`"IO.1"`, `"EXP1.3"`) to header signal pins that are not used on-board;
 /// `status_pin` is the MCU pin of a build-time status LED
-/// (`KISEKI_STATUS_PIN`, boards without `led`). Input slots on either keep
+/// (`status-pin`, boards without `led`). Input slots on either keep
 /// their index but are unavailable.
 pub fn resources(
     device: &kiseki_board::Device<'_>,
@@ -614,7 +614,7 @@ impl TimerKind {
 }
 
 /// Check the PWM outputs' hardware PWM for this firmware and drop what it does
-/// not build: `software` (`KISEKI_HARDWARE_PWM=off`) turns every PWM output to
+/// not build: `software` (`hardware-pwm "off"`) turns every PWM output to
 /// software PWM; a PWM output beyond the wire's four is never switched, so its
 /// `pwm=` is dropped (returned as a warning). Errors: a timer in
 /// `reserved` (timer, what uses it), a timer this firmware cannot drive,
@@ -705,7 +705,7 @@ fn used_pins(r: &Resources, taken: &[&str]) -> Vec<String> {
     used
 }
 
-/// Boot-stage marker for the bench (`KISEKI_BOOT_MARKER=<pin>`, test
+/// Boot-stage marker for the bench (`--set boot-marker=<pin>`, test
 /// images only): one free pin (as for test PWM outputs), its input slot made
 /// unavailable; returns `board.rs` code with `BOOT_MARKER: (port, pin)`.
 /// The firmware raises and lowers it at named boot stages
@@ -731,11 +731,11 @@ pub fn boot_marker(
         }
     }
     Ok(format!(
-        "/// Boot-stage marker pin (`KISEKI_BOOT_MARKER`): (port, pin).\npub const BOOT_MARKER: (u8, u8) = ({port}, {n});\n"
+        "/// Boot-stage marker pin (`boot-marker`): (port, pin).\npub const BOOT_MARKER: (u8, u8) = ({port}, {n});\n"
     ))
 }
 
-/// Test PWM outputs for the bench (`KISEKI_TEST_PWM_OUTPUTS=<pin>[:TIMx_CHy[:hz]],...`,
+/// Test PWM outputs for the bench (`--set test-pwm-outputs=<pin>[:TIMx_CHy[:hz]],...`,
 /// at most four): the listed free pins become this build's PWM outputs, in
 /// order, each with hardware PWM on the named channel or software PWM
 /// without one; the board's own PWM outputs stay held inactive (parked) and can
@@ -947,7 +947,7 @@ pub fn stm32g0_tim_up_request(timer: u8) -> Option<u8> {
 /// Check the addressable LED data lines for this firmware and keep the
 /// one it drives (the first of `r.neopixels`; the others only rest low). `g0`: the
 /// chip family has the driver (STM32G0: timer update event to DMA);
-/// `off` (`KISEKI_NEOPIXEL=off`) drops them. Returns warnings. Errors: a
+/// `off` (`neopixel "off"`) drops them. Returns warnings. Errors: a
 /// timer in `reserved`, a timer the driver cannot use (it needs TIM1,
 /// TIM16 or TIM17: a main-output-enable timer with an update DMA
 /// request), a channel the timer does not have, a timer a hardware-PWM
@@ -993,7 +993,7 @@ pub fn neopixel(
     .name();
     if let Some((_, what)) = reserved.iter().find(|(t, _)| *t == n.timer) {
         return Err(format!(
-            "neopixel `{}`: {out}: TIM{} is this firmware's {what}; choose another timer output of the pin, or build without the chain (KISEKI_NEOPIXEL=off)",
+            "neopixel `{}`: {out}: TIM{} is this firmware's {what}; choose another timer output of the pin, or build without the chain (neopixel \"off\")",
             n.name, n.timer
         ));
     }
@@ -1001,7 +1001,7 @@ pub fn neopixel(
         (Some((TimerKind::Advanced | TimerKind::Compact, c)), Some(_)) => c,
         _ => {
             return Err(format!(
-                "neopixel `{}`: {out}: the LED driver needs TIM1, TIM16 or TIM17 (main output enable, update DMA request); build without the chain with KISEKI_NEOPIXEL=off",
+                "neopixel `{}`: {out}: the LED driver needs TIM1, TIM16 or TIM17 (main output enable, update DMA request); build without the chain with neopixel \"off\"",
                 n.name
             ));
         }
@@ -1020,7 +1020,7 @@ pub fn neopixel(
         .find(|(_, p)| p.is_some_and(|p| p.timer == n.timer))
     {
         return Err(format!(
-            "neopixel `{}`: {out}: TIM{} is the hardware PWM timer of pwm-output `{}` (the LED waveform needs the whole timer); build that output on software PWM (KISEKI_HARDWARE_PWM=off) or without the chain (KISEKI_NEOPIXEL=off)",
+            "neopixel `{}`: {out}: TIM{} is the hardware PWM timer of pwm-output `{}` (the LED waveform needs the whole timer); build that output on software PWM (hardware-pwm \"off\") or without the chain (neopixel \"off\")",
             n.name,
             n.timer,
             out_names.get(i).map_or("?", String::as_str)
@@ -1029,7 +1029,7 @@ pub fn neopixel(
     Ok(warn)
 }
 
-/// A test chain for the bench (`KISEKI_TEST_NEOPIXEL=<pin>:TIMx_CHy[N]`):
+/// A test chain for the bench (`--set test-neopixel=<pin>`:TIMx_CHy[N]`):
 /// the LED data line of this build is the named free pin (not used
 /// on-board or by this build, not in `taken`) instead of the board's
 /// `neopixel`, whose pin then only rests low. The pin's input slot becomes
@@ -1190,7 +1190,7 @@ pub fn step_ports(r: &Resources) -> Vec<u8> {
 /// (the Octopus's MOTOR7: PA14 stays SWCLK), its STEP port does not count
 /// towards [`step_ports`], and the device reports it unavailable
 /// (`Capabilities::unavailable_motors`; fw-core refuses every motor
-/// request to it). `KISEKI_UNUSED_MOTORS`.
+/// request to it). `unused-motors`.
 pub fn park_motors(r: &mut Resources, names: &[&str]) -> Result<(), String> {
     for n in names {
         match r.motors.iter().position(|m| m.name == *n) {
@@ -1365,7 +1365,7 @@ pub fn stm32f1_bxcan_irqs(periph: &str) -> Option<[&'static str; 4]> {
     }
 }
 
-/// The I2C bus of this build (`KISEKI_I2C_BUS`), the eddy probe's.
+/// The I2C bus of this build (`i2c-bus`), the eddy probe's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EddyProbeBus {
     /// Peripheral (`"I2C1"`).
@@ -1442,7 +1442,7 @@ fn signal_pin(board: &kiseki_board::Board, reference: &str) -> Result<String, St
     }
 }
 
-/// The I2C bus from `KISEKI_I2C_BUS` (`cargo build-fw` derives it from the
+/// The I2C bus from `i2c-bus` (`cargo build-fw` derives it from the
 /// printer config's `i2c-bus` declaration on this device, user decision
 /// 2026-12-08); the eddy probe runs on it. Unset or `off`: no bus (the
 /// image never clocks, configures or takes the pins of an I2C bus); a
@@ -1475,36 +1475,36 @@ pub fn eddy_probe_bus(
                 board_index: index_of(s),
             }),
             _ => {
-                return Err(format!("KISEKI_I2C_BUS={s}: no i2c-bus `{s}` on the board"));
+                return Err(format!("i2c-bus \"{s}\": no i2c-bus `{s}` on the board"));
             }
         },
         Some(s) => {
             let mut it = s.split(',').map(str::trim);
             let (Some(a), Some(b), None) = (it.next(), it.next(), it.next()) else {
                 return Err(format!(
-                    "KISEKI_I2C_BUS={s}: expected a board i2c-bus name or `<scl>,<sda>`"
+                    "i2c-bus \"{s}\": expected a board i2c-bus name or `<scl>,<sda>`"
                 ));
             };
-            let scl = signal_pin(board, a).map_err(|e| format!("KISEKI_I2C_BUS SCL: {e}"))?;
-            let sda = signal_pin(board, b).map_err(|e| format!("KISEKI_I2C_BUS SDA: {e}"))?;
+            let scl = signal_pin(board, a).map_err(|e| format!("`i2c-bus` SCL: {e}"))?;
+            let sda = signal_pin(board, b).map_err(|e| format!("`i2c-bus` SDA: {e}"))?;
             for p in [&scl, &sda] {
                 let used = kiseki_board::model::Pin::parse(p)
                     .is_some_and(|pin| device.reserved_pins.contains(&pin));
                 if used {
-                    return Err(format!("KISEKI_I2C_BUS: {p} is used on-board"));
+                    return Err(format!("`i2c-bus`: {p} is used on-board"));
                 }
                 if res.pins.iter().any(|o| o.sig.pin == *p) {
                     return Err(format!(
-                        "KISEKI_I2C_BUS: {p} is also a spare output pin (KISEKI_SPARE_PINS)"
+                        "`i2c-bus`: {p} is also a spare output pin (`spare-pins`)"
                     ));
                 }
             }
             if scl == sda {
-                return Err("KISEKI_I2C_BUS: SCL and SDA are the same pin".into());
+                return Err("`i2c-bus`: SCL and SDA are the same pin".into());
             }
             let periph = stm32g0_i2c(&scl, &sda).ok_or_else(|| {
                 format!(
-                    "KISEKI_I2C_BUS: no STM32G0B1 I2C has SCL on {scl} and SDA on {sda} (hardware I2C only; candidates in kiseki_fw_support::tables::STM32G0B1_I2C)"
+                    "`i2c-bus`: no STM32G0B1 I2C has SCL on {scl} and SDA on {sda} (hardware I2C only; candidates in kiseki_fw_support::tables::STM32G0B1_I2C)"
                 )
             })?;
             Some(EddyProbeBus {
@@ -1527,7 +1527,7 @@ pub fn eddy_probe_bus(
 }
 
 /// The accelerometer of this build: an ADXL345 or LIS2DW12 on the board
-/// `spi-bus` the `spi-bus` option (`KISEKI_SPI_BUS`) names
+/// `spi-bus` the `spi-bus` option (`spi-bus`) names
 /// ([`spi_bus_accelerometer`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccelBus {
@@ -1651,8 +1651,8 @@ pub fn spi_table(family: crate::chip::Family) -> (&'static [SpiPins], &'static s
     }
 }
 
-/// The pins a bus option names (`KISEKI_SPI_BUS` with `kind` `spi-bus`,
-/// `KISEKI_I2C_BUS` with `i2c-bus`): a board bus by name, or the pins as
+/// The pins a bus option names (`spi-bus` with `kind` `spi-bus`,
+/// `i2c-bus` with `i2c-bus`): a board bus by name, or the pins as
 /// comma-separated header references or `@<pin>`. Unset, empty or `off`:
 /// none. For checks that only need the pins (the F1's SWD pins,
 /// [`f1_swd_bus_pins`]); the bus's own checks stay with its builder.
@@ -1726,7 +1726,7 @@ pub fn socket_lines(r: &Resources, family: crate::chip::Family) -> Result<(), St
         ""
     };
     Err(format!(
-        "driver socket lines (`comm-pin`) of stepper {} are built for the STM32H7 only{lifted}; to build without them leave the motor unused (`firmware {{ unused-motors {}; }}`, KISEKI_UNUSED_MOTORS={})",
+        "driver socket lines (`comm-pin`) of stepper {} are built for the STM32H7 only{lifted}; to build without them leave the motor unused (`firmware {{ unused-motors {}; }}`, unused-motors \"{}\")",
         on.join(", "),
         names
             .iter()
@@ -1737,8 +1737,8 @@ pub fn socket_lines(r: &Resources, family: crate::chip::Family) -> Result<(), St
     ))
 }
 
-/// STM32F103: refuse a bench option spec (`KISEKI_TEST_PWM_OUTPUTS`,
-/// `KISEKI_TEST_NEOPIXEL`, `KISEKI_STEP_MIRROR`) that names PA13/PA14, the
+/// STM32F103: refuse a bench option spec (`test-pwm-outputs`,
+/// `test-neopixel`, `step-mirror`) that names PA13/PA14, the
 /// SWD pins the image keeps. Pins are the alphanumeric tokens of the spec
 /// (`PB0:TIM3_CH1,PA13:TIM2_CH2[8]`), so it holds whether or not the board
 /// file declares `swd` (the board's own check only sees that declaration).
@@ -1748,14 +1748,14 @@ pub fn f1_swd_option_pins(option: &str, spec: &str) -> Result<(), String> {
         .find(|t| t.eq_ignore_ascii_case("PA13") || t.eq_ignore_ascii_case("PA14"));
     match tok {
         Some(p) => Err(format!(
-            "{option}={spec} uses {p}: on the STM32F103 PA13/PA14 stay the SWD pins (SWDIO/SWCLK; the image releases only the JTAG pins PA15, PB3, PB4), so the firmware cannot drive or read them"
+            "--set {option}={spec} uses {p}: on the STM32F103 PA13/PA14 stay the SWD pins (SWDIO/SWCLK; the image releases only the JTAG pins PA15, PB3, PB4), so the firmware cannot drive or read them"
         )),
         None => Ok(()),
     }
 }
 
-/// Whether this build has the driver SPI bus: the `spi-bus` option
-/// (`KISEKI_SPI_BUS`), which `cargo build-fw` derives from a printer
+/// Whether this build has the driver SPI bus: the `spi-bus` option,
+/// which `cargo build-fw` derives from a printer
 /// config's `spi-bus` declaration on this device (user decision
 /// 2026-12-08); `off` or unset: none. The bus is opened (clocked,
 /// configured, its pins taken) only with the option. Its value is a board
@@ -1876,7 +1876,7 @@ fn take_spi_pins(
         .find(|p| res.pins.iter().any(|o| o.sig.pin == **p))
     {
         return Err(format!(
-            "{what} `{}`: {p} is also a spare output pin (KISEKI_SPARE_PINS)",
+            "{what} `{}`: {p} is also a spare output pin (`spare-pins`)",
             b.name
         ));
     }
@@ -1986,7 +1986,7 @@ pub fn driver_spi_render(r: &Resources) -> String {
 /// Refused: a module on a motor that is not a board stepper, on a
 /// soldered driver or no socket, on a socket without a line, on an unused
 /// motor; a `tmc5160` module on a socket whose board names no SPI bus or
-/// whose bus is not the image's driver bus (`KISEKI_SPI_BUS`); modules not
+/// whose bus is not the image's driver bus (`spi-bus`); modules not
 /// in board motor order (the canonical order `cargo build-fw` writes); a
 /// TMC2209 address above 3; a line entry on a chip other than the STM32H7,
 /// a UART bus entry on a chip other than the STM32G0, an SPI entry on the
@@ -2055,7 +2055,7 @@ pub fn driver_table(
         let motor = res.motors.get(i).ok_or("motor index")?;
         if motor.unused {
             return Err(format!(
-                "{what}: motor `{}` is left unused by this image (KISEKI_UNUSED_MOTORS)",
+                "{what}: motor `{}` is left unused by this image (`unused-motors`)",
                 m.motor
             ));
         }
@@ -2072,7 +2072,7 @@ pub fn driver_table(
                 }
                 Some(sp) if !motor.socket_spi || res.driver_spi.is_none() => {
                     return Err(format!(
-                        "{what}: socket `{}` is on spi-bus `{}`, which this image does not open for its drivers (KISEKI_SPI_BUS={}; a printer config declares it with `spi-bus`)",
+                        "{what}: socket `{}` is on spi-bus `{}`, which this image does not open for its drivers (spi-bus \"{}\"; a printer config declares it with `spi-bus`)",
                         m.motor, sp.bus, sp.bus
                     ));
                 }
@@ -2196,7 +2196,7 @@ pub fn driver_table_render(r: &Resources) -> String {
 }
 
 /// The accelerometer of this build: the `accelerometer` option
-/// (`KISEKI_ACCELEROMETER`, a board resource; `cargo build-fw` sets it from
+/// (`accelerometer`, a board resource; `cargo build-fw` sets it from
 /// an `accelerometer` node, user decision 2026-12-08), read on the SPI bus
 /// the `spi-bus` option names, which must be the board bus the sensor is
 /// on. `None`: no accelerometer option. Refused: the sensor's bus not
@@ -2225,7 +2225,7 @@ pub fn spi_bus_accelerometer(
     {
         if set(spi).as_deref() != Some(bus.as_str()) {
             return Err(format!(
-                "accelerometer `{a}` is on spi-bus `{bus}`, which the build does not open: declare it (KISEKI_SPI_BUS={bus}; the board bus by name, it is read with hardware SPI)"
+                "accelerometer `{a}` is on spi-bus `{bus}`, which the build does not open: declare it (spi-bus \"{bus}\"; the board bus by name, it is read with hardware SPI)"
             ));
         }
         if res.driver_spi.as_ref().is_some_and(|d| d.name == *bus) {
@@ -2386,7 +2386,7 @@ pub fn accelerometer(
         .find(|p| res.pins.iter().any(|o| o.sig.pin == **p))
     {
         return Err(format!(
-            "accelerometer `{name}`: {p} is also a spare output pin (KISEKI_SPARE_PINS)"
+            "accelerometer `{name}`: {p} is also a spare output pin (`spare-pins`)"
         ));
     }
     for i in res.inputs.iter_mut() {
@@ -2475,7 +2475,7 @@ pub fn render(r: &Resources) -> String {
          pub const MOTOR_COUNT: usize = {};\n\
          /// Motor names by index (for logs; never on the wire).\n\
          pub const MOTOR_NAMES: [&str; MOTOR_COUNT] = [{}];\n\
-         /// `false`: an unused motor (inert slot, index kept; `KISEKI_UNUSED_MOTORS`).\n\
+         /// `false`: an unused motor (inert slot, index kept; `unused-motors`).\n\
          pub const MOTOR_AVAILABLE: [bool; MOTOR_COUNT] = {:?};",
         r.motors.len(),
         names(r.motors.iter().map(|m| m.name.as_str()).collect()),
@@ -2530,7 +2530,7 @@ pub fn render(r: &Resources) -> String {
          pub const ADC_COUNT: usize = {};\n\
          /// ADC channel names and pins (for logs).\n\
          pub const ADC_NAMES: [&str; ADC_COUNT] = [{}];\n\
-         /// Unused motors (`KISEKI_UNUSED_MOTORS`: inert slots keeping their index; `tables::park_motors`).\n\
+         /// Unused motors (`unused-motors`: inert slots keeping their index; `tables::park_motors`).\n\
          pub const MOTORS_PARKED: [&str; {}] = [{}];",
         r.heaters,
         pwm_outputs(r).len(),
@@ -2731,7 +2731,7 @@ pub fn render(r: &Resources) -> String {
     s
 }
 
-/// Timed step output (`KISEKI_STEP_OUTPUT=timed`): the board's DIR ports
+/// Timed step output (`step-output "timed"`): the board's DIR ports
 /// (A = 0, ascending) and per motor (STEP set word on the one STEP port,
 /// DIR port index into that list, DIR word forward, DIR word backward),
 /// all BSRR words; an unused motor is all zero. Rendered as
@@ -2786,7 +2786,7 @@ pub fn timed_bits(r: &Resources) -> Result<String, String> {
     ))
 }
 
-/// The bench's analyser mirror pins (`KISEKI_STEP_MIRROR=<marker>,<motor
+/// The bench's analyser mirror pins (`--set step-mirror=<marker>`,<motor
 /// 0>,<motor 1>,...`, MCU pin names): the first toggles at each output
 /// frame (timed) or motion tick (burst), each further one copies that
 /// motor's STEP level in the same BSRR write, so it must be on the
@@ -3335,7 +3335,7 @@ mod tests {
         assert!(s.contains("pwm_timer!(15, embassy_stm32::pac::TIM15, $p.TIM15, embassy_stm32::pac::timer::vals::Ocm::PWM_MODE1, true, single, 100, [(2, 1, false, 1, 15, 5)], period)"), "{s}");
         assert!(s.contains("2 => embassy_stm32::pac::TIM15.ccr(1).write(|w| w.set_ccr(ccr))"));
         assert!(s.contains("embassy_stm32::pac::TIM15.ccr(1).write(|w| w.set_ccr(0)); embassy_stm32::pac::TIM15.egr().write(|w| w.set_ug(true));"));
-        // KISEKI_HARDWARE_PWM=off: every PWM output software, nothing set up.
+        // `hardware-pwm "off"`: every PWM output software, nothing set up.
         let mut sw = resources(&d, &[], None).unwrap();
         hw_pwm(&mut sw, G0_RESERVED, true).unwrap();
         assert!(sw.hw_pwm.iter().all(Option::is_none));
@@ -3463,7 +3463,7 @@ mod tests {
             s.contains("PWM_MODE1, 1, true, 3, 3, 2, 25, $p.DMA1_CH3)"),
             "{s}"
         );
-        // KISEKI_NEOPIXEL=off: nothing, the pin is not touched.
+        // `neopixel "off"`: nothing, the pin is not touched.
         let mut off = resources(&d, &[], None).unwrap();
         neopixel(&mut off, G0_RESERVED, true, true).unwrap();
         assert!(off.neopixels.is_empty());
@@ -4217,7 +4217,7 @@ mod tests {
             err.contains("E (PA12)")
                 && err.contains("ksk-hyb4")
                 && err.contains("unused-motors \"E\"")
-                && err.contains("KISEKI_UNUSED_MOTORS=E"),
+                && err.contains("unused-motors \"E\""),
             "{err}"
         );
         let g0 = socket_lines(&r, Family::G0).unwrap_err();
@@ -4252,19 +4252,16 @@ mod tests {
     #[test]
     fn f1_swd_option_pins_refused() {
         for (o, s) in [
-            ("KISEKI_TEST_PWM_OUTPUTS", "PA13"),
-            ("KISEKI_TEST_PWM_OUTPUTS", "PB0:TIM3_CH3,PA14"),
-            ("KISEKI_TEST_NEOPIXEL", "PA14:TIM2_CH2[8]"),
-            ("KISEKI_STEP_MIRROR", "PB5,PA13,PB9"),
+            ("test-pwm-outputs", "PA13"),
+            ("test-pwm-outputs", "PB0:TIM3_CH3,PA14"),
+            ("test-neopixel", "PA14:TIM2_CH2[8]"),
+            ("step-mirror", "PB5,PA13,PB9"),
         ] {
             let e = f1_swd_option_pins(o, s).unwrap_err();
             assert!(e.contains(o) && e.contains("SWD"), "{e}");
         }
         for s in ["PA1", "PA130", "PB13,PA15,PB3:TIM2_CH1[8]", ""] {
-            assert!(
-                f1_swd_option_pins("KISEKI_TEST_PWM_OUTPUTS", s).is_ok(),
-                "{s}"
-            );
+            assert!(f1_swd_option_pins("test-pwm-outputs", s).is_ok(), "{s}");
         }
     }
 

@@ -465,7 +465,8 @@ pub struct ExpectedBuild {
     /// were hashed reports.
     pub base: u64,
     /// The base with no firmware option set but the resolved `log`: what a
-    /// direct `fw/` build with no `KISEKI_*` variables reports.
+    /// hand build in `fw/` with no options reported (before user decision
+    /// 2026-12-08 removed that path; images on a board may still).
     pub no_options: u64,
     /// The hash the config implies: the base with the options the config
     /// derives folded in. Equal to `base` for a device that has nothing to

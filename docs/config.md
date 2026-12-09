@@ -19,7 +19,7 @@ Examples:
 |---|---|
 | `configs/printers/ender3-skr-mini-eddy.kdl` | the Ender 3 that runs on hardware: SKR Mini E3 V3.0 and a BTT Eddy USB, both on USB |
 | `configs/printers/ender3-skr-mini-test-fixture.kdl` | simulator test fixture: cartesian, SKR Mini E3 V3.0 on USB, eddy probe on the SKR's EXP1 |
-| `configs/printers/trident-manta-ebb36.kdl` | the Voron Trident (a tool changer; one toolhead declared, at present toolhead 1): Manta M8P V2.0 (H723, CM5 on the board) on USB with TMC2209 socket modules, three Z motors, EBB36 toolhead on CAN with the Z probe, bed on HE0 through an SSR, X and Y homed sensorless; pins, currents and positions are the printer's. Its header lists what it needs that format 1 cannot express yet (the second toolhead, neopixels on the H723, ksk-zp13, while the EBB36's needs `KISEKI_NEOPIXEL=board`; CAN through the Manta, ksk-no9u). Its Manta image builds (H723 thermistors on ADC1, ksk-eipv) and has never run |
+| `configs/printers/trident-manta-ebb36.kdl` | the Voron Trident (a tool changer; one toolhead declared, at present toolhead 1): Manta M8P V2.0 (H723, CM5 on the board) on USB with TMC2209 socket modules, three Z motors, EBB36 toolhead on CAN with the Z probe, bed on HE0 through an SSR, X and Y homed sensorless; pins, currents and positions are the printer's. Its header lists what it needs that format 1 cannot express yet (the second toolhead, neopixels on the H723, ksk-zp13, while the EBB36's needs `neopixel "board"`; CAN through the Manta, ksk-no9u). Its Manta image builds (H723 thermistors on ADC1, ksk-eipv) and has never run |
 | `configs/machines/deadender.kdl`, `configs/machines/bigfoot.kdl` | the owner's Ender 3 and Trident: each `include`s the representative config above and replaces the nodes specific to that machine (device ids, probe offsets and Z homing position, eddy tuning, probing tolerances). Calibrations and tuning from hardware tests go here, so the tested configs stay fixed; only a load check reads them |
 | `configs/sim/trident-manta-extras.kdl` | test fixture: `include`s the Trident config and adds outputs and sensors that are not on the real printer (bound fans, the `chamber` and `bay` sensors, a case light) for the simulator tests; `configs/sim/trident-chamber-heat.kdl` adds a third heater on top |
 | `configs/sim/trident-eddy.kdl` | test fixture: the Trident config with an eddy probe (LDC1612 on the EBB36's I2C header, 20 mm behind the nozzle) as the Z endstop instead of its switch probe, `probing { scan-height 3 }` and a `z-tilt` sized for the reading window: Z tilt with the eddy probe on the simulator (not a hardware config) |
@@ -46,7 +46,7 @@ device "main" board="btt-skr-mini-e3-v3.0" {
     bootloader "katapult" offset=0x2000        // optional overrides
     flash-kib 512
     host-loss-timeout 5                // seconds (1 to 86400) or "off"; default 5
-    heat-without-watchdog #false       // accept an image built with KISEKI_HEAT_WITHOUT_WATCHDOG=1
+    heat-without-watchdog #false       // accept an image built with heat-without-watchdog "1"
     firmware {                         // optional: the image `cargo build-fw` builds for this device
         watchdog #true                 // the independent watchdog (default: on in every image)
         tick-in-ram #true              // motion tick code in RAM (default: board file, then G0 on, H7 off)
@@ -154,7 +154,7 @@ are not the USB link's; `interface=` is a Linux interface name (1 to 15
 characters, no `/`, `:` or white space); no two bridges name one interface;
 no `bitrate=` (the OS sets the bridge's rate; the toolhead's `bitrate=` and
 firmware must agree with it). `cargo build-fw` derives `can-bridge "<link>"`
-(`KISEKI_CAN_BRIDGE`, in the build hash) and refuses a board without
+(`can-bridge`, in the build hash) and refuses a board without
 `hse-hz`; the firmware build script refuses a CAN link on FDCAN other than
 FDCAN1 and pins shared with the USB link
 (`kiseki_fw_support::chip::can_bridge_link`). The bridge firmware exists
@@ -1219,9 +1219,9 @@ is on (`bus=`, required; user decision 2026-12-08): the board bus the
 sensor's board resource names, by `from=` (the sensor is read with
 hardware SPI, so the pin form is refused), on the same device, and not the
 bus of the board's SPI drivers (one SPI bus per device; bean ksk-lcxp).
-That declaration is the device's `spi-bus` build option (`KISEKI_SPI_BUS`,
+That declaration is the device's `spi-bus` build option (`spi-bus`,
 "SPI buses" below). The `accelerometer` node itself gives the build option
-`accelerometer` (`KISEKI_ACCELEROMETER`, the board resource's name and
+`accelerometer` (`accelerometer`, the board resource's name and
 nothing about the bus): only with it does the image contain the
 accelerometer task (user decision 2026-12-08). A declared bus without the node is opened
 and nothing reads it. STM32G0 and STM32F103 devices only (the F103 build
@@ -1733,7 +1733,7 @@ the board file's value, then the default.
   2026-12-02), and it is built into the device's image all the same: the
   declaration is what opens it.
 * **Build option.** `cargo build-fw` derives the device's `i2c-bus` build
-  option (`KISEKI_I2C_BUS`) from the declaration alone: the board bus name,
+  option (`i2c-bus`) from the declaration alone: the board bus name,
   or `@<scl>,@<sda>`. No declaration, no option: the image never clocks,
   configures or takes the pins of an I2C bus (there is no default bus).
   An RP2040 device takes a board bus by `from=` only; an STM32H7 device
@@ -1787,7 +1787,7 @@ stepper "y" motor="main:Y" {
   `i2c-bus` is, and still opens the bus in the image: the declaration is
   what opens it.
 * **Build option.** `cargo build-fw` derives the device's `spi-bus` build
-  option (`KISEKI_SPI_BUS`) from the declaration: the board bus name, or
+  option (`spi-bus`) from the declaration: the board bus name, or
   `@<sck>,@<miso>,@<mosi>`. No declaration, no option: the image never
   clocks, configures or takes the pins of the bus. A declared bus that no
   driver or accelerometer task uses is clocked, configured and its pins

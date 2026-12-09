@@ -5,7 +5,7 @@
 //! Thermistor ADC sampling.
 //!
 //! Shared source: `kiseki-fw-rp` includes this file by `#[path]` (an edit
-//! here must build there too: `cargo build-rp && cargo clippy-rp`).
+//! here must build there too: `scripts/check-fw.sh eddy-usb`).
 //!
 //! A thread-mode task converts every board `thermistor` pin once per
 //! millisecond (`chip::Thermistors`: ADC1 on the G0; ADC3 or ADC1 on the

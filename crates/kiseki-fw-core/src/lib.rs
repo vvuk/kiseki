@@ -381,7 +381,7 @@ pub trait StepOutput {
         false
     }
     /// Whether this image drives `motor` (< `M`). `false`: an inert slot
-    /// (`KISEKI_UNUSED_MOTORS`): the index keeps its place, fw-core never
+    /// (`unused-motors`): the index keeps its place, fw-core never
     /// enables, steps or addresses it and refuses every motor request to
     /// it with `Unavailable`. Default: every motor is available.
     fn motor_available(&self, _motor: u8) -> bool {
@@ -456,7 +456,7 @@ pub trait DeviceIdentity {
     }
     /// The device id: by default derived from [`DeviceIdentity::unique_id`]
     /// (`kiseki_proto::identity::derive_device_id`), or `"unset"` without
-    /// one. Boards return a build-time override (`KISEKI_DEVICE_ID`) here.
+    /// one. Boards return a build-time override (`device-id`) here.
     fn device_id(&self) -> DeviceId {
         let uid = self.unique_id();
         if uid.is_empty() {

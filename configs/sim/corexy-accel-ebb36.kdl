@@ -9,7 +9,7 @@ format-version 1
 include "corexy-4z-ebb36.kdl"
 
 // The EBB36's SPI2, where its ADXL345 is: declared, so the toolhead image
-// opens it (KISEKI_SPI_BUS=SPI2) and reads the sensor.
+// opens it (build option `spi-bus "SPI2"`) and reads the sensor.
 spi-bus "accel" from="tool:SPI2"
 accelerometer "toolhead" from="tool:ADXL345" bus="accel"
 

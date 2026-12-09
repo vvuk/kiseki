@@ -18,7 +18,8 @@ Implementation: ksk-rm47 (named in the queue section "Octopus V1.1 H723 first po
   (`kiseki_fw_support::rcc_reset`).
 - **Do:** with a debug probe (SWD on the J72 header; the status LED is on
   SWDIO, so build with `--config-node 'firmware { status-pin "<free pin>" }'` for this test),
-  `cd fw && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo run-h7`; read the defmt log (running under the probe has no tool equivalent).
+  `cargo build-fw btt-octopus-v1.1-h723 --board --config-node 'firmware { status-pin "<free pin>" }' --run --port <its tty>`
+  (a board-mode image has no device id; `--dead-board` instead when it does not answer: state unknown, asked on the terminal); read the defmt log.
   Boot it once from Katapult too (flash, then reset) and read the log.
   Then build twice with a deliberately wrong crystal (copies of the board
   file with `hse-hz 8_000_000` and with `hse-hz 16_000_000`) and flash

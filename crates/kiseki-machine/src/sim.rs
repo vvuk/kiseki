@@ -70,7 +70,7 @@ pub struct SimOptions {
     /// Report this board hash instead of the board file's (per device).
     pub board_hash: Vec<Option<u64>>,
     /// Motors each device's image leaves unused (inert slots, as built with
-    /// `KISEKI_UNUSED_MOTORS`), as board stepper names, per device
+    /// `unused-motors`), as board stepper names, per device
     /// (missing entries: none).
     pub unused_motors: Vec<Vec<String>>,
     /// The device id each simulated device reports instead of the config's
@@ -701,7 +701,7 @@ impl SimPrinter {
                     LinkClass::Can => LinkKind::Can,
                     LinkClass::Uart => LinkKind::Uart,
                 },
-                // The image's KISEKI_CAN_BITRATE is the config's bitrate=
+                // The image's `can-bitrate` is the config's bitrate=
                 // (`cargo build-fw` derives it), so the simulated device
                 // bounds an accelerometer stream's share with it.
                 link_bit_rate: d.can_bitrate.unwrap_or(0),

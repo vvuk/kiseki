@@ -200,7 +200,7 @@ fn resolution_of_the_check_block_images() {
     assert_eq!(defmt_log(&skr), "info");
     assert_eq!(
         skr.cargo_args.join(" "),
-        "build --profile release -p kiseki-fw-stm32 --target thumbv6m-none-eabi"
+        "build --profile release -p kiseki-fw-stm32 --target thumbv6m-none-eabi --features stm32g0b1re"
     );
     assert!(skr.uf2.is_none());
     assert!(
@@ -210,11 +210,11 @@ fn resolution_of_the_check_block_images() {
 
     let can = plan_of("btt-ebb36-v1.2 --board").unwrap();
     assert_eq!((can.profile, can.link.as_str()), ("release-small", "can"));
-    // the same die as the default part: the default build, as `cargo build-small`
+    // the same die as the base part: the base feature (no exact-part one)
     assert!(
         can.cargo_args
             .join(" ")
-            .ends_with("--target thumbv6m-none-eabi")
+            .ends_with("--target thumbv6m-none-eabi --features stm32g0b1re")
     );
     assert!(can.options_text.contains("can-bitrate \"1000000\""));
     // 128 KiB: logging off by default (user decision 2026-12-05)
@@ -248,7 +248,7 @@ fn resolution_of_the_check_block_images() {
     assert!(
         rp.cargo_args
             .join(" ")
-            .ends_with("-p kiseki-fw-rp --target thumbv6m-none-eabi")
+            .ends_with("-p kiseki-fw-rp --target thumbv6m-none-eabi --features rp2040")
     );
     assert!(
         rp.uf2
@@ -298,7 +298,7 @@ fn options_become_the_file_and_features_are_added() {
     assert!(
         p.cargo_args
             .join(" ")
-            .ends_with("--target thumbv6m-none-eabi --features bench-stream")
+            .ends_with("--target thumbv6m-none-eabi --features stm32g0b1re,bench-stream")
     );
     assert_eq!(
         p.env_set,
@@ -467,12 +467,20 @@ fn environment_rules() {
     let e =
         plan::check_env([v("KISEKI_LINK", "usb"), v("KISEKI_STEP_OUTPUT", "timed")]).unwrap_err();
     assert!(e.contains("KISEKI_LINK, KISEKI_STEP_OUTPUT are set"), "{e}");
+    // each option variable is refused with its config spelling
+    assert!(e.contains("KISEKI_STEP_OUTPUT is no longer read"), "{e}");
+    assert!(e.contains(r#"firmware { step-output "timed" }"#), "{e}");
     let e = plan::check_env([v("KISEKI_BUILD_OPTIONS", "/x")]).unwrap_err();
     assert!(e.contains("KISEKI_BUILD_OPTIONS is set"), "{e}");
+    // a removed option's variable too
+    assert!(plan::check_env([v("KISEKI_EDDY_PROBE", "x")]).is_err());
+    // other KISEKI_ variables are not build options (simulator, remote runner)
+    assert!(plan::check_env([v("KISEKI_VCAN", "vcan0"), v("KISEKI_REMOTE_HOST", "h")]).is_ok());
     // what is taken out of cargo's environment
     let names = [
         "PATH",
         "KISEKI_LINK",
+        "KISEKI_VCAN",
         "CARGO_MANIFEST_DIR",
         "CARGO_PKG_NAME",
         "CARGO_PKG_VERSION",

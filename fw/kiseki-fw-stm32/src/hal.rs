@@ -425,7 +425,7 @@ pub fn pin_to_output(port: u8, n: u8) {
     crate::chip::pin_output(g, usize::from(n));
 }
 
-/// Bench boot-stage marker (`KISEKI_BOOT_MARKER`, test images): drive the
+/// Bench boot-stage marker (`boot-marker`, test images): drive the
 /// marker pin to `high` as a push-pull output (GPIO clocks on first, so it
 /// works from the first statement of `main`). Stages in `main.rs`.
 #[cfg(boot_marker)]
@@ -485,7 +485,7 @@ pub fn safe_outputs_early() {
     }
 }
 
-/// Bench analyser pins (`KISEKI_STEP_MIRROR`): drive the marker and the
+/// Bench analyser pins (`step-mirror`): drive the marker and the
 /// STEP mirrors low as push-pull outputs at the STEP pins' speed (register writes;
 /// build.rs checked that nothing else uses them).
 #[cfg(step_mirror)]
@@ -550,7 +550,7 @@ pub struct MotorPins {
     /// `None`: unused motor (DIR never configured).
     dir: Option<OutPin>,
     enable: OutPin,
-    /// `false`: unused motor (`KISEKI_UNUSED_MOTORS`): never enabled or
+    /// `false`: unused motor (`unused-motors`): never enabled or
     /// stepped; fw-core refuses every request to it.
     available: bool,
     /// DIR state as driven (`None` until the first step).
@@ -592,7 +592,7 @@ impl MotorPins {
         }
     }
 
-    /// An unused motor's slot (`KISEKI_UNUSED_MOTORS`): its index is kept,
+    /// An unused motor's slot (`unused-motors`): its index is kept,
     /// only ENABLE is taken and held inactive (driver released); STEP and
     /// DIR are left alone (on the Octopus, MOTOR7's DIR PA14 stays SWCLK).
     /// (Unused in an image without unused motors.)
@@ -1695,7 +1695,7 @@ impl StepOutput for BoardHal {
     }
 }
 
-/// One LDC1612 eddy probe when the build has an I2C bus (`KISEKI_I2C_BUS`,
+/// One LDC1612 eddy probe when the build has an I2C bus (`i2c-bus`,
 /// `ldc1612.rs`); none otherwise (the eddy probe endpoints answer `UnknownKey`).
 /// The motion half has no part in the LED chain.
 impl kiseki_fw_core::Leds for BoardHal {}
@@ -2079,7 +2079,7 @@ impl kiseki_fw_core::Leds for BoardLink {
 #[cfg(not(neopixel))]
 impl kiseki_fw_core::Leds for BoardLink {}
 
-/// The accelerometer (`KISEKI_ACCELEROMETER`, `accel.rs`): its stream
+/// The accelerometer (`accelerometer`, `accel.rs`): its stream
 /// state lives in a static the link half lends to fw-core.
 #[cfg(accelerometer)]
 impl kiseki_fw_core::Accelerometers for BoardLink {
@@ -2090,7 +2090,7 @@ impl kiseki_fw_core::Accelerometers for BoardLink {
     fn accel_port(&mut self) -> Option<&mut kiseki_fw_core::AccelPort> {
         Some(self.accel)
     }
-    /// The CAN bit rate the image is built for (`KISEKI_CAN_BITRATE`):
+    /// The CAN bit rate the image is built for (`can-bitrate`):
     /// fw-core holds the stream to its share of it. A USB image shares no
     /// bus: 0.
     fn accel_bus_bit_rate(&self) -> u32 {

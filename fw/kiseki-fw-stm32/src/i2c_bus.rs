@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The build's I2C bus as the shared LDC1612 task's [`BusPort`]
-//! (`KISEKI_I2C_BUS`, `board::EDDY_PROBE_BUS`; the task and its tests are
+//! (`i2c-bus`, `board::EDDY_PROBE_BUS`; the task and its tests are
 //! `kiseki_fw_support::ldc1612_task`, the bus logic `kiseki_fw_support::i2c`).
 //!
 //! [`Port::open`] builds the embassy-stm32 async driver (DMA +

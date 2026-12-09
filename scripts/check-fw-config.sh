@@ -111,6 +111,13 @@ expect_out 'same as:  cargo build-fw fw/test-configs/../../configs/printers/trid
     cargo build-fw fw/test-configs/trident-tool.kdl --print
 expect_refusal 'is a test config' cargo build-fw fw/test-configs/skr.kdl --set step-mirror=PB5 --print
 
+# The former option variables are refused with their config spelling; other
+# KISEKI_* variables are not build options (user decision 2026-12-08).
+expect_refusal 'KISEKI_LINK is no longer read' \
+    env KISEKI_LINK=usb cargo build-fw fw/test-configs/skr.kdl --print
+expect_out 'test:     tick-code' \
+    env KISEKI_VCAN=x cargo build-fw fw/test-configs/skr.kdl --print
+
 # The flash plan (dry run: touches no board, runs no probe-rs).
 bfw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash --flash-method probe-rs
 expect_out 'method        katapult' \

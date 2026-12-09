@@ -174,7 +174,12 @@ set) or `fw/test-configs/full/<name>.kdl` (full set), one image each, a
 `clippy`, `tick-code`; cargo `features`; bench `set` options) followed by
 board-mode config nodes. `cargo build-fw <file>` builds it; `--print` shows
 its `test:` checks and the `same as:` command line, the board-mode or
-printer-config command that gives the same options and build hash.
+printer-config command that gives the same options and build hash. Every
+file's resolved options, features and build hash are pinned in
+`crates/kiseki-fwbuild/tests/test-configs.pinned`
+(`test_config_options_are_pinned`): a change to a test config, a board, or
+how a node maps to an option fails that test until the pin is rewritten
+(`KISEKI_PIN_TEST_CONFIGS=write`, the test's doc) and its diff reviewed.
 
 Building every firmware variation takes long, and most variations differ
 from another image by one option. `scripts/check-fw.sh` runs fmt and the
@@ -287,19 +292,20 @@ jitter; `--pace N` holds it to N times real time); the daemon, `--sim-pty`
 and `--realtime` run in real time (`--sim-scale` applies there only).
 `docs/user/07-other-commands.md` and `06-running-kiseki.md` have the full grammar.
 
-Firmware: images are built with `cargo build-fw` from the top directory (`docs/user/04-building-firmware.md`); the commands below are the development path (direct builds in `fw/`, target thumbv6m-none-eabi set in `fw/.cargo/config.toml`) that `scripts/check-fw.sh` keeps, and checks:
+Firmware: images are built only with `cargo build-fw` from the top directory (`docs/user/04-building-firmware.md`; user decision 2026-12-08: a bare `cargo build` in `fw/` fails at once, the `KISEKI_*` option variables are refused). Every checked image is a test config in `fw/test-configs/`:
 
 ```sh
-cd fw && cargo build --release     # default board: SKR Mini E3 V3.0
-cd fw && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7   # H7 family (every image: fw/README.md "Build")
-cd fw && cargo clippy --release && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 && cargo fmt --check
-cd fw && KISEKI_I2C_BUS=LDC-I2C cargo build-rp && cargo clippy-rp   # RP2040 (BTT Eddy USB with its probe; docs/rp2040.md)
-cd fw && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu
+cargo build-fw btt-skr-mini-e3-v3.0 --board                # one board (board mode)
+cargo build-fw fw/test-configs/eddy-usb.kdl                 # one test config (RP2040, BTT Eddy USB with its probe; docs/rp2040.md)
+cargo build-fw fw/test-configs/skr-timed.kdl --clippy       # clippy on it
+cargo build-fw fw/test-configs/skr-timed.kdl --print        # its checks (`test:`) and the equivalent command (`same as:`)
+scripts/check-fw.sh skr-timed eddy-usb                      # build and check some test configs as the firmware check does
+(cd fw && cargo fmt --check && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)
 ```
 
 Reviewing a branch next to `main`: give each checkout its own `CARGO_TARGET_DIR`; one shared target dir reuses a stale `kiseki-board`/`kiseki-fwbuild` of the other checkout (wrong board paths, hash tests failing).
 
-See `fw/README.md` for board selection (`KISEKI_BOARD`), chip features and
+See `fw/README.md` for board selection (`board`), chip features and
 flashing (probe-rs, SD card, Katapult, ROM DFU for the EBB36).
 
 SocketCAN support is always built on Linux (no cargo feature; `cfg(target_os
@@ -321,7 +327,7 @@ Run with the interface missing, they print `SKIP` and pass. `KISEKI_VCAN`
 picks another interface name.
 
 Real CAN bus (EBB36 CAN firmware, `fw/README.md` "CAN link"): the OS sets
-the bit rate, which must equal the firmware's `KISEKI_CAN_BITRATE` and the
+the bit rate, which must equal the firmware's `can-bitrate` and the
 printer config's `link "can" bitrate=`. These lines last until the adapter
 leaves USB (a Kiseki mainboard's CAN bridge: every reset); the setup that
 survives it is systemd-networkd (`docs/user/03-printer-configuration.md`,

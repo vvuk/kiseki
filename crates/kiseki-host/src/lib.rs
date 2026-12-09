@@ -936,9 +936,9 @@ where
             ThermalError::NoWatchdog => HostError::Invalid(format!(
                 "heater {}: the device refuses to heat because it runs no hardware watchdog \
                  (a hung motion interrupt could leave the heater on). The image was built with \
-                 the watchdog off (`firmware {{ watchdog #false }}`, KISEKI_WATCHDOG=off): \
-                 rebuild without that opt-out and flash (or, accepting the risk, build with \
-                 KISEKI_HEAT_WITHOUT_WATCHDOG=1 and set `heat-without-watchdog #true` on the device)",
+                 the watchdog off (`firmware {{ watchdog #false }}`): \
+                 rebuild without that opt-out and flash (or, accepting the risk, set \
+                 `heat-without-watchdog #true` on the device and rebuild with `cargo build-fw`)",
                 c.heater
             )),
             e => HostError::Invalid(format!("heater {} configuration refused: {e:?}", c.heater)),

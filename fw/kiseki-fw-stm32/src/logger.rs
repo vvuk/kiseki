@@ -6,7 +6,7 @@
 //! (ksk-z0tu; replaces defmt-rtt).
 //!
 //! Shared source: `kiseki-fw-rp` includes this file by `#[path]` (an edit
-//! here must build there too: `cargo build-rp && cargo clippy-rp`).
+//! here must build there too: `scripts/check-fw.sh eddy-usb`).
 //!
 //! defmt-rtt held a critical section (PRIMASK: the G0 has no BASEPRI) for
 //! the whole encode and copy of every frame, so a statistics line held

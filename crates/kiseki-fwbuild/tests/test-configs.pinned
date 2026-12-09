@@ -1,0 +1,221 @@
+# Resolved options of every firmware test config (fw/test-configs/), pinned by
+# kiseki-fwbuild's test_config_options_are_pinned: review a diff here as a
+# change of what check-fw.sh builds. Paths relative to the repository.
+
+[ebb36] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0xa39116f63d695821
+    board "btt-ebb36-v1.2"
+    link "can"
+    can-bitrate "1000000"
+    neopixel "off"
+    log "off"
+
+[ebb36-adxl345] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x6d06c92658d2bc36
+    board "btt-ebb36-v1.2"
+    link "can"
+    can-bitrate "1000000"
+    spi-bus "SPI2"
+    accelerometer "ADXL345"
+    neopixel "off"
+    log "off"
+
+[ebb36-i2c] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x3081dbb16e4ad7bf
+    board "btt-ebb36-v1.2"
+    link "can"
+    can-bitrate "1000000"
+    i2c-bus "@PB3,@PB4"
+    neopixel "off"
+    log "off"
+
+[ebb36-i2c-spi-adxl] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x36844dc040e5d2ab
+    board "btt-ebb36-v1.2"
+    link "can"
+    can-bitrate "1000000"
+    i2c-bus "@PB3,@PB4"
+    spi-bus "SPI2"
+    accelerometer "ADXL345"
+    neopixel "off"
+    log "off"
+
+[ebb36-spi1] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x42b84b514f223acc
+    board "btt-ebb36-v1.2"
+    link "can"
+    can-bitrate "1000000"
+    spi-bus "SPI1"
+    neopixel "off"
+    log "off"
+
+[ebb36-unused-e] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x55e3d83a7444fe5f
+    board "btt-ebb36-v1.2"
+    link "can"
+    can-bitrate "1000000"
+    unused-motors "E"
+    neopixel "off"
+    log "off"
+
+[ebb36-usb] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x7929589cc2200dc2
+    board "btt-ebb36-v1.2"
+    link "usb"
+    neopixel "off"
+    log "off"
+
+[eddy-usb] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x20a709de56ac6d9d
+    board "btt-eddy-usb"
+    link "usb"
+    i2c-bus "LDC-I2C"
+    log "on"
+
+[eddy-usb-no-probe] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x9fe54b3a73bd702f
+    board "btt-eddy-usb"
+    link "usb"
+    log "on"
+
+[f1-usb] kiseki-fw-stm32 thumbv7m-none-eabi release features=stm32f103re hash=0x9669d3587369bf94
+    board "fw/test-configs/boards/stm32f103-usb-check.board.kdl"
+    link "usb"
+    status-pin "PC13"
+    neopixel "off"
+    log "on"
+
+[g0-lis2dw] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x8fbf5b9196066c44
+    board "fw/test-configs/boards/stm32g0b1-lis2dw-check.board.kdl"
+    link "can"
+    can-bitrate "1000000"
+    spi-bus "SPI2"
+    accelerometer "LIS2DW"
+    neopixel "off"
+    log "off"
+
+[manta] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0xd3b83a8de63f346e
+    board "btt-manta-m8p-v2.0"
+    link "usb"
+    neopixel "off"
+    log "on"
+
+[manta-can-bridge] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x6e3fabd8798e333b
+    board "btt-manta-m8p-v2.0"
+    link "usb"
+    can-bridge "can"
+    neopixel "off"
+    log "on"
+
+[manta-sockets] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0xad4ae4c98badb010
+    board "btt-manta-m8p-v2.0"
+    link "usb"
+    spi-bus "MOT-SPI"
+    socket-modules "M1=tmc2209,M2=tmc5160"
+    neopixel "off"
+    log "on"
+
+[manta-spi3] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x2aa8ce42d5b8f832
+    board "btt-manta-m8p-v2.0"
+    link "usb"
+    spi-bus "SPI3"
+    neopixel "off"
+    log "on"
+
+[octopus] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0xc4f2ebccdb6be5b0
+    board "btt-octopus-v1.1-h723"
+    link "usb"
+    neopixel "off"
+    log "on"
+
+[octopus-spi1] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0xe79207abc5b5b3ba
+    board "btt-octopus-v1.1-h723"
+    link "usb"
+    spi-bus "SPI1"
+    neopixel "off"
+    log "on"
+
+[skr] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0xc2ccfa4f0b0d6190
+    board "btt-skr-mini-e3-v3.0"
+    link "usb"
+    neopixel "board"
+    log "on"
+
+[skr-bench-timed-mirror] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re,bench-stream hash=0x128f988954309af0
+    board "btt-skr-mini-e3-v3.0"
+    link "usb"
+    step-output "timed"
+    neopixel "board"
+    log "on"
+    step-mirror "PB5,PB8,PB9"
+
+[skr-i2c-exp1-4] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x9a2f4701658a4b90
+    board "btt-skr-mini-e3-v3.0"
+    link "usb"
+    i2c-bus "@PB8,@PB9"
+    neopixel "board"
+    log "on"
+
+[skr-i2c-exp1-8] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x89052add8badc9d9
+    board "btt-skr-mini-e3-v3.0"
+    link "usb"
+    i2c-bus "@PA9,@PA10"
+    neopixel "board"
+    log "on"
+
+[skr-timed] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0xb6b203db456a6f7e
+    board "btt-skr-mini-e3-v3.0"
+    link "usb"
+    step-output "timed"
+    neopixel "board"
+    log "on"
+
+[trident-tool] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0xa39116f63d695821
+    board "btt-ebb36-v1.2"
+    link "can"
+    device-id "trident-ebb36"
+    device-id-suffix "chip"
+    can-bitrate "1000000"
+    neopixel "off"
+    log "off"
+
+[zero-main] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb hash=0xab81553d1910924b
+    board "sovol-zero-main"
+    link "usb"
+    neopixel "off"
+    log "on"
+
+[zero-main-can-bridge] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb hash=0xcb8a88a4a99bede3
+    board "sovol-zero-main"
+    link "usb"
+    can-bridge "can"
+    neopixel "off"
+    log "on"
+
+[zero-main-drv-spi] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb hash=0x1d282a327c6d6ea7
+    board "sovol-zero-main"
+    link "usb"
+    spi-bus "DRV-SPI"
+    neopixel "off"
+    log "on"
+
+[zero-toolhead] kiseki-fw-stm32 thumbv7m-none-eabi release features=stm32f103re hash=0xb3ea8cbdb3d5b815
+    board "sovol-zero-toolhead"
+    link "can"
+    can-bitrate "1000000"
+    status-pin "PC13"
+    unused-motors "E"
+    neopixel "off"
+    log "on"
+
+[zero-toolhead-lis2dw] kiseki-fw-stm32 thumbv7m-none-eabi release features=stm32f103re hash=0x9658937ebab192ba
+    board "sovol-zero-toolhead"
+    link "can"
+    can-bitrate "1000000"
+    spi-bus "SPI2"
+    accelerometer "LIS2DW"
+    status-pin "PC13"
+    unused-motors "E"
+    neopixel "off"
+    log "on"
+
+[zero-toolhead-spi2] kiseki-fw-stm32 thumbv7m-none-eabi release features=stm32f103re hash=0x0da5580ffb5ed4c9
+    board "sovol-zero-toolhead"
+    link "can"
+    can-bitrate "1000000"
+    spi-bus "SPI2"
+    status-pin "PC13"
+    unused-motors "E"
+    neopixel "off"
+    log "on"

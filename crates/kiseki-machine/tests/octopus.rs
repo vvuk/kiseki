@@ -177,7 +177,7 @@ fn eight_socket_motors_with_the_multi_port_step_limit() {
     sim.stop();
 }
 
-/// An image built with `KISEKI_UNUSED_MOTORS=MOTOR2`: motor indices stay
+/// An image built with `unused-motors "MOTOR2"`: motor indices stay
 /// the board-file order (MOTOR2 is an inert slot), so a config that names
 /// MOTOR2 is refused at bring-up, naming the socket and the build option.
 #[test]

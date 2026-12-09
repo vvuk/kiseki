@@ -80,7 +80,7 @@ have an entry.
 Soldered drivers are board facts, already in the board hash. Socket
 modules are config facts, so they need a build option (PROPOSED):
 
-- name `socket-modules` (`KISEKI_SOCKET_MODULES`), value a comma list
+- name `socket-modules` (`socket-modules`), value a comma list
   `<motor>=<kind>[@<address>]`, e.g. `M0=tmc2209,M1=tmc2209,M3=tmc5160`;
   address omitted for 0; `plain` modules and sockets without a module are
   not listed. Canonical order: board motor order, so the hash is stable.
@@ -127,7 +127,7 @@ bring-up (it needs one for every slice that changes its image anyway).
 | resolver: board resources + parsed `socket-modules` -> per-motor entries, all refusals | `fw/kiseki-fw-support/src/tables.rs`: a `driver_table(&mut Resources, &SocketModules, family)` beside `resources` (`tables.rs:300`) and `driver_spi` |
 | rendered constants | `board.rs` (build.rs output): `DRIVER: [Option<(DriverKind, u8)>; MOTOR_COUNT]`, `DRIVER_ROUTE: [Route; MOTOR_COUNT]`; pin macros `driver_lines!(p)` (Flex per `Line` entry), `driver_cs!(p)` (Output push-pull high from boot per `Spi` entry, a socket module's comm pin included: decision 4), `idle_comm_pins!(p)` (section 2.4, decision 3) |
 | replaced | `DRIVER_ADDRESS`, `DRIVER_SPI`, `SOCKET_SPI`, `SOCKET_LINE`, `SOCKET_LINE_PINS`, `SOCKET_LINE_PORT_PIN` (`tables.rs:1734`, `2156`..`2199`) and `Motor::{driver_address, comm_pin, spi_cs, socket_spi}` (`tables.rs:64`..`87`) become one `Motor::driver: Option<DriverEntry>` plus the comm pin for idling |
-| build refusals | resolver: module on a motor without a socket, on a soldered driver, on an unused motor; `Line` on a non-H7 chip (`build.rs:1184`); `Uart` on a non-G0 chip (`build.rs:1196`); `tmc5160` module on a socket whose board names no SPI bus or whose bus is not the image's (`KISEKI_SPI_BUS`); TMC2209 address > 3. The two "one driver task" refusals (`build.rs:1113`, `build.rs:1174`) go |
+| build refusals | resolver: module on a motor without a socket, on a soldered driver, on an unused motor; `Line` on a non-H7 chip (`build.rs:1184`); `Uart` on a non-G0 chip (`build.rs:1196`); `tmc5160` module on a socket whose board names no SPI bus or whose bus is not the image's (`spi-bus`); TMC2209 address > 3. The two "one driver task" refusals (`build.rs:1113`, `build.rs:1174`) go |
 
 `Route` is a small `#[repr(u8)]` enum in `kiseki-fw-support` (host-tested),
 used by firmware only; fw-core never sees routes.
@@ -248,7 +248,7 @@ Per chip family:
 | F1 (Sovol toolhead) | none today | a table entry is refused; SPI on F1 is ksk-nadl |
 | RP2040 (Eddy USB) | none | no steppers |
 
-The SPI bus is the image's one declared SPI bus (`KISEKI_SPI_BUS`); the
+The SPI bus is the image's one declared SPI bus (`spi-bus`); the
 accelerometer bus rule (one SPI bus per device, `build.rs:703`..`730`) is
 unchanged, so an image cannot have SPI drivers and an accelerometer on two
 buses (today's rule, not this proposal's).
@@ -330,7 +330,7 @@ longer have a pre-attach window at the power-on default (VREF) current.
 | `kiseki-fw-support` `tables` | entries for SKR (all `Uart`), EBB36, Octopus/Manta with modules (`Line`, `Spi` with comm-pin cs), Sovol main (`Spi` + `Line`); a G0 board with a UART bus and a soldered TMC5160 (in-test KDL: the new mix); every refusal of 2.3; rendered constants pinned |
 | `kiseki-fw-core` `tests_driver` | an entry is gated from boot (enable, stream, group refused); no entry ungated; jobs carry the table's kind/address; host-loss release keeps the flags; the attach tests go |
 | `kiseki-machine` e2e (`tests/octopus.rs`, `tests/tmc5160.rs`, Sovol simulation) | bring-up sends no attach (none exists) and configures every module; a fresh session's enable before setup refused `NotConfigured` on a socket motor and on the Sovol Z line (today it is allowed before attach: the regression test for ksk-pukh); a module absent (`SpiFault::Absent`, UART no reply) fails bring-up and leaves the motor gated; a fitted module the config calls `plain` is never addressed |
-| firmware | the check block's images, plus direct-build lines with `KISEKI_SOCKET_MODULES` for the Octopus and Manta (without the option they build no line task, so the line code would go unchecked); `check-tick-code.sh` unchanged |
+| firmware | the check block's images, plus direct-build lines with `socket-modules` for the Octopus and Manta (without the option they build no line task, so the line code would go unchecked); `check-tick-code.sh` unchanged |
 | hardware | hwtests in slice 4 (below) |
 
 ## 9. Costs
@@ -392,7 +392,7 @@ needs it (no repo board has it; only the fw-support test covers it); the
 ## As built: slice 1 (ksk-2056)
 
 - **Option.** `OptionKey::SocketModules` (`socket-modules`,
-  `KISEKI_SOCKET_MODULES`) in `kiseki-board` `build_options.rs`, in the
+  `socket-modules`) in `kiseki-board` `build_options.rs`, in the
   build hash; its parser and printer there too (`SocketModule`,
   `SocketModuleKind`, `parse_socket_modules`, `render_socket_modules`),
   used by `kiseki-config`, `cargo build-fw` and build.rs (the simulator in

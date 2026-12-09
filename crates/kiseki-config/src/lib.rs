@@ -596,7 +596,7 @@ pub struct DeviceConfig {
     /// (`host-loss-timeout`; default 5 s).
     pub host_loss_timeout: HostLossTimeout,
     /// `heat-without-watchdog #true`: the user accepts that this device's
-    /// image was built with `KISEKI_HEAT_WITHOUT_WATCHDOG` (it heats without
+    /// image was built with `heat-without-watchdog` (it heats without
     /// a hardware watchdog). Bring-up refuses such an image unless this is
     /// set (default `false`).
     pub heat_without_watchdog: bool,
@@ -2536,7 +2536,7 @@ fn build_devices(
                         (Some(i), Some(id)) => {
                             let bitrate = l.bitrate.unwrap_or(DEFAULT_CAN_BITRATE);
                             if !(10_000..=1_000_000).contains(&bitrate) {
-                                e.at(&lo, format!("`bitrate={bitrate}` is not a classic CAN bit rate (10000 to 1000000)"), Some("usually 1000000, 500000 or 250000, the same as `ip link set <if> type can bitrate ...` and the firmware's KISEKI_CAN_BITRATE".into()));
+                                e.at(&lo, format!("`bitrate={bitrate}` is not a classic CAN bit rate (10000 to 1000000)"), Some("usually 1000000, 500000 or 250000, the same as `ip link set <if> type can bitrate ...`; the firmware is built with it".into()));
                             }
                             Some(Transport::Can {
                                 interface: i.clone(),

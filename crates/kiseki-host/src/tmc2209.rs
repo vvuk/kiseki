@@ -1031,7 +1031,7 @@ where
 {
     let caps = client.request::<kiseki_proto::Describe>(&())?.caps;
     for m in 0..caps.motors {
-        // An inert slot (KISEKI_UNUSED_MOTORS) refuses every request: skip
+        // An inert slot (`unused-motors`) refuses every request: skip
         // it so the other drivers still get set up.
         if m < 8 && caps.unavailable_motors & (1 << m) != 0 {
             continue;

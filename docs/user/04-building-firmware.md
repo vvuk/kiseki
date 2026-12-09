@@ -182,7 +182,9 @@ This prints the board's resources and the hash of the board file.
 Every image the firmware checks build is a **test config**, a file in
 `fw/test-configs/` (`full/` for the rarer variations): a `test-build` header
 naming a board (or a printer config and device), followed by board-mode
-config nodes.
+config nodes. `cargo build-fw` is the only way to build an image: a plain
+`cargo build` in `fw/` stops at once, and the old `KISEKI_*` option
+variables are refused, each with the config node that replaces it.
 
 ```sh
 cargo build-fw fw/test-configs/ebb36-i2c-spi-adxl.kdl --print

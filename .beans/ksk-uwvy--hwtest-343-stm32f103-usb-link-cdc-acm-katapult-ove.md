@@ -10,7 +10,7 @@ parent: ksk-klkn
 
 Closes: the F1 USB link of ksk-pirk (chip/f1.rs usb_driver, UsbIrqs on USB_LP_CAN1_RX0, 48 MHz from the 72 MHz PLL / 1.5, the 10 ms D+ low detach before the driver starts, Katapult over USB from 0x0800_2000).
 
-THERE IS NO BOARD FOR THIS YET: no STM32F103 board with its USB wired is known to the project (the Sovol Zero toolhead stays CAN). The image has only been built, for the fixture fw/check-boards/stm32f103-usb-check.board.kdl. This test needs a real F103 board with USB, its own board file (facts from a document or the board, not guessed) and a fixed 1.5 kOhm D+ pull-up (only a fixed pull-up is supported).
+THERE IS NO BOARD FOR THIS YET: no STM32F103 board with its USB wired is known to the project (the Sovol Zero toolhead stays CAN). The image has only been built, for the fixture fw/test-configs/boards/stm32f103-usb-check.board.kdl (fw/test-configs/f1-usb.kdl). This test needs a real F103 board with USB, its own board file (facts from a document or the board, not guessed) and a fixed 1.5 kOhm D+ pull-up (only a fixed pull-up is supported).
 
 Equipment: that board on the host's USB, an SWD probe for recovery, Katapult (USB build) at 0x0800_2000.
 

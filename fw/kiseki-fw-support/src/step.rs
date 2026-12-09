@@ -43,7 +43,7 @@ pub const DIR_SETUP_NS: u32 = 250;
 
 /// Most whole steps one motor may take in one motion tick on a board whose
 /// STEP pins share one GPIO port, and the cap of every build (and of a
-/// bench image's `KISEKI_BURST_LIMIT`). PROPOSED 25: 250 000 steps/s per
+/// bench image's `burst-limit`). PROPOSED 25: 250 000 steps/s per
 /// motor at the G0 burst build's 10 kHz (500 000 on the H723 at 20 kHz). All motors step in parallel, so the burst costs
 /// `max(count)` slots however many motors move. One slot is the two waits
 /// (3 + 3 device ticks at 8 MHz, at least 250 ns each) plus the pin writes,

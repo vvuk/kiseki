@@ -3,7 +3,7 @@
 // eddy probe (docs/bed-probing-proposal.md, slice b). The real Trident has
 // no eddy coil: this is NOT a hardware config. The coil (an LDC1612) sits on
 // the EBB36's I2C header (I2C.3 = PB3 SCL, I2C.4 = PB4 SDA; the firmware
-// block builds that EBB36 image with `KISEKI_I2C_BUS=I2C.3,I2C.4`), on the
+// checks build that EBB36 image: fw/test-configs/ebb36-i2c-spi-adxl.kdl), on the
 // toolhead device, while the Z motors are on the Manta: eddy Z homing also
 // runs through the host's stop relay.
 //

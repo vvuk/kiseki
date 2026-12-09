@@ -67,11 +67,11 @@ budget: typical tick (3 motors x 2 steps) 2 763 -> 1 230 instructions,
 per motor about 600 -> 250, per step 75 -> 40, over budget (4 x 10) 24 900
 -> 6 200 (`docs/motion.md`; still above this text's estimate, ksk-3380).
 **Round B built (2026-11-29, not run on hardware, #169):** the G0's TIM2
-compare interrupt behind `KISEKI_STEP_OUTPUT=timed` (10 kHz tick,
+compare interrupt behind `step-output "timed"` (10 kHz tick,
 priorities 0 events / 1 SysTick / 2 the rest, handler and placement in
 SRAM, `fw/README.md` "Timed step output"), the handler's logic host-tested
 in `fw-support::step_play`, bench statistics (`kiseki/system/timing`
-pages 3-4) and analyser mirror pins (`KISEKI_STEP_MIRROR`). Changes
+pages 3-4) and analyser mirror pins (`step-mirror`). Changes
 against section 3(a): the handler also holds a 3-tick low time before
 the next write; `force_safe_levels` stops the event interrupt for good
 (also after a motion stall). Remaining:
@@ -649,7 +649,7 @@ The H723 equivalent (TIM23 + one DMA ring + the gate) follows before step 7.
 | 1 | G0 bench experiment above | hardware: cycles per event, lateness distribution, widths; entries in `docs/hardware-test-queue.md` | S |
 | 2 | fw-support: placement (chord, reciprocal with Newton and check), per-tick event table, merging and budget, DIR clamps, late-fill rule; host property tests | host tests | M |
 | 3 | fw-core: evaluate one tick ahead; `StepOutput` carries fraction and d1; simulator records sub-tick step times; e2e checks against ideal times | `cargo test` | M |
-| 4 | G0 production: event interrupt behind a build option (`KISEKI_STEP_OUTPUT=timed`), priorities moved, bench-stream profiles a-d with an analyser comparison script | hardware: edges within 1 us + measured lateness of ideal, no lost steps over a long profile | M |
+| 4 | G0 production: event interrupt behind a build option (`step-output "timed"`), priorities moved, bench-stream profiles a-d with an analyser comparison script | hardware: edges within 1 us + measured lateness of ideal, no lost steps over a long profile | M |
 | 5 | Driven motors on the SKR (TMC2209, StealthChop and SpreadCycle): burst image against timed image, same G-code, microphone and analyser | hardware (extends #71) | S |
 | 6 | Timed output the G0 default; tick 10 kHz; docs for the halved housekeeping rates | hardware: tick + events under 70 % at 4 motors, 100 k steps/s | S |
 | 7 | H723: TIM23 + DMA rings + dead-man gate, bench first, then production | Octopus hardware: per-port widths and skew, gate stops playback within 2 ticks of a stalled M, contention | M |

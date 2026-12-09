@@ -67,7 +67,7 @@ serve the PDF here. Section numbers as in the mirror.
 Consequence. If the IWDG survived the reset
 into Katapult, Katapult (which never feeds it) is reset after 0.5 s; it has
 already cleared its request slot, so the application starts again and the
-image can never be flashed through Katapult. The `KISEKI_WATCHDOG=off`
+image can never be flashed through Katapult. The `watchdog "off"`
 fallback would itself need Katapult. Software cannot stop a started IWDG
 (RM0444 §28.3.1, mirror). The firmware never jumps to the bootloader; it
 **resets** into it (request word + system reset), and that reset is what is
@@ -78,18 +78,19 @@ off; enter Katapult right then, before Kiseki starts: hold the bootloader
 button through power-on (if that Katapult build has one), or press reset
 once within Katapult's ~0.5 s double-reset window after power-on (if built
 with double-reset detection; the power-on counts as the first reset); then
-flash a `KISEKI_WATCHDOG=off` image. (b) A plain double press of reset
+flash a `watchdog "off"` image. (b) A plain double press of reset
 **without** the power cycle does not help: the first press already reboots
 into Kiseki, which starts the IWDG, and a pin reset is just another system
-reset. (c) SWD (`cd fw && KISEKI_BOOTLOADER=katapult@0x2000
-KISEKI_WATCHDOG=off cargo run --release`, writes only from `0x0800_2000`)
-is the last resort. No
+reset. (c) SWD (`cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node
+'firmware { watchdog #false }' --run --dead-board`, writes only from
+`0x0800_2000`; the board in Katapult does not answer, so its state is
+unknown and the run asks on a terminal) is the last resort. No
 application-side mechanism removes the dependency: the firmware does not
 run while Katapult flashes, so it cannot feed or stop the IWDG then, and a
 timeout long enough for a whole flashing session (the IWDG maximum is about
 32 s at /256) would no longer catch hangs usefully. Until test #45 the IWDG was off by default in `katapult` builds (2026-11-27).
 Since 2026-12-03 (user decision, `docs/decisions.md`) **the IWDG is on in
-every image**, every bootloader (`KISEKI_WATCHDOG=off` /
+every image**, every bootloader (`watchdog "off"` /
 `firmware { watchdog #false }` opts out, with a build warning). Measured on
 the SKR Mini E3 V3.0 only (#45); the EBB36 (#88) and the Octopus H723
 (#110) are not measured, and on such a board the recovery above applies if
@@ -113,7 +114,7 @@ meaningful.
 | fact | source | basis |
 |---|---|---|
 | Katapult on STM32G0 can be built with an 8 KiB (`0x2000`) or 4 KiB (`0x1000`) bootloader; the application then starts at `0x0800_2000` or `0x0800_1000` | `src/stm32/Kconfig` | src |
-| Which of the two is the default for G0 | `src/stm32/Kconfig` (read 2026-11-27): the application-start `choice` has **no `default` line**; 8 KiB is its first entry, which Kconfig selects when nothing else is chosen | src; the README says to match the application offset Katapult was built with. Kiseki uses `0x2000` (also the SKR Mini E3 V3.0 stock layout) and lets `KISEKI_BOOTLOADER=katapult@0x1000` override it |
+| Which of the two is the default for G0 | `src/stm32/Kconfig` (read 2026-11-27): the application-start `choice` has **no `default` line**; 8 KiB is its first entry, which Kconfig selects when nothing else is chosen | src; the README says to match the application offset Katapult was built with. Kiseki uses `0x2000` (also the SKR Mini E3 V3.0 stock layout) and lets `bootloader "katapult@0x1000"` override it |
 
 ## Application offsets on other chips (board files, 2026-11-27)
 

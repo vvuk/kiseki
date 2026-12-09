@@ -160,7 +160,7 @@ fn example_printers_load() {
         (0x2A, 0, 3000, 750, 0x2001)
     );
     // Wired to EXP1.4 (PB8) / EXP1.5 (PB9): raw pins, which the firmware
-    // must have been built for (`KISEKI_I2C_BUS=@PB8,@PB9`).
+    // must have been built for (`i2c-bus "@PB8,@PB9"`).
     assert!(matches!(
         &p.bus,
         eddy_probe::EddyProbeBusConfig::Pins { scl, sda } if scl == "PB8" && sda == "PB9"

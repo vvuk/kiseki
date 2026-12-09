@@ -54,7 +54,7 @@ decision 2026-12-08). Read the part first (333): nothing is flashed before
 it confirms an xE (an image for 64 KiB of RAM does not run on a 20 KiB
 part). Build with `firmware { status-pin "<a free pin>"; unused-motors "E"; }`:
 the extruder's TMC2209 line is not built for the F103 yet (ksk-hyb4).
-Images: `cargo build-f1` (opt-level 2, logging on by default).
+Images: `cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { status-pin "<pin>"; unused-motors "E"; }'` (opt-level 2, logging on by default).
 
 ## Common setup
 
@@ -62,10 +62,14 @@ From the repository root unless noted. Firmware images are built with
 `cargo build-fw` (`docs/user/04-building-firmware.md`): `<board> --board`
 plus the option flags, `--set key=value` for bench options, `--features` for
 cargo features, and `CARGO_TARGET_DIR=<dir>` in front for a separate
-directory (relative to `fw/`, as before). The direct builds with `KISEKI_*`
-variables in `fw/` still work and give the same images; this file keeps them
-only where the tool has no equivalent (`cargo run` under the debug probe, a
-cargo profile override).
+directory (relative to `fw/`, as before). It is the only way: the
+`KISEKI_*` option variables are refused and a bare `cargo build` in `fw/`
+fails (user decision 2026-12-08). An older bean that spells a
+`KISEKI_X=v` variable means the config node or `--set` that
+`cargo build-fw` names when the variable is set (`KISEKI_WATCHDOG=on` is
+`--config-node 'firmware { watchdog #true }'`, `KISEKI_BURST_LIMIT=25` is
+`--set burst-limit=25`). Under the debug probe: `--run`; a cargo profile
+level: `--set opt-level=V`.
 
 **Trident** (main board: a BTT Manta M8P V2.0 (STM32H723) with the host, a
 Raspberry Pi CM5, on it, ssh host `bigfoot`; toolhead: an EBB36 V1.2 on CAN
@@ -160,7 +164,8 @@ Equipment: debug probe (SWD), logic analyser (>= 24 MS/s, 3.3 V logic),
 micro-USB data cable. A scope is optional. A motor and 12/24 V supply only for
 tests 15 and 27-31 (motor supply only, no motor, for 27, 29, 30).
 
-The defmt log (`cargo run --release` in `fw/`, or `probe-rs attach ...`) is
+The defmt log (`cargo build-fw <input> --run`, with `--port <tty>` or
+`--dead-board` for a board-mode image; or `probe-rs attach ...`) is
 needed for tests 1, 9 and 13. Without a probe, skip the log checks.
 
 **Configuration before use (protocol 8).** The firmware refuses to enable

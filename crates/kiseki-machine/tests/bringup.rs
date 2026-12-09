@@ -35,7 +35,7 @@ fn board_hash_mismatch_says_reflash() {
     sim.stop();
 }
 
-/// A sweep bench image (`KISEKI_BURST_LIMIT=25`) reports a build hash of
+/// A sweep bench image (`--set burst-limit=25`) reports a build hash of
 /// its own: a printer config's bring-up refuses it instead of planning to
 /// its hand-set step limit (review of ksk-afus, finding 7).
 #[test]
@@ -43,9 +43,9 @@ fn burst_limit_bench_image_is_refused() {
     let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let normal = cfg.expected_build(0).hash;
     let mut so = sim_opts([100.0, 100.0, 10.0]);
-    // The hash `build.rs` reports for `KISEKI_BURST_LIMIT=25` (the same
+    // The hash `build.rs` reports for `--set burst-limit=25` (the same
     // function): not the normal build's. A plain bench image (no
-    // `KISEKI_BURST_LIMIT`) has the normal hash and brings up like a normal
+    // `burst-limit`) has the normal hash and brings up like a normal
     // one (hardware held off: drivers, heaters and fans off).
     let sweep = kiseki_board::build_options::burst_limit_hash(normal, 25);
     assert_ne!(sweep, normal);
@@ -178,8 +178,8 @@ fn generic_image_is_refused_with_what_differs() {
             println!("{msg}");
             assert!(msg.starts_with(
                 "ERROR: device `main` runs firmware that was not built for this config: its image \
-                 was built with no firmware options (a direct `fw/` build without the \
-                 `KISEKI_*` variables), and the config asks for "
+                 was built with no firmware options (an older hand build in `fw/`; \
+                 `cargo build-fw` always states some), and the config asks for "
             ));
             assert!(msg.contains("i2c-bus"), "{msg}");
             assert!(msg.ends_with(

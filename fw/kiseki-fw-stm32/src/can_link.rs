@@ -21,7 +21,7 @@
 //! its file.
 //!
 //! * Clock and timing: FDCAN kernel clock = HSE (CCIPR2.FDCANSEL), nominal
-//!   bit timing from `KISEKI_CAN_BITRATE` by `kiseki_fw_support::can_timing`
+//!   bit timing from `can-bitrate` by `kiseki_fw_support::can_timing`
 //!   at build time (`board::CAN_TIMING`; 8 MHz, 1 Mbit/s: prescaler 1,
 //!   1 + 5 + 2 quanta, sample point 75 % (the rule is per rate: 75 % above
 //!   800 k, 80 % above 500 k, else 87.5 %), SJW 2, 9803 ppm tolerance).

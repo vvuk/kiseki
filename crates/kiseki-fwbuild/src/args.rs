@@ -14,68 +14,9 @@ use kiseki_board::build_options::OptionKey;
 
 /// The generic firmware-option flags of the first board mode, removed
 /// (`docs/board-mode-config-proposal.md` 2.4, user decision 2026-12-02): each
-/// is refused with the `--config-node` that says the same.
-pub const REMOVED_FLAGS: &[(&str, &str)] = &[
-    ("link", r#"--config-node 'link "usb"'"#),
-    (
-        "device-id",
-        r#"--config-node 'link "usb" id="eddy"' (the link restated: one node holds both)"#,
-    ),
-    (
-        "bootloader",
-        r#"--config-node 'bootloader "none"' (or 'bootloader "katapult" offset=0x2000')"#,
-    ),
-    ("flash-kib", "--config-node 'flash-kib 128'"),
-    (
-        "can-bitrate",
-        r#"--config-node 'link "can" interface="can0" bitrate=500000'"#,
-    ),
-    (
-        "eddy-probe",
-        r#"--config-node 'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"' --config-node 'eddy-probe "p" bus="b" {}' (a board's own probe is built in; no probe: leave it out)"#,
-    ),
-    (
-        "eddy-probe-khz",
-        r#"the bus's `speed-khz`, set by the device at run time (no rebuild): --config-node 'i2c-bus "b" from="main:I2C1" { speed-khz 100 }'"#,
-    ),
-    (
-        "eddy-probe-pullups",
-        r#"the bus's `internal-pull-ups`, set by the device at run time (no rebuild): --config-node 'i2c-bus "b" from="main:I2C1" { internal-pull-ups #true }'"#,
-    ),
-    (
-        "heat-without-watchdog",
-        "--config-node 'heat-without-watchdog #true'",
-    ),
-    ("watchdog", "--config-node 'firmware { watchdog #false }'"),
-    (
-        "tick-in-ram",
-        "--config-node 'firmware { tick-in-ram #true }'",
-    ),
-    (
-        "step-output",
-        r#"--config-node 'firmware { step-output "timed" }'"#,
-    ),
-    (
-        "status-pin",
-        r#"--config-node 'firmware { status-pin "PB9" }'"#,
-    ),
-    (
-        "spare-pins",
-        r#"--config-node 'firmware { spare-pins "IO.1" "EXP1.3" }'"#,
-    ),
-    (
-        "unused-motors",
-        r#"--config-node 'firmware { unused-motors "MOTOR7" }'"#,
-    ),
-    (
-        "fan-pwm",
-        r#"--config-node 'firmware { hardware-pwm #false }'"#,
-    ),
-    (
-        "neopixel",
-        r#"--config-node 'neopixel "n" output="main:<chain>" { count 1 }' (no chain: leave it out)"#,
-    ),
-];
+/// is refused with the `--config-node` that says the same. The table lives
+/// in `kiseki-board`, which refuses the former option variables with it.
+pub use kiseki_board::build_options::FORMER_FLAGS as REMOVED_FLAGS;
 
 /// Every flag the parser takes (for did-you-mean).
 const KNOWN: &[&str] = &[
@@ -290,8 +231,9 @@ flash (docs/user/05-flashing.md; probe-rs, katapult over USB and CAN, rp2040-rom
                       burst-limit, step-mirror, boot-marker) are in the hash: give the
                       ones the ELF was built with
 
-No KISEKI_* variable may be set in the environment: the options come from the
-config (the variables are for building by hand in fw/)."#;
+Every firmware image is built with this tool: a bare `cargo build` in fw/ fails at
+once. The former per-option KISEKI_* variables and KISEKI_BUILD_OPTIONS may not be
+set in the environment: the options come from the config and the flags."#;
 
 /// Parse the arguments after the program name.
 pub fn parse(argv: &[String]) -> Result<Args, String> {

@@ -26,9 +26,8 @@ site, ksk-ex52), which give the `s` numbers to compare with.
 - **Equipment / Setup:** an EBB36 V1.2 with a USB-CAN adapter and a debug
   probe; `status-pin` moved off PA13 so RTT works.
 - **Do:** build the EBB36 CAN image at `z` and at `s` (`s` the default;
-  `z` by hand from `fw/`: `KISEKI_LOG=on KISEKI_OPT_LEVEL=z
-  CARGO_PROFILE_RELEASE_SMALL_OPT_LEVEL=z KISEKI_BOARD=btt-ebb36-v1.2
-  cargo build-small`, logging on to read the 10 s statistics lines, and
+  `z`: `cargo build-fw btt-ebb36-v1.2 --board --config-node 'firmware {
+  log #true; }' --set opt-level=z`, logging on to read the 10 s statistics lines, and
   the `bench-stream` image the same way for the streaming numbers).
   Measure on each: motion tick cost (typical and max, idle and with four
   motors streaming), the thermal slot maximum (host silent and talking),

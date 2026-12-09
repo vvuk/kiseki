@@ -120,6 +120,36 @@ fn a_board_mode_test_config_is_its_same_as_command() {
     assert!(d.find("hash:").unwrap() < d.find("test:").unwrap());
 }
 
+/// Review finding 4: comments inside a multi-line node (`//`, `/* */`) and
+/// slashdashed children do not reach the `same as:` line, which parses and
+/// plans to the same image.
+#[test]
+fn same_as_drops_comments_inside_a_node() {
+    let f = write(
+        "comments",
+        "t.kdl",
+        "test-build board=\"btt-skr-mini-e3-v3.0\"\n\
+         firmware {\n    // timed steps for the bench\n    step-output \"timed\" /* inline */\n    \
+         /-status-pin \"PA1\"\n}\n\
+         neopixel \"led\" output=\"main:Neopixel1\" { count 1; }\n",
+    );
+    let p = plan_file(&f, "").unwrap();
+    let s = p.test.clone().unwrap().same_as;
+    assert!(
+        !s.contains("//") && !s.contains("/*") && !s.contains("PA1"),
+        "{s}"
+    );
+    assert!(s.contains("firmware { step-output \"timed\" }"), "{s}");
+    let q = same_as(&p);
+    assert_eq!(p.options_text, q.options_text);
+    assert_eq!(p.build_hash, q.build_hash);
+    assert!(
+        p.options_text.contains("step-output \"timed\""),
+        "{}",
+        p.options_text
+    );
+}
+
 #[test]
 fn features_and_bench_options_carry_over() {
     let f = write(
@@ -132,7 +162,11 @@ fn features_and_bench_options_carry_over() {
     let q = same_as(&p);
     assert_eq!(p.options_text, q.options_text);
     assert_eq!(p.build_hash, q.build_hash);
-    assert!(p.cargo_args.join(" ").contains("--features bench-stream"));
+    assert!(
+        p.cargo_args
+            .join(" ")
+            .contains("--features stm32g0b1re,bench-stream")
+    );
     assert!(p.options_text.contains("step-mirror \"PB5,PB8,PB9\""));
     // a bench option changes the hash
     let plain = plan_line(
@@ -361,245 +395,6 @@ fn every_test_config_is_its_same_as_command() {
     }
 }
 
-/// One-time migration check (slice 2 of ksk-kxs9, removed with the
-/// variables in slice 4): each test config resolves to the options and the
-/// build hash the old `scripts/check-fw.sh` step's `KISEKI_*` variables gave
-/// through the firmware build script's path (`BuildOptions::from_env_with`,
-/// the crate's default board, `log` resolved, the cargo features).
-#[test]
-fn migration_each_test_config_reproduces_its_old_variable_set() {
-    use kiseki_board::build_options::{BuildOptions, OptionKey};
-    use kiseki_board::{Board, DeviceChoices};
-    const EBB: &str = "KISEKI_BOARD=btt-ebb36-v1.2";
-    const MANTA: &str = "KISEKI_BOARD=btt-manta-m8p-v2.0";
-    const OCT: &str = "KISEKI_BOARD=btt-octopus-v1.1-h723";
-    const ZM: &str = "KISEKI_BOARD=sovol-zero-main";
-    const ZT: &str =
-        "KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E";
-    const F1: &str = "KISEKI_BOARD=fw/test-configs/boards/stm32f103-usb-check.board.kdl";
-    const LIS: &str = "KISEKI_BOARD=fw/test-configs/boards/stm32g0b1-lis2dw-check.board.kdl";
-    // (file, the old step's variables, its cargo features beyond the chip's)
-    let old: &[(&str, String, &[&str])] = &[
-        ("skr", String::new(), &[]),
-        ("skr-timed", "KISEKI_STEP_OUTPUT=timed".into(), &[]),
-        ("skr-i2c-exp1-4", "KISEKI_I2C_BUS=EXP1.4,EXP1.5".into(), &[]),
-        ("skr-i2c-exp1-8", "KISEKI_I2C_BUS=EXP1.8,EXP1.6".into(), &[]),
-        (
-            "skr-bench-timed-mirror",
-            "KISEKI_STEP_OUTPUT=timed KISEKI_STEP_MIRROR=PB5,PB8,PB9".into(),
-            &["bench-stream"],
-        ),
-        (
-            "ebb36-i2c-spi-adxl",
-            format!(
-                "{EBB} KISEKI_I2C_BUS=I2C.3,I2C.4 KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=ADXL345"
-            ),
-            &[],
-        ),
-        (
-            "ebb36-adxl345",
-            format!("{EBB} KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=ADXL345"),
-            &[],
-        ),
-        (
-            "g0-lis2dw",
-            format!("{LIS} KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=LIS2DW"),
-            &[],
-        ),
-        ("ebb36", EBB.into(), &[]),
-        ("ebb36-usb", format!("{EBB} KISEKI_LINK=usb"), &[]),
-        (
-            "ebb36-i2c",
-            format!("{EBB} KISEKI_I2C_BUS=I2C.3,I2C.4"),
-            &[],
-        ),
-        ("ebb36-spi1", format!("{EBB} KISEKI_SPI_BUS=SPI1"), &[]),
-        (
-            "ebb36-unused-e",
-            format!("{EBB} KISEKI_UNUSED_MOTORS=E"),
-            &[],
-        ),
-        (
-            "manta-sockets",
-            format!("{MANTA} KISEKI_SPI_BUS=MOT-SPI KISEKI_SOCKET_MODULES=M1=tmc2209,M2=tmc5160"),
-            &[],
-        ),
-        (
-            "manta-can-bridge",
-            format!("{MANTA} KISEKI_CAN_BRIDGE=can"),
-            &[],
-        ),
-        ("octopus", OCT.into(), &[]),
-        ("manta", MANTA.into(), &[]),
-        ("octopus-spi1", format!("{OCT} KISEKI_SPI_BUS=SPI1"), &[]),
-        ("manta-spi3", format!("{MANTA} KISEKI_SPI_BUS=SPI3"), &[]),
-        (
-            "zero-main-drv-spi",
-            format!("{ZM} KISEKI_SPI_BUS=DRV-SPI"),
-            &[],
-        ),
-        ("zero-main", ZM.into(), &[]),
-        (
-            "zero-main-can-bridge",
-            format!("{ZM} KISEKI_CAN_BRIDGE=can"),
-            &[],
-        ),
-        ("f1-usb", format!("{F1} KISEKI_STATUS_PIN=PC13"), &[]),
-        (
-            "zero-toolhead-lis2dw",
-            format!("{ZT} KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=LIS2DW"),
-            &[],
-        ),
-        (
-            "zero-toolhead-spi2",
-            format!("{ZT} KISEKI_SPI_BUS=SPI2"),
-            &[],
-        ),
-        ("zero-toolhead", ZT.into(), &[]),
-        ("eddy-usb", "KISEKI_I2C_BUS=LDC-I2C".into(), &[]),
-        ("eddy-usb-no-probe", String::new(), &[]),
-    ];
-    let files = test_configs();
-    assert_eq!(old.len() + 1, files.len(), "every file but trident-tool");
-    let mut bad = Vec::new();
-    let mut hashes = Vec::new();
-    for (name, vars, features) in old {
-        let (_, f) = files
-            .iter()
-            .find(|(n, _)| n == name)
-            .unwrap_or_else(|| panic!("no test config {name}"));
-        let p = plan_file(f, "").unwrap_or_else(|e| panic!("{name}: {e}"));
-        let env: Vec<(&str, &str)> = vars
-            .split_whitespace()
-            .map(|kv| kv.split_once('=').unwrap())
-            .collect();
-        let o = BuildOptions::from_env_with(
-            &|k| {
-                env.iter()
-                    .find(|(n, _)| *n == k)
-                    .map(|(_, v)| v.to_string())
-            },
-            &|_| unreachable!(),
-        )
-        .unwrap();
-        // the build script's board: the option, or the crate's default
-        let rp = p.target.crate_name() == "kiseki-fw-rp";
-        let board_file = match o.raw(OptionKey::Board) {
-            Some(b) if !b.contains('/') => repo().join(format!("configs/boards/{b}.board.kdl")),
-            Some(b) => repo().join(b),
-            None if rp => repo().join("configs/boards/btt-eddy-usb.board.kdl"),
-            None => repo().join("configs/boards/btt-skr-mini-e3-v3.0.board.kdl"),
-        };
-        assert_eq!(
-            std::fs::canonicalize(&board_file).unwrap(),
-            p.board_file,
-            "{name}: board"
-        );
-        let board = Board::load(&board_file).unwrap();
-        let device = board
-            .resolve(&DeviceChoices {
-                link: o.get(OptionKey::Link).map(str::to_string),
-                ..Default::default()
-            })
-            .unwrap();
-        let feats: Vec<String> = features.iter().map(|s| s.to_string()).collect();
-        let old_eff = effective(
-            &o,
-            &board,
-            &device.link.name,
-            device.mcu.window_kib(),
-            device.mcu.flash_kib,
-            rp,
-        );
-        let new_eff = effective(
-            &p.options,
-            &board,
-            &device.link.name,
-            device.mcu.window_kib(),
-            device.mcu.flash_kib,
-            rp,
-        );
-        if old_eff != new_eff {
-            bad.push(format!(
-                "{name} (old: {vars}):\n  old: {old_eff:?}\n  new: {new_eff:?}\n  options: {:?}",
-                p.options_text
-            ));
-        }
-        // The text differs where the tool states a default; the hash
-        // follows the text, so it differs from the old variable image's.
-        // The image's hash is pinned to the board-mode command instead
-        // (`every_test_config_is_its_same_as_command`).
-        let old_hash = o
-            .with_resolved_log(device.mcu.window_kib())
-            .unwrap()
-            .image_build_hash(device.build_hash(), &feats);
-        hashes.push(format!(
-            "{name}: old {old_hash:#018x} new {:#018x}",
-            p.build_hash
-        ));
-    }
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
-    println!("{}", hashes.join("\n"));
-    // trident-tool was already a tool build: the same printer-config command
-    let (_, f) = files.iter().find(|(n, _)| n == "trident-tool").unwrap();
-    let p = plan_file(f, "").unwrap();
-    let q = plan_line("configs/printers/trident-manta-ebb36.kdl --device tool").unwrap();
-    assert_eq!(
-        (p.options_text, p.build_hash),
-        (q.options_text, q.build_hash)
-    );
-}
-
-/// The options as the firmware build script acts on them: every default
-/// the variables left out filled in as `build.rs` fills it (the resolved
-/// link, `can-bitrate` 1 Mbit/s, `log` by the window, `neopixel` by the
-/// flash size: the board's chain above 128 KiB), the bus options as the
-/// pins they name, the rest canonical (`canonical_value`). `board` is
-/// compared as a file elsewhere.
-fn effective(
-    o: &kiseki_board::build_options::BuildOptions,
-    board: &kiseki_board::Board,
-    link: &str,
-    window_kib: u32,
-    flash_kib: u32,
-    rp: bool,
-) -> Vec<(String, String)> {
-    use kiseki_board::build_options::{OptionKey, canonical_value};
-    let mut v = Vec::new();
-    for k in OptionKey::ALL {
-        let raw = o.get(*k);
-        let val = match k {
-            OptionKey::Board => continue,
-            OptionKey::Link => Some(raw.unwrap_or(link).to_string()),
-            OptionKey::Log => Some(o.log_on(window_kib).unwrap().to_string()),
-            // The chain is driven on the STM32G0 only, and only from a
-            // board `neopixel` with a `timer=`: of the boards here the SKR's.
-            // Elsewhere `board` builds no driver (on the H7 the pin is
-            // held low instead of left alone: accepted, no LED driver
-            // either way).
-            OptionKey::Neopixel if !rp => {
-                let v = raw.unwrap_or(if flash_kib <= 128 { "off" } else { "board" });
-                let driven = board.id == "btt-skr-mini-e3-v3.0";
-                Some(if v == "board" && !driven { "off" } else { v }.to_string())
-            }
-            OptionKey::I2cBus | OptionKey::SpiBus => {
-                let kind = if *k == OptionKey::I2cBus {
-                    "i2c-bus"
-                } else {
-                    "spi-bus"
-                };
-                let pins = kiseki_fw_support::tables::bus_option_pins(board, kind, raw).unwrap();
-                (!pins.is_empty()).then(|| pins.join(","))
-            }
-            _ => raw.and_then(|r| canonical_value(*k, r)),
-        };
-        if let Some(val) = val {
-            v.push((k.file_name().to_string(), val));
-        }
-    }
-    v
-}
-
 /// The fixture boards are self-contained (proposal section 8, decision
 /// 7): each loads with only its own directory searched, so `build.rs`,
 /// the tool and the config loader find no base elsewhere.
@@ -702,6 +497,30 @@ fn run_and_options_file_flags() {
     let a = args::parse(&shell_split("fw/test-configs/zero-main-drv-spi.kdl --run")).unwrap();
     let e = kiseki_fwbuild::flash::plan(&p, a.flash.as_ref().unwrap()).unwrap_err();
     assert!(e.message.contains("outside the flash map"), "{e}");
+    // Review finding 1: board mode and CAN boards run under the probe
+    // (the old run-* runners' images), through --port or --dead-board.
+    let flash_plan = |l: &str| {
+        let p = plan_line(l).unwrap();
+        let a = args::parse(&shell_split(l)).unwrap();
+        kiseki_fwbuild::flash::plan(&p, a.flash.as_ref().unwrap())
+    };
+    for l in [
+        "btt-skr-mini-e3-v3.0 --board --run",
+        "fw/test-configs/skr.kdl --run",
+        "btt-ebb36-v1.2 --board --run",
+        "fw/test-configs/zero-toolhead-lis2dw.kdl --run",
+    ] {
+        let e = flash_plan(l).unwrap_err();
+        assert!(e.message.contains("--dead-board"), "{l}: {e}");
+        let p = flash_plan(&format!("{l} --dead-board")).unwrap_or_else(|e| panic!("{l}: {e}"));
+        assert!(
+            p.describe().contains("not looked for on its link"),
+            "{l}: {}",
+            p.describe()
+        );
+    }
+    let p = flash_plan("fw/test-configs/skr.kdl --run --port /dev/ttyACM0").unwrap();
+    assert!(p.describe().contains("the Kiseki device on /dev/ttyACM0"));
 }
 
 #[test]
@@ -719,4 +538,67 @@ fn options_file_text_and_lines() {
         d.contains("cargo:    --target thumbv6m-none-eabi --features rp2040 --profile release"),
         "{d}"
     );
+}
+
+/// The test config set's guard (review finding 3; it replaces the one-time
+/// migration check of slice 2): every file's resolved options, cargo
+/// features, crate, target, profile and build hash, pinned in
+/// `tests/test-configs.pinned`. A change of a file, of a board, or of how
+/// the tool maps a node to an option shows here as a diff to review. When
+/// the change is intended, rewrite the pin and commit it with the change:
+/// `KISEKI_PIN_TEST_CONFIGS=write cargo nextest run -p kiseki-fwbuild -E
+/// 'test(test_config_options_are_pinned)'`.
+#[test]
+fn test_config_options_are_pinned() {
+    let pin = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/test-configs.pinned");
+    let root = repo().display().to_string();
+    let mut all = test_configs();
+    all.sort();
+    let mut text = String::from(
+        "# Resolved options of every firmware test config (fw/test-configs/), pinned by\n\
+         # kiseki-fwbuild's test_config_options_are_pinned: review a diff here as a\n\
+         # change of what check-fw.sh builds. Paths relative to the repository.\n",
+    );
+    for (name, f) in &all {
+        let p = plan_file(f, "").unwrap_or_else(|e| panic!("{name}: {e}"));
+        let features: Vec<&str> = p
+            .cargo_args
+            .windows(2)
+            .filter(|w| w[0] == "--features")
+            .map(|w| w[1].as_str())
+            .collect();
+        text.push_str(&format!(
+            "\n[{name}] {} {} {} features={} hash={:#018x}\n",
+            p.target.crate_name(),
+            p.target.target(),
+            p.profile,
+            features.join(","),
+            p.build_hash
+        ));
+        for l in p.options_text.lines() {
+            text.push_str(&format!("    {}\n", l.replace(&format!("{root}/"), "")));
+        }
+    }
+    if std::env::var("KISEKI_PIN_TEST_CONFIGS").as_deref() == Ok("write") {
+        std::fs::write(&pin, &text).unwrap();
+        return;
+    }
+    let old = std::fs::read_to_string(&pin).unwrap_or_default();
+    if old != text {
+        let diff: Vec<String> = text
+            .lines()
+            .zip(old.lines().chain(std::iter::repeat("<end of file>")))
+            .filter(|(n, o)| n != o)
+            .take(20)
+            .map(|(n, o)| format!("  pinned: {o}\n  now:    {n}"))
+            .collect();
+        panic!(
+            "the test configs' resolved options changed ({} lines now, {} pinned); first differences:\n{}\n\
+             If intended, rewrite {} (KISEKI_PIN_TEST_CONFIGS=write, see the test's doc) and review its diff",
+            text.lines().count(),
+            old.lines().count(),
+            diff.join("\n"),
+            pin.display()
+        );
+    }
 }

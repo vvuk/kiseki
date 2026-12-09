@@ -8,16 +8,18 @@ publish.workspace = true
 license.workspace = true
 
 [features]
-default = ["rp2040"]
-# The chip (checked by build.rs against the board file's `mcu`). Only the
-# RP2040 for now; the RP235x would be a second feature (and target).
+# The chip, passed by `cargo build-fw` (no default; checked by build.rs
+# against the board file's `mcu`). Only the RP2040 for now; the RP235x
+# would be a second feature (and target).
 # Second-stage bootloader: `boot2-generic-03h` works with any QSPI flash
 # that answers the 03h read command (slow, uncached-miss reads), until the
 # board's flash part is known (docs/rp2040.md, "Board facts needed").
-rp2040 = ["embassy-rp/rp2040", "embassy-rp/boot2-generic-03h"]
+rp2040 = ["dep:embassy-rp", "embassy-rp/rp2040", "embassy-rp/boot2-generic-03h"]
 
 [dependencies]
-embassy-rp = { version = "0.10.0", features = ["defmt", "rt", "unstable-pac", "time-driver", "critical-section-impl"] }
+# Optional, switched on by the chip feature: without it the HAL is not
+# built and the build script fails first, naming `cargo build-fw`.
+embassy-rp = { version = "0.10.0", optional = true, features = ["defmt", "rt", "unstable-pac", "time-driver", "critical-section-impl"] }
 embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread", "defmt"] }
 embassy-time = { version = "0.5.1", features = ["defmt", "defmt-timestamp-uptime", "tick-hz-1_000_000"] }
 cortex-m = { version = "0.7.7" }

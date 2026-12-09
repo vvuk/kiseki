@@ -352,10 +352,10 @@ poll) first emits what is buffered, so samples keep their order.
   16 000 steps/s = 1.6 steps per tick: a clump of 1 or 2 steps every
   100 us (at 20 kHz: 0 or 1 every 50 us); the position at each tick end is exact, the position between
   tick ends is behind by up to one tick of travel, 20 um at 200 mm/s (was
-  10 um). The precisely timed output (`KISEKI_STEP_OUTPUT=timed`) is what
+  10 um). The precisely timed output (`step-output "timed"`) is what
   spreads steps.
 * Limit: `MAX_STEPS_PER_TICK` = 25 is the cap of every build (and of a
-  bench image's `KISEKI_BURST_LIMIT`). A build's own limit is
+  bench image's `burst-limit`). A build's own limit is
   `step::max_steps_per_tick(chip, STEP ports, driven motors)`, generated
   as `board::MAX_STEPS_PER_TICK` and reported as
   `Capabilities::max_steps_per_tick`: on the G0 the burst cost model's
@@ -598,7 +598,7 @@ poll) first emits what is buffered, so samples keep their order.
     (about 100 ns, `docs/tmc2209.md`) are met by the 250 ns waits with the
     same margin as on the G0. Hardware test (Octopus step output) checks
     the widths per port on the analyser and the interrupt time at 8 x 16.
-* Unused motors: `KISEKI_UNUSED_MOTORS=MOTOR7,...` makes the listed
+* Unused motors: `unused-motors "MOTOR7,..."` makes the listed
   board steppers inert slots (`tables::park_motors`). Motor indices
   always equal the board file's stepper order (what the host uses), so an
   unused motor keeps its index: its ENABLE pin is taken and held
@@ -609,11 +609,11 @@ poll) first emits what is buffered, so samples keep their order.
   every request to it (enable, stream, driver register, configured flag,
   position, stop-group join) with `Unavailable`; host bring-up refuses a
   config that puts a stepper on it, naming the socket and
-  `KISEKI_UNUSED_MOTORS`. Only motors 0..7 can be unused (8-bit mask;
+  `unused-motors`. Only motors 0..7 can be unused (8-bit mask;
   8 motors is also the stop-group and enable mask limit). The Octopus's MOTOR7
   DIR is PA14 = SWCLK (board file `shared`): an image that drives MOTOR7
-  has no SWD after init (build warning); `KISEKI_UNUSED_MOTORS=MOTOR7`
-  plus `KISEKI_STATUS_PIN=<free pin>` (the LED is on SWDIO PA13) keeps
+  has no SWD after init (build warning); `unused-motors "MOTOR7"`
+  plus `status-pin "<free pin>"` (the LED is on SWDIO PA13) keeps
   the debug port.
 * Bunching: per motor the steps are no more clumped than with the old
   sequential bursts (same slot length); all motors now start together at
@@ -648,7 +648,7 @@ poll) first emits what is buffered, so samples keep their order.
 What would go further: (d) doubles any generator; (b) or (c) give even
 spacing and leave the CPU free; (e) shortens the clumps. Each is a bean.
 
-## Timed step output (G0, interval mechanism, behind `KISEKI_STEP_OUTPUT=timed`; EXPERIMENTAL)
+## Timed step output (G0, interval mechanism, behind `step-output "timed"`; EXPERIMENTAL)
 
 **Experimental; the default is burst.** Bench-tested on the SKR without
 driven motors (hwtest 172, 2026-11-30, at the

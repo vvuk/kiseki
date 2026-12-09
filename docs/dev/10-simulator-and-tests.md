@@ -238,7 +238,9 @@ and only the SKR image. To change a bound, edit `CHECKS` in the script in
 the same change that grew the code, and give the reason.
 
 ```sh
-(cd fw && cargo build --release && ./check-tick-code.sh)
+scripts/check-fw.sh skr            # builds fw/test-configs/skr.kdl, then the tick check on its ELF
+# or by hand: the ELF is the `elf:` line of `--print`
+cargo build-fw fw/test-configs/skr.kdl && fw/check-tick-code.sh fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32
 ```
 
 ## The firmware size budget
@@ -298,7 +300,7 @@ test that takes 10 s or more goes on the slow list. See "Slow tests" in
 | firmware support tests | `(cd fw && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)` |
 | firmware images | `scripts/check-fw.sh` (normal set), `scripts/check-fw.sh full` (every variation); one image: the build commands of chapter 11 |
 | build tool and flash plan, resolve only | `scripts/check-fw-config.sh`; one: `cargo build-fw <board> --board --print`, `cargo build-fw <config> --device NAME --flash --print` (chapter 11) |
-| tick-code guard | `(cd fw && cargo build --release && ./check-tick-code.sh)` (also in `scripts/check-fw.sh`) |
+| tick-code guard | `scripts/check-fw.sh skr` (every test config with `tick-code` in its header, in `scripts/check-fw.sh`) |
 | Miri | `scripts/check-miri.sh` (the two commands above) |
 | web front end | `scripts/check-web.sh` |
 | the landing gate | `scripts/landing-gate.sh [fw\|fw-full] [web] [miri\|skip-miri] [land]` (`--help`) |

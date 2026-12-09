@@ -12,28 +12,28 @@ license.workspace = true
 # on the G0B1 (frees TIM3_CH1/CH2 on PC6/PC7 for the SKR fans), TIM3 on the
 # H723 (the Octopus fans use TIM4). `Family::reserved_timers` says the same.
 # Exactly one chip feature. It must match the board file's `mcu` (checked by
-# build.rs); Cargo cannot derive features from the board file. The chip
-# family's build command (fw/.cargo/config.toml aliases) picks the feature
-# and the target; build.rs names the command when they do not fit.
-default = ["stm32g0b1re"]
-stm32g0b1re = ["embassy-stm32/stm32g0b1re", "embassy-stm32/time-driver-tim4"]
+# build.rs); Cargo cannot derive features from the board file. There is no
+# default: `cargo build-fw` picks the feature and the target from the board
+# (kiseki-board's chip -> build table).
+stm32g0b1re = ["dep:embassy-stm32", "embassy-stm32/stm32g0b1re", "embassy-stm32/time-driver-tim4"]
 # The 256 KiB G0B1 can run its flash as one or two banks (DUAL_BANK option
 # byte); embassy-stm32 needs the choice. It only affects the flash driver,
 # which is unused; the address range is the same either way.
-stm32g0b1rc = ["embassy-stm32/stm32g0b1rc", "embassy-stm32/single-bank", "embassy-stm32/time-driver-tim4"]
-# 128 KiB G0B1 (EBB36). The default `stm32g0b1re` also builds for it (same
-# die, build.rs), so this is only for an exact-part build.
-stm32g0b1cb = ["embassy-stm32/stm32g0b1cb", "embassy-stm32/time-driver-tim4"]
-# STM32H723ZE (Octopus V1.1 H723), thumbv7em-none-eabihf: `cargo build-h7`.
-stm32h723ze = ["embassy-stm32/stm32h723ze", "embassy-stm32/time-driver-tim3"]
-# STM32H750VB (Sovol Zero main board), thumbv7em-none-eabihf: `cargo
-# build-h750`. Same family code as the H723 (src/chip/h7.rs, `cfg(h7_part)`).
-stm32h750vb = ["embassy-stm32/stm32h750vb", "embassy-stm32/time-driver-tim3"]
+stm32g0b1rc = ["dep:embassy-stm32", "embassy-stm32/stm32g0b1rc", "embassy-stm32/single-bank", "embassy-stm32/time-driver-tim4"]
+# 128 KiB G0B1 (EBB36). The base `stm32g0b1re` also builds for it (same
+# die, build.rs; what `cargo build-fw` uses), so this is only for an
+# exact-part build.
+stm32g0b1cb = ["dep:embassy-stm32", "embassy-stm32/stm32g0b1cb", "embassy-stm32/time-driver-tim4"]
+# STM32H723ZE (Octopus V1.1 H723, Manta M8P V2.0), thumbv7em-none-eabihf.
+stm32h723ze = ["dep:embassy-stm32", "embassy-stm32/stm32h723ze", "embassy-stm32/time-driver-tim3"]
+# STM32H750VB (Sovol Zero main board), thumbv7em-none-eabihf. Same family
+# code as the H723 (src/chip/h7.rs, `cfg(h7_part)`).
+stm32h750vb = ["dep:embassy-stm32", "embassy-stm32/stm32h750vb", "embassy-stm32/time-driver-tim3"]
 # STM32F103RE (Sovol Zero toolhead, assumed an F103xE: 512 KiB / 64 KiB,
-# user decision 2026-12-08, unverified until hwtest 333), thumbv7m-none-eabi:
-# `cargo build-f1`. TIM2 and TIM3 are the device tick (cascaded 16-bit
+# user decision 2026-12-08, unverified until hwtest 333), thumbv7m-none-eabi.
+# TIM2 and TIM3 are the device tick (cascaded 16-bit
 # pair), so the time driver is on TIM4.
-stm32f103re = ["embassy-stm32/stm32f103re", "embassy-stm32/time-driver-tim4"]
+stm32f103re = ["dep:embassy-stm32", "embassy-stm32/stm32f103re", "embassy-stm32/time-driver-tim4"]
 
 # Hardware test only (docs/hardware-test-queue.md): panic in the motion
 # tick 0.1 s after a driver is enabled, to check the panic safe state.
@@ -86,7 +86,7 @@ tick-profile = []
 bench-lean = ["bench-stream"]
 # Timed step output bench variant (ksk-3kkc): `bench-stream` whose step
 # event handler keeps only the busy, entry and step counters (the true
-# cost of the handler; `KISEKI_STEP_OUTPUT=timed`). Without it the bench
+# cost of the handler; `step-output "timed"`). Without it the bench
 # handler keeps every statistic (lateness histogram, DIR writes, caps).
 bench-timed-lean = ["bench-stream"]
 # Test only: fake a failed verification of the motion tick's code copied
@@ -95,7 +95,10 @@ bench-timed-lean = ["bench-stream"]
 boot-ramtext-test = []
 
 [dependencies]
-embassy-stm32 = { version = "0.6.0", features = ["defmt", "rt", "unstable-pac"] }
+# Optional, switched on by the chip feature: without one (a bare `cargo
+# build` in fw/) the HAL is not built and the build script fails first,
+# naming `cargo build-fw`, instead of the PAC's "no chip feature" error.
+embassy-stm32 = { version = "0.6.0", optional = true, features = ["defmt", "rt", "unstable-pac"] }
 embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread", "defmt"] }
 embassy-time = { version = "0.5.1", features = ["defmt", "defmt-timestamp-uptime", "tick-hz-1_000_000"] }
 embedded-io-async = "0.7.0"

@@ -126,10 +126,6 @@ fn family_is_by_prefix_and_agrees_with_the_rows() {
         assert_eq!(ChipFamily::of_chip(t.chip), Some(t.family), "{}", t.chip);
         assert_eq!(t.feature, t.chip.to_ascii_lowercase());
     }
-    assert_eq!(ChipFamily::G0.build_command(), "cargo build --release");
-    assert_eq!(ChipFamily::H7.build_command(), "cargo build-h7");
-    assert_eq!(ChipFamily::Rp2040.build_command(), "cargo build-rp");
-    assert_eq!(ChipFamily::F1.build_command(), "cargo build-f1");
     assert_eq!(ChipFamily::F1.target(), "thumbv7m-none-eabi");
     assert_eq!(ChipFamily::F1.uid_address(), Some(0x1FFF_F7E8));
     // The Sovol Zero toolhead, assumed an F103xE (512 KiB): the standing
@@ -262,28 +258,125 @@ fn render_round_trips_in_canonical_order() {
 // ------------------------------------------------------------------ env
 
 #[test]
-fn env_fallback_maps_every_variable() {
+fn every_option_variable_is_refused_with_its_config_spelling() {
+    let read = |_: &Path| Ok("link \"usb\"\n".to_string());
     for k in OptionKey::ALL {
-        let o = BuildOptions::from_env_with(&env_of(&[(k.env_name(), "v")]), &no_file).unwrap();
-        assert_eq!(o.get(*k), Some("v"), "{k:?}");
-        assert_eq!(o.source(), &OptionsSource::Env);
-        let others = OptionKey::ALL
-            .iter()
-            .filter(|j| o.get(**j).is_some())
-            .count();
-        assert_eq!(others, 1, "{k:?} sets only itself");
+        // refused whether or not an options file is named, checked first
+        for file in [None, Some("/o/x.kdl")] {
+            let mut vars = vec![(k.env_name(), "v")];
+            if let Some(f) = file {
+                vars.push((BUILD_OPTIONS_VAR, f));
+            }
+            let e = BuildOptions::from_env_with(&env_of(&vars), &read)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains(&format!("{} is no longer read", k.env_name())),
+                "{k:?}: {e}"
+            );
+            assert!(e.contains("cargo build-fw"), "{k:?}: {e}");
+            assert!(e.contains(&k.config_spelling()), "{k:?}: {e}");
+        }
+        // empty counts as unset
+        assert!(
+            BuildOptions::from_env_with(
+                &env_of(&[(k.env_name(), ""), (BUILD_OPTIONS_VAR, "/o/x.kdl")]),
+                &read
+            )
+            .is_ok(),
+            "{k:?}"
+        );
     }
-    let none = BuildOptions::from_env_with(&env_of(&[]), &no_file).unwrap();
-    assert!(!none.has_firmware_options());
+    // every refusal at once
+    let e = BuildOptions::from_env_with(
+        &env_of(&[("KISEKI_LINK", "usb"), ("KISEKI_WATCHDOG", "off")]),
+        &no_file,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("KISEKI_LINK is no longer read"), "{e}");
+    assert!(e.contains("KISEKI_WATCHDOG is no longer read"), "{e}");
+    assert!(e.contains("firmware { watchdog #false }"), "{e}");
+    // other KISEKI_ variables are not build options
+    assert!(
+        BuildOptions::from_env_with(
+            &env_of(&[("KISEKI_VCAN", "vcan0"), (BUILD_OPTIONS_VAR, "/o/x.kdl")]),
+            &read
+        )
+        .is_ok()
+    );
 }
 
 #[test]
-fn env_empty_value_is_unset_but_board_keeps_its_raw_value() {
-    let o = BuildOptions::from_env_with(
-        &env_of(&[("KISEKI_LINK", ""), ("KISEKI_BOARD", "")]),
-        &no_file,
-    )
-    .unwrap();
+fn config_spellings_name_the_node_or_the_bench_setting() {
+    for k in OptionKey::ALL {
+        let t = k.config_spelling();
+        if k.is_bench() {
+            assert!(
+                t.contains(&format!("--set {}=", k.file_name())),
+                "{k:?}: {t}"
+            );
+            assert!(t.contains("test-build"), "{k:?}: {t}");
+        } else {
+            assert!(!t.contains("KISEKI_"), "{k:?}: {t}");
+            assert!(
+                !t.contains("the printer config derives"),
+                "{k:?} has no own text: {t}"
+            );
+        }
+    }
+    assert_eq!(
+        OptionKey::StepOutput.config_spelling(),
+        r#"--config-node 'firmware { step-output "timed" }'"#
+    );
+    assert_eq!(
+        OptionKey::HardwarePwm.config_spelling(),
+        r#"--config-node 'firmware { hardware-pwm #false }'"#
+    );
+    // the removed options keep their own text
+    assert!(
+        refuse_var("KISEKI_EDDY_PROBE")
+            .unwrap()
+            .to_string()
+            .contains("was removed")
+    );
+    assert!(refuse_var("KISEKI_VCAN").is_none());
+    assert_eq!(refused_vars().count(), OptionKey::ALL.len() + REMOVED.len());
+    // Review finding 6: no refusal sends the user to a variable that is
+    // itself refused (KISEKI_EDDY_PROBE named KISEKI_I2C_BUS).
+    for v in refused_vars() {
+        let text = refuse_var(v).unwrap().to_string();
+        for other in refused_vars().filter(|o| *o != v) {
+            assert!(
+                !text.contains(&format!("{other} "))
+                    && !text.contains(&format!("{other})"))
+                    && !text.contains(&format!("{other},")),
+                "{v}'s refusal names the refused {other}: {text}"
+            );
+        }
+    }
+    let e = refuse_var("KISEKI_EDDY_PROBE").unwrap().to_string();
+    assert!(e.contains("--config-node 'i2c-bus"), "{e}");
+}
+
+#[test]
+fn no_options_file_is_an_error_naming_the_tool() {
+    for vars in [&[][..], &[(BUILD_OPTIONS_VAR, "")][..]] {
+        let e = BuildOptions::from_env_with(&env_of(vars), &no_file)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("no build options"), "{e}");
+        assert!(e.contains("`cargo build-fw`"), "{e}");
+        assert!(
+            e.contains("a bare `cargo build` in fw/ builds nothing"),
+            "{e}"
+        );
+    }
+}
+
+#[test]
+fn empty_value_is_unset_but_board_keeps_its_raw_value() {
+    let o = parse("link \"\"\nboard \"\"\n").unwrap();
     assert_eq!(o.get(OptionKey::Link), None);
     assert_eq!(o.get(OptionKey::Board), None);
     assert_eq!(o.raw(OptionKey::Board), Some(""));
@@ -291,11 +384,12 @@ fn env_empty_value_is_unset_but_board_keeps_its_raw_value() {
 
 #[test]
 fn bench_options_do_not_count_as_firmware_options() {
-    let o = BuildOptions::from_env_with(&env_of(&[("KISEKI_TEST_PWM_OUTPUTS", "PA1")]), &no_file)
-        .unwrap();
+    let mut o = BuildOptions::empty();
+    o.set(OptionKey::TestPwmOutputs, "PA1");
     assert!(!o.has_firmware_options());
-    let o = BuildOptions::from_env_with(&env_of(&[("KISEKI_LINK", "usb")]), &no_file).unwrap();
+    o.set(OptionKey::Link, "usb");
     assert!(o.has_firmware_options());
+    assert_eq!(o.source(), &OptionsSource::Memory);
 }
 
 #[test]
@@ -307,44 +401,7 @@ fn options_file_is_read_through_the_variable() {
     let o =
         BuildOptions::from_env_with(&env_of(&[(BUILD_OPTIONS_VAR, "/o/x.kdl")]), &read).unwrap();
     assert_eq!(o.get(OptionKey::Link), Some("usb"));
-    // An empty variable is unset.
-    let o = BuildOptions::from_env_with(&env_of(&[(BUILD_OPTIONS_VAR, "")]), &no_file).unwrap();
-    assert_eq!(o.source(), &OptionsSource::Env);
-}
-
-#[test]
-fn both_sources_set_is_an_error_naming_the_variables() {
-    let read = |_: &Path| Ok(String::new());
-    let e = BuildOptions::from_env_with(
-        &env_of(&[
-            (BUILD_OPTIONS_VAR, "/o/x.kdl"),
-            ("KISEKI_LINK", "usb"),
-            ("KISEKI_WATCHDOG", "off"),
-        ]),
-        &read,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(
-        e.contains("KISEKI_LINK, KISEKI_WATCHDOG are set as well"),
-        "{e}"
-    );
-    assert!(e.contains("two sources"), "{e}");
-    let e = BuildOptions::from_env_with(
-        &env_of(&[(BUILD_OPTIONS_VAR, "/o/x.kdl"), ("KISEKI_BOARD", "b")]),
-        &read,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(e.contains("KISEKI_BOARD is set as well"), "{e}");
-    // An empty variable beside the file is not a second source.
-    assert!(
-        BuildOptions::from_env_with(
-            &env_of(&[(BUILD_OPTIONS_VAR, "/o/x.kdl"), ("KISEKI_LINK", "")]),
-            &read
-        )
-        .is_ok()
-    );
+    assert_eq!(o.source(), &OptionsSource::File("/o/x.kdl".into()));
 }
 
 #[test]
@@ -492,79 +549,25 @@ fn collect_rs(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 /// The chip table, the aliases of `fw/.cargo/config.toml` and the crates'
 /// `[features]` say the same: nothing else ties them together.
 #[test]
-fn table_agrees_with_the_fw_aliases_and_features() {
+fn table_agrees_with_the_fw_config_and_features() {
     let fw = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fw");
     let cfg = std::fs::read_to_string(fw.join(".cargo/config.toml")).unwrap();
-    // the default target of the fw workspace is the G0's
+    // the default target of the fw workspace is the G0's (rust-analyzer,
+    // the step-time bench); images get `--target` from `cargo build-fw`
     assert!(
         cfg.contains(&format!("target = \"{}\"", ChipFamily::G0.target())),
         "fw/.cargo/config.toml build.target"
     );
-    let alias = |name: &str| -> String {
-        cfg.lines()
-            .find_map(|l| {
-                let (k, v) = l.split_once('=')?;
-                (k.trim() == name).then(|| v.trim().trim_matches('"').to_string())
-            })
-            .unwrap_or_else(|| panic!("alias `{name}` missing in fw/.cargo/config.toml"))
-    };
-    // a family's build command is `cargo <alias>` (or plain `cargo build`)
-    for fam in [
-        ChipFamily::G0,
-        ChipFamily::H7,
-        ChipFamily::F1,
-        ChipFamily::Rp2040,
-    ] {
-        let cmd = fam.build_command();
-        match cmd.strip_prefix("cargo build-") {
-            None => assert_eq!(fam, ChipFamily::G0, "only the G0 is the plain build: {cmd}"),
-            Some(a) => {
-                let body = alias(&format!("build-{a}"));
-                assert!(body.contains("--release"), "{cmd}: {body}");
-                if fam != ChipFamily::G0 && fam != ChipFamily::Rp2040 {
-                    assert!(body.contains(fam.target()), "{cmd}: {body}");
-                }
-                if fam == ChipFamily::Rp2040 {
-                    assert!(body.contains(&format!("-p {}", fam.crate_name())), "{body}");
-                }
-                for t in BUILD_TARGETS.iter().filter(|t| t.family == fam) {
-                    if fam == ChipFamily::F1 {
-                        assert!(
-                            body.contains(&format!("--features {}", t.feature)),
-                            "{body}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-    // every H7 part has its own build alias naming its chip feature, and
-    // a clippy alias next to it
-    for t in BUILD_TARGETS.iter().filter(|t| t.family == ChipFamily::H7) {
-        let cmd = t.build_command();
-        let a = cmd
-            .strip_prefix("cargo build-")
-            .unwrap_or_else(|| panic!("{}: {cmd}", t.chip));
-        for kind in ["build", "clippy"] {
-            let body = alias(&format!("{kind}-{a}"));
-            assert!(body.contains("--release"), "{cmd}: {body}");
-            assert!(body.contains(ChipFamily::H7.target()), "{cmd}: {body}");
-            assert!(
-                body.contains(&format!("--features {}", t.feature)),
-                "{}: {body}",
-                t.chip
-            );
-        }
-    }
-    assert_eq!(
-        build_target("STM32H750VB").map(BuildTarget::build_command),
-        Some("cargo build-h750")
+    // no per-chip aliases and no runners: every image goes through
+    // `cargo build-fw` (user decision 2026-12-08)
+    assert!(
+        !cfg.contains("[alias]"),
+        "fw/.cargo/config.toml has aliases"
     );
-    assert_eq!(
-        build_target("STM32H723ZE").map(BuildTarget::build_command),
-        Some("cargo build-h7")
+    assert!(
+        !cfg.lines().any(|l| l.trim_start().starts_with("runner")),
+        "fw/.cargo/config.toml has a runner"
     );
-    assert!(alias("build-small").contains("--profile release-small"));
     // every chip feature of the table is a `[features]` key of its crate
     for t in BUILD_TARGETS {
         let manifest = std::fs::read_to_string(fw.join(t.crate_name()).join("Cargo.toml")).unwrap();
@@ -590,19 +593,23 @@ fn table_agrees_with_the_fw_aliases_and_features() {
             );
         }
     }
-    // the default feature of each crate is the table's first row of the crate
+    // no crate has default features (a bare build names no chip); the
+    // base feature of each crate is the table's first row of the crate
     for (krate, feat) in [
         ("kiseki-fw-stm32", "stm32g0b1re"),
         ("kiseki-fw-rp", "rp2040"),
     ] {
         let m = std::fs::read_to_string(fw.join(krate).join("Cargo.toml")).unwrap();
-        assert!(m.contains(&format!("default = [\"{feat}\"]")), "{krate}");
+        assert!(
+            !m.lines().any(|l| l.trim_start().starts_with("default =")),
+            "{krate}: default features"
+        );
         let row = BUILD_TARGETS
             .iter()
             .find(|t| t.crate_name() == krate)
             .unwrap();
         assert_eq!(row.feature, feat);
-        assert_eq!(row.crate_default_feature(), feat);
+        assert_eq!(row.crate_base_feature(), feat);
     }
     // what the documented commands build for each part
     let bf = |c: &str| build_target(c).unwrap().build_feature();
@@ -620,23 +627,22 @@ fn table_agrees_with_the_fw_aliases_and_features() {
 
 // ------------------------------------------------------------------ build hash
 
-/// The development path (variables) and the tool path (an options file)
-/// give the same hash for the same options; the order and the file's
-/// location do not matter.
+/// Options set in memory (a tool resolving them) and an options file give
+/// the same hash for the same options; the order and the file's location
+/// do not matter.
 #[test]
-fn build_hash_is_the_same_for_variables_and_a_file() {
-    let from_env = BuildOptions::from_env_with(
-        &env_of(&[
-            ("KISEKI_BOARD", "btt-skr-mini-e3-v3.0"),
-            ("KISEKI_LINK", "usb"),
-            ("KISEKI_DEVICE_ID", "abc"),
-            ("KISEKI_I2C_BUS", "EXP1.4,EXP1.5"),
-            ("KISEKI_STEP_OUTPUT", "timed"),
-            ("KISEKI_NEOPIXEL", "off"),
-        ]),
-        &no_file,
-    )
-    .unwrap();
+fn build_hash_is_the_same_in_memory_and_from_a_file() {
+    let mut from_env = BuildOptions::empty();
+    for (k, v) in [
+        (OptionKey::Board, "btt-skr-mini-e3-v3.0"),
+        (OptionKey::Link, "usb"),
+        (OptionKey::DeviceId, "abc"),
+        (OptionKey::I2cBus, "EXP1.4,EXP1.5"),
+        (OptionKey::StepOutput, "timed"),
+        (OptionKey::Neopixel, "off"),
+    ] {
+        from_env.set(k, v);
+    }
     let src = "neopixel \"off\"\nstep-output \"timed\"\ni2c-bus \"EXP1.4,EXP1.5\"\ndevice-id \"other\"\nlink \"usb\"\nboard \"x\"\n";
     let from_file = parse(src).unwrap();
     assert_eq!(from_env.shaping_text(), from_file.shaping_text());
@@ -706,11 +712,11 @@ fn device_id_spec_checks_the_prefix_and_the_suffix() {
     let e = spec(&[(DeviceId, "abcdefghijklmnop"), (DeviceIdSuffix, "chip")]).unwrap_err();
     assert!(e.contains("at most 15"), "{e}");
     let e = spec(&[(DeviceIdSuffix, "chip")]).unwrap_err();
-    assert!(e.contains("needs KISEKI_DEVICE_ID"), "{e}");
+    assert!(e.contains("needs device-id"), "{e}");
     let e = spec(&[(DeviceId, "t"), (DeviceIdSuffix, "uid")]).unwrap_err();
     assert!(e.contains("only suffix is `chip`"), "{e}");
     let e = spec(&[(DeviceId, "T")]).unwrap_err();
-    assert!(e.contains("KISEKI_DEVICE_ID=\"T\""), "{e}");
+    assert!(e.contains("device-id \"T\""), "{e}");
     // The options file takes it like any string option.
     let o = parse("device-id \"trident-ebb36\"\ndevice-id-suffix \"chip\"\n").unwrap();
     assert_eq!(o.get(DeviceIdSuffix), Some("chip"));
@@ -805,19 +811,14 @@ fn shaping_text_equates_context_free_defaults_with_unset() {
     assert_eq!(text_of(&[(Watchdog, "off")]), "watchdog \"off\"\n");
 }
 
-/// The variables and an options file with differently spelled equal values
-/// agree on the hash (the one canonicaliser behind both paths).
+/// Differently spelled equal values agree on the hash (the one
+/// canonicaliser behind every path).
 #[test]
-fn spelling_agrees_between_variables_and_file() {
-    let env = BuildOptions::from_env_with(
-        &env_of(&[
-            ("KISEKI_I2C_BUS", "EXP1.8, EXP1.6"),
-            ("KISEKI_BOOTLOADER", "katapult@8192"),
-            ("KISEKI_STEP_OUTPUT", "burst"),
-        ]),
-        &no_file,
-    )
-    .unwrap();
+fn spelling_agrees_between_memory_and_file() {
+    let mut env = BuildOptions::empty();
+    env.set(OptionKey::I2cBus, "EXP1.8, EXP1.6");
+    env.set(OptionKey::Bootloader, "katapult@8192");
+    env.set(OptionKey::StepOutput, "burst");
     let file = parse("i2c-bus \"EXP1.8,EXP1.6\"\nbootloader \"katapult@0x2000\"\n").unwrap();
     assert_eq!(env.build_hash(3), file.build_hash(3));
 }
@@ -870,10 +871,11 @@ fn removed_eddy_probe_bus_options_are_refused() {
             .to_string();
         assert!(e.contains(var) && e.contains("run time"), "{e}");
     }
-    // Set but empty is unset.
-    assert!(
-        BuildOptions::from_env_with(&env_of(&[("KISEKI_EDDY_PROBE_KHZ", "")]), &no_file).is_ok()
-    );
+    // Set but empty is unset (then only the missing file is an error).
+    let e = BuildOptions::from_env_with(&env_of(&[("KISEKI_EDDY_PROBE_KHZ", "")]), &no_file)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("no build options"), "{e}");
 }
 
 /// `eddy-probe` was replaced by the declared I2C bus (user decision
@@ -884,14 +886,16 @@ fn removed_probe_option_is_refused_with_the_bus_option() {
         .unwrap_err()
         .to_string();
     assert!(
-        e.contains("was removed") && e.contains("KISEKI_I2C_BUS"),
+        e.contains("was removed") && e.contains("`i2c-bus` node") && !e.contains("KISEKI_I2C_BUS"),
         "{e}"
     );
     let e = BuildOptions::from_env_with(&env_of(&[("KISEKI_EDDY_PROBE", "x")]), &no_file)
         .unwrap_err()
         .to_string();
     assert!(
-        e.contains("KISEKI_EDDY_PROBE") && e.contains("KISEKI_I2C_BUS"),
+        e.contains("KISEKI_EDDY_PROBE")
+            && e.contains("--config-node 'i2c-bus")
+            && !e.contains("KISEKI_I2C_BUS"),
         "{e}"
     );
 }
@@ -911,8 +915,8 @@ fn renamed_pwm_options_are_refused_with_the_new_name() {
         assert!(e.contains("was removed") && e.contains(new), "{e}");
     }
     for (var, new) in [
-        ("KISEKI_FAN_PWM", "KISEKI_HARDWARE_PWM"),
-        ("KISEKI_TEST_FANS", "KISEKI_TEST_PWM_OUTPUTS"),
+        ("KISEKI_FAN_PWM", "firmware { hardware-pwm #false }"),
+        ("KISEKI_TEST_FANS", "--set test-pwm-outputs="),
     ] {
         let e = BuildOptions::from_env_with(&env_of(&[(var, "x")]), &no_file)
             .unwrap_err()
@@ -986,30 +990,31 @@ fn the_resolved_log_enters_the_build_hash() {
 }
 
 /// The build scripts' DEFMT_LOG check: off needs `off`, on any level but
-/// `off`; the error names the command that fits.
+/// `off`; the error names the value that fits and `cargo build-fw`.
 #[test]
-fn check_log_wants_defmt_log_to_fit_and_names_the_command() {
+fn check_log_wants_defmt_log_to_fit_and_names_the_tool() {
     let o = BuildOptions::empty();
-    let cmd = "cargo build-small";
-    assert_eq!(o.check_log("b", 128, cmd, Some("off")), Ok(false));
-    assert_eq!(o.check_log("b", 512, cmd, Some("info")), Ok(true));
-    assert_eq!(o.check_log("b", 512, cmd, Some("debug")), Ok(true));
-    let e = o.check_log("b", 128, cmd, Some("info")).unwrap_err();
+    assert_eq!(o.check_log("b", 128, Some("off")), Ok(false));
+    assert_eq!(o.check_log("b", 512, Some("info")), Ok(true));
+    assert_eq!(o.check_log("b", 512, Some("debug")), Ok(true));
+    let e = o.check_log("b", 128, Some("info")).unwrap_err();
     assert!(
         e.contains("logging is off")
             && e.contains("default for a 128 KiB writable window")
-            && e.contains("DEFMT_LOG=off KISEKI_BOARD=b cargo build-small"),
+            && e.contains("must be `off`")
+            && e.contains("cargo build-fw"),
         "{e}"
     );
-    assert!(o.check_log("b", 512, cmd, Some("off")).is_err());
-    assert!(o.check_log("b", 512, cmd, None).is_err());
+    assert!(o.check_log("b", 512, Some("off")).is_err());
+    assert!(o.check_log("b", 512, None).is_err());
     let mut on = BuildOptions::empty();
     on.set(OptionKey::Log, "on");
-    let e = on.check_log("b", 128, cmd, Some("off")).unwrap_err();
+    let e = on.check_log("b", 128, Some("off")).unwrap_err();
     assert!(
-        e.contains("KISEKI_LOG=on") && e.contains("DEFMT_LOG=info KISEKI_BOARD=b KISEKI_LOG=on"),
+        e.contains("log \"on\"") && e.contains("must be `info`"),
         "{e}"
     );
+    assert!(!e.contains("KISEKI_"), "{e}");
 }
 
 /// The bench terms of `image_build_hash` (moved from `kiseki-fw-support`
@@ -1163,13 +1168,10 @@ fn socket_modules_in_build_hash() {
         Some("M1=nope,M2")
     );
     assert_eq!(canonical_value(SocketModules, " , "), None);
-    // Read from the options file and from the variable alike.
+    // Read from the options file and set in memory alike.
     let f = parse("socket-modules \"M1=tmc2209\"\n").unwrap();
     assert_eq!(f.get(SocketModules), Some("M1=tmc2209"));
-    let e = BuildOptions::from_env_with(
-        &env_of(&[("KISEKI_SOCKET_MODULES", "M1=tmc2209")]),
-        &no_file,
-    )
-    .unwrap();
+    let mut e = BuildOptions::empty();
+    e.set(SocketModules, "M1=tmc2209");
     assert_eq!(e.build_hash(7), f.build_hash(7));
 }

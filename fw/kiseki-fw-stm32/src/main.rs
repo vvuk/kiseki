@@ -7,7 +7,7 @@
 //! Brings up the clocks from the board file, a free-running device tick on
 //! TIM2, the board's steppers and exposed output pins, the motion interrupt
 //! (SysTick, `motion.rs`) and the board's link chosen at build time
-//! (`KISEKI_LINK`): USB as a CDC-ACM serial device carrying the Kiseki
+//! (`link`): USB as a CDC-ACM serial device carrying the Kiseki
 //! stream framing (`usb_link.rs`), or CAN, the FDCAN in classic mode or
 //! the F1's bxCAN carrying the Kiseki CAN framing and discovery
 //! (`can_link.rs`); only the
@@ -122,7 +122,7 @@ async fn main(_spawner: Spawner) {
     // Power outputs and driver enables inactive first, before anything
     // that can hang (hal.rs); then the watchdog (LSI, independent of the
     // clocks being set up next), so a hang in init resets too.
-    // Bench boot-stage marker (KISEKI_BOOT_MARKER; nothing otherwise):
+    // Bench boot-stage marker (`boot-marker`; nothing otherwise):
     // high at the first statement, low once the outputs are safe, high
     // after embassy init, low after the power outputs are held, high
     // after the PWM timers are set up (fw/README.md "Boot-stage marker").
@@ -281,7 +281,7 @@ async fn main(_spawner: Spawner) {
         if watchdog {
             "IWDG 500 ms"
         } else {
-            "off (KISEKI_WATCHDOG=off)"
+            "off (watchdog \"off\")"
         }
     );
     #[cfg(feature = "bench-stream")]
@@ -332,9 +332,9 @@ async fn main(_spawner: Spawner) {
         "device id {} ({})",
         device_id.as_str(),
         if board::DEVICE_ID_CHIP_SUFFIX {
-            "KISEKI_DEVICE_ID + chip suffix"
+            "`device-id` + chip suffix"
         } else if board::DEVICE_ID_OVERRIDE.is_some() {
-            "KISEKI_DEVICE_ID"
+            "`device-id`"
         } else {
             "from the UID"
         }
@@ -580,7 +580,7 @@ async fn main(_spawner: Spawner) {
     #[cfg(not(eddy_probe_bus))]
     let eddy_probe_task = async {};
     // Accelerometer sampling (accel.rs), when the build has one
-    // (`KISEKI_ACCELEROMETER`).
+    // (`accelerometer`).
     #[cfg(accelerometer)]
     let eddy_probe_task = join(eddy_probe_task, accel::run(board::accel_parts!(p)));
 

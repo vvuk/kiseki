@@ -667,7 +667,7 @@ fn no_watchdog_refuses_bring_up_with_heaters_and_recover_rearms() {
     let msg = e.to_string();
     println!("no watchdog: {msg}");
     assert!(
-        msg.contains("KISEKI_WATCHDOG=off") && msg.contains("watchdog #false"),
+        msg.contains("watchdog #false") && !msg.contains("KISEKI_"),
         "{msg}"
     );
     // The build-time override: refused unless the device node accepts it,

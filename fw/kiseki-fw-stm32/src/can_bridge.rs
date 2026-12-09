@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The USB-to-CAN bridge (`docs/can-bridge-proposal.md`, slice 2; build
-//! option `KISEKI_CAN_BRIDGE`, `cfg(can_bridge)`, STM32H7: the H723 and
+//! option `can-bridge`, `cfg(can_bridge)`, STM32H7: the H723 and
 //! the H750): the board's CAN link (FDCAN1) as a gs_usb interface (interface 0, bulk IN
 //! 0x81 / OUT 0x02) beside the CDC-ACM link, so Linux's `gs_usb` driver
 //! sees a CAN adapter. The protocol state is `kiseki_fw_support::gs_usb`

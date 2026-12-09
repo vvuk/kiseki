@@ -6,7 +6,9 @@
 //! arguments, the board file and the chip table (no cargo is run here).
 
 use crate::args::Args;
-use kiseki_board::build_options::{BUILD_OPTIONS_VAR, BuildOptions, OptionKey, defmt_log};
+use kiseki_board::build_options::{
+    BUILD_OPTIONS_VAR, BuildOptions, OptionKey, defmt_log, refuse_var, refused_vars,
+};
 use kiseki_board::build_target::{BuildTarget, build_target};
 use kiseki_board::{Board, DeviceChoices, FILE_SUFFIX};
 use std::path::{Path, PathBuf};
@@ -135,27 +137,42 @@ pub struct Where {
     pub target_dir: Option<PathBuf>,
 }
 
-/// A `KISEKI_*` variable in the caller's environment is an error: the options
-/// of a tool build come from its flags only (one source), and a variable would
-/// otherwise reach cargo as a second one. Empty values count as unset, as in
-/// the build scripts.
+/// Whether a variable is one the firmware build reads or refuses: the
+/// options file's ([`BUILD_OPTIONS_VAR`]) and every former option variable
+/// (`kiseki_board::build_options::refused_vars`). Other `KISEKI_*`
+/// variables (`KISEKI_VCAN`, `KISEKI_REMOTE_HOST`) are not build options.
+pub fn is_build_var(k: &str) -> bool {
+    k == BUILD_OPTIONS_VAR || refused_vars().any(|v| v == k)
+}
+
+/// A build variable ([`is_build_var`]) set in the caller's environment is an
+/// error: the options of a tool build come from its config and flags only
+/// (one source), and `cargo build-fw` sets `KISEKI_BUILD_OPTIONS` itself. An
+/// option variable is refused with its config spelling (`refuse_var`).
+/// Empty values count as unset, as in the build scripts.
 pub fn check_env(vars: impl IntoIterator<Item = (String, String)>) -> Result<(), String> {
     let mut set: Vec<String> = vars
         .into_iter()
-        .filter(|(k, v)| k.starts_with("KISEKI_") && !v.is_empty())
+        .filter(|(k, v)| is_build_var(k) && !v.is_empty())
         .map(|(k, _)| k)
         .collect();
     if set.is_empty() {
         return Ok(());
     }
     set.sort();
-    Err(format!(
-        "{} {} set in the environment; `cargo build-fw` takes its options from its flags only \
-         (and sets {BUILD_OPTIONS_VAR} itself). Unset {}, or build by hand in fw/ with the variables",
+    let mut msg = format!(
+        "{} {} set in the environment; `cargo build-fw` takes its options from the config and \
+         its flags only (and sets {BUILD_OPTIONS_VAR} itself). Unset {}",
         set.join(", "),
         if set.len() == 1 { "is" } else { "are" },
         if set.len() == 1 { "it" } else { "them" },
-    ))
+    );
+    for k in &set {
+        if let Some(d) = refuse_var(k) {
+            msg.push_str(&format!("\n{d}"));
+        }
+    }
+    Err(msg)
 }
 
 /// Whether a variable shapes the build (flags, wrapper, profile, target,
@@ -185,15 +202,15 @@ pub fn shapes_build(k: &str) -> bool {
         || k.starts_with("CARGO_HOST_")
 }
 
-/// The environment variables to remove from cargo's: every `KISEKI_*`, the
-/// build-shaping ones (`shapes_build`) and the ones the outer `cargo run`
+/// The environment variables to remove from cargo's: the build variables
+/// ([`is_build_var`]), the build-shaping ones (`shapes_build`) and the ones the outer `cargo run`
 /// sets for this tool, which would otherwise leak into the build scripts of
 /// the inner cargo.
 pub fn env_to_remove(vars: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut v: Vec<String> = vars
         .into_iter()
         .filter(|k| {
-            k.starts_with("KISEKI_")
+            is_build_var(k)
                 || shapes_build(k)
                 || k.starts_with("CARGO_PKG_")
                 || k.starts_with("CARGO_BIN_EXE_")
@@ -395,16 +412,11 @@ pub fn assemble(
         .join("kiseki-build")
         .join(format!("options-{:016x}.kdl", fnv64(&options_text)));
 
-    // The crate's default chip feature is built with the default features
-    // (the commands of fw/README.md do; see `build_feature`), any other
-    // chip feature without them, as the aliases do.
+    // The firmware crates have no default features: the chip feature is
+    // always passed (`build_feature`: the crate's base feature when the
+    // part fits it, so one die builds one image).
     let chip_feature = target.build_feature();
-    let is_default = chip_feature == target.crate_default_feature();
-    let mut features = if is_default {
-        Vec::new()
-    } else {
-        vec![chip_feature.to_string()]
-    };
+    let mut features = vec![chip_feature.to_string()];
     for f in &args.features {
         if f != chip_feature && !features.contains(f) {
             features.push(f.clone());
@@ -422,13 +434,8 @@ pub fn assemble(
     .iter()
     .map(|s| s.to_string())
     .collect();
-    if !is_default {
-        cargo_args.push("--no-default-features".into());
-    }
-    if !features.is_empty() {
-        cargo_args.push("--features".into());
-        cargo_args.push(features.join(","));
-    }
+    cargo_args.push("--features".into());
+    cargo_args.push(features.join(","));
     // `opt-level` (a bench option) is the cargo profile's level: the build
     // script checks the two agree, so the tool sets the profile's through
     // cargo's own `--config`, not through the caller's environment.

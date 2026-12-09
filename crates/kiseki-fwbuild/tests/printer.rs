@@ -681,7 +681,11 @@ fn bench_options_work_in_printer_mode() {
     )
     .unwrap();
     assert!(text(&p).contains("step-mirror \"PB5,PB8,PB9\""));
-    assert!(p.cargo_args.join(" ").ends_with("--features bench-stream"));
+    assert!(
+        p.cargo_args
+            .join(" ")
+            .ends_with("--features stm32g0b1re,bench-stream")
+    );
     assert!(
         p.sources
             .iter()

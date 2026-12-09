@@ -15,7 +15,7 @@
 //! | 3 | [`SPARE`]: reserved (a future interrupt executor for link work) |
 //!
 //!
-//! **Timed step output** (`KISEKI_STEP_OUTPUT=timed`, G0 only; bean
+//! **Timed step output** (`step-output "timed"`, G0 only; bean
 //! ksk-3kkc, `docs/step-timing-proposal.md` section 3(a), user decision
 //! 2026-11-29): the step event interrupt (TIM2 compare) takes level 0
 //! and the motion tick moves to level 1 ([`Scheme::timed`]):

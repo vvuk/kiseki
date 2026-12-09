@@ -1,10 +1,10 @@
 # Kiseki device firmware
 
-> **The way to build firmware is `cargo build-fw`** ("The build tool" below, run from the top directory; `docs/firmware-build-proposal.md`, all five slices built). The `KISEKI_*` variables and aliases described in the rest of this file are the development path: building by hand in `fw/` gives the same image (measured byte-identical), and the firmware checks (`scripts/check-fw.sh`) keep those direct builds. Parts: slice 1 (the options and the chip table behind `build.rs`, "Build options file" below), slice 2 (the tool `cargo build-fw` for a board, "The build tool" below) and slice 3 (building one device of a printer config, "From a printer config" below).
+> **Firmware is built with `cargo build-fw`** ("The build tool" below, run from the top directory; `docs/firmware-build-proposal.md`, `docs/fw-test-configs-proposal.md`). The per-option `KISEKI_*` variables, the default board and the `fw/` aliases are gone (user decision 2026-12-08): a bare `cargo build` in `fw/` fails at once, and a set option variable is refused naming its config node. Every checked image is a test config in `fw/test-configs/` (`scripts/check-fw.sh`). Measurements below that name the old variables record how an image was built then.
 
 A separate Cargo workspace (its own `Cargo.toml`, `Cargo.lock`, `target/` and
-`.cargo/config.toml` with `target = "thumbv6m-none-eabi"` and one build
-alias per further chip family), so the host
+`.cargo/config.toml` with `target = "thumbv6m-none-eabi"` for rust-analyzer
+and the step-time bench; images are built with `cargo build-fw`), so the host
 workspace at the repository root and its `cargo test --workspace` are not
 affected.
 
@@ -13,23 +13,23 @@ affected.
 ```
 fw/
   Cargo.toml             workspace + size-tuned release profile
-  .cargo/config.toml     target thumbv6m-none-eabi (G0), probe-rs runners, build-h7/clippy-h7/run-h7 and build-f1/clippy-f1/run-f1 aliases, DEFMT_LOG
+  .cargo/config.toml     target thumbv6m-none-eabi (G0; rust-analyzer, step-time bench), rustc wrapper, DEFMT_LOG; no aliases or runners
   kiseki-fw-stm32/       the STM32 firmware crate, several chip families (Embassy HAL)
     build.rs             board file -> chip family, memory.x + board.rs (constants, pin tables)
     src/chip/            the chip boundary: mod.rs (what each family provides), g0.rs (STM32G0B1), h7.rs (STM32H723, STM32H750), f1.rs (STM32F103)
     src/main.rs          init order, pins, link choice, task wiring
     src/motion.rs        execution contexts: MotionCtx owned by SysTick (no lock), LinkCtx in thread mode
     src/outbox.rs        outgoing datagram channel shared by every link
-    src/usb_link.rs      CDC-ACM + stream framing <-> kiseki-fw-core LinkCtx (KISEKI_LINK=usb)
-    src/can_link.rs      CAN framing/discovery via kiseki-fw-core CanPort (KISEKI_LINK=can); the controller in can_link/fdcan.rs (G0, classic) or can_link/bxcan.rs (F103)
+    src/usb_link.rs      CDC-ACM + stream framing <-> kiseki-fw-core LinkCtx (link "usb")
+    src/can_link.rs      CAN framing/discovery via kiseki-fw-core CanPort (link "can"); the controller in can_link/fdcan.rs (G0, classic) or can_link/bxcan.rs (F103)
     src/entropy.rs       per-boot CAN twin-check nonce (ADC noise, LSI jitter)
     src/hal.rs           fw-core traits in two halves: BoardHal (motion interrupt), BoardLink (thread mode)
     src/driver_bus.rs    TMC2209 UART (USART4 + resistor on the SKR; USART2 half duplex on PA15 on the EBB36), outside the link lock
     src/boot.rs          reboot into Katapult (1200-baud touch, kiseki/bootloader/enter)
     src/adc.rs           thermistor sampling task (ADC1), latest values for fw-core
-    src/ldc1612.rs       LDC1612 driver seam: fw-support's shared task (ldc1612_task) with the fw-core hand-off (KISEKI_I2C_BUS)
+    src/ldc1612.rs       LDC1612 driver seam: fw-support's shared task (ldc1612_task) with the fw-core hand-off (i2c-bus)
     src/i2c_bus.rs       the build's I2C bus as the task's BusPort: async driver at the build's clock, GPIO bus clear
-    src/accel.rs         accelerometer seam: fw-support's shared task (accel_task) for the board's chip (ADXL345 or LIS2DW12) with the fw-core hand-off (KISEKI_ACCELEROMETER)
+    src/accel.rs         accelerometer seam: fw-support's shared task (accel_task) for the board's chip (ADXL345 or LIS2DW12) with the fw-core hand-off (accelerometer)
     src/spi_open.rs      a declared SPI bus nothing drives: opened, never used
     src/spi_bus.rs       the accelerometer's SPI bus as the task's SpiDevice: async SPI master (DMA), chip select as a GPIO
     src/status.rs        supervisor: IWDG feed, status LED patterns, reset cause, delayed reboot
@@ -56,7 +56,7 @@ Host tests, run from `fw/` (the workspace default target is thumbv6m, so the hos
 
 One crate for every **STM32 chip family** (`kiseki-fw-stm32`; another vendor
 would get its own crate, e.g. `kiseki-fw-rp2040`), not per board: boards
-differ in data, and the data comes from the board file (`KISEKI_BOARD`)
+differ in data, and the data comes from the board file (`board`)
 through `kiseki-board` in `build.rs`. `build.rs` maps the board's `mcu` to a
 family (`kiseki_fw_support::chip::Family`: G0 = STM32G0B1, H7 = STM32H723
 and STM32H750, told apart by `cfg(h7_part)`, F1 = STM32F103)
@@ -65,19 +65,18 @@ and sets `cfg(chip_family = "g0" | "h7" | "f1")`; everything chip-specific is in
 tree, GPIO clocks and blocks for the safe-pins-first sequence, IWDG, reset
 cause, USB driver, thermistor ADC, post-init checks), the rest is shared.
 The Rust target and the chip Cargo feature must be chosen before `build.rs`
-runs, so each family has **one build command** (below): the G0 is the
-default `cargo build --release`, the H7 is the alias `cargo build-h7`
-(`.cargo/config.toml`: `--target thumbv7em-none-eabihf --no-default-features
---features stm32h723ze`; the H750 has its own alias `cargo build-h750`,
-`--features stm32h750vb`), the F1 the alias `cargo build-f1` (`--release
---target thumbv7m-none-eabi --no-default-features --features
-stm32f103re`; "Sovol Zero toolhead (STM32F103)" below). `build.rs` checks target and feature against the
-board file and, if they do not fit, fails naming the command that does.
-G0 chip features: `stm32g0b1re` (default, builds every STM32G0B1 package:
+runs, so `cargo build-fw` picks them from the board's `mcu`
+(`kiseki_board::build_target`): G0 `thumbv6m-none-eabi` with `stm32g0b1re`,
+H7 `thumbv7em-none-eabihf` with `stm32h723ze` or `stm32h750vb`, F1
+`thumbv7m-none-eabi` with `stm32f103re` ("Sovol Zero toolhead (STM32F103)"
+below). `build.rs` checks target and feature against the board file and, if
+they do not fit, fails naming `cargo build-fw`.
+G0 chip features: `stm32g0b1re` (the base feature, builds every STM32G0B1 package:
 one die; memory.x takes the flash size from the board file; a cargo warning
 names the exact feature), `stm32g0b1rc`, `stm32g0b1cb`. Adding a family
-(F4 next): `kiseki_fw_support::chip` (family, target, RAM, ports), a
-feature and an alias, and `src/chip/f4.rs` with the same items.
+(F4 next): `kiseki_fw_support::chip` (family, target, RAM, ports), a row
+of `kiseki_board::build_target`, a feature, a test config, and
+`src/chip/f4.rs` with the same items.
 HAL-independent logic stays in `crates/kiseki-fw-core`.
 
 ## Status
@@ -109,13 +108,13 @@ in the hwtest beans (`beans list -S hwtest`).
   reboots into Katapult in a `katapult` build (see "Flash with Katapult").
 * USB ids: VID 0x1209 / PID 0x0001, the pid.codes **test** id, a placeholder
   for private testing only (bean blt-pq1s). An image with a CAN bridge
-  (`KISEKI_CAN_BRIDGE`, see "CAN bridge") presents 1d50:606f, which
+  (`can-bridge`, see "CAN bridge") presents 1d50:606f, which
   the kernel's `gs_usb` table lists, with gs_usb at interface 0, so its tty
   is `-if01` instead of `-if00` (`docs/can-bridge-proposal.md`). The host
   identifies Kiseki boards by the strings below, never by VID:PID.
   Manufacturer "Kiseki", product "Kiseki device", serial number = the
   device id (`docs/protocol.md` "Device id"; a printer config's
-  `link "usb" id="..."`). `KISEKI_CAN_BRIDGE` builds on the H723 and
+  `link "usb" id="..."`). `can-bridge` builds on the H723 and
   the H750 (the G0, the F1 and the RP2040 refuse it).
 * Thermal (`docs/thermal.md`): every board `thermistor` is converted on
   ADC1 once per millisecond by a thread-mode task (`adc.rs`, 12 bit,
@@ -129,8 +128,8 @@ in the hwtest beans (`beans list -S hwtest`).
   Heater i / PWM output i / ADC channel i = board order (at most 4 each).
   `power_cutoff` (stuck MOSFET) drives nothing yet (bean ksk-jlm3).
   **No watchdog, no heating**: without the IWDG (an image built with
-  `KISEKI_WATCHDOG=off`) fw-core
-  refuses every heater configuration; `KISEKI_HEAT_WITHOUT_WATCHDOG=1`
+  `watchdog "off"`) fw-core
+  refuses every heater configuration; `heat-without-watchdog "1"`
   overrides (build warning; the printer config must also say
   `heat-without-watchdog #true`). Independent of the IWDG the supervisor
   forces heater/PWM output/driver pins safe after 100 ms without motion ticks,
@@ -260,7 +259,7 @@ in the hwtest beans (`beans list -S hwtest`).
   25 is known too high for several motors together, hardware test #73);
   H723 20 / 19 / 17 / 16 for 1 / 2 / 3 / 4 ports (Octopus: 16 = 320 000
   steps/s per motor; upper-end estimates until hardware test 118).
-  `KISEKI_UNUSED_MOTORS=MOTOR7,...` makes named steppers inert slots:
+  `unused-motors "MOTOR7,..."` makes named steppers inert slots:
   every motor keeps its board-file index, an unused one has ENABLE held
   inactive and STEP/DIR untouched, the device reports it in
   `Capabilities::unavailable_motors`, fw-core refuses every request to it
@@ -269,9 +268,9 @@ in the hwtest beans (`beans list -S hwtest`).
   (user decision 2026-12-08; not in board mode). With every motor unused
   the image has no step path: `tick-in-ram` then places only SysTick and
   the segment functions, the image carries `__kiseki_no_motors` for
-  `check-tick-code.sh`, and `KISEKI_STEP_OUTPUT=timed` is refused.
+  `check-tick-code.sh`, and `step-output "timed"` is refused.
 * Driver table (`docs/driver-table-proposal.md`, slice 1):
-  `KISEKI_SOCKET_MODULES=M1=tmc2209,M3=tmc5160,M5=tmc2209@1` names the
+  `socket-modules "M1=tmc2209,M3=tmc5160,M5=tmc2209@1"` names the
   register-bus modules in the board's sockets (board motor order, address
   0 left out; `cargo build-fw` derives it from the steppers' `driver`
   lines). build.rs resolves the board's soldered drivers and these modules
@@ -282,7 +281,7 @@ in the hwtest beans (`beans list -S hwtest`).
   rendered as `board::DRIVER` and `board::DRIVER_ROUTE`. It refuses a
   module on a motor that is no socket, on a socket without a line, on an
   unused motor, a `tmc5160` module whose socket's bus is not the image's
-  `KISEKI_SPI_BUS`, and modules out of board order. The firmware does not
+  `spi-bus`, and modules out of board order. The firmware does not
   read the table yet (slice 2): the driver tasks below and
   `kiseki/driver/attach` still work as before.
 * ENABLE: every driver starts released (pins inactive from init); only
@@ -307,7 +306,7 @@ in the hwtest beans (`beans list -S hwtest`).
 * **Hazard:** enabled drivers stay energised until `motor disable`; closing
   the host or a new USB session does not release them (bean blt-pqc3).
 * Pins (`kiseki/pin/toggle`): only spare header pins named at build time
-  with `KISEKI_SPARE_PINS=IO.1,EXP1.3` (header signal pins not used
+  with `spare-pins "IO.1,EXP1.3"` (header signal pins not used
   on-board; not covered by the board hash), in that order from index 0. **A
   default image has no pins** (`pins: 0`, `pin_schedule_depth: 0`;
   `kiseki/pin/toggle` is compiled out and answered as an unknown key,
@@ -346,9 +345,9 @@ in the hwtest beans (`beans list -S hwtest`).
   after 0.5 s and could not flash; recovery: power
   cycle, then enter Katapult before Kiseki starts (bootloader button, or
   one reset press inside Katapult's double-reset window after power-on),
-  flash a `KISEKI_WATCHDOG=off` image; a double press without the power
+  flash a `watchdog "off"` image; a double press without the power
   cycle does not help; SWD as the last resort (`docs/katapult-interface.md`,
-  hardware test #45). `KISEKI_WATCHDOG=off` (`firmware { watchdog #false }`)
+  hardware test #45). `watchdog "off"` (`firmware { watchdog #false }`)
   opts out for bench work, with a build warning. Started by
   register writes before `embassy_stm32::init`, so a hang during init (e.g.
   a dead HSE: embassy waits for it without a timeout) resets too. Timeout
@@ -389,9 +388,9 @@ in the hwtest beans (`beans list -S hwtest`).
   | frozen (on or off, not changing) | hang; the watchdog resets ~0.5 s later |
   | off | rebooting into the bootloader |
 
-  On a board without `led`, `KISEKI_STATUS_PIN` names the pin; it also
+  On a board without `led`, `status-pin` names the pin; it also
   overrides a board `led` (EBB36: the LED is on SWDIO PA13, so a build
-  with `KISEKI_STATUS_PIN=PB9` keeps SWD and RTT usable). With a CAN link
+  with `status-pin "PB9"` keeps SWD and RTT usable). With a CAN link
   "host connected" means: a node id is assigned and the host spoke within
   the host-loss timeout.
   Every 10 s the log reports the longest and the typical
@@ -402,116 +401,120 @@ in the hwtest beans (`beans list -S hwtest`).
 
 ## Build
 
+Every image is built with `cargo build-fw`, from the repository root (user
+decision 2026-12-08; "The build tool" below, `docs/user/04-building-firmware.md`):
+
 ```sh
-cd fw
-cargo build --release                                  # SKR Mini E3 V3.0, STM32G0B1RE
-KISEKI_BOARD=configs/boards/other.board.kdl cargo build --release   # another board (path from repo root)
-DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small         # EBB36 CAN V1.2 toolhead, CAN link, 1 Mbit/s
-DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small   # EBB36 on its USB-C port (bench)
-DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_CAN_BITRATE=500000 cargo build-small
-KISEKI_LOG=on KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small         # EBB36 with logging (debug image, "Logging on or off")
-KISEKI_BOARD=path/to/skr-rc.board.kdl cargo build --release --no-default-features --features stm32g0b1rc
-                                                       # a board file whose mcu is "STM32G0B1RC"
-KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7      # Octopus V1.1 H723 (STM32H723ZE), USB
-KISEKI_BOARD=btt-manta-m8p-v2.0 cargo build-h7         # Manta M8P V2.0 (STM32H723ZE), USB
-KISEKI_BOARD=sovol-zero-main cargo build-h750          # Sovol Zero main board (STM32H750VB), USB
-KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7   # the same, also the host's CAN adapter ("CAN bridge")
-KISEKI_BOARD=sovol-zero-main KISEKI_CAN_BRIDGE=can cargo build-h750   # Sovol Zero main board, also the host's CAN adapter
-KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E cargo build-f1   # Sovol Zero toolhead (STM32F103, assumed xE), CAN; build check only (no led known, extruder unused until ksk-hyb4)
+cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main   # the image for a printer config's device
+cargo build-fw btt-skr-mini-e3-v3.0 --board                              # a board on its own (board mode)
+cargo build-fw configs/boards/other.board.kdl --board                    # another board file (path from where you are)
+cargo build-fw btt-ebb36-v1.2 --board                                    # EBB36 CAN V1.2 toolhead, CAN link, 1 Mbit/s, logging off
+cargo build-fw btt-ebb36-v1.2 --board --config-node 'link "usb"'         # EBB36 on its USB-C port (bench)
+cargo build-fw btt-ebb36-v1.2 --board --config-node 'link "can" interface="can0" bitrate=500000'
+cargo build-fw btt-ebb36-v1.2 --board --config-node 'firmware { log #true; }'   # EBB36 with logging (debug image, "Logging on or off")
+cargo build-fw btt-octopus-v1.1-h723 --board                             # Octopus V1.1 H723 (STM32H723ZE), USB
+cargo build-fw btt-manta-m8p-v2.0 --board                                # Manta M8P V2.0 (STM32H723ZE), USB
+cargo build-fw sovol-zero-main --board                                   # Sovol Zero main board (STM32H750VB), USB
+cargo build-fw btt-manta-m8p-v2.0 --board --config-node 'bridge "can" interface="can0"'   # also the host's CAN adapter ("CAN bridge")
+cargo build-fw fw/test-configs/zero-toolhead-spi2.kdl                    # a test config (below)
+cargo build-fw fw/test-configs/skr-timed.kdl --print                     # resolve and print, build nothing
 ```
 
-ELF: `target/thumbv6m-none-eabi/release/kiseki-fw-stm32` (G0),
-`target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32` (G0, 128 KiB
-boards: `cargo build-small`, see "Size"),
-`target/thumbv7em-none-eabihf/release/kiseki-fw-stm32` (H7),
-`target/thumbv7m-none-eabi/release/kiseki-fw-stm32` (F1).
+The tool picks the crate, the target, the chip feature (a board file whose
+`mcu` is `STM32G0B1RC` builds with `stm32g0b1rc`), the cargo profile
+(`release-small` for 128 KiB boards, see "Size") and `DEFMT_LOG` itself;
+`--print` names them and the ELF:
+`fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32` (G0),
+`fw/target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32` (G0, 128 KiB
+boards), `fw/target/thumbv7em-none-eabihf/release/kiseki-fw-stm32` (H7),
+`fw/target/thumbv7m-none-eabi/release/kiseki-fw-stm32` (F1),
+`fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp` (RP2040; `--out DIR`
+also writes the UF2). `--out DIR` copies the image.
 
 Targets: `rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf thumbv7m-none-eabi`.
 
-**Every image** (what a CI run builds; each command once, from `fw/`):
+A bare `cargo build` in `fw/` fails at once ("no build options: firmware
+images are built with `cargo build-fw`"): there is no default board, the
+firmware crates have no default features and `fw/.cargo/config.toml` has no
+per-chip aliases or runners. It keeps `[build] target`, the rustc wrapper and
+`[env] DEFMT_LOG` for rust-analyzer and `fw/step-time-bench`.
+
+**Every image** (what a CI run builds): the test configs in
+`fw/test-configs/` (the normal set) and `fw/test-configs/full/` (every
+variation), each a `test-build` header (board or printer config and device,
+`clippy`, `tick-code`, `features`, `set`) and the config nodes of one image.
+`cargo build-fw <file> --print` shows the checks it asks for (`test:`) and
+the equivalent command (`same as:`).
 
 ```sh
-cargo build --release                                              # SKR Mini E3 V3.0, USB (no I2C or SPI bus)
-KISEKI_I2C_BUS=EXP1.4,EXP1.5 cargo build --release                   # SKR with the eddy probe bus
-KISEKI_I2C_BUS=EXP1.8,EXP1.6 cargo build --release                   # the user's Ender 3 (100 kHz, internal pull-ups set at run time)
-DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small                      # EBB36, CAN
-DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small      # EBB36, USB
-DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_I2C_BUS=I2C.3,I2C.4 cargo build-small   # EBB36, CAN, eddy probe
-DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=ADXL345 cargo build-small    # EBB36, CAN, on-board ADXL345
-KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7                  # Octopus H723, USB
-KISEKI_BOARD=btt-manta-m8p-v2.0 cargo build-h7                     # Manta M8P V2.0, USB (thermistors on ADC1)
-KISEKI_BOARD=sovol-zero-main cargo build-h750                      # Sovol Zero main board (STM32H750), USB
-KISEKI_BOARD=sovol-zero-main KISEKI_SPI_BUS=DRV-SPI cargo build-h750   # the same with X/Y on the bit-banged SPI beside the Z line
-KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7   # Manta with the CAN bridge
-KISEKI_BOARD=sovol-zero-main KISEKI_CAN_BRIDGE=can cargo build-h750    # Sovol Zero main board with the CAN bridge
-KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E cargo build-f1   # Sovol Zero toolhead, CAN (STM32F103)
-KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E KISEKI_SPI_BUS=SPI2 cargo build-f1   # the same with its hardware SPI2 opened (ksk-nadl)
-KISEKI_BOARD=fw/test-configs/boards/stm32f103-usb-check.board.kdl KISEKI_STATUS_PIN=PC13 cargo build-f1   # STM32F103 USB link (fixture board, never flash)
-cargo clippy --release && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
-  && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
-  && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo clippy-h7 \
-  && KISEKI_BOARD=sovol-zero-main cargo clippy-h750 \
-  && KISEKI_BOARD=sovol-zero-main KISEKI_SPI_BUS=DRV-SPI cargo clippy-h750 \
-  && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo clippy-h7 \
-  && KISEKI_BOARD=sovol-zero-main KISEKI_CAN_BRIDGE=can cargo clippy-h750 \
-  && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E cargo clippy-f1   # one clippy per family and profile (H7: per thermistor ADC and part, and the bridge)
-cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu
+scripts/check-fw.sh                       # the normal set: one image per chip family and feature, clippy, the tick-code guard, fw-support tests
+scripts/check-fw.sh full                  # also every variation
+scripts/check-fw.sh skr-timed eddy-usb    # only these test configs
+scripts/check-fw.sh --out /tmp/images     # keep the images
 ```
 
 Device-instance choices (a firmware image is built for one device instance;
-see "Choosing a link" in `docs/board-definition.md`) are environment variables
-read by `build.rs`:
+see "Choosing a link" in `docs/board-definition.md`) are config nodes on the
+device (a printer config, `--config-node` in board mode, or a test config's
+body); `cargo build-fw` writes them to the options file `build.rs` reads:
 
-| variable | default | meaning |
-|---|---|---|
-| `KISEKI_BOARD` | `configs/boards/btt-skr-mini-e3-v3.0.board.kdl` | board id (`btt-ebb36-v1.2` = `configs/boards/btt-ebb36-v1.2.board.kdl`) or board file path (relative to the repo root) |
-| `KISEKI_LINK` | first `link` in the board file | link to build: `usb` or `can` (one link per image; `uart` links fail the build) |
-| `KISEKI_BOOTLOADER` | board file | `none` or `<kind>@<offset>`, e.g. `sd-card@0x2000`, `katapult@0x2000` |
-| `KISEKI_FLASH_KIB` | board file | total flash in KiB |
-| `KISEKI_CAN_BITRATE` | `1000000` | CAN bit rate for CAN links (10000..=1000000); must be hit exactly from the crystal with 8..25 quanta per bit (8 MHz: 1000000, 800000, 500000, 250000, 125000, ...; others fail the build); must match `ip link set <if> type can bitrate ...` and the printer config's `link "can" bitrate=` |
-| `KISEKI_DEVICE_ID` | derived from the MCU UID (12 base-32 characters) | device id: USB serial number and identify; 1 to 20 of `a-z 0-9 -` (checked); for boards whose UID is unusable or for readable names |
-| `KISEKI_DEVICE_ID_SUFFIX` | none | `chip`: `KISEKI_DEVICE_ID` is a prefix (at most 15 characters) and the id is `<prefix>-xxxx`, `xxxx` the first 4 hex digits of the chip's Katapult CAN UUID (`-none` on a chip without a usable unique id: none, or all 0x00 / all 0xFF bytes, as an RP2040 whose flash unique id cannot be read): one image for identical boards (printer config `id-suffix="chip"`, `docs/config.md`) |
-| `KISEKI_STATUS_PIN` | board's first `led` | status LED pin instead of the board's `led` (or for a board without one); must not be a pin used on-board (checked like spare pins) |
-| `KISEKI_SPARE_PINS` | none | comma-separated header pins (`IO.1,EXP1.3`) exposed as toggle pins 0, 1, ... (the only host pins) |
-| `KISEKI_WATCHDOG` | `on` (every bootloader) | `on`/`off`: independent watchdog (see Status); `off` is for bench work and does not heat |
-| `KISEKI_LOG` | `off` at 128 KiB flash or less after the bootloader offset, `on` above (the resolved value enters the build hash when unset) | `on`/`off`: defmt logging over RTT; `DEFMT_LOG` must match (`off`, or a level for `on`; the build fails naming the command otherwise). See "Logging on or off" |
+| option | config node | default | meaning |
+|---|---|---|---|
+| `board` | the device's board; `<board-id> --board`; `test-build board=` | none (required) | board id (`btt-ebb36-v1.2` = `configs/boards/btt-ebb36-v1.2.board.kdl`) or board file path |
+| `link` | `link "usb"` | first `link` in the board file | link to build: `usb` or `can` (one link per image; `uart` links fail the build) |
+| `bootloader` | `bootloader "none"`, `bootloader "katapult" offset=0x2000` | board file | `none` or `<kind>@<offset>`, e.g. `sd-card@0x2000`, `katapult@0x2000` |
+| `flash-kib` | `flash-kib 256` | board file | total flash in KiB (an RC part: `flash-kib 256`) |
+| `can-bitrate` | `link "can" ... bitrate=500000` | `1000000` | CAN bit rate for CAN links (10000..=1000000); must be hit exactly from the crystal with 8..25 quanta per bit (8 MHz: 1000000, 800000, 500000, 250000, 125000, ...; others fail the build); must match `ip link set <if> type can bitrate ...` |
+| `device-id` | `link "usb" id="eddy"` | derived from the MCU UID (12 base-32 characters) | device id: USB serial number and identify; 1 to 20 of `a-z 0-9 -` (checked); for boards whose UID is unusable or for readable names |
+| `device-id-suffix` | `link ... id="tool-0000" id-suffix="chip"` | none | `chip`: `device-id` is a prefix (at most 15 characters) and the id is `<prefix>-xxxx`, `xxxx` the first 4 hex digits of the chip's Katapult CAN UUID (`-none` on a chip without a usable unique id: none, or all 0x00 / all 0xFF bytes, as an RP2040 whose flash unique id cannot be read): one image for identical boards (`docs/config.md`) |
+| `status-pin` | `firmware { status-pin "PB9" }` | board's first `led` | status LED pin instead of the board's `led` (or for a board without one); must not be a pin used on-board (checked like spare pins) |
+| `spare-pins` | `firmware { spare-pins "IO.1" "EXP1.3" }` | none | header pins exposed as toggle pins 0, 1, ... (the only host pins) |
+| `watchdog` | `firmware { watchdog #false }` | `on` (every bootloader) | independent watchdog (see Status); `off` is for bench work and does not heat |
+| `log` | `firmware { log #true }` | `off` at 128 KiB flash or less after the bootloader offset, `on` above (always stated, so it is in the build hash) | defmt logging over RTT; the tool sets `DEFMT_LOG` to match. See "Logging on or off" |
 
-For an RC part: `KISEKI_FLASH_KIB=256 cargo build --release`.
+The other options (`i2c-bus`, `spi-bus`, `accelerometer`, `can-bridge`,
+`step-output`, `tick-in-ram`, `unused-motors`, `socket-modules`,
+`hardware-pwm`, `neopixel`, `heat-without-watchdog`) are described in their
+sections below, and the bench options (`test-pwm-outputs`, `test-neopixel`,
+`boot-marker`, `step-mirror`, `burst-limit`, `allow-placeholder`,
+`opt-level`, `size-budget-pct`) are `--set name=value` (or `set "name"
+"value"` in a test config).
 
 ### Build options file (`KISEKI_BUILD_OPTIONS`)
 
 Both `build.rs` files read every option through `kiseki_board::build_options::BuildOptions`
-(`crates/kiseki-board/src/build_options.rs`), from one of two sources:
+(`crates/kiseki-board/src/build_options.rs`) from one source, the options
+file `KISEKI_BUILD_OPTIONS` names (`cargo build-fw` writes it under
+`fw/target/kiseki-build/` and sets the variable; a relative path is resolved
+against `fw/`): KDL, one node per option, one string or integer argument:
 
-* the `KISEKI_*` variables above (the development path, unchanged), or
-* `KISEKI_BUILD_OPTIONS=<absolute path>` naming an options file: KDL, one
-  node per option, the node name the variable's name in lower case with `-`
-  (`KISEKI_I2C_BUS` is `i2c-bus`), one string or integer
-  argument. The values are the strings the variables carry:
+```kdl
+board "btt-ebb36-v1.2"
+i2c-bus "I2C.3,I2C.4"
+flash-kib 128
+```
 
-  ```kdl
-  board "btt-ebb36-v1.2"
-  eddy-probe "I2C.3,I2C.4"
-  flash-kib 128
-  ```
+The first thing both build scripts do is read it: no file (a bare `cargo
+build`) is an error naming `cargo build-fw`, and so is any former per-option
+variable (`link`, `step-output`, ...) set and non-empty, with
+the config node that says the same (user decision 2026-12-08; `cargo
+build-fw` refuses them in its own environment too). Other `KISEKI_*`
+variables (`KISEKI_VCAN`, `KISEKI_REMOTE_HOST`) are not build options. The
+file is strict (unknown option with a did-you-mean, duplicate, missing or
+extra argument, with line and column). The build reruns when the file or any
+of those variables changes. A bare integer is accepted only for the numeric
+options (`flash-kib`, `can-bitrate`, `heat-without-watchdog`, `burst-limit`,
+`allow-placeholder`, `size-budget-pct`); every other option takes a quoted
+string (`device-id "0123456789ab"`), and a bare number there is an error that
+says so. Before the variables were removed (slice 4 of
+`docs/fw-test-configs-proposal.md`), the images from the file and from the
+variables were measured byte-identical for the default SKR, the SKR with
+the probe options, the SKR timed bench image, EBB36 (CAN, USB, probe), the
+Octopus H723 and the RP2040. `cargo build-fw --options-file PATH` writes a
+file without building (`fw/rust-analyzer.options.kdl`, below).
 
-Setting `KISEKI_BUILD_OPTIONS` and any option variable (non-empty) in one
-build is an error that names the variables. The file is strict (unknown
-option with a did-you-mean, duplicate, missing or extra argument, with line
-and column). The build reruns when the file or any variable changes. A bare
-integer is accepted only for the numeric options (`flash-kib`, `can-bitrate`,
-`heat-without-watchdog`, `burst-limit`, `allow-placeholder`,
-`size-budget-pct`); every other option takes a quoted string
-(`device-id "0123456789ab"`), and a bare number there is an error that says
-so. Measured: the images from the file and from the variables are
-byte-identical for the default SKR, the SKR with the probe options, the
-SKR timed bench image, EBB36 (CAN, USB, probe), the Octopus H723 and the
-RP2040 (the tool table below; one checkout path, `fw/target`). `cargo
-build-fw` writes the file; by hand it is written like the example.
-
-A new `KISEKI_*` name in a build script or firmware source must be a row of
-`OptionKey` (test `every_kiseki_variable_in_the_firmware_build_is_in_the_table`
-in `kiseki-board`), or it would bypass the both-sources rule and the rerun lines.
+A new option is a row of `OptionKey` with its config spelling
+(`OptionKey::config_spelling`), so its former-style variable is refused too.
 
 ### Editor (rust-analyzer)
 
@@ -563,7 +566,8 @@ hash it expects with). A printer config's bring-up accepts only the hash
 `--features watchdog-test|panic-test|bench-stream|tick-profile` images and
 every image built with one of those bench options are refused by a config. To run a config against such an image on purpose, use
 `kiseki-printer --config ... --allow-firmware-mismatch` (a WARNING with both hashes). `cargo build-fw <config> --board-dir DIR` / `--include-dir DIR` add search
-directories for boards and includes as `kiseki-printer` does. A direct `fw/` build matches a config only when its set
+directories for boards and includes as `kiseki-printer` does. An image
+built in board mode or from a test config matches a config only when its
 options (and no extra features) equal the config's derived ones.
 
 **From a printer config** (slice 3): `cargo build-fw configs/printers/<x>.kdl --device <name>`
@@ -576,8 +580,9 @@ only when the probe is on this device, the LED driver only when a `neopixel` is 
 option. The tool reads only the devices, the eddy probe bus and the `neopixel` nodes of the
 config, so a config with PLACEHOLDERs elsewhere builds. The board-dependent checks of the
 `firmware` node run with this crate's own `kiseki_fw_support::tables` functions. Measured
-byte-identical to the direct builds with the equivalent variables (same checkout path and
-target directory; table in `docs/firmware-build-proposal.md`, "Slice 3 as built"). The
+byte-identical (when the direct `fw/` builds still existed) to the direct builds with the
+equivalent variables (same checkout path and target directory; table in
+`docs/firmware-build-proposal.md`, "Slice 3 as built"). The
 EBB36 CAN image of `trident-manta-ebb36.kdl` `tool` (baked id, logging off) is 88 648
 bytes of flash (text 88 480 + data 168; 72.1 % of its 120 KiB window; 2026-12-05).
 
@@ -603,7 +608,10 @@ chip feature and profile from `kiseki_board::build_target`, writes the options
 file `<target dir>/kiseki-build/options-<hash of the text>.kdl` (only when
 the text changed, so an unchanged build is not rebuilt; the path is the
 cargo target directory: `fw/target`, or `CARGO_TARGET_DIR`), and runs cargo in
-`fw/` with `KISEKI_BUILD_OPTIONS` set and every `KISEKI_*` and the
+`fw/` with `KISEKI_BUILD_OPTIONS` set and the build variables
+(`KISEKI_BUILD_OPTIONS` and every former option variable, which the build
+script would refuse; other `KISEKI_*` variables such as `KISEKI_VCAN` are
+passed) and the
 `CARGO_MANIFEST_DIR`, `CARGO_PKG_*`, `CARGO_PRIMARY_PACKAGE`,
 `CARGO_BIN_NAME`, `CARGO_CRATE_NAME` variables of the outer `cargo run`
 removed from cargo's environment, and so is every variable that shapes the
@@ -613,7 +621,7 @@ build: `RUSTFLAGS`, `CARGO_ENCODED_*`, `RUSTC`, `RUSTC_WRAPPER`,
 `CARGO_INCREMENTAL` (the tool says so in one line when it removed any), so
 the image does not depend on the caller's environment: `fw/.cargo/config.toml`
 is the one source of flags. Settings in a user `~/.cargo/config.toml`
-(`build.rustflags`, ...) still apply, as to a direct build. The target
+(`build.rustflags`, ...) still apply, as to any cargo build. The target
 directory is asked of cargo (`cargo metadata`), so `CARGO_TARGET_DIR` and a
 `build.target-dir` are honoured and the printed ELF path is right. Options
 files of other option sets stay in `<target dir>/kiseki-build/` (tiny, harmless,
@@ -621,9 +629,9 @@ removed by `cargo clean`). Do not run two `cargo build-fw` of the same
 crate and profile at the same time (the EBB36 CAN and USB builds, say): cargo
 serialises the compile, but the ELF is copied (`--out`) after cargo returns and
 the other build may have replaced it by then; build them one after the other.
-A non-empty `KISEKI_*` variable in the tool's
-own environment is an error (naming it): the tool takes its options from its
-config only. It prints the ELF path (and, for the RP2040, writes
+A non-empty former option variable (`KISEKI_LINK`, ...) or
+`KISEKI_BUILD_OPTIONS` in the tool's own environment is an error (naming it
+and its config node): the tool takes its options from its config only. It prints the ELF path (and, for the RP2040, writes
 `kiseki-fw-rp.uf2` next to it with `kiseki-uf2`'s library). The firmware
 options come from config nodes (`--config-node 'link "usb" id="eddy"'`,
 `--config-node 'firmware { watchdog #false }'`; the table in
@@ -634,28 +642,29 @@ bench options, `--features F,..` for cargo features (bench-stream, ...),
 not be empty or another flag; `--features` may not name a chip feature (the
 chip comes from the board's mcu).
 
-The tool builds what the plain commands above build: the crate's default
-chip feature with the default features whenever it fits the part (the EBB36's
-STM32G0B1CB builds the default `stm32g0b1re`, as `cargo build-small`
-does), `--no-default-features --features stm32h723ze` for the H723.
+The tool always passes the chip feature (the firmware crates have no
+default features since slice 4): the crate's base feature whenever it fits
+the part (the EBB36's STM32G0B1CB builds with `stm32g0b1re`, one die), the
+part's own otherwise (`stm32h723ze`). Turning the old default features off
+changed the crate's symbol hash once, so the ELF changed: its debug
+sections, and the flash image too (the same code and section sizes, but
+two small functions placed in the other order and the calls to them with
+them: 1930 bytes of the Trident toolhead image differ, measured in the
+review of ksk-kxs9). The build hash did not change (`extra_features` never
+counted `default` or a chip feature), so a hardware result taken on an
+image from before is on the same code, not on the same bytes.
 
-Measured (slice 2, before ksk-npum): each image built by `cargo build-fw`
-and by the direct command from `fw/` (a clean environment, the same
-checkout path, the same `fw/target`), whole ELF compared with `cmp`. Since
-ksk-npum the tool always writes `log` into the build options, so a plain
-direct command no longer has the tool's build hash: a direct build matches
-the tool only with every variable `cargo build-fw ... --print` shows
-(`KISEKI_LOG` and `DEFMT_LOG` among them). Since the ksk-b7tb fix round
-a direct build hashes its resolved `log` (on or off by default), so
-`KISEKI_LOG` need not be given for the default. Only the EBB36 CAN and
-H723 rows were re-measured; the other rows are the slice 2 result.
-
-The table is history (slice 2, and 2026-12-05 for the re-measured rows),
-with the commands of then. `--eddy-probe*`, `--link` and
-`KISEKI_EDDY_PROBE` are refused now. Since 2026-12-08 (ksk-kery) the I2C
-bus is `KISEKI_I2C_BUS`, and the RP2040 row no longer holds: a bare
-`cargo build-rp` has no bus, while `btt-eddy-usb --board` declares
-`LDC-I2C`.
+History, from before the development path was removed (slice 4 of
+`docs/fw-test-configs-proposal.md`, user decision 2026-12-08): each image
+was built by `cargo build-fw` and by the direct command from `fw/` with the
+`KISEKI_*` variables (a clean environment, the same checkout path, the same
+`fw/target`), whole ELF compared with `cmp`. Since ksk-npum the tool always
+wrote `log` into the build options, so a plain direct command matched the
+tool only with every variable `--print` showed. Only the EBB36 CAN and H723
+rows were re-measured (2026-12-05); the other rows are the slice 2 result.
+The table keeps the commands of then; none of them runs now (the variables
+are refused, the aliases are gone, `--eddy-probe*` and `--link` are
+refused).
 
 | image | direct command | tool | result |
 |---|---|---|---|
@@ -669,23 +678,24 @@ bus is `KISEKI_I2C_BUS`, and the RP2040 row no longer holds: a bare
 | Octopus H723 | `KISEKI_NEOPIXEL=off KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7` | `btt-octopus-v1.1-h723 --board` | identical (flash image, hash `0x787251e7a27b26de`, measured 2026-12-05); without `KISEKI_NEOPIXEL=off` the bytes are the same but the hash differs (board mode states `neopixel "off"`) |
 | RP2040 (BTT Eddy USB) | `cargo build-rp` | `btt-eddy-usb --board` | identical; the UF2 equals `kiseki-uf2`'s |
 
-Two measured pitfalls, now handled: building the default chip feature with
-`--no-default-features --features stm32g0b1re` gives the same flash content but a different crate symbol
-hash, so a different ELF (debug sections); and the exact-part feature
-`stm32g0b1cb` for the EBB36 changes the code (1865 bytes of the flash image
-differ, same size), so the tool does not use it. An exact-part build is by
-hand: `DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small --no-default-features --features stm32g0b1cb`.
+Two measured pitfalls of that time: building the default chip feature with
+`--no-default-features --features stm32g0b1re` gave the same flash content
+but a different crate symbol hash, so a different ELF (debug sections); and
+the exact-part feature `stm32g0b1cb` for the EBB36 changes the code (1865
+bytes of the flash image differ, same size), so the tool does not use it.
 Byte identity was measured at one checkout path with an in-tree target
 directory (ksk-1v7v).
 
 The chip -> crate, target, chip feature and profile table is
-`kiseki_board::build_target` (the same data the aliases above encode);
+`kiseki_board::build_target`;
 `build.rs` takes its family, target and chip features from it.
 
-Exactly one chip feature must be enabled. With none, or with two, the build
-stops inside `stm32-metapac`'s build script (a panic, not our message): that
-script runs before ours, so `build.rs` cannot report it first. Our `build.rs`
-reports a chip feature that disagrees with the board file's `mcu`.
+Exactly one chip feature must be enabled; `cargo build-fw` passes it. The
+HAL (`embassy-stm32`, `embassy-rp`) is an optional dependency that the chip
+feature switches on, so with none (a bare `cargo build`) the HAL is not
+built and our `build.rs` stops first, naming `cargo build-fw`. With two, the
+build stops inside `stm32-metapac`'s build script. Our `build.rs` reports a
+chip feature that disagrees with the board file's `mcu`.
 
 The `stm32g0b1rc` feature also enables embassy-stm32's `single-bank`: the
 256 KiB G0B1 supports single- and dual-bank flash and embassy-stm32 requires a
@@ -694,7 +704,7 @@ same. The 512 KiB RE is dual-bank only and needs no such feature.
 
 The bootloader offset must be a multiple of 2 KiB (the G0 flash page; see
 `kiseki_board::APP_ALIGN`) and below the flash size; both are checked by
-`kiseki-board` for the board file and for the `KISEKI_*` overrides.
+`kiseki-board` for the board file and for the config's `bootloader` node.
 
 The ELF is `fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32`. Size:
 
@@ -706,15 +716,14 @@ arm-none-eabi-size target/thumbv6m-none-eabi/release/kiseki-fw-stm32
 `docs/decisions.md`). Boards with more than 128 KiB of flash build the
 `release` profile: `opt-level = 2` (speed) everywhere, fat LTO, 1 codegen
 unit. Boards with 128 KiB or less (EBB36: STM32G0B1CB, 120 KiB after
-Katapult) build `release-small` (`cargo build-small`, `clippy-small`,
-`run-small`): the firmware crate and every dependency at `s`,
+Katapult) build `release-small` (`cargo build-fw` picks the profile): the firmware crate and every dependency at `s`,
 `kiseki-motion-eval` at 2. `build.rs` reads the level Cargo built with
-(`OPT_LEVEL`) and fails with the right command when it does not fit the
+(`OPT_LEVEL`) and fails naming `cargo build-fw` when it does not fit the
 board's `flash-kib`; the build prints `optimisation level ...` and the
-boot log names it (`opt-level s`). For an experiment `KISEKI_OPT_LEVEL`
-(`2`, `s`, `z`) names the level expected instead; set the profile's
-level to match, e.g.
-`KISEKI_OPT_LEVEL=z CARGO_PROFILE_RELEASE_SMALL_OPT_LEVEL=z cargo build-small`.
+boot log names it (`opt-level s`). For an experiment `--set opt-level=V`
+(`2`, `s`, `z`) names the level expected instead, and the tool sets the
+profile's level to match (cargo `--config`), e.g.
+`cargo build-fw btt-ebb36-v1.2 --board --set opt-level=z`.
 
 Why only the evaluator keeps level 2: under fat LTO a per-package level
 holds only for non-generic code (`validate`/`end_state` are byte for byte
@@ -747,7 +756,7 @@ generated `size_budget.x`, `build.rs` `SIZE_BUDGET_PCT`), on every board
 the EBB36 included (user decision 2026-12-05, which replaced the EBB36's
 90 % of 2026-12-01: its images build without logging by default). An image
 built with logging asked for on a board that does not log by default
-(`KISEKI_LOG=on` at 128 KiB or less after the bootloader offset: a debug
+(`log "on"` at 128 KiB or less after the bootloader offset: a debug
 image) is not held to the
 budget, only to the FLASH region (PROPOSED in ksk-npum, not a user
 decision yet). Debt exceptions, each with a bean that removes it: EBB36 with the eddy probe: budget off since 2026-11-29 (114 560 bytes, 93.2 %,
@@ -758,7 +767,7 @@ that image is held to the EBB36's 95 % like the others (it is at about
 85 % with logging off). The Sovol Zero toolhead (STM32F103, assumed an
 F103xE with 512 KiB) builds at the standing level 2 and is held to the
 standard 85 % ("Sovol Zero toolhead (STM32F103)" below).
-`KISEKI_SIZE_BUDGET_PCT=<1..100>` overrides the budget for an experiment.
+`--set size-budget-pct=<1..100>` overrides the budget for an experiment.
 
 **Panic locations do not carry the checkout path** (the image still differs
 between two checkout directories through crate symbol hashes, which move
@@ -795,8 +804,9 @@ EBB36 then logging):
 | Octopus H723 | 141 124 | not measured | 137 504 | 393 216 | 35.0 % (on); 137 520 (34.97 %) for `--board` and 136 952 (34.8 %) for the Trident main image after the ksk-b7tb fix round; after ksk-exc3 (socket lines timed by DMA, 2026-12-06): 139 812 (35.6 %) for `--board`, 140 988 (35.9 %) for the Manta M8P V2.0 `--board`, 140 672 (35.8 %) for the Trident main image (review fix round) |
 
 **EBB36 margin with the eddy probe, and the accelerometer (2026-12-06,
-ksk-qrcv fix round 1).** `DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2
-KISEKI_I2C_BUS=I2C.3,I2C.4 cargo build-small`, `arm-none-eabi-size`
+ksk-qrcv fix round 1).** `cargo build-fw btt-ebb36-v1.2 --board
+--config-node 'i2c-bus "b" scl="main:I2C.3" sda="main:I2C.4"'` (built
+then with the equivalent variables), `arm-none-eabi-size`
 (text / data / bss, bytes; the budget is 104 448 bytes of text + data):
 
 | image | before ksk-qrcv | ksk-qrcv as reviewed | after its fix round 1 |
@@ -827,11 +837,11 @@ text + data):
 | image | profile | text / data / bss | flash used | app region | used |
 |---|---|---|---|---|---|
 | SKR Mini E3 V3.0 (default, probe on I2C1) | `release` | 138 332 / 16 328 / 21 872 | 154 660 | 504 KiB | 30 % |
-| SKR, `KISEKI_I2C_BUS=EXP1.4,EXP1.5` | `release` | 138 296 / 16 328 / 21 872 | 154 624 | 504 KiB | 30 % |
+| SKR, `i2c-bus "EXP1.4,EXP1.5"` | `release` | 138 296 / 16 328 / 21 872 | 154 624 | 504 KiB | 30 % |
 | EBB36 CAN | `release-small` | 95 996 / 272 / 18 560 | 96 268 | 120 KiB | 78 % |
-| EBB36 CAN, `KISEKI_I2C_BUS=I2C.3,I2C.4` | `release-small` | 107 356 / 272 / 19 104 | 107 628 | 120 KiB | 88 % |
+| EBB36 CAN, `i2c-bus "I2C.3,I2C.4"` | `release-small` | 107 356 / 272 / 19 104 | 107 628 | 120 KiB | 88 % |
 | EBB36 USB | `release-small` | 94 300 / 184 / 17 464 | 94 484 | 120 KiB | 77 % |
-| EBB36 USB, `KISEKI_I2C_BUS=I2C.3,I2C.4` | `release-small` | 105 840 / 184 / 18 008 | 106 024 | 120 KiB | 86 % |
+| EBB36 USB, `i2c-bus "I2C.3,I2C.4"` | `release-small` | 105 840 / 184 / 18 008 | 106 024 | 120 KiB | 86 % |
 | Octopus H723 | `release` | 131 292 / 29 780 / 34 944 | 161 072 | 384 KiB | 41 % |
 
 Before (2026-11-28, all at level 2): SKR 157 732, EBB36 CAN 119 580
@@ -911,21 +921,21 @@ overrun guard (pending SysTick is not a criterion).
 (`kiseki_board::build_options::SMALL_FLASH_KIB` against `Mcu::window_kib`;
 the EBB36) build without defmt logging by default; the others log at `info`
 as before. The printer config's `firmware { log #true }` (or
-`KISEKI_LOG=on` by hand) turns logging on for a debug session with a
-probe; `log #false` / `KISEKI_LOG=off` turns it off on a large board. The
-option enters the build hash (a direct build hashes the resolved value
-when `KISEKI_LOG` is unset) and `cargo build-fw` always states it, so a
+`log "on"` by hand) turns logging on for a debug session with a
+probe; `log #false` / `log "off"` turns it off on a large board. The
+option enters the build hash (the build script hashes the resolved value
+when `log` is unset) and `cargo build-fw` always states it, so a
 logging image never passes as the default one. defmt reads `DEFMT_LOG` in
 every crate when its macros expand, and a build script cannot set it for
 the dependencies: `cargo build-fw` sets `DEFMT_LOG` itself (`off` or
-`info`), `fw/.cargo/config.toml` sets `info` for direct builds (a
+`info`), `fw/.cargo/config.toml` sets `info` as the default (a
 variable in the environment wins), and both build scripts fail when it
 does not fit (`off` needs `DEFMT_LOG=off`; `on` any level but `off`:
 `debug`, `trace` or a per-crate filter give other images under the same
 build hash as the tool's `info` one, a known property of logging-on
 (debug and bench) builds),
 naming the command that fits:
-`DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small`. With
+`cargo build-fw btt-ebb36-v1.2 --board`. With
 logging off (`cfg(log)` unset) `src/logger.rs` is not compiled (no RTT
 control block, ring, drop report or global logger), nor the 10 s
 statistics lines; every log line's write is compiled out (defmt still
@@ -939,7 +949,7 @@ checks, priority check, tick overrun guard, watchdog, host-loss watch,
 segment validation, CAN twin check); only their log lines go. The panic
 locations' file paths drop out too (the handler no longer reads them; no
 path is left in `.rodata`, checked with `strings`). The status LED is the only local sign of a fault then. A
-debug rebuild with logging on uses SWD: move `KISEKI_STATUS_PIN` off PA13
+debug rebuild with logging on uses SWD: move `status-pin` off PA13
 on the EBB36 (hardware test 265).
 
 **Logging (ksk-z0tu).** The firmware has its own defmt global logger
@@ -998,10 +1008,10 @@ feature (hardware test only) floods the log to show the drop report.
 
 Earlier figures (opt-level `"s"`): eddy probe driver (2026-11-27, `llvm-size`): SKR default (probe on I2C1)
 text 93032, data 12032, bss 17244 (was 81340 / 12032 / 16720 before the
-driver; `KISEKI_I2C_BUS=EXP1.4,EXP1.5` 92952 / 12032 / 17244, `off` 81436 /
+driver; `i2c-bus "EXP1.4,EXP1.5"` 92952 / 12032 / 17244, `off` 81436 /
 12032 / 16728); EBB36 CAN 82552 / 4040 / 9668 (was 82420 / 4040 / 9660),
 EBB36 USB 80636 / 3952 / 8556 (was 80484 / 3952 / 8548), EBB36 CAN with
-`KISEKI_I2C_BUS=I2C.3,I2C.4` 93616 / 4040 / 10180. The driver costs about
+`i2c-bus "I2C.3,I2C.4"` 93616 / 4040 / 10180. The driver costs about
 11.6 KiB flash and 0.5 KiB RAM.
 Thermal (heaters, PWM outputs, ADC) with the motion queue depth 64
 (2026-11-27, `motion` on thermal `main`): text 77572, data 11832, bss 16456
@@ -1022,7 +1032,7 @@ bss 4352.
 The flash region in the generated `memory.x` is `0x0800_0000 + bootloader
 offset` with length `flash-kib * 1024 - offset`. For the SKR Mini E3 V3.0 that
 is `0x0800_2000`, length `0x7e000`. **If the chip on your board is an
-STM32G0B1RCT6 (256 KiB)**, build with `KISEKI_FLASH_KIB=256`, or change
+STM32G0B1RCT6 (256 KiB)**, build with `flash-kib "256"`, or change
 `flash-kib 256` in the board file (and, to be exact, `mcu "STM32G0B1RC"` plus
 `--no-default-features --features stm32g0b1rc`; that combination is verified to
 build). The RE and RC differ only
@@ -1037,7 +1047,7 @@ software PWM (100 Hz, edges on the thermal chore's grid). Heaters are always
 software. Design, safety paths and the per-board pin table: `docs/thermal.md`
 "PWM outputs: hardware timer or software".
 
-* Build options: `KISEKI_HARDWARE_PWM=on` (default) or `off` (every PWM
+* Build options: `hardware-pwm "on"` (default) or `off` (every PWM
   output on software PWM; printer config `firmware { hardware-pwm #false }`). A `bench-stream` image
   never sets a timer up (no PWM output pin is written there). The build fails
   with a message naming the `pwm-output` when the
@@ -1069,10 +1079,10 @@ software. Design, safety paths and the per-board pin table: `docs/thermal.md`
   compare = period, above ARR).
 * Not run on hardware: hwtest 174 and 175.
 
-### Bench test PWM outputs (`KISEKI_TEST_PWM_OUTPUTS`)
+### Bench test PWM outputs (`test-pwm-outputs`)
 
 For measuring without switching a real board output:
-`KISEKI_TEST_PWM_OUTPUTS=<pin>[:TIMx_CHy[:hz]],...` (one to four, free MCU pins)
+`--set test-pwm-outputs=<pin>[:TIMx_CHy[:hz]],...` (one to four, free MCU pins)
 makes those pins this image's PWM outputs 0, 1, ... (active high; hardware
 PWM on the named channel, software PWM without one) and keeps the board's own
 PWM outputs held inactive and unswitchable. Not with `bench-stream` (it drops
@@ -1082,11 +1092,11 @@ entropy) and TIM4_CH3 (AF9); PB5 only TIM3_CH2 (free since ksk-8syf, but the bui
 
 ```sh
 # hardware PWM on PB9 (TIM17_CH1, 100 Hz) as output 0, software PWM on PB8 as output 1
-KISEKI_TEST_PWM_OUTPUTS=PB9:TIM17_CH1,PB8 cargo build --release
+cargo build-fw btt-skr-mini-e3-v3.0 --board --set test-pwm-outputs=PB9:TIM17_CH1,PB8
 # the same at 25 kHz
-KISEKI_TEST_PWM_OUTPUTS=PB9:TIM17_CH1:25000,PB8 cargo build --release
+cargo build-fw btt-skr-mini-e3-v3.0 --board --set test-pwm-outputs=PB9:TIM17_CH1:25000,PB8
 # a general-purpose timer instead (TIM3_CH2 on PB5; TIM4 is the time driver)
-KISEKI_TEST_PWM_OUTPUTS=PB5:TIM3_CH2,PB8 cargo build --release
+cargo build-fw btt-skr-mini-e3-v3.0 --board --set test-pwm-outputs=PB5:TIM3_CH2,PB8
 ```
 
 Set a duty from the host without any printer config (no heater, no motor):
@@ -1097,7 +1107,7 @@ image (a printer config's bring-up refuses it) and from the others. The
 test pins must be free: on-board use, motor pins, the driver bus
 (TMC UART) and the build's other pins are refused.
 
-### Addressable LEDs (`KISEKI_NEOPIXEL`, `KISEKI_TEST_NEOPIXEL`)
+### Addressable LEDs (`neopixel`, `test-neopixel`)
 
 The board file's `neopixel "<name>" pin= timer="TIMx_CHy[N]"` is the
 chain's data line: the timer makes one bit per period and DMA1 channel 3
@@ -1110,21 +1120,23 @@ uses itself (G0: TIM2, TIM4, TIM16) and not a hardware-PWM output's timer;
 the pin/channel/AF is checked against the chip table like a `pwm-output`'s
 `pwm=`. Further `neopixel` pins of the board rest low.
 
-* `KISEKI_NEOPIXEL=board` (default on boards above 128 KiB flash: the
-  SKR) or `off` (default on 128 KiB boards: the EBB36, whose image with
-  the chain is above the 85 % size budget: 104 156 bytes without it,
-  +4.6 KiB with it; `KISEKI_SIZE_BUDGET_PCT` for an experiment).
+* The driver is built only when the config declares a `neopixel` on the
+  device (`neopixel "led" output="main:Neopixel1" { count 1; }`;
+  `cargo build-fw` then writes the option `neopixel` as the board's chain,
+  otherwise `off`). On the EBB36 the image with the chain is above the 85 %
+  size budget (104 156 bytes without it, +4.6 KiB with it; `--set
+  size-budget-pct=N` for an experiment).
   `off` leaves the LED code out of fw-core's request handling (the
   device answers `kiseki/led/info` with "unknown key").
 * H723: no driver yet (bean ksk-zp13). The Octopus's `neopixel` names
   no timer function, so PB0 is not touched (a reset input into the
   board's buffer) and the build says nothing.
 * The LED state (2 x 256 bytes) and the waveform live only in an image
-  with the driver: an image without it (`off`, the EBB36 default, or a
+  with the driver: an image without it (no `neopixel` declared, or a
   family without the driver) has none of the LED RAM or code (EBB36:
   103 884 + 272 bytes, 4 bytes less than before the branch).
 
-**Bench test chain** (`KISEKI_TEST_NEOPIXEL=<pin>:TIMx_CHy[N]`): the
+**Bench test chain** (`--set test-neopixel=<pin>:TIMx_CHy[N]`): the
 chain's data line moves to a free pin the analyser reaches, the board's
 own neopixel pin rests low. On the SKR's EXP1: PB9 = TIM17_CH1 (AF2,
 DS13560 Rev 6 Tables 15/16, p. 58-59; `TIM17_UP` is DMAMUX request 49,
@@ -1133,18 +1145,18 @@ only TIM3, which the driver cannot use. The spec enters the device build
 hash like test PWM outputs (a printer config's bring-up refuses the image).
 
 ```sh
-KISEKI_TEST_NEOPIXEL=PB9:TIM17_CH1 cargo build --release
+cargo build-fw btt-skr-mini-e3-v3.0 --board --set test-neopixel=PB9:TIM17_CH1
 kiseki-device --serial /dev/ttyACM0 led info
 kiseki-device --serial /dev/ttyACM0 led ff0000 00ff00 0000ff        # raw bytes in wire order
 kiseki-device --serial /dev/ttyACM0 led 00ff00 --repeat 50 --every 5
 # motion tick with continuous frames (bench image, hardware test #183)
-KISEKI_TEST_NEOPIXEL=PB9:TIM17_CH1 CARGO_TARGET_DIR=target-bench cargo build --release --features bench-stream
+CARGO_TARGET_DIR=target-bench cargo build-fw btt-skr-mini-e3-v3.0 --board --set test-neopixel=PB9:TIM17_CH1 --features bench-stream
 kiseki-device --serial /dev/ttyACM0 bench stream --profile all --leds 5
 ```
 
-### Boot-stage marker (`KISEKI_BOOT_MARKER`)
+### Boot-stage marker (`boot-marker`)
 
-`KISEKI_BOOT_MARKER=<pin>` (a free pin, as for test PWM outputs; for test and
+`--set boot-marker=<pin>` (a free pin, as for test PWM outputs; for test and
 bench images) drives that pin at named boot stages so an analyser shows
 where in the boot another pin changes (`main.rs`): high at the first
 statement of `main`, low once `safe_outputs_early` has driven every power
@@ -1154,7 +1166,7 @@ up, then left high. The pin enters the device build hash (a printer
 config's bring-up refuses the image). Hardware test #174b:
 
 ```sh
-KISEKI_TEST_PWM_OUTPUTS=PB9:TIM17_CH1,PB8 KISEKI_BOOT_MARKER=PB5 cargo build --release
+cargo build-fw btt-skr-mini-e3-v3.0 --board --set test-pwm-outputs=PB9:TIM17_CH1,PB8 --set boot-marker=PB5
 ```
 
 ## Bench image (`bench-stream`)
@@ -1165,11 +1177,10 @@ nothing able to move (user decision 2026-11-28: build it, with the real
 pin writes included).
 
 ```sh
-cd fw
-CARGO_TARGET_DIR=target-bench cargo build --release --features bench-stream        # SKR Mini E3 V3.0, opt-level 2
-KISEKI_OPT_LEVEL=s CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_TARGET_DIR=target-bench-s \
-    cargo build --release --features bench-stream                                  # the same at opt-level "s"
-KISEKI_LOG=on KISEKI_BOARD=btt-ebb36-v1.2 CARGO_TARGET_DIR=target-bench-ebb36 cargo build-small --features bench-stream   # EBB36 (CAN), level s, logging on
+CARGO_TARGET_DIR=target-bench cargo build-fw btt-skr-mini-e3-v3.0 --board --features bench-stream   # SKR Mini E3 V3.0, opt-level 2
+CARGO_TARGET_DIR=target-bench-s cargo build-fw btt-skr-mini-e3-v3.0 --board --set opt-level=s \
+    --features bench-stream                                                       # the same at opt-level "s"
+CARGO_TARGET_DIR=target-bench-ebb36 cargo build-fw btt-ebb36-v1.2 --board --config-node 'firmware { log #true; }' --features bench-stream   # EBB36 (CAN), level s, logging on
 ```
 
 ELFs: `target-bench/thumbv6m-none-eabi/release/kiseki-fw-stm32`,
@@ -1246,9 +1257,10 @@ the drivers on board, each with its own EN pin.
 
 ### Tick code guard and bench variants (ksk-t9n3)
 
-`./check-tick-code.sh` (in `scripts/check-fw.sh`, right after `cargo build
---release`; also on the EBB36 eddy probe + accelerometer image, the ELF as
-its argument) disassembles the SKR image (by default) and fails if
+`fw/check-tick-code.sh <elf>` (in `scripts/check-fw.sh`, right after the
+build of each test config whose header names `tick-code`: the SKR images,
+the EBB36 eddy probe + accelerometer image, the Sovol Zero toolhead's)
+disassembles the image and fails if
 `motion::run_chore` (the chore of the tick, out of line; since ksk-dhie
 step 3 the fast path is inlined into `SysTick`), `motion::start_segment`,
 `motion::segment_done`, `SysTick`, `BoardHal::emit_pending` or `pulse_run_one` call a
@@ -1270,7 +1282,7 @@ Bounds are tight as of ksk-dphk (fix round, 2026-12-01: start_segment
 the next change to the segment path will likely trip them; raise a bound
 only with the reason and a review, never to make the check pass.
 
-To change a bound or the allowed set: build (`cargo build --release`),
+To change a bound or the allowed set: build (`cargo build-fw fw/test-configs/skr.kdl`),
 run the script, read the counts it prints, edit `CHECKS` in the script in
 the same change that grew the code, with the reason in the commit
 message (and a bench run if the per-tick path grew). An allowed helper is
@@ -1285,12 +1297,12 @@ attributed to "statistics fixes" in #163 include it.
 
 Bench variants (SKR, level 2, each into its own target dir; #163 says
 what each comparison isolates). The tick runs from SRAM by default (see
-"Tick from SRAM"); `KISEKI_TICK_IN_RAM=off` builds it from flash:
+"Tick from SRAM"); `tick-in-ram "off"` builds it from flash:
 
 ```sh
-CARGO_TARGET_DIR=target-bench4 cargo build --release --features bench-stream                         # full instrumentation, tick from SRAM (default)
-KISEKI_TICK_IN_RAM=off CARGO_TARGET_DIR=target-bench4-flash cargo build --release --features bench-stream # the same from flash
-CARGO_TARGET_DIR=target-bench4-lean cargo build --release --features bench-lean                      # per-tick statistics compiled out except the whole-tick cost
+CARGO_TARGET_DIR=target-bench4 cargo build-fw btt-skr-mini-e3-v3.0 --board --features bench-stream    # full instrumentation, tick from SRAM (default)
+CARGO_TARGET_DIR=target-bench4-flash cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'firmware { tick-in-ram #false; }' --features bench-stream # the same from flash
+CARGO_TARGET_DIR=target-bench4-lean cargo build-fw btt-skr-mini-e3-v3.0 --board --features bench-lean # per-tick statistics compiled out except the whole-tick cost
 ```
 
 (Earlier rounds: `target-bench` at `18f917c2`; `target-bench2`,
@@ -1311,7 +1323,7 @@ at 64 MHz).
   (`docs/board-definition.md`; not in the board hash), absent = the
   family's default: on for the STM32G0 (every SKR and EBB36 image,
   size profile included), off for the H723 (see below).
-  `KISEKI_TICK_IN_RAM=on|off` overrides it for one build. `#true` on a
+  `tick-in-ram "on|off"` overrides it for one build. `#true` on a
   family without support fails the build.
 * **Placement** (`build.rs` `ramtext_sections`): an output section
   `.kiseki_ramtext` inserted before link.x's `.text` (`INSERT BEFORE
@@ -1352,7 +1364,7 @@ the 144 KiB is the stack):
 |---|---|---|---|---|---|
 | SKR (release) | flash | 141 512 / 16 488 / 22 336 | 0 | 158 000 (30.6 %) | 38 824 / 108 624 |
 | SKR (release) | SRAM | 142 296 / 16 488 / 22 336 | 12 924 | 158 784 (30.8 %) | 51 748 / 95 700 |
-| SKR + probe (`KISEKI_I2C_BUS=EXP1.4,EXP1.5`) | flash | 141 536 / 16 488 / 22 336 | 0 | 158 024 (30.6 %) | 38 824 / 108 624 |
+| SKR + probe (`i2c-bus "EXP1.4,EXP1.5"`) | flash | 141 536 / 16 488 / 22 336 | 0 | 158 024 (30.6 %) | 38 824 / 108 624 |
 | SKR + probe | SRAM | 142 304 / 16 488 / 22 336 | 12 924 | 158 792 (30.8 %) | 51 748 / 95 700 |
 | EBB36 CAN (`build-small`) | flash | 100 324 / 272 / 19 080 | 0 | 100 596 (81.9 %) | 19 352 / 128 096 |
 | EBB36 CAN | SRAM | 100 980 / 272 / 19 080 | 8 408 | 101 252 (82.4 %) | 27 760 / 119 688 |
@@ -1535,7 +1547,7 @@ preempted by SysTick:
   site that handler interrupted, or `unmarked`, as before. Lateness from a
   HAL handler's body outside its critical sections is gone.
 
-## Timed step output (`KISEKI_STEP_OUTPUT=timed`, G0 only) -- EXPERIMENTAL
+## Timed step output (`step-output "timed"`, G0 only) -- EXPERIMENTAL
 
 **Experimental option; the default is `burst`.** Bench-tested on the SKR
 only, with no motor driven (hwtest 172,
@@ -1569,11 +1581,11 @@ unchanged (the segment staging and bounded catch-up of ksk-afus apply to
 both).
 
 ```sh
-KISEKI_STEP_OUTPUT=timed cargo build --release            # SKR, normal image
-DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_STEP_OUTPUT=timed cargo build-small   # 76 % of flash (logging off), see Size below
+cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'firmware { step-output "timed"; }'            # SKR, normal image
+cargo build-fw btt-ebb36-v1.2 --board --config-node 'firmware { step-output "timed"; }'   # 76 % of flash (logging off), see Size below
 ```
 
-`KISEKI_STEP_OUTPUT=burst|timed` (default `burst`). `timed` is refused for
+`step-output "burst|timed"` (default `burst`). `timed` is refused for
 the H723 (its timed output is DMA playback, round D) and for a board whose
 STEP pins are on more than one port.
 
@@ -1655,7 +1667,7 @@ out): minimum, median (1 us bins), maximum. The tick's own costs (`tick`,
 `fast path`) include the step events that preempted it.
 
 **Mirror pins for a logic analyser** (bench images only, burst or timed):
-`KISEKI_STEP_MIRROR=<marker>,<motor 0 mirror>,<motor 1 mirror>...`
+`--set step-mirror=<marker>,<motor 0 mirror>,<motor 1 mirror>...`
 (MCU pin names; each must be free, motor mirrors on that motor's STEP
 port; their input slots become unavailable). On the SKR Mini E3 V3.0 use
 `PB5,PB8,PB9` (STEP X PB13, Y PB10, Z PB0, E PB3 are all on port B):
@@ -1672,28 +1684,28 @@ stay off in bench images, so no motor moves (VM may stay off).
 
 ```sh
 # (1) timed bench image with mirrors, (2) burst bench image with the same mirrors
-KISEKI_STEP_OUTPUT=timed KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream
-KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream
+cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'firmware { step-output "timed"; }' --set step-mirror=PB5,PB8,PB9 --features bench-stream
+cargo build-fw btt-skr-mini-e3-v3.0 --board --set step-mirror=PB5,PB8,PB9 --features bench-stream
 ```
 
 **Burst limit by hand** (bench images only, burst output):
-`KISEKI_BURST_LIMIT=N` (1..=25) advertises N steps per motor per tick
+`--set burst-limit=N` (1..=25) advertises N steps per motor per tick
 instead of the build's own (25 on the G0), with a build
 warning; refused without `--features bench-stream` and with
-`KISEKI_STEP_OUTPUT=timed`. The image's build hash includes N
+`step-output "timed"`. The image's build hash includes N
 (`kiseki_board::build_options::burst_limit_hash`), so a printer config's bring-up refuses it
 (board hash mismatch) and never plans to the hand-set limit. With N = 25,
 `kiseki-device bench stream --profile s` sweeps steady stepping on 1, 2, 3 and
 4 motors and then profile c, each from 1 step per tick upward, and prints a
 table for the refit of the (unvalidated) cost model (hardware test #73).
-A plain bench image (`--features bench-stream`, no `KISEKI_BURST_LIMIT`)
+A plain bench image (`--features bench-stream`, no `burst-limit`)
 has a hash of its own too (the feature is in it): a printer config brings it up
 only with `--allow-firmware-mismatch`; it holds
 drivers, heaters and PWM outputs off, so the host moves nothing and heat-ups time
 out (low hazard). The sweep image:
 
 ```sh
-CARGO_TARGET_DIR=target-burstsweep KISEKI_BURST_LIMIT=25 cargo build --release --features bench-stream
+CARGO_TARGET_DIR=target-burstsweep cargo build-fw btt-skr-mini-e3-v3.0 --board --set burst-limit=25 --features bench-stream
 ```
 
 **Size** (text + data, 2026-11-29, interval mechanism; before it, the
@@ -1709,21 +1721,21 @@ default and is back at 85 %: the timed image is 93 652 bytes).
 Design and register facts: `docs/eddy-probe.md`. **Not run on hardware**
 (hardware tests 90 to 105).
 
-The probe bus is the image's I2C bus, `KISEKI_I2C_BUS` (options file:
+The probe bus is the image's I2C bus, `i2c-bus` (options file:
 `i2c-bus`). The image opens an I2C bus only with the option, and `cargo
 build-fw` sets it only from a printer config's `i2c-bus` declaration on the
 device (user decision 2026-12-08); a declared bus no probe uses is built in
 all the same. The option was `KISEKI_EDDY_PROBE` until 2026-12-08 (now
 refused with this name); unset no longer means the board's first `i2c-bus`.
 
-| `KISEKI_I2C_BUS` | bus |
+| `i2c-bus` | bus |
 |---|---|
 | unset or `off` | no bus, no probe (`eddy_probe_count` 0; the probe cfg, stream and stats endpoints are compiled out and answered as an unknown key, `UnknownKey`); no I2C block clocked, no pin taken |
 | `<name>` | the board's `i2c-bus` of that name (`cargo build-fw`: `i2c-bus "x" from="<device>:<name>"`) |
 | `<scl>,<sda>` | header pins (`EXP1.4,EXP1.5`) or `@PB8,@PB9`; must be free and have a hardware I2C function (build error otherwise); `cargo build-fw` writes the MCU pins (`@PB8,@PB9`) of `i2c-bus "x" scl= sda=` |
 
 The RP2040 image (Eddy USB) takes a board bus by name only
-(`KISEKI_I2C_BUS=LDC-I2C`); without it, it has no probe either. STM32H7:
+(`i2c-bus "LDC-I2C"`); without it, it has no probe either. STM32H7:
 refused (bean ksk-19g5).
 
 The printer config names the bus too (`i2c-bus "probe" scl=... sda=...` or
@@ -1751,7 +1763,7 @@ pull-ups off. `docs/eddy-probe.md` "Firmware".
 ### Wiring on the SKR Mini E3 V3.0
 
 ```sh
-(cd fw && KISEKI_I2C_BUS=EXP1.4,EXP1.5 cargo build --release)
+cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"'
 ```
 
 | coil board | SKR Mini E3 V3.0 | note |
@@ -1762,12 +1774,12 @@ pull-ups off. `docs/eddy-probe.md` "Firmware".
 | VCC | SPI1 pin 7 (3.3 V) | EXP1 pin 1 is **5 V**: only for a coil board with its own regulator. A bare LDC1612 needs 2.7 to 3.6 V (SNOSCY9A §6.3). VERIFY the coil board |
 
 Alternative: EXP1 pin 8 (PA9, SCL) and pin 6 (PA10, SDA), also I2C1 at
-AF6 (`KISEKI_I2C_BUS=EXP1.8,EXP1.6`; DS13560 Rev 6 Table 13, p. 56; the
+AF6 (`i2c-bus "EXP1.8,EXP1.6"`; DS13560 Rev 6 Table 13, p. 56; the
 image uses no USART1, whose TX/RX these pins also carry). **The user's
 Ender 3 uses this** (user-stated 2026-12-01): a BTT Eddy coil board with
 its own 3.3 V regulator fed from EXP1 pin 1 (5 V), GND pin 2, address
 0x2A, own 12 MHz oscillator, and no pull-ups (none can be added), built
-with `KISEKI_I2C_BUS=EXP1.8,EXP1.6` (100 kHz and internal pull-ups from the config's `i2c-bus`); its config was removed 2026-12-03 (the printer now uses the Eddy USB, `configs/printers/ender3-skr-mini-eddy.kdl`). Either uses the display header: no Ender
+with `i2c-bus "EXP1.8,EXP1.6"` (100 kHz and internal pull-ups from the config's `i2c-bus`); its config was removed 2026-12-03 (the printer now uses the Eddy USB, `configs/printers/ender3-skr-mini-eddy.kdl`). Either uses the display header: no Ender
 display at the same time. Not PB6/PB7: no header has them; they carry the
 on-board AT24C32 EEPROM (0x50, never used by this firmware) with 4.7 kOhm
 pull-ups R75/R76 to 3.3 V ([SCH], board file).
@@ -1788,7 +1800,7 @@ coil board's ADDR pin picks 0x2A (low) or 0x2B (high).
 
 The board file has a 4-pin `I2C` header (PB3 SCL, PB4 SDA, 5 V, GND)
 but no `i2c-bus`: default EBB36 images have no probe.
-`KISEKI_I2C_BUS=I2C.3,I2C.4` builds one (I2C2, AF8); the toolhead-probe
+`i2c-bus "I2C.3,I2C.4"` builds one (I2C2, AF8); the toolhead-probe
 flow over CAN is bean ksk-b255.
 
 ## Driver SPI bus (TMC5160) -- not run on hardware
@@ -1796,7 +1808,7 @@ flow over CAN is bean ksk-b255.
 SPI stepper drivers (TMC5160; docs/tmc5160.md) on the board's driver SPI
 bus: soldered drivers (`driver "tmc5160" { spi-bus cs= }`) and socket
 modules (`driver "socket" { comm-pin; spi-bus }`, attached at run time).
-**Only with the build option** `spi-bus "<value>"` (`KISEKI_SPI_BUS`),
+**Only with the build option** `spi-bus "<value>"` (`spi-bus`),
 which `cargo build-fw` derives from the printer config's `spi-bus`
 declaration on the device (user decision 2026-12-08; docs/config.md "SPI
 buses"): the board bus name (`SPI1`, `MOT-SPI`), or `@<sck>,@<miso>,@<mosi>`
@@ -1840,17 +1852,17 @@ it in. `src/driver_spi.rs`:
 Boards with a driver SPI bus: Octopus V1.1 H723 (SPI1, PA5/PA6/PA7),
 Manta M8P V2.0 (bit-banged on PG8/PG7/PG6) and the Sovol Zero main board
 (`DRV-SPI`, bit-banged); their images contain it only with
-`KISEKI_SPI_BUS=SPI1` / `=MOT-SPI` / `=DRV-SPI` (`scripts/check-fw.sh`
+`spi-bus "SPI1"` / `=MOT-SPI` / `=DRV-SPI` (`scripts/check-fw.sh`
 builds the Manta and Sovol images with their bus in the normal set, the
 Octopus one in the full set). No G0 board has
 SPI drivers. Hardware tests 329 to 332, and 341 for the Sovol Zero.
 
-## Accelerometer (ADXL345, LIS2DW12, `KISEKI_ACCELEROMETER`) -- not run on hardware
+## Accelerometer (ADXL345, LIS2DW12, `accelerometer`) -- not run on hardware
 
 Resonance measurement slice 5 (`docs/resonance-measurement-proposal.md`,
-section 14). `KISEKI_ACCELEROMETER=<board resource>` (EBB36: `ADXL345`)
+section 14). `accelerometer "<board resource>"` (EBB36: `ADXL345`)
 builds the accelerometer task for the resource's chip (`kind=`) into the image; its bus must be opened too,
-`KISEKI_SPI_BUS=<the resource's board spi-bus>` (EBB36: `SPI2`), else the
+`spi-bus "<the resource's board spi-bus>"` (EBB36: `SPI2`), else the
 build fails. `cargo build-fw` sets the first from the printer config's
 `accelerometer` node (the resource only) and the second from its `spi-bus`
 declaration; the bus alone builds no task (user decision 2026-12-08).
@@ -1866,7 +1878,7 @@ whose SCK, MISO and MOSI a SPI of the chip serves
 18; on the F103 `STM32F103_SPI`, and SPI2 only, see "STM32F103" below).
 STM32G0 and STM32F103 only (the F103 since ksk-iwoq): `cargo build-fw`
 refuses an accelerometer on an H7 or RP2040 device, the STM32 build an H7
-one, and the RP2040 build any `KISEKI_SPI_BUS` (no sensor is fitted to
+one, and the RP2040 build any `spi-bus` (no sensor is fitted to
 such a board; slice 7). Without the option nothing of it is
 built, and the accelerometer endpoints answer as unknown keys: the EBB36
 CAN, USB and eddy-probe images and the RP2040 image are byte for byte those
@@ -1878,8 +1890,7 @@ of `main.rs`.
   Sovol Zero toolhead's (F1) is built (ksk-iwoq, "STM32F103" below). The build-check fixture
   `fw/test-configs/boards/stm32g0b1-lis2dw-check.board.kdl` (the EBB36 with a
   LIS2DW12 for its ADXL345, never flashed) builds the image:
-  `DEFMT_LOG=off KISEKI_BOARD=fw/test-configs/boards/stm32g0b1-lis2dw-check.board.kdl
-  KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=LIS2DW cargo build-small`
+  `cargo build-fw fw/test-configs/g0-lis2dw.kdl`
   (100 352 + 168 bytes, 2026-12-09, after ksk-iwoq). Same SPI mode, clock, pins and DMA as
   below; 800 or 1600 Hz only; the first 3 entries of a stream are dropped
   (DS11811 Rev 9 Table 13 p. 22).
@@ -1896,9 +1907,9 @@ of `main.rs`.
 
   | channel | user | image |
   |---|---|---|
-  | DMA1 CH1, CH2 | eddy probe I2C (TX, RX), embassy | `KISEKI_I2C_BUS` |
+  | DMA1 CH1, CH2 | eddy probe I2C (TX, RX), embassy | `i2c-bus` |
   | DMA1 CH3 | addressable LED chain (timer-paced, own code) | `neopixel` |
-  | DMA1 CH4, CH5 | accelerometer SPI (TX, RX), embassy; interrupt vector `DMA1_CH4_7_DMA2_CH1_5_DMAMUX1_OVR` (shared, at the HAL level like every driver line) | `KISEKI_ACCELEROMETER` |
+  | DMA1 CH4, CH5 | accelerometer SPI (TX, RX), embassy; interrupt vector `DMA1_CH4_7_DMA2_CH1_5_DMAMUX1_OVR` (shared, at the HAL level like every driver line) | `accelerometer` |
 
   Every combination builds (probe + chain + accelerometer use disjoint
   channels; DMAMUX routes any request to any channel).
@@ -1924,10 +1935,9 @@ of `main.rs`.
   bus time, plus embassy's per-transfer set-up. Image
   (CAN, logging on, motor E unused, 2026-12-09): 125 508 + 188 bytes, 24 %
   of the 504 KiB window (+17.8 KiB over the image with SPI2 only opened).
-  `KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13
-  KISEKI_UNUSED_MOTORS=E KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=LIS2DW
-  cargo build-f1`, or `cargo build-fw` with the config's `spi-bus` and
-  `accelerometer` nodes.
+  `cargo build-fw fw/test-configs/zero-toolhead-lis2dw.kdl`, or
+  `cargo build-fw` with a printer config's `spi-bus` and `accelerometer`
+  nodes.
 * **Where it runs:** a thread-mode task joined with the eddy probe task in
   `main.rs` (the local `eddy_probe_task` holds both then; not renamed,
   because editing `main.rs` moves bytes of the SKR image); nothing in the
@@ -1961,12 +1971,12 @@ of `main.rs`.
   too (`SysTick` 2 396 instructions; 2 440 on the CAN + accelerometer
   image).
   The tick cost with a stream running on hardware is a hwtest.
-* **Sizes** (2026-12-07, `DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 ...
-  cargo build-small`, `arm-none-eabi-size`, text / data / bss; budget 95 %
+* **Sizes** (2026-12-07, the EBB36 CAN image built then with the
+  equivalent variables, `arm-none-eabi-size`, text / data / bss; budget 95 %
   = 116 736 bytes of text + data; both columns built in the same directory,
   another checkout path moves them by tens of bytes, ksk-05n5):
 
-  | image | without | with `KISEKI_SPI_BUS=SPI2 KISEKI_ACCELEROMETER=ADXL345` | flash cost | left of 116 736 |
+  | image | without | with `spi-bus "SPI2" accelerometer "ADXL345"` | flash cost | left of 116 736 |
   |---|---|---|---|---|
   | EBB36 CAN | 88 572 / 168 / 13 232 | 99 516 / 168 / 14 160 | +10 944 | 17 052 |
   | EBB36 USB | 85 652 / 80 / 12 128 | 97 300 / 80 / 13 056 | +11 648 | 19 356 |
@@ -1980,7 +1990,7 @@ of `main.rs`.
 
 ## CAN link (EBB36 CAN V1.2)
 
-`DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small` builds the CAN image
+`cargo build-fw btt-ebb36-v1.2 --board` builds the CAN image
 (the board's first link; USB is not compiled in). What it does
 (`src/can_link.rs`, `kiseki_fw_core::can_port`; **not run on hardware**,
 hwtest 75-87):
@@ -2039,7 +2049,7 @@ interface up with systemd-networkd instead (`docs/user/03-printer-configuration.
 mainboard's CAN bridge needs (a new interface after every reset):
 
 ```sh
-sudo ip link set can0 type can bitrate 1000000 sample-point 0.75   # = KISEKI_CAN_BITRATE; 0.875 at 500k and below
+sudo ip link set can0 type can bitrate 1000000 sample-point 0.75   # = can-bitrate; 0.875 at 500k and below
 ip -details link show can0                       # record the adapter's actual sample-point
 sudo ip link set can0 txqueuelen 128             # default 10: bursts hit ENOBUFS (the host backs off, slower)
 sudo ip link set up can0
@@ -2063,10 +2073,8 @@ not autobaud), installed through ROM DFU (below) with Katapult's own
 instructions. Katapult's `scripts/flashtool.py` on the host. Then:
 
 ```sh
-cd fw
-DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small
-arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32 kiseki-ebb36.bin
-cd ..
+cargo build-fw btt-ebb36-v1.2 --board
+arm-none-eabi-objcopy -O binary fw/target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32 kiseki-ebb36.bin
 # Kiseki running: reboot it into Katapult (refused while a motor moves)
 target/debug/kiseki-device --can can0 --id <ID> bootloader
 # Katapult speaks its own CAN protocol and addresses nodes by its own UUID:
@@ -2081,12 +2089,12 @@ simulator only, not run on hardware): it addresses the node by the UUID
 computed from the board's `uid_hash` (`kiseki-device ... identify` prints it
 as `Katapult CAN UUID`), so other waiting nodes do not matter.
 A board with no valid application (first install, or a failed flash)
-stays in Katapult by itself. Over USB-C (bench image, `KISEKI_LINK=usb`)
+stays in Katapult by itself. Over USB-C (bench image, `link "usb"`)
 the USB flow of the SKR applies ("Flash with Katapult").
 
 **Recovery path: ROM DFU over USB-C** (no probe, also the way to install
 Katapult itself). Writing a Kiseki image at `0x0800_0000` over DFU
-replaces Katapult; for that build with `KISEKI_BOOTLOADER=none`.
+replaces Katapult; for that build with `bootloader "none"`.
 
 * **ROM DFU over USB-C**: with the board powered off, hold
   BOOT, plug in USB-C (or press RESET while holding BOOT), release BOOT;
@@ -2094,9 +2102,8 @@ replaces Katapult; for that build with `KISEKI_BOOTLOADER=none`.
   Then:
 
   ```sh
-  cd fw
-  DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_BOOTLOADER=none cargo build-small
-  arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32 kiseki-ebb36.bin
+    cargo build-fw btt-ebb36-v1.2 --board --config-node 'bootloader "none"'
+  arm-none-eabi-objcopy -O binary fw/target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32 kiseki-ebb36.bin
   dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave -D kiseki-ebb36.bin
   ```
 
@@ -2114,9 +2121,9 @@ replaces Katapult; for that build with `KISEKI_BOOTLOADER=none`.
   cannot attach while the firmware runs. Flash under reset:
   `probe-rs download --chip STM32G0B1CBTx --connect-under-reset
   target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32`, and build with
-  `KISEKI_STATUS_PIN=PB9` (probe header pin 3) when you want RTT logs.
+  `status-pin "PB9"` (probe header pin 3) when you want RTT logs.
 
-Bench bring-up before any CAN wiring: `KISEKI_LINK=usb` builds the same
+Bench bring-up before any CAN wiring: `link "usb"` builds the same
 firmware with the USB link on the USB-C port (one link per image), so the
 board can be tested with `kiseki-device --serial ...` like the SKR.
 
@@ -2128,7 +2135,7 @@ References: RM0008 Rev 21, DS5792 Rev 13 (F103xC/D/E) and DS5319 Rev 20
 (F103x8/xB), in `~/proj/kiseki-docs/`.
 
 ```sh
-KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E cargo build-f1
+cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { status-pin "PC13"; unused-motors "E"; }'
 ```
 
 * **What is known and built.** STM32F103 with an 8 MHz crystal, run at
@@ -2152,11 +2159,11 @@ KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E c
   and the endstop.
 * **What is not.** The TMC2209's own line is a socket line, built for
   the H7 only: the build refuses the extruder on the F1 (bean ksk-hyb4)
-  and builds with it left unused (`KISEKI_UNUSED_MOTORS=E`, `firmware {
+  and builds with it left unused (`unused-motors "E"`, `firmware {
   unused-motors "E"; }`: its enable held inactive, PA12 never driven), so
   an F1 image has no motion code yet. No status LED is known (the stock
   setup names none), so the build needs a status pin
-  (`KISEKI_STATUS_PIN=PC13` above is a build-check choice, **not** the
+  (`status-pin "PC13"` above is a build-check choice, **not** the
   board's LED: do not flash that image to the toolhead). The I2C2 bus
   (ksk-6afm) is refused when a config declares it; the LIS2DW12 on SPI2
   is read (ksk-iwoq, "Accelerometer"); hardware PWM is not built for the
@@ -2227,7 +2234,7 @@ KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E c
   SPI2/SPI3 run from different bus clocks); a `gpio` bus builds.
 
   ```sh
-  KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E KISEKI_SPI_BUS=SPI2 cargo build-f1
+  cargo build-fw sovol-zero-toolhead --board --config-node 'spi-bus "s" from="main:SPI2"' --config-node 'firmware { status-pin "PC13"; unused-motors "E"; }'
   ```
 * **Device tick.** The F103 has no 32-bit timer: TIM2 counts the low 16
   bits at 8 MHz, TIM3 the high 16 bits, clocked by TIM2's update through
@@ -2274,7 +2281,7 @@ KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E c
   23.2, p. 622). Refused at every layer with that reason: the printer
   config (`kiseki_board::build_target::usb_can_refusal`, through
   `can_bridge_refusal`: a USB link with a `bridge`), build.rs
-  (`KISEKI_LINK=usb` with `KISEKI_CAN_BRIDGE`), and a `compile_error!` in
+  (`link "usb"` with `can-bridge`), and a `compile_error!` in
   `main.rs`. No F103 board with its USB wired is known yet, so the USB
   path is proven by builds of a fixture board only,
   `fw/test-configs/boards/stm32f103-usb-check.board.kdl` (the toolhead's MCU
@@ -2282,7 +2289,7 @@ KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E c
   it):
 
   ```sh
-  KISEKI_BOARD=fw/test-configs/boards/stm32f103-usb-check.board.kdl KISEKI_STATUS_PIN=PC13 cargo build-f1
+  cargo build-fw fw/test-configs/boards/stm32f103-usb-check.board.kdl --board --config-node 'firmware { status-pin "PC13"; }'
   ```
 
   2026-12-09: 94 876 bytes with logging (18.4 % of the 504 KiB window),
@@ -2322,23 +2329,24 @@ KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_UNUSED_MOTORS=E c
 
 ## RP2040 (`kiseki-fw-rp`, BTT Eddy USB) -- not run on hardware
 
-Design, board facts and latency: `docs/rp2040.md`. Build from `fw/`:
+Design, board facts and latency: `docs/rp2040.md`. Build (board mode
+declares the board probe's bus, `i2c-bus "LDC-I2C"`):
 
 ```sh
-KISEKI_I2C_BUS=LDC-I2C cargo build-rp    # KISEKI_BOARD defaults to btt-eddy-usb
-KISEKI_I2C_BUS=LDC-I2C cargo clippy-rp
+cargo build-fw btt-eddy-usb --board --out /tmp/images   # the ELF and the UF2
+cargo build-fw fw/test-configs/eddy-usb.kdl              # the checked image, with clippy
 ```
 
-Without `KISEKI_I2C_BUS` the image has no I2C bus and **no probe** (its
+Without `i2c-bus` the image has no I2C bus and **no probe** (its
 probe endpoints answer `UnknownKey`): do not flash such an image onto an
 Eddy USB. `cargo build-fw btt-eddy-usb --board` (from the repository root)
 sets the option itself.
 
 Toolchain: stable Rust with the `thumbv6m-none-eabi` target (the same as
 the G0). Flash budget 512 KiB (user decision 2026-12-01; the link fails
-above it); the Eddy USB image is about 100 KB. `KISEKI_DEVICE_ID`,
-`KISEKI_WATCHDOG=on|off` (default on) work as on the STM32 images; a board
-file with `placeholder` is refused unless `KISEKI_ALLOW_PLACEHOLDER=1`
+above it); the Eddy USB image is about 100 KB. `device-id`,
+`watchdog "on|off"` (default on) work as on the STM32 images; a board
+file with `placeholder` is refused unless `--set allow-placeholder=1`
 (test image, never flash it).
 
 Probe bus: the clock and the internal pull-ups are set at run time from
@@ -2353,9 +2361,9 @@ no other tool; it checks the file it wrote: magics, RP2040 family id
 0xe48bff56, block numbering, first block at 0x1000_0000) and copy:
 
 ```sh
-# from the repository root, after `KISEKI_I2C_BUS=LDC-I2C cargo build-rp` in fw/
-cargo run -q -p kiseki-uf2 -- fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp kiseki-eddy.uf2
-cp kiseki-eddy.uf2 /media/$USER/RPI-RP2/
+cargo build-fw btt-eddy-usb --board --out /tmp/images   # writes the UF2 with kiseki-uf2
+cp /tmp/images/*.uf2 /media/$USER/RPI-RP2/
+# or by hand: cargo run -q -p kiseki-uf2 -- fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp kiseki-eddy.uf2
 ```
 
 (`elf2uf2-rs` 2.1.1 refuses rustc's ELF: "Unrecognized ABI", OS/ABI byte
@@ -2374,17 +2382,25 @@ To build a printer config's image and flash it with the board-state checks
 and the build-hash check afterwards, use the tool instead:
 `cargo build-fw <printer.kdl> --device NAME --flash --flash-method probe-rs`
 (`docs/user/05-flashing.md`, "Debug probe"; flash slice 1, run on
-the simulator only, hardware test 229). The commands below stay the
-development path (`probe-rs run` streams the log).
+the simulator only, hardware test 229). To run an image under the probe and
+stream its defmt log, `--run` does the same checks and the same write
+(`probe-rs download --verify`, a Ctrl-C held until it ends), then `probe-rs
+run --preverify` (reads the image back, no second write; Ctrl-C passed on as
+SIGINT ends it normally) (hardware test 352). A board-mode or test-config
+image has no device id: name the board's serial device with `--port TTY`
+(its state is read as for a config's device), or, for a board that does not
+answer (or on a CAN link, which `--run` does not search), `--dead-board`:
+state and identity unknown, asked on a terminal (or `--accept-unknown-state
+--probe VID:PID:SERIAL --yes`).
 
 Wire the probe to the SKR's SWD header (SWDIO PA13, SWCLK PA14, GND, and RST if
 available). Power the board (USB or 12/24 V). Then:
 
 ```sh
-cd fw
-cargo run --release
-# same as:
-probe-rs run --chip STM32G0B1RE target/thumbv6m-none-eabi/release/kiseki-fw-stm32
+cargo build-fw btt-skr-mini-e3-v3.0 --board --run --port /dev/ttyACM0   # or --dead-board
+# runs, after the pre-flight checks:
+probe-rs download --chip STM32G0B1RE --probe <probe> --non-interactive --verify fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32
+probe-rs run --chip STM32G0B1RE --probe <probe> --non-interactive --preverify fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32
 ```
 
 This writes only the sectors from `0x0800_2000` up, so the bootloader at
@@ -2423,9 +2439,8 @@ Only for a board that still has the vendor's SD-card bootloader instead of
 Katapult (the board file assumes Katapult since 2026-11-27):
 
 ```sh
-cd fw
-KISEKI_BOOTLOADER=sd-card@0x2000 cargo build --release
-arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release/kiseki-fw-stm32 firmware.bin
+cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'bootloader "sd-card" offset=0x2000'
+arm-none-eabi-objcopy -O binary fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32 firmware.bin
 # or: llvm-objcopy -O binary ... / rust-objcopy -O binary ... (cargo-binutils)
 ```
 
@@ -2449,7 +2464,7 @@ What the image does: USB link (CDC-ACM, same framing and 1200-baud
 Katapult rule as the G0), clock sync on the 8 MHz device tick, thermal
 (heaters BED, HE0..HE2, PWM outputs FAN0..FAN3, thermistors TB, T0..T2 on ADC3),
 inputs (DIAG0..7, PWR-DET, SENSOR, free header pins), status LED (PA13,
-which is SWDIO: `KISEKI_STATUS_PIN=<free pin>` keeps SWD/RTT), IWDG
+which is SWDIO: `status-pin "<free pin>"` keeps SWD/RTT), IWDG
 (on by default, as everywhere; the reset into Katapult stopping it is not measured on the H723, hardware test 110). Motors: all 8 sockets (MOTOR0..MOTOR7) are steppers, STEP pins on ports
 C, E, F, G: 16 steps per motor per tick = 320 000 steps/s (estimate,
 `docs/motion.md`). Socket modules: a socket whose stepper names
@@ -2469,7 +2484,7 @@ pin 4, where TMC2209 modules have PDN_UART); no microstep (MS) jumpers
 DIAG jumpers (J16..J23) only matter for sensorless homing (not
 supported yet). UNVERIFIED on hardware: tests 122-126. **MOTOR7's
 DIR is PA14 = SWCLK**: with MOTOR7 in the image SWD is gone after init
-(build warning); `KISEKI_UNUSED_MOTORS=MOTOR7 KISEKI_STATUS_PIN=<free pin>`
+(build warning); `unused-motors "MOTOR7" status-pin "<free pin>"`
 keeps SWD/RTT for a debug session. What it does not do yet: HE3, FAN4, FAN5, T3 held
 off (wire limit 4 each, ksk-fqp8); no CAN (ksk-no9u); no eddy probe bus
 (ksk-19g5).
@@ -2547,9 +2562,8 @@ p. 140, this part), which is why two 32-bit stores left the Manta in Kiseki (ksk
 "STM32H723"; on the board: hwtest 273).
 
 ```sh
-cd fw
-KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7
-arm-none-eabi-objcopy -O binary target/thumbv7em-none-eabihf/release/kiseki-fw-stm32 kiseki-h723.bin
+cargo build-fw btt-octopus-v1.1-h723 --board
+arm-none-eabi-objcopy -O binary fw/target/thumbv7em-none-eabihf/release/kiseki-fw-stm32 kiseki-h723.bin
 ```
 
 **First time (no Katapult yet): ROM DFU.** Build Katapult for the
@@ -2560,7 +2574,7 @@ the ST ROM bootloader (`0483:df11`). Then
 `dfu-util -a 0 -s 0x08000000:leave -D katapult.bin`, remove the jumper,
 power-cycle. Katapult enumerates (`1d50:6177` by default). The vendor
 SD-card bootloader at `0x0800_0000` is overwritten by this; to keep it
-instead, build Kiseki with `KISEKI_BOOTLOADER=sd-card@0x20000` and flash
+instead, build Kiseki with `bootloader "sd-card@0x20000"` and flash
 `firmware.bin` from the SD card.
 
 **With Katapult:** `python3 flashtool.py -d /dev/serial/by-id/usb-katapult_<...>-if00 -f fw/kiseki-h723.bin`;
@@ -2573,7 +2587,8 @@ own `FLASH_SIZE` default for the H723 is 256 KiB, and with it an image over
 128 KiB (the H723 image is about 137 KiB) is rejected part-way through the
 write and the board stays in Katapult (docs/katapult-interface.md).
 
-**Debug probe:** `KISEKI_BOARD=btt-octopus-v1.1-h723 KISEKI_STATUS_PIN=<free pin> cargo run-h7`
+**Debug probe:** `cargo build-fw btt-octopus-v1.1-h723 --board --config-node 'firmware { status-pin "<free pin>"; }' --run --port <tty>`
+(or `--dead-board` for a board that does not answer)
 (probe-rs, chip `STM32H723ZETx`; writes from `0x0802_0000` only).
 
 ## Manta M8P V2.0 (the Trident's main board)
@@ -2604,8 +2619,7 @@ Before the first Kiseki power-up: hardware test 270 (board facts), then
 ## STM32H750 (Sovol Zero main board) -- not run on hardware
 
 Board file `configs/boards/sovol-zero-main.board.kdl`, built with `cargo
-build-fw sovol-zero-main --board` or, from `fw/`, `KISEKI_BOARD=sovol-zero-main
-cargo build-h750` (chip feature `stm32h750vb`, target
+build-fw sovol-zero-main --board` (chip feature `stm32h750vb`, target
 `thumbv7em-none-eabihf`). The H750 is the H743 die (RM0433 Rev 9, DS12556
 Rev 8); it shares `src/chip/h7.rs` with the H723, and `build.rs` sets
 `cfg(h7_part = "h750")` for what differs (`kiseki_fw_support::chip::H7Part`;
@@ -2674,7 +2688,7 @@ Rev 8); it shares `src/chip/h7.rs` with the H723, and `build.rs` sets
   driver task). Hardware tests 339 to 341.
 * **CAN bridge** (ksk-px0s): the USB-to-CAN bridge to the toolhead, as
   the stock firmware runs it, is built: FDCAN1 on PB8/PB9 as a gs_usb
-  interface (`KISEKI_CAN_BRIDGE=can`, a config's `bridge "can"`; section
+  interface (`can-bridge "can"`, a config's `bridge "can"`; section
   "CAN bridge" below; hardware tests 346 to 348). **Not built here**: the
   CAN link (the board as a CAN node, bean ksk-dg21).
   The board has no status LED: its `led` is the `LED1` light on PD13.
@@ -2691,7 +2705,7 @@ the first boot (hardware test 324) now writes it first. The
 hardware tests are 323 to 328 (epic `hwtest: Sovol Zero main board
 (H750)`), the way back to the stock firmware first.
 
-## CAN bridge (`KISEKI_CAN_BRIDGE`, H723 and H750) -- not run on hardware
+## CAN bridge (`can-bridge`, H723 and H750) -- not run on hardware
 
 An H723 or H750 image can also be the host's CAN adapter: the board's CAN
 link (FDCAN1; on the Manta PD0/PD1 through its SN65HVD1050, on the Sovol
@@ -2703,8 +2717,8 @@ adapter"). A printer config's `bridge "can" interface="can0"` on the
 device makes `cargo build-fw` build it; by hand:
 
 ```sh
-KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7
-KISEKI_BOARD=sovol-zero-main KISEKI_CAN_BRIDGE=can cargo build-h750
+cargo build-fw btt-manta-m8p-v2.0 --board --config-node 'bridge "can" interface="can0"'
+cargo build-fw sovol-zero-main --board --config-node 'bridge "can" interface="can0"'
 ```
 
 * The value is the board file's CAN link name. Refused: G0, F1, RP2040,
@@ -2741,7 +2755,7 @@ KISEKI_BOARD=sovol-zero-main KISEKI_CAN_BRIDGE=can cargo build-h750
   50 712 (text / data / bss), 39.5 % of the 384 KiB window (+12.1 KiB
   flash, +3.7 KiB RAM against the plain image, 142 452 / 364 / 46 952).
   The bridge and a driver SPI bus combine (both H723 boards build with
-  `KISEKI_CAN_BRIDGE` and `KISEKI_SPI_BUS`; no shared pins). Sovol Zero
+  `can-bridge` and `spi-bus`; no shared pins). Sovol Zero
   main board `--board` with the bridge 146 908 / 364 / 32 568, 16.1 % of
   the 896 KiB window (+12.1 KiB flash, +3.7 KiB RAM against 134 492 /
   364 / 28 792; 2026-12-09); with the bridge and DRV-SPI 148 148 / 364 / 32 592.
@@ -2786,9 +2800,8 @@ build reserves the last 8 bytes of RAM for Katapult's request (`boot.rs`;
 measured on the SKR that the reset into Katapult stops it):
 
 ```sh
-cd fw
-cargo build --release          # = KISEKI_BOOTLOADER=katapult@0x2000 (board file)
-arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release/kiseki-fw-stm32 kiseki.bin
+cargo build-fw btt-skr-mini-e3-v3.0 --board   # bootloader "katapult" offset 0x2000 (board file)
+arm-none-eabi-objcopy -O binary fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32 kiseki.bin
 ```
 
 **Klipper -> Kiseki.** Klipper firmware: flashtool does the reboot itself.
@@ -2868,7 +2881,7 @@ charge-only one). The board can be powered from USB alone for this.
 
    Use the `/dev/serial/by-id/...` path, or in a printer config just
    `link "usb" id="<device id>"`; the id is derived from the MCU unique id
-   (or `KISEKI_DEVICE_ID`) and does not change when other devices are
+   (or `device-id`) and does not change when other devices are
    plugged in.
 
 2. From the repository root, identify the device:
@@ -2904,9 +2917,9 @@ charge-only one). The board can be powered from USB alone for this.
    }
    schema hash ..., board hash b969263cc63160f6, link Usb, max message 512 (client uses 512)
    SystemInfo {
-       bootloader: Katapult,          # SdCard in a KISEKI_BOOTLOADER=sd-card@0x2000 build
+       bootloader: Katapult,          # SdCard in a bootloader "sd-card@0x2000" build
        reset_cause: ResetCause { power: true, pin: true, software: false, independent_watchdog: false, ... },
-       watchdog: true,                # IWDG on by default (false only with KISEKI_WATCHDOG=off)
+       watchdog: true,                # IWDG on by default (false only with watchdog "off")
    }
    ```
 
@@ -2940,7 +2953,7 @@ charge-only one). The board can be powered from USB alone for this.
    Expected: `{"tick":<number>}`, and for the toggle a wire error
    `UnknownKey` on a default image (no host pins: the endpoint is compiled
    out), `{"Err":"InPast"}` on one built with
-   `KISEKI_SPARE_PINS=IO.1` (tick 0 is in the past). Scheduled-toggle and step tests:
+   `spare-pins "IO.1"` (tick 0 is in the past). Scheduled-toggle and step tests:
    the hwtest beans.
 
 Without hardware, the same host path (serial port, stream framing) runs
@@ -2968,7 +2981,7 @@ cargo run -p kiseki-device -- --serial /dev/pts/7 identify # in another terminal
 * **`dmesg` shows "device descriptor read error"**: USB clock or pins wrong,
   or a marginal cable/hub; try a direct port.
 * **LED does not blink after an SD-card flash**: the image was linked
-  for another offset (`KISEKI_BOOTLOADER`), or the board's chip has a
+  for another offset (`bootloader`), or the board's chip has a
   different flash size (see above).
 * **`Permission denied` on `/dev/ttyACM0`**: add yourself to the `dialout`
   (Debian/Ubuntu) or `uucp` (Arch) group and log in again.

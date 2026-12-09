@@ -12,4 +12,4 @@ The EBB36 CAN V1.2 ships without a bootloader; Kiseki CAN firmware is flashed ov
 
 
 
-**2026-11-27, user decision: every board has Katapult installed.** The EBB36 board file now declares `bootloader "katapult" offset=0x2000` and `kiseki/bootloader/enter` reboots into Katapult over CAN as on USB. This bean (ROM bootloader entry, or a Kiseki CAN bootloader) is only for boards without Katapult (`KISEKI_BOOTLOADER=none` builds); lower priority.
+**2026-11-27, user decision: every board has Katapult installed.** The EBB36 board file now declares `bootloader "katapult" offset=0x2000` and `kiseki/bootloader/enter` reboots into Katapult over CAN as on USB. This bean (ROM bootloader entry, or a Kiseki CAN bootloader) is only for boards without Katapult (`bootloader "none"` builds); lower priority.

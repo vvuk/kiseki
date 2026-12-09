@@ -42,7 +42,7 @@ pub struct SimEddyProbeSpec {
     /// I2C address the chip answers at.
     pub address: u8,
     /// The I2C bus the simulated image is "built for" (the firmware's
-    /// `KISEKI_I2C_BUS`): a configuration naming another bus is refused
+    /// `i2c-bus`): a configuration naming another bus is refused
     /// [`EddyProbeError::Bus`]. `None`: any bus is accepted (a simulator has no
     /// build; the default, so every printer config simulates).
     pub bus: Option<kiseki_proto::EddyProbeBus>,

@@ -1,49 +1,13 @@
 [build]
+# Not an image default: `cargo build-fw` passes `--target` and DEFMT_LOG
+# itself. These serve rust-analyzer (fw/rust-analyzer.toml) and the
+# step-time bench (fw/step-time-bench). There are no per-chip aliases and no
+# runners: every image is built with `cargo build-fw` and run on a debug
+# probe with `cargo build-fw ... --run` (user decision 2026-12-08); a bare
+# `cargo build` here fails at once in the firmware build script.
 target = "thumbv6m-none-eabi"
 # Paths in the image do not depend on the checkout (rustc-remap.sh).
 rustc-wrapper = "./rustc-remap.sh"
-
-[target.thumbv6m-none-eabi]
-# `cargo run --release` flashes over a debug probe and streams defmt logs.
-# The chip name only selects the flash algorithm; STM32G0B1RE also works for
-# writing an RC part as long as the image fits (the build checks flash-kib).
-runner = "probe-rs run --chip STM32G0B1RE"
-
-[target.thumbv7em-none-eabihf]
-runner = "probe-rs run --chip STM32H723ZETx"
-
-[target.thumbv7m-none-eabi]
-runner = "probe-rs run --chip STM32F103RE"
-
-# One command per chip family (the board comes from KISEKI_BOARD and the
-# other KISEKI_* variables; build.rs checks that the board's `mcu` fits and
-# names the right command otherwise). The G0 family is the default build:
-# `cargo build --release` (`cargo build-small` for 128 KiB boards).
-[alias]
-# 128 KiB boards (flash-kib <= 128): the size profile (Cargo.toml).
-build-small = "build --profile release-small"
-clippy-small = "clippy --profile release-small"
-run-small = "run --profile release-small"
-build-h7 = "build --release --target thumbv7em-none-eabihf --no-default-features --features stm32h723ze"
-clippy-h7 = "clippy --release --target thumbv7em-none-eabihf --no-default-features --features stm32h723ze"
-run-h7 = "run --release --target thumbv7em-none-eabihf --no-default-features --features stm32h723ze"
-# STM32H750 (Sovol Zero main board): the same family and target, its own
-# chip feature. probe-rs knows the part's flash as 0x0800_0000..0x0801_FFFF
-# (128 KiB), so `run-h750` cannot write any image linked at Katapult's
-# 0x0802_0000, whatever its size (fw/README.md "STM32H750").
-build-h750 = "build --release --target thumbv7em-none-eabihf --no-default-features --features stm32h750vb"
-clippy-h750 = "clippy --release --target thumbv7em-none-eabihf --no-default-features --features stm32h750vb"
-# STM32F103 (Sovol Zero toolhead, assumed an F103xE with 512 KiB: the
-# standing `release` profile).
-build-f1 = "build --release --target thumbv7m-none-eabi --no-default-features --features stm32f103re"
-clippy-f1 = "clippy --release --target thumbv7m-none-eabi --no-default-features --features stm32f103re"
-run-f1 = "run --release --target thumbv7m-none-eabi --no-default-features --features stm32f103re"
-
-# RP-series boards (kiseki-fw-rp; RP2040: thumbv6m like the G0, the
-# workspace's default target). KISEKI_BOARD names the board (default
-# btt-eddy-usb). The image is flashed as UF2 by BOOTSEL (fw/README.md).
-build-rp = "build --release -p kiseki-fw-rp"
-clippy-rp = "clippy --release -p kiseki-fw-rp"
 
 [env]
 DEFMT_LOG = "info"

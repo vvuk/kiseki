@@ -49,7 +49,7 @@ board {
 mcu "STM32F103RE" {
     hse-hz 8_000_000                // stock setup: 8 MHz crystal
     // Katapult, 8 KiB (stock setup): application at 0x0800_2000. Katapult
-    // must run CAN at the same rate as KISEKI_CAN_BITRATE (1 Mbit/s).
+    // must run CAN at the same rate as the link's `bitrate=` (1 Mbit/s).
     bootloader "katapult" offset=0x2000
     flash-kib 512
     // SWD is PA13/PA14 on every F103 (RM0008 Rev 21, section 31.4.1,

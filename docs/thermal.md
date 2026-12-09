@@ -134,7 +134,7 @@ plant).
 | motion interrupt dead (SysTick stopped, fw-core wedged) with a heater phase on | layer 1: IWDG not fed → reset; layer 2: the supervisor task sees the motion-tick counter frozen for 100 ms, forces the safe levels by register writes on every period and latches `MotionStalled` (heaters disarmed); if the tick resumes nothing heats until the host clears and re-arms, and fw-core re-asserts every heater and PWM output level at every ADC sample (15.6 ms), so a forced-off heat-sink fan comes back on (fw-core test of the stall → resume sequence) | firmware + device | 100-150 ms (layer 2); ~0.5 s (IWDG) |
 | executor/supervisor stuck while the motion interrupt runs | layer 1: IWDG not fed → reset; layer 2: the motion interrupt sees the supervisor beat frozen for 300 ms → `SupervisorLost`, every heater off and disarmed | firmware + device | ≤ 350 ms; ~0.5 s (IWDG) |
 | motion interrupt too slow (body near or over its period) starving the executor | the interrupt wrapper's overrun guard (ksk-2823): 8 ticks in a row at >= 7/8 of the period, or a 64-tick window at >= 7/8 of its wall time → heater, PWM output, driver and STEP pins forced safe by register writes, `TickOverrun` (Shutdown) latched until reset (heating and configuration refused), then the interrupt only counts ticks and re-forces the safe levels every tick; the executor and USB run again. After a trip the device runs safe forever (the IWDG stays fed, host loss has nothing left to do); only a reset or bootloader entry ends it. A single tick that never returns: layer 1 only (IWDG) | firmware + device | ≤ 8 ticks x the tick cost (0.4 ms at the period), or one 64-tick window (3.2 ms) |
-| no hardware watchdog in the image (built with `firmware { watchdog #false }` / `KISEKI_WATCHDOG=off`; every image has it by default) | fw-core refuses `heater/cfg` (`NoWatchdog`): the board moves but cannot heat; override only at build time (`KISEKI_HEAT_WITHOUT_WATCHDOG=1`) AND in the printer config (`heat-without-watchdog #true`), with a bring-up warning | device + host | never heats |
+| no hardware watchdog in the image (built with `firmware { watchdog #false }` / `watchdog "off"`; every image has it by default) | fw-core refuses `heater/cfg` (`NoWatchdog`): the board moves but cannot heat; override only at build time (`heat-without-watchdog "1"`) AND in the printer config (`heat-without-watchdog #true`), with a bring-up warning | device + host | never heats |
 | reset (IWDG, button, power) with a heater connected | pins are hi-Z from reset to the first instruction of `main`, which now drives every `SAFE_LEVELS` pin inactive through the PAC before `embassy_stm32::init` (which can hang on a dead HSE); every heater starts unconfigured | firmware | reset to `main`: cortex-m-rt first copies `.data` (11.8 KiB) and zeroes `.bss` (16.5 KiB), estimated ~2.6 ms at the 16 MHz reset clock (not µs); the gate is held only by the board's pull-down meanwhile (hardware test #61 measures it) |
 | reboot into the bootloader (1200-baud touch, `kiseki/bootloader/enter`) | fw-core turns every heater off when it accepts the request; `all_off` forces the pins inactive before the reset | device + firmware | at once |
 | host shutdown, Drop, SIGINT/SIGTERM | `Machine::shutdown` / `Drop` send duty 0 to every heater before the halts (the CLI signal handler calls `shutdown`); SIGKILL: the deadline and the USB session end | host (+ device) | at once; ≤ 2.25 s |
@@ -173,7 +173,7 @@ plant).
   Katapult would be reset during a flash (recovery in
   `docs/katapult-interface.md`). Only an image built with
   `firmware { watchdog #false }` lacks it, and that image does not heat
-  without `KISEKI_HEAT_WITHOUT_WATCHDOG=1` plus `heat-without-watchdog
+  without `heat-without-watchdog "1"` plus `heat-without-watchdog
   #true` in the printer config.
 * **A thermal fuse or another hardware cut-off is REQUIRED for unattended
   use**: everything here is firmware on the same chip that drives the
@@ -424,7 +424,7 @@ and 800 µs in a 5 kHz timed G0 image (12.5 steps).
   entropy), a timer it cannot drive (32-bit, basic or other timers: only
   16-bit TIM1, TIM3, TIM4, TIM8, TIM15, TIM16, TIM17 channels, never the
   complementary `CHyN` outputs) and a channel the timer lacks.
-  `hardware-pwm #false` in the printer config's `firmware` node (`KISEKI_HARDWARE_PWM=off`) builds every PWM output on software PWM.
+  `hardware-pwm #false` in the printer config's `firmware` node (`hardware-pwm "off"`) builds every PWM output on software PWM.
 * **Pins per board**:
 
   | board | output | pin | PWM |
@@ -506,10 +506,10 @@ and 800 µs in a 5 kHz timed G0 image (12.5 steps).
   in hwtest 174/174b (OPEN). The PWM timers are
   not frozen under a halted debugger (no DBGMCU freeze bits): a
   hardware-PWM output keeps its duty while the core is halted.
-* **Bench**: `KISEKI_TEST_PWM_OUTPUTS` replaces the board's PWM outputs by free pins for
+* **Bench**: `test-pwm-outputs` replaces the board's PWM outputs by free pins for
   measurement (`fw/README.md`, hwtest beans); `kiseki-device
   pwm <index> <duty>` sets one raw. A test-PWM-output image reports its own
-  build hash (`KISEKI_TEST_PWM_OUTPUTS` mixed in), so a printer config's
+  build hash (`test-pwm-outputs` mixed in), so a printer config's
   bring-up refuses it. Measured on the SKR 2026-11-30 (hardware test
   #174, test PWM outputs on spare pins): hardware PWM 100 Hz at 99.997 Hz,
   period jitter 0.04 us, duties exact to the analyser's resolution
@@ -875,10 +875,10 @@ accepting LED writes in every state. An image or board without a chain
 is inert (`kiseki/led/info` reports 0 chains; an image built without
 the LED code answers it with "unknown key").
 
-**Families and builds.** G0B1: SKR Mini E3 V3.0 (PA8 = TIM1_CH1) on by
-default; EBB36 (PD3 = TIM1_CH2N) off by default (128 KiB flash:
-`KISEKI_NEOPIXEL=board` builds it but the image is then above the 85 %
-budget, `fw/README.md`). H723 (Octopus PB0): no driver yet and the board file names no timer
+**Families and builds.** The driver is built only when the config
+declares a `neopixel` on the device. G0B1: SKR Mini E3 V3.0 (PA8 =
+TIM1_CH1); EBB36 (PD3 = TIM1_CH2N: with a `neopixel` declared the image is
+above the 85 % budget, `fw/README.md`). H723 (Octopus PB0): no driver yet and the board file names no timer
 function for the pin, so the build does not touch it (it stays a reset
 input into the board's buffer; no warning; bean ksk-zp13). One chain per device (bean ksk-8g0x);
 effects and animations are host-side future work (bean ksk-o6c5).

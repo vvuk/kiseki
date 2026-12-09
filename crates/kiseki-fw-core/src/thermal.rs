@@ -83,7 +83,7 @@ pub trait Thermal {
     /// and re-asserted at every ADC sample, like the software levels.
     fn set_pwm_output_duty(&mut self, _output: u8, _duty: u16) {}
     /// The image was built to heat without a hardware watchdog
-    /// (`KISEKI_HEAT_WITHOUT_WATCHDOG`, a user override; default `false`).
+    /// (`heat-without-watchdog`, a user override; default `false`).
     fn heat_without_watchdog(&self) -> bool {
         false
     }

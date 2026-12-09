@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["kiseki-fw-stm32", "kiseki-fw-rp", "kiseki-fw-support"]
-# A plain `cargo build --release` builds the STM32 firmware for the
-# default board; the RP-series crate has its own command (`cargo build-rp`,
-# .cargo/config.toml), since each crate takes its board from KISEKI_BOARD.
+# Images are built with `cargo build-fw` (fw/README.md). A bare `cargo
+# build` here reaches the STM32 firmware's build script, which fails at once
+# naming the tool (no options file, no default board).
 default-members = ["kiseki-fw-stm32", "kiseki-fw-support"]
 
 [workspace.package]
@@ -23,7 +23,7 @@ panic = "abort"
 debug = 2
 
 # Boards with a flash part of 128 KiB or less (EBB36: STM32G0B1CB) build
-# with this profile (`cargo build-small`; build.rs refuses the wrong
+# with this profile (`cargo build-fw` picks it; build.rs refuses the wrong
 # profile for the board). Size level `s` for the firmware crate and every
 # dependency; only kiseki-motion-eval keeps level 2. Under fat LTO a
 # per-package level holds only for non-generic code: kiseki-fw-core and

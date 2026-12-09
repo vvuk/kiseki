@@ -55,7 +55,7 @@ pub const SYSCLK_HZ: u32 = crate::chip::SYSCLK_HZ;
 /// family and step output. G0 burst: 10 kHz
 /// (`kiseki_fw_support::step::G0_BURST_PERIOD`, 800 device ticks; user
 /// decision 2026-11-30, replacing 20 kHz so that four motors fit, hardware
-/// test #73). G0 timed (`KISEKI_STEP_OUTPUT=timed`): 5 kHz
+/// test #73). G0 timed (`step-output "timed"`): 5 kHz
 /// (`step_interval::G0_TIMED_PERIOD`; user decision 2026-11-30;
 /// `docs/step-timing-proposal.md` section 4). F103 burst: 10 kHz, the
 /// G0's (unmeasured on the F103; hardware test beans of ksk-ve3r). H723:
@@ -116,7 +116,7 @@ const _: () = {
 pub const QUEUE_DEPTH: usize = 64;
 
 /// Scheduled pin toggles held at once (same as the simulator). Zero when
-/// the board exposes no host pins (`KISEKI_SPARE_PINS`; `board::PIN_COUNT`
+/// the board exposes no host pins (`spare-pins`; `board::PIN_COUNT`
 /// is 0): fw-core then compiles the `kiseki/pin/toggle` handler out.
 pub const PIN_SLOTS: usize = if board::PIN_COUNT == 0 { 0 } else { 8 };
 

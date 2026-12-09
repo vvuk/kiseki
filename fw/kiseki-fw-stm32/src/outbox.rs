@@ -20,7 +20,7 @@
 //! session never receives an old reply (review round 4, major 1).
 //!
 //! Shared source: `kiseki-fw-rp` includes this file by `#[path]` (an edit
-//! here must build there too: `cargo build-rp && cargo clippy-rp`).
+//! here must build there too: `scripts/check-fw.sh eddy-usb`).
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;

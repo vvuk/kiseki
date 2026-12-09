@@ -20,25 +20,32 @@ with its own lock file, target directory and `.cargo/config.toml`. It
 builds for a different target with a size-tuned profile, and must not be
 pulled into `cargo test --workspace`.
 
-`fw/.cargo/config.toml` sets the default target (`thumbv6m-none-eabi`), the
-`probe-rs` runners, the log level, and one alias per chip family and profile:
+`fw/.cargo/config.toml` sets only the default target
+(`thumbv6m-none-eabi`), the rustc wrapper and `DEFMT_LOG`, for
+rust-analyzer and `fw/step-time-bench`. It has no aliases and no runners,
+and the firmware crates have no default features (user decision
+2026-12-08): every image is built with `cargo build-fw` from the top
+directory, which picks the crate, target, chip feature and profile from the
+board's `mcu` (`kiseki_board::build_target`):
 
-| alias | expands to | for |
-|---|---|---|
-| (none) `cargo build --release` | default target, default feature `stm32g0b1re` | G0 boards with more than 128 KiB flash |
-| `cargo build-small` | `build --profile release-small` | G0 boards with 128 KiB or less |
-| `cargo build-h7` | `build --release --target thumbv7em-none-eabihf --no-default-features --features stm32h723ze` | H723 boards |
-| `cargo build-f1` | `build --release --target thumbv7m-none-eabi --no-default-features --features stm32f103re` | STM32F103 boards (the Sovol Zero toolhead, assumed an F103xE: 512 KiB, user decision 2026-12-08) |
-| `cargo build-rp` | `build --release -p kiseki-fw-rp` | RP2040 boards (the Eddy USB); the UF2 file is made by `kiseki-uf2` |
+| family | target | chip feature | profile |
+|---|---|---|---|
+| STM32G0B1 | `thumbv6m-none-eabi` | `stm32g0b1re` (every G0B1 package: one die) | `release`, or `release-small` at 128 KiB flash or less |
+| STM32H723, STM32H750 | `thumbv7em-none-eabihf` | `stm32h723ze`, `stm32h750vb` | `release` |
+| STM32F103 (the Sovol Zero toolhead, assumed an F103xE: 512 KiB, user decision 2026-12-08) | `thumbv7m-none-eabi` | `stm32f103re` | `release` |
+| RP2040 (the Eddy USB) | `thumbv6m-none-eabi`, crate `kiseki-fw-rp` | `rp2040` | `release`; the UF2 file is made by `kiseki-uf2` |
 
-Matching `clippy-small`, `clippy-h7`, `clippy-f1`, `clippy-rp`,
-`run-small`, `run-h7` and `run-f1` exist. The F1 target needs
+`--clippy` runs clippy on the same image, `--run` runs it under a debug
+probe (`probe-rs run`, after the flash step's checks). The F1 target needs
 `rustup target add thumbv7m-none-eabi`.
 
 The Rust target and the chip feature have to be chosen before `build.rs`
-runs, so Cargo cannot derive them from the board file. Instead `build.rs`
-checks them against the board file and, when they do not fit, fails with the
-command that does.
+runs, so Cargo cannot derive them from the board file. `build.rs` checks
+them against the board file and fails naming `cargo build-fw` when they do
+not fit. A bare `cargo build` in `fw/` fails at once: the HAL is an
+optional dependency switched on by the chip feature, so without one only
+the build script's host dependencies compile, and the build script's first
+statement finds no options file.
 
 ## From board file to image
 
@@ -46,7 +53,7 @@ command that does.
 flowchart TB
     BF["configs/boards/id.board.kdl"]:::host --> KB["kiseki-board:<br/>load, validate, resolve"]:::host
     TOOL["cargo build-fw:<br/>options file"]:::host --> ENV
-    ENV["KISEKI_BUILD_OPTIONS<br/>or KISEKI_* variables"]:::host --> KB
+    ENV["KISEKI_BUILD_OPTIONS<br/>(the options file)"]:::host --> KB
     KB --> T["fw-support tables:<br/>resources to code"]:::host
     T --> BR["board.rs:<br/>constants, pin macros"]:::device
     KB --> MX["memory.x, size_budget.x,<br/>RAM-code sections"]:::device
@@ -59,13 +66,15 @@ flowchart TB
 [`fw/kiseki-fw-stm32/build.rs`](../../fw/kiseki-fw-stm32/build.rs) `main`
 does this, in order:
 
-1. **Load the board file** named by `KISEKI_BOARD` (default the SKR Mini E3
-   V3.0) with `kiseki_board::Board::load`. A board marked `simulated #true`
+1. **Read the options file** (`BuildOptions::from_process_env`, the first
+   statement): no file, or a former `KISEKI_*` option variable set, stops
+   the build naming `cargo build-fw`.
+2. **Load the board file** named by `board` (required) with `kiseki_board::Board::load`. A board marked `simulated #true`
    is refused.
 2. **Resolve the device instance** (`Board::resolve` with `DeviceChoices`):
    one firmware image is built for one link, one bootloader layout and one
-   flash size, taken from the board file unless `KISEKI_LINK`,
-   `KISEKI_BOOTLOADER` or `KISEKI_FLASH_KIB` override them.
+   flash size, taken from the board file unless `link`,
+   `bootloader` or `flash-kib` override them.
 3. **Pick the chip family** from the board's `mcu`
    (`kiseki_fw_support::chip::Family::of_chip`) and check the Rust target and
    the chip feature against it.
@@ -116,32 +125,32 @@ what `cargo build-fw` writes, or from the environment variables below.
 
 | variable | selects |
 |---|---|
-| `KISEKI_BOARD` | the board file (an id or a path) |
-| `KISEKI_LINK` | `usb` or `can`; one link per image |
-| `KISEKI_BOOTLOADER` | `none` or `<kind>@<offset>` |
-| `KISEKI_FLASH_KIB` | total flash size |
-| `KISEKI_CAN_BITRATE` | CAN bit rate; bit timing is derived at build time (`kiseki_fw_support::can_timing`) and must be exact |
-| `KISEKI_DEVICE_ID` | a fixed device id instead of one derived from the chip's unique id |
-| `KISEKI_STATUS_PIN` | status LED pin |
-| `KISEKI_SPARE_PINS` | header pins exposed to the host as toggle pins |
-| `KISEKI_UNUSED_MOTORS` | steppers kept as inert slots. `cargo build-fw` adds every motor no config stepper uses (not in board mode) |
-| `KISEKI_SOCKET_MODULES` | the register-bus modules in board sockets, `<socket>=<kind>[@<address>]` in board motor order (`M1=tmc2209,M3=tmc5160,M5=tmc2209@1`). From the steppers' `driver` modules, or board mode's `firmware { socket-modules }`. With the board file it gives the per-motor driver table, `tables::driver_table`, rendered as `board::DRIVER` and `board::DRIVER_ROUTE`; the firmware does not read them yet ([driver-table-proposal.md](../driver-table-proposal.md), slice 1) |
-| `KISEKI_I2C_BUS` | the I2C bus (the eddy probe's): a board `i2c-bus` name or `<scl>,<sda>`; unset: no bus. `cargo build-fw` derives it from the config's `i2c-bus` declaration; the bus clock and pull-ups are set at run time (was `KISEKI_EDDY_PROBE` until 2026-12-08) |
-| `KISEKI_SPI_BUS` | the SPI bus: any board `spi-bus` name, or `<sck>,<miso>,<mosi>` for the driver bus's wires bit-banged; unset: no bus. From the config's `spi-bus` declaration |
-| `KISEKI_ACCELEROMETER` | the board accelerometer to read (EBB36 `ADXL345`, Sovol Zero toolhead `LIS2DW`; STM32G0 and STM32F103 only): builds the task for its chip (the resource's `kind=`: ADXL345 or LIS2DW12); its bus must be in `KISEKI_SPI_BUS`. From the config's `accelerometer` node |
-| `KISEKI_STEP_OUTPUT` | `burst` (default) or `timed` (G0, experimental; [chapter 6](06-step-output-and-drivers.md)) |
-| `KISEKI_STEP_MIRROR` | analyser mirror pins for a timed bench image |
-| `KISEKI_HARDWARE_PWM` | `on` (default: hardware PWM where the pin has a timer channel) or `off` (software PWM on every output) |
-| `KISEKI_NEOPIXEL` | the board's addressable-LED chain on or off |
-| `KISEKI_LOG` | defmt logging `on` or `off`; the default is off with 128 KiB of flash or less and on above. `DEFMT_LOG` must match, which the build checks |
-| `KISEKI_TEST_PWM_OUTPUTS`, `KISEKI_TEST_NEOPIXEL`, `KISEKI_BOOT_MARKER` | bench pins: test PWM outputs, a test LED chain, a boot-stage marker |
-| `KISEKI_BURST_LIMIT` | the advertised steps per tick, bench images only |
-| `KISEKI_ALLOW_PLACEHOLDER` | build from a board file with placeholders (test images only) |
-| `KISEKI_WATCHDOG` | independent watchdog on or off |
-| `KISEKI_HEAT_WITHOUT_WATCHDOG` | allow heating in an image without a watchdog |
-| `KISEKI_TICK_IN_RAM` | run the motion tick from SRAM or flash |
-| `KISEKI_OPT_LEVEL` | the optimisation level an experiment expects |
-| `KISEKI_SIZE_BUDGET_PCT` | the size budget, for an experiment |
+| `board` | the board file (an id or a path) |
+| `link` | `usb` or `can`; one link per image |
+| `bootloader` | `none` or `<kind>@<offset>` |
+| `flash-kib` | total flash size |
+| `can-bitrate` | CAN bit rate; bit timing is derived at build time (`kiseki_fw_support::can_timing`) and must be exact |
+| `device-id` | a fixed device id instead of one derived from the chip's unique id |
+| `status-pin` | status LED pin |
+| `spare-pins` | header pins exposed to the host as toggle pins |
+| `unused-motors` | steppers kept as inert slots. `cargo build-fw` adds every motor no config stepper uses (not in board mode) |
+| `socket-modules` | the register-bus modules in board sockets, `<socket>=<kind>[@<address>]` in board motor order (`M1=tmc2209,M3=tmc5160,M5=tmc2209@1`). From the steppers' `driver` modules, or board mode's `firmware { socket-modules }`. With the board file it gives the per-motor driver table, `tables::driver_table`, rendered as `board::DRIVER` and `board::DRIVER_ROUTE`; the firmware does not read them yet ([driver-table-proposal.md](../driver-table-proposal.md), slice 1) |
+| `i2c-bus` | the I2C bus (the eddy probe's): a board `i2c-bus` name or `<scl>,<sda>`; unset: no bus. `cargo build-fw` derives it from the config's `i2c-bus` declaration; the bus clock and pull-ups are set at run time (was `KISEKI_EDDY_PROBE` until 2026-12-08) |
+| `spi-bus` | the SPI bus: any board `spi-bus` name, or `<sck>,<miso>,<mosi>` for the driver bus's wires bit-banged; unset: no bus. From the config's `spi-bus` declaration |
+| `accelerometer` | the board accelerometer to read (EBB36 `ADXL345`, Sovol Zero toolhead `LIS2DW`; STM32G0 and STM32F103 only): builds the task for its chip (the resource's `kind=`: ADXL345 or LIS2DW12); its bus must be in `spi-bus`. From the config's `accelerometer` node |
+| `step-output` | `burst` (default) or `timed` (G0, experimental; [chapter 6](06-step-output-and-drivers.md)) |
+| `step-mirror` | analyser mirror pins for a timed bench image |
+| `hardware-pwm` | `on` (default: hardware PWM where the pin has a timer channel) or `off` (software PWM on every output) |
+| `neopixel` | the board's addressable-LED chain on or off |
+| `log` | defmt logging `on` or `off`; the default is off with 128 KiB of flash or less and on above. `DEFMT_LOG` must match, which the build checks |
+| `test-pwm-outputs`, `test-neopixel`, `boot-marker` | bench pins: test PWM outputs, a test LED chain, a boot-stage marker |
+| `burst-limit` | the advertised steps per tick, bench images only |
+| `allow-placeholder` | build from a board file with placeholders (test images only) |
+| `watchdog` | independent watchdog on or off |
+| `heat-without-watchdog` | allow heating in an image without a watchdog |
+| `tick-in-ram` | run the motion tick from SRAM or flash |
+| `opt-level` | the optimisation level an experiment expects |
+| `size-budget-pct` | the size budget, for an experiment |
 
 Cargo features of the firmware crate select a chip (`stm32g0b1re`,
 `stm32g0b1rc`, `stm32g0b1cb`, `stm32h723ze`; exactly one), measurement images
@@ -180,7 +189,7 @@ budget.
 
 ## Tick in RAM
 
-`mcu { tick-in-ram #true|#false }` in the board file, or `KISEKI_TICK_IN_RAM`
+`mcu { tick-in-ram #true|#false }` in the board file, or `tick-in-ram`
 for one build; default on for the STM32G0, off and unsupported for the H723.
 
 `build.rs` (`ramtext_sections`) generates an output section whose run

@@ -45,7 +45,7 @@ Related beans named in the text: ksk-t9n3
   First bench build (kept for reference), level 2 and `s`:
   ```sh
   CARGO_TARGET_DIR=target-bench cargo build-fw btt-skr-mini-e3-v3.0 --board --features bench-stream
-  (cd fw && KISEKI_OPT_LEVEL=s CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_TARGET_DIR=target-bench-s cargo build --release --features bench-stream)   # no tool equivalent: the tool strips CARGO_PROFILE_*
+  CARGO_TARGET_DIR=target-bench-s cargo build-fw btt-skr-mini-e3-v3.0 --board --set opt-level=s --features bench-stream
   # ELFs: fw/target-bench/thumbv6m-none-eabi/release/kiseki-fw-stm32, fw/target-bench-s/...
   # EBB36: CARGO_TARGET_DIR=target-bench-ebb36 cargo build-fw btt-ebb36-v1.2 --board --features bench-stream
   ```

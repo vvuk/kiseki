@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The build's accelerometer SPI bus as the shared accelerometer task's
-//! `SpiDevice` (`KISEKI_ACCELEROMETER`, on the bus `KISEKI_SPI_BUS` names, `board::ACCEL_BUS`; the task and
+//! `SpiDevice` (`accelerometer`, on the bus `spi-bus` names, `board::ACCEL_BUS`; the task and
 //! its tests are `kiseki_fw_support::accel_task`).
 //!
 //! [`open`] builds the embassy-stm32 async SPI master once (DMA for both

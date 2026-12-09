@@ -1,7 +1,11 @@
-# Firmware test configs: every image through `cargo build-fw` (PROPOSAL)
+# Firmware test configs: every image through `cargo build-fw` (built)
 
-Status: design. User decisions of 2026-12-08 are marked DECIDED (also in
-`docs/decisions.md`); everything else is PROPOSED or OPEN. Nothing is built.
+Status: built (all four slices; "As built" at the end, with every
+deviation from the design). User decisions of 2026-12-08 are marked DECIDED
+(also in `docs/decisions.md`). What the design text below marks PROPOSED,
+and the decisions it lists as needed, were settled as recommended
+(coordinator, 2026-12-08: "As built"); the marks are kept as the design's
+record.
 Bean: ksk-kxs9 (feature, the four slices as its checklist).
 
 ## 1. What it is and is not
@@ -91,7 +95,7 @@ firmware { step-output "timed"; }
 test-build config="../../configs/printers/trident-manta-ebb36.kdl" device="tool"
 ```
 
-### 3.2 The header node `test-build` (PROPOSED except where DECIDED)
+### 3.2 The header node `test-build` (settled; DECIDED where marked)
 
 | part | form | meaning |
 |---|---|---|
@@ -139,7 +143,7 @@ script checks both; build-fw does not care about names.
 
 ## 4. `cargo build-fw` changes
 
-### 4.1 Test config mode: a thin layer (PROPOSED)
+### 4.1 Test config mode: a thin layer (settled)
 
 `args::parse` stays as it is. When the input ends in `.kdl` (and not
 `.board.kdl`), `--board` is absent, and the file's first node is
@@ -204,7 +208,7 @@ the board's content, the link, the options, the features and the bench
 terms, never a layer's name or path. Tested for every file in
 `fw/test-configs/` (section 12).
 
-### 4.5 `--run` (PROPOSED)
+### 4.5 `--run` (settled; the write and the unreachable board changed in the review round: "As built", slice 3)
 
 `cargo build-fw <input> --run [--probe VID:PID[:SN]] [--force-release]
 [--accept-unknown-state] [--dead-board] [--yes] [--port TTY]`
@@ -237,7 +241,7 @@ How it relates to `--flash --flash-method probe-rs`:
 * An hwtest bean for `--run` on the SKR is created by the slice that builds
   it.
 
-### 4.6 `--set opt-level` without the development path (PROPOSED)
+### 4.6 `--set opt-level` without the development path (settled)
 
 Today an `opt-level` experiment needs `CARGO_PROFILE_<P>_OPT_LEVEL` beside
 `KISEKI_OPT_LEVEL`, and the tool strips `CARGO_PROFILE_*`. With the
@@ -472,7 +476,7 @@ files changes no hash.
 | `.beans/ksk-uwvy` (hwtest 343, open) | the build command |
 | `.beans/ksk-bthe`, `.beans/ksk-pirk`, `docs/handoff/ksk-bthe.md` | completed records: left as written (Decision 8) |
 
-## 9. rust-analyzer (DECIDED 5; mechanism PROPOSED)
+## 9. rust-analyzer (DECIDED 5; mechanism settled)
 
 The problem: RA runs `cargo check` and the build scripts in `fw/`. Without
 `DEFAULT_BOARD` and the variables, it needs `KISEKI_BUILD_OPTIONS`, the
@@ -547,8 +551,9 @@ Limits, stated:
   replaces `cd fw && cargo run --release` / `cargo run-h7`. The SWD
   last-resort command of hwtest 17 becomes `cargo build-fw
   btt-skr-mini-e3-v3.0 --board --config-node 'bootloader "none"'
-  --config-node 'firmware { watchdog #false }' --run --dead-board --yes
-  --probe <sel>`.
+  --config-node 'firmware { watchdog #false }' --run --dead-board`
+  (asked on the terminal; without one `--accept-unknown-state --probe
+  <sel> --yes` too).
 * **Profile override**: `--set opt-level=s` (4.6) replaces
   `KISEKI_OPT_LEVEL=s CARGO_PROFILE_RELEASE_OPT_LEVEL=s`.
 * `.claude/agents/bench.md` step 1: the sentences "A brief that still spells
@@ -668,7 +673,7 @@ touch `fw/`, so they run the firmware checks (slice 4 with `full`: it
 changes build options and board selection). Slice 2 touches
 `fw/kiseki-fw-support` (a test path in `tables.rs`), so its gate runs Miri.
 
-## Decisions needed from the user
+## Decisions that were needed (settled 2026-12-08: "As built")
 
 1. **Clippy-only steps.** Three current steps run clippy on an option set
    without building it. Options: (a) every test config builds, so the three
@@ -807,6 +812,37 @@ boards are self-contained, 8 (a) only open beans are rewritten.
   Tests: `kiseki-flash` (the pre-flight order, no download or reset, the
   shared refusals, the refusals of `plan`), `kiseki-fwbuild` (flags).
   Not run on hardware: hwtest 352 (ksk-496y).
+* Review round (findings 1 and 3), on top of the above:
+  * **A board `--run` cannot reach on its link** (a CAN or UART link,
+    which `--run` does not search; an image without a device id and no
+    `--port`: every board-mode and test-config image) was refused at plan
+    time, so the EBB36, the Sovol Zero toolhead and every bench image could
+    not run under the probe as the old `run-*` runners did. Now `--port`
+    finds a board-mode image's board (its state read as for `--flash`), and
+    `--dead-board` takes the probe-only path (`Finding::ProbeOnly`): no
+    lock, no Identify, state and identity unknown, the dead-board rules
+    unchanged (a terminal question; without one `--accept-unknown-state`
+    and `--probe` with `--yes`). Without either flag the plan refuses,
+    naming them. Where the board can be reached nothing changed. `--flash`
+    is unchanged (it needs the come-back check, so still an id or a port).
+  * **The write is `--flash`'s**: `probe-rs download --verify` with its
+    interrupt handling (the first Ctrl-C held until the write ends, then
+    nothing more is done and the board is not reset; a second stops the
+    write), then `probe-rs run --preverify` (reads the image back, no second
+    write; it resets and streams the log from the boot). `probe-rs run`
+    cannot be told not to write, and a cut-off write could not be told from
+    a stop of the log, hence the split; the cost is one read-back.
+  * **Ctrl-C during the log** is passed on to probe-rs's process group as
+    SIGINT (probe-rs's own way out, the board left running); the run then
+    ends with exit 0, "stopped (interrupt)". A second interrupt, or no end
+    within the stop grace, stops the group (SIGTERM, then SIGKILL).
+  * Tests: `run_without_an_id_or_on_can_takes_the_dead_board_route`,
+    `run_shares_the_probe_preflight_then_runs_instead_of_download`
+    (`kiseki-flash`), `run_and_options_file_flags` (`kiseki-fwbuild`, the
+    repo's board-mode, test-config and CAN images), and on a pty with a
+    fake probe-rs `run_ctrl_c_during_the_write_is_held_as_flash` and
+    `run_ctrl_c_during_the_log_is_passed_on_and_ends_normally`. How the
+    real probe-rs behaves on SIGINT is hwtest 352.
 * `--options-file PATH` (relative to the caller): writes the options text,
   prints `options:`, `env:` and `cargo:` lines, builds nothing; refused
   with `--print`, `--clippy`, `--flash`, `--run`, `--out` and `--elf`.
@@ -831,3 +867,73 @@ boards are self-contained, 8 (a) only open beans are rewritten.
   `rust-analyzer.toml` was not verified (no editor session here): the
   editor-settings fallback is in fw/README "Editor (rust-analyzer)", and a
   bean tracks the check.
+
+### Slice 4: the development path removed
+
+* `kiseki-board::build_options`: `from_env_with` first refuses every former
+  option variable (`refused_vars`: the 30 option names and the 5 removed
+  ones) that is set and non-empty, all at once, each with
+  `OptionKey::config_spelling` (the `--config-node` the option is now; bench
+  options: `--set name=...` or a test config's `set`). The table is
+  `FORMER_FLAGS`, moved from `kiseki-fwbuild::args::REMOVED_FLAGS` (now a
+  re-export); options without a former flag have their own text. Then no
+  `KISEKI_BUILD_OPTIONS` (or an empty one) is the error of 5.1.
+  `OptionsSource::Env` is `OptionsSource::Memory` (`BuildOptions::empty`).
+  Rerun lines unchanged. `check_log` lost its command argument: a
+  mismatch names the `DEFMT_LOG` value that fits and `cargo build-fw`.
+* Both `build.rs`: `from_process_env()` is the first statement;
+  `DEFAULT_BOARD` gone ("the options file has no `board`"); every message
+  that named `KISEKI_X=v` names the option (`step-output "timed"`, `--set
+  burst-limit=N`); target, chip feature and opt-level mismatches name
+  `cargo build-fw`. The same rewording in `kiseki-fw-support` (`chip.rs`,
+  `tables.rs`), the firmware's boot log strings and comments.
+  `ChipFamily::build_command`, `BuildTarget::build_command` and
+  `kiseki_fw_support::chip::Family::build_command` removed;
+  `crate_default_feature` is `crate_base_feature`.
+* **Deviation (5.2, "at once"):** with the `default` features gone, a bare
+  `cargo build` failed first in `stm32-metapac`'s build script ("No stm32xx
+  Cargo feature enabled"), not in ours, since the HAL compiles beside the
+  build script's host dependencies. So `embassy-stm32` and `embassy-rp` are
+  optional dependencies that the chip features switch on (`dep:`, which adds
+  no cargo feature, so `extra_features` and every build hash stay as they
+  were). A bare `cargo build` in `fw/` (and `cargo build -p kiseki-fw-rp`)
+  now stops in our build script with the 5.1 message: 0.7 s on a warm cache,
+  measured here.
+* Cargo features: no `default` in either crate; `plan::assemble` always
+  passes `--features <chip>[,extra]`. `fw/.cargo/config.toml`: `[build]
+  target`, the rustc wrapper and `[env] DEFMT_LOG` only (Decision 6 (a)).
+  `check-fw.sh` full's two refusal steps lose `--no-default-features`.
+  `tests/pinned_hash.rs` passes unchanged: no build hash moved.
+* `kiseki-fwbuild`: `check_env` refuses only the build variables
+  (`is_build_var`: `KISEKI_BUILD_OPTIONS` and `refused_vars`), each option
+  variable with its config spelling; `env_to_remove` removes the same set
+  (other `KISEKI_*` reach cargo, which ignores them). USAGE's closing
+  sentence reworded. The slice 2 migration test and its helper removed;
+  in the review round its place as a standing guard was taken by
+  `test_config_options_are_pinned`: every test config's options text
+  (repository paths made relative), crate, target, profile, cargo features
+  and build hash pinned in `crates/kiseki-fwbuild/tests/test-configs.pinned`,
+  rewritten on purpose with `KISEKI_PIN_TEST_CONFIGS=write`. Also in the
+  review round: `same as:` is rebuilt from the parsed nodes (no source
+  comment or slashdashed part can reach it; strings quoted, children as
+  `{ a; b }`), the removed options' refusals name config nodes instead of
+  refused variables, a build script's file diagnostic is no longer printed
+  as `error: ...: error:`, and `check-fw.sh NAME` takes only a file stem
+  (or `full/<stem>`).
+  `check-fw-config.sh`: `KISEKI_LINK=usb cargo build-fw ... --print`
+  refused, `KISEKI_VCAN=x` accepted.
+* Host messages: `kiseki-machine` (`devices.rs` "no firmware options",
+  `machine.rs`, `peripherals.rs` watchdog texts), `kiseki-host` (heater
+  refusal), `kiseki-config` (CAN bit rate help), `kiseki-device` (the
+  RP2040 BOOTSEL hint: `cargo build-fw ... --flash`, or `--out` and copy
+  the UF2).
+* Text sweep of section 14 (slice 4 rows): fw/README (Build, Build options
+  file, the build tool's history made past tense, every command line and
+  option mention), dev guide 11 (alias table replaced by the family table,
+  diagram, steps), development.md, user guide 04, the option docs,
+  `hardware-test-queue.md`, `bench.md` and `implementer.md` (and their
+  `.opencode` copies), `12-status.md` (the F1 USB row, a status row), and
+  the open beans (decision 8 (a)). Kept as records: the history table in
+  fw/README "The build tool", the as-built sections and handoffs, this
+  proposal and `firmware-build-proposal.md`, completed beans and dated
+  measurement notes in open beans.
