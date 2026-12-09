@@ -21,7 +21,7 @@ in [`docs/hardware-test-queue.md`](../hardware-test-queue.md).
 | EBB36 CAN V1.2 (STM32G0B1) | Builds. **Never run.** |
 | Octopus V1.1 H723 | Builds. **Never run.** |
 | Manta M8P V2.0 (H723) | Builds. **Never run.** Katapult is installed on the test printer's board. |
-| Sovol Zero main board (STM32H750) | Builds (USB link only). **Never run.** It cannot run the Zero yet: no CAN bridge to the toolhead; X and Y do not run at all (their TMC5160s stay disabled until configured over SPI, ksk-4jik), and Z runs at its TMC2209's default current (Kiseki cannot configure it yet, ksk-on50). |
+| Sovol Zero main board (STM32H750) | Builds (USB link only). **Never run.** It cannot run the Zero yet: no CAN bridge to the toolhead; Kiseki configures the X/Y TMC5160s over SPI and the Z TMC2209 on its own line, on the simulator only (hardware tests 339 to 341). |
 | Sovol Zero toolhead (STM32F103, CAN) | Builds with its CAN link only (the board file has no other pins yet). **Never run.** |
 
 ## Firmware

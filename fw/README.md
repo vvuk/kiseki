@@ -1757,11 +1757,12 @@ it in. `src/driver_spi.rs`:
   line), run inside the socket task (ksk-on50); soldered SPI drivers with a
   UART driver bus on one board is a build error for now (bean ksk-4oze).
 
-Boards with a driver SPI bus: Octopus V1.1 H723 (SPI1, PA5/PA6/PA7) and
-Manta M8P V2.0 (bit-banged on PG8/PG7/PG6); their images contain it only
-with `KISEKI_SPI_BUS=SPI1` / `=MOT-SPI` (the firmware check block builds
-both). No G0 board has SPI drivers. Hardware tests
-329 to 332.
+Boards with a driver SPI bus: Octopus V1.1 H723 (SPI1, PA5/PA6/PA7),
+Manta M8P V2.0 (bit-banged on PG8/PG7/PG6) and the Sovol Zero main board
+(`DRV-SPI`, bit-banged); their images contain it only with
+`KISEKI_SPI_BUS=SPI1` / `=MOT-SPI` / `=DRV-SPI` (the firmware check block
+builds the first two, and the Sovol image with `DRV-SPI`). No G0 board has
+SPI drivers. Hardware tests 329 to 332, and 341 for the Sovol Zero.
 
 ## Accelerometer (ADXL345, `KISEKI_ACCELEROMETER`) -- not run on hardware
 
@@ -2451,9 +2452,13 @@ Rev 8); it shares `src/chip/h7.rs` with the H723, and `build.rs` sets
 
 Size 2026-12-08 (flash = vector table + `.text` + `.rodata` + `.data`,
 bytes): `cargo build-fw sovol-zero-main --board` 129 560 of 917 504
-(14.1 %, logging on); with `--features bench-stream` 137 884. The normal
-image is under 128 KiB, so it does not exercise flash above the
-datasheet's; hardware test 327 does that with the bench image. The
+(14.1 %, logging on); with `--features bench-stream` 137 884. Since
+ksk-on50 (the Z line's socket-line task, 2026-12-09): 134 868 (14.7 %),
+and 136 620 (14.9 %) with the X/Y SPI bus declared. Any application at
+`0x0802_0000` is already past the datasheet's 128 KiB (which Katapult
+fills); the normal image is now larger than 131 072 bytes, so it also ends
+past `0x0804_0000`. That region is what hardware test 327 is about, and
+the first boot (hardware test 324) now writes it first. The
 hardware tests are 323 to 328 (epic `hwtest: Sovol Zero main board
 (H750)`), the way back to the stock firmware first.
 
