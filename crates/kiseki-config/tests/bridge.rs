@@ -252,3 +252,44 @@ fn refuse_unbuilt_passes_a_bridge_on_the_h723_and_a_device_without_one() {
     assert!(firmware_options::refuse_unbuilt(&v.devices[0]).is_ok());
     assert!(firmware_options::refuse_unbuilt(&v.devices[1]).is_ok());
 }
+
+/// ksk-pirk: on an STM32F103 device a USB link with a CAN bridge is
+/// refused for the shared packet SRAM (the build scripts' reason); either
+/// link alone derives (the build-check fixture board has both links).
+#[test]
+fn usb_and_can_together_are_refused_on_the_f103() {
+    let opts = LoadOptions {
+        board_dirs: vec![root().join("fw/check-boards")],
+        ..Default::default()
+    };
+    let cfg = |body: &str| {
+        format!(
+            "format-version 1\ndevice \"main\" board=\"stm32f103-usb-check\" {{\n{body}\n    \
+             firmware {{ status-pin \"PC13\"; }}\n}}\n"
+        )
+    };
+    let load = |test: &str, body: &str| {
+        PrinterConfig::load_firmware(write(test, &[("p.kdl", &cfg(body))]), &opts).unwrap()
+    };
+    let v = load(
+        "f103-both",
+        "    link \"usb\" id=\"f\"\n    bridge \"can\" interface=\"can0\"",
+    );
+    let e = firmware_options::derive(&v, 0).unwrap_err();
+    assert!(
+        e.contains("512-byte packet SRAM") && e.contains("RM0008"),
+        "{e}"
+    );
+    let r = firmware_options::refuse_unbuilt(&v.devices[0]).unwrap_err();
+    assert!(
+        r.contains("device `main`") && r.contains("packet SRAM"),
+        "{r}"
+    );
+    for (test, body) in [
+        ("f103-usb", "    link \"usb\" id=\"f\""),
+        ("f103-can", "    link \"can\" interface=\"can0\" id=\"f\""),
+    ] {
+        let v = load(test, body);
+        assert!(firmware_options::derive(&v, 0).is_ok(), "{body}");
+    }
+}

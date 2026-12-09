@@ -1239,3 +1239,38 @@ fn a_bridge_is_derived_on_the_h723_and_refused_elsewhere() {
     let e = board("sovol-zero-main").unwrap_err();
     assert!(e.contains(&why), "{e}");
 }
+
+/// ksk-pirk: an STM32F103 USB image (the build-check fixture board, no
+/// real board): planned as a USB link flashed by Katapult over USB from
+/// 0x0800_2000; a CAN bridge beside it is refused for the shared packet
+/// SRAM.
+#[test]
+fn an_f103_usb_device_is_planned_and_a_bridge_beside_it_refused() {
+    let v = |nodes: &[&str]| {
+        let mut v: Vec<String> = vec![
+            "fw/check-boards/stm32f103-usb-check.board.kdl".into(),
+            "--board".into(),
+        ];
+        for n in nodes {
+            v.push("--config-node".into());
+            v.push((*n).into());
+        }
+        plan::plan(&args::parse(&v).unwrap(), &at())
+    };
+    let p = v(&[
+        "link \"usb\" id=\"f1\"",
+        "firmware { status-pin \"PC13\"; }",
+    ])
+    .unwrap();
+    assert_eq!(p.link, "usb");
+    assert_eq!(p.flash.link_kind, "usb");
+    assert_eq!(p.flash.bootloader, "katapult");
+    assert_eq!(p.flash.app_start, 0x0800_2000);
+    let e = v(&[
+        "link \"usb\"",
+        "bridge \"can\" interface=\"can0\"",
+        "firmware { status-pin \"PC13\"; }",
+    ])
+    .unwrap_err();
+    assert!(e.contains("512-byte packet SRAM"), "{e}");
+}

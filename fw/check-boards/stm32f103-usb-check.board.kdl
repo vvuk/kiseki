@@ -1,0 +1,41 @@
+// Board definition: STM32F103 USB build check (NOT A REAL BOARD).
+// Format: Kiseki board definition (docs/board-definition.md). KDL v2.
+//
+// A build-check fixture for the STM32F103 USB link (bean ksk-pirk): no
+// F103 board with its USB wired is known to the project yet, and the
+// Sovol Zero toolhead stays CAN. Everything here is the chip's, not a
+// board's: the USB device's only pins (D+ PA12, D- PA11; DS5792 Rev 13,
+// Table 5, p. 34), the toolhead's crystal, Katapult layout and CAN pins.
+// No stepper, heater, LED or other pin: an image built from this file
+// drives nothing and needs a status pin (KISEKI_STATUS_PIN). Never flash
+// such an image; it exists to compile and size the USB link.
+//
+// The USB D+ pull-up is assumed a fixed 1.5 kOhm resistor (the F103 has
+// none inside; only a fixed pull-up is supported).
+
+format-version 1
+
+board {
+    name "STM32F103 USB build check (no real board)"
+    vendor "none"
+    revision "none"
+}
+
+mcu "STM32F103RE" {
+    hse-hz 8_000_000
+    bootloader "katapult" offset=0x2000
+    flash-kib 512
+    swd swdio="PA13" swclk="PA14"
+}
+
+// The first link is the default: USB.
+link "usb" {
+    usb dp="PA12" dm="PA11"
+}
+
+// A CAN link as the alternative, to check that an image takes one of the
+// two and never both (they share the packet SRAM; RM0008 Rev 21, section
+// 23.2, p. 622).
+link "can" {
+    can "CAN" rx="PB8" tx="PB9"
+}

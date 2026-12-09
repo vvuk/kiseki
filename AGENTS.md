@@ -71,7 +71,7 @@ Nothing has run on hardware unless its hwtest bean says so.
 | `crates/kiseki-fwbuild` | `cargo build-fw`: resolves build options from a printer config or board and runs cargo in `fw/` |
 | `crates/kiseki-flash` | the `--flash` step: probe-rs, Katapult over USB and CAN, RP2040 PICOBOOT |
 | `crates/kiseki-uf2` | UF2 files for the RP2040 ROM bootloader |
-| `fw/` | separate Cargo workspace for firmware: `kiseki-fw-stm32` (G0B1, H723, F103; chip code in `src/chip/`), `kiseki-fw-rp` (RP2040), `kiseki-fw-support` (host-testable pieces) |
+| `fw/` | separate Cargo workspace for firmware: `kiseki-fw-stm32` (G0B1, H723, F103; chip code in `src/chip/`), `kiseki-fw-rp` (RP2040), `kiseki-fw-support` (host-testable pieces); `fw/check-boards/` build-check fixture boards (no real board) |
 | `web/` | web front end (Svelte 5, TypeScript, Vite, uPlot): monitor, control and calibration pages |
 | `configs/boards/` | real board definition files `<id>.board.kdl` |
 | `configs/printers/` | representative printer configs for real hardware, pinned by tests (they also run under `--sim`), and the test G-code files |
@@ -295,6 +295,13 @@ cargo build-fw btt-ebb36-v1.2 --board --config-node 'spi-bus "accel" from="main:
 # the F1's hardware SPI bus (ksk-nadl): the toolhead's SPI2, opened when declared
 cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { status-pin "PC13"; }' \
     --config-node 'spi-bus "accel" from="main:SPI2"' --print | grep -q 'spi-bus "SPI2"'
+# the F1 USB link (ksk-pirk; build-check fixture board, no real board): Katapult over USB,
+# and USB with a CAN bridge refused (they share the F103's packet SRAM)
+cargo build-fw fw/check-boards/stm32f103-usb-check.board.kdl --board --config-node 'link "usb" id="f1"' \
+    --config-node 'firmware { status-pin "PC13"; }' --flash --print | grep -q 'method        katapult (bootloader katapult, USB link)' \
+  && cargo build-fw fw/check-boards/stm32f103-usb-check.board.kdl --board --config-node 'link "usb"' \
+    --config-node 'bridge "can" interface="can0"' --config-node 'firmware { status-pin "PC13"; }' --print 2>&1 \
+  | grep -q 'share one 512-byte packet SRAM'
 # the I2C bus: only from an `i2c-bus` declaration (board mode declares the board probe's)
 ! cargo build-fw configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board --print | grep -q 'i2c-bus' \
   && cargo build-fw btt-eddy-usb --board --print | grep -q 'i2c-bus "LDC-I2C"'
@@ -333,6 +340,12 @@ chip family and profile, fmt, fw-support tests:
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7 \
   && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1 \
   && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_SPI_BUS=SPI2 cargo build-f1 \
+  && KISEKI_BOARD=fw/check-boards/stm32f103-usb-check.board.kdl KISEKI_STATUS_PIN=PC13 cargo build-f1 \
+  && (KISEKI_BOARD=fw/check-boards/stm32f103-usb-check.board.kdl KISEKI_STATUS_PIN=PC13 KISEKI_CAN_BRIDGE=can \
+      cargo build-f1 2>&1 | grep -q 'share one 512-byte packet SRAM') \
+  && (KISEKI_BOARD=fw/check-boards/stm32f103-usb-check.board.kdl KISEKI_STATUS_PIN=PC13 cargo rustc -p kiseki-fw-stm32 \
+      --release --target thumbv7m-none-eabi --no-default-features --features stm32f103re -- --cfg link_can 2>&1 \
+      | grep -q 'share one 512-byte packet SRAM') \
   && ./check-tick-code.sh target/thumbv7m-none-eabi/release/kiseki-fw-stm32 \
   && KISEKI_STEP_OUTPUT=timed KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream \
   && KISEKI_STEP_OUTPUT=timed cargo clippy --release \
@@ -351,6 +364,7 @@ chip family and profile, fmt, fw-support tests:
   && KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo clippy-h7 \
   && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo clippy-f1 \
   && KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_SPI_BUS=SPI2 cargo clippy-f1 \
+  && KISEKI_BOARD=fw/check-boards/stm32f103-usb-check.board.kdl KISEKI_STATUS_PIN=PC13 cargo clippy-f1 \
   && KISEKI_I2C_BUS=LDC-I2C cargo build-rp && (cd .. && cargo run -q -p kiseki-uf2 -- \
        fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp fw/target/kiseki-eddy-usb.uf2) \
   && KISEKI_I2C_BUS=LDC-I2C cargo clippy-rp && cargo clippy-rp \

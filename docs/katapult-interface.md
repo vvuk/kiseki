@@ -221,6 +221,11 @@ not shown), for the F1 fix round of ksk-ve3r.
 | Application offsets offered for the F103: 8 KiB (`0x2000`), 20, 28, 32, 34 (Chitu) and 64 KiB, and 2 and 16 KiB HID-bootloader layouts; the Sovol stock setup uses 8 KiB | `src/stm32/Kconfig` (`STM32_FLASH_START_*`) | src |
 | Clock: 72 MHz from a crystal by default (`CLOCK_FREQ` 72000000 `if MACH_STM32F103`, 64 MHz with the internal reference), so Katapult hands over with the PLL running; Kiseki stops it before its own clock setup (`chip/f1.rs` `stop_pll`) | `src/stm32/Kconfig` (`CLOCK_FREQ`) | src |
 
+An F1 image with the USB link (ksk-pirk) is flashed by Katapult's USB
+build the same way as the G0's: the client's MCU check accepts
+`stm32f103xe` for an STM32F103RE, and the request slot is the same
+0x2000_4FF8. Not run: no F103 USB board yet (hwtest 343).
+
 ## USB enumeration
 
 | fact | source | basis |

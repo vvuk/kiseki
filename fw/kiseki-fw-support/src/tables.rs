@@ -1335,9 +1335,9 @@ pub fn f1_swd_pin_users(
 
 /// The bxCAN's four interrupt lines on the STM32F103 (TX, RX0, RX1, SCE;
 /// stm32-metapac 21.0.0 `stm32f103re` `Interrupt`, the same numbers on
-/// every F103: TX and RX0 are shared with the USB device, which the F1
-/// image does not enable (USB link: follow-up ksk-pirk, exclusive with
-/// CAN); RM0008 Rev 21,
+/// every F103: TX and RX0 are shared with the USB device, which a CAN
+/// image never enables (an F1 image has USB or CAN: they share their packet
+/// SRAM, `kiseki_board::build_target::usb_can_refusal`); RM0008 Rev 21,
 /// Table 63 "Vector table for other STM32F10xxx devices", p. 205).
 pub fn stm32f1_bxcan_irqs(periph: &str) -> Option<[&'static str; 4]> {
     match periph {

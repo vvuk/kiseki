@@ -78,6 +78,27 @@ fn the_can_bridge_is_built_for_the_stm32h723_only() {
             .contains("no CAN controller")
     );
     assert!(can_bridge_refusal("STM32F446ZE").is_some());
+    // F1: a bridge is USB and CAN at once, refused for the shared packet SRAM.
+    let f1 = can_bridge_refusal("STM32F103RE").unwrap();
+    assert!(f1.contains("packet SRAM") && f1.contains("RM0008"), "{f1}");
+}
+
+/// ksk-pirk: USB and CAN together are refused on the F103 only, naming the
+/// shared packet SRAM; one link alone is fine everywhere.
+#[test]
+fn usb_and_can_together_are_refused_on_the_f103() {
+    for chip in ["STM32F103RE", "stm32f103c8"] {
+        let e = usb_can_refusal(chip, true, true).unwrap();
+        assert!(
+            e.contains("share") && e.contains("512-byte packet SRAM"),
+            "{e}"
+        );
+        assert_eq!(usb_can_refusal(chip, true, false), None);
+        assert_eq!(usb_can_refusal(chip, false, true), None);
+    }
+    for chip in ["STM32G0B1RE", "STM32H723ZE", "RP2040"] {
+        assert_eq!(usb_can_refusal(chip, true, true), None, "{chip}");
+    }
 }
 
 #[test]

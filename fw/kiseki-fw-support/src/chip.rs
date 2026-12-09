@@ -174,9 +174,8 @@ pub fn usb_periph(chip: &str) -> Option<&'static str> {
     match Family::of_chip(chip)? {
         Family::G0 => Some("USB"),
         Family::H7 => H7Part::of_chip(chip).map(H7Part::usb_periph),
-        // USB link: follow-up ksk-pirk (exclusive with CAN: on the F103
-        // USB and bxCAN share their packet SRAM); build.rs refuses it until
-        // then.
+        // The F103's USB device (exclusive with the bxCAN: they share
+        // their packet SRAM, `kiseki_board::build_target::usb_can_refusal`).
         Family::F1 => Some("USB"),
     }
 }
@@ -744,6 +743,14 @@ mod can_bridge_tests {
             e.contains("STM32H723 only") && e.contains("ksk-px0s"),
             "{e}"
         );
+        // ksk-pirk: the F103's USB and CAN share the packet SRAM (the
+        // build option level: KISEKI_LINK=usb with KISEKI_CAN_BRIDGE).
+        let e = can_bridge_refusal("STM32F103RE", Some("can")).unwrap_err();
+        assert!(
+            e.starts_with("KISEKI_CAN_BRIDGE=can: ") && e.contains("packet SRAM"),
+            "{e}"
+        );
+        assert_eq!(can_bridge_refusal("STM32F103RE", None), Ok(()));
     }
 
     fn pin(s: &str) -> Pin {

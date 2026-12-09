@@ -24,6 +24,15 @@
 // CAN bridge's CCU register and interrupt unmask in can_bridge.rs).
 #![deny(unsafe_code)]
 
+// The STM32F103's USB device and bxCAN share one packet SRAM (RM0008 Rev
+// 21, section 23.2, p. 622): an F1 image carries one of them. build.rs and
+// the config refuse the combination first
+// (`kiseki_board::build_target::usb_can_refusal`); this is the last guard.
+#[cfg(all(chip_family = "f1", link_usb, any(link_can, can_bridge)))]
+compile_error!(
+    "STM32F103: USB and CAN in one image: the USB device and the bxCAN share one 512-byte packet SRAM and cannot be used at the same time (RM0008 Rev 21, section 23.2); build one link"
+);
+
 mod adc;
 #[cfg(accelerometer)]
 mod adxl345;
@@ -247,11 +256,17 @@ async fn main(_spawner: Spawner) {
         );
     }
     let boot = boot_check::decide(&checks);
+    // The link runs unless a check left it no way to (no USB supply), or
+    // the clock tree has no USB clock (the F1's fallback tree).
+    #[cfg(link_usb)]
+    let link_up = boot.link && chip::usb_clock_ok();
+    #[cfg(not(link_usb))]
+    let link_up = boot.link;
     if boot.lock_out.is_some() {
         status::BOOT_CHECK.store(true, core::sync::atomic::Ordering::Relaxed);
         error!(
             "BootCheck latched: motion, enables and heating refused until reset; link {}",
-            if boot.link {
+            if link_up {
                 "up"
             } else {
                 "not possible (stays down; LED only)"
@@ -433,7 +448,7 @@ async fn main(_spawner: Spawner) {
     #[cfg(link_usb)]
     let link_task = {
         let (periph, dp, dm) = board::usb_parts!(p);
-        let up = boot.link;
+        let up = link_up;
         #[cfg(can_bridge)]
         let bridge = &bridge;
         async move {

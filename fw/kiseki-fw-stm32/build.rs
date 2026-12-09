@@ -524,9 +524,15 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(can_bxcan)");
     match &device.link.kind {
         LinkKind::Usb { dp, dm } => {
-            if family == Family::F1 {
+            // F1: USB beside a CAN bridge shares the packet SRAM (refused
+            // above by `can_bridge_refusal`; said again here with the link).
+            if let Some(why) = kiseki_board::build_target::usb_can_refusal(
+                &mcu.chip,
+                true,
+                opts.get(OptionKey::CanBridge).is_some(),
+            ) {
                 fail(format!(
-                    "link \"{}\" of board {}: the STM32F103 USB link is not built yet (follow-up ksk-pirk; an F1 image will have USB or CAN, not both: they share their packet SRAM)",
+                    "link \"{}\" of board {}: {why}",
                     device.link.name, board.id
                 ));
             }

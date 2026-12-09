@@ -424,6 +424,7 @@ KISEKI_BOARD=sovol-zero-main KISEKI_SPI_BUS=DRV-SPI cargo build-h750   # the sam
 KISEKI_BOARD=btt-manta-m8p-v2.0 KISEKI_CAN_BRIDGE=can cargo build-h7   # Manta with the CAN bridge
 KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1   # Sovol Zero toolhead, CAN (STM32F103)
 KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 KISEKI_SPI_BUS=SPI2 cargo build-f1   # the same with its hardware SPI2 opened (ksk-nadl)
+KISEKI_BOARD=fw/check-boards/stm32f103-usb-check.board.kdl KISEKI_STATUS_PIN=PC13 cargo build-f1   # STM32F103 USB link (fixture board, never flash)
 cargo clippy --release && DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
   && KISEKI_BOARD=btt-manta-m8p-v2.0 cargo clippy-h7 \
@@ -2035,8 +2036,8 @@ KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1
   (RX) / PB9 (TX) at 1 Mbit/s through the bxCAN (AFIO remap), Katapult
   of 8 KiB with the application at 0x0800_2000. These facts come from the
   user's working stock setup (2026-12-08), not from a document or a
-  measurement. USB link: follow-up ksk-pirk (exclusive with CAN: on the
-  F103 USB and CAN share their packet SRAM).
+  measurement. The toolhead stays CAN; the F1 USB link is below ("USB
+  link (ksk-pirk)").
 * **What is not.** The board file has no stepper, heater, thermistor, fan,
   endstop or LED: those pins are not known yet (the stock printer config
   or a vendor document will give them). So the image drives none of them,
@@ -2139,6 +2140,54 @@ KISEKI_BOARD=sovol-zero-toolhead KISEKI_STATUS_PIN=PC13 cargo build-f1
 * **Motion tick** 10 kHz (the G0's burst period and step-slot cost model:
   unmeasured on the F103). Interrupt priorities: 4 bits, the H723's
   register values.
+* **USB link (ksk-pirk).** An F1 image runs USB (the USB FS device,
+  CDC-ACM like the other STM32 images) or CAN, never both: the F103's USB
+  device and bxCAN share one 512-byte packet SRAM (RM0008 Rev 21, section
+  23.2, p. 622). Refused at every layer with that reason: the printer
+  config (`kiseki_board::build_target::usb_can_refusal`, through
+  `can_bridge_refusal`: a USB link with a `bridge`), build.rs
+  (`KISEKI_LINK=usb` with `KISEKI_CAN_BRIDGE`), and a `compile_error!` in
+  `main.rs`. No F103 board with its USB wired is known yet, so the USB
+  path is proven by builds of a fixture board only,
+  `fw/check-boards/stm32f103-usb-check.board.kdl` (the toolhead's MCU
+  facts, the chip's only USB pins PA12/PA11, no other pin; never flash
+  it):
+
+  ```sh
+  KISEKI_BOARD=fw/check-boards/stm32f103-usb-check.board.kdl KISEKI_STATUS_PIN=PC13 cargo build-f1
+  ```
+
+  2026-12-09: 94 876 bytes with logging (18.4 % of the 504 KiB window),
+  79 260 without (15.4 %); the CAN image of the toolhead is 90 388 with
+  logging. Details:
+  * *Clock.* 48 MHz from the 72 MHz PLL / 1.5 (RCC_CFGR.USBPRE, RM0008
+    section 7.3.2, p. 101; embassy's F1 RCC sets it). On the 64 MHz
+    crystal-free fallback tree no 48 MHz exists (and the HSI's 1 % is far
+    outside USB's 0.25 % anyway), so the USB link is **not started** there
+    (`chip::usb_clock_ok`, `kiseki_fw_support::clock::f1_usb_prescaler_1_5`;
+    embassy's driver would panic without a USB clock). The device runs
+    locked out (`BootCheck`, the crystal failure) with the link down: the
+    status LED shows the lock-out, the watchdog stays fed, Katapult stays
+    reachable by double reset. D+ is left floating (not held low), which is
+    the choice (user, 2026-12-08): with the fixed pull-up the hub sees an
+    attach, the host logs enumeration errors (e.g. "device descriptor read
+    error"), and no device or tty appears. That is the diagnostic clue for
+    an F1 USB device stuck on the fallback clock; with no pull-up powered,
+    nothing is seen.
+  * *D+ pull-up.* The F103 has none inside. A fixed 1.5 kOhm resistor is
+    assumed: before the driver starts, D+ is driven low for 10 ms as a GPIO
+    output, so the host sees a detach and enumerates afresh after every
+    reset (`chip::usb_driver`). Only a fixed D+ pull-up is supported
+    (user, 2026-12-08); a GPIO-switched one is not.
+  * *Interrupt.* `USB_LP_CAN1_RX0` (all transfers and bus events, RM0008
+    section 23.3.1, p. 624), at the HAL level like every NVIC line.
+  * *Flashing.* Katapult over USB, the same plan as the G0's (`cargo
+    build-fw ... --flash --print`: `method katapult (bootloader katapult,
+    USB link)`); Katapult's F103 build names itself `stm32f103xe`, which
+    the client accepts for an STM32F103RE. The request slot stays at
+    0x2000_4FF8.
+  * Hardware tests: hwtest 343 (USB link on an F103 board) and 344 (the
+    exclusion on hardware); there is no F103 USB board to run them on yet.
 * Hardware tests: the Sovol Zero toolhead hwtest epic (part number and
   sizing first, then boot and clocks, CAN at 1 Mbit/s with Katapult
   flashing, ADC/thermistor, IWDG and reset cause, safe pins).

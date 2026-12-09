@@ -109,6 +109,23 @@ pub fn adc_to_12bit(raw: u16, bits: u8) -> u16 {
     }
 }
 
+/// STM32F103 USB clock (ksk-pirk): the USB device takes the PLL output
+/// divided by 1.5 or by 1 (RCC_CFGR.USBPRE, RM0008 Rev 21, section 7.3.2,
+/// p. 101; Figure 8 "Clock tree", p. 93) and needs 48 MHz. `Some(true)`:
+/// divide by 1.5 (a 72 MHz PLL, the crystal tree), `Some(false)`: by 1
+/// (48 MHz), `None`: no 48 MHz from this PLL, so no USB (the 64 MHz
+/// crystal-free fallback tree, HSI / 2 x 16). embassy-stm32's F1 RCC makes
+/// the same choice from the same two values; the firmware asks this before
+/// it starts the USB link (embassy's driver would panic on a missing USB
+/// clock).
+pub const fn f1_usb_prescaler_1_5(pll_hz: u32) -> Option<bool> {
+    match pll_hz {
+        72_000_000 => Some(true),
+        48_000_000 => Some(false),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -183,5 +200,14 @@ mod tests {
         assert_eq!(adc_to_12bit(0x3FF, 10), 0xFFC);
         assert_eq!(adc_to_12bit(5, 0), 0);
         assert_eq!(adc_to_12bit(0xFFFF, 12), 0x0FFF);
+    }
+
+    #[test]
+    fn f1_usb_clock_only_from_a_72_or_48_mhz_pll() {
+        assert_eq!(f1_usb_prescaler_1_5(72_000_000), Some(true));
+        assert_eq!(f1_usb_prescaler_1_5(48_000_000), Some(false));
+        // The crystal-free fallback tree (HSI / 2 x 16): no USB.
+        assert_eq!(f1_usb_prescaler_1_5(64_000_000), None);
+        assert_eq!(f1_usb_prescaler_1_5(0), None);
     }
 }

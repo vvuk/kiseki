@@ -19,7 +19,8 @@
 //!   against embassy's timer clock at boot), `CLOCK_DESC` (boot log),
 //!   `before_init() -> Result<(), Fail>` (checks while the reset clocks
 //!   run; `Err` = init from `fallback_rcc_config()`, a crystal-free tree
-//!   with the same SYSCLK, TIM2 and USB clocks, and run locked out),
+//!   with the same SYSCLK, TIM2 and USB clocks, and run locked out; the
+//!   F1's fallback tree is 64 MHz and has no USB clock: `usb_clock_ok()`),
 //!   `after_init(&mut cortex_m::Peripherals, &TickTimer, crystal) -> [Result<(), Fail>; 2]`
 //!   (caches; crystal and USB supply checks, each failure a lock-out,
 //!   `kiseki_fw_support::boot_check`);
@@ -40,7 +41,8 @@
 //!
 //! The Katapult request slot is placed by `build.rs` (memory.x) from the
 //! family's RAM (`kiseki_fw_support::chip::ram`); the CAN link exists for
-//! the G0 (FDCAN) and the F1 (bxCAN), the eddy probe bus for the G0 only
+//! the G0 (FDCAN) and the F1 (bxCAN; an F1 image has USB or CAN, never
+//! both), the eddy probe bus for the G0 only
 //! (build.rs refuses them elsewhere).
 
 #[cfg(chip_family = "g0")]
@@ -57,6 +59,14 @@ pub use h7::*;
 mod f1;
 #[cfg(chip_family = "f1")]
 pub use f1::*;
+
+/// Whether the clock tree the image runs can clock the USB device: always
+/// on the G0 (HSI48 with the CRS) and the H7 (the fallback tree keeps the
+/// USB clock); the F1 has its own (`f1.rs`: no USB on its fallback tree).
+#[cfg(all(link_usb, not(chip_family = "f1")))]
+pub fn usb_clock_ok() -> bool {
+    true
+}
 
 /// The drive speed of the firmware's outputs (`hal::OutPin`): OSPEEDR
 /// "high" on the G0 and H7.

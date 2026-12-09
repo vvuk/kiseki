@@ -664,5 +664,7 @@ mod tests {
         assert!(!mcu_matches("STM32G0B1RE", "stm32f446xx"));
         assert!(!mcu_matches("STM32G0B1RE", ""));
         assert!(mcu_matches("RP2040", "rp2040"));
+        // Every F103 Katapult build is named stm32f103xe (USB or CAN).
+        assert!(mcu_matches("STM32F103RE", "stm32f103xe"));
     }
 }

@@ -42,7 +42,9 @@ E3 V3.0 and a BTT Eddy USB (RP2040), both on USB, in sessions from
 The EBB36 (CAN), Octopus H723, Manta M8P and Sovol Zero main board
 (STM32H750) images build and have never run. The STM32F103 family (the Sovol
 Zero toolhead, CAN through the bxCAN) builds since ksk-ve3r and has never
-run; its board file has the CAN link only (its other pins are not known yet).
+run; its board file has the CAN link and SPI2 only (its other pins are not
+known yet). F1 images can also carry a USB link instead of CAN (ksk-pirk),
+built for a fixture board only (no F103 USB board yet).
 
 ## What has run on hardware
 
@@ -112,6 +114,7 @@ Everything else. In particular:
 | Sovol Zero main board drivers (ksk-on50): the Z TMC2209 on its own line PA6 (the H750's DMA-timed line, the board's address 3 and 0.150 Ohm), the X/Y TMC5160s on the bit-banged SPI beside it in one driver task | not run; both images build (without and with the `DRV-SPI` bus) | 339 to 341 |
 | TMC5160 over SPI (ksk-fu66, ksk-4jik): bit-banged SPI to a socket module (Manta), hardware SPI1 (Octopus), the current on a motor, the setup failure path; the Octopus and Manta images build with the driver SPI bus (built in only when the printer config declares an `spi-bus` on the device: `spi-bus` build option; a TMC5160 with no declared bus is a config error); the Manta's and Octopus's board hashes changed (sockets name their SPI bus) | not run | 329 to 332 |
 | Sovol Zero toolhead (STM32F103, ksk-ve3r): the part number (assumed an xE, 512 KiB; gates the rest), 72 MHz clocks and the cascaded TIM2/TIM3 device tick, the bxCAN link at 1 Mbit/s and Katapult over CAN, the thermistor ADC, IWDG and reset cause, safe pins | not run; the image builds with the CAN link only (no other pins in the board file yet) | 333 to 338 |
+| STM32F103 USB link (ksk-pirk): CDC-ACM on the F103's USB device, exclusive with CAN (shared packet SRAM; refused by the config, build.rs and a compile_error), not started on the 64 MHz fallback clock, D+ detach pulse for a fixed pull-up, Katapult over USB; the F1 hardware SPI pin table and SWD check over bus pins (ksk-nadl) | not run; builds only, for a fixture board (no F103 USB board yet) | 343, 344 |
 | Declared buses (ksk-kery, user decision 2026-12-08): a device image opens an I2C or SPI bus only when the printer config declares it (`i2c-bus`, `spi-bus`), each declaration its own build option (`KISEKI_I2C_BUS`, `KISEKI_SPI_BUS`; `KISEKI_EDDY_PROBE` removed; the accelerometer task only with `KISEKI_ACCELEROMETER`, from the `accelerometer` node; any board SPI bus may be declared and is opened even if unused); the eddy probe (a board probe by `from=` too) and the accelerometer name their declared bus with `bus=`; `cargo build-fw` refuses a TMC5160 without its declared bus, as the host does; the STM32G0 and RP2040 images without a declaration have no I2C bus (no more "board's first `i2c-bus`" default); build hashes of every G0 and RP2040 image changed (option text), board hashes did not | builds and simulator; on hardware only which option opens the bus changed (same peripherals, pins and code once open) | none new |
 | Trident host (Raspberry Pi CM5): host programs cross-built for aarch64 and deployed by `scripts/deploy.sh`; `--help` runs there, nothing has talked to a board from it | not run | 267 |
 | two-device printers, sensorless homing (with its homing current: 275; without a motor release: 298; the device's driver gate on an enabled motor: 297; the `STALLGUARD_TUNE` threshold helper on a shared driver UART: 281, on the Trident's socket-line modules: 286), Z tilt, bed mesh (adaptive: 278, 279) | not run | 132 to 147, 275, 278, 279, 281, 286, 296, 297 |
@@ -146,6 +149,7 @@ budget, 85 % by default.
 | Octopus V1.1 H723, USB | `cargo build-fw btt-octopus-v1.1-h723 --board` | 139 812 B, logging on (ksk-exc3, 2026-12-06) | 384 KiB, the chip's flash after Katapult's offset (35.6 %) |
 | Sovol Zero main board (STM32H750), USB | `cargo build-fw sovol-zero-main --board` | 134 868 B, logging on (ksk-on50, 2026-12-09; ends past 0x0804_0000, the flash hwtest 327 is about, first written by hwtest 324) | 896 KiB, the 1 MiB assumed (user decision 2026-12-08) after Katapult's offset (14.7 %) |
 | Sovol Zero toolhead (STM32F103, assumed an xE), CAN only (build check: no pins but CAN in the board file) | `cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { status-pin "PC13"; }'` | 90 276 B, logging on; 74 856 B logging off (ksk-ve3r, 2026-12-08) | 504 KiB, the assumed 512 KiB after Katapult's 8 KiB (17.5 %; user decision 2026-12-08) |
+| STM32F103 USB link (ksk-pirk; fixture board `fw/check-boards/stm32f103-usb-check.board.kdl`, no real board) | `KISEKI_BOARD=fw/check-boards/stm32f103-usb-check.board.kdl KISEKI_STATUS_PIN=PC13 cargo build-f1` | 94 876 B, logging on; 79 260 B logging off (2026-12-09) | 504 KiB (18.4 %) |
 
 ## Implemented
 

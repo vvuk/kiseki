@@ -129,15 +129,34 @@ pub fn can_bridge_refusal(chip: &str) -> Option<String> {
             "the USB-to-CAN bridge is built for the STM32H723 only ({chip} is an STM32G0; \
              docs/can-bridge-proposal.md)"
         )),
-        Some(ChipFamily::F1) => Some(format!(
-            "the USB-to-CAN bridge is built for the STM32H723 only ({chip} is an STM32F1; \
-             docs/can-bridge-proposal.md)"
-        )),
+        // A bridge is USB and CAN at once, which the F103 cannot run.
+        Some(ChipFamily::F1) => usb_can_refusal(chip, true, true),
         Some(ChipFamily::Rp2040) => {
             Some("the RP2040 has no CAN controller; no RP2040 image bridges CAN".to_string())
         }
         None => Some(format!("{chip} has no firmware with the USB-to-CAN bridge")),
     }
+}
+
+/// Why an image of `chip` cannot run a USB device and a CAN controller
+/// together (`usb`, `can`: what the image would run), or `None` when it
+/// can. The STM32F103's USB device and its bxCAN share one 512-byte packet
+/// SRAM and cannot be used at the same time (RM0008 Rev 21, section 23.2
+/// "USB main features", p. 622, and the note in section 24.2, p. 654), so
+/// an F1 image carries one link, USB or CAN, and no USB-to-CAN bridge. The
+/// one rule every layer reads: the printer config's derivation of the
+/// build options ([`can_bridge_refusal`]), the firmware build script
+/// (`KISEKI_LINK` with `KISEKI_CAN_BRIDGE`), and the firmware's own
+/// `compile_error!`.
+pub fn usb_can_refusal(chip: &str, usb: bool, can: bool) -> Option<String> {
+    (usb && can && ChipFamily::of_chip(chip) == Some(ChipFamily::F1)).then(|| {
+        format!(
+            "{chip}: an STM32F103 image runs USB or CAN, never both: the USB device and the bxCAN share \
+             one 512-byte packet SRAM and cannot be used at the same time (RM0008 Rev 21, section 23.2, \
+             p. 622), so there is no USB link with a CAN bridge or a second CAN link on an F1; \
+             choose one link"
+        )
+    })
 }
 
 /// How the Cargo profile follows from the resolved flash size.

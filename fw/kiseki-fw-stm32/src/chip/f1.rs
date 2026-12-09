@@ -5,9 +5,11 @@
 //! STM32F103 (Cortex-M3, thumbv7m): the Sovol Zero toolhead (bean
 //! ksk-ve3r), built as the STM32F103RE (512 KiB flash, 64 KiB RAM; the
 //! part is assumed an F103xE, user decision 2026-12-08, unverified until
-//! hwtest 333 reads it). CAN link (bxCAN, `can_link/bxcan.rs`); USB link:
-//! follow-up ksk-pirk (exclusive with CAN: on the F103 the USB device and
-//! the bxCAN share their packet SRAM).
+//! hwtest 333 reads it). CAN link (bxCAN, `can_link/bxcan.rs`) or USB link
+//! (the USB FS device, CDC-ACM like the other STM32 images; ksk-pirk), one
+//! per image: the USB device and the bxCAN share their 512-byte packet SRAM
+//! and cannot run together (RM0008 Rev 21, section 23.2, p. 622;
+//! `kiseki_board::build_target::usb_can_refusal`).
 //!
 //! References: RM0008 Rev 21 (`stm32f10x_reference_manual_rm0008_rev21.pdf`)
 //! and DS5792 Rev 13 (`stm32f103xc_xd_xe_datasheet_ds5792_rev13.pdf`, the
@@ -228,8 +230,8 @@ pub fn fallback_rcc_config() -> embassy_stm32::rcc::Config {
 /// halts the core (DBGMCU_CR DBG_TIM2_STOP and DBG_TIM3_STOP, RM0008
 /// section 31.16.3, p. 1101: the tick pair stops together), the flash
 /// settings in the boot log. No checks of its own: the crystal was
-/// checked before init and there is no USB supply, so both results are
-/// `Ok`.
+/// checked before init and the F103 has no USB supply to check (its USB
+/// transceiver runs from VDD), so both results are `Ok`.
 pub fn after_init(
     _cp: &mut cortex_m::Peripherals,
     _clock: &crate::hal::TickTimer,
@@ -520,9 +522,12 @@ impl AnalogIn {
 }
 
 /// Internal ADC1 channels (RM0008 section 11.10, p. 235): temperature
-/// sensor and VREFINT, enabled by CR2.TSVREFE.
+/// sensor and VREFINT, enabled by CR2.TSVREFE. Read for the CAN nonce
+/// only.
+#[cfg_attr(not(link_can), allow(dead_code))]
 pub const ADC_TEMPERATURE: u8 = 16;
 /// See [`ADC_TEMPERATURE`].
+#[cfg_attr(not(link_can), allow(dead_code))]
 pub const ADC_VREFINT: u8 = 17;
 
 /// Longest wait for a calibration step or a conversion, in polls (a
@@ -619,6 +624,76 @@ impl Thermistors {
         self.convert(ch)
     }
 }
+
+/// OUT packet staging the USB driver needs: none (the FS device core
+/// reads its packet SRAM directly).
+#[cfg(link_usb)]
+pub const USB_EP_OUT_BYTES: usize = 0;
+
+// The USB device's low-priority line (every transfer and the bus events;
+// shared with the bxCAN's RX0, which a USB image never enables). The
+// high-priority line serves only isochronous and double-buffered bulk
+// endpoints, which the CDC-ACM link does not use (RM0008 Rev 21, section
+// 23.3.1 "Description of USB blocks", p. 624).
+#[cfg(link_usb)]
+embassy_stm32::bind_interrupts!(pub struct UsbIrqs {
+    USB_LP_CAN1_RX0 => embassy_stm32::usb::InterruptHandler<embassy_stm32::peripherals::USB>;
+});
+
+/// The USB device peripheral (USB FS device core).
+#[cfg(link_usb)]
+pub type UsbPeriph = embassy_stm32::peripherals::USB;
+
+/// The USB device driver.
+#[cfg(link_usb)]
+pub type UsbDriver<'d> = embassy_stm32::usb::Driver<'d, UsbPeriph>;
+
+/// Whether the clock tree the image runs can clock the USB device: 48 MHz
+/// from the 72 MHz PLL / 1.5 (`kiseki_fw_support::clock::f1_usb_prescaler_1_5`).
+/// The crystal-free fallback tree (64 MHz, after a failed crystal check)
+/// cannot, so the link is not started there (and embassy's driver would
+/// panic without a USB clock); the device is locked out on that tree
+/// anyway. D+ stays floating there: with the fixed pull-up the hub sees an
+/// attach and the host logs enumeration errors, with no device or tty,
+/// which is the clue for a device stuck on the fallback clock. Even a 48 MHz HSI tree would be no USB clock: the HSI is 1 %
+/// at best, user-trimmed (DS5792 Rev 13, Table 25 "HSI oscillator
+/// characteristics", p. 61), far beyond the USB full-speed 0.25 %.
+#[cfg(link_usb)]
+pub fn usb_clock_ok() -> bool {
+    kiseki_fw_support::clock::f1_usb_prescaler_1_5(sysclk_hz()).is_some()
+}
+
+/// The USB driver on D+ (PA12) and D- (PA11), which the USB device takes
+/// as soon as it is enabled, with no GPIO setting (RM0008 Table 29, p.
+/// 168). The F103 has no internal D+ pull-up: the board has a fixed
+/// 1.5 kOhm one (only a fixed pull-up is supported, user, 2026-12-08), so a reset leaves the host thinking the device is still
+/// attached. D+ is first driven low for 10 ms as a GPIO output (an SE0 far
+/// longer than a hub needs to see a disconnect), so the host sees a
+/// detach and enumerates the device afresh (after a reset into the
+/// firmware, from Katapult or the watchdog). A busy wait: the link task
+/// starts once, the IWDG's 333 ms at the fastest LSI is far off.
+#[cfg(link_usb)]
+pub fn usb_driver<'d>(
+    periph: Peri<'d, UsbPeriph>,
+    mut dp: Peri<'d, impl embassy_stm32::usb::DpPin<UsbPeriph>>,
+    dm: Peri<'d, impl embassy_stm32::usb::DmPin<UsbPeriph>>,
+    _ep_out: &'d mut [u8],
+) -> UsbDriver<'d> {
+    {
+        use embassy_stm32::gpio::{Level, Output, Speed};
+        let _detach = Output::new(dp.reborrow(), Level::Low, Speed::Low);
+        cortex_m::asm::delay(sysclk_hz() / 100);
+        // Dropped: back to a floating input, for the USB device to take.
+    }
+    embassy_stm32::usb::Driver::new(periph, UsbIrqs, dp, dm)
+}
+
+/// The USB stack saw a bus reset: nothing to do on the FS device core
+/// (its driver derives the endpoints' state from the USB_EPnR registers,
+/// which a USB reset clears; RM0008 Rev 21, section 23.4.2, "USB reset (RESET
+/// interrupt)", p. 625).
+#[cfg(link_usb)]
+pub fn usb_bus_reset() {}
 
 /// NVIC lines on the STM32F103RE: positions 0 to 59 (stm32-metapac 21.0.0
 /// `stm32f103re` `Interrupt`, last `DMA2_CHANNEL4_5 = 59`; RM0008 Table
