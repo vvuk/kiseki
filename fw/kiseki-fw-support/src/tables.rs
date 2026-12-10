@@ -1423,6 +1423,42 @@ pub fn stm32g0_i2c(scl: &str, sda: &str) -> Option<&'static str> {
         .map(|(p, _, _)| *p)
 }
 
+/// The STM32F103 I2C the eddy probe's bus is built on, by SCL and SDA pin:
+/// I2C2 on PB10/PB11, its only pin set (no remap; DS5792 Rev 13, Table 5,
+/// p. 33; RM0008 Rev 21 section 9.3.9, p. 181, remaps I2C1 only), the
+/// Sovol Zero toolhead's (K-553). I2C1 is not built.
+pub const STM32F103_I2C: &[(&str, &[&str], &[&str])] = &[("I2C2", &["PB10"], &["PB11"])];
+
+/// The I2C of `family` with `scl` as SCL and `sda` as SDA
+/// ([`STM32G0B1_I2C`], [`STM32F103_I2C`]; none on the H7).
+pub fn i2c_for_pins(family: crate::chip::Family, scl: &str, sda: &str) -> Option<&'static str> {
+    use crate::chip::Family;
+    let table = match family {
+        Family::G0 => &STM32G0B1_I2C[..],
+        Family::F1 => STM32F103_I2C,
+        Family::H7 => return None,
+    };
+    table
+        .iter()
+        .find(|(_, s, d)| s.contains(&scl) && d.contains(&sda))
+        .map(|(p, _, _)| *p)
+}
+
+/// The STM32F103 eddy-probe I2C's interrupts and DMA channels: (event
+/// interrupt, error interrupt, TX DMA, RX DMA). I2C2: I2C2_EV and I2C2_ER
+/// (RM0008 Rev 21, Table 63, p. 206), TX on DMA1 channel 4 and RX on
+/// channel 5 (Table 78, p. 282): the channels SPI2 uses too (RX 4, TX 5),
+/// shared with the accelerometer when the image has both
+/// (`kiseki_fw_support::sensor_dma`, K-553).
+pub fn stm32f1_i2c_parts(
+    periph: &str,
+) -> Option<(&'static str, &'static str, &'static str, &'static str)> {
+    match periph {
+        "I2C2" => Some(("I2C2_EV", "I2C2_ER", "DMA1_CH4", "DMA1_CH5")),
+        _ => None,
+    }
+}
+
 /// Interrupt of an I2C on the STM32G0B1 (event and error share it).
 pub fn stm32g0_i2c_irq(periph: &str) -> Option<&'static str> {
     match periph {
@@ -1457,6 +1493,7 @@ pub fn eddy_probe_bus(
     device: &kiseki_board::Device<'_>,
     spec: Option<&str>,
     res: &mut Resources,
+    family: crate::chip::Family,
 ) -> Result<Option<EddyProbeBus>, String> {
     let board = device.board;
     let index_of = |name: &str| {
@@ -1505,10 +1542,13 @@ pub fn eddy_probe_bus(
             if scl == sda {
                 return Err("`i2c-bus`: SCL and SDA are the same pin".into());
             }
-            let periph = stm32g0_i2c(&scl, &sda).ok_or_else(|| {
-                format!(
+            let periph = i2c_for_pins(family, &scl, &sda).ok_or_else(|| match family {
+                crate::chip::Family::F1 => format!(
+                    "`i2c-bus`: SCL on {scl} and SDA on {sda} are not the STM32F103 I2C this firmware builds (I2C2: SCL PB10, SDA PB11; kiseki_fw_support::tables::STM32F103_I2C)"
+                ),
+                _ => format!(
                     "`i2c-bus`: no STM32G0B1 I2C has SCL on {scl} and SDA on {sda} (hardware I2C only; candidates in kiseki_fw_support::tables::STM32G0B1_I2C)"
-                )
+                ),
             })?;
             Some(EddyProbeBus {
                 periph: periph.to_string(),
@@ -2616,7 +2656,13 @@ pub fn accelerometer(
 /// vector). STM32F103 (SPI2 only, [`accelerometer`]): RX on DMA1 channel
 /// 4, TX on channel 5, the fixed SPI2 requests (RM0008 Rev 21, Table 78,
 /// p. 282), one vector each.
-pub fn accelerometer_render(a: &AccelBus) -> String {
+///
+/// `shared_dma`: the image also has the eddy probe's I2C on the same DMA
+/// channels (the F103's DMA1 channels 4 and 5, K-553): the parts then
+/// carry no DMA channel (the accelerometer task takes them from the
+/// image's `kiseki_fw_support::sensor_dma::DmaShare`) and the interrupt
+/// bindings are the eddy probe bus's (`AccelIrqs` is re-exported there).
+pub fn accelerometer_render(a: &AccelBus, shared_dma: bool) -> String {
     use crate::chip::Family;
     let chip = match a.kind {
         kiseki_proto::AccelKind::Adxl345 => "adxl345::Adxl345",
@@ -2635,18 +2681,37 @@ pub fn accelerometer_render(a: &AccelBus) -> String {
             "DMA1_CH4_7_DMA2_CH1_5_DMAMUX1_OVR => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH4>, embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH5>;",
         ),
     };
+    let (dma_fields, dma_take, irq_struct) = if shared_dma {
+        (
+            String::new(),
+            String::new(),
+            "/// The interrupt bindings: the eddy probe bus's (shared DMA channels).\n".to_string(),
+        )
+    } else {
+        (
+            format!(
+                ", pub tx: embassy_stm32::Peri<'static, embassy_stm32::peripherals::{tx}>, pub rx: embassy_stm32::Peri<'static, embassy_stm32::peripherals::{rx}>"
+            ),
+            format!(", tx: $p.{tx}, rx: $p.{rx}"),
+            format!("embassy_stm32::bind_interrupts!(pub struct AccelIrqs {{ {irqs} }});\n"),
+        )
+    };
     format!(
         "/// The accelerometer's chip ({res}, `kind=\"{kind}\"`): the sampling task's `AccelChip`.\n\
          pub type AccelChip = kiseki_fw_support::{chip};\n\
          /// The accelerometer's SPI peripheral.\n\
          pub type AccelSpi = embassy_stm32::peripherals::{periph};\n\
+         /// The accelerometer's SPI pins (SCK, MISO, MOSI, CS).\n\
+         #[allow(dead_code)] pub type AccelSck = embassy_stm32::peripherals::{sck};\n\
+         #[allow(dead_code)] pub type AccelMiso = embassy_stm32::peripherals::{miso};\n\
+         #[allow(dead_code)] pub type AccelMosi = embassy_stm32::peripherals::{mosi};\n\
          /// The accelerometer's SPI bus ({res} on spi-bus {bus:?}): name, SCK, MISO, MOSI, CS.\n\
          pub const ACCEL_BUS: (&str, &str, &str, &str, &str) = ({bus:?}, {sck:?}, {miso:?}, {mosi:?}, {cs:?});\n\
          /// The accelerometer's peripherals (`accel_parts!`).\n\
-         pub struct AccelParts {{ pub spi: embassy_stm32::Peri<'static, embassy_stm32::peripherals::{periph}>, pub sck: embassy_stm32::Peri<'static, embassy_stm32::peripherals::{sck}>, pub miso: embassy_stm32::Peri<'static, embassy_stm32::peripherals::{miso}>, pub mosi: embassy_stm32::Peri<'static, embassy_stm32::peripherals::{mosi}>, pub cs: embassy_stm32::Peri<'static, embassy_stm32::peripherals::{cs}>, pub tx: embassy_stm32::Peri<'static, embassy_stm32::peripherals::{tx}>, pub rx: embassy_stm32::Peri<'static, embassy_stm32::peripherals::{rx}> }}\n\
+         pub struct AccelParts {{ pub spi: embassy_stm32::Peri<'static, embassy_stm32::peripherals::{periph}>, pub sck: embassy_stm32::Peri<'static, embassy_stm32::peripherals::{sck}>, pub miso: embassy_stm32::Peri<'static, embassy_stm32::peripherals::{miso}>, pub mosi: embassy_stm32::Peri<'static, embassy_stm32::peripherals::{mosi}>, pub cs: embassy_stm32::Peri<'static, embassy_stm32::peripherals::{cs}>{dma_fields} }}\n\
          /// Takes the accelerometer's peripherals.\n\
-         macro_rules! accel_parts {{ ($p:ident) => {{ crate::board::AccelParts {{ spi: $p.{periph}, sck: $p.{sck}, miso: $p.{miso}, mosi: $p.{mosi}, cs: $p.{cs}, tx: $p.{tx}, rx: $p.{rx} }} }}; }}\npub(crate) use accel_parts;\n\
-         embassy_stm32::bind_interrupts!(pub struct AccelIrqs {{ {irqs} }});\n",
+         macro_rules! accel_parts {{ ($p:ident) => {{ crate::board::AccelParts {{ spi: $p.{periph}, sck: $p.{sck}, miso: $p.{miso}, mosi: $p.{mosi}, cs: $p.{cs}{dma_take} }} }}; }}\npub(crate) use accel_parts;\n\
+         {irq_struct}",
         res = a.resource,
         kind = a.kind.board_kind(),
         bus = a.bus,
@@ -4035,24 +4100,65 @@ mod tests {
         assert_eq!(stm32g0_fdcan_irqs("CAN1"), None);
     }
 
+    fn eddy_probe_bus_g0(
+        d: &kiseki_board::Device<'_>,
+        spec: Option<&str>,
+        r: &mut Resources,
+    ) -> Result<Option<EddyProbeBus>, String> {
+        eddy_probe_bus(d, spec, r, crate::chip::Family::G0)
+    }
+
+    /// The F103's eddy-probe bus (K-553): I2C2 by board bus or by its pins,
+    /// with its interrupts and DMA channels; nothing else.
+    #[test]
+    fn eddy_probe_bus_on_the_f103_is_i2c2() {
+        use crate::chip::Family;
+        let b = sovol_toolhead_with("f1-i2c", &[], "");
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        let bus = eddy_probe_bus(&d, Some("I2C2"), &mut r, Family::F1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (bus.periph.as_str(), bus.scl.as_str(), bus.sda.as_str()),
+            ("I2C2", "PB10", "PB11")
+        );
+        assert_eq!(bus.board_index, Some(0));
+        assert_eq!(
+            stm32f1_i2c_parts(&bus.periph),
+            Some(("I2C2_EV", "I2C2_ER", "DMA1_CH4", "DMA1_CH5"))
+        );
+        assert_eq!(stm32f1_i2c_parts("I2C1"), None);
+        assert!(eddy_probe_bus(&d, Some("I2C1"), &mut r, Family::F1).is_err());
+        // By pins (a board without the bus node; here the pins are the
+        // board bus's, so used on-board).
+        assert_eq!(i2c_for_pins(Family::F1, "PB10", "PB11"), Some("I2C2"));
+        assert_eq!(i2c_for_pins(Family::F1, "PB11", "PB10"), None);
+        assert_eq!(i2c_for_pins(Family::F1, "PB6", "PB7"), None);
+        assert_eq!(i2c_for_pins(Family::G0, "PB6", "PB7"), Some("I2C1"));
+        assert_eq!(i2c_for_pins(Family::H7, "PB10", "PB11"), None);
+    }
+
     #[test]
     fn eddy_probe_bus_choices() {
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
         let mut r = resources(&d, &[], None).unwrap();
         // No option: no bus (no default bus since 2026-12-08).
-        assert_eq!(eddy_probe_bus(&d, None, &mut r).unwrap(), None);
-        assert_eq!(eddy_probe_bus(&d, Some(""), &mut r).unwrap(), None);
-        assert_eq!(eddy_probe_bus(&d, Some("off"), &mut r).unwrap(), None);
-        let def = eddy_probe_bus(&d, Some("I2C1"), &mut r).unwrap().unwrap();
+        assert_eq!(eddy_probe_bus_g0(&d, None, &mut r).unwrap(), None);
+        assert_eq!(eddy_probe_bus_g0(&d, Some(""), &mut r).unwrap(), None);
+        assert_eq!(eddy_probe_bus_g0(&d, Some("off"), &mut r).unwrap(), None);
+        let def = eddy_probe_bus_g0(&d, Some("I2C1"), &mut r)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             (def.periph.as_str(), def.scl.as_str(), def.sda.as_str()),
             ("I2C1", "PB6", "PB7")
         );
         assert_eq!(def.board_index, Some(0));
-        assert!(eddy_probe_bus(&d, Some("I2C9"), &mut r).is_err());
+        assert!(eddy_probe_bus_g0(&d, Some("I2C9"), &mut r).is_err());
         // EXP1 pins 4/5 (PB8/PB9): I2C1 AF6.
-        let exp = eddy_probe_bus(&d, Some("EXP1.4,EXP1.5"), &mut r)
+        let exp = eddy_probe_bus_g0(&d, Some("EXP1.4,EXP1.5"), &mut r)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -4067,7 +4173,7 @@ mod tests {
         );
         // EXP1 8/6 (TX1 PA9 / RX1 PA10): I2C1 too (DS13560 Rev 6 Table 13,
         // p. 56: PA9 I2C1_SCL AF6, PA10 I2C1_SDA AF6), the first-run wiring.
-        let tx = eddy_probe_bus(&d, Some("EXP1.8,EXP1.6"), &mut r)
+        let tx = eddy_probe_bus_g0(&d, Some("EXP1.8,EXP1.6"), &mut r)
             .unwrap()
             .unwrap();
         assert_eq!(tx.periph, "I2C1");
@@ -4075,13 +4181,13 @@ mod tests {
         let b = tx.built().unwrap();
         assert_eq!((b.scl, b.sda), (0x09, 0x0A));
         // Swapped, no I2C function, power pin, on-board pin.
-        assert!(eddy_probe_bus(&d, Some("EXP1.5,EXP1.4"), &mut r).is_err());
-        assert!(eddy_probe_bus(&d, Some("IO.1,IO.2"), &mut r).is_err());
-        assert!(eddy_probe_bus(&d, Some("EXP1.1,EXP1.5"), &mut r).is_err());
-        assert!(eddy_probe_bus(&d, Some("@PB6,@PB7"), &mut r).is_err());
+        assert!(eddy_probe_bus_g0(&d, Some("EXP1.5,EXP1.4"), &mut r).is_err());
+        assert!(eddy_probe_bus_g0(&d, Some("IO.1,IO.2"), &mut r).is_err());
+        assert!(eddy_probe_bus_g0(&d, Some("EXP1.1,EXP1.5"), &mut r).is_err());
+        assert!(eddy_probe_bus_g0(&d, Some("@PB6,@PB7"), &mut r).is_err());
         // A spare output pin cannot also be the eddy probe bus.
         let mut r = resources(&d, &["EXP1.4"], None).unwrap();
-        assert!(eddy_probe_bus(&d, Some("EXP1.4,EXP1.5"), &mut r).is_err());
+        assert!(eddy_probe_bus_g0(&d, Some("EXP1.4,EXP1.5"), &mut r).is_err());
         assert_eq!(stm32g0_i2c("PB3", "PB4"), Some("I2C2"));
         assert_eq!(stm32g0_i2c_irq("I2C3"), Some("I2C2_3"));
     }
@@ -4102,7 +4208,7 @@ mod tests {
             ),
             ("SPI2", "PB10", "PB2", "PB11", "PB12")
         );
-        let s = accelerometer_render(&a);
+        let s = accelerometer_render(&a, false);
         assert!(s.contains("spi: $p.SPI2, sck: $p.PB10, miso: $p.PB2, mosi: $p.PB11, cs: $p.PB12, tx: $p.DMA1_CH4, rx: $p.DMA1_CH5"), "{s}");
         assert!(s.contains("DMA1_CH4_7_DMA2_CH1_5_DMAMUX1_OVR =>"), "{s}");
         assert!(s.contains("pub const ACCEL_BUS: (&str, &str, &str, &str, &str) = (\"SPI2\", \"PB10\", \"PB2\", \"PB11\", \"PB12\");"), "{s}");
@@ -4160,13 +4266,22 @@ mod tests {
             ),
             ("SPI2", "PB13", "PB14", "PB15", "PB12")
         );
-        let s = accelerometer_render(&a);
+        let s = accelerometer_render(&a, false);
         assert!(s.contains("spi: $p.SPI2, sck: $p.PB13, miso: $p.PB14, mosi: $p.PB15, cs: $p.PB12, tx: $p.DMA1_CH5, rx: $p.DMA1_CH4"), "{s}");
         assert!(
             s.contains("DMA1_CHANNEL4 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH4>; DMA1_CHANNEL5 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH5>;"),
             "{s}"
         );
         assert!(!s.contains("DMAMUX"), "{s}");
+        // With the eddy probe's I2C2 on the same channels (K-553): no DMA
+        // in the parts, no interrupt bindings of its own.
+        let sh = accelerometer_render(&a, true);
+        assert!(
+            sh.contains("cs: $p.PB12 }")
+                && !sh.contains("DMA1_CH")
+                && !sh.contains("bind_interrupts"),
+            "{sh}"
+        );
         assert!(
             s.contains("pub type AccelSpi = embassy_stm32::peripherals::SPI2;"),
             "{s}"
@@ -4210,7 +4325,7 @@ mod tests {
         let a = accelerometer(&d, "LIS2DW", &mut r, Family::G0).unwrap();
         assert_eq!(a.kind, kiseki_proto::AccelKind::Lis2dw12);
         assert_eq!((a.periph.as_str(), a.cs.as_str()), ("SPI2", "PB12"));
-        let s = accelerometer_render(&a);
+        let s = accelerometer_render(&a, false);
         assert!(
             s.contains("pub type AccelChip = kiseki_fw_support::lis2dw12::Lis2dw12;"),
             "{s}"

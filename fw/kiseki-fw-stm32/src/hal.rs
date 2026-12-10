@@ -1705,6 +1705,9 @@ impl kiseki_fw_core::Accelerometers for BoardHal {}
 
 impl kiseki_fw_core::EddyProbes for BoardHal {
     const EDDY_PROBE: bool = cfg!(eddy_probe_bus);
+    fn shares_dma_with_accel(&self) -> bool {
+        cfg!(shared_sensor_dma)
+    }
     fn eddy_probe_count(&self) -> u8 {
         u8::from(cfg!(eddy_probe_bus))
     }
@@ -2069,6 +2072,11 @@ impl kiseki_fw_core::EddyProbes for BoardLink {
     const EDDY_PROBE: bool = cfg!(eddy_probe_bus);
     fn eddy_probe_count(&self) -> u8 {
         u8::from(cfg!(eddy_probe_bus))
+    }
+    /// The F103 image with both sensors: I2C2 and SPI2 share DMA1
+    /// channels 4 and 5 (K-553, `i2c_bus.rs`, `spi_bus.rs`).
+    fn shares_dma_with_accel(&self) -> bool {
+        cfg!(shared_sensor_dma)
     }
 }
 

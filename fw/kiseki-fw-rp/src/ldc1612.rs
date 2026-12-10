@@ -77,18 +77,18 @@ where
         l
     }
 
-    fn open(&mut self, mode: EddyProbeBusMode) -> Self::Bus<'_> {
+    fn open(&mut self, mode: EddyProbeBusMode) -> Option<Self::Bus<'_>> {
         let mut cfg = i2c::Config::default();
         cfg.frequency = u32::from(mode.khz) * 1_000;
         cfg.sda_pullup = mode.internal_pull_ups;
         cfg.scl_pullup = mode.internal_pull_ups;
-        I2c::new_async(
+        Some(I2c::new_async(
             self.i2c.reborrow(),
             self.scl.reborrow(),
             self.sda.reborrow(),
             self.irqs,
             cfg,
-        )
+        ))
     }
 }
 

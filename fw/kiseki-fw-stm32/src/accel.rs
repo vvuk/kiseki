@@ -79,8 +79,8 @@ impl AccelLink for Link {
     }
 }
 
-/// The sampling task (never returns).
-pub async fn run(parts: crate::board::AccelParts) -> ! {
+/// Log the bus this image reads.
+fn hello() {
     let (name, sck, miso, mosi, cs) = crate::board::ACCEL_BUS;
     defmt::info!(
         "{} on {} (SCK {}, MISO {}, MOSI {}, CS {})",
@@ -91,6 +91,24 @@ pub async fn run(parts: crate::board::AccelParts) -> ! {
         mosi,
         cs
     );
+}
+
+/// The sampling task (never returns).
+#[cfg(not(shared_sensor_dma))]
+pub async fn run(parts: crate::board::AccelParts) -> ! {
+    hello();
     let mut dev = crate::spi_bus::open(parts);
     task::run::<Chip, _, _>(&mut dev, &mut Link).await
+}
+
+/// The sampling task (never returns), its DMA channels shared with the
+/// eddy probe's I2C (K-553): the bus is built while there is work.
+#[cfg(shared_sensor_dma)]
+pub async fn run(
+    parts: crate::board::AccelParts,
+    dma: &kiseki_fw_support::sensor_dma::DmaShare<crate::board::SensorDma>,
+) -> ! {
+    hello();
+    let mut port = crate::spi_bus::SharedPort::new(parts, dma);
+    task::run_port::<Chip, _, _>(&mut port, &mut Link).await
 }

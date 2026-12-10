@@ -226,6 +226,10 @@ pub struct LinkCore<const M: usize, const Q: usize, const P: usize> {
     motors: [LMotor; M],
     driver_job: Option<PendingDriver>,
     eddy_probes: [EddyProbeState; MAX_EDDY_PROBES],
+    /// The eddy streams were ended for the current host-loss timer expiry
+    /// (cleared when H clears the expiry): a stream the returning host starts
+    /// before then is kept (K-553 delta review D1).
+    eddy_ended_for_expiry: bool,
     eddy_probe_job: Option<PendingEddyProbe>,
     eddy_probe_batch_min: u32,
     bootloader_pending: bool,
@@ -269,6 +273,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             motors: [const { LMotor::new() }; M],
             driver_job: None,
             eddy_probes: [const { EddyProbeState::new() }; MAX_EDDY_PROBES],
+            eddy_ended_for_expiry: false,
             eddy_probe_job: None,
             eddy_probe_batch_min: eddy_probe_batch_min(cfg.tick_rate_hz),
             bootloader_pending: false,
@@ -373,6 +378,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             max_message: self.cfg.max_message.max(MIN_LINK_MESSAGE as u16),
             max_steps_per_tick: self.cfg.max_steps_per_tick,
             unavailable_motors: Self::unavailable_mask(hal),
+            sensor_dma_shared: hal.shares_dma_with_accel(),
         }
     }
 
@@ -645,6 +651,11 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         heaters_safe(hal);
         if H::ACCEL {
             Self::stop_accels(hal);
+        }
+        if hal.shares_dma_with_accel() {
+            // An eddy stream no host will stop would hold the shared DMA
+            // channels for good (K-553).
+            self.stop_eddy_probe_streams();
         }
         if busy {
             let tick = hal.now();
@@ -1592,7 +1603,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
 
     fn eddy_probe_request<H: LinkHal>(
         &mut self,
-        hal: &H,
+        hal: &mut H,
         p: &LinkPort<'_, M, Q>,
         hdr: Header,
         r: EddyProbeConfig,
@@ -1609,6 +1620,9 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         }
         if self.eddy_probe_job.is_some() {
             return Err(EddyProbeError::Busy);
+        }
+        if hal.shares_dma_with_accel() && Self::accel_holds_dma(hal) {
+            return Err(EddyProbeError::AccelActive);
         }
         if let Some(st) = self.eddy_probes.get_mut(usize::from(r.eddy_probe)) {
             st.cfg = None;
@@ -1667,6 +1681,43 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             .and_then(|s| s.cfg)
     }
 
+    /// An eddy probe stream is on.
+    fn eddy_probe_streams(&self) -> bool {
+        self.eddy_probes.iter().any(|s| s.decimate != 0)
+    }
+
+    /// Every eddy probe stream off (shared DMA builds, on host link loss
+    /// and on host-loss timer expiry).
+    fn stop_eddy_probe_streams(&mut self) {
+        for st in self.eddy_probes.iter_mut() {
+            st.decimate = 0;
+            st.fill = 0;
+        }
+    }
+
+    /// The eddy probe holds the DMA channels it shares with the
+    /// accelerometer (`shared`, [`crate::EddyProbes::shares_dma_with_accel`]):
+    /// its configuration job runs, its stream is on or an eddy trigger is
+    /// armed. Host link loss and host-loss timer expiry end the stream
+    /// (`flush_accel_batches`), so the rule depends on this state alone.
+    /// Builds without the sharing: always (the eddy probe samples whenever
+    /// it is configured).
+    pub(crate) fn eddy_probe_holds_dma(&self, shared: bool, p: &LinkPort<'_, M, Q>) -> bool {
+        !shared
+            || self.eddy_probe_job.is_some()
+            || self.eddy_probe_streams()
+            || p.mw().armed_eddy_probes() != 0
+    }
+
+    /// The accelerometer holds the shared DMA channels: its configuration
+    /// job runs or a stream is on.
+    fn accel_holds_dma<H: LinkHal>(hal: &mut H) -> bool {
+        H::ACCEL
+            && hal
+                .accel_port()
+                .is_some_and(|a| a.job.is_some() || a.accels.iter().any(|s| s.streaming))
+    }
+
     pub(crate) fn eddy_probe_sample(
         &mut self,
         p: &LinkPort<'_, M, Q>,
@@ -1707,7 +1758,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
 
     fn eddy_probe_stream<H: LinkHal>(
         &mut self,
-        hal: &H,
+        hal: &mut H,
         p: &LinkPort<'_, M, Q>,
         r: EddyProbeStream,
     ) -> EddyProbeStreamResult {
@@ -1716,6 +1767,13 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         }
         if r.eddy_probe >= Self::eddy_probe_count(hal) {
             return Err(EddyProbeError::NoSuchEddyProbe);
+        }
+        if r.decimate != 0
+            && hal.shares_dma_with_accel()
+            && !self.eddy_probe_streams()
+            && Self::accel_holds_dma(hal)
+        {
+            return Err(EddyProbeError::AccelActive);
         }
         let st = self
             .eddy_probes
@@ -1839,6 +1897,9 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             Some(b) if kiseki_proto::accel_rate_fits(r.rate, b) => {}
             _ => return Err(AccelError::BusShare),
         }
+        if hal.shares_dma_with_accel() && self.eddy_probe_holds_dma(true, p) {
+            return Err(AccelError::EddyProbeActive);
+        }
         let port = hal.accel_port().ok_or(AccelError::NoSuchAccel)?;
         if port.job.is_some() {
             return Err(AccelError::Busy);
@@ -1925,6 +1986,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
     ) -> AccelStreamResult {
         let faulted = self.faulted(p);
         let armed = Self::trigger_armed(p);
+        let eddy = hal.shares_dma_with_accel() && self.eddy_probe_holds_dma(true, p);
         let bus = self.accel_bus(hal).unwrap_or(1);
         let min = accel::batch_min_ticks(self.cfg.tick_rate_hz, bus);
         let limit = accel::limit_ticks(self.cfg.tick_rate_hz, r.seconds);
@@ -1948,6 +2010,9 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         }
         if armed {
             return Err(AccelError::TriggerArmed);
+        }
+        if eddy {
+            return Err(AccelError::EddyProbeActive);
         }
         st.start(r.stream, min, limit, now);
         Ok(())
@@ -1987,6 +2052,16 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         }
         if p.hw().host_expired() || self.faulted(p) {
             Self::stop_accels(hal);
+        }
+        if !p.hw().host_expired() {
+            self.eddy_ended_for_expiry = false;
+        } else if !self.eddy_ended_for_expiry && hal.shares_dma_with_accel() {
+            // Ended like the accelerometer's, or the stream would hold the
+            // shared channels again once the host is heard (K-553 review 1).
+            // Once per expiry: a stream the returning host starts before H
+            // clears the expiry stays (K-553 delta review D1).
+            self.eddy_ended_for_expiry = true;
+            self.stop_eddy_probe_streams();
         }
         // An arming that raced a start (M publishes it after L forwarded it).
         if Self::trigger_armed(p) {

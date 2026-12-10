@@ -807,6 +807,12 @@ impl SimPrinter {
                         ..opts.accel_spec.unwrap_or_default()
                     }
                 }),
+                // The STM32F103 image with both sensors shares their DMA
+                // channels, one at a time (K-553).
+                shared_sensor_dma: cfg.eddy_probe.as_ref().is_some_and(|p| p.device == i)
+                    && cfg.accelerometers.iter().any(|a| a.device == i)
+                    && kiseki_board::build_target::build_target(&resolved.mcu.chip)
+                        .is_some_and(|t| t.family == kiseki_board::build_target::ChipFamily::F1),
                 boot_lock_out: opts.boot_lock_out.get(i).cloned().unwrap_or_default(),
                 boot_fault: opts.boot_fault.get(i).cloned().unwrap_or_default(),
                 tx: match d.link.kind {

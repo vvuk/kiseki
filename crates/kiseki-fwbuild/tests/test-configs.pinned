@@ -229,6 +229,26 @@
     neopixel "off"
     log "off"
 
+[zero-toolhead-eddy] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0xb293df4c1186991f
+    board "sovol-zero-toolhead"
+    link "can"
+    can-bitrate "1000000"
+    i2c-bus "I2C2"
+    unused-motors "E"
+    neopixel "off"
+    log "off"
+
+[zero-toolhead-eddy-lis2dw] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0xaea957592ed2c97e
+    board "sovol-zero-toolhead"
+    link "can"
+    can-bitrate "1000000"
+    i2c-bus "I2C2"
+    spi-bus "SPI2"
+    accelerometer "LIS2DW"
+    unused-motors "E"
+    neopixel "off"
+    log "off"
+
 [zero-toolhead-lis2dw] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x96b2a4e16bba57a6
     board "sovol-zero-toolhead"
     link "can"

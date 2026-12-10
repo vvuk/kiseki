@@ -109,6 +109,17 @@ expect_out 'accelerometer "LIS2DW"' \
     --config-node 'spi-bus "accel" from="main:SPI2"' \
     --config-node 'accelerometer "a" from="main:LIS2DW" bus="accel"' --print
 
+# The toolhead's LDC1612 bus on I2C2 (K-553), alone and beside the
+# LIS2DW12 (both: DMA1 channels 4 and 5 shared, one sensor at a time).
+expect_out 'i2c-bus "I2C2"' \
+    cargo build-fw sovol-zero-toolhead --board --config-node "$ZERO_TOOL_FW" \
+    --config-node 'i2c-bus "probe" from="main:I2C2"' --print
+expect_out 'i2c-bus "I2C2"' \
+    cargo build-fw sovol-zero-toolhead --board --config-node "$ZERO_TOOL_FW" \
+    --config-node 'i2c-bus "probe" from="main:I2C2"' \
+    --config-node 'spi-bus "accel" from="main:SPI2"' \
+    --config-node 'accelerometer "a" from="main:LIS2DW" bus="accel"' --print
+
 # The F1 USB link (ksk-pirk; build-check fixture board, no real board):
 # Katapult over USB, and USB with a CAN bridge refused (they share the
 # F103's packet SRAM).

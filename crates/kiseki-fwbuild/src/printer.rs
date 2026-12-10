@@ -206,8 +206,25 @@ pub fn resolve_stm32(
         if accel.is_none() { spec } else { None },
     )
     .map_err(|e| err(spi_from, e))?;
-    if g0 && let Some((_, spec, from)) = get(OptionKey::I2cBus) {
-        tables::eddy_probe_bus(&device, Some(spec), &mut res).map_err(|e| err(from, e))?;
+    let f1 = fam == kiseki_fw_support::chip::Family::F1;
+    if (g0 || f1)
+        && let Some((_, spec, from)) = get(OptionKey::I2cBus)
+        && let Some(bus) =
+            tables::eddy_probe_bus(&device, Some(spec), &mut res, fam).map_err(|e| err(from, e))?
+        && f1
+        && tables::stm32f1_i2c_parts(&bus.periph).is_none()
+    {
+        // The F103 builds I2C2 only (K-553). `tables::eddy_probe_bus`
+        // already offers only I2C2 on the F1 (`STM32F103_I2C`), so this
+        // cannot fire today: a guard against a later table entry the
+        // build script has no parts for.
+        return Err(err(
+            from,
+            format!(
+                "board {}: i2c-bus on {}: the STM32F103 firmware builds the eddy probe bus on I2C2 only",
+                d.board.id, bus.periph
+            ),
+        ));
     }
     // The accelerometer's bus and pins (the G0 and the F1; the H7 is
     // refused by the config before this).

@@ -856,8 +856,27 @@ impl Inner {
     /// group slot (homing, probe descents, the eddy travel guard): the
     /// trigger on device `sensor`, thermal control and the periodic host
     /// tasks serviced during the wait. Returns the report and, per report
-    /// motor, the machine motor index (`members`).
+    /// motor, the machine motor index (`members`). An eddy trigger runs
+    /// inside an eddy hold ([`Inner::eddy_hold`], K-553).
     pub(crate) fn run_triggered(
+        &mut self,
+        motors: Vec<MotorMove>,
+        members: Vec<usize>,
+        sensor: usize,
+        cond: TriggerCondition,
+        min_us: f64,
+        sampler: Option<&mut crate::stall::SgSampler>,
+    ) -> Result<(TriggeredReport, Vec<usize>), TrigErr> {
+        if !matches!(cond, TriggerCondition::EddyProbe { .. }) {
+            return self.run_triggered_now(motors, members, sensor, cond, min_us, sampler);
+        }
+        self.eddy_hold().map_err(TrigErr::Refused)?;
+        let r = self.run_triggered_now(motors, members, sensor, cond, min_us, sampler);
+        self.eddy_release();
+        r
+    }
+
+    fn run_triggered_now(
         &mut self,
         motors: Vec<MotorMove>,
         members: Vec<usize>,

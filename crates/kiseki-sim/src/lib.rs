@@ -509,6 +509,11 @@ pub struct SimConfig {
     /// A simulated accelerometer (accelerometer 0, [`accel`]), or none: the
     /// device then reports no accelerometer and holds no stream state.
     pub accel: Option<SimAccelSpec>,
+    /// The eddy probe and the accelerometer share their buses' DMA
+    /// channels, one sensor at a time, as the STM32F103 image with both
+    /// does (K-553, `kiseki_fw_core::EddyProbes::shares_dma_with_accel`):
+    /// the eddy probe is sampled only while fw-core lets it hold them.
+    pub shared_sensor_dma: bool,
     /// Latched with `MotionCtx::lock_out` right after start, in order, as
     /// the firmware does for a failed priority or boot check (the last
     /// one is the fault the device holds).
@@ -696,6 +701,7 @@ impl Default for SimConfig {
             heat_without_watchdog: false,
             eddy_probe: None,
             accel: None,
+            shared_sensor_dma: false,
             boot_lock_out: Vec::new(),
             boot_fault: Vec::new(),
             schedule: SimSchedule::Firmware,
@@ -961,6 +967,8 @@ pub struct SimHal {
     heat_without_watchdog: bool,
     eddy_probes: u8,
     accels: u8,
+    /// [`SimConfig::shared_sensor_dma`].
+    shared_sensor_dma: bool,
     /// fw-core's accelerometer stream state, held by the board (only with
     /// an accelerometer, as the firmware will).
     accel_port: Option<kiseki_fw_core::AccelPort>,
@@ -1188,6 +1196,9 @@ impl kiseki_fw_core::EddyProbes for SimHal {
     const EDDY_PROBE: bool = true;
     fn eddy_probe_count(&self) -> u8 {
         self.eddy_probes
+    }
+    fn shares_dma_with_accel(&self) -> bool {
+        self.shared_sensor_dma
     }
 }
 
@@ -1938,6 +1949,7 @@ impl<const M: usize> CoreN<M> {
             heat_without_watchdog: cfg.heat_without_watchdog,
             eddy_probes: u8::from(cfg.eddy_probe.is_some()),
             accels: u8::from(cfg.accel.is_some()),
+            shared_sensor_dma: cfg.shared_sensor_dma,
             accel_port: cfg.accel.map(|_| kiseki_fw_core::AccelPort::new()),
             link_bit_rate: cfg.link_bit_rate,
             bench: cfg.bench,
@@ -2212,8 +2224,14 @@ impl<const M: usize> Core for CoreN<M> {
                     let r = p.configure(job.cfg, self.eddy_probe_secs);
                     l.finish_eddy_probe_job(r, out);
                 }
+                // With the DMA channels shared (K-553) the firmware reads
+                // the chip only while the eddy probe holds them: the
+                // conversions in between are never read.
+                let read = l.eddy_probe_holds_dma(&*hal);
                 for (_, reading) in p.advance(self.eddy_probe_secs) {
-                    l.eddy_probe_sample(0, now, reading);
+                    if read {
+                        l.eddy_probe_sample(0, now, reading);
+                    }
                 }
             }
         }

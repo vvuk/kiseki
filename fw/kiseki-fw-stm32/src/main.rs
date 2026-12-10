@@ -583,15 +583,26 @@ async fn main(_spawner: Spawner) {
     // Thermistor sampling (adc.rs).
     let adc_task = adc::run(thermistors);
 
+    // The F103 image with both sensors: I2C2 and SPI2 share DMA1 channels
+    // 4 and 5, one sensor at a time (K-553; i2c_bus.rs, spi_bus.rs).
+    #[cfg(shared_sensor_dma)]
+    let sensor_dma = board::sensor_dma!(p);
     // Eddy probe sampling (ldc1612.rs), when the build has an eddy probe bus.
-    #[cfg(eddy_probe_bus)]
+    #[cfg(all(eddy_probe_bus, not(shared_sensor_dma)))]
     let eddy_probe_task = ldc1612::run(board::eddy_probe_parts!(p));
+    #[cfg(shared_sensor_dma)]
+    let eddy_probe_task = ldc1612::run(board::eddy_probe_parts!(p, &sensor_dma));
     #[cfg(not(eddy_probe_bus))]
     let eddy_probe_task = async {};
     // Accelerometer sampling (accel.rs), when the build has one
     // (`accelerometer`).
-    #[cfg(accelerometer)]
+    #[cfg(all(accelerometer, not(shared_sensor_dma)))]
     let eddy_probe_task = join(eddy_probe_task, accel::run(board::accel_parts!(p)));
+    #[cfg(shared_sensor_dma)]
+    let eddy_probe_task = join(
+        eddy_probe_task,
+        accel::run(board::accel_parts!(p), &sensor_dma),
+    );
 
     // Addressable LED chain: frame sequencing (neopixel.rs), with the
     // link work when the image has a chain.

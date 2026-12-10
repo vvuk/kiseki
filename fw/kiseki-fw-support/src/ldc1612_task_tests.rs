@@ -81,6 +81,9 @@ enum Ev {
     Clear(Recovery),
     /// A driver built at this mode.
     Open(EddyProbeBusMode),
+    /// The shared DMA channels taken / given back (only with `shared`).
+    Claim,
+    Release,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +110,16 @@ struct Chip {
     /// Wire time of each transfer.
     transfer: Duration,
     log: Vec<(Instant, Ev)>,
+    /// The bus's DMA channels are shared with the accelerometer (K-553).
+    shared: bool,
+    /// fw-core lets the eddy probe hold them (with `shared`).
+    holds: bool,
+    /// The accelerometer task has them (with `shared`).
+    other_holds: bool,
+    /// This task has them.
+    dma_held: bool,
+    /// Drivers alive.
+    open: u32,
 }
 
 impl Chip {
@@ -123,6 +136,11 @@ impl Chip {
             stuck_clears: 0,
             transfer: Duration::from_micros(470),
             log: Vec::new(),
+            shared: false,
+            holds: false,
+            other_holds: false,
+            dma_held: false,
+            open: 0,
         }
     }
     fn ev(&mut self, e: Ev) {
@@ -145,7 +163,9 @@ struct MockBus(Shared);
 
 impl Drop for MockBus {
     fn drop(&mut self) {
-        self.0.borrow_mut().ev(Ev::Close);
+        let mut c = self.0.borrow_mut();
+        c.open -= 1;
+        c.ev(Ev::Close);
     }
 }
 
@@ -277,9 +297,34 @@ impl BusPort for Port {
             sda_rel: true,
         }
     }
-    fn open(&mut self, mode: EddyProbeBusMode) -> MockBus {
-        self.0.borrow_mut().ev(Ev::Open(mode));
-        MockBus(self.0.clone())
+    fn open(&mut self, mode: EddyProbeBusMode) -> Option<MockBus> {
+        let mut c = self.0.borrow_mut();
+        if c.shared && !c.dma_held {
+            return None;
+        }
+        c.open += 1;
+        c.ev(Ev::Open(mode));
+        Some(MockBus(self.0.clone()))
+    }
+    fn claim(&mut self) -> bool {
+        let mut c = self.0.borrow_mut();
+        if !c.shared || c.dma_held {
+            return true;
+        }
+        if c.other_holds {
+            return false;
+        }
+        c.dma_held = true;
+        c.ev(Ev::Claim);
+        true
+    }
+    fn release(&mut self) {
+        let mut c = self.0.borrow_mut();
+        assert_eq!(c.open, 0, "released with a driver alive");
+        if c.shared && c.dma_held {
+            c.dma_held = false;
+            c.ev(Ev::Release);
+        }
     }
 }
 
@@ -293,7 +338,7 @@ struct Core {
     results: Vec<EddyProbeConfigResult>,
 }
 
-struct Link(Rc<RefCell<Core>>);
+struct Link(Rc<RefCell<Core>>, Shared);
 
 impl EddyProbeLink for Link {
     fn take_job(&mut self) -> Option<EddyProbeConfig> {
@@ -320,6 +365,11 @@ impl EddyProbeLink for Link {
             c.results.push(r);
         }
     }
+    fn holds_dma(&mut self) -> bool {
+        let c = self.1.borrow();
+        let core = self.0.borrow();
+        !c.shared || c.holds || core.job.is_some() || core.taken.is_some()
+    }
 }
 
 /// Test bench: the task future plus handles on the mocks.
@@ -340,7 +390,7 @@ impl Bench {
     /// every 10 µs; a transfer moves time by its wire time).
     fn run(&self, us: u64) {
         let mut port = Port(self.chip.clone());
-        let mut link = Link(self.core.clone());
+        let mut link = Link(self.core.clone(), self.chip.clone());
         let mut fut = pin!(run(&mut port, &mut link, &BUILT));
         let mut cx = Context::from_waker(Waker::noop());
         let end = Instant::now() + Duration::from_micros(us);
@@ -356,7 +406,7 @@ impl Bench {
     /// [`Bench::run`] calling `hook` on the chip after every step.
     fn run_with_hook(&self, us: u64, hook: impl Fn(&mut Chip)) {
         let mut port = Port(self.chip.clone());
-        let mut link = Link(self.core.clone());
+        let mut link = Link(self.core.clone(), self.chip.clone());
         let mut fut = pin!(run(&mut port, &mut link, &BUILT));
         let mut cx = Context::from_waker(Waker::noop());
         let end = Instant::now() + Duration::from_micros(us);
@@ -1127,4 +1177,97 @@ fn a_restart_with_a_held_configuration_keeps_its_pull_ups_from_the_start() {
     let log = b.log();
     assert_eq!(log[before].1, Ev::Lines(true));
     assert_eq!(log[before + 2].1, Ev::Open(SLOW));
+}
+
+// ------------------------------------------- DMA shared with the accelerometer
+
+fn shared_bench() -> Bench {
+    let b = configured_bench();
+    b.chip.borrow_mut().shared = true;
+    b
+}
+
+fn evs(b: &Bench) -> Vec<Ev> {
+    b.log().iter().map(|e| e.1).collect()
+}
+
+#[test]
+fn shared_dma_the_job_takes_the_channels_and_the_idle_probe_gives_them_back() {
+    let _g = start();
+    let b = shared_bench();
+    // fw-core lets it hold them only for the job here (no stream, nothing
+    // armed): configured, it releases them and reads nothing more.
+    b.run_with_hook(20_000, |_| {});
+    let log = evs(&b);
+    assert_eq!(b.core.borrow().results.len(), 1);
+    assert!(b.core.borrow().results[0].is_ok());
+    assert_eq!(log.first(), Some(&Ev::Claim), "{log:?}");
+    let rel = log
+        .iter()
+        .position(|e| *e == Ev::Release)
+        .expect("released");
+    assert_eq!(
+        log[rel - 1],
+        Ev::Close,
+        "the driver is dropped before the channels go back: {log:?}"
+    );
+    assert!(
+        log[rel + 1..].is_empty(),
+        "nothing after the release: {log:?}"
+    );
+    assert!(!b.chip.borrow().dma_held);
+    assert_eq!(b.chip.borrow().open, 0);
+    // No STATUS read once idle (the configuration writes only).
+    assert!(b.reads(ldc::reg::STATUS).is_empty());
+}
+
+#[test]
+fn shared_dma_sampling_follows_the_hold_and_waits_for_the_other_sensor() {
+    let _g = start();
+    let b = shared_bench();
+    let t0 = Instant::now();
+    // 0-10 ms: the job (holds); 10-30 ms: idle; 30-50 ms: held again
+    // (a stream), but the accelerometer has the channels until 40 ms;
+    // 50-70 ms: idle.
+    b.run_with_hook(70_000, |c| {
+        let t = Instant::now().duration_since(t0).as_micros();
+        c.holds = (30_000..50_000).contains(&t);
+        c.other_holds = (30_000..40_000).contains(&t);
+    });
+    let log = b.log();
+    let at = |e: Ev| -> Vec<u64> {
+        log.iter()
+            .filter(|x| x.1 == e)
+            .map(|x| x.0.duration_since(t0).as_micros())
+            .collect()
+    };
+    let claims = at(Ev::Claim);
+    let releases = at(Ev::Release);
+    assert_eq!(claims.len(), 2, "{log:?}");
+    assert_eq!(releases.len(), 2, "{log:?}");
+    assert!(claims[0] < 1_000);
+    // Not before the other sensor gave them back, within a poll after.
+    assert!((40_000..41_100).contains(&claims[1]), "{claims:?}");
+    assert!((50_000..51_100).contains(&releases[1]), "{releases:?}");
+    let status = b.reads(ldc::reg::STATUS);
+    assert!(!status.is_empty());
+    for t in status {
+        let t = t.duration_since(t0).as_micros();
+        assert!(
+            (40_000..51_100).contains(&t),
+            "a STATUS read at {t} µs outside the hold"
+        );
+    }
+    assert!(!b.chip.borrow().dma_held);
+}
+
+#[test]
+fn unshared_the_configured_probe_keeps_sampling() {
+    let _g = start();
+    let b = configured_bench();
+    b.run(40_000);
+    let log = evs(&b);
+    assert!(!log.contains(&Ev::Claim) && !log.contains(&Ev::Release));
+    // 2 ms polls at 100 kHz, after the configuration.
+    assert!(b.reads(ldc::reg::STATUS).len() >= 10);
 }

@@ -170,16 +170,24 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
             ChipFamily::H7 => {
                 return Err(format!(
                     "device `{}`: {node} is on an STM32H7 device: the I2C bus (the eddy probe's) is built \
-                     for the STM32G0 and the RP2040 only so far (bean ksk-19g5)",
+                     for the STM32G0, the STM32F103 and the RP2040 only so far (bean ksk-19g5)",
                     d.name
                 ));
             }
+            // The F103 builds I2C2 (the firmware build checks the
+            // peripheral; K-553). Its GPIO has no pull-up on an
+            // open-drain or alternate-function pin (RM0008 Rev 21, Table
+            // 20, p. 161): a bus that asks for the internal pull-ups would
+            // run without them.
             ChipFamily::F1 => {
-                return Err(format!(
-                    "device `{}`: {node} is on an STM32F103 device: the I2C bus (the eddy probe's) is built \
-                     for the STM32G0 and the RP2040 only so far (the STM32F103: bean ksk-6afm)",
-                    d.name
-                ));
+                if b.internal_pull_ups {
+                    return Err(format!(
+                        "device `{}`: {node}: `internal-pull-ups` on an STM32F103 device: its I2C pins have \
+                         no internal pull-ups (the GPIO has none in open-drain or alternate-function mode); \
+                         the bus needs pull-up resistors on the board or the probe",
+                        d.name
+                    ));
+                }
             }
             ChipFamily::Rp2040 => {
                 if b.board_bus.is_none() {

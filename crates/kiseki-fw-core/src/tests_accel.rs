@@ -17,7 +17,7 @@ const RATE: u32 = 10_000;
 const MIN: u32 = 20;
 
 #[derive(Default, Debug)]
-struct Mock<const A: bool> {
+struct Mock<const A: bool, const S: bool = false> {
     now: Tick,
     accels: u8,
     port: AccelPort,
@@ -25,14 +25,16 @@ struct Mock<const A: bool> {
     no_port: bool,
     /// [`Accelerometers::accel_bus_bit_rate`].
     bit_rate: u32,
+    /// Eddy probes (only with `S`).
+    eddy_probes: u8,
 }
 
-impl<const A: bool> Clock for Mock<A> {
+impl<const A: bool, const S: bool> Clock for Mock<A, S> {
     fn now(&self) -> Tick {
         self.now
     }
 }
-impl<const A: bool> Pins for Mock<A> {
+impl<const A: bool, const S: bool> Pins for Mock<A, S> {
     fn pin_count(&self) -> u8 {
         0
     }
@@ -47,14 +49,24 @@ impl<const A: bool> Pins for Mock<A> {
         true
     }
 }
-impl<const A: bool> StepOutput for Mock<A> {
+impl<const A: bool, const S: bool> StepOutput for Mock<A, S> {
     fn step(&mut self, _motor: u8, _steps: i32) {}
 }
-impl<const A: bool> DeviceIdentity for Mock<A> {}
-impl<const A: bool> EddyProbes for Mock<A> {}
-impl<const A: bool> Thermal for Mock<A> {}
-impl<const A: bool> Leds for Mock<A> {}
-impl<const A: bool> Accelerometers for Mock<A> {
+impl<const A: bool, const S: bool> DeviceIdentity for Mock<A, S> {}
+/// `S`: the eddy probe shares the accelerometer's DMA channels (K-553),
+/// with one eddy probe when [`Mock::eddy_probes`] says so.
+impl<const A: bool, const S: bool> EddyProbes for Mock<A, S> {
+    const EDDY_PROBE: bool = S;
+    fn shares_dma_with_accel(&self) -> bool {
+        S
+    }
+    fn eddy_probe_count(&self) -> u8 {
+        self.eddy_probes
+    }
+}
+impl<const A: bool, const S: bool> Thermal for Mock<A, S> {}
+impl<const A: bool, const S: bool> Leds for Mock<A, S> {}
+impl<const A: bool, const S: bool> Accelerometers for Mock<A, S> {
     const ACCEL: bool = A;
     fn accel_count(&self) -> u8 {
         self.accels
@@ -66,7 +78,7 @@ impl<const A: bool> Accelerometers for Mock<A> {
         self.bit_rate
     }
 }
-impl<const A: bool> Sensors for Mock<A> {
+impl<const A: bool, const S: bool> Sensors for Mock<A, S> {
     fn sensor_count(&self) -> u8 {
         0
     }
@@ -129,24 +141,25 @@ impl Out {
     }
 }
 
-struct Rig<const A: bool> {
-    hal: Mock<A>,
+struct Rig<const A: bool, const S: bool = false> {
+    hal: Mock<A, S>,
     m: MotionCtx<'static, 1, 4, 0>,
     l: LinkCtx<'static, 1, 4, 0>,
 }
 
 fn rig<const A: bool>(accels: u8) -> Rig<A> {
-    rig_on::<A>(accels, 0)
+    rig_on::<A, false>(accels, 0)
 }
 
 /// A rig whose link is a CAN bus of `bit_rate` bit/s (0: point to point).
-fn rig_on<const A: bool>(accels: u8, bit_rate: u32) -> Rig<A> {
-    let hal = Mock::<A> {
+fn rig_on<const A: bool, const S: bool>(accels: u8, bit_rate: u32) -> Rig<A, S> {
+    let hal = Mock::<A, S> {
         now: 1000,
         accels,
         port: AccelPort::new(),
         no_port: false,
         bit_rate,
+        eddy_probes: u8::from(S),
     };
     let sh: &'static mut Shared<1, 4> = Box::leak(Box::default());
     let (m, l) = ctx::split(
@@ -173,7 +186,7 @@ fn rig_on<const A: bool>(accels: u8, bit_rate: u32) -> Rig<A> {
     Rig { hal, m, l }
 }
 
-impl<const A: bool> Rig<A> {
+impl<const A: bool, const S: bool> Rig<A, S> {
     fn send<T: Serialize>(&mut self, key: WireKey, body: &T) -> Out {
         let mut buf = [0u8; BUF];
         let n = encode(&mut buf, key, 1, body).unwrap();
@@ -824,7 +837,7 @@ fn the_device_bounds_the_rate_to_half_its_can_bus() {
         (250_000, AccelRate::Hz800, true),
         (0, AccelRate::Hz3200, true),
     ] {
-        let mut r = rig_on::<true>(1, bit_rate);
+        let mut r = rig_on::<true, false>(1, bit_rate);
         let c = AccelConfig { rate, ..fast };
         let mut o = r.send(AccelConfigEp::REQ_ID, &c);
         let res: Vec<AccelConfigResult> = o.take(AccelConfigEp::RESP_ID);
@@ -839,7 +852,7 @@ fn the_device_bounds_the_rate_to_half_its_can_bus() {
     }
     // A CAN board that gives no bit rate: unknown bus, every rate refused
     // (fails closed).
-    let mut r = rig_on::<true>(1, 1_000_000);
+    let mut r = rig_on::<true, false>(1, 1_000_000);
     r.hal.bit_rate = 0;
     for rate in [AccelRate::Hz800, AccelRate::Hz1600, AccelRate::Hz3200] {
         let res: AccelConfigResult =
@@ -848,7 +861,7 @@ fn the_device_bounds_the_rate_to_half_its_can_bus() {
     }
     // The bucket at 500 kbit/s: one batch per 5 ms (50 ticks here) on
     // average, whatever the board pushes.
-    let mut r = rig_on::<true>(1, 500_000);
+    let mut r = rig_on::<true, false>(1, 500_000);
     r.configure();
     r.start_for(60).unwrap();
     let (mut sent, mut next) = (0usize, 0u16);
@@ -908,4 +921,253 @@ fn the_bus_share_interval_rounds_up() {
     assert_eq!(crate::accel::batch_min_ticks(10_000_000, 1_000_000), 25_000);
     assert_eq!(crate::accel::batch_min_ticks(1_000_000, 500_000), 5_000);
     assert_eq!(crate::accel::batch_min_ticks(12_345_678, 0), 24_692);
+}
+
+// ------------------------------------------- DMA shared with the eddy probe
+
+/// A device whose eddy probe and accelerometer share DMA channels (K-553).
+fn shared() -> Rig<true, true> {
+    rig_on::<true, true>(1, 0)
+}
+
+fn eddy_cfg() -> EddyProbeConfig {
+    EddyProbeConfig {
+        eddy_probe: 0,
+        bus: kiseki_proto::EddyProbeBus::Board(0),
+        bus_mode: 0,
+        address: 0x2A,
+        channel: 0,
+        rcount: 2999,
+        settlecount: 750,
+        clock_dividers: 0x2001,
+        idrive: 15,
+        clock: kiseki_proto::EddyProbeClock::External,
+        deglitch: 5,
+        sample_offset_ticks: 25,
+        stale_ticks: 1400,
+        far_status: 0,
+    }
+}
+
+impl Rig<true, true> {
+    fn eddy_holds(&self) -> bool {
+        self.l.eddy_probe_holds_dma(&self.hal)
+    }
+    /// Send the eddy probe's configuration: `Err` if refused at once.
+    fn eddy_configure(&mut self) -> Result<(), EddyProbeError> {
+        let mut o = self.send(EddyProbeConfigEp::REQ_ID, &eddy_cfg());
+        if let Some(r) = o
+            .take::<EddyProbeConfigResult>(EddyProbeConfigEp::RESP_ID)
+            .pop()
+        {
+            return r.map(|_| ());
+        }
+        assert!(self.l.take_eddy_probe_job().is_some());
+        let mut o = Out::default();
+        let id = EddyProbeChipId {
+            manufacturer: 0x5449,
+            device: 0x3055,
+        };
+        self.l.finish_eddy_probe_job(Ok(id), &mut o);
+        o.take::<EddyProbeConfigResult>(EddyProbeConfigEp::RESP_ID)
+            .remove(0)
+            .map(|_| ())
+    }
+    fn eddy_stream(&mut self, decimate: u16) -> EddyProbeStreamResult {
+        self.reply(
+            EddyProbeStreamEp::REQ_ID,
+            &EddyProbeStream {
+                eddy_probe: 0,
+                decimate,
+            },
+        )
+    }
+    fn accel_configure(&mut self) -> AccelConfigResult {
+        let mut o = self.send(AccelConfigEp::REQ_ID, &cfg());
+        if let Some(r) = o.take::<AccelConfigResult>(AccelConfigEp::RESP_ID).pop() {
+            return r;
+        }
+        assert!(self.l.take_accel_job(&mut self.hal).is_some());
+        let mut o = Out::default();
+        self.l
+            .finish_accel_job(&mut self.hal, Ok(AccelChipId { devid: 0xE5 }), &mut o);
+        o.take::<AccelConfigResult>(AccelConfigEp::RESP_ID)
+            .remove(0)
+    }
+}
+
+#[test]
+fn a_device_without_the_sharing_lets_the_eddy_probe_always_sample() {
+    let r = rig::<true>(1);
+    assert!(r.l.eddy_probe_holds_dma(&r.hal));
+}
+
+#[test]
+fn shared_dma_the_idle_eddy_probe_holds_nothing_and_the_accelerometer_runs() {
+    let mut r = shared();
+    assert!(!r.eddy_holds(), "nothing at boot");
+    // Configured but not streaming: it releases the channels (the
+    // bring-up configuration does not lock the accelerometer out).
+    r.eddy_configure().unwrap();
+    assert!(!r.eddy_holds());
+    assert_eq!(r.accel_configure(), Ok(AccelChipId { devid: 0xE5 }));
+    assert_eq!(r.stream(true), Ok(()));
+    // The accelerometer holds them: the eddy probe's stream and its
+    // configuration are refused naming it; a stream stop never is.
+    assert_eq!(r.eddy_stream(4), Err(EddyProbeError::AccelActive));
+    assert_eq!(r.eddy_configure(), Err(EddyProbeError::AccelActive));
+    assert_eq!(r.eddy_stream(0), Ok(()));
+    assert!(!r.eddy_holds());
+    // Stopped: the eddy probe may stream again.
+    assert_eq!(r.stream(false), Ok(()));
+    assert_eq!(r.eddy_stream(4), Ok(()));
+    assert!(r.eddy_holds());
+}
+
+#[test]
+fn shared_dma_an_eddy_stream_refuses_the_accelerometer_until_it_stops() {
+    let mut r = shared();
+    r.eddy_configure().unwrap();
+    assert_eq!(r.accel_configure(), Ok(AccelChipId { devid: 0xE5 }));
+    assert_eq!(r.eddy_stream(4), Ok(()));
+    assert!(r.eddy_holds());
+    assert_eq!(r.stream(true), Err(AccelError::EddyProbeActive));
+    assert_eq!(r.accel_configure(), Err(AccelError::EddyProbeActive));
+    // Changing the decimation of the running stream is no new activation.
+    assert_eq!(r.eddy_stream(8), Ok(()));
+    assert_eq!(r.eddy_stream(0), Ok(()));
+    assert!(!r.eddy_holds());
+    assert_eq!(r.stream(true), Ok(()));
+}
+
+#[test]
+fn shared_dma_a_pending_job_of_either_holds_the_channels() {
+    let mut r = shared();
+    // The eddy probe's job, not yet finished.
+    let mut o = r.send(EddyProbeConfigEp::REQ_ID, &eddy_cfg());
+    assert!(
+        o.take::<EddyProbeConfigResult>(EddyProbeConfigEp::RESP_ID)
+            .is_empty()
+    );
+    assert!(r.eddy_holds());
+    assert_eq!(r.accel_configure(), Err(AccelError::EddyProbeActive));
+    assert!(r.l.take_eddy_probe_job().is_some());
+    r.l.finish_eddy_probe_job(Err(EddyProbeError::NoChip), &mut o);
+    assert!(!r.eddy_holds());
+    // The accelerometer's job, not yet finished.
+    let mut o = r.send(AccelConfigEp::REQ_ID, &cfg());
+    assert!(
+        o.take::<AccelConfigResult>(AccelConfigEp::RESP_ID)
+            .is_empty()
+    );
+    assert_eq!(r.eddy_stream(4), Err(EddyProbeError::AccelActive));
+    assert_eq!(r.eddy_configure(), Err(EddyProbeError::AccelActive));
+}
+
+#[test]
+fn shared_dma_host_loss_ends_the_eddy_stream_and_its_hold() {
+    let mut r = shared();
+    r.eddy_configure().unwrap();
+    assert_eq!(r.eddy_stream(4), Ok(()));
+    assert!(r.eddy_holds());
+    r.l.host_link_lost(&mut r.hal);
+    assert!(!r.eddy_holds());
+    assert_eq!(r.accel_configure(), Ok(AccelChipId { devid: 0xE5 }));
+}
+
+/// K-553 review 1: the host-loss timer expiring ends the eddy stream as it
+/// ends the accelerometer's; it never holds the channels again when the
+/// host is heard, so both sensors never hold them at once.
+#[test]
+fn shared_dma_host_expiry_ends_the_eddy_stream_and_both_never_hold() {
+    let mut r = shared();
+    r.eddy_configure().unwrap();
+    assert_eq!(r.eddy_stream(4), Ok(()));
+    assert!(r.eddy_holds());
+    r.run((HOST_TIMEOUT_DEFAULT_MS + 100) * 10);
+    // Until L's chore slot runs, the stream still holds: refused, not shared.
+    assert!(r.eddy_holds());
+    assert_eq!(r.accel_configure(), Err(AccelError::EddyProbeActive));
+    assert!(r.flush().is_empty());
+    assert!(!r.eddy_holds(), "expiry ends the eddy stream");
+    assert_eq!(r.accel_configure(), Ok(AccelChipId { devid: 0xE5 }));
+    assert_eq!(r.stream(true), Ok(()));
+    // The host is heard again (H takes it in on its next run).
+    r.run(MT);
+    assert!(r.l.accel_run(&mut r.hal, 0).is_some());
+    assert!(!r.eddy_holds(), "the old eddy stream holds nothing");
+    // Restarting the eddy stream is a new activation: refused.
+    assert_eq!(r.eddy_stream(1), Err(EddyProbeError::AccelActive));
+    assert!(!r.eddy_holds());
+}
+
+#[test]
+fn shared_dma_an_armed_eddy_trigger_holds_the_channels() {
+    let mut r = shared();
+    r.eddy_configure().unwrap();
+    assert_eq!(r.eddy_stream(4), Ok(()));
+    // A fresh sample far below the threshold, then the arming.
+    let now = r.hal.now;
+    r.l.eddy_probe_sample(0, now, EddyProbeReading::Data(1000));
+    let g = GroupRef { group: 0, seq: 1 };
+    let _ = r.send(
+        MotorEnableEp::REQ_ID,
+        &MotorEnable {
+            motor: 0,
+            enable: true,
+        },
+    );
+    r.run(MT);
+    let _ = r.send(
+        GroupJoinEp::REQ_ID,
+        &GroupJoin {
+            group: g,
+            motors: 1,
+            keepalive_ticks: 0,
+        },
+    );
+    r.run(MT);
+    let now = r.hal.now;
+    r.l.eddy_probe_sample(0, now, EddyProbeReading::Data(1000));
+    let mut o = r.send(
+        TriggerArmEp::REQ_ID,
+        &TriggerArm {
+            group: g,
+            condition: TriggerCondition::EddyProbe {
+                eddy_probe: 0,
+                above: true,
+                threshold: 1 << 20,
+                count: 2,
+            },
+            alive_ticks: 0,
+        },
+    );
+    r.hal.now = r.hal.now.wrapping_add(MT);
+    r.m.tick(&mut r.hal);
+    r.pump(&mut o);
+    let a: Vec<ArmResult> = o.take(TriggerArmEp::RESP_ID);
+    assert!(matches!(a.as_slice(), [Ok(_)]), "{a:?}");
+    // The stream off: the armed trigger still holds the channels.
+    assert_eq!(r.eddy_stream(0), Ok(()));
+    assert!(r.eddy_holds());
+    assert_eq!(r.accel_configure(), Err(AccelError::EddyProbeActive));
+}
+
+/// K-553 delta review D1: an eddy stream the returning host starts before H
+/// clears the expiry is not ended by L's next chore pass.
+#[test]
+fn shared_dma_an_eddy_stream_started_after_expiry_is_kept() {
+    let mut r = shared();
+    r.eddy_configure().unwrap();
+    r.eddy_stream(4).unwrap();
+    assert!(r.eddy_holds());
+    r.run((HOST_TIMEOUT_DEFAULT_MS + 100) * 10);
+    let _ = r.flush();
+    assert!(!r.eddy_holds(), "ended by the expiry");
+    // The host comes back with an eddy stream start (L hears it), before H runs.
+    r.eddy_stream(4).unwrap();
+    let _ = r.flush();
+    assert!(r.eddy_holds(), "kept: L's chore ran before H");
+    r.run(MT);
+    assert!(r.eddy_holds(), "kept after H ran");
 }

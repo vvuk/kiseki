@@ -1,0 +1,45 @@
+// TEST FIXTURE, simulator only: the Ender 3 eddy config with its eddy probe
+// moved onto a Sovol Zero toolhead board (STM32F103, CAN) that also reads
+// its LIS2DW12 accelerometer. The Ender has no such toolhead: this is NOT a
+// hardware config. It exercises the F103 image with both sensors, whose
+// I2C2 and SPI2 share DMA1 channels 4 and 5, one sensor at a time (K-553;
+// docs/eddy-probe.md "DMA shared with the accelerometer"): the simulated
+// device samples the eddy probe only while its stream is on or an eddy
+// trigger is armed, and refuses one sensor while the other holds the
+// channels. The firmware image of that device is
+// fw/test-configs/zero-toolhead-eddy-lis2dw.kdl.
+//
+// Run it on the simulator (the simulator's model calibration stands in for
+// a measured one):
+//   kiseki-printer --config configs/sim/ender3-zero-toolhead.kdl --sim
+format-version 1
+include "../printers/ender3-skr-mini-eddy.kdl"
+
+device "tool" board="sovol-zero-toolhead" {
+    link "can" interface="can0" id="zero-tool"
+}
+
+// The toolhead's I2C2 (the F103 has no internal pull-ups on it) and its
+// LDC1612; the same chip settings as the Eddy USB's.
+i2c-bus "ldc-i2c" from="tool:I2C2"
+eddy-probe "probe" bus="ldc-i2c" {
+    chip "ldc1612"
+    reference-clock "external" hz=12_000_000
+    fin-divider 2
+    fref-divider 1
+    drive-current 15
+    sample-rate 250
+    deglitch "10mhz"
+    offset x=-40 y=-10
+    home-trigger-height 2
+    calibration-xy 117.5 117.5
+    far-flags "amplitude-high"
+    calibrate {
+        height 5
+        step 0.1
+        speed 2
+    }
+}
+
+spi-bus "accel" from="tool:SPI2"
+accelerometer "toolhead" from="tool:LIS2DW" bus="accel"

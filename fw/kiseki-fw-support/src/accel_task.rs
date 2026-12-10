@@ -37,8 +37,10 @@
 //!   entries of a stream are read and not pushed;
 //! * when fw-core says the stream ended (a stop, its time limit, a fault,
 //!   host loss, an armed trigger, a bus error): one write stops the chip
-//!   measuring; while idle the task makes no bus traffic and checks for
-//!   work every [`IDLE_POLL_US`].
+//!   measuring; while idle the task makes no bus traffic, holds no bus
+//!   ([`SpiPort::release`]: a bus whose DMA channels are shared with the
+//!   eddy probe gives them back, K-553) and checks for work every
+//!   [`IDLE_POLL_US`].
 //!
 //! Faults end the stream with the status fw-core defines: a failed or timed
 //! out transfer, or a FIFO count no chip sends ([`AccelChip::fifo`]),
@@ -282,16 +284,89 @@ fn period(rate: AccelRate) -> Duration {
     Duration::from_micros(u64::from(poll_us(rate)))
 }
 
-/// The sampling task for chip `C` (never returns).
+/// The accelerometer's bus for one period of use: a chip crate's SPI
+/// device, opened when the task has work and released when it is idle.
+/// [`Own`] is a device of its own (open from start to end); a device
+/// whose DMA channels are shared with the eddy probe's bus (the Sovol
+/// Zero toolhead's STM32F103, K-553, `crate::sensor_dma`) builds its
+/// driver on [`SpiPort::open`] from the channels it takes and gives them
+/// back on [`SpiPort::release`].
+pub trait SpiPort {
+    /// The SPI device while open.
+    type Dev<'a>: SpiDevice
+    where
+        Self: 'a;
+    /// The device; `None` while the shared DMA channels are held by the
+    /// other sensor (the task waits [`IDLE_POLL_US`] and asks again; work
+    /// stays pending meanwhile).
+    fn open(&mut self) -> Option<Self::Dev<'_>>;
+    /// Give shared channels back (called with no device alive, when the
+    /// task has no work: no job, no stream, the chip told to stop
+    /// measuring). Default: nothing to give.
+    fn release(&mut self) {}
+}
+
+/// An SPI device of its own as a [`SpiPort`]: always open.
+pub struct Own<S>(pub S);
+
+impl<S: SpiDevice> SpiPort for Own<S> {
+    type Dev<'a>
+        = &'a mut S
+    where
+        Self: 'a;
+    fn open(&mut self) -> Option<&mut S> {
+        Some(&mut self.0)
+    }
+}
+
+/// The sampling task for chip `C` on a device of its own (never returns).
 pub async fn run<C: AccelChip, S: SpiDevice, L: AccelLink>(spi: &mut S, link: &mut L) -> ! {
+    run_port::<C, _, L>(&mut Own(spi), link).await
+}
+
+/// The sampling task for chip `C` on `port` (never returns): the port is
+/// opened while there is work (the start-up standby write, a job, a
+/// stream) and released when there is none.
+pub async fn run_port<C: AccelChip, P: SpiPort, L: AccelLink>(port: &mut P, link: &mut L) -> ! {
+    // A chip a reset left measuring stops (no chip: the write goes nowhere,
+    // harmlessly): owed until the port first opens.
+    let mut standby = true;
+    // A job taken while the port could not open: it waits for the bus.
+    let mut job: Option<AccelConfig> = None;
+    loop {
+        if job.is_none() {
+            job = link.take_job();
+        }
+        if !standby && job.is_none() && link.run().is_none() {
+            Timer::after_micros(IDLE_POLL_US).await;
+            continue;
+        }
+        let Some(mut spi) = port.open() else {
+            Timer::after_micros(IDLE_POLL_US).await;
+            continue;
+        };
+        serve::<C, _, _>(&mut spi, link, &mut job, &mut standby).await;
+        drop(spi);
+        port.release();
+    }
+}
+
+/// Serve jobs and streams until there is no work left (returns with the
+/// chip not measuring).
+async fn serve<C: AccelChip, S: SpiDevice, L: AccelLink>(
+    spi: &mut S,
+    link: &mut L,
+    job: &mut Option<AccelConfig>,
+    standby: &mut bool,
+) {
     let mut bus: Bus<'_, S, C> = Bus {
         spi,
         popped: None,
         chip: PhantomData,
     };
-    // A chip a reset left measuring stops (no chip: the write goes nowhere,
-    // harmlessly).
-    let _ = bus.write(C::STANDBY).await;
+    if core::mem::take(standby) {
+        let _ = bus.write(C::STANDBY).await;
+    }
     // The stream being served (its run), if any.
     let mut serving: Option<u32> = None;
     let mut next = Instant::now();
@@ -300,7 +375,7 @@ pub async fn run<C: AccelChip, S: SpiDevice, L: AccelLink>(spi: &mut S, link: &m
     // Entries of the stream still to be read and dropped.
     let mut discard = 0u8;
     loop {
-        if let Some(cfg) = link.take_job() {
+        if let Some(cfg) = job.take().or_else(|| link.take_job()) {
             // fw-core takes no job while a stream runs; the chip ends not
             // measuring either way.
             let r = configure(&mut bus, &cfg).await;
@@ -312,8 +387,7 @@ pub async fn run<C: AccelChip, S: SpiDevice, L: AccelLink>(spi: &mut S, link: &m
             if serving.take().is_some() {
                 let _ = bus.write(C::STANDBY).await;
             }
-            Timer::after_micros(IDLE_POLL_US).await;
-            continue;
+            return;
         };
         // A status that ends the stream is reported and the task still
         // waits for the next poll time: fw-core has ended the stream by

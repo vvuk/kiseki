@@ -11,7 +11,7 @@
 //! (`docs/resonance-measurement-proposal.md` "As built: slice 5" and
 //! "LIS2DW12").
 
-use kiseki_proto::{AccelConfig, AccelError, AccelKind, AccelRate};
+use kiseki_proto::{AccelConfig, AccelError, AccelKind};
 
 /// Most register writes or read-backs of one step.
 pub const MAX_REGS: usize = 12;
@@ -71,21 +71,8 @@ impl Regs {
 /// (X, Y, Z, each least significant byte first) of every chip built.
 pub const ENTRY_FRAME: usize = 7;
 
-/// Nominal samples between two polls: a quarter of the FIFO, so a poll may
-/// be 24 sample periods late before the FIFO is full
-/// (`docs/resonance-measurement-proposal.md` 3.3).
-pub const POLL_SAMPLES: u32 = 8;
-
-/// The poll period at `rate`, µs: [`POLL_SAMPLES`] nominal sample periods
-/// (5 ms at 1600 Hz), as the simulator's task polls.
-pub const fn poll_us(rate: AccelRate) -> u32 {
-    match rate {
-        AccelRate::Hz800 => POLL_SAMPLES * 1_250,
-        AccelRate::Hz1600 => POLL_SAMPLES * 625,
-        // 312.5 µs a sample: 2 500 µs exactly.
-        AccelRate::Hz3200 => POLL_SAMPLES * 625 / 2,
-    }
-}
+/// The poll timing, shared with the host ([`kiseki_proto::accel_timing`]).
+pub use kiseki_proto::accel_timing::{POLL_SAMPLES, poll_us};
 
 /// The SPI clock to ask for on an STM32 SPI clocked at `kernel_hz`: the
 /// fastest the baud-rate divider makes (the kernel clock / 2, 4, ... 256;

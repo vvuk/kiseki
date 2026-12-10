@@ -381,7 +381,17 @@ impl Inner {
         if let Some(v) = speed {
             t.speed = v;
         }
-        let r = self.measure_bed_run(p, op, &t, nozzle, depth);
+        // An eddy probe point runs inside one eddy hold (K-553).
+        let eddy = p.kind() == ProbeKind::Eddy;
+        let r = if eddy {
+            self.eddy_hold()
+                .and_then(|()| self.measure_bed_run(p, op, &t, nozzle, depth))
+        } else {
+            self.measure_bed_run(p, op, &t, nozzle, depth)
+        };
+        if eddy {
+            self.eddy_release();
+        }
         if let Err(e) = &r
             && !matches!(e, MachineError::Faulted(_) | MachineError::NotHomed { .. })
         {

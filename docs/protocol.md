@@ -257,7 +257,14 @@ config's I2C bus: a board `i2c-bus` number or an SCL/SDA pin pair) ->
 like `kiseki/driver/reg`; `Bus` for a bus the image cannot drive); `kiseki/eddy-probe/stats` (0x32, request the probe index, `Result<EddyProbeStats, EddyProbeError>`: the sampling task's poll duration min/typical/max and longest poll interval since the previous read; each read starts a new window, so one reader at a time; only in images with the eddy probe, an unknown key elsewhere; `docs/eddy-probe.md`); `kiseki/eddy-probe/stream` (0x31) `EddyProbeStream { probe,
 decimate }` -> `Result<(), EddyProbeError>`. Device -> host topic
 `kiseki/eddy-probe/batch` (0x4c, `EddyProbeBatch`, 4 samples, worst 52 B, at most
-one per 15 ms). `EddyProbeConfig.far_status` names the STATUS bits tolerated
+one per 15 ms). On a device whose eddy probe shares its DMA channels with
+the accelerometer (the STM32F103 toolhead with both, K-553), the
+configuration and a stream start (`decimate` > 0) are refused
+`AccelActive` while the accelerometer's job or stream runs, and the eddy
+probe is sampled only while its job runs, its stream is on or an eddy
+trigger is armed; host link loss and the host-loss timer's expiry end
+the eddy stream there (`Capabilities::sensor_dma_shared`;
+`docs/eddy-probe.md` "DMA shared with the accelerometer"). `EddyProbeConfig.far_status` names the STATUS bits tolerated
 as "far" (only ERR_AHE, `EDDY_PROBE_FAR_ALLOWED`); such a conversion arrives as
 `EddyProbeReading::Far(bits)` with no value (eddy-probe.md, "Chip error
 flags"). `TriggerCondition::Probe { probe, above, threshold, count
@@ -270,11 +277,13 @@ Hz800|Hz1600|Hz3200, range: G2..G16 }` -> `Result<AccelChipId { devid },
 AccelError>` (a bus job of board code, as the eddy probe's; refused
 `Streaming` while the stream runs, `Busy` while a job runs, `Faulted` when
 locked out, `BusShare` when the rate needs more than `ACCEL_CAN_SHARE_PCT`
-(50 %) of the device's own CAN bus); `kiseki/accel/stream` (0x3d)
+(50 %) of the device's own CAN bus, `EddyProbeActive` on a device whose
+eddy probe shares the DMA channels and holds them, K-553); `kiseki/accel/stream` (0x3d)
 `AccelStream { accel, on, seconds: u16, stream: u8 }` -> `Result<(), AccelError>`
 (boots off; a second start is `Streaming` and changes nothing; a stop is
 always `Ok`; a start needs a configuration, no latched fault, no trigger
-armed on the device (`TriggerArmed`) and a duration: `seconds` 0 is refused
+armed on the device (`TriggerArmed`), the eddy probe not holding shared
+DMA channels (`EddyProbeActive`) and a duration: `seconds` 0 is refused
 (`NoDuration`), more is clamped to `ACCEL_STREAM_MAX_S` (120 s); the device
 sends nothing of the new stream before its reply; `stream` is the id the
 host chose for the stream, a new one at every start); topic
@@ -487,7 +496,10 @@ assigns a stepper to it. Only motors 0..7 can be unused.
 `Capabilities`: `tick_rate_hz`, `motion_tick_ticks`, `max_segment_order`,
 `motors`, `queue_depth`, `pins`, `pin_schedule_depth`, `sensors`,
 `inputs` (digital trigger inputs), `groups` (stop-group slots),
-`max_message`, `max_steps_per_tick`, `unavailable_motors`. There is no capability tier (dropped, see
+`max_message`, `max_steps_per_tick`, `unavailable_motors`,
+`sensor_dma_shared` (the eddy probe and the accelerometer share their DMA
+channels, K-553: the host then holds the eddy stream on for every eddy
+operation). There is no capability tier (dropped, see
 [decisions.md](decisions.md)); what a device can do is these counts.
 
 ## Motor enable (protocol 7, PROPOSED)

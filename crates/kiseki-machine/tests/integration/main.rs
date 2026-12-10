@@ -53,6 +53,7 @@ mod resonance;
 mod review;
 mod review2;
 mod rt_default;
+mod sensor_dma;
 mod sensorless;
 mod shaping;
 mod shaping_limits;

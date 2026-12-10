@@ -140,6 +140,12 @@ pub struct Capabilities {
     /// disabled and every motor request to it is refused with
     /// `Unavailable`. 0 on most images.
     pub unavailable_motors: u8,
+    /// The eddy probe and the accelerometer share their DMA channels (the
+    /// STM32F103 image with both, K-553): the eddy probe samples only
+    /// while it holds them (its stream on, its configuration job, an armed
+    /// eddy trigger), so the host holds its stream on for every eddy
+    /// operation. `false` on every other image.
+    pub sensor_dma_shared: bool,
 }
 
 /// Response to [`Describe`]: everything the host checks and uses after
@@ -1679,6 +1685,13 @@ pub enum EddyProbeError {
     /// The device tripped its motion-interrupt overrun guard
     /// ([`FaultCode::TickOverrun`]): nothing is configured until reset.
     Faulted,
+    /// The eddy probe shares its bus's DMA channels with the device's
+    /// accelerometer (the Sovol Zero toolhead's STM32F103: I2C2 and SPI2
+    /// both on DMA1 channels 4 and 5), and the accelerometer holds them (a
+    /// configuration or a stream runs): a configuration or a stream start
+    /// is refused until it stops (one sensor at a time, user decision
+    /// 2026-12-09, K-553).
+    AccelActive,
 }
 
 /// Response of [`EddyProbeConfigEp`].
@@ -2043,6 +2056,39 @@ impl AccelKind {
     }
 }
 
+/// Timing of the device's accelerometer task (`kiseki_fw_support::accel_task`),
+/// shared with the host, which waits it out (K-553: the eddy probe hold on a
+/// device whose DMA channels the two sensors share).
+pub mod accel_timing {
+    use super::AccelRate;
+
+    /// Nominal samples between two polls: a quarter of the FIFO, so a poll
+    /// may be 24 sample periods late before the FIFO is full
+    /// (`docs/resonance-measurement-proposal.md` 3.3).
+    pub const POLL_SAMPLES: u32 = 8;
+
+    /// The poll period at `rate`, µs: [`POLL_SAMPLES`] nominal sample
+    /// periods (5 ms at 1600 Hz), as the simulator's task polls.
+    pub const fn poll_us(rate: AccelRate) -> u32 {
+        match rate {
+            AccelRate::Hz800 => POLL_SAMPLES * 1_250,
+            AccelRate::Hz1600 => POLL_SAMPLES * 625,
+            // 312.5 µs a sample: 2 500 µs exactly.
+            AccelRate::Hz3200 => POLL_SAMPLES * 625 / 2,
+        }
+    }
+
+    /// Bound on the time from a stream stop (fw-core ends the stream) to
+    /// the task giving the bus back, µs, on a working bus: the stop is seen
+    /// at the task's next poll time (at most one poll period at the
+    /// slowest rate after the poll in progress), then the standby write.
+    /// The poll in progress and the standby write take well under the
+    /// 2 ms added (each SPI transaction is under 1 ms, a poll reads a few
+    /// entries of 7 bytes at 4 MHz). Checked by the task's tests
+    /// (`shared_dma_the_bus_is_released_within_the_bound_after_a_stop`).
+    pub const RELEASE_LAG_US: u32 = poll_us(AccelRate::Hz800) + 2_000;
+}
+
 /// Output data rate ([`AccelConfig::rate`]): the chip's own oscillator sets
 /// the real rate; the host fits it from the batches' ticks.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
@@ -2166,6 +2212,12 @@ pub enum AccelError {
     /// so it is not started (and arming stops a running one,
     /// [`AccelStatus::TriggerArmed`]).
     TriggerArmed,
+    /// The accelerometer shares its bus's DMA channels with the device's
+    /// eddy probe (the Sovol Zero toolhead's STM32F103), and the eddy probe
+    /// holds them (a configuration, a stream or an armed eddy trigger):
+    /// refused until it stops ([`EddyProbeError::AccelActive`] the other
+    /// way; K-553).
+    EddyProbeActive,
 }
 
 /// Response of [`AccelConfigEp`].
@@ -3400,6 +3452,7 @@ mod tests {
                 max_message: u16::MAX,
                 max_steps_per_tick: u8::MAX,
                 unavailable_motors: u8::MAX,
+                sensor_dma_shared: true,
             },
             uid_hash: u64::MAX,
         };

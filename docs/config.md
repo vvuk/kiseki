@@ -1800,8 +1800,11 @@ the board file's value, then the default.
   option (`i2c-bus`) from the declaration alone: the board bus name,
   or `@<scl>,@<sda>`. No declaration, no option: the image never clocks,
   configures or takes the pins of an I2C bus (there is no default bus).
-  An RP2040 device takes a board bus by `from=` only; an STM32H7 device
-  (bean ksk-19g5) or STM32F103 device none yet. Until 2026-12-08 the option was `eddy-probe`
+  An RP2040 device takes a board bus by `from=` only; an STM32F103
+  device I2C2 only (SCL PB10, SDA PB11; K-553), and never with
+  `internal-pull-ups #true` (refused: the F103 has no pull-up on an I2C
+  pin; the bus needs resistors on the board or the probe); an STM32H7
+  device (bean ksk-19g5) none yet. Until 2026-12-08 the option was `eddy-probe`
   (`KISEKI_EDDY_PROBE`), read from the probe.
 * The device applies both settings at run time when the probe is
   configured (user decision 2026-12-02). The image holds only the pins,

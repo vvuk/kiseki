@@ -2533,9 +2533,12 @@ family is only the bus glue. Handoff: `docs/handoff/ksk-iwoq.md`.
   "STM32G0 only" check is gone (the H7 refusal moved into `accelerometer`).
 * **DMA:** fixed on the F1 (no DMAMUX): SPI2 RX on DMA1 channel 4, TX on
   channel 5 (RM0008 Rev 21, section 13.3.7, Table 78, p. 282), the lines
-  `DMA1_CHANNEL4` and `DMA1_CHANNEL5`. No other F1 user takes them today;
-  I2C2 and USART1 have the same two channels (Table 78), which the F1 I2C
-  bus for the toolhead's eddy probe (ksk-6afm) has to settle.
+  `DMA1_CHANNEL4` and `DMA1_CHANNEL5`. I2C2 and USART1 have the same two
+  channels (Table 78): the toolhead's eddy probe on I2C2 shares them with
+  the accelerometer, one sensor at a time (K-553, user decision
+  2026-12-09; `docs/eddy-probe.md` "DMA shared with the accelerometer"):
+  an accelerometer configuration or stream start while the eddy probe is
+  in use is refused (`AccelError::EddyProbeActive`).
 * **SPI clock:** SPI2 is on APB1 (DS5792 Rev 13, Table 20, p. 56; RM0008
   section 7.3.8 RCC_APB1ENR SPI2EN, p. 116), 36 MHz on the crystal tree
   (its maximum: DS5792 Table 10 "General operating conditions", p. 44,

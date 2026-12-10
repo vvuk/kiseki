@@ -40,6 +40,22 @@ pub trait EddyProbes {
     fn eddy_probe_count(&self) -> u8 {
         0
     }
+    /// The eddy probe's bus and the accelerometer's share their DMA
+    /// channels (the Sovol Zero toolhead's STM32F103: I2C2 and SPI2 on
+    /// DMA1 channels 4 and 5; K-553, user decision 2026-12-09). `true`:
+    /// one sensor at a time (a method, not a constant, so the simulator
+    /// can set it per device). The eddy probe holds the channels while its
+    /// configuration job runs, its stream is on or an eddy trigger is
+    /// armed ([`crate::LinkCtx::eddy_probe_holds_dma`]), and samples only
+    /// then; the accelerometer while its configuration job runs or its
+    /// stream is on. Activating one while the other holds them is refused
+    /// with an error naming the other
+    /// ([`kiseki_proto::EddyProbeError::AccelActive`],
+    /// [`kiseki_proto::AccelError::EddyProbeActive`]). `false` (the
+    /// default): the eddy probe samples whenever it is configured.
+    fn shares_dma_with_accel(&self) -> bool {
+        false
+    }
 }
 
 /// An eddy probe configuration for board code to apply

@@ -22,9 +22,10 @@
 //
 // NOT A PRINTING CONFIG YET:
 //   * Z cannot be homed: the Zero's only Z reference is the eddy probe
-//     (LDC1612) on the toolhead's I2C2, and the F103 image has no I2C
-//     (K-553). The Z axis has no endstop and no homing; no probing, Z tilt
-//     or bed mesh.
+//     (LDC1612) on the toolhead's I2C2. The F103 image reads it since
+//     K-553, but this config has no `eddy-probe` node yet (its reference
+//     clock and the rest are not known: K-608). The Z axis has no endstop
+//     and no homing; no probing, Z tilt or bed mesh.
 //   * The extruder is not driven: its TMC2209 is on a line (PA12) the F103
 //     image does not build yet (K-552), so the toolhead's E motor is left
 //     unused and there is no `e` role and no `extruder`.
@@ -137,8 +138,8 @@ axis "y" {
     }
 }
 // Z: travel up to 155 (stock); 0.5 mm below Z 0 for a negative adjustment.
-// No endstop and no homing until the eddy probe runs on the toolhead
-// (K-553): Z moves are refused until Z is homed.
+// No endstop and no homing until the config has the toolhead's eddy probe
+// (K-608): Z moves are refused until Z is homed.
 axis "z" {
     position-min -0.5
     position-max 155
@@ -227,8 +228,9 @@ resonance-test {
 }
 
 // Not expressible yet:
-//   * the eddy probe (LDC1612 on the toolhead's I2C2; K-553) and with it Z
-//     homing, probing and the bed mesh;
+//   * the eddy probe (LDC1612 on the toolhead's I2C2; the image reads it,
+//     the node needs its facts: K-608) and with it Z homing, probing and
+//     the bed mesh;
 //   * the extruder (K-552);
 //   * the display and knob (EXP1/EXP2), the RGB chains (no H7 neopixel
 //     driver), the filament and door switches, fan tachometers;

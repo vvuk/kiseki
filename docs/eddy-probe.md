@@ -242,7 +242,8 @@ hand-off to fw-core under the device lock); the RP2040 has both in
 poll period, reset delay) and `fw/kiseki-fw-support/src/i2c.rs` (generic
 bus logic: timing constants, bus matching, health, recovery, frames;
 host-tested). Async embassy-stm32 I2C
-(DMA1 CH1/CH2 + the I2C interrupt) at the build's bus clock (400 kHz by
+(STM32G0B1: DMA1 CH1/CH2 + the I2C interrupt; STM32F103: I2C2 with DMA1
+CH4 (TX) and CH5 (RX) and its event and error interrupts, below) at the build's bus clock (400 kHz by
 default, 100 kHz as an option, below) in a thread-mode task, never in
 the motion interrupt. `eddy_probe_count` is 1 when the build has a
 probe bus, 0 otherwise.
@@ -456,6 +457,100 @@ oscilloscope (optional step there).
 SDA, 5 V, GND) but no `i2c-bus`, so default EBB36 images have no probe;
 `i2c-bus "I2C.3,I2C.4"` builds one on I2C2 (AF8) and fits. Probe on
 the toolhead over CAN is bean ksk-b255.
+
+**Sovol Zero toolhead (STM32F103, K-553)**: the LDC1612 on I2C2, SCL
+PB10, SDA PB11, the F103's only pin set for I2C2 (DS5792 Rev 13, Table 5,
+p. 33; RM0008 Rev 21 section 9.3.9, p. 181, remaps I2C1 only). The F103
+builds I2C2 only (`tables::STM32F103_I2C`; `i2c-bus "I2C2"` from the
+board bus, or `@PB10,@PB11`), through embassy-stm32 0.6.0's I2C v1
+driver (`i2c/v1.rs`: the same `OnDrop` that disables the DMA requests
+and interrupts of a transfer dropped mid-flight, as v2's; its async
+transfers wait only on interrupts, with no busy wait and no deadline:
+`Config::timeout` is used by the blocking and slave paths only, so on the
+F103 the task's `with_timeout` per register access is the one bound). Interrupts I2C2_EV and I2C2_ER
+(RM0008 Rev 21, Table 63, p. 206), DMA requests fixed on DMA1 channel 4
+(TX) and 5 (RX) (Table 78, p. 282). The F103's GPIO has no pull-up on a
+pin in open-drain output or alternate-function mode (RM0008 Rev 21,
+Table 20, p. 161): the internal pull-ups are never on there, and the
+config loader refuses `internal-pull-ups` on an F103 device's bus (the
+bus needs resistors on the board or the probe; whether the toolhead has
+them is not known: hardware test 360). Image with the eddy probe alone:
+`fw/test-configs/full/zero-toolhead-eddy.kdl`; with the LIS2DW12 too:
+`fw/test-configs/zero-toolhead-eddy-lis2dw.kdl` (sizes in `fw/README.md`).
+
+### DMA shared with the accelerometer (K-553)
+
+The toolhead's LIS2DW12 on SPI2 has its DMA requests on the same two
+channels (SPI2 RX on channel 4, TX on 5; Table 78), and DMA1 has one
+request per channel at a time. User decision 2026-12-09: both sensors are
+in the toolhead image, **one active at a time**; activating one while
+the other holds the channels is refused with an error naming the other;
+nothing waits, nothing preempts; a sensor gives the channels back when it
+stops. The build accepts both on an F103 only with this sharing
+(`build.rs`: `cfg(shared_sensor_dma)`); G0 images are unchanged (their
+I2C and SPI DMA channels differ).
+
+* **When each holds the channels** (fw-core, `link.rs`,
+  `LinkCtx::eddy_probe_holds_dma`, enabled by
+  `EddyProbes::shares_dma_with_accel`): the eddy probe while its
+  configuration job runs, its stream is on (`kiseki/eddy-probe/stream`
+  with a decimation above 0) or an eddy trigger is armed; the
+  accelerometer while its configuration job runs or its stream is on.
+  Host link loss and the host-loss timer's expiry end the eddy stream on
+  such a device, as they end the accelerometer's (on expiry in
+  `flush_accel_batches`, L's chore slot: until it runs, the stream still
+  holds and the accelerometer is refused), so a stream left on by a host
+  that went silent never holds the channels again once the host is heard.
+* **Refusals** (new wire variants, `SCHEMA_HASH` changed):
+  `kiseki/eddy-probe/cfg` and a stream start (`decimate` > 0) while the
+  accelerometer holds them: `EddyProbeError::AccelActive`;
+  `kiseki/accel/cfg` and an accelerometer stream start while the eddy
+  probe holds them: `AccelError::EddyProbeActive`. A stream stop is never
+  refused. Arming an eddy trigger during an accelerometer stream ends the
+  stream as any arming does (`AccelStatus::TriggerArmed`); the eddy probe
+  has then no fresh sample and the arming is refused as not ready.
+* **The eddy probe samples only while it holds the channels** on such a
+  device. The configuration at bring-up writes the chip and releases them;
+  the chip keeps converting, unread. The LDC1612 task
+  (`ldc1612_task::run`) checks `EddyProbeLink::holds_dma` every loop: not
+  held, it ends the session, drops the driver and gives the channels back
+  (`BusPort::release`); held again, it takes them (`BusPort::claim`,
+  waiting a poll period while the accelerometer task finishes with them)
+  and starts a session with the usual bus clear. The accelerometer task
+  (`accel_task::run_port`) builds its SPI master only while it has work
+  (the start-up standby write, a job, a stream) and gives the channels back
+  once the chip is told to stop measuring. The channels themselves (the
+  peripheral tokens) live in one `kiseki_fw_support::sensor_dma::DmaShare`
+  in `main`, taken and given by a `Claim` in each task; both tasks run in
+  one future, so a `Cell` holds them, no `unsafe`.
+* **The host holds the eddy probe on** (`kiseki-machine`,
+  `Inner::eddy_hold` / `eddy_release`; only when the config puts the eddy
+  probe and an accelerometer on one STM32F103 device): every eddy
+  measurement, every bed-probing point, eddy Z homing and every triggered
+  move with an eddy trigger runs inside a hold. The first hold turns the
+  eddy stream on at a decimation of 65 535 (next to no link traffic) and
+  waits (`hold_settle`) for a fresh sample (an eddy trigger is armed only
+  on one): the accelerometer task's release bound
+  (`kiseki_proto::accel_timing::RELEASE_LAG_US`, 12 ms: one poll period at
+  800 Hz plus 2 ms; the task's test checks it at every rate and point of
+  its poll cycle), for an accelerometer stream stopped just before, plus
+  two conversions plus two eddy poll periods plus 5 ms (12 + 2 x 4 + 2 x 1
+  + 5 = 27 ms at 250 Hz on a 400 kHz bus); nested holds only count;
+  the last release turns the stream off. A measurement inside a hold
+  returns the stream to the hold's decimation, not off. On host loss the
+  device turns the eddy stream off by itself. The host holds when the
+  device says it shares the channels (`Capabilities::sensor_dma_shared` in
+  `kiseki/describe`), not from the config, so an image built with both
+  sensors and a config that names only the eddy probe still homes. Not
+  covered by the wait: an eddy task in its retry pause after an I2C
+  failure (the arming is then refused as not ready, a clean refusal).
+* **What a user sees**: a resonance measurement while the eddy probe is in
+  use, or eddy homing or probing while the accelerometer measures, fails
+  before anything moves with a message naming the busy sensor ("the
+  accelerometer on the same device is in use ... one sensor at a time").
+  On the simulator: `configs/sim/ender3-zero-toolhead.kdl` and
+  `kiseki-machine` test `sensor_dma`. Not run on hardware (hardware tests
+  360 to 362).
 
 **Reference clock**: a board/config fact, so the config **must** say it
 (`reference-clock "external" hz=...` or `reference-clock "internal"`; no

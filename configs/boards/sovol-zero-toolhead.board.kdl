@@ -26,9 +26,10 @@
 //
 // What the firmware does with them today: the F103 image holds the heater
 // and the fans inactive from boot and reads the thermistor and the
-// endstop; it reads the LIS2DW12 on SPI2 when the printer config declares
-// it (ksk-iwoq; not run on hardware); the TMC2209's line (ksk-hyb4) and
-// the I2C2 bus (ksk-6afm) are not built for the F103 yet.
+// endstop; it reads the LIS2DW12 on SPI2 and the LDC1612 on I2C2 when the
+// printer config declares them (ksk-iwoq, K-553; with both, their DMA
+// channels are shared, one sensor at a time; not run on hardware); the
+// TMC2209's line (ksk-hyb4) is not built for the F103 yet.
 
 format-version 1
 
@@ -82,8 +83,12 @@ spi-bus "SPI2" {
 // LDC1612's reference clock are UNVERIFIED (not in the stock setup), so
 // neither `speed-khz` nor `internal-pull-ups` is given and there is no
 // `eddy-probe` node: whether the LDC1612 sits on this board or on a coil
-// board of its own is not known. The F103 firmware has no I2C yet: a
-// printer config that declares this bus is refused (ksk-6afm).
+// board of its own is not known. The F103 image drives the bus when a
+// printer config declares it (K-553): DMA1 channel 4 (TX) and 5 (RX),
+// the LIS2DW12's SPI2 channels too (RM0008 Rev 21, Table 78, p. 282),
+// shared one sensor at a time; no internal pull-ups (the F103 has none on
+// an I2C pin), so the bus relies on resistors on the board or the probe
+// (UNVERIFIED: hardware test 360).
 i2c-bus "I2C2" {
     i2c "I2C2" scl="PB10" sda="PB11"
 }

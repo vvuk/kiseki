@@ -15,11 +15,12 @@
 use crate::board;
 use crate::hal::TickTimer;
 use crate::i2c_bus::Port;
+
 use crate::motion;
 use crate::outbox::ChannelOutbox;
 use crate::sites::Site;
 use defmt::info;
-use kiseki_fw_support::ldc1612_task::{self as task, EddyProbeLink, PollTime};
+use kiseki_fw_support::ldc1612_task::{self as task, BusPort, EddyProbeLink, PollTime};
 use kiseki_proto::{EddyProbeConfig, EddyProbeConfigResult, EddyProbeReading};
 
 /// EddyProbe index this task samples.
@@ -49,6 +50,14 @@ impl EddyProbeLink for Link {
         });
     }
 
+    fn holds_dma(&mut self) -> bool {
+        // Always, unless the image shares the DMA channels with the
+        // accelerometer (K-553).
+        !cfg!(shared_sensor_dma)
+            || motion::with_link_at(Site::EddyProbe, |l| l.ctx.eddy_probe_holds_dma(&l.hal))
+                .unwrap_or(false)
+    }
+
     async fn finish(&mut self, r: EddyProbeConfigResult) {
         // A session end cancelled the job: finishing it is then a no-op.
         let _ = crate::outbox::wait_room(&motion::TX).await;
@@ -60,7 +69,19 @@ impl EddyProbeLink for Link {
 }
 
 /// The sampling task (never returns).
-pub async fn run(mut port: Port) -> ! {
+#[cfg(not(shared_sensor_dma))]
+pub async fn run(port: Port) -> ! {
+    run_on(port).await
+}
+
+/// The sampling task (never returns), its DMA channels shared with the
+/// accelerometer (K-553).
+#[cfg(shared_sensor_dma)]
+pub async fn run(port: Port<'_>) -> ! {
+    run_on(port).await
+}
+
+async fn run_on(mut port: impl BusPort) -> ! {
     let (name, scl_name, sda_name) = board::EDDY_PROBE_BUS;
     info!("ldc1612 bus {} (SCL {}, SDA {})", name, scl_name, sda_name);
     task::run(&mut port, &mut Link, &board::EDDY_PROBE_BUILT).await

@@ -539,6 +539,15 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
     pub fn eddy_probe_config(&self, eddy_probe: u8) -> Option<EddyProbeConfig> {
         self.l.eddy_probe_config(eddy_probe)
     }
+    /// Whether the eddy probe task may hold its bus and sample: always,
+    /// unless the image shares the bus's DMA channels with the
+    /// accelerometer ([`crate::EddyProbes::shares_dma_with_accel`]); then
+    /// only while its configuration job runs, its stream is on or an eddy
+    /// trigger is armed (K-553). The task releases the channels otherwise.
+    pub fn eddy_probe_holds_dma<H: LinkHal>(&self, hal: &H) -> bool {
+        self.l
+            .eddy_probe_holds_dma(hal.shares_dma_with_accel(), &self.p)
+    }
     /// See `eddy_probe_sample`.
     pub fn eddy_probe_sample(
         &mut self,

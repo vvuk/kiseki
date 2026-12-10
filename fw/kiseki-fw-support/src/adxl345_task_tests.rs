@@ -73,6 +73,12 @@ struct Chip {
     violations: Vec<std::string::String>,
     last_pop_end: Option<Instant>,
     log: Vec<Xfer>,
+    /// Shared DMA (K-553, [`SharedPort`]): the eddy probe holds the
+    /// channels; this task holds them; open/release times.
+    other_holds: bool,
+    held: bool,
+    opens: Vec<Instant>,
+    releases: Vec<Instant>,
 }
 
 impl Chip {
@@ -95,14 +101,25 @@ impl Chip {
             violations: Vec::new(),
             last_pop_end: None,
             log: Vec::new(),
+            other_holds: false,
+            held: false,
+            opens: Vec::new(),
+            releases: Vec::new(),
         }
     }
 
     /// A power cycle: every register back to its reset value.
     fn reset(&mut self) {
         let keep = (self.devid, core::mem::take(&mut self.log));
+        let dma = (
+            self.other_holds,
+            self.held,
+            core::mem::take(&mut self.opens),
+            core::mem::take(&mut self.releases),
+        );
         *self = Self::new();
         (self.devid, self.log) = keep;
+        (self.other_holds, self.held, self.opens, self.releases) = dma;
     }
 
     fn period_ns(&self) -> u64 {
@@ -216,6 +233,10 @@ impl SpiDevice for MockSpi {
         // The wire time: 2 µs a byte at 4 MHz.
         Timer::after_micros(2 * buf.len() as u64).await;
         let mut c = self.0.borrow_mut();
+        if c.other_holds {
+            c.violations
+                .push("a transfer while the eddy probe holds the DMA".into());
+        }
         let mosi = buf.to_vec();
         if fault == Some(Fault::Error) {
             c.log.push(Xfer {
@@ -357,7 +378,50 @@ struct Bench {
     task: RefCell<Pin<Box<dyn Future<Output = ()>>>>,
 }
 
+/// The accelerometer's bus with DMA channels shared with the eddy probe
+/// (K-553): opens only while the eddy probe does not hold them.
+struct SharedPort(Shared);
+
+impl crate::accel_task::SpiPort for SharedPort {
+    type Dev<'a> = MockSpi;
+    fn open(&mut self) -> Option<MockSpi> {
+        let mut c = self.0.borrow_mut();
+        if c.other_holds {
+            return None;
+        }
+        if !c.held {
+            c.held = true;
+            c.opens.push(Instant::now());
+        }
+        Some(MockSpi(self.0.clone()))
+    }
+    fn release(&mut self) {
+        let mut c = self.0.borrow_mut();
+        if c.held {
+            c.held = false;
+            c.releases.push(Instant::now());
+        }
+    }
+}
+
 impl Bench {
+    /// The task on a [`SharedPort`].
+    fn shared() -> Self {
+        let chip = Rc::new(RefCell::new(Chip::new()));
+        let core = Rc::new(RefCell::new(Core::default()));
+        let (mut port, mut link) = (SharedPort(chip.clone()), Link(core.clone()));
+        #[allow(unreachable_code)]
+        let task: Pin<Box<dyn Future<Output = ()>>> = Box::pin(async move {
+            crate::accel_task::run_port::<crate::adxl345::Adxl345, _, _>(&mut port, &mut link)
+                .await;
+        });
+        Self {
+            chip,
+            core,
+            task: RefCell::new(task),
+        }
+    }
+
     fn new() -> Self {
         let chip = Rc::new(RefCell::new(Chip::new()));
         let core = Rc::new(RefCell::new(Core::default()));
@@ -921,4 +985,106 @@ fn late_and_bunched_polls_do_not_look_like_a_reset() {
             );
         }
     }
+}
+
+// ------------------------------------------- DMA shared with the eddy probe
+
+#[test]
+fn shared_dma_the_bus_is_held_only_while_there_is_work() {
+    let _g = start();
+    let b = Bench::shared();
+    // The eddy probe holds the channels at boot: the standby write waits.
+    b.chip.borrow_mut().other_holds = true;
+    b.run_plain(5_000);
+    assert!(b.log().is_empty());
+    b.chip.borrow_mut().other_holds = false;
+    b.run_plain(5_000);
+    assert_eq!(b.cmds(0), vec![vec![0x2D, 0x00]], "the standby write");
+    assert_eq!(b.chip.borrow().opens.len(), 1);
+    assert_eq!(b.chip.borrow().releases.len(), 1, "released when idle");
+    assert!(!b.chip.borrow().held);
+    // A job: opened, configured, released.
+    b.core.borrow_mut().job = Some(cfg(AccelRate::Hz1600, AccelRange::G16));
+    b.run_plain(5_000);
+    assert_eq!(b.core.borrow().results.len(), 1);
+    assert_eq!(b.chip.borrow().releases.len(), 2);
+    // A stream: held while it runs, released after the standby write.
+    b.core.borrow_mut().start();
+    b.run_plain(20_000);
+    assert!(b.chip.borrow().held);
+    assert!(!b.core.borrow().pushes.is_empty());
+    b.core.borrow_mut().running = None;
+    b.run_plain(5_000);
+    assert!(!b.chip.borrow().held);
+    assert_eq!(b.chip.borrow().releases.len(), 3);
+    let last = b.log().last().unwrap().clone();
+    assert_eq!(last.mosi, vec![0x2D, 0x00], "standby before the release");
+    assert!(last.end <= *b.chip.borrow().releases.last().unwrap());
+    // Idle: no transfer, nothing held.
+    let n = b.log().len();
+    b.run_plain(20_000);
+    assert_eq!(b.log().len(), n);
+    assert!(b.violations().is_empty(), "{:?}", b.violations());
+}
+
+/// K-553 review 3: the host waits [`kiseki_proto::accel_timing::RELEASE_LAG_US`]
+/// for the channels after an accelerometer stop; the task gives them back
+/// within it at every rate and at every point of the poll cycle.
+#[test]
+fn shared_dma_the_bus_is_released_within_the_bound_after_a_stop() {
+    use kiseki_proto::accel_timing::RELEASE_LAG_US;
+    let _g = start();
+    for rate in [AccelRate::Hz800, AccelRate::Hz1600, AccelRate::Hz3200] {
+        let p = u64::from(chip::poll_us(rate));
+        assert!(p <= u64::from(chip::poll_us(AccelRate::Hz800)), "{rate:?}");
+        let mut worst = 0;
+        for i in 0..8 {
+            let b = Bench::shared();
+            b.core.borrow_mut().job = Some(cfg(rate, AccelRange::G16));
+            b.run_plain(5_000);
+            assert_eq!(b.core.borrow().results.len(), 1);
+            b.core.borrow_mut().start();
+            // Points just before and, the worst case, just after a poll.
+            let at = 10 * p + [78u64, 79, 80, 90, 100, 150, 300, 600][i as usize];
+            let mut stopped = None;
+            b.run(at + 3 * p, |t, b| {
+                if t == at {
+                    b.core.borrow_mut().running = None;
+                    stopped = Some(Instant::now());
+                }
+                true
+            });
+            let stopped = stopped.unwrap();
+            assert!(!b.chip.borrow().held, "{rate:?} {i}");
+            let released = *b.chip.borrow().releases.last().unwrap();
+            let lag = (released - stopped).as_micros();
+            assert!(
+                lag <= u64::from(RELEASE_LAG_US),
+                "{rate:?} {i}: released {lag} us after the stop"
+            );
+            worst = worst.max(lag);
+            assert!(b.violations().is_empty(), "{:?}", b.violations());
+        }
+        // The worst case was reached: a stop just after a poll waits a period.
+        assert!(worst >= p - p / 8, "{rate:?}: largest lag only {worst} us");
+    }
+}
+
+#[test]
+fn shared_dma_a_job_waits_for_the_channels() {
+    let _g = start();
+    let b = Bench::shared();
+    b.run_plain(2_000);
+    b.chip.borrow_mut().other_holds = true;
+    b.core.borrow_mut().job = Some(cfg(AccelRate::Hz1600, AccelRange::G16));
+    b.run_plain(5_000);
+    assert!(b.core.borrow().results.is_empty(), "waits, no transfer");
+    b.chip.borrow_mut().other_holds = false;
+    b.run_plain(5_000);
+    assert_eq!(
+        b.core.borrow().results,
+        vec![Ok(AccelChipId { devid: 0xE5 })]
+    );
+    assert!(!b.chip.borrow().held);
+    assert!(b.violations().is_empty(), "{:?}", b.violations());
 }

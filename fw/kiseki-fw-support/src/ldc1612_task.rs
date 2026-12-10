@@ -48,6 +48,11 @@
 //!   a fatal STATUS error bit pushes `Status`; a conversion after only
 //!   tolerated bits pushes `Far` (`ldc1612::StatusLatch`); a failed
 //!   transfer pushes `Bus` and ends the session;
+//! * with the bus's DMA channels shared with the accelerometer (K-553,
+//!   [`EddyProbeLink::holds_dma`]): sample only while fw-core lets the
+//!   eddy probe hold them; otherwise drop the driver, give the channels
+//!   back ([`BusPort::release`]) and wait; take them again
+//!   ([`BusPort::claim`]) before the next session;
 //! * after a failed session: drop the driver, take the pins as released
 //!   GPIOs with the mode's pull-ups and hold them so through the pause of
 //!   `i2c::RETRY_US` (the lines never float, `ldc` review finding 5),
@@ -124,8 +129,20 @@ pub trait BusPort {
     /// recovery and the mode switch depend on: this constructs a fresh
     /// driver that resets the peripheral (both chip libraries do so in
     /// their constructors), never a handle on a driver kept from an
-    /// earlier session.
-    fn open(&mut self, mode: EddyProbeBusMode) -> Self::Bus<'_>;
+    /// earlier session. `None` only when the port shares its DMA channels
+    /// and does not hold them ([`BusPort::claim`]).
+    fn open(&mut self, mode: EddyProbeBusMode) -> Option<Self::Bus<'_>>;
+    /// Take the bus's DMA channels before a session when the port shares
+    /// them with another sensor task (`crate::sensor_dma`, K-553); `false`
+    /// while the other task holds them (the task waits a poll period and
+    /// asks again). A port with channels of its own: always `true`.
+    fn claim(&mut self) -> bool {
+        true
+    }
+    /// Give the shared DMA channels back (called with no driver alive,
+    /// when fw-core lets the eddy probe hold nothing,
+    /// [`EddyProbeLink::holds_dma`]). Default: nothing to give.
+    fn release(&mut self) {}
 }
 
 /// Timing of a poll that read DATA (ksk-yr89).
@@ -151,6 +168,15 @@ pub trait EddyProbeLink {
     /// Finish the taken job with `r` once the reply has room (a session
     /// end that cancelled the job makes this a no-op).
     async fn finish(&mut self, r: EddyProbeConfigResult);
+    /// Whether the eddy probe may hold its bus and sample now
+    /// (`LinkCtx::eddy_probe_holds_dma`): always, unless the image shares
+    /// the bus's DMA channels with the accelerometer (K-553); then only
+    /// while a configuration job runs, the stream is on or an eddy
+    /// trigger is armed. While `false` the task drops its driver, gives
+    /// the channels back ([`BusPort::release`]) and reads nothing.
+    fn holds_dma(&mut self) -> bool {
+        true
+    }
 }
 
 /// A failed transfer (`nack`: the address or a byte was not
@@ -288,6 +314,10 @@ enum End {
     /// (`None`), asks for another bus mode: the caller rebuilds the driver
     /// at it (no pause, not a failure) and runs the job first.
     Switch(Option<EddyProbeConfig>, EddyProbeBusMode),
+    /// fw-core lets the eddy probe hold nothing
+    /// ([`EddyProbeLink::holds_dma`]): the driver is dropped and the
+    /// shared DMA channels given back.
+    Idle,
 }
 
 /// Runs until a transfer fails or a job asks for another bus mode.
@@ -357,6 +387,9 @@ async fn session<B: I2c, L: EddyProbeLink>(
             next = Instant::now();
             continue;
         }
+        if !link.holds_dma() {
+            return End::Idle;
+        }
         // The configuration in force is always polled at its own mode: the
         // configuration fw-core holds (a task restart, or a future fw-core
         // that keeps the older one after a failed job; as built it clears
@@ -425,6 +458,18 @@ pub async fn run<P: BusPort, L: EddyProbeLink>(port: &mut P, link: &mut L, built
     let mut pause = None;
     let mut pending = None;
     loop {
+        // Shared DMA channels (K-553): none held while fw-core lets the
+        // eddy probe hold nothing; taken before the session, waited for
+        // while the other sensor finishes with them.
+        if !link.holds_dma() {
+            port.release();
+            Timer::after_micros(u64::from(ldc::poll_us(mode.khz))).await;
+            continue;
+        }
+        if !port.claim() {
+            Timer::after_micros(u64::from(ldc::poll_us(mode.khz))).await;
+            continue;
+        }
         let rec = {
             // Released, pulled up as the mode says, through the pause;
             // then the clear (the lines are dropped only right before the
@@ -439,7 +484,10 @@ pub async fn run<P: BusPort, L: EddyProbeLink>(port: &mut P, link: &mut L, built
             log_warn!("ldc1612 bus: {} ({} failures)", &rec, health.failures);
         }
         let end = {
-            let mut b = port.open(mode);
+            let Some(mut b) = port.open(mode) else {
+                Timer::after_micros(u64::from(ldc::poll_us(mode.khz))).await;
+                continue;
+            };
             session(
                 &mut b,
                 link,
@@ -475,6 +523,11 @@ pub async fn run<P: BusPort, L: EddyProbeLink>(port: &mut P, link: &mut L, built
                     );
                 }
                 restore = true;
+            }
+            End::Idle => {
+                // The chip keeps its configuration and converts on; the
+                // next session reads it as it finds it.
+                port.release();
             }
         }
     }

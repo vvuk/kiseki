@@ -1758,7 +1758,13 @@ refused with this name); unset no longer means the board's first `i2c-bus`.
 | `<scl>,<sda>` | header pins (`EXP1.4,EXP1.5`) or `@PB8,@PB9`; must be free and have a hardware I2C function (build error otherwise); `cargo build-fw` writes the MCU pins (`@PB8,@PB9`) of `i2c-bus "x" scl= sda=` |
 
 The RP2040 image (Eddy USB) takes a board bus by name only
-(`i2c-bus "LDC-I2C"`); without it, it has no probe either. STM32H7:
+(`i2c-bus "LDC-I2C"`); without it, it has no probe either. STM32F103
+(Sovol Zero toolhead, K-553): I2C2 only (`i2c-bus "I2C2"` or
+`@PB10,@PB11`), DMA1 CH4 (TX) / CH5 (RX), interrupts I2C2_EV/I2C2_ER, no
+internal pull-ups (the F1's GPIO has none on an I2C pin: the config
+refuses `internal-pull-ups` there); with the LIS2DW12 in the same image the
+two share DMA1 channels 4 and 5, one sensor at a time
+(`docs/eddy-probe.md` "DMA shared with the accelerometer"). STM32H7:
 refused (bean ksk-19g5).
 
 The printer config names the bus too (`i2c-bus "probe" scl=... sda=...` or
@@ -1768,7 +1774,7 @@ a warning in the device log naming the pins it was built for). So the
 config and the build must agree: `configs/printers/ender3-skr-mini-test-fixture.kdl` uses
 `i2c-bus "probe" scl="main:EXP1.4" sda="main:EXP1.5"`, which needs the build line below.
 
-Hardware I2C only (async, DMA1 CH1/CH2, 400 kHz, 1 ms timeout per
+Hardware I2C only (async, DMA1 CH1/CH2 on the G0, CH4/CH5 on the F103, 400 kHz, 1 ms timeout per
 transfer, 9-clock bus recovery after a failure); a bit-banged master is
 bean ksk-7j8t, not needed on these boards.
 
@@ -1950,10 +1956,14 @@ of `main.rs`.
   channel 5 (RM0008 Rev 21, section 13.3.7, Table 78 "Summary of DMA1
   requests for each channel", p. 282), each with its own interrupt line
   (`DMA1_CHANNEL4`, `DMA1_CHANNEL5`, at the HAL level like every line).
-  No other F1 user takes them today (the F1 image has no I2C, no LED
-  chain and no DMA on its link or driver line); the same two channels
-  carry I2C2 and USART1 (Table 78), so the F1 I2C bus (ksk-6afm, the
-  toolhead's eddy probe on I2C2) has to share or do without DMA. SPI1 and
+  The same two channels carry I2C2 (TX 4, RX 5) and USART1 (Table 78):
+  an image with the toolhead's eddy probe on I2C2 too shares them, one
+  sensor at a time (K-553, `cfg(shared_sensor_dma)`; the accelerometer
+  task builds its SPI master only while it has work, from the channels it
+  takes out of the image's `sensor_dma::DmaShare`, and gives them back
+  when idle; refusals both ways: `docs/eddy-probe.md` "DMA shared with
+  the accelerometer"). No other F1 user takes them (no LED chain, no DMA
+  on the link or the driver line). SPI1 and
   SPI3 are refused for the accelerometer on the F1 (their DMA mappings are
   not wired up). SPI2 is clocked from APB1 (DS5792 Rev 13, Table 20,
   p. 56; RM0008 section 7.3.8, SPI2EN, p. 116), 36 MHz on the crystal
@@ -2193,10 +2203,11 @@ cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { unused-moto
   unused-motors "E"; }`: its enable held inactive, PA12 never driven), so
   an F1 image has no motion code yet. No status LED is known (the stock
   setup names none), so the image has none (a `status-pin` would be a
-  guess at a free pin). The I2C2 bus
-  (ksk-6afm) is refused when a config declares it; the LIS2DW12 on SPI2
-  is read (ksk-iwoq, "Accelerometer"); hardware PWM is not built for the
-  F1 yet.
+  guess at a free pin). The I2C2 bus is
+  built when a config declares it (K-553: the LDC1612, no internal
+  pull-ups on the F1, its DMA shared with the LIS2DW12's; "Eddy probe"
+  and `docs/eddy-probe.md`); the LIS2DW12 on SPI2 is read (ksk-iwoq,
+  "Accelerometer"); hardware PWM is not built for the F1 yet.
 * **Part number and size.** An **STM32F103xB**-class part, 128 KiB flash
   and 20 KiB RAM (hwtest 333, K-549, 2026-12-09, read through the
   toolhead's Katapult over CAN: F_SIZE reads 128 KiB, the first block
@@ -2213,7 +2224,12 @@ cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { unused-moto
   by default. 2026-12-09, CAN link only: the build-check image 73 412
   bytes of flash, 12.2 KiB of statics; with the LIS2DW12 on SPI2 85 124
   bytes and 13.1 KiB (logging off), 101 056 bytes and 14.2 KiB with
-  `log #true` (96.8 % of the budget). The medium-density parts have 43
+  `log #true` (96.8 % of the budget). 2026-12-09 (K-553, logging off):
+  the LDC1612 on I2C2 alone 88 520 bytes, 12.9 KiB of statics; with the
+  LIS2DW12 too (`fw/test-configs/zero-toolhead-eddy-lis2dw.kdl`) 101 012
+  bytes (82.2 % of the window, 3 436 bytes left of the budget) and
+  13.7 KiB of statics; the LIS2DW12 image alone measured 85 728 bytes then.
+  Logging on with both sensors is a debug image (budget off). The medium-density parts have 43
   NVIC lines (`chip::NVIC_LINES`), no SPI3
   (`tables::STM32F103_SPI`) and no TIM5 (the entropy note below).
 * **RAM and the Katapult request slot.** Katapult's F103 build is

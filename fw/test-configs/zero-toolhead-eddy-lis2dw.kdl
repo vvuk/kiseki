@@ -1,0 +1,15 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Sovol Zero toolhead (STM32F103, CAN) with both sensors (K-553): the
+// LDC1612 eddy probe on I2C2 and the LIS2DW12 accelerometer on SPI2,
+// sharing DMA1 channels 4 and 5, one sensor at a time.
+test-build board="sovol-zero-toolhead" {
+    clippy
+    tick-code
+}
+firmware { unused-motors "E"; }
+i2c-bus "probe" from="main:I2C2"
+spi-bus "s" from="main:SPI2"
+accelerometer "a" from="main:LIS2DW" bus="s"

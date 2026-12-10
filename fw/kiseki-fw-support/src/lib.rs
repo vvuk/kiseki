@@ -106,6 +106,7 @@ pub mod neopixel;
 pub mod otg_in_abort;
 pub mod pwm;
 pub mod rcc_reset;
+pub mod sensor_dma;
 #[cfg(any(feature = "ldc1612-task", test))]
 pub mod soft_spi;
 pub mod spsc;

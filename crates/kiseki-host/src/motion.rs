@@ -617,6 +617,7 @@ mod tests {
             max_message: 255,
             max_steps_per_tick: 8,
             unavailable_motors: 0,
+            sensor_dma_shared: false,
         };
         let clock = crate::clock::ClockModel::new(1, &kiseki_time::Clock::real());
         let mut st = Streamer::new(0, &caps, &clock, 0, 0, 0);
@@ -761,6 +762,7 @@ mod tests {
                     max_message: 255,
                     max_steps_per_tick: 8,
                     unavailable_motors: 0,
+                    sensor_dma_shared: false,
                 },
                 uid_hash: 0,
             };

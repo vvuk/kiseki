@@ -276,6 +276,25 @@ pub fn accel_error_text(e: AccelError) -> String {
         AccelError::TriggerArmed => {
             "a trigger is armed on the device (homing or probing): no stream until it ends".into()
         }
+        AccelError::EddyProbeActive => {
+            "the eddy probe on the same device is in use (its stream, a probing move or its \
+             configuration): it shares the accelerometer's DMA channels, one sensor at a time; \
+             try again when probing has finished"
+                .into()
+        }
+    }
+}
+
+/// A user-facing reason for an eddy probe refusal that names the other
+/// sensor ([`EddyProbeError::AccelActive`]); `None` for the others.
+pub fn eddy_probe_busy_text(e: EddyProbeError) -> Option<&'static str> {
+    match e {
+        EddyProbeError::AccelActive => Some(
+            "the accelerometer on the same device is in use (a measurement or its configuration): \
+             it shares the eddy probe's DMA channels, one sensor at a time; try again when the \
+             measurement has finished",
+        ),
+        _ => None,
     }
 }
 
@@ -817,7 +836,7 @@ where
                          which takes the bus pins from the config; the clock and pull-ups are set at run time; \
                          the device log names the pins it was built for)"
                             .to_string(),
-                    e => format!("{e:?}"),
+                    e => eddy_probe_busy_text(e).map_or_else(|| format!("{e:?}"), str::to_string),
                 }
             ))
         })
@@ -829,7 +848,12 @@ where
             eddy_probe,
             decimate,
         })?
-        .map_err(|e| HostError::Invalid(format!("eddy probe {eddy_probe}: stream refused: {e:?}")))
+        .map_err(|e| {
+            HostError::Invalid(format!(
+                "eddy probe {eddy_probe}: stream refused: {}",
+                eddy_probe_busy_text(e).map_or_else(|| format!("{e:?}"), str::to_string)
+            ))
+        })
     }
 
     /// The eddy-probe task's poll timing since the previous call (each call

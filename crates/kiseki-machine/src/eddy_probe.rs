@@ -311,7 +311,19 @@ pub(crate) struct EddyProbeRt {
     pub problem: Option<String>,
     /// A calibration session is open.
     pub session: Option<Session>,
+    /// The device shares the eddy probe bus's DMA channels with its
+    /// accelerometer (the STM32F103 toolhead with both, K-553): the
+    /// eddy probe samples only while its stream is on or an eddy trigger
+    /// is armed, so every eddy operation holds the stream on
+    /// ([`Inner::eddy_hold`]).
+    pub shares_dma: bool,
+    /// Nested holds open ([`Inner::eddy_hold`]).
+    pub held: u32,
 }
+
+/// The stream decimation of a hold ([`Inner::eddy_hold`]): every 65 535th
+/// sample, so a hold costs the link next to nothing.
+const HOLD_DECIMATE: u16 = u16::MAX;
 
 /// A calibration session.
 #[derive(Debug, Clone, Copy)]
@@ -554,14 +566,32 @@ impl EddyProbeRt {
                 ))
             }
         };
+        // The STM32F103 image with the accelerometer too shares their DMA
+        // channels (K-553): the device says so, whatever the config.
+        let shares_dma = d.info.caps.sensor_dma_shared;
         Some(EddyProbeRt {
             map: p.calibration.clone(),
             cfg: p,
             ready,
             problem,
             session: None,
+            shares_dma,
+            held: 0,
         })
     }
+}
+
+/// The wait after a hold turns the eddy stream on, before an eddy trigger
+/// may be armed: an accelerometer stream stopped just before gives the
+/// shared channels back within
+/// [`kiseki_proto::accel_timing::RELEASE_LAG_US`] (the device task's own
+/// bound, tested there); then the eddy task notices the hold within a
+/// poll, opens the bus and reads the conversion the chip kept making: two
+/// polls and two conversions, with 5 ms of slack.
+pub(crate) fn hold_settle(p: &kiseki_config::eddy_probe::EddyProbeConfig) -> Duration {
+    Duration::from_micros(u64::from(kiseki_proto::accel_timing::RELEASE_LAG_US))
+        + Duration::from_secs_f64(2.0 * p.conversion_s() + 2.0 * p.poll_s())
+        + Duration::from_millis(5)
 }
 
 impl Inner {
@@ -580,6 +610,72 @@ impl Inner {
             )));
         }
         Ok(p)
+    }
+
+    /// Hold the eddy probe sampling on a device that shares its DMA
+    /// channels with the accelerometer (K-553, user decision 2026-12-09:
+    /// one sensor at a time): the first hold turns the eddy stream on
+    /// ([`HOLD_DECIMATE`]) and waits until the device has a fresh sample
+    /// (an eddy trigger is armed only on one); nested holds only count.
+    /// Every hold is paired with [`Inner::eddy_release`]. A no-op on every
+    /// other device (the eddy probe samples whenever it is configured).
+    /// The device refuses the stream while its accelerometer measures:
+    /// the error names it.
+    pub(crate) fn eddy_hold(&mut self) -> Result<(), MachineError> {
+        let Some(p) = self.eddy_probe.as_mut() else {
+            return Ok(());
+        };
+        if !p.shares_dma {
+            return Ok(());
+        }
+        p.held += 1;
+        if p.held > 1 {
+            return Ok(());
+        }
+        let d = p.cfg.device;
+        let settle = hold_settle(&p.cfg);
+        let on = self.devs[d].client.eddy_probe_stream(0, HOLD_DECIMATE);
+        if let Err(e) = on {
+            if let Some(p) = self.eddy_probe.as_mut() {
+                p.held = 0;
+            }
+            return Err(MachineError::Device {
+                device: self.dname(d),
+                source: e,
+            });
+        }
+        if let Err(e) = self.wait_serviced(settle) {
+            self.eddy_release();
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// End a hold ([`Inner::eddy_hold`]): the last one turns the stream
+    /// off, which lets the device's accelerometer run. A device that does
+    /// not answer keeps the stream until the host is lost (the device
+    /// then ends it itself).
+    pub(crate) fn eddy_release(&mut self) {
+        let Some(p) = self.eddy_probe.as_mut() else {
+            return;
+        };
+        if !p.shares_dma || p.held == 0 {
+            return;
+        }
+        p.held -= 1;
+        if p.held == 0 {
+            let d = p.cfg.device;
+            let _ = self.devs[d].client.eddy_probe_stream(0, 0);
+        }
+    }
+
+    /// The eddy stream's decimation between measurements: a hold's while
+    /// one is open, else off.
+    fn eddy_stream_idle(&self) -> u16 {
+        match &self.eddy_probe {
+            Some(p) if p.shares_dma && p.held > 0 => HOLD_DECIMATE,
+            _ => 0,
+        }
     }
 
     /// Wait `d` with the machine serviced (host-loss timers, thermal).
@@ -601,6 +697,18 @@ impl Inner {
     /// A stationary reading over `dwell`: samples whose whole conversion
     /// lies after the call are averaged.
     pub(crate) fn eddy_probe_measure(
+        &mut self,
+        dwell: Duration,
+    ) -> Result<EddyProbeMeasurement, MachineError> {
+        // Not ready: refused before anything goes to the device.
+        self.eddy_probe_ready()?;
+        self.eddy_hold()?;
+        let r = self.eddy_probe_measure_held(dwell);
+        self.eddy_release();
+        r
+    }
+
+    fn eddy_probe_measure_held(
         &mut self,
         dwell: Duration,
     ) -> Result<EddyProbeMeasurement, MachineError> {
@@ -654,7 +762,8 @@ impl Inner {
             }
             clk.sleep(Duration::from_millis(2));
         };
-        let off = self.devs[d].client.eddy_probe_stream(0, 0);
+        let idle = self.eddy_stream_idle();
+        let off = self.devs[d].client.eddy_probe_stream(0, idle);
         r?;
         off.map_err(dev_err)?;
         let good: Vec<f64> = readings
@@ -1134,6 +1243,16 @@ impl Inner {
         &mut self,
         moved: &mut bool,
     ) -> Result<HomingReport, MachineError> {
+        // One hold over the whole homing (its readings and triggered
+        // moves), K-553.
+        self.eddy_probe_ready()?;
+        self.eddy_hold()?;
+        let r = self.home_eddy_probe_held(moved);
+        self.eddy_release();
+        r
+    }
+
+    fn home_eddy_probe_held(&mut self, moved: &mut bool) -> Result<HomingReport, MachineError> {
         let axis = Axis::Z;
         let ac = self.cfg.axis(axis).clone();
         let Some(h) = ac.homing.clone() else {
@@ -1683,6 +1802,35 @@ fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    /// K-553 review 3: the hold's settle wait covers the accelerometer
+    /// task's release lag on top of the eddy probe's own start (the device
+    /// side of the bound is tested in `kiseki-fw-support`).
+    #[test]
+    fn the_hold_settle_wait_covers_the_accelerometer_release() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let o = kiseki_config::LoadOptions {
+            board_dirs: vec![root.join("configs/boards"), root.join("configs/sim")],
+            include_dirs: Vec::new(),
+        };
+        let cfg = kiseki_config::PrinterConfig::load(
+            root.join("configs/sim/ender3-zero-toolhead.kdl"),
+            &o,
+        )
+        .unwrap();
+        let p = cfg.eddy_probe.as_ref().unwrap();
+        let own = Duration::from_secs_f64(2.0 * p.conversion_s() + 2.0 * p.poll_s());
+        let lag = Duration::from_micros(u64::from(kiseki_proto::accel_timing::RELEASE_LAG_US));
+        let s = hold_settle(p);
+        assert!(s >= lag + own + Duration::from_millis(5), "{s:?}");
+        assert!(
+            lag >= Duration::from_micros(u64::from(kiseki_proto::accel_timing::poll_us(
+                kiseki_proto::AccelRate::Hz800
+            )))
+        );
+        // About 32 ms at the fixture's 250 Hz on a 400 kHz bus.
+        assert!(s < Duration::from_millis(50), "{s:?}");
+    }
 
     #[test]
     fn sweep_goes_up_once_then_only_down_to_exactly_zero() {

@@ -927,19 +927,34 @@ fn main() {
             .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
         }
     }
-    if i2c_spec.as_deref().is_some_and(|v| v.trim() != "off") && family != Family::G0 {
+    if i2c_spec.as_deref().is_some_and(|v| v.trim() != "off") && family == Family::H7 {
         fail(format!(
-            "`i2c-bus`: the I2C bus (the eddy probe's) is built for the STM32G0 only so far (I2C/DMA on {}: bean ksk-19g5)",
+            "`i2c-bus`: the I2C bus (the eddy probe's) is built for the STM32G0 and the STM32F103 only so far (I2C/DMA on {}: bean ksk-19g5)",
             mcu.chip
         ));
     }
     let eddy_probe = match family {
-        Family::G0 => {
-            kiseki_fw_support::tables::eddy_probe_bus(&device, i2c_spec.as_deref(), &mut res)
-                .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)))
-        }
-        Family::H7 | Family::F1 => None,
+        Family::G0 | Family::F1 => kiseki_fw_support::tables::eddy_probe_bus(
+            &device,
+            i2c_spec.as_deref(),
+            &mut res,
+            family,
+        )
+        .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id))),
+        Family::H7 => None,
     };
+    // The F103's eddy-probe I2C2 has its DMA requests on DMA1 channels 4
+    // and 5, the accelerometer's SPI2's too (RM0008 Rev 21, Table 78,
+    // p. 282): with both in the image the two tasks share the channels,
+    // one sensor at a time (K-553, user decision 2026-12-09;
+    // `kiseki_fw_support::sensor_dma`, fw-core's
+    // `EddyProbes::shares_dma_with_accel`).
+    let shared_sensor_dma =
+        family == Family::F1 && eddy_probe.is_some() && accel_resource.is_some();
+    println!("cargo::rustc-check-cfg=cfg(shared_sensor_dma)");
+    if shared_sensor_dma {
+        println!("cargo::rustc-cfg=shared_sensor_dma");
+    }
     // Accelerometer (`accelerometer` on the bus `spi-bus` names;
     // docs/resonance-measurement-proposal.md "As built: slice 5"): the
     // accelerometer task (the board resource's chip) and its SPI bus, only
@@ -964,7 +979,10 @@ fn main() {
             }
         }
         println!("cargo::rustc-cfg=accelerometer");
-        rs.push_str(&kiseki_fw_support::tables::accelerometer_render(&a));
+        rs.push_str(&kiseki_fw_support::tables::accelerometer_render(
+            &a,
+            shared_sensor_dma,
+        ));
     }
     // A logging image on a board that logs only when asked (`log "on"`
     // on 128 KiB or less) is a debug image: only the FLASH region limits it.
@@ -981,12 +999,41 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(eddy_probe_bus)");
     match &eddy_probe {
         Some(pb) => {
-            let irq = kiseki_fw_support::tables::stm32g0_i2c_irq(&pb.periph).unwrap_or_else(|| {
+            let bus_err = || -> ! {
                 fail(format!(
-                    "board {}: eddy probe bus on {}: not an I2C this build supports",
+                    "board {}: eddy probe bus on {}: not an I2C this build supports (STM32G0B1: I2C1..3; STM32F103: I2C2)",
                     board.id, pb.periph
                 ))
-            });
+            };
+            // (interrupt bindings without the DMA's, TX DMA, RX DMA, the
+            // DMA interrupt bindings).
+            let (i2c_irqs, tx, rx, dma_irqs) = match family {
+                Family::G0 => {
+                    let irq = kiseki_fw_support::tables::stm32g0_i2c_irq(&pb.periph)
+                        .unwrap_or_else(|| bus_err());
+                    (
+                        format!(
+                            "{irq} => embassy_stm32::i2c::EventInterruptHandler<EddyProbeI2c>, embassy_stm32::i2c::ErrorInterruptHandler<EddyProbeI2c>;"
+                        ),
+                        "DMA1_CH1",
+                        "DMA1_CH2",
+                        "DMA1_CHANNEL1 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH1>; DMA1_CHANNEL2_3 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH2>;",
+                    )
+                }
+                Family::F1 => {
+                    let (ev, er, tx, rx) = kiseki_fw_support::tables::stm32f1_i2c_parts(&pb.periph)
+                        .unwrap_or_else(|| bus_err());
+                    (
+                        format!(
+                            "{ev} => embassy_stm32::i2c::EventInterruptHandler<EddyProbeI2c>; {er} => embassy_stm32::i2c::ErrorInterruptHandler<EddyProbeI2c>;"
+                        ),
+                        tx,
+                        rx,
+                        "DMA1_CHANNEL4 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH4>; DMA1_CHANNEL5 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH5>;",
+                    )
+                }
+                Family::H7 => bus_err(),
+            };
             let built = pb.built().unwrap_or_else(|| {
                 fail(format!(
                     "board {}: eddy probe bus pins {}/{}: not an STM32 port pin",
@@ -1001,9 +1048,9 @@ fn main() {
                  pub type EddyProbeI2c = embassy_stm32::peripherals::{periph};\n\
                  pub type EddyProbeScl = embassy_stm32::peripherals::{scl};\n\
                  pub type EddyProbeSda = embassy_stm32::peripherals::{sda};\n\
-                 /// Takes (I2C, SCL, SDA, TX DMA, RX DMA) for the eddy probe as its bus port.\n\
-                 macro_rules! eddy_probe_parts {{ ($p:ident) => {{ crate::i2c_bus::Port {{ i2c: $p.{periph}, scl: $p.{scl}, sda: $p.{sda}, tx: $p.DMA1_CH1, rx: $p.DMA1_CH2 }} }}; }}\npub(crate) use eddy_probe_parts;\n\
-                 embassy_stm32::bind_interrupts!(pub struct EddyProbeIrqs {{ {irq} => embassy_stm32::i2c::EventInterruptHandler<EddyProbeI2c>, embassy_stm32::i2c::ErrorInterruptHandler<EddyProbeI2c>; DMA1_CHANNEL1 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH1>; DMA1_CHANNEL2_3 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH2>; }});",
+                 /// The eddy probe I2C's DMA channels (TX, RX).\n\
+                 #[allow(dead_code)] pub type EddyProbeTxDma = embassy_stm32::peripherals::{tx};\n\
+                 #[allow(dead_code)] pub type EddyProbeRxDma = embassy_stm32::peripherals::{rx};",
                 src = pb.source,
                 bi = match built.board_index {
                     Some(i) => format!("Some({i})"),
@@ -1015,6 +1062,33 @@ fn main() {
                 scl = pb.scl,
                 sda = pb.sda,
             );
+            if shared_sensor_dma {
+                let _ = writeln!(
+                    rs,
+                    "/// DMA1 channels 4 and 5, shared by the eddy probe's I2C and the accelerometer's SPI (K-553).\n\
+                     pub type SensorDma = (embassy_stm32::Peri<'static, embassy_stm32::peripherals::DMA1_CH4>, embassy_stm32::Peri<'static, embassy_stm32::peripherals::DMA1_CH5>);\n\
+                     /// Takes the shared channels into their `DmaShare`.\n\
+                     macro_rules! sensor_dma {{ ($p:ident) => {{ kiseki_fw_support::sensor_dma::DmaShare::<crate::board::SensorDma>::new(($p.DMA1_CH4, $p.DMA1_CH5)) }}; }}\npub(crate) use sensor_dma;\n\
+                     /// Takes (I2C, SCL, SDA) for the eddy probe as its bus port, its DMA channels from `$dma` (a `DmaShare`).\n\
+                     macro_rules! eddy_probe_parts {{ ($p:ident, $dma:expr) => {{ crate::i2c_bus::Port {{ i2c: $p.{periph}, scl: $p.{scl}, sda: $p.{sda}, dma: kiseki_fw_support::sensor_dma::Claim::new($dma, kiseki_fw_support::sensor_dma::Sensor::EddyProbe) }} }}; }}\npub(crate) use eddy_probe_parts;\n\
+                     embassy_stm32::bind_interrupts!(pub struct SensorIrqs {{ {i2c_irqs} {dma_irqs} }});\n\
+                     pub use SensorIrqs as EddyProbeIrqs;\n\
+                     pub use SensorIrqs as AccelIrqs;",
+                    periph = pb.periph,
+                    scl = pb.scl,
+                    sda = pb.sda,
+                );
+            } else {
+                let _ = writeln!(
+                    rs,
+                    "/// Takes (I2C, SCL, SDA, TX DMA, RX DMA) for the eddy probe as its bus port.\n\
+                     macro_rules! eddy_probe_parts {{ ($p:ident) => {{ crate::i2c_bus::Port {{ i2c: $p.{periph}, scl: $p.{scl}, sda: $p.{sda}, tx: $p.{tx}, rx: $p.{rx} }} }}; }}\npub(crate) use eddy_probe_parts;\n\
+                     embassy_stm32::bind_interrupts!(pub struct EddyProbeIrqs {{ {i2c_irqs} {dma_irqs} }});",
+                    periph = pb.periph,
+                    scl = pb.scl,
+                    sda = pb.sda,
+                );
+            }
         }
         None => {
             let _ = writeln!(
