@@ -139,6 +139,11 @@ thermistor "TH" pin="PA5" pullup-ohm=11500
 
 // ---------------------------------------------------------------- Digital inputs
 
-// The X endstop switch on PA10 (stock setup, read with the MCU pull-up).
-// No external pull is known: external-pull="none" UNVERIFIED.
+// The X endstop on PA10 (stock setup, read with the MCU pull-up). Hardware
+// test 345 (2026-12-09): the line is driven both ways, low with the carriage
+// away and high with it pressed against the endstop, with the MCU pull up,
+// down or off alike: an active output (or a divider far stronger than the
+// MCU's pull), not a bare switch on a pull. Triggered = high. No resistor
+// alone sets the level, so external-pull="none"; the MCU pull does not
+// matter and stays as stock.
 input "X-STOP" pin="PA10" external-pull="none" pull="up"
