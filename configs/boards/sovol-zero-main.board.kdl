@@ -114,8 +114,9 @@ stepper "Z" connector="Z-axis motor" {
 // ---------------------------------------------------------------- Power outputs
 
 // "Hot bed control line" [PIN]: a 1-pin signal PD12 to the bed's own switch. High = on
-// [STOCK, not inverted]. UNVERIFIED: what an undriven PD12 does (as during Katapult's wait
-// and across a reset, when nothing drives it; hardware test 324 watches it).
+// [STOCK, not inverted]. An undriven PD12 leaves the bed off: hardware test 324
+// (2026-12-09) watched the bed stay cold for a few minutes in Katapult's wait and
+// across the reset into the image (watched, not measured on the pin).
 heater "BED" pin="PD12" active-low=#false connector="Hot bed control line"
 
 // 4-pin fan connectors (PWM, FG tachometer, 24V, GND) [PIN]. High = on [STOCK, not
@@ -154,7 +155,9 @@ input "LIMIT_Y" pin="PD1" external-pull="none" pull="up"      // [PIN] "y-axis l
 
 // "LED1" [PIN: PD13], the 2-pin light connector by the network port; [STOCK] switches it on
 // as a plain output. It is the only light the MCU drives, so it is this board's status LED
-// (the firmware's; a printer config cannot also use it). High = on [STOCK].
+// (the firmware's; a printer config cannot also use it). High = on [STOCK]; confirmed by
+// hardware test 324, which saw the "2 flashes" pattern on it. On the Zero this connector
+// feeds the chamber light: K-595 makes normal operation keep the light on.
 led "LED1" pin="PD13"
 
 // Camera light "K_LED_CAMERA-: PE2" on the camera connector [PIN]: PE2 on the light's
