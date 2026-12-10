@@ -79,7 +79,12 @@ pub fn config_without_neopixels(test: &str, name: &str) -> PrinterConfig {
 
 /// A config from text, written next to the example printers' boards.
 pub fn config_text(test: &str, text: &str) -> PrinterConfig {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("machine-{test}"));
+    // Unique per call: tests reuse names and nextest runs them in parallel
+    // processes, so a shared file could be read while another rewrites it.
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("machine-{test}-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let f = dir.join("printer.kdl");
     std::fs::write(&f, text).unwrap();
