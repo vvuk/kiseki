@@ -62,6 +62,11 @@ pub struct Plan {
     pub no_status_led: bool,
     /// A test config: its checks and the equivalent command (`--print`).
     pub test: Option<TestInfo>,
+    /// The image has its stack below the statics (K-618, the STM32F103:
+    /// `kiseki_fw_support::chip::stack_below_statics`): after the link the
+    /// build runs `fw/check-stack-frames.sh` on it and fails when a frame
+    /// could jump the reserved range below the SRAM (`run.rs`).
+    pub frame_check: bool,
 }
 
 /// What `--print` says of a test config (`docs/fw-test-configs-proposal.md`
@@ -278,6 +283,9 @@ pub fn into_prebuilt(mut p: Plan, elf: PathBuf) -> Plan {
     p.elf = elf;
     p.uf2 = None;
     p.prebuilt = true;
+    // Nothing is built, so nothing runs the frame check: an image of that
+    // layout is checked when `cargo build-fw` builds it.
+    p.frame_check = false;
     p
 }
 
@@ -548,6 +556,7 @@ pub fn assemble(
         config: None,
         prebuilt: false,
         test: None,
+        frame_check: kiseki_fw_support::chip::stack_below_statics(&device.mcu.chip),
     })
 }
 
@@ -582,6 +591,11 @@ impl Plan {
         ));
         if self.no_status_led {
             s.push_str("status LED: none (the board has no `led` and no status-pin)\n");
+        }
+        if self.frame_check {
+            s.push_str(
+                "checks:   stack frames after the link (fw/check-stack-frames.sh: the stack is below the statics; needs the Rust toolchain's llvm-tools)\n",
+            );
         }
         if let Some(t) = &self.test {
             s.push_str(&format!("test:     {}\n", t.checks()));

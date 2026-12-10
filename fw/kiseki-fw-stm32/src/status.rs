@@ -210,7 +210,7 @@ pub async fn run(watchdog: bool, mut nvic: Option<cortex_m::peripheral::NVIC>) -
     // second, independent of the LED's frames.
     let mut period: u32 = 0;
     let mut seconds: u32 = 0;
-    #[cfg(feature = "watchdog-test")]
+    #[cfg(any(feature = "watchdog-test", feature = "stack-overflow-test"))]
     let mut test_ms: u64 = 0;
     loop {
         let now = MOTION_TICKS.load(Ordering::Relaxed);
@@ -296,6 +296,41 @@ pub async fn run(watchdog: bool, mut nvic: Option<cortex_m::peripheral::NVIC>) -
             if test_ms >= 10_000 {
                 defmt::warn!("watchdog-test: hanging the executor (SysTick keeps running)");
                 watchdog_test_hang();
+            }
+        }
+
+        #[cfg(all(
+            feature = "stack-overflow-test",
+            not(feature = "stack-overflow-large-test")
+        ))]
+        {
+            test_ms = test_ms.saturating_add(PERIOD_MS);
+            if test_ms >= 10_000 {
+                defmt::warn!(
+                    "stack-overflow-test: recursing in thread mode until the stack overflows"
+                );
+                let n = stack_overflow_test(0);
+                defmt::error!("stack-overflow-test: returned ({=u32})", n);
+            }
+        }
+
+        #[cfg(feature = "stack-overflow-large-test")]
+        {
+            test_ms = test_ms.saturating_add(PERIOD_MS);
+            if test_ms >= 10_000 {
+                defmt::warn!(
+                    "stack-overflow-large-test: descending to the bottom of the stack, then one {=u32}-byte frame",
+                    LARGE_TEST_WORDS as u32 * 4
+                );
+                let (frame, written) =
+                    cortex_m::interrupt::free(|_| stack_overflow_test_descend(0));
+                // Reached only when no write below the SRAM faulted.
+                defmt::error!(
+                    "stack-overflow-large-test: returned: frame at {=u32:#010x}, {=u32} of {=u32} words written (each the frame's address), no fault",
+                    frame,
+                    written,
+                    LARGE_TEST_WORDS as u32
+                );
             }
         }
 
@@ -460,3 +495,105 @@ fn watchdog_test_hang() -> ! {
         cortex_m::asm::nop();
     }
 }
+
+/// `stack-overflow-test` feature: recurse with 256 bytes a frame until the
+/// stack runs off the bottom of the SRAM (K-618). Only where the stack is
+/// below the statics: elsewhere it would write over them.
+#[cfg(all(
+    feature = "stack-overflow-test",
+    not(feature = "stack-overflow-large-test")
+))]
+#[inline(never)]
+#[allow(unconditional_recursion)]
+fn stack_overflow_test(depth: u32) -> u32 {
+    let frame = core::hint::black_box([depth; 64]);
+    stack_overflow_test(depth.wrapping_add(1)).wrapping_add(frame[(depth % 64) as usize])
+}
+
+/// `stack-overflow-large-test`: words in [`stack_overflow_test_large`]'s
+/// frame (3 KiB, more than the 2032 reserved bytes below the SRAM).
+#[cfg(feature = "stack-overflow-large-test")]
+const LARGE_TEST_WORDS: usize = 768;
+
+/// `stack-overflow-large-test`: the address of the large frame's lowest
+/// word, set before the fill (read by the probe after a fault: symbol
+/// `kiseki_fw_stm32::status::LARGE_TEST_FRAME`). `#[used]`: nothing in
+/// the firmware reads it, and its stores must stay.
+#[cfg(feature = "stack-overflow-large-test")]
+#[used]
+static LARGE_TEST_FRAME: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// `stack-overflow-large-test`: how many words of the large frame the fill
+/// has stored, counted after each store (`Release`: the word's store comes
+/// first). After a fault the store that faulted is the word at index
+/// `LARGE_TEST_WRITTEN` (address `LARGE_TEST_FRAME + 4 * WRITTEN`), or a
+/// word or two later if the bus fault was imprecise (BFAR, when valid,
+/// gives it exactly).
+#[cfg(feature = "stack-overflow-large-test")]
+#[used]
+static LARGE_TEST_WRITTEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// `stack-overflow-large-test` feature (hwtest 363 step 6, K-618): with
+/// interrupts off (no interrupt frame may cross first), recurse with small
+/// frames, each written, until SP measured in this function is at most
+/// 512 bytes above the start of the SRAM (`_stack_end`, 0x2000_0000 on the
+/// F103: `build.rs` asserts the stack starts the RAM), then enter one frame
+/// of 3 KiB whose bottom lies in the system memory (0x1FFF_F000..
+/// 0x1FFF_F7FF), below the option bytes and the reserved 2032 bytes.
+/// Where the large frame lies exactly (below the last level's frame, or in
+/// its place if the compiler makes the call a tail call) is in
+/// `LARGE_TEST_FRAME`, not derived from the SP measured here. In the image
+/// built 2026-12-10 the call is a `bl`, each level takes 88 bytes, so the
+/// last level's SP is in 0x2000_01AC..0x2000_0200 and the frame's lowest
+/// word in 0x1FFF_F5A0..0x1FFF_F5F4. What the hardware test records:
+/// whether a write of that frame faults and which (the two statics), or the
+/// function returns (every write below the SRAM ignored). Returns the
+/// frame's address and the words written.
+#[cfg(feature = "stack-overflow-large-test")]
+#[inline(never)]
+fn stack_overflow_test_descend(depth: u32) -> (u32, u32) {
+    const SRAM_START: u32 = 0x2000_0000;
+    let sp = cortex_m::register::msp::read();
+    if sp > SRAM_START + 512 {
+        let pad = core::hint::black_box([depth; 8]);
+        let (a, b) = stack_overflow_test_descend(depth.wrapping_add(1));
+        // Used after the call (equal to `depth`, unknown to the compiler):
+        // the recursion is not a tail call, every frame stays.
+        return (a, b ^ pad[(depth % 8) as usize] ^ depth);
+    }
+    stack_overflow_test_large()
+}
+
+/// The 3 KiB frame of `stack-overflow-large-test`: uninitialised (no write
+/// before the fill), its address stored in `LARGE_TEST_FRAME`, then filled
+/// with that address from its lowest word up, `LARGE_TEST_WRITTEN` counted
+/// after each word (checked in the image: the static's store, then an
+/// ascending loop of a word store and the count's store). Exempt from
+/// `fw/check-stack-frames.sh` by name: it exists only in that
+/// hardware-test image.
+#[cfg(feature = "stack-overflow-large-test")]
+#[inline(never)]
+fn stack_overflow_test_large() -> (u32, u32) {
+    use core::mem::MaybeUninit;
+    use core::sync::atomic::Ordering;
+    let mut frame = [const { MaybeUninit::<u32>::uninit() }; LARGE_TEST_WORDS];
+    // The frame escapes before the fill: its stores are not removed or
+    // merged with the count's.
+    let base = core::hint::black_box(&mut frame).as_ptr() as u32;
+    LARGE_TEST_WRITTEN.store(0, Ordering::Release);
+    LARGE_TEST_FRAME.store(base, Ordering::Release);
+    let mut n: u32 = 0;
+    for w in frame.iter_mut() {
+        w.write(base);
+        n = n.wrapping_add(1);
+        LARGE_TEST_WRITTEN.store(n, Ordering::Release);
+    }
+    core::hint::black_box(&mut frame);
+    (base, n)
+}
+
+#[cfg(all(feature = "stack-overflow-test", not(stack_below_statics)))]
+compile_error!(
+    "stack-overflow-test needs the stack below the statics (STM32F103 images only, K-618): \
+     here it would write over them"
+);

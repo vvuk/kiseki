@@ -116,7 +116,19 @@ Katapult (if configured), or use the chip's ROM bootloader. See [Flashing](05-fl
   motor current limits the force. On a new setup, check that `eddy status`
   reads a plausible height and watch the first homings.
 * **A motion tick that never returns.** Only the watchdog catches it.
-* **A stack overflow in the firmware.** It is not detected.
+* **A stack overflow in the firmware.** On the SKR, EBB36, Octopus, Manta,
+  Sovol Zero main board and Eddy USB it is not detected: it overwrites the
+  firmware's data first. On the Sovol Zero toolhead (STM32F103) the stack
+  sits below the data, so an overflow faults instead: outputs off, the
+  device halts and the watchdog resets it (not yet run on hardware). This
+  relies on an overflow's first write landing in the 2032 bytes just
+  below the chip's RAM. `cargo build-fw` checks every image it builds for
+  the toolhead, the one you flash included: no function may lower the
+  stack by more than 1536 bytes (448 without saving registers first), and
+  an image it cannot check this way is not built. It checks each
+  function's own frame, not how deep calls nest; the depth is limited
+  separately by a link check that keeps at least 5 KiB of stack. An image
+  flashed with `--flash --elf` is not checked again.
 * **Access from the network.** On an address that is not loopback the
   daemon's port needs an API token for everything, the emergency stop
   included, and refuses to start without one. The token travels in clear

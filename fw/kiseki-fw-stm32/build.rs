@@ -191,6 +191,9 @@ fn main() {
     // (kiseki_fw_support::boot::katapult_layout).
     let katapult = matches!(&mcu.bootloader, Bootloader::Kind { kind, .. } if kind == "katapult");
     let ram_len = ram_kib * 1024;
+    // Whether the stack sits below the statics (K-618): set by the split
+    // layout below, or by `stack_below_statics` for the chip.
+    let mut stack_low = false;
     let (ram_origin, ram_len, bootreq) = if katapult {
         let kat_len =
             kiseki_fw_support::chip::katapult_ram_kib(&mcu.chip).unwrap_or(ram_kib) * 1024;
@@ -201,15 +204,18 @@ fn main() {
         let n = kiseki_fw_support::boot::KATAPULT_SLOT_BYTES;
         let stack = match k.stack {
             None => String::new(),
-            Some((bottom, top)) => format!(
-                "/* The stack below the Katapult slot (ksk-151w): from the slot down to the start of the SRAM. */\n\
+            Some((bottom, top)) => {
+                stack_low = true;
+                format!(
+                    "/* The stack below the Katapult slot (ksk-151w): from the slot down to the start of the SRAM. */\n\
                  _stack_start = {top:#010x};\n\
                  _stack_end = {bottom:#010x};\n\
                  ASSERT(_stack_start == ADDR(.kiseki_bootreq), \"stack top not at the Katapult slot\");\n\
                  ASSERT(_stack_start - _stack_end == {:#x}, \"stack region not the RAM below the Katapult slot\");\n\
                  ASSERT(__sdata >= ADDR(.kiseki_bootreq) + {n} && __sbss >= ADDR(.kiseki_bootreq) + {n} && __suninit >= ADDR(.kiseki_bootreq) + {n}, \".data/.bss linked at or below the Katapult slot (they belong above it, the stack below)\");\n",
-                top - bottom
-            ),
+                    top - bottom
+                )
+            }
         };
         (
             origin,
@@ -225,6 +231,65 @@ fn main() {
     } else {
         (ram_origin, ram_len, "}\n".to_string())
     };
+    // The stack below the statics (K-618), on the chips
+    // `kiseki_fw_support::chip::stack_below_statics` names (the STM32F103)
+    // when the split layout has not already put it below the slot: a stack
+    // overflow then runs off the bottom of the SRAM and faults instead of
+    // writing over `.bss` and `.data` (on top of it as cortex-m-rt places
+    // it). `.kiseki_stack`, inserted before link.x's `.data`, starts the
+    // RAM region and is as large as the RAM the statics leave: its size is
+    // the region's length less the statics' span (`__sdata` to
+    // `__euninit`, the padding between them included), rounded down to the
+    // largest alignment among `.data`, `.bss` and `.uninit` (at least 8, the
+    // stack's), so the statics start exactly at its end and their padding
+    // does not depend on where they start. The size refers forward to
+    // symbols placed after it: lld re-runs its address assignment until
+    // they stop changing (and fails the link if they do not); the ASSERTs
+    // check the result. `_stack_start`/`_stack_end` are set before link.x's
+    // PROVIDEs. `cfg(stack_below_statics)` selects the HardFault entry that
+    // takes a fresh stack when the overflow left none (`panic.rs`).
+    //
+    // The stack's size has a floor, STACK_MIN_BYTES: the link fails when
+    // the statics leave less, instead of an image that boots and then
+    // faults on its first deep chain. 5 KiB: the deepest peaks measured
+    // after K-615 (2026-12-10, crankyfrank toolhead with logging on, static
+    // analysis, fw/README.md "Boot stack") are 4 280 bytes at boot and 4 200
+    // in the steady state, the deepest HAL handler and SysTick with its
+    // callees nested, each with its exception frame; 5 KiB keeps about 800
+    // bytes over them. The floor is a link error instead of a fault at
+    // run time, not a proof (K-97 measures the depth; fw/check-boot-stack.sh
+    // checks each image's boot chain against its own stack). The tightest
+    // image, the crankyfrank toolhead with logging on, has 5 616 bytes.
+    const STACK_MIN_BYTES: u32 = 5 * 1024;
+    let stack_x = if !stack_low && kiseki_fw_support::chip::stack_below_statics(&mcu.chip) {
+        stack_low = true;
+        let slot = if katapult {
+            "ASSERT(__euninit <= ADDR(.kiseki_bootreq), \"statics reach into the Katapult slot\");\n"
+        } else {
+            ""
+        };
+        format!(
+            "/* The stack at the bottom of RAM, below the statics (K-618). */\n\
+             SECTIONS\n{{\n  .kiseki_stack (NOLOAD) : ALIGN(8)\n  {{\n    \
+             . += (LENGTH(RAM) - (__euninit - __sdata)) & ~(__kiseki_statics_align - 1);\n  \
+             }} > RAM\n}}\n\
+             INSERT BEFORE .data;\n\
+             __kiseki_statics_align = MAX(8, MAX(ALIGNOF(.data), MAX(ALIGNOF(.bss), ALIGNOF(.uninit))));\n\
+             _stack_end = ADDR(.kiseki_stack);\n\
+             _stack_start = ADDR(.kiseki_stack) + SIZEOF(.kiseki_stack);\n\
+             ASSERT(_stack_end == ORIGIN(RAM), \"stack not at the start of RAM\");\n\
+             ASSERT(_stack_start % 8 == 0, \"stack top not 8-byte aligned\");\n\
+             ASSERT(__sdata == _stack_start && __sbss >= _stack_start && __suninit >= _stack_start, \".data/.bss/.uninit not above the stack\");\n\
+             ASSERT(__euninit <= ORIGIN(RAM) + LENGTH(RAM), \"statics past the end of RAM\");\n\
+             ASSERT(SIZEOF(.kiseki_stack) >= {STACK_MIN_BYTES}, \"stack below the statics smaller than {STACK_MIN_BYTES} bytes (STACK_MIN_BYTES, build.rs): the statics grew\");\n{slot}"
+        )
+    } else {
+        String::new()
+    };
+    println!("cargo::rustc-check-cfg=cfg(stack_below_statics)");
+    if stack_low {
+        println!("cargo::rustc-cfg=stack_below_statics");
+    }
     // `tick-in-ram` (board build option, DECIDED 2026-11-29, default on for
     // the G0): the motion tick's code runs from SRAM. Its output section
     // goes before link.x's `.text` (`INSERT BEFORE .text`, so its patterns
@@ -244,6 +309,14 @@ fn main() {
              OPEN in docs/decisions.md); set `firmware {{ tick-in-ram #false }}`",
             board.id,
             family.name()
+        ));
+    }
+    if ram_tick && stack_low {
+        // Both want the start of RAM (`ramtext_sections` asserts its code
+        // there); not combined yet (K-618).
+        fail(format!(
+            "board {}: tick-in-ram and the stack below the statics both take the start of RAM",
+            board.id
         ));
     }
     println!("cargo::rustc-check-cfg=cfg(tick_in_ram)");
@@ -820,7 +893,7 @@ fn main() {
     };
     write(
         &out.join("memory.x"),
-        &format!("{memory_x}{ramtext_sections}{no_motors}"),
+        &format!("{memory_x}{stack_x}{ramtext_sections}{no_motors}"),
     );
     let Some(max_steps) = kiseki_fw_support::step::max_steps_per_tick(
         family == Family::H7,

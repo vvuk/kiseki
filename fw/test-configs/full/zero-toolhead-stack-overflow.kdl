@@ -1,0 +1,15 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Sovol Zero toolhead, logging on, with the stack overflow test (K-618):
+// 10 s after boot thread mode recurses until the stack runs off the bottom
+// of the SRAM. Hardware test image only.
+test-build board="sovol-zero-toolhead" {
+    clippy
+    features "stack-overflow-test"
+}
+firmware {
+    unused-motors "E"
+    log #true
+}

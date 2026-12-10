@@ -41,6 +41,19 @@ panic-test = []
 # Hardware test only: hang the executor (spin in thread mode, SysTick still
 # running) 10 s after boot, to check that the IWDG resets the chip.
 watchdog-test = []
+# Hardware test only (K-618, STM32F103: images with the stack below the
+# statics): 10 s after boot thread mode recurses without end, to check that
+# the overflow ends in the HardFault handler (outputs safe, "stack
+# overflow" logged) and the IWDG reset, with the statics untouched
+# (hwtest 363 reads them).
+stack-overflow-test = []
+# Hardware test only (K-618): as `stack-overflow-test`, but with interrupts
+# off the recursion stops just above the bottom of the SRAM and enters one
+# 3 KiB frame, larger than the 2032 reserved bytes below it, whose bottom
+# lies in the system memory: records whether that write faults or is
+# ignored (hwtest 363 step 6). Its large frame is exempt from
+# fw/check-stack-frames.sh by name.
+stack-overflow-large-test = ["stack-overflow-test"]
 # Hardware test only: from 5 s after boot every motion tick body lasts two
 # periods, to check that the overrun guard trips (TickOverrun), USB stays
 # up and bootloader entry works.

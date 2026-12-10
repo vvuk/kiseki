@@ -423,6 +423,22 @@ fn a_board_without_a_status_led_resolves() {
     assert!(!p.describe().contains("status LED: none"));
 }
 
+/// The F103 image (stack below the statics, K-618) gets the stack frame
+/// check after its link, and `--print` says so; the G0 image does not, nor
+/// a prebuilt `--elf` (nothing is built).
+#[test]
+fn only_the_stack_below_statics_image_gets_the_frame_check() {
+    let line = "checks:   stack frames after the link";
+    let p = toolhead_plan(&["firmware { unused-motors \"E\"; }"]).unwrap();
+    assert!(p.frame_check);
+    assert!(p.describe().contains(line), "{}", p.describe());
+    let pre = plan::into_prebuilt(p, PathBuf::from("x.elf"));
+    assert!(!pre.frame_check);
+    let skr = plan_file(&skr("framecheck", "    link \"usb\" id=\"s\"", ""), "").unwrap();
+    assert!(!skr.frame_check);
+    assert!(!skr.describe().contains(line));
+}
+
 fn text_has(p: &Plan, s: &str) -> bool {
     p.options_text.contains(s)
 }

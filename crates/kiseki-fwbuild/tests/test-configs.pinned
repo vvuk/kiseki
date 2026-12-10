@@ -278,3 +278,19 @@
     unused-motors "E"
     neopixel "off"
     log "off"
+
+[zero-toolhead-stack-overflow] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb,stack-overflow-test hash=0x24f16526f892a67b
+    board "sovol-zero-toolhead"
+    link "can"
+    can-bitrate "1000000"
+    unused-motors "E"
+    neopixel "off"
+    log "on"
+
+[zero-toolhead-stack-overflow-large] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb,stack-overflow-large-test hash=0x421ec63307fe04ca
+    board "sovol-zero-toolhead"
+    link "can"
+    can-bitrate "1000000"
+    unused-motors "E"
+    neopixel "off"
+    log "on"

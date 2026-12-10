@@ -128,6 +128,8 @@ and shares no code with the host.
 | `fw/kiseki-fw-support` | See above. |
 | `fw/step-time-bench` | A standalone benchmark of the timed step placement code ([chapter 6](06-step-output-and-drivers.md)). |
 | `fw/check-tick-code.sh` | Disassembles the image and fails if the motion tick's code calls wide-arithmetic helpers or outgrows its bounds ([chapter 10](10-simulator-and-tests.md)). |
+| `fw/check-stack-frames.sh`, `fw/check-stack-frames-test.sh` | Run by `cargo build-fw` after linking an image with the stack below the statics (STM32F103): fails on any function frame larger than the budget that keeps an overflow's first write in the reserved range below the SRAM, or one it cannot size; and its self-test. |
+| `fw/llvm-tools.sh` | Finds the LLVM tools for both guards, on PATH or in the Rust toolchain. |
 | [`fw/README.md`](../../fw/README.md) | The firmware reference: every build option, flashing, behaviour notes. |
 
 [Chapter 5](05-firmware-architecture.md) lists the firmware's source

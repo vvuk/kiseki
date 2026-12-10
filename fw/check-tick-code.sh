@@ -42,7 +42,9 @@ if [ $# -ne 1 ]; then
     exit 2
 fi
 ELF=$1
-OBJDUMP=${OBJDUMP:-llvm-objdump}
+# The LLVM tools: on PATH or the Rust toolchain's own (fw/llvm-tools.sh).
+. "$(dirname "$0")/llvm-tools.sh"
+OBJDUMP=${OBJDUMP:-$(llvm_tool llvm-objdump)} || exit 1
 WIDE='__aeabi_uidiv|__aeabi_uidivmod|__aeabi_idiv|__aeabi_idivmod|__multi3|__aeabi_lmul|__muldi3|__aeabi_uldivmod|__aeabi_ldivmod|__udivti3|__divti3|__umodti3|__modti3|__udivmodti4|__ashlti3|__lshrti3|__ashrti3|__mulodi4|__muloti4'
 
 # name|max lines of code (instructions and literal-pool words)|allowed wide calls (most calls per helper, "" for none).
@@ -138,8 +140,10 @@ kiseki_fw_core::motion::start_segment|200|
 kiseki_fw_core::motion::segment_done|180|
 SysTick|3800|__aeabi_uidiv=1'
 
-NM=${NM:-llvm-nm}
-READELF=${READELF:-llvm-readelf}
+NM=${NM:-$(llvm_tool llvm-nm)} || exit 1
+# llvm-readobj, not llvm-readelf: the toolchain's llvm-tools ship only the
+# former (the ARM attributes print the same).
+READOBJ=${READOBJ:-$(llvm_tool llvm-readobj)} || exit 1
 dis=$(mktemp)
 syms=$(mktemp)
 trap 'rm -f "$dis" "$syms"' EXIT
@@ -148,7 +152,7 @@ trap 'rm -f "$dis" "$syms"' EXIT
 # `tick-in-ram` image the linker's global section markers share the tick
 # functions' addresses and would hide their names in objdump's labels).
 "$NM" -C -S --defined-only "$ELF" | awk '$3 ~ /^[tT]$/' >"$syms"
-if "$READELF" -A "$ELF" | grep -A1 'TagName: CPU_arch$' | grep -q 'Description: ARM v7$'; then
+if "$READOBJ" -A "$ELF" | grep -A1 'TagName: CPU_arch$' | grep -q 'Description: ARM v7$'; then
   echo "check-tick-code: STM32F103 (ARMv7-M) image"
   CHECKS=$CHECKS_F1
 elif "$NM" --defined-only "$ELF" | grep -q ' __kiseki_no_motors$'; then

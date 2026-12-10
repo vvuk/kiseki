@@ -215,6 +215,21 @@ pub fn katapult_ram_kib(chip: &str) -> Option<u32> {
     }
 }
 
+/// Whether the image links its stack at the bottom of RAM, below `.data`,
+/// `.bss` and `.uninit` (K-618), so that a stack overflow leaves the SRAM
+/// and faults instead of writing over the statics (`kiseki-fw-stm32`'s
+/// `build.rs` places it; its HardFault entry takes a fresh stack when the
+/// overflow left none, `panic.rs`). Every STM32F103 image: the Sovol Zero
+/// toolhead's 20 KiB leave about 5 KiB of stack, and an overflow there ran
+/// over embassy's statics (K-615).
+///
+/// The other families keep cortex-m-rt's stack at the top of RAM, above the
+/// statics (K-97). Turning it on for one is this function plus, on the G0,
+/// moving `tick-in-ram`'s RAM code, which also wants the start of RAM.
+pub fn stack_below_statics(chip: &str) -> bool {
+    matches!(Family::of_chip(chip), Some(Family::F1))
+}
+
 /// ADC1 input channel of a pin on the STM32F103 (ADC12_INx / ADC123_INx;
 /// DS5792 Rev 13, Table 5 "High-density STM32F103xC/D/E pin definitions",
 /// from p. 31, and the same on the medium-density parts, DS5319 Rev 20,
@@ -412,6 +427,16 @@ mod tests {
         assert_eq!(katapult_ram_kib("STM32H723ZE"), Some(128));
         assert_eq!(katapult_ram_kib("STM32F103CB"), Some(20));
         assert_eq!(katapult_ram_kib("STM32F407ZE"), None);
+    }
+
+    #[test]
+    fn only_the_f103_links_its_stack_below_the_statics() {
+        assert!(stack_below_statics("STM32F103CB"));
+        assert!(stack_below_statics("stm32f103re"));
+        assert!(!stack_below_statics("STM32G0B1CB"));
+        assert!(!stack_below_statics("STM32H723ZE"));
+        assert!(!stack_below_statics("STM32H750VB"));
+        assert!(!stack_below_statics("STM32F407ZE"));
     }
 
     #[test]

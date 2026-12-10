@@ -158,7 +158,8 @@ Cargo features of the firmware crate select a chip (`stm32g0b1re`,
 `stm32g0b1rc`, `stm32g0b1cb`, `stm32h723ze`; exactly one), measurement images
 (`bench-stream`, `bench-lean`, `tick-profile`) and hardware-test images that
 inject one failure each (`panic-test`, `watchdog-test`, `slow-tick-test`,
-`refused-tick-test`, `boot-*-test`, `log-flood-test`).
+`refused-tick-test`, `boot-*-test`, `log-flood-test`, and on the STM32F103
+`stack-overflow-test`, `stack-overflow-large-test`).
 
 ## Profiles and optimisation level
 

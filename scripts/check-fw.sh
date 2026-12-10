@@ -32,7 +32,12 @@
 # <file> --print` names its checks (`test:` line) and ELF, then the build,
 # then `fw/check-tick-code.sh <elf>` at once if the header has `tick-code`
 # and `fw/check-boot-stack.sh <elf>` (before another build overwrites the
-# ELF), then `--clippy` if it has `clippy`.
+# ELF), then `--clippy` if it has `clippy`. The stack frame check of the
+# images with the stack below the statics (every STM32F103 image, K-618)
+# is part of `cargo build-fw` itself, so the build step fails on it; the
+# fixed steps run its self-test (fw/check-stack-frames-test.sh). All three
+# image guards find the LLVM tools on PATH or in the Rust toolchain
+# (fw/llvm-tools.sh).
 #
 # Adding a board or a build option: its most complete image is a test config
 # in fw/test-configs/; further variations go in fw/test-configs/full/.
@@ -105,6 +110,7 @@ if [ ${#names[@]} -eq 0 ]; then
     cd "$ROOT/fw"
     step cargo fmt --check
     step cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu
+    step sh "$ROOT/fw/check-stack-frames-test.sh"
 fi
 cd "$ROOT"
 

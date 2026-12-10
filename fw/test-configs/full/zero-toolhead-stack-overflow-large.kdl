@@ -1,0 +1,16 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Sovol Zero toolhead, logging on, with the large-frame stack overflow test
+// (K-618, hwtest 363 step 6): 10 s after boot, interrupts off, thread mode
+// descends to just above the bottom of the SRAM and enters one 3 KiB frame
+// that reaches into the system memory. Hardware test image only.
+test-build board="sovol-zero-toolhead" {
+    clippy
+    features "stack-overflow-large-test"
+}
+firmware {
+    unused-motors "E"
+    log #true
+}

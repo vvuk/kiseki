@@ -586,7 +586,7 @@ bench option that changes the image (`test-pwm-outputs`, `test-neopixel`,
 `BuildOptions::image_build_hash`, the function `cargo build-fw` computes the
 hash it expects with). A printer config's bring-up accepts only the hash
 `cargo build-fw <config> --device D` gives (no features, no `--set`), so
-`--features watchdog-test|panic-test|bench-stream|tick-profile` images and
+`--features watchdog-test|panic-test|stack-overflow-test|bench-stream|tick-profile` images (any feature) and
 every image built with one of those bench options are refused by a config. To run a config against such an image on purpose, use
 `kiseki-printer --config ... --allow-firmware-mismatch` (a WARNING with both hashes). `cargo build-fw <config> --board-dir DIR` / `--include-dir DIR` add search
 directories for boards and includes as `kiseki-printer` does. An image
@@ -768,6 +768,18 @@ whole initial image into flash as `.data` (6 KiB on the EBB36). The
 other boards keep it in place (the reference costs the tick a pointer
 load; their tick code is unchanged).
 
+**Stack frame check** (K-618). For a chip whose image has the stack below
+the statics (`kiseki_fw_support::chip::stack_below_statics`: the
+STM32F103), `cargo build-fw` runs `fw/check-stack-frames.sh` on the
+linked ELF and fails the build, and so `--flash`, when it fails; `--print`
+says `checks: stack frames after the link`. It needs `llvm-objdump`,
+`llvm-nm` and `llvm-readobj`: on PATH or the Rust toolchain's
+(`rustup component add llvm-tools`); without them the build fails with
+that command in its message, it never skips the check. `--clippy` links
+nothing and checks nothing; `--flash --elf FILE` builds nothing and does
+not check the file. Why and what it checks: "Sovol Zero toolhead
+(STM32F103)" below.
+
 **Size budget.** The link fails when an image uses more than 85 % of its
 FLASH region, 95 % on the EBB36 (every EBB36 image, with or without the
 eddy probe; user decision 2026-12-06: 116 736 of its 122 880 bytes, in
@@ -903,7 +915,13 @@ O(1) `Ring::clear` (indices only) removed the temporary; the rest of the
 frame (about 330 bytes then, 412 now) is ordinary locals. Static RAM leaves about 114
 KiB of stack on the G0B1 (144 KiB RAM) and about 100 KiB on the H723
 (128 KiB AXI SRAM less about 27 KiB of statics), so neither was tight,
-but nothing guards an overflow (bean ksk-jtlj: stack paint or flip-link).
+but on the G0 and H7 nothing guards an overflow: the stack is at the top
+of RAM, above the statics, and an overflow writes over them (K-97: stack
+paint). The STM32F103 links its stack at the bottom of RAM, below the
+statics (K-618, "Sovol Zero toolhead"): an overflow there leaves the
+SRAM and faults into the HardFault handler, as long as no frame jumps the
+2032 reserved bytes below the SRAM (`cargo build-fw` runs
+`fw/check-stack-frames.sh` on every image it links for those chips).
 Method (frames from the prologues, chains by following `bl` targets that
 are function symbols):
 
@@ -2346,15 +2364,99 @@ cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { unused-moto
 * **RAM and the Katapult request slot.** Katapult's F103 build is
   configured for 20 KiB of RAM on every F103 but the x6 (its Kconfig
   `RAM_SIZE` 0x5000), so it reads a request from 0x2000_4FF8, the last 8
-  bytes of the xB's 20 KiB. The image's RAM is 0x2000_0000..0x2000_4FF8,
-  the statics at its bottom and the stack at its top, as on every other
-  chip (`kiseki_fw_support::boot::katapult_layout`; its split layout,
-  statics above the slot and the stack below, ksk-151w, applies only to a
-  part with more RAM than Katapult's, an xE, which has no build row now).
-  The stack has what the statics leave: 7.8 KiB in the build-check
-  image, 6.9 KiB with the LIS2DW12, 5.8 KiB with it and logging on. Nothing measures the
-  stack's depth, and an overflow runs over `.bss` and `.data` before
-  anything faults (K-549 follow-up).
+  bytes of the xB's 20 KiB. The image's RAM is 0x2000_0000..0x2000_4FF8
+  with the stack at its bottom and the statics above it (K-618): the
+  section `.kiseki_stack` starts the RAM and takes what `.data`, `.bss`
+  and `.uninit` leave (rounded down to their alignment, so the statics
+  end at most a few bytes below the slot); `_stack_end` is 0x2000_0000
+  and `_stack_start`, the initial SP, the start of `.data`. The size is
+  derived at link time from the statics' own span (`build.rs`: a forward
+  reference lld resolves by re-running its address assignment; ASSERTs
+  check the stack starts the RAM, ends 8-byte aligned where `.data`
+  starts, and that the statics end below the slot). Every F103 image has
+  this layout (`kiseki_fw_support::chip::stack_below_statics`), the
+  Katapult-less fixture images too; the split layout, statics above the
+  slot and the stack below it, ksk-151w, applies instead to a part with
+  more RAM than Katapult's (an xE, no build row now). The stack has what
+  the statics leave, measured 2026-12-10 on the crankyfrank toolhead
+  (`configs/machines/crankyfrank.kdl --device toolhead`, the LDC1612 and
+  the LIS2DW12, after K-615 and its tasks-future change): 6 792 bytes
+  with logging off, 5 616 with `log #true` (4 bytes less than with the
+  stack on top, the rounding).
+  An overflow runs off the bottom of the SRAM: the write below
+  0x2000_0000 faults, and the HardFault entry (`panic.rs`, assembly)
+  finds SP below `_stack_end`, moves it back to `_stack_start` before any
+  Rust code runs and enters the usual handler, which forces the outputs
+  safe, logs `hard fault: stack overflow (sp ...)` and halts until the
+  IWDG resets the chip. (SP above `_stack_start - 32`, where no exception
+  frame fits, logs `sp ... above the stack`; any other fault reads the
+  stacked PC first. On all three paths the Rust handler runs from
+  `_stack_start`, never on the faulting SP, so an ordinary fault with SP
+  just above `_stack_end` cannot lock up in the handler's first push; a
+  debugger halted there sees the handler's stack, not the faulting chain.)
+  **The bound.** That holds only when the first write below the SRAM
+  lands in the 2032 reserved bytes 0x1FFF_F810..0x1FFF_FFFF. Below them
+  are the option bytes (0x1FFF_F800..0x1FFF_F80F) and the system memory
+  (0x1FFF_F000..0x1FFF_F7FF, the ROM bootloader) (RM0008 Rev 21, section
+  3.3, p. 50, and Table 5, p. 55; DS5319 Rev 20, Figure 11, p. 34), and
+  what a data write there does is not documented: if it is ignored, the
+  function runs on with ROM bytes for locals and may write the statics
+  through them. A function whose frame is larger than the gap can write
+  there first. So `cargo build-fw` runs `fw/check-stack-frames.sh` on
+  every image it links for a chip with this layout, and the build (and
+  `--flash`) fails when it fails (see "The build tool"): every frame,
+  pushes plus SP adjustments, at most 1536 bytes, and at most 448 for a
+  frame with an SP adjustment not preceded by a push (a leaf whose top is
+  not written first); 1536 + 448 + 36 (an exception frame with its
+  alignment word) is within 2032, the reasoning is in the script's
+  header. An SP write the script cannot size (`mov sp`, `sub sp` by a
+  register not set right before) fails it, and so does a disassembly it
+  cannot make sense of. It sizes frames, not call chains; the chains are
+  `fw/check-boot-stack.sh`'s ("Three guards" below). On every F103 image
+  the largest frame is `motion::store` of the motion context: 1 232 bytes
+  on the CAN toolhead images, 1 088 on the USB fixture
+  (`fw/test-configs/f1-usb.kdl`,
+  whose main task poll frame was 2 728 bytes until the tasks' future was
+  built in place, "The tasks' future" above). The one exemption is the
+  large test frame below, in its own image. Its self-test is
+  `fw/check-stack-frames-test.sh` (run with `scripts/check-fw.sh`'s fixed
+  steps). An image flashed with `--flash --elf FILE` is not checked
+  (nothing is built): build it with
+  `cargo build-fw`.
+  **The floor.** The link fails when the statics leave less than 5 KiB of
+  stack (`STACK_MIN_BYTES` in `build.rs`): the deepest peaks measured
+  ("Boot stack" above, K-615) are 4 280 bytes at boot and 4 200 in the
+  steady state with logging on, the deepest HAL handler and SysTick
+  nested, so 5 KiB keeps about 800 bytes over them; the tightest image,
+  the crankyfrank toolhead with logging on, has 5 616 bytes.
+  **Three guards.** `fw/check-stack-frames.sh` (`cargo build-fw`, F103
+  images): any single frame at most 1 536 bytes, so an overflow cannot
+  jump the 2 032-byte reserved gap. `fw/check-boot-stack.sh`
+  (`scripts/check-fw.sh`, every image, checks the F103 ones): each
+  image's stack minus its boot chain leaves at least 1 600 bytes for the
+  interrupts. The link ASSERT: the stack floor above. All three find the
+  LLVM tools on PATH or in the Rust toolchain (`fw/llvm-tools.sh`).
+  **The entry's own stack.** Why the entry needs its own stack: the core
+  enters HardFault even when stacking the exception frame faults, with
+  SP already lowered past the bottom, and a push at the HardFault's
+  priority would lock the core up (ARM DDI 0403E.b, B1.5.6, B1.5.11 and
+  B1.5.15, pp. B1-588, B1-603/604, B1-613). Hardware-dependent: that a
+  write just below the SRAM (0x1FFF_F810..0x1FFF_FFFF, reserved in the
+  memory map, RM0008 Rev 21 section 3.3, p. 50, and DS5319 Rev 20
+  Figure 11, p. 34) is a bus error on this part, which ST does not state
+  (hwtest 363, K-619, image
+  `fw/test-configs/full/zero-toolhead-stack-overflow.kdl`, feature
+  `stack-overflow-test`), and what a write to the system memory does
+  (same hwtest, image
+  `fw/test-configs/full/zero-toolhead-stack-overflow-large.kdl`, feature
+  `stack-overflow-large-test`: with interrupts off, one 3 KiB frame
+  entered just above the bottom of the SRAM and filled from its lowest
+  word, in the system memory, upwards; the statics `LARGE_TEST_FRAME`
+  and `LARGE_TEST_WRITTEN` say where the frame is and how far the fill
+  got, so a fault in the system memory, in the option bytes or only in
+  the reserved gap can be told apart; the function is exempt from the
+  frame check by name, and exists only in that image). Nothing measures
+  the stack's depth yet (K-97).
 * **Stack at boot (K-615).** The toolhead image of
   `configs/machines/crankyfrank.kdl` with `log #true` overflowed its
   stack at boot (hard fault at pc 0, a boot loop on the watchdog) because

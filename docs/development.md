@@ -212,7 +212,15 @@ feature, I2C, SPI, accelerometer, socket modules, CAN bridge, timed steps,
 F1 USB, is in at least one built and linted image). For each file it runs
 `cargo build-fw <file> --print` (reading the `test:` and `elf:` lines), the
 build, `fw/check-tick-code.sh <elf>` at once when the header has
-`tick-code`, and `--clippy` when it has `clippy`. `scripts/check-fw.sh full`
+`tick-code`, and `--clippy` when it has `clippy`. The stack frame check of
+the images with the stack below the statics (every STM32F103 image: no
+frame over the budget that keeps an overflow's first write in the
+reserved range below the SRAM, K-618) is part of `cargo build-fw` itself
+(`fw/check-stack-frames.sh` after the link; the build fails with it), so
+the build step covers it; its self-test `fw/check-stack-frames-test.sh`
+runs with fmt and the fw-support tests. Both guards find
+`llvm-objdump`, `llvm-nm` and `llvm-readobj` on PATH or in the Rust
+toolchain (`rustup component add llvm-tools`; `fw/llvm-tools.sh`). `scripts/check-fw.sh full`
 adds `fw/test-configs/full/`: other boards of a family (Octopus H723), a
 feature on another bus or board (G0 I2C pins, H723 SPI1 and SPI3, the H750
 CAN bridge), features left out (the plain EBB36, H750 and toolhead images,

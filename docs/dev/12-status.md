@@ -287,13 +287,13 @@ defects.
 | ksk-k1u0 | the EBB36 image with the eddy probe bus no longer fits the Katapult region (60 B over) |
 | ksk-ppyp | periodic topics (thermal reports, sensor batches) can starve under a flood of requests |
 | ksk-jlm3 | no output is bound to the thermal power cut-off: a shorted heater switch cannot be disconnected |
-| ksk-jtlj | no stack high-water mark or overflow guard in the firmware |
+| ksk-jtlj (K-97) | no stack high-water mark; on the G0 and H7 no overflow guard either (the STM32F103 links its stack below the statics, so an overflow faults into the HardFault handler, K-618, when its first write below the SRAM lands in the 2032 reserved bytes, which `fw/check-stack-frames.sh` keeps every frame small enough for; not run on hardware, hwtest 363) |
 | blt-svab | a driver that resets alone (motor supply dip) is still believed configured; nothing polls its status |
 | blt-yumy | link-delay asymmetry biases the clock model and is unmeasured on real links |
 | ksk-7q0o | virtual time cannot model a slow host |
 | ksk-bzol | a device that resets mid-session is not re-discovered on CAN by `recover` |
 | ksk-rm47, ksk-no9u, ksk-19g5, ksk-fqp8 | Octopus: no F4 family; H723 has no CAN, no probe bus, and only four heaters, fans and thermistors |
-| ksk-ve3r follow-ups | Sovol Zero toolhead: an F103xB (K-549; package and DEV_ID not read; 5.5 to 6.6 KiB of stack; its depth analysed from the disassembly, boot and steady state, K-615, fw/README.md "Boot stack"), board file has the stock setup's pins but no status LED (ksk-fxtx); F1 has no hardware PWM or driver line (ksk-hyb4) yet; its I2C2 eddy probe bus is built (K-553, DMA shared with the LIS2DW12) and the Zero config's eddy probe node is built (K-608); USB link: follow-up ksk-pirk (exclusive with CAN) |
+| ksk-ve3r follow-ups | Sovol Zero toolhead: an F103xB (K-549; package and DEV_ID not read; 5.5 to 6.6 KiB of stack, below the statics so an overflow faults (K-618); its depth analysed from the disassembly, boot and steady state, K-615, fw/README.md "Boot stack"), board file has the stock setup's pins but no status LED (ksk-fxtx); F1 has no hardware PWM or driver line (ksk-hyb4) yet; its I2C2 eddy probe bus is built (K-553, DMA shared with the LIS2DW12) and the Zero config's eddy probe node is built (K-608); USB link: follow-up ksk-pirk (exclusive with CAN) |
 
 ## Documents that disagree with the code
 

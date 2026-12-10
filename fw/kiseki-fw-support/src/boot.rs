@@ -62,7 +62,9 @@ pub struct KatapultLayout {
 ///
 /// * Katapult sized for the whole RAM (every chip with a build row): the RAM
 ///   less its last 8 bytes, the slot above it, the stack at the top of
-///   that RAM (cortex-m-rt's default). No stack region.
+///   that RAM (cortex-m-rt's default). No stack region. (Where
+///   [`crate::chip::stack_below_statics`] says so, the F103, `build.rs`
+///   then puts the stack at the bottom of that RAM instead, K-618.)
 /// * Katapult sized for less (its STM32F103 build: 20 KiB on every F103
 ///   but the x6, while an F103xE has 64; no xE has a build row since the
 ///   toolhead read as an xB, K-549): both parts are used when the part

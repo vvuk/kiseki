@@ -77,6 +77,9 @@ pub fn run(plan: &Plan, repo: &Path, out: Option<&Path>) -> Result<(), String> {
         return Ok(());
     }
     println!("elf: {}", plan.elf.display());
+    if plan.frame_check {
+        check_stack_frames(repo, &plan.elf)?;
+    }
     let mut copies = vec![(plan.elf.clone(), "elf")];
     if let Some(uf2) = &plan.uf2 {
         let elf = std::fs::read(&plan.elf).map_err(|e| format!("{}: {e}", plan.elf.display()))?;
@@ -94,4 +97,36 @@ pub fn run(plan: &Plan, repo: &Path, out: Option<&Path>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Exit status of `fw/check-stack-frames.sh` when it cannot find an LLVM
+/// tool (`fw/llvm-tools.sh`).
+const FRAME_CHECK_NO_TOOL: i32 = 3;
+
+/// The stack frame check of an image with the stack below the statics
+/// (K-618): `fw/check-stack-frames.sh` on the linked ELF. Its output goes
+/// to the terminal; any failure, a missing tool included, fails the build
+/// (and so `--flash`): it is never skipped.
+fn check_stack_frames(repo: &Path, elf: &Path) -> Result<(), String> {
+    let script = repo.join("fw/check-stack-frames.sh");
+    let status = Command::new("sh")
+        .arg(&script)
+        .arg(elf)
+        .current_dir(repo.join("fw"))
+        .status()
+        .map_err(|e| format!("cannot run {}: {e}", script.display()))?;
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(FRAME_CHECK_NO_TOOL) => Err(format!(
+            "the stack frame check ({}) needs the LLVM tools of the Rust toolchain: \
+             run `rustup component add llvm-tools` (or put llvm-objdump and llvm-readobj on PATH)",
+            script.display()
+        )),
+        _ => Err(format!(
+            "the stack frame check failed ({}, {status}; its output is above): a frame of this \
+             image could jump the reserved range below the SRAM, so an overflow might not fault \
+             (fw/README.md, \"Sovol Zero toolhead (STM32F103)\")",
+            script.display()
+        )),
+    }
 }

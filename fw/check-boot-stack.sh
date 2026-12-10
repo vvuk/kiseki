@@ -49,25 +49,12 @@ fail() {
     echo "check-boot-stack: $*" >&2
     exit 1
 }
-# The llvm tools: from PATH, else the Rust toolchain's llvm-tools component
-# (`rustup component add llvm-tools`), which ships llvm-readobj but no
-# llvm-readelf.
-tool() {
-    if command -v "$1" >/dev/null 2>&1; then
-        echo "$1"
-        return
-    fi
-    for t in "$(rustc --print sysroot 2>/dev/null)"/lib/rustlib/*/bin/"$1"; do
-        if [ -x "$t" ]; then
-            echo "$t"
-            return
-        fi
-    done
-    fail "$1 not found on PATH nor in the toolchain (rustup component add llvm-tools)"
-}
-OBJDUMP=${OBJDUMP:-$(tool llvm-objdump)}
-READOBJ=${READOBJ:-$(tool llvm-readobj)}
-NM=${NM:-$(tool llvm-nm)}
+# The LLVM tools: on PATH or the Rust toolchain's own (fw/llvm-tools.sh);
+# a missing one fails the check.
+. "$(dirname "$0")/llvm-tools.sh"
+OBJDUMP=${OBJDUMP:-$(llvm_tool llvm-objdump)} || exit 1
+READOBJ=${READOBJ:-$(llvm_tool llvm-readobj)} || exit 1
+NM=${NM:-$(llvm_tool llvm-nm)} || exit 1
 [ -f "$ELF" ] || fail "$ELF: no such file"
 
 attrs=$("$READOBJ" --arch-specific "$ELF") || fail "$READOBJ --arch-specific $ELF failed"
