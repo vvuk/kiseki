@@ -162,13 +162,14 @@ axis "z" {
     }
 }
 
-// The toolhead's I2C2 (PB10/PB11) to the LDC1612. The stock setup set no
-// bus speed (its firmware's hardware-I2C default, 100 kHz): UNVERIFIED. The
-// F103 has no internal I2C pull-ups, so the bus relies on external
-// resistors on the toolhead or the probe board: UNVERIFIED that they are
-// there. Hardware test 360.
+// The toolhead's I2C2 (PB10/PB11) to the LDC1612, at 400 kHz: at 100 kHz
+// (the stock setup's) every configuration is NACKed on this F103 (K-616),
+// while 400 kHz reads the chip (crankyfrank, 2026-12-10). The bus has
+// external pull-ups (both lines idle high with the pins floating; the
+// F103 has no internal ones on I2C pins), and the LDC1612 answers at 0x2a
+// (a bit-banged scan over SWD).
 i2c-bus "ldc-i2c" from="toolhead:I2C2" {
-    speed-khz 100
+    speed-khz 400
 }
 
 // The toolhead's LDC1612 eddy probe (K-608). From the owner's stock setup,

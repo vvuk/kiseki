@@ -39,15 +39,43 @@ device "toolhead" board="sovol-zero-toolhead" {
     link "can" interface="can0" id="toolhead" bitrate=1000000
 }
 
+// TEMPORARY, while a debug probe's cable hangs from the toolhead
+// (2026-12-10): travel capped at 50 mm/s and 1000 mm/s^2 (the included
+// config: 300 and 5000; every move, including the travel to the Z homing
+// and calibration spot, runs at most this fast), and X/Y homing at half
+// the included speed (25 instead of 50 mm/s). Remove the kinematics node
+// and restore `speed 50` on X and Y when the cable is gone.
+kinematics "corexy" {
+    max-velocity 50
+    max-accel 1000
+    square-corner-velocity 5
+    a "belt-x"
+    b "belt-y"
+    z "stepper-z"
+}
+
+// X homing at 25 mm/s (TEMPORARY, above); the rest as included.
+axis "x" {
+    position-min -10
+    position-max 155
+    endstop "toolhead:X-STOP" trigger="high"
+    homing {
+        direction "min"
+        speed 25
+        second-speed 10
+        retract 3
+    }
+}
+
 // Input shaping, Y only: the stock setup's measurement of this unit.
-// The rest of the node as in the included config.
+// Homing at 25 mm/s (TEMPORARY, above); the rest as included.
 axis "y" {
     position-min -2
     position-max 152.5
     endstop "main:LIMIT_Y" trigger="high"
     homing {
         direction "max"
-        speed 50
+        speed 25
         second-speed 10
         retract 3
     }
