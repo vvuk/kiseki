@@ -1,0 +1,557 @@
+# Kinematics as a trait: the seam for non-linear kinematics
+
+Lific K-383 (plan K-PLAN-14; slices 0 to 5 are K-588 to K-593). Status: **accepted 2026-12-09** (user: the
+proposal, the plan and all seven decisions as recommended; record in
+"Decisions" at the end). Nothing built yet ("As built" at the end). The
+seven decided points are marked DECIDED; the rest of the design is the
+accepted plan, and the points still unresolved are marked OPEN.
+
+## 1. What this is and is not
+
+**Is.** One type that owns everything the host knows about how motors move
+the toolhead, behind a trait whose methods say what a caller needs (a
+position, a per-motor share of a direction, which motors an axis drives,
+how homing establishes a position, whether segments map exactly), not how
+the matrix is stored. Cartesian and CoreXY implement it as today's matrix;
+their segment output stays bit-identical, proved by golden digests recorded
+on `main` before the change. Afterwards a non-linear kinematics (delta,
+polar) is a host-only change: a new implementation, the fitted-segment
+path in the planner (section 5), config parsing for its geometry.
+
+**Is not.** No delta or polar implementation, no fitted-segment path, no
+wire, evaluator or `SCHEMA_HASH` change, no firmware change, no config
+syntax change, no behaviour change on any existing printer.
+
+**User direction (2026-12-09).** "No dyn Kinematics in the firmware. In
+the host code it's okay, but ideally avoided, since a printer daemon
+drives just one printer." Verified: the firmware has no kinematics at all
+(`fw/`, `kiseki-fw-core`, `kiseki-proto`, `kiseki-motion-eval` contain no
+kinematics type or toolhead model; devices execute per-motor segments).
+The seam keeps it so: no kinematics type, trait object or wire field ever
+reaches a device. Host dispatch: section 3.2.
+
+## 2. Inventory: who uses the matrix and what they actually need
+
+Needs, by code:
+
+| code | need |
+|---|---|
+| **F** | forward map, toolhead -> motor positions |
+| **I** | inverse map, motor positions -> toolhead |
+| **S** | per-motor velocity/acceleration share of a toolhead direction (a Jacobian row times a direction) |
+| **AM** | which motors move when a toolhead axis moves |
+| **MA** | which toolhead axes a motor's position determines (a stopped motor unhomes them) |
+| **H** | the position established by homing or by setting an axis "here" (motor offsets) |
+| **R** | relative motor moves along one axis while the position is unknown |
+| **L** | a limit or capability check over the whole workspace |
+| **M** | the constant affine motor map the segment generator and shaping need (linearity itself) |
+
+Sites (`crates/kiseki-machine/src/` unless named; line numbers at
+`main` 2d3c2c31):
+
+| # | site | uses | need | linearity assumed? |
+|---|---|---|---|---|
+| 1 | `kinematics.rs` `from_config` | `Role::row` | construction | rows |
+| 2 | `kiseki-config/src/lib.rs:3623, 3639` sensorless homing speed check | `role.row()[ax]` | S at the homing direction (config time) | yes |
+| 3 | `kiseki-config/src/lib.rs:3769`, `kiseki-config/src/stall.rs:79, 247` | `Role::moves` | AM (config time) | pattern only |
+| 4 | `kiseki-config/src/ztilt.rs:426, 449` | `Role::Z` | Z motors that move Z only | yes (pure Z motors) |
+| 5 | `machine.rs:1419` | `Role::E` -> `Motor.e` | extruder outside the kinematics | no |
+| 6 | `machine.rs:1886, 1968, 3914`, `telemetry.rs:798` | `toolhead_from_motors` | I (status, position, telemetry) | no |
+| 7 | `machine.rs:1994` `motor_targets`, `5068` `move_toolhead`, `guard.rs:519` | `motors_from_toolhead` | F | no |
+| 8 | `machine.rs:3690` `driver_settings` | `role.row()[axis]` | S at the homing direction (TCOOLTHRS) | yes |
+| 9 | `machine.rs:3749` `check_step_rates` | `row(i)[axis]` | L: worst share per axis | yes (constant share) |
+| 10 | `machine.rs:3980-4000` `mixed_axis_caps` | `motor_map(i).c`, `row(i)` | M + S (the shaping step-rate proof) | yes (proof needs linearity) |
+| 11 | `machine.rs:4251` `move_spec` stepper `max-accel` | `row(i)·u + e u_e` | S along the move | yes (constant over the move) |
+| 12 | `machine.rs:4258` `move_spec` step cap | `motor_map(i).c · u` | S along the move | yes |
+| 13 | `machine.rs:5033` `limits` (single moves) | `row(i)·u` | S along the move | yes |
+| 13a | `machine.rs:4385` segment-rate density per move | `motor_map(i).c · dir` | S along the move (segments per mm) | yes |
+| 13b | `machine.rs:4051` advance limits | `motor_map(i).c[3]` | extruder only, no kinematics | no |
+| 14 | `queue.rs:906` `motor_map` | `row(i)` | M | yes |
+| 15 | `trajectory.rs:280` `piece_quad`, `shaping.rs:568` `motor_taps` | `MotorMap.c` | M: exact quadratic per piece, shaped motor = Σ c_j shaped channel j | yes |
+| 16 | `homing.rs:496` `axis_move` | `row(i)[axis] * d` | R | yes |
+| 17 | `homing.rs:519` `force_move` | `row(i) · d` | R | yes |
+| 18 | `homing.rs:771-778` `plan_triggered` | `axis_motors`, `row(i)[axis] * d` | AM + R (exact single-move segments) | yes |
+| 19 | `homing.rs:833-847` `set_reference` | `toolhead_from_motors`, `row(i)` | I + H (pure motors referenced on their own microstep, coupled ones shifted) | yes |
+| 20 | `stall.rs:116` | `role.moves(axis)` | AM (drivers to switch) | pattern only |
+| 21 | `stall.rs:715` | `axis_motors` | AM (all on the DIAG's device) | no |
+| 22 | `stall.rs:789` | `role.row()[ai]` | S at the homing direction (sampler TSTEP) | yes |
+| 23 | `stall.rs:800-803` `axes_sharing_motors` | `axis_motors`, `row(i)[b]` | AM composed with AM | pattern only |
+| 24 | `eddy_probe.rs:751` `set_axis_here` | `row(i)[axis]` | H (Z set where the motors stand) | yes |
+| 25 | `eddy_probe.rs:1200`, `probe.rs:318` | `axis_motors(Z)`, `spm` | AM + resolution (mm of Z per microstep) | yes (share 1) |
+| 26 | `eddy_probe.rs:1467` | `axis_motors` | AM (report order) | no |
+| 27 | `guard.rs:607`, `probe.rs:688` | `toolhead_from_motors` | I at the trigger | no |
+| 28 | `guard.rs:626` | `row(i)[a] != 0` | MA (the comment there already says it should be the pseudo-inverse column) | pattern only |
+| 29 | `measure.rs:266-268, 640` resonance excitation | `row(i)[ai]`, `motor_map(i).c[ai]` | S + M (cubic pieces per motor, `add_cubic`) | yes |
+| 30 | `ztilt.rs:283` | `offset_mm` of Z motors | H, in motor space, Z motors only | yes (pure Z) |
+| 31 | `sim.rs:558, 587, 651` | both maps | F + I (physical model, bed gap, start position) | no |
+| 32 | `sim.rs:576-596` `Bed::gap_at` | Z motor positions at pivots | Z-tilt physics, motor space | yes (pure Z) |
+| 33 | `lookahead.rs`, `planner.rs` | none directly | a move is a straight line with constant limits along it | yes (limits constant per move) |
+| 34 | tests `planner.rs`, `corexy_mapping.rs` | `Role::row`, both maps | test fixtures | n/a |
+
+Outside the machine and config crates the kind appears only as config
+text: `kiseki-config/src/parse.rs:1247` parses it, `PrinterConfig`'s
+summary prints it. `kiseki-api/src/objects.rs` `KinematicsLimits`, the
+printer's `model.rs` and the web fixture carry the limits (`max_velocity`,
+`max_accel`, `square_corner_velocity`), not the kind or the rows: no
+change there.
+
+**The extruder** is not in the matrix in any meaningful sense today: its
+stepper (role `e`) has the zero row, so `Kinematics` covers it as a motor
+that no toolhead axis moves, and the pose's fourth coordinate reaches it
+through `Motor.e` in `MotorMap.c[3]` (site 5, 14). This stays: the
+kinematics owns X, Y, Z; E is added outside it (section 3.4).
+
+**Three levels of use.** Sites 6, 7, 21, 26, 27, 31 need only the maps or a
+membership pattern and work for any kinematics. Sites 2, 8, 9, 11-13a, 16-19,
+22, 24, 25, 29 use a row entry as a *constant* share; a non-linear
+kinematics has shares that depend on the position and on the direction.
+Sites 10, 14, 15, 29 and the lookahead (33) need the map itself to be
+affine; no method can hide that, and section 5 says what replaces them.
+
+## 3. The trait
+
+### 3.1 Surface
+
+Toolhead coordinates are the **motor-frame** toolhead (bed mesh applied,
+`mesh.rs` `to_motor`), X, Y, Z in mm. Motor positions are mm of motor
+travel, one per stepper in config order, extruder steppers included
+(always 0 / never moved by the kinematics). Signatures are sketches.
+
+```rust
+/// X, Y, Z in mm, motor frame.
+pub type Point = [f64; 3];
+
+/// A toolhead position the kinematics cannot reach (outside the arms,
+/// through a singularity), with a message for the refusal.
+pub struct Unreachable(pub String);
+
+/// Per-motor rate bounds over a straight stretch `from + s u`, `s` in
+/// `0..=len` (`u` a unit direction): motor travel per mm of path lies in
+/// `lo..=hi`; `curv` bounds |d²m/ds²| (motor mm per mm² of path).
+pub struct Share { pub lo: f64, pub hi: f64, pub curv: f64 }
+
+pub trait KinematicsModel {
+    // A. Structure (fixed at construction).
+    fn kind(&self) -> KinematicsKind;
+    fn motors(&self) -> usize;
+    /// Motors whose position changes when `axis` moves (somewhere in the
+    /// workspace).
+    fn axis_motors(&self, axis: Axis) -> &[usize];
+    /// Toolhead axes whose value depends on motor `i`.
+    fn motor_axes(&self, i: usize) -> [bool; 3];
+    /// dm_i/dp_axis when it is the same everywhere in the workspace.
+    fn const_share(&self, i: usize, axis: Axis) -> Option<f64>;
+
+    // B. Positions.
+    /// `near`: the motors' current positions, to pick a branch (polar
+    /// angle turns); linear and delta ignore it.
+    fn motors_from_toolhead(&self, p: Point, near: Option<&[f64]>)
+        -> Result<Vec<f64>, Unreachable>;
+    /// `None`: no toolhead position for these motors.
+    fn toolhead_from_motors(&self, m: &[f64]) -> Option<Point>;
+
+    // C. Differential.
+    /// dm_i/dp at `p` (a Jacobian row).
+    fn jacobian(&self, i: usize, p: Point) -> [f64; 3];
+    fn share_along(&self, i: usize, from: Point, u: [f64; 3], len: f64) -> Share;
+    /// Largest |dm_i/dp_axis| over the workspace.
+    fn worst_axis_share(&self, i: usize, axis: Axis) -> f64;
+
+    // D. How segments map.
+    /// `Some`: every motor is an affine function of the toolhead (exact
+    /// segments, the existing path). `None`: segments must be fitted.
+    fn linear(&self) -> Option<&LinearMap>;
+
+    // E. Homing.
+    fn homing(&self, axis: Axis) -> HomeKind;
+
+    // F. Workspace beyond the configured box.
+    fn check_move(&self, from: Point, to: Point) -> Result<(), Unreachable>;
+    /// Path fractions where a move is broken so per-piece limits stay
+    /// tight (`[1.0]`: no break).
+    fn split(&self, from: Point, to: Point) -> Vec<f64>;
+}
+
+pub enum HomeKind {
+    /// The axis homes on its own: `axis_motors(axis)` move along it, each
+    /// with `const_share`; the trigger shifts motor offsets (today's code).
+    PerAxis,
+    /// The axis is established together with others by motors homing in
+    /// motor space, each to its own endstop (delta towers, a polar
+    /// angle). Not built.
+    Motors { motors: Vec<usize>, axes: [bool; 3] },
+}
+```
+
+What each means for a non-linear kinematics (delta with linear rails;
+polar with a turning bed and a radial arm):
+
+| method | cartesian, CoreXY | delta | polar |
+|---|---|---|---|
+| `axis_motors(X)` | rows' non-zero pattern | the three towers | angle and radius |
+| `motor_axes(i)` | pseudo-inverse column pattern (same as the rows' for both kinds) | X, Y, Z | X, Y |
+| `const_share(i, Z)` | the row entry | 1 per tower (a pure Z move moves every carriage by the same amount) | Z motor 1 |
+| `const_share(i, X)` | the row entry | `None` | `None` |
+| `motors_from_toolhead` | `M p` | carriage height per tower; `Unreachable` outside the arms | radius, and the angle nearest `near` |
+| `toolhead_from_motors` | least squares `(MᵀM)⁻¹Mᵀ m` | intersection of three spheres (not least squares) | from radius and angle; `None` never |
+| `jacobian` | the row (p ignored) | depends on p, unbounded at the reach edge | unbounded at the centre |
+| `share_along` | `lo = hi = row·u`, `curv = 0` | bounds over the stretch | same; a stretch through the centre is refused by `check_move` |
+| `linear` | `Some` | `None` | `None` |
+| `homing(Z)` | `PerAxis` | `Motors{towers, XYZ}` | `PerAxis` |
+| `check_move` | `Ok` | inside the reach radius along the whole line | not within a minimum radius of the centre |
+
+### 3.2 Dispatch (user direction 2026-12-09; DECIDED 2026-12-09, decision 1)
+
+The kind is chosen at run time from the printer config by the one daemon
+binary. Three ways to make the rest static or not:
+
+| | generic `Machine<K>` | enum of implementations | `dyn KinematicsModel` |
+|---|---|---|---|
+| where the one selection happens | a `match` at `Machine::start` instantiating `Machine<Linear>` or `Machine<Delta>` | `Kinematics::from_config` builds the variant | `from_config` boxes the implementation |
+| how far a type parameter spreads | `Inner`, `Machine`, the queue, homing, probing, `sim`, and every holder of a `Machine`: `kiseki-gcode` runner, `kiseki-printer` daemon, most of the machine crate's 48 integration test files; stopping it at the `Machine` handle needs a `dyn` or enum there anyway | none: `Inner.kin` stays a concrete `Kinematics`, as today | none: `Arc<dyn …>` field |
+| code size, compile time | the machine crate's generic code (most of its ~33 k lines of source, incl. machine.rs 6.7 k, queue.rs 2.7 k) monomorphised once per kind; codegen time grows with it | each method once per variant plus a `match`; as today | as today plus a vtable |
+| call cost | inlined | one predictable branch, inlinable; with one variant the `match` folds away | indirect call, not inlined: a few ns |
+| set of kinds | open | closed: a new kind is a new variant (host-only, one crate) | open (a test can inject one) |
+
+**Call rates on the planning path** (estimated from the code, not
+measured): per queued move two or three calls per motor (sites 11-13a:
+limits, step-cap and segment-density shares) plus the forward map for single moves; at the densest
+measured G-code (about 3000 moves/s, `motion-shaping-proposal.md` fact 2)
+and 6 motors that is about 50 k calls/s. At a few ns per indirect call
+that is about 0.1 ms per second of motion, under 0.01 % of a core. Segment
+generation for the linear kinematics makes **no** kinematics call per
+segment or per sample: it uses `MotorMap` constants taken once per motor
+per run (site 14). The future fitted path (section 5.1) maps every sample
+but is entered once per piece and motor, so dispatch is per piece, not per
+sample.
+
+So `dyn` would cost nothing measurable, and a generic `Machine<K>` would
+spread a type parameter through machine, queue, sim, gcode and printer for
+no measurable gain. **DECIDED (user, 2026-12-09): an enum** `Kinematics {
+Linear(Linear) }` that implements `KinematicsModel` by delegating to its
+variant. It is the simplest form that meets the preference for static
+dispatch: no type parameter anywhere, no vtable, the compiler sees through
+it while there is one variant. The trait stays as the contract each
+implementation is written and tested against; a hot loop that wants a
+monomorphised body (the future fitter) takes `K: KinematicsModel` and is
+entered by one `match` per batch. The closed set costs nothing real:
+kinematics are host code in one crate. A test-only non-linear kinematics
+(section 6, slice 5) is a variant behind the `sim` feature.
+
+### 3.3 Where it lives (DECIDED 2026-12-09, decision 2: A)
+
+Config validation needs the shares too (sites 2, 3, 4), and today answers
+them from `Role::row()`, a second copy of the rows. Options:
+
+* **A. Module `kiseki_config::kinematics` (DECIDED, user, 2026-12-09).** The type, the
+  trait and the implementations next to the roles and the kind they are
+  built from; validation builds the kinematics from the resolved roles and
+  asks it; `kiseki-machine::kinematics` re-exports it, so machine call
+  sites keep their paths. kiseki-config already holds host maths of this
+  kind (`ztilt.rs`, `stall.rs`). One copy of the rows.
+* B. New crate `kiseki-kinematics` below `kiseki-config`, with `Axis`,
+  `Role` and `KinematicsKind` moved into it and re-exported by
+  kiseki-config. Cleanest layering, one crate more, the types move.
+* C. Stay in `kiseki-machine`; config keeps `Role::row` for its two checks.
+  Two copies of the rows; a delta would need its validation written twice.
+
+### 3.4 Kind, roles and coordinates
+
+* `KinematicsKind` selects the implementation in `from_config`, and only
+  there. A `Role` names what a stepper drives in the `kinematics` node; its
+  meaning is per kind (`Role::of(kind)` stays). `Role::row()` and
+  `Role::moves()` go: the linear implementation holds the rows
+  (`match (kind, role)`), validation asks the kinematics. A delta's tower
+  roles are new `Role` values (names OPEN, the delta proposal's choice).
+* **Toolhead coordinates fixed at X, Y, Z (DECIDED 2026-12-09, decision 3).** E stays outside
+  the kinematics as the pose's fourth coordinate (`Motor.e`), so pressure
+  advance and every extruder limit are untouched. Extra axes (a second
+  carriage's U, rotary A/B) are not in scope; `Point` as a named type keeps
+  widening it a type change, not a redesign.
+
+## 4. The linear/non-linear split, and bit-identity
+
+**How code asks.** `kin.linear() -> Option<&LinearMap>`. `LinearMap` is
+today's `Kinematics` struct moved verbatim (`rows`, `pinv`, `new`,
+`invert3`, `row`, the two maps): the same code in the same order. Rows are
+fixed at construction from the config (the motor count varies per config,
+so not compile-time constants); nothing about the arithmetic changes.
+
+**What callers do with the answer.**
+
+| caller group | linear | non-linear |
+|---|---|---|
+| maps, patterns (sites 6, 7, 21, 23, 26-28, 31) | trait methods; the linear bodies are the current expressions | same methods |
+| shares along a move (11-13a) | `share_along`: `lo = hi = r0 u0 + r1 u1 + r2 u2` (same summation order); site 11 adds `e u_e` to it exactly as now | bounds over the stretch, `curv` adds a `v²` term (5.2) |
+| constant shares (2, 8, 9, 16-19, 22, 24, 25) | `const_share` / `worst_axis_share` return the row entry | `const_share` where it exists (delta Z), `worst_axis_share` over the workspace, otherwise the motor-space homing path |
+| affine map (10, 14, 15, 29, 33) | `linear()?.row(i)` builds `MotorMap` as now | the fitted path (5.1); until it exists bring-up refuses a kinematics without `linear()` |
+
+**Guarantee.** (1) `LinearMap` is moved, not rewritten; (2) every linear
+method body is the current expression of the site it replaces, and where a
+site combined a row with other terms (site 11's extruder term, site 12's
+`MotorMap`) the method returns the same intermediate value
+(`lo == hi ==` the signed dot product) so the site's expression is
+unchanged; (3) the queue, shaping and trajectory code keep consuming
+`MotorMap`, built from `linear().row(i)` as now.
+
+**Proof (slice 0, before any change; DECIDED 2026-12-09, decision 7: the
+full fixture set below).** Golden digests recorded on `main`,
+FNV-1a over the debug text like `planner_golden.rs` and
+`shaping.rs` `UNSHAPED_STREAM`:
+
+* every wire segment each simulated device received (`segment_log`), per
+  device, for fixed jobs on: the Ender 3 fixture (cartesian; homing, a
+  short print, `move_to`, `force_move`), `configs/sim/corexy-4z-ebb36.kdl`
+  (CoreXY, 4 Z, extruder on a CAN toolhead; homing incl. sensorless where
+  the fixture supports it, Z tilt, bed mesh, a print with different X and Y
+  shapers and pressure advance under the mesh), `configs/sim/trident-eddy.kdl`
+  (eddy Z homing, guarded probing travel, one guard stop),
+  `configs/sim/corexy-accel-ebb36.kdl` (a resonance excitation);
+* the homing and probing reports and the final `Position` (motor
+  microsteps, toolhead `to_bits()`) of each job;
+* a unit table: both maps and every share for a fixed set of points on
+  both kinds, compared bit for bit (`f64::to_bits`).
+
+The existing `planner_golden` and `UNSHAPED_STREAM` digests stay as they
+are and must not change either. Every later slice runs these unchanged;
+a slice that needs to re-record one is wrong by definition.
+
+## 5. What a non-linear kinematics needs (sketch, not built)
+
+Delta and polar are the test cases. For each need: what carries it, what
+is left for the implementation.
+
+### 5.1 Segments: fitted within the existing format and bounds
+
+The device evaluates a segment only at its samples (`docs/motion.md`,
+segment format). So the exact requirement is per sample: the emitted
+position within the error bound of the ideal **at every sample**. The
+planner keeps planning straight toolhead lines (lookahead and junctions
+unchanged); for each motor the ideal at sample `k` is
+`f_i(pose(t_k))`, `f_i` the forward map.
+
+* **DECIDED (user, 2026-12-09, decision 4): fit against the exact
+  position at each device sample.**
+* **Hook:** a second source for `MotorGen`: besides "one quadratic over
+  these samples" (`add_with`) and "one cubic" (`add_cubic`), "these exact
+  sample values". The open segment is extended while one polynomial
+  (order 2, else the cubic fit already built) through the anchoring rule
+  stays within the merge tolerance of every exact sample it covers; the
+  check is exact at the samples, so the existing bound
+  (`tolerance + KINK_TOLERANCE` plus rounding, `trajectory.rs` "Error
+  bound") holds unchanged. No derivative bound is needed from the
+  kinematics.
+* Cost: one forward map per sample per motor (a square root for a delta:
+  20 k samples/s x 3 towers, well under 1 ms of CPU per second of motion,
+  estimated), computed in one call per piece and motor.
+* Left for later: the generator change itself, segment rates on CAN (a
+  fitted delta tower needs more segments than a linear axis on curves;
+  unmeasured), and the queue's batch boundaries (the fitter must see whole
+  pieces, as shaping does).
+
+### 5.2 Per-motor limits that vary along a move
+
+* **Hook:** `share_along` and `split`. A move is split (like the bed mesh's
+  `compensated_specs`, which already turns one logical move into several
+  `MoveSpec`s with their own limits) where the shares change much; each
+  piece gets `v <= V_i / max(|lo|, |hi|)` and
+  `a <= (A_i - v² curv) / max(|lo|, |hi|)`: the motor's acceleration is
+  `J·a + uᵀ H u v²`, so at constant toolhead speed a delta carriage still
+  accelerates. Collinear pieces join at full speed (junction speed of a
+  straight continuation).
+* Left for later: how finely to split (a delta-specific rule), whether the
+  lookahead needs a per-piece `v²` coupling beyond this conservative split.
+
+### 5.3 Homing that is not along a toolhead axis
+
+* **DECIDED (user, 2026-12-09, decision 6): `homing(axis)` is declared
+  now**, with `PerAxis` built and `Motors{..}` declared for later.
+* **Hook:** `homing(axis)`. `PerAxis` is today's code, needing
+  `const_share` for every motor of the axis (true for both linear kinds,
+  and for the Z axis of a polar printer). `Motors{..}` hands the axes to a
+  motor-space homing: each tower to its own endstop, the reference set per
+  motor (`offset_mm` from the endstop's configured carriage position), the
+  toolhead from `toolhead_from_motors`, all of X, Y, Z homed at once
+  (`homed: [bool; 3]` already expresses that).
+* **The seam cannot hide:** three towers stopping each on its own endstop
+  at the same time needs three stop groups on one device; `kiseki-fw-core`
+  has `MAX_GROUPS = 2` (`groups.rs:13`). Either home the towers one or two
+  at a time (motor-space approach of one carriage while the others stand:
+  host-only), or raise the device constant (a firmware RAM change; whether
+  the group count is part of the schema is to be checked then). OPEN for
+  the delta proposal.
+* Delta eddy or switch Z probing is exact even so: a pure Z move moves all
+  carriages equally (`const_share(Z) = 1`), so triggered Z descents keep
+  the exact single-move planner (site 18).
+* Left for later: the back-off and blind moves (`axis_move`, `force_move`)
+  are `PerAxis` only; a motor-space homing needs its own (motor jog).
+
+### 5.4 Workspace that is not a box
+
+* **Hook:** `check_move(from, to)` after the configured box check. A delta
+  refuses a line that leaves the reach radius anywhere along it (the line
+  can leave and re-enter between two inside end points); a polar printer
+  refuses (or a later version routes around) a line that passes within a
+  minimum radius of the centre, where the angle rate is unbounded.
+  The box stays the bounding box (axis `min`/`max` in config).
+* Left for later: config syntax for the radius and the delta geometry.
+
+### 5.5 Forward map that is not least squares
+
+* **Hook:** `toolhead_from_motors` returns `Option<Point>`: a delta's is
+  three-sphere intersection, `None` for carriage positions no effector
+  satisfies (only before homing). Least squares is the linear
+  implementation's business (it is what makes several Z motors agree).
+  Callers that report a position (sites 6, 27) treat `None` as "unknown",
+  which they already do for unhomed axes.
+
+### 5.6 Input shaping and pressure advance
+
+* **Shaping in toolhead space (DECIDED 2026-12-09, decision 5).** `shaping::Stage` already
+  computes the shaped channel pose (`pose_at`); a non-linear motor's ideal
+  is `f_i(shaped pose(t_k))`, fed to the fitter of 5.1. Linear kinematics
+  keep the exact per-motor taps (`motor_taps`), which are the same thing
+  for an affine `f_i`. Resonances are measured on the toolhead (the
+  accelerometer), so shaping where they are measured is the natural model;
+  a polar bed's rotary inertia might later want a motor-space shaper on
+  the angle motor (OPEN, later).
+* **Pressure advance** acts on E, outside the kinematics: unchanged.
+* **The seam cannot hide:** the step-rate and acceleration proofs of
+  `host-architecture.md` "Limits: the proofs" (site 10,
+  `mixed_axis_caps`) rely on every motor being a fixed mix of axes. A
+  non-linear kinematics under shaping needs its own bound (for example a
+  margin on the shares plus the generator's existing cap check as the
+  defence); left for the implementation, flagged here.
+
+### 5.7 Other things the seam cannot hide
+
+* Single moves (`move_to`, `move_toolhead`, homing XY travel) use the
+  exact one-segment-per-phase planner (`planner.rs`, site 18). A
+  non-linear XY single move needs the fitted path; the simplest is to send
+  such moves through the print-time queue. Pure Z moves of a delta stay
+  exact.
+* Z tilt (sites 4, 30, 32) is defined on independent pure-Z motors; it
+  stays a linear-kinematics feature, refused at config load for a kind
+  without `Role::Z` motors (already the case).
+* Resonance excitation (site 29) emits per-motor cubics from constant
+  shares; a non-linear version linearises at the test position or uses
+  the fitter. Linear only for now; refused otherwise.
+
+## 6. Features layered on the kinematics
+
+| feature | through the seam |
+|---|---|
+| sensorless homing and stall tuning | AM via `axis_motors`; motor speed at the homing speed via `const_share` (`PerAxis` only); config validation uses the same method |
+| eddy travel guard | F/I via the maps; the axes a stopped motor unhomes via `motor_axes` (the guard's comment asking for the pseudo-inverse column is answered) |
+| Z tilt, bed mesh | mesh: toolhead-space, before the kinematics: unchanged. Z tilt: pure Z motors, motor offsets: linear only |
+| resonance excitation and measurement | `linear()` for the per-motor cubic shares; measurement analysis is in toolhead space: unchanged |
+| bit-exact mirror | motor space (wire segments): unaffected |
+| telemetry and status position | `toolhead_from_motors` |
+| simulator physics | `SimPrinter` holds the same `Kinematics` value for its maps; the mechanical plant takes the commanded toolhead from them; the bed's Z pivots stay pure-Z motors |
+
+## 7. Behaviour on fault, stop, host loss and restart
+
+The kinematics has no state of its own: motor offsets stay in `Motor`,
+homed flags in `Inner`. Nothing changes on any path: a fault halts devices
+as now; a triggered stop reports motor positions and the toolhead follows
+from `toolhead_from_motors`; on host loss devices end at rest on their
+planned path; a restart starts unhomed. For a non-linear kinematics, the
+one new case is `toolhead_from_motors` returning `None` (status shows no
+position; every move is refused until homing), which only happens unhomed.
+
+## 8. Testing on the simulator (virtual time)
+
+* Slice 0's golden digests (section 4) run in every later slice, in
+  virtual time like every machine test; each new golden test that takes
+  10 s or more goes on the slow list (`docs/development.md`).
+* Unit tests per implementation of the trait's contract: `toolhead ∘
+  motors` round trip, `jacobian` against finite differences of the forward
+  map, `share_along` containing `jacobian·u` at sampled points,
+  `axis_motors`/`motor_axes` consistent with the Jacobian. Written once
+  over `K: KinematicsModel`, run for `Linear` (both kinds) now and for each
+  later implementation.
+* Slice 5 (optional): a test-only non-linear variant (a cartesian with a
+  small smooth warp of X along Y) behind the `sim` feature, enough to check
+  that bring-up refuses it cleanly and that config validation and status
+  handle `linear() == None`; it is the first fixture of the later fitted
+  path.
+
+## 9. Costs
+
+* Firmware: none (no device code changes; flash and RAM unchanged).
+* Wire: none; `SCHEMA_HASH` unchanged.
+* Host CPU: at most one predictable branch per kinematics call; about
+  50 k calls/s at the densest G-code (estimated, section 3.2). Unmeasured;
+  the golden digests and the existing timing tests cover regressions.
+* Host RAM: the same rows and pseudo-inverse as now, plus the `axis_motors`
+  lists precomputed (a few dozen bytes).
+* Code: about 1,300 lines touched in total over the slices (section 10),
+  most of it mechanical.
+
+## 10. Staged build plan
+
+Each slice lands alone, changes no behaviour, and runs slice 0's digests.
+
+| slice | content | crates | rough size | test |
+|---|---|---|---|---|
+| 0 | golden digests recorded on `main`: per-device segment streams, reports and positions for the cartesian and three CoreXY fixture jobs; the unit table of maps and shares | kiseki-machine (tests) | 350 lines of tests | the tests themselves, on `main` |
+| 1 | the type: `LinearMap` moved verbatim, `Linear`, the `KinematicsModel` trait, `enum Kinematics`, `from_config`; re-export in kiseki-machine; existing `row()` calls compile through a temporary `linear().row()` | kiseki-config (or the location of decision 2), kiseki-machine | 400 | contract tests over `K: KinematicsModel`; digests unchanged |
+| 2 | maps and patterns moved: status, telemetry, sim, guard, probe, eddy, stall membership (sites 6, 7, 20, 21, 23, 25-28, 31) | kiseki-machine | 200 | digests; guard and stall tests |
+| 3 | shares and limits: `limits`, `move_spec`, `check_step_rates`, `driver_settings`, `measure`; `mixed_axis_caps`, `motor_map`, segment density and excitation through `linear()`; bring-up refuses a kinematics without `linear()` (sites 8-15, 29) | kiseki-machine | 250 | digests; shaping-limit tests |
+| 4 | homing through `homing()` and `const_share` (sites 16-19, 22, 24); config validation through the type (sites 2-4); `Role::row`/`Role::moves` removed; the `kinematics.rs` module docs, `motion.md`, `dev/04-motion.md` and `host-architecture.md` describe the seam | kiseki-config, kiseki-machine, docs | 250 | digests; config tests; homing tests |
+| 5 (optional) | test-only non-linear variant behind `sim`; refusal paths | kiseki-config, kiseki-machine | 150 | refusal tests |
+
+Slices 2 to 4 touch disjoint areas and may be merged into one branch if
+the reviewer prefers; slice 0 must land first. No hardware test: nothing
+hardware-dependent changes (every claim is "the same segments as before",
+proved on the simulator).
+
+## 11. Older text that this touches
+
+* `crates/kiseki-machine/src/kinematics.rs` module docs: "a non-linear
+  kinematics would implement the same three operations": three are not
+  enough (section 2); slice 4 rewrites them.
+* `docs/motion.md` "Planner" and `docs/dev/04-motion.md` "Pose and
+  kinematics": correct for today; pointers to this proposal added.
+* `guard.rs:626` comment: answered by `motor_axes` (slice 2).
+* `docs/motion-shaping-proposal.md` option B ("non-linear kinematics would
+  need the same step anyway"): this proposal's 5.1 fits against exact
+  samples instead of fixed-length cubic Hermite pieces; no conflict for
+  the linear kinds.
+
+## Decisions (user, 2026-12-09)
+
+The user accepted the proposal and the plan on 2026-12-09, with all seven
+decisions as recommended. What constrains later work is also in
+`docs/decisions.md` ("Motion").
+
+1. **Dispatch on the host: an enum of implementations** (`Kinematics`,
+   one variant `Linear` today) implementing `KinematicsModel`; not
+   `dyn`, not a generic `Machine<K>`. Within the user direction of the
+   same day: no kinematics on devices; host `dyn` allowed but avoided.
+2. **Location: a module in `kiseki-config`** (`kiseki_config::kinematics`),
+   re-exported by `kiseki-machine`; config validation uses it instead of
+   `Role::row`.
+3. **Toolhead coordinates fixed at X, Y, Z**, the extruder outside the
+   kinematics (`Motor.e`).
+4. **Non-linear segments are fitted against the exact position at each
+   device sample** (section 5.1); the trait needs only the forward map
+   for it.
+5. **Input shaping for non-linear kinematics in toolhead space**, then the
+   forward map (section 5.6).
+6. **`homing(axis)` declared now**: `PerAxis` built, `Motors{..}` declared
+   for a later motor-space homing.
+7. **Slice 0 covers the full golden fixture set** of section 4 (Ender 3;
+   CoreXY 4 Z with Z tilt, mesh, shapers and pressure advance; eddy
+   Trident with the guard; the accelerometer CoreXY with an excitation).
+
+Still OPEN (for the later delta or polar work, not for this seam): tower
+role names (3.4); concurrent tower homing against the devices' two stop
+groups (5.3); how finely to split non-linear moves and the `v²` coupling
+in the lookahead (5.2); a step-rate bound for non-linear kinematics under
+shaping (5.6); a motor-space shaper for a polar bed (5.6).
+
+## As built
+
+Nothing built yet. Each slice of section 10 adds its entry here (what was
+built, deviations from this design, the golden digests unchanged).

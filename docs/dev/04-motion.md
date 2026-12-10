@@ -101,7 +101,9 @@ Code: [`crates/kiseki-machine/src/`](../../crates/kiseki-machine/src/)
 The pose is `(x, y, z, e)` in millimetres, with `e` the filament position.
 `Kinematics` maps a pose to motor positions. Two models exist, cartesian and
 CoreXY (`a = x + y`, `b = x - y` in belt travel); both are linear, which the
-generator relies on. A role (`x`, `a`, `z`, `e`, ...) can drive several
+generator relies on (a trait seam for non-linear kinematics is proposed in
+[kinematics-trait-proposal.md](../kinematics-trait-proposal.md), not
+built). A role (`x`, `a`, `z`, `e`, ...) can drive several
 steppers. Bed-mesh compensation is applied in the machine layer by adding a
 Z offset per point and subdividing long moves (`mesh.rs`).
 

@@ -103,7 +103,9 @@ Code: `crates/kiseki-machine/src/planner.rs`, tests
   (accel), `v` (cruise), `v(n3-k)/n3` (decel, `decel_to_rest`, ends at
   rest), `v = 1/((n1+n3)/2 + 1 + nc)`. Speed and acceleration never exceed
   the continuous plan's.
-* Cartesian and CoreXY are linear, so every motor's trajectory is its
+* Cartesian and CoreXY are linear (the seam for non-linear kinematics:
+  [kinematics-trait-proposal.md](kinematics-trait-proposal.md), not built),
+  so every motor's trajectory is its
   travel times the same normalised profile: piecewise quadratic, **one
   order-2 segment per phase, exactly** (a cruise longer than
   `MAX_DURATION` is split). The only error is coefficient rounding to the

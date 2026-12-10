@@ -108,6 +108,13 @@ history at revision `d90c92ab`.
   on CAN), the corner tolerance follows the merge tolerance, dense
   stretches get one cubic. When a link cannot carry the segments the
   planner slows down rather than underrun (user, 2026-11-27 and 2026-11-30).
+- Kinematics is host-only: no kinematics type, trait object or wire field
+  on a device; a new kinematics (delta, polar) is a host-only change. On
+  the host one `Kinematics` enum of implementations behind the
+  `KinematicsModel` trait; `dyn` is allowed but avoided, since a daemon
+  drives one printer. Cartesian and CoreXY segment output stays
+  bit-identical through the seam, pinned by golden tests
+  (`docs/kinematics-trait-proposal.md`) (user, 2026-12-09).
 - Unknown G-code: only a built-in list of commands that can never affect
   motion, temperature or safety is skipped; anything else unknown stops the
   job. A skipped M109 would print cold (user, 2026-11-27).
