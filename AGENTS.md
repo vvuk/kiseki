@@ -1,6 +1,8 @@
 **IMPORTANT**: work is tracked in Lific, project `K` (see "Issue tracking: Lific" at the end). Open a session with `get_briefing(project='K', since='last')`.
 
 This repository uses `jj` for version control. Use `jj` commands, do not use `git` commands.
+Refer to revisions by change ID, not commit ID: a rebase, squash or describe
+gives a commit a new commit ID, but its change ID stays the same.
 
 Commit after every finished large task. You can always squash changes into that commit if
 additional work is needed.
