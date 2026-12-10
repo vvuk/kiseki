@@ -37,6 +37,7 @@ mod homing_halted;
 mod host_loss;
 mod identity;
 mod inputs;
+mod kin_golden;
 mod liveness;
 mod lookahead;
 mod machine;

@@ -817,6 +817,10 @@ pub struct SimOutputs {
     /// Every segment request received, in order (motor, stream start,
     /// segment) when [`SimConfig::record_segments`] is on.
     pub segment_log: Vec<(u8, bool, kiseki_proto::WireSegment)>,
+    /// Every stream start received, in order: (motor, first-sample tick,
+    /// `end` flag) when [`SimConfig::record_segments`] is on. One entry per
+    /// `true` entry of [`SimOutputs::segment_log`], same order.
+    pub stream_starts: Vec<(u8, Tick, bool)>,
     /// Timed output ([`SimConfig::step_output`]): every step on the pins
     /// as (device tick, motor, direction), in play order.
     pub timed_log: Vec<(Tick, u8, i8)>,
@@ -845,6 +849,7 @@ impl SimOutputs {
             step_log: Vec::new(),
             host_heard_log: Vec::new(),
             segment_log: Vec::new(),
+            stream_starts: Vec::new(),
             timed_log: Vec::new(),
             sample_log: Vec::new(),
             discarded_steps: 0,
@@ -1887,10 +1892,12 @@ fn record_segment(outputs: &Arc<Mutex<SimOutputs>>, msg: &[u8]) {
     let Ok((h, body)) = kiseki_proto::split(msg) else {
         return;
     };
+    let mut start = None;
     let rec = if h.key == StartStream::REQ_ID {
-        kiseki_proto::decode::<StreamStart>(body)
-            .ok()
-            .map(|r| (r.motor, true, r.segment))
+        kiseki_proto::decode::<StreamStart>(body).ok().map(|r| {
+            start = Some((r.motor, r.start, r.end));
+            (r.motor, true, r.segment)
+        })
     } else if h.key == Enqueue::REQ_ID || h.key == EnqueueEnd::REQ_ID {
         kiseki_proto::decode::<EnqueueSegment>(body)
             .ok()
@@ -1902,6 +1909,9 @@ fn record_segment(outputs: &Arc<Mutex<SimOutputs>>, msg: &[u8]) {
         && let Ok(mut o) = outputs.lock()
     {
         o.segment_log.push(r);
+        if let Some(s) = start {
+            o.stream_starts.push(s);
+        }
     }
 }
 

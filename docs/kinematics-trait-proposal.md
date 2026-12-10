@@ -301,12 +301,16 @@ FNV-1a over the debug text like `planner_golden.rs` and
 
 * every wire segment each simulated device received (`segment_log`), per
   device, for fixed jobs on: the Ender 3 fixture (cartesian; homing, a
-  short print, `move_to`, `force_move`), `configs/sim/corexy-4z-ebb36.kdl`
-  (CoreXY, 4 Z, extruder on a CAN toolhead; homing incl. sensorless where
-  the fixture supports it, Z tilt, bed mesh, a print with different X and Y
-  shapers and pressure advance under the mesh), `configs/sim/trident-eddy.kdl`
+  short print, `move_to`, `force_move`), `trident-manta-ebb36.kdl`
+  (CoreXY, 3 Z, extruder on a CAN toolhead: sensorless X/Y and switch Z
+  homing, Z tilt, bed mesh, a print with different X and Y shapers and
+  pressure advance under the mesh; `corexy-4z-ebb36.kdl` has none of Z
+  tilt, mesh or sensorless homing; and the same printer with limits made
+  to bind, a homing that backs off on both belts and a CoreXY
+  `force_move`), `configs/sim/trident-eddy.kdl`
   (eddy Z homing, guarded probing travel, one guard stop),
-  `configs/sim/corexy-accel-ebb36.kdl` (a resonance excitation);
+  `configs/sim/corexy-accel-ebb36.kdl` (CoreXY, 4 Z: homing, a resonance
+  excitation);
 * the homing and probing reports and the final `Position` (motor
   microsteps, toolhead `to_bits()`) of each job;
 * a unit table: both maps and every share for a fixed set of points on
@@ -542,7 +546,8 @@ decisions as recommended. What constrains later work is also in
 6. **`homing(axis)` declared now**: `PerAxis` built, `Motors{..}` declared
    for a later motor-space homing.
 7. **Slice 0 covers the full golden fixture set** of section 4 (Ender 3;
-   CoreXY 4 Z with Z tilt, mesh, shapers and pressure advance; eddy
+   CoreXY with Z tilt, mesh, shapers and pressure advance (on the Trident
+   config, 3 Z: the 4-Z config has none of them; slice 0 as built); eddy
    Trident with the guard; the accelerometer CoreXY with an excitation).
 
 Still OPEN (for the later delta or polar work, not for this seam): tower
@@ -553,5 +558,25 @@ shaping (5.6); a motor-space shaper for a polar bed (5.6).
 
 ## As built
 
-Nothing built yet. Each slice of section 10 adds its entry here (what was
-built, deviations from this design, the golden digests unchanged).
+Each slice of section 10 adds its entry here (what was built, deviations
+from this design, the golden digests unchanged).
+
+**Slice 0 (K-588), built on the simulator.**
+`crates/kiseki-machine/tests/integration/kin_golden.rs`: six jobs (Ender 3;
+the Trident with Z tilt; the Trident with a bed mesh and a shaped print;
+the Trident with limits made to bind, a Y homing that backs off on both
+belts and a CoreXY `force_move`; the eddy Trident; the 4-Z CoreXY with a
+resonance excitation) pin per device and motor every segment request
+(with each stream's start tick and end flag), the TMC2209 writes, the
+reports and the positions (machine, status and telemetry), plus a table of
+both maps and the shares. Deviations from the text above: Z tilt, mesh,
+sensorless homing and the print run on `trident-manta-ebb36.kdl` (3 Z),
+not on `corexy-4z-ebb36.kdl`, which has none of them (the 4-Z config
+keeps homing and the excitation); the Trident runs fewer probe touches and
+a 3x3 mesh (run time). Needed one change in `kiseki-sim`: its output log
+gained `stream_starts` (motor, start tick, end flag per stream start), as
+the segment log drops those. Sites 11 and 13 (per-motor limits), 16 and
+17 (coupled back-off, CoreXY `force_move`) are pinned only by the
+`trident_bind` job; sites 6 (status, telemetry positions) by the `events`
+entries. Not pinned by slice 0 but by existing tests the slices also
+run: sites 2, 9, 10, 12, 13a, 22, 23, 29.

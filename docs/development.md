@@ -467,6 +467,34 @@ discovery and timeouts are the same as on vcan (`DiscoveryOptions::for_bitrate`)
 | `crates/kiseki-thermal` (`src/sensor.rs`, `tests/control.rs`) | datasheet spot values and round trips; controllers on the plant (bang-bang band, model overshoot, ±30 % mismatch, part fan), identification, monitor |
 | `crates/kiseki-host/tests/thermal.rs` | protocol level on the sim plant: hold, detached sensor, host silence, open/short sensor, stuck heater + cut-off |
 | `crates/kiseki-machine/tests/integration/thermal.rs` | whole machine: waits, linked fan, model vs bang-bang, calibration, fault injection with time bounds, heaters off on machine faults, control during homing |
+| `crates/kiseki-machine/tests/integration/kin_golden.rs` | golden output of the kinematics (K-588), see below |
+
+**Kinematics golden tests** (`kin_golden.rs`, recorded on `main` before
+the kinematics seam of `docs/kinematics-trait-proposal.md`). Six
+simulator jobs in virtual time: the Ender 3 (cartesian: homing, `move_to`,
+`force_move`, a shaped print with pressure advance), the Trident (CoreXY,
+three Z: sensorless homing and Z tilt; a bed mesh and a shaped print with
+pressure advance under it; limits made to bind with a homing that backs
+off on both belts and a CoreXY `force_move`), the eddy Trident (eddy Z homing, a guarded
+probe, a probe the travel guard stops) and the four-Z CoreXY with an
+accelerometer (a resonance excitation). They pin, per device and motor,
+every segment request the simulated device received (with each stream's
+start tick; count and FNV-1a digest of the debug text, with a checkpoint
+every 16 entries), the TMC2209 register writes per chip, and the reports
+and final positions (f64 as `to_bits`; the machine's, the status's and the
+telemetry's); a table test pins both
+position maps and the shares bit for bit. Each job runs twice, the second
+time with random real-time yields at every thread hand-off, and the two
+must agree. A failure names fixture, device, motor and the first
+divergence (the exact entry for the short streams, a 16-entry window for
+segment streams), and dumps every stream under
+`target/tmp/kin-golden/` for a diff against the same dump on the base.
+`KISEKI_GOLDEN_PRINT=1` with `--no-capture` prints the constants.
+Re-record them only for an intended change of motion output, with the
+reason in the commit; never to make a kinematics change pass. A change to
+a config the jobs read (`trident-manta-ebb36.kdl`, the Ender 3 fixture,
+`configs/sim/`) moves them too and re-records on `main` in the commit that
+changes the config.
 
 The simulator (`crates/kiseki-sim`) runs `kiseki-fw-core` with a
 deliberately drifting clock (default 75 ppm): on a thread in real time, or
