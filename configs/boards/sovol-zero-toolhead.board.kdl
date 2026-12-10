@@ -133,8 +133,10 @@ pwm-output "HOTEND-FAN" pin="PA6" active-low=#false   // the stock hotend fan, t
 
 // Hotend thermistor on PA5 = ADC12_IN5 (DS5792 Rev 13, Table 5, p. 32),
 // 11 500 ohm pull-up (stock setup). The sensor curve is a printer-config
-// fact. UNVERIFIED: the pull-up against the board (a smaller real pull-up
-// reads cold, the overheating direction).
+// fact. UNVERIFIED: the pull-up against the board. Which way an error reads
+// cold (the overheating direction) depends on the sensor: with the stock
+// sensor, whose resistance rises with temperature, a LARGER real pull-up
+// reads cold, about 6.7 °C per 1 % at 300 °C; with an NTC a smaller one.
 thermistor "TH" pin="PA5" pullup-ohm=11500
 
 // ---------------------------------------------------------------- Digital inputs

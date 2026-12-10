@@ -1534,6 +1534,7 @@ heater "hotend" output="main:HE0" sensor="main:TH0" {
                                       // ntc-100k-3950, "beta" r25=100000 beta=3950,
                                       // "steinhart-hart" a= b= c=,
                                       // "points" { point 25 100000; point 150 1655; point 250 227.8; }
+                                      //   (three points; falling = NTC, rising = RTD-like, thermal.md)
     max-temp 285          // required: hard limit; the device shuts the heater down at it (OverTemp)
     max-target 270        // required: highest target the host accepts; strictly below max-temp
     min-temp 0            // colder reads as an open sensor (default 0)
@@ -1585,9 +1586,13 @@ led "case" output="main:FAN3" { default 0; max-power 1.0; }             // LED s
   relation between the two, and a missing one is refused with a suggestion
   10 °C below `max-temp`.
 * A sensor and pull-up that cannot separate `min-temp` from `max-temp` is
-  refused. Warnings: a resolution worse than 1 °C per ADC code at
+  refused, as is one whose reading at `max-temp` + 40 °C (the end of the
+  device's valid range) is not at least one ADC code hotter than at
+  `max-temp`. Warnings: a resolution worse than 1 °C per ADC code at
   `max-temp` (12 bits assumed; the device's own bits are used at
-  bring-up), and a beta-only model above 150 °C.
+  bring-up), a beta-only model above 150 °C, and a `"points"` curve
+  whose highest point is below `max-temp` (extrapolated readings; also
+  for a `temperature-sensor`).
 * `control "model"` needs `gain`, `time-constant` and `dead-time` (from
   `calibrate`); `response` defaults to `max(time-constant / 20, 3 x
   dead-time)`; its `fan` must exist.

@@ -1189,8 +1189,8 @@ heater "hotend" output="main:HE0" sensor="main:TH0" {
 }
 heater "bed" output="main:HB" sensor="main:THB" {
     sensor-type "points" { point 25 100000; point 60 24161; point 100 6369; }
-    max-temp 110
-    max-target 100
+    max-temp 100
+    max-target 90
 }
 fan "part" output="main:FAN0"
 fan "hs" output="main:FAN1" { heater "hotend"; on-above 50; }
@@ -1206,6 +1206,105 @@ fan "hs" output="main:FAN1" { heater "hotend"; on-above 50; }
     assert!(matches!(h.control, ControlConfig::Model { .. }));
     assert_eq!(c.fans[1].heater, Some(("hotend".into(), 50.0)));
     assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+}
+
+/// A `points` curve read above its highest point is extrapolated: a
+/// warning for a heater or a temperature sensor, not a refusal (K-601
+/// review, finding 4); none at or below the top point.
+#[test]
+fn points_above_the_highest_point_warn() {
+    let text = with(
+        r#"
+heater "bed" output="main:HB" sensor="main:THB" {
+    sensor-type "points" { point 25 100000; point 60 24161; point 100 6369; }
+    max-temp 120
+    max-target 100
+}
+temperature-sensor "box" sensor="main:TH0" {
+    sensor-type "points" { point 25 100000; point 60 24161; point 100 6369; }
+    max-temp 130
+}
+"#,
+    );
+    let c = load("points_extrapolated", &[("p.kdl", &text)]).unwrap();
+    let w: Vec<_> = c.warnings.iter().map(|w| w.message.as_str()).collect();
+    assert_eq!(w.len(), 2, "{w:?}");
+    assert!(
+        w[0].contains("heater `bed`: max-temp 120 °C is 20 °C above the highest point (100 °C)"),
+        "{w:?}"
+    );
+    assert!(
+        w[1].contains("`box`: max-temp 130 °C is 30 °C above the highest point (100 °C)"),
+        "{w:?}"
+    );
+    let c = load(
+        "points_not_extrapolated",
+        &[(
+            "p.kdl",
+            &text
+                .replace("max-temp 120", "max-temp 100")
+                .replace("max-target 100", "max-target 90")
+                .replace("max-temp 130", "max-temp 90"),
+        )],
+    )
+    .unwrap();
+    assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+}
+
+/// A rising fit that turns over between max-temp and the device's range
+/// margin (max-temp + 40 °C) is refused at load, not by the device at
+/// bring-up (K-601 review, finding 3: vertex at 510 °C, max-temp 500).
+#[test]
+fn rising_points_turning_over_inside_the_device_margin_are_refused() {
+    let t = std::fs::read_to_string(root().join("configs/printers/sovol-zero.kdl"))
+        .unwrap()
+        .replace("point 25 1268.6", "point 0 1500")
+        .replace("point 180 1920.98", "point 200 3140")
+        .replace("point 300 2398.52", "point 400 3980")
+        .replace(
+            "max-temp 355\n    max-target 340",
+            "max-temp 500\n    max-target 490",
+        );
+    assert!(t.contains("max-temp 500"));
+    let e = errors("rising_vertex", &[("p.kdl", &t)]);
+    assert!(has(&e, "does not rise over -100..540"), "{e:?}");
+}
+
+/// The device's valid range ends at max-temp + 40 °C, which must read at
+/// least one ADC code hot-ward of max-temp: a falling curve that reaches
+/// raw 0 just past max-temp is refused at load (K-601 delta review, D3:
+/// beta r25=1000 B=4000 on 4.7 kΩ, raw(395 °C) 0.275, raw(435 °C) 0;
+/// every other range rule passes, and the device would refuse it too).
+#[test]
+fn a_range_end_not_hot_ward_of_max_temp_is_refused() {
+    let zero = std::fs::read_to_string(root().join("configs/printers/sovol-zero.kdl")).unwrap();
+    let bed = |max: &str| {
+        zero.replace(
+            "sensor-type \"beta\" r25=36996 beta=2758",
+            "sensor-type \"beta\" r25=1000 beta=4000",
+        )
+        .replace("max-temp 115\n    max-target 105", max)
+    };
+    let t = bed("max-temp 395\n    max-target 385");
+    assert!(t.contains("r25=1000") && t.contains("max-temp 395"));
+    let e = errors("range_end_hot_ward", &[("p.kdl", &t)]);
+    assert!(
+        has(
+            &e,
+            "heater `bed`: sensor `beta` with a 4700 Ω pull-up cannot tell"
+        ),
+        "{e:?}"
+    );
+    // At max-temp 300 the range end is hot-ward: the range rule passes
+    // (the steep curve is refused for its `jump` instead).
+    let e = errors(
+        "range_end_ok",
+        &[("p.kdl", &bed("max-temp 300\n    max-target 290"))],
+    );
+    assert!(
+        !has(&e, "cannot tell") && has(&e, "runaway `jump`"),
+        "{e:?}"
+    );
 }
 
 #[test]
@@ -3298,6 +3397,113 @@ fn ender3_skr_mini_eddy_loads_and_a_placeholder_still_stops_the_loader() {
         .unwrap()
         + 1;
     assert!(e.to_string().contains(&format!("p.kdl:{line}:")), "{e}");
+}
+
+/// The Sovol Zero (`sovol-zero.kdl`, K-601) loads as committed with the
+/// owner's stock facts and the bench's: the main board as the CAN bridge,
+/// the toolhead on it at 1 Mbit/s, the TMC5160 belts and the line TMC2209
+/// on Z, the endstop sides and polarities, no Z homing and no extruder
+/// yet, the hotend's rising three-point sensor at the stock limit (the
+/// top 55 °C extrapolated) and the bed's lowered limits and widened
+/// min-temp (-10); its warnings are the hotend's resolution and extrapolation.
+#[test]
+fn sovol_zero_loads_with_the_stock_and_bench_facts() {
+    let c = PrinterConfig::load(root().join("configs/printers/sovol-zero.kdl"), &opts()).unwrap();
+    println!("{}", c.summary());
+    assert_eq!(c.kinematics.kind, KinematicsKind::CoreXy);
+    assert_eq!(c.devices.len(), 2);
+    assert!(c.devices[0].bridge.is_some());
+    assert_eq!(
+        c.devices[0].link.transport,
+        Transport::UsbId {
+            id: "zero-main".into()
+        }
+    );
+    assert_eq!(
+        c.devices[1].link.transport,
+        Transport::Can {
+            interface: "can0".into(),
+            id: "zero-toolhead".into(),
+            bitrate: 1_000_000
+        }
+    );
+    let st = |n: &str| c.steppers.iter().find(|s| s.name == n).unwrap();
+    for n in ["belt-x", "belt-y"] {
+        let s = st(n);
+        assert_eq!(s.steps_per_mm(), 320.0, "{n}");
+        assert_eq!(s.driver.as_ref().unwrap().sense_ohm, 0.05, "{n}");
+        assert_eq!(s.driver.as_ref().unwrap().run_current, 2.4, "{n}");
+    }
+    let z = st("stepper-z");
+    assert_eq!((z.role, z.steps_per_mm()), (Role::Z, 800.0));
+    assert_eq!(z.driver.as_ref().unwrap().address, 3);
+    assert_eq!(z.driver.as_ref().unwrap().run_current, 0.7);
+    assert!(c.extruder.is_none());
+    assert_eq!(c.steppers.len(), 3);
+    // X on the toolhead's switch (high when triggered, K-571), at min;
+    // Y on the main board's, at max.
+    let x = c.axis(Axis::X);
+    let e = x.endstop.as_ref().unwrap();
+    assert_eq!(
+        (e.device, e.name.as_str(), e.active_high),
+        (1, "X-STOP", true)
+    );
+    let h = x.homing.as_ref().unwrap();
+    assert_eq!((h.direction, h.position), (Direction::Min, -10.0));
+    let y = c.axis(Axis::Y);
+    let e = y.endstop.as_ref().unwrap();
+    assert_eq!(
+        (e.device, e.name.as_str(), e.active_high),
+        (0, "LIMIT_Y", true)
+    );
+    let h = y.homing.as_ref().unwrap();
+    assert_eq!((h.direction, h.position), (Direction::Max, 152.5));
+    let z = c.axis(Axis::Z);
+    assert!(z.endstop.is_none() && z.homing.is_none() && z.eddy_probe.is_none());
+    assert_eq!(z.max, 155.0);
+    // Heaters: the hotend at the stock limit 355, the bed below its 125.
+    let heater = |n: &str| c.heaters.iter().find(|h| h.name == n).unwrap();
+    let hot = heater("hotend");
+    assert!(hot.curve.rising());
+    assert_eq!(
+        (hot.max_temp, hot.max_target, hot.pullup),
+        (355.0, 340.0, 11500.0)
+    );
+    for (t, r) in [(25.0, 1268.6), (180.0, 1920.98), (300.0, 2398.52)] {
+        assert!((hot.curve.temperature(r) - t).abs() < 1e-6);
+    }
+    let bed = heater("bed");
+    assert!(!bed.curve.rising() && bed.bed);
+    assert_eq!(
+        (bed.min_temp, bed.max_temp, bed.max_target),
+        (-10.0, 115.0, 105.0)
+    );
+    // The stock 25 °C point (100K) reads about -4 °C on the beta curve:
+    // inside the range with min-temp -10, so it does not fault the bed
+    // (K-601 review, finding 2; -10, not lower: delta review D2, K-606).
+    let room = bed.curve.temperature(100_000.0);
+    assert!(
+        (-5.0..-3.0).contains(&room) && room > bed.min_temp,
+        "{room}"
+    );
+    // The beta curve goes through the stock 50 and 100 °C points.
+    for (t, r) in [(50.0, 18085.4), (100.0, 5762.6)] {
+        assert!((bed.curve.temperature(r) - t).abs() < 0.05, "{t}");
+    }
+    let names: Vec<_> = c.fans.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["part", "hotend-fan", "exhaust", "aux"]);
+    assert_eq!(c.fans[1].heater, Some(("hotend".into(), 45.0)));
+    assert_eq!(c.fans[2].max_power, 0.8);
+    assert_eq!(c.sensors.len(), 1);
+    assert_eq!(c.accelerometers.len(), 1);
+    assert_eq!(c.accelerometers[0].device, 1);
+    let w: Vec<_> = c.warnings.iter().map(|w| w.message.as_str()).collect();
+    assert_eq!(w.len(), 2, "{w:?}");
+    assert!(w[0].contains("poor resolution"), "{w:?}");
+    assert!(
+        w[1].contains("heater `hotend`: max-temp 355 °C is 55 °C above the highest point (300 °C)"),
+        "{w:?}"
+    );
 }
 
 /// The old eddy-probe names (before the rename, ksk-hycy) are refused with

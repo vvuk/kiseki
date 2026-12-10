@@ -33,12 +33,16 @@ bfw configs/printers/trident-manta-ebb36.kdl --device main
 bfw configs/printers/ender3-skr-mini-eddy.kdl --device main
 bfw configs/printers/ender3-skr-mini-eddy.kdl --device eddy
 bfw configs/printers/trident-manta-ebb36.kdl --device tool
+bfw configs/printers/sovol-zero.kdl --device main
+bfw configs/printers/sovol-zero.kdl --device toolhead
 
 # The owner's machines (configs/machines/): they resolve, nothing more.
 bfw configs/machines/deadender.kdl --device main
 bfw configs/machines/deadender.kdl --device eddy
 bfw configs/machines/bigfoot.kdl --device main
 bfw configs/machines/bigfoot.kdl --device tool
+bfw configs/machines/crankyfrank.kdl --device main
+bfw configs/machines/crankyfrank.kdl --device toolhead
 
 # The SPI bus option: only from an `spi-bus` declaration (none in the repo's
 # real configs).
@@ -148,5 +152,9 @@ expect_out 'method        katapult' \
     cargo build-fw configs/printers/trident-manta-ebb36.kdl --device main --flash --print
 expect_out 'method        katapult over CAN' \
     cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --flash --print
+expect_out 'method        katapult (bootloader katapult, USB link)' \
+    cargo build-fw configs/printers/sovol-zero.kdl --device main --flash --print
+expect_out 'method        katapult over CAN' \
+    cargo build-fw configs/printers/sovol-zero.kdl --device toolhead --flash --print
 
 finish

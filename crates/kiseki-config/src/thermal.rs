@@ -406,7 +406,7 @@ pub(crate) struct RawHeater {
     name: String,
     output: Option<Ref>,
     sensor: Option<Ref>,
-    sensor_type: Option<(String, Curve)>,
+    sensor_type: Option<SensorType>,
     min_temp: f64,
     max_temp: Option<f64>,
     max_target: Option<f64>,
@@ -447,7 +447,7 @@ struct RawCool {
 pub(crate) struct RawSensor {
     name: String,
     sensor: Option<Ref>,
-    sensor_type: Option<(String, Curve)>,
+    sensor_type: Option<SensorType>,
     min_temp: f64,
     max_temp: f64,
     origin: Origin,
@@ -475,9 +475,33 @@ fn max_power(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<f64> {
 /// connect-time one.
 pub const MAX_PWM_OUTPUTS: u8 = 4;
 
-fn sensor_type(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<(String, Curve)> {
+/// The warning for a `points` curve read above its highest point: a
+/// warning, not a refusal (the fit's form there is a choice, the points'
+/// own error dominates; docs/thermal.md "Sensor curves").
+fn extrapolated(
+    user: &str,
+    top: Option<f64>,
+    max_temp: f64,
+    origin: &Origin,
+) -> Option<kiseki_kdl::Diagnostic> {
+    let top = top.filter(|&t| max_temp > t)?;
+    Some(origin.diag(
+        format!(
+            "{user}: max-temp {max_temp} °C is {} °C above the highest point ({top} °C); readings there are extrapolated",
+            max_temp - top
+        ),
+        Some("check the readings against a reference thermometer up there before printing that hot, or add a point near max-temp".into()),
+    ))
+}
+
+/// A parsed `sensor-type`: its name, the curve, and for `points` the
+/// highest point's temperature (above it the curve is extrapolated).
+type SensorType = (String, Curve, Option<f64>);
+
+fn sensor_type(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<SensorType> {
     let kind = str_arg(ctx, c, 0, "the sensor type")?;
     let off = c.span().offset();
+    let mut top = None;
     let num = |ctx: &mut Ctx<'_>, key: &str| -> Option<f64> {
         let e = req(ctx, c, key)?;
         let v = v_finite(ctx, e)?;
@@ -527,7 +551,8 @@ fn sensor_type(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<(String, Curve)> {
                 );
                 return None;
             }
-            match Curve::steinhart_hart_from([pts[0], pts[1], pts[2]]) {
+            top = pts.iter().map(|p| p.0).reduce(f64::max);
+            match Curve::from_points([pts[0], pts[1], pts[2]]) {
                 Ok(c) => c,
                 Err(m) => {
                     ctx.err(off, m);
@@ -554,7 +579,7 @@ fn sensor_type(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<(String, Curve)> {
             }
         }
     };
-    Some((kind, curve))
+    Some((kind, curve, top))
 }
 
 fn control(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<ControlConfig> {
@@ -1066,7 +1091,7 @@ pub(crate) fn resolve(
     let (raw_heaters, raw_fans, raw_sensors) = raw;
     let mut heaters = Vec::new();
     for h in raw_heaters {
-        let (Some(o), Some(s), Some((st, curve)), Some(max_temp)) =
+        let (Some(o), Some(s), Some((st, curve, top)), Some(max_temp)) =
             (&h.output, &h.sensor, h.sensor_type.clone(), h.max_temp)
         else {
             continue;
@@ -1241,7 +1266,15 @@ pub(crate) fn resolve(
         let hot = d.raw(max_temp);
         let cold = d.raw(h.min_temp);
         let margin = d.raw(max_temp + 40.0);
-        if (hot - cold).abs() < 64.0 || (margin - hot).abs() < 1.0 || hot <= 0.0 || hot >= full {
+        // The device's range check runs 40 °C past max-temp and needs that
+        // point at least one code hot-ward of max-temp (rounded as the
+        // device configuration rounds), or it refuses the heater.
+        let hot_ward = if d.rising() {
+            margin.round() - hot.round()
+        } else {
+            hot.round() - margin.round()
+        };
+        if (hot - cold).abs() < 64.0 || hot_ward < 1.0 || hot <= 0.0 || hot >= full {
             e.at(
                 &h.origin,
                 format!(
@@ -1274,6 +1307,9 @@ pub(crate) fn resolve(
                 Some("readings and control get coarse up there; a sensor with a lower resistance at temperature (PT1000) or a smaller pull-up resolves better".into()),
             ));
         }
+        if let Some(w) = extrapolated(&format!("heater `{}`", h.name), top, max_temp, &h.origin) {
+            warnings.push(w);
+        }
         if matches!(cfg.curve, Curve::Beta { .. }) && max_temp > 150.0 {
             warnings.push(h.origin.diag(
                 format!(
@@ -1288,7 +1324,7 @@ pub(crate) fn resolve(
     let names: Vec<String> = heaters.iter().map(|h| h.name.clone()).collect();
     let mut sensors: Vec<SensorConfig> = Vec::new();
     for s in raw_sensors {
-        let (Some(r), Some((st, curve))) = (&s.sensor, s.sensor_type.clone()) else {
+        let (Some(r), Some((st, curve, top))) = (&s.sensor, s.sensor_type.clone()) else {
             continue;
         };
         if names.contains(&s.name) {
@@ -1354,6 +1390,9 @@ pub(crate) fn resolve(
                 Some("check the sensor type and the board's pull-up (jumpers)".into()),
             );
             continue;
+        }
+        if let Some(w) = extrapolated(&user, top, s.max_temp, &s.origin) {
+            warnings.push(w);
         }
         sensors.push(cfg);
     }

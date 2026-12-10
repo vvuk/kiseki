@@ -46,7 +46,11 @@ run; its board file has the CAN link, SPI2 and I2C2, the extruder stepper
 with its TMC2209, the heater, thermistor, fans, X endstop and the LIS2DW's
 chip select (from the stock setup, ksk-fxtx). The image drives the heater
 and fans and reads the thermistor and endstop; the extruder is built unused
-until the F1 runs its driver's line (ksk-hyb4). F1 images can also carry a USB link
+until the F1 runs its driver's line (ksk-hyb4). The Zero's printer config
+(`configs/printers/sovol-zero.kdl`, the owner's `configs/machines/crankyfrank.kdl`;
+K-601) brings both boards up through the main board's bridge and homes X and Y on the
+simulator; Z has no homing until the eddy probe is built for the F103 (K-553),
+and there is no extruder (K-552). F1 images can also carry a USB link
 instead of CAN (ksk-pirk), built for a fixture board only (no F103 USB board yet).
 
 ## What has run on hardware

@@ -580,3 +580,50 @@ pub(crate) fn device_config(
         },
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// A rising sensor (the Sovol Zero's hotend) gets its range the other
+    /// way round from an NTC: raw_min = raw(min-temp), raw_hot =
+    /// raw(max-temp), raw_max = raw(max-temp + 40), strictly in that order,
+    /// so the device accepts it and an open (full scale) or a short (0)
+    /// reading falls outside (K-601 review, finding 6).
+    #[test]
+    fn device_config_orders_a_rising_sensors_range() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let o = kiseki_config::LoadOptions {
+            board_dirs: vec![root.join("configs/boards")],
+            include_dirs: Vec::new(),
+        };
+        let cfg =
+            kiseki_config::PrinterConfig::load(root.join("configs/printers/sovol-zero.kdl"), &o)
+                .unwrap();
+        for (name, rising) in [("hotend", true), ("bed", false)] {
+            let h = cfg.heaters.iter().find(|h| h.name == name).unwrap();
+            let d = h.divider(12, 16);
+            let c = device_config(h, &d, 4.0);
+            assert_eq!(c.rising, rising, "{name}");
+            assert!(
+                c.raw_min < c.raw_hot && c.raw_hot < c.raw_max,
+                "{name}: {c:?}"
+            );
+            let r = |t: f64| d.raw(t).round() as u16;
+            let (cold, beyond) = if rising {
+                (c.raw_min, c.raw_max)
+            } else {
+                (c.raw_max, c.raw_min)
+            };
+            assert_eq!(
+                (cold, c.raw_hot, beyond),
+                (r(h.min_temp), r(h.max_temp), r(h.max_temp + 40.0)),
+                "{name}"
+            );
+            // Open and short are out of range on both sides.
+            assert!(u32::from(c.raw_max) < 16 * 4095, "{name}: {c:?}");
+            assert!(c.raw_min > 0, "{name}: {c:?}");
+        }
+    }
+}

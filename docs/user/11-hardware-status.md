@@ -21,7 +21,7 @@ in [`docs/hardware-test-queue.md`](../hardware-test-queue.md).
 | EBB36 CAN V1.2 (STM32G0B1) | Builds. **Never run.** |
 | Octopus V1.1 H723 | Builds. **Never run.** |
 | Manta M8P V2.0 (H723) | Builds. **Never run.** Katapult is installed on the test printer's board. |
-| Sovol Zero main board (STM32H750) | Builds (USB link, optionally with the CAN bridge to the toolhead, hardware tests 347, 348 and 353). **Never run.** It cannot run the Zero yet: there is no Zero printer config (the toolhead's board file has its pins now, with its extruder left unused). Kiseki configures the X/Y TMC5160s over SPI and the Z TMC2209 on its own line, on the simulator only (hardware tests 339 to 341). |
+| Sovol Zero main board (STM32H750) | Builds (USB link, optionally with the CAN bridge to the toolhead, hardware tests 347, 348 and 353). **Never run.** It cannot print with the Zero yet: `configs/printers/sovol-zero.kdl` brings the printer up and homes X and Y on the simulator, but Z has no homing until the eddy probe runs on the toolhead and the extruder is left unused. Kiseki configures the X/Y TMC5160s over SPI and the Z TMC2209 on its own line, on the simulator only (hardware tests 339 to 341). |
 | Sovol Zero toolhead (STM32F103, CAN) | Builds with its CAN link, heater, fans, thermistor and X endstop; the extruder is left unused (its driver's line is not built for the F103 yet), no status LED is known. The LIS2DW12 accelerometer on SPI2 is built too (declare `spi-bus` and `accelerometer`). **Never run.** |
 
 ## Firmware

@@ -190,7 +190,29 @@ pub enum Curve {
         /// Resistance at 0 °C.
         r0: f64,
     },
+    /// Rising (RTD-like) curve `R = c0 + c1 t + c2 t^2` (t in °C), the
+    /// Callendar-Van Dusen form above 0 °C, through three measured points.
+    /// Built only by [`Curve::rising_points_from`], which checks that it
+    /// rises over [`RISING_FIT_RANGE`].
+    Quadratic {
+        /// Resistance at 0 °C, Ω.
+        c0: f64,
+        /// Ω per °C.
+        c1: f64,
+        /// Ω per °C².
+        c2: f64,
+    },
 }
+
+/// Temperatures (°C) over which a [`Curve::Quadratic`] must rise and stay
+/// positive: from the lowest `min-temp` a config takes (-100) to the
+/// highest temperature the device's range check uses, the largest
+/// `max-temp` (500) plus the 40 °C margin above it.
+pub const RISING_FIT_RANGE: (f64, f64) = (-100.0, 540.0);
+
+/// The error for three points whose resistance does not change in one
+/// direction.
+const MIXED_POINTS: &str = "points must change resistance in one direction: falling with rising temperature (NTC) or rising (RTD)";
 
 impl Curve {
     /// A built-in curve by its config name.
@@ -244,9 +266,54 @@ impl Curve {
         Ok(c)
     }
 
+    /// A curve through three (°C, Ω) points: Steinhart-Hart when the
+    /// resistance falls with temperature (NTC), the quadratic
+    /// [`Curve::Quadratic`] when it rises (RTD-like sensors).
+    pub fn from_points(p: [(f64, f64); 3]) -> Result<Curve, String> {
+        let mut s = p;
+        s.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if s[0].1 < s[1].1 && s[1].1 < s[2].1 {
+            Curve::rising_points_from(p)
+        } else if s[0].1 > s[1].1 && s[1].1 > s[2].1 {
+            Curve::steinhart_hart_from(p)
+        } else {
+            Err(MIXED_POINTS.into())
+        }
+    }
+
+    /// `R = c0 + c1 t + c2 t^2` through three (°C, Ω) points of a sensor
+    /// whose resistance rises with temperature; refused unless the curve
+    /// rises and stays positive over [`RISING_FIT_RANGE`], so every
+    /// resistance maps to one temperature.
+    pub fn rising_points_from(p: [(f64, f64); 3]) -> Result<Curve, String> {
+        let rows: Vec<[f64; 4]> = p.iter().map(|&(t, r)| [1.0, t, t * t, r]).collect();
+        let x = solve3([rows[0], rows[1], rows[2]])
+            .ok_or("the three points do not define a curve (repeated temperatures)")?;
+        let mut s = p;
+        s.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if !(s[0].1 < s[1].1 && s[1].1 < s[2].1) {
+            return Err(MIXED_POINTS.into());
+        }
+        let c = Curve::Quadratic {
+            c0: x[0],
+            c1: x[1],
+            c2: x[2],
+        };
+        let (lo, hi) = RISING_FIT_RANGE;
+        // The slope c1 + 2 c2 t is linear in t: positive at both ends
+        // means positive across the range.
+        if !(x[1] + 2.0 * x[2] * lo > 0.0 && x[1] + 2.0 * x[2] * hi > 0.0 && c.resistance(lo) > 0.0)
+        {
+            return Err(format!(
+                "the curve through these points does not rise over {lo}..{hi} °C: check the points (a rising sensor needs resistance growing steadily with temperature)"
+            ));
+        }
+        Ok(c)
+    }
+
     /// Resistance raises with temperature (RTD).
     pub fn rising(&self) -> bool {
-        matches!(self, Curve::Platinum { .. })
+        matches!(self, Curve::Platinum { .. } | Curve::Quadratic { .. })
     }
 
     /// Resistance at `t` °C.
@@ -283,6 +350,7 @@ impl Curve {
                 let c = if t < 0.0 { CVD_C } else { 0.0 };
                 r0 * (1.0 + CVD_A * t + CVD_B * t * t + c * (t - 100.0) * t * t * t)
             }
+            Curve::Quadratic { c0, c1, c2 } => c0 + c1 * t + c2 * t * t,
         }
     }
 
@@ -324,6 +392,20 @@ impl Curve {
                     }
                 }
                 t
+            }
+            Curve::Quadratic { c0, c1, c2 } => {
+                // The root on the rising branch, in the form that stays
+                // exact as c2 goes to 0: t = 2 (r - c0) / (c1 + sqrt(c1^2
+                // + 4 c2 (r - c0))). Past the vertex (outside the checked
+                // range) the discriminant is clamped.
+                let d = r - c0;
+                let disc = (c1 * c1 + 4.0 * c2 * d).max(0.0);
+                let den = c1 + disc.sqrt();
+                if den > 0.0 {
+                    2.0 * d / den
+                } else {
+                    f64::INFINITY
+                }
             }
         }
     }
@@ -537,6 +619,57 @@ mod tests {
             close(sh.temperature(sh.resistance(t)), t, 1e-6);
         }
         assert!(Curve::steinhart_hart_from([(25.0, 1.0), (25.0, 1.0), (50.0, 2.0)]).is_err());
+    }
+
+    #[test]
+    fn rising_points_fit_a_quadratic_through_them() {
+        // The Sovol Zero's stock hotend sensor (three points, rising).
+        let pts = [(25.0, 1268.6), (180.0, 1920.98), (300.0, 2398.52)];
+        let q = Curve::from_points(pts).unwrap();
+        assert!(matches!(q, Curve::Quadratic { .. }));
+        assert!(q.rising());
+        for (t, r) in pts {
+            close(q.resistance(t), r, 1e-6);
+            close(q.temperature(r), t, 1e-6);
+        }
+        for t in [-100.0, -20.0, 0.0, 120.0, 250.0, 400.0, 500.0] {
+            close(q.temperature(q.resistance(t)), t, 1e-6);
+        }
+        // Monotonic across the range.
+        let mut last = 0.0;
+        for i in 0..=640 {
+            let r = q.resistance(-100.0 + f64::from(i));
+            assert!(r > last);
+            last = r;
+        }
+        // The PT1000's own points give back the IEC curve above 0 °C
+        // (Callendar-Van Dusen has no cubic term there).
+        let p = Curve::builtin("pt1000").unwrap();
+        let q = Curve::from_points([0.0, 150.0, 300.0].map(|t| (t, p.resistance(t)))).unwrap();
+        for t in [10.0, 100.0, 220.0, 400.0] {
+            close(q.temperature(p.resistance(t)), t, 1e-6);
+        }
+        // Falling points still give Steinhart-Hart.
+        let n = Curve::from_points([(25.0, 100_000.0), (150.0, 1655.0), (250.0, 227.8)]).unwrap();
+        assert!(matches!(n, Curve::SteinhartHart { .. }) && !n.rising());
+        // Not monotonic in the points, or bending over inside the range.
+        // Points that do not change in one direction get the message
+        // naming both directions, not the NTC-only one.
+        for p in [
+            [(25.0, 1000.0), (100.0, 1500.0), (200.0, 1200.0)],
+            [(25.0, 100_000.0), (150.0, 1655.0), (250.0, 2000.0)],
+        ] {
+            let e = Curve::from_points(p).unwrap_err();
+            assert_eq!(e, MIXED_POINTS);
+        }
+        let e = Curve::from_points([(25.0, 1000.0), (100.0, 1500.0), (200.0, 1550.0)]).unwrap_err();
+        assert!(e.contains("does not rise"), "{e}");
+        assert!(Curve::rising_points_from([(25.0, 1.0), (25.0, 1.0), (50.0, 2.0)]).is_err());
+        // The fit must rise up to max-temp 500 + the device's 40 °C margin:
+        // this one turns over at 510 °C and is refused.
+        let p = [(0.0, 1500.0), (200.0, 3140.0), (400.0, 3980.0)];
+        let e = Curve::from_points(p).unwrap_err();
+        assert!(e.contains("does not rise over -100..540"), "{e}");
     }
 
     #[test]

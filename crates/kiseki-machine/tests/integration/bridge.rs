@@ -460,3 +460,202 @@ fn the_real_bring_up_opens_the_tty_then_gates_then_opens_the_socket() {
         let _ = std::fs::remove_dir_all(d);
     }
 }
+
+/// The Sovol Zero (configs/printers/sovol-zero.kdl): its H750 main board is
+/// the CAN interface and the F103 toolhead comes up through it; X homes to
+/// min on the toolhead's switch and Y to max on the main board's; Z, which
+/// has no endstop until the eddy probe runs on the F103 (K-553), cannot be
+/// homed; the hotend, whose sensor's resistance rises with temperature,
+/// heats to a target and holds it.
+#[test]
+fn the_sovol_zero_comes_up_through_its_main_board_homes_x_y_and_heats() {
+    let cfg = kiseki_machine::sim::with_model_calibration(
+        kiseki_config::PrinterConfig::load(
+            root().join("configs/printers/sovol-zero.kdl"),
+            &common::opts(),
+        )
+        .unwrap(),
+    );
+    assert!(cfg.devices[0].bridge.is_some());
+    let so = opts(SimBridgeNet::default());
+    let so = SimOptions {
+        start: Some([75.0, 75.0, 20.0]),
+        ..so
+    };
+    let clock = so.clock.clone().unwrap();
+    let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
+    assert_eq!(sim.bridging_device(), Some(0));
+    assert!(matches!(links[1], MachineLink::MemCan(_)));
+    let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    assert_eq!(m.state(), State::Ready);
+
+    m.home(&[kiseki_config::Axis::X, kiseki_config::Axis::Y])
+        .unwrap();
+    let p = m.position().toolhead;
+    // Switches at X -10 (min) and Y 152.5 (max), 3 mm retract.
+    assert!((p[0].unwrap() - -7.0).abs() < 0.01, "{p:?}");
+    assert!((p[1].unwrap() - 149.5).abs() < 0.01, "{p:?}");
+    let phys = sim.toolhead();
+    assert!(
+        (phys[0] - -7.0).abs() < 0.05 && (phys[1] - 149.5).abs() < 0.05,
+        "{phys:?}"
+    );
+    m.move_to([Some(75.0), Some(75.0), None], 100.0).unwrap();
+    let e = m.home(&[kiseki_config::Axis::Z]).unwrap_err().to_string();
+    assert!(e.contains("no `homing`"), "{e}");
+    assert_eq!(m.state(), State::Ready);
+
+    m.set_temperature("hotend", 200.0).unwrap();
+    let mut reached = false;
+    for _ in 0..600 {
+        clock.sleep(Duration::from_secs(1));
+        let t = m.temperatures();
+        let h = t.iter().find(|h| h.name == "hotend").unwrap();
+        if h.temp.is_some_and(|t| (t - 200.0).abs() < 3.0) {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "{:?}", m.temperatures());
+    clock.sleep(Duration::from_secs(30));
+    let t = m.temperatures();
+    let h = t.iter().find(|h| h.name == "hotend").unwrap();
+    assert!((h.temp.unwrap() - 200.0).abs() < 5.0, "{h:?}");
+    assert_eq!(m.state(), State::Ready);
+    m.turn_off_heaters().unwrap();
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+/// The Sovol Zero's hotend sensor rises with temperature, the first real
+/// user of the rising path through `device_config` and the device's
+/// checks (K-601 review, finding 6). At 200 °C each fault is injected on a
+/// fresh printer: an open sensor and a shorted one are out of range on the
+/// device (`SensorRange`); a heater stuck on is caught by the host, and the
+/// device's OverTemp at max-temp calls the power cut-off, the block
+/// peaking within max-temp + 25 °C at the default 2 s sensor lag and at
+/// 15 s (the overshoot is the lag: the block is hotter than the reading).
+/// The cut-off is the simulator's hook: on the STM32 port `power_cutoff`
+/// drives nothing (K-36), and a real Zero has no cut-off output, so on
+/// the printer a shorted switch heats on to the hotend's own equilibrium
+/// (docs/thermal.md, "thermal fuse required"). The heater output is off
+/// afterwards in every case.
+#[test]
+fn the_sovol_zero_rising_hotend_sensor_faults_open_short_and_stuck() {
+    for fault in ["open", "short", "stuck"] {
+        zero_hotend_fault(fault, 2.0);
+    }
+}
+
+/// The stuck heater of the test above at a 15 s sensor lag (a test of its
+/// own to keep each under the slow list's 10 s).
+#[test]
+fn the_sovol_zero_rising_hotend_stuck_on_at_a_15_s_sensor_lag() {
+    zero_hotend_fault("stuck", 15.0);
+}
+
+/// One fault of the tests above on a fresh Sovol Zero at sensor lag `lag`.
+fn zero_hotend_fault(fault: &str, lag: f64) {
+    let cfg = kiseki_machine::sim::with_model_calibration(
+        kiseki_config::PrinterConfig::load(
+            root().join("configs/printers/sovol-zero.kdl"),
+            &common::opts(),
+        )
+        .unwrap(),
+    );
+    let so = SimOptions {
+        start: Some([75.0, 75.0, 20.0]),
+        plants: vec![(
+            "hotend".into(),
+            kiseki_thermal::plant::PlantParams {
+                sensor_tau: lag,
+                ..kiseki_thermal::plant::PlantParams::hotend()
+            },
+        )],
+        ..opts(SimBridgeNet::default())
+    };
+    let clock = so.clock.clone().unwrap();
+    let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
+    let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    m.set_temperature("hotend", 200.0).unwrap();
+    let mut reached = false;
+    for _ in 0..600 {
+        clock.sleep(Duration::from_secs(1));
+        let t = m.temperatures();
+        let h = t.iter().find(|h| h.name == "hotend").unwrap();
+        if h.temp.is_some_and(|t| (t - 200.0).abs() < 3.0) {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "{fault}: {:?}", m.temperatures());
+    // The hotend is the toolhead's (device 1) only heater and channel.
+    let th = sim.device(1).thermal();
+    {
+        let mut g = th.lock().unwrap();
+        match fault {
+            "open" => g.channel_fault[0] = Some(kiseki_sim::ChannelFault::Open),
+            "short" => g.channel_fault[0] = Some(kiseki_sim::ChannelFault::Short),
+            _ => g.stuck_on[0] = true,
+        }
+    }
+    let t0 = clock.now();
+    let mut peak: f64 = 0.0;
+    let why = loop {
+        if let State::Faulted(r) = m.state() {
+            break r;
+        }
+        peak = peak.max(th.lock().unwrap().plants[0].block);
+        assert!(
+            clock.now() - t0 < Duration::from_secs(60),
+            "{fault}: no fault"
+        );
+        clock.sleep(Duration::from_millis(50));
+    };
+    let dt = clock.now() - t0;
+    clock.sleep(Duration::from_secs(2));
+    if fault == "stuck" {
+        // The shorted switch heats on regardless of the outputs until
+        // the device's OverTemp at max-temp calls the power cut-off.
+        for _ in 0..300 {
+            let g = th.lock().unwrap();
+            peak = peak.max(g.plants[0].block);
+            if g.power_cut {
+                break;
+            }
+            drop(g);
+            clock.sleep(Duration::from_secs(1));
+        }
+        // Then the block coasts on its stored heat for a while.
+        for _ in 0..20 {
+            clock.sleep(Duration::from_secs(1));
+            peak = peak.max(th.lock().unwrap().plants[0].block);
+        }
+    }
+    let g = th.lock().unwrap();
+    peak = peak.max(g.plants[0].block);
+    println!(
+        "{fault} (lag {lag} s): fault after {dt:?}, block peak {peak:.1} °C, power cut {}: {why}",
+        g.power_cut
+    );
+    assert!(!g.heater_on[0], "{fault}: heater still on");
+    match fault {
+        "open" | "short" => {
+            assert!(why.contains("SensorRange"), "{fault}: {why}");
+            assert!(dt < Duration::from_secs(2), "{fault}: {dt:?}");
+        }
+        _ => {
+            assert!(why.contains("stuck on"), "{fault}: {why}");
+            assert!(g.power_cut, "{fault}: no power cut");
+            assert!(
+                peak < 355.0 + 25.0,
+                "{fault} (lag {lag} s): block {peak:.1} °C"
+            );
+        }
+    }
+    drop(g);
+    m.shutdown().unwrap();
+    sim.stop();
+}

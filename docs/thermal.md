@@ -942,14 +942,26 @@ resistance; a board with a resistor inside the sensor leg declares
 | `ntc-100k-3950` | beta, R25 = 100 kΩ, B = 3950 K | the generic part's name states these numbers; no datasheet; a config warning says the beta model is approximate at printing temperatures |
 | `"beta" r25= beta=` | beta | user |
 | `"steinhart-hart" a= b= c=` | Steinhart–Hart | user |
-| `"points" { point T R; point T R; point T R }` | Steinhart–Hart through three measured points (solved exactly) | user |
+| `"points" { point T R; point T R; point T R }` | through three measured points (solved exactly): Steinhart–Hart when the resistance falls with temperature (NTC); when it rises (an RTD-like sensor, e.g. the Sovol Zero's hotend), `R = c0 + c1 t + c2 t²` (the Callendar–Van Dusen form above 0 °C), refused unless it rises and stays positive over −100..540 °C (the lowest `min-temp` to the highest `max-temp` plus the device's 40 °C range margin); points that do not change in one direction are refused | user |
 
 Not built in: Semitec 104GT-2 (its R/T table is not in the obtainable
 catalog; no invented coefficients: use `"points"` with its datasheet
 values). Tests check every table point, the catalog's own B values from
 the tables (4267/4390 K ± 0.5 %, EPCOS 4036 K ± 4 K), PT1000 at 100 °C
 (1385.055 Ω), 200 °C, −50 °C, round trips, and a Steinhart–Hart fit
-through three EPCOS points within 0.5 °C of the table over 25..300 °C.
+through three EPCOS points within 0.5 °C of the table over 25..300 °C;
+the rising fit through its points and round trips over −100..540 °C,
+the PT1000 recovered from three of its points, and the refusal of points
+that bend over inside the range (one turning over at 510 °C included).
+
+**Above the highest point** a `"points"` curve is extrapolated. Config
+validation warns (does not refuse) when `max-temp` is above the highest
+point, for a heater or a `temperature-sensor`, so the readings up there
+get checked against a reference. For the rising fit the error there is
+dominated by the points themselves (a 1 °C error in the top point weighs
+about 1.75 °C at 55 °C above it on the Sovol Zero's points), not by the
+form: RTD-like networks through the same three points read within 1 °C
+of the quadratic at 355 °C, the quadratic on the hot side.
 
 **Uncertainty**: `Divider::resolution(t)` = °C per ADC code at `t`
 (status prints it). EPCOS 100k on 4.7 kΩ: 0.13 °C/code at 200 °C, 0.68
@@ -960,7 +972,9 @@ separate `min-temp` from `max-temp`. Tolerance of the part itself
 
 **Raw limits** the machine sends (`machine::heater::device_config`):
 `raw_hot` = raw(`max-temp`); valid range from raw(`min-temp`, default 0 °C)
-to raw(`max-temp` + 40 °C); jump = 20 °C × the steepest |d raw/dT| over
+to raw(`max-temp` + 40 °C), which config validation requires to be at
+least one code hot-ward of raw(`max-temp`) (the device refuses the
+heater otherwise); jump = 20 °C × the steepest |d raw/dT| over
 the range; runaway rise = 2 °C × the flattest slope (so 2 °C anywhere is
 at least that many units), at least one ADC code; runaway duty 90 % of
 `max-power`; stuck reports = `stuck-time` × 4.

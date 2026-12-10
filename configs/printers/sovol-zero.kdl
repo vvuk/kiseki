@@ -1,0 +1,235 @@
+// Sovol Zero: CoreXY, 152 mm class, the bed moves in Z on one lead-screw
+// motor. Main board: Sovol's H616 + STM32H750 board (`sovol-zero-main`) on
+// USB to the H616 host on the same PCB; its X/Y TMC5160s on a bit-banged
+// SPI bus, Z its TMC2209 on the PA6 line. The main board is also the host's
+// CAN interface (`bridge "can"`: a gs_usb interface `can0` on its USB
+// device; docs/can-bridge-proposal.md "As built: the H750 bridge").
+// Toolhead: Sovol's STM32F103CB board (`sovol-zero-toolhead`) on that CAN
+// bus at 1 Mbit/s: hotend heater and thermistor, part and hotend fans, the
+// X endstop and a LIS2DW12 accelerometer.
+//
+// Printer facts (rotation distances, microsteps, currents, thermistor
+// curves, temperature limits, travel, homing sides, fans) come from the
+// owner's stock setup, read 2026-12-09; bench facts from the hardware tests
+// of 2026-12-09 (K-549, K-568, K-571). Limits, speeds and the rest are
+// Kiseki choices. UNVERIFIED marks every value neither confirmed.
+//
+// Run it on the simulator:
+//   kiseki-printer --config configs/printers/sovol-zero.kdl --sim   (daemon; `kiseki-cli console`)
+//   kiseki-printer --config configs/printers/sovol-zero.kdl --sim check
+// Images: cargo build-fw configs/printers/sovol-zero.kdl --device main
+//         (and --device toolhead)
+//
+// NOT A PRINTING CONFIG YET:
+//   * Z cannot be homed: the Zero's only Z reference is the eddy probe
+//     (LDC1612) on the toolhead's I2C2, and the F103 image has no I2C
+//     (K-553). The Z axis has no endstop and no homing; no probing, Z tilt
+//     or bed mesh.
+//   * The extruder is not driven: its TMC2209 is on a line (PA12) the F103
+//     image does not build yet (K-552), so the toolhead's E motor is left
+//     unused and there is no `e` role and no `extruder`.
+// NOTHING here has printed with Kiseki. BEFORE THE FIRST REAL RUN, VERIFY
+// every value marked UNVERIFIED (directions by a short jog, endstops with
+// `machine "endstops"`, thermistor readings against a reference): hardware
+// test 359 (K-602).
+format-version 1
+
+device "main" board="sovol-zero-main" {
+    // A placeholder id: `cargo build-fw` bakes the config's id into the
+    // image; each machine's file gives its own (configs/machines/).
+    link "usb" id="zero-main"
+    // The toolhead's CAN bus, forwarded to the host as can0. The OS sets
+    // the bit rate (1 Mbit/s; can-bridge-proposal.md "Bit rate").
+    bridge "can" interface="can0"
+}
+device "toolhead" board="sovol-zero-toolhead" {
+    // Katapult on the toolhead runs CAN at 1 Mbit/s (board file).
+    link "can" interface="can0" id="zero-toolhead" bitrate=1000000
+    // The board file has no status LED: the image has none (K-605). The
+    // extruder motor E, which no stepper uses, is left unused in the image
+    // without being named (K-552, above).
+}
+
+// The X/Y TMC5160s' SPI bus, bit-banged on the main board.
+spi-bus "drivers" from="main:DRV-SPI"
+
+// CoreXY: `a` moves x + y, `b` moves x - y (docs/config.md). Which belt
+// motor is which role is UNVERIFIED: jog X and Y after homing; a mirrored
+// Y swaps the two names (trident-manta-ebb36.kdl explains the cases).
+// Limits: the stock setup ran 700 mm/s and 10 000 mm/s^2; these first
+// values are lower on purpose.
+kinematics "corexy" {
+    max-velocity 300
+    max-accel 5000
+    square-corner-velocity 5
+    a "belt-x"
+    b "belt-y"
+    z "stepper-z"
+}
+
+// X/Y: GT2 belt, 40 mm per rotation, 1.8 degree motors, 64 microsteps (320
+// steps/mm), run current 2.4 A (stock). The motor rating is not known:
+// max-current 2.5 A is a bound just above the stock current, UNVERIFIED.
+// The stock setup inverts the DIR line on X, Y and Z (not E) in its own
+// convention; Kiseki needs `invert-direction` on all three (jogged on
+// crankyfrank 2026-12-10: +X right, +Y to the back, +Z lowers the bed).
+stepper "belt-x" motor="main:X" {
+    rotation-distance 40
+    full-steps-per-rotation 200
+    microsteps 64
+    driver bus="drivers"
+    run-current 2.4
+    max-current 2.5
+    driver-mode "spreadcycle"
+    interpolate #false
+    invert-direction #true
+}
+stepper "belt-y" motor="main:Y" {
+    rotation-distance 40
+    full-steps-per-rotation 200
+    microsteps 64
+    driver bus="drivers"
+    run-current 2.4
+    max-current 2.5
+    driver-mode "spreadcycle"
+    interpolate #false
+    invert-direction #true
+}
+// Z: lead screw, 4 mm per rotation, 16 microsteps, 0.7 A (stock), on the
+// board's TMC2209 (its line, address and sense resistor are the board's).
+// + moves the bed DOWN (nozzle away from the bed).
+stepper "stepper-z" motor="main:Z" {
+    rotation-distance 4
+    microsteps 16
+    run-current 0.7
+    max-current 1.0                 // UNVERIFIED: the motor's rated current
+    driver-mode "spreadcycle"
+    interpolate #false
+    invert-direction #true          // + moves the bed down
+}
+
+// X homes to min against the switch on the toolhead (PA10, MCU pull-up),
+// which reads high when triggered (hardware test, K-571). Travel -10..155
+// with the switch at -10 (stock).
+axis "x" {
+    position-min -10
+    position-max 155
+    endstop "toolhead:X-STOP" trigger="high"
+    homing {
+        direction "min"
+        speed 50
+        second-speed 10
+        retract 3
+    }
+}
+// Y homes to max against the switch on the main board's LIMIT_Y (PD1, MCU
+// pull-up), high when triggered (stock; UNVERIFIED on this machine).
+// Travel -2..152.5 with the switch at 152.5 (stock).
+axis "y" {
+    position-min -2
+    position-max 152.5
+    endstop "main:LIMIT_Y" trigger="high"
+    homing {
+        direction "max"
+        speed 50
+        second-speed 10
+        retract 3
+    }
+}
+// Z: travel up to 155 (stock); 0.5 mm below Z 0 for a negative adjustment.
+// No endstop and no homing until the eddy probe runs on the toolhead
+// (K-553): Z moves are refused until Z is homed.
+axis "z" {
+    position-min -0.5
+    position-max 155
+    max-velocity 20
+    max-accel 500
+}
+
+// Heaters and fans: thermal runaway protection at the defaults
+// (docs/thermal.md). Check every reading against a reference thermometer
+// before the first heat-up: UNVERIFIED.
+//
+// Hotend on the toolhead: heater HE (PB7), sensor TH (PA5, 11.5K pull-up)
+// with a resistance that RISES with temperature: the stock setup's three
+// points. The limits are the stock ones: max-temp 355 °C, 55 °C past the
+// last point, so the top of the range is extrapolated (the loader warns);
+// the fit reads the same or hotter than RTD-like curves through the same
+// points up there (docs/thermal.md "Sensor models"). The readings hang on
+// the pull-up: 1 % off moves them about 6.7 °C at 300 °C, a larger real
+// pull-up reading cold. Hardware test 359: no target above 285 °C until
+// the readings at about 250 and 285 °C agree with a reference within
+// ±3 °C: max-target 340 allows more, but use it only after that check.
+heater "hotend" output="toolhead:HE" sensor="toolhead:TH" {
+    sensor-type "points" {
+        point 25 1268.6
+        point 180 1920.98
+        point 300 2398.52
+    }
+    max-temp 355
+    max-target 340
+    control "bang-bang" { hysteresis 2; }
+    // After calibration: control "model" { gain ...; time-constant ...; dead-time ...; fan "part"; }
+}
+// Bed: the main board's PD12 switches the bed's own power stage (high =
+// on; an undriven PD12 left the bed off at the bench). Sensor TB (PC5), an
+// NTC; the board file's 4.7K pull-up is UNVERIFIED (hardware test 328).
+// The stock setup gives three points, 100K at 25 °C, 18085.4 at 50 °C and
+// 5762.6 at 100 °C, that no NTC curve follows steadily: the Steinhart-Hart
+// curve through them turns over just below 25 °C (Kiseki refuses it).
+// The beta curve below goes exactly through the 50 and 100 °C points (B =
+// 2758 K, 36 996 ohm at 25 °C) and reads at most about 4 °C colder than
+// the stock curve up to 120 °C, so the limits are 5 °C lower than they
+// would be: max-temp 115 here is about 119 °C on the stock curve (stock
+// limit 125 °C). Hardware test 359 checks the bed at 105 °C against a
+// reference. Below 50 °C the two curves part: the stock 25 °C point
+// (100K) reads about -4 °C on the beta curve, so min-temp is -10, not the
+// default 0, or a real room-temperature reading near the stock point would
+// fault the bed (SensorRange) at every bring-up. Not lower: the device's
+// heating-stalled rule takes its minimum rise from the flattest slope
+// down to min-temp (about 0.56 °C per window at bed temperatures here,
+// 0.3 at -30; K-606 is the general fix). If the stock point is right, a
+// room near 15 °C reads about -15 °C and faults: hardware test 359.
+heater "bed" output="main:BED" sensor="main:TB" {
+    sensor-type "beta" r25=36996 beta=2758
+    min-temp -10
+    max-temp 115
+    max-target 105
+    control "bang-bang" { hysteresis 1; }
+}
+// Chamber thermistor TC (PC4): an EPCOS 100K B57560G104F (stock), read
+// only. The stock setup bounds it at 80 °C.
+temperature-sensor "chamber" sensor="main:TC" {
+    sensor-type "epcos-b57560g104f"
+    min-temp 0
+    max-temp 80
+}
+
+fan "part" output="toolhead:PART-FAN"
+fan "hotend-fan" output="toolhead:HOTEND-FAN" {   // a dead one heat-soaks the heatbreak
+    heater "hotend"
+    on-above 45
+}
+// Main board fans, set by hand (M106 P<n>): the exhaust (stock: at most
+// 0.8) and the auxiliary bed fan.
+fan "exhaust" output="main:EXHAUST-FAN" {
+    max-power 0.8
+}
+fan "aux" output="main:AUX-FAN"
+
+// The LIS2DW12 on the toolhead's SPI2 (the toolhead image reads it; not
+// run on hardware, hardware tests 349 to 351).
+spi-bus "accel" from="toolhead:SPI2"
+accelerometer "lis2dw" from="toolhead:LIS2DW" bus="accel"
+resonance-test {
+    accel "lis2dw" axes="x y"
+    sample-rate 1600
+}
+
+// Not expressible yet:
+//   * the eddy probe (LDC1612 on the toolhead's I2C2; K-553) and with it Z
+//     homing, probing and the bed mesh;
+//   * the extruder (K-552);
+//   * the display and knob (EXP1/EXP2), the RGB chains (no H7 neopixel
+//     driver), the filament and door switches, fan tachometers;
+//   * the stock setup's driver chopper settings and its "ei" input shaper.

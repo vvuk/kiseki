@@ -1,0 +1,55 @@
+// crankyfrank: the owner's Sovol Zero (H750 main board as the CAN bridge,
+// F103 toolhead on CAN).
+//
+// This file is the config of that one machine. It includes the tested,
+// representative config `configs/printers/sovol-zero.kdl` and replaces the
+// nodes that belong to this instance: device ids and calibrations. Tune
+// values HERE, never
+// in the included file: the tests pin that one, and nothing but a load
+// check (crates/kiseki-config/tests/machines.rs) reads this one.
+//
+// A node given here replaces the included node of the same type and name
+// WHOLE (docs/config.md, "Includes"): copy the full node before changing
+// one property in it. `remove "<type>" "<name>"` drops an included node.
+// A change that holds for every Sovol Zero (a fix, a new feature's
+// setting) goes in the included config instead.
+//
+// This unit's values from its stock setup (read 2026-12-09):
+//   * input shaping Y "mzv" at 49.4 Hz: on axis "y" below;
+//   * input shaping X "ei" at 94.8 Hz: not carried over (Kiseki has zv,
+//     mzv and zvd), X stays unshaped until measured again;
+//   * pressure advance 0.025 (smooth time 0.025): no extruder yet (K-552);
+//   * eddy probe offset from the nozzle x -19.8 y -0.75 mm, and its tap
+//     settings: no eddy probe on the F103 yet (K-553); give the offset in
+//     the `eddy-probe` node here when it exists.
+//
+// Run: kiseki-printer --config configs/machines/crankyfrank.kdl
+// Images: cargo build-fw configs/machines/crankyfrank.kdl --device main
+//         (and --device toolhead)
+format-version 1
+include "../printers/sovol-zero.kdl"
+
+device "main" board="sovol-zero-main" {
+    // The id seen at the bench (USB serial "main").
+    link "usb" id="main"
+    bridge "can" interface="can0"
+}
+device "toolhead" board="sovol-zero-toolhead" {
+    // The id seen at the bench.
+    link "can" interface="can0" id="toolhead" bitrate=1000000
+}
+
+// Input shaping, Y only: the stock setup's measurement of this unit.
+// The rest of the node as in the included config.
+axis "y" {
+    position-min -2
+    position-max 152.5
+    endstop "main:LIMIT_Y" trigger="high"
+    homing {
+        direction "max"
+        speed 50
+        second-speed 10
+        retract 3
+    }
+    input-shaper "mzv" frequency=49.4 damping=0.1
+}
