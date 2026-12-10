@@ -4,9 +4,10 @@
 // Sources: the user's working stock setup, read for printer facts only
 // (pins, polarities, pull-ups, driver address and sense resistor; read
 // 2026-12-08, not measured by us; beans ksk-ve3r, ksk-fxtx), and for the
-// chip facts DS5792 Rev 13 (STM32F103xC/D/E datasheet), Table 5
-// "High-density STM32F103xC/D/E pin definitions", pp. 31-37, and RM0008
-// Rev 21. No pinout, photo or schematic of the toolhead has been read:
+// chip facts DS5319 Rev 20 (STM32F103x8/xB datasheet), Table 5
+// "Medium-density STM32F103xx pin definitions", pp. 28-31, and RM0008
+// Rev 21 (the pin numbers below were first checked against DS5792 Rev 13,
+// the xC/D/E datasheet, Table 5, pp. 31-37: the same functions). No pinout, photo or schematic of the toolhead has been read:
 // connector labels, external pulls and what an undriven pin does are
 // UNVERIFIED, and the resource names below are ours.
 //
@@ -37,21 +38,20 @@ board {
     revision "unknown"              // no revision marking read yet
 }
 
-// UNVERIFIED PART NUMBER: the exact F103 is not read yet (marking or ID
-// registers; hwtest 333, ksk-1r0z, gates every other toolhead hwtest).
-// Assumed an STM32F103xE, 512 KiB flash and 64 KiB RAM (user decision
-// 2026-12-08), built as the RE, the smallest xE package (LQFP64). If the
-// read shows a smaller part, the sizing is revisited before anything is
-// flashed: an image for 64 KiB of RAM does not run on a 20 KiB part.
-// (The stock build's "stm32f103xe" with 64 KiB flash and 20 KiB RAM is
-// Katapult's default naming and sizing for every F103, not evidence of
-// the part: docs/katapult-interface.md, "STM32F103".)
-mcu "STM32F103RE" {
+// An STM32F103xB-class part, 128 KiB flash and 20 KiB RAM (hwtest 333,
+// K-549, read 2026-12-09 through the toolhead's Katapult over CAN: the
+// flash size register F_SIZE reads 128 KiB, the first block above it does
+// not read back, and both the Katapult and the stock vector tables put
+// the stack at the top of 20 KiB). Not read yet: the package marking and
+// DEV_ID (they need SWD), and the RAM size directly. Built as the CB
+// (LQFP48), the smallest package with every pin named here; an RB (LQFP64)
+// or a clone that reports the same would run the same image.
+mcu "STM32F103CB" {
     hse-hz 8_000_000                // stock setup: 8 MHz crystal
     // Katapult, 8 KiB (stock setup): application at 0x0800_2000. Katapult
     // must run CAN at the same rate as the link's `bitrate=` (1 Mbit/s).
     bootloader "katapult" offset=0x2000
-    flash-kib 512
+    flash-kib 128
     // SWD is PA13/PA14 on every F103 (RM0008 Rev 21, section 31.4.1,
     // Table 219, p. 1082); whether the toolhead brings them out is not known.
     swd swdio="PA13" swclk="PA14"

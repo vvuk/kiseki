@@ -133,13 +133,13 @@ if [ "$full" = 1 ] && [ ${#names[@]} -eq 0 ]; then
     # only raw cargo builds left (fw/test-configs/refusals/).
     cd "$ROOT/fw"
     expect_refusal 'share one 512-byte packet SRAM' \
-        env "KISEKI_BUILD_OPTIONS=$TC/refusals/f1-usb-can-bridge.options.kdl" DEFMT_LOG=info \
-        cargo build --release -p kiseki-fw-stm32 --target thumbv7m-none-eabi \
-        --features stm32f103re
+        env "KISEKI_BUILD_OPTIONS=$TC/refusals/f1-usb-can-bridge.options.kdl" DEFMT_LOG=off \
+        cargo build --profile release-small -p kiseki-fw-stm32 --target thumbv7m-none-eabi \
+        --features stm32f103cb
     expect_refusal 'share one 512-byte packet SRAM' \
-        env "KISEKI_BUILD_OPTIONS=$TC/refusals/f1-usb.options.kdl" DEFMT_LOG=info \
-        cargo rustc -p kiseki-fw-stm32 --release --target thumbv7m-none-eabi \
-        --features stm32f103re -- --cfg link_can
+        env "KISEKI_BUILD_OPTIONS=$TC/refusals/f1-usb.options.kdl" DEFMT_LOG=off \
+        cargo rustc -p kiseki-fw-stm32 --profile release-small --target thumbv7m-none-eabi \
+        --features stm32f103cb -- --cfg link_can
 fi
 
 if [ ${#names[@]} -gt 0 ]; then

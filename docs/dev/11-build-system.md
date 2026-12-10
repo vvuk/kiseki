@@ -32,7 +32,7 @@ board's `mcu` (`kiseki_board::build_target`):
 |---|---|---|---|
 | STM32G0B1 | `thumbv6m-none-eabi` | `stm32g0b1re` (every G0B1 package: one die) | `release`, or `release-small` at 128 KiB flash or less |
 | STM32H723, STM32H750 | `thumbv7em-none-eabihf` | `stm32h723ze`, `stm32h750vb` | `release` |
-| STM32F103 (the Sovol Zero toolhead, assumed an F103xE: 512 KiB, user decision 2026-12-08) | `thumbv7m-none-eabi` | `stm32f103re` | `release` |
+| STM32F103 (the Sovol Zero toolhead, an F103xB: 128 KiB, 20 KiB RAM; K-549) | `thumbv7m-none-eabi` | `stm32f103cb` | `release-small` at 128 KiB flash or less, else `release` |
 | RP2040 (the Eddy USB) | `thumbv6m-none-eabi`, crate `kiseki-fw-rp` | `rp2040` | `release`; the UF2 file is made by `kiseki-uf2` |
 
 `--clippy` runs clippy on the same image, `--run` runs it under a debug
@@ -215,7 +215,7 @@ the checks before and after init, and the interrupt priorities.
 |---|---|---|---|---|
 | `g0` | `chip/g0.rs` | STM32G0B1 (RE, RC, CB packages are one die) | `thumbv6m-none-eabi` | 64 MHz, device tick 8 MHz, USB from HSI48, FDCAN |
 | `h7` | `chip/h7.rs` | STM32H723 | `thumbv7em-none-eabihf` | 400 MHz, device tick 8 MHz, USB only; no CAN, no probe bus, no LED driver yet; STEP on several GPIO ports |
-| `f1` | `chip/f1.rs` | STM32F103 (built as the RE: 512 KiB, 64 KiB RAM: `.data`/`.bss` in the 44 KiB above Katapult's request slot at 0x2000_4FF8, the stack in the 20 KiB below it) | `thumbv7m-none-eabi` | 72 MHz from the crystal (one is required), device tick 8 MHz from TIM2 cascaded into TIM3 (no 32-bit timer), CAN through the bxCAN or a USB link (CDC-ACM, ksk-pirk; one per image: USB and CAN share the packet SRAM; no USB on the 64 MHz fallback tree), JTAG pins released (SWD kept), hardware SPI on its own pin table (ksk-nadl), software PWM only, no driver bus, probe bus or LED driver yet; never run on hardware (ksk-ve3r) |
+| `f1` | `chip/f1.rs` | STM32F103 (built as the CB: 128 KiB, 20 KiB RAM, Katapult's request slot at its end, 0x2000_4FF8) | `thumbv7m-none-eabi` | 72 MHz from the crystal (one is required), device tick 8 MHz from TIM2 cascaded into TIM3 (no 32-bit timer), CAN through the bxCAN or a USB link (CDC-ACM, ksk-pirk; one per image: USB and CAN share the packet SRAM; no USB on the 64 MHz fallback tree), JTAG pins released (SWD kept), hardware SPI on its own pin table (ksk-nadl), software PWM only, no driver bus, probe bus or LED driver yet; never run on hardware (ksk-ve3r) |
 | (own crate) | `fw/kiseki-fw-rp` | RP2040 | `thumbv6m-none-eabi` | device tick 1 MHz, probe-only (no motors), USB; [`docs/rp2040.md`](../rp2040.md) |
 
 Board files for the Octopus V1.1 with F407, F429 and F446 chips exist in

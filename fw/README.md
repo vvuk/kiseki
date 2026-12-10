@@ -70,7 +70,7 @@ The Rust target and the chip Cargo feature must be chosen before `build.rs`
 runs, so `cargo build-fw` picks them from the board's `mcu`
 (`kiseki_board::build_target`): G0 `thumbv6m-none-eabi` with `stm32g0b1re`,
 H7 `thumbv7em-none-eabihf` with `stm32h723ze` or `stm32h750vb`, F1
-`thumbv7m-none-eabi` with `stm32f103re` ("Sovol Zero toolhead (STM32F103)"
+`thumbv7m-none-eabi` with `stm32f103cb` ("Sovol Zero toolhead (STM32F103)"
 below). `build.rs` checks target and feature against the board file and, if
 they do not fit, fails naming `cargo build-fw`.
 G0 chip features: `stm32g0b1re` (the base feature, builds every STM32G0B1 package:
@@ -785,9 +785,9 @@ after contexts step 3; user decision: sort its size out later, bean ksk-01vg). B
 PROPOSED: 112 848 bytes, 91.8 %, after the transmit fix, the tick
 from SRAM and the session-bounded wait; bean ksk-01vg). Since 2026-12-06
 that image is held to the EBB36's 95 % like the others (it is at about
-85 % with logging off). The Sovol Zero toolhead (STM32F103, assumed an
-F103xE with 512 KiB) builds at the standing level 2 and is held to the
-standard 85 % ("Sovol Zero toolhead (STM32F103)" below).
+85 % with logging off). The Sovol Zero toolhead (STM32F103xB, 128 KiB)
+builds at opt-level s like any board of 128 KiB or less and is held to
+the standard 85 % ("Sovol Zero toolhead (STM32F103)" below).
 `--set size-budget-pct=<1..100>` overrides the budget for an experiment.
 
 **Panic locations do not carry the checkout path** (the image still differs
@@ -2159,8 +2159,8 @@ board can be tested with `kiseki-device --serial ...` like the SKR.
 
 Bean ksk-ve3r; board file `configs/boards/sovol-zero-toolhead.board.kdl`;
 chip module `src/chip/f1.rs`, CAN controller `src/can_link/bxcan.rs`.
-References: RM0008 Rev 21, DS5792 Rev 13 (F103xC/D/E) and DS5319 Rev 20
-(F103x8/xB), in `~/proj/kiseki-docs/`.
+References: RM0008 Rev 21, DS5319 Rev 20 (F103x8/xB, the toolhead's
+part) and DS5792 Rev 13 (F103xC/D/E), in `~/proj/kiseki-docs/`.
 
 ```sh
 cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { status-pin "PC13"; unused-motors "E"; }'
@@ -2196,42 +2196,37 @@ cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { status-pin 
   (ksk-6afm) is refused when a config declares it; the LIS2DW12 on SPI2
   is read (ksk-iwoq, "Accelerometer"); hardware PWM is not built for the
   F1 yet.
-* **Part number and size.** The exact F103 is not read yet. It is
-  **assumed an STM32F103xE** (512 KiB flash, 64 KiB RAM; user decision
-  2026-12-08) and built as the STM32F103RE (the smallest xE package,
-  LQFP64; feature `stm32f103re`), unverified until hwtest 333 (ksk-1r0z)
-  reads it; that test gates every other toolhead test, and if the part is
-  smaller the sizing is revisited before anything is flashed (an image
-  for 64 KiB of RAM does not run on a 20 KiB part). **Do not flash the
-  F103xE image until hwtest 333 passes:** on a 20 KiB part the startup code's `.data`/`.bss`
-  initialisation (above 0x2000_5000, past a 20 KiB part's SRAM) faults, the
-  HardFault handler faults too and the core locks up, with the outputs
-  undriven until the watchdog resets it. (The stock setup's
-  "stm32f103xe, 64 KiB flash, 20 KiB RAM" is Katapult's default name and
-  sizing for every F103, `docs/katapult-interface.md` "STM32F103", not
-  evidence of the part.) With 504 KiB after Katapult the F1 builds at the
-  standing opt-level 2 (`--release`) with the standard 85 % budget and
-  logging on by default (a window over 128 KiB): 2026-12-08, CAN link
-  only, 90 276 bytes with logging (17.5 %), 74 856 bytes without (14.5 %);
-  the review's toolhead-like board (one stepper without its UART, a
-  heater, two fans, a thermistor, an input, an LED; logging off) is
-  97 368 bytes (18.9 %), RAM 12.3 KiB.
+* **Part number and size.** An **STM32F103xB**-class part, 128 KiB flash
+  and 20 KiB RAM (hwtest 333, K-549, 2026-12-09, read through the
+  toolhead's Katapult over CAN: F_SIZE reads 128 KiB, the first block
+  above it does not read back, and the Katapult and stock vector tables
+  both put the stack at the top of 20 KiB). Built as the STM32F103CB
+  (LQFP48, feature `stm32f103cb`: the smallest package with every pin the
+  board file names). Not read yet: the package marking and DEV_ID (they
+  need SWD) and the RAM size directly. (It was first assumed an xE, 512
+  KiB / 64 KiB, user decision 2026-12-08; the stock setup's "stm32f103xe"
+  is Katapult's default name for every F103, `docs/katapult-interface.md`
+  "STM32F103", not evidence of the part.) With 120 KiB after Katapult the
+  F1 builds at opt-level s (`release-small`, as for any board of 128 KiB
+  or less) with the standard 85 % budget (104 448 bytes) and logging off
+  by default. 2026-12-09, CAN link only: the build-check image 73 412
+  bytes of flash, 12.2 KiB of statics; with the LIS2DW12 on SPI2 85 124
+  bytes and 13.1 KiB (logging off), 101 056 bytes and 14.2 KiB with
+  `log #true` (96.8 % of the budget). The medium-density parts have 43
+  NVIC lines (`chip::NVIC_LINES`), no SPI3
+  (`tables::STM32F103_SPI`) and no TIM5 (the entropy note below).
 * **RAM and the Katapult request slot.** Katapult's F103 build is
   configured for 20 KiB of RAM on every F103 but the x6 (its Kconfig
-  `RAM_SIZE` 0x5000), so it reads a request from 0x2000_4FF8 whatever the
-  part; the image keeps its request slot there and uses both sides of it
-  (ksk-151w, `kiseki_fw_support::boot::katapult_layout`): `.data` and
-  `.bss` in 0x2000_5000..0x2001_0000 (44 KiB), the stack below the slot,
-  from 0x2000_4FF8 (cortex-m-rt's `_stack_start`, the initial SP) down to
-  0x2000_0000 (`_stack_end`), almost 20 KiB. Link ASSERTs in the generated
-  `memory.x` check the stack top is the slot and that `.data`, `.bss` and
-  `.uninit` start above the slot. A stack overflow now runs off the bottom
-  of the SRAM into the reserved region below it instead of over the
-  statics; on the Cortex-M3 that is expected to be a bus fault whose
-  exception entry cannot stack either, so a lockup: the outputs keep their
-  levels until the IWDG resets the chip (333..667 ms; hwtest 334 step 6
-  checks it). Every other chip keeps its layout (Katapult's RAM is the
-  part's there: the stack at the top of RAM).
+  `RAM_SIZE` 0x5000), so it reads a request from 0x2000_4FF8, the last 8
+  bytes of the xB's 20 KiB. The image's RAM is 0x2000_0000..0x2000_4FF8,
+  the statics at its bottom and the stack at its top, as on every other
+  chip (`kiseki_fw_support::boot::katapult_layout`; its split layout,
+  statics above the slot and the stack below, ksk-151w, applies only to a
+  part with more RAM than Katapult's, an xE, which has no build row now).
+  The stack has what the statics leave: 7.8 KiB in the build-check
+  image, 6.9 KiB with the LIS2DW12, 5.8 KiB with it and logging on. Nothing measures the
+  stack's depth, and an overflow runs over `.bss` and `.data` before
+  anything faults (K-549 follow-up).
 * **Katapult's flash window.** Katapult's F103 `FLASH_SIZE` is 0x10000
   (64 KiB) on every F103 (not a menuconfig choice), and every image above
   is larger than the 56 KiB behind its 8 KiB. Its write path refuses only
@@ -2298,8 +2293,8 @@ cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { status-pin 
 * **Thermistor ADC** by register writes (ADC1, 12 bit, 239.5 ADC clocks of
   sample time, calibrated at start; DS5792 Table 5 for the channels). The
   CAN nonce mixes ADC noise (temperature sensor and VREFINT) and the tick;
-  the LSI jitter source of the G0 is not built for the F1 (the xE's TIM5
-  channel 4 could take the LSI; not used).
+  the LSI jitter source of the G0 is not built for the F1 (only the
+  high-density parts' TIM5 channel 4 can take the LSI; the xB has none).
 * **Motion tick** 10 kHz (the G0's burst period and step-slot cost model:
   unmeasured on the F103). Interrupt priorities: 4 bits, the H723's
   register values.
@@ -2347,7 +2342,7 @@ cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { status-pin 
   * *Flashing.* Katapult over USB, the same plan as the G0's (`cargo
     build-fw ... --flash --print`: `method katapult (bootloader katapult,
     USB link)`); Katapult's F103 build names itself `stm32f103xe`, which
-    the client accepts for an STM32F103RE. The request slot stays at
+    the client accepts for an STM32F103CB. The request slot stays at
     0x2000_4FF8.
   * Hardware tests: hwtest 343 (USB link on an F103 board) and 344 (the
     exclusion on hardware); there is no F103 USB board to run them on yet.

@@ -332,8 +332,8 @@ checked-in **options fixtures**, not test configs:
 
 | file | content | used by |
 |---|---|---|
-| `fw/test-configs/refusals/f1-usb-can-bridge.options.kdl` | `board "fw/test-configs/boards/stm32f103-usb-check.board.kdl"`, `status-pin "PC13"`, `can-bridge "can"` | `expect_refusal 'share one 512-byte packet SRAM' env KISEKI_BUILD_OPTIONS=$ROOT/fw/test-configs/refusals/f1-usb-can-bridge.options.kdl DEFMT_LOG=info cargo build --release -p kiseki-fw-stm32 --target thumbv7m-none-eabi --features stm32f103re` |
-| `fw/test-configs/refusals/f1-usb.options.kdl` | `board ...`, `status-pin "PC13"` | the `compile_error` line, unchanged except the variable: `... cargo rustc -p kiseki-fw-stm32 --release --target thumbv7m-none-eabi --features stm32f103re -- --cfg link_can` |
+| `fw/test-configs/refusals/f1-usb-can-bridge.options.kdl` | `board "fw/test-configs/boards/stm32f103-usb-check.board.kdl"`, `status-pin "PC13"`, `can-bridge "can"` | `expect_refusal 'share one 512-byte packet SRAM' env KISEKI_BUILD_OPTIONS=$ROOT/fw/test-configs/refusals/f1-usb-can-bridge.options.kdl DEFMT_LOG=off cargo build --profile release-small -p kiseki-fw-stm32 --target thumbv7m-none-eabi --features stm32f103cb` |
+| `fw/test-configs/refusals/f1-usb.options.kdl` | `board ...`, `status-pin "PC13"` | the `compile_error` line, unchanged except the variable: `... cargo rustc -p kiseki-fw-stm32 --profile release-small --target thumbv7m-none-eabi --features stm32f103cb -- --cfg link_can` |
 
 The `board` value is repo-relative, as `build.rs` joins it with the repo
 root. These are the only raw cargo builds left in the repo. A comment in

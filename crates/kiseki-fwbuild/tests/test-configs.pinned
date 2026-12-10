@@ -69,12 +69,12 @@
     link "usb"
     log "on"
 
-[f1-usb] kiseki-fw-stm32 thumbv7m-none-eabi release features=stm32f103re hash=0x9669d3587369bf94
+[f1-usb] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0xc851b157256771b3
     board "fw/test-configs/boards/stm32f103-usb-check.board.kdl"
     link "usb"
     status-pin "PC13"
     neopixel "off"
-    log "on"
+    log "off"
 
 [g0-lis2dw] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x8fbf5b9196066c44
     board "fw/test-configs/boards/stm32g0b1-lis2dw-check.board.kdl"
@@ -221,16 +221,16 @@
     neopixel "off"
     log "on"
 
-[zero-toolhead] kiseki-fw-stm32 thumbv7m-none-eabi release features=stm32f103re hash=0xb3ea8cbdb3d5b815
+[zero-toolhead] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x33fae71351a93853
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
     status-pin "PC13"
     unused-motors "E"
     neopixel "off"
-    log "on"
+    log "off"
 
-[zero-toolhead-lis2dw] kiseki-fw-stm32 thumbv7m-none-eabi release features=stm32f103re hash=0x9658937ebab192ba
+[zero-toolhead-lis2dw] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0xae1684da1494088b
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
@@ -239,9 +239,9 @@
     status-pin "PC13"
     unused-motors "E"
     neopixel "off"
-    log "on"
+    log "off"
 
-[zero-toolhead-spi2] kiseki-fw-stm32 thumbv7m-none-eabi release features=stm32f103re hash=0x0da5580ffb5ed4c9
+[zero-toolhead-spi2] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0xb5c9f4b8a138ef2b
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
@@ -249,4 +249,4 @@
     status-pin "PC13"
     unused-motors "E"
     neopixel "off"
-    log "on"
+    log "off"

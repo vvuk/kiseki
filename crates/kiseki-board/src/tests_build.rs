@@ -88,7 +88,7 @@ fn the_can_bridge_is_built_for_the_stm32h723_and_h750_only() {
     );
     assert!(can_bridge_refusal("STM32F446ZE").is_some());
     // F1: a bridge is USB and CAN at once, refused for the shared packet SRAM.
-    let f1 = can_bridge_refusal("STM32F103RE").unwrap();
+    let f1 = can_bridge_refusal("STM32F103CB").unwrap();
     assert!(f1.contains("packet SRAM") && f1.contains("RM0008"), "{f1}");
 }
 
@@ -96,7 +96,7 @@ fn the_can_bridge_is_built_for_the_stm32h723_and_h750_only() {
 /// shared packet SRAM; one link alone is fine everywhere.
 #[test]
 fn usb_and_can_together_are_refused_on_the_f103() {
-    for chip in ["STM32F103RE", "stm32f103c8"] {
+    for chip in ["STM32F103CB", "stm32f103c8"] {
         let e = usb_can_refusal(chip, true, true).unwrap();
         assert!(
             e.contains("share") && e.contains("512-byte packet SRAM"),
@@ -120,7 +120,7 @@ fn family_is_by_prefix_and_agrees_with_the_rows() {
     assert_eq!(ChipFamily::of_chip("RP2350"), None);
     assert_eq!(ChipFamily::of_chip("STM32F4"), None);
     assert_eq!(ChipFamily::of_chip("stm32f103c8"), Some(ChipFamily::F1));
-    assert_eq!(ChipFamily::of_chip("STM32F103RE"), Some(ChipFamily::F1));
+    assert_eq!(ChipFamily::of_chip("STM32F103CB"), Some(ChipFamily::F1));
     assert_eq!(ChipFamily::of_chip("STM32F105RC"), None);
     for t in BUILD_TARGETS {
         assert_eq!(ChipFamily::of_chip(t.chip), Some(t.family), "{}", t.chip);
@@ -128,12 +128,13 @@ fn family_is_by_prefix_and_agrees_with_the_rows() {
     }
     assert_eq!(ChipFamily::F1.target(), "thumbv7m-none-eabi");
     assert_eq!(ChipFamily::F1.uid_address(), Some(0x1FFF_F7E8));
-    // The Sovol Zero toolhead, assumed an F103xE (512 KiB): the standing
-    // `release` profile; 128 KiB or less would take the size profile.
+    // The Sovol Zero toolhead, an F103xB (128 KiB): the size profile; a
+    // board file that says more flash would take the standing `release`.
     assert!(build_target("STM32F103C8").is_none());
-    let f1 = build_target("STM32F103RE").unwrap();
+    assert!(build_target("STM32F103RE").is_none());
+    let f1 = build_target("STM32F103CB").unwrap();
+    assert_eq!(f1.profile.profile(128), "release-small");
     assert_eq!(f1.profile.profile(512), "release");
-    assert_eq!(f1.profile.profile(64), "release-small");
     assert_eq!(f1.crate_name(), "kiseki-fw-stm32");
 }
 
@@ -148,7 +149,7 @@ fn chip_features_per_crate_and_fits() {
             "stm32g0b1cb",
             "stm32h723ze",
             "stm32h750vb",
-            "stm32f103re"
+            "stm32f103cb"
         ]
     );
     assert_eq!(
@@ -621,7 +622,7 @@ fn table_agrees_with_the_fw_config_and_features() {
         "same die: the default build"
     );
     assert_eq!(bf("STM32H723ZE"), "stm32h723ze");
-    assert_eq!(bf("STM32F103RE"), "stm32f103re");
+    assert_eq!(bf("STM32F103CB"), "stm32f103cb");
     assert_eq!(bf("RP2040"), "rp2040");
 }
 

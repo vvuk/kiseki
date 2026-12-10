@@ -21,10 +21,10 @@ board {
     revision "none"
 }
 
-mcu "STM32F103RE" {
+mcu "STM32F103CB" {
     hse-hz 8_000_000
     bootloader "katapult" offset=0x2000
-    flash-kib 512
+    flash-kib 128
     swd swdio="PA13" swclk="PA14"
 }
 

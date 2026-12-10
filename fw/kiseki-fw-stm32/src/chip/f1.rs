@@ -3,17 +3,19 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! STM32F103 (Cortex-M3, thumbv7m): the Sovol Zero toolhead (bean
-//! ksk-ve3r), built as the STM32F103RE (512 KiB flash, 64 KiB RAM; the
-//! part is assumed an F103xE, user decision 2026-12-08, unverified until
-//! hwtest 333 reads it). CAN link (bxCAN, `can_link/bxcan.rs`) or USB link
+//! ksk-ve3r), built as the STM32F103CB (128 KiB flash, 20 KiB RAM; the
+//! toolhead's flash size register reads 128 KiB, hwtest 333, K-549; its
+//! package is not read). CAN link (bxCAN, `can_link/bxcan.rs`) or USB link
 //! (the USB FS device, CDC-ACM like the other STM32 images; ksk-pirk), one
 //! per image: the USB device and the bxCAN share their 512-byte packet SRAM
 //! and cannot run together (RM0008 Rev 21, section 23.2, p. 622;
 //! `kiseki_board::build_target::usb_can_refusal`).
 //!
-//! References: RM0008 Rev 21 (`stm32f10x_reference_manual_rm0008_rev21.pdf`)
-//! and DS5792 Rev 13 (`stm32f103xc_xd_xe_datasheet_ds5792_rev13.pdf`, the
-//! xC/xD/xE parts), cited by section and page below. Nothing in this
+//! References: RM0008 Rev 21 (`stm32f10x_reference_manual_rm0008_rev21.pdf`),
+//! DS5319 Rev 20 (`stm32f103x8_xb_datasheet_ds5319_rev20.pdf`, the x8/xB
+//! parts) and DS5792 Rev 13 (`stm32f103xc_xd_xe_datasheet_ds5792_rev13.pdf`,
+//! the xC/xD/xE parts, whose pin functions match the xB's for the pins
+//! cited), cited by section and page below. Nothing in this
 //! module has run on hardware (hardware test beans under the Sovol Zero
 //! toolhead epic).
 //!
@@ -695,12 +697,11 @@ pub fn usb_driver<'d>(
 #[cfg(link_usb)]
 pub fn usb_bus_reset() {}
 
-/// NVIC lines on the STM32F103RE: positions 0 to 59 (stm32-metapac 21.0.0
-/// `stm32f103re` `Interrupt`, last `DMA2_CHANNEL4_5 = 59`; RM0008 Table
-/// 63, pp. 204-205).
-pub const NVIC_LINES: u16 = 60;
-const _: () =
-    assert!(embassy_stm32::interrupt::Interrupt::DMA2_CHANNEL4_5 as u16 + 1 == NVIC_LINES);
+/// NVIC lines on the STM32F103CB (medium density): positions 0 to 42
+/// (stm32-metapac 21.0.0 `stm32f103cb` `Interrupt`, last `USBWAKEUP = 42`;
+/// RM0008 Rev 21, Table 63, pp. 204-205).
+pub const NVIC_LINES: u16 = 43;
+const _: () = assert!(embassy_stm32::interrupt::Interrupt::USBWAKEUP as u16 + 1 == NVIC_LINES);
 
 /// Implemented priority bits (4 on the STM32F103: 16 levels; the scheme
 /// uses the top four, `kiseki_fw_support::irq_prio`).

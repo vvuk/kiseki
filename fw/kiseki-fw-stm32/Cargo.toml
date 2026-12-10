@@ -29,11 +29,11 @@ stm32h723ze = ["dep:embassy-stm32", "embassy-stm32/stm32h723ze", "embassy-stm32/
 # STM32H750VB (Sovol Zero main board), thumbv7em-none-eabihf. Same family
 # code as the H723 (src/chip/h7.rs, `cfg(h7_part)`).
 stm32h750vb = ["dep:embassy-stm32", "embassy-stm32/stm32h750vb", "embassy-stm32/time-driver-tim3"]
-# STM32F103RE (Sovol Zero toolhead, assumed an F103xE: 512 KiB / 64 KiB,
-# user decision 2026-12-08, unverified until hwtest 333), thumbv7m-none-eabi.
+# STM32F103CB (Sovol Zero toolhead, an F103xB: 128 KiB / 20 KiB, hwtest
+# 333, K-549), thumbv7m-none-eabi.
 # TIM2 and TIM3 are the device tick (cascaded 16-bit
 # pair), so the time driver is on TIM4.
-stm32f103re = ["dep:embassy-stm32", "embassy-stm32/stm32f103re", "embassy-stm32/time-driver-tim4"]
+stm32f103cb = ["dep:embassy-stm32", "embassy-stm32/stm32f103cb", "embassy-stm32/time-driver-tim4"]
 
 # Hardware test only (docs/hardware-test-queue.md): panic in the motion
 # tick 0.1 s after a driver is enabled, to check the panic safe state.

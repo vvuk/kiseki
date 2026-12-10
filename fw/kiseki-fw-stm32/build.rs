@@ -181,7 +181,8 @@ fn main() {
     // (and so the stack, at its top) ends below them. The ASSERTs fail the
     // link if the static is not placed exactly there.
     // Katapult's own RAM size may be smaller than the part's (its F103
-    // build: 20 KiB on an F103xE's 64); the slot is at the end of Katapult's
+    // build: 20 KiB on an F103xE's 64; no xE has a build row, the F103xB's
+    // 20 KiB is all of it); the slot is at the end of Katapult's
     // RAM. The image then puts `.data`/`.bss` above the slot and the stack
     // below it (ksk-151w): `_stack_start` (cortex-m-rt's initial SP, here
     // the slot address) and `_stack_end` (its lowest address, the start of

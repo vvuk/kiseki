@@ -26,8 +26,8 @@
 //! read after each. Source 2 is not built for the F1: the LSI reaches a
 //! timer input only on TIM5 channel 4 (AFIO_MAPR TIM5CH4_IREMAP; RM0008
 //! Rev 21, section 7.2.5 "LSI clock", "LSI calibration", p. 97), on the
-//! high-density parts only (the assumed F103xE has it, but that route is
-//! not built), so it is skipped and the nonce's entropy is lower; the
+//! high-density parts only (the toolhead's F103xB has no TIM5), so it is
+//! skipped and the nonce's entropy is lower; the
 //! hardware test of the nonce covers it.
 //!
 //! **Not used: uninitialised RAM.** cortex-m-rt zeroes `.bss` and copies

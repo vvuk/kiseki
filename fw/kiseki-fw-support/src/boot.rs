@@ -60,11 +60,12 @@ pub struct KatapultLayout {
 /// `katapult_len` bytes there (the slot is the last 8 bytes of Katapult's
 /// RAM, `docs/katapult-interface.md`).
 ///
-/// * Katapult sized for the whole RAM (every chip but the F103xE): the RAM
+/// * Katapult sized for the whole RAM (every chip with a build row): the RAM
 ///   less its last 8 bytes, the slot above it, the stack at the top of
 ///   that RAM (cortex-m-rt's default). No stack region.
 /// * Katapult sized for less (its STM32F103 build: 20 KiB on every F103
-///   but the x6, while an F103xE has 64): both parts are used when the part
+///   but the x6, while an F103xE has 64; no xE has a build row since the
+///   toolhead read as an xB, K-549): both parts are used when the part
 ///   above Katapult's RAM is the larger (ksk-151w, user 2026-12-08): the
 ///   application's RAM (`.data`, `.bss`) from the end of Katapult's RAM to
 ///   the end of the part, and the stack below the slot, from the slot down

@@ -216,15 +216,15 @@ not shown), for the F1 fix round of ksk-ve3r.
 | fact | source | basis |
 |---|---|---|
 | Every F103 build is named `stm32f103xe` (the `MCU` default `if MACH_STM32F103`), whatever the part: the name in a stock F103 setup says nothing about the part | `src/stm32/Kconfig` (`MCU`) | src |
-| `RAM_SIZE` is `0x5000` (20 KiB, "Ram size of stm32f103x8") on every F103 but the x6 (`0x2800`), `RAM_START` `0x20000000`: the request slot is `0x2000_4FF8`..`0x2000_4FFF` on an F103xE too. Kiseki's F1 image keeps its slot there, links `.data`/`.bss` above it (`0x2000_5000`, 44 KiB on a 64 KiB part) and puts its stack below it, from the slot down to `0x2000_0000` (ksk-151w; `kiseki_fw_support::boot::katapult_layout`) | `src/stm32/Kconfig` (`RAM_START`, `RAM_SIZE`) | src |
+| `RAM_SIZE` is `0x5000` (20 KiB, "Ram size of stm32f103x8") on every F103 but the x6 (`0x2800`), `RAM_START` `0x20000000`: the request slot is `0x2000_4FF8`..`0x2000_4FFF` on an F103xE too. On a part with more RAM than that, Kiseki's layout keeps the slot there, links `.data`/`.bss` above it (`0x2000_5000`, 44 KiB on a 64 KiB part) and puts its stack below it, from the slot down to `0x2000_0000` (ksk-151w; `kiseki_fw_support::boot::katapult_layout`); the one F103 with a build row, the Sovol Zero toolhead's F103xB (K-549), has exactly 20 KiB, so its slot is simply the end of its RAM | `src/stm32/Kconfig` (`RAM_START`, `RAM_SIZE`) | src |
 | `FLASH_SIZE` is `0x10000` (64 KiB, "Flash size of stm32f103x8") for every F103, with no prompt (not a menuconfig choice); it sizes Katapult's own link region (`rom` in the linker script) | `src/stm32/Kconfig` (`FLASH_SIZE`), `src/generic/armcm_link.lds.S` | src |
-| The block write refuses only addresses below the application start (`CONFIG_LAUNCH_APP_ADDRESS`); no upper bound from `FLASH_SIZE` was found in the write path, and the F103 erase-page size is read from the chip's own flash-size register (1 KiB below 256 KiB, else 2 KiB). So an F103xE image past `0x0801_0000` is probably written; **uncertain** until hwtest 335 flashes one (assumption 6 below) | `src/flashcmd.c`, `src/stm32/flash.c` | src |
+| The block write refuses only addresses below the application start (`CONFIG_LAUNCH_APP_ADDRESS`); no upper bound from `FLASH_SIZE` was found in the write path, and the F103 erase-page size is read from the chip's own flash-size register (1 KiB below 256 KiB, else 2 KiB). So an F103 image past `0x0801_0000` (on the toolhead's 128 KiB xB, flash runs to `0x0802_0000`) is probably written; **uncertain** until hwtest 335 flashes one (assumption 6 below) | `src/flashcmd.c`, `src/stm32/flash.c` | src |
 | Application offsets offered for the F103: 8 KiB (`0x2000`), 20, 28, 32, 34 (Chitu) and 64 KiB, and 2 and 16 KiB HID-bootloader layouts; the Sovol stock setup uses 8 KiB | `src/stm32/Kconfig` (`STM32_FLASH_START_*`) | src |
 | Clock: 72 MHz from a crystal by default (`CLOCK_FREQ` 72000000 `if MACH_STM32F103`, 64 MHz with the internal reference), so Katapult hands over with the PLL running; Kiseki stops it before its own clock setup (`chip/f1.rs` `stop_pll`) | `src/stm32/Kconfig` (`CLOCK_FREQ`) | src |
 
 An F1 image with the USB link (ksk-pirk) is flashed by Katapult's USB
 build the same way as the G0's: the client's MCU check accepts
-`stm32f103xe` for an STM32F103RE, and the request slot is the same
+`stm32f103xe` for an STM32F103CB, and the request slot is the same
 0x2000_4FF8. Not run: no F103 USB board yet (hwtest 343).
 
 ## USB enumeration

@@ -74,9 +74,9 @@ unsafe fn HardFault(frame: &cortex_m_rt::ExceptionFrame) -> ! {
     // After a panic (its `udf`) the logger is already taken: nothing more.
     // A HardFault from a stack overflow may fault again here (lockup on the
     // M0+); the pins are already safe, only the message is lost. On the
-    // F103xE the stack ends at the bottom of the SRAM (ksk-151w): an
-    // overflow there most likely locks up before this handler runs, the
-    // pins as they were until the IWDG resets the chip.
+    // F103xB (20 KiB, Katapult's RAM is the whole part) the stack is at the
+    // top of RAM above the statics, as on the G0: an overflow runs over
+    // `.bss` and `.data` before anything faults (K-549).
     if crate::logger::enter_panic() {
         defmt::error!("hard fault at pc {=u32:#010x}", frame.pc());
     }

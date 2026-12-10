@@ -14,7 +14,7 @@ Firmware exists for these boards:
 | BTT Manta M8P V2.0 | STM32H723ZE |
 | Sovol Zero main board | STM32H750VB (built as 1 MiB of flash; USB link only, never run) |
 | BTT Eddy USB (probe only) | RP2040 |
-| Sovol Zero toolhead (CAN; the extruder's driver and the eddy probe are not built for it yet; its LIS2DW12 accelerometer on SPI2 is built, never run, and it has no known status LED) | STM32F103, built as an F103xE (512 KiB) until its part is read |
+| Sovol Zero toolhead (CAN; the extruder's driver and the eddy probe are not built for it yet; its LIS2DW12 accelerometer on SPI2 is built, never run, and it has no known status LED) | STM32F103xB (128 KiB flash, 20 KiB RAM), built as the STM32F103CB |
 
 The Octopus F407, F429 and F446 cannot be built: there is no STM32F4
 support.
@@ -89,7 +89,7 @@ device "main" board="btt-skr-mini-e3-v3.0" {
 | option | meaning |
 |---|---|
 | `watchdog #false` | Builds without the hardware watchdog, for bench work. The build warns, and such an image refuses to heat; see [Safety and limits](02-safety-and-limits.md#the-watchdog). |
-| `log #true` / `#false` | Log lines over a debug probe (defmt). On by default, except on boards with 128 KiB of flash or less for the application (the EBB36), where it is off. |
+| `log #true` / `#false` | Log lines over a debug probe (defmt). On by default, except on boards with 128 KiB of flash or less for the application (the EBB36, the Sovol Zero toolhead), where it is off. |
 | `status-pin "PB9"` | Moves the status LED to another pin. |
 | `step-output "timed"` | The experimental timed step output. |
 | `tick-in-ram`, `spare-pins`, `unused-motors`, `hardware-pwm` | See [`fw/README.md`](../../fw/README.md). |
@@ -154,7 +154,7 @@ options.
 | EBB36 | `fw/target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32` |
 | Octopus H723, Manta M8P, Sovol Zero main board | `fw/target/thumbv7em-none-eabihf/release/kiseki-fw-stm32` |
 | Eddy USB | `fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp`, with `kiseki-fw-rp.uf2` beside it |
-| Sovol Zero toolhead | `fw/target/thumbv7m-none-eabi/release/kiseki-fw-stm32` |
+| Sovol Zero toolhead | `fw/target/thumbv7m-none-eabi/release-small/kiseki-fw-stm32` |
 
 `--out DIR` copies the image to a directory of your choice.
 `cargo build-fw --flash` uses the image directly; see

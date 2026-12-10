@@ -179,11 +179,11 @@ history at revision `d90c92ab`.
   image (user, 2026-12-06: empty flash there is of no use; this replaces
   its 85 % of 2026-12-05 and 90 % of 2026-12-01). The motion tick runs
   from SRAM by default on the G0 (`tick-in-ram`, user, 2026-11-29).
-- STM32F103 (Sovol Zero toolhead): the part is assumed an STM32F103xE
-  (512 KiB flash, 64 KiB RAM), unverified until it is read (hwtest 333);
-  if it is smaller, the sizing is revisited. Its images build like every
-  other large board (opt-level 2, 85 %) (user, 2026-12-08; this replaces
-  the same day's 64 KiB layout at opt-level `z` with a 95 % budget).
+- STM32F103 (Sovol Zero toolhead): the part is an STM32F103xB (128 KiB
+  flash, 20 KiB RAM; hwtest 333 read it), built as the STM32F103CB. Its
+  images build like every other board of 128 KiB or less (opt-level `s`,
+  85 %, logging off by default) (user, 2026-12-09; this replaces the
+  assumed STM32F103xE of 2026-12-08).
 - Boards with 128 KiB flash or less (after the bootloader offset) build
   without defmt logging by default; a rebuild with logging on is the way to
   debug such a board with a probe (user, 2026-12-05).

@@ -264,15 +264,15 @@ pub const BUILD_TARGETS: &[BuildTarget] = &[
         feature: "stm32h750vb",
         profile: ProfileRule::SmallAtMost128Kib,
     },
-    // STM32F103RE (512 KiB flash, 64 KiB RAM): the Sovol Zero toolhead,
-    // assumed an F103xE (user decision 2026-12-08), unverified until its
-    // part is read (hwtest 333, ksk-1r0z); RE is the smallest package of
-    // the xE parts (LQFP64). A `flash-kib` of 128 or less gets the size
-    // profile, as build.rs expects for any board of 128 KiB or less.
+    // STM32F103CB (128 KiB flash, 20 KiB RAM): the Sovol Zero toolhead,
+    // an F103xB by its flash size register (hwtest 333, K-549; package not
+    // read: the CB, LQFP48, has every pin its board file names). A
+    // `flash-kib` of 128 or less gets the size profile, as build.rs
+    // expects for any board of 128 KiB or less.
     BuildTarget {
-        chip: "STM32F103RE",
+        chip: "STM32F103CB",
         family: ChipFamily::F1,
-        feature: "stm32f103re",
+        feature: "stm32f103cb",
         profile: ProfileRule::SmallAtMost128Kib,
     },
     BuildTarget {

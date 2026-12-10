@@ -190,17 +190,16 @@ pub fn usb_periph(chip: &str) -> Option<&'static str> {
 ///   firmware links its RAM in the DTCM at 0x2000_0000 instead (which
 ///   neither DMA1/DMA2 nor the OTG core reach); which slot the installed
 ///   Katapult reads is a hardware test.
-/// * STM32F103: the only F103 with a build row is the STM32F103RE, 64 KiB
-///   at 0x2000_0000 (DS5792 Rev 13, Table 2, p. 11; the 512 KiB parts).
-///   The Sovol Zero toolhead is assumed to be an F103xE (user decision
-///   2026-12-08), unverified until its part is read (hwtest 333,
-///   ksk-1r0z). The medium-density C8/CB have 20 KiB (DS5319 Rev 20,
-///   Table 2, p. 10) and no build row.
+/// * STM32F103: the only F103 with a build row is the STM32F103CB, 20 KiB
+///   at 0x2000_0000 (DS5319 Rev 20, Table 2, p. 10; the medium-density
+///   x8/xB parts), the Sovol Zero toolhead (hwtest 333, K-549). The
+///   high-density xE parts have 64 KiB (DS5792 Rev 13, Table 2, p. 11) and
+///   no build row.
 pub fn ram(chip: &str) -> Option<(u32, u32)> {
     match Family::of_chip(chip)? {
         Family::G0 => Some((0x2000_0000, 144)),
         Family::H7 => Some((0x2400_0000, 128)),
-        Family::F1 => Some((0x2000_0000, 64)),
+        Family::F1 => Some((0x2000_0000, 20)),
     }
 }
 
@@ -402,16 +401,16 @@ mod tests {
         assert_eq!(ram("STM32H723ZE"), Some((0x2400_0000, 128)));
         assert_eq!(ram("STM32G0B1CB"), Some((0x2000_0000, 144)));
         assert_eq!(ram("STM32F407ZE"), None);
-        assert_eq!(Family::of_chip("STM32F103RE"), Some(Family::F1));
+        assert_eq!(Family::of_chip("STM32F103CB"), Some(Family::F1));
         assert_eq!(Family::F1.target(), "thumbv7m-none-eabi");
-        assert_eq!(ram("STM32F103RE"), Some((0x2000_0000, 64)));
+        assert_eq!(ram("STM32F103CB"), Some((0x2000_0000, 20)));
     }
 
     #[test]
     fn katapult_ram_is_the_part_s_except_on_the_f103() {
         assert_eq!(katapult_ram_kib("STM32G0B1CB"), Some(144));
         assert_eq!(katapult_ram_kib("STM32H723ZE"), Some(128));
-        assert_eq!(katapult_ram_kib("STM32F103RE"), Some(20));
+        assert_eq!(katapult_ram_kib("STM32F103CB"), Some(20));
         assert_eq!(katapult_ram_kib("STM32F407ZE"), None);
     }
 
@@ -438,11 +437,11 @@ mod tests {
                 None
             ]
         );
-        let s = adc_parts("STM32F103RE", &named(&[("T0", "PA3"), ("T1", "PB1")])).unwrap();
+        let s = adc_parts("STM32F103CB", &named(&[("T0", "PA3"), ("T1", "PB1")])).unwrap();
         assert!(s.contains(
             "($p.ADC1, [crate::chip::AnalogIn::new($p.PA3, 3), crate::chip::AnalogIn::new($p.PB1, 9)])"
         ));
-        let e = adc_parts("STM32F103RE", &named(&[("T", "PB5")])).unwrap_err();
+        let e = adc_parts("STM32F103CB", &named(&[("T", "PB5")])).unwrap_err();
         assert!(e.contains("`T` on PB5"), "{e}");
     }
 
@@ -734,12 +733,12 @@ mod can_bridge_tests {
         assert_eq!(can_bridge_refusal("STM32H750VB", Some("can")), Ok(()));
         // ksk-pirk: the F103's USB and CAN share the packet SRAM (the
         // build option level: `link "usb"` with `can-bridge`).
-        let e = can_bridge_refusal("STM32F103RE", Some("can")).unwrap_err();
+        let e = can_bridge_refusal("STM32F103CB", Some("can")).unwrap_err();
         assert!(
             e.starts_with("can-bridge \"can\": ") && e.contains("packet SRAM"),
             "{e}"
         );
-        assert_eq!(can_bridge_refusal("STM32F103RE", None), Ok(()));
+        assert_eq!(can_bridge_refusal("STM32F103CB", None), Ok(()));
     }
 
     fn pin(s: &str) -> Pin {

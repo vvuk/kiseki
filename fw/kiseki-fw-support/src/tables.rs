@@ -1356,7 +1356,7 @@ pub fn f1_swd_pin_users(
 }
 
 /// The bxCAN's four interrupt lines on the STM32F103 (TX, RX0, RX1, SCE;
-/// stm32-metapac 21.0.0 `stm32f103re` `Interrupt`, the same numbers on
+/// stm32-metapac 21.0.0 `stm32f103cb` `Interrupt`, the same numbers on
 /// every F103: TX and RX0 are shared with the USB device, which a CAN
 /// image never enables (an F1 image has USB or CAN: they share their packet
 /// SRAM, `kiseki_board::build_target::usb_can_refusal`); RM0008 Rev 21,
@@ -1620,27 +1620,24 @@ pub const STM32H723_SPI: [SpiPins; 2] = [
     ),
 ];
 
-/// SPI1, SPI2 and SPI3 of the STM32F103xE (the F1 build, `stm32f103re`).
+/// SPI1 and SPI2 of the STM32F103xB (the F1 build, `stm32f103cb`).
 /// The F1 has no per-pin alternate function number: a peripheral reaches
 /// its pins through the AFIO remap, one setting for all its pins. SPI1:
 /// PA5/PA6/PA7 (SCK/MISO/MOSI) with SPI1_REMAP = 0, PB3/PB4/PB5 with
 /// SPI1_REMAP = 1 (RM0008 Rev 21, section 9.3.10, Table 56 "SPI1
-/// remapping", p. 181). SPI2: PB13/PB14/PB15, no remap. SPI3: PB3/PB4/PB5,
-/// high-density parts only (the xC/xD/xE); its remap to PC10/PC11/PC12
-/// exists only on the connectivity line (RM0008 section 9.3.11, Table 57,
-/// p. 181), not on an F103 (DS5792 Rev 13, Table 5 "High-density
-/// STM32F103xC/D/E pin definitions", pp. 31 to 37: PB13 to PB15 p. 33-34,
-/// PB3 to PB5 p. 36). One entry per remap setting, so a bus that mixes the
+/// remapping", p. 181). SPI2: PB13/PB14/PB15, no remap. No SPI3: it is on
+/// the high-density parts only (the xC/xD/xE; DS5319 Rev 20, Table 2
+/// "STM32F103xx medium-density device features and peripheral counts",
+/// p. 10: two SPIs). One entry per remap setting, so a bus that mixes the
 /// two SPI1 pin sets is refused here (embassy-stm32's pin traits carry the
 /// remap as a type parameter shared by the three pins, and would refuse it
 /// at compile time). PB3 and PB4 are JTAG pins at reset; the image releases
 /// them (`chip/f1.rs` `release_jtag_pins`). stm32-metapac 21.0.0
-/// `stm32f103re` lists the same pins.
-pub const STM32F103_SPI: [SpiPins; 4] = [
+/// `stm32f103cb` lists the same pins.
+pub const STM32F103_SPI: [SpiPins; 3] = [
     ("SPI1", &["PA5"], &["PA6"], &["PA7"]),
     ("SPI1", &["PB3"], &["PB4"], &["PB5"]),
     ("SPI2", &["PB13"], &["PB14"], &["PB15"]),
-    ("SPI3", &["PB3"], &["PB4"], &["PB5"]),
 ];
 
 /// The hardware SPI pin table of a chip family and its name for messages:
@@ -4476,11 +4473,10 @@ mod tests {
         assert!(fits("SPI1", "PA5", "PA6", "PA7"));
         assert!(fits("SPI1", "PB3", "PB4", "PB5"));
         assert!(fits("SPI2", "PB13", "PB14", "PB15"));
-        assert!(fits("SPI3", "PB3", "PB4", "PB5"));
-        // Mixed remap settings, the connectivity line's SPI3 remap, the G0's
-        // SPI2 pins.
+        // Mixed remap settings, the high-density parts' SPI3, the G0's SPI2
+        // pins.
         assert!(!fits("SPI1", "PA5", "PB4", "PA7"));
-        assert!(!fits("SPI3", "PC10", "PC11", "PC12"));
+        assert!(!fits("SPI3", "PB3", "PB4", "PB5"));
         assert!(!fits("SPI2", "PB10", "PB2", "PB11"));
         assert_eq!(spi_table(Family::G0).1, "STM32G0B1_SPI");
         assert_eq!(spi_table(Family::H7).1, "STM32H723_SPI");
@@ -4521,10 +4517,6 @@ mod tests {
                 "hardware($p.SPI1, $p.PB3, $p.PB4, $p.PB5)",
             ),
             (
-                "spi-bus \"S1\" { spi \"SPI3\" sck=\"PB3\" miso=\"PB4\" mosi=\"PB5\"; }\n",
-                "hardware($p.SPI3, $p.PB3, $p.PB4, $p.PB5)",
-            ),
-            (
                 "spi-bus \"S1\" { gpio sck=\"PC0\" miso=\"PC1\" mosi=\"PC2\"; }\n",
                 "gpio($p.PC0, $p.PC1, $p.PC2)",
             ),
@@ -4535,9 +4527,11 @@ mod tests {
         // The board's own SPI2.
         let bus = open("", "SPI2").unwrap().unwrap();
         assert!(spi_bus_open_render(&bus).contains("hardware($p.SPI2, $p.PB13, $p.PB14, $p.PB15)"));
-        // Mixed SPI1 remap settings and the H7/G0-only SPI3 pins.
+        // Mixed SPI1 remap settings, the high-density parts' SPI3 and the
+        // H7/G0-only SPI3 pins.
         for extra in [
             "spi-bus \"S1\" { spi \"SPI1\" sck=\"PA5\" miso=\"PB4\" mosi=\"PA7\"; }\n",
+            "spi-bus \"S1\" { spi \"SPI3\" sck=\"PB3\" miso=\"PB4\" mosi=\"PB5\"; }\n",
             "spi-bus \"S1\" { spi \"SPI3\" sck=\"PC10\" miso=\"PC11\" mosi=\"PC12\"; }\n",
         ] {
             let e = open(extra, "S1").unwrap_err();

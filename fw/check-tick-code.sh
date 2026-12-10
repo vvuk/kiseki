@@ -116,9 +116,9 @@ kiseki_fw_support::step_interval::recip_change|300|'
 # tick read (`TickTimer::now_raw`) is inlined into them at opt-level 2, so
 # their counts include it. The v7-M has a hardware divide, so no 32-bit
 # division helper is allowed in SysTick; run_chore keeps the G0's
-# allowance for H's 64-bit arithmetic. 2026-12-08, opt-level 2 (F103xE):
-# SysTick 2221, run_chore 343 (at opt-level z for the 64 KiB layout it
-# was 1340 and 434). Add the motion functions here when an F1 image
+# allowance for H's 64-bit arithmetic. 2026-12-08, opt-level 2 (then
+# built as an F103xE): SysTick 2221, run_chore 343. 2026-12-09, opt-level
+# s (the F103xB, 128 KiB; K-549): SysTick 2055, run_chore 756. Add the motion functions here when an F1 image
 # drives the extruder (ksk-hyb4).
 CHECKS_F1='kiseki_fw_stm32::motion::run_chore|3200|__aeabi_lmul=9 __aeabi_uldivmod=10
 SysTick|3550|'
