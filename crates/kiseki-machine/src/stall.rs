@@ -232,7 +232,7 @@ impl Inner {
         // Distance over which the approach accelerates to its speed.
         let mut u = [0.0; 3];
         u[axis.index()] = 1.0;
-        let (v, a) = self.limits(u, h.speed, Some(h.accel));
+        let (v, a) = self.limits(None, u, h.speed, Some(h.accel));
         let prof = planner::plan(travel, v, a).map_err(MachineError::Refused)?;
         let accel_dist = 0.5 * prof.accel * prof.ta * prof.ta;
         let full_step = s.rotation_distance / f64::from(s.full_steps.max(1));
@@ -457,8 +457,8 @@ impl Inner {
         let s = &cfg.steppers[si];
         let (d, m) = (s.motor.device, s.motor.index);
         let (Some(fs), Some(ts)) = (
-            driver_settings(&cfg, si, from.0, from.1),
-            driver_settings(&cfg, si, to.0, to.1),
+            driver_settings(&cfg, &self.kin, si, from.0, from.1),
+            driver_settings(&cfg, &self.kin, si, to.0, to.1),
         ) else {
             return Err(early("no TMC2209 register bus".into()));
         };
@@ -763,7 +763,7 @@ impl Inner {
         }
         let mut u = [0.0; 3];
         u[ai] = 1.0;
-        let (v, a) = self.limits(u, h.speed, Some(h.accel));
+        let (v, a) = self.limits(None, u, h.speed, Some(h.accel));
         let prof = planner::plan(d.abs(), v, a).map_err(refuse)?;
         let hold = SG_SAMPLE_EVERY.as_secs_f64() * SG_MIN_SAMPLES as f64;
         if prof.tc < hold {

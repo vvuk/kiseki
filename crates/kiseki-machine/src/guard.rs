@@ -517,7 +517,9 @@ impl Inner {
         if dist < 1e-9 {
             return Ok(None);
         }
-        // Refused (nothing sent) where the kinematics cannot reach `to`.
+        // Refused (nothing sent) where the kinematics cannot reach `to` or
+        // the line to it.
+        self.check_line(from, to)?;
         let mm_to = self.motors_for(to, Some(&self.motor_mm()))?;
         let moving: Vec<(usize, RawPosition)> = self
             .motors
@@ -532,7 +534,7 @@ impl Inner {
             return Ok(None);
         }
         let u = [d[0] / dist, d[1] / dist, d[2] / dist];
-        let (v, a) = self.limits(u, speed, None);
+        let (v, a) = self.limits(Some((from, dist)), u, speed, None);
         let prof = planner::plan(dist, v, a).map_err(MachineError::Refused)?;
         let mut motors = Vec::new();
         let mut members = Vec::new();

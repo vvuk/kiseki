@@ -105,8 +105,9 @@ Code: `crates/kiseki-machine/src/planner.rs`, tests
   the continuous plan's.
 * Cartesian and CoreXY are linear (the seam for non-linear kinematics:
   [kinematics-trait-proposal.md](kinematics-trait-proposal.md); the type
-  and trait are built in `kiseki_config::kinematics`, the callers move
-  onto it in later slices),
+  and trait are built in `kiseki_config::kinematics`; bring-up refuses a
+  kinematics without `linear()`, so segments are never fitted, and the
+  machine builds each motor's map from that linear map, once),
   so every motor's trajectory is its
   travel times the same normalised profile: piecewise quadratic, **one
   order-2 segment per phase, exactly** (a cruise longer than

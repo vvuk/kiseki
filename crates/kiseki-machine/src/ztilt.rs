@@ -267,7 +267,7 @@ impl Inner {
             .collect();
         let dist = corr.iter().map(|c| c.1.abs()).fold(0.0, f64::max);
         if dist > 0.0 {
-            let (v, a) = self.limits([0.0, 0.0, 1.0], speed, None);
+            let (v, a) = self.limits(None, [0.0, 0.0, 1.0], speed, None);
             let prof = planner::plan(dist, v, a).map_err(MachineError::Refused)?;
             if let Err(e) = self.execute(&targets, Some(&prof), dist) {
                 if matches!(e, MachineError::Faulted(_)) {

@@ -6,7 +6,7 @@
 //! motion in toolhead space.
 
 use crate::MachineError;
-use crate::kinematics::{Kinematics, KinematicsModel, Unreachable};
+use crate::kinematics::{Kinematics, KinematicsModel, LinearMap, Unreachable};
 use crate::lookahead::{Cornering, MoveSpec};
 use crate::planner::{self, Phases, Profile};
 use crate::queue::{
@@ -694,6 +694,11 @@ pub(crate) struct Inner {
     /// ([`Machine::set_toolhead_limits`]); never above the config's.
     pub toolhead: ToolheadLimits,
     pub kin: Kinematics,
+    /// `kin`'s linear map ([`KinematicsModel::linear`]), taken once at
+    /// bring-up ([`exact_map`], which refuses a kinematics without one):
+    /// what the exact-segment path builds `MotorMap`s from
+    /// (`docs/kinematics-trait-proposal.md` section 4). Never changes.
+    pub lin: LinearMap,
     pub opts: MachineOptions,
     // Devices before the hub: their clients hold hub links.
     pub devs: Vec<Device<HubLink>>,
@@ -1054,6 +1059,11 @@ impl Machine {
             )));
         }
         let kin = Kinematics::from_config(&cfg).map_err(MachineError::Refused)?;
+        // The exact-segment path needs a linear map. Config validation
+        // already refuses a kinematics without one (`kinematics::exact_map`
+        // at load); this is the backstop for a machine built another way,
+        // before any device is identified, configured or energised.
+        let lin = exact_map(&kin)?.clone();
         // Never real-time priority for a simulated world (in-memory links).
         let simulated = links
             .iter()
@@ -1474,6 +1484,7 @@ impl Machine {
             Inner {
                 cfg: cfg.clone(),
                 kin,
+                lin,
                 opts,
                 devs,
                 hub,
@@ -1706,15 +1717,15 @@ impl Machine {
                 g.peripherals.set_motor(&s.name, false);
             }
             let Some(d) = &s.driver else { continue };
-            let c = &mut g.devs[s.motor.device].client;
             let si = cfg
                 .steppers
                 .iter()
                 .position(|x| x.name == s.name)
                 .unwrap_or(0);
-            let Some(settings) = driver_settings(&cfg, si, None, None) else {
+            let Some(settings) = driver_settings(&cfg, &g.kin, si, None, None) else {
                 continue;
             };
+            let c = &mut g.devs[s.motor.device].client;
             let set = if d.kind == kiseki_config::ModuleKind::Tmc5160 {
                 kiseki_host::tmc5160::setup(c, s.motor.index, &settings).map(|_| ())
             } else {
@@ -3684,6 +3695,7 @@ pub(crate) use kiseki_config::STALL_ENABLE_FRACTION;
 /// TCOOLTHRS) when an axis homes on its DIAG.
 pub(crate) fn driver_settings(
     cfg: &PrinterConfig,
+    kin: &Kinematics,
     si: usize,
     chopper: Option<kiseki_config::Chopper>,
     run_current: Option<f64>,
@@ -3694,7 +3706,9 @@ pub(crate) fn driver_settings(
     let stall = cfg.axes.iter().find_map(|a| {
         let st = a.stall.as_ref().filter(|st| st.stepper == si)?;
         let h = a.homing.as_ref()?;
-        let share = s.role.row()[a.axis.index()].abs();
+        // The motor's share of the homing axis (the row entry's magnitude
+        // for the linear kinematics).
+        let share = kin.worst_axis_share(si, a.axis);
         let rps = STALL_ENABLE_FRACTION * h.speed * share / s.rotation_distance;
         Some(tmc2209::Stall {
             sgthrs: st.threshold,
@@ -3753,7 +3767,9 @@ fn check_step_rates(
         let ac = cfg.axis(ax);
         let v = ac.max_velocity.min(cfg.kinematics.max_velocity);
         for (i, m) in motors.iter().enumerate() {
-            let share = kin.linear_map().row(i)[ax.index()].abs();
+            // The worst share over the workspace (the row entry's
+            // magnitude for the linear kinematics).
+            let share = kin.worst_axis_share(i, ax);
             if share == 0.0 {
                 continue;
             }
@@ -3838,6 +3854,30 @@ pub struct ShapedLimits {
 /// sent (every caller maps the target before queueing or sending).
 pub(crate) fn unreachable_refusal(p: [f64; 3], e: &Unreachable) -> MachineError {
     MachineError::Refused(format!("X{} Y{} Z{}: {e}", p[0], p[1], p[2]))
+}
+
+/// The refusal of a straight move `from` -> `to` that leaves the
+/// kinematics' workspace on the way ([`KinematicsModel::check_move`]):
+/// nothing was queued.
+pub(crate) fn unreachable_line_refusal(
+    from: [f64; 3],
+    to: [f64; 3],
+    e: &Unreachable,
+) -> MachineError {
+    MachineError::Refused(format!(
+        "move X{} Y{} Z{} -> X{} Y{} Z{}: {e}",
+        from[0], from[1], from[2], to[0], to[1], to[2]
+    ))
+}
+
+/// The linear map the exact-segment path runs on (`MotorMap` per motor,
+/// the shaping step-rate proof, the resonance excitation), taken once at
+/// bring-up: refused (`kinematics::NEEDS_FITTED_SEGMENTS`) for a
+/// kinematics without one, before any device is configured or energised.
+/// A loaded config never reaches the refusal: validation runs the same
+/// check (`kinematics::exact_map`).
+pub(crate) fn exact_map(kin: &Kinematics) -> Result<&LinearMap, MachineError> {
+    crate::kinematics::exact_map(kin).map_err(MachineError::Refused)
 }
 
 /// Seconds to a Duration, saturating (never panics).
@@ -3950,6 +3990,16 @@ impl Inner {
             .map_err(|e| unreachable_refusal(p, &e))
     }
 
+    /// The straight move `from` -> `to` (motor frame) refused
+    /// ([`unreachable_line_refusal`]) where it leaves the kinematics'
+    /// workspace on the way ([`KinematicsModel::check_move`], after the
+    /// configured box check). Always `Ok` for the linear kinematics.
+    pub(crate) fn check_line(&self, from: [f64; 3], to: [f64; 3]) -> Result<(), MachineError> {
+        self.kin
+            .check_move(from, to)
+            .map_err(|e| unreachable_line_refusal(from, to, &e))
+    }
+
     /// Where the motors stand, mm of travel each (config order).
     pub(crate) fn motor_mm(&self) -> Vec<f64> {
         self.motors.iter().map(Motor::mm).collect()
@@ -4034,7 +4084,7 @@ impl Inner {
                 sv = sv.min(cap / need);
             }
             if let Some(ma) = self.cfg.steppers[i].max_accel {
-                let r = self.kin.linear_map().row(i);
+                let r = self.lin.row(i);
                 let need: f64 = on.iter().map(|&j| r[j].abs() * lim_a[j]).sum();
                 if need > ma {
                     sa = sa.min(ma / need);
@@ -4223,6 +4273,12 @@ impl Inner {
         let Some(mut m) = MoveSpec::line(from, to, 1.0, 1.0) else {
             return Ok(None);
         };
+        // Refused before anything is queued where the kinematics cannot
+        // reach `to` or the line to it (never for the linear kinematics;
+        // nothing computed here enters the move).
+        let (p0, p1) = ([from[0], from[1], from[2]], [to[0], to[1], to[2]]);
+        self.check_line(p0, p1)?;
+        self.motors_for(p1, None)?;
         let u = m.dir;
         let only = m.extrude_only();
         let de = to[3] - from[3];
@@ -4288,10 +4344,15 @@ impl Inner {
                 }
             }
         }
+        let u3 = [u[0], u[1], u[2]];
         for (i, sc) in self.cfg.steppers.iter().enumerate() {
-            // Optional per-motor acceleration (mm/s^2 of motor travel).
-            let r = self.kin.linear_map().row(i);
-            let mm = (r[0] * u[0] + r[1] * u[1] + r[2] * u[2] + self.motors[i].e * u[3]).abs();
+            // Optional per-motor acceleration (mm/s^2 of motor travel): the
+            // motor's share along the move plus the extruder's term, the
+            // larger magnitude over the move (`lo == hi`, the signed dot
+            // product, for the linear kinematics).
+            let s = self.kin.share_along(i, p0, u3, m.length);
+            let e = self.motors[i].e * u[3];
+            let mm = (s.lo + e).abs().max((s.hi + e).abs());
             if let Some(ma) = sc.max_accel
                 && mm > 1e-12
             {
@@ -5058,8 +5119,19 @@ impl Inner {
 
     /// Limits for a straight move along unit direction `u`: toolhead
     /// limits, each axis's limit over its share, and each moving motor's
-    /// device step limit (`Capabilities::max_steps_per_tick`).
-    pub(crate) fn limits(&self, u: [f64; 3], feed: f64, accel: Option<f64>) -> (f64, f64) {
+    /// device step limit (`Capabilities::max_steps_per_tick`). `at`: the
+    /// move's start (motor frame) and length when the toolhead position is
+    /// known (each motor's share along the move,
+    /// [`KinematicsModel::share_along`]); `None` for moves planned without
+    /// one (homing approaches and back-offs, `force_move`, Z tilt's motor
+    /// corrections: [`KinematicsModel::const_share`]).
+    pub(crate) fn limits(
+        &self,
+        at: Option<([f64; 3], f64)>,
+        u: [f64; 3],
+        feed: f64,
+        accel: Option<f64>,
+    ) -> (f64, f64) {
         let k = &self.cfg.kinematics;
         let mut v = feed.min(k.max_velocity);
         let mut a = accel.unwrap_or(k.max_accel).min(k.max_accel);
@@ -5072,8 +5144,27 @@ impl Inner {
             }
         }
         for (i, m) in self.motors.iter().enumerate() {
-            let r = self.kin.linear_map().row(i);
-            let share = (r[0] * u[0] + r[1] * u[1] + r[2] * u[2]).abs();
+            let share = match at {
+                // Along the move: the larger magnitude over it.
+                Some((from, len)) => {
+                    let s = self.kin.share_along(i, from, u, len);
+                    s.lo.abs().max(s.hi.abs())
+                }
+                // No position (homing, a blind or a motor-space move): the
+                // constant shares (the row entries for the linear
+                // kinematics). A motor without one along `u` cannot be
+                // planned: an infinite share, so speed 0, which the
+                // planner refuses.
+                None => {
+                    let c = Axis::ALL.map(|ax| self.kin.const_share(i, ax));
+                    if (0..3).any(|j| c[j].is_none() && u[j] != 0.0) {
+                        f64::INFINITY
+                    } else {
+                        let r = c.map(|x| x.unwrap_or(0.0));
+                        (r[0] * u[0] + r[1] * u[1] + r[2] * u[2]).abs()
+                    }
+                }
+            };
             if share > 1e-12 {
                 let d = &self.devs[m.device];
                 let f = d.clock.rate.max(1.0) / f64::from(d.info.caps.motion_tick_ticks.max(1));
@@ -5108,7 +5199,8 @@ impl Inner {
         let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
         let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         // Refused here, before anything is sent, where the kinematics
-        // cannot reach `to`.
+        // cannot reach `to` or the line to it.
+        self.check_line(from, to)?;
         let mm = self.motors_for(to, Some(&self.motor_mm()))?;
         // The extruder does not move with the toolhead (its row is zero).
         let targets: Vec<(usize, RawPosition)> = self
@@ -5126,7 +5218,7 @@ impl Inner {
             return self.execute(&targets, None, 0.0);
         }
         let u = [d[0] / dist, d[1] / dist, d[2] / dist];
-        let (v, a) = self.limits(u, feed, accel);
+        let (v, a) = self.limits(Some((from, dist)), u, feed, accel);
         let prof = planner::plan(dist, v, a).map_err(MachineError::Refused)?;
         self.execute(&targets, Some(&prof), dist)
     }
@@ -6762,6 +6854,48 @@ mod kinematics_error_tests {
         assert_eq!(
             e.to_string(),
             "refused (nothing was sent, machine unchanged): X1.5 Y-2 Z30: the kinematics cannot reach it: outside the arms"
+        );
+    }
+
+    #[test]
+    fn a_line_leaving_the_workspace_is_a_refusal_naming_it() {
+        let e = unreachable_line_refusal(
+            [0.0, 0.0, 5.0],
+            [120.0, 0.5, 5.0],
+            &Unreachable("passes the centre".into()),
+        );
+        assert!(matches!(e, MachineError::Refused(_)), "{e:?}");
+        assert_eq!(
+            e.to_string(),
+            "refused (nothing was sent, machine unchanged): move X0 Y0 Z5 -> X120 Y0.5 Z5: the kinematics cannot reach it: passes the centre"
+        );
+    }
+
+    #[test]
+    fn a_linear_kinematics_has_its_exact_map_and_every_line() {
+        use kiseki_config::KinematicsKind;
+        let rows = vec![
+            [1.0, 1.0, 0.0],
+            [1.0, -1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0],
+        ];
+        let k =
+            Kinematics::new(KinematicsKind::CoreXy, rows.clone()).unwrap_or_else(|e| panic!("{e}"));
+        let m = exact_map(&k).unwrap_or_else(|e| panic!("{e}"));
+        for (i, r) in rows.iter().enumerate() {
+            assert_eq!(m.row(i).map(f64::to_bits), r.map(f64::to_bits));
+        }
+        assert_eq!(k.check_move([-1e6, 3.0, 0.0], [1e6, -4.0, 9.0]), Ok(()));
+        assert!(k.motors_from_toolhead([1e6, -1e6, 1e6], None).is_ok());
+    }
+
+    #[test]
+    fn the_fitted_segments_refusal_says_why() {
+        let e = MachineError::Refused(crate::kinematics::NEEDS_FITTED_SEGMENTS.into());
+        assert_eq!(
+            e.to_string(),
+            "refused (nothing was sent, machine unchanged): this kinematics needs fitted segments, which this version does not have"
         );
     }
 

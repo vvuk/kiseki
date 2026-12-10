@@ -106,10 +106,23 @@ generator relies on. The type lives in `kiseki-config`
 as `kiseki_machine::kinematics`): the `KinematicsModel` trait (maps, shares,
 `linear()`, homing kind, workspace checks), the `Kinematics` enum of
 implementations the machine holds (one variant, `Linear`, built from the
-rows of a `LinearMap`), chosen by `Kinematics::from_config`. The machine's
-call sites still reach the rows and maps through the temporary
-`Kinematics::linear_map()`; moving them onto the trait, for non-linear
-kinematics, is the rest of
+rows of a `LinearMap`), chosen by `Kinematics::from_config`. Config validation
+refuses a kinematics without `linear()` ("needs fitted segments",
+`kinematics::exact_map`), so such a config fails to load and nothing is
+opened; bring-up takes `linear()` once (`machine.rs` `exact_map`, the
+same check as a backstop, stored as `Inner::lin`); the exact-segment path (`motor_map`, the shaping
+step-rate proof, the resonance excitation) builds its `MotorMap`s from it.
+Per-motor limits ask the trait: `share_along` for a move whose start is
+known (the print-time queue's `move_spec`, `move_toolhead`, the guarded
+travel), `const_share` for moves planned without a position (homing,
+`force_move`, Z tilt corrections), `worst_axis_share` for the bring-up
+step-rate check, the TMC2209 TCOOLTHRS and the excitation's `max-accel`.
+Every queued move (`move_spec`) and every single toolhead move
+(`move_toolhead`, the guarded travel) is checked against the kinematics
+before anything is queued or sent (`check_move` and the forward map;
+always `Ok` for the linear kinematics); homing, `force_move`, Z tilt
+corrections, probe descents and the resonance excitation are not. Homing still reaches the rows through the
+temporary `Kinematics::linear_map()` until the last slice of
 [kinematics-trait-proposal.md](../kinematics-trait-proposal.md). A role
 (`x`, `a`, `z`, `e`, ...) can drive several steppers. Bed-mesh compensation is applied in the machine layer by adding a
 Z offset per point and subdividing long moves (`mesh.rs`).
@@ -119,7 +132,10 @@ Z offset per point and subdividing long moves (`mesh.rs`).
 A move is a straight line in pose space with its own limits along its
 direction: feed rate, toolhead velocity and acceleration, each axis's limits
 over its share of the direction, the extruder's limits, and each motor's
-device step limit (`Capabilities::max_steps_per_tick`).
+device step limit (`Capabilities::max_steps_per_tick`). The limits are
+constant along a move, which holds for the linear kinematics (a motor's
+share of a direction is the same everywhere); a non-linear one would split
+moves where shares change (proposal section 5.2, not built).
 
 `lookahead::junction_speed` gives the speed at which two moves may join. The
 path is not rounded; the speed is that of circular motion on an arc tangent

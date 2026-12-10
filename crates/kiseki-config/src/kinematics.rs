@@ -54,16 +54,18 @@ impl std::fmt::Display for Unreachable {
 
 impl std::error::Error for Unreachable {}
 
-/// Per-motor rate bounds over a straight stretch `from + s u`, `s` in
-/// `0..=len` (`u` a unit direction): motor travel per mm of path lies in
-/// `lo..=hi`; `curv` bounds |d²m/ds²| (motor mm per mm² of path).
+/// Per-motor rate bounds over a straight stretch `p(s) = from + s u`, `s`
+/// in `0..=len`, per unit of the path parameter `s` (`u` need not be a
+/// unit vector, see [`KinematicsModel`] "Conventions"): `dm/ds` lies in
+/// `lo..=hi`; `curv` bounds |d²m/ds²|.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Share {
-    /// Least motor travel per mm of path over the stretch.
+    /// Least `dm/ds` over the stretch (motor mm per unit of `s`).
     pub lo: f64,
-    /// Greatest motor travel per mm of path over the stretch.
+    /// Greatest `dm/ds` over the stretch (motor mm per unit of `s`).
     pub hi: f64,
-    /// Bound on |d²m/ds²| over the stretch.
+    /// Bound on |d²m/ds²| over the stretch (motor mm per unit of `s`
+    /// squared).
     pub curv: f64,
 }
 
@@ -103,11 +105,19 @@ pub enum HomeKind {
 ///   `motor_axes` all false, a zero [`Share`], worst share `0.0`).
 /// - **Motor slice**: `toolhead_from_motors` takes exactly `motors()`
 ///   entries; any other length gives `None`.
-/// - **`share_along`**: `u` is a unit vector, `len >= 0`; `lo` and `hi`
-///   are signed (motor travel per mm of path, not magnitudes) with `lo <=
-///   hi`; `len == 0` gives the rate at `from`. Where a rate is unbounded
-///   on the stretch (a delta at the edge of its reach, a polar angle at
-///   the centre) an implementation returns `f64::INFINITY` (`hi`, or
+/// - **`share_along`**: the stretch is `p(s) = from + s u`, `s` in
+///   `0..=len` (`len >= 0`), for any finite `u`. `u` is the derivative of
+///   the toolhead position with respect to the path parameter `s`, with
+///   `|u| <= 1`: a unit vector, shorter than unit when the path length
+///   also counts other axes (the extruder), the zero vector for a move
+///   with no toolhead motion. `lo` and `hi` bound the motor travel per
+///   unit of `s` (`dm/ds`, signed, not magnitudes, `lo <= hi`); `curv`
+///   bounds |d²m/ds²| per unit of `s` squared. So the shares are
+///   homogeneous in `u`: `c u` (`c >= 0`) over the same points (`len /
+///   c`) scales `lo` and `hi` by `c` and `curv` by `c²`, and a zero `u`
+///   gives a zero [`Share`]. `len == 0` gives the rate at `from`. Where
+///   a rate is unbounded on the stretch (a delta at the edge of its
+///   reach, a polar angle at the centre) an implementation returns `f64::INFINITY` (`hi`, or
 ///   `lo` as `-INFINITY`; `curv` as `INFINITY`), never NaN: it is
 ///   [`check_move`](Self::check_move) that refuses such a move, and
 ///   callers ask `check_move` first. `jacobian` and `worst_axis_share` at
@@ -144,8 +154,8 @@ pub trait KinematicsModel {
 
     /// dm_i/dp at `p` (a Jacobian row).
     fn jacobian(&self, i: usize, p: Point) -> [f64; 3];
-    /// Motor `i`'s travel per mm of path over the stretch `from + s u`,
-    /// `s` in `0..=len`.
+    /// Motor `i`'s travel per unit of the path parameter `s` over the
+    /// stretch `from + s u`, `s` in `0..=len` ("Conventions").
     fn share_along(&self, i: usize, from: Point, u: [f64; 3], len: f64) -> Share;
     /// Largest |dm_i/dp_axis| over the workspace.
     fn worst_axis_share(&self, i: usize, axis: Axis) -> f64;
@@ -169,6 +179,21 @@ pub trait KinematicsModel {
     /// Path fractions where a move is broken so per-piece limits stay
     /// tight (`[1.0]`: no break).
     fn split(&self, from: Point, to: Point) -> Vec<f64>;
+}
+
+/// The refusal of a kinematics whose motors are not linear functions of
+/// the toolhead (`docs/kinematics-trait-proposal.md` section 4): segments
+/// would have to be fitted, which this version does not do.
+pub const NEEDS_FITTED_SEGMENTS: &str =
+    "this kinematics needs fitted segments, which this version does not have";
+
+/// The linear map the exact-segment path runs on, or the refusal
+/// [`NEEDS_FITTED_SEGMENTS`]. Config validation calls it on the kinematics
+/// it builds, so a printer that needs fitted segments fails at load
+/// (`kiseki-printer check`, the daemon's `config-error`), before anything
+/// is opened; the machine's bring-up keeps the same check as a backstop.
+pub fn exact_map<K: KinematicsModel + ?Sized>(k: &K) -> Result<&LinearMap, String> {
+    k.linear().ok_or_else(|| NEEDS_FITTED_SEGMENTS.to_string())
 }
 
 /// The kinematics of a printer: one variant per implementation.

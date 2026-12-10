@@ -4115,6 +4115,14 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         macros: macros::Macros::default(),
         warnings,
     };
+    // The kinematics the machine will build from these roles: one it
+    // cannot run (no exact segments) fails here, at load, so `check` and
+    // the daemon's `config-error` report it and no device is opened.
+    if let Err(msg) =
+        kinematics::Kinematics::from_config(&cfg).and_then(|k| kinematics::exact_map(&k).map(drop))
+    {
+        return Err(Error(vec![kin_origin.diag(msg, None)]));
+    }
     cfg.macros = macros::compile(&raw_macros, &cfg).map_err(Error)?;
     for d in &cfg.macros.0 {
         let lower = d.name.to_ascii_lowercase();

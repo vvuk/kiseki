@@ -276,7 +276,7 @@ impl Inner {
         }
         let mut u = [0.0; 3];
         u[axis.index()] = 1.0;
-        let (v, a) = self.limits(u, h.speed, Some(h.accel));
+        let (v, a) = self.limits(None, u, h.speed, Some(h.accel));
         for d in [h.retract, h.retract * 2.0] {
             planner::plan(d, v, a)
                 .map_err(|m| MachineError::Refused(format!("homing {axis}: retract: {m}")))?;
@@ -499,7 +499,7 @@ impl Inner {
             .collect();
         let mut u = [0.0; 3];
         u[axis.index()] = 1.0;
-        let (v, a) = self.limits(u, speed, Some(accel));
+        let (v, a) = self.limits(None, u, speed, Some(accel));
         let prof = planner::plan(d.abs(), v, a).map_err(MachineError::Refused)?;
         self.execute(&targets, Some(&prof), d.abs()).map(|_| ())
     }
@@ -528,7 +528,7 @@ impl Inner {
             None
         } else {
             let u = [d[0] / dist, d[1] / dist, d[2] / dist];
-            let (v, a) = self.limits(u, speed, None);
+            let (v, a) = self.limits(None, u, speed, None);
             Some(planner::plan(dist, v, a).map_err(MachineError::Refused)?)
         };
         for a in Axis::ALL {
@@ -766,7 +766,7 @@ impl Inner {
     ) -> Result<(Vec<MotorMove>, Vec<usize>), String> {
         let mut u = [0.0; 3];
         u[axis.index()] = 1.0;
-        let (v, a) = self.limits(u, speed, Some(accel));
+        let (v, a) = self.limits(None, u, speed, Some(accel));
         let prof = planner::plan(d.abs(), v, a)?;
         let members = self.kin.linear_map().axis_motors(axis);
         let mut motors = Vec::new();

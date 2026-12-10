@@ -126,9 +126,14 @@ pub type Point = [f64; 3];
 /// through a singularity), with a message for the refusal.
 pub struct Unreachable(pub String);
 
-/// Per-motor rate bounds over a straight stretch `from + s u`, `s` in
-/// `0..=len` (`u` a unit direction): motor travel per mm of path lies in
-/// `lo..=hi`; `curv` bounds |d²m/ds²| (motor mm per mm² of path).
+/// Per-motor rate bounds over a straight stretch `p(s) = from + s u`, `s`
+/// in `0..=len`, per unit of the path parameter `s`: `u = dp/ds` with
+/// `|u| <= 1` (a unit vector; shorter when the path length also counts
+/// other axes, such as the extruder; zero for a move with no toolhead
+/// motion). `dm/ds` lies in `lo..=hi` (motor travel per unit of `s`);
+/// `curv` bounds |d²m/ds²| (per unit of `s` squared). The shares are
+/// homogeneous in `u`: `c u` (`c >= 0`) over the same points scales `lo`
+/// and `hi` by `c` and `curv` by `c²`; a zero `u` gives a zero `Share`.
 pub struct Share { pub lo: f64, pub hi: f64, pub curv: f64 }
 
 pub trait KinematicsModel {
@@ -677,3 +682,71 @@ None of these failures can happen with `Linear`; the error paths are
 covered by unit tests of the refusal and its text, and wait for the
 test-only non-linear variant (slice 5, K-593) to run end to end. Slice
 0's digests, `planner_golden` and `UNSHAPED_STREAM` unchanged.
+
+**Slice 3 (K-591), built on the simulator.** The share, limit and
+affine-map sites (8-15, 29) no longer use the shim; every expression keeps
+its operations and order, so the linear values are the same bits:
+
+* **A kinematics without `linear()` is refused at config load**
+  (`kiseki-config` `kinematics::exact_map`, called by validation on the
+  kinematics it builds from the resolved roles): "this kinematics needs
+  fitted segments, which this version does not have", at the
+  `kinematics` node. So `kiseki-printer check` fails, the daemon shows
+  `config-error` (no retry), and no one-shot mode or `--sim` opens
+  anything. Bring-up keeps the same check (`machine.rs` `exact_map`,
+  right after `Kinematics::from_config`) as a backstop for a machine
+  built another way: there the links are already open, but no device
+  has been identified, configured or energised. The map is cloned once into `Inner::lin`; `motor_map`
+  (site 14, so 12, 13a, 15 and the excitation's `c`), and the
+  per-motor `max-accel` of `mixed_axis_caps` (site 10) read it. No later
+  `None` arm exists: the exact path cannot be reached without the map.
+* **Shares.** `move_spec`'s `max-accel` (site 11): `share_along` with the
+  pose direction's X, Y, Z part, then `+ e u_e`, the larger magnitude of
+  `lo` and `hi` (`lo == hi` for the linear map, so `|r·u + e u_e|`
+  exactly). `limits` (site 13) takes `at: Option<(start, length)>`:
+  `share_along` where the start is known (`move_toolhead`, the guarded
+  travel), else (homing approaches and back-offs, `force_move`, Z tilt's
+  motor corrections, stall tuning) the dot product of the
+  `const_share`s, a missing one along the move an infinite share (speed
+  0, refused by the planner). `check_step_rates` (site 9),
+  `driver_settings`' TCOOLTHRS (site 8, was `Role::row`; it now takes the
+  kinematics) and the excitation's `max-accel` share (site 29):
+  `worst_axis_share`.
+* **Deviation: sites 12 and 13a stay on `MotorMap`.** Their expression is
+  `Σ_j c_j u_j` with `c_j = r_j · spm · sign` (the extruder term
+  included), which no share method reproduces bit for bit (`(r·u) k`
+  rounds differently). They are the linear fast path through `linear()`
+  that section 4 allows; a fitted kinematics will need its own step cap
+  and segment density per piece.
+* **Queued and commanded moves are checked** before anything is queued
+  or sent: `move_spec`, through which every print-time queue move passes
+  (bed-mesh pieces included), calls `check_move` and the forward map on
+  its motor-frame line and refuses with the existing `Refused` (nothing
+  queued, `last_dir` restored by `compensated_specs`); `move_toolhead`
+  and the guarded travel gained `check_move` next to slice 2's forward
+  map. Nothing of the check enters the move's arithmetic. The trait's
+  `share_along` contract is stated on the path parameter `s`: `u =
+  dp/ds`, `|u| <= 1`, shorter than unit when the path also counts the
+  extruder (`move_spec` passes the pose direction's X, Y, Z part and the
+  4-D length, so normalising there would round differently), zero for
+  an extrude-only move (a zero `Share`); the contract tests cover both.
+* **Tests that make the moved sites bind** (`kin_limits` in the
+  machine's integration tests, plain assertions, no digest): `force_move`
+  on CoreXY diagonals at the belt step cap (`limits` with no position),
+  the mixed-shaper `max-accel` caps, the excitation's belt `max-accel`
+  share, and an extruder `max-accel` on an extrude-only move. A Z
+  motor's term in the no-position `limits` cannot bind on a linear
+  config (bring-up's step-rate check keeps it above the Z limit), so
+  no test pins it.
+* `split` is not called (non-linear moves are refused at bring-up).
+  Moves without a toolhead position (homing, `force_move`, Z tilt
+  corrections, the resonance excitation) are not checked against the
+  workspace: homing is slice 4's, the excitation is linear only.
+* Left on the shim for slice 4 (K-592): homing.rs (7 sites) and
+  `eddy_probe.rs` `set_axis_here`; `Role::row` in `stall.rs` (sampler
+  TSTEP). The refusal and the unreachable-move paths wait for the
+  test-only variant (K-593) to run end to end; unit tests cover the
+  refusal texts, the validation check on a kinematics without
+  `linear()` (a stand-in model in the contract tests) and the linear
+  map's exactness. Slice 0's digests,
+  `planner_golden` and `UNSHAPED_STREAM` unchanged.

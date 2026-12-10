@@ -16,6 +16,7 @@
 //! are never read or changed: the excitation bypasses shaping.
 
 use crate::excite::{self, Checked, MotorShare, Plan};
+use crate::kinematics::KinematicsModel;
 use crate::machine::{Inner, STEP_MARGIN, step_cap};
 use crate::queue::ExciteSource;
 use crate::resonance::{self, AxisResult, Options, Recording};
@@ -263,7 +264,7 @@ impl Inner {
             if bus(d).is_some() && bus(d) == bus(ac.device) && frac > 0.0 {
                 rate_link *= ((frac - stream_share) / frac).max(0.0);
             }
-            let share = self.kin.linear_map().row(i)[ai].abs();
+            let share = self.kin.worst_axis_share(i, axis);
             motors.push(MotorShare {
                 c: self.motor_map(i).c[ai],
                 step_rate: STEP_MARGIN * step_cap(caps.max_steps_per_tick) * tick_rate,

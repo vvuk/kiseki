@@ -9,7 +9,10 @@
 //! through the [`Kinematics`] enum and on its [`Linear`] variant directly.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
-use kiseki_config::kinematics::{HomeKind, Kinematics, KinematicsModel, Linear, Point};
+use kiseki_config::kinematics::{
+    HomeKind, Kinematics, KinematicsModel, Linear, LinearMap, NEEDS_FITTED_SEGMENTS, Point, Share,
+    Unreachable, exact_map,
+};
 use kiseki_config::*;
 use std::path::Path;
 
@@ -137,6 +140,25 @@ fn contract<K: KinematicsModel>(name: &str, k: &K, kind: KinematicsKind) {
             assert!(s0.lo <= s0.hi, "{name}");
         }
     }
+    // `u` is dp/ds, `|u| <= 1`: shorter than unit (the path also counts
+    // the extruder) scales `lo`, `hi` by `c` and `curv` by `c²` over the
+    // same points; a zero `u` (no toolhead motion) gives a zero share.
+    for i in 0..n {
+        for p in POINTS {
+            let z = k.share_along(i, p, [0.0; 3], 10.0);
+            assert_eq!((z.lo, z.hi, z.curv), (0.0, 0.0, 0.0), "{name} {i}");
+            for u in DIRS {
+                let c = 0.6;
+                let s = k.share_along(i, p, u, 10.0);
+                let sc = k.share_along(i, p, u.map(|x| c * x), 10.0 / c);
+                let near = |a: f64, b: f64| (a - b).abs() <= 1e-12 * (1.0 + b.abs());
+                assert!(near(sc.lo, c * s.lo), "{name} {i} {u:?}");
+                assert!(near(sc.hi, c * s.hi), "{name} {i} {u:?}");
+                assert!(near(sc.curv, c * c * s.curv), "{name} {i} {u:?}");
+                assert!(sc.lo <= sc.hi, "{name}");
+            }
+        }
+    }
     // `split`: strictly increasing, in (0, 1], ending at 1.0.
     let f = k.split([1.0, 2.0, 3.0], [100.0, 90.0, 5.0]);
     assert_eq!(f.last().copied(), Some(1.0), "{name}");
@@ -155,7 +177,7 @@ fn contract<K: KinematicsModel>(name: &str, k: &K, kind: KinematicsKind) {
                     - k.motors_from_toolhead(p, None).unwrap()[i];
                 assert!((d - ra).abs() < 1e-9, "{name} motor {i} axis {a}");
             }
-            for u in DIRS {
+            for u in DIRS.into_iter().chain([DIRS[4].map(|x| 0.6 * x), [0.0; 3]]) {
                 // `lo = hi = row · u` in the limit code's summation order,
                 // bit for bit; no curvature.
                 let s = k.share_along(i, p, u, 10.0);
@@ -220,4 +242,74 @@ fn cartesian_two_z_explicit_rows() {
     // Z motors that disagree: the least-squares toolhead is their mean.
     let p = k.toolhead_from_motors(&[1.0, 2.0, 3.0, 4.0]).unwrap();
     assert_eq!(p, [1.0, 2.0, 3.5]);
+}
+
+/// A kinematics without exact segments: a linear one that does not say so
+/// (`linear()` is `None`), standing in for the first non-linear variant.
+struct Fitted(Linear);
+
+impl KinematicsModel for Fitted {
+    fn kind(&self) -> KinematicsKind {
+        self.0.kind()
+    }
+    fn motors(&self) -> usize {
+        self.0.motors()
+    }
+    fn axis_motors(&self, axis: Axis) -> &[usize] {
+        self.0.axis_motors(axis)
+    }
+    fn motor_axes(&self, i: usize) -> [bool; 3] {
+        self.0.motor_axes(i)
+    }
+    fn const_share(&self, i: usize, axis: Axis) -> Option<f64> {
+        self.0.const_share(i, axis)
+    }
+    fn motors_from_toolhead(
+        &self,
+        p: Point,
+        near: Option<&[f64]>,
+    ) -> Result<Vec<f64>, Unreachable> {
+        self.0.motors_from_toolhead(p, near)
+    }
+    fn toolhead_from_motors(&self, m: &[f64]) -> Option<Point> {
+        self.0.toolhead_from_motors(m)
+    }
+    fn jacobian(&self, i: usize, p: Point) -> [f64; 3] {
+        self.0.jacobian(i, p)
+    }
+    fn share_along(&self, i: usize, from: Point, u: [f64; 3], len: f64) -> Share {
+        self.0.share_along(i, from, u, len)
+    }
+    fn worst_axis_share(&self, i: usize, axis: Axis) -> f64 {
+        self.0.worst_axis_share(i, axis)
+    }
+    fn linear(&self) -> Option<&LinearMap> {
+        None
+    }
+    fn homing(&self, axis: Axis) -> HomeKind {
+        self.0.homing(axis)
+    }
+    fn check_move(&self, from: Point, to: Point) -> Result<(), Unreachable> {
+        self.0.check_move(from, to)
+    }
+    fn split(&self, from: Point, to: Point) -> Vec<f64> {
+        self.0.split(from, to)
+    }
+}
+
+/// Config validation's check (`exact_map`): a kinematics without exact
+/// segments is refused with the fitted-segments text; the linear ones pass
+/// and give their own map.
+#[test]
+fn validation_refuses_a_kinematics_that_needs_fitted_segments() {
+    let cfg = config("configs/printers/trident-manta-ebb36.kdl");
+    let k = Kinematics::from_config(&cfg).unwrap();
+    assert_eq!(exact_map(&k), Ok(k.linear().unwrap()));
+    let Kinematics::Linear(l) = k;
+    let f = Fitted(l);
+    assert_eq!(exact_map(&f), Err(NEEDS_FITTED_SEGMENTS.to_string()));
+    assert_eq!(
+        NEEDS_FITTED_SEGMENTS,
+        "this kinematics needs fitted segments, which this version does not have"
+    );
 }
