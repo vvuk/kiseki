@@ -39,6 +39,7 @@ mod identity;
 mod inputs;
 mod kin_golden;
 mod kin_limits;
+mod kin_nonlinear;
 mod liveness;
 mod lookahead;
 mod machine;

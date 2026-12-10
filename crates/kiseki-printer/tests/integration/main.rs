@@ -28,6 +28,7 @@ mod fatal;
 mod files;
 mod gaps;
 mod idle_liveness;
+mod kin_nonlinear;
 mod macro_objects;
 mod macros;
 mod monitor_proxy;

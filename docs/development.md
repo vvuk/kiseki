@@ -468,6 +468,7 @@ discovery and timeouts are the same as on vcan (`DiscoveryOptions::for_bitrate`)
 | `crates/kiseki-host/tests/thermal.rs` | protocol level on the sim plant: hold, detached sensor, host silence, open/short sensor, stuck heater + cut-off |
 | `crates/kiseki-machine/tests/integration/thermal.rs` | whole machine: waits, linked fan, model vs bang-bang, calibration, fault injection with time bounds, heaters off on machine faults, control during homing |
 | `crates/kiseki-machine/tests/integration/kin_golden.rs` | golden output of the kinematics (K-588), see below |
+| `crates/kiseki-machine/tests/integration/kin_nonlinear.rs`, `crates/kiseki-gcode/tests/integration/kin_nonlinear.rs`, `crates/kiseki-printer/tests/integration/kin_nonlinear.rs` | the kinematics seam's failure paths on the test-only kinematics (K-593), see below |
 
 **Kinematics golden tests** (`kin_golden.rs`, recorded on `main` before
 the kinematics seam of `docs/kinematics-trait-proposal.md`). Six
@@ -495,6 +496,43 @@ reason in the commit; never to make a kinematics change pass. A change to
 a config the jobs read (`trident-manta-ebb36.kdl`, the Ender 3 fixture,
 `configs/sim/`) moves them too and re-records on `main` in the commit that
 changes the config.
+
+**The test-only kinematics** (`kiseki_config::kinematics::testing`,
+`docs/kinematics-trait-proposal.md` "Slice 5"). A test that needs a
+kinematics answering what no cartesian or CoreXY does (a point it cannot
+reach, no toolhead position, no constant share, wider shares, motor-space
+homing, no exact map) installs it on a loaded config:
+
+```rust
+use kiseki_config::kinematics::testing::{Region, Switch, TestOptions, install};
+let sw = Switch::new();
+let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
+install(&mut cfg, TestOptions {
+    reach: Some(Region { centre: [60.0, 150.0], radius: 10.0, keep_out: true }),
+    no_position: Some(sw.clone()),     // sw.set(true): no position from now on
+    ..Default::default()
+});
+```
+
+The rows come from the config's steppers (cartesian or CoreXY); every
+option is off by default, and then the variant runs exactly as the linear
+kinematics. `TestOptions` documents each option: `warp` (no exact map:
+bring-up refuses it), `reach` (a disc it reaches, or one it does not),
+`blind` (no position while a motor's travel is in a band: `(i, -inf, 1.0)`
+on every motor of a printer homing to 0 gives none until every axis is
+homed), `no_position` (a `Switch` the test sets at any moment), `varying`
+(no constant share along an axis), `spread` and `worst_extra` (wider
+shares), `motors_homing` (`HomeKind::Motors`), `gate` (a `Switch` that
+turns `varying` and `motors_homing` on after the printer homed). The
+variant keeps the exact map wherever it offers one, so the simulator's
+physics (which runs on `linear()`) agrees with the host. It exists only
+in test builds: the `test-kinematics` feature of `kiseki-config` is
+turned on by the dev-dependencies of `kiseki-config`, `kiseki-machine`,
+`kiseki-gcode` and `kiseki-printer`, never by a normal or release build
+(not by `sim`, which the daemon always builds), and its config names
+(`kinematics "test-warp"`, `"test-varying-x"`) parse only there. Not even
+the `kiseki-printer` binary of a workspace test build has it (another
+member depends on `kiseki-printer` normally): test it in process.
 
 The simulator (`crates/kiseki-sim`) runs `kiseki-fw-core` with a
 deliberately drifting clock (default 75 ppm): on a thread in real time, or

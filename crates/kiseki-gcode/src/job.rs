@@ -1436,11 +1436,20 @@ impl Runner<'_> {
     }
 
     /// A job error: if the machine is still Ready, stop motion cleanly.
+    /// A refusal's "nothing was sent, machine unchanged" holds for the
+    /// refused move only: an arc's chords or a macro's moves before it may
+    /// have run, and the job stops its queue here. So the job's text says
+    /// only that the line was refused and the job stops.
     fn fail(&mut self, e: String) -> Flow {
         if matches!(self.m.state(), State::Ready) {
             let _ = self.m.stop_motion("job failed");
         }
-        Flow::Fail(e)
+        let refused = MachineError::Refused(String::new()).to_string();
+        Flow::Fail(e.replacen(
+            &refused,
+            "refused; the job stops (motion already sent is not undone): ",
+            1,
+        ))
     }
 
     /// Every heater and every free fan (no heater link) off.

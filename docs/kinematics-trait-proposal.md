@@ -2,11 +2,16 @@
 
 Lific K-383 (plan K-PLAN-14; slices 0 to 5 are K-588 to K-593). Status: **accepted 2026-12-09** (user: the
 proposal, the plan and all seven decisions as recommended; record in
-"Decisions" at the end). Slices 0 to 4 are built, on the simulator
-("As built" at the end); slice 5 (the test-only non-linear variant,
-K-593) is not. The seven decided points are marked DECIDED; the
+"Decisions" at the end). Slices 0 to 5 are built, on the simulator, and
+the seam K-383 asked for is complete ("As built" at the end; slice 5 is
+the test-only non-linear variant, K-593, and what it found, with the
+four decisions (a) to (d) of the same day, is "Found by the test-only
+variant"). Still refused until built: a kinematics without an exact
+linear map (no fitted segments) and `Motors` homing (no motor-space
+homing); one rule for homing on a workspace that is not a box is
+PROPOSED (K-613). The decided points are marked DECIDED; the
 rest of the design is the accepted plan, and the points still unresolved
-are marked OPEN.
+are marked OPEN or PROPOSED.
 
 ## 1. What this is and is not
 
@@ -468,7 +473,9 @@ as now; a triggered stop reports motor positions and the toolhead follows
 from `toolhead_from_motors`; on host loss devices end at rest on their
 planned path; a restart starts unhomed. For a non-linear kinematics, the
 one new case is `toolhead_from_motors` returning `None` (status shows no
-position; every move is refused until homing), which only happens unhomed.
+position; every move is refused until homing), which only happens unhomed;
+after a triggered stop the machine faults on it (decision (a) of "Found
+by the test-only variant").
 
 ## 8. Testing on the simulator (virtual time)
 
@@ -481,11 +488,11 @@ position; every move is refused until homing), which only happens unhomed.
   `axis_motors`/`motor_axes` consistent with the Jacobian. Written once
   over `K: KinematicsModel`, run for `Linear` (both kinds) now and for each
   later implementation.
-* Slice 5 (optional): a test-only non-linear variant (a cartesian with a
-  small smooth warp of X along Y) behind the `sim` feature, enough to check
-  that bring-up refuses it cleanly and that config validation and status
-  handle `linear() == None`; it is the first fixture of the later fitted
-  path.
+* Slice 5: a test-only non-linear variant (a cartesian with a small
+  smooth warp of X along Y, and the other non-linear answers each behind
+  its own option) behind a test-only feature, enough to run every failure
+  path of the seam end to end; it is the first fixture of the later
+  fitted path. As built: "As built", slice 5.
 
 ## 9. Costs
 
@@ -765,8 +772,9 @@ steppers' roles, and `from_config` calls it.
   `homing(axis)` is `Motors` (`motors_homing_refusal`, a `Refused`:
   nothing armed, energised or moved); Z tilt, which ends by homing Z
   again, asks the same for Z up front and refuses with its Z tilt error
-  before anything moves (bed mesh and the eddy calibration do not home). `PerAxis` is the old code with each
-  row entry read as `const_share` (`Inner::axis_share`): `axis_move`,
+  before anything moves (bed mesh and the eddy calibration do not
+  home). `PerAxis` is the old code with each row entry read as
+  `const_share` (`Inner::axis_share`): `axis_move`,
   `force_move` (an axis with `d = 0` needs no share), `plan_triggered`
   (members from `axis_motors`), `set_reference` (pure motors: the other
   two shares `Some(0.0)`), `set_axis_here`, the sensorless sampler's
@@ -835,6 +843,213 @@ steppers' roles, and `from_config` calls it.
   "no `axis`" check next to another error. The end-to-end runs of the
   refusals and of homing without a position wait for the test-only
   variant (K-593); the fix round ran them once with a local hack (no
-  position until every axis is homed), removed again. Test code that used `Role::moves` has its own fixture
+  position until every axis is homed), removed again (slice 5 runs them
+  for good). Test code that used `Role::moves` has its own fixture
   (`role_moves`). Slice 0's digests, `planner_golden` and
   `UNSHAPED_STREAM` unchanged.
+
+**Slice 5 (K-593), built on the simulator.** The test-only kinematics
+and the end-to-end runs of every failure path slices 2 to 4 added.
+
+* **The variant.** `kiseki_config::kinematics::testing::TestKin`, the
+  `Kinematics::Test` variant and `KinematicsKind::Test(TestPreset)`. It is
+  the exact linear map of the config's steppers (cartesian or CoreXY
+  rows) with each non-linear answer behind its own option of
+  `TestOptions`: `warp` (X warped along Y, `x' = x + a sin(y / 20)`: a
+  genuinely non-linear map, `linear()` `None`), `reach` (a disc in X/Y it
+  reaches, or one it does not; `check_move` refuses a line that leaves or
+  crosses it), `blind` (no position while a motor's travel is in a band)
+  and `no_position` (a switch the test sets at any moment), `varying` (no
+  `const_share` along an axis), `spread` and `worst_extra` (wider
+  `share_along` bounds, a larger `worst_axis_share`), `motors_homing`
+  (`HomeKind::Motors`) and `gate` (a switch turning `varying` and
+  `motors_homing` on after the printer homed). Options are per instance
+  (a config field, `PrinterConfig::test_kinematics`, set by
+  `testing::install`), not global state; the switches are shared by the
+  clones of one config, so the machine and its simulator see the same.
+* **Invariant.** Without `warp` every answer other than the linear one is
+  a conservative statement about that same map, so the forward map equals
+  `linear()`'s wherever it answers and the inverse wherever it answers;
+  the simulator's physics now runs on `linear()` where the kinematics
+  offers it (for the linear kinds the same expression as before, so no
+  golden digest moved), so host and simulated mechanism agree. With
+  `warp` both maps are the warped ones. The contract tests gained a
+  general part, `contract_any` (round trip where both answer, agreement
+  with `linear()`, what `check_move` accepts reachable, structure and
+  constant, worst and along-the-line shares against the Jacobian, the
+  Jacobian against finite differences, `curv` against second
+  differences), run on every option alone, all together, and on the
+  linear kinds, with lines that graze a region's edge added to the
+  sampled lines (`edge_lines`: a `check_move` that accepts a line 0.1 %
+  inside a keep-out disc is caught); the trait's "Conventions" now state
+  what the contract was silent on (the maps agree with `linear()`; an
+  accepted line is reachable; which answers may be conservative, in
+  which direction, and what each costs on today's machine: wider
+  `share_along` bounds and a larger `worst_axis_share` cost speed or
+  bring-up, a missing `const_share` costs availability, and a missing
+  position after a triggered stop is a fault, not an inconvenience).
+  The review found the first wording ("each costs speed or
+  availability, never safety") false on two counts, both fixed: a missing
+  position after a probe trigger left the machine Ready and homed with
+  the nozzle in the bed (now a fault, decision (a)), and the sensorless
+  TCOOLTHRS came from `worst_axis_share`, so a worst share stated over
+  twice the true one turned StallGuard off at the homing speed (now the
+  stall stepper's exact `const_share` along its homing axis; for the
+  linear kinds the same number, the golden TMC writes unchanged).
+* **Absent from real builds.** The variant, its kind and its config names
+  (`kinematics "test-warp"`: no exact map; `"test-varying-x"`: X without
+  a constant share) are compiled only with `cfg(test)` in `kiseki-config`
+  or its `test-kinematics` feature, which only the dev-dependencies of
+  `kiseki-config`, `kiseki-machine`, `kiseki-gcode` and `kiseki-printer`
+  enable (resolver 3: dev-dependency features do not reach a normal
+  build). Deviation from 3.2: not the `sim` feature, which the daemon
+  always builds (`kiseki-printer` depends on `kiseki-machine/sim` for
+  `--sim`), so `sim` would have put the variant in the release daemon.
+  A release `kiseki-printer check` on a config naming `test-warp` fails
+  like any misspelt kind (`unknown value "test-warp"`, expected
+  `"cartesian"`, `"corexy"`); so does the binary a workspace test build
+  links (another member depends on `kiseki-printer` normally), so the
+  daemon's refusal is tested in process.
+* **Tests** (`kin_nonlinear` in the machine's, G-code's and the
+  daemon's integration tests, the contract tests):
+  bring-up's backstop and the step-rate check on the worst share; config
+  load (what `check` prints) and the daemon's `config-error` (no
+  machine, no simulated printer, no retry); unreachable single, guarded and queued moves (a
+  bed-mesh piece included) with nothing sent or queued; print jobs
+  refusing a G1, an arc, a macro and an exclude-object rejoin; no
+  position in status, `position`, telemetry, the mesh readout and the
+  object model, in moves, the guard stop (faults), the switch probe, the
+  queue's stop and Z tilt's eddy re-homing (the switch probe and the guard
+  fault); a refused mesh piece restoring the last queued direction; the
+  eddy calibration sweep refused with Z left unhomed; motor-space homing refused up
+  front (`G28`, `STALLGUARD_TUNE`, Z tilt); homing with no position
+  (switch and sensorless pure axes as on the linear kinematics, CoreXY
+  belts a homing error, eddy Z the documented limit); moves without a
+  constant share refused before they move; wider and worst shares in the
+  limits; the stall threshold independent of the worst share (X homes by
+  its stall with the worst share stated 4 x); the daemon refusing the
+  file again on `config.reload` through its own loader; the simulator's
+  panic and unreachable start; and, pinned as a known defect, homing
+  refused on unhomed coordinates (K-613).
+* **Fixed** (failures of slices 2 to 4's handling the variant showed):
+  the probe travel lowered Z to its travel height before an X/Y travel
+  the kinematics refused, and then said "nothing was sent, machine
+  unchanged": both legs are now checked before the first moves
+  (`probe_travel`). A retract without a position moved every motor of the
+  axis by the first motor's distance, so motors that stood apart after
+  the reference stayed apart: each now goes to its own target (slice 4
+  delta review, note 1; the test fails on the old code). The homing texts
+  without a position named the axis twice ("homing Z: homing z: ...") and
+  blamed motor-space homing; `STALLGUARD_TUNE`'s said "homing" (note 3).
+  After the review: the switch probe's stop without a position faults
+  (decision (a)); TCOOLTHRS from `const_share`; a print job's refusal
+  text says "refused; the job stops (motion already sent is not undone)"
+  instead of "machine unchanged", since the job's failure stops the
+  queue and a refusal is of one move, not of the line (an arc's earlier
+  chords and a macro's earlier moves may have run; `Job::fail`; for every
+  kinematics, text only; the unknown-command text no longer repeats "the
+  job stops"). After the delta review: bring-up records per stepper
+  whether it wrote stall detection on (`Inner::stall_detect`: TCOOLTHRS
+  not 0, which a computed value never is, `tmc2209::tstep` being at least
+  1), and sensorless homing (in its validation, before anything moves)
+  and `STALLGUARD_TUNE` (where the drivers are switched,
+  `with_stall_drive`) are refused on that record, so a share that appears
+  after bring-up (the variant's `gate`) cannot run an approach with DIAG
+  off (`sensorless_homing_refused_when_bring_up_left_detection_off`).
+* Not covered, and why: `stop_window`'s branch with nothing committed (a
+  run is opened and its first piece committed in one engine step, so no
+  stop request lands between them: the branch is a backstop, the test
+  shows the stop without a position running on the planned path
+  instead); the retract between the fast and slow approaches leaving the
+  limits (homing's validation checks the same target before anything
+  moves, so the mid-retract check is a backstop; the test pins the
+  validation refusal, note 2); a resume after a pause (a pause stops in
+  place and a resume sends no move of its own).
+
+## Found by the test-only variant
+
+Fixed, no decision needed (K-593 delta review, finding 1):
+
+* **A stall motor's detection can disagree with the kinematics asked
+  later.** TCOOLTHRS is written at bring-up; a kinematics whose
+  `const_share` changes after construction (breaking the contract, as
+  the variant's `gate` does) let a sensorless approach run its full
+  length with DIAG off. Fixed by construction: the homing-time check reads
+  what bring-up wrote, not the kinematics (As built, slice 5). No
+  cartesian or CoreXY printer could reach it (`Linear::const_share` is
+  always `Some`).
+
+Decisions (a) to (d), DECIDED 2026-12-09 (the user agreed with the
+recommendations); each is pinned by a test:
+
+* **(a) A triggered stop with no toolhead position faults the machine,
+  in the switch probe as in the travel guard (DECIDED 2026-12-09).** The
+  stop has already happened on the device; then, if the kinematics gives
+  no toolhead position for where the motors stand (or, triggered, where
+  they were at the trigger), the machine faults through the normal fault
+  path: heaters off, every device halted, every axis unhomed, the queue
+  dropped. The message says that the descent stopped and where the
+  nozzle is is unknown, never "home first". Before this the switch probe
+  left the machine Ready with every axis homed and the nozzle in the
+  bed, and a `G28` from there drove it another 1 mm in (the review's
+  experiment, now `switch_probe_trigger_without_a_position_faults`).
+  Homing triggers are not of this shape: homing unhomes its axis first
+  and a failed homing leaves the axes unhomed (a coupled motor without a
+  position is a homing error). Also in `docs/decisions.md`. A possible
+  later refinement, not built: before faulting, lift Z on its own motors
+  where only they move Z (their `const_share`, the motor-space move a
+  retract without a position makes).
+* **(b) The guard's no-position fault keeps no guard stop record
+  (DECIDED 2026-12-09).** The fault text says what happened; no
+  `kiseki-api` change.
+* **(c) Eddy Z (or `xy-position` Z) behind X and Y that give a position
+  only once Z is homed is refused after X and Y have homed, as now
+  (DECIDED 2026-12-09).** `G28` homes X and Y, then Z's validation
+  refuses and every axis ends unhomed; Z never moves. Refusing up front
+  would need to know whether the kinematics will give a position after X
+  and Y home, which the trait cannot say; such a kinematics homes
+  `Motors`, all axes at once.
+* **(d) An exclude-object rejoin across an unreachable region fails the
+  job cleanly, as now (DECIDED 2026-12-09).** On a workspace that is not
+  convex the rejoin goes straight from where the last printed object
+  ended to where the next starts, and the kinematics refuses a line the
+  sliced path went around: the job fails like any refused line (heaters
+  off, Ready, homed), the text naming the line and the segment. Rejoining
+  along the excluded object's travel or routing around waits for a
+  kinematics with such a workspace (a polar printer's centre).
+
+PROPOSED, not decided (the user decides; Lific K-613):
+
+* **Reach checks only on fully homed positions; `PerAxis` homing stages
+  in motor space until then.** Evidence: with a reach disc of radius 150
+  around the bed centre and the toolhead at the centre, `G28` fails with
+  `Homing X: move X0 Y0 Z0 -> X5 Y0 Z0: the kinematics cannot reach it:
+  the line X0 Y0 -> X5 Y0 leaves the ... disc (after the axis had moved:
+  the axis is not homed)`: Y 0 and Z 0 are the motor counters' start
+  values, never where the toolhead was; the same fictitious coordinates
+  can as well accept a line the mechanism cannot make. The rule: the
+  machine asks `check_move` and `motors_from_toolhead` only about
+  positions whose three coordinates are homed (or set by
+  `set_axis_here`); until then a `PerAxis` axis's homing stages are
+  motor-space moves along `const_share` (the per-motor path
+  `retract_axis_to` takes without a position) whenever another axis is
+  unhomed; Z's move to its `xy-position`, with X and Y homed and Z
+  unknown, needs a Z-free check or the Z of the previous reference.
+  Today's behaviour is pinned by
+  `homing_reach_check_on_unhomed_coordinates_known_defect`. Needed before
+  any non-box kinematics, not for cartesian or CoreXY.
+
+Limits of the seam (not fixed):
+
+* **The workspace is asked about unhomed coordinates** during homing: a
+  defect in how slices 2 to 4 call the seam, not only a limit of it; the
+  rule that would fix it is PROPOSED above (K-613).
+* **Straight lines are assumed between reachable points** by the
+  exclude-object rejoin (above) and by every caller that composes a move
+  from two points; each such line is checked (now including the probe
+  travel's two legs), so the result is a refusal, never an unchecked
+  move.
+* **Texts past validation.** A homing or stall move along an axis
+  without a constant share fails as "bad move: ... speed 0" and a switch
+  probe descent's refusal is prefixed "homing Z:"; validation refuses the
+  configs that reach them, so only an installed test kinematics sees them.

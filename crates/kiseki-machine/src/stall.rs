@@ -93,6 +93,22 @@ impl Inner {
         })
     }
 
+    /// Refused unless the last driver setup ([`crate::Machine::configure`])
+    /// wrote stall detection on (TCOOLTHRS not 0) for the stall stepper
+    /// `si` ([`Inner::stall_detect`]). Without it the approach would run
+    /// its whole length with DIAG off. Bring-up writes it off only for a
+    /// stall stepper without a constant share along the axis, which config
+    /// load refuses; the record, not the kinematics asked again, decides.
+    pub(crate) fn stall_detection_on(&self, label: &str, si: usize) -> Result<(), MachineError> {
+        if self.stall_detect.get(si).copied().unwrap_or(false) {
+            return Ok(());
+        }
+        Err(MachineError::Refused(format!(
+            "{label}: stall detection is off on stepper `{}` (its driver was set up with TCOOLTHRS 0: no constant share of the homing move at bring-up), so a stall could not stop the move",
+            self.cfg.steppers.get(si).map_or("?", |s| s.name.as_str())
+        )))
+    }
+
     /// Run `run` with the drivers of `axis` set up as for its sensorless
     /// homing, and restore them afterwards on every exit (success, error,
     /// cancel, fault, link loss). `label` starts every message ("homing
@@ -105,6 +121,8 @@ impl Inner {
         label: &str,
         run: impl FnOnce(&mut Self) -> Result<T, MachineError>,
     ) -> Result<T, MachineError> {
+        // Before any driver is switched: the stall move needs detection on.
+        self.stall_detection_on(label, st.stepper)?;
         let cfg = self.cfg.clone();
         // The drivers to set up: the DIAG stepper switched to StealthChop
         // if it prints in SpreadCycle, and with `current=` every motor of
@@ -753,7 +771,14 @@ impl Inner {
         if self.homed[ai] {
             let to = self
                 .referenced_coord(axis)
-                .map_err(|e| refuse(e.to_string()))?
+                // The homing error's text without its "homing X:" (this
+                // is no homing).
+                .map_err(|e| {
+                    refuse(match e {
+                        MachineError::Homing { msg, .. } => msg,
+                        e => e.to_string(),
+                    })
+                })?
                 + d;
             if !(to >= ac.min && to <= ac.max) {
                 return Err(refuse(format!(

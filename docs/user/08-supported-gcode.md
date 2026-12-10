@@ -288,18 +288,23 @@ The harmless list is: `M73`, `M117`, `M118` (display), `M75`, `M77`, `M31`
 (timers), `M300` (beep), `M115`, `M110` and `SET_PRINT_STATS_INFO`.
 
 ```text
-M204 S100: refused (nothing was sent, machine unchanged): unsupported command `M204`: the job stops (...)
+line 12: refused; the job stops (motion already sent is not undone): unsupported command `M204` (...)
 ```
 
-When a job stops this way, motion queued before the offending line still
-finishes.
+When a job stops this way (an unknown command, a parse error or a refused
+line), the motion queued before the offending line is stopped as a cancel
+stops it: what the queue has already committed to the devices is brought
+to rest along its path, and moves not yet committed do not run. Use
+`M400` before a line when the moves before it must finish. A refusal
+refuses one move: a line that makes several moves (an arc's chords, a
+macro's lines) may have sent and run some of them before the refused one.
 
 ## Errors
 
 | kind | example | effect |
 |---|---|---|
-| parse error | `G4 P-1`: `G4: negative dwell` | The job stops. Earlier motion finishes. |
-| refusal | `G1 X500`: `X 500 is outside the axis limits 0..235` | Nothing of the move is sent. The job stops and the machine stays ready. |
+| parse error | `G4 P-1`: `G4: negative dwell` | The job stops; earlier motion is stopped as a cancel stops it. |
+| refusal | `G1 X500`: `X 500 is outside the axis limits 0..235` | Nothing of the refused move is sent (of an arc or a macro, the moves before it may have run). The job stops (earlier motion is stopped as a cancel stops it) and the machine stays ready. |
 | fault | a device fault, a lost link | Every device is halted and homing is lost. `recover` is needed. |
 
 ## Slicer files

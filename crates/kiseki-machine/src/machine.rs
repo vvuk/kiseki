@@ -726,6 +726,13 @@ pub(crate) struct Inner {
     /// are configured again ([`Machine::configure`] clears it)
     /// before any motor is energised.
     pub drivers_stale: bool,
+    /// Per config stepper: the last [`Machine::configure`] wrote StallGuard
+    /// with stall detection on (TCOOLTHRS not 0) to its driver. Sensorless
+    /// homing and `STALLGUARD_TUNE` are refused, before any driver is
+    /// switched and before anything moves, for a stall stepper whose flag
+    /// is clear (`crate::stall`): the check reads what bring-up wrote, not
+    /// the kinematics again, so the two cannot disagree.
+    pub stall_detect: Vec<bool>,
     pub seq: u8,
     pub last_sample: Vec<Instant>,
     pub clock_samples: u64,
@@ -1499,6 +1506,7 @@ impl Machine {
                 state: State::Connected,
                 homed: [false; 3],
                 drivers_stale: false,
+                stall_detect: vec![false; cfg.steppers.len()],
                 seq: 0,
                 last_sample: vec![clock.now(); n],
                 clock_samples: 0,
@@ -1688,6 +1696,8 @@ impl Machine {
             }
         }
         let cfg = g.cfg.clone();
+        // Set again below for each driver whose setup succeeds.
+        g.stall_detect = vec![false; cfg.steppers.len()];
         for s in &cfg.steppers {
             // The service thread is locked out meanwhile: keep every
             // device's host-loss timer fed between driver setups.
@@ -1742,6 +1752,11 @@ impl Machine {
                     None => e,
                 },
             })?;
+            // What was written: stall detection is on when TCOOLTHRS is
+            // not 0. A computed TCOOLTHRS is never 0 (`tmc2209::tstep`
+            // clamps to 1..=TSTEP_MAX); 0 is only `driver_settings`' "no
+            // constant share" value, which turns DIAG off.
+            g.stall_detect[si] = settings.stall.is_some_and(|st| st.tcoolthrs != 0);
         }
         g.drivers_stale = false;
         g.state = State::Configured;
@@ -3048,6 +3063,15 @@ impl Machine {
                         // A later axis refused after an earlier one moved:
                         // not a refusal any more.
                         MachineError::Refused(m) => {
+                            // The `Homing` error names the axis itself:
+                            // not twice ("homing Z: homing z: ...").
+                            let m = [
+                                format!("homing {a}: "),
+                                format!("homing {}: ", a.to_string().to_lowercase()),
+                            ]
+                            .iter()
+                            .find_map(|p| m.strip_prefix(p.as_str()))
+                            .map_or(m.clone(), str::to_string);
                             // Its advice homes Z alone, which needs X and
                             // Y homed: every axis here.
                             let m = match m.strip_suffix(crate::guard::GUARD_RAISE_Z_ADVICE) {
@@ -3477,6 +3501,15 @@ impl Machine {
         (d, at.map(|l| format!("{}:{}", l.file(), l.line())))
     }
 
+    /// The motor-frame direction of the last move queued (the corner
+    /// check of the next move's segment-density estimate reads it). Test
+    /// hook, not for production: a refused queued move must leave it as
+    /// it was.
+    #[doc(hidden)]
+    pub fn last_queued_dir(&self) -> Option<[f64; 4]> {
+        lock(&self.inner).last_dir
+    }
+
     /// What triggered moves left behind: per device the stop-group
     /// armings it holds (`kiseki/group/list`; `None` when the read failed),
     /// and the relay routes installed in the hub. Both are empty after any
@@ -3713,13 +3746,29 @@ pub(crate) fn driver_settings(
     let stall = cfg.axes.iter().find_map(|a| {
         let st = a.stall.as_ref().filter(|st| st.stepper == si)?;
         let h = a.homing.as_ref()?;
-        // The motor's share of the homing axis (the row entry's magnitude
-        // for the linear kinematics).
-        let share = kin.worst_axis_share(si, a.axis);
-        let rps = STALL_ENABLE_FRACTION * h.speed * share / s.rotation_distance;
+        // The motor's exact share of the homing move: its constant share
+        // along the homing axis (the row entry's magnitude for the linear
+        // kinematics), as config load's StallGuard speed check takes it.
+        // Not `worst_axis_share`: an upper bound over the workspace, and
+        // a share stated too large puts the threshold above the homing
+        // speed and turns stall detection off (K-593 review finding 3).
+        // Without a constant share (refused at config load for a stall
+        // stepper; only a kinematics installed past validation gets here)
+        // there is no exact share to take: TCOOLTHRS 0 keeps DIAG off.
+        // Bring-up records it (`Inner::stall_detect` clear), and
+        // sensorless homing and `STALLGUARD_TUNE` of the axis are refused
+        // on that record before anything is switched or moves, whatever
+        // the kinematics answers later (`Inner::stall_detection_on`).
+        let tcoolthrs = match kin.const_share(si, a.axis) {
+            Some(share) => tmc2209::tstep(
+                STALL_ENABLE_FRACTION * h.speed * share.abs() / s.rotation_distance,
+                s.full_steps,
+            ),
+            None => 0,
+        };
         Some(tmc2209::Stall {
             sgthrs: st.threshold,
-            tcoolthrs: tmc2209::tstep(rps, s.full_steps),
+            tcoolthrs,
         })
     });
     let run_current = run_current.unwrap_or(d.run_current);

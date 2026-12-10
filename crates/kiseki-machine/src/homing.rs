@@ -96,7 +96,7 @@ pub struct HomingReport {
 
 /// Why a homing stage that needs the toolhead position before the axis has
 /// its reference cannot run (never "home first": homing is what sets it).
-pub(crate) const NO_POSITION_FOR_HOMING: &str = "the kinematics gives no toolhead position for the motors before this axis has its reference, and this stage needs one (motor-space homing is not built)";
+pub(crate) const NO_POSITION_FOR_HOMING: &str = "the kinematics gives no toolhead position for the motors before this axis has its reference, and this stage needs one";
 
 impl Inner {
     /// Whether a triggered move that ended without a trigger or a fault
@@ -284,7 +284,20 @@ impl Inner {
             });
         }
         let here = self.referenced_coord(axis)?;
-        self.axis_move(axis, to - here, speed, accel)
+        // Each motor of the axis to its own absolute target (share x `to`),
+        // as the toolhead move above sends it: motors that stood apart
+        // after the reference (overshoot past their trigger microsteps)
+        // agree afterwards. `referenced_coord` has refused a coupled one.
+        let targets: Vec<(usize, i128)> = (0..self.motors.len())
+            .map(|i| {
+                let m = &self.motors[i];
+                let c = self.axis_share(i, axis)?;
+                let mm = if c == 0.0 { m.mm() } else { c * to };
+                Ok((i, m.target_for(mm).1))
+            })
+            .collect::<Result<_, String>>()
+            .map_err(|m| self.homing_err(axis, m))?;
+        self.axis_move_to(axis, &targets, to - here, speed, accel)
     }
 
     /// Endstop of `axis`: (config, triggered now?).
@@ -413,6 +426,11 @@ impl Inner {
                 "homing {axis}: endstop {} reads triggered and nothing pulls its line (no resistor on the board, `pull=\"none\"`): a floating input; set `pull=\"up\"` (switch or open-collector probe to GND) or check the wiring",
                 es.name
             )));
+        }
+        // Sensorless: the stall move needs the detection bring-up wrote
+        // (checked again where the drivers are switched, `with_stall_drive`).
+        if let Some(st) = &ac.stall {
+            self.stall_detection_on(&format!("homing {axis}"), st.stepper)?;
         }
         let dir = if h.direction == Direction::Min {
             -1.0
@@ -648,11 +666,24 @@ impl Inner {
             })
             .collect::<Result<_, String>>()
             .map_err(|m| MachineError::Refused(format!("{axis}: {m}")))?;
+        self.axis_move_to(axis, &targets, d, speed, accel)
+    }
+
+    /// The motors to `targets` along `axis` with the profile of a move of
+    /// `d` mm of the axis (its constant shares give the limits).
+    fn axis_move_to(
+        &mut self,
+        axis: Axis,
+        targets: &[(usize, i128)],
+        d: f64,
+        speed: f64,
+        accel: f64,
+    ) -> Result<(), MachineError> {
         let mut u = [0.0; 3];
         u[axis.index()] = 1.0;
         let (v, a) = self.limits(None, u, speed, Some(accel));
         let prof = planner::plan(d.abs(), v, a).map_err(MachineError::Refused)?;
-        self.execute(&targets, Some(&prof), d.abs()).map(|_| ())
+        self.execute(targets, Some(&prof), d.abs()).map(|_| ())
     }
 
     /// [`crate::Machine::force_move`] under the lock: relative motor move

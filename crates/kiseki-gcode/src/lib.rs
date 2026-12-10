@@ -2397,7 +2397,7 @@ impl Interpreter {
                 return match &self.unknown {
                     UnknownPolicy::Harmless if harmless => Ok(note(self)),
                     UnknownPolicy::Harmless => Err(MachineError::Refused(format!(
-                        "unsupported command `{name}`: the job stops (only commands that cannot affect motion, temperature or safety are skipped; see docs/config.md)"
+                        "unsupported command `{name}` (only commands that cannot affect motion, temperature or safety are skipped; see docs/config.md)"
                     ))),
                     UnknownPolicy::Error => Err(MachineError::Refused(format!(
                         "unsupported command `{name}`"

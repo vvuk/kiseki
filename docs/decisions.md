@@ -115,6 +115,12 @@ history at revision `d90c92ab`.
   drives one printer. Cartesian and CoreXY segment output stays
   bit-identical through the seam, pinned by golden tests
   (`docs/kinematics-trait-proposal.md`) (user, 2026-12-09).
+- After a probe descent's stop (triggered or not) or a travel guard
+  stop, if the kinematics gives no toolhead position for the stopped
+  motors, the machine faults (heaters off, every device halted, every
+  axis unhomed);
+  it never stays Ready with the axes shown homed
+  (`docs/kinematics-trait-proposal.md` decision (a)) (user, 2026-12-09).
 - Unknown G-code: only a built-in list of commands that can never affect
   motion, temperature or safety is skipped; anything else unknown stops the
   job. A skipped M109 would print cold (user, 2026-11-27).

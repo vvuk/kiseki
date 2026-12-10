@@ -352,8 +352,9 @@ impl Inner {
     /// [`Inner::guarded_travel`] unless the guard is off: a guard stop is a
     /// `Probe` refusal containing `GUARD_STOPPED`, the machine Ready). `op`
     /// names the procedure in the abort fault. Requires X, Y, Z homed
-    /// (`NotHomed` otherwise). A device fault, unconfirmed stop, link loss
-    /// or abort faults the machine (`Faulted`); every other failure is
+    /// (`NotHomed` otherwise). A device fault, unconfirmed stop, link loss,
+    /// abort, or a stopped descent for whose motors the kinematics gives no
+    /// toolhead position faults the machine (`Faulted`); every other failure is
     /// [`MachineError::Probe`] `"probing at X.. Y.. (<kind> probe at X..
     /// Y..): <why>"`, after a best-effort lift back to the travel height (the
     /// message says so).
@@ -483,7 +484,16 @@ impl Inner {
     ) -> Result<(), MachineError> {
         // Up first, then across: the probe never travels low.
         let travel = p.travel_z();
-        let z_now = self.toolhead()?[2];
+        let here = self.toolhead()?;
+        let z_now = here[2];
+        // Both legs refused before the first one moves where the
+        // kinematics cannot reach them (a workspace that is not the box):
+        // the descent never runs for a travel refused after it.
+        let z_leg = up_to.map_or(travel, |z| z.max(z_now));
+        let (low, end) = ([here[0], here[1], z_leg], [nozzle.0, nozzle.1, z_leg]);
+        self.check_line(here, low)?;
+        self.check_line(low, end)?;
+        self.motors_for(end, None)?;
         if let Some(z) = up_to {
             if z > z_now + 1e-9 {
                 self.probe_move_z(z)?;
@@ -655,6 +665,40 @@ impl Inner {
             this.fault(msg.clone());
             MachineError::Faulted(format!("probe: {msg}"))
         };
+        let mut at: Vec<f64> = self.motors.iter().map(crate::machine::Motor::mm).collect();
+        for (r, &i) in rep.motors.iter().zip(&members) {
+            if let Some(p) = r.at_trigger {
+                at[i] = self.motors[i].mm_at(p);
+            }
+        }
+        // The descent has stopped (on the device, before anything here).
+        // Without a toolhead position where the motors stand, or at the
+        // trigger, nothing below can say where the nozzle is or move it
+        // back: the machine faults (every device halted, every axis
+        // unhomed), as the travel guard does on the same condition
+        // (`docs/decisions.md`, 2026-12-09). The outcomes below that fault
+        // anyway keep their own reason.
+        let triggered = matches!(rep.outcome, Outcome::Triggered);
+        let stopped_here = match rep.outcome {
+            Outcome::Triggered | Outcome::AlreadyTriggered => true,
+            Outcome::NotTriggered => !Self::ended_early(&rep),
+            _ => false,
+        };
+        if stopped_here
+            && (self.toolhead().is_err() || (triggered && self.toolhead_of(&at).is_err()))
+        {
+            return Err(fail(
+                self,
+                format!(
+                    "the descent stopped ({}), and the kinematics gives no toolhead position for where the motors stand: where the nozzle is is unknown (it may be at the bed)",
+                    if matches!(rep.outcome, Outcome::NotTriggered) {
+                        "no trigger"
+                    } else {
+                        "the probe triggered"
+                    }
+                ),
+            ));
+        }
         match &rep.outcome {
             Outcome::Triggered => {}
             Outcome::AlreadyTriggered => {
@@ -694,14 +738,7 @@ impl Inner {
                 ));
             }
         }
-        let mut at: Vec<f64> = self.motors.iter().map(crate::machine::Motor::mm).collect();
-        for (r, &i) in rep.motors.iter().zip(&members) {
-            if let Some(p) = r.at_trigger {
-                at[i] = self.motors[i].mm_at(p);
-            }
-        }
-        // The motors have stopped; no toolhead at the trigger is an error
-        // of this probe (`NoPosition`).
+        // Checked above: a position at the trigger exists.
         Ok(self.toolhead_of(&at)?[2])
     }
 
