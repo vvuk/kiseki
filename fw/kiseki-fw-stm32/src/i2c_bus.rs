@@ -64,7 +64,9 @@
 //! both (`shared_sensor_dma`, K-553): the port then takes them from the
 //! image's `DmaShare` before a session ([`BusPort::claim`]) and gives
 //! them back when fw-core lets the eddy probe hold nothing
-//! ([`BusPort::release`]).
+//! ([`BusPort::release`]). Before every driver on the F1, `open` runs
+//! the I2C errata's busy-flag GPIO sequence and a full 9-clock bus
+//! recovery on the pins (`f1_bring_up`, K-614).
 
 use crate::board;
 use embassy_stm32::Peri;
@@ -220,11 +222,55 @@ fn lines<'a>(
     l
 }
 
+/// STM32F1 bring-up before every driver (K-614): the errata's busy-flag
+/// GPIO sequence (ST ES0340 Rev 17 section 2.9.7 p. 23, ES096 Rev 15
+/// section 2.8.7 p. 20: `bus::busy_flag_sequence`, steps 2 to 11, with
+/// half-bit delays) and then the full 9-clock bus recovery and STOP
+/// (`bus::recover_full`), on the pins as open-drain GPIOs, so the
+/// peripheral's analog filters have seen both lines move and every device
+/// on the bus is idle before the peripheral is enabled. Step 1 (PE off)
+/// holds here: the peripheral was never enabled since boot, or the
+/// previous driver's drop wrote CR1 = 0 ([`Bus`]'s `Drop`, K-617) and
+/// gated its clock, and `I2c::new` resets it
+/// through RCC before configuring it.
+///
+/// Steps 12 to 15 are embassy-stm32 0.6.0's constructor (`i2c/mod.rs`
+/// `I2c::new` and `new_inner`, `i2c/v1.rs` `init`), in the errata's order:
+/// the pins to alternate-function open drain (`new_pin!`, step 12), then
+/// `rcc.enable_and_reset_without_stop` (an RCC reset the errata does not
+/// ask for; harmless), PE cleared, SWRST set and cleared (steps 13, 14),
+/// the timing registers, then PE set (step 15).
+///
+/// The recovery runs even when the errata sequence fails (a line held low
+/// by a device mid-byte is what the 9 clocks free). A failure is only
+/// logged: the driver is built anyway, and a bus that still does not work
+/// fails its first transfer, which the task reports and retries after its
+/// usual pause.
+#[cfg(chip_family = "f1")]
+fn f1_bring_up(
+    scl: &mut Peri<'static, board::EddyProbeScl>,
+    sda: &mut Peri<'static, board::EddyProbeSda>,
+) {
+    // No internal pull-ups on an F1 pin in these modes (module docs).
+    let mut l = lines(scl, sda, false);
+    let errata = bus::busy_flag_sequence(&mut l);
+    let clear = bus::recover_full(&mut l);
+    if errata != bus::Recovery::Free || clear != bus::Recovery::Free {
+        defmt::warn!(
+            "i2c bring-up: errata sequence {}, bus clear {}",
+            errata,
+            clear
+        );
+    }
+}
+
 /// The driver at `mode` (see [`BusPort::open`]); `None` while the shared
 /// DMA channels are not held.
 #[cfg(not(shared_sensor_dma))]
 fn open(p: &mut Port, mode: EddyProbeBusMode) -> Option<Bus<'_>> {
     let c = config(mode);
+    #[cfg(chip_family = "f1")]
+    f1_bring_up(&mut p.scl, &mut p.sda);
     let Port {
         i2c,
         scl,
@@ -248,6 +294,8 @@ fn open<'a>(p: &'a mut Port<'_>, mode: EddyProbeBusMode) -> Option<Bus<'a>> {
     let c = config(mode);
     let Port { i2c, scl, sda, dma } = p;
     let (tx, rx) = dma.get().ok()?;
+    #[cfg(chip_family = "f1")]
+    f1_bring_up(scl, sda);
     Some(Bus(I2c::new(
         i2c.reborrow(),
         scl.reborrow(),

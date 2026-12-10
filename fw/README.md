@@ -1056,8 +1056,8 @@ cannot classify fails it. The 1 600 bytes: main and the executor above the
 poll (24), the deepest HAL interrupt (CAN RX, 360) and `SysTick` with its
 callees (1 120, the review's walk, above the 1 104 here), each with its
 36-byte exception frame, 1 576, rounded up. On the normal set it prints
-2 720 bytes and 2 908 left (`zero-toolhead-eddy-lis2dw-log`, log on, the
-smallest stack) and 2 704 and 4 100 left (`zero-toolhead-eddy-lis2dw`,
+2 720 bytes and 2 896 left (`zero-toolhead-eddy-lis2dw-log`, log on, the
+smallest stack) and 2 704 and 4 088 left (`zero-toolhead-eddy-lis2dw`,
 log off). **Redo this analysis whenever the boot code changes** (main.rs
 up to `motion::install`, fw-core's constructors), an interrupt handler or
 `SysTick` deepens (raise the margin), or the F103 image gains statics;
@@ -2412,6 +2412,8 @@ cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { unused-moto
   LIS2DW12 too (`fw/test-configs/zero-toolhead-eddy-lis2dw.kdl`) 101 012
   bytes (82.2 % of the window, 3 436 bytes left of the budget) and
   13.7 KiB of statics; the LIS2DW12 image alone measured 85 728 bytes then.
+  2026-12-11 (with K-614, the F1 I2C bring-up): both sensors 102 432
+  bytes (83.4 %, 2 016 bytes left of the budget).
   Logging on with both sensors is a debug image (budget off). The medium-density parts have 43
   NVIC lines (`chip::NVIC_LINES`), no SPI3
   (`tables::STM32F103_SPI`) and no TIM5 (the entropy note below).

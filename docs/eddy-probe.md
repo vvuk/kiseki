@@ -404,7 +404,10 @@ probe bus, 0 otherwise.
   in `I2c::new_inner`, no drop guard: the block stays mid-transfer until
   the bus clear takes the pins as GPIO and the rebuild resets it), so the
   one recovery path is correct on both (host test
-  `a_transfer_that_never_ends_times_out_and_recovers`).
+  `a_transfer_that_never_ends_times_out_and_recovers`). On the STM32F1
+  every driver build is also preceded by the I2C erratum's busy-flag
+  sequence and a full 9-clock recovery (K-614, "Sovol Zero toolhead"
+  below).
 * **Disabled before it is dropped (STM32, K-617)**: embassy-stm32 0.6.0's
   driver drop only gates the peripheral's clock (`I2CDropGuard::drop`,
   `rcc.disable_without_stop`, `i2c/mod.rs:124`) and leaves it enabled
@@ -514,6 +517,49 @@ bus needs resistors on the board or the probe; whether the toolhead has
 them is not known: hardware test 360). Image with the eddy probe alone:
 `fw/test-configs/full/zero-toolhead-eddy.kdl`; with the LIS2DW12 too:
 `fw/test-configs/zero-toolhead-eddy-lis2dw.kdl` (sizes in `fw/README.md`).
+
+**F1 bus bring-up (K-614; not run on hardware, hardware test 360).**
+The first image on the toolhead had every configuration refused
+`NoChip` (a real NACK) at 0x2a and at 0x2b. The cure found on the bench
+was K-617's (the peripheral disabled before its driver is dropped, above);
+this bring-up was written before that and is kept as hardening: the
+erratum's sequence applies to the F1 regardless. Two gaps: the STM32F1 I2C
+erratum on the analog filter that can lock BUSY (ST ES0340 Rev 17,
+STM32F101xC/D/E and STM32F103xC/D/E, section 2.9.7, p. 23; the same
+text in ES096 Rev 15, STM32F10xx8/B, section 2.8.7, p. 20: the toolhead
+MCU reads as `stm32f103xe` in Katapult and as xB in our board notes, so
+both are cited) asks for a GPIO sequence that embassy-stm32 0.6.0's v1
+`init` does not do (it does SWRST and PE only); and the task's bus clear
+(`i2c::recover`) clocks only while SDA reads low, so on an idle bus it
+sends a STOP and no clocks, which does not resynchronise a device left
+mid-byte with SDA released. On the F1 only, `i2c_bus.rs` `open` (every
+session: the first configuration after boot, every recovery and every
+bus-mode switch) now runs on the pins as open-drain GPIOs, right before
+the driver is built:
+
+1. the erratum's steps 2 to 11 (`i2c::busy_flag_sequence`): both lines
+   released and checked high, SDA low (a START), SCL low, SCL released,
+   SDA released (a STOP), each level checked as the erratum asks. The
+   erratum gives no timing; back to back these edges are a few hundred
+   ns apart, which some devices (an LDC1612 among them) miss or take as
+   a STOP in the middle of a byte. So every step is followed by at least
+   a half bit (5 µs, `HALF_BIT_US`), and every released line gets up to
+   `RISE_WAIT_US` to read high, as in the bus clear;
+2. a full bus recovery (`i2c::recover_full`): 9 clocks with SDA
+   released whatever SDA reads, then a STOP, so every device on the bus
+   finishes any byte it was in and sees the STOP at a byte boundary.
+
+A failed check stops the sequence with both lines released
+(`SclStuck`, `SdaStuck`, or `NotDriven` for a line that reads high while
+pulled low); the recovery runs anyway and a failure is logged only: the
+driver is built regardless and a bus that still fails shows on its first
+transfer. Both take about 0.25 ms on a healthy bus. The erratum's steps
+12 to 15 are embassy's constructor in the erratum's order: pins to
+alternate-function open drain, then (after an RCC reset of the
+peripheral) SWRST set and cleared and PE set; step 1 (PE off) holds
+because the peripheral was never enabled since boot or the previous
+driver's drop wrote CR1 = 0 (K-617) and gated its clock. The G0 and RP2040 paths are unchanged
+(`i2c::recover` keeps its behaviour; host tests in `i2c.rs`).
 
 ### DMA shared with the accelerometer (K-553)
 

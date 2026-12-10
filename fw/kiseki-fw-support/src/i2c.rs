@@ -200,6 +200,81 @@ pub enum Recovery {
     /// SDA stays low after 9 clocks (a device holding it, unpowered chip
     /// clamping it, short).
     SdaStuck,
+    /// A line the MCU pulls low still reads high
+    /// ([`busy_flag_sequence`]'s checks): the pin does not reach the line.
+    NotDriven,
+}
+
+/// The STM32F1 I2C errata's GPIO sequence that unlocks the analog filter
+/// holding BUSY set: ST errata ES0340 Rev 17 (STM32F101xC/D/E,
+/// STM32F103xC/D/E) section 2.9.7, p. 23, and ES096 Rev 15
+/// (STM32F10xx8/B medium density) section 2.8.7, p. 20, the same text.
+/// Its steps 2 to 11, on the pins as open-drain GPIOs with the peripheral
+/// off (step 1 is the caller's): both lines released and checked high,
+/// SDA low and checked (a START), SCL low and checked, SCL released and
+/// checked (one clock), SDA released and checked (a STOP). Steps 12 to 15
+/// (pins back to the peripheral, SWRST, PE) are the driver's.
+///
+/// The errata lists the steps with no timing; done back to back they are
+/// a START, a clock and a STOP a few hundred ns apart, which some devices
+/// miss or take as a STOP in the middle of a byte and are left out of
+/// step (an LDC1612 then NACKs the first real transfer, K-614). So every
+/// step here is followed by at least [`HALF_BIT_US`] ([`wait_us`]), every
+/// released line is given [`RISE_WAIT_US`] to read high (as in
+/// [`recover`]), and the caller follows with [`recover_full`].
+///
+/// A failed check stops the sequence with both lines released: a line
+/// that does not read high is held ([`Recovery::SclStuck`],
+/// [`Recovery::SdaStuck`]), one that does not read low when pulled low is
+/// [`Recovery::NotDriven`]. Bounded: 5 half bits plus at most 4 rise
+/// waits, under about 0.25 ms.
+pub fn busy_flag_sequence(p: &mut impl OpenDrainPair) -> Recovery {
+    let r = busy_flag_steps(p);
+    if r != Recovery::Free {
+        p.scl(true);
+        p.sda(true);
+    }
+    r
+}
+
+fn busy_flag_steps(p: &mut impl OpenDrainPair) -> Recovery {
+    // 2, 3: both released, both high.
+    p.scl(true);
+    p.sda(true);
+    if !rise(p, |p| p.scl_high()) {
+        return Recovery::SclStuck;
+    }
+    if !rise(p, |p| p.sda_high()) {
+        return Recovery::SdaStuck;
+    }
+    wait_us(p, HALF_BIT_US);
+    // 4, 5: SDA low (START).
+    // A line pulled low is checked after its half bit (the input
+    // synchroniser and the fall are then long past).
+    p.sda(false);
+    wait_us(p, HALF_BIT_US);
+    if p.sda_high() {
+        return Recovery::NotDriven;
+    }
+    // 6, 7: SCL low.
+    p.scl(false);
+    wait_us(p, HALF_BIT_US);
+    if p.scl_high() {
+        return Recovery::NotDriven;
+    }
+    // 8, 9: SCL released (the clock's high half).
+    p.scl(true);
+    if !rise(p, |p| p.scl_high()) {
+        return Recovery::SclStuck;
+    }
+    wait_us(p, HALF_BIT_US);
+    // 10, 11: SDA released while SCL is high (STOP).
+    p.sda(true);
+    if !rise(p, |p| p.sda_high()) {
+        return Recovery::SdaStuck;
+    }
+    wait_us(p, HALF_BIT_US);
+    Recovery::Free
 }
 
 /// Standard bus clear: with both lines released, clock SCL up to 9 times
@@ -213,12 +288,32 @@ pub enum Recovery {
 /// [`RISE_WAIT_US`] for a held line): about 0.15-0.2 ms on a healthy bus,
 /// at most about 0.7 ms.
 pub fn recover(p: &mut impl OpenDrainPair) -> Recovery {
+    clear(p, false)
+}
+
+/// Full bus recovery: like [`recover`], but always 9 clocks with SDA
+/// released, whatever SDA reads, then the STOP. A device left mid-byte
+/// with SDA released (it is receiving, or sending a 1) is not seen by
+/// [`recover`], which only clocks while SDA reads low; the 9 clocks run
+/// any such byte and its acknowledge slot out (the master's released SDA
+/// is a NACK to a sending device), and the STOP that follows then comes
+/// at a byte boundary, which every device takes as the end of the
+/// transfer. Bounds as [`recover`] (9 clocks + STOP: about 0.2 ms on a
+/// healthy bus, at most about 0.7 ms). Used on the STM32F1 after
+/// [`busy_flag_sequence`] (K-614).
+pub fn recover_full(p: &mut impl OpenDrainPair) -> Recovery {
+    clear(p, true)
+}
+
+/// The bus clear of [`recover`] (`always` false: clock while SDA reads
+/// low) and [`recover_full`] (`always` true: 9 clocks regardless).
+fn clear(p: &mut impl OpenDrainPair, always: bool) -> Recovery {
     p.sda(true);
     if !scl_high_half(p) {
         return Recovery::SclStuck;
     }
     for _ in 0..9 {
-        if p.sda_high() {
+        if !always && p.sda_high() {
             break;
         }
         p.scl(false);
@@ -559,5 +654,161 @@ mod tests {
                 assert!(b.now_ns - phase >= 5_000);
             }
         }
+    }
+
+    #[test]
+    fn full_recovery_always_clocks_nine_times() {
+        // Idle bus: `recover` sends only the STOP, `recover_full` 9 clocks
+        // and the STOP.
+        let mut b = Bus::new(0);
+        assert_eq!(recover_full(&mut b), Recovery::Free);
+        assert_eq!(b.clocks, 9 + 1);
+        assert!(b.stop);
+        assert!(b.min_high >= 5_000 && b.min_low >= 5_000);
+        // A device holding SDA for 3 clocks: still 9.
+        let mut b = Bus::new(3);
+        assert_eq!(recover_full(&mut b), Recovery::Free);
+        assert_eq!(b.clocks, 9 + 1);
+        // Stuck lines, bounded as `recover`.
+        let mut b = Bus::new(100);
+        assert_eq!(recover_full(&mut b), Recovery::SdaStuck);
+        assert_eq!(b.clocks, 9);
+        let mut b = Bus::new(0);
+        b.scl_short = true;
+        assert_eq!(recover_full(&mut b), Recovery::SclStuck);
+        assert!(b.now_ns < 53_000, "{} ns", b.now_ns);
+    }
+
+    /// One line change seen by [`Pins`]: (time ns, line, released).
+    type Edge = (u64, char, bool);
+
+    /// Two lines with external pull-ups that record every change of
+    /// what the MCU drives; `rise_ns` to read high after release;
+    /// `held` = a line held low by something else; `undriven` = a line
+    /// that reads high whatever the MCU drives.
+    struct Pins {
+        now_ns: u64,
+        step_ns: u64,
+        rise_ns: u64,
+        scl_rel: bool,
+        sda_rel: bool,
+        scl_at: u64,
+        sda_at: u64,
+        held: Option<char>,
+        undriven: Option<char>,
+        edges: Vec<Edge>,
+    }
+
+    impl Pins {
+        fn new() -> Self {
+            Self {
+                now_ns: 333,
+                step_ns: 250,
+                rise_ns: 0,
+                scl_rel: true,
+                sda_rel: true,
+                scl_at: 0,
+                sda_at: 0,
+                held: None,
+                undriven: None,
+                edges: Vec::new(),
+            }
+        }
+        fn reads(&self, line: char, rel: bool, at: u64) -> bool {
+            if self.undriven == Some(line) {
+                return true;
+            }
+            rel && self.held != Some(line) && self.now_ns - at >= self.rise_ns
+        }
+    }
+
+    impl OpenDrainPair for Pins {
+        fn scl(&mut self, release: bool) {
+            if release != self.scl_rel {
+                self.edges.push((self.now_ns, 'C', release));
+                self.scl_at = self.now_ns;
+            }
+            self.scl_rel = release;
+        }
+        fn sda(&mut self, release: bool) {
+            if release != self.sda_rel {
+                self.edges.push((self.now_ns, 'D', release));
+                self.sda_at = self.now_ns;
+            }
+            self.sda_rel = release;
+        }
+        fn scl_high(&mut self) -> bool {
+            self.reads('C', self.scl_rel, self.scl_at)
+        }
+        fn sda_high(&mut self) -> bool {
+            self.reads('D', self.sda_rel, self.sda_at)
+        }
+        fn now_us(&mut self) -> u64 {
+            self.now_ns += self.step_ns;
+            self.now_ns / 1_000
+        }
+    }
+
+    #[test]
+    fn busy_flag_sequence_is_start_clock_stop_with_half_bits() {
+        for step_ns in [1, 250, 999, 1_700] {
+            for rise_ns in [0, 12_000] {
+                let mut p = Pins::new();
+                p.step_ns = step_ns;
+                p.rise_ns = rise_ns;
+                let t0 = p.now_ns;
+                assert_eq!(busy_flag_sequence(&mut p), Recovery::Free);
+                let order: Vec<(char, bool)> = p.edges.iter().map(|e| (e.1, e.2)).collect();
+                // START (SDA low, SCL high), SCL low, SCL high, STOP.
+                assert_eq!(
+                    order,
+                    [('D', false), ('C', false), ('C', true), ('D', true)]
+                );
+                // At least a half bit before the first edge (both lines
+                // seen high), between edges (plus the rise of a released
+                // line), and after the STOP.
+                let half = u64::from(HALF_BIT_US) * 1_000;
+                assert!(p.edges[0].0 - t0 >= half);
+                for w in p.edges.windows(2) {
+                    let rise = if w[0].2 { rise_ns } else { 0 };
+                    assert!(
+                        w[1].0 - w[0].0 >= half + rise,
+                        "{w:?} ({step_ns}, {rise_ns})"
+                    );
+                }
+                assert!(p.now_ns - p.edges[3].0 >= half + rise_ns);
+                // Both released at the end; bounded.
+                assert!(p.scl_rel && p.sda_rel);
+                assert!(p.now_ns - t0 < 250_000, "{} ns", p.now_ns - t0);
+            }
+        }
+    }
+
+    #[test]
+    fn busy_flag_sequence_stops_on_a_failed_check_with_lines_released() {
+        for (held, undriven, want, edges) in [
+            // Held low before the start: nothing driven.
+            (Some('C'), None, Recovery::SclStuck, 0),
+            (Some('D'), None, Recovery::SdaStuck, 0),
+            // A pin that cannot pull its line low.
+            (None, Some('D'), Recovery::NotDriven, 2),
+            (None, Some('C'), Recovery::NotDriven, 4),
+        ] {
+            let mut p = Pins::new();
+            p.held = held;
+            p.undriven = undriven;
+            let t0 = p.now_ns;
+            assert_eq!(busy_flag_sequence(&mut p), want, "{held:?} {undriven:?}");
+            assert_eq!(p.edges.len(), edges, "{:?}", p.edges);
+            assert!(p.scl_rel && p.sda_rel);
+            // At most the rise waits and half bits.
+            assert!(p.now_ns - t0 < 250_000);
+        }
+        // A line held for longer than the rise wait gives up after it.
+        let mut p = Pins::new();
+        p.rise_ns = u64::MAX / 2;
+        let t0 = p.now_ns;
+        assert_eq!(busy_flag_sequence(&mut p), Recovery::SclStuck);
+        assert!((50_000..53_000).contains(&(p.now_ns - t0)));
     }
 }
