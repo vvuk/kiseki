@@ -903,7 +903,7 @@ impl Inner {
     /// Motor `i` as an affine function of the pose.
     pub(crate) fn motor_map(&self, i: usize) -> crate::trajectory::MotorMap {
         let m = &self.motors[i];
-        let r = self.kin.row(i);
+        let r = self.kin.linear_map().row(i);
         let k = m.spm * m.sign;
         crate::trajectory::MotorMap {
             c: [r[0] * k, r[1] * k, r[2] * k, m.e * k],

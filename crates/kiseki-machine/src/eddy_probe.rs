@@ -748,7 +748,7 @@ impl Inner {
     /// (every motor of the axis moves only this axis: Z).
     pub(crate) fn set_axis_here(&mut self, axis: Axis, value: f64) {
         for (i, m) in self.motors.iter_mut().enumerate() {
-            let r = self.kin.row(i);
+            let r = self.kin.linear_map().row(i);
             if r[axis.index()] != 0.0 {
                 m.offset_mm += r[axis.index()] * value - m.mm();
             }
@@ -1197,6 +1197,7 @@ impl Inner {
         let floor = homed_approach_floor(trig);
         let z_microstep = self
             .kin
+            .linear_map()
             .axis_motors(axis)
             .iter()
             .map(|&i| 1.0 / self.motors[i].spm.abs())
@@ -1464,7 +1465,7 @@ impl Inner {
         let overshoot = rep
             .motors
             .iter()
-            .zip(self.kin.axis_motors(axis))
+            .zip(self.kin.linear_map().axis_motors(axis))
             .filter_map(|(r, i)| {
                 r.overshoot
                     .map(|o| (o as f64 / kiseki_motion_eval::ONE as f64 / self.motors[i].spm).abs())

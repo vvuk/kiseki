@@ -315,7 +315,7 @@ impl Inner {
     /// Half the coarsest Z motor microstep, mm: a move to the travel height
     /// ends within it (the toolhead is computed from whole microsteps).
     fn z_half_microstep(&self) -> f64 {
-        let z = self.kin.axis_motors(Axis::Z);
+        let z = self.kin.linear_map().axis_motors(Axis::Z);
         z.iter()
             .map(|&i| 0.5 / self.motors[i].spm.max(1e-9))
             .fold(1e-6, f64::max)
@@ -685,7 +685,7 @@ impl Inner {
                 at[i] = self.motors[i].mm_at(p);
             }
         }
-        Ok(self.kin.toolhead_from_motors(&at)[2])
+        Ok(self.kin.linear_map().toolhead_from_motors(&at)[2])
     }
 
     /// `settle-ms`, then `samples` stationary readings of `dwell-ms` at

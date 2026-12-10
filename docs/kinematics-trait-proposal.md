@@ -2,9 +2,10 @@
 
 Lific K-383 (plan K-PLAN-14; slices 0 to 5 are K-588 to K-593). Status: **accepted 2026-12-09** (user: the
 proposal, the plan and all seven decisions as recommended; record in
-"Decisions" at the end). Nothing built yet ("As built" at the end). The
-seven decided points are marked DECIDED; the rest of the design is the
-accepted plan, and the points still unresolved are marked OPEN.
+"Decisions" at the end). Slices 0 and 1 are built, on the simulator
+("As built" at the end). The seven decided points are marked DECIDED; the
+rest of the design is the accepted plan, and the points still unresolved
+are marked OPEN.
 
 ## 1. What this is and is not
 
@@ -580,3 +581,50 @@ the segment log drops those. Sites 11 and 13 (per-motor limits), 16 and
 `trident_bind` job; sites 6 (status, telemetry positions) by the `events`
 entries. Not pinned by slice 0 but by existing tests the slices also
 run: sites 2, 9, 10, 12, 13a, 22, 23, 29.
+
+**Slice 1 (K-589), built on the simulator.** Module
+`kiseki_config::kinematics` (`crates/kiseki-config/src/kinematics.rs`),
+re-exported whole by `kiseki_machine::kinematics` (the old file there is
+now only the re-export):
+
+* `LinearMap`: the former `Kinematics` struct moved verbatim (`new`,
+  `invert3`, `row`, `motors`, both maps, `axis_motors`: the same
+  expressions in the same order). Only the `kind` field left it (it moved
+  to `Linear`), so `LinearMap::new` takes the rows alone.
+* `Linear` (kind, `LinearMap`, the `axis_motors` lists precomputed) and
+  the `KinematicsModel` trait with the surface of 3.1, `Point`, `Share`,
+  `Unreachable`, `HomeKind`; the linear bodies as the table of 3.1 gives
+  them (`motor_axes` from the pseudo-inverse column, `share_along` the
+  signed dot product in the limit code's order with `curv = 0`,
+  `worst_axis_share` the row entry's magnitude, `homing` `PerAxis`,
+  `check_move` `Ok`, `split` `[1.0]`).
+* `enum Kinematics { Linear(Linear) }` implementing the trait by a `match`
+  per method; `Kinematics::from_config` (by kind) and `Kinematics::new`
+  (kind and explicit rows, for tests).
+* Deviation: the machine's call sites (every row, both maps and
+  `axis_motors`) compile through a temporary infallible
+  `Kinematics::linear_map()` rather than through the trait. The trait's
+  maps return `Result`/`Option`; what "unreachable" and "no position"
+  mean at each site is slice 2's work (sites 6, 7, 27, 31), so slice 1
+  leaves those sites on today's signatures. The golden table test and
+  the planner test call the trait (test code may unwrap). The shim is
+  removed by slice 4 (K-592): slices 2 and 3 (K-590, K-591) move their
+  sites off it, and K-592's done criteria include deleting the method
+  with no call site left.
+* Conventions the trait doc states (the linear bodies already follow
+  them, pinned by the contract tests): "workspace" is the configured box
+  intersected with what `check_move` accepts; a motor index past
+  `motors()` answers as for a motor nothing moves (zero Jacobian row,
+  `const_share` `Some(0.0)`, `motor_axes` all false, a zero `Share`),
+  never a panic; `toolhead_from_motors` wants exactly `motors()` entries
+  (else `None`); `share_along` has a unit `u`, `len >= 0`, signed
+  `lo <= hi`, `len == 0` the rate at `from`, an unbounded rate
+  `f64::INFINITY` (never NaN) with `check_move` the one that refuses such
+  a move (5.4); `split` is strictly increasing in `(0, 1]` ending at
+  `1.0`. `Kinematics::new` matches the kind exhaustively, so a new kind
+  cannot silently build a linear map. Not done: `Display` for
+  `Unreachable` (slice 2 needs it first).
+* Contract tests over `K: KinematicsModel` (`crates/kiseki-config/tests/kinematics.rs`),
+  run through the enum and on `Linear` for the Ender 3 fixture, the
+  Trident (3 Z), the 4-Z CoreXY and an explicit two-Z cartesian. Slice 0's
+  digests, `planner_golden` and `UNSHAPED_STREAM` unchanged.

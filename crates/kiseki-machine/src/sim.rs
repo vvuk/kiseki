@@ -555,7 +555,7 @@ impl Phys {
     }
 
     fn toolhead(&self) -> [f64; 3] {
-        self.kin.toolhead_from_motors(&self.motor_mm())
+        self.kin.linear_map().toolhead_from_motors(&self.motor_mm())
     }
 }
 
@@ -584,7 +584,7 @@ impl Bed {
     /// nozzle).
     fn gap_at(&self, phys: &Phys, offset: (f64, f64)) -> f64 {
         let mm = phys.motor_mm();
-        let p = phys.kin.toolhead_from_motors(&mm);
+        let p = phys.kin.linear_map().toolhead_from_motors(&mm);
         let (x, y) = (p[0] + offset.0, p[1] + offset.1);
         let pts: Vec<(f64, f64, f64)> = self
             .pivots
@@ -648,7 +648,7 @@ impl SimPrinter {
             let a = |x: Axis| (cfg.axis(x).min + cfg.axis(x).max) / 2.0;
             [a(Axis::X), a(Axis::Y), a(Axis::Z)]
         });
-        let start_mm = kin.motors_from_toolhead(start);
+        let start_mm = kin.linear_map().motors_from_toolhead(start);
         let mut sims = Vec::new();
         let mut ptys = Vec::new();
         let mut links = Vec::new();

@@ -67,7 +67,7 @@
 use crate::common;
 use common::*;
 use kiseki_config::{Axis, KinematicsKind, PrinterConfig, ShaperConfig, ShaperKind};
-use kiseki_machine::kinematics::Kinematics;
+use kiseki_machine::kinematics::{Kinematics, KinematicsModel};
 use kiseki_machine::sim::{BedSurface, SimOptions, SimPrinter};
 use kiseki_machine::*;
 use std::collections::BTreeMap;
@@ -975,24 +975,24 @@ fn position_maps_and_shares_bit_for_bit() {
     ];
     // Explicit values: CoreXY a = x + y, b = x - y, each Z = z, E = 0.
     let k = &layouts[2].1;
-    let m = k.motors_from_toolhead([10.0, 20.0, 5.0]);
+    let m = k.motors_from_toolhead([10.0, 20.0, 5.0], None).unwrap();
     assert_eq!(
         m.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
         [30.0, -10.0, 5.0, 5.0, 5.0, 5.0, 0.0].map(f64::to_bits)
     );
     assert_eq!(
-        k.toolhead_from_motors(&m).map(f64::to_bits),
+        k.toolhead_from_motors(&m).unwrap().map(f64::to_bits),
         [10.0, 20.0, 5.0].map(f64::to_bits)
     );
     let mut got = Vec::new();
     let mut print = String::new();
     for (name, k) in &layouts {
-        let mut t = format!("{name} {:?} motors {}\n", k.kind, k.motors());
+        let mut t = format!("{name} {:?} motors {}\n", k.kind(), k.motors());
         for a in Axis::ALL {
             writeln!(t, "axis {a:?} motors {:?}", k.axis_motors(a)).unwrap();
         }
         for i in 0..k.motors() {
-            let r = k.row(i);
+            let r = k.linear().unwrap().row(i);
             writeln!(t, "row {i} {:?}", r.map(bits)).unwrap();
             for u in dirs {
                 // The shares as `limits` and `move_spec` form them.
@@ -1005,8 +1005,8 @@ fn position_maps_and_shares_bit_for_bit() {
             }
         }
         for p in points {
-            let m = k.motors_from_toolhead(p);
-            let back = k.toolhead_from_motors(&m);
+            let m = k.motors_from_toolhead(p, None).unwrap();
+            let back = k.toolhead_from_motors(&m).unwrap();
             writeln!(
                 t,
                 "{:?} -> {:?} -> {:?}",
@@ -1022,7 +1022,12 @@ fn position_maps_and_shares_bit_for_bit() {
                 .enumerate()
                 .map(|(i, v)| v + 0.01 * i as f64)
                 .collect();
-            writeln!(t, "skewed -> {:?}", k.toolhead_from_motors(&skew).map(bits)).unwrap();
+            writeln!(
+                t,
+                "skewed -> {:?}",
+                k.toolhead_from_motors(&skew).unwrap().map(bits)
+            )
+            .unwrap();
         }
         let (n, h, _) = digest(&t.lines().map(String::from).collect::<Vec<_>>());
         writeln!(print, "    (\"{name}\", {n}, {h:#018x}),").unwrap();

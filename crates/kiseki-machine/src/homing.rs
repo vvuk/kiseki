@@ -493,7 +493,7 @@ impl Inner {
         let targets: Vec<(usize, i128)> = (0..self.motors.len())
             .map(|i| {
                 let m = &self.motors[i];
-                let r = self.kin.row(i)[axis.index()];
+                let r = self.kin.linear_map().row(i)[axis.index()];
                 (i, m.target_for(m.mm() + r * d).1)
             })
             .collect();
@@ -516,7 +516,7 @@ impl Inner {
             .filter(|&i| self.motors[i].e == 0.0)
             .map(|i| {
                 let m = &self.motors[i];
-                let r = self.kin.row(i);
+                let r = self.kin.linear_map().row(i);
                 let delta = r[0] * d[0] + r[1] * d[1] + r[2] * d[2];
                 (i, m.target_for(m.mm() + delta).1)
             })
@@ -768,14 +768,14 @@ impl Inner {
         u[axis.index()] = 1.0;
         let (v, a) = self.limits(u, speed, Some(accel));
         let prof = planner::plan(d.abs(), v, a)?;
-        let members = self.kin.axis_motors(axis);
+        let members = self.kin.linear_map().axis_motors(axis);
         let mut motors = Vec::new();
         for &i in &members {
             let m = &self.motors[i];
             let dev = &self.devs[m.device];
             let mt = f64::from(dev.info.caps.motion_tick_ticks.max(1));
             let ph = Phases::new(&prof, dev.clock.rate.max(1.0) / mt)?;
-            let delta = self.kin.row(i)[axis.index()] * d * m.spm * m.sign;
+            let delta = self.kin.linear_map().row(i)[axis.index()] * d * m.spm * m.sign;
             let segs = planner::motor_segments(
                 delta,
                 &ph,
@@ -830,11 +830,11 @@ impl Inner {
                 unc = unc.max(u / m.spm);
             }
         }
-        let p_trig = self.kin.toolhead_from_motors(&at);
-        let p_start = self.kin.toolhead_from_motors(&start_mm);
+        let p_trig = self.kin.linear_map().toolhead_from_motors(&at);
+        let p_start = self.kin.linear_map().toolhead_from_motors(&start_mm);
         let shift = position - p_trig[ai];
         for (i, m) in self.motors.iter_mut().enumerate() {
-            let r = self.kin.row(i);
+            let r = self.kin.linear_map().row(i);
             let pure = (0..3).all(|j| j == ai || r[j] == 0.0);
             if pure && r[ai] != 0.0 && members.contains(&i) {
                 // A motor that moves only this axis (cartesian, every Z

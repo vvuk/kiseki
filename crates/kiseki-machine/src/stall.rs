@@ -712,7 +712,7 @@ impl Inner {
         let Some(es) = ac.endstop.clone() else {
             return Err(refuse("no DIAG input".into()));
         };
-        let members = self.kin.axis_motors(axis);
+        let members = self.kin.linear_map().axis_motors(axis);
         if let Some(&i) = members
             .iter()
             .find(|&&i| self.motors[i].device != es.device)
@@ -797,10 +797,15 @@ impl Inner {
     /// The other axes driven by a motor of `axis` (CoreXY: Y for X and X
     /// for Y; none on a cartesian printer).
     fn axes_sharing_motors(&self, axis: Axis) -> Vec<Axis> {
-        let members = self.kin.axis_motors(axis);
+        let members = self.kin.linear_map().axis_motors(axis);
         Axis::ALL
             .into_iter()
-            .filter(|&b| b != axis && members.iter().any(|&i| self.kin.row(i)[b.index()] != 0.0))
+            .filter(|&b| {
+                b != axis
+                    && members
+                        .iter()
+                        .any(|&i| self.kin.linear_map().row(i)[b.index()] != 0.0)
+            })
             .collect()
     }
 

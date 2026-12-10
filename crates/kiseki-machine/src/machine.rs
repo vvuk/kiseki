@@ -1883,7 +1883,7 @@ impl Machine {
                 .zip(&raws)
                 .map(|(m, &r)| m.mm_at(r))
                 .collect();
-            g.kin.toolhead_from_motors(&mm)
+            g.kin.linear_map().toolhead_from_motors(&mm)
         };
         // The logical toolhead (the bed mesh removed) from the same live
         // snapshot: what `Machine::position` reads, so the model's
@@ -1965,7 +1965,7 @@ impl Machine {
             .zip(&raws)
             .map(|(m, &r)| m.mm_at(r))
             .collect();
-        let p = g.kin.toolhead_from_motors(&mm);
+        let p = g.kin.linear_map().toolhead_from_motors(&mm);
         // Logical: the bed mesh in force removed.
         let p = g.to_logical4([p[0], p[1], p[2], 0.0]);
         Position {
@@ -1991,7 +1991,7 @@ impl Machine {
     pub fn motor_targets(&self, p: [f64; 3]) -> Vec<i64> {
         let g = lock(&self.inner);
         let p = g.comp().map_or(p, |m| m.to_motor(p));
-        let mm = g.kin.motors_from_toolhead(p);
+        let mm = g.kin.linear_map().motors_from_toolhead(p);
         g.motors
             .iter()
             .zip(mm)
@@ -3746,7 +3746,7 @@ fn check_step_rates(
         let ac = cfg.axis(ax);
         let v = ac.max_velocity.min(cfg.kinematics.max_velocity);
         for (i, m) in motors.iter().enumerate() {
-            let share = kin.row(i)[ax.index()].abs();
+            let share = kin.linear_map().row(i)[ax.index()].abs();
             if share == 0.0 {
                 continue;
             }
@@ -3911,7 +3911,7 @@ impl Inner {
     /// not; internal).
     pub(crate) fn toolhead(&self) -> [f64; 3] {
         let mm: Vec<f64> = self.motors.iter().map(Motor::mm).collect();
-        self.kin.toolhead_from_motors(&mm)
+        self.kin.linear_map().toolhead_from_motors(&mm)
     }
 
     /// Toolhead and extruder (filament mm) from the motors' whole
@@ -3992,7 +3992,7 @@ impl Inner {
                 sv = sv.min(cap / need);
             }
             if let Some(ma) = self.cfg.steppers[i].max_accel {
-                let r = self.kin.row(i);
+                let r = self.kin.linear_map().row(i);
                 let need: f64 = on.iter().map(|&j| r[j].abs() * lim_a[j]).sum();
                 if need > ma {
                     sa = sa.min(ma / need);
@@ -4248,7 +4248,7 @@ impl Inner {
         }
         for (i, sc) in self.cfg.steppers.iter().enumerate() {
             // Optional per-motor acceleration (mm/s^2 of motor travel).
-            let r = self.kin.row(i);
+            let r = self.kin.linear_map().row(i);
             let mm = (r[0] * u[0] + r[1] * u[1] + r[2] * u[2] + self.motors[i].e * u[3]).abs();
             if let Some(ma) = sc.max_accel
                 && mm > 1e-12
@@ -5030,7 +5030,7 @@ impl Inner {
             }
         }
         for (i, m) in self.motors.iter().enumerate() {
-            let r = self.kin.row(i);
+            let r = self.kin.linear_map().row(i);
             let share = (r[0] * u[0] + r[1] * u[1] + r[2] * u[2]).abs();
             if share > 1e-12 {
                 let d = &self.devs[m.device];
@@ -5065,7 +5065,7 @@ impl Inner {
         }
         let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
         let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-        let mm = self.kin.motors_from_toolhead(to);
+        let mm = self.kin.linear_map().motors_from_toolhead(to);
         // The extruder does not move with the toolhead (its row is zero).
         let targets: Vec<(usize, RawPosition)> = self
             .motors

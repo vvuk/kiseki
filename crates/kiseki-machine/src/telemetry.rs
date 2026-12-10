@@ -795,7 +795,7 @@ impl Machine {
             .zip(&raws)
             .map(|(m, &r)| m.mm_at(r))
             .collect();
-        let p = g.kin.toolhead_from_motors(&mm);
+        let p = g.kin.linear_map().toolhead_from_motors(&mm);
         // Unhomed axes report no position; the speed skips them and drops the
         // interval in which one became homed (`speed_over`).
         let toolhead = [0, 1, 2].map(|i| g.homed[i].then_some(p[i]));

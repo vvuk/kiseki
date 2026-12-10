@@ -516,7 +516,7 @@ impl Inner {
         if dist < 1e-9 {
             return Ok(None);
         }
-        let mm_to = self.kin.motors_from_toolhead(to);
+        let mm_to = self.kin.linear_map().motors_from_toolhead(to);
         let moving: Vec<(usize, RawPosition)> = self
             .motors
             .iter()
@@ -604,7 +604,7 @@ impl Inner {
             // No trigger tick (already past at arm): nothing moved.
             at[i] = self.motors[i].mm_at(r.at_trigger.unwrap_or(r.start_position));
         }
-        let trig = self.kin.toolhead_from_motors(&at);
+        let trig = self.kin.linear_map().toolhead_from_motors(&at);
         let stop = self.toolhead();
         let s_stop = (0..3)
             .map(|k| (stop[k] - plan.from[k]).powi(2))
@@ -623,7 +623,9 @@ impl Inner {
                 // pseudo-inverse's column, not the motor's row; for the two
                 // kinds that exist (cartesian, CoreXY) both have the same
                 // non-zero pattern. A new kinematics must revisit this.
-                let drives = members.iter().any(|&i| self.kin.row(i)[a.index()] != 0.0);
+                let drives = members
+                    .iter()
+                    .any(|&i| self.kin.linear_map().row(i)[a.index()] != 0.0);
                 if drives && self.homed[a.index()] {
                     self.homed[a.index()] = false;
                     unhomed.push(a);

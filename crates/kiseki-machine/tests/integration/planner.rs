@@ -11,7 +11,7 @@
 
 use kiseki_config::{KinematicsKind, Role};
 use kiseki_host::motion::Mirror;
-use kiseki_machine::kinematics::Kinematics;
+use kiseki_machine::kinematics::{Kinematics, KinematicsModel};
 use kiseki_machine::planner::{Phases, motor_segments, plan, rounding_bound};
 use kiseki_motion_eval::{END_D1_TOLERANCE, ONE, Segment, end_state, ends_at_rest};
 
@@ -49,8 +49,8 @@ fn check_move(
         prof.peak
     );
     assert!(ph.peak() / f64::from(ph.n1) * dist * f * f <= accel * (1.0 + 1e-9));
-    let m0 = k.motors_from_toolhead(p0);
-    let m1 = k.motors_from_toolhead(p1);
+    let m0 = k.motors_from_toolhead(p0, None).unwrap();
+    let m1 = k.motors_from_toolhead(p1, None).unwrap();
     let (mut worst, mut worst_bound) = (0.0f64, 0.0f64);
     let mut motor_paths = Vec::new();
     for i in 0..k.motors() {
@@ -111,7 +111,7 @@ fn check_move(
     // microstep quantisation of the endpoints.
     for kk in (0..=ph.total()).step_by(97) {
         let m: Vec<f64> = motor_paths.iter().map(|p| p[kk as usize]).collect();
-        let p = k.toolhead_from_motors(&m);
+        let p = k.toolhead_from_motors(&m).unwrap();
         let s = ph.sigma(kk);
         for i in 0..3 {
             let want = p0[i] + (p1[i] - p0[i]) * s;

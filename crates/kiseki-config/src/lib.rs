@@ -31,6 +31,7 @@ pub(crate) mod i2c_bus;
 pub(crate) mod spi_bus;
 pub use i2c_bus::I2cBus as I2cBusConfig;
 pub use spi_bus::SpiBusConfig;
+pub mod kinematics;
 pub mod macros;
 pub mod mesh;
 pub mod neopixel;

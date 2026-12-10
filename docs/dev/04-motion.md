@@ -94,17 +94,24 @@ compare against.
 ## Host side: from moves to segments
 
 Code: [`crates/kiseki-machine/src/`](../../crates/kiseki-machine/src/)
-`kinematics.rs`, `lookahead.rs`, `trajectory.rs`, `queue.rs`, `planner.rs`.
+`lookahead.rs`, `trajectory.rs`, `queue.rs`, `planner.rs`.
 
 ### Pose and kinematics
 
 The pose is `(x, y, z, e)` in millimetres, with `e` the filament position.
 `Kinematics` maps a pose to motor positions. Two models exist, cartesian and
 CoreXY (`a = x + y`, `b = x - y` in belt travel); both are linear, which the
-generator relies on (a trait seam for non-linear kinematics is proposed in
-[kinematics-trait-proposal.md](../kinematics-trait-proposal.md), not
-built). A role (`x`, `a`, `z`, `e`, ...) can drive several
-steppers. Bed-mesh compensation is applied in the machine layer by adding a
+generator relies on. The type lives in `kiseki-config`
+([`kinematics.rs`](../../crates/kiseki-config/src/kinematics.rs), re-exported
+as `kiseki_machine::kinematics`): the `KinematicsModel` trait (maps, shares,
+`linear()`, homing kind, workspace checks), the `Kinematics` enum of
+implementations the machine holds (one variant, `Linear`, built from the
+rows of a `LinearMap`), chosen by `Kinematics::from_config`. The machine's
+call sites still reach the rows and maps through the temporary
+`Kinematics::linear_map()`; moving them onto the trait, for non-linear
+kinematics, is the rest of
+[kinematics-trait-proposal.md](../kinematics-trait-proposal.md). A role
+(`x`, `a`, `z`, `e`, ...) can drive several steppers. Bed-mesh compensation is applied in the machine layer by adding a
 Z offset per point and subdividing long moves (`mesh.rs`).
 
 ### Lookahead
