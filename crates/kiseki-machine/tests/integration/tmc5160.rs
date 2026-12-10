@@ -156,6 +156,8 @@ fn failed_setup_is_gated(
         Err(e) => e.to_string(),
     };
     assert!(e.contains(stepper), "{fault:?}: {e}");
+    // K-604: no TMC2209 advice (UART jumpers, MS1/MS2) for a TMC5160.
+    assert!(!e.contains("TMC2209"), "{fault:?}: {e}");
     let energised =
         |sim: &kiseki_machine::sim::SimPrinter| sim.device(0).outputs().enabled.iter().any(|e| *e);
     assert!(!energised(&sim), "{fault:?}: a motor was energised");
@@ -249,6 +251,7 @@ fn a_failed_resetup_after_host_loss_leaves_the_motor_gated() {
         Err(e) => e.to_string(),
     };
     assert!(e.contains("belt-a"), "{e}");
+    assert!(!e.contains("TMC2209"), "{e}");
     let MachineLink::Virtual(l) = ports[0].link() else {
         unreachable!()
     };

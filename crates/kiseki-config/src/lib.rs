@@ -1303,9 +1303,11 @@ impl PrinterConfig {
                 st.motor.index,
                 st.steps_per_mm(),
                 if st.invert { ", inverted" } else { "" },
-                st.driver
-                    .as_ref()
-                    .map_or(String::new(), |d| format!(", TMC2209 {} A", d.run_current)),
+                st.driver.as_ref().map_or(String::new(), |d| format!(
+                    ", {} {} A",
+                    d.kind.chip(),
+                    d.run_current
+                )),
             );
         }
         for a in &self.axes {

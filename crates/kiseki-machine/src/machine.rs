@@ -1733,8 +1733,10 @@ impl Machine {
             };
             set.map_err(|e| MachineError::DriverSetup {
                 stepper: s.name.clone(),
-                // The socket hints (jumpers, module kinds) are for modules.
+                // The socket hints (jumpers, module kinds) are for
+                // TMC2209 modules; they would mislead for a TMC5160.
                 source: match &d.socket {
+                    _ if d.kind != kiseki_config::ModuleKind::Tmc2209 => e,
                     Some(sock) if s.module.is_some() => socket_hint(sock, d.address, e),
                     Some(sock) => line_hint(sock, d.address, e),
                     None => e,
