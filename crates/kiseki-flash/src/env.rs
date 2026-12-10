@@ -9,7 +9,7 @@
 use kiseki_host::Client;
 use kiseki_link::serial::SerialLink;
 use kiseki_proto::identity::Identity;
-use kiseki_proto::{Describe, GetPosition, MAX_WIRE_HEATERS, Position, SCHEMA_HASH};
+use kiseki_proto::{Describe, GetPosition, Position, SCHEMA_HASH};
 use kiseki_time::Clock;
 use std::ffi::OsString;
 use std::io::{BufRead, IsTerminal, Read, Write};
@@ -107,8 +107,6 @@ pub struct BoardState {
     pub enabled: Vec<u8>,
     /// Motors with a stream running or queued.
     pub moving: Vec<u8>,
-    /// Heaters armed or with a duty above 0: (heater, duty 0..=65535).
-    pub heaters_on: Vec<(u8, u16)>,
     /// `kiseki/describe`'s hash of the chip's unique id (`None`: the chip
     /// has none).
     pub uid_hash: Option<u64>,
@@ -117,14 +115,13 @@ pub struct BoardState {
 /// Every request the flash step sends to a board before the flash
 /// (`Session::identify` and `read_state`). Each is a read: none restarts
 /// the board's host-loss timer, so retrying a refused flash can never keep
-/// a dead host's drivers or heaters on (ksk-nku4 review finding 2; the
+/// a dead host's drivers on (ksk-nku4 review finding 2; the
 /// table is `kiseki_proto::ENDPOINTS`, checked below at compile time and
 /// against the wire in `tests/dead_host.rs`).
 pub const PRE_FLASH_REQUESTS: &[kiseki_proto::WireKey] = &[
     <kiseki_proto::Identify as kiseki_proto::EndpointId>::REQ_ID,
     <Describe as kiseki_proto::EndpointId>::REQ_ID,
     <Position as kiseki_proto::EndpointId>::REQ_ID,
-    <kiseki_proto::ThermalInfoEp as kiseki_proto::EndpointId>::REQ_ID,
 ];
 
 const _: () = {
@@ -147,7 +144,7 @@ const _: () = {
 pub trait Session {
     /// The stable Identify (any schema).
     fn identify(&mut self) -> Result<Identity, String>;
-    /// Every motor's enable/stream state and the heaters' state. Only
+    /// Every motor's enable/stream state. Only
     /// called when Identify gave this host's schema.
     fn read_state(&mut self) -> Result<BoardState, String>;
     /// `kiseki/bootloader/enter` (only on this host's schema): the kind of
@@ -913,7 +910,7 @@ where
 }
 
 /// The state reads over any link (requests that exist in this schema:
-/// Describe, Position per motor, ThermalInfo, and the next thermal report).
+/// Describe and Position per motor; heaters are not read, see `docs/firmware-flash-proposal.md`).
 pub fn read_state<L: kiseki_link::BlockingLink>(c: &mut Client<L>) -> Result<BoardState, String>
 where
     L::Error: std::fmt::Debug,
@@ -946,42 +943,7 @@ where
             Err(e) => return Err(format!("motor {motor}: {e:?}")),
         }
     }
-    let ti = c.thermal_info().map_err(|e| e.to_string())?;
-    if ti.heaters == 0 || ti.configured == 0 {
-        // A heater is armed only once configured.
-        return Ok(st);
-    }
-    // Reports come at `report_ticks` while the last host's session has not
-    // timed out (these reads do not count as host traffic, so they do not
-    // make it so); wait for two periods, at most 2 s. No report: the state
-    // is unknown (after a host-loss timeout the heaters are off, but this
-    // cannot tell that from a lost report).
-    let period = Duration::from_nanos(
-        u64::from(ti.report_ticks) * 1_000_000_000 / u64::from(info.caps.tick_rate_hz.max(1)),
-    );
-    // Only a report sent after this point counts: drop any taken in by
-    // earlier requests on this client.
-    c.pump(Duration::ZERO).map_err(|e| e.to_string())?;
-    let _ = c.take_thermal();
-    let clock = c.clock().clone();
-    let end = clock.now() + (period * 2 + Duration::from_millis(100)).min(Duration::from_secs(2));
-    loop {
-        let left = end.saturating_duration_since(clock.now());
-        if left.is_zero() {
-            return Err("no thermal report arrived: the heaters' state is unknown".into());
-        }
-        c.pump(left.min(Duration::from_millis(50)))
-            .map_err(|e| e.to_string())?;
-        if let Some(r) = c.take_thermal().pop() {
-            for h in 0..usize::from(ti.heaters).min(MAX_WIRE_HEATERS) {
-                let armed = r.armed & (1u8.checked_shl(h as u32).unwrap_or(0)) != 0;
-                if armed || r.duty[h] > 0 {
-                    st.heaters_on.push((h as u8, r.duty[h]));
-                }
-            }
-            return Ok(st);
-        }
-    }
+    Ok(st)
 }
 
 #[cfg(test)]

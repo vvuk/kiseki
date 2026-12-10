@@ -403,7 +403,11 @@ history at revision `d90c92ab`.
     touched and again at the come-back;
   - `uid_hash` is fasthash64 of the chip id, whose low 6 bytes are the
     chip's Katapult CAN UUID; Katapult's bus-wide clear is never sent;
-  - USB access is through `nusb` (no C libusb).
+  - USB access is through `nusb` (no C libusb);
+  - the flash tool does not check heaters (user, 2026-12-10, K-515): entering
+    a bootloader cuts them in firmware before the reset (`enter_bootloader`);
+    probe-rs is a debug path that halts the MCU and leaves heaters armed and
+    configured as they are.
 
 ## Probing
 

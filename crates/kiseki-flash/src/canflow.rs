@@ -171,10 +171,10 @@ pub(crate) fn describe(p: &FlashPlan) -> String {
                     .unwrap_or_default()
             ));
             line("  check         Identify (schema must match this host's), then reads only (none restarts the board's host-loss timer):".into());
-            line("                every motor's enable and stream state, the heaters, the chip id's hash (kiseki/describe uid_hash)".into());
+            line("                every motor's enable and stream state, the chip id's hash (kiseki/describe uid_hash)".into());
             line("                moving: refused".into());
             line(format!(
-                "                driver enabled or heater on: {}",
+                "                driver enabled: {}",
                 if p.request.force_release {
                     "proceed after the warning (--force-release)"
                 } else {

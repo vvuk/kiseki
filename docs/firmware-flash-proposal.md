@@ -211,10 +211,10 @@ The device answers Identify (works across schema versions). Then:
 
 | board state | how known | default | with `--force-release` |
 |---|---|---|---|
-| schema matches, every driver disabled, no stream, every heater unarmed with duty 0 | `GetPosition.enabled` per motor, `ThermalReport.duty`/`armed` | proceed | proceed |
+| schema matches, every driver disabled, no stream | `GetPosition.enabled` per motor | proceed | proceed |
 | a stream running or queued | `GetPosition`; the firmware also refuses (`MotorsMoving`) | refuse | refuse (no flag overrides moving) |
 | a driver enabled (holding) | `GetPosition.enabled` | refuse: `motor M (Z) is enabled and holding; resetting releases it` | proceed after the warning below |
-| a heater armed or on | `ThermalReport` | refuse: `heater H is on (duty x %)` | proceed (the firmware's bootloader entry cuts heaters first) |
+| a heater armed or on | not read (as built, K-515, user decision 2026-12-10) | proceed: bootloader entry cuts heaters in firmware first; probe-rs is a debug path that halts the MCU and leaves them as they are | proceed, same |
 | schema differs (old image: Identify only, ksk-qung) | Identify's schema hash | state unknown: interactive prompt with the warning (`y` to continue); non-interactive needs `--accept-unknown-state` (PROPOSED, section 11) and, since the identity is then not checked, `--probe ... --yes` | proceed (a driver enabled still needs `--force-release`; unknown state still needs `--accept-unknown-state` non-interactively) |
 | a print in progress | only a daemon knows; with the lock (4.2) a daemon-owned board never reaches this row | refuse via 4.2 | refuse via 4.2 |
 
@@ -231,6 +231,10 @@ WARNING: flashing resets device D. Its stepper drivers release at the
 reset: an unbraked Z axis (motor M) DROPS. Support the gantry/bed now.
 Heaters on D are cut.
 ```
+
+(Bootloader-entry methods only; superseded by K-515 for the checks: the
+tool reads no heater state, and a probe-rs flash leaves heaters as they
+are.)
 
 Bootloader entry itself is the existing endpoint (releases drivers,
 heaters safe, then resets; `kiseki-fw-core` `enter_bootloader`). On a
@@ -300,7 +304,7 @@ tool).
 | test | where | CI |
 |---|---|---|
 | Katapult frames and CRC against the doc's example frames; a simulated Katapult (in-memory flash, block size, NACK/busy injection, cut-off mid-transfer) | `kiseki-flash` unit + a sim endpoint on `vlink` | yes |
-| whole flow on the simulator: `BootloaderKind::Simulated` device enters, a sim Katapult appears on the same link "path", flash, the sim device comes back with the new build hash; refusals (enabled driver, heater, moving, lock held, ambiguous candidates, wrong MCU, wrong offset, wrong hash after) | `kiseki-flash/tests`, virtual time | yes |
+| whole flow on the simulator: `BootloaderKind::Simulated` device enters, a sim Katapult appears on the same link "path", flash, the sim device comes back with the new build hash; refusals (enabled driver, moving, lock held, ambiguous candidates, wrong MCU, wrong offset, wrong hash after) | `kiseki-flash/tests`, virtual time | yes |
 | USB matching on a fake sysfs tree (`testdata/sysfs-*`: before/after snapshots, two boards, a stray bootloader) | unit | yes |
 | PICOBOOT command encoding; a sim ROM (erase/write/read/reboot) | unit | yes |
 | real Katapult USB, CAN; real PICOBOOT; probe-rs | bench only | no |
@@ -345,7 +349,7 @@ tool).
    (b) shell out to the user's `flashtool.py`. Recommend (a): no Python or
    Katapult checkout needed, verify and board matching integrated,
    testable on the simulator.
-2. **Default when the board is energised** (driver enabled or heater on).
+2. **Default when the board is energised** (driver enabled).
    (a) refuse, `--force-release` to proceed with the Z warning; (b) prompt
    interactively; (c) proceed with a warning. Recommend (a), with the
    prompt only for the unknown-state case (old schema): the reset drops an
@@ -389,9 +393,7 @@ As built, in order: identity locks (`Claim::UsbId` of `id` and
 `--port` (or a `path=` in the config); open (the serial node's lock while
 open), Identify (`identify_stable`, any schema), the device id must be
 `id` or `previous-id`; on this host's schema the state reads (Describe with the
-chip UID's hash, `Position` per available motor, `ThermalInfo`, then the
-next `ThermalReport` when a heater is configured: at most two report
-periods, 2 s; none arriving makes the state unknown); the port is closed;
+chip UID's hash, `Position` per available motor; heaters are not read); the port is closed;
 the refusals; `probe-rs list`; the one probe chosen, named in full
 (`VID:PID:SERIAL`) with `--non-interactive` on every later call; the
 identity check (`probe-rs read ... b32 <UID address> 3`, compared with the
@@ -407,13 +409,13 @@ Differences from sections 2 to 5:
 | item | as built | status |
 |---|---|---|
 | `download` | with `--verify` (probe-rs 0.31 reads the sections back) | impl |
-| heater on, probe-rs | refused also with `--force-release` when the state was read (armed, or a duty above 0): the probe halts the MCU with its outputs frozen, so section 4.3's "the bootloader entry cuts heaters first" does not hold for this method | PROPOSED |
+| heater on, probe-rs | not checked (K-515, user decision 2026-12-10): probe-rs is a debug path; the halted MCU leaves heaters armed and configured as they are | impl |
 | no bootloader entry | the probe needs none; the state check is the only step before the probe halts the chip | impl |
 | board not answering | refused unless `--dead-board` (new flag); with it the state and the identity are unknown (see the two rows below) and success is the new id answering with the hash | PROPOSED |
-| probe bound to the board checked (review finding 1) | the chip's 96-bit UID is read through the chosen probe (`probe-rs read`, G0B1 at 0x1FFF 7590, RM0444 Rev 6 section 41.1 p. 1368; H723 at 0x1FF1 E800, RM0468 Rev 3 section 66.1 p. 3315; `ChipFamily::uid_address`) and its hash compared with `uid_hash`, a new read-only field of `kiseki/describe` (wire change: `SCHEMA_HASH` changes, `PROTOCOL_VERSION` not; Describe stays `Never` in the liveness table); a mismatch refuses before any write naming both. The read runs only after the state check passed (not moving, no heater on): probe-rs 0.31's help does not say whether `read` halts the core, so it is treated as a possible halt of milliseconds (outputs frozen, nothing reset; the G0 freezes its watchdog in debug halt). The chip name itself is not compared (probe-rs is told `--chip <mcu>`); a probe on another chip gives another UID (or a failed read) | PROPOSED |
+| probe bound to the board checked (review finding 1) | the chip's 96-bit UID is read through the chosen probe (`probe-rs read`, G0B1 at 0x1FFF 7590, RM0444 Rev 6 section 41.1 p. 1368; H723 at 0x1FF1 E800, RM0468 Rev 3 section 66.1 p. 3315; `ChipFamily::uid_address`) and its hash compared with `uid_hash`, a new read-only field of `kiseki/describe` (wire change: `SCHEMA_HASH` changes, `PROTOCOL_VERSION` not; Describe stays `Never` in the liveness table); a mismatch refuses before any write naming both. The read runs only after the state check passed (not moving): probe-rs 0.31's help does not say whether `read` halts the core, so it is treated as a possible halt of milliseconds (outputs frozen, nothing reset; the G0 freezes its watchdog in debug halt). The chip name itself is not compared (probe-rs is told `--chip <mcu>`); a probe on another chip gives another UID (or a failed read) | PROPOSED |
 | identity not checked | a board on another schema or not answering (`--dead-board`), a chip without a memory-mapped UID (RP2040) or a failed UID read: the notice says IDENTITY NOT CHECKED and that the probe writes whatever board it is wired to; a confirmation naming probe and chip is required, under the shared rule (`confirm.rs`, user decision 2026-12-02): `--probe` with `--yes` answers it without a question, on a terminal or not; a terminal without `--yes` is asked; no terminal without `--yes` is refused | DECIDED (user, 2026-12-02) |
-| state unknown (review finding 3) | asked on a terminal; without one refused before the probe is touched, unless `--accept-unknown-state` (new flag); `--force-release` and `--yes` never accept it. The warning says a heater MAY be on and would stay on, frozen, during the write. The heater refusal applies only to a state that was read | PROPOSED |
-| a dead host's board | every pre-flash request is a read (`PRE_FLASH_REQUESTS`, checked at compile time against the liveness table and on the wire in `tests/dead_host.rs`), so retrying a refused flash never restarts the host-loss timer; residual: after the timeout the board sends no thermal report, so a board with a configured heater reads as "state unknown" until a host session or a power cycle (then `--accept-unknown-state` or the terminal question) | impl / PROPOSED (residual) |
+| state unknown (review finding 3) | asked on a terminal; without one refused before the probe is touched, unless `--accept-unknown-state` (new flag); `--force-release` and `--yes` never accept it. The warning names the drivers (an unbraked Z drops); heaters are not part of it | PROPOSED |
+| a dead host's board | every pre-flash request is a read (`PRE_FLASH_REQUESTS`, checked at compile time against the liveness table and on the wire in `tests/dead_host.rs`), so retrying a refused flash never restarts the host-loss timer; since K-515 the flash tool reads no heater state, so a board whose host timed out (heaters off, no thermal reports) reads a known state and flashes without `--accept-unknown-state` (`tests/dead_host.rs`) | impl |
 | probe pinned (review finding 4) | `list` cannot take `--probe` (probe-rs 0.31); every later call takes the chosen entry's full selector and `--non-interactive`; a `list` line without a readable VID:PID refuses | impl |
 | a tool timed out | killed with its whole process group (`process_group(0)`, `killpg` SIGKILL), then reaped | impl |
 | interrupted (Ctrl-C, SIGTERM, SIGHUP; delta review finding 1) | the tool runs probe-rs in its own process group, so a terminal's Ctrl-C reaches only the tool; while a probe-rs call runs the tool handles SIGINT, SIGTERM and SIGHUP (`signal-hook`, the daemon's mechanism; `env.rs` `interrupt`). During `download` the first signal is HELD: the write is let finish (a cut-off write leaves a partial image that may not start; a whole one is the better state, and the write takes seconds, bounded by the download timeout), the lock stays held, and the run then stops BEFORE the reset, exit 1, "flash interrupted ... NOT reset ... run the flash again". A second signal, or one during any other probe-rs call, stops the call at once: SIGTERM to its process group, SIGKILL after 2 s, reaped, locks held until then, exit 1 naming the interruption and that the state is unknown (possibly a partial image; this method never writes the bootloader region). With no probe-rs running a signal ends the tool at once (exit 128 + signal, as the default; nothing is being written). `cargo build-fw` is `cargo run`, which execs the tool on Unix: there is no cargo parent left to die (checked: the tool's parent is cargo's own parent) | PROPOSED |
@@ -457,7 +459,7 @@ The flow, in order: the image is read and checked (starts at the
 application start, fits the flash) before anything else; identity locks;
 `--port` naming a node with Katapult's USB id goes to case 3 below;
 otherwise slice 1's finding, Identify, state reads and refusals unchanged
-(a heater on is refused unless `--force-release`, see the table); the
+(heaters are not checked, see the table); the
 board's USB port path must be known, else refused before the reset; the
 confirmation (slice 1's rule); from here signals are held; the bootloader
 request (`kiseki/bootloader/enter`; an image on another schema: the
@@ -484,7 +486,7 @@ same CONNECT ... COMPLETE and the come-back check on that node's USB path.
 | method | `katapult` + USB is the default for a Katapult board (the SKR needs no `--flash-method`); CAN still refused (slice 4); `--dead-board`, `--probe` refused with it | PROPOSED |
 | matching | USB port path + USB id `1d50:6177` (Katapult's default; a Katapult built with other ids is not recognised); path unknown: refused before the reset; several on the path: refused (exit 3) | PROPOSED |
 | CONNECT checks | application start, block size (multiple of 4, at most 112: REQUEST_BLOCK's reply, echo + address + block, must fit one frame), MCU string containing the chip name to its line; the format of the MCU string is not in the recorded facts | PROPOSED |
-| heater on | refused unless `--force-release` (the entry cuts heaters first) | PROPOSED |
+| heater on | not checked: the entry cuts heaters first in firmware (`enter_bootloader`, fw-core test `bootloader_entry_turns_heaters_off`) | impl |
 | lost replies | a link error or timeout on the bootloader request, and a missing COMPLETE acknowledgement, are not failures by themselves: the later checks decide (a real board resets right after replying) | PROPOSED |
 | read-back check before writing | after CONNECT's checks and before the first SEND_BLOCK, REQUEST_BLOCK of the first block and of the last block the image will occupy, every assumed reply property checked (echo, address, exactly one block); anything unexpected: COMPLETE, nothing written, the assumption named; the first block is described (vector table, erased, or neither: a diagnostic for question 4) | PROPOSED |
 | retry | resend on NACK, busy (50 ms pause), timeout (a 128-byte filler without `0x01` before the resend); the waits after timeouts grow 0.5 s, 1 s, then 2 s; at most 8 sends per command; a missing reply or a blocked send ends the command only when nothing acceptable came back for 10 s since its first send (`Retry::stall_bound`: Katapult erases a page or sector inside SEND_BLOCK and serves nothing meanwhile, up to 4 s for an H723 128 KiB sector; ksk-n7vv, `docs/katapult-interface.md` "Flash erase and resends"), "no reply from Katapult to SEND_BLOCK for 10.0 s"; NACK, busy and error replies that use up the 8 sends end it at once; acknowledgements matched by command echo and block address (an address sent earlier: a late reply, skipped; one never sent: the layout is wrong, failure at once); one error reply is waited past and answered by one resend, a second after that refuses | PROPOSED |
@@ -603,7 +605,7 @@ sectors (`picoboot/mod.rs`); the sysfs scan and the shipped udev rule
 write (`usb.rs`); the whole flow on a fake Eddy USB that re-enumerates as
 the simulated ROM on the same fake port path and comes back as whatever the
 flash then holds (`tests_rp2040.rs`: success, wrong port, two on the path,
-path unknown, moving/heater/other schema, another bootloader, permission
+path unknown, moving/other schema, another bootloader, permission
 guidance, interrupt then a re-run by `--usb-path`, faults, a wrong image
 coming back, a blank board in BOOTSEL, `--uf2-dir` verified, wrong drive,
 wrong port, unverified with and without a terminal); fix round: the
@@ -661,8 +663,8 @@ on the interface (reset of node ids, refused while a device's host is
 alive, as at a host start), the device under `id`, then `previous-id`;
 its identity (another schema: refused, see below); the state reads over
 its node link (`Never`-class: Describe with `uid_hash`, Position per
-motor, ThermalInfo and a report); `uid_hash` 0: refused; slice 1's
-refusals (moving always; a driver enabled or a heater on unless
+motor); `uid_hash` 0: refused; slice 1's
+refusals (moving always; a driver enabled unless
 `--force-release`); a query: a Katapult node already answering with this
 board's UUID refuses (two chips, one UUID), other waiting nodes are named
 and ignored; the notice and confirmation; signals held; the bootloader

@@ -449,27 +449,6 @@ fn energised_and_moving_boards() {
     .unwrap();
     assert!(f.logged("say WARNING: flashing resets mcu"));
 
-    // a heater on: refused, --force-release proceeds (the entry cuts it)
-    let heat = Ok(BoardState {
-        heaters_on: vec![(0, 30000)],
-        ..Default::default()
-    });
-    let mut f = KFake::new();
-    f.state = heat.clone();
-    let e = run(&mut f).unwrap_err();
-    assert!(e.message.contains("heater 0 is on"), "{e}");
-    assert!(!f.logged("enter"));
-    let mut f = KFake::new();
-    f.state = heat;
-    run_with(
-        &mut f,
-        Request {
-            force_release: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-
     // moving: refused whatever the flags
     let mut f = KFake::new();
     f.state = Ok(BoardState {

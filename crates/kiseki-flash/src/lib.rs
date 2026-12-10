@@ -536,8 +536,10 @@ impl FlashPlan {
                 }
             ));
             line("  check         Identify; on a matching schema (reads only, none restarts the board's host-loss timer):".into());
-            line("                every motor's enable and stream state, the heaters' duty/armed state, the chip UID's hash".into());
-            line("                moving: refused; a heater on: refused (the probe halts the MCU with its outputs frozen)".into());
+            line(
+                "                every motor's enable and stream state, the chip UID's hash".into(),
+            );
+            line("                moving: refused (heaters are not checked: the probe halts the MCU and leaves them as they are)".into());
             line(format!(
                 "                driver enabled: {}",
                 if self.request.force_release {
@@ -667,14 +669,14 @@ impl FlashPlan {
                 format!("device id {}", locks.join(" and "))
             }
         ));
-        line("  check         Identify; on a matching schema (reads only): motors' enable and stream state, heaters".into());
+        line("  check         Identify; on a matching schema (reads only): motors' enable and stream state".into());
         line("                moving: refused".into());
         let fr = if self.request.force_release {
             "proceed after the warning (--force-release)"
         } else {
             "refused (--force-release proceeds after the warning)"
         };
-        line(format!("                driver enabled or heater on: {fr}"));
+        line(format!("                driver enabled: {fr}"));
         line(format!(
             "                state unknown: {}",
             if self.request.accept_unknown_state {

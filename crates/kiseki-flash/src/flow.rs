@@ -349,38 +349,6 @@ pub(crate) fn check_known(
                     motors(&st.moving)
                 )));
             }
-            if !st.heaters_on.is_empty() && (!enters_bootloader(p.method) || !req.force_release) {
-                let hs: Vec<String> = st
-                    .heaters_on
-                    .iter()
-                    .map(|(h, d)| {
-                        if *d == 0 {
-                            format!("heater {h} is armed (a target is set; duty 0 % right now)")
-                        } else {
-                            format!(
-                                "heater {h} is on (duty {:.0} %)",
-                                f64::from(*d) * 100.0 / 65535.0
-                            )
-                        }
-                    })
-                    .collect();
-                let why = if enters_bootloader(p.method) {
-                    "The bootloader entry cuts it (heaters off before the reset); run again with --force-release to accept that, or"
-                } else {
-                    "The probe halts the MCU with its outputs frozen, so a heater would stay on while the image is written."
-                };
-                return Err(Failure::refused(format!(
-                    "{name}: {}. {why} \
-                     Turn it off from the host that set it (M104 S0 / M140 S0, or stop that host: the heater's own deadline then cuts it \
-                     within seconds) and run this again; this tool only reads the board, so retrying never keeps a heater on. Nothing was touched",
-                    hs.join(", ")
-                )));
-            }
-            if !st.heaters_on.is_empty() {
-                env.say(&format!(
-                    "{name}: a heater is on; --force-release: the bootloader entry cuts it before the reset"
-                ));
-            }
             if !st.enabled.is_empty() {
                 let what = format!(
                     "motor {} is enabled and holding; resetting releases it",
@@ -401,13 +369,7 @@ pub(crate) fn check_known(
             unknown_state = true;
             env.say(&format!("{name}: state unknown: {why}"));
             env.say(&format!(
-                "WARNING: flashing resets {name}. Its stepper drivers release at the reset: an unbraked Z axis DROPS; support it now. \
-                 Whether a heater is on is NOT known: {}",
-                if enters_bootloader(p.method) {
-                    "if one is, the bootloader entry (or the reset) cuts it."
-                } else {
-                    "if one is, it stays on, frozen, while the probe writes (the MCU is halted) and is cut at the reset."
-                }
+                "WARNING: flashing resets {name}. Its stepper drivers release at the reset: an unbraked Z axis DROPS; support it now."
             ));
             if req.accept_unknown_state {
                 env.say("--accept-unknown-state: continuing with the state unknown");
@@ -429,7 +391,7 @@ pub(crate) fn check_known(
                 )));
             } else {
                 confirm.push(format!(
-                    "the state of {name} is unknown ({why}): a heater may be on, drivers release (answered only here or by --accept-unknown-state)"
+                    "the state of {name} is unknown ({why}): drivers release (answered only here or by --accept-unknown-state)"
                 ));
             }
         }

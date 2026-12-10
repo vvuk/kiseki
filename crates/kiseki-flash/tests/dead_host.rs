@@ -254,7 +254,7 @@ fn flash_retried_every_two_seconds_does_not_keep_a_dead_hosts_board_on() {
     let mut refusals: Vec<(Duration, String)> = Vec::new();
     let mut next = clk.now();
     while clk.elapsed(last) < Duration::from_secs(60) {
-        if clk.now() >= next {
+        if clk.now() >= next && released.is_none() {
             let e = flash(&p, &mut env).unwrap_err();
             assert_eq!(e.kind, ExitKind::Refused, "{e}");
             refusals.push((clk.elapsed(last), e.message));
@@ -281,36 +281,36 @@ fn flash_retried_every_two_seconds_does_not_keep_a_dead_hosts_board_on() {
     }
     // The bound: the default timeout from the dead host's last message.
     // Samples are taken between attempts, so the release is seen at most
-    // one attempt (a thermal-report wait, under 1 s) late.
+    // one attempt late.
     let t = Duration::from_millis(u64::from(HOST_TIMEOUT_DEFAULT_MS));
     assert!(released >= t - Duration::from_millis(20), "{released:?}");
     assert!(released <= t + Duration::from_secs(1), "{released:?}");
     assert!(heater_off <= Duration::from_millis(2_600), "{heater_off:?}");
-    // What the user saw: the heater (on, then armed with duty 0 after its
-    // deadline) until the host-loss timeout; after it the board sends no
-    // thermal report (no host), so the state is unknown and the run is
-    // refused without a terminal. Never a probe call.
-    assert!(
-        refusals[0].1.contains("heater 0 is on (duty 100 %)"),
-        "{:?}",
-        refusals[0]
-    );
-    assert!(
-        refusals[0].1.contains("retrying never keeps a heater on"),
-        "{:?}",
-        refusals[0]
-    );
+    // What the user saw: the enabled drivers until the host-loss timeout,
+    // never the heater (the flash tool does not read it). Never a probe
+    // call.
+    assert!(!refusals.is_empty());
     for (at, m) in &refusals {
-        if *at < t {
-            assert!(m.contains("heater 0 is"), "{at:?}: {m}");
-        } else if *at > released + Duration::from_secs(1) {
-            assert!(
-                m.contains("state is unknown") && m.contains("no thermal report"),
-                "{at:?}: {m}"
-            );
-        }
+        assert!(m.contains("enabled and holding"), "{at:?}: {m}");
+        assert!(!m.to_lowercase().contains("heater"), "{at:?}: {m}");
     }
-    assert!(env.ran.is_empty(), "{:?}", env.ran);
+    // After the timeout the board is idle with its heater still configured
+    // but silent: the state is known (no thermal report is waited for), so
+    // the run is not refused for an unknown state. It goes on to the
+    // probe, which finds none here.
+    let e = flash(&p, &mut env).unwrap_err();
+    assert!(e.message.contains("no debug probe found"), "{e}");
+    assert!(
+        !e.message.contains("state is unknown") && !e.message.to_lowercase().contains("heater"),
+        "{e}"
+    );
+    let state = read_state(&mut client.borrow_mut()).unwrap();
+    assert!(
+        state.enabled.is_empty() && state.moving.is_empty(),
+        "{state:?}"
+    );
+    // Only the read-only probe listing ran, never a write.
+    assert_eq!(env.ran, ["probe-rs list"], "{:?}", env.ran);
     // Every request sent is one of the pre-flash reads, and each of them
     // is a read in the liveness table.
     let sent = sent.lock().unwrap();

@@ -35,8 +35,11 @@ Every method follows the same steps:
 2. **Find the board** by its `id=`, then by its `previous-id`, or on the
    port given with `--port`.
 3. **Check its state.** A board that is moving is refused. A board with an
-   enabled driver or a heater on is refused unless you pass
-   `--force-release`.
+   enabled driver is refused unless you pass
+   `--force-release`. Heaters are not checked: the bootloader entry
+   switches them off in the firmware; flashing through a probe halts the
+   chip and leaves them as they are: a heater that is on stays on,
+   unregulated, while the probe writes, so turn it off first.
 4. **Reset into the bootloader**, write the image and read it back.
 5. **Check the result.** The flash succeeds only when the board comes back
    under its id and reports the build hash of the image just written.

@@ -615,8 +615,11 @@ pub(crate) fn describe(p: &FlashPlan) -> String {
             ) => {}
         }
         if p.request.usb_path.is_none() {
-            line("  check         Identify; on a matching schema (reads only): motors' enable and stream state, heaters".into());
-            line("                moving: refused; driver enabled or heater on: refused unless --force-release".into());
+            line("  check         Identify; on a matching schema (reads only): motors' enable and stream state".into());
+            line(
+                "                moving: refused; driver enabled: refused unless --force-release"
+                    .into(),
+            );
             line("                another schema: refused (no other way into the ROM from the host: BOOT at plug-in, --usb-path)".into());
             line(
                 "                the board's USB port path (sysfs) must be known, else refused"

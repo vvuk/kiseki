@@ -561,27 +561,6 @@ fn moving_is_refused_even_forced() {
 }
 
 #[test]
-fn heater_on_is_refused() {
-    let mut f = Fake::new("ht-10");
-    f.now.get_mut("/dev/ttyACM0").unwrap().1.state = Ok(BoardState {
-        uid_hash: Some(kiseki_proto::identity::uid_hash(&UID)),
-        heaters_on: vec![(0, 32768)],
-        ..Default::default()
-    });
-    let e = run(
-        target("ht-10"),
-        Request {
-            force_release: true,
-            ..probe_req()
-        },
-        &mut f,
-    )
-    .unwrap_err();
-    assert!(e.message.contains("heater 0 is on (duty 50 %)"), "{e}");
-    refused_untouched(&f, &e);
-}
-
-#[test]
 fn enabled_driver_refused_then_forced_with_the_warning() {
     let mut f = Fake::new("en-11");
     f.now.get_mut("/dev/ttyACM0").unwrap().1.state = Ok(BoardState {
@@ -696,11 +675,7 @@ fn unknown_state_non_interactive_refuses_interactive_asks() {
         &mut f,
     )
     .unwrap();
-    assert!(
-        f.log()
-            .iter()
-            .any(|l| l.contains("Whether a heater is on is NOT known"))
-    );
+    assert!(!f.log().iter().any(|l| l.to_lowercase().contains("heater")));
 }
 
 #[test]

@@ -550,24 +550,6 @@ fn energised_moving_and_other_schema_boards() {
     assert!(!f.logged("enter"));
 
     let mut f = RFake::new();
-    f.state = Ok(BoardState {
-        heaters_on: vec![(0, 1000)],
-        ..BoardState::default()
-    });
-    let e = run(&mut f).unwrap_err();
-    assert_eq!(e.kind, ExitKind::Refused);
-    assert!(e.message.contains("heater 0 is on"), "{e}");
-    assert!(!f.logged("enter"));
-    let ok = run_with(
-        &mut f,
-        Request {
-            force_release: true,
-            ..Request::default()
-        },
-    );
-    assert!(ok.is_ok(), "{ok:?}");
-
-    let mut f = RFake::new();
     f.schema = 0x42;
     let e = run_with(
         &mut f,

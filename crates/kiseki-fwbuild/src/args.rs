@@ -180,9 +180,11 @@ common:
 flash (docs/user/05-flashing.md; probe-rs, katapult over USB and CAN, rp2040-rom):
   --flash             build (or take --elf), then write the image to the device and check
                       that it comes back under its id with the image's build hash. Refused
-                      while a daemon owns the device, while it moves, while a heater is on,
-                      while a driver is enabled (without --force-release) and while its
-                      state is unknown (without a confirmation or --accept-unknown-state).
+                      while a daemon owns the device, while it moves, while a driver
+                      is enabled (without --force-release) and while its state is unknown
+                      (without a confirmation or --accept-unknown-state). Heaters are not
+                      checked: entering a bootloader cuts them in the firmware, probe-rs
+                      leaves them as they are (turn a heater off first).
                       Before writing it reads the chip UID through the probe and compares
                       it with the UID the board reported; a mismatch refuses
   --flash-method M    probe-rs | katapult | rp2040-rom (default: from the board's bootloader
@@ -203,8 +205,8 @@ flash (docs/user/05-flashing.md; probe-rs, katapult over USB and CAN, rp2040-rom
                       call of the run names the probe chosen, in full)
   --force-release     reset even though a driver is enabled (drivers release: an
                       unbraked Z drops; support it first). Does not cover an unknown state
-  --accept-unknown-state flash although the board's state could not be read (a heater
-                      may be on and stays on while the probe writes; drivers release)
+  --accept-unknown-state flash although the board's state could not be read (drivers
+                      release; an unbraked Z drops)
   --yes               answer the confirmation asked before the reset; when the board's
                       identity is not checked, only together with the flag that named
                       the target (--probe, --port, --usb-path, --uf2-dir, --katapult-uuid)
