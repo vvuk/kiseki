@@ -52,7 +52,7 @@ every motor and input exists, and that each driver answers.
 | `configs/printers/ender3-skr-mini-test-fixture.kdl` | An example for the simulator, not a real printer: Ender 3 style, SKR Mini E3 V3.0, an eddy probe wired to the SKR. |
 | `configs/printers/ender3-skr-mini-eddy.kdl` | A real Ender 3: SKR Mini E3 V3.0 plus a BTT Eddy USB as a second device that homes Z. |
 | `configs/printers/trident-manta-ebb36.kdl` | A real Voron Trident: Manta M8P V2.0 on USB, three Z motors, an EBB36 toolhead on CAN with the Z probe, sensorless X and Y. |
-| `configs/printers/sovol-zero.kdl` | A real Sovol Zero: its H750 main board on USB as the host's CAN interface, the F103 toolhead on CAN with the hotend, the X endstop and the LIS2DW12. Not a printing config yet: no Z homing (the eddy probe is not built for the F103) and no extruder. |
+| `configs/printers/sovol-zero.kdl` | A real Sovol Zero: its H750 main board on USB as the host's CAN interface, the F103 toolhead on CAN with the hotend, the X endstop, the LIS2DW12 and the LDC1612 eddy probe (Z homes on it). Not a printing config yet: no extruder, and the eddy probe is not calibrated or run on hardware. |
 | `configs/sim/trident-manta-extras.kdl` | The Trident plus simulator-only fans, sensors and a case light. |
 | `configs/sim/trident-eddy.kdl` | The Trident with an eddy probe on the EBB36's I2C header as the Z endstop instead of its switch probe: Z tilt with the eddy probe on the simulator (a test fixture, not a hardware config). |
 | `configs/sim/corexy-4z-ebb36.kdl` | Simulator only: CoreXY, four Z motors, EBB36 toolhead. |

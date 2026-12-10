@@ -3402,8 +3402,8 @@ fn ender3_skr_mini_eddy_loads_and_a_placeholder_still_stops_the_loader() {
 /// The Sovol Zero (`sovol-zero.kdl`, K-601) loads as committed with the
 /// owner's stock facts and the bench's: the main board as the CAN bridge,
 /// the toolhead on it at 1 Mbit/s, the TMC5160 belts and the line TMC2209
-/// on Z, the endstop sides and polarities, no Z homing and no extruder
-/// yet, the hotend's rising three-point sensor at the stock limit (the
+/// on Z, the endstop sides and polarities, Z homing on the toolhead's eddy
+/// probe (K-608) and no extruder yet, the hotend's rising three-point sensor at the stock limit (the
 /// top 55 °C extrapolated) and the bed's lowered limits and widened
 /// min-temp (-10); its warnings are the hotend's resolution and extrapolation.
 #[test]
@@ -3459,7 +3459,23 @@ fn sovol_zero_loads_with_the_stock_and_bench_facts() {
     let h = y.homing.as_ref().unwrap();
     assert_eq!((h.direction, h.position), (Direction::Max, 152.5));
     let z = c.axis(Axis::Z);
-    assert!(z.endstop.is_none() && z.homing.is_none() && z.eddy_probe.is_none());
+    // Z homes to min on the toolhead's eddy probe (K-608), the coil first
+    // at (55.2, 74.25) (the nozzle at 75, 75).
+    assert!(z.endstop.is_none() && z.eddy_probe.as_deref() == Some("probe"));
+    let h = z.homing.as_ref().unwrap();
+    assert_eq!((h.direction, h.xy), (Direction::Min, Some((55.2, 74.25))));
+    let p = c.eddy_probe.as_ref().unwrap();
+    assert_eq!(
+        (p.device, p.address, p.channel, p.clock_hz, p.drive_current),
+        (1, 0x2A, 0, 12e6, 15)
+    );
+    assert_eq!(
+        (p.offset, p.fin_divider, p.fref_divider),
+        ((-19.8, -0.75), 2, 1)
+    );
+    // The calibration position is the Z homing one; the trigger height 2.
+    assert_eq!(p.calibration_xy, h.xy.unwrap());
+    assert_eq!(p.trigger_height, 2.0);
     assert_eq!(z.max, 155.0);
     // Heaters: the hotend at the stock limit 355, the bed below its 125.
     let heater = |n: &str| c.heaters.iter().find(|h| h.name == n).unwrap();

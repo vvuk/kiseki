@@ -19,9 +19,9 @@
 //   * input shaping X "ei" at 94.8 Hz: not carried over (Kiseki has zv,
 //     mzv and zvd), X stays unshaped until measured again;
 //   * pressure advance 0.025 (smooth time 0.025): no extruder yet (K-552);
-//   * eddy probe offset from the nozzle x -19.8 y -0.75 mm, and its tap
-//     settings: no eddy probe on the F103 yet (K-553); give the offset in
-//     the `eddy-probe` node here when it exists.
+//   * eddy probe offset from the nozzle x -19.8 y -0.75 mm: in the included
+//     config's `eddy-probe` (a property of the Zero's toolhead, so this
+//     machine inherits it); its tap settings are not carried over.
 //
 // Run: kiseki-printer --config configs/machines/crankyfrank.kdl
 // Images: cargo build-fw configs/machines/crankyfrank.kdl --device main

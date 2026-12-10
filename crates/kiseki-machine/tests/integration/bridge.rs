@@ -463,9 +463,9 @@ fn the_real_bring_up_opens_the_tty_then_gates_then_opens_the_socket() {
 
 /// The Sovol Zero (configs/printers/sovol-zero.kdl): its H750 main board is
 /// the CAN interface and the F103 toolhead comes up through it; X homes to
-/// min on the toolhead's switch and Y to max on the main board's; Z, which
-/// has no endstop until the eddy probe runs on the F103 (K-553), cannot be
-/// homed; the hotend, whose sensor's resistance rises with temperature,
+/// min on the toolhead's switch and Y to max on the main board's; Z homes
+/// on the toolhead's eddy probe (K-608), the coil first moved to the
+/// config's `xy-position` (nozzle at 75, 75); the hotend, whose sensor's resistance rises with temperature,
 /// heats to a target and holds it.
 #[test]
 fn the_sovol_zero_comes_up_through_its_main_board_homes_x_y_and_heats() {
@@ -501,9 +501,13 @@ fn the_sovol_zero_comes_up_through_its_main_board_homes_x_y_and_heats() {
         (phys[0] - -7.0).abs() < 0.05 && (phys[1] - 149.5).abs() < 0.05,
         "{phys:?}"
     );
-    m.move_to([Some(75.0), Some(75.0), None], 100.0).unwrap();
-    let e = m.home(&[kiseki_config::Axis::Z]).unwrap_err().to_string();
-    assert!(e.contains("no `homing`"), "{e}");
+    m.home(&[kiseki_config::Axis::Z]).unwrap();
+    let p = m.position().toolhead;
+    // The toolhead is the nozzle at (75, 75): the coil (55.2, 74.25) plus
+    // the probe offset; Z at the trigger height 2 mm + retract 2 mm.
+    assert!((p[0].unwrap() - 75.0).abs() < 0.01, "{p:?}");
+    assert!((p[1].unwrap() - 75.0).abs() < 0.01, "{p:?}");
+    assert!((p[2].unwrap() - 4.0).abs() < 0.05, "{p:?}");
     assert_eq!(m.state(), State::Ready);
 
     m.set_temperature("hotend", 200.0).unwrap();

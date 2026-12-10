@@ -6,7 +6,8 @@
 // device; docs/can-bridge-proposal.md "As built: the H750 bridge").
 // Toolhead: Sovol's STM32F103CB board (`sovol-zero-toolhead`) on that CAN
 // bus at 1 Mbit/s: hotend heater and thermistor, part and hotend fans, the
-// X endstop and a LIS2DW12 accelerometer.
+// X endstop, a LIS2DW12 accelerometer and the LDC1612 eddy probe (both
+// sensors in one image, one at a time: K-553).
 //
 // Printer facts (rotation distances, microsteps, currents, thermistor
 // curves, temperature limits, travel, homing sides, fans) come from the
@@ -21,18 +22,20 @@
 //         (and --device toolhead)
 //
 // NOT A PRINTING CONFIG YET:
-//   * Z cannot be homed: the Zero's only Z reference is the eddy probe
-//     (LDC1612) on the toolhead's I2C2. The F103 image reads it since
-//     K-553, but this config has no `eddy-probe` node yet (its reference
-//     clock and the rest are not known: K-608). The Z axis has no endstop
-//     and no homing; no probing, Z tilt or bed mesh.
 //   * The extruder is not driven: its TMC2209 is on a line (PA12) the F103
 //     image does not build yet (K-552), so the toolhead's E motor is left
 //     unused and there is no `e` role and no `extruder`.
+//   * The eddy probe and Z homing on it (K-608) are built on the simulator
+//     only: the LDC1612's reference clock and address are UNVERIFIED
+//     (hardware test 360), and it has no calibration file yet (hardware
+//     test 361). No bed mesh or Z tilt.
 // NOTHING here has printed with Kiseki. BEFORE THE FIRST REAL RUN, VERIFY
 // every value marked UNVERIFIED (directions by a short jog, endstops with
 // `machine "endstops"`, thermistor readings against a reference): hardware
-// test 359 (K-602).
+// test 359 (K-602). In particular the Z direction (`invert-direction`, "+
+// moves the bed DOWN") must be verified by a short jog, hand on the power,
+// BEFORE the first `home z`: Z homing is live and has no `home-max-approach`,
+// so a wrong direction drives the bed up toward the nozzle.
 format-version 1
 
 device "main" board="sovol-zero-main" {
@@ -138,13 +141,76 @@ axis "y" {
     }
 }
 // Z: travel up to 155 (stock); 0.5 mm below Z 0 for a negative adjustment.
-// No endstop and no homing until the config has the toolhead's eddy probe
-// (K-608): Z moves are refused until Z is homed.
+// Homes to min on the eddy probe (stock homes Z the same way, from -5 to
+// 155 at 10 mm/s with a 3 mm retract; here 5 mm/s and 2 mm). The coil goes
+// to `xy-position` first: the stock setup homes Z with the NOZZLE at X75
+// Y75 (bed centre), and `xy-position` is the COIL position, nozzle minus
+// the probe's `offset` (coil = nozzle + offset): (75 - 19.8, 75 - 0.75) =
+// (55.2, 74.25).
+// Nozzle and coil both stay inside X -10..155, Y -2..152.5.
 axis "z" {
     position-min -0.5
     position-max 155
+    endstop eddy-probe="probe"
     max-velocity 20
     max-accel 500
+    homing {
+        direction "min"
+        speed 5
+        retract 2                   // ends at home-trigger-height + 2 mm
+        xy-position 55.2 74.25
+    }
+}
+
+// The toolhead's I2C2 (PB10/PB11) to the LDC1612. The stock setup set no
+// bus speed (its firmware's hardware-I2C default, 100 kHz): UNVERIFIED. The
+// F103 has no internal I2C pull-ups, so the bus relies on external
+// resistors on the toolhead or the probe board: UNVERIFIED that they are
+// there. Hardware test 360.
+i2c-bus "ldc-i2c" from="toolhead:I2C2" {
+    speed-khz 100
+}
+
+// The toolhead's LDC1612 eddy probe (K-608). From the owner's stock setup,
+// read 2026-12-10: drive current 15 (its calibration's), FREF divider 1,
+// the probe offset from the nozzle x -19.8 y -0.75 mm (a property of the
+// Zero's toolhead, so it is here and every Zero inherits it), Z homing
+// with the nozzle at X75 Y75. The stock setup set no reference clock,
+// address or channel, so it ran on its probe software's defaults: an
+// external 12 MHz on CLKIN, address 0x2a, channel 0 (docs/eddy-probe.md).
+// Those three are UNVERIFIED until hardware test 360 (K-609) reads the
+// chip. FIN divider 2 as on the Ender: the coil is below 6 MHz, UNVERIFIED
+// for this coil. The rest are Kiseki's (same as ender3-skr-mini-eddy.kdl).
+// No calibration file exists yet: hardware test 361 (K-610) makes it.
+eddy-probe "probe" bus="ldc-i2c" {
+    chip "ldc1612" address=0x2a channel=0          // UNVERIFIED
+    reference-clock "external" hz=12_000_000       // UNVERIFIED
+    fin-divider 2
+    fref-divider 1
+    drive-current 15
+    sample-rate 250
+    deglitch "10mhz"
+    // Coil minus nozzle, mm.
+    offset x=-19.8 y=-0.75
+    home-trigger-height 2
+    // Where the COIL goes for `eddy-probe-calibrate`: the same spot as the
+    // Z homing `xy-position` (nozzle at 75, 75).
+    calibration-xy 55.2 74.25
+    far-flags "amplitude-high"
+    calibrate {
+        height 5
+        step 0.1
+        speed 2
+    }
+}
+
+// Measuring the bed at a point (`kiseki-cli probe-at`): coil height of the
+// readings and of travel. The readings must lie inside the calibration for
+// a bed 1 mm higher or lower than at the homing point: 1.5..4, 2.5 in the
+// middle.
+probing {
+    speed 100                       // travel between points, mm/s (kinematics limit 300)
+    scan-height 2.5
 }
 
 // Heaters and fans: thermal runaway protection at the defaults
@@ -228,9 +294,7 @@ resonance-test {
 }
 
 // Not expressible yet:
-//   * the eddy probe (LDC1612 on the toolhead's I2C2; the image reads it,
-//     the node needs its facts: K-608) and with it Z homing, probing and
-//     the bed mesh;
+//   * a bed mesh and Z tilt (the stock setup has a mesh; out of scope here);
 //   * the extruder (K-552);
 //   * the display and knob (EXP1/EXP2), the RGB chains (no H7 neopixel
 //     driver), the filament and door switches, fan tachometers;
