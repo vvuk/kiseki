@@ -10,7 +10,7 @@
 # paths resolve as in the source tree.
 #
 #   KISEKI_REMOTE_HOST=printer-host cargo zigbuild run --release \
-#       --target aarch64-unknown-linux-gnu.2.36 -p kiseki-device -- --help
+#       --target aarch64-unknown-linux-gnu.2.31 -p kiseki-device -- --help
 #
 # The binary goes to ~/kiseki/run/bin/ on the host (replaced on every run;
 # ~/kiseki/run/web points at the deployed web app so the daemon finds it).

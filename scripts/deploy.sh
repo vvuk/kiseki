@@ -3,9 +3,9 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-# Deploys this tree to a printer host that cannot build (an aarch64 Debian 12
-# machine, e.g. the Raspberry Pi CM5 of a Voron Trident): cross-builds the
-# host programs here with cargo-zigbuild, builds the firmware images of a
+# Deploys this tree to a printer host that cannot build (an aarch64 Linux
+# machine with glibc 2.31 or newer, e.g. the Raspberry Pi CM5 of a Voron
+# Trident): cross-builds the host programs here with cargo-zigbuild, builds the firmware images of a
 # printer config's devices, builds the web app, and copies all of it with the
 # configs into a fresh directory HOST:~/kiseki/<id>/, then points
 # HOST:~/kiseki/current at it. Nothing is built on the host; it needs ssh,
@@ -131,11 +131,11 @@ if [ -n "$config" ] && [ -n "$fw" ]; then
 fi
 
 if [ -n "$build" ]; then
-    echo "== host programs ($target, glibc 2.36)"
+    echo "== host programs ($target, glibc 2.31)"
     pkgs=
     for b in $bins; do pkgs="$pkgs -p $b"; done
     # shellcheck disable=SC2086 # word splitting of the package list is wanted
-    cargo zigbuild --release --target "$target.2.36" $pkgs
+    cargo zigbuild --release --target "$target.2.31" $pkgs
 fi
 
 rm -rf "$stage"

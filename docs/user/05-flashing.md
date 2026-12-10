@@ -292,7 +292,7 @@ To do it by hand:
 ```sh
 # on the machine that builds
 cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --out dist/
-cargo zigbuild --release --target aarch64-unknown-linux-gnu.2.36 -p kiseki-fwbuild
+cargo zigbuild --release --target aarch64-unknown-linux-gnu.2.31 -p kiseki-fwbuild
 
 # copy kiseki-fwbuild, configs/ and dist/*.elf to the printer's computer; there:
 ./kiseki-fwbuild configs/printers/trident-manta-ebb36.kdl --device tool \

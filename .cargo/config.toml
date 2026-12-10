@@ -9,7 +9,7 @@
 #
 # aarch64 Linux, the printer's computer when it cannot build (a Raspberry
 # Pi CM5 on Debian 12). It touches no host build. The linker
-# is zig for glibc 2.36 (for `cargo nextest archive`; `cargo zigbuild` brings
+# is zig for glibc 2.31 (for `cargo nextest archive`; `cargo zigbuild` brings
 # its own), the runner copies the binary to KISEKI_REMOTE_HOST and runs it
 # there over ssh (docs/development.md "Developing for a printer host that
 # cannot build").

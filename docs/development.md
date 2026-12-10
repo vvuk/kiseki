@@ -681,7 +681,10 @@ The Trident's host is a Raspberry Pi CM5 (aarch64, Debian 12, glibc 2.36,
 4 GiB RAM, a 16 GB eMMC). Nothing is built on it (user decision
 2026-12-05): the host programs are cross-built here with
 [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) for
-`aarch64-unknown-linux-gnu.2.36`, copied with rsync and run over ssh. The
+`aarch64-unknown-linux-gnu.2.31`, copied with rsync and run over ssh.
+Linking against glibc 2.31 (not the CM5's 2.36) lets the same binaries run
+on older printer hosts too (Debian 11); a newer glibc runs them unchanged.
+The
 printer host needs ssh and rsync only: no Rust, no zig, no Node. The host
 dependency tree has no C library (USB through `nusb`, serial and SocketCAN
 in Rust, probe-rs an external program), so zig only links.
@@ -764,7 +767,7 @@ First deploy measured (2026-12-05, gigabit, warm caches): 38 s build here,
 22 MB copied in about a second. Sizes: `kiseki-printer` 4.1 MB,
 `kiseki-device` 3.5 MB, `kiseki-fwbuild` 1.7 MB, `kiseki-cli` 1.5 MB,
 `kiseki-monitor` 1.3 MB, the two Trident ELFs 4.8 MB and 3.9 MB (with
-debug info; the flash image is much smaller). The binaries need glibc 2.35
+debug info; the flash image is much smaller). The binaries need glibc 2.30
 at most (`aarch64-linux-gnu-objdump -T bin/kiseki-printer | grep -o
 'GLIBC_[0-9.]*' | sort -uV | tail -1`).
 
@@ -792,11 +795,11 @@ removed from `run/bin/`. cargo-zigbuild's `run` is a command of the
 
 ```sh
 KISEKI_REMOTE_HOST=bigfoot cargo-zigbuild run --release \
-    --target aarch64-unknown-linux-gnu.2.36 -p kiseki-device -- --serial /dev/ttyACM0 identify
+    --target aarch64-unknown-linux-gnu.2.31 -p kiseki-device -- --serial /dev/ttyACM0 identify
 ```
 
 **Tests on the host.** `.cargo/config.toml` also sets the target's linker
-to `scripts/zig-cc-aarch64.sh` (zig through cargo-zigbuild, glibc 2.36), so
+to `scripts/zig-cc-aarch64.sh` (zig through cargo-zigbuild, glibc 2.31), so
 plain cargo commands build for the Pi too. Without anything installed there,
 cargo's runner runs test binaries on it one after the other:
 
