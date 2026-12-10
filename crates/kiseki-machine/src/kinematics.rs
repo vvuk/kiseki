@@ -4,9 +4,8 @@
 
 //! Kinematics: the [`KinematicsModel`] trait, the [`Kinematics`] enum the
 //! machine holds and the linear implementation, defined in
-//! [`kiseki_config::kinematics`] (so that config validation can share the
-//! one copy of the rows; it still uses `Role::row()` until slice 4, K-592)
-//! and re-exported here so machine paths stay
+//! [`kiseki_config::kinematics`] (so that config validation asks the same
+//! kinematics the machine builds) and re-exported here so machine paths stay
 //! `kiseki_machine::kinematics::…`. Design:
 //! `docs/kinematics-trait-proposal.md`.
 

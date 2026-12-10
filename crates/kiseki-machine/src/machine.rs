@@ -3014,6 +3014,11 @@ impl Machine {
             .as_ref()
             .is_some_and(|h| h.xy.is_some());
         g.eddy_probe_refuse_xy("home", axes.iter().any(|a| *a != Axis::Z || z_xy))?;
+        // An axis the kinematics homes in motor space: refused before the
+        // first axis moves, so nothing changed.
+        for &a in &axes {
+            g.per_axis_homing(a)?;
+        }
         let mut out = Vec::new();
         self.forget_tail();
         for a in axes {

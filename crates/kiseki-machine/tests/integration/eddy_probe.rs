@@ -731,7 +731,7 @@ fn eddy_probe_on_another_device_than_the_z_motors() {
     let zdev: Vec<usize> = cfg
         .steppers
         .iter()
-        .filter(|s| s.role.moves(Axis::Z))
+        .filter(|s| crate::common::role_moves(s.role, Axis::Z))
         .map(|s| s.motor.device)
         .collect();
     assert!(
@@ -1010,7 +1010,7 @@ fn eddy_probe_on_an_eddy_probe_only_usb_device() {
         assert!(
             cfg.steppers
                 .iter()
-                .filter(|s| s.role.moves(Axis::Z))
+                .filter(|s| crate::common::role_moves(s.role, Axis::Z))
                 .all(|s| s.motor.device != p.device)
         );
         let mut so = opts(BED_Z + 15.0);
@@ -1518,7 +1518,11 @@ fn home_from_200_mm_at_1600_steps_per_mm() {
     assert_ne!(tail, &t[z_at..], "the Z microsteps line is not found");
     let t = format!("{head}{tail}");
     let cfg = config_text("eddy-probe-200-1600", &t);
-    let z = cfg.steppers.iter().find(|s| s.role.moves(Axis::Z)).unwrap();
+    let z = cfg
+        .steppers
+        .iter()
+        .find(|s| crate::common::role_moves(s.role, Axis::Z))
+        .unwrap();
     assert!(
         (z.steps_per_mm() - 1600.0).abs() < 1e-9,
         "{}",

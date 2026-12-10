@@ -11,7 +11,7 @@
 
 use kiseki_config::kinematics::{
     HomeKind, Kinematics, KinematicsModel, Linear, LinearMap, NEEDS_FITTED_SEGMENTS, Point, Share,
-    Unreachable, exact_map,
+    Unreachable, exact_map, motors_homing_refusal, per_axis_homing_shares,
 };
 use kiseki_config::*;
 use std::path::Path;
@@ -235,7 +235,12 @@ fn corexy_four_z_from_config() {
 fn cartesian_two_z_explicit_rows() {
     let k = Kinematics::new(
         KinematicsKind::Cartesian,
-        vec![Role::X.row(), Role::Y.row(), Role::Z.row(), Role::Z.row()],
+        vec![
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+        ],
     )
     .unwrap();
     both("cartesian2z", &k, KinematicsKind::Cartesian);
@@ -246,7 +251,9 @@ fn cartesian_two_z_explicit_rows() {
 
 /// A kinematics without exact segments: a linear one that does not say so
 /// (`linear()` is `None`), standing in for the first non-linear variant.
-struct Fitted(Linear);
+/// `varying`: an axis along which no motor has a constant share (as a
+/// polar printer's X); `motors`: an axis it homes in motor space.
+struct Fitted(Linear, Option<Axis>, Option<Axis>);
 
 impl KinematicsModel for Fitted {
     fn kind(&self) -> KinematicsKind {
@@ -262,6 +269,9 @@ impl KinematicsModel for Fitted {
         self.0.motor_axes(i)
     }
     fn const_share(&self, i: usize, axis: Axis) -> Option<f64> {
+        if self.1 == Some(axis) {
+            return None;
+        }
         self.0.const_share(i, axis)
     }
     fn motors_from_toolhead(
@@ -287,6 +297,12 @@ impl KinematicsModel for Fitted {
         None
     }
     fn homing(&self, axis: Axis) -> HomeKind {
+        if self.2 == Some(axis) {
+            return HomeKind::Motors {
+                motors: self.0.axis_motors(axis).to_vec(),
+                axes: [true; 3],
+            };
+        }
         self.0.homing(axis)
     }
     fn check_move(&self, from: Point, to: Point) -> Result<(), Unreachable> {
@@ -306,10 +322,43 @@ fn validation_refuses_a_kinematics_that_needs_fitted_segments() {
     let k = Kinematics::from_config(&cfg).unwrap();
     assert_eq!(exact_map(&k), Ok(k.linear().unwrap()));
     let Kinematics::Linear(l) = k;
-    let f = Fitted(l);
+    let f = Fitted(l, None, None);
     assert_eq!(exact_map(&f), Err(NEEDS_FITTED_SEGMENTS.to_string()));
     assert_eq!(
         NEEDS_FITTED_SEGMENTS,
         "this kinematics needs fitted segments, which this version does not have"
     );
+}
+
+/// The constant-share check config validation runs for every axis with
+/// `homing` (proposal 5.3): the linear kinds pass on every axis; a
+/// `PerAxis` axis with a motor lacking a constant share is refused with
+/// the motor's name; a `Motors` axis is not asked (its homing is refused
+/// when asked for, [`motors_homing_refusal`]).
+#[test]
+fn per_axis_homing_needs_a_constant_share_for_every_motor() {
+    let cfg = config("configs/printers/trident-manta-ebb36.kdl");
+    let name = |i: usize| cfg.steppers[i].name.clone();
+    let k = Kinematics::from_config(&cfg).unwrap();
+    for a in Axis::ALL {
+        assert_eq!(per_axis_homing_shares(&k, a, &name), Ok(()));
+    }
+    let Kinematics::Linear(l) = k;
+    let first_x = name(l.axis_motors(Axis::X)[0]);
+    let f = Fitted(l.clone(), Some(Axis::X), None);
+    assert_eq!(
+        per_axis_homing_shares(&f, Axis::X, &name),
+        Err(format!(
+            "axis X: stepper `{first_x}` moves X by different amounts at different places in this kinematics, so X cannot home along the axis (its homing needs a constant motor share for every motor of the axis)"
+        ))
+    );
+    assert_eq!(per_axis_homing_shares(&f, Axis::Y, &name), Ok(()));
+    let m = Fitted(l, Some(Axis::X), Some(Axis::X));
+    assert_eq!(per_axis_homing_shares(&m, Axis::X, &name), Ok(()));
+    let r = motors_homing_refusal(Axis::Y);
+    assert!(
+        r.starts_with("homing Y: ") && r.contains("motor space"),
+        "{r}"
+    );
+    assert!(!r.contains("home first"), "{r}");
 }

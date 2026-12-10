@@ -426,7 +426,11 @@ fn ender3_x_homes_sensorless_on_the_shared_uart() {
 #[test]
 fn bring_up_refuses_an_axis_speed_above_the_device_step_rate() {
     let mut cfg = trident();
-    for s in cfg.steppers.iter_mut().filter(|s| s.role.moves(Axis::X)) {
+    for s in cfg
+        .steppers
+        .iter_mut()
+        .filter(|s| crate::common::role_moves(s.role, Axis::X))
+    {
         s.full_steps = 400;
         s.microsteps = 128;
     }

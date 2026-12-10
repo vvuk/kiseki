@@ -222,7 +222,7 @@ fn eddy_probe_point_value_and_never_below_the_lift() {
         let i = cfg
             .steppers
             .iter()
-            .position(|s| s.role.moves(Axis::Z))
+            .position(|s| crate::common::role_moves(s.role, Axis::Z))
             .unwrap();
         let c = m.position().motors[i].mm - sim.toolhead()[2];
         let z_before = sim.toolhead()[2] + c;
@@ -561,7 +561,7 @@ fn eddy_probe_point_abort_mid_reading() {
     let i = cfg0
         .steppers
         .iter()
-        .position(|s| s.role.moves(Axis::Z))
+        .position(|s| crate::common::role_moves(s.role, Axis::Z))
         .unwrap();
     let c = m.position().motors[i].mm - sim.toolhead()[2];
     let (lift, us) = (cfg0.probing.height.z(), zus(&cfg0));

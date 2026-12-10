@@ -426,7 +426,7 @@ fn ztilt_and_probe_point_ignore_the_offset() {
     let z = cfg
         .steppers
         .iter()
-        .find(|s| s.role.moves(kiseki_config::Axis::Z))
+        .find(|s| crate::role_moves(s.role, kiseki_config::Axis::Z))
         .unwrap();
     let tol = 4.0 * z.rotation_distance / f64::from(z.full_steps) / f64::from(z.microsteps);
     assert!(tol < 0.002, "four Z microsteps: {tol} mm");

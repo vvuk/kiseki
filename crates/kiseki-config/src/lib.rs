@@ -295,23 +295,6 @@ impl Role {
             KinematicsKind::CoreXy => &[Role::A, Role::B, Role::Z],
         }
     }
-
-    /// Motor travel (mm) per mm of toolhead X, Y, Z.
-    pub fn row(self) -> [f64; 3] {
-        match self {
-            Role::X => [1.0, 0.0, 0.0],
-            Role::Y => [0.0, 1.0, 0.0],
-            Role::Z => [0.0, 0.0, 1.0],
-            Role::A => [1.0, 1.0, 0.0],
-            Role::B => [1.0, -1.0, 0.0],
-            Role::E => [0.0, 0.0, 0.0],
-        }
-    }
-
-    /// Whether this role's motors move when `axis` moves.
-    pub fn moves(self, axis: Axis) -> bool {
-        self.row()[axis.index()] != 0.0
-    }
 }
 
 impl std::fmt::Display for Role {
@@ -3389,6 +3372,18 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         }
     }
 
+    use kinematics::KinematicsModel as _;
+    // The kinematics the machine will build from these roles: validation
+    // asks it which motors move an axis and by how much. `None` when the
+    // roles do not make one (a role missing: reported above; or the motors
+    // do not determine X, Y and Z: refused below); the checks that need
+    // it are then skipped.
+    let kin_model = kinematics::Kinematics::from_roles(
+        kin.map_or(KinematicsKind::Cartesian, |k| k.kind),
+        steppers.iter().map(|s: &StepperConfig| s.role),
+    )
+    .ok();
+
     // Axes.
     let mut axes: [Option<AxisConfig>; 3] = [None, None, None];
     // (stall stepper, axis) per sensorless axis so far.
@@ -3553,6 +3548,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 &mut claim,
                 &devices,
                 &steppers,
+                kin_model.as_ref().map(|k| k.axis_motors(ax)),
                 ax,
                 rs,
                 &mut warnings,
@@ -3620,15 +3616,22 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 h.second_speed = None;
                 let s = &steppers[st.stepper];
                 // Belt (motor) speed of the homing move: CoreXY moves A and
-                // B by the axis distance each, cartesian the axis motor.
-                let rps = h.speed * s.role.row()[ax.index()].abs() / s.rotation_distance;
-                // DIAG is enabled from STALL_ENABLE_FRACTION x the homing
-                // speed (TCOOLTHRS): that speed, not the homing speed, must
-                // clear the floor, or StallGuard would be armed inside the
-                // band the datasheet calls unstable.
-                let enable = STALL_ENABLE_FRACTION * rps;
-                if enable < STALL_MIN_RPS {
-                    e.at(
+                // B by the axis distance each, cartesian the axis motor (the
+                // stall stepper's constant share along the axis; a
+                // kinematics without one is refused below).
+                let share = kin_model
+                    .as_ref()
+                    .and_then(|k| k.const_share(st.stepper, ax))
+                    .map(f64::abs);
+                if let Some(share) = share {
+                    let rps = h.speed * share / s.rotation_distance;
+                    // DIAG is enabled from STALL_ENABLE_FRACTION x the homing
+                    // speed (TCOOLTHRS): that speed, not the homing speed, must
+                    // clear the floor, or StallGuard would be armed inside the
+                    // band the datasheet calls unstable.
+                    let enable = STALL_ENABLE_FRACTION * rps;
+                    if enable < STALL_MIN_RPS {
+                        e.at(
                         &rh.origin,
                         format!(
                             "axis {ax}: homing speed {} mm/s turns stepper `{}` at {rps:.2} rev/s, so StallGuard is enabled from {enable:.2} rev/s ({STALL_ENABLE_FRACTION} x the homing speed); it needs at least {STALL_MIN_RPS} rev/s there (datasheet Rev. 1.09 section 11.5, p. 59: unstable well below 1 rev/s)",
@@ -3637,10 +3640,11 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                         Some(format!(
                             "raise `speed` to at least {} mm/s",
                             (STALL_MIN_RPS / STALL_ENABLE_FRACTION * s.rotation_distance
-                                / s.role.row()[ax.index()].abs())
+                                / share)
                             .ceil()
                         )),
                     );
+                    }
                 }
                 // A stall inside the acceleration distance is suspect and
                 // retried after backing off 2 x retract: from the end the
@@ -3767,7 +3771,9 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         }
     }
     for ax in Axis::ALL {
-        let has_stepper = steppers.iter().any(|s| s.role.moves(ax));
+        let has_stepper = kin_model
+            .as_ref()
+            .is_some_and(|k| !k.axis_motors(ax).is_empty());
         match &axes[ax.index()] {
             None if has_stepper || e.0.is_empty() => e.at(
                 &file_origin,
@@ -4118,9 +4124,17 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     // The kinematics the machine will build from these roles: one it
     // cannot run (no exact segments) fails here, at load, so `check` and
     // the daemon's `config-error` report it and no device is opened.
-    if let Err(msg) =
-        kinematics::Kinematics::from_config(&cfg).and_then(|k| kinematics::exact_map(&k).map(drop))
-    {
+    let built = kinematics::Kinematics::from_config(&cfg).and_then(|k| {
+        kinematics::exact_map(&k)?;
+        // Every axis that homes along itself needs a constant share for
+        // each of its motors (proposal 5.3): refused here, never part way
+        // through a homing at homing current.
+        for a in cfg.axes.iter().filter(|a| a.homing.is_some()) {
+            kinematics::per_axis_homing_shares(&k, a.axis, &|i| cfg.steppers[i].name.clone())?;
+        }
+        Ok(())
+    });
+    if let Err(msg) = built {
         return Err(Error(vec![kin_origin.diag(msg, None)]));
     }
     cfg.macros = macros::compile(&raw_macros, &cfg).map_err(Error)?;

@@ -737,6 +737,23 @@ the trigger tick (mirror; "Position convention"); motors that move only this axi
 every gantry Z motor) are referenced individually, coupled ones (CoreXY)
 by a shift along the axis. ClockQuality refusals are retried 3 times,
 then refused (not a fault).
+**Through the kinematics** (`docs/kinematics-trait-proposal.md` 5.3):
+homing asks `homing(axis)`. `PerAxis` (cartesian and CoreXY, every
+axis) is the sequence above: the back-offs, the approaches' segments and
+the reference are the axis distance times each motor's `const_share`
+(config load refuses a homing axis with a motor lacking one), and no
+toolhead position is needed before the reference is set: the axis's
+coordinate for the travel and progress numbers comes from the toolhead
+when the kinematics gives one (always for the linear kinds) and otherwise
+from the axis's own motors (then the reported correction is 0); after
+the reference the retracts and the back-off bound of a homed axis read
+the axis on its own motors where there is no position (motors that move
+only this axis; a coupled motor needs a position at the trigger), and
+the stages that need X/Y (Z's move to `xy-position`, the eddy coil's
+check or move) are refused before motion with a homing text, never "home
+first". `Motors` (towers, a polar angle; declared, not built) is refused
+for every named axis before the first one moves (`home`, `G28`,
+`STALLGUARD_TUNE`, and Z for Z tilt, which re-homes Z).
 Outcomes: `NotTriggered` -> `Homing` error ("did not trigger within N
 mm"), already triggered after backing off -> `Homing` error ("stays
 triggered"), `Fault`, `StopUnconfirmed`, `StoppedAtDeadline` and any

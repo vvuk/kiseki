@@ -202,12 +202,16 @@ fn heated_print_on_the_trident_example() {
     let z = cfg
         .steppers
         .iter()
-        .filter(|s| s.role.moves(Axis::Z))
+        .filter(|s| crate::role_moves(s.role, Axis::Z))
         .count();
     assert_eq!(z, 3, "three Z motors on one axis");
     // ksk-7dhw: 32 microsteps on A/B (160 per mm), what the printer runs,
     // once missed the queued-time guarantee in the print's short arc moves.
-    for s in cfg.steppers.iter().filter(|s| s.role.moves(Axis::X)) {
+    for s in cfg
+        .steppers
+        .iter()
+        .filter(|s| crate::role_moves(s.role, Axis::X))
+    {
         assert_eq!(s.steps_per_mm(), 160.0, "{}: 32 microsteps", s.name);
     }
     for axis in [Axis::X, Axis::Y] {
@@ -216,7 +220,11 @@ fn heated_print_on_the_trident_example() {
     // Cross-device homing: the Z probe is on the toolhead.
     for axis in [Axis::Z] {
         let es = cfg.axis(axis).endstop.as_ref().unwrap();
-        for s in cfg.steppers.iter().filter(|s| s.role.moves(axis)) {
+        for s in cfg
+            .steppers
+            .iter()
+            .filter(|s| crate::role_moves(s.role, axis))
+        {
             assert_ne!(es.device, s.motor.device, "{axis:?} endstop is local");
         }
     }
@@ -253,7 +261,7 @@ fn heated_print_at_finer_microsteps() {
         for s in cfg
             .steppers
             .iter_mut()
-            .filter(|s| s.role.moves(Axis::X) || s.role.moves(Axis::Y))
+            .filter(|s| crate::role_moves(s.role, Axis::X) || crate::role_moves(s.role, Axis::Y))
         {
             s.microsteps = ms;
         }

@@ -2,8 +2,9 @@
 
 Lific K-383 (plan K-PLAN-14; slices 0 to 5 are K-588 to K-593). Status: **accepted 2026-12-09** (user: the
 proposal, the plan and all seven decisions as recommended; record in
-"Decisions" at the end). Slices 0 to 2 are built, on the simulator
-("As built" at the end). The seven decided points are marked DECIDED; the
+"Decisions" at the end). Slices 0 to 4 are built, on the simulator
+("As built" at the end); slice 5 (the test-only non-linear variant,
+K-593) is not. The seven decided points are marked DECIDED; the
 rest of the design is the accepted plan, and the points still unresolved
 are marked OPEN.
 
@@ -750,3 +751,90 @@ its operations and order, so the linear values are the same bits:
   `linear()` (a stand-in model in the contract tests) and the linear
   map's exactness. Slice 0's digests,
   `planner_golden` and `UNSHAPED_STREAM` unchanged.
+
+**Slice 4 (K-592), built on the simulator.** Homing and config
+validation ask the trait; `Kinematics::linear_map()`, `Role::row()` and
+`Role::moves()` are gone. The rows are written once, in
+`Linear::from_roles` (`match role`: validation lets only a kind's own
+roles and `e` through, so the role alone picks the row);
+`Kinematics::from_roles` builds the kinematics from a kind and the
+steppers' roles, and `from_config` calls it.
+
+* **Homing** (sites 16-19, 22, 24). `home` (every named axis, before the
+  first moves), `home_axis` and `STALLGUARD_TUNE` refuse an axis whose
+  `homing(axis)` is `Motors` (`motors_homing_refusal`, a `Refused`:
+  nothing armed, energised or moved); Z tilt, which ends by homing Z
+  again, asks the same for Z up front and refuses with its Z tilt error
+  before anything moves (bed mesh and the eddy calibration do not home). `PerAxis` is the old code with each
+  row entry read as `const_share` (`Inner::axis_share`): `axis_move`,
+  `force_move` (an axis with `d = 0` needs no share), `plan_triggered`
+  (members from `axis_motors`), `set_reference` (pure motors: the other
+  two shares `Some(0.0)`), `set_axis_here`, the sensorless sampler's
+  TSTEP. Same operations in the same order, so the same bits.
+* **No position needed before the reference** (the K-590 review's
+  finding 3). `Inner::homing_coord` gives an axis's coordinate for motor
+  travel: the toolhead's when `toolhead_from_motors` answers (always for
+  the linear kinds, the value the old `toolhead()?[axis]` read), else the
+  axis travel on its first motor with a non-zero constant share, whose
+  origin is arbitrary. The travel, progress and report numbers (the
+  approach's travel, the eddy approach's `ran` and steps, the stall
+  helper's `moved`) are differences of it; a shift or correction against
+  a coordinate without a position is reported as 0. `set_reference`
+  without a position references the motors that move only the axis on
+  their own and is a homing error for a coupled motor (nothing changed).
+  The bounded back-off and the eddy approach's floor need the axis's
+  position; without one they count the axis as unknown (blind back-off,
+  unhomed approach bound). The stages that need X/Y (Z's move to
+  `xy-position`, the eddy coil's in-place check and its travel) are
+  refused before motion when there is no position, and their reads after
+  validation are homing errors (`NO_POSITION_FOR_HOMING`), never
+  `NoPosition`'s "home first". After the reference (fix round of the
+  K-592 review, finding 1) the retracts go through
+  `Inner::retract_axis_to`: a toolhead move where the kinematics gives a
+  position (the old arithmetic, unchanged), else a move of the axis's own
+  motors from `Inner::referenced_coord` (the coordinate the reference
+  left on the motors that move only this axis; a coupled motor without a
+  position is a homing error). The bounded back-off of a homed axis and
+  `STALLGUARD_TUNE`'s limit check read `referenced_coord` too. So an axis
+  whose motors move only it homes completely without a position; the
+  stages that need X/Y stay refused (an eddy Z behind X and Y that only
+  give a position once all three are homed cannot home).
+* **Constant shares checked at load** (the K-591 review's note 4):
+  validation runs `per_axis_homing_shares` for every axis with `homing`
+  next to `exact_map`: a `PerAxis` axis with a motor lacking a
+  `const_share` fails at the `kinematics` node ("axis X: stepper `..`
+  moves X by different amounts at different places ..."), so homing never
+  reaches a speed-0 plan at homing current.
+* **Config validation** (sites 2-3). Built once from the resolved roles
+  before the axes are read: `resolve_stall` and the homing current check
+  take the axis's `axis_motors`, the sensorless speed check the stall
+  stepper's `const_share`, the "no `axis`" check whether `axis_motors` is
+  empty. Same numbers and messages for every config that loaded before.
+  Deviation: when the roles make no kinematics (a role missing, already
+  an error; or motors that do not determine X, Y and Z, refused at the
+  end as before) those checks are skipped, so a config that already fails
+  can lose a secondary message. Site 4 (`ztilt.rs`, `role == Role::Z`) is
+  unchanged: it compares roles, it does not use the rows.
+* **Error exits added**, each leaving what its function promises:
+  `set_reference` (after the trigger, motors at rest: the axis is unhomed
+  by `home_axis`, sensorless drivers restored by `with_stall_drive`),
+  `axis_move`/`force_move`/`plan_triggered` (refused before anything is
+  sent; `force_move` before it unhomes), `set_axis_here` (refused before
+  any offset changes; Z tilt's eddy re-homing unhomes Z and returns its
+  usual Z tilt error, the eddy calibration sweep unhomes Z, eddy homing
+  unhomes Z through `home_axis`), the `Motors` refusals (before
+  anything), `retract_axis_to` without a position (a coupled motor, or a
+  target outside the limits: after the reference, motors at rest; the
+  axis is unhomed by `home_axis`, drivers restored by
+  `with_stall_drive`), Z tilt's `Motors` check (before anything). None
+  can happen with `Linear`.
+* Tests: the contract tests gained the constant-share check (a stand-in
+  model without a share along X is refused with the stepper's name; a
+  `Motors` axis is not asked) and the refusal texts; a unit test pins
+  that homing's texts never say "home first"; a config test pins the
+  "no `axis`" check next to another error. The end-to-end runs of the
+  refusals and of homing without a position wait for the test-only
+  variant (K-593); the fix round ran them once with a local hack (no
+  position until every axis is homed), removed again. Test code that used `Role::moves` has its own fixture
+  (`role_moves`). Slice 0's digests, `planner_golden` and
+  `UNSHAPED_STREAM` unchanged.

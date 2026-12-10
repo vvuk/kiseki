@@ -129,7 +129,11 @@ fn mixed_shaper_accel_caps_follow_the_belt_max_accel() {
     cfg.axes[0].input_shaper = Some(zv(40.0));
     cfg.axes[1].input_shaper = Some(zv(55.0));
     let ma = 1500.0;
-    for s in cfg.steppers.iter_mut().filter(|s| s.role.moves(Axis::X)) {
+    for s in cfg
+        .steppers
+        .iter_mut()
+        .filter(|s| crate::common::role_moves(s.role, Axis::X))
+    {
         s.max_accel = Some(ma);
     }
     let k = &cfg.kinematics;
@@ -158,7 +162,11 @@ fn mixed_shaper_accel_caps_follow_the_belt_max_accel() {
 fn the_excitation_refuses_a_belt_max_accel_at_share_one() {
     for axis in [Axis::X, Axis::Y] {
         let mut cfg = config("corexy-accel-ebb36.kdl");
-        for s in cfg.steppers.iter_mut().filter(|s| s.role.moves(Axis::X)) {
+        for s in cfg
+            .steppers
+            .iter_mut()
+            .filter(|s| crate::common::role_moves(s.role, Axis::X))
+        {
             s.max_accel = Some(1000.0);
         }
         let mut so = sim_opts([150.0, 150.0, 20.0]);

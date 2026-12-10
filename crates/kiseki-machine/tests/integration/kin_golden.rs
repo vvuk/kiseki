@@ -420,7 +420,11 @@ fn corexy_accel(perturb: Option<u64>) -> Rec {
 /// back-off and CoreXY `force_move`, which no other fixture reaches.
 fn trident_bind(perturb: Option<u64>) -> Rec {
     let mut cfg = config_without_neopixels("kin-golden-trident-bind", "trident-manta-ebb36.kdl");
-    for s in cfg.steppers.iter_mut().filter(|s| s.role.moves(Axis::X)) {
+    for s in cfg
+        .steppers
+        .iter_mut()
+        .filter(|s| crate::common::role_moves(s.role, Axis::X))
+    {
         s.max_accel = Some(1500.0);
     }
     let mut so = sim_opts([150.0, 299.8, 20.0]);

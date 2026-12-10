@@ -45,11 +45,13 @@ pub const STALL_ENABLE_FRACTION: f64 = 0.5;
 /// Resolve a stall endstop: the DIAG route on the board (driver `diag` pin,
 /// its jumper, the input on the same pin) becomes the axis's trigger input
 /// (active high, no debounce: DIAG is a pulse, datasheet p. 59).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_stall(
     e: &mut Errs,
     claim: &mut dyn FnMut(&mut Errs, &Origin, usize, &str, String),
     devices: &[DeviceConfig],
     steppers: &[StepperConfig],
+    members: Option<&[usize]>,
     ax: Axis,
     rs: &RawStall,
     _warnings: &mut Vec<kiseki_kdl::Diagnostic>,
@@ -76,7 +78,9 @@ pub(crate) fn resolve_stall(
         return None;
     };
     let s = &steppers[si];
-    if !s.role.moves(ax) {
+    // `members`: the motors the kinematics moves along `ax` (`None`: the
+    // roles make no kinematics, reported elsewhere).
+    if members.is_some_and(|m| !m.contains(&si)) {
         e.at(
             o,
             format!(
@@ -199,7 +203,7 @@ pub(crate) fn resolve_stall(
     // 2026-12-06). Only a retune that fails after its first write releases
     // that one motor and faults the machine (docs/tmc2209.md).
     if let Some(i) = rs.current
-        && !homing_current_ok(e, o, steppers, ax, i)
+        && !homing_current_ok(e, o, steppers, members.unwrap_or(&[]), ax, i)
     {
         return None;
     }
@@ -240,11 +244,12 @@ fn homing_current_ok(
     e: &mut Errs,
     o: &Origin,
     steppers: &[StepperConfig],
+    members: &[usize],
     ax: Axis,
     i: f64,
 ) -> bool {
     let mut ok = true;
-    for s in steppers.iter().filter(|s| s.role.moves(ax)) {
+    for s in members.iter().map(|&m| &steppers[m]) {
         if s.driver
             .as_ref()
             .is_some_and(|d| d.kind == crate::ModuleKind::Tmc5160)

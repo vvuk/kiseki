@@ -304,6 +304,18 @@ impl Inner {
                 .collect();
             return Err(MachineError::NotHomed { axes });
         }
+        // The run ends by homing Z again (`zt_rehome`): a Z this version
+        // cannot home is refused here, before anything moves, not after
+        // the corrections.
+        if let Err(e) = self.per_axis_homing(Axis::Z) {
+            let m = match e {
+                MachineError::Refused(m) => m,
+                e => e.to_string(),
+            };
+            return Err(Self::zt_err(format!(
+                "refused: Z tilt homes Z again after its corrections, and {m}"
+            )));
+        }
         // Config stepper index == machine motor index (both config order).
         let motors: Vec<usize> = t.pivots.iter().map(|p| p.0).collect();
         let names: Vec<String> = motors
@@ -398,7 +410,12 @@ impl Inner {
                     "{what}, but the kinematics has no toolhead position for the motors, so Z was not homed again; Z is not homed: home Z (G28 Z) before printing"
                 )));
             };
-            self.set_axis_here(Axis::Z, t[2] + shift);
+            if let Err(e) = self.set_axis_here(Axis::Z, t[2] + shift) {
+                self.homed[2] = false;
+                return Err(Self::zt_err(format!(
+                    "{what}, but the Z reference could not be shifted ({e}), so Z was not homed again; Z is not homed: home Z (G28 Z) before printing"
+                )));
+            }
         }
         // Z tilt keeps its own failure handling (only Z unhomed, or every
         // axis after a fault): not the G28 rule of `Machine::home`.

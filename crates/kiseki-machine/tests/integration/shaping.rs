@@ -339,7 +339,11 @@ fn unshaped_run_at(
     // `invert-direction #true`; the example has since been corrected for
     // the real printer (2026-12-02), so pin the recorded direction here.
     let mut z_steppers = 0;
-    for s in cfg.steppers.iter_mut().filter(|s| s.role.moves(Axis::Z)) {
+    for s in cfg
+        .steppers
+        .iter_mut()
+        .filter(|s| crate::common::role_moves(s.role, Axis::Z))
+    {
         s.invert = true;
         z_steppers += 1;
     }

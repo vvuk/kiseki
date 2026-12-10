@@ -121,9 +121,22 @@ Every queued move (`move_spec`) and every single toolhead move
 (`move_toolhead`, the guarded travel) is checked against the kinematics
 before anything is queued or sent (`check_move` and the forward map;
 always `Ok` for the linear kinematics); homing, `force_move`, Z tilt
-corrections, probe descents and the resonance excitation are not. Homing still reaches the rows through the
-temporary `Kinematics::linear_map()` until the last slice of
-[kinematics-trait-proposal.md](../kinematics-trait-proposal.md). A role
+corrections, probe descents and the resonance excitation are not. Homing
+asks `homing(axis)`: `PerAxis` (both linear kinds, every axis) moves and
+references the axis through each motor's `const_share` and needs no
+toolhead position before its reference is set (`Inner::homing_coord`:
+the toolhead's coordinate when the kinematics gives one, else the axis's
+travel on its own motors) nor after it when the axis's motors move only
+it (`Inner::retract_axis_to`); `Motors` (towers, a polar angle) is refused
+before anything moves. Config validation asks the same kinematics, built
+from the resolved roles: which motors move an axis, the sensorless homing
+speed's share, `exact_map`, and that every motor of a homing axis has a
+constant share (`per_axis_homing_shares`). The rows are written once, in
+`Linear::from_roles`. Adding a kinematics (a kind and its roles, a type
+implementing the trait, a variant of the enum, what each method answers,
+what stays refused) is described in the module docs of
+[`kinematics.rs`](../../crates/kiseki-config/src/kinematics.rs) and in
+[kinematics-trait-proposal.md](../kinematics-trait-proposal.md) section 5. A role
 (`x`, `a`, `z`, `e`, ...) can drive several steppers. Bed-mesh compensation is applied in the machine layer by adding a
 Z offset per point and subdividing long moves (`mesh.rs`).
 

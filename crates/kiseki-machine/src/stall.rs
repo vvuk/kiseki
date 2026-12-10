@@ -334,7 +334,7 @@ impl Inner {
                 h.speed,
                 backed_off,
                 clock_retries,
-            );
+            )?;
             if ap.travel < accel_dist {
                 // Reported while still accelerating: the axis started at
                 // the end, or the threshold is too sensitive.
@@ -366,11 +366,8 @@ impl Inner {
         };
         self.abort_point(axis)?;
         self.homed[axis.index()] = true;
-        let cur = self.toolhead()?;
-        let mut to = cur;
-        to[axis.index()] = h.position - dir * h.retract;
         let homed = self.homed;
-        self.move_toolhead(cur, to, h.speed, Some(h.accel), homed)?;
+        self.retract_axis_to(axis, h.position - dir * h.retract, h.speed, h.accel, homed)?;
         Ok(HomingReport {
             axis,
             correction: approach.shift,
@@ -697,6 +694,7 @@ impl Inner {
     ) -> Result<StallTuneReport, MachineError> {
         let label = format!("stallguard tune {axis}");
         let refuse = |m: String| MachineError::Refused(format!("{label}: {m}"));
+        self.per_axis_homing(axis)?;
         let cfg = self.cfg.clone();
         let ac = cfg.axis(axis);
         let (Some(st), Some(h)) = (ac.stall.clone(), ac.homing.clone()) else {
@@ -753,7 +751,10 @@ impl Inner {
             )));
         }
         if self.homed[ai] {
-            let to = self.toolhead()?[ai] + d;
+            let to = self
+                .referenced_coord(axis)
+                .map_err(|e| refuse(e.to_string()))?
+                + d;
             if !(to >= ac.min && to <= ac.max) {
                 return Err(refuse(format!(
                     "the move to {to:.2} leaves the axis limits {}..{}",
@@ -786,9 +787,9 @@ impl Inner {
             )));
         }
         // Motor speed of the DIAG stepper at the axis speed (CoreXY: A and
-        // B both turn at the axis speed for a single-axis move, row
-        // entries +-1; only the DIAG stepper is sampled).
-        let share = s.role.row()[ai].abs();
+        // B both turn at the axis speed for a single-axis move, constant
+        // shares +-1; only the DIAG stepper is sampled).
+        let share = self.axis_share(st.stepper, axis).map_err(refuse)?.abs();
         let tstep = kiseki_host::tmc2209::tstep(v * share / s.rotation_distance, s.full_steps);
         let sampler = SgSampler::new(s.motor.device, s.motor.index, tstep);
         self.with_stall_drive(axis, &st, &label, |me| {
@@ -826,7 +827,9 @@ impl Inner {
             min_ticks: 0,
         };
         let was = self.homed[ai];
-        let start = self.toolhead()?[ai];
+        // The axis's own coordinate (no toolhead position needed): only
+        // the distance moved is reported.
+        let (start, _) = self.homing_coord_here(axis)?;
         let mut clock_retries = 0;
         let rep = loop {
             // The move may end anywhere (DIAG, a fault): the axis is
@@ -936,7 +939,7 @@ impl Inner {
             stepper: sname.to_string(),
             speed,
             distance: d,
-            moved: self.toolhead()?[ai] - start,
+            moved: self.homing_coord_here(axis)?.0 - start,
             samples: sampler.samples,
             below_speed: sampler.below_speed,
             slow_reads: sampler.slow,

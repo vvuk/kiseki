@@ -362,7 +362,7 @@ fn adaptive_mesh_in_a_job_probes_only_the_print_area() {
         / cfg
             .steppers
             .iter()
-            .find(|s| s.role.moves(Axis::Z))
+            .find(|s| crate::role_moves(s.role, Axis::Z))
             .unwrap()
             .steps_per_mm();
     let err = shape_error(&mesh, &o);

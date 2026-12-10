@@ -29,8 +29,10 @@ fn corexy_belts_follow_the_sign_convention() {
         (cfg.steppers[0].role, cfg.steppers[1].role),
         (Role::A, Role::B)
     );
-    assert_eq!(Role::A.row(), [1.0, 1.0, 0.0]);
-    assert_eq!(Role::B.row(), [1.0, -1.0, 0.0]);
+    let k = kiseki_machine::kinematics::Kinematics::from_config(&cfg).unwrap();
+    use kiseki_machine::kinematics::KinematicsModel as _;
+    assert_eq!(k.jacobian(0, [0.0; 3]), [1.0, 1.0, 0.0]);
+    assert_eq!(k.jacobian(1, [0.0; 3]), [1.0, -1.0, 0.0]);
     let spm = cfg.steppers[0].steps_per_mm();
     let (m, sim) = bring_up(&cfg, &sim_opts([280.0, 270.0, 6.0]));
     m.home(&[]).unwrap();

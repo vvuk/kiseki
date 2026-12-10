@@ -33,9 +33,54 @@
 //! least-squares solution `p = (MᵀM)⁻¹ Mᵀ m`, exact when the motors agree
 //! (several Z motors at the same height).
 //!
+//! These rows are written once, in [`Linear::from_roles`]; nothing else
+//! knows them. Config validation builds the same [`Kinematics`] from the
+//! resolved roles and asks it (which motors move an axis, the stall
+//! stepper's share, [`exact_map`], [`per_axis_homing_shares`]), so the
+//! machine and the loader cannot disagree.
+//!
+//! # The seam as built
+//!
+//! The host holds one [`Kinematics`]; every caller asks the trait. What
+//! needs an affine map (segment generation, shaping, the step-rate proof
+//! of mixed shapers, the resonance excitation) takes [`KinematicsModel::linear`]
+//! once at bring-up; config validation refuses a kinematics without it
+//! ([`NEEDS_FITTED_SEGMENTS`]). Homing asks [`KinematicsModel::homing`]:
+//! [`HomeKind::PerAxis`] homes along the axis with each motor's
+//! [`KinematicsModel::const_share`] (the back-offs, the triggered
+//! approach, the reference, the retracts, the sensorless sampler's
+//! speed). An axis whose motors move only it needs no toolhead position at
+//! any stage: its coordinate is read on its own motors (before the
+//! reference as travel, after it as the position the reference gave them);
+//! a motor that also moves another axis (CoreXY) needs one at the trigger.
+//! [`HomeKind::Motors`] is refused before anything moves
+//! ([`motors_homing_refusal`]).
+//!
+//! # Adding a kinematics
+//!
+//! 1. A [`KinematicsKind`] value and its roles ([`Role::of`]); the parser
+//!    and validation take them from there.
+//! 2. A type implementing [`KinematicsModel`] by the trait's "Conventions",
+//!    and a variant of [`Kinematics`] delegating to it (the `match`es are
+//!    exhaustive, so the compiler lists every place).
+//! 3. What each method must answer: the structure (`axis_motors`,
+//!    `motor_axes`, `const_share` wherever a share is the same over the
+//!    workspace, `Some(0.0)` for a motor an axis does not move), both maps
+//!    (`toolhead_from_motors` may be `None` before homing: status shows no
+//!    position and moves are refused; a `PerAxis` axis whose motors move
+//!    only it still homes, one with a coupled motor needs a position at
+//!    its trigger, and Z homing at an `xy-position` or with the eddy probe
+//!    needs X/Y), the shares (`jacobian`,
+//!    `share_along`, `worst_axis_share`, `f64::INFINITY` where unbounded),
+//!    `linear()`, `homing(axis)`, `check_move` and `split`.
+//! 4. What stays refused until built: a kinematics whose `linear()` is
+//!    `None` fails at config load (no fitted segments); a `Motors` homing
+//!    axis is refused at `home` (no motor-space homing); a `PerAxis`
+//!    homing axis with a motor lacking `const_share` fails at config load.
+//!
 //! The machine crate re-exports this module as `kiseki_machine::kinematics`.
 
-use crate::{Axis, KinematicsKind, PrinterConfig};
+use crate::{Axis, KinematicsKind, PrinterConfig, Role};
 
 /// X, Y, Z in mm, motor frame.
 pub type Point = [f64; 3];
@@ -206,9 +251,19 @@ pub enum Kinematics {
 impl Kinematics {
     /// From the config's kind and steppers.
     pub fn from_config(cfg: &PrinterConfig) -> Result<Self, String> {
-        match cfg.kinematics.kind {
+        Self::from_roles(cfg.kinematics.kind, cfg.steppers.iter().map(|s| s.role))
+    }
+
+    /// From a kind and each stepper's role, in config order (config
+    /// validation builds it before the [`PrinterConfig`] exists).
+    pub fn from_roles(
+        kind: KinematicsKind,
+        roles: impl IntoIterator<Item = Role>,
+    ) -> Result<Self, String> {
+        // Exhaustive: a new kind must say here which implementation it is.
+        match kind {
             KinematicsKind::Cartesian | KinematicsKind::CoreXy => {
-                Linear::from_config(cfg).map(Self::Linear)
+                Linear::from_roles(kind, roles).map(Self::Linear)
             }
         }
     }
@@ -222,17 +277,46 @@ impl Kinematics {
             }
         }
     }
+}
 
-    /// TEMPORARY (kinematics seam slice 1, K-589): the linear map, for the
-    /// machine call sites not yet moved onto the trait (slices 2 and 3,
-    /// K-590 and K-591, move theirs; slice 4, K-592, the rest and removes
-    /// this method). Infallible while [`Kinematics::Linear`]
-    /// is the only variant.
-    pub fn linear_map(&self) -> &LinearMap {
-        match self {
-            Kinematics::Linear(l) => &l.map,
-        }
+/// What homing an axis `PerAxis` needs of the kinematics
+/// (`docs/kinematics-trait-proposal.md` section 5.3): every motor of the
+/// axis has a [`KinematicsModel::const_share`] along it, since the homing
+/// moves, the triggered approach's segments and the sensorless sampler's
+/// speed are the axis distance times that share. `name(i)` names motor
+/// `i` for the message. A `Motors` axis needs nothing here (its homing is
+/// refused when asked for, this version does not build it). Config
+/// validation calls it for every axis with `homing`, so a kinematics that
+/// lacks a share is refused at load, never in the middle of a homing with
+/// the drivers at homing current.
+pub fn per_axis_homing_shares<K: KinematicsModel + ?Sized>(
+    k: &K,
+    axis: Axis,
+    name: &dyn Fn(usize) -> String,
+) -> Result<(), String> {
+    if k.homing(axis) != HomeKind::PerAxis {
+        return Ok(());
     }
+    match k
+        .axis_motors(axis)
+        .iter()
+        .find(|&&i| k.const_share(i, axis).is_none())
+    {
+        None => Ok(()),
+        Some(&i) => Err(format!(
+            "axis {axis}: stepper `{}` moves {axis} by different amounts at different places in this kinematics, so {axis} cannot home along the axis (its homing needs a constant motor share for every motor of the axis)",
+            name(i)
+        )),
+    }
+}
+
+/// The refusal of homing an axis the kinematics homes in motor space
+/// ([`HomeKind::Motors`]: delta towers, a polar angle), which this
+/// version does not build. Asked before anything is armed or moved.
+pub fn motors_homing_refusal(axis: Axis) -> String {
+    format!(
+        "homing {axis}: this kinematics establishes {axis} by homing its motors in motor space (each to its own endstop), which this version does not do"
+    )
 }
 
 impl KinematicsModel for Kinematics {
@@ -324,8 +408,31 @@ pub struct Linear {
 impl Linear {
     /// From the config's steppers (each stepper's role's row).
     pub fn from_config(cfg: &PrinterConfig) -> Result<Self, String> {
-        let rows = cfg.steppers.iter().map(|s| s.role.row()).collect();
-        Self::new(cfg.kinematics.kind, rows)
+        Self::from_roles(cfg.kinematics.kind, cfg.steppers.iter().map(|s| s.role))
+    }
+
+    /// From each stepper's role, in config order: the one place the rows
+    /// of the linear kinds are written down.
+    pub fn from_roles(
+        kind: KinematicsKind,
+        roles: impl IntoIterator<Item = Role>,
+    ) -> Result<Self, String> {
+        Self::new(kind, roles.into_iter().map(Self::row).collect())
+    }
+
+    /// Motor travel (mm) per mm of toolhead X, Y, Z for a stepper of
+    /// `role` (the module docs' table). A role's meaning is per kind, but
+    /// validation only lets a kind's own roles (and `e`) through
+    /// ([`Role::of`]), so the role alone picks the row.
+    fn row(role: Role) -> [f64; 3] {
+        match role {
+            Role::X => [1.0, 0.0, 0.0],
+            Role::Y => [0.0, 1.0, 0.0],
+            Role::Z => [0.0, 0.0, 1.0],
+            Role::A => [1.0, 1.0, 0.0],
+            Role::B => [1.0, -1.0, 0.0],
+            Role::E => [0.0, 0.0, 0.0],
+        }
     }
 
     /// From explicit rows.
@@ -498,22 +605,16 @@ fn invert3(m: &[[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
-    use crate::Role;
 
     #[test]
     fn corexy_round_trip() {
-        let k = Kinematics::new(
+        let k = Kinematics::from_roles(
             KinematicsKind::CoreXy,
-            vec![
-                Role::A.row(),
-                Role::B.row(),
-                [0.0, 0.0, 1.0],
-                [0.0, 0.0, 1.0],
-                [0.0, 0.0, 1.0],
-                [0.0, 0.0, 1.0],
-            ],
+            [Role::A, Role::B, Role::Z, Role::Z, Role::Z, Role::Z],
         )
         .unwrap();
+        assert_eq!(k.jacobian(0, [0.0; 3]), [1.0, 1.0, 0.0]);
+        assert_eq!(k.jacobian(1, [0.0; 3]), [1.0, -1.0, 0.0]);
         let p = [12.5, -3.25, 7.0];
         let m = k.motors_from_toolhead(p, None).unwrap();
         assert_eq!(&m[..3], &[9.25, 15.75, 7.0]);

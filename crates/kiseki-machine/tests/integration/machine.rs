@@ -68,7 +68,7 @@ fn near(m: &Machine, t: [f64; 3]) {
 fn spm(cfg: &PrinterConfig, axis: Axis) -> f64 {
     cfg.steppers
         .iter()
-        .find(|s| s.role.moves(axis))
+        .find(|s| crate::common::role_moves(s.role, axis))
         .unwrap()
         .steps_per_mm()
 }

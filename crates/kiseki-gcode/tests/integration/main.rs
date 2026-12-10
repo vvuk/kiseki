@@ -32,3 +32,15 @@ mod retraction;
 mod safety;
 mod timed;
 mod velocity_limit;
+
+/// Whether a stepper of `role` moves `axis` (test fixture: the linear
+/// kinds' row pattern, written out here; the machine asks the kinematics).
+pub fn role_moves(role: kiseki_config::Role, axis: kiseki_config::Axis) -> bool {
+    use kiseki_config::{Axis, Role};
+    matches!(
+        (role, axis),
+        (Role::X | Role::A | Role::B, Axis::X)
+            | (Role::Y | Role::A | Role::B, Axis::Y)
+            | (Role::Z, Axis::Z)
+    )
+}

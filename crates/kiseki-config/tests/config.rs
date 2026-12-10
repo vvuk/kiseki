@@ -361,6 +361,24 @@ fn errors_have_locations_and_suggestions() {
     assert!(has(&e, "did you mean `Y`?"));
     assert!(has(&e, "`main:HE0` is a heater, not a stepper"));
 
+    // A missing `axis` node that a stepper moves is reported next to
+    // another error too (the kinematics, not only an otherwise clean
+    // config, decides it).
+    let no_x = MIN.replace(
+        "axis \"x\" {\n    position-min 0\n    position-max 200\n    endstop \"main:X-STOP\" trigger=\"high\"\n    homing { direction \"min\"; speed 20; }\n}\n",
+        "",
+    );
+    assert!(!no_x.contains("axis \"x\""));
+    let e = errors(
+        "no-axis-x",
+        &[(
+            "p.kdl",
+            &no_x.replacen("run-current 0.5", "run-current 9", 1),
+        )],
+    );
+    assert!(has(&e, "run-current 9 A is above"), "{e:?}");
+    assert!(has(&e, "no `axis \"x\"`"), "{e:?}");
+
     // Endstop: used pin, unknown input, fitted DIAG jumper.
     let e = errors(
         "endstops",

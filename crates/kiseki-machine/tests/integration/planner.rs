@@ -16,15 +16,7 @@ use kiseki_machine::planner::{Phases, motor_segments, plan, rounding_bound};
 use kiseki_motion_eval::{END_D1_TOLERANCE, ONE, Segment, end_state, ends_at_rest};
 
 fn kin(kind: KinematicsKind) -> Kinematics {
-    Kinematics::new(
-        kind,
-        Role::of(kind)
-            .iter()
-            .chain([&Role::Z])
-            .map(|r| r.row())
-            .collect(),
-    )
-    .unwrap()
+    Kinematics::from_roles(kind, Role::of(kind).iter().copied().chain([Role::Z])).unwrap()
 }
 
 /// Returns (worst error, worst bound) in microsteps over all samples.

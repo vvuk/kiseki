@@ -30,6 +30,7 @@
 //! bean blt-em7r): each approach is three segments per motor.
 
 use crate::MachineError;
+use crate::kinematics::{HomeKind, KinematicsModel};
 use crate::machine::{Inner, MoveReport};
 use crate::planner::{self, Phases};
 use kiseki_config::{Axis, Direction};
@@ -93,6 +94,10 @@ pub struct HomingReport {
     pub notes: Vec<String>,
 }
 
+/// Why a homing stage that needs the toolhead position before the axis has
+/// its reference cannot run (never "home first": homing is what sets it).
+pub(crate) const NO_POSITION_FOR_HOMING: &str = "the kinematics gives no toolhead position for the motors before this axis has its reference, and this stage needs one (motor-space homing is not built)";
+
 impl Inner {
     /// Whether a triggered move that ended without a trigger or a fault
     /// stopped short of its planned end: the device stopped the motors
@@ -139,6 +144,147 @@ impl Inner {
             axis,
             msg: msg.into(),
         }
+    }
+
+    /// Refused when the kinematics does not home `axis` along itself
+    /// ([`HomeKind::Motors`]: delta towers, a polar angle; declared, not
+    /// built). Asked before anything is armed, energised or moved.
+    pub(crate) fn per_axis_homing(&self, axis: Axis) -> Result<(), MachineError> {
+        match self.kin.homing(axis) {
+            HomeKind::PerAxis => Ok(()),
+            HomeKind::Motors { .. } => Err(MachineError::Refused(
+                crate::kinematics::motors_homing_refusal(axis),
+            )),
+        }
+    }
+
+    /// Motor `i`'s travel per mm of `axis`, the same everywhere: what
+    /// homing's moves along one axis (back-offs, approaches, the
+    /// reference) are made of (proposal 5.3). Config validation refuses a
+    /// kinematics whose `PerAxis` homing axis lacks one for a motor of
+    /// the axis (`per_axis_homing_shares`); a motor the axis does not move
+    /// has the share 0.
+    pub(crate) fn axis_share(&self, i: usize, axis: Axis) -> Result<f64, String> {
+        self.kin.const_share(i, axis).ok_or_else(|| {
+            format!(
+                "stepper `{}` has no constant share along {axis} in this kinematics: {axis} cannot move along itself without a toolhead position",
+                self.motors.get(i).map_or("?", |m| m.stepper.as_str())
+            )
+        })
+    }
+
+    /// `axis`'s coordinate for motor travel `mm` (one per motor), for
+    /// homing before the axis has its reference: `(value, true)` the
+    /// toolhead's coordinate when the kinematics gives a position (always
+    /// for the linear kinds: the value [`Inner::toolhead_of`] gives);
+    /// else `(value, false)`, the axis's travel on its first motor with a
+    /// non-zero constant share (`mm / share`), whose origin is arbitrary:
+    /// only differences of it mean something (travel, progress). So
+    /// homing never needs a position before it sets the reference, and
+    /// never answers "home first".
+    pub(crate) fn homing_coord(&self, axis: Axis, mm: &[f64]) -> Result<(f64, bool), MachineError> {
+        if let Some(p) = self.kin.toolhead_from_motors(mm) {
+            return Ok((p[axis.index()], true));
+        }
+        self.kin
+            .axis_motors(axis)
+            .iter()
+            .find_map(|&i| match self.kin.const_share(i, axis) {
+                Some(c) if c != 0.0 => mm.get(i).map(|v| (v / c, false)),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                self.homing_err(
+                    axis,
+                    "the kinematics gives no toolhead position for the motors and no motor of the axis has a constant share along it: the axis cannot home along itself",
+                )
+            })
+    }
+
+    /// [`Inner::homing_coord`] where the motors stand.
+    pub(crate) fn homing_coord_here(&self, axis: Axis) -> Result<(f64, bool), MachineError> {
+        let mm: Vec<f64> = self.motors.iter().map(|m| m.mm()).collect();
+        self.homing_coord(axis, &mm)
+    }
+
+    /// The toolhead position a homing stage needs before `axis` has its
+    /// reference (the move to the Z `xy-position`, the eddy probe's coil
+    /// over the bed): without one it is a homing error of `axis`, not
+    /// [`MachineError::NoPosition`]'s "home first" (validation refuses
+    /// these cases before anything moves; this is the backstop).
+    pub(crate) fn homing_toolhead(&self, axis: Axis) -> Result<[f64; 3], MachineError> {
+        self.toolhead()
+            .map_err(|_| self.homing_err(axis, NO_POSITION_FOR_HOMING))
+    }
+
+    /// `axis`'s coordinate once it has its reference: the toolhead's
+    /// where the kinematics gives a position (always for the linear
+    /// kinds); otherwise from the motors that move only this axis, which
+    /// the reference left standing at share x coordinate
+    /// ([`Inner::set_reference`], [`Inner::set_axis_here`]). A motor of
+    /// the axis that also moves another axis has no such reading: a
+    /// homing error (never "home first").
+    pub(crate) fn referenced_coord(&self, axis: Axis) -> Result<f64, MachineError> {
+        if let Ok(p) = self.toolhead() {
+            return Ok(p[axis.index()]);
+        }
+        let mut coord = None;
+        for i in 0..self.motors.len() {
+            let c = self
+                .axis_share(i, axis)
+                .map_err(|m| self.homing_err(axis, m))?;
+            if c == 0.0 {
+                continue;
+            }
+            let pure = Axis::ALL
+                .iter()
+                .all(|&a| a == axis || self.kin.const_share(i, a) == Some(0.0));
+            if !pure {
+                return Err(self.homing_err(
+                    axis,
+                    format!(
+                        "stepper `{}` also moves another axis, and the kinematics gives no toolhead position to place {axis} from",
+                        self.motors[i].stepper
+                    ),
+                ));
+            }
+            coord.get_or_insert(self.motors[i].mm() / c);
+        }
+        coord.ok_or_else(|| self.homing_err(axis, "no motor moves the axis"))
+    }
+
+    /// Move `axis` alone to `to` once it has its reference (the retracts
+    /// that end homing): a toolhead move where the kinematics gives a
+    /// position (always for the linear kinds), else a move of the axis's
+    /// own motors along their constant shares from
+    /// [`Inner::referenced_coord`]. `check`: the axes whose limits apply,
+    /// as for [`Inner::move_toolhead`].
+    pub(crate) fn retract_axis_to(
+        &mut self,
+        axis: Axis,
+        to: f64,
+        speed: f64,
+        accel: f64,
+        check: [bool; 3],
+    ) -> Result<(), MachineError> {
+        if let Ok(cur) = self.toolhead() {
+            let mut t = cur;
+            t[axis.index()] = to;
+            return self
+                .move_toolhead(cur, t, speed, Some(accel), check)
+                .map(|_| ());
+        }
+        let c = self.cfg.axis(axis);
+        if check[axis.index()] && !(to >= c.min - 1e-9 && to <= c.max + 1e-9) {
+            return Err(MachineError::OutOfLimits {
+                axis,
+                value: to,
+                min: c.min,
+                max: c.max,
+            });
+        }
+        let here = self.referenced_coord(axis)?;
+        self.axis_move(axis, to - here, speed, accel)
     }
 
     /// Endstop of `axis`: (config, triggered now?).
@@ -189,6 +335,7 @@ impl Inner {
         self.last_dir = None;
         // The whole plan is checked before anything moves: a refusal
         // leaves the machine unchanged (homing state included).
+        self.per_axis_homing(axis)?;
         self.validate_homing(axis)?;
         if axis == Axis::Z {
             // The bed mesh is relative to the Z reference this homing
@@ -249,6 +396,11 @@ impl Inner {
         {
             return Err(self.homing_err(axis, format!("Z homes at X{x} Y{y}: home X and Y first")));
         }
+        if axis == Axis::Z && h.xy.is_some() && self.toolhead().is_err() {
+            return Err(MachineError::Refused(format!(
+                "homing Z: the move to the Z `xy-position`: {NO_POSITION_FOR_HOMING}"
+            )));
+        }
         let Some(es) = cfg.axis(axis).endstop.clone() else {
             return Err(self.homing_err(axis, "no endstop"));
         };
@@ -305,7 +457,7 @@ impl Inner {
         moved: &mut bool,
     ) -> Result<(), MachineError> {
         if let (Axis::Z, Some((x, y))) = (axis, h.xy) {
-            let cur = self.toolhead()?;
+            let cur = self.homing_toolhead(axis)?;
             let v = self.cfg.kinematics.max_velocity;
             let homed = self.homed;
             self.move_toolhead(cur, [x, y, cur[2]], v, None, homed)?;
@@ -355,8 +507,15 @@ impl Inner {
         // Position known (axis homed before this homing): the back-off is
         // bounded by the axis limits; otherwise it is a blind move of
         // 2 x retract away from the endstop.
-        let known = self.homed[axis.index()];
-        let here = self.toolhead()?[axis.index()];
+        // Read only for an axis homed before (a kinematics with no position
+        // until homed has none to give otherwise); without one it is read
+        // from the axis's own motors, and counts as unknown where it
+        // cannot be.
+        let here = if self.homed[axis.index()] {
+            self.referenced_coord(axis).ok()
+        } else {
+            None
+        };
         self.homed[axis.index()] = false;
         let dir = if h.direction == Direction::Min {
             -1.0
@@ -370,7 +529,7 @@ impl Inner {
             // blind move of homing: 2 x retract away from the endstop.
             backed_off = true;
             let mut d = h.retract * 2.0;
-            if known {
+            if let Some(here) = here {
                 let room = if dir < 0.0 {
                     ac.max - here
                 } else {
@@ -428,11 +587,8 @@ impl Inner {
             // Single approach (`second-approach #false`): the fast trigger
             // is the reference; final retract to an absolute position.
             self.homed[axis.index()] = true;
-            let cur = self.toolhead()?;
-            let mut to = cur;
-            to[axis.index()] = h.position - dir * h.retract;
             let homed = self.homed;
-            self.move_toolhead(cur, to, h.speed, Some(h.accel), homed)?;
+            self.retract_axis_to(axis, h.position - dir * h.retract, h.speed, h.accel, homed)?;
             return Ok(HomingReport {
                 axis,
                 correction: fast.shift,
@@ -445,10 +601,7 @@ impl Inner {
         // retract goes to an absolute, in-limits position.
         let mut check = self.homed;
         check[axis.index()] = true;
-        let cur = self.toolhead()?;
-        let mut to = cur;
-        to[axis.index()] = h.position - dir * h.retract;
-        self.move_toolhead(cur, to, h.speed, Some(h.accel), check)?;
+        self.retract_axis_to(axis, h.position - dir * h.retract, h.speed, h.accel, check)?;
         self.abort_point(axis)?;
         let slow = self.approach(
             axis,
@@ -466,11 +619,8 @@ impl Inner {
         self.homed[axis.index()] = true;
         // Final retract to an absolute position: overshoot does not stay
         // in the result.
-        let cur = self.toolhead()?;
-        let mut to = cur;
-        to[axis.index()] = h.position - dir * h.retract;
         let homed = self.homed;
-        self.move_toolhead(cur, to, h.speed, Some(h.accel), homed)?;
+        self.retract_axis_to(axis, h.position - dir * h.retract, h.speed, h.accel, homed)?;
         let correction = slow.shift;
         Ok(HomingReport {
             axis,
@@ -493,10 +643,11 @@ impl Inner {
         let targets: Vec<(usize, i128)> = (0..self.motors.len())
             .map(|i| {
                 let m = &self.motors[i];
-                let r = self.kin.linear_map().row(i)[axis.index()];
-                (i, m.target_for(m.mm() + r * d).1)
+                let r = self.axis_share(i, axis)?;
+                Ok((i, m.target_for(m.mm() + r * d).1))
             })
-            .collect();
+            .collect::<Result<_, String>>()
+            .map_err(|m| MachineError::Refused(format!("{axis}: {m}")))?;
         let mut u = [0.0; 3];
         u[axis.index()] = 1.0;
         let (v, a) = self.limits(None, u, speed, Some(accel));
@@ -512,15 +663,25 @@ impl Inner {
         speed: f64,
     ) -> Result<MoveReport, MachineError> {
         let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        // Each axis's constant share (an axis not moved needs none): no
+        // toolhead position is needed (proposal 5.3, `PerAxis` only).
         let targets: Vec<(usize, i128)> = (0..self.motors.len())
             .filter(|&i| self.motors[i].e == 0.0)
             .map(|i| {
                 let m = &self.motors[i];
-                let r = self.kin.linear_map().row(i);
+                let mut r = [0.0; 3];
+                for a in Axis::ALL {
+                    r[a.index()] = match self.axis_share(i, a) {
+                        Ok(c) => c,
+                        Err(_) if d[a.index()] == 0.0 => 0.0,
+                        Err(e) => return Err(e),
+                    };
+                }
                 let delta = r[0] * d[0] + r[1] * d[1] + r[2] * d[2];
-                (i, m.target_for(m.mm() + delta).1)
+                Ok((i, m.target_for(m.mm() + delta).1))
             })
-            .collect();
+            .collect::<Result<_, String>>()
+            .map_err(|m| MachineError::Refused(format!("force move: {m}")))?;
         // Plan first: a refused move (too long, not finite) never started
         // and leaves the axes homed. Unhome immediately before `execute`,
         // so a fault or abort mid-move leaves them unhomed.
@@ -642,7 +803,7 @@ impl Inner {
                     return Err(MachineError::Faulted(format!("homing {axis}: {msg}")));
                 }
             }
-            return Ok(self.set_reference(
+            return self.set_reference(
                 axis,
                 &rep,
                 &members,
@@ -650,7 +811,7 @@ impl Inner {
                 speed,
                 backed_off,
                 clock_retries,
-            ));
+            );
         }
     }
 
@@ -768,14 +929,14 @@ impl Inner {
         u[axis.index()] = 1.0;
         let (v, a) = self.limits(None, u, speed, Some(accel));
         let prof = planner::plan(d.abs(), v, a)?;
-        let members = self.kin.linear_map().axis_motors(axis);
+        let members = self.kin.axis_motors(axis).to_vec();
         let mut motors = Vec::new();
         for &i in &members {
             let m = &self.motors[i];
             let dev = &self.devs[m.device];
             let mt = f64::from(dev.info.caps.motion_tick_ticks.max(1));
             let ph = Phases::new(&prof, dev.clock.rate.max(1.0) / mt)?;
-            let delta = self.kin.linear_map().row(i)[axis.index()] * d * m.spm * m.sign;
+            let delta = self.axis_share(i, axis)? * d * m.spm * m.sign;
             let segs = planner::motor_segments(
                 delta,
                 &ph,
@@ -799,7 +960,12 @@ impl Inner {
     }
 
     /// Shift the axis so that its position at the trigger tick is
-    /// `position`.
+    /// `position`. Works from the motors and the axis's constant shares
+    /// (proposal 5.3): the toolhead position is used where the kinematics
+    /// gives one (always for the linear kinds); without one the motors
+    /// that move only this axis are referenced on their own and the shift
+    /// is reported as 0 (there was no position to correct), and coupled
+    /// motors are a homing error (nothing changed). The motors are at rest.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn set_reference(
         &mut self,
@@ -810,7 +976,7 @@ impl Inner {
         speed: f64,
         backed_off: bool,
         clock_retries: usize,
-    ) -> Approach {
+    ) -> Result<Approach, MachineError> {
         let ai = axis.index();
         let start: Vec<f64> = self.motors.iter().map(|m| m.mm()).collect();
         let mut at: Vec<f64> = start.clone();
@@ -830,32 +996,76 @@ impl Inner {
                 unc = unc.max(u / m.spm);
             }
         }
-        let p_trig = self.kin.linear_map().toolhead_from_motors(&at);
-        let p_start = self.kin.linear_map().toolhead_from_motors(&start_mm);
-        let shift = position - p_trig[ai];
-        for (i, m) in self.motors.iter_mut().enumerate() {
-            let r = self.kin.linear_map().row(i);
-            let pure = (0..3).all(|j| j == ai || r[j] == 0.0);
-            if pure && r[ai] != 0.0 && members.contains(&i) {
+        let (trig, absolute) = self.homing_coord(axis, &at)?;
+        let (from, _) = self.homing_coord(axis, &start_mm)?;
+        let shift = position - trig;
+        // Per motor its shares along X, Y, Z: `pure` (moves only this
+        // axis) needs the other two to be a constant 0; any share this
+        // motor lacks makes it coupled.
+        let mut rows = Vec::with_capacity(self.motors.len());
+        for i in 0..self.motors.len() {
+            let r = Axis::ALL.map(|a| self.kin.const_share(i, a));
+            let pure = (0..3).all(|j| j == ai || r[j] == Some(0.0));
+            let coupled = !(pure && r[ai].is_some_and(|c| c != 0.0) && members.contains(&i));
+            let c = self
+                .axis_share(i, axis)
+                .map_err(|m| self.homing_err(axis, m))?;
+            if coupled && !absolute && c != 0.0 {
+                return Err(self.homing_err(
+                    axis,
+                    format!(
+                        "stepper `{}` also moves another axis, and the kinematics gives no toolhead position at the trigger to set its reference from",
+                        self.motors[i].stepper
+                    ),
+                ));
+            }
+            rows.push((c, coupled));
+        }
+        for (i, (m, (c, coupled))) in self.motors.iter_mut().zip(rows).enumerate() {
+            if !coupled {
                 // A motor that moves only this axis (cartesian, every Z
                 // motor of a gantry): its own whole microstep at the
                 // trigger is the reference, so motors that stopped one
                 // microstep apart (rounding direction) agree afterwards.
-                m.offset_mm += r[ai] * position - at[i];
+                m.offset_mm += c * position - at[i];
             } else {
                 // Coupled motors (CoreXY A/B): shift along the axis only.
-                m.offset_mm += r[ai] * shift;
+                m.offset_mm += c * shift;
             }
         }
-        Approach {
+        Ok(Approach {
             speed,
-            shift,
-            travel: (p_trig[ai] - p_start[ai]).abs(),
+            // No position before: nothing was corrected.
+            shift: if absolute { shift } else { 0.0 },
+            travel: (trig - from).abs(),
             overshoot,
             uncertainty: unc,
             stop_latency: rep.stop_latency(),
             backed_off,
             clock_retries,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Homing's own texts for a kinematics without a position before the
+    /// reference, or one that homes in motor space: never "home first"
+    /// (K-592; run end to end with the test-only variant, K-593).
+    #[test]
+    fn homing_refusals_never_send_the_user_to_home_first() {
+        let m = MachineError::Refused(crate::kinematics::motors_homing_refusal(Axis::X));
+        let h = MachineError::Homing {
+            axis: Axis::Z,
+            msg: NO_POSITION_FOR_HOMING.into(),
+        };
+        for e in [m, h] {
+            let t = e.to_string();
+            assert!(!t.contains("home first"), "{t}");
+            assert!(!t.contains("G28"), "{t}");
         }
+        assert_ne!(MachineError::NoPosition.to_string(), NO_POSITION_FOR_HOMING);
     }
 }
