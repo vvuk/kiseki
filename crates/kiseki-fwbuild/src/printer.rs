@@ -120,13 +120,8 @@ pub fn resolve_stm32(
                 .pin,
         ),
         (Some((_, o)), None) => Some(o.pin.to_string()),
-        (None, None) => {
-            return Err(format!(
-                "device `{}`: board {} has no `led`: set `status-pin \"<pin>\"` in its firmware node \
-                 to choose a blink pin",
-                d.name, d.board.id
-            ));
-        }
+        // No `led` and no `status-pin`: the image has no status LED.
+        (None, None) => None,
     };
     let status_only = (d.board.status_led().is_none() || status.is_some())
         .then_some(led_pin.as_deref())

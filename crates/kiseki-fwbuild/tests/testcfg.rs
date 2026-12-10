@@ -319,7 +319,7 @@ fn tick_code_is_for_g0_and_f1_images() {
     let f = write(
         "tick2",
         "t.kdl",
-        "test-build board=\"sovol-zero-toolhead\" { tick-code; }\nfirmware { status-pin \"PC13\"; unused-motors \"E\"; }\n",
+        "test-build board=\"sovol-zero-toolhead\" { tick-code; }\nfirmware { unused-motors \"E\"; }\n",
     );
     assert!(plan_file(&f, "").unwrap().test.unwrap().tick_code);
 }

@@ -15,7 +15,7 @@ source "$(dirname "$0")/checks-lib.sh"
 cd "$ROOT"
 
 bfw() { step cargo build-fw "$@" --print; }
-ZERO_TOOL_FW='firmware { status-pin "PC13"; unused-motors "E"; }'
+ZERO_TOOL_FW='firmware { unused-motors "E"; }'
 F1_USB=fw/test-configs/boards/stm32f103-usb-check.board.kdl
 
 # Every board, board mode.

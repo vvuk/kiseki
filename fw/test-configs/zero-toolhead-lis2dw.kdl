@@ -8,6 +8,6 @@ test-build board="sovol-zero-toolhead" {
     clippy
     tick-code
 }
-firmware { status-pin "PC13"; unused-motors "E"; }
+firmware { unused-motors "E"; }
 spi-bus "s" from="main:SPI2"
 accelerometer "a" from="main:LIS2DW" bus="s"

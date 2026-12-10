@@ -7,5 +7,5 @@
 test-build board="sovol-zero-toolhead" {
     clippy
 }
-firmware { status-pin "PC13"; unused-motors "E"; }
+firmware { unused-motors "E"; }
 spi-bus "s" from="main:SPI2"

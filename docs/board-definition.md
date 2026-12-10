@@ -317,7 +317,9 @@ firmware) reads the file in `build.rs` and generates the following:
      device (`SimResources::from_board`) follows the same rule.
    * **Inputs** (trigger conditions): the device's input table (below).
    * `led`s belong to the firmware: the first one is the status LED, used
-     for state patterns (user decision 2026-11-26).
+     for state patterns (user decision 2026-11-26). A board without an `led`
+     (and a build without `status-pin`) has no status LED: the image
+     drives no pin.
    * Heaters, `pwm-output`s and `output`s are not toggle pins. Heaters and
      `pwm-output`s are held inactive from boot; `output`s (e.g. the SKR's PS-ON, a generic
      output for an external PSU whose polarity the printer config gives)
@@ -377,7 +379,7 @@ PROPOSED.
   yet; add them with a board file `based-on` the vendor one).
 * **Unavailable slots.** A slot whose pin is a build-time spare output pin
   (`spare-pins`) or the build-time status LED pin
-  (`status-pin`, for boards without an `led`; an `led` is a
+  (`status-pin`, an optional LED for boards without an `led`; an `led` is a
   resource and so never in the table) keeps its index but is unavailable:
   `kiseki/input/cfg` answers `Unavailable` and bring-up fails with that.
   Indices therefore never depend on those unhashed build options.

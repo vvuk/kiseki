@@ -7,7 +7,7 @@
 // bus in one STM32G0 image. No repo board has that mix yet. The pins are
 // the SKR Mini E3 V3.0's (its TMC bus on USART4, its SPI1 header bus), the
 // chip select a free pin; no heater, LED or other pin: an image built from
-// this file needs a status pin (`status-pin`) and the SPI bus
+// this file may use a status pin (`status-pin`) and needs the SPI bus
 // (`spi-bus "SPI1-BUS"`). Never flash such an image; it exists to
 // compile and size the mix.
 

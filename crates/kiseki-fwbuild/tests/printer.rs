@@ -346,7 +346,7 @@ fn the_f1_toolhead_opens_a_declared_spi_bus() {
         "sovol-zero-toolhead",
         "--board",
         "--config-node",
-        "firmware { status-pin \"PC13\"; unused-motors \"E\"; }",
+        "firmware { unused-motors \"E\"; }",
         "--config-node",
         "spi-bus \"accel\" from=\"main:SPI2\"",
     ]
@@ -372,12 +372,12 @@ fn toolhead_plan(nodes: &[&str]) -> Result<Plan, String> {
 /// Its I2C2 is refused naming its bean; its LIS2DW12 on SPI2 is built.
 #[test]
 fn the_f1_toolhead_refuses_what_its_image_cannot_run() {
-    let e = toolhead_plan(&["firmware { status-pin \"PC13\"; }"]).unwrap_err();
+    let e = toolhead_plan(&[]).unwrap_err();
     assert!(
         e.contains("E (PA12)") && e.contains("ksk-hyb4") && e.contains("unused-motors \"E\""),
         "{e}"
     );
-    let unused = "firmware { status-pin \"PC13\"; unused-motors \"E\"; }";
+    let unused = "firmware { unused-motors \"E\"; }";
     let p = toolhead_plan(&[unused]).unwrap();
     assert_eq!(opt(&p, OptionKey::UnusedMotors), Some("E"));
     let e = toolhead_plan(&[unused, "i2c-bus \"b\" from=\"main:I2C2\""]).unwrap_err();
@@ -392,6 +392,23 @@ fn the_f1_toolhead_refuses_what_its_image_cannot_run() {
     .unwrap();
     assert_eq!(opt(&p, OptionKey::Accelerometer), Some("LIS2DW"));
     assert_eq!(opt(&p, OptionKey::SpiBus), Some("SPI2"));
+}
+
+/// A board with no `led` and no `status-pin` builds an image with no
+/// status LED; `status-pin` is still an override.
+#[test]
+fn a_board_without_a_status_led_resolves() {
+    let e = toolhead_plan(&[]).unwrap_err();
+    assert!(!e.contains("`led`") && !e.contains("status-pin"), "{e}");
+    let p = toolhead_plan(&["firmware { unused-motors \"E\"; }"]).unwrap();
+    assert_eq!(opt(&p, OptionKey::StatusPin), None);
+    assert!(
+        p.describe()
+            .contains("status LED: none (the board has no `led` and no status-pin)")
+    );
+    let p = toolhead_plan(&["firmware { status-pin \"PC13\"; unused-motors \"E\"; }"]).unwrap();
+    assert_eq!(opt(&p, OptionKey::StatusPin), Some("PC13"));
+    assert!(!p.describe().contains("status LED: none"));
 }
 
 fn text_has(p: &Plan, s: &str) -> bool {
@@ -1161,14 +1178,14 @@ fn the_writable_window_is_the_same_in_plan_print_and_flash_target() {
             Ok(p) => p,
             // Boards whose chip has no firmware crate yet cannot be planned.
             Err(e) if e.contains("has no firmware crate") => continue,
-            // No `led` (Sovol Zero toolhead): board mode needs a status pin;
-            // its extruder's driver line is not built on the F1 (ksk-hyb4).
-            Err(e) if e.contains("has no `led`") => {
+            // The Sovol Zero toolhead's extruder driver line is not built
+            // on the F1 (ksk-hyb4).
+            Err(e) if e.contains("ksk-hyb4") => {
                 let v: Vec<String> = [
                     id,
                     "--board",
                     "--config-node",
-                    "firmware { status-pin \"PC13\"; unused-motors \"E\"; }",
+                    "firmware { unused-motors \"E\"; }",
                 ]
                 .map(str::to_string)
                 .to_vec();

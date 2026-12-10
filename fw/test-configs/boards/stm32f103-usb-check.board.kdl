@@ -7,7 +7,7 @@
 // board's: the USB device's only pins (D+ PA12, D- PA11; DS5792 Rev 13,
 // Table 5, p. 34), the toolhead's crystal, Katapult layout and CAN pins.
 // No stepper, heater, LED or other pin: an image built from this file
-// drives nothing and needs a status pin (`firmware { status-pin }`). Never flash
+// drives nothing and may use a status pin (`firmware { status-pin }`). Never flash
 // such an image; it exists to compile and size the USB link.
 //
 // The USB D+ pull-up is assumed a fixed 1.5 kOhm resistor (the F103 has

@@ -447,8 +447,11 @@ pub fn boot_marker(_high: bool) {}
 
 /// Light the status LED with a direct BSRR write (panic handler).
 pub fn force_status_led_on() {
-    let (port, n, high) = board::STATUS_LED_ON;
-    write_level(port, n, high);
+    #[cfg(status_led)]
+    {
+        let (port, n, high) = board::STATUS_LED_ON;
+        write_level(port, n, high);
+    }
 }
 
 fn write_level(port: u8, n: u8, high: bool) {
@@ -1279,8 +1282,11 @@ impl BoardHal {
 
 /// Status LED off with a direct BSRR write (bootloader entry).
 pub fn force_status_led_off() {
-    let (port, n, high) = board::STATUS_LED_ON;
-    write_level(port, n, !high);
+    #[cfg(status_led)]
+    {
+        let (port, n, high) = board::STATUS_LED_ON;
+        write_level(port, n, !high);
+    }
 }
 
 /// The accelerometer stream state's storage, taken once at start-up
@@ -1292,8 +1298,8 @@ static ACCEL_PORT: static_cell::StaticCell<kiseki_fw_core::AccelPort> =
 
 /// Thread mode's half of the board (`motion.rs`, under the link lock).
 pub struct BoardLink {
-    /// Status LED (firmware-owned, `status.rs`).
-    status: OutPin,
+    /// Status LED (firmware-owned, `status.rs`); `None`: the board has none.
+    status: Option<OutPin>,
     /// Input table (`Pins::configure_input`; the motion half reads the
     /// same pins by IDR).
     inputs: [InputSlot; board::INPUT_COUNT],
@@ -1328,7 +1334,7 @@ pub struct BoardLink {
 impl BoardLink {
     /// Assemble (`heaters`: [`BoardHal::heater_pins`]).
     pub fn new(
-        status: OutPin,
+        status: Option<OutPin>,
         inputs: [InputSlot; board::INPUT_COUNT],
         heaters: [Option<RawPin>; board::HEATER_COUNT],
         hiz: [InPin; board::HIZ_NAMES.len()],
@@ -1359,7 +1365,9 @@ impl BoardLink {
 
     /// Drive the status LED (lit = `true`).
     pub fn set_status(&mut self, on: bool) {
-        self.status.set(on);
+        if let Some(s) = &mut self.status {
+            s.set(on);
+        }
     }
 
     /// Record how long `LinkCtx::handle` took (CAN receive task).

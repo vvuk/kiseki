@@ -446,12 +446,10 @@ fn every_real_board_resolves_or_says_why() {
     for id in plan::board_ids(&repo()) {
         match plan_of(&format!("{id} --board")) {
             Ok(p) => assert!(p.cargo_args.join(" ").contains("-p kiseki-fw-"), "{id}"),
-            // A board file without an `led` (the Sovol Zero toolhead: its
-            // pins are not known yet) needs a status pin from the config.
             Err(e) => assert!(
                 e.contains("has no firmware crate")
                     || e.contains("abstract base")
-                    || e.contains("has no `led`: set `status-pin"),
+                    || e.contains("ksk-hyb4"),
                 "{id}: {e}"
             ),
         }

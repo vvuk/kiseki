@@ -51,7 +51,7 @@ device "main" board="btt-skr-mini-e3-v3.0" {
         watchdog #true                 // the independent watchdog (default: on in every image)
         tick-in-ram #true              // motion tick code in RAM (default: board file, then G0 on, H7 off)
         step-output "burst"            // "burst" | "timed" (EXPERIMENTAL, STM32G0 only)
-        status-pin "PB9"               // status LED pin (board without `led`, or to free SWD)
+        status-pin "PB9"               // status LED pin (optional: a board without `led` has no status LED; or to free SWD)
         spare-pins "IO.1" "EXP1.3"     // header pins as host toggle pins 0, 1, ...
         unused-motors "MOTOR7"         // steppers kept inert (besides those no stepper uses, always inert)
         hardware-pwm #true             // hardware PWM where a pwm-output names a timer channel (default); #false: all software

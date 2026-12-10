@@ -1295,13 +1295,13 @@ pub fn stm32g0_fdcan_irqs(periph: &str) -> Option<(&'static str, &'static str)> 
 /// JTAG pins), and a GPIO write never reaches its pins.
 pub fn f1_swd_pin_users(
     device: &kiseki_board::Device<'_>,
-    led_pin: &str,
+    led_pin: Option<&str>,
     spare: &[&str],
 ) -> Vec<String> {
     use kiseki_board::model::DeviceBus;
     let swd = |p: &str| p == "PA13" || p == "PA14";
     let mut users = Vec::new();
-    if swd(led_pin) {
+    if let Some(led_pin) = led_pin.filter(|p| swd(p)) {
         users.push(format!("the status LED ({led_pin})"));
     }
     for s in spare.iter().filter(|s| swd(s)) {
@@ -4363,9 +4363,9 @@ mod tests {
              heater \"HE0\" pin=\"PA1\" active-low=#false\n",
         );
         let d = jtag.resolve(&DeviceChoices::default()).unwrap();
-        assert!(f1_swd_pin_users(&d, "PC13", &[]).is_empty());
+        assert!(f1_swd_pin_users(&d, Some("PC13"), &[]).is_empty());
         assert_eq!(
-            f1_swd_pin_users(&d, "PA13", &["PA14", "PB5"]),
+            f1_swd_pin_users(&d, Some("PA13"), &["PA14", "PB5"]),
             ["the status LED (PA13)", "spare pin PA14"]
         );
         // A board file without `swd` (so no pin conflict in the board
@@ -4376,7 +4376,10 @@ mod tests {
             "heater \"HE0\" pin=\"PA14\" active-low=#false\n",
         );
         let d = swd.resolve(&DeviceChoices::default()).unwrap();
-        assert_eq!(f1_swd_pin_users(&d, "PC13", &[]), ["heater `HE0` (PA14)"]);
+        assert_eq!(
+            f1_swd_pin_users(&d, Some("PC13"), &[]),
+            ["heater `HE0` (PA14)"]
+        );
     }
 
     /// ksk-fxtx: the toolhead's resources from the stock setup reach the
@@ -4419,7 +4422,7 @@ mod tests {
         park_motors(&mut r, &["E"]).unwrap();
         assert!(socket_lines(&r, Family::F1).is_ok());
         // Nothing on the SWD pins.
-        assert!(f1_swd_pin_users(&d, "PC13", &[]).is_empty());
+        assert!(f1_swd_pin_users(&d, Some("PC13"), &[]).is_empty());
         // A USB link added to the board is refused by the loader: PA11 and
         // PA12 are the extruder's enable and its driver's line.
         let p = concat!(

@@ -57,6 +57,9 @@ pub struct Plan {
     /// `--elf`: `elf` is a prebuilt image given by the caller; nothing is
     /// built and its build identity is checked before the flash.
     pub prebuilt: bool,
+    /// The image has no status LED: the board has no `led` and the config
+    /// sets no `status-pin` (`--print` says so).
+    pub no_status_led: bool,
     /// A test config: its checks and the equivalent command (`--print`).
     pub test: Option<TestInfo>,
 }
@@ -522,7 +525,9 @@ pub fn assemble(
         id: None,
         ..Default::default()
     };
+    let no_status_led = board.status_led().is_none() && options.get(OptionKey::StatusPin).is_none();
     Ok(Plan {
+        no_status_led,
         build_hash,
         copy_name: copy_name.unwrap_or_else(|| format!("{}-{link}", board.id)),
         sources,
@@ -575,6 +580,9 @@ impl Plan {
             "hash:     {:#018x} (the build hash the image reports, `BOARD_HASH`)\n",
             self.build_hash
         ));
+        if self.no_status_led {
+            s.push_str("status LED: none (the board has no `led` and no status-pin)\n");
+        }
         if let Some(t) = &self.test {
             s.push_str(&format!("test:     {}\n", t.checks()));
             s.push_str(&format!("same as:  {}\n", t.same_as));
@@ -656,6 +664,9 @@ impl Plan {
             "hash:     {:#018x} (the build hash the image must carry)\n",
             self.build_hash
         ));
+        if self.no_status_led {
+            s.push_str("status LED: none (the board has no `led` and no status-pin)\n");
+        }
         if let Some(c) = &self.config {
             s.push_str("config:   made by board mode:\n");
             s.push_str(c);

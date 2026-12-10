@@ -409,8 +409,10 @@ in the hwtest beans (`beans list -S hwtest`).
   | frozen (on or off, not changing) | hang; the watchdog resets ~0.5 s later |
   | off | rebooting into the bootloader |
 
-  On a board without `led`, `status-pin` names the pin; it also
-  overrides a board `led` (EBB36: the LED is on SWDIO PA13, so a build
+  A board may have no status LED: with no `led` and no `status-pin` the
+  image drives no pin and no pattern is shown (the supervisor, the watchdog
+  and the panic and bootloader-entry paths run the same). `status-pin` names
+  a pin for such a board; it also overrides a board `led` (EBB36: the LED is on SWDIO PA13, so a build
   with `status-pin "PB9"` keeps SWD and RTT usable). With a CAN link
   "host connected" means: a node id is assigned and the host spoke within
   the host-loss timeout.
@@ -488,7 +490,7 @@ body); `cargo build-fw` writes them to the options file `build.rs` reads:
 | `can-bitrate` | `link "can" ... bitrate=500000` | `1000000` | CAN bit rate for CAN links (10000..=1000000); must be hit exactly from the crystal with 8..25 quanta per bit (8 MHz: 1000000, 800000, 500000, 250000, 125000, ...; others fail the build); must match `ip link set <if> type can bitrate ...` |
 | `device-id` | `link "usb" id="eddy"` | derived from the MCU UID (12 base-32 characters) | device id: USB serial number and identify; 1 to 20 of `a-z 0-9 -` (checked); for boards whose UID is unusable or for readable names |
 | `device-id-suffix` | `link ... id="tool-0000" id-suffix="chip"` | none | `chip`: `device-id` is a prefix (at most 15 characters) and the id is `<prefix>-xxxx`, `xxxx` the first 4 hex digits of the chip's Katapult CAN UUID (`-none` on a chip without a usable unique id: none, or all 0x00 / all 0xFF bytes, as an RP2040 whose flash unique id cannot be read): one image for identical boards (`docs/config.md`) |
-| `status-pin` | `firmware { status-pin "PB9" }` | board's first `led` | status LED pin instead of the board's `led` (or for a board without one); must not be a pin used on-board (checked like spare pins) |
+| `status-pin` | `firmware { status-pin "PB9" }` | board's first `led`, else none | status LED pin instead of the board's `led` (or for a board without one, which otherwise has no status LED); must not be a pin used on-board (checked like spare pins) |
 | `spare-pins` | `firmware { spare-pins "IO.1" "EXP1.3" }` | none | header pins exposed as toggle pins 0, 1, ... (the only host pins) |
 | `watchdog` | `firmware { watchdog #false }` | `on` (every bootloader) | independent watchdog (see Status); `off` is for bench work and does not heat |
 | `log` | `firmware { log #true }` | `off` at 128 KiB flash or less after the bootloader offset, `on` above (always stated, so it is in the build hash) | defmt logging over RTT; the tool sets `DEFMT_LOG` to match. See "Logging on or off" |
@@ -2163,7 +2165,7 @@ References: RM0008 Rev 21, DS5319 Rev 20 (F103x8/xB, the toolhead's
 part) and DS5792 Rev 13 (F103xC/D/E), in `~/proj/kiseki-docs/`.
 
 ```sh
-cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { status-pin "PC13"; unused-motors "E"; }'
+cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { unused-motors "E"; }'
 ```
 
 * **What is known and built.** STM32F103 with an 8 MHz crystal, run at
@@ -2190,9 +2192,8 @@ cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { status-pin 
   and builds with it left unused (`unused-motors "E"`, `firmware {
   unused-motors "E"; }`: its enable held inactive, PA12 never driven), so
   an F1 image has no motion code yet. No status LED is known (the stock
-  setup names none), so the build needs a status pin
-  (`status-pin "PC13"` above is a build-check choice, **not** the
-  board's LED: do not flash that image to the toolhead). The I2C2 bus
+  setup names none), so the image has none (a `status-pin` would be a
+  guess at a free pin). The I2C2 bus
   (ksk-6afm) is refused when a config declares it; the LIS2DW12 on SPI2
   is read (ksk-iwoq, "Accelerometer"); hardware PWM is not built for the
   F1 yet.
@@ -2257,7 +2258,7 @@ cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { status-pin 
   SPI2/SPI3 run from different bus clocks); a `gpio` bus builds.
 
   ```sh
-  cargo build-fw sovol-zero-toolhead --board --config-node 'spi-bus "s" from="main:SPI2"' --config-node 'firmware { status-pin "PC13"; unused-motors "E"; }'
+  cargo build-fw sovol-zero-toolhead --board --config-node 'spi-bus "s" from="main:SPI2"' --config-node 'firmware { unused-motors "E"; }'
   ```
 * **Device tick.** The F103 has no 32-bit timer: TIM2 counts the low 16
   bits at 8 MHz, TIM3 the high 16 bits, clocked by TIM2's update through

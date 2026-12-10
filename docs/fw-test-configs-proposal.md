@@ -417,9 +417,9 @@ Checks: b = build (every file), c = `clippy`, t = `tick-code`.
 | Zero main build-h750 + clippy | full | `zero-main` | | b c |
 | Zero main `CAN_BRIDGE=can` build-h750 + clippy | full | `zero-main-can-bridge` | `bridge "can" interface="can0"` | b c |
 | F1 USB fixture + `STATUS_PIN=PC13` build-f1 + clippy | normal | `f1-usb` | `board="boards/stm32f103-usb-check.board.kdl"`; `FW{status-pin "PC13"}` | b c |
-| Zero toolhead + `SPI2` + `LIS2DW` build-f1 + tick + clippy (ksk-iwoq, added on the rebase onto it) | normal | `zero-toolhead-lis2dw` | `board="sovol-zero-toolhead"`; `FW{status-pin "PC13"; unused-motors "E"}`, `SPI(SPI2)`, `ACC(LIS2DW)` | b c t |
-| Zero toolhead + `SPI2` build-f1 + clippy | full | `full/zero-toolhead-spi2` | `board="sovol-zero-toolhead"`; `FW{status-pin "PC13"; unused-motors "E"}`, `SPI(SPI2)` | b c |
-| Zero toolhead build-f1 + clippy | full | `zero-toolhead` | `FW{status-pin "PC13"; unused-motors "E"}` | b c |
+| Zero toolhead + `SPI2` + `LIS2DW` build-f1 + tick + clippy (ksk-iwoq, added on the rebase onto it) | normal | `zero-toolhead-lis2dw` | `board="sovol-zero-toolhead"`; `FW{unused-motors "E"}`, `SPI(SPI2)`, `ACC(LIS2DW)` | b c t |
+| Zero toolhead + `SPI2` build-f1 + clippy | full | `full/zero-toolhead-spi2` | `board="sovol-zero-toolhead"`; `FW{unused-motors "E"}`, `SPI(SPI2)` | b c |
+| Zero toolhead build-f1 + clippy | full | `zero-toolhead` | `FW{unused-motors "E"}` | b c |
 | F1 USB + `CAN_BRIDGE` refused by `build.rs` | full | raw step, `refusals/f1-usb-can-bridge.options.kdl` (5.4) | | refusal |
 | F1 USB `--cfg link_can` refused by `compile_error` | full | raw step, `refusals/f1-usb.options.kdl` (5.4) | | refusal |
 | RP `I2C_BUS=LDC-I2C` build-rp + UF2 + clippy-rp | normal | `eddy-usb` | `board="btt-eddy-usb"` (board mode declares the board's probe and its `LDC-I2C` bus) | b c |
