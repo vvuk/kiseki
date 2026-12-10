@@ -42,7 +42,11 @@ fn zigzag(n: usize) -> Vec<[f64; 3]> {
 fn check_end(m: &Machine, sim: &SimPrinter, t: [f64; 3]) {
     let host: Vec<i64> = m.position().motors.iter().map(|x| x.usteps).collect();
     assert_eq!(sim.motor_steps(), host, "simulated motors vs host");
-    assert_eq!(m.motor_targets(t), host, "host vs kinematic targets");
+    assert_eq!(
+        m.motor_targets(t).unwrap(),
+        host,
+        "host vs kinematic targets"
+    );
 }
 
 #[test]

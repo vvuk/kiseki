@@ -57,6 +57,7 @@
 
 use crate::MachineError;
 use crate::homing::TrigErr;
+use crate::kinematics::KinematicsModel;
 use crate::machine::Inner;
 use crate::planner::{self, Phases, Profile};
 use kiseki_config::Axis;
@@ -486,7 +487,7 @@ impl Inner {
     /// [`Inner::probe_move_z`]), a profile or stream that cannot be built,
     /// segments ending off target, a stream longer than the device queue.
     fn plan_guarded(&self, to: [f64; 3], speed: f64) -> Result<Option<Planned>, MachineError> {
-        let from = self.toolhead();
+        let from = self.toolhead()?;
         let zc = self.cfg.axis(Axis::Z);
         if to[2] > from[2] + 1e-9 && to[2] > zc.max + 1e-9 {
             return Err(MachineError::OutOfLimits {
@@ -516,7 +517,8 @@ impl Inner {
         if dist < 1e-9 {
             return Ok(None);
         }
-        let mm_to = self.kin.linear_map().motors_from_toolhead(to);
+        // Refused (nothing sent) where the kinematics cannot reach `to`.
+        let mm_to = self.motors_for(to, Some(&self.motor_mm()))?;
         let moving: Vec<(usize, RawPosition)> = self
             .motors
             .iter()
@@ -604,8 +606,16 @@ impl Inner {
             // No trigger tick (already past at arm): nothing moved.
             at[i] = self.motors[i].mm_at(r.at_trigger.unwrap_or(r.start_position));
         }
-        let trig = self.kin.linear_map().toolhead_from_motors(&at);
-        let stop = self.toolhead();
+        // The motors have stopped. Without a toolhead position for the
+        // trigger or the stop nothing below (unhoming, lift, report) can
+        // be done honestly: the machine faults (devices halted).
+        let (Ok(trig), Ok(stop)) = (self.toolhead_of(&at), self.toolhead()) else {
+            let msg = format!(
+                "{op}: guarded travel stopped, and the kinematics has no toolhead position for the motors at the trigger or the stop"
+            );
+            self.fault(msg.clone());
+            return MachineError::Faulted(msg);
+        };
         let s_stop = (0..3)
             .map(|k| (stop[k] - plan.from[k]).powi(2))
             .sum::<f64>()
@@ -619,13 +629,8 @@ impl Inner {
         let mut unhomed = Vec::new();
         if !keep {
             for a in [Axis::X, Axis::Y] {
-                // Strictly the axis depends on a motor through the
-                // pseudo-inverse's column, not the motor's row; for the two
-                // kinds that exist (cartesian, CoreXY) both have the same
-                // non-zero pattern. A new kinematics must revisit this.
-                let drives = members
-                    .iter()
-                    .any(|&i| self.kin.linear_map().row(i)[a.index()] != 0.0);
+                // The axes whose value depends on a stopped motor.
+                let drives = members.iter().any(|&i| self.kin.motor_axes(i)[a.index()]);
                 if drives && self.homed[a.index()] {
                     self.homed[a.index()] = false;
                     unhomed.push(a);
@@ -687,15 +692,21 @@ impl Inner {
         };
         self.guard_stop = Some(rec.clone());
         // 3. Z up: clamped to position-max when Z is known, else blind.
-        let z_now = self.toolhead()[2];
+        // Nothing moved since the stop.
+        let z_now = stop[2];
         let zmax = self.cfg.axis(Axis::Z).max;
         let lift_text = if lift.z_known {
             let z_to = (z_now + lift.by).min(zmax);
             if z_to > z_now + 1e-6 {
                 match self.probe_move_z(z_to) {
                     Ok(()) => {
-                        rec.z_lifted_to = Some(self.toolhead()[2]);
-                        format!("Z lifted to {}", mm(self.toolhead()[2]))
+                        // `None` only where the kinematics has no toolhead
+                        // position after the lift: reported as unknown.
+                        rec.z_lifted_to = self.toolhead().ok().map(|p| p[2]);
+                        rec.z_lifted_to.map_or_else(
+                            || "Z lifted (to an unknown height)".to_string(),
+                            |z| format!("Z lifted to {}", mm(z)),
+                        )
                     }
                     Err(e @ MachineError::Faulted(_)) => {
                         self.guard_stop = Some(rec);
@@ -722,7 +733,7 @@ impl Inner {
             self.guard_blind_lift = true;
             match r {
                 Ok(()) => {
-                    rec.z_lifted_to = Some(self.toolhead()[2]);
+                    rec.z_lifted_to = self.toolhead().ok().map(|p| p[2]);
                     format!("Z lifted by {} mm (Z not homed)", mm(lift.by))
                 }
                 Err(e @ MachineError::Faulted(_)) => {

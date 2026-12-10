@@ -49,6 +49,7 @@
 
 use crate::MachineError;
 use crate::homing::{Approach, HomingReport, TrigErr};
+use crate::kinematics::KinematicsModel;
 use crate::machine::{Inner, driver_settings};
 use crate::planner;
 use kiseki_config::{Axis, Chopper, Direction};
@@ -109,11 +110,12 @@ impl Inner {
         // if it prints in SpreadCycle, and with `current=` every motor of
         // the axis (CoreXY: A and B both drive the move and both hit the
         // end) at the homing current.
+        let members = self.kin.axis_motors(axis).to_vec();
         let plan: Vec<(usize, bool)> = cfg
             .steppers
             .iter()
             .enumerate()
-            .filter(|(_, s)| s.role.moves(axis))
+            .filter(|(si, _)| members.contains(si))
             .map(|(si, s)| {
                 let switch = si == st.stepper
                     && s.driver
@@ -364,7 +366,7 @@ impl Inner {
         };
         self.abort_point(axis)?;
         self.homed[axis.index()] = true;
-        let cur = self.toolhead();
+        let cur = self.toolhead()?;
         let mut to = cur;
         to[axis.index()] = h.position - dir * h.retract;
         let homed = self.homed;
@@ -712,7 +714,7 @@ impl Inner {
         let Some(es) = ac.endstop.clone() else {
             return Err(refuse("no DIAG input".into()));
         };
-        let members = self.kin.linear_map().axis_motors(axis);
+        let members = self.kin.axis_motors(axis).to_vec();
         if let Some(&i) = members
             .iter()
             .find(|&&i| self.motors[i].device != es.device)
@@ -751,7 +753,7 @@ impl Inner {
             )));
         }
         if self.homed[ai] {
-            let to = self.toolhead()[ai] + d;
+            let to = self.toolhead()?[ai] + d;
             if !(to >= ac.min && to <= ac.max) {
                 return Err(refuse(format!(
                     "the move to {to:.2} leaves the axis limits {}..{}",
@@ -797,15 +799,10 @@ impl Inner {
     /// The other axes driven by a motor of `axis` (CoreXY: Y for X and X
     /// for Y; none on a cartesian printer).
     fn axes_sharing_motors(&self, axis: Axis) -> Vec<Axis> {
-        let members = self.kin.linear_map().axis_motors(axis);
+        let members = self.kin.axis_motors(axis);
         Axis::ALL
             .into_iter()
-            .filter(|&b| {
-                b != axis
-                    && members
-                        .iter()
-                        .any(|&i| self.kin.linear_map().row(i)[b.index()] != 0.0)
-            })
+            .filter(|&b| b != axis && self.kin.axis_motors(b).iter().any(|i| members.contains(i)))
             .collect()
     }
 
@@ -829,7 +826,7 @@ impl Inner {
             min_ticks: 0,
         };
         let was = self.homed[ai];
-        let start = self.toolhead()[ai];
+        let start = self.toolhead()?[ai];
         let mut clock_retries = 0;
         let rep = loop {
             // The move may end anywhere (DIAG, a fault): the axis is
@@ -939,7 +936,7 @@ impl Inner {
             stepper: sname.to_string(),
             speed,
             distance: d,
-            moved: self.toolhead()[ai] - start,
+            moved: self.toolhead()?[ai] - start,
             samples: sampler.samples,
             below_speed: sampler.below_speed,
             slow_reads: sampler.slow,

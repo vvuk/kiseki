@@ -390,8 +390,15 @@ impl Inner {
                     "{what}, but the bed shift at the homing point cannot be predicted (the pivots do not define a plane), so Z was not homed again; Z is not homed: home Z (G28 Z) before printing"
                 )));
             };
-            let z = self.toolhead()[2];
-            self.set_axis_here(Axis::Z, z + shift);
+            let Ok(t) = self.toolhead() else {
+                // The bed moved under the homing point: the old reference
+                // is stale, and without a toolhead it cannot be shifted.
+                self.homed[2] = false;
+                return Err(Self::zt_err(format!(
+                    "{what}, but the kinematics has no toolhead position for the motors, so Z was not homed again; Z is not homed: home Z (G28 Z) before printing"
+                )));
+            };
+            self.set_axis_here(Axis::Z, t[2] + shift);
         }
         // Z tilt keeps its own failure handling (only Z unhomed, or every
         // axis after a fault): not the G28 rule of `Machine::home`.

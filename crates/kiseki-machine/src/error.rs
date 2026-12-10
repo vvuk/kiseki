@@ -217,6 +217,12 @@ pub enum MachineError {
     /// Refused before anything was sent; the machine is unchanged.
     #[error("refused (nothing was sent, machine unchanged): {0}")]
     Refused(String),
+    /// The kinematics has no toolhead position for where the motors stand
+    /// (`KinematicsModel::toolhead_from_motors` gave none; a non-linear
+    /// kinematics before homing, `docs/kinematics-trait-proposal.md`
+    /// section 7). The operation stopped at that point.
+    #[error("no toolhead position for the current motor positions; home first (`home` or G28)")]
+    NoPosition,
     /// A resonance measurement ended without a result (stream, lost
     /// samples, abort, analysis refusal); the machine is at rest.
     #[error("resonance measurement: {0}")]

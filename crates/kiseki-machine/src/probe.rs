@@ -24,6 +24,7 @@
 use crate::MachineError;
 use crate::guard::{GUARD_LIFT_MARGIN, GuardLift, GuardedTravel};
 use crate::homing::TrigErr;
+use crate::kinematics::KinematicsModel;
 use crate::machine::Inner;
 use kiseki_config::Axis;
 use kiseki_config::eddy_probe::MapHeight;
@@ -305,7 +306,7 @@ impl Inner {
             });
         }
         let speed = zc.homing.as_ref().map_or(zc.max_velocity, |h| h.speed);
-        let cur = self.toolhead();
+        let cur = self.toolhead()?;
         let mut to = cur;
         to[2] = z;
         self.move_toolhead(cur, to, speed, None, [true, true, false])
@@ -315,8 +316,9 @@ impl Inner {
     /// Half the coarsest Z motor microstep, mm: a move to the travel height
     /// ends within it (the toolhead is computed from whole microsteps).
     fn z_half_microstep(&self) -> f64 {
-        let z = self.kin.linear_map().axis_motors(Axis::Z);
-        z.iter()
+        self.kin
+            .axis_motors(Axis::Z)
+            .iter()
             .map(|&i| 0.5 / self.motors[i].spm.max(1e-9))
             .fold(1e-6, f64::max)
     }
@@ -328,7 +330,10 @@ impl Inner {
         if !matches!(self.state, crate::State::Ready) {
             return " (machine faulted: the bed stays where it stopped)".into();
         }
-        if self.toolhead()[2] >= lift - self.z_half_microstep() {
+        let Ok(here) = self.toolhead() else {
+            return " (no toolhead position: Z not moved back)".into();
+        };
+        if here[2] >= lift - self.z_half_microstep() {
             return String::new();
         }
         match self.probe_move_z(lift) {
@@ -468,7 +473,7 @@ impl Inner {
     ) -> Result<(), MachineError> {
         // Up first, then across: the probe never travels low.
         let travel = p.travel_z();
-        let z_now = self.toolhead()[2];
+        let z_now = self.toolhead()?[2];
         if let Some(z) = up_to {
             if z > z_now + 1e-9 {
                 self.probe_move_z(z)?;
@@ -485,7 +490,7 @@ impl Inner {
                     let vz = self.guard_speeds().descent;
                     match self.travel_guard_height(GuardNeed::z_descent(offset, vz), depth) {
                         Some(g) => {
-                            let cur = self.toolhead();
+                            let cur = self.toolhead()?;
                             self.guarded_travel(
                                 op,
                                 GuardedTravel::Descent,
@@ -506,7 +511,7 @@ impl Inner {
             }
             self.probe_abort_point(op)?;
         }
-        let cur = self.toolhead();
+        let cur = self.toolhead()?;
         let to = [nozzle.0, nozzle.1, cur[2]];
         // The eddy probe watches the bed under the coil on the way
         // (`crate::guard`): a bed that comes within the guard height stops
@@ -566,7 +571,7 @@ impl Inner {
         let floor = trigger - depth - PROBE_DEPTH_MARGIN;
         let mut samples = Vec::new();
         for k in 0..t.samples {
-            let from = self.toolhead()[2];
+            let from = self.toolhead()?[2];
             let z = self.probe_descent(from - floor, t.probe_speed)?;
             samples.push(z - trigger);
             self.probe_abort_point(op)?;
@@ -653,7 +658,7 @@ impl Inner {
             Outcome::NotTriggered => {
                 return Err(probe_err(format!(
                     "the probe did not trigger within {travel:.2} mm of descent (down to {:.2}): no bed under the probe, a dead probe, or a bed tilted more than the probing depth (z-tilt max-correction, bed-mesh max-range) from the homing point (level it by hand first)",
-                    self.toolhead()[2]
+                    self.toolhead()?[2]
                 )));
             }
             Outcome::Fault(f) => {
@@ -685,7 +690,9 @@ impl Inner {
                 at[i] = self.motors[i].mm_at(p);
             }
         }
-        Ok(self.kin.linear_map().toolhead_from_motors(&at)[2])
+        // The motors have stopped; no toolhead at the trigger is an error
+        // of this probe (`NoPosition`).
+        Ok(self.toolhead_of(&at)?[2])
     }
 
     /// `settle-ms`, then `samples` stationary readings of `dwell-ms` at
@@ -700,7 +707,7 @@ impl Inner {
         t: &kiseki_config::probing::ProbingConfig,
     ) -> Result<Vec<f64>, MachineError> {
         self.wait_serviced(Duration::from_secs_f64(t.settle_ms / 1000.0))?;
-        let z = self.toolhead()[2];
+        let z = self.toolhead()?[2];
         let (h_lo, h_hi) = self
             .eddy_probe
             .as_ref()

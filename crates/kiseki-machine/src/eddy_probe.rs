@@ -27,6 +27,7 @@
 
 use crate::MachineError;
 use crate::homing::{Approach, HomingReport, TrigErr};
+use crate::kinematics::KinematicsModel;
 use crate::machine::Inner;
 use kiseki_config::Axis;
 use kiseki_config::eddy_probe::{EddyProbeConfig as Cfg, FreqMap, MapHeight};
@@ -775,7 +776,7 @@ impl Inner {
             ));
         }
         check_writable(&p.cfg.calibration_file).map_err(MachineError::Refused)?;
-        let cur = self.toolhead();
+        let cur = self.toolhead()?;
         let k = self.cfg.kinematics;
         self.move_toolhead(
             cur,
@@ -874,7 +875,7 @@ impl Inner {
                     "calibration: sweep target Z{z} outside 0..{zmax} (bug)"
                 )));
             }
-            let cur = self.toolhead();
+            let cur = self.toolhead()?;
             self.move_toolhead(
                 cur,
                 [cur[0], cur[1], z],
@@ -945,7 +946,7 @@ impl Inner {
             return None;
         }
         let offset = self.eddy_probe_ready().ok()?.cfg.offset;
-        let t = self.toolhead();
+        let t = self.toolhead().ok()?;
         coil_check(
             (t[0], t[1]),
             offset,
@@ -988,7 +989,7 @@ impl Inner {
         }
         let xy = self.cfg.axis(Axis::Z).homing.as_ref().and_then(|h| h.xy);
         if xy.is_none() {
-            let t = self.toolhead();
+            let t = self.toolhead()?;
             coil_in_limits(
                 (t[0], t[1]),
                 p.cfg.offset,
@@ -1197,12 +1198,11 @@ impl Inner {
         let floor = homed_approach_floor(trig);
         let z_microstep = self
             .kin
-            .linear_map()
             .axis_motors(axis)
             .iter()
             .map(|&i| 1.0 / self.motors[i].spm.abs())
             .fold(1e-6, f64::max);
-        let start_z = self.toolhead()[2];
+        let start_z = self.toolhead()?[2];
         let mut prev = match start {
             MapHeight::Height(v) => Some(v),
             _ => None,
@@ -1218,7 +1218,7 @@ impl Inner {
             // Z homed before: never below `floor` of the known Z. Unhomed:
             // at most `unhomed_bound` of travel in this approach.
             let left = if known {
-                self.toolhead()[2] - floor
+                self.toolhead()?[2] - floor
             } else {
                 unhomed_bound - ran
             };
@@ -1229,7 +1229,7 @@ impl Inner {
                 let msg = if known && ran == 0.0 {
                     return Err(self.homing_error(format!(
                         "the known Z {:.2} is at or below the approach floor {floor:.2} mm: {}",
-                        self.toolhead()[2],
+                        self.toolhead()?[2],
                         HOMED_BOUND_ADVICE
                     )));
                 } else if known {
@@ -1259,7 +1259,7 @@ impl Inner {
             // steps with the trigger at the trigger height.
             let far_move = prev.is_none();
             let d = approach_move(trig, prev, left);
-            let z_before = self.toolhead()[2];
+            let z_before = self.toolhead()?[2];
             let (rep, members) = match self.triggered(
                 axis,
                 -d,
@@ -1332,7 +1332,7 @@ impl Inner {
                 {
                     // The move ended without the trigger at the trigger
                     // height: the reading must show the bed approaching.
-                    let moved_now = (z_before - self.toolhead()[2]).max(0.0);
+                    let moved_now = (z_before - self.toolhead()?[2]).max(0.0);
                     ran += moved_now;
                     self.abort_point(axis)?;
                     let verdict = match self.eddy_probe_measure(Duration::from_millis(STEP_READ_MS))
@@ -1374,7 +1374,11 @@ impl Inner {
                     // then one retry.
                     retried_trigger = true;
                     let zmax = self.cfg.axis(axis).max;
-                    let known_z = known.then(|| self.toolhead()[2]);
+                    let known_z = if known {
+                        Some(self.toolhead()?[2])
+                    } else {
+                        None
+                    };
                     let d = rearm_lift(known_z, zmax, h.retract, trig)
                         .map_err(|m| self.homing_error(m))?;
                     self.axis_move(axis, d, h.speed, h.accel)?;
@@ -1433,7 +1437,7 @@ impl Inner {
         };
         self.abort_point(axis)?;
         // 4. Stationary reading through the map sets Z.
-        let stop_z = self.toolhead()[2];
+        let stop_z = self.toolhead()?[2];
         let (m, now) = self.eddy_probe_height_now()?;
         if m.far > 0 {
             return Err(self.homing_error(format!(
@@ -1453,7 +1457,7 @@ impl Inner {
         self.set_axis_here(axis, z);
         self.homed[2] = true;
         // 5. Retract to an absolute height.
-        let cur = self.toolhead();
+        let cur = self.toolhead()?;
         let homed = self.homed;
         self.move_toolhead(
             cur,
@@ -1465,8 +1469,8 @@ impl Inner {
         let overshoot = rep
             .motors
             .iter()
-            .zip(self.kin.linear_map().axis_motors(axis))
-            .filter_map(|(r, i)| {
+            .zip(self.kin.axis_motors(axis))
+            .filter_map(|(r, &i)| {
                 r.overshoot
                     .map(|o| (o as f64 / kiseki_motion_eval::ONE as f64 / self.motors[i].spm).abs())
             })
@@ -1510,7 +1514,7 @@ impl Inner {
         lift: f64,
         moved: &mut bool,
     ) -> Result<bool, MachineError> {
-        let cur = self.toolhead();
+        let cur = self.toolhead()?;
         // The kinematics' `max-velocity`, as the load check assumes.
         let v = self.guard_speeds().homing;
         let offset = p.cfg.offset;
@@ -1560,7 +1564,7 @@ impl Inner {
                 )));
             }
         }
-        let z = self.toolhead()[2];
+        let z = self.toolhead()?[2];
         let z_known = self.homed[2];
         self.guarded_travel(
             "homing z",
@@ -1596,7 +1600,7 @@ impl Inner {
     ) -> Result<(), MachineError> {
         let mut d = d;
         if known {
-            let here = self.toolhead()[2];
+            let here = self.toolhead()?[2];
             d = d.min((self.cfg.axis(Axis::Z).max - here).max(0.0));
         }
         if d <= 0.0 {

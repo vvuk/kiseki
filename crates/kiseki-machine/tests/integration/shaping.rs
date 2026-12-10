@@ -77,7 +77,7 @@ fn check_all(m: &Machine, sim: &SimPrinter) {
     let host: Vec<i64> = p.motors.iter().map(|x| x.usteps).collect();
     assert_eq!(sim.motor_steps(), host, "simulated motors vs host mirror");
     let q = m.queued_pose().unwrap();
-    let mut want = m.motor_targets([q[0], q[1], q[2]]);
+    let mut want = m.motor_targets([q[0], q[1], q[2]]).unwrap();
     want[e_index(m)] = (q[3] * e_spm(m)).round() as i64;
     assert_eq!(host, want, "motors vs kinematic targets (E included)");
 }

@@ -920,7 +920,7 @@ impl Inner {
         // there is to that same height over the bed: the probing lift or
         // scan height,
         // clear of it by the config checks.)
-        let cur = self.toolhead();
+        let cur = self.toolhead()?;
         let to = mesh.to_motor(cur);
         if (to[2] - cur[2]).abs() > 1e-9 {
             if to[2] > zc.max + 1e-9 {
@@ -942,7 +942,7 @@ impl Inner {
     /// Where the toolhead is in both frames and what the mesh adds there
     /// (`None` without a mesh in force).
     pub(crate) fn mesh_readout(&self) -> Option<MeshReadout> {
-        self.mesh_readout_at(self.toolhead())
+        self.mesh_readout_at(self.toolhead().ok()?)
     }
 
     /// [`Self::mesh_readout`] at motor-frame toolhead position `p` (the

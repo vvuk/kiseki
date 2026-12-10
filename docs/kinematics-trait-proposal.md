@@ -2,7 +2,7 @@
 
 Lific K-383 (plan K-PLAN-14; slices 0 to 5 are K-588 to K-593). Status: **accepted 2026-12-09** (user: the
 proposal, the plan and all seven decisions as recommended; record in
-"Decisions" at the end). Slices 0 and 1 are built, on the simulator
+"Decisions" at the end). Slices 0 to 2 are built, on the simulator
 ("As built" at the end). The seven decided points are marked DECIDED; the
 rest of the design is the accepted plan, and the points still unresolved
 are marked OPEN.
@@ -628,3 +628,52 @@ now only the re-export):
   run through the enum and on `Linear` for the Ender 3 fixture, the
   Trident (3 Z), the 4-Z CoreXY and an explicit two-Z cartesian. Slice 0's
   digests, `planner_golden` and `UNSHAPED_STREAM` unchanged.
+
+**Slice 2 (K-590), built on the simulator.** The map and membership sites
+(6, 7, 20, 21, 23, 25-28, 31) call the trait; none of them uses the shim
+any more. `Unreachable` has a `Display`. What a failed map does:
+
+* **Forward map, commanded moves** (`move_toolhead`, the guarded travel's
+  plan; `near` = where the motors stand): `Unreachable` refuses the move
+  before anything is sent, as `MachineError::Refused("X.. Y.. Z..: the
+  kinematics cannot reach it: ..")`. `Machine::motor_targets` returns that
+  refusal too (it now returns a `Result`). Queued moves are not mapped
+  here (segment generation, slice 3); `check_move` is not called yet.
+* **Inverse map, internal** (`Inner::toolhead`, so `pose`, `queued_pose`
+  and the ~50 homing, probing, Z tilt, mesh and stall readers): a `None`
+  is the new `MachineError::NoPosition` ("no toolhead position for the
+  current motor positions; home first"), returned with `?`. Every such
+  reader runs before a move is sent or after one has ended (motors at
+  rest); stall homing and tuning restore their drivers on every exit
+  (`with_stall_drive`); a failure after motion goes to the handling the
+  operation already has (homing unhomes the axis, the probes lift back,
+  the eddy calibration unhomes Z). Z tilt's eddy re-homing after
+  corrections reads the toolhead to shift the Z reference: without one,
+  Z is left not homed and the error is the usual Z tilt one (corrections
+  applied, Z not homed). The queue's stop (`stop_window`, nothing
+  committed yet) cannot plan a stop without a pose: it faults the machine
+  through the queue's existing `Lost` path. Best-effort readers
+  (`probe_safe_lift`, `mesh_readout`, the coil check after X/Y homing)
+  answer "unknown" instead.
+* **Inverse map at a trigger**: the switch probe's descent returns
+  `NoPosition` (motors stopped); the travel guard's stop handling faults
+  the machine (it cannot unhome, lift or report honestly without the
+  trigger and stop positions; no guard stop record is kept for clients,
+  and the switch probe and the guard differ on the same condition: both
+  left to K-593); its lift report takes the lifted Z as
+  unknown when there is none.
+* **Reports** (status, `Machine::position`, telemetry): no position on
+  every axis, as for an unhomed axis (`None`), and no mesh readout.
+* **Simulator** (`Phys`): no toolhead for the simulated motors panics
+  with a message (test infrastructure); an unreachable start position is
+  `SimPrinter::spawn`'s error.
+* Membership: `axis_motors` for the eddy and switch probe resolution, the
+  eddy overshoot report, the stall DIAG device check and the drivers
+  switched for sensorless homing (site 20, was `Role::moves`);
+  `axes_sharing_motors` composes `axis_motors` with `axis_motors`; the
+  guard's unhoming uses `motor_axes` (section 11's comment answered).
+
+None of these failures can happen with `Linear`; the error paths are
+covered by unit tests of the refusal and its text, and wait for the
+test-only non-linear variant (slice 5, K-593) to run end to end. Slice
+0's digests, `planner_golden` and `UNSHAPED_STREAM` unchanged.

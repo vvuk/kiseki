@@ -71,7 +71,10 @@ fn long_slow_moves_stream_under_credit() {
     let segs = r.motors.iter().map(|x| x.3).max().unwrap();
     println!("streamed {segs} segments per motor in {:.2} s", r.duration);
     assert!(segs > 16, "{segs}");
-    assert_eq!(sim.motor_steps()[0], m.motor_targets([60.0, 0.0, 0.0])[0]);
+    assert_eq!(
+        sim.motor_steps()[0],
+        m.motor_targets([60.0, 0.0, 0.0]).unwrap()[0]
+    );
     // A slow approach that cannot be queued whole is refused before the
     // fast approach runs: the whole homing plan is checked before any
     // motion (see also review2.rs).

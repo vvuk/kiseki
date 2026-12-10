@@ -152,7 +152,7 @@ fn device_vanishing_mid_move_faults_and_halts_the_others() {
     let (m, sim) = bring_up(&cfg, &sim_opts([280.0, 280.0, 5.0]));
     m.home(&[]).unwrap();
     let target = [Some(20.0), Some(30.0), Some(40.0)];
-    let want = m.motor_targets([20.0, 30.0, 40.0]);
+    let want = m.motor_targets([20.0, 30.0, 40.0]).unwrap();
     let t0 = m.clock().now();
     let (r, muted_at) = std::thread::scope(|s| {
         let h = m

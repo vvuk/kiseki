@@ -305,7 +305,7 @@ impl Inner {
         moved: &mut bool,
     ) -> Result<(), MachineError> {
         if let (Axis::Z, Some((x, y))) = (axis, h.xy) {
-            let cur = self.toolhead();
+            let cur = self.toolhead()?;
             let v = self.cfg.kinematics.max_velocity;
             let homed = self.homed;
             self.move_toolhead(cur, [x, y, cur[2]], v, None, homed)?;
@@ -356,7 +356,7 @@ impl Inner {
         // bounded by the axis limits; otherwise it is a blind move of
         // 2 x retract away from the endstop.
         let known = self.homed[axis.index()];
-        let here = self.toolhead()[axis.index()];
+        let here = self.toolhead()?[axis.index()];
         self.homed[axis.index()] = false;
         let dir = if h.direction == Direction::Min {
             -1.0
@@ -428,7 +428,7 @@ impl Inner {
             // Single approach (`second-approach #false`): the fast trigger
             // is the reference; final retract to an absolute position.
             self.homed[axis.index()] = true;
-            let cur = self.toolhead();
+            let cur = self.toolhead()?;
             let mut to = cur;
             to[axis.index()] = h.position - dir * h.retract;
             let homed = self.homed;
@@ -445,7 +445,7 @@ impl Inner {
         // retract goes to an absolute, in-limits position.
         let mut check = self.homed;
         check[axis.index()] = true;
-        let cur = self.toolhead();
+        let cur = self.toolhead()?;
         let mut to = cur;
         to[axis.index()] = h.position - dir * h.retract;
         self.move_toolhead(cur, to, h.speed, Some(h.accel), check)?;
@@ -466,7 +466,7 @@ impl Inner {
         self.homed[axis.index()] = true;
         // Final retract to an absolute position: overshoot does not stay
         // in the result.
-        let cur = self.toolhead();
+        let cur = self.toolhead()?;
         let mut to = cur;
         to[axis.index()] = h.position - dir * h.retract;
         let homed = self.homed;

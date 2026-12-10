@@ -134,7 +134,7 @@ fn scenario_with(output: SimStepOutput, chord: f64) -> Outcome {
     let host: Vec<i64> = m.position().motors.iter().map(|x| x.usteps).collect();
     assert_eq!(final_steps, host);
     let q = m.queued_pose().unwrap();
-    let want = m.motor_targets([q[0], q[1], q[2]]);
+    let want = m.motor_targets([q[0], q[1], q[2]]).unwrap();
     assert_eq!(&host[..3], &want[..3]);
     let out = dev.outputs();
     let cubics = out.segment_log.iter().filter(|e| e.2.d3 != 0).count();

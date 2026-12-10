@@ -6,7 +6,7 @@
 //! motion in toolhead space.
 
 use crate::MachineError;
-use crate::kinematics::Kinematics;
+use crate::kinematics::{Kinematics, KinematicsModel, Unreachable};
 use crate::lookahead::{Cornering, MoveSpec};
 use crate::planner::{self, Phases, Profile};
 use crate::queue::{
@@ -1883,18 +1883,21 @@ impl Machine {
                 .zip(&raws)
                 .map(|(m, &r)| m.mm_at(r))
                 .collect();
-            g.kin.linear_map().toolhead_from_motors(&mm)
+            // `None`: the kinematics has no toolhead position for these
+            // motors; every axis then reports no position, as unhomed.
+            g.kin.toolhead_from_motors(&mm)
         };
         // The logical toolhead (the bed mesh removed) from the same live
         // snapshot: what `Machine::position` reads, so the model's
         // `toolhead.live_position` and the state document's
         // `machine.position` follow the nozzle mid-move, not the frozen
         // whole-microstep position a run started from.
-        let logical = g.to_logical4([live[0], live[1], live[2], 0.0]);
+        let logical = live.map(|l| g.to_logical4([l[0], l[1], l[2], 0.0]));
+        let known = |p: Option<[f64; 3]>| [0, 1, 2].map(|i| p.filter(|_| g.homed[i]).map(|p| p[i]));
         Status {
             state: g.state.clone(),
             homed: g.homed,
-            position: [0, 1, 2].map(|i| g.homed[i].then_some(logical[i])),
+            position: known(logical.map(|l| [l[0], l[1], l[2]])),
             devices: g
                 .devs
                 .iter()
@@ -1929,8 +1932,8 @@ impl Machine {
             motors: Self::motors_of(g, &raws),
             // One snapshot of the live motor positions for both: the mesh
             // readout is for the position shown, also mid-move.
-            motor_position: [0, 1, 2].map(|i| g.homed[i].then_some(live[i])),
-            mesh_readout: g.mesh_readout_at(live),
+            motor_position: known(live),
+            mesh_readout: live.and_then(|l| g.mesh_readout_at(l)),
             limits: g.toolhead,
             shapers: Shapers {
                 x: g.shaping.x,
@@ -1965,11 +1968,14 @@ impl Machine {
             .zip(&raws)
             .map(|(m, &r)| m.mm_at(r))
             .collect();
-        let p = g.kin.linear_map().toolhead_from_motors(&mm);
-        // Logical: the bed mesh in force removed.
-        let p = g.to_logical4([p[0], p[1], p[2], 0.0]);
+        // Logical: the bed mesh in force removed. `None` (no toolhead
+        // position for these motors): every axis reports none, as unhomed.
+        let p = g
+            .kin
+            .toolhead_from_motors(&mm)
+            .map(|p| g.to_logical4([p[0], p[1], p[2], 0.0]));
         Position {
-            toolhead: [0, 1, 2].map(|i| g.homed[i].then_some(p[i])),
+            toolhead: [0, 1, 2].map(|i| p.filter(|_| g.homed[i]).map(|p| p[i])),
             homed: g.homed,
             motors: g
                 .motors
@@ -1987,16 +1993,17 @@ impl Machine {
     }
 
     /// The motor microsteps a toolhead position maps to (what a move to
-    /// `p` ends at), per motor in config order.
-    pub fn motor_targets(&self, p: [f64; 3]) -> Vec<i64> {
+    /// `p` ends at), per motor in config order. Refused where the
+    /// kinematics cannot reach `p`.
+    pub fn motor_targets(&self, p: [f64; 3]) -> Result<Vec<i64>, MachineError> {
         let g = lock(&self.inner);
         let p = g.comp().map_or(p, |m| m.to_motor(p));
-        let mm = g.kin.linear_map().motors_from_toolhead(p);
-        g.motors
+        let mm = g.motors_for(p, None)?;
+        Ok(g.motors
             .iter()
             .zip(mm)
             .map(|(m, v)| m.target_for(v).0)
-            .collect()
+            .collect())
     }
 
     /// Force-move (G-code `FORCE_MOVE X= Y= Z=`, `machine force-move`,
@@ -2061,7 +2068,7 @@ impl Machine {
         let mut g = lock(&self.inner);
         g.require_ready("move")?;
         g.begin_op()?;
-        let cur = g.toolhead();
+        let cur = g.toolhead()?;
         let lc = g.to_logical4([cur[0], cur[1], cur[2], 0.0]);
         let mut p = [lc[0], lc[1], lc[2]];
         let mut unhomed = String::new();
@@ -2096,7 +2103,7 @@ impl Machine {
             // which the print-time queue streams (one rest-to-rest run).
             let clk = g.clock();
             let start = clk.now();
-            let lcur = g.to_logical4(g.pose());
+            let lcur = g.to_logical4(g.pose()?);
             drop(g);
             let d = (0..3).map(|i| (p[i] - lcur[i]).powi(2)).sum::<f64>().sqrt();
             // Not a G-code move: the config's toolhead limits, as without
@@ -2185,7 +2192,7 @@ impl Machine {
             }
             // The queued end in the motor frame, and logically (the mesh
             // in force removed).
-            let from_motor = g.queued_pose();
+            let from_motor = g.queued_pose()?;
             let from = g.to_logical4(from_motor);
             let mut to = from;
             let mut unhomed = String::new();
@@ -2285,7 +2292,7 @@ impl Machine {
             if !g.engine.active() && self.queue.lock().idle {
                 g.begin_op()?;
             }
-            (g.queued_pose(), self.queue.lock().fault_gen)
+            (g.queued_pose()?, self.queue.lock().fault_gen)
         };
         self.push(Item::Move(MoveSpec::dwell(pose, d.as_secs_f64())), g0, None)
             .map(|_| ())
@@ -2446,7 +2453,7 @@ impl Machine {
                 op: "query the position",
                 state: State::Shutdown,
             }),
-            _ => Ok(g.to_logical4(g.queued_pose())),
+            _ => Ok(g.to_logical4(g.queued_pose()?)),
         }
     }
 
@@ -3194,7 +3201,7 @@ impl Machine {
         // The motors stay where they are, so the logical Z becomes the
         // motor Z: it must be a legal logical Z.
         if g.comp().is_some() {
-            let z = g.toolhead()[2];
+            let z = g.toolhead()?[2];
             let zc = g.cfg.axis(Axis::Z).clone();
             if z < zc.min - 1e-9 || z > zc.max + 1e-9 {
                 return Err(MachineError::Refused(format!(
@@ -3827,6 +3834,12 @@ pub struct ShapedLimits {
     pub advance: Option<AdvanceLimits>,
 }
 
+/// The refusal of a move to `p` the kinematics cannot reach: nothing was
+/// sent (every caller maps the target before queueing or sending).
+pub(crate) fn unreachable_refusal(p: [f64; 3], e: &Unreachable) -> MachineError {
+    MachineError::Refused(format!("X{} Y{} Z{}: {e}", p[0], p[1], p[2]))
+}
+
 /// Seconds to a Duration, saturating (never panics).
 pub(crate) fn secs(s: f64) -> Duration {
     Duration::try_from_secs_f64(s.max(0.0)).unwrap_or(Duration::from_secs(u32::MAX.into()))
@@ -3909,27 +3922,56 @@ impl Inner {
 
     /// Toolhead from the motors' whole microsteps (every axis, homed or
     /// not; internal).
-    pub(crate) fn toolhead(&self) -> [f64; 3] {
+    /// [`MachineError::NoPosition`] when the kinematics has no toolhead
+    /// position for the motors (never for the linear kinematics).
+    pub(crate) fn toolhead(&self) -> Result<[f64; 3], MachineError> {
         let mm: Vec<f64> = self.motors.iter().map(Motor::mm).collect();
-        self.kin.linear_map().toolhead_from_motors(&mm)
+        self.toolhead_of(&mm)
+    }
+
+    /// Toolhead from motor travel `mm` (one per motor, config order);
+    /// [`MachineError::NoPosition`] when the kinematics has none there.
+    pub(crate) fn toolhead_of(&self, mm: &[f64]) -> Result<[f64; 3], MachineError> {
+        self.kin
+            .toolhead_from_motors(mm)
+            .ok_or(MachineError::NoPosition)
+    }
+
+    /// Motor travel (mm, one per motor) for the toolhead at `p`, refused
+    /// ([`unreachable_refusal`]) where the kinematics cannot reach it.
+    /// `near`: the motors' current travel, for a kinematics with branches.
+    pub(crate) fn motors_for(
+        &self,
+        p: [f64; 3],
+        near: Option<&[f64]>,
+    ) -> Result<Vec<f64>, MachineError> {
+        self.kin
+            .motors_from_toolhead(p, near)
+            .map_err(|e| unreachable_refusal(p, &e))
+    }
+
+    /// Where the motors stand, mm of travel each (config order).
+    pub(crate) fn motor_mm(&self) -> Vec<f64> {
+        self.motors.iter().map(Motor::mm).collect()
     }
 
     /// Toolhead and extruder (filament mm) from the motors' whole
     /// microsteps.
-    pub(crate) fn pose(&self) -> [f64; 4] {
-        let t = self.toolhead();
+    pub(crate) fn pose(&self) -> Result<[f64; 4], MachineError> {
+        let t = self.toolhead()?;
         let e = self
             .motors
             .iter()
             .find(|m| m.e != 0.0)
             .map_or(0.0, Motor::mm);
-        [t[0], t[1], t[2], e]
+        Ok([t[0], t[1], t[2], e])
     }
 
     /// The queued view: the end of everything queued, else where the motors
     /// stand.
-    pub(crate) fn queued_pose(&self) -> [f64; 4] {
-        self.queue.lock().tail.unwrap_or_else(|| self.pose())
+    pub(crate) fn queued_pose(&self) -> Result<[f64; 4], MachineError> {
+        let tail = self.queue.lock().tail;
+        tail.map_or_else(|| self.pose(), Ok)
     }
 
     /// Motion ticks per second of device `d` (fitted clock rate).
@@ -5065,7 +5107,9 @@ impl Inner {
         }
         let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
         let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-        let mm = self.kin.linear_map().motors_from_toolhead(to);
+        // Refused here, before anything is sent, where the kinematics
+        // cannot reach `to`.
+        let mm = self.motors_for(to, Some(&self.motor_mm()))?;
         // The extruder does not move with the toolhead (its row is zero).
         let targets: Vec<(usize, RawPosition)> = self
             .motors
@@ -6704,6 +6748,29 @@ pub fn lock_out_cause(f: &kiseki_proto::Fault) -> Option<&'static str> {
         }
         FaultCode::InternalError => Some("a firmware internal error"),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod kinematics_error_tests {
+    use super::*;
+
+    #[test]
+    fn an_unreachable_target_is_a_refusal_naming_it() {
+        let e = unreachable_refusal([1.5, -2.0, 30.0], &Unreachable("outside the arms".into()));
+        assert!(matches!(e, MachineError::Refused(_)), "{e:?}");
+        assert_eq!(
+            e.to_string(),
+            "refused (nothing was sent, machine unchanged): X1.5 Y-2 Z30: the kinematics cannot reach it: outside the arms"
+        );
+    }
+
+    #[test]
+    fn no_position_tells_to_home() {
+        assert_eq!(
+            MachineError::NoPosition.to_string(),
+            "no toolhead position for the current motor positions; home first (`home` or G28)"
+        );
     }
 }
 

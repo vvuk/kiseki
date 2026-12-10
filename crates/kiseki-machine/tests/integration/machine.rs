@@ -81,7 +81,11 @@ fn check_at(m: &Machine, sim: &SimPrinter, t: [f64; 3], slack: [f64; 3]) {
     let p = m.position();
     let host: Vec<i64> = p.motors.iter().map(|x| x.usteps).collect();
     assert_eq!(sim.motor_steps(), host, "simulated motors vs host tracking");
-    assert_eq!(m.motor_targets(t), host, "host motors vs kinematic targets");
+    assert_eq!(
+        m.motor_targets(t).unwrap(),
+        host,
+        "host motors vs kinematic targets"
+    );
     let phys = sim.toolhead();
     for a in Axis::ALL {
         let i = a.index();

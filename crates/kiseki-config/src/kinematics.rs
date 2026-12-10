@@ -46,6 +46,14 @@ pub type Point = [f64; 3];
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unreachable(pub String);
 
+impl std::fmt::Display for Unreachable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the kinematics cannot reach it: {}", self.0)
+    }
+}
+
+impl std::error::Error for Unreachable {}
+
 /// Per-motor rate bounds over a straight stretch `from + s u`, `s` in
 /// `0..=len` (`u` a unit direction): motor travel per mm of path lies in
 /// `lo..=hi`; `curv` bounds |d²m/ds²| (motor mm per mm² of path).
@@ -490,6 +498,15 @@ mod tests {
         }
         assert_eq!(k.axis_motors(Axis::X), &[0, 1]);
         assert_eq!(k.axis_motors(Axis::Z), &[2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn unreachable_displays_its_reason() {
+        let e = Unreachable("beyond the reach radius".into());
+        assert_eq!(
+            e.to_string(),
+            "the kinematics cannot reach it: beyond the reach radius"
+        );
     }
 
     #[test]

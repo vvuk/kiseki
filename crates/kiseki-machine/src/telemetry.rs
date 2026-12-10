@@ -25,6 +25,7 @@
 //!   socket nothing listens on ([`claim_socket_path`]).
 //! * Nothing the tap does can fault the machine: it only reads.
 
+use crate::kinematics::KinematicsModel;
 use crate::machine::Machine;
 use kiseki_telemetry::{
     ClockSnap, DeviceInfo, DeviceSnap, Event, FanSnap, HeaterSnap, Hello, LinkSnap, MotionSnap,
@@ -795,10 +796,11 @@ impl Machine {
             .zip(&raws)
             .map(|(m, &r)| m.mm_at(r))
             .collect();
-        let p = g.kin.linear_map().toolhead_from_motors(&mm);
-        // Unhomed axes report no position; the speed skips them and drops the
-        // interval in which one became homed (`speed_over`).
-        let toolhead = [0, 1, 2].map(|i| g.homed[i].then_some(p[i]));
+        // Unhomed axes report no position, and every axis when the
+        // kinematics has none for these motors; the speed skips them and
+        // drops the interval in which one became known (`speed_over`).
+        let p = g.kin.toolhead_from_motors(&mm);
+        let toolhead = [0, 1, 2].map(|i| p.filter(|_| g.homed[i]).map(|p| p[i]));
         let segments: u64 = st.per_device.iter().map(|d| d.0).sum();
         let pieces = st.merged + st.generated;
         let snap = Snapshot {
@@ -809,7 +811,7 @@ impl Machine {
                 ahead_s: health.ahead.as_secs_f64(),
                 pending: pending as u64,
                 window: g.engine.window_len() as u64,
-                toolhead_mm: [0, 1, 2].map(|i| g.homed[i].then_some(p[i])),
+                toolhead_mm: toolhead,
                 extruder_mm: g
                     .motors
                     .iter()

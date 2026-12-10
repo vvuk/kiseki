@@ -277,7 +277,7 @@ impl Inner {
             });
         }
         let axc = cfg.axis(axis);
-        let position = self.toolhead()[ai];
+        let position = self.toolhead()?[ai];
         let plan = Plan {
             axis: if axis == Axis::X { "X" } else { "Y" },
             band: (f0, f1),

@@ -152,7 +152,7 @@ fn heated_print_with(printer: &str, cfg: PrinterConfig, can_bus: bool, max_s: f6
     let host: Vec<i64> = p.motors.iter().map(|x| x.usteps).collect();
     assert_eq!(sim.motor_steps(), host);
     let q = m.queued_pose().unwrap();
-    let mut want = m.motor_targets([q[0], q[1], q[2]]);
+    let mut want = m.motor_targets([q[0], q[1], q[2]]).unwrap();
     let x = m.config().extruder.clone().unwrap();
     let e = &m.config().steppers[x.stepper];
     let sign = if e.invert { -1.0 } else { 1.0 };

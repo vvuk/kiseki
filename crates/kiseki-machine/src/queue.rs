@@ -1023,7 +1023,7 @@ impl Inner {
     /// the speed reaches 0 is cut there (its actions dropped), everything
     /// after it dropped. The kept moves are committed without the guard
     /// (they feed at most the stopping distance's filament).
-    fn stop_window(&mut self, eng: &mut Engine) {
+    fn stop_window(&mut self, eng: &mut Engine) -> Result<(), Lost> {
         let v0 = eng.run.as_ref().map_or(0.0, |r| r.committed_exit);
         let mut v2 = v0 * v0;
         let mut kept = VecDeque::new();
@@ -1061,7 +1061,16 @@ impl Inner {
         if kept.is_empty() {
             // At rest already: end the run's streams with a zero dwell.
             let last = eng.run.as_ref().and_then(|r| r.last_spec);
-            let pose = last.map_or_else(|| self.pose(), |m| m.end);
+            let pose = match last {
+                Some(m) => m.end,
+                // Nothing committed yet: at rest where the motors stand.
+                // Without a toolhead position for them the stop cannot be
+                // planned: the machine faults (devices halted).
+                None => self.pose().map_err(|e| Lost {
+                    device: None,
+                    reason: format!("motion stop: {e}"),
+                })?,
+            };
             let mut spec = MoveSpec::dwell(pose, 0.0);
             if let Some(l) = last {
                 spec.advance = l.advance;
@@ -1076,6 +1085,7 @@ impl Inner {
         eng.window = kept;
         eng.plan.clear();
         eng.dirty = true;
+        Ok(())
     }
 
     /// A cold-extrusion stop at commit time is a machine fault (user
@@ -1195,7 +1205,7 @@ impl Inner {
                 s.skip_dwell = false;
             }
             if eng.run.is_some() && !eng.window.is_empty() {
-                self.stop_window(eng);
+                self.stop_window(eng)?;
                 eng.req_stop = Some(msg);
             } else if eng.active() {
                 // Not streaming yet (or everything committed): drop the
@@ -1982,7 +1992,7 @@ impl Inner {
             {
                 // Bring the toolhead to rest along the queued path; the
                 // machine faults once it is at rest (`step`).
-                self.stop_window(eng);
+                self.stop_window(eng)?;
                 eng.cold = Some(r);
                 continue;
             }

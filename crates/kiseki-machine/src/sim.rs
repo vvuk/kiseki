@@ -16,7 +16,7 @@
 pub mod plant;
 
 use crate::MachineLink;
-use crate::kinematics::Kinematics;
+use crate::kinematics::{Kinematics, KinematicsModel};
 use kiseki_config::{Axis, Direction, LinkClass, PrinterConfig};
 use kiseki_link::mem::{DelayHandle, link_pair};
 use kiseki_proto::LinkKind;
@@ -555,7 +555,19 @@ impl Phys {
     }
 
     fn toolhead(&self) -> [f64; 3] {
-        self.kin.linear_map().toolhead_from_motors(&self.motor_mm())
+        self.toolhead_at(&self.motor_mm())
+    }
+
+    /// The physical toolhead for motor travel `mm`. The simulated
+    /// mechanics always has one: a kinematics without a toolhead position
+    /// for the simulated motors is a broken test setup, and stops it here.
+    #[allow(clippy::panic)]
+    fn toolhead_at(&self, mm: &[f64]) -> [f64; 3] {
+        self.kin.toolhead_from_motors(mm).unwrap_or_else(|| {
+            panic!(
+                "simulated printer: the kinematics has no toolhead position for the simulated motors at {mm:?} (mm); the simulated mechanics needs one"
+            )
+        })
     }
 }
 
@@ -584,7 +596,7 @@ impl Bed {
     /// nozzle).
     fn gap_at(&self, phys: &Phys, offset: (f64, f64)) -> f64 {
         let mm = phys.motor_mm();
-        let p = phys.kin.linear_map().toolhead_from_motors(&mm);
+        let p = phys.toolhead_at(&mm);
         let (x, y) = (p[0] + offset.0, p[1] + offset.1);
         let pts: Vec<(f64, f64, f64)> = self
             .pivots
@@ -648,7 +660,9 @@ impl SimPrinter {
             let a = |x: Axis| (cfg.axis(x).min + cfg.axis(x).max) / 2.0;
             [a(Axis::X), a(Axis::Y), a(Axis::Z)]
         });
-        let start_mm = kin.linear_map().motors_from_toolhead(start);
+        let start_mm = kin
+            .motors_from_toolhead(start, None)
+            .map_err(|e| format!("simulated start position {start:?}: {e}"))?;
         let mut sims = Vec::new();
         let mut ptys = Vec::new();
         let mut links = Vec::new();
