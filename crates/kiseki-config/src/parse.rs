@@ -1246,6 +1246,17 @@ fn kinematics(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawKinematics> {
             &[
                 ("cartesian", KinematicsKind::Cartesian),
                 ("corexy", KinematicsKind::CoreXy),
+                // Test builds only (`kinematics::testing`).
+                #[cfg(any(test, feature = "test-kinematics"))]
+                (
+                    "test-warp",
+                    KinematicsKind::Test(crate::kinematics::testing::TestPreset::Warp),
+                ),
+                #[cfg(any(test, feature = "test-kinematics"))]
+                (
+                    "test-varying-x",
+                    KinematicsKind::Test(crate::kinematics::testing::TestPreset::VaryingX),
+                ),
             ],
         )
     });

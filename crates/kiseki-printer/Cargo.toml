@@ -30,6 +30,8 @@ signal-hook = "0.3.18"
 test-hooks = []
 
 [dev-dependencies]
+# The test-only kinematics (`kiseki_config::kinematics::testing`): tests only.
+kiseki-config = { workspace = true, features = ["test-kinematics"] }
 kiseki-printer = { path = ".", features = ["test-hooks"] }
 kiseki-sim.workspace = true
 kiseki-link = { workspace = true, features = ["std"] }

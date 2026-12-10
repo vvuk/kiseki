@@ -558,12 +558,21 @@ impl Phys {
         self.toolhead_at(&self.motor_mm())
     }
 
-    /// The physical toolhead for motor travel `mm`. The simulated
-    /// mechanics always has one: a kinematics without a toolhead position
-    /// for the simulated motors is a broken test setup, and stops it here.
+    /// The physical toolhead for motor travel `mm`: the exact map where
+    /// the kinematics has one (the mechanism itself; for the linear kinds
+    /// the same expression as `toolhead_from_motors`, and the test
+    /// kinematics' unknown positions are the host's knowledge, not the
+    /// mechanism's), else the kinematics' inverse map. The simulated
+    /// mechanics always has a toolhead: a kinematics without one for the
+    /// simulated motors is a broken test setup, and stops it here.
     #[allow(clippy::panic)]
     fn toolhead_at(&self, mm: &[f64]) -> [f64; 3] {
-        self.kin.toolhead_from_motors(mm).unwrap_or_else(|| {
+        let exact = self
+            .kin
+            .linear()
+            .filter(|l| l.motors() == mm.len())
+            .map(|l| l.toolhead_from_motors(mm));
+        exact.or_else(|| self.kin.toolhead_from_motors(mm)).unwrap_or_else(|| {
             panic!(
                 "simulated printer: the kinematics has no toolhead position for the simulated motors at {mm:?} (mm); the simulated mechanics needs one"
             )

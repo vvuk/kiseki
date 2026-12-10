@@ -17,7 +17,10 @@
 //!   implementations, chosen once by [`Kinematics::from_config`] from the
 //!   config's kind, implementing the trait by delegating to its variant.
 //!   No trait object and no type parameter (user decision 2026-12-09,
-//!   `docs/decisions.md` "Motion"); nothing of it reaches a device.
+//!   `docs/decisions.md` "Motion"); nothing of it reaches a device. In
+//!   test builds (this crate's tests and the `test-kinematics` feature,
+//!   which only dev-dependencies turn on) it has a second variant, the
+//!   test-only kinematics of `testing`.
 //! - [`Linear`] implements it for cartesian and CoreXY: every motor's
 //!   travel is a fixed linear combination of the toolhead coordinates,
 //!   `m = M p` (one row per stepper), held as a [`LinearMap`]. That is what
@@ -50,9 +53,12 @@
 //! [`KinematicsModel::const_share`] (the back-offs, the triggered
 //! approach, the reference, the retracts, the sensorless sampler's
 //! speed). An axis whose motors move only it needs no toolhead position at
-//! any stage: its coordinate is read on its own motors (before the
-//! reference as travel, after it as the position the reference gave them);
-//! a motor that also moves another axis (CoreXY) needs one at the trigger.
+//! any stage (apart from Z's move to its `xy-position` and the eddy
+//! probe's coil check, which need X and Y): its coordinate is read on its
+//! own motors (before the reference as travel, after it as the position
+//! the reference gave them), and the retracts after the reference send
+//! each of them to its own target; a motor that also moves another axis
+//! (CoreXY) needs one at the trigger.
 //! [`HomeKind::Motors`] is refused before anything moves
 //! ([`motors_homing_refusal`]).
 //!
@@ -71,7 +77,8 @@
 //!    only it still homes, one with a coupled motor needs a position at
 //!    its trigger, and Z homing at an `xy-position` or with the eddy probe
 //!    needs X/Y), the shares (`jacobian`,
-//!    `share_along`, `worst_axis_share`, `f64::INFINITY` where unbounded),
+//!    `share_along`, `worst_axis_share`, `f64::INFINITY` where unbounded;
+//!    an infinite `worst_axis_share` fails bring-up's step-rate check),
 //!    `linear()`, `homing(axis)`, `check_move` and `split`.
 //! 4. What stays refused until built: a kinematics whose `linear()` is
 //!    `None` fails at config load (no fitted segments); a `Motors` homing
@@ -81,6 +88,9 @@
 //! The machine crate re-exports this module as `kiseki_machine::kinematics`.
 
 use crate::{Axis, KinematicsKind, PrinterConfig, Role};
+
+#[cfg(any(test, feature = "test-kinematics"))]
+pub mod testing;
 
 /// X, Y, Z in mm, motor frame.
 pub type Point = [f64; 3];
@@ -169,6 +179,40 @@ pub enum HomeKind {
 ///   a singularity follow the same rule.
 /// - **`split`**: strictly increasing fractions of the path in `(0, 1]`,
 ///   the last one exactly `1.0` (`[1.0]`: no break).
+/// - **The maps agree** wherever both answer (the round trip), and with
+///   [`linear`](Self::linear) when it is offered: its map *is* the
+///   forward map, and the inverse where that answers. A line
+///   `check_move` accepts is one the forward map reaches at every point.
+/// - **Conservative answers, and what each costs.** Bounds may be wider
+///   than the truth, never narrower; what the machine does with each
+///   answer decides whether "wider" is harmless (the test kinematics,
+///   `testing`, answers each way on request):
+///   - `share_along` bounds wider than the rates (`len == 0` included:
+///     they contain the rate at `from`): the machine limits speed and
+///     acceleration on the larger magnitude, so a move runs slower.
+///     Narrower bounds would let a motor exceed its limits.
+///   - `worst_axis_share` above the largest: bring-up's step-rate check
+///     and the resonance test's stepper acceleration use it, so the
+///     printer may be refused at bring-up or run slower. An infinite one
+///     fails the step-rate check at bring-up for that motor: a kinematics
+///     that cannot bound it cannot start. It sets no driver threshold:
+///     the sensorless StallGuard threshold (TCOOLTHRS) takes the stall
+///     stepper's exact `const_share` along its homing axis, because a
+///     share stated too large there turns stall detection off.
+///   - `const_share` `None` for a share that happens to be constant:
+///     config load refuses it for a `PerAxis` homing axis's motors; else
+///     a move planned in motor space (homing, `force_move`, Z tilt
+///     corrections) is refused (speed 0), and a stall stepper gets
+///     TCOOLTHRS 0 (DIAG off) at bring-up, recorded there: its sensorless
+///     homing and `STALLGUARD_TUNE` are refused on that record. It costs
+///     availability.
+///   - `toolhead_from_motors` `None`: before a move it refuses the move
+///     (status shows no position). After a triggered stop (a probe or the
+///     travel guard) the machine faults: every device halted, every axis
+///     unhomed (`docs/decisions.md`, 2026-12-09). After a homing trigger
+///     of a coupled motor, or Z tilt's re-homing, the axis is left not
+///     homed. So `None` for motors the kinematics could place is not
+///     free: it turns a probe trigger into a fault.
 pub trait KinematicsModel {
     // A. Structure (fixed at construction).
 
@@ -246,12 +290,21 @@ pub fn exact_map<K: KinematicsModel + ?Sized>(k: &K) -> Result<&LinearMap, Strin
 pub enum Kinematics {
     /// Cartesian and CoreXY.
     Linear(Linear),
+    /// The test-only kinematics (`testing`): never in a normal build.
+    #[cfg(any(test, feature = "test-kinematics"))]
+    Test(testing::TestKin),
 }
 
 impl Kinematics {
     /// From the config's kind and steppers.
     pub fn from_config(cfg: &PrinterConfig) -> Result<Self, String> {
-        Self::from_roles(cfg.kinematics.kind, cfg.steppers.iter().map(|s| s.role))
+        let roles = cfg.steppers.iter().map(|s| s.role);
+        #[cfg(any(test, feature = "test-kinematics"))]
+        if let KinematicsKind::Test(p) = cfg.kinematics.kind {
+            let opts = cfg.test_kinematics.clone().unwrap_or_else(|| p.options());
+            return testing::TestKin::from_roles(cfg.kinematics.kind, roles, opts).map(Self::Test);
+        }
+        Self::from_roles(cfg.kinematics.kind, roles)
     }
 
     /// From a kind and each stepper's role, in config order (config
@@ -265,6 +318,10 @@ impl Kinematics {
             KinematicsKind::Cartesian | KinematicsKind::CoreXy => {
                 Linear::from_roles(kind, roles).map(Self::Linear)
             }
+            #[cfg(any(test, feature = "test-kinematics"))]
+            KinematicsKind::Test(p) => {
+                testing::TestKin::from_roles(kind, roles, p.options()).map(Self::Test)
+            }
         }
     }
 
@@ -274,6 +331,10 @@ impl Kinematics {
         match kind {
             KinematicsKind::Cartesian | KinematicsKind::CoreXy => {
                 Linear::new(kind, rows).map(Self::Linear)
+            }
+            #[cfg(any(test, feature = "test-kinematics"))]
+            KinematicsKind::Test(p) => {
+                testing::TestKin::new(kind, rows, p.options()).map(Self::Test)
             }
         }
     }
@@ -323,26 +384,36 @@ impl KinematicsModel for Kinematics {
     fn kind(&self) -> KinematicsKind {
         match self {
             Kinematics::Linear(k) => k.kind(),
+            #[cfg(any(test, feature = "test-kinematics"))]
+            Kinematics::Test(k) => k.kind(),
         }
     }
     fn motors(&self) -> usize {
         match self {
             Kinematics::Linear(k) => k.motors(),
+            #[cfg(any(test, feature = "test-kinematics"))]
+            Kinematics::Test(k) => k.motors(),
         }
     }
     fn axis_motors(&self, axis: Axis) -> &[usize] {
         match self {
             Kinematics::Linear(k) => k.axis_motors(axis),
+            #[cfg(any(test, feature = "test-kinematics"))]
+            Kinematics::Test(k) => k.axis_motors(axis),
         }
     }
     fn motor_axes(&self, i: usize) -> [bool; 3] {
         match self {
             Kinematics::Linear(k) => k.motor_axes(i),
+            #[cfg(any(test, feature = "test-kinematics"))]
+            Kinematics::Test(k) => k.motor_axes(i),
         }
     }
     fn const_share(&self, i: usize, axis: Axis) -> Option<f64> {
         match self {
             Kinematics::Linear(k) => k.const_share(i, axis),
+            #[cfg(any(test, feature = "test-kinematics"))]
+            Kinematics::Test(k) => k.const_share(i, axis),
         }
     }
     fn motors_from_toolhead(
@@ -352,46 +423,64 @@ impl KinematicsModel for Kinematics {
     ) -> Result<Vec<f64>, Unreachable> {
         match self {
             Kinematics::Linear(k) => k.motors_from_toolhead(p, near),
+            #[cfg(any(test, feature = "test-kinematics"))]
+            Kinematics::Test(k) => k.motors_from_toolhead(p, near),
         }
     }
     fn toolhead_from_motors(&self, m: &[f64]) -> Option<Point> {
         match self {
             Kinematics::Linear(k) => k.toolhead_from_motors(m),
+            #[cfg(any(test, feature = "test-kinematics"))]
+            Kinematics::Test(k) => k.toolhead_from_motors(m),
         }
     }
     fn jacobian(&self, i: usize, p: Point) -> [f64; 3] {
         match self {
             Kinematics::Linear(k) => k.jacobian(i, p),
+            #[cfg(any(test, feature = "test-kinematics"))]
+            Kinematics::Test(k) => k.jacobian(i, p),
         }
     }
     fn share_along(&self, i: usize, from: Point, u: [f64; 3], len: f64) -> Share {
         match self {
             Kinematics::Linear(k) => k.share_along(i, from, u, len),
+            #[cfg(any(test, feature = "test-kinematics"))]
+            Kinematics::Test(k) => k.share_along(i, from, u, len),
         }
     }
     fn worst_axis_share(&self, i: usize, axis: Axis) -> f64 {
         match self {
             Kinematics::Linear(k) => k.worst_axis_share(i, axis),
+            #[cfg(any(test, feature = "test-kinematics"))]
+            Kinematics::Test(k) => k.worst_axis_share(i, axis),
         }
     }
     fn linear(&self) -> Option<&LinearMap> {
         match self {
             Kinematics::Linear(k) => k.linear(),
+            #[cfg(any(test, feature = "test-kinematics"))]
+            Kinematics::Test(k) => k.linear(),
         }
     }
     fn homing(&self, axis: Axis) -> HomeKind {
         match self {
             Kinematics::Linear(k) => k.homing(axis),
+            #[cfg(any(test, feature = "test-kinematics"))]
+            Kinematics::Test(k) => k.homing(axis),
         }
     }
     fn check_move(&self, from: Point, to: Point) -> Result<(), Unreachable> {
         match self {
             Kinematics::Linear(k) => k.check_move(from, to),
+            #[cfg(any(test, feature = "test-kinematics"))]
+            Kinematics::Test(k) => k.check_move(from, to),
         }
     }
     fn split(&self, from: Point, to: Point) -> Vec<f64> {
         match self {
             Kinematics::Linear(k) => k.split(from, to),
+            #[cfg(any(test, feature = "test-kinematics"))]
+            Kinematics::Test(k) => k.split(from, to),
         }
     }
 }

@@ -26,6 +26,8 @@ kiseki-thermal.workspace = true
 kiseki-telemetry.workspace = true
 
 [dev-dependencies]
+# The test-only kinematics (`kiseki_config::kinematics::testing`): tests only.
+kiseki-config = { workspace = true, features = ["test-kinematics"] }
 kiseki-telemetry.workspace = true
 kiseki-time.workspace = true
 proptest.workspace = true

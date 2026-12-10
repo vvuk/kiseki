@@ -15,5 +15,16 @@ kiseki-proto.workspace = true
 kiseki-thermal.workspace = true
 rust_decimal.workspace = true
 
+[features]
+# The test-only kinematics (`kinematics::testing`, the `Kinematics::Test`
+# variant and its config names). Turned on only by dev-dependencies (this
+# crate's, the machine's, G-code's and the daemon's tests), never by a
+# normal or release build: the daemon builds with the machine's `sim`
+# feature, so `sim` cannot be the gate.
+test-kinematics = []
+
+[dev-dependencies]
+kiseki-config = { path = ".", features = ["test-kinematics"] }
+
 [lints]
 workspace = true

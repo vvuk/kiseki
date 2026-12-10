@@ -748,6 +748,7 @@ version = "0.1.0"
 dependencies = [
  "kiseki-api",
  "kiseki-board",
+ "kiseki-config",
  "kiseki-kdl",
  "kiseki-proto",
  "kiseki-thermal",

@@ -246,6 +246,11 @@ pub enum KinematicsKind {
     Cartesian,
     /// CoreXY: role `a` moves `x + y`, role `b` moves `x - y` ([`Role`]).
     CoreXy,
+    /// The test-only kinematics (`kinematics::testing`): cartesian roles
+    /// in config text, any roles when a test installs it. Never in a
+    /// normal build.
+    #[cfg(any(test, feature = "test-kinematics"))]
+    Test(kinematics::testing::TestPreset),
 }
 
 /// What a stepper drives, as mapped in the `kinematics` node.
@@ -293,6 +298,8 @@ impl Role {
         match kind {
             KinematicsKind::Cartesian => &[Role::X, Role::Y, Role::Z],
             KinematicsKind::CoreXy => &[Role::A, Role::B, Role::Z],
+            #[cfg(any(test, feature = "test-kinematics"))]
+            KinematicsKind::Test(_) => &[Role::X, Role::Y, Role::Z],
         }
     }
 }
@@ -1135,6 +1142,10 @@ pub struct PrinterConfig {
     pub macros: macros::Macros,
     /// Problems that do not stop the config from working.
     pub warnings: Vec<Diagnostic>,
+    /// The test-only kinematics' options when a test installed it
+    /// (`kinematics::testing::install`); `None`: the preset's.
+    #[cfg(any(test, feature = "test-kinematics"))]
+    pub test_kinematics: Option<kinematics::testing::TestOptions>,
 }
 
 /// Loader options.
@@ -4122,6 +4133,8 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         resonance_test,
         macros: macros::Macros::default(),
         warnings,
+        #[cfg(any(test, feature = "test-kinematics"))]
+        test_kinematics: None,
     };
     // The kinematics the machine will build from these roles: one it
     // cannot run (no exact segments) fails here, at load, so `check` and
