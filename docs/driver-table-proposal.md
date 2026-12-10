@@ -4,8 +4,8 @@ Status: **design accepted 2026-12-08**; the user's seven decisions are
 recorded at the end ("Decisions (user, 2026-12-08)") and the constraints
 among them are in [decisions.md](decisions.md). Implementation details
 that are not decisions stay PROPOSED here; the points marked OPEN are
-unresolved. Slices 1 to 3 are built (sections "As built: slice 1" to
-"As built: slice 3" at the end): the firmware runs every driver job in one
+unresolved. All four slices are built (sections "As built: slice 1" to
+"As built: slice 4" at the end): the firmware runs every driver job in one
 task dispatched by the table, every entry is gated from boot, and
 `kiseki/driver/attach` is gone.
 
@@ -30,16 +30,13 @@ This retires ksk-4oze (soldered SPI beside a UART driver bus), covers
 ksk-pukh (soldered line TMC2209 gated from boot) and makes ksk-2g0h (what
 is valid before an attach) moot.
 
-**Older text this contradicts** (to be rewritten as the slices land, each
-has a pointer here): [protocol.md](protocol.md) "Socket lines and
-`kiseki/driver/attach`"; [tmc2209.md](tmc2209.md) "Socket lines" (the
-attach paragraphs, "Host loss and motor-supply cycles", "VREF vs UART
-current" on unattached sockets, the soldered-line paragraph: "As for an
-unattached socket, the motor is not gated before the attach");
-[tmc5160.md](tmc5160.md) "Device side" (the one-driver-task refusal and the
-socket attach bullets); [board-definition.md](board-definition.md)
-"Socketed drivers"; [config.md](config.md) stepper drivers (bring-up
-attaches); [docs/dev/06-step-output-and-drivers.md](dev/06-step-output-and-drivers.md).
+**Older text this contradicts**: none left. Slices 1 to 3 rewrote
+[protocol.md](protocol.md), [tmc2209.md](tmc2209.md),
+[tmc5160.md](tmc5160.md), [board-definition.md](board-definition.md),
+[config.md](config.md) and
+[docs/dev/06-step-output-and-drivers.md](dev/06-step-output-and-drivers.md);
+slice 4 checked each (see "As built: slice 4"). Sentences that say "before
+slice 3 ..." are history.
 
 ## 1. What it is and is not
 
@@ -710,3 +707,23 @@ test config in slice 2.)
 - **Hardware:** hwtests 357 (Manta socket modules, bigfoot) and 358 (Sovol
   Z line); the attach-using hwtests (122, 149, 329, 330, 339, 340, 341,
   355) carry a note, slice 4 rewrites them. ksk-2g0h scrapped (moot).
+
+## As built: slice 4 (K-566, ksk-qu3g)
+
+Docs and tracker only; no code changed.
+
+- **Sweep.** `attach`/`unattached` grepped in protocol.md, tmc2209.md,
+  tmc5160.md, board-definition.md, config.md, dev/06, the user guide and
+  fw/README.md: every remaining mention is the removal note or a
+  "before slice 3" history sentence. This proposal's header, the status
+  chapter (`dev/12-status.md`) and the AGENTS.md index row now say all
+  slices are built.
+- **Hwtests rewritten** (attach steps dropped, the image built with its
+  drivers from the printer config or board mode's `socket-modules`, and
+  where relevant the motor expected to be refused before `driver setup`):
+  122, 329, 330, 339, 340, 341, 355 and 149 (its `driver attach 0` step
+  became a refused `driver setup`-less enable check).
+- **Gated-from-boot hwtests:** 357 (Manta socket motor refused before
+  setup), 358 (Sovol Zero Z line refused before setup) and 356
+  (comm-pin-idle states, read from the GPIO registers) exist from
+  slices 2b and 3; none has run on hardware.

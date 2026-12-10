@@ -237,7 +237,7 @@ run on hardware.
 
 ## In progress
 
-* **Driver table** (`docs/driver-table-proposal.md`). Slices 1 to 3 are
+* **Driver table** (`docs/driver-table-proposal.md`). All four slices are
   built: the `socket-modules` build option from the steppers' socket
   modules (board mode: `firmware { socket-modules }`), motors no stepper
   uses left unused in the image, the per-motor table resolved and rendered
@@ -252,7 +252,9 @@ run on hardware.
   M6..M8 are hardware test 346, not run); the one task is hardware tests
   354 and 355, gated from boot hardware tests 357 and 358, not run.
   `firmware { comm-pin-idle }` (slice 2b) sets the idle state of
-  module-less comm pins (hardware test 356, not run). Slice 4 is open.
+  module-less comm pins (hardware test 356, not run). Slice 4 (docs
+  sweep, hwtests rewritten to build their images with the drivers they
+  need) is done.
 * **Precisely timed step output.** The design is
   `docs/step-timing-proposal.md`. On the STM32G0 it is an experimental
   build option ([chapter 6](06-step-output-and-drivers.md)) that has been
