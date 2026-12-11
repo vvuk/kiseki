@@ -246,7 +246,9 @@ tick, detail }` on the `kiseki/fault` topic.
   latched fault, so a halt cannot hide one.
 * `kiseki/fault/clear` clears the latched fault and returns it. It clears
   nothing for a **lock-out** (`TickOverrun`, `BootCheck`,
-  `InterruptPriority`, `InternalError`): those hold until the device resets
+  `InterruptPriority`, `InternalError`, and the DMA step playback's
+  `StepGateClosed`, `StepStreamStopped`, `StepRingOverflow`): those hold
+  until the device resets
   (chapter 5).
 * A triggered stop (chapter 8) is not a fault.
 

@@ -186,7 +186,7 @@ The lock-out faults (`MotionCore::lock_out`):
 | `TickOverrun` | the overrun guard tripped | `MotionSide::trip` |
 | `BootCheck` | a check at boot failed (crystal, TIM2 clock, USB supply, RAM code copy); `detail` names the cause (`kiseki_proto::boot_check`) | `main`, latched before SysTick starts |
 | `InterruptPriority` | the interrupt priorities read back from the registers differ from the scheme, at boot or at the re-check 2 s after start | `status::check_priorities` |
-| `InternalError` | a firmware self-check failed: a motion tick was refused access to its own state (`INTERNAL_TICK_REFUSED`), or a timed step back end lost steps (`INTERNAL_STEPS_LOST`) | `motion.rs` `latch_refused` |
+| `InternalError` | a firmware self-check failed: a motion tick was refused access to its own state (`INTERNAL_TICK_REFUSED`), or a timed step back end lost steps (`INTERNAL_STEPS_LOST`); reserved for the H7 DMA playback (precise-dma, slice 2, simulated today): its dead-man gate closed with motion in flight (`INTERNAL_STEP_GATE`) or a stream stopped (`INTERNAL_STEP_STREAM`), low bits the unplayed steps dropped | `motion.rs` `latch_refused` |
 
 ### Tick overrun: two levels
 

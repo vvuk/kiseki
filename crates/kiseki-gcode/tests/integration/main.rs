@@ -27,6 +27,7 @@ mod macros;
 mod mesh;
 mod neopixel;
 mod periph;
+mod precise_dma;
 mod print;
 mod resonance_towers;
 mod retraction;

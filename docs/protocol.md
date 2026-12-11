@@ -932,8 +932,28 @@ Design and safety argument: [thermal.md](thermal.md). Keys chosen from
   its work was skipped; value = refusals counted so far. Latched on the
   next tick, before its body runs. Same lock-out as `InterruptPriority`,
   link up. PROPOSED.
+- The DMA step playback's lock-outs (`step-output "precise-dma"`, the
+  STM32H7; [h7-dma-step-output-proposal.md](h7-dma-step-output-proposal.md)
+  section 5), each `System`, `Shutdown`, same lock-out as
+  `InterruptPriority`, link up:
+  - `FaultCode::StepGateClosed`, `detail` = steps dropped: the dead-man
+    gate closed (no motion tick retriggered it for four motion ticks)
+    with motion in flight (a motor streaming, or steps placed and not
+    played). Playback stopped; the placed steps not played were dropped
+    and counted exactly (usually 0). An idle gate trip re-arms silently.
+  - `FaultCode::StepStreamStopped`, `detail` = the stream's GPIO port in
+    bits 31..24 (A = 0) and the steps dropped in 23..0, saturated
+    (`kiseki_proto::step_stream_detail`): a playback stream was found out
+    of step with the pacing timer (its stream disabled by a transfer
+    error, or its position more than two slots off).
+  - `FaultCode::StepRingOverflow`, `detail` = steps not placed
+    (saturating): steps handed to the step output could not be placed in
+    the playback rings (beyond their horizon, a sample above what one
+    entry carries, or no playback: a timer clock without an exact 1 us
+    slot), so the pins would no longer carry the evaluator's count.
 - A locked-out device (`TickOverrun`, `InterruptPriority`, `BootCheck`,
-  `InternalError`)
+  `InternalError`, `StepGateClosed`, `StepStreamStopped`,
+  `StepRingOverflow`)
   answers `ClearFault` with `None` and sends its fault again just before
   that ack, so a host that missed the boot-time report learns the cause;
   host bring-up refuses such a device (`MachineError::LockedOut`, naming
@@ -1659,13 +1679,15 @@ Measured values: pending hardware run (hwtest 163). Worst-case encodings are bel
 ## Faults, halt, clear-fault
 
 - `Fault { source: System|Protocol|Motor(n)|Pin(n)|Sensor(n)|Group(g)|Heater(i)|Probe(i), code,
-  severity, tick, detail }`. Codes (23, `FaultCode` in `kiseki-proto`): `QueueUnderrun`, `SequenceGap`, `Late`,
+  severity, tick, detail }`. Codes (26, `FaultCode` in `kiseki-proto`): `QueueUnderrun`, `SequenceGap`, `Late`,
   `BadMessage`, `TxOverflow`, `KeepaliveLost` (`StopMotion`, detail = seq),
   `HostLost`, the thermal codes (`OverTemp`, `SensorRange`, `SensorJump`,
   `SensorStuck`, `HeatingStalled`, `SensorStale`, `HeaterDeadline`; see below
   and [thermal.md](thermal.md)), `SupervisorLost`, `MotionStalled`, the probe
   codes (`EddyProbeError`, `EddyProbeStale`), the lock-outs and checks (`TickOverrun`,
-  `InterruptPriority`, `BootCheck`), `PositionMismatch` and `InternalError`.
+  `InterruptPriority`, `BootCheck`), `PositionMismatch`, `InternalError`,
+  and the DMA step playback's lock-outs (`StepGateClosed`,
+  `StepStreamStopped`, `StepRingOverflow`).
   Severity ordered `Warning < Pause < StopMotion < Shutdown`.
 - `PositionMismatch` (`Motor(i)`, `StopMotion`, detail = the segment's
   seq; ksk-t9n3): at a segment start the motor's position is not the one

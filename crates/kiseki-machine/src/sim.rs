@@ -712,13 +712,17 @@ impl SimPrinter {
             let pick = |v: &[f64], dflt: f64| {
                 if v.is_empty() { dflt } else { v[i % v.len()] }
             };
-            // The burst firmware's own limit for this board (G0 25, H7 slot
-            // estimate), unless the options set one: a limit set from the
-            // bench later reaches the simulator through
-            // `kiseki_sim::firmware_step_limit`. Timed step output keeps the
-            // simulator's default of 25: the timed firmware's limit
-            // (`step_interval::g0_timed`, 2 steps per tick on the SKR at
-            // 5 kHz) is not modelled here (bean ksk-sj09).
+            // The step output of this device's image: precise-dma on an
+            // STM32H7 only, burst on the others.
+            let output = kiseki_sim::firmware_step_output(&resolved, opts.step_output);
+            // The firmware's own limit for this board (burst: G0 25, H7 slot
+            // estimate; precise-dma: `step_ring::h7_dma`), unless the
+            // options set one: a limit set from the bench later reaches the
+            // simulator through `kiseki_sim::firmware_step_limit`.
+            // Precise-interrupt output keeps the simulator's default of 25:
+            // the G0 interrupt firmware's limit (`step_interval::g0_timed`,
+            // 2 steps per tick on the SKR at 5 kHz) is not modelled here
+            // (K-132).
             let rp = kiseki_sim::firmware_rp_ticks(&resolved);
             // An RP2040 probe-only device advertises 0 steps per tick (it
             // drives no motor), as its firmware does.
@@ -726,10 +730,10 @@ impl SimPrinter {
                 if rp.is_some() {
                     return 0;
                 }
-                if opts.step_output != kiseki_sim::SimStepOutput::Burst {
+                if matches!(output, kiseki_sim::SimStepOutput::PreciseInterrupt(_)) {
                     return kiseki_sim::SIM_MAX_STEPS_PER_TICK;
                 }
-                kiseki_sim::firmware_step_limit(&resolved, res.unavailable_motors)
+                kiseki_sim::firmware_step_limit(&resolved, res.unavailable_motors, output)
                     .filter(|n| *n > 0)
                     .unwrap_or(kiseki_sim::SIM_MAX_STEPS_PER_TICK)
             });
@@ -830,7 +834,7 @@ impl SimPrinter {
                 },
                 // An addressable LED chain where the config has one.
                 neopixel: cfg.neopixels.iter().any(|n| n.device == i),
-                step_output: opts.step_output,
+                step_output: output,
                 // An RP2040 device runs at its firmware's rates (1 MHz
                 // device tick, 10 kHz motion tick) whatever the options
                 // set for the others (`motion_tick_ticks` is in 10 MHz
@@ -839,8 +843,11 @@ impl SimPrinter {
                 motion_tick_ticks: match (rp, opts.motion_tick_ticks) {
                     (Some((_, t)), _) => t,
                     (None, Some(t)) => t,
-                    (None, None) => match opts.step_output {
-                        kiseki_sim::SimStepOutput::Burst => {
+                    (None, None) => match output {
+                        // Precise-dma keeps the H7 burst build's 20 kHz
+                        // (user decision 5, 2026-12-11).
+                        kiseki_sim::SimStepOutput::Burst
+                        | kiseki_sim::SimStepOutput::PreciseDma(_) => {
                             kiseki_sim::firmware_burst_motion_tick_ticks(&resolved, unavailable)
                                 .unwrap_or(SimConfig::default().motion_tick_ticks)
                         }
@@ -851,6 +858,7 @@ impl SimPrinter {
                 },
                 ..SimConfig::default()
             };
+            kiseki_sim::check_step_output(&sc).map_err(|e| format!("device `{}`: {e}", d.name))?;
             reported_ids.push(sc.reported_device_id().to_string());
             let cycle = |v: &[Duration]| {
                 if v.is_empty() {

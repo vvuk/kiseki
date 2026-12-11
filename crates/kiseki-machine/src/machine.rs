@@ -5608,10 +5608,14 @@ impl Inner {
                 for ev in c.drain_events() {
                     match ev {
                         Event::Fault(f) => {
+                            // A lock-out names its cause.
+                            let why = lock_out_cause(&f)
+                                .map(|w| format!(": {w}"))
+                                .unwrap_or_default();
                             return Err(Lost {
                                 device: Some(d),
                                 reason: format!(
-                                    "device `{name}` fault {:?} on {:?}",
+                                    "device `{name}` fault {:?} on {:?}{why}",
                                     f.code, f.source
                                 ),
                             });
@@ -6889,23 +6893,68 @@ fn line_hint(stepper: &str, address: u8, e: HostError) -> HostError {
 }
 
 /// The cause in words if `f` is a lock-out fault (latched until reset).
-pub fn lock_out_cause(f: &kiseki_proto::Fault) -> Option<&'static str> {
+pub fn lock_out_cause(f: &kiseki_proto::Fault) -> Option<String> {
+    let s = |t: &str| Some(t.to_string());
     match f.code {
-        FaultCode::TickOverrun => Some("the motion interrupt overran its budget"),
-        FaultCode::InterruptPriority => {
-            Some("interrupt priorities differ from the firmware's scheme")
-        }
-        FaultCode::BootCheck => Some(kiseki_proto::boot_check::describe(f.detail)),
+        FaultCode::TickOverrun => s("the motion interrupt overran its budget"),
+        FaultCode::InterruptPriority => s("interrupt priorities differ from the firmware's scheme"),
+        FaultCode::BootCheck => s(kiseki_proto::boot_check::describe(f.detail)),
         FaultCode::InternalError if f.detail >> 16 == kiseki_proto::INTERNAL_TICK_REFUSED >> 16 => {
-            Some(
-                "a firmware internal error: a motion tick was refused its state (steps may be lost)",
-            )
+            s("a firmware internal error: a motion tick was refused its state (steps may be lost)")
         }
         FaultCode::InternalError if f.detail >> 16 == kiseki_proto::INTERNAL_STEPS_LOST >> 16 => {
-            Some("a firmware internal error: the timed step output lost steps")
+            s("a firmware internal error: the timed step output lost steps")
         }
-        FaultCode::InternalError => Some("a firmware internal error"),
+        FaultCode::InternalError => s("a firmware internal error"),
+        FaultCode::StepGateClosed => Some(format!(
+            "the motion tick stopped with motion in flight: the step playback's dead-man gate closed ({} placed steps not played, dropped)",
+            f.detail
+        )),
+        FaultCode::StepStreamStopped => Some(format!(
+            "the step playback stream of GPIO port {} stopped or fell out of step ({} steps not played, dropped)",
+            char::from(b'A'.wrapping_add((f.detail >> 24) as u8)),
+            f.detail & 0xFF_FFFF
+        )),
+        FaultCode::StepRingOverflow => Some(format!(
+            "the step output could not place {} steps in its playback rings",
+            f.detail
+        )),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod lock_out_cause_tests {
+    use super::*;
+    use kiseki_proto::{Fault, FaultSource, Severity};
+
+    fn f(code: FaultCode, detail: u32) -> Fault {
+        Fault {
+            source: FaultSource::System,
+            code,
+            severity: Severity::Shutdown,
+            tick: 0,
+            detail,
+        }
+    }
+
+    /// The step playback's lock-outs are named with their port and counts.
+    #[test]
+    fn step_playback_lock_outs_are_named() {
+        let g = lock_out_cause(&f(FaultCode::StepGateClosed, 3)).unwrap();
+        assert!(
+            g.contains("dead-man gate closed") && g.contains("3 placed steps"),
+            "{g}"
+        );
+        let d = kiseki_proto::step_stream_detail(3, 17);
+        let s = lock_out_cause(&f(FaultCode::StepStreamStopped, d)).unwrap();
+        assert!(s.contains("GPIO port D") && s.contains("17 steps"), "{s}");
+        // The count saturates at 24 bits, the port stays.
+        let d = kiseki_proto::step_stream_detail(4, u32::MAX);
+        assert_eq!(d, 4 << 24 | 0xFF_FFFF);
+        let o = lock_out_cause(&f(FaultCode::StepRingOverflow, 5)).unwrap();
+        assert!(o.contains("could not place 5 steps"), "{o}");
+        assert_eq!(lock_out_cause(&f(FaultCode::Late, 0)), None);
     }
 }
 

@@ -272,7 +272,13 @@ run on hardware.
   build option ([chapter 6](06-step-output-and-drivers.md)) that has been
   measured on the SKR on a bench with the drivers off (hardware tests 171,
   172). Burst output is the default. No motor has been driven with timed
-  steps.
+  steps. On the STM32H7, `precise-dma` (DMA playback of per-port BSRR
+  rings, `docs/h7-dma-step-output-proposal.md`, K-643) has its renderer
+  (`kiseki-fw-support` `step_ring`, host-tested) and the simulator back end
+  (`SimStepOutput::PreciseDma`, end to end on the Sovol Zero config in
+  virtual time: moves, homing, halt, lock-out, the dead-man gate, a
+  stopped stream, late ticks; K-645); the H7 firmware and the config value
+  are not built yet (slice 2), nothing has run on hardware.
 
 ## Known open problems
 

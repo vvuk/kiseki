@@ -52,6 +52,11 @@ pub enum SimStepOutput {
     Burst,
     /// Precisely timed steps (`docs/step-timing-proposal.md`).
     PreciseInterrupt(SimTimedSpec),
+    /// Precise steps by DMA playback of per-port rings
+    /// (`docs/h7-dma-step-output-proposal.md`; [`crate::precise_dma`]).
+    /// A simulated printer gives it to its STM32H7 devices only, as the
+    /// firmware builds it for those only.
+    PreciseDma(crate::precise_dma::SimDmaSpec),
 }
 
 /// The timed output's statistics (filler and handler).

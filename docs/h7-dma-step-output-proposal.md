@@ -2,7 +2,8 @@
 
 Status: **ACCEPTED** by the user on 2026-12-11 with all eight
 recommendations of the "Decisions" list at the end (DECIDED there and at
-each place below). Nothing here is built. Other choices marked PROPOSED
+each place below). Slice 1 (the renderer and the simulator back end) is
+built, see "As built: slice 1"; the firmware is not. Other choices marked PROPOSED
 are the designer's; OPEN points are listed where they arise. Lific: K-643 (this work), K-367
 (the earlier timed-output rounds, which link here).
 
@@ -550,6 +551,194 @@ mirror.kdl`): marker PC9 (EXP1.2), Y STEP PD8 (EXP1.7), Y DIR PD9
 (PRESSURE.6), Z STEP PA8 (EXP1.1), Z DIR PA9 (EXP1.4), X DIR PD10
 (PRESSURE.5), X STEP PA10 (EXP1.3). Slice 2 adds the bench-only stall
 command for (b).
+
+## As built: slice 1 (K-645, simulator only)
+
+Built: `kiseki-fw-support::step_ring` (no_std, no alloc, no panics,
+host-tested) and the simulator back end `kiseki_sim::precise_dma`
+(`SimStepOutput::PreciseDma`), end to end on `configs/printers/sovol-zero.kdl`
+in virtual time (`crates/kiseki-gcode/tests/integration/precise_dma.rs`).
+Not built: the H7 firmware, the `step-output "precise-dma"` config value
+and its build refusals, the bench timing page (slice 2). Nothing has run on
+hardware.
+
+**`step_ring`.** `Renderer<M, P>` takes the pin map (`MotorPins`: ring and
+BSRR bits of each motor's STEP and DIR, active-low STEP and inverted DIR
+supported), the device ticks per slot (H7 8) and the slots per motion tick
+(H7 50). Per tick the board calls `advance(now)` (the DMA's slot, kept on a
+wrapping 32-bit slot line rebased each tick, so the 8 MHz tick counter's
+wrap is harmless), `clear(rings)`, then `render(rings, motor, &entry, now)`
+per sample with the `step_interval::Filler::entry` of that sample and the
+device tick read just before it: the earliest slot a write may take is
+`slot_of(now) + 2`, the DMA's slot at the store, not at the tick's start
+(the samples before it took time; the board's TIM2 read before the first
+store must take under one slot). `new` refuses a slot of more than
+`i32::MAX` device ticks (the slot arithmetic is signed). The entry's
+first step and interval are converted to Q.16 slots once per entry (one
+32-bit division each), so a step costs an add, the clamps and two
+read-modify-writes. `pending(rings, pos)` scans backwards from the frontier
+to the per-ring DMA positions (the DIR words give each step's sign);
+`drop_all` counts, zeroes every ring and forgets every motor's state.
+`Decoder` is the pins as the DMA leaves them (BSRR semantics, STEP edges
+with the DIR level, rule violations counted); the host tests and the
+simulator's pacer both play it. Cost model `RingCost` / `RingLimit::derive`,
+`H7_DMA_COST` (step 60, sample 150, moving motor 200, rest of tick 2000
+cycles at 400 MHz; ESTIMATE), `h7_dma(motors)`: 25 for one to seven motors,
+21 for eight (the Octopus with every motor driven).
+
+**Choices made here where the design was open or did not fit:**
+
+* **A gate trip finds motion "in flight" from fw-core, not only from the
+  rings.** With G = 4 ticks and the steps placed at most lead + window = 3
+  ticks ahead, every placed step has played before the gate closes, so a
+  ring scan alone would call almost every trip idle and re-arm silently in
+  the middle of a move (the evaluator then catches up with relocated
+  steps: what decision 2 rejected). The board therefore treats a trip as
+  in flight when steps are placed and unplayed **or** fw-core's motion hint
+  (`MotionCtx::motion_hint`, a motor may be streaming) is set; only then
+  the lock-out, with the exact count of placed-unplayed steps (often 0).
+  Idle (no stream, nothing placed): the silent re-arm. This reading of
+  decision 2 was confirmed by the user on 2026-12-11.
+* **Order in the tick:** play/position check, then the gate and NDTR
+  checks (every ring's position), then clearing, then rendering (TIM2 read
+  before each sample), then the retrigger. The checks come before the
+  clearing so a stopped stream's unplayed words are still there to count
+  (a stream that stops within 2 slots of one tick's check is found at the
+  next, before that tick clears anything at or after its position).
+* **Fault kinds** (user decision 2026-12-11: a specific kind for each
+  condition that can be told apart; `kiseki-proto` `FaultCode`, a wire
+  change): `StepGateClosed` (gate trip with motion in flight, `detail`
+  the steps dropped), `StepStreamStopped` (a stream out of step,
+  `detail` the stream's GPIO port in bits 31..24, A = 0, and the steps
+  dropped in 23..0) and `StepRingOverflow` (steps the renderer could not
+  place: beyond the horizon, or a sample above one entry's 0x7FFF;
+  `detail` the steps). All `System`, `Shutdown`, latched like
+  `InternalError`. The host names each (`lock_out_cause`, with the port
+  and the counts), and a move that ends on a device lock-out names the
+  cause in its error.
+* **Clearing is by span, not by word:** per ring, every word from the last
+  clear up to `now - 2` while the frontier is ahead (about 50 stores per
+  ring per tick during motion, counted in the model's "rest of tick"); an
+  idle tick stores nothing. `H7_DMA_COST` does not yet scale this with
+  the number of rings (about 50 words per ring per tick: 150 stores on the
+  Zero, 250 on the Octopus); slice 3 adds a per-ring clearing term when
+  it re-derives the model from the bench, which may lower the Octopus's
+  eight-motor 21.
+* **A DIR change goes as early as the hold allows** (`last STEP + 2`, at
+  least `now + 2`), the first step of the new direction at least one slot
+  later; the first step after arming always writes its DIR (the level
+  is unknown then). For a motor whose DIR and STEP pins are on different
+  rings (the Zero's X) both are `SKEW` = 3 slots longer (slice 2 review
+  finding 7): a stream that lost pacing requests plays late for good, and
+  the board's position check (`step_ring::ring_offset`, more than 2 slots
+  off) cannot see a lag of up to 3 slots (a ring in step reads from 2
+  slots before to 1 after the expected slot); with the longer hold and
+  setup such a lag on either ring still never puts a DIR change at or
+  after the STEP edge it must precede or follow. Costs 3 us at a
+  reversal of such a motor; same-ring motors are unchanged.
+* **STEP at a stop** (slice 2 review finding 1): a stop between a
+  step's set word and its reset word leaves STEP active, and the first
+  step after the re-arm would then make no rising edge (lost, silently).
+  The board writes every STEP pin inactive by CPU
+  (`step_ring::step_off_words`, one BSRR word per ring) after every stop
+  once the streams have stopped, and before every arm; the simulator does
+  exactly that, nowhere else (its decoder's slot line runs on across
+  re-arms, so the slot rules span them).
+* **Helpers for the board, host-tested:** `zero_rings` (one out-of-line
+  loop; `Renderer::rebase` re-arms without zeroing), `ring_offset` (one
+  ring's position check) and `arm_tick` (`t_s` from the two counters,
+  never late). "Late" counts a step placed in a slot after its
+  window's end slot.
+* **After a dropping stop:** after a lock-out playback stays stopped
+  until reset (pacer, gate and streams off, STEP low, rings zero; no
+  tick arms it; user decision 2026-12-11, "Decisions" 9). After a
+  `Shutdown` fault that is not a lock-out (fw-core's latch not set) the
+  next tick re-arms. The simulator follows fw-core's latch the same way
+  (`DmaSim::begin`'s `locked`, `Begin::Stopped`).
+* **Simulator:** 1 us slots are 10 device ticks on its 10 MHz clock; the
+  fill takes time as on the hardware (`SimDmaSpec`: 2 us before the first
+  sample, 0.9 us per sample, 0.2 us per step, from `H7_DMA_COST`), the
+  pacer plays on to each store's instant, and the gate's retrigger is at
+  the end of the modelled fill, so the gate closes G after the tick's
+  last store (four motion ticks between two tick starts do not trip it,
+  five do); a
+  simulated printer gives `PreciseDma` to its STM32H7 devices only (the
+  Zero's F103 toolhead keeps burst), at the H7's 20 kHz, with the
+  `h7_dma` limit (`firmware_step_limit` now takes the step output;
+  precise-interrupt is still not modelled there, K-132). Switches on
+  `SimHandle::dma()`: `skip_ticks(n)` (motion ticks that do not run at all:
+  no evaluation, fill or retrigger, the pacer plays on to the gate),
+  `late_tick(t)` (the next tick enters `t` device ticks late) and
+  `stop_stream(ring)` (that ring halts where the pacer is; the others
+  play on until a tick's check finds it more than 2 slots behind; on the
+  Zero ring 0 is E, 1 is D, 2 is A); `SimDmaSpec::tick_late` makes every
+  tick late. A device whose STEP/DIR pins need more than five ports, or
+  whose motion tick does not fit the ring, is refused at spawn
+  (`kiseki_sim::check_step_output`), as the firmware build would be. Played steps go to
+  `SimOutputs::timed_log` at their slot's tick and count in
+  `SimOutputs::steps` when played (the simulated endstops read that);
+  statistics in `SimOutputs::dma_stats`.
+
+**Tests.** `step_ring` (19): every step once within one slot at constant
+speed, 25 per tick at the least period, X's DIR on port D against its STEP
+on port E across a slow and an abrupt reversal, a late fill (moved and
+late counted, none lost), a late sample stored after the DMA has played
+on (earliest slot from the store), the horizon (lost counted, nothing written
+beyond it), clearing never touching an unplayed word, ring and tick
+wrap, the accounting scan against played steps at random stops over
+seeded runs with late ticks (Zero and an eight-motor, five-port map with
+an active-low STEP and an inverted DIR), per-ring stop positions, pin
+polarity, refused maps (and a slot above `i32::MAX`), the limits; a stop
+between a step's set and reset words (the next step after the re-arm
+has its edge only with the stop's STEP write: the reviewer's
+reproduction), the STEP-off words per ring, the zeroing, a ring 0 to 3
+slots late on X's STEP ring or its DIR ring across reversals (every step
+in its direction, no rule broken; 4 slots is out of step), `t_s` never
+late.
+Simulator unit tests (8 in `precise_dma`, 1 in `lib`): a lock-out and an
+idle re-arm between a step's set and reset words (STEP inactive after,
+every later step on the pins; both fail without the STEP write), playback, gate
+trip (nothing after the close, exact drop) and idle re-arm, the gate
+counted from the end of the fill (3 lost ticks no trip, 4 a trip), a gate
+trip that drops a clamped backlog (a non-zero count checked against the
+STEP words after the close), a stopped stream on each of the Zero's three
+rings, X's DIR ring D stopped mid-reversal while its STEP ring E plays on
+(steps with the stale DIR bounded by the next tick's check, the count the
+commanded steps not played), refusal of a map that does not fit. End to
+end on the Zero (8, about 3 s together): homing (switches
+and eddy Z) and moves at 100 and 300 mm/s along X, the 300 mm/s diagonal
+and Z at 20 mm/s bit-exact and equal to burst, no slot rule broken, X
+cruise intervals within one slot; halt plays out; overrun lock-out,
+stopped stream (ring E, then ring D) and the dead-man gate drop with
+exact counts (nothing on
+the pins after the gate closed); an idle stall re-arms silently; every
+tick 30 us late places nothing late, two skipped ticks and a 40 us late
+third (190 us between fills, under the gate) count late steps and lose
+none; the device reports 20 kHz and 25 steps per tick. With the fill
+taking time in the simulator, the old rule (earliest slot from the tick's
+start) fails every end-to-end test, homing included: a DIR change or a
+first step clamped to `now + 2` was stored after the DMA had passed that
+slot.
+
+Not built from section 12: host loss (keepalive) play-out end to end
+(only a halt; the same play-out path), probing other than homing, an end
+to end run on the Octopus map (its eight-motor, five-port map runs in the
+`step_ring` tests only). A gate trip with motion in flight usually
+reports 0 steps dropped (every placed step has played by the close; the
+lock-out comes from fw-core's motion hint), a non-zero count only when a
+clamped backlog reaches past the close. A segment the host enqueues during
+the stall has not been scanned when the trip is found, so such a trip
+re-arms silently and that segment starts late with relocated steps
+(positions exact, as burst after a late start).
+
+**For slice 2** (from the review of slice 1): the board reads TIM2 before
+each sample it renders and checks every ring's NDTR each tick (section
+4); it counts `|steps| - |entry.steps|` as lost when `Filler::entry`
+clamps a sample to 0x7FFF steps (unreachable under the advertised limit;
+the simulator does); and the renderer must stay the only writer of the
+DIR pins while playback is armed (it writes DIR only on a change it
+tracks): no CPU write to a DIR pin (`force_safe_levels` touches STEP
+only) and no `set_dir` left on the burst path.
 
 ## Decisions (user, 2026-12-11: every recommendation accepted)
 

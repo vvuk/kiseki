@@ -2710,6 +2710,27 @@ pub enum FaultCode {
     /// [`FaultCode::InterruptPriority`] (until reset; motion, enables,
     /// heating and configuration refused), link up.
     InternalError,
+    /// DMA step playback (`step-output "precise-dma"`): the dead-man gate
+    /// closed (no motion tick retriggered it for its gate time) while
+    /// motion was in flight (a motor streaming, or steps placed and not
+    /// played). Playback stopped; the placed steps not played were
+    /// dropped. `System`, `Shutdown`, `detail` = steps dropped (exact,
+    /// usually 0: the placed steps have normally played by the time the
+    /// gate closes). Latched like [`FaultCode::InternalError`].
+    StepGateClosed,
+    /// DMA step playback: a playback stream was found out of step with
+    /// the pacing timer (stopped by a transfer error, or desynchronised).
+    /// Playback stopped; the steps not played were dropped. `System`,
+    /// `Shutdown`, `detail` = the stream's GPIO port in bits 31..24
+    /// (A = 0), steps dropped in 23..0 (saturated). Latched like
+    /// [`FaultCode::InternalError`].
+    StepStreamStopped,
+    /// DMA step playback: steps handed to the step output could not be
+    /// placed in the playback rings (beyond the rings' horizon, or a
+    /// sample above what one entry carries), so the pins would no longer
+    /// carry the evaluator's count. `System`, `Shutdown`, `detail` = steps
+    /// not placed (saturating). Latched like [`FaultCode::InternalError`].
+    StepRingOverflow,
 }
 
 /// [`FaultCode::InternalError`] cause (bits 31..16 of `detail`): a motion
@@ -2725,6 +2746,17 @@ pub const INTERNAL_TICK_REFUSED: u32 = 1 << 16;
 /// Low 16 bits: steps lost (saturated). Not a format change (a `detail`
 /// value).
 pub const INTERNAL_STEPS_LOST: u32 = 2 << 16;
+
+/// [`FaultCode::StepStreamStopped`] `detail`: the stream's GPIO port
+/// (A = 0) and the steps dropped (saturated to 24 bits).
+pub const fn step_stream_detail(port: u8, dropped: u32) -> u32 {
+    (port as u32) << 24
+        | if dropped > 0xFF_FFFF {
+            0xFF_FFFF
+        } else {
+            dropped
+        }
+}
 
 /// Fault severity, ordered from mildest.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

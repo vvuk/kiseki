@@ -166,6 +166,9 @@ history at revision `d90c92ab`.
   cost model fitted to hwtest 73: SKR 12 steps per tick (user, 2026-11-30
   and 2026-12-01).
 - Precisely timed steps: `step-output` is `burst` (the default), `precise-interrupt` (per-motor step intervals played by a TIM2 compare interrupt at a 5 kHz tick; EXPERIMENTAL, G0 only) or `precise-dma` (timer-paced DMA playback with a hardware dead-man gate, STM32H7, `docs/h7-dma-step-output-proposal.md`; the H7 default once its bench hardware tests pass) (user, 2026-11-29/30, 2026-12-11).
+- precise-dma: after a lock-out the DMA playback stays stopped until
+  reset (no re-arm); an idle dead-man gate trip still re-arms silently
+  (user, 2026-12-11).
 - On an ordinary stop the steps already placed play out, so the reported
   position never leads the motor; steps are dropped only where the firmware
   no longer trusts itself (user, 2026-11-29).
@@ -310,6 +313,9 @@ history at revision `d90c92ab`.
   spanning devices; stops go through the host relay, whose threads ask for
   real-time priority by default (2026-11-26). A CAN stop broadcast is
   design only.
+- Faults and errors get a specific kind for each condition that can be
+  told apart; a generic kind (`InternalError`) only for what cannot
+  (standing rule, user, 2026-12-11).
 - Clock uncertainty limit for triggered moves: 350 µs by default, a setting
   of each device (user, 2026-12-02).
 - One host process owns a device at a time (exclusive `flock` taken before

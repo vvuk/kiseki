@@ -10,12 +10,14 @@
 pub mod accel;
 pub mod can;
 pub mod eddy_probe;
+pub mod precise_dma;
 pub mod thermal;
 pub mod timed;
 pub mod tmc;
 pub mod tmc5160;
 pub use accel::{AccelSource, AccelTruth, SimAccel, SimAccelFault, SimAccelSpec};
 pub use eddy_probe::{HeightFn, SimEddyProbe, SimEddyProbeFault, SimEddyProbeSpec};
+pub use precise_dma::{DmaStats, DmaSwitches, SimDmaSpec, SimMotorPins};
 pub use thermal::{ChannelFault, SimChannelSpec, SimThermal, SimThermalSpec};
 pub use timed::{SimStepOutput, SimTimedSpec, TimedStats};
 pub use tmc::{DriverFlag, SimTmc2209, SimTmcBus, StallFault, TmcFault};
@@ -44,16 +46,40 @@ pub const SIM_PIN_SLOTS: usize = 8;
 /// `Late` `StopMotion` fault after the sample, like the firmware.
 pub const SIM_MAX_STEPS_PER_TICK: u8 = 25;
 
-/// The burst step limit the STM32 firmware advertises for `device` with
-/// the motors in `unavailable` (bit i = motor i) not driven
-/// (`kiseki_fw_support::step::max_steps_per_tick`, as the firmware's build
-/// script computes it from the STEP ports and the count of the driven
-/// motors): G0 from the measured burst cost model at 10 kHz (SKR with four
-/// motors 14, one motor 25; hardware test #73), H7 from the slot estimate.
-/// The simulator follows the firmware's value. `None`: a chip the firmware
-/// does not build (the simulator then keeps [`SIM_MAX_STEPS_PER_TICK`]).
-pub fn firmware_step_limit(device: &kiseki_board::Device<'_>, unavailable: u8) -> Option<u8> {
+/// The step limit the STM32 firmware advertises for `device` with the
+/// motors in `unavailable` (bit i = motor i) not driven, for step output
+/// `output`. Burst: `kiseki_fw_support::step::max_steps_per_tick`, as the
+/// firmware's build script computes it from the STEP ports and the count
+/// of the driven motors: G0 from the measured burst cost model at 10 kHz
+/// (SKR with four motors 14, one motor 25; hardware test #73), H7 from the
+/// slot estimate. Precise-dma: STM32H7 only,
+/// `kiseki_fw_support::step_ring::h7_dma` for the driven motors (the pulse
+/// rule's 25 on the Sovol Zero). Precise-interrupt: not modelled (`None`,
+/// K-132). The simulator follows the firmware's value. `None`: a chip or
+/// output the firmware does not build (the simulator then keeps
+/// [`SIM_MAX_STEPS_PER_TICK`]).
+pub fn firmware_step_limit(
+    device: &kiseki_board::Device<'_>,
+    unavailable: u8,
+    output: SimStepOutput,
+) -> Option<u8> {
     let h7 = firmware_is_h7(device)?;
+    match output {
+        SimStepOutput::Burst => {}
+        SimStepOutput::PreciseInterrupt(_) => return None,
+        SimStepOutput::PreciseDma(_) => {
+            if !h7 {
+                return None;
+            }
+            let driven = (0..device.board.steppers().count())
+                .filter(|i| *i >= 8 || unavailable & (1 << i) == 0)
+                .count() as u32;
+            return u8::try_from(
+                kiseki_fw_support::step_ring::h7_dma(driven.max(1)).steps_per_tick,
+            )
+            .ok();
+        }
+    }
     let mut ports: Vec<char> = Vec::new();
     let mut driven = 0u32;
     for (i, (_, s)) in device.board.steppers().enumerate() {
@@ -69,6 +95,22 @@ pub fn firmware_step_limit(device: &kiseki_board::Device<'_>, unavailable: u8) -
     }
     kiseki_fw_support::step::max_steps_per_tick(h7, ports.len() as u32, driven)
         .and_then(|n| u8::try_from(n).ok())
+}
+
+/// The step output a firmware image for `device` has when a simulated
+/// printer asks for `output`: precise-dma only on an STM32H7 (the
+/// firmware builds it for no other family), burst elsewhere; the others
+/// as asked.
+pub fn firmware_step_output(
+    device: &kiseki_board::Device<'_>,
+    output: SimStepOutput,
+) -> SimStepOutput {
+    match output {
+        SimStepOutput::PreciseDma(_) if firmware_is_h7(device) != Some(true) => {
+            SimStepOutput::Burst
+        }
+        o => o,
+    }
 }
 
 /// `Some(true)` for an STM32H7 board, `Some(false)` for an STM32G0 one,
@@ -116,7 +158,7 @@ pub fn firmware_burst_motion_tick_ticks(
     device: &kiseki_board::Device<'_>,
     unavailable: u8,
 ) -> Option<u32> {
-    firmware_step_limit(device, unavailable)?;
+    firmware_step_limit(device, unavailable, SimStepOutput::Burst)?;
     let period = if firmware_is_h7(device)? {
         kiseki_fw_support::step::H7_BURST_PERIOD
     } else {
@@ -196,6 +238,10 @@ pub struct SimResources {
     /// or a socket with a line whose board names an SPI bus. Each gets a
     /// [`SimTmc5160`], reached when the table routes the motor to SPI.
     pub spi_chips: u8,
+    /// Per motor (board stepper order): its STEP and DIR pins, for the DMA
+    /// playback's rings ([`SimStepOutput::PreciseDma`]). Empty: a
+    /// synthetic map (STEP on port A, DIR on port B, pin = motor).
+    pub step_pins: Vec<SimMotorPins>,
 }
 
 /// The simulated bus number of motor `motor`'s socket line.
@@ -216,6 +262,7 @@ impl Default for SimResources {
             unavailable_motors: 0,
             line_chips: [None; 8],
             spi_chips: 0,
+            step_pins: Vec::new(),
         }
     }
 }
@@ -318,6 +365,29 @@ impl SimResources {
                 _ => {}
             }
         }
+        let step_pins = steppers
+            .iter()
+            .filter_map(|(_, s)| {
+                let pin = |p: &kiseki_board::model::Pin| -> Option<(char, u8)> {
+                    let t = p.as_str().strip_prefix('P')?;
+                    let mut c = t.chars();
+                    let port = c.next()?;
+                    Some((port, c.as_str().parse().ok()?))
+                };
+                let (sp, sn) = pin(&s.step.pin)?;
+                let (dp, dn) = pin(&s.dir.pin)?;
+                Some(SimMotorPins {
+                    step: (sp, sn, s.step.active_low),
+                    dir: (dp, dn),
+                })
+            })
+            .collect::<Vec<_>>();
+        // A board whose pins are not all STM32 port pins: the synthetic map.
+        let step_pins = if step_pins.len() == steppers.len() {
+            step_pins
+        } else {
+            Vec::new()
+        };
         Ok(Self {
             motors,
             inputs: table.len(),
@@ -327,6 +397,7 @@ impl SimResources {
             unavailable_motors,
             line_chips,
             spi_chips,
+            step_pins,
         })
     }
 }
@@ -841,6 +912,9 @@ pub struct SimOutputs {
     pub sample_log: Vec<(Tick, u8, i32, kiseki_motion_eval::State)>,
     /// Timed output: the filler's and the handler's statistics.
     pub timed_stats: Option<TimedStats>,
+    /// DMA playback ([`SimStepOutput::PreciseDma`]): the renderer's and
+    /// the pacer's statistics.
+    pub dma_stats: Option<DmaStats>,
 }
 
 impl SimOutputs {
@@ -861,6 +935,7 @@ impl SimOutputs {
             sample_log: Vec::new(),
             discarded_steps: 0,
             timed_stats: None,
+            dma_stats: None,
         }
     }
 }
@@ -984,6 +1059,10 @@ pub struct SimHal {
     timed: Option<Box<timed::TimedSim>>,
     /// The timed output's lost-steps fault was latched.
     timed_latched: bool,
+    /// DMA playback, when selected.
+    dma: Option<Box<precise_dma::DmaSim>>,
+    /// Its run-time switches ([`SimHandle::dma`]).
+    dma_switches: Arc<DmaSwitches>,
     /// The addressable LED chain (buffers and transmit state in fw-core's
     /// port, the wire in [`SimChain`]).
     led: kiseki_fw_core::LedPort<SimChain>,
@@ -1007,6 +1086,48 @@ impl SimHal {
             o.timed_log.extend(played);
             o.timed_stats = Some(stats);
         }
+    }
+
+    /// DMA playback: steps the pacer played go to the outputs.
+    fn dma_record(&mut self, played: Vec<(Tick, u8, i8)>) {
+        let Some(d) = self.dma.as_ref() else { return };
+        let stats = d.stats();
+        if let Ok(mut o) = self.outputs.lock() {
+            for &(_, motor, dir) in &played {
+                if let Some(s) = o.steps.get_mut(usize::from(motor)) {
+                    *s += i64::from(dir);
+                }
+            }
+            o.timed_log.extend(played);
+            o.dma_stats = Some(stats);
+        }
+    }
+
+    /// DMA playback: the pacer plays to now (every service, a skipped
+    /// motion tick too).
+    fn dma_play(&mut self) {
+        let now = self.clock.now();
+        let Some(d) = self.dma.as_mut() else { return };
+        let mut played = Vec::new();
+        d.play_to(now, &mut played);
+        self.dma_record(played);
+    }
+
+    /// DMA playback: the motion tick begins (play to it, the gate and
+    /// stream checks, clearing).
+    fn dma_begin(&mut self, streaming: bool, locked: bool) -> Option<precise_dma::Begin> {
+        let now = self.clock.now();
+        let sw = self.dma_switches.clone();
+        let d = self.dma.as_mut()?;
+        let mut played = Vec::new();
+        let b = d.begin(now, streaming, locked, &sw, &mut played);
+        self.dma_record(played);
+        if let precise_dma::Begin::LockOut { dropped, .. } = b
+            && let Ok(mut o) = self.outputs.lock()
+        {
+            o.discarded_steps += u64::from(dropped);
+        }
+        Some(b)
     }
 
     /// The thermal hardware advanced to now.
@@ -1314,7 +1435,11 @@ impl Pins for SimHal {
 }
 impl StepOutput for SimHal {
     fn step_lead(&self) -> u32 {
-        self.timed.as_ref().map_or(0, |t| t.lead)
+        match (&self.timed, &self.dma) {
+            (Some(t), _) => t.lead,
+            (None, Some(d)) => d.lead,
+            (None, None) => 0,
+        }
     }
     fn step_timed(
         &mut self,
@@ -1337,6 +1462,11 @@ impl StepOutput for SimHal {
         if let Some(t) = self.timed.as_mut() {
             t.push(motor, steps, at, eval);
         }
+        if let Some(d) = self.dma.as_mut() {
+            let mut played = Vec::new();
+            d.push(motor, steps, at, eval, &mut played);
+            self.dma_record(played);
+        }
     }
     fn flush_steps(&mut self) {
         let now = self.clock.now();
@@ -1347,6 +1477,14 @@ impl StepOutput for SimHal {
     }
     fn discard_steps(&mut self) {
         let now = self.clock.now();
+        if let Some(d) = self.dma.as_mut() {
+            let mut played = Vec::new();
+            let gone = d.discard(now, &mut played);
+            self.dma_record(played);
+            if let Ok(mut o) = self.outputs.lock() {
+                o.discarded_steps += u64::from(gone);
+            }
+        }
         let Some(t) = self.timed.as_mut() else { return };
         let mut gone = u64::from(t.clear());
         if let Ok(mut o) = self.outputs.lock() {
@@ -1501,6 +1639,7 @@ pub struct SimHandle {
     thermal: Arc<Mutex<SimThermal>>,
     eddy_probe: Arc<Mutex<SimEddyProbe>>,
     accel: Option<Arc<Mutex<SimAccel>>>,
+    dma: Arc<DmaSwitches>,
     join: Option<kiseki_time::Joiner<Result<(), SimError>>>,
     /// Virtual-time device: set when it ended (`""`: stopped, else the
     /// link error).
@@ -1634,6 +1773,13 @@ impl SimHandle {
         self.mute.store(mute, Ordering::Relaxed);
     }
 
+    /// Test switches of the DMA step playback
+    /// ([`SimStepOutput::PreciseDma`]): skipped motion ticks (the
+    /// dead-man gate), a late tick, a stopped stream.
+    pub fn dma(&self) -> &DmaSwitches {
+        &self.dma
+    }
+
     /// Test hook: halt the device from outside, as another client's
     /// `kiseki/halt` would.
     pub fn halt_device(&self) {
@@ -1735,6 +1881,7 @@ where
         thermal: Arc::new(Mutex::new(SimThermal::new(cfg.thermal.clone()))),
         eddy_probe: new_eddy_probe(&cfg),
         accel: new_accel(&cfg),
+        dma: Arc::default(),
     };
     run_with(link, cfg, outputs, stop, hooks)
 }
@@ -1759,6 +1906,8 @@ struct Hooks {
     thermal: Arc<Mutex<SimThermal>>,
     eddy_probe: Arc<Mutex<SimEddyProbe>>,
     accel: Option<Arc<Mutex<SimAccel>>>,
+    /// [`SimHandle::dma`].
+    dma: Arc<DmaSwitches>,
 }
 
 fn new_accel(cfg: &SimConfig) -> Option<Arc<Mutex<SimAccel>>> {
@@ -1876,6 +2025,53 @@ impl Interleave {
     }
 }
 
+/// The DMA playback of a precise-dma device. A device whose pins or
+/// motion tick do not fit is refused at spawn ([`check_step_output`]);
+/// reaching here with one is a caller's error, never a silent fall back
+/// to burst output.
+#[allow(clippy::panic)]
+fn new_dma(spec: SimDmaSpec, cfg: &SimConfig, hooks: &Hooks) -> precise_dma::DmaSim {
+    match precise_dma::DmaSim::new(
+        spec,
+        &cfg.resources.step_pins,
+        cfg.resources.motors.len(),
+        cfg.motion_tick_ticks,
+        hooks.clock.now(),
+    ) {
+        Some(d) => d,
+        None => panic!("precise-dma: {}", step_output_refusal(cfg)),
+    }
+}
+
+fn step_output_refusal(cfg: &SimConfig) -> String {
+    format!(
+        "the STEP/DIR pins of {} motors need more than {} ports or the motion tick of {} \
+         device ticks does not fit the ring",
+        cfg.resources.motors.len(),
+        kiseki_fw_support::step_ring::MAX_RINGS,
+        cfg.motion_tick_ticks
+    )
+}
+
+/// The device's step output can be built (the firmware's refusals the
+/// simulator models): precise-dma needs its STEP and DIR pins on at most
+/// five ports and a motion tick that fits the ring. Call before spawning;
+/// the spawn functions panic on a refused config.
+pub fn check_step_output(cfg: &SimConfig) -> Result<(), String> {
+    match cfg.step_output {
+        SimStepOutput::PreciseDma(_)
+            if !precise_dma::fits(
+                &cfg.resources.step_pins,
+                cfg.resources.motors.len(),
+                cfg.motion_tick_ticks,
+            ) =>
+        {
+            Err(format!("precise-dma: {}", step_output_refusal(cfg)))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn make_core(
     cfg: SimConfig,
     outputs: Arc<Mutex<SimOutputs>>,
@@ -1958,6 +2154,11 @@ impl<const M: usize> CoreN<M> {
             therm_secs: 0.0,
             tick_rate: f64::from(cfg.tick_rate_hz.max(1)),
             timed_latched: false,
+            dma: match cfg.step_output {
+                SimStepOutput::PreciseDma(spec) => Some(Box::new(new_dma(spec, &cfg, &hooks))),
+                _ => None,
+            },
+            dma_switches: hooks.dma.clone(),
             led: kiseki_fw_core::LedPort::new(SimChain {
                 clock: hooks.clock.clone(),
                 tick_rate: f64::from(cfg.tick_rate_hz.max(1)),
@@ -1967,7 +2168,7 @@ impl<const M: usize> CoreN<M> {
                 last_end: None,
             }),
             timed: match cfg.step_output {
-                SimStepOutput::Burst => None,
+                SimStepOutput::Burst | SimStepOutput::PreciseDma(_) => None,
                 SimStepOutput::PreciseInterrupt(spec) => {
                     timed::TimedSim::new(spec, cfg.motion_tick_ticks, hooks.clock.now())
                         .map(Box::new)
@@ -2100,7 +2301,36 @@ impl<const M: usize> Core for CoreN<M> {
         }
         // Tripped: the firmware's motion interrupt no longer runs the
         // device (it only counts and re-forces the safe levels).
-        if !self.tripped {
+        // DMA playback: a motion tick the switches skip does not run at all
+        // (a hung motion interrupt); the pacer plays on to the gate.
+        let dma_skip = hal.dma.is_some() && hal.dma_switches.take_skip();
+        if dma_skip {
+            hal.dma_play();
+            if let Some(d) = hal.dma.as_mut() {
+                d.count_skip();
+            }
+        }
+        if !self.tripped && !dma_skip {
+            // DMA playback: the board's part at the start of the tick
+            // (play to it, gate and stream checks, clearing); a closed gate
+            // with steps pending, or a stopped stream, latches the lock-out
+            // with the steps dropped.
+            let streaming = m.motion_hint();
+            if let Some(precise_dma::Begin::LockOut { code, detail, .. }) =
+                hal.dma_begin(streaming, m.locked_out())
+            {
+                let tick = hal.clock.now();
+                m.lock_out(
+                    hal,
+                    kiseki_proto::Fault {
+                        source: kiseki_proto::FaultSource::System,
+                        code,
+                        severity: kiseki_proto::Severity::Shutdown,
+                        tick,
+                        detail,
+                    },
+                );
+            }
             // One motion tick as the firmware's interrupt runs it: the fast
             // path and one housekeeping item of the rotation (ksk-2v2n).
             // `Chore::Board` has nothing to do here (no supervisor task).
@@ -2118,7 +2348,11 @@ impl<const M: usize> Core for CoreN<M> {
             }
             // The board's tick hook of a timed back end: the handler runs.
             hal.timed_service();
-        } else {
+            // DMA playback: the gate's retrigger, last in the tick.
+            if let Some(d) = hal.dma.as_mut() {
+                d.end();
+            }
+        } else if self.tripped {
             // The tripped firmware's motion interrupt: intake only, so
             // forwarded requests are still answered.
             m.intake_only(hal);
@@ -2139,8 +2373,13 @@ impl<const M: usize> Core for CoreN<M> {
         }
         // Timed output lost steps (a full queue behind a reversal): the firmware
         // latches InternalError as for a refused tick (the count on the
-        // pins would be wrong), once.
-        if let Some(lost) = hal.timed.as_ref().map(|t| t.lost())
+        // pins would be wrong), once. DMA playback: steps it could not
+        // place latch its own lock-out, `StepRingOverflow`.
+        if let Some(lost) = hal
+            .timed
+            .as_ref()
+            .map(|t| t.lost())
+            .or_else(|| hal.dma.as_ref().map(|d| d.lost()))
             && lost > 0
             && !hal.timed_latched
         {
@@ -2150,10 +2389,18 @@ impl<const M: usize> Core for CoreN<M> {
                 hal,
                 kiseki_proto::Fault {
                     source: kiseki_proto::FaultSource::System,
-                    code: kiseki_proto::FaultCode::InternalError,
+                    code: if hal.timed.is_some() {
+                        kiseki_proto::FaultCode::InternalError
+                    } else {
+                        kiseki_proto::FaultCode::StepRingOverflow
+                    },
                     severity: kiseki_proto::Severity::Shutdown,
                     tick,
-                    detail: kiseki_proto::INTERNAL_STEPS_LOST | lost.min(0xFFFF),
+                    detail: if hal.timed.is_some() {
+                        kiseki_proto::INTERNAL_STEPS_LOST | lost.min(0xFFFF)
+                    } else {
+                        lost
+                    },
                 },
             );
         }
@@ -2510,6 +2757,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
     let thermal = Arc::new(Mutex::new(SimThermal::new(cfg.thermal.clone())));
     let eddy_probe = new_eddy_probe(cfg);
     let accel = new_accel(cfg);
+    let dma: Arc<DmaSwitches> = Arc::default();
     let hooks = Hooks {
         halt: halt.clone(),
         reboot: reboot.clone(),
@@ -2524,6 +2772,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
         thermal: thermal.clone(),
         eddy_probe: eddy_probe.clone(),
         accel: accel.clone(),
+        dma: dma.clone(),
     };
     Parts {
         handle: SimHandle {
@@ -2540,6 +2789,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
             thermal,
             eddy_probe,
             accel,
+            dma,
             join: None,
             ended: Arc::default(),
         },
@@ -2937,14 +3187,69 @@ mod tests {
     /// simulator-only seven-motor G0 board is one the firmware would not
     /// build for burst output (several STEP ports: the simulator keeps its
     /// default). And its motion tick: G0 10 kHz, H7 20 kHz.
+    /// Precise-dma pins on more ports than the pacer has requests, or a
+    /// motion tick too long for the ring: refused at spawn, never a silent
+    /// burst device (review finding 6).
+    #[test]
+    fn precise_dma_refuses_what_does_not_fit() {
+        let mk = |ports: &[char], motion_tick_ticks: u32| {
+            let mut c = SimConfig {
+                step_output: SimStepOutput::PreciseDma(SimDmaSpec::H7),
+                motion_tick_ticks,
+                ..SimConfig::default()
+            };
+            c.resources.motors = vec![None; ports.len()];
+            c.resources.step_pins = ports
+                .iter()
+                .map(|p| SimMotorPins {
+                    step: (*p, 1, false),
+                    dir: (*p, 2),
+                })
+                .collect();
+            c
+        };
+        assert!(check_step_output(&mk(&['A', 'B', 'C', 'D', 'E'], 500)).is_ok());
+        let six = check_step_output(&mk(&['A', 'B', 'C', 'D', 'E', 'F'], 500));
+        assert!(six.unwrap_err().contains("5 ports"));
+        assert!(check_step_output(&mk(&['A'], 1000)).is_err());
+        // Burst output needs none of it.
+        let mut burst = mk(&['A', 'B', 'C', 'D', 'E', 'F'], 500);
+        burst.step_output = SimStepOutput::Burst;
+        assert!(check_step_output(&burst).is_ok());
+    }
+
     #[test]
     fn firmware_step_limit_per_board() {
         let lim = |file: &str, unused: u8| {
             let p = format!("{}/../../{file}", env!("CARGO_MANIFEST_DIR"));
             let b = kiseki_board::Board::load(&p).unwrap();
             let d = b.resolve(&Default::default()).unwrap();
-            firmware_step_limit(&d, unused)
+            firmware_step_limit(&d, unused, SimStepOutput::Burst)
         };
+        // Precise-dma: the H7 boards only, the pulse rule's 25 unless the
+        // fill model lowers it (eight motors: 21).
+        let dma = |file: &str, unused: u8| {
+            let p = format!("{}/../../{file}", env!("CARGO_MANIFEST_DIR"));
+            let b = kiseki_board::Board::load(&p).unwrap();
+            let d = b.resolve(&Default::default()).unwrap();
+            firmware_step_limit(&d, unused, SimStepOutput::PreciseDma(SimDmaSpec::H7))
+        };
+        assert_eq!(dma("configs/boards/sovol-zero-main.board.kdl", 0), Some(25));
+        assert_eq!(
+            dma("configs/boards/btt-octopus-v1.1-h723.board.kdl", 0),
+            Some(21)
+        );
+        assert_eq!(
+            dma(
+                "configs/boards/btt-octopus-v1.1-h723.board.kdl",
+                0b1111_0000
+            ),
+            Some(25)
+        );
+        assert_eq!(
+            dma("configs/boards/btt-skr-mini-e3-v3.0.board.kdl", 0),
+            None
+        );
         assert_eq!(
             lim("configs/boards/btt-skr-mini-e3-v3.0.board.kdl", 0),
             Some(12)

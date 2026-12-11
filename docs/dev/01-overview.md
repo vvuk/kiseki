@@ -168,7 +168,7 @@ A device never needs the host in order to become safe:
 | run | one stream per motor on every device, from rest to rest, started at one host instant |
 | fault | a typed device error (`kiseki_proto::Fault`); `StopMotion` and above latch |
 | halt | stop motion now and discard queues; does not clear a fault |
-| lock-out | a fault that cannot be cleared until the device resets (`TickOverrun`, `BootCheck`, `InterruptPriority`, `InternalError`) |
+| lock-out | a fault that cannot be cleared until the device resets (`TickOverrun`, `BootCheck`, `InterruptPriority`, `InternalError`, and the DMA step playback's `StepGateClosed`, `StepStreamStopped`, `StepRingOverflow`) |
 | stop group | a set of motors that stop together when a trigger fires |
 | M, H, L | the three cores of `kiseki-fw-core`: motion, housekeeping, link |
 | chore | one housekeeping item run after the fast path of a motion tick |

@@ -12,6 +12,11 @@
 //!   count) from the chord and the incremental reciprocal, per-motor
 //!   queues, and the event interrupt without the hardware (pulse, DIR and
 //!   spacing rules, lateness, statistics, the advertised limit).
+//! * [`step_ring`] (no_std): precise step output by DMA playback: the
+//!   interval entries rendered into per-port rings of BSRR words with the
+//!   slot clamps, clearing, the exact unplayed-step count at a stop, the
+//!   pin decoder the tests and the simulator play, the fill cost model
+//!   and the advertised limit.
 //! * [`boot`] (no_std): reboot-to-bootloader rules: the 1200-baud touch
 //!   detector and the Katapult request value and RAM slot.
 //! * [`status_led`] (no_std): the status LED patterns.
@@ -114,6 +119,7 @@ pub mod stall;
 pub mod status_led;
 pub mod step;
 pub mod step_interval;
+pub mod step_ring;
 pub mod sw_uart;
 pub mod tick_grid;
 pub mod tick_guard;
