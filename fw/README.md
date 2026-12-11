@@ -935,6 +935,102 @@ on the G0) to the worst case; about 114 KiB of stack are free on the
 G0B1, so nothing is tight. Re-run at steps 3 and 4 of the proposal (H
 then nests between them).
 
+**Boot stack (K-615).** The boot is deeper than the steady state: before
+the tasks start, `motion::install` builds fw-core's two contexts and the
+board halves and copies them into their statics. On the STM32F103
+toolhead with logging on this overflowed the 5.1 KiB stack at boot (a
+hard fault at pc 0 after the overflow had corrupted embassy's APB1 clock
+and DMA wakers): the pair of contexts `ctx::split` returned was copied
+once more into each side (a 4 KiB `install` frame), all inside the main
+task's poll frame (1.1 KiB above `install`). Now:
+
+* fw-core splits in steps (`ctx::split_parts`, then each context's
+  `into_ctx`, then `LinkCtx::publish_gates`; `ctx::split` is the same
+  steps). `MotionParts::into_ctx` and the cores' constructors are not
+  inlined and take every large field from a constant (`HeaterState::OFF`
+  and the like), so each is built straight into its caller's result.
+* The compiler cannot do that for a static (it builds a callee's result in
+  place only into a stack slot or another function's result, LLVM's
+  `writable` destinations; a `&mut` parameter is not one), so each large
+  part is stored by its own `store` call, never inlined: the motion
+  context (its one stack copy, 1.2 KiB, is the deepest boot frame), then
+  the link side. The motion side (`MOTION`) holds the board half and a
+  reference to the context (`MOTION_CTX`): `SysTick` loads the context's
+  address once per tick (one `ldr`) instead of using `MOTION`'s fixed
+  address. No `unsafe`.
+* The synchronous boot runs in two `boot_step` calls, never inlined
+  (main.rs), and the tasks are an async block polled through `poll_tasks`,
+  never inlined either, so their poll frame is not above the boot (the
+  main task then waits forever instead of returning, so the image has no
+  drop code for the tasks).
+
+Method: `llvm-objdump -d -C` of the image; frames from each prologue
+(pushed registers plus `sub sp`; thumbv6m large frames `ldr rX, =-N; add
+sp, rX`); chains by following `bl` and tail-call targets, the executor's
+indirect calls resolved to the task polls, waker calls 8 to 16 bytes,
+panic paths excluded; thread mode plus the deepest HAL handler plus
+`SysTick`, each with a 36-byte exception frame (the F103 has no FP
+state), for both phases, the boot's peak counted with SysTick running
+though it starts only at the end of `install` (conservative). Stack =
+`_stack_start - _stack_end`. Images: the toolhead of
+`configs/machines/crankyfrank.kdl` with `firmware { log #true; }` added
+(the image that faulted) and as it is (log off), the SKR Mini E3 V3 of
+`deadender.kdl`, the Manta M8P of `bigfoot.kdl`; 2026-12-10, before (main
+at K-608) and after K-615 (the review's fix round, where `install` lost
+its copy of the motion side's error value, re-measured: the F103 rows in
+full with `fw/check-boot-stack.sh`, the SKR and Manta rows' `install`
+frame, stack and flash, their chains and peaks moved by `install`'s
+change). `install` is its own frame, with the largest `store` in
+brackets:
+
+| image | stack | `POOL` | `.bss` | main poll | boot step | `install` | boot chain | steady chain | boot peak / margin | steady peak / margin |
+|---|---|---|---|---|---|---|---|---|---|---|
+| F103 log on, before | 5 228 | 3 232 | 15 052 | 1 112 | (in the poll) | 4 072 | 5 472 | 2 512 | 6 944 / **-1 716** | 3 984 / 1 244 |
+| F103 log on, after | 5 628 | 2 824 | 14 652 | 264 (tasks 1 032) | 656 | 224 (1 232) | 2 744 | 2 664 | 4 280 / **1 348** | 4 200 / 1 428 |
+| F103 log off, before | 6 404 | 3 232 | 13 980 | 1 096 | (in the poll) | 4 072 | 5 336 | 2 456 | 6 568 / -164 | 3 688 / 2 716 |
+| F103 log off, after | 6 804 | 2 824 | 13 580 | 264 (tasks 1 000) | 640 | 224 (1 232) | 2 728 | 2 624 | 4 024 / 2 780 | 3 920 / 2 884 |
+| G0 SKR, before | 113 252 | 4 472 | 24 556 | 1 392 | (in the poll) | 17 328 | 18 968 | 3 748 | 19 788 | 4 568 |
+| G0 SKR, after | 115 012 | 3 152 | 23 244 | 3 216 (tasks 176) | 2 328 | 13 736 | 21 208 | 5 716 | 22 084 | 6 592 |
+| H723 Manta, before | 83 688 | 5 736 | 47 008 | 1 824 | (in the poll) | 31 640 | 33 704 | 4 248 | 34 728 | 5 272 |
+| H723 Manta, after | 85 536 | 3 872 | 45 160 | 3 928 (tasks 3 008) | 352 | 26 104 | 35 464 | 6 576 | 36 592 | 7 704 |
+
+Peaks: chain + 36 + deepest HAL handler + 36 + `SysTick` (F103: CAN RX
+360 with logging on, 240 off; `SysTick` 1 104 and 984, 64 more than
+before: its frame grew 24 bytes with the context reference). The F103
+boot chain stays about 100 bytes deeper than the steady-state chain: the
+one copy of the motion context. On the G0 and H723 the compiler builds
+the tasks' future (3 to 4 KiB) on the stack and copies it into the main
+task's state, which the F103 build does not, and `install` still copies
+`Shared` (12 KiB on the SKR) through the stack; with 85 to 115 KiB of
+stack neither matters there. Flash: F103 log on 118 396 -> 118 996
+bytes, log off 100 892 -> 101 524, SKR 129 768 -> 129 092, Manta
+142 084 -> 143 560.
+
+Two guards, neither covering the other's case:
+`fw/check-stack-frames.sh` (K-618, run by `cargo build-fw` on every F103
+image) fails any single frame over 1 536 bytes, so that an overflow
+always faults (the largest is `store`'s 1 232); `fw/check-boot-stack.sh`
+(run by `scripts/check-fw.sh` on every image; it checks the F103 ones)
+fails an F103 image whose boot chain leaves less than 1 600 bytes of that
+image's own stack (`_stack_start - _stack_end`), so that the boot keeps
+room for what it does not walk. The chain is the main task poll's and the
+boot step's frames plus the deepest chain of direct calls from
+`motion::install` down (`store`, `into_ctx`, the cores' constructors,
+memcpy), every push and `sub sp` of each function counted; an indirect or
+recursive call, a branch into the middle of a function or a register
+`sub sp` in that walk, a frame not found, a missing llvm tool or an ELF it
+cannot classify fails it. The 1 600 bytes: main and the executor above the
+poll (24), the deepest HAL interrupt (CAN RX, 360) and `SysTick` with its
+callees (1 120, the review's walk, above the 1 104 here), each with its
+36-byte exception frame, 1 576, rounded up. On the normal set it prints
+2 720 bytes and 2 908 left (`zero-toolhead-eddy-lis2dw-log`, log on, the
+smallest stack) and 2 704 and 4 100 left (`zero-toolhead-eddy-lis2dw`,
+log off). **Redo this analysis whenever the boot code changes** (main.rs
+up to `motion::install`, fw-core's constructors), an interrupt handler or
+`SysTick` deepens (raise the margin), or the F103 image gains statics;
+the boot guard does not walk the boot step's callees, the interrupts or
+`SysTick`.
+
 **Debugging.** TIM2 is frozen in a debug halt, so halting or
 single-stepping inside SysTick adds no tick cost and cannot trip the
 overrun guard (pending SysTick is not a criterion).
@@ -2244,6 +2340,15 @@ cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { unused-moto
   image, 6.9 KiB with the LIS2DW12, 5.8 KiB with it and logging on. Nothing measures the
   stack's depth, and an overflow runs over `.bss` and `.data` before
   anything faults (K-549 follow-up).
+* **Stack at boot (K-615).** The toolhead image of
+  `configs/machines/crankyfrank.kdl` with `log #true` overflowed its
+  stack at boot (hard fault at pc 0, a boot loop on the watchdog) because
+  the boot needed about 5.5 KiB against a 5.2 KiB stack. Since K-615 its
+  boot chain is 2.7 KiB of a 5.5 KiB stack (1 348 bytes left with the
+  deepest CAN handler and SysTick on top), the log-off image's 2.7 KiB of
+  6.6 KiB ("Boot stack" above, the numbers and method;
+  `fw/check-boot-stack.sh` checks each F103 image's boot against its own
+  stack). Not run on hardware: hwtest 365.
 * **Katapult's flash window.** Katapult's F103 `FLASH_SIZE` is 0x10000
   (64 KiB) on every F103 (not a menuconfig choice), and every image above
   is larger than the 56 KiB behind its 8 KiB. Its write path refuses only

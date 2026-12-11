@@ -4,9 +4,10 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 # Firmware checks (the `fw/` workspace): every test config's image (each
-# link fails above its flash budget), the tick-code guard and clippy where
-# its header asks, fmt, the fw-support tests. Run when a change touches what
-# `fw/` builds.
+# link fails above its flash budget, and the F103 boot stack guard,
+# fw/check-boot-stack.sh, checks it), the tick-code guard and clippy
+# where its header asks, fmt, the fw-support tests. Run when a change
+# touches what `fw/` builds.
 #
 # Usage: scripts/check-fw.sh [full] [--out DIR] [NAME...]
 #   (none)    normal: the test configs in fw/test-configs/*.kdl, one image
@@ -30,8 +31,8 @@
 # Each file is one image (docs/fw-test-configs-proposal.md): `cargo build-fw
 # <file> --print` names its checks (`test:` line) and ELF, then the build,
 # then `fw/check-tick-code.sh <elf>` at once if the header has `tick-code`
-# (before another build overwrites the ELF), then `--clippy` if it has
-# `clippy`.
+# and `fw/check-boot-stack.sh <elf>` (before another build overwrites the
+# ELF), then `--clippy` if it has `clippy`.
 #
 # Adding a board or a build option: its most complete image is a test config
 # in fw/test-configs/; further variations go in fw/test-configs/full/.
@@ -123,6 +124,8 @@ for f in "${files[@]}"; do
         step cargo build-fw "$rel"
     fi
     case " $checks " in *" tick-code "*) step fw/check-tick-code.sh "$elf" ;; esac
+    # Every image: it checks the F103 ones, passes the others with a note.
+    step fw/check-boot-stack.sh "$elf"
     case " $checks " in *" clippy "*) step cargo build-fw "$rel" --clippy ;; esac
 done
 

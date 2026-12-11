@@ -293,7 +293,7 @@ defects.
 | ksk-7q0o | virtual time cannot model a slow host |
 | ksk-bzol | a device that resets mid-session is not re-discovered on CAN by `recover` |
 | ksk-rm47, ksk-no9u, ksk-19g5, ksk-fqp8 | Octopus: no F4 family; H723 has no CAN, no probe bus, and only four heaters, fans and thermistors |
-| ksk-ve3r follow-ups | Sovol Zero toolhead: an F103xB (K-549; package and DEV_ID not read; about 6 to 8 KiB of stack, depth unmeasured), board file has the stock setup's pins but no status LED (ksk-fxtx); F1 has no hardware PWM or driver line (ksk-hyb4) yet; its I2C2 eddy probe bus is built (K-553, DMA shared with the LIS2DW12) and the Zero config's eddy probe node is built (K-608); USB link: follow-up ksk-pirk (exclusive with CAN) |
+| ksk-ve3r follow-ups | Sovol Zero toolhead: an F103xB (K-549; package and DEV_ID not read; 5.5 to 6.6 KiB of stack; its depth analysed from the disassembly, boot and steady state, K-615, fw/README.md "Boot stack"), board file has the stock setup's pins but no status LED (ksk-fxtx); F1 has no hardware PWM or driver line (ksk-hyb4) yet; its I2C2 eddy probe bus is built (K-553, DMA shared with the LIS2DW12) and the Zero config's eddy probe node is built (K-608); USB link: follow-up ksk-pirk (exclusive with CAN) |
 
 ## Documents that disagree with the code
 

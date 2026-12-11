@@ -143,6 +143,9 @@ expect_out "same as:  cargo build-fw btt-ebb36-v1.2 --board --config-node 'i2c-b
 expect_out 'same as:  cargo build-fw fw/test-configs/../../configs/printers/trident-manta-ebb36.kdl --device tool' \
     cargo build-fw fw/test-configs/trident-tool.kdl --print
 expect_refusal 'is a test config' cargo build-fw fw/test-configs/skr.kdl --set step-mirror=PB5 --print
+# The F103 image with logging on, whose boot stack fw/check-boot-stack.sh
+# checks (K-615).
+expect_out 'log "on"' cargo build-fw fw/test-configs/zero-toolhead-eddy-lis2dw-log.kdl --print
 
 # The former option variables are refused with their config spelling; other
 # KISEKI_* variables are not build options (user decision 2026-12-08).

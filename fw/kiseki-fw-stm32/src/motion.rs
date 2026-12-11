@@ -130,6 +130,8 @@ pub type KisekiShared = Shared<{ board::MOTOR_COUNT }, QUEUE_DEPTH>;
 pub type Motion = MotionCtx<'static, { board::MOTOR_COUNT }, QUEUE_DEPTH, PIN_SLOTS>;
 /// Thread mode's context (L).
 pub type Link = LinkCtx<'static, { board::MOTOR_COUNT }, QUEUE_DEPTH, PIN_SLOTS>;
+/// [`Link`]'s share of the split, before the context is built.
+type LinkParts = kiseki_fw_core::ctx::LinkParts<'static, { board::MOTOR_COUNT }, QUEUE_DEPTH>;
 
 /// fw-core's shared state (.bss), split once by [`install`].
 static SHARED: static_cell::StaticCell<KisekiShared> = static_cell::StaticCell::new();
@@ -137,7 +139,11 @@ static SHARED: static_cell::StaticCell<KisekiShared> = static_cell::StaticCell::
 /// What the motion interrupt owns: M and H, the board's motion half, the
 /// overrun guard and the supervisor-beat watch.
 pub struct MotionSide {
-    ctx: Motion,
+    /// fw-core's motion context, in [`MOTION_CTX`]: a reference, so that
+    /// boot builds it on its own, never together with the rest of this
+    /// side (K-615: one frame holding both exceeded the F103's frame
+    /// budget, `fw/check-stack-frames.sh`).
+    ctx: &'static mut Motion,
     hal: BoardHal,
     /// Overrun guard (`kiseki_fw_support::tick_guard`).
     guard: TickGuard,
@@ -155,6 +161,9 @@ pub struct MotionSide {
 /// installed once at boot before SysTick starts; thread mode touches it
 /// only with interrupts masked or while the interrupt was never started).
 static MOTION: IrqCell<MotionSide> = IrqCell::new();
+/// fw-core's motion context ([`MotionSide::ctx`]), stored once by
+/// [`install`].
+static MOTION_CTX: static_cell::StaticCell<Motion> = static_cell::StaticCell::new();
 
 /// The motion interrupt was not started (boot check): thread mode runs
 /// M's and H's intake itself so forwarded requests are still answered.
@@ -319,47 +328,46 @@ pub async fn link_work() {
 /// device holds) and, when `start`, start the motion interrupt.
 #[inline(never)]
 pub fn install(
-    hal: BoardHal,
+    mut hal: BoardHal,
     link_hal: BoardLink,
     cfg: kiseki_fw_core::Config,
     lock_outs: &[Option<Fault>],
     mut syst: SYST,
     start: bool,
 ) {
-    // The halves are never dropped: on the error returns below (which
-    // cannot happen) they are forgotten, so no drop code is in the image.
-    let hal = core::mem::ManuallyDrop::new(hal);
-    let link_hal = core::mem::ManuallyDrop::new(link_hal);
     // Called once at boot; a second call (none exists) changes nothing.
-    let Some(sh) = SHARED.try_init_with(Shared::new) else {
+    // The halves are never dropped: on the error returns (which cannot
+    // happen) they are forgotten, so no drop code is in the image.
+    let (Some(sh), Some(link_slot), Some(ctx_slot)) = (
+        SHARED.try_uninit(),
+        LINK_STORE.try_uninit(),
+        MOTION_CTX.try_uninit(),
+    ) else {
+        core::mem::forget((hal, link_hal));
         defmt::error!("motion::install called twice: ignored");
         return;
     };
-    let mut link = None;
-    let installed = MOTION.install_with(|| {
-        let (mut m, l) = kiseki_fw_core::ctx::split(sh, &*link_hal, cfg);
-        let mut hal = core::mem::ManuallyDrop::into_inner(hal);
-        for f in lock_outs.iter().flatten() {
-            m.lock_out(&mut hal, *f);
-        }
-        link = LINK_STORE.try_init_with(|| LinkSide {
-            ctx: l,
-            hal: core::mem::ManuallyDrop::into_inner(link_hal),
-        });
-        MotionSide {
-            ctx: m,
-            hal,
-            guard: TickGuard::new(),
-            watch: None,
-            stats_seen: 0,
-            #[cfg(feature = "bench-stream")]
-            split: SplitStats::new(),
-        }
-    });
-    // Neither fails (SHARED above refuses a second call).
-    let (true, Some(link)) = (installed, link) else {
+    // The compiler builds a constructed value on the stack and copies it
+    // when its destination is a static. So each large part is built and
+    // stored by its own call, never inlined, and no frame holds two of
+    // them: fw-core's motion context, the link side, then the motion side
+    // (the board half and a reference to the context). K-615,
+    // fw/README.md "Boot stack".
+    let sh = sh.write(Shared::new());
+    let (m, l) = kiseki_fw_core::ctx::split_parts(sh, &link_hal, cfg);
+    let ctx = store(ctx_slot, || m.into_ctx());
+    let link = store(link_slot, || LinkSide::new(l, link_hal));
+    link.ctx.publish_gates(&link.hal);
+    // The boot lock-outs, latched on M's context before anything else can
+    // reach it (before `MOTION` is ready, so no access can be refused and
+    // none can be skipped).
+    for f in lock_outs.iter().flatten() {
+        ctx.lock_out(&mut hal, *f);
+    }
+    // Cannot fail (SHARED above refuses a second call).
+    if !install_side(ctx, hal) {
         return;
-    };
+    }
     LINK.lock(|cell| {
         if let Ok(mut g) = cell.try_borrow_mut() {
             *g = Some(link);
@@ -449,6 +457,48 @@ impl SplitStats {
     }
 }
 
+/// `slot.write(f())` in a frame of its own (not inlined): the stack
+/// temporary of `f`'s value is this frame's, not the caller's ([`install`]).
+#[inline(never)]
+fn store<T>(slot: &'static mut core::mem::MaybeUninit<T>, f: impl FnOnce() -> T) -> &'static mut T {
+    slot.write(f())
+}
+
+/// The motion side into [`MOTION`], in a frame of its own (not inlined).
+/// `false` when the cell was taken (cannot happen: [`install`] runs once);
+/// the side is then forgotten, not dropped (no drop code in the image).
+#[inline(never)]
+fn install_side(ctx: &'static mut Motion, hal: BoardHal) -> bool {
+    let side = MotionSide {
+        ctx,
+        hal,
+        guard: TickGuard::new(),
+        watch: None,
+        stats_seen: 0,
+        #[cfg(feature = "bench-stream")]
+        split: SplitStats::new(),
+    };
+    match MOTION.install(side) {
+        Ok(()) => true,
+        Err(side) => {
+            core::mem::forget(side);
+            false
+        }
+    }
+}
+
+impl LinkSide {
+    /// Thread mode's side from its share of the split (the driver gates
+    /// not yet published).
+    #[inline(always)]
+    fn new(parts: LinkParts, hal: BoardLink) -> Self {
+        Self {
+            ctx: parts.into_ctx(),
+            hal,
+        }
+    }
+}
+
 impl MotionSide {
     /// The supervisor task stalled (executor stuck): `true` once its beat
     /// has not advanced for `SUPERVISOR_STALL_MS`.
@@ -481,7 +531,7 @@ impl MotionSide {
         // (the guard takes its preemptions out of this body's cost).
         #[cfg(step_timed)]
         let busy0 = crate::step_events::PLAY_STATS.busy();
-        let (m, hal) = (&mut self.ctx, &mut self.hal);
+        let (m, hal) = (&mut *self.ctx, &mut self.hal);
         #[cfg(feature = "tick-profile")]
         {
             let now = hal.clock.now();
@@ -518,7 +568,7 @@ impl MotionSide {
         if chore == kiseki_fw_core::Chore::Board && self.supervisor_stalled() {
             self.ctx.supervisor_lost(&mut self.hal);
         }
-        let (m, hal) = (&mut self.ctx, &mut self.hal);
+        let (m, hal) = (&mut *self.ctx, &mut self.hal);
         #[cfg(not(feature = "bench-lean"))]
         let chore_end = hal.clock.now();
         #[cfg(not(feature = "bench-lean"))]

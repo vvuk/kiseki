@@ -1,0 +1,18 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The Sovol Zero toolhead with both sensors (zero-toolhead-eddy-lis2dw)
+// and logging on: the F103 image with the smallest stack, the one whose
+// boot overflowed it (K-615). fw/check-boot-stack.sh checks its boot
+// chain against its own stack.
+test-build board="sovol-zero-toolhead" {
+    tick-code
+}
+firmware {
+    unused-motors "E"
+    log #true
+}
+i2c-bus "probe" from="main:I2C2"
+spi-bus "s" from="main:SPI2"
+accelerometer "a" from="main:LIS2DW" bus="s"

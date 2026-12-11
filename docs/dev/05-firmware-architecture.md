@@ -67,7 +67,9 @@ and the stop words go the other way.
 Priority 1 is left free for a future housekeeping interrupt. Today H runs
 inside the motion interrupt, after M.
 
-The motion interrupt owns `MotionSide`: the `MotionCtx`, the motion half
+The motion interrupt owns `MotionSide`: a `&'static mut` to the
+`MotionCtx` (stored in its own static, `MOTION_CTX`, so that the boot
+builds it in place; K-615, `fw/README.md` "Boot stack"), the motion half
 of the board HAL (`BoardHal`) and the overrun guard. It takes no lock.
 
 Thread mode owns `LinkSide`: the `LinkCtx` and the link half of the HAL
@@ -77,8 +79,10 @@ interleaved with another task.
 
 ### What crosses between contexts
 
-Everything shared is in `Shared` (`shared.rs`), split once at boot by
-`ctx::split`.
+Everything shared is in `Shared` (`shared.rs`), split once at boot: by
+`ctx::split` on the RP2040 and in the simulator, and on the STM32 in its
+steps (`ctx::split_parts`, each context's `into_ctx`, then
+`LinkCtx::publish_gates`), which are what `ctx::split` does.
 
 | mechanism | used for | rule |
 |---|---|---|

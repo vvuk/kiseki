@@ -118,502 +118,595 @@ mod link {
     pub use crate::can_link::session_open;
 }
 
+/// Run `f`, a part of the synchronous boot, in a frame of its own: not
+/// inlined, so its locals (the board halves, the boot checks, the log
+/// arguments, fw-core's contexts while `motion::install` builds them) are
+/// neither in the main task's poll frame nor kept in the task's future
+/// (K-615: the boot under the poll frame overflowed the F103's stack;
+/// fw/README.md "Boot stack"). The closures take only the peripherals they
+/// use.
+#[inline(never)]
+fn boot_step<R>(f: impl FnOnce() -> R) -> R {
+    f()
+}
+
+/// One poll of the main task's tasks (the async block after the boot), in
+/// a frame of its own: not inlined into the main task's poll, so that the
+/// tasks' frame is not above the boot steps (K-615).
+#[inline(never)]
+fn poll_tasks<F: core::future::Future<Output = ()>>(
+    f: core::pin::Pin<&mut F>,
+    cx: &mut core::task::Context<'_>,
+) -> core::task::Poll<()> {
+    f.poll(cx)
+}
+
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
-    // Power outputs and driver enables inactive first, before anything
-    // that can hang (hal.rs); then the watchdog (LSI, independent of the
-    // clocks being set up next), so a hang in init resets too.
-    // Bench boot-stage marker (`boot-marker`; nothing otherwise):
-    // high at the first statement, low once the outputs are safe, high
-    // after embassy init, low after the power outputs are held, high
-    // after the PWM timers are set up (fw/README.md "Boot-stage marker").
-    hal::boot_marker(true);
-    hal::safe_outputs_early();
-    hal::boot_marker(false);
-    // `tick-in-ram`: the tick's code into RAM before anything can run it.
-    // If it does not verify, no motion tick and no watchdog (the
-    // supervisor feeds it only while the tick runs): the device stays up
-    // locked out, reachable on its link.
-    #[cfg(tick_in_ram)]
-    let ram_code = ramtext::init();
-    #[cfg(not(tick_in_ram))]
-    let ram_code: Result<(), boot_check::Fail> = Ok(());
-    let ram_ok = ram_code.is_ok();
-    let watchdog = board::WATCHDOG && ram_ok;
-    if watchdog {
-        status::start_watchdog();
-    }
-    // Chip checks before the clocks are set up (H723: the crystal against
-    // the HSI, before the PLL is configured from it). A failure initialises
-    // from a crystal-free clock tree with the same derived clocks and runs
-    // locked out with the link up (below).
-    let pre_init = chip::before_init();
-    #[cfg(feature = "boot-crystal-test")]
-    let pre_init = pre_init.and(Err(boot_check::Fail::new(
-        kiseki_proto::boot_check::CRYSTAL_BEFORE,
-        0,
-        "boot-crystal-test: crystal check before init faked as failed",
-    )));
-    let crystal = pre_init.is_ok();
-    #[cfg(link_can)]
-    can_link::FALLBACK_CLOCK.store(!crystal, core::sync::atomic::Ordering::Relaxed);
-    let mut config = embassy_stm32::Config::default();
-    config.rcc = if crystal {
-        chip::rcc_config()
-    } else {
-        chip::fallback_rcc_config()
-    };
-    chip::hal_interrupt_config(&mut config);
-    let p = embassy_stm32::init(config);
-    hal::boot_marker(true);
-    // Nothing else takes the core peripherals.
-    let mut cp = cortex_m::Peripherals::take();
-    // Interrupt priorities (`kiseki_fw_support::irq_prio`): SysTick at the
-    // top, every NVIC line below it. Before SysTick starts and before any
-    // driver but embassy's time driver has unmasked a line (chip module).
-    // A failed check (or no core peripherals to run it) does not stop the
-    // boot: the device is locked out below and the link still comes up.
-    if let Some(cp) = cp.as_mut() {
-        chip::set_interrupt_priorities(cp);
-    }
-    // Reset flags first (read and cleared; reported by kiseki/system/info).
-    let reset_cause = status::take_reset_cause();
-    if watchdog {
-        status::feed();
-    }
-    // Safety first: heaters and PWM outputs driven inactive, `output`s (PS-ON)
-    // explicitly hi-Z, before anything else runs. Until this line every pin
-    // but the early safe ones (`hal::safe_outputs_early`) is in its reset
-    // state (G0/H7: analog, hi-Z; F1: floating input, the JTAG pins
-    // released to the GPIO before that, `chip::release_jtag_pins`).
-    let held = board::hold_power_outputs!(p);
-    let hiz = board::hiz_outputs!(p);
-    // The stepper drivers' pins (drivers.rs), before any driver traffic and
-    // held for the life of the image: SPI chip selects push-pull high (a
-    // socket module's comm pin included), lines and comm pins without a
-    // driver entry inputs with pull-up, unused soldered SPI drivers' chip
-    // selects high.
-    #[cfg(driver_spi)]
-    let driver_cs = board::driver_cs!(p);
-    #[cfg(driver_lines)]
-    let driver_lines = board::driver_lines!(p);
-    let _parked_cs = board::parked_cs!(p);
-    let _idle_comm_pins = board::idle_comm_pins!(p);
-    hal::boot_marker(false);
-    info!(
-        "kiseki-fw-stm32 {} on {} ({}, opt-level {}), board hash {=u64:016x}, UID {}",
-        env!("CARGO_PKG_VERSION"),
-        board::BOARD_ID,
-        board::CHIP,
-        board::OPT_LEVEL,
-        board::BOARD_HASH,
-        embassy_stm32::uid::uid_hex()
-    );
-    info!(
-        "app at {=u32:#010x} (bootloader {}), link {}, clock {} {}, status LED {}",
-        board::APP_ORIGIN,
-        board::BOOTLOADER,
-        board::LINK,
-        if board::HSE_HZ.is_some() && crystal {
-            "HSE ->"
-        } else {
-            "HSI ->"
-        },
-        chip::CLOCK_DESC,
-        board::STATUS_LED_PIN
-    );
-
-    let clock = hal::TickTimer::new(p.TIM2);
-    // Boot checks after init: the device tick's timer clock, then the chip
-    // (H723: caches, crystal against the HSI, the USB supply). No failure
-    // stops the boot (`kiseki_fw_support::boot_check`): the device is
-    // locked out (`BootCheck`, the first failure) once it exists, and the
-    // link comes up unless it cannot run (no USB supply).
-    let tick_clock = boot_check::tick_clock(clock.clock_hz(), chip::TIM2_CLOCK_HZ);
-    #[cfg(feature = "boot-tick-clock-test")]
-    let tick_clock = tick_clock.and(Err(boot_check::Fail::new(
-        kiseki_proto::boot_check::TICK_CLOCK,
-        clock.clock_hz() / 1000,
-        "boot-tick-clock-test: TIM2 clock check faked as failed",
-    )));
-    let [after_crystal, usb_supply] = match cp.as_mut() {
-        Some(cp) => chip::after_init(cp, &clock, crystal),
-        None => [Ok(()), Ok(())],
-    };
-    #[cfg(feature = "boot-after-test")]
-    let after_crystal = after_crystal.and(Err(boot_check::Fail::new(
-        kiseki_proto::boot_check::CRYSTAL_AFTER,
-        0,
-        "boot-after-test: crystal check after init faked as failed",
-    )));
-    #[cfg(feature = "boot-usb-supply-test")]
-    let usb_supply = usb_supply.and(Err(boot_check::Fail::new(
-        kiseki_proto::boot_check::USB_SUPPLY,
-        0,
-        "boot-usb-supply-test: USB supply check faked as failed",
-    )));
-    #[cfg(tick_in_ram)]
-    if ram_code.is_ok() {
-        info!(
-            "tick-in-ram: {} bytes of tick code run from SRAM",
-            ramtext::bytes()
-        );
-    }
-    let checks = [pre_init, tick_clock, after_crystal, usb_supply, ram_code];
-    for f in checks.iter().filter_map(|r| r.err()) {
-        error!(
-            "boot check failed: {} (BootCheck detail {=u32:#010x})",
-            f.why,
-            f.detail()
-        );
-    }
-    let boot = boot_check::decide(&checks);
-    // The link runs unless a check left it no way to (no USB supply), or
-    // the clock tree has no USB clock (the F1's fallback tree).
-    #[cfg(link_usb)]
-    let link_up = boot.link && chip::usb_clock_ok();
-    #[cfg(not(link_usb))]
-    let link_up = boot.link;
-    if boot.lock_out.is_some() {
-        status::BOOT_CHECK.store(true, core::sync::atomic::Ordering::Relaxed);
-        error!(
-            "BootCheck latched: motion, enables and heating refused until reset; link {}",
-            if link_up {
-                "up"
-            } else {
-                "not possible (stays down; LED only)"
-            }
-        );
-    }
-    let prio = cp.as_ref().map(|cp| chip::read_priorities(&cp.NVIC));
-    let prio_ok = status::check_priorities("boot", prio.as_ref());
-    info!(
-        "reset cause {}, watchdog {}",
-        &reset_cause,
+    // The synchronous boot in two steps (`boot_step`), in this order, then
+    // the tasks in an async block of their own, so that their poll frame
+    // is not under the boot and the boot's locals are not in their state.
+    let (p, cp, ram_ok, watchdog, crystal, checks_before, reset_cause) = boot_step(|| {
+        // Power outputs and driver enables inactive first, before anything
+        // that can hang (hal.rs); then the watchdog (LSI, independent of the
+        // clocks being set up next), so a hang in init resets too.
+        // Bench boot-stage marker (`boot-marker`; nothing otherwise):
+        // high at the first statement, low once the outputs are safe, high
+        // after embassy init, low after the power outputs are held, high
+        // after the PWM timers are set up (fw/README.md "Boot-stage marker").
+        hal::boot_marker(true);
+        hal::safe_outputs_early();
+        hal::boot_marker(false);
+        // `tick-in-ram`: the tick's code into RAM before anything can run it.
+        // If it does not verify, no motion tick and no watchdog (the
+        // supervisor feeds it only while the tick runs): the device stays up
+        // locked out, reachable on its link.
+        #[cfg(tick_in_ram)]
+        let ram_code = ramtext::init();
+        #[cfg(not(tick_in_ram))]
+        let ram_code: Result<(), boot_check::Fail> = Ok(());
+        let ram_ok = ram_code.is_ok();
+        let watchdog = board::WATCHDOG && ram_ok;
         if watchdog {
-            "IWDG 500 ms"
+            status::start_watchdog();
+        }
+        // Chip checks before the clocks are set up (H723: the crystal against
+        // the HSI, before the PLL is configured from it). A failure initialises
+        // from a crystal-free clock tree with the same derived clocks and runs
+        // locked out with the link up (below).
+        let pre_init = chip::before_init();
+        #[cfg(feature = "boot-crystal-test")]
+        let pre_init = pre_init.and(Err(boot_check::Fail::new(
+            kiseki_proto::boot_check::CRYSTAL_BEFORE,
+            0,
+            "boot-crystal-test: crystal check before init faked as failed",
+        )));
+        let crystal = pre_init.is_ok();
+        #[cfg(link_can)]
+        can_link::FALLBACK_CLOCK.store(!crystal, core::sync::atomic::Ordering::Relaxed);
+        let mut config = embassy_stm32::Config::default();
+        config.rcc = if crystal {
+            chip::rcc_config()
         } else {
-            "off (watchdog \"off\")"
+            chip::fallback_rcc_config()
+        };
+        chip::hal_interrupt_config(&mut config);
+        let p = embassy_stm32::init(config);
+        hal::boot_marker(true);
+        // Nothing else takes the core peripherals.
+        let mut cp = cortex_m::Peripherals::take();
+        // Interrupt priorities (`kiseki_fw_support::irq_prio`): SysTick at the
+        // top, every NVIC line below it. Before SysTick starts and before any
+        // driver but embassy's time driver has unmasked a line (chip module).
+        // A failed check (or no core peripherals to run it) does not stop the
+        // boot: the device is locked out below and the link still comes up.
+        if let Some(cp) = cp.as_mut() {
+            chip::set_interrupt_priorities(cp);
         }
-    );
-    #[cfg(feature = "bench-stream")]
-    defmt::warn!(
-        "BENCH IMAGE (bench-stream): driver enables held inactive, no driver bus, heater and PWM output pins never written; streams step STEP/DIR for measurement only"
-    );
-    info!(
-        "device tick {} Hz on TIM2 (timer clock {} Hz)",
-        hal::TICK_HZ,
-        clock.clock_hz()
-    );
-    // The board in two halves (`hal.rs`): the motion interrupt's and
-    // thread mode's; the input slots are configured by the link half and
-    // read by the motion half.
-    let inputs = board::inputs!(p);
-    // Hardware-PWM outputs (`board::HW_PWM`): timers set up at 0 % before
-    // the pins move to them; a bench-stream image has none.
-    let pwm_period = board::hw_pwm_init!(p);
-    hal::boot_marker(true);
-    info!(
-        "hardware PWM per PWM output (timer, channel, AF, Hz; None: software, 100 Hz on the thermal chore) {=[?]}, counts per period {=[?]}",
-        board::HW_PWM,
-        pwm_period
-    );
-    let hal = hal::BoardHal::new(
-        clock,
-        board::motor_pins!(p),
-        board::out_pins!(p),
-        &inputs,
-        held,
-        pwm_period,
-    );
-    #[cfg_attr(not(neopixel), allow(unused_mut))]
-    let mut link_hal = hal::BoardLink::new(board::status_led!(p), inputs, hal.heater_pins(), hiz);
-    // Addressable LED chain (`board::NEOPIXEL`): the timer runs with the
-    // line low before the pin moves to it.
-    #[cfg(neopixel)]
-    {
-        link_hal.set_leds(board::neopixel_init!(p));
-        info!(
-            "neopixel (timer, channel, complementary, pin, AF) {}",
-            board::NEOPIXEL
-        );
-    }
-    // The device id: USB serial number and identify (see kiseki_proto::identity).
-    let device_id = link_hal.device_id();
-    info!(
-        "device id {} ({})",
-        device_id.as_str(),
-        if board::DEVICE_ID_CHIP_SUFFIX {
-            "`device-id` + chip suffix"
-        } else if board::DEVICE_ID_OVERRIDE.is_some() {
-            "`device-id`"
-        } else {
-            "from the UID"
+        // Reset flags first (read and cleared; reported by kiseki/system/info).
+        let reset_cause = status::take_reset_cause();
+        if watchdog {
+            status::feed();
         }
-    );
-    info!(
-        "heaters then PWM outputs (inactive until fw-core drives them) {=[?]}, hi-Z {=[?]}, inputs {=[?]}, ADC {=[?]}",
-        board::HELD_NAMES,
-        board::HIZ_NAMES,
-        board::INPUT_NAMES,
-        board::ADC_NAMES
-    );
-    info!(
-        "motors {=[?]} (unused, held safe: {=[?]}) on STEP ports {=[?]}, pins {=[?]} ({=[?]}), motion tick {} Hz ({} device ticks), max {} steps/tick = {} steps/s per motor",
-        board::MOTOR_NAMES,
-        board::MOTORS_PARKED,
-        board::STEP_PORTS,
-        board::PIN_NAMES,
-        board::PIN_MCU,
-        motion::MOTION_HZ,
-        motion::MOTION_TICK_TICKS,
-        board::MAX_STEPS_PER_TICK,
-        kiseki_fw_support::step::max_step_rate(motion::MOTION_HZ, board::MAX_STEPS_PER_TICK)
-    );
-    // Thermistor ADC: the CAN nonce takes its noise first, then sampling.
-    let (adc_periph, adc_pins) = board::adc_parts!(p);
-    #[cfg_attr(not(link_can), allow(unused_mut))]
-    let mut thermistors = chip::Thermistors::new(adc_periph, adc_pins);
-    #[cfg(link_can)]
-    let nonce = {
-        let (n, lsi) = entropy::nonce(thermistors.adc_mut(), &embassy_stm32::uid::uid());
-        info!("CAN nonce {=u32:08x} ({} LSI captures)", n, lsi);
-        n
-    };
-    let cfg = CoreConfig {
-        board_hash: *core::hint::black_box(&IMAGE_BUILD_HASH),
-        link: link::KIND,
-        tick_rate_hz: hal::TICK_HZ,
-        motion_tick_ticks: motion::MOTION_TICK_TICKS,
-        max_segment_order: 3,
-        max_message: link::MAX_MESSAGE as u16,
-        max_steps_per_tick: board::MAX_STEPS_PER_TICK as u8,
-        bootloader: board::BOOTLOADER_KIND,
-        reset_cause,
-        watchdog,
-        bench: cfg!(feature = "bench-stream"),
-    };
-    // Boot lock-outs, latched in order: a failed boot check is the root
-    // cause, latched last, so it is the fault the device holds.
-    let lock_outs = [
-        (!prio_ok).then(|| status::priority_fault(prio.as_ref())),
-        boot.lock_out.map(|f| status::boot_fault(&f)),
-    ];
-    // The NVIC goes to the supervisor for the re-check after start.
-    let mut nvic = None;
-    match cp.take() {
-        Some(cp) => {
-            // fw-core's state split into the motion interrupt's context and
-            // thread mode's (`motion.rs`). A tick whose code did not verify
-            // in RAM is never started (its vector points there): the
-            // contexts are stored, locked out, for the link, and thread
-            // mode runs M's intake itself.
-            motion::install(hal, link_hal, cfg, &lock_outs, cp.SYST, ram_ok);
-            nvic = Some(cp.NVIC);
-        }
-        // Nothing else takes the core peripherals; without SysTick there is
-        // no motion tick, so do not install a device that cannot move.
-        // The halves are forgotten, not dropped (no drop code in the image).
-        None => {
-            core::mem::forget((hal, link_hal));
-            error!("core peripherals already taken: no motion interrupt");
-        }
-    }
-    // CAN: the port, with the state-free identity reply.
-    #[cfg(link_can)]
-    let port = {
-        let key = kiseki_proto::identity::discovery_key(&embassy_stm32::uid::uid(), &device_id);
-        let mut port = kiseki_fw_core::can_port::CanPort::new(key, nonce);
-        let mut buf = [0u8; kiseki_fw_core::can_node::IDENTITY_MSG_MAX];
-        let n = motion::with_link(|l| {
-            kiseki_fw_core::can_node::identity_reply(&l.ctx.identity(&l.hal), &mut buf)
-        })
-        .unwrap_or(0);
-        port.set_identity(buf.get(..n).unwrap_or(&[]));
-        info!("CAN discovery key {=u64:012x}", key);
-        embassy_sync::blocking_mutex::Mutex::<embassy_sync::blocking_mutex::raw::NoopRawMutex, _>::new(
-            core::cell::RefCell::new(port),
+        (
+            p,
+            cp,
+            ram_ok,
+            watchdog,
+            crystal,
+            (pre_init, ram_code),
+            reset_cause,
         )
-    };
-
-    // The link (only the chosen one is compiled in).
-    // USB: not started without its supply (embassy's driver would wait
-    // for it forever); the device then runs locked out, reachable by the
-    // LED only, and the watchdog stays fed.
-    // The USB-to-CAN bridge (`cfg(can_bridge)`): FDCAN1 off the bus until
-    // the host's MODE start; locked out (MODE start refused) when a crystal
-    // check failed, since the crystal is its kernel clock.
-    #[cfg(can_bridge)]
-    let bridge = {
-        let (periph, rx, tx) = board::bridge_parts!(p);
-        let crystal_ok = matches!(checks, [Ok(()), _, Ok(()), ..]);
-        // `prio_ok`: the priorities were set (core peripherals present) and
-        // read back as right, so FDCAN1_IT0 may be unmasked.
-        core::cell::RefCell::new(can_bridge::Bridge::new(
-            periph,
-            rx,
-            tx,
-            !crystal_ok,
-            prio_ok,
-        ))
-    };
-    #[cfg(link_usb)]
-    let link_task = {
-        let (periph, dp, dm) = board::usb_parts!(p);
-        let up = link_up;
-        #[cfg(can_bridge)]
-        let bridge = &bridge;
-        async move {
-            if up {
-                usb_link::run(
-                    periph,
-                    dp,
-                    dm,
-                    &device_id,
-                    #[cfg(can_bridge)]
-                    bridge,
-                )
-                .await;
+    });
+    let (
+        device_id,
+        thermistors,
+        nonce,
+        link_up,
+        prio_ok,
+        checks,
+        nvic,
+        driver_cs,
+        driver_lines,
+        _parked_cs,
+        _idle_comm_pins,
+    ) = boot_step(move || {
+        let (pre_init, ram_code) = checks_before;
+        let mut cp = cp;
+        // Safety first: heaters and PWM outputs driven inactive, `output`s (PS-ON)
+        // explicitly hi-Z, before anything else runs. Until this line every pin
+        // but the early safe ones (`hal::safe_outputs_early`) is in its reset
+        // state (G0/H7: analog, hi-Z; F1: floating input, the JTAG pins
+        // released to the GPIO before that, `chip::release_jtag_pins`).
+        let held = board::hold_power_outputs!(p);
+        let hiz = board::hiz_outputs!(p);
+        // The stepper drivers' pins (drivers.rs), before any driver traffic and
+        // held for the life of the image: SPI chip selects push-pull high (a
+        // socket module's comm pin included), lines and comm pins without a
+        // driver entry inputs with pull-up, unused soldered SPI drivers' chip
+        // selects high.
+        #[cfg(driver_spi)]
+        let driver_cs = board::driver_cs!(p);
+        #[cfg(driver_lines)]
+        let driver_lines = board::driver_lines!(p);
+        let _parked_cs = board::parked_cs!(p);
+        let _idle_comm_pins = board::idle_comm_pins!(p);
+        hal::boot_marker(false);
+        info!(
+            "kiseki-fw-stm32 {} on {} ({}, opt-level {}), board hash {=u64:016x}, UID {}",
+            env!("CARGO_PKG_VERSION"),
+            board::BOARD_ID,
+            board::CHIP,
+            board::OPT_LEVEL,
+            board::BOARD_HASH,
+            embassy_stm32::uid::uid_hex()
+        );
+        info!(
+            "app at {=u32:#010x} (bootloader {}), link {}, clock {} {}, status LED {}",
+            board::APP_ORIGIN,
+            board::BOOTLOADER,
+            board::LINK,
+            if board::HSE_HZ.is_some() && crystal {
+                "HSE ->"
             } else {
-                core::future::pending::<()>().await;
+                "HSI ->"
+            },
+            chip::CLOCK_DESC,
+            board::STATUS_LED_PIN
+        );
+
+        let clock = hal::TickTimer::new(p.TIM2);
+        // Boot checks after init: the device tick's timer clock, then the chip
+        // (H723: caches, crystal against the HSI, the USB supply). No failure
+        // stops the boot (`kiseki_fw_support::boot_check`): the device is
+        // locked out (`BootCheck`, the first failure) once it exists, and the
+        // link comes up unless it cannot run (no USB supply).
+        let tick_clock = boot_check::tick_clock(clock.clock_hz(), chip::TIM2_CLOCK_HZ);
+        #[cfg(feature = "boot-tick-clock-test")]
+        let tick_clock = tick_clock.and(Err(boot_check::Fail::new(
+            kiseki_proto::boot_check::TICK_CLOCK,
+            clock.clock_hz() / 1000,
+            "boot-tick-clock-test: TIM2 clock check faked as failed",
+        )));
+        let [after_crystal, usb_supply] = match cp.as_mut() {
+            Some(cp) => chip::after_init(cp, &clock, crystal),
+            None => [Ok(()), Ok(())],
+        };
+        #[cfg(feature = "boot-after-test")]
+        let after_crystal = after_crystal.and(Err(boot_check::Fail::new(
+            kiseki_proto::boot_check::CRYSTAL_AFTER,
+            0,
+            "boot-after-test: crystal check after init faked as failed",
+        )));
+        #[cfg(feature = "boot-usb-supply-test")]
+        let usb_supply = usb_supply.and(Err(boot_check::Fail::new(
+            kiseki_proto::boot_check::USB_SUPPLY,
+            0,
+            "boot-usb-supply-test: USB supply check faked as failed",
+        )));
+        #[cfg(tick_in_ram)]
+        if ram_code.is_ok() {
+            info!(
+                "tick-in-ram: {} bytes of tick code run from SRAM",
+                ramtext::bytes()
+            );
+        }
+        let checks = [pre_init, tick_clock, after_crystal, usb_supply, ram_code];
+        for f in checks.iter().filter_map(|r| r.err()) {
+            error!(
+                "boot check failed: {} (BootCheck detail {=u32:#010x})",
+                f.why,
+                f.detail()
+            );
+        }
+        let boot = boot_check::decide(&checks);
+        // The link runs unless a check left it no way to (no USB supply), or
+        // the clock tree has no USB clock (the F1's fallback tree).
+        #[cfg(link_usb)]
+        let link_up = boot.link && chip::usb_clock_ok();
+        #[cfg(not(link_usb))]
+        let link_up = boot.link;
+        if boot.lock_out.is_some() {
+            status::BOOT_CHECK.store(true, core::sync::atomic::Ordering::Relaxed);
+            error!(
+                "BootCheck latched: motion, enables and heating refused until reset; link {}",
+                if link_up {
+                    "up"
+                } else {
+                    "not possible (stays down; LED only)"
+                }
+            );
+        }
+        let prio = cp.as_ref().map(|cp| chip::read_priorities(&cp.NVIC));
+        let prio_ok = status::check_priorities("boot", prio.as_ref());
+        info!(
+            "reset cause {}, watchdog {}",
+            &reset_cause,
+            if watchdog {
+                "IWDG 500 ms"
+            } else {
+                "off (watchdog \"off\")"
+            }
+        );
+        #[cfg(feature = "bench-stream")]
+        defmt::warn!(
+            "BENCH IMAGE (bench-stream): driver enables held inactive, no driver bus, heater and PWM output pins never written; streams step STEP/DIR for measurement only"
+        );
+        info!(
+            "device tick {} Hz on TIM2 (timer clock {} Hz)",
+            hal::TICK_HZ,
+            clock.clock_hz()
+        );
+        // The board in two halves (`hal.rs`): the motion interrupt's and
+        // thread mode's; the input slots are configured by the link half and
+        // read by the motion half.
+        let inputs = board::inputs!(p);
+        // Hardware-PWM outputs (`board::HW_PWM`): timers set up at 0 % before
+        // the pins move to them; a bench-stream image has none.
+        let pwm_period = board::hw_pwm_init!(p);
+        hal::boot_marker(true);
+        info!(
+            "hardware PWM per PWM output (timer, channel, AF, Hz; None: software, 100 Hz on the thermal chore) {=[?]}, counts per period {=[?]}",
+            board::HW_PWM,
+            pwm_period
+        );
+        let hal = hal::BoardHal::new(
+            clock,
+            board::motor_pins!(p),
+            board::out_pins!(p),
+            &inputs,
+            held,
+            pwm_period,
+        );
+        #[cfg_attr(not(neopixel), allow(unused_mut))]
+        let mut link_hal =
+            hal::BoardLink::new(board::status_led!(p), inputs, hal.heater_pins(), hiz);
+        // Addressable LED chain (`board::NEOPIXEL`): the timer runs with the
+        // line low before the pin moves to it.
+        #[cfg(neopixel)]
+        {
+            link_hal.set_leds(board::neopixel_init!(p));
+            info!(
+                "neopixel (timer, channel, complementary, pin, AF) {}",
+                board::NEOPIXEL
+            );
+        }
+        // The device id: USB serial number and identify (see kiseki_proto::identity).
+        let device_id = link_hal.device_id();
+        info!(
+            "device id {} ({})",
+            device_id.as_str(),
+            if board::DEVICE_ID_CHIP_SUFFIX {
+                "`device-id` + chip suffix"
+            } else if board::DEVICE_ID_OVERRIDE.is_some() {
+                "`device-id`"
+            } else {
+                "from the UID"
+            }
+        );
+        info!(
+            "heaters then PWM outputs (inactive until fw-core drives them) {=[?]}, hi-Z {=[?]}, inputs {=[?]}, ADC {=[?]}",
+            board::HELD_NAMES,
+            board::HIZ_NAMES,
+            board::INPUT_NAMES,
+            board::ADC_NAMES
+        );
+        info!(
+            "motors {=[?]} (unused, held safe: {=[?]}) on STEP ports {=[?]}, pins {=[?]} ({=[?]}), motion tick {} Hz ({} device ticks), max {} steps/tick = {} steps/s per motor",
+            board::MOTOR_NAMES,
+            board::MOTORS_PARKED,
+            board::STEP_PORTS,
+            board::PIN_NAMES,
+            board::PIN_MCU,
+            motion::MOTION_HZ,
+            motion::MOTION_TICK_TICKS,
+            board::MAX_STEPS_PER_TICK,
+            kiseki_fw_support::step::max_step_rate(motion::MOTION_HZ, board::MAX_STEPS_PER_TICK)
+        );
+        // Thermistor ADC: the CAN nonce takes its noise first, then sampling.
+        let (adc_periph, adc_pins) = board::adc_parts!(p);
+        #[cfg_attr(not(link_can), allow(unused_mut))]
+        let mut thermistors = chip::Thermistors::new(adc_periph, adc_pins);
+        #[cfg(link_can)]
+        let nonce = {
+            let (n, lsi) = entropy::nonce(thermistors.adc_mut(), &embassy_stm32::uid::uid());
+            info!("CAN nonce {=u32:08x} ({} LSI captures)", n, lsi);
+            n
+        };
+        let cfg = CoreConfig {
+            board_hash: *core::hint::black_box(&IMAGE_BUILD_HASH),
+            link: link::KIND,
+            tick_rate_hz: hal::TICK_HZ,
+            motion_tick_ticks: motion::MOTION_TICK_TICKS,
+            max_segment_order: 3,
+            max_message: link::MAX_MESSAGE as u16,
+            max_steps_per_tick: board::MAX_STEPS_PER_TICK as u8,
+            bootloader: board::BOOTLOADER_KIND,
+            reset_cause,
+            watchdog,
+            bench: cfg!(feature = "bench-stream"),
+        };
+        // Boot lock-outs, latched in order: a failed boot check is the root
+        // cause, latched last, so it is the fault the device holds.
+        let lock_outs = [
+            (!prio_ok).then(|| status::priority_fault(prio.as_ref())),
+            boot.lock_out.map(|f| status::boot_fault(&f)),
+        ];
+        // The NVIC goes to the supervisor for the re-check after start.
+        let mut nvic = None;
+        match cp.take() {
+            Some(cp) => {
+                // fw-core's state split into the motion interrupt's context and
+                // thread mode's (`motion.rs`). A tick whose code did not verify
+                // in RAM is never started (its vector points there): the
+                // contexts are stored, locked out, for the link, and thread
+                // mode runs M's intake itself.
+                motion::install(hal, link_hal, cfg, &lock_outs, cp.SYST, ram_ok);
+                nvic = Some(cp.NVIC);
+            }
+            // Nothing else takes the core peripherals; without SysTick there is
+            // no motion tick, so do not install a device that cannot move.
+            // The halves are forgotten, not dropped (no drop code in the image).
+            None => {
+                core::mem::forget((hal, link_hal));
+                error!("core peripherals already taken: no motion interrupt");
             }
         }
-    };
-    // CAN (G0: FDCAN, F1: bxCAN): every boot check leaves its link
-    // runnable (G0: FDCAN from the crystal, which no G0 check fails; F1:
-    // the bxCAN on APB1, with its own timing on the fallback tree;
-    // `Fail::link_ok`).
-    #[cfg(link_can)]
-    let link_task = {
-        let (periph, rx_pin, tx_pin) = board::can_parts!(p);
-        can_link::set_can_priorities();
-        #[cfg(not(can_bxcan))]
-        let can = embassy_stm32::can::CanConfigurator::new(periph, rx_pin, tx_pin, board::CanIrqs);
-        #[cfg(can_bxcan)]
-        let can = embassy_stm32::can::Can::new(periph, rx_pin, tx_pin, board::CanIrqs);
-        can_link::run(can, &port)
-    };
-
-    // Watchdog feed, status LED patterns, reboot into the bootloader after
-    // `kiseki/bootloader/enter`, and every 10 s the longest motion tick.
-    if watchdog {
-        status::feed();
-    }
-    let supervisor = status::run(watchdog, nvic);
-
-    // The UART driver bus (TMC2209), when the driver table routes a driver
-    // to it.
-    #[cfg(driver_uart)]
-    let mut bus_tx_buf = [0u8; 16];
-    #[cfg(driver_uart)]
-    let mut bus_rx_buf = [0u8; 32];
-    #[cfg(driver_uart)]
-    let uart = {
-        let mut cfg = embassy_stm32::usart::Config::default();
-        cfg.baudrate = driver_bus::BAUD;
-        #[cfg(driver_bus_wiring = "resistor")]
-        let uart = {
-            let (periph, rx_pin, tx_pin) = board::driver_uart!(p);
-            embassy_stm32::usart::BufferedUart::new(
-                periph,
-                rx_pin,
-                tx_pin,
-                &mut bus_tx_buf,
-                &mut bus_rx_buf,
-                board::DriverIrqs,
-                cfg,
-            )
-        };
-        // Single wire: half duplex (CR3.HDSEL), the pin open drain with the
-        // internal pull-up (RM0444, USART single-wire half-duplex: TX is
-        // released when idle and must be open drain), own bytes read back
-        // so the echo check works as on the resistor wiring.
-        #[cfg(any(
-            driver_bus_wiring = "half_duplex_rx",
-            driver_bus_wiring = "half_duplex_tx"
-        ))]
-        let uart = {
-            let (periph, pin) = board::driver_uart!(p);
-            cfg.tx_config = embassy_stm32::usart::OutputConfig::OpenDrainPullUp;
-            #[cfg(driver_bus_wiring = "half_duplex_rx")]
-            let new = embassy_stm32::usart::BufferedUart::new_half_duplex_on_rx;
-            #[cfg(driver_bus_wiring = "half_duplex_tx")]
-            let new = embassy_stm32::usart::BufferedUart::new_half_duplex;
-            new(
-                periph,
-                pin,
-                board::DriverIrqs,
-                &mut bus_tx_buf,
-                &mut bus_rx_buf,
-                cfg,
-                embassy_stm32::usart::HalfDuplexReadback::Readback,
-            )
-        };
-        // Every job on the bus is then answered with `Bus`.
-        if uart.is_err() {
-            error!("driver bus UART config failed");
-        }
-        uart.ok()
-    };
-    // A declared SPI bus nothing here drives.
-    #[cfg(spi_open)]
-    {
-        board::open_spi_bus!(p);
-        defmt::info!("SPI bus {=str} open, no device", board::OPEN_SPI_BUS);
-    }
-    // The one driver task (drivers.rs): every transport the table uses.
-    #[cfg(drivers)]
-    let bus = drivers::run(drivers::Transports {
-        #[cfg(driver_uart)]
-        uart,
-        #[cfg(driver_lines)]
-        line_hw: socket_bus::Hw::new(p.TIM6, p.TIM7, p.DMA2_CH0, p.DMA2_CH1),
-        #[cfg(driver_lines)]
-        lines: driver_lines,
-        #[cfg(driver_spi)]
-        spi: board::driver_spi_bus!(p),
-        #[cfg(driver_spi)]
-        cs: driver_cs,
-        #[cfg(not(driver_uart))]
-        _d: core::marker::PhantomData,
+        // What the tasks need; `()` where the build has no such part.
+        #[cfg(not(link_can))]
+        let nonce = ();
+        #[cfg(not(driver_spi))]
+        let driver_cs = ();
+        #[cfg(not(driver_lines))]
+        let driver_lines = ();
+        (
+            device_id,
+            thermistors,
+            nonce,
+            link_up,
+            prio_ok,
+            checks,
+            nvic,
+            driver_cs,
+            driver_lines,
+            _parked_cs,
+            _idle_comm_pins,
+        )
     });
-    #[cfg(not(drivers))]
-    let bus = async {};
-
-    // Thermistor sampling (adc.rs).
-    let adc_task = adc::run(thermistors);
-
-    // The F103 image with both sensors: I2C2 and SPI2 share DMA1 channels
-    // 4 and 5, one sensor at a time (K-553; i2c_bus.rs, spi_bus.rs).
-    #[cfg(shared_sensor_dma)]
-    let sensor_dma = board::sensor_dma!(p);
-    // Eddy probe sampling (ldc1612.rs), when the build has an eddy probe bus.
-    #[cfg(all(eddy_probe_bus, not(shared_sensor_dma)))]
-    let eddy_probe_task = ldc1612::run(board::eddy_probe_parts!(p));
-    #[cfg(shared_sensor_dma)]
-    let eddy_probe_task = ldc1612::run(board::eddy_probe_parts!(p, &sensor_dma));
-    #[cfg(not(eddy_probe_bus))]
-    let eddy_probe_task = async {};
-    // Accelerometer sampling (accel.rs), when the build has one
-    // (`accelerometer`).
-    #[cfg(all(accelerometer, not(shared_sensor_dma)))]
-    let eddy_probe_task = join(eddy_probe_task, accel::run(board::accel_parts!(p)));
-    #[cfg(shared_sensor_dma)]
-    let eddy_probe_task = join(
-        eddy_probe_task,
-        accel::run(board::accel_parts!(p), &sensor_dma),
+    // Each is used by some builds only.
+    let _ = (
+        &nonce,
+        &link_up,
+        &prio_ok,
+        &checks,
+        &driver_cs,
+        &driver_lines,
     );
+    // Polled through `poll_tasks`, so that the tasks' poll, and its
+    // frame, is not inlined into the main task's, above the boot.
+    let mut tasks = core::pin::pin!(async move {
+        // CAN: the port, with the state-free identity reply.
+        #[cfg(link_can)]
+        let port = {
+            let key = kiseki_proto::identity::discovery_key(&embassy_stm32::uid::uid(), &device_id);
+            let mut port = kiseki_fw_core::can_port::CanPort::new(key, nonce);
+            let mut buf = [0u8; kiseki_fw_core::can_node::IDENTITY_MSG_MAX];
+            let n = motion::with_link(|l| {
+                kiseki_fw_core::can_node::identity_reply(&l.ctx.identity(&l.hal), &mut buf)
+            })
+            .unwrap_or(0);
+            port.set_identity(buf.get(..n).unwrap_or(&[]));
+            info!("CAN discovery key {=u64:012x}", key);
+            embassy_sync::blocking_mutex::Mutex::<embassy_sync::blocking_mutex::raw::NoopRawMutex, _>::new(
+                core::cell::RefCell::new(port),
+            )
+        };
 
-    // Addressable LED chain: frame sequencing (neopixel.rs), with the
-    // link work when the image has a chain.
-    #[cfg(neopixel)]
-    let link_work = join(motion::link_work(), neopixel::run());
-    #[cfg(not(neopixel))]
-    let link_work = motion::link_work();
+        // The link (only the chosen one is compiled in).
+        // USB: not started without its supply (embassy's driver would wait
+        // for it forever); the device then runs locked out, reachable by the
+        // LED only, and the watchdog stays fed.
+        // The USB-to-CAN bridge (`cfg(can_bridge)`): FDCAN1 off the bus until
+        // the host's MODE start; locked out (MODE start refused) when a crystal
+        // check failed, since the crystal is its kernel clock.
+        #[cfg(can_bridge)]
+        let bridge = {
+            let (periph, rx, tx) = board::bridge_parts!(p);
+            let crystal_ok = matches!(checks, [Ok(()), _, Ok(()), ..]);
+            // `prio_ok`: the priorities were set (core peripherals present) and
+            // read back as right, so FDCAN1_IT0 may be unmasked.
+            core::cell::RefCell::new(can_bridge::Bridge::new(
+                periph,
+                rx,
+                tx,
+                !crystal_ok,
+                prio_ok,
+            ))
+        };
+        #[cfg(link_usb)]
+        let link_task = {
+            let (periph, dp, dm) = board::usb_parts!(p);
+            let up = link_up;
+            #[cfg(can_bridge)]
+            let bridge = &bridge;
+            async move {
+                if up {
+                    usb_link::run(
+                        periph,
+                        dp,
+                        dm,
+                        &device_id,
+                        #[cfg(can_bridge)]
+                        bridge,
+                    )
+                    .await;
+                } else {
+                    core::future::pending::<()>().await;
+                }
+            }
+        };
+        // CAN (G0: FDCAN, F1: bxCAN): every boot check leaves its link
+        // runnable (G0: FDCAN from the crystal, which no G0 check fails; F1:
+        // the bxCAN on APB1, with its own timing on the fallback tree;
+        // `Fail::link_ok`).
+        #[cfg(link_can)]
+        let link_task = {
+            let (periph, rx_pin, tx_pin) = board::can_parts!(p);
+            can_link::set_can_priorities();
+            #[cfg(not(can_bxcan))]
+            let can =
+                embassy_stm32::can::CanConfigurator::new(periph, rx_pin, tx_pin, board::CanIrqs);
+            #[cfg(can_bxcan)]
+            let can = embassy_stm32::can::Can::new(periph, rx_pin, tx_pin, board::CanIrqs);
+            can_link::run(can, &port)
+        };
 
-    join(
-        join4(link_task, supervisor, bus, adc_task),
-        join(eddy_probe_task, link_work),
-    )
-    .await;
+        // Watchdog feed, status LED patterns, reboot into the bootloader after
+        // `kiseki/bootloader/enter`, and every 10 s the longest motion tick.
+        if watchdog {
+            status::feed();
+        }
+        let supervisor = status::run(watchdog, nvic);
+
+        // The UART driver bus (TMC2209), when the driver table routes a driver
+        // to it.
+        #[cfg(driver_uart)]
+        let mut bus_tx_buf = [0u8; 16];
+        #[cfg(driver_uart)]
+        let mut bus_rx_buf = [0u8; 32];
+        #[cfg(driver_uart)]
+        let uart = {
+            let mut cfg = embassy_stm32::usart::Config::default();
+            cfg.baudrate = driver_bus::BAUD;
+            #[cfg(driver_bus_wiring = "resistor")]
+            let uart = {
+                let (periph, rx_pin, tx_pin) = board::driver_uart!(p);
+                embassy_stm32::usart::BufferedUart::new(
+                    periph,
+                    rx_pin,
+                    tx_pin,
+                    &mut bus_tx_buf,
+                    &mut bus_rx_buf,
+                    board::DriverIrqs,
+                    cfg,
+                )
+            };
+            // Single wire: half duplex (CR3.HDSEL), the pin open drain with the
+            // internal pull-up (RM0444, USART single-wire half-duplex: TX is
+            // released when idle and must be open drain), own bytes read back
+            // so the echo check works as on the resistor wiring.
+            #[cfg(any(
+                driver_bus_wiring = "half_duplex_rx",
+                driver_bus_wiring = "half_duplex_tx"
+            ))]
+            let uart = {
+                let (periph, pin) = board::driver_uart!(p);
+                cfg.tx_config = embassy_stm32::usart::OutputConfig::OpenDrainPullUp;
+                #[cfg(driver_bus_wiring = "half_duplex_rx")]
+                let new = embassy_stm32::usart::BufferedUart::new_half_duplex_on_rx;
+                #[cfg(driver_bus_wiring = "half_duplex_tx")]
+                let new = embassy_stm32::usart::BufferedUart::new_half_duplex;
+                new(
+                    periph,
+                    pin,
+                    board::DriverIrqs,
+                    &mut bus_tx_buf,
+                    &mut bus_rx_buf,
+                    cfg,
+                    embassy_stm32::usart::HalfDuplexReadback::Readback,
+                )
+            };
+            // Every job on the bus is then answered with `Bus`.
+            if uart.is_err() {
+                error!("driver bus UART config failed");
+            }
+            uart.ok()
+        };
+        // A declared SPI bus nothing here drives.
+        #[cfg(spi_open)]
+        {
+            board::open_spi_bus!(p);
+            defmt::info!("SPI bus {=str} open, no device", board::OPEN_SPI_BUS);
+        }
+        // The one driver task (drivers.rs): every transport the table uses.
+        #[cfg(drivers)]
+        let bus = drivers::run(drivers::Transports {
+            #[cfg(driver_uart)]
+            uart,
+            #[cfg(driver_lines)]
+            line_hw: socket_bus::Hw::new(p.TIM6, p.TIM7, p.DMA2_CH0, p.DMA2_CH1),
+            #[cfg(driver_lines)]
+            lines: driver_lines,
+            #[cfg(driver_spi)]
+            spi: board::driver_spi_bus!(p),
+            #[cfg(driver_spi)]
+            cs: driver_cs,
+            #[cfg(not(driver_uart))]
+            _d: core::marker::PhantomData,
+        });
+        #[cfg(not(drivers))]
+        let bus = async {};
+
+        // Thermistor sampling (adc.rs).
+        let adc_task = adc::run(thermistors);
+
+        // The F103 image with both sensors: I2C2 and SPI2 share DMA1 channels
+        // 4 and 5, one sensor at a time (K-553; i2c_bus.rs, spi_bus.rs).
+        #[cfg(shared_sensor_dma)]
+        let sensor_dma = board::sensor_dma!(p);
+        // Eddy probe sampling (ldc1612.rs), when the build has an eddy probe bus.
+        #[cfg(all(eddy_probe_bus, not(shared_sensor_dma)))]
+        let eddy_probe_task = ldc1612::run(board::eddy_probe_parts!(p));
+        #[cfg(shared_sensor_dma)]
+        let eddy_probe_task = ldc1612::run(board::eddy_probe_parts!(p, &sensor_dma));
+        #[cfg(not(eddy_probe_bus))]
+        let eddy_probe_task = async {};
+        // Accelerometer sampling (accel.rs), when the build has one
+        // (`accelerometer`).
+        #[cfg(all(accelerometer, not(shared_sensor_dma)))]
+        let eddy_probe_task = join(eddy_probe_task, accel::run(board::accel_parts!(p)));
+        #[cfg(shared_sensor_dma)]
+        let eddy_probe_task = join(
+            eddy_probe_task,
+            accel::run(board::accel_parts!(p), &sensor_dma),
+        );
+
+        // Addressable LED chain: frame sequencing (neopixel.rs), with the
+        // link work when the image has a chain.
+        #[cfg(neopixel)]
+        let link_work = join(motion::link_work(), neopixel::run());
+        #[cfg(not(neopixel))]
+        let link_work = motion::link_work();
+
+        join(
+            join4(link_task, supervisor, bus, adc_task),
+            join(eddy_probe_task, link_work),
+        )
+        .await;
+    });
+    core::future::poll_fn(|cx| poll_tasks(tasks.as_mut(), cx)).await;
+    // The tasks never end. Should they, the main task waits forever
+    // rather than returning, so that nothing here is ever dropped (no drop
+    // code for the tasks in the image).
+    match core::future::pending::<core::convert::Infallible>().await {}
 }
