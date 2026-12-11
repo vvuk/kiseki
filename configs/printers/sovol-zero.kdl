@@ -287,6 +287,109 @@ resonance-test {
     sample-rate 1600
 }
 
+// The slicer's start G-code calls this. The hotend waits at 150 °C (warm,
+// below oozing) while the bed heats and the printer homes; Z homes again
+// once the bed is hot (and soaked), since the eddy reading drifts while
+// the bed and the toolhead warm up; the hotend heats to its target last.
+// CHAMBER heats nothing (the Zero has no chamber heater): above 30 °C it
+// marks a high-temperature material, and the bed then soaks for
+// HIGH_TEMP_SOAK_MIN minutes (`skip-dwell` ends the soak early).
+gcode-macro "START_PRINT" {
+    description "Heat, home and soak before a print"
+    param "EXTRUDER" type="number" min=0 max=340 description="hotend target, °C"
+    param "BED" type="number" min=0 max=105 description="bed target, °C"
+    param "CHAMBER" type="number" default=0 min=0 max=80 description="chamber target, °C: only decides the soak"
+    param "HIGH_TEMP_SOAK_MIN" type="number" default=10 min=0 max=60 description="bed soak, minutes, when CHAMBER is above 30 °C"
+    gcode """
+        ECHO START_PRINT: bed {BED} °C, hotend {EXTRUDER} °C, chamber {CHAMBER} °C
+        M140 S{BED}
+        M104 S{min(EXTRUDER, 150)}
+        M17
+        G90
+        G28
+        M190 S{BED}
+        IF {CHAMBER > 30 and HIGH_TEMP_SOAK_MIN > 0}
+            ECHO START_PRINT: soaking the bed for {HIGH_TEMP_SOAK_MIN} min
+            G4 S{HIGH_TEMP_SOAK_MIN * 60}
+        END
+        G28 Z
+        M109 S{EXTRUDER}
+        ECHO START_PRINT: ready
+        """
+}
+// The slicer's end G-code calls this: heaters off, Z up 10 mm (less near
+// the top of the travel), the head parked 10 mm in from the back-left
+// corner of its travel (+Y is the back). A move whose axes are not homed
+// is left out.
+gcode-macro "END_PRINT" {
+    description "Heaters off, lift Z and park at the back left"
+    gcode """
+        M104 S0
+        M140 S0
+        G90
+        IF {printer.toolhead.homed.z}
+            G1 Z{min(printer.toolhead.position.z + 10, printer.config.axes.z.max)} F600
+        END
+        IF {printer.toolhead.homed.x and printer.toolhead.homed.y}
+            G1 X{printer.config.axes.x.min + 10} Y{printer.config.axes.y.max - 10} F3000
+        END
+        """
+}
+
+// Load filament: 75 mm through the extruder. A hotend target already above
+// 150 °C is kept (and left as it is afterwards); otherwise the macro heats
+// to TEMP and turns the hotend off again when done.
+gcode-macro "LOAD_FILAMENT" {
+    description "Heat the hotend and feed 75 mm of filament"
+    param "TEMP" type="number" default=230 min=180 max=340 description="hotend target, °C, unless one above 150 °C is set already"
+    gcode """
+        M400
+        LET set_here={printer.heaters.hotend.target <= 150}
+        LET temp={set_here ? TEMP : printer.heaters.hotend.target}
+        ECHO LOAD_FILAMENT: heating to {temp} °C
+        M109 S{temp}
+        M17
+        G91
+        G1 E45 F300
+        G1 E30 F150
+        G90
+        M400
+        ECHO LOAD_FILAMENT: extrude finished
+        IF {set_here}
+            M104 S0
+        END
+        """
+}
+
+// Unload filament: the same heating rule as LOAD_FILAMENT; a short push,
+// a fast pull to break the tip off, a pause, then 50 mm out.
+gcode-macro "UNLOAD_FILAMENT" {
+    description "Heat the hotend and pull the filament out"
+    param "TEMP" type="number" default=230 min=180 max=340 description="hotend target, °C, unless one above 150 °C is set already"
+    gcode """
+        M400
+        LET set_here={printer.heaters.hotend.target <= 150}
+        LET temp={set_here ? TEMP : printer.heaters.hotend.target}
+        ECHO UNLOAD_FILAMENT: heating to {temp} °C
+        M109 S{temp}
+        M17
+        ECHO UNLOAD_FILAMENT: retracting
+        G91
+        G1 E25 F300
+        G1 E-10 F1500
+        G1 E-20 F600
+        M400
+        G4 P3000
+        G1 E-50 F300
+        G90
+        M400
+        ECHO UNLOAD_FILAMENT: retract finished
+        IF {set_here}
+            M104 S0
+        END
+        """
+}
+
 // Not expressible yet:
 //   * a bed mesh and Z tilt (the stock setup has a mesh; out of scope here);
 //   * the extruder (K-552);
