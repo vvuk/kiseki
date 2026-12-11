@@ -693,6 +693,15 @@ pub(crate) fn accel_record(
                 max_us: us(c.max),
             })
             .collect(),
+        align: Some(kiseki_api::AccelAlignInfo {
+            bound_ms: r.align.bound_ms,
+            fit_ms: r.align.fit_ms,
+            clock_ms: r.align.clock_ms,
+            motion_ms: r.align.motion_ms,
+            motion_device: r.align.motion_device.clone(),
+            stretch_from: r.align.stretch_from,
+            limit_ms: kiseki_machine::ALIGN_MAX_MS,
+        }),
     }
 }
 

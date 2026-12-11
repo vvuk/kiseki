@@ -779,10 +779,14 @@ impl Machine {
             e => e,
         })?;
         // NaN refuses too.
-        if align.partial_cmp(&ALIGN_MAX_MS) != Some(std::cmp::Ordering::Less) {
+        let align_ms = align.bound_ms;
+        if align_ms.partial_cmp(&ALIGN_MAX_MS) != Some(std::cmp::Ordering::Less) {
             return Err(with_hint(format!(
-                "the accelerometer's samples cannot be lined up with the motion within {ALIGN_MAX_MS} ms (bound {align:.1} ms: the clock model of device `{}` is too poor); no result",
-                check.device
+                "the accelerometer's samples cannot be lined up with the motion within {ALIGN_MAX_MS} ms (bound {align_ms:.1} ms: {}; fit {:.1} ms, clock model {:.1} ms, motion devices {:.1} ms); no result",
+                align.dominant(&check.device),
+                align.fit_ms,
+                align.clock_ms,
+                align.motion_ms
             )));
         }
         let rec_ref = Recording {
@@ -798,7 +802,7 @@ impl Machine {
             samples: rec.0.len(),
             lost,
             overflows: stream.overflows().len(),
-            alignment_ms: align,
+            alignment_ms: align_ms,
             result,
         })
     }
@@ -821,7 +825,14 @@ fn recording(
     end: &crate::queue::ExciteEnd,
     rate: u16,
     shift: f64,
-) -> Result<((Vec<f64>, Vec<[f64; 3]>, Vec<f64>, Vec<u64>), u64, f64), MachineError> {
+) -> Result<
+    (
+        (Vec<f64>, Vec<[f64; 3]>, Vec<f64>, Vec<u64>),
+        u64,
+        AlignBound,
+    ),
+    MachineError,
+> {
     let dv = &g.devs[dev];
     let tick_rate = f64::from(dv.info.caps.tick_rate_hz.max(1));
     let nominal = tick_rate / f64::from(rate);
@@ -835,7 +846,7 @@ fn recording(
     let (t_lo, t_hi) = (-0.2, sched.duration() + 0.2);
     let mut out = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut lost = stream.lost();
-    let mut worst_err = 0.0f64;
+    let mut timed: Vec<(u64, f64, Instant)> = Vec::new();
     // The last timed sample of the previous stretch: a chip FIFO overflow
     // loses samples that never get an index, so what it lost is counted
     // from the time between the stretches.
@@ -871,8 +882,7 @@ fn recording(
             if t < t_lo || t > t_hi {
                 continue;
             }
-            worst_err =
-                worst_err.max(fit.error / tick_rate + dv.clock.uncertainty(at).as_secs_f64());
+            timed.push((lo, fit.error, at));
             let gv = raw_to_g(kind, RANGE, s.raw);
             out.0.push(t);
             out.1.push(gv.map(|v| v * G_MM_S2));
@@ -884,20 +894,101 @@ fn recording(
             .rfind(|s| s.index >= lo && s.index < hi)
             .and_then(|s| fit.map(|f| f.tick_of(s.index)));
     }
-    // The motion devices' clock models add their uncertainty (the
-    // commanded motion's own time base).
-    let motion_u = g
-        .motors
-        .iter()
-        .map(|m| g.devs[m.device].clock.uncertainty(end.epoch).as_secs_f64())
-        .fold(0.0, f64::max);
     if out.0.is_empty() {
         return Err(MachineError::Resonance(
             "no accelerometer sample could be timed (the stream's reads did not give a timing fit)"
                 .into(),
         ));
     }
-    Ok((out, lost, (worst_err + motion_u) * 1e3))
+    // The motion devices' clock models add their uncertainty (the
+    // commanded motion's own time base).
+    Ok((out, lost, align_bound(g, dev, timed, end.epoch)))
+}
+
+/// The alignment bound of a recording ([`ALIGN_MAX_MS`]) with its terms,
+/// ms. The bound is the worst, over the samples, of the stretch fit's
+/// stated error plus the accelerometer device's clock uncertainty at the
+/// sample (`fit_ms` and `clock_ms` are those two at that worst sample),
+/// plus the largest clock uncertainty among the motion devices at the
+/// run's epoch (`motion_ms`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlignBound {
+    /// The bound, ms (what `resonance.measure` compares with
+    /// [`ALIGN_MAX_MS`]).
+    pub bound_ms: f64,
+    /// The fit's stated error at the worst sample, ms.
+    pub fit_ms: f64,
+    /// The accelerometer device's clock uncertainty at the worst sample, ms.
+    pub clock_ms: f64,
+    /// The motion devices' clock uncertainty, ms (0 with none).
+    pub motion_ms: f64,
+    /// The motion device that has it.
+    pub motion_device: Option<String>,
+    /// First sample index of the stretch that held the worst sample
+    /// (`None`: no sample).
+    pub stretch_from: Option<u64>,
+}
+
+impl AlignBound {
+    /// Which term is the largest, as the sentence of a refusal: the
+    /// timing fit, the accelerometer device's clock model or a motion
+    /// device's. `accel_device` names the accelerometer's device.
+    pub fn dominant(&self, accel_device: &str) -> String {
+        if self.fit_ms > self.clock_ms && self.fit_ms > self.motion_ms {
+            "the timing fit is too poor: the read times bend away from one line".into()
+        } else if self.motion_ms > self.clock_ms {
+            format!(
+                "the clock model of device `{}` is too poor",
+                self.motion_device.as_deref().unwrap_or("?")
+            )
+        } else {
+            format!("the clock model of device `{accel_device}` is too poor")
+        }
+    }
+}
+
+/// The alignment bound over `samples` (stretch's first index, the stretch
+/// fit's stated error in ticks, the sample's host instant by the final
+/// clock model of device `dev`) and the motion devices' clocks at
+/// `motion_at`. Shared by `resonance.measure` and `accel.record`.
+pub(crate) fn align_bound(
+    g: &Inner,
+    dev: usize,
+    samples: impl IntoIterator<Item = (u64, f64, Instant)>,
+    motion_at: Instant,
+) -> AlignBound {
+    let dv = &g.devs[dev];
+    let tick_rate = f64::from(dv.info.caps.tick_rate_hz.max(1));
+    let mut worst = 0.0f64;
+    let (mut fit_s, mut clock_s) = (0.0f64, 0.0f64);
+    let mut stretch_from = None;
+    for (from, err_ticks, at) in samples {
+        let f = err_ticks / tick_rate;
+        let c = dv.clock.uncertainty(at).as_secs_f64();
+        // As `f64::max`: a NaN never becomes the worst.
+        if f + c > worst {
+            (worst, fit_s, clock_s) = (f + c, f, c);
+            stretch_from = Some(from);
+        } else if stretch_from.is_none() && !(f + c).is_nan() {
+            stretch_from = Some(from);
+        }
+    }
+    let (mut motion_s, mut motion_device) = (0.0f64, None);
+    for m in &g.motors {
+        let u = g.devs[m.device].clock.uncertainty(motion_at).as_secs_f64();
+        if u > motion_s {
+            motion_s = u;
+            motion_device = Some(g.cfg.devices[m.device].name.clone());
+        }
+    }
+    AlignBound {
+        bound_ms: (worst + motion_s) * 1e3,
+        fit_ms: fit_s * 1e3,
+        clock_ms: clock_s * 1e3,
+        motion_ms: motion_s * 1e3,
+        motion_device,
+        stretch_from,
+    }
 }
 
 fn pt(epoch: Instant, t: Instant) -> f64 {
@@ -905,5 +996,46 @@ fn pt(epoch: Instant, t: Instant) -> f64 {
         (t - epoch).as_secs_f64()
     } else {
         -(epoch - t).as_secs_f64()
+    }
+}
+
+#[cfg(test)]
+mod align_tests {
+    use super::*;
+
+    fn bound(fit: f64, clock: f64, motion: f64) -> AlignBound {
+        AlignBound {
+            bound_ms: fit + clock + motion,
+            fit_ms: fit,
+            clock_ms: clock,
+            motion_ms: motion,
+            motion_device: Some("mcu".into()),
+            stretch_from: Some(0),
+        }
+    }
+
+    /// K-642: the refusal names the larger term.
+    #[test]
+    fn the_dominant_term_is_named() {
+        let t = bound(15.0, 0.14, 0.1).dominant("tool");
+        assert!(t.contains("timing fit") && t.contains("bend away"), "{t}");
+        let t = bound(0.5, 6.0, 0.1).dominant("tool");
+        assert_eq!(t, "the clock model of device `tool` is too poor");
+        let t = bound(0.5, 0.2, 4.0).dominant("tool");
+        assert_eq!(t, "the clock model of device `mcu` is too poor");
+    }
+
+    /// Ties: the clock model is preferred over the fit, a motion device
+    /// over the fit, and the accelerometer's clock over the motion's.
+    #[test]
+    fn ties_prefer_the_clock_terms() {
+        let t = bound(2.0, 2.0, 0.1).dominant("tool");
+        assert_eq!(t, "the clock model of device `tool` is too poor");
+        let t = bound(2.0, 0.1, 2.0).dominant("tool");
+        assert_eq!(t, "the clock model of device `mcu` is too poor");
+        let t = bound(2.0, 2.0, 2.0).dominant("tool");
+        assert_eq!(t, "the clock model of device `tool` is too poor");
+        let t = bound(0.0, 0.0, 0.0).dominant("tool");
+        assert_eq!(t, "the clock model of device `tool` is too poor");
     }
 }

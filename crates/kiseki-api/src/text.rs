@@ -616,6 +616,20 @@ pub fn accel_record_lines(r: &crate::AccelRecordResult) -> Vec<String> {
             c.max_us
         ));
     }
+    if let Some(a) = &r.align {
+        let which = match (a.stretch_from, r.stretches.len() > 1) {
+            (Some(f), true) => format!(", worst sample in the stretch from sample {f}"),
+            _ => String::new(),
+        };
+        let motion = match &a.motion_device {
+            Some(d) => format!("{:.3} ms (`{d}`)", a.motion_ms),
+            None => format!("{:.3} ms", a.motion_ms),
+        };
+        out.push(format!(
+            "alignment bound (final clock models; `resonance.measure` refuses at {} ms): {:.3} ms = timing fit {:.3} ms + clock model `{}` {:.3} ms + motion devices' clock models {motion}{which}",
+            a.limit_ms, a.bound_ms, a.fit_ms, r.device, a.clock_ms
+        ));
+    }
     out
 }
 

@@ -127,6 +127,33 @@ fn a_recording_at_rest_summarises_the_stream() {
         assert!(c.max >= c.start && c.max >= c.end, "{c:?}");
         assert!(c.max < Duration::from_millis(1), "{c:?}");
     }
+    // K-642: the alignment bound with its terms, from the final models:
+    // the stretch's stated error (the whole stream's, one stretch) and
+    // the clock models' uncertainty.
+    let al = &rec.align;
+    assert_eq!(al.stretch_from, Some(0));
+    assert!(
+        (al.fit_ms - f.error / rec.tick_rate_hz * 1e3).abs() < 1e-9,
+        "{al:?}"
+    );
+    assert!(al.clock_ms > 0.0 && al.clock_ms < 1.0, "{al:?}");
+    assert!(al.motion_ms >= 0.0 && al.motion_ms < 1.0, "{al:?}");
+    assert!(
+        (al.bound_ms - (al.fit_ms + al.clock_ms + al.motion_ms)).abs() < 1e-9,
+        "{al:?}"
+    );
+    assert!(al.bound_ms < kiseki_machine::ALIGN_MAX_MS, "{al:?}");
+    // The fit is the largest term on a healthy simulated sensor (about
+    // two sample periods), so a refusal would name it.
+    assert!(
+        al.fit_ms > al.clock_ms && al.fit_ms > al.motion_ms,
+        "{al:?}"
+    );
+    assert!(
+        al.dominant(&rec.device).contains("timing fit"),
+        "{}",
+        al.dominant(&rec.device)
+    );
     assert_eq!(r.m.state(), State::Configured);
     assert_eq!(r.m.position().motors, before);
     // The chip read only what the stream asked.

@@ -994,6 +994,15 @@
     },
     "accel.record": {
       "accel": "toolhead",
+      "align": {
+        "bound_ms": 0.9,
+        "clock_ms": 0.05,
+        "fit_ms": 0.8,
+        "limit_ms": 3.0,
+        "motion_device": "main",
+        "motion_ms": 0.05,
+        "stretch_from": 0
+      },
       "batches": 1007,
       "chip": "ADXL345",
       "chip_id": 229,

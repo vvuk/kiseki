@@ -1638,6 +1638,28 @@ pub struct AccelClockInfo {
     pub max_us: f64,
 }
 
+/// The alignment bound of a recording: what `resonance.measure` compares
+/// with its 3 ms limit, from the final clock models, ms.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccelAlignInfo {
+    /// The bound.
+    pub bound_ms: f64,
+    /// The stretch fit's stated error at the worst sample.
+    pub fit_ms: f64,
+    /// The accelerometer device's clock uncertainty at that sample.
+    pub clock_ms: f64,
+    /// The motion devices' clock uncertainty (added to the bound).
+    pub motion_ms: f64,
+    /// The motion device that has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_device: Option<String>,
+    /// First sample index of the stretch that held the worst sample.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stretch_from: Option<u64>,
+    /// The limit the bound is held against, ms.
+    pub limit_ms: f64,
+}
+
 /// Batches of one status in a recording.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccelStatusCount {
@@ -1708,6 +1730,10 @@ pub struct AccelRecordResult {
     pub stretches: Vec<AccelStretchInfo>,
     /// Every device's clock model, the accelerometer's first.
     pub clocks: Vec<AccelClockInfo>,
+    /// The alignment bound (final clock models); absent from an older
+    /// daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<AccelAlignInfo>,
 }
 
 /// One sample row of `accel.data`.

@@ -776,6 +776,16 @@ export interface AccelRecordResult {
   fit?: AccelFitInfo;
   stretches: AccelStretchInfo[];
   clocks: AccelClockInfo[];
+  align?: AccelAlignInfo;
+}
+export interface AccelAlignInfo {
+  bound_ms: number;
+  fit_ms: number;
+  clock_ms: number;
+  motion_ms: number;
+  motion_device?: string;
+  stretch_from?: number;
+  limit_ms: number;
 }
 export interface AccelDataParams {
   id: number;

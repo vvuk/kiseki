@@ -606,6 +606,10 @@ fn accel_record_writes_the_csv() {
         "fit, whole stream: ",
         "clock model `tool` (the accelerometer's): uncertainty",
         "clock model `main`",
+        "alignment bound (final clock models; `resonance.measure` refuses at 3 ms): ",
+        " = timing fit ",
+        " + clock model `tool` ",
+        " + motion devices' clock models ",
         "wrote ",
     ] {
         assert!(out.contains(want), "{want}: {out}");

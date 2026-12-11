@@ -2610,13 +2610,28 @@ rest".
   from the line and whether it was left out (the fit itself is
   unchanged).
 * **Clock figures:** the clock uncertainty (start, end, largest) is the
-  live model's, read every 50 ms. It is not the bound
-  `resonance.measure` quotes in a refusal ("bound 15.5 ms"), which uses
-  the final model at each sample's instant plus the fit's error: the
-  two are not directly comparable. The fit's `error_ms` plus the clock
-  uncertainty is the nearest figure. (Choice: not built, to keep the
-  recording a plain record; the final-model figure could be added to the
-  summary if the hardware tests need it.)
+  live model's, read every 50 ms.
+* **Alignment bound (K-642):** `align_bound` (`measure.rs`) is the one
+  function both `resonance.measure` and `accel.record` use: the worst
+  sample's fit error (`fit.error / tick_rate`) plus the accelerometer
+  device's final-model clock uncertainty at the sample, plus the largest
+  motion device uncertainty, returned as `AlignBound` (bound, `fit_ms`,
+  `clock_ms`, `motion_ms`, the motion device, the worst sample's stretch).
+  `accel record` prints it after the clock lines from the final models
+  once the stream has ended (all samples of the stream, motion devices at
+  the stop; `accel.record`'s result carries it as `align`, no device wire
+  change). The refusal of a measurement names the largest term: the timing
+  fit (read times bend away from one line), or the clock model of the
+  accelerometer's or a motion device, and gives all three in ms.
+  Tests: `accel_record::a_recording_at_rest_summarises_the_stream`,
+  `resonance::the_alignment_refusal_names_the_larger_term`,
+  `measure::align_tests`. The fit term is the largest in every accepted
+  simulated run (about two sample periods: one period plus the poll
+  phase's spread; 2.65 ms of the 3 ms limit at 800 Hz), and the at-rest
+  test asserts it. No simulator knob pushes it past the limit, so the
+  fit-dominant refusal text is covered by the unit test only. On a
+  tie the clock terms are named before the fit. `accel record` counts
+  the batch after a FIFO overflow, which a measurement skips.
 * **API:** `accel.record` (queued, abortable, refused during a job;
   `job.start` refused while it runs;
   progress events `accel` every 10 s) answers the summary and keeps the

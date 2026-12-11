@@ -962,6 +962,15 @@ fn fixture() -> Value {
                         end_us: 25.0,
                         max_us: 30.0,
                     }],
+                    align: Some(AccelAlignInfo {
+                        bound_ms: 0.9,
+                        fit_ms: 0.8,
+                        clock_ms: 0.05,
+                        motion_ms: 0.05,
+                        motion_device: Some("main".into()),
+                        stretch_from: Some(0),
+                        limit_ms: 3.0,
+                    }),
                 })
             }
             Call::AccelData(_) => serde_json::to_value(AccelDataResult {

@@ -19,6 +19,7 @@
 //! its time limit should the stop not get through.
 
 use crate::machine::Inner;
+use crate::measure::{AlignBound, align_bound};
 use crate::{Machine, MachineError, State};
 use kiseki_host::accel::{AccelEnd, AccelFit, AccelGap, AccelStream, FitRead, raw_to_g};
 use kiseki_proto::{AccelConfig, AccelKind, AccelRange, AccelRate, AccelStatus};
@@ -163,6 +164,9 @@ pub struct AccelRecording {
     pub reads: Vec<RecordedRead>,
     /// Every device's clock model (the accelerometer's first).
     pub clocks: Vec<ClockSpan>,
+    /// The alignment bound `resonance.measure` would use, from the final
+    /// clock models once the stream has ended.
+    pub align: AlignBound,
 }
 
 impl AccelRecording {
@@ -600,6 +604,27 @@ impl Machine {
         });
         let nominal = tick_rate / f64::from(req.rate_hz);
         let (whole, stretches, samples, reads) = timing(&stream, nominal);
+        // The bound `resonance.measure` would get from these samples, by
+        // the final clock model (the one it uses), the motion devices'
+        // clocks at the stop.
+        let align = {
+            let g = self.inner.lock();
+            let clock_model = &g.devs[dev].clock;
+            let timed = stretches.iter().filter_map(|st| {
+                let fit = st.fit?;
+                Some((st, fit))
+            });
+            let items: Vec<(u64, f64, std::time::Instant)> = timed
+                .flat_map(|(st, fit)| {
+                    samples
+                        .iter()
+                        .filter(move |s| s.index >= st.from && st.to.is_none_or(|t| s.index < t))
+                        .filter_map(|s| s.tick)
+                        .map(move |tick| (st.from, fit.error, clock_model.instant_at(tick)))
+                })
+                .collect();
+            align_bound(&g, dev, items, stopped)
+        };
         Ok(AccelRecording {
             accel: req.accel.clone(),
             device,
@@ -628,6 +653,7 @@ impl Machine {
             samples,
             reads,
             clocks,
+            align,
         })
     }
 }

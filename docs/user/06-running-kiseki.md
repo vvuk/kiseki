@@ -958,11 +958,20 @@ It prints:
   largest residual above the line, and the stated error in ticks and ms;
 * each device's clock model uncertainty at the start, at the end and at
   most, the accelerometer's device first. These are the live models'
-  figures, read every 50 ms during the recording. They are not the
-  alignment bound `resonance.measure` quotes in a refusal (that one uses
-  the final model at each sample's instant, plus the fit's error), so
-  the two are not directly comparable: the fit's error in ms plus the
-  clock uncertainty is the nearest figure.
+  figures, read every 50 ms during the recording;
+* the alignment bound, computed as `resonance.measure` computes it from
+  the final clock models once the stream has ended, so it can be
+  compared with a refusal such as "bound 15.5 ms". It is the worst
+  sample's fit error plus the accelerometer device's clock uncertainty at
+  that sample, plus the largest clock uncertainty among the motion
+  devices; the line prints the bound, those three terms in ms, and (with
+  more than one stretch) the stretch that held the worst sample. A
+  measurement refuses at 3 ms and names the larger term: "the timing
+  fit" (the read times bend away from one line) or "the clock model of
+  device X". A recording has no run, so the motion devices' term is read
+  at the stop and the samples are all of the stream, not a run's window
+  (the batch after a FIFO overflow, which a measurement skips, is
+  counted).
 
 With a FILE it also writes every sample and every read the fit uses as
 CSV, with the columns `kind,index,tick,x,y,z,residual,late`:

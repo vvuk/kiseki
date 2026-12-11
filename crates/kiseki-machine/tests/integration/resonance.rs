@@ -690,6 +690,28 @@ fn a_rate_that_fills_the_can_path_ends_with_the_remedy() {
     assert!(e.to_string().contains(REMEDY), "{e}");
 }
 
+/// K-642: the alignment refusal names the larger term and gives all
+/// three. A sensor 8 % slow on a full CAN path degrades the toolhead's
+/// clock model (K-635 above), so the clock term is the larger one.
+#[test]
+fn the_alignment_refusal_names_the_larger_term() {
+    let r = can_rig(3200, -0.08);
+    let e =
+        r.m.resonance_measure(&req(Axis::X, (20.0, 60.0)), &mut |_| {})
+            .unwrap_err()
+            .to_string();
+    eprintln!("{e}");
+    assert!(
+        e.contains("cannot be lined up")
+            && e.contains("the clock model of device `tool` is too poor")
+            && e.contains("fit ")
+            && e.contains("motion devices")
+            && e.contains(REMEDY),
+        "{e}"
+    );
+    assert!(!e.contains("bend away from one line"), "{e}");
+}
+
 /// The rate known to fit (1600 Hz on 1 Mbit/s CAN, the sensor 0.7 % fast)
 /// measures normally, nothing lost, the alignment inside its bound.
 #[test]
