@@ -108,6 +108,26 @@ pub struct AccelFit {
     /// time adds the device clock model's uncertainty
     /// (`ClockModel::uncertainty`).
     pub error: f64,
+    /// The residual spread above the line over the reads used, ticks (the
+    /// part of [`AccelFit::error`] beyond one period).
+    pub spread: f64,
+    /// Reads left out of the slope as late (more than two nominal periods
+    /// above the line).
+    pub late: usize,
+}
+
+/// One read of a fit ([`AccelStream::fit_range_reads`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FitRead {
+    /// Index of the newest sample at the read.
+    pub index: u64,
+    /// Extended device tick of the read.
+    pub tick: u64,
+    /// Ticks above the fitted line (`tick - AccelFit::tick_of(index)`; at
+    /// least 0).
+    pub residual: f64,
+    /// Left out of the slope as late.
+    pub late: bool,
 }
 
 impl AccelFit {
@@ -300,23 +320,50 @@ impl AccelStream {
     /// ([`AccelStream::overflows`]), whose indices no longer follow one line
     /// across the overflow (samples were lost before any index was given).
     pub fn fit_range(&self, lo: u64, hi: u64, nominal_period: f64) -> Option<AccelFit> {
+        self.fit_range_reads(lo, hi, nominal_period).map(|(f, _)| f)
+    }
+
+    /// [`AccelStream::fit_range`] with every read of the range: its
+    /// residual from the fitted line and whether it was left out as late.
+    pub fn fit_range_reads(
+        &self,
+        lo: u64,
+        hi: u64,
+        nominal_period: f64,
+    ) -> Option<(AccelFit, Vec<FitRead>)> {
         let reads: Vec<(u64, u64)> = self
             .reads
             .iter()
             .copied()
             .filter(|&(k, _)| k >= lo && k < hi)
             .collect();
-        let mut use_: Vec<(f64, f64)> = reads.iter().map(|&(k, t)| (k as f64, t as f64)).collect();
+        let pts: Vec<(f64, f64)> = reads.iter().map(|&(k, t)| (k as f64, t as f64)).collect();
+        // The reads the slope uses: every one at first, the late ones left
+        // out over up to three passes.
+        let mut keep = vec![true; pts.len()];
+        let used = |keep: &[bool]| -> Vec<(f64, f64)> {
+            pts.iter()
+                .zip(keep)
+                .filter(|(_, k)| **k)
+                .map(|(p, _)| *p)
+                .collect()
+        };
         let mut line = None;
         for _ in 0..3 {
+            let use_ = used(&keep);
             if use_.len() < 2 {
                 return None;
             }
             let (a, p) = lsq(&use_)?;
             line = Some((a, p));
-            let before = use_.len();
-            use_.retain(|&(k, t)| t - (a + p * k) <= 2.0 * nominal_period);
-            if use_.len() == before {
+            let mut changed = false;
+            for (i, &(k, t)) in pts.iter().enumerate() {
+                if keep[i] && t - (a + p * k) > 2.0 * nominal_period {
+                    keep[i] = false;
+                    changed = true;
+                }
+            }
+            if !changed {
                 break;
             }
         }
@@ -325,21 +372,36 @@ impl AccelStream {
             return None;
         }
         // Lowest residual over every read: the read closest after its sample.
-        let res: Vec<f64> = reads
+        let t0 = pts
             .iter()
-            .map(|&(k, t)| t as f64 - p * k as f64)
-            .collect();
-        let t0 = res.iter().copied().fold(f64::INFINITY, f64::min);
-        let spread = use_
+            .map(|&(k, t)| t - p * k)
+            .fold(f64::INFINITY, f64::min);
+        let spread = used(&keep)
             .iter()
             .map(|&(k, t)| t - p * k - t0)
             .fold(0.0f64, f64::max);
-        Some(AccelFit {
-            t0,
-            period: p,
-            reads: use_.len(),
-            error: p + spread,
-        })
+        let n_used = keep.iter().filter(|k| **k).count();
+        let out = reads
+            .iter()
+            .zip(&keep)
+            .map(|(&(k, t), &kept)| FitRead {
+                index: k,
+                tick: t,
+                residual: t as f64 - p * k as f64 - t0,
+                late: !kept,
+            })
+            .collect();
+        Some((
+            AccelFit {
+                t0,
+                period: p,
+                reads: n_used,
+                error: p + spread,
+                spread,
+                late: reads.len() - n_used,
+            },
+            out,
+        ))
     }
 
     /// The newest read tick (extended) seen, to extend a later stream's.
@@ -512,6 +574,27 @@ mod tests {
         assert!((f.period / period - 1.0).abs() < 1e-5);
         let truth = 1000.0 + period * 8001.0;
         assert!((f.tick_of(8000) - truth).abs() <= f.error);
+        // The reads with their residuals: the late ones flagged and
+        // counted, the earliest on the line, the spread the largest
+        // residual of those used.
+        let (g, reads) = s.fit_range_reads(0, u64::MAX, NOM).unwrap();
+        assert_eq!(g, f);
+        assert_eq!(reads.len(), s.reads().len());
+        assert_eq!(reads.len(), f.reads + f.late);
+        assert!(f.late > 0, "{f:?}");
+        assert_eq!(reads.iter().filter(|r| r.late).count(), f.late);
+        let min = reads.iter().map(|r| r.residual).fold(f64::MAX, f64::min);
+        assert!(min.abs() < 1e-6, "{min}");
+        let max_used = reads
+            .iter()
+            .filter(|r| !r.late)
+            .map(|r| r.residual)
+            .fold(0.0, f64::max);
+        assert!((max_used - f.spread).abs() < 1e-6);
+        assert!((f.error - f.period - f.spread).abs() < 1e-6);
+        for r in reads.iter().filter(|r| r.late) {
+            assert!(r.residual > 2.0 * NOM, "{r:?}");
+        }
     }
 
     #[test]

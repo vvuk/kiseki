@@ -20,6 +20,7 @@ ratatui = "0.29.0"
 [dev-dependencies]
 kiseki-printer.workspace = true
 kiseki-config.workspace = true
+kiseki-proto.workspace = true
 kiseki-machine = { workspace = true, features = ["sim"] }
 
 [[bin]]

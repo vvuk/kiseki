@@ -422,6 +422,39 @@ pub struct ResonanceParams {
     pub max_accel: Option<f64>,
 }
 
+/// `accel.record` parameters: record a named accelerometer at rest (K-635).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccelRecordParams {
+    /// The accelerometer's config name.
+    pub accel: String,
+    /// Output data rate, Hz: 800, 1600 or 3200.
+    pub rate: u16,
+    /// Range, ±g: 2, 4, 8 or 16.
+    pub range: u8,
+    /// How long, s (above 0, at most the stream's 120 s limit).
+    pub seconds: f64,
+}
+
+/// Rows of one part of the last recording at most per `accel.data` call.
+pub const ACCEL_DATA_MAX: u32 = 4096;
+
+/// `accel.data` parameters: rows of the last `accel.record`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccelDataParams {
+    /// The recording's id ([`AccelRecordResult::id`]): refused once a newer
+    /// recording replaced it; 0 is the latest one (to find a recording
+    /// whose answer was lost).
+    pub id: u64,
+    /// `samples` or `reads`.
+    pub part: String,
+    /// First row.
+    pub from: u64,
+    /// Rows, at most [`ACCEL_DATA_MAX`].
+    pub count: u32,
+}
+
 /// `resonance.apply` parameters: set one shaper of the axis's last result
 /// now, at run time (decision 6: never written to the config; lost at
 /// restart).
@@ -651,11 +684,19 @@ pub enum Call {
     /// axis's last result at run time (as `SET_INPUT_SHAPER`). Refused while
     /// a job prints or is paused; never written to the config.
     ResonanceApply(ResonanceApplyParams),
+    /// `accel.record` -> [`AccelRecordResult`]: record a named accelerometer
+    /// at a rate and range for a time, nothing moved (motors released or
+    /// enabled); progress as `progress` events (`accel`). Refused while a
+    /// job prints or is paused; `machine.abort` ends it early with what was
+    /// recorded. The daemon keeps the last recording for `accel.data`.
+    AccelRecord(AccelRecordParams),
+    /// `accel.data` -> [`AccelDataResult`]: rows of the last recording.
+    AccelData(AccelDataParams),
 }
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 49] = [
+pub const METHODS: [(&str, Class); 51] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -705,6 +746,8 @@ pub const METHODS: [(&str, Class); 49] = [
     ("heater.set_target", Class::Queued),
     ("heater.off_all", Class::Queued),
     ("fan.set", Class::Queued),
+    ("accel.record", Class::Queued),
+    ("accel.data", Class::Read),
 ];
 
 impl Call {
@@ -760,6 +803,8 @@ impl Call {
             Self::HeaterSetTarget(_) => "heater.set_target",
             Self::HeaterOffAll => "heater.off_all",
             Self::FanSet(_) => "fan.set",
+            Self::AccelRecord(_) => "accel.record",
+            Self::AccelData(_) => "accel.data",
         }
     }
 
@@ -796,6 +841,8 @@ impl Call {
             Self::MachineJog(p) => serde_json::to_value(p),
             Self::HeaterSetTarget(p) => serde_json::to_value(p),
             Self::FanSet(p) => serde_json::to_value(p),
+            Self::AccelRecord(p) => serde_json::to_value(p),
+            Self::AccelData(p) => serde_json::to_value(p),
             _ => Ok(Value::Object(serde_json::Map::new())),
         };
         v.unwrap_or_else(|_| Value::Object(serde_json::Map::new()))
@@ -864,6 +911,8 @@ impl Call {
             "heater.set_target" => Self::HeaterSetTarget(p(method, params)?),
             "heater.off_all" => Self::HeaterOffAll,
             "fan.set" => Self::FanSet(p(method, params)?),
+            "accel.record" => Self::AccelRecord(p(method, params)?),
+            "accel.data" => Self::AccelData(p(method, params)?),
             other => {
                 return Err(ApiError::new(
                     ErrorCode::UnknownMethod,
@@ -1536,6 +1585,176 @@ pub struct ResonanceLastResult {
     pub x: ResonanceAxisLast,
     /// Y.
     pub y: ResonanceAxisLast,
+}
+
+/// The sample-timing fit of a recording or of one stretch of it
+/// (`AccelStream::fit`): `tick = t0 + period x index`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccelFitInfo {
+    /// Device ticks per sample.
+    pub period_ticks: f64,
+    /// The real rate, Hz (the device's tick rate over the period).
+    pub rate_hz: f64,
+    /// Reads that emptied the FIFO used for the slope.
+    pub reads: u64,
+    /// Reads left out as late (more than two nominal periods above the
+    /// line).
+    pub late: u64,
+    /// The largest residual above the line of the reads used, ticks.
+    pub spread_ticks: f64,
+    /// The fit's stated error (one period plus the spread), ticks.
+    pub error_ticks: f64,
+    /// The same, ms.
+    pub error_ms: f64,
+}
+
+/// One stretch of a recording between chip FIFO overflows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccelStretchInfo {
+    /// First sample index.
+    pub from: u64,
+    /// One past the last index; absent: to the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<u64>,
+    /// Samples in it.
+    pub samples: u64,
+    /// Its fit; absent when the reads gave none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit: Option<AccelFitInfo>,
+}
+
+/// One device clock model's uncertainty over a recording, µs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccelClockInfo {
+    /// The device.
+    pub device: String,
+    /// It carries the accelerometer.
+    pub accel: bool,
+    /// At the start.
+    pub start_us: f64,
+    /// At the end.
+    pub end_us: f64,
+    /// The largest seen.
+    pub max_us: f64,
+}
+
+/// Batches of one status in a recording.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccelStatusCount {
+    /// `ok`, `overflow`, `bus error`, `not configured`, `time limit`,
+    /// `trigger armed`.
+    pub status: String,
+    /// Batches.
+    pub batches: u64,
+}
+
+/// Result of `accel.record`: the summary; the rows by `accel.data`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccelRecordResult {
+    /// The recording's id (for `accel.data`).
+    pub id: u64,
+    /// The accelerometer's config name.
+    pub accel: String,
+    /// Its device.
+    pub device: String,
+    /// The chip (`ADXL345`, `LIS2DW12`).
+    pub chip: String,
+    /// The chip id as it answered the configuration.
+    pub chip_id: u8,
+    /// Nominal rate, Hz.
+    pub rate_hz: u16,
+    /// Range, ±g.
+    pub range_g: u8,
+    /// Asked, s.
+    pub seconds_asked: f64,
+    /// Recorded, s.
+    pub seconds: f64,
+    /// The device's tick rate, Hz.
+    pub tick_rate_hz: f64,
+    /// How it ended.
+    pub end: String,
+    /// Samples recorded.
+    pub samples: u64,
+    /// Reads that emptied the FIFO (the fits' input).
+    pub reads: u64,
+    /// Batches taken.
+    pub batches: u64,
+    /// Batches by status (only those seen).
+    pub statuses: Vec<AccelStatusCount>,
+    /// Batches refused (duplicate, stale, another stream).
+    pub refused: u64,
+    /// Gaps in the sample indices.
+    pub gaps: u64,
+    /// Samples missing in them.
+    pub lost: u64,
+    /// Of those, dropped by the device for want of a buffer.
+    pub device_dropped: u64,
+    /// Batches that flagged a chip FIFO overflow.
+    pub overflows: u64,
+    /// Mean per axis, g.
+    pub mean_g: [f64; 3],
+    /// RMS about the mean per axis, g.
+    pub rms_g: [f64; 3],
+    /// Low bits zero in every raw word, per axis.
+    pub low_zero_bits: [u8; 3],
+    /// Lowest raw word per axis.
+    pub raw_min: [i16; 3],
+    /// Highest raw word per axis.
+    pub raw_max: [i16; 3],
+    /// The fit over the whole stream; absent when the reads gave none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit: Option<AccelFitInfo>,
+    /// The fit per stretch between overflows.
+    pub stretches: Vec<AccelStretchInfo>,
+    /// Every device's clock model, the accelerometer's first.
+    pub clocks: Vec<AccelClockInfo>,
+}
+
+/// One sample row of `accel.data`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccelSampleRow {
+    /// Index since the stream started.
+    pub i: u64,
+    /// Device tick from its stretch's fit; absent without a fit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t: Option<f64>,
+    /// Raw X.
+    pub x: i16,
+    /// Raw Y.
+    pub y: i16,
+    /// Raw Z.
+    pub z: i16,
+}
+
+/// One read row of `accel.data`: a read that emptied the FIFO.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccelReadRow {
+    /// Index of the newest sample at the read.
+    pub i: u64,
+    /// Device tick of the read.
+    pub t: u64,
+    /// Ticks above its stretch's line; absent without a fit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r: Option<f64>,
+    /// Left out of the slope as late.
+    pub late: bool,
+}
+
+/// Result of `accel.data`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccelDataResult {
+    /// The recording's id.
+    pub id: u64,
+    /// `samples` or `reads`.
+    pub part: String,
+    /// Rows of the part in all.
+    pub total: u64,
+    /// The first row given.
+    pub from: u64,
+    /// Sample rows (part `samples`).
+    pub samples: Vec<AccelSampleRow>,
+    /// Read rows (part `reads`).
+    pub reads: Vec<AccelReadRow>,
 }
 
 /// Result of `resonance.apply`.
@@ -2585,6 +2804,18 @@ mod tests {
             Call::FanSet(FanSetParams {
                 fan: "part".into(),
                 duty: 0.5,
+            }),
+            Call::AccelRecord(AccelRecordParams {
+                accel: "toolhead".into(),
+                rate: 1600,
+                range: 16,
+                seconds: 120.0,
+            }),
+            Call::AccelData(AccelDataParams {
+                id: 1,
+                part: "samples".into(),
+                from: 4096,
+                count: 4096,
             }),
         ];
         assert_eq!(calls.len(), METHODS.len());

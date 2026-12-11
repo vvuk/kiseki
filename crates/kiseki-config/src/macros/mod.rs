@@ -195,6 +195,7 @@ pub const CLIENT_WORDS: &[&str] = &[
     "model",
     "heater",
     "resonance",
+    "accel",
     "offset",
     "eddy",
     "console",

@@ -623,6 +623,132 @@ pub(crate) fn resonance_result(
     }
 }
 
+/// `accel.record`'s summary of a recording (`id` given by the daemon).
+pub(crate) fn accel_record(
+    id: u64,
+    r: &kiseki_machine::AccelRecording,
+) -> kiseki_api::AccelRecordResult {
+    let fit = |f: &kiseki_host::accel::AccelFit| kiseki_api::AccelFitInfo {
+        period_ticks: f.period,
+        rate_hz: f.rate_hz(r.tick_rate_hz),
+        reads: f.reads as u64,
+        late: f.late as u64,
+        spread_ticks: f.spread,
+        error_ticks: f.error,
+        error_ms: f.error / r.tick_rate_hz * 1e3,
+    };
+    let us = |d: std::time::Duration| d.as_secs_f64() * 1e6;
+    kiseki_api::AccelRecordResult {
+        id,
+        accel: r.accel.clone(),
+        device: r.device.clone(),
+        chip: r.kind.name().to_string(),
+        chip_id: r.chip_id,
+        rate_hz: r.rate_hz,
+        range_g: r.range_g,
+        seconds_asked: r.seconds_asked,
+        seconds: r.seconds,
+        tick_rate_hz: r.tick_rate_hz,
+        end: r.end.clone(),
+        samples: r.samples.len() as u64,
+        reads: r.reads.len() as u64,
+        batches: r.batches,
+        statuses: r
+            .statuses
+            .iter()
+            .map(|(s, n)| kiseki_api::AccelStatusCount {
+                status: s.clone(),
+                batches: *n,
+            })
+            .collect(),
+        refused: r.refused,
+        gaps: r.gaps.len() as u64,
+        lost: r.lost(),
+        device_dropped: r.device_dropped(),
+        overflows: r.overflows.len() as u64,
+        mean_g: r.stats.mean_g,
+        rms_g: r.stats.rms_g,
+        low_zero_bits: r.stats.low_zero_bits,
+        raw_min: r.stats.raw_min,
+        raw_max: r.stats.raw_max,
+        fit: r.whole.as_ref().map(fit),
+        stretches: r
+            .stretches
+            .iter()
+            .map(|s| kiseki_api::AccelStretchInfo {
+                from: s.from,
+                to: s.to,
+                samples: s.samples,
+                fit: s.fit.as_ref().map(fit),
+            })
+            .collect(),
+        clocks: r
+            .clocks
+            .iter()
+            .map(|c| kiseki_api::AccelClockInfo {
+                device: c.device.clone(),
+                accel: c.accel,
+                start_us: us(c.start),
+                end_us: us(c.end),
+                max_us: us(c.max),
+            })
+            .collect(),
+    }
+}
+
+/// `accel.data`: rows `from..from + count` of one part of a recording.
+pub(crate) fn accel_data(
+    id: u64,
+    r: &kiseki_machine::AccelRecording,
+    p: &kiseki_api::AccelDataParams,
+) -> Result<kiseki_api::AccelDataResult, String> {
+    let n = p.count.min(kiseki_api::ACCEL_DATA_MAX) as usize;
+    let from = usize::try_from(p.from).unwrap_or(usize::MAX);
+    let mut out = kiseki_api::AccelDataResult {
+        id,
+        part: p.part.clone(),
+        total: 0,
+        from: p.from,
+        samples: Vec::new(),
+        reads: Vec::new(),
+    };
+    match p.part.as_str() {
+        "samples" => {
+            out.total = r.samples.len() as u64;
+            out.samples = r
+                .samples
+                .iter()
+                .skip(from)
+                .take(n)
+                .map(|s| kiseki_api::AccelSampleRow {
+                    i: s.index,
+                    t: s.tick,
+                    x: s.raw[0],
+                    y: s.raw[1],
+                    z: s.raw[2],
+                })
+                .collect();
+        }
+        "reads" => {
+            out.total = r.reads.len() as u64;
+            out.reads = r
+                .reads
+                .iter()
+                .skip(from)
+                .take(n)
+                .map(|x| kiseki_api::AccelReadRow {
+                    i: x.index,
+                    t: x.tick,
+                    r: x.residual,
+                    late: x.late,
+                })
+                .collect();
+        }
+        other => return Err(format!("accel.data: part `{other}`: give samples or reads")),
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::machine_state_word;

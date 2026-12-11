@@ -530,6 +530,155 @@ fn resonance_commands() {
     );
 }
 
+/// `accel record` on the simulated CoreXY with its accelerometer made a
+/// LIS2DW12, motors released: 3200 Hz refused as refused; a recording at
+/// 1600 Hz prints its summary and writes the CSV (header, every sample in
+/// index order with its fitted tick, every read with its residual and
+/// late flag, counts as the summary says); `accel.data` refuses a stale id
+/// and an unknown part; usage errors.
+#[test]
+fn accel_record_writes_the_csv() {
+    let mut cfg = kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            root().join("configs/sim/corexy-accel-ebb36.kdl"),
+            &LoadOptions {
+                board_dirs: vec![root().join("configs/sim")],
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    cfg.accelerometers[0].kind = kiseki_proto::AccelKind::Lis2dw12;
+    let r = Rig::up_with(11, cfg, [150.0, 150.0, 20.0]);
+    let mut c = r.conn();
+    let (res, out) = r.run(&mut c, &["accel", "record", "toolhead", "--rate", "3200"]);
+    let e = res.unwrap_err();
+    assert_eq!(e.code, EXIT_FAILED, "{out}");
+    assert!(
+        e.msg.contains("refused") && e.msg.contains("the LIS2DW12 has no 3200 Hz rate"),
+        "{e:?}"
+    );
+    let (res, out) = r.run(&mut c, &["accel", "record", "toolhead", "--seconds", "x"]);
+    assert!(res.is_err(), "{out}");
+    let (res, out) = r.run(&mut c, &["accel", "list"]);
+    assert!(res.is_err(), "{out}");
+    // Out of range for the field: named, not "not a number".
+    for (opt, v, want) in [
+        ("--rate", "70000", "--rate 70000: give 800, 1600 or 3200"),
+        ("--range", "300", "--range 300: give 2, 4, 8 or 16"),
+    ] {
+        let (res, out) = r.run(&mut c, &["accel", "record", "toolhead", opt, v]);
+        let e = res.unwrap_err();
+        assert!(e.msg.contains(want), "{e:?} {out}");
+    }
+    // A read in a stretch without a fit has no `late` either.
+    let row = |res, late| {
+        client::accel_read_row(&kiseki_api::AccelReadRow {
+            i: 5,
+            t: 99,
+            r: res,
+            late,
+        })
+    };
+    assert_eq!(row(None, false), "read,5,99,,,,,");
+    assert_eq!(row(Some(1.5), true), "read,5,99,,,,1.5,1");
+    let file = r.dir.join("rest.csv");
+    let f = file.to_str().unwrap();
+    let (res, out) = r.run(
+        &mut c,
+        &[
+            "accel",
+            "record",
+            "toolhead",
+            "--range",
+            "2",
+            "--seconds",
+            "3",
+            f,
+        ],
+    );
+    assert_eq!(res, Ok(EXIT_OK), "{out}");
+    for want in [
+        "accelerometer `toolhead` (LIS2DW12, chip id 0x44) on `tool`: 1600 Hz ±2 g",
+        "stopped after the 3 s asked",
+        "gaps 0 (lost 0, device dropped 0); overflows 0",
+        "low zero bits 2",
+        "fit, whole stream: ",
+        "clock model `tool` (the accelerometer's): uncertainty",
+        "clock model `main`",
+        "wrote ",
+    ] {
+        assert!(out.contains(want), "{want}: {out}");
+    }
+    let csv = std::fs::read_to_string(&file).unwrap();
+    let mut lines = csv.lines();
+    assert_eq!(lines.next(), Some(client::ACCEL_CSV_HEADER));
+    let (mut samples, mut reads) = (Vec::new(), Vec::new());
+    for l in lines {
+        let f: Vec<&str> = l.split(',').collect();
+        assert_eq!(f.len(), 8, "{l}");
+        match f[0] {
+            "sample" => samples.push(f),
+            "read" => reads.push(f),
+            k => panic!("{k}: {l}"),
+        }
+    }
+    // More than one ACCEL_DATA_MAX chunk of samples.
+    assert!(samples.len() > 4096, "{}", samples.len());
+    for (i, s) in samples.iter().enumerate() {
+        assert_eq!(s[1].parse::<u64>().unwrap(), i as u64);
+        assert!(s[2].parse::<f64>().is_ok(), "{s:?}");
+        // Left-justified 14 bits.
+        for v in &s[3..6] {
+            assert_eq!(v.parse::<i16>().unwrap() & 3, 0, "{s:?}");
+        }
+        assert!(s[6].is_empty() && s[7].is_empty());
+    }
+    let z: f64 = samples
+        .iter()
+        .map(|s| s[5].parse::<f64>().unwrap())
+        .sum::<f64>()
+        / samples.len() as f64;
+    assert!(
+        (z * kiseki_proto::AccelKind::Lis2dw12.g_per_lsb(kiseki_proto::AccelRange::G2) - 1.0).abs()
+            < 0.01
+    );
+    assert!(!reads.is_empty());
+    for rd in &reads {
+        assert!(
+            rd[2].parse::<u64>().is_ok() && rd[6].parse::<f64>().is_ok(),
+            "{rd:?}"
+        );
+        assert!(rd[7] == "0" || rd[7] == "1", "{rd:?}");
+    }
+    assert!(
+        out.contains(&format!(
+            "wrote {} samples and {} reads",
+            samples.len(),
+            reads.len()
+        )),
+        "{out}"
+    );
+    // A stale id and an unknown part.
+    for (id, part, want) in [
+        (99, "samples", "was replaced by recording"),
+        (1, "rows", "give samples or reads"),
+    ] {
+        let e = c
+            .call::<kiseki_api::AccelDataResult>(
+                &Call::AccelData(kiseki_api::AccelDataParams {
+                    id,
+                    part: part.into(),
+                    from: 0,
+                    count: 10,
+                }),
+                |_| {},
+            )
+            .unwrap_err();
+        assert!(format!("{e:?}").contains(want), "{want}: {e:?}");
+    }
+}
+
 // --- The TUI front end over the same runner -------------------------------
 
 use crate::editor::Key;

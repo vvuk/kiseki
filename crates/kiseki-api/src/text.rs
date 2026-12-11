@@ -538,6 +538,87 @@ pub fn resonance_check_lines(c: &crate::ResonanceCheckResult) -> Vec<String> {
     ]
 }
 
+/// The text of a sample-timing fit.
+fn accel_fit_text(f: &crate::AccelFitInfo) -> String {
+    format!(
+        "{:.3} ticks/sample = {:.3} Hz; reads {} used, {} late; spread {:.0} ticks; error {:.0} ticks = {:.3} ms",
+        f.period_ticks, f.rate_hz, f.reads, f.late, f.spread_ticks, f.error_ticks, f.error_ms
+    )
+}
+
+/// `accel.record`'s summary for people: the configuration, the counts, the
+/// per-axis figures, the fits and the clock models.
+pub fn accel_record_lines(r: &crate::AccelRecordResult) -> Vec<String> {
+    let mut out = vec![
+        format!(
+            "accelerometer `{}` ({}, chip id 0x{:02x}) on `{}`: {} Hz ±{} g, {:.2} s recorded of {} s asked: {}",
+            r.accel,
+            r.chip,
+            r.chip_id,
+            r.device,
+            r.rate_hz,
+            r.range_g,
+            r.seconds,
+            r.seconds_asked,
+            r.end
+        ),
+        format!(
+            "samples {} in {} batches ({}); gaps {} (lost {}, device dropped {}); overflows {}; refused batches {}",
+            r.samples,
+            r.batches,
+            if r.statuses.is_empty() {
+                "none".to_string()
+            } else {
+                r.statuses
+                    .iter()
+                    .map(|s| format!("{} {}", s.status, s.batches))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            },
+            r.gaps,
+            r.lost,
+            r.device_dropped,
+            r.overflows,
+            r.refused
+        ),
+    ];
+    for (a, name) in ["X", "Y", "Z"].iter().enumerate() {
+        out.push(format!(
+            "{name}: mean {:+.4} g, rms {:.4} g, raw {} to {}, low zero bits {}",
+            r.mean_g[a], r.rms_g[a], r.raw_min[a], r.raw_max[a], r.low_zero_bits[a]
+        ));
+    }
+    out.push(match &r.fit {
+        Some(f) => format!("fit, whole stream: {}", accel_fit_text(f)),
+        None => format!(
+            "fit, whole stream: none ({} reads: fewer than two usable, or more than 10 % off nominal)",
+            r.reads
+        ),
+    });
+    if r.stretches.len() > 1 {
+        for s in &r.stretches {
+            let to = s.to.map_or("end".to_string(), |t| t.to_string());
+            out.push(format!(
+                "fit, samples {} to {to} ({}): {}",
+                s.from,
+                s.samples,
+                s.fit.as_ref().map_or("none".to_string(), accel_fit_text)
+            ));
+        }
+    }
+    for c in &r.clocks {
+        out.push(format!(
+            "clock model `{}`{}: uncertainty {:.0} us at the start, {:.0} us at the end, {:.0} us at most",
+            c.device,
+            if c.accel { " (the accelerometer's)" } else { "" },
+            c.start_us,
+            c.end_us,
+            c.max_us
+        ));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

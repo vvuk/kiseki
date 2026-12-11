@@ -456,6 +456,69 @@ fn jobs_and_measurements_exclude_each_other() {
     let _ = c.wait(Some(id), Duration::from_secs(120));
 }
 
+/// `accel.record` (K-635): refused during a job (`state`, "not while
+/// printing"); during a recording `job.start` is refused instead of
+/// waiting, and `accel.data` with id 0 reads the latest recording.
+#[test]
+fn accel_record_and_jobs_exclude_each_other() {
+    let r = Rig::new(56);
+    let c = r.ready();
+    let rec = |seconds: f64| {
+        Call::AccelRecord(kiseki_api::AccelRecordParams {
+            accel: "toolhead".into(),
+            rate: 800,
+            range: 16,
+            seconds,
+        })
+    };
+    let job = || {
+        Call::JobStart(JobStartParams {
+            file: "wait.gcode".into(),
+            run: None,
+        })
+    };
+    c.call(job()).unwrap();
+    let e = c.call(rec(1.0)).unwrap_err();
+    assert_eq!(e.code, ErrorCode::State, "{e:?}");
+    assert!(e.message.contains("not while printing"), "{e:?}");
+    c.call(Call::JobCancel).unwrap();
+    for _ in 0..300 {
+        if c.state().unwrap().summary == Summary::Idle {
+            break;
+        }
+        r.clock.sleep(Duration::from_millis(100));
+    }
+    assert_eq!(c.state().unwrap().summary, Summary::Idle);
+    let id = c.send(rec(6.0));
+    r.clock.sleep(Duration::from_secs(2));
+    let e = c.call(job()).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Refused, "{e:?}");
+    assert!(
+        e.message.contains("accelerometer recording is running"),
+        "{e:?}"
+    );
+    let done: kiseki_api::AccelRecordResult = serde_json::from_value(
+        c.wait(Some(id), Duration::from_secs(60))
+            .expect("the recording ends")
+            .into_result()
+            .unwrap(),
+    )
+    .unwrap();
+    // The latest recording by id 0, as when the answer was lost.
+    let d: kiseki_api::AccelDataResult = serde_json::from_value(
+        c.call(Call::AccelData(kiseki_api::AccelDataParams {
+            id: 0,
+            part: "samples".into(),
+            from: 0,
+            count: 5,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!((d.id, d.total), (done.id, done.samples));
+    assert_eq!(d.samples.len(), 5);
+}
+
 fn apply(c: &LocalClient, axis: &str) -> Result<ResonanceApplyResult, kiseki_api::ApiError> {
     c.call(Call::ResonanceApply(ResonanceApplyParams {
         axis: axis.into(),

@@ -36,6 +36,10 @@
 //!                                resonances with the accelerometer (progress shown live)
 //!   resonance last [X|Y] | resonance apply X|Y [zv|mzv|zvd]
 //!                                the last results; set a shaper of one now (until restart)
+//!   accel record NAME [--rate HZ] [--range G] [--seconds S] [FILE]
+//!                                record an accelerometer at rest (moves nothing):
+//!                                summary, timing fit, clock models; FILE gets
+//!                                every sample and read as CSV
 //!   probe-at X Y                 measure the bed at one point (Z probe)
 //!   offset [z+MM|z-MM ...|z=MM ...]  live G-code offset: adjust or set
 //!                                (several axes, all one form); none: show
@@ -407,7 +411,7 @@ impl From<CallError> for Fail {
 
 /// The client commands (lower-case words) and, in the console, the
 /// words that are not G-code.
-pub const COMMANDS: [&str; 38] = [
+pub const COMMANDS: [&str; 39] = [
     "status",
     "temps",
     "endstops",
@@ -438,6 +442,7 @@ pub const COMMANDS: [&str; 38] = [
     "model",
     "heater",
     "resonance",
+    "accel",
     "probe-at",
     "offset",
     "eddy",
@@ -460,6 +465,7 @@ pub const USAGE: &str = "usage: kiseki-cli [--socket SOCK] COMMAND
   heater calibrate H T [FAN] | probe-at X Y | eddy status|start|accept|abort
   resonance check|measure X|Y [--from HZ] [--to HZ] [--max-accel MM/S2] [--accel NAME]
   resonance last [X|Y] | resonance apply X|Y [zv|mzv|zvd]   (apply: run time only, not in the config)
+  accel record NAME [--rate HZ] [--range G] [--seconds S] [FILE]   (at rest, moves nothing; FILE: CSV of the samples and reads)
   model list | model get [SELECT]... | model watch [--count N] [SELECT]...
                                (the object model as JSON; SELECT is ID or ID:FIELD,FIELD; none: every object)
   offset [z+MM | z-MM | z=MM ...]   live G-code offset (none: show it)
@@ -1002,6 +1008,133 @@ fn resonance(c: &mut Conn, rest: &[&str], out: &mut dyn Write) -> Res<()> {
     Ok(())
 }
 
+const ACCEL_USAGE: &str =
+    "accel record NAME [--rate 800|1600|3200] [--range 2|4|8|16] [--seconds S] [FILE]";
+
+/// `accel record ...`: a raw recording of an accelerometer at rest
+/// (`accel.record`), its rows fetched by `accel.data` into FILE as CSV
+/// (`docs/user/`, "kiseki-cli").
+fn accel(c: &mut Conn, rest: &[&str], out: &mut dyn Write) -> Res<()> {
+    let ["record", name, opts @ ..] = rest else {
+        return Err(Fail::usage(ACCEL_USAGE));
+    };
+    let mut p = kiseki_api::AccelRecordParams {
+        accel: (*name).to_string(),
+        rate: 1600,
+        range: 16,
+        seconds: 10.0,
+    };
+    let mut file = None;
+    let mut it = opts.iter();
+    while let Some(k) = it.next() {
+        if !k.starts_with("--") {
+            if file.replace(*k).is_some() {
+                return Err(Fail::usage(ACCEL_USAGE));
+            }
+            continue;
+        }
+        let v = it
+            .next()
+            .ok_or_else(|| Fail::usage(format!("{k} needs a value")))?;
+        let bad = || Fail::usage(format!("{k}: `{v}` is not a number"));
+        match *k {
+            // A number too big for the field is refused naming the values
+            // allowed; the machine checks the rest.
+            "--rate" => {
+                let n: u32 = v.parse().map_err(|_| bad())?;
+                p.rate = u16::try_from(n)
+                    .map_err(|_| Fail::usage(format!("--rate {n}: give 800, 1600 or 3200")))?;
+            }
+            "--range" => {
+                let n: u32 = v.parse().map_err(|_| bad())?;
+                p.range = u8::try_from(n)
+                    .map_err(|_| Fail::usage(format!("--range {n}: give 2, 4, 8 or 16")))?;
+            }
+            "--seconds" => {
+                p.seconds = v
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|x| x.is_finite())
+                    .ok_or_else(bad)?;
+            }
+            _ => return Err(Fail::usage(ACCEL_USAGE)),
+        }
+    }
+    writeln!(
+        out,
+        "recording `{}` at {} Hz ±{} g for {} s (nothing moves; abort ends it early)",
+        p.accel, p.rate, p.range, p.seconds
+    )?;
+    let r: kiseki_api::AccelRecordResult = call_live(c, &Call::AccelRecord(p), out)?;
+    for l in text::accel_record_lines(&r) {
+        writeln!(out, "{l}")?;
+    }
+    if let Some(f) = file {
+        let csv = accel_csv(c, r.id)?;
+        std::fs::write(crate::editor::expand_tilde(f), csv)
+            .map_err(|e| Fail::failed(format!("{f}: {e}")))?;
+        writeln!(
+            out,
+            "wrote {} samples and {} reads to {f}",
+            r.samples, r.reads
+        )?;
+    }
+    Ok(())
+}
+
+/// The CSV header of `accel record FILE`.
+pub const ACCEL_CSV_HEADER: &str = "kind,index,tick,x,y,z,residual,late";
+
+/// Every row of recording `id` as CSV: one `sample` row per sample (index,
+/// device tick from its stretch's fit, raw X, Y, Z), then one `read` row
+/// per read that emptied the FIFO (index of the newest sample, device tick
+/// of the read, ticks above its stretch's line, 1 if left out as late).
+/// A field without a value (no fit) is empty.
+/// One `read` row of the CSV: `late` is empty where `residual` is (a
+/// stretch without a fit).
+pub fn accel_read_row(r: &kiseki_api::AccelReadRow) -> String {
+    let res = r.r.map_or(String::new(), |v| format!("{v:.1}"));
+    let late = if r.r.is_some() {
+        u8::from(r.late).to_string()
+    } else {
+        String::new()
+    };
+    format!("read,{},{},,,,{res},{late}", r.i, r.t)
+}
+
+fn accel_csv(c: &mut Conn, id: u64) -> Res<String> {
+    use std::fmt::Write as _;
+    let mut s = String::from(ACCEL_CSV_HEADER);
+    s.push('\n');
+    for part in ["samples", "reads"] {
+        let mut from = 0u64;
+        loop {
+            let d: kiseki_api::AccelDataResult = c.call(
+                &Call::AccelData(kiseki_api::AccelDataParams {
+                    id,
+                    part: part.into(),
+                    from,
+                    count: kiseki_api::ACCEL_DATA_MAX,
+                }),
+                |_| {},
+            )?;
+            let n = (d.samples.len() + d.reads.len()) as u64;
+            for r in &d.samples {
+                let t = r.t.map_or(String::new(), |t| format!("{t:.1}"));
+                let _ = writeln!(s, "sample,{},{t},{},{},{},,", r.i, r.x, r.y, r.z);
+            }
+            for r in &d.reads {
+                let _ = writeln!(s, "{}", accel_read_row(r));
+            }
+            from += n;
+            if n == 0 || from >= d.total {
+                break;
+            }
+        }
+    }
+    Ok(s)
+}
+
 /// A queued call with its progress events shown as they arrive (outside
 /// the console, which shows every event itself).
 fn call_live<T: serde::de::DeserializeOwned>(
@@ -1280,6 +1413,7 @@ pub fn command(c: &mut Conn, words: &[&str], out: &mut dyn Write, console: bool)
             writeln!(out, "{}", r.config_text)?;
         }
         "resonance" => resonance(c, rest, out)?,
+        "accel" => accel(c, rest, out)?,
         "probe-at" => {
             let [x, y] = rest else {
                 return Err(Fail::usage("probe-at X Y"));

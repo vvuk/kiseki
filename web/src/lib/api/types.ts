@@ -713,6 +713,98 @@ export interface ResonanceApplyResult {
   output: string[];
 }
 
+/** `accel.record` parameters: a named accelerometer at rest. */
+export interface AccelRecordParams {
+  accel: string;
+  rate: number;
+  range: number;
+  seconds: number;
+}
+/** A sample-timing fit (device ticks per sample, the real rate). */
+export interface AccelFitInfo {
+  period_ticks: number;
+  rate_hz: number;
+  reads: number;
+  late: number;
+  spread_ticks: number;
+  error_ticks: number;
+  error_ms: number;
+}
+export interface AccelStretchInfo {
+  from: number;
+  to?: number;
+  samples: number;
+  fit?: AccelFitInfo;
+}
+export interface AccelClockInfo {
+  device: string;
+  accel: boolean;
+  start_us: number;
+  end_us: number;
+  max_us: number;
+}
+export interface AccelStatusCount {
+  status: string;
+  batches: number;
+}
+export interface AccelRecordResult {
+  id: number;
+  accel: string;
+  device: string;
+  chip: string;
+  chip_id: number;
+  rate_hz: number;
+  range_g: number;
+  seconds_asked: number;
+  seconds: number;
+  tick_rate_hz: number;
+  end: string;
+  samples: number;
+  reads: number;
+  batches: number;
+  statuses: AccelStatusCount[];
+  refused: number;
+  gaps: number;
+  lost: number;
+  device_dropped: number;
+  overflows: number;
+  mean_g: [number, number, number];
+  rms_g: [number, number, number];
+  low_zero_bits: [number, number, number];
+  raw_min: [number, number, number];
+  raw_max: [number, number, number];
+  fit?: AccelFitInfo;
+  stretches: AccelStretchInfo[];
+  clocks: AccelClockInfo[];
+}
+export interface AccelDataParams {
+  id: number;
+  part: string;
+  from: number;
+  count: number;
+}
+export interface AccelSampleRow {
+  i: number;
+  t?: number;
+  x: number;
+  y: number;
+  z: number;
+}
+export interface AccelReadRow {
+  i: number;
+  t: number;
+  r?: number;
+  late: boolean;
+}
+export interface AccelDataResult {
+  id: number;
+  part: string;
+  total: number;
+  from: number;
+  samples: AccelSampleRow[];
+  reads: AccelReadRow[];
+}
+
 export interface HeaterCalibrateResult {
   heater: string;
   model: HeaterModel;
@@ -1066,6 +1158,10 @@ export interface Methods {
   'heater.off_all': { params: Empty; result: OutputResult };
   /** One fan's duty 0..1 (not a fan set by a rule); during a job given to it. */
   'fan.set': { params: { fan: string; duty: number }; result: OutputResult };
+  /** Record an accelerometer at rest (moves nothing); progress as `progress` events; refused during a job. */
+  'accel.record': { params: AccelRecordParams; result: AccelRecordResult };
+  /** Rows of the last recording, at most 4096 per call. */
+  'accel.data': { params: AccelDataParams; result: AccelDataResult };
 }
 export type Method = keyof Methods;
 

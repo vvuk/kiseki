@@ -2570,3 +2570,71 @@ Hardware tests: hwtests 349 to 351 (section 17.5) are this image's; 349
 also checks the SPI clock and mode on the F1. The exact F103 part
 (hwtest 333) gates them all.
 
+
+## 19. As built: a raw recording at rest (K-635, simulator only)
+
+`kiseki-cli accel record NAME [--rate HZ] [--range G] [--seconds S]
+[FILE]` streams one accelerometer without moving anything, for the
+hardware tests of a sensor and its link (hwtests 349 and 350, the
+EBB36's ADXL345) and for telling why an alignment fails (a chip
+oscillator that drifts against polls that do not empty the FIFO). User
+guide: `docs/user/06-running-kiseki.md` "Recording an accelerometer at
+rest".
+
+* **Machine:** `Machine::accel_record` (`kiseki-machine/src/accel_record.rs`)
+  configures the chip at the rate and range asked (800, 1600, 3200 Hz;
+  ±2, 4, 8, 16 g), starts the stream with a device limit of the time
+  asked plus 1 s (at most `ACCEL_STREAM_MAX_S`, 120 s), takes the batches
+  every 50 ms into an `AccelStream`, reads every device's clock model
+  uncertainty at each pass, and stops the stream after the time asked
+  (then takes what still arrives for 100 ms). Allowed while Connected,
+  Configured (motors released) or Ready; refused during a resonance
+  measurement or with motion queued; from the stream's start to its stop
+  `Inner::recording` is set, and every motion command and a measurement
+  are refused (as during a measurement; `job.start` is refused by the
+  daemon). A configuration or start the device
+  refuses is a `Refused` error with the device's reason (a LIS2DW12 asked
+  for 3200 Hz also says it lacks the rate). Once streaming, every end
+  returns the recording with how it ended: the time asked, an abort, the
+  device ending the stream (time limit, bus error, lost configuration, a
+  trigger armed), a new stream, the machine leaving its state, or 2 s
+  without a batch.
+* **Summary:** batches by status, refused batches, gaps with lost and
+  device-dropped counts, overflows; per axis the mean and the RMS about
+  the mean in g, the raw minimum and maximum, the low bits zero in every
+  raw word; the fit over the whole stream and per stretch between
+  overflows (as `recording` splits them for a measurement), each with
+  its period, rate, reads used and left out as late, spread above the
+  line and stated error. `AccelFit` gained `spread` and `late` for this,
+  and `AccelStream::fit_range_reads` gives every read with its residual
+  from the line and whether it was left out (the fit itself is
+  unchanged).
+* **Clock figures:** the clock uncertainty (start, end, largest) is the
+  live model's, read every 50 ms. It is not the bound
+  `resonance.measure` quotes in a refusal ("bound 15.5 ms"), which uses
+  the final model at each sample's instant plus the fit's error: the
+  two are not directly comparable. The fit's `error_ms` plus the clock
+  uncertainty is the nearest figure. (Choice: not built, to keep the
+  recording a plain record; the final-model figure could be added to the
+  summary if the hardware tests need it.)
+* **API:** `accel.record` (queued, abortable, refused during a job;
+  `job.start` refused while it runs;
+  progress events `accel` every 10 s) answers the summary and keeps the
+  recording; `accel.data` (read) gives its rows by id, part (`samples` or
+  `reads`) and range, at most 4096 rows per call (a 120 s recording at
+  3200 Hz is 384 000 samples, beyond what one answer may carry on the
+  daemon's connection; `id` 0 reads the latest recording, for an answer
+  that was lost). The CLI fetches every row and writes the CSV
+  (`kind,index,tick,x,y,z,residual,late`).
+* **Not built:** a `kiseki-device` variant (a recording needs the device's
+  clock model and the stream assembler, which the daemon has; the
+  hardware tests run with the daemon), a web view.
+
+Tests (virtual time, `configs/sim/corexy-accel-ebb36.kdl`):
+`kiseki-machine` `accel_record::*` (the summary at rest against the
+simulated chip, a LIS2DW12's low bits and its refused 3200 Hz, overflows
+splitting the fit, device-dropped samples on a full CAN path as gaps,
+the refusals, an abort, the refusals during a recording and a
+measurement, a device lost mid-recording, the stream stopped) and `kiseki-cli`
+`tests_client::accel_record_writes_the_csv` (the command through the
+in-process daemon, the CSV parsed back, `accel.data`'s refusals).

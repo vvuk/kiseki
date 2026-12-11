@@ -736,6 +736,7 @@ dependencies = [
  "kiseki-config",
  "kiseki-machine",
  "kiseki-printer",
+ "kiseki-proto",
  "kiseki-time",
  "ratatui",
  "serde",

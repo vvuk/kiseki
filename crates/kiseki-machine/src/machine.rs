@@ -782,6 +782,10 @@ pub(crate) struct Inner {
     /// from its pre-flight to its end): every motion command is refused
     /// ([`Inner::require_ready`]).
     pub measuring: bool,
+    /// An accelerometer recording is running (`Machine::accel_record`,
+    /// from its start of the stream to its stop): every motion command is
+    /// refused ([`Inner::require_ready`]); a recording runs at rest.
+    pub recording: bool,
     /// TEST HOOK: the last resonance recording's sample indices and their
     /// print times, with the run's epoch ([`Machine::last_measure_timing`]).
     pub last_timing: Option<(Instant, Vec<(u64, f64)>)>,
@@ -1501,6 +1505,7 @@ impl Machine {
                 guard_blind_lift: false,
                 mesh: None,
                 measuring: false,
+                recording: false,
                 last_timing: None,
                 toolhead: ToolheadLimits::of_config(&cfg),
                 motors,
@@ -3974,6 +3979,9 @@ impl Inner {
         match &self.state {
             State::Ready if self.measuring => Err(MachineError::Refused(format!(
                 "{op}: a resonance measurement is running (it ends by itself; machine.abort stops it)"
+            ))),
+            State::Ready if self.recording => Err(MachineError::Refused(format!(
+                "{op}: an accelerometer recording is running (it runs at rest; machine.abort ends it)"
             ))),
             State::Ready => Ok(()),
             State::Faulted(r) => Err(MachineError::Faulted(r.clone())),

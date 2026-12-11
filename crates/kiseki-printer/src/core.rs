@@ -537,6 +537,11 @@ struct Shared {
     /// The last resonance measurement per axis (`resonance.last`): kept in
     /// memory from the daemon's start; never held across a machine call.
     resonance: Mutex<kiseki_api::ResonanceLastResult>,
+    /// The last accelerometer recording (`accel.record`, read by
+    /// `accel.data`) with its id; replaced by the next.
+    accel_last: Mutex<Option<(u64, Arc<kiseki_machine::AccelRecording>)>>,
+    /// The id of the next recording.
+    accel_next: AtomicU64,
     published: Mutex<Published>,
     clients: Mutex<BTreeMap<ClientId, ClientEntry>>,
     next_client: AtomicU64,
@@ -1382,6 +1387,8 @@ impl Daemon {
             }),
             eddy: Mutex::new(EddyLive::default()),
             resonance: Mutex::new(kiseki_api::ResonanceLastResult::default()),
+            accel_last: Mutex::new(None),
+            accel_next: AtomicU64::new(1),
             published: Mutex::new(Published {
                 doc: Arc::new(first),
                 snap: None,
@@ -2632,6 +2639,7 @@ fn is_abortable(method: &str) -> bool {
             | "eddy.accept"
             | "heater.calibrate"
             | "resonance.measure"
+            | "accel.record"
             | "probe.at"
             | "machine.endstops"
     )
@@ -2749,7 +2757,7 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
         },
         // A measurement or a run-time shaper change is refused during a
         // job (decision 6; a job's shapers are its own, decision 9).
-        call @ (Call::ResonanceMeasure(_) | Call::ResonanceApply(_)) => {
+        call @ (Call::ResonanceMeasure(_) | Call::ResonanceApply(_) | Call::AccelRecord(_)) => {
             let summary = s.quick_summary();
             if matches!(summary, Summary::Printing | Summary::Paused) {
                 let e = ApiError::state(summary, format!("{}: not while {summary}", call.method()));
@@ -2785,11 +2793,22 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             }
             Call::HeaterOffAll
         }
-        // A job does not wait behind a running measurement: refused.
-        Call::JobStart(_) if s.queue.lock().running == Some("resonance.measure") => {
+        // A job does not wait behind a running measurement or recording:
+        // refused.
+        Call::JobStart(_)
+            if matches!(
+                s.queue.lock().running,
+                Some("resonance.measure" | "accel.record")
+            ) =>
+        {
+            let what = if s.queue.lock().running == Some("accel.record") {
+                "an accelerometer recording"
+            } else {
+                "a resonance measurement"
+            };
             let e = ApiError::new(
                 ErrorCode::Refused,
-                "job.start: a resonance measurement is running (machine.abort ends it)",
+                format!("job.start: {what} is running (machine.abort ends it)"),
             );
             return s.respond(c, Some(id), Err(e));
         }
@@ -2857,6 +2876,26 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
         Call::ResonanceLast => {
             let r = lock(&s.resonance).clone();
             s.respond_ok(c, id, &r);
+        }
+        Call::AccelData(p) => {
+            let last = lock(&s.accel_last).clone();
+            let r = match last {
+                Some((rid, rec)) if p.id == 0 || rid == p.id => convert::accel_data(rid, &rec, &p)
+                    .map_err(|e| ApiError::new(ErrorCode::BadRequest, e))
+                    .and_then(|d| to_value(&d)),
+                Some((rid, _)) => Err(ApiError::new(
+                    ErrorCode::Refused,
+                    format!(
+                        "accel.data: recording {} was replaced by recording {rid}",
+                        p.id
+                    ),
+                )),
+                None => Err(ApiError::new(
+                    ErrorCode::Refused,
+                    "accel.data: no recording since the daemon started (accel.record first)",
+                )),
+            };
+            s.respond(c, Some(id), r);
         }
         Call::Subscribe(p) => {
             let (topics, new) = {
@@ -4388,6 +4427,11 @@ impl CommandThread {
                 s.refresh(true, Some(client));
                 s.respond(client, Some(id), r);
             }
+            Call::AccelRecord(p) => {
+                let r = self.accel_record(&m, &p, estop_seq);
+                self.end_console_abort(&m);
+                s.respond(client, Some(id), r);
+            }
             // Reads and immediate commands never reach the queue.
             _ => s.respond(
                 client,
@@ -5288,6 +5332,51 @@ impl CommandThread {
                 }
                 Err(err)
             }
+        }
+    }
+
+    /// `accel.record`: the machine's recording with its progress as
+    /// `progress` events (`accel`), kept for `accel.data`. `machine.abort`
+    /// (and an `estop`) is passed to the machine from the progress
+    /// callback as for `resonance.measure`.
+    fn accel_record(
+        &mut self,
+        m: &Machine,
+        p: &kiseki_api::AccelRecordParams,
+        estop_seq: u64,
+    ) -> Result<Value, ApiError> {
+        let s = self.s.clone();
+        if s.queue.lock().aborted {
+            return Err(ApiError::new(
+                ErrorCode::Cancelled,
+                "accel.record: aborted (machine.abort) before it started",
+            ));
+        }
+        let q = kiseki_machine::AccelRecordRequest {
+            accel: p.accel.clone(),
+            rate_hz: p.rate,
+            range_g: p.range,
+            seconds: p.seconds,
+        };
+        let name = p.accel.clone();
+        let total = p.seconds;
+        let r = m.accel_record(&q, &mut |done| {
+            if s.queue.lock().aborted || s.estopped_since(estop_seq) {
+                m.abort();
+            }
+            // One line per 10 s.
+            if done > 0.0 && (done as u64).is_multiple_of(10) {
+                s.progress_event("accel", &format!("{name}: {done:.0} of {total} s"));
+            }
+        });
+        match r {
+            Ok(rec) => {
+                let id = s.accel_next.fetch_add(1, Ordering::Relaxed);
+                let out = convert::accel_record(id, &rec);
+                *lock(&s.accel_last) = Some((id, Arc::new(rec)));
+                to_value(&out)
+            }
+            Err(e) => Err(machine_error(m, &e)),
         }
     }
 

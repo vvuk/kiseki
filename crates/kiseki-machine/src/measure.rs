@@ -174,6 +174,12 @@ impl Inner {
                 "a resonance measurement is already running".into(),
             ));
         }
+        if self.recording {
+            return Err(MachineError::Refused(
+                "an accelerometer recording is running (it ends by itself; machine.abort stops it)"
+                    .into(),
+            ));
+        }
         if self.engine.active() || !self.queue.lock().pending.is_empty() || !self.queue.lock().idle
         {
             return Err(MachineError::Refused(

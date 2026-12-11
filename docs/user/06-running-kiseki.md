@@ -153,6 +153,7 @@ toolhead, and each device's clock and link counters.
 | `heater calibrate HEATER TARGET [FAN]` | Measure a heater's model. This takes several minutes and prints the `control "model" { ... }` text for the config. Start with a cold heater. |
 | `eddy status\|start\|accept\|abort` | Eddy probe calibration; see [below](#calibrating-the-eddy-probe). |
 | `resonance check\|measure X\|Y`, `resonance last`, `resonance apply X\|Y` | Resonance measurement for input shaping; see [below](#measuring-resonances). Simulator only. |
+| `accel record NAME [--rate HZ] [--range G] [--seconds S] [FILE]` | Record an accelerometer at rest, for testing a sensor and its link; nothing moves. See [below](#recording-an-accelerometer-at-rest). Simulator only. |
 
 **Stopping and recovering**
 
@@ -915,6 +916,65 @@ Above them, expect lost samples, or samples too late to be lined up with
 the motion, and a refused measurement; the message then names the rate
 that fits your bus, for example "set resonance-test sample-rate to 800
 (the highest rate known to fit a 500 kbit/s bus)".
+
+### Recording an accelerometer at rest
+
+`accel record` streams one accelerometer, named as in the config, for a
+while and summarises what arrived. Nothing moves, and the motors may be
+released. It is meant for checking a sensor and its link before
+measuring, and for the hardware tests:
+
+```sh
+kiseki-cli accel record toolhead --rate 1600 --range 16 --seconds 60 rest.csv
+```
+
+`--rate` is 800, 1600 or 3200 Hz (default 1600; the LIS2DW12 has no
+3200), `--range` is 2, 4, 8 or 16 g (default 16), and `--seconds` is
+above 0 and at most 120, the device's stream limit (default 10). A rate
+or range the device refuses (3200 Hz on a LIS2DW12, a rate too fast for
+its CAN bus, a wrong chip) is reported as refused, with the device's
+reason. `abort` ends a recording early and keeps what it has. During a
+print it is refused, and while it runs every move, a measurement and
+`job.start` are refused. A number too big for its field is refused
+naming the values allowed. If the answer is lost (the connection
+dropped), the recording is still kept: `accel.data` with `id` 0 reads
+the latest one.
+
+It prints:
+
+* the configuration: the chip and its id, rate, range, how long it ran
+  and how it ended;
+* the counts: samples, batches by status (`ok`, `overflow`, `bus error`,
+  ...), gaps in the sample indices with the samples lost and how many of
+  those the device dropped itself, the chip's FIFO overflows, refused
+  batches;
+* per axis: the mean and the RMS about the mean in g (the noise at
+  rest), the lowest and highest raw word, and how many low bits are zero
+  in every raw word (2 on a LIS2DW12, whose 14-bit words are
+  left-justified);
+* the sample-timing fit over the whole stream and, when there were
+  overflows, over each stretch between them: device ticks per sample and
+  the real rate in Hz, the reads used and those left out as late, the
+  largest residual above the line, and the stated error in ticks and ms;
+* each device's clock model uncertainty at the start, at the end and at
+  most, the accelerometer's device first. These are the live models'
+  figures, read every 50 ms during the recording. They are not the
+  alignment bound `resonance.measure` quotes in a refusal (that one uses
+  the final model at each sample's instant, plus the fit's error), so
+  the two are not directly comparable: the fit's error in ms plus the
+  clock uncertainty is the nearest figure.
+
+With a FILE it also writes every sample and every read the fit uses as
+CSV, with the columns `kind,index,tick,x,y,z,residual,late`:
+
+| kind | index | tick | x, y, z | residual | late |
+|---|---|---|---|---|---|
+| `sample` | sample index from the stream's start | device tick from its stretch's fit | raw words as the chip gave them | | |
+| `read` | index of the newest sample at the read | device tick of the read | | ticks above its stretch's fitted line | `1` if left out as late |
+
+A field is empty where there is no value: `tick` of a sample and
+`residual` and `late` of a read in a stretch without a fit. The
+device tick rate is in the summary, so ticks convert to seconds.
 
 ## Real devices
 

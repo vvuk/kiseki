@@ -138,7 +138,9 @@
       "machine.jog",
       "heater.set_target",
       "heater.off_all",
-      "fan.set"
+      "fan.set",
+      "accel.record",
+      "accel.data"
     ],
     "printer": "trident",
     "type": "hello"
@@ -583,6 +585,26 @@
     }
   },
   "requests": {
+    "accel.data": {
+      "id": 51,
+      "method": "accel.data",
+      "params": {
+        "count": 4096,
+        "from": 0,
+        "id": 1,
+        "part": "samples"
+      }
+    },
+    "accel.record": {
+      "id": 50,
+      "method": "accel.record",
+      "params": {
+        "accel": "toolhead",
+        "range": 16,
+        "rate": 1600,
+        "seconds": 120.0
+      }
+    },
     "config.reload": {
       "id": 18,
       "method": "config.reload",
@@ -947,6 +969,115 @@
     "seq": 41
   },
   "results": {
+    "accel.data": {
+      "from": 0,
+      "id": 1,
+      "part": "samples",
+      "reads": [
+        {
+          "i": 7,
+          "late": false,
+          "r": 150.0,
+          "t": 2000000
+        }
+      ],
+      "samples": [
+        {
+          "i": 0,
+          "t": 1234.5,
+          "x": -4,
+          "y": 3,
+          "z": 256
+        }
+      ],
+      "total": 8056
+    },
+    "accel.record": {
+      "accel": "toolhead",
+      "batches": 1007,
+      "chip": "ADXL345",
+      "chip_id": 229,
+      "clocks": [
+        {
+          "accel": true,
+          "device": "tool",
+          "end_us": 25.0,
+          "max_us": 30.0,
+          "start_us": 20.0
+        }
+      ],
+      "device": "tool",
+      "device_dropped": 8,
+      "end": "stopped after the 5 s asked",
+      "fit": {
+        "error_ms": 0.808,
+        "error_ticks": 129302.5,
+        "late": 2,
+        "period_ticks": 99302.5,
+        "rate_hz": 1611.2,
+        "reads": 1000,
+        "spread_ticks": 30000.0
+      },
+      "gaps": 1,
+      "id": 1,
+      "lost": 8,
+      "low_zero_bits": [
+        0,
+        0,
+        0
+      ],
+      "mean_g": [
+        0.001,
+        -0.002,
+        1.0
+      ],
+      "overflows": 0,
+      "range_g": 16,
+      "rate_hz": 1600,
+      "raw_max": [
+        5,
+        6,
+        262
+      ],
+      "raw_min": [
+        -5,
+        -6,
+        250
+      ],
+      "reads": 1002,
+      "refused": 0,
+      "rms_g": [
+        0.004,
+        0.004,
+        0.0041
+      ],
+      "samples": 8056,
+      "seconds": 5.0,
+      "seconds_asked": 5.0,
+      "statuses": [
+        {
+          "batches": 1007,
+          "status": "ok"
+        }
+      ],
+      "stretches": [
+        {
+          "fit": {
+            "error_ms": 0.808,
+            "error_ticks": 129302.5,
+            "late": 2,
+            "period_ticks": 99302.5,
+            "rate_hz": 1611.2,
+            "reads": 1000,
+            "spread_ticks": 30000.0
+          },
+          "from": 0,
+          "samples": 8056,
+          "to": 8064
+        }
+      ],
+      "tick_rate_hz": 160000000.0
+    },
     "config.reload": {
       "errors": [
         "printers/trident.kdl:3:1: warning: example"

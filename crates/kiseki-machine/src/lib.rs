@@ -27,6 +27,7 @@ macro_rules! note {
     }};
 }
 
+pub mod accel_record;
 pub mod bridge;
 pub mod devices;
 mod error;
@@ -37,6 +38,7 @@ pub mod kinematics;
 pub mod lookahead;
 mod machine;
 mod measure;
+pub use accel_record::{AccelRecordRequest, AccelRecording};
 pub use measure::{ALIGN_MAX_MS, MeasureCheck, MeasureProgress, MeasureRequest, MeasureResult};
 pub mod mesh;
 pub mod neopixel;
