@@ -180,13 +180,15 @@ i2c-bus "ldc-i2c" from="toolhead:I2C2" {
 // address or channel, so it ran on its probe software's defaults: an
 // external 12 MHz on CLKIN, address 0x2a, channel 0 (docs/eddy-probe.md).
 // Those three are UNVERIFIED until hardware test 360 (K-609) reads the
-// chip. FIN divider 2 as on the Ender: the coil is below 6 MHz, UNVERIFIED
-// for this coil. The rest are Kiseki's (same as ender3-skr-mini-eddy.kdl).
+// chip. FIN divider 4: this coil runs at 5.90 MHz in free air and rises
+// past 6 MHz near the bed (crankyfrank, 2026-12-10), so FIN divider 2
+// (f_IN < f_REF / 4 = 3 MHz, the sensor below 6 MHz) pinned DATA at 2^26
+// close to the bed. The rest are Kiseki's (same as ender3-skr-mini-eddy.kdl).
 // No calibration file exists yet: hardware test 361 (K-610) makes it.
 eddy-probe "probe" bus="ldc-i2c" {
     chip "ldc1612" address=0x2a channel=0          // UNVERIFIED
     reference-clock "external" hz=12_000_000       // UNVERIFIED
-    fin-divider 2
+    fin-divider 4
     fref-divider 1
     drive-current 15
     sample-rate 250

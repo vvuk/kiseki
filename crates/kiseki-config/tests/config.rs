@@ -3471,7 +3471,7 @@ fn sovol_zero_loads_with_the_stock_and_bench_facts() {
     );
     assert_eq!(
         (p.offset, p.fin_divider, p.fref_divider),
-        ((-19.8, -0.75), 2, 1)
+        ((-19.8, -0.75), 4, 1)
     );
     // The calibration position is the Z homing one; the trigger height 2.
     assert_eq!(p.calibration_xy, h.xy.unwrap());
