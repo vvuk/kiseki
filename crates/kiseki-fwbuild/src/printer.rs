@@ -86,13 +86,13 @@ pub fn resolve_stm32(
         ));
     }
     if let Some(s) = &fw.step_output
-        && s.value == "timed"
+        && s.value == "precise-interrupt"
         && !g0
     {
         return Err(fail(
             &s.origin,
             format!(
-                "`step-output \"timed\"` is built for the STM32G0 only (board {}); leave it out",
+                "`step-output \"precise-interrupt\"` is built for the STM32G0 only (board {}); leave it out",
                 d.board.id
             ),
         ));

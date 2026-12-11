@@ -319,28 +319,30 @@ fn main() {
     }
     // Step output (bean ksk-3kkc, docs/step-timing-proposal.md): `burst`
     // (default: every sample's steps as one burst in the motion tick) or
-    // `timed` (G0 only: steps placed inside the tick, played by the TIM2
+    // `precise-interrupt` (G0 only: steps placed inside the tick, played by the TIM2
     // compare interrupt; motion tick 5 kHz). The H723's timed output is
     // DMA playback (round D), not built yet.
-    let timed = match opt(OptionKey::StepOutput).as_deref() {
+    let precise_interrupt = match opt(OptionKey::StepOutput).as_deref() {
         None | Some("burst") => false,
-        Some("timed") => true,
-        Some(v) => fail(format!("step-output \"{v}\": expected `burst` or `timed`")),
+        Some("precise-interrupt") => true,
+        Some(v) => fail(format!(
+            "step-output \"{v}\": expected `burst` or `precise-interrupt`"
+        )),
     };
-    if timed && !matches!(family, Family::G0) {
+    if precise_interrupt && !matches!(family, Family::G0) {
         fail(format!(
-            "board {}: step-output \"timed\" is built for the STM32G0 only ({} family: DMA \
+            "board {}: step-output \"precise-interrupt\" is built for the STM32G0 only ({} family: DMA \
              playback, bean ksk-3kkc round D); build without it",
             board.id,
             family.name()
         ));
     }
-    println!("cargo::rustc-check-cfg=cfg(step_timed)");
-    if timed {
-        println!("cargo::rustc-cfg=step_timed");
+    println!("cargo::rustc-check-cfg=cfg(step_precise_interrupt)");
+    if precise_interrupt {
+        println!("cargo::rustc-cfg=step_precise_interrupt");
         if !ram_tick {
             println!(
-                "cargo::warning=step-output \"timed\" without tick-in-ram: the step event interrupt runs from flash (wait states; not the measured configuration)"
+                "cargo::warning=step-output \"precise-interrupt\" without tick-in-ram: the step event interrupt runs from flash (wait states; not the measured configuration)"
             );
         }
     }
@@ -868,15 +870,15 @@ fn main() {
     // step path: the compiler drops the step functions, so `tick-in-ram`
     // places only the tick's segment functions, and the image carries the
     // `__kiseki_no_motors` marker `check-tick-code.sh` reads.
-    if timed && driven == 0 {
+    if precise_interrupt && driven == 0 {
         fail(format!(
-            "board {}: step-output \"timed\" with no driven motor (every motor unused): \
+            "board {}: step-output \"precise-interrupt\" with no driven motor (every motor unused): \
              there is no step to time; build without it",
             board.id
         ));
     }
     let ramtext_sections = if ram_tick {
-        ramtext_sections(timed, driven > 0)
+        ramtext_sections(precise_interrupt, driven > 0)
     } else {
         String::new()
     };
@@ -905,7 +907,7 @@ fn main() {
     // its share of the core with every available motor at the limit, and
     // the whole motion tick within its budget
     // (kiseki_fw_support::step_interval::g0_timed).
-    let (max_steps, why) = if timed {
+    let (max_steps, why) = if precise_interrupt {
         let motors = res.motors.iter().filter(|m| !m.unused).count() as u32;
         let l = kiseki_fw_support::step_interval::g0_timed(motors);
         if l.steps_per_tick == 0 {
@@ -939,8 +941,10 @@ fn main() {
             if std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_none() {
                 fail("`burst-limit` is for bench images only (--features bench-stream)");
             }
-            if timed {
-                fail("`burst-limit`: burst step output only (not step-output \"timed\")");
+            if precise_interrupt {
+                fail(
+                    "`burst-limit`: burst step output only (not step-output \"precise-interrupt\")",
+                );
             }
             let n: u32 = v
                 .parse()
@@ -1291,9 +1295,13 @@ fn main() {
         println!("cargo::rustc-cfg=neopixel");
     }
     rs.push_str(&kiseki_fw_support::tables::neopixel_render(&res, neo_g0));
-    if timed {
-        let t = kiseki_fw_support::tables::timed_bits(&res)
-            .unwrap_or_else(|e| fail(format!("step-output \"timed\": board {}: {e}", board.id)));
+    if precise_interrupt {
+        let t = kiseki_fw_support::tables::precise_interrupt_bits(&res).unwrap_or_else(|e| {
+            fail(format!(
+                "step-output \"precise-interrupt\": board {}: {e}",
+                board.id
+            ))
+        });
         rs.push_str(&t);
     }
     // Driver SPI bus (TMC5160 drivers and socket modules; driver_spi.rs):
@@ -1575,7 +1583,7 @@ const RAMTEXT_BURST: &[(&str, &str)] = &[
     ),
 ];
 
-/// `tick-in-ram` with `step-output "timed"`: the step event
+/// `tick-in-ram` with `step-output "precise-interrupt"`: the step event
 /// interrupt (TIM2, everything it calls inlined into it) and the fill's
 /// out-of-line functions the motion tick calls (the hand-over with
 /// `Filler::push` inlined into it, the reciprocal update on a speed
@@ -1618,10 +1626,10 @@ const RAMTEXT_TIMED: &[(&str, &str)] = &[
 /// load image in FLASH between the vector table and `.text` (counted by
 /// the size budget like all other flash). With no driven motor the step
 /// path's lists are left out (the compiler drops those functions).
-fn ramtext_sections(timed: bool, motors: bool) -> String {
+fn ramtext_sections(precise_interrupt: bool, motors: bool) -> String {
     let mut body = String::new();
     let mut checks = String::new();
-    let step_path: &[(&str, &str)] = match (motors, timed) {
+    let step_path: &[(&str, &str)] = match (motors, precise_interrupt) {
         (false, _) => &[],
         (true, true) => RAMTEXT_TIMED,
         (true, false) => RAMTEXT_BURST,

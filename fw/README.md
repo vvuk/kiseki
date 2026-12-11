@@ -154,7 +154,7 @@ in the hwtest beans (`beans list -S hwtest`).
   Segment queue depth 64 per motor (`motion::QUEUE_DEPTH`).
 * Motion tick: 10 kHz on the G0 with burst steps (`motion_tick_ticks`
   800, `kiseki_fw_support::step::G0_BURST_PERIOD`; user decision
-  2026-11-30, was 20 kHz), 5 kHz on the G0 with timed steps (1600), 20 kHz
+  2026-11-30, was 20 kHz), 5 kHz on the G0 with precise-interrupt steps (1600), 20 kHz
   on the H723 (400), from **SysTick**, whose
   interrupt runs fw-core's `MotionCtx` (ksk-2v2n, ksk-dhie step 3): every tick the **fast path**
   (pin schedule, segment evaluation, step bursts, trigger and keepalive
@@ -270,7 +270,7 @@ in the hwtest beans (`beans list -S hwtest`).
   (user decision 2026-12-08; not in board mode). With every motor unused
   the image has no step path: `tick-in-ram` then places only SysTick and
   the segment functions, the image carries `__kiseki_no_motors` for
-  `check-tick-code.sh`, and `step-output "timed"` is refused.
+  `check-tick-code.sh`, and `step-output "precise-interrupt"` is refused.
 * Driver table (`docs/driver-table-proposal.md`, slices 1 and 2):
   `socket-modules "M1=tmc2209,M3=tmc5160,M5=tmc2209@1"` names the
   register-bus modules in the board's sockets (board motor order, address
@@ -440,7 +440,7 @@ cargo build-fw btt-manta-m8p-v2.0 --board                                # Manta
 cargo build-fw sovol-zero-main --board                                   # Sovol Zero main board (STM32H750VB), USB
 cargo build-fw btt-manta-m8p-v2.0 --board --config-node 'bridge "can" interface="can0"'   # also the host's CAN adapter ("CAN bridge")
 cargo build-fw fw/test-configs/zero-toolhead-spi2.kdl                    # a test config (below)
-cargo build-fw fw/test-configs/skr-timed.kdl --print                     # resolve and print, build nothing
+cargo build-fw fw/test-configs/skr-precise-interrupt.kdl --print                     # resolve and print, build nothing
 ```
 
 The tool picks the crate, the target, the chip feature (a board file whose
@@ -472,7 +472,7 @@ the equivalent command (`same as:`).
 ```sh
 scripts/check-fw.sh                       # the normal set: one image per chip family and feature, clippy, the tick-code guard, fw-support tests
 scripts/check-fw.sh full                  # also every variation
-scripts/check-fw.sh skr-timed eddy-usb    # only these test configs
+scripts/check-fw.sh skr-precise-interrupt eddy-usb    # only these test configs
 scripts/check-fw.sh --out /tmp/images     # keep the images
 ```
 
@@ -694,7 +694,7 @@ refused).
 | SKR default | `cargo build --release` | `btt-skr-mini-e3-v3.0 --board` | identical |
 | SKR, probe on EXP1.4/EXP1.5 | `KISEKI_EDDY_PROBE=EXP1.4,EXP1.5 cargo build --release` | `--eddy-probe EXP1.4,EXP1.5` | identical |
 | SKR, probe on EXP1.8/EXP1.6 (100 kHz, internal pull-ups; measured before ksk-i5di, which took the clock and pull-ups out of the image) | three variables | `--eddy-probe EXP1.8,EXP1.6 --eddy-probe-khz 100 --eddy-probe-pullups internal` | identical |
-| SKR timed bench | `KISEKI_STEP_OUTPUT=timed KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream` | `--step-output timed --set step-mirror=PB5,PB8,PB9 --features bench-stream` | identical |
+| SKR timed bench | `KISEKI_STEP_OUTPUT=precise-interrupt KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream` | `--step-output precise-interrupt --set step-mirror=PB5,PB8,PB9 --features bench-stream` | identical |
 | EBB36 CAN | `KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small` | `btt-ebb36-v1.2 --board` | slice 2: identical. Since ksk-npum the plain `DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small` differs; `DEFMT_LOG=off KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=can KISEKI_CAN_BITRATE=1000000 KISEKI_EDDY_PROBE=off KISEKI_NEOPIXEL=off KISEKI_LOG=off cargo build-small` is identical (flash image and ELF, measured 2026-12-05) |
 | EBB36 USB | `... KISEKI_LINK=usb cargo build-small` | `--link usb` | identical |
 | EBB36 CAN, probe on I2C.3/I2C.4 | `... KISEKI_EDDY_PROBE=I2C.3,I2C.4 cargo build-small` | `--eddy-probe I2C.3,I2C.4` | identical |
@@ -835,7 +835,7 @@ EBB36 then logging):
 | EBB36 CAN | 107 312 | 88 668 | 104 848 | 122 880 | 72.2 % / 85.3 % |
 | EBB36 USB | 105 188 | 85 880 | 102 692 | 122 880 | 69.9 % / 83.6 % |
 | EBB36 CAN, probe bus I2C.3/I2C.4 | 122 940 (does not link) | 104 192 | 121 700 | 122 880 | 84.8 % / 99.0 % |
-| EBB36 CAN, timed step output | 106 884 | 93 652 | not measured | 122 880 | 76.2 % |
+| EBB36 CAN, precise-interrupt step output | 106 884 | 93 652 | not measured | 122 880 | 76.2 % |
 | SKR Mini E3 V3.0 (default) | 160 388 | 138 480 | 158 784 | 516 096 | 26.8 % / 30.8 % |
 | Octopus H723 | 141 124 | not measured | 137 504 | 393 216 | 35.0 % (on); 137 520 (34.97 %) for `--board` and 136 952 (34.8 %) for the Trident main image after the ksk-b7tb fix round; after ksk-exc3 (socket lines timed by DMA, 2026-12-06): 139 812 (35.6 %) for `--board`, 140 988 (35.9 %) for the Manta M8P V2.0 `--board`, 140 672 (35.8 %) for the Trident main image (review fix round) |
 
@@ -1608,7 +1608,7 @@ The scheme of `docs/firmware-contexts-proposal.md` section 2, step 1
 | 3 | 0xC0 | 0x30 | free (a future interrupt executor for link work) |
 | thread | | | Embassy thread executor (link, supervisor, ADC, buses, probe) |
 
-With timed step output (G0 only, "Timed step output" below): 0 TIM2 (step
+With precise-interrupt step output (G0 only, "Precise-interrupt step output" below): 0 TIM2 (step
 events), 1 SysTick, 2 every other line (`irq_prio::Scheme::timed`).
 
 How (`src/chip/<family>.rs`, called from `main` straight after
@@ -1700,7 +1700,7 @@ preempted by SysTick:
   site that handler interrupted, or `unmarked`, as before. Lateness from a
   HAL handler's body outside its critical sections is gone.
 
-## Timed step output (`step-output "timed"`, G0 only) -- EXPERIMENTAL
+## Precise-interrupt step output (`step-output "precise-interrupt"`, G0 only) -- EXPERIMENTAL
 
 **Experimental option; the default is `burst`.** Bench-tested on the SKR
 only, with no motor driven (hwtest 172,
@@ -1728,17 +1728,17 @@ only, with no motor driven (hwtest 172,
 
 Bean ksk-3kkc, `docs/step-timing-proposal.md` section 3(a) (mechanism:
 per-motor step intervals, user decision 2026-11-29), `docs/motion.md`
-"Timed step output". The default build is still the
+"Precise-interrupt step output". The default build is still the
 burst output; with the option off the motion tick's step path is
 unchanged (the segment staging and bounded catch-up of ksk-afus apply to
 both).
 
 ```sh
-cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'firmware { step-output "timed"; }'            # SKR, normal image
-cargo build-fw btt-ebb36-v1.2 --board --config-node 'firmware { step-output "timed"; }'   # 76 % of flash (logging off), see Size below
+cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'firmware { step-output "precise-interrupt"; }'            # SKR, normal image
+cargo build-fw btt-ebb36-v1.2 --board --config-node 'firmware { step-output "precise-interrupt"; }'   # 76 % of flash (logging off), see Size below
 ```
 
-`step-output "burst|timed"` (default `burst`). `timed` is refused for
+`step-output "burst|precise-interrupt"` (default `burst`). `precise-interrupt` is refused for
 the H723 (its timed output is DMA playback, round D) and for a board whose
 STEP pins are on more than one port.
 
@@ -1837,7 +1837,7 @@ as without mirrors; an image without mirrors builds to the same code
 (checked by comparing the SKR and Sovol Zero flash images). The test
 config `fw/test-configs/skr-mirror.kdl` (normal set) runs the tick-code
 guard on a G0 burst image with STEP and DIR mirrors;
-`fw/test-configs/full/skr-timed-mirror.kdl` builds the timed DIR mirror
+`fw/test-configs/full/skr-precise-interrupt-mirror.kdl` builds the timed DIR mirror
 words. The mirrors are not in the safe levels: after a panic, fault or
 lock-out the real STEP pins are forced inactive but a STEP mirror keeps
 its last level, so a capture across a fault can show a high mirror with
@@ -1856,7 +1856,7 @@ stay off in bench images, so no motor moves (VM may stay off).
 
 ```sh
 # (1) timed bench image with mirrors, (2) burst bench image with the same mirrors
-cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'firmware { step-output "timed"; }' --set step-mirror=PB5,PB8,PB9 --features bench-stream
+cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'firmware { step-output "precise-interrupt"; }' --set step-mirror=PB5,PB8,PB9 --features bench-stream
 cargo build-fw btt-skr-mini-e3-v3.0 --board --set step-mirror=PB5,PB8,PB9 --features bench-stream
 ```
 
@@ -1899,7 +1899,7 @@ the sensor. The firmware drives nothing else on those pins.
 `--set burst-limit=N` (1..=25) advertises N steps per motor per tick
 instead of the build's own (25 on the G0), with a build
 warning; refused without `--features bench-stream` and with
-`step-output "timed"`. The image's build hash includes N
+`step-output "precise-interrupt"`. The image's build hash includes N
 (`kiseki_board::build_options::burst_limit_hash`), so a printer config's bring-up refuses it
 (board hash mismatch) and never plans to the hand-set limit. With N = 25,
 `kiseki-device bench stream --profile s` sweeps steady stepping on 1, 2, 3 and

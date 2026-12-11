@@ -85,7 +85,7 @@ mod spi_bus;
 #[cfg(spi_open)]
 mod spi_open;
 mod status;
-#[cfg(step_timed)]
+#[cfg(step_precise_interrupt)]
 mod step_events;
 #[cfg(link_usb)]
 mod usb_link;

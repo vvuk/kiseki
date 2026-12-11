@@ -192,7 +192,7 @@ fn cruise_spread(times: &[u32], cruise: (usize, usize)) -> (f64, f64) {
     (worst, ideal)
 }
 
-const TIMED: SimStepOutput = SimStepOutput::Timed(SimTimedSpec::G0);
+const TIMED: SimStepOutput = SimStepOutput::PreciseInterrupt(SimTimedSpec::G0);
 
 /// The timed invariants of a finished scenario.
 fn check_timed(t: &Outcome, late: u32) -> f64 {
@@ -352,7 +352,7 @@ fn timed_steps_of_cubic_segments_are_bit_exact() {
 /// window shifted by the lateness, within the bound, nothing lost.
 #[test]
 fn timed_steps_with_a_late_handler() {
-    let t = scenario(SimStepOutput::Timed(SimTimedSpec {
+    let t = scenario(SimStepOutput::PreciseInterrupt(SimTimedSpec {
         handler_late: Some(200),
     }));
     let _ = check_timed(&t, 200);
@@ -373,7 +373,7 @@ fn halt_lets_pending_timed_steps_play_out() {
             start: Some([150.0, 150.0, 10.0]),
             record_steps: true,
             motion_tick_ticks: Some(MT),
-            step_output: SimStepOutput::Timed(SimTimedSpec::G0),
+            step_output: SimStepOutput::PreciseInterrupt(SimTimedSpec::G0),
             ..SimOptions::default()
         },
     )
@@ -437,7 +437,7 @@ fn lock_out_drops_pending_timed_steps() {
             start: Some([150.0, 150.0, 10.0]),
             record_steps: true,
             motion_tick_ticks: Some(MT),
-            step_output: SimStepOutput::Timed(SimTimedSpec {
+            step_output: SimStepOutput::PreciseInterrupt(SimTimedSpec {
                 handler_late: Some(100),
             }),
             ..SimOptions::default()

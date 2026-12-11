@@ -633,9 +633,9 @@ sensor signal to a mainboard input so the stop is local.
 2. Keepalive interval and timeout: PROPOSED 10 ms / 50 ms (see "As
    implemented"); to be confirmed with hardware measurements.
 
-## Timed step output (ksk-3kkc, simulator only)
+## Precise-interrupt step output (ksk-3kkc, simulator only)
 
-With timed steps (`docs/motion.md` "Timed step output") a triggered
+With precise-interrupt steps (`docs/motion.md` "Precise-interrupt step output") a triggered
 stop lets the frames already placed play out (DECIDED 2026-11-29, as every
 ordinary stop): the motor travels up to two motion ticks past the trigger
 sample compared with the burst output (about 10 um at 50 mm/s homing at

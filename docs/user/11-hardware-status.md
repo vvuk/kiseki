@@ -30,7 +30,7 @@ in [`docs/hardware-test-queue.md`](../hardware-test-queue.md).
 |---|---|
 | boot, USB, identify, clock synchronisation | Run on the SKR and the Eddy USB. |
 | motion tick timing at 10 kHz | Measured on the SKR with a bench image, drivers off. The step limit of 12 per tick comes from these measurements. |
-| timed step output (experimental) | Measured on the SKR with drivers off. It has never driven a motor. |
+| precise-interrupt step output (experimental) | Measured on the SKR with drivers off. It has never driven a motor. |
 | hardware watchdog | Armed and fed on the SKR during the heating runs. A hung SKR image has never been observed to reset; a hung RP2040 test image has. |
 | fault reactions: host loss, overrun guard, heater deadlines, panic handling | **Not observed on a board.** |
 | CAN | **Never run.** |

@@ -129,7 +129,7 @@ fn same_as_drops_comments_inside_a_node() {
         "comments",
         "t.kdl",
         "test-build board=\"btt-skr-mini-e3-v3.0\"\n\
-         firmware {\n    // timed steps for the bench\n    step-output \"timed\" /* inline */\n    \
+         firmware {\n    // timed steps for the bench\n    step-output \"precise-interrupt\" /* inline */\n    \
          /-status-pin \"PA1\"\n}\n\
          neopixel \"led\" output=\"main:Neopixel1\" { count 1; }\n",
     );
@@ -139,12 +139,15 @@ fn same_as_drops_comments_inside_a_node() {
         !s.contains("//") && !s.contains("/*") && !s.contains("PA1"),
         "{s}"
     );
-    assert!(s.contains("firmware { step-output \"timed\" }"), "{s}");
+    assert!(
+        s.contains("firmware { step-output \"precise-interrupt\" }"),
+        "{s}"
+    );
     let q = same_as(&p);
     assert_eq!(p.options_text, q.options_text);
     assert_eq!(p.build_hash, q.build_hash);
     assert!(
-        p.options_text.contains("step-output \"timed\""),
+        p.options_text.contains("step-output \"precise-interrupt\""),
         "{}",
         p.options_text
     );
@@ -155,7 +158,7 @@ fn features_and_bench_options_carry_over() {
     let f = write(
         "bench",
         "t.kdl",
-        "test-build board=\"btt-skr-mini-e3-v3.0\" {\n    features \"bench-stream\"\n    set \"step-mirror\" \"PB5,PB8,PB9\"\n}\nfirmware { step-output \"timed\"; }\n",
+        "test-build board=\"btt-skr-mini-e3-v3.0\" {\n    features \"bench-stream\"\n    set \"step-mirror\" \"PB5,PB8,PB9\"\n}\nfirmware { step-output \"precise-interrupt\"; }\n",
     );
     let p = plan_file(&f, "").unwrap();
     assert_eq!(p.test.as_ref().unwrap().checks(), "none");
@@ -170,7 +173,7 @@ fn features_and_bench_options_carry_over() {
     assert!(p.options_text.contains("step-mirror \"PB5,PB8,PB9\""));
     // a bench option changes the hash
     let plain = plan_line(
-        "btt-skr-mini-e3-v3.0 --board --config-node 'firmware { step-output \"timed\"; }' --features bench-stream",
+        "btt-skr-mini-e3-v3.0 --board --config-node 'firmware { step-output \"precise-interrupt\"; }' --features bench-stream",
     )
     .unwrap();
     assert_ne!(plain.build_hash, p.build_hash);
@@ -284,7 +287,7 @@ fn node_errors_name_the_test_config_line() {
     let f = write(
         "nodes",
         "t.kdl",
-        "test-build board=\"btt-skr-mini-e3-v3.0\"\n\nfirmware { step-output \"timed\"; }\nfirmware { watchdog #false; }\n",
+        "test-build board=\"btt-skr-mini-e3-v3.0\"\n\nfirmware { step-output \"precise-interrupt\"; }\nfirmware { watchdog #false; }\n",
     );
     let e = plan_file(&f, "").unwrap_err();
     assert!(e.contains("t.kdl:4:1: duplicate `firmware`"), "{e}");

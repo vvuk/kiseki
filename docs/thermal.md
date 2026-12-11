@@ -72,7 +72,7 @@ same code):
   burst image at 10 kHz (a motion tick is 100 µs), 200 µs and 400 µs on
   the H723 at 20 kHz (in a 5 kHz timed G0 image a motion tick is 200 µs:
   800 µs and 1.6 ms; all bounds below are
-  hundreds of ms or more, so none is affected; `docs/motion.md` "Timed step output"); the tables keep
+  hundreds of ms or more, so none is affected; `docs/motion.md` "Precise-interrupt step output"); the tables keep
   their numbers, which are hundreds of milliseconds or more. A fault a
   housekeeping item raises turns the heaters off in that tick and is
   reported on the next one.
@@ -897,7 +897,7 @@ frame runs at most about 10 % longer, measured on the bench by #183.
 Other DMA users on the G0: the eddy probe's I2C on DMA1 channels 1 and 2
 (lower priority; the LED channel is "very high" so a late transfer
 cannot stretch a bit). ADC, TMC UARTs (software UART on the tick),
-fan PWM timers (TIM3, TIM15 on the SKR) and the timed step option
+fan PWM timers (TIM3, TIM15 on the SKR) and the precise-interrupt step option
 (TIM2 compare interrupt) use no DMA; a fan on hardware PWM and the
 chain on the same timer is a build error.
 

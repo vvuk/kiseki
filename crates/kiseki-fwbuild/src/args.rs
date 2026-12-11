@@ -158,7 +158,7 @@ board mode: a board with no printer config (an in-memory config with one device
                 and replace the one of the same name; other nodes are top-level (same type
                 and name replaces, `remove "<type>" "<name>"` takes one out). Examples:
                   --config-node 'link "usb" id="eddy"'
-                  --config-node 'firmware { step-output "timed"; watchdog #false }'
+                  --config-node 'firmware { step-output "precise-interrupt"; watchdog #false }'
                   --config-node 'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"'
                   --config-node 'eddy-probe "p" bus="b" {}'
                   --config-node 'spi-bus "s" from="main:SPI2"'

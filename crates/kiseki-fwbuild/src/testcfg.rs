@@ -485,7 +485,7 @@ mod tests {
 
     #[test]
     fn a_full_header() {
-        let t = p("// c\ntest-build board=\"btt-ebb36-v1.2\" {\n    clippy\n    tick-code\n    features \"bench-stream\"\n    set \"step-mirror\" \"PB5\"\n    set \"burst-limit\" 4\n}\nfirmware {\n    step-output \"timed\"\n}\n")
+        let t = p("// c\ntest-build board=\"btt-ebb36-v1.2\" {\n    clippy\n    tick-code\n    features \"bench-stream\"\n    set \"step-mirror\" \"PB5\"\n    set \"burst-limit\" 4\n}\nfirmware {\n    step-output \"precise-interrupt\"\n}\n")
             .unwrap()
             .unwrap();
         assert_eq!(t.source, Source::Board("btt-ebb36-v1.2".into()));
@@ -498,11 +498,14 @@ mod tests {
                 (OptionKey::BurstLimit, "4".into())
             ]
         );
-        assert_eq!(t.nodes, ["firmware { step-output \"timed\" }"]);
+        assert_eq!(t.nodes, ["firmware { step-output \"precise-interrupt\" }"]);
         // the header is blanked, the lines kept
         assert!(!t.body.contains("test-build"));
         assert_eq!(t.body.lines().count(), 11);
-        assert_eq!(t.body.lines().nth(9), Some("    step-output \"timed\""));
+        assert_eq!(
+            t.body.lines().nth(9),
+            Some("    step-output \"precise-interrupt\"")
+        );
     }
 
     #[test]
@@ -614,10 +617,10 @@ mod tests {
 
     #[test]
     fn same_as_quotes_the_nodes() {
-        let t = p("test-build board=\"btt-skr-mini-e3-v3.0\" { features \"bench-stream\"; set \"step-mirror\" \"PB5,PB8\"; }\ni2c-bus \"probe\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"\nfirmware { step-output \"timed\"; watchdog #false; }\n").unwrap().unwrap();
+        let t = p("test-build board=\"btt-skr-mini-e3-v3.0\" { features \"bench-stream\"; set \"step-mirror\" \"PB5,PB8\"; }\ni2c-bus \"probe\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"\nfirmware { step-output \"precise-interrupt\"; watchdog #false; }\n").unwrap().unwrap();
         assert_eq!(
             t.same_as(Path::new("/r")),
-            "cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'i2c-bus \"probe\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"' --config-node 'firmware { step-output \"timed\"; watchdog #false }' --features bench-stream --set step-mirror=PB5,PB8"
+            "cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'i2c-bus \"probe\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"' --config-node 'firmware { step-output \"precise-interrupt\"; watchdog #false }' --features bench-stream --set step-mirror=PB5,PB8"
         );
         assert_eq!(shell_word("it's"), r"'it'\''s'");
     }

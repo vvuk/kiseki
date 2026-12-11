@@ -165,9 +165,7 @@ history at revision `d90c92ab`.
   20 kHz, hwtest 73); H723 20 kHz. The advertised step limit comes from the
   cost model fitted to hwtest 73: SKR 12 steps per tick (user, 2026-11-30
   and 2026-12-01).
-- Precisely timed steps: per-motor step intervals played by a TIM2 compare
-  interrupt, at a 5 kHz tick. EXPERIMENTAL build option on the G0; burst is
-  the default (user, 2026-11-29/30).
+- Precisely timed steps: `step-output` is `burst` (the default), `precise-interrupt` (per-motor step intervals played by a TIM2 compare interrupt at a 5 kHz tick; EXPERIMENTAL, G0 only) or `precise-dma` (timer-paced DMA playback with a hardware dead-man gate, STM32H7, `docs/h7-dma-step-output-proposal.md`; the H7 default once its bench hardware tests pass) (user, 2026-11-29/30, 2026-12-11).
 - On an ordinary stop the steps already placed play out, so the reported
   position never leads the motor; steps are dropped only where the firmware
   no longer trusts itself (user, 2026-11-29).
@@ -577,7 +575,7 @@ fw-core stays `forbid`), and is listed here.
 | `fw/kiseki-fw-stm32/src/chip/h7.rs` | `store_katapult_request`: one `STRD` (inline asm) of the Katapult request to its slot | the AXI SRAM's ECC word is 64 bits and a narrower write is lost across the reset (ST AN5342 Rev 9 p. 4, RM0468 Rev 3 p. 140, ksk-rjfh); no safe API makes a single 64-bit store on the M7 (no `AtomicU64`) |
 | `fw/kiseki-fw-stm32/src/chip/h7.rs` | `store_katapult_request_dtcm` (H750 only): the Katapult request also at the DTCM's end, `0x2001_FFF8`, plus a dummy word store, by inline asm to fixed addresses | the installed Katapult may read its slot there (the stock RAM layout); the image links nothing in the DTCM, so no Rust object exists at those addresses to write through (RM0433 Rev 9 §2.4, pp. 136-137) |
 | `fw/kiseki-fw-stm32/src/can_link/bxcan.rs` | `FovrLatch::on_interrupt`: the `unsafe fn` of embassy's interrupt `Handler` trait (two register accesses and an atomic add inside) | the bxCAN's FIFO overrun flag has to be read in the receive interrupt before embassy's handler clears it; a handler bound with `bind_interrupts!` implements that trait |
-| `fw/kiseki-fw-stm32/src/step_events.rs` | `NVIC::unmask(TIM2)`; the TIM2 handler's `UnsafeCell` state (`Owned`) | no safe unmask; an `IrqCell` claim would cost every handler entry (timed step output only) |
+| `fw/kiseki-fw-stm32/src/step_events.rs` | `NVIC::unmask(TIM2)`; the TIM2 handler's `UnsafeCell` state (`Owned`) | no safe unmask; an `IrqCell` claim would cost every handler entry (precise-interrupt step output only) |
 | `fw/kiseki-fw-stm32/src/can_bridge.rs` | `ccu_ccfg`: FDCAN_CCU_CCFG built from its address (0x4000_A804, RM0468 Rev 3 pp. 137, 2628; the same address on the H750, RM0433 Rev 9 pp. 135, 2581); `NVIC::unmask(FDCAN1_IT0)` | `stm32-metapac` 21 has no block for the clock calibration unit, whose bypass the CAN bridge writes once at boot (its supporting value `fdcan_bridge::ccfg_bypass` is host-tested; the register access itself is in the firmware crate, which neither the host tests nor Miri run); no safe unmask (H723 and H750 CAN bridge only) |
 | `fw/kiseki-fw-support/src/spsc.rs` | slot write and read of the SPSC ring, `Sync` impl (Miri-tested) | shared ring storage needs interior mutability |
 | `fw/kiseki-fw-support/src/irq_cell.rs` | `IrqCell`: value write, the `&mut` in `with`, `Sync` only with `single-core` on bare metal (Miri-tested) | the motion interrupt owns `MotionCtx` without a lock; a dual-core user needs an atomic claim instead |
@@ -594,7 +592,7 @@ fw-core stays `forbid`), and is listed here.
   Holding some motors (Z) while releasing others on host loss (blt-vpu7).
 - A driver-only reset (VM dip with the MCU up) is found only by host GSTAT
   reads (blt-svab).
-- Timed step output: about 10 % of step intervals deviate by more than 1 µs
+- Precise-interrupt step output: about 10 % of step intervals deviate by more than 1 µs
   on hardware (hwtest 173), attributed but not proven to interrupt-masked
   sections. Whether a lag beyond the catch-up cap should raise `Late`.
 - `tick-in-ram` on the H723.

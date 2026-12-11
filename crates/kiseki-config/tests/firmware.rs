@@ -54,7 +54,7 @@ fn firmware_node_keys() {
     firmware {
         watchdog #false
         tick-in-ram #true
-        step-output "timed"
+        step-output "precise-interrupt"
         status-pin "PB9"
         spare-pins "IO.1" "EXP1.3"
         unused-motors "MOTOR7"
@@ -67,7 +67,7 @@ fn firmware_node_keys() {
     let f = &d.firmware;
     assert!(!f.watchdog.as_ref().unwrap().value);
     assert!(f.tick_in_ram.as_ref().unwrap().value);
-    assert_eq!(f.step_output.as_ref().unwrap().value, "timed");
+    assert_eq!(f.step_output.as_ref().unwrap().value, "precise-interrupt");
     assert_eq!(f.status_pin.as_ref().unwrap().value, "PB9");
     assert_eq!(f.spare_pins.as_ref().unwrap().value, ["IO.1", "EXP1.3"]);
     assert_eq!(f.unused_motors.as_ref().unwrap().value, ["MOTOR7"]);
@@ -107,7 +107,7 @@ fn firmware_node_errors_have_hints() {
         "word",
         "    link \"usb\" id=\"a\"\n    firmware {\n        step-output \"fast\"\n    }",
     );
-    assert!(e.contains("expected burst or timed"), "{e}");
+    assert!(e.contains("expected burst or precise-interrupt"), "{e}");
     let e = view_err(
         "word2",
         "    link \"usb\" id=\"a\"\n    firmware {\n        hardware-pwm \"board\"\n    }",
@@ -860,22 +860,24 @@ fn a_ninth_motor_no_stepper_uses_is_refused() {
     assert!(kiseki_config::firmware_options::derive(&v, 0).is_ok());
 }
 
-/// `step-output "timed"` on a device whose image drives no motor is
+/// `step-output "precise-interrupt"` on a device whose image drives no motor is
 /// refused (the firmware has no step path to time).
 #[test]
 fn timed_step_output_without_a_driven_motor_is_refused() {
     let v = view(
-        "timed-none",
-        "    link \"usb\" id=\"a\"\n    firmware { step-output \"timed\"; }",
+        "precise-interrupt-none",
+        "    link \"usb\" id=\"a\"\n    firmware { step-output \"precise-interrupt\"; }",
     )
     .unwrap();
     let e = kiseki_config::firmware_options::derive(&v, 0).unwrap_err();
     assert!(
-        e.contains("`step-output \"timed\"`") && e.contains("drives no motor"),
+        e.contains("`step-output \"precise-interrupt\"`") && e.contains("drives no motor"),
         "{e}"
     );
-    let text = "format-version 1\ndevice \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\" id=\"a\"\n    firmware { step-output \"timed\"; }\n}\nstepper \"e\" motor=\"main:E\" { }\n";
-    let v = PrinterConfig::load_firmware(write("timed-one", &[("p.kdl", text)]), &opts()).unwrap();
+    let text = "format-version 1\ndevice \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\" id=\"a\"\n    firmware { step-output \"precise-interrupt\"; }\n}\nstepper \"e\" motor=\"main:E\" { }\n";
+    let v =
+        PrinterConfig::load_firmware(write("precise-interrupt-one", &[("p.kdl", text)]), &opts())
+            .unwrap();
     assert!(kiseki_config::firmware_options::derive(&v, 0).is_ok());
 }
 

@@ -359,7 +359,7 @@ poll) first emits what is buffered, so samples keep their order.
   16 000 steps/s = 1.6 steps per tick: a clump of 1 or 2 steps every
   100 us (at 20 kHz: 0 or 1 every 50 us); the position at each tick end is exact, the position between
   tick ends is behind by up to one tick of travel, 20 um at 200 mm/s (was
-  10 um). The precisely timed output (`step-output "timed"`) is what
+  10 um). The precisely timed output (`step-output "precise-interrupt"`) is what
   spreads steps.
 * Limit: `MAX_STEPS_PER_TICK` = 25 is the cap of every build (and of a
   bench image's `burst-limit`). A build's own limit is
@@ -377,7 +377,7 @@ poll) first emits what is buffered, so samples keep their order.
   the simulator-only boards keep `SIM_MAX_STEPS_PER_TICK` = 25) unless a
   test sets one; the host planner stays 0.05 below the device's value.
   The timed build's limit is separate (`step_interval::g0_timed`, 2 on
-  the SKR at 5 kHz, DECIDED); the simulator's timed output does not
+  the SKR at 5 kHz, DECIDED); the simulator's precise-interrupt output does not
   model it yet (bean ksk-sj09). A total per-tick step budget over the
   motors (bean ksk-ga4u) is kept for future consideration, not built
   (user, 2026-11-30).
@@ -655,7 +655,7 @@ poll) first emits what is buffered, so samples keep their order.
 What would go further: (d) doubles any generator; (b) or (c) give even
 spacing and leave the CPU free; (e) shortens the clumps. Each is a bean.
 
-## Timed step output (G0, interval mechanism, behind `step-output "timed"`; EXPERIMENTAL)
+## Precise-interrupt step output (G0, interval mechanism, behind `step-output "precise-interrupt"`; EXPERIMENTAL)
 
 **Experimental; the default is burst.** Bench-tested on the SKR without
 driven motors (hwtest 172, 2026-11-30, at the

@@ -2955,13 +2955,13 @@ pub fn render(r: &Resources) -> String {
     s
 }
 
-/// Timed step output (`step-output "timed"`): the board's DIR ports
+/// Timed step output (`step-output "precise-interrupt"`): the board's DIR ports
 /// (A = 0, ascending) and per motor (STEP set word on the one STEP port,
 /// DIR port index into that list, DIR word forward, DIR word backward),
 /// all BSRR words; an unused motor is all zero. Rendered as
 /// `board::DIR_PORTS` and `board::TIMED_BITS`. `Err` when the STEP pins
 /// are not all on one port (the G0 player writes one STEP port).
-pub fn timed_bits(r: &Resources) -> Result<String, String> {
+pub fn precise_interrupt_bits(r: &Resources) -> Result<String, String> {
     let ports = step_ports(r);
     if ports.len() > 1 {
         return Err(format!(
@@ -4514,11 +4514,11 @@ mod tests {
     }
 
     #[test]
-    fn timed_bits_and_mirror_on_the_skr() {
+    fn precise_interrupt_bits_and_mirror_on_the_skr() {
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
         let mut r = resources(&d, &[], None).unwrap();
-        let t = timed_bits(&r).unwrap();
+        let t = precise_interrupt_bits(&r).unwrap();
         // DIR on PB (12, 2, 4) and PC (5); STEP all on PB.
         assert!(t.contains("pub const DIR_PORTS: [u8; 2] = [1, 2];"), "{t}");
         // X: STEP PB13, DIR PB12 (port index 0).

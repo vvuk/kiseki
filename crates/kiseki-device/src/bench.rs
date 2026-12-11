@@ -1036,7 +1036,7 @@ pub fn report(
         .map(|(n, h)| format!("{n} {h}"))
         .collect();
     let _ = writeln!(s, "  lock holds max: {}", holds.join(", "));
-    if sm.iter().any(|t| t.timed) {
+    if sm.iter().any(|t| t.precise_interrupt) {
         let sum = |f: &dyn Fn(&TickTiming) -> u32| sm.iter().map(|t| u64::from(f(t))).sum::<u64>();
         let mut hist = [0u64; STEP_LATE_BINS];
         for t in sm {

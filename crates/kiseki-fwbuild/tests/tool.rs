@@ -171,7 +171,7 @@ fn removed_flags_name_their_config_node() {
     ok("btt-skr-mini-e3-v3.0", "heat-without-watchdog #true");
     ok(
         "btt-skr-mini-e3-v3.0",
-        r#"firmware { watchdog #false; tick-in-ram #true; step-output "timed"; hardware-pwm #false }"#,
+        r#"firmware { watchdog #false; tick-in-ram #true; step-output "precise-interrupt"; hardware-pwm #false }"#,
     );
 }
 
@@ -278,7 +278,7 @@ fn options_become_the_file_and_features_are_added() {
         &[
             r#"i2c-bus "b" scl="main:EXP1.8" sda="main:EXP1.6" { speed-khz 100 }"#,
             r#"eddy-probe "p" bus="b" {}"#,
-            r#"firmware { step-output "timed" }"#,
+            r#"firmware { step-output "precise-interrupt" }"#,
         ],
         &[
             "--set",
@@ -292,7 +292,7 @@ fn options_become_the_file_and_features_are_added() {
     assert_eq!(
         p.options_text,
         "board \"btt-skr-mini-e3-v3.0\"\nlink \"usb\"\ni2c-bus \"@PA9,@PA10\"\n\
-         step-output \"timed\"\n\
+         step-output \"precise-interrupt\"\n\
          neopixel \"off\"\nlog \"on\"\nstep-mirror \"PB5,PB8,PB9\"\n"
     );
     assert!(
@@ -317,7 +317,7 @@ fn options_become_the_file_and_features_are_added() {
     assert!(d.contains("step-mirror \"PB5,PB8,PB9\""));
     assert!(d.contains("config:   made by board mode"), "{d}");
     assert!(
-        d.contains(r#"firmware { step-output "timed" } // --config-node #3:1"#),
+        d.contains(r#"firmware { step-output "precise-interrupt" } // --config-node #3:1"#),
         "{d}"
     );
     assert!(d.contains("// --config-node #1\n    i2c-bus \"b\""), "{d}");
@@ -460,12 +460,18 @@ fn environment_rules() {
     assert!(plan::check_env([v("PATH", "/bin"), v("CARGO_HOME", "/c")]).is_ok());
     // empty counts as unset, like the build scripts
     assert!(plan::check_env([v("KISEKI_LINK", "")]).is_ok());
-    let e =
-        plan::check_env([v("KISEKI_LINK", "usb"), v("KISEKI_STEP_OUTPUT", "timed")]).unwrap_err();
+    let e = plan::check_env([
+        v("KISEKI_LINK", "usb"),
+        v("KISEKI_STEP_OUTPUT", "precise-interrupt"),
+    ])
+    .unwrap_err();
     assert!(e.contains("KISEKI_LINK, KISEKI_STEP_OUTPUT are set"), "{e}");
     // each option variable is refused with its config spelling
     assert!(e.contains("KISEKI_STEP_OUTPUT is no longer read"), "{e}");
-    assert!(e.contains(r#"firmware { step-output "timed" }"#), "{e}");
+    assert!(
+        e.contains(r#"firmware { step-output "precise-interrupt" }"#),
+        "{e}"
+    );
     let e = plan::check_env([v("KISEKI_BUILD_OPTIONS", "/x")]).unwrap_err();
     assert!(e.contains("KISEKI_BUILD_OPTIONS is set"), "{e}");
     // a removed option's variable too
@@ -760,7 +766,7 @@ fn config_node_diagnostics_and_files() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("bench.kdl"),
-        "// bench image\nfirmware {\n    step-output \"timed\"\n}\nlink \"usb\" id=\"bench\"\n",
+        "// bench image\nfirmware {\n    step-output \"precise-interrupt\"\n}\nlink \"usb\" id=\"bench\"\n",
     )
     .unwrap();
     let w = Where {
@@ -780,7 +786,7 @@ fn config_node_diagnostics_and_files() {
         &w,
     )
     .unwrap();
-    assert!(p.options_text.contains("step-output \"timed\""));
+    assert!(p.options_text.contains("step-output \"precise-interrupt\""));
     assert!(p.options_text.contains("device-id \"bench\""));
     assert!(p.describe().contains("// bench.kdl:5"), "{}", p.describe());
     let e = plan::plan(

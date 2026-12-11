@@ -183,9 +183,9 @@ pub fn after_init(
         acr.icen(),
         acr.icrst()
     );
-    #[cfg(step_timed)]
+    #[cfg(step_precise_interrupt)]
     defmt::warn!(
-        "timed step output (step-output \"timed\") is EXPERIMENTAL: limit {} steps per motor per motion tick, some steps late by a few us (Embassy critical sections); default builds use burst",
+        "timed step output (step-output \"precise-interrupt\") is EXPERIMENTAL: limit {} steps per motor per motion tick, some steps late by a few us (Embassy critical sections); default builds use burst",
         crate::step_events::LIMITS.steps_per_tick
     );
     [Ok(()), Ok(())]
@@ -414,13 +414,15 @@ const _: () = {
 /// burst step output SysTick 0, every line 2; timed step output TIM2 (the
 /// step event interrupt, NVIC position 15, RM0444 Rev 6 table 61, p. 313)
 /// 0, SysTick 1, every other line 2.
-#[cfg(not(step_timed))]
+#[cfg(not(step_precise_interrupt))]
 pub const PRIO_SCHEME: kiseki_fw_support::irq_prio::Scheme =
     kiseki_fw_support::irq_prio::Scheme::BURST;
 /// See the burst build's.
-#[cfg(step_timed)]
+#[cfg(step_precise_interrupt)]
 pub const PRIO_SCHEME: kiseki_fw_support::irq_prio::Scheme =
-    kiseki_fw_support::irq_prio::Scheme::timed(embassy_stm32::interrupt::Interrupt::TIM2 as u16);
+    kiseki_fw_support::irq_prio::Scheme::precise_interrupt(
+        embassy_stm32::interrupt::Interrupt::TIM2 as u16,
+    );
 
 /// Every NVIC line to its level, SysTick to the motion level
 /// ([`PRIO_SCHEME`], `kiseki_fw_support::irq_prio`). Before SysTick is started and before

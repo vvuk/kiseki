@@ -395,11 +395,11 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
     // Timed step output times the steps of driven motors: with none, the
     // image has no step path to time.
     if let Some(s) = &fw.step_output
-        && s.value == "timed"
+        && s.value == "precise-interrupt"
         && all_unused
     {
         return Err(format!(
-            "device `{}`: `step-output \"timed\"` ({}) on a device whose image drives no motor \
+            "device `{}`: `step-output \"precise-interrupt\"` ({}) on a device whose image drives no motor \
              (no stepper uses one): remove it",
             d.name,
             at(&s.origin)

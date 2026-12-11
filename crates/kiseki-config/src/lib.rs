@@ -518,7 +518,7 @@ pub struct FirmwareConfig {
     pub watchdog: Option<Setting<bool>>,
     /// `tick-in-ram #true|#false`: the motion tick code in RAM.
     pub tick_in_ram: Option<Setting<bool>>,
-    /// `step-output "burst"|"timed"` (timed is EXPERIMENTAL, STM32G0 only).
+    /// `step-output "burst"|"precise-interrupt"` (precise-interrupt is EXPERIMENTAL, STM32G0 only).
     pub step_output: Option<Setting<String>>,
     /// `status-pin "<pin>"`: the status LED pin.
     pub status_pin: Option<Setting<String>>,

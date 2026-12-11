@@ -328,7 +328,7 @@ fn config_spellings_name_the_node_or_the_bench_setting() {
     }
     assert_eq!(
         OptionKey::StepOutput.config_spelling(),
-        r#"--config-node 'firmware { step-output "timed" }'"#
+        r#"--config-node 'firmware { step-output "precise-interrupt" }'"#
     );
     assert_eq!(
         OptionKey::HardwarePwm.config_spelling(),
@@ -639,12 +639,12 @@ fn build_hash_is_the_same_in_memory_and_from_a_file() {
         (OptionKey::Link, "usb"),
         (OptionKey::DeviceId, "abc"),
         (OptionKey::I2cBus, "EXP1.4,EXP1.5"),
-        (OptionKey::StepOutput, "timed"),
+        (OptionKey::StepOutput, "precise-interrupt"),
         (OptionKey::Neopixel, "off"),
     ] {
         from_env.set(k, v);
     }
-    let src = "neopixel \"off\"\nstep-output \"timed\"\ni2c-bus \"EXP1.4,EXP1.5\"\ndevice-id \"other\"\nlink \"usb\"\nboard \"x\"\n";
+    let src = "neopixel \"off\"\nstep-output \"precise-interrupt\"\ni2c-bus \"EXP1.4,EXP1.5\"\ndevice-id \"other\"\nlink \"usb\"\nboard \"x\"\n";
     let from_file = parse(src).unwrap();
     assert_eq!(from_env.shaping_text(), from_file.shaping_text());
     assert_eq!(from_env.build_hash(7), from_file.build_hash(7));
@@ -796,7 +796,7 @@ fn shaping_text_equates_context_free_defaults_with_unset() {
     }
     // Non-defaults stay.
     for (k, v) in [
-        (StepOutput, "timed"),
+        (StepOutput, "precise-interrupt"),
         (HardwarePwm, "off"),
         (CanBitrate, "500000"),
         (HeatWithoutWatchdog, "1"),

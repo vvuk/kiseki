@@ -163,10 +163,10 @@
     neopixel "board"
     log "on"
 
-[skr-bench-timed-mirror] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re,bench-stream hash=0x015c094417c45360
+[skr-bench-precise-interrupt-mirror] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re,bench-stream hash=0x015c09444408958d
     board "btt-skr-mini-e3-v3.0"
     link "usb"
-    step-output "timed"
+    step-output "precise-interrupt"
     neopixel "board"
     log "on"
     step-mirror "PB5,PB8,PB9"
@@ -192,17 +192,17 @@
     log "on"
     step-mirror "PD6,PB8/PB9,PB5"
 
-[skr-timed] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c09440291d93c
+[skr-precise-interrupt] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c0944d0d0e2a0
     board "btt-skr-mini-e3-v3.0"
     link "usb"
-    step-output "timed"
+    step-output "precise-interrupt"
     neopixel "board"
     log "on"
 
-[skr-timed-mirror] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c09446063a640
+[skr-precise-interrupt-mirror] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c0944b0fdb0aa
     board "btt-skr-mini-e3-v3.0"
     link "usb"
-    step-output "timed"
+    step-output "precise-interrupt"
     neopixel "board"
     log "on"
     step-mirror "PD6,PB8/PB9,-/PB5"

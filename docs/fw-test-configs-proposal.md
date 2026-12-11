@@ -82,12 +82,12 @@ accelerometer "a" from="main:ADXL345" bus="accel"
 ```
 
 ```kdl
-// fw/test-configs/full/skr-bench-timed-mirror.kdl
+// fw/test-configs/full/skr-bench-precise-interrupt-mirror.kdl
 test-build board="btt-skr-mini-e3-v3.0" {
     features "bench-stream"
     set "step-mirror" "PB5,PB8,PB9"
 }
-firmware { step-output "timed"; }
+firmware { step-output "precise-interrupt"; }
 ```
 
 ```kdl
@@ -290,7 +290,7 @@ image) need.
   second; cold, it is tens of seconds (unmeasured). Alternative: Decision
   5.
 * Messages: every `KISEKI_X=v` in an error or warning names the option as
-  the config spells it (`step-output "timed"`, `firmware { status-pin }`,
+  the config spells it (`step-output "precise-interrupt"`, `firmware { status-pin }`,
   `--set burst-limit`). The "Build it from fw/ with: KISEKI_BOARD=...
   cargo build-h7" hints (target, chip feature, opt level, log) become "build
   it with `cargo build-fw`": those mismatches only happen for a hand-run
@@ -391,10 +391,10 @@ Checks: b = build (every file), c = `clippy`, t = `tick-code`.
 | `cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool` | normal | `trident-tool` | `config="../../configs/printers/trident-manta-ebb36.kdl" device="tool"` | b |
 | `cargo fmt --check`; fw-support tests | normal | fixed steps | | |
 | `cargo build --release` + tick | normal | `skr` | `board="btt-skr-mini-e3-v3.0"` | b t |
-| `STEP_OUTPUT=timed` build + tick; its clippy | normal | `skr-timed` | `FW{step-output "timed"}` | b c t |
+| `STEP_OUTPUT=precise-interrupt` build + tick; its clippy | normal | `skr-precise-interrupt` | `FW{step-output "precise-interrupt"}` | b c t |
 | `I2C_BUS=EXP1.4,EXP1.5` clippy (normal), build (full) | normal | `skr-i2c-exp1-4` | `I2C(EXP1.4,EXP1.5)` | b c (the build moves to normal, Decision 1) |
 | `I2C_BUS=EXP1.8,EXP1.6` build | full | `skr-i2c-exp1-8` | `I2C(EXP1.8,EXP1.6)` | b |
-| timed + `STEP_MIRROR=PB5,PB8,PB9` + `bench-stream` build | full | `skr-bench-timed-mirror` | `features "bench-stream"; set "step-mirror" "PB5,PB8,PB9"`; `FW{step-output "timed"}` | b |
+| timed + `STEP_MIRROR=PB5,PB8,PB9` + `bench-stream` build | full | `skr-bench-precise-interrupt-mirror` | `features "bench-stream"; set "step-mirror" "PB5,PB8,PB9"`; `FW{step-output "precise-interrupt"}` | b |
 | EBB `I2C.3,I2C.4` + `SPI2` + `ADXL345` build-small + tick | normal | `ebb36-i2c-spi-adxl` | `board="btt-ebb36-v1.2"`; `I2C(I2C.3,I2C.4)`, `SPI(SPI2)` named `accel`, `ACC(ADXL345)` | b t |
 | EBB `SPI2` + `ADXL345` clippy-small | normal | `ebb36-adxl345` | `SPI(SPI2)`, `ACC(ADXL345)` | b c (now also built, Decision 1) |
 | LIS2DW fixture build-small + clippy-small | normal | `g0-lis2dw` | `board="boards/stm32g0b1-lis2dw-check.board.kdl"`; `SPI(SPI2)`, `ACC(LIS2DW)` | b c |
@@ -549,7 +549,7 @@ Limits, stated:
 
 * **Images**: `cargo build-fw <board> --board --config-node ... --set ...
   --features ...` as today, or a test config file: `cargo build-fw
-  fw/test-configs/full/skr-bench-timed-mirror.kdl --out <results>/img`.
+  fw/test-configs/full/skr-bench-precise-interrupt-mirror.kdl --out <results>/img`.
   `--print`'s `same as:` line is the one-line form to paste into a bean.
 * **Run under the probe**: `cargo build-fw <input> --run [--probe ...]`
   replaces `cd fw && cargo run --release` / `cargo run-h7`. The SWD
@@ -887,7 +887,7 @@ boards are self-contained, 8 (a) only open beans are rewritten.
   mismatch names the `DEFMT_LOG` value that fits and `cargo build-fw`.
 * Both `build.rs`: `from_process_env()` is the first statement;
   `DEFAULT_BOARD` gone ("the options file has no `board`"); every message
-  that named `KISEKI_X=v` names the option (`step-output "timed"`, `--set
+  that named `KISEKI_X=v` names the option (`step-output "precise-interrupt"`, `--set
   burst-limit=N`); target, chip feature and opt-level mismatches name
   `cargo build-fw`. The same rewording in `kiseki-fw-support` (`chip.rs`,
   `tables.rs`), the firmware's boot log strings and comments.

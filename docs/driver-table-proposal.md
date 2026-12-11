@@ -422,7 +422,7 @@ test config in slice 2.)
   the mask is a wire change; no repo board has more than 8 motors). Both
   loads refuse `firmware { unused-motors }` naming a motor a stepper uses,
   at that line (`unused_motors_in_use`), so the resolver's "unused motor"
-  refusal is not reachable from a config. `step-output "timed"` on a
+  refusal is not reachable from a config. `step-output "precise-interrupt"` on a
   device whose image drives no motor is refused by `derive` (and build.rs).
 - **No driven motor.** A device whose config uses none of its motors (an
   EBB36 for heaters, fans and a probe only) gets every motor unused. On

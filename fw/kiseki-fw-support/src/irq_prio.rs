@@ -15,10 +15,10 @@
 //! | 3 | [`SPARE`]: reserved (a future interrupt executor for link work) |
 //!
 //!
-//! **Timed step output** (`step-output "timed"`, G0 only; bean
+//! **Timed step output** (`step-output "precise-interrupt"`, G0 only; bean
 //! ksk-3kkc, `docs/step-timing-proposal.md` section 3(a), user decision
 //! 2026-11-29): the step event interrupt (TIM2 compare) takes level 0
-//! and the motion tick moves to level 1 ([`Scheme::timed`]):
+//! and the motion tick moves to level 1 ([`Scheme::precise_interrupt`]):
 //!
 //! | level | what (timed) |
 //! |---|---|
@@ -79,7 +79,7 @@ impl Scheme {
     /// Timed step output with its event interrupt on NVIC line `line`:
     /// that line at [`STEP_EVENTS`], SysTick at [`MOTION_TIMED`], every
     /// other line at [`HAL`].
-    pub const fn timed(line: u16) -> Scheme {
+    pub const fn precise_interrupt(line: u16) -> Scheme {
         Scheme {
             systick: MOTION_TIMED,
             event_line: Some((line, STEP_EVENTS)),
@@ -328,7 +328,7 @@ mod tests {
     #[test]
     fn timed_scheme() {
         const { assert!(STEP_EVENTS < MOTION_TIMED && MOTION_TIMED < HAL) };
-        let sch = Scheme::timed(15);
+        let sch = Scheme::precise_interrupt(15);
         let mut raw = [0x80u8; 31];
         raw[15] = encode(STEP_EVENTS, 2);
         let good = Readback::from_raw_for(encode(MOTION_TIMED, 2), raw.into_iter(), 2, sch);
@@ -391,7 +391,7 @@ mod tests {
 
     #[test]
     fn g0_can_image_lines_after_driver_start() {
-        for scheme in [Scheme::BURST, Scheme::timed(15)] {
+        for scheme in [Scheme::BURST, Scheme::precise_interrupt(15)] {
             for (name, line) in G0B1_DRIVER_LINES {
                 assert_eq!(scheme.line_level(line), HAL, "{name}");
                 let b = embassy_stm32_byte(HAL, 2).unwrap_or(0);

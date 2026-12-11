@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Timed step output on the STM32G0 (`step-output "timed"`; bean
+//! Timed step output on the STM32G0 (`step-output "precise-interrupt"`; bean
 //! ksk-3kkc, `docs/step-timing-proposal.md` section 3(a): per-motor step
 //! intervals, user decision 2026-11-29).
 //!
@@ -133,8 +133,8 @@ unsafe fn player() -> &'static mut Player<M> {
 }
 
 /// The handler's statistics level: everything in the bench, the three
-/// cost counters in the lean timed bench, the busy total otherwise.
-const STATS: u8 = if cfg!(feature = "bench-timed-lean") {
+/// cost counters in the lean precise-interrupt bench, the busy total otherwise.
+const STATS: u8 = if cfg!(feature = "bench-precise-interrupt") {
     STATS_LEAN
 } else if cfg!(feature = "bench-stream") {
     STATS_FULL

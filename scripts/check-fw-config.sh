@@ -151,7 +151,7 @@ expect_out 'i2c-bus "LDC-I2C"' cargo build-fw btt-eddy-usb --board --print
 
 # Test config mode (fw/test-configs/): the header's checks and the
 # equivalent command; a test config refuses the flags it names itself.
-expect_out 'test:     clippy tick-code' cargo build-fw fw/test-configs/skr-timed.kdl --print
+expect_out 'test:     clippy tick-code' cargo build-fw fw/test-configs/skr-precise-interrupt.kdl --print
 expect_out "same as:  cargo build-fw btt-ebb36-v1.2 --board --config-node 'i2c-bus" \
     cargo build-fw fw/test-configs/ebb36-i2c-spi-adxl.kdl --print
 expect_out 'same as:  cargo build-fw fw/test-configs/../../configs/printers/trident-manta-ebb36.kdl --device tool' \

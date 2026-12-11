@@ -58,7 +58,7 @@ kiseki_fw_core::motion::segment_done|180|
 SysTick|3550|__aeabi_uidiv=1
 <kiseki_fw_stm32::hal::BoardHal>::emit_pending|700|
 ~::pulse_run_one::<|70|'
-# A timed step output image (`firmware { step-output "timed" }`: it has the
+# A timed step output image (`firmware { step-output "precise-interrupt" }`: it has the
 # `step_events::QUEUES`; every image has a `TIM2` symbol, the default
 # handler's alias) has no burst path; instead the step event interrupt and
 # the fill the motion tick calls are checked. Interval mechanism (ksk-3kkc,

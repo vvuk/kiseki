@@ -381,9 +381,9 @@ Firmware: images are built only with `cargo build-fw` from the top directory (`d
 ```sh
 cargo build-fw btt-skr-mini-e3-v3.0 --board                # one board (board mode)
 cargo build-fw fw/test-configs/eddy-usb.kdl                 # one test config (RP2040, BTT Eddy USB with its probe; docs/rp2040.md)
-cargo build-fw fw/test-configs/skr-timed.kdl --clippy       # clippy on it
-cargo build-fw fw/test-configs/skr-timed.kdl --print        # its checks (`test:`) and the equivalent command (`same as:`)
-scripts/check-fw.sh skr-timed eddy-usb                      # build and check some test configs as the firmware check does
+cargo build-fw fw/test-configs/skr-precise-interrupt.kdl --clippy       # clippy on it
+cargo build-fw fw/test-configs/skr-precise-interrupt.kdl --print        # its checks (`test:`) and the equivalent command (`same as:`)
+scripts/check-fw.sh skr-precise-interrupt eddy-usb                      # build and check some test configs as the firmware check does
 (cd fw && cargo fmt --check && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)
 ```
 

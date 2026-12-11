@@ -51,7 +51,7 @@ pub enum SimStepOutput {
     #[default]
     Burst,
     /// Precisely timed steps (`docs/step-timing-proposal.md`).
-    Timed(SimTimedSpec),
+    PreciseInterrupt(SimTimedSpec),
 }
 
 /// The timed output's statistics (filler and handler).

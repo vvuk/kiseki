@@ -278,7 +278,7 @@ impl InputSlot {
 pub fn force_safe_levels() {
     // Timed step output: no step event after this (until reset), before
     // any pin is forced (an event would raise STEP again).
-    #[cfg(step_timed)]
+    #[cfg(step_precise_interrupt)]
     crate::step_events::stop();
     for &(port, n, high) in board::SAFE_LEVELS.iter() {
         write_level(port, n, high);
@@ -538,7 +538,7 @@ pub fn mirror_marker_toggle() {
 /// bits of that port added (each mirror follows its STEP pin's level in
 /// the same write; `index` is the port's place in `STEP_PORTS`). Called
 /// once per run of step slots, before the pulse loop (`StepIo::port_word`).
-#[cfg(all(step_mirror, not(step_timed)))]
+#[cfg(all(step_mirror, not(step_precise_interrupt)))]
 #[inline(always)]
 fn mirror_word(index: usize, w: u32) -> u32 {
     let pairs: &[(u8, u8)] = board::MIRROR_PAIRS.get(index).copied().unwrap_or(&[]);
@@ -548,7 +548,7 @@ fn mirror_word(index: usize, w: u32) -> u32 {
 /// Analyser, burst output: drive motor `motor`'s DIR (`forward`: active)
 /// and its DIR mirror in one BSRR write of the DIR port. `false`: the
 /// motor has no DIR mirror (the caller drives DIR alone).
-#[cfg(all(step_mirror, not(step_timed)))]
+#[cfg(all(step_mirror, not(step_precise_interrupt)))]
 #[inline(always)]
 fn dir_with_mirror(motor: usize, dir: &OutPin, forward: bool) -> bool {
     let m = board::DIR_MIRROR_BITS.get(motor).copied().unwrap_or(0);
@@ -720,7 +720,7 @@ pub struct BoardHal {
     /// Per ADC channel: sequence number of the last conversion taken.
     adc_seen: [u16; board::ADC_COUNT],
     /// Timed step output: the filler side (`step_events.rs`).
-    #[cfg(step_timed)]
+    #[cfg(step_precise_interrupt)]
     timed: crate::step_events::TimedOut,
 }
 
@@ -755,9 +755,9 @@ pub mod stat {
     /// then the fill cost since the last snapshot: minimum, median,
     /// maximum, ticks.
     pub const STEPS: usize = CATCH_UP + 1;
-    #[cfg(all(step_timed, feature = "bench-stream"))]
+    #[cfg(all(step_precise_interrupt, feature = "bench-stream"))]
     pub const STEP_WORDS: usize = 8;
-    #[cfg(not(all(step_timed, feature = "bench-stream")))]
+    #[cfg(not(all(step_precise_interrupt, feature = "bench-stream")))]
     pub const STEP_WORDS: usize = 0;
     /// `bench-stream`: most `emit` calls in one tick and ticks with a
     /// motor stepping twice (two samples), since the last snapshot
@@ -814,7 +814,10 @@ pub struct Stats {
     #[cfg_attr(not(feature = "bench-stream"), allow(dead_code))]
     pub bursts: [u32; stat::BURST_WORDS],
     /// Timed step output words (`stat::STEPS`).
-    #[cfg_attr(not(all(step_timed, feature = "bench-stream")), allow(dead_code))]
+    #[cfg_attr(
+        not(all(step_precise_interrupt, feature = "bench-stream")),
+        allow(dead_code)
+    )]
     pub steps: [u32; stat::STEP_WORDS],
     /// `tick-profile` phases.
     #[cfg(feature = "tick-profile")]
@@ -900,14 +903,14 @@ struct BenchWindows {
     /// Host window: the fast path of moving ticks by kind.
     split: MotionSplit,
     /// Timed step output: the host window's step statistics.
-    #[cfg(step_timed)]
+    #[cfg(step_precise_interrupt)]
     steps: StepWindow,
 }
 
 /// Timed step output, host window: the counters at its start (the
 /// handler's and the filler's run since boot), the placement cost merged
 /// over the snapshots inside it (minimum, last median, maximum, ticks).
-#[cfg(all(step_timed, feature = "bench-stream"))]
+#[cfg(all(step_precise_interrupt, feature = "bench-stream"))]
 #[derive(Clone, Copy, Default)]
 struct StepWindow {
     play0: kiseki_fw_support::step_interval::PlayStats,
@@ -1039,7 +1042,7 @@ impl BoardHal {
             held,
             pwm_period,
             adc_seen: [0; board::ADC_COUNT],
-            #[cfg(step_timed)]
+            #[cfg(step_precise_interrupt)]
             timed: crate::step_events::TimedOut::new(),
         }
     }
@@ -1047,7 +1050,7 @@ impl BoardHal {
     /// Timed step output, every motion tick after the fast path: held
     /// entries out and the pend owed (`TimedOut::tick_end`); `Some(lost)`
     /// when steps were lost.
-    #[cfg(step_timed)]
+    #[cfg(step_precise_interrupt)]
     #[inline(always)]
     pub fn timed_tick_end(&mut self) -> Option<u32> {
         self.timed.tick_end()
@@ -1089,7 +1092,7 @@ impl BoardHal {
             put(stat::BURSTS, core::mem::take(&mut self.burst.emits_max));
             put(stat::BURSTS + 1, core::mem::take(&mut self.burst.doubles));
         }
-        #[cfg(all(step_timed, feature = "bench-stream"))]
+        #[cfg(all(step_precise_interrupt, feature = "bench-stream"))]
         {
             let f = self.timed.stats();
             let c = self.timed.take_cost();
@@ -1167,7 +1170,7 @@ impl BoardHal {
     /// exposed output pin inactive, heaters and PWM outputs inactive (the status
     /// LED is the link half's: [`force_status_led_off`]).
     pub fn all_off(&mut self) {
-        #[cfg(step_timed)]
+        #[cfg(step_precise_interrupt)]
         crate::step_events::stop();
         for m in &mut self.motors {
             m.enable.set(false);
@@ -1433,7 +1436,7 @@ impl BoardLink {
         let b = &mut self.windows;
         b.log.merge(&w);
         b.host.merge(&w);
-        #[cfg(step_timed)]
+        #[cfg(step_precise_interrupt)]
         {
             let w = &mut b.steps.cost;
             let [mn, med, mx, n] = [s.steps[4], s.steps[5], s.steps[6], s.steps[7]];
@@ -1509,7 +1512,7 @@ impl StepIo for Io<'_> {
         if let Some(m) = self.motors.get_mut(motor)
             && let Some(d) = &mut m.dir
         {
-            #[cfg(all(step_mirror, not(step_timed)))]
+            #[cfg(all(step_mirror, not(step_precise_interrupt)))]
             if dir_with_mirror(motor, d, forward) {
                 return;
             }
@@ -1518,9 +1521,9 @@ impl StepIo for Io<'_> {
     }
     /// The STEP mirrors of port `index`, added once per run of slots
     /// (`step::pulse_run`), not per store.
-    #[cfg(all(step_mirror, not(step_timed)))]
+    #[cfg(all(step_mirror, not(step_precise_interrupt)))]
     const PORT_WORD: bool = true;
-    #[cfg(all(step_mirror, not(step_timed)))]
+    #[cfg(all(step_mirror, not(step_precise_interrupt)))]
     #[inline(always)]
     fn port_word(&self, index: usize, word: u32) -> u32 {
         mirror_word(index, word)
@@ -1681,7 +1684,7 @@ impl StepOutput for BoardHal {
         }
     }
 
-    #[cfg(not(step_timed))]
+    #[cfg(not(step_precise_interrupt))]
     fn flush_steps(&mut self) {
         // Nothing buffered (every idle tick): no table copies, no `emit`.
         // At most two bursts: every motor's first sample, then the second
@@ -1693,7 +1696,7 @@ impl StepOutput for BoardHal {
 
     /// Timed step output: fw-core evaluates every sample two motion ticks
     /// ahead (`step_events::LEAD`).
-    #[cfg(step_timed)]
+    #[cfg(step_precise_interrupt)]
     #[inline(always)]
     fn step_lead(&self) -> u32 {
         crate::step_events::LEAD
@@ -1702,7 +1705,7 @@ impl StepOutput for BoardHal {
     /// Timed step output: the sample's entry into its motor's queue. A
     /// sample above the limit is still queued in full and recorded as an
     /// overrun (as the burst output).
-    #[cfg(step_timed)]
+    #[cfg(step_precise_interrupt)]
     #[inline(always)]
     fn step_timed(
         &mut self,
@@ -1722,13 +1725,13 @@ impl StepOutput for BoardHal {
 
     /// Timed step output: nothing to flush (each sample was queued by
     /// `step_timed`; the pend owed is made at the tick's end).
-    #[cfg(step_timed)]
+    #[cfg(step_precise_interrupt)]
     #[inline(always)]
     fn flush_steps(&mut self) {}
 
     /// Timed step output: lock-out or `Shutdown` fault: every step not yet
     /// on the pins is dropped.
-    #[cfg(step_timed)]
+    #[cfg(step_precise_interrupt)]
     fn discard_steps(&mut self) {
         self.timed.discard();
     }
@@ -1934,13 +1937,13 @@ impl Clock for BoardLink {
             catch_up: s.catch_up,
             ..Default::default()
         };
-        #[cfg(step_timed)]
+        #[cfg(step_precise_interrupt)]
         let t = {
             let mut t = t;
             let p = crate::step_events::PLAY_STATS.read();
             let w = &self.windows.steps;
             let (p0, f0) = (w.play0, w.fill0);
-            t.timed = true;
+            t.precise_interrupt = true;
             // One consistent snapshot (`SharedPlayStats::read`): entries,
             // writes, steps and busy belong together.
             t.step_entries = p.entries.wrapping_sub(p0.entries);
@@ -1975,7 +1978,7 @@ impl Clock for BoardLink {
             b.host = Window::default();
             b.split = MotionSplit::default();
             b.host_ticks0 = now;
-            #[cfg(step_timed)]
+            #[cfg(step_precise_interrupt)]
             {
                 b.steps = StepWindow {
                     play0: crate::step_events::PLAY_STATS.read(),

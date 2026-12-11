@@ -719,14 +719,14 @@ pub enum TimingPage {
         /// positions exact), since boot (wrapping).
         catch_up: u32,
     },
-    /// Timed step output (`step-output "timed"`): the step event
-    /// interrupt in the window (all zero and `timed` false otherwise). The
+    /// Timed step output (`step-output "precise-interrupt"`): the step event
+    /// interrupt in the window (all zero and `precise_interrupt` false otherwise). The
     /// counters come from one consistent snapshot (one handler run's
     /// publish), so `busy / entries` is the mean cost per entry and never
     /// exceeds `run_max` plus the untimed entry overhead.
     StepEvents {
         /// The image has timed step output.
-        timed: bool,
+        precise_interrupt: bool,
         /// Event interrupt entries.
         entries: u32,
         /// Motor steps emitted.
@@ -830,7 +830,7 @@ pub struct TickTiming {
     /// Motor ticks still behind after the catch-up cap, since boot.
     pub catch_up: u32,
     /// Timed step output: see [`TimingPage::StepEvents`].
-    pub timed: bool,
+    pub precise_interrupt: bool,
     /// Event interrupt entries.
     pub step_entries: u32,
     /// STEP set writes.
@@ -903,7 +903,7 @@ impl TickTiming {
                 catch_up: self.catch_up,
             }),
             3 => Some(TimingPage::StepEvents {
-                timed: self.timed,
+                precise_interrupt: self.precise_interrupt,
                 entries: self.step_entries,
                 steps: self.step_steps,
                 busy: self.step_busy,
@@ -990,7 +990,7 @@ impl TickTiming {
                 self.start_ticks = start_ticks;
             }
             TimingPage::StepEvents {
-                timed,
+                precise_interrupt,
                 entries,
                 steps,
                 busy,
@@ -998,7 +998,7 @@ impl TickTiming {
                 late_max,
                 late_hist,
             } => {
-                self.timed = timed;
+                self.precise_interrupt = precise_interrupt;
                 self.step_entries = entries;
                 // Late: more than 1 us after the planned time (bins from
                 // the fourth on).
@@ -3515,7 +3515,7 @@ mod tests {
             tx_dropped: u32::MAX,
             catch_up: u32::MAX,
             rx_reset: u32::MAX,
-            timed: true,
+            precise_interrupt: true,
             step_entries: u32::MAX,
             step_pulses: u32::MAX,
             step_steps: u32::MAX,
@@ -3644,7 +3644,7 @@ mod tests {
                 catch_up: u32::MAX,
             },
             TimingPage::StepEvents {
-                timed: true,
+                precise_interrupt: true,
                 entries: u32::MAX,
                 steps: u32::MAX,
                 busy: u32::MAX,

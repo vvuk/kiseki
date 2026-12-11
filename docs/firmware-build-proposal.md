@@ -45,7 +45,7 @@ only, **(e)** derived by the tool.
 | `KISEKI_WATCHDOG` | stm32, rp | IWDG on/off | on (every bootloader since 2026-12-03; off with Katapult before) | (b) new `firmware { watchdog }`; (c) `--watchdog` |
 | `KISEKI_HEAT_WITHOUT_WATCHDOG` | stm32 | let an image without watchdog heat | 0 | (b) `device { heat-without-watchdog }` (exists; today the config must repeat the env var: one source after) |
 | `KISEKI_TICK_IN_RAM` | stm32 | motion tick code in RAM | board `tick-in-ram`, else G0 on, H7 off | (a) default; (b) new `firmware { tick-in-ram }`; (c) `--tick-in-ram` |
-| `KISEKI_STEP_OUTPUT` | stm32 | `burst`/`timed` (EXPERIMENTAL) | burst | (b) new `firmware { step-output }`; (c) `--step-output` |
+| `KISEKI_STEP_OUTPUT` | stm32 | `burst`/`precise-interrupt` (EXPERIMENTAL) | burst | (b) new `firmware { step-output }`; (c) `--step-output` |
 | `KISEKI_STATUS_PIN` | stm32 | status LED pin | board's first `led` | (b) new `firmware { status-pin }`; (c) `--status-pin` |
 | `KISEKI_SPARE_PINS` | stm32 | header pins as host toggle pins | none | (b) new `firmware { spare-pins }`; (c) `--spare-pins` |
 | `KISEKI_UNUSED_MOTORS` | stm32 | steppers kept inert | none | (b) new `firmware { unused-motors }`; (c) `--unused-motors` |
@@ -71,7 +71,7 @@ only, **(e)** derived by the tool.
 | profile `release` / `release-small` (flash-kib <= 128) | alias `build-small`; `build.rs` refuses the wrong one | (e) |
 | crate `kiseki-fw-stm32` / `kiseki-fw-rp` | alias `build-rp` (`-p`) | (e) |
 | aliases `build-small`, `build-h7`, `build-rp`, `clippy-*`, `run-*` | `fw/.cargo/config.toml` | kept for direct `fw/` development |
-| `bench-stream`, `bench-lean`, `bench-timed-lean`, `tick-profile` | features | (d) `--features` pass-through |
+| `bench-stream`, `bench-lean`, `bench-precise-interrupt`, `tick-profile` | features | (d) `--features` pass-through |
 | `panic-test`, `watchdog-test`, `slow-tick-test`, `refused-tick-test`, `boot-*-test`, `log-flood-test`, rp `boot-ramtext-test` | features | (d) `--features` pass-through |
 | size budget (85 %, rp 512 KiB) | `build.rs` constants | stays in `build.rs` (the link fails); the tool only reports size |
 | `rustc-remap.sh` wrapper, runners | `fw/.cargo/config.toml` | unchanged; the tool runs cargo with `fw/` as cwd so they apply |
@@ -91,7 +91,7 @@ device "main" board="btt-skr-mini-e3-v3.0" {
     firmware {                            // NEW, all children optional
         watchdog #true                    // default: on (user decision 2026-12-03; was a board/bootloader rule)
         tick-in-ram #true                 // default: board file, then family
-        step-output "burst"               // "burst" | "timed" (EXPERIMENTAL, G0 only)
+        step-output "burst"               // "burst" | "precise-interrupt" (EXPERIMENTAL, G0 only)
         status-pin "PB9"                  // MCU pin or header pin
         spare-pins "IO.1" "EXP1.3"        // host toggle pins 0, 1, ...
         unused-motors "MOTOR7"
@@ -160,7 +160,7 @@ generic:  --link <name>  --bootloader none|<kind>@<off>  --flash-kib N
           --eddy-probe off|<bus>|<scl>,<sda>  --eddy-probe-khz 100|400
           --eddy-probe-pullups internal|external
           --watchdog on|off  --heat-without-watchdog
-          --tick-in-ram on|off  --step-output burst|timed
+          --tick-in-ram on|off  --step-output burst|precise-interrupt
           --status-pin P  --spare-pins P,..  --unused-motors M,..
           --fan-pwm board|software  --neopixel board|off
 common:   --features F,..           (test/bench cargo features, passed through)

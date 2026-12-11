@@ -101,7 +101,7 @@ device "main" board="btt-skr-mini-e3-v3.0" {
 | `watchdog #false` | Builds without the hardware watchdog, for bench work. The build warns, and such an image refuses to heat; see [Safety and limits](02-safety-and-limits.md#the-watchdog). |
 | `log #true` / `#false` | Log lines over a debug probe (defmt). On by default, except on boards with 128 KiB of flash or less for the application (the EBB36, the Sovol Zero toolhead), where it is off. |
 | `status-pin "PB9"` | Moves the status LED to another pin. |
-| `step-output "timed"` | The experimental timed step output. |
+| `step-output "precise-interrupt"` | The experimental precise-interrupt step output (G0 only). |
 | `tick-in-ram`, `spare-pins`, `unused-motors`, `hardware-pwm` | See [`fw/README.md`](../../fw/README.md). |
 
 Two things in the rest of the config also shape the image: every motor
@@ -206,7 +206,7 @@ variables are refused, each with the config node that replaces it.
 
 ```sh
 cargo build-fw fw/test-configs/ebb36-i2c-spi-adxl.kdl --print
-cargo build-fw fw/test-configs/full/skr-bench-timed-mirror.kdl --out /tmp/img
+cargo build-fw fw/test-configs/full/skr-bench-precise-interrupt-mirror.kdl --out /tmp/img
 ```
 
 `--print` shows the image's options, its build hash and a `same as:` line:

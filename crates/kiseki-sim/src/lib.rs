@@ -1968,7 +1968,7 @@ impl<const M: usize> CoreN<M> {
             }),
             timed: match cfg.step_output {
                 SimStepOutput::Burst => None,
-                SimStepOutput::Timed(spec) => {
+                SimStepOutput::PreciseInterrupt(spec) => {
                     timed::TimedSim::new(spec, cfg.motion_tick_ticks, hooks.clock.now())
                         .map(Box::new)
                 }

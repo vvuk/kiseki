@@ -99,10 +99,10 @@ proper instants inside each motion tick. The design is
 [`docs/step-timing-proposal.md`](../step-timing-proposal.md).
 
 The G0 firmware has an experimental timed build
-(`firmware { step-output "timed" }`). It plays per-motor step intervals
+(`firmware { step-output "precise-interrupt" }`). It plays per-motor step intervals
 from a TIM2 compare interrupt and uses a 5 kHz motion tick. It has been
-measured on a bench and has never driven a motor. See "Timed step output"
-in `docs/motion.md` and `fw/README.md`.
+measured on a bench and has never driven a motor. See
+"Precise-interrupt step output" in `docs/motion.md` and `fw/README.md`.
 
 The pieces are the timing hooks in fw-core's `StepOutput` trait, a
 placement library (`fw/kiseki-fw-support/src/step_interval.rs`), a

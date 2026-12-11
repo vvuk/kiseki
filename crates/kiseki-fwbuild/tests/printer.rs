@@ -435,7 +435,7 @@ fn text_has(p: &Plan, s: &str) -> bool {
 fn the_firmware_node_keys_become_options() {
     let f = skr(
         "keys",
-        "    link \"usb\" id=\"a\"\n    heat-without-watchdog #true\n    firmware {\n        watchdog #false\n        tick-in-ram #false\n        step-output \"timed\"\n        status-pin \"PC8\"\n        spare-pins \"IO.1\" \"EXP1.3\"\n        unused-motors \"E\"\n        hardware-pwm #false\n    }",
+        "    link \"usb\" id=\"a\"\n    heat-without-watchdog #true\n    firmware {\n        watchdog #false\n        tick-in-ram #false\n        step-output \"precise-interrupt\"\n        status-pin \"PC8\"\n        spare-pins \"IO.1\" \"EXP1.3\"\n        unused-motors \"E\"\n        hardware-pwm #false\n    }",
         // timed step output needs a driven motor
         "stepper \"x\" motor=\"main:X\" { }",
     );
@@ -444,7 +444,7 @@ fn the_firmware_node_keys_become_options() {
     assert!(e.contains("`status-pin`") && e.contains("p.kdl:9"), "{e}");
     let f = skr(
         "keys2",
-        "    link \"usb\" id=\"a\"\n    heat-without-watchdog #true\n    firmware {\n        watchdog #false\n        tick-in-ram #false\n        step-output \"timed\"\n        spare-pins \"IO.1\" \"EXP1.3\"\n        hardware-pwm #false\n    }",
+        "    link \"usb\" id=\"a\"\n    heat-without-watchdog #true\n    firmware {\n        watchdog #false\n        tick-in-ram #false\n        step-output \"precise-interrupt\"\n        spare-pins \"IO.1\" \"EXP1.3\"\n        hardware-pwm #false\n    }",
         // timed step output needs a driven motor
         "stepper \"x\" motor=\"main:X\" { }",
     );
@@ -454,7 +454,7 @@ fn the_firmware_node_keys_become_options() {
         "heat-without-watchdog \"1\"",
         "watchdog \"off\"",
         "tick-in-ram \"off\"",
-        "step-output \"timed\"",
+        "step-output \"precise-interrupt\"",
         "spare-pins \"IO.1,EXP1.3\"",
         "hardware-pwm \"off\"",
     ] {

@@ -844,7 +844,7 @@ impl SimPrinter {
                             kiseki_sim::firmware_burst_motion_tick_ticks(&resolved, unavailable)
                                 .unwrap_or(SimConfig::default().motion_tick_ticks)
                         }
-                        kiseki_sim::SimStepOutput::Timed(_) => {
+                        kiseki_sim::SimStepOutput::PreciseInterrupt(_) => {
                             kiseki_sim::SimTimedSpec::G0_MOTION_TICK_TICKS
                         }
                     },

@@ -143,7 +143,7 @@ Katapult (if configured), or use the chip's ROM bootloader. See [Flashing](05-fl
 
 | limit | value |
 |---|---|
-| motion tick | 10 kHz on the STM32G0 (SKR Mini, EBB36), 20 kHz on the H723, 5 kHz with the experimental timed step output |
+| motion tick | 10 kHz on the STM32G0 (SKR Mini, EBB36), 20 kHz on the H723, 5 kHz with the experimental precise-interrupt step output |
 | step rate per motor | SKR Mini 120 000 steps/s, EBB36 250 000, H723 about 320 000 (estimated) |
 | segment queue per motor | 64 |
 | stop groups per device | 2 |

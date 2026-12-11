@@ -113,7 +113,7 @@ Tests over 10 s in the everyday run, by the existing slow-list rule:
 | cold, 15 images plus fw-support tests | 2 m 30 s, `fw/target` 4.1 GB |
 | warm, nothing changed | 69 s |
 | the same image twice | 0.2 s the second time |
-| alternating images (skr, skr-timed, skr) | 4.1 to 4.3 s each |
+| alternating images (skr, skr-precise-interrupt, skr) | 4.1 to 4.3 s each |
 
 All images share one target directory, and each image's build-script
 inputs differ, so switching images relinks the final crate with fat LTO
