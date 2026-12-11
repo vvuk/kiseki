@@ -39,16 +39,6 @@ device "toolhead" board="sovol-zero-toolhead" {
     link "can" interface="can0" id="toolhead" bitrate=1000000
 }
 
-// TEMPORARY (K-617): no accelerometer while the eddy probe cannot read
-// when the two share their DMA channels on the F103 (every sample a Bus
-// error, 2026-12-10, on main with K-618). Drop these removes once K-617
-// is fixed; the toolhead image then has the LIS2DW12 again.
-remove "accelerometer" "lis2dw"
-remove "spi-bus" "accel"
-resonance-test {
-    // replaces the included one, which names the removed accelerometer
-}
-
 // TEMPORARY, while a debug probe's cable hangs from the toolhead
 // (2026-12-10): travel capped at 50 mm/s and 1000 mm/s^2 (the included
 // config: 300 and 5000; every move, including the travel to the Z homing
