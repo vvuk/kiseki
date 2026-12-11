@@ -6238,7 +6238,8 @@ impl Machine {
     }
 
     /// Set a fan, duty 0..1 (scaled by its `max-power`). A heater-linked
-    /// fan runs at full power while its heater is hot whatever is set.
+    /// fan runs at least at its `on-duty` while its heater is hot: the
+    /// higher of that and what is set.
     pub fn set_fan(&self, fan: &str, duty: f64) -> Result<(), MachineError> {
         if !(0.0..=1.0).contains(&duty) {
             return Err(MachineError::Refused(format!(

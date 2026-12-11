@@ -353,15 +353,16 @@ pub struct HeaterSnap {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FanSnap {
-    /// The duty the fan runs at, 0..1 of its `max-power` (1 while
-    /// `forced`). In an older stream (no `set_duty`) this is the set duty:
-    /// read the running duty as [`FanSnap::running`] does.
+    /// The duty the fan runs at, 0..1 of its `max-power` (while `forced`,
+    /// at least its `on-duty`, 1 by default). In an older stream (no
+    /// `set_duty`) this is the set duty: read the running duty as
+    /// [`FanSnap::running`] does.
     pub duty: f64,
     /// The duty set (M106, a rule), 0..1 of `max-power`; differs from
     /// `duty` while `forced`. `None`: an older stream.
     pub set_duty: Option<f64>,
-    /// Held on at full by its heater link (or the device's cooling
-    /// backstop) whatever was set.
+    /// Held on by its heater link (or the device's cooling backstop)
+    /// whatever was set.
     pub forced: bool,
 }
 

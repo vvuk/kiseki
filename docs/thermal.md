@@ -141,7 +141,7 @@ plant).
 | machine Faulted for a long time | while Faulted the host sends only duty 0 (no control); the liveness service keeps devices alive but never re-enables a heater; the 10 min faulted release (drivers) does not touch heaters, which are already off (test: 11 min Faulted, never on) | host | – |
 | boot | heater and PWM output pins inactive from the first instructions; never on before a configured, armed, commanded heater; `active-low=` is required on every board `heater`/`pwm-output` (no silent default polarity) | firmware + board loader | – |
 | weakening limits (host bug) | while a heater is on (duty > 0), a new configuration may not loosen any limit (`WouldWeaken`); a tighter one applies with the duty kept; while it is off (duty 0, also after a session ended with the configuration kept), a new configuration replaces the old one outright: the heater state is reset as if never configured, so its sensor checks restart (fresh runaway window, jump, stuck and stale checks; the pin level is reconciled to off at the next PWM step), then the new limits apply and arm it (K-628, owner decision 2026-12-11; there is no separate release request); device caps: runaway window ≤ 120 s, stuck rule on, jump ≤ ¼ of full scale, command hold ≤ 3 s, ADC ≤ 12 bit | device | – |
-| hotend heat creep | heater-linked fan forced on by the device while the sensor is above `on-above` (also the host rule) | device + host | per report |
+| hotend heat creep | heater-linked fan held at least at its `on-duty` of `max-power` (default: `max-power`) by the device while the sensor is above `on-above`, with or without the host (also the host rule); an `on-duty` x `max-power` that rounds to 0 is refused at load and a link duty of 0 by the device, so the link always drives the fan at a nonzero duty (whether that duty spins the fan is the user's choice of `on-duty`) | device + host | per report |
 | hardware-PWM output in any of the forced-safe rows above (panic, HardFault, stall layer 2, tick overrun, bootloader entry, reset) | the same `force_safe_levels` / `all_off` call also sets every hardware-PWM output's compare to 0 and issues an update event: the timer output is inactive at once (the pin follows the timer, so the BSRR write alone would not reach it); after a reset the timer is reset with the chip and the pin is a GPIO output again (`safe_outputs_early`) | firmware | at once |
 
 **Not covered** (stated, with beans):
@@ -461,7 +461,7 @@ and 800 µs in a 5 kHz timed G0 image (12.5 steps).
   period (above ARR: always active), so 0 % and 100 % are exact. PWM mode
   1, compare preload on: a new duty takes effect at the next period start,
   so a change never cuts or doubles a pulse. Polarity from `active-low=`
-  (CCxP). The heater link (forced full) works as for software-PWM outputs.
+  (CCxP). The heater link (held at its duty) works as for software-PWM outputs.
 * **fw-core**: `Thermal::pwm_output_hw(output)` says the HAL drives the output by a
   timer; `ThermalCore::run` then hands it the effective duty through
   `Thermal::set_pwm_output_duty` on every change and re-asserts it at every ADC
@@ -524,6 +524,49 @@ A fan is manual (M106 / `set_fan`), heater-linked (`heater` + `on-above`)
 or bound to a rule that sets its duty; a bound fan refuses manual
 commands and is not counted by `M106 P<n>`. One rule per fan (checked at
 config load).
+
+`max-power` is a hard limit on every path of a fan, the heater link and
+the device's backstops included, and every duty of a fan (set, held,
+reported) is a fraction of it (user decision 2026-12-11). The host scales
+every duty it sends by it, and the device enforces it on its own: the
+host sends it at bring-up as `PwmConfig::max_duty` (`duty16(max-power)`,
+LEDs likewise), and fw-core clamps every commanded duty and the link's
+held duty to it (`PwmOutputState::effective`), with or without the host.
+
+### Heater-linked fans (`heater`, `on-above`, `on-duty`)
+
+A heat-sink fan: held on while its heater is at or above `on-above`.
+
+```kdl
+fan "hotend-fan" output="main:FAN1" {
+    heater "hotend"
+    on-above 50
+    on-duty 1     // held duty, fraction of max-power, above 0 up to 1 (default 1)
+}
+```
+
+* **Held duty**: while held on the fan runs at `on-duty` x `max-power`,
+  or at its set duty (M106) if that is higher: the link is a floor, it
+  never lowers what was set. Below `on-above` it is a manual fan.
+  (User decision 2026-12-11: the link duty is configurable; default full,
+  i.e. `max-power`.)
+* **Where**: the host rule (`Peripherals::process`, `FanRt::want`) at
+  every thermal report of the fan's device, from the host's reading; and,
+  when the heater's sensor is on the fan's device, the device link: the
+  host sends `PwmConfig { link: FanLink { channel, rising, raw_on, duty }
+  }` at bring-up with `duty` = `on-duty` x `max-power` x 65 535, and
+  fw-core drives the output at the higher of that and the commanded duty
+  while the raw reading is at or hot-ward of `raw_on`
+  (`PwmOutputState::effective`), checked at every ADC sample and kept with
+  the host gone (fans have no host-loss rule). Reported as `forced`
+  (`outputs_forced`).
+* **Refused at load**: `on-duty` 0 or a product `on-duty` x `max-power`
+  that rounds to a device duty of 0 (the link would hold nothing), above
+  1, or without `heater`; `heater` without `on-above` and the reverse.
+  The device refuses such a link too (`BadLimits`): a malformed host
+  message cannot arm a link that holds nothing.
+* **Reported**: `duty` while held is the held duty (`on-duty`, or the set
+  duty if higher), `set_duty` what was set, `heater` the linked heater.
 
 ### Fans that follow the motors (`with-motors`)
 
@@ -693,7 +736,7 @@ fan "bay-fan" output="main:FAN1" {
   (`COOL_BACKSTOP_ABOVE_TARGET_C`), so the device forces the fan to full
   duty while the reading is that hot, whatever the host does and with the
   host gone; it is shown as `forced`. The device link has no hysteresis
-  and by design ignores `max-duty` and `max-power`, so for a **capped
+  and the backstop holds full duty, so for a **capped
   fan it is not armed**: armed, it overrode the cap and hunted (a
   60 s run with `max-duty 0.5` toggled the fan 29 times between 50 % and
   full around `target + 5 °C`, review finding 4). A capped fan keeps the

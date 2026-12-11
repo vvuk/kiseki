@@ -130,7 +130,7 @@ export interface HeaterSnap {
 }
 
 export interface FanSnap {
-  /** the duty the fan runs at (1 while forced); in an older stream (no
+  /** the duty the fan runs at (while forced at least its on-duty); in an older stream (no
    *  set_duty) the set duty: read it with fanRunning */
   duty: number;
   /** the duty set; absent from an older stream */

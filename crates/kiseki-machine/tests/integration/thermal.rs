@@ -1325,3 +1325,45 @@ fn turn_off_heaters_cuts_off_queued_targets() {
     m.wait_idle().unwrap();
     assert_eq!(heater(&m, "chamber_heat").target, 50.0);
 }
+
+/// K-640: a heater-linked fan with `max-power 0.5` and `on-duty 0.6` is
+/// held at 0.6 of its max-power (0.3 of full) while its heater is hot, on
+/// the host rule and the device link alike; it reports 0.6.
+#[test]
+fn held_fan_runs_at_on_duty_of_max_power() {
+    let cfg = config("on-duty", |t| {
+        t.replace(
+            "    on-above 50 ",
+            "    on-above 50\n    on-duty 0.6\n    max-power 0.5 ",
+        )
+    });
+    let i = cfg
+        .fans
+        .iter()
+        .position(|f| f.name == "hotend-fan")
+        .unwrap();
+    assert_eq!((cfg.fans[i].on_duty, cfg.fans[i].max_power), (0.6, 0.5));
+    let out = usize::from(cfg.fans[i].output.index);
+    let (m, sim) = up(&cfg);
+    let clk = m.clock().clone();
+    m.set_temperature("hotend", 200.0).unwrap();
+    m.wait_temperature("hotend", TempWait::for_heater(false))
+        .unwrap();
+    let f = m
+        .fans()
+        .into_iter()
+        .find(|f| f.name == "hotend-fan")
+        .unwrap();
+    assert!(f.forced);
+    assert_eq!((f.duty, f.actual_duty()), (0.0, 0.6));
+    // The pin's on-share, sampled over 2 s.
+    let mut on = 0;
+    let n = 2000;
+    for _ in 0..n {
+        clk.sleep(Duration::from_micros(997));
+        on += usize::from(sim.device(0).thermal().lock().unwrap().pwm_on[out]);
+    }
+    let share = on as f64 / f64::from(n);
+    assert!((share - 0.3).abs() < 0.05, "on-share {share}");
+    m.shutdown().unwrap();
+}

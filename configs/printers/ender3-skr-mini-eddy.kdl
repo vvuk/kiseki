@@ -229,6 +229,7 @@ temperature-sensor "coil" sensor="eddy:TH0" {
 fan "fan0" output="main:FAN0" {
     heater "hotend"
     on-above 50
+    // on-duty 1   // duty held above on-above, a fraction of max-power (default 1)
 }
 // FAN2 = part cooling (M106/M107).
 fan "fan2" output="main:FAN2"

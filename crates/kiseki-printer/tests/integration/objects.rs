@@ -883,9 +883,8 @@ fn a_held_fan_reports_its_running_duty_and_heater() {
     );
     let text = kiseki_api::text::status_text("objects", &d);
     assert!(
-        text.lines().any(
-            |l| l == "fan hotend-fan: 100 %  hotend (held at full by its heater link; set 0 %)"
-        ),
+        text.lines()
+            .any(|l| l == "fan hotend-fan: 100 %  hotend (held on by heater; set 0 %)"),
         "{text}"
     );
 }

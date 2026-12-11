@@ -777,10 +777,12 @@ fn linked_fan_is_forced_on_while_hot() {
         PwmConfigEp::REQ_ID,
         &PwmConfig {
             output: 1,
+            max_duty: u16::MAX,
             link: Some(FanLink {
                 channel: 0,
                 rising: false,
                 raw_on: 40_000,
+                duty: u16::MAX,
             }),
         },
     );
@@ -856,10 +858,12 @@ fn motion_stall_then_resume_keeps_heaters_off_and_fans_right() {
         PwmConfigEp::REQ_ID,
         &PwmConfig {
             output: 1,
+            max_duty: u16::MAX,
             link: Some(FanLink {
                 channel: 0,
                 rising: false,
                 raw_on: 60_000,
+                duty: u16::MAX,
             }),
         },
     );
@@ -1193,6 +1197,7 @@ fn refused_requests_after_a_trip_have_no_effect() {
         PwmConfigEp::REQ_ID,
         &PwmConfig {
             output: 0,
+            max_duty: u16::MAX,
             link: None,
         },
     );
@@ -1424,6 +1429,7 @@ fn bench_image_refuses_heater_and_fan_requests_but_still_reports() {
         PwmConfigEp::REQ_ID,
         &PwmConfig {
             output: 0,
+            max_duty: u16::MAX,
             link: None,
         },
     );
@@ -1501,10 +1507,12 @@ fn hardware_pwm_fan_link_and_host_loss_as_software() {
         PwmConfigEp::REQ_ID,
         &PwmConfig {
             output: 1,
+            max_duty: u16::MAX,
             link: Some(FanLink {
                 channel: 0,
                 rising: false,
                 raw_on: 40_000,
+                duty: u16::MAX,
             }),
         },
     );
@@ -1531,4 +1539,188 @@ fn hardware_pwm_fan_link_and_host_loss_as_software() {
     run(&mut d, 50);
     assert_eq!(d.hal().pwm_duty[1], Some(20_000));
     assert_eq!(d.hal().soft_on_hw, 0);
+}
+
+/// A link duty below full (the fan's `max-power` and `on-duty`): held at
+/// that duty while hot, a higher command still wins, a lower one does not
+/// lower it, and it stays held with the host gone.
+#[test]
+fn fan_link_holds_its_own_duty() {
+    let mut d = dev();
+    d.hal_mut().hw_pwm = [false, true];
+    let mut o = out();
+    send(
+        &mut d,
+        &mut o,
+        PwmConfigEp::REQ_ID,
+        &PwmConfig {
+            output: 1,
+            max_duty: u16::MAX,
+            link: Some(FanLink {
+                channel: 0,
+                rising: false,
+                raw_on: 40_000,
+                duty: 30_000,
+            }),
+        },
+    );
+    assert_eq!(o.all::<ThermalResult>(PwmConfigEp::RESP_ID)[0], Ok(()));
+    pwm_set(&mut d, 1, 1_000);
+    run(&mut d, 501);
+    assert_eq!(d.hal().pwm_duty[1], Some(1_000));
+    d.hal_mut().adc[0] = Some(2000); // hot
+    let (_, r) = run(&mut d, 501);
+    assert_eq!(r[1].outputs_forced, 2);
+    assert_eq!(d.hal().pwm_duty[1], Some(30_000));
+    pwm_set(&mut d, 1, 50_000);
+    run(&mut d, 20);
+    assert_eq!(d.hal().pwm_duty[1], Some(50_000), "a higher command wins");
+    pwm_set(&mut d, 1, 0);
+    run(&mut d, 20);
+    assert_eq!(d.hal().pwm_duty[1], Some(30_000), "held at the link duty");
+    // The host gone for real: no keepalive past the host timeout.
+    tick_no_host(&mut d, HOST_TIMEOUT_DEFAULT_MS + 500);
+    assert!(!d.host_active());
+    assert_eq!(d.hal().pwm_duty[1], Some(30_000), "held without the host");
+    // Cool again: back to the command.
+    d.hal_mut().adc[0] = Some(3000);
+    run(&mut d, 501);
+    assert_eq!(d.hal().pwm_duty[1], Some(0));
+}
+
+/// Tick for `ms` without any host message (no keepalive), at a 50 us
+/// motion tick; returns the software-PWM on-share of output 1.
+fn tick_no_host(d: &mut Dev, ms: u32) -> f64 {
+    let mut o = out();
+    let steps = ms * (HZ / 1000) / 50;
+    let mut on = 0u32;
+    for _ in 0..steps {
+        d.hal_mut().now = d.hal().now.wrapping_add(50);
+        d.tick(&mut o);
+        on += u32::from(d.hal().pwm[1]);
+    }
+    f64::from(on) / f64::from(steps)
+}
+
+fn pwm_config(d: &mut Dev, max_duty: u16, link_duty: Option<u16>) -> ThermalResult {
+    let mut o = out();
+    send(
+        d,
+        &mut o,
+        PwmConfigEp::REQ_ID,
+        &PwmConfig {
+            output: 1,
+            max_duty,
+            link: link_duty.map(|duty| FanLink {
+                channel: 0,
+                rising: false,
+                raw_on: 40_000,
+                duty,
+            }),
+        },
+    );
+    o.all::<ThermalResult>(PwmConfigEp::RESP_ID)[0]
+}
+
+/// Software PWM with the host really gone (no keepalive past the host
+/// timeout): the held on-share stays at the link's duty, for duties from
+/// the smallest to full.
+#[test]
+fn soft_pwm_fan_link_holds_its_duty_with_the_host_gone() {
+    for duty in [1u16, 6_554, 19_661, 32_768, 58_982, u16::MAX] {
+        let mut d = dev();
+        assert_eq!(pwm_config(&mut d, u16::MAX, Some(duty)), Ok(()));
+        d.hal_mut().adc[0] = Some(2000); // hot
+        run(&mut d, 501);
+        tick_no_host(&mut d, HOST_TIMEOUT_DEFAULT_MS + 500);
+        assert!(!d.host_active(), "host still active");
+        let share = tick_no_host(&mut d, 3000);
+        let want = f64::from(duty) / 65_535.0;
+        assert!(
+            (share - want).abs() < 0.02,
+            "duty {duty}: share {share}, want {want}"
+        );
+    }
+}
+
+/// A link that would hold the output at duty 0 (link duty 0, or a cap of
+/// 0) is refused, and the output keeps its previous configuration.
+#[test]
+fn fan_link_holding_nothing_is_refused() {
+    let mut d = dev();
+    d.hal_mut().hw_pwm = [false, true];
+    assert_eq!(
+        pwm_config(&mut d, u16::MAX, Some(0)),
+        Err(ThermalError::BadLimits)
+    );
+    assert_eq!(
+        pwm_config(&mut d, 0, Some(40_000)),
+        Err(ThermalError::BadLimits)
+    );
+    // Nothing was armed: hot, the output stays at its command (0).
+    d.hal_mut().adc[0] = Some(2000);
+    let (_, r) = run(&mut d, 501);
+    assert_eq!(r[1].outputs_forced, 0);
+    assert_eq!(d.hal().pwm_duty[1], Some(0));
+    // A cap of 0 without a link is a valid (always off) output.
+    assert_eq!(pwm_config(&mut d, 0, None), Ok(()));
+}
+
+/// `max_duty` caps every duty of the output: a command above it, the
+/// link's duty above it, with hardware and software PWM; a new
+/// configuration replaces the cap.
+#[test]
+fn pwm_max_duty_caps_command_and_link() {
+    // Hardware PWM.
+    let mut d = dev();
+    d.hal_mut().hw_pwm = [false, true];
+    assert_eq!(pwm_config(&mut d, 30_000, Some(u16::MAX)), Ok(()));
+    pwm_set(&mut d, 1, u16::MAX);
+    run(&mut d, 20);
+    assert_eq!(d.hal().pwm_duty[1], Some(30_000), "command capped");
+    pwm_set(&mut d, 1, 10_000);
+    run(&mut d, 20);
+    assert_eq!(d.hal().pwm_duty[1], Some(10_000), "below the cap: as sent");
+    d.hal_mut().adc[0] = Some(2000); // hot
+    let (_, r) = run(&mut d, 501);
+    assert_eq!(r[1].outputs_forced, 2);
+    assert_eq!(d.hal().pwm_duty[1], Some(30_000), "link duty capped");
+    tick_no_host(&mut d, HOST_TIMEOUT_DEFAULT_MS + 500);
+    assert!(!d.host_active());
+    assert_eq!(
+        d.hal().pwm_duty[1],
+        Some(30_000),
+        "capped with the host gone"
+    );
+    // Software PWM: the on-share follows the cap.
+    let mut d = dev();
+    assert_eq!(pwm_config(&mut d, 19_661, Some(u16::MAX)), Ok(()));
+    pwm_set(&mut d, 1, u16::MAX);
+    let share = tick_no_host(&mut d, 1000);
+    assert!((share - 0.3).abs() < 0.02, "commanded share {share}");
+    d.hal_mut().adc[0] = Some(2000);
+    run(&mut d, 501);
+    pwm_set(&mut d, 1, 0);
+    tick_no_host(&mut d, HOST_TIMEOUT_DEFAULT_MS + 500);
+    assert!(!d.host_active());
+    let share = tick_no_host(&mut d, 3000);
+    assert!((share - 0.3).abs() < 0.02, "held share {share}");
+}
+
+/// A link replaced while hot takes effect at once; removed, the output
+/// returns to its command.
+#[test]
+fn fan_link_replaced_while_hot() {
+    let mut d = dev();
+    d.hal_mut().hw_pwm = [false, true];
+    assert_eq!(pwm_config(&mut d, u16::MAX, Some(60_000)), Ok(()));
+    d.hal_mut().adc[0] = Some(2000);
+    run(&mut d, 501);
+    assert_eq!(d.hal().pwm_duty[1], Some(60_000));
+    assert_eq!(pwm_config(&mut d, u16::MAX, Some(20_000)), Ok(()));
+    run(&mut d, 5);
+    assert_eq!(d.hal().pwm_duty[1], Some(20_000));
+    assert_eq!(pwm_config(&mut d, u16::MAX, None), Ok(()));
+    run(&mut d, 5);
+    assert_eq!(d.hal().pwm_duty[1], Some(0));
 }

@@ -2868,7 +2868,7 @@
           "fields": [
             {
               "class": "live",
-              "doc": "The duty the fan runs at, a fraction of its `max-power` (1 while `forced`).",
+              "doc": "The duty the fan runs at, a fraction of its `max-power` (while `forced`, at least its `on-duty`, 1 by default).",
               "enum": null,
               "items": null,
               "nullable": true,
@@ -2878,7 +2878,7 @@
             },
             {
               "class": "live",
-              "doc": "Held on at full power by its heater link (or the device's cooling backstop) whatever was set.",
+              "doc": "Held on by its heater link (or the device's cooling backstop) whatever was set.",
               "enum": null,
               "items": null,
               "nullable": true,

@@ -265,9 +265,14 @@ impl HeaterState {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+/// Not `Default`: an unconfigured output has no cap (`max_duty` full);
+/// [`PwmOutputState::OFF`] is the one initial value.
+#[derive(Debug, Clone, Copy)]
 struct PwmOutputState {
+    /// Commanded duty, as sent (the cap applies in [`Self::effective`]).
     duty: u16,
+    /// Cap on every duty of the output ([`PwmConfig::max_duty`]).
+    max_duty: u16,
     link: Option<FanLink>,
     forced: bool,
     pwm: Pwm,
@@ -276,18 +281,24 @@ struct PwmOutputState {
 }
 
 impl PwmOutputState {
-    /// Unconfigured (`Default`, as a constant: K-615).
+    /// Unconfigured, no cap (a constant: K-615).
     const OFF: Self = Self {
         duty: 0,
+        max_duty: u16::MAX,
         link: None,
         forced: false,
         pwm: Pwm::OFF,
         hw_out: 0,
     };
 
-    /// The duty the output should run at (forced on by its fan link: full).
+    /// The duty the output should run at: forced on by its fan link, at
+    /// least the link's duty; never above `max_duty`.
     fn effective(&self) -> u16 {
-        if self.forced { u16::MAX } else { self.duty }
+        match self.link {
+            Some(l) if self.forced => self.duty.max(l.duty),
+            _ => self.duty,
+        }
+        .min(self.max_duty)
     }
 }
 
@@ -511,13 +522,18 @@ impl ThermalCore {
         {
             return Err(ThermalError::NoSuchChannel);
         }
+        // A link that would hold the output at 0 holds nothing: refused.
+        if c.link.is_some_and(|l| l.duty.min(c.max_duty) == 0) {
+            return Err(ThermalError::BadLimits);
+        }
         self.quiet = false;
         if let Some(f) = self.outputs.get_mut(usize::from(c.output)) {
+            f.max_duty = c.max_duty;
             f.link = c.link;
             if c.link.is_none() {
                 f.forced = false;
-                f.pwm.set_duty(f.duty);
             }
+            f.pwm.set_duty(f.effective());
         }
         Ok(())
     }
@@ -580,9 +596,7 @@ impl ThermalCore {
             Some(f) => {
                 self.quiet = false;
                 f.duty = s.duty;
-                if !f.forced {
-                    f.pwm.set_duty(s.duty);
-                }
+                f.pwm.set_duty(f.effective());
             }
             None => self.refused = self.refused.saturating_add(1),
         }
@@ -725,7 +739,7 @@ impl ThermalCore {
                 *slot = Some((i as u8, code, detail));
             }
         }
-        // Fan links (device-side force to full duty).
+        // Fan links (device-side hold at the link's duty).
         let mut forced_mask = 0u8;
         for (i, f) in self.outputs.iter_mut().enumerate().take(nf) {
             let forced = f.link.is_some_and(|l| {
@@ -737,7 +751,7 @@ impl ThermalCore {
             });
             if forced != f.forced {
                 f.forced = forced;
-                f.pwm.set_duty(if forced { u16::MAX } else { f.duty });
+                f.pwm.set_duty(f.effective());
                 self.quiet = false;
             }
             if forced && i < 8 {
@@ -853,10 +867,6 @@ mod pwm_tests {
         assert_eq!(
             format!("{:?}", super::HeaterState::OFF),
             format!("{:?}", super::HeaterState::default())
-        );
-        assert_eq!(
-            format!("{:?}", super::PwmOutputState::OFF),
-            format!("{:?}", super::PwmOutputState::default())
         );
     }
 

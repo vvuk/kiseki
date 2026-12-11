@@ -24,16 +24,26 @@ pub struct FanStatus {
     /// Commanded (set) duty, 0..1 of `max-power`; what the fan runs at
     /// is [`FanStatus::actual_duty`].
     pub duty: f64,
-    /// Running at full power because of its heater link (host or device).
+    /// Held on by its heater link (host or device) or the device's
+    /// cooling backstop.
     pub forced: bool,
     /// The heater its config links it to (`None`: unlinked).
     pub heater: Option<String>,
+    /// The duty it is held at least at while `forced`, 0..1 of
+    /// `max-power`: the heater link's `on-duty`, 1 for the cooling
+    /// backstop.
+    pub held_duty: f64,
 }
 
 impl FanStatus {
-    /// The duty the fan actually runs at, 0..1 of `max-power`.
+    /// The duty the fan actually runs at, 0..1 of `max-power`: while
+    /// `forced`, the set duty or the held duty, whichever is higher.
     pub fn actual_duty(&self) -> f64 {
-        if self.forced { 1.0 } else { self.duty }
+        if self.forced {
+            self.duty.max(self.held_duty)
+        } else {
+            self.duty
+        }
     }
 }
 
@@ -137,6 +147,27 @@ pub(crate) struct FanRt {
     cool_age: f64,
     /// Device time until the duty is sent again regardless.
     refresh_left: f64,
+}
+
+impl FanRt {
+    /// The duty it is held at least at while held on, 0..1 of
+    /// `max-power`: the heater link's `on-duty`; 1 for the cooling
+    /// backstop (`on_duty` is 1 without a heater link).
+    fn held_duty(&self) -> f64 {
+        self.cfg.on_duty
+    }
+
+    /// The device duty to send: the set duty, at least the held duty
+    /// while the host-side link holds it on, scaled by `max-power` (a
+    /// hard limit on every path).
+    fn want(&self) -> u16 {
+        let d = if self.forced {
+            self.duty.max(self.held_duty())
+        } else {
+            self.duty
+        };
+        duty16(d * self.cfg.max_power)
+    }
 }
 
 /// The machine's peripherals: heaters, fans, sensors, LEDs, LED chains.
@@ -296,6 +327,7 @@ impl Peripherals {
                     channel: h.cfg.sensor.index,
                     rising: h.divider.rising(),
                     raw_on: h.divider.raw(*t).round() as u16,
+                    duty: duty16(f.on_duty * f.max_power),
                 })
             });
             let cool = f.cool.as_ref().and_then(|c| {
@@ -334,12 +366,16 @@ impl Peripherals {
                         .raw(c.p.target + COOL_BACKSTOP_ABOVE_TARGET_C)
                         .round()
                         .clamp(0.0, 65_534.0) as u16,
+                    // Full here: `max-power` is 1 for it to be armed.
+                    duty: duty16(f.max_power),
                 })
             });
             devs[dev]
                 .client
                 .configure_pwm(&kiseki_proto::PwmConfig {
                     output: f.output.index,
+                    // `max-power` is a hard limit on the device too.
+                    max_duty: duty16(f.max_power),
                     link,
                 })
                 .map_err(|e| MachineError::Device {
@@ -390,6 +426,7 @@ impl Peripherals {
                 .client
                 .configure_pwm(&kiseki_proto::PwmConfig {
                     output: l.output.index,
+                    max_duty: duty16(l.max_power),
                     link: None,
                 })
                 .map_err(|e| MachineError::Device {
@@ -668,11 +705,7 @@ impl Peripherals {
                             ));
                         }
                     }
-                    let want = duty16(if f.forced {
-                        1.0
-                    } else {
-                        f.duty * f.cfg.max_power
-                    });
+                    let want = f.want();
                     f.refresh_left -= dt;
                     if f.refresh_left <= 0.0 {
                         f.sent = None;
@@ -779,7 +812,7 @@ impl Peripherals {
             }
             f.off_left = 0.0;
             f.duty = m.idle_duty;
-            let want = duty16(f.duty * f.cfg.max_power);
+            let want = f.want();
             let dev = f.cfg.output.device;
             if !failed(dev)
                 && let Some(d) = devs.get_mut(dev)
@@ -865,13 +898,12 @@ impl Peripherals {
     {
         let f = self.fans.get_mut(i).ok_or("no such fan")?;
         f.duty = duty.clamp(0.0, 1.0);
-        if !f.forced {
-            let want = duty16(f.duty * f.cfg.max_power);
-            if let Some(d) = devs.get_mut(f.cfg.output.device)
-                && d.client.set_pwm(f.cfg.output.index, want).is_ok()
-            {
-                f.sent = Some(want);
-            }
+        let want = f.want();
+        if f.sent != Some(want)
+            && let Some(d) = devs.get_mut(f.cfg.output.device)
+            && d.client.set_pwm(f.cfg.output.index, want).is_ok()
+        {
+            f.sent = Some(want);
         }
         Ok(())
     }
@@ -1057,6 +1089,7 @@ impl Peripherals {
                 duty: f.duty,
                 forced: f.forced || f.device_forced,
                 heater: f.cfg.heater.as_ref().map(|(h, _)| h.clone()),
+                held_duty: f.held_duty(),
             })
             .collect()
     }
@@ -1073,6 +1106,7 @@ mod fan_status_tests {
             duty: 0.0,
             forced: false,
             heater: Some("extruder".into()),
+            held_duty: 1.0,
         };
         assert_eq!(f.actual_duty(), 0.0);
         f.forced = true;
@@ -1080,5 +1114,11 @@ mod fan_status_tests {
         f.duty = 0.3;
         f.forced = false;
         assert_eq!(f.actual_duty(), 0.3);
+        // An `on-duty` below 1: held at it, a higher set duty wins.
+        f.held_duty = 0.6;
+        f.forced = true;
+        assert_eq!(f.actual_duty(), 0.6);
+        f.duty = 0.8;
+        assert_eq!(f.actual_duty(), 0.8);
     }
 }

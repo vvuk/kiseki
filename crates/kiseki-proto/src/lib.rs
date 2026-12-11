@@ -2489,9 +2489,9 @@ pub struct PwmSet {
     pub duty: u16,
 }
 
-/// Device-side heater-linked fan ([`PwmConfig::link`]): the fan runs at full
-/// duty, whatever the host commands, while ADC channel `channel` reads at
-/// or hot-ward of `raw_on`.
+/// Device-side heater-linked fan ([`PwmConfig::link`]): the fan runs at
+/// least at `duty`, whatever the host commands, while ADC channel `channel`
+/// reads at or hot-ward of `raw_on` (a higher commanded duty still wins).
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FanLink {
     /// ADC channel.
@@ -2500,15 +2500,23 @@ pub struct FanLink {
     pub rising: bool,
     /// Threshold, raw units.
     pub raw_on: u16,
+    /// Duty held while hot, 0..=65535 (the host has applied the fan's
+    /// `max-power` and `on-duty`).
+    pub duty: u16,
 }
 
-/// Configure a PWM output's device-side heater link, the fan backstop
-/// (`None`: no link).
+/// Configure a PWM output: its duty cap and its device-side heater link,
+/// the fan backstop (`None`: no link).
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PwmConfig {
     /// PWM output index (board `pwm-output` order).
     pub output: u8,
-    /// Link.
+    /// Largest duty the output is ever driven at, 0..=65535 (the fan's or
+    /// LED's `max-power`): every [`PwmSet`] and the link's duty are
+    /// clamped to it. An output never configured has no cap.
+    pub max_duty: u16,
+    /// Link. Refused ([`ThermalError::BadLimits`]) when it would hold the
+    /// output at duty 0 (`duty` 0, or `max_duty` 0).
     pub link: Option<FanLink>,
 }
 
@@ -3994,13 +4002,15 @@ mod tests {
         assert_eq!(encode(&mut buf, HeaterConfigEp::RESP_ID, 0, &e).unwrap(), 5);
         let fc = PwmConfig {
             output: 255,
+            max_duty: u16::MAX,
             link: Some(FanLink {
                 channel: 255,
                 rising: true,
                 raw_on: u16::MAX,
+                duty: u16::MAX,
             }),
         };
-        assert_eq!(encode(&mut buf, PwmConfigEp::REQ_ID, 0, &fc).unwrap(), 10);
+        assert_eq!(encode(&mut buf, PwmConfigEp::REQ_ID, 0, &fc).unwrap(), 16);
     }
 
     #[test]

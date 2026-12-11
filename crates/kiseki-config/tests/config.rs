@@ -1193,7 +1193,7 @@ heater "bed" output="main:HB" sensor="main:THB" {
     max-target 90
 }
 fan "part" output="main:FAN0"
-fan "hs" output="main:FAN1" { heater "hotend"; on-above 50; }
+fan "hs" output="main:FAN1" { heater "hotend"; on-above 50; on-duty 0.6; }
 "#,
     );
     let c = load("heaters_ok", &[("p.kdl", &text)]).unwrap();
@@ -1205,7 +1205,81 @@ fan "hs" output="main:FAN1" { heater "hotend"; on-above 50; }
     assert!(!h.bed && c.heaters[1].bed);
     assert!(matches!(h.control, ControlConfig::Model { .. }));
     assert_eq!(c.fans[1].heater, Some(("hotend".into(), 50.0)));
+    assert_eq!(c.fans[1].on_duty, 0.6);
+    // Without `on-duty`: full (of max-power); an unlinked fan: 1.
+    assert_eq!(c.fans[0].on_duty, 1.0);
+    // The summary names the held duty below 1, and a max-power below 1.
+    let sum = c.summary();
+    assert!(
+        sum.contains("on with heater hotend above 50 °C at 60 % of max-power"),
+        "{sum}"
+    );
+    let c2 = load(
+        "heaters_ok_capped",
+        &[(
+            "p.kdl",
+            &text.replace("on-duty 0.6;", "on-duty 0.6; max-power 0.5;"),
+        )],
+    )
+    .unwrap();
+    assert!(
+        c2.summary()
+            .contains("(fan 1), max-power 50 %, on with heater"),
+        "{}",
+        c2.summary()
+    );
+    let c = load(
+        "heaters_ok_default",
+        &[("p.kdl", &text.replace(" on-duty 0.6;", ""))],
+    )
+    .unwrap();
+    assert_eq!(c.fans[1].on_duty, 1.0);
     assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+}
+
+/// `on-duty`: above 0 up to 1, and only on a heater-linked fan (0 would
+/// turn the heat-creep backstop off).
+#[test]
+fn on_duty_is_refused_when_invalid() {
+    let base = r#"
+heater "hotend" output="main:HE0" sensor="main:TH0" {
+    sensor-type "epcos-b57560g104f"
+    max-temp 285
+    max-target 270
+}
+"#;
+    for (t, fan, msg) in [
+        (
+            "on_duty_zero",
+            r#"fan "hs" output="main:FAN1" { heater "hotend"; on-above 50; on-duty 0; }"#,
+            "`on-duty` 0 is outside 0..=1 (and not 0)",
+        ),
+        (
+            "on_duty_above_one",
+            r#"fan "hs" output="main:FAN1" { heater "hotend"; on-above 50; on-duty 1.5; }"#,
+            "`on-duty` 1.5 is outside 0..=1",
+        ),
+        (
+            // Rounds to a device duty of 0 (reviewer's case): the link
+            // would hold nothing.
+            "on_duty_rounds_to_zero",
+            r#"fan "hs" output="main:FAN1" { heater "hotend"; on-above 50; on-duty 0.00001; max-power 0.1; }"#,
+            "fan `hs`: `on-duty` x `max-power` is 0 on the device",
+        ),
+        (
+            "max_power_rounds_to_zero",
+            r#"fan "hs" output="main:FAN1" { max-power 0.000001; }"#,
+            "`max-power` 0 would keep the output off for good",
+        ),
+        (
+            "on_duty_unlinked",
+            r#"fan "hs" output="main:FAN1" { on-duty 0.5; }"#,
+            "fan `hs`: `on-duty` goes with `heater`",
+        ),
+    ] {
+        let e = errors(t, &[("p.kdl", &with(&format!("{base}{fan}\n")))]);
+        assert!(has(&e, msg), "{t}: {e:?}");
+    }
 }
 
 /// A `points` curve read above its highest point is extrapolated: a

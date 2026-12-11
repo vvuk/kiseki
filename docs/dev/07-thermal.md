@@ -92,8 +92,11 @@ A board's switched outputs are generic: `pwm-output` in the board file and
 config places on such an output.
 
 A fan can be linked to a heater (`FanLink` in `PwmConfig`). The device
-then forces the fan on while that heater's sensor reads above a threshold,
-whatever the host does. This is the rule for a hotend's heat-sink fan.
+then holds the fan at least at the link's duty (the fan's `on-duty` x
+`max-power`) while that heater's sensor reads above a threshold, whatever
+the host does. This is the rule for a hotend's heat-sink fan.
+`PwmConfig::max_duty` (the fan's or LED's `max-power`) caps every duty
+of the output on the device, commanded or held.
 
 ## Host side
 

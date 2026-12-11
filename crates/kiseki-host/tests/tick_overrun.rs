@@ -103,6 +103,7 @@ fn injected_overrun_latches_refuses_and_stays_reachable() {
     assert_eq!(
         c.request::<PwmConfigEp>(&PwmConfig {
             output: 0,
+            max_duty: u16::MAX,
             link: None
         })
         .unwrap(),

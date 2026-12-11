@@ -270,6 +270,11 @@ history at revision `d90c92ab`.
   the software does not enforce it (user).
 - A fan that cools a sensor (`cool`) never faults for failing to cool
   (user, 2026-11-30).
+- A fan's `max-power` is a hard limit on every path, the heater link
+  included, on the host and on the device; the duty a heater-linked fan is
+  held at above `on-above` is configurable (a fraction of `max-power`,
+  default 1). Fan duties in the API, macros and displays are fractions of
+  `max-power` (user, 2026-12-11).
 - "Stuck on" with duty 0 is three host rules, any one faulting: a rise
   within a sliding window (rate), a rise to above a held target, and a
   rise to above a configurable passive ceiling. Outside warming of an idle

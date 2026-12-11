@@ -22,7 +22,7 @@ pub const RESOLUTION_WARN_C: f64 = 1.0;
 
 const HEATER_CHILDREN: &str = "sensor-type, min-temp, max-temp, max-target, max-power, pwm-period-ms, \
      min-extrude-temp, control, runaway";
-const FAN_CHILDREN: &str = "max-power, heater, on-above, with-motors, cool";
+const FAN_CHILDREN: &str = "max-power, heater, on-above, on-duty, with-motors, cool";
 const COOL_CHILDREN: &str =
     "target, min-temp, min-duty, max-duty, hysteresis, kick, fault-duty, max-temp";
 const SENSOR_CHILDREN: &str = "sensor-type, min-temp, max-temp";
@@ -189,12 +189,17 @@ pub struct FanConfig {
     pub name: String,
     /// Output (board `pwm-output`).
     pub output: ThermalRef,
-    /// Largest duty, 0..1.
+    /// Largest duty, 0..1: a hard limit on every path, the heater link
+    /// included. Every other duty of the fan is a fraction of it.
     pub max_power: f64,
-    /// Heater-linked: on at full power while this heater is at or above
-    /// the temperature (host rule; the device enforces it too when the
-    /// heater's sensor is on the fan's device).
+    /// Heater-linked: held at least at `on_duty` while this heater is at
+    /// or above the temperature (host rule; the device enforces it too
+    /// when the heater's sensor is on the fan's device).
     pub heater: Option<(String, f64)>,
+    /// `on-duty`: the duty a heater-linked fan is held at above
+    /// `on-above`, a fraction of `max_power` above 0 up to 1 (default 1;
+    /// 1 without `heater`).
+    pub on_duty: f64,
     /// Motor-linked (`with-motors`): runs while a stepper is enabled.
     pub motors: Option<MotorFan>,
     /// Temperature-controlled (`cool`): keeps a sensor below a target.
@@ -425,6 +430,7 @@ pub(crate) struct RawFan {
     max_power: f64,
     heater: Option<String>,
     on_above: Option<f64>,
+    on_duty: Option<f64>,
     motors: Option<MotorFan>,
     cool: Option<RawCool>,
     origin: Origin,
@@ -458,7 +464,8 @@ pub(crate) struct RawSensor {
 /// disable it. PROPOSED.
 fn max_power(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<f64> {
     let v = ranged(ctx, c, 0.0, 1.0)?;
-    if v <= 0.0 {
+    // The device's duty is in 1/65 535 steps: below half a step is 0.
+    if (v * 65_535.0).round() < 1.0 {
         ctx.err(
             c.span().offset(),
             "`max-power` 0 would keep the output off for good; use a value above 0 (remove the node to disable it)"
@@ -788,6 +795,7 @@ pub(crate) fn fan(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<Raw
         max_power: 1.0,
         heater: None,
         on_above: None,
+        on_duty: None,
         motors: None,
         cool: None,
         origin: ctx.origin(node.span().offset()),
@@ -811,6 +819,11 @@ pub(crate) fn fan(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<Raw
             "on-above" => {
                 f.on_above = ranged(ctx, c, 0.0, 500.0);
                 ok &= f.on_above.is_some();
+            }
+            "on-duty" => {
+                // 0 would turn the heat-creep backstop off: refused.
+                f.on_duty = ranged_nonzero(ctx, c, 0.0, 1.0);
+                ok &= f.on_duty.is_some();
             }
             "with-motors" => {
                 f.motors = with_motors(ctx, c);
@@ -844,6 +857,27 @@ pub(crate) fn fan(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<Raw
                 rules.join(" and ")
             ),
             Some("a fan is manual (M106), heater-linked, motor-linked or temperature-controlled; use two fans for two jobs"),
+        );
+        ok = false;
+    }
+    if f.on_duty.is_some() && f.heater.is_none() {
+        ctx.err_help(
+            node.span().offset(),
+            format!("fan `{}`: `on-duty` goes with `heater`", f.name),
+            Some("a heater-linked fan held at 60 % of max-power: `heater \"hotend\"; on-above 50; on-duty 0.6`"),
+        );
+        ok = false;
+    }
+    // The device link's duty is `on-duty` x `max-power` in 1/65 535 steps:
+    // one that rounds to 0 would hold nothing (the device refuses it too).
+    if f.heater.is_some() && (f.on_duty.unwrap_or(1.0) * f.max_power * 65_535.0).round() < 1.0 {
+        ctx.err_help(
+            node.span().offset(),
+            format!(
+                "fan `{}`: `on-duty` x `max-power` is 0 on the device: the heater link would hold the fan at 0",
+                f.name
+            ),
+            Some("hold a heat-sink fan at a duty that spins it, e.g. `on-duty 1` (the default)"),
         );
         ok = false;
     }
@@ -1538,6 +1572,7 @@ pub(crate) fn resolve(
             name: f.name.clone(),
             output: out,
             max_power: f.max_power,
+            on_duty: heater.as_ref().and(f.on_duty).unwrap_or(1.0),
             heater,
             motors,
             cool,
@@ -1706,13 +1741,25 @@ pub(crate) fn summary(c: &crate::PrinterConfig) -> String {
     for f in &c.fans {
         let _ = writeln!(
             s,
-            "  fan {}: {}:{} (fan {}){}",
+            "  fan {}: {}:{} (fan {}){}{}",
             f.name,
             c.devices[f.output.device].name,
             f.output.name,
             f.output.index,
+            if f.max_power < 1.0 {
+                format!(", max-power {:.0} %", f.max_power * 100.0)
+            } else {
+                String::new()
+            },
             match (&f.heater, &f.motors, &f.cool) {
-                (Some((h, t)), _, _) => format!(", on with heater {h} above {t} °C"),
+                (Some((h, t)), _, _) => format!(
+                    ", on with heater {h} above {t} °C{}",
+                    if f.on_duty < 1.0 {
+                        format!(" at {:.0} % of max-power", f.on_duty * 100.0)
+                    } else {
+                        String::new()
+                    }
+                ),
                 (_, _, Some(k)) => format!(
                     ", keeps {} at or below {} °C ({:.0} % at {} °C to {:.0} % at {} °C{})",
                     k.sensor,

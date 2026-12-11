@@ -954,10 +954,17 @@ Design and safety argument: [thermal.md](thermal.md). Keys chosen from
   `until` to now + `HEATER_MAX_HOLD_MS` (3 s); at `until` the output goes
   to 0 and a `HeaterDeadline` `Warning` fault is published (not latched).
   Ignored and counted for an unconfigured heater or while faulted.
-- `PwmSet { output, duty }` (topic); `PwmConfig { output, link:
-  Option<FanLink { channel, rising, raw_on }> }`: with a link (the
-  heater-linked fan backstop) the device runs the output at full while the
-  channel reads at or hot-ward of `raw_on`.
+- `PwmSet { output, duty }` (topic); `PwmConfig { output, max_duty, link:
+  Option<FanLink { channel, rising, raw_on, duty }> }`: `max_duty` caps
+  every duty of the output, each `PwmSet` and the link's (the fan's or
+  LED's `max-power`; an output never configured has no cap; a new
+  `PwmConfig` replaces it). With a link (the heater-linked fan backstop)
+  the device runs the output at least at the link's `duty` (the host has
+  applied the fan's `max-power` and `on-duty`; a higher `PwmSet` duty
+  still wins) while the channel reads at or hot-ward of `raw_on`, with or
+  without the host. A link that would hold the output at 0 (`duty` 0 or
+  `max_duty` 0) is refused with `BadLimits`. `max_duty` and the link's
+  `duty` added with K-640 (2026-12-11; the schema hash changed with them).
 - Faults: `FaultSource::Heater(i)`; codes `OverTemp`, `SensorRange`,
   `SensorJump`, `SensorStuck`, `HeatingStalled`, `SensorStale`
   (`StopMotion`, latched, all heaters off; repeats while latched are not

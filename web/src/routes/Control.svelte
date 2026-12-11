@@ -192,7 +192,7 @@
             <tr>
               <td>fan {name}</td>
               <td class="num">{pct(f.duty ?? 0)}</td>
-              <td class="muted" title={f.forced ? `held at full by its ${f.heater ? `heater link (${f.heater})` : 'device'} while hot; set: ${pct(f.set_duty ?? 0)}` : ''}>{#if f.forced}{f.heater ?? 'held'}{/if}</td>
+              <td class="muted" title={f.forced ? `${f.heater ? `held on by heater ${f.heater}` : 'held on by the device'} while hot; set: ${pct(f.set_duty ?? 0)}` : ''}>{#if f.forced}{f.heater ?? 'held'}{/if}</td>
               <td></td>
               <td class="set">
                 {#if f.rule}

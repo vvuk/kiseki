@@ -1633,6 +1633,7 @@ heater "hotend" output="main:HE0" sensor="main:TH0" {
 }
 fan "part" output="main:FAN0" { max-power 1.0; }
 fan "hotend-fan" output="main:FAN1" { heater "hotend"; on-above 50; }   // heater-linked
+                                         // (on-duty 1: the duty held above on-above, of max-power)
 fan "controller" output="main:FAN2" {                                   // motor-linked
     with-motors { steppers "stepper-x" "stepper-y"; duty 1.0; idle-duty 0; off-delay 30; }
 }
@@ -1685,12 +1686,24 @@ led "case" output="main:FAN3" { default 0; max-power 1.0; }             // LED s
   [thermal.md](thermal.md)).
 
 **Fan.** `output` must be a board `pwm-output`. A fan is manual (`M106`) or has at
-most one of `heater`, `with-motors` and `cool`; a bound fan cannot be set
-by M106 and does not count in `M106 P<n>`.
+most one of `heater`, `with-motors` and `cool`. A fan with `with-motors`
+or `cool` (a bound fan) cannot be set by M106 and does not count in
+`M106 P<n>`; a heater-linked fan can be set like a manual one.
 
-* **Heater-linked** (`heater` and `on-above`, both needed): full power
-  while that heater is at or above the temperature. A host rule; the
-  device enforces it too when the heater's sensor is on the fan's device.
+* **Heater-linked** (`heater` and `on-above`, both needed): held at
+  `on-duty` while that heater is at or above the temperature, or at the
+  set duty if that is higher. `on-duty` is a fraction of the fan's
+  `max-power`, above 0 up to 1 (default 1: the fan at `max-power`); 0,
+  a product `on-duty` x `max-power` that rounds to a device duty of 0
+  (below 1/65 535), and `on-duty` without `heater` are refused. A host rule; the device enforces
+  it too when the heater's sensor is on the fan's device, with the host
+  gone as well.
+* **`max-power`** (user decision 2026-12-11) is a hard limit on every path
+  of a fan, the heater link included, on the host and on the device (the
+  host sends it as the output's `max_duty`): every duty of the fan (M106,
+  `SET_FAN`, `fan.set`, a rule's, `on-duty`) is a fraction of it, and
+  the API, macros and displays report duties the same way (100 % is
+  `max-power`).
 * **`with-motors`** (names and defaults decided by the user 2026-11-30;
   [thermal.md](thermal.md) "Bound fans"): runs at `duty` (default 1) while
   any of its `steppers` is enabled (default: every stepper; unknown names
@@ -1711,8 +1724,8 @@ by M106 and does not count in `M106 P<n>`.
     band reaching outside the sensor's `min-temp..max-temp`, an unknown
     sensor name.
   * With `max-duty` or the fan's `max-power` below 1, the device's
-    full-speed backstop at `target + 5 °C` is not armed (it ignores both
-    caps and has no hysteresis); the caps are hard.
+    full-speed backstop at `target + 5 °C` is not armed (it has no
+    hysteresis and would fight the cap); the caps are hard.
   * A sensor on another device than the fan gets 2 s for its device's
     first report, and a reading not refreshed for 1 s counts as no
     reading.

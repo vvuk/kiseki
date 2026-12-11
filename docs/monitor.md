@@ -229,7 +229,7 @@ follow the system; the "Theme" button forces one (remembered per browser).
   label/value pairs on a phone) with messages/s,
   drift, RTT (window minimum), drop counters, link state; relay counts.
 * **Thermal**: temperature with dashed target per heater, duty; fans
-  (the duty they run at; while a heater link holds one at full, a muted tag
+  (the duty they run at; while a heater link holds one on, a muted tag
   names the heater, with the set duty in its tooltip).
 * **Events**: newest first; selecting one zooms to +-15 s around it. Every
   chart marks events on its time axis (grey info, amber warn, red fault).
@@ -334,7 +334,7 @@ After the hello a new client gets the last 64 events (see `event`).
 | `devices[].motors[]` | `outstanding` (sent, not reported completed; `null`: no run), `credit` (depth - outstanding), `waiting` (generated, not sent), `usteps` (position now), `steps_per_s` (signed: direction) |
 | `relay` | `stops` forwarded, `alive_forwarded` keepalives |
 | `heaters[]` | `temp_c`, `target_c`, `duty` (applied) |
-| `fans[]` | `duty` (the duty the fan runs at: 1 while `forced`), `set_duty` (what was set: M106, a rule), `forced` (the heater link, or the device's cooling backstop, holds the fan at 100 % whatever was set); both duties are fractions of the fan's `max-power` |
+| `fans[]` | `duty` (the duty the fan runs at; while `forced` at least the held duty: the heater link's `on-duty`, 1 by default and for the cooling backstop), `set_duty` (what was set: M106, a rule), `forced` (the heater link, or the device's cooling backstop, holds the fan on whatever was set); both duties are fractions of the fan's `max-power` |
 | `tap` | the tap itself: `hold_us` (real time the machine lock was held for this snapshot's copy), `hold_max_us` (largest since the tap started), `clients` |
 
 ### `event`

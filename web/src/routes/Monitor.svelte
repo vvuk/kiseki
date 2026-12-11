@@ -391,7 +391,7 @@
               <li>
                 <span class="fname">{f}</span>
                 <span class="track"><span class="fill" style:width="{fanRunning(s) * 100}%"></span></span>
-                <span class="num v" title={s?.forced ? `held at full by its ${hello.fan_heaters?.[k] ? `heater link (${hello.fan_heaters[k]})` : 'device'} while hot; set: ${pct(fanSet(s))}` : ''}>{s ? pct(fanRunning(s)) : pct(undefined)}{#if s?.forced}<span class="held">{hello.fan_heaters?.[k] ?? 'held'}</span>{/if}</span>
+                <span class="num v" title={s?.forced ? `${hello.fan_heaters?.[k] ? `held on by heater ${hello.fan_heaters[k]}` : 'held on by the device'} while hot; set: ${pct(fanSet(s))}` : ''}>{s ? pct(fanRunning(s)) : pct(undefined)}{#if s?.forced}<span class="held">{hello.fan_heaters?.[k] ?? 'held'}</span>{/if}</span>
               </li>
             {/each}
           </ul>

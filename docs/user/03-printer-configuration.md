@@ -353,7 +353,8 @@ fan "hotend-fan" output="main:FAN1" {
 | node | what it is |
 |---|---|
 | `fan "f" output=...` | A fan set by `M106`. |
-| `fan "f" output=... { heater "hotend"; on-above 50 }` | On while the heater is above 50 °C. The device enforces this by itself. |
+| `fan "f" output=... { heater "hotend"; on-above 50 }` | On while the heater is above 50 °C. The device enforces this by itself. Add `on-duty 0.6` to hold it at 60 % instead of full (a fraction of `max-power`, above 0 up to 1, default 1); a higher M106 still wins. |
+| `fan "f" output=... { max-power 0.8 }` | The most the fan is ever driven at, on every path, the heater link included; the device enforces it too. Every fan duty you set or see (M106, `SET_FAN`, the web pages) is a fraction of it: 100 % is `max-power`. |
 | `fan "f" output=... { with-motors { duty 1.0; idle-duty 0; off-delay 30 } }` | On while the stepper drivers are enabled (optionally only `steppers "..."`). |
 | `fan "f" output=... { cool "bay" { target 45; min-temp 35; min-duty 0.3 } }` | Keeps a sensor below a target: off below `min-temp`, full speed at `target`. |
 | `temperature-sensor "bay" sensor="main:T2" { sensor-type "..." }` | A thermistor without a heater. |

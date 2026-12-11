@@ -533,8 +533,8 @@ pub struct HeaterObj {
 /// `fans.<name>`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FanObj {
-    /// The duty the fan runs at, a fraction of its `max-power` (1 while
-    /// `forced`).
+    /// The duty the fan runs at, a fraction of its `max-power` (while
+    /// `forced`, at least its `on-duty`, 1 by default).
     #[schemars(extend("x-unit" = "fraction", "x-class" = "live"))]
     pub duty: Option<f64>,
     /// The duty set (M106, `SET_FAN`, `fan.set`, a rule), a fraction of
@@ -545,8 +545,8 @@ pub struct FanObj {
     /// The heater its config links it to; `null`: unlinked.
     #[schemars(extend("x-unit" = "none", "x-class" = "static"))]
     pub heater: Option<String>,
-    /// Held on at full power by its heater link (or the device's cooling
-    /// backstop) whatever was set.
+    /// Held on by its heater link (or the device's cooling backstop)
+    /// whatever was set.
     #[schemars(extend("x-unit" = "none", "x-class" = "live"))]
     pub forced: Option<bool>,
     /// The config rule that sets it (`with-motors`, `cool`); `null`: set

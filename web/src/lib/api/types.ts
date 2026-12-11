@@ -153,13 +153,13 @@ export interface HeaterState {
 
 export interface FanState {
   name: string;
-  /** the duty the fan runs at, 0..1 of max-power (1 while forced) */
+  /** the duty the fan runs at, 0..1 of max-power (while forced at least its on-duty) */
   duty: number;
   /** the duty set (M106, a rule); differs from duty while forced */
   set_duty: number;
   /** the heater its config links it to */
   heater: S;
-  /** held on at full by its heater link (or the device's cooling backstop) */
+  /** held on by its heater (at least its on-duty) or the device's cooling backstop */
   forced: boolean;
 }
 
@@ -963,13 +963,13 @@ export interface HeaterObj {
   c_per_code: N;
 }
 export interface FanObj {
-  /** The duty the fan runs at, 0..1 of max-power (1 while forced). */
+  /** The duty the fan runs at, 0..1 of max-power (while forced at least its on-duty). */
   duty: N;
   /** The duty set; differs from duty while forced. */
   set_duty: N;
   /** The heater its config links it to; null: unlinked. */
   heater: S;
-  /** Held on at full by its heater link (or the cooling backstop). */
+  /** Held on by its heater (at least its on-duty) or the cooling backstop. */
   forced: boolean | null;
   /** The config rule that sets it (`with-motors`, `cool`); null: set by hand. */
   rule: S;
