@@ -113,6 +113,16 @@ struct Pwm {
 }
 
 impl Pwm {
+    /// Off, nothing driven (`Default`, as a constant: K-615).
+    const OFF: Self = Self {
+        period: 0,
+        on: 0,
+        phase: 0,
+        level: false,
+        driven: false,
+        carry: 0,
+    };
+
     /// Advance by `d` ticks (the time the previous level was held); the
     /// new level, held until the next call (assumed about `d` later).
     fn advance(&mut self, d: u32) -> bool {
@@ -236,6 +246,20 @@ struct HeaterState {
 }
 
 impl HeaterState {
+    /// Unconfigured (`Default`, as a constant: K-615).
+    const OFF: Self = Self {
+        cfg: None,
+        duty: 0,
+        until: 0,
+        pwm: Pwm::OFF,
+        window: None,
+        window_reports: 0,
+        prev: None,
+        stuck: 0,
+        stale: 0,
+        armed: false,
+    };
+
     fn active(&self) -> bool {
         self.duty > 0
     }
@@ -252,6 +276,15 @@ struct PwmOutputState {
 }
 
 impl PwmOutputState {
+    /// Unconfigured (`Default`, as a constant: K-615).
+    const OFF: Self = Self {
+        duty: 0,
+        link: None,
+        forced: false,
+        pwm: Pwm::OFF,
+        hw_out: 0,
+    };
+
     /// The duty the output should run at (forced on by its fan link: full).
     fn effective(&self) -> u16 {
         if self.forced { u16::MAX } else { self.duty }
@@ -297,26 +330,31 @@ pub(crate) struct ThermalCore {
 pub(crate) type ThermalFault = (u8, FaultCode, u32);
 
 impl ThermalCore {
+    /// Not inlined, every large field a constant: built straight into the
+    /// caller's result, no stack copy (`ctx::split_parts`, K-615).
+    #[inline(never)]
     pub(crate) fn new(now: Tick, tick_rate: u32) -> Self {
         let sample_ticks = tick_rate
             .checked_div(REPORT_HZ * OVERSAMPLE as u32)
             .unwrap_or(1)
             .max(1);
         let out_period = tick_rate.checked_div(PWM_OUTPUT_HZ).unwrap_or(1).max(1);
-        let mut outputs = [PwmOutputState::default(); MAX_PWM_OUTPUTS];
-        for f in &mut outputs {
-            f.pwm.period = out_period;
-        }
         Self {
-            heaters: [HeaterState::default(); MAX_WIRE_HEATERS],
-            outputs,
-            acc: [0; MAX_WIRE_ADC],
-            invalid: [false; MAX_WIRE_ADC],
+            heaters: const { [HeaterState::OFF; MAX_WIRE_HEATERS] },
+            outputs: [PwmOutputState {
+                pwm: Pwm {
+                    period: out_period,
+                    ..Pwm::OFF
+                },
+                ..PwmOutputState::OFF
+            }; MAX_PWM_OUTPUTS],
+            acc: const { [0; MAX_WIRE_ADC] },
+            invalid: const { [false; MAX_WIRE_ADC] },
             samples: 0,
             next_sample: now.wrapping_add(sample_ticks),
             sample_ticks,
             last_pwm: now,
-            last_raw: [0; MAX_WIRE_ADC],
+            last_raw: const { [0; MAX_WIRE_ADC] },
             tick_rate,
             quiet: false,
             refused: 0,
@@ -807,6 +845,23 @@ fn no_weaker(old: &HeaterConfig, new: &HeaterConfig) -> bool {
 #[allow(clippy::arithmetic_side_effects)]
 mod pwm_tests {
     use super::Pwm;
+
+    /// The constants are the derived `Default`s (K-615: the constructor
+    /// uses them so that the core is built in place).
+    #[test]
+    fn off_constants_are_the_defaults() {
+        extern crate std;
+        use std::format;
+        assert_eq!(format!("{:?}", Pwm::OFF), format!("{:?}", Pwm::default()));
+        assert_eq!(
+            format!("{:?}", super::HeaterState::OFF),
+            format!("{:?}", super::HeaterState::default())
+        );
+        assert_eq!(
+            format!("{:?}", super::PwmOutputState::OFF),
+            format!("{:?}", super::PwmOutputState::default())
+        );
+    }
 
     fn pwm(period: u32, phase: u32, on: u32) -> Pwm {
         Pwm {

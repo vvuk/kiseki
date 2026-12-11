@@ -33,41 +33,124 @@ use core::sync::atomic::Ordering;
 /// Split `sh` once into the two contexts. The borrow lasts as long as the
 /// contexts: on a chip `sh` is a `'static` (split at boot, before the
 /// motion interrupt starts); the simulator leaks one per device.
+///
+/// [`split_parts`] then [`LinkParts::into_ctx`] and
+/// [`MotionParts::into_ctx`], returned together.
 pub fn split<'a, H: Hal, const M: usize, const Q: usize, const P: usize>(
     sh: &'a mut Shared<M, Q>,
     hal: &H,
     cfg: Config,
 ) -> (MotionCtx<'a, M, Q, P>, LinkCtx<'a, M, Q, P>) {
-    const {
-        assert!(
-            Q <= MAX_QUEUE_DEPTH as usize,
-            "queue depth above MAX_QUEUE_DEPTH"
-        );
-        assert!(Q >= 2, "queue depth below 2 cannot stream");
-        assert!(M <= 255 && P <= 255, "motor/pin-slot counts must fit u8");
-    }
+    let (m, l) = split_parts(sh, hal, cfg);
+    let l = l.into_ctx();
+    l.publish_gates(hal);
+    (m.into_ctx(), l)
+}
+
+/// [`split`] in steps, for a chip that stores each context in its own
+/// static: the ports, the configuration and the boot tick (a few words
+/// each); then each context built by its own `into_ctx` where it is
+/// stored; then [`LinkCtx::publish_gates`]. A context is large (hundreds
+/// of bytes to kilobytes), and the pair [`split`] returns was copied on
+/// the stack once more before each half reached its static: at boot on
+/// the STM32F103 those copies overflowed the stack (K-615). The motion
+/// context is built by [`MotionParts::into_ctx`], not inlined, from cores
+/// whose constructors (not inlined either) take every large field from a
+/// constant, so each level is built straight into its caller's result and
+/// the only stack copy left is the caller's own, into its static. [`split`]
+/// is these steps, so both paths build the same contexts.
+pub fn split_parts<'a, H: Hal, const M: usize, const Q: usize>(
+    sh: &'a mut Shared<M, Q>,
+    hal: &H,
+    cfg: Config,
+) -> (MotionParts<'a, M, Q>, LinkParts<'a, M, Q>) {
     let boot = hal.now();
     let ports = sh.split(false);
-    let l = LinkCore::new(cfg);
-    l.publish_gates(hal, &ports.link);
     (
-        MotionCtx {
-            m: MotionCore::new(cfg.motion_tick_ticks, cfg.tick_rate_hz),
-            h: HouseCore::new(boot, cfg.tick_rate_hz, cfg.motion_tick_ticks, cfg.watchdog),
+        MotionParts {
             mp: ports.motion,
             hp: ports.house,
-            out: RingOutbox {
-                p: ports.tx,
-                stage: TxMsg::EMPTY,
-            },
+            tx: ports.tx,
+            cfg,
+            boot,
         },
-        LinkCtx {
-            l,
+        LinkParts {
             p: ports.link,
             rx: ports.tx_rx,
-            replies_out: 0,
+            cfg,
         },
     )
+}
+
+/// The motion interrupt's share of a split ([`split_parts`]): its ports,
+/// before [`MotionParts::into_ctx`] builds the context.
+pub struct MotionParts<'a, const M: usize, const Q: usize> {
+    mp: MotionPort<'a, M, Q>,
+    hp: HousePort<'a, M, Q>,
+    tx: TxProducer<'a>,
+    cfg: Config,
+    boot: Tick,
+}
+
+impl<'a, const M: usize, const Q: usize> MotionParts<'a, M, Q> {
+    /// The motion interrupt's context. Not inlined: see [`split_parts`].
+    #[inline(never)]
+    pub fn into_ctx<const P: usize>(self) -> MotionCtx<'a, M, Q, P> {
+        const {
+            assert!(
+                Q <= MAX_QUEUE_DEPTH as usize,
+                "queue depth above MAX_QUEUE_DEPTH"
+            );
+            assert!(Q >= 2, "queue depth below 2 cannot stream");
+            assert!(M <= 255 && P <= 255, "motor/pin-slot counts must fit u8");
+        }
+        let cfg = self.cfg;
+        MotionCtx {
+            m: MotionCore::new(cfg.motion_tick_ticks, cfg.tick_rate_hz),
+            h: HouseCore::new(
+                self.boot,
+                cfg.tick_rate_hz,
+                cfg.motion_tick_ticks,
+                cfg.watchdog,
+            ),
+            mp: self.mp,
+            hp: self.hp,
+            out: RingOutbox {
+                p: self.tx,
+                stage: TxMsg::EMPTY,
+            },
+        }
+    }
+}
+
+/// Thread mode's share of a split ([`split_parts`]): its ports, before
+/// [`LinkParts::into_ctx`] builds the context.
+pub struct LinkParts<'a, const M: usize, const Q: usize> {
+    p: LinkPort<'a, M, Q>,
+    rx: TxConsumer<'a>,
+    cfg: Config,
+}
+
+impl<'a, const M: usize, const Q: usize> LinkParts<'a, M, Q> {
+    /// Thread mode's context (inlined: built in the caller's frame). Call
+    /// [`LinkCtx::publish_gates`] on it before anything else.
+    #[inline(always)]
+    pub fn into_ctx<const P: usize>(self) -> LinkCtx<'a, M, Q, P> {
+        const {
+            assert!(
+                Q <= MAX_QUEUE_DEPTH as usize,
+                "queue depth above MAX_QUEUE_DEPTH"
+            );
+            assert!(Q >= 2, "queue depth below 2 cannot stream");
+            assert!(M <= 255 && P <= 255, "motor/pin-slot counts must fit u8");
+        }
+        LinkCtx {
+            l: LinkCore::new(self.cfg),
+            p: self.p,
+            rx: self.rx,
+            replies_out: 0,
+        }
+    }
 }
 
 /// The interrupt side's outbox: datagrams into the transmit ring. A topic
@@ -265,6 +348,14 @@ pub struct LinkCtx<'a, const M: usize, const Q: usize, const P: usize> {
 }
 
 impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
+    /// Publish which motors' drivers gate their enables (`hal`'s driver
+    /// table, no motor configured yet): once, right after
+    /// [`LinkParts::into_ctx`], before the motion interrupt starts
+    /// ([`split`] does it).
+    pub fn publish_gates<H: LinkHal>(&self, hal: &H) {
+        self.l.publish_gates(hal, &self.p);
+    }
+
     /// Handle one received datagram (`now`: read before decoding, the
     /// clock request's timestamp). Replies to `out`; a request for M or H
     /// is forwarded and answered by that core ([`LinkCtx::ready`]).

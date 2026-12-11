@@ -162,6 +162,8 @@ impl TopicSeq {
 pub(crate) struct StopSeen(u32);
 
 impl StopSeen {
+    /// Nothing seen yet (`Default`, as a constant: K-615).
+    pub(crate) const ZERO: Self = Self(0);
     /// `w` is the value last seen (nothing requested since).
     #[inline]
     pub(crate) fn same(&self, w: u32) -> bool {
@@ -261,6 +263,12 @@ pub(crate) struct EddyProbeSnap {
 }
 
 impl EddyProbeSnap {
+    /// Not sampling, no sample (`Default`, as a constant: K-615).
+    pub(crate) const EMPTY: Self = Self {
+        stale_ticks: None,
+        latest: None,
+        seq: 0,
+    };
     fn encode(&self) -> [u32; 6] {
         let (kind, val, tick) = match self.latest {
             None => (0, 0, 0),
@@ -1354,4 +1362,17 @@ impl<const M: usize, const Q: usize> PushEnd<'_, M, Q> {
         fence(Ordering::SeqCst);
         Some(self.mw.epoch(i) == e)
     }
+}
+
+/// The constants are the derived `Default`s (K-615: the constructors use
+/// them so that the cores are built in place).
+#[cfg(test)]
+#[test]
+fn stop_seen_zero_and_eddy_probe_snap_empty_are_the_defaults() {
+    extern crate std;
+    assert_eq!(
+        std::format!("{:?}", StopSeen::ZERO),
+        std::format!("{:?}", StopSeen::default())
+    );
+    assert_eq!(EddyProbeSnap::EMPTY, EddyProbeSnap::default());
 }

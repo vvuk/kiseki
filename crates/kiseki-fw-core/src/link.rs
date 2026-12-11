@@ -267,12 +267,15 @@ fn eddy_probe_batch_min(tick_rate_hz: u32) -> u32 {
 }
 
 impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
+    /// Not inlined, every large field a constant: built straight into the
+    /// caller's result, no stack copy (`ctx::split_parts`, K-615).
+    #[inline(never)]
     pub(crate) fn new(cfg: Config) -> Self {
         Self {
             cfg,
-            motors: [const { LMotor::new() }; M],
+            motors: const { [const { LMotor::new() }; M] },
             driver_job: None,
-            eddy_probes: [const { EddyProbeState::new() }; MAX_EDDY_PROBES],
+            eddy_probes: const { [const { EddyProbeState::new() }; MAX_EDDY_PROBES] },
             eddy_ended_for_expiry: false,
             eddy_probe_job: None,
             eddy_probe_batch_min: eddy_probe_batch_min(cfg.tick_rate_hz),
@@ -282,7 +285,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             bad_messages: 0,
             tx_dropped: 0,
             latched: None,
-            pending: Ring::new(),
+            pending: const { Ring::new() },
             motion_stalled: false,
             #[cfg(test)]
             not_host: false,

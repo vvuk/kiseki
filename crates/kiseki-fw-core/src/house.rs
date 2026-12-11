@@ -52,6 +52,17 @@ struct SensorState {
     buf: [u16; SENSOR_BATCH_LEN],
 }
 
+impl SensorState {
+    /// Not sampling (`Default`, as a constant: K-615).
+    const IDLE: Self = Self {
+        interval: 0,
+        next: 0,
+        first: 0,
+        fill: 0,
+        buf: [0; SENSOR_BATCH_LEN],
+    };
+}
+
 /// Host-loss watchdog state.
 #[derive(Debug, Clone, Copy)]
 struct HostWatch {
@@ -105,6 +116,9 @@ pub struct HouseCore<const M: usize, const Q: usize> {
 }
 
 impl<const M: usize, const Q: usize> HouseCore<M, Q> {
+    /// Not inlined, every large field a constant: built straight into the
+    /// caller's result, no stack copy (`ctx::split_parts`, K-615).
+    #[inline(never)]
     pub(crate) fn new(
         boot: Tick,
         tick_rate_hz: u32,
@@ -114,7 +128,7 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
         let t = HostTimeout::Millis(HOST_TIMEOUT_DEFAULT_MS);
         Self {
             thermal: ThermalCore::new(boot, tick_rate_hz),
-            sensors: [SensorState::default(); MAX_SENSORS],
+            sensors: const { [SensorState::IDLE; MAX_SENSORS] },
             host: HostWatch {
                 timeout: t,
                 last: boot,
@@ -122,7 +136,7 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
                 expired: false,
                 limit_ticks: host_limit_ticks(t, tick_rate_hz),
             },
-            credit_due: [false; M],
+            credit_due: const { [false; M] },
             credit_any: false,
             fault: None,
             supervisor_lost: false,
@@ -130,17 +144,17 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
             tick_rate_hz,
             motion_tick_ticks,
             watchdog,
-            seen_m: StopSeen::default(),
-            seen_l: StopSeen::default(),
+            seen_m: StopSeen::ZERO,
+            seen_l: StopSeen::ZERO,
             seen_news_m: 0,
             seen_news_l: 0,
             backlog: false,
             seen_heard: 0,
             seen_kicks: 0,
-            seen_kick: [0; M],
+            seen_kick: const { [0; M] },
             seen_lost: 0,
-            seen_lost_m: [0; M],
-            handed: [0; M],
+            seen_lost_m: const { [0; M] },
+            handed: const { [0; M] },
         }
     }
 
@@ -748,4 +762,16 @@ impl<H: Thermal, const M: usize, const Q: usize> Thermal for Guarded<'_, '_, H, 
     fn power_cutoff(&mut self) {
         self.hal.power_cutoff();
     }
+}
+
+/// The constant is the derived `Default` (K-615: the constructor uses it so
+/// that the core is built in place).
+#[cfg(test)]
+#[test]
+fn sensor_state_idle_is_the_default() {
+    extern crate std;
+    assert_eq!(
+        std::format!("{:?}", SensorState::IDLE),
+        std::format!("{:?}", SensorState::default())
+    );
 }

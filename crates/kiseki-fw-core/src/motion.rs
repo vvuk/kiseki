@@ -159,11 +159,14 @@ pub struct MotionCore<const M: usize, const Q: usize, const P: usize> {
 const MAX_PARAM_TICKS: u32 = i32::MAX as u32;
 
 impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
+    /// Not inlined, every large field a constant: built straight into the
+    /// caller's result, no stack copy (`ctx::split_parts`, K-615).
+    #[inline(never)]
     pub(crate) fn new(motion_tick_ticks: u32, tick_rate_hz: u32) -> Self {
         Self {
-            motors: [const { MMotor::new() }; M],
-            pins: [None; P],
-            groups: [None; MAX_GROUPS],
+            motors: const { [const { MMotor::new() }; M] },
+            pins: const { [None; P] },
+            groups: const { [None; MAX_GROUPS] },
             fault: None,
             locked_out: false,
             motion_tick_ticks,
@@ -177,9 +180,9 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             seen_pushes: 0,
             seen_news: 0,
             backlog: false,
-            seen_h: StopSeen::default(),
-            seen_l: StopSeen::default(),
-            eddy_probes: [EddyProbeSnap::default(); MAX_EDDY_PROBES],
+            seen_h: StopSeen::ZERO,
+            seen_l: StopSeen::ZERO,
+            eddy_probes: const { [EddyProbeSnap::EMPTY; MAX_EDDY_PROBES] },
             starts: 0,
             start_pops: 0,
             catch_up_capped: 0,

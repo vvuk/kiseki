@@ -69,6 +69,22 @@ impl<'a> Rig<'a> {
             seq: 0,
         }
     }
+    /// As [`Rig::new`], split the way the STM32 boot does it
+    /// (`split_parts`, each context's `into_ctx`, `publish_gates`; K-615).
+    fn in_steps(sh: &'a mut Sh) -> Self {
+        let hal = Mock::default();
+        let (m, l) = ctx::split_parts(sh, &hal, cfg());
+        let l: LC<'a> = l.into_ctx();
+        l.publish_gates(&hal);
+        Self {
+            m: m.into_ctx(),
+            l,
+            hm: Mock::default(),
+            hl: Mock::default(),
+            out: Out::default(),
+            seq: 0,
+        }
+    }
     fn tick(&mut self) {
         self.hm.now = self.hm.now.wrapping_add(10);
         self.m.tick(&mut self.hm);
@@ -115,6 +131,35 @@ fn ctx_forwarded_request_is_answered_by_m_through_the_ring_in_order() {
     let keys: Vec<WireKey> = r.out.0.iter().map(|m| split(m).unwrap().0.key).collect();
     assert_eq!(keys, [MotorEnableEp::RESP_ID, Identify::RESP_ID]);
     assert!(r.l.motor_enabled(0));
+}
+
+/// The split in steps (the STM32 boot's path, K-615) gives contexts that
+/// answer exactly as [`ctx::split`]'s: a forwarded request, then L's own.
+#[test]
+fn ctx_split_in_steps_answers_as_split() {
+    let run = |in_steps: bool| {
+        let mut sh = shared();
+        let mut r = if in_steps {
+            Rig::in_steps(&mut sh)
+        } else {
+            Rig::new(&mut sh)
+        };
+        r.send(
+            MotorEnableEp::REQ_ID,
+            &MotorEnable {
+                motor: 0,
+                enable: true,
+            },
+        );
+        r.send(Identify::REQ_ID, &());
+        r.send(Describe::REQ_ID, &());
+        r.settle();
+        (r.out.0.clone(), r.l.motor_enabled(0))
+    };
+    let (split_out, enabled) = run(false);
+    assert_eq!(split_out.len(), 3);
+    assert!(enabled);
+    assert_eq!(run(true), (split_out, enabled));
 }
 
 #[test]
@@ -539,4 +584,33 @@ fn ctx_lock_out_before_start_reaches_the_host_through_l() {
     let faults: Vec<Fault> = r.out.take(FaultTopic::TOPIC_ID);
     assert_eq!(faults, [f]);
     assert!(r.l.locked_out());
+}
+
+/// The STM32 boot (K-615) latches its lock-outs on the motion context
+/// after the split in steps and before the motion interrupt's first tick:
+/// the fault reaches the host and a motor enable is refused.
+#[test]
+fn ctx_lock_out_after_split_in_steps_refuses_motion() {
+    let mut sh = shared();
+    let mut r = Rig::in_steps(&mut sh);
+    let f = Fault {
+        source: FaultSource::System,
+        code: FaultCode::BootCheck,
+        severity: Severity::Shutdown,
+        tick: 0,
+        detail: 3,
+    };
+    r.m.lock_out(&mut r.hm, f);
+    r.send(
+        MotorEnableEp::REQ_ID,
+        &MotorEnable {
+            motor: 0,
+            enable: true,
+        },
+    );
+    r.settle();
+    let faults: Vec<Fault> = r.out.take(FaultTopic::TOPIC_ID);
+    assert_eq!(faults, [f]);
+    assert!(r.l.locked_out());
+    assert!(!r.l.motor_enabled(0));
 }
