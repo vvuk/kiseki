@@ -25,17 +25,13 @@
 //   * The extruder is not driven: its TMC2209 is on a line (PA12) the F103
 //     image does not build yet (K-552), so the toolhead's E motor is left
 //     unused and there is no `e` role and no `extruder`.
-//   * The eddy probe and Z homing on it (K-608) are built on the simulator
-//     only: the LDC1612's reference clock and address are UNVERIFIED
-//     (hardware test 360), and it has no calibration file yet (hardware
-//     test 361). No bed mesh or Z tilt.
-// NOTHING here has printed with Kiseki. BEFORE THE FIRST REAL RUN, VERIFY
-// every value marked UNVERIFIED (directions by a short jog, endstops with
-// `machine "endstops"`, thermistor readings against a reference): hardware
-// test 359 (K-602). In particular the Z direction (`invert-direction`, "+
-// moves the bed DOWN") must be verified by a short jog, hand on the power,
-// BEFORE the first `home z`: Z homing is live and has no `home-max-approach`,
-// so a wrong direction drives the bed up toward the nozzle.
+//   * No bed mesh or Z tilt.
+// NOTHING here has printed with Kiseki. Checked on crankyfrank (2026-12-10
+// and 11, hardware tests 359 and 362): directions and CoreXY roles by
+// short jogs, both endstops, X/Y homing, eddy Z homing and probing, the bed
+// thermistor against a reference. Values still UNVERIFIED are marked.
+// A new machine needs its own eddy calibration (configs/machines/) before
+// `home z`.
 format-version 1
 
 device "main" board="sovol-zero-main" {
@@ -57,9 +53,9 @@ device "toolhead" board="sovol-zero-toolhead" {
 // The X/Y TMC5160s' SPI bus, bit-banged on the main board.
 spi-bus "drivers" from="main:DRV-SPI"
 
-// CoreXY: `a` moves x + y, `b` moves x - y (docs/config.md). Which belt
-// motor is which role is UNVERIFIED: jog X and Y after homing; a mirrored
-// Y swaps the two names (trident-manta-ebb36.kdl explains the cases).
+// CoreXY: `a` moves x + y, `b` moves x - y (docs/config.md). The roles
+// below were confirmed by jogs on crankyfrank (2026-12-10); a mirrored Y
+// would swap the two names (trident-manta-ebb36.kdl explains the cases).
 // Limits: the stock setup ran 700 mm/s and 10 000 mm/s^2; these first
 // values are lower on purpose.
 kinematics "corexy" {
@@ -127,7 +123,7 @@ axis "x" {
     }
 }
 // Y homes to max against the switch on the main board's LIMIT_Y (PD1, MCU
-// pull-up), high when triggered (stock; UNVERIFIED on this machine).
+// pull-up), high when triggered (stock; homed on crankyfrank 2026-12-10).
 // Travel -2..152.5 with the switch at 152.5 (stock).
 axis "y" {
     position-min -2
@@ -162,11 +158,10 @@ axis "z" {
     }
 }
 
-// The toolhead's I2C2 (PB10/PB11) to the LDC1612, at 400 kHz: at 100 kHz
-// (the stock setup's) every configuration is NACKed on this F103 (K-616),
-// while 400 kHz reads the chip (crankyfrank, 2026-12-10); probably the
-// K-617 cause (fixed since: hardware test 368 passed at 100 kHz on the k617b image). The bus has
-// external pull-ups (both lines idle high with the pins floating; the
+// The toolhead's I2C2 (PB10/PB11) to the LDC1612, at 400 kHz. At 100 kHz
+// (the stock setup's) every configuration was NACKed (K-616), a symptom of
+// K-617, fixed since (hardware test 368 passed at 100 kHz); 400 kHz is
+// kept. The bus has external pull-ups (both lines idle high with the pins floating; the
 // F103 has no internal ones on I2C pins), and the LDC1612 answers at 0x2a
 // (a bit-banged scan over SWD).
 i2c-bus "ldc-i2c" from="toolhead:I2C2" {
@@ -180,15 +175,15 @@ i2c-bus "ldc-i2c" from="toolhead:I2C2" {
 // with the nozzle at X75 Y75. The stock setup set no reference clock,
 // address or channel, so it ran on its probe software's defaults: an
 // external 12 MHz on CLKIN, address 0x2a, channel 0 (docs/eddy-probe.md).
-// Those three are UNVERIFIED until hardware test 360 (K-609) reads the
-// chip. FIN divider 4: this coil runs at 5.90 MHz in free air and rises
+// Those three read the chip and calibrate on crankyfrank (2026-12-10).
+// FIN divider 4: this coil runs at 5.90 MHz in free air and rises
 // past 6 MHz near the bed (crankyfrank, 2026-12-10), so FIN divider 2
 // (f_IN < f_REF / 4 = 3 MHz, the sensor below 6 MHz) pinned DATA at 2^26
 // close to the bed. The rest are Kiseki's (same as ender3-skr-mini-eddy.kdl).
-// No calibration file exists yet: hardware test 361 (K-610) makes it.
+// The calibration file is per machine (`eddy-probe-calibrate`).
 eddy-probe "probe" bus="ldc-i2c" {
-    chip "ldc1612" address=0x2a channel=0          // UNVERIFIED
-    reference-clock "external" hz=12_000_000       // UNVERIFIED
+    chip "ldc1612" address=0x2a channel=0
+    reference-clock "external" hz=12_000_000
     fin-divider 4
     fref-divider 1
     drive-current 15
@@ -218,8 +213,7 @@ probing {
 }
 
 // Heaters and fans: thermal runaway protection at the defaults
-// (docs/thermal.md). Check every reading against a reference thermometer
-// before the first heat-up: UNVERIFIED.
+// (docs/thermal.md).
 //
 // Hotend on the toolhead: heater HE (PB7), sensor TH (PA5, 11.5K pull-up)
 // with a resistance that RISES with temperature: the stock setup's three
@@ -228,9 +222,9 @@ probing {
 // the fit reads the same or hotter than RTD-like curves through the same
 // points up there (docs/thermal.md "Sensor models"). The readings hang on
 // the pull-up: 1 % off moves them about 6.7 °C at 300 °C, a larger real
-// pull-up reading cold. Hardware test 359: no target above 285 °C until
-// the readings at about 250 and 285 °C agree with a reference within
-// ±3 °C: max-target 340 allows more, but use it only after that check.
+// pull-up reading cold. Not checked against a reference: the owner takes
+// the thermistor as the standard part and trusts the stock values
+// (2026-12-11, hardware test 359).
 heater "hotend" output="toolhead:HE" sensor="toolhead:TH" {
     sensor-type "points" {
         point 25 1268.6
