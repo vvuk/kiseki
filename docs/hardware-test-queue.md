@@ -24,9 +24,9 @@ board notes and the common setup every test assumes; nothing per test.
   heaters and fans, probes and levelling, daemon and host, CAN, ...).
   A new test is a step of its printer's plan, under its area.
 - **Order:** a test that needs an earlier one is blocked by it.
-  `lific issue list --project K --json` with the `hwtest` label lists
-  them; `list_issues(workable=true, labels=['hwtest'])` the ones whose
-  prerequisites have passed. Within an area, work in number order.
+  The Lific MCP tool `list_issues(project='K', label='hwtest')` lists
+  them; with `workable=true` it lists the ones whose prerequisites have
+  passed. Within an area, work in number order.
 - **Status:** `todo` until run. When a test passes, add the observed
   numbers as a comment and set it `done`; a partial run stays `todo`
   with the result recorded. When it fails, open a bug issue, link it

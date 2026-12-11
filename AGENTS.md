@@ -317,14 +317,7 @@ This project tracks its work in Lific.
 
 The project identifier is `K`. Modules are by area: firmware, motion, probing, link, thermal, host, web, build-flash, extensions, testing, docs, hardware-test. Labels: bug, feature, hwtest, design, draft, deferred, epic, blocked. Epics are plans (K-PLAN-n); the hardware tests are in one plan per printer or board. Beans (the previous tracker, `.beans/`, removed 2026-12-09) are mapped to issues on the page "Bean to Lific mapping", and each migrated issue names its bean id.
 
-Use the Lific MCP tools for issues, pages, and plans when they are connected. Use the `lific` CLI for work that needs this machine. The MCP server can run on another host, so it cannot see your files, working directory, or git history. The CLI also has every data command, for when MCP is not connected. Add `--json` for machine-readable output:
-
-```bash
-lific issue list --project K --json      # browse issues
-lific issue get K-1                       # one issue with relations
-lific issue update K-1 --status done      # close an issue
-lific search "auth flow" --project K      # full-text search
-```
+Always use the Lific MCP tools for issues, pages and plans. Never use the `lific` CLI: the Lific database is on another server, and the CLI on this machine has none. The MCP server cannot see your files, working directory or history, so put what it needs (paths, change ids, results) in the text you send it. If the MCP tools are not connected, stop and say so; do not fall back to the CLI.
 
 Rules:
 - When you finish an issue, set its status to `done`.

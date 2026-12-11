@@ -54,9 +54,9 @@ from the rest of the suite. Neither parallel run contains them; the step
 runs them one at a time with nothing else of the suite running. Run it on
 its own, never next to another test run. A failure in it on a quiet
 machine is a real failure to diagnose, not to rerun. When it fails, record
-the load average (`uptime`) and the failure output in the test's flake bean
-(ksk-74xx or ksk-g92r). If other work was loading the machine, run the step
-once more when it is quiet; a failure on a quiet machine stands. The tests
+the load average (`uptime`) and the failure output in the test's flake
+issue (the Lific issues of beans ksk-74xx or ksk-g92r). If other work was
+loading the machine, run the step once more when it is quiet; a failure on a quiet machine stands. The tests
 are listed in "Slow tests" below.
 
 **The machine-wide lock.** Inside one invocation `test-threads = 1` keeps
@@ -667,18 +667,19 @@ the dev profile stays `"s"`.
 
 ## How work is done
 
-- Tracking: `beans` (`.beans/`). Run `beans prime` first. Every piece of
-  real work has a bean; completed beans hold a `## Summary of Changes`, which
-  is the history of why code looks as it does. `beans list`, `beans show <id>`.
+- Tracking: Lific, project `K`, through the Lific MCP tools only (never
+  the `lific` CLI: the database is on another server). Open with
+  `get_briefing(project='K', since='last')`. Every piece of real work has
+  an issue, which holds the history of why code looks as it does.
 - Version control: `jj` only, never `git`. Commit after each finished large
   task; commit only your own paths when others work in the same working copy
   (`jj commit <paths> -m ...`).
 - Larger changes: one agent builds, a separate agent independently verifies
   (re-runs checks, re-derives numbers, reviews against the docs).
-- Code is the truth; when docs and code disagree, fix the doc or open a bean.
+- Code is the truth; when docs and code disagree, fix the doc or open an issue.
 - Clean-room: never read or port Klipper, Kalico, Marlin or grbl code.
 - No personal names or emails in files.
-- Build structure and capability first; put optimisation ideas in beans.
+- Build structure and capability first; put optimisation ideas in issues.
 
 ## Hardware on hand
 
@@ -687,13 +688,13 @@ the dev profile stays `"s"`.
 - Debug probe, logic analyser, spare USB and CAN boards.
 - Board files in `configs/boards/`: `btt-skr-mini-e3-v3.0`, `btt-ebb36-v1.2`, and
   the Octopus V1.1 family (`btt-octopus-v1.1` and its `-f407`, `-f429`,
-  `-f446`, `-h723` variants); only the first has run (see the hwtest beans).
+  `-f446`, `-h723` variants); only the first has run (see the hwtest issues).
 
 Nothing in `fw/` is verified until it has run on the board. Every hardware
-test is an hwtest bean (`hwtest NNN: ...`, with commands and expected
+test is an hwtest issue (`hwtest NNN: ...`, with commands and expected
 results; user decision 2026-12-02; `docs/hardware-test-queue.md` has the
 common setup and the rules): create one whenever firmware gains something
-that needs hardware to check, naming the implementation bean, and record
+that needs hardware to check, naming the implementation issue, and record
 the measured numbers in it when it runs.
 
 Host tests for firmware logic: `fw/kiseki-fw-support` (step timing, board ->
@@ -879,7 +880,7 @@ tests built with absolute `CARGO_MANIFEST_DIR` paths see this machine's
 paths and fail there. Only the archive build has been checked here; no test
 has been run on the CM5.
 
-## Open follow-ups (beans)
+## Open follow-ups (beans, a snapshot)
 
 | bean | topic |
 |---|---|
@@ -893,7 +894,8 @@ has been run on the CM5.
 | ksk-11g0 | thermal subsystem: hardware tests ksk-ps5w (#51-#60); PS-ON binding ksk-jlm3; MAX31865/PT100 ksk-kddy; thermocouples ksk-5mk2; chamber/temperature sensors ksk-ttnj; model controller roadmap ksk-w77m; fan tach ksk-04vg; hardware fan PWM ksk-l3nj |
 | blt-qxvy | host machine layer (config, bring-up, planner, homing, G-code, sim printer); follow-ups: continuous motion across moves blt-uofd, lookahead blt-03eq, shaping/PA blt-8pad, header/raw-pin trigger inputs blt-hrs4, input query blt-0wj2, faster lost-device detection blt-ii22, USB lookup by serial blt-ftxm, phase-boundary rounding blt-9vvg, per-board current limit blt-spey |
 
-Check `beans list` for the current state; this table is a snapshot.
+This table is a snapshot from the beans tracker; the current state is in
+Lific (the page "Bean to Lific mapping" maps each bean to its issue).
 
 ## Real-time priority for the relay threads
 
