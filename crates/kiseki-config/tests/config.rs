@@ -1280,7 +1280,7 @@ fn a_range_end_not_hot_ward_of_max_temp_is_refused() {
     let zero = std::fs::read_to_string(root().join("configs/printers/sovol-zero.kdl")).unwrap();
     let bed = |max: &str| {
         zero.replace(
-            "sensor-type \"beta\" r25=36996 beta=2758",
+            "sensor-type \"ntc-100k-3950\"",
             "sensor-type \"beta\" r25=1000 beta=4000",
         )
         .replace("max-temp 115\n    max-target 105", max)
@@ -3492,20 +3492,13 @@ fn sovol_zero_loads_with_the_stock_and_bench_facts() {
     assert!(!bed.curve.rising() && bed.bed);
     assert_eq!(
         (bed.min_temp, bed.max_temp, bed.max_target),
-        (-10.0, 115.0, 105.0)
+        (0.0, 115.0, 105.0)
     );
-    // The stock 25 °C point (100K) reads about -4 °C on the beta curve:
-    // inside the range with min-temp -10, so it does not fault the bed
-    // (K-601 review, finding 2; -10, not lower: delta review D2, K-606).
-    let room = bed.curve.temperature(100_000.0);
-    assert!(
-        (-5.0..-3.0).contains(&room) && room > bed.min_temp,
-        "{room}"
-    );
-    // The beta curve goes through the stock 50 and 100 °C points.
-    for (t, r) in [(50.0, 18085.4), (100.0, 5762.6)] {
-        assert!((bed.curve.temperature(r) - t).abs() < 0.05, "{t}");
-    }
+    // A generic 100K B3950 NTC (measured on crankyfrank, 2026-12-11): the
+    // stock 25 °C point (100K) reads 25 °C, the bed's 14K about 77 °C.
+    assert!((bed.curve.temperature(100_000.0) - 25.0).abs() < 1e-6);
+    let hot14k = bed.curve.temperature(14_000.0);
+    assert!((76.0..78.0).contains(&hot14k), "{hot14k}");
     let names: Vec<_> = c.fans.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, ["part", "hotend-fan", "exhaust", "aux"]);
     assert_eq!(c.fans[1].heater, Some(("hotend".into(), 45.0)));

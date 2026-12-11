@@ -244,26 +244,22 @@ heater "hotend" output="toolhead:HE" sensor="toolhead:TH" {
 }
 // Bed: the main board's PD12 switches the bed's own power stage (high =
 // on; an undriven PD12 left the bed off at the bench). Sensor TB (PC5), an
-// NTC; the board file's 4.7K pull-up is UNVERIFIED (hardware test 328).
-// The stock setup gives three points, 100K at 25 °C, 18085.4 at 50 °C and
-// 5762.6 at 100 °C, that no NTC curve follows steadily: the Steinhart-Hart
-// curve through them turns over just below 25 °C (Kiseki refuses it).
-// The beta curve below goes exactly through the 50 and 100 °C points (B =
-// 2758 K, 36 996 ohm at 25 °C) and reads at most about 4 °C colder than
-// the stock curve up to 120 °C, so the limits are 5 °C lower than they
-// would be: max-temp 115 here is about 119 °C on the stock curve (stock
-// limit 125 °C). Hardware test 359 checks the bed at 105 °C against a
-// reference. Below 50 °C the two curves part: the stock 25 °C point
-// (100K) reads about -4 °C on the beta curve, so min-temp is -10, not the
-// default 0, or a real room-temperature reading near the stock point would
-// fault the bed (SensorRange) at every bring-up. Not lower: the device's
-// heating-stalled rule takes its minimum rise from the flattest slope
-// down to min-temp (about 0.56 °C per window at bed temperatures here,
-// 0.3 at -30; K-606 is the general fix). If the stock point is right, a
-// room near 15 °C reads about -15 °C and faults: hardware test 359.
+// NTC on the board file's 4.7K pull-up. The stock setup gives three
+// points, 100K at 25 °C, 18085.4 at 50 °C and 5762.6 at 100 °C, that no
+// NTC curve follows (Steinhart-Hart through them turns over below 25 °C).
+// Measured on crankyfrank (2026-12-11) against a thermometer on the bed
+// surface: about 114K at 23.5 °C (the stock 25 °C point is right), and the
+// bed held at about 14K read 71 °C on the surface once settled. Both fit
+// a generic 100K B3950 NTC (22 and 77 °C at the thermistor), not the
+// stock 50 and 100 °C points, which a beta curve through them read about
+// 30 °C low at room temperature. With no heat flowing (room, cooling) it
+// agrees with the surface within 1.5 °C; held at a target the surface is
+// lower by the gradient through the plate stack: 6 °C at 80 and 12.5 °C
+// at 105 (IR, textured PEI, a 23.5 °C room). The curve stays true to the
+// thermistor, so the limits protect the heater; a surface estimate for
+// targets is K-629.
 heater "bed" output="main:BED" sensor="main:TB" {
-    sensor-type "beta" r25=36996 beta=2758
-    min-temp -10
+    sensor-type "ntc-100k-3950"
     max-temp 115
     max-target 105
     control "bang-bang" { hysteresis 1; }
