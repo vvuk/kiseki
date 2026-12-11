@@ -89,6 +89,9 @@ use crate::i2c::{self as bus, BuiltBus, BusHealth, Recovery};
 use crate::ldc1612::{self as ldc, StatusAction, StatusLatch};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embedded_hal::digital::{InputPin, OutputPin};
+/// The bus trait a [`BusPort::Bus`] implements (re-exported for the chip
+/// crates' driver wrappers).
+pub use embedded_hal_async::i2c;
 use embedded_hal_async::i2c::{ErrorKind, I2c};
 use kiseki_proto::EddyProbeBusMode;
 use kiseki_proto::{
@@ -112,6 +115,12 @@ macro_rules! log_warn {
 /// pins as GPIO lines while no driver exists.
 pub trait BusPort {
     /// The driver (borrows the peripheral and pins from the port).
+    /// The task drops it at every session end and after a transfer it gave
+    /// up on; the next [`BusPort::open`] must then find a working
+    /// peripheral. The STM32 port needs the peripheral disabled before the
+    /// drop (K-617: an STM32F103 I2C left enabled NACKed the first
+    /// transfer of the next driver); the RP2040's driver has no `Drop` and
+    /// resets the block when it is built.
     type Bus<'a>: I2c
     where
         Self: 'a;

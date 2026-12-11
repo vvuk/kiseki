@@ -1113,6 +1113,7 @@ fn main() {
                 "/// EddyProbe I2C: peripheral, SCL, SDA ({src}).\npub const EDDY_PROBE_BUS: (&str, &str, &str) = ({periph:?}, {scl:?}, {sda:?});\n\
                  /// The bus pins this image was built for, checked against the host's request (clock and pull-ups are set at run time).\npub const EDDY_PROBE_BUILT: kiseki_fw_support::i2c::BuiltBus = kiseki_fw_support::i2c::BuiltBus {{ board_index: {bi}, scl: {sc}, sda: {sd} }};\n\
                  pub type EddyProbeI2c = embassy_stm32::peripherals::{periph};\n\
+                 /// Its registers (`i2c_bus.rs` disables it before the driver is dropped, K-617).\npub const EDDY_PROBE_I2C_REGS: embassy_stm32::pac::i2c::I2c = embassy_stm32::pac::{periph};\n\
                  pub type EddyProbeScl = embassy_stm32::peripherals::{scl};\n\
                  pub type EddyProbeSda = embassy_stm32::peripherals::{sda};\n\
                  /// The eddy probe I2C's DMA channels (TX, RX).\n\

@@ -164,7 +164,8 @@ axis "z" {
 
 // The toolhead's I2C2 (PB10/PB11) to the LDC1612, at 400 kHz: at 100 kHz
 // (the stock setup's) every configuration is NACKed on this F103 (K-616),
-// while 400 kHz reads the chip (crankyfrank, 2026-12-10). The bus has
+// while 400 kHz reads the chip (crankyfrank, 2026-12-10); probably the
+// K-617 cause (fixed since: hardware test 368 passed at 100 kHz on the k617b image). The bus has
 // external pull-ups (both lines idle high with the pins floating; the
 // F103 has no internal ones on I2C pins), and the LDC1612 answers at 0x2a
 // (a bit-banged scan over SWD).

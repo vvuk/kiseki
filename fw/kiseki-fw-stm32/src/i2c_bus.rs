@@ -10,13 +10,42 @@
 //! interrupts) at the clock and pull-ups the task asks for (the printer
 //! config's bus mode from `kiseki/eddy-probe/cfg`, applied at run time;
 //! 400 kHz without internal pull-ups before any configuration, user
-//! decision 2026-12-02). Embassy's `Config::timeout` (the
+//! decision 2026-12-02), wrapped in [`Bus`]. Embassy's `Config::timeout` (the
 //! task's per-transfer bound, `i2c::transaction_timeout_us`) bounds the v2
 //! driver's own busy waits on BUSY/START inside a transfer; the task bounds
 //! every transfer future with the same value. Building the driver resets the
-//! peripheral (`rcc.enable_and_reset`), dropping it gates its clock, and
-//! a transfer future dropped mid-flight disables its DMA requests and
-//! interrupts (embassy-stm32 0.6.0 `i2c/v2.rs`, `OnDrop`).
+//! peripheral (`rcc.enable_and_reset_without_stop`, embassy-stm32 0.6.0
+//! `i2c/mod.rs:224`), and a transfer future dropped mid-flight disables its
+//! DMA requests and interrupts (`i2c/v2.rs`, `OnDrop`).
+//!
+//! Dropping embassy's driver only gates the peripheral's clock
+//! (`I2CDropGuard::drop`, `rcc.disable_without_stop`, `i2c/mod.rs:124`); it
+//! leaves the peripheral enabled (CR1.PE set). On the STM32F103 that broke
+//! the next driver (K-617, bench 2026-12-10, Sovol Zero toolhead): its
+//! first transfer got a NACK on the LDC1612's address although the bus was
+//! idle at the drop and the next `I2c::new` had reset the peripheral; the
+//! second transfer on the same driver was acknowledged. Writing CR1 = 0
+//! before the drop cured it (an empirical cure: embassy's `I2c::new` resets
+//! the peripheral, yet the first transfer NACKed; why is not established).
+//! So [`Bus`] writes CR1 to its reset value (PE off) in its `Drop`, before
+//! embassy's driver drops, on every session end (idle, failed, mode
+//! switch) and after a transfer the task gave up on. The same on every
+//! chip family where the bus is built (G0 and F1; ksk-19g5 re-checks the
+//! others): on the G0 (v2) PE = 0 releases SCL and SDA and puts the state
+//! machines and status bits back to reset (RM0444 Rev 6, 32.9.1, p. 971),
+//! which is what a driver about to lose its clock wants. On the F1 (v1) PE
+//! cleared during a communication takes effect only at its end (RM0008
+//! Rev 21, 26.6.1, p. 774), and a communication can still be open at the
+//! drop on two paths: a transfer cut off by the timeout, and a NACK, where
+//! embassy has set STOP and returned but the STOP may not be on the wire
+//! yet (the task drops the driver at once; writing CR1 = 0 may withdraw
+//! the request, and the clock is gated right after). Neither recovers by
+//! the write: the task follows both with the bus clear (the pins as GPIOs,
+//! clocked free) and the next driver's RCC reset, as before the fix, which
+//! is what leaves a clean bus and peripheral. The NACK case was not
+//! captured on the bench (hwtest 368's 100 kHz run passed). What the
+//! enabled, unclocked peripheral did on the wire was not observed (no
+//! logic analyser on that bench).
 //! [`Port::lines`] gives the pins as open-drain GPIOs with the internal
 //! pull-ups on exactly when the mode has them; the task holds them through
 //! the retry pause (dropping the driver puts the pins in analog mode,
@@ -47,6 +76,7 @@ use embassy_stm32::mode::Async;
 use embassy_stm32::time::Hertz;
 use embassy_time::Duration;
 use kiseki_fw_support::i2c as bus;
+use kiseki_fw_support::ldc1612_task::i2c::{ErrorType, I2c as BusI2c, Operation};
 use kiseki_fw_support::ldc1612_task::{BusPort, OdLines};
 use kiseki_proto::EddyProbeBusMode;
 
@@ -70,6 +100,55 @@ pub struct Port<'s> {
     pub dma: kiseki_fw_support::sensor_dma::Claim<'s, board::SensorDma>,
 }
 
+/// Embassy's driver, disabled before it is dropped (see the module docs,
+/// K-617). The wrapper adds no state: the registers are a constant.
+pub struct Bus<'a>(I2c<'a, Async, i2c::Master>);
+
+impl Drop for Bus<'_> {
+    fn drop(&mut self) {
+        // CR1 to its reset value: PE off (and ACK, interrupt and DMA
+        // enables with it), while the clock is still on; embassy's drop
+        // (the field, after this) then gates the clock.
+        board::EDDY_PROBE_I2C_REGS.cr1().write(|_| {});
+    }
+}
+
+impl ErrorType for Bus<'_> {
+    type Error = i2c::Error;
+}
+
+// Forwarding by returning embassy's futures themselves: an `async fn`
+// here would wrap each in a future of its own that keeps the arguments,
+// and the eddy task's static future would grow by that (24 B on the
+// F103, where every byte of static RAM comes off the stack, K-621).
+impl BusI2c for Bus<'_> {
+    fn read(
+        &mut self,
+        address: u8,
+        read: &mut [u8],
+    ) -> impl Future<Output = Result<(), i2c::Error>> {
+        BusI2c::read(&mut self.0, address, read)
+    }
+    fn write(&mut self, address: u8, write: &[u8]) -> impl Future<Output = Result<(), i2c::Error>> {
+        BusI2c::write(&mut self.0, address, write)
+    }
+    fn write_read(
+        &mut self,
+        address: u8,
+        write: &[u8],
+        read: &mut [u8],
+    ) -> impl Future<Output = Result<(), i2c::Error>> {
+        BusI2c::write_read(&mut self.0, address, write, read)
+    }
+    fn transaction(
+        &mut self,
+        address: u8,
+        operations: &mut [Operation<'_>],
+    ) -> impl Future<Output = Result<(), i2c::Error>> {
+        BusI2c::transaction(&mut self.0, address, operations)
+    }
+}
+
 /// Open drain on a pin, released; the internal pull-up as asked where
 /// the GPIO has one in this mode (not on the F1).
 fn od(pin: &mut Flex<'_>, _internal_pull_up: bool) {
@@ -89,7 +168,7 @@ fn od(pin: &mut Flex<'_>, _internal_pull_up: bool) {
 
 #[cfg(not(shared_sensor_dma))]
 impl BusPort for Port {
-    type Bus<'a> = I2c<'a, Async, i2c::Master>;
+    type Bus<'a> = Bus<'a>;
     type Lines<'a> = OdLines<Flex<'a>>;
     fn lines(&mut self, internal_pull_ups: bool) -> Self::Lines<'_> {
         lines(&mut self.scl, &mut self.sda, internal_pull_ups)
@@ -102,7 +181,7 @@ impl BusPort for Port {
 #[cfg(shared_sensor_dma)]
 impl<'s> BusPort for Port<'s> {
     type Bus<'a>
-        = I2c<'a, Async, i2c::Master>
+        = Bus<'a>
     where
         Self: 'a;
     type Lines<'a>
@@ -144,7 +223,7 @@ fn lines<'a>(
 /// The driver at `mode` (see [`BusPort::open`]); `None` while the shared
 /// DMA channels are not held.
 #[cfg(not(shared_sensor_dma))]
-fn open(p: &mut Port, mode: EddyProbeBusMode) -> Option<I2c<'_, Async, i2c::Master>> {
+fn open(p: &mut Port, mode: EddyProbeBusMode) -> Option<Bus<'_>> {
     let c = config(mode);
     let Port {
         i2c,
@@ -153,7 +232,7 @@ fn open(p: &mut Port, mode: EddyProbeBusMode) -> Option<I2c<'_, Async, i2c::Mast
         tx,
         rx,
     } = p;
-    Some(I2c::new(
+    Some(Bus(I2c::new(
         i2c.reborrow(),
         scl.reborrow(),
         sda.reborrow(),
@@ -161,15 +240,15 @@ fn open(p: &mut Port, mode: EddyProbeBusMode) -> Option<I2c<'_, Async, i2c::Mast
         rx.reborrow(),
         board::EddyProbeIrqs,
         c,
-    ))
+    )))
 }
 
 #[cfg(shared_sensor_dma)]
-fn open<'a>(p: &'a mut Port<'_>, mode: EddyProbeBusMode) -> Option<I2c<'a, Async, i2c::Master>> {
+fn open<'a>(p: &'a mut Port<'_>, mode: EddyProbeBusMode) -> Option<Bus<'a>> {
     let c = config(mode);
     let Port { i2c, scl, sda, dma } = p;
     let (tx, rx) = dma.get().ok()?;
-    Some(I2c::new(
+    Some(Bus(I2c::new(
         i2c.reborrow(),
         scl.reborrow(),
         sda.reborrow(),
@@ -177,7 +256,7 @@ fn open<'a>(p: &'a mut Port<'_>, mode: EddyProbeBusMode) -> Option<I2c<'a, Async
         rx.reborrow(),
         board::EddyProbeIrqs,
         c,
-    ))
+    )))
 }
 
 /// `mode`'s clock and transfer bound; the MCU's internal pull-ups on SCL

@@ -405,6 +405,43 @@ probe bus, 0 otherwise.
   the bus clear takes the pins as GPIO and the rebuild resets it), so the
   one recovery path is correct on both (host test
   `a_transfer_that_never_ends_times_out_and_recovers`).
+* **Disabled before it is dropped (STM32, K-617)**: embassy-stm32 0.6.0's
+  driver drop only gates the peripheral's clock (`I2CDropGuard::drop`,
+  `rcc.disable_without_stop`, `i2c/mod.rs:124`) and leaves it enabled
+  (CR1.PE set). On the Sovol Zero toolhead (STM32F103, bench 2026-12-10)
+  the first transfer of the next driver then got a NACK on the LDC1612's
+  address, although the bus was idle at the drop (CR1 0x401, SR1 and SR2
+  0) and `I2c::new` had reset the peripheral; the next transfer on the same
+  driver was acknowledged. With the DMA channels shared with the
+  accelerometer the task rebuilds the driver at every stream start, so
+  every first poll failed (`Bus`), the session ended, the driver was
+  rebuilt, and so on: no readings at all. Writing CR1 = 0 before the drop
+  cured it (readings at once; an empirical cure: `I2c::new` resets the
+  peripheral, yet the first transfer NACKed, and why is not established).
+  So the STM32 port's driver (`i2c_bus.rs`,
+  `Bus`) writes CR1 to its reset value in its `Drop`, before embassy's
+  drop gates the clock, on every session end and after a transfer the
+  task gave up on (the STM32 port's `BusPort::Bus` does this). On F1 and G0
+  (the families with an eddy-probe bus; ksk-19g5 re-checks the others): on
+  the G0, PE = 0 releases the lines and resets the state machines and
+  status bits (RM0444 Rev 6, 32.9.1, p. 971). On the F1, PE cleared during
+  a communication takes effect only at its end (RM0008 Rev 21, 26.6.1,
+  p. 774), and a communication may still be open at the drop after a
+  transfer cut off by the timeout and after a NACK (STOP set by embassy,
+  maybe not yet on the wire when the task drops the driver; CR1 = 0 may
+  withdraw it, and the clock is gated right after). The write does not
+  recover those; the bus clear (pins as GPIOs, clocked free) and the next
+  driver's RCC reset do, as before the fix, and they leave a clean bus.
+  What the enabled, unclocked peripheral put on the wire was not observed
+  (no logic analyser on that bench). Ran on hardware, crankyfrank
+  toolhead (F103, k617b image, 2026-12-10/11): hwtest 367 (the eddy probe
+  reads at the first try after 13 hand-overs with the LIS2DW12, both
+  ways; the accelerometer's sample values were not decoded, only that its
+  stream arrives) and hwtest 368 (100 kHz: no NoChip after a 400 -> 100
+  switch, 48 of 48 reads). K-616 was the same cause. A NACK at 100 kHz
+  recovering on the next session was not isolated by those runs.
+  The wrapper adds no static RAM (it forwards embassy's futures as they
+  are).
 * **Clock stretching**: none needed; the LDC1612 does not stretch
   (§7.5.1); the STM32 I2C supports it anyway.
 * Not done (bean ksk-7j8t): a bit-banged master (not needed on the SKR or
