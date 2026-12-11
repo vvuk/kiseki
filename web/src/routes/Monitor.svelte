@@ -13,6 +13,7 @@
   import XYTrace from '../lib/monitor/XYTrace.svelte';
   import { clock, dash, fmt, ms, pct, si } from '../lib/monitor/format';
   import { col } from '../lib/monitor/store';
+  import { fanRunning, fanSet } from '../lib/telemetry/fan';
   import { MonitorView, WINDOWS } from '../lib/monitor/view.svelte';
   import { cssVar, devColor, serColor, theme } from '../lib/theme.svelte';
 
@@ -389,8 +390,8 @@
               {@const s = last?.fans[k]}
               <li>
                 <span class="fname">{f}</span>
-                <span class="track"><span class="fill" style:width="{(s?.forced ? 1 : (s?.duty ?? 0)) * 100}%"></span></span>
-                <span class="num v">{s?.forced ? 'on (forced)' : pct(s?.duty)}</span>
+                <span class="track"><span class="fill" style:width="{fanRunning(s) * 100}%"></span></span>
+                <span class="num v" title={s?.forced ? `held at full by its ${hello.fan_heaters?.[k] ? `heater link (${hello.fan_heaters[k]})` : 'device'} while hot; set: ${pct(fanSet(s))}` : ''}>{s ? pct(fanRunning(s)) : pct(undefined)}{#if s?.forced}<span class="held">{hello.fan_heaters?.[k] ?? 'held'}</span>{/if}</span>
               </li>
             {/each}
           </ul>
@@ -979,6 +980,11 @@
   }
   .fans .v {
     text-align: right;
+  }
+  .fans .held {
+    margin-left: 0.5em;
+    color: var(--text-3, var(--text-2));
+    font-size: 0.85em;
   }
   .events {
     list-style: none;

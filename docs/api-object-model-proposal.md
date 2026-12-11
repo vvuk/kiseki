@@ -205,7 +205,7 @@ Each field has a **class**:
 | `shaper` | shaper | `x.type`, `y.type` **M** (`zv`, `mzv`, `zvd`, `none`); `x.frequency`, `x.damping`, `y.frequency`, `y.damping` **M** (Hz, ratio; `null` without a shaper) (live) | new (`Machine::shapers`) |
 | `gcode_offset` | gcode_offset | `x`, `y`, `z` **M** (live) | `gcode_offset` |
 | `heaters.<name>` | heater | `temp` **M**, `target` **M**, `duty`, `control` (live); `max_target` (static); `c_per_code` (diagnostic) | `heaters[]`, `diagnostics.heaters[]` |
-| `fans.<name>` | fan | `duty` **M**, `forced` (live) | `fans[]` |
+| `fans.<name>` | fan | `duty` **M** (the duty the fan runs at), `set_duty`, `heater` (static), `forced` (live) | `fans[]` |
 | `sensors.<name>` | sensor | `temp` **M**, `fault` (live) | `sensors[]` |
 | `leds.<name>` | led | `kind` (static); `brightness`, `colors` (live) | `leds[]` |
 | `devices.<name>` | device | `board` (static); `link_failed`, `drivers_unreleased` (live); `clock_ppm`, `clock_uncertainty_us`, `clock_samples`, `link` (diagnostic) | `machine.devices[]`, `diagnostics.devices[]` |

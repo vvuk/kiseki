@@ -855,3 +855,37 @@ fn seq_on_responses_is_monotonic_and_consistent() {
         run(&c, "M104 S0");
     }
 }
+
+/// A fan held on by its heater link, through the daemon: the object model,
+/// the state document and the text status all give the duty it runs at
+/// (1), the set duty (0) and the heater holding it.
+#[test]
+fn a_held_fan_reports_its_running_duty_and_heater() {
+    let (r, c) = Rig::up(75);
+    let conn = Conn::new(&r);
+    let id = "fans.hotend-fan";
+    let cold = conn.get(sel(&[(id, None)]));
+    assert_eq!(cold.objects[id]["duty"].as_f64(), Some(0.0));
+    assert_eq!(cold.objects[id]["forced"], json!(false));
+    assert_eq!(cold.objects[id]["heater"], json!("hotend"));
+    run(&c, "M109 S200");
+    r.sleep(600);
+    let g = conn.get(sel(&[(id, None)]));
+    assert_eq!(g.objects[id]["duty"].as_f64(), Some(1.0));
+    assert_eq!(g.objects[id]["set_duty"].as_f64(), Some(0.0));
+    assert_eq!(g.objects[id]["heater"], json!("hotend"));
+    assert_eq!(g.objects[id]["forced"], json!(true));
+    let d = c.state().unwrap();
+    let f = d.fans.iter().find(|f| f.name == "hotend-fan").unwrap();
+    assert_eq!(
+        (f.duty, f.set_duty, f.heater.as_deref(), f.forced),
+        (1.0, 0.0, Some("hotend"), true)
+    );
+    let text = kiseki_api::text::status_text("objects", &d);
+    assert!(
+        text.lines().any(
+            |l| l == "fan hotend-fan: 100 %  hotend (held at full by its heater link; set 0 %)"
+        ),
+        "{text}"
+    );
+}

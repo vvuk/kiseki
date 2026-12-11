@@ -206,7 +206,7 @@ impl StateView<'_> {
                     .into_iter()
                     .find(|f| f.name == n)
                     .ok_or_else(|| format!("no fan `{n}`"))
-                    .and_then(|f| num(f.duty))
+                    .and_then(|f| num(f.actual_duty()))
             }
             (Kind::Sensor, ["temp"]) => {
                 let n = named("sensors.");

@@ -191,8 +191,8 @@
           {#each fans as { name, value: f } (name)}
             <tr>
               <td>fan {name}</td>
-              <td class="num">{pct(f.duty ?? 0)}{#if f.forced} (forced){/if}</td>
-              <td></td>
+              <td class="num">{pct(f.duty ?? 0)}</td>
+              <td class="muted" title={f.forced ? `held at full by its ${f.heater ? `heater link (${f.heater})` : 'device'} while hot; set: ${pct(f.set_duty ?? 0)}` : ''}>{#if f.forced}{f.heater ?? 'held'}{/if}</td>
               <td></td>
               <td class="set">
                 {#if f.rule}

@@ -492,6 +492,8 @@ fn kinds() -> Vec<(&'static str, Object)> {
             "fans.part",
             Object::Fan(FanObj {
                 duty: Some(0.5),
+                set_duty: Some(0.5),
+                heater: Some("extruder".into()),
                 forced: Some(false),
                 rule: Some("with-motors".into()),
             }),

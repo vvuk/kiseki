@@ -232,7 +232,8 @@ The names used most:
 | `printer.machine.state` | string | The machine state: `ready`, `faulted`, ... |
 | `printer.heaters.<name>.temp` `.target` `.duty` | number | A heater's temperature, target and output. |
 | `printer.sensors.<name>.temp` | number | A `temperature-sensor`. |
-| `printer.fans.<name>.duty` | number | 0 to 1. |
+| `printer.fans.<name>.duty` | number | The duty the fan runs at, 0 to 1 of its `max-power` (1 while it is held on: heater link or cooling backstop). |
+| `printer.fans.<name>.set_duty` | number | The duty that was set (M106, `SET_FAN`, a rule), 0 to 1 of its `max-power`; differs from `duty` while the fan is held on. Needs the daemon. |
 | `printer.job.state` | string | The job's state: `running` while it runs; for a macro typed on the console during a pause `pausing` (while the pause drains) or `paused`; `none` outside a job. Other job states exist in the API but a macro never sees them. |
 | `printer.gcode_offset.x` `.y` `.z` | number | The live G-code offset. |
 | `printer.motion.velocity` `.accel` `.square_corner_velocity` | number | The limits in force for moves queued from now on: the config's, or lower ones set by `SET_VELOCITY_LIMIT`. |

@@ -2068,10 +2068,19 @@ pub struct HeaterState {
 pub struct FanState {
     /// Name.
     pub name: String,
-    /// Duty, 0..1.
+    /// The duty the fan runs at, 0..1 of its `max-power` (1 while
+    /// `forced`).
     pub duty: f64,
-    /// Running at full power because of its heater link (host or device)
-    /// whatever was set.
+    /// The duty set (M106, `SET_FAN`, `fan.set`, a rule), 0..1 of its
+    /// `max-power`; differs
+    /// from `duty` while `forced`. Absent from an older daemon.
+    #[serde(default)]
+    pub set_duty: f64,
+    /// The heater its config links it to (`None`: unlinked).
+    #[serde(default)]
+    pub heater: Option<String>,
+    /// Held on at full power by its heater link (host or device) or the
+    /// device's cooling backstop, whatever was set.
     #[serde(default)]
     pub forced: bool,
 }

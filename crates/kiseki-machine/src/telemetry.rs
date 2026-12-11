@@ -735,6 +735,12 @@ impl Machine {
                 .iter()
                 .map(|f| f.cfg.name.clone())
                 .collect(),
+            fan_heaters: g
+                .peripherals
+                .fans
+                .iter()
+                .map(|f| f.cfg.heater.as_ref().map(|(h, _)| h.clone()))
+                .collect(),
         }
     }
 
@@ -900,7 +906,8 @@ impl Machine {
                 .fan_status()
                 .into_iter()
                 .map(|f| FanSnap {
-                    duty: f.duty,
+                    duty: f.actual_duty(),
+                    set_duty: Some(f.duty),
                     forced: f.forced,
                 })
                 .collect(),

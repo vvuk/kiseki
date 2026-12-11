@@ -29,6 +29,9 @@
         "seg_rate_queue_per_s": 256.0
       }
     ],
+    "fan_heaters": [
+      "extruder"
+    ],
     "fans": [
       "part"
     ],
@@ -100,7 +103,8 @@
     "fans": [
       {
         "duty": 0.5,
-        "forced": false
+        "forced": false,
+        "set_duty": 0.5
       }
     ],
     "heaters": [

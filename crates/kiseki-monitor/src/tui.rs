@@ -904,13 +904,17 @@ impl View<'_> {
                     h.duty * 100.0
                 )));
             }
-            for (fs, name) in s.fans.iter().zip(&self.hello.fans) {
-                // `duty` is what the host commands; a forced fan runs at full.
-                spans.push(Span::raw(if fs.forced {
-                    format!("{name} on (forced)  ")
-                } else {
-                    format!("{name} {:.0}%  ", fs.duty * 100.0)
-                }));
+            for (k, (fs, name)) in s.fans.iter().zip(&self.hello.fans).enumerate() {
+                // `duty` is what the fan runs at; while held on, name the
+                // heater holding it.
+                let held = match (fs.forced, self.hello.fan_heaters.get(k)) {
+                    (true, Some(Some(h))) => format!(" ({h})"),
+                    (true, _) => " (held)".to_string(),
+                    _ => String::new(),
+                };
+                // An older stream's `duty` is the set duty (`running`).
+                let duty = fs.running();
+                spans.push(Span::raw(format!("{name} {:.0}%{held}  ", duty * 100.0)));
             }
         }
         f.render_widget(

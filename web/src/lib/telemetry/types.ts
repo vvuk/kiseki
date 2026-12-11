@@ -42,6 +42,8 @@ export interface Hello {
   devices: DeviceInfo[];
   heaters: string[];
   fans: string[];
+  /** the heater each fan is linked to (null: unlinked) */
+  fan_heaters: (string | null)[];
 }
 
 export interface JobSnap {
@@ -128,7 +130,11 @@ export interface HeaterSnap {
 }
 
 export interface FanSnap {
+  /** the duty the fan runs at (1 while forced); in an older stream (no
+   *  set_duty) the set duty: read it with fanRunning */
   duty: number;
+  /** the duty set; absent from an older stream */
+  set_duty?: number | null;
   forced: boolean;
 }
 

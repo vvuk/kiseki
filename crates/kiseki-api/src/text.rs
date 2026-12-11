@@ -390,10 +390,14 @@ pub fn status_text(printer: &str, d: &StateDoc) -> String {
             "fan {}: {:.0} %{}",
             f.name,
             f.duty * 100.0,
-            if f.forced {
-                " (forced on by the device: heater link or cooling backstop)"
-            } else {
-                ""
+            match (f.forced, &f.heater) {
+                (true, Some(h)) => format!(
+                    "  {h} (held at full by its heater link; set {:.0} %)",
+                    f.set_duty * 100.0
+                ),
+                (true, None) =>
+                    format!("  held on by the device (set {:.0} %)", f.set_duty * 100.0),
+                _ => String::new(),
             }
         );
     }

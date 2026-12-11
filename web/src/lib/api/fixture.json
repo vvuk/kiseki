@@ -257,7 +257,9 @@
     "fan": {
       "duty": 0.5,
       "forced": false,
-      "rule": "with-motors"
+      "heater": "extruder",
+      "rule": "with-motors",
+      "set_duty": 0.5
     },
     "files": {
       "dir": "/home/pi/gcode",
@@ -1679,7 +1681,9 @@
         "fans.part": {
           "duty": 0.5,
           "forced": false,
-          "rule": "with-motors"
+          "heater": "extruder",
+          "rule": "with-motors",
+          "set_duty": 0.5
         },
         "files": {
           "dir": "/home/pi/gcode",
@@ -2864,7 +2868,7 @@
           "fields": [
             {
               "class": "live",
-              "doc": "Duty.",
+              "doc": "The duty the fan runs at, a fraction of its `max-power` (1 while `forced`).",
               "enum": null,
               "items": null,
               "nullable": true,
@@ -2874,12 +2878,22 @@
             },
             {
               "class": "live",
-              "doc": "Running at full power because of its heater link whatever was set.",
+              "doc": "Held on at full power by its heater link (or the device's cooling backstop) whatever was set.",
               "enum": null,
               "items": null,
               "nullable": true,
               "path": "forced",
               "type": "boolean",
+              "unit": "none"
+            },
+            {
+              "class": "static",
+              "doc": "The heater its config links it to; `null`: unlinked.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "heater",
+              "type": "string",
               "unit": "none"
             },
             {
@@ -2891,6 +2905,16 @@
               "path": "rule",
               "type": "string",
               "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "The duty set (M106, `SET_FAN`, `fan.set`, a rule), a fraction of `max-power`; differs from `duty` while `forced`.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "set_duty",
+              "type": "number",
+              "unit": "fraction"
             }
           ],
           "methods": [
@@ -4630,7 +4654,9 @@
         "fans.part": {
           "duty": 0.5,
           "forced": false,
-          "rule": "with-motors"
+          "heater": "extruder",
+          "rule": "with-motors",
+          "set_duty": 0.5
         },
         "files": {
           "dir": "/home/pi/gcode",
@@ -5383,7 +5409,9 @@
         {
           "duty": 0.5,
           "forced": false,
-          "name": "part"
+          "heater": "extruder",
+          "name": "part",
+          "set_duty": 0.5
         }
       ],
       "gcode_offset": {

@@ -81,6 +81,9 @@ pub struct Hello {
     pub heaters: Vec<String>,
     /// Fan names (snapshot order).
     pub fans: Vec<String>,
+    /// The heater each fan is linked to (same order as `fans`; `null`:
+    /// unlinked). Absent from an older stream.
+    pub fan_heaters: Vec<Option<String>>,
 }
 
 /// One device in the hello.
@@ -350,12 +353,34 @@ pub struct HeaterSnap {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FanSnap {
-    /// Host-commanded duty, 0..1 (not what the device drives: see
-    /// `forced`).
+    /// The duty the fan runs at, 0..1 of its `max-power` (1 while
+    /// `forced`). In an older stream (no `set_duty`) this is the set duty:
+    /// read the running duty as [`FanSnap::running`] does.
     pub duty: f64,
-    /// Forced to full by its heater link (the device drives 100 % whatever
-    /// `duty` says).
+    /// The duty set (M106, a rule), 0..1 of `max-power`; differs from
+    /// `duty` while `forced`. `None`: an older stream.
+    pub set_duty: Option<f64>,
+    /// Held on at full by its heater link (or the device's cooling
+    /// backstop) whatever was set.
     pub forced: bool,
+}
+
+impl FanSnap {
+    /// The duty the fan runs at, for this and older streams: an older
+    /// stream (no `set_duty`) carries the set duty in `duty`, and a forced
+    /// fan ran at full.
+    pub fn running(&self) -> f64 {
+        if self.set_duty.is_none() && self.forced {
+            1.0
+        } else {
+            self.duty
+        }
+    }
+
+    /// The duty set, for this and older streams.
+    pub fn set(&self) -> f64 {
+        self.set_duty.unwrap_or(self.duty)
+    }
 }
 
 /// A discrete record.
@@ -404,5 +429,18 @@ mod tests {
         let x = Record::from_line(r#"{"type":"snap","seq":9,"new_field":[1,2]}"#);
         assert!(matches!(x, Ok(Record::Snap(s)) if s.seq == 9));
         assert_eq!(finite(f64::INFINITY), None);
+    }
+
+    #[test]
+    fn fan_duty_reads_old_and_new_streams() {
+        let f = |l: &str| serde_json::from_str::<FanSnap>(l).unwrap_or_default();
+        // Older stream: `duty` is the set duty; a forced fan ran at full.
+        let old = f(r#"{"duty":0.25,"forced":true}"#);
+        assert_eq!((old.running(), old.set()), (1.0, 0.25));
+        let old = f(r#"{"duty":0.25,"forced":false}"#);
+        assert_eq!((old.running(), old.set()), (0.25, 0.25));
+        // This stream: `duty` is what it runs at.
+        let new = f(r#"{"duty":0.6,"set_duty":0.25,"forced":true}"#);
+        assert_eq!((new.running(), new.set()), (0.6, 0.25));
     }
 }

@@ -67,7 +67,9 @@ pub(crate) fn heater(h: &HeaterStatus) -> HeaterState {
 pub(crate) fn fan(f: &FanStatus) -> FanState {
     FanState {
         name: f.name.clone(),
-        duty: f.duty,
+        duty: f.actual_duty(),
+        set_duty: f.duty,
+        heater: f.heater.clone(),
         forced: f.forced,
     }
 }

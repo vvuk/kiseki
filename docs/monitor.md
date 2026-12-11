@@ -85,7 +85,9 @@ device (1 s mean) against the link limit with sparklines, merge share, step
 rates and directions per motor; links and clocks table (bytes and messages
 per second over 1 s, clock ppm, uncertainty, round trip, drops, relay counts,
 the tap's own lock hold in the title); the queue chart plots the least queued
-motion of each interval; a forced fan shows `on (forced)`;
+motion of each interval; a fan shows the duty it runs at, and while held
+on (heater link or cooling backstop) the heater's name, or `(held)`
+without one;
 heater temperatures and targets over time; events. Keys: `space`/`p` pause
 the display (data keeps arriving), `+`/`-` window 10 s .. 30 min, `tab`/`d`
 next device, `q`/`esc`/Ctrl-C quit. Below 120x40 a compact layout (queue
@@ -227,7 +229,8 @@ follow the system; the "Theme" button forces one (remembered per browser).
   label/value pairs on a phone) with messages/s,
   drift, RTT (window minimum), drop counters, link state; relay counts.
 * **Thermal**: temperature with dashed target per heater, duty; fans
-  (`on (forced)` when the heater link forces one).
+  (the duty they run at; while a heater link holds one at full, a muted tag
+  names the heater, with the set duty in its tooltip).
 * **Events**: newest first; selecting one zooms to +-15 s around it. Every
   chart marks events on its time axis (grey info, amber warn, red fault).
 * **Host cost**: the tap's lock hold per snapshot and its maximum against
@@ -265,7 +268,12 @@ Newline-delimited JSON, one object per line, each with `"type"`: `hello`,
 `snap`, `event` (and `backlog_end`, written only by the monitor's web
 feed). Readers ignore unknown fields and default missing ones,
 so fields are added without a format change; `FORMAT` changes when a field
-changes meaning or is removed. Units are in the names: `_s` seconds, `_us`
+changes meaning or is removed, unless a reading rule covers both meanings
+exactly. One such rule: `fans[].duty` was the set duty before
+`fans[].set_duty` existed, so a reader takes the running duty as
+`set_duty` absent and `forced` ? 1 : `duty`, and the set duty as
+`set_duty` if present, else `duty` (the monitor TUI and the web Monitor
+page both do). Units are in the names: `_s` seconds, `_us`
 microseconds, `_mm` millimetres, `_c` °C, `_per_s` per second; duties and
 shares 0..1. Unknown or non-finite numbers are `null`. Times `t_s` are
 host monotonic seconds since the tap started (virtual seconds in a
@@ -292,6 +300,7 @@ field is `queued_min_interval_s`.
 | `horizon_s` | commit horizon |
 | `devices[]` | `name`, `board`, `link` (`usb`, `can`, `uart`, `sim`), `queue_depth` (segments per motor), `motion_hz`, `seg_rate_queue_per_s` (per moving motor, from the guarantee), `seg_rate_link_per_s` (device link), `motors[]` (`name`, `index`, `usteps_per_mm`) |
 | `heaters[]`, `fans[]` | names, snapshot order |
+| `fan_heaters[]` | the heater each fan is linked to (`null`: none), same order as `fans[]`; absent from an older stream |
 
 After the hello a new client gets the last 64 events (see `event`).
 
@@ -325,7 +334,7 @@ After the hello a new client gets the last 64 events (see `event`).
 | `devices[].motors[]` | `outstanding` (sent, not reported completed; `null`: no run), `credit` (depth - outstanding), `waiting` (generated, not sent), `usteps` (position now), `steps_per_s` (signed: direction) |
 | `relay` | `stops` forwarded, `alive_forwarded` keepalives |
 | `heaters[]` | `temp_c`, `target_c`, `duty` (applied) |
-| `fans[]` | `duty` (what the host commands; not what the device drives), `forced` (the heater link forces the fan to 100 % whatever `duty` says) |
+| `fans[]` | `duty` (the duty the fan runs at: 1 while `forced`), `set_duty` (what was set: M106, a rule), `forced` (the heater link, or the device's cooling backstop, holds the fan at 100 % whatever was set); both duties are fractions of the fan's `max-power` |
 | `tap` | the tap itself: `hold_us` (real time the machine lock was held for this snapshot's copy), `hold_max_us` (largest since the tap started), `clients` |
 
 ### `event`

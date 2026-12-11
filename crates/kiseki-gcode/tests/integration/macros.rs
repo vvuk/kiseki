@@ -1719,12 +1719,15 @@ fn object_fields_without_and_with_a_source() {
         "{e}"
     );
     // A source: its object, read now; the fields this crate reads itself
-    // still come from the machine (`duty` 0, not the source's 0.5).
+    // still come from the machine (`duty`, the duty the fan actually runs
+    // at: 0 here, not the source's 0.5).
     struct Src;
     impl ObjectSource for Src {
         fn object(&self, _: &kiseki_machine::Machine, id: &str) -> Option<Object> {
             (id == "fans.part").then_some(Object::Fan(FanObj {
                 duty: Some(0.5),
+                set_duty: Some(0.5),
+                heater: None,
                 forced: Some(true),
                 rule: None,
             }))
@@ -1740,5 +1743,26 @@ fn object_fields_without_and_with_a_source() {
         e.contains("printer.daemon.summary: no object `daemon` now"),
         "{e}"
     );
+    down(m, sim);
+}
+
+/// A heater-linked fan reads the duty it runs at: 0 while its heater is
+/// cold, 1 once the heater holds it on (its set duty stays 0).
+#[test]
+fn a_held_fan_reads_the_duty_it_runs_at() {
+    let extra = mac("HF", "        ECHO {printer.fans[\"hotend-fan\"].duty}");
+    let cfg = config("held-fan", &extra);
+    let mut it = Interpreter::default();
+    let (out, err, m, sim) = run(&cfg, &mut it, &["HF", "M109 S200", "HF"]);
+    assert_eq!(err, None);
+    let f = m
+        .fans()
+        .into_iter()
+        .find(|f| f.name == "hotend-fan")
+        .unwrap();
+    assert!(f.forced);
+    assert_eq!(f.duty, 0.0);
+    assert_eq!(f.heater.as_deref(), Some("hotend"));
+    assert_eq!(out, ["0", "1"]);
     down(m, sim);
 }

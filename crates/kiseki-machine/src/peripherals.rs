@@ -21,10 +21,20 @@ use kiseki_thermal::sensor::Divider;
 pub struct FanStatus {
     /// Config name.
     pub name: String,
-    /// Commanded duty, 0..1.
+    /// Commanded (set) duty, 0..1 of `max-power`; what the fan runs at
+    /// is [`FanStatus::actual_duty`].
     pub duty: f64,
     /// Running at full power because of its heater link (host or device).
     pub forced: bool,
+    /// The heater its config links it to (`None`: unlinked).
+    pub heater: Option<String>,
+}
+
+impl FanStatus {
+    /// The duty the fan actually runs at, 0..1 of `max-power`.
+    pub fn actual_duty(&self) -> f64 {
+        if self.forced { 1.0 } else { self.duty }
+    }
 }
 
 /// One temperature sensor's state (`temperature-sensor`).
@@ -1046,7 +1056,29 @@ impl Peripherals {
                 name: f.cfg.name.clone(),
                 duty: f.duty,
                 forced: f.forced || f.device_forced,
+                heater: f.cfg.heater.as_ref().map(|(h, _)| h.clone()),
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod fan_status_tests {
+    use super::FanStatus;
+
+    #[test]
+    fn actual_duty_is_full_while_held_on() {
+        let mut f = FanStatus {
+            name: "hotend".into(),
+            duty: 0.0,
+            forced: false,
+            heater: Some("extruder".into()),
+        };
+        assert_eq!(f.actual_duty(), 0.0);
+        f.forced = true;
+        assert_eq!(f.actual_duty(), 1.0);
+        f.duty = 0.3;
+        f.forced = false;
+        assert_eq!(f.actual_duty(), 0.3);
     }
 }

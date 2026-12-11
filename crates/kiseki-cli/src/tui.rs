@@ -430,7 +430,11 @@ fn thermal_lines(m: &Model, d: &StateDoc) -> Vec<Line<'static>> {
                 "{} {:.0}%{}",
                 f.name,
                 f.duty * 100.0,
-                if f.forced { "!" } else { "" }
+                match (f.forced, &f.heater) {
+                    (true, Some(h)) => format!(" ({h})"),
+                    (true, None) => " (held)".to_string(),
+                    _ => String::new(),
+                }
             )
         })
         .collect();

@@ -48,6 +48,7 @@ fn fixture() -> serde_json::Value {
         }],
         heaters: vec!["extruder".into()],
         fans: vec!["part".into()],
+        fan_heaters: vec![Some("extruder".into())],
     };
     let snap = Snapshot {
         seq: 7,
@@ -133,6 +134,7 @@ fn fixture() -> serde_json::Value {
         }],
         fans: vec![FanSnap {
             duty: 0.5,
+            set_duty: Some(0.5),
             forced: false,
         }],
         tap: TapSnap {

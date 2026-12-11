@@ -30,6 +30,8 @@ pub(crate) struct Statics {
     pub fans: Vec<String>,
     /// (fan name, the rule that sets it: `with-motors`, `cool`).
     pub fan_rules: Vec<(String, &'static str)>,
+    /// (fan name, the heater its config links it to).
+    pub fan_heaters: Vec<(String, String)>,
     pub sensors: Vec<String>,
     /// (name, `led` or `neopixel`).
     pub leds: Vec<(String, &'static str)>,
@@ -105,6 +107,11 @@ impl Statics {
                 // The machine's own rule (it refuses `set_fan` on these),
                 // without its quoting.
                 .filter_map(|f| Some((f.name.clone(), f.bound()?.trim_matches('`'))))
+                .collect(),
+            fan_heaters: c
+                .fans
+                .iter()
+                .filter_map(|f| Some((f.name.clone(), f.heater.as_ref()?.0.clone())))
                 .collect(),
             sensors: c.sensors.iter().map(|s| s.name.clone()).collect(),
             leds: c
@@ -307,6 +314,12 @@ pub(crate) fn fan(s: &Statics, name: &str, look: Option<&Look<'_>>) -> FanObj {
     let f = look.and_then(|l| l.fans.iter().find(|f| f.name == name));
     FanObj {
         duty: f.map(|f| convert::fan(f).duty),
+        set_duty: f.map(|f| f.duty),
+        heater: s
+            .fan_heaters
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, h)| h.clone()),
         forced: f.map(|f| f.forced),
         rule: s
             .fan_rules

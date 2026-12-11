@@ -533,10 +533,20 @@ pub struct HeaterObj {
 /// `fans.<name>`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FanObj {
-    /// Duty.
+    /// The duty the fan runs at, a fraction of its `max-power` (1 while
+    /// `forced`).
     #[schemars(extend("x-unit" = "fraction", "x-class" = "live"))]
     pub duty: Option<f64>,
-    /// Running at full power because of its heater link whatever was set.
+    /// The duty set (M106, `SET_FAN`, `fan.set`, a rule), a fraction of
+    /// `max-power`; differs from
+    /// `duty` while `forced`.
+    #[schemars(extend("x-unit" = "fraction", "x-class" = "live"))]
+    pub set_duty: Option<f64>,
+    /// The heater its config links it to; `null`: unlinked.
+    #[schemars(extend("x-unit" = "none", "x-class" = "static"))]
+    pub heater: Option<String>,
+    /// Held on at full power by its heater link (or the device's cooling
+    /// backstop) whatever was set.
     #[schemars(extend("x-unit" = "none", "x-class" = "live"))]
     pub forced: Option<bool>,
     /// The config rule that sets it (`with-motors`, `cool`); `null`: set
@@ -1075,6 +1085,8 @@ impl Model {
                 .map(|(n, f)| FanState {
                     name: n.into(),
                     duty: f.duty.unwrap_or(0.0),
+                    set_duty: f.set_duty.unwrap_or(0.0),
+                    heater: f.heater.clone(),
                     forced: f.forced.unwrap_or(false),
                 })
                 .collect(),
