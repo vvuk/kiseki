@@ -207,7 +207,7 @@ fn dead_host() -> (
     (Rc::new(RefCell::new(c)), sim, sent, last)
 }
 
-fn target(id: &str) -> Target {
+fn target(id: &str, build_hash: u64) -> Target {
     Target {
         device: Some("mcu".into()),
         id: Some(id.into()),
@@ -220,7 +220,7 @@ fn target(id: &str) -> Target {
         rp2040: false,
         bootloader: "katapult".into(),
         elf: PathBuf::from("/fw/kiseki-fw-stm32"),
-        build_hash: 1,
+        build_hash,
         can_interface: None,
         can_bitrate: None,
         prebuilt: false,
@@ -234,6 +234,9 @@ fn flash_retried_every_two_seconds_does_not_keep_a_dead_hosts_board_on() {
     kiseki_link::owner::private_lock_dir_for_tests();
     let (client, sim, sent, last) = dead_host();
     let id = client.borrow().identity().unwrap().device_id.to_string();
+    // The image's hash is the running one's: the flash goes on to the
+    // state reads (another hash is refused before them, K-622).
+    let hash = client.borrow().identity().unwrap().build_hash;
     let clk = client.borrow().clock().clone();
     let mut env = VtEnv {
         client: client.clone(),
@@ -242,7 +245,7 @@ fn flash_retried_every_two_seconds_does_not_keep_a_dead_hosts_board_on() {
         ran: Vec::new(),
     };
     let p = plan(
-        target(&id),
+        target(&id, hash),
         Request {
             method: Some(Method::ProbeRs),
             ..Default::default()

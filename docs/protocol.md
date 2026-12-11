@@ -158,12 +158,13 @@ exactly (`kiseki_proto::identity`; golden bytes pinned in
    this order and postcard encoding: `protocol_version: u16` (varint),
    `schema_hash: u64` (varint), `build_hash: u64` (varint), `device_id: str`
    (length byte + <= 20 bytes), `firmware: str` (length byte + <= 12 bytes).
-   `build_hash` is the device **build hash** (board hash + exact link
-   name, `kiseki_board` `build_hash`, with the image's firmware-shaping
-   build options folded in, below): what "needs reflash" depends on, so
-   it is in the frozen core; bring-up compares it with the config's. The
-   value is opaque on the wire; folding the options in changed its meaning,
-   not the field (no `SCHEMA_HASH` change, no `PROTOCOL_VERSION` bump).
+   `build_hash` is the device **build hash** (below): what "needs reflash"
+   depends on, so it is in the frozen core; bring-up compares it with the
+   config's. Its upper 32 bits are a decoded must-match word (CPU, flash
+   size or boot2, bootloader offset, board-name hash, link kind), its lower
+   32 bits the config hash (K-622). Folding the options in and splitting it
+   changed its meaning, not the field (no `SCHEMA_HASH` change, no
+   `PROTOCOL_VERSION` bump).
 
 Example (`frozen_identify.rs`): request `00 01 2a`; reply `00 01 2a 0c 88
 8e 98 a8 c0 e0 80 81 01 00 0c "q0eysk1s87ex" 05 "0.1.0"` (33 bytes, five
@@ -363,8 +364,8 @@ Topics are used so the relay is fire-and-forget; an undecodable topic body
 only counts in `bad_messages`. Semantics: [triggered-stops.md](triggered-stops.md).
 
 `DeviceInfo::board_hash` (the same value as `Identity::build_hash`) is the
-device build hash the image was built from: board hash plus the exact link
-name (`kiseki_board` `build_hash`; 0 for a simulator without a board);
+device build hash the image was built from (below; 0 for a simulator
+without a board);
 `DeviceInfo::link` is the `LinkKind` (`Usb`, `Can`, `Uart`, `Virtual`) the
 image was built for. `kiseki-machine` compares both with the printer
 config at bring-up and refuses a mismatch (`BoardMismatch`, `LinkMismatch`:
@@ -383,14 +384,23 @@ node a CAN board resets into by it (section 14). A read like the rest of
 Describe: it never restarts the host-loss timer. The meaning change is
 folded into `SCHEMA_HASH` by `SEMANTIC_REVISION` (below).
 
-The hash is `BuildOptions::build_hash(base)` (`kiseki-board`): SHA-256 of a
-tag, the base hash (`Device::build_hash`: board file hash and link name)
-and the canonical text of the options that shape the firmware (every build
+The hash is two halves (user decision 2026-12-10, K-622;
+`kiseki_board::build_word`, tables in `docs/firmware-build-proposal.md`
+"Build hash, as revised"). The **upper 32 bits** are the must-match word:
+6 reserved bits (0), an 8-bit board-name hash seeded with the CPU code, an
+8-bit CPU code, a 4-bit variant (STM32: the flash size the image was linked
+for; RP2040: its boot2), a 4-bit bootloader-offset code and a 2-bit link
+kind (USB, CAN, UART, simulator); a value with reserved bits set or an
+unknown CPU code is from an older firmware. The **lower 32 bits** are the
+config hash: `Device::build_hash` hashes the board file hash and the link
+name, `BuildOptions::build_hash(base)` then SHA-256 of a tag, the base and
+the canonical text of the options that shape the firmware (every build
 option except the bench and test ones, `board`, `link`, `device-id` and
-`device-id-suffix`:
-`OptionKey::in_build_hash`), first eight bytes big-endian; the bench terms
-(`test-pwm-outputs`, `test-neopixel`, `burst-limit`) are
-folded on top as before. The firmware build script computes it from its
+`device-id-suffix`: `OptionKey::in_build_hash`) and the cargo features
+beyond the chip's, first four bytes big-endian; the bench terms
+(`test-pwm-outputs`, `test-neopixel`, `burst-limit`, `step-mirror`,
+`boot-marker`) fold into the lower half on top. Options never change the
+upper half. The firmware build script computes it from its
 resolved options (an options file or the `KISEKI_*` variables, same text
 either way); the host computes the same value from the printer config with
 `kiseki_config::firmware_options::expected_build`, the function that also

@@ -10,7 +10,7 @@ use kiseki_board::build_options::{
     BUILD_OPTIONS_VAR, BuildOptions, OptionKey, defmt_log, refuse_var, refused_vars,
 };
 use kiseki_board::build_target::{BuildTarget, build_target};
-use kiseki_board::{Board, DeviceChoices, FILE_SUFFIX};
+use kiseki_board::{Board, FILE_SUFFIX};
 use std::path::{Path, PathBuf};
 
 /// Everything one build needs.
@@ -394,8 +394,11 @@ fn plan_board(args: &Args, at: &Where) -> Result<Plan, String> {
     crate::board::plan_board_config(args, at, &board, &board_file)
 }
 
-/// The rest of a plan once the board, the device choices and the options are
-/// settled: chip row, profile, options file, cargo command, paths.
+/// The rest of a plan once the board and the options are settled: chip row,
+/// profile, options file, cargo command, paths. The board is resolved with
+/// the choices the options state (`link`, `bootloader`, `flash-kib`:
+/// `build_options::device_choices`), as the firmware build scripts resolve
+/// it, so the plan's hash is the image's.
 #[allow(clippy::too_many_arguments)]
 pub fn assemble(
     args: &Args,
@@ -403,14 +406,28 @@ pub fn assemble(
     board_file: PathBuf,
     board: &Board,
     options: BuildOptions,
-    choices: &DeviceChoices,
     copy_name: Option<String>,
     sources: Vec<String>,
 ) -> Result<Plan, String> {
     let target = target_of(board)?;
+    let choices = kiseki_board::build_options::device_choices(&options)?;
     let device = board
-        .resolve(choices)
+        .resolve(&choices)
         .map_err(|e| format!("board {}: {e}", board.id))?;
+    // The RP2040 image starts at the beginning of flash (the ROM boots it;
+    // `fw/kiseki-fw-rp/build.rs` refuses an offset too): refused here so
+    // that `--print` and the flash step never plan one.
+    if target.family == kiseki_board::build_target::ChipFamily::Rp2040
+        && device.mcu.app_offset() != 0
+    {
+        return Err(format!(
+            "board {}: an RP2040 image starts at the beginning of flash; a bootloader offset \
+             ({:#x}) is not built (use `bootloader \"none\"`)",
+            board.id,
+            device.mcu.app_offset()
+        ));
+    }
+    let base_hash = device.build_hash();
     let profile = target.profile.profile(device.mcu.flash_kib);
     let link = device.link.name.clone();
 
@@ -483,7 +500,7 @@ pub fn assemble(
         .iter()
         .map(|f| f.to_ascii_lowercase().replace('_', "-"))
         .collect();
-    let build_hash = options.image_build_hash(device.build_hash(), &extra);
+    let build_hash = options.image_build_hash(base_hash, &extra);
     let bootloader = match options.get(OptionKey::Bootloader) {
         Some(v) => v.split('@').next().unwrap_or(v).trim().to_string(),
         None => match &device.mcu.bootloader {
@@ -561,6 +578,19 @@ pub fn assemble(
 }
 
 impl Plan {
+    /// The decoded must-match word of the build hash (the `word:` line of
+    /// `--print`; `kiseki_board::build_word`).
+    fn word_text(&self) -> String {
+        match kiseki_board::build_word::Word::decode(self.build_hash) {
+            Some(w) => format!(
+                "{} (config hash {:#010x})",
+                w.describe(Some(&self.board_id), &[]),
+                kiseki_board::build_word::config_hash(self.build_hash)
+            ),
+            None => "not in the current format".to_string(),
+        }
+    }
+
     /// The text `--print` shows.
     pub fn describe(&self) -> String {
         let mut s = String::new();
@@ -589,6 +619,7 @@ impl Plan {
             "hash:     {:#018x} (the build hash the image reports, `BOARD_HASH`)\n",
             self.build_hash
         ));
+        s.push_str(&format!("word:     {}\n", self.word_text()));
         if self.no_status_led {
             s.push_str("status LED: none (the board has no `led` and no status-pin)\n");
         }
@@ -678,6 +709,7 @@ impl Plan {
             "hash:     {:#018x} (the build hash the image must carry)\n",
             self.build_hash
         ));
+        s.push_str(&format!("word:     {}\n", self.word_text()));
         if self.no_status_led {
             s.push_str("status LED: none (the board has no `led` and no status-pin)\n");
         }

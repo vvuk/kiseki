@@ -100,6 +100,22 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
             format!("flash-kib of {device_node}"),
         );
     }
+    // The RP2040 image starts at the beginning of flash (the ROM boots
+    // it): a bootloader offset is refused here, with the config's place,
+    // as at build time (K-622 review finding 1).
+    if rp
+        && !d.board.info.simulated
+        && !matches!(d.link.transport, crate::Transport::Sim)
+        && let Ok(dev) = d.board.resolve(&d.choices)
+        && dev.mcu.app_offset() != 0
+    {
+        return Err(format!(
+            "{device_node}: board {}: an RP2040 image starts at the beginning of flash; a \
+             bootloader offset ({:#x}) is not built (use `bootloader \"none\"`)",
+            d.board.id,
+            dev.mcu.app_offset()
+        ));
+    }
     // The config's `link id=` is the id the image reports (DECIDED
     // 2026-12-01); no id: the image derives its own from the chip UID. Its
     // form was checked by the config loader (with the file and line).

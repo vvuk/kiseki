@@ -24,8 +24,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-const HASH: u64 = 0x1234_5678_9abc_def0;
-const OLD: u64 = 0x77;
+const HASH: u64 = 0x01a4_1440_9abc_def0;
+const OLD: u64 = 0x01a4_1440_0000_0077;
 const BASE: u32 = 0x1000_0000;
 const FLASH: usize = 2 * 1024 * 1024;
 
@@ -69,6 +69,8 @@ type S = Rc<RefCell<Shared>>;
 struct RFake {
     clock: Clock,
     s: S,
+    /// Build hash the image on the board before the flash reports.
+    old_hash: u64,
     state: Result<BoardState, String>,
     schema: u64,
     /// The board's own USB path (`None`: unknown).
@@ -103,6 +105,7 @@ impl RFake {
     fn new() -> Self {
         let clock = World::new(7);
         RFake {
+            old_hash: OLD,
             clock,
             s: Rc::new(RefCell::new(Shared {
                 phase: Phase::App,
@@ -161,7 +164,7 @@ impl RFake {
             return None;
         }
         if s.rom.erased.is_empty() && s.rom.commands.is_empty() && !s.rom.rebooted {
-            return Some(OLD);
+            return Some(self.old_hash);
         }
         s.pages
             .iter()
@@ -259,7 +262,11 @@ impl Env for RFake {
         let Some(h) = self.running().filter(|_| path == "/dev/ttyACM0") else {
             return Err(format!("{path}: no such file"));
         };
-        let schema = if h == OLD { self.schema } else { SCHEMA_HASH };
+        let schema = if h == self.old_hash {
+            self.schema
+        } else {
+            SCHEMA_HASH
+        };
         Ok(Box::new(FSession {
             s: self.s.clone(),
             ident: ident("eddy", h, schema),
@@ -946,7 +953,7 @@ fn prebuilt_image_flashes_and_a_mismatch_is_refused_before_anything() {
     .unwrap();
     let e = flash(&p, &mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
-    assert!(e.message.contains("0x123456789abcdef0"), "{e}");
+    assert!(e.message.contains("0x01a414409abcdef0"), "{e}");
     assert!(e.message.contains("0x0000000000004242"), "{e}");
     assert!(f.log().is_empty(), "{:?}", f.log());
     assert!(f.rom().commands.is_empty());
@@ -998,4 +1005,41 @@ fn an_interrupt_ends_the_boot_node_rescan() {
         "{e}"
     );
     assert!(f.scans.get() <= 3, "{} scans", f.scans.get());
+}
+
+/// The image against the running one on the `rp2040-rom` method (K-622,
+/// review finding 9): an Eddy USB running an image for another board (same
+/// CPU, so only the board-name hash differs) is refused after identify,
+/// before the state reads and the reboot into the ROM.
+#[test]
+fn another_board_is_refused_before_the_reboot() {
+    use kiseki_board::build_word::{LinkCode, Word, join};
+    let word = |board: &str| {
+        Word::new(
+            "RP2040",
+            2048,
+            &kiseki_board::model::Bootloader::None,
+            LinkCode::Usb,
+            board,
+        )
+        .encode()
+    };
+    let mut f = RFake::new();
+    f.old_hash = join(word("some-other-rp2040-board"), 1);
+    let t = Target {
+        build_hash: join(word("btt-eddy-usb"), 1),
+        ..target()
+    };
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let p = plan(t, Request::default()).unwrap();
+    assert_eq!(p.method, Method::Rp2040Rom);
+    let e = flash(&p, &mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused, "{e}");
+    assert!(
+        e.message.contains("the board differ") && e.message.contains("--force-firmware-change"),
+        "{e}"
+    );
+    assert!(f.logged("identify"), "{:?}", f.log());
+    assert!(!f.logged("state") && !f.logged("enter"), "{:?}", f.log());
+    assert!(f.rom().commands.is_empty());
 }

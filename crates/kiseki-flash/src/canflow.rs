@@ -170,6 +170,7 @@ pub(crate) fn describe(p: &FlashPlan) -> String {
                     .map(|p| format!(", else its previous id `{p}`"))
                     .unwrap_or_default()
             ));
+            line(crate::firmware_change_line(&p.request));
             line("  check         Identify (schema must match this host's), then reads only (none restarts the board's host-loss timer):".into());
             line("                every motor's enable and stream state, the chip id's hash (kiseki/describe uid_hash)".into());
             line("                moving: refused".into());
@@ -345,6 +346,23 @@ fn running(
             ident.schema_hash,
             waiting(env, iface)
         )));
+    }
+    // The image against the one the board runs (K-622).
+    match crate::firmware_change(
+        p.target.build_hash,
+        "the image is for",
+        &p.target.board,
+        ident.build_hash,
+        "the board runs",
+        &p.request,
+    ) {
+        Ok(Some(n)) => env.say(&n),
+        Ok(None) => {}
+        Err(why) => {
+            return Err(Failure::refused(format!(
+                "{name}: {why}. Nothing was touched"
+            )));
+        }
     }
     let node = dev.node.ok_or_else(|| {
         Failure::refused(format!(
@@ -674,9 +692,19 @@ fn come_back(
                     if ident.schema_hash != SCHEMA_HASH || ident.build_hash != p.target.build_hash {
                         return Err(Failure::failed(format!(
                             "{name} came back as `{new_id}` with build hash {:#018x} (schema {:#018x}), not {:#018x}: \
-                             the image now running is not the one this run built (the bootloader started an image other \
-                             than the one written). Run this again",
-                            ident.build_hash, ident.schema_hash, p.target.build_hash
+                             the image now running is not the one this run built ({}; the bootloader started an image \
+                             other than the one written). Run this again",
+                            ident.build_hash,
+                            ident.schema_hash,
+                            p.target.build_hash,
+                            kiseki_board::build_word::explain(
+                                p.target.build_hash,
+                                "the image is for",
+                                Some(&p.target.board),
+                                ident.build_hash,
+                                "the board runs",
+                                &[]
+                            )
                         )));
                     }
                     return Ok(format!(

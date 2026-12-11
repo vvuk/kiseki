@@ -133,14 +133,14 @@ fn flash_only(
         target_dir: None,
     };
     let p = plan::into_prebuilt(plan::plan(a, &at)?, abs(elf));
-    let identity = flash::check_elf(&p);
+    let Some(f) = &a.flash else {
+        return Err(Stop::Build("--elf needs --flash".into()));
+    };
+    let identity = flash::check_elf(&p, f);
     if a.print {
         print!("{}", p.describe_prebuilt());
     }
     let line = identity.map_err(Stop::Flash)?;
-    let Some(f) = &a.flash else {
-        return Err(Stop::Build("--elf needs --flash".into()));
-    };
     let fp = flash::plan(&p, f).map_err(Stop::Flash)?;
     if a.print {
         print!("{line}");

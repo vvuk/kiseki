@@ -24,8 +24,10 @@ fn board_hash_mismatch_says_reflash() {
             assert!(msg.contains("0x0123456789abcdef"));
             assert!(msg.contains("btt-ebb36-v1.2"));
             assert!(msg.starts_with(
-                "ERROR: device `tool` runs firmware that was not built for this config"
+                "ERROR: device `tool` must be reflashed: it runs firmware that was not built for this config"
             ));
+            // Not in the current format (K-622).
+            assert!(msg.contains("built by an older firmware"), "{msg}");
             assert!(msg.ends_with(
                 "Rebuild and flash the firmware for this device (`cargo build-fw <printer config> --device tool`)"
             ));
@@ -177,7 +179,7 @@ fn generic_image_is_refused_with_what_differs() {
             let msg = e.to_string();
             println!("{msg}");
             assert!(msg.starts_with(
-                "ERROR: device `main` runs firmware that was not built for this config: its image \
+                "ERROR: device `main` must be reflashed: it runs firmware that was not built for this config: its image \
                  was built with no firmware options (an older hand build in `fw/`; \
                  `cargo build-fw` always states some), and the config asks for "
             ));
@@ -211,24 +213,60 @@ fn image_from_before_the_option_hash_is_named() {
     sim.stop();
 }
 
-/// An image with some other hash: both hashes are named.
-#[test]
-fn other_options_name_both_hashes() {
+/// The bring-up error for a device reporting `got` instead of the config's
+/// build (device 0 of the Ender 3 fixture).
+fn mismatch_text(got: u64) -> String {
     let cfg = config("ender3-skr-mini-test-fixture.kdl");
-    let b = cfg.expected_build(0);
     let mut so = sim_opts([100.0, 100.0, 10.0]);
-    so.board_hash = vec![Some(0x1111_2222_3333_4444)];
+    so.board_hash = vec![Some(got)];
     let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
-    match Machine::connect(cfg.clone(), links, MachineOptions::default()) {
-        Err(e @ MachineError::BoardMismatch { .. }) => {
-            let m = e.to_string();
-            assert!(m.contains("0x1111222233334444"), "{m}");
-            assert!(m.contains(&format!("{:#018x}", b.hash)), "{m}");
-            assert!(m.contains("with other options or cargo features"), "{m}");
-        }
+    let r = Machine::connect(cfg, links, MachineOptions::default());
+    sim.stop();
+    match r {
+        Err(e @ MachineError::BoardMismatch { .. }) => e.to_string(),
         r => panic!("{r:?}"),
     }
-    sim.stop();
+}
+
+/// An image with other options (only the config hash differs, K-622): both
+/// hashes are named, and that the word matches.
+#[test]
+fn other_options_name_both_hashes() {
+    let b = config("ender3-skr-mini-test-fixture.kdl").expected_build(0);
+    let got = b.hash ^ 0x0000_0000_0000_4444;
+    let m = mismatch_text(got);
+    assert!(m.contains(&format!("{got:#018x}")), "{m}");
+    assert!(m.contains(&format!("{:#018x}", b.hash)), "{m}");
+    assert!(
+        m.contains("the CPU, flash, bootloader, board and link match and the config hash differs"),
+        "{m}"
+    );
+}
+
+/// An image for another CPU, bootloader and link (K-622): the message
+/// decodes both words and looks the board up among the config's board
+/// directory.
+#[test]
+fn another_cpu_is_decoded() {
+    use kiseki_board::build_word::{LinkCode, Word, board_name_hash, join};
+    let other = Word {
+        board: board_name_hash(4, "sovol-zero-main"),
+        cpu: 4,
+        variant: 2,
+        bootloader: 6,
+        link: LinkCode::Can,
+    };
+    let m = mismatch_text(join(other.encode(), 7));
+    assert!(
+        m.contains(
+            "must be reflashed: it runs firmware that was not built for this config: the CPU, \
+             flash size, bootloader, board, link kind differ: the config's build is STM32G0B1 \
+             (512 KiB flash), bootloader at 8 KiB, USB, board btt-skr-mini-e3-v3.0; the device \
+             runs STM32H750 (128 KiB flash), bootloader at 128 KiB, CAN, board probably \
+             sovol-zero-main"
+        ),
+        "{m}"
+    );
 }
 
 /// A simulated device reports the hash its config implies, so a plain

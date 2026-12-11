@@ -16,8 +16,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub const NEW: u64 = 0x0bad_cafe_0000_0001;
-pub const OLD: u64 = 0x0bad_cafe_0000_0002;
+pub const NEW: u64 = 0x015c_0944_0000_0001;
+pub const OLD: u64 = 0x015c_0944_0000_0002;
 pub const START: u32 = 0x0800_2000;
 
 /// When non-zero: the simulated Katapult raises SIGINT in this process

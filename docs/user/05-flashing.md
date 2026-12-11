@@ -302,10 +302,73 @@ cargo zigbuild --release --target aarch64-unknown-linux-gnu.2.31 -p kiseki-fwbui
     --flash --elf dist/trident-manta-ebb36-tool.elf
 ```
 
-Before anything is touched, the tool checks that the image's build hash is
-the one the config implies for that device. An image for another device,
-board or link, or one built from a different config, is refused. The flash
-then runs as described above.
+Before anything is touched, the tool compares the image's build hash with
+the one the config implies for that device, as in "Changing what a board
+runs" below. An image built from a different config (other options) gets a
+note and is flashed; the printer then refuses it at startup until you
+flash the config's image. An image for another link kind, CPU, flash size,
+bootloader or board is refused unless you give the flag named below. An
+image from before the build hash was split is refused unless you give
+`--force-firmware-change`. The flash then runs as described above.
+
+## Changing what a board runs
+
+When the board's running image answers on its link, the tool compares the
+new image's build hash with the one that image reports, after asking the
+board who it is and before anything else is sent:
+
+| what differs | what happens |
+|---|---|
+| nothing | the flash, without a line |
+| only the config hash (other options, another board-file version, cargo features) | a `note:` line, then the flash |
+| the link kind (USB, CAN, UART) | refused; `--allow-link-change` flashes it after a warning. The board then answers only on the new link |
+| the CPU, the flash size or boot2, the bootloader offset or the board | refused; `--force-firmware-change` flashes it after a warning (it allows a link change too) |
+| the board runs an image from before this check (or from a newer tool whose hash this one cannot read) | refused: the two cannot be compared. `--force-firmware-change` flashes it after a warning |
+
+**First flash after updating Kiseki.** Every board flashed before the
+build hash was split runs an image whose hash cannot be compared, so its
+first flash with this version is refused. Check that the image is for that
+board (the right config, device and bootloader offset: `--print` shows the
+image's `word:` line), then flash it once with `--force-firmware-change`.
+From then on the check runs without the flag.
+
+The messages say what each side is, for example `the bootloader differs:
+the image is for STM32G0B1 (512 KiB flash), no bootloader, USB, board
+btt-skr-mini-e3-v3.0; the board runs STM32G0B1 (512 KiB flash), bootloader
+at 8 KiB, USB, board btt-skr-mini-e3-v3.0`. Refusing an image for another
+bootloader offset keeps you from overwriting Katapult by mistake on a board
+whose running image answers.
+
+The comparison needs a running image that answers. `--dead-board` does
+not skip it: a board that answers is compared (and refused) as without
+the flag. It does not happen when:
+
+- you give `--dead-board` and the board does not answer on its link (not
+  on USB, its port does not open, or it does not identify), or the tool
+  does not look for it on its link at all: a CAN or UART board, or an
+  image without a device id and no `--port` (the probe-rs method then
+  reaches the board through the probe only, even when its image runs);
+- the board is already waiting in its bootloader: Katapult over USB with
+  `--port`, Katapult over CAN with `--katapult-uuid`, the RP2040 ROM with
+  `--usb-path` or `--uf2-dir`.
+
+What still checks the image there: Katapult's CONNECT reply gives the
+chip family and the application start, and the tool refuses an image for
+another family or another bootloader offset before writing. The RP2040 ROM
+takes only RP2040 images, and the RP2040 image always starts at the
+beginning of flash. A debug probe (probe-rs) checks only the chip: in the
+`--dead-board` cases above nothing checks the bootloader offset, so an image built for
+`bootloader "none"` written to a board with Katapult overwrites Katapult.
+Check the `--print` output (its `word:` line and the application start)
+before such a flash.
+
+A flash size or bootloader offset that is not in the hash's tables (none
+of the repo's boards uses one) shares one "other" code with every other
+such value: two images that differ only there differ only in the config
+hash, so that change is a note, not a refusal.
+
+`--allow-firmware-mismatch` is not a flashing flag; it belongs to
+`kiseki-printer`.
 
 The device id is not part of the build hash. Two devices with the same
 board, link and options have the same hash, so the image of one passes
@@ -399,7 +462,8 @@ works. If the pattern returns after a reset, the cause is real.
 | symptom | cause and remedy |
 |---|---|
 | `schema hash mismatch` or `protocol version mismatch` | The host and the firmware come from different source trees. Rebuild both and flash again. |
-| `device ... runs firmware that was not built for this config` | The image's build hash is not the config's. Run the command at the end of the message. For a deliberate test, `kiseki-printer --allow-firmware-mismatch` turns the error into a warning. |
+| `device ... must be reflashed: it runs firmware that was not built for this config` | The image's build hash is not the config's; the message says which part differs. Run the command at the end of the message. For a deliberate test, `kiseki-printer --allow-firmware-mismatch` turns the error into a warning. |
+| `... differs: ... Give --allow-link-change` or `--force-firmware-change` | The board runs an image for another link kind, or for another CPU, flash size, bootloader or board. Check that you flash the right device; see "Changing what a board runs". |
 | `... is in use by another Kiseki process (pid N, kiseki-printer)` | The daemon owns the board. Stop it first. |
 | `Permission denied` on the Katapult or RP2040 device right after the reset | Check the udev rule and that you are in the `dialout` group. The board is waiting in its bootloader; run again with `--port ... --yes` (Katapult) or `--usb-path ... --yes` (RP2040). |
 | `Device or resource busy` | Another program, often ModemManager, holds the port. |

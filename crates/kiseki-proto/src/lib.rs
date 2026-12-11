@@ -157,9 +157,9 @@ pub struct DeviceInfo {
     pub schema_hash: u64,
     /// [`PROTOCOL_VERSION`] the firmware was built with.
     pub protocol_version: u16,
-    /// Device build hash the firmware was built with (board hash plus the
-    /// exact link name, `kiseki_board` `build_hash`); the same value as
-    /// [`Identity::build_hash`]. The field keeps its name here (this
+    /// Device build hash the firmware was built with (the must-match word
+    /// over the config hash, `kiseki_board::build_word`); the same value
+    /// as [`Identity::build_hash`]. The field keeps its name here (this
     /// message is not frozen).
     pub board_hash: u64,
     /// Link the firmware was built for.

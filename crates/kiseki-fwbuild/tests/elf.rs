@@ -208,15 +208,18 @@ fn the_elf_identity_is_checked_against_the_plan() {
         plan::into_prebuilt(tool.clone(), elf.clone())
     };
     let start = tool.flash.app_start;
+    let none = kiseki_fwbuild::args::FlashArgs::default();
     // The tool's own image.
     let p = with(firmware_elf(start, 256, Some(tool.build_hash)));
     assert!(p.prebuilt && p.uf2.is_none());
-    let ok = kiseki_fwbuild::flash::check_elf(&p).unwrap();
+    let ok = kiseki_fwbuild::flash::check_elf(&p, &none).unwrap();
     assert!(ok.contains(&format!("{:#018x}", tool.build_hash)), "{ok}");
     // The main device's image given for the tool.
-    let e =
-        kiseki_fwbuild::flash::check_elf(&with(firmware_elf(start, 256, Some(main.build_hash))))
-            .unwrap_err();
+    let e = kiseki_fwbuild::flash::check_elf(
+        &with(firmware_elf(start, 256, Some(main.build_hash))),
+        &none,
+    )
+    .unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(
         e.message.contains(&format!("{:#018x}", main.build_hash)),
@@ -228,21 +231,52 @@ fn the_elf_identity_is_checked_against_the_plan() {
     );
     assert!(e.message.contains("device `tool`"), "{e:?}");
     assert!(!e.message.contains("by its path"), "{e:?}");
+    // Another board and CPU (K-622): decoded, allowed only by
+    // --force-firmware-change.
+    assert!(e.message.contains("--force-firmware-change"), "{e:?}");
+    assert!(e.message.contains("the CPU"), "{e:?}");
+    let force = kiseki_fwbuild::args::FlashArgs {
+        force_firmware_change: true,
+        ..Default::default()
+    };
+    let ok = kiseki_fwbuild::flash::check_elf(
+        &with(firmware_elf(start, 256, Some(main.build_hash))),
+        &force,
+    )
+    .unwrap();
+    assert!(ok.contains("--force-firmware-change was given"), "{ok}");
+    // Only the config hash differs: a note, it may be flashed.
+    let other_config = tool.build_hash ^ 1;
+    let ok = kiseki_fwbuild::flash::check_elf(
+        &with(firmware_elf(start, 256, Some(other_config))),
+        &none,
+    )
+    .unwrap();
+    assert!(
+        ok.contains("note: ") && ok.contains("config hash differs"),
+        "{ok}"
+    );
+    // Another link kind only: --allow-link-change.
+    let can_word = tool.build_hash ^ (1 << 32);
+    let e =
+        kiseki_fwbuild::flash::check_elf(&with(firmware_elf(start, 256, Some(can_word))), &none)
+            .unwrap_err();
+    assert!(e.message.contains("--allow-link-change"), "{e:?}");
     // No identity (built before the static, or not Kiseki).
-    let e = kiseki_fwbuild::flash::check_elf(&with(firmware_elf(start, 256, None))).unwrap_err();
+    let e =
+        kiseki_fwbuild::flash::check_elf(&with(firmware_elf(start, 256, None)), &none).unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(e.message.contains("carries no build identity"), "{e:?}");
     // The right hash for another bootloader offset (the start differs).
-    let e = kiseki_fwbuild::flash::check_elf(&with(firmware_elf(
-        start - 0x2000,
-        256,
-        Some(tool.build_hash),
-    )))
+    let e = kiseki_fwbuild::flash::check_elf(
+        &with(firmware_elf(start - 0x2000, 256, Some(tool.build_hash))),
+        &none,
+    )
     .unwrap_err();
     assert!(e.message.contains("overwrite the bootloader"), "{e:?}");
     // A file that is not there.
     let missing = plan::into_prebuilt(tool.clone(), d.join("missing.elf"));
-    let e = kiseki_fwbuild::flash::check_elf(&missing).unwrap_err();
+    let e = kiseki_fwbuild::flash::check_elf(&missing, &none).unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(e.message.contains("missing.elf"), "{e:?}");
     let _ = std::fs::remove_dir_all(&d);

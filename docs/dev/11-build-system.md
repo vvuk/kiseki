@@ -100,12 +100,21 @@ does this, in order:
 are therefore data: no board has its own source file.
 
 **The build hash.** The hash that an image reports when it identifies
-itself combines three things:
+itself has two halves (`kiseki_board::build_word`). The upper 32 bits are
+a decoded word: the CPU, the flash size (RP2040: the boot2), the
+bootloader offset, an 8-bit hash of the board id and the link kind, from
+tables. The lower 32 bits hash three things:
 
 * the board file's hash,
 * the name of the chosen link, because the input table and other indices
   depend on both,
 * the build options that shape the image (`BuildOptions::build_hash`).
+
+The host refuses any difference at startup; the flash step refuses a
+change of the word, and a running image whose hash it cannot decode
+(one from before the split), unless a flag allows it (a config-hash
+change is a note). Details: `docs/firmware-build-proposal.md` "Build hash, as
+revised".
 
 The host computes the same value from the printer config, using the same
 function that the build tool derives its options with. An image built with

@@ -891,6 +891,79 @@ fn build_hash_covers_the_chosen_link() {
     assert_ne!(a.build_hash(), c.build_hash());
 }
 
+/// The must-match word of a device (K-622): the SKR's USB and TFT-UART
+/// links share CPU, flash, bootloader and board and differ in link kind;
+/// the options never touch the word.
+#[test]
+fn build_word_is_the_upper_half() {
+    use crate::build_word::{Difference, LinkCode, Word, difference};
+    let skr = Board::load(boards_dir().join("btt-skr-mini-e3-v3.0.board.kdl")).unwrap();
+    let usb = skr.resolve(&DeviceChoices::default()).unwrap();
+    let tft = skr
+        .resolve(&DeviceChoices {
+            link: Some("tft-uart".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let w = Word::decode(usb.build_hash()).unwrap();
+    assert_eq!(w, usb.build_word());
+    assert_eq!((w.cpu, w.variant, w.link), (2, 5, LinkCode::Usb));
+    assert_eq!(
+        difference(usb.build_hash(), tft.build_hash()),
+        Difference::LinkKind
+    );
+    let mut o = crate::build_options::BuildOptions::empty();
+    o.set(crate::build_options::OptionKey::Watchdog, "off");
+    let h = o.image_build_hash(usb.build_hash(), &["watchdog-test".into()]);
+    assert_eq!(h >> 32, usb.build_hash() >> 32);
+    assert_eq!(difference(usb.build_hash(), h), Difference::Config);
+    // The Eddy USB: RP2040, the embassy GENERIC_03h boot2 row.
+    let eddy = Board::load(boards_dir().join("btt-eddy-usb.board.kdl")).unwrap();
+    let e = eddy
+        .resolve(&DeviceChoices::default())
+        .unwrap()
+        .build_word();
+    assert_eq!((e.cpu, e.variant, e.bootloader), (5, 1, 0));
+}
+
+/// No two board files of the repo with the same CPU share a board-name hash
+/// (K-622: the 8-bit hash would not tell them apart).
+#[test]
+fn board_name_hashes_do_not_collide_per_cpu() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dirs: Vec<PathBuf> = ["configs/boards", "configs/sim", "fw/test-configs/boards"]
+        .iter()
+        .map(|d| root.join(d))
+        .collect();
+    let mut seen: std::collections::BTreeMap<(u8, u8), String> = Default::default();
+    let mut n = 0;
+    for id in crate::build_word::known_board_ids(&dirs) {
+        let Some(path) = dirs
+            .iter()
+            .map(|d| d.join(format!("{id}{}", crate::FILE_SUFFIX)))
+            .find(|p| p.exists())
+        else {
+            continue;
+        };
+        // An abstract base (no `mcu`) does not load: no image has its id.
+        let Ok(b) = Board::load_with_search_path(&path, &dirs) else {
+            continue;
+        };
+        let Some(cpu) = crate::build_word::cpu_of_chip(&b.mcu.chip) else {
+            continue;
+        };
+        let h = crate::build_word::board_name_hash(cpu.code, &id);
+        if let Some(other) = seen.insert((cpu.code, h), id.clone()) {
+            panic!(
+                "{id} and {other} share board-name hash {h:#04x} on {}",
+                cpu.name
+            );
+        }
+        n += 1;
+    }
+    assert!(n >= 12, "only {n} board files checked");
+}
+
 #[test]
 fn thermal_pins_are_never_input_slots() {
     // Heater, PWM output and thermistor (ADC) pins are used on-board: no input
@@ -1757,5 +1830,49 @@ fn the_bootloader_takes_no_flash_size() {
     assert!(
         has(&e, "unknown property `flash-size` on `bootloader`"),
         "{e:?}"
+    );
+}
+
+/// `build_word::RP2040_IMAGE_BOOT2` claims the boot2 every RP2040 image
+/// carries: embassy-rp 0.10.0's `boot2-generic-03h`, the blob of
+/// rp2040-boot2 0.3.0 (assembled with flash clock divider 2). Nothing in
+/// the build connects the two, so this pins the firmware's choice of
+/// feature and versions next to the constant: a change of any of them
+/// (K-623, an embassy-rp or rp2040-boot2 update) fails here until the
+/// boot2 row is checked and, if needed, a new row added (K-622 review
+/// finding 4).
+#[test]
+fn rp2040_boot2_row_matches_the_firmware_build() {
+    use crate::build_word::{RP_BOOT2_ROWS, RP2040_IMAGE_BOOT2};
+    let fw = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fw");
+    let manifest = std::fs::read_to_string(fw.join("kiseki-fw-rp/Cargo.toml")).unwrap();
+    let features = manifest
+        .lines()
+        .find(|l| l.trim_start().starts_with("rp2040 ="))
+        .expect("the rp2040 feature of kiseki-fw-rp");
+    let boot2: Vec<&str> = features
+        .split('"')
+        .filter(|s| s.starts_with("embassy-rp/boot2-"))
+        .collect();
+    assert_eq!(boot2, ["embassy-rp/boot2-generic-03h"], "{features}");
+    let lock = std::fs::read_to_string(fw.join("Cargo.lock")).unwrap();
+    let version = |name: &str| -> Vec<String> {
+        lock.split("[[package]]")
+            .filter(|p| p.lines().any(|l| l.trim() == format!("name = \"{name}\"")))
+            .filter_map(|p| {
+                p.lines()
+                    .find_map(|l| l.trim().strip_prefix("version = "))
+                    .map(|v| v.trim_matches('"').to_string())
+            })
+            .collect()
+    };
+    assert_eq!(version("embassy-rp"), ["0.10.0"]);
+    assert_eq!(version("rp2040-boot2"), ["0.3.0"]);
+    assert_eq!(
+        RP_BOOT2_ROWS
+            .iter()
+            .find(|r| r.0 == RP2040_IMAGE_BOOT2)
+            .map(|r| r.1),
+        Some("GENERIC_03h boot2, flash clock divider 2")
     );
 }

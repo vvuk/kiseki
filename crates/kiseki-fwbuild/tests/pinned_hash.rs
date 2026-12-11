@@ -106,8 +106,28 @@ fn the_watchdog_on_default_hash_differs_from_the_old_default() {
     );
 }
 
-const PIN_SKR: u64 = 0x9a2f_4701_658a_4b90;
-const PIN_TOOL: u64 = 0xa391_16f6_3d69_5821;
+const PIN_SKR: u64 = 0x015c_0944_38d2_44a6;
+const PIN_TOOL: u64 = 0x0078_0885_c5b0_8bd5;
+
+/// The pinned hashes decode (K-622): the SKR is an STM32G0B1 with 512 KiB
+/// behind Katapult at 8 KiB on USB, the EBB36 an STM32G0B1 with 128 KiB
+/// behind Katapult at 8 KiB on CAN.
+#[test]
+fn pinned_words_decode() {
+    use kiseki_board::build_word::{LinkCode, Word, board_name_hash};
+    let skr = Word::decode(PIN_SKR).unwrap();
+    assert_eq!(
+        (skr.cpu, skr.variant, skr.bootloader, skr.link),
+        (2, 5, 1, LinkCode::Usb)
+    );
+    assert_eq!(skr.board, board_name_hash(2, "btt-skr-mini-e3-v3.0"));
+    let tool = Word::decode(PIN_TOOL).unwrap();
+    assert_eq!(
+        (tool.cpu, tool.variant, tool.bootloader, tool.link),
+        (2, 2, 1, LinkCode::Can)
+    );
+    assert_eq!(tool.board, board_name_hash(2, "btt-ebb36-v1.2"));
+}
 
 /// `--print` shows the hash the image will report; a cargo feature changes it.
 #[test]
@@ -131,7 +151,14 @@ fn print_shows_the_pinned_hash_and_features_change_it() {
     };
     let plain = line(&[]);
     assert_eq!(plain.build_hash, PIN_SKR);
-    assert!(plain.describe().contains("0x9a2f4701658a4b90"));
+    assert!(plain.describe().contains("0x015c094438d244a6"));
+    assert!(
+        plain.describe().contains(
+            "word:     STM32G0B1 (512 KiB flash), bootloader at 8 KiB, USB, board btt-skr-mini-e3-v3.0"
+        ),
+        "{}",
+        plain.describe()
+    );
     let wd = line(&["--features", "watchdog-test"]);
     assert_ne!(wd.build_hash, PIN_SKR);
     let bench = line(&["--features", "bench-stream,panic-test"]);

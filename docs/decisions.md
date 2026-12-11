@@ -408,6 +408,32 @@ history at revision `d90c92ab`.
     a bootloader cuts them in firmware before the reset (`enter_bootloader`);
     probe-rs is a debug path that halts the MCU and leaves heaters armed and
     configured as they are.
+- The build hash stays one `u64` on the wire (frozen identify core
+  unchanged) but is split (user, 2026-12-10, K-622): the upper 32 bits a
+  decoded must-match word from tables (6 reserved bits 0; 8-bit board-name
+  hash seeded with the CPU code, no board table; 8-bit CPU; 4-bit variant:
+  STM32 flash size, RP2040/RP2350 boot2; 4-bit bootloader offset; 2-bit
+  link kind), the lower 32 bits a hash of everything else that shapes the
+  image. Codes are never reused. Messages decode the word; a value not in
+  the format is "built by an older firmware; reflash".
+  - Tables: a flash size or bootloader offset not in its table keeps a
+    shared "other" code (0 and 15), not a refusal: two such values differ
+    only in the config hash. The RP2040/RP2350 variant has only the boot2
+    the images use (GENERIC_03h, flash clock divider 2) as code 1 (0
+    invalid); rows are added when boot2 selection is built (K-623).
+  - Startup (`kiseki-printer`): any difference is refused ("device X must be
+    reflashed", decoded); `--allow-firmware-mismatch` (plain flag) allows
+    all with a warning per difference. The daemon takes the flag on its
+    command line, not through the API or the config (revises the
+    2026-12-01 decision that kept it to the CLI).
+  - Flashing: a different config hash is a plain notice; another link kind
+    is refused unless `--allow-link-change`; another CPU, variant,
+    bootloader offset or board-name hash is refused unless
+    `--force-firmware-change` (which allows everything). A running image
+    whose hash is not in the format (every board flashed before the split)
+    is refused unless `--force-firmware-change`. A prebuilt `--elf` that
+    differs only in the config hash is a notice.
+    `--allow-firmware-mismatch` is not a flashing flag.
 
 ## Probing
 

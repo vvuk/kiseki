@@ -853,6 +853,89 @@ fn tool_build_hash_is_the_hash_the_host_expects() {
     assert!(n >= 5 && full >= 4, "{n} devices, {full} from a full load");
 }
 
+/// What both firmware build scripts compute from the options file a plan
+/// writes: parse it, resolve the board with the choices it states
+/// (`build_options::device_choices`), `image_build_hash` (no extra
+/// features).
+fn script_hash(p: &Plan) -> u64 {
+    let opts = kiseki_board::build_options::BuildOptions::parse(
+        Path::new("/options.kdl"),
+        &p.options.render(),
+    )
+    .unwrap();
+    let board = kiseki_board::Board::load(&p.board_file).unwrap();
+    let device = board
+        .resolve(&kiseki_board::build_options::device_choices(&opts).unwrap())
+        .unwrap();
+    opts.with_resolved_log(device.mcu.window_kib())
+        .unwrap()
+        .image_build_hash(device.build_hash(), &[])
+}
+
+/// The Ender 3 config with `extra` added to its `eddy` device (RP2040).
+fn eddy_with(test: &str, extra: &str) -> PathBuf {
+    let src =
+        std::fs::read_to_string(repo().join("configs/printers/ender3-skr-mini-eddy.kdl")).unwrap();
+    let anchor = "    link \"usb\" id=\"eddy\"\n";
+    assert!(src.contains(anchor));
+    write(
+        test,
+        &src.replacen(anchor, &format!("{anchor}{extra}\n"), 1),
+    )
+}
+
+/// The RP2040 build script resolves the board with the config's
+/// `bootloader`, `flash-kib` and `link` (through the options file), as the
+/// plan and the host do: the image's hash, the plan's and the host's
+/// expectation agree for an eddy device with a non-default bootloader and
+/// flash size; a bootloader offset, which the RP2040 image cannot have, is
+/// refused by the plan and by the config's expected build (K-622 review
+/// finding 1).
+#[test]
+fn rp2040_overrides_give_the_hash_the_host_expects() {
+    let opts = kiseki_config::LoadOptions {
+        board_dirs: vec![repo().join("configs/boards")],
+        ..Default::default()
+    };
+    let idx = |view: &kiseki_config::FirmwareView| {
+        view.devices.iter().position(|d| d.name == "eddy").unwrap()
+    };
+    let f = eddy_with(
+        "rp-override",
+        "    bootloader \"rom\" offset=0\n    flash-kib 1024",
+    );
+    let p = plan_file(&f, "--device eddy").unwrap();
+    assert_eq!(opt(&p, OptionKey::Bootloader), Some("rom@0x0"));
+    assert_eq!(opt(&p, OptionKey::FlashKib), Some("1024"));
+    let view = kiseki_config::PrinterConfig::load_firmware(&f, &opts).unwrap();
+    let want = kiseki_config::firmware_options::expected_build(&view, idx(&view));
+    assert!(want.error.is_none(), "{:?}", want.error);
+    assert_eq!(p.build_hash, want.hash);
+    assert_eq!(script_hash(&p), p.build_hash);
+    // The override is in the image's hash (its config half).
+    let plain = plan_file(
+        &repo().join("configs/printers/ender3-skr-mini-eddy.kdl"),
+        "--device eddy",
+    )
+    .unwrap();
+    assert_ne!(p.build_hash, plain.build_hash);
+    assert_eq!(p.build_hash >> 32, plain.build_hash >> 32);
+
+    let f = eddy_with("rp-offset", "    bootloader \"katapult\" offset=0x4000");
+    let e = plan_file(&f, "--device eddy").unwrap_err();
+    assert!(
+        e.contains("beginning of flash") && e.contains("0x4000"),
+        "{e}"
+    );
+    let view = kiseki_config::PrinterConfig::load_firmware(&f, &opts).unwrap();
+    let want = kiseki_config::firmware_options::expected_build(&view, idx(&view));
+    let e = want.error.unwrap();
+    assert!(
+        e.contains("beginning of flash") && e.contains("p.kdl"),
+        "{e}"
+    );
+}
+
 /// Bench options (`--set`) do not enter the shaping text (a config never
 /// names them); each one that changes the image adds its own term on top
 /// (`BuildOptions::image_build_hash`), in the plan's hash as in the hash the
@@ -884,10 +967,7 @@ fn bench_options_enter_the_plan_hash_as_the_build_script_computes_it() {
         .unwrap();
         let board = kiseki_board::Board::load(&p.board_file).unwrap();
         let device = board
-            .resolve(&kiseki_board::DeviceChoices {
-                link: Some(p.link.clone()),
-                ..Default::default()
-            })
+            .resolve(&kiseki_board::build_options::device_choices(&opts).unwrap())
             .unwrap();
         let features: Vec<String> = features.iter().map(|s| s.to_string()).collect();
         opts.image_build_hash(device.build_hash(), &features)
@@ -1116,6 +1196,37 @@ fn flash_facts_and_plan_from_the_config() {
     assert_eq!(fp.target.build_hash, plan.build_hash);
     assert_eq!(fp.target.elf, plan.elf);
     assert!(fp.describe().contains("--probe 1366:0101"));
+    // The firmware-change tiers (K-622): refused without the flags,
+    // named in the plan; each flag is a flash flag;
+    // --allow-firmware-mismatch is not one.
+    assert!(
+        fp.describe()
+            .contains("another link kind refused (--allow-link-change)")
+            && fp.describe().contains("refused (--force-firmware-change)"),
+        "{}",
+        fp.describe()
+    );
+    let flags = |extra: &str| {
+        args::parse(
+            &format!("{} --flash {extra}", p.display())
+                .split_whitespace()
+                .map(str::to_string)
+                .collect::<Vec<_>>(),
+        )
+    };
+    let a = flags("--allow-link-change --force-firmware-change").unwrap();
+    let fp = kiseki_fwbuild::flash::plan(&plan, a.flash.as_ref().unwrap()).unwrap();
+    assert!(fp.request.allow_link_change && fp.request.force_firmware_change);
+    assert!(
+        fp.describe()
+            .contains("goes on after a warning (--force-firmware-change)"),
+        "{}",
+        fp.describe()
+    );
+    let e = flags("--allow-firmware-mismatch").unwrap_err();
+    assert!(e.contains("is a startup flag"), "{e}");
+    let e = args::parse(&[p.display().to_string(), "--allow-link-change".into()]).unwrap_err();
+    assert!(e.contains("belong to --flash"), "{e}");
     // Without the override: Katapult over USB (slice 2), from the board
     // file's bootloader and offset.
     assert_eq!(plan.flash.app_start, 0x0800_2000);

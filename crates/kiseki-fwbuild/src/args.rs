@@ -35,6 +35,8 @@ const KNOWN: &[&str] = &[
     "port",
     "probe",
     "force-release",
+    "allow-link-change",
+    "force-firmware-change",
     "yes",
     "dead-board",
     "accept-unknown-state",
@@ -101,6 +103,12 @@ pub struct FlashArgs {
     pub probe: Option<String>,
     /// `--force-release`.
     pub force_release: bool,
+    /// `--allow-link-change`: flash an image for another link kind than
+    /// the board's running image.
+    pub allow_link_change: bool,
+    /// `--force-firmware-change`: flash an image for another CPU, flash
+    /// size or boot2, bootloader offset or board (and any link).
+    pub force_firmware_change: bool,
     /// `--yes`.
     pub yes: bool,
     /// `--dead-board`.
@@ -205,6 +213,14 @@ flash (docs/user/05-flashing.md; probe-rs, katapult over USB and CAN, rp2040-rom
                       call of the run names the probe chosen, in full)
   --force-release     reset even though a driver is enabled (drivers release: an
                       unbraked Z drops; support it first). Does not cover an unknown state
+  --allow-link-change flash although the board runs an image for another link kind (USB,
+                      CAN, UART; the board then answers on the new link only)
+  --force-firmware-change flash although the board runs an image for another CPU, flash
+                      size or boot2, bootloader offset or board (allows a link change too).
+                      The build hashes are compared first: a different config hash alone
+                      is a notice. A board that runs an image from an older firmware
+                      (before the build hash split, every board once) cannot be compared
+                      and needs this flag once
   --accept-unknown-state flash although the board's state could not be read (drivers
                       release; an unbraked Z drops)
   --yes               answer the confirmation asked before the reset; when the board's
@@ -226,8 +242,11 @@ flash (docs/user/05-flashing.md; probe-rs, katapult over USB and CAN, rp2040-rom
   --elf FILE          with --flash: flash this prebuilt ELF instead of building (on a printer
                       host without fw/ or cargo: the binary, configs/ and the ELF suffice).
                       The options are resolved from the config as for a build; before
-                      anything is touched the build hash the ELF carries must be the one
-                      they give (else refused, both hashes named), then the flash runs as
+                      anything is touched the build hash the ELF carries is compared with
+                      the one they give (a different config hash: a notice; another link
+                      kind or CPU, flash, bootloader or board: refused without the flags
+                      above; an ELF from an older firmware: refused without
+                      --force-firmware-change), then the flash runs as
                       above, refusals and come-back check included. --features and the
                       --set options that change the image (test-pwm-outputs, test-neopixel,
                       burst-limit, step-mirror, boot-marker) are in the hash: give the
@@ -311,6 +330,22 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                 no_value(name, &inline)?;
                 a.flash_mut().force_release = true;
             }
+            "allow-link-change" => {
+                no_value(name, &inline)?;
+                a.flash_mut().allow_link_change = true;
+            }
+            "force-firmware-change" => {
+                no_value(name, &inline)?;
+                a.flash_mut().force_firmware_change = true;
+            }
+            "allow-firmware-mismatch" => {
+                return Err(
+                    "--allow-firmware-mismatch is a startup flag (kiseki-printer), not a flashing one: \
+                     flashing an image for another link kind takes --allow-link-change, for another \
+                     CPU, flash size, bootloader or board --force-firmware-change"
+                        .into(),
+                );
+            }
             "yes" => {
                 no_value(name, &inline)?;
                 a.flash_mut().yes = true;
@@ -381,7 +416,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
         }
         if !a.flash_on && !run {
             return Err(
-                "--flash-method, --port, --probe, --usb-path, --uf2-dir, --katapult-uuid, --can-interface, --force-release, --accept-unknown-state, --yes and --dead-board belong to --flash (or --run)".into(),
+                "--flash-method, --port, --probe, --usb-path, --uf2-dir, --katapult-uuid, --can-interface, --force-release, --allow-link-change, --force-firmware-change, --accept-unknown-state, --yes and --dead-board belong to --flash (or --run)".into(),
             );
         }
         if a.clippy {

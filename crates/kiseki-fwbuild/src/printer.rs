@@ -353,12 +353,6 @@ pub fn plan_view(
         options.set(*k, v.clone());
         sources.push(format!("{:<14} <- --set {}", k.file_name(), k.file_name()));
     }
-    let choices = DeviceChoices {
-        link: Some(d.link.name.clone()),
-        bootloader: d.choices.bootloader.clone(),
-        flash_kib: d.choices.flash_kib,
-        jumpers: Default::default(),
-    };
     let board: &Board = &d.board;
     let mut plan = assemble(
         args,
@@ -366,7 +360,6 @@ pub fn plan_view(
         d.board_file.clone(),
         board,
         options,
-        &choices,
         Some(copy_name),
         sources,
     )?;

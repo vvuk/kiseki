@@ -10,10 +10,10 @@
 //! `configs/boards/<id>.board.kdl`) or a path (relative paths are taken
 //! from the repository root). There is no default board.
 
+use kiseki_board::Board;
 use kiseki_board::build_options::{BuildOptions, OptionKey, SMALL_FLASH_KIB, extra_features};
 use kiseki_board::build_target::{chip_features, feature_fits};
 use kiseki_board::model::{Bootloader, LinkKind};
-use kiseki_board::{Board, DeviceChoices};
 use kiseki_fw_support::chip::Family;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -71,15 +71,9 @@ fn main() {
     }
     // Device-instance choices (a firmware image is built for one instance).
     let opt = |k: OptionKey| opts.get(k).map(str::to_string);
-    let choices = DeviceChoices {
-        link: opt(OptionKey::Link),
-        bootloader: opt(OptionKey::Bootloader).map(|v| parse_bootloader(&v)),
-        flash_kib: opt(OptionKey::FlashKib).map(|v| {
-            v.parse()
-                .unwrap_or_else(|_| fail(format!("flash-kib \"{v}\" is not a number")))
-        }),
-        jumpers: Default::default(),
-    };
+    // The same choices `cargo build-fw`'s plan resolves (one function), so
+    // both compute the same build hash.
+    let choices = kiseki_board::build_options::device_choices(&opts).unwrap_or_else(|e| fail(e));
     let device = board
         .resolve(&choices)
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
@@ -497,7 +491,7 @@ fn main() {
     );
     let _ = writeln!(
         rs,
-        "/// Device build hash (board hash + chosen link name + the firmware-shaping options + the cargo features beyond the chip's + a term per bench option that changes the image: `BuildOptions::image_build_hash`), reported in identify.\npub const BOARD_HASH: u64 = {:#018x};",
+        "/// Device build hash, reported in identify: the must-match word (CPU, flash size or boot2, bootloader offset, board-name hash, link kind; `kiseki_board::build_word`) in the upper half, the config hash (board hash + chosen link name + the firmware-shaping options + the cargo features beyond the chip's + a term per bench option that changes the image: `BuildOptions::image_build_hash`) in the lower.\npub const BOARD_HASH: u64 = {:#018x};",
         {
             // The base (board and link) with the firmware-shaping options
             // and the cargo features other than the chip's (`watchdog-test`,
@@ -1472,27 +1466,6 @@ fn main() {
 }
 
 /// `bootloader`: `none` or `<kind>@<offset>` (offset decimal or 0x hex).
-fn parse_bootloader(v: &str) -> Bootloader {
-    if v == "none" {
-        return Bootloader::None;
-    }
-    let parsed = v.split_once('@').and_then(|(kind, off)| {
-        let offset = match off.strip_prefix("0x") {
-            Some(h) => u32::from_str_radix(h, 16).ok(),
-            None => off.parse().ok(),
-        }?;
-        Some(Bootloader::Kind {
-            kind: kind.to_string(),
-            offset,
-        })
-    });
-    parsed.unwrap_or_else(|| {
-        fail(format!(
-            "bootloader \"{v}\": expected `none` or `<kind>@<offset>`, e.g. `katapult@0x2000`"
-        ))
-    })
-}
-
 fn write(path: &Path, text: &str) {
     if let Err(e) = std::fs::write(path, text) {
         fail(format!("cannot write {}: {e}", path.display()));

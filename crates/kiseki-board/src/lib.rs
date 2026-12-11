@@ -31,6 +31,7 @@
 
 pub mod build_options;
 pub mod build_target;
+pub mod build_word;
 pub mod device;
 mod inputs;
 pub mod model;

@@ -1018,8 +1018,8 @@ fn check_log_wants_defmt_log_to_fit_and_names_the_tool() {
     assert!(!e.contains("KISEKI_"), "{e}");
 }
 
-/// The bench terms of `image_build_hash` (moved from `kiseki-fw-support`
-/// with their values kept: an existing bench image keeps its hash). Each
+/// The bench terms of `image_build_hash` (pinned; K-622 moved them into
+/// the lower half, the config hash: the must-match word stays). Each
 /// differs from the base, from the other options and with the value; the
 /// spec is trimmed; no bench option is exactly the shaping hash.
 #[test]
@@ -1027,16 +1027,17 @@ fn bench_options_that_change_the_image_add_their_terms() {
     let base = 0x1234_5678_9abc_def0;
     assert_eq!(
         test_pwm_outputs_hash(base, " PB9:TIM17_CH1,PB8 "),
-        0x86bc_063f_b301_f355
+        0x1234_5678_35bd_f56a
     );
     assert_eq!(
         test_neopixel_hash(base, "PB9:TIM17_CH1"),
-        0x3ea4_069c_84c2_b60f
+        0x1234_5678_ba66_b093
     );
-    assert_eq!(burst_limit_hash(base, 25), 0x9156_1324_f19a_3741);
+    assert_eq!(burst_limit_hash(base, 25), 0x1234_5678_60cc_2465);
     let h: Vec<u64> = (1..=25).map(|n| burst_limit_hash(base, n)).collect();
     for (i, a) in h.iter().enumerate() {
         assert_ne!(*a, base);
+        assert_eq!(a >> 32, base >> 32, "the word is kept");
         assert!(h.iter().skip(i + 1).all(|b| b != a));
     }
     assert_ne!(

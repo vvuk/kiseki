@@ -24,8 +24,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-const NEW: u64 = 0x0bad_cafe_0000_0001;
-const OLD: u64 = 0x0bad_cafe_0000_0002;
+const NEW: u64 = 0x015c_0944_0000_0001;
+const OLD: u64 = 0x015c_0944_0000_0002;
 /// The chip UID of the simulated boards, and what the fake probe reads.
 const UID: [u8; 12] = *b"kiseki-uid-1";
 const ONE_PROBE: &str =

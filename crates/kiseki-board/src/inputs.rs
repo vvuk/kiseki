@@ -37,20 +37,36 @@ pub struct InputSlot {
 }
 
 impl Device<'_> {
-    /// The hash a firmware image built for this device reports in
-    /// `identify` (`DeviceInfo::board_hash`): the board hash and the name
-    /// of the chosen link. The input table (and other indices) depend on
-    /// both, so a board-file change or another link means reflashing.
+    /// The must-match word of an image for this device (the upper half of
+    /// its build hash, [`crate::build_word`]): CPU, flash size or boot2,
+    /// bootloader offset, link kind and board-name hash.
+    pub fn build_word(&self) -> crate::build_word::Word {
+        crate::build_word::Word::new(
+            &self.mcu.chip,
+            self.mcu.flash_kib,
+            &self.mcu.bootloader,
+            crate::build_word::LinkCode::of(&self.link.kind),
+            &self.board.id,
+        )
+    }
+
+    /// The base build hash of this device: the must-match word
+    /// ([`build_word`](Self::build_word)) over a 32-bit hash of the board
+    /// hash and the name of the chosen link. The firmware options, cargo
+    /// features and bench terms fold into the lower half on top
+    /// (`BuildOptions::image_build_hash`). The input table (and other
+    /// indices) depend on the board and the link, so a board-file change or
+    /// another link means reflashing.
     pub fn build_hash(&self) -> u64 {
         use sha2::{Digest, Sha256};
         let mut h = Sha256::new();
-        h.update(b"kiseki-device-hash-v1\n");
+        h.update(b"kiseki-device-hash-v2\n");
         h.update(self.board.hash().to_be_bytes());
         h.update(self.link.name.as_bytes());
         let d = h.finalize();
-        let mut b = [0u8; 8];
-        b.copy_from_slice(&d[..8]);
-        u64::from_be_bytes(b)
+        let mut b = [0u8; 4];
+        b.copy_from_slice(&d[..4]);
+        crate::build_word::join(self.build_word().encode(), u32::from_be_bytes(b))
     }
 
     /// The input table for this device (see the module docs).

@@ -670,6 +670,16 @@ the key. The other build options come from facts the config already has: the lin
 `eddy-probe`'s bus pins, and a `neopixel` on the
 device (the bus's `speed-khz` and `internal-pull-ups` are not build options: the
 device applies them at run time, user decision 2026-12-02) (see `docs/user/04-building-firmware.md`).
+Every option is in the image's build hash; the link kind, `bootloader`
+(its offset) and `flash-kib` are also in the hash's must-match word
+(`docs/firmware-build-proposal.md` "Build hash, as revised"), so changing one
+of them needs `--allow-link-change` or `--force-firmware-change` when the
+board is flashed, while any other option change is a note there and a
+refusal at startup until the board is reflashed. A `flash-kib` or a
+bootloader offset that is not in the word's tables shares one "other" code
+with every such value, so a change between two of them is only a note at
+flash time (still a refusal at startup). On an RP2040 device a bootloader
+offset is refused: its image starts at the beginning of flash.
 
 **Steppers and the image** (driver table slice 1,
 [driver-table-proposal.md](driver-table-proposal.md) section 2.2; user decisions

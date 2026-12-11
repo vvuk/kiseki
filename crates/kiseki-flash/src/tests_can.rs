@@ -30,8 +30,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const OLD: u64 = 0x0bad_0001;
-const NEW: u64 = 0x600d_0002;
+/// The EBB36's must-match word on CAN over two config hashes (K-622): an
+/// image with other options only, a note.
+const OLD: u64 = 0x0078_0885_0bad_0001;
+const NEW: u64 = 0x0078_0885_600d_0002;
 const START: u32 = 0x0800_2000;
 const UID: [u8; 12] = [9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 0xAA, 0x55];
 
@@ -645,6 +647,41 @@ fn katapult_uuid_without_a_node() {
     assert!(e.b.node.lock().unwrap().dev.commands.is_empty());
 }
 
+/// The image is for USB while the board runs a CAN image (K-622): refused
+/// before anything is sent beyond reads, naming --allow-link-change; with
+/// it, a warning and the flash.
+#[test]
+fn another_link_kind_is_refused_without_the_flag() {
+    let usb = 0x0078_0884_600d_0002;
+    let mut e = CanEnv::new(bench(&UID, true, Some(usb)));
+    let t = Target {
+        build_hash: usb,
+        ..target("vcan-test30")
+    };
+    let r = run_target(&mut e, t.clone(), Request::default()).unwrap_err();
+    assert_eq!(r.kind, ExitKind::Refused);
+    assert!(
+        r.message.contains("the link kind differs") && r.message.contains("--allow-link-change"),
+        "{}",
+        r.message
+    );
+    assert!(e.b.node.lock().unwrap().dev.commands.is_empty());
+    let mut e = CanEnv::new(bench(&UID, true, Some(usb)));
+    let r = run_target(
+        &mut e,
+        Target {
+            can_interface: Some("vcan-test31".into()),
+            ..t
+        },
+        Request {
+            allow_link_change: true,
+            ..Request::default()
+        },
+    );
+    assert!(r.is_ok(), "{r:?}");
+    assert!(e.said("WARNING: the link kind differs"));
+}
+
 /// The new image comes back with another build hash: a failure (exit 1).
 #[test]
 fn wrong_hash_after_is_a_failure() {
@@ -745,11 +782,14 @@ fn prebuilt_image_flashes_by_the_computed_uuid() {
 fn prebuilt_image_of_another_device_is_refused_before_the_bus() {
     // The `main` image (another hash) given for the `tool` device.
     let mut e = CanEnv::new(bench(&UID, true, Some(NEW)));
-    e.elf = crate::image::tests::firmware_elf(START, &image(), OLD);
+    // The SKR's word (another board, flash size and link kind).
+    let main = 0x015c_0944_0bad_0001;
+    e.elf = crate::image::tests::firmware_elf(START, &image(), main);
     let err = run_prebuilt(&mut e).unwrap_err();
     assert_eq!(err.kind, ExitKind::Refused);
-    assert!(err.message.contains("0x000000000bad0001"), "{err}");
-    assert!(err.message.contains("0x00000000600d0002"), "{err}");
+    assert!(err.message.contains("0x015c09440bad0001"), "{err}");
+    assert!(err.message.contains("0x00780885600d0002"), "{err}");
+    assert!(err.message.contains("--force-firmware-change"), "{err}");
     assert!(err.message.contains("device `tool`"), "{err}");
     assert!(e.log.is_empty(), "{:#?}", e.log);
     let n = e.b.node.lock().unwrap();

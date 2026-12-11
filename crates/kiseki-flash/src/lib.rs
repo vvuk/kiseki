@@ -192,6 +192,12 @@ pub struct Request {
     /// `--force-release`: reset even with drivers enabled, after the
     /// warning. Does not cover an unknown state.
     pub force_release: bool,
+    /// `--allow-link-change`: flash an image for another link kind than the
+    /// one the board's image runs ([`firmware_change`]).
+    pub allow_link_change: bool,
+    /// `--force-firmware-change`: flash an image for another CPU, flash size
+    /// or boot2, bootloader offset or board, and any link ([`firmware_change`]).
+    pub force_firmware_change: bool,
     /// `--yes`: answer the "flash D now?" confirmation. When the board's
     /// identity is not checked, only together with the flag that named the
     /// target (`--probe`, `--usb-path`, `--uf2-dir`, `--port`; one rule for
@@ -347,13 +353,98 @@ fn chip_suffix_line(t: &Target, katapult_uuid: Option<&[u8; 6]>) -> Option<Strin
     Some(l)
 }
 
+/// The flash-time tiers of a build-hash difference (user decision
+/// 2026-12-10, K-622; `kiseki_board::build_word`) between `want`
+/// (`want_label`, as "the image is for"; its board `board`) and `got`
+/// (`got_label`, as "the board runs"). The tiers are symmetric. `Ok(None)`:
+/// the same; `Ok(Some(n))`: a line to show and go on (a different config
+/// hash; a link kind allowed by `--allow-link-change`; anything allowed by
+/// `--force-firmware-change`); `Err(why)`: refused, naming the flag that
+/// allows it. A hash from an older firmware (not in the current format)
+/// cannot be compared and needs `--force-firmware-change` (user decision
+/// 2026-12-10): every board flashed before the split needs it once.
+pub fn firmware_change(
+    want: u64,
+    want_label: &str,
+    board: &str,
+    got: u64,
+    got_label: &str,
+    req: &Request,
+) -> Result<Option<String>, String> {
+    use kiseki_board::build_word::{Difference, difference, explain};
+    let d = difference(want, got);
+    let why = || explain(want, want_label, Some(board), got, got_label, &[]);
+    match d {
+        Difference::None => Ok(None),
+        Difference::Config => Ok(Some(format!("note: {}", why()))),
+        Difference::LinkKind if req.allow_link_change || req.force_firmware_change => {
+            Ok(Some(format!(
+                "WARNING: {}; going on because {} was given",
+                why(),
+                if req.allow_link_change {
+                    "--allow-link-change"
+                } else {
+                    "--force-firmware-change"
+                }
+            )))
+        }
+        Difference::LinkKind => Err(format!(
+            "{}: the image is for another link kind, and the board answers only on the new one after \
+             the flash. Give --allow-link-change if that is intended",
+            why()
+        )),
+        Difference::Hardware | Difference::OldFormat if req.force_firmware_change => {
+            Ok(Some(format!(
+                "WARNING: {}; going on because --force-firmware-change was given",
+                why()
+            )))
+        }
+        Difference::OldFormat => Err(format!(
+            "{}: its CPU, flash, bootloader and link cannot be compared with the image's. Check \
+             that the image is for this board (the board file, its bootloader offset) and give \
+             --force-firmware-change once to flash it",
+            why()
+        )),
+        Difference::Hardware => Err(format!(
+            "{}: an image for another CPU, flash size, bootloader or board may not start on this \
+             board. Give --force-firmware-change if that is intended",
+            why()
+        )),
+    }
+}
+
+/// The `--print` line of [`firmware_change`] against the running image.
+pub(crate) fn firmware_change_line(req: &Request) -> String {
+    format!(
+        "  firmware      the image's build hash against the one the board runs: a different config hash is a note; \
+         another link kind {}; another CPU, flash size or boot2, bootloader or board, or an older firmware's hash {}",
+        if req.allow_link_change || req.force_firmware_change {
+            "goes on after a warning"
+        } else {
+            "refused (--allow-link-change)"
+        },
+        if req.force_firmware_change {
+            "goes on after a warning (--force-firmware-change)"
+        } else {
+            "refused (--force-firmware-change)"
+        }
+    )
+}
+
 /// The checks of a prebuilt image before anything is touched: the build
 /// identity in its bytes (its [`image::BUILD_HASH_SYMBOL`] static, read from
 /// the flat image from its lowest load address at the static's load address,
-/// [`image::build_hash`]) must be the build hash this config and device
-/// resolve to, and the image must start at the application start (so that
-/// flat image is the one written) and fit the flash. `Ok` is the ELF's hash.
-pub fn check_prebuilt(t: &Target, elf: &[u8]) -> Result<u64, Failure> {
+/// [`image::build_hash`]) is compared with the build hash this config and
+/// device resolve to by the tiers of [`firmware_change`] (an ELF from an
+/// older firmware needs `--force-firmware-change`), and the image must
+/// start at the application start (so that flat image is the one written)
+/// and fit the flash. `Ok` is the ELF's hash and the line to show when it
+/// differs.
+pub fn check_prebuilt(
+    t: &Target,
+    elf: &[u8],
+    req: &Request,
+) -> Result<(u64, Option<String>), Failure> {
     let path = t.elf.display();
     let who = match &t.device {
         Some(d) => format!("device `{d}` (board {})", t.board),
@@ -366,18 +457,26 @@ pub fn check_prebuilt(t: &Target, elf: &[u8]) -> Result<u64, Failure> {
              Nothing was sent to the board."
         ))
     })?;
-    if hash != t.build_hash {
-        return Err(Failure::refused(format!(
+    // The ELF is the image to write; the config's hash is the other side.
+    let note = firmware_change(
+        t.build_hash,
+        "this config resolves to",
+        &t.board,
+        hash,
+        "the ELF is",
+        req,
+    )
+    .map_err(|why| {
+        Failure::refused(format!(
             "{path} was built with build hash {hash:#018x}, but {who} resolves to build hash \
-             {:#018x} from this config: it is the image of another device, board or link, or \
-             was built from a different config or options. Build it for {who} from the same \
+             {:#018x} from this config: {why}. Otherwise build it for {who} from the same \
              config (and flags) and copy that ELF. Nothing was sent to the board.",
             t.build_hash
-        )));
-    }
+        ))
+    })?;
     image::flat_binary(elf, t.app_start, t.flash_end)
         .map_err(|e| Failure::refused(format!("{path}: {e}. Nothing was sent to the board.")))?;
-    Ok(hash)
+    Ok((hash, note))
 }
 
 /// The resolved flash step: what [`flash`] will do. Printed by `--print`.
@@ -535,6 +634,7 @@ impl FlashPlan {
                     format!("device id {}", locks.join(" and "))
                 }
             ));
+            line(firmware_change_line(&self.request));
             line("  check         Identify; on a matching schema (reads only, none restarts the board's host-loss timer):".into());
             line(
                 "                every motor's enable and stream state, the chip UID's hash".into(),
@@ -669,6 +769,7 @@ impl FlashPlan {
                 format!("device id {}", locks.join(" and "))
             }
         ));
+        line(firmware_change_line(&self.request));
         line("  check         Identify; on a matching schema (reads only): motors' enable and stream state".into());
         line("                moving: refused".into());
         let fr = if self.request.force_release {

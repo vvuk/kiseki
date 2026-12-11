@@ -615,6 +615,7 @@ pub(crate) fn describe(p: &FlashPlan) -> String {
             ) => {}
         }
         if p.request.usb_path.is_none() {
+            line(crate::firmware_change_line(&p.request));
             line("  check         Identify; on a matching schema (reads only): motors' enable and stream state".into());
             line(
                 "                moving: refused; driver enabled: refused unless --force-release"

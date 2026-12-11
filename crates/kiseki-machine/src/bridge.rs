@@ -186,6 +186,7 @@ where
                 &d.board.id,
                 &d.board_file.display().to_string(),
                 &d.link.name,
+                &crate::devices::known_boards(cfg),
             ),
         ));
     }

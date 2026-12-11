@@ -21,8 +21,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-const HASH: u64 = 0x1234_5678_9abc_def0;
-const OLD: u64 = 0x77;
+const HASH: u64 = 0x015c_0944_9abc_def0;
+const OLD: u64 = 0x015c_0944_0000_0077;
 const START: u32 = 0x0800_2000;
 
 fn image() -> Vec<u8> {
@@ -62,6 +62,8 @@ type S = Rc<RefCell<Shared>>;
 struct KFake {
     clock: Clock,
     s: S,
+    /// Build hash the running application reports.
+    app_hash: u64,
     state: Result<BoardState, String>,
     schema: u64,
     /// USB path of the Katapult that appears.
@@ -104,6 +106,7 @@ impl KFake {
         let clock = World::new(5);
         let dev = SimKatapult::skr(&[0x11; 4096]);
         KFake {
+            app_hash: OLD,
             clock: clock.clone(),
             s: Rc::new(RefCell::new(Shared {
                 phase: Phase::App,
@@ -228,7 +231,7 @@ impl Env for KFake {
     fn open(&mut self, path: &str) -> Result<Box<dyn Session>, String> {
         self.s.borrow_mut().log.push(format!("open {path}"));
         let ident = match (path, self.s.borrow().phase) {
-            ("/dev/ttyACM0", Phase::App) => ident(OLD, self.schema),
+            ("/dev/ttyACM0", Phase::App) => ident(self.app_hash, self.schema),
             ("/dev/ttyACM2", Phase::New) => Identity {
                 device_id: DeviceId::new(&self.back_id).unwrap(),
                 ..ident(self.back_hash, SCHEMA_HASH)
@@ -1043,7 +1046,7 @@ fn prebuilt_image_of_another_build_is_refused_before_anything() {
     let e = run_prebuilt(&mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(e.message.contains("0x00000000deadbeef"), "{e}");
-    assert!(e.message.contains("0x123456789abcdef0"), "{e}");
+    assert!(e.message.contains("0x015c09449abcdef0"), "{e}");
     assert!(e.message.contains("device `mcu`"), "{e}");
     assert!(f.log().is_empty(), "{:?}", f.log());
     assert!(f.dev().commands.is_empty());
@@ -1289,4 +1292,49 @@ fn an_interrupt_ends_the_katapult_open_retry() {
     f.kat_open_interrupts = true;
     let _ = run(&mut f).unwrap_err();
     assert_eq!(open_count(&f), 1);
+}
+
+/// The image against the running one on the `katapult` method (K-622,
+/// review finding 9): a board that runs an image for another CPU is refused
+/// after identify, before the state reads and the bootloader request, and
+/// `--force-firmware-change` lets it through.
+#[test]
+fn another_cpu_is_refused_before_the_bootloader() {
+    use kiseki_board::build_word::{LinkCode, Word, join};
+    let bl = kiseki_board::model::Bootloader::Kind {
+        kind: "katapult".into(),
+        offset: 0x2000,
+    };
+    let word =
+        |chip: &str, kib| Word::new(chip, kib, &bl, LinkCode::Usb, "btt-skr-mini-e3-v3.0").encode();
+    let want = join(word("STM32G0B1RE", 512), 1);
+    let mut f = KFake::new();
+    f.app_hash = join(word("STM32H750VB", 128), 1);
+    f.back_hash = want;
+    let t = || Target {
+        build_hash: want,
+        ..target()
+    };
+    let e = run_target(&mut f, t(), Request::default()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused, "{e}");
+    assert!(
+        e.message.contains("the board runs STM32H750")
+            && e.message.contains("--force-firmware-change"),
+        "{e}"
+    );
+    assert!(f.logged("identify"), "{:?}", f.log());
+    assert!(
+        !f.logged("state") && !f.logged("enter") && !f.logged("touch"),
+        "{:?}",
+        f.log()
+    );
+    let mut f = KFake::new();
+    f.app_hash = join(word("STM32H750VB", 128), 1);
+    f.back_hash = want;
+    let r = Request {
+        force_firmware_change: true,
+        ..Request::default()
+    };
+    run_target(&mut f, t(), r).unwrap();
+    assert!(f.logged("say WARNING: the CPU"), "{:?}", f.log());
 }

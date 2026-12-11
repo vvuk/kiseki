@@ -1158,6 +1158,7 @@ impl Machine {
                     &d.board.id,
                     &board_file,
                     &d.link.name,
+                    &crate::devices::known_boards(&cfg),
                 );
                 if !opts.allow_firmware_mismatch {
                     return Err(MachineError::BoardMismatch {

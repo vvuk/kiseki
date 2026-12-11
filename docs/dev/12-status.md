@@ -139,6 +139,7 @@ Everything else. In particular:
 | a mainboard as the CAN adapter (ksk-pg52): host and config side (ksk-pa3a): `bridge "can"`, the `-if01` tty, the bridged interface's wait and its ownership check by USB strings, the toolhead's link lost when the interface vanishes; simulator and fake-sysfs tests. The H723 bridge firmware (ksk-dkgu): `can-bridge`, gs_usb at interface 0 with 1d50:606f, own FDCAN1 driver and interrupt, the OS's bit timing at MODE start; built, its protocol and register logic host-tested. The same bridge on the Sovol Zero's STM32H750 (ksk-px0s, FDCAN1 on PB8/PB9; facts checked against RM0433) | built, not run on hardware | 322, 316, 317, 318, 319, 320, 321; H750: 343, 344, 345 |
 | `cargo build-fw --flash --elf`: a prebuilt image flashed on the printer host, its embedded build hash checked against the config first | not run | 268 |
 | image's build options checked at connect | not run | 223 |
+| build hash split (K-622): decoded must-match word (CPU, flash size or boot2, bootloader offset, board, link kind) over a 32-bit config hash; startup refuses any difference, decoded (`--allow-firmware-mismatch` warns); the flash step compares the image with the running one (config hash: a note; link kind: `--allow-link-change`; the rest, and a running image from before the split: `--force-firmware-change`, so every board needs it once); every image's hash changed | not run | 366 |
 | overrun guard, boot checks, lock-outs, logger flood on purpose-built test images | not run | 149, 154, 156, 157, 168 |
 
 ## Firmware images

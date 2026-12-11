@@ -226,16 +226,23 @@ Code: `crates/kiseki-machine/src/{machine,homing,planner,kinematics}.rs`.
   `kiseki/describe`: queue depth, capabilities), then checks against the
   config (every device is identified and checked, id, build hash and link kind, before any device gets a clock exchange, a fault clear or a host timeout): **device id** (when the config gives `id=`: `IdMismatch`),
   **build hash** (`DeviceInfo::board_hash` is the device build hash: the
-  board hash plus the link name plus the firmware options the config asks
-  for, `PrinterConfig::expected_build`; mismatch: `BoardMismatch`, "ERROR:
-  device `D` runs firmware that was not built for this config: <what
-  differs>. Rebuild and flash the firmware for this device (`cargo build-fw
-  <printer config> --device D`)"; the cause names a generic-board build
-  or an image from before the options were hashed when the hash is that of
-  one, a config that cannot be built at all when `derive` refuses it, else
-  both hashes; a bench or test image (its terms and cargo features are in the
-  hash) is refused the same way; `MachineOptions::allow_firmware_mismatch`,
-  the CLI's `--allow-firmware-mismatch`, turns the refusal into a warning), link kind (`LinkMismatch`), every used motor and input index exists
+  must-match word (CPU, flash size or boot2, bootloader offset, board-name
+  hash, link kind) over the config hash of the board, the link name and
+  the firmware options the config asks for, `PrinterConfig::expected_build`,
+  `kiseki_board::build_word`; any difference: `BoardMismatch`, "ERROR:
+  device `D` must be reflashed: it runs firmware that was not built for
+  this config: <what differs>. Rebuild and flash the firmware for this
+  device (`cargo build-fw <printer config> --device D`)"; the cause names a
+  generic-board build or an image from before the options were hashed when
+  the hash is that of one, a config that cannot be built at all when
+  `derive` refuses it, else the decoded difference (the fields of the word
+  that differ, both sides in words, the device's board looked up among the
+  board files beside the config's: `devices::known_boards`; an
+  older firmware's hash; or "the config hash differs") and both hashes; a
+  bench or test image (its terms and cargo features are in the config hash)
+  is refused the same way; `MachineOptions::allow_firmware_mismatch`,
+  `kiseki-printer --allow-firmware-mismatch`, turns the refusal into a
+  warning), link kind (`LinkMismatch`), every used motor and input index exists
   (`MissingResource`), queue depth >= 4 and a stop-group slot, each
   stepper's driver (TMC2209 at the board file's address, or none:
   `DriverMismatch`). Clocks synced (24 samples). A device that does not

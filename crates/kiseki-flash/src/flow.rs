@@ -101,10 +101,29 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
         _ => None,
     };
     let elf = elf.as_deref();
-    // A prebuilt image: its build identity before anything is touched.
-    if let Some(bytes) = elf.filter(|_| t.prebuilt) {
-        crate::check_prebuilt(t, bytes)?;
-    }
+    // A prebuilt image: its build identity before anything is touched. One
+    // whose hash differs from the config's in an allowed way (a different
+    // config hash; a flag) is the image written: the checks below and the
+    // come-back check take its hash.
+    let with_elf_hash;
+    let p = match elf.filter(|_| t.prebuilt) {
+        Some(bytes) => {
+            let (h, note) = crate::check_prebuilt(t, bytes, req)?;
+            if let Some(n) = note {
+                env.say(&n);
+            }
+            if h == t.build_hash {
+                p
+            } else {
+                let mut q = p.clone();
+                q.target.build_hash = h;
+                with_elf_hash = q;
+                &with_elf_hash
+            }
+        }
+        None => p,
+    };
+    let t = &p.target;
     // Katapult: the image is checked before anything is touched.
     let image = match (p.method, elf) {
         (Method::Katapult, Some(b)) => Some(crate::katflow::load_image(p, b)?),
@@ -267,6 +286,23 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
                                 .unwrap_or_default(),
                             ident.build_hash
                         ));
+                        // The image against the one the board runs (K-622).
+                        match crate::firmware_change(
+                            t.build_hash,
+                            "the image is for",
+                            &t.board,
+                            ident.build_hash,
+                            "the board runs",
+                            req,
+                        ) {
+                            Ok(Some(n)) => env.say(&n),
+                            Ok(None) => {}
+                            Err(why) => {
+                                return Err(Failure::refused(format!(
+                                    "{name}: {why}. Nothing else was sent; nothing was flashed"
+                                )));
+                            }
+                        }
                         answered_id = Some(got);
                         schema_ok = ident.schema_hash == SCHEMA_HASH;
                         if schema_ok {
@@ -792,10 +828,18 @@ pub(crate) fn come_back(
                     {
                         return Err(Failure::failed(format!(
                             "{name} came back as `{got}` with build hash {:#018x} (schema {:#018x}), not `{new_id}` with {:#018x}: \
-                             the image now running is not the one this run built ({}). Run this again",
+                             the image now running is not the one this run built ({}; {}). Run this again",
                             ident.build_hash,
                             ident.schema_hash,
                             p.target.build_hash,
+                            kiseki_board::build_word::explain(
+                                p.target.build_hash,
+                                "the image is for",
+                                Some(&p.target.board),
+                                ident.build_hash,
+                                "the board runs",
+                                &[]
+                            ),
                             if enters_bootloader(p.method) {
                                 "the bootloader started an image other than the one written"
                             } else {

@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-const HASH: u64 = 0x1234_5678_9abc_def0;
+const HASH: u64 = 0x015c_0944_9abc_def0;
 /// The chip UID of the board in the fakes.
 const UID: [u8; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
@@ -114,7 +114,10 @@ struct Fake {
 impl Fake {
     fn new(id: &str) -> Self {
         let mut now = HashMap::new();
-        now.insert("/dev/ttyACM0".to_string(), (id.to_string(), dev(id, 0x77)));
+        now.insert(
+            "/dev/ttyACM0".to_string(),
+            (id.to_string(), dev(id, 0x015c_0944_0000_0077)),
+        );
         let mut after = HashMap::new();
         after.insert("/dev/ttyACM1".to_string(), (id.to_string(), dev(id, HASH)));
         Fake {
@@ -389,7 +392,7 @@ fn success_prints_only_after_the_hash_check() {
     let r = run(target("ok-1"), probe_req(), &mut f).unwrap();
     assert!(
         r.starts_with(
-            "flashed mcu: /fw/kiseki-fw-stm32 build hash 0x123456789abcdef0, came back as ok-1"
+            "flashed mcu: /fw/kiseki-fw-stm32 build hash 0x015c09449abcdef0, came back as ok-1"
         ),
         "{r}"
     );
@@ -602,7 +605,8 @@ fn enabled_driver_refused_then_forced_with_the_warning() {
 fn unknown_state_non_interactive_refuses_interactive_asks() {
     let mk = |id: &str| {
         let mut f = Fake::new(id);
-        f.now.get_mut("/dev/ttyACM0").unwrap().1.ident = Some(ident(id, 0x77, 0xdead));
+        f.now.get_mut("/dev/ttyACM0").unwrap().1.ident =
+            Some(ident(id, 0x015c_0944_0000_0077, 0xdead));
         f
     };
     let mut f = mk("us-13");
@@ -1657,4 +1661,201 @@ fn run_without_an_id_or_on_can_takes_the_dead_board_route() {
     )
     .unwrap();
     assert!(matches!(p.finding, Finding::ById { .. }));
+}
+
+// ---- the image against the running one (K-622) ----
+
+/// A build hash in the current format: the SKR's word with `cpu`, `link`
+/// and the config hash `config`.
+fn word_hash(chip: &str, link: kiseki_board::build_word::LinkCode, config: u32) -> u64 {
+    use kiseki_board::build_word::{Word, join};
+    let bl = kiseki_board::model::Bootloader::Kind {
+        kind: "katapult".into(),
+        offset: 0x2000,
+    };
+    join(
+        Word::new(chip, 512, &bl, link, "btt-skr-mini-e3-v3.0").encode(),
+        config,
+    )
+}
+
+/// A board that runs `running` and comes back with the target's hash.
+fn tiers_case(running: u64, r: Request) -> (Fake, Result<String, Failure>) {
+    use kiseki_board::build_word::LinkCode;
+    let new = word_hash("STM32G0B1RE", LinkCode::Usb, 1);
+    let mut f = Fake::new("w-1");
+    f.now
+        .insert("/dev/ttyACM0".into(), ("w-1".into(), dev("w-1", running)));
+    f.after
+        .insert("/dev/ttyACM1".into(), ("w-1".into(), dev("w-1", new)));
+    let t = Target {
+        build_hash: new,
+        ..target("w-1")
+    };
+    let res = run(t, r, &mut f);
+    (f, res)
+}
+
+#[test]
+fn another_config_hash_is_a_note_and_flashes() {
+    use kiseki_board::build_word::LinkCode;
+    let (f, r) = tiers_case(word_hash("STM32G0B1RE", LinkCode::Usb, 2), probe_req());
+    r.unwrap();
+    assert!(
+        f.log().iter().any(|l| l.starts_with("say note: the CPU, flash, bootloader, board and link match and the config hash differs (0x00000001 against 0x00000002)")),
+        "{:?}",
+        f.log()
+    );
+}
+
+#[test]
+fn another_link_kind_needs_allow_link_change() {
+    use kiseki_board::build_word::LinkCode;
+    let running = word_hash("STM32G0B1RE", LinkCode::Can, 1);
+    let (f, r) = tiers_case(running, probe_req());
+    let e = r.unwrap_err();
+    refused_untouched(&f, &e);
+    assert!(
+        e.message.contains("the link kind differs: the image is for STM32G0B1 (512 KiB flash), bootloader at 8 KiB, USB, board btt-skr-mini-e3-v3.0; the board runs STM32G0B1 (512 KiB flash), bootloader at 8 KiB, CAN, board btt-skr-mini-e3-v3.0")
+            && e.message.contains("--allow-link-change"),
+        "{e}"
+    );
+    for r in [
+        Request {
+            allow_link_change: true,
+            ..probe_req()
+        },
+        Request {
+            force_firmware_change: true,
+            ..probe_req()
+        },
+    ] {
+        let (f, res) = tiers_case(running, r);
+        res.unwrap();
+        assert!(
+            f.log()
+                .iter()
+                .any(|l| l.starts_with("say WARNING: the link kind differs")),
+            "{:?}",
+            f.log()
+        );
+    }
+}
+
+#[test]
+fn another_cpu_needs_force_firmware_change() {
+    use kiseki_board::build_word::LinkCode;
+    let running = word_hash("STM32H750VB", LinkCode::Usb, 1);
+    let (f, r) = tiers_case(running, probe_req());
+    let e = r.unwrap_err();
+    refused_untouched(&f, &e);
+    assert!(
+        e.message.contains("the CPU, board differ")
+            && e.message.contains("the board runs STM32H750")
+            && e.message.contains("--force-firmware-change"),
+        "{e}"
+    );
+    // --allow-link-change does not cover it.
+    let (f, r) = tiers_case(
+        running,
+        Request {
+            allow_link_change: true,
+            ..probe_req()
+        },
+    );
+    refused_untouched(&f, &r.unwrap_err());
+    let (f, r) = tiers_case(
+        running,
+        Request {
+            force_firmware_change: true,
+            ..probe_req()
+        },
+    );
+    r.unwrap();
+    assert!(
+        f.log()
+            .iter()
+            .any(|l| l.starts_with("say WARNING: the CPU, board differ")
+                && l.ends_with("going on because --force-firmware-change was given")),
+        "{:?}",
+        f.log()
+    );
+}
+
+/// A board running an image from before the split (every board once): its
+/// hash cannot be compared, so the flash is refused before anything
+/// beyond identify, and `--force-firmware-change` lets it through with a
+/// warning (user decision 2026-12-10).
+#[test]
+fn an_old_format_running_image_needs_force_firmware_change() {
+    let old = 0xffff_0000_0000_0077;
+    let (f, r) = tiers_case(old, probe_req());
+    let e = r.unwrap_err();
+    refused_untouched(&f, &e);
+    assert!(
+        e.message
+            .contains("the board runs an image built by an older firmware")
+            && e.message.contains("--force-firmware-change once"),
+        "{e}"
+    );
+    // --allow-link-change does not cover it.
+    let (f, r) = tiers_case(
+        old,
+        Request {
+            allow_link_change: true,
+            ..probe_req()
+        },
+    );
+    refused_untouched(&f, &r.unwrap_err());
+    let (f, r) = tiers_case(
+        old,
+        Request {
+            force_firmware_change: true,
+            ..probe_req()
+        },
+    );
+    r.unwrap();
+    assert!(
+        f.log().iter().any(|l| l
+            .starts_with("say WARNING: the board runs an image built by an older firmware")
+            && l.ends_with("going on because --force-firmware-change was given")),
+        "{:?}",
+        f.log()
+    );
+}
+
+/// A prebuilt ELF whose config hash differs from the config's: a note, it
+/// is flashed, and the come-back check takes the ELF's hash.
+#[test]
+fn prebuilt_with_another_config_hash_comes_back_with_its_own() {
+    use kiseki_board::build_word::LinkCode;
+    let dir = std::env::temp_dir().join(format!("kiseki-flash-cfghash-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("img.elf");
+    let config = word_hash("STM32G0B1RE", LinkCode::Usb, 1);
+    let elf_hash = word_hash("STM32G0B1RE", LinkCode::Usb, 5);
+    std::fs::write(
+        &path,
+        crate::image::tests::firmware_elf(0x0800_2000, &[3u8; 256], elf_hash),
+    )
+    .unwrap();
+    let mut f = Fake::new("p-1");
+    f.now
+        .insert("/dev/ttyACM0".into(), ("p-1".into(), dev("p-1", config)));
+    f.after
+        .insert("/dev/ttyACM1".into(), ("p-1".into(), dev("p-1", elf_hash)));
+    let t = Target {
+        prebuilt: true,
+        elf: path,
+        build_hash: config,
+        ..target("p-1")
+    };
+    let r = run(t, probe_req(), &mut f).unwrap();
+    assert!(r.contains(&format!("{elf_hash:#018x}")), "{r}");
+    assert!(
+        f.log().iter().any(|l| l.starts_with("say note: ")),
+        "{:?}",
+        f.log()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -505,10 +505,14 @@ impl BuildOptions {
     /// ...; see [`extra_features`]): the names are folded in, sorted, so
     /// such an image never passes as the config's. No features: the hash
     /// of a plain build, unchanged.
+    ///
+    /// The upper half of `base` (the must-match word,
+    /// [`crate::build_word`]) is kept; the lower half, the config hash, is
+    /// the hash of `base`, the options and the features.
     pub fn build_hash_with_features(&self, base: u64, features: &[String]) -> u64 {
         use sha2::{Digest, Sha256};
         let mut h = Sha256::new();
-        h.update(b"kiseki-build-options-v2\n");
+        h.update(b"kiseki-build-options-v3\n");
         h.update(base.to_be_bytes());
         h.update(self.shaping_text().as_bytes());
         let mut fs: Vec<&str> = features.iter().map(String::as_str).collect();
@@ -522,9 +526,9 @@ impl BuildOptions {
             }
         }
         let d = h.finalize();
-        let mut b = [0u8; 8];
-        b.copy_from_slice(&d[..8]);
-        u64::from_be_bytes(b)
+        let mut b = [0u8; 4];
+        b.copy_from_slice(&d[..4]);
+        keep_word(base, u32::from_be_bytes(b))
     }
 
     /// The build hash an image built with these options and `features`
@@ -721,6 +725,51 @@ impl BuildOptions {
     }
 }
 
+/// The device-instance choices an options file states (`link`,
+/// `bootloader`, `flash-kib`; no jumpers): what both firmware build scripts
+/// and `cargo build-fw`'s plan resolve the board with, so the two compute
+/// the same build hash (review finding 1 of K-622).
+pub fn device_choices(o: &BuildOptions) -> Result<crate::DeviceChoices, String> {
+    use crate::model::Bootloader;
+    let bootloader = match o.get(OptionKey::Bootloader).map(str::trim) {
+        None => None,
+        Some("none") => Some(Bootloader::None),
+        Some(v) => {
+            let parsed = v.split_once('@').and_then(|(kind, off)| {
+                let off = off.trim();
+                let offset = match off.strip_prefix("0x").or_else(|| off.strip_prefix("0X")) {
+                    Some(h) => u32::from_str_radix(&h.replace('_', ""), 16).ok(),
+                    None => off.replace('_', "").parse().ok(),
+                }?;
+                Some(Bootloader::Kind {
+                    kind: kind.trim().to_string(),
+                    offset,
+                })
+            });
+            Some(parsed.ok_or_else(|| {
+                format!(
+                    "bootloader \"{v}\": expected `none` or `<kind>@<offset>`, e.g. \
+                     `katapult@0x2000`"
+                )
+            })?)
+        }
+    };
+    let flash_kib = match o.get(OptionKey::FlashKib).map(str::trim) {
+        None => None,
+        Some(v) => Some(
+            v.replace('_', "")
+                .parse()
+                .map_err(|_| format!("flash-kib \"{v}\" is not a number"))?,
+        ),
+    };
+    Ok(crate::DeviceChoices {
+        link: o.get(OptionKey::Link).map(str::to_string),
+        bootloader,
+        flash_kib,
+        jumpers: Default::default(),
+    })
+}
+
 /// The device id an image is built with, from `device-id` and
 /// `device-id-suffix` (both firmware build scripts): `None` (derived from
 /// the chip UID at run time), or the id or prefix and whether the chip
@@ -775,14 +824,22 @@ pub const IMAGE_BENCH_OPTIONS: &[OptionKey] = &[
     OptionKey::BootMarker,
 ];
 
-/// `base` mixed with `salt` and `value` (FNV-1a 64): one bench term.
+/// `base` with its lower half (the config hash) replaced by `config`: the
+/// upper half, the must-match word, never changes with options.
+fn keep_word(base: u64, config: u32) -> u64 {
+    (base & 0xFFFF_FFFF_0000_0000) | u64::from(config)
+}
+
+/// `base` mixed with `salt` and `value` (FNV-1a 64, folded to 32 bits, in
+/// the lower half): one bench term.
 fn fnv_term(base: u64, salt: &[u8], value: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in base.to_be_bytes().iter().chain(salt).chain(value) {
         h ^= u64::from(*b);
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    h
+    // The fold keeps both halves' bits; truncation intended.
+    keep_word(base, (h ^ (h >> 32)) as u32)
 }
 
 /// The device build hash of a test-PWM-output image: `base` mixed with the

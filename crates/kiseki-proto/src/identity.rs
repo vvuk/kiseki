@@ -479,9 +479,14 @@ pub struct Identity {
     pub protocol_version: u16,
     /// [`crate::SCHEMA_HASH`] the firmware was built with.
     pub schema_hash: u64,
-    /// Device build hash: board hash plus the exact link name the firmware
-    /// was built for (`kiseki_board` `build_hash`); what "needs reflash"
-    /// depends on. 0 for a simulated device without a board.
+    /// Device build hash; what "needs reflash" depends on. One `u64` in two
+    /// halves (`kiseki_board::build_word`, K-622): the upper 32 bits a
+    /// decoded must-match word (6 reserved bits 0, an 8-bit board-name
+    /// hash, the CPU code, the variant (flash size or boot2), the
+    /// bootloader-offset code, the link kind), the lower 32 bits a hash of
+    /// everything else that shapes the image (board file, link name,
+    /// firmware options, cargo features, bench terms). 0 for a simulated
+    /// device without a board.
     pub build_hash: u64,
     /// Device id.
     pub device_id: DeviceId,

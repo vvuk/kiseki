@@ -62,7 +62,7 @@ pub fn previous_id_error(device: &str, id: &str, previous: &str) -> String {
 /// styled like [`previous_id_error`]: what differs, then how to fix it.
 pub fn board_mismatch_error(device: &str, why: &str) -> String {
     format!(
-        "ERROR: device `{device}` runs firmware that was not built for this config: {why}. \
+        "ERROR: device `{device}` must be reflashed: it runs firmware that was not built for this config: {why}. \
          Rebuild and flash the firmware for this device \
          (`cargo build-fw <printer config> --device {device}`)"
     )
@@ -79,14 +79,32 @@ pub fn firmware_mismatch_warning(device: &str, got: u64, expected: u64, why: &st
     )
 }
 
+/// The board ids a decoded board-name hash is looked up among
+/// (`kiseki_board::build_word`): the board files in the directories of the
+/// config's own board files.
+pub fn known_boards(cfg: &PrinterConfig) -> Vec<String> {
+    let mut dirs: Vec<PathBuf> = cfg
+        .devices
+        .iter()
+        .filter_map(|d| d.board_file.parent().map(Path::to_path_buf))
+        .collect();
+    dirs.sort();
+    dirs.dedup();
+    kiseki_board::build_word::known_board_ids(&dirs)
+}
+
 /// What differs between the hash a device reports and the build its config
-/// expects, as far as a hash can tell (it cannot say which option).
+/// expects: the decoded must-match word (CPU, flash size or boot2,
+/// bootloader, board, link kind; `kiseki_board::build_word`), or that only
+/// the config hash differs (a hash cannot say which option). `known`: board
+/// ids to look the device's board-name hash up among ([`known_boards`]).
 pub fn board_mismatch_why(
     b: &kiseki_config::firmware_options::ExpectedBuild,
     got: u64,
     board: &str,
     file: &str,
     link: &str,
+    known: &[String],
 ) -> String {
     if let Some(e) = &b.error {
         return format!(
@@ -113,11 +131,17 @@ pub fn board_mismatch_why(
          flash it once with an image built by `cargo build-fw`"
             .to_string()
     } else {
+        let decoded = kiseki_board::build_word::explain(
+            b.hash,
+            "the config's build is",
+            Some(board),
+            got,
+            "the device runs",
+            known,
+        );
         format!(
-            "its build hash {got:#018x} is not the {:#018x} that board `{board}` ({file}) with link \
-             `{link}` and the config's firmware options gives ({asks}): the image was built from \
-             another board file, for another link, with other options or cargo features, or is a \
-             bench or test image",
+            "{decoded}. Its build hash {got:#018x} is not the {:#018x} that board `{board}` ({file}) \
+             with link `{link}` and the config's firmware options gives ({asks})",
             b.hash
         )
     }

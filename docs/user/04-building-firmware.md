@@ -68,12 +68,22 @@ unfilled placeholders elsewhere builds.
 ### The build hash
 
 Every image carries a *build hash* computed from the board, the link and
-the options above. When the host connects, it refuses an image whose hash
-is not the one its config implies. In practice:
+the options above. It has two halves. The first says what the image is
+for: the CPU, the flash size (on an RP2040: the flash boot setup), the
+bootloader offset, the board and the link kind. The second is a hash of
+everything else: the board file, the link name, the firmware options and
+any cargo features. `--print` shows the first half in words on its
+`word:` line, for example
+`word:     STM32G0B1 (512 KiB flash), bootloader at 8 KiB, USB, board btt-skr-mini-e3-v3.0 (config hash 0x38d244a6)`.
+
+When the host connects, it refuses an image whose hash is not the one its
+config implies, and says which part differs. In practice:
 
 * An image built with `cargo build-fw` from a config always matches that
   config.
 * Moving a board to a different config means building and flashing again.
+* `kiseki-printer --allow-firmware-mismatch` brings the printer up anyway,
+  with a warning per device. Use it for tests only.
 
 ### Firmware options
 
