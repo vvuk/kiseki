@@ -422,8 +422,9 @@ impl ThermalCore {
 
     /// Configure (and arm) a heater. `watchdog`: a hardware watchdog runs
     /// (no heating without one); `faulted`: a fault is latched (refused:
-    /// clear it first). While a heater is configured no limit may be
-    /// loosened (`WouldWeaken`); loosening needs `release` first.
+    /// clear it first). A heater that is off takes the new configuration
+    /// in place of the old one (state reset first); while a heater is on
+    /// no limit may be loosened (`WouldWeaken`).
     pub(crate) fn configure<H: Thermal>(
         &mut self,
         hal: &H,
@@ -461,10 +462,23 @@ impl ThermalCore {
         let Some(h) = self.heaters.get_mut(usize::from(c.heater)) else {
             return Err(ThermalError::NoSuchOutput);
         };
-        if let Some(old) = h.cfg
-            && !no_weaker(&old, &c)
-        {
-            return Err(ThermalError::WouldWeaken);
+        if h.active() {
+            // On: the new limits may only tighten the running ones; duty,
+            // window and checks carry on.
+            if let Some(old) = h.cfg
+                && !no_weaker(&old, &c)
+            {
+                return Err(ThermalError::WouldWeaken);
+            }
+        } else {
+            // Off: the new configuration replaces the old one outright
+            // (K-628), as if the heater had never been configured: fresh
+            // runaway, jump, stuck and stale state. The pin level the
+            // PWM last wrote is kept, so the next `run` drives the pin
+            // to the level of duty 0 if it is not there yet.
+            let level = h.pwm.level;
+            *h = HeaterState::OFF;
+            h.pwm.level = level;
         }
         let period = u64::from(c.pwm_period_ms).saturating_mul(u64::from(self.tick_rate)) / 1000;
         h.pwm
@@ -485,23 +499,6 @@ impl ThermalCore {
         }
         h.cfg = Some(c);
         h.armed = true;
-        Ok(())
-    }
-
-    /// Unconfigure a heater (to configure it with looser limits). Only
-    /// while it is off (`Active` otherwise); it is disarmed and refuses
-    /// commands until configured again.
-    pub(crate) fn release<H: Thermal>(&mut self, hal: &H, heater: u8) -> ThermalResult {
-        let n = hal.heater_count().min(MAX_WIRE_HEATERS as u8);
-        let h = self
-            .heaters
-            .get_mut(usize::from(heater))
-            .filter(|_| heater < n)
-            .ok_or(ThermalError::NoSuchOutput)?;
-        if h.active() {
-            return Err(ThermalError::Active);
-        }
-        *h = HeaterState::default();
         Ok(())
     }
 

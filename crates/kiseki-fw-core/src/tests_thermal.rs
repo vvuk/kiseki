@@ -510,10 +510,8 @@ fn any_latched_fault_turns_heaters_off() {
     assert!(!d.hal().heater[0]);
 }
 
-#[test]
-fn limits_cannot_be_loosened_while_configured() {
-    let mut d = dev();
-    configure(&mut d, cfg(0)).unwrap();
+/// Looser variants of `cfg(0)`, one limit each.
+fn looser() -> [HeaterConfig; 5] {
     let mut hotter = cfg(0);
     hotter.raw_hot = 7_000; // NTC: lower = hotter
     let mut wider = cfg(0);
@@ -522,39 +520,133 @@ fn limits_cannot_be_loosened_while_configured() {
     slower.runaway.window_ms = 20_000;
     let mut chan = cfg(0);
     chan.channel = 1;
-    // Idle (duty 0, the bang-bang off phase) and on: never looser.
-    for on in [false, true] {
-        set(&mut d, 0, if on { u16::MAX } else { 0 }, 2000);
-        run(&mut d, 10);
-        for c in [hotter, wider, slower, chan] {
-            assert_eq!(
-                configure(&mut d, c),
-                Err(ThermalError::WouldWeaken),
-                "on {on}"
-            );
-        }
+    let mut period = cfg(0);
+    period.pwm_period_ms = 200;
+    [hotter, wider, slower, chan, period]
+}
+
+#[test]
+fn limits_cannot_be_loosened_while_on() {
+    let mut d = dev();
+    configure(&mut d, cfg(0)).unwrap();
+    set(&mut d, 0, u16::MAX, 2000);
+    run(&mut d, 10);
+    assert!(d.hal().heater[0]);
+    for c in looser() {
+        assert_eq!(configure(&mut d, c), Err(ThermalError::WouldWeaken));
     }
-    // Release refused while on.
-    let mut o = out();
-    send(&mut d, &mut o, HeaterReleaseEp::REQ_ID, &0u8);
-    assert_eq!(
-        o.all::<ThermalResult>(HeaterReleaseEp::RESP_ID)[0],
-        Err(ThermalError::Active)
-    );
-    // Lowering the max temperature (stricter) is always allowed.
+    // Lowering the max temperature (stricter) is allowed while on and
+    // keeps the heater running at its duty.
     let mut cooler = cfg(0);
     cooler.raw_hot = 9_000;
     assert_eq!(configure(&mut d, cooler), Ok(()));
-    // Off, released: now looser limits may be configured; the release
-    // disarmed it, a stale command does nothing.
-    set(&mut d, 0, 0, 2000);
     run(&mut d, 10);
-    send(&mut d, &mut o, HeaterReleaseEp::REQ_ID, &0u8);
-    assert_eq!(o.all::<ThermalResult>(HeaterReleaseEp::RESP_ID)[0], Ok(()));
+    assert!(d.hal().heater[0]);
+    let (_, r) = run(&mut d, 300);
+    assert_eq!(r.last().unwrap().duty[0], u16::MAX);
+    assert_eq!(r.last().unwrap().armed & 1, 1);
+}
+
+#[test]
+fn an_off_heater_takes_a_looser_configuration() {
+    // Idle (commanded off, still configured and armed): every looser
+    // configuration replaces the old one.
+    for c in looser() {
+        let mut d = dev();
+        configure(&mut d, cfg(0)).unwrap();
+        set(&mut d, 0, u16::MAX, 2000);
+        run(&mut d, 10);
+        set(&mut d, 0, 0, 2000);
+        run(&mut d, 10);
+        assert!(!d.hal().heater[0]);
+        assert_eq!(configure(&mut d, c), Ok(()), "{c:?}");
+        // Armed with the new limits: it heats on command.
+        set(&mut d, 0, u16::MAX, 2000);
+        run(&mut d, 10);
+        assert!(d.hal().heater[0], "{c:?}");
+    }
+    // A session that ended (host loss, then a new host: the device keeps
+    // the old configuration, disarmed): the next host's looser
+    // configuration is accepted without a reset (K-628).
+    for case in 0..2 {
+        let mut d = dev();
+        configure(&mut d, cfg(0)).unwrap();
+        set(&mut d, 0, u16::MAX, 2000);
+        run(&mut d, 10);
+        match case {
+            0 => d.host_link_lost(),
+            _ => d.supervisor_lost(),
+        }
+        assert!(!d.hal().heater[0]);
+        d.clear_fault();
+        let mut o = out();
+        send(&mut d, &mut o, ThermalInfoEp::REQ_ID, &());
+        let i = o.all::<ThermalInfo>(ThermalInfoEp::RESP_ID)[0];
+        assert_eq!(i.configured & 1, 1, "the old configuration is kept");
+        assert_eq!(configure(&mut d, looser()[0]), Ok(()), "case {case}");
+        set(&mut d, 0, u16::MAX, 2000);
+        run(&mut d, 10);
+        assert!(d.hal().heater[0], "case {case}");
+    }
+}
+
+#[test]
+fn reconfiguring_an_off_heater_starts_fresh_checks() {
+    // Jump check: the reading before the reconfiguration is forgotten.
+    // Control first: the same step with no reconfiguration faults.
+    for reconfigure in [false, true] {
+        let mut d = dev();
+        configure(&mut d, cfg(0)).unwrap();
+        run(&mut d, 501);
+        d.hal_mut().adc[0] = Some(3000 - 300); // -4800 raw in one report
+        if reconfigure {
+            assert_eq!(configure(&mut d, looser()[1]), Ok(()));
+        }
+        let (f, _) = run(&mut d, 500);
+        if reconfigure {
+            assert!(f.is_empty(), "{f:?}");
+        } else {
+            assert_eq!(f[0].code, FaultCode::SensorJump, "{f:?}");
+        }
+    }
+    // Stale count: invalid readings before the reconfiguration do not
+    // count towards the new configuration's stale fault.
+    let mut d = dev();
+    configure(&mut d, cfg(0)).unwrap();
+    run(&mut d, 501);
+    d.hal_mut().adc[0] = None;
+    // One invalid report (the stale fault takes two in a row).
+    let (_, r) = run(&mut d, 250);
+    assert_eq!(r.iter().filter(|r| r.raw[0] == RAW_INVALID).count(), 1);
+    assert!(d.fault().is_none());
+    assert_eq!(configure(&mut d, looser()[1]), Ok(()));
+    // The next invalid report is the first for the new configuration...
+    let (f, r) = run(&mut d, 250);
+    assert_eq!(r.iter().filter(|r| r.raw[0] == RAW_INVALID).count(), 1);
+    assert!(f.is_empty(), "{f:?}");
+    // ...and the one after it faults.
+    let (f, _) = run(&mut d, 250);
+    assert_eq!(f[0].code, FaultCode::SensorStale, "{f:?}");
+}
+
+#[test]
+fn reconfiguring_mid_period_leaves_the_pin_consistent() {
+    // Commanded off while the PWM pin is high, reconfigured before the
+    // next PWM step: the pin still goes low.
+    let mut d = dev();
+    configure(&mut d, cfg(0)).unwrap();
     set(&mut d, 0, u16::MAX, 2000);
     run(&mut d, 10);
+    assert!(d.hal().heater[0]);
+    set(&mut d, 0, 0, 2000);
+    assert_eq!(configure(&mut d, looser()[0]), Ok(()));
+    let mut o = out();
+    // One thermal slot (every 4th motion tick), well before a re-assert.
+    for _ in 0..4 {
+        d.hal_mut().now = d.hal().now.wrapping_add(50);
+        d.tick(&mut o);
+    }
     assert!(!d.hal().heater[0]);
-    assert_eq!(configure(&mut d, hotter), Ok(()));
 }
 
 #[test]

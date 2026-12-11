@@ -74,9 +74,17 @@ heater off and **disarms** it: commands are refused until the host configures
 the heater again, even after `kiseki/fault/clear`. A stale command arriving
 after a clear therefore does nothing.
 
-A configured heater's limits can only be tightened (`WouldWeaken`).
-Loosening needs `kiseki/heater/release`, accepted only while the heater is
-off. The device caps what a host may configure: command hold at most 3 s
+While a heater is on, its limits can only be tightened (`WouldWeaken`);
+the duty carries on. A heater that is off takes a new configuration in
+place of the old one: its state is reset first, as if it had never been
+configured (fresh runaway, jump, stuck and stale checks), then the new
+limits apply and arm it. So a looser config needs no board reset, even
+when the device kept the previous session's configuration (K-628). Reconfiguring an off heater
+restarts its sensor checks. Over CAN, a daemon restarted within the
+heater's last command hold (at most 3 s) can still see `WouldWeaken` at
+bring-up, because the heater is on until its deadline.
+
+The device caps what a host may configure: command hold at most 3 s
 (`HEATER_MAX_HOLD_MS`), runaway window at most 120 s, and so on.
 
 A board's switched outputs are generic: `pwm-output` in the board file and
@@ -208,6 +216,6 @@ measured.
 | the device never computes a temperature | sensor knowledge stays on the host; device rules stay simple and testable |
 | a heater is off unless configured, armed, commanded and inside its deadline | no state reachable by omission leaves a heater on |
 | any latched fault disarms every heater | a motion fault must not leave heating unattended |
-| limits can only tighten while configured | a host bug cannot loosen safety at run time |
+| limits can only tighten while the heater is on | a host bug cannot loosen safety while it heats; an off heater takes a new configuration outright |
 | ADC sampling is never in the motion interrupt | conversion time must not cost step timing |
 | heater and PWM output pins are inactive from the first instructions of `main` | a hang during start-up must not heat |

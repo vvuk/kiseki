@@ -2449,10 +2449,8 @@ pub enum ThermalError {
     NoSuchChannel,
     /// Inconsistent or out-of-range limits.
     BadLimits,
-    /// `heater/release` of a heater that is on; turn it off first.
-    Active,
-    /// The heater is configured and the new configuration would loosen a
-    /// limit: `kiseki/heater/release` it (while off) first.
+    /// The heater is on and the new configuration would loosen a limit:
+    /// turn it off first (an off heater takes any valid configuration).
     WouldWeaken,
     /// The device runs no hardware watchdog: it refuses to heat (a dead
     /// motion interrupt could leave a heater pin on). PWM outputs work.
@@ -2964,7 +2962,6 @@ kiseki_endpoints! {
     0x28 ThermalInfoEp: () => ThermalInfo, "kiseki/thermal/info", Never;
     0x29 HeaterConfigEp: HeaterConfig => ThermalResult, "kiseki/heater/cfg", Counts;
     0x2a PwmConfigEp: PwmConfigReq => ThermalResult, "kiseki/pwm/cfg", Counts;
-    0x2b HeaterReleaseEp: u8 => ThermalResult, "kiseki/heater/release", Counts;
     // Eddy-current probe (0x30..).
     0x30 EddyProbeConfigEp: EddyProbeConfig => EddyProbeConfigResult, "kiseki/eddy-probe/cfg", Counts;
     0x31 EddyProbeStreamEp: EddyProbeStream => EddyProbeStreamResult, "kiseki/eddy-probe/stream", Counts;
@@ -3277,7 +3274,6 @@ mod tests {
             ("kiseki/thermal/info", Never),
             ("kiseki/heater/cfg", Counts),
             ("kiseki/pwm/cfg", Counts),
-            ("kiseki/heater/release", Counts),
             ("kiseki/eddy-probe/cfg", Counts),
             ("kiseki/eddy-probe/stream", Counts),
             ("kiseki/eddy-probe/stats", Never),
@@ -3314,7 +3310,7 @@ mod tests {
     fn keys_unique_per_direction_and_complete() {
         // Derived from the declarations: every endpoint and topic is in
         // its direction's key list exactly once, and the lists are unique.
-        assert_eq!(ENDPOINTS.len(), 36);
+        assert_eq!(ENDPOINTS.len(), 35);
         assert_eq!(HOST_TO_DEVICE_KEYS.len(), ENDPOINTS.len() + TOPICS_IN.len());
         assert_eq!(
             DEVICE_TO_HOST_KEYS.len(),
@@ -3994,7 +3990,7 @@ mod tests {
             heat_without_watchdog: true,
         };
         assert_eq!(encode(&mut buf, ThermalInfoEp::RESP_ID, 0, &i).unwrap(), 16);
-        let e: ThermalResult = Err(ThermalError::Active);
+        let e: ThermalResult = Err(ThermalError::WouldWeaken);
         assert_eq!(encode(&mut buf, HeaterConfigEp::RESP_ID, 0, &e).unwrap(), 5);
         let fc = PwmConfig {
             output: 255,

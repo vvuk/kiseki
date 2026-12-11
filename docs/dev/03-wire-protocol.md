@@ -68,7 +68,7 @@ The endpoints by area (the full table with types is `ENDPOINTS` in the code):
 | motors and drivers | `kiseki/motor/enable`, `kiseki/driver/info`, `kiseki/driver/reg`, `kiseki/driver/configured` |
 | stop groups and inputs | `kiseki/group/join`, `kiseki/trigger/arm`, `kiseki/group/disarm`, `kiseki/group/list`, `kiseki/input/levels`, `kiseki/input/cfg` |
 | pins and sensors | `kiseki/pin/toggle`, `kiseki/sensor/cfg` |
-| thermal | `kiseki/thermal/info`, `kiseki/heater/cfg`, `kiseki/pwm/cfg`, `kiseki/heater/release` |
+| thermal | `kiseki/thermal/info`, `kiseki/heater/cfg`, `kiseki/pwm/cfg` |
 | eddy probe | `kiseki/eddy-probe/cfg`, `kiseki/eddy-probe/stream`, `kiseki/eddy-probe/stats` |
 | LEDs | `kiseki/led/info` |
 

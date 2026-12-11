@@ -34,7 +34,6 @@ impl<T: Clock + Sensors + Thermal> HouseHal for T {}
 pub(crate) enum HouseCmd {
     Info(Header),
     HeaterConfig(Header, HeaterConfig),
-    HeaterRelease(Header, u8),
     PwmConfig(Header, PwmConfig),
     HeaterSet(HeaterSet),
     PwmSet(PwmSet),
@@ -348,10 +347,6 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
                 let faulted = self.faulted(p);
                 let res = self.thermal.configure(hal, r, self.watchdog, faulted);
                 self.reply(p, out, &hdr, HeaterConfigEp::RESP_ID, &res);
-            }
-            HouseCmd::HeaterRelease(hdr, h) => {
-                let res = self.thermal.release(hal, h);
-                self.reply(p, out, &hdr, HeaterReleaseEp::RESP_ID, &res);
             }
             HouseCmd::PwmConfig(hdr, r) => {
                 // After a tick-overrun trip nothing is configured.

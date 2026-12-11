@@ -703,7 +703,7 @@ it gates enable and heater commands. Tests:
 
 | class | messages |
 |---|---|
-| counts | `host/alive`, `pin/toggle`, `sensor/cfg`, `motion/start`, `motion/enq`, `motion/end`, `halt`, `fault/clear`, `group/join`, `trigger/arm`, `group/disarm`, `motor/enable`, `driver/configured`, `bootloader/enter`, `input/cfg`, `heater/cfg`, `pwm/cfg`, `heater/release`, `eddy-probe/cfg`, `eddy-probe/stream`, `accel/cfg`, `accel/stream`; topics `group/stop`, `group/alive`, `heater/set`, `pwm/set`, `led/write` |
+| counts | `host/alive`, `pin/toggle`, `sensor/cfg`, `motion/start`, `motion/enq`, `motion/end`, `halt`, `fault/clear`, `group/join`, `trigger/arm`, `group/disarm`, `motor/enable`, `driver/configured`, `bootloader/enter`, `input/cfg`, `heater/cfg`, `pwm/cfg`, `eddy-probe/cfg`, `eddy-probe/stream`, `accel/cfg`, `accel/stream`; topics `group/stop`, `group/alive`, `heater/set`, `pwm/set`, `led/write` |
 | never (reads) | `identify`, `describe`, `clock`, `motion/pos`, `group/list`, `input/levels`, `driver/info`, `system/info`, `system/timing`, `thermal/info`, `eddy-probe/stats`, `led/info` |
 | on write | `driver/reg` (a write counts, a read does not), `host/timeout` (a set counts, a query does not) |
 
@@ -890,15 +890,17 @@ Design and safety argument: [thermal.md](thermal.md). Keys chosen from
   max_duty, pwm_period_ms (10..=10000), max_jump, stuck_reports, runaway
   { min_duty, window_ms (1000..=600000), min_rise } }`; requires
   `raw_min < raw_hot < raw_max <= 16 x (2^bits - 1)`. `ThermalError::
-  {NoSuchOutput, NoSuchChannel, BadLimits, Active, WouldWeaken, NoWatchdog,
-  Faulted}`. Refused without a hardware watchdog (`NoWatchdog`) unless the
-  image has the build-time override; refused while a fault is latched; a
-  configured heater accepts only configurations that loosen nothing
-  (`WouldWeaken`), whatever its duty. Device caps: window 1..=120 s,
+  {NoSuchOutput, NoSuchChannel, BadLimits, WouldWeaken, NoWatchdog,
+  Faulted, Bench}`. Refused without a hardware watchdog (`NoWatchdog`) unless
+  the image has the build-time override; refused while a fault is latched; a
+  heater that is on (duty > 0) accepts only configurations that loosen
+  nothing (`WouldWeaken`), keeping its duty; a heater that is off takes any
+  valid configuration in place of the old one, its state (runaway window,
+  jump, stuck and stale checks) reset first (K-628). Device caps: window 1..=120 s,
   `stuck_reports` 1..=2400, `max_jump` ≤ full scale / 4; an ADC wider
   than 12 bits offers no channels. A configuration **arms** the heater.
-- `kiseki/heater/release` (0x2b) `u8` -> `Result<(), ThermalError>`:
-  unconfigure (to loosen limits); only while off (`Active` otherwise).
+- 0x2b, formerly `kiseki/heater/release`, is unused (removed by K-628:
+  a configuration of an off heater replaces the old one).
 - Arming: every latched fault, host-loss expiry, disconnect, bootloader
   entry and `SupervisorLost` turn all heaters off **and disarm** them; a
   `heater/set` to a disarmed heater is ignored (counted) until the next

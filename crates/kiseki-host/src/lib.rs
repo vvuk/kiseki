@@ -965,15 +965,13 @@ where
                  `heat-without-watchdog #true` on the device and rebuild with `cargo build-fw`)",
                 c.heater
             )),
+            ThermalError::WouldWeaken => HostError::Invalid(format!(
+                "heater {}: the device refuses a configuration that loosens a limit while the \
+                 heater is on: turn it off, then configure again",
+                c.heater
+            )),
             e => HostError::Invalid(format!("heater {} configuration refused: {e:?}", c.heater)),
         })
-    }
-
-    /// Unconfigure a heater (only while it is off), e.g. before
-    /// configuring looser limits.
-    pub fn release_heater(&mut self, heater: u8) -> Result<(), HostError> {
-        self.request::<HeaterReleaseEp>(&heater)?
-            .map_err(|e| HostError::Invalid(format!("heater {heater} release refused: {e:?}")))
     }
 
     /// Set a PWM output's device-side heater link (the fan backstop).

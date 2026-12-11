@@ -146,6 +146,47 @@ fn heats_holds_and_trips_on_a_detached_sensor() {
     assert!(!g.heater_on[0]);
 }
 
+/// A new session on a device that kept the previous session's heater
+/// configuration (no reset) configures looser limits: the device takes
+/// them in place of the old ones while the heater is off, and refuses
+/// them while it is on (K-628).
+#[test]
+fn a_new_session_configures_looser_limits_without_a_reset() {
+    let (mut c, sim) = setup();
+    c.configure_heater(&config()).unwrap();
+    heat(&mut c, 120.0, 20.0);
+    let d = divider();
+    let mut looser = config();
+    looser.raw_max = d.raw(-20.0).round() as u16; // colder min-temp
+    // On: refused, with a message that says why.
+    let now = c.request::<GetClock>(&()).unwrap().tick;
+    c.set_heater(0, u16::MAX, now.wrapping_add(10_000_000))
+        .unwrap();
+    c.pump(Duration::from_millis(20)).unwrap();
+    assert!(sim.thermal().lock().unwrap().heater_on.iter().any(|on| *on));
+    let e = c.configure_heater(&looser).unwrap_err().to_string();
+    assert!(e.contains("loosens a limit while the heater is on"), "{e}");
+    // The session ends (port closed): heater off and disarmed, the
+    // configuration kept.
+    sim.host_disconnect();
+    c.clock().sleep(Duration::from_millis(100));
+    assert!(!sim.thermal().lock().unwrap().heater_on[0]);
+    // The next session: identify, clear the host-loss fault, configure.
+    c.identify().unwrap();
+    c.pump(Duration::from_millis(20)).unwrap();
+    c.drain_events();
+    c.clear_fault().unwrap();
+    assert_eq!(c.thermal_info().unwrap().configured & 1, 1);
+    c.configure_heater(&looser).unwrap();
+    let before = sim.thermal().lock().unwrap().heater_temp(0).unwrap();
+    let (max, faults) = heat(&mut c, 140.0, 20.0);
+    assert!(
+        faults.iter().all(|f| f.severity == Severity::Warning),
+        "{faults:?}"
+    );
+    assert!(max > before + 10.0, "{before} -> {max}");
+}
+
 #[test]
 fn host_silence_turns_the_heater_off_at_the_deadline() {
     let (mut c, sim) = setup();

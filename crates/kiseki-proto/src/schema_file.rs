@@ -105,7 +105,6 @@ impl SchemaFile {
                 ep::<ThermalInfoEp>(),
                 ep::<HeaterConfigEp>(),
                 ep::<PwmConfigEp>(),
-                ep::<HeaterReleaseEp>(),
                 ep::<EddyProbeConfigEp>(),
                 ep::<EddyProbeStreamEp>(),
                 ep::<EddyProbeStatsEp>(),

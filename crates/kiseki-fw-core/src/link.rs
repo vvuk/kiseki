@@ -983,13 +983,6 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 Some(&hdr),
                 HouseCmd::HeaterConfig(hdr, r)
             ));
-        } else if *k == HeaterReleaseEp::REQ_ID {
-            req!(u8, |h| self.forward_h(
-                p,
-                out,
-                Some(&hdr),
-                HouseCmd::HeaterRelease(hdr, h)
-            ));
         } else if *k == PwmConfigEp::REQ_ID {
             req!(PwmConfig, |r| self.forward_h(
                 p,

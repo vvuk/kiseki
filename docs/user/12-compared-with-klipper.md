@@ -62,7 +62,7 @@ loop. They differ in how much the board enforces alone.
 |---|---|---|
 | board-side checks | the sensor reading inside its allowed range | all in raw ADC units, with limits the host computed from the sensor model: hot limit, plausible range, jump between reports, stuck reading, stale conversion, and heating without the reading rising |
 | host-side checks | `verify_heater` | a monitor in degrees: not heating, temperature lost, falling while heating, stuck on, divergence from the model |
-| changing limits | by the config at start | a configured heater's limits can only be tightened; loosening needs the heater off and released |
+| changing limits | by the config at start | a heating heater takes only a no-weaker config; an off heater takes any new one |
 | after a fault | restart | every heater is off and disarmed until configured again, so a stale command after a clear does nothing |
 | hot-end fan | a host rule | a rule the board enforces itself while the sensor reads above the threshold |
 | watchdog | the board's | an image without the hardware watchdog refuses to configure a heater |
