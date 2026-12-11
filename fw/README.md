@@ -998,13 +998,28 @@ Peaks: chain + 36 + deepest HAL handler + 36 + `SysTick` (F103: CAN RX
 360 with logging on, 240 off; `SysTick` 1 104 and 984, 64 more than
 before: its frame grew 24 bytes with the context reference). The F103
 boot chain stays about 100 bytes deeper than the steady-state chain: the
-one copy of the motion context. On the G0 and H723 the compiler builds
-the tasks' future (3 to 4 KiB) on the stack and copies it into the main
-task's state, which the F103 build does not, and `install` still copies
-`Shared` (12 KiB on the SKR) through the stack; with 85 to 115 KiB of
-stack neither matters there. Flash: F103 log on 118 396 -> 118 996
+one copy of the motion context. `install` still copies `Shared` (12 KiB
+on the SKR) through the stack on the G0 and H723; with 85 to 115 KiB of
+stack that does not matter there. Flash: F103 log on 118 396 -> 118 996
 bytes, log off 100 892 -> 101 524, SKR 129 768 -> 129 092, Manta
 142 084 -> 143 560.
+
+**The tasks' future (K-615 follow-up).** The main task's poll writes the
+tasks' async block, not yet polled, into the task's state. When one of
+the block's captured values is copied in as a block of bytes (the device
+id, 21 bytes, captured by value), the compiler built the whole future, 1.3
+to 4 KiB of mostly unwritten variant space, in a temporary on the poll's
+stack and copied it into place: the USB images' main poll frame was the
+future's size (F103 USB fixture 2 728 bytes, over the 1 536-byte frame
+budget; SKR 3 216; Manta 3 928), while the CAN images', whose id is used
+only before the first await, was 264. The block now takes the device id
+as a reference to a static (`DEVICE_ID` in main.rs), so the future is
+written in place: main poll 240 bytes on the F103 USB fixture, 248 on the
+SKR (2026-12-10, `llvm-objdump` of the images). The Manta's CAN bridge
+image still copies its future (3 920 bytes, other captured arrays on the
+bridge and socket driver path); with 85 KiB of stack it is left as it is.
+A new capture of an array or a struct by value can bring the copy back:
+on the F103 the frame check catches it.
 
 Two guards, neither covering the other's case:
 `fw/check-stack-frames.sh` (K-618, run by `cargo build-fw` on every F103

@@ -502,13 +502,22 @@ async fn main(_spawner: Spawner) {
         &driver_cs,
         &driver_lines,
     );
+    // The tasks take the device id by reference to a static: captured by
+    // value (21 bytes copied in), it made the compiler assemble the whole
+    // tasks future on this frame and copy it into the task's state (2.5
+    // KiB on the F103 USB image, over its frame budget; 3 KiB on the SKR;
+    // K-615 follow-up, fw/README.md "The tasks' future"). Capture no
+    // array or struct by value here.
+    static DEVICE_ID: static_cell::StaticCell<kiseki_proto::DeviceId> =
+        static_cell::StaticCell::new();
+    let device_id: &'static kiseki_proto::DeviceId = DEVICE_ID.init(device_id);
     // Polled through `poll_tasks`, so that the tasks' poll, and its
     // frame, is not inlined into the main task's, above the boot.
     let mut tasks = core::pin::pin!(async move {
         // CAN: the port, with the state-free identity reply.
         #[cfg(link_can)]
         let port = {
-            let key = kiseki_proto::identity::discovery_key(&embassy_stm32::uid::uid(), &device_id);
+            let key = kiseki_proto::identity::discovery_key(&embassy_stm32::uid::uid(), device_id);
             let mut port = kiseki_fw_core::can_port::CanPort::new(key, nonce);
             let mut buf = [0u8; kiseki_fw_core::can_node::IDENTITY_MSG_MAX];
             let n = motion::with_link(|l| {
@@ -555,7 +564,7 @@ async fn main(_spawner: Spawner) {
                         periph,
                         dp,
                         dm,
-                        &device_id,
+                        device_id,
                         #[cfg(can_bridge)]
                         bridge,
                     )
