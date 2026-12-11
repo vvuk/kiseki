@@ -437,6 +437,13 @@ with the next event time.
 
 ### (b) Timer-paced DMA playback of BSRR words (recommended for the H723)
 
+> **Refined for both H7 parts (2026-12-11, proposal):**
+> `docs/h7-dma-step-output-proposal.md` (`step-output "precise-dma"`,
+> K-643). TIM23 below does not exist on the H750 and TIM4 is a PWM timer
+> on the Octopus; there TIM5 paces and TIM8 gates, and the ring is a
+> 512-slot timeline filled from the interval mechanism's entries. The
+> text below is kept as accepted.
+
 Not possible on the G0 (DMA cannot reach the IOPORT GPIO, above). On the
 H723:
 
