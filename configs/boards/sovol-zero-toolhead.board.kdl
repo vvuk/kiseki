@@ -28,8 +28,9 @@
 // and the fans inactive from boot and reads the thermistor and the
 // endstop; it reads the LIS2DW12 on SPI2 and the LDC1612 on I2C2 when the
 // printer config declares them (ksk-iwoq, K-553; with both, their DMA
-// channels are shared, one sensor at a time; not run on hardware); the
-// TMC2209's line (ksk-hyb4) is not built for the F103 yet.
+// channels are shared, one sensor at a time; not run on hardware); it
+// drives the extruder and its TMC2209 on the PA12 line (K-639; not run on
+// hardware).
 
 format-version 1
 
@@ -108,8 +109,10 @@ accelerometer "LIS2DW" kind="lis2dw12" spi-bus="SPI2" cs="PB12"
 // soldered TMC2209 (stock setup) on its own single-wire UART line PA12,
 // address 3, sense resistor 0.150 ohm. PA12 is not a USART pin (its
 // alternate functions are USBDP, CAN_TX, TIM1_ETR, USART1_RTS: Table 5,
-// p. 35), so the line is a socket line (docs/tmc2209.md "Socket lines"),
-// which the F103 firmware does not build yet (ksk-hyb4).
+// p. 35), so the line is a socket line (docs/tmc2209.md "Socket lines"):
+// on the F103 one timer (TIM1) paces it and re-synchronises on PA12 as
+// TIM1_ETR (Table 46, RM0008 Rev 21 p. 179), so this is the one pin an
+// F103 line can use (K-639).
 // UNVERIFIED: the connector label; the driver answering (hardware test).
 stepper "E" connector="extruder motor" {
     step "PA8"
@@ -129,7 +132,7 @@ stepper "E" connector="extruder motor" {
 heater "HE" pin="PB7" active-low=#false
 
 // Fans, high = on (stock setup, not inverted), software PWM on the F103
-// (no `pwm=`: hardware PWM there is ksk-hyb4). Tachometers are not
+// (no `pwm=`: hardware PWM there is K-552). Tachometers are not
 // modelled (ksk-04vg): the hotend fan's is on PA1 (stock setup).
 pwm-output "PART-FAN" pin="PB0" active-low=#false     // the stock part-cooling fan
 pwm-output "HOTEND-FAN" pin="PA6" active-low=#false   // the stock hotend fan, tachometer PA1

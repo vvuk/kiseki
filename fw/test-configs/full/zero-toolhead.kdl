@@ -6,4 +6,3 @@
 test-build board="sovol-zero-toolhead" {
     clippy
 }
-firmware { unused-motors "E"; }

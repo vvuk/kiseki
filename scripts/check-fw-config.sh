@@ -15,7 +15,6 @@ source "$(dirname "$0")/checks-lib.sh"
 cd "$ROOT"
 
 bfw() { step cargo build-fw "$@" --print; }
-ZERO_TOOL_FW='firmware { unused-motors "E"; }'
 F1_USB=fw/test-configs/boards/stm32f103-usb-check.board.kdl
 
 # Every board, board mode.
@@ -25,7 +24,7 @@ bfw btt-octopus-v1.1-h723 --board
 bfw btt-manta-m8p-v2.0 --board
 bfw btt-eddy-usb --board
 bfw sovol-zero-main --board
-bfw sovol-zero-toolhead --board --config-node "$ZERO_TOOL_FW"
+bfw sovol-zero-toolhead --board
 
 # Every device of the representative printer configs.
 bfw configs/printers/ender3-skr-mini-test-fixture.kdl --device main
@@ -115,22 +114,22 @@ expect_out 'accelerometer "LIS2DW"' \
 # The F1's hardware SPI bus (ksk-nadl): the toolhead's SPI2, opened when
 # declared.
 expect_out 'spi-bus "SPI2"' \
-    cargo build-fw sovol-zero-toolhead --board --config-node "$ZERO_TOOL_FW" \
+    cargo build-fw sovol-zero-toolhead --board \
     --config-node 'spi-bus "accel" from="main:SPI2"' --print
 
 # The toolhead's LIS2DW12 on that SPI2 (ksk-iwoq).
 expect_out 'accelerometer "LIS2DW"' \
-    cargo build-fw sovol-zero-toolhead --board --config-node "$ZERO_TOOL_FW" \
+    cargo build-fw sovol-zero-toolhead --board \
     --config-node 'spi-bus "accel" from="main:SPI2"' \
     --config-node 'accelerometer "a" from="main:LIS2DW" bus="accel"' --print
 
 # The toolhead's LDC1612 bus on I2C2 (K-553), alone and beside the
 # LIS2DW12 (both: DMA1 channels 4 and 5 shared, one sensor at a time).
 expect_out 'i2c-bus "I2C2"' \
-    cargo build-fw sovol-zero-toolhead --board --config-node "$ZERO_TOOL_FW" \
+    cargo build-fw sovol-zero-toolhead --board \
     --config-node 'i2c-bus "probe" from="main:I2C2"' --print
 expect_out 'i2c-bus "I2C2"' \
-    cargo build-fw sovol-zero-toolhead --board --config-node "$ZERO_TOOL_FW" \
+    cargo build-fw sovol-zero-toolhead --board \
     --config-node 'i2c-bus "probe" from="main:I2C2"' \
     --config-node 'spi-bus "accel" from="main:SPI2"' \
     --config-node 'accelerometer "a" from="main:LIS2DW" bus="accel"' --print

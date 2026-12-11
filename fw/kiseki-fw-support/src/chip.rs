@@ -126,6 +126,7 @@ impl Family {
             // half) cascaded into TIM3 (high half, clocked by TIM2's
             // update through ITR1; `chip/f1.rs`).
             Family::F1 => &[
+                (1, "driver line on PA12 (TIM1_ETR resync, `socket_bus_f1`)"),
                 (2, "device tick, low 16 bits"),
                 (3, "device tick, high 16 bits (slave of TIM2)"),
                 (

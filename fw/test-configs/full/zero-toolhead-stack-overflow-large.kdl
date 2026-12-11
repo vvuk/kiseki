@@ -11,6 +11,5 @@ test-build board="sovol-zero-toolhead" {
     features "stack-overflow-large-test"
 }
 firmware {
-    unused-motors "E"
     log #true
 }

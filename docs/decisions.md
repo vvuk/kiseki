@@ -188,8 +188,9 @@ history at revision `d90c92ab`.
 - STM32F103 (Sovol Zero toolhead): the part is an STM32F103xB (128 KiB
   flash, 20 KiB RAM; hwtest 333 read it), built as the STM32F103CB. Its
   images build like every other board of 128 KiB or less (opt-level `s`,
-  85 %, logging off by default) (user, 2026-12-09; this replaces the
-  assumed STM32F103xE of 2026-12-08).
+  logging off by default) (user, 2026-12-09; this replaces the assumed
+  STM32F103xE of 2026-12-08). Its flash budget is 92 % for every image
+  (user, 2026-12-11, K-639), not the 85 % of other small boards.
 - Boards with 128 KiB flash or less (after the bootloader offset) build
   without defmt logging by default; a rebuild with logging on is the way to
   debug such a board with a probe (user, 2026-12-05).

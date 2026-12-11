@@ -3512,8 +3512,29 @@ fn sovol_zero_loads_with_the_stock_and_bench_facts() {
     assert_eq!((z.role, z.steps_per_mm()), (Role::Z, 800.0));
     assert_eq!(z.driver.as_ref().unwrap().address, 3);
     assert_eq!(z.driver.as_ref().unwrap().run_current, 0.7);
-    assert!(c.extruder.is_none());
-    assert_eq!(c.steppers.len(), 3);
+    // The extruder (K-639): the toolhead's E with its soldered TMC2209 on
+    // the PA12 line (the board's address 3 and 0.150 ohm), the stock
+    // rotation distance, microsteps and current, DIR not inverted.
+    let e = st("extruder");
+    assert_eq!(e.role, Role::E);
+    assert_eq!(e.motor.device, 1);
+    assert!((e.steps_per_mm() - 3200.0 / 6.6625).abs() < 1e-9);
+    assert!(!e.invert);
+    let d = e.driver.as_ref().unwrap();
+    assert_eq!((d.address, d.sense_ohm, d.run_current), (3, 0.150, 0.7));
+    assert_eq!((d.interpolate, d.max_current), (false, Some(0.8)));
+    let x = c.extruder.as_ref().unwrap();
+    assert_eq!(c.steppers[x.stepper].name, "extruder");
+    assert_eq!((x.nozzle_diameter, x.filament_diameter), (0.4, 1.75));
+    assert_eq!(
+        (x.pressure_advance, x.pressure_advance_smooth_time),
+        (0.025, 0.025)
+    );
+    assert_eq!(x.max_cross_section, 60.0);
+    assert_eq!(x.heater.as_deref(), Some("hotend"));
+    assert_eq!(x.min_extrude_temp, 150.0);
+    assert!(!x.allow_cold);
+    assert_eq!(c.steppers.len(), 4);
     // X on the toolhead's switch (high when triggered, K-571), at min;
     // Y on the main board's, at max.
     let x = c.axis(Axis::X);

@@ -5,9 +5,10 @@
 // CAN interface (`bridge "can"`: a gs_usb interface `can0` on its USB
 // device; docs/can-bridge-proposal.md "As built: the H750 bridge").
 // Toolhead: Sovol's STM32F103CB board (`sovol-zero-toolhead`) on that CAN
-// bus at 1 Mbit/s: hotend heater and thermistor, part and hotend fans, the
-// X endstop, a LIS2DW12 accelerometer and the LDC1612 eddy probe (both
-// sensors in one image, one at a time: K-553).
+// bus at 1 Mbit/s: the extruder (its TMC2209 on the PA12 line, K-639),
+// hotend heater and thermistor, part and hotend fans, the X endstop, a
+// LIS2DW12 accelerometer and the LDC1612 eddy probe (both sensors in one
+// image, one at a time: K-553).
 //
 // Printer facts (rotation distances, microsteps, currents, thermistor
 // curves, temperature limits, travel, homing sides, fans) come from the
@@ -22,9 +23,9 @@
 //         (and --device toolhead)
 //
 // NOT A PRINTING CONFIG YET:
-//   * The extruder is not driven: its TMC2209 is on a line (PA12) the F103
-//     image does not build yet (K-552), so the toolhead's E motor is left
-//     unused and there is no `e` role and no `extruder`.
+//   * The extruder has not run on hardware (K-639): its driver's line, its
+//     direction and its rotation distance are UNVERIFIED until a jog and a
+//     measured extrusion.
 //   * No bed mesh or Z tilt.
 // NOTHING here has printed with Kiseki. Checked on crankyfrank (2026-12-10
 // and 11, hardware tests 359 and 362): directions and CoreXY roles by
@@ -45,9 +46,7 @@ device "main" board="sovol-zero-main" {
 device "toolhead" board="sovol-zero-toolhead" {
     // Katapult on the toolhead runs CAN at 1 Mbit/s (board file).
     link "can" interface="can0" id="zero-toolhead" bitrate=1000000
-    // The board file has no status LED: the image has none (K-605). The
-    // extruder motor E, which no stepper uses, is left unused in the image
-    // without being named (K-552, above).
+    // The board file has no status LED: the image has none (K-605).
 }
 
 // The X/Y TMC5160s' SPI bus, bit-banged on the main board.
@@ -65,6 +64,7 @@ kinematics "corexy" {
     a "belt-x"
     b "belt-y"
     z "stepper-z"
+    e "extruder"
 }
 
 // X/Y: GT2 belt, 40 mm per rotation, 1.8 degree motors, 64 microsteps (320
@@ -106,6 +106,33 @@ stepper "stepper-z" motor="main:Z" {
     driver-mode "spreadcycle"
     interpolate #false
     invert-direction #true          // + moves the bed down
+}
+
+// Extruder on the toolhead: its soldered TMC2209 on the PA12 line (address
+// and sense resistor are the board's), 6.6625 mm of filament per motor
+// rotation, 16 microsteps, 0.7 A (stock). DIR: the stock setup does not
+// invert it, and Kiseki needed `invert-direction` on X, Y and Z exactly
+// where the stock setup inverted DIR, so E is probably right without it:
+// UNVERIFIED until a jog (+E must feed filament in).
+stepper "extruder" motor="toolhead:E" {
+    rotation-distance 6.6625        // UNVERIFIED: mark, extrude 100 mm, measure
+    full-steps-per-rotation 200
+    microsteps 16
+    run-current 0.7
+    max-current 0.8                 // UNVERIFIED: the motor's rating is not known
+    interpolate #false
+}
+// Nozzle 0.4, filament 1.75, pressure advance 0.025 with a smooth time of
+// 0.025 s (stock). The stock cross-section limit of 60 mm^2 is kept (it
+// only catches E given in mm^3); the stock 150 mm limit on one extrude-only
+// move has no Kiseki setting. Cold extrusion: the hotend's 150 °C (stock),
+// below. Velocity and acceleration limits are Kiseki's defaults.
+extruder {
+    nozzle-diameter 0.4
+    filament-diameter 1.75
+    pressure-advance 0.025
+    pressure-advance-smooth-time 0.025
+    max-extrude-cross-section 60
 }
 
 // X homes to min against the switch on the toolhead (PA10, MCU pull-up),
@@ -233,6 +260,7 @@ heater "hotend" output="toolhead:HE" sensor="toolhead:TH" {
     }
     max-temp 355
     max-target 340
+    min-extrude-temp 150            // stock
     control "bang-bang" { hysteresis 2; }
     // After calibration: control "model" { gain ...; time-constant ...; dead-time ...; fan "part"; }
 }
@@ -392,7 +420,7 @@ gcode-macro "UNLOAD_FILAMENT" {
 
 // Not expressible yet:
 //   * a bed mesh and Z tilt (the stock setup has a mesh; out of scope here);
-//   * the extruder (K-552);
+//   * the stock setup's 150 mm limit on one extrude-only move;
 //   * the display and knob (EXP1/EXP2), the RGB chains (no H7 neopixel
 //     driver), the filament and door switches, fan tachometers;
 //   * the stock setup's driver chopper settings and its "ei" input shaper.

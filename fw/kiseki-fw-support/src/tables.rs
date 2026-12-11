@@ -1734,39 +1734,45 @@ pub fn f1_swd_bus_pins(what: &str, pins: &[String]) -> Result<(), String> {
 }
 
 /// Refuse socket lines (a driver's own `comm-pin`) where the image cannot
-/// run them: the line is moved by timer-paced DMA to and from the GPIO port
-/// (socket_bus.rs), built for the STM32H7 only. Motors left unused
-/// ([`park_motors`]) do not count. The message names the motors, the bean
-/// that lifts the refusal on the STM32F103 (ksk-hyb4) and the way to build
-/// without them (`unused-motors`). The build script and `cargo build-fw`
-/// both call this.
+/// run them. Motors left unused ([`park_motors`]) do not count. The build
+/// script and `cargo build-fw` both call this.
+///
+/// * STM32H7: any pins (TIM6/TIM7 and DMA2 move every line, socket_bus.rs).
+/// * STM32F103: one line, on PA12 (socket_bus_f1.rs): one timer (TIM1)
+///   paces the line and re-synchronises the receiver on the line's falling
+///   edges through its external trigger input, which only PA12 (TIM1_ETR,
+///   RM0008 Rev 21 Table 46, p. 179; PE7 needs the full remap and a
+///   100-pin package) offers.
+/// * Others (the G0, whose DMA does not reach its GPIO ports): none.
+///
+/// The message names the motors and the way to build without them
+/// (`unused-motors`).
 pub fn socket_lines(r: &Resources, family: crate::chip::Family) -> Result<(), String> {
     use crate::chip::Family;
     if family == Family::H7 {
         return Ok(());
     }
-    let on: Vec<String> = r
+    let used: Vec<(&str, &str)> = r
         .motors
         .iter()
         .filter(|m| !m.unused)
-        .filter_map(|m| m.comm_pin.as_ref().map(|p| format!("{} ({p})", m.name)))
+        .filter_map(|m| m.comm_pin.as_deref().map(|p| (m.name.as_str(), p)))
         .collect();
-    if on.is_empty() {
+    if used.is_empty() {
         return Ok(());
     }
-    let names: Vec<&str> = r
-        .motors
-        .iter()
-        .filter(|m| !m.unused && m.comm_pin.is_some())
-        .map(|m| m.name.as_str())
-        .collect();
-    let lifted = if family == Family::F1 {
-        " (STM32F103: bean ksk-hyb4)"
+    if family == Family::F1 && matches!(used.as_slice(), [(_, "PA12")]) {
+        return Ok(());
+    }
+    let on: Vec<String> = used.iter().map(|(n, p)| format!("{n} ({p})")).collect();
+    let names: Vec<&str> = used.iter().map(|(n, _)| *n).collect();
+    let why = if family == Family::F1 {
+        "on the STM32F103 the image builds one, on PA12 (TIM1_ETR)"
     } else {
-        ""
+        "they are built for the STM32H7 and, one on PA12, the STM32F103"
     };
     Err(format!(
-        "driver socket lines (`comm-pin`) of stepper {} are built for the STM32H7 only{lifted}; to build without them leave the motor unused (`firmware {{ unused-motors {}; }}`, unused-motors \"{}\")",
+        "driver socket lines (`comm-pin`) of stepper {}: {why}; to build without them leave the motor unused (`firmware {{ unused-motors {}; }}`, unused-motors \"{}\")",
         on.join(", "),
         names
             .iter()
@@ -2115,8 +2121,12 @@ pub fn driver_table(
             ));
         }
         let refusal = match (route, family) {
-            (Route::Line, Family::G0 | Family::F1) => Some(
-                "a driver on its own line (`comm-pin`) is built for the STM32H7 only (its line is moved by timer-paced DMA to the GPIO port)",
+            (Route::Line, Family::G0) => Some(
+                "a driver on its own line (`comm-pin`) is built for the STM32H7 and the STM32F103 only (its line is moved by timer-paced DMA to and from the GPIO port)",
+            ),
+            // One timer re-synchronised on TIM1_ETR (socket_bus_f1.rs).
+            (Route::Line, Family::F1) if motor.comm_pin.as_deref() != Some("PA12") => Some(
+                "a driver on its own line (`comm-pin`) is built on the STM32F103 on PA12 only (TIM1_ETR: the line's receiver re-synchronises on it)",
             ),
             (Route::Uart, Family::H7 | Family::F1) => {
                 Some("a UART driver bus is built for the STM32G0 only so far")
@@ -4632,9 +4642,9 @@ mod tests {
 
     /// ksk-fxtx: the toolhead's resources from the stock setup reach the
     /// tables (motor, heater, fans, thermistor ADC, endstop), and its
-    /// extruder driver's own line PA12 is refused on the F1 (and the G0)
-    /// naming the motor and ksk-hyb4, accepted once the motor is unused and
-    /// on the H7.
+    /// extruder driver's own line PA12 is built on the F1 (K-639) and the
+    /// H7, refused on the G0 (accepted there once the motor is unused) and
+    /// on the F1 on any pin but PA12.
     #[test]
     fn f1_toolhead_resources_and_its_socket_line() {
         use crate::chip::Family;
@@ -4656,19 +4666,31 @@ mod tests {
                 .iter()
                 .any(|i| i.name == "X-STOP" && i.pin == "PA10")
         );
-        let err = socket_lines(&r, Family::F1).unwrap_err();
-        assert!(
-            err.contains("E (PA12)")
-                && err.contains("ksk-hyb4")
-                && err.contains("unused-motors \"E\"")
-                && err.contains("unused-motors \"E\""),
-            "{err}"
-        );
+        // PA12 is TIM1_ETR: the F1 builds this line (K-639); the G0 none.
+        assert!(socket_lines(&r, Family::F1).is_ok());
         let g0 = socket_lines(&r, Family::G0).unwrap_err();
-        assert!(!g0.contains("ksk-hyb4"), "{g0}");
+        assert!(
+            g0.contains("E (PA12)") && g0.contains("unused-motors \"E\""),
+            "{g0}"
+        );
         assert!(socket_lines(&r, Family::H7).is_ok());
         park_motors(&mut r, &["E"]).unwrap();
-        assert!(socket_lines(&r, Family::F1).is_ok());
+        assert!(socket_lines(&r, Family::G0).is_ok());
+        // On any other pin the F1 refuses the line.
+        let b = sovol_toolhead_with(
+            "f1-toolhead-line-pb5",
+            &[("comm-pin \"PA12\"", "comm-pin \"PB5\"")],
+            "",
+        );
+        let d2 = b.resolve(&DeviceChoices::default()).unwrap();
+        let r2 = resources(&d2, &[], Some("PC13")).unwrap();
+        let e = socket_lines(&r2, Family::F1).unwrap_err();
+        assert!(
+            e.contains("E (PB5)")
+                && e.contains("one, on PA12")
+                && e.contains("unused-motors \"E\""),
+            "{e}"
+        );
         // Nothing on the SWD pins.
         assert!(f1_swd_pin_users(&d, Some("PC13"), &[]).is_empty());
         // A USB link added to the board is refused by the loader: PA11 and
@@ -5220,8 +5242,15 @@ mod tests {
                 err(&manta, &[], None, "M3=tmc2209,M1=tmc2209", H7),
                 "board motor order",
             ),
-            (err(&manta, &[], None, "M1=tmc2209", G0), "STM32H7 only"),
-            (err(&manta, &[], None, "M1=tmc2209", F1), "STM32H7 only"),
+            (
+                err(&manta, &[], None, "M1=tmc2209", G0),
+                "STM32H7 and the STM32F103 only",
+            ),
+            // M1's line is PC13: not TIM1_ETR.
+            (
+                err(&manta, &[], None, "M1=tmc2209", F1),
+                "on PA12 only (TIM1_ETR",
+            ),
             (err(&skr(), &[], None, "", H7), "STM32G0 only"),
             (
                 err(&octopus_h723(), &[], Some("SPI1"), "MOTOR0=tmc5160", F1),

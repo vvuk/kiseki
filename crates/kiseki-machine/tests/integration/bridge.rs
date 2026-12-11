@@ -465,10 +465,11 @@ fn the_real_bring_up_opens_the_tty_then_gates_then_opens_the_socket() {
 /// the CAN interface and the F103 toolhead comes up through it; X homes to
 /// min on the toolhead's switch and Y to max on the main board's; Z homes
 /// on the toolhead's eddy probe (K-608), the coil first moved to the
-/// config's `xy-position` (nozzle at 75, 75); the hotend, whose sensor's resistance rises with temperature,
-/// heats to a target and holds it.
+/// config's `xy-position` (nozzle at 75, 75); the hotend, whose sensor's
+/// resistance rises with temperature, heats to a target and holds it; the
+/// extruder, its TMC2209 on the toolhead's PA12 line (K-639), feeds.
 #[test]
-fn the_sovol_zero_comes_up_through_its_main_board_homes_x_y_and_heats() {
+fn the_sovol_zero_comes_up_through_its_main_board_homes_x_y_heats_and_extrudes() {
     let cfg = kiseki_machine::sim::with_model_calibration(
         kiseki_config::PrinterConfig::load(
             root().join("configs/printers/sovol-zero.kdl"),
@@ -526,6 +527,24 @@ fn the_sovol_zero_comes_up_through_its_main_board_homes_x_y_and_heats() {
     let t = m.temperatures();
     let h = t.iter().find(|h| h.name == "hotend").unwrap();
     assert!((h.temp.unwrap() - 200.0).abs() < 5.0, "{h:?}");
+    assert_eq!(m.state(), State::Ready);
+
+    // The extruder (K-639): its TMC2209 on the toolhead's own line was
+    // set up at bring-up (written, enabled), and 10 mm of filament feed
+    // through it once the hotend is hot.
+    {
+        let t = sim.device(1).tmc();
+        let t = t.lock().unwrap();
+        let c = &t.chips[0];
+        assert!(c.ifcnt() > 0 && c.enabled, "extruder TMC2209 not set up");
+        assert_ne!((c.raw(0x10) >> 8) & 0x1F, 0, "extruder IRUN");
+    }
+    let ei = cfg.extruder.as_ref().unwrap().stepper;
+    let before = sim.motor_mm()[ei];
+    m.queue_move([None, None, None], Some(10.0), 5.0).unwrap();
+    m.wait_idle().unwrap();
+    let fed = sim.motor_mm()[ei] - before;
+    assert!((fed - 10.0).abs() < 0.01, "fed {fed} mm");
     assert_eq!(m.state(), State::Ready);
     m.turn_off_heaters().unwrap();
     m.shutdown().unwrap();

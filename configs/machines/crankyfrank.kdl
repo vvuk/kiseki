@@ -18,7 +18,8 @@
 //   * input shaping Y "mzv" at 49.4 Hz: on axis "y" below;
 //   * input shaping X "ei" at 94.8 Hz: not carried over (Kiseki has zv,
 //     mzv and zvd), X stays unshaped until measured again;
-//   * pressure advance 0.025 (smooth time 0.025): no extruder yet (K-552);
+//   * pressure advance 0.025 (smooth time 0.025): in the included config's
+//     `extruder` (stock, K-639);
 //   * eddy probe offset from the nozzle x -19.8 y -0.75 mm: in the included
 //     config's `eddy-probe` (a property of the Zero's toolhead, so this
 //     machine inherits it); its tap settings are not carried over.
@@ -52,6 +53,7 @@ kinematics "corexy" {
     a "belt-x"
     b "belt-y"
     z "stepper-z"
+    e "extruder"
 }
 
 // X homing at 25 mm/s (TEMPORARY, above); the rest as included.

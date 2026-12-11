@@ -52,10 +52,11 @@ on the build.
 the stock setup's pins (ksk-fxtx) but no status LED (the image has none). The part read as an
 STM32F103xB (128 KiB flash, 20 KiB RAM; hwtest 333, K-549, through
 Katapult over CAN) and the images are built as the STM32F103CB; the
-package marking and DEV_ID are not read yet (they need SWD). Build with `firmware { unused-motors "E"; }`:
-the extruder's TMC2209 line is not built for the F103 yet (ksk-hyb4).
-Images: `cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { unused-motors "E"; }'` (opt-level s, logging off by default; add `log #true` to the
-`firmware` node for a debug image).
+package marking and DEV_ID are not read yet (they need SWD). The image
+drives the extruder, its TMC2209 on the PA12 line (K-639).
+Images: `cargo build-fw sovol-zero-toolhead --board` (opt-level s, logging off by default; add `log #true` to the
+`firmware` node for a debug image; with both sensors and logging on, add
+`unused-motors "E"` too: that image has no room for the extruder).
 
 ## Common setup
 

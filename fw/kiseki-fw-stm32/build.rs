@@ -1406,7 +1406,9 @@ fn main() {
         // (socket_bus.rs): the H723's DMA1/DMA2 reach the GPIO ports
         // (RM0468 Rev 3 Table 2, p. 106), and so do the H750's (AHB4
         // peripherals, RM0433 Rev 9 Table 3, p. 104); the G0's DMA does not
-        // (RM0444 Rev 6 section 2.1, p. 58). The F103: bean ksk-hyb4.
+        // (RM0444 Rev 6 section 2.1, p. 58). The F103: one line, on PA12
+        // (TIM1 and DMA1 channels 2/6, re-synchronised on TIM1_ETR;
+        // socket_bus_f1.rs).
         kiseki_fw_support::tables::socket_lines(&res, family)
             .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
     }
@@ -1529,6 +1531,12 @@ const SIZE_BUDGET_EXCEPTIONS: &[(&str, bool, u32)] = &[
     // is open (bean ksk-k1u0). 2026-12-06: 95 % like every EBB36 image
     // (user decision), in place of the switched-off budget.
     ("btt-ebb36-v1.2", true, 95),
+    // Sovol Zero toolhead, every image: 92 % (user decision 2026-12-11,
+    // K-639): with its extruder line built, the image with both sensors
+    // is 109 936 bytes (89.5 %): the line and the driver task about
+    // 3.6 KiB, motor E's step code about 4 KiB.
+    ("sovol-zero-toolhead", false, 92),
+    ("sovol-zero-toolhead", true, 92),
 ];
 
 /// `tick-in-ram`: the functions run from SRAM, as (name for the link

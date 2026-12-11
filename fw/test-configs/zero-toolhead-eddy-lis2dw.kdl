@@ -9,7 +9,6 @@ test-build board="sovol-zero-toolhead" {
     clippy
     tick-code
 }
-firmware { unused-motors "E"; }
 i2c-bus "probe" from="main:I2C2"
 spi-bus "s" from="main:SPI2"
 accelerometer "a" from="main:LIS2DW" bus="s"

@@ -75,7 +75,10 @@ mod panic;
 #[cfg(tick_in_ram)]
 mod ramtext;
 mod sites;
-#[cfg(driver_lines)]
+#[cfg(all(driver_lines, chip_family = "h7"))]
+mod socket_bus;
+#[cfg(all(driver_lines, chip_family = "f1"))]
+#[path = "socket_bus_f1.rs"]
 mod socket_bus;
 #[cfg(accelerometer)]
 mod spi_bus;
@@ -662,8 +665,10 @@ async fn main(_spawner: Spawner) {
         let bus = drivers::run(drivers::Transports {
             #[cfg(driver_uart)]
             uart,
-            #[cfg(driver_lines)]
+            #[cfg(all(driver_lines, chip_family = "h7"))]
             line_hw: socket_bus::Hw::new(p.TIM6, p.TIM7, p.DMA2_CH0, p.DMA2_CH1),
+            #[cfg(all(driver_lines, chip_family = "f1"))]
+            line_hw: socket_bus::Hw::new(p.TIM1, p.DMA1_CH6, p.DMA1_CH2),
             #[cfg(driver_lines)]
             lines: driver_lines,
             #[cfg(driver_spi)]

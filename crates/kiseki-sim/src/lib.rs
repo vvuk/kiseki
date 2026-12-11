@@ -249,7 +249,8 @@ impl SimResources {
     /// without a line, on an unused motor, a `tmc5160` module on a socket
     /// whose board names no SPI bus, modules out of board motor order, a
     /// TMC2209 address above 3. Not checked here: the chip-family rules
-    /// (lines on the STM32H7 only, a UART bus on the STM32G0 only) and
+    /// (lines on the STM32H7, and on PA12 on the STM32F103; a UART bus on
+    /// the STM32G0 only) and
     /// the image's SPI bus selection, which simulated boards need not
     /// follow (a config's real boards are checked by `cargo build-fw`;
     /// `kiseki-fwbuild` tests that both tables agree on the repo's configs).

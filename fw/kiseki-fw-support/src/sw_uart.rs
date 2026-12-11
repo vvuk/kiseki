@@ -30,8 +30,13 @@
 //! read is an error, never data.
 //!
 //! The device does not retry; the host may (as on the board driver bus).
+//!
+//! The STM32F103 builds a variant with one timer at the bit rate and the
+//! hardware re-synchronising on the line's falling edges: [`resync`].
 
 use kiseki_proto::DriverError;
+
+pub mod resync;
 
 /// Idle (driven high) before a datagram: the datasheet's recovery time
 /// after an error, so a failed transaction never spoils the next (TMC2209

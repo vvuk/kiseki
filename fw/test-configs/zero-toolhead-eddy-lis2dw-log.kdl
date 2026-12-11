@@ -5,7 +5,9 @@
 // The Sovol Zero toolhead with both sensors (zero-toolhead-eddy-lis2dw)
 // and logging on: the F103 image with the smallest stack, the one whose
 // boot overflowed it (K-615). fw/check-boot-stack.sh checks its boot
-// chain against its own stack.
+// chain against its own stack. Its extruder stays unused: with the
+// driver line and motor E's step code (K-639) the logging-on image with
+// both sensors is over the flash by 5.4 KiB and below the stack floor.
 test-build board="sovol-zero-toolhead" {
     tick-code
 }

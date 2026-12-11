@@ -447,9 +447,7 @@ fn every_real_board_resolves_or_says_why() {
         match plan_of(&format!("{id} --board")) {
             Ok(p) => assert!(p.cargo_args.join(" ").contains("-p kiseki-fw-"), "{id}"),
             Err(e) => assert!(
-                e.contains("has no firmware crate")
-                    || e.contains("abstract base")
-                    || e.contains("ksk-hyb4"),
+                e.contains("has no firmware crate") || e.contains("abstract base"),
                 "{id}: {e}"
             ),
         }

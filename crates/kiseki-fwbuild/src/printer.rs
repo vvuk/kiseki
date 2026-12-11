@@ -168,7 +168,8 @@ pub fn resolve_stm32(
     let Some(fam) = kiseki_fw_support::chip::Family::of_chip(&d.board.mcu.chip) else {
         return Ok(None);
     };
-    // Socket lines: the STM32H7 only (the build script's check).
+    // Socket lines: the STM32H7, and one on PA12 on the STM32F103 (the
+    // build script's check).
     tables::socket_lines(&res, fam).map_err(|e| {
         let o = fw
             .unused_motors

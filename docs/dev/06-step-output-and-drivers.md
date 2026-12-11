@@ -167,7 +167,7 @@ Three kinds of bus exist:
 | bus | boards | code |
 |---|---|---|
 | a shared UART for all drivers, addressed | SKR Mini E3 V3.0 (USART4, shared line through resistors), EBB36 (USART2 half duplex on one pin) | `driver_bus.rs` |
-| one single-wire line per driver socket at 115200 baud, moved by timer-paced DMA (TIM7 + DMA2 writing BSRR, TIM6 + DMA2 sampling IDR at 16x) and decoded afterwards; STM32H7 only (H723, H750) | Octopus V1.1 H723, Manta M8P V2.0 (the module in each socket is a config fact); Sovol Zero main board (a soldered TMC2209 on its own line PA6, board facts) | `socket_bus.rs`, `kiseki_fw_support::sw_uart` |
+| one single-wire line per driver socket at 115200 baud, moved by timer-paced DMA (TIM7 + DMA2 writing BSRR, TIM6 + DMA2 sampling IDR at 16x) and decoded afterwards; STM32H7 (H723, H750). STM32F103: one line, on PA12, TIM1 at the bit rate with DMA1 channels 6 (BSRR) and 2 (IDR, one sample per bit), the receiver re-synchronised on TIM1_ETR | Octopus V1.1 H723, Manta M8P V2.0 (the module in each socket is a config fact); Sovol Zero main board (a soldered TMC2209 on its own line PA6, board facts); Sovol Zero toolhead (its extruder's TMC2209 on PA12) | `socket_bus.rs`, `socket_bus_f1.rs`, `kiseki_fw_support::sw_uart` |
 | SPI (TMC5160), one chip select per driver: a soldered `cs=` or a socket module's comm pin, push-pull high from boot | Octopus and Manta sockets with a `tmc5160` module, Sovol Zero main board X/Y; only when the config declares the bus | `driver_spi.rs`, `kiseki_fw_support::soft_spi` ([tmc5160.md](../tmc5160.md)) |
 
 A socket's module is a build fact (the image's driver table, from the

@@ -278,7 +278,7 @@ in the hwtest beans (`beans list -S hwtest`).
   lines). build.rs resolves the board's soldered drivers and these modules
   into one entry per motor (`kiseki_fw_support::tables::driver_table`):
   chip, address and route (`Uart`: the G0's UART driver bus, `Line`: the
-  motor's own line, H7 only, `Spi`: the image's SPI bus, chip select the
+  motor's own line, H7, and on the F1 one on PA12, `Spi`: the image's SPI bus, chip select the
   soldered `cs=` or the socket's comm pin; F1 only on a bit-banged bus),
   rendered as `board::DRIVER` and `board::DRIVER_ROUTE`. It refuses a
   module on a motor that is no socket, on a socket without a line, on an
@@ -801,7 +801,8 @@ from SRAM and the session-bounded wait; bean ksk-01vg). Since 2026-12-06
 that image is held to the EBB36's 95 % like the others (it is at about
 85 % with logging off). The Sovol Zero toolhead (STM32F103xB, 128 KiB)
 builds at opt-level s like any board of 128 KiB or less and is held to
-the standard 85 % ("Sovol Zero toolhead (STM32F103)" below).
+92 % since its extruder line (user decision 2026-12-11, K-639; "Sovol
+Zero toolhead (STM32F103)" below).
 `--set size-budget-pct=<1..100>` overrides the budget for an experiment.
 
 **Panic locations do not carry the checkout path** (the image still differs
@@ -2358,7 +2359,7 @@ References: RM0008 Rev 21, DS5319 Rev 20 (F103x8/xB, the toolhead's
 part) and DS5792 Rev 13 (F103xC/D/E), in `~/proj/kiseki-docs/`.
 
 ```sh
-cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { unused-motors "E"; }'
+cargo build-fw sovol-zero-toolhead --board
 ```
 
 * **What is known and built.** STM32F103 with an 8 MHz crystal, run at
@@ -2380,11 +2381,19 @@ cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { unused-moto
   LIS2DW's chip select PB12 on SPI2. The image holds the heater and fans
   inactive from boot, drives them for the host and reads the thermistor
   and the endstop.
-* **What is not.** The TMC2209's own line is a socket line, built for
-  the H7 only: the build refuses the extruder on the F1 (bean ksk-hyb4)
-  and builds with it left unused (`unused-motors "E"`, `firmware {
-  unused-motors "E"; }`: its enable held inactive, PA12 never driven), so
-  an F1 image has no motion code yet. No status LED is known (the stock
+* **The extruder line (K-639).** The TMC2209's own line PA12 is a socket
+  line (`docs/tmc2209.md` "Socket lines"), built for the F1 by
+  `src/socket_bus_f1.rs`: TIM1 at the bit rate paces DMA1 channel 6 (CC3,
+  one BSRR word per bit out) and channel 2 (CC1, one IDR sample per bit
+  in, at its centre), and once the request is out TIM1 runs in reset mode
+  on its external trigger ETR, which is PA12, so each falling edge of the
+  reply restarts the bit grid (the decoder: `kiseki_fw_support::sw_uart::
+  resync`). Only PA12 can be such a line on the F1 (`tables::socket_lines`
+  refuses any other), and one. The motor is gated from boot like every
+  line driver. Channels 4 and 5 stay the sensors'. 1 KiB of statics
+  (372 bytes of transmit words, 418 of samples, the task). Not run on
+  hardware (hardware tests in K-PLAN-11).
+* **What is not.** No status LED is known (the stock
   setup names none), so the image has none (a `status-pin` would be a
   guess at a free pin). The I2C2 bus is
   built when a config declares it (K-553: the LDC1612, no internal
@@ -2413,8 +2422,14 @@ cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { unused-moto
   bytes (82.2 % of the window, 3 436 bytes left of the budget) and
   13.7 KiB of statics; the LIS2DW12 image alone measured 85 728 bytes then.
   2026-12-11 (with K-614, the F1 I2C bring-up): both sensors 102 432
-  bytes (83.4 %, 2 016 bytes left of the budget).
-  Logging on with both sensors is a debug image (budget off). The medium-density parts have 43
+  bytes (83.4 %, 2 016 bytes left of the budget). 2026-12-11 (K-639,
+  the extruder driven: the driver task, its line and motor E's step code):
+  both sensors 109 936 bytes (89.5 %; the budget is 92 % since, user
+  decision, 3 113 bytes left), 14.3 KiB of statics and a stack of 5 792
+  bytes; the LIS2DW12 alone 94 352 bytes; nothing opened 81 512 bytes.
+  Logging on with both sensors is a debug image (budget off); it has no
+  room for the extruder (5.4 KiB over the flash with it), so
+  `fw/test-configs/zero-toolhead-eddy-lis2dw-log.kdl` keeps it unused. The medium-density parts have 43
   NVIC lines (`chip::NVIC_LINES`), no SPI3
   (`tables::STM32F103_SPI`) and no TIM5 (the entropy note below).
 * **RAM and the Katapult request slot.** Katapult's F103 build is
@@ -2552,7 +2567,7 @@ cargo build-fw sovol-zero-toolhead --board --config-node 'firmware { unused-moto
   SPI2/SPI3 run from different bus clocks); a `gpio` bus builds.
 
   ```sh
-  cargo build-fw sovol-zero-toolhead --board --config-node 'spi-bus "s" from="main:SPI2"' --config-node 'firmware { unused-motors "E"; }'
+  cargo build-fw sovol-zero-toolhead --board --config-node 'spi-bus "s" from="main:SPI2"'
   ```
 * **Device tick.** The F103 has no 32-bit timer: TIM2 counts the low 16
   bits at 8 MHz, TIM3 the high 16 bits, clocked by TIM2's update through

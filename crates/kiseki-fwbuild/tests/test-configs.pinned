@@ -244,31 +244,28 @@
     log "on"
     step-mirror "PC9,-/PD10,PD8/PD9,PA8/PA9"
 
-[zero-toolhead] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x018004856f863618
+[zero-toolhead] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x01800485d4a377e6
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
-    unused-motors "E"
     neopixel "off"
     log "off"
 
-[zero-toolhead-eddy] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x0180048549fb1018
+[zero-toolhead-eddy] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x01800485bf4edefa
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
     i2c-bus "I2C2"
-    unused-motors "E"
     neopixel "off"
     log "off"
 
-[zero-toolhead-eddy-lis2dw] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x0180048507a49b52
+[zero-toolhead-eddy-lis2dw] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x01800485b514ce47
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
     i2c-bus "I2C2"
     spi-bus "SPI2"
     accelerometer "LIS2DW"
-    unused-motors "E"
     neopixel "off"
     log "off"
 
@@ -283,37 +280,33 @@
     neopixel "off"
     log "on"
 
-[zero-toolhead-lis2dw] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x018004850485395f
+[zero-toolhead-lis2dw] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x0180048572c7e585
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
     spi-bus "SPI2"
     accelerometer "LIS2DW"
-    unused-motors "E"
     neopixel "off"
     log "off"
 
-[zero-toolhead-spi2] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x0180048546988a3c
+[zero-toolhead-spi2] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x01800485a825a8c4
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
     spi-bus "SPI2"
-    unused-motors "E"
     neopixel "off"
     log "off"
 
-[zero-toolhead-stack-overflow] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb,stack-overflow-test hash=0x0180048552bb455a
+[zero-toolhead-stack-overflow] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb,stack-overflow-test hash=0x01800485ea1a1da5
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
-    unused-motors "E"
     neopixel "off"
     log "on"
 
-[zero-toolhead-stack-overflow-large] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb,stack-overflow-large-test hash=0x0180048544fefd9e
+[zero-toolhead-stack-overflow-large] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb,stack-overflow-large-test hash=0x01800485b365d888
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
-    unused-motors "E"
     neopixel "off"
     log "on"

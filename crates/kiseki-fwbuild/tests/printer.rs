@@ -346,8 +346,6 @@ fn the_f1_toolhead_opens_a_declared_spi_bus() {
         "sovol-zero-toolhead",
         "--board",
         "--config-node",
-        "firmware { unused-motors \"E\"; }",
-        "--config-node",
         "spi-bus \"accel\" from=\"main:SPI2\"",
     ]
     .iter()
@@ -366,30 +364,23 @@ fn toolhead_plan(nodes: &[&str]) -> Result<Plan, String> {
     plan::plan(&args::parse(&v).unwrap(), &at())
 }
 
-/// ksk-fxtx: the toolhead's extruder TMC2209 is on its own line (PA12),
-/// which the F1 image does not build (ksk-hyb4): the plan refuses it with
-/// the motor, the bean and the way out, and builds with the motor unused.
-/// Its I2C2 and its LIS2DW12 on SPI2 are built (both: the DMA channels
-/// shared, K-553).
+/// ksk-fxtx, K-639: the toolhead's extruder TMC2209 is on its own line
+/// (PA12), which the F1 image builds (TIM1_ETR): the board plans with the
+/// motor in use, and still with it left unused. Its I2C2 and its LIS2DW12
+/// on SPI2 are built (both: the DMA channels shared, K-553).
 #[test]
-fn the_f1_toolhead_refuses_what_its_image_cannot_run() {
-    let e = toolhead_plan(&[]).unwrap_err();
-    assert!(
-        e.contains("E (PA12)") && e.contains("ksk-hyb4") && e.contains("unused-motors \"E\""),
-        "{e}"
-    );
+fn the_f1_toolhead_builds_its_extruder_line_and_buses() {
+    let p = toolhead_plan(&[]).unwrap();
+    assert_eq!(opt(&p, OptionKey::UnusedMotors), None);
     let unused = "firmware { unused-motors \"E\"; }";
     let p = toolhead_plan(&[unused]).unwrap();
     assert_eq!(opt(&p, OptionKey::UnusedMotors), Some("E"));
     // Its I2C2 is built (K-553), without internal pull-ups (the F103's
     // GPIO has none on an open-drain pin).
-    let p = toolhead_plan(&[unused, "i2c-bus \"b\" from=\"main:I2C2\""]).unwrap();
+    let p = toolhead_plan(&["i2c-bus \"b\" from=\"main:I2C2\""]).unwrap();
     assert_eq!(opt(&p, OptionKey::I2cBus), Some("I2C2"));
-    let e = toolhead_plan(&[
-        unused,
-        "i2c-bus \"b\" from=\"main:I2C2\" { internal-pull-ups #true; }",
-    ])
-    .unwrap_err();
+    let e = toolhead_plan(&["i2c-bus \"b\" from=\"main:I2C2\" { internal-pull-ups #true; }"])
+        .unwrap_err();
     assert!(
         e.contains("internal-pull-ups") && e.contains("STM32F103"),
         "{e}"
@@ -397,7 +388,6 @@ fn the_f1_toolhead_refuses_what_its_image_cannot_run() {
     // The LIS2DW12 on SPI2 is read (ksk-iwoq): the plan names it and its
     // bus (the build script's own checks run in the F1 image build).
     let p = toolhead_plan(&[
-        unused,
         "spi-bus \"s\" from=\"main:SPI2\"",
         "accelerometer \"a\" from=\"main:LIS2DW\" bus=\"s\"",
     ])
@@ -410,15 +400,13 @@ fn the_f1_toolhead_refuses_what_its_image_cannot_run() {
 /// status LED; `status-pin` is still an override.
 #[test]
 fn a_board_without_a_status_led_resolves() {
-    let e = toolhead_plan(&[]).unwrap_err();
-    assert!(!e.contains("`led`") && !e.contains("status-pin"), "{e}");
-    let p = toolhead_plan(&["firmware { unused-motors \"E\"; }"]).unwrap();
+    let p = toolhead_plan(&[]).unwrap();
     assert_eq!(opt(&p, OptionKey::StatusPin), None);
     assert!(
         p.describe()
             .contains("status LED: none (the board has no `led` and no status-pin)")
     );
-    let p = toolhead_plan(&["firmware { status-pin \"PC13\"; unused-motors \"E\"; }"]).unwrap();
+    let p = toolhead_plan(&["firmware { status-pin \"PC13\"; }"]).unwrap();
     assert_eq!(opt(&p, OptionKey::StatusPin), Some("PC13"));
     assert!(!p.describe().contains("status LED: none"));
 }
@@ -429,7 +417,7 @@ fn a_board_without_a_status_led_resolves() {
 #[test]
 fn only_the_stack_below_statics_image_gets_the_frame_check() {
     let line = "checks:   stack frames after the link";
-    let p = toolhead_plan(&["firmware { unused-motors \"E\"; }"]).unwrap();
+    let p = toolhead_plan(&[]).unwrap();
     assert!(p.frame_check);
     assert!(p.describe().contains(line), "{}", p.describe());
     let pre = plan::into_prebuilt(p, PathBuf::from("x.elf"));
@@ -1317,22 +1305,6 @@ fn the_writable_window_is_the_same_in_plan_print_and_flash_target() {
             Ok(p) => p,
             // Boards whose chip has no firmware crate yet cannot be planned.
             Err(e) if e.contains("has no firmware crate") => continue,
-            // The Sovol Zero toolhead's extruder driver line is not built
-            // on the F1 (ksk-hyb4).
-            Err(e) if e.contains("ksk-hyb4") => {
-                let v: Vec<String> = [
-                    id,
-                    "--board",
-                    "--config-node",
-                    "firmware { unused-motors \"E\"; }",
-                ]
-                .map(str::to_string)
-                .to_vec();
-                match args::parse(&v).and_then(|a| plan::plan(&a, &at())) {
-                    Ok(p) => p,
-                    Err(e) => panic!("{id}: {e}"),
-                }
-            }
             Err(e) => panic!("{id}: {e}"),
         };
         n += 1;

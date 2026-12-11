@@ -111,21 +111,32 @@ kiseki_fw_support::step_interval::recip_change|300|'
 # segment first (`MMotor::staged`, a copy instead of the ring pop on the
 # boundary tick); the pop moved to `stage_one` (one motor per tick).
 
-# STM32F103 image (thumbv7m, fw/test-configs/zero-toolhead-lis2dw.kdl; ksk-ve3r): the Sovol Zero
-# toolhead's extruder is built unused until the F1 runs its TMC2209's own
-# line (ksk-hyb4), so the image has no segment or step functions (start_segment, segment_done, emit_pending, pulse_run_one
-# are not built); checked are SysTick and the chore. The cascaded device
-# tick read (`TickTimer::now_raw`) is inlined into them at opt-level 2, so
-# their counts include it. The v7-M has a hardware divide, so no 32-bit
-# division helper is allowed in SysTick; run_chore keeps the G0's
-# allowance for H's 64-bit arithmetic. 2026-12-08, opt-level 2 (then
-# built as an F103xE): SysTick 2221, run_chore 343. 2026-12-09, opt-level
-# s (the F103xB, 128 KiB; K-549): SysTick 2055, run_chore 756. Add the motion functions here when an F1 image
-# drives the extruder (ksk-hyb4).
+# STM32F103 image (thumbv7m, fw/test-configs/zero-toolhead-lis2dw.kdl;
+# ksk-ve3r): the Sovol Zero toolhead with its extruder driven (its
+# TMC2209's line built since K-639). The cascaded device tick read
+# (`TickTimer::now_raw`) is inlined into the tick at opt-level 2, so the
+# counts include it. The v7-M has a hardware divide, so no 32-bit division
+# helper is allowed in SysTick; run_chore keeps the G0's allowance for H's
+# 64-bit arithmetic. 2026-12-08, opt-level 2 (then built as an F103xE):
+# SysTick 2221, run_chore 343. 2026-12-09, opt-level s (the F103xB,
+# 128 KiB; K-549), extruder unused: SysTick 2055, run_chore 756.
+# 2026-12-11 (K-639), extruder driven, opt-level s: SysTick 1993,
+# run_chore 761, start_segment 87, segment_done 101, emit_pending 157,
+# pulse_run_one 55 (zero-toolhead-lis2dw; 1893 SysTick with both sensors).
 CHECKS_F1='kiseki_fw_stm32::motion::run_chore|3200|__aeabi_lmul=9 __aeabi_uldivmod=10
+kiseki_fw_core::motion::start_segment|200|
+kiseki_fw_core::motion::segment_done|180|
+SysTick|3550|
+<kiseki_fw_stm32::hal::BoardHal>::emit_pending|700|
+~::pulse_run_one::<|70|'
+
+# An STM32F103 image with no driven motor (its extruder left unused, e.g.
+# the logging-on image with both sensors, which has no room for it):
+# no segment or step functions; checked are SysTick and the chore.
+CHECKS_F1_NO_MOTORS='kiseki_fw_stm32::motion::run_chore|3200|__aeabi_lmul=9 __aeabi_uldivmod=10
 SysTick|3550|'
 
-# A G0 image with no driven motor (the F103 image above has its own list) (every motor unused, e.g. an EBB36 the
+# A G0 image with no driven motor (the F103 images above have their own lists) (every motor unused, e.g. an EBB36 the
 # config uses for heaters and fans only; build.rs defines the absolute
 # symbol `__kiseki_no_motors`) has no step path: the step functions
 # (emit_pending, pulse_run_one, or the timed output's) are not built;
@@ -153,8 +164,13 @@ trap 'rm -f "$dis" "$syms"' EXIT
 # functions' addresses and would hide their names in objdump's labels).
 "$NM" -C -S --defined-only "$ELF" | awk '$3 ~ /^[tT]$/' >"$syms"
 if "$READOBJ" -A "$ELF" | grep -A1 'TagName: CPU_arch$' | grep -q 'Description: ARM v7$'; then
-  echo "check-tick-code: STM32F103 (ARMv7-M) image"
-  CHECKS=$CHECKS_F1
+  if "$NM" --defined-only "$ELF" | grep -q ' __kiseki_no_motors$'; then
+    echo "check-tick-code: STM32F103 (ARMv7-M) image with no driven motor"
+    CHECKS=$CHECKS_F1_NO_MOTORS
+  else
+    echo "check-tick-code: STM32F103 (ARMv7-M) image"
+    CHECKS=$CHECKS_F1
+  fi
 elif "$NM" --defined-only "$ELF" | grep -q ' __kiseki_no_motors$'; then
   echo "check-tick-code: image with no driven motor"
   CHECKS=$CHECKS_NO_MOTORS
