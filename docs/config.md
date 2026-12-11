@@ -1360,6 +1360,65 @@ behaviour, and the remedy is the lower rate
 breakout form (`kind= spi-bus= cs=` in the config) is not built.
 `configs/sim/corexy-accel-ebb36.kdl` is the simulator example.
 
+### Analyser mirror pins (`stepper-mirror`)
+
+Free pins that copy steppers' STEP and DIR lines, and a marker that
+toggles at each motion tick, so a logic analyser can watch a real print
+(K-631; built and checked on the host, not run on hardware: hwtest in
+the Sovol Zero plan). One top-level node, unnamed:
+
+```kdl
+stepper-mirror {
+    motion-tick "main:EXP1.2"                              // optional
+    stepper "belt-y" step="main:EXP1.7" dir="main:PRESSURE.6"
+    stepper "stepper-z" step="main:EXP1.1" dir="main:EXP1.4"
+    stepper "belt-x" dir="main:PRESSURE.5"                 // DIR only
+}
+```
+
+- `motion-tick "<device>:<pin>"`: toggles at the entry of every motion
+  tick (burst and timed output alike), at most once.
+- `stepper "<name>" step= dir=`: the printer stepper whose STEP and/or DIR
+  line the pin copies; at least one of the two; each stepper once.
+- Pins are references as elsewhere: a header signal pin (`main:EXP1.7`)
+  or an MCU pin (`main:@PD8`), each a single MCU pin, every pin once
+  across the node, all on one device (the device whose image drives
+  them), and on the same device as the steppers' motors. Each is claimed
+  like any other pin: a pin another node uses is refused ("used twice").
+  A pin the board itself uses with the chosen link is refused too, with
+  its user named (the link, SWD, a board bus, and every board resource
+  but a header's signal pins: inputs, LEDs, neopixel outputs, heaters,
+  thermistors, a motor's pins), whether or not the config uses that
+  resource: the firmware build would refuse it, and `check` says so
+  first.
+- Connect nothing to a mirror pin but the analyser: a mirror is a
+  push-pull output and fights anything else that drives the line (on the
+  Sovol Zero unplug the display from EXP1 and the pressure sensor from
+  PRESSURE).
+- The device sets a mirror in the same register write (BSRR) as the pin
+  it copies, so a STEP mirror must be on the GPIO port of that motor's
+  STEP pin, a DIR mirror on the port of its DIR pin. A motor with no free
+  pin on that port cannot have the mirror: on the Sovol Zero main board X
+  STEP is PE1 and no header pin is on port E, so X can mirror DIR (PD7)
+  only. The refusal names the port and the motor's pin.
+- STM32 devices only (an RP2040 device is refused by the config load,
+  so by `check`).
+- The node gives the device's `step-mirror` build option
+  (`<marker>,<motor 0>,<motor 1>,...` in board motor order; `-` for none,
+  `<step>/<dir>`, `-/<dir>`): a normal image, not a bench one. The image's
+  build hash carries it, so the host expects the image with these mirrors
+  and refuses one without (and the reverse). Changing the node means a new
+  image.
+- Layering: a later layer's `stepper-mirror` replaces the included one
+  whole; an empty `stepper-mirror {}` drops it (unnamed nodes cannot be
+  `remove`d).
+- Board mode (`cargo build-fw <board> --board --config-node`): there are
+  no printer steppers there, so `stepper` names a board motor (`"Y"`).
+
+Free header pins per port on the Sovol Zero main board, and the SKR Mini
+E3 V3.0 table, are in [fw/README.md](../fw/README.md) "Mirror pins for a
+logic analyser". No repo config carries a `stepper-mirror`.
+
 ### Input shaping
 
 Decided by the user 2026-11-30 (ksk-flk6).

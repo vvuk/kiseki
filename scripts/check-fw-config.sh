@@ -82,6 +82,21 @@ expect_out 'can-bridge "can"' \
 expect_out 'can-bridge "can"' \
     cargo build-fw sovol-zero-main --board --config-node 'bridge "can" interface="can0"' --print
 
+# Analyser mirrors (K-631): `stepper-mirror` gives `step-mirror` in a normal
+# image (no repo config has one); the Zero's STEP pins span three ports and
+# its X STEP (PE1) has no free port-E header pin.
+expect_out 'step-mirror "PC9,-/PD10,PD8/PD9,PA8/PA9"' \
+    cargo build-fw fw/test-configs/full/zero-main-mirror.kdl --print
+expect_refusal 'is not on port E' \
+    cargo build-fw sovol-zero-main --board \
+    --config-node 'stepper-mirror { stepper "X" step="main:EXP1.7"; }' --print
+# A pin the board uses (here the X STEP port's board input TWINE_DET) is
+# refused by the plan, as by the firmware build.
+expect_refusal 'used on board sovol-zero-main by input `TWINE_DET`' \
+    cargo build-fw sovol-zero-main --board \
+    --config-node 'stepper-mirror { stepper "X" step="main:TWINE_DET"; }' --print
+expect_out 'step-mirror "PD6,PB8/PB9,PB5"' cargo build-fw fw/test-configs/skr-mirror.kdl --print
+
 # The accelerometer option: only with the node, not from its declared bus
 # (no real config declares one yet).
 expect_out 'accelerometer "ADXL345"' \

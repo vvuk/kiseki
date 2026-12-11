@@ -489,6 +489,25 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
             &s.origin,
         );
     }
+    // Analyser mirrors (`stepper-mirror`, K-631): the `step-mirror`
+    // option of the device they are on, in any image (not only a bench
+    // one). Its build hash term is the one `--set step-mirror` adds, so
+    // the host expects exactly this image ([`expected_build`]).
+    if let Some(m) = view.stepper_mirror.as_ref().filter(|m| m.device == index) {
+        if rp {
+            return Err(format!(
+                "device `{}`: stepper-mirror ({}) is on an RP2040 device: only the STM32 \
+                 firmware drives mirror pins",
+                d.name,
+                at(&m.origin)
+            ));
+        }
+        out.set(
+            OptionKey::StepMirror,
+            m.option_value(),
+            format!("stepper-mirror ({})", at(&m.origin)),
+        );
+    }
     // Logging: always stated, so the build hash says whether the image logs
     // (the default depends on the writable window, the chip's flash after
     // the bootloader's offset).
@@ -568,11 +587,17 @@ pub fn expected_build(view: &FirmwareView, index: usize) -> ExpectedBuild {
             for (k, v, _) in &derived.options {
                 opts.set(*k, v.clone());
             }
+            // The image hash: the plain build hash, with the term of the
+            // one bench option a config derives (`step-mirror`) when set.
+            let mut options = opts.shaping_text();
+            if let Some(m) = opts.get(OptionKey::StepMirror) {
+                options.push_str(&format!("step-mirror \"{m}\"\n"));
+            }
             ExpectedBuild {
                 base,
                 no_options,
-                hash: opts.build_hash(base),
-                options: opts.shaping_text(),
+                hash: opts.image_build_hash(base, &[]),
+                options,
                 derived: true,
                 error: None,
             }
@@ -646,6 +671,7 @@ impl crate::PrinterConfig {
                 .map(|st| (st.motor.device, st.motor.index))
                 .collect(),
             board_mode: false,
+            stepper_mirror: self.stepper_mirror.clone(),
         }
     }
 

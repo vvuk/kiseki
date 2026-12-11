@@ -490,31 +490,38 @@ pub fn safe_outputs_early() {
     }
 }
 
-/// Bench analyser pins (`step-mirror`): drive the marker and the
-/// STEP mirrors low as push-pull outputs at the STEP pins' speed (register writes;
-/// build.rs checked that nothing else uses them).
+/// Analyser pins (`step-mirror`): drive the marker low and each STEP or
+/// DIR mirror at the level its pin has now, as push-pull outputs at the
+/// STEP pins' speed (register writes; build.rs checked that nothing else
+/// uses them). Runs after the motor pins are set up.
 #[cfg(step_mirror)]
 fn mirror_init() {
-    let (mp, mn) = board::MIRROR_MARKER;
-    let step_port = board::STEP_PORTS.first().copied().unwrap_or(0);
-    let pins =
-        core::iter::once((mp, mn)).chain(board::MIRROR_PAIRS.iter().map(|p| (step_port, p.1)));
-    for (port, n) in pins {
-        write_level(port, n, false);
-        if let Some(g) = crate::chip::gpio_block(port) {
-            let n = usize::from(n);
-            crate::chip::pin_high_speed(g, n);
-            crate::chip::pin_output(g, n);
-        }
+    let marker = board::MIRROR_MARKER.map(|(p, n)| (p, n, None));
+    let mirrors = board::MIRROR_OUTPUTS
+        .iter()
+        .map(|&(p, n, f)| (p, n, Some(f)));
+    for (port, n, follows) in marker.into_iter().chain(mirrors) {
+        let Some(g) = crate::chip::gpio_block(port) else {
+            continue;
+        };
+        let high = follows.is_some_and(|f| {
+            g.odr().read().odr(usize::from(f)) == embassy_stm32::pac::gpio::vals::Odr::HIGH
+        });
+        write_level(port, n, high);
+        let n = usize::from(n);
+        crate::chip::pin_high_speed(g, n);
+        crate::chip::pin_output(g, n);
     }
 }
 
-/// Bench analyser: toggle the marker pin (one owner: the motion tick's
-/// entry, burst and timed output alike).
+/// Analyser: toggle the marker pin (one owner: the motion tick's
+/// entry, burst and timed output alike). No marker: nothing.
 #[cfg(step_mirror)]
 #[inline(always)]
 pub fn mirror_marker_toggle() {
-    let (port, n) = board::MIRROR_MARKER;
+    let Some((port, n)) = board::MIRROR_MARKER else {
+        return;
+    };
     if let Some(g) = crate::chip::gpio_block(port) {
         let high = g.odr().read().odr(usize::from(n)) == embassy_stm32::pac::gpio::vals::Odr::HIGH;
         let bit = 1u32 << n;
@@ -527,21 +534,40 @@ pub fn mirror_marker_toggle() {
     }
 }
 
-/// Bench analyser, burst output: the STEP mirror bits of a STEP-port word
-/// (each mirror follows its STEP pin's level in the same write).
+/// Analyser, burst output: a STEP port's BSRR word with the STEP mirror
+/// bits of that port added (each mirror follows its STEP pin's level in
+/// the same write; `index` is the port's place in `STEP_PORTS`). Called
+/// once per run of step slots, before the pulse loop (`StepIo::port_word`).
 #[cfg(all(step_mirror, not(step_timed)))]
 #[inline(always)]
-fn mirror_word(w: u32) -> u32 {
-    let mut out = w;
-    for &(sp, mp) in board::MIRROR_PAIRS.iter() {
-        if w & (1 << sp) != 0 {
-            out |= 1 << mp;
-        }
-        if w & (1 << (u32::from(sp) + 16)) != 0 {
-            out |= 1 << (u32::from(mp) + 16);
-        }
+fn mirror_word(index: usize, w: u32) -> u32 {
+    let pairs: &[(u8, u8)] = board::MIRROR_PAIRS.get(index).copied().unwrap_or(&[]);
+    step::with_step_mirrors(w, pairs)
+}
+
+/// Analyser, burst output: drive motor `motor`'s DIR (`forward`: active)
+/// and its DIR mirror in one BSRR write of the DIR port. `false`: the
+/// motor has no DIR mirror (the caller drives DIR alone).
+#[cfg(all(step_mirror, not(step_timed)))]
+#[inline(always)]
+fn dir_with_mirror(motor: usize, dir: &OutPin, forward: bool) -> bool {
+    let m = board::DIR_MIRROR_BITS.get(motor).copied().unwrap_or(0);
+    let Some(raw) = dir.raw() else {
+        return false;
+    };
+    if m == 0 {
+        return false;
     }
-    out
+    let bits = (1u32 << raw.n) | (1u32 << (m - 1));
+    let word = if step::level(forward, raw.active_low) {
+        bits
+    } else {
+        bits << 16
+    };
+    raw.gpio
+        .bsrr()
+        .write_value(embassy_stm32::pac::gpio::regs::Bsrr(word));
+    true
 }
 
 /// STEP, DIR and ENABLE of one stepper port, or an unused motor's inert
@@ -1467,8 +1493,6 @@ impl StepIo for Io<'_> {
     fn write_port(&mut self, index: usize, word: u32) {
         // The const table, not `self.ports`: a constant index is a
         // constant address.
-        #[cfg(all(step_mirror, not(step_timed)))]
-        let word = if index == 0 { mirror_word(word) } else { word };
         if let Some(g) = STEP_GPIO.get(index) {
             g.bsrr()
                 .write_value(embassy_stm32::pac::gpio::regs::Bsrr(word));
@@ -1485,8 +1509,21 @@ impl StepIo for Io<'_> {
         if let Some(m) = self.motors.get_mut(motor)
             && let Some(d) = &mut m.dir
         {
+            #[cfg(all(step_mirror, not(step_timed)))]
+            if dir_with_mirror(motor, d, forward) {
+                return;
+            }
             d.set(forward);
         }
+    }
+    /// The STEP mirrors of port `index`, added once per run of slots
+    /// (`step::pulse_run`), not per store.
+    #[cfg(all(step_mirror, not(step_timed)))]
+    const PORT_WORD: bool = true;
+    #[cfg(all(step_mirror, not(step_timed)))]
+    #[inline(always)]
+    fn port_word(&self, index: usize, word: u32) -> u32 {
+        mirror_word(index, word)
     }
 }
 

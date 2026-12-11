@@ -350,6 +350,13 @@ pub fn plan_view(
         sources.push(format!("{:<14} <- {from}", k.file_name()));
     }
     for (k, v) in &args.options {
+        if let Some((_, _, from)) = derived.options.iter().find(|o| o.0 == *k) {
+            return Err(format!(
+                "--set {}={v}: the config gives `{}` already ({from}); change the config or drop --set",
+                k.file_name(),
+                k.file_name()
+            ));
+        }
         options.set(*k, v.clone());
         sources.push(format!("{:<14} <- --set {}", k.file_name(), k.file_name()));
     }

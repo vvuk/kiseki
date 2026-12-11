@@ -977,3 +977,284 @@ fn comm_pin_idle_in_both_modes_and_its_refusals() {
         );
     }
 }
+
+// ------------------------------------------------------------------ stepper-mirror (K-631)
+
+/// [`opts`] with the representative configs as an include directory.
+fn inc_opts() -> LoadOptions {
+    LoadOptions {
+        include_dirs: vec![root().join("configs/printers")],
+        ..opts()
+    }
+}
+
+/// The representative Sovol Zero config with `extra` (top-level nodes)
+/// layered on it, loaded fully and as a firmware view.
+fn zero_with(
+    test: &str,
+    extra: &str,
+) -> (Result<PrinterConfig, Error>, Result<FirmwareView, Error>) {
+    let text = format!("format-version 1\ninclude \"sovol-zero.kdl\"\n{extra}\n");
+    let p = write(test, &[("p.kdl", &text)]);
+    (
+        PrinterConfig::load(&p, &inc_opts()),
+        PrinterConfig::load_firmware(&p, &inc_opts()),
+    )
+}
+
+/// Both loads refuse `extra`, each with `want` in its message.
+fn zero_refused(test: &str, extra: &str, want: &str) {
+    let (full, fw) = zero_with(test, extra);
+    let full = full.expect_err("full load").to_string();
+    assert!(full.contains(want), "full load of {extra}: {full}");
+    let fw = fw.expect_err("firmware view").to_string();
+    assert!(fw.contains(want), "firmware view of {extra}: {fw}");
+}
+
+const ZERO_MIRROR: &str = r#"stepper-mirror {
+    motion-tick "main:EXP1.2"
+    stepper "belt-y" step="main:EXP1.7" dir="main:PRESSURE.6"
+    stepper "stepper-z" step="main:EXP1.1" dir="main:EXP1.4"
+    stepper "belt-x" dir="main:PRESSURE.5"
+}"#;
+
+/// The user's syntax on the Sovol Zero: the main board's `step-mirror`
+/// option in motor order (X DIR only, Y and Z STEP and DIR, the marker
+/// first), the same from both loads; the toolhead gets none; the host
+/// expects the image hash with the option's term.
+#[test]
+fn stepper_mirror_on_the_sovol_zero_derives_the_step_mirror_option() {
+    use kiseki_board::build_options::OptionKey::StepMirror;
+    let (full, fw) = zero_with("mirror-ok", ZERO_MIRROR);
+    let full = full.unwrap();
+    let fw = fw.unwrap();
+    let m = full.stepper_mirror.as_ref().unwrap();
+    assert_eq!(m.device, 0);
+    assert_eq!(m.motion_tick.as_deref(), Some("PC9"));
+    assert_eq!(m.steppers.len(), 3);
+    assert_eq!(m.steppers[2].stepper, "belt-x");
+    assert_eq!(m.steppers[2].step, None);
+    assert_eq!(m.steppers[2].dir.as_deref(), Some("PD10"));
+    let want = "PC9,-/PD10,PD8/PD9,PA8/PA9";
+    assert_eq!(option_of(&fw, 0, StepMirror).as_deref(), Some(want));
+    assert_eq!(
+        option_of(&full.firmware_view(), 0, StepMirror).as_deref(),
+        Some(want)
+    );
+    assert_eq!(option_of(&fw, 1, StepMirror), None);
+    // The expected hash is the image hash of the derived options, and
+    // differs from the config without the mirrors.
+    let (plain, _) = zero_with("mirror-none", "");
+    let plain = plain.unwrap();
+    let with = full.expected_build(0);
+    assert_ne!(with.hash, plain.expected_build(0).hash);
+    assert!(with.options.contains(&format!("step-mirror \"{want}\"")));
+    let mut o = kiseki_board::build_options::BuildOptions::empty();
+    for (k, v, _) in kiseki_config::firmware_options::derive(&fw, 0)
+        .unwrap()
+        .options
+    {
+        o.set(k, v);
+    }
+    assert_eq!(with.hash, o.image_build_hash(with.base, &[]));
+    assert_eq!(
+        full.expected_build(1).hash,
+        plain.expected_build(1).hash,
+        "the toolhead's image is unchanged"
+    );
+}
+
+/// A layer replaces the node whole; an empty node drops it.
+#[test]
+fn stepper_mirror_layers_replace_it_whole() {
+    use kiseki_board::build_options::OptionKey::StepMirror;
+    let mid = format!("format-version 1\ninclude \"sovol-zero.kdl\"\n{ZERO_MIRROR}\n");
+    for (top, want) in [
+        ("stepper-mirror {}", None),
+        (
+            "stepper-mirror { stepper \"stepper-z\" step=\"main:@PA8\"; }",
+            Some("-,-,-,PA8"),
+        ),
+    ] {
+        let top = format!("format-version 1\ninclude \"mid.kdl\"\n{top}\n");
+        let p = write("mirror-layers", &[("top.kdl", &top), ("mid.kdl", &mid)]);
+        let full = PrinterConfig::load(&p, &inc_opts()).unwrap();
+        let fw = PrinterConfig::load_firmware(&p, &inc_opts()).unwrap();
+        assert_eq!(full.stepper_mirror.is_some(), want.is_some(), "{top}");
+        assert_eq!(option_of(&fw, 0, StepMirror).as_deref(), want, "{top}");
+    }
+}
+
+/// Each refusal names the reason, in both loads.
+#[test]
+fn stepper_mirror_refusals() {
+    // X STEP is PE1: no header pin of port E.
+    zero_refused(
+        "mirror-x-step",
+        r#"stepper-mirror { stepper "belt-x" step="main:EXP1.7"; }"#,
+        "MCU pin PD8 is not on port E of the motor's STEP pin (main:X STEP is PE1)",
+    );
+    // Z DIR is PA4: PD9 is on port D.
+    zero_refused(
+        "mirror-z-dir",
+        r#"stepper-mirror { stepper "stepper-z" dir="main:PRESSURE.6"; }"#,
+        "is not on port A of the motor's DIR pin",
+    );
+    zero_refused(
+        "mirror-unknown",
+        r#"stepper-mirror { stepper "belt-q" step="main:EXP1.7"; }"#,
+        "stepper-mirror: no stepper named `belt-q`",
+    );
+    zero_refused(
+        "mirror-twice",
+        r#"stepper-mirror { stepper "belt-y" step="main:EXP1.7"; stepper "belt-y" dir="main:PRESSURE.6"; }"#,
+        "stepper `belt-y` is listed twice",
+    );
+    zero_refused(
+        "mirror-pin-twice",
+        r#"stepper-mirror { motion-tick "main:@PD8"; stepper "belt-y" step="main:EXP1.7"; }"#,
+        "MCU pin PD8 is listed twice",
+    );
+    zero_refused(
+        "mirror-no-pin",
+        r#"stepper-mirror { stepper "belt-y"; }"#,
+        "stepper `belt-y` names no mirror pin",
+    );
+    zero_refused(
+        "mirror-gnd",
+        r#"stepper-mirror { motion-tick "main:EXP1.9"; }"#,
+        "is not a single MCU pin",
+    );
+    zero_refused(
+        "mirror-devices",
+        r#"stepper-mirror { motion-tick "toolhead:@PA0"; stepper "belt-y" step="main:EXP1.7"; }"#,
+        "one device per `stepper-mirror`",
+    );
+    zero_refused(
+        "mirror-child",
+        r#"stepper-mirror { marker "main:EXP1.2"; }"#,
+        "unknown",
+    );
+    // A header pin another node uses: the full load's claim; the
+    // firmware build refuses it at build time.
+    let (full, _) = zero_with(
+        "mirror-claimed",
+        "axis \"y\" {\n    position-min -2\n    position-max 152.5\n    \
+         endstop \"main:EXP1.7\" trigger=\"high\"\n    \
+         homing { direction \"max\"; speed 50; retract 3; }\n}\n\
+         stepper-mirror { stepper \"belt-y\" step=\"main:EXP1.7\"; }",
+    );
+    let e = full.unwrap_err().to_string();
+    assert!(
+        e.contains("MCU pin PD8 of device `main` is used twice"),
+        "{e}"
+    );
+}
+
+/// Review of K-631, finding 1: a pin the board uses (link, status LED,
+/// inputs, neopixel, heater, a driver's chip select) is refused by both
+/// loads, as the firmware build refuses it, naming its user.
+#[test]
+fn stepper_mirror_refuses_board_pins() {
+    for (node, want) in [
+        // X STEP is PE1; PE7 is a board input.
+        (
+            r#"stepper "belt-x" step="main:TWINE_DET""#,
+            "MCU pin PE7 is used on board sovol-zero-main by input `TWINE_DET`",
+        ),
+        // Z STEP is PA5; PA11 is USB D-, the main board's link.
+        (
+            r#"stepper "stepper-z" step="main:@PA11""#,
+            "MCU pin PA11 is used on board sovol-zero-main by link `usb`",
+        ),
+        // Y STEP is PD3; PD13 is the status LED.
+        (
+            r#"stepper "belt-y" step="main:@PD13""#,
+            "MCU pin PD13 is used on board sovol-zero-main by led `LED1`",
+        ),
+        // PD14: the neopixel output, unused by the config.
+        (
+            r#"stepper "belt-y" step="main:RGB1""#,
+            "MCU pin PD14 is used on board sovol-zero-main by neopixel `RGB1`",
+        ),
+        // PD12: the bed heater.
+        (
+            r#"stepper "belt-y" step="main:@PD12""#,
+            "MCU pin PD12 is used on board sovol-zero-main by heater `BED`",
+        ),
+        // The Y endstop's input, also used by the config.
+        (
+            r#"stepper "belt-y" step="main:LIMIT_Y""#,
+            "by input `LIMIT_Y`",
+        ),
+        (r#"motion-tick "main:@PD13""#, "by led `LED1`"),
+    ] {
+        zero_refused(
+            "mirror-board-pin",
+            &format!("stepper-mirror {{ {node}; }}"),
+            want,
+        );
+    }
+}
+
+/// Board mode has no printer steppers: a mirror names a board motor.
+#[test]
+fn stepper_mirror_in_board_mode_names_board_motors() {
+    use kiseki_board::build_options::OptionKey::StepMirror;
+    let base =
+        "format-version 1\ndevice \"main\" board=\"sovol-zero-main\" {\n    link \"usb\"\n}\n";
+    let v = PrinterConfig::load_firmware_layers(
+        root().join("configs/boards/board mode config"),
+        &[
+            (PathBuf::from("board mode config"), base.to_string()),
+            (
+                PathBuf::from("--config-node #1"),
+                r#"stepper-mirror { stepper "Y" step="main:EXP1.7"; }"#.to_string(),
+            ),
+        ],
+        &opts(),
+    )
+    .unwrap();
+    assert_eq!(option_of(&v, 0, StepMirror).as_deref(), Some("-,-,PD8"));
+    // SKR board mode: Z DIR is PC5, PC4 the bed thermistor.
+    let base =
+        "format-version 1\ndevice \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\"\n}\n";
+    let e = PrinterConfig::load_firmware_layers(
+        root().join("configs/boards/board mode config"),
+        &[
+            (PathBuf::from("board mode config"), base.to_string()),
+            (
+                PathBuf::from("--config-node #1"),
+                r#"stepper-mirror { stepper "Z" dir="main:@PC4"; }"#.to_string(),
+            ),
+        ],
+        &opts(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        e.contains("MCU pin PC4 is used on board btt-skr-mini-e3-v3.0 by thermistor `THB`"),
+        "{e}"
+    );
+}
+
+/// An RP2040 image drives no mirror: refused by both loads (so at
+/// `check`), and by `derive` as well.
+#[test]
+fn stepper_mirror_on_an_rp2040_device_is_refused() {
+    let text = "format-version 1\ninclude \"ender3-skr-mini-eddy.kdl\"\nstepper-mirror { motion-tick \"eddy:@GPIO10\"; }\n";
+    let p = write("mirror-rp", &[("p.kdl", text)]);
+    for e in [
+        PrinterConfig::load(&p, &inc_opts())
+            .unwrap_err()
+            .to_string(),
+        PrinterConfig::load_firmware(&p, &inc_opts())
+            .unwrap_err()
+            .to_string(),
+    ] {
+        assert!(
+            e.contains("device `eddy` is an RP2040") && e.contains("only the STM32 firmware"),
+            "{e}"
+        );
+    }
+}

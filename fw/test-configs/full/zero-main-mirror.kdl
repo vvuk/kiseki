@@ -1,0 +1,19 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Sovol Zero main board, a normal (not bench) image with analyser mirrors
+// (`stepper-mirror`, K-631; board mode: `stepper` names a board motor).
+// STEP pins on three ports (X PE1, Y PD3, Z PA5), the mirrors on the free
+// header pins of ports A and D: Y and Z STEP and DIR, X DIR only (no free
+// port-E header pin for its STEP), the motion-tick marker on PC9.
+test-build board="sovol-zero-main" {
+    clippy
+}
+spi-bus "d" from="main:DRV-SPI"
+stepper-mirror {
+    motion-tick "main:EXP1.2"                              // PC9
+    stepper "Y" step="main:EXP1.7" dir="main:PRESSURE.6"   // PD8, PD9
+    stepper "Z" step="main:EXP1.1" dir="main:EXP1.4"       // PA8, PA9
+    stepper "X" dir="main:PRESSURE.5"                      // PD10
+}

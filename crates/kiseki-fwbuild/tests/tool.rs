@@ -1243,3 +1243,29 @@ fn comm_pin_idle_reaches_the_options() {
     .unwrap_err();
     assert!(e.contains("has a register-bus module"), "{e}");
 }
+
+/// K-631: a `stepper-mirror` gives the `step-mirror` option in a normal
+/// image; its plan's build hash is the one a `--set step-mirror` of the
+/// same value gives (one image, one hash), and `--set` on top of the
+/// config's is refused.
+#[test]
+fn stepper_mirror_gives_the_step_mirror_option_and_refuses_a_second_set() {
+    let node = r#"stepper-mirror { motion-tick "main:EXP1.2"; stepper "Y" step="main:EXP1.7" dir="main:PRESSURE.6"; stepper "Z" step="main:EXP1.1"; }"#;
+    let p = plan_nodes("sovol-zero-main", &[node], &[]).unwrap();
+    assert!(
+        p.options_text.contains("step-mirror \"PC9,-,PD8/PD9,PA8\""),
+        "{}",
+        p.options_text
+    );
+    let s = plan_nodes(
+        "sovol-zero-main",
+        &[],
+        &["--set", "step-mirror=PC9,-,PD8/PD9,PA8"],
+    )
+    .unwrap();
+    assert_eq!(p.build_hash, s.build_hash);
+    let plain = plan_nodes("sovol-zero-main", &[], &[]).unwrap();
+    assert_ne!(p.build_hash, plain.build_hash);
+    let e = plan_nodes("sovol-zero-main", &[node], &["--set", "step-mirror=PC9"]).unwrap_err();
+    assert!(e.contains("the config gives `step-mirror` already"), "{e}");
+}

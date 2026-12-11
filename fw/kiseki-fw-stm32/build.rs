@@ -1165,20 +1165,18 @@ fn main() {
             );
         }
     }
-    // Bench analyser pins (`step-mirror`, bench images only; marks
+    // Analyser mirror pins (`step-mirror`: a printer config's
+    // `stepper-mirror`, or `--set` for a bench image; any image; marks
     // their input slots unavailable, so before render).
     println!("cargo::rustc-check-cfg=cfg(step_mirror)");
     if let Some(spec) = opt(OptionKey::StepMirror) {
-        if std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_none() {
-            fail("`step-mirror` is for bench images only (--features bench-stream)");
-        }
         let mut taken: Vec<String> = led_pin.iter().cloned().collect();
         if let Some(pb) = &eddy_probe {
             taken.extend([pb.scl.clone(), pb.sda.clone()]);
         }
         let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
         let m = kiseki_fw_support::tables::step_mirror(&device, &mut res, &spec, &taken)
-            .unwrap_or_else(|e| fail(format!("--set step-mirror={spec}: board {}: {e}", board.id)));
+            .unwrap_or_else(|e| fail(format!("step-mirror \"{spec}\": board {}: {e}", board.id)));
         rs.push_str(&m);
         println!("cargo::rustc-cfg=step_mirror");
     }

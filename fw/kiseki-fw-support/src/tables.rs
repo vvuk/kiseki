@@ -3000,40 +3000,71 @@ pub fn timed_bits(r: &Resources) -> Result<String, String> {
     ))
 }
 
-/// The bench's analyser mirror pins (`--set step-mirror=<marker>`,<motor
-/// 0>,<motor 1>,...`, MCU pin names): the first toggles at each output
-/// frame (timed) or motion tick (burst), each further one copies that
-/// motor's STEP level in the same BSRR write, so it must be on the
-/// motor's STEP port. Every pin must be free: not used on-board, not a
-/// resource of this build, not in `taken` (status LED, eddy probe bus), listed
-/// once; an input slot on one becomes unavailable (index kept). Rendered as `board::MIRROR_MARKER` (port, pin) and
-/// `board::MIRROR_BITS` (per motor: the mirror's pin number + 1 on the
-/// STEP port, 0 none).
+/// The analyser mirror pins (build option `step-mirror`: a printer
+/// config's `stepper-mirror` node, or `--set step-mirror=...`):
+/// `<marker>,<motor 0>,<motor 1>,...` with MCU pin names. The marker
+/// toggles at each output frame (timed) or motion tick (burst); `-` is no
+/// marker. A motor's entry is `-` (none), `<step>`, `<step>/<dir>` or
+/// `-/<dir>`: a STEP mirror copies that motor's STEP level in the same
+/// BSRR write, so it must be on the motor's STEP port; a DIR mirror copies
+/// its DIR level in the DIR write, on the motor's DIR port. Motors past
+/// the list have none. Every pin must be free: not used on-board, not a
+/// resource of this build, not in `taken` (status LED, eddy probe bus),
+/// listed once; an input slot on one becomes unavailable (index kept).
+/// Rendered as `board::MIRROR_MARKER` (`Option<(port, pin)>`),
+/// `board::MIRROR_BITS` and `board::DIR_MIRROR_BITS` (per motor: the
+/// mirror's pin number + 1 on the STEP or DIR port, 0 none),
+/// `board::MIRROR_PAIRS` (per `STEP_PORTS` entry, the (STEP pin, mirror
+/// pin) pairs on that port) and `board::MIRROR_OUTPUTS` (every motor
+/// mirror as (port, mirror pin, followed pin)).
 pub fn step_mirror(
     device: &kiseki_board::Device<'_>,
     r: &mut Resources,
     spec: &str,
     taken: &[&str],
 ) -> Result<String, String> {
-    let names: Vec<&str> = spec
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    if names.len() < 2 {
-        return Err("expected <marker>,<motor 0 mirror>[,<motor 1 mirror>...]".into());
+    let tokens: Vec<&str> = spec.split(',').map(str::trim).collect();
+    if tokens.iter().any(|t| t.is_empty()) {
+        return Err(
+            "expected <marker>,<motor 0>[,<motor 1>...] (`-` for none, `<step>/<dir>` for a DIR mirror); an entry is empty"
+                .into(),
+        );
     }
-    let mirrors = names.len().saturating_sub(1);
+    let mirrors = tokens.len().saturating_sub(1);
     if mirrors > r.motors.len() {
         return Err(format!(
-            "{mirrors} motor mirrors for {} motors",
+            "{mirrors} motor entries for {} motors",
             r.motors.len()
         ));
+    }
+    // (motor index or None for the marker, is DIR, pin name)
+    let mut named: Vec<(Option<usize>, bool, &str)> = Vec::new();
+    if let Some(t) = tokens.first().filter(|t| **t != "-") {
+        named.push((None, false, t));
+    }
+    for (mi, t) in tokens.iter().skip(1).enumerate() {
+        let (step, dir) = match t.split_once('/') {
+            Some((s, d)) => (s.trim(), Some(d.trim())),
+            None => (*t, None),
+        };
+        if step != "-" {
+            named.push((Some(mi), false, step));
+        }
+        match dir {
+            Some("-") | None => {}
+            Some(d) => named.push((Some(mi), true, d)),
+        }
+        if step == "-" && matches!(dir, Some("-")) {
+            return Err(format!("entry `{t}` of motor {mi}: write `-`"));
+        }
+    }
+    if named.is_empty() {
+        return Err("no mirror pin and no marker".into());
     }
     let used = used_pins(r, taken);
     let mut seen: Vec<&str> = Vec::new();
     let mut pp = Vec::new();
-    for n in &names {
+    for (_, _, n) in &named {
         let pin = Pin::parse(n).ok_or_else(|| format!("`{n}` is not an MCU pin"))?;
         if device.reserved_pins.contains(&pin) || used.iter().any(|u| u == pin.as_str()) {
             return Err(format!("`{n}` is used by the board or this build"));
@@ -3044,41 +3075,81 @@ pub fn step_mirror(
         seen.push(n);
         pp.push(port_pin(pin.as_str()).ok_or_else(|| format!("`{n}` is not a GPIO pin"))?);
     }
+    let ports = step_ports(r);
+    let mut marker = None;
+    let mut bits = vec![0u8; r.motors.len()];
+    let mut dir_bits = vec![0u8; r.motors.len()];
+    let mut pairs: Vec<Vec<String>> = vec![Vec::new(); ports.len()];
+    let mut outputs = Vec::new();
+    for ((motor, is_dir, name), (port, n)) in named.iter().zip(&pp) {
+        let Some(mi) = *motor else {
+            marker = Some((*port, *n));
+            continue;
+        };
+        let m = r.motors.get(mi).ok_or("motor index")?;
+        let (what, sig) = if *is_dir {
+            ("DIR", &m.dir)
+        } else {
+            ("STEP", &m.step)
+        };
+        let (sp, spin) = port_pin(&sig.pin).ok_or("STEP or DIR not a GPIO pin")?;
+        if m.unused {
+            return Err(format!(
+                "{what} mirror `{name}` of motor {mi} ({}): the motor is unused in this image",
+                m.name
+            ));
+        }
+        if sp != *port {
+            return Err(format!(
+                "{what} mirror `{name}` of motor {mi} ({}): must be on that motor's {what} port \
+                 (P{}, the port of {} {})",
+                m.name,
+                char::from(b'A'.saturating_add(sp)),
+                what,
+                sig.pin
+            ));
+        }
+        let slot = if *is_dir { &mut dir_bits } else { &mut bits };
+        if let Some(b) = slot.get_mut(mi) {
+            *b = n.saturating_add(1);
+        }
+        if !*is_dir {
+            let pi = ports
+                .iter()
+                .position(|p| *p == sp)
+                .ok_or("STEP port not in the STEP port list")?;
+            if let Some(v) = pairs.get_mut(pi) {
+                v.push(format!("({spin}, {n})"));
+            }
+        }
+        outputs.push(format!("({port}, {n}, {spin})"));
+    }
     for i in r.inputs.iter_mut() {
-        if names.contains(&i.pin.as_str()) {
+        if seen.contains(&i.pin.as_str()) {
             i.available = false;
         }
     }
-    let mut bits = vec![0u8; r.motors.len()];
-    let mut pairs = Vec::new();
-    for (mi, ((m, (port, n)), name)) in r
-        .motors
+    let marker = match marker {
+        Some((p, n)) => format!("Some(({p}, {n}))"),
+        None => "None".into(),
+    };
+    let pairs = pairs
         .iter()
-        .zip(pp.iter().skip(1))
-        .zip(names.iter().skip(1))
-        .enumerate()
-    {
-        let (sp, spin) = port_pin(&m.step.pin).ok_or("STEP not a GPIO pin")?;
-        if m.unused || sp != *port {
-            return Err(format!(
-                "mirror `{name}` of motor {mi} ({}): must be on that motor's STEP port ({}), motor in use",
-                m.name, m.step.pin
-            ));
-        }
-        if let Some(b) = bits.get_mut(mi) {
-            *b = n.saturating_add(1);
-        }
-        pairs.push(format!("({spin}, {n})"));
-    }
-    let (mp, mn) = pp.first().copied().ok_or("no marker pin")?;
+        .map(|v| format!("&[{}]", v.join(", ")))
+        .collect::<Vec<_>>()
+        .join(", ");
     Ok(format!(
-        "/// Bench analyser marker pin (port, pin): toggled per output frame (timed) or motion tick (burst).\npub const MIRROR_MARKER: (u8, u8) = ({mp}, {mn});\n\
-         /// Bench analyser STEP mirror per motor: pin number + 1 on the motor's STEP port (0: none; timed output).\n#[allow(dead_code)]\npub const MIRROR_BITS: [u8; {}] = {:?};\n\
-         /// Bench analyser STEP mirrors as (STEP pin, mirror pin) on the STEP port.\npub const MIRROR_PAIRS: [(u8, u8); {}] = [{}];\n",
+        "/// Analyser marker pin (port, pin): toggled per output frame (timed) or motion tick (burst).\npub const MIRROR_MARKER: Option<(u8, u8)> = {marker};\n\
+         /// Analyser STEP mirror per motor: pin number + 1 on the motor's STEP port (0: none; timed output).\n#[allow(dead_code)]\npub const MIRROR_BITS: [u8; {}] = {:?};\n\
+         /// Analyser DIR mirror per motor: pin number + 1 on the motor's DIR port (0: none).\n#[allow(dead_code)]\npub const DIR_MIRROR_BITS: [u8; {}] = {:?};\n\
+         /// Analyser STEP mirrors per STEP port (`STEP_PORTS` order) as (STEP pin, mirror pin) on that port.\n#[allow(dead_code)]\npub const MIRROR_PAIRS: [&[(u8, u8)]; STEP_PORTS.len()] = [{pairs}];\n\
+         /// Every analyser STEP and DIR mirror as (port, mirror pin, followed pin on that port).\npub const MIRROR_OUTPUTS: [(u8, u8, u8); {}] = [{}];\n",
         bits.len(),
         bits,
-        pairs.len(),
-        pairs.join(", ")
+        dir_bits.len(),
+        dir_bits,
+        outputs.len(),
+        outputs.join(", ")
     ))
 }
 
@@ -4445,10 +4516,21 @@ mod tests {
         // Z: DIR PC5 (port index 1).
         assert!(t.contains("(0x00000001, 1, 0x00000020, 0x00200000)"), "{t}");
         let m = step_mirror(&d, &mut r, "PB5,PB8,PB9", &[]).unwrap();
-        assert!(m.contains("MIRROR_MARKER: (u8, u8) = (1, 5);"), "{m}");
+        assert!(
+            m.contains("MIRROR_MARKER: Option<(u8, u8)> = Some((1, 5));"),
+            "{m}"
+        );
         assert!(m.contains("MIRROR_BITS: [u8; 4] = [9, 10, 0, 0];"), "{m}");
         assert!(
-            m.contains("MIRROR_PAIRS: [(u8, u8); 2] = [(13, 8), (10, 9)];"),
+            m.contains("DIR_MIRROR_BITS: [u8; 4] = [0, 0, 0, 0];"),
+            "{m}"
+        );
+        assert!(
+            m.contains("MIRROR_PAIRS: [&[(u8, u8)]; STEP_PORTS.len()] = [&[(13, 8), (10, 9)]];"),
+            "{m}"
+        );
+        assert!(
+            m.contains("MIRROR_OUTPUTS: [(u8, u8, u8); 2] = [(1, 8, 13), (1, 9, 10)];"),
             "{m}"
         );
         // Their input slots (EXP1 header pins) are no longer available.
@@ -4462,8 +4544,59 @@ mod tests {
         assert!(step_mirror(&d, &mut r, "PB5,PA1", &[]).is_err());
         assert!(step_mirror(&d, &mut r, "PB5,PB13", &[]).is_err());
         assert!(step_mirror(&d, &mut r, "PB5,PB8,PB8", &[]).is_err());
-        assert!(step_mirror(&d, &mut r, "PB5", &[]).is_err());
         assert!(step_mirror(&d, &mut r, "PB5,PB8", &["PB8"]).is_err());
+        // Nothing named, an empty entry, `-/-`, more entries than motors.
+        assert!(step_mirror(&d, &mut r, "-", &[]).is_err());
+        assert!(step_mirror(&d, &mut r, "PB5,,PB8", &[]).is_err());
+        assert!(step_mirror(&d, &mut r, "PB5,-/-", &[]).is_err());
+        assert!(step_mirror(&d, &mut r, "-,-,-,-,-,PB8", &[]).is_err());
+        // A marker alone is a mirror build.
+        let m = step_mirror(&d, &mut r, "PB5", &[]).unwrap();
+        assert!(m.contains("MIRROR_OUTPUTS: [(u8, u8, u8); 0] = [];"), "{m}");
+    }
+
+    /// K-631: the Sovol Zero main board has its STEP pins on three ports
+    /// (X PE1, Y PD3, Z PA5) and DIR pins on two (X PD7, Y PD2, Z PA4):
+    /// each mirror is on its own pin's port, the pairs per STEP port.
+    #[test]
+    fn mirrors_on_several_step_ports_on_the_sovol_zero() {
+        let b = board_file("sovol-zero-main");
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        // STEP ports A (Z), D (Y), E (X).
+        assert_eq!(step_ports(&r), vec![0, 3, 4]);
+        let m = step_mirror(&d, &mut r, "PC9,-/PD9,PD8/PD10,PA8/PA9", &[]).unwrap();
+        assert!(
+            m.contains("MIRROR_MARKER: Option<(u8, u8)> = Some((2, 9));"),
+            "{m}"
+        );
+        assert!(m.contains("MIRROR_BITS: [u8; 3] = [0, 9, 9];"), "{m}");
+        assert!(
+            m.contains("DIR_MIRROR_BITS: [u8; 3] = [10, 11, 10];"),
+            "{m}"
+        );
+        // Port A: Z STEP PA5 -> PA8; port D: Y STEP PD3 -> PD8; port E: none.
+        assert!(
+            m.contains(
+                "MIRROR_PAIRS: [&[(u8, u8)]; STEP_PORTS.len()] = [&[(5, 8)], &[(3, 8)], &[]];"
+            ),
+            "{m}"
+        );
+        assert!(
+            m.contains(
+                "MIRROR_OUTPUTS: [(u8, u8, u8); 5] = [(3, 9, 7), (3, 8, 3), (3, 10, 2), (0, 8, 5), (0, 9, 4)];"
+            ),
+            "{m}"
+        );
+        // X STEP (PE1) has no free port-E pin: PD8 is on the wrong port.
+        let e = step_mirror(&d, &mut r, "-,PD8", &[]).unwrap_err();
+        assert!(e.contains("must be on that motor's STEP port (PE"), "{e}");
+        // A DIR mirror on another port than its DIR pin.
+        let e = step_mirror(&d, &mut r, "-,-,-,-/PD8", &[]).unwrap_err();
+        assert!(e.contains("DIR port (PA"), "{e}");
+        // No marker, one STEP mirror.
+        let m = step_mirror(&d, &mut r, "-,-,PD8", &[]).unwrap();
+        assert!(m.contains("MIRROR_MARKER: Option<(u8, u8)> = None;"), "{m}");
     }
 
     /// Review of ksk-ve3r, finding 2: the JTAG-only pins (PA15, PB3, PB4)

@@ -136,7 +136,8 @@ and flash the config's image once with `cargo build-fw`. Cargo features
 the hash too, and so are the bench options that change the image
 (`test-pwm-outputs`, `test-neopixel`, `burst-limit`, `step-mirror`,
 `boot-marker`; since the review of ksk-uxyw), so a config always refuses a test
-or bench image.
+or bench image. (A config's own `stepper-mirror` derives `step-mirror`: the host
+then expects that term, and refuses the image without it.)
 
 **Escape hatch for tests that deliberately run a config against another image**
 (a test or bench image, or an image built for other options, as test 91 does to

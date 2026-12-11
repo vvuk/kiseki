@@ -150,7 +150,7 @@ what `cargo build-fw` writes, or from the environment variables below.
 | `spi-bus` | the SPI bus: any board `spi-bus` name, or `<sck>,<miso>,<mosi>` for the driver bus's wires bit-banged; unset: no bus. From the config's `spi-bus` declaration |
 | `accelerometer` | the board accelerometer to read (EBB36 `ADXL345`, Sovol Zero toolhead `LIS2DW`; STM32G0 and STM32F103 only): builds the task for its chip (the resource's `kind=`: ADXL345 or LIS2DW12); its bus must be in `spi-bus`. From the config's `accelerometer` node |
 | `step-output` | `burst` (default) or `timed` (G0, experimental; [chapter 6](06-step-output-and-drivers.md)) |
-| `step-mirror` | analyser mirror pins for a timed bench image |
+| `step-mirror` | analyser mirror pins (marker, STEP and DIR mirrors, per motor on its own STEP or DIR port): from the config's `stepper-mirror` node in any image, or `--set` for a bench image; a bench term of the build hash either way, which the host expects when the config derives it ([config.md](../config.md) "Analyser mirror pins") |
 | `hardware-pwm` | `on` (default: hardware PWM where the pin has a timer channel) or `off` (software PWM on every output) |
 | `neopixel` | the board's addressable-LED chain on or off |
 | `log` | defmt logging `on` or `off`; the default is off with 128 KiB of flash or less and on above. `DEFMT_LOG` must match, which the build checks |

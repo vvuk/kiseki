@@ -185,12 +185,27 @@
     neopixel "board"
     log "on"
 
+[skr-mirror] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c09444a551b70
+    board "btt-skr-mini-e3-v3.0"
+    link "usb"
+    neopixel "board"
+    log "on"
+    step-mirror "PD6,PB8/PB9,PB5"
+
 [skr-timed] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c09440291d93c
     board "btt-skr-mini-e3-v3.0"
     link "usb"
     step-output "timed"
     neopixel "board"
     log "on"
+
+[skr-timed-mirror] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c09446063a640
+    board "btt-skr-mini-e3-v3.0"
+    link "usb"
+    step-output "timed"
+    neopixel "board"
+    log "on"
+    step-mirror "PD6,PB8/PB9,-/PB5"
 
 [trident-tool] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x00780885c5b08bd5
     board "btt-ebb36-v1.2"
@@ -220,6 +235,14 @@
     spi-bus "DRV-SPI"
     neopixel "off"
     log "on"
+
+[zero-main-mirror] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb hash=0x02ec11d83c0f50a0
+    board "sovol-zero-main"
+    link "usb"
+    spi-bus "DRV-SPI"
+    neopixel "off"
+    log "on"
+    step-mirror "PC9,-/PD10,PD8/PD9,PA8/PA9"
 
 [zero-toolhead] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x018004856f863618
     board "sovol-zero-toolhead"

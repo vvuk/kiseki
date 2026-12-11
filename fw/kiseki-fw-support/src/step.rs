@@ -691,6 +691,18 @@ pub trait StepIo {
     fn settle(&mut self, index: usize);
     /// Drive motor `motor`'s DIR pin to the logical direction.
     fn set_dir(&mut self, motor: usize, forward: bool);
+    /// The board adds bits to the STEP edge words ([`StepIo::port_word`]);
+    /// `false` (the default) leaves the emit code as without the hook.
+    const PORT_WORD: bool = false;
+    /// STEP port `index`'s edge word with bits the board adds to every
+    /// edge of that port (analyser STEP mirrors following their STEP
+    /// pins). Applied once per run of slots, before the pulse loop, so
+    /// the loop stores fixed words; the default adds nothing.
+    #[inline(always)]
+    fn port_word(&self, index: usize, word: u32) -> u32 {
+        let _ = index;
+        word
+    }
 }
 
 fn wait_from<IO: StepIo>(io: &IO, from: u32, ticks: u32) {
@@ -794,6 +806,20 @@ fn pulse_run<const P: usize, IO: StepIo>(
     n: u32,
     t: StepTiming,
 ) {
+    // The board's extra bits, once per run (a port without a pulse stays
+    // zero: its extra bits follow STEP bits).
+    let folded: (PortWords<P>, PortWords<P>);
+    let (on, off) = if IO::PORT_WORD {
+        let mut f = (*on, *off);
+        for (i, (a, b)) in f.0.0.iter_mut().zip(f.1.0.iter_mut()).enumerate() {
+            *a = io.port_word(i, *a);
+            *b = io.port_word(i, *b);
+        }
+        folded = f;
+        (&folded.0, &folded.1)
+    } else {
+        (on, off)
+    };
     if P == 1 {
         let w_on = on.0.first().copied().unwrap_or(0);
         let w_off = off.0.first().copied().unwrap_or(0);
@@ -831,6 +857,38 @@ fn pulse_run<const P: usize, IO: StepIo>(
         io.settle(last);
         let s = io.now();
         wait_from(io, s, t.low_ticks);
+    }
+}
+
+/// Analyser STEP mirrors, burst output: STEP port word `w` (BSRR layout)
+/// with each `(STEP pin, mirror pin)` pair's mirror set or reset as its
+/// STEP pin is in `w` (`board::MIRROR_PAIRS` of that port).
+#[inline(always)]
+pub fn with_step_mirrors(w: u32, pairs: &[(u8, u8)]) -> u32 {
+    let mut out = w;
+    for &(sp, mp) in pairs {
+        let (sp, mp) = (u32::from(sp & 15), u32::from(mp & 15));
+        if w & (1 << sp) != 0 {
+            out |= 1 << mp;
+        }
+        if w & (1 << sp.wrapping_add(16)) != 0 {
+            out |= 1 << mp.wrapping_add(16);
+        }
+    }
+    out
+}
+
+/// Analyser mirror, timed output: a STEP or DIR BSRR word (one pin set or
+/// reset) with mirror pin `m - 1` of the same port set or reset alike
+/// (`m` 0: no mirror; `board::MIRROR_BITS`, `board::DIR_MIRROR_BITS`).
+/// A zero word stays zero.
+pub const fn with_mirror_bit(w: u32, m: u8) -> u32 {
+    if m == 0 || m > 16 || w == 0 {
+        w
+    } else if w & 0xFFFF != 0 {
+        w | (1 << m.wrapping_sub(1))
+    } else {
+        w | (1 << m.wrapping_add(15))
     }
 }
 
@@ -1459,6 +1517,8 @@ mod tests {
         /// (time, motor, forward)
         dirs: Vec<(u64, usize, bool)>,
         writes: Vec<(usize, u32)>,
+        /// Analyser mirrors as (port index, STEP pin, mirror pin).
+        mirrors: Vec<(usize, u8, u8)>,
     }
 
     impl<const P: usize> Sim<P> {
@@ -1472,6 +1532,7 @@ mod tests {
                 edges: Vec::new(),
                 dirs: Vec::new(),
                 writes: Vec::new(),
+                mirrors: Vec::new(),
             }
         }
     }
@@ -1503,6 +1564,16 @@ mod tests {
             self.ns += self.write_ns;
             self.dirs.push((self.ns, motor, forward));
         }
+        const PORT_WORD: bool = true;
+        fn port_word(&self, index: usize, word: u32) -> u32 {
+            let pairs: Vec<(u8, u8)> = self
+                .mirrors
+                .iter()
+                .filter(|m| m.0 == index)
+                .map(|m| (m.1, m.2))
+                .collect();
+            with_step_mirrors(word, &pairs)
+        }
     }
 
     /// Wraps a Sim so that every counter read advances its clock (a
@@ -1526,6 +1597,10 @@ mod tests {
         }
         fn set_dir(&mut self, motor: usize, forward: bool) {
             self.sim.borrow_mut().set_dir(motor, forward);
+        }
+        const PORT_WORD: bool = true;
+        fn port_word(&self, index: usize, word: u32) -> u32 {
+            self.sim.borrow().port_word(index, word)
         }
     }
 
@@ -1590,6 +1665,99 @@ mod tests {
                 first_edge - last_dir
             );
         }
+    }
+
+    /// Review of K-631, finding 2: analyser STEP mirrors come in through
+    /// `StepIo::port_word`, folded into the run's words before the pulse
+    /// loop. Each mirror has the same edges as its STEP pin, in the same
+    /// store, and the stores are exactly those of the build without
+    /// mirrors (one per port per edge), on one port and on several.
+    #[test]
+    fn mirrors_ride_the_step_stores() {
+        fn run<const P: usize>(
+            pins: &[StepPin; 8],
+            pending: [i32; 8],
+            mirrors: Vec<(usize, u8, u8)>,
+        ) -> Sim<P> {
+            let mut pending = pending;
+            let mut fwd = [None; 8];
+            let mut sim = Sim::new();
+            sim.mirrors = mirrors;
+            let mut io = Timed::<P> {
+                sim: core::cell::RefCell::new(sim),
+            };
+            emit::<8, P, _>(
+                &mut io,
+                pins,
+                &mut pending,
+                &mut fwd,
+                StepTiming::for_tick(8_000_000),
+            );
+            io.sim.into_inner()
+        }
+        fn same_edges<const P: usize>(s: &Sim<P>, port: usize, sp: u8, mp: u8) {
+            let of = |pin: u8| -> Vec<(u64, bool)> {
+                s.edges
+                    .iter()
+                    .filter(|e| e.1 == port && e.2 == pin)
+                    .map(|e| (e.0, e.3))
+                    .collect()
+            };
+            assert!(!of(sp).is_empty());
+            assert_eq!(of(sp), of(mp), "mirror P{port}.{mp} follows P{port}.{sp}");
+        }
+        // Several ports: motor 0 (port 2 pin 13, 25 steps) mirrored on
+        // pin 1, motor 7 (port 1 pin 6, 3 steps) on pin 7.
+        let pins = octopus_pins();
+        let pending = [25, 1, 1, -1, 1, 0, 1, -3];
+        let plain = run::<4>(&pins, pending, Vec::new());
+        let m = run::<4>(&pins, pending, vec![(2, 13, 1), (1, 6, 7)]);
+        same_edges(&m, 2, 13, 1);
+        same_edges(&m, 1, 6, 7);
+        let ports = |s: &Sim<4>| s.writes.iter().map(|w| w.0).collect::<Vec<_>>();
+        assert_eq!(ports(&m), ports(&plain), "the same stores");
+        // One port: motor 0 (pin 13, 25 steps) on pin 8, motor 1 (pin 10,
+        // 2 steps) on pin 9; the mirror of a motor that is done drops
+        // out with its STEP bit.
+        let one = core::array::from_fn(|i| StepPin {
+            port: 0,
+            pin: [13, 10, 4, 5, 6, 7, 11, 12][i],
+            active_low: false,
+        });
+        let pending = [25, 2, 0, 0, 0, 0, 0, 0];
+        let plain = run::<1>(&one, pending, Vec::new());
+        let m = run::<1>(&one, pending, vec![(0, 13, 8), (0, 10, 9)]);
+        same_edges(&m, 0, 13, 8);
+        same_edges(&m, 0, 10, 9);
+        assert_eq!(m.writes.len(), plain.writes.len(), "the same stores");
+        assert_eq!(m.edges.iter().filter(|e| e.2 == 9).count(), 4);
+    }
+
+    /// Review of K-631, finding 3: the mirror words. STEP: each pair
+    /// follows its STEP bit in both halves, others untouched. Timed (here
+    /// DIR):
+    /// the SKR's X DIR PB12 with its mirror on PB9 (`DIR_MIRROR_BITS` 10).
+    #[test]
+    fn mirror_words() {
+        let pairs = [(13, 8), (10, 9)];
+        assert_eq!(with_step_mirrors(1 << 13, &pairs), (1 << 13) | (1 << 8));
+        assert_eq!(
+            with_step_mirrors((1 << 13) << 16 | (1 << 10) << 16, &pairs),
+            ((1 << 13) | (1 << 8) | (1 << 10) | (1 << 9)) << 16
+        );
+        assert_eq!(with_step_mirrors(1 << 3, &pairs), 1 << 3);
+        assert_eq!(with_step_mirrors(0, &pairs), 0);
+        assert_eq!(with_step_mirrors(1 << 13, &[]), 1 << 13);
+        // Set and reset words of X DIR (PB12), mirror PB9.
+        assert_eq!(with_mirror_bit(0x0000_1000, 10), 0x0000_1200);
+        assert_eq!(with_mirror_bit(0x1000_0000, 10), 0x1200_0000);
+        // No mirror, no DIR word, an out-of-range mirror: unchanged.
+        assert_eq!(with_mirror_bit(0x0000_1000, 0), 0x0000_1000);
+        assert_eq!(with_mirror_bit(0, 10), 0);
+        assert_eq!(with_mirror_bit(0x0000_1000, 17), 0x0000_1000);
+        // Y DIR PB2 with its mirror on PB5 (`DIR_MIRROR_BITS` 6).
+        assert_eq!(with_mirror_bit(1 << 2, 6), (1 << 2) | (1 << 5));
+        assert_eq!(with_mirror_bit(1 << 18, 6), (1 << 18) | (1 << 21));
     }
 
     #[test]

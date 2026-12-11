@@ -232,20 +232,20 @@ const BITS: [MotorBits; M] = {
     b
 };
 
-/// Motor `i`'s BSRR words from the board tables (and the bench mirror
-/// bit, set and reset in the same write as STEP).
+/// Motor `i`'s BSRR words from the board tables (and the analyser mirror
+/// bits, set and reset in the same write as STEP and DIR).
 const fn bits(i: usize) -> MotorBits {
     let (step, dir_port, dir_fwd, dir_rev) = board::TIMED_BITS[i];
     #[cfg(step_mirror)]
-    let step = {
-        let m = board::MIRROR_BITS[i];
-        if m == 0 || step == 0 {
-            step
-        } else if step & 0xFFFF != 0 {
-            step | (1 << (m - 1))
-        } else {
-            step | (1 << (m - 1 + 16))
-        }
+    let step = kiseki_fw_support::step::with_mirror_bit(step, board::MIRROR_BITS[i]);
+    // The DIR mirror (same port as DIR) follows DIR in the same write.
+    #[cfg(step_mirror)]
+    let (dir_fwd, dir_rev) = {
+        let m = board::DIR_MIRROR_BITS[i];
+        (
+            kiseki_fw_support::step::with_mirror_bit(dir_fwd, m),
+            kiseki_fw_support::step::with_mirror_bit(dir_rev, m),
+        )
     };
     MotorBits {
         step,

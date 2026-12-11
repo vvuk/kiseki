@@ -399,7 +399,9 @@ option except the bench and test ones, `board`, `link`, `device-id` and
 `device-id-suffix`: `OptionKey::in_build_hash`) and the cargo features
 beyond the chip's, first four bytes big-endian; the bench terms
 (`test-pwm-outputs`, `test-neopixel`, `burst-limit`, `step-mirror`,
-`boot-marker`) fold into the lower half on top. Options never change the
+`boot-marker`) fold into the lower half on top (`step-mirror` is also
+derived from a config's `stepper-mirror`; the host's expected hash then
+carries its term). Options never change the
 upper half. The firmware build script computes it from its
 resolved options (an options file or the `KISEKI_*` variables, same text
 either way); the host computes the same value from the printer config with

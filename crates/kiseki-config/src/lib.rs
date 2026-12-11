@@ -40,6 +40,7 @@ pub use parse::DEVICE_CHILD_NAMES;
 pub mod probing;
 pub mod search;
 mod stall;
+pub mod stepper_mirror;
 pub mod thermal;
 pub mod ztilt;
 use stall::resolve_stall;
@@ -1138,6 +1139,9 @@ pub struct PrinterConfig {
     /// The resonance measurement's settings (`resonance-test`; defaults
     /// without the node).
     pub resonance_test: accelerometer::ResonanceTestConfig,
+    /// Analyser mirror pins (`stepper-mirror`; `None` without the node or
+    /// with an empty one).
+    pub stepper_mirror: Option<stepper_mirror::StepperMirrorConfig>,
     /// Extended G-code macros (`gcode-macro` nodes), compiled.
     pub macros: macros::Macros,
     /// Problems that do not stop the config from working.
@@ -1770,6 +1774,9 @@ pub struct FirmwareView {
     pub motors_used: Vec<(usize, u8)>,
     /// Made by `cargo build-fw --board`: no stepper, every motor kept.
     pub board_mode: bool,
+    /// Analyser mirror pins (`stepper-mirror`): build option `step-mirror`
+    /// of their device.
+    pub stepper_mirror: Option<stepper_mirror::StepperMirrorConfig>,
 }
 
 /// `board_mode`: the config was made by `cargo build-fw --board`; a link
@@ -1808,10 +1815,12 @@ fn build_firmware(
     let mut raw_accels = Vec::new();
     let mut raw_spi = Vec::new();
     let mut raw_steppers = Vec::new();
+    let mut raw_mirror = None;
     for it in items {
         match it.top {
             Top::Device(d) => raw_devices.push((*d, it.origin)),
             Top::Stepper(s) => raw_steppers.push(s),
+            Top::StepperMirror(m) => raw_mirror = Some(m),
             Top::SpiBus(b) => raw_spi.push(b),
             Top::Neopixel(n) => raw_neopixels.push(n),
             Top::EddyProbe(p) => raw_probes.push(p),
@@ -1892,6 +1901,7 @@ fn build_firmware(
     // in the full load. The rest of a stepper is the full load's check.
     let mut socket_modules: Vec<FirmwareModule> = Vec::new();
     let mut motors_used: Vec<(usize, u8, String, Origin)> = Vec::new();
+    let stepper_names: Vec<String> = raw_steppers.iter().map(|s| s.name.clone()).collect();
     for s in raw_steppers {
         let Some(mref) = &s.motor else { continue };
         let Some(di) = find(&mut e, mref) else {
@@ -1960,6 +1970,37 @@ fn build_firmware(
             .map(|u| (u.0, u.1, u.2.as_str()))
             .collect::<Vec<_>>(),
     );
+    // Board mode has no printer steppers: a mirror's `stepper` names a
+    // board motor of the one device.
+    let mirror_steppers: Vec<(String, usize, u8)> = if board_mode {
+        devices
+            .iter()
+            .enumerate()
+            .flat_map(|(di, d)| {
+                d.board
+                    .steppers()
+                    .enumerate()
+                    .map(move |(i, (r, _))| (r.name.clone(), di, i as u8))
+            })
+            .collect()
+    } else {
+        motors_used
+            .iter()
+            .map(|u| (u.2.clone(), u.0, u.1))
+            .collect()
+    };
+    let stepper_mirror = stepper_mirror::resolve(
+        &devices,
+        &mut find,
+        &mut no_claim,
+        &mirror_steppers
+            .iter()
+            .map(|u| (u.0.as_str(), u.1, u.2))
+            .collect::<Vec<_>>(),
+        &stepper_names,
+        raw_mirror,
+        &mut e,
+    );
     // Board mode names the socket modules in the firmware node (user
     // decision 2026-12-08), each checked as a config's module is (the
     // loader refuses the key outside board mode).
@@ -1991,6 +2032,7 @@ fn build_firmware(
             socket_modules,
             motors_used: motors_used.into_iter().map(|u| (u.0, u.1)).collect(),
             board_mode,
+            stepper_mirror,
         })
     } else {
         Err(Error(e.0))
@@ -2835,6 +2877,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let mut raw_resonance_test = None;
     let mut raw_mesh = None;
     let mut raw_macros = Vec::new();
+    let mut raw_mirror = None;
     for it in items {
         match it.top {
             Top::Machine(m) => {
@@ -2866,6 +2909,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             Top::BedMesh(m) => raw_mesh = Some(m),
             Top::Macro(m) => raw_macros.push(m),
             Top::SpiBus(b) => raw_spi_buses.push(b),
+            Top::StepperMirror(m) => raw_mirror = Some(m),
             Top::Skipped => {}
         }
     }
@@ -3839,6 +3883,18 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         raw_neopixels,
         &mut e,
     );
+    let stepper_mirror = stepper_mirror::resolve(
+        &devices,
+        &mut find,
+        &mut claim,
+        &steppers
+            .iter()
+            .map(|s| (s.name.as_str(), s.motor.device, s.motor.index))
+            .collect::<Vec<_>>(),
+        &stepper_names,
+        raw_mirror,
+        &mut e,
+    );
     let i2c_buses = i2c_bus::resolve(&devices, &mut find, raw_i2c_buses, &mut e);
     let (accelerometers, resonance_test) = accelerometer::resolve(
         &devices,
@@ -4131,6 +4187,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         spi_buses,
         i2c_buses,
         resonance_test,
+        stepper_mirror,
         macros: macros::Macros::default(),
         warnings,
         #[cfg(any(test, feature = "test-kinematics"))]

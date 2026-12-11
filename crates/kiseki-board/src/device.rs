@@ -71,7 +71,7 @@ impl Board {
             }
         }
         let mut reserved = BTreeSet::new();
-        for (pin, owner) in self.pin_users() {
+        for (pin, owner, _) in self.pin_users() {
             match owner {
                 PinOwner::Link(n) if n != link.name => {}
                 _ => {
@@ -103,12 +103,13 @@ impl Board {
         top.chain(term).chain(th)
     }
 
-    /// On-board pin uses (headers excluded), with whether they belong to a link.
-    pub(crate) fn pin_users(&self) -> Vec<(Pin, PinOwner<'_>)> {
+    /// On-board pin uses (headers excluded), with whether they belong to a
+    /// link and what uses them (for messages).
+    pub(crate) fn pin_users(&self) -> Vec<(Pin, PinOwner<'_>, String)> {
         let mut v = Vec::new();
         if let Some(s) = &self.mcu.swd {
-            v.push((s.swdio.clone(), PinOwner::Other));
-            v.push((s.swclk.clone(), PinOwner::Other));
+            v.push((s.swdio.clone(), PinOwner::Other, "SWDIO".to_string()));
+            v.push((s.swclk.clone(), PinOwner::Other, "SWCLK".to_string()));
         }
         for l in &self.links {
             let pins: Vec<&Pin> = match &l.kind {
@@ -117,7 +118,11 @@ impl Board {
                 LinkKind::Uart(u) => u.tx.iter().chain(u.rx.iter()).collect(),
             };
             for p in pins {
-                v.push((p.clone(), PinOwner::Link(&l.name)));
+                v.push((
+                    p.clone(),
+                    PinOwner::Link(&l.name),
+                    format!("link `{}`", l.name),
+                ));
             }
         }
         for b in &self.buses {
@@ -128,19 +133,24 @@ impl Board {
                 } => vec![sck, miso, mosi],
                 BusKind::I2c { scl, sda, .. } => vec![scl, sda],
             };
-            v.extend(pins.into_iter().map(|p| (p.clone(), PinOwner::Other)));
+            let who = format!("{} `{}`", b.kind.node_type(), b.name);
+            v.extend(
+                pins.into_iter()
+                    .map(|p| (p.clone(), PinOwner::Other, who.clone())),
+            );
         }
         for r in &self.resources {
+            let who = format!("{} `{}`", r.kind.node_type(), r.name);
             match &r.kind {
                 ResourceKind::Stepper(s) => {
                     for p in [&s.step.pin, &s.dir.pin, &s.enable.pin] {
-                        v.push((p.clone(), PinOwner::Other));
+                        v.push((p.clone(), PinOwner::Other, who.clone()));
                     }
                     if let Some(d) = s.driver.as_ref().and_then(|d| d.diag.as_ref()) {
-                        v.push((d.pin.clone(), PinOwner::Other));
+                        v.push((d.pin.clone(), PinOwner::Other, who.clone()));
                     }
                     if let Some(p) = s.driver.as_ref().and_then(|d| d.comm_pin.as_ref()) {
-                        v.push((p.clone(), PinOwner::Other));
+                        v.push((p.clone(), PinOwner::Other, who.clone()));
                     }
                     if let Some(p) = s
                         .driver
@@ -148,7 +158,7 @@ impl Board {
                         .and_then(|d| d.spi.as_ref())
                         .and_then(|s| s.cs.as_ref())
                     {
-                        v.push((p.clone(), PinOwner::Other));
+                        v.push((p.clone(), PinOwner::Other, who.clone()));
                     }
                 }
                 ResourceKind::Eeprom(d)
@@ -156,18 +166,35 @@ impl Board {
                 | ResourceKind::Accelerometer(d)
                 | ResourceKind::Rtd(d) => {
                     if let DeviceBus::Spi { cs, .. } = &d.bus {
-                        v.push((cs.clone(), PinOwner::Other));
+                        v.push((cs.clone(), PinOwner::Other, who));
                     }
                 }
                 ResourceKind::Header(_) => {}
                 k => {
                     if let Some(p) = k.pin() {
-                        v.push((p.clone(), PinOwner::Other));
+                        v.push((p.clone(), PinOwner::Other, who));
                     }
                 }
             }
         }
         v
+    }
+}
+
+impl Device<'_> {
+    /// What uses `pin` on the board with this device's link chosen
+    /// (`"input `TWINE_DET`"`, `"link `usb`"`, `"SWDIO"`), or `None` if it
+    /// is not in [`Device::reserved_pins`].
+    pub fn pin_user(&self, pin: &Pin) -> Option<String> {
+        if !self.reserved_pins.contains(pin) {
+            return None;
+        }
+        let users = self.board.pin_users();
+        let who = users
+            .into_iter()
+            .find(|(p, o, _)| p == pin && !matches!(o, PinOwner::Link(n) if *n != self.link.name))
+            .map(|u| u.2);
+        Some(who.unwrap_or_else(|| "the board".into()))
     }
 }
 

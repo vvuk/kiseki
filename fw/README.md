@@ -1818,10 +1818,29 @@ steps (the pushes only: evaluation and the handler's preemptions taken
 out): minimum, median (1 us bins), maximum. The tick's own costs (`tick`,
 `fast path`) include the step events that preempted it.
 
-**Mirror pins for a logic analyser** (bench images only, burst or timed):
-`--set step-mirror=<marker>,<motor 0 mirror>,<motor 1 mirror>...`
-(MCU pin names; each must be free, motor mirrors on that motor's STEP
-port; their input slots become unavailable). On the SKR Mini E3 V3.0 use
+**Mirror pins for a logic analyser** (any image, burst or timed): the
+build option `step-mirror`, from a printer config's `stepper-mirror` node
+([docs/config.md](../docs/config.md) "Analyser mirror pins") or, for a
+bench image, `--set step-mirror=<marker>,<motor 0>,<motor 1>...` (not
+both: `--set` on top of a config's mirrors is refused). MCU pin names;
+`-` for no marker or no mirror on a motor; a motor's entry is `<step>`,
+`<step>/<dir>` or `-/<dir>`. Each pin must be free; a STEP mirror is on
+that motor's STEP port and switches in the same BSRR write as STEP, a
+DIR mirror is on its DIR port and switches in the DIR write (burst: the
+`set_dir` write; timed: the precomputed DIR words). Their input slots
+become unavailable. STEP pins may be on several ports (each mirror is
+folded into its own port's word). In burst output the mirror bits are
+folded into the edge words once per run of step slots, before the pulse
+loop (`StepIo::port_word`), so the loop stores the same number of words
+as without mirrors; an image without mirrors builds to the same code
+(checked by comparing the SKR and Sovol Zero flash images). The test
+config `fw/test-configs/skr-mirror.kdl` (normal set) runs the tick-code
+guard on a G0 burst image with STEP and DIR mirrors;
+`fw/test-configs/full/skr-timed-mirror.kdl` builds the timed DIR mirror
+words. The mirrors are not in the safe levels: after a panic, fault or
+lock-out the real STEP pins are forced inactive but a STEP mirror keeps
+its last level, so a capture across a fault can show a high mirror with
+the STEP pin low. On the SKR Mini E3 V3.0 use
 `PB5,PB8,PB9` (STEP X PB13, Y PB10, Z PB0, E PB3 are all on port B):
 
 | EXP1 pin | MCU | signal |
@@ -1839,6 +1858,41 @@ stay off in bench images, so no motor moves (VM may stay off).
 cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'firmware { step-output "timed"; }' --set step-mirror=PB5,PB8,PB9 --features bench-stream
 cargo build-fw btt-skr-mini-e3-v3.0 --board --set step-mirror=PB5,PB8,PB9 --features bench-stream
 ```
+
+On the Sovol Zero main board (K-631; built, not run on hardware) the
+STEP pins are on three ports (X PE1, Y PD3, Z PA5) and the DIR pins on
+two (X PD7, Y PD2, Z PA4). Free header pins on those ports
+(`configs/boards/sovol-zero-main.board.kdl`): EXP1.1 PA8, EXP1.3 PA10,
+EXP1.4 PA9 (port A); EXP1.7 PD8, PRESSURE.5 PD10, PRESSURE.6 PD9 (port
+D); none on port E, so X STEP cannot be mirrored (its DIR can). The test
+config `fw/test-configs/full/zero-main-mirror.kdl` builds this set:
+
+| header pin | MCU | signal |
+|---|---|---|
+| EXP1.2 | PC9 | marker: toggles at each motion tick's entry |
+| EXP1.7 | PD8 | Y STEP (PD3) |
+| PRESSURE.6 | PD9 | Y DIR (PD2) |
+| EXP1.1 | PA8 | Z STEP (PA5) |
+| EXP1.4 | PA9 | Z DIR (PA4) |
+| PRESSURE.5 | PD10 | X DIR (PD7) |
+| EXP1.9 or PRESSURE.2 | GND | analyser ground |
+
+In a printer config (the Zero's step-mirror option then reads
+`PC9,-/PD10,PD8/PD9,PA8/PA9`):
+
+```kdl
+stepper-mirror {
+    motion-tick "main:EXP1.2"
+    stepper "belt-y" step="main:EXP1.7" dir="main:PRESSURE.6"
+    stepper "stepper-z" step="main:EXP1.1" dir="main:EXP1.4"
+    stepper "belt-x" dir="main:PRESSURE.5"
+}
+```
+
+Connect nothing to a mirror pin but the analyser (a mirror is a
+push-pull output): EXP1 carries the Zero's display and knob, so unplug
+the display cable; PRESSURE is the pressure sensor connector, so unplug
+the sensor. The firmware drives nothing else on those pins.
 
 **Burst limit by hand** (bench images only, burst output):
 `--set burst-limit=N` (1..=25) advertises N steps per motor per tick
