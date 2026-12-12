@@ -551,6 +551,8 @@ impl<P: Port> Client<P> {
     }
 }
 
+use crate::env::Phase;
+
 /// Where a transfer stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stage {
@@ -614,7 +616,7 @@ pub fn transfer<P: Port>(
     block: usize,
     image: &[u8],
     stop: &mut dyn FnMut() -> bool,
-    progress: &mut dyn FnMut(usize, usize),
+    progress: &mut dyn FnMut(Phase, usize, usize),
 ) -> Result<(), TransferError> {
     let total = image.len().div_ceil(block);
     let padded = |i: usize| {
@@ -646,7 +648,7 @@ pub fn transfer<P: Port>(
         // partial image.
         c.send_block(addr_of(i), &padded(i))
             .map_err(|e| fail(Stage::Writing { done: i, total }, e))?;
-        progress(i + 1, total);
+        progress(Phase::Writing, i + 1, total);
     }
     c.eof().map_err(|e| fail(Stage::Verifying, e))?;
     for i in 0..total {
@@ -663,6 +665,7 @@ pub fn transfer<P: Port>(
                 error: None,
             });
         }
+        progress(Phase::Verifying, i + 1, total);
     }
     c.complete().map_err(|e| fail(Stage::Completing, e))
 }

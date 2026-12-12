@@ -40,7 +40,12 @@ Every method follows the same steps:
    switches them off in the firmware; flashing through a probe halts the
    chip and leaves them as they are: a heater that is on stays on,
    unregulated, while the probe writes, so turn it off first.
-4. **Reset into the bootloader**, write the image and read it back.
+4. **Reset into the bootloader**, write the image and read it back. On a
+   terminal, each of these stages shows a bar on stderr, for example
+   `writing   [##########..........]  52%`, then `verifying [...]`.
+   Katapult and the RP2040 ROM erase while they write, so there is no
+   separate erase bar; flashing through a probe or by copying a UF2 file
+   shows no bar.
 5. **Check the result.** The flash succeeds only when the board comes back
    under its id and reports the build hash of the image just written.
 

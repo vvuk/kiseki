@@ -570,7 +570,7 @@ pub(crate) fn write_session(
             block,
             img,
             &mut || env_ro.interrupted(),
-            &mut |_, _| {},
+            &mut |ph, d, t| env_ro.progress(ph, d, t),
         )
     };
     let st = c.stats;

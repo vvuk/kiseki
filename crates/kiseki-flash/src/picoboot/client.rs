@@ -13,6 +13,7 @@
 //! pages, read every page back.
 
 use super::proto::{self, CmdStatus, Command, PAGE, SECTOR, Status};
+use crate::env::Phase;
 use kiseki_uf2::Page;
 
 /// What the USB layer reports.
@@ -375,7 +376,7 @@ pub fn write_image<U: PicobootUsb>(
     pages: &[Page],
     flash_end: u32,
     interrupted: &mut dyn FnMut() -> bool,
-    progress: &mut dyn FnMut(Stage),
+    progress: &mut dyn FnMut(Phase, usize, usize),
 ) -> Result<(), WriteError> {
     let secs = sectors(pages, flash_end).map_err(WriteError::Layout)?;
     let total = secs.len();
@@ -401,12 +402,9 @@ pub fn write_image<U: PicobootUsb>(
             c.write(a, &d)
                 .map_err(|e| WriteError::Command(Stage::Writing { done, total }, e))?;
         }
-        progress(Stage::Writing {
-            done: done + 1,
-            total,
-        });
+        progress(Phase::Writing, done + 1, total);
     }
-    for (_, ps) in &secs {
+    for (done, (_, ps)) in secs.iter().enumerate() {
         if interrupted() {
             return Err(WriteError::Interrupted(Stage::Verifying));
         }
@@ -421,7 +419,7 @@ pub fn write_image<U: PicobootUsb>(
                 });
             }
         }
+        progress(Phase::Verifying, done + 1, total);
     }
-    progress(Stage::Verifying);
     Ok(())
 }

@@ -49,7 +49,7 @@ mod tests {
             info.block_size as usize,
             img,
             &mut || false,
-            &mut |_, _| {},
+            &mut |_, _, _| {},
         );
         (c, r)
     }
@@ -224,8 +224,36 @@ mod tests {
         let info = c.connect().unwrap();
         assert_eq!(info.app_start, H7_START);
         let img = image(2 * 128 * 1024 + 5000);
-        let r = transfer(&mut c, H7_START, 64, &img, &mut || false, &mut |_, _| {});
+        let r = transfer(&mut c, H7_START, 64, &img, &mut || false, &mut |_, _, _| {});
         (c, img, r)
+    }
+
+    /// Progress: every block written, then every block read back, in order.
+    #[test]
+    fn progress_writes_then_verifies() {
+        use crate::env::Phase;
+        let clock = World::new(7);
+        let dev = SimKatapult::skr(&[0x11; 9000]);
+        let mut c = Client::new(SimPort::new(dev, clock.clone()), clock);
+        let info = c.connect().unwrap();
+        let img = image(1000);
+        let block = info.block_size as usize;
+        let n = img.len().div_ceil(block);
+        let mut seen = Vec::new();
+        transfer(
+            &mut c,
+            info.app_start,
+            block,
+            &img,
+            &mut || false,
+            &mut |p, d, t| seen.push((p, d, t)),
+        )
+        .unwrap();
+        let want: Vec<_> = [Phase::Writing, Phase::Verifying]
+            .iter()
+            .flat_map(|&p| (1..=n).map(move |d| (p, d, n)))
+            .collect();
+        assert_eq!(seen, want);
     }
 
     /// hwtest 271: the first SEND_BLOCK of each H723 sector stalls the
@@ -344,7 +372,7 @@ mod tests {
                 n += 1;
                 n > 5
             },
-            &mut |_, _| {},
+            &mut |_, _, _| {},
         )
         .unwrap_err();
         assert_eq!(e.stage, Stage::Writing { done: 5, total: 32 });
@@ -497,7 +525,7 @@ mod tests {
                 bs as usize,
                 &img,
                 &mut || false,
-                &mut |_, _| {},
+                &mut |_, _, _| {},
             )
             .unwrap_or_else(|e| panic!("case {case}: {e:?}"));
             let dev = c.into_port().dev;
@@ -562,7 +590,7 @@ mod tests {
                 bs as usize,
                 &img,
                 &mut || false,
-                &mut |_, _| {},
+                &mut |_, _, _| {},
             )
             .unwrap_or_else(|e| panic!("case {case} bs {bs}: {e:?}"));
             let dev = c.into_port().dev;

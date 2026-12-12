@@ -48,7 +48,7 @@ mod tests {
     #[allow(clippy::result_large_err)]
     fn flashed(rom: SimRom, pages: &[Page]) -> Result<SimRom, (SimRom, WriteError)> {
         let mut c = Picoboot::new(rom);
-        let r = write_image(&mut c, pages, END, &mut || false, &mut |_| {});
+        let r = write_image(&mut c, pages, END, &mut || false, &mut |_, _, _| {});
         let rom = c.into_inner();
         match r {
             Ok(()) => Ok(rom),
@@ -327,6 +327,24 @@ mod tests {
         assert!(rom.erased.is_empty());
     }
 
+    /// Progress: every sector written, then every sector read back, in order.
+    #[test]
+    fn progress_writes_then_verifies() {
+        use crate::env::Phase;
+        let pages = image(20_000, 1);
+        let mut seen = Vec::new();
+        let mut c = Picoboot::new(SimRom::new(MIB2, &[]));
+        write_image(&mut c, &pages, END, &mut || false, &mut |p, d, t| {
+            seen.push((p, d, t))
+        })
+        .unwrap();
+        let want: Vec<_> = [Phase::Writing, Phase::Verifying]
+            .iter()
+            .flat_map(|&p| (1..=5).map(move |d| (p, d, 5)))
+            .collect();
+        assert_eq!(seen, want);
+    }
+
     /// An interrupt stops between sectors; before the first one nothing is
     /// erased.
     #[test]
@@ -346,7 +364,7 @@ mod tests {
                     n += 1;
                     n > after
                 },
-                &mut |_| {},
+                &mut |_, _, _| {},
             )
             .unwrap_err();
             assert_eq!(e, WriteError::Interrupted(want));

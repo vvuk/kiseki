@@ -312,7 +312,7 @@ fn write_rom(
             &img.pages,
             p.target.flash_end,
             &mut || e.interrupted(),
-            &mut |_| {},
+            &mut |ph, d, t| e.progress(ph, d, t),
         )
     };
     match r {

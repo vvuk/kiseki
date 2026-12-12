@@ -15,6 +15,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// How long an open that follows a re-enumeration is retried (ksk-betq): the
@@ -154,6 +155,38 @@ pub trait Session {
     }
 }
 
+/// A stage of a flash that reports progress.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// Writing the image (a bootloader that erases as it writes shows no
+    /// separate erase stage).
+    Writing,
+    /// Reading the image back and comparing.
+    Verifying,
+}
+
+impl Phase {
+    /// The label of the progress bar.
+    pub fn label(self) -> &'static str {
+        match self {
+            Phase::Writing => "writing",
+            Phase::Verifying => "verifying",
+        }
+    }
+}
+
+/// `writing   [##########..........]  52%`, 20 cells wide.
+pub fn progress_bar(phase: Phase, done: usize, total: usize) -> String {
+    let pct = (done * 100).checked_div(total).unwrap_or(100).min(100);
+    let filled = pct / 5;
+    format!(
+        "{:<9} [{}{}] {pct:>3}%",
+        phase.label(),
+        "#".repeat(filled),
+        ".".repeat(20 - filled)
+    )
+}
+
 /// The machine the flash step runs on.
 pub trait Env {
     /// Time source of every wait.
@@ -181,6 +214,9 @@ pub trait Env {
     fn ask(&mut self, prompt: &str) -> bool;
     /// Tell the user something.
     fn say(&mut self, line: &str);
+    /// A step of `phase` finished: `done` of `total` units. Drawn as a
+    /// progress bar by the real environment; the default shows nothing.
+    fn progress(&self, _phase: Phase, _done: usize, _total: usize) {}
     /// Whether the user interrupted the run (SIGINT, SIGTERM or SIGHUP)
     /// while an external tool ran. A signal during `probe-rs download` is
     /// held until the write ends; the flow then stops before the reset.
@@ -278,6 +314,8 @@ pub struct SystemEnv {
     pub tool_poll: Duration,
     /// Where serial nodes are (`/dev`; tests: a private directory).
     pub dev_root: PathBuf,
+    /// A progress bar is drawn and not yet ended by a newline.
+    bar_open: AtomicBool,
 }
 
 impl SystemEnv {
@@ -289,7 +327,15 @@ impl SystemEnv {
             interactive: None,
             tool_poll: Duration::from_millis(20),
             dev_root: PathBuf::from("/dev"),
+            bar_open: AtomicBool::new(false),
         }
+    }
+
+    /// Ends a bar left open (a failed or interrupted stage) with a
+    /// newline on stderr, before anything else is printed.
+    fn end_bar(&self) {
+        let mut err = std::io::stderr();
+        end_open_bar(&self.bar_open, &mut err);
     }
 
     fn command(&self, cmd: &ExtCommand) -> Command {
@@ -626,6 +672,7 @@ impl Env for SystemEnv {
         if !self.interactive() {
             return false;
         }
+        self.end_bar();
         let _ = write!(std::io::stdout(), "{prompt} [y/N] ");
         let _ = std::io::stdout().flush();
         let mut l = String::new();
@@ -639,7 +686,16 @@ impl Env for SystemEnv {
         // Not `println!`: after a hangup (SIGHUP, a closed terminal) the
         // write fails with EIO and `println!` would panic (exit 101
         // instead of the flash's own code).
+        self.end_bar();
         let _ = writeln!(std::io::stdout(), "{line}");
+    }
+
+    fn progress(&self, phase: Phase, done: usize, total: usize) {
+        let mut err = std::io::stderr();
+        if !err.is_terminal() {
+            return;
+        }
+        draw_bar(&self.bar_open, &mut err, phase, done, total);
     }
 
     fn interrupted(&self) -> bool {
@@ -995,5 +1051,67 @@ mod read_result_tests {
         assert_eq!(read_result(Err(ErrorKind::Interrupted.into())), Ok(0));
         assert_eq!(read_result(Err(ErrorKind::TimedOut.into())), Ok(0));
         assert!(read_result(Err(Error::other("gone"))).is_err());
+    }
+}
+
+/// Draws one frame of the bar; the line ends when `done >= total`,
+/// otherwise `open` records that a newline is still owed.
+fn draw_bar(open: &AtomicBool, w: &mut impl Write, phase: Phase, done: usize, total: usize) {
+    let end = done >= total;
+    let nl = if end { "\n" } else { "" };
+    let _ = write!(w, "\r{}{nl}", progress_bar(phase, done, total));
+    let _ = w.flush();
+    open.store(!end, Ordering::Relaxed);
+}
+
+/// Writes the owed newline of an open bar.
+fn end_open_bar(open: &AtomicBool, w: &mut impl Write) {
+    if open.swap(false, Ordering::Relaxed) {
+        let _ = writeln!(w);
+        let _ = w.flush();
+    }
+}
+
+#[cfg(test)]
+mod progress_bar_tests {
+    use super::{Phase, draw_bar, end_open_bar, progress_bar};
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn a_bar_left_open_is_ended_before_a_message() {
+        let open = AtomicBool::new(false);
+        let mut out = Vec::new();
+        draw_bar(&open, &mut out, Phase::Writing, 1, 4);
+        // The stage fails here: the next `say` ends the line first.
+        end_open_bar(&open, &mut out);
+        end_open_bar(&open, &mut out); // nothing owed any more
+        let s = String::from_utf8(out).unwrap();
+        assert!(s.ends_with("25%\n"), "{s:?}");
+        assert_eq!(s.matches('\n').count(), 1);
+    }
+
+    #[test]
+    fn a_finished_bar_owes_no_newline() {
+        let open = AtomicBool::new(false);
+        let mut out = Vec::new();
+        draw_bar(&open, &mut out, Phase::Verifying, 2, 2);
+        end_open_bar(&open, &mut out);
+        assert_eq!(String::from_utf8(out).unwrap().matches('\n').count(), 1);
+    }
+
+    #[test]
+    fn the_bar_fills_up() {
+        assert_eq!(
+            progress_bar(Phase::Writing, 52, 100),
+            "writing   [##########..........]  52%"
+        );
+        assert_eq!(
+            progress_bar(Phase::Verifying, 0, 7),
+            "verifying [....................]   0%"
+        );
+        assert_eq!(
+            progress_bar(Phase::Verifying, 7, 7),
+            "verifying [####################] 100%"
+        );
     }
 }
