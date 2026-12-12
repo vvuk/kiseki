@@ -3114,6 +3114,19 @@ pub fn precise_dma(r: &Resources) -> Result<String, String> {
     ))
 }
 
+/// Whether any driven motor has its DIR pin on another GPIO port than its
+/// STEP pin (its DIR on another precise-dma ring: the renderer's
+/// [`crate::step_ring::SKEW`] applies, and the reversal rule,
+/// [`crate::step_ring::reversal_limit`], takes the cross-port value).
+pub fn precise_dma_cross_port(r: &Resources) -> bool {
+    r.motors.iter().filter(|m| !m.unused).any(|m| {
+        match (port_pin(&m.step.pin), port_pin(&m.dir.pin)) {
+            (Some((sp, _)), Some((dp, _))) => sp != dp,
+            _ => false,
+        }
+    })
+}
+
 /// The analyser mirror pins (build option `step-mirror`: a printer
 /// config's `stepper-mirror` node, or `--set step-mirror=...`):
 /// `<marker>,<motor 0>,<motor 1>,...` with MCU pin names. The marker
@@ -4720,6 +4733,43 @@ mod tests {
         assert!(e.contains("on 6 GPIO ports"), "{e}");
         assert!(e.contains("at most 5"), "{e}");
         assert!(e.contains(&format!("P{}", char::from(b'A' + free))), "{e}");
+    }
+
+    /// The advertised precise-dma limit per board, as the build script
+    /// derives it (`precise_dma_cross_port`, `step_ring::h7_dma`; the
+    /// reversal rule of 2026-12-12): 21 when a driven motor has DIR on
+    /// another port than STEP, 24 when every driven motor's DIR is on its
+    /// STEP's port.
+    #[test]
+    fn precise_dma_limit_per_board() {
+        let limit = |board: &str, park: &[&str]| {
+            let b = board_file(board);
+            let d = b.resolve(&DeviceChoices::default()).unwrap();
+            let mut r = resources(&d, &[], None).unwrap();
+            park_motors(&mut r, park).unwrap();
+            let driven = r.motors.iter().filter(|m| !m.unused).count() as u32;
+            let cross = precise_dma_cross_port(&r);
+            (
+                cross,
+                crate::step_ring::h7_dma(driven, cross).steps_per_tick,
+            )
+        };
+        // The Sovol Zero main: X STEP PE1, DIR PD7.
+        assert_eq!(limit("sovol-zero-main", &[]), (true, 21));
+        // Without X: Y and Z have DIR on their STEP's port.
+        assert_eq!(limit("sovol-zero-main", &["X"]), (false, 24));
+        // Manta M8P V2.0: M6 (STEP PG9, DIR PD7) is cross-port.
+        assert_eq!(limit("btt-manta-m8p-v2.0", &[]), (true, 21));
+        assert_eq!(limit("btt-manta-m8p-v2.0", &["M6"]), (false, 24));
+        // Octopus V1.1 H723: MOTOR2, 3, 5 and 7 are cross-port.
+        assert_eq!(limit("btt-octopus-v1.1-h723", &[]), (true, 21));
+        assert_eq!(
+            limit(
+                "btt-octopus-v1.1-h723",
+                &["MOTOR2", "MOTOR3", "MOTOR5", "MOTOR7"]
+            ),
+            (false, 24)
+        );
     }
 
     /// K-631: the Sovol Zero main board has its STEP pins on three ports

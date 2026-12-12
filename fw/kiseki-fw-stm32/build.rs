@@ -1025,9 +1025,12 @@ fn main() {
     // (kiseki_fw_support::step_interval::g0_timed).
     let (max_steps, why) = if precise_dma {
         // The pulse rule's 25 per 50 us tick, lowered if the fill's cost
-        // model does not fit (user decision 7, 2026-12-11;
+        // model does not fit (user decision 7, 2026-12-11) and to the
+        // reversal rule: 21 when a driven motor has DIR on another port
+        // than STEP, else 24 (user decision 2026-12-12;
         // kiseki_fw_support::step_ring::h7_dma).
-        let l = kiseki_fw_support::step_ring::h7_dma(driven);
+        let cross = kiseki_fw_support::tables::precise_dma_cross_port(&res);
+        let l = kiseki_fw_support::step_ring::h7_dma(driven, cross);
         if l.steps_per_tick == 0 {
             fail(format!(
                 "board {}: precise-dma: a motion tick with {driven} motors at one step per tick does not fit (kiseki_fw_support::step_ring::h7_dma)",
@@ -1036,7 +1039,11 @@ fn main() {
         }
         (
             l.steps_per_tick,
-            "precise-dma: kiseki_fw_support::step_ring::h7_dma, the pulse rule within the fill's cost model",
+            if cross {
+                "precise-dma: kiseki_fw_support::step_ring::h7_dma, the fill's cost model and the reversal rule (a driven motor's DIR on another port than its STEP)"
+            } else {
+                "precise-dma: kiseki_fw_support::step_ring::h7_dma, the fill's cost model and the reversal rule (every driven motor's DIR on its STEP's port)"
+            },
         )
     } else if precise_interrupt {
         let motors = res.motors.iter().filter(|m| !m.unused).count() as u32;

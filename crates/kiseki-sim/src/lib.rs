@@ -53,9 +53,11 @@ pub const SIM_MAX_STEPS_PER_TICK: u8 = 25;
 /// of the driven motors: G0 from the measured burst cost model at 10 kHz
 /// (SKR with four motors 14, one motor 25; hardware test #73), H7 from the
 /// slot estimate. Precise-dma: STM32H7 only,
-/// `kiseki_fw_support::step_ring::h7_dma` for the driven motors (16 on
-/// the Sovol Zero). Precise-interrupt: not modelled (`None`,
-/// K-132). The simulator follows the firmware's value. `None`: a chip or
+/// `kiseki_fw_support::step_ring::h7_dma` for the driven motors and
+/// whether one has DIR on another port than STEP (21 on the real Sovol
+/// Zero, whose X is cross-port, and on its simulator board, whose Z is;
+/// 24 with every DIR on its STEP's port). Precise-interrupt: not
+/// modelled (`None`, K-132). The simulator follows the firmware's value. `None`: a chip or
 /// output the firmware does not build (the simulator then keeps
 /// [`SIM_MAX_STEPS_PER_TICK`]).
 pub fn firmware_step_limit(
@@ -71,13 +73,23 @@ pub fn firmware_step_limit(
             if !h7 {
                 return None;
             }
-            let driven = (0..device.board.steppers().count())
-                .filter(|i| *i >= 8 || unavailable & (1 << i) == 0)
-                .count() as u32;
-            return u8::try_from(
-                kiseki_fw_support::step_ring::h7_dma(driven.max(1)).steps_per_tick,
-            )
-            .ok();
+            let driven: Vec<_> = device
+                .board
+                .steppers()
+                .enumerate()
+                .filter(|(i, _)| *i >= 8 || unavailable & (1 << i) == 0)
+                .map(|(_, (_, s))| s)
+                .collect();
+            // The reversal rule's input, as the build script's
+            // `tables::precise_dma_cross_port`: a driven motor's DIR on
+            // another GPIO port than its STEP.
+            let port = |p: &str| p.chars().nth(1);
+            let cross = driven
+                .iter()
+                .any(|s| port(s.step.pin.as_str()) != port(s.dir.pin.as_str()));
+            let n = (driven.len() as u32).max(1);
+            return u8::try_from(kiseki_fw_support::step_ring::h7_dma(n, cross).steps_per_tick)
+                .ok();
         }
     }
     let mut ports: Vec<char> = Vec::new();
@@ -3255,26 +3267,46 @@ mod tests {
             let d = b.resolve(&Default::default()).unwrap();
             firmware_step_limit(&d, unused, SimStepOutput::Burst)
         };
-        // Precise-dma: the H7 boards only, the pulse rule's 25 unless the
-        // fill model lowers it (three motors 16, four 10, eight 1).
+        // Precise-dma: the H7 boards only, the cost model (25 up to seven
+        // motors, 21 for eight) lowered to the reversal rule: 21 when a
+        // driven motor has DIR on another port than STEP, else 24.
         let dma = |file: &str, unused: u8| {
             let p = format!("{}/../../{file}", env!("CARGO_MANIFEST_DIR"));
             let b = kiseki_board::Board::load(&p).unwrap();
             let d = b.resolve(&Default::default()).unwrap();
             firmware_step_limit(&d, unused, SimStepOutput::PreciseDma(SimDmaSpec::H7))
         };
-        assert_eq!(dma("configs/boards/sovol-zero-main.board.kdl", 0), Some(16));
+        assert_eq!(dma("configs/boards/sovol-zero-main.board.kdl", 0), Some(21));
         assert_eq!(
             dma("configs/boards/btt-octopus-v1.1-h723.board.kdl", 0),
-            Some(1)
+            Some(21)
         );
         assert_eq!(
             dma(
                 "configs/boards/btt-octopus-v1.1-h723.board.kdl",
                 0b1111_0000
             ),
-            Some(10)
+            Some(21)
         );
+        // Only MOTOR0, 1, 4 and 6 (DIR on the STEP's port).
+        assert_eq!(
+            dma(
+                "configs/boards/btt-octopus-v1.1-h723.board.kdl",
+                0b1010_1100
+            ),
+            Some(24)
+        );
+        // Manta M8P V2.0: M6 (STEP PG9, DIR PD7) cross-port.
+        assert_eq!(
+            dma("configs/boards/btt-manta-m8p-v2.0.board.kdl", 0),
+            Some(21)
+        );
+        assert_eq!(
+            dma("configs/boards/btt-manta-m8p-v2.0.board.kdl", 1 << 5),
+            Some(24)
+        );
+        // The Zero without X: 24.
+        assert_eq!(dma("configs/boards/sovol-zero-main.board.kdl", 1), Some(24));
         assert_eq!(
             dma("configs/boards/btt-skr-mini-e3-v3.0.board.kdl", 0),
             None

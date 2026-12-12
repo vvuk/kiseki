@@ -1982,12 +1982,26 @@ F1, and `precise-interrupt` on the H7.
   (`kiseki_fw_support::step_ring`, with the device tick read just before
   it plus one slot for the stream's read-ahead), steps that could not be
   placed latch `StepRingOverflow`, then the retrigger. Limit per motor
-  (`step_ring::h7_dma`, the pulse rule's 25 lowered to the fill's cost
-  model, fitted to hardware tests 374/376 on the fill before K-660): 25
-  steps per tick with one or two motors, 16 with three (the Sovol Zero),
-  10, 6, 4, 2 and 1 with four to eight; the old fit used as a conservative
-  figure for the reworked fill (its per-sample cost is not shown to be
-  lower) until hardware test 380 measures it.
+  (`step_ring::h7_dma`): the pulse rule's 25 lowered to the fill's cost
+  model (`H7_DMA_COST`: step 45, sample 500, moving motor 300, rest of
+  the tick 1000 cycles, fitted by K-703 to hardware test 380 on the
+  Sovol Zero after K-660 and K-665), which gives 25 for one to seven
+  motors and 21 for eight (the split between the per-tick and per-motor
+  terms is not pinned by the bench, so the eight-motor figure is an
+  extrapolation: other splits that fit the data give 17 to 18, or sit
+  100 to 400 cycles over the 3/4 line at 21; the Octopus H723 image has
+  never run); then lowered to the reversal rule
+  (`step_ring::reversal_limit`, user decision 2026-12-12, K-702): a tick
+  at the limit must also hold one reversal, which costs the DIR hold and
+  setup (plus `SKEW` on each when DIR is on another port than STEP), so
+  21 when any driven motor has DIR on another port than STEP and 24
+  otherwise. The build script computes it from the driven motors' pins
+  (`tables::precise_dma_cross_port`) and `precise_dma.rs` asserts it from
+  `board::DMA_PINS`: Sovol Zero 21 (X: STEP PE1, DIR PD7), Octopus H723
+  with every motor 21, Manta M8P V2.0 21 (M6), 24 without the
+  cross-port motors. Bench images may set up to 25
+  (`steps-per-tick-limit`); above the rule a stream reversing every
+  tick ends in `StepRingOverflow`.
 * **DIR pins.** The rings are their only writer while playback runs; the
   burst path (which writes DIR by CPU) is not built in such an image.
 * **Stops.** Lock-outs and `Shutdown` faults stop playback and drop the
@@ -3145,9 +3159,10 @@ one that does): the HardFault entry does not handle lazy FP stacking
 (`src/chip/h7.rs` module doc, K-681).
 
 What stays where it was: the Katapult slot (last 8 bytes of the 128 KiB
-AXI SRAM), the D-cache (off), the MPU (default map), the cost constants
-(`H7_SLOT_COST`, `H7_DMA_COST`) and every advertised step limit, until
-the bench measures the tick again.
+AXI SRAM), the D-cache (off), the MPU (default map), the cost constant
+`H7_SLOT_COST` and the burst step limits, until the bench measures the
+tick again. `H7_DMA_COST` was refitted to the after-K-665 bench by K-703
+(hardware test 380; the precise-dma limit above).
 
 ## STM32H750 (Sovol Zero main board) -- not run on hardware
 

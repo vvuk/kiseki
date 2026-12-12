@@ -169,6 +169,18 @@ history at revision `d90c92ab`.
 - precise-dma: after a lock-out the DMA playback stays stopped until
   reset (no re-arm); an idle dead-man gate trip still re-arms silently
   (user, 2026-12-11).
+- precise-dma advertised limit: decision 7 of
+  `docs/h7-dma-step-output-proposal.md` (user, 2026-12-11: the pulse
+  rule's 25 per tick, kept while the fill's cost model fits 3/4 of the
+  period) is amended by the reversal rule (user, 2026-12-12, K-702,
+  K-703): a tick at the limit must also hold one reversal, so the limit
+  is the least of the cost model and `floor((slots per tick - 1 -
+  2 * skew) / MIN_PERIOD)`, skew = `SKEW` when a driven motor has its DIR
+  on another GPIO port than its STEP, else 0 (21 or 24 on the H7's 50
+  slots). Derived from the renderer's constants
+  (`step_ring::reversal_limit`) and computed at build time from the
+  driven motors' pins, so a normal image never advertises above it;
+  bench images may still set up to 25.
 - STM32H7 RAM: the stack and the motion statics (`MOTION`, `MOTION_CTX`,
   `SHARED`) live in the DTCM; everything a DMA master or the USB core
   touches, the task pool and the Katapult request slot stay in the AXI

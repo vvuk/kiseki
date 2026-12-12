@@ -54,7 +54,8 @@
 //! [`RingCost`] and [`h7_dma`]: the fill's cost model and the advertised
 //! per-tick limit (user decision 7, 2026-12-11: the pulse rule's 25 per
 //! 50 us tick, kept while the model puts the tick at the limit within 3/4
-//! of the period).
+//! of the period; amended 2026-12-12 by the reversal rule,
+//! [`reversal_limit`]: a tick at the limit must also hold a reversal).
 
 use crate::step_interval::Entry;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -1201,27 +1202,99 @@ impl RingLimit {
             tick_cost: base.saturating_add(motors.saturating_mul(l).saturating_mul(cost.step)),
         }
     }
+
+    /// This limit lowered to at most `max` steps per tick, the modelled
+    /// tick (`cost`, the model it was derived with) taken at the lowered
+    /// limit.
+    pub const fn capped(self, cost: RingCost, max: u32) -> Self {
+        if self.steps_per_tick <= max {
+            return self;
+        }
+        let per_step = self.motors.saturating_mul(cost.step);
+        let dropped = per_step.saturating_mul(self.steps_per_tick.saturating_sub(max));
+        Self {
+            steps_per_tick: max,
+            tick_cost: self.tick_cost.saturating_sub(dropped),
+            ..self
+        }
+    }
 }
 
-/// The H7's costs at 400 MHz, **measured on the fill before K-660**
-/// (hardware tests 374 and 376 on the Sovol Zero's H750, K-659: three
-/// motors steady, the typical tick at 5, 10, 15, 16 and 17 steps per tick
-/// 8 800, 11 500, 13 950, 14 550 and 15 100 cycles; the fill alone about
-/// 170 cycles per step and 970 per sample): per step 175 cycles, per
-/// sample 1000 (the entry and the render's setup), per moving motor 400
-/// (its evaluation), the rest of the tick 2000. Every RAM access of the
-/// fill is to uncached AXI SRAM. K-660 reworked the fill (the per-step
-/// loop with its values in registers, no division by a run-time slot
-/// length); the old fit stays as a conservative figure for it, not a
-/// shown upper bound (the per-step loop is cheaper, the per-sample part
-/// has more stores), until hardware test 380 measures it (the limit only
-/// goes down without a measurement).
+/// The H7's costs at 400 MHz, **measured on the reworked fill (K-660)
+/// with the stack and motion statics in the DTCM (K-665)**: hardware test
+/// 380 on the Sovol Zero's H750 (K-671), three motors, steady and
+/// reversing, 5 to 25 steps per tick. The typical tick at 5, 10, 16, 21
+/// and 25 steps per tick was 4 050, 4 600, 5 400, 6 150 and 6 450 cycles
+/// (least squares: 42 to 44 cycles per step per motor, about 3 370 at
+/// none); the fill's maximum 44 cycles per step and 390 (reversing) to
+/// 500 (steady) per motor-sample at none; one motor at 1000 steps per
+/// second (mostly no step in a tick) about 1 200 cycles a tick.
+///
+/// Fit: per step 45 cycles (measured 42 to 44, rounded up), per sample
+/// 500 (the fill maximum's intercept, steady; measured 502 over 5 to 25,
+/// so 2 below it), per moving motor 300 and the rest of the tick 1000
+/// (together 1 300 against profile a's ~1 200, and with the sample term
+/// 3 400 at none on three motors against ~3 370). Only the sums were
+/// measured, not the split: one motor (other + motor, ~1 200) and three
+/// motors (other + 3 * (motor + sample), ~3 366) are two equations for
+/// three unknowns, so 300 per motor and 1000 for the rest are assumed
+/// (other splits that fit both: motor 333 / other 867, or motor 500 /
+/// other 700 with sample 390). The model is at or above every measured
+/// typical tick at three motors only; **the eight-motor value (21, the
+/// Octopus H723) is an extrapolation**: the other splits give 7 530 to
+/// 7 810 cycles at none against the model's 7 400, and 15 100 to 15 400
+/// at 21 against 14 960 (decision 7's line is 15 000), and the most
+/// cautious split (other 700, motor 500, sample 500) gives 17 to 18. The
+/// H723 image has never run.
+/// The model is within 1 % of the typical tick at 5 steps per tick and
+/// up to 5 % above it at 25 (the measured curve bends down slightly
+/// above 16). The old fill's numbers were step 175, sample 1000, motor
+/// 400, other 2000 (hardware tests 374 and 376, K-659).
 pub const H7_DMA_COST: RingCost = RingCost {
-    step: 175,
-    sample: 1000,
-    motor: 400,
-    other: 2000,
+    step: 45,
+    sample: 500,
+    motor: 300,
+    other: 1000,
 };
+
+/// DIR hold, slots: [`Renderer::render`] writes a DIR change at least
+/// this long after the motor's last STEP set (one slot after its fall),
+/// plus [`SKEW`] when DIR and STEP are on different rings.
+pub const DIR_HOLD: u32 = MIN_PERIOD;
+/// DIR setup, slots: [`Renderer::render`] places the next STEP set at
+/// least this long after a DIR change, plus [`SKEW`] across rings.
+pub const DIR_SETUP: u32 = 1;
+
+/// The DIR skew of a motor in [`Renderer::render`]: [`SKEW`] when its DIR
+/// pin is on another ring (GPIO port) than its STEP pin, else 0.
+pub const fn dir_skew(cross_port: bool) -> u32 {
+    if cross_port { SKEW } else { 0 }
+}
+
+/// The least gap, in slots, between a motor's last STEP set before a
+/// reversal and its first after it: the hold and the setup, each with the
+/// skew ([`Renderer::render`]). Against [`MIN_PERIOD`] in one direction.
+pub const fn reversal_gap(cross_port: bool) -> u32 {
+    DIR_HOLD
+        .saturating_add(DIR_SETUP)
+        .saturating_add(dir_skew(cross_port).saturating_mul(2))
+}
+
+/// The reversal rule (user decision 2026-12-12, amending decision 7; the
+/// analysis of K-702): the most steps per tick a motor can take in a tick
+/// of `tick_slots` slots that also holds one reversal, so a stream that
+/// reverses every tick at the limit never builds a backlog. `n` steps
+/// with one reversal take `(n - 1) * MIN_PERIOD + reversal_gap` slots of
+/// the tick's `tick_slots`: `floor((tick_slots - (reversal_gap -
+/// MIN_PERIOD)) / MIN_PERIOD)`. On the H7's 50 slots: 21 with DIR on
+/// another port than STEP, 24 on the same port. One step above it a
+/// stream reversing every tick falls behind every tick until its steps
+/// pass the ring's horizon (`StepRingOverflow`). A device's limit takes
+/// `cross_port` = any driven motor has DIR on another port than STEP.
+pub const fn reversal_limit(tick_slots: u32, cross_port: bool) -> u32 {
+    let extra = reversal_gap(cross_port).saturating_sub(MIN_PERIOD);
+    tick_slots.saturating_sub(extra) / MIN_PERIOD
+}
 
 /// Slots per motion tick of an H7 precise-dma build: 20 kHz (user
 /// decision 5), 1 us slots (decision 4).
@@ -1232,14 +1305,29 @@ pub const H7_TICK_CYCLES: u32 = 20_000;
 pub const H7_SLOT_TICKS: u32 = 8;
 
 /// The advertised limit of an H7 precise-dma build with `motors` driven
-/// motors: the pulse rule's 25, lowered if the model puts the tick at the
-/// limit above 3/4 of the period (user decision 7). One or two motors 25,
-/// three (the Sovol Zero) 16, four 10, five 6, six 4, seven 2, eight 1.
-pub const fn h7_dma(motors: u32) -> RingLimit {
+/// motors, `cross_port` when any of them has its DIR pin on another GPIO
+/// port than its STEP pin: the pulse rule's 25, lowered if the cost model
+/// puts the tick at the limit above 3/4 of the period (user decision 7),
+/// and to the reversal rule ([`reversal_limit`]: 21 cross-port, 24
+/// same-port; user decision 2026-12-12). The cost model alone gives 25
+/// for one to seven motors and 21 for eight, so with today's constants
+/// the reversal rule decides: 21 cross-port, 24 same-port, at every
+/// motor count up to eight.
+pub const fn h7_dma(motors: u32, cross_port: bool) -> RingLimit {
+    h7_dma_model(motors).capped(H7_DMA_COST, reversal_limit(H7_TICK_SLOTS, cross_port))
+}
+
+/// [`h7_dma`] without the reversal rule: what the cost model and the
+/// pulse rule alone allow.
+pub const fn h7_dma_model(motors: u32) -> RingLimit {
     RingLimit::derive(H7_DMA_COST, motors, H7_TICK_SLOTS, H7_TICK_CYCLES, 3)
 }
 
-const _: () = assert!(h7_dma(3).steps_per_tick == 16);
+const _: () = assert!(h7_dma_model(3).steps_per_tick == 25);
+const _: () = assert!(reversal_limit(H7_TICK_SLOTS, true) == 21);
+const _: () = assert!(reversal_limit(H7_TICK_SLOTS, false) == 24);
+// The Sovol Zero: three motors, X with DIR on PD7 and STEP on PE1.
+const _: () = assert!(h7_dma(3, true).steps_per_tick == 21);
 
 #[cfg(test)]
 #[path = "step_ring_tests.rs"]

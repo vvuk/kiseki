@@ -348,13 +348,20 @@ the values: `step_precise_interrupt`, `step_precise_dma`, and
 
 **Advertised limit** (`Capabilities::max_steps_per_tick`, DECIDED,
 user 2026-12-11, decision 7): the pulse rule's 25 per tick, kept only if a fill cost model
-(`step_ring::h7_dma(motors)`, ESTIMATE until slice 3; since K-660 fitted
-to the bench of hardware tests 374 and 376: three motors 16, "Fill cost
-rework (K-660)") puts the tick at the limit within 3/4 of the period.
+(`step_ring::h7_dma(motors)`, ESTIMATE until slice 3; K-660 fitted it to
+the bench of hardware tests 374 and 376, three motors 16; K-703 refitted
+it to hardware test 380, "Cost refit after K-665 (K-703)") puts the tick
+at the limit within 3/4 of the period. Amended 2026-12-12 (user, K-702,
+K-703) by the reversal rule: the limit is also at most
+`step_ring::reversal_limit` (21 when a driven motor has DIR on another
+port than STEP, 24 otherwise), computed at build time from the driven
+motors' pins; the refitted cost model alone gives 25 ("The reversal
+rule (K-702)").
 The pre-bench estimate for the Zero (3 motors x 25 steps x 40-60 cycles
 per step = 7.5-11 us of 50 us, the Octopus with 8 motors 20-30 us) was
-too low by about three: the bench gives 175 cycles per step, and the
-model gives the Octopus a limit of 1 (see "Fill cost rework (K-660)").
+too low by about three for the old fill: the bench gave 175 cycles per
+step (see "Fill cost rework (K-660)"); the reworked fill with K-665's
+DTCM costs about 45 (hardware test 380).
 
 **Bench limit override** (K-697): `--set steps-per-tick-limit=N` (1..=25,
 bench-stream images only; the former `burst-limit`, renamed because it now
@@ -595,7 +602,11 @@ simulator's pacer both play it. Cost model `RingCost` / `RingLimit::derive`,
 cycles at 400 MHz; ESTIMATE), `h7_dma(motors)`: 25 for one to seven motors,
 21 for eight (the Octopus with every motor driven). Refitted to the bench
 by K-660 (step 175, sample 1000, motor 400, rest 2000: 25, 25, 16, 10, 6,
-4, 2, 1 for one to eight motors; "Fill cost rework (K-660)").
+4, 2, 1 for one to eight motors; "Fill cost rework (K-660)"), and by
+K-703 to hardware test 380 (step 45, sample 500, motor 300, rest 1000:
+the model 25 for one to seven motors and 21 for eight; "Cost refit after
+K-665 (K-703)"), lowered to the reversal rule (21 cross-port, 24
+same-port; "The reversal rule (K-702)").
 
 **Choices made here where the design was open or did not fit:**
 
@@ -671,7 +682,8 @@ by K-660 (step 175, sample 1000, motor 400, rest 2000: 25, 25, 16, 10, 6,
 * **Simulator:** 1 us slots are 10 device ticks on its 10 MHz clock; the
   fill takes time as on the hardware (`SimDmaSpec`: 2 us before the first
   sample, 0.9 us per sample, 0.2 us per step, from `H7_DMA_COST`; since
-  K-660 3.5 us per sample and 0.5 us per step, the refitted model), the
+  K-660 3.5 us per sample and 0.5 us per step, since K-703 1 us before the
+  first sample, 2 us per sample and 0.2 us per step), the
   pacer plays on to each store's instant, and the gate's retrigger is at
   the end of the modelled fill, so the gate closes G after the tick's
   last store (four motion ticks between two tick starts do not trip it,
@@ -973,7 +985,120 @@ and returns on every input.
   (the function has more stores). Hardware test 380 (K-671) measures it
   and refits (upward if it is lower). The simulator's fill timing
   (`SimDmaSpec::H7`) follows the refit: 3.5 us per sample, 0.5 us per
-  step.
+  step. Superseded by "Cost refit after K-665 (K-703)".
+
+## Cost refit after K-665 (K-703)
+
+Hardware test 380 (K-671) measured the reworked fill on the Sovol Zero's
+H750 with K-665's stack and motion statics in the DTCM: three motors,
+steady and reversing every 20 ms, 5 to 25 steps per tick (a bench image
+with `steps-per-tick-limit=25`, K-697), device ticks of 125 ns (50
+cycles). Results:
+`~/proj/kiseki-docs/bench-results/k671-k679-fill-cost/RESULTS-k671-k679.md`.
+
+| steps per tick | 5 | 10 | 16 | 21 | 25 |
+|---|---|---|---|---|---|
+| typical tick, steady (device ticks) | 81 | 92 | 108 | 123 | 129 |
+| model (`H7_DMA_COST`, 3 motors) | 81.5 | 95 | 111.2 | 124.7 | 135.5 |
+
+* **Measured.** Typical tick 42 to 44 cycles per step per motor and
+  about 3 370 cycles at none (1 120 per motor); the fill's maximum 44
+  cycles per step and 390 (reversing) to 500 (steady) per motor-sample at
+  none; one motor at 1000 steps per second about 1 200 cycles a tick.
+* **Fit**: step 45 cycles (measured 42 to 44, rounded up), sample 500
+  (the fill maximum's intercept, measured 502), moving motor 300, rest of
+  the tick 1000. The model is at or above every measured typical tick at
+  three motors. The model is within 1 % of the typical tick at 5 and up
+  to 5 % above it at 25 (the curve bends down slightly above 16). Under
+  decision 7's 3/4 rule (15 000 cycles) `h7_dma_model` gives 25 for one
+  to seven motors and 21 for eight; the Zero's three motors at 25 model
+  6 775 cycles, a third of the period.
+* **Reversals** bound the limit below the model: see "The reversal
+  rule (K-702)".
+* **Simulator** (`SimDmaSpec::H7`): 1 us before the first sample, 2 us
+  per sample (evaluation 300 + entry and setup 500 cycles), 0.2 us per
+  step (45 cycles rounded up).
+* **The split is not pinned** (review of K-703): the bench has two
+  zero-step figures (one motor ~1 200 cycles = other + motor; three
+  motors ~3 366 = other + 3 * (motor + sample)), two equations for three
+  unknowns. The fit assumes motor 300, other 1000, sample 500. Splits
+  that fit both (sample 500: motor 333, other 867; sample 390: motor 500,
+  other 700) give eight motors at none 7 530 to 7 810 cycles against the
+  model's 7 400, and at 21 steps per tick 15 100 to 15 400 against 14 960,
+  i.e. over decision 7's 3/4 line (15 000) by 100 to 400 cycles; the
+  most cautious split (other 700, motor 500, sample 500) would give 17
+  to 18 for eight motors. So the Octopus's 21 at eight motors is an
+  extrapolation at the line, not shown. Safety is not at stake: the
+  maximum tick is about 30 device ticks above the typical (eight motors
+  at 21: roughly 300 to 345 of the 400-tick period) and `TickOverrun`
+  stays. The user accepted the extrapolation; hwtest 388 (K-710) measures it.
+* Not measured: a normal (non-bench) image at 21 driving real motion
+  (hardware test 387: the Zero's machine limits reach only about 7 steps
+  per tick, so it is a smoke test; the limit itself is covered by the
+  bench stream), and any board but the Zero's H750 (the Octopus's H723
+  has never run).
+
+## The reversal rule (K-702)
+
+Hardware test 380's upper sweep reversed three motors every 20 ms at
+22, 23 and 24 steps per tick: 50, 100 and 297 steps late (positions
+exact); at 25 `StepRingOverflow` (Shutdown). Steady runs were clean to
+25. The analysis (K-702,
+`bench-results/k671-k679-fill-cost/k702-analysis.md`): a reversal costs
+a motor more slots than a step in one direction, and the pulse rule left
+none for it.
+
+* **What a reversal costs** (`Renderer::render`): the DIR change at
+  least `DIR_HOLD` = `MIN_PERIOD` = 2 slots after the last STEP set, the
+  next STEP set at least `DIR_SETUP` = 1 slot after the DIR change, each
+  `SKEW` = 3 slots longer when DIR and STEP are on different rings:
+  `reversal_gap` = 3 slots on one port, 9 across ports (the Zero's X:
+  STEP PE1, DIR PD7), against 2 in one direction. The renderer has no
+  queue: a step goes to the later of its ideal slot and the floor, so a
+  delay drains only by the tick's slack (`50 - 2n` slots at n steps per
+  tick); a reversal every tick that costs more than the slack builds a
+  backlog until steps pass the window end (late) and then the horizon
+  (lost: `StepRingOverflow`).
+* **The rule** (user decision 2026-12-12, amending decision 7): n steps
+  and one reversal must fit a tick, `(n - 1) * MIN_PERIOD +
+  reversal_gap <= slots per tick`, so `reversal_limit = floor((slots -
+  (reversal_gap - MIN_PERIOD)) / MIN_PERIOD)`: on 50 slots **21** with a
+  cross-port driven motor, **24** with every DIR on its STEP's port. It
+  is derived from the renderer's constants (`MIN_PERIOD`, `SKEW`,
+  `DIR_HOLD`, `DIR_SETUP`), not written as numbers; motor count does not
+  enter (each motor has its own slot line), only whether any driven
+  motor is cross-port. `h7_dma(motors, cross_port)` = the cost model
+  (`h7_dma_model`) lowered to it. The build script computes `cross_port`
+  from the board's driven motors (`tables::precise_dma_cross_port`), the
+  firmware's const assert recomputes it from `board::DMA_PINS`, and a
+  normal image's capability must equal the result; bench images
+  (`steps-per-tick-limit`, K-697) may still set up to 25. The simulator
+  (`firmware_step_limit`) derives it from the board file the same way.
+* **Tests** (host, the real renderer): `reversal_gap_is_the_renderers`
+  pins the gap against `render`; `zigzag_at_the_reversal_limit_is_never_late`
+  reverses every 1, 2 and 3 ticks at 21 cross-port and 24 same-port over
+  window fractions and slot phases (and the Zero's three motors at 21):
+  every step placed, none late or lost, the lead bounded;
+  `zigzag_one_above_the_reversal_limit_overflows`: at 22 and 25, a
+  reversal every tick loses steps within 600 ticks. Late 0 at the limit
+  is shown on these streams, not proved for every stream.
+* **Per board** (every motor of the board driven unless named; the cost
+  model gives 25 up to seven motors, 21 for eight):
+
+  | board / config | cross-port motors | limit |
+  |---|---|---|
+  | Sovol Zero main (`configs/printers/sovol-zero.kdl`, crankyfrank; `zero-main-precise-dma`) | X (STEP PE1, DIR PD7) | 21 (was 16) |
+  | Sovol Zero main without X | none | 24 |
+  | Octopus V1.1 H723, eight motors (`full/octopus-precise-dma`) | MOTOR2, 3, 5, 7 | 21 (was 1) |
+  | Octopus V1.1 H723, MOTOR0, 1, 4, 6 only | none | 24 |
+  | Manta M8P V2.0 (no precise-dma config in the repo; the Trident uses burst) | M6 (STEP PG9, DIR PD7) | 21 |
+  | Manta M8P V2.0 without M6 | none | 24 |
+
+  Tested in `tables::precise_dma_limit_per_board` (the build's path) and
+  kiseki-sim's `firmware_step_limit_per_board`.
+* Not changed: the renderer. Making reversals cheaper (a shorter skew
+  pad, splitting the shift around a reversal) would raise the rule's
+  value and is design work (K-702's analysis, section 5).
 
 ## Decisions (user, 2026-12-11: every recommendation accepted)
 
@@ -1007,7 +1132,10 @@ and returns on every input.
    only if the fill cost model allows it, re-derived from slice 3;
    (b) keep the burst estimate (17 on the Zero) until measured.
    **DECIDED (a):** the pulse rule, not the CPU, is the bound on the
-   Zero.
+   Zero. **Amended (user, 2026-12-12):** the limit is also at most the
+   reversal rule's (`step_ring::reversal_limit`: 21 with a driven motor's
+   DIR on another port than its STEP, 24 otherwise; "The reversal rule
+   (K-702)").
 8. **Default.** (a) precise-dma becomes the H7 default once hwtests a-d
    pass; (b) it stays an opt-in build option like precise-interrupt.
    **DECIDED (a):** the switch is made after slice 4's comparison; if (d)

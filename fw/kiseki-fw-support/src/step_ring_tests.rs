@@ -734,20 +734,175 @@ fn renderer_refuses_bad_maps() {
 
 #[test]
 fn advertised_limits() {
-    // The Sovol Zero's three motors: 16 (hardware tests 374/376: the tick
-    // at 16 is 291 device ticks of 125 ns, within 3/4 of the 400; at 17,
-    // 302 is not), under the pulse rule's 25.
-    let z = h7_dma(3);
-    assert_eq!(z.steps_per_tick, 16);
+    // The cost model alone (hardware test 380): the pulse rule's 25 up to
+    // seven motors, 21 for eight. The Zero's three motors at 25: 1000 +
+    // 3 * (300 + 500) + 3 * 25 * 45 cycles, a third of the period.
+    let model: Vec<u32> = (1..=8).map(|m| h7_dma_model(m).steps_per_tick).collect();
+    assert_eq!(model, [25, 25, 25, 25, 25, 25, 25, 21]);
+    assert_eq!(h7_dma_model(3).tick_cost, 6_775);
+    assert_eq!(h7_dma_model(3).pulse_limit, 25);
+    // The reversal rule from the renderer's constants: a reversal costs
+    // the hold and the setup (each with the skew across rings) against
+    // MIN_PERIOD in one direction.
+    assert_eq!((DIR_HOLD, DIR_SETUP, SKEW, MIN_PERIOD), (2, 1, 3, 2));
+    assert_eq!(reversal_gap(false), 3);
+    assert_eq!(reversal_gap(true), 9);
+    assert_eq!(reversal_limit(TS, true), 21);
+    assert_eq!(reversal_limit(TS, false), 24);
+    // The Sovol Zero (X cross-port): 21; the model's tick at 21 is 3 * 4
+    // * 45 below its tick at 25.
+    let z = h7_dma(3, true);
+    assert_eq!(z.steps_per_tick, 21);
     assert_eq!(z.pulse_limit, 25);
-    assert!(z.tick_cost <= z.budget);
-    let all: Vec<u32> = (1..=8).map(|m| h7_dma(m).steps_per_tick).collect();
-    assert_eq!(all, [25, 25, 16, 10, 6, 4, 2, 1]);
-    for m in 1..=8 {
-        let l = h7_dma(m);
-        assert!(l.steps_per_tick <= 25 && l.steps_per_tick > 0);
-        assert!(l.tick_cost <= l.budget);
-        assert_eq!(l.budget, H7_TICK_CYCLES * 3 / 4);
+    assert_eq!(z.tick_cost, 6_775 - 540);
+    for cross in [false, true] {
+        let want = if cross { 21 } else { 24 };
+        for m in 1..=8 {
+            let l = h7_dma(m, cross);
+            let u = h7_dma_model(m);
+            assert_eq!(l.steps_per_tick, want.min(u.steps_per_tick), "{m} {cross}");
+            assert!(l.tick_cost <= l.budget && l.tick_cost <= u.tick_cost);
+            assert_eq!(l.budget, H7_TICK_CYCLES * 3 / 4);
+            // The lowered tick is the model's at the lowered limit.
+            let at = RingLimit::derive(
+                H7_DMA_COST,
+                m,
+                l.steps_per_tick * MIN_PERIOD,
+                H7_TICK_CYCLES,
+                3,
+            );
+            assert_eq!(at.tick_cost, l.tick_cost, "{m} motors");
+        }
+    }
+    // Lowering to at or above the limit changes nothing.
+    assert_eq!(h7_dma_model(8).capped(H7_DMA_COST, 21), h7_dma_model(8));
+}
+
+/// [`reversal_gap`] is what the renderer does: one step, then one step
+/// the other way wanted at the same instant, lands exactly the gap later
+/// (the hold and the setup, each with [`SKEW`] across rings), and the
+/// DIR change sits between, the hold after the STEP set and the setup
+/// before the next.
+#[test]
+fn reversal_gap_is_the_renderers() {
+    for cross in [false, true] {
+        let dir_ring = if cross { 1 } else { 0 };
+        let mut b: Bench<1, 2> = Bench::new([MotorPins::new(0, 1, false, dir_ring, 7, false)], 0);
+        b.tick(0);
+        let mut e = one_step(0);
+        assert_eq!(b.render(0, &e), 1);
+        e.steps = -1;
+        assert_eq!(b.render(0, &e), 1);
+        for k in 1..6 {
+            b.tick(k * T);
+        }
+        assert_eq!(b.dec.violations, 0);
+        let rises: Vec<u32> = b.log.iter().map(|x| x.0).collect();
+        assert_eq!(rises.len(), 2);
+        assert_eq!(rises[1] - rises[0], reversal_gap(cross), "cross {cross}");
+    }
+}
+
+/// A zigzag of `l` steps per tick on every motor of `pins`, reversing
+/// every `period` ticks (motor `m` phase-shifted by `m` ticks), the
+/// window start fraction `frac` (Q.24) kept by the zigzag, the arm at
+/// device tick `t0`, for `ticks` motion ticks, then played out. Returns
+/// the statistics, whether the pins carry exactly what was placed, and
+/// the slot rules' violations.
+fn zigzag<const M: usize, const P: usize>(
+    pins: [MotorPins; M],
+    l: u32,
+    period: u32,
+    frac: u32,
+    t0: u32,
+    ticks: u32,
+) -> (RingStats, bool, u32) {
+    let mut b: Bench<M, P> = Bench::new(pins, t0);
+    for k in 0..ticks + 10 {
+        let now = t0.wrapping_add(k * T);
+        b.tick(now);
+        if k >= ticks {
+            continue;
+        }
+        for m in 0..M {
+            let fwd = ((k + m as u32) / period) % 2 == 0;
+            let n = if fwd { l as i32 } else { -(l as i32) };
+            let chord = Chord { frac, d1: n << 24 };
+            let e = b
+                .filler
+                .entry(m, n, chord, now.wrapping_add(2 * T))
+                .unwrap();
+            b.render(m, &e);
+        }
+    }
+    let exact = (0..M).all(|m| b.pins_net(m) == b.placed[m]);
+    (b.r.stats, exact, b.dec.violations)
+}
+
+const FRACS: [u32; 6] = [0, 1, 1 << 20, 1 << 23, 3 << 22, (1 << 24) - 1];
+const PHASES: [u32; 4] = [0, 3, 7, 17 * ST + 5];
+
+/// At the advertised limit (the reversal rule: 21 with DIR on another
+/// port than STEP, 24 on the same port) a stream reversing every tick
+/// (and every two or three ticks), at any window fraction and slot phase,
+/// places every step, none late, none lost, and stays within a few ticks
+/// of the DMA: no backlog builds up.
+#[test]
+fn zigzag_at_the_reversal_limit_is_never_late() {
+    let cross = [MotorPins::new(0, 1, false, 1, 7, false)];
+    let same = [MotorPins::new(0, 1, false, 0, 7, false)];
+    for (pins, is_cross) in [(cross, true), (same, false)] {
+        let l = reversal_limit(TS, is_cross);
+        for period in [1, 2, 3] {
+            let mut moved = 0;
+            for frac in FRACS {
+                for t0 in PHASES {
+                    let (st, exact, bad) = zigzag::<1, 2>(pins, l, period, frac, t0, 400);
+                    let what = format!(
+                        "cross {is_cross} l {l} period {period} frac {frac:#x} t0 {t0}: {st:?}"
+                    );
+                    assert!(exact && bad == 0, "{what}");
+                    assert_eq!((st.late, st.lost), (0, 0), "{what}");
+                    assert_eq!(st.steps, 400 * l, "{what}");
+                    assert!(st.dir_changes >= 400 / period, "{what}");
+                    moved += st.moved;
+                    // The window ends at most three ticks ahead; a reversal
+                    // adds at most its gap.
+                    assert!(st.ahead_max <= 3 * TS + reversal_gap(is_cross), "{what}");
+                }
+            }
+            // The reversals bind: over the sweep the clamps move steps.
+            assert!(moved > 0, "cross {is_cross} period {period}");
+        }
+    }
+    // The Sovol Zero's map, all three motors at 21 reversing every tick
+    // out of phase with each other.
+    for frac in FRACS {
+        let (st, exact, bad) = zigzag::<3, 3>(zero_pins(), 21, 1, frac, 11, 400);
+        assert!(exact && bad == 0, "{st:?}");
+        assert_eq!((st.late, st.lost, st.steps), (0, 0, 3 * 400 * 21), "{st:?}");
+    }
+}
+
+/// One step per tick above the reversal limit, a stream reversing every
+/// tick falls behind every tick until its steps pass the ring's horizon:
+/// steps lost, on which the board latches `StepRingOverflow`.
+#[test]
+fn zigzag_one_above_the_reversal_limit_overflows() {
+    let cross = [MotorPins::new(0, 1, false, 1, 7, false)];
+    let same = [MotorPins::new(0, 1, false, 0, 7, false)];
+    for (pins, is_cross) in [(cross, true), (same, false)] {
+        let l = reversal_limit(TS, is_cross) + 1;
+        for frac in FRACS {
+            for t0 in PHASES {
+                let (st, exact, bad) = zigzag::<1, 2>(pins, l, 1, frac, t0, 600);
+                let what = format!("cross {is_cross} l {l} frac {frac:#x} t0 {t0}: {st:?}");
+                assert!(st.lost > 0, "{what}");
+                assert!(st.late > 0, "{what}");
+                // What was placed is still on the pins exactly.
+                assert!(exact && bad == 0, "{what}");
+            }
+        }
     }
 }
 

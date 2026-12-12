@@ -129,7 +129,8 @@ const _: () = {
     // `steps-per-tick-limit` (K-697) may set any 1..=25 (the pulse rule).
     assert!(
         cfg!(feature = "bench-stream")
-            || board::MAX_STEPS_PER_TICK == step_ring::h7_dma(MOVING_MOTORS).steps_per_tick
+            || board::MAX_STEPS_PER_TICK
+                == step_ring::h7_dma(MOVING_MOTORS, CROSS_PORT).steps_per_tick
     );
     assert!(
         board::MAX_STEPS_PER_TICK >= 1
@@ -150,6 +151,25 @@ const MOVING_MOTORS: u32 = {
         i += 1;
     }
     n
+};
+
+/// A driven motor has its DIR on another ring (GPIO port) than its STEP:
+/// the renderer's DIR skew applies, and the reversal rule
+/// (`step_ring::reversal_limit`) lowers the limit to its cross-port value.
+const CROSS_PORT: bool = {
+    let mut cross = false;
+    let mut i = 0;
+    while i < M {
+        // `DMA_PINS` has every driven motor (`None`: unused), as the
+        // build script's `tables::precise_dma_cross_port`.
+        if let Some((sr, _, _, dr, _, _)) = board::DMA_PINS[i]
+            && sr != dr
+        {
+            cross = true;
+        }
+        i += 1;
+    }
+    cross
 };
 
 /// The rings (AXI SRAM, `.bss`: zero at reset). Read by DMA1, written by

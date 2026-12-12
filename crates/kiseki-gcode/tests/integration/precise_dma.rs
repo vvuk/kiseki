@@ -407,8 +407,8 @@ fn late_ticks_within_and_beyond_the_lead() {
 }
 
 /// The motion tick runs at the H7's 20 kHz and the device advertises the
-/// precise-dma limit (16 per tick on the Zero's three motors,
-/// `step_ring::h7_dma`).
+/// precise-dma limit (21 per tick on the Zero's three motors,
+/// `step_ring::h7_dma`: the reversal rule (X cross-port) under the cost model's 25).
 #[test]
 fn zero_main_runs_at_20_khz_with_the_ring_limit() {
     let cfg = config();
@@ -426,7 +426,7 @@ fn zero_main_runs_at_20_khz_with_the_ring_limit() {
     m.with_devices(|devs, _| {
         let caps = devs[0].info.caps;
         assert_eq!(caps.motion_tick_ticks, MT);
-        assert_eq!(caps.max_steps_per_tick, 16);
+        assert_eq!(caps.max_steps_per_tick, 21);
     });
     drop(m);
     sim.stop();

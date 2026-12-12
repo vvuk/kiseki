@@ -83,17 +83,17 @@ pub struct SimDmaSpec {
 impl SimDmaSpec {
     /// As the H7 firmware, every tick on time, the fill costing what
     /// `step_ring::H7_DMA_COST` gives at 400 MHz (40 cycles per 10 MHz
-    /// tick; measured on the fill before K-660, hardware tests 374/376):
-    /// 2 us before the first sample (the tick's gate and position checks
-    /// and clearing: not the model's whole rest of the tick, `other`,
-    /// which also covers what runs after the samples), 3.5 us per sample (evaluation 400 +
-    /// entry and setup 1000 cycles), 0.5 us per step (175 cycles, rounded
-    /// up).
+    /// tick; measured by hardware test 380 after K-660 and K-665): 1 us
+    /// before the first sample (the tick's gate and position checks and
+    /// clearing: part of the model's rest of the tick, `other` 1000
+    /// cycles, which also covers what runs after the samples), 2 us per
+    /// sample (evaluation 300 + entry and setup 500 cycles), 0.2 us per
+    /// step (45 cycles, rounded up).
     pub const H7: SimDmaSpec = SimDmaSpec {
         tick_late: 0,
-        start_cost: 20,
-        sample_cost: 35,
-        step_cost: 5,
+        start_cost: 10,
+        sample_cost: 20,
+        step_cost: 2,
     };
     /// One slot (1 us) in the simulator's 10 MHz device ticks.
     pub const SLOT_TICKS: u32 = 10;
