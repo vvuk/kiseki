@@ -149,7 +149,7 @@ shown, as today):
 | control | idle | printing / paused | faulted | estop latched | no-device, config-error, connecting |
 |---|---|---|---|---|---|
 | jog, home | yes (homed axes for jog) | no (moves are refused during a job; jogging while paused: OPEN) | no | no | no |
-| heater target, fan | yes | yes, through the console injection path (the allow-list already takes heater and fan changes) | no | no | no |
+| heater target, fan | yes | yes, through the console injection path (the allow-list already takes heater and fan changes; to change to an action path apart from the job, decided 2026-12-12 and not built, K-682, [explicit-actions-proposal.md](explicit-actions-proposal.md)) | no | no | no |
 | all off | idle only: nothing running, no eddy calibration session (as built, user decision 2026-12-07; section 14) | no | no (a fault turns every heater off) | no | no |
 | files: upload, delete | yes | yes, not the running job's file (existing rule) | yes | yes | yes |
 | print | yes | no | no | no | no |

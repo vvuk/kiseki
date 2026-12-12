@@ -249,6 +249,7 @@ run on hardware.
 | housekeeping in its own interrupt (contexts step 4), dual-core | `docs/firmware-contexts-proposal.md` |
 | config overlays, conditionals | `docs/config.md` |
 | extensions slices 2 to 5 (Python, sessions) | `docs/extensions-proposal.md` |
+| typed actions apart from the G-code stream (fan, heater target, G-code offset, speed and flow; design decided 2026-12-12/13, not built) | `docs/explicit-actions-proposal.md` |
 
 ## In progress
 

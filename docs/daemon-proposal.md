@@ -141,6 +141,11 @@ Three classes. The class is a property of the method, fixed in
 | **immediate** | intake thread | acts now, bounded time, never waits for the queue | `estop`, `job.pause`, `job.resume`, `job.cancel`, `machine.abort` (`Machine::abort`: ends the running operation), `queue.clear` (drops queued commands not yet started, each answered `cancelled`) |
 | **read** | intake thread, from the published state | no machine lock on the request path | `state.get`, `subscribe`, `unsubscribe`, `files.list`, `log.get` |
 
+(Decided 2026-12-12, not built, K-682: a fourth class, **action**, for `fan.set`,
+`heater.set_target`, `gcode_offset.*` and a new `factors.set`, served
+apart from every G-code stream:
+[explicit-actions-proposal.md](explicit-actions-proposal.md).)
+
 **Why one queue.** `Interpreter` holds modal state (G90/G91, feed, E) and
 `Machine` operations are flush points; two writers interleaving lines
 would be meaningless. Readers never queue. This matches the existing
@@ -1470,6 +1475,11 @@ SIGHUP are refused while printing, so a reload never ends a job; the
 lines run and are answered once). Notes: `M221`'s 1 to 1000 % range is
 kept (as from a file), stated in the user guide; answers on the runner
 thread: `Sink::send` documented as non-blocking (both sinks only queue).
+
+(Decided 2026-12-12, not built, K-682: typed `fan.set`/`heater.set_target` leave the
+job injection for an action path apart from every stream; "the file is
+the print's plan" above stands (user, 2026-12-12):
+[explicit-actions-proposal.md](explicit-actions-proposal.md).)
 
 **Known and left**: a console change does not remove a target the file
 queued before it (bean ksk-a82d); pressure advance tuning (`M900`,

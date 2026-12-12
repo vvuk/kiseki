@@ -301,6 +301,13 @@ history at revision `d90c92ab`.
   heater must not fault, a short at print temperature must be reported
   (user, 2026-12-06; `thermal.md` "Stuck on").
 - Built-in sensor types only with a cited source.
+- Heater actions (typed calls outside the G-code stream): one that takes
+  an extruder heater's target from at or above its extrusion minimum to
+  below it is refused while a job prints or any non-job command runs
+  (never idle or paused); a heater raise received before a later
+  `machine.abort`, `job.cancel` or `heater.off_all` is dropped, never
+  applied after the stop (user, 2026-12-12;
+  `docs/explicit-actions-proposal.md`).
 
 ## Protocol and links
 
@@ -517,7 +524,21 @@ history at revision `d90c92ab`.
 - No API stability promise while `api` is 0, until a test version is
   tagged (user, 2026-12-06).
 - One serialised command queue for everything that changes the machine;
-  the emergency stop runs outside it.
+  the emergency stop runs outside it. Exception: explicit actions (below).
+- G-code streams and explicit actions are split by how the request
+  arrives. A G-code line (console `gcode.run`, `gcode.batch`, a macro, a
+  file; `M106` typed in the console included) stays in its stream in
+  order: `M109` then `SET_FAN` means the fan after the wait. A typed API
+  call that sets an output or a live factor (fan, heater target, G-code
+  offset, speed and flow factors), and the CLI words that send it, acts
+  on the machine promptly, outside every stream, whether the printer is
+  idle, inside a console command or inside a job (user, 2026-12-12;
+  `docs/explicit-actions-proposal.md`).
+- The file is the print's plan: an action acts now, and stream targets
+  already on the print-time queue (up to about 2 s ahead) still apply when
+  their time comes; nothing drops them (user, 2026-12-12, K-148 declined).
+- `kiseki-cli` is as featureful as the web UI: every capability of the
+  web pages has a CLI word (user, 2026-12-12).
 - Nothing is re-energised or released without the user: `recover` and
   `reconnect` are explicit, and a print interrupted by a restart is
   reported, never resumed (user, 2026-11-30).

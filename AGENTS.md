@@ -99,6 +99,7 @@ decisions and "as built" sections; their status is in
 
 | proposal | subject |
 |---|---|
+| `explicit-actions` | typed actions (fan, heater, Z offset, speed and flow) apart from the G-code stream |
 | `daemon`, `daemon-front-door`, `binaries`, `monitor-in-daemon` | the daemon, API tokens and threat model, the programs, the monitor feed in the daemon |
 | `api-object-model` | the remote API's object model, subscriptions, schema |
 | `firmware-build`, `firmware-flash`, `fw-test-configs`, `board-mode-config` | building and flashing images, test configs, board mode |

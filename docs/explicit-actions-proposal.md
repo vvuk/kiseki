@@ -1,0 +1,484 @@
+# Explicit actions apart from the G-code stream (proposal, K-682)
+
+Status: design decided 2026-12-12 (user: the direction of 2026-12-11,
+the decisions of 2026-12-12 and the four recommendations of section 13;
+decision 7 on 2026-12-13). Not built. Plan K-PLAN-16; slices K-683, K-685, K-684, K-686.
+
+## 1. The problem
+
+The daemon has one command thread and one FIFO command queue
+(`docs/daemon-proposal.md` section 3). Typed `fan.set` and
+`heater.set_target` calls are routed like G-code
+(`crates/kiseki-printer/src/core.rs`, `intake`, arm
+`Call::HeaterSetTarget | Call::FanSet`):
+
+| daemon state | today's path | effect |
+|---|---|---|
+| no job | queued in the command FIFO behind any `gcode.run` | a `fan.set` sent while a `LOAD_FILAMENT` macro (web Macros panel, `gcode.run`) sits in its `M109` runs only after the macro **and its motion** end |
+| job printing or paused | `typed_line` turns it into `SET_FAN` / `SET_HEATER_TEMPERATURE`, `inject_typed` hands it to the job runner | runs at the runner's next look (between lines, macro steps, arc chords, every 100 ms of a wait): prompt |
+
+The speed and flow factors (`M220`/`M221`) are fields of each
+`Interpreter` (`crates/kiseki-gcode/src/lib.rs`, `speed_factor`,
+`flow_factor`): only a G-code line on the right stream reaches them, and a
+job starts from a fresh interpreter. The live G-code offset is already
+outside the streams: one `GcodeOffset` cell per daemon session
+(`crates/kiseki-gcode/src/offset.rs`), shared by the console interpreter
+and every job's, written by `gcode_offset.set`/`adjust` at intake and read
+at each planned move.
+
+## 2. User direction
+
+- **The split is by how the request arrives** (DECIDED 2026-12-12). A
+  G-code line, from `gcode.run`, `gcode.batch`, a macro or a file, stays in
+  its stream in strict order: `M109` then `SET_FAN` means the fan after the
+  wait, and `M106` typed in the console is a G-code line like any other.
+  The console path does NOT get the job's inbox serving for G-code lines
+  (DECIDED 2026-12-11: it would reorder the stream).
+- **An action is a typed API call** (and the CLI word that sends it). It
+  acts on the machine promptly, outside every stream, whether the printer
+  is idle, inside a console command or macro, or inside a job (DECIDED
+  2026-12-11/12).
+- **The file is the print's plan** (DECIDED 2026-12-12, decision 2 of the
+  first draft). An action acts now; stream targets already on the
+  print-time queue (up to about 2 s ahead) still apply when their time
+  comes. The user cannot see where the print is in the file, so a revert
+  after 1.5 s is no different from one after 3 s. The first draft's
+  per-output counters are dropped; K-148's heater and fan part is declined
+  on that ground (section 7).
+- **`kiseki-cli` is as featureful as the web UI** (DECIDED 2026-12-12,
+  standing requirement; section 9).
+
+## 3. The model
+
+| | stream | action |
+|---|---|---|
+| what | ordered G-code and the typed calls that are G-code with a name: `gcode.run`, `gcode.batch`, job files, macros, `machine.home`, `machine.jog`, `machine.force_move`, `probe.at`, `heater.calibrate`, `heater.off_all`, ... | a typed call that sets an output or a live factor: `fan.set`, `heater.set_target`, `gcode_offset.set`/`adjust`, `factors.set` (speed, flow); later perhaps `led.set` |
+| order | strict, per stream | FIFO per kind of action (section 4); against a stream, by when each is applied |
+| state it touches | interpreter (modal state, position) and machine | machine outputs or the session's shared cells, never an interpreter's own fields |
+| answered | when it and its motion have ended | when it is applied |
+
+Already outside the streams, unchanged: `estop`, `machine.abort`,
+`machine.skip_dwell`, `job.pause`/`resume`/`cancel`, `queue.clear`.
+Not changed: `heater.off_all` stays queued and idle-only (user decision
+2026-12-07). Console G-code lines during a job keep the job injection of
+`docs/daemon-proposal.md` section 16 (they are the console's stream,
+joining the job between its lines in their order).
+
+## 4. Where actions run (decision 1, DECIDED 2026-12-12)
+
+Actions touch two kinds of state, and they need different things:
+
+| target | lock it needs | written by |
+|---|---|---|
+| fan duty, heater target | the machine lock (the setter may re-arm a heater over the link) | `Machine::set_fan`, `Machine::set_temperature` (through a conditional variant, section 6) |
+| G-code offset, speed factor, flow factor | a small mutex of a shared cell, never the machine lock | the cell's `apply`; every interpreter reads the cell when it plans a move (section 5) |
+
+**DECIDED (user, 2026-12-12): a hybrid.**
+
+- **Cells at intake.** The speed and flow factors move out of
+  `Interpreter` into a second session cell, `MotionFactors`, built like
+  `GcodeOffset` (section 5). `factors.set` and `gcode_offset.set`/`adjust`
+  are applied at intake.
+- **Machine outputs on a `daemon-actions` thread.** It has its own bounded
+  FIFO (16; full: `busy`). It takes one action at a time, checks it
+  (section 6) and calls the conditional setters, which take the machine
+  lock for the check and the set together. The thread is spawned with
+  `clock.spawn("daemon-actions", ..)`, as `daemon-command` is, and blocks
+  on its inbox through `kiseki-time`. A panic in it halts the machine and
+  ends the daemon like any daemon thread (the same fatal path; its name
+  joins `inject_panic`'s list; slice 1 tests it).
+
+**Rule for the intake** (every action arm, slices 1 and 2): the intake
+never takes the machine lock. It answers a cell action from the cell. It
+publishes with `refresh(false, ..)` or a publisher kick, never
+`refresh(true, ..)`, which reads `Machine::status()`, `fans()` and
+`eddy_probe_session()` under the machine lock. It reads state from the
+published snapshot and `live`, never `Machine::state()` or `status()`.
+`main` breaks this rule today: the `gcode_offset.*` and
+`job.exclude_object` arms call `refresh(true, ..)`, so an `estop` sent
+after a `gcode_offset.adjust` during a homing or a bed mesh waits until
+the operation ends (bug K-705). K-685 (factors) depends on K-705, or on
+the corrected pattern if it lands first. K-683's console line and event
+for `gcode_offset.*` must not bring the lock back.
+
+**What holds the machine lock.** An output action waits for the lock. A
+cell action never does.
+
+| operation | machine lock | an output action sent meanwhile |
+|---|---|---|
+| console `M109`/`M190`, `TEMPERATURE_WAIT`, a dwell | released between 100 ms looks | applied at once |
+| motion drain after a console line (`wait_idle`, a macro's moves) | queue lock only | applied at once |
+| `heater.calibrate` | per 250 ms read | applied at once, except its own heater and fan (refused, section 6) |
+| `resonance.measure` | per pass | applied at once |
+| a job's lines | per line | applied at once |
+| homing (`home_moved`: every axis, both approaches, the Z `xy-position` move, eddy Z homing), `probe.at`, Z tilt (every pass, correction and re-home), bed mesh (every point), eddy calibration start and accept sweeps, a single `move_to`/`force_move` | **held for the whole operation** (`machine.rs` `home_moved`, `z_tilt_adjust`, `bed_mesh_calibrate_area`, `probe_point`, `eddy_probe_calibrate_start`/`_accept_with`) | applied when the operation ends: seconds for a homing, minutes for a switch-probe mesh |
+
+What the caller sees while an output action waits: no answer yet. The
+request is outstanding. The web control page shows the control as busy
+(its per-method `isBusy`) and shows the answer when it comes; the CLI
+word waits for the answer. More than 16 waiting actions are answered
+`busy`. During a job this is no worse than today (the runner serves its
+inbox only between lines, and a mesh in the start G-code is one line).
+Decision 7 (DECIDED 2026-12-13): the wait is accepted for these slices.
+Whether to release the machine lock between probe points and homing
+axes at all is to be evaluated in K-726 (deferred).
+
+The alternatives as weighed for decision 1:
+
+| | hybrid (DECIDED) | command-thread check points | everything on `daemon-actions` |
+|---|---|---|---|
+| factors and offset | intake, at once; the interpreter reads the cell per planned move, whatever the command thread is doing | factors stay interpreter fields; served at check points only | the thread writes the cells: one extra hop, no gain |
+| console waits, motion drain | outputs at once | needs `wait_temperature` and `wait_idle` turned into hooked polls in `kiseki-machine` | as hybrid |
+| homing, probing, Z tilt, mesh, eddy sweeps | outputs when the operation ends; cells at once | nothing served | as hybrid |
+| `heater.calibrate`, `resonance.measure` | outputs at once between lock holds | not served unless each gets a hook | as hybrid |
+| job | at once; the runner no longer serves typed calls | the runner's existing points | as hybrid |
+| cost | one thread, one cell type (a copy of `GcodeOffset`) | callbacks through `kiseki-machine`'s blocking calls, gaps still left | one thread |
+
+Why the hybrid (recommended, then decided): moving the factors into a
+cell is what makes them reachable during a long command without a check
+point. The offset already shows the pattern: `offset.rs` documents that a
+change applies on the next planned move and rewrites nothing already
+planned. Outputs need the machine lock in any design; the thread gets it
+whenever the running operation lets go of it.
+
+Correctness of the output thread running beside the command thread:
+`set_temperature` and `set_fan` already run from a thread other than the
+motion thread (the job runner) and take the machine lock themselves. The
+interpreter keeps no copy of a target or a duty (`begin_wait`,
+`format_temps` read live values). The thread holds no daemon lock while
+it takes the machine lock (a caller's lock, then the machine's: the rule
+of `calibrate_run`); everything the conditional set checks under the
+machine lock is an atomic or a value passed in.
+
+## 5. Speed and flow factors as a shared cell
+
+| item | design |
+|---|---|
+| cell | `kiseki_gcode::MotionFactors` (clone shares the value): `speed`, `flow`, each a factor (1 = 100 %), range 1..1000 % as `M220`/`M221` today |
+| owner | one per daemon session, as `GcodeOffset`; the console interpreter and each job's interpreter get a clone; a default interpreter (one-shot modes) has its own |
+| writers | `M220 S`/`M221 S` lines of any stream (when the line is read), the job's injected console `M220`/`M221` (unchanged path), `factors.set {speed?, flow?}` (percent) at intake |
+| reader | `Interpreter::linear` (which calls `Machine::queue_move`) reads the cell once per call: feed times `speed` for moves with X/Y/Z, positive E with X/Y/Z times `flow` (today's rule, `lib.rs` `linear`) |
+| arcs | every chord of a `G2`/`G3` goes through `linear`, so a factor change applies from the next chord. This differs on purpose from the offset, which is taken once per arc (a mid-arc offset would bend the arc's geometry; a factor only changes speed and flow) |
+| effect | from the next move the interpreter plans; moves already planned (the lookahead and commit window, about 2 s of motion) keep the old value. At the nozzle a change shows after that window |
+| last writer | by the order of writes: an `M220` read after a `factors.set` overrides it, and the other way round. No print-time queue is involved (factors act at plan time), so the "file is the plan" rule has nothing to drop |
+| lifetime | reset to 100 % when a job starts and when it ends (decision 6, DECIDED 2026-12-12) |
+| model | a `factors` object (`speed`, `flow` in percent) in the object model, published on change by a kick (section 4's intake rule); the `motion` and `gcode_offset` objects are unchanged |
+
+The G-code offset needs no change of structure: `gcode_offset.set`/`adjust`
+are actions already, and Z offset adjustment is `gcode_offset.adjust {z}`.
+The changes are the console line and the event of section 8, and the
+intake rule of section 4 (K-705).
+
+## 6. Fan and heater actions
+
+| call | path | refusals (nothing changed) |
+|---|---|---|
+| `heater.set_target {heater, target}` | conditional `set_temperature` on `daemon-actions` (immediate, re-arms a disarmed heater) | unknown heater (`bad-request`); outside `0..=max-target` (`refused`); the extrusion-minimum rule; the heater a calibration drives (`refused`); a stop since intake (below) |
+| `fan.set {fan, duty}` | conditional `set_fan` on `daemon-actions` | unknown fan, duty outside 0..1 (`bad-request`); a fan bound by `with-motors` or `cool` (`refused`, as today); the fan a calibration drives (`refused`); an emergency stop since intake |
+
+`typed_line`, `inject_typed` and the `ConsoleRoute::Job` arm for typed
+calls are removed. The job runner's allow-list keeps its own
+`SET_FAN`/`SET_HEATER_TEMPERATURE`/`M104`/`M106` rows: those are G-code
+lines from the console.
+
+**The conditional set.** One `Machine` call per output action. Under a
+single machine-lock hold it checks, in order, then sets:
+
+1. the machine's thermal state (as today: faulted or shut down refuses);
+2. the calibration guard: a heater under a calibration's manual drive, or
+   the fan that calibration records with, is refused `refused`. This is a
+   machine rule: `calibrate_heater_with` marks both under the lock when
+   it starts and clears them when it ends. So the guard holds whatever
+   the order in which the actions thread and the command thread get the
+   lock (a check at intake alone would race a `heater.calibrate` queued
+   behind a homing);
+3. the stop check: a caller-supplied condition that reads only atomics
+   (`estop_seq`, the stop epoch, the daemon's `stopping` flag; below);
+4. the extrusion-minimum crossing, against the heater's target as it is
+   under this lock hold (a print-time target from the file may have
+   landed since intake).
+
+**Extrusion minimum** (DECIDED 2026-12-12). An action is refused only if
+it takes an extruder heater's **target** from at or above its
+`min-extrude-temp` to below it. Below the minimum already, any lower
+target is allowed. "Target" and not the measured temperature is the
+coordinator's reading of the decision. Where it applies (decision 3,
+DECIDED): while a job prints (running or pausing) or a queued command
+other than a job runs (a console line, batch, macro, homing, ...); never
+idle or paused. The actions thread reads that daemon state (`live`, the
+queue) just before the conditional set, outside the machine lock (lock
+order). It passes the result in, and the target comparison is made under
+the lock. A command that starts in the gap between that read and the set
+is not seen. The cost is one missed refusal; the machine's cold-extrusion
+check at commit still faults a cold extruding move, so no heater is left
+in an unsafe state by it. The refusal names the way out:
+"... below the extrusion minimum while `<command>` runs; `machine.abort`
+ends it".
+
+Console lines are not changed by this: the job runner keeps its own rule
+for console `M104`/`SET_HEATER_TEMPERATURE` during a print (any target
+below the minimum refused). The decision speaks of actions. Only the
+code that looks up the extruder's minimum is shared.
+
+**Waits on the heater an action changes.**
+
+| wait | action | effect |
+|---|---|---|
+| console or job `M109`/`M190` | new target > 0 | the wait waits for the new target (DECIDED 2026-12-12; for jobs since 2026-12-01). Both waits read the live target every 100 ms, so the console path needs no change, only a test. Two consequences of the existing waits, the same on both paths: the timeout still counts from the wait's start, so a late raise can time out (heater then turned off); and the wait compares `abs(t - target)`, so lowering the target below the current temperature during a heat-only `M109 S` makes it wait for cooling |
+| same | target 0 | console: the line fails `thermal` ("no target to wait for"), the macro or batch ends there, no fault; job: `failed` ("turned off while waiting"). For an extruder heater from at or above its minimum the crossing rule refuses this while the command runs, so in practice only the bed's wait can be ended this way; `machine.abort` ends a hotend's |
+| `TEMPERATURE_WAIT` (range, read-only) | any | unchanged: the range is what it waits for; its own timeout or `machine.abort` ends it |
+
+A stream's own later target wins: `M109 S220` read after a
+`heater.set_target 230` sets 220 when it runs (its `begin_wait` sets the
+target after the drain).
+
+**Stops since intake** (decision 5, DECIDED 2026-12-12, extended to the
+emergency stop). Each output action records two counters at intake:
+
+| counter | bumped by | when | drops |
+|---|---|---|---|
+| `estop_seq` (exists: every queued command records it) | `estop`, a fatal daemon stop (`fatal`) | as today | every output action recorded before: fans, lowering and raises |
+| stop epoch (new atomic) | `machine.abort`, `job.cancel`, `heater.off_all` | only when the stop is accepted: an abort answered `Signalled` (not `Nothing` or `NotAbortable`, and not refused during a job); a cancel that told the job to cancel (not refused); an all-off accepted at intake. An abort of any running command counts, homing included (the decided rule names `machine.abort` without exception) | heater raises recorded before (a target above the heater's current target); lowering and fans go on |
+
+A dropped action is answered `cancelled` ("overtaken by machine.abort",
+"... by an emergency stop"). Sound by order: each stop bumps its counter
+on the intake before it acts. Its heaters-off (abort of a heat wait, the
+cancel's cleanup, the all-off, the halt) needs the machine lock. So a set
+that saw the old counters under the lock comes before that heaters-off,
+which then turns it off. This also closes the window of an `estop`
+followed by a `machine.recover` before a waiting action gets the lock:
+`estop_seq` has changed, so the action is dropped, whatever the lock's
+fairness.
+
+A raise recorded after a `job.cancel` or `heater.off_all` was accepted
+but applied before the cancel's cleanup or the queued all-off runs is
+answered OK and turned off a moment later by that stop. This is correct
+by order (the stop came first and runs last); the answer says only that
+the set was made.
+
+## 7. Queued stream targets: the file is the plan (K-148)
+
+Unchanged from today and now DECIDED (2026-12-12): a stream's
+`M104`/`M140`/`M106`/`SET_FAN`/`SET_LED` is applied at print time
+(`queue_temperature`, `queue_fan`), up to about 2 s after the line was
+read. A target queued before an action still lands after it. An action
+sets the output now; the file's next target (queued or not) sets it
+again. The `docs/daemon-proposal.md` section 16 text "the file is the
+print's plan" stands.
+
+K-148: its heater and fan part ("drop queued targets older than a console
+change") is declined on this ground. Its two other ideas become their own
+issues: pressure advance from the console during a print (K-693, module
+motion) and parking and filament moves while paused (K-694). K-148 is
+closed as won't-do.
+
+## 8. Refusals, answers, console lines and events
+
+**By state** (at intake from the published snapshot and `live`, never the
+machine lock or `Machine::state()`; then the conditional set's checks of
+section 6):
+
+| state | `fan.set`, `heater.set_target` | `factors.set`, `gcode_offset.*` |
+|---|---|---|
+| config-error, no-device, connecting, shutdown | `state` | applied (a cell; as `gcode_offset.*` today) |
+| emergency stop latched | `state` ("machine.recover first") | applied |
+| faulted (as last published) | `fault` (the conditional set refuses thermal sets in any case; the fault turned heaters off) | applied |
+| idle, a console command running, printing, paused | runs | applied |
+| eddy calibration session open | runs, as today | applied |
+| `heater.calibrate` running | refused for its heater and its fan only, by the machine's calibration guard under the lock (section 6); other outputs run | applied |
+
+**Stop, restart, host loss.** `estop`: the halt first, then the output
+actions still in the inbox are answered `cancelled` and counted in its
+`dropped`; one already taken by the thread and waiting for the machine
+lock is dropped by its `estop_seq` (section 6). `queue.clear` does not
+touch actions. On daemon shutdown the inbox is closed and its actions
+answered `cancelled`. The thread is joined before the machine shuts
+down. An action still waiting for the machine lock when shutdown begins
+is checked against the daemon's `stopping` flag inside the conditional
+set (one more atomic of the stop check) or meets a shut-down machine:
+answered `cancelled` or `state`, never applied after the shutdown's
+heaters-off. A `session.reconnect` or `config.reload` changes nothing
+here: each output action takes the current machine (`s.machine()`), and
+with none it is answered `state`. The cells reset with the daemon
+session, as the offset does. A client that disconnects after sending
+still has its action run. Host loss: nothing new.
+
+**Answer.** Outputs: `OutputResult {output: [], machine}`, as today.
+`factors.set`: the new factors. `gcode_offset.*`: unchanged (the new
+offset).
+
+**Console line and event** (DECIDED 2026-12-12: each action gets both).
+Every action, applied or refused, makes one entry on the `console` topic,
+with the client id and a line naming the call, e.g. `fan.set part 0.50`,
+`heater.set_target hotend 210`, `factors.set speed=90`,
+`gcode_offset.adjust z=+0.02`. A refusal carries the error, as a console
+line's does. An applied action that changed something also makes one
+`info` event (`fan.set by client 3: part 50 %`), as `gcode_offset.*`
+already does. A slider sends once, on release (section 10), so neither
+log floods.
+
+## 9. CLI, and parity with the web UI
+
+**Requirement** (DECIDED 2026-12-12): every capability of the web pages
+has a `kiseki-cli` word. A web feature without a word is a gap with its
+own issue.
+
+**Action words** (slice 3, K-684):
+
+| word | call |
+|---|---|
+| `heater set NAME TARGET`, `heater off NAME` | `heater.set_target` (off: 0) |
+| `fan set NAME DUTY` (0..1 or `N%`) | `fan.set` |
+| `offset z+MM` etc. (exists) | `gcode_offset.adjust`/`set` |
+| `speed [PCT]`, `flow [PCT]` (none: show) | `factors.set`; shown from the `factors` object |
+
+In `console` and `tui` these words go into `IMMEDIATE`: they are sent at
+once even while a typed line is still running, as `abort` and `pause` are.
+Otherwise the console client would hold them back behind the macro and
+lose the point of an action.
+
+**Inventory** (web pages `web/src/routes/`, `web/src/lib/control/`,
+`web/src/lib/calibration/` against `crates/kiseki-cli`, 2026-12-12):
+
+| web capability | API | CLI |
+|---|---|---|
+| state, temperatures, positions, endstops, object model | `objects.*`, `state.get`, `machine.endstops` | `status`, `temps`, `endstops`, `model` |
+| estop, abort, skip dwell, clear queue, enable, release, recover, reconnect, reload | immediate and queued calls | the same words |
+| home all, per axis | `machine.home` | `home [x] [y] [z]` |
+| jog X/Y/Z, extrude/retract | `machine.jog` | **missing** (`force-move` is a different tool): K-687 |
+| heater target, heater off | `heater.set_target` | **missing**: K-684 (this proposal) |
+| all heaters off | `heater.off_all` | **missing**: K-688 |
+| fan slider | `fan.set` | **missing**: K-684 |
+| G-code offset (Z buttons, X/Y set) | `gcode_offset.*` | `offset` |
+| speed and flow factors | `factors.set` (new) | K-684 with K-685 |
+| files list, upload, delete, print, macro job | `files.*`, `PUT`, `job.start` | `files`, `upload`, `delete`, `print`, `print --run` |
+| file download | `GET /api/files/NAME` | **missing**: K-690 |
+| macros panel (list with parameter form, run) | `macros.list`, `gcode.run` | run: `gcode`; list: **missing**: K-689 |
+| job pause/resume/cancel, objects, exclude, plate view | `job.*` | `pause`, `resume`, `cancel`, `objects`, `exclude` (a list, no plate drawing: covered) |
+| console, event log | `gcode.run`, `log.get`, topics | `console`, `tui`, `log` |
+| eddy calibration procedure | `eddy.*` | `eddy` |
+| resonance check, measure, apply; accelerometer record | `resonance.*`, `accel.*` | `resonance`, `accel record` |
+| resonance spectra plot | `resonance.last` | text result only: **missing** the plotted series: K-692 |
+| monitor plots and history | `/monitor/*` | `monitor` |
+| use from another machine (WebSocket, token) | TCP port | Unix socket only, except `monitor`: **missing**: K-691 |
+| login, theme | page only | n/a |
+
+## 10. Web
+
+- **Sliders** (DECIDED 2026-12-12): a slider sends on release only, never
+  while dragging. The fan slider already does this (`onchange`,
+  `web/src/routes/Control.svelte:207`).
+- **New controls** (slice 4, K-686): speed and flow factors on
+  `#/control`, sent on release, enabled idle, printing and paused (as
+  heat), showing the `factors` object. The Z offset keeps its per-click
+  buttons (one request per click).
+- The heater and fan controls already send typed calls; they now answer
+  promptly during a macro's waits and moves, and when a homing or probing
+  operation ends (section 4), showing busy until then. The Macros panel is unchanged: a macro is a
+  stream (`gcode.run`).
+
+## 11. Tests (simulator, virtual time)
+
+Daemon integration tests in `crates/kiseki-printer/tests/integration/`,
+simulated Ender 3 (an extruder heater with a minimum, a bed, a part fan):
+
+| test | pins |
+|---|---|
+| `stream_order_is_kept_around_a_wait` | a console macro `M109 S200` then `SET_FAN FAN=part SPEED=1`: the fan stays 0 until the wait ends; a `gcode.run M106` sent during the wait runs after the macro |
+| `fan_set_acts_during_a_console_m109` | `fan.set` during a macro's `M109`: applied and answered within 250 ms, the macro still waiting |
+| `fan_set_acts_during_a_macros_motion` | the same during the `wait_idle` drain of a macro's long move |
+| `console_m109_waits_for_the_actions_target` | a raise during a console `M109` lengthens the wait; the bed to 0 during `M190` fails the line `thermal`, no fault |
+| `extrusion_minimum_crossing` | while a macro runs and while printing: 210 to 150 refused (the message names `machine.abort`), 150 to 100 allowed, 210 to 180 allowed; idle and paused: 210 to 0 allowed; a console `M104 S100` during a print still refused by the runner's rule |
+| `actions_during_a_job` | `fan.set`, `heater.set_target` printing and paused: within 250 ms with over 500 ms queued; the job's motor steps identical to the plain job |
+| `file_targets_queued_before_an_action_still_apply` | pins the file-is-the-plan rule: the file's queued `M104 S200`, then an action to 210, then 200 at its print time |
+| `factors_set_during_a_console_move_applies_to_later_moves` | a macro of many moves and an arc, `factors.set speed=50` midway: moves planned before keep their speed, later ones are half, the arc's later chords too; an `M220` read later overrides |
+| `factors_during_a_job_and_their_lifetime` | `factors.set` while printing, the injected `M221`, reset at job start and end (decision 6) |
+| `actions_make_console_lines_and_events` | one `console` entry per action, applied or refused; one event per applied change |
+| `intake_stays_free_during_a_homing` (K-705 regression, slices 1 and 2) | during a homing (or a test hook holding the machine lock): `gcode_offset.adjust`, then `factors.set`, then `estop`: all three answered at once, the halt within today's bound |
+| `outputs_wait_for_a_whole_homing`, `outputs_wait_for_a_bed_mesh` | `fan.set` during a multi-axis homing and during a bed mesh (and Z tilt): answered only when the operation ends, then applied; `factors.set` at once meanwhile |
+| `raise_overtaken_by_abort_is_dropped` (decision 5) | a test hook holds the action between intake and apply; `machine.abort` during a heat wait: `cancelled`, heaters stay 0; an abort answered `Nothing` bumps nothing (the raise applies) |
+| `in_flight_action_across_estop_and_recover` | an action held on the hook, `estop`, `machine.recover`, release: `cancelled` by `estop_seq`, fan and heater untouched |
+| `action_racing_heater_calibrate` | an action held on the hook, `heater.calibrate` started, release: `refused` by the machine's guard; target and fan untouched; after the run the heater is left as the calibration leaves it |
+| `actions_refused_by_state` | latched: `state`; faulted: `fault`; eddy session: runs; cells applied in every state |
+| `actions_inbox_full_is_busy` | 17 actions while a homing holds the lock: the 17th answered `busy` |
+| `shutdown_with_an_action_waiting_for_the_lock` | shutdown while an action waits behind a homing: answered once (`cancelled` or `state`), not applied, the thread joined |
+| `actions_thread_panic_halts` | `inject_panic("daemon-actions")`: the machine halts and the daemon ends as for the other threads |
+
+`kiseki-gcode` unit tests: the `MotionFactors` cell (range, sharing, the
+read per planned move). `kiseki-cli` tests for the new words, including
+immediate sending in the console. Web tests: the controls send once, on
+release.
+
+## 12. Costs and build plan
+
+| cost | estimate |
+|---|---|
+| devices, flash, wire, `SCHEMA_HASH` | none (host only) |
+| host RAM | one thread (default stack), an inbox of at most 16 calls, one small cell |
+| host CPU | one thread wake per output action; one uncontended mutex per planned move for the factors (the offset already takes one); unmeasured, negligible |
+| latency | cells: at intake. Outputs: the machine lock's next free moment, which is the end of the running machine operation that holds it (section 4): seconds for a homing, minutes for a switch-probe mesh; at once during waits, motion drains, calibration and measurement |
+| API | `factors.set` (new, action class), the `factors` object; `fan.set`, `heater.set_target`, `gcode_offset.*` reclassed as actions; `docs/daemon-proposal.md` section 3 gets the class row |
+
+| slice | issue | crates | what | rough size |
+|---|---|---|---|---|
+| 1 | K-683 | `kiseki-api` (the action class), `kiseki-machine` (conditional set, calibration guard), `kiseki-printer`, `kiseki-gcode` | `daemon-actions` thread with the fatal and panic path; `fan.set`, `heater.set_target` through it in every state; the conditional set; crossing rule; `estop_seq` and stop epoch; console line and event per action (also `gcode_offset.*`, keeping section 4's intake rule); `typed_line`/`inject_typed` removed; tests; daemon-proposal section 3 and 16 updates. Checks: `check-host.sh`, `check-web.sh` (`kiseki-api` changed) | 500-700 lines, as much in tests |
+| 2 | K-685 | `kiseki-gcode`, `kiseki-api`, `kiseki-printer` | `MotionFactors` cell read in `linear`, `factors.set`, the `factors` object, lifetime (decision 6), tests. Depends on K-705 or its corrected pattern. Checks: `check-host.sh`, `check-web.sh` (a new object kind) | 250-400 lines |
+| 3 | K-684 | `kiseki-cli` | `heater set/off`, `fan set`, `speed`, `flow`, immediate in the console; tests, user guide | 200-300 lines |
+| 4 | K-686 | `web` | speed and flow controls, sent on release | 150-250 lines |
+| later | none yet | all | `led.set` as an output action: with the thread in place it is one more arm plus the API, CLI and web surfaces; still optional | 300-500 lines |
+
+CLI parity gaps outside this proposal: K-687 (jog), K-688 (heater
+off-all), K-689 (macros), K-690 (download), K-691 (TCP and token), K-692
+(resonance spectra as CSV).
+
+Hardware test for slice 1 on the Ender 3: during `LOAD_FILAMENT`'s
+`M109`, `fan.set` from the web page turns the part fan within a second,
+and a `heater.set_target` raise of the hotend takes effect within a
+second and lengthens the wait (the re-arm goes over the link from the
+second thread while the command thread polls).
+
+## 13. Decisions
+
+Decisions 1, 3, 5 and 6: DECIDED by the user, 2026-12-12 (the
+recommendation (a) of each); the CLI words of section 9 confirmed.
+Decision 7: DECIDED by the user, 2026-12-13 (a); the lock release is
+K-726, to be evaluated first.
+
+1. **Where actions run.** (a) Hybrid: the cells (offset, speed, flow)
+   are written at intake and read per planned move; fan and heater go to
+   a `daemon-actions` thread. (b) Check points on the command thread, with
+   the factors kept in the interpreter. (c) Everything on the
+   `daemon-actions` thread. **Decided (a):** the cell is what lets a
+   factor reach a running command without a check point (the offset
+   already works so), and the thread covers every long operation that
+   releases the machine lock with no hooks in `kiseki-machine`.
+3. **Where the extrusion-minimum crossing rule applies.** (a) While a job
+   prints or any queued command other than a job runs; never idle or
+   paused. (b) Always, idle included. (c) Only while a job prints.
+   **Decided (a):** a running macro may extrude next, so its heater must
+   not drop below the minimum; idle and paused have nothing extruding, and
+   (b) would stop a user switching a hot, idle hotend off.
+5. **A heater raise overtaken by a stop.** (a) A stop epoch bumped by
+   `machine.abort`, `job.cancel` and `heater.off_all`: a raise received
+   before the stop is dropped and answered `cancelled`. (b) Apply in
+   arrival order, no check. **Decided (a):** otherwise an aborted
+   heat-up can be followed by a reheat that the abort did not see.
+6. **Lifetime of the speed and flow factors.** (a) Reset to 100 % when a
+   job starts and when it ends. (b) As today: reset at job start, kept
+   after it (the console inherits the job's). (c) Never reset within a
+   daemon session, as the G-code offset. **Decided (a):** every print
+   starts at the rate its file assumes, and a print's tuning does not
+   silently slow later console work.
+7. **Outputs during homing and probing** (from the review of
+   2026-12-12; DECIDED (a) 2026-12-13, K-726 filed as an evaluation). A whole homing, `probe.at`, Z tilt, bed mesh and the eddy
+   sweeps hold the machine lock from start to end, so a `fan.set` or
+   `heater.set_target` sent meanwhile waits until the operation ends
+   (section 4). (a) Accept it for these slices, and file an issue to
+   release the machine lock between homing axes and between probe points
+   in `kiseki-machine`. That would also shorten the publisher's stale
+   looks, and the wait of `estop`'s halt for the lock. (b) Accept it, no
+   issue. (c) Make the lock release part of slice 1. **Decided (a):**
+   the wait is no worse than today for a job, and a fan change during a
+   mesh is a convenience. The release touches every probing path and
+   wants its own design and review, so it should not delay the actions
+   that already work during waits and macros.
