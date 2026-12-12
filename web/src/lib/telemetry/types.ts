@@ -75,6 +75,8 @@ export interface MotionSnap {
   segments_per_s: N;
   merged_share: N;
   last_fault: string | null;
+  pass_max_us?: N;
+  wake_late_max_us?: N;
 }
 
 export interface LinkSnap {
@@ -93,6 +95,9 @@ export interface LinkSnap {
   prio_max_wait_s: number;
   inbox_dropped: number;
   failed: string | null;
+  send_us?: N;
+  send_max_us?: N;
+  tx_timeouts?: N;
 }
 
 export interface ClockSnap {
@@ -121,6 +126,8 @@ export interface DeviceSnap {
   link: LinkSnap;
   clock: ClockSnap;
   motors: MotorSnap[];
+  inflight?: N;
+  inflight_max_interval?: N;
 }
 
 export interface HeaterSnap {

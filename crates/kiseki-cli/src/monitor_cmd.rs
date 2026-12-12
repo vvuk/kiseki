@@ -413,8 +413,20 @@ fn summary(app: &App) -> Option<String> {
                 .map_or("-".into(), |q| format!("{:.0}ms", q * 1e3))
         })
         .collect();
+    // Longest pass and longest link send over the last second (the
+    // stream's interval maxima, 20 snapshots a second).
+    let last = app.hist.window(s.t_s, 1.0);
+    let pass = last
+        .iter()
+        .filter_map(|x| x.motion.pass_max_us)
+        .fold(0.0, f64::max);
+    let send = last
+        .iter()
+        .flat_map(|x| x.devices.iter())
+        .filter_map(|d| d.link.send_max_us)
+        .fold(0.0, f64::max);
     Some(format!(
-        "t {:.1}s {} job {} speed {:.0} mm/s seg {:.0}/s queued [{}]",
+        "t {:.1}s {} job {} speed {:.0} mm/s seg {:.0}/s queued [{}] pass {:.1}ms send {:.1}ms",
         s.t_s,
         s.state,
         s.job.as_ref().map_or("-".into(), |j| format!(
@@ -425,6 +437,8 @@ fn summary(app: &App) -> Option<String> {
         s.motion.speed_mm_s.unwrap_or(0.0),
         s.motion.segments_per_s.unwrap_or(0.0),
         q.join(" "),
+        pass / 1e3,
+        send / 1e3,
     ))
 }
 

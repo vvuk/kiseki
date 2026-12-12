@@ -118,6 +118,11 @@ pub trait LinkTx {
     type Error;
     /// Send one datagram.
     fn send(&mut self, msg: &[u8]) -> Result<(), Self::Error>;
+    /// Writes that timed out since the link opened, for links that count
+    /// them (serial); `None` otherwise.
+    fn tx_timeouts(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// Receiving half of a split link.

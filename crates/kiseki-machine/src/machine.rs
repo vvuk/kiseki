@@ -1559,12 +1559,13 @@ impl Machine {
         };
         let motion = {
             let (inner, q, h) = (inner.clone(), queue.clone(), health.clone());
+            let wake_clock = clock.clone();
             // The relay threads' real-time request, never in a virtual world
             // (`hub_cfg` is already off for simulated links).
             let rt = hub_cfg.rt_priority.filter(|_| !clock.is_virtual());
             clock
                 .spawn("machine-motion", move || {
-                    crate::queue::engine_loop(&inner, &q, rt, &h)
+                    crate::queue::engine_loop(&inner, &q, rt, &h, &wake_clock)
                 })
                 .ok()
         };

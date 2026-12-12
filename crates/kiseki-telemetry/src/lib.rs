@@ -20,6 +20,7 @@
 //! millimetres, `_c` degrees Celsius, `_per_s` per second; duties and
 //! shares are 0..1. A number that is not known (or not finite) is `null`.
 #![forbid(unsafe_code)]
+#![cfg_attr(test, allow(clippy::panic))]
 
 use serde::{Deserialize, Serialize};
 
@@ -228,6 +229,13 @@ pub struct MotionSnap {
     pub merged_share: Option<f64>,
     /// The last fault or abort while a run streamed.
     pub last_fault: Option<String>,
+    /// Longest single motion-thread pass since the previous snapshot, µs
+    /// (`null`: absent from an older stream).
+    pub pass_max_us: Option<f64>,
+    /// Largest lateness of a motion-thread pass since the previous
+    /// snapshot, µs: its start minus the instant the pass before asked to
+    /// wake at (`null`: absent from an older stream).
+    pub wake_late_max_us: Option<f64>,
 }
 
 /// One device.
@@ -256,6 +264,11 @@ pub struct DeviceSnap {
     pub clock: ClockSnap,
     /// Motors (hello order).
     pub motors: Vec<MotorSnap>,
+    /// Requests in flight (sent, reply not seen) at the snapshot (`null`:
+    /// no run streams, or an older stream).
+    pub inflight: Option<u64>,
+    /// Most requests in flight after a send since the previous snapshot.
+    pub inflight_max_interval: Option<u64>,
 }
 
 /// Host-side link counters of one device.
@@ -292,6 +305,14 @@ pub struct LinkSnap {
     pub inbox_dropped: u64,
     /// The link failed: why.
     pub failed: Option<String>,
+    /// Time spent inside the link's `send` calls since the previous
+    /// snapshot, µs (`null`: absent from an older stream).
+    pub send_us: Option<f64>,
+    /// Longest single `send` since the previous snapshot, µs.
+    pub send_max_us: Option<f64>,
+    /// Serial writes that timed out since the link opened (`null`: the link
+    /// does not count them).
+    pub tx_timeouts: Option<u64>,
 }
 
 /// Clock model of one device.
@@ -407,6 +428,23 @@ pub fn finite(x: f64) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A snapshot written before the stall diagnostics (K-698) still
+    /// parses; the new fields are `None`.
+    #[test]
+    fn a_snapshot_without_the_stall_fields_parses() {
+        let old = r#"{"type":"snap","seq":2,"t_s":0.1,"motion":{"idle":true},
+            "devices":[{"link":{"tx_msgs":4},"queued_s":0.2}]}"#;
+        let Ok(Record::Snap(s)) = Record::from_line(old) else {
+            panic!("old snapshot did not parse");
+        };
+        assert_eq!(s.motion.pass_max_us, None);
+        assert_eq!(s.motion.wake_late_max_us, None);
+        assert_eq!(s.devices[0].link.tx_msgs, 4);
+        assert_eq!(s.devices[0].link.send_max_us, None);
+        assert_eq!(s.devices[0].link.tx_timeouts, None);
+        assert_eq!(s.devices[0].inflight, None);
+    }
 
     #[test]
     fn round_trip_and_tolerance() {

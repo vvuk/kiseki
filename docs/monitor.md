@@ -78,7 +78,7 @@ At most 8 feed WebSockets are served at once; a ninth is `503`.
 ### TUI
 
 Default when stdin and stdout are terminals (`--plain` or no terminal: a
-summary line per second; `kiseki-cli monitor`). Panels: header (printer, machine state, job,
+summary line per second, ending with the longest motion pass and longest link send of the last second; `kiseki-cli monitor`). Panels: header (printer, machine state, job,
 progress gauge, ETA, window, dropped snapshots); queued motion per device
 over time with the guarantee line; per-motor queue fill heat strip (segments
 outstanding / queue depth, red = low, the worst moment per column) for the
@@ -387,12 +387,14 @@ After the hello a new client gets the last 64 events (see `event`).
 | `motion.segments`, `segments_per_s` | sent, all devices |
 | `motion.merged_share` | pieces absorbed by merging / (absorbed + segments generated), moves since machine bring-up |
 | `motion.last_fault` | last fault or abort while a run streamed |
+| `motion.pass_max_us`, `motion.wake_late_max_us` | stall diagnostics (K-698), per snapshot interval (reset at each snapshot): the longest single motion-thread pass, and the largest lateness of a wake (the instant the thread came out of its wait minus the wake the pass before returned, the 1 s watchdog cap included; 0 when kicked earlier; not measured while it waited for a kick only). Both are taken before the wait for the daemon's state lock, so that wait counts in them. A pass blocked in a link write shows in the next snapshot, which is itself delayed by the lock the pass holds. Absent (`null`) in older recordings; in a simulation they are virtual time |
 | `devices[].queued_s` | least queued motion over the device's motors at the last measurement (`null`: no run streams) |
 | `devices[].min_queued_s` | least since machine bring-up (compare with `min_queue_time_s`) |
 | `devices[].queued_min_interval_s` | least queued motion over **every** feed measurement since the previous snapshot (reset by the tap; `null`: none in the interval): sampling `queued_s` at 20 Hz misses dips between samples, this does not |
 | `devices[].below_guarantee_s` | time below the guarantee since machine bring-up |
 | `devices[].segments`, `segments_per_s` | sent |
-| `devices[].link` | host side of the link: `tx_msgs`, `tx_bytes`, `rx_msgs`, `rx_bytes` (datagrams, before link framing) and their `_per_s`; `prio_written`, `prio_failed`, `alive_dropped`, `stop_dropped`, `prio_max_wait_s` (stop/keepalive writer), `inbox_dropped` (received datagrams the client did not read), `failed` |
+| `devices[].link` | host side of the link: `tx_msgs`, `tx_bytes`, `rx_msgs`, `rx_bytes` (datagrams, before link framing) and their `_per_s`; `prio_written`, `prio_failed`, `alive_dropped`, `stop_dropped`, `prio_max_wait_s` (stop/keepalive writer), `inbox_dropped` (received datagrams the client did not read), `failed`; per interval `send_us` (total time inside the link's `send` calls, priority writes too) and `send_max_us` (longest single send), and `tx_timeouts` (serial writes that timed out since the link opened; `null` for links that do not count them) |
+| `devices[].inflight`, `devices[].inflight_max_interval` | requests in flight (limit 128) at the snapshot (`null`: no run streams) and the most seen right after the sends of a motion pass during the interval |
 | `devices[].clock` | `ppm` (rate error), `uncertainty_us` (`null` until the model has two samples), `samples`, `rtt_us` (newest clock exchange), `min_rtt_us` (window) |
 | `devices[].motors[]` | `outstanding` (sent, not reported completed; `null`: no run), `credit` (depth - outstanding), `waiting` (generated, not sent), `usteps` (position now), `steps_per_s` (signed: direction) |
 | `relay` | `stops` forwarded, `alive_forwarded` keepalives |

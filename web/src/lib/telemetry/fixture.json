@@ -67,6 +67,8 @@
           "samples": 40,
           "uncertainty_us": 3.0
         },
+        "inflight": 12,
+        "inflight_max_interval": 20,
         "link": {
           "alive_dropped": 0,
           "failed": "link down",
@@ -78,11 +80,14 @@
           "rx_bytes_per_s": 4000.0,
           "rx_msgs": 90,
           "rx_msgs_per_s": 150.0,
+          "send_max_us": 120.0,
+          "send_us": 300.0,
           "stop_dropped": 0,
           "tx_bytes": 9000,
           "tx_bytes_per_s": 20000.0,
           "tx_msgs": 100,
-          "tx_msgs_per_s": 200.0
+          "tx_msgs_per_s": 200.0,
+          "tx_timeouts": 0
         },
         "min_queued_s": 0.3,
         "motors": [
@@ -134,6 +139,7 @@
       "last_fault": "none",
       "merged_share": 0.3,
       "moves": 900,
+      "pass_max_us": 900.0,
       "pending": 3,
       "planned_s": 60.0,
       "runs": 2,
@@ -145,6 +151,7 @@
         20.0,
         0.4
       ],
+      "wake_late_max_us": 150.0,
       "window": 40
     },
     "print_time_s": 3.5,

@@ -166,6 +166,39 @@ fn tap_streams_and_stays_deterministic() {
             assert_eq!(d.clock.uncertainty_us.is_none(), d.clock.samples < 2);
         }
     }
+    // The stall diagnostics (K-698): present in every snapshot, sane (the
+    // run is in virtual time, so durations are virtual; the in-memory link
+    // has no write timeouts to count), and the in-flight window was seen
+    // in use and never above its limit.
+    for s in &snaps {
+        for v in [
+            s.motion.pass_max_us,
+            s.motion.wake_late_max_us,
+            s.devices[0].link.send_us,
+            s.devices[0].link.send_max_us,
+        ] {
+            assert!(
+                v.is_some_and(|v| v.is_finite() && v >= 0.0),
+                "seq {}: {v:?}",
+                s.seq
+            );
+        }
+        let l = &s.devices[0].link;
+        assert!(l.send_max_us <= l.send_us, "seq {}: {l:?}", s.seq);
+        assert_eq!(l.tx_timeouts, None);
+        let max = s.devices[0].inflight_max_interval.expect("inflight max");
+        assert!(
+            max <= kiseki_host::inflight::MAX_IN_FLIGHT as u64,
+            "seq {}",
+            s.seq
+        );
+    }
+    assert!(
+        snaps
+            .iter()
+            .any(|s| s.devices[0].inflight_max_interval.unwrap_or(0) > 0),
+        "no request was ever seen in flight"
+    );
     let b = scenario(true);
     assert_eq!(
         a.fine, b.fine,

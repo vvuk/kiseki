@@ -358,6 +358,19 @@ pub struct MotionStats {
     /// last took (and reset) it, s; infinity when none. Written on every
     /// feed measurement, read and reset only by the tap.
     pub min_buffered_interval: Vec<f64>,
+    /// Longest single motion-thread pass since the telemetry tap last took
+    /// (and reset) it: from the wake (before the wait for the `inner` lock)
+    /// to the end of `step`.
+    pub pass_max_interval: Duration,
+    /// Largest lateness of a wake since the tap last took it: the instant
+    /// the thread came out of its wait (before the `inner` lock) minus the
+    /// wake the previous pass returned, the watchdog cap included (zero
+    /// when something kicked it earlier; not measured when it waited for a
+    /// kick only).
+    pub wake_late_max_interval: Duration,
+    /// Per device: most requests in flight seen right after the sends of a pass since the tap
+    /// last took it.
+    pub inflight_max_interval: Vec<usize>,
     /// Per device: queued motion at the last measurement, s (while a run
     /// streams; see [`Engine::health`]).
     pub buffered: Vec<f64>,
@@ -701,6 +714,9 @@ pub(crate) struct Engine {
     idle_until: Option<Instant>,
     stalled: bool,
     last_step: Option<Instant>,
+    /// The instant the previous pass asked to run again at (`None`: when
+    /// kicked), for the lateness statistic.
+    planned_wake: Option<Instant>,
     /// No-progress watchdog: since when work is queued but nothing runs.
     stuck_since: Option<Instant>,
     /// A cold-extrusion stop found while committing (reason).
@@ -838,6 +854,16 @@ impl Engine {
             .map(|r| pt(r.epoch, now))
     }
 
+    /// Telemetry: requests in flight to device `dev` now (`None`: no run
+    /// streams to it).
+    pub(crate) fn inflight_now(&self, dev: usize) -> Option<usize> {
+        let r = self.run.as_ref()?;
+        r.devs
+            .iter()
+            .find(|d| d.dev == dev)
+            .map(|d| d.inflight.len())
+    }
+
     /// Telemetry: per machine motor in a streaming run, (segments sent
     /// but not completed, queue depth, generated but not sent).
     pub(crate) fn stream_fill(&self, motors: usize) -> Vec<Option<(u64, u64, u64)>> {
@@ -913,26 +939,43 @@ impl Inner {
     }
 
     /// One pass of the motion thread. Returns when it wants to run again
-    /// (`None`: when kicked).
-    pub(crate) fn engine_step(&mut self, q: &Queue) -> Option<Instant> {
+    /// (`None`: when kicked). `woke` is the instant the thread came out of
+    /// its wait, before it took the `inner` lock: the lateness of the wake
+    /// and the pass time (`pass_max_interval`) include the wait for the
+    /// lock.
+    pub(crate) fn engine_step(&mut self, q: &Queue, woke: Instant) -> Option<Instant> {
         let mut eng = std::mem::take(&mut self.engine);
+        let clk = self.clock();
+        if let Some(w) = eng.planned_wake.take() {
+            let late = woke.saturating_duration_since(w);
+            eng.stats.wake_late_max_interval = eng.stats.wake_late_max_interval.max(late);
+        }
         let r = self.step(&mut eng, q);
-        self.engine = eng;
-        match r {
+        let end = clk.now();
+        eng.stats.pass_max_interval = eng
+            .stats
+            .pass_max_interval
+            .max(end.saturating_duration_since(woke));
+        let active = eng.active();
+        let wake = match r {
             // With motion queued, pass at least every second (the
             // no-progress watchdog runs in the pass).
-            Ok(w) if self.engine.active() => {
-                let cap = self.clock().now() + Duration::from_secs(1);
+            Ok(w) if active => {
+                let cap = end + Duration::from_secs(1);
                 Some(w.map_or(cap, |w| w.min(cap)))
             }
             Ok(w) => w,
-            Err(l) => {
-                let reason = l.reason.clone();
-                self.fault_lost(l);
-                self.drop_queue(q, &reason);
-                None
-            }
+            Err(_) => None,
+        };
+        // The wake the thread really waits for (`None`: a kick).
+        eng.planned_wake = wake;
+        self.engine = eng;
+        if let Err(l) = r {
+            let reason = l.reason.clone();
+            self.fault_lost(l);
+            self.drop_queue(q, &reason);
         }
+        wake
     }
 
     /// Drop everything queued after a fault (the fault path halted the
@@ -2352,6 +2395,13 @@ impl Inner {
                 }
             }
         }
+        // Instrumentation: the most in flight right after the sends.
+        let st = &mut eng.stats;
+        st.inflight_max_interval.resize(self.devs.len(), 0);
+        for rd in &run.devs {
+            let n = &mut st.inflight_max_interval[rd.dev];
+            *n = (*n).max(rd.inflight.len());
+        }
         Ok(())
     }
 
@@ -2639,6 +2689,7 @@ pub(crate) fn engine_loop(
     q: &Queue,
     rt: Option<u8>,
     health: &crate::health::Health,
+    clock: &kiseki_time::Clock,
 ) {
     // Any end of this thread (a panic outside the catch below included)
     // stops heater duty (`Health::check`).
@@ -2664,8 +2715,10 @@ pub(crate) fn engine_loop(
         if stop == Some(true) {
             break;
         }
+        // Before the lock: the wait for it counts as lateness.
+        let woke = clock.now();
         let mut g = inner.lock();
-        wake = match crate::health::catch(|| g.engine_step(q)) {
+        wake = match crate::health::catch(|| g.engine_step(q, woke)) {
             Ok(w) => w,
             Err(p) => {
                 // A bug in planning, streaming or an action: fault (heaters

@@ -198,6 +198,7 @@ kprobe events are (`dwc2_hc_xacterr_intr`, `dwc2_hc_nak_intr`,
 non-interactively for the user. No dwc2 trace events.
 
 **Recording** (`scripts/usb-capture.sh`, run on bigfoot):
+The function tracer needs dwc2 (the CM5); on another host controller (the Sovol's EHCI/OHCI) the script finds no dwc2_* filter function and skips the tracer (the usb-core functions exist on every host, so they alone do not start it), saying so in `ftrace-skipped.txt`; usbmon, dmesg and the irq sampler still run.
 
 ```sh
 scp scripts/usb-capture.sh bigfoot:kiseki/

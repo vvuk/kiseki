@@ -237,7 +237,36 @@ impl Inbox {
 }
 
 /// One device link's write side.
+/// Time spent inside the link's `send` (every write, priority ones too),
+/// kept per interval, and the link's write-timeout count.
+struct SendTiming {
+    /// (total, longest single) since the last [`Hub::take_send_interval`].
+    interval: Mutex<(Duration, Duration)>,
+    /// The link's `tx_timeouts`; [`u64::MAX`]: the link does not count.
+    timeouts: AtomicU64,
+}
+
+impl Default for SendTiming {
+    fn default() -> Self {
+        Self {
+            interval: Mutex::default(),
+            timeouts: AtomicU64::new(u64::MAX),
+        }
+    }
+}
+
+/// Time inside link sends since the previous take
+/// ([`Hub::take_send_interval`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SendInterval {
+    /// Total time inside `send` calls.
+    pub total: Duration,
+    /// Longest single `send`.
+    pub max: Duration,
+}
+
 struct Port {
+    timing: Arc<SendTiming>,
     tx: Mutex<TxFn>,
     prio: Monitor<VecDeque<Prio>>,
     stats: Mutex<LinkWriteStats>,
@@ -783,11 +812,27 @@ impl Hub {
             return Err(HostError::ClockMismatch);
         }
         let (mut tx, mut rx) = link.split();
-        let txf: TxFn = Box::new(move |m: &[u8]| tx.send(m).map_err(|e| format!("{e:?}")));
+        let timing = Arc::new(SendTiming::default());
+        let t = timing.clone();
+        let tclock = clock.clone();
+        let txf: TxFn = Box::new(move |m: &[u8]| {
+            let t0 = tclock.now();
+            let r = tx.send(m).map_err(|e| format!("{e:?}"));
+            let d = tclock.now().saturating_duration_since(t0);
+            {
+                let mut i = lock(&t.interval);
+                i.0 += d;
+                i.1 = i.1.max(d);
+            }
+            t.timeouts
+                .store(tx.tx_timeouts().unwrap_or(u64::MAX), Ordering::Relaxed);
+            r
+        });
         let inbox = Arc::new(Inbox {
             q: Monitor::new(&clock, InboxState::default()),
         });
         let port = Arc::new(Port {
+            timing,
             tx: Mutex::new(txf),
             prio: Monitor::new(&clock, VecDeque::new()),
             stats: Mutex::default(),
@@ -908,6 +953,28 @@ impl Hub {
             s.rx_bytes = p.rx_bytes.load(Ordering::Relaxed);
             s
         })
+    }
+
+    /// Time spent inside link `idx`'s sends since the previous call
+    /// (reset here).
+    pub fn take_send_interval(&self, idx: usize) -> Option<SendInterval> {
+        self.shared.port(idx).map(|p| {
+            let mut i = lock(&p.timing.interval);
+            let (total, max) = std::mem::take(&mut *i);
+            SendInterval { total, max }
+        })
+    }
+
+    /// Writes of link `idx` that timed out (`None`: the link does not
+    /// count them, or nothing was sent yet).
+    pub fn link_tx_timeouts(&self, idx: usize) -> Option<u64> {
+        let n = self
+            .shared
+            .port(idx)?
+            .timing
+            .timeouts
+            .load(Ordering::Relaxed);
+        (n != u64::MAX).then_some(n)
     }
 
     /// Install a route (replacing one for the same source and group id).
@@ -1254,6 +1321,22 @@ mod tests {
         let id = MAX_LOG + 9;
         assert_eq!(l.get_mut(id).unwrap().trigger_tick, MAX_LOG as u32 + 9);
         assert!(l.get_mut(5).is_none(), "id 5 was dropped");
+    }
+
+    /// Time inside `send` is summed and its longest kept per interval, and
+    /// taking it resets it; a link without a timeout count reports none.
+    #[test]
+    fn send_time_is_kept_per_interval() {
+        let mut hub = Hub::new();
+        let (mut l0, _d0, _, _) = fake(&mut hub, Duration::from_millis(20));
+        assert_eq!(hub.link_tx_timeouts(0), None);
+        l0.send(&[1, 2, 3]).unwrap();
+        l0.send(&[1, 2, 3]).unwrap();
+        let i = hub.take_send_interval(0).unwrap();
+        assert!(i.max >= Duration::from_millis(20), "{i:?}");
+        assert!(i.total >= i.max * 2 - Duration::from_millis(1), "{i:?}");
+        assert_eq!(hub.take_send_interval(0).unwrap(), SendInterval::default());
+        assert_eq!(hub.link_tx_timeouts(0), None);
     }
 
     // This test's name is listed in .config/nextest.toml (serial step): rename it there too.

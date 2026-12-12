@@ -652,6 +652,9 @@ impl Machine {
             .iter_mut()
             .map(|x| std::mem::replace(x, f64::INFINITY))
             .collect();
+        let pass_max = std::mem::take(&mut g.engine.stats.pass_max_interval);
+        let late_max = std::mem::take(&mut g.engine.stats.wake_late_max_interval);
+        let inflight_max = std::mem::take(&mut g.engine.stats.inflight_max_interval);
         let health = g.engine.health(now, pending);
         let st = &g.engine.stats;
         let fill = g.engine.stream_fill(g.motors.len());
@@ -692,11 +695,14 @@ impl Machine {
                 segments_per_s: None,
                 merged_share: (pieces > 0).then(|| st.merged as f64 / pieces as f64),
                 last_fault: st.last_fault.clone(),
+                pass_max_us: Some(pass_max.as_secs_f64() * 1e6),
+                wake_late_max_us: Some(late_max.as_secs_f64() * 1e6),
             },
             devices: (0..g.devs.len())
                 .map(|i| {
                     let d = &g.devs[i];
                     let ls = g.hub.link_stats(i).unwrap_or_default();
+                    let send = g.hub.take_send_interval(i).unwrap_or_default();
                     DeviceSnap {
                         queued_s: health.buffered.get(i).copied().flatten().and_then(finite),
                         min_queued_s: st.min_buffered.get(i).copied().and_then(finite),
@@ -716,8 +722,13 @@ impl Machine {
                             prio_max_wait_s: ls.prio_max_wait.as_secs_f64(),
                             inbox_dropped: d.client.link().dropped(),
                             failed: g.hub.link_failed(i),
+                            send_us: Some(send.total.as_secs_f64() * 1e6),
+                            send_max_us: Some(send.max.as_secs_f64() * 1e6),
+                            tx_timeouts: g.hub.link_tx_timeouts(i),
                             ..LinkSnap::default()
                         },
+                        inflight: g.engine.inflight_now(i).map(|n| n as u64),
+                        inflight_max_interval: Some(inflight_max.get(i).map_or(0, |&n| n as u64)),
                         clock: ClockSnap {
                             ppm: d.clock.ppm(),
                             uncertainty_us: (d.clock.len() >= 2)

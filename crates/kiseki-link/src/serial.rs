@@ -229,6 +229,10 @@ impl SerialTx {
 impl LinkTx for SerialTx {
     type Error = SerialLinkError;
 
+    fn tx_timeouts(&self) -> Option<u64> {
+        Some(self.tx_timeouts)
+    }
+
     fn send(&mut self, msg: &[u8]) -> Result<(), SerialLinkError> {
         if msg.len() > SERIAL_MTU {
             return Err(SerialLinkError::TooLong);

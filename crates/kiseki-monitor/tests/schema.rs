@@ -83,6 +83,8 @@ fn fixture() -> serde_json::Value {
             segments_per_s: Some(800.0),
             merged_share: Some(0.3),
             last_fault: Some("none".into()),
+            pass_max_us: Some(900.0),
+            wake_late_max_us: Some(150.0),
         },
         devices: vec![DeviceSnap {
             queued_s: Some(0.4),
@@ -107,6 +109,9 @@ fn fixture() -> serde_json::Value {
                 prio_max_wait_s: 0.001,
                 inbox_dropped: 0,
                 failed: Some("link down".into()),
+                send_us: Some(300.0),
+                send_max_us: Some(120.0),
+                tx_timeouts: Some(0),
             },
             clock: ClockSnap {
                 ppm: 12.5,
@@ -122,6 +127,8 @@ fn fixture() -> serde_json::Value {
                 usteps: -1600,
                 steps_per_s: Some(-9600.0),
             }],
+            inflight: Some(12),
+            inflight_max_interval: Some(20),
         }],
         relay: RelaySnap {
             stops: 1,

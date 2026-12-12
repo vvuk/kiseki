@@ -15,7 +15,9 @@
 #
 # Recorders (all under $RUN, a dir in ~/kiseki/): usbmon text API of the bus
 # (usbmon.txt), the kernel log (dmesg.txt), the function tracer on the dwc2
-# channel interrupts and the hub's TT and reset paths (ftrace.txt),
+# channel interrupts and the hub's TT and reset paths (ftrace.txt; skipped,
+# with ftrace-skipped.txt saying so, unless the kernel has at least one
+# dwc2_* function: another host controller has only the usb-core ones),
 # /proc/interrupts and the dwc2 debugfs `state` once a second (irq.txt,
 # dwc2-state.txt, the last 120 s kept), usbmon's own counters (usbmon-stats-*.txt).
 # Analyse with scripts/usbmon-summary.py (see its --help).
@@ -45,16 +47,36 @@ start)
         > "$RUN/usbmon.txt" 2>/dev/null < /dev/null & echo $! > "$RUN/pid.usbmon"
     setsid nohup dmesg -w -T > "$RUN/dmesg.txt" 2>&1 < /dev/null & echo $! > "$RUN/pid.dmesg"
     # Function tracer: dwc2 channel interrupt kinds, the hub's TT clear and resets.
-    sudo -n cat $T/buffer_size_kb > "$RUN/ftrace-buffer-orig"
-    sudo -n sh -c "
-        echo 0 > $T/tracing_on
-        echo > $T/trace
-        echo 16384 > $T/buffer_size_kb
-        echo function > $T/current_tracer
-        echo 'dwc2_hc_xacterr_intr dwc2_hc_nak_intr dwc2_hc_nyet_intr dwc2_hc_ack_intr dwc2_hc_frmovrun_intr dwc2_hc_babble_intr dwc2_hc_ahberr_intr dwc2_hc_stall_intr usb_hub_clear_tt_buffer hub_tt_work hub_port_reset usb_reset_device' > $T/set_ftrace_filter
-        echo 1 > $T/tracing_on"
-    setsid nohup sudo -n sh -c "exec cat $T/trace_pipe" > "$RUN/ftrace.txt" 2>/dev/null < /dev/null &
-    echo $! > "$RUN/pid.ftrace"
+    # Only the wanted functions that this kernel has (a host without dwc2, like
+    # the Sovol's EHCI/OHCI, has none of the dwc2 ones). The filter is set while
+    # the tracer is still `nop`, and the function tracer is never enabled with
+    # an empty filter: that would trace every function and load the host.
+    WANT="dwc2_hc_xacterr_intr dwc2_hc_nak_intr dwc2_hc_nyet_intr dwc2_hc_ack_intr dwc2_hc_frmovrun_intr dwc2_hc_babble_intr dwc2_hc_ahberr_intr dwc2_hc_stall_intr usb_hub_clear_tt_buffer hub_tt_work hub_port_reset usb_reset_device"
+    HAVE=$(sudo -n cat $T/available_filter_functions 2>/dev/null | awk '{print $1}' | grep -xF -f <(printf '%s\n' $WANT) | tr '\n' ' ' || true)
+    case " $HAVE" in *" dwc2_"*) HAVE_DWC2=1 ;; *) HAVE_DWC2= ;; esac
+    if [ -z "$HAVE_DWC2" ]; then
+        echo "function tracer SKIPPED: no dwc2_* filter function exists in available_filter_functions (or tracefs is unreadable); usbmon, dmesg and the irq sampler still run" | tee "$RUN/ftrace-skipped.txt"
+        : > "$RUN/ftrace.txt"
+    else
+        sudo -n cat $T/buffer_size_kb > "$RUN/ftrace-buffer-orig"
+        if sudo -n sh -c "
+            set -e
+            echo 0 > $T/tracing_on
+            echo nop > $T/current_tracer
+            echo > $T/trace
+            echo 16384 > $T/buffer_size_kb
+            echo '$HAVE' > $T/set_ftrace_filter
+            echo function > $T/current_tracer
+            echo 1 > $T/tracing_on"; then
+            echo "$HAVE" > "$RUN/ftrace-used"
+            setsid nohup sudo -n sh -c "exec cat $T/trace_pipe" > "$RUN/ftrace.txt" 2>/dev/null < /dev/null &
+            echo $! > "$RUN/pid.ftrace"
+        else
+            echo "function tracer FAILED to start; turning it off" | tee "$RUN/ftrace-skipped.txt"
+            sudo -n sh -c "echo 0 > $T/tracing_on; echo nop > $T/current_tracer; echo > $T/set_ftrace_filter" || true
+            : > "$RUN/ftrace.txt"
+        fi
+    fi
     # Once a second: interrupt counts and the dwc2 host channel state (last 120 s).
     setsid nohup bash -c "
         while :; do
@@ -74,7 +96,7 @@ mark)
     label="$*"
     ts=$(tail -n 1 "$RUN/usbmon.txt" | awk '{print $2}')
     echo "${ts:-0} $label" >> "$RUN/marks.txt"
-    echo "PHASE $label" | sudo -n tee $T/trace_marker > /dev/null
+    [ -e "$RUN/ftrace-used" ] && { echo "PHASE $label" | sudo -n tee $T/trace_marker > /dev/null; }
     echo "$(date --iso-8601=ns) $label" >> "$RUN/marks-wall.txt"
     echo "marked '$label' at usbmon ts ${ts:-none}"
     ;;
@@ -89,13 +111,20 @@ stop)
     # (The [c] keeps the pattern from matching the pkill's own sudo parent.)
     sudo -n pkill -f "[c]at /sys/kernel/debug/usb/usbmon/${BUS}u" || true
     sudo -n pkill -f "[c]at $T/trace_pipe" || true
-    orig=$(cat "$RUN/ftrace-buffer-orig" 2>/dev/null | grep -oE '[0-9]+' | tail -n 1 || true)
-    orig=${orig:-1408}
-    sudo -n sh -c "echo 0 > $T/tracing_on; echo nop > $T/current_tracer; echo > $T/set_ftrace_filter; echo $orig > $T/buffer_size_kb" || true
+    # Restore the tracer when this run started one, or when one is on anyway
+    # (a run of the older script left no marker).
+    cur=$(sudo -n cat $T/current_tracer 2>/dev/null || true)
+    if [ -e "$RUN/ftrace-used" ] || { [ -n "$cur" ] && [ "$cur" != nop ]; }; then
+        orig=$(cat "$RUN/ftrace-buffer-orig" 2>/dev/null | grep -oE '[0-9]+' | tail -n 1 || true)
+        orig=${orig:-1408}
+        sudo -n sh -c "echo 0 > $T/tracing_on; echo nop > $T/current_tracer; echo > $T/set_ftrace_filter; echo $orig > $T/buffer_size_kb" || true
+    else
+        echo "no function tracer was started in this run; tracefs left alone"
+    fi
     sudo -n cat "/sys/kernel/debug/usb/usbmon/${BUS}s" > "$RUN/usbmon-stats-stop.txt" 2>&1 || true
     rm -f "$STATE"
     sleep 0.5
-    echo "$RUN: $(wc -l < "$RUN/usbmon.txt") usbmon events, $(wc -l < "$RUN/ftrace.txt") trace lines"
+    echo "$RUN: $(wc -l < "$RUN/usbmon.txt") usbmon events, $(wc -l < "$RUN/ftrace.txt" 2>/dev/null || echo 0) trace lines"
     echo "usbmon counters at stop:"; cat "$RUN/usbmon-stats-stop.txt"
     echo "left running (should be empty):"
     pgrep -af "[u]sbmon/${BUS}u|[t]race_pipe|[d]mesg -w" || true
