@@ -2,7 +2,9 @@
 
 Status: DECIDED 2026-12-11 (K-666). The direction and the six decisions
 of section 12 are the user's, each as recommended; the rest is the design
-the builder follows (details marked OPEN stay open). Not built.
+the builder follows (details marked OPEN stay open). Slices 1 (K-667)
+and 2 (K-668) built on the simulator (as-built notes in section 11);
+slice 3 not built; nothing run on hardware (hwtest 382).
 
 Reverses: `docs/decisions.md` Daemon section, "The monitor
 stays a separate tool; the daemon reverse-proxies its web feed" (2026-12-06,
@@ -306,6 +308,33 @@ as JSON values, so a `null` for a non-finite field folds like a parsed one); a
 line parsed again can differ from the snapshot it came from in the last
 digit of a long decimal (`serde_json` without `float_roundtrip`: turning it on
 shifts the TUI's render snapshots by a pixel, so it is left off).
+
+Slice 2 as built (K-668): `crates/kiseki-printer/src/monitor.rs` (`Feed`:
+`start`, `admit`, `serve_websocket`, `serve_range`, `failed`, `shutdown`;
+`contain` and `contained`; `MAX_CLIENTS` 8, `MAX_RANGES` 2), routed in
+`server.rs` after the token check, then Origin (`403`), a complete head
+(`400`), method (`405`: `GET` for the WebSocket, `GET`/`HEAD` for the
+range), the feed's bounds or its failure (`503`); without a feed `404`
+"telemetry is off (--no-telemetry)" (also on a one-shot's port until slice
+3 gives the one-shots `--telemetry --listen`). The process's panic hook is
+`kiseki_printer::panic_hook` (the same function in `main.rs` and the tests),
+which records nothing for a contained panic. After a caught panic the
+failure callback (`Feed::on_failure`, the daemon's `note`) logs the warn
+event; `kiseki_monitor::feed::Hub::disconnect_all` (new, works on a
+poisoned lock) drops the clients and closes the hub, so a client whose
+handshake was under way at the failure is closed, not registered. A
+`panic = "abort"` build is a compile error (containment needs unwinding).
+`--no-listen` runs no feed (decision 6: no monitor client without the
+port) and refuses `--telemetry-history-mb`. The 2-at-once bound covers every
+`/monitor/history` request, not only thinning ones (any range may thin).
+The `monitor` record's `status` stays `running` (no `new session` text:
+the record's `session` already tells a page). `--telemetry[=...]` stays
+in the daemon until slice 3 and adds the raw socket beside the sink;
+`--monitor`/`--no-monitor` are refused with a hint to `--no-telemetry`.
+Test hooks (feature `test-hooks`): `Feed::inject_panic(Inject::Thread |
+Inject::Client)` and `DaemonHandle::inject_panic("kiseki-telemetry")` (the
+sampler, through the job status it reads). Tests:
+`kiseki-printer/tests/integration/monitor_feed.rs` and `panic_hook.rs`.
 
 ## 12. Decisions (DECIDED by the user, 2026-12-11, each as recommended)
 

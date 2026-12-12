@@ -42,7 +42,7 @@ fn rig(tag: &str) -> (Daemon, Server, PathBuf, PathBuf) {
             static_dir: None,
             tokens: None,
             require_token: false,
-            monitor: None,
+            feed: None,
         },
     )
     .unwrap();

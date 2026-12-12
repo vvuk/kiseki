@@ -30,8 +30,9 @@
 //! not keep up loses live records (a bounded queue per client, dropped
 //! when full); a client whose writes block for [`WRITE_TIMEOUT`] is
 //! disconnected. A WebSocket client that has had nothing for
-//! [`PING_EVERY`] is sent a ping, which also finds a client gone without a
-//! FIN.
+//! [`PING_EVERY`] is sent a ping. A client gone without a FIN is found only
+//! once the records (or pings) fill the socket's send buffer and a write
+//! blocks for [`WRITE_TIMEOUT`]; there is no read deadline.
 
 use crate::history::{History, range_lines};
 use kiseki_httpd::{Query, consume_request, refuse_non_get, reply};
@@ -98,15 +99,23 @@ impl MonitorStatus {
 /// The live side: fans records out to the WebSocket clients.
 #[derive(Clone, Default)]
 pub struct Hub {
-    clients: Arc<Mutex<Vec<SyncSender<Arc<str>>>>>,
+    clients: Arc<Mutex<Clients>>,
     status: Arc<Mutex<(MonitorStatus, Option<Arc<str>>)>>,
+}
+
+/// The clients' queues, and whether [`Hub::disconnect_all`] closed the hub
+/// for good (a later client is not registered).
+#[derive(Default)]
+struct Clients {
+    queues: Vec<SyncSender<Arc<str>>>,
+    closed: bool,
 }
 
 impl Hub {
     /// Send one line to every client (dropped for a full one).
     pub fn broadcast(&self, line: &Arc<str>) {
         if let Ok(mut c) = self.clients.lock() {
-            c.retain(|tx| {
+            c.queues.retain(|tx| {
                 !matches!(
                     tx.try_send(line.clone()),
                     Err(TrySendError::Disconnected(_))
@@ -157,7 +166,33 @@ impl Hub {
 
     /// Connected WebSocket clients.
     pub fn clients(&self) -> usize {
-        self.clients.lock().map_or(0, |c| c.len())
+        self.clients.lock().map_or(0, |c| c.queues.len())
+    }
+
+    /// Drop every client's queue and close the hub for good: each
+    /// [`serve_websocket`] loop ends at its next look (within 100 ms), and
+    /// one that registers later (its handshake was under way) ends at once.
+    /// Works on a poisoned lock too (a host that abandons the feed after a
+    /// panic in it).
+    pub fn disconnect_all(&self) {
+        let mut c = self
+            .clients
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        c.queues.clear();
+        c.closed = true;
+    }
+
+    /// Register a client's queue; `false` when the hub is closed (or its
+    /// lock poisoned): the client gets nothing more.
+    fn register(&self, tx: SyncSender<Arc<str>>) -> bool {
+        match self.clients.lock() {
+            Ok(mut c) if !c.closed => {
+                c.queues.push(tx);
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -187,10 +222,14 @@ pub fn serve_websocket(
     let mut ws = kiseki_httpd::accept_websocket(s.try_clone()?, MAX_INBOUND, |_| true)?;
     // Register before copying the history: a record arriving in between
     // is then sent twice at worst (clients key snapshots by `seq`), never
-    // lost.
+    // lost. A closed hub (the host abandoned the feed during the
+    // handshake) takes no new client: it would get a backlog and then
+    // nothing, forever.
     let (tx, rx): (SyncSender<Arc<str>>, Receiver<Arc<str>>) = sync_channel(CLIENT_QUEUE);
-    if let Ok(mut c) = hub.clients.lock() {
-        c.push(tx);
+    if !hub.register(tx) {
+        let _ = ws.close(None);
+        let _ = ws.flush();
+        return Ok(());
     }
     // Pointers only under the lock; nothing is serialised or sent.
     let b = history

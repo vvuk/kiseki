@@ -1783,7 +1783,9 @@ impl DaemonHandle {
 
     /// Test hook: the daemon thread `thread` (`daemon-intake`,
     /// `daemon-command`, `daemon-publisher`) panics at its next look at its
-    /// work, as a bug in it would.
+    /// work, as a bug in it would. `kiseki-telemetry` (feature
+    /// `test-hooks`): the telemetry sampler panics at its next look at a
+    /// running job.
     #[doc(hidden)]
     pub fn inject_panic(&self, thread: &'static str) {
         *lock(&self.shared.inject) = Some(thread);
@@ -5773,7 +5775,16 @@ impl CommandThread {
         }
         if let Some(t) = &self.tap {
             let h = h.clone();
+            #[cfg(feature = "test-hooks")]
+            let s = s.clone();
             t.set_job(Some(Box::new(move || {
+                // Test hook: `inject_panic("kiseki-telemetry")` fails the
+                // sampler thread, which calls this.
+                #[cfg(feature = "test-hooks")]
+                #[allow(clippy::panic)] // the injected failure itself
+                if s.injected("kiseki-telemetry") {
+                    panic!("injected (kiseki-telemetry)");
+                }
                 Some(convert::job_telemetry(&h.status()))
             })));
         }

@@ -85,8 +85,10 @@ prevents it.
 ## 4. The monitor's stream through the daemon's port (DECIDED 2026-12-06, decision 8: option a)
 
 > Superseded by the user on 2026-12-11: the feed moves into
-> the daemon (option c), `docs/monitor-in-daemon-proposal.md` (DECIDED 2026-12-11, not built).
-> This section and section 13 describe what is built until then.
+> the daemon (option c), `docs/monitor-in-daemon-proposal.md` (DECIDED 2026-12-11).
+> Its slice 2 (K-668) built that and removed the proxy: this section and
+> section 13 are history; `proxy.rs`, `monitor_proxy.rs`, `--monitor` and
+> `--no-monitor` are gone (`docs/monitor.md` "The feed in the daemon").
 
 The OPEN question of daemon-proposal section 4 ("proxy or attach").
 
@@ -328,6 +330,9 @@ view asking again after a `401` upload and a lost socket; the fixture's
 `auth` and `login` shapes in `schema-check.ts`.
 
 ## 13. As built: the monitor's stream (2026-12-07, ksk-nqme)
+
+> Removed by K-668 (2026-12-11): the daemon serves the feed itself
+> (section 4's note). The code and tests named below no longer exist.
 
 Code: `crates/kiseki-printer/src/proxy.rs` (`Upstream`, the rebuilt
 request, the byte pipe), `crates/kiseki-printer/src/server.rs` (routing

@@ -26,9 +26,8 @@ The web pages must be built once before they can be served:
 ```
 
 To run Kiseki as a service, adapt the systemd user unit in
-`docs/user/examples/kiseki-printer.service`; for the Monitor page add
-`docs/user/examples/kiseki-monitor.service` beside it (see
-[The web pages](#the-web-pages)).
+`docs/user/examples/kiseki-printer.service`; the Monitor page needs
+nothing more (see [The web pages](#the-web-pages)).
 
 ### Options
 
@@ -43,10 +42,10 @@ To run Kiseki as a service, adapt the systemd user unit in
 | `--allow-origin ORIGIN` | a further web origin that may connect; repeatable | none |
 | `--require-token` | require an API token on a loopback port too (see [Access](#access)) | only off loopback |
 | `--static DIR` | the built web pages | `web/dist` |
-| `--monitor ADDR:PORT` | the `kiseki-monitor --web` whose feed the Monitor page gets through this port; loopback only | `127.0.0.1:8765` |
-| `--no-monitor` | do not forward the monitor's feed | forwarded |
+| `--no-telemetry` | no telemetry: no sampler, no Monitor page feed | on |
+| `--telemetry-history-mb N` | memory for the Monitor page's history, MB (4 to 1024; not with `--no-listen`, which serves no Monitor page) | 32 |
 | `--data DIR` | the data directory; G-code files are in `DIR/gcode/` | `$XDG_DATA_HOME/kiseki/<printer>/` |
-| `--telemetry[=PATH\|ADDR:PORT]` | publish telemetry for `kiseki-monitor` | off |
+| `--telemetry[=PATH\|ADDR:PORT]` | also publish the raw telemetry socket for `kiseki-monitor` | off |
 | `--no-rt` | do not ask for real-time thread priority | asked for |
 
 The simulation options and the remaining G-code options are the same as
@@ -630,27 +629,26 @@ a browser against a real print.
 
 `#/calibration` runs the eddy probe calibration described below.
 
-The Monitor section (`#/monitor`) is fed by `kiseki-monitor`, not by
-`kiseki-printer` itself: the daemon forwards the page's two requests
-(`/monitor/ws`, `/monitor/history`) to a `kiseki-monitor --web` on the
-same host (`--monitor`, default `127.0.0.1:8765`), so the page works on
-the daemon's address with the same login as the other pages. Run the
-monitor beside the daemon, and the daemon with `--telemetry`:
+The Monitor section (`#/monitor`) is fed by the daemon itself: telemetry
+is on by default, and the daemon serves the page's two requests
+(`/monitor/ws`, `/monitor/history`) on its own port with the same login as
+the other pages. It keeps a history of the stream in memory, 32 MB by
+default (`--telemetry-history-mb N`, 4 to 1024): the last 5 minutes at full
+rate and, on a Trident, about an hour of per-second minima and maxima
+before that. The history is gone when the daemon restarts. At most 8
+Monitor pages are served at once; a ninth gets "too many monitor
+connections". `--no-telemetry` turns telemetry off; the page then says
+"Telemetry is off on this daemon". With `--no-listen` there is no port to
+serve the page from, so the daemon keeps no monitor history either.
 
-```sh
-kiseki-printer --config printer.kdl --telemetry
-kiseki-monitor --web 127.0.0.1:8765 --plain     # a second terminal, or the unit below
-```
+A fault in the monitor's own code does not stop a print: the daemon logs
+"monitor failed: ...; telemetry off until the daemon restarts; printing is
+not affected", the Monitor page shows the message, and the page stays off
+until the daemon is restarted. A fault anywhere else in the daemon still
+halts the printer.
 
-As services: `docs/user/examples/kiseki-monitor.service` next to
-`kiseki-printer.service`; either can be restarted alone. While no monitor
-runs, the Monitor page shows "kiseki-monitor is not running at
-127.0.0.1:8765 (start it with kiseki-monitor --web)" and keeps retrying;
-a restarted monitor closes the page's feed, which reconnects by itself.
-At most 8 Monitor pages are served through the daemon at once; a ninth
-gets "too many monitor connections". `--no-monitor` turns the forwarding
-off. The monitor's own port (`http://127.0.0.1:8765/`) serves the same
-page and stays on loopback; see
+`kiseki-monitor --web` still works beside the daemon for now (with
+`--telemetry` on the daemon); see
 [Other commands](07-other-commands.md#telemetry-and-the-monitor).
 
 ## Calibrating the eddy probe

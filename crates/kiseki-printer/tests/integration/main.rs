@@ -31,7 +31,7 @@ mod idle_liveness;
 mod kin_nonlinear;
 mod macro_objects;
 mod macros;
-mod monitor_proxy;
+mod monitor_feed;
 mod objects;
 mod oneshot;
 mod outside_wake;

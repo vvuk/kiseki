@@ -30,9 +30,9 @@ export class MonitorView {
   hidden = $state<number[]>([]);
   loading = $state(false);
   note = $state<string | null>(null);
-  /** Why the feed is not open (a `502` from the daemon: no monitor
-   *  running), asked after every lost or refused connection; cleared when
-   *  the feed opens. */
+  /** Why the feed is not open (`404`: telemetry off; `503`: busy, or the
+   *  feed failed until the daemon restarts), asked after every lost or
+   *  refused connection; cleared when the feed opens. */
   away = $state<FeedProblem | null>(null);
   /** The snapshot the page's numbers show: the newest, frozen while
    *  paused (charts, header, bars and tables stop together). */
@@ -63,7 +63,7 @@ export class MonitorView {
   }
 
   /** The feed closed or was refused: the token may be gone (the login
-   *  form follows) or the monitor not running (the banner says so). The
+   *  form follows) or the feed off or failed (the banner says so). The
    *  socket's backoff bounds how often this asks. */
   private lost(): void {
     auth.lost();

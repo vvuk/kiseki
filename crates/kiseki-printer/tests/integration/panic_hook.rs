@@ -13,6 +13,7 @@ use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_machine::sim::SimOptions;
 use kiseki_printer::{Daemon, DaemonOptions, FailedThread};
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -107,6 +108,198 @@ fn a_panic_in_an_unguarded_thread_halts_before_the_exit() {
     drop(c);
     daemon.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The process's panic hook as `kiseki-printer` installs it, recording
+/// into `failed`; the exit timer replaced by a count of its starts.
+fn install_hook() -> (Arc<FailedThread>, Arc<AtomicU32>) {
+    let failed: Arc<FailedThread> = Arc::default();
+    let timers: Arc<AtomicU32> = Arc::default();
+    let t = timers.clone();
+    std::panic::set_hook(kiseki_printer::panic_hook(
+        std::panic::take_hook(),
+        failed.clone(),
+        move || {
+            t.fetch_add(1, Ordering::SeqCst);
+        },
+    ));
+    (failed, timers)
+}
+
+/// The warn events of the daemon's log.
+fn warnings(c: &kiseki_printer::LocalClient) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut after = None;
+    for _ in 0..100 {
+        let v = c
+            .call(Call::LogGet(kiseki_api::LogGetParams {
+                after,
+                limit: None,
+            }))
+            .unwrap();
+        let r: kiseki_api::LogResult = serde_json::from_value(v).unwrap();
+        after = r.events.last().map(|e| e.seq);
+        out.extend(
+            r.events
+                .iter()
+                .filter(|e| e.level == kiseki_api::Level::Warn)
+                .map(|e| e.message.clone()),
+        );
+        if !r.more {
+            break;
+        }
+    }
+    out
+}
+
+/// A panic in the monitor's feed (decision 1 of 2026-12-11) during a
+/// print: contained. The print completes, the machine never halts and no
+/// thread is recorded as failed; the feed is off (its thread ended, so the
+/// sampler dropped its sink) and both paths answer `503`; a warn event
+/// says so.
+fn a_feed_panic_is_contained(seed: u64, at: kiseki_printer::monitor::Inject) {
+    use crate::monitor_feed::{Rig, get, until, until_v, wait, ws, ws_status};
+    let (failed, timers) = install_hook();
+    let (r, c) = Rig::up(seed, true, None);
+    r.sleep(500);
+    r.print(&c);
+    wait(&c, 60, |d| d.summary == Summary::Printing);
+    r.feed().inject_panic(at);
+    if at == kiseki_printer::monitor::Inject::Client {
+        // The client's loop panics before its handshake: no answer.
+        assert!(ws(r.addr(), "", &[]).is_err());
+    }
+    // Printing goes on while the feed fails.
+    until_v(&r, "the feed failed", || r.feed().failed().is_some());
+    assert_eq!(c.state().unwrap().summary, Summary::Printing);
+    let d = wait(&c, 600, |d| d.job.is_none());
+    let last = d.last_job.as_ref().unwrap();
+    assert_eq!(last.status.state, "done", "{:?}", last.output);
+    let h = r.daemon.as_ref().unwrap().handle();
+    assert!(!h.failed(), "the machine was halted");
+    assert_eq!(failed.get(), None, "a contained panic was recorded");
+    assert_eq!(
+        timers.load(Ordering::SeqCst),
+        0,
+        "a contained panic started the exit timer"
+    );
+    assert!(!r.dir.join("estop-latched").exists());
+    // The feed is off for good.
+    until("the feed thread ended", || !r.feed().running());
+    let m = r.feed().failed().unwrap();
+    assert!(m.contains("injected"), "{m}");
+    let (code, body) = get(r.addr(), "/monitor/history?from=0&to=0", "");
+    assert_eq!(code, 503, "{body}");
+    assert!(body.contains("restart the daemon"), "{body}");
+    assert_eq!(ws_status(ws(r.addr(), "", &[])), 503);
+    let w = warnings(&c);
+    assert!(
+        w.iter()
+            .any(|m| m.contains("monitor failed") && m.contains("printing is not affected")),
+        "{w:?}"
+    );
+    drop(c);
+}
+
+#[test]
+fn a_panic_in_the_feed_thread_is_contained_and_the_print_completes() {
+    a_feed_panic_is_contained(91, kiseki_printer::monitor::Inject::Thread);
+}
+
+#[test]
+fn a_panic_in_a_feed_client_is_contained_and_the_print_completes() {
+    a_feed_panic_is_contained(92, kiseki_printer::monitor::Inject::Client);
+}
+
+/// The sampler is not contained (it holds the machine lock): a panic in it
+/// during a print is recorded by the same hook, and the exit path halts
+/// the machine as for any thread.
+#[test]
+fn a_panic_in_the_sampler_still_halts() {
+    use crate::monitor_feed::{Rig, until_v, wait};
+    let (failed, timers) = install_hook();
+    let (r, c) = Rig::up(93, true, None);
+    c.call(Call::GcodeRun(GcodeRunParams {
+        line: "M104 S200".into(),
+    }))
+    .unwrap();
+    r.print(&c);
+    wait(&c, 60, |d| d.summary == Summary::Printing);
+    let h = r.daemon.as_ref().unwrap().handle();
+    h.inject_panic("kiseki-telemetry");
+    until_v(&r, "the sampler's panic recorded", || {
+        failed.get().is_some()
+    });
+    assert_eq!(failed.get(), Some("kiseki-telemetry"));
+    assert_eq!(
+        timers.load(Ordering::SeqCst),
+        1,
+        "the exit timer not started"
+    );
+    // The process's watcher: halt, then exit.
+    h.fatal("kiseki-printer process");
+    assert!(h.halt_done());
+    for _ in 0..20 {
+        assert!(!r.heater_on(), "heater on after the failure");
+        r.sleep(100);
+    }
+    assert!(r.dir.join("estop-latched").exists());
+    drop(c);
+}
+
+/// A feed client admitted just before the feed failed, whose handshake
+/// ends after the failure (the window between `admit` and the hub's
+/// registration): it is not registered, gets no backlog and is closed at
+/// once, its place freed (it lingered with only pings before).
+#[test]
+fn a_client_admitted_before_the_failure_is_closed_at_once() {
+    use crate::monitor_feed::{Rig, until_v, ws};
+    use kiseki_httpd::tungstenite::Message;
+    use kiseki_printer::monitor::{Inject, WS_PATH};
+    let (failed, timers) = install_hook();
+    let (r, c) = Rig::up(42, true, None);
+    r.sleep(1000);
+    let f = r.feed().clone();
+    let permit = f.admit(WS_PATH).unwrap();
+    f.inject_panic(Inject::Thread);
+    until_v(&r, "the feed failed", || f.failed().is_some());
+    // The admitted connection is served only now.
+    #[allow(clippy::disallowed_methods)]
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let a = l.local_addr().unwrap();
+    let f2 = f.clone();
+    #[allow(clippy::disallowed_methods)]
+    let srv = std::thread::spawn(move || {
+        let (s, _) = l.accept().unwrap();
+        let _p = permit;
+        f2.serve_websocket(s, &kiseki_httpd::Query("")).is_ok()
+    });
+    let mut w = ws(a, "", &[]).unwrap();
+    let mut texts = 0;
+    let closed = loop {
+        match w.read() {
+            Ok(Message::Text(_)) => texts += 1,
+            Ok(Message::Close(_)) => break true,
+            Ok(_) => {}
+            // A read timeout (10 s) means the client lingered.
+            Err(e) => {
+                break !matches!(
+                    e,
+                    kiseki_httpd::tungstenite::Error::Io(ref io)
+                        if matches!(io.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
+                );
+            }
+        }
+    };
+    assert!(closed, "the late client was not closed");
+    assert_eq!(texts, 0, "the late client got records");
+    #[allow(clippy::disallowed_methods)]
+    let served = srv.join().unwrap();
+    assert!(served);
+    assert_eq!(f.clients(), 0, "the late client kept its place");
+    assert_eq!(failed.get(), None);
+    assert_eq!(timers.load(Ordering::SeqCst), 0);
+    drop(c);
 }
 
 #[test]

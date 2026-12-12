@@ -2,19 +2,19 @@
 
 Svelte 5 + TypeScript + Vite; charts with uPlot. Three sections
 (`src/routes.ts`): the live monitor (`#/monitor`, fed by
-`kiseki-monitor --web`; `docs/monitor.md`, "Web UI"), the control page
+`kiseki-printer`'s telemetry; `docs/monitor.md`, "Web UI"), the control page
 (`#/control`, fed by `kiseki-printer`; `docs/user/06-running-kiseki.md`) and the
 calibration page (`#/calibration`, fed by `kiseki-printer`: one section per
 procedure in `src/lib/calibration/procedures.ts`: the eddy probe
 (`docs/eddy-calibration-daemon-proposal.md` section 15) and the resonance
 measurement (`docs/resonance-measurement-proposal.md` section 16)). Each page
 talks to the server that served it. The monitor's feed (`/monitor/ws`,
-`/monitor/history`) is answered by `kiseki-monitor --web` and forwarded by
-`kiseki-printer` to it, so every page works on the daemon's port; the
-monitor's own port serves the Monitor page alone. After a lost feed the
-page asks `/monitor/history` for an empty range and shows why
-(`src/lib/monitor/feed.ts` `probeFeed`: the daemon's `502` message when no
-monitor runs). A configuration front end is
+`/monitor/history`) is served by `kiseki-printer` itself, so every page
+works on the daemon's port (`kiseki-monitor --web` answers the same paths
+until it is retired). After a lost feed the page asks `/monitor/history`
+for an empty range and shows why (`src/lib/monitor/feed.ts` `probeFeed`:
+`404` telemetry off, `503` busy or the feed failed, with the daemon's
+message). `npm run dev` proxies `/api/` and `/monitor/` to the daemon. A configuration front end is
 meant to grow here as a further route.
 
 The control page and the calibration page read the daemon's object model
@@ -59,18 +59,14 @@ Node.
 ## Develop
 
 ```sh
-# A data source: a replay (or a live print, see docs/monitor.md)
-cargo run -p kiseki-monitor -- --replay crates/kiseki-monitor/testdata/trident-sim-print.jsonl.gz --web --plain
-# The dev server with hot reload; /monitor/ws and /monitor/history are proxied to the
-# monitor (KISEKI_MONITOR=http://host:port to point elsewhere)
-cd web && npm run dev
-
-# The control page: a daemon on the simulator. `/api/ws` and the rest of
-# `/api/` (uploads, the token's login paths) are proxied to it
+# A daemon on the simulator: every page's data source. `/api/` and
+# `/monitor/` (the Monitor page's feed) are proxied to it
 # (KISEKI_DAEMON=http://host:port to point elsewhere); the daemon checks
-# the WebSocket's Origin, so the dev server's must be allowed. With
+# the WebSockets' Origin, so the dev server's must be allowed. With
 # `--require-token` the page shows its login form (src/lib/Login.svelte).
 cargo run -p kiseki-printer -- --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim --allow-origin http://localhost:5173
+# The dev server with hot reload
+cd web && npm run dev
 ```
 
 ## Checks

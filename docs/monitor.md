@@ -10,8 +10,10 @@ real charts (part 2: `web/`, see "Web UI" below).
 
 Decided by the user on 2026-12-11: the feed moves into the
 daemon and the `kiseki-monitor` binary goes
-(`docs/monitor-in-daemon-proposal.md`, DECIDED, not built). This page
-describes what is built.
+(`docs/monitor-in-daemon-proposal.md`, DECIDED). Slices 1 and 2 are built:
+the daemon serves the feed itself ("The feed in the daemon" below); the
+binary, its socket reader and the raw socket tap stay until slice 3. This
+page describes what is built.
 
 The tap is a **diagnostic stream, not the host's public API**
 (`docs/extensions-and-api.md`): fields may change with any release.
@@ -22,9 +24,10 @@ The tap is a **diagnostic stream, not the host's public API**
 |---|---|---|
 | stream format | `crates/kiseki-telemetry` | record types (serde), `FORMAT`, default socket path |
 | tap | `crates/kiseki-machine/src/telemetry.rs` | sampler thread, `Machine::telemetry_snapshot`, `Machine::telemetry_hello` |
-| host | `kiseki-printer ... [--telemetry[=PATH\|ADDR:PORT]] [--pace N]` (daemon or one-shot `run FILE`) | starts the tap |
+| host | `kiseki-printer` (daemon: on unless `--no-telemetry`; `--telemetry[=PATH\|ADDR:PORT]` adds the raw socket, daemon or one-shot `run FILE`) | starts the tap |
+| daemon feed | `crates/kiseki-printer/src/monitor.rs` | the `monitor-feed` thread, history, `/monitor/ws` and `/monitor/history` on the daemon's port; panics contained |
 | monitor | `crates/kiseki-monitor` (`kiseki-monitor` binary) | a library (`history`, `feed`: hub, WebSocket loop, range reply; `recording`) and the binary on it: reader, TUI, record/replay, static files |
-| in-process sink | `telemetry.rs` `TapOptions::sink` | the sampler's `try_send` channel for an in-process feed (slice 1 of the monitor-in-daemon proposal; nothing in the daemon uses it yet) |
+| in-process sink | `telemetry.rs` `TapOptions::sink` | the sampler's `try_send` channel to the daemon's feed |
 
 ## Running
 
@@ -158,17 +161,15 @@ monitor keeps 5 minutes at full rate and 2 hours as per-second minima and
 maxima). A bad number is `400`.
 
 **`/monitor/ws` and `/monitor/history`** are the same two endpoints under
-the paths `kiseki-printer` forwards to this server
-(`docs/daemon-front-door-proposal.md` section 4 and "As built" section
-13): the daemon's TCP port passes them on to `--monitor ADDR` (default
-`127.0.0.1:8765`), behind its own token check and Origin rule, so the
-Monitor page uses one path whichever server served it. Through the
-daemon the request is rebuilt (path rewritten, only `full_s`, `every_s`,
-`cap` or `from`, `to`, `step` with numeric values kept, no cookie or
-credential), at most 8 such connections at once. A WebSocket client that
-has had nothing for 30 s (`web::PING_EVERY`) is sent a ping, so the
-daemon can tell a quiet monitor from a hung one (it gives up on 90 s of
-silence from either side; a browser answers each ping).
+the paths the daemon serves (below), so the Monitor page uses one path
+whichever server served it. A WebSocket client that has had nothing for
+30 s (`feed::PING_EVERY`) is sent a ping; in the daemon that never
+happens, as the in-process sink sends 20 Hz always. Neither a ping nor a
+record finds a client gone without a FIN (a suspended laptop, a phone off
+the network) at once: a write to it succeeds into the local send buffer.
+The stream fills that buffer (how soon depends on the socket's buffer
+size), the next write blocks, and after the 2 s write timeout the client
+is dropped and its places freed. There is no read deadline on the client.
 
 Static files: `index.html` and other unhashed files are sent with
 `Cache-Control: no-cache`, files under `/assets/` (content-hashed names)
@@ -180,12 +181,60 @@ as the parsed struct and the received line (the line is about 2.5 KB on the
 sample recording's Trident; the parsed struct is unmeasured, about as much
 again). The counts bound it: up to 6000 full-rate entries and 14400
 decimated ones (`2 x OLD_CAP`), 20400 in all: about 52 MB of lines alone at
-the defaults. The library also has a line-only history bounded by a byte
-budget (`History::with_budget`, lines plus 100 bytes per entry; the full-rate
-tier at most half of it, 5 minutes at most; 32 MB default, 4 to 1024 MB) for
-the daemon's in-process feed (`docs/monitor-in-daemon-proposal.md`; the daemon
-side is not built yet). The history lock is held only to copy pointers, so a
-new client cannot stall the monitor.
+the defaults. The daemon's history is lines only, bounded by a byte budget
+(below). The history lock is held only to copy pointers, so a new client
+cannot stall the monitor.
+
+### The feed in the daemon
+
+`kiseki-printer` (the daemon, not a one-shot) has telemetry on by default
+(`--no-telemetry` turns it off; `--no-listen`, with no TCP port to serve it
+on, runs no feed): its tap has the in-process sink, which the
+sampler treats as a client that is always connected (20 Hz), and the
+`monitor-feed` thread (`crates/kiseki-printer/src/monitor.rs`, a plain OS
+thread, never a clock participant) pushes every record into a line-only
+history and fans it out to the WebSocket clients. The routes are answered
+on the daemon's TCP port by `kiseki_monitor::feed` after the daemon's
+token check, Origin rule (a page of another site cannot read the feed) and
+method check (`GET` for the WebSocket, `GET` or `HEAD` for the range):
+
+| case | answer |
+|---|---|
+| `--no-telemetry` (and the one-shots, which serve no feed) | `404` `{code: "not-found", message: "telemetry is off (--no-telemetry)"}` |
+| no valid token where one is needed | `401`, as `/api/` |
+| `Origin` not the daemon's own (or allowed) | `403` |
+| non-`GET` WebSocket, non-`GET`/`HEAD` range | `405` |
+| 8 feed WebSockets open, or 2 range requests running | `503` `busy` ("too many monitor connections (8)", "too many monitor history requests (2)") |
+| the feed failed (below) | `503` `io` "the monitor failed (...): restart the daemon to get it back" |
+
+Each feed WebSocket is one of the server's 64 connection places and one
+thread. The `monitor` record says `mode` `live`, `status` `running`.
+
+History: `--telemetry-history-mb N` (default 32, 4 to 1024): line bytes
+plus 100 bytes per entry; the full-rate tier keeps at most 5 minutes or
+half the budget, the decimated tier (a min/max pair per second) the rest,
+oldest dropped first; events (500 at most) are outside the budget. With the
+measured 2548-byte Trident line, 32 MB holds the full 5 minutes (about
+15 MB) and about 55 minutes of minima and maxima. The history lives in
+memory only: a daemon restart starts empty. A `session.reconnect` starts a
+new stream (a new hello), which the pages see as a new session.
+
+Panics (safety rule, `docs/decisions.md`, decision 1 of 2026-12-11): every
+piece of feed code runs inside `monitor::contain`, which sets a
+thread-local mark and catches the unwind: the feed thread's whole body,
+and on a connection thread the WebSocket loop and the range reply. The
+daemon's panic hook (`kiseki_printer::panic_hook`) prints a panic with the
+mark set and records nothing else, so it neither starts the exit timer nor
+halts the machine. After a caught panic the feed is failed for good: the
+clients' queues are dropped (their loops end), the feed thread ends (so
+the sampler loses its sink and falls back to its 500 ms watch), both paths
+answer `503`, and a `warn` event "monitor failed: ...; telemetry off until
+the daemon restarts; printing is not affected" goes to the log and the
+control page; no automatic restart. The feed shares no lock with the
+machine or the daemon core; the sampler only `try_send`s to it. A panic
+anywhere else, the sampler included (it holds the machine lock), halts the
+machine and exits 70 as before. An abort (allocation failure, stack
+overflow) is not contained; the byte budget bounds the feed's memory.
 
 ### Web UI (`web/`)
 
@@ -367,7 +416,8 @@ The first look emits the current machine and job state.
 
 ## Cost and isolation
 
-* **No tap, no cost**: without `--telemetry` nothing is constructed; the
+* **No tap, no cost**: without a tap (`--no-telemetry`; a one-shot
+  without `--telemetry`) nothing is constructed; the
   only additions on the machine's paths are counter arithmetic (hub rx
   counters are atomics bumped *after* the stop relay has seen the
   datagram, so nothing sits in front of the relay).
@@ -398,7 +448,11 @@ The first look emits the current machine and job state.
 * **Counters added for it**: hub links count written bytes (under the
   existing per-message stats lock) and received datagrams/bytes (atomics); the segment generator counts merged pieces; the queue
   totals generated segments and merged pieces as moves commit.
-* **Determinism**: the tap is off unless asked for. With it on, the run
+* **Daemon**: the in-process sink counts as a connected client, so the
+  daemon samples at 20 Hz whenever a machine is up (the cost below "With
+  clients"), whether or not a page is open.
+* **Determinism**: the tap is off unless asked for (on by default in the
+  daemon). With it on, the run
   stays deterministic (the sampler is an ordinary participant) but is not
   the same interleaving as an untapped run: the sampler takes the machine
   lock, which costs no virtual time but can reorder events at the same
@@ -425,5 +479,4 @@ The first look emits the current machine and job state.
   as counters if wanted.
 * **Wall-clock timestamps**: `t_s` is monotonic; recordings carry no date.
 * **Control**: the tap is read-only; pause/cancel are on the CLI and, for
-  a printer run by `kiseki-printer` (simulator only so far), on its API.
-  The daemon starts the same tap with `--telemetry`.
+  a printer run by `kiseki-printer`, on its API.

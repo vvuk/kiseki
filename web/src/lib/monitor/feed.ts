@@ -2,11 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The connection to `kiseki-monitor --web`: WebSocket `/monitor/ws` with
-// reconnect and backoff, and `/monitor/history` range requests. Both paths
-// work on either server: `kiseki-monitor --web` answers them itself, and
-// `kiseki-printer` forwards them to the monitor on its host
-// (docs/daemon-front-door-proposal.md section 4), `502` when none runs.
+// The connection to the monitor's feed: WebSocket `/monitor/ws` with
+// reconnect and backoff, and `/monitor/history` range requests, on the
+// server that served the page. `kiseki-printer` serves the feed itself
+// (docs/monitor-in-daemon-proposal.md): `404` when it runs with
+// `--no-telemetry`, `503` when the feed's places are taken or a fault in
+// the feed turned it off until the daemon restarts.
 import { ReconnectingSocket } from '../socket';
 import { parseLines, parseRecord } from '../telemetry/parse';
 import type { Event, Snapshot } from '../telemetry/types';
@@ -68,11 +69,11 @@ export async function probeFeed(fetcher: ProbeFetch = fetch): Promise<FeedProble
     case 401:
       return { status: 401, message: 'Log in to see the monitor.' };
     case 404:
-      return { status: 404, message: 'This server does not forward the monitor (kiseki-printer started with --no-monitor).' };
-    case 502:
-      return { status: 502, message: message || 'kiseki-monitor is not running (start it with kiseki-monitor --web).' };
+      return { status: 404, message: 'Telemetry is off on this daemon (kiseki-printer started with --no-telemetry).' };
     case 503:
-      return { status: 503, message: message || 'Too many monitor connections.' };
+      // Busy (too many monitor connections) or failed (restart the
+      // daemon): the daemon's message says which.
+      return { status: 503, message: message || 'The monitor is not available right now.' };
     default:
       return { status: r.status, message: message || `The monitor feed answered ${r.status}.` };
   }

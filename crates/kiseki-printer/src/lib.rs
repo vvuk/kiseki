@@ -19,6 +19,8 @@
 //!   write what their [`Sink`] collected.
 //! * [`auth`]: the API tokens of the TCP port (the token file, its
 //!   verbs, the server's constant-time check and reload).
+//! * [`monitor`]: the monitor's feed (`/monitor/ws`, `/monitor/history`)
+//!   fed by the telemetry sampler, its panics contained.
 //!
 //! The wire types are `kiseki-api`'s.
 #![forbid(unsafe_code)]
@@ -31,8 +33,8 @@ mod eddy;
 pub mod files;
 pub mod journal;
 mod model;
+pub mod monitor;
 pub mod oneshot;
-pub mod proxy;
 pub mod server;
 
 pub use crate::convert::SimDiag;
@@ -153,4 +155,25 @@ impl FailedThread {
             .load(std::sync::atomic::Ordering::SeqCst)
             .then(|| self.name.get().map_or("unnamed", String::as_str))
     }
+}
+
+/// The process's panic hook (`kiseki-printer` installs it; tests install
+/// the same): runs on the panicking thread before it unwinds (it may hold
+/// any lock). It prints the panic with `default`; then, unless the thread
+/// runs contained monitor-feed code ([`monitor::contained`]: that panic
+/// only turns the feed off), it records the thread in `failed` without
+/// taking a lock and calls `on_failure` (the exit timer), nothing else.
+pub fn panic_hook(
+    default: Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync>,
+    failed: Arc<FailedThread>,
+    on_failure: impl Fn() + Send + Sync + 'static,
+) -> Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync> {
+    Box::new(move |info| {
+        default(info);
+        if monitor::contained() {
+            return;
+        }
+        failed.record(std::thread::current().name().unwrap_or("unnamed"));
+        on_failure();
+    })
 }

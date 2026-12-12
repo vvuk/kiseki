@@ -3,8 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // The feed's path (the same on the monitor and through the daemon) and the
-// banner text after a lost connection: the daemon's 502 without a monitor,
-// 401, 404 (--no-monitor), no answer at all.
+// banner text after a lost connection: 401, 404 (--no-telemetry), 503
+// (busy or failed), no answer at all.
 import { describe, expect, it } from 'vitest';
 import { MONITOR_HISTORY_PATH, probeFeed, wsUrl, type ProbeFetch } from './feed';
 
@@ -29,19 +29,21 @@ describe('feed', () => {
     expect(a.urls).toEqual([`${MONITOR_HISTORY_PATH}?from=0&to=0`]);
   });
 
-  it("shows the daemon's 502 message", async () => {
-    const msg = 'kiseki-monitor is not running at 127.0.0.1:8765 (start it with kiseki-monitor --web)';
-    const p = await probeFeed(answering(502, JSON.stringify({ code: 'io', message: msg })).f);
-    expect(p).toEqual({ status: 502, message: msg });
-    // A 502 without an API body (another proxy): a fixed text.
-    const q = await probeFeed(answering(502, '<html>bad gateway</html>').f);
-    expect(q?.status).toBe(502);
-    expect(q?.message).toContain('kiseki-monitor --web');
+  it("shows the daemon's 503 message for a failed feed", async () => {
+    const msg = 'the monitor failed (injected): restart the daemon to get it back';
+    const p = await probeFeed(answering(503, JSON.stringify({ code: 'io', message: msg })).f);
+    expect(p).toEqual({ status: 503, message: msg });
+    // A 503 without an API body (a proxy in front): a fixed text.
+    const q = await probeFeed(answering(503, '<html>unavailable</html>').f);
+    expect(q).toEqual({ status: 503, message: 'The monitor is not available right now.' });
+    // A 502 from a proxy in front: the status named.
+    const r = await probeFeed(answering(502, '<html>bad gateway</html>').f);
+    expect(r).toEqual({ status: 502, message: 'The monitor feed answered 502.' });
   });
 
-  it('names a refused token, --no-monitor and a server that does not answer', async () => {
+  it('names a refused token, --no-telemetry and a server that does not answer', async () => {
     expect((await probeFeed(answering(401).f))?.message).toContain('Log in');
-    expect((await probeFeed(answering(404).f))?.message).toContain('--no-monitor');
+    expect((await probeFeed(answering(404).f))?.message).toContain('--no-telemetry');
     const down: ProbeFetch = async () => {
       throw new Error('network');
     };

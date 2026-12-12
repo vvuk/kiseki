@@ -12,7 +12,7 @@
 //!               [--board-dir DIR]... [--include-dir DIR]... [--no-rt]
 //!               [--socket PATH] [--listen ADDR:PORT | --no-listen]
 //!               [--allow-origin ORIGIN]... [--require-token] [--static DIR]
-//!               [--monitor ADDR:PORT | --no-monitor]
+//!               [--no-telemetry | --telemetry-history-mb N]
 //!               [--data DIR] [--telemetry[=PATH|ADDR:PORT]]
 //! kiseki-printer --config FILE [COMMON] check
 //! kiseki-printer --config FILE [--data DIR] token add NAME | token list | token remove NAME
@@ -57,18 +57,22 @@
 //! * `--allow-origin ORIGIN`: a further origin a browser page may connect
 //!   from (the Vite dev server: `http://localhost:5173`; a host name the
 //!   daemon is reached by).
-//! * `--monitor ADDR:PORT`: the `kiseki-monitor --web` whose feed the TCP
-//!   port forwards on `/monitor/ws` and `/monitor/history` (default
-//!   `127.0.0.1:8765`; loopback only), under the same token check; `502`
-//!   while no monitor answers there. `--no-monitor`: those paths are not
-//!   served (`docs/daemon-front-door-proposal.md` section 4).
+//! * Telemetry (`docs/monitor.md`): on by default in the daemon. The
+//!   sampler feeds the monitor's feed in this process, served on the TCP
+//!   port at `/monitor/ws` and `/monitor/history` under the same token
+//!   check (`docs/monitor-in-daemon-proposal.md`); a panic in the feed
+//!   turns it off and nothing else. `--telemetry-history-mb N`: the
+//!   feed's history, N MB (default 32, 4 to 1024). `--no-telemetry`: no
+//!   sampler and no feed; the two paths answer `404`. `--no-listen`: no
+//!   feed (nothing could read it).
 //! * `--data DIR`: the data directory (default
 //!   `$XDG_DATA_HOME/kiseki/<printer>/`); G-code files are in `DIR/gcode/`
 //!   (uploads: `PUT /api/files/NAME` on the TCP port), the job journal is
 //!   `DIR/job.json` (`job-sim.json` with `--sim`): a job the daemon was
 //!   stopped in is reported `interrupted` at the next start, never
 //!   resumed.
-//! * `--telemetry`: the telemetry tap (`docs/monitor.md`) for `kiseki-monitor`.
+//! * `--telemetry[=PATH|ADDR:PORT]`: also the raw telemetry socket
+//!   (`docs/monitor.md`) for `kiseki-monitor`.
 //!
 //! SIGINT or SIGTERM: a running job is cancelled, the machine is shut down
 //! (every device halted, heaters off, motors released) and the socket
@@ -152,6 +156,13 @@ impl Cmd {
     }
 }
 
+/// Whether the monitor's feed runs: the daemon with a TCP port (the feed's
+/// only way out: `--no-listen` has no monitor client,
+/// `docs/monitor-in-daemon-proposal.md` decision 6) and telemetry on.
+fn serves_feed(o: &Opts) -> bool {
+    !o.cmd.oneshot() && !o.no_telemetry && o.listen.is_some()
+}
+
 struct Opts {
     config: PathBuf,
     board_dirs: Vec<PathBuf>,
@@ -167,9 +178,10 @@ struct Opts {
     allow_origins: Vec<String>,
     require_token: bool,
     static_dir: Option<PathBuf>,
-    /// The monitor the TCP port forwards to (daemon only; `None`:
-    /// `--no-monitor`).
-    monitor: Option<kiseki_printer::proxy::Upstream>,
+    /// `--no-telemetry` (daemon only).
+    no_telemetry: bool,
+    /// `--telemetry-history-mb N` (daemon only).
+    history_mb: Option<usize>,
     data: Option<PathBuf>,
     telemetry: Option<Listen>,
     quiet: bool,
@@ -204,7 +216,7 @@ const USAGE: &str = "usage: kiseki-printer --config FILE [--sim [--seed N] [--pa
 [--sim-pty] [--sim-scale S] [--sim-start X,Y,Z] [--sim-bed-tilt C,BX,BY] [--sim-bed-surface B,T,U]] \
 [--unknown POLICY] [--stop-at-corners] [--merge-tolerance U] [--allow-firmware-mismatch] [--force-can-reset] \
 [--board-dir DIR]... [--include-dir DIR]... [--no-rt] [--socket PATH] [--listen ADDR:PORT | --no-listen] \
-[--allow-origin ORIGIN]... [--require-token] [--static DIR] [--monitor ADDR:PORT | --no-monitor] \
+[--allow-origin ORIGIN]... [--require-token] [--static DIR] [--no-telemetry | --telemetry-history-mb N] \
 [--data DIR] [--telemetry[=PATH|ADDR:PORT]]
        kiseki-printer --config FILE [COMMON] check
        kiseki-printer --config FILE [--data DIR] token add NAME | token list | token remove NAME
@@ -245,7 +257,8 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
         allow_origins: Vec::new(),
         require_token: false,
         static_dir: None,
-        monitor: None,
+        no_telemetry: false,
+        history_mb: None,
         data: None,
         telemetry: None,
         quiet: false,
@@ -262,8 +275,6 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
         cmd: Cmd::Daemon,
     };
     let mut no_listen = false;
-    // `--monitor ADDR` as given, `--no-monitor`.
-    let (mut monitor, mut no_monitor) = (None::<String>, false);
     // Daemon-only options given (refused with a subcommand).
     let mut daemon_only: Option<&str> = None;
     let mut it = args.iter();
@@ -355,13 +366,32 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
                 o.static_dir = Some(val("--static")?.into());
                 daemon_only = Some("--static");
             }
-            "--monitor" => {
-                monitor = Some(val("--monitor")?);
-                daemon_only = Some("--monitor");
+            "--monitor" | "--no-monitor" => {
+                return Err(format!(
+                    "{a} is gone: the monitor's feed runs in the daemon (--no-telemetry turns it off)"
+                ));
             }
-            "--no-monitor" => {
-                no_monitor = true;
-                daemon_only = Some("--no-monitor");
+            "--no-telemetry" => {
+                o.no_telemetry = true;
+                daemon_only = Some("--no-telemetry");
+            }
+            "--telemetry-history-mb" => {
+                let lim = kiseki_printer::monitor::HISTORY_MB_MIN
+                    ..=kiseki_printer::monitor::HISTORY_MB_MAX;
+                o.history_mb = Some(
+                    val("--telemetry-history-mb")?
+                        .parse()
+                        .ok()
+                        .filter(|v| lim.contains(v))
+                        .ok_or_else(|| {
+                            format!(
+                                "--telemetry-history-mb: MB, {} to {}",
+                                lim.start(),
+                                lim.end()
+                            )
+                        })?,
+                );
+                daemon_only = Some("--telemetry-history-mb");
             }
             "--data" => o.data = Some(val("--data")?.into()),
             "--telemetry" => o.telemetry = Some(Listen::default_unix()),
@@ -493,14 +523,17 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
             if no_listen {
                 o.listen = None;
             }
-            if monitor.is_some() && no_monitor {
-                return Err("--monitor and --no-monitor exclude each other".into());
+            if o.no_telemetry && o.history_mb.is_some() {
+                return Err("--no-telemetry and --telemetry-history-mb exclude each other".into());
             }
-            if !no_monitor {
-                let addr = monitor
-                    .as_deref()
-                    .unwrap_or(kiseki_printer::proxy::DEFAULT_MONITOR);
-                o.monitor = Some(kiseki_printer::proxy::Upstream::new(addr)?);
+            if no_listen && o.history_mb.is_some() {
+                return Err(
+                    "--no-listen and --telemetry-history-mb exclude each other (no TCP port, no monitor feed)"
+                        .into(),
+                );
+            }
+            if o.no_telemetry && o.telemetry.is_some() {
+                return Err("--no-telemetry and --telemetry exclude each other".into());
             }
         }
         Cmd::Check => {
@@ -780,25 +813,44 @@ fn run(o: Opts) -> Result<i32, String> {
             ..Default::default()
         })
     };
+    // The monitor's feed (the daemon with a TCP port, unless
+    // `--no-telemetry`): its thread reads what the sampler's sink sends.
+    let (feed, sink) = if !serves_feed(&o) {
+        (None, None)
+    } else {
+        let (sink, rx) = kiseki_machine::telemetry::Sink::channel();
+        let mb = o
+            .history_mb
+            .unwrap_or(kiseki_printer::monitor::HISTORY_MB_DEFAULT);
+        let f = kiseki_printer::monitor::Feed::start(rx, mb << 20)
+            .map_err(|e| format!("monitor feed: {e}"))?;
+        (Some(f), Some(sink))
+    };
     // Bound before bring-up: a taken address fails before anything runs.
-    let telemetry = match &o.telemetry {
-        Some(l) => {
-            if l.is_exposed() {
-                errln!(
-                    "warning: telemetry on {l} is reachable from the network and has no authentication"
-                );
-            }
-            let b = Tap::bind(TapOptions {
-                listen: vec![l.clone()],
-                source: format!("kiseki-printer {}", env!("CARGO_PKG_VERSION")),
-                interval: kiseki_machine::telemetry::INTERVAL,
-                sink: None,
-            })
-            .map_err(|e| format!("--telemetry {l}: {e}"))?;
-            errln!("telemetry: listening on {l}");
-            Some(b)
+    let telemetry = if o.telemetry.is_some() || sink.is_some() {
+        if let Some(l) = &o.telemetry
+            && l.is_exposed()
+        {
+            errln!(
+                "warning: telemetry on {l} is reachable from the network and has no authentication"
+            );
         }
-        None => None,
+        let b = Tap::bind(TapOptions {
+            listen: o.telemetry.iter().cloned().collect(),
+            source: format!("kiseki-printer {}", env!("CARGO_PKG_VERSION")),
+            interval: kiseki_machine::telemetry::INTERVAL,
+            sink,
+        })
+        .map_err(|e| match &o.telemetry {
+            Some(l) => format!("--telemetry {l}: {e}"),
+            None => format!("telemetry: {e}"),
+        })?;
+        if let Some(l) = &o.telemetry {
+            errln!("telemetry: listening on {l}");
+        }
+        Some(b)
+    } else {
+        None
     };
     let mut dopts = DaemonOptions::new(printer.clone(), config, source, gcode_dir.clone());
     dopts.config_file = o.config.display().to_string();
@@ -842,18 +894,17 @@ fn run(o: Opts) -> Result<i32, String> {
     {
         let f = failed.clone();
         dopts.on_fatal = Some(Arc::new(move |t: &str| f.record(t)));
-        let f = failed.clone();
-        let default_hook = std::panic::take_hook();
         // Runs on the panicking thread before it unwinds (it may hold any
         // lock): it records the thread without taking a lock and starts
-        // the exit timer, nothing else. A guarded thread's halt runs as it
-        // unwinds; the main loop waits for it before exiting.
-        std::panic::set_hook(Box::new(move |info| {
-            default_hook(info);
-            let t = std::thread::current();
-            f.record(t.name().unwrap_or("unnamed"));
-            start_exit_timer();
-        }));
+        // the exit timer, nothing else; a contained panic of the monitor's
+        // feed is only printed (`kiseki_printer::panic_hook`). A guarded
+        // thread's halt runs as it unwinds; the main loop waits for it
+        // before exiting.
+        std::panic::set_hook(kiseki_printer::panic_hook(
+            std::panic::take_hook(),
+            failed.clone(),
+            start_exit_timer,
+        ));
     }
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -970,6 +1021,10 @@ fn run(o: Opts) -> Result<i32, String> {
     }
     let daemon = Daemon::spawn(&clock, dopts).map_err(|e| e.to_string())?;
     let _ = estop_slot.set(daemon.handle());
+    if let Some(f) = &feed {
+        let h = daemon.handle();
+        f.on_failure(move |t| h.note(kiseki_api::Level::Warn, t));
+    }
     if early_estop.swap(false, Ordering::SeqCst) {
         daemon.handle().estop_from_signal();
     }
@@ -988,7 +1043,7 @@ fn run(o: Opts) -> Result<i32, String> {
                     static_dir: None,
                     tokens: Some(tokens.clone()),
                     require_token: false,
-                    monitor: None,
+                    feed: None,
                 },
             ) {
                 Ok(s) => {
@@ -1049,7 +1104,7 @@ fn run(o: Opts) -> Result<i32, String> {
             static_dir: static_dir.clone(),
             tokens: Some(tokens.clone()),
             require_token: o.require_token,
-            monitor: o.monitor,
+            feed: feed.clone(),
         },
     )
     .map_err(|e| format!("listen: {e}"));
@@ -1089,10 +1144,13 @@ fn run(o: Opts) -> Result<i32, String> {
             ),
             None => errln!("api: ws://{a}/api/ws; web app not built (web/README.md)"),
         }
-        if let Some(m) = &o.monitor {
+        if o.no_telemetry {
+            errln!("telemetry: off (--no-telemetry)");
+        } else {
             errln!(
-                "api: the monitor page's feed is forwarded to kiseki-monitor --web at {} (--no-monitor: off)",
-                m.addr
+                "telemetry: the monitor feed on http://{a}/#/monitor (history {} MB; --no-telemetry: off)",
+                o.history_mb
+                    .unwrap_or(kiseki_printer::monitor::HISTORY_MB_DEFAULT)
             );
         }
     }
@@ -1125,6 +1183,9 @@ fn run(o: Opts) -> Result<i32, String> {
         fail_exit(&handle, t);
     }
     srv.shutdown();
+    if let Some(f) = &feed {
+        f.shutdown();
+    }
     pace_stop.store(true, Ordering::SeqCst);
     if let Some(p) = pacer {
         let _ = p.join();
@@ -1625,30 +1686,52 @@ mod tests {
     }
 
     #[test]
-    fn monitor_flags() {
+    fn telemetry_flags() {
         let p = |a: &str| parse(&args(a));
-        let m = |s: &str| p(s).ok().map(|o| o.monitor.map(|u| u.addr.to_string()));
+        let t = |s: &str| p(s).ok().map(|o| (o.no_telemetry, o.history_mb));
+        assert_eq!(t("--config c.kdl --socket /s"), Some((false, None)));
         assert_eq!(
-            m("--config c.kdl --socket /s"),
-            Some(Some("127.0.0.1:8765".into()))
+            t("--config c.kdl --socket /s --no-telemetry"),
+            Some((true, None))
         );
         assert_eq!(
-            m("--config c.kdl --socket /s --monitor 127.0.0.1:9000"),
-            Some(Some("127.0.0.1:9000".into()))
+            t("--config c.kdl --socket /s --telemetry-history-mb 64"),
+            Some((false, Some(64)))
         );
-        assert_eq!(m("--config c.kdl --socket /s --no-monitor"), Some(None));
         for bad in [
-            "--config c.kdl --socket /s --monitor 192.168.1.2:8765",
-            "--config c.kdl --socket /s --monitor 127.0.0.1:1 --no-monitor",
-            "--config c.kdl --socket /s --monitor",
+            "--config c.kdl --socket /s --telemetry-history-mb 3",
+            "--config c.kdl --socket /s --telemetry-history-mb 1025",
+            "--config c.kdl --socket /s --telemetry-history-mb x",
+            "--config c.kdl --socket /s --no-telemetry --telemetry-history-mb 64",
+            "--config c.kdl --socket /s --no-telemetry --telemetry",
+            "--config c.kdl --socket /s --no-listen --telemetry-history-mb 64",
         ] {
             assert!(p(bad).is_err(), "{bad}");
         }
+        // The feed runs in the daemon with a TCP port and telemetry on.
+        let feed = |a: &str| p(a).ok().map(|o| serves_feed(&o));
+        assert_eq!(feed("--config c.kdl --socket /s"), Some(true));
+        assert_eq!(feed("--config c.kdl --socket /s --no-listen"), Some(false));
+        assert_eq!(
+            feed("--config c.kdl --socket /s --no-telemetry"),
+            Some(false)
+        );
+        assert_eq!(feed("--config c.kdl run f.gcode"), Some(false));
+        // The proxy's flags are gone, with a hint.
+        for gone in ["--no-monitor", "--monitor 127.0.0.1:8765"] {
+            let e = p(&format!("--config c.kdl --socket /s {gone}"))
+                .err()
+                .map(|u| u.msg)
+                .unwrap_or_default();
+            assert!(e.contains("--no-telemetry"), "{e}");
+        }
         // Daemon only.
-        let e = p("--config c.kdl --no-monitor check").err().map(|u| u.code);
-        assert_eq!(e, Some(oneshot::EXIT_USAGE));
-        // A one-shot never forwards.
-        assert_eq!(m("--config c.kdl run f.gcode"), Some(None));
+        for f in ["--no-telemetry", "--telemetry-history-mb 64"] {
+            let e = p(&format!("--config c.kdl {f} check"))
+                .err()
+                .map(|u| u.code);
+            assert_eq!(e, Some(oneshot::EXIT_USAGE), "{f}");
+        }
     }
 
     #[test]

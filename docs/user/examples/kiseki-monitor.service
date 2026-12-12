@@ -6,18 +6,12 @@
 # kiseki-printer.service, then:
 #   systemctl --user daemon-reload && systemctl --user enable --now kiseki-monitor
 #
-# The daemon publishes telemetry with --telemetry (add it to the ExecStart
-# of kiseki-printer.service); this monitor reads it from the default socket
-# in $XDG_RUNTIME_DIR and serves its feed on loopback port 8765. The
-# daemon forwards /monitor/ws and /monitor/history to that port (its
-# --monitor default), behind the same API token, so the Monitor page works
-# on the daemon's own address. Keep --web on loopback: the monitor itself
-# has no authentication.
-#
-# The two units are independent: either may start, stop or restart alone.
-# Without the monitor the daemon answers the monitor paths with 502 and
-# the page says so; the monitor reconnects to the tap by itself while the
-# daemon is away.
+# Not needed for the daemon's Monitor page: the daemon serves the feed
+# itself (docs/monitor-in-daemon-proposal.md). This unit only runs a
+# separate monitor on its own loopback port 8765, reading the raw socket
+# the daemon publishes with --telemetry (add it to the ExecStart of
+# kiseki-printer.service). Keep --web on loopback: the monitor itself has
+# no authentication. Removed with the kiseki-monitor binary (K-669).
 [Unit]
 Description=Kiseki telemetry monitor (web feed)
 After=kiseki-printer.service

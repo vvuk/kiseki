@@ -65,7 +65,7 @@ fn config_error_daemon_with(
             static_dir: None,
             tokens,
             require_token: false,
-            monitor: None,
+            feed: None,
         },
     )
     .unwrap();

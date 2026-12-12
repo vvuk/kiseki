@@ -119,8 +119,11 @@ release build.
 
 ## Telemetry and the monitor
 
-With `--telemetry`, `kiseki-printer` publishes live statistics about
-motion, the links and the devices. `kiseki-monitor` displays them.
+The daemon serves its telemetry to the web Monitor page by itself
+([Running Kiseki](06-running-kiseki.md#the-web-pages)). With
+`--telemetry`, `kiseki-printer` (the daemon or a one-shot) also publishes
+the live statistics about motion, the links and the devices on a raw
+socket, which `kiseki-monitor` displays.
 
 ```sh
 kiseki-printer --config configs/printers/trident-manta-ebb36.kdl --sim --pace 1 --telemetry \

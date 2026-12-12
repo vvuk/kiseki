@@ -7,9 +7,9 @@ import Calibration from './routes/Calibration.svelte';
 import Control from './routes/Control.svelte';
 import Monitor from './routes/Monitor.svelte';
 
-/** The app's sections. The monitor talks to `kiseki-monitor --web`, the
- *  control page to `kiseki-printer` (each on the port that served the
- *  page); the configuration front end is added here as a further entry. */
+/** The app's sections. The monitor and the control page talk to
+ *  `kiseki-printer` on the port that served the page; the configuration
+ *  front end is added here as a further entry. */
 export interface Route {
   path: string;
   label: string;

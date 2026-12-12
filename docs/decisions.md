@@ -619,7 +619,8 @@ fw-core stays `forbid`), and is listed here.
   hardware (blt-yumy).
 - Worst-case machine-lock hold in front of a halt, and the estop latency,
   on hardware (hwtest 198).
-- How the monitor's stream and the control API share one port.
+- How the monitor's stream and the control API share one port: answered
+  by the decision on the monitor's feed (user, 2026-12-11, above).
 - Katapult or another bootloader on the RP2040.
 - A real USB VID/PID for non-bridge images; 0x1209/0x0001 is a
   private-testing placeholder (blt-pq1s). Bridge images use 1d50:606f.

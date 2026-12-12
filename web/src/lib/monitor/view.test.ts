@@ -30,7 +30,7 @@ vi.mock('./feed', async (orig) => ({
 
 import { MonitorView } from './view.svelte';
 
-const gone: FeedProblem = { status: 502, message: 'kiseki-monitor is not running' };
+const gone: FeedProblem = { status: 503, message: 'the monitor failed (x): restart the daemon to get it back' };
 const busy: FeedProblem = { status: 503, message: 'too many' };
 
 function rig() {
