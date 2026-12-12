@@ -46,10 +46,14 @@
 //!   measures the real limit. `--series NAME` (repeatable:
 //!   `steady1`, `steady2`, `steady3`, `steady4`, `rev4`; default all) runs
 //!   only the named series, and `--from N` applies to each of them. A
-//!   tripped overrun guard (`TickOverrun`, `Shutdown`) cannot be cleared
-//!   over the link: the sweep stops there and prints the series not run
-//!   and the exact command that continues with them after a reset; any
-//!   other failure is cleared and the sweep goes on;
+//!   run fails (K-702) when, during it, a precise-dma image's late,
+//!   not-placed, dropped, desync or gate-trip counters, or a burst
+//!   image's catch-up counter, go up (the table's `late-steps` column;
+//!   `entry-late` is the tick entry lateness). A `Shutdown` fault (the
+//!   overrun guard's `TickOverrun`, a step ring overflow) cannot be
+//!   cleared over the link: the sweep stops there and prints the series
+//!   not run and the exact command that continues with them after a
+//!   reset; any other failure is cleared and the sweep goes on;
 //! * `d`: one motor (`--motor`, default the config's extruder index if
 //!   the device has it, else 0) replaying the extruder's segments of the
 //!   same recording (extrusion with retractions).
@@ -1260,19 +1264,32 @@ where
         if round > 1 && stop() {
             break;
         }
-        out.extend(run_round(c, caps, o, stop, rec.as_ref())?);
+        let (lines, locked) = run_round(c, caps, o, stop, rec.as_ref())?;
+        out.extend(lines);
+        if locked {
+            break;
+        }
     }
     Ok(out)
 }
 
-/// One pass over the chosen profiles (`--repeat` runs several).
+/// A fault the link cannot clear: a `Shutdown` that is not `HostLost`
+/// (`ClearFault` clears `HostLost`; `TickOverrun`, `StepRingOverflow` and
+/// the other lock-outs latch until the device is reset).
+fn is_lock_out(f: &Fault) -> bool {
+    f.severity == kiseki_proto::Severity::Shutdown && f.code != kiseki_proto::FaultCode::HostLost
+}
+
+/// One pass over the chosen profiles (`--repeat` runs several). The flag is
+/// set when a lock-out fault ended the pass: the reports so far are kept,
+/// the last line says to reset the device.
 fn run_round<L: BlockingLink>(
     c: &mut Client<L>,
     caps: &Capabilities,
     o: &Opts,
     stop: &dyn Fn() -> bool,
     rec: Option<&Recording>,
-) -> Res<Vec<String>>
+) -> Res<(Vec<String>, bool)>
 where
     L::Error: std::fmt::Debug,
 {
@@ -1293,7 +1310,11 @@ where
                 profile_c(caps, o.seconds, o.steps)
             }
             ('s', _) => {
-                out.extend(sweep(c, caps, o, stop)?);
+                let (lines, locked) = sweep(c, caps, o, stop)?;
+                out.extend(lines);
+                if locked {
+                    return Ok((out, true));
+                }
                 continue;
             }
             ('b', Some(r)) => profile_b(r, caps, o.seconds),
@@ -1316,11 +1337,19 @@ where
         println!("{r}");
         out.push(r);
         if let Some(f) = view.fault {
+            if is_lock_out(&f) {
+                let l = format!(
+                    "profile {p} ended by a Shutdown fault ({f:?}): locked out, the link cannot clear it; reset the device (profiles not run are skipped)"
+                );
+                println!("{l}");
+                out.push(l);
+                return Ok((out, true));
+            }
             eprintln!("profile {p} ended by a fault: {f:?}; clearing it");
             let _ = c.clear_fault();
         }
     }
-    Ok(out)
+    Ok((out, false))
 }
 
 /// Pass or fail of one sweep run, by what the firmware itself treats as a
@@ -1329,7 +1358,12 @@ where
 /// tripped, and the typical tick (highest running mean) within the guard's
 /// budget, 7/8 of the period. Single ticks over the period (segment
 /// starts, the thermal chore, USB) are not a failure: [`SweepRow`] reports
-/// their count and the longest tick as data. `Err` names what failed.
+/// their count and the longest tick as data. Also a failure, from the
+/// counters' change over the run: on a precise-dma image steps placed late,
+/// not placed, dropped, rings out of step and gate trips; on a
+/// precise-interrupt image steps lost (late steps are reported, not
+/// judged); on any image the burst catch-up counter (steps late). `moved` stays data (clamps move
+/// steps at every reversal). `Err` names what failed.
 pub fn verdict(period: u32, t0: &TickTiming, t1: &TickTiming, v: &HostView) -> Result<u32, String> {
     let typ = v.samples.iter().map(|t| t.tick_typical).max().unwrap_or(0);
     let budget = period - (period >> 3);
@@ -1351,6 +1385,38 @@ pub fn verdict(period: u32, t0: &TickTiming, t1: &TickTiming, v: &HostView) -> R
     }
     if t1.tripped {
         bad.push("overrun guard tripped".into());
+    }
+    if t1.dma.on {
+        let (a, b) = (&t0.dma, &t1.dma);
+        for (n, what) in [
+            (
+                b.late.wrapping_sub(a.late),
+                "steps placed after their window (positions exact)",
+            ),
+            (b.lost.wrapping_sub(a.lost), "steps not placed"),
+            (b.dropped.wrapping_sub(a.dropped), "steps dropped"),
+            (b.desyncs.wrapping_sub(a.desyncs), "ring desyncs"),
+            (
+                b.gate_trips.wrapping_sub(a.gate_trips),
+                "gate trips with motion in flight",
+            ),
+        ] {
+            if n > 0 {
+                bad.push(format!("{n} {what}"));
+            }
+        }
+    }
+    // Timed step output (precise-interrupt): `step_lost` counts the run's
+    // window (the device resets it at `t0`), so no delta. `step_late_steps`
+    // is report-only: no threshold is agreed.
+    if t1.precise_interrupt && t1.step_lost > 0 {
+        bad.push(format!("{} steps lost (not emitted)", t1.step_lost));
+    }
+    let behind = t1.catch_up.wrapping_sub(t0.catch_up);
+    if behind > 0 {
+        bad.push(format!(
+            "{behind} motor ticks still behind after the catch-up cap (steps late)"
+        ));
     }
     if v.samples.is_empty() {
         bad.push("no statistics sampled".into());
@@ -1477,8 +1543,12 @@ pub struct SweepRow {
     pub tick_max: u32,
     /// Ticks over the period while moving in this run.
     pub over: u32,
-    /// Longest entry lateness.
-    pub late_max: u32,
+    /// Longest tick entry lateness (after the previous tick body ended).
+    pub entry_late: u32,
+    /// Steps late in this run: precise-dma steps placed after their window;
+    /// precise-interrupt steps written more than 1 us late (report only, no
+    /// verdict); otherwise the burst catch-up count (motor ticks behind).
+    pub late_steps: u32,
 }
 
 impl SweepRow {
@@ -1502,14 +1572,21 @@ impl SweepRow {
             fast_typ: v.samples.iter().map(|t| t.fast_typical).max().unwrap_or(0),
             tick_max: v.samples.iter().map(|t| t.tick_max).max().unwrap_or(0),
             over: t1.overruns.wrapping_sub(t0.overruns),
-            late_max: v.samples.iter().map(|t| t.late_max).max().unwrap_or(0),
+            entry_late: v.samples.iter().map(|t| t.late_max).max().unwrap_or(0),
+            late_steps: if t1.dma.on {
+                t1.dma.late.wrapping_sub(t0.dma.late)
+            } else if t1.precise_interrupt {
+                t1.step_late_steps
+            } else {
+                t1.catch_up.wrapping_sub(t0.catch_up)
+            },
         }
     }
 
     /// The table line.
     pub fn line(&self) -> String {
         format!(
-            "{:<9} {:>6} {:>5} {:<10} {:>7} {:>7} {:>8} {:>8} {:>6} {:>8}",
+            "{:<9} {:>6} {:>5} {:<10} {:>7} {:>7} {:>8} {:>8} {:>6} {:>10} {:>10}",
             self.series.kind(),
             self.series.motors,
             self.steps,
@@ -1524,13 +1601,14 @@ impl SweepRow {
             self.fast_typ,
             self.tick_max,
             self.over,
-            self.late_max
+            self.entry_late,
+            self.late_steps
         )
     }
 }
 
 /// Header of the sweep table.
-pub const SWEEP_HEADER: &str = "sweep table (device ticks; typ = running mean, highest and median over the samples; fast = fast path typical, highest; max = longest tick; over = ticks over the period while moving; late = longest entry lateness)\nkind      motors steps result     typ-max typ-med fast-typ tick-max   over late-max";
+pub const SWEEP_HEADER: &str = "sweep table (device ticks; typ = running mean, highest and median over the samples; fast = fast path typical, highest; max = longest tick; over = ticks over the period while moving; entry-late = longest tick entry lateness; late-steps = steps late in the run: precise-dma steps placed after their window (FAIL), precise-interrupt steps written over 1 us late (report only: no agreed threshold; lost steps FAIL), else burst catch-up count (FAIL))\nkind      motors steps result     typ-max typ-med fast-typ tick-max   over entry-late late-steps";
 
 /// What follows a run of the sweep within its series.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1594,7 +1672,7 @@ fn sweep<L: BlockingLink>(
     caps: &Capabilities,
     o: &Opts,
     stop: &dyn Fn() -> bool,
-) -> Res<Vec<String>>
+) -> Res<(Vec<String>, bool)>
 where
     L::Error: std::fmt::Debug,
 {
@@ -1612,10 +1690,11 @@ where
         );
         println!("{l}");
         out.push(l);
-        return Ok(out);
+        return Ok((out, false));
     }
     let mut rows: Vec<SweepRow> = Vec::new();
     let mut tripped: Option<(usize, u8)> = None;
+    let mut locked_by: Option<Fault> = None;
     'series: for (si, s) in all.iter().enumerate() {
         let mut failures = 0u32;
         let mut distinct = 0u32;
@@ -1653,7 +1732,8 @@ where
             };
             println!("{line}");
             out.push(line);
-            if let Some(f) = view.fault {
+            let locked = view.fault.as_ref().is_some_and(is_lock_out);
+            if let Some(f) = view.fault.filter(|_| !locked) {
                 eprintln!("sweep at {n} ended by a fault: {f:?}; clearing it");
                 let _ = c.clear_fault();
             }
@@ -1661,12 +1741,9 @@ where
             rows.push(row);
             // The guard's own flag, or its fault (a device that does not
             // report the flag, like the simulator, still raises it).
-            if t1.tripped
-                || view
-                    .fault
-                    .is_some_and(|f| f.code == kiseki_proto::FaultCode::TickOverrun)
-            {
+            if t1.tripped || locked {
                 tripped = Some((si, n));
+                locked_by = view.fault;
                 break 'series;
             }
             if failed {
@@ -1691,7 +1768,14 @@ where
         let s = all[si];
         let rest = &all[si + 1..];
         let mut l = vec![format!(
-            "sweep: the overrun guard tripped (TickOverrun, Shutdown) in {} {} motors at {n} steps/tick: the device needs a reset (the link cannot clear it); sweep ended",
+            "sweep: {} in {} {} motors at {n} steps/tick: the device needs a reset (the link cannot clear it); sweep ended",
+            match locked_by {
+                Some(f) if f.code != kiseki_proto::FaultCode::TickOverrun => format!(
+                    "locked out by a Shutdown fault ({:?}/{:?} detail {})",
+                    f.source, f.code, f.detail
+                ),
+                _ => "the overrun guard tripped (TickOverrun, Shutdown)".to_string(),
+            },
             s.kind(),
             s.motors
         )];
@@ -1736,7 +1820,7 @@ where
         println!("{l}");
         out.push(l);
     }
-    Ok(out)
+    Ok((out, tripped.is_some()))
 }
 
 #[cfg(test)]
@@ -2389,6 +2473,113 @@ mod tests {
         sim.stop().unwrap();
     }
 
+    /// Run the sweep over steady2 and steady3 (then rev4 not run on a stop)
+    /// with `f` injected while the first run streams.
+    fn sweep_with_injected(f: kiseki_proto::Fault, lock_out: bool) -> (Vec<String>, u8) {
+        let (mut c, sim) = setup(true);
+        let caps = c.identify().unwrap().caps;
+        let mut o = opts("s");
+        o.seconds = 0.2;
+        o.from = caps.max_steps_per_tick;
+        o.series = vec!["steady2".into(), "steady3".into(), "rev4".into()];
+        let injected = std::sync::atomic::AtomicBool::new(false);
+        let stop = || {
+            if !injected.swap(true, Ordering::SeqCst) {
+                sim.inject_fault(f, lock_out);
+            }
+            false
+        };
+        require_bench(&mut c).unwrap();
+        let r = run_profiles(&mut c, &caps, &o, &stop).unwrap();
+        drop(c);
+        sim.stop().unwrap();
+        (r, caps.max_steps_per_tick)
+    }
+
+    fn shutdown(code: kiseki_proto::FaultCode, detail: u32) -> kiseki_proto::Fault {
+        kiseki_proto::Fault {
+            source: kiseki_proto::FaultSource::System,
+            code,
+            severity: kiseki_proto::Severity::Shutdown,
+            tick: 0,
+            detail,
+        }
+    }
+
+    /// A lock-out Shutdown other than the guard's (`StepRingOverflow`)
+    /// ends the sweep: it is named with source, code and detail, the series
+    /// not run and the resume command follow, and the fault is not cleared
+    /// (the device stays locked out, the later series do not run).
+    #[test]
+    fn sweep_lock_out_shutdown_stops_with_the_reset_instruction() {
+        let (r, max) =
+            sweep_with_injected(shutdown(kiseki_proto::FaultCode::StepRingOverflow, 9), true);
+        assert!(
+            r.iter().any(|l| l.contains(
+                "locked out by a Shutdown fault (System/StepRingOverflow detail 9) in steady 2 motors"
+            )),
+            "{r:?}"
+        );
+        assert!(
+            r.iter()
+                .any(|l| l == "sweep: series not run: steady3, rev4"),
+            "{r:?}"
+        );
+        let want = format!(
+            "then continue with: kiseki-device --serial <PATH> bench stream --profile s --seconds 0.2 --from {max} --series steady3 --series rev4"
+        );
+        assert!(r.iter().any(|l| l.ends_with(&want)), "{want}: {r:?}");
+        assert!(!r.iter().any(|l| l.starts_with("sweep steady 3")), "{r:?}");
+        assert!(!r.iter().any(|l| l.starts_with("sweep result: steady 3")));
+    }
+
+    /// Profile c ended by a lock-out keeps its report and ends the run with
+    /// the reset instruction (no error, nothing dropped).
+    #[test]
+    fn profile_lock_out_keeps_the_reports_and_says_reset() {
+        let (mut c, sim) = setup(true);
+        let caps = c.identify().unwrap().caps;
+        let mut o = opts("c");
+        o.seconds = 0.2;
+        let injected = std::sync::atomic::AtomicBool::new(false);
+        let stop = || {
+            if !injected.swap(true, Ordering::SeqCst) {
+                sim.inject_fault(shutdown(kiseki_proto::FaultCode::StepRingOverflow, 4), true);
+            }
+            false
+        };
+        require_bench(&mut c).unwrap();
+        let r = run_profiles(&mut c, &caps, &o, &stop).unwrap();
+        drop(c);
+        sim.stop().unwrap();
+        assert_eq!(r.len(), 2, "{r:?}");
+        assert!(
+            r[1].contains("locked out") && r[1].contains("reset the device"),
+            "{r:?}"
+        );
+    }
+
+    /// A clearable Shutdown (`HostLost`) is cleared and the sweep goes on
+    /// with the next series: no reset instruction, no series left out.
+    #[test]
+    fn sweep_clearable_shutdown_is_cleared_and_the_sweep_goes_on() {
+        let (r, _) = sweep_with_injected(shutdown(kiseki_proto::FaultCode::HostLost, 1000), false);
+        assert!(
+            r.iter()
+                .any(|l| l.contains("FAIL") && l.contains("HostLost")),
+            "{r:?}"
+        );
+        assert!(!r.iter().any(|l| l.contains("needs a reset")), "{r:?}");
+        assert!(!r.iter().any(|l| l.contains("series not run")), "{r:?}");
+        for s in ["steady 3", "reversing 4"] {
+            assert!(
+                r.iter()
+                    .any(|l| l.starts_with(&format!("sweep result: {s} motors"))),
+                "{s}: {r:?}"
+            );
+        }
+    }
+
     #[test]
     fn sweep_series_per_motor_count() {
         let f = |u| {
@@ -2430,7 +2621,8 @@ mod tests {
             fast_typ: 0,
             tick_max: 0,
             over: 0,
-            late_max: 0,
+            entry_late: 0,
+            late_steps: 0,
         };
         // 1 and 2 clean, 3 failed then passed on retry, 4 clean again, 5
         // fails twice: the clean pass is 2; 3 passed on retry only.
@@ -2522,6 +2714,98 @@ mod tests {
             detail: 1832,
         });
         assert!(verdict(400, &t, &t, &v).unwrap_err().contains("Late"));
+    }
+
+    /// K-702: late, unplaced, dropped, desynced or gate-tripped steps on a
+    /// precise-dma image, and burst catch-up, fail the run; `moved` and
+    /// since-boot values that do not change do not.
+    #[test]
+    fn sweep_verdict_fails_on_step_output_counters() {
+        let dma = |f: &dyn Fn(&mut DmaTiming)| {
+            let mut t = TickTiming::default();
+            t.dma.on = true;
+            t.dma.late = 7; // since boot, unchanged
+            f(&mut t.dma);
+            t
+        };
+        let t0 = dma(&|_| {});
+        let v = HostView {
+            exact: true,
+            samples: vec![TickTiming {
+                tick_typical: 100,
+                ..TickTiming::default()
+            }],
+            ..HostView::default()
+        };
+        assert!(verdict(400, &t0, &t0, &v).is_ok());
+        let moved = dma(&|d| d.moved = 495);
+        assert!(verdict(400, &t0, &moved, &v).is_ok());
+        type Case<'a> = (&'a dyn Fn(&mut DmaTiming), &'a str);
+        let cases: [Case; 5] = [
+            (&|d| d.late += 50, "50 steps placed after their window"),
+            (&|d| d.lost += 3, "3 steps not placed"),
+            (&|d| d.dropped += 132, "132 steps dropped"),
+            (&|d| d.desyncs += 1, "1 ring desyncs"),
+            (&|d| d.gate_trips += 2, "2 gate trips"),
+        ];
+        for (f, want) in cases {
+            let e = verdict(400, &t0, &dma(f), &v).unwrap_err();
+            assert!(e.contains(want), "{e}");
+        }
+        let late = dma(&|d| d.late += 50);
+        let row = SweepRow::of(
+            Series {
+                motors: 3,
+                reverse: true,
+            },
+            22,
+            false,
+            400,
+            &t0,
+            &late,
+            &v,
+        );
+        assert_eq!(row.late_steps, 50);
+        assert!(row.line().contains("FAIL"), "{}", row.line());
+        assert!(SWEEP_HEADER.contains("late-steps") && !SWEEP_HEADER.contains("late-max"));
+        // Burst: the catch-up counter.
+        let (b0, b1) = (
+            TickTiming::default(),
+            TickTiming {
+                catch_up: 4,
+                ..TickTiming::default()
+            },
+        );
+        let e = verdict(400, &b0, &b1, &v).unwrap_err();
+        assert!(e.contains("4 motor ticks still behind"), "{e}");
+        assert!(verdict(400, &b1, &b1, &v).is_ok());
+        // Timed output (precise-interrupt): lost steps fail (the device's
+        // window value, no delta); late steps are shown, not judged.
+        let pi = |late, lost| TickTiming {
+            precise_interrupt: true,
+            step_late_steps: late,
+            step_lost: lost,
+            catch_up: 9, // since boot, unchanged: not this image's measure
+            ..TickTiming::default()
+        };
+        let (p0, p1) = (pi(0, 0), pi(12, 0));
+        assert!(verdict(400, &p1, &p1, &v).is_ok());
+        let row = SweepRow::of(
+            Series {
+                motors: 2,
+                reverse: false,
+            },
+            5,
+            false,
+            400,
+            &p0,
+            &p1,
+            &v,
+        );
+        assert_eq!(row.late_steps, 12);
+        assert!(row.pass.is_ok());
+        let e = verdict(400, &p0, &pi(0, 3), &v).unwrap_err();
+        assert!(e.contains("3 steps lost"), "{e}");
     }
 
     /// Profile b over a simulated USB-like transmit path (`tx`), 10 s:

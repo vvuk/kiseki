@@ -1919,6 +1919,7 @@ table for the refit of the (unvalidated) cost model (hardware test #73).
 On precise-dma and precise-interrupt (K-697) the option replaces the
 advertised fitted limit (`h7_dma`, `g0_timed`) the same way (`full/zero-main-precise-dma-limit.kdl`, N = 25);
 `TickOverrun` (the motion tick's cost guard) stays in force, so the sweep finds where it trips.
+The sweep's verdict (K-702) also fails a run whose precise-dma late, not-placed, dropped, desync or gate-trip counters, or burst catch-up counter, rose during it, and on a precise-interrupt image steps lost (table column `late-steps`; `entry-late` is the tick entry lateness, not step lateness). On a precise-interrupt image `late-steps` is the device's count of steps written over 1 us late: shown, not judged (no agreed threshold). A lock-out `Shutdown` fault (any `Shutdown` but `HostLost`, which is cleared and the sweep goes on) ends the sweep with "reset the device"; the reports collected so far stay.
 The build's compile-time check that the capability equals the fitted
 limit is skipped for bench-stream images only. The hash term's salt is
 renamed with the option, so a sweep image built before K-697 has another

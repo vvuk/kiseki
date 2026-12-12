@@ -1623,6 +1623,10 @@ pub enum SimError {
     Panicked,
 }
 
+/// A fault the test hook [`SimHandle::inject_fault`] queues, and whether it
+/// locks the device out.
+type Injected = Arc<Mutex<Option<(kiseki_proto::Fault, bool)>>>;
+
 /// Handle to a running simulator thread.
 #[derive(Debug)]
 pub struct SimHandle {
@@ -1632,6 +1636,7 @@ pub struct SimHandle {
     mute: Arc<AtomicBool>,
     disconnect: Arc<AtomicBool>,
     overrun: Arc<AtomicBool>,
+    injected: Injected,
     clock: SimClock,
     outputs: Arc<Mutex<SimOutputs>>,
     inputs: Inputs,
@@ -1801,6 +1806,16 @@ impl SimHandle {
         self.overrun.store(true, Ordering::Relaxed);
     }
 
+    /// Test hook: the device raises `f` (its `tick` is set to the device's
+    /// now) at its next tick: with `lock_out` as the firmware's lock-outs
+    /// (`MotionCtx::lock_out`: latched until reset, `ClearFault` cannot
+    /// clear it), else as an ordinary fault (`ClearFault` clears it).
+    pub fn inject_fault(&self, f: kiseki_proto::Fault, lock_out: bool) {
+        if let Ok(mut g) = self.injected.lock() {
+            *g = Some((f, lock_out));
+        }
+    }
+
     /// Test hook: freeze the device clock where it is (`true`) or let it
     /// run again (`false`; it jumps to real time). While frozen nothing is
     /// sampled but requests are still answered.
@@ -1873,6 +1888,7 @@ where
         mute: Arc::default(),
         disconnect: Arc::default(),
         overrun: Arc::default(),
+        injected: Arc::default(),
         clock: SimClock::new(&cfg, &link.clock()),
         inputs: new_inputs(&cfg.resources),
         tmc: new_tmc(&cfg.resources),
@@ -1894,6 +1910,7 @@ struct Hooks {
     mute: Arc<AtomicBool>,
     disconnect: Arc<AtomicBool>,
     overrun: Arc<AtomicBool>,
+    injected: Injected,
     clock: SimClock,
     inputs: Inputs,
     tmc: Arc<Mutex<SimTmcBus>>,
@@ -2291,6 +2308,15 @@ impl<const M: usize> Core for CoreN<M> {
         }
         if hooks.disconnect.swap(false, Ordering::Relaxed) {
             l.host_link_lost(hal);
+        }
+        let injected = hooks.injected.lock().ok().and_then(|mut g| g.take());
+        if let Some((mut f, lock)) = injected {
+            f.tick = hal.clock.now();
+            if lock {
+                m.lock_out(hal, f);
+            } else {
+                m.raise_fault(hal, f);
+            }
         }
         if hooks.overrun.swap(false, Ordering::Relaxed) {
             // Detail as the firmware's: the last tick's cost (here two
@@ -2752,6 +2778,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
     let mute = Arc::new(AtomicBool::new(false));
     let disconnect = Arc::new(AtomicBool::new(false));
     let overrun = Arc::new(AtomicBool::new(false));
+    let injected = Injected::default();
     let inputs = new_inputs(&cfg.resources);
     let tmc = new_tmc(&cfg.resources);
     let thermal = Arc::new(Mutex::new(SimThermal::new(cfg.thermal.clone())));
@@ -2764,6 +2791,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
         mute: mute.clone(),
         disconnect: disconnect.clone(),
         overrun: overrun.clone(),
+        injected: injected.clone(),
         clock: clock.clone(),
         inputs: inputs.clone(),
         tmc: tmc.clone(),
@@ -2782,6 +2810,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
             mute,
             disconnect,
             overrun,
+            injected,
             clock,
             outputs,
             inputs,
