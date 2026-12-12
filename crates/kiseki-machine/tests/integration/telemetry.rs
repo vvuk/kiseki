@@ -12,7 +12,7 @@
 use crate::common;
 
 use common::*;
-use kiseki_machine::telemetry::{INTERVAL, Listen, Tap, TapOptions};
+use kiseki_machine::telemetry::{FeedItem, INTERVAL, Listen, Sink, Tap, TapOptions};
 use kiseki_telemetry::Record;
 use std::io::Read;
 use std::sync::Arc;
@@ -29,17 +29,35 @@ struct Outcome {
 /// `sock`: run with the tap on and a client attached; `None`: the machine
 /// is built without ever constructing a tap.
 fn scenario(sock: Option<&std::path::Path>) -> Outcome {
+    scenario_with(sock, None).0
+}
+
+/// [`scenario`] with an in-process sink instead of (or next to) the
+/// socket: also returns what the sink received.
+fn scenario_with(
+    sock: Option<&std::path::Path>,
+    sink: Option<(Sink, std::sync::mpsc::Receiver<FeedItem>)>,
+) -> (Outcome, Vec<FeedItem>) {
+    let (sink, rx) = match sink {
+        Some((s, r)) => (Some(s), Some(r)),
+        None => (None, None),
+    };
+    let tapped = sock.is_some() || sink.is_some();
     let cfg = config("corexy-4z-ebb36.kdl");
     let so = sim_opts([280.0, 270.0, 6.0]);
     let (m, sim) = bring_up(&cfg, &so);
     let m = Arc::new(m);
-    let tap = sock.map(|sock| {
+    let tap = tapped.then(|| {
         Tap::start(
             &m,
             TapOptions {
-                listen: vec![Listen::Unix(sock.to_path_buf())],
+                listen: sock
+                    .map(|p| Listen::Unix(p.to_path_buf()))
+                    .into_iter()
+                    .collect(),
                 source: "test".into(),
                 interval: INTERVAL,
+                sink,
             },
         )
         .unwrap()
@@ -76,8 +94,11 @@ fn scenario(sock: Option<&std::path::Path>) -> Outcome {
     drain(&mut buf);
     if let Some(t) = tap {
         t.stop();
-        assert!(!sock.unwrap().exists(), "socket removed at stop");
+        if let Some(sock) = sock {
+            assert!(!sock.exists(), "socket removed at stop");
+        }
     }
+    let items: Vec<FeedItem> = rx.map(|r| r.try_iter().collect()).unwrap_or_default();
     let st = m.motion_stats();
     let plan = format!(
         "moves {} segs {:?} merged {} generated {} pos {:?}",
@@ -100,12 +121,15 @@ fn scenario(sock: Option<&std::path::Path>) -> Outcome {
     let min_buffered = st.min_buffered.clone();
     drop(m);
     sim.stop();
-    Outcome {
-        plan,
-        fine,
-        min_buffered,
-        records,
-    }
+    (
+        Outcome {
+            plan,
+            fine,
+            min_buffered,
+            records,
+        },
+        items,
+    )
 }
 
 #[test]
@@ -207,6 +231,7 @@ fn a_late_client_sees_a_fault_from_before_it_connected() {
             listen: vec![Listen::Unix(sock.clone())],
             source: "test".into(),
             interval: INTERVAL,
+            sink: None,
         },
     )
     .unwrap();
@@ -263,6 +288,7 @@ fn speed_is_reported_with_z_unhomed() {
             listen: vec![Listen::Unix(sock.clone())],
             source: "test".into(),
             interval: INTERVAL,
+            sink: None,
         },
     )
     .unwrap();
@@ -307,6 +333,226 @@ fn speed_is_reported_with_z_unhomed() {
             s.motion.speed_mm_s
         );
     }
+    drop(m);
+    sim.stop();
+}
+
+/// The sink is a client that is always connected: hello first, then the
+/// same records the socket gets, each with its line; two runs with a sink
+/// are identical, and a run with a sink plans like an untapped one.
+#[test]
+fn a_sink_gets_the_stream_and_keeps_the_run_deterministic() {
+    let (a, items) = scenario_with(None, Some(Sink::channel_with(10_000)));
+    assert!(matches!(
+        items.first().map(|i| &i.record),
+        Some(Record::Hello(_))
+    ));
+    for i in &items {
+        assert_eq!(i.record.to_line(), *i.line);
+    }
+    let snaps: Vec<_> = items
+        .iter()
+        .filter_map(|i| match &i.record {
+            Record::Snap(s) => Some(s),
+            _ => None,
+        })
+        .collect();
+    assert!(snaps.len() > 20, "{} snapshots", snaps.len());
+    assert!(
+        snaps.windows(2).all(|w| w[1].seq == w[0].seq + 1),
+        "no gaps"
+    );
+    assert!(items.iter().any(|i| matches!(i.record, Record::Event(_))));
+    let (b, _) = scenario_with(None, Some(Sink::channel_with(10_000)));
+    assert_eq!(a.fine, b.fine, "a run with a sink is not deterministic");
+    let n = scenario(None);
+    assert_eq!(n.plan, a.plan, "the sink changed the plan");
+    for (x, y) in n.min_buffered.iter().zip(&a.min_buffered) {
+        assert!((x - y).abs() < 1e-3, "min_buffered {x} vs {y}");
+    }
+}
+
+/// A channel nobody reads in time fills; the sampler never waits for it:
+/// snapshots are dropped (`seq` gaps), the run finishes, and what does
+/// arrive is the hello first, then records in time order.
+#[test]
+fn a_full_sink_drops_snapshots_and_never_blocks() {
+    let cfg = config("corexy-4z-ebb36.kdl");
+    let (m, sim) = bring_up(&cfg, &sim_opts([280.0, 270.0, 6.0]));
+    let m = Arc::new(m);
+    let (sink, rx) = Sink::channel_with(8);
+    let tap = Tap::start(
+        &m,
+        TapOptions {
+            listen: vec![],
+            source: "test".into(),
+            interval: INTERVAL,
+            sink: Some(sink),
+        },
+    )
+    .unwrap();
+    m.home(&[]).unwrap();
+    // Read only now and then: far more ticks pass than the channel holds.
+    let mut items: Vec<FeedItem> = Vec::new();
+    for round in 0..3 {
+        m.queue_move(
+            [Some(50.0 + 100.0 * f64::from(round)), Some(60.0), Some(5.0)],
+            None,
+            150.0,
+        )
+        .unwrap();
+        m.wait_idle().unwrap();
+        m.clock().sleep(INTERVAL * 30);
+        let got: Vec<FeedItem> = rx.try_iter().collect();
+        assert!(got.len() <= 8, "the channel holds what fits");
+        items.extend(got);
+    }
+    tap.stop();
+    drop(m);
+    sim.stop();
+    assert!(matches!(items[0].record, Record::Hello(_)));
+    assert_eq!(
+        items
+            .iter()
+            .filter(|i| matches!(i.record, Record::Hello(_)))
+            .count(),
+        1
+    );
+    let seqs: Vec<u64> = items
+        .iter()
+        .filter_map(|i| match &i.record {
+            Record::Snap(s) => Some(s.seq),
+            _ => None,
+        })
+        .collect();
+    assert!(seqs.windows(2).all(|w| w[1] > w[0]), "{seqs:?}");
+    assert!(
+        seqs.windows(2).any(|w| w[1] > w[0] + 1),
+        "snapshots were dropped: {seqs:?}"
+    );
+    // Events (some from homing) keep their order.
+    let ev: Vec<f64> = items
+        .iter()
+        .filter_map(|i| match &i.record {
+            Record::Event(e) => Some(e.t_s),
+            _ => None,
+        })
+        .collect();
+    assert!(ev.windows(2).all(|w| w[1] >= w[0]), "{ev:?}");
+    // And a stuck sink does not change the plan.
+    let (a, _) = scenario_with(None, Some(Sink::channel_with(2)));
+    let n = scenario(None);
+    assert_eq!(n.plan, a.plan, "a stuck sink changed the plan");
+}
+
+/// A sink whose receiver is gone is removed: the tap carries on (a socket
+/// client still gets every snapshot) and `detach` hands back no sink.
+#[test]
+fn a_gone_receiver_removes_the_sink() {
+    let dir = std::env::temp_dir().join(format!("kiseki-tap-gone-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sock = dir.join("g.sock");
+    let cfg = config("corexy-4z-ebb36.kdl");
+    let (m, sim) = bring_up(&cfg, &sim_opts([280.0, 270.0, 6.0]));
+    let m = Arc::new(m);
+    let (sink, rx) = Sink::channel_with(8);
+    let tap = Tap::start(
+        &m,
+        TapOptions {
+            listen: vec![Listen::Unix(sock.clone())],
+            source: "test".into(),
+            interval: INTERVAL,
+            sink: Some(sink),
+        },
+    )
+    .unwrap();
+    let mut client = std::os::unix::net::UnixStream::connect(&sock).unwrap();
+    client.set_nonblocking(true).unwrap();
+    let mut got = Vec::new();
+    let mut read = |got: &mut Vec<u8>| {
+        let mut chunk = [0u8; 65536];
+        while let Ok(n) = client.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            got.extend_from_slice(&chunk[..n]);
+        }
+    };
+    let max_seq = |got: &[u8]| {
+        String::from_utf8_lossy(got)
+            .lines()
+            .filter_map(|l| match Record::from_line(l) {
+                Ok(Record::Snap(s)) => Some(s.seq),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+    };
+    m.clock().sleep(INTERVAL * 6);
+    assert!(rx.try_iter().count() > 0, "the sink was fed");
+    read(&mut got);
+    let before = max_seq(&got);
+    assert!(before > 0);
+    drop(rx);
+    m.clock().sleep(INTERVAL * 20);
+    read(&mut got);
+    assert!(
+        max_seq(&got) >= before + 10,
+        "the client kept getting snapshots"
+    );
+    let bound = tap.detach().expect("detached");
+    assert!(!bound.has_sink(), "the sink went with its receiver");
+    // Started again: nothing to send to, so the tap is back to watching.
+    let tap = bound.start(&m).unwrap();
+    m.clock().sleep(INTERVAL * 6);
+    tap.stop();
+    drop(m);
+    sim.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `detach` keeps a live sink for the next machine: the new start sends a
+/// new hello first and `seq` starts at 1 again.
+#[test]
+fn the_sink_survives_detach_and_start_with_a_new_hello() {
+    let cfg = config("corexy-4z-ebb36.kdl");
+    let (m, sim) = bring_up(&cfg, &sim_opts([280.0, 270.0, 6.0]));
+    let m = Arc::new(m);
+    let (sink, rx) = Sink::channel_with(10_000);
+    let tap = Tap::start(
+        &m,
+        TapOptions {
+            listen: vec![],
+            source: "test".into(),
+            interval: INTERVAL,
+            sink: Some(sink),
+        },
+    )
+    .unwrap();
+    m.clock().sleep(INTERVAL * 6);
+    let bound = tap.detach().expect("detached");
+    assert!(bound.has_sink(), "a live sink is kept");
+    let first: Vec<FeedItem> = rx.try_iter().collect();
+    assert!(matches!(first[0].record, Record::Hello(_)));
+    let last_seq = first
+        .iter()
+        .rev()
+        .find_map(|i| match &i.record {
+            Record::Snap(s) => Some(s.seq),
+            _ => None,
+        })
+        .unwrap();
+    assert!(last_seq >= 5);
+    let tap = bound.start(&m).unwrap();
+    m.clock().sleep(INTERVAL * 6);
+    tap.stop();
+    let second: Vec<FeedItem> = rx.try_iter().collect();
+    assert!(matches!(second[0].record, Record::Hello(_)));
+    let first_snap = second.iter().find_map(|i| match &i.record {
+        Record::Snap(s) => Some(s.seq),
+        _ => None,
+    });
+    assert_eq!(first_snap, Some(1));
     drop(m);
     sim.stop();
 }

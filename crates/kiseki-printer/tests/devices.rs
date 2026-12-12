@@ -111,6 +111,7 @@ impl Rig {
                 listen: vec![l],
                 source: "test".into(),
                 interval: Duration::from_millis(50),
+                sink: None,
             })
             .unwrap()
         });

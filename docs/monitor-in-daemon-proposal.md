@@ -288,6 +288,25 @@ here, their text kept as history).
 
 Slices 1 to 3 are each one branch; 2 needs 1, 3 needs 2.
 
+Slice 1 as built (K-667): `kiseki_machine::telemetry::{Sink, FeedItem}` with
+`TapOptions::sink` (channel 64 deep; the hello is held apart until the sink takes it, so a
+backlog never pushes it out; events wait in a queue of 64 behind it, the
+oldest dropped when it overflows; a snapshot is dropped while either waits
+or the channel is full; the sink survives `detach`/`start`, queued items of
+the old run are dropped by `detach`);
+`kiseki_monitor::history` with `Entry { t_s, seq, line, snap: Option<..> }`,
+`History::with_budget(bytes)` (lines only; `parsed` and `budget` fields;
+`BUDGET_MIN`/`BUDGET_DEFAULT`/`BUDGET_MAX` 4/32/1024 MB; `with_budget`
+clamps to the bounds), `feed` (`Hub`,
+`MonitorStatus`, `serve_websocket`, `serve_range`, paths `/monitor/ws` and
+`/monitor/history`), `recording` (`Recorder`, readers, `Pacer`). `web.rs`
+stays as the binary's thin front (static files, `/ws`, `/history`) until
+slice 3. Line-only entries thin from their lines through the same fold (read
+as JSON values, so a `null` for a non-finite field folds like a parsed one); a
+line parsed again can differ from the snapshot it came from in the last
+digit of a long decimal (`serde_json` without `float_roundtrip`: turning it on
+shifts the TUI's render snapshots by a pixel, so it is left off).
+
 ## 12. Decisions (DECIDED by the user, 2026-12-11, each as recommended)
 
 1. **A panic in the feed** (safety rule). (a) halts the machine and exits,

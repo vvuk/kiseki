@@ -23,7 +23,8 @@ The tap is a **diagnostic stream, not the host's public API**
 | stream format | `crates/kiseki-telemetry` | record types (serde), `FORMAT`, default socket path |
 | tap | `crates/kiseki-machine/src/telemetry.rs` | sampler thread, `Machine::telemetry_snapshot`, `Machine::telemetry_hello` |
 | host | `kiseki-printer ... [--telemetry[=PATH\|ADDR:PORT]] [--pace N]` (daemon or one-shot `run FILE`) | starts the tap |
-| monitor | `crates/kiseki-monitor` (`kiseki-monitor` binary) | reader, history, TUI, record/replay, WebSocket and static files |
+| monitor | `crates/kiseki-monitor` (`kiseki-monitor` binary) | a library (`history`, `feed`: hub, WebSocket loop, range reply; `recording`) and the binary on it: reader, TUI, record/replay, static files |
+| in-process sink | `telemetry.rs` `TapOptions::sink` | the sampler's `try_send` channel for an in-process feed (slice 1 of the monitor-in-daemon proposal; nothing in the daemon uses it yet) |
 
 ## Running
 
@@ -174,10 +175,17 @@ Static files: `index.html` and other unhashed files are sent with
 with `public, max-age=31536000, immutable`; the feed and `/history` with
 `no-store`.
 
-Memory: the history holds each snapshot once, shared with the TUI, as the
-parsed struct and the received line (about 5 KB each, 13200 snapshots at
-the defaults: about 65 MB after 2 hours); the history lock is held only to
-copy pointers, so a new client cannot stall the monitor.
+Memory: the binary's history holds each snapshot once, shared with the TUI,
+as the parsed struct and the received line (the line is about 2.5 KB on the
+sample recording's Trident; the parsed struct is unmeasured, about as much
+again). The counts bound it: up to 6000 full-rate entries and 14400
+decimated ones (`2 x OLD_CAP`), 20400 in all: about 52 MB of lines alone at
+the defaults. The library also has a line-only history bounded by a byte
+budget (`History::with_budget`, lines plus 100 bytes per entry; the full-rate
+tier at most half of it, 5 minutes at most; 32 MB default, 4 to 1024 MB) for
+the daemon's in-process feed (`docs/monitor-in-daemon-proposal.md`; the daemon
+side is not built yet). The history lock is held only to copy pointers, so a
+new client cannot stall the monitor.
 
 ### Web UI (`web/`)
 

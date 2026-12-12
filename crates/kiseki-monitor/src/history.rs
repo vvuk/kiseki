@@ -38,15 +38,65 @@ const PENDING_CAP: usize = 4096;
 /// Longest line the readers accept, bytes.
 pub const MAX_LINE: usize = 1 << 20;
 
-/// A snapshot with the line it arrived as. Both are shared (`Arc`): the
-/// terminal UI and the web clients hold pointers, never copies, and the
-/// history lock is held only to copy those pointers.
+/// Bytes counted per entry on top of its line (the entry, its `Arc`s and
+/// the queue slot; measured about 100).
+pub const ENTRY_OVERHEAD: usize = 100;
+/// Smallest and largest byte budget the daemon accepts, bytes.
+pub const BUDGET_MIN: usize = 4 << 20;
+/// See [`BUDGET_MIN`].
+pub const BUDGET_MAX: usize = 1024 << 20;
+/// The daemon's default byte budget (32 MB).
+pub const BUDGET_DEFAULT: usize = 32 << 20;
+
+/// A snapshot as the line it arrived as. The line is shared (`Arc`): the
+/// web clients hold pointers, never copies, and the history lock is held
+/// only to copy those pointers. The parsed snapshot is optional: the
+/// terminal UI wants it, the daemon's feed keeps lines only and parses a
+/// line again when thinning folds it.
 #[derive(Debug, Clone)]
 pub struct Entry {
-    /// The parsed snapshot.
-    pub snap: Arc<Snapshot>,
+    /// The snapshot's `t_s`.
+    pub t_s: f64,
+    /// The snapshot's `seq`.
+    pub seq: u64,
     /// The line as received (no newline).
     pub line: Arc<str>,
+    /// The parsed snapshot, when the history keeps them.
+    pub snap: Option<Arc<Snapshot>>,
+}
+
+impl Entry {
+    /// An entry from a snapshot and its line.
+    pub fn from_snap(s: Arc<Snapshot>, line: Arc<str>) -> Self {
+        Self {
+            t_s: s.t_s,
+            seq: s.seq,
+            line,
+            snap: Some(s),
+        }
+    }
+
+    /// What the history counts against its byte budget.
+    fn cost(&self) -> usize {
+        self.line.len() + ENTRY_OVERHEAD
+    }
+
+    /// The snapshot as a JSON value (parsed from the line when the entry
+    /// holds no parsed snapshot).
+    fn value(&self) -> Option<Value> {
+        match &self.snap {
+            Some(s) => serde_json::to_value(&**s).ok(),
+            // As a value, not a `Snapshot`: a non-finite plain `f64` is
+            // `null` in the line (as `to_value` of the struct gives), and
+            // a snapshot would refuse it.
+            None => {
+                let Value::Object(mut o) = serde_json::from_str::<Value>(&self.line).ok()? else {
+                    return None;
+                };
+                (o.remove("type")?.as_str() == Some("snap")).then_some(Value::Object(o))
+            }
+        }
+    }
 }
 
 /// What [`History::push`] did, for the web feed.
@@ -141,26 +191,31 @@ fn squash(b: &[Entry]) -> Vec<Entry> {
     if b.len() <= 2 {
         return b.to_vec();
     }
-    let (Ok(mut lo), Ok(mut hi)) = (
-        serde_json::to_value(&*b[0].snap),
-        serde_json::to_value(&*b[b.len() - 1].snap),
-    ) else {
+    // The first and last entries that give a value carry the bucket's
+    // minima and maxima (one that does not parse is skipped, not fatal).
+    let first = b.iter().find_map(|e| e.value().map(|v| (v, e)));
+    let last = b.iter().rev().find_map(|e| e.value().map(|v| (v, e)));
+    let (Some((mut lo, _)), Some((mut hi, _))) = (first, last) else {
         return vec![b[0].clone(), b[b.len() - 1].clone()];
     };
     for e in b {
-        if let Ok(v) = serde_json::to_value(&*e.snap) {
+        if let Some(v) = e.value() {
             fold(&mut lo, &v, true);
             fold(&mut hi, &v, false);
         }
     }
+    // The times and positions are the bucket's real first and last.
     [(lo, &b[0]), (hi, &b[b.len() - 1])]
         .into_iter()
         .map(|(v, real)| match serde_json::from_value::<Snapshot>(v) {
             Ok(s) => {
                 let line: Arc<str> = Record::Snap(s.clone()).to_line().into();
+                let (t_s, seq) = (s.t_s, s.seq);
                 Entry {
-                    snap: Arc::new(s),
+                    t_s,
+                    seq,
                     line,
+                    snap: real.snap.is_some().then(|| Arc::new(s)),
                 }
             }
             Err(_) => real.clone(),
@@ -178,7 +233,7 @@ pub fn thin(entries: &[Entry], step: f64) -> Vec<Entry> {
     let mut out = Vec::new();
     let mut start = 0;
     for i in 1..=entries.len() {
-        let key = |j: usize| (entries[j].snap.t_s / step).floor();
+        let key = |j: usize| (entries[j].t_s / step).floor();
         if i == entries.len() || key(i) != key(start) {
             out.extend(squash(&entries[start..i]));
             start = i;
@@ -201,6 +256,16 @@ pub struct History {
     /// Recent events, oldest first.
     pub events: VecDeque<Event>,
     event_lines: VecDeque<Arc<str>>,
+    /// Keep the parsed snapshot in each entry (the terminal UI draws from
+    /// them); `false`: lines only.
+    pub parsed: bool,
+    /// Byte budget of the snapshots (lines plus [`ENTRY_OVERHEAD`] each),
+    /// both tiers together; `None`: bounded by counts only. The full-rate
+    /// tier keeps at most half of it.
+    pub budget: Option<usize>,
+    recent_bytes: usize,
+    pending_bytes: usize,
+    old_bytes: usize,
     /// Full-rate span, s.
     pub recent_s: f64,
     /// Decimated spacing, s.
@@ -236,6 +301,11 @@ impl History {
             old: VecDeque::new(),
             events: VecDeque::new(),
             event_lines: VecDeque::new(),
+            parsed: true,
+            budget: None,
+            recent_bytes: 0,
+            pending_bytes: 0,
+            old_bytes: 0,
             recent_s,
             old_every_s,
             old_cap,
@@ -258,9 +328,32 @@ impl History {
         ((self.recent_s / dt) as usize * 2).max(16)
     }
 
+    /// The daemon's history: lines only, bounded by `bytes` (see
+    /// [`History::budget`]; clamped to [`BUDGET_MIN`]..[`BUDGET_MAX`])
+    /// instead of counts, the full-rate span at its default.
+    pub fn with_budget(bytes: usize) -> Self {
+        let mut h = Self::new(RECENT_S, OLD_EVERY_S, usize::MAX / 4);
+        h.parsed = false;
+        h.budget = Some(bytes.clamp(BUDGET_MIN, BUDGET_MAX));
+        h
+    }
+
+    /// Bytes the snapshots count against the budget now.
+    pub fn bytes(&self) -> usize {
+        self.recent_bytes + self.pending_bytes + self.old_bytes
+    }
+
+    /// Bytes of the full-rate tier.
+    pub fn recent_bytes(&self) -> usize {
+        self.recent_bytes
+    }
+
     fn clear_stream(&mut self) {
         let (received, session) = (self.received, self.session);
+        let (parsed, budget) = (self.parsed, self.budget);
         *self = Self::new(self.recent_s, self.old_every_s, self.old_cap);
+        self.parsed = parsed;
+        self.budget = budget;
         self.received = received;
         self.session = session + 1;
     }
@@ -303,7 +396,13 @@ impl History {
                 }
                 Pushed::Added
             }
-            Record::Snap(s) => self.push_snap(Arc::new(s), line),
+            Record::Snap(s) if self.parsed => self.push_snap(Arc::new(s), line),
+            Record::Snap(s) => self.push_entry(Entry {
+                t_s: s.t_s,
+                seq: s.seq,
+                line,
+                snap: None,
+            }),
             // Written by the monitor's own web feed, never by a tap.
             Record::BacklogEnd => Pushed::Repeat,
         }
@@ -312,10 +411,14 @@ impl History {
     /// Add a snapshot already behind an `Arc` (so two histories can share
     /// it). Counted as received.
     pub fn push_snap(&mut self, s: Arc<Snapshot>, line: Arc<str>) -> Pushed {
+        self.push_entry(Entry::from_snap(s, line))
+    }
+
+    fn push_entry(&mut self, e: Entry) -> Pushed {
         self.received += 1;
         let mut out = Pushed::Added;
-        if let Some(l) = self.recent.back().map(|e| &e.snap) {
-            if s.seq <= l.seq || s.t_s < l.t_s {
+        if let Some(l) = self.recent.back() {
+            if e.seq <= l.seq || e.t_s < l.t_s {
                 // A new tap, no hello seen: a new stream (keep the
                 // hello: the web clients are sent it again).
                 let (h, hl) = (self.hello.take(), self.hello_line.take());
@@ -323,39 +426,71 @@ impl History {
                 self.hello = h;
                 self.hello_line = hl;
                 out = Pushed::Reset;
-            } else if s.seq > l.seq + 1 {
-                self.dropped += s.seq - l.seq - 1;
+            } else if e.seq > l.seq + 1 {
+                self.dropped += e.seq - l.seq - 1;
             }
         }
-        let t = s.t_s;
-        self.recent.push_back(Entry { snap: s, line });
+        let t = e.t_s;
+        self.recent_bytes += e.cost();
+        self.recent.push_back(e);
         let cap = self.recent_cap();
+        let half = self.budget.map(|b| b / 2);
         while self
             .recent
             .front()
-            .is_some_and(|f| f.snap.t_s < t - self.recent_s)
+            .is_some_and(|f| f.t_s < t - self.recent_s)
             || self.recent.len() > cap
+            || (half.is_some_and(|h| self.recent_bytes > h) && self.recent.len() > 1)
         {
             let Some(f) = self.recent.pop_front() else {
                 break;
             };
+            self.recent_bytes -= f.cost();
+            self.pending_bytes += f.cost();
             let key = |t: f64| (t / self.old_every_s.max(1e-3)).floor();
             // A stalled clock never closes a bucket: bounded anyway.
             if self.pending.len() >= cap.min(PENDING_CAP)
                 || self
                     .pending
                     .first()
-                    .is_some_and(|p| key(p.snap.t_s) != key(f.snap.t_s))
+                    .is_some_and(|p| key(p.t_s) != key(f.t_s))
             {
                 let b = std::mem::take(&mut self.pending);
-                self.old.extend(squash(&b));
+                // `f` is already counted as pending: take it out for now.
+                self.pending_bytes = f.cost();
+                for e in squash(&b) {
+                    self.old_bytes += e.cost();
+                    self.old.push_back(e);
+                }
                 while self.old.len() > 2 * self.old_cap {
-                    self.old.pop_front();
+                    if let Some(o) = self.old.pop_front() {
+                        self.old_bytes -= o.cost();
+                    }
                 }
             }
             self.pending.push(f);
         }
+        self.enforce_budget();
         out
+    }
+
+    /// Drop the oldest snapshots until the budget holds: the decimated
+    /// tier first, then (a stalled clock that never closes a bucket) the
+    /// waiting ones.
+    fn enforce_budget(&mut self) {
+        let Some(budget) = self.budget else { return };
+        while self.bytes() > budget {
+            if let Some(o) = self.old.pop_front() {
+                self.old_bytes -= o.cost();
+            } else if !self.pending.is_empty() {
+                let p = self.pending.remove(0);
+                self.pending_bytes -= p.cost();
+            } else if let Some(r) = self.recent.pop_front() {
+                self.recent_bytes -= r.cost();
+            } else {
+                break;
+            }
+        }
     }
 
     /// [`History::push`] of a record without a received line (tests,
@@ -372,7 +507,7 @@ impl History {
 
     /// The newest snapshot.
     pub fn latest(&self) -> Option<&Snapshot> {
-        self.recent.back().map(|e| &*e.snap)
+        self.recent.back().and_then(|e| e.snap.as_deref())
     }
 
     /// Snapshots kept (both tiers).
@@ -396,7 +531,7 @@ impl History {
     pub fn window(&self, end: f64, span: f64) -> Vec<&Snapshot> {
         let from = end - span;
         self.all()
-            .map(|e| &*e.snap)
+            .filter_map(|e| e.snap.as_deref())
             .filter(|s| s.t_s >= from && s.t_s <= end)
             .collect()
     }
@@ -413,12 +548,12 @@ impl History {
             events: self.event_lines.iter().cloned().collect(),
             ..Backlog::default()
         };
-        let Some(newest) = self.recent.back().map(|e| e.snap.t_s) else {
+        let Some(newest) = self.recent.back().map(|e| e.t_s) else {
             return b;
         };
         let split = newest - full_s;
         for e in self.all() {
-            if e.snap.t_s >= split {
+            if e.t_s >= split {
                 b.recent.push(e.clone());
             } else {
                 b.older.push(e.clone());
@@ -432,7 +567,7 @@ impl History {
     pub fn range(&self, from: f64, to: f64) -> (Vec<Entry>, Vec<(f64, Arc<str>)>) {
         let snaps = self
             .all()
-            .filter(|e| e.snap.t_s >= from && e.snap.t_s <= to)
+            .filter(|e| e.t_s >= from && e.t_s <= to)
             .cloned()
             .collect();
         let events = self
@@ -459,14 +594,14 @@ pub fn range_lines(
     let step = if step > 0.0 {
         step
     } else if snaps.len() > max {
-        let span = snaps[snaps.len() - 1].snap.t_s - snaps[0].snap.t_s;
+        let span = snaps[snaps.len() - 1].t_s - snaps[0].t_s;
         span / (max / 2) as f64
     } else {
         0.0
     };
     let mut out: Vec<(f64, Arc<str>)> = thin(snaps, step)
         .into_iter()
-        .map(|e| (e.snap.t_s, e.line))
+        .map(|e| (e.t_s, e.line))
         .collect();
     // The newest kept.
     if out.len() > max {
@@ -647,5 +782,168 @@ mod tests {
             })
             .fold(f64::MAX, f64::min);
         assert_eq!(min, 0.001);
+    }
+
+    /// A snapshot with a few devices, so its line is a realistic size.
+    fn fat(seq: u64, t: f64) -> Record {
+        let mut s = Snapshot {
+            seq,
+            t_s: t,
+            ..Snapshot::default()
+        };
+        for i in 0..6 {
+            s.devices.push(kiseki_telemetry::DeviceSnap {
+                queued_s: Some(0.3 + (seq % 7) as f64 * 1e-3),
+                segments: seq * 10 + i,
+                ..Default::default()
+            });
+        }
+        Record::Snap(s)
+    }
+
+    fn lines(h: &History) -> usize {
+        h.len()
+    }
+
+    #[test]
+    fn the_byte_budget_is_never_exceeded() {
+        let budget = 600_000;
+        let mut h = History::with_budget(BUDGET_MIN);
+        // Below the daemon's minimum: set directly, to see the budget bite.
+        h.budget = Some(budget);
+        h.push_record(Record::Hello(Hello::default()));
+        let one = Entry::from_snap(Arc::new(Snapshot::default()), fat(1, 0.0).to_line().into());
+        let per = one.cost();
+        let mut max_total = 0;
+        // 7.5 minutes at 20 Hz.
+        for i in 0..9_000u64 {
+            h.push_record(fat(i + 1, i as f64 * 0.05));
+            max_total = max_total.max(h.bytes());
+            assert!(h.bytes() <= budget, "seq {i}: {} > {budget}", h.bytes());
+            assert!(
+                h.recent_bytes() <= budget / 2 + per,
+                "full-rate tier within its half"
+            );
+        }
+        assert!(
+            max_total > budget - 4 * per,
+            "the budget is used: {max_total}"
+        );
+        // Lines only: no parsed snapshots.
+        assert!(h.latest().is_none());
+        // The full-rate tier holds its half (less than the 5 minutes the
+        // span would allow), the rest is decimated and reaches back
+        // further than the full-rate tier.
+        let b = h.backlog(60.0);
+        let newest = h.range(0.0, f64::MAX).0.last().unwrap().t_s;
+        assert!(newest > 449.0);
+        let oldest = b.older.first().or(b.recent.first()).unwrap().t_s;
+        let full_oldest = h.recent.front().unwrap().t_s;
+        assert!(oldest < full_oldest, "decimated tier older than full rate");
+        // Events are outside the budget.
+        for i in 0..600 {
+            h.push_record(ev(i as f64, "e"));
+        }
+        assert_eq!(h.events.len(), EVENTS_CAP);
+        assert!(h.bytes() <= budget);
+        assert!(lines(&h) > 100, "{}", lines(&h));
+    }
+
+    #[test]
+    fn the_decimated_tier_keeps_every_minimum_and_maximum_under_a_budget() {
+        let mut h = History::with_budget(BUDGET_MIN);
+        h.push_record(Record::Hello(Hello::default()));
+        for i in 0..8000u64 {
+            let t = i as f64 * 0.05;
+            let q = if i == 1043 { 0.001 } else { 0.3 };
+            h.push_record(qsnap(i + 1, t, q, 5.0, i, t));
+        }
+        // 400 s: the first 100 s are decimated (the full-rate tier is 300 s).
+        let (s, e) = h.range(0.0, 400.0);
+        let r = range_lines(&s, e, 100.0, 20_000);
+        let min = r
+            .iter()
+            .filter_map(|l| match Record::from_line(l) {
+                Ok(Record::Snap(s)) => s.devices[0].queued_min_interval_s,
+                _ => None,
+            })
+            .fold(f64::MAX, f64::min);
+        assert_eq!(min, 0.001, "the dip at t = 52 s survived");
+    }
+
+    /// Entries without a parsed snapshot thin to the same lines as parsed
+    /// ones, and the budgeted history to the same as an unbudgeted one.
+    #[test]
+    fn line_only_entries_thin_like_parsed_ones() {
+        let mut parsed = History::new(10.0, 1.0, 1000);
+        let mut plain = History::new(10.0, 1.0, 1000);
+        plain.parsed = false;
+        for h in [&mut parsed, &mut plain] {
+            h.push_record(Record::Hello(Hello::default()));
+            for i in 0..1000u64 {
+                // Binary fractions: a parsed line gives back the same f64 (serde_json
+                // without `float_roundtrip` may be an ulp off on long decimals).
+                let t = i as f64 * 0.0625;
+                let q = if i == 143 { 0.001 } else { 0.3 };
+                let hold = if i == 147 { 900.0 } else { 5.0 };
+                h.push_record(qsnap(i + 1, t, q, hold, i * 10, t));
+            }
+        }
+        assert!(parsed.latest().is_some() && plain.latest().is_none());
+        let get = |h: &History, step| {
+            let (s, e) = h.range(0.0, 80.0);
+            range_lines(&s, e, step, 10_000)
+        };
+        for step in [0.0, 1.0, 5.0] {
+            let (a, b) = (get(&parsed, step), get(&plain, step));
+            assert_eq!(a.len(), b.len(), "step {step}: count");
+            if let Some(i) = (0..a.len()).find(|&i| a[i] != b[i]) {
+                panic!("step {step}: line {i} differs");
+            }
+        }
+        let b = |h: &History| h.backlog(5.0).snaps(2.0, 10_000);
+        assert_eq!(b(&parsed), b(&plain));
+    }
+
+    #[test]
+    fn with_budget_is_clamped_to_the_daemons_bounds() {
+        assert_eq!(History::with_budget(0).budget, Some(BUDGET_MIN));
+        assert_eq!(History::with_budget(usize::MAX).budget, Some(BUDGET_MAX));
+        assert_eq!(History::with_budget(8 << 20).budget, Some(8 << 20));
+    }
+
+    /// A non-finite plain field is `null` in the line: the entry still
+    /// folds, at a bucket edge as anywhere, in line-only and parsed mode.
+    #[test]
+    fn a_null_field_at_a_bucket_edge_keeps_the_buckets_extremes() {
+        let mut parsed = History::new(10.0, 1.0, 1000);
+        let mut plain = History::new(10.0, 1.0, 1000);
+        plain.parsed = false;
+        for h in [&mut parsed, &mut plain] {
+            h.push_record(Record::Hello(Hello::default()));
+            for i in 0..400u64 {
+                let t = i as f64 * 0.0625;
+                // The first entry of the bucket [1, 2) and the last one of
+                // [2, 3) carry a NaN; the dip is inside [1, 2).
+                let hold = if i == 16 || i == 47 { f64::NAN } else { 5.0 };
+                let q = if i == 21 { 0.001 } else { 0.3 };
+                h.push_record(qsnap(i + 1, t, q, hold, i * 10, t));
+            }
+        }
+        let get = |h: &History| {
+            let (s, e) = h.range(0.0, 20.0);
+            range_lines(&s, e, 1.0, 10_000)
+        };
+        let min = |h: &History| {
+            get(h)
+                .iter()
+                .filter_map(|l| {
+                    let v: Value = serde_json::from_str(l).ok()?;
+                    v["devices"][0]["queued_min_interval_s"].as_f64()
+                })
+                .fold(f64::MAX, f64::min)
+        };
+        assert_eq!(min(&parsed), 0.001, "parsed");
+        assert_eq!(min(&plain), 0.001, "line only");
     }
 }

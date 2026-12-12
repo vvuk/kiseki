@@ -39,6 +39,7 @@ use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -58,6 +59,42 @@ pub const WATCH_INTERVAL: Duration = Duration::from_millis(500);
 /// Longest Unix socket path the kernel takes (`sun_path` is 108 bytes
 /// including the NUL).
 const MAX_SOCKET_PATH: usize = 107;
+
+/// Items the in-process sink's channel holds (a slow feed loses snapshots
+/// beyond this).
+pub const SINK_DEPTH: usize = 64;
+/// Hello and events waiting in the sampler for a full sink channel, at
+/// most (as the event ring).
+const SINK_QUEUE: usize = EVENT_HISTORY;
+
+/// One record for the in-process feed, with its line.
+#[derive(Debug, Clone)]
+pub struct FeedItem {
+    /// The record.
+    pub record: Record,
+    /// The record as the tap's line (no newline).
+    pub line: Arc<str>,
+}
+
+/// The in-process consumer of the tap: the sampler treats it as a client
+/// that is always connected. It only ever `try_send`s, so a feed that is
+/// slow, stuck or gone never blocks the sampler (which may hold the
+/// machine lock a moment before). Created by [`Sink::channel`].
+#[derive(Debug, Clone)]
+pub struct Sink(SyncSender<FeedItem>);
+
+impl Sink {
+    /// A sink and the receiver the feed reads, [`SINK_DEPTH`] deep.
+    pub fn channel() -> (Self, Receiver<FeedItem>) {
+        Self::channel_with(SINK_DEPTH)
+    }
+
+    /// [`Sink::channel`] with the depth given (tests).
+    pub fn channel_with(depth: usize) -> (Self, Receiver<FeedItem>) {
+        let (tx, rx) = sync_channel(depth);
+        (Self(tx), rx)
+    }
+}
 
 /// Where the tap listens.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,8 +139,11 @@ impl std::fmt::Display for Listen {
 /// Tap options.
 #[derive(Debug, Clone)]
 pub struct TapOptions {
-    /// Where to listen (at least one).
+    /// Where to listen (none is fine with a `sink`).
     pub listen: Vec<Listen>,
+    /// The in-process feed: kept across [`Tap::detach`] and the next
+    /// start; removed when its receiver is gone.
+    pub sink: Option<Sink>,
     /// What writes the stream (the hello's `source`).
     pub source: String,
     /// Snapshot interval.
@@ -117,7 +157,7 @@ pub type JobSource = Box<dyn Fn() -> Option<JobSnap> + Send + Sync>;
 pub struct Tap {
     stop: Arc<AtomicBool>,
     job: Arc<Mutex<Option<JobSource>>>,
-    joiner: Option<Joiner<Vec<Listener>>>,
+    joiner: Option<Joiner<(Vec<Listener>, Option<Sink>)>>,
     unix_paths: Vec<PathBuf>,
     opts: TapOptions,
 }
@@ -243,19 +283,34 @@ impl BoundTap {
         &self.unix_paths
     }
 
+    /// Whether an in-process sink is still attached (it is removed when
+    /// its receiver is gone).
+    pub fn has_sink(&self) -> bool {
+        self.opts.sink.is_some()
+    }
+
     /// Start sampling `m` on its clock (a daemon participant in a virtual
     /// world).
     pub fn start(mut self, m: &Arc<Machine>) -> std::io::Result<Tap> {
         let stop = Arc::new(AtomicBool::new(false));
         let job: Arc<Mutex<Option<JobSource>>> = Arc::default();
         let hello = m.telemetry_hello(&self.opts.source, self.opts.interval);
+        let hello_rec = Record::Hello(hello);
+        let hello_line = hello_rec.to_line();
+        let sink_hello = self.opts.sink.is_some().then(|| FeedItem {
+            record: hello_rec,
+            line: hello_line.as_str().into(),
+        });
         let clock = m.clock().clone();
         let mut s = Sampler {
             m: Arc::downgrade(m),
             clock: clock.clone(),
             listeners: std::mem::take(&mut self.listeners),
             clients: Vec::new(),
-            hello: Record::Hello(hello).to_line(),
+            hello: hello_line,
+            sink: self.opts.sink.clone(),
+            sink_hello,
+            sink_queue: VecDeque::new(),
             events: VecDeque::new(),
             ev_prev: None,
             prev: None,
@@ -270,7 +325,7 @@ impl BoundTap {
         let joiner = clock.spawn_daemon("kiseki-telemetry", move || {
             s.run();
             // Handed back to [`Tap::detach`]; clients are closed here.
-            std::mem::take(&mut s.listeners)
+            (std::mem::take(&mut s.listeners), s.sink.take())
         })?;
         Ok(Tap {
             stop,
@@ -343,11 +398,14 @@ impl Tap {
     /// joined (the sockets are then removed).
     pub fn detach(mut self) -> Option<BoundTap> {
         self.stop.store(true, Ordering::SeqCst);
-        let listeners = self.joiner.take()?.join().ok()?;
+        let (listeners, sink) = self.joiner.take()?.join().ok()?;
+        let mut opts = self.opts.clone();
+        // The sink as the sampler left it: gone if its receiver was.
+        opts.sink = sink;
         Some(BoundTap {
             listeners,
             unix_paths: std::mem::take(&mut self.unix_paths),
-            opts: self.opts.clone(),
+            opts,
         })
     }
 
@@ -381,6 +439,15 @@ struct Sampler {
     listeners: Vec<Listener>,
     clients: Vec<Client>,
     hello: String,
+    /// The in-process feed, dropped when its receiver is gone.
+    sink: Option<Sink>,
+    /// The hello, until the sink has taken it: held apart so a backlog of
+    /// events never pushes it out (the feed needs it first).
+    sink_hello: Option<FeedItem>,
+    /// Events the sink has not taken yet (oldest first, at most
+    /// [`SINK_QUEUE`], the oldest dropped); they go after the hello and
+    /// before the next snapshot.
+    sink_queue: VecDeque<FeedItem>,
     /// Recent events as lines (a late client gets them after the hello).
     events: VecDeque<String>,
     /// What the last look at the machine showed (events are its changes).
@@ -402,7 +469,8 @@ impl Sampler {
         let watch_every = (WATCH_INTERVAL.as_nanos() / self.interval.as_nanos()).max(1) as u64;
         while !self.stop.load(Ordering::SeqCst) {
             self.accept();
-            if !self.clients.is_empty() {
+            self.pump_sink();
+            if !self.clients.is_empty() || self.sink.is_some() {
                 let Some(m) = self.m.upgrade() else { break };
                 self.sample(&m, false);
                 idle_ticks = 0;
@@ -427,7 +495,8 @@ impl Sampler {
             self.clock.sleep_until(next);
         }
         // A last snapshot (the final job state) for the clients still here.
-        if !self.clients.is_empty()
+        self.pump_sink();
+        if (!self.clients.is_empty() || self.sink.is_some())
             && let Some(m) = self.m.upgrade()
         {
             self.sample(&m, true);
@@ -447,6 +516,44 @@ impl Sampler {
         let mut s = m.telemetry_watch();
         s.job = self.job_status();
         self.events_from(&s, t_s);
+    }
+
+    /// Hand the hello, then the queued events, to the sink, as many as it
+    /// takes now (`try_send`: never waits). A gone receiver removes the sink.
+    fn pump_sink(&mut self) {
+        let Some(sink) = &self.sink else {
+            self.sink_queue.clear();
+            self.sink_hello = None;
+            return;
+        };
+        if let Some(item) = self.sink_hello.take() {
+            match sink.0.try_send(item) {
+                Ok(()) => {}
+                Err(TrySendError::Full(item)) => {
+                    self.sink_hello = Some(item);
+                    return;
+                }
+                Err(TrySendError::Disconnected(_)) => {
+                    self.sink = None;
+                    self.sink_queue.clear();
+                    return;
+                }
+            }
+        }
+        while let Some(item) = self.sink_queue.pop_front() {
+            match sink.0.try_send(item) {
+                Ok(()) => {}
+                Err(TrySendError::Full(item)) => {
+                    self.sink_queue.push_front(item);
+                    return;
+                }
+                Err(TrySendError::Disconnected(_)) => {
+                    self.sink = None;
+                    self.sink_queue.clear();
+                    return;
+                }
+            }
+        }
     }
 
     fn job_status(&self) -> Option<JobSnap> {
@@ -490,15 +597,24 @@ impl Sampler {
     }
 
     fn event(&mut self, t_s: f64, level: &str, source: &str, message: String) {
-        let line = Record::Event(Event {
+        let record = Record::Event(Event {
             t_s,
             level: level.into(),
             source: source.into(),
             message,
-        })
-        .to_line();
+        });
+        let line = record.to_line();
         for c in &mut self.clients {
             c.push(&line);
+        }
+        if self.sink.is_some() {
+            self.sink_queue.push_back(FeedItem {
+                record,
+                line: line.as_str().into(),
+            });
+            if self.sink_queue.len() > SINK_QUEUE {
+                self.sink_queue.pop_front();
+            }
         }
         self.events.push_back(line);
         if self.events.len() > EVENT_HISTORY {
@@ -526,6 +642,19 @@ impl Sampler {
         }
         self.events_from(&s, t_s);
         let line = Record::Snap(s.clone()).to_line();
+        self.pump_sink();
+        // Behind hello and events still waiting, or on a full channel, the
+        // snapshot is dropped (the feed counts the `seq` gap).
+        if let Some(sink) = &self.sink
+            && self.sink_hello.is_none()
+            && self.sink_queue.is_empty()
+            && let Err(TrySendError::Disconnected(_)) = sink.0.try_send(FeedItem {
+                record: Record::Snap(s.clone()),
+                line: line.as_str().into(),
+            })
+        {
+            self.sink = None;
+        }
         for c in &mut self.clients {
             // A client still behind gets this snapshot dropped.
             if c.out.is_empty() || last {
@@ -979,6 +1108,7 @@ mod tests {
             listen: vec![Listen::Unix(f.clone())],
             source: String::new(),
             interval: INTERVAL,
+            sink: None,
         });
         assert!(r.is_err());
         assert!(f.exists());
@@ -1018,11 +1148,67 @@ mod tests {
             listen: vec![Listen::Unix(p.clone())],
             source: String::new(),
             interval: INTERVAL,
+            sink: None,
         })
         .expect("bind");
         assert!(p.exists());
         drop(b);
         assert!(!p.exists());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn bare_sampler(sink: Sink, hello: FeedItem) -> Sampler {
+        let clock = Clock::real();
+        Sampler {
+            m: Weak::new(),
+            t0: clock.now(),
+            clock,
+            listeners: Vec::new(),
+            clients: Vec::new(),
+            hello: String::new(),
+            sink: Some(sink),
+            sink_hello: Some(hello),
+            sink_queue: VecDeque::new(),
+            events: VecDeque::new(),
+            ev_prev: None,
+            prev: None,
+            seq: 0,
+            hold_max_us: 0.0,
+            job: Arc::default(),
+            stop: Arc::default(),
+            interval: Duration::from_millis(100),
+        }
+    }
+
+    #[test]
+    fn a_backlog_of_events_never_pushes_the_hello_out() {
+        // A depth-1 channel, full of an old item: the new run's hello and
+        // more events than the queue holds wait behind it.
+        let (sink, rx) = Sink::channel_with(1);
+        let old = FeedItem {
+            record: Record::BacklogEnd,
+            line: "old".into(),
+        };
+        sink.0.try_send(old).unwrap();
+        let rec = Record::Hello(Default::default());
+        let hello = FeedItem {
+            line: rec.to_line().as_str().into(),
+            record: rec,
+        };
+        let mut s = bare_sampler(sink, hello);
+        s.pump_sink();
+        for i in 0..(SINK_QUEUE + 5) {
+            s.event(0.0, "info", "x", format!("e{i}"));
+        }
+        assert_eq!(s.sink_queue.len(), SINK_QUEUE);
+        assert!(matches!(rx.recv().unwrap().record, Record::BacklogEnd));
+        s.pump_sink();
+        assert!(matches!(rx.recv().unwrap().record, Record::Hello(_)));
+        // The oldest events were the ones dropped; the rest follow.
+        s.pump_sink();
+        let Record::Event(e) = rx.recv().unwrap().record else {
+            panic!("an event after the hello");
+        };
+        assert_eq!(e.message, "e5");
     }
 }

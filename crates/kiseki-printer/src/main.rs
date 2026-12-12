@@ -792,6 +792,7 @@ fn run(o: Opts) -> Result<i32, String> {
                 listen: vec![l.clone()],
                 source: format!("kiseki-printer {}", env!("CARGO_PKG_VERSION")),
                 interval: kiseki_machine::telemetry::INTERVAL,
+                sink: None,
             })
             .map_err(|e| format!("--telemetry {l}: {e}"))?;
             errln!("telemetry: listening on {l}");
