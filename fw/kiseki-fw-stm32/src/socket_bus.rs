@@ -45,7 +45,8 @@
 //!   stream registers (Device memory on AHB1 over AHBP) are separate bus
 //!   paths.
 //! * TIM6, TIM7 and DMA2 are used for nothing else (PWM can use TIM1, TIM4,
-//!   TIM8, TIM15-17; TIM6/TIM7 are basic timers without channels, so no
+//!   TIM8 (not in a `precise-dma` image, which takes TIM5, TIM8 and DMA1),
+//!   TIM15-17; TIM6/TIM7 are basic timers without channels, so no
 //!   board file can claim them; TIM3 is the time driver's, TIM2 the device
 //!   tick's; the I2C probe uses DMA1). Their `Peri` tokens are taken at
 //!   start-up.

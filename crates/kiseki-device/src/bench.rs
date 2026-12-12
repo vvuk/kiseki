@@ -1103,6 +1103,32 @@ pub fn report(
             sum(&|t| t.step_fill_ticks)
         );
     }
+    if t1.dma.on {
+        // Since-boot counters: the profile's share is last minus first.
+        let (a, b) = (&t0.dma, &t1.dma);
+        let d = |f: fn(&kiseki_proto::DmaTiming) -> u32| f(b).wrapping_sub(f(a));
+        let fmax = max(&|t| t.dma.fill[0]);
+        let _ = writeln!(
+            s,
+            "  precise-dma: {} steps; moved {} / late {} / DIR changes {}; not placed {}, dropped {}; furthest ahead {} slots",
+            d(|x| x.steps),
+            d(|x| x.moved),
+            d(|x| x.late),
+            d(|x| x.dir_changes),
+            d(|x| x.lost),
+            d(|x| x.dropped),
+            b.ahead_max,
+        );
+        let _ = writeln!(
+            s,
+            "  precise-dma playback: gate trips {} (re-armed idle {}), rings out of step {}; fill per tick with samples max {fmax} ({:.1} us), typical {}",
+            d(|x| x.gate_trips),
+            d(|x| x.rearms),
+            d(|x| x.desyncs),
+            us(fmax),
+            b.fill[1],
+        );
+    }
     let _ = writeln!(
         s,
         "  overrunning ticks while moving (whole profile): {} (since boot {}), guard tripped: {}{}",

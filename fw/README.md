@@ -1923,6 +1923,83 @@ burst 103 712 (103 076), timed 106 884 (109 876): above 85 % (104 448 of
 logging; since ksk-npum, 2026-12-05, the EBB36 builds without logging by
 default and is back at 85 %: the timed image is 93 652 bytes).
 
+## Precise-dma step output (`step-output "precise-dma"`, STM32H7) -- not run on hardware
+
+Built for the H723 and the H750 (`src/precise_dma.rs`, K-650; design and
+decisions `docs/h7-dma-step-output-proposal.md`); the default stays
+`burst` until the bench and driven-motor hardware tests (374 to 379) have
+run (decision 8). `cargo build-fw` and `build.rs` refuse it on the G0
+(its DMA cannot reach the GPIO ports; use `precise-interrupt`) and the
+F1, and `precise-interrupt` on the H7.
+
+* **Rings.** One 512-word ring of BSRR words per GPIO port that carries a
+  STEP or DIR pin of a driven motor, numbered in order of first use
+  (`tables::precise_dma`, rendered as `board::DMA_RING_PORTS` and
+  `DMA_PINS`): the Sovol Zero has three (E: X STEP; D: X DIR, Y STEP and
+  DIR; A: Z), the Octopus five. More than five ports is refused. The
+  rings are `AtomicU32` statics in the AXI SRAM (2 KiB each).
+* **Pacing and transfer.** TIM5 (PSC 0, ARR 199: one 1 us slot per period)
+  raises one DMA request per ring per slot: the update for ring 0,
+  compares CH1..CH4 at 100 ns steps for rings 1..4 (frozen channels, no
+  pin). DMA1 stream `k` (DMAMUX1 channel `k`, requests 59, 55..58) copies
+  ring `k`'s next word to its port's BSRR: memory to peripheral, 32-bit,
+  circular, direct mode, priority very high. No DMA or timer interrupt is
+  enabled: nothing here runs in an interrupt, **no interrupt priority
+  changes** (the table above holds).
+* **Dead-man gate.** TIM5 counts only while TIM8 runs (gated slave mode on
+  ITR1, TIM8's TRGO = CNT_EN). TIM8 is a 200 us one-pulse timer (4 motion
+  ticks); the last thing in every motion tick writes its CNT = 0. A tick
+  that stops for 200 us stops playback in hardware. The next tick finds
+  it: with motion in flight (fw-core streaming, or steps placed and not
+  played) it latches `StepGateClosed` (the count of placed steps dropped,
+  usually 0); idle, it re-arms silently.
+* **Motion tick.** 20 kHz as the H7 burst build; fw-core hands every sample
+  over two ticks ahead (`step_lead`). Per tick: the gate and every ring's
+  position (NDTR, and the stream's EN) are checked (a ring more than 2
+  slots off latches `StepStreamStopped` with its port and the count; a
+  lag of up to 3 slots passes, and the renderer keeps a cross-ring
+  motor's DIR hold and setup 3 slots longer so it is harmless), the
+  played words are cleared, each sample is rendered
+  (`kiseki_fw_support::step_ring`, with the device tick read just before
+  it plus one slot for the stream's read-ahead), steps that could not be
+  placed latch `StepRingOverflow`, then the retrigger. Limit: 25 steps per
+  tick per motor up to seven motors, 21 with eight
+  (`step_ring::h7_dma`, an estimate until hardware test 374).
+* **DIR pins.** The rings are their only writer while playback runs; the
+  burst path (which writes DIR by CPU) is not built in such an image.
+* **Stops.** Lock-outs and `Shutdown` faults stop playback and drop the
+  unplayed steps (counted); after a lock-out playback stays stopped
+  until reset (no re-arm; user decision 2026-12-11). Every playback stop (lock-out, gate trip,
+  ring out of step) and every arm waits for the streams to stop (EN
+  reads 0, bounded) and then writes every STEP pin inactive by CPU, at
+  least one slot after the stop: a stop between a step's set and reset
+  words would leave STEP active. The safe-level paths (panic, hard fault,
+  overrun guard trip, refused tick, bootloader entry) call
+  `precise_dma::stop` (the same bounded wait) and force STEP low at once,
+  without the 1 us wait (decision 11 of the design covers the motion
+  path's stops only): a pulse they shorten does not matter, the board is
+  then faulted and must re-home. A debug
+  halt freezes TIM5 and TIM8. Ordinary stops (halt, triggered stops, host
+  loss) let the placed steps play out, as decided for the interval
+  mechanism.
+* **Resources.** TIM5, TIM8 and DMA1 streams 0..4 are taken at boot (their
+  `Peri` tokens); TIM5 and TIM8 are added to the reserved timers, so a
+  board's `pwm=` or LED chain on them is refused (no repo board has one).
+* **Mirrors.** `stepper-mirror` bits go into the same ring words as their
+  STEP or DIR bit, so a mirror stays on its pin's port (the Zero's X STEP
+  on PE1 still has no mirror; a mirror on another ring's port is not
+  built).
+* **Bench.** `bench-stream` images answer timing page 5 (`TimingPage::StepDma`:
+  steps, moved, late, DIR changes, not placed, dropped, high-water, gate
+  trips, re-arms, rings out of step, fill cost); `kiseki-device bench`
+  prints it. Feature `gate-stall-test` stalls the motion tick 300 us
+  once idle and once in a move (hardware test 375).
+* **Images.** `fw/test-configs/zero-main-precise-dma.kdl` (normal set: with
+  the drivers' SPI bus and the CAN bridge), `full/zero-main-precise-dma-mirror.kdl`
+  (bench, mirrors), `full/octopus-precise-dma.kdl`. Sovol Zero image:
+  156 924 bytes of flash (896 KiB window), 38 108 bytes of `.bss`; the
+  same image with burst output is 150 064 and 31 520.
+
 ## Eddy probe (LDC1612 coil board)
 
 Design and register facts: `docs/eddy-probe.md`. **Not run on hardware**

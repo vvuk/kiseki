@@ -92,8 +92,31 @@ pub fn resolve_stm32(
         return Err(fail(
             &s.origin,
             format!(
-                "`step-output \"precise-interrupt\"` is built for the STM32G0 only (board {}); leave it out",
-                d.board.id
+                "`step-output \"precise-interrupt\"` is built for the STM32G0 only (board {}); leave it out{}",
+                d.board.id,
+                if family == ChipFamily::H7 {
+                    " (the STM32H7's precise output is `step-output \"precise-dma\"`)"
+                } else {
+                    ""
+                }
+            ),
+        ));
+    }
+    if let Some(s) = &fw.step_output
+        && s.value == "precise-dma"
+        && family != ChipFamily::H7
+    {
+        return Err(fail(
+            &s.origin,
+            format!(
+                "`step-output \"precise-dma\"` is built for the STM32H7 only (board {}){}; leave it out",
+                d.board.id,
+                if g0 {
+                    ": the STM32G0's DMA cannot reach the GPIO ports (RM0444 Rev 6 pp. 58-59), \
+                     use `step-output \"precise-interrupt\"`"
+                } else {
+                    ""
+                }
             ),
         ));
     }
@@ -156,6 +179,21 @@ pub fn resolve_stm32(
             .unwrap_or(&d.origin);
         fail(o, format!("`unused-motors`: board {}: {e}", d.board.id))
     })?;
+    // precise-dma: at most five ports with STEP or DIR pins of the driven
+    // motors, and no hardware PWM or LED chain on its timers (the build
+    // script's checks).
+    if let Some(s) = &fw.step_output
+        && s.value == "precise-dma"
+    {
+        tables::precise_dma(&res)
+            .and_then(|_| tables::precise_dma_timers(&res))
+            .map_err(|e| {
+                fail(
+                    &s.origin,
+                    format!("`step-output \"precise-dma\"`: board {}: {e}", d.board.id),
+                )
+            })?;
+    }
     // The buses, with the spare pins and the motors settled as the build
     // script does: the accelerometer and its SPI bus, the drivers' bus, the
     // I2C bus, the accelerometer's pins, then a bus that is only opened.

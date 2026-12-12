@@ -1,0 +1,23 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Sovol Zero main board, precise-dma bench image (hardware tests of
+// docs/h7-dma-step-output-proposal.md section 14): `bench-stream`
+// (drivers released, the precise-dma timing page) with the analyser
+// mirrors in the rings' words: Y and Z STEP and DIR, X DIR, and the
+// motion-tick marker on PC9. A mirror shares its pin's port and ring;
+// X STEP (port E) has no free port-E header pin, so it is not mirrored
+// (a mirror on another ring's port is not built).
+test-build board="sovol-zero-main" {
+    clippy
+    features "bench-stream"
+}
+firmware { step-output "precise-dma"; }
+spi-bus "d" from="main:DRV-SPI"
+stepper-mirror {
+    motion-tick "main:EXP1.2"                              // PC9
+    stepper "Y" step="main:EXP1.7" dir="main:PRESSURE.6"   // PD8, PD9
+    stepper "Z" step="main:EXP1.1" dir="main:EXP1.4"       // PA8, PA9
+    stepper "X" dir="main:PRESSURE.5"                      // PD10
+}

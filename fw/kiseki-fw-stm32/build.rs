@@ -318,26 +318,52 @@ fn main() {
         println!("cargo::rustc-cfg=tick_in_ram");
     }
     // Step output (bean ksk-3kkc, docs/step-timing-proposal.md): `burst`
-    // (default: every sample's steps as one burst in the motion tick) or
+    // (default: every sample's steps as one burst in the motion tick),
     // `precise-interrupt` (G0 only: steps placed inside the tick, played by the TIM2
-    // compare interrupt; motion tick 5 kHz). The H723's timed output is
-    // DMA playback (round D), not built yet.
-    let precise_interrupt = match opt(OptionKey::StepOutput).as_deref() {
-        None | Some("burst") => false,
-        Some("precise-interrupt") => true,
+    // compare interrupt; motion tick 5 kHz) or `precise-dma` (H7 only:
+    // timer-paced DMA playback of per-port rings, `precise_dma.rs`,
+    // docs/h7-dma-step-output-proposal.md; motion tick 20 kHz).
+    let (precise_interrupt, precise_dma) = match opt(OptionKey::StepOutput).as_deref() {
+        None | Some("burst") => (false, false),
+        Some("precise-interrupt") => (true, false),
+        Some("precise-dma") => (false, true),
         Some(v) => fail(format!(
-            "step-output \"{v}\": expected `burst` or `precise-interrupt`"
+            "step-output \"{v}\": expected `burst`, `precise-interrupt` or `precise-dma`"
         )),
     };
     if precise_interrupt && !matches!(family, Family::G0) {
         fail(format!(
-            "board {}: step-output \"precise-interrupt\" is built for the STM32G0 only ({} family: DMA \
-             playback, bean ksk-3kkc round D); build without it",
+            "board {}: step-output \"precise-interrupt\" is built for the STM32G0 only ({} family{}); build without it",
             board.id,
-            family.name()
+            family.name(),
+            if family == Family::H7 {
+                ": its precise output is step-output \"precise-dma\""
+            } else {
+                ""
+            }
+        ));
+    }
+    if precise_dma && family != Family::H7 {
+        fail(format!(
+            "board {}: step-output \"precise-dma\" is built for the STM32H7 only ({} family{}); build without it",
+            board.id,
+            family.name(),
+            if family == Family::G0 {
+                ": its DMA cannot reach the GPIO ports, RM0444 Rev 6 pp. 58-59; use step-output \"precise-interrupt\""
+            } else {
+                ""
+            }
         ));
     }
     println!("cargo::rustc-check-cfg=cfg(step_precise_interrupt)");
+    println!("cargo::rustc-check-cfg=cfg(step_precise_dma)");
+    println!("cargo::rustc-check-cfg=cfg(step_precise)");
+    if precise_interrupt || precise_dma {
+        println!("cargo::rustc-cfg=step_precise");
+    }
+    if precise_dma {
+        println!("cargo::rustc-cfg=step_precise_dma");
+    }
     if precise_interrupt {
         println!("cargo::rustc-cfg=step_precise_interrupt");
         if !ram_tick {
@@ -870,11 +896,16 @@ fn main() {
     // step path: the compiler drops the step functions, so `tick-in-ram`
     // places only the tick's segment functions, and the image carries the
     // `__kiseki_no_motors` marker `check-tick-code.sh` reads.
-    if precise_interrupt && driven == 0 {
+    if (precise_interrupt || precise_dma) && driven == 0 {
         fail(format!(
-            "board {}: step-output \"precise-interrupt\" with no driven motor (every motor unused): \
+            "board {}: step-output \"{}\" with no driven motor (every motor unused): \
              there is no step to time; build without it",
-            board.id
+            board.id,
+            if precise_dma {
+                "precise-dma"
+            } else {
+                "precise-interrupt"
+            }
         ));
     }
     let ramtext_sections = if ram_tick {
@@ -891,11 +922,17 @@ fn main() {
         &out.join("memory.x"),
         &format!("{memory_x}{stack_x}{ramtext_sections}{no_motors}"),
     );
-    let Some(max_steps) = kiseki_fw_support::step::max_steps_per_tick(
-        family == Family::H7,
-        step_ports.len() as u32,
-        driven,
-    ) else {
+    // precise-dma plays each port's ring, not one burst per STEP port:
+    // the burst limit's STEP-port refusal does not apply.
+    let Some(max_steps) = (if precise_dma {
+        Some(0)
+    } else {
+        kiseki_fw_support::step::max_steps_per_tick(
+            family == Family::H7,
+            step_ports.len() as u32,
+            driven,
+        )
+    }) else {
         fail(format!(
             "board {}: STEP pins on {} GPIO ports: {} builds step output for one STEP port only (no such board needs more; docs/motion.md \"Step output\")",
             board.id,
@@ -907,7 +944,22 @@ fn main() {
     // its share of the core with every available motor at the limit, and
     // the whole motion tick within its budget
     // (kiseki_fw_support::step_interval::g0_timed).
-    let (max_steps, why) = if precise_interrupt {
+    let (max_steps, why) = if precise_dma {
+        // The pulse rule's 25 per 50 us tick, lowered if the fill's cost
+        // model does not fit (user decision 7, 2026-12-11;
+        // kiseki_fw_support::step_ring::h7_dma).
+        let l = kiseki_fw_support::step_ring::h7_dma(driven);
+        if l.steps_per_tick == 0 {
+            fail(format!(
+                "board {}: precise-dma: a motion tick with {driven} motors at one step per tick does not fit (kiseki_fw_support::step_ring::h7_dma)",
+                board.id
+            ));
+        }
+        (
+            l.steps_per_tick,
+            "precise-dma: kiseki_fw_support::step_ring::h7_dma, the pulse rule within the fill's cost model",
+        )
+    } else if precise_interrupt {
         let motors = res.motors.iter().filter(|m| !m.unused).count() as u32;
         let l = kiseki_fw_support::step_interval::g0_timed(motors);
         if l.steps_per_tick == 0 {
@@ -941,10 +993,8 @@ fn main() {
             if std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_none() {
                 fail("`burst-limit` is for bench images only (--features bench-stream)");
             }
-            if precise_interrupt {
-                fail(
-                    "`burst-limit`: burst step output only (not step-output \"precise-interrupt\")",
-                );
+            if precise_interrupt || precise_dma {
+                fail("`burst-limit`: burst step output only (not a precise step-output)");
             }
             let n: u32 = v
                 .parse()
@@ -1263,7 +1313,12 @@ fn main() {
         );
     }
     let pwm_sw = pwm_sw || family == Family::F1;
-    for w in kiseki_fw_support::tables::hw_pwm(&mut res, family.reserved_timers(), pwm_sw)
+    // precise-dma takes TIM5 (pacer) and TIM8 (gate) besides the family's.
+    let mut reserved: Vec<(u8, &str)> = family.reserved_timers().to_vec();
+    if precise_dma {
+        reserved.extend(kiseki_fw_support::tables::PRECISE_DMA_TIMERS);
+    }
+    for w in kiseki_fw_support::tables::hw_pwm(&mut res, &reserved, pwm_sw)
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)))
     {
         println!("cargo::warning=board {}: {w}", board.id);
@@ -1285,9 +1340,8 @@ fn main() {
         fail("`test-neopixel` with neopixel \"off\": the test chain would not be built");
     }
     let neo_g0 = matches!(family, kiseki_fw_support::chip::Family::G0);
-    for w in
-        kiseki_fw_support::tables::neopixel(&mut res, family.reserved_timers(), neo_g0, neo_off)
-            .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)))
+    for w in kiseki_fw_support::tables::neopixel(&mut res, &reserved, neo_g0, neo_off)
+        .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)))
     {
         println!("cargo::warning=board {}: {w}", board.id);
     }
@@ -1299,6 +1353,15 @@ fn main() {
         let t = kiseki_fw_support::tables::precise_interrupt_bits(&res).unwrap_or_else(|e| {
             fail(format!(
                 "step-output \"precise-interrupt\": board {}: {e}",
+                board.id
+            ))
+        });
+        rs.push_str(&t);
+    }
+    if precise_dma {
+        let t = kiseki_fw_support::tables::precise_dma(&res).unwrap_or_else(|e| {
+            fail(format!(
+                "step-output \"precise-dma\": board {}: {e}",
                 board.id
             ))
         });

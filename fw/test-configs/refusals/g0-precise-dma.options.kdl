@@ -1,0 +1,10 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// An options file (not a test config) for scripts/check-fw.sh full:
+// `step-output "precise-dma"` on the STM32G0, which the firmware's build.rs
+// refuses (its DMA cannot reach the GPIO ports). cargo build-fw refuses it
+// earlier, at plan time, so the script feeds build.rs this file directly.
+board "configs/boards/btt-skr-mini-e3-v3.0.board.kdl"
+step-output "precise-dma"

@@ -3010,6 +3010,110 @@ pub fn precise_interrupt_bits(r: &Resources) -> Result<String, String> {
     ))
 }
 
+/// The timers a `step-output "precise-dma"` image takes (STM32H7,
+/// `docs/h7-dma-step-output-proposal.md` section 3): added to the family's
+/// reserved timers, so no `pwm=` or LED chain may claim them.
+pub const PRECISE_DMA_TIMERS: [(u8, &str); 2] = [
+    (
+        5,
+        "precise-dma step pacing timer (`step-output \"precise-dma\"`)",
+    ),
+    (
+        8,
+        "precise-dma dead-man gate (`step-output \"precise-dma\"`)",
+    ),
+];
+
+/// `step-output "precise-dma"`: refuses a board whose hardware PWM
+/// channels or LED chain name a timer of [`PRECISE_DMA_TIMERS`] (the
+/// check `cargo build-fw` runs before cargo; `build.rs` adds them to the
+/// reserved timers, with the same effect).
+pub fn precise_dma_timers(r: &Resources) -> Result<(), String> {
+    let taken = |t: u8| PRECISE_DMA_TIMERS.iter().find(|(n, _)| *n == t);
+    for (i, p) in r.hw_pwm.iter().enumerate() {
+        if let Some(p) = p
+            && let Some((_, what)) = taken(p.timer)
+        {
+            return Err(format!(
+                "pwm-output {i}: TIM{}_CH{}: TIM{} is this firmware's {what}; leave `pwm=` out (software PWM) or build with another step output",
+                p.timer, p.channel, p.timer
+            ));
+        }
+    }
+    for n in &r.neopixels {
+        if let Some((_, what)) = taken(n.timer) {
+            return Err(format!(
+                "neopixel `{}`: TIM{}: this firmware's {what}; build without the chain (neopixel \"off\") or with another step output",
+                n.name, n.timer
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `step-output "precise-dma"` (`docs/h7-dma-step-output-proposal.md`
+/// section 3): one playback ring per GPIO port that carries a STEP or DIR
+/// pin of a driven motor, numbered in order of first use (motor order,
+/// STEP before DIR: the Sovol Zero's rings are E, D, A, as the
+/// simulator's), at most [`crate::step_ring::MAX_RINGS`]. Rendered as
+/// `DMA_RING_PORTS` (each ring's port, A = 0) and `DMA_PINS` (per motor:
+/// STEP ring, pin, active low, DIR ring, pin, active low; `None` for an
+/// unused motor). Forward is the DIR pin's inactive level reading high
+/// unless the board marks DIR active low, as `precise_interrupt_bits`.
+pub fn precise_dma(r: &Resources) -> Result<String, String> {
+    let mut ports: Vec<u8> = Vec::new();
+    let mut ring = |p: u8| -> u8 {
+        match ports.iter().position(|x| *x == p) {
+            Some(i) => i as u8,
+            None => {
+                ports.push(p);
+                ports.len().saturating_sub(1) as u8
+            }
+        }
+    };
+    let mut rows = Vec::new();
+    for m in &r.motors {
+        if m.unused {
+            rows.push("None".to_string());
+            continue;
+        }
+        let (Some((sp, sn)), Some((dp, dn))) = (port_pin(&m.step.pin), port_pin(&m.dir.pin)) else {
+            return Err(format!("stepper {}: STEP or DIR is not a GPIO pin", m.name));
+        };
+        let (sr, dr) = (ring(sp), ring(dp));
+        rows.push(format!(
+            "Some(({sr}, {sn}, {}, {dr}, {dn}, {}))",
+            m.step.active_low, m.dir.active_low
+        ));
+    }
+    if ports.is_empty() {
+        return Err("no driven motor: there is no step to play".to_string());
+    }
+    if ports.len() > crate::step_ring::MAX_RINGS {
+        let names: Vec<String> = ports
+            .iter()
+            .map(|p| format!("P{}", char::from(b'A'.wrapping_add(*p))))
+            .collect();
+        return Err(format!(
+            "the STEP and DIR pins of the driven motors are on {} GPIO ports ({}): precise-dma plays at most {} (one pacing request per port)",
+            ports.len(),
+            names.join(", "),
+            crate::step_ring::MAX_RINGS
+        ));
+    }
+    Ok(format!(
+        "/// precise-dma: each playback ring's GPIO port (A = 0), in order of first use.\npub const DMA_RING_PORTS: [u8; {}] = {:?};\n\
+         /// precise-dma: one motor's (STEP ring, pin, active low, DIR ring, pin, active low).\n\
+         pub type DmaPin = (u8, u8, bool, u8, u8, bool);\n\
+         /// precise-dma per motor; `None`: unused.\n\
+         pub const DMA_PINS: [Option<DmaPin>; {}] = [{}];\n",
+        ports.len(),
+        ports,
+        rows.len(),
+        rows.join(", ")
+    ))
+}
+
 /// The analyser mirror pins (build option `step-mirror`: a printer
 /// config's `stepper-mirror` node, or `--set step-mirror=...`):
 /// `<marker>,<motor 0>,<motor 1>,...` with MCU pin names. The marker
@@ -4563,6 +4667,59 @@ mod tests {
         // A marker alone is a mirror build.
         let m = step_mirror(&d, &mut r, "PB5", &[]).unwrap();
         assert!(m.contains("MIRROR_OUTPUTS: [(u8, u8, u8); 0] = [];"), "{m}");
+    }
+
+    /// K-650: the Sovol Zero's precise-dma rings are E (X STEP), D (X DIR,
+    /// Y) and A (Z), as the simulator numbers them; an unused motor has no
+    /// pins and takes no ring; the Octopus with every motor needs five
+    /// ports; TIM5 and TIM8 are refused for PWM.
+    #[test]
+    fn precise_dma_rings_on_the_sovol_zero_and_the_octopus() {
+        let b = board_file("sovol-zero-main");
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        let t = precise_dma(&r).unwrap();
+        assert!(t.contains("DMA_RING_PORTS: [u8; 3] = [4, 3, 0];"), "{t}");
+        assert!(
+            t.contains("[Some((0, 1, false, 1, 7, false)), Some((1, 3, false, 1, 2, false)), Some((2, 5, false, 2, 4, false))]"),
+            "{t}"
+        );
+        // Z unused: port A carries nothing.
+        park_motors(&mut r, &["Z"]).unwrap();
+        let t = precise_dma(&r).unwrap();
+        assert!(t.contains("DMA_RING_PORTS: [u8; 2] = [4, 3];"), "{t}");
+        assert!(t.ends_with(", None];\n"), "{t}");
+        assert!(precise_dma_timers(&r).is_ok());
+        r.hw_pwm[0] = Some(PwmChannel {
+            timer: 8,
+            channel: 1,
+            af: 3,
+            hz: 1000,
+        });
+        let e = precise_dma_timers(&r).unwrap_err();
+        assert!(e.contains("TIM8") && e.contains("dead-man gate"), "{e}");
+        // The Octopus with every motor driven: STEP and DIR over exactly
+        // five ports (its image builds, `full/octopus-precise-dma`).
+        let b = board_file("btt-octopus-v1.1-h723");
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        let t = precise_dma(&r).unwrap();
+        assert!(t.contains("DMA_RING_PORTS: [u8; 5] = "), "{t}");
+        assert_eq!(t.matches("Some((").count(), r.motors.len(), "{t}");
+        // Six ports (slice 2 review finding 4): one motor's DIR moved to a
+        // port no other STEP or DIR pin uses.
+        let used: Vec<u8> = r
+            .motors
+            .iter()
+            .flat_map(|m| [&m.step.pin, &m.dir.pin])
+            .filter_map(|p| port_pin(p).map(|x| x.0))
+            .collect();
+        let free = (0u8..11).find(|p| !used.contains(p)).unwrap();
+        r.motors[0].dir.pin = format!("P{}0", char::from(b'A' + free));
+        let e = precise_dma(&r).unwrap_err();
+        assert!(e.contains("on 6 GPIO ports"), "{e}");
+        assert!(e.contains("at most 5"), "{e}");
+        assert!(e.contains(&format!("P{}", char::from(b'A' + free))), "{e}");
     }
 
     /// K-631: the Sovol Zero main board has its STEP pins on three ports

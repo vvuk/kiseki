@@ -620,7 +620,7 @@ pub const TIMING_SITES: usize = 10;
 
 /// Pages of [`TimingEp`] ([`TimingPage`] variants, in order); the reset
 /// applies after the last.
-pub const TIMING_PAGES: u8 = 5;
+pub const TIMING_PAGES: u8 = 6;
 
 /// Bins of the step lateness histogram ([`TimingPage::StepEvents`]): steps
 /// whose pin write came at most 0.25, 0.5, 1, 2, 4, 8 us after their own
@@ -632,8 +632,8 @@ pub const STEP_LATE_BINS: usize = 7;
 pub struct TimingReq {
     /// Which part of the statistics: 0 = [`TimingPage::Costs`], 1 =
     /// [`TimingPage::Waits`], 2 = [`TimingPage::Motion`], 3 =
-    /// [`TimingPage::StepEvents`], 4 = [`TimingPage::StepFill`] (each fits
-    /// [`MIN_LINK_MESSAGE`]).
+    /// [`TimingPage::StepEvents`], 4 = [`TimingPage::StepFill`], 5 =
+    /// [`TimingPage::StepDma`] (each fits [`MIN_LINK_MESSAGE`]).
     pub page: u8,
     /// Start a new measurement window after this reply (maxima to 0,
     /// tick count from now). Read the pages in order, the last
@@ -767,6 +767,36 @@ pub enum TimingPage {
         /// Most entries queued per motor (motors 0-3; since boot).
         queue_max: [u8; 4],
     },
+    /// DMA step playback (`step-output "precise-dma"`): the renderer and
+    /// the playback's counters since boot (all zero and `precise_dma`
+    /// false otherwise), the fill cost in the window.
+    StepDma {
+        /// The image has DMA step playback.
+        precise_dma: bool,
+        /// Steps placed.
+        steps: u32,
+        /// Steps a slot rule moved off their ideal slot (count kept).
+        moved: u32,
+        /// Steps placed after their sample's window (count kept).
+        late: u32,
+        /// DIR changes written.
+        dir_changes: u32,
+        /// Steps that could not be placed (latches `StepRingOverflow`).
+        lost: u32,
+        /// Placed steps dropped unplayed by a stop (lock-outs).
+        dropped: u32,
+        /// Furthest write ahead of the DMA (slots; high-water).
+        ahead_max: u16,
+        /// Gate trips with motion in flight (`StepGateClosed`).
+        gate_trips: u32,
+        /// Idle gate trips, re-armed silently.
+        rearms: u32,
+        /// Rings found out of step (`StepStreamStopped`).
+        desyncs: u32,
+        /// Fill cost per motion tick with samples (device ticks): maximum
+        /// since the device's previous statistics snapshot, typical.
+        fill: [u16; 2],
+    },
 }
 
 /// The whole statistics as board code measures them (not on the wire:
@@ -863,6 +893,37 @@ pub struct TickTiming {
     pub step_fill_ticks: u32,
     /// Queue high-water per motor (0-3).
     pub step_queue_max: [u8; 4],
+    /// DMA step playback: see [`TimingPage::StepDma`].
+    pub dma: DmaTiming,
+}
+
+/// The DMA step playback's statistics ([`TimingPage::StepDma`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DmaTiming {
+    /// The image has DMA step playback.
+    pub on: bool,
+    /// Steps placed.
+    pub steps: u32,
+    /// Steps moved by a slot rule.
+    pub moved: u32,
+    /// Steps placed late.
+    pub late: u32,
+    /// DIR changes.
+    pub dir_changes: u32,
+    /// Steps not placed.
+    pub lost: u32,
+    /// Steps dropped by a stop.
+    pub dropped: u32,
+    /// Furthest write ahead (slots).
+    pub ahead_max: u32,
+    /// Gate trips with motion in flight.
+    pub gate_trips: u32,
+    /// Idle gate trips re-armed.
+    pub rearms: u32,
+    /// Rings out of step.
+    pub desyncs: u32,
+    /// Fill cost: maximum, typical (device ticks).
+    pub fill: [u32; 2],
 }
 
 fn sat16(v: u32) -> u16 {
@@ -921,6 +982,20 @@ impl TickTiming {
                 fill: self.step_fill.map(sat16),
                 fill_ticks: self.step_fill_ticks,
                 queue_max: self.step_queue_max,
+            }),
+            5 => Some(TimingPage::StepDma {
+                precise_dma: self.dma.on,
+                steps: self.dma.steps,
+                moved: self.dma.moved,
+                late: self.dma.late,
+                dir_changes: self.dma.dir_changes,
+                lost: self.dma.lost,
+                dropped: self.dma.dropped,
+                ahead_max: sat16(self.dma.ahead_max),
+                gate_trips: self.dma.gate_trips,
+                rearms: self.dma.rearms,
+                desyncs: self.dma.desyncs,
+                fill: self.dma.fill.map(sat16),
             }),
             _ => None,
         }
@@ -1032,6 +1107,35 @@ impl TickTiming {
                 self.step_fill = fill.map(u32::from);
                 self.step_fill_ticks = fill_ticks;
                 self.step_queue_max = queue_max;
+            }
+            TimingPage::StepDma {
+                precise_dma,
+                steps,
+                moved,
+                late,
+                dir_changes,
+                lost,
+                dropped,
+                ahead_max,
+                gate_trips,
+                rearms,
+                desyncs,
+                fill,
+            } => {
+                self.dma = DmaTiming {
+                    on: precise_dma,
+                    steps,
+                    moved,
+                    late,
+                    dir_changes,
+                    lost,
+                    dropped,
+                    ahead_max: u32::from(ahead_max),
+                    gate_trips,
+                    rearms,
+                    desyncs,
+                    fill: fill.map(u32::from),
+                };
             }
         }
     }
@@ -3564,10 +3668,27 @@ mod tests {
             step_fill: [u32::MAX; 3],
             step_fill_ticks: u32::MAX,
             step_queue_max: [u8::MAX; 4],
+            dma: DmaTiming {
+                on: true,
+                steps: u32::MAX,
+                moved: u32::MAX,
+                late: u32::MAX,
+                dir_changes: u32::MAX,
+                lost: u32::MAX,
+                dropped: u32::MAX,
+                ahead_max: u32::from(u16::MAX),
+                gate_trips: u32::MAX,
+                rearms: u32::MAX,
+                desyncs: u32::MAX,
+                fill: [u32::from(u16::MAX); 2],
+            },
         };
         for page in 0..TIMING_PAGES {
             let mut back = TickTiming::default();
             back.apply(&full.page(page).unwrap());
+            if page == 5 {
+                assert_eq!(back.dma, full.dma);
+            }
             let t: TimingResult = full.page(page).ok_or(TimingError::NoSuchPage);
             assert!(encode(&mut buf, TimingEp::RESP_ID, 0, &t).is_ok());
         }
@@ -3694,6 +3815,20 @@ mod tests {
                 fill: [u16::MAX; 3],
                 fill_ticks: u32::MAX,
                 queue_max: [u8::MAX; 4],
+            },
+            TimingPage::StepDma {
+                precise_dma: true,
+                steps: u32::MAX,
+                moved: u32::MAX,
+                late: u32::MAX,
+                dir_changes: u32::MAX,
+                lost: u32::MAX,
+                dropped: u32::MAX,
+                ahead_max: u16::MAX,
+                gate_trips: u32::MAX,
+                rearms: u32::MAX,
+                desyncs: u32::MAX,
+                fill: [u16::MAX; 2],
             },
         ];
         for p in pages {

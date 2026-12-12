@@ -110,6 +110,7 @@ impl TickTimer {
 }
 
 /// Step pulse timing on the device tick.
+#[cfg_attr(step_precise_dma, allow(dead_code))] // the burst path is not built
 const TIMING: StepTiming = StepTiming::for_tick(TICK_HZ);
 
 fn lvl(high: bool) -> Level {
@@ -280,6 +281,9 @@ pub fn force_safe_levels() {
     // any pin is forced (an event would raise STEP again).
     #[cfg(step_precise_interrupt)]
     crate::step_events::stop();
+    // precise-dma: the gate, the pacer and every ring's stream off.
+    #[cfg(step_precise_dma)]
+    crate::precise_dma::stop();
     for &(port, n, high) in board::SAFE_LEVELS.iter() {
         write_level(port, n, high);
     }
@@ -538,7 +542,7 @@ pub fn mirror_marker_toggle() {
 /// bits of that port added (each mirror follows its STEP pin's level in
 /// the same write; `index` is the port's place in `STEP_PORTS`). Called
 /// once per run of step slots, before the pulse loop (`StepIo::port_word`).
-#[cfg(all(step_mirror, not(step_precise_interrupt)))]
+#[cfg(all(step_mirror, not(step_precise)))]
 #[inline(always)]
 fn mirror_word(index: usize, w: u32) -> u32 {
     let pairs: &[(u8, u8)] = board::MIRROR_PAIRS.get(index).copied().unwrap_or(&[]);
@@ -548,7 +552,7 @@ fn mirror_word(index: usize, w: u32) -> u32 {
 /// Analyser, burst output: drive motor `motor`'s DIR (`forward`: active)
 /// and its DIR mirror in one BSRR write of the DIR port. `false`: the
 /// motor has no DIR mirror (the caller drives DIR alone).
-#[cfg(all(step_mirror, not(step_precise_interrupt)))]
+#[cfg(all(step_mirror, not(step_precise)))]
 #[inline(always)]
 fn dir_with_mirror(motor: usize, dir: &OutPin, forward: bool) -> bool {
     let m = board::DIR_MIRROR_BITS.get(motor).copied().unwrap_or(0);
@@ -577,14 +581,18 @@ pub struct MotorPins {
     /// sequence drove it to).
     step: Option<OutPin>,
     /// STEP as port and bit, for the parallel BSRR writes.
+    #[cfg_attr(step_precise_dma, allow(dead_code))] // the burst path is not built
     step_pin: StepPin,
-    /// `None`: unused motor (DIR never configured).
+    /// `None`: unused motor (DIR never configured). precise-dma: held
+    /// (configured output) but never written: the rings own the DIR pins.
+    #[cfg_attr(step_precise_dma, allow(dead_code))] // the burst path is not built
     dir: Option<OutPin>,
     enable: OutPin,
     /// `false`: unused motor (`unused-motors`): never enabled or
     /// stepped; fw-core refuses every request to it.
     available: bool,
     /// DIR state as driven (`None` until the first step).
+    #[cfg_attr(step_precise_dma, allow(dead_code))] // the burst path is not built
     forward: Option<bool>,
     enabled: bool,
 }
@@ -657,6 +665,7 @@ pub struct BoardHal {
     overrun: Option<(u8, i32)>,
     /// Steps handed by fw-core this poll and not yet emitted, per motor
     /// (sign = direction); emitted by `flush_steps`.
+    #[cfg_attr(step_precise_dma, allow(dead_code))] // the burst path is not built
     pending: step::StepBuffer<{ board::MOTOR_COUNT }>,
     /// Input levels (`Pins::read_input`): IDR reads of the link half's
     /// input slots.
@@ -722,6 +731,10 @@ pub struct BoardHal {
     /// Timed step output: the filler side (`step_events.rs`).
     #[cfg(step_precise_interrupt)]
     timed: crate::step_events::TimedOut,
+    /// precise-dma: the motion tick's side of the playback
+    /// (`precise_dma.rs`).
+    #[cfg(step_precise_dma)]
+    dma: crate::precise_dma::DmaOut,
 }
 
 /// The motion interrupt's statistics for thread mode ([`stat`] word
@@ -757,7 +770,13 @@ pub mod stat {
     pub const STEPS: usize = CATCH_UP + 1;
     #[cfg(all(step_precise_interrupt, feature = "bench-stream"))]
     pub const STEP_WORDS: usize = 8;
-    #[cfg(not(all(step_precise_interrupt, feature = "bench-stream")))]
+    /// `bench-stream` with precise-dma: the renderer's steps, moved,
+    /// late, DIR changes, not placed, dropped and high-water, then gate
+    /// trips, re-arms, desyncs (since boot), then the fill cost per tick
+    /// with samples: maximum since the last snapshot, mean.
+    #[cfg(all(step_precise_dma, feature = "bench-stream"))]
+    pub const STEP_WORDS: usize = 12;
+    #[cfg(not(all(step_precise, feature = "bench-stream")))]
     pub const STEP_WORDS: usize = 0;
     /// `bench-stream`: most `emit` calls in one tick and ticks with a
     /// motor stepping twice (two samples), since the last snapshot
@@ -814,10 +833,7 @@ pub struct Stats {
     #[cfg_attr(not(feature = "bench-stream"), allow(dead_code))]
     pub bursts: [u32; stat::BURST_WORDS],
     /// Timed step output words (`stat::STEPS`).
-    #[cfg_attr(
-        not(all(step_precise_interrupt, feature = "bench-stream")),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(all(step_precise, feature = "bench-stream")), allow(dead_code))]
     pub steps: [u32; stat::STEP_WORDS],
     /// `tick-profile` phases.
     #[cfg(feature = "tick-profile")]
@@ -1044,7 +1060,37 @@ impl BoardHal {
             adc_seen: [0; board::ADC_COUNT],
             #[cfg(step_precise_interrupt)]
             timed: crate::step_events::TimedOut::new(),
+            #[cfg(step_precise_dma)]
+            dma: crate::precise_dma::DmaOut::new(),
         }
+    }
+
+    /// precise-dma, at the start of the motion tick (before fw-core's fast
+    /// path): the gate and ring checks, the clearing
+    /// (`DmaOut::begin`); `Some((code, detail))`: latch that lock-out.
+    #[cfg(step_precise_dma)]
+    #[inline(always)]
+    pub fn dma_begin(
+        &mut self,
+        streaming: bool,
+        locked: bool,
+    ) -> Option<(kiseki_proto::FaultCode, u32)> {
+        self.dma.begin(streaming, locked)
+    }
+
+    /// precise-dma, after the fast path: steps newly not placed.
+    #[cfg(step_precise_dma)]
+    #[inline(always)]
+    pub fn dma_tick_end(&mut self) -> Option<u32> {
+        self.dma.tick_end()
+    }
+
+    /// precise-dma, the last thing in the motion tick: the gate's
+    /// retrigger.
+    #[cfg(step_precise_dma)]
+    #[inline(always)]
+    pub fn dma_retrigger(&mut self) {
+        self.dma.retrigger();
     }
 
     /// Timed step output, every motion tick after the fast path: held
@@ -1111,6 +1157,28 @@ impl BoardHal {
                 put(stat::STEPS + i, v);
             }
         }
+        #[cfg(all(step_precise_dma, feature = "bench-stream"))]
+        {
+            let r = self.dma.ring_stats();
+            let d = self.dma.stats;
+            let w = [
+                r.steps,
+                r.moved,
+                r.late,
+                r.dir_changes,
+                self.dma.lost(),
+                r.dropped,
+                r.ahead_max,
+                d.gate_trips,
+                d.rearms,
+                d.desyncs,
+                self.dma.fill.take_max(),
+                self.dma.fill.mean(),
+            ];
+            for (i, v) in w.into_iter().enumerate() {
+                put(stat::STEPS + i, v);
+            }
+        }
         #[cfg(feature = "tick-profile")]
         for (i, p) in self.profile.phases.iter_mut().enumerate() {
             put(stat::PROFILE + 2 * i, p.take_max());
@@ -1122,6 +1190,7 @@ impl BoardHal {
     /// each motor whose direction changes, one setup time, then parallel
     /// step slots over the board's STEP ports). A motor whose buffer is
     /// empty is untouched.
+    #[cfg_attr(step_precise_dma, allow(dead_code))] // the burst path is not built
     fn emit_pending(&mut self, mut pending: [i32; board::MOTOR_COUNT]) {
         #[cfg(feature = "bench-stream")]
         {
@@ -1172,6 +1241,8 @@ impl BoardHal {
     pub fn all_off(&mut self) {
         #[cfg(step_precise_interrupt)]
         crate::step_events::stop();
+        #[cfg(step_precise_dma)]
+        crate::precise_dma::stop();
         for m in &mut self.motors {
             m.enable.set(false);
             m.enabled = false;
@@ -1467,6 +1538,7 @@ impl BoardLink {
 }
 
 /// The GPIO blocks of the build's STEP ports (`board::STEP_PORTS`).
+#[cfg_attr(step_precise_dma, allow(dead_code))] // the burst path is not built
 const STEP_GPIO: [embassy_stm32::pac::gpio::Gpio; board::STEP_PORTS.len()] = {
     let mut g = [embassy_stm32::pac::GPIOA; board::STEP_PORTS.len()];
     let mut i = 0;
@@ -1481,6 +1553,7 @@ const STEP_GPIO: [embassy_stm32::pac::gpio::Gpio; board::STEP_PORTS.len()] = {
 };
 
 /// The step output's view of the board for `step::emit`.
+#[cfg_attr(step_precise_dma, allow(dead_code))] // the burst path is not built
 struct Io<'a> {
     clock: &'a TickTimer,
     ports: [embassy_stm32::pac::gpio::Gpio; board::STEP_PORTS.len()],
@@ -1512,7 +1585,7 @@ impl StepIo for Io<'_> {
         if let Some(m) = self.motors.get_mut(motor)
             && let Some(d) = &mut m.dir
         {
-            #[cfg(all(step_mirror, not(step_precise_interrupt)))]
+            #[cfg(all(step_mirror, not(step_precise)))]
             if dir_with_mirror(motor, d, forward) {
                 return;
             }
@@ -1521,9 +1594,9 @@ impl StepIo for Io<'_> {
     }
     /// The STEP mirrors of port `index`, added once per run of slots
     /// (`step::pulse_run`), not per store.
-    #[cfg(all(step_mirror, not(step_precise_interrupt)))]
+    #[cfg(all(step_mirror, not(step_precise)))]
     const PORT_WORD: bool = true;
-    #[cfg(all(step_mirror, not(step_precise_interrupt)))]
+    #[cfg(all(step_mirror, not(step_precise)))]
     #[inline(always)]
     fn port_word(&self, index: usize, word: u32) -> u32 {
         mirror_word(index, word)
@@ -1679,12 +1752,19 @@ impl StepOutput for BoardHal {
             self.burst.double |= self.burst.seen & bit != 0;
             self.burst.seen |= bit;
         }
+        #[cfg(not(step_precise_dma))]
         if let Some(old) = self.pending.push(usize::from(motor), steps) {
             self.emit_pending(old);
         }
+        // precise-dma: fw-core hands every sample to `step_timed` (the
+        // lead is non-zero) and the burst path, which would write DIR
+        // pins the rings own, is not built: a call here cannot reach the
+        // pins, so its steps count as not placed (`StepRingOverflow`).
+        #[cfg(step_precise_dma)]
+        self.dma.not_placed(steps.unsigned_abs());
     }
 
-    #[cfg(not(step_precise_interrupt))]
+    #[cfg(not(step_precise))]
     fn flush_steps(&mut self) {
         // Nothing buffered (every idle tick): no table copies, no `emit`.
         // At most two bursts: every motor's first sample, then the second
@@ -1734,6 +1814,48 @@ impl StepOutput for BoardHal {
     #[cfg(step_precise_interrupt)]
     fn discard_steps(&mut self) {
         self.timed.discard();
+    }
+
+    /// precise-dma: fw-core evaluates every sample two motion ticks ahead
+    /// (`step_interval::LEAD_TICKS`, as the interval mechanism).
+    #[cfg(step_precise_dma)]
+    #[inline(always)]
+    fn step_lead(&self) -> u32 {
+        kiseki_fw_support::step_interval::LEAD_TICKS * crate::motion::MOTION_TICK_TICKS
+    }
+
+    /// precise-dma: the sample's steps rendered into the rings. A sample
+    /// above the limit is still placed in full and recorded as an overrun
+    /// (as the burst output).
+    #[cfg(step_precise_dma)]
+    #[inline(always)]
+    fn step_timed(
+        &mut self,
+        motor: u8,
+        steps: i32,
+        at: Tick,
+        eval: &kiseki_motion_eval::Evaluator,
+    ) {
+        if steps == 0 || !motor_available(motor) {
+            return;
+        }
+        if steps.unsigned_abs() > board::MAX_STEPS_PER_TICK && self.overrun.is_none() {
+            self.overrun = Some((motor, steps));
+        }
+        self.dma.push(motor, steps, at, eval);
+    }
+
+    /// precise-dma: nothing to flush (each sample was rendered by
+    /// `step_timed`).
+    #[cfg(step_precise_dma)]
+    #[inline(always)]
+    fn flush_steps(&mut self) {}
+
+    /// precise-dma: lock-out or `Shutdown` fault: playback stops, every
+    /// step not yet on the pins is dropped (counted).
+    #[cfg(step_precise_dma)]
+    fn discard_steps(&mut self) {
+        self.dma.discard();
     }
 }
 
@@ -1971,6 +2093,28 @@ impl Clock for BoardLink {
             let c = w.cost;
             t.step_fill = [c[0], c[1], c[2]];
             t.step_fill_ticks = c[3];
+            t
+        };
+        // precise-dma: the counters since boot and the fill cost of the
+        // last snapshot (`stat::STEPS`, 12 words).
+        #[cfg(step_precise_dma)]
+        let t = {
+            let mut t = t;
+            let w = |i: usize| s.steps.get(i).copied().unwrap_or(0);
+            t.dma = kiseki_proto::DmaTiming {
+                on: true,
+                steps: w(0),
+                moved: w(1),
+                late: w(2),
+                dir_changes: w(3),
+                lost: w(4),
+                dropped: w(5),
+                ahead_max: w(6),
+                gate_trips: w(7),
+                rearms: w(8),
+                desyncs: w(9),
+                fill: [w(10), w(11)],
+            };
             t
         };
         if reset {

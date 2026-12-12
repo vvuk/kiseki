@@ -186,7 +186,10 @@ The lock-out faults (`MotionCore::lock_out`):
 | `TickOverrun` | the overrun guard tripped | `MotionSide::trip` |
 | `BootCheck` | a check at boot failed (crystal, TIM2 clock, USB supply, RAM code copy); `detail` names the cause (`kiseki_proto::boot_check`) | `main`, latched before SysTick starts |
 | `InterruptPriority` | the interrupt priorities read back from the registers differ from the scheme, at boot or at the re-check 2 s after start | `status::check_priorities` |
-| `InternalError` | a firmware self-check failed: a motion tick was refused access to its own state (`INTERNAL_TICK_REFUSED`), or a timed step back end lost steps (`INTERNAL_STEPS_LOST`); reserved for the H7 DMA playback (precise-dma, slice 2, simulated today): its dead-man gate closed with motion in flight (`INTERNAL_STEP_GATE`) or a stream stopped (`INTERNAL_STEP_STREAM`), low bits the unplayed steps dropped | `motion.rs` `latch_refused` |
+| `InternalError` | a firmware self-check failed: a motion tick was refused access to its own state (`INTERNAL_TICK_REFUSED`), or a timed step back end lost steps (`INTERNAL_STEPS_LOST`) | `motion.rs` `latch_refused` |
+| `StepGateClosed` | precise-dma (H7 DMA playback): the dead-man gate closed with motion in flight; `detail` the placed steps not played, dropped (usually 0) | `precise_dma.rs` at the next tick |
+| `StepStreamStopped` | precise-dma: a playback stream out of step with the pacer (a transfer error, a desynchronised arm); `detail` the stream's GPIO port (bits 31..24, A = 0) and the steps dropped | `precise_dma.rs`, the per-tick position check |
+| `StepRingOverflow` | precise-dma: steps that could not be placed in the rings (beyond the horizon, or one sample above 0x7FFF steps); `detail` the steps | `motion.rs` `step_lock_out` (from `precise_dma.rs` `tick_end`) |
 
 ### Tick overrun: two levels
 

@@ -1412,6 +1412,48 @@ fn a_bridge_is_derived_on_the_h723_and_h750_and_refused_elsewhere() {
     assert_eq!(opt(&p, OptionKey::CanBridge), Some("can"));
 }
 
+/// K-650: `step-output "precise-dma"` reaches the build on an STM32H7
+/// (the Sovol Zero's H750) and is refused on the G0, with the
+/// precise-interrupt hint, and the reverse on the H7.
+#[test]
+fn precise_dma_is_an_h7_option() {
+    // The Sovol Zero config with the option on its main board.
+    let zero = std::fs::read_to_string(repo().join("configs/printers/sovol-zero.kdl")).unwrap();
+    let with = |value: &str| {
+        zero.replacen(
+            "    bridge \"can\" interface=\"can0\"\n}",
+            &format!(
+                "    bridge \"can\" interface=\"can0\"\n    firmware {{ step-output \"{value}\"; }}\n}}"
+            ),
+            1,
+        )
+    };
+    let f = write("precise-dma-h750", &with("precise-dma"));
+    let p = plan_file(&f, "--device main").unwrap();
+    assert_eq!(opt(&p, OptionKey::StepOutput), Some("precise-dma"));
+    let f = write("precise-interrupt-h750", &with("precise-interrupt"));
+    let e = plan_file(&f, "--device main").unwrap_err();
+    assert!(
+        e.contains("STM32G0 only") && e.contains("precise-dma"),
+        "{e}"
+    );
+    // The Ender 3's SKR Mini (STM32G0B1).
+    let ender = std::fs::read_to_string(repo().join("configs/printers/ender3-skr-mini-eddy.kdl"))
+        .unwrap()
+        .replacen(
+            "device \"main\" board=\"btt-skr-mini-e3-v3.0\" {",
+            "device \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    firmware { step-output \"precise-dma\"; }",
+            1,
+        );
+    assert!(ender.contains("precise-dma"));
+    let f = write("precise-dma-g0", &ender);
+    let e = plan_file(&f, "--device main").unwrap_err();
+    assert!(
+        e.contains("built for the STM32H7 only") && e.contains("precise-interrupt"),
+        "{e}"
+    );
+}
+
 /// ksk-pirk: an STM32F103 USB image (the build-check fixture board, no
 /// real board): planned as a USB link flashed by Katapult over USB from
 /// 0x0800_2000; a CAN bridge beside it is refused for the shared packet

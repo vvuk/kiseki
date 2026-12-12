@@ -72,6 +72,8 @@ mod motion;
 mod neopixel;
 mod outbox;
 mod panic;
+#[cfg(step_precise_dma)]
+mod precise_dma;
 #[cfg(tick_in_ram)]
 mod ramtext;
 mod sites;
@@ -372,6 +374,14 @@ async fn main(_spawner: Spawner) {
             "hardware PWM per PWM output (timer, channel, AF, Hz; None: software, 100 Hz on the thermal chore) {=[?]}, counts per period {=[?]}",
             board::HW_PWM,
             pwm_period
+        );
+        // precise-dma: TIM5, TIM8 and DMA1 streams 0..4 taken and set up
+        // (stopped); the first motion tick arms playback.
+        #[cfg(step_precise_dma)]
+        let _ = precise_dma::take(
+            p.TIM5,
+            p.TIM8,
+            (p.DMA1_CH0, p.DMA1_CH1, p.DMA1_CH2, p.DMA1_CH3, p.DMA1_CH4),
         );
         let hal = hal::BoardHal::new(
             clock,

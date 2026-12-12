@@ -96,6 +96,24 @@ expect_refusal 'used on board sovol-zero-main by input `TWINE_DET`' \
     --config-node 'stepper-mirror { stepper "X" step="main:TWINE_DET"; }' --print
 expect_out 'step-mirror "PD6,PB8/PB9,PB5"' cargo build-fw fw/test-configs/skr-mirror.kdl --print
 
+# precise-dma (K-650): the STM32H7's precise step output (the Zero main
+# board and the Octopus H723); refused on the G0 and the F1, and
+# precise-interrupt refused on the H7.
+expect_out 'step-output "precise-dma"' \
+    cargo build-fw fw/test-configs/zero-main-precise-dma.kdl --print
+expect_out 'step-output "precise-dma"' \
+    cargo build-fw fw/test-configs/full/octopus-precise-dma.kdl --print
+expect_out 'step-mirror "PC9,-/PD10,PD8/PD9,PA8/PA9"' \
+    cargo build-fw fw/test-configs/full/zero-main-precise-dma-mirror.kdl --print
+expect_refusal 'built for the STM32H7 only' \
+    cargo build-fw configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board \
+    --config-node 'firmware { step-output "precise-dma"; }' --print
+expect_refusal 'built for the STM32H7 only' \
+    cargo build-fw btt-ebb36-v1.2 --board --config-node 'firmware { step-output "precise-dma"; }' --print
+expect_refusal 'STM32G0 only' \
+    cargo build-fw sovol-zero-main --board \
+    --config-node 'firmware { step-output "precise-interrupt"; }' --print
+
 # The accelerometer option: only with the node, not from its declared bus
 # (no real config declares one yet).
 expect_out 'accelerometer "ADXL345"' \

@@ -560,6 +560,14 @@ impl MotionSide {
         // it on (`link_work`).
         #[cfg(all(feature = "bench-stream", not(feature = "bench-lean")))]
         let starts0 = m.segment_starts();
+        // precise-dma: the gate and every ring's position checked, the
+        // played words cleared, before fw-core renders this tick's
+        // samples; a gate closed with motion in flight or a ring out of
+        // step latches its lock-out (playback already stopped).
+        #[cfg(step_precise_dma)]
+        if let Some((code, detail)) = hal.dma_begin(m.motion_hint(), m.locked_out()) {
+            step_lock_out(m, hal, code, detail);
+        }
         // `MotionCtx::tick` in two parts: the fast path inline (in SRAM
         // with `tick-in-ram`), the chore out of line (flash).
         let now = m.fast_path(hal);
@@ -568,6 +576,12 @@ impl MotionSide {
         #[cfg(step_precise_interrupt)]
         if let Some(lost) = hal.timed_tick_end() {
             steps_lost(m, hal, lost);
+        }
+        // precise-dma: steps that could not be placed latch
+        // `StepRingOverflow`.
+        #[cfg(step_precise_dma)]
+        if let Some(lost) = hal.dma_tick_end() {
+            step_lock_out(m, hal, FaultCode::StepRingOverflow, lost);
         }
         let chore = m.next_chore();
         run_chore(m, hal, chore, now);
@@ -665,6 +679,16 @@ impl MotionSide {
             self.trip(cost);
             return;
         }
+        // precise-dma: the gate's retrigger, the last thing in the tick
+        // that matters to playback (`gate-stall-test`: not after a stall).
+        #[cfg(all(step_precise_dma, feature = "gate-stall-test"))]
+        let stalled = crate::precise_dma::stall_test(start, moving);
+        #[cfg(all(step_precise_dma, not(feature = "gate-stall-test")))]
+        let stalled = false;
+        #[cfg(step_precise_dma)]
+        if !stalled {
+            self.hal.dma_retrigger();
+        }
         // A statistics request from thread mode (rare; after the guard's
         // end, so the copy is not in the statistics).
         let (hal, seen) = (&mut self.hal, &mut self.stats_seen);
@@ -731,6 +755,37 @@ fn steps_lost(m: &mut Motion, hal: &mut BoardHal, lost: u32) {
     defmt::error!(
         "timed step output lost {} steps: InternalError latched, motion refused until reset",
         lost
+    );
+}
+
+/// precise-dma: playback stopped with motion in flight, a ring out of
+/// step, or steps that could not be placed: latch `code` (with `detail`)
+/// like a boot lock-out (motion, enables, heating and configuration
+/// refused until reset; fw-core also discards what is pending).
+#[cfg(step_precise_dma)]
+#[cold]
+#[inline(never)]
+fn step_lock_out(m: &mut Motion, hal: &mut BoardHal, code: FaultCode, detail: u32) {
+    let tick = kiseki_fw_core::Clock::now(hal);
+    m.lock_out(
+        hal,
+        Fault {
+            source: FaultSource::System,
+            code,
+            severity: Severity::Shutdown,
+            tick,
+            detail,
+        },
+    );
+    LINK_WORK.signal(());
+    defmt::error!(
+        "precise-dma step playback: {=str} (detail {=u32:#x}): locked out, motion refused until reset",
+        match code {
+            FaultCode::StepGateClosed => "StepGateClosed",
+            FaultCode::StepStreamStopped => "StepStreamStopped",
+            _ => "StepRingOverflow",
+        },
+        detail
     );
 }
 

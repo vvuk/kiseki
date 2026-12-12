@@ -619,6 +619,7 @@ pub fn enable_gpio_clocks() {
 /// are checked on the analyser (hardware test queue, Octopus step timing,
 /// test 118). `dsb()` is a safe function (no `unsafe` here).
 #[inline(always)]
+#[cfg_attr(step_precise_dma, allow(dead_code))] // the burst path is not built
 pub fn settle_gpio(g: pac::gpio::Gpio) {
     let _ = g.odr().read();
     cortex_m::asm::dsb();

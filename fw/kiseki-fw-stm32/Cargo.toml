@@ -58,6 +58,11 @@ stack-overflow-large-test = ["stack-overflow-test"]
 # periods, to check that the overrun guard trips (TickOverrun), USB stays
 # up and bootloader entry works.
 slow-tick-test = []
+# Hardware test only (`step-output "precise-dma"`, hardware test (b) of
+# docs/h7-dma-step-output-proposal.md): the motion tick stalls for six
+# ticks (300 us) without the gate's retrigger, once idle 5 s after boot
+# (playback re-arms silently) and once 0.1 s into a move (StepGateClosed).
+gate-stall-test = []
 # Hardware test only (ksk-q35o): 5 s after boot thread mode holds the
 # motion interrupt's state for three motion ticks (the bug the refused-tick
 # latch catches), to see InternalError latched, the drivers off and the link

@@ -277,8 +277,10 @@ run on hardware.
   (`kiseki-fw-support` `step_ring`, host-tested) and the simulator back end
   (`SimStepOutput::PreciseDma`, end to end on the Sovol Zero config in
   virtual time: moves, homing, halt, lock-out, the dead-man gate, a
-  stopped stream, late ticks; K-645); the H7 firmware and the config value
-  are not built yet (slice 2), nothing has run on hardware.
+  stopped stream, late ticks; K-645) and its firmware (`step-output
+  "precise-dma"`, `precise_dma.rs`: TIM5 pacing, the TIM8 dead-man gate,
+  DMA1 rings; K-650): the Zero main and Octopus H723 images build; nothing
+  has run on hardware (hardware tests 374 to 379).
 
 ## Known open problems
 

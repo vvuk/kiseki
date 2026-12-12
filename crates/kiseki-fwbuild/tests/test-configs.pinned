@@ -150,6 +150,13 @@
     neopixel "off"
     log "on"
 
+[octopus-precise-dma] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x03700d588b757c61
+    board "btt-octopus-v1.1-h723"
+    link "usb"
+    step-output "precise-dma"
+    neopixel "off"
+    log "on"
+
 [octopus-spi1] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x03700d586aaa0140
     board "btt-octopus-v1.1-h723"
     link "usb"
@@ -240,6 +247,24 @@
     board "sovol-zero-main"
     link "usb"
     spi-bus "DRV-SPI"
+    neopixel "off"
+    log "on"
+    step-mirror "PC9,-/PD10,PD8/PD9,PA8/PA9"
+
+[zero-main-precise-dma] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb hash=0x02ec11d8cc712764
+    board "sovol-zero-main"
+    link "usb"
+    can-bridge "can"
+    spi-bus "DRV-SPI"
+    step-output "precise-dma"
+    neopixel "off"
+    log "on"
+
+[zero-main-precise-dma-mirror] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb,bench-stream hash=0x02ec11d87e2b8d55
+    board "sovol-zero-main"
+    link "usb"
+    spi-bus "DRV-SPI"
+    step-output "precise-dma"
     neopixel "off"
     log "on"
     step-mirror "PC9,-/PD10,PD8/PD9,PA8/PA9"

@@ -2,8 +2,9 @@
 
 Status: **ACCEPTED** by the user on 2026-12-11 with all eight
 recommendations of the "Decisions" list at the end (DECIDED there and at
-each place below). Slice 1 (the renderer and the simulator back end) is
-built, see "As built: slice 1"; the firmware is not. Other choices marked PROPOSED
+each place below). Slice 1 (the renderer and the simulator back end) and
+slice 2 (the H7 firmware) are built, see "As built: slice 1" and "As
+built: slice 2"; nothing has run on hardware. Other choices marked PROPOSED
 are the designer's; OPEN points are listed where they arise. Lific: K-643 (this work), K-367
 (the earlier timed-output rounds, which link here).
 
@@ -513,8 +514,8 @@ virtual time, deterministic.
 | 4 | Driven motors on the Zero: burst against precise-dma | - | 1-2 sessions | hwtests d-e; then decision 8 |
 | 5 | Octopus H723 bench (image built in slice 2) | - | 1 session | hwtest f |
 
-Hardware tests the slices need (to be filed when slice 2 lands; none
-filed now):
+Hardware tests the slices need (filed with slice 2: (a) to (f) are
+hardware tests 374 to 379, K-651 to K-656; none run):
 
 * (a) precise-dma playback on the Zero main board, drivers released:
   pulse widths, slot times against plan (`c_k`), port skew, DIR setup and
@@ -739,6 +740,124 @@ the simulator does); and the renderer must stay the only writer of the
 DIR pins while playback is armed (it writes DIR only on a change it
 tracks): no CPU write to a DIR pin (`force_safe_levels` touches STEP
 only) and no `set_dir` left on the burst path.
+
+## As built: slice 2 (K-650, firmware; not run on hardware)
+
+Built: `fw/kiseki-fw-stm32/src/precise_dma.rs` and its hooks (`hal.rs`,
+`motion.rs`, `main.rs`), the `step-output "precise-dma"` value through
+`kiseki-config`, `kiseki-fwbuild` and `build.rs` with the refusals of
+section 8 (H7 only, with the G0 hint; at most five ports; TIM5 and TIM8
+reserved, so a `pwm=` or LED chain on them is refused;
+`tables::precise_dma` and `tables::precise_dma_timers`, host-tested), the
+test configs (`zero-main-precise-dma.kdl` in the normal set,
+`full/zero-main-precise-dma-mirror.kdl`, `full/octopus-precise-dma.kdl`,
+the G0 refusal in `refusals/`), the bench timing page
+(`TimingPage::StepDma`, page 5; `SCHEMA_HASH` changes) and its
+`kiseki-device bench` lines, and the `gate-stall-test` feature for
+hardware test (b). `fw/README.md` "Precise-dma step output" has the
+summary. Nothing has run on hardware: hardware tests 374 to 379.
+
+As designed: TIM5 PSC 0 / ARR 199, update and CH1..CH4 requests 100 ns
+apart; TIM8 one pulse of 200 us at 1 MHz, TRGO = CNT_EN, retriggered by
+CNT = 0 as the last thing in the tick; DMA1 streams 0..P-1 via DMAMUX1
+channels 0..P-1, circular, direct, very high priority; rings in AXI SRAM;
+20 kHz tick; the trip table of section 5 with the confirmed "in flight";
+every ring's NDTR read each tick; DBG_TIM5 and DBG_TIM8 set; `stop()` in
+`hal::force_safe_levels` and `BoardHal::all_off` (panic, hard fault,
+guard trip, refused tick, bootloader entry); no interrupt and no priority
+change; no new `unsafe`.
+
+**Choices made here:**
+
+* **DMA read-ahead.** In direct mode a memory-to-peripheral stream reads
+  its next word from memory right after each transfer, so a ring word is
+  read up to one slot before it reaches the pin. The device tick handed to
+  `Renderer::render` is the TIM2 read plus one slot (8 device ticks): the
+  earliest word written is then at least two slots past the word the
+  stream may already hold. A step clamped to the earliest slot plays up to
+  1 us later than slice 1's rule would place it. NDTR still counts the
+  word read ahead as remaining (RM0433 Rev 9 p. 641: NDTR is decremented
+  at each transfer's storage; p. 653: the preload; p. 654: NDTR at
+  disable is what was not transferred), so the drop count is exact
+  provided NDTR is read once the stream's EN reads 0 (below).
+* **Every stop waits for the streams and lowers STEP** (slice 2 review
+  findings 1 and 2). `stop()` clears TIM8 CEN, TIM5 CEN and every
+  stream's EN, then reads each EN until it is 0 (at most 1000 reads per
+  stream: the transfer in progress completes first, RM0433 p. 654) and
+  issues a fence: after it no DMA write reaches a pin and NDTR is final.
+  `halt()`, used by every stop path of the playback (lock-out `discard`,
+  the gate trip, the desync, and every arm, so the idle re-arm too), then
+  waits until one slot has passed since it began (a pulse the stop cut
+  short stays at least 1 us long; bounded the same way; DECIDED, user
+  2026-12-11, decision 11) and writes each
+  ring's port BSRR with `step_ring::step_off_words`: every STEP pin of
+  that port inactive, mirror bits included. Before this, only the safe
+  levels lowered STEP, and a stop between a step's set and reset words
+  left it active: harmless after a lock-out (outputs shut down), but at
+  an idle re-arm the next step then made no rising edge, one step lost
+  silently. The safe-level paths keep calling `stop()` (now with its
+  bounded wait), so their STEP write also follows the last DMA write.
+* **`t_s` is never late** (review note 9): `step_ring::arm_tick` takes one
+  device tick off the TIM2/TIM5 derivation, so `t_s` is up to two device
+  ticks early, never late, and a TIM5 count still at ARR (not yet
+  counted) is read as slot 0 about to begin.
+* **Arming.** The first motion tick arms (rings zeroed, streams enabled,
+  TIM5 enabled at CNT = ARR so the first clock after the gate opens is
+  slot 0's update, then the gate opened with interrupts masked and TIM2
+  and TIM5 read back to back: `t_s` within one device tick). The rings are
+  zeroed before the streams start, so a word played but not yet cleared
+  never replays after a re-arm.
+* **After a lock-out** (DECIDED, user 2026-12-11, decision 9): playback
+  stops and the unplayed steps are dropped and counted
+  (`RingStats::dropped`), STEP is written low, and it stays stopped until
+  reset: `DmaOut::begin` takes fw-core's lock-out latch and arms nothing
+  while it is set (the gate is never retriggered, no ring word is
+  written). A `Shutdown` fault that is not a lock-out (the latch not
+  set) still re-arms at the next tick with zeroed rings, so it can be
+  cleared and motion resumed.
+* **Ring check.** A ring is out of step when its stream's position is more
+  than `AHEAD` (2) slots from the slot the next word should be
+  (`step_ring::ring_offset`; the device tick is read again just before
+  each ring's NDTR), or its stream's EN reads 0 (a transfer error clears
+  it). Playback is stopped first (`halt()`), then every ring's position
+  read for the count. With the gate closed the expected position is the
+  gate's close (last retrigger plus 200 us), not the present. A ring
+  that lags by up to `step_ring::SKEW` (3) slots passes the check (a
+  ring in step reads from 2 slots before to 1 after the expected slot);
+  slice 1's renderer keeps a cross-ring motor's DIR hold and setup that
+  much longer, so such a lag never reorders DIR and STEP (review finding
+  7; DECIDED, user 2026-12-11, decision 10). A check of each ring against ring 0 instead was not built: within
+  a slot the rings' requests are 100 ns apart and the DMA's service time
+  is not measured, so telling a lag of one slot from the stagger needs
+  the timer's phase and a margin that hardware test 376 has yet to
+  give. hwtest 376 also looks for a lost request (FEIF set in direct
+  mode, RM0433 p. 657, flags a request that found its word not yet
+  loaded).
+* **Not placed.** Steps the renderer cannot place (horizon), an entry's
+  cut above 0x7FFF, steps handed over while not armed, and any call of the
+  burst `step()` in such an image (fw-core never makes one: the lead is
+  non-zero) count as not placed and latch `StepRingOverflow`.
+* **Clocks.** `take()` derives TIM5's ARR and TIM8's PSC from the timer
+  clocks (200 MHz on both chips); a clock that gives no exact 1 us slot
+  leaves playback off, and the first move then latches `StepRingOverflow`
+  (logged at boot).
+* **Mirrors** stay on their pin's port (the existing `stepper-mirror`
+  rule): the mirror bits go into the same ring words. The X STEP mirror on
+  PA10 of section 4 (a mirror on another ring's port) is not built.
+* **Statistics** are counters since boot except the fill cost (maximum
+  since the device's previous statistics snapshot, running mean);
+  `kiseki-device bench` prints the profile's difference.
+* **Resources**: all five DMA1 stream tokens are taken whatever the ring
+  count.
+* **Sizes** (Sovol Zero main image with the drivers' SPI bus and the CAN
+  bridge): 156 924 bytes of flash (text 144 836, rodata 11 060) against
+  150 064 for the same image with burst output (about 6.7 KiB more,
+  above section 11's 3-5 KiB estimate: the interval entry, the renderer
+  and the scan), `.bss` 38 108 against 31 520 (the 6 KiB of rings). The
+  first build was 162 796 bytes (12.4 KiB more): the ring zeroing was
+  unrolled (128 stores in a row) into the arm, `SysTick` and fw-core's
+  `raise`, and `stop()` with its wait was inlined into nine safe-level
+  paths; both are now one out-of-line function each.
 
 ## Decisions (user, 2026-12-11: every recommendation accepted)
 

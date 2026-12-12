@@ -149,6 +149,11 @@ if [ "$full" = 1 ] && [ ${#names[@]} -eq 0 ]; then
         env "KISEKI_BUILD_OPTIONS=$TC/refusals/f1-usb.options.kdl" DEFMT_LOG=off \
         cargo rustc -p kiseki-fw-stm32 --profile release-small --target thumbv7m-none-eabi \
         --features stm32f103cb -- --cfg link_can
+    # precise-dma on the STM32G0 (K-650): refused by build.rs as by the plan.
+    expect_refusal 'is built for the STM32H7 only' \
+        env "KISEKI_BUILD_OPTIONS=$TC/refusals/g0-precise-dma.options.kdl" DEFMT_LOG=info \
+        cargo build --profile release -p kiseki-fw-stm32 --target thumbv6m-none-eabi \
+        --features stm32g0b1re
 fi
 
 if [ ${#names[@]} -gt 0 ]; then

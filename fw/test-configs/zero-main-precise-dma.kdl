@@ -1,0 +1,13 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Sovol Zero main board (STM32H750) with precise-dma step output (K-650,
+// docs/h7-dma-step-output-proposal.md): three rings (ports E, D, A), the
+// drivers' SPI bus and the CAN bridge, as the Zero's image would carry.
+test-build board="sovol-zero-main" {
+    clippy
+}
+firmware { step-output "precise-dma"; }
+spi-bus "d" from="main:DRV-SPI"
+bridge "can" interface="can0"

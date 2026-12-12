@@ -869,9 +869,8 @@ fn firmware(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<FirmwareConfig> {
             "tick-in-ram" => {
                 child_bool(ctx, c).map(|b| f.tick_in_ram = Some(Setting { value: b, origin }))
             }
-            "step-output" => {
-                one_of(ctx, c, &["burst", "precise-interrupt"]).map(|s| f.step_output = Some(s))
-            }
+            "step-output" => one_of(ctx, c, &["burst", "precise-interrupt", "precise-dma"])
+                .map(|s| f.step_output = Some(s)),
             "hardware-pwm" => {
                 child_bool(ctx, c).map(|b| f.hardware_pwm = Some(Setting { value: b, origin }))
             }
