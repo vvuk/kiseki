@@ -440,7 +440,7 @@ pub struct DmaStats {
 
 /// The motion tick's side of the playback (owned by `BoardHal`).
 pub struct DmaOut {
-    r: Option<Renderer<M, P>>,
+    r: Option<Renderer<M, P, H7_SLOT_TICKS>>,
     filler: Option<Filler<M>>,
     /// Playback runs (armed by a tick, not stopped since).
     armed: bool,
@@ -463,7 +463,7 @@ pub struct DmaOut {
 impl DmaOut {
     /// Not armed (the first motion tick arms).
     pub fn new() -> Self {
-        let r = Renderer::new(PINS, H7_SLOT_TICKS, H7_TICK_SLOTS);
+        let r = Renderer::new(PINS, H7_TICK_SLOTS);
         if r.is_none() {
             defmt::error!("precise-dma: the pin map does not fit the rings: no step playback");
         }
@@ -532,7 +532,7 @@ impl DmaOut {
     /// The slot the streams' next word is, playback stopped: at the
     /// earlier of the present and the gate's close after the retrigger at
     /// `retrig`.
-    fn stopped_exp(r: &Renderer<M, P>, retrig: u32, now: u32) -> u32 {
+    fn stopped_exp(r: &Renderer<M, P, H7_SLOT_TICKS>, retrig: u32, now: u32) -> u32 {
         let run = r.slot_of(now).wrapping_add(1);
         let gate = r
             .slot_of(retrig.wrapping_add(GATE_DEVICE_TICKS))

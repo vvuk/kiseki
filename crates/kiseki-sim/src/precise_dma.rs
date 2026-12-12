@@ -195,7 +195,7 @@ pub struct SimMotorPins {
 }
 
 pub(crate) struct DmaSim {
-    r: Renderer<M, P>,
+    r: Renderer<M, P, { SimDmaSpec::SLOT_TICKS }>,
     rings: Box<[Ring; P]>,
     dec: Decoder<M, P>,
     filler: Filler<M>,
@@ -242,7 +242,7 @@ impl DmaSim {
         let (map, ports) = pin_map(pins, motors)?;
         let used = ports.len();
         let tick_slots = motion_tick_ticks / SimDmaSpec::SLOT_TICKS;
-        let r = Renderer::new(map, SimDmaSpec::SLOT_TICKS, tick_slots)?;
+        let r = Renderer::new(map, tick_slots)?;
         let mut s = Self {
             r,
             rings: Box::new([const { EMPTY_RING }; P]),
@@ -547,9 +547,8 @@ fn after(a: u32, b: u32) -> bool {
 /// [`MAX_RINGS`] ports and a motion tick that fits the ring.
 pub(crate) fn fits(pins: &[SimMotorPins], motors: usize, motion_tick_ticks: u32) -> bool {
     pin_map(pins, motors).is_some_and(|(map, _)| {
-        Renderer::<M, P>::new(
+        Renderer::<M, P, { SimDmaSpec::SLOT_TICKS }>::new(
             map,
-            SimDmaSpec::SLOT_TICKS,
             motion_tick_ticks / SimDmaSpec::SLOT_TICKS,
         )
         .is_some()

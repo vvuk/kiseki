@@ -563,10 +563,10 @@ Not built: the H7 firmware, the `step-output "precise-dma"` config value
 and its build refusals, the bench timing page (slice 2). Nothing has run on
 hardware.
 
-**`step_ring`.** `Renderer<M, P>` takes the pin map (`MotorPins`: ring and
+**`step_ring`.** `Renderer<M, P, ST>` takes the pin map (`MotorPins`: ring and
 BSRR bits of each motor's STEP and DIR, active-low STEP and inverted DIR
-supported), the device ticks per slot (H7 8) and the slots per motion tick
-(H7 50). Per tick the board calls `advance(now)` (the DMA's slot, kept on a
+supported), the device ticks per slot as the constant `ST` (H7 8, the
+simulator 10; K-660) and the slots per motion tick (H7 50). Per tick the board calls `advance(now)` (the DMA's slot, kept on a
 wrapping 32-bit slot line rebased each tick, so the 8 MHz tick counter's
 wrap is harmless), `clear(rings)`, then `render(rings, motor, &entry, now)`
 per sample with the `step_interval::Filler::entry` of that sample and the
@@ -575,9 +575,10 @@ device tick read just before it: the earliest slot a write may take is
 (the samples before it took time; the board's TIM2 read before the first
 store must take under one slot). `new` refuses a slot of more than
 `i32::MAX` device ticks (the slot arithmetic is signed). The entry's
-first step and interval are converted to Q.16 slots once per entry (one
-32-bit division each), so a step costs an add, the clamps and two
-read-modify-writes. `pending(rings, pos)` scans backwards from the frontier
+first step and interval are converted to Q.16 slots once per entry (a
+division by the constant `ST` each, a multiply), so a step costs an add,
+the clamps and two read-modify-writes (the per-step loop since K-660:
+"Fill cost rework" below). `pending(rings, pos)` scans backwards from the frontier
 to the per-ring DMA positions (the DIR words give each step's sign);
 `drop_all` counts, zeroes every ring and forgets every motor's state.
 `Decoder` is the pins as the DMA leaves them (BSRR semantics, STEP edges
@@ -888,6 +889,57 @@ Results and captures are kept outside the repo
   the highest clean pass is 20 (steady) or 21 (reversing) on three motors,
   and decision 7's 3/4-period rule gives about 16. The tick costs ~1.6 us
   more than burst at idle and less above ~11 steps per tick.
+
+## Fill cost rework (K-660)
+
+The bench's fill (finding 374-1) cost about 170 cycles per step and 970
+per sample. Every RAM access of the H7 images is to uncached AXI SRAM
+(`fw/kiseki-fw-stm32/src/chip/h7.rs`, "Caches"; the stack too), and the
+renderer was inlined into fw-core's `step_timed_out`: its per-step loop
+reloaded seven loop invariants from the stack and read and wrote the
+frontier and three statistics through `self` every step, and its setup
+divided by the run-time slot length three times with a panic path for
+each. The rework changes the cost only: the same ring words, statistics
+and returns on every input.
+
+* **Slot length a constant** (`Renderer<M, P, ST>`): the divisions by it
+  are multiplies, with no panic path; nothing in the fill path can reach
+  a panic symbol.
+* **`place_fast`**, out of line, takes an entry when every slot it
+  compares is within 2^20 slots of the present (earliest slot, horizon,
+  window end, the motor's last step, the ring's frontier), the steps'
+  Q.16 times fit an `i32`, the entry has at most 1023 steps and the STEP
+  reset word is the set word with its halves swapped (every real map,
+  mirrors included). The loop then works in signed slot numbers counted
+  from the ring boundary before the present: no wrapping compares, the
+  ring index is the slot itself, the step count, moved and late counts
+  share one register, and the frontier, the motor's last step and the
+  furthest write are taken from the last step after the loop (placed
+  slots rise by at least `MIN_PERIOD`, and none is before the present).
+* **`place_steps`**, out of line, is the previous loop for every other
+  entry (a cold method builds its arguments, so the motion tick's code
+  carries only the fast path's setup), with its statistics, last step
+  and frontier folded in locals.
+* **Equivalence.** `step_ring_tests.rs` `render_golden_digest` drives six
+  pseudo-random runs (fixed seeds; the Zero and Octopus maps, 8 and 10
+  device ticks per slot, a slot line wrapping, a map that takes the
+  general loop, entries over 1023 steps; reversals, clamps to the
+  earliest slot, intervals under the least period, late windows, steps
+  beyond the horizon, a motor out of range, stops and re-arms) and pins
+  a digest of every ring word after every tick, the statistics, the
+  returns, the frontier and the pending scan; the digests were taken with
+  the renderer before the rework and hold after it.
+* **Code** (Sovol Zero precise-dma bench image,
+  `fw/test-configs/full/zero-main-precise-dma-mirror.kdl`, `llvm-objdump`):
+  the per-step loop went from 72 instructions with 16 loads (10 of them
+  stack reloads) and 6 stores to 32 instructions with 4 loads and 2 stores:
+  the two ring read-modify-writes and two argument reloads (`on`,
+  `step_q`: the loop needs 14 registers, 13 are free with the frame
+  pointer). The motion tick's function lost its three `sdiv` and three
+  panic calls (517 instructions, 97 loads, 50 stores before; 457, 86 and
+  57 after, plus `place_fast`'s 48; counted statically, not along the
+  path a sample takes). Not measured on hardware: hardware test 380
+  re-measures the fill and the tick.
 
 ## Decisions (user, 2026-12-11: every recommendation accepted)
 

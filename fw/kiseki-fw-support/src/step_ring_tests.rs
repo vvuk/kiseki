@@ -65,7 +65,7 @@ fn rings<const P: usize>() -> Box<[Ring; P]> {
 /// Renderer, rings and the playing DMA, on a device tick line from `t_s`.
 struct Bench<const M: usize, const P: usize> {
     rings: Box<[Ring; P]>,
-    r: Renderer<M, P>,
+    r: Renderer<M, P, ST>,
     dec: Decoder<M, P>,
     filler: Filler<M>,
     t_s: u32,
@@ -83,7 +83,7 @@ struct Bench<const M: usize, const P: usize> {
 impl<const M: usize, const P: usize> Bench<M, P> {
     fn new(pins: [MotorPins; M], t_s: u32) -> Self {
         let rings = rings::<P>();
-        let mut r = Renderer::new(pins, ST, TS).unwrap();
+        let mut r = Renderer::new(pins, TS).unwrap();
         r.arm(&rings, t_s);
         Self {
             rings,
@@ -715,23 +715,21 @@ fn motor_pins_polarity() {
 
 #[test]
 fn renderer_refuses_bad_maps() {
-    assert!(Renderer::<1, 2>::new([MotorPins::new(2, 0, false, 0, 1, false)], ST, TS).is_none());
-    assert!(Renderer::<1, 2>::new([MotorPins::new(0, 0, false, 1, 1, false)], 0, TS).is_none());
+    assert!(Renderer::<1, 2, ST>::new([MotorPins::new(2, 0, false, 0, 1, false)], TS).is_none());
+    assert!(Renderer::<1, 2, 0>::new([MotorPins::new(0, 0, false, 1, 1, false)], TS).is_none());
     // A slot of more than i32::MAX device ticks: the signed slot
     // arithmetic would divide by -1 (review finding 5).
     assert!(
-        Renderer::<1, 2>::new([MotorPins::new(0, 0, false, 1, 1, false)], u32::MAX, 1).is_none()
+        Renderer::<1, 2, { u32::MAX }>::new([MotorPins::new(0, 0, false, 1, 1, false)], 1)
+            .is_none()
     );
-    let r = Renderer::<1, 2>::new(
-        [MotorPins::new(0, 0, false, 1, 1, false)],
-        i32::MAX as u32,
-        1,
-    )
-    .unwrap();
+    let r =
+        Renderer::<1, 2, { i32::MAX as u32 }>::new([MotorPins::new(0, 0, false, 1, 1, false)], 1)
+            .unwrap();
     let _ = r.slot_of(0x8000_0000);
     // A motion tick too long for the ring: (4 + 3) * 73 + 4 > 512.
-    assert!(Renderer::<1, 2>::new([MotorPins::new(0, 0, false, 1, 1, false)], ST, 73).is_none());
-    assert!(Renderer::<1, 2>::new([MotorPins::new(0, 0, false, 1, 1, false)], ST, 72).is_some());
+    assert!(Renderer::<1, 2, ST>::new([MotorPins::new(0, 0, false, 1, 1, false)], 73).is_none());
+    assert!(Renderer::<1, 2, ST>::new([MotorPins::new(0, 0, false, 1, 1, false)], 72).is_some());
 }
 
 #[test]
@@ -781,7 +779,7 @@ fn stop_between_set_and_reset_word() {
     fn run(write_step_off: bool) -> (u32, u32) {
         let pins = zero_pins();
         let rings = rings::<3>();
-        let mut r = Renderer::<3, 3>::new(pins, ST, TS).unwrap();
+        let mut r = Renderer::<3, 3, ST>::new(pins, TS).unwrap();
         let mut dec = Decoder::<3, 3>::new(pins);
         r.arm(&rings, 0);
         r.advance(0);
@@ -857,7 +855,7 @@ fn zero_rings_and_rebase() {
             .flatten()
             .all(|w| w.load(Ordering::Relaxed) == 0)
     );
-    let mut r = Renderer::<1, 2>::new([MotorPins::new(0, 1, false, 1, 7, false)], ST, TS).unwrap();
+    let mut r = Renderer::<1, 2, ST>::new([MotorPins::new(0, 1, false, 1, 7, false)], TS).unwrap();
     r.rebase(1234);
     assert_eq!((r.now_slot(), r.tick_of(0)), (0, 1234));
 }
@@ -968,4 +966,300 @@ fn arm_tick_is_never_late() {
     }
     // The pacer not yet counted (still at ARR): slot 0 begins now.
     assert_eq!(arm_tick(500, 199, arr, cpt), 499);
+}
+
+/// FNV-1a over 32-bit words.
+fn fnv(h: &mut u64, x: u32) {
+    for b in x.to_le_bytes() {
+        *h ^= u64::from(b);
+        *h = h.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+}
+
+fn fnv_stats(h: &mut u64, s: &RingStats) {
+    for x in [
+        s.entries,
+        s.steps,
+        s.moved,
+        s.late,
+        s.dir_changes,
+        s.lost,
+        s.ahead_max,
+        s.cleared,
+        s.dropped,
+    ] {
+        fnv(h, x);
+    }
+}
+
+/// K-660: the renderer's behaviour pinned over a long pseudo-random run
+/// (fixed seed), so a cost-only rework of [`Renderer::render`] keeps every
+/// ring word, every statistic and every return value. Entries are built
+/// directly (not from the filler) to reach every path: several motors,
+/// DIR on the STEP's ring and on another, reversals, entries in the past
+/// (clamped to the earliest slot), intervals under the least period,
+/// windows ending early (late), steps at and beyond the horizon (lost),
+/// a motor index out of range, the fill taking time within the tick, and
+/// a stop (`drop_all`) and re-arm now and then. With `wild`, also idle
+/// stretches of over 2^20 slots with `clear` skipped (the motor's last
+/// step and the ring's frontier go stale), entries whose window ends half
+/// the slot line away and fill times far after the present: the entries
+/// [`Renderer::render`] hands to the general loop for those reasons (the
+/// other runs draw the same numbers as before: `wild` draws more only
+/// when set). The digest covers the
+/// whole ring contents after every tick, the statistics, the returns, the
+/// frontier and the pending scan. The digests were taken with the
+/// renderer before the K-660 rework.
+fn golden_run<const M: usize, const P: usize, const S: u32>(
+    mut r: Renderer<M, P, S>,
+    t_s0: u32,
+    seed: u64,
+    ticks: u32,
+    big: bool,
+    wild: bool,
+) -> (u64, RingStats, [u32; paths::N]) {
+    paths::take();
+    let rings = rings::<P>();
+    let st = S;
+    let tick = st * TS;
+    let mut s = seed;
+    let mut h: u64 = 0xCBF2_9CE4_8422_2325;
+    let mut t_s = t_s0;
+    r.arm(&rings, t_s);
+    let mut now = t_s;
+    for _ in 0..ticks {
+        now = now
+            .wrapping_add(tick)
+            .wrapping_add((rng(&mut s) % 4) as u32);
+        let idle = wild && rng(&mut s).is_multiple_of(5);
+        if idle {
+            let w = rng(&mut s);
+            now = now.wrapping_add(st.wrapping_mul((1 << 20) + (w >> 8) as u32 % (1 << 20)));
+        }
+        r.advance(now);
+        if !idle {
+            fnv(&mut h, r.clear(&rings));
+        }
+        let mut at = now;
+        let samples = rng(&mut s) % (M as u64 + 2);
+        for _ in 0..samples {
+            let x = rng(&mut s);
+            // Mostly a valid motor, now and then one out of range.
+            let m = if x.is_multiple_of(61) {
+                M
+            } else {
+                (x as usize >> 8) % M
+            };
+            let kind = (x >> 16) % 128;
+            let mag: i16 = match kind {
+                0..=3 => 0,
+                4 if big => 1000 + ((x >> 24) % 100) as i16,
+                4 => 200 + ((x >> 24) % 300) as i16,
+                5..=40 => 1,
+                41..=100 => 1 + ((x >> 24) % 12) as i16,
+                _ => 1 + ((x >> 24) % 30) as i16,
+            };
+            let sign = if (x >> 40).is_multiple_of(3) { -1 } else { 1 };
+            let y = rng(&mut s);
+            // First step from a tick in the past to three ticks ahead;
+            // now and then far ahead (beyond the horizon).
+            let off = if y.is_multiple_of(37) {
+                tick * 10 + (y >> 8) as u32 % tick
+            } else {
+                ((y >> 8) as u32 % (4 * tick)).wrapping_sub(tick)
+            };
+            let first = now.wrapping_add(off);
+            let interval = match (y >> 32) % 8 {
+                0 => u32::MAX,
+                1 => ((y >> 36) as u32 % (st << 16)).max(1),
+                2 => (y >> 36) as u32 % (st << 18),
+                _ => ((y >> 36) as u32 % (tick << 16)) / u32::from(mag.max(1) as u16),
+            };
+            let end = if (y >> 40).is_multiple_of(5) {
+                first.wrapping_add((y >> 44) as u32 % tick)
+            } else {
+                first.wrapping_add(tick)
+            };
+            let mut end = end;
+            let mut far_at = 0;
+            if wild {
+                match rng(&mut s) % 8 {
+                    0 => end = first.wrapping_add(0x8000_0000),
+                    1 => end = first.wrapping_sub(0x4000_0000),
+                    2 => far_at = st.wrapping_mul(1 << 21),
+                    _ => {}
+                }
+            }
+            let e = Entry {
+                first,
+                interval,
+                end,
+                steps: sign * mag,
+                frac: (y >> 48) as u16,
+            };
+            // The fill takes time: the device tick read before each sample
+            // moves on within the tick.
+            at = at.wrapping_add((rng(&mut s) % u64::from(3 * st)) as u32);
+            at = at.wrapping_add(far_at);
+            fnv(&mut h, r.render(&rings, m, &e, at));
+        }
+        for ring in rings.iter() {
+            for w in ring.iter() {
+                fnv(&mut h, w.load(Ordering::Relaxed));
+            }
+        }
+        fnv_stats(&mut h, &r.stats);
+        fnv(&mut h, r.frontier());
+        if rng(&mut s).is_multiple_of(97) {
+            let pos = r.slot_of(now).wrapping_add(1);
+            for c in r.pending_at(&rings, pos) {
+                fnv(&mut h, c as u32);
+            }
+            fnv(&mut h, r.drop_all(&rings, &[pos; P]));
+            t_s = now.wrapping_add((rng(&mut s) % 100) as u32);
+            r.arm(&rings, t_s);
+            now = t_s;
+        }
+    }
+    fnv_stats(&mut h, &r.stats);
+    (h, r.stats, paths::take())
+}
+
+/// The Sovol Zero map with an extra bit in each STEP set word only.
+fn odd_pins() -> [MotorPins; 3] {
+    let mut p = zero_pins();
+    for (i, m) in p.iter_mut().enumerate() {
+        m.step_on |= 1 << (10 + i);
+    }
+    p
+}
+
+#[test]
+fn render_golden_digest() {
+    let d = [
+        golden_run(
+            Renderer::<3, 3, ST>::new(zero_pins(), TS).unwrap(),
+            0,
+            1,
+            4000,
+            false,
+            false,
+        ),
+        golden_run(
+            Renderer::<3, 3, ST>::new(zero_pins(), TS).unwrap(),
+            0xFFFF_0000,
+            2,
+            4000,
+            false,
+            false,
+        ),
+        golden_run(
+            Renderer::<8, 5, ST>::new(octopus_pins(), TS).unwrap(),
+            0x7FFF_F000,
+            3,
+            4000,
+            false,
+            false,
+        ),
+        // The simulator's 10 device ticks per slot.
+        golden_run(
+            Renderer::<3, 3, 10>::new(zero_pins(), TS).unwrap(),
+            0xFFFF_F000,
+            4,
+            4000,
+            false,
+            false,
+        ),
+        // STEP words whose reset half is not the set half rotated (no
+        // real map has one): every entry through the general loop.
+        golden_run(
+            Renderer::<3, 3, ST>::new(odd_pins(), TS).unwrap(),
+            0x1234_5678,
+            5,
+            4000,
+            false,
+            false,
+        ),
+        // Entries of 1000 to 1099 steps now and then.
+        golden_run(
+            Renderer::<3, 3, ST>::new(zero_pins(), TS).unwrap(),
+            0,
+            6,
+            4000,
+            true,
+            false,
+        ),
+    ];
+    // Idle stretches, far windows and far fill times (the general loop's
+    // reasons the runs above never reach).
+    let w = [
+        golden_run(
+            Renderer::<3, 3, ST>::new(zero_pins(), TS).unwrap(),
+            0,
+            7,
+            4000,
+            false,
+            true,
+        ),
+        golden_run(
+            Renderer::<3, 3, ST>::new(zero_pins(), TS).unwrap(),
+            0xFFFF_0000,
+            8,
+            4000,
+            true,
+            true,
+        ),
+        golden_run(
+            Renderer::<8, 5, ST>::new(octopus_pins(), TS).unwrap(),
+            0x7FFF_F000,
+            9,
+            4000,
+            false,
+            true,
+        ),
+    ];
+    // Every statistic moves in every run.
+    for (_, st, _) in d.iter().chain(&w) {
+        let s = st;
+        assert!(
+            s.moved > 0 && s.late > 0 && s.lost > 0 && s.dir_changes > 0 && s.dropped > 0,
+            "{s:?}"
+        );
+    }
+    // Both loops ran, and every reason an entry goes to the general loop
+    // occurred, in the runs together.
+    let mut seen = [0u32; paths::N];
+    for (_, _, p) in d.iter().chain(&w) {
+        for (a, b) in seen.iter_mut().zip(p) {
+            *a += b;
+        }
+    }
+    for (i, n) in seen.iter().enumerate() {
+        assert!(*n > 0, "path {} never taken: {seen:?}", paths::NAMES[i]);
+    }
+    // The odd STEP map's run takes the fast loop never.
+    assert_eq!(d[4].2[0], 0);
+    let h = d.map(|x| x.0);
+    assert_eq!(
+        h,
+        [
+            0x08da_8943_d452_edac,
+            0xe1b4_c0f2_b40b_196e,
+            0x0ee7_32ef_9f49_5a5b,
+            0x8487_b586_f231_67fe,
+            0xe399_535e_9753_61bd,
+            0xcf97_2bd3_9fdb_7dd1,
+        ]
+    );
+    // Taken with the renderer before the K-660 rework (main's
+    // `step_ring.rs` in a scratch copy, this test adapted to its API).
+    let h = w.map(|x| x.0);
+    assert_eq!(
+        h,
+        [
+            0xc6cd_bbbe_9b35_e38e,
+            0x1928_1f4e_1a2c_b683,
+            0xe418_ada1_e448_c7aa,
+        ]
+    );
 }

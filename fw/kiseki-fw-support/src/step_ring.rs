@@ -265,12 +265,238 @@ fn or_word<const P: usize>(rings: &[Ring; P], r: u8, slot: u32, bits: u32) {
     }
 }
 
-/// The motion tick's side of the DMA playback: `M` motors into `P` rings.
+/// One entry's steps for [`place_steps`]: what the per-step loop reads,
+/// and the motor's last step and the ring's frontier it carries on.
+#[derive(Clone, Copy)]
+struct Steps {
+    base: u32,
+    earliest: u32,
+    horizon: u32,
+    end: u32,
+    step_q: u32,
+    n: u32,
+    on: u32,
+    off: u32,
+    last: u32,
+    has_last: bool,
+    /// The STEP ring's frontier (one past the last slot written).
+    frontier: u32,
+    ahead_max: u32,
+}
+
+/// An entry's slots on the renderer's line ([`Renderer::render`]).
+#[derive(Clone, Copy)]
+struct Times {
+    /// No write before it: [`AHEAD`] after the DMA's slot at the store.
+    earliest: u32,
+    horizon: u32,
+    /// The slot of the window's end (a step after it is late).
+    end: u32,
+    /// Q.16 slots between steps.
+    step_q: u32,
+    /// The first step's time, Q.16 slots from the present.
+    q0: i32,
+}
+
+/// What [`place_steps`] counted.
+#[derive(Clone, Copy)]
+struct Placed {
+    placed: u32,
+    moved: u32,
+    late: u32,
+}
+
+/// [`place_fast`]'s bounds: every slot it compares within this many slots
+/// of the present.
+const FAST_SPAN: i32 = 1 << 20;
+/// Which loop [`Renderer::render`] took and why not the fast one, counted
+/// per thread (tests only: the golden test checks that every path ran).
+#[cfg(test)]
+pub(crate) mod paths {
+    use core::cell::Cell;
+    // No "horizon far": the horizon is a fixed distance from the ring
+    // boundary at the present, whatever the entry.
+    pub const N: usize = 9;
+    pub const NAMES: [&str; N] = [
+        "fast loop",
+        "general loop",
+        "motor's last step far",
+        "n over the fast limit",
+        "last time over i32",
+        "window end far",
+        "frontier far",
+        "earliest slot far",
+        "STEP words not mirrored",
+    ];
+    std::thread_local!(static COUNTS: Cell<[u32; N]> = const { Cell::new([0; N]) });
+    pub fn note(hit: [bool; N]) {
+        COUNTS.with(|c| {
+            let mut a = c.get();
+            for (x, h) in a.iter_mut().zip(hit) {
+                *x += u32::from(h);
+            }
+            c.set(a);
+        });
+    }
+    /// The counts since the last call.
+    pub fn take() -> [u32; N] {
+        COUNTS.with(|c| c.replace([0; N]))
+    }
+}
+
+/// [`place_fast`]'s most steps (three 10-bit counts share a word).
+const FAST_STEPS: u32 = (1 << 10) - 1;
+
+/// [`place_steps`] for the usual entry, in slot numbers counted from the
+/// ring boundary at or before the present (`base & !RMASK`): signed, the
+/// ring index the slot itself, so the loop needs no `base`. Its arguments
+/// are in those numbers (`floor`, `horizon`, `end`; `acc` the steps' Q.16
+/// times plus the present's offset from that boundary). [`Renderer::render`]
+/// takes it when every
+/// slot the loop compares is within [`FAST_SPAN`] of the present (the
+/// earliest slot and the horizon at or after it, the window's end, the
+/// motor's last step, the ring's frontier), every time it reads
+/// (`q0 + i * step_q`, `i < n`) fits an `i32`, `n <= FAST_STEPS`, and the
+/// STEP reset word is the set word with its halves swapped (every real
+/// map: a STEP pin and its mirror). Then no difference of two slots
+/// reaches 2^31, so on the wrapping slot line `after` is `>` and `later`
+/// is the larger: `floor` is `later(earliest, last + MIN_PERIOD)` (or the
+/// earliest slot alone), a step at `max(ideal, floor)`, the next floor 2
+/// slots on. Every step placed is later than the one before and not
+/// before the present (`floor >= earliest > base`), so the ring's
+/// frontier, the motor's last step and the furthest write ahead
+/// ([`RingStats::ahead_max`]) are the last step's: [`Renderer::render`]
+/// takes them from it, as the general loop's per-step updates give them.
+/// Left (bits 0..10), moved (10..20) and late (20..30) in one word, the
+/// reset half by rotation: per step the four ring accesses (two
+/// read-modify-writes) and two reloads of stack arguments, nothing else
+/// in memory.
+/// Returns that word and the slot of the last step placed.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn place_fast(
+    ring: &Ring,
+    floor: i32,
+    horizon: i32,
+    end: i32,
+    step_q: u32,
+    acc: i32,
+    on: u32,
+    n: u32,
+) -> (u32, i32) {
+    let mut c = n;
+    let mut acc = acc;
+    let mut floor = floor;
+    while c & FAST_STEPS != 0 {
+        let ideal = acc >> 16;
+        // The value after the last step may wrap; it is never read.
+        acc = acc.wrapping_add(step_q as i32);
+        let s = if ideal > floor { ideal } else { floor };
+        let s1 = s.wrapping_add(1);
+        if s1 >= horizon {
+            break;
+        }
+        if let Some(w) = ring.get((s as u32 & RMASK) as usize) {
+            w.store(w.load(Ordering::Relaxed) | on, Ordering::Relaxed);
+        }
+        if let Some(w) = ring.get((s1 as u32 & RMASK) as usize) {
+            w.store(
+                w.load(Ordering::Relaxed) | on.rotate_left(16),
+                Ordering::Relaxed,
+            );
+        }
+        c = c
+            .wrapping_sub(1)
+            .wrapping_add(u32::from(s != ideal) << 10)
+            .wrapping_add(u32::from(s > end) << 20);
+        floor = s.wrapping_add(MIN_PERIOD as i32);
+    }
+    (c, floor.wrapping_sub(MIN_PERIOD as i32))
+}
+
+/// The per-step loop of [`Renderer::render`] (module doc table): step `i`
+/// at its ideal slot, clamped to the earliest slot and the least period,
+/// set word in `s` and reset word in `s + 1`, until the horizon. Kept out
+/// of line with every value in a local: inlined into the motion tick's
+/// large function its loop invariants and statistics lived on the stack
+/// and in `self`, one uncached load or store each per step on the H7
+/// (K-660); here the four ring accesses are meant to be the loop's
+/// only memory accesses (its disassembly was not counted). The statistics, the motor's last step and the frontier are
+/// folded in registers in the same order as one step at a time, so the
+/// result is the same on every input.
+#[inline(never)]
+fn place_steps(ring: &Ring, k: &mut Steps, q0: i32) -> Placed {
+    let Steps {
+        base,
+        earliest,
+        horizon,
+        end,
+        step_q,
+        n,
+        on,
+        off,
+        mut last,
+        mut has_last,
+        mut frontier,
+        mut ahead_max,
+    } = *k;
+    // Steps left, and the moved (low half) and late (high half) counts
+    // in one word: each is at most `n <= 2^15`.
+    let mut acc = i64::from(q0);
+    let mut left = n;
+    let mut counts = 0u32;
+    while left != 0 {
+        let ideal = base.wrapping_add((acc >> 16) as i32 as u32);
+        // Never saturates (|q0| < 2^31, at most 2^15 steps of under 2^32):
+        // kept as the arithmetic the digest pins.
+        acc = acc.saturating_add(i64::from(step_q));
+        let mut s = later(ideal, earliest);
+        if has_last {
+            s = later(s, last.wrapping_add(MIN_PERIOD));
+        }
+        // Set in `s`, reset in `s + 1`: both before the horizon.
+        let s1 = s.wrapping_add(1);
+        if !after(horizon, s1) {
+            break;
+        }
+        if let Some(w) = ring.get((s & RMASK) as usize) {
+            w.store(w.load(Ordering::Relaxed) | on, Ordering::Relaxed);
+        }
+        if let Some(w) = ring.get((s1 & RMASK) as usize) {
+            w.store(w.load(Ordering::Relaxed) | off, Ordering::Relaxed);
+        }
+        let next = s1.wrapping_add(1);
+        if after(next, frontier) {
+            frontier = next;
+        }
+        counts = counts
+            .wrapping_add(u32::from(s != ideal))
+            .wrapping_add(u32::from(after(s, end)) << 16);
+        let ahead = s1.wrapping_sub(base);
+        if ahead > ahead_max {
+            ahead_max = ahead;
+        }
+        last = s;
+        has_last = true;
+        left = left.wrapping_sub(1);
+    }
+    k.last = last;
+    k.has_last = has_last;
+    k.frontier = frontier;
+    k.ahead_max = ahead_max;
+    Placed {
+        placed: n.wrapping_sub(left),
+        moved: counts & 0xFFFF,
+        late: counts >> 16,
+    }
+}
+
+/// The motion tick's side of the DMA playback: `M` motors into `P` rings,
+/// `ST` device ticks per slot (a constant: the slot arithmetic divides by
+/// it, and a division by a constant is a multiply with no panic path).
 #[derive(Clone, Copy, Debug)]
-pub struct Renderer<const M: usize, const P: usize> {
+pub struct Renderer<const M: usize, const P: usize, const ST: u32> {
     pins: [MotorPins; M],
-    /// Device ticks per slot.
-    slot_ticks: u32,
     /// Slots per motion tick.
     tick_slots: u32,
     /// The DMA's slot at the last [`Renderer::advance`], and its start
@@ -287,19 +513,19 @@ pub struct Renderer<const M: usize, const P: usize> {
     pub stats: RingStats,
 }
 
-impl<const M: usize, const P: usize> Renderer<M, P> {
-    /// For `pins`, `slot_ticks` device ticks per slot (H7: 8 at 8 MHz)
-    /// and a motion tick of `tick_slots` slots (H7: 50). `None`: a ring
-    /// index `>= P`, more than [`MAX_MOTORS`] / [`MAX_RINGS`], a zero slot,
-    /// or a motion tick so long that the gate and the placing lead do not
-    /// fit the ring (`tick_slots * (GATE_TICKS + 3) + 2 * AHEAD > RING`),
-    /// or `slot_ticks` above `i32::MAX` (the slot arithmetic is signed).
-    pub fn new(pins: [MotorPins; M], slot_ticks: u32, tick_slots: u32) -> Option<Self> {
+impl<const M: usize, const P: usize, const ST: u32> Renderer<M, P, ST> {
+    /// For `pins`, `ST` device ticks per slot (H7: 8 at 8 MHz) and a
+    /// motion tick of `tick_slots` slots (H7: 50). `None`: a ring index
+    /// `>= P`, more than [`MAX_MOTORS`] / [`MAX_RINGS`], a zero slot, or a
+    /// motion tick so long that the gate and the placing lead do not fit
+    /// the ring (`tick_slots * (GATE_TICKS + 3) + 2 * AHEAD > RING`), or
+    /// `ST` above `i32::MAX` (the slot arithmetic is signed).
+    pub fn new(pins: [MotorPins; M], tick_slots: u32) -> Option<Self> {
         if M > MAX_MOTORS
             || P > MAX_RINGS
             || P == 0
-            || slot_ticks == 0
-            || slot_ticks > i32::MAX as u32
+            || ST == 0
+            || ST > i32::MAX as u32
             || tick_slots == 0
         {
             return None;
@@ -318,7 +544,6 @@ impl<const M: usize, const P: usize> Renderer<M, P> {
         }
         Some(Self {
             pins,
-            slot_ticks,
             tick_slots,
             base_slot: 0,
             base_tick: 0,
@@ -336,7 +561,7 @@ impl<const M: usize, const P: usize> Renderer<M, P> {
 
     /// Device ticks per slot.
     pub fn slot_ticks(&self) -> u32 {
-        self.slot_ticks
+        ST
     }
 
     /// The gate time in slots.
@@ -368,9 +593,9 @@ impl<const M: usize, const P: usize> Renderer<M, P> {
     pub fn advance(&mut self, now: u32) -> u32 {
         let d = now.wrapping_sub(self.base_tick) as i32;
         if d > 0 {
-            let q = (d as u32).checked_div(self.slot_ticks).unwrap_or(0);
+            let q = (d as u32).checked_div(ST).unwrap_or(0);
             self.base_slot = self.base_slot.wrapping_add(q);
-            self.base_tick = self.base_tick.wrapping_add(q.wrapping_mul(self.slot_ticks));
+            self.base_tick = self.base_tick.wrapping_add(q.wrapping_mul(ST));
         }
         self.base_slot
     }
@@ -384,13 +609,13 @@ impl<const M: usize, const P: usize> Renderer<M, P> {
     pub fn slot_of(&self, t: u32) -> u32 {
         let d = t.wrapping_sub(self.base_tick) as i32;
         self.base_slot
-            .wrapping_add(d.div_euclid(self.slot_ticks as i32) as u32)
+            .wrapping_add(d.checked_div_euclid(ST as i32).unwrap_or(0) as u32)
     }
 
     /// The device tick slot `s` starts at.
     pub fn tick_of(&self, s: u32) -> u32 {
         self.base_tick
-            .wrapping_add(s.wrapping_sub(self.base_slot).wrapping_mul(self.slot_ticks))
+            .wrapping_add(s.wrapping_sub(self.base_slot).wrapping_mul(ST))
     }
 
     /// First slot no write may reach: `now + RING - G - AHEAD`.
@@ -473,25 +698,14 @@ impl<const M: usize, const P: usize> Renderer<M, P> {
         let mut tr = tr;
         self.stats.entries = self.stats.entries.wrapping_add(1);
         let base = self.base_slot;
-        // The DMA's slot at the store: the clamp to the earliest slot is
-        // taken from it, never from the tick's start.
-        let earliest = later(self.slot_of(now), base).wrapping_add(AHEAD);
-        let horizon = self.horizon();
-        let st = self.slot_ticks as i32;
-        // The first step's time in Q.16 slots from the present (the entry
-        // is at most a few motion ticks away: clamp the offset so the
-        // shift cannot overflow; a far entry then lands on a clamp).
-        let off = (e.first.wrapping_sub(self.base_tick) as i32).clamp(-(1 << 14), 1 << 14);
-        let q0 = ((off << 16) | i32::from(e.frac)).div_euclid(st);
-        let step_q = if n > 1 {
-            e.interval.checked_div(self.slot_ticks).unwrap_or(0)
-        } else {
-            0
-        };
-        let end = self.slot_of(e.end);
+        let Times {
+            earliest,
+            horizon,
+            end,
+            step_q,
+            q0,
+        } = self.times(e, now, n);
         let dir: i8 = if e.steps > 0 { 1 } else { -1 };
-        let mut acc = i64::from(q0);
-        let mut placed = 0u32;
         // DIR and STEP on different rings: the hold and setup [`SKEW`]
         // slots longer (a stream behind by up to that much keeps the order).
         let skew = if pins.dir_ring != pins.step_ring {
@@ -522,40 +736,172 @@ impl<const M: usize, const P: usize> Renderer<M, P> {
                 .wrapping_add(skew);
             tr.has_last = true;
         }
-        for _ in 0..n {
-            let ideal = base.wrapping_add((acc >> 16) as i32 as u32);
-            acc = acc.saturating_add(i64::from(step_q));
-            let mut s = later(ideal, earliest);
-            if tr.has_last {
-                s = later(s, tr.last.wrapping_add(MIN_PERIOD));
+        let sr = usize::from(pins.step_ring);
+        // `new` refuses a STEP ring `>= P`: both are always there.
+        let (Some(ring), Some(&frontier)) = (rings.get(sr), self.frontier.get(sr)) else {
+            self.stats.lost = self.stats.lost.wrapping_add(n);
+            return 0;
+        };
+        // The last time the loop reads, `q0 + (n - 1) * step_q` (< 2^47).
+        let top = i64::from(q0)
+            .wrapping_add(i64::from(n.wrapping_sub(1)).wrapping_mul(i64::from(step_q)));
+        let rel = |x: u32| x.wrapping_sub(base) as i32;
+        let near = |v: i32| (-FAST_SPAN..=FAST_SPAN).contains(&v);
+        let (e_r, h_r, end_r, f_r) = (rel(earliest), rel(horizon), rel(end), rel(frontier));
+        let floor = if tr.has_last {
+            let l = rel(tr.last);
+            near(l).then(|| e_r.max(l.wrapping_add(MIN_PERIOD as i32)))
+        } else {
+            Some(e_r)
+        };
+        // The present's offset from the ring boundary before it: the fast
+        // loop's slots are counted from that boundary.
+        let b0 = (base & RMASK) as i32;
+        let fast = n <= FAST_STEPS
+            && top.wrapping_add(i64::from(b0) << 16) <= i64::from(i32::MAX)
+            && (0..=FAST_SPAN).contains(&e_r)
+            && (0..=FAST_SPAN).contains(&h_r)
+            && near(end_r)
+            && near(f_r)
+            && pins.step_off == pins.step_on.rotate_left(16);
+        #[cfg(test)]
+        paths::note([
+            fast && floor.is_some(),
+            !fast || floor.is_none(),
+            floor.is_none(),
+            n > FAST_STEPS,
+            top.wrapping_add(i64::from(b0) << 16) > i64::from(i32::MAX),
+            !near(end_r),
+            !near(f_r),
+            !(0..=FAST_SPAN).contains(&e_r),
+            pins.step_off != pins.step_on.rotate_left(16),
+        ]);
+        let Some(floor) = floor.filter(|_| fast) else {
+            if let Some(t) = self.tracks.get_mut(motor) {
+                *t = tr;
             }
-            // Set in `s`, reset in `s + 1`: both before the horizon.
-            if !after(horizon, s.wrapping_add(1)) {
-                break;
+            return self.render_general(rings, motor, e, now, n);
+        };
+        // Every value below within 2^21 of zero: the sums are exact.
+        let (c, last) = place_fast(
+            ring,
+            floor.wrapping_add(b0),
+            h_r.wrapping_add(b0),
+            end_r.wrapping_add(b0),
+            step_q,
+            q0.wrapping_add(b0 << 16),
+            pins.step_on,
+            n,
+        );
+        let last = last.wrapping_sub(b0);
+        let placed = n.wrapping_sub(c & FAST_STEPS);
+        if placed != 0 {
+            tr.last = base.wrapping_add(last as u32);
+            tr.has_last = true;
+            let next = last.wrapping_add(MIN_PERIOD as i32);
+            if next > f_r
+                && let Some(f) = self.frontier.get_mut(sr)
+            {
+                *f = base.wrapping_add(next as u32);
             }
-            or_word(rings, pins.step_ring, s, pins.step_on);
-            or_word(rings, pins.step_ring, s.wrapping_add(1), pins.step_off);
-            self.mark(pins.step_ring, s.wrapping_add(1));
-            if s != ideal {
-                self.stats.moved = self.stats.moved.wrapping_add(1);
-            }
-            if after(s, end) {
-                self.stats.late = self.stats.late.wrapping_add(1);
-            }
-            let ahead = s.wrapping_add(1).wrapping_sub(base);
+            // At least 1: every step is at or after the earliest slot,
+            // itself after the present.
+            let ahead = last.wrapping_add(1) as u32;
             if ahead > self.stats.ahead_max {
                 self.stats.ahead_max = ahead;
             }
-            tr.last = s;
-            tr.has_last = true;
-            placed = placed.wrapping_add(1);
+        }
+        let (moved, late) = ((c >> 10) & FAST_STEPS, (c >> 20) & FAST_STEPS);
+        if let Some(t) = self.tracks.get_mut(motor) {
+            *t = tr;
+        }
+        self.count(n, placed, moved, late)
+    }
+
+    /// The statistics of one entry of `n` steps; returns `placed`.
+    #[inline(always)]
+    fn count(&mut self, n: u32, placed: u32, moved: u32, late: u32) -> u32 {
+        self.stats.moved = self.stats.moved.wrapping_add(moved);
+        self.stats.late = self.stats.late.wrapping_add(late);
+        self.stats.steps = self.stats.steps.wrapping_add(placed);
+        self.stats.lost = self.stats.lost.wrapping_add(n.wrapping_sub(placed));
+        placed
+    }
+
+    /// An entry's slots ([`Renderer::render`]).
+    #[inline(always)]
+    fn times(&self, e: &Entry, now: u32, n: u32) -> Times {
+        // The first step's time in Q.16 slots from the present (the entry
+        // is at most a few motion ticks away: clamp the offset so the
+        // shift cannot overflow; a far entry then lands on a clamp).
+        let off = (e.first.wrapping_sub(self.base_tick) as i32).clamp(-(1 << 14), 1 << 14);
+        Times {
+            // The DMA's slot at the store: the clamp to the earliest slot
+            // is taken from it, never from the tick's start.
+            earliest: later(self.slot_of(now), self.base_slot).wrapping_add(AHEAD),
+            horizon: self.horizon(),
+            end: self.slot_of(e.end),
+            step_q: if n > 1 {
+                e.interval.checked_div(ST).unwrap_or(0)
+            } else {
+                0
+            },
+            q0: ((off << 16) | i32::from(e.frac))
+                .checked_div_euclid(ST as i32)
+                .unwrap_or(0),
+        }
+    }
+
+    /// [`Renderer::render`]'s steps through [`place_steps`], the DIR
+    /// already written (an entry [`place_fast`] does not take: none on a
+    /// real map within the per-tick limit). Out of line and cold: its
+    /// setup is not in the motion tick's code.
+    #[cold]
+    #[inline(never)]
+    fn render_general(
+        &mut self,
+        rings: &[Ring; P],
+        motor: usize,
+        e: &Entry,
+        now: u32,
+        n: u32,
+    ) -> u32 {
+        let t = self.times(e, now, n);
+        let (Some(pins), Some(mut tr)) = (
+            self.pins.get(motor).copied(),
+            self.tracks.get(motor).copied(),
+        ) else {
+            return self.count(n, 0, 0, 0);
+        };
+        let sr = usize::from(pins.step_ring);
+        let (Some(ring), Some(&frontier)) = (rings.get(sr), self.frontier.get(sr)) else {
+            return self.count(n, 0, 0, 0);
+        };
+        let mut k = Steps {
+            base: self.base_slot,
+            earliest: t.earliest,
+            horizon: t.horizon,
+            end: t.end,
+            step_q: t.step_q,
+            n,
+            on: pins.step_on,
+            off: pins.step_off,
+            last: tr.last,
+            has_last: tr.has_last,
+            frontier,
+            ahead_max: self.stats.ahead_max,
+        };
+        let p = place_steps(ring, &mut k, t.q0);
+        tr.last = k.last;
+        tr.has_last = k.has_last;
+        if let Some(f) = self.frontier.get_mut(sr) {
+            *f = k.frontier;
         }
         if let Some(t) = self.tracks.get_mut(motor) {
             *t = tr;
         }
-        self.stats.steps = self.stats.steps.wrapping_add(placed);
-        self.stats.lost = self.stats.lost.wrapping_add(n.wrapping_sub(placed));
-        placed
+        self.stats.ahead_max = k.ahead_max;
+        self.count(n, p.placed, p.moved, p.late)
     }
 
     #[inline(always)]
