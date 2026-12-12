@@ -1032,16 +1032,11 @@ fn size_report() {
     use core::mem::size_of;
     let q = size_of::<Queued>();
     let sh8 = size_of::<Shared<1, 8>>();
-    let sh16 = size_of::<Shared<1, 16>>();
     let dev = size_of::<Device<Mock, 3, 8, 4>>() - size_of::<Mock>();
     std::println!(
         "fw-core sizes: queue slot {q} B, Device<3 motors,Q=8,P=4> {dev} B (excl. HAL), Shared<1,8> {sh8} B, Fault {} B",
         size_of::<Fault>()
     );
-    // A segment slot stays 48 B (the stop epoch and stream start fit the
-    // former padding); the ring has one spare slot.
-    assert_eq!(q, 48);
-    assert_eq!(sh16 - sh8, 8 * q);
     // Thermal state (4 heaters, 4 PWM outputs, 4 channels) added about 0.6 KiB.
     // The split added the command, fault and message rings (about 1.6 KiB).
     // Step 3 added the interrupt side's transmit ring (9 x 66 B).

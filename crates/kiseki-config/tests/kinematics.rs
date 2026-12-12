@@ -459,7 +459,8 @@ fn corexy_three_z_from_config() {
     let k = Kinematics::from_config(&cfg).unwrap();
     both("trident", &k, KinematicsKind::CoreXy);
     assert_eq!(k.axis_motors(Axis::X), k.axis_motors(Axis::Y));
-    assert_eq!(k.axis_motors(Axis::Z).len(), 3);
+    let z = cfg.steppers.iter().filter(|s| s.role == Role::Z).count();
+    assert_eq!(k.axis_motors(Axis::Z).len(), z);
 }
 
 #[test]
@@ -467,7 +468,8 @@ fn corexy_four_z_from_config() {
     let cfg = config("configs/sim/corexy-4z-ebb36.kdl");
     let k = Kinematics::from_config(&cfg).unwrap();
     both("corexy4z", &k, KinematicsKind::CoreXy);
-    assert_eq!(k.axis_motors(Axis::Z).len(), 4);
+    let z = cfg.steppers.iter().filter(|s| s.role == Role::Z).count();
+    assert_eq!(k.axis_motors(Axis::Z).len(), z);
 }
 
 #[test]

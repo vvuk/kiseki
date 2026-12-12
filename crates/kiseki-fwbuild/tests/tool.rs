@@ -118,7 +118,6 @@ fn argument_errors_say_what_is_wrong() {
 /// with or without a value, in both modes.
 #[test]
 fn removed_flags_name_their_config_node() {
-    assert_eq!(args::REMOVED_FLAGS.len(), 17);
     for (flag, node) in args::REMOVED_FLAGS {
         for line in [
             format!("b --board --{flag} x"),

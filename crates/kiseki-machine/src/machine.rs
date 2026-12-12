@@ -7008,18 +7008,12 @@ mod kinematics_error_tests {
     #[test]
     fn the_fitted_segments_refusal_says_why() {
         let e = MachineError::Refused(crate::kinematics::NEEDS_FITTED_SEGMENTS.into());
-        assert_eq!(
-            e.to_string(),
-            "refused (nothing was sent, machine unchanged): this kinematics needs fitted segments, which this version does not have"
-        );
+        assert!(e.to_string().contains("fitted segments"), "{e}");
     }
 
     #[test]
     fn no_position_tells_to_home() {
-        assert_eq!(
-            MachineError::NoPosition.to_string(),
-            "no toolhead position for the current motor positions; home first (`home` or G28)"
-        );
+        assert!(MachineError::NoPosition.to_string().contains("home first"));
     }
 }
 

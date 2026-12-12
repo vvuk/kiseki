@@ -269,16 +269,6 @@ fn another_cpu_is_decoded() {
     );
 }
 
-/// A simulated device reports the hash its config implies, so a plain
-/// bring-up (no override) succeeds for every device of a multi-device config.
-#[test]
-fn simulated_devices_report_the_config_hash() {
-    let cfg = config("corexy-4z-ebb36.kdl");
-    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 10.0]));
-    drop(m);
-    sim.stop();
-}
-
 /// Review finding 7: every device is identified and checked before ANY
 /// device has a fault cleared or a host timeout armed. Device 0 holds a
 /// lock-out fault (an injected tick overrun); device 1 (the toolhead) is

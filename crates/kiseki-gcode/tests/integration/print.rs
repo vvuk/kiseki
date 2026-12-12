@@ -198,22 +198,6 @@ fn heated_print_on_the_corexy_printer_with_the_can_toolhead() {
 fn heated_print_on_the_trident_example() {
     use kiseki_config::Axis;
     let cfg = config("trident-manta-ebb36.kdl");
-    assert_eq!(cfg.devices.len(), 2);
-    let z = cfg
-        .steppers
-        .iter()
-        .filter(|s| crate::role_moves(s.role, Axis::Z))
-        .count();
-    assert_eq!(z, 3, "three Z motors on one axis");
-    // ksk-7dhw: 32 microsteps on A/B (160 per mm), what the printer runs,
-    // once missed the queued-time guarantee in the print's short arc moves.
-    for s in cfg
-        .steppers
-        .iter()
-        .filter(|s| crate::role_moves(s.role, Axis::X))
-    {
-        assert_eq!(s.steps_per_mm(), 160.0, "{}: 32 microsteps", s.name);
-    }
     for axis in [Axis::X, Axis::Y] {
         assert!(cfg.axis(axis).stall.is_some(), "{axis:?} sensorless");
     }

@@ -2257,7 +2257,6 @@ mod tests {
         o.from = lim - 1;
         let r = main(&mut c, &caps, &o).unwrap();
         let all = series(usable(&caps).len());
-        assert_eq!(all.len(), 5, "{all:?}");
         let passes = r.iter().filter(|l| l.contains(": PASS")).count();
         assert_eq!(passes, 2 * all.len(), "{r:?}");
         // Steady runs are named so and do not reverse.
@@ -2320,8 +2319,13 @@ mod tests {
             names(select_series(&series(4), &o.series).unwrap()),
             ["steady2", "rev4"]
         );
-        assert_eq!(names(select_series(&series(4), &[]).unwrap()).len(), 5);
-        assert_eq!(names(series(3)), ["steady1", "steady2", "steady3", "rev3"]);
+        // No selector: all of them.
+        assert_eq!(select_series(&series(4), &[]).unwrap(), series(4));
+        // The steady counts are capped at the usable motors, no repeats.
+        assert_eq!(
+            names(select_series(&series(3), &[]).unwrap()),
+            ["steady1", "steady2", "steady3", "rev3"]
+        );
         let e = select_series(&series(3), &o.series).unwrap_err();
         assert!(
             e.contains("--series rev4: not a series of this device"),

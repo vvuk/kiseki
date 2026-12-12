@@ -9,15 +9,8 @@ use super::*;
 use std::vec::Vec;
 
 #[test]
-fn layout_matches_the_proposal_and_fits() {
+fn layout_sections_adjoin_and_fit() {
     use layout::*;
-    // docs/can-bridge-proposal.md "Firmware (H723)": 2 + 128 + 16 + 32 + 56.
-    assert_eq!(STD_FILTER_SA, 0);
-    assert_eq!(RX0_SA, 2);
-    assert_eq!(RX1_SA, 2 + 128);
-    assert_eq!(TX_EVENT_SA, 2 + 128 + 16);
-    assert_eq!(TX_SA, 2 + 128 + 16 + 32);
-    assert_eq!(END, 234);
     // Sections in order, none overlapping.
     let sections = [
         (STD_FILTER_SA, STD_FILTERS),

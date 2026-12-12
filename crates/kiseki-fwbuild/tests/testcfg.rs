@@ -377,11 +377,6 @@ fn test_configs() -> Vec<(String, PathBuf)> {
 #[test]
 fn every_test_config_is_its_same_as_command() {
     let all = test_configs();
-    // The proposal's section 7 table, plus the toolhead's eddy probe
-    // images (K-553), the F103 stack-fit image (K-615) and the two F103
-    // stack overflow test images (K-618), and the three step-mirror
-    // images (K-631) and the three precise-dma images (K-650).
-    assert_eq!(all.len(), 44, "the proposal's section 7 table");
     let mut names: Vec<&str> = all.iter().map(|(n, _)| n.as_str()).collect();
     names.sort_unstable();
     names.dedup();

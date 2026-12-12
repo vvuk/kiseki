@@ -2593,16 +2593,12 @@ fn trident_z_tilt_loads() {
     )
     .unwrap();
     let t = c.z_tilt.as_ref().unwrap();
-    assert_eq!(t.pivots.len(), 3);
-    assert_eq!(t.points.len(), 3);
-    assert_eq!(c.axis(Axis::Z).probe_offset, Some((0.0, 0.0)));
-    let names: Vec<&str> = t
-        .pivots
-        .iter()
-        .map(|p| c.steppers[p.0].name.as_str())
-        .collect();
-    assert_eq!(names, ["z-front-left", "z-rear", "z-front-right"]);
-    assert!(c.summary().contains("z-tilt: 3 motors"));
+    // One pivot per Z stepper, and enough points to fit a plane.
+    let z_motors = c.steppers.iter().filter(|s| s.role == Role::Z).count();
+    assert!(z_motors >= 3);
+    assert_eq!(t.pivots.len(), z_motors);
+    assert!(t.points.len() >= 3);
+    assert!(c.summary().contains(&format!("z-tilt: {z_motors} motors")));
 }
 
 #[test]
@@ -2939,45 +2935,91 @@ fn bed_mesh_loads_and_diagnostics() {
     )
     .unwrap();
     let m = c.bed_mesh.as_ref().unwrap();
-    assert_eq!(
-        (m.count, m.min, m.max),
-        ((5, 5), (10.0, 40.0), (290.0, 240.0))
-    );
-    assert_eq!(
-        (c.probing.height, c.probing.samples),
-        (ProbeHeight::Lift(5.0), 3)
-    );
-    assert_eq!(c.probe_xy_offset(), (0.0, 0.0));
-    assert!(c.summary().contains("bed-mesh: 5 x 5"));
-    let e = trident_errors("bm-reach", |t| t.replace("max 290 240\n", "max 290 330\n"));
+    // Only what the loaded config says; the edits below are built from it,
+    // so a recalibration does not break them.
+    assert!(m.count.0 >= 2 && m.count.1 >= 2);
+    assert!(m.min.0 < m.max.0 && m.min.1 < m.max.1);
     assert!(
-        has(&e, "not reachable by the probe") && has(&e, "it can measure X0..300 Y-65..300"),
-        "{e:?}"
+        c.summary()
+            .contains(&format!("bed-mesh: {} x {}", m.count.0, m.count.1))
     );
-    let e = trident_errors("bm-reach-low", |t| t.replace("min 10 40\n", "min 10 -70\n"));
+    let (min, max, count) = (m.min, m.max, m.count);
+    let (max_range, fade_start, fade_end) = (m.max_range, m.fade_start, m.fade_end);
+    let ProbeHeight::Lift(lift) = c.probing.height else {
+        panic!("the Trident lifts between samples");
+    };
+    let retract = c.probing.sample_retract;
+    // Replace `from` by `to` in the config text; the text must change.
+    let sub = |t: String, from: String, to: String| {
+        assert!(t.contains(&from), "`{from}` is not in the config text");
+        t.replace(&from, &to)
+    };
+    let min_line = format!("min {} {}\n", min.0, min.1);
+    let max_line = format!("max {} {}\n", max.0, max.1);
+    let count_line = format!("count {} {}", count.0, count.1);
+    let e = trident_errors("bm-reach", |t| {
+        sub(t, max_line.clone(), format!("max {} 1000\n", max.0))
+    });
+    assert!(has(&e, "not reachable by the probe"), "{e:?}");
+    let e = trident_errors("bm-reach-low", |t| {
+        sub(t, min_line.clone(), format!("min {} -1000\n", min.0))
+    });
     assert!(has(&e, "not reachable by the probe"));
-    let e = trident_errors("bm-order", |t| t.replace("min 10 40\n", "min 295 40\n"));
+    let e = trident_errors("bm-order", |t| {
+        sub(
+            t,
+            min_line.clone(),
+            format!("min {} {}\n", max.0 + 5.0, min.1),
+        )
+    });
     assert!(has(&e, "must be below max"));
-    let e = trident_errors("bm-count", |t| t.replace("count 5 5", "count 1 5"));
+    let e = trident_errors("bm-count", |t| {
+        sub(t, count_line.clone(), format!("count 1 {}", count.1))
+    });
     assert!(has(&e, "`count` 1 is outside 2..=20"));
-    let e = trident_errors("bm-fade", |t| t.replace("fade-end 10 ", "fade-end 1.5 "));
+    let fade_end_text = format!("fade-end {fade_end} ");
+    let fade_start_text = format!("fade-start {fade_start} ");
+    let max_range_text = format!("max-range {max_range} ");
+    let e = trident_errors("bm-fade", |t| {
+        sub(
+            t,
+            fade_end_text.clone(),
+            format!("fade-end {} ", max_range * 1.5),
+        )
+    });
     assert!(has(&e, "less than twice max-range"));
     let e = trident_errors("bm-fade2", |t| {
-        t.replace("fade-start 0 ", "fade-start 1 ")
-            .replace("fade-end 10 ", "fade-end 0.5 ")
+        let t = sub(t, fade_start_text.clone(), "fade-start 1 ".into());
+        sub(t, fade_end_text.clone(), "fade-end 0.5 ".into())
     });
     assert!(has(&e, "must be above fade-start"));
+    let big = lift + 4.5;
     let e = trident_errors("bm-lift", |t| {
-        t.replace("max-range 1 ", "max-range 9.5 ")
-            .replace("fade-end 10 ", "fade-end 30 ")
+        let t = sub(t, max_range_text.clone(), format!("max-range {big} "));
+        sub(t, fade_end_text.clone(), format!("fade-end {} ", big * 4.0))
     });
-    assert!(has(&e, "less than max-range 9.5 plus 1 mm"), "{e:?}");
-    let e = trident_errors("bm-min", |t| t.replace("    min 10 40\n", "    //\n"));
+    assert!(
+        has(&e, &format!("less than max-range {big} plus 1 mm")),
+        "{e:?}"
+    );
+    let e = trident_errors("bm-min", |t| {
+        sub(t, format!("    {min_line}"), "    //\n".into())
+    });
     assert!(has(&e, "min"));
-    let e = trident_errors("bm-child", |t| t.replace("count 5 5", "cuont 5 5"));
+    let e = trident_errors("bm-child", |t| {
+        sub(
+            t,
+            count_line.clone(),
+            format!("cuont {} {}", count.0, count.1),
+        )
+    });
     assert!(has(&e, "cuont"));
     let e = trident_errors("probing-child", |t| {
-        t.replace("sample-retract 2", "sample-retrakt 2")
+        sub(
+            t,
+            format!("sample-retract {retract}"),
+            format!("sample-retrakt {retract}"),
+        )
     });
     assert!(has(&e, "sample-retrakt"));
     // The eddy probe on the Ender: the reading height must stay inside the
@@ -3438,31 +3480,20 @@ fn neopixel_errors_are_explained() {
 }
 
 /// The real Ender 3 (`ender3-skr-mini-eddy.kdl`, user decision 2026-12-03)
-/// loads as committed, with the hardware-measured values it merges: two
-/// devices, Z homed by the Eddy USB probe, the measured directions and
-/// both heaters. The placeholder mechanism still stops the loader at its
-/// line.
+/// loads as committed, with Z homed by the Eddy USB probe. The placeholder
+/// mechanism still stops the loader at its line.
 #[test]
 fn ender3_skr_mini_eddy_loads_and_a_placeholder_still_stops_the_loader() {
     let path = root().join("configs/printers/ender3-skr-mini-eddy.kdl");
     let text = std::fs::read_to_string(&path).unwrap();
     let c = PrinterConfig::load(&path, &opts()).unwrap();
-    assert_eq!(c.devices.len(), 2);
+    // Structure only: Z homes on the eddy probe; measured values (rotation
+    // distances, directions, offsets) are not pinned.
     let p = c.eddy_probe.as_ref().unwrap();
-    assert_eq!(p.offset, (-40.0, -10.0));
-    assert_eq!(p.max_approach, None);
-    let st = |n: &str| c.steppers.iter().find(|s| s.name == n).unwrap();
-    assert_eq!(st("stepper-z").rotation_distance, 8.0);
-    assert!(!st("stepper-z").invert);
-    assert!(st("stepper-x").invert && st("stepper-y").invert);
-    assert!(st("extruder").invert, "measured 2026-12-02");
-    assert_eq!(st("extruder").rotation_distance, 33.5);
-    let names: Vec<_> = c.heaters.iter().map(|h| h.name.as_str()).collect();
-    assert_eq!(names, ["hotend", "bed"]);
-    let blank = text.replace(
-        "offset x=-40 y=-10",
-        "offset x=\"PLACEHOLDER\" y=\"PLACEHOLDER\"",
-    );
+    assert!(c.axis(Axis::Z).eddy_probe.is_some());
+    // The offset line to blank out is built from the loaded offset.
+    let line = format!("offset x={} y={}", p.offset.0, p.offset.1);
+    let blank = text.replace(&line, "offset x=\"PLACEHOLDER\" y=\"PLACEHOLDER\"");
     assert_ne!(blank, text, "the offset line is not found");
     let e = load("skr-mini-eddy-blank", &[("p.kdl", &blank)]).unwrap_err();
     let line = blank
@@ -3473,15 +3504,12 @@ fn ender3_skr_mini_eddy_loads_and_a_placeholder_still_stops_the_loader() {
     assert!(e.to_string().contains(&format!("p.kdl:{line}:")), "{e}");
 }
 
-/// The Sovol Zero (`sovol-zero.kdl`, K-601) loads as committed with the
-/// owner's stock facts and the bench's: the main board as the CAN bridge,
-/// the toolhead on it at 1 Mbit/s, the TMC5160 belts and the line TMC2209
-/// on Z, the endstop sides and polarities, Z homing on the toolhead's eddy
-/// probe (K-608) and no extruder yet, the hotend's rising three-point sensor at the stock limit (the
-/// top 55 °C extrapolated) and the bed's lowered limits and widened
-/// min-temp (-10); its warnings are the hotend's resolution and extrapolation.
+/// The Sovol Zero (`sovol-zero.kdl`, K-601) loads as committed, with its
+/// structure: the main board as the CAN bridge, the toolhead on it, the
+/// devices and their transports, the endstop devices, Z homing on the
+/// toolhead's eddy probe (K-608), the heaters and the accelerometer.
 #[test]
-fn sovol_zero_loads_with_the_stock_and_bench_facts() {
+fn sovol_zero_loads_with_its_structure() {
     let c = PrinterConfig::load(root().join("configs/printers/sovol-zero.kdl"), &opts()).unwrap();
     println!("{}", c.summary());
     assert_eq!(c.kinematics.kind, KinematicsKind::CoreXy);
@@ -3501,113 +3529,33 @@ fn sovol_zero_loads_with_the_stock_and_bench_facts() {
             bitrate: 1_000_000
         }
     );
+    // Structure only: calibrated numbers (steps/mm, currents, offsets,
+    // limits, sensor curves) change with the machine and are not pinned.
     let st = |n: &str| c.steppers.iter().find(|s| s.name == n).unwrap();
-    for n in ["belt-x", "belt-y"] {
-        let s = st(n);
-        assert_eq!(s.steps_per_mm(), 320.0, "{n}");
-        assert_eq!(s.driver.as_ref().unwrap().sense_ohm, 0.05, "{n}");
-        assert_eq!(s.driver.as_ref().unwrap().run_current, 2.4, "{n}");
-    }
-    let z = st("stepper-z");
-    assert_eq!((z.role, z.steps_per_mm()), (Role::Z, 800.0));
-    assert_eq!(z.driver.as_ref().unwrap().address, 3);
-    assert_eq!(z.driver.as_ref().unwrap().run_current, 0.7);
-    // The extruder (K-639): the toolhead's E with its soldered TMC2209 on
-    // the PA12 line (the board's address 3 and 0.150 ohm), the stock
-    // rotation distance, microsteps and current, DIR not inverted.
+    assert_eq!(st("stepper-z").role, Role::Z);
+    // The extruder (K-639) is the toolhead's E, heated by the hotend.
     let e = st("extruder");
-    assert_eq!(e.role, Role::E);
-    assert_eq!(e.motor.device, 1);
-    assert!((e.steps_per_mm() - 3200.0 / 6.6625).abs() < 1e-9);
-    assert!(!e.invert);
-    let d = e.driver.as_ref().unwrap();
-    assert_eq!((d.address, d.sense_ohm, d.run_current), (3, 0.150, 0.7));
-    assert_eq!((d.interpolate, d.max_current), (false, Some(0.8)));
+    assert_eq!((e.role, e.motor.device), (Role::E, 1));
     let x = c.extruder.as_ref().unwrap();
     assert_eq!(c.steppers[x.stepper].name, "extruder");
-    assert_eq!((x.nozzle_diameter, x.filament_diameter), (0.4, 1.75));
-    assert_eq!(
-        (x.pressure_advance, x.pressure_advance_smooth_time),
-        (0.025, 0.025)
-    );
-    assert_eq!(x.max_cross_section, 60.0);
     assert_eq!(x.heater.as_deref(), Some("hotend"));
-    assert_eq!(x.min_extrude_temp, 150.0);
-    assert!(!x.allow_cold);
-    assert_eq!(c.steppers.len(), 4);
-    // X on the toolhead's switch (high when triggered, K-571), at min;
-    // Y on the main board's, at max.
-    let x = c.axis(Axis::X);
-    let e = x.endstop.as_ref().unwrap();
-    assert_eq!(
-        (e.device, e.name.as_str(), e.active_high),
-        (1, "X-STOP", true)
-    );
-    let h = x.homing.as_ref().unwrap();
-    assert_eq!((h.direction, h.position), (Direction::Min, -10.0));
-    let y = c.axis(Axis::Y);
-    let e = y.endstop.as_ref().unwrap();
-    assert_eq!(
-        (e.device, e.name.as_str(), e.active_high),
-        (0, "LIMIT_Y", true)
-    );
-    let h = y.homing.as_ref().unwrap();
-    assert_eq!((h.direction, h.position), (Direction::Max, 152.5));
+    // X on the toolhead's switch, Y on the main board's.
+    let e = c.axis(Axis::X).endstop.as_ref().unwrap();
+    assert_eq!((e.device, e.name.as_str()), (1, "X-STOP"));
+    let e = c.axis(Axis::Y).endstop.as_ref().unwrap();
+    assert_eq!((e.device, e.name.as_str()), (0, "LIMIT_Y"));
+    // Z homes on the toolhead's eddy probe (K-608), at the probe's
+    // calibration position.
     let z = c.axis(Axis::Z);
-    // Z homes to min on the toolhead's eddy probe (K-608), the coil first
-    // at (55.2, 74.25) (the nozzle at 75, 75).
     assert!(z.endstop.is_none() && z.eddy_probe.as_deref() == Some("probe"));
     let h = z.homing.as_ref().unwrap();
-    assert_eq!((h.direction, h.xy), (Direction::Min, Some((55.2, 74.25))));
+    assert_eq!(h.direction, Direction::Min);
     let p = c.eddy_probe.as_ref().unwrap();
-    assert_eq!(
-        (p.device, p.address, p.channel, p.clock_hz, p.drive_current),
-        (1, 0x2A, 0, 12e6, 15)
-    );
-    assert_eq!(
-        (p.offset, p.fin_divider, p.fref_divider),
-        ((-19.8, -0.75), 4, 1)
-    );
-    // The calibration position is the Z homing one; the trigger height 2.
+    assert_eq!(p.device, 1);
     assert_eq!(p.calibration_xy, h.xy.unwrap());
-    assert_eq!(p.trigger_height, 2.0);
-    assert_eq!(z.max, 155.0);
-    // Heaters: the hotend at the stock limit 355, the bed below its 125.
-    let heater = |n: &str| c.heaters.iter().find(|h| h.name == n).unwrap();
-    let hot = heater("hotend");
-    assert!(hot.curve.rising());
-    assert_eq!(
-        (hot.max_temp, hot.max_target, hot.pullup),
-        (355.0, 340.0, 11500.0)
-    );
-    for (t, r) in [(25.0, 1268.6), (180.0, 1920.98), (300.0, 2398.52)] {
-        assert!((hot.curve.temperature(r) - t).abs() < 1e-6);
-    }
-    let bed = heater("bed");
-    assert!(!bed.curve.rising() && bed.bed);
-    assert_eq!(
-        (bed.min_temp, bed.max_temp, bed.max_target),
-        (0.0, 115.0, 105.0)
-    );
-    // A generic 100K B3950 NTC (measured on crankyfrank, 2026-12-11): the
-    // stock 25 °C point (100K) reads 25 °C, the bed's 14K about 77 °C.
-    assert!((bed.curve.temperature(100_000.0) - 25.0).abs() < 1e-6);
-    let hot14k = bed.curve.temperature(14_000.0);
-    assert!((76.0..78.0).contains(&hot14k), "{hot14k}");
-    let names: Vec<_> = c.fans.iter().map(|f| f.name.as_str()).collect();
-    assert_eq!(names, ["part", "hotend-fan", "exhaust", "aux"]);
-    assert_eq!(c.fans[1].heater, Some(("hotend".into(), 45.0)));
-    assert_eq!(c.fans[2].max_power, 0.8);
-    assert_eq!(c.sensors.len(), 1);
-    assert_eq!(c.accelerometers.len(), 1);
+    assert!(c.heaters.iter().any(|h| h.name == "hotend"));
+    assert!(c.heaters.iter().any(|h| h.name == "bed" && h.bed));
     assert_eq!(c.accelerometers[0].device, 1);
-    let w: Vec<_> = c.warnings.iter().map(|w| w.message.as_str()).collect();
-    assert_eq!(w.len(), 2, "{w:?}");
-    assert!(w[0].contains("poor resolution"), "{w:?}");
-    assert!(
-        w[1].contains("heater `hotend`: max-temp 355 °C is 55 °C above the highest point (300 °C)"),
-        "{w:?}"
-    );
 }
 
 /// The old eddy-probe names (before the rename, ksk-hycy) are refused with

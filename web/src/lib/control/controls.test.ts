@@ -22,7 +22,7 @@ describe('control enable rules', () => {
     // No state yet, or the connection is not open.
     expect(row(null)).toEqual([false, false, false, false, false]);
     // Every summary has a rule.
-    expect(SUMMARIES.length).toBe(8);
+    for (const s of SUMMARIES) expect(row(s)).toHaveLength(5);
   });
 
   it('enables all off only while the printer is idle (user decision 2026-12-07)', () => {

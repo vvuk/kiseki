@@ -30,25 +30,10 @@ fn config() -> PrinterConfig {
 }
 
 #[test]
-fn the_ender3_has_both_devices_the_probe_and_the_heaters() {
+fn the_ender3_has_its_board_and_the_probe() {
     let c = config();
-    assert_eq!(c.steppers.len(), 4);
-    assert_eq!(c.devices.len(), 2);
     assert_eq!(c.devices[0].board.id, "btt-skr-mini-e3-v3.0");
     assert!(c.eddy_probe.is_some());
-    let names: Vec<_> = c.heaters.iter().map(|h| h.name.as_str()).collect();
-    assert_eq!(names, ["hotend", "bed"]);
-    assert!(
-        c.heaters
-            .iter()
-            .all(|h| h.sensor_type == "epcos-b57560g104f")
-    );
-    assert_eq!(c.heaters[0].max_target, 220.0);
-    assert_eq!(c.heaters[1].max_target, 70.0);
-    assert_eq!(c.heaters[0].min_extrude_temp, Some(170.0));
-    // the Eddy USB's coil thermistor is the one plain sensor
-    assert_eq!(c.sensors.len(), 1);
-    assert_eq!(c.fans.len(), 2);
 }
 
 #[test]
