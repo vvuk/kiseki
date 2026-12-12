@@ -17,7 +17,7 @@ use crate::cobs::{self, Decoder, FrameError};
 use crate::{BlockingLink, Link, LinkRx, LinkTx, SplitLink};
 use serialport::{SerialPort, TTYPort};
 use std::collections::VecDeque;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read};
 use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
 
@@ -240,6 +240,7 @@ impl LinkTx for SerialTx {
         let n = cobs::encode(msg, &mut self.buf).map_err(|_| SerialLinkError::TooLong)?;
         let frame = self.buf.get(..n).unwrap_or(&[]);
         let deadline = Instant::now() + self.write_timeout;
+        let fd = self.port.as_raw_fd();
         let mut done = 0;
         while let Some(rest) = frame.get(done..).filter(|r| !r.is_empty()) {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -247,16 +248,25 @@ impl LinkTx for SerialTx {
                 self.tx_timeouts += 1;
                 return Err(SerialLinkError::WriteTimeout { written: done });
             }
-            // Waits in poll for room (at most `left`), then writes what fits.
-            self.port.set_timeout(left)?;
-            match self.port.write(rest) {
-                Ok(k) => done += k,
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted
-                    ) => {}
-                Err(e) => return Err(e.into()),
+            // Write first: serialport's `write` polls POLLOUT before every
+            // write, and with cdc-acm that poll waits for the previous URB
+            // to complete, serialising writes. The fd is non-blocking, so a
+            // write takes what fits; only when it takes nothing is there
+            // a wait for room, bounded by the deadline.
+            match nix::unistd::write(fd, rest) {
+                Ok(k) if k > 0 => done += k,
+                Err(nix::errno::Errno::EINTR) => {}
+                // `Ok(0)` for a non-empty buffer is treated like EAGAIN, so
+                // it waits for room instead of spinning.
+                Ok(_) | Err(nix::errno::Errno::EAGAIN) => {
+                    let ms = left.as_millis().min(i32::MAX as u128) as i32;
+                    let mut pfd = [nix::poll::PollFd::new(fd, nix::poll::PollFlags::POLLOUT)];
+                    match nix::poll::poll(&mut pfd, ms.max(1)) {
+                        Ok(_) | Err(nix::errno::Errno::EINTR) => {}
+                        Err(e) => return Err(std::io::Error::from(e).into()),
+                    }
+                }
+                Err(e) => return Err(std::io::Error::from(e).into()),
             }
         }
         // No flush: tcdrain would wait for the device to take the bytes,
@@ -371,6 +381,7 @@ impl SplitLink for SerialLink {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     fn pair() -> (SerialLink, SerialLink) {
         let (m, s) = serialport::TTYPort::pair().unwrap();
@@ -466,6 +477,12 @@ mod tests {
         assert!(matches!(e, SerialLinkError::WriteTimeout { .. }), "{e:?}");
         assert!(t0.elapsed() < Duration::from_secs(5));
         assert_eq!(a.stats().tx_timeouts, 1);
+        let mut enc = vec![0u8; 2 * SERIAL_MTU];
+        let frame_len = cobs::encode(&big, &mut enc).unwrap();
+        assert!(
+            matches!(e, SerialLinkError::WriteTimeout { written } if written < frame_len),
+            "{e:?} (frame {frame_len} bytes)"
+        );
         // The peer drains; a partial frame is dropped, the next one arrives.
         let (mut tx, _rx) = a.split();
         let mut b = b;
@@ -480,5 +497,63 @@ mod tests {
         tx.write_timeout = Duration::from_secs(5);
         tx.send(b"after").unwrap();
         assert_eq!(drain.join().unwrap(), b"after");
+    }
+
+    /// Read everything the peer sent into frames, until quiet for `quiet`.
+    fn drain_frames(b: &mut SerialLink, quiet: Duration) -> Vec<Vec<u8>> {
+        let mut buf = vec![0u8; SERIAL_MTU];
+        let mut got = Vec::new();
+        while let Ok(Some(n)) = b.recv_timeout(&mut buf, quiet) {
+            got.push(buf[..n].to_vec());
+        }
+        got
+    }
+
+    #[test]
+    fn many_small_frames_go_out_back_to_back() {
+        let (mut a, mut b) = pair();
+        // Well under the pty buffer: no send may wait for the reader.
+        let t0 = Instant::now();
+        for i in 0..100u8 {
+            a.send(&[i; 8]).unwrap();
+        }
+        assert!(t0.elapsed() < Duration::from_millis(500));
+        assert_eq!(a.stats().frames_tx, 100);
+        let got = drain_frames(&mut b, Duration::from_millis(1000));
+        assert_eq!(got.len(), 100);
+        assert!(got.iter().enumerate().all(|(i, m)| m == &[i as u8; 8]));
+    }
+
+    #[test]
+    fn a_full_buffer_waits_then_completes_in_order() {
+        let (mut a, mut b) = pair();
+        a.set_write_timeout(Duration::from_secs(10));
+        let total = 200usize;
+        let reader = std::thread::spawn(move || {
+            // Start late, so the writer meets a full buffer first.
+            std::thread::sleep(Duration::from_millis(200));
+            let mut got = Vec::new();
+            let mut buf = vec![0u8; SERIAL_MTU];
+            while got.len() < total {
+                if let Some(n) = b.recv_timeout(&mut buf, Duration::from_secs(5)).unwrap() {
+                    got.push(buf[..n].to_vec());
+                } else {
+                    break;
+                }
+            }
+            got
+        });
+        for i in 0..total {
+            let mut m = vec![(i % 251) as u8; 1000];
+            m[0] = (i / 251) as u8 + 1;
+            a.send(&m).unwrap();
+        }
+        let got = reader.join().unwrap();
+        assert_eq!(got.len(), total);
+        for (i, m) in got.iter().enumerate() {
+            assert_eq!(m.len(), 1000);
+            assert_eq!(m[1], (i % 251) as u8);
+        }
+        assert_eq!(a.stats().tx_timeouts, 0);
     }
 }

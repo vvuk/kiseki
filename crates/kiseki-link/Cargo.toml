@@ -23,7 +23,7 @@ kiseki-time = { workspace = true, optional = true }
 serialport = { workspace = true, optional = true }
 # MIT. To put the serial fd in non-blocking mode (bounded writes); the
 # lock files' open flags and the effective user id (`owner`).
-nix = { workspace = true, optional = true, features = ["user"] }
+nix = { workspace = true, optional = true, features = ["user", "poll"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 socketcan = { workspace = true, optional = true }
