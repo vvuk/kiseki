@@ -348,13 +348,13 @@ the values: `step_precise_interrupt`, `step_precise_dma`, and
 
 **Advertised limit** (`Capabilities::max_steps_per_tick`, DECIDED,
 user 2026-12-11, decision 7): the pulse rule's 25 per tick, kept only if a fill cost model
-(`step_ring::h7_dma(motors)`, ESTIMATE until slice 3) puts the tick at the
-limit within 3/4 of the period. Estimate for the Zero: 3 motors x 25 steps
-x 40-60 cycles per step (two read-modify-writes in uncached AXI SRAM at
-6-10 cycles per load, the H7 figures of `docs/motion.md`) = 7.5-11 us of
-50 us, plus evaluation and clearing (a few us). The Octopus with 8 motors
-x 25 would be 20-30 us: its limit comes from the same model, probably
-lower.
+(`step_ring::h7_dma(motors)`, ESTIMATE until slice 3; since K-660 fitted
+to the bench of hardware tests 374 and 376: three motors 16, "Fill cost
+rework (K-660)") puts the tick at the limit within 3/4 of the period.
+The pre-bench estimate for the Zero (3 motors x 25 steps x 40-60 cycles
+per step = 7.5-11 us of 50 us, the Octopus with 8 motors 20-30 us) was
+too low by about three: the bench gives 175 cycles per step, and the
+model gives the Octopus a limit of 1 (see "Fill cost rework (K-660)").
 
 **Test configs** (`fw/test-configs/`): `zero-main-precise-dma.kdl` in the
 normal set (the Zero main image with the DRV-SPI bus and the bridge);
@@ -586,7 +586,9 @@ with the DIR level, rule violations counted); the host tests and the
 simulator's pacer both play it. Cost model `RingCost` / `RingLimit::derive`,
 `H7_DMA_COST` (step 60, sample 150, moving motor 200, rest of tick 2000
 cycles at 400 MHz; ESTIMATE), `h7_dma(motors)`: 25 for one to seven motors,
-21 for eight (the Octopus with every motor driven).
+21 for eight (the Octopus with every motor driven). Refitted to the bench
+by K-660 (step 175, sample 1000, motor 400, rest 2000: 25, 25, 16, 10, 6,
+4, 2, 1 for one to eight motors; "Fill cost rework (K-660)").
 
 **Choices made here where the design was open or did not fit:**
 
@@ -625,7 +627,9 @@ cycles at 400 MHz; ESTIMATE), `h7_dma(motors)`: 25 for one to seven motors,
   the number of rings (about 50 words per ring per tick: 150 stores on the
   Zero, 250 on the Octopus); slice 3 adds a per-ring clearing term when
   it re-derives the model from the bench, which may lower the Octopus's
-  eight-motor 21.
+  eight-motor 21. K-660's refit measured three rings (the Zero): their
+  clearing is inside the fitted terms; a per-ring term is still not
+  modelled (the Octopus's five rings).
 * **A DIR change goes as early as the hold allows** (`last STEP + 2`, at
   least `now + 2`), the first step of the new direction at least one slot
   later; the first step after arming always writes its DIR (the level
@@ -659,7 +663,8 @@ cycles at 400 MHz; ESTIMATE), `h7_dma(motors)`: 25 for one to seven motors,
   (`DmaSim::begin`'s `locked`, `Begin::Stopped`).
 * **Simulator:** 1 us slots are 10 device ticks on its 10 MHz clock; the
   fill takes time as on the hardware (`SimDmaSpec`: 2 us before the first
-  sample, 0.9 us per sample, 0.2 us per step, from `H7_DMA_COST`), the
+  sample, 0.9 us per sample, 0.2 us per step, from `H7_DMA_COST`; since
+  K-660 3.5 us per sample and 0.5 us per step, the refitted model), the
   pacer plays on to each store's instant, and the gate's retrigger is at
   the end of the modelled fill, so the gate closes G after the tick's
   last store (four motion ticks between two tick starts do not trip it,
@@ -888,7 +893,9 @@ Results and captures are kept outside the repo
   2.8 times low. The advertised 25 steps per tick trips the overrun guard;
   the highest clean pass is 20 (steady) or 21 (reversing) on three motors,
   and decision 7's 3/4-period rule gives about 16. The tick costs ~1.6 us
-  more than burst at idle and less above ~11 steps per tick.
+  more than burst at idle and less above ~11 steps per tick. K-660
+  refitted `H7_DMA_COST` to these numbers and reworked the fill
+  ("Fill cost rework (K-660)").
 
 ## Fill cost rework (K-660)
 
@@ -940,6 +947,26 @@ and returns on every input.
   57 after, plus `place_fast`'s 48; counted statically, not along the
   path a sample takes). Not measured on hardware: hardware test 380
   re-measures the fill and the tick.
+* **Cost model refitted** (`H7_DMA_COST`), from the bench of the fill
+  before the rework, three motors steady, device ticks of 125 ns
+  (50 cycles): the typical tick at 5, 10, 15, 16 and 17 steps per tick
+  176, 230, 279, 291 and 302 (8 800 to 15 100 cycles; slope about 173
+  cycles per step, 6 230 at none); the fill alone at 5, 10, 15 and 20:
+  109, 158, 209 and 261 (169 cycles per step, about 960 per sample); one
+  motor at 1000 steps per second 46 (2 300 cycles). Fit: step 175,
+  sample 1000 (the entry and the render's setup), moving motor 400 (its
+  evaluation), rest of the tick 2000; the model is within 1 % of the
+  typical tick at 5 to 17 steps per tick and above it at 16 and 17.
+  Under decision 7's 3/4 rule (15 000 cycles) `h7_dma` gives 25, 25, 16,
+  10, 6, 4, 2 and 1 for one to eight motors: the Zero 16 (the bench's
+  figure), the Octopus with eight motors 1 (its test image still
+  builds). The numbers are those of the old fill, used as a conservative
+  figure for the reworked one, not a shown upper bound: the per-step
+  loop is cheaper, but the per-sample term is not shown to be lower
+  (the function has more stores). Hardware test 380 (K-671) measures it
+  and refits (upward if it is lower). The simulator's fill timing
+  (`SimDmaSpec::H7`) follows the refit: 3.5 us per sample, 0.5 us per
+  step.
 
 ## Decisions (user, 2026-12-11: every recommendation accepted)
 

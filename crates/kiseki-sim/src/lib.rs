@@ -53,8 +53,8 @@ pub const SIM_MAX_STEPS_PER_TICK: u8 = 25;
 /// of the driven motors: G0 from the measured burst cost model at 10 kHz
 /// (SKR with four motors 14, one motor 25; hardware test #73), H7 from the
 /// slot estimate. Precise-dma: STM32H7 only,
-/// `kiseki_fw_support::step_ring::h7_dma` for the driven motors (the pulse
-/// rule's 25 on the Sovol Zero). Precise-interrupt: not modelled (`None`,
+/// `kiseki_fw_support::step_ring::h7_dma` for the driven motors (16 on
+/// the Sovol Zero). Precise-interrupt: not modelled (`None`,
 /// K-132). The simulator follows the firmware's value. `None`: a chip or
 /// output the firmware does not build (the simulator then keeps
 /// [`SIM_MAX_STEPS_PER_TICK`]).
@@ -3227,24 +3227,24 @@ mod tests {
             firmware_step_limit(&d, unused, SimStepOutput::Burst)
         };
         // Precise-dma: the H7 boards only, the pulse rule's 25 unless the
-        // fill model lowers it (eight motors: 21).
+        // fill model lowers it (three motors 16, four 10, eight 1).
         let dma = |file: &str, unused: u8| {
             let p = format!("{}/../../{file}", env!("CARGO_MANIFEST_DIR"));
             let b = kiseki_board::Board::load(&p).unwrap();
             let d = b.resolve(&Default::default()).unwrap();
             firmware_step_limit(&d, unused, SimStepOutput::PreciseDma(SimDmaSpec::H7))
         };
-        assert_eq!(dma("configs/boards/sovol-zero-main.board.kdl", 0), Some(25));
+        assert_eq!(dma("configs/boards/sovol-zero-main.board.kdl", 0), Some(16));
         assert_eq!(
             dma("configs/boards/btt-octopus-v1.1-h723.board.kdl", 0),
-            Some(21)
+            Some(1)
         );
         assert_eq!(
             dma(
                 "configs/boards/btt-octopus-v1.1-h723.board.kdl",
                 0b1111_0000
             ),
-            Some(25)
+            Some(10)
         );
         assert_eq!(
             dma("configs/boards/btt-skr-mini-e3-v3.0.board.kdl", 0),

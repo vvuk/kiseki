@@ -1142,7 +1142,7 @@ impl<const M: usize, const P: usize> Decoder<M, P> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RingCost {
     /// One step placed: two read-modify-writes in uncached SRAM, the
-    /// clamps, and the two words' clearing a later tick.
+    /// clamps, the statistics, and the two words' clearing a later tick.
     pub step: u32,
     /// One motor sample with steps: the entry (`Filler::entry`, the
     /// reciprocal) and the render's setup.
@@ -1203,16 +1203,23 @@ impl RingLimit {
     }
 }
 
-/// The H7's costs at 400 MHz: **ESTIMATE** (`docs/h7-dma-step-output-
-/// proposal.md` section 8, the `docs/motion.md` H7 figures), re-derived
-/// from the bench (slice 3). Per step 60 cycles (two read-modify-writes
-/// in uncached AXI SRAM at 6-10 cycles per load, the clamps, the later
-/// clearing); per sample 150 (the entry's reciprocal and setup); per
-/// moving motor 200 (evaluation); the rest of the tick 2000 (5 us).
+/// The H7's costs at 400 MHz, **measured on the fill before K-660**
+/// (hardware tests 374 and 376 on the Sovol Zero's H750, K-659: three
+/// motors steady, the typical tick at 5, 10, 15, 16 and 17 steps per tick
+/// 8 800, 11 500, 13 950, 14 550 and 15 100 cycles; the fill alone about
+/// 170 cycles per step and 970 per sample): per step 175 cycles, per
+/// sample 1000 (the entry and the render's setup), per moving motor 400
+/// (its evaluation), the rest of the tick 2000. Every RAM access of the
+/// fill is to uncached AXI SRAM. K-660 reworked the fill (the per-step
+/// loop with its values in registers, no division by a run-time slot
+/// length); the old fit stays as a conservative figure for it, not a
+/// shown upper bound (the per-step loop is cheaper, the per-sample part
+/// has more stores), until hardware test 380 measures it (the limit only
+/// goes down without a measurement).
 pub const H7_DMA_COST: RingCost = RingCost {
-    step: 60,
-    sample: 150,
-    motor: 200,
+    step: 175,
+    sample: 1000,
+    motor: 400,
     other: 2000,
 };
 
@@ -1226,13 +1233,13 @@ pub const H7_SLOT_TICKS: u32 = 8;
 
 /// The advertised limit of an H7 precise-dma build with `motors` driven
 /// motors: the pulse rule's 25, lowered if the model puts the tick at the
-/// limit above 3/4 of the period (user decision 7). Sovol Zero (3 motors):
-/// 25; up to seven motors 25, eight 21.
+/// limit above 3/4 of the period (user decision 7). One or two motors 25,
+/// three (the Sovol Zero) 16, four 10, five 6, six 4, seven 2, eight 1.
 pub const fn h7_dma(motors: u32) -> RingLimit {
     RingLimit::derive(H7_DMA_COST, motors, H7_TICK_SLOTS, H7_TICK_CYCLES, 3)
 }
 
-const _: () = assert!(h7_dma(3).steps_per_tick == 25);
+const _: () = assert!(h7_dma(3).steps_per_tick == 16);
 
 #[cfg(test)]
 #[path = "step_ring_tests.rs"]

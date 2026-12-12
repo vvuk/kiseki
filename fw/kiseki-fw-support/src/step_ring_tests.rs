@@ -734,16 +734,15 @@ fn renderer_refuses_bad_maps() {
 
 #[test]
 fn advertised_limits() {
-    // The Sovol Zero's three motors: the pulse rule's 25.
+    // The Sovol Zero's three motors: 16 (hardware tests 374/376: the tick
+    // at 16 is 291 device ticks of 125 ns, within 3/4 of the 400; at 17,
+    // 302 is not), under the pulse rule's 25.
     let z = h7_dma(3);
-    assert_eq!(z.steps_per_tick, 25);
+    assert_eq!(z.steps_per_tick, 16);
     assert_eq!(z.pulse_limit, 25);
     assert!(z.tick_cost <= z.budget);
-    // Eight motors (an Octopus): the model lowers it.
-    assert_eq!(h7_dma(7).steps_per_tick, 25);
-    let o = h7_dma(8);
-    assert_eq!(o.steps_per_tick, 21);
-    assert!(o.tick_cost <= o.budget);
+    let all: Vec<u32> = (1..=8).map(|m| h7_dma(m).steps_per_tick).collect();
+    assert_eq!(all, [25, 25, 16, 10, 6, 4, 2, 1]);
     for m in 1..=8 {
         let l = h7_dma(m);
         assert!(l.steps_per_tick <= 25 && l.steps_per_tick > 0);

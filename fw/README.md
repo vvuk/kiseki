@@ -1969,9 +1969,13 @@ F1, and `precise-interrupt` on the H7.
   played words are cleared, each sample is rendered
   (`kiseki_fw_support::step_ring`, with the device tick read just before
   it plus one slot for the stream's read-ahead), steps that could not be
-  placed latch `StepRingOverflow`, then the retrigger. Limit: 25 steps per
-  tick per motor up to seven motors, 21 with eight
-  (`step_ring::h7_dma`, an estimate until hardware test 374).
+  placed latch `StepRingOverflow`, then the retrigger. Limit per motor
+  (`step_ring::h7_dma`, the pulse rule's 25 lowered to the fill's cost
+  model, fitted to hardware tests 374/376 on the fill before K-660): 25
+  steps per tick with one or two motors, 16 with three (the Sovol Zero),
+  10, 6, 4, 2 and 1 with four to eight; the old fit used as a conservative
+  figure for the reworked fill (its per-sample cost is not shown to be
+  lower) until hardware test 380 measures it.
 * **DIR pins.** The rings are their only writer while playback runs; the
   burst path (which writes DIR by CPU) is not built in such an image.
 * **Stops.** Lock-outs and `Shutdown` faults stop playback and drop the

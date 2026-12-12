@@ -286,9 +286,12 @@ run on hardware.
   exact counts held; the dead-man gate, lock-out, panic, bootloader and
   cold boot behaved as designed; the Z socket line had no errors during
   playback. Not measured: X across rings, and the probe steps. The
-  advertised 25 steps per tick trips the overrun guard (about 20 with three
-  motors). The Zero's config uses `precise-dma` since then; printing with
-  it is hardware test 378.
+  advertised 25 steps per tick tripped the overrun guard (about 20 with
+  three motors); K-660 reworked the fill (per step the four ring accesses and
+  two reloads of stack arguments, no division in the fill path) and fitted the cost model to that
+  bench: three motors now advertise 16 (hardware test 380 re-measures the
+  reworked fill). The Zero's config uses `precise-dma` since then;
+  printing with it is hardware test 378.
 
 ## Known open problems
 
