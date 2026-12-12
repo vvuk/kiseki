@@ -84,6 +84,10 @@ prevents it.
 
 ## 4. The monitor's stream through the daemon's port (DECIDED 2026-12-06, decision 8: option a)
 
+> Superseded by the user on 2026-12-11: the feed moves into
+> the daemon (option c), `docs/monitor-in-daemon-proposal.md` (DECIDED 2026-12-11, not built).
+> This section and section 13 describe what is built until then.
+
 The OPEN question of daemon-proposal section 4 ("proxy or attach").
 
 | option | what | for | against |

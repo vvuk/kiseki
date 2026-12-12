@@ -507,15 +507,17 @@ history at revision `d90c92ab`.
   only by a recover requested after it. It survives a daemon restart, and
   a fault a board held at bring-up (other than `HostLost`) latches the same
   way (user, 2026-11-30 and 2026-12-01). A panic in any daemon thread
-  halts the machine and exits.
+  halts the machine and exits. One exception: a panic in the monitor
+  feed (history and its clients, which share no lock with the machine) is
+  contained: logged, the feed off until the daemon restarts, printing
+  continues; the telemetry sampler, which takes the machine lock, still
+  halts (user, 2026-12-11; `docs/monitor-in-daemon-proposal.md`).
 - Network: Unix socket by file mode, loopback TCP with a WebSocket `Origin`
   check, no authentication yet; a non-loopback bind only on purpose (user,
   2026-11-30).
 - Remote access assumes a trusted intranet: no TLS; a non-loopback bind
   requires a token (named tokens in a file), loopback may, the Unix socket
-  never does. The monitor stays a separate tool; the daemon reverse-proxies
-  its web feed on its own port (user, 2026-12-06;
-  `docs/daemon-front-door-proposal.md`).
+  never does (user, 2026-12-06; `docs/daemon-front-door-proposal.md`).
 - Console lines during a print run between job lines under an allow-list
   (heater and fan changes, reads, feed and flow factors, LEDs, the G-code
   offset); moves, homing, modal changes and waits are refused (user,
@@ -526,8 +528,13 @@ history at revision `d90c92ab`.
   subcommand, a one-shot run through the same core that listens on nothing
   by default; `kiseki-cli` is only the client of a running daemon;
   `kiseki-device` is the device-level tool. There is no standalone path.
-- The telemetry tap and `kiseki-monitor` stay separate from the daemon API;
-  the host renders nothing (user, 2026-11-28 and 2026-11-30). Diagnostics
+- The monitor's feed (telemetry history, `/monitor/ws`, `/monitor/history`)
+  runs inside the daemon process on its own threads, on the daemon's port
+  and token; there is no separate monitor binary, unit, port or proxy, and
+  telemetry can be turned off. The feed stays a diagnostic stream, not the
+  daemon API; the host renders nothing (user, 2026-12-11, replacing the
+  separate tool of 2026-11-28 and the reverse proxy of 2026-12-06;
+  `docs/monitor-in-daemon-proposal.md`). Diagnostics
   in the state document never cause a state push by themselves (user,
   2026-12-03).
 - Web front end: Svelte 5, TypeScript and Vite in one project that the

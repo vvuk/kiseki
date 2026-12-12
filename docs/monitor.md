@@ -8,6 +8,11 @@ to the host; the host renders nothing and spends as close to nothing as
 possible on it; there is a terminal UI (useful over ssh) and a web UI with
 real charts (part 2: `web/`, see "Web UI" below).
 
+Decided by the user on 2026-12-11: the feed moves into the
+daemon and the `kiseki-monitor` binary goes
+(`docs/monitor-in-daemon-proposal.md`, DECIDED, not built). This page
+describes what is built.
+
 The tap is a **diagnostic stream, not the host's public API**
 (`docs/extensions-and-api.md`): fields may change with any release.
 
