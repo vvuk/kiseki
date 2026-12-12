@@ -321,3 +321,29 @@ fn an_estop_ends_a_batch() {
     assert_eq!(d.summary, Summary::Faulted);
     assert!(!r.heaters_on());
 }
+
+#[test]
+fn a_long_batch_reports_its_line_count() {
+    let r = Rig::new(13, None);
+    let c = r.client();
+    oneshot::wait_ready(&c, &Signals::default()).unwrap();
+    let mut ls = lines(&["M17", "G28"]);
+    ls.extend((0..248).map(|i| format!("G1 X{} F6000", 10 + i % 5)));
+    let mut outs = Vec::new();
+    let code = oneshot::exec_batch(&c, ls, false, &Signals::default(), &mut |o| outs.push(o));
+    assert_eq!(code, oneshot::EXIT_OK, "{outs:?}");
+    let counts: Vec<usize> = outs
+        .iter()
+        .filter_map(|o| match o {
+            Out::Lines(n) => Some(*n),
+            _ => None,
+        })
+        .collect();
+    // Never a count at a shorter step than 100 lines, ending on the total.
+    assert!(!counts.is_empty(), "{outs:?}");
+    assert!(counts.windows(2).all(|w| w[1] >= w[0] + 100 || w[1] == 250));
+    assert_eq!(counts.last(), Some(&250), "{outs:?}");
+    // At least one in-flight count (polled from the counter), not only the
+    // final one from the batch result.
+    assert!(counts.len() >= 2 && counts[0] < 250, "{counts:?}");
+}

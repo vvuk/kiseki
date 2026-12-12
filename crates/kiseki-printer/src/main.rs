@@ -1609,6 +1609,7 @@ fn run_oneshot(
                         outln!("{line}");
                     }
                 }
+                Out::Lines(_) => {}
                 Out::Text(t) => {
                     if !quiet {
                         outln!("{t}");
@@ -1632,13 +1633,11 @@ fn run_oneshot(
                     return oneshot::EXIT_USAGE;
                 }
             };
-            let mut out = |m: Out| match m {
-                Out::Text(t) if !quiet => outln!("{t}"),
-                Out::Error(e) => errln!("{e}"),
-                Out::Final(f) => outln!("{f}"),
-                _ => {}
-            };
-            oneshot::exec_lines(&c, &lines, sigs, &mut out)
+            let mut shown = false;
+            let mut out = |m: Out| exec_out(quiet, &mut shown, m);
+            let code = oneshot::exec_lines(&c, &lines, sigs, &mut out);
+            end_lines(shown);
+            code
         }
         Cmd::ExecFile(path, stats) => {
             let text = if path.as_os_str() == "-" {
@@ -1655,13 +1654,11 @@ fn run_oneshot(
                 }
             };
             let lines: Vec<String> = text.lines().map(String::from).collect();
-            let mut out = |m: Out| match m {
-                Out::Text(t) if !quiet => outln!("{t}"),
-                Out::Error(e) => errln!("{e}"),
-                Out::Final(f) => outln!("{f}"),
-                _ => {}
-            };
-            oneshot::exec_batch(&c, lines, *stats, sigs, &mut out)
+            let mut shown = false;
+            let mut out = |m: Out| exec_out(quiet, &mut shown, m);
+            let code = oneshot::exec_batch(&c, lines, *stats, sigs, &mut out);
+            end_lines(shown);
+            code
         }
         Cmd::Daemon | Cmd::Check | Cmd::Token(_) => oneshot::EXIT_USAGE,
     };
@@ -1676,6 +1673,37 @@ fn run_oneshot(
         );
     }
     code
+}
+
+/// What `exec` prints. The line count (`N lines`) is drawn on stderr, only
+/// on a terminal and not with `--quiet`, redrawn with `\r`; `shown` says it
+/// is on screen, and it is wiped before any other output.
+fn exec_out(quiet: bool, shown: &mut bool, m: Out) {
+    use std::io::{IsTerminal as _, Write as _};
+    if let Out::Lines(n) = m {
+        if !quiet && std::io::stderr().is_terminal() {
+            let _ = write!(std::io::stderr(), "\r{n} lines\x1b[K");
+            *shown = true;
+        }
+        return;
+    }
+    if *shown {
+        let _ = write!(std::io::stderr(), "\r\x1b[K");
+        *shown = false;
+    }
+    match m {
+        Out::Text(t) if !quiet => outln!("{t}"),
+        Out::Error(e) => errln!("{e}"),
+        Out::Final(f) => outln!("{f}"),
+        _ => {}
+    }
+}
+
+/// End the line count's line when the command finishes.
+fn end_lines(shown: bool) {
+    if shown {
+        errln!();
+    }
 }
 
 /// Terminal keys for `run` (`p`/`r`/`c`, as the standalone `print`).

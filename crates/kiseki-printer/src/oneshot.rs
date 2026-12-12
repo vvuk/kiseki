@@ -87,12 +87,26 @@ impl Signals {
 pub enum Out {
     /// Job progress with the heaters as last published.
     Job(Box<JobStatus>, Vec<HeaterState>),
+    /// `exec`: lines processed so far, sent every [`LINES_STEP`] lines and
+    /// once more with the final count when at least that many ran.
+    Lines(usize),
     /// Output of a line or the job (stdout).
     Text(String),
     /// An error or a note (stderr; shown with `--quiet` too).
     Error(String),
     /// The closing line (shown with `--quiet` too).
     Final(String),
+}
+
+/// `exec` reports its line count every this many lines.
+pub const LINES_STEP: usize = 100;
+
+/// Report `n` lines done when a step was passed since `last`.
+fn note_lines(n: usize, last: &mut usize, out: &mut dyn FnMut(Out)) {
+    if n >= *last + LINES_STEP {
+        *last = n - n % LINES_STEP;
+        out(Out::Lines(n));
+    }
 }
 
 /// The hint added to a bring-up refused because another process owns a
@@ -378,10 +392,12 @@ pub fn exec_lines(
     out: &mut dyn FnMut(Out),
 ) -> i32 {
     let mut aborted = false;
-    for line in lines {
+    let mut last = 0;
+    for (i, line) in lines.iter().enumerate() {
         if let Some(code) = stopped_code(sig) {
             return code;
         }
+        note_lines(i, &mut last, out);
         let id = c.send(Call::GcodeRun(GcodeRunParams { line: line.clone() }));
         let r = loop {
             if let Some(code) = health(c, sig) {
@@ -412,6 +428,9 @@ pub fn exec_lines(
             return EXIT_FAILED;
         }
     }
+    if lines.len() >= LINES_STEP {
+        out(Out::Lines(lines.len()));
+    }
     if sig.estopped() {
         return EXIT_FAILED;
     }
@@ -435,6 +454,7 @@ pub fn exec_batch(
     }
     let id = c.send(Call::GcodeBatch(GcodeBatchParams { lines, stats }));
     let mut aborted = false;
+    let mut last = 0;
     let r = loop {
         if let Some(code) = health(c, sig) {
             return code;
@@ -444,6 +464,7 @@ pub fn exec_batch(
             c.send(Call::QueueClear);
             c.send(Call::MachineAbort);
         }
+        note_lines(c.handle().batch_lines() as usize, &mut last, out);
         if let Some(r) = c.wait(Some(id), POLL) {
             break r;
         }
@@ -458,6 +479,9 @@ pub fn exec_batch(
             return stopped_code(sig).unwrap_or(EXIT_FAILED);
         }
     };
+    if b.lines >= LINES_STEP {
+        out(Out::Lines(b.lines));
+    }
     for o in b.output {
         out(Out::Text(o.text));
     }

@@ -432,3 +432,22 @@ fn a_first_stop_ends_an_exec_dwell_promptly() {
     let d = c.state().unwrap();
     assert_ne!(d.summary, Summary::Faulted, "{d:?}");
 }
+
+#[test]
+fn exec_reports_the_line_count_every_hundred_lines() {
+    let r = Rig::new(5, None);
+    let c = r.client();
+    oneshot::wait_ready(&c, &Signals::default()).unwrap();
+    let lines: Vec<String> = (0..120).map(|_| "M114".to_string()).collect();
+    let mut outs = Vec::new();
+    let code = oneshot::exec_lines(&c, &lines, &Signals::default(), &mut |o| outs.push(o));
+    assert_eq!(code, oneshot::EXIT_OK);
+    let counts: Vec<usize> = outs
+        .iter()
+        .filter_map(|o| match o {
+            Out::Lines(n) => Some(*n),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(counts, [100, 120]);
+}

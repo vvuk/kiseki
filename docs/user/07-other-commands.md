@@ -28,6 +28,11 @@ the **motors are released**.
 As on the console, `exec` lines do not enable the motors. Start with
 `M17`.
 
+On a terminal, `exec` shows the number of lines processed (`250 lines`) on
+stderr, redrawn on one line every 100 lines and once more at the end when
+at least 100 ran. It is wiped before any other output and not shown with
+`--quiet`.
+
 On real devices a one-shot command needs the boards for itself. If a
 running `kiseki-printer` owns them, the command is refused; use
 `kiseki-cli` instead. It is also refused (exit code 3) while an emergency

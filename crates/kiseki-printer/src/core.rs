@@ -550,6 +550,9 @@ struct Shared {
     build: Mutex<()>,
     /// [`Daemon::shutdown`] has begun: nothing new starts.
     stopping: AtomicBool,
+    /// Lines of the running `gcode.batch` done so far (the one-shot
+    /// `exec --file` reads it for its progress count).
+    batch_lines: AtomicU64,
     /// What the config fixes for the object model (changed by
     /// `config.reload`).
     statics: Mutex<Arc<model::Statics>>,
@@ -1407,6 +1410,7 @@ impl Daemon {
             next_client: AtomicU64::new(1),
             build: Mutex::new(()),
             stopping: AtomicBool::new(false),
+            batch_lines: AtomicU64::new(0),
             statics: Mutex::new(statics),
             files_list: Mutex::new(None),
             started_wall,
@@ -1745,6 +1749,14 @@ impl DaemonHandle {
     /// Whether a daemon thread failed (its halt has begun).
     pub fn failed(&self) -> bool {
         self.shared.failed.load(Ordering::SeqCst)
+    }
+
+    /// Lines done so far of the latest `gcode.batch` started on this
+    /// daemon. One counter for the whole daemon: only meaningful when a
+    /// single client runs batches (the `exec` one-shot's private daemon);
+    /// concurrent batches interleave their counts.
+    pub fn batch_lines(&self) -> u64 {
+        self.shared.batch_lines.load(Ordering::Relaxed)
     }
 
     /// Whether the halt after a failed thread has finished.
@@ -5068,8 +5080,10 @@ impl CommandThread {
         let mut output = Vec::new();
         let mut failed = None;
         let mut ok = 0;
+        s.batch_lines.store(0, Ordering::Relaxed);
         for (i, line) in p.lines.iter().enumerate() {
             let n = i + 1;
+            s.batch_lines.store(i as u64, Ordering::Relaxed);
             let stop = if s.estopped_since(estop_seq) {
                 Some("cancelled by an emergency stop")
             } else if s.queue.lock().aborted {
@@ -5090,6 +5104,7 @@ impl CommandThread {
             match self.run_console_line(m, line, n) {
                 Ok(o) => {
                     ok += 1;
+                    s.batch_lines.store(n as u64, Ordering::Relaxed);
                     output.extend(o.into_iter().map(|text| BatchOutput { line: n, text }));
                 }
                 Err(e) => {
