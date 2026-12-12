@@ -89,7 +89,7 @@ option_keys! {
     TestNeopixel, "KISEKI_TEST_NEOPIXEL", "test-neopixel", true;
     BootMarker, "KISEKI_BOOT_MARKER", "boot-marker", true;
     StepMirror, "KISEKI_STEP_MIRROR", "step-mirror", true;
-    BurstLimit, "KISEKI_BURST_LIMIT", "burst-limit", true;
+    StepsPerTickLimit, "KISEKI_STEPS_PER_TICK_LIMIT", "steps-per-tick-limit", true;
     AllowPlaceholder, "KISEKI_ALLOW_PLACEHOLDER", "allow-placeholder", true;
     OptLevel, "KISEKI_OPT_LEVEL", "opt-level", true;
     SizeBudgetPct, "KISEKI_SIZE_BUDGET_PCT", "size-budget-pct", true;
@@ -142,6 +142,11 @@ pub const REMOVED: &[(&str, &str, &str)] = &[
         "fan-pwm",
         "KISEKI_FAN_PWM",
         "renamed `hardware-pwm` since user decision 2026-12-04 (`--config-node 'firmware { hardware-pwm #false }'`; `hardware-pwm` in an options file): `on` (the default) is the old `board`, `off` the old `software`",
+    ),
+    (
+        "burst-limit",
+        "KISEKI_BURST_LIMIT",
+        "renamed `steps-per-tick-limit` (K-697): the same bench-image option, now for every step output (`--set steps-per-tick-limit=N` on `cargo build-fw`, or `set \"steps-per-tick-limit\" \"N\"` in a test config)",
     ),
     (
         "test-fans",
@@ -306,7 +311,7 @@ impl OptionKey {
             OptionKey::FlashKib
                 | OptionKey::CanBitrate
                 | OptionKey::HeatWithoutWatchdog
-                | OptionKey::BurstLimit
+                | OptionKey::StepsPerTickLimit
                 | OptionKey::AllowPlaceholder
                 | OptionKey::SizeBudgetPct
         )
@@ -549,10 +554,10 @@ impl BuildOptions {
         }
         // An unparsable limit fails the firmware build; it adds nothing here.
         if let Some(n) = self
-            .get(OptionKey::BurstLimit)
+            .get(OptionKey::StepsPerTickLimit)
             .and_then(|v| v.parse::<u32>().ok())
         {
-            h = burst_limit_hash(h, n);
+            h = steps_per_tick_limit_hash(h, n);
         }
         if let Some(s) = self.get(OptionKey::StepMirror) {
             h = fnv_term(h, b"kiseki-step-mirror\n", s.trim().as_bytes());
@@ -819,7 +824,7 @@ pub fn device_id_spec(o: &BuildOptions) -> Result<Option<(String, bool)>, String
 pub const IMAGE_BENCH_OPTIONS: &[OptionKey] = &[
     OptionKey::TestPwmOutputs,
     OptionKey::TestNeopixel,
-    OptionKey::BurstLimit,
+    OptionKey::StepsPerTickLimit,
     OptionKey::StepMirror,
     OptionKey::BootMarker,
 ];
@@ -857,12 +862,13 @@ pub fn test_neopixel_hash(base: u64, spec: &str) -> u64 {
     fnv_term(base, b"kiseki-test-neopixel\n", spec.trim().as_bytes())
 }
 
-/// The device build hash of a bench image with a hand-set burst step limit
-/// (`burst-limit n`): `base` mixed with `n`, so a printer config's
+/// The device build hash of a bench image with a hand-set steps-per-tick
+/// limit (`steps-per-tick-limit n`; named `burst-limit` before K-697, whose
+/// salt was `kiseki-burst-limit`): `base` mixed with `n`, so a printer config's
 /// bring-up refuses the image instead of planning to a limit the board may
 /// not sustain.
-pub fn burst_limit_hash(base: u64, n: u32) -> u64 {
-    fnv_term(base, b"kiseki-burst-limit\n", &n.to_be_bytes())
+pub fn steps_per_tick_limit_hash(base: u64, n: u32) -> u64 {
+    fnv_term(base, b"kiseki-steps-per-tick-limit\n", &n.to_be_bytes())
 }
 
 /// The cargo features of a firmware build that are not a chip feature and

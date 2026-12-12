@@ -937,7 +937,7 @@ fn bench_options_enter_the_plan_hash_as_the_build_script_computes_it() {
     let plain = plan_file(&f, "--device main").unwrap();
     let bench = plan_file(
         &f,
-        "--device main --set test-pwm-outputs=PB1 --set burst-limit=12",
+        "--device main --set test-pwm-outputs=PB1 --set steps-per-tick-limit=12",
     )
     .unwrap();
     assert_eq!(plain.options.shaping_text(), bench.options.shaping_text());
@@ -965,13 +965,16 @@ fn bench_options_enter_the_plan_hash_as_the_build_script_computes_it() {
     for (set, features) in [
         ("--set test-pwm-outputs=PB1", ""),
         ("--set test-neopixel=PB1", ""),
-        ("--set burst-limit=12", ""),
+        ("--set steps-per-tick-limit=12", ""),
         ("--set boot-marker=PB1", ""),
         (
             "--set step-mirror=PB5,PB8,PB9 --features bench-stream",
             "bench-stream",
         ),
-        ("--set test-pwm-outputs=PB1 --set burst-limit=12", ""),
+        (
+            "--set test-pwm-outputs=PB1 --set steps-per-tick-limit=12",
+            "",
+        ),
     ] {
         let p = plan_file(&f, &format!("--device main {set}")).unwrap();
         let fs: Vec<&str> = features.split(',').filter(|s| !s.is_empty()).collect();

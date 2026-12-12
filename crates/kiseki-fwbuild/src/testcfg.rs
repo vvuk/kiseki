@@ -485,7 +485,7 @@ mod tests {
 
     #[test]
     fn a_full_header() {
-        let t = p("// c\ntest-build board=\"btt-ebb36-v1.2\" {\n    clippy\n    tick-code\n    features \"bench-stream\"\n    set \"step-mirror\" \"PB5\"\n    set \"burst-limit\" 4\n}\nfirmware {\n    step-output \"precise-interrupt\"\n}\n")
+        let t = p("// c\ntest-build board=\"btt-ebb36-v1.2\" {\n    clippy\n    tick-code\n    features \"bench-stream\"\n    set \"step-mirror\" \"PB5\"\n    set \"steps-per-tick-limit\" 4\n}\nfirmware {\n    step-output \"precise-interrupt\"\n}\n")
             .unwrap()
             .unwrap();
         assert_eq!(t.source, Source::Board("btt-ebb36-v1.2".into()));
@@ -495,7 +495,7 @@ mod tests {
             t.options,
             [
                 (OptionKey::StepMirror, "PB5".into()),
-                (OptionKey::BurstLimit, "4".into())
+                (OptionKey::StepsPerTickLimit, "4".into())
             ]
         );
         assert_eq!(t.nodes, ["firmware { step-output \"precise-interrupt\" }"]);
@@ -587,6 +587,10 @@ mod tests {
             (
                 "test-build board=\"b\" { set \"nope\" \"1\"; }\n",
                 "not an option (bench options:",
+            ),
+            (
+                "test-build board=\"b\" { set \"burst-limit\" \"25\"; }\n",
+                "was removed, renamed `steps-per-tick-limit`",
             ),
             (
                 "test-build board=\"b\" { set \"watchdog\" \"off\"; }\n",

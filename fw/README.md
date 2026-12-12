@@ -506,7 +506,7 @@ The other options (`i2c-bus`, `spi-bus`, `accelerometer`, `can-bridge`,
 `step-output`, `tick-in-ram`, `unused-motors`, `socket-modules`,
 `comm-pin-idle`, `hardware-pwm`, `neopixel`, `heat-without-watchdog`) are described in their
 sections below, and the bench options (`test-pwm-outputs`, `test-neopixel`,
-`boot-marker`, `step-mirror`, `burst-limit`, `allow-placeholder`,
+`boot-marker`, `step-mirror`, `steps-per-tick-limit`, `allow-placeholder`,
 `opt-level`, `size-budget-pct`) are `--set name=value` (or `set "name"
 "value"` in a test config).
 
@@ -533,7 +533,7 @@ variables (`KISEKI_VCAN`, `KISEKI_REMOTE_HOST`) are not build options. The
 file is strict (unknown option with a did-you-mean, duplicate, missing or
 extra argument, with line and column). The build reruns when the file or any
 of those variables changes. A bare integer is accepted only for the numeric
-options (`flash-kib`, `can-bitrate`, `heat-without-watchdog`, `burst-limit`,
+options (`flash-kib`, `can-bitrate`, `heat-without-watchdog`, `steps-per-tick-limit`,
 `allow-placeholder`, `size-budget-pct`); every other option takes a quoted
 string (`device-id "0123456789ab"`), and a bare number there is an error that
 says so. Before the variables were removed (slice 4 of
@@ -589,7 +589,7 @@ editor opened on `fw/` (the relative options path is resolved against
 options (canonical values: spacing, offsets, defaults stated or not) and the
 sorted names of the cargo features other than the chip's, then a term for each
 bench option that changes the image (`test-pwm-outputs`, `test-neopixel`,
-`burst-limit`, `step-mirror`, `boot-marker`;
+`steps-per-tick-limit`, `step-mirror`, `boot-marker`;
 `BuildOptions::image_build_hash`, the function `cargo build-fw` computes the
 hash it expects with). A printer config's bring-up accepts only the hash
 `cargo build-fw <config> --device D` gives (no features, no `--set`), so
@@ -1906,24 +1906,31 @@ push-pull output): EXP1 carries the Zero's display and knob, so unplug
 the display cable; PRESSURE is the pressure sensor connector, so unplug
 the sensor. The firmware drives nothing else on those pins.
 
-**Burst limit by hand** (bench images only, burst output):
-`--set burst-limit=N` (1..=25) advertises N steps per motor per tick
+**Steps-per-tick limit by hand** (bench images only, every step output;
+named `burst-limit` before K-697, which is now refused with this name):
+`--set steps-per-tick-limit=N` (1..=25) advertises N steps per motor per tick
 instead of the build's own (25 on the G0), with a build
-warning; refused without `--features bench-stream` and with
-`step-output "precise-interrupt"`. The image's build hash includes N
-(`kiseki_board::build_options::burst_limit_hash`), so a printer config's bring-up refuses it
+warning; refused without `--features bench-stream`. The image's build hash includes N
+(`kiseki_board::build_options::steps_per_tick_limit_hash`), so a printer config's bring-up refuses it
 (board hash mismatch) and never plans to the hand-set limit. With N = 25,
 `kiseki-device bench stream --profile s` sweeps steady stepping on 1, 2, 3 and
 4 motors and then profile c, each from 1 step per tick upward, and prints a
 table for the refit of the (unvalidated) cost model (hardware test #73).
-A plain bench image (`--features bench-stream`, no `burst-limit`)
+On precise-dma and precise-interrupt (K-697) the option replaces the
+advertised fitted limit (`h7_dma`, `g0_timed`) the same way (`full/zero-main-precise-dma-limit.kdl`, N = 25);
+`TickOverrun` (the motion tick's cost guard) stays in force, so the sweep finds where it trips.
+The build's compile-time check that the capability equals the fitted
+limit is skipped for bench-stream images only. The hash term's salt is
+renamed with the option, so a sweep image built before K-697 has another
+hash than one built now (normal images are unchanged).
+A plain bench image (`--features bench-stream`, no `steps-per-tick-limit`)
 has a hash of its own too (the feature is in it): a printer config brings it up
 only with `--allow-firmware-mismatch`; it holds
 drivers, heaters and PWM outputs off, so the host moves nothing and heat-ups time
 out (low hazard). The sweep image:
 
 ```sh
-CARGO_TARGET_DIR=target-burstsweep cargo build-fw btt-skr-mini-e3-v3.0 --board --set burst-limit=25 --features bench-stream
+CARGO_TARGET_DIR=target-burstsweep cargo build-fw btt-skr-mini-e3-v3.0 --board --set steps-per-tick-limit=25 --features bench-stream
 ```
 
 **Size** (text + data, 2026-11-29, interval mechanism; before it, the

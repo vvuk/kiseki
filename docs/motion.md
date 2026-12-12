@@ -362,7 +362,7 @@ poll) first emits what is buffered, so samples keep their order.
   10 um). The precisely timed output (`step-output "precise-interrupt"`) is what
   spreads steps.
 * Limit: `MAX_STEPS_PER_TICK` = 25 is the cap of every build (and of a
-  bench image's `burst-limit`). A build's own limit is
+  bench image's `steps-per-tick-limit`). A build's own limit is
   `step::max_steps_per_tick(chip, STEP ports, driven motors)`, generated
   as `board::MAX_STEPS_PER_TICK` and reported as
   `Capabilities::max_steps_per_tick`: on the G0 the burst cost model's

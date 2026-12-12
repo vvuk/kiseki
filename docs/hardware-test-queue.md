@@ -69,8 +69,8 @@ directory (relative to `fw/`, as before). It is the only way: the
 fails (user decision 2026-12-08). An older issue or bean that spells a
 `KISEKI_X=v` variable means the config node or `--set` that
 `cargo build-fw` names when the variable is set (`KISEKI_WATCHDOG=on` is
-`--config-node 'firmware { watchdog #true }'`, `KISEKI_BURST_LIMIT=25` is
-`--set burst-limit=25`). Under the debug probe: `--run`; a cargo profile
+`--config-node 'firmware { watchdog #true }'`, `KISEKI_STEPS_PER_TICK_LIMIT=25` is
+`--set steps-per-tick-limit=25`). Under the debug probe: `--run`; a cargo profile
 level: `--set opt-level=V`.
 
 **Trident** (main board: a BTT Manta M8P V2.0 (STM32H723) with the host, a
@@ -135,7 +135,7 @@ the build-option check (it reports only the board and link): the first
 and flash the config's image once with `cargo build-fw`. Cargo features
 (`bench-stream`, `tick-profile`, `panic-test`, `watchdog-test`, ...) are part of
 the hash too, and so are the bench options that change the image
-(`test-pwm-outputs`, `test-neopixel`, `burst-limit`, `step-mirror`,
+(`test-pwm-outputs`, `test-neopixel`, `steps-per-tick-limit`, `step-mirror`,
 `boot-marker`; since the review of ksk-uxyw), so a config always refuses a test
 or bench image. (A config's own `stepper-mirror` derives `step-mirror`: the host
 then expects that term, and refuses the image without it.)

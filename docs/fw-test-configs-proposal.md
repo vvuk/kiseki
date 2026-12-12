@@ -291,7 +291,7 @@ image) need.
   5.
 * Messages: every `KISEKI_X=v` in an error or warning names the option as
   the config spells it (`step-output "precise-interrupt"`, `firmware { status-pin }`,
-  `--set burst-limit`). The "Build it from fw/ with: KISEKI_BOARD=...
+  `--set steps-per-tick-limit`). The "Build it from fw/ with: KISEKI_BOARD=...
   cargo build-h7" hints (target, chip feature, opt level, log) become "build
   it with `cargo build-fw`": those mismatches only happen for a hand-run
   cargo. That is about 80 message strings in `kiseki-fw-stm32/build.rs` and
@@ -888,7 +888,7 @@ boards are self-contained, 8 (a) only open beans are rewritten.
 * Both `build.rs`: `from_process_env()` is the first statement;
   `DEFAULT_BOARD` gone ("the options file has no `board`"); every message
   that named `KISEKI_X=v` names the option (`step-output "precise-interrupt"`, `--set
-  burst-limit=N`); target, chip feature and opt-level mismatches name
+  steps-per-tick-limit=N`); target, chip feature and opt-level mismatches name
   `cargo build-fw`. The same rewording in `kiseki-fw-support` (`chip.rs`,
   `tables.rs`), the firmware's boot log strings and comments.
   `ChipFamily::build_command`, `BuildTarget::build_command` and

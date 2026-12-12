@@ -92,6 +92,12 @@ fn argument_errors_say_what_is_wrong() {
     assert!(e("a --board --config-node").contains("needs a value"));
     assert!(e("a --board --set link=usb").contains("--config-node"));
     assert!(e("a --board --set bogus=1").contains("not an option"));
+    // a renamed option says what it is called now
+    let r = e("a --board --set burst-limit=25");
+    assert!(
+        r.contains("was removed") && r.contains("`steps-per-tick-limit`"),
+        "{r}"
+    );
     assert!(e("a --board --set test-pwm-outputs").contains("KEY=VALUE"));
     assert!(e("a --board --features a,b/c").contains("not a feature name"));
     // printer-config mode: a board id or board file needs --board

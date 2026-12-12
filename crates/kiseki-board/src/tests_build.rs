@@ -659,7 +659,7 @@ fn build_hash_leaves_out_bench_board_link_and_id() {
         (OptionKey::DeviceId, "id1"),
         (OptionKey::DeviceIdSuffix, "chip"),
         (OptionKey::TestPwmOutputs, "PB1"),
-        (OptionKey::BurstLimit, "12"),
+        (OptionKey::StepsPerTickLimit, "12"),
         (OptionKey::StepMirror, "PB5"),
         (OptionKey::OptLevel, "3"),
         (OptionKey::SparePins, ""),
@@ -897,6 +897,7 @@ fn renamed_pwm_options_are_refused_with_the_new_name() {
     for (name, new) in [
         ("fan-pwm \"software\"", "`hardware-pwm`"),
         ("test-fans \"PB9\"", "`test-pwm-outputs`"),
+        ("burst-limit \"25\"", "`steps-per-tick-limit`"),
     ] {
         let e = parse(&format!("board \"x\"\n{name}\n"))
             .unwrap_err()
@@ -906,6 +907,7 @@ fn renamed_pwm_options_are_refused_with_the_new_name() {
     for (var, new) in [
         ("KISEKI_FAN_PWM", "firmware { hardware-pwm #false }"),
         ("KISEKI_TEST_FANS", "--set test-pwm-outputs="),
+        ("KISEKI_BURST_LIMIT", "--set steps-per-tick-limit="),
     ] {
         let e = BuildOptions::from_env_with(&env_of(&[(var, "x")]), &no_file)
             .unwrap_err()
@@ -1021,8 +1023,10 @@ fn bench_options_that_change_the_image_add_their_terms() {
         test_neopixel_hash(base, "PB9:TIM17_CH1"),
         0x1234_5678_ba66_b093
     );
-    assert_eq!(burst_limit_hash(base, 25), 0x1234_5678_60cc_2465);
-    let h: Vec<u64> = (1..=25).map(|n| burst_limit_hash(base, n)).collect();
+    assert_eq!(steps_per_tick_limit_hash(base, 25), 0x1234_5678_2c93_a7f9);
+    let h: Vec<u64> = (1..=25)
+        .map(|n| steps_per_tick_limit_hash(base, n))
+        .collect();
     for (i, a) in h.iter().enumerate() {
         assert_ne!(*a, base);
         assert_eq!(a >> 32, base >> 32, "the word is kept");
@@ -1037,7 +1041,7 @@ fn bench_options_that_change_the_image_add_their_terms() {
     let mut seen = vec![plain.build_hash(9)];
     for k in IMAGE_BENCH_OPTIONS {
         for v in ["PB5", "PB6"] {
-            let v = if *k == OptionKey::BurstLimit {
+            let v = if *k == OptionKey::StepsPerTickLimit {
                 if v == "PB5" { "5" } else { "6" }
             } else {
                 v
@@ -1048,7 +1052,7 @@ fn bench_options_that_change_the_image_add_their_terms() {
             assert!(!seen.contains(&h), "{k:?}={v}");
             seen.push(h);
             o.set(*k, format!(" {v} "));
-            if *k != OptionKey::BurstLimit {
+            if *k != OptionKey::StepsPerTickLimit {
                 assert_eq!(o.image_build_hash(9, &[]), h, "{k:?} trimmed");
             }
         }

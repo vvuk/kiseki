@@ -168,7 +168,7 @@ board mode: a board with no printer config (an in-memory config with one device
 common:
   --features F,..     cargo features passed through (bench-stream, panic-test, ...)
   --set KEY=VALUE     a bench/test option, repeatable: test-pwm-outputs, test-neopixel,
-                      boot-marker, step-mirror, burst-limit, allow-placeholder,
+                      boot-marker, step-mirror, steps-per-tick-limit, allow-placeholder,
                       opt-level, size-budget-pct. The first five change the image and
                       enter its build hash (a printer config's bring-up refuses it);
                       opt-level also sets the cargo profile's (cargo --config)
@@ -249,7 +249,7 @@ flash (docs/user/05-flashing.md; probe-rs, katapult over USB and CAN, rp2040-rom
                       --force-firmware-change), then the flash runs as
                       above, refusals and come-back check included. --features and the
                       --set options that change the image (test-pwm-outputs, test-neopixel,
-                      burst-limit, step-mirror, boot-marker) are in the hash: give the
+                      steps-per-tick-limit, step-mirror, boot-marker) are in the hash: give the
                       ones the ELF was built with
 
 Every firmware image is built with this tool: a bare `cargo build` in fw/ fails at
@@ -531,6 +531,12 @@ pub fn check_feature(f: &str, how: &str) -> Result<(), String> {
 /// `firmware_hint` where a firmware option goes instead.
 pub fn bench_key(k: &str, val: &str, how: &str, firmware_hint: &str) -> Result<OptionKey, String> {
     let Some(key) = OptionKey::ALL.iter().find(|o| o.file_name() == k) else {
+        if let Some((_, _, why)) = kiseki_board::build_options::REMOVED
+            .iter()
+            .find(|r| r.0 == k)
+        {
+            return Err(format!("{how} {k}: was removed, {why}"));
+        }
         let names: Vec<&str> = bench_keys().map(OptionKey::file_name).collect();
         return Err(format!(
             "{how} {k}: not an option (bench options: {})",

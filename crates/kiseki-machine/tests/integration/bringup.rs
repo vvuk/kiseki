@@ -37,19 +37,19 @@ fn board_hash_mismatch_says_reflash() {
     sim.stop();
 }
 
-/// A sweep bench image (`--set burst-limit=25`) reports a build hash of
+/// A sweep bench image (`--set steps-per-tick-limit=25`) reports a build hash of
 /// its own: a printer config's bring-up refuses it instead of planning to
 /// its hand-set step limit (review of ksk-afus, finding 7).
 #[test]
-fn burst_limit_bench_image_is_refused() {
+fn steps_per_tick_limit_bench_image_is_refused() {
     let cfg = config("ender3-skr-mini-test-fixture.kdl");
     let normal = cfg.expected_build(0).hash;
     let mut so = sim_opts([100.0, 100.0, 10.0]);
-    // The hash `build.rs` reports for `--set burst-limit=25` (the same
+    // The hash `build.rs` reports for `--set steps-per-tick-limit=25` (the same
     // function): not the normal build's. A plain bench image (no
-    // `burst-limit`) has the normal hash and brings up like a normal
+    // `steps-per-tick-limit`) has the normal hash and brings up like a normal
     // one (hardware held off: drivers, heaters and fans off).
-    let sweep = kiseki_board::build_options::burst_limit_hash(normal, 25);
+    let sweep = kiseki_board::build_options::steps_per_tick_limit_hash(normal, 25);
     assert_ne!(sweep, normal);
     so.board_hash = vec![Some(sweep)];
     so.max_steps_per_tick = Some(25);

@@ -155,7 +155,7 @@ what `cargo build-fw` writes, or from the environment variables below.
 | `neopixel` | the board's addressable-LED chain on or off |
 | `log` | defmt logging `on` or `off`; the default is off with 128 KiB of flash or less and on above. `DEFMT_LOG` must match, which the build checks |
 | `test-pwm-outputs`, `test-neopixel`, `boot-marker` | bench pins: test PWM outputs, a test LED chain, a boot-stage marker |
-| `burst-limit` | the advertised steps per tick, bench images only |
+| `steps-per-tick-limit` | the advertised steps per tick (1..=25), bench images only, every step output (was `burst-limit`) |
 | `allow-placeholder` | build from a board file with placeholders (test images only) |
 | `watchdog` | independent watchdog on or off |
 | `heat-without-watchdog` | allow heating in an image without a watchdog |

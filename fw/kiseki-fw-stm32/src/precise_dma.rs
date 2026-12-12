@@ -125,8 +125,16 @@ const _: () = {
     assert!(TICK_HZ == 8_000_000);
     assert!(crate::motion::MOTION_TICK_TICKS == H7_TICK_SLOTS * H7_SLOT_TICKS);
     assert!(GATE_US == 200);
-    // The advertised limit is the derived one.
-    assert!(board::MAX_STEPS_PER_TICK == step_ring::h7_dma(MOVING_MOTORS).steps_per_tick);
+    // The advertised limit is the derived one; a bench image's
+    // `steps-per-tick-limit` (K-697) may set any 1..=25 (the pulse rule).
+    assert!(
+        cfg!(feature = "bench-stream")
+            || board::MAX_STEPS_PER_TICK == step_ring::h7_dma(MOVING_MOTORS).steps_per_tick
+    );
+    assert!(
+        board::MAX_STEPS_PER_TICK >= 1
+            && board::MAX_STEPS_PER_TICK <= H7_TICK_SLOTS / step_ring::MIN_PERIOD
+    );
     // Within one slot: every ring's request inside the slot.
     assert!(STAGGER * 4 < 200);
 };

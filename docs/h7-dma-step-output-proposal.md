@@ -356,6 +356,13 @@ per step = 7.5-11 us of 50 us, the Octopus with 8 motors 20-30 us) was
 too low by about three: the bench gives 175 cycles per step, and the
 model gives the Octopus a limit of 1 (see "Fill cost rework (K-660)").
 
+**Bench limit override** (K-697): `--set steps-per-tick-limit=N` (1..=25,
+bench-stream images only; the former `burst-limit`, renamed because it now
+applies to every step output) is advertised as the image's limit,
+so `bench stream --profile s/c` sweeps above the fitted `h7_dma` limit to find
+where `TickOverrun` (the motion tick's cost guard) trips; the guard is unchanged, normal images and
+their build hash are unaffected (`full/zero-main-precise-dma-limit.kdl`).
+
 **Test configs** (`fw/test-configs/`): `zero-main-precise-dma.kdl` in the
 normal set (the Zero main image with the DRV-SPI bus and the bridge);
 `full/zero-main-precise-dma-mirror.kdl` (bench, mirrors on Y/Z STEP and

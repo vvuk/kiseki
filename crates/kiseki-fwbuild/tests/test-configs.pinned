@@ -260,6 +260,15 @@
     neopixel "off"
     log "on"
 
+[zero-main-precise-dma-limit] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb,bench-stream hash=0x02ec11d8d811ac71
+    board "sovol-zero-main"
+    link "usb"
+    spi-bus "DRV-SPI"
+    step-output "precise-dma"
+    neopixel "off"
+    log "on"
+    steps-per-tick-limit "25"
+
 [zero-main-precise-dma-mirror] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb,bench-stream hash=0x02ec11d80bfeebde
     board "sovol-zero-main"
     link "usb"

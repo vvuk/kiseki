@@ -55,7 +55,7 @@ only, **(e)** derived by the tool.
 | `KISEKI_TEST_NEOPIXEL` | stm32 | bench: LED data on a free pin | none | (d) |
 | `KISEKI_BOOT_MARKER` | stm32 | bench: pin toggled at boot stages | none | (d) |
 | `KISEKI_STEP_MIRROR` | stm32 | bench: analyser mirror pins | none | (d) |
-| `KISEKI_BURST_LIMIT` | stm32 | bench: advertised steps/tick | cost model | (d) |
+| `KISEKI_STEPS_PER_TICK_LIMIT` | stm32 | bench: advertised steps/tick | cost model | (d) |
 | `KISEKI_ALLOW_PLACEHOLDER` | rp | build a board file with placeholders | 0 | (d) |
 | `KISEKI_OPT_LEVEL` | stm32 (rp reads `OPT_LEVEL`) | expected opt level for an experiment | profile's | (d) |
 | `KISEKI_SIZE_BUDGET_PCT` | stm32 | size budget override | 85 % (exceptions in `build.rs`) | (d); default stays (e) in `build.rs` |
@@ -166,7 +166,7 @@ generic:  --link <name>  --bootloader none|<kind>@<off>  --flash-kib N
 common:   --features F,..           (test/bench cargo features, passed through)
           --set key=value           (bench/test options, repeatable: test-pwm-outputs,
                                      test-neopixel, boot-marker, step-mirror,
-                                     burst-limit, allow-placeholder, opt-level,
+                                     steps-per-tick-limit, allow-placeholder, opt-level,
                                      size-budget-pct)
           --out DIR                 (copy ELF/UF2 there; default fw/target/...)
           --clippy                  (run clippy instead of build, same options)
@@ -314,7 +314,7 @@ struct, whichever way the build started.
 
 Today (`crates/kiseki-machine/src/machine.rs`, bring-up): the host compares
 `device_id` (if `id=` given), `board_hash` (board file hash + link name,
-+ test PWM outputs/test chain/burst limit in bench images; `kiseki-board`
++ test PWM outputs/test chain/steps-per-tick limit in bench images; `kiseki-board`
 `build_hash`), the link kind, and for an eddy probe the `bus_mode`
 (khz, pull-ups) reported on the wire. `heat-without-watchdog` is checked
 against the image's flag.
@@ -565,7 +565,7 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   and `link` are in the base hash already; `device-id` is checked on its own
   (`IdMismatch`, `PreviousId`; PROPOSED: keeping it out lets a config without
   `id=` accept any id, as today). The bench and test options keep their own
-  terms folded on top (`test-pwm-outputs`, `test-neopixel`, `burst-limit`) or none
+  terms folded on top (`test-pwm-outputs`, `test-neopixel`, `steps-per-tick-limit`) or none
   (`boot-marker`, `step-mirror`, `opt-level`, `size-budget-pct`,
   `allow-placeholder`: not in the hash, as before).
 * Behaviour for other images (PROPOSED): the check lives in the machine bring-up
@@ -576,7 +576,7 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   build** is accepted exactly when its set options give the config's text (an
   unset option is not the same as the config's explicit `eddy-probe off`
   or `neopixel off`: a default SKR build without the config's variables is refused);
-  a **bench image** with a test-pwm-outputs, test-neopixel or burst-limit term has another
+  a **bench image** with a test-pwm-outputs, test-neopixel or steps-per-tick-limit term has another
   hash and is refused (as it was: its hash differed already); a bench image built
   with only `boot-marker`, `step-mirror`, `opt-level` or `size-budget-pct` changes
   no hash term and is accepted if its other options match. (Amended by the
@@ -598,7 +598,7 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   `board`, `link`, `device-id` stay out), `kiseki-fwbuild` (the hash of a tool plan
   equals the host's expectation for every device of every example printer, from the
   view and from the full load), `kiseki-machine` `bringup` (generic image, old image,
-  other hash, burst-limit bench image, plain bring-up), `kiseki-daemon` `devices`
+  other hash, steps-per-tick-limit bench image, plain bring-up), `kiseki-daemon` `devices`
   (`no-device` with the refusal, no heater). Hardware test 223.
 
 ### Slice 4 fix round (review of fwbuild4)

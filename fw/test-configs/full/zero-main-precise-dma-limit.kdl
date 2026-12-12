@@ -1,0 +1,14 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Sovol Zero main board, precise-dma sweep image (K-697): `bench-stream`
+// with `steps-per-tick-limit` 25 advertises 25 steps per tick instead of the
+// fitted `h7_dma` limit, so `kiseki-device bench stream --profile s`
+// can find where `TickOverrun` (the motion tick's cost guard) trips. It stays in force.
+test-build board="sovol-zero-main" {
+    features "bench-stream"
+    set "steps-per-tick-limit" "25"
+}
+firmware { step-output "precise-dma"; }
+spi-bus "d" from="main:DRV-SPI"

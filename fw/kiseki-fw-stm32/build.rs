@@ -603,7 +603,7 @@ fn main() {
             // The base (board and link) with the firmware-shaping options
             // and the cargo features other than the chip's (`watchdog-test`,
             // `bench-stream`, ...) folded in, then the bench terms
-            // (`test-pwm-outputs`, `burst-limit`, `boot-marker`, ...): such
+            // (`test-pwm-outputs`, `steps-per-tick-limit`, `boot-marker`, ...): such
             // an image is not the config's. The function `cargo build-fw`
             // computes the hash it expects with.
             // `log` resolved when not set (review finding 1): the hash says
@@ -1002,7 +1002,7 @@ fn main() {
         &format!("{memory_x}{stack_x}{ramtext_sections}{no_motors}"),
     );
     // precise-dma plays each port's ring, not one burst per STEP port:
-    // the burst limit's STEP-port refusal does not apply.
+    // the burst output's STEP-port refusal does not apply.
     let Some(max_steps) = (if precise_dma {
         Some(0)
     } else {
@@ -1063,27 +1063,26 @@ fn main() {
             "chip, STEP port count and driven motors; kiseki_fw_support::step::max_steps_per_tick",
         )
     };
-    // Bench images only: a burst limit set by hand (1..=25) to find the
-    // real limit on hardware (`bench stream --profile s`, hardware test
-    // #73). Never in a normal image.
-    let (max_steps, why) = match opt(OptionKey::BurstLimit) {
+    // Bench images only: a steps-per-tick limit set by hand (1..=25) for
+    // any step output, to find the real limit on hardware (`bench stream
+    // --profile s`, hardware test #73; K-697: where the overrun guard
+    // trips above the fitted limit, which stays in force). Never in a
+    // normal image.
+    let (max_steps, why) = match opt(OptionKey::StepsPerTickLimit) {
         None => (max_steps, why),
         Some(v) => {
             if std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_none() {
-                fail("`burst-limit` is for bench images only (--features bench-stream)");
-            }
-            if precise_interrupt || precise_dma {
-                fail("`burst-limit`: burst step output only (not a precise step-output)");
+                fail("`steps-per-tick-limit` is for bench images only (--features bench-stream)");
             }
             let n: u32 = v
                 .parse()
                 .ok()
                 .filter(|n| (1..=kiseki_fw_support::step::MAX_STEPS_PER_TICK).contains(n))
-                .unwrap_or_else(|| fail(format!("--set burst-limit={v}: 1..=25")));
+                .unwrap_or_else(|| fail(format!("--set steps-per-tick-limit={v}: 1..=25")));
             println!(
-                "cargo::warning=--set burst-limit={n}: bench image advertises {n} steps/tick instead of the build's {max_steps}"
+                "cargo::warning=--set steps-per-tick-limit={n}: bench image advertises {n} steps/tick instead of the build's {max_steps}"
             );
-            (n, "`burst-limit` (bench image)")
+            (n, "`steps-per-tick-limit` (bench image)")
         }
     };
     let _ = writeln!(

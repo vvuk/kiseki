@@ -398,7 +398,7 @@ the canonical text of the options that shape the firmware (every build
 option except the bench and test ones, `board`, `link`, `device-id` and
 `device-id-suffix`: `OptionKey::in_build_hash`) and the cargo features
 beyond the chip's, first four bytes big-endian; the bench terms
-(`test-pwm-outputs`, `test-neopixel`, `burst-limit`, `step-mirror`,
+(`test-pwm-outputs`, `test-neopixel`, `steps-per-tick-limit`, `step-mirror`,
 `boot-marker`) fold into the lower half on top (`step-mirror` is also
 derived from a config's `stepper-mirror`; the host's expected hash then
 carries its term). Options never change the

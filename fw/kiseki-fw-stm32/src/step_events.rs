@@ -77,8 +77,9 @@ pub const LIMITS: Limits = kiseki_fw_support::step_interval::g0_timed(MOVING_MOT
 pub const TIMING: PlayTiming = PlayTiming::for_tick(crate::hal::TICK_HZ);
 
 const _: () = {
-    // The capability is the derived limit.
-    assert!(board::MAX_STEPS_PER_TICK == LIMITS.steps_per_tick);
+    // The capability is the derived limit; a bench image's
+    // `steps-per-tick-limit` (K-697) may set any 1..=25.
+    assert!(cfg!(feature = "bench-stream") || board::MAX_STEPS_PER_TICK == LIMITS.steps_per_tick);
     assert!(LIMITS.steps_per_tick >= 1);
     assert!(LIMITS.handler <= LIMITS.share);
     assert!(LIMITS.tick_cost <= LIMITS.budget);
@@ -91,8 +92,9 @@ const _: () = {
     // The limits are derived for the motion tick this build runs.
     assert!(crate::motion::MOTION_TICK_TICKS == kiseki_fw_support::step_interval::G0_TIMED_PERIOD);
     assert!(TIMING.valid());
-    // The graceful burst (least period) is above the limit.
-    assert!(LIMITS.steps_per_tick * TIMING.min_period <= crate::motion::MOTION_TICK_TICKS);
+    // The graceful burst (least period) is above the advertised limit (the
+    // fitted one, or a bench image's `steps-per-tick-limit`).
+    assert!(board::MAX_STEPS_PER_TICK * TIMING.min_period <= crate::motion::MOTION_TICK_TICKS);
     assert!(board::MOTOR_COUNT <= kiseki_fw_support::step_interval::MAX_MOTORS);
     assert!(board::STEP_PORTS.len() == 1);
 };

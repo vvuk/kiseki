@@ -105,6 +105,10 @@ expect_out 'step-output "precise-dma"' \
     cargo build-fw fw/test-configs/full/octopus-precise-dma.kdl --print
 expect_out 'step-mirror "PC9,-/PD10,PD8/PD9,PA8/PA9"' \
     cargo build-fw fw/test-configs/full/zero-main-precise-dma-mirror.kdl --print
+# K-697: the bench-only steps-per-tick limit by hand on precise-dma (the
+# overrun guard stays in force; build.rs refuses it without bench-stream).
+expect_out 'steps-per-tick-limit' \
+    cargo build-fw fw/test-configs/full/zero-main-precise-dma-limit.kdl --print
 expect_refusal 'built for the STM32H7 only' \
     cargo build-fw configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board \
     --config-node 'firmware { step-output "precise-dma"; }' --print

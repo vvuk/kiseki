@@ -764,7 +764,7 @@ flash (text 88 360 + data 168). No wire or evaluator change.
 **The run.** `--elf` requires `--flash`; `--out` and `--clippy` are
 refused with it; `--features` and `--set` are taken: the cargo features
 are in the hash, and so is each `--set` option that changes the image
-(`test-pwm-outputs`, `test-neopixel`, `burst-limit`, `step-mirror`,
+(`test-pwm-outputs`, `test-neopixel`, `steps-per-tick-limit`, `step-mirror`,
 `boot-marker`; `BuildOptions::image_build_hash`, the function both build
 scripts use; `allow-placeholder`, `opt-level`, `size-budget-pct` change no
 byte and stay out). The `--elf` path never looks for the checkout, never
