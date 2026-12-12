@@ -5,7 +5,9 @@
 //! Status LED patterns, in steps of [`STEP_MS`] (user decision
 //! 2026-12-06). The plain slow blink (1 s on / 1 s off) means normal
 //! operation; every other pattern, the fast blink included, means an
-//! irregular state. Every flash pattern is followed by the same 1 s dark
+//! irregular state. A board whose status LED is a light (`led` with
+//! `normal="steady"`) shows [`Pattern::Steady`] in normal operation
+//! instead; the irregular patterns are unchanged. Every flash pattern is followed by the same 1 s dark
 //! pause, so its frame length varies.
 
 /// Length of one pattern step: the caller's period.
@@ -23,6 +25,8 @@ const PAUSE: u32 = 20;
 pub enum Pattern {
     /// Host connected: 1 s on, 1 s off.
     Normal,
+    /// Host connected, on a board whose LED is a light: steady on.
+    Steady,
     /// Fault latched: 100 ms on, 100 ms off.
     Fault,
     /// This many 100 ms flashes, then the pause.
@@ -46,6 +50,7 @@ impl Pattern {
     fn frame(self) -> u32 {
         match self {
             Self::Normal => 40,
+            Self::Steady => 1,
             Self::Fault => FLASH,
             // Up to the end of the last flash, then the pause.
             Self::Flashes(n) => u32::from(n)
@@ -60,6 +65,7 @@ impl Pattern {
     fn on(self, step: u32) -> bool {
         match self {
             Self::Normal => step < 20,
+            Self::Steady => true,
             Self::Fault => step < LIT,
             Self::Flashes(n) => step < u32::from(n).saturating_mul(FLASH) && step % FLASH < LIT,
             Self::Bench => matches!(step, 0..=5 | 10 | 11),
@@ -108,6 +114,7 @@ mod tests {
         let flashes = |n| vec!["##"; n].join("..") + &pause;
         for (p, frame) in [
             (Pattern::Normal, "#".repeat(20) + &pause),
+            (Pattern::Steady, "#".into()),
             (Pattern::Fault, "##..".into()),
             (Pattern::NO_HOST, flashes(2)),
             (Pattern::OVERRUN, flashes(3)),
@@ -118,6 +125,13 @@ mod tests {
             let got = draw(&mut Blinker::default(), p, frame.len() * 2);
             assert_eq!(got, frame.repeat(2), "{p:?}");
         }
+    }
+
+    #[test]
+    fn steady_is_always_on_and_others_start_fresh() {
+        let mut b = Blinker::default();
+        assert_eq!(draw(&mut b, Pattern::Steady, 50), "#".repeat(50));
+        assert_eq!(draw(&mut b, Pattern::NO_HOST, 4), "##..");
     }
 
     #[test]

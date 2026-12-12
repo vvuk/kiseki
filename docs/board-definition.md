@@ -58,7 +58,7 @@ R = required, O = optional. Every top-level node is optional unless marked R.
 | `heater`, `pwm-output` | name, `pin=`, `connector=` O, `active-low=` R (polarity from the schematic, no default); `pwm-output` only: `pwm="TIMx_CHy"` O, `pwm-hz=` O | | PWM-capable switched power output; a `pwm-output` is generic (a fan or a light is a printer-config role placed on one; the old keyword `fan` is an error); "Hardware PWM" below |
 | `thermistor` | name, `pin=`, `pullup-ohm=` (integer ohms), `series-ohm=` O | `jumper "<name>" pullup-ohm=` O (repeatable; declares that jumper) | the sensor type belongs to the printer config; "Thermistors" below |
 | `input` | name, `pin=`, `external-pull=` R (`none`\|`up`\|`down`: resistor fitted on the board), `pull=` O (default MCU pull, `none`\|`up`\|`down`, default `none`), `filter=` O (`"rc"`), `connector=` O | | endstops, detect lines |
-| `output`, `led` | name, `pin=`, `active-low=` O | | |
+| `output`, `led` | name, `pin=`, `active-low=` O; `led` only: `normal=` O (`"blink"` default, or `"steady"`) | | `normal="steady"`: the status LED is a light (Sovol Zero chamber light) and stays on in normal operation; see the `led` paragraph below. In the board hash |
 | `neopixel` | name, `pin=`, `timer=` O (`"TIMx_CHy"` or `"TIMx_CHyN"`) | | addressable LED data line; "Neopixel timer" below |
 | `eeprom`, `sd-card`, `accelerometer`, `rtd` | name, `kind=` (optional for `sd-card` only), exactly one of `spi-bus= cs=` or `i2c-bus= address=`, `connector=` O; `sd-card`: `detect=` O (name of an `input`) | `rtd`: `reference-ohm` O | on-board devices; an `accelerometer kind="adxl345"` or `kind="lis2dw12"` on a `spi-bus` is what the STM32G0 firmware reads (the kind picks the driver) (`accelerometer` with its bus in `spi-bus`, `fw/README.md`; its bus's pins must be a G0B1 SPI's, `cs=` is driven as a GPIO) |
 | `header` | name | `label` O; `pin <n> "<mcu pin>" label= external-pull= pull=` (all O; pulls as on `input`, default `none`) or `pin <n> power=`\|`gnd=#true`\|`reset=#true` | generic connectors |
@@ -316,10 +316,20 @@ firmware) reads the file in `build.rs` and generates the following:
      default image has **zero** toggle pins. The simulator's board-derived
      device (`SimResources::from_board`) follows the same rule.
    * **Inputs** (trigger conditions): the device's input table (below).
-   * `led`s belong to the firmware: the first one is the status LED, used
-     for state patterns (user decision 2026-11-26). A board without an `led`
+   * `led`s belong to the firmware: the status LED is the `led` named
+     `STATUS`, else the first `led` (`Board::status_led()`, used by both
+     firmware builds), used for state patterns (user decision
+     2026-11-26). A `status-pin` build option replaces it. A board without an `led`
      (and a build without `status-pin`) has no status LED: the image
-     drives no pin.
+     drives no pin. `normal="steady"` on the status `led` shows it steady
+     on while the host is connected instead of the 1 s / 1 s blink (K-595);
+     every irregular pattern is unchanged. A panic holds the LED on until
+     the watchdog resets (about 0.5 s), and a hang freezes it on, so on
+     such a board a panic or a hang looks like normal operation until the
+     watchdog resets. The property is refused on `output` and on any `led`
+     that is not the status LED (a load error naming the node). With a
+     `status-pin` build option the board's LED is not used, so its
+     `normal=` does not apply and the image blinks normally.
    * Heaters, `pwm-output`s and `output`s are not toggle pins. Heaters and
      `pwm-output`s are held inactive from boot; `output`s (e.g. the SKR's PS-ON, a generic
      output for an external PSU whose polarity the printer config gives)

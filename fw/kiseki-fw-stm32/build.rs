@@ -443,18 +443,19 @@ fn main() {
     // the blink to a free pin.
     let status_env = opt(OptionKey::StatusPin);
     // A board with neither has no status LED: the image drives no pin.
-    let led: Option<(String, bool, String)> = match (board.status_led(), status_env) {
+    let led: Option<(String, bool, String, bool)> = match (board.status_led(), status_env) {
         (_, Some(p)) => {
             // Same on-board check as the spare pins: never a heater,
             // PWM output, output, stepper, bus, link or SWD pin.
             let s = kiseki_fw_support::tables::status_pin(&device, &p)
                 .unwrap_or_else(|e| fail(format!("`status-pin`: board {}: {e}", board.id)));
-            Some((s.pin, false, "`status-pin`".to_string()))
+            Some((s.pin, false, "`status-pin`".to_string(), false))
         }
         (Some((r, o)), None) => Some((
             o.pin.to_string(),
             o.active_low,
             format!("led \"{}\"", r.name),
+            o.steady,
         )),
         (None, None) => None,
     };
@@ -774,7 +775,7 @@ fn main() {
         );
     }
     match &led {
-        Some((pin, _, note)) => {
+        Some((pin, _, note, _)) => {
             let _ = writeln!(
                 rs,
                 "/// Status LED pin name ({note}).\npub const STATUS_LED_PIN: &str = {pin:?};"
@@ -1517,7 +1518,7 @@ fn main() {
     }
     // The status LED belongs to the firmware (never an exposed pin).
     println!("cargo::rustc-check-cfg=cfg(status_led)");
-    if let Some((led_pin, led_active_low, _)) = &led {
+    if let Some((led_pin, led_active_low, _, led_steady)) = &led {
         let Some((led_port, led_n)) = kiseki_fw_support::tables::port_pin(led_pin) else {
             fail(format!("status LED pin {led_pin} is not a GPIO pin"))
         };
@@ -1525,13 +1526,14 @@ fn main() {
         let _ = writeln!(
             rs,
             "/// Takes the status LED pin (inactive).\nmacro_rules! status_led {{ ($p:ident) => {{ Some(crate::hal::OutPin::new($p.{led_pin}, {led_active_low})) }}; }}\npub(crate) use status_led;\n\
-             /// Status LED as (port, pin, level that lights it), for the panic handler.\npub const STATUS_LED_ON: (u8, u8, bool) = ({led_port}, {led_n}, {});",
+             /// Status LED as (port, pin, level that lights it), for the panic handler.\npub const STATUS_LED_ON: (u8, u8, bool) = ({led_port}, {led_n}, {});\n\
+             /// Normal operation keeps the status LED on (board `led` `normal=\"steady\"`).\npub const STATUS_LED_STEADY: bool = {led_steady};",
             !led_active_low
         );
     } else {
         let _ = writeln!(
             rs,
-            "/// No status LED: nothing to take.\nmacro_rules! status_led {{ ($p:ident) => {{ None::<crate::hal::OutPin> }}; }}\npub(crate) use status_led;"
+            "/// No status LED: nothing to take.\nmacro_rules! status_led {{ ($p:ident) => {{ None::<crate::hal::OutPin> }}; }}\npub(crate) use status_led;\n/// No status LED.\npub const STATUS_LED_STEADY: bool = false;"
         );
     }
     write(&out.join("board.rs"), &rs);

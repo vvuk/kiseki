@@ -122,7 +122,11 @@ pub async fn run(mut wd: Watchdog, watchdog: bool, mut led: Option<crate::Led>) 
             let pattern = if faulted {
                 Pattern::Fault
             } else if crate::usb_link::session_open() {
-                Pattern::Normal
+                if crate::board::STATUS_LED_STEADY {
+                    Pattern::Steady
+                } else {
+                    Pattern::Normal
+                }
             } else {
                 Pattern::NO_HOST
             };

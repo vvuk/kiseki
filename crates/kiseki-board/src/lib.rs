@@ -267,7 +267,7 @@ impl Board {
             .find(|b| b.name == name && b.kind.node_type() == node_type)
     }
 
-    /// The first resource of type `led`, as the conventional status LED.
+    /// The status LED: the `led` named "STATUS", else the first `led`.
     pub fn status_led(&self) -> Option<(&Resource, &DigitalOutput)> {
         let named = |n: &str| {
             self.resources.iter().find_map(|r| match &r.kind {
@@ -626,6 +626,24 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
     // mcu: flash layout.
     if let Err(e) = check_flash(&b.mcu) {
         err(o("mcu", ""), e, None);
+    }
+
+    // `normal="steady"` only means something on the status LED.
+    let status = b.status_led().map(|(r, _)| r.name.as_str());
+    for r in &b.resources {
+        if let ResourceKind::Led(l) = &r.kind
+            && l.steady
+            && Some(r.name.as_str()) != status
+        {
+            err(
+                o("led", &r.name),
+                format!(
+                    "led `{}`: `normal=\"steady\"` is only for the status LED (the led named \"STATUS\", else the first led)",
+                    r.name
+                ),
+                None,
+            );
+        }
     }
 
     // TMC2209 UART addresses: 0..=3, unique per bus.

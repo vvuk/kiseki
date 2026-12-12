@@ -157,8 +157,10 @@ input "LIMIT_Y" pin="PD1" external-pull="none" pull="up"      // [PIN] "y-axis l
 // as a plain output. It is the only light the MCU drives, so it is this board's status LED
 // (the firmware's; a printer config cannot also use it). High = on [STOCK]; confirmed by
 // hardware test 324, which saw the "2 flashes" pattern on it. On the Zero this connector
-// feeds the chamber light: K-595 makes normal operation keep the light on.
-led "LED1" pin="PD13"
+// feeds the chamber light, so `normal="steady"` keeps it on in normal operation (K-595);
+// the irregular patterns (2 flashes without host, fault, ...) still show. A panic holds the
+// LED on until the watchdog resets, so it looks like normal operation until then.
+led "LED1" pin="PD13" normal="steady"
 
 // Camera light "K_LED_CAMERA-: PE2" on the camera connector [PIN]: PE2 on the light's
 // minus side. Polarity UNVERIFIED (not in [STOCK]); left undriven until a config assigns it.

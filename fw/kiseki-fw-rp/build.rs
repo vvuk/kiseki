@@ -270,7 +270,7 @@ fn main() {
         "/// Hardware watchdog (`watchdog`, default on).\npub const WATCHDOG: bool = {watchdog};"
     );
 
-    // Status LED: the board's first `led`.
+    // Status LED: `Board::status_led()` (the `led` named STATUS, else the first).
     println!("cargo::rustc-check-cfg=cfg(status_led)");
     // The shared outbox (`kiseki-fw-stm32/src/outbox.rs`) has link-specific
     // parts: this crate's only link is USB.
@@ -279,10 +279,8 @@ fn main() {
     println!("cargo::rustc-cfg=link_usb");
     println!("cargo::rustc-check-cfg=cfg(eddy_probe_bus)");
     println!("cargo::rustc-check-cfg=cfg(adc)");
-    let led = board.resources.iter().find_map(|r| match &r.kind {
-        ResourceKind::Led(o) => Some((r.name.clone(), o.clone())),
-        _ => None,
-    });
+    // Same pick as the STM32 image: `Board::status_led()`.
+    let led = board.status_led().map(|(r, o)| (r.name.clone(), o.clone()));
     match &led {
         Some((name, o)) => {
             let n = gpio(o.pin.as_str())
@@ -291,16 +289,18 @@ fn main() {
             let _ = writeln!(
                 rs,
                 "/// Status LED `{name}` ({}).\npub const STATUS_LED_PIN: &str = {:?};\n/// Its polarity.\npub const STATUS_LED_ACTIVE_LOW: bool = {};\n\
+                 /// Normal operation keeps it on (`normal=\"steady\"`).\npub const STATUS_LED_STEADY: bool = {};\n\
                  /// The LED pin.\nmacro_rules! status_led_pin {{ ($p:ident) => {{ $p.PIN_{n} }}; }}\npub(crate) use status_led_pin;",
                 o.pin,
                 o.pin.as_str(),
-                o.active_low
+                o.active_low,
+                o.steady
             );
         }
         None => {
             let _ = writeln!(
                 rs,
-                "/// No status LED.\npub const STATUS_LED_PIN: &str = \"none\";"
+                "/// No status LED.\npub const STATUS_LED_PIN: &str = \"none\";\npub const STATUS_LED_STEADY: bool = false;"
             );
         }
     }

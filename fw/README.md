@@ -405,9 +405,16 @@ in the hwtest beans (`beans list -S hwtest`).
   | 5 flashes | a boot check failed (`BootCheck`, until reset: crystal, TIM2 clock, USB supply); wins over the others but the guard (PROPOSED) |
   | 4 flashes | interrupt priorities wrong (`InterruptPriority`, until reset); wins over the others but the guard and a boot check (PROPOSED) |
   | fast blink, 100 ms on / 100 ms off | fault latched (`clear-fault`); wins over "host connected" and "no host" |
-  | steady on | panic; the watchdog resets ~0.5 s later |
+  | steady on | panic; the watchdog resets ~0.5 s later (a board whose `led` has `normal="steady"`, the Sovol Zero's chamber light, shows this in normal operation too, so a panic or a hang, which freezes the LED on, looks like normal until the watchdog resets) |
   | frozen (on or off, not changing) | hang; the watchdog resets ~0.5 s later |
   | off | rebooting into the bootloader |
+
+  A board whose status LED is a light sets `normal="steady"` on its `led`
+  (`docs/board-definition.md`): "host connected" is then steady on instead of
+  the slow blink; the other patterns are unchanged. Only the status LED
+  (the `led` named `STATUS`, else the first) may carry it; on another `led`
+  the board file is refused. A `status-pin` build option replaces the board's
+  LED, so `normal=` does not apply and that image blinks normally.
 
   A board may have no status LED: with no `led` and no `status-pin` the
   image drives no pin and no pattern is shown (the supervisor, the watchdog
@@ -490,7 +497,7 @@ body); `cargo build-fw` writes them to the options file `build.rs` reads:
 | `can-bitrate` | `link "can" ... bitrate=500000` | `1000000` | CAN bit rate for CAN links (10000..=1000000); must be hit exactly from the crystal with 8..25 quanta per bit (8 MHz: 1000000, 800000, 500000, 250000, 125000, ...; others fail the build); must match `ip link set <if> type can bitrate ...` |
 | `device-id` | `link "usb" id="eddy"` | derived from the MCU UID (12 base-32 characters) | device id: USB serial number and identify; 1 to 20 of `a-z 0-9 -` (checked); for boards whose UID is unusable or for readable names |
 | `device-id-suffix` | `link ... id="tool-0000" id-suffix="chip"` | none | `chip`: `device-id` is a prefix (at most 15 characters) and the id is `<prefix>-xxxx`, `xxxx` the first 4 hex digits of the chip's Katapult CAN UUID (`-none` on a chip without a usable unique id: none, or all 0x00 / all 0xFF bytes, as an RP2040 whose flash unique id cannot be read): one image for identical boards (`docs/config.md`) |
-| `status-pin` | `firmware { status-pin "PB9" }` | board's first `led`, else none | status LED pin instead of the board's `led` (or for a board without one, which otherwise has no status LED); must not be a pin used on-board (checked like spare pins) |
+| `status-pin` | `firmware { status-pin "PB9" }` | board's status `led` (named `STATUS`, else the first), else none | status LED pin instead of the board's `led` (or for a board without one, which otherwise has no status LED); must not be a pin used on-board (checked like spare pins) |
 | `spare-pins` | `firmware { spare-pins "IO.1" "EXP1.3" }` | none | header pins exposed as toggle pins 0, 1, ... (the only host pins) |
 | `watchdog` | `firmware { watchdog #false }` | `on` (every bootloader) | independent watchdog (see Status); `off` is for bench work and does not heat |
 | `log` | `firmware { log #true }` | `off` at 128 KiB flash or less after the bootloader offset, `on` above (always stated, so it is in the build hash) | defmt logging over RTT; the tool sets `DEFMT_LOG` to match. See "Logging on or off" |

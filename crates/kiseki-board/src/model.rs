@@ -618,6 +618,10 @@ pub struct DigitalOutput {
     pub pin: Pin,
     /// Active low.
     pub active_low: bool,
+    /// `led` only: `normal="steady"`, the status LED stays on in normal
+    /// operation instead of the slow blink.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub steady: bool,
 }
 
 /// An on-board bus device (`eeprom`, `sd-card`, `accelerometer`, `rtd`).

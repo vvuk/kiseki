@@ -118,6 +118,8 @@ fn pattern(overrun: bool, boot: bool, prio: bool, fault: bool, host: bool) -> Pa
         Pattern::NO_HOST
     } else if cfg!(feature = "bench-stream") {
         Pattern::Bench
+    } else if crate::board::STATUS_LED_STEADY {
+        Pattern::Steady
     } else {
         Pattern::Normal
     }

@@ -1113,12 +1113,22 @@ fn resource(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<ResourceKind>
             })
         }
         "output" | "led" => {
-            shape(ctx, node, 1, &["pin", "active-low"], false);
+            let props: &[&str] = if ty == "led" {
+                &["pin", "active-low", "normal"]
+            } else {
+                &["pin", "active-low"]
+            };
+            shape(ctx, node, 1, props, false);
             let pin = req_pin(ctx, node, "pin");
             let al = opt_bool(ctx, node, "active-low");
+            let steady = match prop(node, "normal") {
+                None => Some(false),
+                Some(e) => v_enum(ctx, e, &[("blink", false), ("steady", true)]),
+            };
             let o = DigitalOutput {
                 pin: pin?,
                 active_low: al?,
+                steady: steady?,
             };
             if ty == "led" {
                 ResourceKind::Led(o)

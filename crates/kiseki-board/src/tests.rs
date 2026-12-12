@@ -1876,3 +1876,41 @@ fn rp2040_boot2_row_matches_the_firmware_build() {
         Some("GENERIC_03h boot2, flash clock divider 2")
     );
 }
+
+#[test]
+fn led_normal_steady() {
+    let with = |node: &str| load_text(&format!("{MINI}{node}\n"));
+    let plain = with("led \"L\" pin=\"PA5\"").unwrap();
+    let blink = with("led \"L\" pin=\"PA5\" normal=\"blink\"").unwrap();
+    let steady = with("led \"L\" pin=\"PA5\" normal=\"steady\"").unwrap();
+    assert!(!plain.status_led().unwrap().1.steady);
+    assert_eq!(plain.hash(), blink.hash());
+    assert!(steady.status_led().unwrap().1.steady);
+    assert_ne!(plain.hash(), steady.hash());
+    // Meaningless on an `output`, and only two values.
+    assert!(has(
+        &errors(&format!(
+            "{MINI}output \"O\" pin=\"PA5\" normal=\"steady\"\n"
+        )),
+        "normal"
+    ));
+    assert!(!errors(&format!("{MINI}led \"L\" pin=\"PA5\" normal=\"on\"\n")).is_empty());
+    // Only the status LED (named STATUS, else the first) may be steady.
+    let two = |a: &str, b: &str| load_text(&format!("{MINI}{a}\n{b}\n"));
+    let e = two(
+        "led \"A\" pin=\"PA5\"",
+        "led \"B\" pin=\"PA6\" normal=\"steady\"",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("led `B`") && e.contains("status LED"), "{e}");
+    let ok = two(
+        "led \"A\" pin=\"PA5\"",
+        "led \"STATUS\" pin=\"PA6\" normal=\"steady\"",
+    )
+    .unwrap();
+    assert_eq!(ok.status_led().unwrap().0.name, "STATUS");
+    assert!(ok.status_led().unwrap().1.steady);
+    let zero = Board::load(boards_dir().join("sovol-zero-main.board.kdl")).unwrap();
+    assert!(zero.status_led().unwrap().1.steady);
+}
