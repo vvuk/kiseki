@@ -292,7 +292,15 @@ run on hardware.
   two reloads of stack arguments, no division in the fill path) and fitted the cost model to that
   bench: three motors now advertise 16 (hardware test 380 re-measures the
   reworked fill). The Zero's config uses `precise-dma` since then;
-  printing with it is hardware test 378.
+  printing with it is hardware test 378. Every H7 image (H723, H750) links
+  its stack and the motion tick's statics (`motion::MOTION`, `MOTION_CTX`,
+  `SHARED`) in the single-cycle DTCM instead of the uncached AXI SRAM,
+  with every DMA buffer, the task pool and the Katapult slot left in the
+  AXI SRAM (K-665, `fw/README.md` "H7 memory"; `fw/check-h7-ram.sh`
+  checks each image); built, not run on hardware: the tick cost before
+  and after is hardware test 383 (Zero), boot and the DMA users on an H723
+  hardware test 384. The cost model and the advertised limits are
+  unchanged until then.
 
 ## Known open problems
 
@@ -314,7 +322,7 @@ defects.
 | ksk-k1u0 | the EBB36 image with the eddy probe bus no longer fits the Katapult region (60 B over) |
 | ksk-ppyp | periodic topics (thermal reports, sensor batches) can starve under a flood of requests |
 | ksk-jlm3 | no output is bound to the thermal power cut-off: a shorted heater switch cannot be disconnected |
-| ksk-jtlj (K-97) | no stack high-water mark; on the G0 and H7 no overflow guard either (the STM32F103 links its stack below the statics, so an overflow faults into the HardFault handler, K-618, when its first write below the SRAM lands in the 2032 reserved bytes, which `fw/check-stack-frames.sh` keeps every frame small enough for; not run on hardware, hwtest 363) |
+| ksk-jtlj (K-97) | no stack high-water mark; on the G0 no overflow guard either (the STM32F103 links its stack below the statics, so an overflow faults into the HardFault handler, K-618, when its first write below the SRAM lands in the 2032 reserved bytes, which `fw/check-stack-frames.sh` keeps every frame small enough for; not run on hardware, hwtest 363; the STM32H7 links it at the bottom of the DTCM, above 896 KiB of reserved space, K-665; not run on hardware, hwtest 383) |
 | blt-svab | a driver that resets alone (motor supply dip) is still believed configured; nothing polls its status |
 | blt-yumy | link-delay asymmetry biases the clock model and is unmeasured on real links |
 | ksk-7q0o | virtual time cannot model a slow host |

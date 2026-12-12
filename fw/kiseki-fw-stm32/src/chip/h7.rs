@@ -49,24 +49,28 @@
 //!   cycles per step against 60). Hence the DTCM below (K-665); the cost
 //!   constants stay until hardware measures again.
 //! * **RAM.** Two regions (memory.x, `kiseki_fw_support::chip::ram` and
-//!   `chip::dtcm`). The stack is in the DTCM at 0x2000_0000 (128 KiB, the
-//!   M7's single-cycle data RAM, which only the core and the MDMA reach:
-//!   RM0468 Rev 3 Table 2 p. 106, RM0433 Rev 9 Table 3 p. 104), from just
-//!   below the top (the last 16 bytes are left out for the H750's second
-//!   Katapult slot) down to 0x2000_0000. `.data`, `.bss` (the task pool,
-//!   every DMA buffer: precise-dma rings, socket-line buffers) and the
-//!   Katapult request slot are in the AXI SRAM at 0x2400_0000, which DMA1,
-//!   DMA2 and the OTG core reach. No buffer handed to a DMA stream or the
-//!   USB core is ever on the stack (fw/README.md "H7 memory": the audit).
+//!   `chip::dtcm`). The DTCM at 0x2000_0000 (128 KiB, the M7's
+//!   single-cycle data RAM, which only the core and the MDMA reach:
+//!   RM0468 Rev 3 Table 2 p. 106, RM0433 Rev 9 Table 3 p. 104) holds the
+//!   motion tick's statics (`motion::MOTION`, `MOTION_CTX`, `SHARED`, at
+//!   the top; the last 16 bytes are left out for the H750's second
+//!   Katapult slot) and below them the stack, down to 0x2000_0000.
+//!   `.data`, the rest of `.bss` (the task pool, every DMA buffer:
+//!   precise-dma rings, socket-line buffers) and the Katapult request slot
+//!   are in the AXI SRAM at 0x2400_0000, which DMA1, DMA2 and the OTG core
+//!   reach. No buffer handed to a DMA stream or the USB core is on the
+//!   stack or in those three statics (fw/README.md "H7 memory": the audit;
+//!   `fw/check-h7-ram.sh` checks every image's placement).
 //!   `__pre_init` (below) clears the whole DTCM region with word stores
 //!   before anything runs: its content after power-on is undefined and its
 //!   ECC is checked on every read and partial write. A stack overflow runs
 //!   below 0x2000_0000 into reserved space (a bus error, inferred from
 //!   the manuals' register-table note, not stated for the memory map;
-//!   hwtest 383 confirms it) and enters the HardFault handler through the same entry as the F103's
-//!   (`cfg(stack_below_statics)`, `panic.rs`), which reports it and puts
-//!   the outputs in their safe state; before K-665 an overflow ran over
-//!   `.bss` unnoticed.
+//!   hwtest 383 confirms it) and enters the HardFault handler through the
+//!   same entry as the F103's (`cfg(stack_below_statics)`, `panic.rs`),
+//!   which reports it and puts
+//!   the outputs in their safe state, without reaching the statics above
+//!   the stack; before K-665 an overflow ran over `.bss` unnoticed.
 //!   **Limitation: no FP code.** The target is hard-float and the FPU is
 //!   on with lazy FP stacking, but that entry does not handle lazy FP
 //!   state: after an overflow the FP frame would lie below the DTCM and

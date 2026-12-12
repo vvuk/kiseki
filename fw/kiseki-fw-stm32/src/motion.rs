@@ -146,6 +146,16 @@ pub type Link = LinkCtx<'static, { board::MOTOR_COUNT }, QUEUE_DEPTH, PIN_SLOTS>
 type LinkParts = kiseki_fw_core::ctx::LinkParts<'static, { board::MOTOR_COUNT }, QUEUE_DEPTH>;
 
 /// fw-core's shared state (.bss), split once by [`install`].
+///
+/// [`SHARED`], [`MOTION`] and [`MOTION_CTX`] are the motion tick's state:
+/// on the STM32H7 `memory.x` places them in the DTCM by name (K-665,
+/// `build.rs`; single-cycle, where the AXI SRAM is uncached), which no DMA
+/// stream and no USB core can reach. So no buffer a DMA stream or the USB
+/// core reads or writes may ever be a part of them (of `BoardHal`, say):
+/// such a buffer is a static of its own (`precise_dma::RINGS`,
+/// `socket_bus::TX_BUF`). Keep the names: `memory.x` matches them, and the
+/// link fails if one is missing. [`LINK_STORE`] (thread mode only) stays in
+/// the AXI SRAM.
 static SHARED: static_cell::StaticCell<KisekiShared> = static_cell::StaticCell::new();
 
 /// What the motion interrupt owns: M and H, the board's motion half, the

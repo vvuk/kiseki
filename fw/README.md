@@ -929,8 +929,10 @@ STM32F103 links its stack at the bottom of RAM, below the statics (K-618,
 the HardFault handler, as long as no frame jumps the 2032 reserved bytes
 below the SRAM (`cargo build-fw` runs `fw/check-stack-frames.sh` on every
 image it links for those chips). The H7 links its stack in the DTCM,
-from 0x2001_FFF0 down to 0x2000_0000 ("H7 memory", K-665): almost
-128 KiB, and an overflow runs into the 896 KiB reserved below the DTCM
+from the start of the motion statics (at the top of the DTCM) down to
+0x2000_0000 ("H7 memory", K-665). That is 117 024 B on the Zero main and
+100 456 B on the Manta at this commit; it depends on the statics' size and
+is not a constant. An overflow runs into the 896 KiB reserved below the DTCM
 and faults into the same HardFault entry (no frame check needed).
 Method (frames from the prologues, chains by following `bl` targets that
 are function symbols):
@@ -3049,9 +3051,9 @@ Every H7 image links two RAM regions (`build.rs` writes `memory.x` from
 
 | region | address | what |
 |---|---|---|
-| `DTCM` | 0x2000_0000..0x2001_FFF0 | the stack, from the top down |
+| `DTCM` | 0x2000_0000..0x2001_FFF0 | the motion statics at the top (`motion::MOTION`, `MOTION_CTX`, `SHARED`: about 14 KiB on the Zero main, 30 KiB on the Manta), the stack below them, from their start down to 0x2000_0000 |
 | (not linked) | 0x2001_FFF0..0x2002_0000 | the H750's second Katapult slot and its dummy word (`chip::DTCM_TOP_RESERVED`) |
-| `RAM` (AXI SRAM) | 0x2400_0000..0x2401_FFF8 | `.data`, `.bss`, `.uninit`: the embassy task pool and every DMA buffer |
+| `RAM` (AXI SRAM) | 0x2400_0000..0x2401_FFF8 | `.data`, the rest of `.bss`, `.uninit`: the embassy task pool, every DMA buffer, `motion::LINK_STORE` (thread mode only, not read by the tick) |
 | `BOOTREQ` | 0x2401_FFF8..0x2402_0000 | Katapult's request slot (Katapult images) |
 
 Why: the D-cache is off (no DMA coherency question), so every AXI SRAM
@@ -3062,7 +3064,7 @@ own single-cycle data RAM. Hardware facts (the references are in
 * only the core and the MDMA reach the DTCM; DMA1, DMA2, BDMA and the USB
   OTG cores do not (RM0433 Rev 9 Table 3 p. 104, RM0468 Rev 3 Table 2
   p. 106). So nothing a DMA stream or the OTG core reads or writes may be
-  on the stack or in a static placed there;
+  on the stack or in one of the three statics (the audit below);
 * it needs no clock enable and works from reset (a memory implicitly
   allocated to the CPU, RM0433 p. 369, RM0468 p. 349);
 * its content after power-on is undefined, and its ECC (7 bits per
@@ -3071,16 +3073,68 @@ own single-cycle data RAM. Hardware facts (the references are in
   partial-word write. What a never-written word gives is not stated, so
   `__pre_init` (`src/chip/h7.rs`) writes every word of the `DTCM` region
   with zero, by whole-word stores, before cortex-m-rt initialises RAM and
-  before any Rust code runs (about 1 ms at the reset clock);
-* 0x1FF2_0000..0x1FFF_FFFF below it is reserved, and a reserved access is
-  a bus error (RM0433 pp. 131, 135; RM0468 pp. 133, 139): a stack overflow
-  leaves the DTCM and faults into the HardFault entry the F103 uses
+  before any Rust code runs (16 382 two-word stores at the reset clock, a
+  few milliseconds at most). That is also
+  the three statics' initialisation: they are zero-initialised (`.bss`),
+  outside cortex-m-rt's one `.bss` range;
+* 0x1FF2_0000..0x1FFF_FFFF below it is reserved (memory map: RM0433
+  Table 7 p. 131, RM0468 Table 6 p. 133). The manual's "accessing a
+  reserved area results in a bus error" is note 1 of the register
+  boundary address table (RM0433 Table 8 p. 135, RM0468 Table 7 p. 139),
+  not of the memory map; applying it to this region is an inference, and
+  the fault itself is confirmed only by hwtest 383 (K-679). If it holds, a
+  stack overflow leaves the DTCM and faults into the HardFault entry the F103 uses
   (`cfg(stack_below_statics)`, `src/panic.rs`), which logs "stack
   overflow" and puts the outputs in their safe state. The 896 KiB gap is
   larger than any frame, so the H7 needs no frame check. Before K-665
   the stack was at the top of the AXI SRAM, above the statics, and an
   overflow ran over them. The bench image `full/zero-main-stack-overflow`
   checks this on the board.
+
+How the statics get there: `memory.x` takes their `.bss` input sections
+by symbol name (v0 and legacy mangling; no `#[link_section]`) into
+`.kiseki_dtcm_bss` before cortex-m-rt's `.bss` rule sees them, with one
+linker ASSERT per static (a rename, or a static that stops being
+zero-initialised, fails the link), and sizes the stack section below them
+to the rest of the region. `fw/check-h7-ram.sh` (run by
+`scripts/check-fw.sh` on every image) checks the linked image: the stack
+bounds, the three statics in the DTCM and every other static in the AXI
+SRAM. Why these three: the motion tick reads and writes them every 50 us
+(the motion context, its board half with the step renderer, fw-core's
+shared queues); `LINK_STORE` is thread mode's (`motion.rs`), so it stays.
+
+**The audit (K-665): every buffer a DMA stream or the USB core touches in
+an H7 image, and where it lives.**
+
+| user | buffer | where |
+|---|---|---|
+| precise-dma playback (DMA1 streams 0..4, TIM5 requests) | `precise_dma::RINGS` (`AtomicU32` static) | AXI SRAM `.bss` |
+| socket lines (DMA2 streams 0/1, TIM7/TIM6) | `socket_bus::TX_BUF`, `RX_BUF` (statics) | AXI SRAM `.bss` |
+| USB (OTG_HS on the H723, OTG_FS on the H750; embassy-usb-synopsys-otg 0.3.3) | none: the device driver runs the core in slave mode, the CPU copies every packet through the FIFO registers (it never sets GAHBCFG.DMAEN or a DIEPDMA/DOEPDMA address) | - |
+| CAN bridge (FDCAN1) | the FDCAN message RAM (a peripheral, 0x4000_AC00), copied by the CPU (`can_bridge.rs`); its rings are CPU-only statics | peripheral / AXI SRAM |
+| thermistors (ADC1, or ADC3 on the Octopus) | none: DR read by the CPU (CFGR.DMNGT = 00) | - |
+| driver UART (`BufferedUart`) | none: interrupt-driven, CPU copies | - |
+| driver SPI (TMC5160, hardware or `gpio`) | none: `Spi::new_blocking`, no DMA channel | - |
+| eddy probe I2C, accelerometer SPI, addressable LEDs | not built for the H7 (`build.rs` refuses them; neopixel is G0 only) | - |
+
+No DMA buffer is a local: the ones above are statics, and the embassy
+futures (whose locals live across an `.await`) are in the task pool,
+`__embassy_main::POOL`, in the AXI SRAM. The board half in `MOTION`
+holds the step renderer's state (`precise_dma::DmaOut`), CPU-only.
+
+What the checks cannot see: `fw/check-h7-ram.sh` reads symbols, so a DMA
+buffer that is a local of a synchronous function, or a field inside one
+of the three statics, passes it (and `cargo build-fw ... --flash` of a
+machine config runs only the linker ASSERTs, not that script). Before
+K-665 such a buffer worked, because the stack was in the AXI SRAM; now
+DMA1/DMA2 would get a transfer error on a 0x2000_xxxx address. A new H7
+DMA user (the I2C eddy bus, ksk-19g5; accelerometer slice 7)
+must use its own static in the AXI SRAM. Not guarded by an assert at the
+three DMA setup sites: release builds have debug assertions off.
+
+The H7 images must also contain no FP code (`fw/check-h7-ram.sh` fails
+one that does): the HardFault entry does not handle lazy FP stacking
+(`src/chip/h7.rs` module doc, K-681).
 
 What stays where it was: the Katapult slot (last 8 bytes of the 128 KiB
 AXI SRAM), the D-cache (off), the MPU (default map), the cost constants

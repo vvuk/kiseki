@@ -3,7 +3,8 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 # Sourced by the image guards (fw/check-tick-code.sh,
-# fw/check-stack-frames.sh, fw/check-boot-stack.sh): `llvm_tool NAME` prints the path of an LLVM
+# fw/check-stack-frames.sh, fw/check-boot-stack.sh, fw/check-h7-ram.sh):
+# `llvm_tool NAME` prints the path of an LLVM
 # tool. Order: the tool on PATH, then the Rust toolchain's own copy
 # (`rustup component add llvm-tools`: `<sysroot>/lib/rustlib/<host>/bin`,
 # not on PATH by default). The caller's variables (OBJDUMP, NM, READOBJ)

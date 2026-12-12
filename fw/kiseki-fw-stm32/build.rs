@@ -257,17 +257,32 @@ fn main() {
     // image, the crankyfrank toolhead with logging on, has 5 616 bytes.
     const STACK_MIN_BYTES: u32 = 5 * 1024;
     // The DTCM (K-665, `kiseki_fw_support::chip::dtcm`: the STM32H7): the
-    // stack in a region of its own, `DTCM` at 0x2000_0000, less the
-    // reserved top (the H750's second Katapult slot), with `.data`,
-    // `.bss` and the Katapult slot in the AXI SRAM as before. The stack
-    // starts at the bottom of the DTCM, so an overflow leaves it into the
-    // 896 KiB reserved below 0x2000_0000 and faults on its first access
-    // there (a bus error, whatever the frame size: no frame check
-    // needed); `cfg(stack_below_statics)` selects the HardFault entry
-    // that takes a fresh stack (`panic.rs`). `__kiseki_dtcm_start`/`_end`
-    // bound what `__pre_init` (`chip/h7.rs`) clears with whole-word
-    // stores before anything runs: the whole region, so that no ECC word
-    // is read before it was written (`chip::dtcm`).
+    // stack and the motion interrupt's statics in a region of their own,
+    // `DTCM` at 0x2000_0000, less the reserved top (the H750's second
+    // Katapult slot), with `.data`, `.bss` (every DMA buffer, the task
+    // pool) and the Katapult slot in the AXI SRAM as before.
+    //
+    // `.kiseki_dtcm_bss`, at the top, takes the `.bss` input sections of
+    // `motion::MOTION`, `MOTION_CTX` and `SHARED` by symbol name (v0 and
+    // legacy mangling; no `#[link_section]`, no `unsafe`), before link.x's
+    // `.bss` sees them; an ASSERT per static fails the link if one is not
+    // there (renamed, or not zero-initialised: `.data`). Nothing else can
+    // land in the DTCM, so no DMA buffer can, as long as none is inside
+    // those three (fw/README.md "H7 memory"; `fw/check-h7-ram.sh` checks
+    // the image). `.kiseki_dtcm_stack` fills the region below them (the
+    // forward reference to the statics' span is resolved by lld's
+    // repeated address assignment, as for the F103's `.kiseki_stack`).
+    //
+    // The stack starts at the bottom of the DTCM, so an overflow leaves it
+    // into the 896 KiB reserved below 0x2000_0000 and faults on its first
+    // access there (a bus error, whatever the frame size: no frame check
+    // needed), never reaching the statics above it;
+    // `cfg(stack_below_statics)` selects the HardFault entry that takes a
+    // fresh stack (`panic.rs`). `__kiseki_dtcm_start`/`_end` bound what
+    // `__pre_init` (`chip/h7.rs`) clears with whole-word stores before
+    // anything runs: the whole region, the stack and the statics (which
+    // that makes their zero initialisation), so that no ECC word is read
+    // before it was written (`chip::dtcm`).
     let dtcm = kiseki_fw_support::chip::dtcm(&mcu.chip);
     let dtcm_region = match dtcm {
         Some((origin, kib)) => {
@@ -275,7 +290,7 @@ fn main() {
                 .checked_sub(kiseki_fw_support::chip::DTCM_TOP_RESERVED)
                 .unwrap_or_else(|| fail("DTCM smaller than its reserved top"));
             format!(
-                "  DTCM  : ORIGIN = {origin:#010x}, LENGTH = {len:#x} /* the stack (K-665); the last {} bytes are not linked: the H750's DTCM Katapult slot */\n",
+                "  DTCM  : ORIGIN = {origin:#010x}, LENGTH = {len:#x} /* the stack and the motion statics (K-665); the last {} bytes are not linked: the H750's DTCM Katapult slot */\n",
                 kiseki_fw_support::chip::DTCM_TOP_RESERVED
             )
         }
@@ -286,16 +301,37 @@ fn main() {
             fail("the DTCM stack and the split Katapult layout both place the stack");
         }
         stack_low = true;
+        // One input pattern per static: the v0 symbol ends with the name,
+        // the legacy one continues with `17h<hash>E`.
+        let pat = |name: &str| {
+            let n = format!("15kiseki_fw_stm326motion{}{name}", name.len());
+            format!("*(.bss.*{n} .bss.*{n}17h*)")
+        };
         format!(
-            "/* The stack in the DTCM (K-665): from its top down to 0x2000_0000. */\n\
-             _stack_end = ORIGIN(DTCM);\n\
-             _stack_start = ORIGIN(DTCM) + LENGTH(DTCM);\n\
+            "/* The stack and the motion statics in the DTCM (K-665). */\n\
+             SECTIONS\n{{\n  .kiseki_dtcm_stack (NOLOAD) : ALIGN(8)\n  {{\n    \
+             . += (LENGTH(DTCM) - (__kiseki_dtcm_statics_end - __kiseki_dtcm_statics)) & ~7;\n  \
+             }} > DTCM\n  .kiseki_dtcm_bss (NOLOAD) : ALIGN(8)\n  {{\n    \
+             __kiseki_dtcm_statics = .;\n    {}\n    __kiseki_dtcm_motion = .;\n    \
+             {}\n    __kiseki_dtcm_motion_ctx = .;\n    {}\n    __kiseki_dtcm_shared = .;\n    \
+             . = ALIGN(8);\n    __kiseki_dtcm_statics_end = .;\n  }} > DTCM\n}}\n\
+             _stack_end = ADDR(.kiseki_dtcm_stack);\n\
+             _stack_start = ADDR(.kiseki_dtcm_bss);\n\
              __kiseki_dtcm_start = ORIGIN(DTCM);\n\
              __kiseki_dtcm_end = ORIGIN(DTCM) + LENGTH(DTCM);\n\
+             ASSERT(__kiseki_dtcm_motion > __kiseki_dtcm_statics, \"motion::MOTION not in the DTCM (renamed, or not .bss?)\");\n\
+             ASSERT(__kiseki_dtcm_motion_ctx > __kiseki_dtcm_motion, \"motion::MOTION_CTX not in the DTCM (renamed, or not .bss?)\");\n\
+             ASSERT(__kiseki_dtcm_shared > __kiseki_dtcm_motion_ctx, \"motion::SHARED not in the DTCM (renamed, or not .bss?)\");\n\
+             ASSERT(ALIGNOF(.kiseki_dtcm_bss) <= 8, \"a DTCM static aligned to more than 8 bytes\");\n\
+             ASSERT(_stack_end == ORIGIN(DTCM), \"stack not at the start of the DTCM\");\n\
+             ASSERT(_stack_start == ADDR(.kiseki_dtcm_stack) + SIZEOF(.kiseki_dtcm_stack), \"DTCM statics not right above the stack\");\n\
              ASSERT(_stack_start % 8 == 0, \"stack top not 8-byte aligned\");\n\
+             ASSERT(__kiseki_dtcm_statics_end <= ORIGIN(DTCM) + LENGTH(DTCM), \"DTCM statics past the end of the DTCM region\");\n\
              ASSERT(__kiseki_dtcm_start % 8 == 0 && __kiseki_dtcm_end % 8 == 0, \"DTCM clear range not 8-byte aligned\");\n\
-             ASSERT(_stack_end == ORIGIN(DTCM) && _stack_start <= ORIGIN(DTCM) + LENGTH(DTCM), \"stack not in the DTCM\");\n\
-             ASSERT(_stack_start - _stack_end >= {STACK_MIN_BYTES}, \"DTCM stack smaller than {STACK_MIN_BYTES} bytes (STACK_MIN_BYTES, build.rs)\");\n"
+             ASSERT(_stack_start - _stack_end >= {STACK_MIN_BYTES}, \"DTCM stack smaller than {STACK_MIN_BYTES} bytes (STACK_MIN_BYTES, build.rs)\");\n",
+            pat("MOTION"),
+            pat("MOTION_CTX"),
+            pat("SHARED"),
         )
     } else if !stack_low && kiseki_fw_support::chip::stack_below_statics(&mcu.chip) {
         stack_low = true;
@@ -1093,7 +1129,7 @@ fn main() {
     }
     if i2c_spec.as_deref().is_some_and(|v| v.trim() != "off") && family == Family::H7 {
         fail(format!(
-            "`i2c-bus`: the I2C bus (the eddy probe's) is built for the STM32G0 and the STM32F103 only so far (I2C/DMA on {}: bean ksk-19g5)",
+            "`i2c-bus`: the I2C bus (the eddy probe's) is built for the STM32G0 and the STM32F103 only so far (I2C/DMA on {}: bean ksk-19g5; its DMA buffers must not be on the stack or in the DTCM statics, fw/README.md \"H7 memory\")",
             mcu.chip
         ));
     }

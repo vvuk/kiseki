@@ -5,7 +5,8 @@
 
 # Firmware checks (the `fw/` workspace): every test config's image (each
 # link fails above its flash budget, and the F103 boot stack guard,
-# fw/check-boot-stack.sh, checks it), the tick-code guard and clippy
+# fw/check-boot-stack.sh, and the H7 RAM placement guard,
+# fw/check-h7-ram.sh, check it), the tick-code guard and clippy
 # where its header asks, fmt, the fw-support tests. Run when a change
 # touches what `fw/` builds.
 #
@@ -30,12 +31,12 @@
 #
 # Each file is one image (docs/fw-test-configs-proposal.md): `cargo build-fw
 # <file> --print` names its checks (`test:` line) and ELF, then the build,
-# then `fw/check-tick-code.sh <elf>` at once if the header has `tick-code`
-# and `fw/check-boot-stack.sh <elf>` (before another build overwrites the
-# ELF), then `--clippy` if it has `clippy`. The stack frame check of the
+# then `fw/check-tick-code.sh <elf>` at once if the header has `tick-code`,
+# `fw/check-boot-stack.sh <elf>` and `fw/check-h7-ram.sh <elf>` (before
+# another build overwrites the ELF), then `--clippy` if it has `clippy`. The stack frame check of the
 # images with the stack below the statics (every STM32F103 image, K-618)
 # is part of `cargo build-fw` itself, so the build step fails on it; the
-# fixed steps run its self-test (fw/check-stack-frames-test.sh). All three
+# fixed steps run its self-test (fw/check-stack-frames-test.sh). All four
 # image guards find the LLVM tools on PATH or in the Rust toolchain
 # (fw/llvm-tools.sh).
 #
@@ -132,6 +133,9 @@ for f in "${files[@]}"; do
     case " $checks " in *" tick-code "*) step fw/check-tick-code.sh "$elf" ;; esac
     # Every image: it checks the F103 ones, passes the others with a note.
     step fw/check-boot-stack.sh "$elf"
+    # Every image: it checks the H7 ones' RAM placement (K-665), passes the
+    # others with a note.
+    step fw/check-h7-ram.sh "$elf"
     case " $checks " in *" clippy "*) step cargo build-fw "$rel" --clippy ;; esac
 done
 

@@ -169,6 +169,12 @@ history at revision `d90c92ab`.
 - precise-dma: after a lock-out the DMA playback stays stopped until
   reset (no re-arm); an idle dead-man gate trip still re-arms silently
   (user, 2026-12-11).
+- STM32H7 RAM: the stack and the motion statics (`MOTION`, `MOTION_CTX`,
+  `SHARED`) live in the DTCM; everything a DMA master or the USB core
+  touches, the task pool and the Katapult request slot stay in the AXI
+  SRAM; the D-cache stays off. A new DMA user's buffer must not be on the
+  stack or in those statics (user, 2026-12-11, K-665; `fw/README.md` "H7
+  memory").
 - On an ordinary stop the steps already placed play out, so the reported
   position never leads the motor; steps are dropped only where the firmware
   no longer trusts itself (user, 2026-11-29).
@@ -587,7 +593,7 @@ fw-core stays `forbid`), and is listed here.
 | `fw/kiseki-fw-stm32/src/chip/g0.rs`, `h7.rs`, `f1.rs`; `fw/kiseki-fw-rp/src/main.rs` | NVIC priority register stores and the SysTick priority in `set_interrupt_priorities` | no safe API sets priorities |
 | `fw/kiseki-fw-stm32/src/chip/h7.rs` | `store_katapult_request`: one `STRD` (inline asm) of the Katapult request to its slot | the AXI SRAM's ECC word is 64 bits and a narrower write is lost across the reset (ST AN5342 Rev 9 p. 4, RM0468 Rev 3 p. 140, ksk-rjfh); no safe API makes a single 64-bit store on the M7 (no `AtomicU64`) |
 | `fw/kiseki-fw-stm32/src/chip/h7.rs` | `store_katapult_request_dtcm` (H750 only): the Katapult request also at the DTCM's end, `0x2001_FFF8`, plus a dummy word store, by inline asm to fixed addresses | the installed Katapult may read its slot there (the stock RAM layout); the image's DTCM region ends 16 bytes below the DTCM's end (`chip::DTCM_TOP_RESERVED`, K-665), so no Rust object exists at those addresses to write through (RM0433 Rev 9 §2.4, pp. 136-137) |
-| `fw/kiseki-fw-stm32/src/chip/h7.rs` | `dtcm_clear`: `__pre_init` in `global_asm!` (STM32H7 images, K-665): before cortex-m-rt initialises RAM, every word of the image's DTCM region (the stack) is written with zero by whole-word stores, using r0-r3 and no stack | the DTCM's content after power-on is undefined and its ECC is checked on every read and partial-word write (RM0433 Rev 9 pp. 137, 140; RM0468 Rev 3 pp. 140, 144), so no word may be read or partly written before a whole-word write; the stack is in use from the first Rust function on |
+| `fw/kiseki-fw-stm32/src/chip/h7.rs` | `dtcm_clear`: `__pre_init` in `global_asm!` (STM32H7 images, K-665): before cortex-m-rt initialises RAM, every word of the image's DTCM region (the stack and the motion statics `motion::MOTION`, `MOTION_CTX`, `SHARED`, all `.bss`) is written with zero by whole-word stores, using r0-r3 and no stack | the DTCM's content after power-on is undefined and its ECC is checked on every read and partial-word write (RM0433 Rev 9 pp. 137, 140; RM0468 Rev 3 pp. 140, 144), so no word may be read or partly written before a whole-word write; the statics there are outside cortex-m-rt's one `.bss` range, and only code that runs before any Rust code can give them their zero initial value soundly |
 | `fw/kiseki-fw-stm32/src/can_link/bxcan.rs` | `FovrLatch::on_interrupt`: the `unsafe fn` of embassy's interrupt `Handler` trait (two register accesses and an atomic add inside) | the bxCAN's FIFO overrun flag has to be read in the receive interrupt before embassy's handler clears it; a handler bound with `bind_interrupts!` implements that trait |
 | `fw/kiseki-fw-stm32/src/step_events.rs` | `NVIC::unmask(TIM2)`; the TIM2 handler's `UnsafeCell` state (`Owned`) | no safe unmask; an `IrqCell` claim would cost every handler entry (precise-interrupt step output only) |
 | `fw/kiseki-fw-stm32/src/can_bridge.rs` | `ccu_ccfg`: FDCAN_CCU_CCFG built from its address (0x4000_A804, RM0468 Rev 3 pp. 137, 2628; the same address on the H750, RM0433 Rev 9 pp. 135, 2581); `NVIC::unmask(FDCAN1_IT0)` | `stm32-metapac` 21 has no block for the clock calibration unit, whose bypass the CAN bridge writes once at boot (its supporting value `fdcan_bridge::ccfg_bypass` is host-tested; the register access itself is in the firmware crate, which neither the host tests nor Miri run); no safe unmask (H723 and H750 CAN bridge only) |
