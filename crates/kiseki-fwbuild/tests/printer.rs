@@ -1417,14 +1417,13 @@ fn a_bridge_is_derived_on_the_h723_and_h750_and_refused_elsewhere() {
 /// precise-interrupt hint, and the reverse on the H7.
 #[test]
 fn precise_dma_is_an_h7_option() {
-    // The Sovol Zero config with the option on its main board.
+    // The Sovol Zero config: the option is its main board's default.
     let zero = std::fs::read_to_string(repo().join("configs/printers/sovol-zero.kdl")).unwrap();
+    assert!(zero.contains("firmware { step-output \"precise-dma\"; }"));
     let with = |value: &str| {
         zero.replacen(
-            "    bridge \"can\" interface=\"can0\"\n}",
-            &format!(
-                "    bridge \"can\" interface=\"can0\"\n    firmware {{ step-output \"{value}\"; }}\n}}"
-            ),
+            "firmware { step-output \"precise-dma\"; }",
+            &format!("firmware {{ step-output \"{value}\"; }}"),
             1,
         )
     };

@@ -34,10 +34,21 @@ device "main" board="sovol-zero-main" {
     // The id seen at the bench (USB serial "main").
     link "usb" id="main"
     bridge "can" interface="can0"
+    firmware { step-output "precise-dma"; }   // as included (whole node replaced)
 }
 device "toolhead" board="sovol-zero-toolhead" {
     // The id seen at the bench.
     link "can" interface="can0" id="toolhead" bitrate=1000000
+}
+
+// Analyser mirrors on the main board's headers (K-631): the motion-tick
+// marker, Y and Z STEP and DIR, X DIR. X STEP (PE1) has no free port-E
+// header pin. Display (EXP1) and pressure sensor (PRESSURE) unplugged.
+stepper-mirror {
+    motion-tick "main:EXP1.2"                                  // PC9
+    stepper "stepper-z" step="main:EXP1.1" dir="main:EXP1.4"   // PA8, PA9
+    stepper "belt-y" step="main:EXP1.7" dir="main:PRESSURE.6"  // PD8, PD9
+    stepper "belt-x" dir="main:PRESSURE.5"                     // PD10
 }
 
 // TEMPORARY, while a debug probe's cable hangs from the toolhead

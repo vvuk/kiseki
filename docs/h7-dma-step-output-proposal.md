@@ -859,6 +859,36 @@ change; no new `unsafe`.
   `raise`, and `stop()` with its wait was inlined into nine safe-level
   paths; both are now one out-of-line function each.
 
+## On hardware: bench tests 374 to 376 (Sovol Zero, 2026-12-11, K-659)
+
+Run on crankyfrank's main board with the mirrors and the CAN bridge, the
+drivers released (bench images), except 376 (a), which used real Y moves.
+Results and captures are kept outside the repo
+(`bench-results/precise-dma-374-376/`).
+
+* Pulses and slots: STEP high 1 us (988..1012 ns at 4 ns sampling), low
+  at least one slot; every STEP and DIR edge on the 1 us grid within one
+  or two analyser samples; ring A's requests 100 ns after ring D's in the
+  same slot (c_A - c_D = 100 ns as designed; c_E and the absolute offsets
+  not measured: X STEP was not on the analyser, no probe).
+* DIR setup and hold on a shared port at least 1 us. X's cross-ring rule
+  was not measured.
+* Counts: the mirrors saw exactly the steps placed, over 180 s and under
+  USB and CAN-bridge load. Late 0; moved counted.
+* Gate and stops: an idle stall re-arms silently; a stall in a move
+  latches `StepGateClosed` with the exact count (0 dropped: the ring is
+  never more than ~141 slots ahead, so placed steps play out inside the
+  200 us gate), and playback stays stopped until reset; panic, bootloader
+  entry and the overrun guard stop playback with STEP low; the board cold
+  boots.
+* Socket line: 4 306 Z TMC2209 reads during playback, no error.
+* **Cost:** fill per tick about 170 CPU cycles per step (three motors,
+  steady), plus ~2 900 cycles fixed: `H7_DMA_COST`'s 60 per step is about
+  2.8 times low. The advertised 25 steps per tick trips the overrun guard;
+  the highest clean pass is 20 (steady) or 21 (reversing) on three motors,
+  and decision 7's 3/4-period rule gives about 16. The tick costs ~1.6 us
+  more than burst at idle and less above ~11 steps per tick.
+
 ## Decisions (user, 2026-12-11: every recommendation accepted)
 
 1. **Pacer and gate timers.** (a) TIM5 paces, TIM8 gates, on both H7
@@ -917,3 +947,6 @@ Later decisions (user, 2026-12-11, on the slice 2 review's fix round):
     levels at once, without the wait: a pulse they shorten does not
     matter, because the board is then faulted and must re-home.
     **DECIDED.**
+12. **The Sovol Zero's default.** `configs/printers/sovol-zero.kdl` uses
+    `precise-dma` on its main board after the bench tests 374 to 376,
+    ahead of decision 8's H7-wide switch. **DECIDED** (2026-12-11).

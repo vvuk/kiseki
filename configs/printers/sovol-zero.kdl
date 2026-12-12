@@ -42,6 +42,10 @@ device "main" board="sovol-zero-main" {
     // The toolhead's CAN bus, forwarded to the host as can0. The OS sets
     // the bit rate (1 Mbit/s; can-bridge-proposal.md "Bit rate").
     bridge "can" interface="can0"
+    // DMA playback of the steps (docs/h7-dma-step-output-proposal.md): the
+    // Zero's default (user, 2026-12-11), after the bench hardware tests
+    // 374 to 376.
+    firmware { step-output "precise-dma"; }
 }
 device "toolhead" board="sovol-zero-toolhead" {
     // Katapult on the toolhead runs CAN at 1 Mbit/s (board file).

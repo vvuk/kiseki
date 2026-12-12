@@ -279,8 +279,16 @@ run on hardware.
   virtual time: moves, homing, halt, lock-out, the dead-man gate, a
   stopped stream, late ticks; K-645) and its firmware (`step-output
   "precise-dma"`, `precise_dma.rs`: TIM5 pacing, the TIM8 dead-man gate,
-  DMA1 rings; K-650): the Zero main and Octopus H723 images build; nothing
-  has run on hardware (hardware tests 374 to 379).
+  DMA1 rings; K-650): the Zero main and Octopus H723 images build. On the
+  Zero's main board (crankyfrank, 2026-12-11, K-659) the bench hardware
+  tests 374 to 376 ran with the drivers released, except for one test
+  with real Y moves: pulse widths, the slot grid, DIR setup and hold, and
+  exact counts held; the dead-man gate, lock-out, panic, bootloader and
+  cold boot behaved as designed; the Z socket line had no errors during
+  playback. Not measured: X across rings, and the probe steps. The
+  advertised 25 steps per tick trips the overrun guard (about 20 with three
+  motors). The Zero's config uses `precise-dma` since then; printing with
+  it is hardware test 378.
 
 ## Known open problems
 
