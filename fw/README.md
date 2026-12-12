@@ -921,15 +921,17 @@ SysTick frame and the separate `raise`/`stop_group` frames (2 680 each)
 were the same 2.6 KB twice over, 5.7 KB in the worst chain. ksk-2v2n's
 O(1) `Ring::clear` (indices only) removed the temporary; the rest of the
 frame (about 330 bytes then, 412 now) is ordinary locals. Static RAM leaves about 114
-KiB of stack on the G0B1 (144 KiB RAM) and about 100 KiB on the H723
-(128 KiB AXI SRAM less about 27 KiB of statics), so neither was tight,
-but on the G0 and H7 nothing guards an overflow: the stack is at the top
-of RAM, above the statics, and an overflow writes over them (K-97: stack
-paint). The STM32F103 links its stack at the bottom of RAM, below the
-statics (K-618, "Sovol Zero toolhead"): an overflow there leaves the
-SRAM and faults into the HardFault handler, as long as no frame jumps the
-2032 reserved bytes below the SRAM (`cargo build-fw` runs
-`fw/check-stack-frames.sh` on every image it links for those chips).
+KiB of stack on the G0B1 (144 KiB RAM), so it was not tight, but on the
+G0 nothing guards an overflow: the stack is at the top of RAM, above the
+statics, and an overflow writes over them (K-97: stack paint). The
+STM32F103 links its stack at the bottom of RAM, below the statics (K-618,
+"Sovol Zero toolhead"): an overflow there leaves the SRAM and faults into
+the HardFault handler, as long as no frame jumps the 2032 reserved bytes
+below the SRAM (`cargo build-fw` runs `fw/check-stack-frames.sh` on every
+image it links for those chips). The H7 links its stack in the DTCM,
+from 0x2001_FFF0 down to 0x2000_0000 ("H7 memory", K-665): almost
+128 KiB, and an overflow runs into the 896 KiB reserved below the DTCM
+and faults into the same HardFault entry (no frame check needed).
 Method (frames from the prologues, chains by following `bl` targets that
 are function symbols):
 
@@ -2977,7 +2979,7 @@ and `boot-usb-supply-test` fake one failed check each (hardware test
 this board.
 Memory: application at `0x0802_0000` (Katapult's 128 KiB), RAM = the
 128 KiB AXI SRAM at `0x2400_0000` with Katapult's request slot in its
-last 8 bytes (`0x2401_FFF8`). The request is written there as one 64-bit
+last 8 bytes (`0x2401_FFF8`), the stack in the DTCM ("H7 memory" below). The request is written there as one 64-bit
 store (`STRD`, then `DSB`, then a dummy write to another word of the same
 SRAM, which must stay): the AXI SRAM's ECC word is 64 bits and a narrower
 write is held until the next write and lost across a reset (ST AN5342
@@ -3040,6 +3042,51 @@ The Octopus H723 image is unchanged in size by the ADC1 path (137 520).
 Before the first Kiseki power-up: hardware test 270 (board facts), then
 271 (first boot).
 
+## H7 memory (H723, H750; K-665) -- not run on hardware
+
+Every H7 image links two RAM regions (`build.rs` writes `memory.x` from
+`kiseki_fw_support::chip::ram` and `chip::dtcm`):
+
+| region | address | what |
+|---|---|---|
+| `DTCM` | 0x2000_0000..0x2001_FFF0 | the stack, from the top down |
+| (not linked) | 0x2001_FFF0..0x2002_0000 | the H750's second Katapult slot and its dummy word (`chip::DTCM_TOP_RESERVED`) |
+| `RAM` (AXI SRAM) | 0x2400_0000..0x2401_FFF8 | `.data`, `.bss`, `.uninit`: the embassy task pool and every DMA buffer |
+| `BOOTREQ` | 0x2401_FFF8..0x2402_0000 | Katapult's request slot (Katapult images) |
+
+Why: the D-cache is off (no DMA coherency question), so every AXI SRAM
+access is an uncached bus access of several cycles; the DTCM is the M7's
+own single-cycle data RAM. Hardware facts (the references are in
+`kiseki_fw_support::chip::dtcm`):
+
+* only the core and the MDMA reach the DTCM; DMA1, DMA2, BDMA and the USB
+  OTG cores do not (RM0433 Rev 9 Table 3 p. 104, RM0468 Rev 3 Table 2
+  p. 106). So nothing a DMA stream or the OTG core reads or writes may be
+  on the stack or in a static placed there;
+* it needs no clock enable and works from reset (a memory implicitly
+  allocated to the CPU, RM0433 p. 369, RM0468 p. 349);
+* its content after power-on is undefined, and its ECC (7 bits per
+  32-bit word, always on; off on the H723 only with the CPUFREQ_BOOST
+  option byte, which no image sets) is checked on every read and every
+  partial-word write. What a never-written word gives is not stated, so
+  `__pre_init` (`src/chip/h7.rs`) writes every word of the `DTCM` region
+  with zero, by whole-word stores, before cortex-m-rt initialises RAM and
+  before any Rust code runs (about 1 ms at the reset clock);
+* 0x1FF2_0000..0x1FFF_FFFF below it is reserved, and a reserved access is
+  a bus error (RM0433 pp. 131, 135; RM0468 pp. 133, 139): a stack overflow
+  leaves the DTCM and faults into the HardFault entry the F103 uses
+  (`cfg(stack_below_statics)`, `src/panic.rs`), which logs "stack
+  overflow" and puts the outputs in their safe state. The 896 KiB gap is
+  larger than any frame, so the H7 needs no frame check. Before K-665
+  the stack was at the top of the AXI SRAM, above the statics, and an
+  overflow ran over them. The bench image `full/zero-main-stack-overflow`
+  checks this on the board.
+
+What stays where it was: the Katapult slot (last 8 bytes of the 128 KiB
+AXI SRAM), the D-cache (off), the MPU (default map), the cost constants
+(`H7_SLOT_COST`, `H7_DMA_COST`) and every advertised step limit, until
+the bench measures the tick again.
+
 ## STM32H750 (Sovol Zero main board) -- not run on hardware
 
 Board file `configs/boards/sovol-zero-main.board.kdl`, built with `cargo
@@ -3072,11 +3119,13 @@ Rev 8); it shares `src/chip/h7.rs` with the H723, and `build.rs` sets
   `kiseki_flash::mcu_matches`), and refuses any other chip.
 * **RAM**: the first 128 KiB of the 512 KiB AXI SRAM at 0x2400_0000, as on
   the H723 (every DMA master reaches it; `kiseki_fw_support::chip::ram`),
-  with the Katapult request slot at 0x2401_FFF8. The stock firmware uses
+  with the Katapult request slot at 0x2401_FFF8, and the stack in the
+  DTCM ("H7 memory" below). The stock firmware uses
   the DTCM at 0x2000_0000, and the installed Katapult may have been built
   the same way, so the request is also written at the DTCM's end,
   0x2001_FFF8 (user decision 2026-12-08; `store_katapult_request_dtcm` in
-  `src/chip/h7.rs`: the image links nothing in the DTCM). A Katapult reads
+  `src/chip/h7.rs`: the image links nothing in the DTCM's last 16 bytes,
+  0x2001_FFF0..0x2002_0000). A Katapult reads
   only its own slot; which one this one reads is hardware test 325. The
   way back that does not depend on the running image is hardware test 323
   (required before the first Kiseki flash, 324).

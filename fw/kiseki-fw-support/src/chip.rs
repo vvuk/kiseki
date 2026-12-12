@@ -183,7 +183,9 @@ pub fn usb_periph(chip: &str) -> Option<&'static str> {
 ///   follows, unused here). It is what Katapult uses for H7 (its Kconfig
 ///   RAM_START 0x24000000, RAM_SIZE 0x20000: docs/katapult-interface.md),
 ///   so the request slot is its last 8 bytes; and every DMA master can
-///   reach it, unlike the DTCM (DTCM is unused for now).
+///   reach it, unlike the DTCM. `.data`, `.bss` and everything a DMA
+///   master or the USB core touches link here; the stack and the motion
+///   statics are in the DTCM instead ([`dtcm`], K-665).
 /// * STM32H750: the same 128 KiB at 0x2400_0000, the first quarter of its
 ///   512 KiB AXI SRAM, "accessible by all system masters except BDMA"
 ///   (RM0433 Rev 9, section 2.4 "Embedded SRAM", p. 135), so the Katapult
@@ -203,6 +205,60 @@ pub fn ram(chip: &str) -> Option<(u32, u32)> {
         Family::F1 => Some((0x2000_0000, 20)),
     }
 }
+
+/// The DTCM, as origin and size in KiB, on the chips whose images link
+/// their stack (and the motion statics) there (K-665): the STM32H723 and
+/// STM32H750, 128 KiB at 0x2000_0000 (RM0433 Rev 9 §2.4 "Embedded SRAM",
+/// pp. 136-137; RM0468 Rev 3 §2.4, pp. 139-140).
+///
+/// Why: the AXI SRAM ([`ram`]) is reached over the AXI bus with the
+/// D-cache off, several cycles per access; the DTCM is the M7's own
+/// single-cycle data RAM. Its constraints, each with its source:
+///
+/// * only the core and the MDMA reach it: DMA1, DMA2, BDMA and the USB OTG
+///   cores do not (RM0433 Rev 9 Table 3 "Bus-master-to-bus-slave
+///   interconnect", p. 104; RM0468 Rev 3 Table 2, p. 106). Nothing a DMA
+///   stream or the OTG core reads or writes may be placed there;
+/// * it needs no clock enable and is usable from reset: the DTCM is a
+///   memory "implicitly allocated to the CPU", with no enable bit (RM0433
+///   Rev 9 §8.5 "Memory handling", p. 369; RM0468 Rev 3 p. 349); its RCC
+///   bits only keep its clock in CSleep (DTCM1LPEN/DTCM2LPEN, set at
+///   reset);
+/// * its content after a power-on is not stated anywhere (undefined); the
+///   image clears it on every reset, so nothing depends on what a reset
+///   leaves in it;
+/// * ECC, always on: 7 bits per 32-bit word, checked on every read and on
+///   every partial-word write, which is a read-modify-write (RM0433 Rev 9
+///   p. 137 and §3.2 p. 140; RM0468 Rev 3 p. 140 and §3.2 p. 144; on the
+///   H723 off only with the CPUFREQ_BOOST option byte, which no image
+///   sets). What a read of a never-written word returns or signals is not
+///   stated, so the image writes every word of its DTCM region with whole
+///   32-bit stores before anything reads it (`__pre_init`, `chip/h7.rs`);
+/// * below it, 0x1FF2_0000..0x1FFF_FFFF is reserved on both parts (RM0433
+///   Rev 9 Table 7 "Memory map", p. 131; RM0468 Rev 3 Table 6, p. 133),
+///   and "accessing a reserved area results in a bus error" is note 1 of
+///   the register boundary address table (RM0433 Table 8, p. 135; RM0468
+///   Table 7, p. 139), not of the memory map: applying it to this region
+///   is an inference, confirmed only by hwtest 383 (K-679). If it holds, a
+///   stack at the bottom of the DTCM that overflows faults on its first
+///   access below 0x2000_0000, whatever its frame sizes (896 KiB of
+///   reserved space, more than the whole DTCM).
+///
+/// The last [`DTCM_TOP_RESERVED`] bytes are never linked: the H750 writes
+/// Katapult's request there too (`chip/h7.rs`
+/// `store_katapult_request_dtcm`).
+pub fn dtcm(chip: &str) -> Option<(u32, u32)> {
+    match Family::of_chip(chip)? {
+        Family::H7 => Some((0x2000_0000, 128)),
+        Family::G0 | Family::F1 => None,
+    }
+}
+
+/// Bytes at the top of the DTCM ([`dtcm`]) that no region of the image
+/// covers: the H750's second Katapult request slot (0x2001_FFF8, 8 bytes)
+/// and the dummy word written after it (0x2001_FFF0), on both H7 parts
+/// for one layout.
+pub const DTCM_TOP_RESERVED: u32 = 16;
 
 /// RAM in KiB as a Katapult build for the chip is configured (its request
 /// slot is the last 8 bytes of it, `boot::katapult_layout`). The same as
@@ -428,6 +484,21 @@ mod tests {
         assert_eq!(katapult_ram_kib("STM32H723ZE"), Some(128));
         assert_eq!(katapult_ram_kib("STM32F103CB"), Some(20));
         assert_eq!(katapult_ram_kib("STM32F407ZE"), None);
+    }
+
+    #[test]
+    fn only_the_h7_has_a_dtcm_region() {
+        assert_eq!(dtcm("STM32H723ZE"), Some((0x2000_0000, 128)));
+        assert_eq!(dtcm("STM32H750VB"), Some((0x2000_0000, 128)));
+        assert_eq!(dtcm("STM32G0B1CB"), None);
+        assert_eq!(dtcm("STM32F103CB"), None);
+        assert_eq!(dtcm("STM32F407ZE"), None);
+        // The reserved top keeps the H750's DTCM Katapult slot and its
+        // dummy word (0x2001_FFF0..0x2002_0000) out of every region, and
+        // leaves the region's end 8-aligned (the stack top's alignment).
+        let (o, kib) = dtcm("STM32H750VB").unwrap();
+        assert_eq!(o + kib * 1024 - DTCM_TOP_RESERVED, 0x2001_FFF0);
+        assert_eq!(DTCM_TOP_RESERVED % 8, 0);
     }
 
     #[test]

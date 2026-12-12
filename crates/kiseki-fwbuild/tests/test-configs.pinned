@@ -269,6 +269,12 @@
     log "on"
     step-mirror "PC9,-/PD10,PD8/PD9,PA8/PA9"
 
+[zero-main-stack-overflow] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb,stack-overflow-test hash=0x02ec11d87c4b9030
+    board "sovol-zero-main"
+    link "usb"
+    neopixel "off"
+    log "on"
+
 [zero-toolhead] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x01800485d4a377e6
     board "sovol-zero-toolhead"
     link "can"

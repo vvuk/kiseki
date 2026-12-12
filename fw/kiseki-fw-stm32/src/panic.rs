@@ -85,11 +85,12 @@ fn hard_fault(fault: Fault) -> ! {
     crate::hal::force_safe_terminal();
     crate::hal::force_status_led_on();
     // After a panic (its `udf`) the logger is already taken: nothing more.
-    // Where the stack is at the top of RAM (G0, H7) a stack overflow writes
+    // Where the stack is at the top of RAM (G0) a stack overflow writes
     // over `.bss` and `.data` before anything faults, and a HardFault taken
     // then may fault again here (lockup on the M0+); the pins are already
     // safe, only the message is lost (K-97). The F103 links the stack below
-    // the statics (K-618, `HardFault` below).
+    // the statics (K-618) and the H7 at the bottom of the DTCM (K-665):
+    // `HardFault` below.
     if crate::logger::enter_panic() {
         match fault {
             Fault::At(pc) => defmt::error!("hard fault at pc {=u32:#010x}", pc),
@@ -108,7 +109,7 @@ fn hard_fault(fault: Fault) -> ! {
     }
 }
 
-/// HardFault, stack at the top of RAM: cortex-m-rt's entry, which passes
+/// HardFault, stack at the top of RAM (G0): cortex-m-rt's entry, which passes
 /// the exception frame.
 #[cfg(not(stack_below_statics))]
 #[allow(unsafe_code)]
@@ -117,8 +118,16 @@ unsafe fn HardFault(frame: &cortex_m_rt::ExceptionFrame) -> ! {
     hard_fault(Fault::At(frame.pc()))
 }
 
-// HardFault, stack below the statics (`cfg(stack_below_statics)`, the
-// F103, K-618): an overflow takes SP below `_stack_end`, the start of the
+// HardFault, stack below the statics (`cfg(stack_below_statics)`: the
+// F103, K-618, and the H7, whose stack starts the DTCM, K-665). On the H7
+// the space below the DTCM, 0x1FF2_0000..0x1FFF_FFFF, is reserved and an
+// access there is a bus error (`kiseki_fw_support::chip::dtcm`, with the
+// references): 896 KiB, more than any frame, so no frame check is needed;
+// the M7 may take the write's bus error imprecisely (the store buffered),
+// but a stack read there is precise, and the entry below handles SP below
+// the stack either way. The rest of this comment is the F103's case, and
+// the exception-entry rules (ARMv7-M, the M3 and the M7 alike).
+// F103: an overflow takes SP below `_stack_end`, the start of the
 // SRAM, and the first write there faults, provided it lands in the 2032
 // reserved bytes just below the SRAM (0x1FFF_F810..0x1FFF_FFFF; RM0008 Rev
 // 21, section 3.3, p. 50, and Table 5, p. 55; DS5319 Rev 20, Figure 11,
@@ -159,7 +168,13 @@ unsafe fn HardFault(frame: &cortex_m_rt::ExceptionFrame) -> ! {
 // handler's own stack, not the faulting call chain: the stacked PC is in
 // the log line.) Thread mode runs on the main
 // stack (embassy never switches to the process stack), so the frame is
-// always at MSP. Instructions are ARMv6-M ones (the M0+ could use it
+// always at MSP. On the M7 with the FPU in use the frame is the Extended
+// one, the Basic frame followed by the FP state (ARM DDI 0403E.b, B1.5.7,
+// pp. B1-593/594, Figure B1-4): the stacked PC is still at offset 24. This entry does not handle *lazy*
+// FP stacking (an overflow with FPCA set would leave FPCAR pointing below
+// the DTCM, and the handler's first FP instruction would lock the core
+// up), so H7 images must contain no FP code: `fw/check-h7-ram.sh` fails
+// one that does (K-681 is the real fix). Instructions are ARMv6-M ones (the M0+ could use it
 // unchanged); the handler is reached with `bx` (no branch range limit).
 // SAFETY: defines the `HardFault` vector symbol (cortex-m-rt's link.x
 // only PROVIDEs a default for it). It reads SP and two linker symbols,
@@ -209,7 +224,7 @@ mod hard_fault_vector {
     );
 }
 
-/// Rust side of the F103's `HardFault` entry: `value` is the stacked PC
+/// Rust side of the F103's and H7's `HardFault` entry: `value` is the stacked PC
 /// when `kind` is 0, else the SP: below the stack (1) or above it (2).
 #[cfg(stack_below_statics)]
 extern "C" fn hard_fault_entry(value: u32, kind: u32) -> ! {

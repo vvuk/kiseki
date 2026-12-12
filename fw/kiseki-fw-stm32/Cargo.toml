@@ -41,8 +41,8 @@ panic-test = []
 # Hardware test only: hang the executor (spin in thread mode, SysTick still
 # running) 10 s after boot, to check that the IWDG resets the chip.
 watchdog-test = []
-# Hardware test only (K-618, STM32F103: images with the stack below the
-# statics): 10 s after boot thread mode recurses without end, to check that
+# Hardware test only (K-618, K-665; STM32F103 and STM32H7: images with the
+# stack below the statics): 10 s after boot thread mode recurses without end, to check that
 # the overflow ends in the HardFault handler (outputs safe, "stack
 # overflow" logged) and the IWDG reset, with the statics untouched
 # (hwtest 363 reads them).

@@ -499,8 +499,9 @@ fn watchdog_test_hang() -> ! {
 }
 
 /// `stack-overflow-test` feature: recurse with 256 bytes a frame until the
-/// stack runs off the bottom of the SRAM (K-618). Only where the stack is
-/// below the statics: elsewhere it would write over them.
+/// stack runs off the bottom of the SRAM (K-618; on the H7 the bottom of
+/// the DTCM, K-665). Only where the stack is below the statics: elsewhere
+/// it would write over them.
 #[cfg(all(
     feature = "stack-overflow-test",
     not(feature = "stack-overflow-large-test")
@@ -596,6 +597,6 @@ fn stack_overflow_test_large() -> (u32, u32) {
 
 #[cfg(all(feature = "stack-overflow-test", not(stack_below_statics)))]
 compile_error!(
-    "stack-overflow-test needs the stack below the statics (STM32F103 images only, K-618): \
+    "stack-overflow-test needs the stack below the statics (STM32F103 and STM32H7 images, K-618, K-665): \
      here it would write over them"
 );

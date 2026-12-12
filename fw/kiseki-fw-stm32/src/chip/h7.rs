@@ -40,9 +40,41 @@
 //!   USB33RDY with a bound (embassy's driver would wait forever).
 //! * **Caches.** I-cache on (instruction fetches only: nothing writes
 //!   flash, so no coherency question). D-cache **off**: no DMA buffer can
-//!   ever see stale data, and the MPU stays at its default map. At
-//!   400 MHz the motion tick has ample margin without it (bean ksk-v2wx
-//!   measures). RAM is the AXI SRAM (memory.x, `kiseki_fw_support::chip`).
+//!   ever see stale data, and the MPU stays at its default map. The cost:
+//!   every access to the AXI SRAM is an uncached bus access, several
+//!   cycles each (`kiseki_fw_support::step::H7_SLOT_COST`), and on the
+//!   Sovol Zero the motion tick measured about 2.5 times its cost model
+//!   (hwtests 374/376: 176 device ticks, 22 us, for 3 motors at 5 steps
+//!   per tick against a model of about 3 500 cycles; the fill about 170
+//!   cycles per step against 60). Hence the DTCM below (K-665); the cost
+//!   constants stay until hardware measures again.
+//! * **RAM.** Two regions (memory.x, `kiseki_fw_support::chip::ram` and
+//!   `chip::dtcm`). The stack is in the DTCM at 0x2000_0000 (128 KiB, the
+//!   M7's single-cycle data RAM, which only the core and the MDMA reach:
+//!   RM0468 Rev 3 Table 2 p. 106, RM0433 Rev 9 Table 3 p. 104), from just
+//!   below the top (the last 16 bytes are left out for the H750's second
+//!   Katapult slot) down to 0x2000_0000. `.data`, `.bss` (the task pool,
+//!   every DMA buffer: precise-dma rings, socket-line buffers) and the
+//!   Katapult request slot are in the AXI SRAM at 0x2400_0000, which DMA1,
+//!   DMA2 and the OTG core reach. No buffer handed to a DMA stream or the
+//!   USB core is ever on the stack (fw/README.md "H7 memory": the audit).
+//!   `__pre_init` (below) clears the whole DTCM region with word stores
+//!   before anything runs: its content after power-on is undefined and its
+//!   ECC is checked on every read and partial write. A stack overflow runs
+//!   below 0x2000_0000 into reserved space (a bus error, inferred from
+//!   the manuals' register-table note, not stated for the memory map;
+//!   hwtest 383 confirms it) and enters the HardFault handler through the same entry as the F103's
+//!   (`cfg(stack_below_statics)`, `panic.rs`), which reports it and puts
+//!   the outputs in their safe state; before K-665 an overflow ran over
+//!   `.bss` unnoticed.
+//!   **Limitation: no FP code.** The target is hard-float and the FPU is
+//!   on with lazy FP stacking, but that entry does not handle lazy FP
+//!   state: after an overflow the FP frame would lie below the DTCM and
+//!   the Rust handler's first FP instruction would bus-fault at priority
+//!   -1 and lock the core up, before the outputs are safe. So
+//!   `fw/check-h7-ram.sh` fails an H7 image that contains any VFP
+//!   instruction. Fix the entry first (clear FPCCR.LSPACT before its
+//!   `bx`, or FPCCR.LSPEN = 0 at boot; K-681), then drop the check.
 //! * **USB**: the OTG_HS core with its internal full-speed PHY on PA11/PA12
 //!   (the H723 has no OTG_FS core; RM0468 "USB on-the-go high-speed"),
 //!   full speed only; embassy's synopsys-otg driver; no VBUS sensing.
@@ -137,6 +169,53 @@ pub const SYSCLK_HZ: u32 = kiseki_fw_support::clock::H7_SYSCLK_HZ;
 /// APB1 timer clock (TIM2): HCLK 200 MHz, APB1 / 2, timers x 2.
 pub const TIM2_CLOCK_HZ: u32 = 200_000_000;
 const _: () = assert!(TIM2_CLOCK_HZ.is_multiple_of(crate::hal::TICK_HZ));
+
+// `__pre_init`: clear the DTCM region (K-665) before anything reads it.
+// cortex-m-rt's `Reset` calls `__pre_init` (link.x PROVIDEs an empty
+// default) after loading SP and VTOR and before it clears `.bss`, copies
+// `.data` and calls `main`; no Rust code has run. The image's stack and the
+// motion statics are in the DTCM (`build.rs`, `kiseki_fw_support::chip::
+// dtcm`), whose content after a power-on is undefined and whose ECC is
+// checked on every read and on every partial-word write (a read-modify-
+// write); what a never-written word does then is not stated. So every word
+// of the region, `__kiseki_dtcm_start` to `__kiseki_dtcm_end` (`memory.x`:
+// the whole `DTCM` region, 8-byte aligned at both ends, ASSERTed), is
+// written here with whole-word stores (`STM` of two zero registers), before
+// the first push, the first read of a static or the first byte store. The
+// statics placed there are zero-initialised (`.bss` input sections only,
+// `memory.x`), so this is also their initialisation, as cortex-m-rt's own
+// `.bss` loop is for the rest. 16 382 iterations at the reset clock (HSI,
+// 64 MHz) from flash with the reset wait states: a few milliseconds at most.
+// SAFETY: defines the `__pre_init` symbol cortex-m-rt calls with `bl`
+// from `Reset` before RAM is initialised. It uses r0-r3 only (caller-saved
+// in AAPCS; `Reset` keeps nothing in them across the call), touches no
+// stack (no push; SP is valid but the stack is part of what it clears, and
+// nothing is on it yet), writes only the bytes between the two linker
+// symbols, which are inside the DTCM (an always-mapped RAM of the core,
+// clocked from reset) and hold no object yet, and returns with `bx lr`.
+#[allow(unsafe_code)]
+mod dtcm_clear {
+    core::arch::global_asm!(
+        ".section .text.__pre_init, \"ax\"",
+        ".global __pre_init",
+        ".type __pre_init, %function",
+        ".thumb_func",
+        "__pre_init:",
+        "    ldr r0, =__kiseki_dtcm_start",
+        "    ldr r1, =__kiseki_dtcm_end",
+        "    movs r2, #0",
+        "    movs r3, #0",
+        "1:",
+        "    cmp r0, r1",
+        "    bhs 2f",
+        "    stmia r0!, {{r2, r3}}",
+        "    b 1b",
+        "2:",
+        "    bx lr",
+        "    .ltorg",
+        ".size __pre_init, . - __pre_init",
+    );
+}
 
 /// Clock tree for the boot log.
 pub const CLOCK_DESC: &str = "400 MHz (PLL1, VOS1, LDO; I-cache on, D-cache off)";
@@ -743,11 +822,13 @@ pub fn store_katapult_request(slot: &crate::boot::RequestSlot, [lo, hi]: [u32; 2
 /// records which one works). A Katapult reads only its own slot, so the
 /// other copy is ignored.
 ///
-/// Our image does not use the DTCM at all: `memory.x` places RAM (data,
-/// bss, heap-free, the stack at its top) and the slot in the AXI SRAM
-/// (`kiseki_fw_support::chip::ram`), no section is linked at 0x2000_xxxx,
-/// and no DMA can reach the DTCM. So nothing live is at either address
-/// written here, and nothing reads them before the reset that follows.
+/// Our image keeps both addresses free: its stack and motion statics are
+/// in the DTCM (K-665), but `memory.x`'s `DTCM` region ends
+/// `kiseki_fw_support::chip::DTCM_TOP_RESERVED` (16) bytes below the
+/// DTCM's end, at 0x2001_FFF0, so no section, stack byte or static is
+/// linked at 0x2001_FFF0..0x2002_0000 and `__pre_init` does not clear
+/// them. So nothing live is at either address written here, and nothing
+/// reads them before the reset that follows.
 /// The DTCM (128 KiB) is on the M7's TCM interface, needs no enable
 /// (RM0433 Rev 9 §2.4 "Embedded SRAM", p. 136: "DTCM-RAM on TCM interface
 /// is mapped at the address 0x2000 0000 and accessible by Cortex-M7"; the
@@ -765,9 +846,10 @@ fn store_katapult_request_dtcm([lo, hi]: [u32; 2]) {
     // SAFETY: both addresses are inside the H750's DTCM (0x2000_0000 +
     // 128 KiB, RM0433 Rev 9 §2.4, pp. 136-137),
     // which is always mapped and accessible to the core; DTCM_SLOT is
-    // 8-aligned for STRD. No object of this program lives in the DTCM
-    // (`memory.x` links nothing there; see the doc comment), so these
-    // stores alias nothing Rust knows about. Interrupts are masked by the
+    // 8-aligned for STRD. No object of this program lives at
+    // 0x2001_FFF0..0x2002_0000 (`memory.x`'s DTCM region ends below it,
+    // the stack's top included; see the doc comment), so these stores
+    // alias nothing Rust knows about. Interrupts are masked by the
     // caller and the reset follows. The asm reads no memory, leaves the
     // stack and flags alone, and is a compiler barrier (no `nomem`).
     #[allow(unsafe_code)]
