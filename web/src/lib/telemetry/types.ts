@@ -165,10 +165,10 @@ export interface BacklogEnd {
   type: 'backlog_end';
 }
 
-/** Written by `kiseki-monitor` itself: how it gets its data. */
+/** Written by the feed itself (the daemon, or `kiseki-printer replay`): what it is. */
 export interface MonitorStatus {
   type: 'monitor';
-  /** `live` (reading a tap) or `replay` (playing a recording). */
+  /** `live` (the daemon's feed) or `replay` (playing a recording). */
   mode: 'live' | 'replay';
   /** The monitor's own connection state, e.g. `connected to ...`. */
   status: string;

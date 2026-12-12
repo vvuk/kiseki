@@ -45,7 +45,6 @@ nothing more (see [The web pages](#the-web-pages)).
 | `--no-telemetry` | no telemetry: no sampler, no Monitor page feed | on |
 | `--telemetry-history-mb N` | memory for the Monitor page's history, MB (4 to 1024; not with `--no-listen`, which serves no Monitor page) | 32 |
 | `--data DIR` | the data directory; G-code files are in `DIR/gcode/` | `$XDG_DATA_HOME/kiseki/<printer>/` |
-| `--telemetry[=PATH\|ADDR:PORT]` | also publish the raw telemetry socket for `kiseki-monitor` | off |
 | `--no-rt` | do not ask for real-time thread priority | asked for |
 
 The simulation options and the remaining G-code options are the same as
@@ -647,8 +646,8 @@ not affected", the Monitor page shows the message, and the page stays off
 until the daemon is restarted. A fault anywhere else in the daemon still
 halts the printer.
 
-`kiseki-monitor --web` still works beside the daemon for now (with
-`--telemetry` on the daemon); see
+`kiseki-cli monitor` is the terminal version of the same feed, and
+`kiseki-printer replay FILE` serves a recording to the page; see
 [Other commands](07-other-commands.md#telemetry-and-the-monitor).
 
 ## Calibrating the eddy probe

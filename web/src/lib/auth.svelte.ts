@@ -7,7 +7,7 @@
 // `GET /api/auth` whether it must log in; `POST /api/login` with the token
 // sets an `HttpOnly` cookie that the browser sends with the WebSocket
 // handshake and uploads. The page never keeps the token itself. A server
-// without `/api/auth` (kiseki-monitor --web) needs no login.
+// without `/api/auth` (`kiseki-printer replay`) needs no login.
 import { AUTH_PATH, LOGIN_PATH, LOGOUT_PATH, type AuthStatus } from './api/types';
 import { backoff } from './socket';
 
@@ -39,7 +39,7 @@ export class Auth {
   }
 
   /** Ask the server. Only a `404` (a server without the path, such as
-   *  `kiseki-monitor --web`) means no login is needed. Anything else that
+   *  `kiseki-printer replay`) means no login is needed. Anything else that
    *  is not an auth status is not an answer: the last known status stands
    *  (so a login form is never hidden wrongly), "cannot reach the daemon"
    *  is shown, and the question is asked again with the socket's backoff. */

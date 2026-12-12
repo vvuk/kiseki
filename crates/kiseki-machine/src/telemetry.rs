@@ -3,26 +3,23 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Telemetry tap (`docs/monitor.md`): a low-rate sampler that copies the
-//! machine's counters into [`kiseki_telemetry`] snapshots and writes them,
-//! as newline-delimited JSON, to the clients of a local socket
-//! (`kiseki-monitor`). A diagnostic tap, not the public API.
+//! machine's counters into [`kiseki_telemetry`] snapshots and hands them,
+//! with their JSON lines, to an in-process [`Sink`] (the daemon's monitor
+//! feed, `docs/monitor-in-daemon-proposal.md`). A diagnostic tap, not the
+//! public API.
 //!
 //! Cost and isolation:
 //! * One daemon thread on the machine's clock ([`Tap::start`]). Each
-//!   interval (50 ms) it accepts clients (non-blocking) and, only when at
-//!   least one is connected, takes the machine lock for one counter copy
-//!   ([`Machine::telemetry_snapshot`]); rates, JSON and socket writes happen
-//!   after the lock is released. With no client it takes no lock.
-//! * Sockets are non-blocking: a client that does not read gets snapshots
-//!   dropped (never back-pressure); a client whose backlog passes
-//!   [`MAX_BACKLOG`] is disconnected. Socket errors only drop the client.
-//! * With no client the sampler takes the machine lock once per
+//!   interval (50 ms) it takes the machine lock for one counter copy
+//!   ([`Machine::telemetry_snapshot`]) while a sink is attached; rates,
+//!   JSON and the hand-over happen after the lock is released.
+//! * The sink is a bounded channel the sampler only `try_send`s into: a
+//!   feed that does not keep up loses snapshots (the feed counts the `seq`
+//!   gap), and never holds the sampler back.
+//! * With no sink the sampler takes the machine lock once per
 //!   [`WATCH_INTERVAL`] for a few-field copy (state, last fault, guarantee
 //!   counters, link failures) so that faults and warnings are kept in a
-//!   small ring of recent events and a late client sees them after the
-//!   hello. Nothing is added to the motion path.
-//! * The `--telemetry` socket path is never deleted unless it is a Unix
-//!   socket nothing listens on ([`claim_socket_path`]).
+//!   small queue. Nothing is added to the motion path.
 //! * Nothing the tap does can fault the machine: it only reads.
 
 use crate::kinematics::KinematicsModel;
@@ -33,11 +30,6 @@ use kiseki_telemetry::{
 };
 use kiseki_time::{Clock, Joiner};
 use std::collections::VecDeque;
-use std::io::{ErrorKind, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::os::unix::fs::FileTypeExt;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, Weak};
@@ -48,17 +40,10 @@ pub use kiseki_telemetry::JobSnap;
 
 /// Snapshot interval. PROPOSED 50 ms (20 Hz).
 pub const INTERVAL: Duration = Duration::from_millis(50);
-/// Bytes a client may have waiting before it is disconnected.
-pub const MAX_BACKLOG: usize = 1 << 20;
-/// Recent events kept for a late client (sent after the hello).
+/// Events the sampler holds for a sink that is behind.
 const EVENT_HISTORY: usize = 64;
-/// Clients served at once; further connections are closed at once.
-pub const MAX_CLIENTS: usize = 8;
 /// With no client: how often the sampler looks at the machine for events.
 pub const WATCH_INTERVAL: Duration = Duration::from_millis(500);
-/// Longest Unix socket path the kernel takes (`sun_path` is 108 bytes
-/// including the NUL).
-const MAX_SOCKET_PATH: usize = 107;
 
 /// Items the in-process sink's channel holds (a slow feed loses snapshots
 /// beyond this).
@@ -96,51 +81,9 @@ impl Sink {
     }
 }
 
-/// Where the tap listens.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Listen {
-    /// A Unix socket (created; a stale one is replaced; removed at stop).
-    Unix(PathBuf),
-    /// A TCP address.
-    Tcp(SocketAddr),
-}
-
-impl Listen {
-    /// `ADDR:PORT` (an IP socket address) is TCP, anything else a path.
-    pub fn parse(s: &str) -> Self {
-        match s.parse::<SocketAddr>() {
-            Ok(a) => Self::Tcp(a),
-            Err(_) => Self::Unix(PathBuf::from(s)),
-        }
-    }
-
-    /// The default: `$XDG_RUNTIME_DIR/kiseki-telemetry.sock`, else the
-    /// temporary directory.
-    pub fn default_unix() -> Self {
-        Self::Unix(kiseki_telemetry::default_socket())
-    }
-
-    /// A TCP listener that is not on a loopback address (anyone who can
-    /// reach it can read the stream; there is no authentication).
-    pub fn is_exposed(&self) -> bool {
-        matches!(self, Self::Tcp(a) if !a.ip().is_loopback())
-    }
-}
-
-impl std::fmt::Display for Listen {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Unix(p) => write!(f, "unix:{}", p.display()),
-            Self::Tcp(a) => write!(f, "tcp:{a}"),
-        }
-    }
-}
-
 /// Tap options.
 #[derive(Debug, Clone)]
 pub struct TapOptions {
-    /// Where to listen (none is fine with a `sink`).
-    pub listen: Vec<Listen>,
     /// The in-process feed: kept across [`Tap::detach`] and the next
     /// start; removed when its receiver is gone.
     pub sink: Option<Sink>,
@@ -157,8 +100,7 @@ pub type JobSource = Box<dyn Fn() -> Option<JobSnap> + Send + Sync>;
 pub struct Tap {
     stop: Arc<AtomicBool>,
     job: Arc<Mutex<Option<JobSource>>>,
-    joiner: Option<Joiner<(Vec<Listener>, Option<Sink>)>>,
-    unix_paths: Vec<PathBuf>,
+    joiner: Option<Joiner<Option<Sink>>>,
     opts: TapOptions,
 }
 
@@ -168,121 +110,14 @@ impl std::fmt::Debug for Tap {
     }
 }
 
-#[derive(Debug)]
-enum Listener {
-    Unix(UnixListener),
-    Tcp(TcpListener),
-}
-
-enum Conn {
-    Unix(UnixStream),
-    Tcp(TcpStream),
-}
-
-impl Conn {
-    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-        match self {
-            Self::Unix(s) => s.write(b),
-            Self::Tcp(s) => s.write(b),
-        }
-    }
-}
-
-struct Client {
-    conn: Conn,
-    out: VecDeque<u8>,
-    dead: bool,
-}
-
-impl Client {
-    /// Write what the socket takes now.
-    fn flush(&mut self) {
-        while !self.out.is_empty() && !self.dead {
-            let (a, _) = self.out.as_slices();
-            match self.conn.write(a) {
-                Ok(0) => self.dead = true,
-                Ok(n) => {
-                    self.out.drain(..n);
-                }
-                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                Err(_) => self.dead = true,
-            }
-        }
-    }
-    fn push(&mut self, line: &str) {
-        self.out.extend(line.as_bytes());
-        self.out.push_back(b'\n');
-        if self.out.len() > MAX_BACKLOG {
-            self.dead = true;
-        }
-    }
-}
-
-/// Make `p` free for a Unix socket. Never removes anything but a Unix
-/// socket that nothing listens on: a regular file (a typo that names a
-/// G-code file, say), a directory or a live tap is left untouched and
-/// refused with an error.
-pub fn claim_socket_path(p: &std::path::Path) -> std::io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    if p.as_os_str().as_bytes().len() > MAX_SOCKET_PATH {
-        return Err(std::io::Error::new(
-            ErrorKind::InvalidInput,
-            format!(
-                "{}: too long for a Unix socket path ({MAX_SOCKET_PATH} bytes at most)",
-                p.display()
-            ),
-        ));
-    }
-    let md = match std::fs::symlink_metadata(p) {
-        Ok(md) => md,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    if !md.file_type().is_socket() {
-        return Err(std::io::Error::new(
-            ErrorKind::AlreadyExists,
-            format!(
-                "{}: exists and is not a socket (left untouched)",
-                p.display()
-            ),
-        ));
-    }
-    match UnixStream::connect(p) {
-        Ok(_) => Err(std::io::Error::new(
-            ErrorKind::AddrInUse,
-            format!("{}: another tap is listening", p.display()),
-        )),
-        // Nothing accepts there: a stale socket, safe to replace.
-        Err(e) if matches!(e.kind(), ErrorKind::ConnectionRefused | ErrorKind::NotFound) => {
-            std::fs::remove_file(p)
-        }
-        Err(e) => Err(std::io::Error::new(
-            e.kind(),
-            format!(
-                "{}: cannot tell if a tap listens ({e}); left untouched",
-                p.display()
-            ),
-        )),
-    }
-}
-
-/// A tap whose addresses are bound but that does not sample yet (so a bind
-/// error is reported before the machine is brought up). Dropping it
-/// removes the sockets it made.
+/// A tap that does not sample yet: its options, kept (with the sink) across
+/// sessions of a daemon and started on each machine.
 #[derive(Debug)]
 pub struct BoundTap {
-    listeners: Vec<Listener>,
-    unix_paths: Vec<PathBuf>,
     opts: TapOptions,
 }
 
 impl BoundTap {
-    /// The Unix socket files this tap made (for cleanup on a signal exit).
-    pub fn socket_paths(&self) -> &[PathBuf] {
-        &self.unix_paths
-    }
-
     /// Whether an in-process sink is still attached (it is removed when
     /// its receiver is gone).
     pub fn has_sink(&self) -> bool {
@@ -291,7 +126,7 @@ impl BoundTap {
 
     /// Start sampling `m` on its clock (a daemon participant in a virtual
     /// world).
-    pub fn start(mut self, m: &Arc<Machine>) -> std::io::Result<Tap> {
+    pub fn start(self, m: &Arc<Machine>) -> std::io::Result<Tap> {
         let stop = Arc::new(AtomicBool::new(false));
         let job: Arc<Mutex<Option<JobSource>>> = Arc::default();
         let hello = m.telemetry_hello(&self.opts.source, self.opts.interval);
@@ -305,13 +140,9 @@ impl BoundTap {
         let mut s = Sampler {
             m: Arc::downgrade(m),
             clock: clock.clone(),
-            listeners: std::mem::take(&mut self.listeners),
-            clients: Vec::new(),
-            hello: hello_line,
             sink: self.opts.sink.clone(),
             sink_hello,
             sink_queue: VecDeque::new(),
-            events: VecDeque::new(),
             ev_prev: None,
             prev: None,
             t0: clock.now(),
@@ -321,57 +152,24 @@ impl BoundTap {
             stop: stop.clone(),
             interval: self.opts.interval.max(Duration::from_millis(1)),
         };
-        // On an error the sockets are removed by `self`'s drop.
         let joiner = clock.spawn_daemon("kiseki-telemetry", move || {
             s.run();
-            // Handed back to [`Tap::detach`]; clients are closed here.
-            (std::mem::take(&mut s.listeners), s.sink.take())
+            // Handed back to [`Tap::detach`].
+            s.sink.take()
         })?;
         Ok(Tap {
             stop,
             job,
             joiner: Some(joiner),
-            unix_paths: std::mem::take(&mut self.unix_paths),
             opts: self.opts.clone(),
         })
     }
 }
 
-impl Drop for BoundTap {
-    fn drop(&mut self) {
-        for p in self.unix_paths.drain(..) {
-            let _ = std::fs::remove_file(p);
-        }
-    }
-}
-
 impl Tap {
-    /// Bind every listen address (a stale Unix socket is replaced, any
-    /// other existing file is refused; see [`claim_socket_path`]).
+    /// A tap that starts on a machine with [`BoundTap::start`].
     pub fn bind(opts: TapOptions) -> std::io::Result<BoundTap> {
-        let mut b = BoundTap {
-            listeners: Vec::new(),
-            unix_paths: Vec::new(),
-            opts,
-        };
-        let listen = b.opts.listen.clone();
-        for l in &listen {
-            match l {
-                Listen::Unix(p) => {
-                    claim_socket_path(p)?;
-                    let u = UnixListener::bind(p)?;
-                    b.unix_paths.push(p.clone());
-                    u.set_nonblocking(true)?;
-                    b.listeners.push(Listener::Unix(u));
-                }
-                Listen::Tcp(a) => {
-                    let t = TcpListener::bind(a)?;
-                    t.set_nonblocking(true)?;
-                    b.listeners.push(Listener::Tcp(t));
-                }
-            }
-        }
-        Ok(b)
+        Ok(BoundTap { opts })
     }
 
     /// [`Tap::bind`] then [`BoundTap::start`].
@@ -386,36 +184,28 @@ impl Tap {
         }
     }
 
-    /// Stop the sampler, close every client, remove the Unix sockets.
+    /// Stop the sampler.
     pub fn stop(mut self) {
         self.end();
     }
 
-    /// Stop the sampler and close every client, keeping the listening
-    /// sockets bound: the returned [`BoundTap`] is started on the next
-    /// machine (a daemon's new session; clients reconnect and get that
-    /// machine's `hello`). `None` if the sampler thread could not be
-    /// joined (the sockets are then removed).
+    /// Stop the sampler, keeping the sink: the returned [`BoundTap`] is
+    /// started on the next machine (a daemon's new session; the feed gets
+    /// that machine's `hello`). `None` if the sampler thread could not be
+    /// joined.
     pub fn detach(mut self) -> Option<BoundTap> {
         self.stop.store(true, Ordering::SeqCst);
-        let (listeners, sink) = self.joiner.take()?.join().ok()?;
+        let sink = self.joiner.take()?.join().ok()?;
         let mut opts = self.opts.clone();
         // The sink as the sampler left it: gone if its receiver was.
         opts.sink = sink;
-        Some(BoundTap {
-            listeners,
-            unix_paths: std::mem::take(&mut self.unix_paths),
-            opts,
-        })
+        Some(BoundTap { opts })
     }
 
     fn end(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(j) = self.joiner.take() {
             let _ = j.join();
-        }
-        for p in self.unix_paths.drain(..) {
-            let _ = std::fs::remove_file(p);
         }
     }
 }
@@ -436,9 +226,6 @@ struct Prev {
 struct Sampler {
     m: Weak<Machine>,
     clock: Clock,
-    listeners: Vec<Listener>,
-    clients: Vec<Client>,
-    hello: String,
     /// The in-process feed, dropped when its receiver is gone.
     sink: Option<Sink>,
     /// The hello, until the sink has taken it: held apart so a backlog of
@@ -448,11 +235,9 @@ struct Sampler {
     /// [`SINK_QUEUE`], the oldest dropped); they go after the hello and
     /// before the next snapshot.
     sink_queue: VecDeque<FeedItem>,
-    /// Recent events as lines (a late client gets them after the hello).
-    events: VecDeque<String>,
     /// What the last look at the machine showed (events are its changes).
     ev_prev: Option<EvState>,
-    /// The last full snapshot (rates), only while a client is connected.
+    /// The last full snapshot (rates), only while a sink is attached.
     prev: Option<Prev>,
     t0: Instant,
     seq: u64,
@@ -468,11 +253,10 @@ impl Sampler {
         let mut idle_ticks = 0u64;
         let watch_every = (WATCH_INTERVAL.as_nanos() / self.interval.as_nanos()).max(1) as u64;
         while !self.stop.load(Ordering::SeqCst) {
-            self.accept();
             self.pump_sink();
-            if !self.clients.is_empty() || self.sink.is_some() {
+            if self.sink.is_some() {
                 let Some(m) = self.m.upgrade() else { break };
-                self.sample(&m, false);
+                self.sample(&m);
                 idle_ticks = 0;
             } else {
                 // Rates restart with the next client; events do not.
@@ -483,10 +267,6 @@ impl Sampler {
                 }
                 idle_ticks += 1;
             }
-            for c in &mut self.clients {
-                c.flush();
-            }
-            self.clients.retain(|c| !c.dead);
             next += self.interval;
             let now = self.clock.now();
             if next < now {
@@ -494,15 +274,13 @@ impl Sampler {
             }
             self.clock.sleep_until(next);
         }
-        // A last snapshot (the final job state) for the clients still here.
+        // A last snapshot (the final job state) for the sink, if it is
+        // still there.
         self.pump_sink();
-        if (!self.clients.is_empty() || self.sink.is_some())
+        if self.sink.is_some()
             && let Some(m) = self.m.upgrade()
         {
-            self.sample(&m, true);
-            for c in &mut self.clients {
-                c.flush();
-            }
+            self.sample(&m);
         }
     }
 
@@ -563,39 +341,6 @@ impl Sampler {
             .and_then(|g| g.as_ref().and_then(|f| f()))
     }
 
-    fn accept(&mut self) {
-        for l in &self.listeners {
-            loop {
-                let conn = match l {
-                    Listener::Unix(u) => u.accept().ok().and_then(|(s, _)| {
-                        s.set_nonblocking(true).ok()?;
-                        Some(Conn::Unix(s))
-                    }),
-                    Listener::Tcp(t) => t.accept().ok().and_then(|(s, _)| {
-                        s.set_nonblocking(true).ok()?;
-                        let _ = s.set_nodelay(true);
-                        Some(Conn::Tcp(s))
-                    }),
-                };
-                let Some(conn) = conn else { break };
-                if self.clients.len() >= MAX_CLIENTS {
-                    // Dropped at once: the extra client sees EOF.
-                    continue;
-                }
-                let mut c = Client {
-                    conn,
-                    out: VecDeque::new(),
-                    dead: false,
-                };
-                c.push(&self.hello);
-                for e in &self.events {
-                    c.push(e);
-                }
-                self.clients.push(c);
-            }
-        }
-    }
-
     fn event(&mut self, t_s: f64, level: &str, source: &str, message: String) {
         let record = Record::Event(Event {
             t_s,
@@ -604,9 +349,6 @@ impl Sampler {
             message,
         });
         let line = record.to_line();
-        for c in &mut self.clients {
-            c.push(&line);
-        }
         if self.sink.is_some() {
             self.sink_queue.push_back(FeedItem {
                 record,
@@ -616,14 +358,9 @@ impl Sampler {
                 self.sink_queue.pop_front();
             }
         }
-        self.events.push_back(line);
-        if self.events.len() > EVENT_HISTORY {
-            self.events.pop_front();
-        }
     }
 
-    /// `last`: the final snapshot, queued even behind a backlog.
-    fn sample(&mut self, m: &Machine, last: bool) {
+    fn sample(&mut self, m: &Machine) {
         let now = self.clock.now();
         let (mut s, toolhead) = m.telemetry_snapshot();
         s.job = self.job_status();
@@ -632,7 +369,7 @@ impl Sampler {
         s.t_s = now.saturating_duration_since(self.t0).as_secs_f64();
         self.hold_max_us = self.hold_max_us.max(s.tap.hold_us);
         s.tap.hold_max_us = self.hold_max_us;
-        s.tap.clients = self.clients.len() as u32;
+        s.tap.clients = u32::from(self.sink.is_some());
         let t_s = s.t_s;
         if let Some(p) = self.prev.take() {
             let dt = now.saturating_duration_since(p.at).as_secs_f64();
@@ -654,12 +391,6 @@ impl Sampler {
             })
         {
             self.sink = None;
-        }
-        for c in &mut self.clients {
-            // A client still behind gets this snapshot dropped.
-            if c.out.is_empty() || last {
-                c.push(&line);
-            }
         }
         self.prev = Some(Prev {
             at: now,
@@ -1088,88 +819,15 @@ mod tests {
         );
     }
 
-    fn dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("kiseki-claim-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).expect("temp dir");
-        d
-    }
-
-    #[test]
-    fn a_regular_file_is_never_removed() {
-        let d = dir("file");
-        let f = d.join("victim.gcode");
-        std::fs::write(&f, "G28\n").expect("write");
-        let e = claim_socket_path(&f).expect_err("refused");
-        assert_eq!(e.kind(), ErrorKind::AlreadyExists);
-        assert_eq!(std::fs::read(&f).expect("still there"), b"G28\n");
-        // Through the public entry point too, and a directory.
-        let r = Tap::bind(TapOptions {
-            listen: vec![Listen::Unix(f.clone())],
-            source: String::new(),
-            interval: INTERVAL,
-            sink: None,
-        });
-        assert!(r.is_err());
-        assert!(f.exists());
-        assert!(claim_socket_path(&d).is_err());
-        assert!(d.exists());
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn a_live_socket_is_refused_and_a_stale_one_replaced() {
-        let d = dir("sock");
-        let p = d.join("t.sock");
-        let live = UnixListener::bind(&p).expect("bind");
-        let e = claim_socket_path(&p).expect_err("live");
-        assert_eq!(e.kind(), ErrorKind::AddrInUse);
-        assert!(p.exists());
-        // Closing the listener leaves the file behind: stale.
-        drop(live);
-        assert!(p.exists());
-        claim_socket_path(&p).expect("stale replaced");
-        assert!(!p.exists());
-        // Absent is fine; a path too long for sun_path is refused up front.
-        claim_socket_path(&p).expect("absent");
-        let long = d.join("x".repeat(120));
-        assert_eq!(
-            claim_socket_path(&long).expect_err("long").kind(),
-            ErrorKind::InvalidInput
-        );
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn a_bound_tap_removes_its_socket_when_dropped() {
-        let d = dir("bound");
-        let p = d.join("t.sock");
-        let b = Tap::bind(TapOptions {
-            listen: vec![Listen::Unix(p.clone())],
-            source: String::new(),
-            interval: INTERVAL,
-            sink: None,
-        })
-        .expect("bind");
-        assert!(p.exists());
-        drop(b);
-        assert!(!p.exists());
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
     fn bare_sampler(sink: Sink, hello: FeedItem) -> Sampler {
         let clock = Clock::real();
         Sampler {
             m: Weak::new(),
             t0: clock.now(),
             clock,
-            listeners: Vec::new(),
-            clients: Vec::new(),
-            hello: String::new(),
             sink: Some(sink),
             sink_hello: Some(hello),
             sink_queue: VecDeque::new(),
-            events: VecDeque::new(),
             ev_prev: None,
             prev: None,
             seq: 0,

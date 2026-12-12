@@ -133,8 +133,8 @@ Katapult (if configured), or use the chip's ROM bootloader. See [Flashing](05-fl
   daemon's port needs an API token for everything, the emergency stop
   included, and refuses to start without one. The token travels in clear
   text (no TLS): it keeps out accidents and casual access on a trusted
-  network, not someone watching the traffic. The telemetry socket has no
-  authentication. Keep both on loopback where that matters; see
+  network, not someone watching the traffic. `kiseki-printer replay`
+  has no authentication at all. Keep both on loopback where that matters; see
   [Running Kiseki](06-running-kiseki.md#access). Without a token or a
   client, the printer is stopped by SIGUSR1, the Unix socket, the
   firmware's own limits and the power switch.

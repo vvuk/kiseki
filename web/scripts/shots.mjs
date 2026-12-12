@@ -9,7 +9,7 @@
 import { chromium } from 'playwright-core';
 import { existsSync, mkdirSync } from 'node:fs';
 
-const [url = 'http://127.0.0.1:8765/', out = 'shots', wait = '4000'] = process.argv.slice(2);
+const [url = 'http://127.0.0.1:8780/', out = 'shots', wait = '4000'] = process.argv.slice(2);
 mkdirSync(out, { recursive: true });
 const exe = process.env.CHROMIUM ?? (existsSync('/snap/bin/chromium') ? '/snap/bin/chromium' : undefined);
 const browser = await chromium.launch({ executablePath: exe, headless: true });

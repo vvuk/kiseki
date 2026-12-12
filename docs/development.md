@@ -466,7 +466,7 @@ discovery and timeouts are the same as on vcan (`DiscoveryOptions::for_bitrate`)
 | `crates/kiseki-printer/tests/integration/daemon.rs` | the daemon core on the simulated Ender 3 in virtual time through in-process clients: bring-up, console, a print with pause/resume/cancel, console refused while printing, estop (bound asserted) in every state, a device fault with explicit recover, two clients, typed errors, a vanished client, queue bound, same seed same event log; the stop latch (a stop behind queued commands and a recover, a stop racing a recover at 18 instants, a job file of `M999` against the recover gate), the bound during enable, homing and a heat wait, the state document advancing during homing, job control orderings, shutdown during a `job.start`, the inbox bound |
 | `crates/kiseki-printer/tests/integration/exclude_object.rs` | `job.objects` and `job.exclude_object` on the OrcaSlicer test files in virtual time: no job, no labels, the rules and their messages, state and `last_job` fields, event lines, a request while paused, a cancel, and an API exclusion printing the same as the G-code line |
 | `crates/kiseki-printer/tests/server.rs` | real sockets: Unix socket framing, mode 0600 and typed errors, WebSocket Origin check (also on a wildcard bind), an oversized WebSocket frame cut at its header, the connection bound, a half-closing Unix client, a socket client driving a daemon in virtual time |
-| `crates/kiseki-printer/tests/devices.rs` | slice 2 in virtual time, a link source that behaves as an absent, present or unplugged device: retry in `no-device` (one error event), a device lost mid-job (faulted, prompt estop, recover refused, reconnect absent then present under the latch), reconnect from idle (tap socket kept, lock hold reported), reconnect refused while printing, estop after a reconnect, shutdown with no device and with a lost link |
+| `crates/kiseki-printer/tests/devices.rs` | slice 2 in virtual time, a link source that behaves as an absent, present or unplugged device: retry in `no-device` (one error event), a device lost mid-job (faulted, prompt estop, recover refused, reconnect absent then present under the latch), reconnect from idle (tap and sink kept, lock hold reported), reconnect refused while printing, estop after a reconnect, shutdown with no device and with a lost link |
 | `crates/kiseki-printer/tests/real_device.rs` | real time: the `kiseki-printer` binary WITHOUT `--sim` against the simulated printer on a pty behind a symbolic link: `no-device`, bring-up by the retry, a move, an estop, the pty closed, `session.reconnect` to a new device, SIGTERM (load sensitive like ksk-74xx) |
 | `crates/kiseki-printer/tests/integration/outside_wake.rs` | `Monitor::notify_all` from outside a virtual world: delivered, not deterministic (why the intake polls) |
 | `crates/kiseki-api/tests/fixture.rs` | the API fixture for the web types (`KISEKI_UPDATE_FIXTURE=1` rewrites it) |
@@ -748,8 +748,8 @@ The ssh host below (`bigfoot`, the Trident's CM5) is an example; the scripts
 take any host and hard-code none.
 
 **Deploy** (`scripts/deploy.sh HOST [PRINTER.kdl]`, `--help` for the
-switches): cross-builds `kiseki-printer`, `kiseki-cli`, `kiseki-device`,
-`kiseki-monitor` and `kiseki-fwbuild` (release), builds the firmware image
+switches): cross-builds `kiseki-printer`, `kiseki-cli`, `kiseki-device`
+and `kiseki-fwbuild` (release), builds the firmware image
 of every device of the config (`cargo build-fw PRINTER.kdl --device NAME
 --out`; the device names come from the config loader, through `cargo
 build-fw`'s list of devices, so includes and `remove` count), builds the
@@ -812,8 +812,8 @@ ssh -t bigfoot 'cd ~/kiseki/current && ./bin/kiseki-cli tui'
 
 First deploy measured (2026-12-05, gigabit, warm caches): 38 s build here,
 22 MB copied in about a second. Sizes: `kiseki-printer` 4.1 MB,
-`kiseki-device` 3.5 MB, `kiseki-fwbuild` 1.7 MB, `kiseki-cli` 1.5 MB,
-`kiseki-monitor` 1.3 MB, the two Trident ELFs 4.8 MB and 3.9 MB (with
+`kiseki-device` 3.5 MB, `kiseki-fwbuild` 1.7 MB, `kiseki-cli` 1.5 MB
+(and the `kiseki-monitor` binary, 1.3 MB, since removed), the two Trident ELFs 4.8 MB and 3.9 MB (with
 debug info; the flash image is much smaller). The binaries need glibc 2.30
 at most (`aarch64-linux-gnu-objdump -T bin/kiseki-printer | grep -o
 'GLIBC_[0-9.]*' | sort -uV | tail -1`).

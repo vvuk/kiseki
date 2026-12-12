@@ -169,9 +169,21 @@ impl Feed {
         budget: usize,
         ping_every: Duration,
     ) -> std::io::Result<Feed> {
+        let feed = Self::detached(budget, ping_every);
+        let f = feed.clone();
+        let j = std::thread::Builder::new()
+            .name(THREAD.into())
+            .spawn(move || f.run(&rx))?;
+        *lock(&feed.0.thread) = Some(j);
+        Ok(feed)
+    }
+
+    /// A feed with no thread of its own: whoever holds it calls
+    /// [`Feed::push`] (`kiseki-printer replay`).
+    pub fn detached(budget: usize, ping_every: Duration) -> Feed {
         let hub = Hub::default();
         hub.set_status("live", "running", false);
-        let feed = Feed(Arc::new(Inner {
+        Feed(Arc::new(Inner {
             history: Mutex::new(History::with_budget(budget)),
             hub,
             failed: AtomicBool::new(false),
@@ -184,13 +196,13 @@ impl Feed {
             ping_every,
             #[cfg(feature = "test-hooks")]
             inject: Mutex::new(None),
-        }));
-        let f = feed.clone();
-        let j = std::thread::Builder::new()
-            .name(THREAD.into())
-            .spawn(move || f.run(&rx))?;
-        *lock(&feed.0.thread) = Some(j);
-        Ok(feed)
+        }))
+    }
+
+    /// Set the monitor state's connection part (`replay`: the mode, what
+    /// is playing, whether it ended).
+    pub fn set_status(&self, mode: &str, status: &str, ended: bool) {
+        self.0.hub.set_status(mode, status, ended);
     }
 
     /// Who hears of a failure (the daemon's event log): called once, with
@@ -317,7 +329,8 @@ impl Feed {
         }
     }
 
-    fn push(&self, item: FeedItem) {
+    /// One record into the history and out to the clients.
+    pub fn push(&self, item: FeedItem) {
         #[cfg(feature = "test-hooks")]
         self.injected(Inject::Thread);
         let i = &self.0;

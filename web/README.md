@@ -10,8 +10,8 @@ procedure in `src/lib/calibration/procedures.ts`: the eddy probe
 measurement (`docs/resonance-measurement-proposal.md` section 16)). Each page
 talks to the server that served it. The monitor's feed (`/monitor/ws`,
 `/monitor/history`) is served by `kiseki-printer` itself, so every page
-works on the daemon's port (`kiseki-monitor --web` answers the same paths
-until it is retired). After a lost feed the page asks `/monitor/history`
+works on the daemon's port (`kiseki-printer replay FILE` answers the same
+paths over a recording). After a lost feed the page asks `/monitor/history`
 for an empty range and shows why (`src/lib/monitor/feed.ts` `probeFeed`:
 `404` telemetry off, `503` busy or the feed failed, with the daemon's
 message). `npm run dev` proxies `/api/` and `/monitor/` to the daemon. A configuration front end is
@@ -43,7 +43,7 @@ visible (`src/lib/control/Macros.svelte`: a form for the parameters, run
 as a `gcode.run` line built by `macroLine`) and a download link per file
 (`GET /api/files/NAME`; the login cookie goes with it).
 
-## Build (what `kiseki-monitor --web` and `kiseki-printer` serve)
+## Build (what `kiseki-printer` and its `replay` serve)
 
 ```sh
 cd web
@@ -51,9 +51,9 @@ npm ci
 npm run build          # -> web/dist
 ```
 
-`kiseki-monitor --web` serves `web/dist` found next to its binary or in
-the source tree it was built from; `--static DIR` names another directory.
-Without a build it serves a page that says how to build. Cargo never needs
+`kiseki-printer` (the daemon and `replay`) serves `web/dist` found next to
+its binary or in the source tree it was built from; `--static DIR` names
+another directory. Without a build it serves a page that says how to build. Cargo never needs
 Node.
 
 ## Develop

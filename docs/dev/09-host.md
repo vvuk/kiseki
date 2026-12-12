@@ -296,17 +296,23 @@ between the steps of a macro and between the chords of an arc.
 
 Code: [`crates/kiseki-machine/src/telemetry.rs`](../../crates/kiseki-machine/src/telemetry.rs)
 (the tap), [`crates/kiseki-telemetry`](../../crates/kiseki-telemetry/src/lib.rs)
-(record types), [`crates/kiseki-monitor`](../../crates/kiseki-monitor/src/main.rs).
+(record types), [`crates/kiseki-monitor`](../../crates/kiseki-monitor/src/lib.rs)
+(history, feed, recordings), [`crates/kiseki-printer/src/monitor.rs`](../../crates/kiseki-printer/src/monitor.rs)
+(the feed in the daemon), [`crates/kiseki-cli/src/monitor_cmd.rs`](../../crates/kiseki-cli/src/monitor_cmd.rs).
 
-The **tap** is a sampler thread inside the host that writes newline-delimited
-JSON to a local socket: a `hello` record, then a `snap` 20 times a second and
-derived `event`s. Without `--telemetry` nothing is constructed, and with no
-client connected nothing is sampled. It is a diagnostic stream, not the
-host's public API.
+The **tap** is a sampler thread inside the host that hands newline-delimited
+JSON lines to an in-process sink: a `hello` record, then a `snap` 20 times a
+second and derived `event`s. Without telemetry (`--no-telemetry`, a one-shot
+without `--telemetry`) nothing is constructed, and with no sink attached
+nothing is sampled. It is a diagnostic stream, not the host's public API.
 
-`kiseki-monitor` is a separate program that reads the stream. It shares only
-the record types with the host. It has a terminal UI, can record and replay
-streams, and serves a WebSocket feed plus the built `web/` front end.
+The sink's reader is the **feed** inside the daemon process: a thread keeps
+the history (a byte budget) and the daemon's TCP port serves it at
+`/monitor/ws` and `/monitor/history`, with its panics contained. The
+crate `kiseki-monitor` is the library of it; it shares only the record types
+with the host. `kiseki-cli monitor` is the terminal UI and recorder
+(a WebSocket client of that port), and `kiseki-printer replay` serves a
+recording with the same feed code and the built `web/` front end.
 
 Reference: [`docs/monitor.md`](../monitor.md).
 

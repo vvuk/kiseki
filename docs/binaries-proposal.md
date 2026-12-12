@@ -18,7 +18,7 @@ latch, job runner, session handling):
 | `kiseki-printer` | `crates/kiseki-printer` (renamed from `kiseki-daemon`) | owns a printer. Daemon by default (listens as today); one-shot subcommands `run` (alias `print`), `exec`, `check` bring up, act through the same core, exit with a defined code |
 | `kiseki-cli` | `crates/kiseki-cli` | client of a running `kiseki-printer` only (no `--daemon` flag); interactive `console` |
 | `kiseki-device` | `crates/kiseki-device` (new) | device-level debug tool: identify, endpoint calls, drivers, bench, bootloader, CAN listing; no printer config semantics beyond what it reads today |
-| `kiseki-monitor` | unchanged | telemetry tap client; attaches to `kiseki-printer --telemetry` (user decision 6) |
+| `kiseki-monitor` | unchanged | telemetry tap client; attaches to `kiseki-printer --telemetry` (user decision 6); as built later: no binary, see `docs/monitor.md` |
 
 **Is not:** a change to the machine layer, the planner, the wire protocol
 or `PROTOCOL_VERSION`; a new transport for the API; authentication; the

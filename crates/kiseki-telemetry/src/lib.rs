@@ -4,15 +4,16 @@
 
 //! The Kiseki telemetry tap's stream format (`docs/monitor.md`).
 //!
-//! The host's tap writes one JSON object per line; every object has a
-//! `type`: `hello` (first, once per connection: format version, printer,
+//! The host's tap hands one JSON object per line to the daemon's feed; every object has a
+//! `type`: `hello` (first, once per stream: format version, printer,
 //! names and static limits), `snap` (one sample of the counters, about
 //! 20 per second) or `event` (a discrete record: state change, fault,
 //! warning). Readers ignore fields they do not know and default fields
 //! that are missing, so fields can be added without a version change;
 //! [`FORMAT`] changes when a field changes meaning or is removed.
 //!
-//! This is a diagnostic tap for `kiseki-monitor`, **not** the host's
+//! This is a diagnostic feed for the monitor (`kiseki-cli monitor`, the web
+//! Monitor page), **not** the host's
 //! public API: it may change with any release.
 //!
 //! Units are in the field names: `_s` seconds, `_us` microseconds, `_mm`
@@ -31,13 +32,13 @@ pub const FORMAT: u32 = 1;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Record {
-    /// First record of every connection.
+    /// First record of every stream.
     Hello(Hello),
     /// One sample.
     Snap(Snapshot),
     /// A discrete record.
     Event(Event),
-    /// Written by `kiseki-monitor`'s web feed, never by the tap: the last
+    /// Written by the monitor's feed, never by the tap: the last
     /// record of the history backlog; everything after it is live.
     #[serde(rename = "backlog_end")]
     BacklogEnd,
@@ -396,15 +397,6 @@ pub struct Event {
     pub source: String,
     /// Text.
     pub message: String,
-}
-
-/// The tap's default Unix socket: `$XDG_RUNTIME_DIR/kiseki-telemetry.sock`,
-/// else in the temporary directory.
-pub fn default_socket() -> std::path::PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("kiseki-telemetry.sock")
 }
 
 /// `Some(x)` when finite (JSON has no infinities).

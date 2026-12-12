@@ -23,6 +23,10 @@
 mod client;
 mod console;
 mod editor;
+mod monitor_cmd;
+mod monitor_tui;
+#[cfg(test)]
+mod monitor_tui_render_test;
 mod term;
 #[cfg(test)]
 mod tests_client;

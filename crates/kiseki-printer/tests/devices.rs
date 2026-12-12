@@ -16,10 +16,9 @@ use kiseki_api::{
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_gcode::testprint::{Heat, TestPrint, generate};
 use kiseki_machine::sim::SimOptions;
-use kiseki_machine::telemetry::{Listen, Tap, TapOptions};
+use kiseki_machine::telemetry::{Sink, Tap, TapOptions};
 use kiseki_printer::{Daemon, DaemonOptions, LinkSource, LocalClient, SimSlot};
 use kiseki_time::Clock;
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -57,7 +56,7 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(seed: u64, present: bool, files: &[(&str, &str)], tap: Option<Listen>) -> Rig {
+    fn new(seed: u64, present: bool, files: &[(&str, &str)], tap: Option<Sink>) -> Rig {
         Rig::build(seed, present, files, tap, None)
     }
 
@@ -70,7 +69,7 @@ impl Rig {
         seed: u64,
         present: bool,
         files: &[(&str, &str)],
-        tap: Option<Listen>,
+        tap: Option<Sink>,
         hash: Option<u64>,
     ) -> Rig {
         let dir = std::env::temp_dir().join(format!(
@@ -106,12 +105,11 @@ impl Rig {
         let mut opts =
             DaemonOptions::new("ender3-skr-mini-test-fixture", Ok(config()), source, &dir);
         opts.job_status_interval = Duration::from_millis(100);
-        opts.telemetry = tap.map(|l| {
+        opts.telemetry = tap.map(|sink| {
             Tap::bind(TapOptions {
-                listen: vec![l],
                 source: "test".into(),
                 interval: Duration::from_millis(50),
-                sink: None,
+                sink: Some(sink),
             })
             .unwrap()
         });
@@ -342,12 +340,8 @@ fn a_device_lost_mid_job_faults_and_only_an_explicit_reconnect_brings_it_back() 
 
 #[test]
 fn reconnect_from_idle_ends_the_session_and_keeps_the_tap() {
-    let sock = std::env::temp_dir().join(format!(
-        "kiseki-printer-dev-tap-{}-{}.sock",
-        std::process::id(),
-        DIRS.fetch_add(1, Ordering::SeqCst)
-    ));
-    let r = Rig::new(23, true, &[], Some(Listen::Unix(sock.clone())));
+    let (sink, feed) = Sink::channel_with(100_000);
+    let r = Rig::new(23, true, &[], Some(sink));
     let c = r.client();
     wait(&c, 30, |d| d.summary == Summary::Idle);
     home(&c);
@@ -374,14 +368,14 @@ fn reconnect_from_idle_ends_the_session_and_keeps_the_tap() {
         (at[0] - 30.0).abs() < 0.05 && (at[1] - 30.0).abs() < 0.05,
         "{at:?}"
     );
-    // The tap's socket survived the session change and serves the new
-    // machine.
-    let s = std::os::unix::net::UnixStream::connect(&sock).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    // The tap's sink survived the session change: the new machine sent
+    // its own hello (the first session's was the first item).
     r.sleep(200);
-    let mut line = String::new();
-    BufReader::new(s).read_line(&mut line).unwrap();
-    assert!(line.contains("\"hello\""), "{line}");
+    let hellos = feed
+        .try_iter()
+        .filter(|i| matches!(i.record, kiseki_telemetry::Record::Hello(_)))
+        .count();
+    assert_eq!(hellos, 2, "one hello per session");
     // The longest machine-lock hold is reported (homing holds it).
     let d = c.state().unwrap();
     let hold = d.machine.as_ref().unwrap().lock_hold_max_s;

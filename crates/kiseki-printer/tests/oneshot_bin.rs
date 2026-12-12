@@ -325,6 +325,73 @@ fn two_oneshots_in_parallel_listen_nowhere_and_leave_nothing() {
     assert_eq!(rt.entries(), Vec::<String>::new());
 }
 
+/// `--telemetry --listen ADDR` gives a one-shot the monitor feed on its
+/// port (`docs/monitor-in-daemon-proposal.md` decision 4); without
+/// `--listen` the flag is refused, and no raw socket is left behind.
+#[test]
+fn a_oneshot_serves_the_monitor_feed_with_telemetry_and_listen() {
+    use kiseki_httpd::tungstenite::{self, Message};
+    let (tmp, rt) = (Dir::new("tmp"), Dir::new("rt"));
+    let e = finish(
+        Proc::new(&mut cmd(
+            &tmp,
+            &rt,
+            &["--sim", "--telemetry", "exec", "M105"],
+        )),
+        60,
+    );
+    assert_eq!(e.status.code(), Some(64), "{}", text(&e));
+    assert!(text(&e).contains("--listen"), "{}", text(&e));
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let addr = format!("127.0.0.1:{port}");
+    // A dwell of 1 s of real time at 10x.
+    let args = [
+        "--sim",
+        "--pace",
+        "10",
+        "--telemetry",
+        "--listen",
+        &addr,
+        "exec",
+        "M17",
+        "G4 S10",
+    ];
+    let p = Proc::new(&mut cmd(&tmp, &rt, &args));
+    let end = Instant::now() + Duration::from_secs(30);
+    let (mut hello, mut snaps) = (false, 0);
+    'connect: while Instant::now() < end {
+        let Ok(s) = std::net::TcpStream::connect(&addr) else {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        };
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let Ok((mut ws, _)) = tungstenite::client(format!("ws://{addr}/monitor/ws?cap=0"), s)
+        else {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        };
+        for _ in 0..200 {
+            let Ok(Message::Text(t)) = ws.read() else {
+                break;
+            };
+            hello |= t.contains("\"hello\"");
+            snaps += usize::from(t.contains("\"snap\""));
+            if hello && snaps >= 3 {
+                break 'connect;
+            }
+        }
+    }
+    assert!(hello && snaps >= 3, "hello {hello}, {snaps} snapshots");
+    let o = finish(p, 120);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(tmp.entries(), Vec::<String>::new());
+    assert_eq!(rt.entries(), Vec::<String>::new());
+}
+
 fn kill(pid: u32, sig: &str) {
     let st = Command::new("kill")
         .args([sig, &pid.to_string()])

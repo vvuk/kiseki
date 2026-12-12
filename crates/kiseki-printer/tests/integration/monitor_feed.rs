@@ -86,7 +86,6 @@ impl Rig {
             let (sink, rx) = Sink::channel();
             opts.telemetry = Some(
                 kiseki_machine::telemetry::Tap::bind(TapOptions {
-                    listen: Vec::new(),
                     sink: Some(sink),
                     source: "test".into(),
                     interval: INTERVAL,
@@ -367,6 +366,29 @@ fn the_feed_is_served_by_the_daemon_backlog_then_live() {
     );
     let (code, body) = get(r.addr(), "/monitor/history?from=x", "");
     assert_eq!(code, 400, "{body}");
+    drop(c);
+}
+
+/// A fault that happens while nobody is connected is in the backlog a late
+/// client gets, before `backlog_end` (the old tap socket's guarantee, now
+/// the feed's).
+#[test]
+fn a_late_client_sees_a_fault_from_before_it_connected() {
+    let (r, c) = Rig::up(33, true, None);
+    r.sleep(1000);
+    c.call(Call::Estop).unwrap();
+    r.sleep(3000);
+    until("the feed saw the stream", || r.feed().status().session >= 1);
+    let mut w = ws(r.addr(), "", &[]).unwrap();
+    let b = backlog(&mut w);
+    let fault = b
+        .iter()
+        .position(|l| kind(l) == "event" && l.contains("\"level\":\"fault\""));
+    let end = b.len() - 1;
+    assert!(
+        fault.is_some_and(|f| f < end),
+        "no fault event in the late client's backlog: {b:?}"
+    );
     drop(c);
 }
 

@@ -36,6 +36,7 @@ mod objects;
 mod oneshot;
 mod outside_wake;
 mod panic_hook;
+mod replay;
 mod resonance;
 mod shutdown_host_lost;
 mod token;

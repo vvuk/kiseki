@@ -8,7 +8,7 @@
 //! `+`/`-` (or `]`/`[`) widen / narrow the window, `tab`/`d` next device
 //! (the per-motor heat strip), `q`/`esc` quit.
 
-use crate::history::History;
+use kiseki_monitor::history::History;
 use kiseki_telemetry::{Hello, Snapshot};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};

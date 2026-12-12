@@ -200,6 +200,7 @@ pub const CLIENT_WORDS: &[&str] = &[
     "eddy",
     "console",
     "tui",
+    "monitor",
     "help",
     "sleep",
     "quit",

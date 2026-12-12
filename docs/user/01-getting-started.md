@@ -34,15 +34,14 @@ with the settings given in [Flashing](05-flashing.md).
 ## Build the programs
 
 ```sh
-cargo build --release -p kiseki-printer -p kiseki-cli -p kiseki-device -p kiseki-monitor
+cargo build --release -p kiseki-printer -p kiseki-cli -p kiseki-device
 ```
 
 | program | what it does | chapter |
 |---|---|---|
 | `kiseki-printer` | Runs the printer described by a config, on real devices or, with `--sim`, on simulated ones. | [Running Kiseki](06-running-kiseki.md), [Other commands](07-other-commands.md) |
-| `kiseki-cli` | Talks to a running `kiseki-printer`: status, G-code, files, prints, calibration, an interactive console and a full-screen TUI. | [Running Kiseki](06-running-kiseki.md) |
+| `kiseki-cli` | Talks to a running `kiseki-printer`: status, G-code, files, prints, calibration, an interactive console and a full-screen TUI, and `kiseki-cli monitor`, the live statistics of a running printer. | [Running Kiseki](06-running-kiseki.md), [Other commands](07-other-commands.md#telemetry-and-the-monitor) |
 | `cargo build-fw` | Builds and flashes firmware. Run it from the repository root. | [Building firmware](04-building-firmware.md), [Flashing](05-flashing.md) |
-| `kiseki-monitor` | Shows live statistics of a running printer. | [Other commands](07-other-commands.md#telemetry-and-the-monitor) |
 | `kiseki-device` | Debug tool that talks to one board without a printer config. | [Talking to a device](10-talking-to-a-device.md) |
 
 In this guide a program name such as `kiseki-printer` stands for

@@ -35,6 +35,7 @@ pub mod journal;
 mod model;
 pub mod monitor;
 pub mod oneshot;
+pub mod replay;
 pub mod server;
 
 pub use crate::convert::SimDiag;

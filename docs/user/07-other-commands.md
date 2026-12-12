@@ -3,7 +3,7 @@
 `kiseki-printer` can also run a single command and exit, without staying
 up as a service. This is useful for checking a config, for scripts and for
 experiments on the simulator. This chapter covers those one-shot commands
-and `kiseki-monitor`.
+and `kiseki-printer replay`; the terminal monitor is `kiseki-cli monitor`.
 
 ## One-shot commands
 
@@ -54,7 +54,7 @@ Options go before the command.
 | `--force-can-reset` | Reset CAN node ids although another host seems to be active. |
 | `--board-dir DIR`, `--include-dir DIR` | Extra search directories; repeatable. |
 | `--no-rt` | Do not ask for real-time thread priority. |
-| `--telemetry[=PATH\|ADDR:PORT]` | Publish telemetry; see [below](#telemetry-and-the-monitor). |
+| `--telemetry` | Serve the monitor feed on the `--listen` port; see [below](#telemetry-and-the-monitor). |
 | `--quiet` | Print only errors and the final line. |
 | `--socket PATH`, `--listen ADDR:PORT` | Listen for clients, so that `kiseki-cli --socket PATH` can watch or cancel the run. |
 | `--data DIR` | The data directory. The default is a temporary one that is removed at exit. |
@@ -119,35 +119,42 @@ release build.
 
 ## Telemetry and the monitor
 
-The daemon serves its telemetry to the web Monitor page by itself
-([Running Kiseki](06-running-kiseki.md#the-web-pages)). With
-`--telemetry`, `kiseki-printer` (the daemon or a one-shot) also publishes
-the live statistics about motion, the links and the devices on a raw
-socket, which `kiseki-monitor` displays.
+The daemon serves its live statistics (motion, the links, the devices) by
+itself, on its TCP port: to the web Monitor page
+([Running Kiseki](06-running-kiseki.md#the-web-pages)) and to
+`kiseki-cli monitor`. A one-shot has the same feed with `--telemetry` and
+`--listen ADDR:PORT` (`--telemetry` alone is refused: nothing would read
+it); there is no separate telemetry socket and no `kiseki-monitor`
+program any more.
 
 ```sh
-kiseki-printer --config configs/printers/trident-manta-ebb36.kdl --sim --pace 1 --telemetry \
-    run configs/printers/test-print.gcode
-kiseki-monitor                # in a second terminal
+kiseki-printer --config configs/printers/trident-manta-ebb36.kdl --sim --pace 1 \
+    --telemetry --listen 127.0.0.1:8780 run configs/printers/test-print.gcode
+kiseki-cli monitor            # in a second terminal
 ```
-
-By default telemetry goes to a Unix socket in the runtime directory.
-`--telemetry=PATH` names another socket and `--telemetry=ADDR:PORT` uses
-TCP. The telemetry socket has no authentication, so keep it on loopback.
 
 | invocation | does |
 |---|---|
-| `kiseki-monitor` | terminal UI on the default socket |
-| `kiseki-monitor PATH` or `HOST:PORT` | another socket, or TCP |
-| `kiseki-monitor --plain` | one line per second |
-| `kiseki-monitor --record run.jsonl.gz` | also record to a file |
-| `kiseki-monitor --replay run.jsonl.gz --speed 4` | replay a recording |
-| `kiseki-monitor --web 127.0.0.1:8765` | serve the web monitor (build `web/` first) |
+| `kiseki-cli monitor` | terminal UI of the daemon at `127.0.0.1:8780` |
+| `kiseki-cli monitor --url HOST:PORT` | another daemon |
+| `kiseki-cli monitor --token-file FILE` | with an API token (a daemon that needs one; first line of the file) |
+| `kiseki-cli monitor --plain` | one line per second instead of the UI |
+| `kiseki-cli monitor --record run.jsonl.gz` | also record to a file (gzip when the name ends in `.gz`) |
+| `kiseki-printer replay run.jsonl.gz --speed 4` | serve a recording and the web pages on `127.0.0.1:8780` |
+
+`kiseki-cli monitor` needs the daemon's TCP port; a daemon started with
+`--no-listen` has no monitor. The feed has no TLS: use a tunnel across a
+network. `replay` needs no config and no machine, and the Monitor page of
+the built web app works against it offline (`--listen ADDR:PORT`, `--no-skip`
+to play gaps in the recording, `--static DIR` for the web files). Watch a
+replay in the terminal with `kiseki-cli monitor`, which ends by itself with
+`--plain` when the recording does.
 
 To try the monitor without a printer, replay the included recording:
 
 ```sh
-kiseki-monitor --replay crates/kiseki-monitor/testdata/trident-sim-print.jsonl.gz --speed 20 --plain
+kiseki-printer replay crates/kiseki-monitor/testdata/trident-sim-print.jsonl.gz --speed 20 &
+kiseki-cli monitor --plain
 ```
 
 The reference is [`docs/monitor.md`](../monitor.md).

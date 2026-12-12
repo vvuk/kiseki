@@ -735,12 +735,15 @@ dependencies = [
  "kiseki-api",
  "kiseki-config",
  "kiseki-machine",
+ "kiseki-monitor",
  "kiseki-printer",
  "kiseki-proto",
+ "kiseki-telemetry",
  "kiseki-time",
  "ratatui",
  "serde",
  "serde_json",
+ "tungstenite",
 ]
 
 [[package]]
@@ -910,11 +913,9 @@ dependencies = [
 name = "kiseki-monitor"
 version = "0.1.0"
 dependencies = [
- "ctrlc",
  "flate2",
  "kiseki-httpd",
  "kiseki-telemetry",
- "ratatui",
  "serde",
  "serde_json",
  "tungstenite",

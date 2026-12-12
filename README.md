@@ -27,8 +27,8 @@ without issues; not yet ready for general printing.
   (`cargo run -p kiseki-printer -- --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim run configs/printers/small-print.gcode`).
   One-shot simulator runs (`run FILE`, `exec LINE...`, `exec --file FILE --stats`) run
   in deterministic virtual time, much faster than real time; `--realtime`
-  forces real time. A live monitor (`kiseki-monitor`, terminal and web UI)
-  shows a simulated print.
+  forces real time. A live monitor (`kiseki-cli monitor` in the terminal, the Monitor page in the
+  web UI) shows a simulated print.
 - The host daemon (`kiseki-printer`, `kiseki-cli`, a web control page)
   runs against real devices too: bring-up from the config, moves, heating,
   uploads, the client, console, TUI and web pages; `docs/user/06-running-kiseki.md`.

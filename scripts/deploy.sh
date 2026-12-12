@@ -104,7 +104,7 @@ if [ -n "$config" ]; then
 fi
 cd "$root"
 target=aarch64-unknown-linux-gnu
-bins="kiseki-printer kiseki-cli kiseki-device kiseki-monitor kiseki-fwbuild"
+bins="kiseki-printer kiseki-cli kiseki-device kiseki-fwbuild"
 stage=target/kiseki-deploy
 t0=$(date +%s)
 

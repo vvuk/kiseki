@@ -2,14 +2,17 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The web feed: a new client gets hello, a bounded backlog, the
-//! `backlog_end` marker and then live records; `/history` answers range
-//! requests. Real sockets on loopback.
+//! The feed: a new client gets hello, a bounded backlog, the
+//! `backlog_end` marker and then live records; `/monitor/history` answers
+//! range requests. Real sockets on loopback, a bare server that only
+//! routes the two paths (the daemon's own routing is tested in
+//! `kiseki-printer`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 #![allow(clippy::disallowed_methods)]
 
+use kiseki_httpd::Request;
+use kiseki_monitor::feed::{self, Hub};
 use kiseki_monitor::history::History;
-use kiseki_monitor::web::{self, Hub};
 use kiseki_telemetry::{Event, Hello, Record, Snapshot};
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
@@ -39,6 +42,36 @@ fn filled() -> Arc<Mutex<History>> {
     Arc::new(Mutex::new(h))
 }
 
+/// The two feed paths on an ephemeral loopback port.
+mod web {
+    use super::*;
+    pub use kiseki_monitor::feed::{MonitorStatus, RANGE_AUTO_MAX};
+
+    pub fn serve(addr: &str, history: Arc<Mutex<History>>, hub: Hub) -> std::net::SocketAddr {
+        serve_with(addr, history, hub, feed::PING_EVERY)
+    }
+
+    pub fn serve_with(
+        addr: &str,
+        history: Arc<Mutex<History>>,
+        hub: Hub,
+        ping_every: std::time::Duration,
+    ) -> std::net::SocketAddr {
+        kiseki_httpd::serve(addr, "feed-test", move |s| {
+            let req = Request::peek(&s)?;
+            let q = req.query();
+            if req.path == feed::WS_PATH {
+                feed::serve_websocket(s, &q, &history, &hub, ping_every)
+            } else if req.path == feed::HISTORY_PATH {
+                feed::serve_range(s, &req.method, &q, &history)
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap()
+    }
+}
+
 fn get(addr: std::net::SocketAddr, path: &str) -> String {
     let mut s = std::net::TcpStream::connect(addr).unwrap();
     write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
@@ -51,9 +84,10 @@ fn get(addr: std::net::SocketAddr, path: &str) -> String {
 fn backlog_marker_then_live_and_history_range() {
     let hist = filled();
     let hub = Hub::default();
-    let addr = web::serve("127.0.0.1:0", None, hist.clone(), hub.clone()).unwrap();
+    let addr = web::serve("127.0.0.1:0", hist.clone(), hub.clone());
     let s = std::net::TcpStream::connect(addr).unwrap();
-    let (mut ws, _) = tungstenite::client(format!("ws://{addr}/ws?full_s=10&cap=500"), s).unwrap();
+    let (mut ws, _) =
+        tungstenite::client(format!("ws://{addr}/monitor/ws?full_s=10&cap=500"), s).unwrap();
     let mut kinds = Vec::new();
     let mut seqs = Vec::new();
     loop {
@@ -103,7 +137,7 @@ fn backlog_marker_then_live_and_history_range() {
     let _ = ws.close(None);
 
     // Range request: NDJSON, two snapshots (minima, maxima) per second.
-    let r = get(addr, "/history?from=10&to=20&step=1");
+    let r = get(addr, "/monitor/history?from=10&to=20&step=1");
     let (head, body) = r.split_once("\r\n\r\n").unwrap();
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     assert!(head.contains("application/x-ndjson"));
@@ -111,43 +145,10 @@ fn backlog_marker_then_live_and_history_range() {
     assert!((20..=24).contains(&n), "{n}");
     assert!(body.lines().all(|l| Record::from_line(l).is_ok()));
     // Without a step the answer is bounded.
-    let r = get(addr, "/history?from=0&to=1000");
+    let r = get(addr, "/monitor/history?from=0&to=1000");
     let n = r.split_once("\r\n\r\n").unwrap().1.lines().count();
     assert!(n <= web::RANGE_AUTO_MAX + 2, "{n}");
-    assert!(get(addr, "/history?from=abc").starts_with("HTTP/1.1 400"));
-}
-
-/// The daemon's paths (`/monitor/ws`, `/monitor/history`) are answered
-/// here too, so the Monitor page uses one path on either server.
-#[test]
-fn the_daemon_paths_are_aliases() {
-    let addr = web::serve("127.0.0.1:0", None, filled(), Hub::default()).unwrap();
-    let s = std::net::TcpStream::connect(addr).unwrap();
-    let (mut ws, _) =
-        tungstenite::client(format!("ws://{addr}{}?cap=10", web::WS_ALIAS), s).unwrap();
-    loop {
-        let Message::Text(t) = ws.read().unwrap() else {
-            continue;
-        };
-        if t.contains("\"backlog_end\"") {
-            break;
-        }
-    }
-    let _ = ws.close(None);
-    let r = get(
-        addr,
-        &format!("{}?from=10&to=20&step=1", web::HISTORY_ALIAS),
-    );
-    assert_eq!(
-        r.split_once("\r\n\r\n").unwrap().1,
-        get(addr, "/history?from=10&to=20&step=1")
-            .split_once("\r\n\r\n")
-            .unwrap()
-            .1
-    );
-    assert!(r.starts_with("HTTP/1.1 200"), "{r}");
-    // Nothing else under /monitor/ is an endpoint.
-    assert!(get(addr, "/monitor/other").starts_with("HTTP/1.1 404"));
+    assert!(get(addr, "/monitor/history?from=abc").starts_with("HTTP/1.1 400"));
 }
 
 #[test]
@@ -155,9 +156,9 @@ fn monitor_status_comes_first_and_on_change() {
     let hist = filled();
     let hub = Hub::default();
     hub.set_status("replay", "replaying x", false);
-    let addr = web::serve("127.0.0.1:0", None, hist, hub.clone()).unwrap();
+    let addr = web::serve("127.0.0.1:0", hist, hub.clone());
     let s = std::net::TcpStream::connect(addr).unwrap();
-    let (mut ws, _) = tungstenite::client(format!("ws://{addr}/ws?cap=10"), s).unwrap();
+    let (mut ws, _) = tungstenite::client(format!("ws://{addr}/monitor/ws?cap=10"), s).unwrap();
     let mut texts = Vec::new();
     loop {
         let Message::Text(t) = ws.read().unwrap() else {
@@ -182,30 +183,6 @@ fn monitor_status_comes_first_and_on_change() {
     };
     let v: serde_json::Value = serde_json::from_str(&t).unwrap();
     assert_eq!(v["ended"], true);
-}
-
-#[test]
-fn without_a_build_the_page_says_how_to_build() {
-    let addr = web::serve("127.0.0.1:0", None, filled(), Hub::default()).unwrap();
-    let body = get(addr, "/");
-    assert!(body.contains("npm run build"), "{body}");
-}
-
-#[test]
-fn hashed_assets_are_cacheable_and_the_page_is_not() {
-    let dir = std::env::temp_dir().join(format!("kiseki-web-cache-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join("assets")).unwrap();
-    std::fs::write(dir.join("index.html"), "<p>x</p>").unwrap();
-    std::fs::write(dir.join("assets/app-abc123.js"), "1").unwrap();
-    let addr = web::serve("127.0.0.1:0", Some(dir.clone()), filled(), Hub::default()).unwrap();
-    let page = get(addr, "/");
-    let asset = get(addr, "/assets/app-abc123.js");
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(page.contains("Cache-Control: no-cache\r\n"), "{page}");
-    assert!(
-        asset.contains("Cache-Control: public, max-age=31536000, immutable"),
-        "{asset}"
-    );
 }
 
 /// The blocker of the first review: a second print with an identical
@@ -256,9 +233,9 @@ fn a_new_stream_is_a_new_session_before_its_data() {
     assert_eq!(hub.status().session, first + 1);
     assert_eq!(hub.status().dropped, 0);
     let hist = Arc::new(Mutex::new(h));
-    let addr = web::serve("127.0.0.1:0", None, hist, hub.clone()).unwrap();
+    let addr = web::serve("127.0.0.1:0", hist, hub.clone());
     let s = std::net::TcpStream::connect(addr).unwrap();
-    let (mut ws, _) = tungstenite::client(format!("ws://{addr}/ws"), s).unwrap();
+    let (mut ws, _) = tungstenite::client(format!("ws://{addr}/monitor/ws"), s).unwrap();
     let mut texts = Vec::new();
     loop {
         let Message::Text(t) = ws.read().unwrap() else {
@@ -278,16 +255,16 @@ fn a_new_stream_is_a_new_session_before_its_data() {
 }
 
 /// A WebSocket client with nothing to receive is pinged every
-/// `ping_every` (the daemon's proxy closes a connection whose monitor is
-/// silent for its idle timeout), and not before.
+/// `ping_every` (a client gone without a FIN is found by a write that blocks), and
+/// not before.
 #[test]
 fn a_quiet_client_is_pinged() {
     let every = std::time::Duration::from_millis(300);
-    let addr = web::serve_with("127.0.0.1:0", None, filled(), Hub::default(), every).unwrap();
+    let addr = web::serve_with("127.0.0.1:0", filled(), Hub::default(), every);
     let s = std::net::TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(std::time::Duration::from_secs(10)))
         .unwrap();
-    let (mut ws, _) = tungstenite::client(format!("ws://{addr}/ws?cap=10"), s).unwrap();
+    let (mut ws, _) = tungstenite::client(format!("ws://{addr}/monitor/ws?cap=10"), s).unwrap();
     loop {
         if let Message::Text(t) = ws.read().unwrap()
             && t.contains("\"backlog_end\"")

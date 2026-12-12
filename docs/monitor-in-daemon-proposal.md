@@ -2,9 +2,9 @@
 
 Status: DECIDED 2026-12-11 (K-666). The direction and the six decisions
 of section 12 are the user's, each as recommended; the rest is the design
-the builder follows (details marked OPEN stay open). Slices 1 (K-667)
-and 2 (K-668) built on the simulator (as-built notes in section 11);
-slice 3 not built; nothing run on hardware (hwtest 382).
+the builder follows (details marked OPEN stay open). Slices 1 (K-667),
+2 (K-668) and 3 (K-669) built on the simulator (as-built notes in section
+11); nothing run on hardware (hwtest 382).
 
 Reverses: `docs/decisions.md` Daemon section, "The monitor
 stays a separate tool; the daemon reverse-proxies its web feed" (2026-12-06,
@@ -335,6 +335,33 @@ Test hooks (feature `test-hooks`): `Feed::inject_panic(Inject::Thread |
 Inject::Client)` and `DaemonHandle::inject_panic("kiseki-telemetry")` (the
 sampler, through the job status it reads). Tests:
 `kiseki-printer/tests/integration/monitor_feed.rs` and `panic_hook.rs`.
+
+Slice 3 as built (K-669): `kiseki-cli monitor [--plain] [--record
+FILE[.gz]] [--url [ws://]HOST:PORT[/PATH]] [--token-file FILE]`
+(`monitor_cmd.rs`: a reader thread over `tungstenite::client` with
+`Authorization: Bearer`, reconnecting every second, a `401`/`403`/`404`/`503`
+explained in the status line; `monitor_tui.rs` is the old `tui.rs`, its
+render snapshots in `kiseki-cli/tests/monitor-snapshots/`; `monitor` joined
+`COMMANDS` and the macro-name warning list `CLIENT_WORDS`). `--record`
+asks for `cap=0` and, after a reconnect, writes neither the backlog's
+events nor an unchanged hello; `--plain` ends by itself when the feed says
+`replay` `ended`. `kiseki-printer replay FILE [--speed N] [--no-skip]
+[--listen ADDR:PORT] [--static DIR]` (`replay.rs`; default
+`127.0.0.1:8780`, loopback warning otherwise): a threadless
+`monitor::Feed` (`Feed::detached`, `push`, `set_status`) filled by one
+paced thread (`recording::Pacer`) and the daemon's own `admit` bounds,
+with `kiseki_httpd::static_file` for the app; `mode` `replay`, `ended`
+at the end, the server keeps serving. A one-shot has the feed with
+`--telemetry --listen ADDR` (`--telemetry` is a flag again, one-shots
+only; the daemon refuses it; `--telemetry=...` is refused with a hint;
+the one-shot's port serves the feed and a placeholder, no app). Removed:
+the `kiseki-monitor` binary (`main.rs`, `source.rs`, `web.rs`, the
+placeholder page, `ratatui` and `ctrlc` from the crate), the tap's
+`Listen`, listeners, clients, event ring, `claim_socket_path`,
+`MAX_CLIENTS`/`MAX_BACKLOG` and their tests, `TapOptions::listen`,
+`BoundTap::socket_paths`, `kiseki_telemetry::default_socket`, the
+systemd example and the deploy line; `tap.clients` is now 1 while the
+sink is attached. The sample recording stays in `kiseki-monitor/testdata/`.
 
 ## 12. Decisions (DECIDED by the user, 2026-12-11, each as recommended)
 

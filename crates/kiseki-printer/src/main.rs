@@ -13,11 +13,12 @@
 //!               [--socket PATH] [--listen ADDR:PORT | --no-listen]
 //!               [--allow-origin ORIGIN]... [--require-token] [--static DIR]
 //!               [--no-telemetry | --telemetry-history-mb N]
-//!               [--data DIR] [--telemetry[=PATH|ADDR:PORT]]
+//!               [--data DIR]
 //! kiseki-printer --config FILE [COMMON] check
 //! kiseki-printer --config FILE [--data DIR] token add NAME | token list | token remove NAME
 //! kiseki-printer --config FILE [COMMON] [--socket PATH] [--listen ADDR:PORT]
-//!               [--data DIR] [--quiet] run FILE | print FILE | exec LINE...
+//!               [--data DIR] [--quiet] [--telemetry] run FILE | print FILE | exec LINE...
+//! kiseki-printer replay FILE [--speed N] [--no-skip] [--listen ADDR:PORT] [--static DIR]
 //! ```
 //!
 //! One-shot (`run`, `exec`): no listener unless `--socket`/`--listen`, a
@@ -71,8 +72,11 @@
 //!   `DIR/job.json` (`job-sim.json` with `--sim`): a job the daemon was
 //!   stopped in is reported `interrupted` at the next start, never
 //!   resumed.
-//! * `--telemetry[=PATH|ADDR:PORT]`: also the raw telemetry socket
-//!   (`docs/monitor.md`) for `kiseki-monitor`.
+//! * `--telemetry` (one-shots only, with `--listen`): the monitor's feed
+//!   on the one-shot's port, for `kiseki-cli monitor` (the daemon has it
+//!   by default).
+//! * `replay FILE`: serves a recording of the feed and the web app
+//!   (`replay.rs`), no machine and no config.
 //!
 //! SIGINT or SIGTERM: a running job is cancelled, the machine is shut down
 //! (every device halted, heaters off, motors released) and the socket
@@ -112,7 +116,7 @@ macro_rules! errln {
 
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_machine::sim::SimOptions;
-use kiseki_machine::telemetry::{Listen, Tap, TapOptions};
+use kiseki_machine::telemetry::{Tap, TapOptions};
 use kiseki_printer::oneshot::{self, Out, Signals};
 use kiseki_printer::server::{self, ServerOptions};
 use kiseki_printer::{Daemon, DaemonOptions};
@@ -158,9 +162,15 @@ impl Cmd {
 
 /// Whether the monitor's feed runs: the daemon with a TCP port (the feed's
 /// only way out: `--no-listen` has no monitor client,
-/// `docs/monitor-in-daemon-proposal.md` decision 6) and telemetry on.
+/// `docs/monitor-in-daemon-proposal.md` decision 6) and telemetry on, or a
+/// one-shot with `--telemetry` and `--listen`.
 fn serves_feed(o: &Opts) -> bool {
-    !o.cmd.oneshot() && !o.no_telemetry && o.listen.is_some()
+    if o.cmd.oneshot() {
+        // Asked for (`--telemetry`), and a port to serve it on.
+        o.telemetry && o.listen.is_some()
+    } else {
+        !o.no_telemetry && o.listen.is_some()
+    }
 }
 
 struct Opts {
@@ -183,7 +193,8 @@ struct Opts {
     /// `--telemetry-history-mb N` (daemon only).
     history_mb: Option<usize>,
     data: Option<PathBuf>,
-    telemetry: Option<Listen>,
+    /// `--telemetry` (one-shots only).
+    telemetry: bool,
     quiet: bool,
     /// Simulator shape (`--sim` only).
     sim_pty: bool,
@@ -217,11 +228,12 @@ const USAGE: &str = "usage: kiseki-printer --config FILE [--sim [--seed N] [--pa
 [--unknown POLICY] [--stop-at-corners] [--merge-tolerance U] [--allow-firmware-mismatch] [--force-can-reset] \
 [--board-dir DIR]... [--include-dir DIR]... [--no-rt] [--socket PATH] [--listen ADDR:PORT | --no-listen] \
 [--allow-origin ORIGIN]... [--require-token] [--static DIR] [--no-telemetry | --telemetry-history-mb N] \
-[--data DIR] [--telemetry[=PATH|ADDR:PORT]]
+[--data DIR]
        kiseki-printer --config FILE [COMMON] check
        kiseki-printer --config FILE [--data DIR] token add NAME | token list | token remove NAME
        kiseki-printer --config FILE [COMMON] [--socket PATH] [--listen ADDR:PORT] [--data DIR] [--quiet] \
-run FILE | print FILE | exec LINE... | exec --file FILE [--stats]";
+[--telemetry] run FILE | print FILE | exec LINE... | exec --file FILE [--stats]
+       kiseki-printer replay FILE [--speed N] [--no-skip] [--listen ADDR:PORT] [--static DIR]";
 
 /// A usage error: exit 64 with a subcommand (`docs/binaries-proposal.md`
 /// section 2), 1 for the daemon as before.
@@ -260,7 +272,7 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
         no_telemetry: false,
         history_mb: None,
         data: None,
-        telemetry: None,
+        telemetry: false,
         quiet: false,
         sim_pty: false,
         sim_scale: None,
@@ -394,7 +406,7 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
                 daemon_only = Some("--telemetry-history-mb");
             }
             "--data" => o.data = Some(val("--data")?.into()),
-            "--telemetry" => o.telemetry = Some(Listen::default_unix()),
+            "--telemetry" => o.telemetry = true,
             "-h" | "--help" => return Err(USAGE.into()),
             // A subcommand ends the options.
             "token" => {
@@ -458,10 +470,19 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
                 }
                 o.cmd = Cmd::Exec(lines);
             }
-            a => match a.strip_prefix("--telemetry=") {
-                Some(v) => o.telemetry = Some(Listen::parse(v)),
-                None => return Err(format!("unknown argument `{a}`\n{USAGE}")),
-            },
+            a if a.starts_with("--telemetry=") => {
+                return Err(
+                    "--telemetry=PATH|ADDR:PORT is gone: the raw telemetry socket was removed; \
+                     the feed is the daemon's /monitor/ws (a one-shot: --telemetry --listen ADDR)"
+                        .into(),
+                );
+            }
+            "replay" => {
+                return Err(format!(
+                    "`replay` is a command of its own: it must be the first word and takes no --config or other option before it\n{USAGE}"
+                ));
+            }
+            a => return Err(format!("unknown argument `{a}`\n{USAGE}")),
         }
     }
     if o.config.as_os_str().is_empty() {
@@ -532,8 +553,11 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
                         .into(),
                 );
             }
-            if o.no_telemetry && o.telemetry.is_some() {
-                return Err("--no-telemetry and --telemetry exclude each other".into());
+            if o.telemetry {
+                return Err(
+                    "--telemetry applies to one-shots (run, exec); the daemon has the monitor feed by default (--no-telemetry turns it off)"
+                        .into(),
+                );
             }
         }
         Cmd::Check => {
@@ -541,7 +565,7 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
                 (o.socket.is_some(), "--socket"),
                 (o.listen.is_some(), "--listen"),
                 (o.data.is_some(), "--data"),
-                (o.telemetry.is_some(), "--telemetry"),
+                (o.telemetry, "--telemetry"),
                 (o.quiet, "--quiet"),
             ] {
                 if given {
@@ -553,7 +577,7 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
             for (given, f) in [
                 (o.socket.is_some(), "--socket"),
                 (o.listen.is_some(), "--listen"),
-                (o.telemetry.is_some(), "--telemetry"),
+                (o.telemetry, "--telemetry"),
                 (o.quiet, "--quiet"),
                 (o.sim, "--sim"),
             ] {
@@ -562,7 +586,13 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
                 }
             }
         }
-        Cmd::Run(_) | Cmd::Exec(_) | Cmd::ExecFile(..) => {}
+        Cmd::Run(_) | Cmd::Exec(_) | Cmd::ExecFile(..) => {
+            if o.telemetry && o.listen.is_none() {
+                return Err(format!(
+                    "--telemetry needs --listen ADDR:PORT (the feed is served there; nothing would read it)\n{USAGE}"
+                ));
+            }
+        }
     }
     Ok(o)
 }
@@ -826,29 +856,16 @@ fn run(o: Opts) -> Result<i32, String> {
             .map_err(|e| format!("monitor feed: {e}"))?;
         (Some(f), Some(sink))
     };
-    // Bound before bring-up: a taken address fails before anything runs.
-    let telemetry = if o.telemetry.is_some() || sink.is_some() {
-        if let Some(l) = &o.telemetry
-            && l.is_exposed()
-        {
-            errln!(
-                "warning: telemetry on {l} is reachable from the network and has no authentication"
-            );
-        }
-        let b = Tap::bind(TapOptions {
-            listen: o.telemetry.iter().cloned().collect(),
-            source: format!("kiseki-printer {}", env!("CARGO_PKG_VERSION")),
-            interval: kiseki_machine::telemetry::INTERVAL,
-            sink,
-        })
-        .map_err(|e| match &o.telemetry {
-            Some(l) => format!("--telemetry {l}: {e}"),
-            None => format!("telemetry: {e}"),
-        })?;
-        if let Some(l) = &o.telemetry {
-            errln!("telemetry: listening on {l}");
-        }
-        Some(b)
+    // Bound before bring-up: a failure here ends the start.
+    let telemetry = if sink.is_some() {
+        Some(
+            Tap::bind(TapOptions {
+                source: format!("kiseki-printer {}", env!("CARGO_PKG_VERSION")),
+                interval: kiseki_machine::telemetry::INTERVAL,
+                sink,
+            })
+            .map_err(|e| format!("telemetry: {e}"))?,
+        )
     } else {
         None
     };
@@ -1043,7 +1060,7 @@ fn run(o: Opts) -> Result<i32, String> {
                     static_dir: None,
                     tokens: Some(tokens.clone()),
                     require_token: false,
-                    feed: None,
+                    feed: feed.clone(),
                 },
             ) {
                 Ok(s) => {
@@ -1088,6 +1105,9 @@ fn run(o: Opts) -> Result<i32, String> {
         }
         if let Some(s) = srv {
             s.shutdown();
+        }
+        if let Some(f) = &feed {
+            f.shutdown();
         }
         pace_stop.store(true, Ordering::SeqCst);
         if let Some(p) = pacer {
@@ -1310,8 +1330,91 @@ fn journal_file(data: &std::path::Path, sim: bool) -> PathBuf {
     data.join(if sim { "job-sim.json" } else { "job.json" })
 }
 
+/// `replay FILE [--speed N] [--no-skip] [--listen ADDR:PORT] [--static DIR]`:
+/// serve a recording of the monitor's feed and the web app until stopped
+/// (`replay.rs`).
+fn replay_cmd(args: &[String]) -> i32 {
+    use kiseki_printer::replay::{self, ReplayOptions};
+    let usage = "usage: kiseki-printer replay FILE [--speed N] [--no-skip] [--listen ADDR:PORT] [--static DIR]";
+    let mut file = None;
+    let mut o = ReplayOptions::new(PathBuf::new());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = |n: &str| it.next().cloned().ok_or(format!("{n} needs a value"));
+        let r: Result<(), String> = (|| {
+            match a.as_str() {
+                "--speed" => {
+                    o.speed = val("--speed")?
+                        .parse()
+                        .ok()
+                        .filter(|v: &f64| v.is_finite() && *v >= 0.0)
+                        .ok_or("--speed: a number >= 0 (0: as fast as possible)")?;
+                }
+                "--no-skip" => o.skip_gaps = false,
+                "--listen" => o.addr = val("--listen")?,
+                "--static" => o.static_dir = Some(val("--static")?.into()),
+                "-h" | "--help" => return Err(usage.into()),
+                x if x.starts_with("--") => return Err(format!("unknown option {x}\n{usage}")),
+                x if file.is_none() => file = Some(PathBuf::from(x)),
+                x => return Err(format!("replay takes one FILE (`{x}`)\n{usage}")),
+            }
+            Ok(())
+        })();
+        if let Err(e) = r {
+            errln!("kiseki-printer: {e}");
+            return oneshot::EXIT_USAGE;
+        }
+    }
+    let Some(file) = file else {
+        errln!("kiseki-printer: replay needs FILE (a recording)\n{usage}");
+        return oneshot::EXIT_USAGE;
+    };
+    o.file = file;
+    let mut signals = match signal_hook::iterator::Signals::new([
+        signal_hook::consts::SIGINT,
+        signal_hook::consts::SIGTERM,
+    ]) {
+        Ok(s) => s,
+        Err(e) => {
+            errln!("kiseki-printer: signals: {e}");
+            return oneshot::EXIT_FAILED;
+        }
+    };
+    let r = match replay::start(&o) {
+        Ok(r) => r,
+        Err(e) => {
+            errln!("kiseki-printer: replay {e}");
+            return oneshot::EXIT_FAILED;
+        }
+    };
+    if !r.addr.ip().is_loopback() {
+        errln!(
+            "warning: replay on {} is reachable from the network: no authentication; it serves the recording and the files of --static",
+            r.addr
+        );
+    }
+    match &r.static_dir {
+        Some(d) => errln!("replay: serving {}", d.display()),
+        None => errln!("replay: the web app is not built (web/README.md); serving a placeholder"),
+    }
+    errln!(
+        "replay: {} at {}x; http://{}/#/monitor (feed ws://{}{})",
+        o.file.display(),
+        o.speed,
+        r.addr,
+        r.addr,
+        kiseki_monitor::feed::WS_PATH
+    );
+    let _ = signals.forever().next();
+    r.stop();
+    oneshot::EXIT_OK
+}
+
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("replay") {
+        return code(replay_cmd(&args[1..]));
+    }
     let o = match parse(&args) {
         Ok(o) => o,
         Err(u) => {
@@ -1717,6 +1820,33 @@ mod tests {
             Some(false)
         );
         assert_eq!(feed("--config c.kdl run f.gcode"), Some(false));
+        // A one-shot has the feed with `--telemetry --listen`, only then;
+        // the daemon has it by default and refuses the flag. The raw
+        // socket forms are gone, with a hint.
+        assert_eq!(
+            feed("--config c.kdl --telemetry --listen 127.0.0.1:0 run f.gcode"),
+            Some(true)
+        );
+        assert_eq!(
+            feed("--config c.kdl --telemetry --listen 127.0.0.1:0 exec G28"),
+            Some(true)
+        );
+        for bad in [
+            "--config c.kdl --telemetry run f.gcode",
+            "--config c.kdl --telemetry --socket /s",
+            "--config c.kdl --telemetry check",
+            "--config c.kdl --telemetry --listen 127.0.0.1:0",
+        ] {
+            assert!(p(bad).is_err(), "{bad}");
+        }
+        let e = p("--config c.kdl --socket /s --telemetry=/tmp/t.sock")
+            .err()
+            .map(|u| u.msg)
+            .unwrap_or_default();
+        assert!(
+            e.contains("is gone") && e.contains("--telemetry --listen"),
+            "{e}"
+        );
         // The proxy's flags are gone, with a hint.
         for gone in ["--no-monitor", "--monitor 127.0.0.1:8765"] {
             let e = p(&format!("--config c.kdl --socket /s {gone}"))

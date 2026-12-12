@@ -4,12 +4,12 @@
 
 //! The TUI rendered from the recorded sample stream (a simulated Trident
 //! print) on ratatui's test backend, at 80x24 and 160x50, against the
-//! snapshots in `tests/snapshots/` (text only; colours are not compared).
+//! snapshots in `tests/monitor-snapshots/` (text only; colours are not compared).
 //! `KISEKI_UPDATE_SNAPSHOTS=1` rewrites them.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use kiseki_monitor::source::read_recording;
-use kiseki_monitor::tui::{App, Key, draw};
+use crate::monitor_tui::{App, Key, draw};
+use kiseki_monitor::recording::read_recording;
 use kiseki_telemetry::Record;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -20,7 +20,7 @@ fn dir() -> PathBuf {
 }
 
 fn sample() -> Vec<Record> {
-    read_recording(&dir().join("testdata/trident-sim-print.jsonl.gz")).unwrap()
+    read_recording(&dir().join("../kiseki-monitor/testdata/trident-sim-print.jsonl.gz")).unwrap()
 }
 
 /// The app after the stream up to stream time `t`.
@@ -57,7 +57,7 @@ fn render(app: &App, w: u16, h: u16) -> String {
 }
 
 fn check(name: &str, got: &str) {
-    let p = dir().join("tests/snapshots").join(name);
+    let p = dir().join("tests/monitor-snapshots").join(name);
     if std::env::var_os("KISEKI_UPDATE_SNAPSHOTS").is_some() {
         std::fs::write(&p, got).unwrap();
         return;

@@ -1,19 +1,17 @@
-# Monitor: telemetry tap and `kiseki-monitor`
+# Monitor: telemetry tap, the daemon's feed, `kiseki-cli monitor`
 
 Live statistics while a print runs: queue health, segment rates, motion,
 links, clocks, heaters, events. Bean ksk-5pdk.
 
-User decisions (2026-11-28): the monitor is a **separate tool** that talks
-to the host; the host renders nothing and spends as close to nothing as
-possible on it; there is a terminal UI (useful over ssh) and a web UI with
-real charts (part 2: `web/`, see "Web UI" below).
-
-Decided by the user on 2026-12-11: the feed moves into the
-daemon and the `kiseki-monitor` binary goes
-(`docs/monitor-in-daemon-proposal.md`, DECIDED). Slices 1 and 2 are built:
-the daemon serves the feed itself ("The feed in the daemon" below); the
-binary, its socket reader and the raw socket tap stay until slice 3. This
-page describes what is built.
+User decisions (2026-11-28): the host renders nothing and spends as close
+to nothing as possible on the monitor; there is a terminal UI (useful over
+ssh) and a web UI with real charts (part 2: `web/`, see "Web UI" below).
+Decided by the user on 2026-12-11 (`docs/monitor-in-daemon-proposal.md`):
+the feed runs **in the daemon process** and is served on its TCP port;
+the terminal UI and recording are `kiseki-cli monitor`; a recording is
+served by `kiseki-printer replay`. There is no `kiseki-monitor` binary and
+no raw telemetry socket any more (slice 3). This page describes what is
+built.
 
 The tap is a **diagnostic stream, not the host's public API**
 (`docs/extensions-and-api.md`): fields may change with any release.
@@ -22,57 +20,50 @@ The tap is a **diagnostic stream, not the host's public API**
 
 | part | where | what |
 |---|---|---|
-| stream format | `crates/kiseki-telemetry` | record types (serde), `FORMAT`, default socket path |
-| tap | `crates/kiseki-machine/src/telemetry.rs` | sampler thread, `Machine::telemetry_snapshot`, `Machine::telemetry_hello` |
-| host | `kiseki-printer` (daemon: on unless `--no-telemetry`; `--telemetry[=PATH\|ADDR:PORT]` adds the raw socket, daemon or one-shot `run FILE`) | starts the tap |
-| daemon feed | `crates/kiseki-printer/src/monitor.rs` | the `monitor-feed` thread, history, `/monitor/ws` and `/monitor/history` on the daemon's port; panics contained |
-| monitor | `crates/kiseki-monitor` (`kiseki-monitor` binary) | a library (`history`, `feed`: hub, WebSocket loop, range reply; `recording`) and the binary on it: reader, TUI, record/replay, static files |
-| in-process sink | `telemetry.rs` `TapOptions::sink` | the sampler's `try_send` channel to the daemon's feed |
+| stream format | `crates/kiseki-telemetry` | record types (serde), `FORMAT` |
+| tap | `crates/kiseki-machine/src/telemetry.rs` | sampler thread, `Machine::telemetry_snapshot`, `Machine::telemetry_hello`; hands lines to an in-process sink |
+| host | `kiseki-printer` (daemon: on unless `--no-telemetry`; a one-shot with `--telemetry --listen ADDR`) | starts the tap and the feed |
+| daemon feed | `crates/kiseki-printer/src/monitor.rs` | the `monitor-feed` thread, history, `/monitor/ws` and `/monitor/history` on the TCP port; panics contained |
+| monitor library | `crates/kiseki-monitor` | `history`, `feed` (hub, WebSocket loop, range reply), `recording` (gzip files, replay pacing); no binary |
+| terminal client | `crates/kiseki-cli` (`monitor`, `monitor_cmd.rs`, `monitor_tui.rs`) | WebSocket reader, TUI, `--plain`, `--record` |
+| replay | `crates/kiseki-printer/src/replay.rs` (`kiseki-printer replay FILE`) | the feed code over a recording, plus the web app's files |
+| in-process sink | `telemetry.rs` `TapOptions::sink` | the sampler's `try_send` channel to the feed |
 
 ## Running
 
 ```sh
-# Simulated Trident print, held to real time so it can be watched:
+# Simulated Trident print, held to real time so it can be watched (the
+# daemon has the feed by default; a one-shot needs --telemetry --listen):
 kiseki-printer --config configs/printers/trident-manta-ebb36.kdl --sim \
-    --telemetry --pace 1 run configs/printers/test-print.gcode
-# In another terminal (same machine):
-kiseki-monitor
-# Record, replay (gzip when the name ends in .gz):
-kiseki-monitor --record run.jsonl.gz
-kiseki-monitor --replay run.jsonl.gz --speed 4
-# Web UI (build it once: cd web && npm ci && npm run build), plus a
-# summary line per second; open http://127.0.0.1:8765/
-kiseki-monitor --web 127.0.0.1:8765 --plain
-# Monitor on another machine: TCP on the host (bind to a LAN address on
-# purpose only; the stream is unauthenticated):
-kiseki-printer ... --telemetry=127.0.0.1:7654 run FILE   # then ssh -L 7654:127.0.0.1:7654
-kiseki-monitor 127.0.0.1:7654
+    --telemetry --listen 127.0.0.1:8780 --pace 1 run configs/printers/test-print.gcode
+# In another terminal (same machine, or --url HOST:PORT; --token-file FILE
+# where the daemon needs a token):
+kiseki-cli monitor
+# Summary lines instead of the UI; record (gzip when the name ends in .gz):
+kiseki-cli monitor --plain --record run.jsonl.gz
+# Replay a recording: the web app and the feed on 127.0.0.1:8780 (build
+# web/ first), then watch it in a browser or with kiseki-cli monitor:
+kiseki-printer replay run.jsonl.gz --speed 4
 ```
 
-Bare `--telemetry` listens on `$XDG_RUNTIME_DIR/kiseki-telemetry.sock`
-(else the temporary directory), which is also the monitor's default, and
-**never consumes the next argument**. A value is given only as
-`--telemetry=PATH` (a Unix socket) or `--telemetry=ADDR:PORT` (an IP
-socket address: TCP). `print` without a FILE is an error before anything
-starts. The address is bound before the machine is brought up, so a bad
-or taken address fails first.
+`kiseki-cli monitor [--plain] [--record FILE[.gz]] [--url [ws://]HOST:PORT[/PATH]]
+[--token-file FILE]` reads `/monitor/ws` of the daemon's TCP port (default
+`127.0.0.1:8780`; `--url` also takes the feed path). A daemon with no TCP
+port (`--no-listen`) has no monitor client. The first line of
+`--token-file` is sent as `Authorization: Bearer`; a port that needs a
+token and gets none says so (`401`) in the status line. There is no TLS: a
+tunnel gives it. The reader reconnects every second while the daemon is
+away (a connect gives up after 2 s); a daemon restart is a new stream (a
+new hello): the history is dropped and the TUI starts over.
 
-The tap never deletes a file that is not a Unix socket: an existing path
-is replaced only when it is a socket **and** a connect to it is refused
-(a stale one); a regular file, a directory, or a live socket (another tap)
-is an error and is left untouched, and a path longer than the kernel's
-`sun_path` (107 bytes) is refused up front. Sockets are removed at exit and on
-signal exits. A listener on a non-loopback address prints a warning (no
-authentication; the same for `kiseki-monitor --web`, which also serves the
-files of `--static`, symlinks followed). At most 8 clients are served at
-once; a ninth is closed at once.
-
-The monitor reconnects every second while the host is away (a TCP connect
-gives up after 1 s). When the new hello equals the current one (the same
-tap, a blip), the history is **kept**, the missing snapshots count as
-`dropped` and the repeated events are ignored; a different hello, or a
-snapshot whose `seq` or time went backwards (a restarted tap), starts a new
-stream.
+`--record` asks for `cap=0`: the hello and the events come, the backlog's
+snapshots do not, so a recording holds the live stream only. After a
+reconnect the backlog's events are written unless the recording has them
+already (the events from the gap are kept; the last 4096 event lines are
+remembered, so an older one the backlog still holds can be written twice),
+and a hello only if it differs from the last. It is written until `q`, Ctrl-C, SIGTERM, or the
+end of a replay (`--plain` exits by itself when a replay says `ended`); the
+gzip trailer is written then.
 
 `--pace N` (N >= 0.01) holds a virtual-time simulation to N times real time (a daemon
 participant sleeps in real time while it holds the run token, so the
@@ -82,10 +73,12 @@ every 50 ms of *virtual* time, far faster than real time (they are dropped
 when the monitor cannot read them fast enough). `--realtime` (real-time
 simulation) works with the tap too.
 
+At most 8 feed WebSockets are served at once; a ninth is `503`.
+
 ### TUI
 
 Default when stdin and stdout are terminals (`--plain` or no terminal: a
-summary line per second). Panels: header (printer, machine state, job,
+summary line per second; `kiseki-cli monitor`). Panels: header (printer, machine state, job,
 progress gauge, ETA, window, dropped snapshots); queued motion per device
 over time with the guarantee line; per-motor queue fill heat strip (segments
 outstanding / queue depth, red = low, the worst moment per column) for the
@@ -102,22 +95,22 @@ the display (data keeps arriving), `+`/`-` window 10 s .. 30 min, `tab`/`d`
 next device, `q`/`esc`/Ctrl-C quit. Below 120x40 a compact layout (queue
 chart, heat strip, speed sparkline, thermal line, events) fits 80x24.
 
-### Web (`--web [ADDR]`, default `127.0.0.1:8765`)
+### Web (the daemon's port, or `kiseki-printer replay`)
 
-One port, three kinds of request. Every path other than the first two is a
-file of the built web app: `--static DIR`, else the first `web/dist` with
-an `index.html` next to the binary or up to three directories above it,
-else the source tree's `web/dist`; without any, a built-in page that says
-how to build it.
+One port, three kinds of request. The feed and the range are answered as
+below; every other path is a file of the built web app (the daemon's
+`--static DIR`, else the first `web/dist` with an `index.html` next to the
+binary or up to three directories above it, else the source tree's
+`web/dist`; without any, a placeholder page that says how to build it).
 
-**`GET /ws[?full_s=60&every_s=1&cap=3600]`** is a WebSocket, one JSON text
+**`GET /monitor/ws[?full_s=60&every_s=1&cap=3600]`** is a WebSocket, one JSON text
 message per record (the tap's lines unchanged, plus one record only the
 monitor writes). A new client gets, in this order:
 
 0. `{"type":"monitor","mode":"live"|"replay","status":"...","ended":bool,"session":N,"dropped":N}`
-   (`web::MonitorStatus`, checked against the page's types by
+   (`feed::MonitorStatus`, checked against the page's types by
    `tests/schema.rs`), the monitor's own state, written only by the monitor
-   and sent again whenever it changes: its connection to the tap; `session`,
+   and sent again whenever it changes: what the feed is (`live`, or `replay` with `ended`); `session`,
    bumped whenever the monitor starts a new stream (a different hello, or
    `seq`/time going backwards: a second print with an identical hello, a
    restarted host); `dropped`, gaps in the tap's `seq` as the monitor
@@ -125,7 +118,7 @@ monitor writes). A new client gets, in this order:
    this record goes out **before** the new stream's hello and snapshots, so
    a page clears on it. Earlier sessions are not kept: the history, the
    backlog and `/history` hold the current session only;
-1. the `hello` (absent only before the monitor has seen one);
+1. the `hello` (absent only before the feed has seen one);
 2. a bounded backlog of snapshots, oldest first: every snapshot of the
    last `full_s` seconds (default 60; the web page asks for 600) at full
    rate as far as the history holds them so, then **two per `every_s`
@@ -151,45 +144,43 @@ tap sends nothing, and a restarted tap that sent no hello gets the stored one
 re-sent before its first snapshot. A slow client loses live records (256
 queued per client) and is disconnected after a 2 s blocked write.
 
-**`GET /history?from=T&to=T[&step=S]`** answers with NDJSON
+**`GET /monitor/history?from=T&to=T[&step=S]`** answers with NDJSON
 (`application/x-ndjson`), the same lines: every snapshot with
 `from <= t_s <= to` (the tap's `t_s`, seconds), thinned to two (minima,
 maxima, as above) per `step` seconds, and the events of the range, ordered
 by `t_s`. Without `step` it is chosen so that at most 3600 snapshots come
 back; with it at most 20000. The UI's zoom-out and scroll-back use it (the
-monitor keeps 5 minutes at full rate and 2 hours as per-second minima and
-maxima). A bad number is `400`.
+feed keeps 5 minutes at full rate and, in the daemon's default budget,
+about an hour as per-second minima and maxima). A bad number is `400`.
 
-**`/monitor/ws` and `/monitor/history`** are the same two endpoints under
-the paths the daemon serves (below), so the Monitor page uses one path
-whichever server served it. A WebSocket client that has had nothing for
-30 s (`feed::PING_EVERY`) is sent a ping; in the daemon that never
-happens, as the in-process sink sends 20 Hz always. Neither a ping nor a
-record finds a client gone without a FIN (a suspended laptop, a phone off
-the network) at once: a write to it succeeds into the local send buffer.
-The stream fills that buffer (how soon depends on the socket's buffer
-size), the next write blocks, and after the 2 s write timeout the client
-is dropped and its places freed. There is no read deadline on the client.
+A WebSocket client that has had nothing for 30 s (`feed::PING_EVERY`) is
+sent a ping (the daemon's sampler sends 20 Hz always; a finished replay
+sends nothing). Neither a ping nor a record finds a client gone without a
+FIN (a suspended laptop, a phone off the network) at once: a write to it
+succeeds into the local send buffer. The stream fills that buffer (how
+soon depends on the socket's buffer size), the next write blocks, and
+after the 2 s write timeout the client is dropped and its places freed.
+There is no read deadline on the client.
 
 Static files: `index.html` and other unhashed files are sent with
 `Cache-Control: no-cache`, files under `/assets/` (content-hashed names)
-with `public, max-age=31536000, immutable`; the feed and `/history` with
+with `public, max-age=31536000, immutable`; the feed and the range with
 `no-store`.
 
-Memory: the binary's history holds each snapshot once, shared with the TUI,
-as the parsed struct and the received line (the line is about 2.5 KB on the
-sample recording's Trident; the parsed struct is unmeasured, about as much
-again). The counts bound it: up to 6000 full-rate entries and 14400
-decimated ones (`2 x OLD_CAP`), 20400 in all: about 52 MB of lines alone at
-the defaults. The daemon's history is lines only, bounded by a byte budget
-(below). The history lock is held only to copy pointers, so a new client
-cannot stall the monitor.
+Memory: the daemon's history holds lines only (no parsed snapshots; the
+line is about 2.5 KB on the sample recording's Trident), bounded by a byte
+budget (below); `kiseki-cli monitor` keeps its own parsed copy, bounded by
+the history's counts (up to 6000 full-rate entries and 14400 decimated
+ones, `2 x OLD_CAP`, about 52 MB of lines alone at the Trident's line
+size, more with the parsed structs) in its own process. The history lock is
+held only to copy pointers, so a new client cannot stall the feed.
 
 ### The feed in the daemon
 
-`kiseki-printer` (the daemon, not a one-shot) has telemetry on by default
+`kiseki-printer` (the daemon) has telemetry on by default
 (`--no-telemetry` turns it off; `--no-listen`, with no TCP port to serve it
-on, runs no feed): its tap has the in-process sink, which the
+on, runs no feed; a one-shot `run`/`exec` has it with `--telemetry` and
+`--listen ADDR`, and `--telemetry` alone is refused: nothing would read it): its tap has the in-process sink, which the
 sampler treats as a client that is always connected (20 Hz), and the
 `monitor-feed` thread (`crates/kiseki-printer/src/monitor.rs`, a plain OS
 thread, never a clock participant) pushes every record into a line-only
@@ -200,7 +191,7 @@ method check (`GET` for the WebSocket, `GET` or `HEAD` for the range):
 
 | case | answer |
 |---|---|
-| `--no-telemetry` (and the one-shots, which serve no feed) | `404` `{code: "not-found", message: "telemetry is off (--no-telemetry)"}` |
+| `--no-telemetry` (and a one-shot without `--telemetry`) | `404` `{code: "not-found", message: "telemetry is off (--no-telemetry)"}` |
 | no valid token where one is needed | `401`, as `/api/` |
 | `Origin` not the daemon's own (or allowed) | `403` |
 | non-`GET` WebSocket, non-`GET`/`HEAD` range | `405` |
@@ -312,29 +303,39 @@ nothing else.
 
 ### Record and replay
 
-`--record FILE` appends every line received (the hello included) as it
-arrives; gzip when FILE ends in `.gz` (the trailer is written on a clean
-exit: `q`, Ctrl-C, SIGTERM, end of replay). `--replay FILE` (gzip
-detected) plays a recording through the same path as live data, at the
-recorded spacing divided by `--speed` (0: as fast as possible); gaps over
-2 s are skipped, said in the status line (`--no-skip` plays them). Lines
-over 1 MiB are refused. Sample: `crates/kiseki-monitor/testdata/trident-sim-print.jsonl.gz`
+`kiseki-cli monitor --record FILE` writes every line received (the hello
+included, no backlog snapshots); gzip when FILE ends in `.gz`.
+`kiseki-printer replay FILE [--speed N] [--no-skip] [--listen ADDR:PORT]
+[--static DIR]` (gzip detected; default `127.0.0.1:8780`, no machine and
+no config) plays a recording through the same feed code the daemon uses
+(a history with the default 32 MB budget), at the recorded spacing
+divided by `--speed` (default 1; 0: as fast as possible); gaps over 2 s are
+skipped, said in the `monitor` record's `status` (`--no-skip` plays them).
+The `monitor` record says `mode` `replay` and, once the recording is over,
+`ended` `true`; the server then keeps serving until stopped (SIGINT or
+SIGTERM). It serves the web app's files too, so the Monitor page works
+offline (no token, no `/api/`: the Control page has nothing to talk to);
+`kiseki-cli monitor --url 127.0.0.1:8780` watches it as a daemon. A
+file whose first line is not a monitor record is refused at start ("not a
+recording"). A non-loopback `--listen` prints a warning: no
+authentication, and no `Origin` check either (the recording is read-only
+and public by its nature). SIGINT or SIGTERM stops playing within about
+100 ms even in the middle of a long wait. Lines over
+1 MiB are refused. Sample: `crates/kiseki-monitor/testdata/trident-sim-print.jsonl.gz`
 (about 75 s of a simulated Trident print: the end of heat-up, layer 1 and
-part of layer 2 of `configs/printers/test-print.gcode`; recorded with the monitor
-from an unpaced `--sim print`, snapshots before t = 150 s removed, the
-events kept).
+part of layer 2 of `configs/printers/test-print.gcode`; snapshots before
+t = 150 s removed, the events kept).
 
 ## Stream format (`FORMAT` 1)
 
 Newline-delimited JSON, one object per line, each with `"type"`: `hello`,
-`snap`, `event` (and `backlog_end`, written only by the monitor's web
-feed). Readers ignore unknown fields and default missing ones,
+`snap`, `event` (and `backlog_end`, written only by the feed). Readers ignore unknown fields and default missing ones,
 so fields are added without a format change; `FORMAT` changes when a field
 changes meaning or is removed, unless a reading rule covers both meanings
 exactly. One such rule: `fans[].duty` was the set duty before
 `fans[].set_duty` existed, so a reader takes the running duty as
 `set_duty` absent and `forced` ? 1 : `duty`, and the set duty as
-`set_duty` if present, else `duty` (the monitor TUI and the web Monitor
+`set_duty` if present, else `duty` (`kiseki-cli monitor` and the web Monitor
 page both do). Units are in the names: `_s` seconds, `_us`
 microseconds, `_mm` millimetres, `_c` °C, `_per_s` per second; duties and
 shares 0..1. Unknown or non-finite numbers are `null`. Times `t_s` are
@@ -397,7 +398,7 @@ After the hello a new client gets the last 64 events (see `event`).
 | `relay` | `stops` forwarded, `alive_forwarded` keepalives |
 | `heaters[]` | `temp_c`, `target_c`, `duty` (applied) |
 | `fans[]` | `duty` (the duty the fan runs at; while `forced` at least the held duty: the heater link's `on-duty`, 1 by default and for the cooling backstop), `set_duty` (what was set: M106, a rule), `forced` (the heater link, or the device's cooling backstop, holds the fan on whatever was set); both duties are fractions of the fan's `max-power` |
-| `tap` | the tap itself: `hold_us` (real time the machine lock was held for this snapshot's copy), `hold_max_us` (largest since the tap started), `clients` |
+| `tap` | the tap itself: `hold_us` (real time the machine lock was held for this snapshot's copy), `hold_max_us` (largest since the tap started), `clients` (1 while the feed is attached) |
 
 ### `event`
 
@@ -406,12 +407,12 @@ After the hello a new client gets the last 64 events (see `event`).
 snapshots: machine state changes, job state changes, a new `last_fault`
 (fault when the machine is faulted, else warn), a device first falling
 below the guarantee, a link failing. They are derived whether or not a
-client is connected, so a late client sees what happened before it
-connected: the tap keeps a ring of the last 64 events and sends it after
-the hello (before the first snapshot). With no client the tap looks at the
-machine every 500 ms (state, last fault, guarantee counters, link
-failures), so a fault is dated to within 500 ms, a transient shorter than
-that can be missed, and anything sticky (a fault, a failed link) cannot.
+feed is attached, so a late feed sees what happened before it started: the
+tap keeps a queue of the last 64 events and hands it over after the hello
+(before the first snapshot). With no sink the tap looks at the machine
+every 500 ms (state, last fault, guarantee counters, link failures), so a
+fault is dated to within 500 ms, a transient shorter than that can be
+missed, and anything sticky (a fault, a failed link) cannot.
 The first look emits the current machine and job state.
 
 ## Cost and isolation
@@ -421,10 +422,10 @@ The first look emits the current machine and job state.
   only additions on the machine's paths are counter arithmetic (hub rx
   counters are atomics bumped *after* the stop relay has seen the
   datagram, so nothing sits in front of the relay).
-* **Tap, no client**: a non-blocking `accept` every 50 ms on a daemon thread
-  (a daemon participant in a virtual world) and, every 500 ms, one short
-  machine-lock hold for a few fields (the event ring).
-* **With clients**: every 50 ms the sampler takes the queue lock (one
+* **Tap, no sink**: every 500 ms one short machine-lock hold for a few
+  fields (the event queue), on a daemon thread (a daemon participant in a
+  virtual world).
+* **With a sink**: every 50 ms the sampler takes the queue lock (one
   length read) and the machine lock once for a copy: counters, the
   per-motor stream fill, the motors' live positions (the same evaluation
   `Machine::position` does), clock model numbers (`ClockModel::min_rtt`
@@ -436,19 +437,19 @@ The first look emits the current machine and job state.
   and requires `hold_max_us` under 500. Estimated 5 to 15 us on a desktop
   and 20 to 60 us on a Pi 5 for the Trident (a dozen small allocations;
   no I/O, no link lock).
-  Rates, events, JSON and socket writes run after the lock is released.
-* **Never back-pressure**: sockets are non-blocking; a snapshot is
-  dropped for a client that still has unwritten bytes (events and the
-  final snapshot are queued); a client more than 1 MiB behind is
-  disconnected. A dead client is dropped on its first write error.
-* **Cannot fault the machine**: the tap only reads; its failures (bind,
-  socket errors) stay in the tap. `Tap::start` fails before anything runs
-  if it cannot bind.
-* **At most 8 clients**; the extra ones are closed at once.
+  Rates, events and JSON run after the lock is released.
+* **Never back-pressure**: the sink is a bounded channel the sampler only
+  `try_send`s into (64 deep); a snapshot is dropped when it is full or
+  hello and events still wait (the feed counts the `seq` gap); a feed
+  that is gone removes the sink. A slow WebSocket client loses live
+  records in its own queue and never slows the feed thread.
+* **Cannot fault the machine**: the tap only reads; the feed's panics are
+  contained (above).
+* **Feed bounds**: 8 feed WebSockets and 2 range requests at once.
 * **Counters added for it**: hub links count written bytes (under the
   existing per-message stats lock) and received datagrams/bytes (atomics); the segment generator counts merged pieces; the queue
   totals generated segments and merged pieces as moves commit.
-* **Daemon**: the in-process sink counts as a connected client, so the
+* **Daemon**: the in-process sink is always attached, so the
   daemon samples at 20 Hz whenever a machine is up (the cost below "With
   clients"), whether or not a page is open.
 * **Determinism**: the tap is off unless asked for (on by default in the

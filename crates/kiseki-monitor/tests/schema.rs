@@ -150,7 +150,7 @@ fn fixture() -> serde_json::Value {
         message: "below the guarantee".into(),
     };
     // The monitor's own record (kiseki-monitor, not the tap).
-    let monitor = kiseki_monitor::web::MonitorStatus {
+    let monitor = kiseki_monitor::feed::MonitorStatus {
         mode: "live".into(),
         status: "connected to /run/kiseki-telemetry.sock".into(),
         ended: false,

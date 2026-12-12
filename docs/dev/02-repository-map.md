@@ -84,6 +84,8 @@ flowchart BT
     cli --> gcode
     cli --> machine
     mon --> tele
+    daemon --> mon
+    cli --> mon
     daemon --> gcode
     daemon --> api
     cli --> api
@@ -103,8 +105,9 @@ flowchart BT
 The diagrams leave out some edges to stay readable. Every host crate that
 waits or sleeps uses `kiseki-time`. `kiseki-host` uses the three wire
 crates. The firmware's `build.rs` uses `kiseki-board`. `kiseki-monitor`
-depends only on `kiseki-telemetry` and `kiseki-httpd`: it reads a stream
-and shares no code with the host.
+is a library of `kiseki-telemetry` and `kiseki-httpd`: it holds a stream's
+history and serves it, shares no code with the machine layer, and is used by
+the daemon, `kiseki-cli monitor` and `kiseki-printer replay`.
 
 ### Device crates
 
@@ -151,9 +154,9 @@ files.
 | [`kiseki-printer`](../../crates/kiseki-printer/src/lib.rs) | The host daemon and its one-shot modes: the command queue, the Unix socket and WebSocket server, uploads, the job journal, eddy calibration sessions. | `core.rs`, `oneshot.rs`, `server.rs` |
 | [`kiseki-cli`](../../crates/kiseki-cli/src/main.rs) | The client of a running daemon: one function per command (`client.rs`), the interactive console with its line editor, and the full-screen TUI. | the usage text in `main.rs`, then `client.rs` |
 | [`kiseki-device`](../../crates/kiseki-device/src/main.rs) | The device-level debug tool. | the usage text in `main.rs` |
-| [`kiseki-httpd`](../../crates/kiseki-httpd/src/lib.rs) | A small synchronous HTTP and WebSocket front shared by the daemon and the monitor. | `lib.rs` |
+| [`kiseki-httpd`](../../crates/kiseki-httpd/src/lib.rs) | A small synchronous HTTP and WebSocket front shared by the daemon and `kiseki-printer replay`. | `lib.rs` |
 | [`kiseki-telemetry`](../../crates/kiseki-telemetry/src/lib.rs) | The record types of the telemetry stream (newline-delimited JSON). | `lib.rs` |
-| [`kiseki-monitor`](../../crates/kiseki-monitor/src/main.rs) | The live-statistics tool: terminal UI, record and replay, and a feed for the web monitor. | `main.rs` |
+| [`kiseki-monitor`](../../crates/kiseki-monitor/src/lib.rs) | The monitor's library: stream history (byte budget), the WebSocket feed and range reply the daemon serves, recordings and replay pacing. No binary: the terminal UI is `kiseki-cli monitor`. | `lib.rs` |
 | [`kiseki-fwbuild`](../../crates/kiseki-fwbuild/src/main.rs) | `cargo build-fw`: resolves the build options of a device, picks the crate, target and profile, and runs cargo in `fw/`. | [chapter 11](11-build-system.md) |
 | [`kiseki-flash`](../../crates/kiseki-flash/src/lib.rs) | The flash step behind `--flash`: probe-rs, Katapult over USB and CAN, and the RP2040 ROM bootloader. All system access goes through one `Env` trait, so the flows are tested against simulated bootloaders. | `lib.rs`, then `flow.rs` |
 | [`kiseki-uf2`](../../crates/kiseki-uf2/src/lib.rs) | Converts an ELF to a UF2 file for the RP2040. | `lib.rs` |
