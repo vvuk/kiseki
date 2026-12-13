@@ -11,7 +11,7 @@
 //! kiseki-printer --config FILE [--sim [--seed N] [--pace N | --realtime]]
 //!               [--board-dir DIR]... [--include-dir DIR]... [--no-rt]
 //!               [--socket PATH] [--listen ADDR:PORT | --no-listen]
-//!               [--allow-origin ORIGIN]... [--require-token] [--static DIR]
+//!               [--allow-origin ORIGIN]... [--require-token | --disable-web-auth-token] [--static DIR]
 //!               [--no-telemetry | --telemetry-history-mb N]
 //!               [--data DIR]
 //! kiseki-printer --config FILE [COMMON] check
@@ -50,6 +50,9 @@
 //!   `/api/` request there needs an API token, and the daemon refuses to
 //!   start without one (`docs/daemon-front-door-proposal.md` section 3).
 //! * `--require-token`: the same on a loopback port (behind a local proxy).
+//! * `--disable-web-auth-token`: no token on any address, and the default
+//!   listen address becomes `0.0.0.0:8780` (every interface); anyone who
+//!   can reach the port controls the printer.
 //! * `token add NAME | list | remove NAME`: the token file
 //!   `<data>/tokens` (mode 0600), whether or not the daemon runs; `add`
 //!   prints the new token once. A running daemon reads the file again
@@ -187,6 +190,8 @@ struct Opts {
     listen: Option<String>,
     allow_origins: Vec<String>,
     require_token: bool,
+    /// `--disable-web-auth-token` (daemon only).
+    disable_token: bool,
     static_dir: Option<PathBuf>,
     /// `--no-telemetry` (daemon only).
     no_telemetry: bool,
@@ -227,7 +232,7 @@ const USAGE: &str = "usage: kiseki-printer --config FILE [--sim [--seed N] [--pa
 [--sim-pty] [--sim-scale S] [--sim-start X,Y,Z] [--sim-bed-tilt C,BX,BY] [--sim-bed-surface B,T,U]] \
 [--unknown POLICY] [--stop-at-corners] [--merge-tolerance U] [--allow-firmware-mismatch] [--force-can-reset] \
 [--board-dir DIR]... [--include-dir DIR]... [--no-rt] [--socket PATH] [--listen ADDR:PORT | --no-listen] \
-[--allow-origin ORIGIN]... [--require-token] [--static DIR] [--no-telemetry | --telemetry-history-mb N] \
+[--allow-origin ORIGIN]... [--require-token | --disable-web-auth-token] [--static DIR] [--no-telemetry | --telemetry-history-mb N] \
 [--data DIR]
        kiseki-printer --config FILE [COMMON] check
        kiseki-printer --config FILE [--data DIR] token add NAME | token list | token remove NAME
@@ -268,6 +273,7 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
         listen: None,
         allow_origins: Vec::new(),
         require_token: false,
+        disable_token: false,
         static_dir: None,
         no_telemetry: false,
         history_mb: None,
@@ -373,6 +379,10 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
             "--require-token" => {
                 o.require_token = true;
                 daemon_only = Some("--require-token");
+            }
+            "--disable-web-auth-token" => {
+                o.disable_token = true;
+                daemon_only = Some("--disable-web-auth-token");
             }
             "--static" => {
                 o.static_dir = Some(val("--static")?.into());
@@ -538,8 +548,24 @@ fn parse_inner(args: &[String]) -> Result<Opts, String> {
                     kiseki_api::NO_DEFAULT_SOCKET
                 ));
             }
+            if o.disable_token && o.require_token {
+                return Err(
+                    "--disable-web-auth-token and --require-token exclude each other".into(),
+                );
+            }
+            if o.disable_token && no_listen {
+                return Err(
+                    "--disable-web-auth-token and --no-listen exclude each other (no TCP port)"
+                        .into(),
+                );
+            }
             if o.listen.is_none() && !no_listen {
-                o.listen = Some(kiseki_api::DEFAULT_ADDR.into());
+                // `--disable-web-auth-token`: every address, the default port.
+                o.listen = Some(if o.disable_token {
+                    kiseki_api::DEFAULT_ADDR.replace("127.0.0.1", "0.0.0.0")
+                } else {
+                    kiseki_api::DEFAULT_ADDR.into()
+                });
             }
             if no_listen {
                 o.listen = None;
@@ -763,6 +789,7 @@ fn run(o: Opts) -> Result<i32, String> {
     // one and has none never starts a bring-up.
     let tokens = kiseki_printer::auth::Tokens::open(&kiseki_printer::auth::token_file(&data));
     if let Some(l) = &o.listen
+        && !o.disable_token
         && token_required(l, o.require_token)
     {
         tokens
@@ -1060,6 +1087,7 @@ fn run(o: Opts) -> Result<i32, String> {
                     static_dir: None,
                     tokens: Some(tokens.clone()),
                     require_token: false,
+                    disable_token: false,
                     feed: feed.clone(),
                 },
             ) {
@@ -1124,6 +1152,7 @@ fn run(o: Opts) -> Result<i32, String> {
             static_dir: static_dir.clone(),
             tokens: Some(tokens.clone()),
             require_token: o.require_token,
+            disable_token: o.disable_token,
             feed: feed.clone(),
         },
     )
@@ -1149,6 +1178,10 @@ fn run(o: Opts) -> Result<i32, String> {
                 "api: every /api/ request on {a} needs an API token ({} in {}; no TLS: keep it on a trusted network)",
                 tokens.count(),
                 tokens.path().display()
+            );
+        } else if o.disable_token {
+            errln!(
+                "warning: --disable-web-auth-token: no API token is needed on {a}; anyone who can reach this port controls the printer"
             );
         }
         if server::is_exposed(&a) {
@@ -1814,6 +1847,33 @@ mod tests {
                 .ok()
                 .is_some_and(|o| o.require_token)
         );
+    }
+
+    #[test]
+    fn disable_web_auth_token() {
+        let p = |a: &str| parse(&args(a));
+        let l = |a: &str| p(a).ok().map(|o| (o.disable_token, o.listen));
+        // Every interface on the default port, or the address given.
+        assert_eq!(
+            l("--config c.kdl --socket /s --disable-web-auth-token"),
+            Some((true, Some("0.0.0.0:8780".into())))
+        );
+        assert_eq!(
+            l("--config c.kdl --socket /s --disable-web-auth-token --listen 10.0.0.2:9000"),
+            Some((true, Some("10.0.0.2:9000".into())))
+        );
+        assert_eq!(
+            l("--config c.kdl --socket /s"),
+            Some((false, Some(kiseki_api::DEFAULT_ADDR.into())))
+        );
+        for bad in [
+            "--config c.kdl --socket /s --disable-web-auth-token --require-token",
+            "--config c.kdl --socket /s --disable-web-auth-token --no-listen",
+            "--config c.kdl --disable-web-auth-token check",
+            "--config c.kdl --disable-web-auth-token exec G28",
+        ] {
+            assert!(p(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

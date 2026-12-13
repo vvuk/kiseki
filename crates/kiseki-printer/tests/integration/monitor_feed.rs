@@ -107,6 +107,7 @@ impl Rig {
                 allow_origins: Vec::new(),
                 static_dir: None,
                 require_token: tokens.is_some(),
+                disable_token: false,
                 tokens,
                 feed: feed.clone(),
             },

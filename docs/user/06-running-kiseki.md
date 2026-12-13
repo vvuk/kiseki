@@ -41,6 +41,7 @@ nothing more (see [The web pages](#the-web-pages)).
 | `--no-listen` | do not open a TCP port | |
 | `--allow-origin ORIGIN` | a further web origin that may connect; repeatable | none |
 | `--require-token` | require an API token on a loopback port too (see [Access](#access)) | only off loopback |
+| `--disable-web-auth-token` | never require an API token, on any address; the default `--listen` becomes `0.0.0.0:8780` (see [Access](#access)) | off |
 | `--static DIR` | the built web pages | `web/dist` |
 | `--no-telemetry` | no telemetry: no sampler, no Monitor page feed | on |
 | `--telemetry-history-mb N` | memory for the Monitor page's history, MB (4 to 1024; not with `--no-listen`, which serves no Monitor page) | 32 |
@@ -1096,6 +1097,13 @@ Using a token:
 
 `--require-token` asks for a token on a loopback port too, for a daemon
 behind a reverse proxy on the same host.
+
+`--disable-web-auth-token` does the opposite: the daemon listens on every
+interface (`0.0.0.0:8780` unless `--listen` says otherwise) and no request
+needs a token, so anyone who can reach the port controls the printer. The
+daemon prints a warning at start. Use it only on a network where every
+device is trusted. The Origin rule still holds, so a page from another
+site cannot drive the printer through a visitor's browser.
 
 **What a token protects against.** The daemon is meant for a trusted
 home or workshop network. A token stops accidents and casual access: a

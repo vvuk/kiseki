@@ -65,6 +65,7 @@ fn config_error_daemon_with(
             static_dir: None,
             tokens,
             require_token: false,
+            disable_token: false,
             feed: None,
         },
     )

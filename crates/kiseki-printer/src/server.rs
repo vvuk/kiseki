@@ -25,7 +25,8 @@
 //!
 //! API tokens (`docs/daemon-front-door-proposal.md` section 3, module
 //! [`crate::auth`]): on a TCP port bound to an address that is not
-//! loopback, or with [`ServerOptions::require_token`], every request under
+//! loopback, or with [`ServerOptions::require_token`], and not with
+//! [`ServerOptions::disable_token`], every request under
 //! `/api/` needs a valid token, as `Authorization: Bearer TOKEN` or the
 //! [`kiseki_api::TOKEN_COOKIE`] cookie a browser gets from `POST
 //! /api/login`. Open without one: the web app's files and
@@ -288,6 +289,10 @@ pub struct ServerOptions {
     /// Require a token on a loopback port too (`--require-token`); a port
     /// bound to any other address always requires one.
     pub require_token: bool,
+    /// Never require a token, on any address (`--disable-web-auth-token`):
+    /// the TCP port is open to anyone who can reach it. Wins over
+    /// `require_token`.
+    pub disable_token: bool,
     /// The monitor's feed the TCP port serves; `None` (`--no-telemetry`,
     /// a one-shot): the monitor paths answer `404`.
     pub feed: Option<crate::monitor::Feed>,
@@ -630,8 +635,9 @@ pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Serv
         let l = TcpListener::bind(addr)?;
         let bound = l.local_addr()?;
         server.tcp = Some(bound);
-        // A port others can reach needs a token, and one to exist.
-        let required = opts.require_token || is_exposed(&bound);
+        // A port others can reach needs a token, and one to exist (unless
+        // the token check is turned off).
+        let required = !opts.disable_token && (opts.require_token || is_exposed(&bound));
         server.token_required = required;
         if required {
             let usable = match &opts.tokens {

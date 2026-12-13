@@ -66,6 +66,7 @@ fn start(
             static_dir: None,
             tokens,
             require_token: require,
+            disable_token: false,
             feed: None,
         },
     )
@@ -371,6 +372,44 @@ fn login_sets_a_cookie_that_opens_the_socket() {
         "{ev:#?}"
     );
     assert!(ev.iter().all(|m| !m.contains(&token[..16])), "{ev:#?}");
+    drop(srv);
+    d.shutdown();
+    std::fs::remove_dir_all(&b).unwrap();
+}
+
+/// `--disable-web-auth-token`: a wildcard port starts with no token store
+/// and needs nothing, even with `require_token` set; the Origin rule holds.
+#[test]
+fn disabled_token_check_opens_an_exposed_port() {
+    let b = base("disabled");
+    let d = daemon(&b);
+    let srv = server::start(
+        &d.handle(),
+        ServerOptions {
+            unix: Some(b.join("api.sock")),
+            tcp: Some("0.0.0.0:0".into()),
+            tokens: None,
+            require_token: true,
+            disable_token: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!srv.token_required());
+    let addr: SocketAddr = format!("127.0.0.1:{}", srv.tcp_addr().unwrap().port())
+        .parse()
+        .unwrap();
+    let mut c = ws(addr, &[]).unwrap();
+    let hello: Value = serde_json::from_str(c.read().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(hello["type"], "hello");
+    let _ = c.close(None);
+    let (_, _, body) = http(addr, "GET /api/auth HTTP/1.1\r\nHost: x\r\n\r\n");
+    let st: kiseki_api::AuthStatus = serde_json::from_str(&body).unwrap();
+    assert_eq!((st.required, st.ok, st.name), (false, true, None));
+    assert_eq!(
+        ws_status(ws(addr, &[("Origin", "http://evil.example".into())])),
+        403
+    );
     drop(srv);
     d.shutdown();
     std::fs::remove_dir_all(&b).unwrap();
