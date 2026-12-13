@@ -183,6 +183,7 @@ impl StateView<'_> {
             }
             (Kind::Machine, ["state"]) => Ok(Value::Str(state_name(&self.m.state()))),
             (Kind::Job, ["state"]) => Ok(Value::Str(self.job.to_string())),
+            (Kind::Job, ["objects", rest @ ..]) => self.job_object_value(rest, &name),
             (Kind::GcodeOffset, [a @ ("x" | "y" | "z")]) => {
                 num(self.it.gcode_offset.get()[axis(a).unwrap_or(0)])
             }
@@ -253,6 +254,68 @@ impl StateView<'_> {
                 }
             }
             _ => self.sourced(id, &segs, &name),
+        }
+    }
+
+    /// `printer.job.objects.*`: the labelled objects of the running job
+    /// and their bounds, read from its file before the first line.
+    fn job_object_value(&self, rest: &[&str], name: &str) -> Result<Value, String> {
+        let objs = &self.it.job_objects;
+        let num = |x: f64| Num::from_f64(x).map(Value::Number);
+        let axis = |a: &str| {
+            ["x", "y", "z"]
+                .iter()
+                .position(|x| *x == a)
+                .ok_or_else(|| format!("{name}: no axis `{a}` (x, y, z)"))
+        };
+        let end = |lo: Option<f64>, hi: Option<f64>, e: &str| match e {
+            "min" => lo,
+            "max" => hi,
+            "center" => Some((lo? + hi?) / 2.0),
+            _ => None,
+        };
+        let empty = || {
+            if self.it.in_job {
+                format!("{name}: {}", crate::objects::NO_LABELS)
+            } else {
+                format!("{name}: no job")
+            }
+        };
+        match rest {
+            ["count"] => num(objs.len() as f64),
+            ["all", a, e] => {
+                let i = axis(a)?;
+                if objs.is_empty() {
+                    return Err(empty());
+                }
+                let (mut lo, mut hi) = (None, None);
+                for o in objs {
+                    if let Some(v) = o.lo[i] {
+                        lo = Some(lo.map_or(v, |x: f64| x.min(v)));
+                    }
+                    if let Some(v) = o.hi[i] {
+                        hi = Some(hi.map_or(v, |x: f64| x.max(v)));
+                    }
+                }
+                let v =
+                    end(lo, hi, e).ok_or_else(|| format!("{name}: no object has a {a} bound"))?;
+                num(v)
+            }
+            [idx, a, e] => {
+                let i = axis(a)?;
+                let k = idx
+                    .parse::<usize>()
+                    .map_err(|_| format!("{name}: `{idx}` is not an object index"))?;
+                let o = objs
+                    .get(k)
+                    .ok_or_else(|| format!("{name}: the job has {} object(s)", objs.len()))?;
+                let v = end(o.lo[i], o.hi[i], e)
+                    .ok_or_else(|| format!("{name}: object {k} (`{}`) has no {a} bound", o.name))?;
+                num(v)
+            }
+            _ => Err(format!(
+                "{name}: read count, all.<x|y|z>.<min|max|center> or <index>.<x|y|z>.<min|max|center>"
+            )),
         }
     }
 

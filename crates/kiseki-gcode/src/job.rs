@@ -36,7 +36,7 @@
 //! off; the motors stay enabled and homed (the machine stays Ready).
 
 use crate::extents::{ExtentsScan, PrintArea};
-use crate::objects::{Gate, ObjectCell, ObjectCommand, ObjectView};
+use crate::objects::{Gate, ObjectBounds, ObjectCell, ObjectCommand, ObjectView};
 use crate::{Command, GcodeError, Interpreter, UnknownPolicy, fan_name, heater_name, parse_line};
 use kiseki_machine::{
     Machine, MachineError, QueueHealth, RangeWait, State, TempWait, TemperatureSource,
@@ -472,6 +472,9 @@ pub struct Job {
     /// The print's X/Y extents, read ahead from the file
     /// ([`crate::extents`]).
     print_area: PrintArea,
+    /// The labelled objects' bounds, read ahead from the file
+    /// ([`crate::extents`]): macros read them as `printer.job.objects`.
+    objects: Vec<ObjectBounds>,
     handle: JobHandle,
     /// The layer the executed markers carry.
     shared_done: Arc<Mutex<FilePoint>>,
@@ -509,6 +512,7 @@ impl Job {
             opts,
         );
         job.print_area = scan.finish();
+        job.objects = scan.objects().to_vec();
         Ok(job)
     }
 
@@ -539,6 +543,7 @@ impl Job {
             input,
             opts,
             print_area: PrintArea::NotScanned,
+            objects: Vec::new(),
             handle: JobHandle {
                 flags: Arc::default(),
                 status: Arc::new(Mutex::new(status)),
@@ -552,7 +557,7 @@ impl Job {
     /// A job over G-code text in memory.
     pub fn from_text(name: impl Into<String>, text: String, opts: JobOptions) -> Self {
         let (b, l) = (text.len() as u64, text.lines().count());
-        let area = crate::extents::scan_text(&text);
+        let (area, objects) = crate::extents::scan_text_objects(&text);
         let mut job = Self::from_reader(
             name,
             Box::new(std::io::Cursor::new(text)),
@@ -561,6 +566,7 @@ impl Job {
             opts,
         );
         job.print_area = area;
+        job.objects = objects;
         job
     }
 
@@ -622,6 +628,7 @@ impl Job {
                 offset_applied: self.opts.offset_applied,
                 in_job: true,
                 print_area: self.print_area,
+                job_objects: std::mem::take(&mut self.objects),
                 objects: Some(self.handle.objects.clone()),
                 moves_before_job: m.last_queued_move().0,
                 object_source: self.opts.object_source.clone(),

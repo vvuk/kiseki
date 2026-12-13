@@ -22,6 +22,7 @@
 //! calls (a start macro's purge line), `SET_GCODE_OFFSET` (the live X/Y
 //! offset is added when the mesh is measured), lines that do not parse.
 
+use crate::objects::{self, ObjectBounds, ObjectCommand};
 use crate::{Command, arc, parse_line};
 use kiseki_machine::MeshArea;
 
@@ -52,16 +53,22 @@ pub struct ExtentsScan {
     absolute: bool,
     relative_e: bool,
     e: f64,
-    /// Logical X/Y (`None`: unknown).
-    pos: [Option<f64>; 2],
+    /// Logical X/Y/Z (`None`: unknown).
+    pos: [Option<f64>; 3],
     /// The G92 offset per axis (machine = logical + offset; `None`: set
     /// while the position was unknown).
-    off: [Option<f64>; 2],
+    off: [Option<f64>; 3],
     lo: [f64; 2],
     hi: [f64; 2],
     any: bool,
     /// An extruding move could not be placed (see [`PrintArea::Incomplete`]).
     lost: bool,
+    /// The labelled objects of the file (its `EXCLUDE_OBJECT_DEFINE` and
+    /// `_START` markers), in file order, with the bounds of their labels
+    /// and the extruding moves between their markers.
+    objects: Vec<ObjectBounds>,
+    /// The object whose START marker was last read.
+    current: Option<usize>,
 }
 
 impl Default for ExtentsScan {
@@ -70,12 +77,14 @@ impl Default for ExtentsScan {
             absolute: true,
             relative_e: false,
             e: 0.0,
-            pos: [None; 2],
-            off: [Some(0.0); 2],
+            pos: [None; 3],
+            off: [Some(0.0); 3],
             lo: [f64::INFINITY; 2],
             hi: [f64::NEG_INFINITY; 2],
             any: false,
             lost: false,
+            objects: Vec::new(),
+            current: None,
         }
     }
 }
@@ -83,9 +92,10 @@ impl Default for ExtentsScan {
 impl ExtentsScan {
     /// Read one line of the file.
     pub fn line(&mut self, line: &str) {
-        // Only G and M lines (with or without a line number) matter; skip
-        // the rest without parsing. Leading `(...)` comments come first
-        // (the interpreter's lexer drops them before the word).
+        // Only G and M lines (with or without a line number), and the
+        // `EXCLUDE_OBJECT*` markers (`E`) matter; skip the rest without
+        // parsing. Leading `(...)` comments come first (the interpreter's
+        // lexer drops them before the word).
         let mut rest = line.trim_start();
         while let Some(r) = rest.strip_prefix('(') {
             match r.find(')') {
@@ -94,7 +104,7 @@ impl ExtentsScan {
             }
         }
         match rest.as_bytes().first() {
-            Some(b'G' | b'g' | b'M' | b'm' | b'N' | b'n') => {}
+            Some(b'G' | b'g' | b'M' | b'm' | b'N' | b'n' | b'E' | b'e') => {}
             _ => return,
         }
         if let Ok(Some(c)) = parse_line(line) {
@@ -120,8 +130,11 @@ impl ExtentsScan {
     /// An extruding move whose logical X/Y are known but whose G92 offset
     /// is not cannot be placed: the scan is then incomplete.
     fn note_unplaced(&mut self, extruding: bool) {
-        if extruding && self.pos.iter().all(Option::is_some) && self.off.iter().any(Option::is_none)
-        {
+        let xy = || {
+            self.pos.iter().take(2).all(Option::is_some)
+                && self.off.iter().take(2).any(Option::is_none)
+        };
+        if extruding && xy() {
             self.lost = true;
         }
     }
@@ -133,6 +146,59 @@ impl ExtentsScan {
                 self.hi[i] = self.hi[i].max(*v);
             }
             self.any = true;
+        }
+    }
+
+    /// The labelled objects found, in file order.
+    pub fn objects(&self) -> &[ObjectBounds] {
+        &self.objects
+    }
+
+    /// The object named `name`, added if new (`None`: more than
+    /// [`objects::MAX_OBJECTS`]; later ones are not tracked).
+    fn object(&mut self, name: &str) -> Option<usize> {
+        if let Some(i) = self.objects.iter().position(|o| o.name == name) {
+            return Some(i);
+        }
+        if self.objects.len() >= objects::MAX_OBJECTS {
+            return None;
+        }
+        self.objects.push(ObjectBounds::new(name));
+        Some(self.objects.len() - 1)
+    }
+
+    /// One point of the current object (if any).
+    fn object_point(&mut self, p: [f64; 3]) {
+        if let Some(i) = self.current {
+            self.objects[i].include(p);
+        }
+    }
+
+    /// The object point of an optional logical pose.
+    fn object_pose(&mut self, p: [Option<f64>; 3]) {
+        self.object_point(p.map(|v| v.unwrap_or(f64::NAN)));
+    }
+
+    fn object_command(&mut self, c: &ObjectCommand) {
+        match c {
+            ObjectCommand::Define {
+                name,
+                center,
+                polygon,
+                ..
+            } => {
+                if let Some(i) = self.object(name) {
+                    if let Some([x, y]) = *center {
+                        self.objects[i].include([x, y, f64::NAN]);
+                    }
+                    for p in polygon.iter().flatten() {
+                        self.objects[i].include([p[0], p[1], f64::NAN]);
+                    }
+                }
+            }
+            ObjectCommand::Start { name, .. } => self.current = self.object(name),
+            ObjectCommand::End { .. } => self.current = None,
+            _ => {}
         }
     }
 
@@ -149,8 +215,9 @@ impl ExtentsScan {
     fn command(&mut self, c: &Command) {
         match c {
             Command::Move { xyz, e, .. } => {
-                let start = [self.machine(0), self.machine(1)];
-                for (i, w) in xyz.iter().take(2).enumerate() {
+                let start = self.pos;
+                let start_xy = [self.machine(0), self.machine(1)];
+                for (i, w) in xyz.iter().take(3).enumerate() {
                     if let Some(v) = w {
                         self.pos[i] = if self.absolute {
                             Some(*v)
@@ -161,13 +228,18 @@ impl ExtentsScan {
                 }
                 let d = self.e_delta(*e);
                 let xy = xyz[0].is_some() || xyz[1].is_some();
-                self.note_unplaced(xy && d.is_some_and(|d| d > 0.0));
+                let extruding = d.is_some_and(|d| d > 0.0);
+                self.note_unplaced(xy && extruding);
+                if extruding {
+                    self.object_pose(start);
+                    self.object_pose(self.pos);
+                }
                 if xy
-                    && d.is_some_and(|d| d > 0.0)
+                    && extruding
                     && let (Some(x), Some(y)) = (self.machine(0), self.machine(1))
                 {
                     self.include([x, y]);
-                    if let [Some(sx), Some(sy)] = start {
+                    if let [Some(sx), Some(sy)] = start_xy {
                         self.include([sx, sy]);
                     }
                 }
@@ -180,20 +252,27 @@ impl ExtentsScan {
                 ..
             } => {
                 let start = self.pos;
-                let end: [Option<f64>; 2] = std::array::from_fn(|i| match xyz[i] {
+                let end: [Option<f64>; 3] = std::array::from_fn(|i| match xyz[i] {
                     Some(v) if self.absolute => Some(v),
                     Some(v) => start[i].map(|p| p + v),
                     None => start[i],
                 });
                 let d = self.e_delta(*e);
                 self.pos = end;
-                self.note_unplaced(d.is_some_and(|d| d > 0.0));
-                let ([Some(sx), Some(sy)], [Some(ex), Some(ey)], [Some(ox), Some(oy)]) =
-                    (start, end, self.off)
-                else {
+                let extruding = d.is_some_and(|d| d > 0.0);
+                self.note_unplaced(extruding);
+                if extruding {
+                    // Z changes linearly along a helix: its ends bound it.
+                    self.object_pose(start);
+                    self.object_pose(end);
+                }
+                let ([Some(sx), Some(sy), _], [Some(ex), Some(ey), _]) = (start, end) else {
                     return;
                 };
-                if !d.is_some_and(|d| d > 0.0) {
+                let (Some(ox), Some(oy)) = (self.off[0], self.off[1]) else {
+                    return;
+                };
+                if !extruding {
                     return;
                 }
                 // A malformed arc is refused when the job reaches it.
@@ -206,12 +285,16 @@ impl ExtentsScan {
             }
             Command::Home(axes) => {
                 // As the interpreter: homing resets every G92 offset, also
-                // of axes it does not home (`G28 Z`); only the homed X/Y
+                // of axes it does not home (`G28 Z`); only the homed
                 // positions become unknown.
-                self.off = [Some(0.0); 2];
-                for (i, a) in [kiseki_config::Axis::X, kiseki_config::Axis::Y]
-                    .iter()
-                    .enumerate()
+                self.off = [Some(0.0); 3];
+                for (i, a) in [
+                    kiseki_config::Axis::X,
+                    kiseki_config::Axis::Y,
+                    kiseki_config::Axis::Z,
+                ]
+                .iter()
+                .enumerate()
                 {
                     if axes.is_empty() || axes.contains(a) {
                         self.pos[i] = None;
@@ -219,7 +302,7 @@ impl ExtentsScan {
                 }
             }
             Command::SetPosition { xyz, e } => {
-                for (i, w) in xyz.iter().take(2).enumerate() {
+                for (i, w) in xyz.iter().take(3).enumerate() {
                     if let Some(v) = w {
                         self.off[i] = self.machine(i).map(|m| m - v);
                         self.pos[i] = Some(*v);
@@ -229,6 +312,7 @@ impl ExtentsScan {
                     self.e = *v;
                 }
             }
+            Command::Object(o) => self.object_command(o),
             Command::Absolute => self.absolute = true,
             Command::Relative => self.absolute = false,
             Command::AbsoluteE => self.relative_e = false,
@@ -240,11 +324,16 @@ impl ExtentsScan {
 
 /// The extents of G-code text.
 pub fn scan_text(text: &str) -> PrintArea {
+    scan_text_objects(text).0
+}
+
+/// The print extents of G-code text and its labelled objects' bounds.
+pub fn scan_text_objects(text: &str) -> (PrintArea, Vec<ObjectBounds>) {
     let mut s = ExtentsScan::default();
     for l in text.lines() {
         s.line(l);
     }
-    s.finish()
+    (s.finish(), s.objects().to_vec())
 }
 
 #[cfg(test)]
@@ -393,6 +482,43 @@ mod tests {
             "G28\nG1 X1 Y1\n; G1 X300 Y300 E9\nG1 Q5\nSET_FAN FAN=x SPEED=1\nG1 X2 Y3 E1 ; done\n",
         );
         assert_eq!(a, ((1.0, 1.0), (2.0, 3.0)));
+    }
+
+    #[test]
+    fn objects_come_from_labels_and_extruding_moves() {
+        let (_, o) = scan_text_objects(
+            "EXCLUDE_OBJECT_DEFINE NAME=a CENTER=1,2 POLYGON=[[0,0],[4,0],[4,6],[0,6]]\n\
+             EXCLUDE_OBJECT_DEFINE NAME=b POLYGON=[[10,10],[12,10],[12,12]]\n\
+             G28\nG90\nM82\n\
+             G1 X1 Y1 Z0.2\n\
+             EXCLUDE_OBJECT_START NAME=a\n\
+             G1 X2 Y3 Z0.2 E1\n\
+             G1 X3 Y4 Z5 E2\n\
+             EXCLUDE_OBJECT_END\n\
+             EXCLUDE_OBJECT_START NAME=b\n\
+             G1 X10.5 Y10.5 Z0.4\n\
+             G1 X11 Y11 Z0.4 E3\n\
+             EXCLUDE_OBJECT_END\n\
+             G1 X30 Y30 E4\n",
+        );
+        assert_eq!(o.len(), 2);
+        assert_eq!(o[0].name, "a");
+        // The outline and centre bound X/Y; the extruding moves Z.
+        assert_eq!(
+            (o[0].lo, o[0].hi),
+            (
+                [Some(0.0), Some(0.0), Some(0.2)],
+                [Some(4.0), Some(6.0), Some(5.0)]
+            )
+        );
+        // The last move is outside any object: it does not count.
+        assert_eq!(
+            (o[1].lo, o[1].hi),
+            (
+                [Some(10.0), Some(10.0), Some(0.4)],
+                [Some(12.0), Some(12.0), Some(0.4)]
+            )
+        );
     }
 
     /// A large file (half a million lines) scans in one pass; no time is

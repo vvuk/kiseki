@@ -292,9 +292,25 @@ fn lex(src: &str) -> Result<Vec<(Tok, usize)>, ExprError> {
             continue;
         }
         let start = i;
-        if c.is_ascii_digit() || (c == '.' && cs.get(i + 1).is_some_and(char::is_ascii_digit)) {
-            while i < cs.len() && (cs[i].is_ascii_digit() || cs[i] == '.') {
+        // A dot after a value is the path separator (`objects.0`), not the
+        // start of a number; `.5` is a number only where one may start.
+        let after_value = matches!(
+            out.last(),
+            Some((Tok::Ident(_) | Tok::Num(_) | Tok::Str(_), _))
+        ) || matches!(i.checked_sub(1).map(|j| cs[j]), Some(')' | ']'));
+        if c.is_ascii_digit()
+            || (c == '.' && !after_value && cs.get(i + 1).is_some_and(char::is_ascii_digit))
+        {
+            while i < cs.len() && cs[i].is_ascii_digit() {
                 i += 1;
+            }
+            // A dot is the number's decimal point only when a digit follows:
+            // `objects.0.x` is the path `objects`, `0`, `x`, not `0.` and `x`.
+            if i < cs.len() && cs[i] == '.' && cs.get(i + 1).is_some_and(char::is_ascii_digit) {
+                i += 1;
+                while i < cs.len() && cs[i].is_ascii_digit() {
+                    i += 1;
+                }
             }
             let t: String = cs[start..i].iter().collect();
             match Num::parse(&t).ok_or(()) {
@@ -638,8 +654,17 @@ impl Parser<'_> {
         loop {
             if self.peek_op(".") {
                 self.pos += 1;
-                match self.toks.get(self.pos) {
-                    Some((Tok::Ident(s), _)) => path.push(s.clone()),
+                match self.toks.get(self.pos).cloned() {
+                    Some((Tok::Ident(s), _)) => path.push(s),
+                    // A whole number names an element (`objects.0.x.min`).
+                    Some((Tok::Num(n), _)) => {
+                        let t = n.to_string();
+                        if t.bytes().all(|b| b.is_ascii_digit()) {
+                            path.push(t);
+                        } else {
+                            return self.err(self.at(), "expected a name after `.`");
+                        }
+                    }
                     _ => return self.err(self.at(), "expected a name after `.`"),
                 }
                 self.pos += 1;

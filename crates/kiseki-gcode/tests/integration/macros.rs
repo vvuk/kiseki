@@ -15,6 +15,7 @@ use kiseki_gcode::{GcodeError, Interpreter, parse_line};
 use kiseki_machine::sim::{SimOptions, SimPrinter};
 use kiseki_machine::{Machine, MachineOptions, State};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 fn root() -> PathBuf {
@@ -367,6 +368,54 @@ fn a_print_file_calls_a_macro() {
             "{e}"
         ),
         s => panic!("{s:?}"),
+    }
+    down(m, sim);
+}
+
+/// `printer.job.objects`: the file's labels, each object's bounds and the
+/// union over all, read ahead so the first line of the job sees them.
+#[test]
+fn job_objects_bounds() {
+    let extra = mac(
+        "OBJECTS",
+        r#"
+        ECHO count {printer.job.objects.count}
+        ECHO all {printer.job.objects.all.x.min} {printer.job.objects.all.x.max} {printer.job.objects.all.y.min} {printer.job.objects.all.y.max} {printer.job.objects.all.z.min} {printer.job.objects.all.z.max}
+        ECHO all_center {printer.job.objects.all.x.center} {printer.job.objects.all.y.center} {printer.job.objects.all.z.center}
+        ECHO a {printer.job.objects.0.x.min} {printer.job.objects.0.x.max} {printer.job.objects.0.y.min} {printer.job.objects.0.y.max} {printer.job.objects.0.z.min} {printer.job.objects.0.z.max}
+        ECHO b_center {printer.job.objects.1.x.center} {printer.job.objects.1.y.center} {printer.job.objects.1.z.center}"#,
+    );
+    let cfg = config("objects", &extra);
+    let (m, sim) = up(&cfg, 8);
+    m.set_extrusion_guard(Arc::new(kiseki_machine::AllowExtrusion));
+    let text = "\
+EXCLUDE_OBJECT_DEFINE NAME=a CENTER=10,20 POLYGON=[[0,0],[20,0],[20,40],[0,40]]\n\
+EXCLUDE_OBJECT_DEFINE NAME=b CENTER=50,20 POLYGON=[[40,0],[60,0],[60,40],[40,40]]\n\
+OBJECTS\n\
+G28\nG90\nM82\n\
+G1 X5 Y5 Z0.2\n\
+EXCLUDE_OBJECT_START NAME=a\n\
+G1 X15 Y10 Z0.2 E1\n\
+G1 X5 Y30 Z10 E2\n\
+EXCLUDE_OBJECT_END\n\
+EXCLUDE_OBJECT_START NAME=b\n\
+G1 X50 Y20 Z0.2\n\
+G1 X45 Y10 Z0.2 E3\n\
+G1 X55 Y30 Z5 E4\n\
+EXCLUDE_OBJECT_END\n\
+OBJECTS\n";
+    let r = job(text).run(&m, |_| {});
+    assert_eq!(r.status.state, JobState::Done, "{:?}", r.output);
+    let out = r.output.join("\n");
+    // Once before the moves and once after: the data is read ahead.
+    for line in [
+        "count 2",
+        "all 0 60 0 40 0.2 10",
+        "all_center 30 20 5.1",
+        "a 0 20 0 40 0.2 10",
+        "b_center 50 20 2.6",
+    ] {
+        assert_eq!(out.matches(line).count(), 2, "{line:?} in {out:?}");
     }
     down(m, sim);
 }

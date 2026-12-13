@@ -1047,6 +1047,43 @@ fn homed_derived(p: &[&str]) -> Option<(String, String)> {
     Some((id.to_string(), path))
 }
 
+/// `printer.job.objects` names, which the job's file supplies and which
+/// are not schema leaves (a list): `count`, `all.<x|y|z>.<min|max|center>`
+/// and `<index>.<x|y|z>.<min|max|center>` (`docs/user/09-macros.md`).
+fn job_objects(p: &[&str]) -> Option<Result<String, String>> {
+    if !matches!(p, ["job", "objects", ..]) {
+        return None;
+    }
+    let path = match p {
+        ["job", "objects", "count"] => "objects.count".to_string(),
+        [
+            "job",
+            "objects",
+            "all",
+            a @ ("x" | "y" | "z"),
+            e @ ("min" | "max" | "center"),
+        ] => {
+            format!("objects.all.{a}.{e}")
+        }
+        [
+            "job",
+            "objects",
+            i,
+            a @ ("x" | "y" | "z"),
+            e @ ("min" | "max" | "center"),
+        ] if i.parse::<usize>().is_ok() => {
+            format!("objects.{i}.{a}.{e}")
+        }
+        _ => {
+            return Some(Err(format!(
+                "unknown printer name `printer.{}`: read `printer.job.objects.count`, `printer.job.objects.all.<x|y|z>.<min|max|center>` or `printer.job.objects.<index>.<x|y|z>.<min|max|center>`",
+                p.join(".")
+            )));
+        }
+    };
+    Some(Ok(path))
+}
+
 /// Resolve `printer.<p>` through the object model's schema (section 7.4
 /// of the proposal): the longest object id `p` starts with, then a leaf of
 /// its kind. `config.axes.*` and `config.kinematics.*` are folded to
@@ -1081,6 +1118,18 @@ fn resolve_state(cfg: &PrinterConfig, p: &[&str]) -> Result<(Expr, Type), String
             }),
             Type::Bool,
         ));
+    }
+    if let Some(path) = job_objects(p) {
+        return path.map(|path| {
+            (
+                Expr::State(StateRef::Field {
+                    id: "job".into(),
+                    kind: Kind::Job,
+                    path,
+                }),
+                Type::Number,
+            )
+        });
     }
     let ids = object_ids(cfg);
     let segs = |id: &str| id.split('.').count();

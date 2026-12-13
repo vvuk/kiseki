@@ -168,6 +168,10 @@ fn state_names_are_the_object_models_and_old_ones_name_the_new() {
         ("printer.toolhead.nozzle_diameter", Type::Number),
         ("printer.machine.state", Type::Str),
         ("printer.job.state", Type::Str),
+        ("printer.job.objects.count", Type::Number),
+        ("printer.job.objects.all.x.min", Type::Number),
+        ("printer.job.objects.all.y.center", Type::Number),
+        ("printer.job.objects.0.z.max", Type::Number),
         ("printer.motion.velocity", Type::Number),
         ("printer.motion.accel", Type::Number),
         ("printer.motion.square_corner_velocity", Type::Number),
@@ -237,6 +241,8 @@ fn state_names_are_the_object_models_and_old_ones_name_the_new() {
         "printer.config.extruder.rotation_distance",
         "printer.last_move",
         "printer.now.position.e",
+        "printer.job.objects",
+        "printer.job.objects.all.w.min",
     ]
     .iter()
     .enumerate()

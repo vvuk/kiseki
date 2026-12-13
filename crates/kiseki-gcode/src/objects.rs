@@ -299,6 +299,41 @@ pub struct ObjectInfo {
     pub polygon: Vec<[f64; 2]>,
 }
 
+/// The bounds of one labelled object, mm in the file's frame: from its
+/// centre and outline, and from the extruding moves inside its START/END
+/// markers (the Z bounds come from those moves; a label has no Z).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObjectBounds {
+    /// Name as the file gives it.
+    pub name: String,
+    /// Minimum per axis (x, y, z), `None`: no bound from the file.
+    pub lo: [Option<f64>; 3],
+    /// Maximum per axis (x, y, z).
+    pub hi: [Option<f64>; 3],
+}
+
+impl ObjectBounds {
+    /// An empty bound for `name`.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            lo: [None; 3],
+            hi: [None; 3],
+        }
+    }
+
+    /// Include a point; a non-finite axis is not a bound.
+    pub fn include(&mut self, p: [f64; 3]) {
+        for (i, v) in p.iter().enumerate() {
+            if !v.is_finite() {
+                continue;
+            }
+            self.lo[i] = Some(self.lo[i].map_or(*v, |x| x.min(*v)));
+            self.hi[i] = Some(self.hi[i].map_or(*v, |x| x.max(*v)));
+        }
+    }
+}
+
 /// One object as a client sees it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ObjectView {
