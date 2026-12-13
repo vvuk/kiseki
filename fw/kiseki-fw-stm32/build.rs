@@ -1071,7 +1071,7 @@ fn main() {
         )
     };
     // Bench images only: a steps-per-tick limit set by hand (1..=25) for
-    // any step output, to find the real limit on hardware (`bench stream
+    // any step output, to find the real limit on hardware (`tick-bench
     // --profile s`, hardware test #73; K-697: where the overrun guard
     // trips above the fitted limit, which stays in force). Never in a
     // normal image.

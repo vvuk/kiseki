@@ -286,7 +286,7 @@ unchanged: a one-shot is the daemon with no listener and a short life.
 | `gcode.batch` lookahead | in-process `LocalClient`: the batch's motion statistics equal today's `gcode` numbers on the same file (stops, junction speeds), virtual time |
 | new methods | in-process tests per method; `kiseki-api` round-trip; web fixture regenerated |
 | `ks console` | pty against a `--sim --socket` one-shot (real time, short) |
-| `ks-device` | the device tests move with the code (`--sim-bench`, `home-sim`) |
+| `ks-device` | the device tests move with the code (`--sim` (was `--sim-bench` for `bench`), `home-sim`) |
 
 Tests on the standalone path today, and where they go:
 
@@ -624,7 +624,7 @@ not run.
 `crates/kiseki-device`, binary `ks-device`: `bench.rs`, `devices_cmd.rs`,
 `can_open.rs` moved unchanged (with their tests); its `main.rs` is the
 device half of the old `kiseki-cli/src/main.rs` (every command, `--serial`,
-`--can`, `--id`, `--sim-bench`, `--schema-dir`, `--force-can-reset`,
+`--can`, `--id`, `--sim` (K-715; first `--sim-bench`), `--schema-dir`, `--force-can-reset`,
 `--can-fixed-ids`, `--bitrate`), with the `--daemon` and `--config` branches
 removed. Features: `socketcan` (host, link, machine), as the old crate (removed in the slice 6 fix round: SocketCAN is built on Linux always).
 Nothing is shared with the standalone path (`machine_cmd.rs` and
@@ -637,7 +637,7 @@ commands it prints a one-line error naming `ks-device` and exits 64
 a short usage and exits 64. Its dependencies on `kiseki-board`,
 `kiseki-sim` and `kiseki-proto` are gone.
 
-Differences from today: `bench stream --config FILE` used to be taken by the
+Differences from today: `tick-bench --config FILE` used to be taken by the
 old `--config` branch before reaching `bench` (the standalone `machine_cmd`
 parser), so it never ran; in `ks-device` it reaches `bench` as the
 usage text says. A plain `ks` now exits 64 where it used to run a

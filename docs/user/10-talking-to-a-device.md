@@ -9,15 +9,16 @@ You do not need this tool to run a printer. Use it when you bring up a new
 board or look into a problem.
 
 ```text
-ks-device [--serial PATH | --can IFNAME [--id ID] | --sim-bench] COMMAND
+ks-device [--serial PATH | --can IFNAME [--id ID] | --sim] COMMAND
 ```
 
 | option | talks to |
 |---|---|
-| none | a simulated device inside the tool, for this one command |
+| `--sim` | a simulated device inside the tool, in virtual time, for this one command (not with `--serial` or `--can`); for `tick-bench` it is a simulated bench device |
 | `--serial PATH` | a USB device, at `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00` (`-if01` for an image with a CAN bridge) |
 | `--can IFNAME [--id ID]` | a device on CAN (Linux SocketCAN) |
-| `--sim-bench` | a simulated bench device, for `bench stream` only |
+
+One of the three is required; without any, `ks-device` refuses and names them.
 
 A board that another Kiseki program owns, such as a running
 `ks-printer`, is refused before anything is sent. Use `ks`
@@ -41,7 +42,7 @@ instead, or stop that program.
 | `bootloader` | Reboot into Katapult (STM32) or the ROM bootloader (RP2040); see [Flashing](05-flashing.md). |
 | `call PATH [JSON]` | Call a protocol endpoint by name, for example `call kiseki/motion/pos '{"motor":0}'`. |
 | `board check FILE` | Load a board file and print a summary and its hashes. |
-| `bench stream ...` | Measure the motion tick on a bench image; see [below](#measuring-the-motion-tick). |
+| `tick-bench ...` | Measure the motion tick on a bench image; see [below](#measuring-the-motion-tick). |
 
 There are also commands for testing triggered stops and clock
 synchronisation across two devices (`home`, `home-sim`, `sync-toggle`).
@@ -118,7 +119,7 @@ position the host computed.
 
 ## A simulated device that keeps its state
 
-Without options, `ks-device` creates a fresh simulated device for each
+With `--sim`, `ks-device` creates a fresh simulated device for each
 command. For a simulated device that lasts across commands, run
 `ks-sim` on a pty:
 
@@ -130,14 +131,22 @@ ks-device --serial /dev/pts/17 identify
 
 ## Measuring the motion tick
 
-`bench stream` measures how long the motion tick takes while motors
+`tick-bench` measures how long the motion tick takes while motors
 stream. It needs a bench image (`cargo build-fw ... --features
 bench-stream`), which keeps the drivers disabled so that nothing moves.
 
 ```sh
-ks-device --serial $DEV bench stream --profile a --seconds 30
-ks-device --sim-bench bench stream --profile a --seconds 2
+ks-device --serial $DEV tick-bench --profile a --seconds 30
+ks-device --sim tick-bench --profile a --seconds 2
+ks-device --sim tick-bench --profile b --seconds 2 \
+    --config configs/printers/ender3-skr-mini-test-fixture.kdl \
+    --gcode configs/printers/test-print.gcode
 ```
+
+`--config` and `--gcode` have no defaults: they are required for the
+recorded profiles `b` and `d` (so for `all`), and `tick-bench` refuses to
+start without them, before it opens a device or sends anything. Profiles `a`,
+`c` and `s` need neither.
 
 | profile | streams |
 |---|---|

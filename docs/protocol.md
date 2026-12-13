@@ -1512,7 +1512,7 @@ also runs (one implementation). **Not run on hardware**
 
 ## Transmit queue and reply matching (ksk-t9n3, 2026-11-29)
 
-Found on hardware: profile b of `bench stream` (four motors, SKR over
+Found on hardware: profile b of `tick-bench` (four motors, SKR over
 USB) failed within seconds with motor 0 `SequenceGap` 77/78. The device's
 transmit channel holds 8 datagrams (`TX_SLOTS`) and USB drains it far
 slower than the receive loop handles requests, so most replies of the
@@ -1559,7 +1559,7 @@ Guarantees now:
   every older one as lost. Used by the print-time queue (a lost reply
   ends the run with `device ... dropped N stream request replies
   (firmware bug ...)`, kiseki-machine test `tx_backpressure`) and
-  `bench stream` (which reports lost replies).
+  `tick-bench` (which reports lost replies).
 - **The wait for room ends with the session** (review round 4,
   `kiseki_fw_support::tx_room`). The wait is woken by the transmit task
   (no polling timer) and races the host session's end: on USB a DTR edge

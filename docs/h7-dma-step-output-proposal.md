@@ -371,7 +371,7 @@ DTCM costs about 45 (hardware test 380).
 **Bench limit override** (K-697): `--set steps-per-tick-limit=N` (1..=25,
 bench-stream images only; the former `burst-limit`, renamed because it now
 applies to every step output) is advertised as the image's limit,
-so `bench stream --profile s/c` sweeps above the fitted `h7_dma` limit to find
+so `tick-bench --profile s/c` sweeps above the fitted `h7_dma` limit to find
 where `TickOverrun` (the motion tick's cost guard) trips; the guard is unchanged, normal images and
 their build hash are unaffected (`full/zero-main-precise-dma-limit.kdl`).
 
@@ -1040,7 +1040,7 @@ cycles). Results:
 * Not measured: a normal (non-bench) image at 21 driving real motion
   (hardware test 387: the Zero's machine limits reach only about 7 steps
   per tick, so it is a smoke test; the limit itself is covered by the
-  bench stream), and any board but the Zero's H750 (the Octopus's H723
+  tick-bench), and any board but the Zero's H750 (the Octopus's H723
   has never run).
 
 ## The reversal rule (K-702)

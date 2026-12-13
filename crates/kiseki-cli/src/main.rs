@@ -39,7 +39,6 @@ const MOVED: &[&str] = &[
     "identify",
     "bootloader",
     "clock",
-    "stream",
     "move",
     "motor",
     "host-timeout",
@@ -48,7 +47,7 @@ const MOVED: &[&str] = &[
     "led",
     "fan",
     "clear-fault",
-    "bench",
+    "tick-bench",
     "call",
     "board",
     "devices",
@@ -56,7 +55,6 @@ const MOVED: &[&str] = &[
     "sync-toggle",
     "--serial",
     "--can",
-    "--sim-bench",
     "--schema-dir",
 ];
 

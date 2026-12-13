@@ -1315,7 +1315,7 @@ ks-device --serial /dev/ttyACM0 led ff0000 00ff00 0000ff        # raw bytes in w
 ks-device --serial /dev/ttyACM0 led 00ff00 --repeat 50 --every 5
 # motion tick with continuous frames (bench image, hardware test #183)
 CARGO_TARGET_DIR=target-bench cargo build-fw btt-skr-mini-e3-v3.0 --board --set test-neopixel=PB9:TIM17_CH1 --features bench-stream
-ks-device --serial /dev/ttyACM0 bench stream --profile all --leds 5
+ks-device --serial /dev/ttyACM0 tick-bench --profile all --config configs/printers/ender3-skr-mini-test-fixture.kdl --gcode configs/printers/test-print.gcode --leds 5
 ```
 
 ### Boot-stage marker (`boot-marker`)
@@ -1350,7 +1350,7 @@ CARGO_TARGET_DIR=target-bench-ebb36 cargo build-fw btt-ebb36-v1.2 --board --conf
 ELFs: `target-bench/thumbv6m-none-eabi/release/kiseki-fw-stm32`,
 `target-bench-s/thumbv6m-none-eabi/release/kiseki-fw-stm32`,
 `target-bench-ebb36/thumbv6m-none-eabi/release-small/kiseki-fw-stm32`.
-Run with `ks-device --serial DEV bench stream` (`crates/kiseki-device/src/bench.rs`,
+Run with `ks-device --serial DEV tick-bench` (`crates/kiseki-device/src/bench.rs`,
 hardware test 163).
 
 What the image guarantees (every difference from the normal image is a
@@ -1367,7 +1367,7 @@ literal-pool addresses):
 | fw-core `link.rs` (feature `bench`, `Config::bench`) | `kiseki/heater/cfg` and `kiseki/pwm/cfg` refused (`ThermalError::Bench`): no heater is ever armed, no fan link set; `kiseki/heater/set` and `kiseki/pwm/set` dropped |
 | `hal.rs` `Clock::timing`, fw-core `kiseki/system/timing` | answered (normal images: `UnknownKey`); statistics windows for it and the 10 s log (`hal::Window`, `status.rs` `log_stats`) exist only here |
 | `hal.rs` `DeviceIdentity::firmware_version` | `0.1.0-bench` (shown by `ks-device identify`) |
-| `main.rs` `CoreConfig::bench` | `true`: `kiseki/system/info` reports `bench: true` (the host's `bench stream` refuses any other device); boot log `BENCH IMAGE (bench-stream): ...` (warn) |
+| `main.rs` `CoreConfig::bench` | `true`: `kiseki/system/info` reports `bench: true` (the host's `tick-bench` refuses any other device); boot log `BENCH IMAGE (bench-stream): ...` (warn) |
 | `status.rs` `pattern` | host connected: one 300 ms flash, one 100 ms flash, then 1 s dark (instead of the slow blink) |
 
 Everything else is the normal image: fw-core's evaluator, queues,
@@ -1817,7 +1817,7 @@ What changes in a timed image:
   (`docs/decisions.md`); priorities by the existing IPR/SHPR stores.
 
 **Bench statistics** (bench-stream images, `kiseki/system/timing` pages 3
-and 4, printed by `ks-device bench stream` as `timed steps:`, `event
+and 4, printed by `ks-device tick-bench` as `timed steps:`, `event
 interrupt cost:`, `event entry lateness`, `queues:` and `fill` lines):
 handler entries, STEP writes, steps, busy time and the mean per entry,
 per write and per step (one consistent snapshot: the mean per entry can
@@ -1913,7 +1913,7 @@ instead of the build's own (25 on the G0), with a build
 warning; refused without `--features bench-stream`. The image's build hash includes N
 (`kiseki_board::build_options::steps_per_tick_limit_hash`), so a printer config's bring-up refuses it
 (board hash mismatch) and never plans to the hand-set limit. With N = 25,
-`ks-device bench stream --profile s` sweeps steady stepping on 1, 2, 3 and
+`ks-device tick-bench --profile s` sweeps steady stepping on 1, 2, 3 and
 4 motors and then profile c, each from 1 step per tick upward, and prints a
 table for the refit of the (unvalidated) cost model (hardware test #73).
 On precise-dma and precise-interrupt (K-697) the option replaces the

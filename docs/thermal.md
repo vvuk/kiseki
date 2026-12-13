@@ -957,7 +957,7 @@ code), `crates/kiseki-host/tests/led.rs`, `crates/kiseki-config/tests/config.rs`
 (`neopixel_*`), `crates/kiseki-gcode/tests/integration/neopixel.rs` (end to end
 through the simulated chain, which decodes the encoder's waveform
 against both datasheets), and the CLI `led` and
-`bench stream --leds` against a simulated device with a chain).
+`tick-bench --leds` against a simulated device with a chain).
 The simulated chain checks the encoder's compare words against the
 datasheet windows; it does not model the timer's preload by one period,
 the final 0 word, the DMA request pending while the channel is disabled

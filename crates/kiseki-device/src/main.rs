@@ -5,7 +5,8 @@
 //! `ks-device` — talk to one Kiseki device (the device-level debug tool).
 //!
 //! ```text
-//! ks-device [--serial PATH | --can IFNAME] [--schema-dir DIR] <command>
+//! ks-device [--serial PATH | --can IFNAME | --sim] [--schema-dir DIR] <command>
+//!   (one transport is required; --sim is a simulated device in-process)
 //!   identify                 identify + schema check, bootloader kind, reset
 //!                            cause and watchdog state (kiseki/system/info)
 //!   bootloader               reboot the device into its bootloader (Katapult,
@@ -15,8 +16,6 @@
 //!                            motor moves or for bootloaders without software
 //!                            entry (SD card)
 //!   clock                    estimate clock offset/rate
-//!   stream                   stream a demo move on motor 0 and verify position
-//!                            (enables motor 0 first)
 //!   move <motor> <usteps> <s> [--poll-driver M]  enable the motor, wait the
 //!                            settle time, move <usteps> microsteps in <s>
 //!                            seconds (trapezoid); with --poll-driver, read
@@ -57,12 +56,12 @@
 //!                            seconds (default 0) before exiting. Touches no
 //!                            heater and no motor
 //!   clear-fault              clear the latched fault and re-arm the device
-//!   bench stream [--profile a|b|c|d|all] [--seconds N] [--config FILE]
-//!         [--gcode FILE] [--motor M]
+//!   tick-bench [--profile a|b|c|d|s|all] [--seconds N] [--motor M]
+//!         [--config FILE --gcode FILE]   (both required for b, d, all)
 //!                            measure the motion tick with motors streaming
 //!                            (`bench.rs`); refused unless the device is a
 //!                            bench image (firmware feature `bench-stream`).
-//!                            `--sim-bench` instead of `--serial`/`--can`: a
+//!                            `--sim` instead of `--serial`/`--can`: a
 //!                            simulated bench device in virtual time
 //!   call <path> <json>       call an endpoint by name using the schema file
 //!   board check <file>       load a board definition file and print a summary
@@ -253,34 +252,6 @@ where
                 u.as_secs_f64() * 1e6
             );
         }
-        Some("stream") => {
-            let mut m = ClockModel::new(caps.tick_rate_hz, &c.clock().clone());
-            for _ in 0..20 {
-                let t0 = c.clock().now();
-                let s = c.request::<GetClock>(&())?;
-                m.add(t0, s.tick, c.clock().now());
-            }
-            let mut segs: Vec<WireSegment> = (0..200)
-                .map(|i| segment_from_poly(0.25 * f64::from(i % 4), 0.0, 0.0, 50))
-                .collect();
-            segs.push(WireSegment {
-                duration: 10,
-                d1: 0,
-                d2: 0,
-                d3: 0,
-            });
-            enable_and_settle(c, 0)?;
-            let pos = c
-                .request::<Position>(&GetPosition { motor: 0 })?
-                .map_err(|e| format!("{e:?}"))?
-                .position;
-            let mut st = Streamer::new(0, &caps, &m, 0, pos, m.tick_in(Duration::from_millis(30)));
-            let r = st.run(c, &segs, 25)?;
-            println!(
-                "streamed {} segments, {} checks, final position {} (bit-exact)",
-                r.sent, r.checks, r.final_report.position
-            );
-        }
         Some("move") => {
             let motor: u8 = arg(cmd, 1, "move <motor> <usteps> <seconds>")?;
             let usteps: f64 = arg(cmd, 2, "move <motor> <usteps> <seconds>")?;
@@ -338,7 +309,7 @@ where
             }
         }
         Some("driver") => driver_cmd(c, cmd)?,
-        Some("bench") => {
+        Some("tick-bench") => {
             let o = bench::Opts::parse(&cmd[1..])?;
             bench::main(c, &caps, &o)?;
         }
@@ -1331,7 +1302,8 @@ ks-device: talk to one Kiseki device (the device-level debug tool)
 USAGE:
   ks-device [OPTIONS] [COMMAND]
 
-With no --serial or --can, a simulated device is started in-process.
+One of --serial, --can or --sim is required (except for the
+commands that need no device: devices, board, home, home-sim, sync-toggle).
 
 OPTIONS:
   --serial PATH        USB CDC-ACM device (e.g. /dev/ttyACM0) or a ks-sim pty
@@ -1341,14 +1313,14 @@ OPTIONS:
   --can-fixed-ids      debug, simulator only: fixed node-0 pair 0x100/0x101
   --bitrate N          CAN bit rate
   --schema-dir DIR     schema files for `call` (default schema-out)
-  --sim-bench          simulated bench device in virtual time (for `bench`)
+  --sim                simulated device in-process, in virtual time (a bench
+                       device for `tick-bench`); not with --serial or --can
   -h, --help           print this help
 
 COMMANDS (default: identify):
   identify                    identity, schema check, bootloader kind, reset cause
   bootloader                  reboot into the bootloader and print the flash command
   clock                       estimate clock offset and rate
-  stream                      stream a demo move on motor 0 and verify position
   move <motor> <usteps> <s> [--poll-driver M]
                               enable the motor and move <usteps> microsteps in <s> seconds
   motor enable|disable <motor>
@@ -1365,8 +1337,8 @@ COMMANDS (default: identify):
   clear-fault                 clear the latched fault and re-arm the device
   led info | led <hex> [--repeat N] [--every MS]
   pwm <index> <duty: 0..1 | N% | A/B> [--hold SECS]
-  bench stream [--profile a|b|c|d|all] [--seconds N] [--config FILE]
-            [--gcode FILE] [--motor M]
+  tick-bench [--profile a|b|c|d|s|all] [--seconds N] [--motor M]
+            [--config FILE --gcode FILE]   (both required for profiles b, d, all)
   call <path> <json>          call an endpoint by name using the schema file
 
 COMMANDS THAT TAKE THEIR OWN OPTIONS (no --serial/--can):
@@ -1419,7 +1391,8 @@ fn real_main() -> Res {
     #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     let can_flags = can_open::CanFlags::from_args(&args);
     let mut serial = None;
-    let mut sim_bench = false;
+    let mut sim = false;
+    let mut can_only: Option<String> = None;
     let mut schema_dir = "schema-out".to_string();
     let mut cmd = Vec::new();
     let mut it = args.into_iter();
@@ -1427,12 +1400,18 @@ fn real_main() -> Res {
         match a.as_str() {
             "--can" => can = it.next(),
             "--id" => can_id = Some(it.next().ok_or("--id DEVICE-ID")?),
-            "--force-can-reset" | "--can-fixed-ids" => {}
+            "--force-can-reset" | "--can-fixed-ids" => can_only = Some(a),
             "--bitrate" => {
                 it.next().ok_or("--bitrate N")?;
+                can_only = Some(a);
+            }
+            "--sim-bench" => {
+                return Err("--sim-bench was removed: use --sim (the bench device for \
+                            `tick-bench`)"
+                    .into());
             }
             "--serial" => serial = Some(it.next().ok_or("--serial PATH")?),
-            "--sim-bench" => sim_bench = true,
+            "--sim" => sim = true,
             "--schema-dir" => schema_dir = it.next().ok_or("--schema-dir DIR")?,
             _ => cmd.push(a),
         }
@@ -1440,24 +1419,65 @@ fn real_main() -> Res {
     if can_id.is_some() && can.is_none() {
         return Err("--id needs --can IFNAME".into());
     }
-    if sim_bench {
-        // A simulated bench image (four motors) in virtual time.
+    if sim && (serial.is_some() || can.is_some()) {
+        return Err(
+            "--sim starts a simulated device in-process: not with --serial or --can".into(),
+        );
+    }
+    if sim && (can_only.is_some() || can_id.is_some()) {
+        return Err(format!(
+            "{} is a CAN option: not with --sim",
+            can_only.as_deref().unwrap_or("--id")
+        )
+        .into());
+    }
+    if let Some(w) = cmd.first().map(String::as_str)
+        && matches!(w, "devices" | "board" | "home" | "home-sim" | "sync-toggle")
+    {
+        return Err(format!(
+            "`{w}` takes its own options and no transport: give it first, \
+             as `ks-device {w} ...` (see `ks-device --help`)"
+        )
+        .into());
+    }
+    if !sim && serial.is_none() && can.is_none() {
+        return Err(
+            "no device given: use --serial PATH, --can IFNAME or --sim (a simulated \
+                    device in-process; see `ks-device --help`)"
+                .into(),
+        );
+    }
+    // Refused here, before any transport is opened or anything is sent.
+    if cmd.first().map(String::as_str) == Some("tick-bench") {
+        bench::Opts::parse(&cmd[1..])?;
+    }
+    if sim {
+        // One simulated device in virtual time. `tick-bench` gets the bench
+        // image (four UART motors); every other command the normal one.
         use kiseki_link::canlink::CanLink;
+        let bench = cmd.first().map(String::as_str) == Some("tick-bench");
         let clock = kiseki_time::World::new(1);
         let (h, d) = kiseki_link::vlink::can_pair(&clock, 5);
-        let sim = kiseki_sim::spawn_virtual(
-            CanLink::with_clock(d, 0x101, 0x100, clock.clone()),
+        let config = if bench {
             kiseki_sim::SimConfig {
                 bench: true,
-                // A chain, so `led` and `bench stream --leds` can be tried.
+                // A chain, so `led` and `tick-bench --leds` can be tried.
                 neopixel: true,
                 resources: kiseki_sim::SimResources {
                     motors: kiseki_sim::SimResources::uart_motors(4),
                     ..kiseki_sim::SimResources::default()
                 },
                 ..kiseki_sim::SimConfig::default()
-            },
-        );
+            }
+        } else {
+            kiseki_sim::SimConfig {
+                // A chain, so `led` can be tried.
+                neopixel: true,
+                ..kiseki_sim::SimConfig::default()
+            }
+        };
+        let sim =
+            kiseki_sim::spawn_virtual(CanLink::with_clock(d, 0x101, 0x100, clock.clone()), config);
         let mut c = Client::new(CanLink::with_clock(h, 0x100, 0x101, clock));
         let r = run(&mut c, &cmd, &schema_dir);
         drop(c);
@@ -1470,22 +1490,8 @@ fn real_main() -> Res {
         return run(&mut Client::new(link), &cmd, &schema_dir);
     }
     match can {
-        None => {
-            let (h, d) = kiseki_link::mem::can_pair();
-            let sim = kiseki_sim::spawn(
-                kiseki_link::canlink::CanLink::new(d, 0x101, 0x100),
-                kiseki_sim::SimConfig {
-                    // A chain, so `led` can be tried.
-                    neopixel: true,
-                    ..kiseki_sim::SimConfig::default()
-                },
-            );
-            let mut c = Client::new(kiseki_link::canlink::CanLink::new(h, 0x100, 0x101));
-            let r = run(&mut c, &cmd, &schema_dir);
-            let s = sim.stop();
-            r?;
-            Ok(s?)
-        }
+        // A transport is named (the checks above) and it is not serial or sim.
+        None => Err("no device given".into()),
         #[cfg(target_os = "linux")]
         Some(ifname) => {
             // Bring the bus up and talk to the device with this id (or the

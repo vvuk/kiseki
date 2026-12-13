@@ -100,7 +100,7 @@ in [`docs/hardware-test-queue.md`](../hardware-test-queue.md).
 | `heater calibrate`, `probe-at`, device ownership locks | Simulator only. |
 | macros, excluding an object | Simulator only. |
 | `ks-device`: identify, clock, driver, motor, move, bench, bootloader | Run on the SKR. |
-| `ks-device`: `stream`, `home`, `sync-toggle`, CAN | **Never run.** |
+| `ks-device`: `home`, `sync-toggle`, CAN | **Never run.** |
 
 The developer guide's
 [Where things stand](../dev/12-status.md) has the full account, with the

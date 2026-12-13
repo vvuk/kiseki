@@ -212,9 +212,9 @@ bus traffic, and heater and PWM output pins are never written. Everything
 else is the normal image: the evaluator, queues, credit, real STEP and DIR
 writes, the thermal chore and the overrun guard.
 
-`ks-device bench stream` drives the image with several load profiles
+`ks-device tick-bench` drives the image with several load profiles
 and reads the device's own tick statistics. The same command runs against
-a simulated bench device with `--sim-bench`. That checks the tool but
+a simulated bench device with `--sim`. That checks the tool but
 measures nothing.
 
 Two further features exist: `bench-lean` compiles out most of the per-tick

@@ -2,16 +2,16 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `ks-device bench stream`: measure the device's motion tick with motors
+//! `ks-device tick-bench`: measure the device's motion tick with motors
 //! streaming, on a bench image (firmware feature `bench-stream`: driver
 //! enables held inactive, no driver bus, no heaters or PWM outputs), over the
 //! real link.
 //!
 //! ```text
-//! ks-device --serial PATH bench stream [--profile a|b|c|d|s|all] [--seconds N]
+//! ks-device --serial PATH tick-bench [--profile a|b|c|d|s|all] [--seconds N]
 //!     [--config FILE] [--gcode FILE] [--motor M] [--steps N] [--from N]
 //!     [--series NAME]... [--repeat K]
-//! ks-device --sim-bench bench stream ...     (simulated bench device, virtual time)
+//! ks-device --sim tick-bench ...          (simulated bench device, virtual time)
 //! ```
 //!
 //! Profiles (each streams for `--seconds`, default 20):
@@ -19,9 +19,9 @@
 //! * `a`: one motor (`--motor`, default 0) at a slow constant 1000
 //!   steps/s;
 //! * `b`: every motor the config drives on device 0, replaying the
-//!   segments the print-time queue sends for `--gcode` (default
-//!   `configs/printers/test-print.gcode`) with `--config` (default
-//!   `configs/printers/ender3-skr-mini-test-fixture.kdl`), recorded on a simulated printer in
+//!   segments the print-time queue sends for `--gcode` with `--config`
+//!   (both required, no default; so are they for `d` and `all`; `a`, `c`
+//!   and `s` need neither), recorded on a simulated printer in
 //!   virtual time with this device's step limit and motion tick rate (so
 //!   the replay is the recorded motion in steps per second on any tick
 //!   rate);
@@ -101,16 +101,17 @@ type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
 /// One position unit per microstep in the evaluator's fixed point.
 const ONE: f64 = (1u64 << 55) as f64;
 
-/// Options of `bench stream`.
+/// Options of `tick-bench`.
 #[derive(Debug, Clone)]
 pub struct Opts {
     /// Profiles to run, in order.
     pub profiles: Vec<char>,
     /// Streaming time per profile.
     pub seconds: f64,
-    /// Printer config for the recorded profiles.
+    /// Printer config for the recorded profiles (`--config`; empty when
+    /// not given, which [`Opts::parse`] refuses if a recorded profile runs).
     pub config: String,
-    /// G-code for the recorded profiles.
+    /// G-code for the recorded profiles (`--gcode`; empty as `config`).
     pub gcode: String,
     /// `--board-dir` directories for the config.
     pub board_dirs: Vec<std::path::PathBuf>,
@@ -135,17 +136,14 @@ pub struct Opts {
 }
 
 impl Opts {
-    /// Parse `bench stream ...` (`args[0]` is `stream`).
+    /// Parse the options of `tick-bench` (`args` are the words after it).
     pub fn parse(args: &[String]) -> Result<Self, String> {
-        let usage = "usage: bench stream [--profile a|b|c|d|s|all] [--seconds N] [--config FILE] [--gcode FILE] [--board-dir DIR]... [--include-dir DIR]... [--motor M] [--leds MS] [--steps N] [--from N] [--series steady1|steady2|steady3|steady4|rev4]... [--repeat K]";
-        if args.first().map(String::as_str) != Some("stream") {
-            return Err(usage.into());
-        }
+        let usage = "usage: tick-bench [--profile a|b|c|d|s|all] [--seconds N] [--config FILE] [--gcode FILE] [--board-dir DIR]... [--include-dir DIR]... [--motor M] [--leds MS] [--steps N] [--from N] [--series steady1|steady2|steady3|steady4|rev4]... [--repeat K]";
         let mut o = Opts {
             profiles: vec!['a', 'b', 'c', 'd'],
             seconds: 20.0,
-            config: "configs/printers/ender3-skr-mini-test-fixture.kdl".into(),
-            gcode: "configs/printers/test-print.gcode".into(),
+            config: String::new(),
+            gcode: String::new(),
             board_dirs: Vec::new(),
             include_dirs: Vec::new(),
             motor: None,
@@ -155,7 +153,7 @@ impl Opts {
             series: Vec::new(),
             repeat: 1,
         };
-        let mut it = args.iter().skip(1);
+        let mut it = args.iter();
         while let Some(a) = it.next() {
             let mut val = || {
                 it.next()
@@ -233,6 +231,21 @@ impl Opts {
                     ));
                 }
                 _ => return Err(format!("unknown option `{a}` ({usage})")),
+            }
+        }
+        // The recorded profiles (b, d, so also `all`) replay a print: no
+        // default file; refused before anything is sent to the device.
+        if o.profiles.iter().any(|p| matches!(p, 'b' | 'd')) {
+            let missing: Vec<&str> = [("--config", &o.config), ("--gcode", &o.gcode)]
+                .into_iter()
+                .filter(|(_, v)| v.is_empty())
+                .map(|(n, _)| n)
+                .collect();
+            if !missing.is_empty() {
+                return Err(format!(
+                    "the recorded profiles (b, d, all) need {} (profiles a, c and s need neither)",
+                    missing.join(" and ")
+                ));
             }
         }
         Ok(o)
@@ -597,7 +610,7 @@ where
         Some(_) => {
             let i = c.led_info()?;
             if i.chains == 0 {
-                return Err("bench stream --leds: the device drives no LED chain".into());
+                return Err("tick-bench --leds: the device drives no LED chain".into());
             }
             usize::from(i.max_bytes)
         }
@@ -710,7 +723,7 @@ where
             led_last = clk.now();
         }
         if stop() {
-            return Err("bench stream: interrupted".into());
+            return Err("tick-bench: interrupted".into());
         }
         c.pump(Duration::from_micros(500))?;
         let now = clk.now();
@@ -804,7 +817,7 @@ where
                 moving |= p.moving;
             }
             if moving || runs.iter().any(|r| r.next < r.segs.len()) {
-                return Err("bench stream: the device did not finish in time".into());
+                return Err("tick-bench: the device did not finish in time".into());
             }
             break;
         }
@@ -877,7 +890,7 @@ where
             .map_err(|e| format!("refused: motor {m}: position: {e:?}"))?;
         if p.enabled || p.moving {
             return Err(format!(
-                "refused: motor {m} is {} before the bench stream",
+                "refused: motor {m} is {} before the tick-bench",
                 if p.moving { "moving" } else { "enabled" }
             )
             .into());
@@ -1212,7 +1225,7 @@ where
     }
 }
 
-/// `bench stream`: every chosen profile, a table each. Returns the
+/// `tick-bench`: every chosen profile, a table each. Returns the
 /// reports (also printed).
 pub fn main<L: BlockingLink>(c: &mut Client<L>, caps: &Capabilities, o: &Opts) -> Res<Vec<String>>
 where
@@ -1484,7 +1497,7 @@ pub fn select_series(all: &[Series], names: &[String]) -> Result<Vec<Series>, St
 /// `--config`, `--board-dir` and `--include-dir` are not used by `--profile s`).
 pub fn resume_command(o: &Opts, rest: &[Series]) -> String {
     let mut cmd = format!(
-        "ks-device --serial <PATH> bench stream --profile s --seconds {}",
+        "ks-device --serial <PATH> tick-bench --profile s --seconds {}",
         o.seconds
     );
     if o.from != 1 {
@@ -1895,17 +1908,39 @@ mod tests {
 
     fn opts(p: &str) -> Opts {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-        let mut o = Opts::parse(&[
-            "stream".into(),
+        Opts::parse(&[
             "--profile".into(),
             p.into(),
             "--seconds".into(),
             "0.5".into(),
+            "--config".into(),
+            format!("{root}/configs/printers/ender3-skr-mini-test-fixture.kdl"),
+            "--gcode".into(),
+            format!("{root}/configs/printers/test-print.gcode"),
         ])
-        .unwrap();
-        o.config = format!("{root}/configs/printers/ender3-skr-mini-test-fixture.kdl");
-        o.gcode = format!("{root}/configs/printers/test-print.gcode");
-        o
+        .unwrap()
+    }
+
+    #[test]
+    fn recorded_profiles_need_config_and_gcode() {
+        let p = |a: &[&str]| Opts::parse(&a.iter().map(|s| (*s).into()).collect::<Vec<String>>());
+        for prof in [
+            &["--profile", "b"][..],
+            &["--profile", "d"],
+            &["--profile", "all"],
+            &[],
+        ] {
+            let e = p(prof).unwrap_err();
+            assert!(e.contains("--config and --gcode"), "{prof:?}: {e}");
+        }
+        let e = p(&["--profile", "b", "--config", "x.kdl"]).unwrap_err();
+        assert!(e.contains("--gcode") && !e.contains("--config"), "{e}");
+        let e = p(&["--profile", "b", "--gcode", "x.gcode"]).unwrap_err();
+        assert!(e.contains("--config") && !e.contains("--gcode"), "{e}");
+        for prof in ["a", "c", "s", "a,c"] {
+            assert!(p(&["--profile", prof]).is_ok(), "{prof}");
+        }
+        assert!(p(&["--profile", "b", "--config", "x", "--gcode", "y"]).is_ok());
     }
 
     #[test]
@@ -2328,9 +2363,11 @@ mod tests {
             r2.iter()
                 .all(|r| r.contains("fault: none; final positions bit-exact"))
         );
-        let mut args: Vec<String> = ["stream", "--repeat", "3"].map(String::from).to_vec();
+        let mut args: Vec<String> = ["--profile", "a", "--repeat", "3"]
+            .map(String::from)
+            .to_vec();
         assert_eq!(Opts::parse(&args).unwrap().repeat, 3);
-        args[2] = "0".into();
+        args[3] = "0".into();
         assert!(Opts::parse(&args).is_err());
         let lim = caps.max_steps_per_tick;
         o.steps = Some(lim + 1);
@@ -2383,7 +2420,6 @@ mod tests {
     #[test]
     fn sweep_series_selector() {
         let o = Opts::parse(&[
-            "stream".into(),
             "--profile".into(),
             "s".into(),
             "--series".into(),
@@ -2395,7 +2431,13 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(o.series, ["rev4", "steady2"]);
-        let e = Opts::parse(&["stream".into(), "--series".into(), "steady9".into()]).unwrap_err();
+        let e = Opts::parse(&[
+            "--profile".into(),
+            "s".into(),
+            "--series".into(),
+            "steady9".into(),
+        ])
+        .unwrap_err();
         assert!(e.contains("unknown series `steady9`"), "{e}");
         let names = |v: Vec<Series>| v.iter().map(Series::name).collect::<Vec<_>>();
         // In the sweep's order, whatever the order given.
@@ -2423,7 +2465,7 @@ mod tests {
         let rest: Vec<Series> = series(4).into_iter().skip(3).collect();
         assert_eq!(
             resume_command(&o, &rest),
-            "ks-device --serial <PATH> bench stream --profile s --seconds 10 --from 3 --leds 50 --series steady4 --series rev4"
+            "ks-device --serial <PATH> tick-bench --profile s --seconds 10 --from 3 --leds 50 --series steady4 --series rev4"
         );
     }
 
@@ -2459,7 +2501,7 @@ mod tests {
             "{r:?}"
         );
         let want = format!(
-            "then continue with: ks-device --serial <PATH> bench stream --profile s --seconds 0.2 --from {} --series steady3 --series rev4",
+            "then continue with: ks-device --serial <PATH> tick-bench --profile s --seconds 0.2 --from {} --series steady3 --series rev4",
             caps.max_steps_per_tick
         );
         assert!(r.iter().any(|l| l.ends_with(&want)), "{want}: {r:?}");
@@ -2526,7 +2568,7 @@ mod tests {
             "{r:?}"
         );
         let want = format!(
-            "then continue with: ks-device --serial <PATH> bench stream --profile s --seconds 0.2 --from {max} --series steady3 --series rev4"
+            "then continue with: ks-device --serial <PATH> tick-bench --profile s --seconds 0.2 --from {max} --series steady3 --series rev4"
         );
         assert!(r.iter().any(|l| l.ends_with(&want)), "{want}: {r:?}");
         assert!(!r.iter().any(|l| l.starts_with("sweep steady 3")), "{r:?}");

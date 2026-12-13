@@ -48,13 +48,13 @@ Tests that need a virtual CAN interface skip themselves if `vcan0` is absent.
 
 ## Try it
 
-The device tool starts a simulated device in-process when no CAN interface is given:
+The device tool starts a simulated device in-process with `--sim`:
 
 ```sh
-cargo run -p kiseki-device -- identify          # device info and schema check
-cargo run -p kiseki-device -- clock             # estimate the device clock
+cargo run -p kiseki-device -- --sim identify          # device info and schema check
+cargo run -p kiseki-device -- --sim clock           # estimate the device clock
 cargo run -p kiseki-proto --features std --bin ks-schema-dump   # writes schema-out/
-cargo run -p kiseki-device -- call kiseki/motion/pos '{"motor":0}'      # call by name via schema file
+cargo run -p kiseki-device -- --sim call kiseki/motion/pos '{"motor":0}'      # call by name via schema file
 cargo run -p kiseki-device -- board check configs/boards/btt-skr-mini-e3-v3.0.board.kdl
 ```
 

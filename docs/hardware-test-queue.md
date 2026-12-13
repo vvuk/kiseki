@@ -103,6 +103,10 @@ them with this table; the deployed tree has only the new names:
 | `kiseki-sim` | `ks-sim` |
 | `kiseki-schema-dump` | `ks-schema-dump` |
 | `kiseki-printer.service` | `kiseki.service` |
+| `kiseki-device bench stream ...` (`ks-device bench stream`) | `ks-device tick-bench ...` (same options) |
+| `kiseki-device stream` | removed: use `ks-device move`, or `tick-bench` for load |
+| `kiseki-device bench stream` without `--config`/`--gcode` (used built-in defaults) | `ks-device tick-bench` needs both for profiles b, d, all |
+| `kiseki-device --sim-bench ...` | `ks-device --sim tick-bench ...` |
 
 **A test that runs `ks-printer --config configs/printers/<x>.kdl ...` (bring-up
 from a config) needs an image built for that config**: `cargo build-fw
@@ -197,7 +201,7 @@ $DEVICE --serial $DEV driver setup <motor> --current 0.6
 which needs the **12/24 V motor supply on** (the drivers' logic runs from
 it; no motor needs to be connected). On USB power alone `driver setup`
 fails with `NoReply` and enable/stream fail with "driver not configured"
-(test 28). So tests 13, 14, 22, 23-24 and every `stream`/`move` need VM.
+(test 28). So tests 13, 14, 22, 23-24 and every `move` needs VM.
 
 > **HAZARD: motors stay energised for 5 s after the host goes quiet.**
 > Since protocol 9 the device releases every driver once it has heard

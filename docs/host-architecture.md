@@ -594,7 +594,7 @@ Sources of traffic, and the gaps found and fixed:
   homing approach tripped a 1 s timeout on both devices in the machine
   test). Fixed: a fire-and-forget lifeline (`Client::send_alive`) to
   every device every `HOST_ALIVE_INTERVAL` (250 ms) during the wait.
-* Streaming (`motion::Streamer`, also the raw CLI `move`/`stream`):
+* Streaming (`motion::Streamer`, also the raw CLI `move`):
   **gap**, during a long segment nothing may be due for seconds. Fixed:
   the same 250 ms fire-and-forget lifeline (also from the raw CLI, which
   is otherwise not a session).
