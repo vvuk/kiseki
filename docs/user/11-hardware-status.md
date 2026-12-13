@@ -3,11 +3,15 @@
 Everything in this guide runs on the simulator. This chapter says what has
 also run on real hardware, and what has not.
 
-All hardware runs so far were on one machine: an Ender 3 with a BTT SKR
-Mini E3 V3.0 on USB and a BTT Eddy USB probe on the toolhead, using
-`configs/printers/ender3-skr-mini-eddy.kdl`. **Simple G-code files (a
-square, a cube) have printed on it without issues.** Nothing larger has
-been printed.
+Two machines have run Kiseki:
+
+* An Ender 3 with a BTT SKR Mini E3 V3.0 on USB and a BTT Eddy USB probe
+  on the toolhead (`configs/printers/ender3-skr-mini-eddy.kdl`). Simple
+  G-code files (a square, a cube) have printed on it without issues.
+* A Sovol Zero (`configs/printers/sovol-zero.kdl`): the main board on USB,
+  the toolhead on CAN through the main board's CAN bridge, Z homed on the
+  toolhead's eddy probe. **It works fully and has printed several
+  objects**, with both `burst` and `precise-dma` step output.
 
 Each hardware test is recorded with its setup and result. The procedure is
 in [`docs/hardware-test-queue.md`](../hardware-test-queue.md).
@@ -21,19 +25,20 @@ in [`docs/hardware-test-queue.md`](../hardware-test-queue.md).
 | EBB36 CAN V1.2 (STM32G0B1) | Builds. **Never run.** |
 | Octopus V1.1 H723 | Builds. **Never run.** |
 | Manta M8P V2.0 (H723) | Builds. **Never run.** Katapult is installed on the test printer's board. |
-| Sovol Zero main board (STM32H750) | Builds (USB link, optionally with the CAN bridge to the toolhead, hardware tests 347, 348 and 353). **Never run.** It cannot print with the Zero yet: `configs/printers/sovol-zero.kdl` brings the printer up and homes X and Y on the simulator, and homes Z on the toolhead's eddy probe (K-608; its reference clock and address are the probe software's defaults, unverified, and it has no calibration yet), and the extruder is configured (never run on hardware). Kiseki configures the X/Y TMC5160s over SPI and the Z TMC2209 on its own line, on the simulator only (hardware tests 339 to 341). |
-| Sovol Zero toolhead (STM32F103, CAN) | Builds with its CAN link, heater, fans, thermistor, X endstop and the extruder, its TMC2209 on its own line PA12 (one timer re-synchronised on the line, K-639); no status LED is known. With both sensors and logging on the image has no room for the extruder (leave it unused there: `firmware { unused-motors "E"; }`). The LIS2DW12 accelerometer on SPI2 and the LDC1612 eddy probe on I2C2 are built too (declare `spi-bus` and `accelerometer`, `i2c-bus`); with both, one sensor works at a time: a resonance measurement is refused while the eddy probe is in use and eddy homing or probing while the accelerometer measures. **Never run.** |
+| Sovol Zero main board (STM32H750) | Runs and prints: USB, the CAN bridge to the toolhead, the X/Y TMC5160s over SPI and the Z TMC2209 on its own line, motion with `burst` or `precise-dma` step output. |
+| Sovol Zero toolhead (STM32F103, CAN) | Runs and prints: CAN link, heater, fans, thermistor, X endstop, the extruder and its TMC2209 on line PA12, the LDC1612 eddy probe (Z homing). No status LED is known. With both sensors and logging on, the image has no room for the extruder (leave it unused there: `firmware { unused-motors "E"; }`); the LIS2DW12 accelerometer and the eddy probe work one at a time. |
 
 ## Firmware
 
 | area | status |
 |---|---|
-| boot, USB, identify, clock synchronisation | Run on the SKR and the Eddy USB. |
+| boot, USB, identify, clock synchronisation | Run on the SKR, the Eddy USB and the Sovol Zero. |
 | motion tick timing at 10 kHz | Measured on the SKR with a bench image, drivers off. The step limit of 12 per tick comes from these measurements. |
 | precise-interrupt step output (experimental) | Measured on the SKR with drivers off. It has never driven a motor. |
+| precise-dma step output (STM32H7) | Runs and prints on the Sovol Zero's main board (H750), which uses it by default; pulse widths, timing, exact counts, the dead-man gate and stops also measured on a bench (hardware tests 374 to 376, 380). The Octopus H723 image has never run. |
 | hardware watchdog | Armed and fed on the SKR during the heating runs. A hung SKR image has never been observed to reset; a hung RP2040 test image has. |
 | fault reactions: host loss, overrun guard, heater deadlines, panic handling | **Not observed on a board.** |
-| CAN | **Never run.** |
+| CAN | Runs on the Sovol Zero: the main board's CAN bridge and the toolhead. Never run on the EBB36 or with another CAN interface. |
 | addressable LEDs, socket drivers with their own UART line (H723) | **Never run.** |
 
 ## Flashing

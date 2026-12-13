@@ -27,6 +27,7 @@ to them.
 | 4 | [Motion](04-motion.md) | segments and the fixed-point evaluator, bit-exactness, the host planner, the device queue |
 | 5 | [Firmware architecture](05-firmware-architecture.md) | execution contexts, shared state, the motion tick, guards and lock-outs, boot, every `unsafe` |
 | 6 | [Step output and drivers](06-step-output-and-drivers.md) | step pulses, the step limit, enabling drivers, TMC2209 configuration |
+| 6a | [DMA step output on the STM32H7](06a-dma-step-output.md) | `precise-dma`: the rings of BSRR words, the TIM5 pacer and TIM8 dead-man gate, what the motion tick writes, stops and exact counts |
 | 7 | [Thermal](07-thermal.md) | sensors, controllers, device-side safety, fans, PWM outputs, LEDs |
 | 8 | [Triggered stops, homing and probing](08-triggered-stops.md) | stop groups, the host relay, homing, the eddy probe |
 | 9 | [Host](09-host.md) | the layers, the machine's states, the print-time queue, the clock model, print jobs, the daemon, virtual time |

@@ -292,17 +292,24 @@ run on hardware.
   advertised 25 steps per tick tripped the overrun guard (about 20 with
   three motors); K-660 reworked the fill (per step the four ring accesses and
   two reloads of stack arguments, no division in the fill path) and fitted the cost model to that
-  bench: three motors now advertise 16 (hardware test 380 re-measures the
-  reworked fill). The Zero's config uses `precise-dma` since then;
-  printing with it is hardware test 378. Every H7 image (H723, H750) links
+  bench. Hardware test 380 (K-671) measured the reworked fill on the Zero
+  (about 44 cycles per step per motor) and K-703 refitted `H7_DMA_COST`
+  to it; reversing streams above 21 steps per tick ran late, so the limit
+  is now the reversal rule's (K-702, user decision 2026-12-12): 21 on the
+  Zero (X has DIR and STEP on different ports), 24 on a board without
+  such a motor. The Zero's config uses `precise-dma`, and the owner has
+  printed with it (an early X/Y shift, K-673, was host-side queue
+  underruns, fixed by K-699); the formal comparison with burst is
+  hardware tests 377 and 378, the normal image at 21 hardware test 387,
+  eight motors on the Octopus H723 (never run) hardware test 388. How it
+  works: [chapter 6a](06a-dma-step-output.md). Every H7 image (H723, H750) links
   its stack and the motion tick's statics (`motion::MOTION`, `MOTION_CTX`,
   `SHARED`) in the single-cycle DTCM instead of the uncached AXI SRAM,
   with every DMA buffer, the task pool and the Katapult slot left in the
   AXI SRAM (K-665, `fw/README.md` "H7 memory"; `fw/check-h7-ram.sh`
   checks each image); built, not run on hardware: the tick cost before
   and after is hardware test 383 (Zero), boot and the DMA users on an H723
-  hardware test 384. The cost model and the advertised limits are
-  unchanged until then.
+  hardware test 384. Hardware test 380 already ran on the DTCM layout.
 
 ## Known open problems
 

@@ -92,11 +92,17 @@ reverse.
 | the trait | [`crates/kiseki-fw-core/src/lib.rs`](../../crates/kiseki-fw-core/src/lib.rs): `StepOutput` |
 | the call site | `crates/kiseki-fw-core/src/motion.rs`: `step_out`, `MotionCore::fast_path` |
 
-## In progress: precisely timed steps
+## Precisely timed steps
 
-Work is in progress to replace burst output with steps placed at their
-proper instants inside each motion tick. The design is
+Two build options place steps at their proper instants inside each motion
+tick instead of in a burst. The design is
 [`docs/step-timing-proposal.md`](../step-timing-proposal.md).
+
+On the STM32H7, `firmware { step-output "precise-dma" }` plays per-port
+rings of BSRR words through timer-paced DMA, one word per microsecond,
+behind a hardware dead-man gate. [Chapter 6a](06a-dma-step-output.md)
+explains how it works. The Sovol Zero's config uses it; it has run on the
+Zero's main board only.
 
 The G0 firmware has an experimental timed build
 (`firmware { step-output "precise-interrupt" }`). It plays per-motor step intervals

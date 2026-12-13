@@ -1942,12 +1942,16 @@ burst 103 712 (103 076), timed 106 884 (109 876): above 85 % (104 448 of
 logging; since ksk-npum, 2026-12-05, the EBB36 builds without logging by
 default and is back at 85 %: the timed image is 93 652 bytes).
 
-## Precise-dma step output (`step-output "precise-dma"`, STM32H7) -- not run on hardware
+## Precise-dma step output (`step-output "precise-dma"`, STM32H7) -- run on the Sovol Zero only
 
 Built for the H723 and the H750 (`src/precise_dma.rs`, K-650; design and
-decisions `docs/h7-dma-step-output-proposal.md`); the default stays
-`burst` until the bench and driven-motor hardware tests (374 to 379) have
-run (decision 8). `cargo build-fw` and `build.rs` refuse it on the G0
+decisions `docs/h7-dma-step-output-proposal.md`; how it works,
+`docs/dev/06a-dma-step-output.md`). Run on the Sovol Zero's H750 only:
+bench hardware tests 374 to 376 and 380, mostly with the drivers released;
+the Zero's config uses it (user, 2026-12-11), and the owner has printed
+with it. The H723 image has never run. Other boards' default stays
+`burst` until the driven-motor hardware tests (377 to 379) have run
+(decision 8). `cargo build-fw` and `build.rs` refuse it on the G0
 (its DMA cannot reach the GPIO ports; use `precise-interrupt`) and the
 F1, and `precise-interrupt` on the H7.
 

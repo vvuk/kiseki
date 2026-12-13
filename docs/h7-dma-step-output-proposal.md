@@ -4,7 +4,12 @@ Status: **ACCEPTED** by the user on 2026-12-11 with all eight
 recommendations of the "Decisions" list at the end (DECIDED there and at
 each place below). Slice 1 (the renderer and the simulator back end) and
 slice 2 (the H7 firmware) are built, see "As built: slice 1" and "As
-built: slice 2"; nothing has run on hardware. Other choices marked PROPOSED
+built: slice 2". On hardware, slice 3 ran in part on the Sovol Zero's
+H750 (bench tests 374 to 376, then 380: "On hardware" and the cost
+sections below; X across rings not measured), and the Zero's config uses
+it; slices 4 and 5 (driven-motor and print comparison, the Octopus H723)
+have not run. How it works, for readers of the code:
+`docs/dev/06a-dma-step-output.md`. Other choices marked PROPOSED
 are the designer's; OPEN points are listed where they arise. Lific: K-643 (this work), K-367
 (the earlier timed-output rounds, which link here).
 
