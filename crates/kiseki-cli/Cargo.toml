@@ -28,7 +28,7 @@ kiseki-proto.workspace = true
 kiseki-machine = { workspace = true, features = ["sim"] }
 
 [[bin]]
-name = "kiseki-cli"
+name = "ks"
 path = "src/main.rs"
 
 [lints]

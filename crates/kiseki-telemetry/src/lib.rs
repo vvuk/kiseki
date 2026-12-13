@@ -12,7 +12,7 @@
 //! that are missing, so fields can be added without a version change;
 //! [`FORMAT`] changes when a field changes meaning or is removed.
 //!
-//! This is a diagnostic feed for the monitor (`kiseki-cli monitor`, the web
+//! This is a diagnostic feed for the monitor (`ks monitor`, the web
 //! Monitor page), **not** the host's
 //! public API: it may change with any release.
 //!
@@ -63,7 +63,7 @@ impl Record {
 pub struct Hello {
     /// Stream format version ([`FORMAT`]).
     pub format: u32,
-    /// What wrote the stream (e.g. `kiseki-cli 0.1.0`).
+    /// What wrote the stream (e.g. `ks 0.1.0`).
     pub source: String,
     /// Printer name (the config file's stem).
     pub printer: String,

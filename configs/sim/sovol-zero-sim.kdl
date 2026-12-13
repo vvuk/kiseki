@@ -4,7 +4,7 @@
 // toolhead STM32F103: neither is supported by the firmware); nothing here
 // has run on hardware. Boards: configs/sim/sovol-zero-sim-*.board.kdl.
 //
-// Run:  kiseki-printer --config configs/sim/sovol-zero-sim.kdl --sim --sim-start 75,75,20 \
+// Run:  ks-printer --config configs/sim/sovol-zero-sim.kdl --sim --sim-start 75,75,20 \
 //           exec --file configs/sim/sovol-zero-fast-moves.gcode --stats   (also configs/sim/sovol-zero-dense.gcode)
 //
 // Facts given by the user: CoreXY, one Z motor, three motors on the main

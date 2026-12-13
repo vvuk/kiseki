@@ -172,7 +172,7 @@ export interface BacklogEnd {
   type: 'backlog_end';
 }
 
-/** Written by the feed itself (the daemon, or `kiseki-printer replay`): what it is. */
+/** Written by the feed itself (the daemon, or `ks-printer replay`): what it is. */
 export interface MonitorStatus {
   type: 'monitor';
   /** `live` (the daemon's feed) or `replay` (playing a recording). */

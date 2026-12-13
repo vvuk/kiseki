@@ -37,7 +37,7 @@ look at how other firmware handles this hub (clean-room).
 | hwtest 280, 10 min | idle daemon (clock exchange per device every 100 ms, thermal reports) | none | clean |
 | sensorless-1 part 2 | 10 X stall/tune cycles (10 ms SG reads), then `home y` | yes | storm at the **start of `home y`**: first `clear tt 1032` (CAN adapter bulk OUT ep 2), then 1051 and 9051 (Manta EP 1), reset 60 ms later |
 | sensorless-1 part 3 | X 10 and Y 8 chained tune moves into the end, J-Link RTT attached | yes | at the **8th Y stall**: 8 s of `clear tt` on every FS device (most on 9052, the Manta's data IN: 722), then the reset; the restore after the stall timed out |
-| sensorless-1 part 3 (38) | `kiseki-device` processes in loops for 120 s: Manta `driver read` and CAN `identify` | none | clean |
+| sensorless-1 part 3 (38) | `ks-device` processes in loops for 120 s: Manta `driver read` and CAN `identify` | none | clean |
 | hwtest 296 | 20 `usbreset` port resets of the Manta | none | each reset is that port only; no storm |
 
 What the "ruled out" items do and do not cover:
@@ -104,7 +104,7 @@ How our bytes become transfers:
   64. All device messages are at most 64 B, so almost every frame is one
   short IN packet and completes one cdc_acm read URB. The ZLP case is a
   59-byte message (64-byte frame), such as an identify reply: the stuck
-  ZLP of ksk-1kvk came from `kiseki-device` identify traffic. The daemon
+  ZLP of ksk-1kvk came from `ks-device` identify traffic. The daemon
   sends identify only at connect.
 - **Device OUT side.** `rx_loop` reads one packet, handles every frame in it,
   and waits for transmit room and `link_ready` before each request. While
@@ -112,7 +112,7 @@ How our bytes become transfers:
   flight that is rare.
 - **DTR / line state**: the daemon opens each port once; no line-state
   requests while it runs. DTR churn appears only with per-command
-  `kiseki-device` processes (run 38).
+  `ks-device` processes (run 38).
 - **CAN**: each CAN frame sent is one gs_usb OUT plus one echo IN; each frame
   received is one IN. Single frame up to 6 data bytes, else START plus
   continuations (protocol.md "CAN framing").
@@ -236,7 +236,7 @@ the load).
 | mark | what | daemon | motion | answers |
 |---|---|---|---|---|
 | E0-idle | daemon idle, motors enabled, 5 min | yes | no | the baseline rates per endpoint |
-| E1b-manta, E1b-can | one device alone: `for i in $(seq 120); do ./bin/kiseki-device --serial <manta by-id> clock; done` (each run 50 exchanges about 5 ms apart), then the same on `--can can0 --id trident-ebb36-7572` | stopped | no | one device at about 200/s: clean expected (23tv) |
+| E1b-manta, E1b-can | one device alone: `for i in $(seq 120); do ./bin/ks-device --serial <manta by-id> clock; done` (each run 50 exchanges about 5 ms apart), then the same on `--can can0 --id trident-ebb36-7572` | stopped | no | one device at about 200/s: clean expected (23tv) |
 | E1-both | both loops at once, 120 runs each | stopped | no | H1: 23tv's storm with today's images; the timeline before the first error |
 | E3-tune-free | daemon, X and Y homed; 30 `STALLGUARD_TUNE` moves that end in free space (alternate `AXIS=X DISTANCE=100`, away from the homing end, and `AXIS=X DISTANCE=-100` back; a tune leaves X unhomed, so no plain move) | yes | yes, no stall | H2 vs H3: the full tune traffic (setup, re-sync, queuing, sampler, restore) without a stall |
 | E4-home | 20 × `home x` and `home y` | yes | stalls, no sampler | H3: stalls with light traffic |

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Review finding 3 of ksk-67fo: a simulated DEVICE on SocketCAN
-//! (`kiseki-sim --can`, a separate process) takes no ownership lock, so a
+//! (`ks-sim --can`, a separate process) takes no ownership lock, so a
 //! host on the same machine can claim the interface and find it. Opt-in
 //! like the other vcan tests: ignored by default, run with
 //! `--run-ignored only` after creating `vcan0` (or set `KISEKI_VCAN`). Never touches a real
@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// The `kiseki-sim` binary with SocketCAN, built on demand (a test of one
+/// The `ks-sim` binary with SocketCAN, built on demand (a test of one
 /// package cannot name another package's binary).
 fn sim_bin() -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -36,15 +36,15 @@ fn sim_bin() -> PathBuf {
             "-p",
             "kiseki-sim",
             "--bin",
-            "kiseki-sim",
+            "ks-sim",
             "--target-dir",
         ])
         .arg(profile_dir.parent().unwrap());
     if profile_dir.file_name().is_some_and(|n| n == "release") {
         b.arg("--release");
     }
-    assert!(b.status().unwrap().success(), "building kiseki-sim failed");
-    profile_dir.join("kiseki-sim")
+    assert!(b.status().unwrap().success(), "building ks-sim failed");
+    profile_dir.join("ks-sim")
 }
 
 #[test]
@@ -75,7 +75,7 @@ fn a_host_finds_a_simulated_device_process_on_vcan() {
     while !String::from_utf8_lossy(&seen).contains("Ctrl-C") {
         if err.read(&mut b).unwrap() != 1 {
             let _ = sim.kill();
-            panic!("kiseki-sim exited: {}", String::from_utf8_lossy(&seen));
+            panic!("ks-sim exited: {}", String::from_utf8_lossy(&seen));
         }
         seen.push(b[0]);
     }

@@ -1,4 +1,4 @@
-# Host binaries: `kiseki-printer`, `kiseki-cli`, `kiseki-device` (ACCEPTED)
+# Host binaries: `ks-printer`, `ks`, `ks-device` (ACCEPTED)
 
 Status: ACCEPTED 2026-12-03 (ksk-jlr9). Every choice here is DECIDED by
 the user (2026-12-03) in `docs/decisions.md` ("Host binaries"), except the
@@ -6,6 +6,36 @@ one OPEN point in section 5 (a heater neither extruder nor bed). Slices
 0 to 5 are built on the simulator (sections 15 to 19; the review's fix
 round in section 20), none run on hardware. Where this text and `docs/daemon-proposal.md` differ, this text wins
 once accepted (section 10 lists the differences).
+
+## Binary names (K-714)
+
+Every program has the prefix `ks`; crate and package names do not change
+(`-p kiseki-cli`, `crates/kiseki-printer`, `kiseki_printer::` stay).
+
+| crate | binary |
+|---|---|
+| `kiseki-printer` | `ks-printer` |
+| `kiseki-cli` | `ks` |
+| `kiseki-fwbuild` | `ks-fw` (`cargo build-fw` keeps working) |
+| `kiseki-device` | `ks-device` |
+| `kiseki-uf2` | `ks-uf2` |
+| `kiseki-sim` | `ks-sim` |
+| `kiseki-proto` | `ks-schema-dump` |
+
+The systemd unit is `kiseki.service` (user decision 2026-12-13;
+`systemctl stop kiseki`; example `docs/user/examples/kiseki.service`).
+The text below uses the binary names of this table; where it names a
+test path or crate, it means the crate. Environment variables
+(`KISEKI_*`), the `~/kiseki` deploy directory, `kiseki.sock` and the
+`kiseki/...` endpoints keep their names.
+
+Migration: an install that runs `kiseki-printer.service` (`ExecStart`
+`kiseki-printer`) must disable and remove that unit and install
+`kiseki.service` (`ExecStart` `ks-printer`; commands in
+`docs/user/06-running-kiseki.md`). `scripts/deploy.sh` no longer ships
+`kiseki-*` binaries, so the first deploy after the rename breaks the old
+unit. Hardware-test issues written before K-714 name the programs by
+their old names (`docs/hardware-test-queue.md`).
 
 ## 1. What it is and is not
 
@@ -15,23 +45,23 @@ latch, job runner, session handling):
 
 | binary | crate | role |
 |---|---|---|
-| `kiseki-printer` | `crates/kiseki-printer` (renamed from `kiseki-daemon`) | owns a printer. Daemon by default (listens as today); one-shot subcommands `run` (alias `print`), `exec`, `check` bring up, act through the same core, exit with a defined code |
-| `kiseki-cli` | `crates/kiseki-cli` | client of a running `kiseki-printer` only (no `--daemon` flag); interactive `console` |
-| `kiseki-device` | `crates/kiseki-device` (new) | device-level debug tool: identify, endpoint calls, drivers, bench, bootloader, CAN listing; no printer config semantics beyond what it reads today |
-| `kiseki-monitor` | unchanged | telemetry tap client; attaches to `kiseki-printer --telemetry` (user decision 6); as built later: no binary, see `docs/monitor.md` |
+| `ks-printer` | `crates/kiseki-printer` (renamed from `kiseki-daemon`) | owns a printer. Daemon by default (listens as today); one-shot subcommands `run` (alias `print`), `exec`, `check` bring up, act through the same core, exit with a defined code |
+| `ks` | `crates/kiseki-cli` | client of a running `ks-printer` only (no `--daemon` flag); interactive `console` |
+| `ks-device` | `crates/kiseki-device` (new) | device-level debug tool: identify, endpoint calls, drivers, bench, bootloader, CAN listing; no printer config semantics beyond what it reads today |
+| `kiseki-monitor` | unchanged | telemetry tap client; attaches to `ks-printer --telemetry` (user decision 6); as built later: no binary, see `docs/monitor.md` |
 
 **Is not:** a change to the machine layer, the planner, the wire protocol
 or `PROTOCOL_VERSION`; a new transport for the API; authentication; the
 telemetry-over-WebSocket merge (future bean ksk-039p).
 
-## 2. `kiseki-printer` grammar
+## 2. `ks-printer` grammar
 
 ```text
-kiseki-printer --config FILE [COMMON] [DAEMON]                 daemon (default)
-kiseki-printer --config FILE [COMMON] check                    load and check the config, print the summary
-kiseki-printer --config FILE [COMMON] [ONESHOT] run FILE       FILE as a print job (alias: print FILE)
-kiseki-printer --config FILE [COMMON] [ONESHOT] exec LINE...   console lines (one per argument, ';' starts a comment; '-' = stdin)
-kiseki-printer --config FILE [COMMON] [ONESHOT] exec --file FILE [--stats]
+ks-printer --config FILE [COMMON] [DAEMON]                 daemon (default)
+ks-printer --config FILE [COMMON] check                    load and check the config, print the summary
+ks-printer --config FILE [COMMON] [ONESHOT] run FILE       FILE as a print job (alias: print FILE)
+ks-printer --config FILE [COMMON] [ONESHOT] exec LINE...   console lines (one per argument, ';' starts a comment; '-' = stdin)
+ks-printer --config FILE [COMMON] [ONESHOT] exec --file FILE [--stats]
                                                               a G-code file as console G-code, no job (today's `gcode`)
 
 COMMON  : [--board-dir DIR]... [--include-dir DIR]... [--no-rt]
@@ -62,7 +92,7 @@ lookahead (section 4), and `--stats` prints today's motion statistics.
 | data directory | `$XDG_DATA_HOME/kiseki/<printer>/` | private temporary directory, removed at exit; `--data` opts in (then journal and latch file as the daemon) | none |
 | estop latch file | `DIR/estop-latched` | in memory (none with the temp dir) | — |
 | job journal | `DIR/job.json` (`job-sim.json`) | none with the temp dir | — |
-| device locks | taken (ksk-67fo) | taken on real devices, exactly as the daemon: a one-shot against a board the daemon owns is refused before a byte is sent, hint `use kiseki-cli` | not opened |
+| device locks | taken (ksk-67fo) | taken on real devices, exactly as the daemon: a one-shot against a board the daemon owns is refused before a byte is sent, hint `use ks` | not opened |
 | `--sim` time | virtual, held to real time (`--pace` default 1) | virtual, as fast as the CPU allows; `--pace N` holds it to N x; `--realtime` real clock | — |
 | bring-up retry | every 2 s (`no-device`) | once; failure exits 3 | — |
 | `--sim-pty`, `--sim-scale` | real time only (refused with virtual time) | same | — |
@@ -106,7 +136,7 @@ today's `print`; terminal keys `p`/`r`/`c` as today. `exec` prints each
 line's output as answered. At the end of a `--sim` run: machine time, wall
 time, speed-up (today's `gcode` footer). `--quiet`: only errors and the
 final line. The renderers (state summary, job line) move to a pure
-formatting module `kiseki_api::text` (no I/O) so `kiseki-cli` prints the
+formatting module `kiseki_api::text` (no I/O) so `ks` prints the
 same text.
 
 ## 3. Data flow of a one-shot
@@ -147,10 +177,10 @@ Every addition changes `API_VERSION` 0's surface but not its number (still
 
 `machine` REPL commands (`machine_cmd.rs` `one`):
 
-| REPL | through `kiseki-printer` | kind |
+| REPL | through `ks-printer` | kind |
 |---|---|---|
-| `status` | `state.get`; `kiseki-cli status` | available |
-| `endstops` | `machine.endstops`; `kiseki-cli endstops` | new method |
+| `status` | `state.get`; `ks status` | available |
+| `endstops` | `machine.endstops`; `ks endstops` | new method |
 | `home [x y z]` | `machine.home`, `G28` | available |
 | `move X Y Z F` | `G1` / `G0` via `gcode.run` | available (word dropped: G-code) |
 | `position` | `M114`, state document `position` | available |
@@ -158,16 +188,16 @@ Every addition changes `API_VERSION` 0's surface but not its number (still
 | `shutdown` | `estop` (latched) or `M84` + heaters off | dropped: the daemon has one stop, the latch; an unlatched halt is a second, weaker meaning |
 | `quit` / `exit` | client console | client |
 | `sleep S` | client console `sleep` (local wait); `G4` for a queued dwell | client |
-| `temps` | state document `heaters[]` + new `sensors[]`; `kiseki-cli temps` | state doc addition |
+| `temps` | state document `heaters[]` + new `sensors[]`; `ks temps` | state doc addition |
 | `heat H T` | `M104`/`M140` (named heaters: `M104 T`, bed `M140`) | available; a heater neither extruder nor bed: OPEN (needs a named-heater G-code, bean) |
 | `wait H` | `M109`/`M190` | available (same caveat) |
 | `fan F D` | `SET_FAN FAN=F SPEED=D` | new G-code |
 | `led L B` | `SET_LED` | available |
-| `calibrate H T [fan]` | `heater.calibrate`; `kiseki-cli heater calibrate` | new method |
+| `calibrate H T [fan]` | `heater.calibrate`; `ks heater calibrate` | new method |
 | `z-tilt` | `Z_TILT_ADJUST` + progress events | available (events new) |
 | `mesh calibrate` / `clear` | `BED_MESH_CALIBRATE`/`G29`, `BED_MESH_CLEAR` | available |
-| `mesh show` | `mesh.get`; `kiseki-cli mesh` | new method |
-| `probe-at X Y` | `probe.at`; `kiseki-cli probe-at` | new method |
+| `mesh show` | `mesh.get`; `ks mesh` | new method |
+| `probe-at X Y` | `probe.at`; `ks probe-at` | new method |
 | `eddy-probe` | `eddy.status` | available |
 | `eddy-probe-calibrate start/accept/abort` | `eddy.start` / `accept` / `abort` | available |
 | `force-move ...` | `machine.force_move`, `FORCE_MOVE` | available |
@@ -177,23 +207,23 @@ Flags of the standalone mode:
 
 | flag | goes to | kind |
 |---|---|---|
-| `--config`, `--board-dir`, `--include-dir`, `--no-rt` | `kiseki-printer` (exist) | available |
-| `--sim`, `--seed`, `--realtime`, `--pace`, `--telemetry` | `kiseki-printer` (exist; one-shot defaults differ, section 2) | available |
-| `--sim-start`, `--sim-bed-tilt`, `--sim-bed-surface` | `kiseki-printer` sim options (`SimOptions`) | new option |
-| `--sim-scale` | `kiseki-printer`, real-time sim only | new option |
-| `--pty` | `kiseki-printer --sim-pty` (the `SerialLink` path; real time) | new option |
-| `--unknown` | `kiseki-printer` (into `DaemonOptions::unknown`) | new option |
-| `--stop-at-corners`, `--merge-tolerance` | `kiseki-printer` (`MachineOptions`) | new option |
-| `--allow-firmware-mismatch` | `kiseki-printer` | new option |
-| `--force-can-reset` | `kiseki-printer` | new option |
-| `config` subcommand | `kiseki-printer check` | renamed |
-| `gcode FILE` | `kiseki-printer exec --file FILE --stats` | renamed |
-| `print FILE` | `kiseki-printer run FILE` (or `print FILE`, alias) | renamed |
+| `--config`, `--board-dir`, `--include-dir`, `--no-rt` | `ks-printer` (exist) | available |
+| `--sim`, `--seed`, `--realtime`, `--pace`, `--telemetry` | `ks-printer` (exist; one-shot defaults differ, section 2) | available |
+| `--sim-start`, `--sim-bed-tilt`, `--sim-bed-surface` | `ks-printer` sim options (`SimOptions`) | new option |
+| `--sim-scale` | `ks-printer`, real-time sim only | new option |
+| `--pty` | `ks-printer --sim-pty` (the `SerialLink` path; real time) | new option |
+| `--unknown` | `ks-printer` (into `DaemonOptions::unknown`) | new option |
+| `--stop-at-corners`, `--merge-tolerance` | `ks-printer` (`MachineOptions`) | new option |
+| `--allow-firmware-mismatch` | `ks-printer` | new option |
+| `--force-can-reset` | `ks-printer` | new option |
+| `config` subcommand | `ks-printer check` | renamed |
+| `gcode FILE` | `ks-printer exec --file FILE --stats` | renamed |
+| `print FILE` | `ks-printer run FILE` (or `print FILE`, alias) | renamed |
 
-## 6. `kiseki-cli` (client only)
+## 6. `ks` (client only)
 
 ```text
-kiseki-cli [--socket SOCK] COMMAND
+ks [--socket SOCK] COMMAND
   status | temps | endstops | mesh | log [--after SEQ] [--limit N]
   gcode LINE... | home [x] [y] [z] | force-move [x=MM] [y=MM] [z=MM] [speed=MM/S]
   enable | disable | recover | reconnect | estop | abort | clear-queue | reload
@@ -204,12 +234,12 @@ kiseki-cli [--socket SOCK] COMMAND
 ```
 
 `SOCK` defaults to `$XDG_RUNTIME_DIR/kiseki.sock`; a one-shot with
-`--socket` is reachable the same way. `--daemon` is refused with "kiseki-cli
+`--socket` is reachable the same way. `--daemon` is refused with "ks
 is the daemon client; drop --daemon". The old positional `--daemon SOCK`
 becomes `--socket SOCK`.
 
 `console`: a prompt that reads lines. A line whose first word is a
-`kiseki-cli` command (lower-case words above, plus `sleep S`, `quit`) runs
+`ks` command (lower-case words above, plus `sleep S`, `quit`) runs
 that command; any other line is `gcode.run`. Events of the `log` topic are
 printed between prompts. Ctrl-C at the prompt does nothing to the printer;
 Ctrl-C while a line is waiting sends `machine.abort` (estop stays the
@@ -220,16 +250,16 @@ devices alive, not the client.
 
 Depends on `kiseki-api` and `serde_json` only (no machine, no host crates).
 
-## 7. `kiseki-device`
+## 7. `ks-device`
 
-Name `kiseki-device` (decision 7). New crate `crates/kiseki-device`, one
+Name `ks-device` (decision 7). New crate `crates/kiseki-device`, one
 binary; moves `main.rs` (device commands), `bench.rs`, `devices_cmd.rs`,
 `can_open.rs` unchanged in behaviour. Grammar is today's device grammar
 minus `--config` and `--daemon`. Depends on what those files use today:
 `kiseki-host`, `kiseki-link` (feature `socketcan`; gone since the slice 6 fix round, SocketCAN is built on Linux always), `kiseki-proto`,
 `kiseki-sim`, `kiseki-board`, `kiseki-config`/`kiseki-gcode` for `bench
 --config/--gcode`. Flash stays in `cargo build-fw --flash`; `bootloader`
-stays here. `kiseki-device` and `kiseki-printer` take the same device locks
+stays here. `ks-device` and `ks-printer` take the same device locks
 (ksk-67fo), so they never fight over a board.
 
 ## 8. Behaviour on fault, stop, host loss, restart
@@ -240,7 +270,7 @@ stays here. `kiseki-device` and `kiseki-printer` take the same device locks
 | estop (API, SIGUSR1) | latch, persisted | latch in memory, run ends exit 1 |
 | link lost | fault, `session.reconnect` | exit 1 |
 | process killed | device host-loss timeout releases drivers (unchanged) | same |
-| restart | journal reports `interrupted`, latch file honoured | nothing kept with the temp dir; with `--data DIR` the same files as the daemon, so a one-shot after a latched daemon comes up latched (exit 3); without `--data` on real devices it reads (never writes or clears) the latch file of the default data directory and refuses before any device is opened while it is set or unreadable (exit 3, naming `kiseki-cli recover`; user decision 2026-12-03); `--sim` and `check` do not look at it |
+| restart | journal reports `interrupted`, latch file honoured | nothing kept with the temp dir; with `--data DIR` the same files as the daemon, so a one-shot after a latched daemon comes up latched (exit 3); without `--data` on real devices it reads (never writes or clears) the latch file of the default data directory and refuses before any device is opened while it is set or unreadable (exit 3, naming `ks recover`; user decision 2026-12-03); `--sim` and `check` do not look at it |
 | thread panic | halt, exit 70 | same |
 
 The safety argument of `docs/daemon-proposal.md` sections 13 and 16 is
@@ -250,33 +280,33 @@ unchanged: a one-shot is the daemon with no listener and a short life.
 
 | test | how |
 |---|---|
-| one-shot `run` / `exec` / `exec --file --stats` end to end | spawn `CARGO_BIN_EXE_kiseki-printer --sim` on the example configs; exit codes 0/1/3/64 |
+| one-shot `run` / `exec` / `exec --file --stats` end to end | spawn `CARGO_BIN_EXE_ks-printer --sim` on the example configs; exit codes 0/1/3/64 |
 | no listener in one-shot | after a run, no socket file in a temp `XDG_RUNTIME_DIR`, no TCP listener (two runs in parallel in one test) |
 | signals | today's `crates/kiseki-daemon/tests/signal.rs` pattern: SIGINT once (130, job cancelled), twice (131) |
 | `gcode.batch` lookahead | in-process `LocalClient`: the batch's motion statistics equal today's `gcode` numbers on the same file (stops, junction speeds), virtual time |
 | new methods | in-process tests per method; `kiseki-api` round-trip; web fixture regenerated |
-| `kiseki-cli console` | pty against a `--sim --socket` one-shot (real time, short) |
-| `kiseki-device` | the device tests move with the code (`--sim-bench`, `home-sim`) |
+| `ks console` | pty against a `--sim --socket` one-shot (real time, short) |
+| `ks-device` | the device tests move with the code (`--sim-bench`, `home-sim`) |
 
 Tests on the standalone path today, and where they go:
 
 | test | migrates to |
 |---|---|
-| `crates/kiseki-cli/tests/eddy_session.rs` (X/Y refused during eddy calibration, via `machine`) | `kiseki-printer --sim exec` with the eddy methods, or in-process (slice 6; already covered by daemon slice 1 tests in part) |
+| `crates/kiseki-cli/tests/eddy_session.rs` (X/Y refused during eddy calibration, via `machine`) | `ks-printer --sim exec` with the eddy methods, or in-process (slice 6; already covered by daemon slice 1 tests in part) |
 | `crates/kiseki-cli/tests/interactive_liveness.rs` (ksk-ah7s: reads do not keep a dead host alive, interactive `machine`) | daemon host-liveness tests exist (ksk-ah7s); this one is deleted with the standalone (slice 6) |
-| `machine_cmd.rs` unit tests (parsing) | deleted with it; parser tests of `kiseki-printer` replace them |
+| `machine_cmd.rs` unit tests (parsing) | deleted with it; parser tests of `ks-printer` replace them |
 | `crates/kiseki-daemon/tests/{signal,ownership,real_device}.rs` | renamed binary (slice 0) |
-| `crates/kiseki-fwbuild/tests/printer.rs` comment naming `kiseki-cli --board-dir` | text only |
-| `crates/kiseki-monitor/tests/schema.rs` (`source: "kiseki-cli 0.1.0"` sample) | sample text, unchanged (it is recorded data) |
+| `crates/kiseki-fwbuild/tests/printer.rs` comment naming `ks --board-dir` | text only |
+| `crates/kiseki-monitor/tests/schema.rs` (`source: "ks 0.1.0"` sample) | sample text, unchanged (it is recorded data) |
 
 ## 10. Where this changes `docs/daemon-proposal.md`
 
 | daemon-proposal | here |
 |---|---|
 | s1: one long-running process per printer; "the only process that opens the device links" | the same core also runs as a short one-shot process; still exactly one owner per board (locks) |
-| s1/s12: binary `kiseki-daemon`, crate `kiseki-daemon` | `kiseki-printer` both |
+| s1/s12: binary `kiseki-daemon`, crate `kiseki-daemon` | crate `kiseki-printer`, binary `ks-printer` (K-714) |
 | s4: method list | adds section 4's methods |
-| s4: `kiseki-cli --daemon` as the CLI client | `kiseki-cli` without the flag |
+| s4: `ks --daemon` as the CLI client | `ks` without the flag |
 | s9: slices | this plan adds slices 0 to 6 below; daemon slices 4 (tokens), 5 (extensions) unchanged |
 
 A pointer to this doc is added at the top of `docs/daemon-proposal.md`; its
@@ -285,11 +315,12 @@ text is not edited.
 ## 11. Rename blast radius (slice 0)
 
 Crate `kiseki-daemon` -> `kiseki-printer` (lib `kiseki_printer`), binary
-`kiseki-daemon` -> `kiseki-printer`; no compatibility alias. Touches:
+`kiseki-daemon` -> `kiseki-printer` (`ks-printer` since K-714); no compatibility alias. Touches:
 `Cargo.toml` (workspace member), `crates/kiseki-daemon/` (move), every
-`CARGO_BIN_EXE_kiseki-daemon` (`tests/signal.rs`, `ownership.rs`,
+`CARGO_BIN_EXE_kiseki-printer` (`tests/signal.rs`, `ownership.rs`,
 `real_device.rs`), `kiseki-cli` (uses `kiseki-api` only; text), systemd
-example `docs/user/examples/kiseki-daemon.service` -> `kiseki-printer.service`,
+example `docs/user/examples/kiseki-daemon.service` -> `kiseki-printer.service`
+(later `kiseki.service`, K-714),
 `docs/user/06-running-kiseki.md` and `01`, `03`, `04`, `08`, `README.md`,
 `docs/dev/01`, `02`, `09`, `10`, `docs/development.md`, `docs/monitor.md`,
 `docs/host-architecture.md`, `docs/protocol.md`, `AGENTS.md` (status, repo
@@ -303,7 +334,7 @@ ksk-yy3i (196), ksk-x37f (198), ksk-u50a (200), ksk-vuuz (201), ksk-e2i4
 (220), ksk-vzct (225), ksk-1v55 (226), ksk-0ynh (227), ksk-h0d7 (231),
 ksk-xdnq (239), ksk-8tv5 (243), ksk-7a2b (097), ksk-vqjl (033).
 
-Open hwtest beans naming `kiseki-cli --config` (the standalone path; NOT
+Open hwtest beans naming `ks --config` (the standalone path; NOT
 rewritten until slice 6, since the path stays): ksk-09w7 (195), ksk-03vg
 (132), ksk-2np0 (152), ksk-3r07 (232), ksk-1n0n (040), ksk-acws (058),
 ksk-brox (179), ksk-71pu (049), ksk-0ynh (227), ksk-f41s (224), ksk-9xbc
@@ -314,8 +345,8 @@ ksk-jnvq (epic), ksk-hs6h (039), ksk-pz1o (228), ksk-o1yy (190), ksk-kvz2
 (184), ksk-qz6z (229), ksk-o6np (180), ksk-pkmu (066), ksk-u7ed (038),
 ksk-ssun (230), ksk-tlnm (165), ksk-tt7q (090), ksk-xpca (246), ksk-ywgi
 (120), ksk-xe5h (065), ksk-zlqm (187). Device-level commands
-(`kiseki-cli identify`, `driver ...`, `bootloader`) in hwtest beans are
-rewritten to `kiseki-device` in slice 4.
+(`ks identify`, `driver ...`, `bootloader`) in hwtest beans are
+rewritten to `ks-device` in slice 4.
 
 ## 12. Costs
 
@@ -324,7 +355,7 @@ the daemon's threads (command, intake, publisher) to a run that today has
 the machine's own: unmeasured, expected well under 10 ms. `gcode.batch`
 holds one interpreter as `gcode` does today; the per-line output is kept
 in memory (a 50 MB file of silent lines keeps only non-empty output;
-unmeasured). Binary sizes: `kiseki-cli` shrinks to the API client.
+unmeasured). Binary sizes: `ks` shrinks to the API client.
 
 ## 13. Build plan
 
@@ -334,9 +365,9 @@ unmeasured). Binary sizes: `kiseki-cli` shrinks to the API client.
 | 1 | one-shot core: subcommands `check`, `run`, `exec LINE...`; private defaults (no listener, temp data dir, retry none, virtual time as fast as possible); exit codes; signals; progress renderer into `kiseki_api::text`; `start_job_path` | kiseki-printer, kiseki-api | ~900 lines incl. tests |
 | 2 | `gcode.batch` + `exec --file [--stats]`; the standalone flags as options (`--unknown`, `--stop-at-corners`, `--merge-tolerance`, `--allow-firmware-mismatch`, `--force-can-reset`, `--sim-*`, `--sim-pty`) | kiseki-printer, kiseki-api, kiseki-machine (stats as a value if not already) | ~600 |
 | 3 | API gaps: `machine.endstops`, `heater.calibrate`, `probe.at`, `mesh.get`, `sensors[]`/`leds[]`, progress events, `SET_FAN`; web fixture | kiseki-api, kiseki-printer, kiseki-gcode, web (types only) | ~800 |
-| 4 | `kiseki-device` crate: move device commands; `kiseki-cli` keeps `--config` (standalone) and `--daemon` for now; device hwtest procedures renamed | kiseki-device (new), kiseki-cli | mechanical, ~4700 lines moved |
-| 5 | `kiseki-cli` client grammar: `--daemon` refused, `--socket`, new read commands, `console` REPL; the standalone `--config` branch stays as is | kiseki-cli | ~600 |
-| 6 | GATED on epic ksk-esyi (hwtests 196 to 201 passed on hardware): delete `machine_cmd.rs` and its tests, migrate `eddy_session.rs`, rewrite the standalone hwtest procedures to `kiseki-printer run/exec`, user guide page 06 | kiseki-cli, docs, beans | -1600 lines, ~45 beans |
+| 4 | `kiseki-device` crate: move device commands; `ks` keeps `--config` (standalone) and `--daemon` for now; device hwtest procedures renamed | kiseki-device (new), kiseki-cli | mechanical, ~4700 lines moved |
+| 5 | `ks` client grammar: `--daemon` refused, `--socket`, new read commands, `console` REPL; the standalone `--config` branch stays as is | kiseki-cli | ~600 |
+| 6 | GATED on epic ksk-esyi (hwtests 196 to 201 passed on hardware): delete `machine_cmd.rs` and its tests, migrate `eddy_session.rs`, rewrite the standalone hwtest procedures to `ks-printer run/exec`, user guide page 06 | kiseki-cli, docs, beans | -1600 lines, ~45 beans |
 
 Beans: epic ksk-jlr9; slice 0 ksk-i0jg, 1 ksk-ifx4, 2 ksk-ljpg, 3 ksk-uwtq, 4 ksk-x7kz, 5 ksk-mtl4, 6 ksk-s4w3; future telemetry topic ksk-039p.
 
@@ -348,12 +379,12 @@ the SKR) adds its hwtest bean under ksk-esyi when built.
 ## 14. User decisions (2026-12-03, all DECIDED)
 
 1. Debug command: `exec --file FILE [--stats]`, through `gcode.batch`.
-2. Crate and library renamed to `kiseki-printer` with the binary; no alias.
-3. The standalone path stays as a hidden `kiseki-cli --config ...` until slice 6.
+2. Crate and library renamed to `kiseki-printer` with the binary (the binary is `ks-printer` since K-714); no alias.
+3. The standalone path stays as a hidden `ks --config ...` until slice 6.
 4. A one-shot on real devices ends through the daemon's shutdown path (heaters off, motors released).
 5. One-shot data directory: private temporary directory, removed at exit; `--data` opts in.
-6. A one-shot against a board another process owns is refused by the device lock, with a hint to use `kiseki-cli`.
-7. Device tool: `kiseki-device`, its own crate.
+6. A one-shot against a board another process owns is refused by the device lock, with a hint to use `ks`.
+7. Device tool: `kiseki-device`, its own crate (binary `ks-device` since K-714).
 8. `exec` stops at the first failing line, exit 1.
 9. `run FILE` has the alias `print FILE`.
 
@@ -362,7 +393,7 @@ fine"). OPEN: G-code for a heater that is neither extruder nor bed.
 
 ## 15. Slice 1 as built (ksk-ifx4; simulator only)
 
-Built: `kiseki-printer --config FILE ... check | run FILE | print FILE |
+Built: `ks-printer --config FILE ... check | run FILE | print FILE |
 exec LINE...`; with no subcommand the daemon exactly as before.
 
 | piece | where |
@@ -380,8 +411,8 @@ journal, removed on every exit path); `DaemonOptions::retry = None`, no
 reload loader; the server starts only for `--socket`/`--listen` (no web
 app, no extra origins); `wait_ready` polls the state until `idle` (exit 0
 path) or `no-device`/`config-error`/`faulted` (exit 3; an ownership refusal
-gets the hint "a running kiseki-printer owns this printer; send it commands
-with kiseki-cli"); then `run_job` or `exec_lines`; then
+gets the hint "a running ks-printer owns this printer; send it commands
+with ks"); then `run_job` or `exec_lines`; then
 `Daemon::shutdown` (every device halted, heaters off, motors released) and
 the exit code.
 
@@ -432,9 +463,9 @@ end state; not run.
 
 ## 16. Slice 2 as built (ksk-ljpg; simulator only)
 
-Built: the API request `gcode.batch`, `kiseki-printer ... exec --file FILE
+Built: the API request `gcode.batch`, `ks-printer ... exec --file FILE
 [--stats]` and the standalone mode's simulator and planner flags as
-`kiseki-printer` options. `kiseki-cli` is unchanged (slices 4, 5).
+`ks-printer` options. `ks` is unchanged (slices 4, 5).
 
 | piece | where |
 |---|---|
@@ -472,7 +503,7 @@ the batch's machine time), on stdout, also with `--quiet`. Signals as for
 
 Options (section 5's table): `--sim-start X,Y,Z`, `--sim-bed-tilt C,BX,BY`,
 `--sim-bed-surface BOWL,TWIST,BUMPS` (`SimOptions`, the surface over the
-config's X/Y travel as in `kiseki-cli`), `--sim-pty` and `--sim-scale S`
+config's X/Y travel as in `ks`), `--sim-pty` and `--sim-scale S`
 (real-time simulation only: they need `--realtime`), `--unknown POLICY`
 (`DaemonOptions::unknown`), `--stop-at-corners`, `--merge-tolerance U`
 (`MachineOptions::queue`), `--allow-firmware-mismatch` (`MachineOptions`),
@@ -518,9 +549,9 @@ stdin, the new options accepted and their usage errors 64). Hardware: test
 ## 17. Slice 3 as built (ksk-uwtq; simulator only)
 
 Built: every section 4 addition but `gcode.batch` (slice 2), so everything
-the standalone `machine` prompt does is reachable through `kiseki-printer`
+the standalone `machine` prompt does is reachable through `ks-printer`
 (section 5's table), except heating a heater that is neither extruder nor
-bed (OPEN, unchanged). `kiseki-cli` is unchanged (client commands: slice 5);
+bed (OPEN, unchanged). `ks` is unchanged (client commands: slice 5);
 no web page shows the new data (types and fixture in step only).
 
 | piece | where |
@@ -590,7 +621,7 @@ not run.
 
 ## 18. Slice 4 as built (ksk-x7kz; simulator and host tests only)
 
-`crates/kiseki-device`, binary `kiseki-device`: `bench.rs`, `devices_cmd.rs`,
+`crates/kiseki-device`, binary `ks-device`: `bench.rs`, `devices_cmd.rs`,
 `can_open.rs` moved unchanged (with their tests); its `main.rs` is the
 device half of the old `kiseki-cli/src/main.rs` (every command, `--serial`,
 `--can`, `--id`, `--sim-bench`, `--schema-dir`, `--force-can-reset`,
@@ -600,40 +631,40 @@ Nothing is shared with the standalone path (`machine_cmd.rs` and
 `daemon_cmd.rs` used none of the moved code), so no library module was
 needed.
 
-`kiseki-cli` keeps `--daemon` and `--config` unchanged. For the moved
-commands it prints a one-line error naming `kiseki-device` and exits 64
+`ks` keeps `--daemon` and `--config` unchanged. For the moved
+commands it prints a one-line error naming `ks-device` and exits 64
 (`impl`; the list is `MOVED` in its `main.rs`); with no command it prints
 a short usage and exits 64. Its dependencies on `kiseki-board`,
 `kiseki-sim` and `kiseki-proto` are gone.
 
 Differences from today: `bench stream --config FILE` used to be taken by the
 old `--config` branch before reaching `bench` (the standalone `machine_cmd`
-parser), so it never ran; in `kiseki-device` it reaches `bench` as the
-usage text says. A plain `kiseki-cli` now exits 64 where it used to run a
+parser), so it never ran; in `ks-device` it reaches `bench` as the
+usage text says. A plain `ks` now exits 64 where it used to run a
 device command; an unrelated error still exits 1.
 
 Callers rewritten: `crates/kiseki-printer/tests/ownership.rs` runs the plain
-`--serial ... identify` refusals through `kiseki-device` (a second
-`sibling_bin`), the `--config ... machine` ones through `kiseki-cli`; the
-flash refusal texts name `kiseki-device --serial <tty> identify` (they said
-`kiseki-cli --port`, which never existed); `fw/README.md`, `README.md`,
+`--serial ... identify` refusals through `ks-device` (a second
+`sibling_bin`), the `--config ... machine` ones through `ks`; the
+flash refusal texts name `ks-device --serial <tty> identify` (they said
+`ks --port`, which never existed); `fw/README.md`, `README.md`,
 user guide pages 01, 02, 04, 05, 08, 09, dev guide 01 and 02,
 `docs/hardware-test-queue.md` (new `$DEVICE` next to `$CLI`), `protocol.md`,
 `tmc2209.md`, `thermal.md`, `katapult-interface.md`, `board-definition.md`,
 `rp2040.md`, `AGENTS.md` repo map, `.claude/agents/bench.md` and the
-procedures of the open beans (`$CLI` -> `$DEVICE`, `kiseki-cli` ->
-`kiseki-device` for device commands only; completed beans and results kept).
+procedures of the open beans (`$CLI` -> `$DEVICE`, `ks` ->
+`ks-device` for device commands only; completed beans and results kept).
 Historical text (decisions rows, proposals, handoffs) is unchanged.
 
 ## 19. Slice 5 as built (ksk-mtl4; simulator only, hardware test 253)
 
-`kiseki-cli [--socket SOCK] COMMAND` is the client (`crates/kiseki-cli/src/client.rs`;
-`daemon_cmd.rs` is gone). `--daemon` is refused with "kiseki-cli is the
+`ks [--socket SOCK] COMMAND` is the client (`crates/kiseki-cli/src/client.rs`;
+`daemon_cmd.rs` is gone). `--daemon` is refused with "ks is the
 daemon client; drop --daemon" (exit 64), as section 6 says; open hwtest
 procedures and the user guide were rewritten to `--socket` or no flag.
 The standalone `--config ...` path (`machine_cmd.rs`) is unchanged and
 named only in `main.rs`'s comment, not in the usage text; the moved
-device words still get the `kiseki-device` hint, except where the word is
+device words still get the `ks-device` hint, except where the word is
 now a client command (`home`).
 
 Commands: section 6's grammar plus `batch FILE|- [--stats]` (`gcode.batch`;
@@ -679,7 +710,7 @@ stops at the first failure, a script with immediate words in order,
 Ctrl-C aborting a running dwell while a typed line waits, estop typed
 during a dwell, Ctrl-C at the prompt, events shown); `client.rs` unit
 tests (arguments, `--daemon`, exit codes); `tests/client_bin.rs` (the
-real binaries, `kiseki-printer --sim --pace 20 --socket`: status, batch
+real binaries, `ks-printer --sim --pace 20 --socket`: status, batch
 `--stats`, skip-dwell, refused 1, usage 64, `--daemon` 64, scripted
 console, no daemon 3; realtime test group); `kiseki-api` fixture test of
 the sensor/LED/event rendering. Not run on hardware (hardware test 253);
@@ -693,7 +724,7 @@ findings wait for the user and are unchanged: `exec` splitting on every
 `;` (a comment's text runs as a line) and a one-shot without `--data`
 not seeing the daemon's persisted estop latch.
 
-- **Output never panics in a one-shot.** Every line `kiseki-printer`
+- **Output never panics in a one-shot.** Every line `ks-printer`
   writes goes through `outln!`/`out!`/`errln!` (a write error ignored), and
   the machine layer's stderr diagnostics through `note!` (they are written
   on the fault-release and shutdown paths). A closed stdout or stderr
@@ -718,7 +749,7 @@ not seeing the daemon's persisted estop latch.
   its commit, so a request while the last piece may be committed answers
   `false` instead of `true` and being dropped. No deterministic test (the
   window is inside one motion step); argued in the code.
-- **`kiseki-cli batch` over the request limit** (1 MiB, the daemon's
+- **`ks batch` over the request limit** (1 MiB, the daemon's
   `MAX_REQUEST`; the client's copy is checked against it by a test) is
   refused before sending, exit 1, naming `print` and `exec --file`.
 - **`heater.calibrate`** restores the fan's duty from before, refuses a
@@ -739,7 +770,7 @@ not seeing the daemon's persisted estop latch.
   to the interpreter as written; `;` is no longer a separator and starts
   a comment as in G-code (`exec 'G28' 'G1 X10'`). A commented-out heater
   line copied from a slicer file no longer heats. `exec --file`/`batch`,
-  `kiseki-cli console` and `kiseki-cli gcode` never split on `;` (checked).
+  `ks console` and `ks gcode` never split on `;` (checked).
   Tests: `oneshot` `exec_arguments_are_one_line_each_and_read_stdin`;
   `oneshot_bin` `exit_codes_of_check_run_print_exec_and_usage`
   (`exec ... 'G1 X1 ; M104 S200' 'M105 ; M104 S240' M105` sets no heater;
@@ -749,7 +780,7 @@ not seeing the daemon's persisted estop latch.
   after the config loads and before any device is opened; set, or
   unreadable for any reason but "not found" (a missing directory counts as
   not found), it refuses with exit 3 naming the file, the reason and
-  `kiseki-cli recover` (`oneshot::check_persisted_latch`). `--data` comes
+  `ks recover` (`oneshot::check_persisted_latch`). `--data` comes
   up latched as before; `--sim` and `check` do not look. Tests: `oneshot`
   `a_persisted_latch_refuses_a_real_one_shot` (absent directory, absent
   file, set, empty, a directory at the path); `oneshot_bin`
@@ -804,12 +835,12 @@ passed on hardware (session of 2026-12-03), without waiting for the rest
 of epic ksk-esyi.
 
 Removed: `crates/kiseki-cli/src/machine_cmd.rs` (1626 lines) and its
-dispatch; `kiseki-cli`'s `socketcan` feature and its dependencies on
+dispatch; `ks`'s `socketcan` feature and its dependencies on
 `kiseki-config`, `kiseki-gcode`, `kiseki-machine`, `kiseki-host` and
 `kiseki-link` (`kiseki-config` and `kiseki-machine` stay as
-dev-dependencies of the in-process client tests). `kiseki-cli --config
+dev-dependencies of the in-process client tests). `ks --config
 ...` (anywhere on the line) is refused with exit 64 and a hint naming the
-`kiseki-printer` one-shots and the daemon with `kiseki-cli console`
+`ks-printer` one-shots and the daemon with `ks console`
 (test `client_bin` `the_removed_standalone_path_is_refused_with_a_hint`).
 
 Tests:
@@ -818,46 +849,46 @@ Tests:
 |---|---|---|
 | `kiseki-cli/tests/eddy_session.rs` | X/Y refused during an eddy calibration session (machine layer, CLI path) | `kiseki-printer/tests/integration/eddy.rs` `xy_motion_is_refused_during_a_session` (in-process through the daemon: G1/G0/G28 X, `machine.home` X/Y, X/Y `machine.force_move`, Z homing, nothing moved) |
 | `kiseki-cli/tests/interactive_liveness.rs` | a session with motors enabled that sends nothing keeps the drivers (1 s host-loss timeout, bare config) | new `kiseki-printer/tests/integration/idle_liveness.rs` (daemon enabled, then 30 s virtual idle, bare config at 1 s: still `ready`, no error); device-side gap measurements in `kiseki-machine/tests/integration/liveness.rs` (ten virtual minutes, USB, CAN, RP2040) |
-| `kiseki-printer/tests/ownership.rs`, standalone `--config ... machine` as the second owner (two tests) | a second owner is refused before it sends a byte, naming the owner | the same tests with a `kiseki-printer ... exec M114` one-shot as the second owner (refused, owner named, the pty master still has 0 bytes) |
-| `ownership.rs` `an_interactive_cli_session_owns_its_printer_until_it_ends` | the owner holds the lock for its whole life with motors enabled; released after it ends | `a_running_oneshot_owns_its_printer_until_it_ends` (a one-shot `exec M17 "G4 S120"` owns it; a second one-shot and `kiseki-device` refused; SIGINT ends it; `kiseki-device identify` then works) |
+| `kiseki-printer/tests/ownership.rs`, standalone `--config ... machine` as the second owner (two tests) | a second owner is refused before it sends a byte, naming the owner | the same tests with a `ks-printer ... exec M114` one-shot as the second owner (refused, owner named, the pty master still has 0 bytes) |
+| `ownership.rs` `an_interactive_cli_session_owns_its_printer_until_it_ends` | the owner holds the lock for its whole life with motors enabled; released after it ends | `a_running_oneshot_owns_its_printer_until_it_ends` (a one-shot `exec M17 "G4 S120"` owns it; a second one-shot and `ks-device` refused; SIGINT ends it; `ks-device identify` then works) |
 | `ownership.rs` `a_cli_session_keeps_its_boards_identity_across_a_reset` | an owner keeps the board's USB identity across a reset | `the_daemon_keeps_a_usb_board_while_absent_and_across_re_enumeration` (the daemon is the owner that spans resets; a one-shot ends on a lost link) |
-| `machine_cmd.rs` unit tests (argument parsing) | the standalone parser | the parser tests of `kiseki-printer` (`main.rs`) |
+| `machine_cmd.rs` unit tests (argument parsing) | the standalone parser | the parser tests of `ks-printer` (`main.rs`) |
 
 Capability table (every standalone capability against its replacement):
 
 | standalone | replacement | note |
 |---|---|---|
-| `--config FILE ... config` | `kiseki-printer --config FILE check` | same summary, board-file locations and warnings |
-| `machine "A; B"` (scripted, virtual time) | `kiseki-printer --config FILE [--sim] exec LINE...` (one-shot), or `kiseki-cli batch`/`console` against the daemon | `exec` takes G-code lines; REPL words map below |
-| `machine` (interactive prompt, real time) | daemon `kiseki-printer --config FILE [--sim]` + `kiseki-cli console` | the console teaches the old words (decision row of ksk-mtl4) |
+| `--config FILE ... config` | `ks-printer --config FILE check` | same summary, board-file locations and warnings |
+| `machine "A; B"` (scripted, virtual time) | `ks-printer --config FILE [--sim] exec LINE...` (one-shot), or `ks batch`/`console` against the daemon | `exec` takes G-code lines; REPL words map below |
+| `machine` (interactive prompt, real time) | daemon `ks-printer --config FILE [--sim]` + `ks console` | the console teaches the old words (decision row of ksk-mtl4) |
 | REPL: quit gate (`quit` twice) and release warnings | none needed | a client that ends releases nothing; the motors release on `disable`, estop, daemon stop |
 | REPL: end of input releases the motors | none needed | as above; ending a one-shot runs the daemon's shutdown (decision 4) |
-| `status` | `kiseki-cli status [--verbose]`, `state.get` | gap 2, closed by ksk-5mvm: drivers not yet released and forced fans in `status`; clock figures, background samples, link counters and the simulated toolhead under `--verbose` (`diagnostics` in the state document) |
-| `endstops` | `kiseki-cli endstops`, `machine.endstops` | |
-| `home [x y z]` | `kiseki-cli home`, `G28` | |
+| `status` | `ks status [--verbose]`, `state.get` | gap 2, closed by ksk-5mvm: drivers not yet released and forced fans in `status`; clock figures, background samples, link counters and the simulated toolhead under `--verbose` (`diagnostics` in the state document) |
+| `endstops` | `ks endstops`, `machine.endstops` | |
+| `home [x y z]` | `ks home`, `G28` | |
 | `move X Y Z F` | `G1`/`G0` | |
-| `position` | `M114`, state `position`; `kiseki-cli status --verbose` | motor-frame position, the bed mesh line (`motor - logical = mesh x fade`) and every motor in microsteps (ksk-5mvm; were ksk-km1o, ksk-gnj9) |
-| `enable` / `disable` / `recover` | `kiseki-cli enable` / `disable` / `recover` | |
-| `shutdown` | `kiseki-cli estop` (latched) or `M84` with heaters off | dropped by section 5 |
+| `position` | `M114`, state `position`; `ks status --verbose` | motor-frame position, the bed mesh line (`motor - logical = mesh x fade`) and every motor in microsteps (ksk-5mvm; were ksk-km1o, ksk-gnj9) |
+| `enable` / `disable` / `recover` | `ks enable` / `disable` / `recover` | |
+| `shutdown` | `ks estop` (latched) or `M84` with heaters off | dropped by section 5 |
 | `sleep S` | console `sleep S`; `G4` | |
-| `temps` | `kiseki-cli temps [--verbose]` | gap 2 closed by ksk-5mvm (control mode and °C per ADC code under `--verbose`, a forced fan in `status`); thermal warnings are `warn` events `thermal: ...` (gap 3, closed in the gap round) |
+| `temps` | `ks temps [--verbose]` | gap 2 closed by ksk-5mvm (control mode and °C per ADC code under `--verbose`, a forced fan in `status`); thermal warnings are `warn` events `thermal: ...` (gap 3, closed in the gap round) |
 | `heat H T` / `wait H` | `M104`/`M140`, `M109`/`M190` | a heater neither extruder nor bed: OPEN (section 5) |
 | `fan F D` | `SET_FAN FAN=F SPEED=D` | |
 | `led L B` | `SET_LED LED=L BRIGHTNESS=B` | |
 | `mesh neopixel NAME R G B [W] [@a-b]` | `SET_LED LED=NAME RED= GREEN= BLUE= [WHITE=] [INDEX=\|RANGE=]` | |
-| `calibrate H T [fan]` | `kiseki-cli heater calibrate`, `heater.calibrate` | |
+| `calibrate H T [fan]` | `ks heater calibrate`, `heater.calibrate` | |
 | `z-tilt` | `Z_TILT_ADJUST` (progress events) | |
-| `mesh calibrate` / `clear` / `show` | `BED_MESH_CALIBRATE`/`G29`, `BED_MESH_CLEAR`, `kiseki-cli mesh` | |
-| `probe-at X Y` | `kiseki-cli probe-at`, `probe.at` | |
-| `eddy-probe` | `kiseki-cli eddy status`, `eddy.status` | chip ids, calibration, reading, poll timing (`polls`) and the far advice (gap 1, closed in the gap round) |
-| `eddy-probe-calibrate start/accept/abort` | `kiseki-cli eddy start/accept/abort` | machine-layer messages now name these |
-| `force-move ...` | `kiseki-cli force-move`, `FORCE_MOVE`, `machine.force_move` | |
+| `mesh calibrate` / `clear` / `show` | `BED_MESH_CALIBRATE`/`G29`, `BED_MESH_CLEAR`, `ks mesh` | |
+| `probe-at X Y` | `ks probe-at`, `probe.at` | |
+| `eddy-probe` | `ks eddy status`, `eddy.status` | chip ids, calibration, reading, poll timing (`polls`) and the far advice (gap 1, closed in the gap round) |
+| `eddy-probe-calibrate start/accept/abort` | `ks eddy start/accept/abort` | machine-layer messages now name these |
+| `force-move ...` | `ks force-move`, `FORCE_MOVE`, `machine.force_move` | |
 | any G-code line | `gcode.run`, `exec`, console | |
-| `gcode FILE\|-` | `kiseki-printer ... exec --file FILE\|- --stats` | per-device CAN frames, link counters, the simulated CAN bus total and load (gap 4) and the heater hold lines (ksk-5mvm; were ksk-v9hw, ksk-pylt) |
-| `print FILE` (progress line, `p`/`r`/`c` keys, Ctrl-C cancels, second halts) | `kiseki-printer ... run FILE` (alias `print`) | second signal estops (latched in memory); exit codes of section 2 |
-| `--board-dir`, `--include-dir`, `--no-rt`, `--sim`, `--seed`, `--realtime`, `--pace`, `--telemetry` | the same `kiseki-printer` options | |
+| `gcode FILE\|-` | `ks-printer ... exec --file FILE\|- --stats` | per-device CAN frames, link counters, the simulated CAN bus total and load (gap 4) and the heater hold lines (ksk-5mvm; were ksk-v9hw, ksk-pylt) |
+| `print FILE` (progress line, `p`/`r`/`c` keys, Ctrl-C cancels, second halts) | `ks-printer ... run FILE` (alias `print`) | second signal estops (latched in memory); exit codes of section 2 |
+| `--board-dir`, `--include-dir`, `--no-rt`, `--sim`, `--seed`, `--realtime`, `--pace`, `--telemetry` | the same `ks-printer` options | |
 | `--pty`, `--sim-start`, `--sim-scale`, `--sim-bed-tilt`, `--sim-bed-surface` | `--sim-pty` and the same `--sim-*` options | |
-| `--unknown`, `--stop-at-corners`, `--merge-tolerance`, `--allow-firmware-mismatch`, `--force-can-reset` | the same `kiseki-printer` options | |
+| `--unknown`, `--stop-at-corners`, `--merge-tolerance`, `--allow-firmware-mismatch`, `--force-can-reset` | the same `ks-printer` options | |
 | SIGINT/SIGTERM: halt, motors kept enabled, exit 130 | one-shot: first signal cancels or aborts (130), second estops (131); the daemon's shutdown releases the motors | decided in section 2 and decision 4 |
 | `print` on real devices exits without releasing the motors | a one-shot ends through the daemon's shutdown (motors released) | decision 4 |
 
@@ -879,7 +910,7 @@ Gaps with no replacement in the first round (1 and 3 are closed by the gap round
    ADC code, a fan forced on by the device. Used by bring-up and
    thermal hardware tests and by developers. Smallest replacement:
    optional fields in `DeviceState`, `HeaterState`, `FanState` rendered
-   by `kiseki-cli status`/`temps` (an API addition; web fixture).
+   by `ks status`/`temps` (an API addition; web fixture).
 3. **Thermal warnings.** `temps` printed `Machine::take_thermal_warnings`
    (a temperature sensor failing or coming back, a `cool` fan at its
    fault duty: warnings, not faults); the daemon never drains them, so
@@ -892,9 +923,9 @@ Gaps with no replacement in the first round (1 and 3 are closed by the gap round
    one-shot's statistics.
 
 Messages that named the standalone commands now name the current ones
-(the machine layer's eddy messages say `kiseki-cli eddy start|accept|abort`;
-the flash tool's ownership refusal says "end that kiseki-printer or
-kiseki-device run"). The open hwtest procedures that spell `kiseki-cli
+(the machine layer's eddy messages say `ks eddy start|accept|abort`;
+the flash tool's ownership refusal says "end that ks-printer or
+ks-device run"). The open hwtest procedures that spell `ks
 --config` are rewritten separately (beans, not this slice's commit).
 
 Gap round (simulator only; the shapes in B and C are PROPOSED in
@@ -902,9 +933,9 @@ Gap round (simulator only; the shapes in B and C are PROPOSED in
 
 | gap | what was built | where | tests |
 |---|---|---|---|
-| CAN build of the daemon | no feature (fix round, PROPOSED in `docs/decisions.md`): SocketCAN is compiled whenever the target is Linux (`kiseki-link`'s `socketcan_io` under `cfg(all(feature = "std", target_os = "linux"))`, the `socketcan` dependency Linux-only; every crate above gates by `cfg(target_os = "linux")`); the `socketcan` feature is gone from `kiseki-link`, `kiseki-host`, `kiseki-sim`, `kiseki-machine`, `kiseki-device` and `kiseki-printer`; on another OS a CAN device is refused at bring-up; the vcan tests are `#[ignore]`d with their setup named | the crates' `Cargo.toml`; `docs/development.md` "SocketCAN"; user guide pages 1, 4 and 5 | builds; vcan tests not run (no `vcan0` here); no CAN hardware run |
-| 1. eddy poll timing | `EddyStatusResult` gains `polls` (`EddyPolls`: `polls`, `poll_min_us`, `poll_typical_us`, `poll_max_us`, `interval_max_us`; `null` when the probe is not working) and `polls_error`; `output` gains the line `  eddy probe polls with data since the previous \`eddy status\` by any client: N, each MIN..MAX us (typical T us), longest interval between polls I us` (or `  eddy probe polls with data: none measured (simulator, or no conversion)`), and for a far reading `  reading: far (amplitude-high): ...` followed by `  Before homing Z, hold the nozzle a few mm above the bed and check that a numeric height appears here.`; `kiseki-cli eddy status` prints `output`. Each `eddy.status` starts a new poll window, one for the whole device (not per client: a second client's call takes the window; the first call after bring-up covers the time since boot) | `kiseki-api`, `kiseki-printer` `core.rs`/`eddy.rs`, web types and fixture | `kiseki-printer/tests/integration/eddy.rs` `status_reports_poll_timing_and_far_advice` |
-| 3. thermal warnings | the publisher thread drains `Machine::try_take_thermal_warnings` after each state refresh (never waiting for the machine lock) into one `warn` event `thermal: <warning>` each, kept in the event log (`log.get`); the machine already writes its `machine: WARNING: ...` line to stderr. The machine raises each warning once per change, so a standing fault gives one event, not one per poll. Read-only: no fault or heater path changed | `kiseki-machine` `machine.rs`, `kiseki-printer` `core.rs` | `kiseki-printer/tests/integration/daemon.rs` `thermal_warnings_become_warn_events_once_per_change` (Trident example, `bay` sensor open for 10 s: two events, machine idle; reading again: two events) |
+| CAN build of the daemon | no feature (fix round, PROPOSED in `docs/decisions.md`): SocketCAN is compiled whenever the target is Linux (`kiseki-link`'s `socketcan_io` under `cfg(all(feature = "std", target_os = "linux"))`, the `socketcan` dependency Linux-only; every crate above gates by `cfg(target_os = "linux")`); the `socketcan` feature is gone from `kiseki-link`, `kiseki-host`, `kiseki-sim`, `kiseki-machine`, `kiseki-device` and `ks-printer`; on another OS a CAN device is refused at bring-up; the vcan tests are `#[ignore]`d with their setup named | the crates' `Cargo.toml`; `docs/development.md` "SocketCAN"; user guide pages 1, 4 and 5 | builds; vcan tests not run (no `vcan0` here); no CAN hardware run |
+| 1. eddy poll timing | `EddyStatusResult` gains `polls` (`EddyPolls`: `polls`, `poll_min_us`, `poll_typical_us`, `poll_max_us`, `interval_max_us`; `null` when the probe is not working) and `polls_error`; `output` gains the line `  eddy probe polls with data since the previous \`eddy status\` by any client: N, each MIN..MAX us (typical T us), longest interval between polls I us` (or `  eddy probe polls with data: none measured (simulator, or no conversion)`), and for a far reading `  reading: far (amplitude-high): ...` followed by `  Before homing Z, hold the nozzle a few mm above the bed and check that a numeric height appears here.`; `ks eddy status` prints `output`. Each `eddy.status` starts a new poll window, one for the whole device (not per client: a second client's call takes the window; the first call after bring-up covers the time since boot) | `kiseki-api`, `ks-printer` `core.rs`/`eddy.rs`, web types and fixture | `kiseki-printer/tests/integration/eddy.rs` `status_reports_poll_timing_and_far_advice` |
+| 3. thermal warnings | the publisher thread drains `Machine::try_take_thermal_warnings` after each state refresh (never waiting for the machine lock) into one `warn` event `thermal: <warning>` each, kept in the event log (`log.get`); the machine already writes its `machine: WARNING: ...` line to stderr. The machine raises each warning once per change, so a standing fault gives one event, not one per poll. Read-only: no fault or heater path changed | `kiseki-machine` `machine.rs`, `ks-printer` `core.rs` | `kiseki-printer/tests/integration/daemon.rs` `thermal_warnings_become_warn_events_once_per_change` (Trident example, `bay` sensor open for 10 s: two events, machine idle; reading again: two events) |
 
 ### Printer diagnostics in the state document (ksk-5mvm; simulator only)
 
@@ -917,20 +948,20 @@ section 17. Clients:
 
 | old readout | now |
 |---|---|
-| `status`: clock ppm, uncertainty, samples per device; background samples | `kiseki-cli status --verbose`: `device NAME: clock +47.2 ppm, uncertainty 289.2 us, 30 samples; link sent ... received ...` and `background clock samples: N` |
-| `status`: drivers not yet confirmed released | `kiseki-cli status` (always): `drivers not yet confirmed released (retried every second): NAMES` |
-| `status`: simulated toolhead | `kiseki-cli status --verbose`: `simulated toolhead: X.. Y.. Z..` (`--sim`) |
-| `temps`: control mode, °C per ADC code | `kiseki-cli temps --verbose` (and `status --verbose`): `  heater NAME: duty D %, bang-bang, 0.14 °C/ADC code here` |
-| `temps`: fan forced on by the device | `kiseki-cli status`: `fan NAME: 100 % (forced on by the device: heater link or cooling backstop)` |
-| `position`: mesh readout, microsteps | `kiseki-cli status --verbose`: `motor position: X.. Y.. Z..`, `  bed mesh at X Y: logical Z, motor Z, motor - logical = mesh x fade`, `  stepper NAME: DEV:I at N usteps (MM mm)` |
-| `gcode` on a CAN simulation: bus frames and load | `exec --file --stats` / `kiseki-cli batch --stats`: `  simulated CAN bus: N frames, R/s over the run, R/s over the planned motion (up to L % of classic CAN at 1000 kbit/s)` (an upper bound: every frame of the run over the planned motion time) and per device `  link NAME: sent ... received ...` |
-| `gcode`: heater hold line | the same statistics and the end of a job (`kiseki-printer run`, `kiseki-cli print`): `  heater NAME: held T °C within -a/+b °C over N readings; now T °C, target T °C`, over the run only (a heater with no target in the run prints nothing; a target not settled by the end: `...; target T °C not reached by the end; now T °C`) |
+| `status`: clock ppm, uncertainty, samples per device; background samples | `ks status --verbose`: `device NAME: clock +47.2 ppm, uncertainty 289.2 us, 30 samples; link sent ... received ...` and `background clock samples: N` |
+| `status`: drivers not yet confirmed released | `ks status` (always): `drivers not yet confirmed released (retried every second): NAMES` |
+| `status`: simulated toolhead | `ks status --verbose`: `simulated toolhead: X.. Y.. Z..` (`--sim`) |
+| `temps`: control mode, °C per ADC code | `ks temps --verbose` (and `status --verbose`): `  heater NAME: duty D %, bang-bang, 0.14 °C/ADC code here` |
+| `temps`: fan forced on by the device | `ks status`: `fan NAME: 100 % (forced on by the device: heater link or cooling backstop)` |
+| `position`: mesh readout, microsteps | `ks status --verbose`: `motor position: X.. Y.. Z..`, `  bed mesh at X Y: logical Z, motor Z, motor - logical = mesh x fade`, `  stepper NAME: DEV:I at N usteps (MM mm)` |
+| `gcode` on a CAN simulation: bus frames and load | `exec --file --stats` / `ks batch --stats`: `  simulated CAN bus: N frames, R/s over the run, R/s over the planned motion (up to L % of classic CAN at 1000 kbit/s)` (an upper bound: every frame of the run over the planned motion time) and per device `  link NAME: sent ... received ...` |
+| `gcode`: heater hold line | the same statistics and the end of a job (`ks-printer run`, `ks print`): `  heater NAME: held T °C within -a/+b °C over N readings; now T °C, target T °C`, over the run only (a heater with no target in the run prints nothing; a target not settled by the end: `...; target T °C not reached by the end; now T °C`) |
 
 `M114` is unchanged (logical position only).
 
-## 25. Console line editor and `kiseki-cli tui` as built (ksk-opou; simulator and pty only)
+## 25. Console line editor and `ks tui` as built (ksk-opou; simulator and pty only)
 
-User request 2026-12-03. `kiseki-cli` gained:
+User request 2026-12-03. `ks` gained:
 
 * `editor.rs`: a line editor as a pure state machine (key in; buffer,
   cursor, action out): movement and kill keys, history with the typed
@@ -953,7 +984,7 @@ User request 2026-12-03. `kiseki-cli` gained:
   SIGTERM/SIGHUP (and a SIGINT from outside) end the session through the
   front end's restore; a panic hook restores the terminal; a lost daemon
   returns through the same drop. Colours unless `NO_COLOR`.
-* `tui.rs`: `kiseki-cli tui`, a ratatui front end (`TuiFront`, generic
+* `tui.rs`: `ks tui`, a ratatui front end (`TuiFront`, generic
   over the back end so tests draw on `TestBackend`): status panel from
   the object model (`objects.subscribe`, drawn as the state document
   view; OM2), scrollback log (5000 entries, wrapped, PgUp/PgDn,
@@ -970,7 +1001,7 @@ tests (tiny terminals, scrollback), and TUI sessions over the shared
 runner against the simulated daemon in virtual time (a job in progress,
 an estop latch with Ctrl-C abort, scrollback and follow, a small
 terminal); the existing console tests unchanged. Run by hand in tmux
-against `kiseki-printer --sim`: the upload case, type-ahead redraw, a
+against `ks-printer --sim`: the upload case, type-ahead redraw, a
 print and an estop in the TUI, a lost daemon from both front ends
 (terminal restored, exit 3).
 

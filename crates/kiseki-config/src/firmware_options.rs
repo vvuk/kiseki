@@ -43,7 +43,7 @@ fn on_off(b: bool) -> &'static str {
 /// firmware build scripts read too: the STM32H723 and the STM32H750). Called by `cargo build-fw` and by the derivation (so no
 /// image claims a bridge it lacks), by the host's bring-up of real devices
 /// (so no host waits for an interface that cannot appear) and by
-/// `kiseki-printer check` without `--sim`. The simulator takes the node on
+/// `ks-printer check` without `--sim`. The simulator takes the node on
 /// any chip.
 pub fn refuse_unbuilt(d: &crate::DeviceConfig) -> Result<(), String> {
     let Some(b) = &d.bridge else {

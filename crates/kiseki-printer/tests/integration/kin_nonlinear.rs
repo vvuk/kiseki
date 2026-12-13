@@ -9,7 +9,7 @@
 //! toolhead's live position and the machine's motor position as unknown
 //! (null), never zero.
 //!
-//! In process: the `kiseki-printer` binary a workspace test build links
+//! In process: the `ks-printer` binary a workspace test build links
 //! is built without `kiseki-config`'s `test-kinematics` feature (it
 //! answers `unknown value "test-warp"`), so the binary cannot be asked.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -43,7 +43,7 @@ fn a_config_needing_fitted_segments_stays_at_config_error() {
         t.replace("kinematics \"cartesian\"", "kinematics \"test-warp\""),
     )
     .unwrap();
-    // What `kiseki-printer check` and the daemon's start load and print
+    // What `ks-printer check` and the daemon's start load and print
     // (`main`'s `load_config`: `PrinterConfig::load` of the file, its
     // diagnostics one per line).
     let load = {

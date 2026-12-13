@@ -95,7 +95,7 @@ pub struct StateView<'a> {
 
 /// The objects a macro reads that this crate does not read itself
 /// (`docs/api-object-model-proposal.md` section 7.4): the daemon
-/// (`kiseki-printer`) supplies them, built by the same functions as its
+/// (`ks-printer`) supplies them, built by the same functions as its
 /// published model. Machine-sourced objects are built from a live look at
 /// the machine; the daemon builds `daemon` and `job` freshly at
 /// evaluation, the rest (`config`, `last_job`, `files`, `calibration.eddy`,

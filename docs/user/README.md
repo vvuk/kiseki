@@ -30,7 +30,7 @@ before you connect motors or heaters, and see
 
 | # | chapter | what it covers |
 |---|---|---|
-| 6 | [Running Kiseki](06-running-kiseki.md) | `kiseki-printer`, `kiseki-cli`, the console, printing, homing, calibration, the web pages |
+| 6 | [Running Kiseki](06-running-kiseki.md) | `ks-printer`, `ks`, the console, printing, homing, calibration, the web pages |
 | 7 | [Other commands](07-other-commands.md) | one-shot commands and the monitor |
 | 8 | [Supported G-code](08-supported-gcode.md) | every command Kiseki accepts, and what happens to the rest |
 | 9 | [Macros](09-macros.md) | your own G-code commands |
@@ -39,7 +39,7 @@ before you connect motors or heaters, and see
 
 | # | chapter | what it covers |
 |---|---|---|
-| 10 | [Talking to a device](10-talking-to-a-device.md) | `kiseki-device`, the board-level debug tool |
+| 10 | [Talking to a device](10-talking-to-a-device.md) | `ks-device`, the board-level debug tool |
 | 11 | [Hardware status](11-hardware-status.md) | what has run on real hardware |
 | 12 | [Compared with Klipper](12-compared-with-klipper.md) | how Kiseki differs in design and implementation |
 

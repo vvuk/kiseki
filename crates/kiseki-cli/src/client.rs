@@ -2,12 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `kiseki-cli [--socket SOCK] COMMAND`: the client of a running
-//! `kiseki-printer` over its Unix socket (`docs/binaries-proposal.md`
+//! `ks [--socket SOCK] COMMAND`: the client of a running
+//! `ks-printer` over its Unix socket (`docs/binaries-proposal.md`
 //! section 6; one JSON message per line, types in `kiseki-api`).
 //!
 //! ```text
-//! kiseki-cli [--socket SOCK] COMMAND
+//! ks [--socket SOCK] COMMAND
 //!   status                       state summary, machine, heaters, sensors, fans, LEDs, job
 //!   temps                        heaters and temperature sensors
 //!   endstops                     every endstop's level, read now
@@ -191,7 +191,7 @@ impl SocketTransport {
     pub fn connect(path: &Path) -> Res<SocketTransport> {
         let s = UnixStream::connect(path).map_err(|e| {
             Fail::no_daemon(format!(
-                "{}: {e} (is kiseki-printer running? its socket: --socket PATH)",
+                "{}: {e} (is ks-printer running? its socket: --socket PATH)",
                 path.display()
             ))
         })?;
@@ -455,7 +455,7 @@ pub const COMMANDS: [&str; 40] = [
 ];
 
 /// The usage text.
-pub const USAGE: &str = "usage: kiseki-cli [--socket SOCK] COMMAND
+pub const USAGE: &str = "usage: ks [--socket SOCK] COMMAND
   status [--verbose] | temps [--verbose] | endstops | mesh [show|calibrate|clear] | log [--after SEQ] [--limit N]
   gcode LINE... | batch FILE|- [--stats] | home [x] [y] [z]
   force-move [x=MM] [y=MM] [z=MM] [speed=MM/S]
@@ -474,7 +474,7 @@ pub const USAGE: &str = "usage: kiseki-cli [--socket SOCK] COMMAND
   tui                          full-screen session: status panel, log, input line
   monitor [--plain] [--record FILE[.gz]] [--url [ws://]HOST:PORT] [--token-file FILE]
                                (the telemetry monitor over the daemon's TCP port, default 127.0.0.1:8780)
-SOCK defaults to $XDG_RUNTIME_DIR/kiseki.sock. Device-level commands: kiseki-device.";
+SOCK defaults to $XDG_RUNTIME_DIR/kiseki.sock. Device-level commands: ks-device.";
 
 /// The commands that are answered at once even while a queued command
 /// runs (immediate class): the console sends them at once when typed
@@ -615,7 +615,7 @@ pub fn parse_args(args: &[String]) -> Res<(PathBuf, Vec<String>)> {
         match args[i].as_str() {
             "--daemon" => {
                 return Err(Fail::usage(
-                    "kiseki-cli is the daemon client; drop --daemon (the socket is --socket SOCK)",
+                    "ks is the daemon client; drop --daemon (the socket is --socket SOCK)",
                 ));
             }
             "--socket" => {
@@ -1018,7 +1018,7 @@ const ACCEL_USAGE: &str =
 
 /// `accel record ...`: a raw recording of an accelerometer at rest
 /// (`accel.record`), its rows fetched by `accel.data` into FILE as CSV
-/// (`docs/user/`, "kiseki-cli").
+/// (`docs/user/`, "ks").
 fn accel(c: &mut Conn, rest: &[&str], out: &mut dyn Write) -> Res<()> {
     let ["record", name, opts @ ..] = rest else {
         return Err(Fail::usage(ACCEL_USAGE));
@@ -1510,7 +1510,7 @@ fn batch(c: &mut Conn, rest: &[&str], out: &mut dyn Write, console: bool) -> Res
     if size + BATCH_ENVELOPE > DAEMON_MAX_REQUEST {
         return Err(Fail::failed(format!(
             "batch {file}: {size} bytes as a request, over the daemon's limit of {} bytes; \
-             upload it and `print` it, or run it with `kiseki-printer exec --file` without a daemon",
+             upload it and `print` it, or run it with `ks-printer exec --file` without a daemon",
             DAEMON_MAX_REQUEST - BATCH_ENVELOPE
         )));
     }
@@ -1678,7 +1678,7 @@ fn upload(rest: &[&str], out: &mut dyn Write) -> Res<UploadResult> {
     let len = f.metadata()?.len();
     let mut s = std::net::TcpStream::connect(&addr).map_err(|e| {
         Fail::no_daemon(format!(
-            "{addr}: {e} (the daemon's TCP port: --listen of kiseki-printer; --http here)"
+            "{addr}: {e} (the daemon's TCP port: --listen of ks-printer; --http here)"
         ))
     })?;
     write!(
@@ -2106,6 +2106,6 @@ mod tests {
         let e = main(&s(&["--socket", "/nonexistent/k.sock", "status"]), &mut out);
         let e = e.unwrap_err();
         assert_eq!(e.code, EXIT_NO_DAEMON);
-        assert!(e.msg.contains("is kiseki-printer running?"), "{e}");
+        assert!(e.msg.contains("is ks-printer running?"), "{e}");
     }
 }

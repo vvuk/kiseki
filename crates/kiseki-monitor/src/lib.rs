@@ -4,8 +4,8 @@
 
 //! `kiseki-monitor`: the monitor's library (`docs/monitor.md`,
 //! `docs/monitor-in-daemon-proposal.md`). The daemon runs the feed
-//! in-process and serves it on its TCP port; `kiseki-cli monitor` is the
-//! terminal client; `kiseki-printer replay` serves a recording. Nothing
+//! in-process and serves it on its TCP port; `ks monitor` is the
+//! terminal client; `ks-printer replay` serves a recording. Nothing
 //! here reads the host's machine: the host only writes counters.
 //!
 //! * [`history`]: history of a stream, full rate then decimated, line-first

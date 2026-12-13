@@ -1042,13 +1042,13 @@ fn a_held_identity_lock_refuses_naming_the_owner() {
         .unwrap();
     file.try_lock().unwrap();
     file.set_len(0).unwrap();
-    writeln!(&file, "pid 4242, kiseki-printer").unwrap();
+    writeln!(&file, "pid 4242, ks-printer").unwrap();
     let mut f = Fake::new("lk-27");
     let e = run(target("lk-27"), probe_req(), &mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(
         e.message.starts_with(
-            "device mcu is owned by kiseki-printer (pid 4242). Stop it (systemctl stop kiseki-printer"
+            "device mcu is owned by ks-printer (pid 4242). Stop it (systemctl stop kiseki"
         ),
         "{e}"
     );

@@ -8,7 +8,7 @@ import Control from './routes/Control.svelte';
 import Monitor from './routes/Monitor.svelte';
 
 /** The app's sections. The monitor and the control page talk to
- *  `kiseki-printer` on the port that served the page; the configuration
+ *  `ks-printer` on the port that served the page; the configuration
  *  front end is added here as a further entry. */
 export interface Route {
   path: string;

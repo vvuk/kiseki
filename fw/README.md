@@ -239,7 +239,7 @@ in the hwtest beans (`beans list -S hwtest`).
   thread-mode site held the link lock (it no longer delays SysTick).
 * `--features bench-stream`: a **bench measurement image** (see "Bench
   image" below): driver enables never driven, no driver bus, no heaters
-  or PWM outputs; streams run with real STEP/DIR writes so `kiseki-device bench
+  or PWM outputs; streams run with real STEP/DIR writes so `ks-device bench
   stream` can measure the motion tick with motors streaming. Not run on
   hardware (test 163).
 * `kiseki/system/timing` (bench image only; other images answer
@@ -322,7 +322,7 @@ in the hwtest beans (`beans list -S hwtest`).
   change cancels a pending or running driver job (no stale reply).
 * Configuration gate (protocol 8, fw-core): after every boot a motor with a
   TMC2209 refuses enable and streams until the host has configured it
-  (`kiseki-device driver setup <motor> --current A`, which needs VM on).
+  (`ks-device driver setup <motor> --current A`, which needs VM on).
   Register writes are refused while the motor is enabled or moving.
 * **Hazard:** enabled drivers stay energised until `motor disable`; closing
   the host or a new USB session does not release them (bean blt-pqc3).
@@ -383,13 +383,13 @@ in the hwtest beans (`beans list -S hwtest`).
   after boot (hardware test #44 only).
 * Reset cause: RCC_CSR flags read and cleared at boot, logged
   (`reset cause ...`) and reported by `kiseki/system/info`;
-  `kiseki-device identify` prints them and warns after a watchdog reset.
+  `ks-device identify` prints them and warns after a watchdog reset.
 * There is no enable-to-first-step delay in the firmware: the host waits
   its settle time (`kiseki_host::tmc2209::ENABLE_SETTLE`) after the enable
   before the first step (hardware test 26).
 * Sensors: none yet; `kiseki/sensor/cfg` is compiled out and answered as an
   unknown key (`UnknownKey`). The TMC2209s must be configured by the
-  host (`kiseki-device driver setup <motor> --current A`) before a motor moves
+  host (`ks-device driver setup <motor> --current A`) before a motor moves
   properly: VREF is unconnected on the SKR, so the power-up default current
   is undefined.
 * Status LED (firmware-owned, never a host pin). The plain slow blink
@@ -595,8 +595,8 @@ hash it expects with). A printer config's bring-up accepts only the hash
 `cargo build-fw <config> --device D` gives (no features, no `--set`), so
 `--features watchdog-test|panic-test|stack-overflow-test|bench-stream|tick-profile` images (any feature) and
 every image built with one of those bench options are refused by a config. To run a config against such an image on purpose, use
-`kiseki-printer --config ... --allow-firmware-mismatch` (a WARNING with both hashes). `cargo build-fw <config> --board-dir DIR` / `--include-dir DIR` add search
-directories for boards and includes as `kiseki-printer` does. An image
+`ks-printer --config ... --allow-firmware-mismatch` (a WARNING with both hashes). `cargo build-fw <config> --board-dir DIR` / `--include-dir DIR` add search
+directories for boards and includes as `ks-printer` does. An image
 built in board mode or from a test config matches a config only when its
 options (and no extra features) equal the config's derived ones.
 
@@ -1264,7 +1264,7 @@ cargo build-fw btt-skr-mini-e3-v3.0 --board --set test-pwm-outputs=PB5:TIM3_CH2,
 ```
 
 Set a duty from the host without any printer config (no heater, no motor):
-`kiseki-device --serial /dev/ttyACM0 pwm <index> <duty> [--hold SECS]`, duty as
+`ks-device --serial /dev/ttyACM0 pwm <index> <duty> [--hold SECS]`, duty as
 `0..1`, `N%` or `A/B` (`1/255`). The spec enters the device build hash
 reported by identify, so every test-PWM-output image differs from the normal
 image (a printer config's bring-up refuses it) and from the others. The
@@ -1310,12 +1310,12 @@ hash like test PWM outputs (a printer config's bring-up refuses the image).
 
 ```sh
 cargo build-fw btt-skr-mini-e3-v3.0 --board --set test-neopixel=PB9:TIM17_CH1
-kiseki-device --serial /dev/ttyACM0 led info
-kiseki-device --serial /dev/ttyACM0 led ff0000 00ff00 0000ff        # raw bytes in wire order
-kiseki-device --serial /dev/ttyACM0 led 00ff00 --repeat 50 --every 5
+ks-device --serial /dev/ttyACM0 led info
+ks-device --serial /dev/ttyACM0 led ff0000 00ff00 0000ff        # raw bytes in wire order
+ks-device --serial /dev/ttyACM0 led 00ff00 --repeat 50 --every 5
 # motion tick with continuous frames (bench image, hardware test #183)
 CARGO_TARGET_DIR=target-bench cargo build-fw btt-skr-mini-e3-v3.0 --board --set test-neopixel=PB9:TIM17_CH1 --features bench-stream
-kiseki-device --serial /dev/ttyACM0 bench stream --profile all --leds 5
+ks-device --serial /dev/ttyACM0 bench stream --profile all --leds 5
 ```
 
 ### Boot-stage marker (`boot-marker`)
@@ -1350,7 +1350,7 @@ CARGO_TARGET_DIR=target-bench-ebb36 cargo build-fw btt-ebb36-v1.2 --board --conf
 ELFs: `target-bench/thumbv6m-none-eabi/release/kiseki-fw-stm32`,
 `target-bench-s/thumbv6m-none-eabi/release/kiseki-fw-stm32`,
 `target-bench-ebb36/thumbv6m-none-eabi/release-small/kiseki-fw-stm32`.
-Run with `kiseki-device --serial DEV bench stream` (`crates/kiseki-device/src/bench.rs`,
+Run with `ks-device --serial DEV bench stream` (`crates/kiseki-device/src/bench.rs`,
 hardware test 163).
 
 What the image guarantees (every difference from the normal image is a
@@ -1366,7 +1366,7 @@ literal-pool addresses):
 | `hal.rs` `Thermal::set_heater`, `set_pwm_output` | the pin write is skipped (behind `core::hint::black_box(false)`, so the optimiser keeps the work before it); the pins stay at their boot-time inactive level. Heater and PWM output counts are the board's, so the thermal chore (ADC sampling, PWM bookkeeping, reports) runs as in the normal image |
 | fw-core `link.rs` (feature `bench`, `Config::bench`) | `kiseki/heater/cfg` and `kiseki/pwm/cfg` refused (`ThermalError::Bench`): no heater is ever armed, no fan link set; `kiseki/heater/set` and `kiseki/pwm/set` dropped |
 | `hal.rs` `Clock::timing`, fw-core `kiseki/system/timing` | answered (normal images: `UnknownKey`); statistics windows for it and the 10 s log (`hal::Window`, `status.rs` `log_stats`) exist only here |
-| `hal.rs` `DeviceIdentity::firmware_version` | `0.1.0-bench` (shown by `kiseki-device identify`) |
+| `hal.rs` `DeviceIdentity::firmware_version` | `0.1.0-bench` (shown by `ks-device identify`) |
 | `main.rs` `CoreConfig::bench` | `true`: `kiseki/system/info` reports `bench: true` (the host's `bench stream` refuses any other device); boot log `BENCH IMAGE (bench-stream): ...` (warn) |
 | `status.rs` `pattern` | host connected: one 300 ms flash, one 100 ms flash, then 1 s dark (instead of the slow blink) |
 
@@ -1817,7 +1817,7 @@ What changes in a timed image:
   (`docs/decisions.md`); priorities by the existing IPR/SHPR stores.
 
 **Bench statistics** (bench-stream images, `kiseki/system/timing` pages 3
-and 4, printed by `kiseki-device bench stream` as `timed steps:`, `event
+and 4, printed by `ks-device bench stream` as `timed steps:`, `event
 interrupt cost:`, `event entry lateness`, `queues:` and `fill` lines):
 handler entries, STEP writes, steps, busy time and the mean per entry,
 per write and per step (one consistent snapshot: the mean per entry can
@@ -1913,7 +1913,7 @@ instead of the build's own (25 on the G0), with a build
 warning; refused without `--features bench-stream`. The image's build hash includes N
 (`kiseki_board::build_options::steps_per_tick_limit_hash`), so a printer config's bring-up refuses it
 (board hash mismatch) and never plans to the hand-set limit. With N = 25,
-`kiseki-device bench stream --profile s` sweeps steady stepping on 1, 2, 3 and
+`ks-device bench stream --profile s` sweeps steady stepping on 1, 2, 3 and
 4 motors and then profile c, each from 1 step per tick upward, and prints a
 table for the refit of the (unvalidated) cost model (hardware test #73).
 On precise-dma and precise-interrupt (K-697) the option replaces the
@@ -2032,7 +2032,7 @@ F1, and `precise-interrupt` on the H7.
   built).
 * **Bench.** `bench-stream` images answer timing page 5 (`TimingPage::StepDma`:
   steps, moved, late, DIR changes, not placed, dropped, high-water, gate
-  trips, re-arms, rings out of step, fill cost); `kiseki-device bench`
+  trips, re-arms, rings out of step, fill cost); `ks-device bench`
   prints it. Feature `gate-stall-test` stalls the motion tick 300 us
   once idle and once in a move (hardware test 375).
 * **Images.** `fw/test-configs/zero-main-precise-dma.kdl` (normal set: with
@@ -2379,7 +2379,7 @@ hwtest 75-87):
   back for the echo check.
 * Reboot to bootloader: Katapult (`bootloader "katapult" offset=0x2000`,
   user decision 2026-11-27: every board has Katapult).
-  `kiseki-device --can can0 --id <ID> bootloader` sends
+  `ks-device --can can0 --id <ID> bootloader` sends
   `kiseki/bootloader/enter` over CAN; the device turns heaters and drivers
   off, answers, and resets into Katapult by the same RAM request as on USB
   (the request does not depend on the transport). Flashing: below.
@@ -2396,7 +2396,7 @@ ip -details link show can0                       # record the adapter's actual s
 sudo ip link set can0 txqueuelen 128             # default 10: bursts hit ENOBUFS (the host backs off, slower)
 sudo ip link set up can0
 cargo build -p kiseki-device
-target/debug/kiseki-device devices --can can0       # passive scan: lists the EBB36
+target/debug/ks-device devices --can can0       # passive scan: lists the EBB36
 ```
 
 A printer config names the toolhead by device id on the CAN interface
@@ -2418,7 +2418,7 @@ instructions. Katapult's `scripts/flashtool.py` on the host. Then:
 cargo build-fw btt-ebb36-v1.2 --board
 arm-none-eabi-objcopy -O binary fw/target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32 kiseki-ebb36.bin
 # Kiseki running: reboot it into Katapult (refused while a motor moves)
-target/debug/kiseki-device --can can0 --id <ID> bootloader
+target/debug/ks-device --can can0 --id <ID> bootloader
 # Katapult speaks its own CAN protocol and addresses nodes by its own UUID:
 python3 flashtool.py -i can0 -q                       # lists the node(s) waiting in Katapult
 python3 flashtool.py -i can0 -u <UUID> -f fw/kiseki-ebb36.bin
@@ -2428,7 +2428,7 @@ Katapult's README says to query only with a single Katapult node waiting.
 The build tool does all of this itself (`cargo build-fw <printer.kdl>
 --device tool --flash`, flash slice 4, `docs/user/05-flashing.md`;
 simulator only, not run on hardware): it addresses the node by the UUID
-computed from the board's `uid_hash` (`kiseki-device ... identify` prints it
+computed from the board's `uid_hash` (`ks-device ... identify` prints it
 as `Katapult CAN UUID`), so other waiting nodes do not matter.
 A board with no valid application (first install, or a failed flash)
 stays in Katapult by itself. Over USB-C (bench image, `link "usb"`)
@@ -2467,7 +2467,7 @@ replaces Katapult; for that build with `bootloader "none"`.
 
 Bench bring-up before any CAN wiring: `link "usb"` builds the same
 firmware with the USB link on the USB-C port (one link per image), so the
-board can be tested with `kiseki-device --serial ...` like the SKR.
+board can be tested with `ks-device --serial ...` like the SKR.
 
 ## Sovol Zero toolhead (STM32F103) -- not run on hardware
 
@@ -2807,18 +2807,18 @@ configuration 400 kHz with the pull-ups off.
 
 Flash by UF2 (the ROM bootloader; nothing else to install): hold BOOTSEL
 while plugging in USB (or while pressing reset), the board appears as a
-USB drive `RPI-RP2`; convert with the in-repo `kiseki-uf2` (no network,
+USB drive `RPI-RP2`; convert with the in-repo `ks-uf2` (no network,
 no other tool; it checks the file it wrote: magics, RP2040 family id
 0xe48bff56, block numbering, first block at 0x1000_0000) and copy:
 
 ```sh
-cargo build-fw btt-eddy-usb --board --out /tmp/images   # writes the UF2 with kiseki-uf2
+cargo build-fw btt-eddy-usb --board --out /tmp/images   # writes the UF2 with ks-uf2
 cp /tmp/images/*.uf2 /media/$USER/RPI-RP2/
 # or by hand: cargo run -q -p kiseki-uf2 -- fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp kiseki-eddy.uf2
 ```
 
 (`elf2uf2-rs` 2.1.1 refuses rustc's ELF: "Unrecognized ABI", OS/ABI byte
-GNU.) Once a Kiseki image runs, `kiseki-device --serial /dev/serial/by-id/usb-Kiseki_*
+GNU.) Once a Kiseki image runs, `ks-device --serial /dev/serial/by-id/usb-Kiseki_*
 bootloader` reboots it into the same ROM drive (BOOTSEL by software; the
 ROM's `reset_to_usb_boot`), so the button is needed only the first time.
 
@@ -2977,7 +2977,7 @@ in the top byte, `kiseki_proto::boot_check`). Per check:
 
 In each of these cases the supervisor keeps feeding the IWDG (motion
 tick and executor run), so there is no reset loop. Recover with
-`kiseki-device bootloader` (or by double-tapping reset when VDD33USB is
+`ks-device bootloader` (or by double-tapping reset when VDD33USB is
 absent).
 
 **CAN on the fallback clock (EBB36).** The bit rate is then as accurate
@@ -3032,7 +3032,7 @@ instead, build Kiseki with `bootloader "sd-card@0x20000"` and flash
 `firmware.bin` from the SD card.
 
 **With Katapult:** `python3 flashtool.py -d /dev/serial/by-id/usb-katapult_<...>-if00 -f fw/kiseki-h723.bin`;
-afterwards `kiseki-device --serial <kiseki dev> bootloader` returns to
+afterwards `ks-device --serial <kiseki dev> bootloader` returns to
 Katapult for the next flash (as below for the G0). Build Katapult with
 `CONFIG_FLASH_SIZE=0x80000` (the whole 512 KiB): Kiseki's FLASH region,
 size budget and `--flash` end are the chip's flash after the offset
@@ -3388,7 +3388,7 @@ python3 flashtool.py -d /dev/serial/by-id/usb-katapult_<...>-if00 -f ~/klipper/o
 image whose bootloader kind cannot be entered by software (`sd-card`,
 `none`): the device keeps running.
 
-Fallback without `kiseki-device` (or with an image older than the endpoint):
+Fallback without `ks-device` (or with an image older than the endpoint):
 the 1200-baud touch by hand: open the port, set 1200 baud, close it (DTR
 drops on close because `hupcl` is on by default):
 
@@ -3414,11 +3414,11 @@ Rules (decided 2026-11-26, PROPOSED):
   STEP idle, every exposed output pin and the status LED inactive.
 * Other bootloader kinds (`sd-card`, `none`, ...): the touch is ignored
   (logged), no reset: a plain reset cannot reach those bootloaders.
-* Protocol endpoint `kiseki/bootloader/enter` (`kiseki-device bootloader`):
+* Protocol endpoint `kiseki/bootloader/enter` (`ks-device bootloader`):
   same reset path; refused for other bootloader kinds (`NotSupported`) and
   while any motor stream runs or is queued (`MotorsMoving`); accepted: halt,
   every driver released, reply, reset 100 ms later (`docs/protocol.md`).
-* CAN: the same endpoint over the node's link (`kiseki-device --can IF --id
+* CAN: the same endpoint over the node's link (`ks-device --can IF --id
   ID bootloader`); Katapult then answers on CAN under its own protocol
   (see "Flash the EBB36").
 
@@ -3485,7 +3485,7 @@ charge-only one). The board can be powered from USB alone for this.
    reset `independent_watchdog: true` and a WARNING line follow.
 
    `board hash` here is the device build hash: it must equal the `device build
-   hash` that `kiseki-device board check` prints for link `usb` of the board file
+   hash` that `ks-device board check` prints for link `usb` of the board file
    the image was built from.
 
 3. Clock sync (50 samples, 5 ms apart):
@@ -3503,7 +3503,7 @@ charge-only one). The board can be powered from USB alone for this.
 4. Call an endpoint by name (needs the schema file for the device's hash):
 
    ```sh
-   cargo run -p kiseki-proto --features std --bin kiseki-schema-dump      # writes schema-out/
+   cargo run -p kiseki-proto --features std --bin ks-schema-dump      # writes schema-out/
    cargo run -p kiseki-device -- --serial /dev/ttyACM0 call kiseki/clock
    cargo run -p kiseki-device -- --serial /dev/ttyACM0 call kiseki/pin/toggle '{"pin":0,"tick":0}'
    ```

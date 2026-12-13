@@ -13,7 +13,7 @@
 //! * `--bitrate N`: the bus bit rate (default 1 Mbit/s; the interface's
 //!   own rate is set with `ip link`), for discovery timeouts.
 //! * `--can-fixed-ids` (debug/simulator only): skip discovery and use the
-//!   fixed node-0 pair 0x100/0x101, e.g. against `kiseki-sim --can IF
+//!   fixed node-0 pair 0x100/0x101, e.g. against `ks-sim --can IF
 //!   --tx-id 0x101 --rx-id 0x100`. Real firmware boots without a node id
 //!   and never answers there.
 //!

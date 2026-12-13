@@ -14,7 +14,7 @@ motor Z = machine Z + mesh(machine X, machine Y) * fade(machine Z)
 ```
 
 It is the "babystep" of a first layer: the user nudges Z (and, if wanted,
-X/Y) while a print runs, through G-code, the API, `kiseki-cli` or the web
+X/Y) while a print runs, through G-code, the API, `ks` or the web
 page.
 
 It is not:
@@ -98,7 +98,7 @@ a move that names no X/Y/Z axis at all.
 | M114 | reports it (above) | read |
 | API | `gcode_offset.set {x?,y?,z?}`, `gcode_offset.adjust {x?,y?,z?}` | immediate |
 | state document | `gcode_offset: {x, y, z}` | |
-| `kiseki-cli` | `kiseki-cli offset z+0.02`, `kiseki-cli offset z=0.1` (several axes per call) | |
+| `ks` | `ks offset z+0.02`, `ks offset z=0.1` (several axes per call) | |
 | web `#/control` | Z buttons -0.05 / -0.01 / +0.01 / +0.05 and an X/Y entry; one request per click, never re-sent; current value from the state document | |
 
 `SET_GCODE_OFFSET` and `GET_GCODE_OFFSET` join the slice-3b console
@@ -149,7 +149,7 @@ No wire change, no `SCHEMA_HASH` change, no firmware change.
 | `move_1_idle` | queues exactly the delta |
 | `mesh_lookup_at_shifted_xy` | with a tilted mesh and fade, X offset changes the mesh value used; fade does not scale `u` |
 | `homing_ignores_offset` | homing and probe-at positions identical with and without `u` |
-| API / CLI / web | `gcode_offset.*` round trip and state document; `kiseki-cli offset` parse; web fixture and a button test (one request per click) |
+| API / CLI / web | `gcode_offset.*` round trip and state document; `ks offset` parse; web fixture and a button test (one request per click) |
 
 ## 9. Costs
 
@@ -162,7 +162,7 @@ planning.
 | slice | content | crates | size |
 |---|---|---|---|
 | 1 | `u` cell, target rule, G92/M114/reset changes, `SET_GCODE_OFFSET`/`GET_GCODE_OFFSET`, `MOVE=1`, limits and config node, allow-list, job summary, simulator tests | `kiseki-gcode`, `kiseki-config`, `kiseki-printer` | ~400 lines + tests |
-| 2 | API methods and state field, `kiseki-cli offset`, web buttons, user guide | `kiseki-api`, `kiseki-printer`, `kiseki-cli`, `web/`, `docs/user` | ~350 lines + tests |
+| 2 | API methods and state field, `ks offset`, web buttons, user guide | `kiseki-api`, `kiseki-printer`, `kiseki-cli`, `web/`, `docs/user` | ~350 lines + tests |
 | later | save offset to config (draft bean) | | |
 
 ## 11. Rejected alternatives
@@ -194,7 +194,7 @@ points left open in the first round:
 | `gcode-offset { max-change }` | `crates/kiseki-config/src/gcode_offset.rs` (range above 0 to 1000 mm) |
 | daemon: one cell in `Shared`, given to every interpreter it makes; `max-change` set from the config at start and on reload; `gcode_offset.set`/`adjust` on the intake thread (immediate; an event in the log when the value changes); state field | `crates/kiseki-printer/src/core.rs` |
 | API types `GcodeOffsetParams`, `GcodeOffsetState` | `crates/kiseki-api` |
-| `kiseki-cli offset` | `crates/kiseki-cli/src/client.rs` |
+| `ks offset` | `crates/kiseki-cli/src/client.rs` |
 | web `#/control`: offset line, Z buttons, X/Y entry with "Set XY" (Job panel) | `web/src/routes/Control.svelte`, `web/src/lib/control/view.svelte.ts` |
 
 Differences from the design above:
@@ -208,7 +208,7 @@ Differences from the design above:
   the whole command before anything is stored (atomic: the offset is
   unchanged, a retry cannot apply the change twice; fix round, review
   finding 1 and 4). DECIDED 2026-12-03 (user confirmed).
-- `kiseki-cli offset` takes all axes of one call in one form (all adjust
+- `ks offset` takes all axes of one call in one form (all adjust
   or all set): one request per call. DECIDED 2026-12-03 (user confirmed).
 - Z tilt keeping `u` and `probe_point` ignoring it: tested on the Trident
   config (`ztilt_and_probe_point_ignore_the_offset`).

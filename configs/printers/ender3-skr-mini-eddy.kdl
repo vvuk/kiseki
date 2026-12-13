@@ -20,8 +20,8 @@
 // not committed).
 //
 // Z: belt-driven through a geared motor; it drops when the motor is not
-// energised (the end of a `kiseki-printer` one-shot, `disable`, 5 s after
-// the host dies, reset). Under `kiseki-printer` the motors stay energised
+// energised (the end of a `ks-printer` one-shot, `disable`, 5 s after
+// the host dies, reset). Under `ks-printer` the motors stay energised
 // between client commands. Support the carriage before a release.
 //
 // Heaters: keep one hand on the power switch until a print has run.
@@ -191,7 +191,7 @@ eddy-probe "probe" from="eddy:LDC" bus="ldc-i2c" {
     }
 }
 
-// Measuring the bed at a point (`kiseki-cli probe-at`, hwtest 289): the
+// Measuring the bed at a point (`ks probe-at`, hwtest 289): the
 // toolhead travels with the coil at `scan-height` and takes stationary,
 // calibrated height readings there (no descent). The readings must lie
 // inside the calibration for a bed up to 1 mm higher or lower than at
@@ -238,7 +238,7 @@ fan "fan2" output="main:FAN2"
 // pressure advance rises linearly with Z, from START on the first layer to
 // END on the last, after a prime line 5 mm in front of it. Heat and home
 // first (M190, M109, G28), then `PA_TOWER` from the console or as the job
-// (`kiseki-cli print --run PA_TOWER END=0.8`). Read the height where the
+// (`ks print --run PA_TOWER END=0.8`). Read the height where the
 // corners are sharpest and neither bulge nor gap; with `layers` from the
 // final ECHO:
 // PA = START + (END - START) * (height - LAYER) / (LAYER * (layers - 1)).
@@ -341,7 +341,7 @@ gcode-macro "RINGING_TOWER" group="calibration" {
     param "Y" type="number" default="{(printer.config.axes.y.min + printer.config.axes.y.max) / 2}" description="Tower centre Y, mm (default: centre of the Y travel; the bed is taken as 0 to the axis maximum)"
     gcode #"""
         IF {printer.job.state != "running"}
-          ABORT RINGING_TOWER runs only as a print job, not from the console: kiseki-cli print --run RINGING_TOWER
+          ABORT RINGING_TOWER runs only as a print job, not from the console: ks print --run RINGING_TOWER
         END
         IF {not (printer.toolhead.homed.x and printer.toolhead.homed.y and printer.toolhead.homed.z)}
           ABORT home all axes first: G28
@@ -492,7 +492,7 @@ gcode-macro "SHAPER_TOWER" group="calibration" {
     param "Y" type="number" default="{(printer.config.axes.y.min + printer.config.axes.y.max) / 2}" description="Tower centre Y, mm (default: centre of the Y travel; the bed is taken as 0 to the axis maximum)"
     gcode #"""
         IF {printer.job.state != "running"}
-          ABORT SHAPER_TOWER runs only as a print job, not from the console: kiseki-cli print --run SHAPER_TOWER FREQ_X=.. FREQ_Y=..
+          ABORT SHAPER_TOWER runs only as a print job, not from the console: ks print --run SHAPER_TOWER FREQ_X=.. FREQ_Y=..
         END
         IF {not (printer.toolhead.homed.x and printer.toolhead.homed.y and printer.toolhead.homed.z)}
           ABORT home all axes first: G28

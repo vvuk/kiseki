@@ -1,6 +1,6 @@
 # 10. Talking to a device
 
-`kiseki-device` is a debug tool. It talks to one board directly, without a
+`ks-device` is a debug tool. It talks to one board directly, without a
 printer config: it can identify the board, set up a driver, move a motor,
 reboot the board into its bootloader and measure it. Each invocation runs
 one command and exits.
@@ -9,7 +9,7 @@ You do not need this tool to run a printer. Use it when you bring up a new
 board or look into a problem.
 
 ```text
-kiseki-device [--serial PATH | --can IFNAME [--id ID] | --sim-bench] COMMAND
+ks-device [--serial PATH | --can IFNAME [--id ID] | --sim-bench] COMMAND
 ```
 
 | option | talks to |
@@ -20,7 +20,7 @@ kiseki-device [--serial PATH | --can IFNAME [--id ID] | --sim-bench] COMMAND
 | `--sim-bench` | a simulated bench device, for `bench stream` only |
 
 A board that another Kiseki program owns, such as a running
-`kiseki-printer`, is refused before anything is sent. Use `kiseki-cli`
+`ks-printer`, is refused before anything is sent. Use `ks`
 instead, or stop that program.
 
 ## Commands
@@ -45,7 +45,7 @@ instead, or stop that program.
 
 There are also commands for testing triggered stops and clock
 synchronisation across two devices (`home`, `home-sim`, `sync-toggle`).
-`kiseki-device --help` gives the full usage.
+`ks-device --help` gives the full usage.
 
 ## identify
 
@@ -75,13 +75,13 @@ A device that hears no command for its timeout, 5 s by default, stops
 motion and releases every driver. Only commands restart the timer; reads
 such as `identify` and `clock` do not.
 
-Because `kiseki-device` exits after each command, a motor enabled with
+Because `ks-device` exits after each command, a motor enabled with
 `motor enable` is released about 5 s later unless another command follows.
 To work on a board for longer, raise the timeout:
 
 ```sh
-kiseki-device --serial $DEV host-timeout 30       # 1 to 86400 s
-kiseki-device --serial $DEV host-timeout off      # never release; take care with Z
+ks-device --serial $DEV host-timeout 30       # 1 to 86400 s
+ks-device --serial $DEV host-timeout off      # never release; take care with Z
 ```
 
 The setting is lost when the board resets.
@@ -94,11 +94,11 @@ A motor with a TMC2209 refuses to enable or move until its driver has been
 configured since the board started, with the motor supply on.
 
 ```sh
-kiseki-device --serial $DEV driver setup 0 --current 0.6     # RMS amperes
-kiseki-device --serial $DEV driver status 0
-kiseki-device --serial $DEV motor enable 0
-kiseki-device --serial $DEV move 0 3200 1                     # 3200 microsteps in 1 s
-kiseki-device --serial $DEV motor disable 0
+ks-device --serial $DEV driver setup 0 --current 0.6     # RMS amperes
+ks-device --serial $DEV driver status 0
+ks-device --serial $DEV motor enable 0
+ks-device --serial $DEV move 0 3200 1                     # 3200 microsteps in 1 s
+ks-device --serial $DEV motor disable 0
 ```
 
 ```text
@@ -118,14 +118,14 @@ position the host computed.
 
 ## A simulated device that keeps its state
 
-Without options, `kiseki-device` creates a fresh simulated device for each
+Without options, `ks-device` creates a fresh simulated device for each
 command. For a simulated device that lasts across commands, run
-`kiseki-sim` on a pty:
+`ks-sim` on a pty:
 
 ```sh
 cargo build -p kiseki-sim --features serial
-target/debug/kiseki-sim --pty                 # prints the pty, such as /dev/pts/17
-kiseki-device --serial /dev/pts/17 identify
+target/debug/ks-sim --pty                 # prints the pty, such as /dev/pts/17
+ks-device --serial /dev/pts/17 identify
 ```
 
 ## Measuring the motion tick
@@ -135,8 +135,8 @@ stream. It needs a bench image (`cargo build-fw ... --features
 bench-stream`), which keeps the drivers disabled so that nothing moves.
 
 ```sh
-kiseki-device --serial $DEV bench stream --profile a --seconds 30
-kiseki-device --sim-bench bench stream --profile a --seconds 2
+ks-device --serial $DEV bench stream --profile a --seconds 30
+ks-device --sim-bench bench stream --profile a --seconds 2
 ```
 
 | profile | streams |

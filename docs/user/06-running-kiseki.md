@@ -1,15 +1,15 @@
 # 6. Running Kiseki
 
-The normal way to run a printer is to start `kiseki-printer` and leave it
+The normal way to run a printer is to start `ks-printer` and leave it
 running. It owns the printer's devices, runs one print job at a time, and
 takes commands from any number of clients: the command-line client
-`kiseki-cli`, its interactive console and TUI, and the web pages.
+`ks`, its interactive console and TUI, and the web pages.
 
 ## Starting
 
 ```sh
-kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim   # simulated devices
-kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl                 # real devices
+ks-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim   # simulated devices
+ks-printer --config configs/printers/ender3-skr-mini-eddy.kdl                 # real devices
 ```
 
 ```text
@@ -26,8 +26,26 @@ The web pages must be built once before they can be served:
 ```
 
 To run Kiseki as a service, adapt the systemd user unit in
-`docs/user/examples/kiseki-printer.service`; the Monitor page needs
+`docs/user/examples/kiseki.service`; the Monitor page needs
 nothing more (see [The web pages](#the-web-pages)).
+
+**Moving from an older install.** Before the programs were renamed
+(K-714) the unit was `kiseki-printer.service` and started
+`kiseki-printer`. On such a host, stop and remove the old unit and
+install the new one (`ExecStart` is `ks-printer`):
+
+```sh
+systemctl --user disable --now kiseki-printer.service
+rm ~/.config/systemd/user/kiseki-printer.service
+cp docs/user/examples/kiseki.service ~/.config/systemd/user/   # then adapt it
+systemctl --user daemon-reload
+systemctl --user enable --now kiseki.service
+```
+
+A tree deployed with `scripts/deploy.sh` has only `bin/ks-printer`,
+`bin/ks`, `bin/ks-device` and `bin/ks-fw` now: the script no longer ships
+`kiseki-*` binaries, and the next deploy re-points `~/kiseki/current` at a
+tree without them, so an old unit stops working until it is replaced.
 
 ### Options
 
@@ -62,14 +80,14 @@ for the one-shot commands; see [Other commands](07-other-commands.md#options).
 The exit code is 0, or 70 if an internal error stopped the program. In
 that case the printer was halted and the emergency stop stays latched.
 
-## A first session with kiseki-cli
+## A first session with ks
 
 ```sh
-kiseki-cli status
-kiseki-cli enable
-kiseki-cli home x y
-kiseki-cli gcode G1 X50 Y50 F6000
-kiseki-cli gcode M114
+ks status
+ks enable
+ks home x y
+ks gcode G1 X50 Y50 F6000
+ks gcode M114
 ```
 
 ```text
@@ -82,7 +100,7 @@ heater hotend: 22.0 / 0 °C
 X:50.0000 Y:50.0000 Z:? E:0.0000 (not homed: Z)
 ```
 
-`kiseki-cli` connects to `$XDG_RUNTIME_DIR/kiseki.sock`; `--socket SOCK`
+`ks` connects to `$XDG_RUNTIME_DIR/kiseki.sock`; `--socket SOCK`
 names another socket.
 
 ## Rules to know
@@ -94,7 +112,7 @@ names another socket.
 * **Nothing recovers by itself.** After a fault the printer accepts only
   `recover` and `reconnect`, and homing is lost.
 * **An emergency stop is latched.** It survives a restart of
-  `kiseki-printer` and is cleared only by a `recover` sent after it.
+  `ks-printer` and is cleared only by a `recover` sent after it.
 
 ### Three ways to stop
 
@@ -104,7 +122,7 @@ names another socket.
 | `cancel` | The print job. | Motion stops along the path. Heaters are turned off and the motors stay enabled. |
 | `estop` | Everything, immediately. | Every heater is off and every device halted. The motors stay enabled and are released after `faulted-release-timeout`. Waiting commands are cancelled. `M999` does not clear it; only `recover` does. |
 
-## kiseki-cli commands
+## ks commands
 
 **State**
 
@@ -180,7 +198,7 @@ toolhead, and each device's clock and link counters.
 | 0 | done |
 | 1 | the printer answered with an error: a refusal, a failed line, a fault or a failed job |
 | 2 | the followed job was cancelled |
-| 3 | no `kiseki-printer` on the socket, or the connection was lost |
+| 3 | no `ks-printer` on the socket, or the connection was lost |
 | 64 | usage error |
 | 130 | a signal ended the console or the TUI |
 
@@ -193,7 +211,7 @@ error: state: gcode.run: an emergency stop is latched; machine.recover first
 ## The console
 
 ```text
-$ kiseki-cli console
+$ ks console
 connected to ender3-skr-mini-test-fixture (idle); `help` for commands, `quit` to leave
 kiseki> enable
 machine ready (motors enabled)
@@ -204,7 +222,7 @@ error: cancelled: aborted (machine.abort): dwell ended: aborted; the rest of the
 kiseki> quit
 ```
 
-A line that starts with one of the `kiseki-cli` command words runs that
+A line that starts with one of the `ks` command words runs that
 command. Anything else is G-code. `help` lists the commands, `sleep S`
 waits, and `quit` or Ctrl-D leaves. Leaving changes nothing on the
 printer.
@@ -220,7 +238,7 @@ The console also reads from a pipe or a file. It then runs the lines in
 order, prints no prompt and stops at the first failure with exit code 1:
 
 ```sh
-printf 'enable\nhome\nG1 X10 F6000\nM114\nendstops\n' | kiseki-cli console
+printf 'enable\nhome\nG1 X10 F6000\nM114\nendstops\n' | ks console
 ```
 
 ### Keys
@@ -248,7 +266,7 @@ A leading `~` in a local file name is your home directory.
 ## The TUI
 
 ```sh
-kiseki-cli tui
+ks tui
 ```
 
 The TUI is a full-screen console. It takes the same lines and keys, and
@@ -267,13 +285,13 @@ stop: type `estop` and press Enter.
 ## Printing
 
 A print starts from a file in the data directory's `gcode/` folder. Put
-files there with `kiseki-cli upload`, the web page's Files panel, any HTTP
+files there with `ks upload`, the web page's Files panel, any HTTP
 client, or `cp`:
 
 ```sh
-kiseki-cli upload configs/printers/small-print.gcode
+ks upload configs/printers/small-print.gcode
 curl -T configs/printers/small-print.gcode http://127.0.0.1:8780/api/files/small-print.gcode
-kiseki-cli print small-print.gcode
+ks print small-print.gcode
 ```
 
 * File names end in `.gcode`, `.gco` or `.g`, contain no path and do not
@@ -306,8 +324,8 @@ while the rest of the plate prints.
 describes the slicer settings and what the printer does.
 
 ```sh
-kiseki-cli objects          # name, [excluded], [current], centre
-kiseki-cli exclude NAME
+ks objects          # name, [excluded], [current], centre
+ks exclude NAME
 ```
 
 Both work while the job runs or is paused. The web control page has an
@@ -332,7 +350,7 @@ details are in
 
 ### What the console accepts during a print
 
-While a print runs or is paused, the console and `kiseki-cli gcode` accept
+While a print runs or is paused, the console and `ks gcode` accept
 only these lines:
 
 | line | effect |
@@ -362,7 +380,7 @@ Notes on heater changes:
 
 ## Homing
 
-`G28`, or `kiseki-cli home`, homes each axis against its endstop: a fast
+`G28`, or `ks home`, homes each axis against its endstop: a fast
 approach, a retract, a slow second approach and a retract. An axis that is
 not homed refuses moves.
 
@@ -386,7 +404,7 @@ continuously until the probe reads about 4 mm, then continues in checked
   `G1` that puts the coil over the bed, then `G28 Z`.
 * A probe that never sees the bed, for example with an unplugged coil,
   does not stop Z before the end of its travel. On a new setup, check
-  `kiseki-cli eddy status` first.
+  `ks eddy status` first.
 
 ## Z tilt and bed mesh
 
@@ -410,7 +428,7 @@ Trident; the coil reads 20 mm behind the nozzle, without touching the
 bed):
 
 ```sh
-kiseki-printer --config configs/sim/trident-eddy.kdl --sim --sim-start 150,150,10 \
+ks-printer --config configs/sim/trident-eddy.kdl --sim --sim-start 150,150,10 \
     --sim-bed-tilt 0.2,0.001,-0.0005 exec M17 G28 Z_TILT_ADJUST
 ```
 
@@ -479,7 +497,7 @@ coil already reads near the bed is refused before it moves ("Z did not
 move"). Raise Z yourself then (`FORCE_MOVE Z=<mm>`, or by hand with the
 motors released) until `eddy probe` reads well above the bed. Repeated
 homing attempts therefore cannot walk an unhomed Z into its top. The
-count lives in the running daemon: a restart of `kiseki-printer` (or a
+count lives in the running daemon: a restart of `ks-printer` (or a
 new connection to the printer) allows one more blind lift.
 
 **Raise Z first when it was not lifted.** Whenever a stop could not lift
@@ -534,7 +552,7 @@ homed and shifted by the predicted move, so the homing stops at its
 approach floor if the coil fails; if it fails, Z is left unhomed.
 Nothing of eddy Z tilt has run on hardware.
 
-`BED_MESH_CALIBRATE` (or `G29`, or `kiseki-cli mesh calibrate`) probes the
+`BED_MESH_CALIBRATE` (or `G29`, or `ks mesh calibrate`) probes the
 grid of the config's `bed-mesh` node and applies the result to later
 moves. `BED_MESH_CLEAR` drops it. The compensation fades out between the
 heights `fade-start` and `fade-end`.
@@ -647,8 +665,8 @@ not affected", the Monitor page shows the message, and the page stays off
 until the daemon is restarted. A fault anywhere else in the daemon still
 halts the printer.
 
-`kiseki-cli monitor` is the terminal version of the same feed, and
-`kiseki-printer replay FILE` serves a recording to the page; see
+`ks monitor` is the terminal version of the same feed, and
+`ks-printer replay FILE` serves a recording to the page; see
 [Other commands](07-other-commands.md#telemetry-and-the-monitor).
 
 ## Calibrating the eddy probe
@@ -659,13 +677,13 @@ nozzle down to the bed by hand to mark Z = 0, and the printer does the
 rest.
 
 ```sh
-kiseki-cli enable
-kiseki-cli home x y
-kiseki-cli eddy start          # moves to the calibration X/Y; Z is not homed
-kiseki-cli force-move z=-5     # move down ...
-kiseki-cli force-move z=-0.6   # ... until the nozzle just touches the bed
-kiseki-cli eddy accept         # this position is Z = 0: sweep, fit, save
-kiseki-cli home z
+ks enable
+ks home x y
+ks eddy start          # moves to the calibration X/Y; Z is not homed
+ks force-move z=-5     # move down ...
+ks force-move z=-0.6   # ... until the nozzle just touches the bed
+ks eddy accept         # this position is Z = 0: sweep, fit, save
+ks home z
 ```
 
 ```text
@@ -729,7 +747,7 @@ well clear of the bed (only the measured axis has to be homed; nothing
 checks Z for you).
 
 ```sh
-kiseki-cli resonance check x
+ks resonance check x
 ```
 
 ```text
@@ -744,14 +762,14 @@ a stop early in the sweep travels further than the sweep itself (5 mm
 instead of 2.6 mm on the default range). Then:
 
 ```sh
-kiseki-cli resonance measure x
-kiseki-cli resonance measure y
+ks resonance measure x
+ks resonance measure y
 ```
 
 Each takes a little over a minute. The axis shakes and buzzes, rising in
 pitch. The movement is small (up to a few millimetres at the start, then
 hardly visible), and the toolhead ends where it began. In the console
-(`kiseki-cli console`) type the same words without `kiseki-cli`; in upper
+(`ks console`) type the same words without `ks`; in upper
 case (`RESONANCE …`) the line is G-code and is refused: a G-code file or
 macro never starts a measurement. Options:
 `--from HZ` and `--to HZ` narrow the range, `--max-accel MM/S2` lowers the
@@ -796,7 +814,7 @@ box while the run goes on and with the result. If the config now allows
 less than was checked, the daemon refuses and nothing moves.
 
 While it runs the page shows the daemon's progress lines (one per 10 Hz),
-with **Stop the measurement** (the same as `kiseki-cli abort`, below) and
+with **Stop the measurement** (the same as `ks abort`, below) and
 the **Emergency stop**. The measurement belongs to the daemon: closing or
 reloading the page, or losing the connection, does not stop it, and a
 second browser or the CLI sees it too.
@@ -843,8 +861,8 @@ Paste the `input-shaper` line into the `axis` block of your config. To try
 it first without editing:
 
 ```sh
-kiseki-cli resonance apply x          # the suggested one
-kiseki-cli resonance apply x mzv      # or another type
+ks resonance apply x          # the suggested one
+ks resonance apply x mzv      # or another type
 ```
 
 `apply` sets the shaper now, until the daemon restarts, the config is
@@ -857,7 +875,7 @@ using an older one; measure again. If the resonances were poorly resolved
 reaches the 10 % target, `apply` sets the best one and says that it is
 above the target, with its figures.
 
-`kiseki-cli resonance last` shows the results again. They are cleared when
+`ks resonance last` shows the results again. They are cleared when
 the config is reloaded with a change, the session reconnects or the daemon
 restarts: a result belongs to the machine it was measured on. After a
 reload or reconnect `last` and `apply` say it was cleared; measure again.
@@ -870,13 +888,13 @@ known: hardware test 310 measures it.
 
 ### Stopping it
 
-* `kiseki-cli abort` (from a second terminal) stops the shaking within
+* `ks abort` (from a second terminal) stops the shaking within
   about a second (0.75 s at most at the low end, 0.31 s at 130 Hz). The
   toolhead stays where the stop leaves it (up to about 5 mm from the start
   on the default range; the message says how far), the motors stay homed,
   there is no fault, and there is no result. If the sweep had already
   completed, the message says so and the toolhead is back at its start.
-* `kiseki-cli estop` stops everything at once; `recover` afterwards.
+* `ks estop` stops everything at once; `recover` afterwards.
 * Closing the client does **not** stop it.
 
 Other commands you send meanwhile wait and run afterwards, from wherever
@@ -923,7 +941,7 @@ released. It is meant for checking a sensor and its link before
 measuring, and for the hardware tests:
 
 ```sh
-kiseki-cli accel record toolhead --rate 1600 --range 16 --seconds 60 rest.csv
+ks accel record toolhead --rate 1600 --range 16 --seconds 60 rest.csv
 ```
 
 `--rate` is 800, 1600 or 3200 Hz (default 1600; the LIS2DW12 has no
@@ -992,14 +1010,14 @@ wrong id, the printer stays in the state `no-device` and tries again every
 **A device is lost later.** If a cable is pulled or a board resets, the
 machine faults and a running print fails. The board stops by itself.
 Nothing reconnects automatically: once the board is back, run
-`kiseki-cli reconnect`.
+`ks reconnect`.
 
 **`reconnect`** ends the session and brings the devices up again. Heaters
 are turned off and the **motors are released, so Z may drop**. Homing,
 heater targets and G-code modes are lost.
 
-**One owner per board.** `kiseki-printer` holds a lock on each of its
-boards for as long as it runs. Another `kiseki-printer`, `kiseki-device`
+**One owner per board.** `ks-printer` holds a lock on each of its
+boards for as long as it runs. Another `ks-printer`, `ks-device`
 or a flash on the same board is refused, with a message that names the
 owner. Run all Kiseki programs as the same user, without `sudo`. A system
 service without `XDG_RUNTIME_DIR` must set `KISEKI_LOCK_DIR` for every
@@ -1007,7 +1025,7 @@ Kiseki program.
 
 ## Reloading the config
 
-`kiseki-cli reload`, or SIGHUP, reads the config file again.
+`ks reload`, or SIGHUP, reads the config file again.
 
 * If the file is unchanged, nothing happens.
 * If it does not load, the errors are printed and the running printer is
@@ -1018,7 +1036,7 @@ Kiseki program.
 A reload is refused while a print runs or is paused. Changes to
 command-line options need a restart.
 
-If the config does not load when `kiseki-printer` starts, the program
+If the config does not load when `ks-printer` starts, the program
 stays up in the state `config-error`, and `status` shows the errors.
 
 ## Access
@@ -1047,15 +1065,15 @@ browser can show the login form.
 The daemon **refuses to start** on such an address without a token:
 
 ```text
-kiseki-printer: --listen 0.0.0.0:8780: an API token is required here: no API tokens: create one with `kiseki-printer token add NAME` (.../tokens)
+ks-printer: --listen 0.0.0.0:8780: an API token is required here: no API tokens: create one with `ks-printer token add NAME` (.../tokens)
 ```
 
 Make one token per device or person, so each can be removed alone:
 
 ```sh
-kiseki-printer --config printer.kdl token add laptop    # prints the token once
-kiseki-printer --config printer.kdl token list          # names only
-kiseki-printer --config printer.kdl token remove laptop
+ks-printer --config printer.kdl token add laptop    # prints the token once
+ks-printer --config printer.kdl token list          # names only
+ks-printer --config printer.kdl token remove laptop
 ```
 
 The tokens are in `tokens` in the data directory (`--data`, default
@@ -1084,7 +1102,7 @@ Using a token:
   on one host do not log each other out) and sends it with every request;
   the page itself never holds it. "Log out" in the bar forgets it in that
   browser only. While the form is shown the page cannot stop the printer;
-  the form says so and names the power switch and `kiseki-cli estop`.
+  the form says so and names the power switch and `ks estop`.
 * **Other clients** send `Authorization: Bearer TOKEN` with every request,
   the WebSocket handshake included:
 
@@ -1092,7 +1110,7 @@ Using a token:
   curl -H "Authorization: Bearer $TOKEN" -T part.gcode http://printer:8780/api/files/part.gcode
   ```
 
-* `kiseki-cli` uses the Unix socket, which never needs a token; from
+* `ks` uses the Unix socket, which never needs a token; from
   another computer use it over ssh.
 
 `--require-token` asks for a token on a loopback port too, for a daemon
@@ -1121,7 +1139,7 @@ The log notes each login (`token laptop logged in from 192.168.1.30`) and,
 at most once a minute, refused requests; it never shows a token. A token
 file that stops being accepted while the daemon runs (a wrong mode, a
 file that no longer parses) is also written to the daemon's stderr, so
-`journalctl -u kiseki-printer` shows it even while every browser is
+`journalctl -u kiseki` shows it even while every browser is
 logged out.
 
 ## Scripting
@@ -1160,12 +1178,12 @@ message by themselves):
 Every answer carries `seq`, the state it was given in. A new `generation`
 means a reloaded config changed the set of objects (`added`, `removed`).
 
-`kiseki-cli model get` and `kiseki-cli model watch` do the same from the
+`ks model get` and `ks model watch` do the same from the
 shell, one JSON document per line for `watch`:
 
 ```sh
 # The first line is the snapshot (it has `.objects`, no `.changed`), so:
-kiseki-cli model watch heaters.bed:temp,target | jq -c '.changed // .objects'
+ks model watch heaters.bed:temp,target | jq -c '.changed // .objects'
 ```
 
 Besides `gcode.run`, a few typed methods do what the control page's
@@ -1191,8 +1209,8 @@ required):
 curl -OJ http://127.0.0.1:8780/api/files/benchy.gcode
 ```
 
-The control page, the calibration page, `kiseki-cli` and
-`kiseki-printer run` read these objects. `state.get` still answers the
+The control page, the calibration page, `ks` and
+`ks-printer run` read these objects. `state.get` still answers the
 whole state document at once; there is no `state` topic any more
 (subscribing to it is refused as an unknown topic): follow the objects
 instead.

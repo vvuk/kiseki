@@ -449,7 +449,7 @@ history at revision `d90c92ab`.
     only in the config hash. The RP2040/RP2350 variant has only the boot2
     the images use (GENERIC_03h, flash clock divider 2) as code 1 (0
     invalid); rows are added when boot2 selection is built (K-623).
-  - Startup (`kiseki-printer`): any difference is refused ("device X must be
+  - Startup (`ks-printer`): any difference is refused ("device X must be
     reflashed", decoded); `--allow-firmware-mismatch` (plain flag) allows
     all with a warning per difference. The daemon takes the flag on its
     command line, not through the API or the config (revises the
@@ -542,10 +542,14 @@ history at revision `d90c92ab`.
   2026-12-01).
 - Daemon SIGINT/SIGTERM: the job is cancelled, then shutdown with heaters
   off and motors released (user, 2026-12-01).
-- Binaries (user, 2026-12-03): `kiseki-printer` is the daemon and, with a
+- Binaries (user, 2026-12-03): `ks-printer` is the daemon and, with a
   subcommand, a one-shot run through the same core that listens on nothing
-  by default; `kiseki-cli` is only the client of a running daemon;
-  `kiseki-device` is the device-level tool. There is no standalone path.
+  by default; `ks` is only the client of a running daemon;
+  `ks-device` is the device-level tool. There is no standalone path.
+- Program names (user, 2026-12-13, K-714): every program has the prefix
+  `ks` (`ks-printer`, `ks`, `ks-device`, `ks-fw`, `ks-uf2`, `ks-sim`,
+  `ks-schema-dump`); crate and package names keep `kiseki-`; the systemd
+  unit is `kiseki.service`.
 - The monitor's feed (telemetry history, `/monitor/ws`, `/monitor/history`)
   runs inside the daemon process on its own threads, on the daemon's port
   and token; there is no separate monitor binary, unit, port or proxy, and

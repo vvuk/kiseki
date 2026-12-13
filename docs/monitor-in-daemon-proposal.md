@@ -28,7 +28,7 @@ superseded.
 | the tap's snapshots go from the sampler to an in-process feed (history, `/monitor/ws`, `/monitor/history`) on the daemon's own TCP port, under its token and Origin rules | a change of the stream format (`FORMAT` 1, the same lines) or of the sampler's lock rules |
 | the history bounded by a byte budget, on by default in the daemon | a public API: the feed stays a diagnostic stream (`docs/monitor.md`) |
 | a panic in the feed contained (DECIDED, decision 1): feed off, printing continues | a change to the panic rule for any other thread |
-| the terminal UI and recording moved to `kiseki-cli monitor`; replay to `kiseki-printer replay` | device-side counters (still ksk-7h4j) |
+| the terminal UI and recording moved to `ks monitor`; replay to `ks-printer replay` | device-side counters (still ksk-7h4j) |
 
 ## 2. Today (as built)
 
@@ -36,7 +36,7 @@ superseded.
 sampler (kiseki-machine, clock participant)          kiseki-monitor (own process)
   machine lock -> Snapshot -> JSON line  --Unix/TCP socket-->  source -> History -> Hub -> /ws, /history
                                                                                 ^
-kiseki-printer TCP port: /monitor/ws, /monitor/history --reverse proxy (proxy.rs)-+
+ks-printer TCP port: /monitor/ws, /monitor/history --reverse proxy (proxy.rs)-+
 ```
 
 * Tap: `crates/kiseki-machine/src/telemetry.rs` (1028 lines): sampler, the
@@ -54,7 +54,7 @@ kiseki-printer TCP port: /monitor/ws, /monitor/history --reverse proxy (proxy.rs
 ## 3. Structure after
 
 ```text
-kiseki-printer (one process)
+ks-printer (one process)
   sampler (kiseki-machine, participant; unchanged lock rules; a panic halts as today)
      | try_send(FeedItem)  bounded channel, never blocks the sampler
      v
@@ -117,7 +117,7 @@ different hello or a `seq` going backwards.
   feed's state (`running`; on a session change `new session`), `ended`
   false, `session`, `dropped`. The "host away" state no longer exists in
   the daemon (the feed lives in the host); the page keeps handling it for
-  `kiseki-printer replay`'s `ended`.
+  `ks-printer replay`'s `ended`.
 
 ## 4. Panics (safety-relevant: decision 1)
 
@@ -166,7 +166,7 @@ builder corrects monitor.md with a measured figure.
 
 * The daemon's history keeps **lines only** (`Entry { t_s, seq, line,
   snap: Option<Arc<Snapshot>> }`, `snap` `None` in the daemon; thinning
-  parses lines when it folds). The TUI in `kiseki-cli` keeps the parsed
+  parses lines when it folds). The TUI in `ks` keeps the parsed
   snapshots it draws (its own copy, its own process).
 * A **byte budget** instead of counts: `--telemetry-history-mb N`
   (daemon, default **32**, 4 to 1024). The full-rate tier keeps at most
@@ -211,9 +211,9 @@ the measurement may show it is not needed. OPEN, after the hwtest.
 | daemon telemetry | **on by default** (decision 2): the sampler with its sink and the feed; `--no-telemetry` turns both off and `/monitor/*` answers `404` with "telemetry is off (--no-telemetry)" |
 | `--telemetry-history-mb N` | daemon; default 32 |
 | `--monitor ADDR`, `--no-monitor` | removed; `--no-monitor` refused with a hint to `--no-telemetry` (API 0: no stability promise) |
-| `--telemetry[=PATH\|ADDR:PORT]` | removed (decision 4): the one-shot form becomes `kiseki-printer ... --telemetry --listen ADDR run FILE` (the feed on the one-shot's port; `--telemetry` without `--listen` is refused: nothing would read it) |
-| `kiseki-printer replay FILE [--speed N] [--no-skip] [--listen ADDR] [--static DIR]` | new one-shot (decision 5): serves the web app and the feed of a recording on loopback (default `127.0.0.1:8780`), no machine, no config |
-| `kiseki-cli monitor [--plain] [--record FILE] [--url URL] [--token-file F]` | new: TUI or summary lines over `/monitor/ws` (decision 6); `--record` writes the hello, events and live records (it asks for `cap=0`: no backlog snapshots in a recording) |
+| `--telemetry[=PATH\|ADDR:PORT]` | removed (decision 4): the one-shot form becomes `ks-printer ... --telemetry --listen ADDR run FILE` (the feed on the one-shot's port; `--telemetry` without `--listen` is refused: nothing would read it) |
+| `ks-printer replay FILE [--speed N] [--no-skip] [--listen ADDR] [--static DIR]` | new one-shot (decision 5): serves the web app and the feed of a recording on loopback (default `127.0.0.1:8780`), no machine, no config |
+| `ks monitor [--plain] [--record FILE] [--url URL] [--token-file F]` | new: TUI or summary lines over `/monitor/ws` (decision 6); `--record` writes the hello, events and live records (it asks for `cap=0`: no backlog snapshots in a recording) |
 
 No printer config node: the feed is a property of the daemon process, not
 of the printer.
@@ -229,7 +229,7 @@ of the printer.
 | device host-loss | unrelated to the feed |
 | feed panic | section 4 |
 | slow or stuck client | live records dropped after 256 queued, disconnected after a 2 s blocked write (as today); never back-pressure on the feed thread or the sampler |
-| `kiseki-printer replay` ends | `ended: true` in the `monitor` record; it keeps serving until stopped |
+| `ks-printer replay` ends | `ended: true` in the `monitor` record; it keeps serving until stopped |
 
 ## 9. Tests (simulator, in virtual time and in-process)
 
@@ -239,8 +239,8 @@ of the printer.
 | history byte budget: never above the budget, full-rate tier within its half, min/max kept; line-only entries thin to the same result as parsed ones | `kiseki-monitor` unit tests |
 | feed through the daemon: a sim daemon with telemetry, a print; a WebSocket client gets monitor, hello, backlog, `backlog_end`, live snapshots; `/monitor/history` range; `401`, `403`, `405`, the ninth client `503`; `--no-telemetry` `404`; a `session.reconnect` gives a new session | `kiseki-printer/tests/integration/monitor_feed.rs` (replaces `monitor_proxy.rs`) |
 | containment: `inject_panic("monitor-feed")` and a panic injected in a client's feed loop (test hook) during a sim print: the job completes, the machine never halts, the exit code is 0 at shutdown, the `warn` event is logged, `/monitor/*` answer `503`, the sampler is back to watching; and the opposite: a panic injected in the sampler still halts and exits 70 | `kiseki-printer/tests/integration/panic_hook.rs` |
-| `kiseki-cli monitor --plain` and `--record` against an in-process daemon; the TUI render snapshots moved | `kiseki-cli` |
-| `kiseki-printer replay` of the sample recording: hello, backlog, `ended` | `kiseki-printer` |
+| `ks monitor --plain` and `--record` against an in-process daemon; the TUI render snapshots moved | `kiseki-cli` |
+| `ks-printer replay` of the sample recording: hello, backlog, `ended` | `kiseki-printer` |
 | web: the banner texts (`404` off, `503` failed or busy), no `502` | `web/` vitest |
 
 The schema test (`MonitorStatus` against the page's types) stays with the
@@ -277,7 +277,7 @@ here, their text kept as history).
 | "The monitor stays a separate tool; the daemon reverse-proxies its web feed on its own port (user, 2026-12-06)" | replaced: the monitor's feed runs in the daemon process (user, 2026-12-11) |
 | "The telemetry tap and `kiseki-monitor` stay separate from the daemon API; the host renders nothing" | "the feed stays a diagnostic stream, not the daemon API; the host renders nothing" |
 | "A panic in any daemon thread halts the machine and exits." | decision 1 (b): an exception for the monitor feed, which turns the feed off |
-| "Binaries: ... `kiseki-cli` is only the client of a running daemon" | unchanged (decision 5 (a)) |
+| "Binaries: ... `ks` is only the client of a running daemon" | unchanged (decision 5 (a)) |
 
 ## 11. Staged build plan
 
@@ -285,7 +285,7 @@ here, their text kept as history).
 |---|---|---|---|
 | 1 | library and sink: `kiseki-monitor` reshaped (line-first entries, byte budget, `feed` module without static files, `recording`); the sampler's sink; tests of both. The binary still builds on top (it becomes a thin user of the library) so nothing is lost in between | `kiseki-monitor`, `kiseki-machine` | +350 / -200 |
 | 2 | the daemon serves the feed: `monitor.rs`, the feed thread, containment and the hook's mark (decision 1), flags, routes; proxy deleted; `monitor_feed.rs`, panic tests; web banners and dev proxy; docs | `kiseki-printer`, `web/` | +550 / -1000 |
-| 3 | client tools and removals: `kiseki-cli monitor` (TUI moved, `--plain`, `--record`, a WebSocket client), `kiseki-printer replay`, the `kiseki-monitor` binary and the socket tap deleted (decision 4), the systemd example and deploy line; user guide | `kiseki-cli`, `kiseki-printer`, `kiseki-monitor`, `kiseki-machine` | +700 / -1600 |
+| 3 | client tools and removals: `ks monitor` (TUI moved, `--plain`, `--record`, a WebSocket client), `kiseki-printer replay`, the `kiseki-monitor` binary and the socket tap deleted (decision 4), the systemd example and deploy line; user guide | `kiseki-cli`, `kiseki-printer`, `kiseki-monitor`, `kiseki-machine` | +700 / -1600 |
 | 4 | hwtest: the feed in the daemon on the Trident's host while printing (section 6 list), and the Ender's | `hardware-test` | (bench) |
 
 Slices 1 to 3 are each one branch; 2 needs 1, 3 needs 2.
@@ -336,7 +336,7 @@ Inject::Client)` and `DaemonHandle::inject_panic("kiseki-telemetry")` (the
 sampler, through the job status it reads). Tests:
 `kiseki-printer/tests/integration/monitor_feed.rs` and `panic_hook.rs`.
 
-Slice 3 as built (K-669): `kiseki-cli monitor [--plain] [--record
+Slice 3 as built (K-669): `ks monitor [--plain] [--record
 FILE[.gz]] [--url [ws://]HOST:PORT[/PATH]] [--token-file FILE]`
 (`monitor_cmd.rs`: a reader thread over `tungstenite::client` with
 `Authorization: Bearer`, reconnecting every second, a `401`/`403`/`404`/`503`
@@ -345,7 +345,7 @@ render snapshots in `kiseki-cli/tests/monitor-snapshots/`; `monitor` joined
 `COMMANDS` and the macro-name warning list `CLIENT_WORDS`). `--record`
 asks for `cap=0` and, after a reconnect, writes neither the backlog's
 events nor an unchanged hello; `--plain` ends by itself when the feed says
-`replay` `ended`. `kiseki-printer replay FILE [--speed N] [--no-skip]
+`replay` `ended`. `ks-printer replay FILE [--speed N] [--no-skip]
 [--listen ADDR:PORT] [--static DIR]` (`replay.rs`; default
 `127.0.0.1:8780`, loopback warning otherwise): a threadless
 `monitor::Feed` (`Feed::detached`, `push`, `set_status`) filled by one
@@ -385,13 +385,13 @@ sink is attached. The sample recording stays in `kiseki-monitor/testdata/`.
    one-shots and external tools. **DECIDED (a)**: one wire and one
    reader to keep in step, about 350 lines and the socket-path safety code
    gone.
-5. **Where replay is served.** (a) `kiseki-printer replay FILE`, a
+5. **Where replay is served.** (a) `ks-printer replay FILE`, a
    one-shot that serves the web app and the recording's feed;
-   (b) `kiseki-cli monitor --replay`, with a stated exception to "kiseki-cli
+   (b) `ks monitor --replay`, with a stated exception to "ks
    is only the client of a running daemon". **DECIDED (a)**: the server
-   code is already in `kiseki-printer`, and the binaries rule stays whole;
+   code is already in `ks-printer`, and the binaries rule stays whole;
    the TUI watches a replay by connecting to it like to a daemon.
-6. **How `kiseki-cli monitor` reaches the feed.** (a) the daemon's TCP
+6. **How `ks monitor` reaches the feed.** (a) the daemon's TCP
    port (`/monitor/ws`, token when the port needs one); (b) the Unix
    socket, through a new API method that streams the feed lines.
    **DECIDED (a)**: no new API surface, the same path as the page;

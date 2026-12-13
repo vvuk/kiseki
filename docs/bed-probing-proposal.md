@@ -12,7 +12,7 @@ checks in `kiseki-config`, one API field and the simulator printer config.
 ## What it is and is not
 
 **Is.** One internal measurement, "the bed's height at this point", that
-both probe kinds implement and that `probe_point` (`kiseki-cli probe-at`,
+both probe kinds implement and that `probe_point` (`ks probe-at`,
 API `probe.at`), the bed mesh and Z tilt call, shaped so quad gantry
 levelling (ksk-olj4) can call it unchanged. On top of it, `Z_TILT_ADJUST`
 with the eddy probe as the Z endstop, and a simulated three-Z printer with

@@ -10,7 +10,7 @@ extends the firmware build tool (`docs/firmware-build-proposal.md`,
 | is | is not |
 |---|---|
 | `cargo build-fw <printer.kdl> --device D --flash`: build, find the board, check it is safe to reset, put it in its bootloader, write, verify, wait for the new image, identify it, compare the build hash | a way to install a bootloader (Katapult, or anything at `0x0800_0000`): that stays manual (`dfu-util`, `docs/user/05-flashing.md`) |
-| one library (`kiseki-flash`) that `kiseki-fwbuild`, later `kiseki-cli` and later the daemon call | a firmware updater inside the daemon (later slice, section 8 slice 6) |
+| one library (`kiseki-flash`) that `kiseki-fwbuild`, later `ks` and later the daemon call | a firmware updater inside the daemon (later slice, section 8 slice 6) |
 | a clean-room MPL-2.0 Katapult client and PICOBOOT client written from their published interfaces | a wrapper around Katapult's GPL `flashtool.py` |
 | a refusal to reset a board that is holding motors or heating, unless told so with a flag naming the consequence | a way to move, enable, heat or switch anything: the flash step never does |
 
@@ -21,7 +21,7 @@ User decisions this design rests on (2026-12-01, DECIDED):
 | U1 | The device id of a printer-config image is the config's `link id=`. |
 | U2 | `link previous-id=` is the id before a rename: never in the image; the host never uses a device under it and reports an ERROR (rebuild and flash). The flash step looks for the board under `id`, then under `previous-id`. |
 | U3 | Board search: bare ids; `--board-dir`, the config's directory, `configs/boards/`, `../boards/`. |
-| U4 | The host refuses firmware not built for the config (build hash); `kiseki-cli --allow-firmware-mismatch` for bench work. |
+| U4 | The host refuses firmware not built for the config (build hash); `ks --allow-firmware-mismatch` for bench work. |
 | U5 | Flashing with drivers held off is allowed without asking while the printer is on; nothing may enable a driver, move, heat or switch a fan without the user's go-ahead. A flash resets the board: an unbraked Z drops when drivers release. "Is this board holding motors / heating / printing" is a first-class question. |
 | U6 | Exclusive device ownership (ksk-67fo) is assumed to exist. |
 
@@ -198,9 +198,9 @@ before it is verified. This needs the lock to be keyed by **device id**
 (a lock file per id), not only by tty: the tty changes three times during
 a flash. Requirement on ksk-67fo (stated there by a pointer).
 
-If the lock is held (a daemon or a `kiseki-cli machine` session):
+If the lock is held (a daemon or a `ks machine` session):
 refuse, naming the holder: `device D is owned by kiseki-daemon (pid N).
-Stop it (systemctl stop kiseki-daemon) and run this again.` Flashing
+Stop it (systemctl stop kiseki) and run this again.` Flashing
 through a running daemon (an API method `firmware.update` that releases
 the device after its own idle check and calls this library) is slice 6,
 recommended later (Q4).
@@ -258,7 +258,7 @@ Katapult button`). A board with `sd-card` or `None` refuses entry
 
 | failure | board left in | printed recovery |
 |---|---|---|
-| no bootloader appeared | running its old image (entry refused or reset failed) or in an unknown bootloader | the candidates seen; `kiseki-cli devices` |
+| no bootloader appeared | running its old image (entry refused or reset failed) or in an unknown bootloader | the candidates seen; `ks devices` |
 | write/verify error, Katapult | Katapult with a partial image (or the partial image running); accepted residual | flash again: re-run with `--port`/`--uuid` naming the bootloader (double reset / button / power cycle in the window to reach it); the bootloader is intact |
 | write/verify error, RP2040 | ROM bootloader | re-run with `--usb-path`; BOOTSEL + power cycle |
 | probe-rs error | partial image | re-run |
@@ -292,7 +292,7 @@ cargo build-fw <board> --board [build flags] --flash --port TTY|--uuid U|--usb-p
 |---|---|
 | `kiseki-flash` (new library crate, std, host): plan, finding (USB sysfs scan behind a trait, CAN), state check, methods (`katapult` frame/CRC/session over a byte link or CAN, `picoboot` over a bulk-pipe trait, `probe-rs` subprocess), post-flash verify | `crates/kiseki-flash` |
 | CLI flags, printing | `crates/kiseki-fwbuild` (calls the library) |
-| later | `kiseki-cli flash` (an existing ELF for bench work, with its hash read from the ELF), daemon `firmware.update` |
+| later | `ks flash` (an existing ELF for bench work, with its hash read from the ELF), daemon `firmware.update` |
 
 Host rules: every timeout and wait through `kiseki-time` (`Clock`), so
 the whole sequence runs in virtual time in tests; serial through
@@ -329,7 +329,7 @@ tool).
 | 3 | **RP2040 ROM via PICOBOOT** (+ `--uf2-dir` fallback), udev rule | kiseki-flash | ~500 | Eddy USB: flash, verify, comes back (nothing energised on that board) |
 | 4 | **Katapult over CAN** (first: read the CAN ids, O1) | kiseki-flash | ~400 | EBB36 on can0: flash with drivers off; user present when the EBB drives E (an enabled extruder refuses) |
 | 5 | several devices per run (`--device all`, order, pre-check of all) | kiseki-fwbuild, kiseki-flash | ~200 | Ender (SKR + Eddy) in one run |
-| 6 | later, own design: `kiseki-cli flash`, daemon `firmware.update` | kiseki-cli, kiseki-daemon | — | — |
+| 6 | later, own design: `ks flash`, daemon `firmware.update` | kiseki-cli, kiseki-daemon | — | — |
 
 ## 9. Older text that disagrees
 
@@ -366,7 +366,7 @@ tool).
    as slice 5, after single-device flashing is proven.
 6. **Build-then-flash only.** (a) `--flash` always builds; (b) also
    `--flash-only IMAGE`. Recommend (a): the hash checked afterwards is the
-   one this run computed; a bench `kiseki-cli flash ELF` can come later.
+   one this run computed; a bench `ks flash ELF` can come later.
    Amended by the user 2026-12-05: `--flash --elf FILE` is allowed, since
    the image carries its build hash and keeps both checks (section 15).
 7. **First slice.** (a) probe-rs first (works today on the SKR + J-Link);
@@ -654,7 +654,7 @@ refusals, shared by every method). `kiseki-proto`: `fasthash64`,
 `uid_hash`, `katapult_can_uuid`, `SEMANTIC_REVISION`; fw-core's describe
 uses `uid_hash`. `cargo build-fw` gained `--katapult-uuid` and
 `--can-interface`; `Target` the config's CAN interface and bit rate.
-`kiseki-cli identify` prints the Katapult CAN UUID.
+`ks identify` prints the Katapult CAN UUID.
 
 The flow, in order: image read and checked; the interface lock
 (`can-<if>`) and the device-id locks (id and previous id) for the whole
@@ -694,11 +694,11 @@ device id (else nothing could be checked afterwards).
 | node id | 128 (`0x200`/`0x201`), the first id Katapult's own tool uses | PROPOSED |
 | pacing | 200 us between the CAN frames of one command (question 7); stop-and-wait per command as on USB | PROPOSED |
 | other nodes | query replies with a last byte other than `0x11` and frames on other ids are ignored, never answered; other Katapult nodes are named in a note and never addressed | PROPOSED |
-| `uid_hash` 0 or another schema | refused before anything is reset, naming `--katapult-uuid` and listing the Katapult nodes waiting without an id. An image from before decision 1 reports `uid_hash` with the old meaning; it cannot be told by the value, but its schema hash differs (`SEMANTIC_REVISION`), so it is refused as "another schema": no state, no UUID. Such a board is reached by its double reset or button (or the old `kiseki-cli bootloader`) and flashed once with `--katapult-uuid` | PROPOSED |
+| `uid_hash` 0 or another schema | refused before anything is reset, naming `--katapult-uuid` and listing the Katapult nodes waiting without an id. An image from before decision 1 reports `uid_hash` with the old meaning; it cannot be told by the value, but its schema hash differs (`SEMANTIC_REVISION`), so it is refused as "another schema": no state, no UUID. Such a board is reached by its double reset or button (or the old `ks bootloader`) and flashed once with `--katapult-uuid` | PROPOSED |
 | unknown state | not accepted on CAN (`--accept-unknown-state` has nothing to act on: without the state reads there is no UUID) | PROPOSED |
 | recovery | every failure with the board left in Katapult names `--katapult-uuid <uuid>` (the computed one) and the debug probe by hand (`fw/README.md`); exit codes as slice 2 (3 left in Katapult) | PROPOSED |
 | come back | passive discovery scans for 10 s, schema and build hash compared | PROPOSED |
-| `kiseki-cli identify` | prints `Katapult CAN UUID <12 hex>` when `uid_hash` is known (what `--katapult-uuid` takes) | PROPOSED |
+| `ks identify` | prints `Katapult CAN UUID <12 hex>` when `uid_hash` is known (what `--katapult-uuid` takes) | PROPOSED |
 
 Differences from section 8 and 4.1: the CAN row of 4.1 ("before the
 reboot any waiting Katapult refuses; after it exactly one new node must
@@ -738,7 +738,7 @@ Katapult reports, timing of a flash over CAN.
 `cargo build-fw <printer.kdl> --device D --flash --elf FILE` (or
 `<board> --board ... --flash --elf FILE`) flashes an image built earlier,
 typically on another machine: the printer host that cannot build gets the
-`kiseki-fwbuild` binary, `configs/` and the ELF (user decision 2026-12-05,
+`ks-fw` binary, `configs/` and the ELF (user decision 2026-12-05,
 amending decision 6).
 
 **The image's identity.** Each firmware crate (`kiseki-fw-stm32`,

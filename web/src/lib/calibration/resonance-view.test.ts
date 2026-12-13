@@ -147,7 +147,7 @@ describe('measure', () => {
     // The daemon still holds the older result next to the refusal...
     expect(l.x.result).not.toBeNull();
     expect(l.x.error).toMatch(/measured scale is/);
-    // ...and the page gets both, as `kiseki-cli resonance last` prints them.
+    // ...and the page gets both, as `ks resonance last` prints them.
     expect(lastView(l.x)).toEqual({ kind: 'failed', error: l.x.error, older: l.x.result });
   });
 

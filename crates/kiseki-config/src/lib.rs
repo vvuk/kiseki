@@ -1421,10 +1421,9 @@ impl PrinterConfig {
                         m.rms
                     ),
                     (None, Some(eddy_probe::CalibrationProblem::Mismatch { .. })) =>
-                        "made with other chip settings: calibrate again (`kiseki-cli eddy start`)"
-                            .into(),
+                        "made with other chip settings: calibrate again (`ks eddy start`)".into(),
                     (None, _) =>
-                        "missing: calibrate first (`kiseki-cli eddy start`) before homing Z".into(),
+                        "missing: calibrate first (`ks eddy start`) before homing Z".into(),
                 }
             );
         }
@@ -2270,7 +2269,7 @@ fn check_comm_pin_idle(
 fn check_id_suffix(e: &mut Errs, lo: &Origin, id: Option<&str>, suffix: &str) {
     use kiseki_proto::identity::{CHIP_SUFFIX_PREFIX_MAX, split_chip_suffixed_id};
     let how = "the full id: the image's prefix, `-`, and the first 4 hex digits of the board's Katapult CAN UUID \
-               (e.g. UUID 1c5d71fffcd7 -> `id=\"trident-ebb36-1c5d\"`); `kiseki-device ... identify` prints a running board's UUID and chip suffix";
+               (e.g. UUID 1c5d71fffcd7 -> `id=\"trident-ebb36-1c5d\"`); `ks-device ... identify` prints a running board's UUID and chip suffix";
     if suffix != "chip" {
         e.at(
             lo,
@@ -2488,10 +2487,7 @@ fn build_devices(
                             "device `{}` has `id=\"{id}\"`, already used by device `{other}`",
                             d.name
                         ),
-                        Some(
-                            "every device has its own id; `kiseki-device devices` lists them"
-                                .into(),
-                        ),
+                        Some("every device has its own id; `ks-device devices` lists them".into()),
                     );
                 } else {
                     seen.push((id.as_str(), d.name.as_str()));
@@ -2637,7 +2633,7 @@ fn build_devices(
             e.at(
                 &lo,
                 format!("`id=\"{id}\"`: {err}"),
-                Some("device ids are 1 to 20 characters of a-z, 0-9 and -; `kiseki-device devices` lists them".into()),
+                Some("device ids are 1 to 20 characters of a-z, 0-9 and -; `ks-device devices` lists them".into()),
             );
         }
         if let Some(l) = &d.link
@@ -2731,7 +2727,7 @@ fn build_devices(
                             e.at(
                                 &lo,
                                 format!("link `{}` needs `interface=` and `id=` (the device id)", l.name),
-                                Some("e.g. `link \"can\" interface=\"can0\" id=\"q0eysk1s87ex\"`; `kiseki-device devices --can can0` lists the ids on a bus".into()),
+                                Some("e.g. `link \"can\" interface=\"can0\" id=\"q0eysk1s87ex\"`; `ks-device devices --can can0` lists the ids on a bus".into()),
                             );
                             None
                         }
@@ -4216,7 +4212,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         if macros::CLIENT_WORDS.contains(&lower.as_str()) {
             cfg.warnings.push(d.origin.diag(
                 format!(
-                    "macro {}: `{lower}` is also a kiseki-cli console command; typed in lower case it runs that command, in upper case this macro",
+                    "macro {}: `{lower}` is also a ks console command; typed in lower case it runs that command, in upper case this macro",
                     d.name
                 ),
                 Some("rename the macro to avoid the confusion".into()),

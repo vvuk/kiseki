@@ -293,7 +293,7 @@ pub fn bridge_error(
              the OS brings it up at the bus's bit rate (the systemd-networkd setup in \
              {BRIDGE_SETUP_DOC}); if that is in place, `{b}` may refuse to start it (a boot-check \
              lockout keeps the bridge off the bus: start the machine without the bridged devices, \
-             or ask `{b}` with `kiseki-device`, to see its faults)",
+             or ask `{b}` with `ks-device`, to see its faults)",
             wait.as_secs()
         ),
     };

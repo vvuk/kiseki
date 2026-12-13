@@ -9,7 +9,7 @@
 //! the sysfs scan for the boot device (`2e8a:0003`).
 //!
 //! What is written: the pages of `kiseki_uf2::rp2040_pages`, the same
-//! pages the UF2 file of `kiseki-uf2` carries, so both ways leave the same
+//! pages the UF2 file of `ks-uf2` carries, so both ways leave the same
 //! bytes over those pages (tested here). Not over the rest of the last
 //! sector: PICOBOOT erases the sector and leaves the pages the image does
 //! not hold at 0xFF; the ROM's UF2 path leaves them "erased but undefined"

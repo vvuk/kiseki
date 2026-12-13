@@ -5,8 +5,8 @@
 //! Run a simulated device on a real transport.
 //!
 //! ```text
-//! kiseki-sim [--id <device-id>] --can <ifname> [--tx-id 0x101 --rx-id 0x100]   (Linux)
-//! kiseki-sim [--id <device-id>] --pty                                           (feature serial)
+//! ks-sim [--id <device-id>] --can <ifname> [--tx-id 0x101 --rx-id 0x100]   (Linux)
+//! ks-sim [--id <device-id>] --pty                                           (feature serial)
 //! ```
 //! `--id` sets the device id it reports (default `sim`; 1 to 20
 //! characters of a-z, 0-9, -). On CAN it boots without a node id and
@@ -14,7 +14,7 @@
 //! uses that fixed id pair instead.
 //! `--pty` creates a pseudo-terminal, prints its path and serves the device
 //! there with the stream framing, as a USB serial device would; point
-//! `kiseki-device --serial <path>` at it.
+//! `ks-device --serial <path>` at it.
 #![forbid(unsafe_code)]
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -41,7 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn pty(cfg: kiseki_sim::SimConfig) -> Result<(), Box<dyn std::error::Error>> {
     let sim = kiseki_sim::spawn_pty(cfg)?;
     println!("{}", sim.path);
-    eprintln!("kiseki-sim on {} (Ctrl-C to stop)", sim.path);
+    eprintln!("ks-sim on {} (Ctrl-C to stop)", sim.path);
     // Runs until the process is killed, or the simulator thread fails.
     let kiseki_sim::PtySim { handle, .. } = sim;
     loop {
@@ -71,7 +71,7 @@ fn can(args: &[String], cfg: kiseki_sim::SimConfig) -> Result<(), Box<dyn std::e
     let ifname = get("--can", "vcan0");
     if !args.iter().any(|a| a == "--tx-id" || a == "--rx-id") {
         eprintln!(
-            "kiseki-sim `{}` on {ifname} (discovery; Ctrl-C to stop)",
+            "ks-sim `{}` on {ifname} (discovery; Ctrl-C to stop)",
             cfg.device_id
         );
         let h = kiseki_sim::spawn_can(SocketCanIo::open_device(&ifname)?, cfg);
@@ -88,7 +88,7 @@ fn can(args: &[String], cfg: kiseki_sim::SimConfig) -> Result<(), Box<dyn std::e
         parse(get("--rx-id", "0x100"))?,
     );
     let stop = std::sync::atomic::AtomicBool::new(false);
-    eprintln!("kiseki-sim on {ifname}");
+    eprintln!("ks-sim on {ifname}");
     kiseki_sim::run(link, cfg, Default::default(), &stop)?;
     Ok(())
 }

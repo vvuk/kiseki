@@ -124,7 +124,7 @@
   <p class="banner" role="alert">{view.problem}</p>
 {:else if view.link === 'reconnecting'}
   <p class="banner warn" role="status">
-    The daemon does not answer at this address. This page talks to <code>kiseki-printer</code> on the port that served it.
+    The daemon does not answer at this address. This page talks to <code>ks-printer</code> on the port that served it.
   </p>
 {/if}
 {#if summary === 'faulted'}

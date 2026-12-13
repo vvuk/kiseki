@@ -385,7 +385,7 @@ fn a_failed_bring_up_is_not_ready_once_with_the_owner_hint() {
     let r = Rig::new(
         7,
         Some(
-            "main: /dev/ttyACM0 is in use by another Kiseki process (pid 1, kiseki-printer); stop that process",
+            "main: /dev/ttyACM0 is in use by another Kiseki process (pid 1, ks-printer); stop that process",
         ),
     );
     let c = r.client();

@@ -76,7 +76,7 @@ pub struct AuthStatus {
 /// The body of `POST` [`LOGIN_PATH`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct LoginRequest {
-    /// The token as `kiseki-printer token add` printed it.
+    /// The token as `ks-printer token add` printed it.
     pub token: String,
 }
 /// Largest upload accepted, bytes (256 MiB; a bigger body is refused

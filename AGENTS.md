@@ -50,9 +50,9 @@ A hardware claim counts as tested only when its hwtest issue says it ran.
 | `crates/kiseki-machine` | machine layer: bring-up, faults, queue, lookahead, shaping, homing, probing; `sim` feature |
 | `crates/kiseki-gcode` | G-code layer over the machine; print job runner |
 | `crates/kiseki-api` | wire types of the daemon API (no I/O) |
-| `crates/kiseki-printer` | `kiseki-printer`: the daemon and its one-shot modes (`check`, `run`, `exec`, `replay`) |
-| `crates/kiseki-cli` | `kiseki-cli`: client of a running daemon (`console`, `tui`, `monitor`, `model`) |
-| `crates/kiseki-device` | `kiseki-device`: device-level debug and bench tool |
+| `crates/kiseki-printer` | `ks-printer`: the daemon and its one-shot modes (`check`, `run`, `exec`, `replay`) |
+| `crates/kiseki-cli` | `ks`: client of a running daemon (`console`, `tui`, `monitor`, `model`) |
+| `crates/kiseki-device` | `ks-device`: device-level debug and bench tool |
 | `crates/kiseki-httpd` | small synchronous HTTP/WebSocket server |
 | `crates/kiseki-telemetry`, `crates/kiseki-monitor` | telemetry stream format; monitor library (history, feed, recordings) |
 | `crates/kiseki-fwbuild` | `cargo build-fw`: build options from a printer config or board, cargo in `fw/` |
@@ -87,7 +87,7 @@ open questions) and `docs/dev/README.md` (how the internals work; chapter
 | `docs/eddy-probe.md`, `docs/rp2040.md` | eddy probe (LDC1612); the RP2040 port and Eddy USB |
 | `docs/tmc2209.md`, `docs/tmc5160.md` | stepper drivers (UART, socket lines; SPI) |
 | `docs/board-definition.md`, `docs/config.md` | board file and printer config formats |
-| `docs/monitor.md` | telemetry tap, monitor feed, `kiseki-cli monitor`, replay |
+| `docs/monitor.md` | telemetry tap, monitor feed, `ks monitor`, replay |
 | `docs/katapult-interface.md`, `docs/gs-usb-interface.md` | external interface facts with sources |
 | `docs/hardware-test-queue.md` | board notes, common setup, how hwtest issues work |
 | `fw/README.md` | firmware: build tool, images, size budgets, flashing, per-feature notes |

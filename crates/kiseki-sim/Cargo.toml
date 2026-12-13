@@ -24,7 +24,7 @@ kiseki-thermal.workspace = true
 serialport = { workspace = true, optional = true }
 
 [[bin]]
-name = "kiseki-sim"
+name = "ks-sim"
 path = "src/bin/sim.rs"
 
 [lints]

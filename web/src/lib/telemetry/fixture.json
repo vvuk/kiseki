@@ -44,7 +44,7 @@
     "max_planned_ahead_s": 2.0,
     "min_queue_time_s": 0.25,
     "printer": "fixture",
-    "source": "kiseki-cli 0.1.0",
+    "source": "ks 0.1.0",
     "type": "hello",
     "virtual_time": true
   },

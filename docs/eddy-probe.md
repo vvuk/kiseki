@@ -270,7 +270,7 @@ probe bus, 0 otherwise.
   bring-up. Since the build hash folds in the bus pins
   (`docs/firmware-build-proposal.md` slice 4), a printer config's bring-up
   refuses such an image earlier, on its hash, and this device-side check is
-  defence in depth; it is reached only with `kiseki-printer --config ...
+  defence in depth; it is reached only with `ks-printer --config ...
   --allow-firmware-mismatch` (hardware test 91). Ender 3 example config: `i2c-bus "probe" scl="main:EXP1.4" sda="main:EXP1.5"`
   and `i2c-bus "EXP1.4,EXP1.5"`; a coil board on EXP1.8/EXP1.6 (the user's former bare-coil setup,
   whose config was removed 2026-12-03): `scl="main:EXP1.8"
@@ -349,7 +349,7 @@ probe bus, 0 otherwise.
   unknown key, so its reply encoder (0.7 to 1 KB) costs them nothing.
   Since ksk-npum the same holds for `kiseki/eddy-probe/cfg` and `/stream`
   (an image without the probe bus answers them `UnknownKey`, no longer
-  `NoSuchEddyProbe`; about 1.4 KB on the EBB36). The standalone `kiseki-cli --config ... machine`
+  `NoSuchEddyProbe`; about 1.4 KB on the EBB36). The standalone `ks --config ... machine`
   command `eddy-probe` printed it after the reading; since that path was
   removed (slice 6 of `docs/binaries-proposal.md`) nothing shows it (an
   open point of that slice). A poll with DATA is three 47-bit
@@ -698,7 +698,7 @@ clock) still works and spaces STATUS reads by `3 x 4 + 0.5` = about
 **12.5 ms**; the firmware share is then about 25 ms (the `ldc` review
 measured this in virtual time), overshoot about 75 µm at 3 mm/s, still
 inside the 26 ms stale bound, so an armed trigger is stopped either way.
-`kiseki-cli eddy status` (`eddy.status`) shows such a bus (poll maximum of several ms in
+`ks eddy status` (`eddy.status`) shows such a bus (poll maximum of several ms in
 `kiseki/eddy-probe/stats`), and the hardware tests (195, 213) fail a
 bus whose maximum poll duration exceeds about 3 ms (a bit slower than
 60 kHz effective) instead of accepting it. What holds: STATUS is
@@ -707,7 +707,7 @@ the latch is read once, no double count), the 4 ms per-transfer
 timeout, the 26 ms stale bound; the bus is idle at least 0.5 ms per
 poll (load at most 2.4 / 2.9 = 83 % while a conversion is read every
 poll, about 47 % at 250 samples/s). The device reports the real poll
-duration and interval (`kiseki/eddy-probe/stats`, `kiseki-cli eddy status`),
+duration and interval (`kiseki/eddy-probe/stats`, `ks eddy status`),
 so test 195 reads the bit rate and the firmware share directly; the
 host's `EddyProbeConfig::stop_latency_s` still uses the 10 µs bit (10.1 ms),
 which only affects the homing speed limit's margin (open point,
@@ -795,7 +795,7 @@ accepted Z = 0 (the sweep ends at the accepted height, where the
 force-moves left the nozzle). Each height: settle 50 ms, average 100 ms of samples; then
 fit, report residuals, write the calibration file atomically (temporary
 file written and fsynced, renamed, directory fsynced; the temporary file
-is removed on error). `eddy.start` (`kiseki-cli eddy start`) already checks that the
+is removed on error). `eddy.start` (`ks eddy start`) already checks that the
 file's directory is writable, so a read-only directory is reported before
 the force-moves, not after the sweep.
 
@@ -1150,7 +1150,7 @@ dwell window are averaged.
 User decision 2026-12-02 (ksk-nbu7): Z is brought to the bed by
 **force-move**, a general machine command, not part of the calibration:
 G-code `FORCE_MOVE X=<mm> Y=<mm> Z=<mm>`, daemon `machine.force_move {x, y, z}` and
-`kiseki-cli force-move z=-5`. Distances are relative, homed or
+`ks force-move z=-5`. Distances are relative, homed or
 not; there is no budget, no per-move limit and no direction check: any
 value is accepted and the user answers for it. Every axis it moves
 becomes unhomed. It moves at 5 mm/s by default (`speed=MM/S` overrides it on every
@@ -1167,7 +1167,7 @@ the nozzle just touches the bed, then Confirm (or Abort); step 3: the
 calibration moves run and the result is shown, then Home Z.
 
 **Through the daemon CLI** (simulator only, hardware tests 239 to 242):
-`kiseki-cli` `enable`, `home x y`, `eddy status`, `eddy start`,
+`ks` `enable`, `home x y`, `eddy status`, `eddy start`,
 `force-move z=-<mm>` until the nozzle touches the bed, `eddy accept` (or
 `eddy abort`), then `home z` at once (no reload or restart). `eddy
 accept` names the open session; an accept naming another (an old page)
@@ -1175,7 +1175,7 @@ is refused `state` and nothing moves. During a session X/Y motion is
 refused (machine layer, CLI too); `disable`/M84, `reload` and
 `reconnect` run and end the session.
 
-**Step by step, through the daemon** (the standalone `kiseki-cli --config
+**Step by step, through the daemon** (the standalone `ks --config
 ... machine` session this section first described was removed in slice 6
 of `docs/binaries-proposal.md`):
 
@@ -1189,8 +1189,8 @@ the user acts). A client that ends releases nothing. So every Z step
 below runs under **one** daemon:
 
 ```
-kiseki-printer --config configs/printers/ender3-skr-mini-eddy.kdl
-kiseki-cli console          # in another terminal: one command per line
+ks-printer --config configs/printers/ender3-skr-mini-eddy.kdl
+ks console          # in another terminal: one command per line
 ```
 
 1. `enable`, then `home x y`.
@@ -1241,9 +1241,9 @@ temperature compensation ("Temperature drift").
 On `--sim` the probe uses a calibration from the simulator's own model
 (never the machine's file), and a calibration run writes
 `$TMPDIR/kiseki-sim-<printer>.eddy-probe.kdl`, never next to the config. Try
-it: `kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim
---sim-start 30,30,6`, then `kiseki-cli home x y`, `kiseki-cli eddy start`,
-`kiseki-cli force-move z=-5` ..., `kiseki-cli eddy accept`, `kiseki-cli home z`.
+it: `ks-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim
+--sim-start 30,30,6`, then `ks home x y`, `ks eddy start`,
+`ks force-move z=-5` ..., `ks eddy accept`, `ks home z`.
 
 ## Bed mesh by static readings (implemented, PROPOSED, 2026-11-28, ksk-lddy)
 
@@ -1292,7 +1292,7 @@ measures each grid point without a descent and without a device trigger:
    surface's Z in the frame Z homing set from such a reading at the
    homing point.
 
-`kiseki-cli probe-at X Y` (API `probe.at`) takes the same measurement at
+`ks probe-at X Y` (API `probe.at`) takes the same measurement at
 one point (steps 1 to 3 and 5; the refusals do not mention the mesh) and
 answers `kind "eddy"`; it is refused before anything moves when the probe
 is not working, not calibrated, or a calibration session is open.

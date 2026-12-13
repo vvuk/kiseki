@@ -991,7 +991,7 @@ reading window `0.5 + D` and the guard rule `g + D + 0.25` per procedure,
 and Z tilt's correction move `H + 1`.
 Trident fixture: 1.94 (was 3), set by its bed mesh (`max-range 1`: guard
 need 0.68 mm for the homing move at 300 mm/s, + 1 + 0.25); Z tilt alone
-(`D` 0.69) would allow 1.63. Checked with `kiseki-printer check`: 1.94
+(`D` 0.69) would allow 1.63. Checked with `ks-printer check`: 1.94
 loads, 1.9 is refused naming 1.94. With the real Trident's limits and the 5 mm
 calibration: `scan-height 3` fits Z tilt (`D` 1.39; `H` 1.39, so at
 least 2.40) and `probe-at` without a mesh (`D` 2, guard 0.68 below 0.75),

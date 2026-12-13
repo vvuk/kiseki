@@ -1,17 +1,17 @@
 # 7. Other commands
 
-`kiseki-printer` can also run a single command and exit, without staying
+`ks-printer` can also run a single command and exit, without staying
 up as a service. This is useful for checking a config, for scripts and for
 experiments on the simulator. This chapter covers those one-shot commands
-and `kiseki-printer replay`; the terminal monitor is `kiseki-cli monitor`.
+and `ks-printer replay`; the terminal monitor is `ks monitor`.
 
 ## One-shot commands
 
 ```text
-kiseki-printer --config FILE [OPTIONS] check
-kiseki-printer --config FILE [OPTIONS] run FILE
-kiseki-printer --config FILE [OPTIONS] exec LINE...
-kiseki-printer --config FILE [OPTIONS] exec --file FILE [--stats]
+ks-printer --config FILE [OPTIONS] check
+ks-printer --config FILE [OPTIONS] run FILE
+ks-printer --config FILE [OPTIONS] exec LINE...
+ks-printer --config FILE [OPTIONS] exec --file FILE [--stats]
 ```
 
 | command | does |
@@ -34,9 +34,9 @@ at least 100 ran. It is wiped before any other output and not shown with
 `--quiet`.
 
 On real devices a one-shot command needs the boards for itself. If a
-running `kiseki-printer` owns them, the command is refused; use
-`kiseki-cli` instead. It is also refused (exit code 3) while an emergency
-stop is latched: start `kiseki-printer` and run `kiseki-cli recover`
+running `ks-printer` owns them, the command is refused; use
+`ks` instead. It is also refused (exit code 3) while an emergency
+stop is latched: start `ks-printer` and run `ks recover`
 first.
 
 ### Options
@@ -61,7 +61,7 @@ Options go before the command.
 | `--no-rt` | Do not ask for real-time thread priority. |
 | `--telemetry` | Serve the monitor feed on the `--listen` port; see [below](#telemetry-and-the-monitor). |
 | `--quiet` | Print only errors and the final line. |
-| `--socket PATH`, `--listen ADDR:PORT` | Listen for clients, so that `kiseki-cli --socket PATH` can watch or cancel the run. |
+| `--socket PATH`, `--listen ADDR:PORT` | Listen for clients, so that `ks --socket PATH` can watch or cancel the run. |
 | `--data DIR` | The data directory. The default is a temporary one that is removed at exit. |
 
 ### Exit codes and signals
@@ -82,7 +82,7 @@ SIGUSR1 is an emergency stop.
 ### Running a G-code file
 
 ```sh
-(echo M17; cat configs/printers/square.gcode) | kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl \
+(echo M17; cat configs/printers/square.gcode) | ks-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl \
     --sim --sim-start 20,20,3 --quiet exec --file - --stats
 ```
 
@@ -102,7 +102,7 @@ held its target. `configs/printers/heat.gcode` is an example.
 ### Running a print job
 
 ```sh
-kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim run configs/printers/small-print.gcode
+ks-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim run configs/printers/small-print.gcode
 ```
 
 ```text
@@ -127,39 +127,39 @@ release build.
 The daemon serves its live statistics (motion, the links, the devices) by
 itself, on its TCP port: to the web Monitor page
 ([Running Kiseki](06-running-kiseki.md#the-web-pages)) and to
-`kiseki-cli monitor`. A one-shot has the same feed with `--telemetry` and
+`ks monitor`. A one-shot has the same feed with `--telemetry` and
 `--listen ADDR:PORT` (`--telemetry` alone is refused: nothing would read
 it); there is no separate telemetry socket and no `kiseki-monitor`
 program any more.
 
 ```sh
-kiseki-printer --config configs/printers/trident-manta-ebb36.kdl --sim --pace 1 \
+ks-printer --config configs/printers/trident-manta-ebb36.kdl --sim --pace 1 \
     --telemetry --listen 127.0.0.1:8780 run configs/printers/test-print.gcode
-kiseki-cli monitor            # in a second terminal
+ks monitor            # in a second terminal
 ```
 
 | invocation | does |
 |---|---|
-| `kiseki-cli monitor` | terminal UI of the daemon at `127.0.0.1:8780` |
-| `kiseki-cli monitor --url HOST:PORT` | another daemon |
-| `kiseki-cli monitor --token-file FILE` | with an API token (a daemon that needs one; first line of the file) |
-| `kiseki-cli monitor --plain` | one line per second instead of the UI |
-| `kiseki-cli monitor --record run.jsonl.gz` | also record to a file (gzip when the name ends in `.gz`) |
-| `kiseki-printer replay run.jsonl.gz --speed 4` | serve a recording and the web pages on `127.0.0.1:8780` |
+| `ks monitor` | terminal UI of the daemon at `127.0.0.1:8780` |
+| `ks monitor --url HOST:PORT` | another daemon |
+| `ks monitor --token-file FILE` | with an API token (a daemon that needs one; first line of the file) |
+| `ks monitor --plain` | one line per second instead of the UI |
+| `ks monitor --record run.jsonl.gz` | also record to a file (gzip when the name ends in `.gz`) |
+| `ks-printer replay run.jsonl.gz --speed 4` | serve a recording and the web pages on `127.0.0.1:8780` |
 
-`kiseki-cli monitor` needs the daemon's TCP port; a daemon started with
+`ks monitor` needs the daemon's TCP port; a daemon started with
 `--no-listen` has no monitor. The feed has no TLS: use a tunnel across a
 network. `replay` needs no config and no machine, and the Monitor page of
 the built web app works against it offline (`--listen ADDR:PORT`, `--no-skip`
 to play gaps in the recording, `--static DIR` for the web files). Watch a
-replay in the terminal with `kiseki-cli monitor`, which ends by itself with
+replay in the terminal with `ks monitor`, which ends by itself with
 `--plain` when the recording does.
 
 To try the monitor without a printer, replay the included recording:
 
 ```sh
-kiseki-printer replay crates/kiseki-monitor/testdata/trident-sim-print.jsonl.gz --speed 20 &
-kiseki-cli monitor --plain
+ks-printer replay crates/kiseki-monitor/testdata/trident-sim-print.jsonl.gz --speed 20 &
+ks monitor --plain
 ```
 
 The reference is [`docs/monitor.md`](../monitor.md).

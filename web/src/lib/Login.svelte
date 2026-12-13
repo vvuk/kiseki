@@ -21,11 +21,11 @@
   <h2>Log in</h2>
   <p>
     This printer's daemon needs an API token. Create one on the printer host with
-    <code>kiseki-printer --config FILE token add NAME</code> and paste it here. This browser keeps it as a cookie.
+    <code>ks-printer --config FILE token add NAME</code> and paste it here. This browser keeps it as a cookie.
   </p>
   <p class="no-estop" data-testid="login-no-estop">
     Without a token this page cannot stop the printer: use the printer's power switch, or
-    <code>kiseki-cli estop</code> on the printer host.
+    <code>ks estop</code> on the printer host.
   </p>
   <label>
     Token

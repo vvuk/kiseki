@@ -276,11 +276,11 @@ bound and has a recorded failure under parallel load.
 | `kiseki-gcode` `job`: `range_wait_deadline_runs_through_pause_and_expires_while_paused` (30 virtual minutes) | `TEMPERATURE_WAIT` in a job: its deadline, pause and resume in the wait |
 | `kiseki-gcode` `mesh`: `trident_home_z_tilt_mesh_and_a_heated_print`, `trident_eddy_home_z_tilt_mesh_and_a_heated_print` | bed mesh, Z tilt, homing by probe, a whole print on the Trident example and the simulated eddy Trident |
 | `kiseki-config` `config`: `mutated_configs_never_panic` | the printer config loader, `kiseki-kdl`, board files, the example configs |
-| `kiseki-printer` `ownership` (all tests; real time) | device ownership between processes, opening a device, `kiseki-cli` sessions against real links |
+| `kiseki-printer` `ownership` (all tests; real time) | device ownership between processes, opening a device, `ks` sessions against real links |
 | **serial step:** `kiseki-printer` `real_device` (real time, the real binary over a pty) | the daemon's real-device path: bring-up retry, link loss, reconnect, signals, shutdown |
 | `kiseki-printer` `exclude_object`: `the_api_request_prints_what_the_gcode_command_prints` (three whole prints) | excluding an object of a running job: `job.exclude_object`, `EXCLUDE_OBJECT` in `kiseki-gcode` |
 | `kiseki-gcode` `resonance_towers`: `full_tower_on_the_ender`, `full_tower_on_the_trident` (whole default towers to the top), `towers_stay_on_the_bed` (both towers at the four extreme positions, both printers) | the resonance macros in `ender3-skr-mini-eddy.kdl` and `trident-manta-ebb36.kdl` (`RINGING_TOWER`, `SHAPER_TOWER`, `RINGING_RESULT`), the print-time planner's speed and acceleration limits they rely on |
-| `kiseki-cli` `client_bin`: `commands_batch_skip_dwell_console_and_exit_codes` (about 30 s after an edit below `kiseki-printer`, about 2 s otherwise: the test builds `kiseki-printer` with `test-hooks` itself; also in the `realtime` test group) | `kiseki-cli` commands against a running daemon: `batch`, dwell skipping, `console`, exit codes |
+| `kiseki-cli` `client_bin`: `commands_batch_skip_dwell_console_and_exit_codes` (about 30 s after an edit below `kiseki-printer`, about 2 s otherwise: the test builds `ks-printer` with `test-hooks` itself; also in the `realtime` test group) | `ks` commands against a running daemon: `batch`, dwell skipping, `console`, exit codes |
 | `kiseki-fwbuild` `testcfg`: `every_test_config_is_its_same_as_command` (about 12 s) | the firmware test configs (`fw/test-configs/`), board-mode and printer-config option resolution in `kiseki-fwbuild` |
 
 ### Test speed
@@ -408,7 +408,7 @@ cargo nextest run -p kiseki-link -p kiseki-host --run-ignored only -E 'test(/vca
 # or with cargo test:
 cargo test -p kiseki-link --test socketcan_vcan -- --ignored
 cargo test -p kiseki-host --test triggered_links -- --ignored vcan    # relay over vcan + pty
-cargo test -p kiseki-host --test vcan_sim_process -- --ignored        # kiseki-sim process + host on one vcan
+cargo test -p kiseki-host --test vcan_sim_process -- --ignored        # ks-sim process + host on one vcan
 ```
 
 Run with the interface missing, they print `SKIP` and pass. `KISEKI_VCAN`
@@ -467,7 +467,7 @@ discovery and timeouts are the same as on vcan (`DiscoveryOptions::for_bitrate`)
 | `crates/kiseki-printer/tests/integration/exclude_object.rs` | `job.objects` and `job.exclude_object` on the OrcaSlicer test files in virtual time: no job, no labels, the rules and their messages, state and `last_job` fields, event lines, a request while paused, a cancel, and an API exclusion printing the same as the G-code line |
 | `crates/kiseki-printer/tests/server.rs` | real sockets: Unix socket framing, mode 0600 and typed errors, WebSocket Origin check (also on a wildcard bind), an oversized WebSocket frame cut at its header, the connection bound, a half-closing Unix client, a socket client driving a daemon in virtual time |
 | `crates/kiseki-printer/tests/devices.rs` | slice 2 in virtual time, a link source that behaves as an absent, present or unplugged device: retry in `no-device` (one error event), a device lost mid-job (faulted, prompt estop, recover refused, reconnect absent then present under the latch), reconnect from idle (tap and sink kept, lock hold reported), reconnect refused while printing, estop after a reconnect, shutdown with no device and with a lost link |
-| `crates/kiseki-printer/tests/real_device.rs` | real time: the `kiseki-printer` binary WITHOUT `--sim` against the simulated printer on a pty behind a symbolic link: `no-device`, bring-up by the retry, a move, an estop, the pty closed, `session.reconnect` to a new device, SIGTERM (load sensitive like ksk-74xx) |
+| `crates/kiseki-printer/tests/real_device.rs` | real time: the `ks-printer` binary WITHOUT `--sim` against the simulated printer on a pty behind a symbolic link: `no-device`, bring-up by the retry, a move, an estop, the pty closed, `session.reconnect` to a new device, SIGTERM (load sensitive like ksk-74xx) |
 | `crates/kiseki-printer/tests/integration/outside_wake.rs` | `Monitor::notify_all` from outside a virtual world: delivered, not deterministic (why the intake polls) |
 | `crates/kiseki-api/tests/fixture.rs` | the API fixture for the web types (`KISEKI_UPDATE_FIXTURE=1` rewrites it) |
 | `crates/kiseki-time/src/lib.rs` | scheduler: virtual sleeps, deterministic interleaving with perturbation; fail-fast tests (deadlock with daemons, budget, stale deadlines, panicking callbacks and participants, watchdog, shutdown) |
@@ -627,7 +627,7 @@ cargo test --release -p kiseki-host --test triggered_links \
 Real-time tests mark themselves with `#![allow(clippy::disallowed_methods)]`.
 
 Virtual-time speed-up, measured once (2026-11-27, release profile:
-opt-level "s", LTO; the standalone `kiseki-cli --sim --sim-start 150,150,10` of the time, default
+opt-level "s", LTO; the standalone `ks --sim --sim-start 150,150,10` of the time, default
 100 us link delay and 50 us jitter):
 
 | printer | idle (the removed standalone `machine "sleep 61"`, 60 s virtual; measured 2026-11-27 with that path) | 1000-move zig-zag G-code (~1750 s machine time) |
@@ -748,8 +748,8 @@ The ssh host below (`bigfoot`, the Trident's CM5) is an example; the scripts
 take any host and hard-code none.
 
 **Deploy** (`scripts/deploy.sh HOST [PRINTER.kdl]`, `--help` for the
-switches): cross-builds `kiseki-printer`, `kiseki-cli`, `kiseki-device`
-and `kiseki-fwbuild` (release), builds the firmware image
+switches): cross-builds `ks-printer`, `ks`, `ks-device`
+and `ks-fw` (release), builds the firmware image
 of every device of the config (`cargo build-fw PRINTER.kdl --device NAME
 --out`; the device names come from the config loader, through `cargo
 build-fw`'s list of devices, so includes and `remove` count), builds the
@@ -806,19 +806,19 @@ configs in the tree, not on the host.
 
 ```sh
 scripts/deploy.sh bigfoot configs/printers/trident-manta-ebb36.kdl
-ssh bigfoot 'cd ~/kiseki/current && ./bin/kiseki-printer --config configs/printers/trident-manta-ebb36.kdl check'
-ssh -t bigfoot 'cd ~/kiseki/current && ./bin/kiseki-cli tui'
+ssh bigfoot 'cd ~/kiseki/current && ./bin/ks-printer --config configs/printers/trident-manta-ebb36.kdl check'
+ssh -t bigfoot 'cd ~/kiseki/current && ./bin/ks tui'
 ```
 
 First deploy measured (2026-12-05, gigabit, warm caches): 38 s build here,
-22 MB copied in about a second. Sizes: `kiseki-printer` 4.1 MB,
-`kiseki-device` 3.5 MB, `kiseki-fwbuild` 1.7 MB, `kiseki-cli` 1.5 MB
+22 MB copied in about a second. Sizes: `ks-printer` 4.1 MB,
+`ks-device` 3.5 MB, `ks-fw` 1.7 MB, `ks` 1.5 MB
 (and the `kiseki-monitor` binary, 1.3 MB, since removed), the two Trident ELFs 4.8 MB and 3.9 MB (with
 debug info; the flash image is much smaller). The binaries need glibc 2.30
-at most (`aarch64-linux-gnu-objdump -T bin/kiseki-printer | grep -o
+at most (`aarch64-linux-gnu-objdump -T bin/ks-printer | grep -o
 'GLIBC_[0-9.]*' | sort -uV | tail -1`).
 
-Flashing from the printer host: the deployed `kiseki-fwbuild` is `cargo
+Flashing from the printer host: the deployed `ks-fw` is `cargo
 build-fw` without cargo; it writes prebuilt images from `fw/` once its
 flash-only mode lands (bean ksk-uxyw).
 
@@ -901,7 +901,7 @@ Lific (the page "Bean to Lific mapping" maps each bean to its issue).
 
 A real machine's relay (hub) threads ask for `SCHED_FIFO` priority 10 by
 default (`machine { realtime-priority #false }` in the printer config or
-`kiseki-cli --no-rt` turns it off; simulators never ask). Without the
+`ks --no-rt` turns it off; simulators never ask). Without the
 privilege the threads run normally and the CLI prints one note. To grant it
 to the user that runs the host:
 
@@ -914,7 +914,7 @@ to the user that runs the host:
 or give the binary the capability (applies to anyone running it):
 
 ```sh
-sudo setcap cap_sys_nice=ep target/release/kiseki-cli
+sudo setcap cap_sys_nice=ep target/release/ks
 ```
 
 Under systemd: `LimitRTPRIO=20` (or `AmbientCapabilities=CAP_SYS_NICE`) in

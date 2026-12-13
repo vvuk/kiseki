@@ -3,11 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Exclusive device ownership between host processes (ksk-67fo), with the
-//! real `kiseki-printer` and `kiseki-device` binaries over ptys:
+//! real `ks-printer` and `ks-device` binaries over ptys:
 //!
 //! * a device another process owns: a second daemon stays in `no-device`
-//!   with the owner in `last_error`, a `kiseki-printer ... exec` one-shot
-//!   and the plain `kiseki-device --serial` are refused, and not one byte reaches
+//!   with the owner in `last_error`, a `ks-printer ... exec` one-shot
+//!   and the plain `ks-device --serial` are refused, and not one byte reaches
 //!   the device (asserted on the pty's master side);
 //! * a daemon owning a simulated printer keeps it through a
 //!   `session.reconnect` (the port is closed and reopened) against a
@@ -37,20 +37,21 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The `kiseki-device` binary (the plain device commands) next to this
-/// package's `kiseki-printer`, built on demand (a test of one package
+/// The `ks-device` binary (the plain device commands) next to this
+/// package's `ks-printer`, built on demand (a test of one package
 /// cannot name another package's binary).
 fn device_bin() -> PathBuf {
-    sibling_bin("kiseki-device")
+    sibling_bin("kiseki-device", "ks-device")
 }
 
-fn sibling_bin(name: &str) -> PathBuf {
-    let daemon = PathBuf::from(env!("CARGO_BIN_EXE_kiseki-printer"));
+/// `package` is what `cargo build -p` names, `name` the binary it makes.
+fn sibling_bin(package: &str, name: &str) -> PathBuf {
+    let daemon = PathBuf::from(env!("CARGO_BIN_EXE_ks-printer"));
     let profile_dir = daemon.parent().unwrap().to_path_buf();
     let cli = profile_dir.join(name);
     let mut b = Command::new(env!("CARGO"));
     b.current_dir(root())
-        .args(["build", "-q", "-p", name, "--target-dir"])
+        .args(["build", "-q", "-p", package, "--target-dir"])
         .arg(profile_dir.parent().unwrap());
     if profile_dir.file_name().is_some_and(|n| n == "release") {
         b.arg("--release");
@@ -129,7 +130,7 @@ impl Env {
     /// its index in `children` and its socket.
     fn daemon(&mut self, cfg: &Path, name: &str) -> (usize, PathBuf) {
         let sock = self.dir.join(format!("{name}.sock"));
-        let child = Command::new(env!("CARGO_BIN_EXE_kiseki-printer"))
+        let child = Command::new(env!("CARGO_BIN_EXE_ks-printer"))
             .current_dir(root())
             .env("KISEKI_LOCK_DIR", &self.locks)
             .arg("--config")
@@ -162,12 +163,12 @@ impl Env {
         (i, sock)
     }
 
-    /// Run a `kiseki-printer` one-shot (`exec M114`) on `cfg` to
+    /// Run a `ks-printer` one-shot (`exec M114`) on `cfg` to
     /// completion (bounded by its own link timeouts).
     fn oneshot(&self, cfg: &Path) -> Output {
         let board_dir = root().join("configs/boards");
         self.run(
-            PathBuf::from(env!("CARGO_BIN_EXE_kiseki-printer")),
+            PathBuf::from(env!("CARGO_BIN_EXE_ks-printer")),
             &[
                 "--config",
                 cfg.to_str().unwrap(),
@@ -180,7 +181,7 @@ impl Env {
         )
     }
 
-    /// Run `kiseki-device` (the plain device commands) the same way.
+    /// Run `ks-device` (the plain device commands) the same way.
     fn dev(&self, args: &[&str]) -> Output {
         self.run(device_bin(), args)
     }
@@ -295,7 +296,7 @@ fn a_device_another_process_owns_gets_not_one_byte() {
         },
     );
 
-    // A `kiseki-printer` one-shot and the plain device tool are refused.
+    // A `ks-printer` one-shot and the plain device tool are refused.
     let o = env.oneshot(&cfg_path);
     assert!(!o.status.success());
     assert!(in_use_by(&stderr(&o), me, &my_name), "{}", stderr(&o));
@@ -353,21 +354,21 @@ fn the_owner_keeps_its_printer_through_reconnect_and_loses_it_only_by_exiting() 
         s["summary"] == "no-device"
             && s["last_error"]
                 .as_str()
-                .is_some_and(|e| in_use_by(e, pid_a, "kiseki-printer"))
+                .is_some_and(|e| in_use_by(e, pid_a, "ks-printer"))
     });
 
     // A one-shot with the config and the plain device tool, through the alias.
     let o = env.oneshot(&cfg_path);
     assert!(!o.status.success());
     assert!(
-        in_use_by(&stderr(&o), pid_a, "kiseki-printer"),
+        in_use_by(&stderr(&o), pid_a, "ks-printer"),
         "{}",
         stderr(&o)
     );
     let o = env.dev(&["--serial", link.to_str().unwrap(), "identify"]);
     assert!(!o.status.success());
     assert!(
-        in_use_by(&stderr(&o), pid_a, "kiseki-printer"),
+        in_use_by(&stderr(&o), pid_a, "ks-printer"),
         "{}",
         stderr(&o)
     );
@@ -419,7 +420,7 @@ fn the_owner_keeps_its_printer_through_reconnect_and_loses_it_only_by_exiting() 
     assert!(!o.status.success());
     let pid_b = env.children[1].id();
     assert!(
-        in_use_by(&stderr(&o), pid_b, "kiseki-printer"),
+        in_use_by(&stderr(&o), pid_b, "ks-printer"),
         "{}",
         stderr(&o)
     );
@@ -581,7 +582,7 @@ fn a_simulator_daemon_takes_no_lock() {
     let mut env = Env::new("simnolock");
     env.locks = PathBuf::from("/proc/kiseki-no-such-lock-dir");
     let sock = env.dir.join("s.sock");
-    let child = Command::new(env!("CARGO_BIN_EXE_kiseki-printer"))
+    let child = Command::new(env!("CARGO_BIN_EXE_ks-printer"))
         .current_dir(root())
         .env("KISEKI_LOCK_DIR", &env.locks)
         .args([
@@ -609,11 +610,11 @@ fn a_simulator_daemon_takes_no_lock() {
     });
 }
 
-/// Review finding 5 (first written for the standalone `kiseki-cli
+/// Review finding 5 (first written for the standalone `ks
 /// --config ... machine` session, removed in slice 6 of
-/// `docs/binaries-proposal.md`): a running `kiseki-printer` one-shot with
+/// `docs/binaries-proposal.md`): a running `ks-printer` one-shot with
 /// the motors enabled owns its printer for its whole run: a second
-/// one-shot and a plain `kiseki-device` are refused by the lock, naming
+/// one-shot and a plain `ks-device` are refused by the lock, naming
 /// it; after it ends the plain device tool talks to the device. (That an
 /// owner keeps the board's USB identity across a reset is
 /// `the_daemon_keeps_a_usb_board_while_absent_and_across_re_enumeration`.)
@@ -642,7 +643,7 @@ fn a_running_oneshot_owns_its_printer_until_it_ends() {
     let board_dir = root().join("configs/boards");
     let owner_log = env.dir.join("owner.stderr");
     // Motors enabled, then a dwell long enough for the checks below.
-    let owner = Command::new(env!("CARGO_BIN_EXE_kiseki-printer"))
+    let owner = Command::new(env!("CARGO_BIN_EXE_ks-printer"))
         .current_dir(root())
         .env("KISEKI_LOCK_DIR", &env.locks)
         .arg("--config")
@@ -677,18 +678,10 @@ fn a_running_oneshot_owns_its_printer_until_it_ends() {
     });
     let o = env.oneshot(&cfg_path);
     assert!(!o.status.success());
-    assert!(
-        in_use_by(&stderr(&o), pid, "kiseki-printer"),
-        "{}",
-        stderr(&o)
-    );
+    assert!(in_use_by(&stderr(&o), pid, "ks-printer"), "{}", stderr(&o));
     let o = env.dev(&["--serial", link.to_str().unwrap(), "identify"]);
     assert!(!o.status.success());
-    assert!(
-        in_use_by(&stderr(&o), pid, "kiseki-printer"),
-        "{}",
-        stderr(&o)
-    );
+    assert!(in_use_by(&stderr(&o), pid, "ks-printer"), "{}", stderr(&o));
     assert!(
         env.children[0].try_wait().unwrap().is_none(),
         "the owner still runs"

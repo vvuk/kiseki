@@ -1,7 +1,7 @@
 # Exclude object: cancel one object of a running print (proposal)
 
 Status: **ACCEPTED; slices 1 (the G-code layer), 2 (API, state
-document, `kiseki-cli`; section 15) and 3 (web plate view; section 16) built on the simulator** (feature ksk-nqp5; slices in "Beans" at the
+document, `ks`; section 15) and 3 (web plate view; section 16) built on the simulator** (feature ksk-nqp5; slices in "Beans" at the
 end; what slice 1 built, and where it departs from this design, is in
 section 14, "As built"). The eight decisions of section 13 were made by the user on
 2026-12-06, all as recommended, and are marked DECIDED where they apply.
@@ -167,7 +167,7 @@ Interpreter (job's) ─────────┘        (command thread: DEFIN
 | the last object that is not excluded | refused: `\`<name>\` is the last object still printing: cancel the job instead` (DECIDED, decision 4). As built: the last object not excluded among those the file has named so far (DEFINE or START); the job does not read ahead, so a finished object counts as still printing (section 14, departure 10) |
 | un-exclude | not offered |
 
-The same rules apply to the API, `kiseki-cli`, the web page and the
+The same rules apply to the API, `ks`, the web page and the
 G-code form, whether it comes from the console (allow-list) or from a file
 line. Console G-code goes between job lines. The API method is
 immediate: it is answered on the intake thread, like `job.pause`, never
@@ -334,8 +334,8 @@ firmware change: object state never leaves the host.
 | `last_job.status` | the same three fields at the end |
 | event log | `object excluded: <name> (by <client>)`, and one when it takes effect (`dropping <name> from line N`) |
 | job output, summary | one line at the end: `excluded objects: a, b` |
-| `kiseki-cli objects` | the table (name, current, excluded, centre) |
-| `kiseki-cli exclude NAME` | `job.exclude_object`. The name is exact, or a unique case-insensitive prefix resolved on the client from `job.objects` (an ambiguous prefix is refused, listing the matches) |
+| `ks objects` | the table (name, current, excluded, centre) |
+| `ks exclude NAME` | `job.exclude_object`. The name is exact, or a unique case-insensitive prefix resolved on the client from `job.objects` (an ambiguous prefix is refused, listing the matches) |
 | web `#/control`, an "Objects" panel of its own (full width, between the Job and Files panels; section 16) | a plate view: SVG in bed coordinates (the bed rectangle from `bed`, each outline, or a dot at the centre without one). Current object highlighted, excluded ones hatched. Click selects, a confirm step names the object, then one `job.exclude_object` request (never re-sent). A plain list next to it works without outlines. The view is hidden when `object_count` is 0 |
 
 ## 8. Tests (simulator, virtual time)
@@ -358,7 +358,7 @@ sample is added once the user supplies one (O1).
 | `markers_never_stop_a_print` | malformed DEFINE/START/END, unknown keys, over-limit outlines: notes only, the job finishes |
 | `request_rules` | unknown name, last object, idempotent repeat, no job, after the job ended |
 | `g92_and_offset_in_stretch` | G92 X/E and `SET_GCODE_OFFSET Z_ADJUST` inside a stretch: target rule and frame exact after the rejoin |
-| API / CLI / web | `job.objects` and `job.exclude_object` round trip, state fields, immediate during a dwell, event lines; `kiseki-cli exclude` prefix rules; web fixture, plate view render, one request per confirmed click |
+| API / CLI / web | `job.objects` and `job.exclude_object` round trip, state fields, immediate during a dwell, event lines; `ks exclude` prefix rules; web fixture, plate view render, one request per confirmed click |
 
 ## 9. Costs
 
@@ -374,7 +374,7 @@ sample is added once the user supplies one (O1).
 | slice | content | crates | size | safety |
 |---|---|---|---|---|
 | 1 | markers as built-ins (lists in `kiseki-config`, harmless list shrinks), `ObjectCell` on `JobHandle`, dropping and the rejoin in `Interpreter`, arcs and G10/G11 in a stretch, `EXCLUDE_OBJECT` G-code form and allow-list, summary line, every simulator test of section 8 except API/CLI/web, user guide (`06`, `07`, `config.md` harmless list) | `kiseki-gcode`, `kiseki-config` | ~700 lines + ~600 test lines | motion-relevant: strongest model, independent review |
-| 2 | `job.objects`, `job.exclude_object`, state and `last_job` fields, events, `kiseki-cli objects` / `exclude`, user guide (daemon and CLI pages) | `kiseki-api`, `kiseki-printer`, `kiseki-cli` | ~350 lines + tests | no |
+| 2 | `job.objects`, `job.exclude_object`, state and `last_job` fields, events, `ks objects` / `exclude`, user guide (daemon and CLI pages) | `kiseki-api`, `kiseki-printer`, `kiseki-cli` | ~350 lines + tests | no |
 | 3 | web plate view and list on `#/control`, API fixture, tests | `web/` | ~300 lines + tests | no |
 
 Each slice lands on its own branch. Slice 2 is blocked by 1, and 3 by 2.
@@ -613,7 +613,7 @@ object".
    `crates/kiseki-config/tests/config.rs`.
 
 Not built in slice 1: the event-log lines, the state-document fields,
-`job.objects`, `job.exclude_object`, `last_job` fields, `kiseki-cli`,
+`job.objects`, `job.exclude_object`, `last_job` fields, `ks`,
 the web view (slices 2 and 3; slice 2 is section 15).
 
 **Tests** (`crates/kiseki-gcode/tests/integration/exclude_object.rs`, simulator,
@@ -682,7 +682,7 @@ is untouched.
   labels").
 - **Journal.** `restore` clears the three fields of an interrupted job
   (exclusions are not journalled, section 6).
-- **`kiseki-cli`.** `objects` prints one line per object (`name
+- **`ks`.** `objects` prints one line per object (`name
   [excluded] [current] center X.. Y..`; `the job's file labels no objects`
   for an empty list). `exclude NAME` fetches `job.objects`, picks the
   exact name, else the one name it is a case-insensitive prefix of
@@ -703,7 +703,7 @@ is untouched.
   (`convert::job_status_summary`). Object names are bounded at 128 bytes
   (`objects::MAX_NAME_LEN`) where label lines are parsed, so excluded
   names in every push are bounded: the one change to slice 1's parser.
-  `kiseki-cli exclude` joins the rest of the line with single spaces (the
+  `ks exclude` joins the rest of the line with single spaces (the
   console splits on whitespace and has no quoting), strips one pair of
   single quotes, and picks exact, then the single case-insensitive exact
   match, then the unique case-insensitive prefix. Known limits, as beans:
@@ -721,7 +721,7 @@ is untouched.
   running job's, refuses with "the job has changed since the object list
   was read" and excludes nothing; absent (or `null`), the running job is meant
   (G-code, console and old clients unchanged); an empty string is a value
-  and is refused as a mismatch, a non-string is a parameter error. `kiseki-cli exclude` passes the one
+  and is refused as a mismatch, a non-string is a parameter error. `ks exclude` passes the one
   it read with the list. Old journals have no `id` (`None`).
 
 **Departures from section 7.**
@@ -854,5 +854,5 @@ a browser.
 ## Beans
 
 Feature ksk-nqp5. Slices: ksk-zdij (1, G-code layer), ksk-wt1c (2, API,
-daemon, `kiseki-cli`; blocked by ksk-zdij), ksk-td3j (3, web; blocked by
+daemon, `ks`; blocked by ksk-zdij), ksk-td3j (3, web; blocked by
 ksk-wt1c). `M486` follow-up: ksk-zcxx (draft).

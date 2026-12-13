@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The client and the console against an in-process `kiseki-printer` on
+//! The client and the console against an in-process `ks-printer` on
 //! the simulated Ender 3, in virtual time (a `LocalClient` as the
 //! transport).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

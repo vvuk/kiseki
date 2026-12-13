@@ -32,14 +32,14 @@ A halt or a motion fault **keeps the drivers enabled**, so Z keeps holding.
 | USB unplugged, or the port closed | Motion and heaters stop at once. Drivers stay enabled. |
 | the host dies or hangs | After the host-loss timeout (5 s by default) motion stops and **every driver is released**. |
 | a CAN cable is pulled | The heater deadlines (2 s) and the host-loss timeout act. |
-| Ctrl-C on `kiseki-printer` | The job is cancelled, every device is halted, heaters are turned off and **the motors are released**. A second Ctrl-C is an emergency stop. |
+| Ctrl-C on `ks-printer` | The job is cancelled, every device is halted, heaters are turned off and **the motors are released**. A second Ctrl-C is an emergency stop. |
 
 Only commands and the printer's own keep-alive restart the host-loss
 timer. A program that merely reads, such as a monitor, does not.
 
 Motors are released:
 
-* at the end of every one-shot `kiseki-printer` run,
+* at the end of every one-shot `ks-printer` run,
 * on `disable` or `M84`,
 * on `reconnect`, and on a `reload` that changed the config,
 * 5 s after the host dies,
@@ -133,7 +133,7 @@ Katapult (if configured), or use the chip's ROM bootloader. See [Flashing](05-fl
   daemon's port needs an API token for everything, the emergency stop
   included, and refuses to start without one. The token travels in clear
   text (no TLS): it keeps out accidents and casual access on a trusted
-  network, not someone watching the traffic. `kiseki-printer replay`
+  network, not someone watching the traffic. `ks-printer replay`
   has no authentication at all. Keep both on loopback where that matters; see
   [Running Kiseki](06-running-kiseki.md#access). Without a token or a
   client, the printer is stopped by SIGUSR1, the Unix socket, the

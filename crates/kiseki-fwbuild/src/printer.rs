@@ -300,7 +300,7 @@ pub fn resolve_stm32(
 
 /// The load options of the tool: exactly the host's, the `--board-dir` and
 /// `--include-dir` directories (relative to the working directory), so a
-/// config resolves its boards and includes as it does for `kiseki-printer`
+/// config resolves its boards and includes as it does for `ks-printer`
 /// (daemon and one-shots). A config that names a simulator-only board loads and is then
 /// refused for what it is.
 fn load_options(cwd: &Path, boards: &[String], includes: &[String]) -> LoadOptions {

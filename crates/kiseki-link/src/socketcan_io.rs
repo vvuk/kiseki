@@ -74,7 +74,7 @@ impl SocketCanIo {
     }
 
     /// Open `ifname` without claiming it: for a DEVICE on the bus (the
-    /// simulated device `kiseki-sim --can`), never for a host. Only hosts
+    /// simulated device `ks-sim --can`), never for a host. Only hosts
     /// lock (review finding 3 of ksk-67fo): several simulated devices and
     /// one host share an interface.
     pub fn open_device(ifname: &str) -> Result<Self, SocketCanError> {

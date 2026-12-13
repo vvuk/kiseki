@@ -210,7 +210,7 @@ impl Inner {
             }
             if p.session.is_some() {
                 return Err(probe_err(
-                    "a probe calibration session is open (`kiseki-cli eddy accept` or `abort`)",
+                    "a probe calibration session is open (`ks eddy accept` or `abort`)",
                 ));
             }
             // Config load resolves `scan-height` for an eddy Z endstop; a

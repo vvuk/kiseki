@@ -663,8 +663,8 @@ serves; `daemon.version` names the build.
 | OM0 | the macro renames and the job state words of section 7.2 (`kiseki-config`, `kiseki-gcode`, shipped configs, `docs/user/09-macros.md`); old names are load errors naming the new ones | everything else; the API is untouched |
 | OM1 | the model (toolheads included), `objects.*`, topic `objects`, console replay, `seq` on responses, the new readings and static fields | `state.get` and topic `state` (built from the model), every existing method |
 | OM1b | macros resolve through the model's schema (`printer.toolheads.t0.*` and every other field); `ObjectSource`; the rule test | macro names as renamed in OM0 |
-| OM2 (built) | the `web/` control and calibration pages, `kiseki-cli status` and `tui` read objects | the `state` topic, for anything not moved (`kiseki-printer`'s one-shot `run`, the daemon's tests) |
-| retire (built) | `kiseki-printer run` and the daemon's tests read objects; the `state` topic is removed (decision 6) | `state.get`, a one-shot snapshot built from the model |
+| OM2 (built) | the `web/` control and calibration pages, `ks status` and `tui` read objects | the `state` topic, for anything not moved (`ks-printer`'s one-shot `run`, the daemon's tests) |
+| retire (built) | `ks-printer run` and the daemon's tests read objects; the `state` topic is removed (decision 6) | `state.get`, a one-shot snapshot built from the model |
 
 Methods that return parts of the state today (`files.list`, `mesh.get`)
 stay; their objects are the subscribable form.
@@ -792,7 +792,7 @@ the design above, and why:
   tested on a synthetic two-toolhead config in `model.rs`.
 * **`files`** is listed when the files thread starts, after every
   `files.list` and `files.delete`, and after an upload.
-  `daemon.started_wall` is set by the `kiseki-printer` binary
+  `daemon.started_wall` is set by the `ks-printer` binary
   (`DaemonOptions::started_wall`), `null` in tests.
 * **Not in OM1** (beans): the `console` topic's replay of its last 200
   entries (section 4.5) and the publisher pass measurement. The old
@@ -892,11 +892,11 @@ readable. Where it differs from section 7.4, and why:
   macro (`homed`, `temperatures`, `position`) already did: a macro read
   blocks behind homing, the enable settle or a recover, never behind a
   daemon lock held by another thread.
-* **Without the daemon** (the G-code layer alone: `kiseki-device`, the
+* **Without the daemon** (the G-code layer alone: `ks-device`, the
   library's tests) there is no source. The fields of the first list read
   as before; every other name is a run-time error ("read through the
   daemon's object model, which this program does not run").
-  `kiseki-printer run`, `exec` and `check` run the daemon's core in the
+  `ks-printer run`, `exec` and `check` run the daemon's core in the
   same process, so they have the source; `check` runs no macro.
 * **`printer.ext.<name>.<key>`** is accepted at load with the type
   **string**: no type can be known before the extension registers, and the
@@ -958,8 +958,8 @@ readable. Where it differs from section 7.4, and why:
   The weak OM1 test is removed. The `kiseki-api` test that singleton and
   collection words are disjoint stays.
 
-**As built: OM2** (bean ksk-zj0g). The web pages and `kiseki-cli` read
-objects; no client in `web/` or `kiseki-cli` uses the `state` topic. Where
+**As built: OM2** (bean ksk-zj0g). The web pages and `ks` read
+objects; no client in `web/` or `ks` uses the `state` topic. Where
 it differs from the design above, and why:
 
 * **Web store** (`web/src/lib/api/objects.ts`, `ObjectStore`). A part of
@@ -1004,7 +1004,7 @@ it differs from the design above, and why:
   "values not live" chip next to the connection chip) and say why:
   reconnecting, re-subscribing, or the subscription refused. The emergency
   stop stays gated on the connection only.
-* **`kiseki-cli`.** `kiseki_api::objects::Mirror` is the Rust store
+* **`ks`.** `kiseki_api::objects::Mirror` is the Rust store
   (snapshot plus deltas, the daemon's order from `objects.list`,
   `Mirror::model`); `status`, `temps` (with `--verbose`), the eddy words
   and the console's connect line read `objects.get`, and print the state
@@ -1018,20 +1018,20 @@ it differs from the design above, and why:
   installed before any subscription, so replayed and live events during
   the object calls are not lost. An object that does not parse is an error
   (`Mirror::model` returns it), not a silent drop from `status`/`temps`.
-* **`kiseki-cli model list | get [SELECT]... | watch [--count N]
+* **`ks model list | get [SELECT]... | watch [--count N]
   [SELECT]...`** for scripts: `SELECT` is `ID` or `ID:FIELD,FIELD` (none:
   every object); `get` prints the answer as indented JSON, `watch` one
   line per message (the snapshot, then each delta) until interrupted or
   after `N` deltas. It is refused inside the console (it would not end).
   The word `objects` was taken by the job's labelled objects.
-* **Not in OM2.** The `state` topic stayed for `kiseki-printer`'s
+* **Not in OM2.** The `state` topic stayed for `ks-printer`'s
   one-shot `run` mode and the daemon's own tests; it is retired since
   (below), and the console replay is built with it.
 
 **As built: the `state` topic retired** (beans ksk-ibis, ksk-25ga;
 decision 6 (a)). No client in the repo subscribed to it any more:
 
-* `kiseki-printer run` follows `objects.subscribe "*"` with a `Mirror`
+* `ks-printer run` follows `objects.subscribe "*"` with a `Mirror`
   and takes the heaters of its progress line and the end-of-job fallback
   from the state document built from it (`Model::state_doc`); its output
   is unchanged. If the subscribe is refused (the in-process daemon never
@@ -1087,7 +1087,7 @@ decision 6 (a)). No client in the repo subscribed to it any more:
   merged wants, unsubscribe, reconnect, a superseded answer, a refusal),
   and the control and eddy page tests on objects. `kiseki-api`: the mirror
   rebuilds the fixture's model from snapshot and deltas, in order.
-  `kiseki-cli` (virtual time, simulated daemon): `status`/`temps` equal
+  `ks` (virtual time, simulated daemon): `status`/`temps` equal
   the state document's text, `model list/get/watch` and its argument
   errors, and the existing TUI tests (job, estop latch) now through
   objects.
@@ -1149,7 +1149,7 @@ the front-door proposal, section 9):
 | **OM0** macro renames | the renames and value change of 7.2; load errors naming the new names; the shipped configs; user guide 09 | `kiseki-config` (80), `kiseki-gcode` (60), configs (about 40 lines), docs, tests (120) | about 300 |
 | **OM1** model and reads | object types (axes as members, toolheads and the `toolhead` view, `motion`), one builder per kind, `Model` from the same look plus the three new readings, the document as a view, `objects.list/get/schema/subscribe/unsubscribe`, topic `objects` with leaf deltas and the full active-toolhead delta, the diagnostics rule per field, console replay, `seq` on responses, `started_wall`, static config fields and `max_target`, the config name check, the schema via `schemars` in the fixture, the weak rule test | `kiseki-api` (800), `kiseki-printer` core (700), `kiseki-machine` (look readings, 40), `kiseki-config` (30) | about 1600 with tests |
 | **OM1b** macros through the model | the generic resolver over the schema, macro reads through the builders, `ObjectSource` from the daemon, `printer.ext.*` at run time, the rule test of 7.8 | `kiseki-config` (200), `kiseki-gcode` (200), `kiseki-printer` (100), tests (250) | about 750 |
-| **OM2** clients move | a delta store in `web/src/lib/api`; the control and calibration pages on objects; per-kind TS types checked against the fixture; `kiseki-cli` status and tui on objects | `web/` (600), `kiseki-cli` (200) | about 800 |
+| **OM2** clients move | a delta store in `web/src/lib/api`; the control and calibration pages on objects; per-kind TS types checked against the fixture; `ks` status and tui on objects | `web/` (600), `kiseki-cli` (200) | about 800 |
 | **OM3** extensions publish | `ext.<name>` objects from `ext.state.set`, declared schemas; the Python `printer` object on `objects.subscribe` | with the extension host slices of extensions-proposal | own bean when that work starts |
 
 Hardware: the multi-toolhead shape has nothing to test on hardware until

@@ -1,4 +1,4 @@
-# Monitor: telemetry tap, the daemon's feed, `kiseki-cli monitor`
+# Monitor: telemetry tap, the daemon's feed, `ks monitor`
 
 Live statistics while a print runs: queue health, segment rates, motion,
 links, clocks, heaters, events. Bean ksk-5pdk.
@@ -8,8 +8,8 @@ to nothing as possible on the monitor; there is a terminal UI (useful over
 ssh) and a web UI with real charts (part 2: `web/`, see "Web UI" below).
 Decided by the user on 2026-12-11 (`docs/monitor-in-daemon-proposal.md`):
 the feed runs **in the daemon process** and is served on its TCP port;
-the terminal UI and recording are `kiseki-cli monitor`; a recording is
-served by `kiseki-printer replay`. There is no `kiseki-monitor` binary and
+the terminal UI and recording are `ks monitor`; a recording is
+served by `ks-printer replay`. There is no `kiseki-monitor` binary and
 no raw telemetry socket any more (slice 3). This page describes what is
 built.
 
@@ -22,11 +22,11 @@ The tap is a **diagnostic stream, not the host's public API**
 |---|---|---|
 | stream format | `crates/kiseki-telemetry` | record types (serde), `FORMAT` |
 | tap | `crates/kiseki-machine/src/telemetry.rs` | sampler thread, `Machine::telemetry_snapshot`, `Machine::telemetry_hello`; hands lines to an in-process sink |
-| host | `kiseki-printer` (daemon: on unless `--no-telemetry`; a one-shot with `--telemetry --listen ADDR`) | starts the tap and the feed |
+| host | `ks-printer` (daemon: on unless `--no-telemetry`; a one-shot with `--telemetry --listen ADDR`) | starts the tap and the feed |
 | daemon feed | `crates/kiseki-printer/src/monitor.rs` | the `monitor-feed` thread, history, `/monitor/ws` and `/monitor/history` on the TCP port; panics contained |
 | monitor library | `crates/kiseki-monitor` | `history`, `feed` (hub, WebSocket loop, range reply), `recording` (gzip files, replay pacing); no binary |
 | terminal client | `crates/kiseki-cli` (`monitor`, `monitor_cmd.rs`, `monitor_tui.rs`) | WebSocket reader, TUI, `--plain`, `--record` |
-| replay | `crates/kiseki-printer/src/replay.rs` (`kiseki-printer replay FILE`) | the feed code over a recording, plus the web app's files |
+| replay | `crates/kiseki-printer/src/replay.rs` (`ks-printer replay FILE`) | the feed code over a recording, plus the web app's files |
 | in-process sink | `telemetry.rs` `TapOptions::sink` | the sampler's `try_send` channel to the feed |
 
 ## Running
@@ -34,19 +34,19 @@ The tap is a **diagnostic stream, not the host's public API**
 ```sh
 # Simulated Trident print, held to real time so it can be watched (the
 # daemon has the feed by default; a one-shot needs --telemetry --listen):
-kiseki-printer --config configs/printers/trident-manta-ebb36.kdl --sim \
+ks-printer --config configs/printers/trident-manta-ebb36.kdl --sim \
     --telemetry --listen 127.0.0.1:8780 --pace 1 run configs/printers/test-print.gcode
 # In another terminal (same machine, or --url HOST:PORT; --token-file FILE
 # where the daemon needs a token):
-kiseki-cli monitor
+ks monitor
 # Summary lines instead of the UI; record (gzip when the name ends in .gz):
-kiseki-cli monitor --plain --record run.jsonl.gz
+ks monitor --plain --record run.jsonl.gz
 # Replay a recording: the web app and the feed on 127.0.0.1:8780 (build
-# web/ first), then watch it in a browser or with kiseki-cli monitor:
-kiseki-printer replay run.jsonl.gz --speed 4
+# web/ first), then watch it in a browser or with ks monitor:
+ks-printer replay run.jsonl.gz --speed 4
 ```
 
-`kiseki-cli monitor [--plain] [--record FILE[.gz]] [--url [ws://]HOST:PORT[/PATH]]
+`ks monitor [--plain] [--record FILE[.gz]] [--url [ws://]HOST:PORT[/PATH]]
 [--token-file FILE]` reads `/monitor/ws` of the daemon's TCP port (default
 `127.0.0.1:8780`; `--url` also takes the feed path). A daemon with no TCP
 port (`--no-listen`) has no monitor client. The first line of
@@ -78,7 +78,7 @@ At most 8 feed WebSockets are served at once; a ninth is `503`.
 ### TUI
 
 Default when stdin and stdout are terminals (`--plain` or no terminal: a
-summary line per second, ending with the longest motion pass and longest link send of the last second; `kiseki-cli monitor`). Panels: header (printer, machine state, job,
+summary line per second, ending with the longest motion pass and longest link send of the last second; `ks monitor`). Panels: header (printer, machine state, job,
 progress gauge, ETA, window, dropped snapshots); queued motion per device
 over time with the guarantee line; per-motor queue fill heat strip (segments
 outstanding / queue depth, red = low, the worst moment per column) for the
@@ -95,7 +95,7 @@ the display (data keeps arriving), `+`/`-` window 10 s .. 30 min, `tab`/`d`
 next device, `q`/`esc`/Ctrl-C quit. Below 120x40 a compact layout (queue
 chart, heat strip, speed sparkline, thermal line, events) fits 80x24.
 
-### Web (the daemon's port, or `kiseki-printer replay`)
+### Web (the daemon's port, or `ks-printer replay`)
 
 One port, three kinds of request. The feed and the range are answered as
 below; every other path is a file of the built web app (the daemon's
@@ -169,7 +169,7 @@ with `public, max-age=31536000, immutable`; the feed and the range with
 
 Memory: the daemon's history holds lines only (no parsed snapshots; the
 line is about 2.5 KB on the sample recording's Trident), bounded by a byte
-budget (below); `kiseki-cli monitor` keeps its own parsed copy, bounded by
+budget (below); `ks monitor` keeps its own parsed copy, bounded by
 the history's counts (up to 6000 full-rate entries and 14400 decimated
 ones, `2 x OLD_CAP`, about 52 MB of lines alone at the Trident's line
 size, more with the parsed structs) in its own process. The history lock is
@@ -177,7 +177,7 @@ held only to copy pointers, so a new client cannot stall the feed.
 
 ### The feed in the daemon
 
-`kiseki-printer` (the daemon) has telemetry on by default
+`ks-printer` (the daemon) has telemetry on by default
 (`--no-telemetry` turns it off; `--no-listen`, with no TCP port to serve it
 on, runs no feed; a one-shot `run`/`exec` has it with `--telemetry` and
 `--listen ADDR`, and `--telemetry` alone is refused: nothing would read it): its tap has the in-process sink, which the
@@ -231,7 +231,7 @@ overflow) is not contained; the byte budget bounds the feed's memory.
 
 A Svelte 5 + TypeScript app (`web/README.md`: build, dev server, checks).
 Hash-routed app shell (`#/monitor`; `#/control` is the daemon's page,
-fed by `kiseki-printer` and not by the monitor: `docs/user/06-running-kiseki.md`;
+fed by `ks-printer` and not by the monitor: `docs/user/06-running-kiseki.md`;
 a configuration section later). Colour has a fixed meaning: one colour per device on every chart,
 amber for a warning (guarantee line, a drop), red for a fault; series
 within one panel (motors, heaters) use a separate palette. Dark and light
@@ -303,9 +303,9 @@ nothing else.
 
 ### Record and replay
 
-`kiseki-cli monitor --record FILE` writes every line received (the hello
+`ks monitor --record FILE` writes every line received (the hello
 included, no backlog snapshots); gzip when FILE ends in `.gz`.
-`kiseki-printer replay FILE [--speed N] [--no-skip] [--listen ADDR:PORT]
+`ks-printer replay FILE [--speed N] [--no-skip] [--listen ADDR:PORT]
 [--static DIR]` (gzip detected; default `127.0.0.1:8780`, no machine and
 no config) plays a recording through the same feed code the daemon uses
 (a history with the default 32 MB budget), at the recorded spacing
@@ -315,7 +315,7 @@ The `monitor` record says `mode` `replay` and, once the recording is over,
 `ended` `true`; the server then keeps serving until stopped (SIGINT or
 SIGTERM). It serves the web app's files too, so the Monitor page works
 offline (no token, no `/api/`: the Control page has nothing to talk to);
-`kiseki-cli monitor --url 127.0.0.1:8780` watches it as a daemon. A
+`ks monitor --url 127.0.0.1:8780` watches it as a daemon. A
 file whose first line is not a monitor record is refused at start ("not a
 recording"). A non-loopback `--listen` prints a warning: no
 authentication, and no `Origin` check either (the recording is read-only
@@ -335,7 +335,7 @@ changes meaning or is removed, unless a reading rule covers both meanings
 exactly. One such rule: `fans[].duty` was the set duty before
 `fans[].set_duty` existed, so a reader takes the running duty as
 `set_duty` absent and `forced` ? 1 : `duty`, and the set duty as
-`set_duty` if present, else `duty` (`kiseki-cli monitor` and the web Monitor
+`set_duty` if present, else `duty` (`ks monitor` and the web Monitor
 page both do). Units are in the names: `_s` seconds, `_us`
 microseconds, `_mm` millimetres, `_c` °C, `_per_s` per second; duties and
 shares 0..1. Unknown or non-finite numbers are `null`. Times `t_s` are
@@ -354,7 +354,7 @@ field is `queued_min_interval_s`.
 | field | meaning |
 |---|---|
 | `format` | `FORMAT` |
-| `source` | writer, e.g. `kiseki-cli 0.1.0` |
+| `source` | writer, e.g. `ks 0.1.0` |
 | `printer` | config file stem |
 | `virtual_time` | the host runs in virtual time |
 | `interval_s` | nominal snapshot interval (0.05) |
@@ -482,4 +482,4 @@ The first look emits the current machine and job state.
   as counters if wanted.
 * **Wall-clock timestamps**: `t_s` is monotonic; recordings carry no date.
 * **Control**: the tap is read-only; pause/cancel are on the CLI and, for
-  a printer run by `kiseki-printer`, on its API.
+  a printer run by `ks-printer`, on its API.

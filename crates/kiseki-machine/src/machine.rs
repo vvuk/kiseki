@@ -69,7 +69,7 @@ pub enum MachineLink {
     Mem(kiseki_link::mem::MemLink),
     /// In-memory link in a virtual-time world (simulator).
     Virtual(kiseki_link::vlink::VirtualLink),
-    /// Serial port or pty (USB CDC-ACM, UART, `kiseki-sim --pty`).
+    /// Serial port or pty (USB CDC-ACM, UART, `ks-sim --pty`).
     Serial(kiseki_link::serial::SerialLink),
     /// A node on an in-memory CAN bus (simulator, real time).
     MemCan(kiseki_link::canlink::CanLink<kiseki_link::membus::MemBusEnd>),
@@ -210,7 +210,7 @@ fn owner_device_name(cfg: &PrinterConfig, link: &str) -> String {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OpenOptions {
     /// Reset CAN node ids even if another host's traffic is seen on the
-    /// bus (`kiseki-device --force-can-reset`).
+    /// bus (`ks-device --force-can-reset`).
     pub force_can_reset: bool,
     /// CAN discovery timing; `None`: from the config
     /// (`devices::discovery_options`).
@@ -3291,7 +3291,7 @@ impl Machine {
         }
     }
 
-    /// Probe status with a 100 ms reading (API `eddy.status`, `kiseki-cli eddy status`).
+    /// Probe status with a 100 ms reading (API `eddy.status`, `ks eddy status`).
     pub fn eddy_probe_status(&self) -> Result<crate::EddyProbeStatus, MachineError> {
         self.wait_idle()?;
         let mut g = lock(&self.inner);
@@ -3299,7 +3299,7 @@ impl Machine {
         g.eddy_probe_status()
     }
 
-    /// Open a probe calibration session (`kiseki-cli eddy start`): X and
+    /// Open a probe calibration session (`ks eddy start`): X and
     /// Y must be homed; the toolhead moves to the eddy probe's calibration X/Y
     /// and Z becomes unhomed. Then [`Machine::force_move`] Z down until
     /// the nozzle touches the bed and [`Machine::eddy_probe_calibrate_accept`].
@@ -3464,7 +3464,7 @@ impl Machine {
 
     /// Clear the abort flag at the end of the command an abort was meant
     /// for, so that no later operation can inherit it (a front end that
-    /// raised the flag again after a line, `kiseki-printer`'s console).
+    /// raised the flag again after a line, `ks-printer`'s console).
     /// Never clears it while a halt is pending (as every clear). Call only
     /// with no operation running.
     pub fn clear_abort_after_command(&self) {

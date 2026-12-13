@@ -2,22 +2,22 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `kiseki-cli` - the client of a running `kiseki-printer`
+//! `ks` - the client of a running `ks-printer`
 //! (`docs/binaries-proposal.md` section 6; `client.rs`, the interactive
 //! session `console.rs`):
 //!
 //! ```text
-//! kiseki-cli [--socket SOCK] COMMAND ...     (`kiseki-cli help` lists the commands)
-//! kiseki-cli [--socket SOCK] console         interactive session
-//! kiseki-cli [--socket SOCK] tui             full-screen session (`tui.rs`)
+//! ks [--socket SOCK] COMMAND ...     (`ks help` lists the commands)
+//! ks [--socket SOCK] console         interactive session
+//! ks [--socket SOCK] tui             full-screen session (`tui.rs`)
 //! ```
 //!
 //! The device-level commands (identify, endpoint calls, drivers, bench,
-//! bootloader, device listing) are `kiseki-device` (section 7).
+//! bootloader, device listing) are `ks-device` (section 7).
 //!
 //! The standalone path that drove a whole printer in this process
-//! (`kiseki-cli --config FILE ...`) was removed in slice 6 (user decision
-//! 2026-12-03); `--config` is refused with a hint to `kiseki-printer`.
+//! (`ks --config FILE ...`) was removed in slice 6 (user decision
+//! 2026-12-03); `--config` is refused with a hint to `ks-printer`.
 #![forbid(unsafe_code)]
 
 mod client;
@@ -32,7 +32,7 @@ mod term;
 mod tests_client;
 mod tui;
 
-/// Device-level commands that moved to `kiseki-device` (slice 4 of
+/// Device-level commands that moved to `ks-device` (slice 4 of
 /// `docs/binaries-proposal.md`): the name of a removed command (found in
 /// any argument position) or a link option.
 const MOVED: &[&str] = &[
@@ -61,10 +61,10 @@ const MOVED: &[&str] = &[
 ];
 
 /// The refusal of the removed standalone path (slice 6).
-const CONFIG_GONE: &str = "kiseki-cli: --config is gone: kiseki-cli is the client of a running \
-kiseki-printer. Drive a printer from its config with kiseki-printer: \
-`kiseki-printer --config FILE [--sim] check | run FILE | exec LINE... | exec --file FILE --stats` \
-for one command, or `kiseki-printer --config FILE` as the daemon, then `kiseki-cli console`.";
+const CONFIG_GONE: &str = "ks: --config is gone: ks is the client of a running \
+ks-printer. Drive a printer from its config with ks-printer: \
+`ks-printer --config FILE [--sim] check | run FILE | exec LINE... | exec --file FILE --stats` \
+for one command, or `ks-printer --config FILE` as the daemon, then `ks console`.";
 
 fn main() -> std::process::ExitCode {
     match real_main() {
@@ -92,8 +92,8 @@ fn real_main() -> Result<u8, Box<dyn std::error::Error>> {
         && let Some(m) = args.iter().find(|a| MOVED.contains(&a.as_str()))
     {
         eprintln!(
-            "kiseki-cli: `{m}` is a device-level command and moved to `kiseki-device`; \
-             run `kiseki-device {}`",
+            "ks: `{m}` is a device-level command and moved to `ks-device`; \
+             run `ks-device {}`",
             args.join(" ")
         );
         return Ok(client::EXIT_USAGE);

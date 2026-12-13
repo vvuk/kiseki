@@ -1,9 +1,9 @@
 # 9. Host
 
 The host side is a set of library crates with one front end for a whole
-printer, `kiseki-printer`. It runs either as a long-lived daemon or as a
+printer, `ks-printer`. It runs either as a long-lived daemon or as a
 one-shot command (`check`, `run`, `exec`), through the same core.
-`kiseki-cli` is the daemon's client. `kiseki-device` is the device-level
+`ks` is the daemon's client. `ks-device` is the device-level
 debug tool, which talks to one device without a printer config.
 
 API tokens and extensions are designed but not built
@@ -17,7 +17,7 @@ The reference is [`docs/host-architecture.md`](../host-architecture.md).
 
 ```mermaid
 flowchart TB
-    CLI["kiseki-printer (daemon, one-shot),<br/>kiseki-device"]:::host
+    CLI["ks-printer (daemon, one-shot),<br/>ks-device"]:::host
     GC["kiseki-gcode<br/>Interpreter, Job"]:::host
     MA["kiseki-machine<br/>Machine"]:::host
     HO["kiseki-host<br/>Client, Hub, ClockModel"]:::host
@@ -132,7 +132,7 @@ exclusive lock (`kiseki_link::owner`): a non-blocking `flock` on a lock
 file per device node, USB identity, CAN interface and CAN id. The lock
 files are in `$KISEKI_LOCK_DIR`, or `/run/lock/kiseki` for root, or
 `$XDG_RUNTIME_DIR/kiseki`. All devices of a config are claimed before any
-is opened. A second daemon or `kiseki-device` is refused before it sends a
+is opened. A second daemon or `ks-device` is refused before it sends a
 byte. The kernel drops the lock when the owner exits, so there are no
 stale locks to clean up.
 
@@ -207,8 +207,8 @@ next move starts a new run.
 device still holds. The planner merges segments, emits them ahead of time,
 and where a device's queue could not hold 100 ms of motion
 (`QueueOptions::min_queue_time`) at the current segment density it lowers the
-path speed. `MotionStats` records the least queued motion per device; `kiseki-printer exec --file --stats` and
-`kiseki-cli batch --stats` print it after a run.
+path speed. `MotionStats` records the least queued motion per device; `ks-printer exec --file --stats` and
+`ks batch --stats` print it after a run.
 
 **Flush points.** `wait_idle` (G-code `M400`), `home`, `move_to` and
 `disable` wait for the queue to run out first.
@@ -310,8 +310,8 @@ The sink's reader is the **feed** inside the daemon process: a thread keeps
 the history (a byte budget) and the daemon's TCP port serves it at
 `/monitor/ws` and `/monitor/history`, with its panics contained. The
 crate `kiseki-monitor` is the library of it; it shares only the record types
-with the host. `kiseki-cli monitor` is the terminal UI and recorder
-(a WebSocket client of that port), and `kiseki-printer replay` serves a
+with the host. `ks monitor` is the terminal UI and recorder
+(a WebSocket client of that port), and `ks-printer replay` serves a
 recording with the same feed code and the built `web/` front end.
 
 Reference: [`docs/monitor.md`](../monitor.md).
@@ -322,14 +322,14 @@ Code: [`crates/kiseki-printer`](../../crates/kiseki-printer/src/core.rs),
 [`crates/kiseki-api`](../../crates/kiseki-api/src/lib.rs),
 [`crates/kiseki-httpd`](../../crates/kiseki-httpd/src/lib.rs).
 
-`kiseki-printer` wraps the layers above in a long-running process. It owns
+`ks-printer` wraps the layers above in a long-running process. It owns
 one `Machine`, the console's `Interpreter` and the running `Job`, and
 serves a JSON API to several clients. It adds no motion, thermal or
 protocol behaviour of its own.
 
 ```mermaid
 flowchart LR
-    cli["kiseki-cli<br>(client, console)"] -- "Unix socket, JSON lines" --> srv
+    cli["ks<br>(client, console)"] -- "Unix socket, JSON lines" --> srv
     oneshot["one-shot run / exec<br>(oneshot.rs)"] -- "LocalClient" --> intake
     web["web #/control"] -- "WebSocket /api/ws" --> srv
     srv["server threads<br>(real time)"] -- "inbox" --> intake
@@ -406,9 +406,9 @@ topic). `objects.get` reads any subset by id and field
 path; `objects.subscribe` sends the full values once and then per
 connection only what changed (topic `objects`), never for diagnostic
 fields alone, and queued before the answer to the command that caused it. The
-web pages (`web/src/lib/api/objects.ts`) and `kiseki-cli`
+web pages (`web/src/lib/api/objects.ts`) and `ks`
 (`kiseki_api::objects::Mirror`) keep a copy from the subscribe answer and
-the deltas; `kiseki-cli` prints the state document built from its copy.
+the deltas; `ks` prints the state document built from its copy.
 `objects.schema` describes every field with type, unit and class, derived
 from the Rust types with `schemars`. Events, the shared console and job
 progress are further topics. The publisher never waits for the machine
@@ -514,7 +514,7 @@ disk hangs:
 
 ### The client
 
-`kiseki-cli` puts one command on a connection (`client.rs`) and renders
+`ks` puts one command on a connection (`client.rs`) and renders
 the answer with `kiseki_api::text`. The console (`console.rs`) keeps one
 connection open. While a line waits for its answer, the console still
 sends immediate commands such as `estop` and `abort` on the same

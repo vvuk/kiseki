@@ -177,7 +177,7 @@ pub type SimDiagFn = Arc<dyn Fn() -> convert::SimDiag + Send + Sync>;
 /// `no-device`, a `session.reconnect`).
 pub type LinkSource = Box<dyn FnMut(&PrinterConfig) -> Result<Links, String> + Send>;
 
-/// Loads the printer config again for a `config.reload` (`kiseki-printer`:
+/// Loads the printer config again for a `config.reload` (`ks-printer`:
 /// the same file, board directories and simulator adjustments as at
 /// start): the config, or its diagnostics. Runs on the command thread.
 pub type ConfigLoader = Box<dyn FnMut() -> Result<PrinterConfig, Vec<String>> + Send>;
@@ -215,18 +215,18 @@ pub struct DaemonOptions {
     /// bring-up at start, never retried by itself).
     pub retry: Option<Duration>,
     /// The file that keeps the emergency-stop latch across a restart
-    /// (`kiseki-printer`: `estop-latched` in the data directory). Present at
+    /// (`ks-printer`: `estop-latched` in the data directory). Present at
     /// start: the daemon comes up latched. `None`: the latch lives in
     /// memory only.
     pub latch_file: Option<PathBuf>,
     /// Called once after a daemon thread failed and the machine was halted
-    /// (`kiseki-printer` exits non-zero). `None`: the daemon stays up,
+    /// (`ks-printer` exits non-zero). `None`: the daemon stays up,
     /// latched, with the queue closed.
     pub on_fatal: Option<FatalHook>,
     /// How `config.reload` (and `SIGHUP`) loads the config again. `None`:
     /// `config.reload` is refused.
     pub reload: Option<ConfigLoader>,
-    /// The job journal (`kiseki-printer`: `job.json` in the data
+    /// The job journal (`ks-printer`: `job.json` in the data
     /// directory): read at start (an unfinished job becomes the
     /// `interrupted` `last_job`), rewritten on every job state and layer
     /// change. `None`: no journal.
@@ -605,12 +605,12 @@ struct Shared {
 const LATCH_UNREADABLE: &str = "the latch file";
 
 /// How long a second [`Shared::fatal`] caller waits for the first one's
-/// halt (on the daemon's clock; `kiseki-printer` also exits 3 s of real
+/// halt (on the daemon's clock; `ks-printer` also exits 3 s of real
 /// time after a failure whatever the halt does).
 pub const FATAL_WAIT: Duration = Duration::from_secs(3);
 
 /// What the process does once a daemon thread has failed and the machine
-/// is halted (`kiseki-printer`: exit non-zero). Gets the thread's name.
+/// is halted (`ks-printer`: exit non-zero). Gets the thread's name.
 pub type FatalHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Halts the machine and ends the daemon's service if the thread holding
@@ -1738,7 +1738,7 @@ impl DaemonHandle {
         }
     }
 
-    /// A thread outside the daemon failed (`kiseki-printer`'s panic hook):
+    /// A thread outside the daemon failed (`ks-printer`'s panic hook):
     /// as [`FatalGuard`]'s path, from a thread that holds none of the
     /// daemon's locks. Once per daemon; a later call returns when the
     /// first one's halt has finished (at most [`FATAL_WAIT`]).
@@ -1958,7 +1958,7 @@ impl DaemonHandle {
     }
 
     /// `job.start` of a file given by any path, from inside the process
-    /// only (the one-shot `kiseki-printer run FILE`,
+    /// only (the one-shot `ks-printer run FILE`,
     /// `docs/binaries-proposal.md` section 3): the job runs `path`, under
     /// its file name, with no copy into the G-code directory. On the wire
     /// `job.start` still names a file of the G-code directory. Queued and
@@ -1977,7 +1977,7 @@ impl DaemonHandle {
     }
 
     /// Emergency stop from outside the API (the SIGUSR1 thread of
-    /// `kiseki-printer`): exactly an API `estop` (latch, queue drained with
+    /// `ks-printer`): exactly an API `estop` (latch, queue drained with
     /// `cancelled`, `Machine::halt`; during bring-up remembered and applied
     /// once the machine exists; cleared only by a `machine.recover`
     /// requested afterwards). Run by the intake thread, never behind the
@@ -1996,7 +1996,7 @@ impl DaemonHandle {
     }
 
     /// `config.reload` from outside the API (the SIGHUP thread of
-    /// `kiseki-printer`): queued exactly as an API request, refused in the
+    /// `ks-printer`): queued exactly as an API request, refused in the
     /// same states; nobody is answered, the outcome is an event. Any
     /// thread; never blocks.
     pub fn reload_from_signal(&self) {

@@ -22,7 +22,7 @@
 //! endpoint/topic path, assigned key and postcard-rpc schema key (path + type
 //! schema) in declaration order. The device reports it in [`DeviceInfo`]; the host looks up
 //! the matching schema file (see the `std` feature and the
-//! `kiseki-schema-dump` binary). Small chips do not store the schema.
+//! `ks-schema-dump` binary). Small chips do not store the schema.
 //!
 //! # Time
 //!

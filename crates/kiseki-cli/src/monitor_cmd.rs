@@ -2,10 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `kiseki-cli monitor` (`docs/monitor-in-daemon-proposal.md` decision 6):
+//! `ks monitor` (`docs/monitor-in-daemon-proposal.md` decision 6):
 //! the monitor's terminal UI, a one-line-per-second summary (`--plain`)
 //! and recording (`--record FILE[.gz]`), all over the daemon's TCP port at
-//! `/monitor/ws` (`kiseki-printer replay` serves the same path). The daemon
+//! `/monitor/ws` (`ks-printer replay` serves the same path). The daemon
 //! needs no token on a loopback port; where it does, `--token-file F`
 //! sends it as `Authorization: Bearer`.
 //!
@@ -359,7 +359,7 @@ fn read_token(p: &std::path::Path) -> Res<String> {
     Ok(t)
 }
 
-/// `kiseki-cli monitor ...`: the exit code.
+/// `ks monitor ...`: the exit code.
 pub fn main(args: &[&str]) -> Res<u8> {
     let o = parse(args)?;
     let token = o.token_file.as_deref().map(read_token).transpose()?;
@@ -457,7 +457,7 @@ fn plain(rx: &Receiver<Msg>, target: &Target, stop: &AtomicBool) -> Res<()> {
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(_) => break,
         }
-        // A replay served by `kiseki-printer replay` that is over.
+        // A replay served by `ks-printer replay` that is over.
         if app.ended {
             break;
         }
@@ -554,7 +554,7 @@ mod tests {
         }
     }
 
-    /// `--plain --record` against `kiseki-printer replay`: the recording
+    /// `--plain --record` against `ks-printer replay`: the recording
     /// holds the hello, the events and the live records, and the command
     /// ends by itself when the replay does.
     #[test]

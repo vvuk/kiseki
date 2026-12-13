@@ -2,23 +2,23 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `kiseki-printer`: the host daemon (`docs/daemon-proposal.md`), slices 1
+//! `ks-printer`: the host daemon (`docs/daemon-proposal.md`), slices 1
 //! and 2: the config's real devices, or a simulated printer with `--sim`;
 //! and the same core as a one-shot command (`docs/binaries-proposal.md`,
 //! slice 1: `check`, `run FILE` / `print FILE`, `exec LINE...`).
 //!
 //! ```text
-//! kiseki-printer --config FILE [--sim [--seed N] [--pace N | --realtime]]
+//! ks-printer --config FILE [--sim [--seed N] [--pace N | --realtime]]
 //!               [--board-dir DIR]... [--include-dir DIR]... [--no-rt]
 //!               [--socket PATH] [--listen ADDR:PORT | --no-listen]
 //!               [--allow-origin ORIGIN]... [--require-token | --disable-web-auth-token] [--static DIR]
 //!               [--no-telemetry | --telemetry-history-mb N]
 //!               [--data DIR]
-//! kiseki-printer --config FILE [COMMON] check
-//! kiseki-printer --config FILE [--data DIR] token add NAME | token list | token remove NAME
-//! kiseki-printer --config FILE [COMMON] [--socket PATH] [--listen ADDR:PORT]
+//! ks-printer --config FILE [COMMON] check
+//! ks-printer --config FILE [--data DIR] token add NAME | token list | token remove NAME
+//! ks-printer --config FILE [COMMON] [--socket PATH] [--listen ADDR:PORT]
 //!               [--data DIR] [--quiet] [--telemetry] run FILE | print FILE | exec LINE...
-//! kiseki-printer replay FILE [--speed N] [--no-skip] [--listen ADDR:PORT] [--static DIR]
+//! ks-printer replay FILE [--speed N] [--no-skip] [--listen ADDR:PORT] [--static DIR]
 //! ```
 //!
 //! One-shot (`run`, `exec`): no listener unless `--socket`/`--listen`, a
@@ -35,7 +35,7 @@
 //!   path, USB id, CAN). A device that is absent or does not answer leaves
 //!   the daemon in `no-device`, tried again every 2 s; a link lost later
 //!   faults the machine and needs `session.reconnect`. The link threads
-//!   ask for real-time priority as the standalone `kiseki-cli` did (config
+//!   ask for real-time priority as the standalone `ks` did (config
 //!   `realtime-priority #false` or `--no-rt` turns it off).
 //! * `--sim`: a simulated printer in virtual time held to real time
 //!   (`--pace N`: N times real time, default 1), or on the real clock with
@@ -77,7 +77,7 @@
 //!   stopped in is reported `interrupted` at the next start, never
 //!   resumed.
 //! * `--telemetry` (one-shots only, with `--listen`): the monitor's feed
-//!   on the one-shot's port, for `kiseki-cli monitor` (the daemon has it
+//!   on the one-shot's port, for `ks monitor` (the daemon has it
 //!   by default).
 //! * `replay FILE`: serves a recording of the feed and the web app
 //!   (`replay.rs`), no machine and no config.
@@ -229,17 +229,17 @@ fn triple(flag: &str, what: &str, v: &str) -> Result<[f64; 3], String> {
     }
 }
 
-const USAGE: &str = "usage: kiseki-printer --config FILE [--sim [--seed N] [--pace N | --realtime] \
+const USAGE: &str = "usage: ks-printer --config FILE [--sim [--seed N] [--pace N | --realtime] \
 [--sim-pty] [--sim-scale S] [--sim-start X,Y,Z] [--sim-bed-tilt C,BX,BY] [--sim-bed-surface B,T,U]] \
 [--unknown POLICY] [--stop-at-corners] [--merge-tolerance U] [--allow-firmware-mismatch] [--force-can-reset] \
 [--board-dir DIR]... [--include-dir DIR]... [--no-rt] [--socket PATH] [--listen ADDR:PORT | --no-listen] \
 [--allow-origin ORIGIN]... [--require-token | --disable-web-auth-token] [--static DIR] [--no-telemetry | --telemetry-history-mb N] \
 [--data DIR]
-       kiseki-printer --config FILE [COMMON] check
-       kiseki-printer --config FILE [--data DIR] token add NAME | token list | token remove NAME
-       kiseki-printer --config FILE [COMMON] [--socket PATH] [--listen ADDR:PORT] [--data DIR] [--quiet] \
+       ks-printer --config FILE [COMMON] check
+       ks-printer --config FILE [--data DIR] token add NAME | token list | token remove NAME
+       ks-printer --config FILE [COMMON] [--socket PATH] [--listen ADDR:PORT] [--data DIR] [--quiet] \
 [--telemetry] run FILE | print FILE | exec LINE... | exec --file FILE [--stats]
-       kiseki-printer replay FILE [--speed N] [--no-skip] [--listen ADDR:PORT] [--static DIR]";
+       ks-printer replay FILE [--speed N] [--no-skip] [--listen ADDR:PORT] [--static DIR]";
 
 /// A usage error: exit 64 with a subcommand (`docs/binaries-proposal.md`
 /// section 2), 1 for the daemon as before.
@@ -668,7 +668,7 @@ fn token_cmd(o: &Opts, verb: &TokenCmd) -> i32 {
     match r {
         Ok(()) => oneshot::EXIT_OK,
         Err(e) => {
-            errln!("kiseki-printer: {e}");
+            errln!("ks-printer: {e}");
             oneshot::EXIT_FAILED
         }
     }
@@ -764,7 +764,7 @@ fn run(o: Opts) -> Result<i32, String> {
         && !f.is_file()
     {
         // Before any device is touched.
-        errln!("kiseki-printer: {}: not a readable file", f.display());
+        errln!("ks-printer: {}: not a readable file", f.display());
         return Ok(oneshot::EXIT_FAILED);
     }
     // A one-shot without `--data`: a private temporary directory, removed
@@ -775,7 +775,7 @@ fn run(o: Opts) -> Result<i32, String> {
     if private && !o.sim {
         let latch = latch_file(&default_data(&printer), false);
         if let Err(e) = oneshot::check_persisted_latch(&latch) {
-            errln!("kiseki-printer: {e}");
+            errln!("ks-printer: {e}");
             return Ok(oneshot::EXIT_NOT_READY);
         }
     }
@@ -888,7 +888,7 @@ fn run(o: Opts) -> Result<i32, String> {
     let telemetry = if sink.is_some() {
         Some(
             Tap::bind(TapOptions {
-                source: format!("kiseki-printer {}", env!("CARGO_PKG_VERSION")),
+                source: format!("ks-printer {}", env!("CARGO_PKG_VERSION")),
                 interval: kiseki_machine::telemetry::INTERVAL,
                 sink,
             })
@@ -1288,9 +1288,9 @@ fn fail_exit(h: &kiseki_printer::DaemonHandle, thread: &str) -> ! {
 }
 
 fn fail_exit_now(h: &kiseki_printer::DaemonHandle, thread: &str) -> ! {
-    errln!("kiseki-printer: thread `{thread}` failed; halting the machine and exiting");
+    errln!("ks-printer: thread `{thread}` failed; halting the machine and exiting");
     start_exit_timer();
-    h.fatal("kiseki-printer process");
+    h.fatal("ks-printer process");
     exit(EXIT_THREAD_FAILED);
 }
 
@@ -1369,7 +1369,8 @@ fn journal_file(data: &std::path::Path, sim: bool) -> PathBuf {
 /// (`replay.rs`).
 fn replay_cmd(args: &[String]) -> i32 {
     use kiseki_printer::replay::{self, ReplayOptions};
-    let usage = "usage: kiseki-printer replay FILE [--speed N] [--no-skip] [--listen ADDR:PORT] [--static DIR]";
+    let usage =
+        "usage: ks-printer replay FILE [--speed N] [--no-skip] [--listen ADDR:PORT] [--static DIR]";
     let mut file = None;
     let mut o = ReplayOptions::new(PathBuf::new());
     let mut it = args.iter();
@@ -1395,12 +1396,12 @@ fn replay_cmd(args: &[String]) -> i32 {
             Ok(())
         })();
         if let Err(e) = r {
-            errln!("kiseki-printer: {e}");
+            errln!("ks-printer: {e}");
             return oneshot::EXIT_USAGE;
         }
     }
     let Some(file) = file else {
-        errln!("kiseki-printer: replay needs FILE (a recording)\n{usage}");
+        errln!("ks-printer: replay needs FILE (a recording)\n{usage}");
         return oneshot::EXIT_USAGE;
     };
     o.file = file;
@@ -1410,14 +1411,14 @@ fn replay_cmd(args: &[String]) -> i32 {
     ]) {
         Ok(s) => s,
         Err(e) => {
-            errln!("kiseki-printer: signals: {e}");
+            errln!("ks-printer: signals: {e}");
             return oneshot::EXIT_FAILED;
         }
     };
     let r = match replay::start(&o) {
         Ok(r) => r,
         Err(e) => {
-            errln!("kiseki-printer: replay {e}");
+            errln!("ks-printer: replay {e}");
             return oneshot::EXIT_FAILED;
         }
     };
@@ -1452,7 +1453,7 @@ fn main() -> std::process::ExitCode {
     let o = match parse(&args) {
         Ok(o) => o,
         Err(u) => {
-            errln!("kiseki-printer: {}", u.msg);
+            errln!("ks-printer: {}", u.msg);
             return code(u.code);
         }
     };
@@ -1467,7 +1468,7 @@ fn main() -> std::process::ExitCode {
     match r {
         Ok(c) => code(c),
         Err(e) => {
-            errln!("kiseki-printer: {e}");
+            errln!("ks-printer: {e}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -1600,7 +1601,7 @@ fn run_oneshot(
     use std::io::Write;
     let c = daemon.handle().client();
     if let Err((code, why)) = oneshot::wait_ready(&c, sigs) {
-        errln!("kiseki-printer: {why}");
+        errln!("ks-printer: {why}");
         return code;
     }
     if failed.get().is_some() {
@@ -1663,7 +1664,7 @@ fn run_oneshot(
             let lines = match oneshot::split_lines(args, &mut std::io::stdin().lock()) {
                 Ok(l) => l,
                 Err(e) => {
-                    errln!("kiseki-printer: stdin: {e}");
+                    errln!("ks-printer: stdin: {e}");
                     return oneshot::EXIT_USAGE;
                 }
             };
@@ -1683,7 +1684,7 @@ fn run_oneshot(
             let text = match text {
                 Ok(t) => t,
                 Err(e) => {
-                    errln!("kiseki-printer: {}: {e}", path.display());
+                    errln!("ks-printer: {}: {e}", path.display());
                     return oneshot::EXIT_FAILED;
                 }
             };

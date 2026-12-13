@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The real `kiseki-printer` binary as a one-shot (`--sim`, binaries
+//! The real `ks-printer` binary as a one-shot (`--sim`, binaries
 //! slice 1): exit codes, the `print` alias, `exec` stopping at the first
 //! error, nothing listening and nothing left behind with two runs in
 //! parallel, and the first and second stop signal. Real processes: every wait
@@ -64,7 +64,7 @@ fn cmd(tmp: &Dir, run: &Dir, args: &[&str]) -> Command {
 
 /// [`cmd`] with another config.
 fn cmd_with(config: &Path, tmp: &Dir, run: &Dir, args: &[&str]) -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_kiseki-printer"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_ks-printer"));
     c.arg("--config")
         .arg(config)
         .args(args)
@@ -649,7 +649,7 @@ fn a_real_one_shot_refuses_on_the_persisted_latch() {
     assert_eq!(o.status.code(), Some(3), "{}", text(&o));
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.contains("emergency-stop latch"), "{err}");
-    assert!(err.contains("kiseki-cli recover"), "{err}");
+    assert!(err.contains("ks recover"), "{err}");
     assert_eq!(
         std::fs::read_to_string(&latch).unwrap(),
         "estop from the API\n"

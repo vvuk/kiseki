@@ -273,7 +273,7 @@ a probe bus mismatch by `EddyProbeError::Bus`.
 2. **Placement of device children** in `--config-node`. (a) by name into `device "main"` (2.3); (b) a separate `--device-node` flag; (c) the user writes a whole `device` node. Recommend (a): shortest commands, the names never clash with top-level nodes.
 3. **Removed flags**: (a) gone in slice 1, each refused with its replacement; (b) kept one slice as aliases printing a warning. Recommend (a): "one way per option" and every caller is migrated in the same slice.
 4. **Children allowed in the board eddy-probe node**: (a) the four named (chip, reference-clock, i2c-khz, pull-ups); (b) also coil facts (`drive-current`, `fin-divider`, `fref-divider`) for boards that carry the coil. Recommend (a) now, (b) when a board's coil values are measured.
-5. **Where board probe values are checked**: (a) `kiseki-board` checks names only, the one config parser checks values (at printer load, board mode, `kiseki-cli board check`); (b) move the child parsers into `kiseki-board`. Recommend (a): one parser, no crate move.
+5. **Where board probe values are checked**: (a) `kiseki-board` checks names only, the one config parser checks values (at printer load, board mode, `ks board check`); (b) move the child parsers into `kiseki-board`. Recommend (a): one parser, no crate move.
 6. **Device name in board mode**: (a) fixed `main`; (b) settable (`--device NAME` with `--board`). Recommend (a): the name is not in the image or the hash.
 
 ## Slice 1 as built (ksk-zb42)
@@ -321,7 +321,7 @@ a probe bus mismatch by `EddyProbeError::Bus`.
   fields, so "board first, then printer replaces" is the same as "printer,
   then the board's missing ones". `chip` missing is checked after the merge.
   `eddy_probe::check_board_probes(&Board)` reads the board's children alone
-  for `kiseki-cli board check`.
+  for `ks board check`.
 * `kiseki-fwbuild` (`board.rs`): the base layer gains
   `eddy-probe "<N>" from="main:<N>" { }` per board probe, unless a
   `--config-node` value has an `eddy-probe` node of its own (it supplies
@@ -330,7 +330,7 @@ a probe bus mismatch by `EddyProbeError::Bus`.
   generated one and is refused for want of a bus, the refusal naming the
   `from=` form; `remove "eddy-probe" "<N>"` still removes the generated
   one). PROPOSED row in `docs/decisions.md`.
-* `kiseki-cli board check` prints the probe and fails on a bad value.
+* `ks board check` prints the probe and fails on a bad value.
 * `btt-eddy-usb.board.kdl`: `eddy-probe "LDC" bus="LDC"` with `chip`
   (0x2A, #213), `reference-clock` (user-stated), `i2c-khz 400` and
   `i2c-internal-pull-ups #false` (external pull-ups fitted, #217). So

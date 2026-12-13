@@ -104,7 +104,7 @@ if [ -n "$config" ]; then
 fi
 cd "$root"
 target=aarch64-unknown-linux-gnu
-bins="kiseki-printer kiseki-cli kiseki-device kiseki-fwbuild"
+bins="ks-printer ks ks-device ks-fw"
 stage=target/kiseki-deploy
 t0=$(date +%s)
 
@@ -132,8 +132,7 @@ fi
 
 if [ -n "$build" ]; then
     echo "== host programs ($target, glibc 2.31)"
-    pkgs=
-    for b in $bins; do pkgs="$pkgs -p $b"; done
+    pkgs="-p kiseki-printer -p kiseki-cli -p kiseki-device -p kiseki-fwbuild"
     # shellcheck disable=SC2086 # word splitting of the package list is wanted
     cargo zigbuild --release --target "$target.2.31" $pkgs
 fi
@@ -318,4 +317,4 @@ echo "deployed $final (build $((t1 - t0)) s, copy $((t2 - t1)) s):"
 [ -f "$stage/web/dist/index.html" ] && echo "  web/dist                                 $(find "$stage/web/dist" -type f | wc -l) files"
 echo "  configs                                  $(find "$stage/configs" -type f | wc -l) files"
 echo "current  -> $final"
-echo "run:     ssh $host 'cd ~/kiseki/current && ./bin/kiseki-printer ...'"
+echo "run:     ssh $host 'cd ~/kiseki/current && ./bin/ks-printer ...'"

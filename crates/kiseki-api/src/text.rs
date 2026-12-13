@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Plain-text renderings of API values for terminals: the one-shot
-//! `kiseki-printer run` progress line and `kiseki-cli` (status, temps,
+//! `ks-printer run` progress line and `ks` (status, temps,
 //! job lines, events, batches; `docs/binaries-proposal.md` section 2,
 //! "Progress output", and section 6). Pure formatting, no I/O.
 
@@ -25,7 +25,7 @@ pub fn hms(secs: f64) -> String {
 
 /// The live job line: state, percent, lines, layer, Z, elapsed, time
 /// left, heaters (temperature/target) and the heater a wait is for. The
-/// same fields in the same order as the standalone `kiseki-cli print`
+/// same fields in the same order as the standalone `ks print`
 /// line had (removed in slice 6), without its queue figures (not in [`JobStatus`]).
 pub fn job_line(s: &JobStatus, heaters: &[HeaterState]) -> String {
     let mut o = s.state.clone();
@@ -195,7 +195,7 @@ pub fn mesh_line(r: &MeshCorrection) -> String {
     )
 }
 
-/// The diagnostics of `kiseki-cli status --verbose`: motor-frame
+/// The diagnostics of `ks status --verbose`: motor-frame
 /// position, mesh correction, every motor in microsteps, per device the
 /// clock figures and link counters, the background clock samples, the
 /// simulator's toolhead and CAN bus. Empty without diagnostics.
@@ -247,7 +247,7 @@ pub fn diagnostics_text(d: &StateDoc) -> String {
     s
 }
 
-/// The heater details of `kiseki-cli temps --verbose`: duty, control
+/// The heater details of `ks temps --verbose`: duty, control
 /// mode and °C per ADC code of each heater.
 pub fn temps_detail_text(d: &StateDoc) -> String {
     let mut s = String::new();
@@ -269,7 +269,7 @@ pub fn temps_detail_text(d: &StateDoc) -> String {
     s
 }
 
-/// One line per job status for `kiseki-cli` (`print` follow, `status`):
+/// One line per job status for `ks` (`print` follow, `status`):
 /// name, state, percent, line of total, layer, elapsed, time left, the
 /// heater waited for, the reason.
 pub fn job_summary(j: &JobStatus) -> String {
@@ -303,7 +303,7 @@ pub fn job_summary(j: &JobStatus) -> String {
 }
 
 /// `heater NAME: T / TARGET °C` and `sensor NAME: T °C` lines: the
-/// heaters and the temperature sensors without a heater (`kiseki-cli
+/// heaters and the temperature sensors without a heater (`ks
 /// temps`, part of `status`).
 pub fn temps_text(d: &StateDoc) -> String {
     let mut s = String::new();
@@ -327,7 +327,7 @@ pub fn temps_text(d: &StateDoc) -> String {
     s
 }
 
-/// The `kiseki-cli status` text: summary, config errors, last error,
+/// The `ks status` text: summary, config errors, last error,
 /// machine state, position, devices, heaters, sensors, fans, LEDs, job,
 /// last job, queue.
 pub fn status_text(printer: &str, d: &StateDoc) -> String {
@@ -460,7 +460,7 @@ pub fn level_word(l: Level) -> &'static str {
 /// stays (some output is multi-line by design); every other control
 /// character becomes `\xNN` (or `\u{...}`). Already escaped text comes
 /// back unchanged. Front ends that write daemon text to a terminal by
-/// other paths (`kiseki-cli`) use it too.
+/// other paths (`ks`) use it too.
 pub fn escape_controls(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -489,7 +489,7 @@ pub fn log_line(e: &Event) -> String {
     )
 }
 
-/// An event as it arrives in a live session (`kiseki-cli console`,
+/// An event as it arrives in a live session (`ks console`,
 /// `heater calibrate`): progress lines as `[name] text`, others as
 /// `[level] text`.
 pub fn event_line(e: &Event) -> String {

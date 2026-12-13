@@ -107,7 +107,7 @@ waits or sleeps uses `kiseki-time`. `kiseki-host` uses the three wire
 crates. The firmware's `build.rs` uses `kiseki-board`. `kiseki-monitor`
 is a library of `kiseki-telemetry` and `kiseki-httpd`: it holds a stream's
 history and serves it, shares no code with the machine layer, and is used by
-the daemon, `kiseki-cli monitor` and `kiseki-printer replay`.
+the daemon, `ks monitor` and `ks-printer replay`.
 
 ### Device crates
 
@@ -151,15 +151,15 @@ files.
 | [`kiseki-machine`](../../crates/kiseki-machine/src/machine.rs) | The machine layer: bring-up, state machine, faults, kinematics, the print-time queue, lookahead, segment generation, homing, probing, Z tilt, bed mesh, thermal control. | `State` and `Machine` in `machine.rs`, then `queue.rs` |
 | [`kiseki-gcode`](../../crates/kiseki-gcode/src/lib.rs) | G-code parsing and modal state (`Interpreter`), macros, and the print job runner (`job.rs`). | the table at the top of `lib.rs` |
 | [`kiseki-api`](../../crates/kiseki-api/src/lib.rs) | The wire types of the daemon API: envelope, methods, results, errors, topics and the state document. No I/O. | `lib.rs` |
-| [`kiseki-printer`](../../crates/kiseki-printer/src/lib.rs) | The host daemon and its one-shot modes: the command queue, the Unix socket and WebSocket server, uploads, the job journal, eddy calibration sessions. | `core.rs`, `oneshot.rs`, `server.rs` |
-| [`kiseki-cli`](../../crates/kiseki-cli/src/main.rs) | The client of a running daemon: one function per command (`client.rs`), the interactive console with its line editor, and the full-screen TUI. | the usage text in `main.rs`, then `client.rs` |
-| [`kiseki-device`](../../crates/kiseki-device/src/main.rs) | The device-level debug tool. | the usage text in `main.rs` |
-| [`kiseki-httpd`](../../crates/kiseki-httpd/src/lib.rs) | A small synchronous HTTP and WebSocket front shared by the daemon and `kiseki-printer replay`. | `lib.rs` |
+| [`kiseki-printer`](../../crates/kiseki-printer/src/lib.rs) | The host daemon (binary `ks-printer`) and its one-shot modes: the command queue, the Unix socket and WebSocket server, uploads, the job journal, eddy calibration sessions. | `core.rs`, `oneshot.rs`, `server.rs` |
+| [`kiseki-cli`](../../crates/kiseki-cli/src/main.rs) | The client (binary `ks`) of a running daemon: one function per command (`client.rs`), the interactive console with its line editor, and the full-screen TUI. | the usage text in `main.rs`, then `client.rs` |
+| [`kiseki-device`](../../crates/kiseki-device/src/main.rs) | The device-level (binary `ks-device`) debug tool. | the usage text in `main.rs` |
+| [`kiseki-httpd`](../../crates/kiseki-httpd/src/lib.rs) | A small synchronous HTTP and WebSocket front shared by the daemon and `ks-printer replay`. | `lib.rs` |
 | [`kiseki-telemetry`](../../crates/kiseki-telemetry/src/lib.rs) | The record types of the telemetry stream (newline-delimited JSON). | `lib.rs` |
-| [`kiseki-monitor`](../../crates/kiseki-monitor/src/lib.rs) | The monitor's library: stream history (byte budget), the WebSocket feed and range reply the daemon serves, recordings and replay pacing. No binary: the terminal UI is `kiseki-cli monitor`. | `lib.rs` |
-| [`kiseki-fwbuild`](../../crates/kiseki-fwbuild/src/main.rs) | `cargo build-fw`: resolves the build options of a device, picks the crate, target and profile, and runs cargo in `fw/`. | [chapter 11](11-build-system.md) |
+| [`kiseki-monitor`](../../crates/kiseki-monitor/src/lib.rs) | The monitor's library: stream history (byte budget), the WebSocket feed and range reply the daemon serves, recordings and replay pacing. No binary: the terminal UI is `ks monitor`. | `lib.rs` |
+| [`kiseki-fwbuild`](../../crates/kiseki-fwbuild/src/main.rs) | (binary `ks-fw`) `cargo build-fw`: resolves the build options of a device, picks the crate, target and profile, and runs cargo in `fw/`. | [chapter 11](11-build-system.md) |
 | [`kiseki-flash`](../../crates/kiseki-flash/src/lib.rs) | The flash step behind `--flash`: probe-rs, Katapult over USB and CAN, and the RP2040 ROM bootloader. All system access goes through one `Env` trait, so the flows are tested against simulated bootloaders. | `lib.rs`, then `flow.rs` |
-| [`kiseki-uf2`](../../crates/kiseki-uf2/src/lib.rs) | Converts an ELF to a UF2 file for the RP2040. | `lib.rs` |
+| [`kiseki-uf2`](../../crates/kiseki-uf2/src/lib.rs) | (binary `ks-uf2`) Converts an ELF to a UF2 file for the RP2040. | `lib.rs` |
 
 ### Simulator
 
@@ -167,7 +167,7 @@ files.
 `kiseki-fw-core` behind simulated hardware: a deliberately drifting clock,
 TMC2209 register files, an LDC1612, an ADXL345 or LIS2DW12 (`accel.rs`), a thermal plant and a model of the
 firmware's transmit queue. It runs either on a thread in real time or as
-events of a virtual-time `World`. The `kiseki-sim` binary serves one
+events of a virtual-time `World`. The `ks-sim` binary serves one
 simulated device on a pty or a SocketCAN interface.
 
 `kiseki_machine::sim` (behind the `sim` feature) builds a whole simulated
@@ -181,7 +181,7 @@ the details.
 |---|---|---|
 | `configs/boards/*.board.kdl` | board definition ([`docs/board-definition.md`](../board-definition.md)) | `kiseki-board`, and through it the firmware build and `kiseki-config` |
 | `configs/printers/*.kdl`, `configs/sim/*.kdl` | printer config ([`docs/config.md`](../config.md)) | `kiseki-config` |
-| `configs/printers/*.gcode` | test programs | `kiseki-printer run` and `exec --file`, tests |
+| `configs/printers/*.gcode` | test programs | `ks-printer run` and `exec --file`, tests |
 
 A board file's id is its file name. The firmware is built from one board
 file for one of its links, and reports a *build hash* when it identifies

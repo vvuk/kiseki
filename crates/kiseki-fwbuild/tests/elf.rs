@@ -301,7 +301,7 @@ fn print_with_elf_in_a_deployed_tree() {
     )
     .unwrap();
     let run = |elf: &str| {
-        Command::new(env!("CARGO_BIN_EXE_kiseki-fwbuild"))
+        Command::new(env!("CARGO_BIN_EXE_ks-fw"))
             .current_dir(&d)
             .env("CARGO", "/nonexistent/cargo-must-not-run")
             .args([

@@ -279,7 +279,7 @@ pub const NEEDS_FITTED_SEGMENTS: &str =
 /// The linear map the exact-segment path runs on, or the refusal
 /// [`NEEDS_FITTED_SEGMENTS`]. Config validation calls it on the kinematics
 /// it builds, so a printer that needs fitted segments fails at load
-/// (`kiseki-printer check`, the daemon's `config-error`), before anything
+/// (`ks-printer check`, the daemon's `config-error`), before anything
 /// is opened; the machine's bring-up keeps the same check as a backstop.
 pub fn exact_map<K: KinematicsModel + ?Sized>(k: &K) -> Result<&LinearMap, String> {
     k.linear().ok_or_else(|| NEEDS_FITTED_SEGMENTS.to_string())

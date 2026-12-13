@@ -51,7 +51,7 @@ Two optional properties on the node, `visible=#false` and
 `group="calibration"`, tell front ends how to list the macro. They do not
 change how it runs.
 
-A macro whose name is also a console command of `kiseki-cli`, such as
+A macro whose name is also a console command of `ks`, such as
 `PAUSE` or `STATUS`, loads with a warning. On the console the lower-case
 word runs the client command and the upper-case word runs the macro.
 
@@ -82,7 +82,7 @@ Inside the quotes, `\"` is a quote character and `\\` a backslash. From a
 shell, put the G-code quotes inside the shell's:
 
 ```sh
-kiseki-cli print --run SAY 'T="Hello World"'
+ks print --run SAY 'T="Hello World"'
 ```
 
 ## Expressions
@@ -186,8 +186,8 @@ what the API's `objects.list` and `objects.schema` return (see
 [Running Kiseki](06-running-kiseki.md#scripting)): `objects.list` gives the
 ids (`heaters.bed`, `fans.part`, `toolheads.t0`, `daemon`, ...), and
 `objects.schema` gives each kind's fields with type, unit and a one-line
-description. From the command line, `kiseki-cli model list` shows the ids
-and `kiseki-cli model get heaters.bed` shows an object's fields with their
+description. From the command line, `ks model list` shows the ids
+and `ks model get heaters.bed` shows an object's fields with their
 values. A macro can read every field whose type is a number, an
 integer, a bool or a string. A structure is read member by member
 (`printer.toolhead.homed.z`, not `printer.toolhead.homed`). Arrays, such
@@ -263,9 +263,9 @@ Older names (`printer.state`,
 `printer.toolhead.velocity`, `printer.config.extruder.filament_diameter`,
 ...) are config errors that name the new one.
 
-`kiseki-printer run` and `exec` run the daemon's core in the same
+`ks-printer run` and `exec` run the daemon's core in the same
 process, so they read every name as the daemon does. Code that runs the
-G-code layer without the daemon (`kiseki-device`, the library's own tests)
+G-code layer without the daemon (`ks-device`, the library's own tests)
 reads only the fields the G-code layer reads from the machine itself: the
 toolhead's `position`, `live_position`, `homed` and diameters,
 `machine.state`, `job.state`, `gcode_offset`, a heater's `temp` and
@@ -308,7 +308,7 @@ gcode-macro "RELATIVE" restore-modes=#false { ... }
 
 ## Errors
 
-Most mistakes are found when the config loads. `kiseki-printer check`
+Most mistakes are found when the config loads. `ks-printer check`
 reports them with file, line and column:
 
 ```
@@ -361,7 +361,7 @@ The macro refuses to start if the tower does not fit the bed or if the
 hotend is below 170 °C. Heating and homing are up to you:
 
 ```sh
-kiseki-cli console
+ks console
 > M140 S60
 > M104 S200
 > G28
@@ -443,7 +443,7 @@ the print aborts it in the same way.
 ### Printing the tower
 
 ```sh
-kiseki-cli console
+ks console
 > G28
 > print --run RINGING_TOWER
 ```

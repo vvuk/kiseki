@@ -506,7 +506,7 @@ running").
 **What the user sees.**
 
 - Load errors are config errors: they appear in `config.errors` and in
-  `kiseki-printer check`, as `printer.kdl:214:22: error: macro PA_TOWER: unknown name
+  `ks-printer check`, as `printer.kdl:214:22: error: macro PA_TOWER: unknown name
   printer.heaters.hotend (heaters: extruder, bed)`. The config does not
   load, as for any other config error (strict config).
 - Run errors and failed commands end the macro and fail its caller like
@@ -1072,11 +1072,11 @@ Section 4 as amended is what was built, on the simulator only (hwtest
 - Load checks added in the fix round: definite assignment of locals (a
   forward data-flow pass over the steps), a `*` outside `{}` in a command
   line (it would be a checksum), a call key given twice; a macro named
-  like a one-word `kiseki-cli` command loads with a warning.
+  like a one-word `ks` command loads with a warning.
 - `job.start {"run": "..."}` (`kiseki-api`, `kiseki-printer`),
-  `kiseki-cli print --run`; a macro job's progress is its `PROGRESS`,
+  `ks print --run`; a macro job's progress is its `PROGRESS`,
   applied at print time through the job's markers.
-- `kiseki-printer check` reports macro errors with file, line, column.
+- `ks-printer check` reports macro errors with file, line, column.
 
 Deviations from the text above: none of substance. Rounded results
 (`/`, `%`, `sqrt` when not exact, `pi`) are tracked as inexact, so

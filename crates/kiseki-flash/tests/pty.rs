@@ -376,12 +376,12 @@ fn owned_by_a_daemon_nothing_reaches_the_pty() {
         .unwrap();
     f.try_lock().unwrap();
     f.set_len(0).unwrap();
-    writeln!(&f, "pid 4242, kiseki-printer").unwrap();
+    writeln!(&f, "pid 4242, ks-printer").unwrap();
     let e = b.run(target("skr"), req()).unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(
         e.message.starts_with(
-            "device mcu is owned by kiseki-printer (pid 4242). Stop it (systemctl stop kiseki-printer"
+            "device mcu is owned by ks-printer (pid 4242). Stop it (systemctl stop kiseki"
         ),
         "{e}"
     );

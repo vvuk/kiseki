@@ -26,13 +26,13 @@ flowchart LR
     HO -- "CAN link" --> F2["Device: toolhead MCU<br/>fw-core + board code"]:::device
 ```
 
-**The host** is one process, `kiseki-printer`. It owns the printer
+**The host** is one process, `ks-printer`. It owns the printer
 configuration, parses G-code, plans motion and sends every motor its own
 stream of short polynomial pieces called *segments*. It also runs the
 heater controllers and sends duty cycles with deadlines. Clients reach it
-through a JSON API on a Unix socket and a WebSocket: `kiseki-cli` and the
+through a JSON API on a Unix socket and a WebSocket: `ks` and the
 web pages. The same core also runs one-shot commands (`check`, `run`,
-`exec`). A separate debug tool, `kiseki-device`, talks to a single device.
+`exec`). A separate debug tool, `ks-device`, talks to a single device.
 
 **A device** is one microcontroller running Kiseki firmware. The host
 reaches it over one point-to-point *link*, either USB serial or classic
@@ -158,7 +158,7 @@ A device never needs the host in order to become safe:
 | topic | a one-way message without a reply (`kiseki/fault`, `kiseki/heater/set`) |
 | device tick | one count of the device's free-running counter |
 | motion tick | the evaluator's sample period: 10 or 20 kHz, depending on the chip |
-| daemon | `kiseki-printer` running as a long-lived process, with the JSON API, one command queue and one print job |
+| daemon | `ks-printer` running as a long-lived process, with the JSON API, one command queue and one print job |
 | build hash | a hash of the board file, link and build options of a firmware image; the image reports it and the host refuses a mismatch |
 | lifeline | `kiseki/host/alive`, the session's message that keeps a device's host-loss timer running |
 | segment | one polynomial piece (order at most 3) of one motor's trajectory, `WireSegment` |
@@ -175,5 +175,5 @@ A device never needs the host in order to become safe:
 | schema hash | a 64-bit hash of the whole protocol schema (`SCHEMA_HASH`); host and device must match |
 | board file | `configs/boards/<id>.board.kdl`: a board's MCU, pins and resources |
 | printer config | a KDL file describing one printer in terms of board resources |
-| `cargo build-fw` | the firmware build tool (`kiseki-fwbuild`): builds, and with `--flash` flashes, an image from a printer config or a board file |
+| `cargo build-fw` | the firmware build tool (`ks-fw`): builds, and with `--flash` flashes, an image from a printer config or a board file |
 | bean | one work item in `.beans/` (the project's issue tracker) |

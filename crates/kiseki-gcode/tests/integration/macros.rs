@@ -1818,7 +1818,7 @@ fn interpreter_range_wait_stops_on_the_check_and_on_abort() {
     down(m, sim);
 }
 
-/// OM1b without the daemon (`kiseki-gcode` alone, as `kiseki-device`
+/// OM1b without the daemon (`kiseki-gcode` alone, as `ks-device`
 /// uses it): the fields this crate reads itself work, a field of the
 /// daemon's object model is a run-time error saying so, and with a source
 /// (`Interpreter::object_source`) it reads the source's object; an

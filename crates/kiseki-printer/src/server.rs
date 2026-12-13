@@ -1122,7 +1122,7 @@ fn spawn_token_watch(
                         // The people who need to see this are logged out of
                         // the web page (the only place events show), so it
                         // also goes to stderr once per change.
-                        errln(format_args!("kiseki-printer: api tokens: {e}{gone}"));
+                        errln(format_args!("ks-printer: api tokens: {e}{gone}"));
                         h.note(Level::Error, format!("api tokens: {e}{gone}"));
                     }
                     None => h.note(Level::Info, format!("api tokens: {} usable{gone}", c.count)),

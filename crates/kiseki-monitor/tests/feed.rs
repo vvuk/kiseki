@@ -6,7 +6,7 @@
 //! `backlog_end` marker and then live records; `/monitor/history` answers
 //! range requests. Real sockets on loopback, a bare server that only
 //! routes the two paths (the daemon's own routing is tested in
-//! `kiseki-printer`).
+//! `ks-printer`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 #![allow(clippy::disallowed_methods)]
 

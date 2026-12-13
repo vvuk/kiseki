@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The real binaries: `kiseki-printer --sim --socket SOCK` and
-//! `kiseki-cli --socket SOCK ...` (real time, the simulation held to 20x;
+//! The real binaries: `ks-printer --sim --socket SOCK` and
+//! `ks --socket SOCK ...` (real time, the simulation held to 20x;
 //! the daemon is stopped at
 //! the end of each test).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
@@ -20,12 +20,12 @@ fn root() -> PathBuf {
 }
 
 fn cli() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_kiseki-cli"))
+    PathBuf::from(env!("CARGO_BIN_EXE_ks"))
 }
 
-/// `kiseki-printer`, built beside this crate's binary. With the feature
+/// `ks-printer`, built beside this crate's binary. With the feature
 /// `test-hooks`, as the printer's own tests build it: this build replaces
-/// the binary they run (`CARGO_BIN_EXE_kiseki-printer` is the same path),
+/// the binary they run (`CARGO_BIN_EXE_ks-printer` is the same path),
 /// and one without the hooks would break them mid-run.
 fn printer() -> PathBuf {
     let me = cli();
@@ -45,8 +45,8 @@ fn printer() -> PathBuf {
     if profile_dir.file_name().is_some_and(|n| n == "release") {
         b.arg("--release");
     }
-    assert!(b.status().unwrap().success(), "building kiseki-printer");
-    profile_dir.join("kiseki-printer")
+    assert!(b.status().unwrap().success(), "building ks-printer");
+    profile_dir.join("ks-printer")
 }
 
 struct Daemon {
@@ -93,7 +93,7 @@ impl Daemon {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        panic!("kiseki-printer did not come up");
+        panic!("ks-printer did not come up");
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
@@ -201,7 +201,7 @@ fn commands_batch_skip_dwell_console_and_exit_codes() {
 }
 
 /// Slice 6: the standalone `--config` path is gone; it is refused as a
-/// usage error with a hint naming `kiseki-printer`, before any socket or
+/// usage error with a hint naming `ks-printer`, before any socket or
 /// device is touched.
 #[test]
 fn the_removed_standalone_path_is_refused_with_a_hint() {
@@ -222,13 +222,13 @@ fn the_removed_standalone_path_is_refused_with_a_hint() {
             .unwrap();
         let err = String::from_utf8_lossy(&o.stderr);
         assert_eq!(o.status.code(), Some(64), "{args:?}: {err}");
-        assert!(err.contains("kiseki-printer --config FILE"), "{err}");
-        assert!(err.contains("kiseki-cli console"), "{err}");
+        assert!(err.contains("ks-printer --config FILE"), "{err}");
+        assert!(err.contains("ks console"), "{err}");
         assert!(o.stdout.is_empty());
     }
 }
 
-/// `kiseki-cli tui` without a terminal is a usage error with a hint to
+/// `ks tui` without a terminal is a usage error with a hint to
 /// the console (before any connection).
 #[test]
 fn tui_without_a_terminal_is_refused() {
@@ -240,10 +240,10 @@ fn tui_without_a_terminal_is_refused() {
         .unwrap();
     let err = String::from_utf8_lossy(&o.stderr);
     assert_eq!(o.status.code(), Some(64), "{err}");
-    assert!(err.contains("kiseki-cli console"), "{err}");
+    assert!(err.contains("ks console"), "{err}");
 }
 
-/// ksk-bc92: `kiseki-cli resonance ...` through the real binary against a
+/// ksk-bc92: `ks resonance ...` through the real binary against a
 /// `--sim` daemon (paced virtual time) on the simulated CoreXY with the
 /// EBB36's ADXL345: the refusal and its exit code, the pre-flight, a
 /// narrowed measurement with its live progress, the kept result and the

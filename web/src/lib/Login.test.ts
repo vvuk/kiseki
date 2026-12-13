@@ -37,7 +37,7 @@ describe('Login', () => {
     const noEstop = q('login-no-estop')!;
     expect(noEstop.textContent).toMatch(/cannot stop the printer/);
     expect(noEstop.textContent).toMatch(/power switch/);
-    expect(noEstop.textContent).toMatch(/kiseki-cli estop/);
+    expect(noEstop.textContent).toMatch(/ks estop/);
     const input = q<HTMLInputElement>('login-token')!;
     expect(input.type).toBe('password');
     const submit = async (v: string) => {

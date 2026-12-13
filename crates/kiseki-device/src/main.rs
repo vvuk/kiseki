@@ -2,10 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `kiseki-device` — talk to one Kiseki device (the device-level debug tool).
+//! `ks-device` — talk to one Kiseki device (the device-level debug tool).
 //!
 //! ```text
-//! kiseki-device [--serial PATH | --can IFNAME] [--schema-dir DIR] <command>
+//! ks-device [--serial PATH | --can IFNAME] [--schema-dir DIR] <command>
 //!   identify                 identify + schema check, bootloader kind, reset
 //!                            cause and watchdog state (kiseki/system/info)
 //!   bootloader               reboot the device into its bootloader (Katapult,
@@ -101,13 +101,13 @@
 //! CAN-using command does the same (`home --sensor-can IF [--sensor-id ID]`,
 //! `sync-toggle --a-can IF [--a-id ID]`). `--can-fixed-ids` (debug,
 //! simulator only) skips discovery and uses the fixed node-0 pair
-//! 0x100/0x101, e.g. against `kiseki-sim --can IF --tx-id 0x101 --rx-id
+//! 0x100/0x101, e.g. against `ks-sim --can IF --tx-id 0x101 --rx-id
 //! 0x100`; real firmware never answers there.
 //!
 //! Without `--serial` or `--can`, a simulated device is started in-process on
 //! the in-memory CAN bus. `--serial` opens a USB CDC-ACM device (e.g.
-//! `/dev/ttyACM0`) or the pty printed by `kiseki-sim --pty`. `--can` needs the
-//! Linux (SocketCAN) and a running `kiseki-sim --can IFNAME` (or a real
+//! `/dev/ttyACM0`) or the pty printed by `ks-sim --pty`. `--can` needs the
+//! Linux (SocketCAN) and a running `ks-sim --can IFNAME` (or a real
 //! device).
 #![forbid(unsafe_code)]
 
@@ -303,7 +303,7 @@ where
                 match c.host_timeout(None)? {
                     HostTimeout::Millis(ms) => println!(
                         "note: the device releases every driver {} s after the last host message (host-loss timeout); \
-                         run `kiseki-device host-timeout off` first to keep the motor energised after this command exits",
+                         run `ks-device host-timeout off` first to keep the motor energised after this command exits",
                         f64::from(ms) / 1000.0
                     ),
                     HostTimeout::Off => println!(
@@ -1221,9 +1221,7 @@ fn home(o: &HomeOpts) -> Res {
             m.overshoot.map_or(f64::NAN, |p| p as f64 / one)
         );
     }
-    println!(
-        "motors left enabled (kiseki-device --serial {motor_path} motor disable N to release)"
-    );
+    println!("motors left enabled (ks-device --serial {motor_path} motor disable N to release)");
     Ok(())
 }
 
@@ -1328,15 +1326,15 @@ fn main() -> std::process::ExitCode {
 }
 
 const HELP: &str = "\
-kiseki-device: talk to one Kiseki device (the device-level debug tool)
+ks-device: talk to one Kiseki device (the device-level debug tool)
 
 USAGE:
-  kiseki-device [OPTIONS] [COMMAND]
+  ks-device [OPTIONS] [COMMAND]
 
 With no --serial or --can, a simulated device is started in-process.
 
 OPTIONS:
-  --serial PATH        USB CDC-ACM device (e.g. /dev/ttyACM0) or a kiseki-sim pty
+  --serial PATH        USB CDC-ACM device (e.g. /dev/ttyACM0) or a ks-sim pty
   --can IFNAME         SocketCAN interface (Linux); brings the bus up as a host does
   --id ID              with --can: the device id (default: the only device on the bus)
   --force-can-reset    override the guard against resetting node ids
@@ -1403,7 +1401,7 @@ fn real_main() -> Res {
     if args.first().map(String::as_str) == Some("board") {
         return match (args.get(1).map(String::as_str), args.get(2)) {
             (Some("check"), Some(f)) => board_check(f),
-            _ => Err("usage: kiseki-device board check <file>".into()),
+            _ => Err("usage: ks-device board check <file>".into()),
         };
     }
     if args.first().map(String::as_str) == Some("sync-toggle") {

@@ -163,7 +163,7 @@ const CHILDREN: &str = "description, param, gcode";
 /// The printer-config node that declares a macro. One line to rename it.
 pub const NODE: &str = "gcode-macro";
 
-/// The one-word commands of the `kiseki-cli` console (`kiseki-cli`'s
+/// The one-word commands of the `ks` console (`ks`'s
 /// `COMMANDS`, checked there by a test). A macro whose name is one of
 /// them in upper case loads with a warning: typed in lower case the word
 /// runs the client command, typed in upper case the macro.
@@ -928,7 +928,7 @@ impl Scope for Names<'_> {
 
 /// Every object of the model a config gives (`docs/api-object-model-proposal.md`
 /// section 3.3), in the model's order: id and kind. The daemon's model
-/// has exactly these ids (a test in `kiseki-printer` checks it); a macro
+/// has exactly these ids (a test in `ks-printer` checks it); a macro
 /// name starts with one of them.
 pub fn object_ids(cfg: &PrinterConfig) -> Vec<(String, Kind)> {
     let mut v: Vec<(String, Kind)> = vec![
@@ -1164,7 +1164,7 @@ fn resolve_state(cfg: &PrinterConfig, p: &[&str]) -> Result<(Expr, Type), String
     let Some(f) = schema.fields.iter().find(|f| f.path == path) else {
         let names: Vec<String> = leaves.iter().map(|l| (*l).to_string()).collect();
         return Err(unknown(format!(
-            "{} `{id}` has no field `{path}`{} (fields: {}; `kiseki-cli model get {id}` or the API's `objects.schema` shows them)",
+            "{} `{id}` has no field `{path}`{} (fields: {}; `ks model get {id}` or the API's `objects.schema` shows them)",
             kind.name(),
             dym(&path, &names),
             leaves.join(", ")
@@ -1269,7 +1269,7 @@ fn no_object(ids: &[(String, Kind)], p: &[&str], full: &str) -> String {
     list.push("ext.<extension>".into());
     let names: Vec<String> = ids.iter().map(|(i, _)| i.clone()).collect();
     format!(
-        "unknown printer name `{full}`{} (objects: {}; `kiseki-cli model list` or the API's `objects.list` lists them)",
+        "unknown printer name `{full}`{} (objects: {}; `ks model list` or the API's `objects.list` lists them)",
         dym(head, &names),
         list.join(", ")
     )

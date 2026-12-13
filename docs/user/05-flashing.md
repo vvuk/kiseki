@@ -30,7 +30,7 @@ STM32 boards need Katapult installed once; see
 
 Every method follows the same steps:
 
-1. **Lock the device.** If a running `kiseki-printer` or another Kiseki
+1. **Lock the device.** If a running `ks-printer` or another Kiseki
    program owns the board, the flash is refused. Stop that program first.
 2. **Find the board** by its `id=`, then by its `previous-id`, or on the
    port given with `--port`.
@@ -162,7 +162,7 @@ To learn a board's suffix:
 * Before the first Kiseki flash, list the boards waiting in Katapult on
   the bus (`flashtool.py -i can0 -q`). The suffix is the first four hex
   digits of the UUID.
-* On a board that runs Kiseki, `kiseki-device --can can0 --id <id>
+* On a board that runs Kiseki, `ks-device --can can0 --id <id>
   identify` prints `Katapult CAN UUID 1c5d71fffcd7 (chip suffix 1c5d)`.
 
 Build the image once and flash it to each board. A board that the config
@@ -283,7 +283,7 @@ so run the same command again.
 **A mounted drive.** `--uf2-dir /media/you/RPI-RP2` copies the UF2 file to
 the drive instead. The drive disappearing at the end is normal.
 
-**By hand.** `kiseki-device --serial DEV bootloader` reboots the board
+**By hand.** `ks-device --serial DEV bootloader` reboots the board
 into BOOTSEL. Then copy
 `fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp.uf2` to the `RPI-RP2`
 drive.
@@ -291,7 +291,7 @@ drive.
 ## Flashing a prebuilt image
 
 A printer's computer that cannot build firmware can flash an image built
-elsewhere, with `--flash --elf FILE`. It needs only the `kiseki-fwbuild`
+elsewhere, with `--flash --elf FILE`. It needs only the `ks-fw`
 program, the `configs/` directory and the image. `scripts/deploy.sh`
 copies all three (see
 [Getting started](01-getting-started.md#installing-on-the-printers-computer)).
@@ -302,8 +302,8 @@ To do it by hand:
 cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --out dist/
 cargo zigbuild --release --target aarch64-unknown-linux-gnu.2.31 -p kiseki-fwbuild
 
-# copy kiseki-fwbuild, configs/ and dist/*.elf to the printer's computer; there:
-./kiseki-fwbuild configs/printers/trident-manta-ebb36.kdl --device tool \
+# copy ks-fw, configs/ and dist/*.elf to the printer's computer; there:
+./ks-fw configs/printers/trident-manta-ebb36.kdl --device tool \
     --flash --elf dist/trident-manta-ebb36-tool.elf
 ```
 
@@ -373,7 +373,7 @@ such value: two images that differ only there differ only in the config
 hash, so that change is a note, not a refusal.
 
 `--allow-firmware-mismatch` is not a flashing flag; it belongs to
-`kiseki-printer`.
+`ks-printer`.
 
 The device id is not part of the build hash. Two devices with the same
 board, link and options have the same hash, so the image of one passes
@@ -414,11 +414,11 @@ Katapult's `scripts/flashtool.py` also works, with a raw binary (see
 
 ```sh
 # USB (-if01 for an image with a CAN bridge)
-kiseki-device --serial /dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00 bootloader
+ks-device --serial /dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00 bootloader
 python3 flashtool.py -d /dev/serial/by-id/usb-katapult_<...>-if00 -f kiseki.bin
 
 # CAN
-kiseki-device --can can0 --id <id> bootloader
+ks-device --can can0 --id <id> bootloader
 python3 flashtool.py -i can0 -q                      # list waiting boards
 python3 flashtool.py -i can0 -u <UUID> -f kiseki.bin
 ```
@@ -432,7 +432,7 @@ the 1200-baud touch (`stty -F "$DEV" 1200`).
 The board appears as a USB serial device with the id `1209:0001`, the
 product name `Kiseki device` and the device id as its serial number. Its
 node is `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`, and
-`kiseki-device devices` lists it. An image with a CAN bridge (built, not
+`ks-device devices` lists it. An image with a CAN bridge (built, not
 run on hardware) presents `1d50:606f` instead. Its node ends in `-if01`, and its CAN
 interface also appears (see
 [A mainboard as the CAN adapter](03-printer-configuration.md#a-mainboard-as-the-can-adapter)).
@@ -449,7 +449,7 @@ flashes and 1 s dark after the last one.
 | slow blink, 1 s on and 1 s off | a host is connected |
 | two flashes | running, no host |
 | one long and one short flash | bench image, host connected |
-| fast blink, 100 ms on and off | a fault is latched; clear it with `kiseki-device clear-fault` |
+| fast blink, 100 ms on and off | a fault is latched; clear it with `ks-device clear-fault` |
 | three flashes | the overrun guard tripped (`TickOverrun`) |
 | four flashes | interrupt priorities are wrong |
 | five flashes | a boot check failed (crystal, timer clock, USB supply, RAM code) |
@@ -467,9 +467,9 @@ works. If the pattern returns after a reset, the cause is real.
 | symptom | cause and remedy |
 |---|---|
 | `schema hash mismatch` or `protocol version mismatch` | The host and the firmware come from different source trees. Rebuild both and flash again. |
-| `device ... must be reflashed: it runs firmware that was not built for this config` | The image's build hash is not the config's; the message says which part differs. Run the command at the end of the message. For a deliberate test, `kiseki-printer --allow-firmware-mismatch` turns the error into a warning. |
+| `device ... must be reflashed: it runs firmware that was not built for this config` | The image's build hash is not the config's; the message says which part differs. Run the command at the end of the message. For a deliberate test, `ks-printer --allow-firmware-mismatch` turns the error into a warning. |
 | `... differs: ... Give --allow-link-change` or `--force-firmware-change` | The board runs an image for another link kind, or for another CPU, flash size, bootloader or board. Check that you flash the right device; see "Changing what a board runs". |
-| `... is in use by another Kiseki process (pid N, kiseki-printer)` | The daemon owns the board. Stop it first. |
+| `... is in use by another Kiseki process (pid N, ks-printer)` | The daemon owns the board. Stop it first. |
 | `Permission denied` on the Katapult or RP2040 device right after the reset | Check the udev rule and that you are in the `dialout` group. The board is waiting in its bootloader; run again with `--port ... --yes` (Katapult) or `--usb-path ... --yes` (RP2040). |
 | `Device or resource busy` | Another program, often ModemManager, holds the port. |
 | `Permission denied` on the serial device | Join the `dialout` group (`uucp` on some distributions). |

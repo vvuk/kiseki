@@ -1,6 +1,6 @@
 # 1. Getting started
 
-Kiseki has two parts. A host program, `kiseki-printer`, runs on a Linux
+Kiseki has two parts. A host program, `ks-printer`, runs on a Linux
 computer: it reads the printer config, interprets G-code and plans motion.
 Firmware runs on each of the printer's controller boards and executes what
 the host sends. Kiseki calls each board a *device*.
@@ -39,13 +39,15 @@ cargo build --release -p kiseki-printer -p kiseki-cli -p kiseki-device
 
 | program | what it does | chapter |
 |---|---|---|
-| `kiseki-printer` | Runs the printer described by a config, on real devices or, with `--sim`, on simulated ones. | [Running Kiseki](06-running-kiseki.md), [Other commands](07-other-commands.md) |
-| `kiseki-cli` | Talks to a running `kiseki-printer`: status, G-code, files, prints, calibration, an interactive console and a full-screen TUI, and `kiseki-cli monitor`, the live statistics of a running printer. | [Running Kiseki](06-running-kiseki.md), [Other commands](07-other-commands.md#telemetry-and-the-monitor) |
+| `ks-printer` | Runs the printer described by a config, on real devices or, with `--sim`, on simulated ones. | [Running Kiseki](06-running-kiseki.md), [Other commands](07-other-commands.md) |
+| `ks` | Talks to a running `ks-printer`: status, G-code, files, prints, calibration, an interactive console and a full-screen TUI, and `ks monitor`, the live statistics of a running printer. | [Running Kiseki](06-running-kiseki.md), [Other commands](07-other-commands.md#telemetry-and-the-monitor) |
 | `cargo build-fw` | Builds and flashes firmware. Run it from the repository root. | [Building firmware](04-building-firmware.md), [Flashing](05-flashing.md) |
-| `kiseki-device` | Debug tool that talks to one board without a printer config. | [Talking to a device](10-talking-to-a-device.md) |
+| `ks-device` | Debug tool that talks to one board without a printer config. | [Talking to a device](10-talking-to-a-device.md) |
 
-In this guide a program name such as `kiseki-printer` stands for
-`target/release/kiseki-printer`.
+In this guide a program name such as `ks-printer` stands for
+`target/release/ks-printer`. Every program starts with `ks`; the crates keep
+their `kiseki-` names (`-p kiseki-cli` builds `ks`), `cargo build-fw` runs
+`ks-fw`, and the systemd unit is `kiseki.service`.
 
 ## First commands, no hardware
 
@@ -53,14 +55,14 @@ Check a printer config. This loads and validates the file and opens no
 device:
 
 ```sh
-kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl check
+ks-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl check
 ```
 
 Run the same printer on the simulator: enable the motors, home, move and
 report the position.
 
 ```sh
-kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim \
+ks-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim \
     exec M17 G28 "G1 X50 Y50 F6000" M114
 ```
 
@@ -110,7 +112,7 @@ printer's computer. Then, on that computer:
 
 ```sh
 cd ~/kiseki/current
-./bin/kiseki-printer --config configs/printers/trident-manta-ebb36.kdl
+./bin/ks-printer --config configs/printers/trident-manta-ebb36.kdl
 ```
 
 Things to know:

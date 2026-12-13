@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! A panic in a thread without a guard, recorded as `kiseki-printer`'s
+//! A panic in a thread without a guard, recorded as `ks-printer`'s
 //! panic hook records it (lock-free [`FailedThread`]), then the process's
 //! exit path: the halt has finished before the exit would run. Its own
 //! test binary: it installs a process-wide panic hook.
@@ -73,7 +73,7 @@ fn a_panic_in_an_unguarded_thread_halts_before_the_exit() {
     }
     assert!(on, "the heater never switched on");
 
-    // The hook as `kiseki-printer` installs it.
+    // The hook as `ks-printer` installs it.
     let failed: Arc<FailedThread> = Arc::default();
     let f = failed.clone();
     std::panic::set_hook(Box::new(move |_| {
@@ -93,12 +93,12 @@ fn a_panic_in_an_unguarded_thread_halts_before_the_exit() {
     assert_eq!(failed.get(), Some("signals"));
     // The main loop's exit path.
     assert!(!h.failed());
-    h.fatal("kiseki-printer process");
+    h.fatal("ks-printer process");
     // Where the process would exit: the halt is complete.
     assert!(h.halt_done());
     assert_eq!(
         *exits.lock().unwrap(),
-        vec!["kiseki-printer process".to_string()]
+        vec!["ks-printer process".to_string()]
     );
     for _ in 0..20 {
         assert!(!heater_on(), "heater on after the failure");
@@ -110,7 +110,7 @@ fn a_panic_in_an_unguarded_thread_halts_before_the_exit() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The process's panic hook as `kiseki-printer` installs it, recording
+/// The process's panic hook as `ks-printer` installs it, recording
 /// into `failed`; the exit timer replaced by a count of its starts.
 fn install_hook() -> (Arc<FailedThread>, Arc<AtomicU32>) {
     let failed: Arc<FailedThread> = Arc::default();
@@ -237,7 +237,7 @@ fn a_panic_in_the_sampler_still_halts() {
         "the exit timer not started"
     );
     // The process's watcher: halt, then exit.
-    h.fatal("kiseki-printer process");
+    h.fatal("ks-printer process");
     assert!(h.halt_done());
     for _ in 0..20 {
         assert!(!r.heater_on(), "heater on after the failure");

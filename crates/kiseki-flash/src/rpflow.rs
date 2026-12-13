@@ -225,7 +225,7 @@ fn wait_for_rom(
             return Err(Failure::failed(format!(
                 "no RP2040 boot device ({}:{}) appeared on USB {usb}, where {name} was, within {} s. Nothing was written. \
                  Boot devices seen: {}; boot devices on other ports are never used. {name} is probably running its old image; \
-                 check with `kiseki-device devices`",
+                 check with `ks-device devices`",
                 ROM_USB_ID.0,
                 ROM_USB_ID.1,
                 p.timeouts.bootloader.as_secs(),

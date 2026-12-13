@@ -556,12 +556,12 @@ impl EddyProbeRt {
         let problem = match &p.calibration_problem {
             None => None,
             Some(kiseki_config::eddy_probe::CalibrationProblem::Missing) => Some(format!(
-                "not calibrated ({} does not exist): run `kiseki-cli eddy start`",
+                "not calibrated ({} does not exist): run `ks eddy start`",
                 p.calibration_file.display()
             )),
             Some(kiseki_config::eddy_probe::CalibrationProblem::Mismatch { file, config }) => {
                 Some(format!(
-                    "the calibration {} was made with other chip settings (file: {file}; config: {config}): run `kiseki-cli eddy start` again",
+                    "the calibration {} was made with other chip settings (file: {file}; config: {config}): run `ks eddy start` again",
                     p.calibration_file.display()
                 ))
             }
@@ -926,7 +926,7 @@ impl Inner {
     ) -> Result<(), MachineError> {
         if moves_xy && self.eddy_probe_session_open() {
             return Err(MachineError::Refused(format!(
-                "{op}: an eddy probe calibration session is open and X/Y must stay at the calibration point (`kiseki-cli eddy accept` or `abort` first)"
+                "{op}: an eddy probe calibration session is open and X/Y must stay at the calibration point (`ks eddy accept` or `abort` first)"
             )));
         }
         Ok(())
@@ -961,7 +961,7 @@ impl Inner {
         let p = self.eddy_probe_ready()?.clone();
         if p.session.is_none() {
             return Err(MachineError::Refused(
-                "no calibration session (`kiseki-cli eddy start`)".into(),
+                "no calibration session (`ks eddy start`)".into(),
             ));
         }
         // Whatever happens next, the session is over.
@@ -1084,7 +1084,8 @@ impl Inner {
         let p = self.eddy_probe_ready()?.clone();
         if p.session.is_some() {
             return Err(MachineError::Refused(
-                "homing z: an eddy probe calibration session is open (`kiseki-cli eddy accept` or `abort`)".into(),
+                "homing z: an eddy probe calibration session is open (`ks eddy accept` or `abort`)"
+                    .into(),
             ));
         }
         let Some(map) = &p.map else {

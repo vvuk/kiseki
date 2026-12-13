@@ -4,7 +4,7 @@
 
 // Sovol Zero main board, precise-dma sweep image (K-697): `bench-stream`
 // with `steps-per-tick-limit` 25 advertises 25 steps per tick instead of the
-// fitted `h7_dma` limit, so `kiseki-device bench stream --profile s`
+// fitted `h7_dma` limit, so `ks-device bench stream --profile s`
 // can find where `TickOverrun` (the motion tick's cost guard) trips. It stays in force.
 test-build board="sovol-zero-main" {
     features "bench-stream"

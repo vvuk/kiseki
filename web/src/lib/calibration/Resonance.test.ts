@@ -229,7 +229,7 @@ describe('resonance section', () => {
   it('the latest run gave no result: its message first, the earlier result labelled, no apply (review 5)', async () => {
     const l = result<ResonanceLastResult>('last-after-refused');
     const p = await page(await rig(state(), l));
-    // The CLI's words (`kiseki-cli resonance last`).
+    // The CLI's words (`ks resonance last`).
     expect(p.q('failed-x')!.textContent!.trim()).toBe(`X: the latest run gave no result: ${l.x.error}`);
     expect(p.q('older-x')!.textContent).toBe(`X: measured at ${l.x.result!.t_s.toFixed(0)} s`);
     const card = p.q('result-x')!.textContent!;

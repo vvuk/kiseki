@@ -3,7 +3,7 @@
 > For the proposed extension to §16's during-job console allow-list, see
 > [Named heater commands](std-heater-macros-proposal.md). Injected waits remain refused.
 
-> The host binaries are being restructured (`docs/binaries-proposal.md`, ksk-jlr9, user decisions 2026-12-03): `kiseki-daemon` becomes `kiseki-printer` with one-shot subcommands, `kiseki-cli` becomes the client only. Where that proposal differs from this text (its section 10), it wins once accepted; this text is not edited.
+> The host binaries are being restructured (`docs/binaries-proposal.md`, ksk-jlr9, user decisions 2026-12-03): `kiseki-daemon` becomes `ks-printer` with one-shot subcommands, `ks` becomes the client only. Where that proposal differs from this text (its section 10), it wins once accepted; this text is not edited.
 
 Status: **ACCEPTED; slice 1 built on the simulator, slice 2 (real
 devices) built and tested on the simulator and over a pty only**
@@ -201,7 +201,7 @@ printer needs a hardware power cut regardless.
 
 | transport | framing | default | for |
 |---|---|---|---|
-| Unix socket | one JSON message per line | `$XDG_RUNTIME_DIR/kiseki.sock`, mode 0600 | `kiseki-cli`, scripts, later extensions in other processes |
+| Unix socket | one JSON message per line | `$XDG_RUNTIME_DIR/kiseki.sock`, mode 0600 | `ks`, scripts, later extensions in other processes |
 | WebSocket | one JSON message per text frame, path `/api/ws` | `127.0.0.1:8780` (the same port serves the built web app, `web/dist`) | the web UI |
 
 **Messages** (types in the new crate `kiseki-api`, serde, the single
@@ -256,7 +256,7 @@ tool that records, replays and thins history; the user decided
 renders nothing. The daemon therefore:
 
 * starts the existing tap (`--telemetry[=PATH|ADDR:PORT]`, same socket,
-  same format) and gives it the job source, exactly as `kiseki-cli print`
+  same format) and gives it the job source, exactly as `ks print`
   does. One change in `kiseki-machine/src/telemetry.rs`: a bound tap
   outlives a session and is pointed at the next `Machine`;
 * does **not** forward snapshots or hold history. `kiseki-monitor` stays
@@ -341,7 +341,7 @@ Only where they attach; their design is not part of this proposal.
 
 * **Core, virtual time.** `Daemon::spawn(clock, options)` takes a *link
   source*: real (`open_links_with`) or simulated (`SimPrinter::spawn`,
-  feature `sim`, as `kiseki-cli --sim`). Tests create a `World`, spawn the
+  feature `sim`, as `ks --sim`). Tests create a `World`, spawn the
   daemon in it and drive it through `DaemonHandle` from the test thread (a
   participant): no sockets, no real time, deterministic. Planned
   scenarios: bring-up to `idle`; console home and move; start, pause,
@@ -370,7 +370,7 @@ including tests.
 
 | slice | content | crates touched | size |
 |---|---|---|---|
-| **1. Smallest daemon, simulator** | core (session, command queue, intake, publisher), state document, `gcode.run`, `machine.home/enable/disable/recover`, `job.start/pause/resume/cancel` from a file in the data directory, `estop`, topics `state`/`event`/`console`/`job`; Unix socket and WebSocket servers with the Origin check; the tap started as today; `kiseki-cli --daemon [SOCK] status\|gcode\|print\|pause\|resume\|cancel\|estop`; web route `#/control` (state, console, start/pause/cancel, stop button); virtual-time tests | new `kiseki-api` (600), `kiseki-daemon` (2800), `kiseki-httpd` (400, mostly moved); `kiseki-machine` telemetry (tap across sessions, 80); `kiseki-monitor` (uses `kiseki-httpd`); `kiseki-cli` (350); `web/` (900) | about 5000 |
+| **1. Smallest daemon, simulator** | core (session, command queue, intake, publisher), state document, `gcode.run`, `machine.home/enable/disable/recover`, `job.start/pause/resume/cancel` from a file in the data directory, `estop`, topics `state`/`event`/`console`/`job`; Unix socket and WebSocket servers with the Origin check; the tap started as today; `ks --daemon [SOCK] status\|gcode\|print\|pause\|resume\|cancel\|estop`; web route `#/control` (state, console, start/pause/cancel, stop button); virtual-time tests | new `kiseki-api` (600), `kiseki-daemon` (2800), `kiseki-httpd` (400, mostly moved); `kiseki-machine` telemetry (tap across sessions, 80); `kiseki-monitor` (uses `kiseki-httpd`); `kiseki-cli` (350); `web/` (900) | about 5000 |
 | **2. Real devices and lifecycle** | bring-up retry in `no-device`, `session.reconnect`, config reload and `SIGHUP`, signals, real-time priority as the CLI, longest machine-lock hold counter, estop latency test; systemd unit example; hardware test entries (bring-up, estop latency, unplug and reconnect, daemon kill) | `kiseki-daemon` (900), `kiseki-machine` (100), docs, `docs/hardware-test-queue.md` | about 1200 |
 | **3. Files and console during a print** | upload/delete, job journal and `interrupted`, `Job` line injection (console lines between job lines and while paused), immediate heater and fan changes during a print | `kiseki-daemon` (700), `kiseki-gcode` job (300), `kiseki-api` (150), `web/` (500) | about 1700 |
 | **4. One front door, remote access** | token authentication for non-loopback binds, the monitor's stream reachable through the daemon's port (proxy or attach, to be designed then), full control page (jog, temperatures, homing, files); re-planned 2026-12-06 with the API object model first: [api-object-model-proposal.md](api-object-model-proposal.md), [daemon-front-door-proposal.md](daemon-front-door-proposal.md) (design accepted 2026-12-06, not built) | `kiseki-daemon`, `kiseki-httpd`, `kiseki-monitor`, `web/` | about 2500 |
@@ -465,7 +465,7 @@ first and the state document is a view of it; `objects.*` and the
 
 Crates: `kiseki-api` (wire types, fixture), `kiseki-daemon` (`core`,
 `server`, `files`, the `kiseki-daemon` binary), `kiseki-httpd` (moved out
-of the monitor). Clients: `kiseki-cli --daemon [SOCK] ...`
+of the monitor). Clients: `ks --daemon [SOCK] ...`
 (`crates/kiseki-cli/src/daemon_cmd.rs`) and the web route `#/control`.
 User guide: [user/06-running-kiseki.md](user/06-running-kiseki.md).
 
@@ -645,7 +645,7 @@ section 4; a request without a readable `id` is answered with `"id":null`.
 | `machine.abort`, `queue.clear`, `log.get`, `config.reload` | not built in slice 1 or 2 (bean ksk-2j7t); built since: section 14 |
 | `no-device`: bring-up retried every 2 s | one bring-up at start, not retried (slice 2) |
 | `config-error` | built: a config that does not load leaves the API up with the diagnostics |
-| the tap survives a session change (`telemetry.rs`) | no change to `kiseki-machine`: there is one session per daemon run, the tap (`--telemetry`) is started on it as `kiseki-cli print` does |
+| the tap survives a session change (`telemetry.rs`) | no change to `kiseki-machine`: there is one session per daemon run, the tap (`--telemetry`) is started on it as `ks print` does |
 | signals follow the CLI rule | simulator: a signal cancels a running job, shuts the simulated machine down and removes the socket; the CLI rule for real devices is slice 2 |
 | `state` at most 4 per second | sent when it changed, at most every 250 ms, at once on a summary or job state change |
 | `console` topic | carries `gcode.run` lines; now replayed (last 200) to a new subscriber (see api-object-model-proposal.md section 9) |
@@ -729,7 +729,7 @@ rule (`HaltGate`, `Machine::halt_pending`): `begin_op` is fallible,
 every clear of the abort flag goes through `clear_abort`, `recover`
 checks for a pending halt, a fault while a halt is pending carries the
 halt's reason. These change behaviour without a daemon only in that a
-halt is now prompt (`kiseki-cli`'s signal halt included).
+halt is now prompt (`ks`'s signal halt included).
 `kiseki-httpd`: `Limit`, `serve_limited` (later removed: no caller
 passed a limit; the daemon bounds its own listeners with `Limit`), a
 message cap argument to `accept_websocket` (the monitor passes 64 KiB).
@@ -742,7 +742,7 @@ loopback TCP port is open to every local user (decision 8;
 clears faults latched on the devices (`Machine::start`), which with real
 devices needs a line under decision 6; server threads are not joined
 (they end with the process); no automated test for signals or for
-`kiseki-cli --daemon` against a daemon.
+`ks --daemon` against a daemon.
 
 **Tests.** `crates/kiseki-daemon/tests/daemon.rs` (virtual time, through
 `LocalClient`): bring-up to idle; a config that does not load; console
@@ -785,15 +785,15 @@ Simulator and pty only; nothing has run against the SKR (hardware tests
 | the binary without `--sim` | `src/main.rs` | the config's devices on the real clock; `--no-rt`; `--pace`/`--realtime` only with `--sim`; the simulator's eddy-probe-calibration override only with `--sim` |
 | bring-up retry | `CommandThread::run` | while there is no session (`no-device`) and the config loaded, a bring-up every 2 s (`BRING_UP_RETRY`, decision 6), and at once on a queued `session.reconnect`; the summary stays `no-device` during a retry and a failure is logged only when its reason changed |
 | `session.reconnect` | `kiseki-api` (queued), `CommandThread::reconnect` | ends the session (`Machine::shutdown`: heaters off, every device halted, motors released), starts a fresh console interpreter, brings up again; answer `{output, machine}`, or `io` with the bring-up error (the daemon is then in `no-device` and retries by itself). Allowed in `no-device`, `idle`, `faulted`, `shutdown` (section 3's table); refused while `connecting`, printing or paused |
-| device presence | state document | `machine.devices[].link_failed` (slice 1's field) now matters: a lost link faults the machine ("device `main`: link: Disconnected") and names the device; `kiseki-cli --daemon status` prints one line per device |
+| device presence | state document | `machine.devices[].link_failed` (slice 1's field) now matters: a lost link faults the machine ("device `main`: link: Disconnected") and names the device; `ks --daemon status` prints one line per device |
 | telemetry tap across sessions | `Tap::detach` in `kiseki-machine/src/telemetry.rs` | the tap's listening sockets survive a session change; its clients are closed and a new connection gets the new machine's `hello` |
 | longest machine-lock hold | `kiseki_time::Lock::longest_hold`, `Machine::longest_lock_hold` | per lock the longest hold and the source location that took it; published as `machine.lock_hold_max_s` |
-| real-time priority | `main.rs`, bring-up | as `kiseki-cli`: requested for the link threads unless the config says `realtime-priority #false` or `--no-rt`; a refusal is one warning event per thread |
+| real-time priority | `main.rs`, bring-up | as `ks`: requested for the link threads unless the config says `realtime-priority #false` or `--no-rt`; a refusal is one warning event per thread |
 | a failed daemon thread | `FatalGuard` (core.rs), the panic hook in `main.rs` | every thread of the core (command, intake, publisher) and of the server (Unix acceptor, connection reader and writer, HTTP/WebSocket connection) holds a guard as its first local: if it unwinds, `Shared::fatal` latches the stop (and keeps it in the latch file), halts the machine (heaters off, every device halted), closes the queue and calls `DaemonOptions::on_fatal`. In `kiseki-daemon` that hook, and a process-wide panic hook for every other thread (link threads, the signal thread, `kiseki-httpd`'s acceptor; it only records the thread's name, since the panicking thread may hold any lock), are seen by the main loop within 100 ms; it runs the same halt (once: when a guard's halt has already begun, `DaemonHandle::fatal` returns only once that halt has finished, `halt_done`) and exits with code 70 (PROPOSED), at the latest 3 s after the panic (the hook starts a timer that exits regardless of the halt; this also bounds a panic during a shutdown, after which the process exits 70 as well). The hook records lock-free (`FailedThread`: an atomic flag and the first name), so it can neither block nor lose a panic. A second panic inside the guard's halt while the thread unwinds aborts the process: the links close with it (a USB board turns its heaters off at once, a CAN board at its host-loss timeout). In the library with no `on_fatal`, a failed intake thread leaves later requests unanswered (only tests run so). A supervisor then restarts the daemon, which comes up latched; failing that, the links are closed with the process and the boards' host-loss timeout is the backstop. No `panic = "abort"` profile: tests would lose their unwinding |
 | latch across restarts | `DaemonOptions::latch_file` (`estop-latched` in the data directory) | written by every `estop`, a failed thread and a fault held at bring-up; removed by the `machine.recover` that clears the latch; present at start: the daemon comes up latched (the new machine halted, `faulted` with the reason, an error event) |
 | faults the boards held at bring-up | `CommandThread::bring_up`, `bring_up_fault_is_benign` | `Machine::start` still clears them on the device (the CLI's rule, unchanged); the daemon reports a `HostLost` alone as a warning and latches on any other kind (a halt, a heater or sensor fault, a stall, a keepalive loss) as an emergency stop: the machine is halted with the fault as its reason and only `machine.recover` clears it (PROPOSED, question for the user) |
-| clients | `kiseki-cli --daemon reconnect`, web `#/control` "Reconnect" | |
-| systemd | [user/examples/kiseki-printer.service](user/examples/kiseki-printer.service) | a user unit example; not run |
+| clients | `ks --daemon reconnect`, web `#/control` "Reconnect" | |
+| systemd | [user/examples/kiseki.service](user/examples/kiseki.service) | a user unit example; not run |
 
 **The emergency stop with devices that come and go.** The latch of
 section 12 is unchanged and also spans sessions: a `session.reconnect` is
@@ -864,8 +864,8 @@ meanwhile loses the record (ksk-ozdo; test
 | the daemon re-energises a printer by itself | decision 6: no reconnect after a fault; the retry runs only with no session; every bring-up leaves motors released and heaters off; a latched stop halts the new machine | none: nothing energises without a command |
 | a reconnect drops Z | it is explicit (`session.reconnect`) and says "motors released" in its answer, as decision 6 requires | |
 | the daemon's own failure leaves heaters on | a panic in any thread: `FatalGuard` or the panic hook halt the machine and the process exits 70 (above); process death (crash, SIGKILL, an abort on a second panic during the guard's halt): the devices' host-loss timeout (USB: heaters off at the link close; CAN: at the timeout) and thermal safety; SIGINT/SIGTERM: job cancelled, then `Machine::shutdown` | a failed core thread: halted and the exit hook called within 5 ms of virtual time (`tests/fatal.rs`, intake and command; the publisher within its 250 ms period); in the binary plus at most 100 ms to the exit, which comes at the latest 3 s after; device timeout (5 s default); shutdown as section 12 (halt after 1 s, close after 5 s) |
-| a board not adopted at bring-up keeps a dead host's drivers enabled (and heaters commanded) while the daemon retries every 2 s (ksk-qung) | two mechanisms. (1) A board refused in pass 1 (id, previous id, schema or build hash, link kind) gets identify and describe only, which do not restart its host-loss timer (device side). (2) A bring-up that fails after pass 1 (a later board locked out, a missing resource, a driver mismatch or setup error, a thermal error) makes every board it had started safe before it returns: halt, heaters off, every motor released, 200 ms per request, a mute board skipped; the config's host-loss timeout is set only after the whole bring-up passed, so a failed bring-up never gives a board a longer timeout than it had (it never sets `Off`; a board whose dead host had set `Off` keeps it). The same code serves the retry, `session.reconnect`, `config.reload` and `kiseki-cli --config`; a panic on the command thread unwinds through the cleanup. Backstop: each board's own timeout, unchanged by the failed bring-up. Residuals: a dead host's `Off` survives a failed bring-up (the cleanup never sets a timeout, so a board it cannot reach, because it did not answer the halt, then has no backstop at all and keeps its drivers until power-off); another daemon thread panicking (exit 70) or the process being killed in the middle of a bring-up leaves only the device timeout; and a second process on the same board, now refused before it sends anything by the device ownership lock ("Device ownership" below, ksk-67fo), except a host on another machine on the same CAN bus or a program that ignores the lock. Heater commands lapse at their deadline whatever happens | (1) released at the timeout in force from the dead host's last message (5 s default), heaters off at the command deadline (2 s): 5.00 s and 2.0 s on the simulator, refusing retry every 2 s for 60 s (`kiseki-host/tests/refused_board.rs`). (2) released and heater off by the end of the first failed attempt: 0.18 s after the host died through the daemon, 0.20 to 0.31 s at machine level, never re-enabled over 60 s of retries (`kiseki-daemon/tests/failed_bringup.rs`, `kiseki-machine/tests/integration/failed_bringup.rs`); the next accepted bring-up reports `HostLost` from a previous session only if the timeout ran out first, which does not latch |
-| a tool reading a board (a debug `kiseki-cli`, a monitor) keeps a dead host's drivers enabled by polling it (ksk-ah7s) | the host liveness table (device side, protocol.md "Host liveness"): reads never restart the host-loss timer (identify, describe, the plain clock exchange, position, inputs, status, statistics; the read forms of `driver/reg` and `host/timeout`); the daemon's session keeps its devices alive with `kiseki/host/alive`, sent wherever it sent the clock exchange (every 100 ms idle per device, 250 ms in long waits; at most 250 ms by rule, a quarter of the 1 s minimum timeout). Residual: a tool sending commands (enable, halt, fault clear, LED writes) to a board is its host and keeps it alive | released at 5.00 s, heater off at 2.0 s, with every read polled at 10 Hz for 60 s (`kiseki-host/tests/refused_board.rs`); an idle session at a 1 s timeout held 10 minutes on USB, CAN and a probe-only RP2040 (`kiseki-machine/tests/integration/liveness.rs`); a 12 s pause and a 12 s `G4` in a print held at 1 s (`kiseki-gcode/tests/integration/job.rs`) |
+| a board not adopted at bring-up keeps a dead host's drivers enabled (and heaters commanded) while the daemon retries every 2 s (ksk-qung) | two mechanisms. (1) A board refused in pass 1 (id, previous id, schema or build hash, link kind) gets identify and describe only, which do not restart its host-loss timer (device side). (2) A bring-up that fails after pass 1 (a later board locked out, a missing resource, a driver mismatch or setup error, a thermal error) makes every board it had started safe before it returns: halt, heaters off, every motor released, 200 ms per request, a mute board skipped; the config's host-loss timeout is set only after the whole bring-up passed, so a failed bring-up never gives a board a longer timeout than it had (it never sets `Off`; a board whose dead host had set `Off` keeps it). The same code serves the retry, `session.reconnect`, `config.reload` and `ks --config`; a panic on the command thread unwinds through the cleanup. Backstop: each board's own timeout, unchanged by the failed bring-up. Residuals: a dead host's `Off` survives a failed bring-up (the cleanup never sets a timeout, so a board it cannot reach, because it did not answer the halt, then has no backstop at all and keeps its drivers until power-off); another daemon thread panicking (exit 70) or the process being killed in the middle of a bring-up leaves only the device timeout; and a second process on the same board, now refused before it sends anything by the device ownership lock ("Device ownership" below, ksk-67fo), except a host on another machine on the same CAN bus or a program that ignores the lock. Heater commands lapse at their deadline whatever happens | (1) released at the timeout in force from the dead host's last message (5 s default), heaters off at the command deadline (2 s): 5.00 s and 2.0 s on the simulator, refusing retry every 2 s for 60 s (`kiseki-host/tests/refused_board.rs`). (2) released and heater off by the end of the first failed attempt: 0.18 s after the host died through the daemon, 0.20 to 0.31 s at machine level, never re-enabled over 60 s of retries (`kiseki-daemon/tests/failed_bringup.rs`, `kiseki-machine/tests/integration/failed_bringup.rs`); the next accepted bring-up reports `HostLost` from a previous session only if the timeout ran out first, which does not latch |
+| a tool reading a board (a debug `ks`, a monitor) keeps a dead host's drivers enabled by polling it (ksk-ah7s) | the host liveness table (device side, protocol.md "Host liveness"): reads never restart the host-loss timer (identify, describe, the plain clock exchange, position, inputs, status, statistics; the read forms of `driver/reg` and `host/timeout`); the daemon's session keeps its devices alive with `kiseki/host/alive`, sent wherever it sent the clock exchange (every 100 ms idle per device, 250 ms in long waits; at most 250 ms by rule, a quarter of the 1 s minimum timeout). Residual: a tool sending commands (enable, halt, fault clear, LED writes) to a board is its host and keeps it alive | released at 5.00 s, heater off at 2.0 s, with every read polled at 10 Hz for 60 s (`kiseki-host/tests/refused_board.rs`); an idle session at a 1 s timeout held 10 minutes on USB, CAN and a probe-only RP2040 (`kiseki-machine/tests/integration/liveness.rs`); a 12 s pause and a 12 s `G4` in a print held at 1 s (`kiseki-gcode/tests/integration/job.rs`) |
 | a restart clears a stop or a board fault | the latch file; faults held at bring-up other than `HostLost` latch | none: the latch holds until `machine.recover` |
 | an estop waits behind a lost device | a write to a closed link fails at once; the halt's own device wait is 200 ms per mute device | 0.0 ms of virtual time with the only link closed (simulator) |
 | the estop waits for the machine lock | section 12's rule; the longest hold is now counted per session (`lock_hold_max_s`) | the hold itself can be long (a homing approach holds the lock for its whole approach: 11 s in the test), but a halt does not wait for it: the abort flag ends the holder first (section 12's table) |
@@ -947,7 +947,7 @@ reported, a failed remove is reported by the recover.
 
 | hazard | mechanism | bound |
 |---|---|---|
-| a second host process (another daemon, `kiseki-cli --config`, the plain `kiseki-cli`, `kiseki-cli devices`, `bootloader`) talks to a board a running print owns: its bring-up (failed: `make_safe` halts and releases every motor; succeeded: configure releases the configured steppers) kills the print and drops an unbraked Z; two readers on one tty steal each other's bytes | every host open of a device goes through a lock first (`kiseki_link::owner`): an exclusive non-blocking `flock` on a lock file per device in one lock directory. `SerialLink::open` and `SocketCanIo::open` take it themselves, so no host open site can skip it (a simulated device, `SocketCanIo::open_device`, takes none); `open_links_with` claims every device of the config (sorted, all or nothing) before touching any. Opening a serial node by any path also claims the USB identity of the board behind it (sysfs and by-id, nothing sent), so an identity owner is never bypassed by a path. The daemon's link source and an interactive `kiseki-cli --config` session keep the identity locks of their last successful claim for their life (through `no-device` retries, faults, `session.reconnect`, `config.reload`), not per port open | the second process is refused before it opens the device: not one byte, not an Identify (asserted on a pty's master side, `kiseki-daemon/tests/ownership.rs`). The kernel drops the lock with the owner's last descriptor (exit, crash, `kill -9`): no stale lock exists to recover |
+| a second host process (another daemon, `ks --config`, the plain `ks`, `ks devices`, `bootloader`) talks to a board a running print owns: its bring-up (failed: `make_safe` halts and releases every motor; succeeded: configure releases the configured steppers) kills the print and drops an unbraked Z; two readers on one tty steal each other's bytes | every host open of a device goes through a lock first (`kiseki_link::owner`): an exclusive non-blocking `flock` on a lock file per device in one lock directory. `SerialLink::open` and `SocketCanIo::open` take it themselves, so no host open site can skip it (a simulated device, `SocketCanIo::open_device`, takes none); `open_links_with` claims every device of the config (sorted, all or nothing) before touching any. Opening a serial node by any path also claims the USB identity of the board behind it (sysfs and by-id, nothing sent), so an identity owner is never bypassed by a path. The daemon's link source and an interactive `ks --config` session keep the identity locks of their last successful claim for their life (through `no-device` retries, faults, `session.reconnect`, `config.reload`), not per port open | the second process is refused before it opens the device: not one byte, not an Identify (asserted on a pty's master side, `kiseki-daemon/tests/ownership.rs`). The kernel drops the lock with the owner's last descriptor (exit, crash, `kill -9`): no stale lock exists to recover |
 
 What is locked (lock files in the lock directory, "Lock directory" below):
 
@@ -1090,7 +1090,7 @@ the unit sets one: give it `RuntimeDirectory=` and
 
 Inside one process the locks are shared (a counted handle; the lock goes
 with the last one). The lock descriptor is close-on-exec: a child process
-(`kiseki-cli machine` runs `stty` to set the terminal) never holds a lock
+(`ks machine` runs `stty` to set the terminal) never holds a lock
 (tested). On top, serialport opens every tty
 with `TIOCEXCL` (a second open gets `EBUSY` while the port is open,
 except for root): defence while a port is open, not between retries.
@@ -1100,11 +1100,11 @@ now only reaches boards this process owns, which is what it was written
 for; narrowing it would leave a dead host's motors on boards the config
 does not name enabled.
 
-Only hosts lock. A simulated device (`kiseki-sim --can`, which opens the
+Only hosts lock. A simulated device (`ks-sim --can`, which opens the
 interface with `SocketCanIo::open_device`, and the device end of a
 simulator pty) takes no lock, so simulated devices and one host share a
 `vcan` interface (`kiseki-host/tests/vcan_sim_process.rs`, two
-processes). A host that opens a simulator's pty (`kiseki-cli --sim
+processes). A host that opens a simulator's pty (`ks --sim
 --pty`, the tests) locks it like any tty, in the lock directory in effect;
 plain `--sim` (in memory) takes no lock. Tests never use the system
 directory: each test process sets its own
@@ -1433,7 +1433,7 @@ dropped like queued commands (`cancelled`, counted in `dropped`).
 allowed set has no wait). At most 16 lines wait (`INJECT_BOUND`); one more
 is answered `busy`.
 
-**Clients.** `kiseki-cli --daemon gcode LINE` works during a print and
+**Clients.** `ks --daemon gcode LINE` works during a print and
 while paused (the same call); the web `#/control` console stays usable and
 its header lists what a job accepts.
 

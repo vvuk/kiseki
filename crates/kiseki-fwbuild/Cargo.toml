@@ -24,3 +24,7 @@ kiseki-sim.workspace = true
 
 [lints]
 workspace = true
+
+[[bin]]
+name = "ks-fw"
+path = "src/main.rs"

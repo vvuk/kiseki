@@ -2,10 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `kiseki-printer replay FILE` (`docs/monitor-in-daemon-proposal.md`
+//! `ks-printer replay FILE` (`docs/monitor-in-daemon-proposal.md`
 //! decision 5): a recording of the monitor's stream served the way the
 //! daemon serves its live feed, with the web app's static files, so the
-//! Monitor page (and `kiseki-cli monitor`) work offline. No machine, no
+//! Monitor page (and `ks monitor`) work offline. No machine, no
 //! config, no token: loopback by default, and a warning otherwise.
 //!
 //! One thread plays the recording at its recorded pace divided by the
@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Default listen address (the daemon's own, so the pages and
-/// `kiseki-cli monitor` find a replay where they look for the daemon).
+/// `ks monitor` find a replay where they look for the daemon).
 pub const DEFAULT_ADDR: &str = "127.0.0.1:8780";
 
 /// What to replay and where to serve it.

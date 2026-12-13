@@ -64,7 +64,7 @@ pub struct Args {
     /// `@file` (relative to the caller's directory).
     pub config_nodes: Vec<String>,
     /// `--board-dir DIR` (printer-config mode, repeatable): directories
-    /// searched for boards before the config's own, the order `kiseki-printer`
+    /// searched for boards before the config's own, the order `ks-printer`
     /// uses.
     pub board_dirs: Vec<String>,
     /// `--include-dir DIR` (printer-config mode, repeatable).
@@ -173,9 +173,9 @@ common:
                       enter its build hash (a printer config's bring-up refuses it);
                       opt-level also sets the cargo profile's (cargo --config)
   --board-dir DIR     printer-config mode: a directory searched for boards before the
-                      config's own, ./boards and ../boards (repeatable, as kiseki-printer)
+                      config's own, ./boards and ../boards (repeatable, as ks-printer)
   --include-dir DIR   printer-config mode: a directory searched for `include` files not
-                      found beside the including file (repeatable, as kiseki-printer)
+                      found beside the including file (repeatable, as ks-printer)
   --out DIR           copy the ELF (and UF2) to DIR as <board>-<link>.elf
   --clippy            run clippy instead of build, same options
   --options-file PATH write the resolved options file to PATH (relative to the current
@@ -340,7 +340,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             }
             "allow-firmware-mismatch" => {
                 return Err(
-                    "--allow-firmware-mismatch is a startup flag (kiseki-printer), not a flashing one: \
+                    "--allow-firmware-mismatch is a startup flag (ks-printer), not a flashing one: \
                      flashing an image for another link kind takes --allow-link-change, for another \
                      CPU, flash size, bootloader or board --force-firmware-change"
                         .into(),

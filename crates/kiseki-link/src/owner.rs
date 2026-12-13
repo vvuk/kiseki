@@ -11,7 +11,7 @@
 //! the device, so not one byte reaches it. The kernel drops the lock when
 //! the last descriptor of it closes, so a process that exits or is killed
 //! (`kill -9`) leaves no stale lock: the file may stay behind, unlocked.
-//! Only hosts lock: a simulated device (`kiseki-sim`) takes no lock.
+//! Only hosts lock: a simulated device (`ks-sim`) takes no lock.
 //!
 //! What is locked:
 //!
@@ -195,7 +195,7 @@ pub fn net_interface(sys: &Path, iface: &str) -> NetInterface {
 
 /// Every network interface under `<sys>/class/net` whose USB device is a
 /// Kiseki device (manufacturer `Kiseki`): (interface, device id, up),
-/// sorted by interface. The CAN bridges of `kiseki-device devices`.
+/// sorted by interface. The CAN bridges of `ks-device devices`.
 pub fn kiseki_net_interfaces(sys: &Path) -> Vec<(String, String, bool)> {
     let mut v: Vec<(String, String, bool)> = std::fs::read_dir(sys.join("class/net"))
         .into_iter()
@@ -541,7 +541,7 @@ pub fn set_identity_roots(roots: Option<IdentityRoots>) {
 
 /// Test-only environment variables naming a fake by-id directory and a
 /// fake sysfs root, so a test can give a pty a USB identity in a child
-/// process (the real `kiseki-printer` or `kiseki-device`). Read only by debug builds
+/// process (the real `ks-printer` or `ks-device`). Read only by debug builds
 /// (`debug_assertions`): a release build ignores them, so they cannot
 /// change which locks an installed binary takes.
 pub const TEST_BY_ID_ENV: &str = "KISEKI_TEST_BY_ID_DIR";
@@ -1190,13 +1190,13 @@ mod tests {
         {
             let mut w = &other;
             w.set_len(0).unwrap();
-            writeln!(w, "pid 4242, kiseki-printer").unwrap();
+            writeln!(w, "pid 4242, ks-printer").unwrap();
         }
         let e = claim("/dev/ttyX", &lock).unwrap_err();
         let s = e.to_string();
         assert!(matches!(e, OwnershipError::InUse { .. }), "{s}");
         assert!(
-            s.contains("/dev/ttyX is in use") && s.contains("pid 4242, kiseki-printer"),
+            s.contains("/dev/ttyX is in use") && s.contains("pid 4242, ks-printer"),
             "{s}"
         );
         drop(other);

@@ -11,7 +11,7 @@ This chapter walks through an example. The complete reference is
 ## Checking a config
 
 ```sh
-kiseki-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl check
+ks-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl check
 ```
 
 ```text
@@ -103,7 +103,7 @@ rest of the file refers to things on that board as `main:<name>`.
 
 The device id is your choice. It is built into the firmware for this
 device (see [Building firmware](04-building-firmware.md)), and
-`kiseki-device devices` lists the ids of connected boards. If you change
+`ks-device devices` lists the ids of connected boards. If you change
 an id, add `previous-id="<old id>"`. The host can then tell you that the
 board needs new firmware, instead of reporting it as not found.
 
@@ -336,7 +336,7 @@ heater "hotend" output="main:HE0" sensor="main:TH0" {
   above it gives a warning; check the readings up there against a
   reference thermometer.
 * `control` is `"bang-bang"` or `"model"`. The parameters of the model
-  come from `kiseki-cli heater calibrate`.
+  come from `ks heater calibrate`.
 * G-code expects fixed names: the tool heater is `hotend`, the bed is
   `bed`, and the part-cooling fan is `part`.
 
@@ -458,7 +458,7 @@ gcode-offset { max-change 0.5; }
 ```
 
 `max-change` is the largest change, in mm, that one `SET_GCODE_OFFSET` or
-`kiseki-cli offset` may make to one axis. The default is 0.5 mm.
+`ks offset` may make to one axis. The default is 0.5 mm.
 
 ### Excluding an object
 
@@ -591,13 +591,13 @@ answer, or is locked out by its boot check.
 
 A bridge image's Kiseki serial port is
 `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if01`, not `-if00`: the
-CAN interface is USB interface 0. The host, `kiseki-device` and the flash
+CAN interface is USB interface 0. The host, `ks-device` and the flash
 tool find either name by the device id. A bridge image presents the USB
 id `1d50:606f`, the id Linux's `gs_usb` driver knows. So no udev rule is
 needed to bind the driver. Every other Kiseki image presents `1209:0001`.
 Kiseki never identifies its boards by these ids, only by the strings.
 
-`kiseki-device devices` lists the bridges it finds:
+`ks-device devices` lists the bridges it finds:
 
 ```
 CAN bridges: 1 interface(s)
@@ -705,7 +705,7 @@ TransmitQueueLength=128
 pulled), the toolhead's link is lost. The machine faults with
 "device `tool` link lost", the same as when a candleLight is unplugged.
 The toolhead's own host-loss timeout stops it and turns its heaters off.
-Recover by restarting the machine (`kiseki-cli reconnect`, or the web
+Recover by restarting the machine (`ks reconnect`, or the web
 page). The restart waits for the new `can0` as above. The daemon never
 changes the interface itself: it has no network administration rights.
 

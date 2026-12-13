@@ -305,7 +305,7 @@ longer have a pre-attach window at the power-on default (VREF) current.
   "rebuild the image: `cargo build-fw <config> --device <name>`".
 - **kiseki-host**: `Client::attach_driver` goes
   (`crates/kiseki-host/src/lib.rs:1037`).
-- **kiseki-device**: `driver attach` goes
+- **ks-device**: `driver attach` goes
   (`crates/kiseki-device/src/main.rs:33`, `689`..`713`, `1381`); `driver
   info` reports the image's entry (no change in code); docs say the module
   is a build fact (`docs/user/10-talking-to-a-device.md:117`). `driver
@@ -639,7 +639,7 @@ test config in slice 2.)
   `check-fw-config.sh` line for the option and for the SPI refusal.
 - **Tests.** `kiseki-board` `tests_build` (parse, print, hash);
   `kiseki-config` `tests/firmware.rs` (both modes, the loads'
-  refusals at the line, the default's hash); `kiseki-fwbuild`
+  refusals at the line, the default's hash); `ks-fw`
   `tests/tool.rs` (option, hash, the SPI refusal with its source, the
   warning case, a module on the socket); `kiseki-fw-support` `tables`
   (`comm_pin_idle_states_and_refusals`: the Manta's rendered macro,
@@ -669,7 +669,7 @@ test config in slice 2.)
   other way round) fails bring-up with "rebuild the image: `cargo build-fw
   <printer config> --device <name>`" (the build-hash check normally refuses
   such an image first). `DriverConfig::socket` keeps its name, for error
-  messages. `kiseki-device driver attach` answers with an error naming
+  messages. `ks-device driver attach` answers with an error naming
   `cargo build-fw` and board mode's `socket-modules`.
 - **Simulator.** `SimResources::motors` is the image's table
   (`Vec<Option<SimDriver>>`: kind, address, `Route`, UART bus number),

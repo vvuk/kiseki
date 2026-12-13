@@ -67,14 +67,14 @@ A simulated device runs in one of two ways:
 
 * **on a thread in real time** (`spawn`, `spawn_can`, `spawn_pty`), behind any link: an
   in-memory link, a pty with the serial framing, or SocketCAN. The
-  `kiseki-sim` binary does this.
+  `ks-sim` binary does this.
 * **as events in a virtual-time world** (`spawn_virtual`, `spawn_can_virtual`): each motion tick
   and each link delivery is a scheduled callback.
 
 `kiseki_machine::sim::SimPrinter` (feature `sim`) builds every device of a
 printer config, connects simulated toolhead position to the endstop inputs
 and the probe, and optionally models a tilted or uneven bed. This is what
-`kiseki-printer --sim` uses.
+`ks-printer --sim` uses.
 
 For a config with an `accelerometer`, and in virtual time only,
 `SimPrinter` also runs the **mechanical plant**
@@ -212,7 +212,7 @@ bus traffic, and heater and PWM output pins are never written. Everything
 else is the normal image: the evaluator, queues, credit, real STEP and DIR
 writes, the thermal chore and the overrun guard.
 
-`kiseki-device bench stream` drives the image with several load profiles
+`ks-device bench stream` drives the image with several load profiles
 and reads the device's own tick statistics. The same command runs against
 a simulated bench device with `--sim-bench`. That checks the tool but
 measures nothing.

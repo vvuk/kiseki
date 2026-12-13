@@ -171,7 +171,7 @@ Consequences of 1d50:606f, worked through:
   `/sys/class/net/<if>/device/..` (the USB device) and requires
   `manufacturer` = `Kiseki` and `serial` = the bridging device's id. A
   real candleLight or a foreign bridge shows other strings and is
-  reported by name; the VID:PID is never consulted. `kiseki-device
+  reported by name; the VID:PID is never consulted. `ks-device
   devices` lists gs_usb interfaces by the same strings.
 - **Docs that name 1209:0001** and need the bridge's id next to it
   (slice 3): `docs/user/05-flashing.md` ("What a healthy boot looks
@@ -550,7 +550,7 @@ device "tool" board="btt-ebb36-v1.2" {
 - A bridging device that fails its own bring-up is reported as the cause
   when its interface is missing ("The daemon while `can0` is down or
   absent").
-- `kiseki-device devices` shows a bridge's interface next to its USB
+- `ks-device devices` shows a bridge's interface next to its USB
   device.
 
 ### Flashing
@@ -606,7 +606,7 @@ follow.
 | hwtest | bean | what |
 |---|---|---|
 | 322 | ksk-0x03 | first: FDCAN1 on PD0/PD1 through the transceiver: bit timing on the analyser at 1 Mbit/s (and 500 k) as the OS set it, ACK from the EBB36; the CCU bypass (CCFG.BCC reads 1, the bus runs at 25 MHz kernel clock) |
-| 316 | ksk-h7mn | enumeration as 1d50:606f, gs_usb bound by the kernel with no rule, `-if01` tty, `can0`, bit timing applied at `ip link up`, MODE start/stop, controller off before start; 20-byte frames with the HW_TIMESTAMP flag not set (an older kernel, 5.15 to 6.0, or a test build that leaves the feature unoffered) and 24-byte frames with it; the udev properties the `.link` match uses; the host's sysfs ownership check on the real tree (accepts the Manta, refuses a real candleLight by name); `kiseki-device devices` shows the bridge interface; `systemd-networkd-wait-online` with `can0` absent or without carrier, and the two-interface networkd recipe |
+| 316 | ksk-h7mn | enumeration as 1d50:606f, gs_usb bound by the kernel with no rule, `-if01` tty, `can0`, bit timing applied at `ip link up`, MODE start/stop, controller off before start; 20-byte frames with the HW_TIMESTAMP flag not set (an older kernel, 5.15 to 6.0, or a test build that leaves the feature unoffered) and 24-byte frames with it; the udev properties the `.link` match uses; the host's sysfs ownership check on the real tree (accepts the Manta, refuses a real candleLight by name); `ks-device devices` shows the bridge interface; `systemd-networkd-wait-online` with `can0` absent or without carrier, and the two-interface networkd recipe |
 | 317 | ksk-zwcc | EBB36 through the bridge: bring-up, discovery, a print in air; counters, echo and RX timestamps, toolhead clock uncertainty against the candleLight figures (the bridge's thread-mode hop is a new jitter source); sustained host-to-toolhead frames/s through the bridge against the candleLight (echo on transmit with 10 slots) |
 | 318 | ksk-2opu | faults and flow: toolhead unpowered (no ACK: FIFO full, ENOBUFS, interface down with INIT+CCE empties it: nothing of the old session on the bus or echoed after the next up), bus shorted (bus-off, recovery, pending frames sent and echoed after it, error frames), host stops reading; Manta tick lateness and RX losses under a saturated bus; relayed stop latency (toolhead sensor, Manta motors) through the bridge |
 | 319 | ksk-t6af | Manta session end, fault and reset while the toolhead is live; after a Manta reset and a hub reset `can0` comes back UP at the rate with `txqueuelen` 128 with nobody touching the host (networkd setup), the daemon reports link lost and a machine restart brings the toolhead back; the time from the `-if01` tty to `can0` UP against the 5 s bring-up wait, a restart right after the tty appears; `can0` downed mid-session is link lost |
@@ -768,7 +768,7 @@ reference, `docs/config.md` the `bridge` node's.
 - Until slice 2 landed, `kiseki_config::firmware_options::CAN_BRIDGE_FIRMWARE`
   was `false`, and `refuse_unbuilt` refused a `bridge` node in
   `cargo build-fw` (`--print` too), in every real bring-up
-  (`open_links_with`) and in `kiseki-printer check` without `--sim`; the
+  (`open_links_with`) and in `ks-printer check` without `--sim`; the
   firmware build scripts refused `can-bridge` themselves. Slice 2
   removed the constant: `refuse_unbuilt` now refuses a bridge on a chip
   the firmware is not built for, in the same places, with the build

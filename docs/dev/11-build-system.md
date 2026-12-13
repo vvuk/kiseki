@@ -33,7 +33,7 @@ board's `mcu` (`kiseki_board::build_target`):
 | STM32G0B1 | `thumbv6m-none-eabi` | `stm32g0b1re` (every G0B1 package: one die) | `release`, or `release-small` at 128 KiB flash or less |
 | STM32H723, STM32H750 | `thumbv7em-none-eabihf` | `stm32h723ze`, `stm32h750vb` | `release` |
 | STM32F103 (the Sovol Zero toolhead, an F103xB: 128 KiB, 20 KiB RAM; K-549) | `thumbv7m-none-eabi` | `stm32f103cb` | `release-small` at 128 KiB flash or less, else `release` |
-| RP2040 (the Eddy USB) | `thumbv6m-none-eabi`, crate `kiseki-fw-rp` | `rp2040` | `release`; the UF2 file is made by `kiseki-uf2` |
+| RP2040 (the Eddy USB) | `thumbv6m-none-eabi`, crate `kiseki-fw-rp` | `rp2040` | `release`; the UF2 file is made by `ks-uf2` |
 
 `--clippy` runs clippy on the same image, `--run` runs it under a debug
 probe (`probe-rs run`, after the flash step's checks). The F1 target needs
@@ -124,7 +124,7 @@ The image also stores the hash as the static `IMAGE_BUILD_HASH`.
 `cargo build-fw --flash --elf` reads it from the ELF's symbol table to
 check a prebuilt image against the config before flashing.
 
-`kiseki-device board check FILE` prints the board hash and, for each link,
+`ks-device board check FILE` prints the board hash and, for each link,
 the build hash before options.
 
 ## Build options
@@ -239,7 +239,7 @@ For a board with a supported chip no code changes:
 1. Write `configs/boards/<id>.board.kdl` (format:
    [`docs/board-definition.md`](../board-definition.md)); `based-on` can
    derive it from an existing file. Check it with
-   `kiseki-device board check configs/boards/<id>.board.kdl`.
+   `ks-device board check configs/boards/<id>.board.kdl`.
 2. Build with `cargo build-fw <id> --board`.
 3. Add a `--print` line to `scripts/check-fw-config.sh`, the image to
    `scripts/check-fw.sh` (normal set if it is the board's most complete
@@ -277,7 +277,7 @@ A dual-core chip must not enable the `single-core` feature of
 Code: [`crates/kiseki-fwbuild`](../../crates/kiseki-fwbuild/src/main.rs).
 Design: [`docs/firmware-build-proposal.md`](../firmware-build-proposal.md).
 
-`cargo build-fw` is an alias for running `kiseki-fwbuild`. It has two
+`cargo build-fw` is an alias for running `ks-fw`. It has two
 modes:
 
 * **Printer-config mode**, `cargo build-fw <printer.kdl> --device <name>`.

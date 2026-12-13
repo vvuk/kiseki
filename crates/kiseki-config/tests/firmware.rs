@@ -795,7 +795,7 @@ fn socket_modules_in_board_mode() {
 
 /// `unused-motors` naming a motor a stepper uses is refused at the
 /// `unused-motors` line, by the firmware view (`cargo build-fw`) and the
-/// full load (`kiseki-printer check`) alike, naming the stepper.
+/// full load (`ks-printer check`) alike, naming the stepper.
 #[test]
 fn unused_motors_naming_a_used_motor_are_refused_by_both_loads() {
     let text = std::fs::read_to_string(root().join("configs/printers/trident-manta-ebb36.kdl"))

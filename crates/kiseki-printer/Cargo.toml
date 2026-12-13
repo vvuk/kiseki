@@ -41,7 +41,7 @@ kiseki-link = { workspace = true, features = ["std"] }
 serialport.workspace = true
 
 [[bin]]
-name = "kiseki-printer"
+name = "ks-printer"
 path = "src/main.rs"
 
 [lints]

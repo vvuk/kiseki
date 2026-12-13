@@ -410,7 +410,7 @@ fn a_thermal_fault_behind_a_host_lost_latch_at_bring_up_latches() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The process's exit path (`kiseki-printer`'s main loop: `fatal` once the
+/// The process's exit path (`ks-printer`'s main loop: `fatal` once the
 /// panic hook has recorded a failure) while a guarded thread's halt runs:
 /// it returns only after that halt has finished, so the process never
 /// exits half way through it.
@@ -433,7 +433,7 @@ fn the_exit_path_waits_for_a_guarded_threads_halt() {
     }
     assert!(h.failed(), "the intake never failed");
     assert!(in_halt, "the halt had finished before the exit path looked");
-    h.fatal("kiseki-printer process");
+    h.fatal("ks-printer process");
     // What the process would do next is exit: the halt is complete.
     assert!(h.halt_done(), "the exit path returned during the halt");
     assert!(!r.heater_on());

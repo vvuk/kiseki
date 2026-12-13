@@ -783,7 +783,7 @@ test configs (`zero-main-precise-dma.kdl` in the normal set,
 `full/zero-main-precise-dma-mirror.kdl`, `full/octopus-precise-dma.kdl`,
 the G0 refusal in `refusals/`), the bench timing page
 (`TimingPage::StepDma`, page 5; `SCHEMA_HASH` changes) and its
-`kiseki-device bench` lines, and the `gate-stall-test` feature for
+`ks-device bench` lines, and the `gate-stall-test` feature for
 hardware test (b). `fw/README.md` "Precise-dma step output" has the
 summary. Nothing has run on hardware: hardware tests 374 to 379.
 
@@ -876,7 +876,7 @@ change; no new `unsafe`.
   PA10 of section 4 (a mirror on another ring's port) is not built.
 * **Statistics** are counters since boot except the fill cost (maximum
   since the device's previous statistics snapshot, running mean);
-  `kiseki-device bench` prints the profile's difference.
+  `ks-device bench` prints the profile's difference.
 * **Resources**: all five DMA1 stream tokens are taken whatever the ring
   count.
 * **Sizes** (Sovol Zero main image with the drivers' SPI bus and the CAN

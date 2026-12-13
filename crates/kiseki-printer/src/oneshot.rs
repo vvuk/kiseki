@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The one-shot commands of `kiseki-printer` (`run FILE`, `exec LINE...`)
+//! The one-shot commands of `ks-printer` (`run FILE`, `exec LINE...`)
 //! as library functions over an in-process [`LocalClient`]
 //! (`docs/binaries-proposal.md` sections 2, 3 and 8; slice 1).
 //!
@@ -112,7 +112,7 @@ fn note_lines(n: usize, last: &mut usize, out: &mut dyn FnMut(Out)) {
 /// The hint added to a bring-up refused because another process owns a
 /// device (`docs/binaries-proposal.md` decision 6).
 pub const OWNED_HINT: &str =
-    "hint: a running kiseki-printer owns this printer; send it commands with kiseki-cli";
+    "hint: a running ks-printer owns this printer; send it commands with ks";
 
 /// Wait until the session is up and idle (bring-up once, no retry).
 /// `Err((code, message))`: [`EXIT_NOT_READY`] with the reason, or
@@ -532,8 +532,8 @@ pub fn check_persisted_latch(latch: &std::path::Path) -> Result<(), String> {
     };
     Err(format!(
         "the emergency-stop latch of this printer is set ({}: {why}); a one-shot \
-         never clears it: start the daemon (kiseki-printer --config FILE) and run \
-         `kiseki-cli recover`, or give --data DIR to come up latched",
+         never clears it: start the daemon (ks-printer --config FILE) and run \
+         `ks recover`, or give --data DIR to come up latched",
         latch.display()
     ))
 }
@@ -622,7 +622,7 @@ mod tests {
         std::fs::write(&f, "estop from the API\n").unwrap();
         let e = check_persisted_latch(&f).unwrap_err();
         assert!(e.contains("estop from the API"), "{e}");
-        assert!(e.contains("kiseki-cli recover"), "{e}");
+        assert!(e.contains("ks recover"), "{e}");
         assert!(f.exists());
         std::fs::write(&f, "").unwrap();
         assert!(

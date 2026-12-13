@@ -17,8 +17,8 @@
 // Kiseki choices. UNVERIFIED marks every value neither confirmed.
 //
 // Run it on the simulator:
-//   kiseki-printer --config configs/printers/sovol-zero.kdl --sim   (daemon; `kiseki-cli console`)
-//   kiseki-printer --config configs/printers/sovol-zero.kdl --sim check
+//   ks-printer --config configs/printers/sovol-zero.kdl --sim   (daemon; `ks console`)
+//   ks-printer --config configs/printers/sovol-zero.kdl --sim check
 // Images: cargo build-fw configs/printers/sovol-zero.kdl --device main
 //         (and --device toolhead)
 //
@@ -234,7 +234,7 @@ eddy-probe "probe" bus="ldc-i2c" {
     }
 }
 
-// Measuring the bed at a point (`kiseki-cli probe-at`): coil height of the
+// Measuring the bed at a point (`ks probe-at`): coil height of the
 // readings and of travel. The readings must lie inside the calibration for
 // a bed 1 mm higher or lower than at the homing point: 1.5..4, 2.5 in the
 // middle.

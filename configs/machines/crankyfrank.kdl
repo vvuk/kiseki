@@ -24,7 +24,7 @@
 //     config's `eddy-probe` (a property of the Zero's toolhead, so this
 //     machine inherits it); its tap settings are not carried over.
 //
-// Run: kiseki-printer --config configs/machines/crankyfrank.kdl
+// Run: ks-printer --config configs/machines/crankyfrank.kdl
 // Images: cargo build-fw configs/machines/crankyfrank.kdl --device main
 //         (and --device toolhead)
 format-version 1

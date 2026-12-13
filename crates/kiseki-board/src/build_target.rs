@@ -108,7 +108,7 @@ pub(crate) fn h7_bridge_part(chip: &str) -> bool {
 /// can. The one rule both sides read: the firmware build scripts
 /// (`kiseki_fw_support::chip::can_bridge_refusal`, for `can-bridge`)
 /// and the printer config's derivation of the build options (a `bridge`
-/// node, so `kiseki-printer check` and `cargo build-fw` refuse what no image
+/// node, so `ks-printer check` and `cargo build-fw` refuse what no image
 /// can be built for).
 ///
 /// The bridge firmware exists for the two H7 parts the firmware builds,

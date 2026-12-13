@@ -91,16 +91,16 @@ in [`docs/hardware-test-queue.md`](../hardware-test-queue.md).
 
 | area | status |
 |---|---|
-| `kiseki-printer` on real devices (two devices in one config) | Run: bring-up, enable, home, moves, config reload, eddy calibration, Z homing. |
+| `ks-printer` on real devices (two devices in one config) | Run: bring-up, enable, home, moves, config reload, eddy calibration, Z homing. |
 | emergency stop, a lost USB link, `reconnect`, shutdown, the systemd unit | Run. A stop during a move takes about 10 ms. A lost link faults within 0.3 s. The link was cut in software, not by pulling the cable, and no heater was configured. |
 | print jobs: uploads, pause and cancel, console lines during a print, the web pages | Run. |
-| `kiseki-cli`, its console and TUI | Run. |
+| `ks`, its console and TUI | Run. |
 | one-shot commands (`run`, `exec`, `check`) | Run. |
 | the live G-code offset | Run. |
 | `heater calibrate`, `probe-at`, device ownership locks | Simulator only. |
 | macros, excluding an object | Simulator only. |
-| `kiseki-device`: identify, clock, driver, motor, move, bench, bootloader | Run on the SKR. |
-| `kiseki-device`: `stream`, `home`, `sync-toggle`, CAN | **Never run.** |
+| `ks-device`: identify, clock, driver, motor, move, bench, bootloader | Run on the SKR. |
+| `ks-device`: `stream`, `home`, `sync-toggle`, CAN | **Never run.** |
 
 The developer guide's
 [Where things stand](../dev/12-status.md) has the full account, with the

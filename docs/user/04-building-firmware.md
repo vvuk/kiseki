@@ -32,7 +32,7 @@ cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --print   
 
 `--device` names the device to build for. It can be left out when the
 config has only one. `--board-dir` and `--include-dir` work as they do for
-`kiseki-printer`.
+`ks-printer`.
 
 The tool reads these from the device's part of the config:
 
@@ -49,7 +49,7 @@ The tool reads these from the device's part of the config:
   boards only, e.g. the EBB36's on-board ADXL345 on its `SPI2`; an
   accelerometer on an H723 or RP2040 board is refused). A config that
   leaves a TMC5160 or the probe or accelerometer without its declared bus
-  is refused, as `kiseki-printer check` refuses it. The Trident config in
+  is refused, as `ks-printer check` refuses it. The Trident config in
   `configs/printers/` does not declare it yet: its toolhead image cannot
   serve the sensor. Before a measurement there, add
   `spi-bus "accel" from="tool:SPI2"` and
@@ -82,7 +82,7 @@ config implies, and says which part differs. In practice:
 * An image built with `cargo build-fw` from a config always matches that
   config.
 * Moving a board to a different config means building and flashing again.
-* `kiseki-printer --allow-firmware-mismatch` brings the printer up anyway,
+* `ks-printer --allow-firmware-mismatch` brings the printer up anyway,
   with a warning per device. Use it for tests only.
 
 ### Firmware options
@@ -107,7 +107,7 @@ device "main" board="btt-skr-mini-e3-v3.0" {
 
 Two things in the rest of the config also shape the image: every motor
 that no stepper uses is left unused (held disabled, reported unavailable;
-`kiseki-device` refuses to move it, so use a board-mode image to try a
+`ks-device` refuses to move it, so use a board-mode image to try a
 motor out), and the driver modules of socketed steppers (`driver
 "tmc2209"`, `driver "tmc5160"`) are built in. Changing either means a new
 build.
@@ -191,7 +191,7 @@ it.
 ## Checking a board file
 
 ```sh
-kiseki-device board check configs/boards/btt-skr-mini-e3-v3.0.board.kdl
+ks-device board check configs/boards/btt-skr-mini-e3-v3.0.board.kdl
 ```
 
 This prints the board's resources and the hash of the board file.

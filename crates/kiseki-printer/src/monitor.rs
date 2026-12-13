@@ -71,7 +71,7 @@ const POLL: Duration = Duration::from_millis(200);
 // Containment catches an unwind: with `panic = "abort"` every feed panic
 // would end the process mid-print, voiding decision 1 of 2026-12-11.
 #[cfg(panic = "abort")]
-compile_error!("kiseki-printer needs panic = \"unwind\": the monitor feed's panics are contained");
+compile_error!("ks-printer needs panic = \"unwind\": the monitor feed's panics are contained");
 
 thread_local! {
     static CONTAINED: Cell<bool> = const { Cell::new(false) };
@@ -179,7 +179,7 @@ impl Feed {
     }
 
     /// A feed with no thread of its own: whoever holds it calls
-    /// [`Feed::push`] (`kiseki-printer replay`).
+    /// [`Feed::push`] (`ks-printer replay`).
     pub fn detached(budget: usize, ping_every: Duration) -> Feed {
         let hub = Hub::default();
         hub.set_status("live", "running", false);
@@ -370,7 +370,7 @@ impl Feed {
         );
         {
             use std::io::Write as _;
-            let _ = writeln!(std::io::stderr(), "kiseki-printer: {text}");
+            let _ = writeln!(std::io::stderr(), "ks-printer: {text}");
         }
         if let Some(n) = self.0.notify.get() {
             n(text);

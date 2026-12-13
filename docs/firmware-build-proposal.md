@@ -129,7 +129,7 @@ ignores `firmware` at run time except for the consistency hash (section 6).
 
 | item | proposal |
 |---|---|
-| crate | `crates/kiseki-fwbuild` (root workspace, binary `kiseki-fwbuild`) |
+| crate | `crates/kiseki-fwbuild` (root workspace, binary `ks-fw`) |
 | command | `cargo build-fw` (Decision 1) |
 | how cargo finds it | root `.cargo/config.toml` (new file): `[alias] build-fw = "run -q --release -p kiseki-fwbuild --"` |
 
@@ -199,7 +199,7 @@ Rule:
 
 * **Default**: the config sets no id: the tool bakes nothing, the image
   derives its id from the chip UID. The tool cannot know that id before
-  the device is read (`kiseki-cli` shows it), as today.
+  the device is read (`ks` shows it), as today.
 * **Explicit** (DECIDED 2026-12-01, "reuse link id=, that's fine and makes sense"): the config's existing `link id="..."` of
   the device's link is the explicit id. The tool bakes it into the image
   (options file `device-id`, today `KISEKI_DEVICE_ID`). One key means "the
@@ -278,7 +278,7 @@ names `cargo build-fw` first and the `fw/` alias second.
 | copy | `--out DIR`: `<printer>-<device>.elf` or `<board>-<link>.elf` |
 | UF2 | RP2040: always written next to the ELF by `kiseki-uf2` as a library call (that crate gains a `lib.rs`; no subprocess) |
 | summary | crate, target, feature, profile, resolved options, image size vs budget, build hash (section 6) |
-| flash | out of scope here; the flash step is proposed in `docs/firmware-flash-proposal.md` (ksk-qec4). Today: `--print` gives the `probe-rs`/Katapult command line text; flashing stays in `fw/README.md` and `kiseki-cli bootloader` |
+| flash | out of scope here; the flash step is proposed in `docs/firmware-flash-proposal.md` (ksk-qec4). Today: `--print` gives the `probe-rs`/Katapult command line text; flashing stays in `fw/README.md` and `ks bootloader` |
 
 Process: the tool runs `cargo` (from `$CARGO`) with cwd `fw/`, so
 `fw/.cargo/config.toml` (rustc wrapper, target default, runner) applies.
@@ -397,7 +397,7 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   resolution to the options text, cargo command, environment and paths,
   `run.rs` writes the file and runs cargo), root `.cargo/config.toml` with
   only `[alias]` lines `build-fw` and `build-firmware` (`run -q -p
-  kiseki-fwbuild --`, debug build of the tool; no `--release`). Works from
+  ks-fw --`, debug build of the tool; no `--release`). Works from
   the top directory and from any subdirectory of the root workspace
   (relative paths are the caller's); from `fw/` cargo looks for the tool in the
   `fw/` workspace and says the package is not found.
@@ -505,7 +505,7 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   as `MachineError::PreviousId`, always the same whole message: `ERROR: a device with the
   previous id `P` is present, and device `D` is `ID` now: this board has old firmware. Rebuild
   and flash the firmware for this device (`cargo build-fw <printer config> --device D`)`. It
-  replaces the generic not-found text (no `cannot open ...` prefix). In `kiseki-cli --config`
+  replaces the generic not-found text (no `cannot open ...` prefix). In `ks --config`
   it is the printed error; in the daemon it is `last_error` and one log line of `no-device`
   (the text is constant, so the retry logs it once); no API shape changed. On a `path=` link
   there is no id lookup: the host opens the port, sends Identify (and nothing else: the id
@@ -569,7 +569,7 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   (`boot-marker`, `step-mirror`, `opt-level`, `size-budget-pct`,
   `allow-placeholder`: not in the hash, as before).
 * Behaviour for other images (PROPOSED): the check lives in the machine bring-up
-  only, so `kiseki-cli` without `--config` (identify, devices, bench commands) talks to
+  only, so `ks` without `--config` (identify, devices, bench commands) talks to
   every image. Against a config: a **generic-board image** (no options) reports the
   hash of the empty option set and is refused naming exactly that; an **old image**
   (the base hash, from before this slice) is refused naming that; a **direct `fw/`
@@ -592,7 +592,7 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   `ERROR: device `D` runs firmware that was not built for this config: <why>.
   Rebuild and flash the firmware for this device (`cargo build-fw <printer config> --device D`).
   In the daemon it is `last_error` of `no-device` and one error event
-  (the text is constant); no API shape changed. `kiseki-cli board check`
+  (the text is constant); no API shape changed. `ks board check`
   prints the base hash (board and link) only.
 * Tests: `kiseki-board` (variables and options file give one hash; bench,
   `board`, `link`, `device-id` stay out), `kiseki-fwbuild` (the hash of a tool plan
@@ -632,9 +632,9 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   only then does any device get a clock exchange, a fault clear or a host
   timeout. A refusal closes every session. Test: a two-device printer whose
   second device is refused leaves a fault latched on the first untouched.
-* **Escape hatch, accepted by the user 2026-12-01** (finding 8): `kiseki-cli --config ...
+* **Escape hatch, accepted by the user 2026-12-01** (finding 8): `ks --config ...
   --allow-firmware-mismatch` (CLI only, `MachineOptions::allow_firmware_mismatch`;
-  not in the daemon, the API or the config; revised 2026-12-10: `kiseki-printer`
+  not in the daemon, the API or the config; revised 2026-12-10: `ks-printer`
   takes it in every mode, command line only, "Build hash, as revised" below). A build-hash mismatch is then a
   `WARNING: device `D` runs firmware that was NOT built for this config (reports
   build hash H, the config implies E: <why>); continuing because
@@ -714,7 +714,7 @@ core and `SCHEMA_HASH` are unchanged), but is two halves
   another CPU or board). The bring-up texts for an image with no options
   or the base hash only (`board_mismatch_why`) stay: only the simulator
   reaches them, because `cargo build-fw` always states options.
-* **Startup** (`kiseki-printer`, daemon and one-shot modes; `kiseki-cli
+* **Startup** (`ks-printer`, daemon and one-shot modes; `ks
   --config` is gone): any difference is refused, `ERROR: device `D` must be
   reflashed: it runs firmware that was not built for this config: <decoded
   difference> ...`. `--allow-firmware-mismatch` (plain flag, command line

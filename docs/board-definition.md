@@ -1,7 +1,7 @@
 # Board definition files
 
 Board file format 1 is implemented by `crates/kiseki-board`.
-`kiseki-device board check <file>` loads a file and prints a summary or
+`ks-device board check <file>` loads a file and prints a summary or
 the errors.
 
 Examples, in `configs/boards/`: `btt-skr-mini-e3-v3.0.board.kdl`,
@@ -146,7 +146,7 @@ children are `chip` and `reference-clock`, in the printer config's grammar
   `i2c-bus`; `i2c-khz` and `i2c-internal-pull-ups` here are refused with
   that pointer.
 * `kiseki-board` checks the names; the values are read by the printer
-  config's parser (at printer load, in board mode and by `kiseki-device
+  config's parser (at printer load, in board mode and by `ks-device
   board check`).
 * It is not a printer object until a printer config names it with
   `eddy-probe "<n>" from="<device>:<name>" bus="<printer i2c-bus>"`, the
@@ -379,7 +379,7 @@ PROPOSED.
   (`DeviceInfo::board_hash`): SHA-256 over the board hash and the chosen
   link's name (`Device::build_hash`), with the image's firmware-shaping
   build options folded in on top (`docs/firmware-build-proposal.md`
-  section 6). `kiseki-device board check` prints the base per link, and
+  section 6). `ks-device board check` prints the base per link, and
   bring-up compares the reported hash with the one computed from the
   config. The exact link name is covered, not only its kind: two links of
   one kind have different tables. **Any board-file change, or another

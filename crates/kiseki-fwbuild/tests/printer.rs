@@ -998,7 +998,7 @@ fn bench_options_enter_the_plan_hash_as_the_build_script_computes_it() {
     );
 }
 
-/// `--board-dir DIR` finds a board the way `kiseki-printer --board-dir` does
+/// `--board-dir DIR` finds a board the way `ks-printer --board-dir` does
 /// (finding 9).
 #[test]
 fn boards_flag_adds_a_board_directory() {

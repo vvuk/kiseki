@@ -117,7 +117,7 @@ right board.
 `PROTOCOL_VERSION` is not bumped for wire changes until a test version is
 tagged. Until then the hash alone guards against mismatches.
 
-Devices do not store the schema. For calls by name, `kiseki-device call`
+Devices do not store the schema. For calls by name, `ks-device call`
 uses the schema built into the tool when the device reports the same hash.
 
 ## Framing

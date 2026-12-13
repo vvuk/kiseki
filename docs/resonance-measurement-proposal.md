@@ -319,7 +319,7 @@ from the chip's own oscillator: the host never trusts the nominal rate
 ### 3.2 Structure and data flow
 
 ```
-web #/calibration "Resonance"      kiseki-cli resonance ...
+web #/calibration "Resonance"      ks resonance ...
             \                         /
           daemon: resonance.measure (queued, long) -> result + config_text
                          |
@@ -699,7 +699,7 @@ build. The parser refuses a `frequency-range` outside the bounds and a
 | surface | form |
 |---|---|
 | daemon | `resonance.measure {axis, accel?, f_min?, f_max?, max_accel?}` (queued, long; progress events with the current frequency; ends with `{axis, band, modes[], candidates[], suggestion, plot, config_text, output}`). The per-run values **only narrow the config** (review F7): `max_accel` at most `resonance-test max-accel`, `f_min`/`f_max` inside `frequency-range` and the bounds of 3.5; anything else is refused with a message. `resonance.check {accel?}` (queued, short: configure, stream 1 s at rest, report chip id, measured rate, noise in mg, gravity vector). `resonance.last` (read): the last result |
-| CLI | `kiseki-cli resonance check [ACCEL]`, `kiseki-cli resonance measure X|Y [...]` |
+| CLI | `ks resonance check [ACCEL]`, `ks resonance measure X|Y [...]` |
 | G-code | none (DECIDED, decision 8) |
 | web | a "Resonance" section on `#/calibration`: check, measure X, measure Y, the plot (uPlot), the candidate table, copy config text, "apply now" |
 
@@ -2255,7 +2255,7 @@ mode are not affected.
 
 ### CLI
 
-`kiseki-cli resonance check|measure X|Y [--from HZ] [--to HZ] [--max-accel
+`ks resonance check|measure X|Y [--from HZ] [--to HZ] [--max-accel
 MM/S2] [--accel NAME]`, `resonance last [X|Y]`, `resonance apply X|Y
 [zv|mzv|zvd]`, in the console as well (the lower-case word is the client
 command; `RESONANCE …` is G-code and is refused like any unknown command,
@@ -2309,7 +2309,7 @@ X: input-shaper "zv" frequency=47.9 damping=0.08 in force now, until restart or 
 `kiseki-printer` `tests/resonance.rs` (7), `kiseki-cli`
 `resonance_commands`, `the_usage_and_the_command_list_agree` and the
 binary test `resonance_through_the_binary_and_the_console` (the real
-`kiseki-cli` against a `--sim` daemon: exit codes, live progress, the
+`ks` against a `--sim` daemon: exit codes, live progress, the
 console's routing). In the machine and daemon areas' gate run the slowest
 took 5.4 s (`a_stop_in_the_ramp_up_and_low_band_…`, alone) and 5.8 s; none
 is on the slow list.
@@ -2573,7 +2573,7 @@ also checks the SPI clock and mode on the F1. The exact F103 part
 
 ## 19. As built: a raw recording at rest (K-635, simulator only)
 
-`kiseki-cli accel record NAME [--rate HZ] [--range G] [--seconds S]
+`ks accel record NAME [--rate HZ] [--range G] [--seconds S]
 [FILE]` streams one accelerometer without moving anything, for the
 hardware tests of a sensor and its link (hwtests 349 and 350, the
 EBB36's ADXL345) and for telling why an alignment fails (a chip
@@ -2641,7 +2641,7 @@ rest".
   daemon's connection; `id` 0 reads the latest recording, for an answer
   that was lost). The CLI fetches every row and writes the CSV
   (`kind,index,tick,x,y,z,residual,late`).
-* **Not built:** a `kiseki-device` variant (a recording needs the device's
+* **Not built:** a `ks-device` variant (a recording needs the device's
   clock model and the stream assembler, which the daemon has; the
   hardware tests run with the daemon), a web view.
 
@@ -2650,6 +2650,6 @@ Tests (virtual time, `configs/sim/corexy-accel-ebb36.kdl`):
 simulated chip, a LIS2DW12's low bits and its refused 3200 Hz, overflows
 splitting the fit, device-dropped samples on a full CAN path as gaps,
 the refusals, an abort, the refusals during a recording and a
-measurement, a device lost mid-recording, the stream stopped) and `kiseki-cli`
+measurement, a device lost mid-recording, the stream stopped) and `ks`
 `tests_client::accel_record_writes_the_csv` (the command through the
 in-process daemon, the CSV parsed back, `accel.data`'s refusals).

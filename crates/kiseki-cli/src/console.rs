@@ -2,11 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `kiseki-cli console`: an interactive session with a running
-//! `kiseki-printer` (`docs/binaries-proposal.md` section 6; replaces the
+//! `ks console`: an interactive session with a running
+//! `ks-printer` (`docs/binaries-proposal.md` section 6; replaces the
 //! standalone `machine` REPL).
 //!
-//! A line whose first word is a `kiseki-cli` command runs that command
+//! A line whose first word is a `ks` command runs that command
 //! (`status`, `endstops`, `home`, `temps`, `probe-at`, `mesh`, ...), plus
 //! `sleep S`, `help` and `quit`; any other line is console G-code
 //! (`gcode.run`). Events (topic `event`, progress lines included) are
@@ -335,7 +335,7 @@ impl Watcher for Watch {
 }
 
 /// The console's help.
-pub const HELP: &str = "console: a kiseki-cli command per line (status, temps, endstops, mesh, home, \
+pub const HELP: &str = "console: a ks command per line (status, temps, endstops, mesh, home, \
 probe-at, heater calibrate, eddy, files, print, ...; `help` lists them), `sleep S`, `quit`; any \
 other line is G-code. While a line runs: Ctrl-C aborts it; estop, abort, skip-dwell, clear-queue, \
 pause, resume, cancel are sent at once.";
@@ -374,7 +374,7 @@ pub fn editor_terminal() -> bool {
         && std::env::var("TERM").map_or(true, |t| t != "dumb")
 }
 
-/// `kiseki-cli console` on the terminal (or a pipe): the exit code.
+/// `ks console` on the terminal (or a pipe): the exit code.
 pub fn main(sock: &Path) -> Res<u8> {
     let c = Conn::open(sock)?;
     if editor_terminal() {

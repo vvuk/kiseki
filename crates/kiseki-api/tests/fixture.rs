@@ -1245,7 +1245,7 @@ fn state_get_is_the_model_document() {
     );
 }
 
-/// `kiseki-cli status` renders the sensors and LEDs of the state
+/// `ks status` renders the sensors and LEDs of the state
 /// document (`kiseki_api::text`).
 #[test]
 fn status_text_has_sensors_and_leds() {

@@ -220,7 +220,7 @@
   <section class="waiting" aria-live="polite">
     {#if view.link !== 'open'}
       <h2>Waiting for the monitor</h2>
-      <p>This page shows the telemetry feed of the server that served it (<code>kiseki-printer</code>); it is not reachable right now and the page retries on its own.</p>
+      <p>This page shows the telemetry feed of the server that served it (<code>ks-printer</code>); it is not reachable right now and the page retries on its own.</p>
     {:else}
       <h2>Waiting for the host</h2>
       <p>

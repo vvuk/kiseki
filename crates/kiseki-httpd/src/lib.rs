@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! `kiseki-httpd`: the small synchronous HTTP front shared by
-//! `kiseki-printer` (the daemon and `replay`): an accept loop with one
+//! `ks-printer` (the daemon and `replay`): an accept loop with one
 //! thread per connection, the request head, plain replies, static files
 //! and the WebSocket upgrade (synchronous `tungstenite`, no async
 //! runtime). It knows nothing about what is served over the WebSocket.

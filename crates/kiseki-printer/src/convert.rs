@@ -253,7 +253,7 @@ pub(crate) fn object_states(
         .collect()
 }
 
-/// The job part of a telemetry snapshot (as the standalone `kiseki-cli print` filled it before slice 6).
+/// The job part of a telemetry snapshot (as the standalone `ks print` filled it before slice 6).
 pub(crate) fn job_telemetry(
     s: &kiseki_gcode::job::JobStatus,
 ) -> kiseki_machine::telemetry::JobSnap {

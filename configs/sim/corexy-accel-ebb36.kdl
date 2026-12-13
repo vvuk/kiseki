@@ -4,7 +4,7 @@
 // slice 3). The STM32G0 firmware reads it (slice 5, never run on
 // hardware); no real printer config declares it yet.
 //
-// Run it on the simulator:  kiseki-printer --config configs/sim/corexy-accel-ebb36.kdl --sim
+// Run it on the simulator:  ks-printer --config configs/sim/corexy-accel-ebb36.kdl --sim
 format-version 1
 include "corexy-4z-ebb36.kdl"
 

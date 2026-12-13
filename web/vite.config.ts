@@ -6,7 +6,7 @@ import { defineConfig } from 'vitest/config';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 
 // `npm run dev` proxies the API and the monitor's feed to a running
-// `kiseki-printer` (KISEKI_DAEMON overrides the address). The daemon checks
+// `ks-printer` (KISEKI_DAEMON overrides the address). The daemon checks
 // the Origin of the WebSockets: start it with
 // `--allow-origin http://localhost:5173`.
 const daemon = process.env.KISEKI_DAEMON ?? 'http://127.0.0.1:8780';

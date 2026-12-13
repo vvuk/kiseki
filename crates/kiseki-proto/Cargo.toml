@@ -23,7 +23,7 @@ postcard-schema.workspace = true
 serde_json = { workspace = true, optional = true }
 
 [[bin]]
-name = "kiseki-schema-dump"
+name = "ks-schema-dump"
 path = "src/bin/schema_dump.rs"
 required-features = ["std"]
 

@@ -356,7 +356,7 @@ crate root:
   `JobStatus` and the telemetry `JobSnap`) now holds the display text,
   set where the wait starts: `heating hotend` for an M109/M190, `waiting
   for sensor chamber` / `waiting for heater bed` for a range wait.
-  `JobStatus::line`, `kiseki-api`'s text summary, the `kiseki-cli` TUI, the
+  `JobStatus::line`, `kiseki-api`'s text summary, the `ks` TUI, the
   `kiseki-monitor` TUI and the web monitor and control pages print it as it is, with no prefix of
   their own; nothing parses it, so a heater named `sensor x` no longer
   displays as a range wait (review nit 7). The wire shape is unchanged

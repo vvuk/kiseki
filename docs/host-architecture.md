@@ -241,7 +241,7 @@ Code: `crates/kiseki-machine/src/{machine,homing,planner,kinematics}.rs`.
   older firmware's hash; or "the config hash differs") and both hashes; a
   bench or test image (its terms and cargo features are in the config hash)
   is refused the same way; `MachineOptions::allow_firmware_mismatch`,
-  `kiseki-printer --allow-firmware-mismatch`, turns the refusal into a
+  `ks-printer --allow-firmware-mismatch`, turns the refusal into a
   warning), link kind (`LinkMismatch`), every used motor and input index exists
   (`MissingResource`), queue depth >= 4 and a stop-group slot, each
   stepper's driver (TMC2209 at the board file's address, or none:
@@ -377,12 +377,12 @@ Details: [thermal.md](thermal.md).
   device does not answer). A heat wait, a dwell and queued motion do not
   hold the lock across their waits. Short entries (`M104`, fans, status)
   hold it for microseconds and cannot start while the halt waits. Without
-  a daemon nothing else changes: `kiseki-cli`'s signal halt is now prompt
+  a daemon nothing else changes: `ks`'s signal halt is now prompt
   too. Tests: `crates/kiseki-machine/tests/integration/halt.rs`; daemon sweeps in
   `crates/kiseki-printer/tests/integration/daemon.rs` (docs/daemon-proposal.md
   section 12).
-* The standalone `kiseki-cli --config` (removed in slice 6 of
-  `docs/binaries-proposal.md`; the one-shots of `kiseki-printer` have
+* The standalone `ks --config` (removed in slice 6 of
+  `docs/binaries-proposal.md`; the one-shots of `ks-printer` have
   their own signal rules there, section 2 and 15) handled SIGINT and
   SIGTERM (`ctrlc` crate, MIT or Apache-2.0), installed before bring-up: `Machine::halt` (abort: the
   running operation returns promptly; then a machine fault: heaters off,
@@ -538,7 +538,7 @@ Details: [thermal.md](thermal.md).
   interval after the last reply less a random 0 to 1 ms, and the motion
   thread wakes at that instant rather than at its next 1 ms pass, which
   would put every request at the pass grid's phase), and the
-  `kiseki-device clock` command. The stop relay and the trigger
+  `ks-device clock` command. The stop relay and the trigger
   keepalives run on the hub threads and never wait for the machine lock,
   so the background sample's sleep delays neither. The motion thread is
   not exempt: during a print it samples the devices that are not in the
@@ -623,7 +623,7 @@ Sources of traffic, and the gaps found and fixed:
   device, `kiseki_link::owner`) before any is opened, and refused with
   the owner's pid and program. A serial node opened by any path also
   claims the USB identity of the board behind it (read from sysfs and
-  the by-id links, nothing sent), so a board a daemon or a `kiseki-cli
+  the by-id links, nothing sent), so a board a daemon or a `ks
   --config` session owns by id is refused under every name, also while
   its port is closed (absent, re-enumerated under another `ttyACM*`,
   between retries); a USB board's node lock goes with its port
@@ -915,7 +915,7 @@ Measuring the bed at a point is shared with the bed mesh and `probe.at`:
 > run on hardware (hwtests 290, 291).
 
 **Probe at a point** (`probe.rs`, bean ksk-owpg, PROPOSED; the one
-measurement Z tilt, the bed mesh and `Machine::probe_point` (`kiseki-cli
+measurement Z tilt, the bed mesh and `Machine::probe_point` (`ks
 probe-at X Y`, API `probe.at`) call; settings from the shared `probing`
 node, config.md "Probing"). `Inner::bed_probe` resolves the probe once
 per procedure, before anything moves, and makes every refusal that needs
@@ -1288,7 +1288,7 @@ mesh" and "Probing". `Machine::bed_mesh_calibrate(progress)` (G-code
 (a part of the region: "Region of a run" below),
 `Machine::bed_mesh_clear()` (`BED_MESH_CLEAR`),
 `Machine::bed_mesh()` (the grid and statistics; API `mesh.get`,
-`kiseki-cli mesh`).
+`ks mesh`).
 
 **Frames.** *Logical* coordinates are what G-code asks for and what
 M114, `position` and status report. *Motor* coordinates are those of every
@@ -1511,7 +1511,7 @@ it first waits for the queue) and when the new logical Z (the motor Z)
 would be below `position-min` or above `position-max` (a low spot at a low
 Z, where the motors are allowed below the limit): raise Z first.
 `Machine::mesh_readout()` (in the daemon's state document as
-`diagnostics.mesh`, printed by `kiseki-cli status --verbose`; ksk-5mvm) gives
+`diagnostics.mesh`, printed by `ks status --verbose`; ksk-5mvm) gives
 logical Z, motor Z, the mesh value and fade where the toolhead stands (in
 the state document at the live motor position, also mid-move), for
 the first-use check (hardware tests 145-146). Telemetry
@@ -2383,8 +2383,8 @@ and while paused.
   back to the config's and the input shapers to those in force at the
   job's start ("Input shaping and pressure advance", *Shapers changed by
   a job*).
-* **CLI** (the standalone `kiseki-cli --config FILE [--sim] print FILE`
-  until slice 6 of `docs/binaries-proposal.md`; today `kiseki-printer
+* **CLI** (the standalone `ks --config FILE [--sim] print FILE`
+  until slice 6 of `docs/binaries-proposal.md`; today `ks-printer
   --config FILE [--sim] run FILE`, section 15 there): a live progress
   line on a TTY (`\r`, every 500 ms machine time; one line per state
   change), plain lines every 10 s otherwise; keys `p`/`r`/`c` on a TTY

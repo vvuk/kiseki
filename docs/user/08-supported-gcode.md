@@ -150,7 +150,7 @@ SET_HEATER_TEMPERATURE HEATER=chamber_heat TARGET=90: heater `chamber_heat`: tar
 
 ## Extended commands
 
-Settings changed with these commands last until `kiseki-printer` stops.
+Settings changed with these commands last until `ks-printer` stops.
 They are not written to the config. `SET_VELOCITY_LIMIT` and
 `SET_INPUT_SHAPER` are the exception inside a print job: there they last
 only until the job ends.
@@ -189,7 +189,7 @@ the first layer height while it prints ("babystepping").
 * One command may change an axis by at most `max-change` from the config
   (default 0.5 mm).
 * The offset is kept across `G28`, `G92`, jobs, `recover`, `reconnect` and
-  `reload`. It is 0 again after `kiseki-printer` restarts.
+  `reload`. It is 0 again after `ks-printer` restarts.
 * Homing and probing ignore it.
 * `MOVE=1` also moves the toolhead by the change. It is refused during a
   print.
@@ -228,8 +228,8 @@ Only this form of label is read. `; printing object` comments and Cura's
 `;MESH:` comments are ignored, and `M486` stops the job as an unknown
 command.
 
-**During the print**, use `kiseki-cli objects` and
-`kiseki-cli exclude NAME`, or the Objects panel of the web control page
+**During the print**, use `ks objects` and
+`ks exclude NAME`, or the Objects panel of the web control page
 ([Running Kiseki](06-running-kiseki.md#excluding-an-object)). From the
 console, send:
 
@@ -274,7 +274,7 @@ this chapter. See [Macros](09-macros.md).
 ## Everything else: the unknown-command policy
 
 A command that is not listed in this chapter and is not a macro is
-*unknown*. The `--unknown` option of `kiseki-printer` chooses what happens
+*unknown*. The `--unknown` option of `ks-printer` chooses what happens
 to it:
 
 | policy | behaviour |

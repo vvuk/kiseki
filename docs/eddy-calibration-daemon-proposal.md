@@ -21,7 +21,7 @@ them is history; section 16 says what is built now. Builds on [daemon-proposal.m
 **Is:** the existing machine-layer calibration (`Machine::eddy_probe_status`,
 `eddy_probe_calibrate_start|accept|abort`, `eddy_probe_jog`,
 `eddy_probe_jog_reset`; `crates/kiseki-machine/src/eddy_probe.rs`) made
-reachable through `kiseki-daemon` as typed API methods, a `kiseki-cli
+reachable through `kiseki-daemon` as typed API methods, a `ks
 --daemon eddy ...` client and a web page, so the long-lived daemon owns
 the session and a client ending no longer releases the motors.
 
@@ -118,7 +118,7 @@ action the user saw.**
 | nothing running and nothing queued at intake | intake | a jog that would sit behind a homing or a status call and run seconds later |
 | at most 1 s between intake and the call on the command thread, else `stale` | command thread | the remaining case: the queue was empty but the thread was slow to take it |
 | `eddy.reset-jog` carries the same view (`session`/`jogs`, both absent with no session open) and the budget `down`/`up` it resets, under all of the above; the budget is compared with the machine's on the command thread (and at intake when the machine lock is free); a reset counts in the jog count (DECIDED 2026-12-02, review of slice 1) | intake and command thread | a reset queued behind a jog its sender never saw, a duplicated or delayed reset after further descent |
-| clients never retry `eddy.jog`, `eddy.accept` or `eddy.reset-jog` automatically; after a lost connection the page re-subscribes to the objects and the user presses again | `kiseki-cli`, web | |
+| clients never retry `eddy.jog`, `eddy.accept` or `eddy.reset-jog` automatically; after a lost connection the page re-subscribes to the objects and the user presses again | `ks`, web | |
 
 Why it is sufficient: the command thread is the only caller of the
 machine and runs one command at a time, so the count check and the jog are
@@ -339,7 +339,7 @@ State document: `eddy` (null without an eddy probe or a machine): name,
 problem, calibrated/uncalibrated, session `{id, jogs, started_by, step}`,
 budget, last reading and its time, sweep `{index, total, z}`, last
 result, `closed` (why the last session ended without an accept).
-`kiseki-cli --daemon eddy status|start|jog MM|accept|abort|reset-jog
+`ks --daemon eddy status|start|jog MM|accept|abort|reset-jog
 nozzle-clear` reads `session`/`jogs` from the state for jog, accept and
 reset-jog (and the budget for reset-jog) and never retries.
 
@@ -474,11 +474,11 @@ jogs of at most 5 mm and three budget resets). Rows in
   y, z])`, relative, homed or not, no limit, budget or direction check;
   every axis given a nonzero distance becomes unhomed; 5 mm/s by default (optional `speed`, mm/s) capped by
   the config's toolhead and axis limits. Fronts: G-code `FORCE_MOVE X= Y=
-  Z= SPEED=`, `kiseki-cli ... machine "force-move z=-5"`, the daemon's
+  Z= SPEED=`, `ks ... machine "force-move z=-5"`, the daemon's
   `machine.force_move {x?, y?, z?}` (class queued, answered with an
   `OutputResult`; refused like any queued command during a print, while
   faulted or with the estop latched; none given: `bad-request`), and
-  `kiseki-cli --daemon force-move z=-5`. X/Y force-moves are refused
+  `ks --daemon force-move z=-5`. X/Y force-moves are refused
   during a calibration session (the machine layer's X/Y refusal, kept:
   the sweep runs at the calibration X/Y).
 * **API changes** (`API_VERSION` stays 0): removed `eddy.jog`,

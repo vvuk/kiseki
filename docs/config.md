@@ -11,7 +11,7 @@ separate format: [board-definition.md](board-definition.md),
 
 ## Format 1
 
-`kiseki-printer --config FILE check` loads, checks and summarises a file.
+`ks-printer --config FILE check` loads, checks and summarises a file.
 
 Examples:
 
@@ -124,7 +124,7 @@ The vocabulary is PROPOSED unless a rule says it was decided.
 
 Devices are named by their **device id** (DECIDED 2026-11-26; the id is
 the USB serial number and is returned by the stable identify, see
-protocol.md "Identify: the stable part"). `kiseki-device devices [--can
+protocol.md "Identify: the stable part"). `ks-device devices [--can
 can0]` lists the ids present (passive: it changes nothing on the bus).
 * USB: `id="<id>"` finds `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`,
   or `-if01` for an image with a CAN bridge (bean blt-ftxm; both suffixes,
@@ -136,7 +136,7 @@ can0]` lists the ids present (passive: it changes nothing on the bus).
   active on the bus unless `--force-can-reset`. Two devices with the
   same `id=` are a config error. `node-id=` is refused with that
   explanation. No debug override is kept (the fixed node-0 pair stays
-  available in `kiseki-device --can` / `kiseki-sim --tx-id` only).
+  available in `ks-device --can` / `ks-sim --tx-id` only).
 * Whenever `id=` is given (always for CAN and USB-by-id), bring-up checks
   the identified device reports that id (`MachineError::IdMismatch`).
   A configured CAN id that discovery did not find, or found twice, is a
@@ -162,7 +162,7 @@ for the STM32H723 (slice 2, ksk-dkgu) and the STM32H750 (the Sovol Zero,
 ksk-px0s), neither run on hardware: a bridge on any other chip (an
 STM32G0, F1 or the RP2040) is refused by
 `cargo build-fw` (`--print` too), by every real bring-up and by
-`kiseki-printer check` without `--sim`
+`ks-printer check` without `--sim`
 (`firmware_options::refuse_unbuilt`), with the reason the firmware build
 scripts give (one rule: `kiseki_board::build_target::can_bridge_refusal`);
 the simulator takes it. Bring-up opens the
@@ -244,7 +244,7 @@ or `.board.kdl` in it is an error); the id is the file stem of
   a derived board and its base share a directory, and the firmware build
   script, which loads the resolved file, finds the same base as the host.
 * A board that is not found lists the directories searched in order
-  (missing ones marked) and suggests ids found there. `kiseki-printer
+  (missing ones marked) and suggests ids found there. `ks-printer
   --config F check` prints the file each board was loaded from and notes a
   board id that also exists further down the list (a `--board-dir` copy
   shadowing the stock board; a note, not an error).
@@ -354,7 +354,7 @@ Every other socket (no module named, `plain`, or no comm line) refuses
 those keys rather than ignoring them, and gives a load-time warning that
 its current is set by the module's VREF potentiometer and is not controlled
 or checked by Kiseki (shown with the other config warnings by
-`kiseki-printer ... check` and at bring-up).
+`ks-printer ... check` and at bring-up).
 
 ### Axes, endstops and homing
 
@@ -493,7 +493,7 @@ reachable device is released; `recover` before that cancels it; `status`
 shows the pending release; `"off"` keeps the drivers enabled until the
 user acts. `realtime-priority` (bean ksk-56x5, default `#true`): the
 relay threads ask for `SCHED_FIFO` and fall back silently without the
-privilege; `#false` or `kiseki-printer --no-rt` turns it off; the simulator
+privilege; `#false` or `ks-printer --no-rt` turns it off; the simulator
 never asks (granting the privilege: [development.md](development.md)).
 
 ### Extruder
@@ -647,7 +647,7 @@ id-suffix="chip"'`).
 
 The suffix is known before the first flash: Katapult's UUID of the board
 (what Katapult's query lists, the value `--katapult-uuid` takes), or, for a
-board already running Kiseki, `kiseki-device --can can0 --id <id> identify`
+board already running Kiseki, `ks-device --can can0 --id <id> identify`
 (`Katapult CAN UUID 1c5d71fffcd7 (chip suffix 1c5d)`). A board reports
 `<prefix>-none` with a chip-suffixed image when its chip id tells it from no
 other chip: no id at all (`uid_hash` 0; only the simulator), or an id of all
@@ -691,9 +691,9 @@ offset is refused: its image starts at the beginning of flash.
   own `unused-motors`, in board order. A device without steppers has all its
   motors unused (its image has no step path; `step-output "precise-interrupt"` and
   `"precise-dma"` are refused there). Board mode (`cargo build-fw <board> --board`) adds none: a
-  bench image keeps every motor, and `kiseki-device` can drive a motor only
+  bench image keeps every motor, and `ks-device` can drive a motor only
   in such an image (or one whose config uses it). `unused-motors` naming a
-  motor a stepper uses is an error at that line (both `kiseki-printer check`
+  motor a stepper uses is an error at that line (both `ks-printer check`
   and `cargo build-fw`). A motor past the eighth (index 8 and up; the device
   reports availability in an 8-bit mask) that no stepper uses is refused by
   `cargo build-fw` and the host's expected-hash derivation: give it a stepper
@@ -749,7 +749,7 @@ motor's included; a soldered driver's line is not a socket and stays
 pulled up). Entries naming a socket that a stepper's `driver` or
 `socket-modules` gives a module, an unknown name or state, a duplicate, and
 a comm pin another part of the config claims are errors at the key's line
-(`kiseki-printer check` and `cargo build-fw` give the same text; the
+(`ks-printer check` and `cargo build-fw` give the same text; the
 duplicate check of the name list reads `"M2=low,M3=high"` in one string as
 one entry, so give one string per socket). `cargo build-fw` adds the checks
 that need the image: on a socket whose SPI bus is the one the image opens
@@ -759,7 +759,7 @@ fitted SPI module would see its chip select asserted and answer every
 datagram on the bus), and `float` and `untouched` give a warning (a
 module's chip select has no pull of its own). The warning is printed by the
 build of the image (`cargo build-fw` without `--print`), not by `--print`
-or `kiseki-printer check`. The option is in the build hash in board motor
+or `ks-printer check`. The option is in the build hash in board motor
 order with `pull-up` entries left out, so writing the default changes
 nothing.
 
@@ -771,7 +771,7 @@ resistor overpowers the MCU's 25 to 55 kOhm pull-down, so `pull-down`,
 `float` and `untouched` all read high, and driving the line low sinks about
 13 mA through it for the life of the image (the Manta's M1 line is a
 backup-domain pin specified only to 3 mA). So on such a board `low` and
-`pull-down` are refused, in `kiseki-printer check` and `cargo build-fw`,
+`pull-down` are refused, in `ks-printer check` and `cargo build-fw`,
 with an error naming the resistor and the board file, and only `pull-up`
 and `high` have an effect (the others are accepted and read high).
 
@@ -1782,7 +1782,7 @@ settings shared by every kind are `probing`, `z-tilt` and `bed-mesh`.
 Everything specific to the LDC1612 eddy-current probe is spelled
 `eddy-probe`: the top-level node below, the `endstop eddy-probe="<name>"`
 property, the calibration file `<config stem>.eddy-probe.kdl` and the
-`kiseki-cli eddy status|start|accept|abort` commands. The old spellings
+`ks eddy status|start|accept|abort` commands. The old spellings
 (`probe "<name>"`, `endstop probe=`) are refused with a message that names
 the new ones.
 
@@ -1892,7 +1892,7 @@ the board file's value, then the default.
   configured (user decision 2026-12-02). The image holds only the pins,
   and the build hash none of the settings; before any configuration the
   device drives 400 kHz with its internal pull-ups off.
-* `kiseki-cli config` shows the clock and pull-ups in force.
+* `ks config` shows the clock and pull-ups in force.
 * The old forms on the probe (`sensor=`, `scl=`/`sda=`, the children
   `i2c-khz` and `i2c-internal-pull-ups`, also in a board file's probe) are
   refused with a message naming the new one.
@@ -2023,7 +2023,7 @@ schema and the objects this config gives (every field of every object;
 call graph searched for recursion, locals checked to be set on every
 path before they are read, a `*` outside `{}` in a command line refused.
 Every problem is a config error with the body's file, real line and
-column. A macro named like a one-word `kiseki-cli` console command
+column. A macro named like a one-word `ks` console command
 (`PAUSE`) loads with a warning. `file=` is resolved against the config
 file's directory; an absolute path or `..` is accepted.
 

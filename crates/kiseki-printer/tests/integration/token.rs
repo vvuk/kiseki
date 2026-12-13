@@ -621,13 +621,13 @@ fn an_authenticated_socket_stops_a_daemon_in_virtual_time() {
     std::fs::remove_dir_all(&b).unwrap();
 }
 
-/// `kiseki-printer token add|list|remove` on the data directory's file,
+/// `ks-printer token add|list|remove` on the data directory's file,
 /// and a daemon on a wildcard address without a token refusing to start
 /// before any bring-up.
 #[test]
 fn the_token_verbs_of_the_binary() {
     let b = base("bin");
-    let bin = env!("CARGO_BIN_EXE_kiseki-printer");
+    let bin = env!("CARGO_BIN_EXE_ks-printer");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let cfg = root.join("configs/printers/ender3-skr-mini-test-fixture.kdl");
     let data = b.join("data");
@@ -699,7 +699,7 @@ fn a_token_file_error_reaches_stderr() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let sock = b.join("d.sock");
     let log = b.join("daemon.err");
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_kiseki-printer"))
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ks-printer"))
         .current_dir(&root)
         .args([
             "--config",

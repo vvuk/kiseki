@@ -3,8 +3,8 @@
 // simulator-only `kiseki-sim-mainboard` (configs/sim/), which has the
 // seven driver ports this layout needs.
 //
-// Run it on the simulator:  kiseki-printer --config configs/sim/corexy-4z-ebb36.kdl --sim
-//   (the daemon; then `kiseki-cli console`)
+// Run it on the simulator:  ks-printer --config configs/sim/corexy-4z-ebb36.kdl --sim
+//   (the daemon; then `ks console`)
 //
 // The Z probe (an inductive probe or a switch) is wired to the EBB36's
 // "Probe" header, pin 1 (PB8, 4.7K pull-up to 3.3V on the board).
@@ -16,7 +16,7 @@ device "main" board="kiseki-sim-mainboard" {
 }
 device "tool" board="btt-ebb36-v1.2" {
     jumper "PT1000" off   // NTC on TH0: the PT1000 pull-up jumper is not fitted
-    // CAN by device id (`kiseki-device devices --can can0` lists the ids on
+    // CAN by device id (`ks-device devices --can can0` lists the ids on
     // the bus); the node id is assigned at every host start.
     link "can" interface="can0" id="corexy-tool"
 }

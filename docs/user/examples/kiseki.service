@@ -1,13 +1,13 @@
-# Example systemd user unit for kiseki-printer (docs/user/06-running-kiseki.md).
+# Example systemd user unit for ks-printer (docs/user/06-running-kiseki.md).
 # NOT RUN ON HARDWARE OR UNDER SYSTEMD YET (docs/hardware-test-queue.md).
 #
-# Install as ~/.config/systemd/user/kiseki-printer.service, adjust the
-# paths, then: systemctl --user daemon-reload && systemctl --user enable --now kiseki-printer
+# Install as ~/.config/systemd/user/kiseki.service, adjust the
+# paths, then: systemctl --user daemon-reload && systemctl --user enable --now kiseki
 # (and `loginctl enable-linger $USER` to start it without a login).
 #
 # Device locks: as a user unit the daemon gets the user manager's
 # $XDG_RUNTIME_DIR (/run/user/<uid>), so its locks are in
-# $XDG_RUNTIME_DIR/kiseki, the same directory your own kiseki-cli uses.
+# $XDG_RUNTIME_DIR/kiseki, the same directory your own ks uses.
 # Run as a system service with a non-root User= instead, it has no
 # XDG_RUNTIME_DIR: add RuntimeDirectory=kiseki and
 # Environment=KISEKI_LOCK_DIR=/run/kiseki, and give every CLI that must
@@ -28,8 +28,8 @@ WorkingDirectory=%h/kiseki
 # A config in configs/printers/ finds its boards through ../boards. A config
 # kept outside the repository needs the board directory (and, for includes
 # not beside it, --include-dir):
-#   ExecStart=... kiseki-printer --config %h/printer/my-printer.kdl --board-dir %h/kiseki/configs/boards
-ExecStart=%h/kiseki/target/release/kiseki-printer --config configs/printers/my-printer.kdl
+#   ExecStart=... ks-printer --config %h/printer/my-printer.kdl --board-dir %h/kiseki/configs/boards
+ExecStart=%h/kiseki/target/release/ks-printer --config configs/printers/my-printer.kdl
 # SIGTERM: a running job is cancelled, the machine shut down (heaters
 # off, every device halted, motors released), the socket removed. The
 # daemon's own shutdown is bounded (about 5 s plus the machine shutdown);

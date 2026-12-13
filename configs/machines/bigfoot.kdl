@@ -13,14 +13,14 @@
 // A change that holds for every Trident of this build (a fix, a new
 // feature's setting) goes in the included config instead.
 //
-// Run: kiseki-printer --config configs/machines/bigfoot.kdl
+// Run: ks-printer --config configs/machines/bigfoot.kdl
 // Images: cargo build-fw configs/machines/bigfoot.kdl --device main
 //         (and --device tool)
 format-version 1
 include "../printers/trident-manta-ebb36.kdl"
 
 device "main" board="btt-manta-m8p-v2.0" {
-    // VERIFY: the id Kiseki's image reports (`kiseki-device devices`).
+    // VERIFY: the id Kiseki's image reports (`ks-device devices`).
     link "usb" id="trident-manta"
     jumper "M1-DIAG" on
     jumper "M2-DIAG" on

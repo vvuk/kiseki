@@ -2,12 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `kiseki-cli tui`: the console as a full-screen terminal interface. A
+//! `ks tui`: the console as a full-screen terminal interface. A
 //! status panel fed by `objects.subscribe`, a scrollback log of typed
 //! lines, answers and events, the console's input line (the same editor,
 //! history and completion) and a footer. It is a [`Front`] of the
 //! console's runner: the same line semantics, immediate words and Ctrl-C
-//! as `kiseki-cli console`. Leaving it changes nothing on the printer.
+//! as `ks console`. Leaving it changes nothing on the printer.
 
 use crate::client::{Fail, Res};
 use crate::console::{Front, Input, Kind};
@@ -862,12 +862,12 @@ impl<B: Backend> Front for TuiFront<B> {
     }
 }
 
-/// `kiseki-cli tui`: refused (exit 64) without a terminal.
+/// `ks tui`: refused (exit 64) without a terminal.
 pub fn main(sock: &std::path::Path) -> Res<u8> {
     if !crate::console::editor_terminal() {
         return Err(Fail::usage(
             "tui: needs a terminal on stdin and stdout (and TERM other than dumb); \
-             use `kiseki-cli console` instead",
+             use `ks console` instead",
         ));
     }
     let c = crate::client::Conn::open(sock)?;

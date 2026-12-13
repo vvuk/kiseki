@@ -688,7 +688,7 @@ fn stream_restarts_lost_credit_and_dead_device() {
             .position
     };
 
-    // Two consecutive streams, both numbered from seq 0 (as kiseki-cli
+    // Two consecutive streams, both numbered from seq 0 (as ks
     // does): a start on an idle motor resets the sequence.
     for _ in 0..2 {
         let p = pos(&mut c);

@@ -699,7 +699,7 @@ its operations and order, so the linear values are the same bits:
   (`kiseki-config` `kinematics::exact_map`, called by validation on the
   kinematics it builds from the resolved roles): "this kinematics needs
   fitted segments, which this version does not have", at the
-  `kinematics` node. So `kiseki-printer check` fails, the daemon shows
+  `kinematics` node. So `ks-printer check` fails, the daemon shows
   `config-error` (no retry), and no one-shot mode or `--sim` opens
   anything. Bring-up keeps the same check (`machine.rs` `exact_map`,
   right after `Kinematics::from_config`) as a backstop for a machine
@@ -905,7 +905,7 @@ and the end-to-end runs of every failure path slices 2 to 4 added.
   build). Deviation from 3.2: not the `sim` feature, which the daemon
   always builds (`kiseki-printer` depends on `kiseki-machine/sim` for
   `--sim`), so `sim` would have put the variant in the release daemon.
-  A release `kiseki-printer check` on a config naming `test-warp` fails
+  A release `ks-printer check` on a config naming `test-warp` fails
   like any misspelt kind (`unknown value "test-warp"`, expected
   `"cartesian"`, `"corexy"`); so does the binary a workspace test build
   links (another member depends on `kiseki-printer` normally), so the

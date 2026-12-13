@@ -10,7 +10,7 @@
 //! group or others may read or write is refused (as ssh refuses a private
 //! key): every token stops working until the mode is fixed. A token is
 //! [`TOKEN_BYTES`] bytes from the OS random source (`/dev/urandom`), hex
-//! encoded; `kiseki-printer token add` prints it once. No message of this
+//! encoded; `ks-printer token add` prints it once. No message of this
 //! module carries a token's value.
 //!
 //! [`Tokens`] is the server's view of the file: read at start, read again
@@ -52,7 +52,7 @@ pub fn token_file(data: &Path) -> PathBuf {
 }
 
 /// What to print when a token is required and none is configured.
-pub const NO_TOKENS: &str = "no API tokens: create one with `kiseki-printer token add NAME`";
+pub const NO_TOKENS: &str = "no API tokens: create one with `ks-printer token add NAME`";
 
 /// One token of the file. `Debug` leaves the value out.
 #[derive(Clone, PartialEq, Eq)]
@@ -214,7 +214,7 @@ fn write_file(path: &Path, entries: &[Entry]) -> Result<(), String> {
     let tmp = path.with_file_name(format!(".{TOKEN_FILE}.{}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     let mut text = String::from(
-        "# Kiseki API tokens: NAME TOKEN per line (kiseki-printer token add|list|remove).\n",
+        "# Kiseki API tokens: NAME TOKEN per line (ks-printer token add|list|remove).\n",
     );
     for e in entries {
         text.push_str(&e.name);

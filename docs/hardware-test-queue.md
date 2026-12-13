@@ -84,12 +84,27 @@ configs/machines/bigfoot.kdl` (host programs, the `main` and
 `tool` images under `fw/`, configs, web app into `~/kiseki/<id>/`,
 `~/kiseki/current` pointing at it), then run the commands of a test there
 from the deployed directory: `ssh -t bigfoot 'cd ~/kiseki/current &&
-./bin/kiseki-device ...'`. Where a test below says `kiseki-device` or
-`kiseki-printer`, it is `./bin/<name>` in `~/kiseki/current`; `cargo
+./bin/ks-device ...'`. Where a test below says `ks-device` or
+`ks-printer`, it is `./bin/<name>` in `~/kiseki/current`; `cargo
 build-fw` stays on this machine. `docs/development.md` "Developing for a
 printer host that cannot build".
 
-**A test that runs `kiseki-printer --config configs/printers/<x>.kdl ...` (bring-up
+**Old program names.** Hardware-test issues written before the rename
+(K-714) name the programs by their old names and are not edited. Read
+them with this table; the deployed tree has only the new names:
+
+| in older issues | now |
+|---|---|
+| `kiseki-printer` (before that `kiseki-daemon`) | `ks-printer` |
+| `kiseki-cli` | `ks` |
+| `kiseki-device` | `ks-device` |
+| `kiseki-fwbuild`, `cargo build-fw` | `ks-fw`, `cargo build-fw` unchanged |
+| `kiseki-uf2` | `ks-uf2` |
+| `kiseki-sim` | `ks-sim` |
+| `kiseki-schema-dump` | `ks-schema-dump` |
+| `kiseki-printer.service` | `kiseki.service` |
+
+**A test that runs `ks-printer --config configs/printers/<x>.kdl ...` (bring-up
 from a config) needs an image built for that config**: `cargo build-fw
 configs/printers/<x>.kdl --device <name>`. The build hash an image reports folds
 in the firmware options (`docs/firmware-build-proposal.md` section 6), so a
@@ -142,7 +157,7 @@ then expects that term, and refuses the image without it.)
 
 **Escape hatch for tests that deliberately run a config against another image**
 (a test or bench image, or an image built for other options, as test 91 does to
-reach the device-side `Bus` refusal): `kiseki-printer --config ... --allow-firmware-mismatch
+reach the device-side `Bus` refusal): `ks-printer --config ... --allow-firmware-mismatch
 ...` (a command-line option of the daemon and its one-shots; not the API,
 not the config). A hash mismatch is
 then a `WARNING: device ... runs firmware that was NOT built for this config`
@@ -157,9 +172,9 @@ where it is used. Without it a mismatch is the refusal of #223.
 cargo build-fw btt-skr-mini-e3-v3.0 --board
 # Host tools (`$DEVICE`) and the schema file `call` needs:
 cargo build -p kiseki-device -p kiseki-cli
-cargo run -p kiseki-proto --features std --bin kiseki-schema-dump   # writes schema-out/
-DEVICE=target/debug/kiseki-device   # device-level commands (kiseki-cli: the printer client)
-CLI=target/debug/kiseki-cli
+cargo run -p kiseki-proto --features std --bin ks-schema-dump   # writes schema-out/
+DEVICE=target/debug/ks-device   # device-level commands (ks: the printer client)
+CLI=target/debug/ks
 DEV=$(ls /dev/serial/by-id/usb-Kiseki_Kiseki_device_*-if0[01])   # -if01: an image with a CAN bridge
 ```
 
@@ -187,9 +202,9 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 > **HAZARD: motors stay energised for 5 s after the host goes quiet.**
 > Since protocol 9 the device releases every driver once it has heard
 > nothing from a host for its host-loss timeout (default 5 s at every
-> boot): after `kiseki-device` exits, an enabled motor is released about 5 s
+> boot): after `ks-device` exits, an enabled motor is released about 5 s
 > later, and a USB unplug or port close stops motion at once and releases
-> 5 s later (tests 40-42 check this). Between two `kiseki-device` invocations
+> 5 s later (tests 40-42 check this). Between two `ks-device` invocations
 > a motor therefore holds only if the next one starts within 5 s. A test
 > that needs it to hold longer runs `$DEVICE --serial $DEV host-timeout off`
 > first (RAM only; a reset restores 5 s), and then the old rule applies:

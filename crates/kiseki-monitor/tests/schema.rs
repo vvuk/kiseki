@@ -25,7 +25,7 @@ use std::path::PathBuf;
 fn fixture() -> serde_json::Value {
     let hello = Hello {
         format: FORMAT,
-        source: "kiseki-cli 0.1.0".into(),
+        source: "ks 0.1.0".into(),
         printer: "fixture".into(),
         virtual_time: true,
         interval_s: 0.05,
