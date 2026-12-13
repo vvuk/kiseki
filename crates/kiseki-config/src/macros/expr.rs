@@ -304,12 +304,20 @@ fn lex(src: &str) -> Result<Vec<(Tok, usize)>, ExprError> {
             while i < cs.len() && cs[i].is_ascii_digit() {
                 i += 1;
             }
-            // A dot is the number's decimal point only when a digit follows:
-            // `objects.0.x` is the path `objects`, `0`, `x`, not `0.` and `x`.
-            if i < cs.len() && cs[i] == '.' && cs.get(i + 1).is_some_and(char::is_ascii_digit) {
-                i += 1;
-                while i < cs.len() && cs[i].is_ascii_digit() {
-                    i += 1;
+            // A dot is the number's decimal point when a digit follows, or
+            // (a trailing point, `1.`) when nothing follows that could
+            // continue a path: `objects.0.x` is the path `objects`, `0`,
+            // `x`, not `0.` and `x`.
+            if i < cs.len() && cs[i] == '.' {
+                match cs.get(i + 1) {
+                    Some(d) if d.is_ascii_digit() => {
+                        i += 1;
+                        while i < cs.len() && cs[i].is_ascii_digit() {
+                            i += 1;
+                        }
+                    }
+                    Some(n) if n.is_ascii_alphabetic() || *n == '_' => {}
+                    _ => i += 1,
                 }
             }
             let t: String = cs[start..i].iter().collect();
@@ -934,6 +942,43 @@ mod tests {
             ev("false and printer.heaters.hotend.temp > 0"),
             Ok(Value::Bool(false))
         );
+    }
+
+    fn nums(s: &str) -> Vec<String> {
+        lex(s)
+            .unwrap()
+            .into_iter()
+            .map(|(t, _)| match t {
+                Tok::Num(n) => format!("n{}", n.text()),
+                Tok::Ident(i) => format!("i{i}"),
+                Tok::Op(o) => o.to_string(),
+                Tok::Str(s) => format!("s{s}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn numbers_and_paths_lex_apart() {
+        // A trailing point is part of the number when no path can follow.
+        assert_eq!(nums("x * 1."), ["ix", "*", "n1"]);
+        assert_eq!(nums("(1.)"), ["(", "n1", ")"]);
+        assert_eq!(nums("1. + 2"), ["n1", "+", "n2"]);
+        assert_eq!(ev("1. + 2"), Ok(Value::Number(Num::int(3))));
+        // `.5` is a number where a value may start.
+        assert_eq!(nums(".5"), ["n0.5"]);
+        assert_eq!(nums("x * .5"), ["ix", "*", "n0.5"]);
+        assert_eq!(nums("(.5)"), ["(", "n0.5", ")"]);
+        assert_eq!(nums("-.5"), ["-", "n0.5"]);
+        assert_eq!(nums("1.5"), ["n1.5"]);
+        // A dot between a digit run and a name is a path separator.
+        assert_eq!(nums("objects.0.x"), ["iobjects", ".", "n0", ".", "ix"]);
+        let e = ev("printer.job.objects.0.x.min").unwrap_err();
+        assert!(
+            e.contains("unknown printer name `printer.job.objects.0.x.min`"),
+            "{e}"
+        );
+        // `0.5` after a dot is a number, not a path member: a clean error.
+        assert!(ev("printer.job.objects.0.5").is_err());
     }
 
     #[test]

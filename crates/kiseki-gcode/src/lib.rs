@@ -1722,10 +1722,11 @@ pub struct Interpreter {
     /// outside a job).
     pub print_area: extents::PrintArea,
     /// The running job's labelled objects and their bounds, read from its
-    /// file ahead of the first line (set by the job runner; empty outside
-    /// a job or for a file without labels). A macro reads them as
-    /// `printer.job.objects`.
-    pub job_objects: Vec<objects::ObjectBounds>,
+    /// file ahead of the first line (set by the job runner; `Some(empty)`
+    /// for a file without labels; `None` outside a job and for a job whose
+    /// file was not read ahead: a stream, a macro job). A macro reads them
+    /// as `printer.job.objects`; in a job with `None` that is an error.
+    pub job_objects: Option<Vec<objects::ObjectBounds>>,
     /// G10 is in effect (the filament is pulled back by the config's
     /// retraction `length`; G11 pushes it again).
     pub retracted: bool,
@@ -1807,7 +1808,7 @@ impl Default for Interpreter {
             offset_applied: [0.0; 3],
             in_job: false,
             print_area: extents::PrintArea::NoJob,
-            job_objects: Vec::new(),
+            job_objects: None,
             retracted: false,
             hop: 0.0,
             motion_drops: None,

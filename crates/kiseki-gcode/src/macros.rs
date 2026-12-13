@@ -165,7 +165,9 @@ impl StateView<'_> {
             (Kind::Toolhead, ["homed", a]) if toolhead0 => {
                 Ok(Value::Bool(homed_flag(self.m.homed(), a)))
             }
-            (Kind::Toolhead, [a @ ("all" | "xy" | "xz" | "yz")]) if id == "homed" => {
+            (Kind::Toolhead, [a @ ("x" | "y" | "z" | "all" | "xy" | "xz" | "yz")])
+                if id == "homed" =>
+            {
                 Ok(Value::Bool(homed_flag(self.m.homed(), a)))
             }
             (Kind::Toolhead, [f @ ("filament_diameter" | "nozzle_diameter")]) if toolhead0 => {
@@ -260,7 +262,6 @@ impl StateView<'_> {
     /// `printer.job.objects.*`: the labelled objects of the running job
     /// and their bounds, read from its file before the first line.
     fn job_object_value(&self, rest: &[&str], name: &str) -> Result<Value, String> {
-        let objs = &self.it.job_objects;
         let num = |x: f64| Num::from_f64(x).map(Value::Number);
         let axis = |a: &str| {
             ["x", "y", "z"]
@@ -280,6 +281,17 @@ impl StateView<'_> {
             } else {
                 format!("{name}: no job")
             }
+        };
+        // A job whose file was not read ahead (a stream, a macro job) does
+        // not know its objects: an error, as for the adaptive mesh area.
+        let objs: &[crate::objects::ObjectBounds] = match &self.it.job_objects {
+            Some(o) => o,
+            None if self.it.in_job => {
+                return Err(format!(
+                    "{name}: this job's file was not read ahead, so its objects are not known (a streamed or macro job)"
+                ));
+            }
+            None => &[],
         };
         match rest {
             ["count"] => num(objs.len() as f64),
@@ -306,6 +318,9 @@ impl StateView<'_> {
                 let k = idx
                     .parse::<usize>()
                     .map_err(|_| format!("{name}: `{idx}` is not an object index"))?;
+                if objs.is_empty() {
+                    return Err(empty());
+                }
                 let o = objs
                     .get(k)
                     .ok_or_else(|| format!("{name}: the job has {} object(s)", objs.len()))?;

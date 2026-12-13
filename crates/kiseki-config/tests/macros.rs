@@ -164,6 +164,9 @@ fn state_names_are_the_object_models_and_old_ones_name_the_new() {
         ("printer.toolhead.homed.xy", Type::Bool),
         ("printer.toolheads.t0.homed.xz", Type::Bool),
         ("printer.homed.yz", Type::Bool),
+        ("printer.homed.x", Type::Bool),
+        ("printer.homed.z", Type::Bool),
+        ("printer.homed.all", Type::Bool),
         ("printer.toolhead.filament_diameter", Type::Number),
         ("printer.toolhead.nozzle_diameter", Type::Number),
         ("printer.machine.state", Type::Str),
@@ -203,7 +206,6 @@ fn state_names_are_the_object_models_and_old_ones_name_the_new() {
         ("printer.position.x", "printer.toolhead.position.x"),
         ("printer.position.e", "printer.toolhead.position.e"),
         ("printer.now.position.z", "printer.toolhead.live_position.z"),
-        ("printer.homed.z", "printer.toolhead.homed.z"),
         ("printer.state", "printer.machine.state"),
         ("printer.toolhead.velocity", "printer.motion.velocity"),
         ("printer.toolhead.accel", "printer.motion.accel"),
@@ -1252,7 +1254,6 @@ fn names_outside_the_schema_are_load_errors_saying_what_exists() {
             "printer.toolhead.velocity",
             &["`printer.toolhead.velocity` is now `printer.motion.velocity`"],
         ),
-        ("printer.homed.x", &["is now `printer.toolhead.homed.x`"]),
     ];
     for (i, (n, wants)) in cases.iter().enumerate() {
         let e = error(

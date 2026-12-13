@@ -158,7 +158,7 @@ fn homed_all_and_pairs_follow_the_axes() {
         G28 Y
         ECHO all {printer.toolhead.homed.all} xy {printer.homed.xy} xz {printer.toolhead.homed.xz} yz {printer.homed.yz}
         G28 Z
-        ECHO all {printer.toolhead.homed.all} xy {printer.homed.xy} xz {printer.homed.xz} yz {printer.homed.yz}"#,
+        ECHO all {printer.toolhead.homed.all} xy {printer.homed.xy} xz {printer.homed.xz} yz {printer.homed.yz} axes {printer.homed.x} {printer.homed.y} {printer.homed.z}"#,
     );
     let cfg = config("homed", &extra);
     let mut it = Interpreter::default();
@@ -169,7 +169,7 @@ fn homed_all_and_pairs_follow_the_axes() {
         "all false xy false xz false yz false\n\
          all false xy false xz false yz false\n\
          all false xy true xz false yz false\n\
-         all true xy true xz true yz true"
+         all true xy true xz true yz true axes true true true"
     );
     down(m, sim);
 }
@@ -417,6 +417,61 @@ OBJECTS\n";
     ] {
         assert_eq!(out.matches(line).count(), 2, "{line:?} in {out:?}");
     }
+    down(m, sim);
+}
+
+/// Reading `printer.job.objects` where there is nothing to read is an
+/// error that says why: no labels, an index past the end, a missing bound,
+/// a file that was not read ahead. Outside a job `count` is 0.
+#[test]
+fn job_objects_errors() {
+    let extra = [
+        mac("PAST", "        ECHO {printer.job.objects.5.x.min}"),
+        mac("ALLX", "        ECHO {printer.job.objects.all.x.min}"),
+        mac("ZERO", "        ECHO {printer.job.objects.0.x.min}"),
+        mac("CNT", "        ECHO count {printer.job.objects.count}"),
+        mac("NOZ", "        ECHO {printer.job.objects.0.z.max}"),
+        mac("NOX", "        ECHO {printer.job.objects.0.x.max}"),
+    ]
+    .concat();
+    let cfg = config("objects-errors", &extra);
+    let (m, sim) = up(&cfg, 9);
+    m.set_extrusion_guard(Arc::new(kiseki_machine::AllowExtrusion));
+    let failed = |j: Job| match j.run(&m, |_| {}).status.state {
+        JobState::Failed(e) => e,
+        s => panic!("{s:?}"),
+    };
+    let labelled = "EXCLUDE_OBJECT_DEFINE NAME=a POLYGON=[[0,0],[4,0],[4,4]]\n";
+    // Index past the end.
+    let e = failed(job(&format!("{labelled}PAST\n")));
+    assert!(e.contains("the job has 1 object(s)"), "{e}");
+    // A file without labels: the hint, for `all` and for an index.
+    for call in ["ALLX", "ZERO"] {
+        let e = failed(job(&format!("G28\n{call}\n")));
+        assert!(e.contains("labels no objects"), "{call}: {e}");
+    }
+    // A missing Z bound (no extruding move in the object).
+    let e = failed(job(&format!("{labelled}NOZ\n")));
+    assert!(e.contains("has no z bound"), "{e}");
+    // An object with START/END but no DEFINE has no X/Y bound.
+    let e = failed(job(
+        "G28\nG90\nM82\nEXCLUDE_OBJECT_START NAME=b\nG1 X5 Y5 Z0.4 E1\nEXCLUDE_OBJECT_END\nNOX\n",
+    ));
+    assert!(e.contains("has no x bound"), "{e}");
+    // A job over a stream was not read ahead: not "0 objects".
+    let stream = Job::from_reader(
+        "stream",
+        Box::new(std::io::Cursor::new(b"CNT\n".to_vec())),
+        None,
+        None,
+        JobOptions::default(),
+    );
+    let e = failed(stream);
+    assert!(e.contains("not read ahead"), "{e}");
+    // Outside a job, `count` is 0.
+    let mut it = Interpreter::default();
+    let out = it.run_line(&m, "CNT", 1).unwrap();
+    assert_eq!(out.as_deref(), Some("count 0"));
     down(m, sim);
 }
 

@@ -64,8 +64,9 @@ pub struct ExtentsScan {
     /// An extruding move could not be placed (see [`PrintArea::Incomplete`]).
     lost: bool,
     /// The labelled objects of the file (its `EXCLUDE_OBJECT_DEFINE` and
-    /// `_START` markers), in file order, with the bounds of their labels
-    /// and the extruding moves between their markers.
+    /// `_START` markers), in file order. X/Y bounds come from the labels
+    /// only (centre and outline); Z from the extruding moves between the
+    /// object's markers.
     objects: Vec<ObjectBounds>,
     /// The object whose START marker was last read.
     current: Option<usize>,
@@ -174,9 +175,10 @@ impl ExtentsScan {
         }
     }
 
-    /// The object point of an optional logical pose.
-    fn object_pose(&mut self, p: [Option<f64>; 3]) {
-        self.object_point(p.map(|v| v.unwrap_or(f64::NAN)));
+    /// The Z of an optional logical pose, for the current object: X/Y
+    /// bounds come from the labels only.
+    fn object_z(&mut self, p: [Option<f64>; 3]) {
+        self.object_point([f64::NAN, f64::NAN, p[2].unwrap_or(f64::NAN)]);
     }
 
     fn object_command(&mut self, c: &ObjectCommand) {
@@ -231,8 +233,8 @@ impl ExtentsScan {
                 let extruding = d.is_some_and(|d| d > 0.0);
                 self.note_unplaced(xy && extruding);
                 if extruding {
-                    self.object_pose(start);
-                    self.object_pose(self.pos);
+                    self.object_z(start);
+                    self.object_z(self.pos);
                 }
                 if xy
                     && extruding
@@ -263,8 +265,8 @@ impl ExtentsScan {
                 self.note_unplaced(extruding);
                 if extruding {
                     // Z changes linearly along a helix: its ends bound it.
-                    self.object_pose(start);
-                    self.object_pose(end);
+                    self.object_z(start);
+                    self.object_z(end);
                 }
                 let ([Some(sx), Some(sy), _], [Some(ex), Some(ey), _]) = (start, end) else {
                     return;
@@ -486,6 +488,7 @@ mod tests {
 
     #[test]
     fn objects_come_from_labels_and_extruding_moves() {
+        // X/Y from the labels, Z from the extruding moves.
         let (_, o) = scan_text_objects(
             "EXCLUDE_OBJECT_DEFINE NAME=a CENTER=1,2 POLYGON=[[0,0],[4,0],[4,6],[0,6]]\n\
              EXCLUDE_OBJECT_DEFINE NAME=b POLYGON=[[10,10],[12,10],[12,12]]\n\
@@ -519,6 +522,60 @@ mod tests {
                 [Some(12.0), Some(12.0), Some(0.4)]
             )
         );
+    }
+
+    #[test]
+    fn extruding_moves_give_z_only_never_x_or_y() {
+        // A move outside the outline does not widen X/Y; an arc inside an
+        // object adds only its Z ends.
+        let (_, o) = scan_text_objects(
+            "EXCLUDE_OBJECT_DEFINE NAME=a POLYGON=[[0,0],[4,0],[4,4]]\n\
+             G28\nG90\nM82\nG1 X1 Y1 Z0.2\n\
+             EXCLUDE_OBJECT_START NAME=a\n\
+             G1 X100 Y100 Z0.3 E1\n\
+             G3 X100 Y150 Z0.5 I0 J25 E5\n\
+             EXCLUDE_OBJECT_END\n",
+        );
+        assert_eq!(
+            (o[0].lo, o[0].hi),
+            (
+                [Some(0.0), Some(0.0), Some(0.2)],
+                [Some(4.0), Some(4.0), Some(0.5)]
+            )
+        );
+        // START/END without DEFINE: no X/Y bound at all.
+        let (_, o) = scan_text_objects(
+            "G28\nG90\nM82\nG1 Z0.2\nEXCLUDE_OBJECT_START NAME=a\nG1 X5 Y5 Z0.4 E1\nEXCLUDE_OBJECT_END\n",
+        );
+        assert_eq!(o[0].lo, [None, None, Some(0.2)]);
+        assert_eq!(o[0].hi, [None, None, Some(0.4)]);
+        // A centre without an outline is a point bound.
+        let (_, o) = scan_text_objects("EXCLUDE_OBJECT_DEFINE NAME=c CENTER=7,8\n");
+        assert_eq!(
+            (o[0].lo, o[0].hi),
+            ([Some(7.0), Some(8.0), None], [Some(7.0), Some(8.0), None])
+        );
+    }
+
+    #[test]
+    fn g91_and_g92_z_inside_an_object() {
+        let (_, o) = scan_text_objects(
+            "G28\nG90\nM82\nG1 X1 Y1 Z1\nEXCLUDE_OBJECT_START NAME=a\n\
+             G91\nG1 Z0.5 E1\nG90\nG92 Z10\nG1 Z12 E2\nEXCLUDE_OBJECT_END\n",
+        );
+        // Logical Z: 1 -> 1.5 (relative), then G92 sets 10, move to 12.
+        assert_eq!(o[0].lo[2], Some(1.0));
+        assert_eq!(o[0].hi[2], Some(12.0));
+    }
+
+    #[test]
+    fn objects_beyond_the_cap_are_not_counted() {
+        let mut t = String::new();
+        for i in 0..objects::MAX_OBJECTS + 5 {
+            t.push_str(&format!("EXCLUDE_OBJECT_DEFINE NAME=o{i} CENTER=1,1\n"));
+        }
+        let (_, o) = scan_text_objects(&t);
+        assert_eq!(o.len(), objects::MAX_OBJECTS);
     }
 
     /// A large file (half a million lines) scans in one pass; no time is

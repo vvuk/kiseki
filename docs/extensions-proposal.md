@@ -387,7 +387,7 @@ names below are the object model's paths; the table lists them so.
 | `printer.sensors.<name>.temp` | number | doc `sensors[]` | live |
 | `printer.job.state` | string | the job's state (`running`, `paused`, ...); `none` outside | live |
 | `printer.job.objects.count` | number | labelled objects in the job's file (0 outside a job or without labels) | file, read ahead |
-| `printer.job.objects.all.<x/y/z>.<min/max/center>` | number | bounds over all labelled objects: X/Y from the labels' outlines and centres, Z from the extruding moves inside each object | file, read ahead |
+| `printer.job.objects.all.<x/y/z>.<min/max/center>` | number | bounds over all labelled objects: X/Y from the labels' outlines and centres only, Z from the extruding moves inside each object's START/END markers | file, read ahead |
 | `printer.job.objects.<index>.<x/y/z>.<min/max/center>` | number | one object's bounds, in file order | file, read ahead |
 | `printer.gcode_offset.x` `.y` `.z` | number | doc `gcode_offset` | live |
 | `printer.config.axes.<x/y/z>.min` `.max` | number | loaded config | fixed |

@@ -300,8 +300,8 @@ pub struct ObjectInfo {
 }
 
 /// The bounds of one labelled object, mm in the file's frame: from its
-/// centre and outline, and from the extruding moves inside its START/END
-/// markers (the Z bounds come from those moves; a label has no Z).
+/// centre and outline only (X/Y; no label, no X/Y bound), and the Z from
+/// the extruding moves inside its START/END markers (a label has no Z).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ObjectBounds {
     /// Name as the file gives it.

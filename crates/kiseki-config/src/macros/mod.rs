@@ -1026,9 +1026,10 @@ pub fn macro_leaves(kind: Kind) -> Vec<&'static str> {
 }
 
 /// The derived homed names a macro may read beside the schema's per-axis
-/// leaves: `all`, and the pair shortcuts. `printer.homed.<leaf>` is the
-/// short form of `printer.toolhead.homed.<leaf>`; the pair shortcuts also
-/// work under the toolhead.
+/// leaves: `all`, and the pair shortcuts. `printer.homed.<leaf>` (every
+/// leaf: x, y, z, the pairs, all) is the short form of
+/// `printer.toolhead.homed.<leaf>`; the pair shortcuts also work under the
+/// toolhead.
 fn homed_derived(p: &[&str]) -> Option<(String, String)> {
     let (id, leaf) = match p {
         ["toolhead", "homed", leaf] => ("toolhead", *leaf),
@@ -1036,7 +1037,14 @@ fn homed_derived(p: &[&str]) -> Option<(String, String)> {
         ["homed", leaf] => ("homed", *leaf),
         _ => return None,
     };
-    if !matches!(leaf, "all" | "xy" | "xz" | "yz") {
+    // The single axes are schema leaves under the toolhead; only the
+    // short form needs them here.
+    let ok = match leaf {
+        "all" | "xy" | "xz" | "yz" => true,
+        "x" | "y" | "z" => id == "homed",
+        _ => false,
+    };
+    if !ok {
         return None;
     }
     let path = if id == "homed" {
@@ -1277,7 +1285,6 @@ fn renamed(p: &[&str]) -> Option<String> {
         ["now", "position", a] if axis_of(a, false).is_some() => {
             format!("toolhead.live_position.{a}")
         }
-        ["homed", a] if axis_of(a, false).is_some() => format!("toolhead.homed.{a}"),
         ["state"] => "machine.state".into(),
         [
             "toolhead",

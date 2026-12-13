@@ -474,7 +474,8 @@ pub struct Job {
     print_area: PrintArea,
     /// The labelled objects' bounds, read ahead from the file
     /// ([`crate::extents`]): macros read them as `printer.job.objects`.
-    objects: Vec<ObjectBounds>,
+    /// `None`: the file was not read ahead (a stream, a macro job).
+    objects: Option<Vec<ObjectBounds>>,
     handle: JobHandle,
     /// The layer the executed markers carry.
     shared_done: Arc<Mutex<FilePoint>>,
@@ -512,7 +513,7 @@ impl Job {
             opts,
         );
         job.print_area = scan.finish();
-        job.objects = scan.objects().to_vec();
+        job.objects = Some(scan.objects().to_vec());
         Ok(job)
     }
 
@@ -543,7 +544,7 @@ impl Job {
             input,
             opts,
             print_area: PrintArea::NotScanned,
-            objects: Vec::new(),
+            objects: None,
             handle: JobHandle {
                 flags: Arc::default(),
                 status: Arc::new(Mutex::new(status)),
@@ -566,7 +567,7 @@ impl Job {
             opts,
         );
         job.print_area = area;
-        job.objects = objects;
+        job.objects = Some(objects);
         job
     }
 
@@ -580,6 +581,7 @@ impl Job {
         let mut job = Self::from_text(line.clone(), line, opts);
         // The call line itself has no moves: the macro's are not known.
         job.print_area = PrintArea::NotScanned;
+        job.objects = None;
         job
     }
 
@@ -628,7 +630,7 @@ impl Job {
                 offset_applied: self.opts.offset_applied,
                 in_job: true,
                 print_area: self.print_area,
-                job_objects: std::mem::take(&mut self.objects),
+                job_objects: self.objects.take(),
                 objects: Some(self.handle.objects.clone()),
                 moves_before_job: m.last_queued_move().0,
                 object_source: self.opts.object_source.clone(),

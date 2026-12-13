@@ -230,16 +230,16 @@ The names used most:
 | `printer.toolhead.position.x` `.y` `.z` `.e` | number | Where the queued moves end, in G-code coordinates. An error if the axis is not homed. |
 | `printer.toolhead.live_position.x` `.y` `.z` | number | Where the nozzle is now, in machine coordinates. An error if the axis is not homed. |
 | `printer.toolhead.homed.x` `.y` `.z` | bool | Whether the axis is homed. |
-| `printer.toolhead.homed.all` `.xy` `.xz` `.yz` | bool | All three axes homed (`.all`), or the named pair. The short forms `printer.homed.all` `.xy` `.xz` `.yz` are accepted too, as is any other toolhead field under `printer.toolheads.t0.homed.*`. |
+| `printer.toolhead.homed.all` `.xy` `.xz` `.yz` | bool | All three axes homed (`.all`), or the named pair. `printer.homed.*` is the short form of `printer.toolhead.homed.*`: every homed name (`.x` `.y` `.z`, the pairs, `.all`) is accepted there, and all of them also under `printer.toolheads.t0.homed.*`. |
 | `printer.machine.state` | string | The machine state: `ready`, `faulted`, ... |
 | `printer.heaters.<name>.temp` `.target` `.duty` | number | A heater's temperature, target and output. |
 | `printer.sensors.<name>.temp` | number | A `temperature-sensor`. |
 | `printer.fans.<name>.duty` | number | The duty the fan runs at, 0 to 1 of its `max-power` (while it is held on by its heater link or the cooling backstop, at least the held duty: the fan's `on-duty`, 1 by default). |
 | `printer.fans.<name>.set_duty` | number | The duty that was set (M106, `SET_FAN`, a rule), 0 to 1 of its `max-power`; differs from `duty` while the fan is held on. Needs the daemon. |
 | `printer.job.state` | string | The job's state: `running` while it runs; for a macro typed on the console during a pause `pausing` (while the pause drains) or `paused`; `none` outside a job. Other job states exist in the API but a macro never sees them. |
-| `printer.job.objects.count` | number | The number of objects the job's file labels with `EXCLUDE_OBJECT_DEFINE`/`_START` (0 outside a job, or for a file without labels). |
-| `printer.job.objects.all.<x\|y\|z>.min` `.max` `.center` | number | The bounds over all labelled objects: X/Y from the labels' outlines and centres, Z from the extruding moves inside each object. `.center` is the midpoint of the min and max. |
-| `printer.job.objects.<index>.<x\|y\|z>.min` `.max` `.center` | number | One object's bounds, in file order (`0` is the first). |
+| `printer.job.objects.count` | number | The number of objects the job's file labels with `EXCLUDE_OBJECT_DEFINE`/`_START` (0 outside a job, or for a file without labels; an error in a job whose file was not read ahead). |
+| `printer.job.objects.all.<x\|y\|z>.min` `.max` `.center` | number | The bounds over all labelled objects: X/Y from the labels' outlines and centres only, Z from the extruding moves inside each object's START/END markers. `.center` is the midpoint of the min and max. |
+| `printer.job.objects.<index>.<x\|y\|z>.min` `.max` `.center` | number | One object's bounds, in file order (`0` is the first), from the same sources. |
 | `printer.gcode_offset.x` `.y` `.z` | number | The live G-code offset. |
 | `printer.motion.velocity` `.accel` `.square_corner_velocity` | number | The limits in force for moves queued from now on: the config's, or lower ones set by `SET_VELOCITY_LIMIT`. |
 | `printer.motion.last_move.cruise` | number | The cruise speed of the last queued move in mm/s, after every limit and the `M220` speed factor. A short move may not reach it. An error before any move, after a fault or homing, and in a job before its first move. |
@@ -252,11 +252,14 @@ The names used most:
 
 The object names are read from the job's file before its first line, so a
 start-of-print macro sees them even though the file's label lines run
-later. An object with no outline and no extruding move has no X/Y bounds,
-and one that extrudes nothing has no Z bounds; reading such a bound is an
-error.
+later. An object with no outline and no centre has no X/Y bounds (its
+extruding moves do not give any), and one that extrudes nothing between its
+markers has no Z bounds; reading such a bound is an error. So is reading
+any object name in a job whose file was not read ahead (a streamed job, a
+macro job); a file without labels gives the hint to enable object labels in
+the slicer.
 
-Older names (`printer.homed.z`, `printer.state`,
+Older names (`printer.state`,
 `printer.toolhead.velocity`, `printer.config.extruder.filament_diameter`,
 ...) are config errors that name the new one.
 

@@ -493,8 +493,10 @@ That is about 40 lines. `printer.state`, `printer.position`,
 touched: `docs/user/09-macros.md` and the tests of `kiseki-config` and
 `kiseki-gcode`.
 
-An old name gets a **load error naming the new one** ("`printer.homed.z`
-is now `printer.toolhead.homed.z`"). There are no aliases.
+An old name gets a **load error naming the new one** ("`printer.state`
+is now `printer.machine.state`"). There are no aliases. (As built,
+`printer.homed.<leaf>` stayed as the short form of
+`printer.toolhead.homed.<leaf>`, user decision 2026-12-12, K-711.)
 
 ### 7.3 Exceptions: macro names that differ from the model
 
@@ -678,7 +680,10 @@ section 7.2 are in, nothing else:
   `printer.motion.last_move.cruise`. `StateRef` variants follow
   (`LivePosition`, `Extruder`, `MachineState`, `Motion`). The old names
   are a list consulted only when nothing matched (`renamed`): each is a
-  load error "`printer.homed.z` is now `printer.toolhead.homed.z`".
+  load error "`printer.state` is now `printer.machine.state`".
+  (`printer.homed.<x/y/z>` is not in that list since K-711: it is the
+  accepted short form of `printer.toolhead.homed.<axis>`, as section 9
+  notes.)
 * The extruder diameters are read at evaluation from the loaded config
   (`Machine::config`), not folded at load; a config with no `extruder`
   is still refused at load, as before.
@@ -831,8 +836,10 @@ readable. Where it differs from section 7.4, and why:
   folded at load, as before; `toolhead.filament_diameter` and
   `.nozzle_diameter` are still refused at load for a config without an
   extruder. The derived homed names (`homed.all` and the `xy`/`xz`/`yz`
-  pairs, also as the short `printer.homed.*` forms) resolve before the
-  schema lookup: they are conveniences for macros, not schema fields.
+  pairs) and the short `printer.homed.<leaf>` forms of every homed leaf
+  (`x`, `y`, `z`, the pairs, `all`) resolve before the schema lookup: they
+  are conveniences for macros, not schema fields. `printer.homed.x` is
+  therefore no longer an old name (K-711 fix round).
   `StateRef` is now `Field { id, kind, path }` or `Ext { name, key }`.
 * **Reads at evaluation come from two places, as section 7.4 says, but
   split differently.** `kiseki-gcode` (`macros.rs`, `StateView::read`)
