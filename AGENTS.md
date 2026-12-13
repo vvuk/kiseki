@@ -114,8 +114,11 @@ decisions and "as built" sections; their status is in
 
 ## Working rules
 
-- **Clean-room.** Never read or port Klipper, Kalico, Marlin or grbl code,
-  docs or web front ends. Three user-granted exceptions:
+- **Clean-room.** Never read, consult or port Klipper, Kalico, Moonraker,
+  Fluidd, Mainsail, OctoPrint, Marlin, grbl or RepRapFirmware code, docs or
+  web front ends, locally or on the web. Prunt core (`~/proj/prunt`, MIT)
+  may be read; its `prunt_board_*_software` repos (GPL) may not. Three
+  user-granted exceptions:
   1. Katapult's docs, and minimal source, for its external interface facts
      only (`docs/katapult-interface.md`); no code.
   2. The user's own eddy-ng at `~/proj/k/ng/eddy-ng` may be read in full
@@ -125,9 +128,9 @@ decisions and "as built" sections; their status is in
      (other authors' copyright: behaviour only, no comments or structure).
      Nothing else under `~/proj/k` may be read.
   3. Printer configuration files for those firmwares may be read for facts
-     about a printer (pins, rotation distances, currents). Ask the user for
-     the file, never fetch one; copy no structure or comments; never commit
-     it.
+     about a printer (pins, rotation distances, currents). Ask the user (a
+     sub-agent: its brief) for the file, never fetch one; copy no structure
+     or comments; never commit it.
 - **Reference PDFs** (datasheets, reference manuals) live outside the repo
   in `~/proj/kiseki-docs/`. Look there before downloading; save new ones
   as `<part>_<kind>_<revision>.pdf`; cite document, revision and page.
@@ -196,7 +199,9 @@ decisions and "as built" sections; their status is in
   `skip-miri` only on the user's word.
 - Slow tests and the serial real-time tests (`.config/nextest.toml`,
   `docs/development.md` "Slow tests") run outside the gate only when the
-  task touches their area. A new test of 10 s or more joins the slow list.
+  task touches their area (`cargo nextest run --profile gate -E '...'`;
+  `cargo test-realtime` in a call of its own). A new test of 10 s or more
+  joins the slow list.
 - Iterate on one crate first: `cargo test-quick -E 'package(x)'` or
   `scripts/check-host.sh affected`, never `-p x` (it rebuilds the
   dependencies).
@@ -249,6 +254,32 @@ site of the guides: `docs/build-html.sh`.
 - Give each agent a narrow brief: the two or three docs that matter and
   the code it will touch. Start a fresh agent once a builder's context
   passes about 200k tokens, with a short handoff note and the review file.
+
+**Sub-agents** (every role in `.claude/agents/`)
+
+- Work only in your own workspace; never touch another agent's
+  (`../kiseki-ws-*`). Never move `main`, except by the landing gate's
+  `land` when your brief says so.
+- Only the `bench` agent touches the physical board (no `probe-rs`, no
+  flashing, no serial device).
+- Run builds, tests and checks in the foreground: one shell call,
+  `timeout 600 <command>`, with the tool's own timeout at its maximum. No
+  background runs, monitors or polling loops for them: a background wait
+  ends your turn early. The harness backgrounds any call over about
+  3 minutes, so keep each under about 150 s: compile first
+  (`cargo nextest run --workspace --no-run`), then `cargo test-quick` in
+  one call; firmware images one or a few per call. Several short calls
+  still count as running the check once. The exception is
+  `scripts/landing-gate.sh`: one call, which may be backgrounded; wait for
+  its result. Use the background only for a process something must talk
+  to (a daemon under test), and stop it yourself.
+- Reports: the full report goes in the file your brief names; the reply is
+  a short summary (what the brief asks, exact check results with their
+  durations, commit ids, the file path), saying plainly what was not done
+  or not verified. Send exactly one final message, as your last action,
+  with nothing of yours still running.
+- A sub-agent you start gets its model named (`sonnet` or `opus`), never
+  inherited.
 
 <!-- lific:begin -->
 ## Issue tracking: Lific
