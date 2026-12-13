@@ -830,8 +830,10 @@ readable. Where it differs from section 7.4, and why:
   `printer.motion.velocity`. `config.axes.*` and `config.kinematics.*` are
   folded at load, as before; `toolhead.filament_diameter` and
   `.nozzle_diameter` are still refused at load for a config without an
-  extruder. `StateRef` is now `Field { id, kind, path }` or
-  `Ext { name, key }`.
+  extruder. The derived homed names (`homed.all` and the `xy`/`xz`/`yz`
+  pairs, also as the short `printer.homed.*` forms) resolve before the
+  schema lookup: they are conveniences for macros, not schema fields.
+  `StateRef` is now `Field { id, kind, path }` or `Ext { name, key }`.
 * **Reads at evaluation come from two places, as section 7.4 says, but
   split differently.** `kiseki-gcode` (`macros.rs`, `StateView::read`)
   reads the fields it read before OM1b from the machine and the

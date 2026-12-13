@@ -144,6 +144,35 @@ fn control_flow_and_lazy_state() {
     down(m, sim);
 }
 
+/// `homed.all` and the pair shortcuts follow the axes as they home, under
+/// both the toolhead and the short `printer.homed.*` forms.
+#[test]
+fn homed_all_and_pairs_follow_the_axes() {
+    let extra = mac(
+        "HOMED",
+        r#"
+        ECHO all {printer.toolhead.homed.all} xy {printer.homed.xy} xz {printer.toolhead.homed.xz} yz {printer.toolheads.t0.homed.yz}
+        G28 X
+        ECHO all {printer.toolhead.homed.all} xy {printer.homed.xy} xz {printer.homed.xz} yz {printer.homed.yz}
+        G28 Y
+        ECHO all {printer.toolhead.homed.all} xy {printer.homed.xy} xz {printer.toolhead.homed.xz} yz {printer.homed.yz}
+        G28 Z
+        ECHO all {printer.toolhead.homed.all} xy {printer.homed.xy} xz {printer.homed.xz} yz {printer.homed.yz}"#,
+    );
+    let cfg = config("homed", &extra);
+    let mut it = Interpreter::default();
+    let (out, err, m, sim) = run(&cfg, &mut it, &["homed"]);
+    assert_eq!(err, None);
+    assert_eq!(
+        out.join("\n"),
+        "all false xy false xz false yz false\n\
+         all false xy false xz false yz false\n\
+         all false xy true xz false yz false\n\
+         all true xy true xz true yz true"
+    );
+    down(m, sim);
+}
+
 #[test]
 fn modes_are_restored_on_end_abort_and_failure() {
     let extra = [

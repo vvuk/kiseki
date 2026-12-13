@@ -1025,6 +1025,28 @@ pub fn macro_leaves(kind: Kind) -> Vec<&'static str> {
         .collect()
 }
 
+/// The derived homed names a macro may read beside the schema's per-axis
+/// leaves: `all`, and the pair shortcuts. `printer.homed.<leaf>` is the
+/// short form of `printer.toolhead.homed.<leaf>`; the pair shortcuts also
+/// work under the toolhead.
+fn homed_derived(p: &[&str]) -> Option<(String, String)> {
+    let (id, leaf) = match p {
+        ["toolhead", "homed", leaf] => ("toolhead", *leaf),
+        ["toolheads", "t0", "homed", leaf] => ("toolheads.t0", *leaf),
+        ["homed", leaf] => ("homed", *leaf),
+        _ => return None,
+    };
+    if !matches!(leaf, "all" | "xy" | "xz" | "yz") {
+        return None;
+    }
+    let path = if id == "homed" {
+        leaf.to_string()
+    } else {
+        format!("homed.{leaf}")
+    };
+    Some((id.to_string(), path))
+}
+
 /// Resolve `printer.<p>` through the object model's schema (section 7.4
 /// of the proposal): the longest object id `p` starts with, then a leaf of
 /// its kind. `config.axes.*` and `config.kinematics.*` are folded to
@@ -1049,6 +1071,16 @@ fn resolve_state(cfg: &PrinterConfig, p: &[&str]) -> Result<(Expr, Type), String
                 "an extension's value is `printer.ext.<extension>.<key>`".into(),
             )),
         };
+    }
+    if let Some((id, path)) = homed_derived(p) {
+        return Ok((
+            Expr::State(StateRef::Field {
+                id,
+                kind: Kind::Toolhead,
+                path,
+            }),
+            Type::Bool,
+        ));
     }
     let ids = object_ids(cfg);
     let segs = |id: &str| id.split('.').count();

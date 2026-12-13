@@ -215,7 +215,8 @@ the daemon last published them, at most a quarter of a second earlier.
 is an error when a macro reads it, and the error says so ("the axis is not
 homed", "no input shaper on X", "no value now"). Two fields exist only for
 macros and are `null` in the API: `printer.toolhead.position.*` and
-`printer.motion.last_move.cruise`.
+`printer.motion.last_move.cruise`. `printer.toolhead.homed.all` and the
+pair members are derived for macros as well, so they are not API fields.
 
 **Extensions.** `printer.ext.<extension>.<key>` reads a value an extension
 publishes. It is checked when it runs, not when the config loads, and it
@@ -229,6 +230,7 @@ The names used most:
 | `printer.toolhead.position.x` `.y` `.z` `.e` | number | Where the queued moves end, in G-code coordinates. An error if the axis is not homed. |
 | `printer.toolhead.live_position.x` `.y` `.z` | number | Where the nozzle is now, in machine coordinates. An error if the axis is not homed. |
 | `printer.toolhead.homed.x` `.y` `.z` | bool | Whether the axis is homed. |
+| `printer.toolhead.homed.all` `.xy` `.xz` `.yz` | bool | All three axes homed (`.all`), or the named pair. The short forms `printer.homed.all` `.xy` `.xz` `.yz` are accepted too, as is any other toolhead field under `printer.toolheads.t0.homed.*`. |
 | `printer.machine.state` | string | The machine state: `ready`, `faulted`, ... |
 | `printer.heaters.<name>.temp` `.target` `.duty` | number | A heater's temperature, target and output. |
 | `printer.sensors.<name>.temp` | number | A `temperature-sensor`. |

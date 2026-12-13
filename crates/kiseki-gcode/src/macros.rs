@@ -163,7 +163,10 @@ impl StateView<'_> {
                     .and_then(num)
             }
             (Kind::Toolhead, ["homed", a]) if toolhead0 => {
-                Ok(Value::Bool(self.m.homed()[axis(a).unwrap_or(0).min(2)]))
+                Ok(Value::Bool(homed_flag(self.m.homed(), a)))
+            }
+            (Kind::Toolhead, [a @ ("all" | "xy" | "xz" | "yz")]) if id == "homed" => {
+                Ok(Value::Bool(homed_flag(self.m.homed(), a)))
             }
             (Kind::Toolhead, [f @ ("filament_diameter" | "nozzle_diameter")]) if toolhead0 => {
                 let x = self
@@ -289,6 +292,23 @@ impl StateView<'_> {
         match json_value(&name, v)? {
             Value::Str(s) => Ok(Value::Str(s)),
             other => Ok(Value::Str(other.render())),
+        }
+    }
+}
+
+/// A homed flag: one axis, a pair (`xy`), or `all`.
+fn homed_flag(h: [bool; 3], a: &str) -> bool {
+    match a {
+        "all" => h.iter().all(|x| *x),
+        "xy" => h[0] && h[1],
+        "xz" => h[0] && h[2],
+        "yz" => h[1] && h[2],
+        _ => {
+            h[match a {
+                "y" => 1,
+                "z" => 2,
+                _ => 0,
+            }]
         }
     }
 }
