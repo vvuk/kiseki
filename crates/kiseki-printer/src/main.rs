@@ -50,9 +50,10 @@
 //!   `/api/` request there needs an API token, and the daemon refuses to
 //!   start without one (`docs/daemon-front-door-proposal.md` section 3).
 //! * `--require-token`: the same on a loopback port (behind a local proxy).
-//! * `--disable-web-auth-token`: no token on any address, and the default
-//!   listen address becomes `0.0.0.0:8780` (every interface); anyone who
-//!   can reach the port controls the printer.
+//! * `--disable-web-auth-token`: no token and no Origin check on any
+//!   address, and the default listen address becomes `0.0.0.0:8780`
+//!   (every interface); anyone who can reach the port, or any page a
+//!   browser on the network opens, controls the printer.
 //! * `token add NAME | list | remove NAME`: the token file
 //!   `<data>/tokens` (mode 0600), whether or not the daemon runs; `add`
 //!   prints the new token once. A running daemon reads the file again
@@ -1181,7 +1182,7 @@ fn run(o: Opts) -> Result<i32, String> {
             );
         } else if o.disable_token {
             errln!(
-                "warning: --disable-web-auth-token: no API token is needed on {a}; anyone who can reach this port controls the printer"
+                "warning: --disable-web-auth-token: no API token and no Origin check on {a}; anyone who can reach this port, or any web page a browser on the network opens, controls the printer"
             );
         }
         if server::is_exposed(&a) {

@@ -378,7 +378,8 @@ fn login_sets_a_cookie_that_opens_the_socket() {
 }
 
 /// `--disable-web-auth-token`: a wildcard port starts with no token store
-/// and needs nothing, even with `require_token` set; the Origin rule holds.
+/// and needs nothing, even with `require_token` set; any origin is let in
+/// (a host name, a forwarded port).
 #[test]
 fn disabled_token_check_opens_an_exposed_port() {
     let b = base("disabled");
@@ -406,10 +407,9 @@ fn disabled_token_check_opens_an_exposed_port() {
     let (_, _, body) = http(addr, "GET /api/auth HTTP/1.1\r\nHost: x\r\n\r\n");
     let st: kiseki_api::AuthStatus = serde_json::from_str(&body).unwrap();
     assert_eq!((st.required, st.ok, st.name), (false, true, None));
-    assert_eq!(
-        ws_status(ws(addr, &[("Origin", "http://evil.example".into())])),
-        403
-    );
+    for o in ["http://printer.local:8780", "http://192.168.1.5:18780"] {
+        assert_eq!(ws_status(ws(addr, &[("Origin", o.into())])), 101, "{o}");
+    }
     drop(srv);
     d.shutdown();
     std::fs::remove_dir_all(&b).unwrap();

@@ -289,9 +289,9 @@ pub struct ServerOptions {
     /// Require a token on a loopback port too (`--require-token`); a port
     /// bound to any other address always requires one.
     pub require_token: bool,
-    /// Never require a token, on any address (`--disable-web-auth-token`):
-    /// the TCP port is open to anyone who can reach it. Wins over
-    /// `require_token`.
+    /// Never require a token, on any address, and allow every origin
+    /// (`--disable-web-auth-token`): the TCP port is open to anyone who
+    /// can reach it, and to any page. Wins over `require_token`.
     pub disable_token: bool,
     /// The monitor's feed the TCP port serves; `None` (`--no-telemetry`,
     /// a one-shot): the monitor paths answer `404`.
@@ -657,6 +657,7 @@ pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Serv
             cookie: format!("{TOKEN_COOKIE}_{}", bound.port()),
             refusals: Refusals::default(),
             feed: opts.feed.clone(),
+            any_origin: opts.disable_token,
         });
         if let (true, Some(tokens)) = (required, &opts.tokens) {
             server
@@ -991,6 +992,8 @@ struct HttpAuth {
     refusals: Refusals,
     /// The monitor's feed (`None`: its paths answer `404`).
     feed: Option<crate::monitor::Feed>,
+    /// Every origin is allowed (`--disable-web-auth-token`).
+    any_origin: bool,
 }
 
 impl HttpAuth {
@@ -1148,6 +1151,13 @@ fn http_conn(
     // browser reached it on: this connection's local address.
     let mut allowed = own_origins(&s.local_addr()?);
     allowed.extend(extra_origins.iter().cloned());
+    // No token, no Origin rule: the page may come from any name or
+    // forwarded port the daemon is reached by.
+    if auth.any_origin
+        && let Some(o) = head.get("origin")
+    {
+        allowed.push(o.to_string());
+    }
     match req.path.as_str() {
         AUTH_PATH => return auth_status(s, &head, auth, left),
         LOGIN_PATH => return login(h, s, &allowed, auth, left),
