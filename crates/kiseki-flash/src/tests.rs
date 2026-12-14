@@ -545,7 +545,6 @@ fn moving_is_refused_even_forced() {
         uid_hash: Some(kiseki_proto::identity::uid_hash(&UID)),
         moving: vec![1],
         enabled: vec![1],
-        ..Default::default()
     });
     let e = run(
         target("mv-9"),

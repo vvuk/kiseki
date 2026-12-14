@@ -96,36 +96,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     can(&cli, cfg)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use clap::CommandFactory;
-
-    #[test]
-    fn the_command_line_definition_is_consistent() {
-        Cli::command().debug_assert();
-    }
-
-    #[test]
-    fn the_options_parse() {
-        let c = Cli::try_parse_from(["ks-sim"]).unwrap();
-        assert_eq!(
-            (c.id.as_str(), c.can.as_str(), c.pty),
-            ("sim", "vcan0", false)
-        );
-        let c = Cli::try_parse_from(["ks-sim", "--id", "a-1", "--can", "can1", "--tx-id", "0x101"])
-            .unwrap();
-        assert_eq!(
-            (c.id.as_str(), c.can.as_str(), c.tx_id, c.rx_id),
-            ("a-1", "can1", Some(0x101), None)
-        );
-        assert!(Cli::try_parse_from(["ks-sim", "--pty"]).unwrap().pty);
-        assert!(Cli::try_parse_from(["ks-sim", "--pty", "--can", "x"]).is_err());
-        assert!(Cli::try_parse_from(["ks-sim", "--tx-id", "zz"]).is_err());
-        assert!(Cli::try_parse_from(["ks-sim", "stray"]).is_err());
-    }
-}
-
 #[cfg(feature = "serial")]
 fn pty(cfg: kiseki_sim::SimConfig) -> Result<(), Box<dyn std::error::Error>> {
     let sim = kiseki_sim::spawn_pty(cfg)?;
@@ -177,4 +147,35 @@ fn can(cli: &Cli, cfg: kiseki_sim::SimConfig) -> Result<(), Box<dyn std::error::
 #[cfg(not(target_os = "linux"))]
 fn can(_cli: &Cli, _cfg: kiseki_sim::SimConfig) -> Result<(), Box<dyn std::error::Error>> {
     Err("--can needs SocketCAN (Linux only); use --pty with the serial feature".into())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn the_command_line_definition_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn the_options_parse() {
+        let c = Cli::try_parse_from(["ks-sim"]).unwrap();
+        assert_eq!(
+            (c.id.as_str(), c.can.as_str(), c.pty),
+            ("sim", "vcan0", false)
+        );
+        let c = Cli::try_parse_from(["ks-sim", "--id", "a-1", "--can", "can1", "--tx-id", "0x101"])
+            .unwrap();
+        assert_eq!(
+            (c.id.as_str(), c.can.as_str(), c.tx_id, c.rx_id),
+            ("a-1", "can1", Some(0x101), None)
+        );
+        assert!(Cli::try_parse_from(["ks-sim", "--pty"]).unwrap().pty);
+        assert!(Cli::try_parse_from(["ks-sim", "--pty", "--can", "x"]).is_err());
+        assert!(Cli::try_parse_from(["ks-sim", "--tx-id", "zz"]).is_err());
+        assert!(Cli::try_parse_from(["ks-sim", "stray"]).is_err());
+    }
 }

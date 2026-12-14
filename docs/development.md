@@ -23,7 +23,7 @@ cargo test-quick                           # everyday: every test except the slo
 cargo test-gate                            # every test except the serial step's; landing gate, and tasks in a slow test's area
 cargo test-realtime                        # the serial step: load-sensitive real-time tests, one at a time; run on its own
 cargo test --workspace --doc               # doc-tests (nextest does not run them)
-cargo clippy --workspace --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
 cargo build --release --target thumbv6m-none-eabi \
     -p kiseki-proto -p kiseki-motion-eval -p kiseki-link -p kiseki-fw-core   # device crates stay no_std
@@ -658,7 +658,15 @@ virtual time. Tests choose their own links and are not affected.
 
 Workspace `Cargo.toml`: `unsafe_code = forbid`, `missing_docs = warn`,
 `unused_must_use = deny`; clippy `unwrap_used`, `expect_used`, `panic` warn
-(allowed in tests). Device crates (`kiseki-motion-eval`, `kiseki-fw-core`,
+(allowed in tests); `needless_range_loop` is allowed workspace-wide (indexed
+loops stay where they read better). Any clippy warning on the host workspace
+fails `scripts/check-host.sh` (`-D warnings`), and so the landing gate; fix
+it rather than `#[allow]` it (the allows on test modules are the exception).
+No toolchain is pinned, so a lint added in a new stable clippy can fail the
+strict check on unchanged code; fix it (or allow it workspace-wide on the
+user's word) when that happens. The firmware clippy (`cargo build-fw --clippy`
+in `scripts/check-fw.sh`) is not yet strict: `kiseki-fw-support` still
+warns. Device crates (`kiseki-motion-eval`, `kiseki-fw-core`,
 `kiseki-link::can`) additionally warn on `indexing_slicing` and
 `arithmetic_side_effects`: no panics on any input; errors are typed replies
 or faults. Device crates are no_std, no alloc. Firmware release profile:

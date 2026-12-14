@@ -570,10 +570,38 @@ mod tests {
         );
     }
 
+    /// Accepts the handshake only with the right bearer token. A struct
+    /// rather than a closure: tungstenite's `ErrorResponse` is large, and
+    /// the lint exempts trait implementations.
+    struct Bearer;
+
+    impl tungstenite::handshake::server::Callback for Bearer {
+        fn on_request(
+            self,
+            req: &tungstenite::handshake::server::Request,
+            r: tungstenite::handshake::server::Response,
+        ) -> Result<
+            tungstenite::handshake::server::Response,
+            tungstenite::handshake::server::ErrorResponse,
+        > {
+            let ok = req
+                .headers()
+                .get("authorization")
+                .is_some_and(|v| v == "Bearer sekrit");
+            if ok {
+                Ok(r)
+            } else {
+                Err(tungstenite::http::Response::builder()
+                    .status(401)
+                    .body(None)
+                    .unwrap())
+            }
+        }
+    }
+
     /// A one-connection-at-a-time WebSocket server that wants
     /// `Authorization: Bearer sekrit`.
     fn token_server() -> (String, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
-        use tungstenite::handshake::server::{ErrorResponse, Request, Response};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap().to_string();
         let done = Arc::new(AtomicBool::new(false));
@@ -584,21 +612,7 @@ mod tests {
                     return;
                 }
                 let s = s.unwrap();
-                let check = |req: &Request, r: Response| -> Result<Response, ErrorResponse> {
-                    let ok = req
-                        .headers()
-                        .get("authorization")
-                        .is_some_and(|v| v == "Bearer sekrit");
-                    if ok {
-                        Ok(r)
-                    } else {
-                        Err(tungstenite::http::Response::builder()
-                            .status(401)
-                            .body(None)
-                            .unwrap())
-                    }
-                };
-                if let Ok(mut ws) = tungstenite::accept_hdr(s, check) {
+                if let Ok(mut ws) = tungstenite::accept_hdr(s, Bearer) {
                     let _ = ws.send(Message::text(Record::BacklogEnd.to_line()));
                     // Until the client leaves.
                     while ws.read().is_ok() {}

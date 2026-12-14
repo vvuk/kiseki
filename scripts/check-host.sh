@@ -55,7 +55,7 @@ fi
 if [ "$skip_tests" = 0 ]; then
     step cargo test --workspace --doc
 fi
-step cargo clippy --workspace --all-targets
+step cargo clippy --workspace --all-targets -- -D warnings
 step cargo fmt --check
 step cargo build --release --target thumbv6m-none-eabi --target thumbv7m-none-eabi \
     -p kiseki-proto -p kiseki-motion-eval -p kiseki-link -p kiseki-fw-core

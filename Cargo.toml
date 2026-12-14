@@ -64,6 +64,8 @@ unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"
 indexing_slicing = "allow"
+# Indexed loops are kept where they read better than iterator chains.
+needless_range_loop = "allow"
 
 [profile.release]
 opt-level = "s"

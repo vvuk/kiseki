@@ -870,12 +870,12 @@ mod tests {
             s.event(0.0, "info", "x", format!("e{i}"));
         }
         assert_eq!(s.sink_queue.len(), SINK_QUEUE);
-        assert!(matches!(rx.recv().unwrap().record, Record::BacklogEnd));
+        assert!(matches!(rx.try_recv().unwrap().record, Record::BacklogEnd));
         s.pump_sink();
-        assert!(matches!(rx.recv().unwrap().record, Record::Hello(_)));
+        assert!(matches!(rx.try_recv().unwrap().record, Record::Hello(_)));
         // The oldest events were the ones dropped; the rest follow.
         s.pump_sink();
-        let Record::Event(e) = rx.recv().unwrap().record else {
+        let Record::Event(e) = rx.try_recv().unwrap().record else {
             panic!("an event after the hello");
         };
         assert_eq!(e.message, "e5");
