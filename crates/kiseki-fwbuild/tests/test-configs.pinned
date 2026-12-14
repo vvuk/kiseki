@@ -36,6 +36,14 @@
     neopixel "off"
     log "off"
 
+[ebb36-precise-ring] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x00780885d4c97a4d
+    board "btt-ebb36-v1.2"
+    link "can"
+    can-bitrate "1000000"
+    step-output "precise-ring"
+    neopixel "off"
+    log "off"
+
 [ebb36-spi1] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x007808855775fbd4
     board "btt-ebb36-v1.2"
     link "can"
@@ -178,6 +186,14 @@
     log "on"
     step-mirror "PB5,PB8,PB9"
 
+[skr-bench-precise-ring-mirror] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re,bench-stream hash=0x015c0944d520cbc3
+    board "btt-skr-mini-e3-v3.0"
+    link "usb"
+    step-output "precise-ring"
+    neopixel "board"
+    log "on"
+    step-mirror "PB5,PB8,PB9"
+
 [skr-i2c-exp1-4] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c094438d244a6
     board "btt-skr-mini-e3-v3.0"
     link "usb"
@@ -213,6 +229,13 @@
     neopixel "board"
     log "on"
     step-mirror "PD6,PB8/PB9,-/PB5"
+
+[skr-precise-ring] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c0944ed5ae4b6
+    board "btt-skr-mini-e3-v3.0"
+    link "usb"
+    step-output "precise-ring"
+    neopixel "board"
+    log "on"
 
 [trident-tool] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x00780885c5b08bd5
     board "btt-ebb36-v1.2"

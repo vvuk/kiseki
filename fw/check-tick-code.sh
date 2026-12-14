@@ -89,6 +89,24 @@ TIM2|380|
 ~step_interval::Player<4>>::take::<|115|
 ~::refill::<|60|
 kiseki_fw_support::step_interval::recip_change|300|'
+# A precise-ring image (`step-output "precise-ring"`, K-736: it has the
+# `precise_ring::RING`): TIM2 is the whole player with
+# `RingPlayer::service` inlined (the capped run's return `yield_at` out of
+# line, cold, in flash); step_timed_out is the hand-over with
+# `Merger::stage` inlined (one entry per motor sample); `Merger::tick_end`
+# the merge at the tick's end (out of line by `#[inline(never)]`, in SRAM
+# with tick-in-ram); recip_change as for precise-interrupt. Bounds from
+# the first build with about 10 % room (2026-12-14, skr-precise-ring:
+# SysTick 2881, TIM2 192, step_timed_out 207, Merger::tick_end 1322,
+# recip_change 263).
+CHECKS_RING='kiseki_fw_stm32::motion::run_chore|3200|__aeabi_lmul=9 __aeabi_uldivmod=10
+kiseki_fw_core::motion::start_segment|200|
+kiseki_fw_core::motion::segment_done|180|
+SysTick|3200|__aeabi_uidiv=1
+TIM2|220|
+~::step_timed_out::<|240|
+~step_event_ring::Merger<|1460|
+kiseki_fw_support::step_interval::recip_change|300|'
 # Since ksk-dhie step 3 the fast path (formerly `Device::fast_path_busy`)
 # is inlined into SysTick (in SRAM with tick-in-ram) and the chore of the
 # tick is `motion::run_chore` (out of line, flash: H's intake and one
@@ -177,6 +195,9 @@ elif "$NM" --defined-only "$ELF" | grep -q ' __kiseki_no_motors$'; then
 elif "$NM" -C --defined-only "$ELF" | grep -q 'kiseki_fw_stm32::step_events::QUEUES$'; then
   echo "check-tick-code: timed step output image"
   CHECKS=$CHECKS_TIMED
+elif "$NM" -C --defined-only "$ELF" | grep -q 'kiseki_fw_stm32::precise_ring::RING$'; then
+  echo "check-tick-code: precise-ring step output image"
+  CHECKS=$CHECKS_RING
 fi
 fail=0
 echo "$CHECKS" | while IFS='|' read -r name max allow; do

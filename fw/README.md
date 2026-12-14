@@ -154,7 +154,7 @@ in the hwtest beans (`beans list -S hwtest`).
   Segment queue depth 64 per motor (`motion::QUEUE_DEPTH`).
 * Motion tick: 10 kHz on the G0 with burst steps (`motion_tick_ticks`
   800, `kiseki_fw_support::step::G0_BURST_PERIOD`; user decision
-  2026-11-30, was 20 kHz), 5 kHz on the G0 with precise-interrupt steps (1600), 20 kHz
+  2026-11-30, was 20 kHz), 5 kHz on the G0 with precise-interrupt or precise-ring steps (1600), 20 kHz
   on the H723 (400), from **SysTick**, whose
   interrupt runs fw-core's `MotionCtx` (ksk-2v2n, ksk-dhie step 3): every tick the **fast path**
   (pin schedule, segment evaluation, step bursts, trigger and keepalive
@@ -1639,8 +1639,8 @@ The scheme of `docs/firmware-contexts-proposal.md` section 2, step 1
 | 3 | 0xC0 | 0x30 | free (a future interrupt executor for link work) |
 | thread | | | Embassy thread executor (link, supervisor, ADC, buses, probe) |
 
-With precise-interrupt step output (G0 only, "Precise-interrupt step output" below): 0 TIM2 (step
-events), 1 SysTick, 2 every other line (`irq_prio::Scheme::timed`).
+With precise-interrupt or precise-ring step output (G0 only, "Precise-interrupt step output" and
+"Precise-ring step output" below): 0 TIM2 (step events), 1 SysTick, 2 every other line (`irq_prio::Scheme::timed`).
 
 How (`src/chip/<family>.rs`, called from `main` straight after
 `embassy_stm32::init` and before SysTick starts):
@@ -1769,7 +1769,8 @@ cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'firmware { step-outpu
 cargo build-fw btt-ebb36-v1.2 --board --config-node 'firmware { step-output "precise-interrupt"; }'   # 76 % of flash (logging off), see Size below
 ```
 
-`step-output "burst|precise-interrupt"` (default `burst`). `precise-interrupt` is refused for
+`step-output "burst|precise-interrupt|precise-ring"` (default `burst`; `precise-ring`:
+"Precise-ring step output" below). `precise-interrupt` is refused for
 the H723 (its timed output is DMA playback, round D) and for a board whose
 STEP pins are on more than one port.
 
@@ -1832,7 +1833,12 @@ What changes in a timed image:
   tick, motion stall, bootloader entry via `all_off`) first stops the
   step events for good (CC1IE off, line masked), then forces the pins
   (PROPOSED: after a motion stall that clears, timed steps stay off until
-  reset; a stream then latches `INTERNAL_STEPS_LOST`).
+  reset; the first tick afterwards with steps handed over or queued drops
+  them and latches `INTERNAL_STEPS_LOST` at once, `step_interval::
+  EventIrqStop`, K-736 review finding 1; before, only a full queue did):
+  a motion stall on a G0 timed image now needs a reset before it moves
+  again. The boot's `safe_outputs_early` stop comes before `start` and
+  leaves the interrupt startable).
 * **unsafe**: one more, `NVIC::unmask(TIM2)` in `step_events::start`
   (`docs/decisions.md`); priorities by the existing IPR/SHPR stores.
 
@@ -1962,6 +1968,104 @@ burst 103 712 (103 076), timed 106 884 (109 876): above 85 % (104 448 of
 logging; since ksk-npum, 2026-12-05, the EBB36 builds without logging by
 default and is back at 85 %: the timed image is 93 652 bytes).
 
+## Precise-ring step output (`step-output "precise-ring"`, G0 only) -- EXPERIMENTAL, not run on hardware
+
+**Experimental option; the default is `burst`. Never run on hardware**
+(hwtests of K-736 slice 3, below). Design and decisions:
+`docs/g0-precise-ring-proposal.md` (K-736); the rules: `docs/motion.md`
+"Precise-ring step output"; the shared code: `kiseki-fw-support`
+`step_event_ring` (host-tested, and run by the simulator).
+
+```sh
+cargo build-fw fw/test-configs/skr-precise-ring.kdl                      # SKR, normal set
+cargo build-fw fw/test-configs/full/skr-bench-precise-ring-mirror.kdl    # SKR bench image (mirrors, bench stream)
+cargo build-fw fw/test-configs/full/ebb36-precise-ring.kdl               # EBB36, size check
+```
+
+Refused (by `cargo build-fw` at the option's line, and by `build.rs`) off
+the STM32G0, with no driven motor, and with STEP pins on more than one
+port (`build.rs`: `tables::precise_interrupt_bits`, the same words as
+precise-interrupt). `fw/test-configs/refusals/h7-precise-ring.options.kdl`
+proves `build.rs`'s own refusal (`check-fw.sh full`).
+
+What a precise-ring image runs (`src/precise_ring.rs`, `cfg(step_precise_ring)`;
+the parts it shares with precise-interrupt are under `cfg(step_event_irq)`
+and reach the mode's module as `crate::step_irq`):
+
+* **Motion tick 5 kHz** (1600 device ticks) and the evaluation two ticks
+  ahead (`StepOutput::step_lead` = 3 200 ticks), as precise-interrupt.
+  `MAX_STEPS_PER_TICK` = `step_event_ring::g0_ring(available motors,
+  motor slots)`: SKR 5 (25 000 steps/s per motor, four motors), EBB36 26,
+  from cost ESTIMATES (`G0_RING_COST`; the merge grows with the motor
+  slots) until hwtest 390 measures them. Compile-time asserts: the build's
+  limit is `g0_ring`'s (bench images may set `steps-per-tick-limit`),
+  within the event budget, the player within its share, the modelled tick
+  within the overrun guard's budget, a catch-up tick within 3/2 of the
+  period, the least period at the limit within the tick, one STEP port,
+  the merger constructible. Above the limit a sample still plays in full
+  and `Late` is raised.
+* **Motion tick's side** (`TimedOut`, owned by `BoardHal`): `step_timed`
+  stages one entry per motor sample (`Merger::stage`, O(1)); after the
+  fast path `timed_tick_end` merges the tick's entries into `RING` (256
+  events, 3 KiB, `.bss`; `Merger::tick_end`, out of line) and, when the
+  tick pushed, arms the compare from idle in a PRIMASK section of a few
+  instructions (`EventRing::arm_idle`). Steps the merger could not place
+  (full ring, a third sample of a motor in one tick, a sample above
+  `i16::MAX`) latch `InternalError` (`INTERNAL_STEPS_LOST`), as
+  precise-interrupt.
+* **Step event interrupt** (TIM2 capture/compare 1, level 0, the
+  device clock itself; `RingPlayer::service` inlined): the head event,
+  the wait for its tick, the write (STEP: set word, 3 ticks high, reset
+  word; DIR: its port's word), the next compare `lead` (5 ticks, an
+  ESTIMATE) before the next event, or the next event in the same run when
+  it is within 2 us (at most 4 STEP writes per run). Its state (`PLAYER`)
+  is owned by the handler (`unsafe` register in `docs/decisions.md`).
+* **Stops.** `force_safe_levels` (panic, hard fault, bootloader entry,
+  a refused tick, the overrun guard's trip, the stall supervisor) and
+  `all_off` (the guard's trip, bootloader entry) call `precise_ring::stop`
+  (the stop latch stopped, CC1IE off, TIM2 masked: until reset) before
+  forcing the STEP pins;
+  the player never returns with STEP active. The stall's `MotionStalled`
+  can be cleared, so once stopped the first tick with steps handed over
+  or waiting drops them and latches `InternalError` at once (as
+  precise-interrupt; K-736 review finding 1): a motion stall on a G0
+  timed image now needs a reset before it moves again (the boot's own
+  `safe_outputs_early` stop, before `start`, leaves it startable).
+  Lock-outs and `Shutdown`
+  faults discard (`discard_steps`: under PRIMASK the ring dropped in O(1),
+  the staged entries cleared, the compare disarmed, by reading 2-3 us;
+  the dropped steps counted afterwards; every motor's next entry writes
+  DIR first) but do not stop the interrupt. Ordinary stops (halt,
+  triggered stop, host stop or loss) let the ring play out (at most the
+  two-tick lead plus the current tick).
+* **`tick-in-ram`**: `TIM2`, `motion::step_timed_out`,
+  `Merger::tick_end` and `step_interval::recip_change` run from SRAM
+  (`RAMTEXT_RING` in `build.rs`); the capped run's return (`yield_at`,
+  cold) and the bench's lateness note stay in flash.
+  `fw/check-tick-code.sh` bounds the four on the SKR image.
+* **Bench statistics** (`bench-stream`, no wire change): the timing
+  page's step words, with `precise_interrupt` set. The player's (entries,
+  writes, steps, busy, longest run, lateness histogram, late steps, DIR
+  writes, capped runs) as precise-interrupt's; the merger's in the fill
+  words: `step_held` = events moved later for the ring's order
+  (`MergeStats::clamped`), `step_merged` = coarsened ticks (`coarse`),
+  `step_lost` = lost steps, `step_queue_max` = [most events in one tick,
+  most events in the ring (capped at 255), 0, 0]; `step_fill` = the
+  motion tick's own cost per tick with steps (staging and merge, the
+  player's preemptions taken out). The lean bench feature
+  (`bench-precise-interrupt`) gives the same three cost counters.
+
+Sizes (2026-12-14, flash = vector table + `.kiseki_ramtext` + `.text` +
+`.rodata` + `.data`; RAM = `.kiseki_ramtext` + `.data` + `.bss`; bytes):
+
+| image | flash | of region | RAM (static) |
+|---|---|---|---|
+| SKR `skr-precise-ring` (after the review fix round) | 137 660 | 26.7 % of 516 096 | 41 176 |
+| SKR `skr-precise-interrupt` (for comparison, before the fix round) | 137 308 | 26.6 % | 37 664 |
+| SKR `skr` (burst) | 132 744 | 25.7 % | 35 076 |
+| EBB36 `full/ebb36-precise-ring` (after the review fix round) | 90 724 | 73.8 % of 122 880 (budget 95 %) | 24 804 |
+| EBB36 `full/ebb36` (burst) | 87 084 | 70.9 % | 19 212 |
+
 ## Precise-dma step output (`step-output "precise-dma"`, STM32H7) -- run on the Sovol Zero only
 
 Built for the H723 and the H750 (`src/precise_dma.rs`, K-650; design and
@@ -1973,7 +2077,7 @@ with it. The H723 image has never run. Other boards' default stays
 `burst` until the driven-motor hardware tests (377 to 379) have run
 (decision 8). `cargo build-fw` and `build.rs` refuse it on the G0
 (its DMA cannot reach the GPIO ports; use `precise-interrupt`) and the
-F1, and `precise-interrupt` on the H7.
+F1, and `precise-interrupt` and `precise-ring` on the H7.
 
 * **Rings.** One 512-word ring of BSRR words per GPIO port that carries a
   STEP or DIR pin of a driven motor, numbered in order of first use

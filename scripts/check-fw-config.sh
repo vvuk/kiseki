@@ -123,6 +123,19 @@ expect_refusal 'STM32G0 only' \
     cargo build-fw sovol-zero-main --board \
     --config-node 'firmware { step-output "precise-interrupt"; }' --print
 
+# precise-ring (K-736): the STM32G0's ring step output (the SKR image in
+# the normal set, the bench image and the EBB36 in full/); refused on the
+# H7 with the precise-dma hint.
+expect_out 'step-output "precise-ring"' \
+    cargo build-fw fw/test-configs/skr-precise-ring.kdl --print
+expect_out 'step-mirror "PB5,PB8,PB9"' \
+    cargo build-fw fw/test-configs/full/skr-bench-precise-ring-mirror.kdl --print
+expect_out 'step-output "precise-ring"' \
+    cargo build-fw fw/test-configs/full/ebb36-precise-ring.kdl --print
+expect_refusal 'STM32G0 only' \
+    cargo build-fw sovol-zero-main --board \
+    --config-node 'firmware { step-output "precise-ring"; }' --print
+
 # The accelerometer option: only with the node, not from its declared bus
 # (no real config declares one yet).
 expect_out 'accelerometer "ADXL345"' \

@@ -186,7 +186,12 @@ pub fn after_init(
     #[cfg(step_precise_interrupt)]
     defmt::warn!(
         "timed step output (step-output \"precise-interrupt\") is EXPERIMENTAL: limit {} steps per motor per motion tick, some steps late by a few us (Embassy critical sections); default builds use burst",
-        crate::step_events::LIMITS.steps_per_tick
+        crate::step_irq::LIMITS.steps_per_tick
+    );
+    #[cfg(step_precise_ring)]
+    defmt::warn!(
+        "timed step output (step-output \"precise-ring\") is EXPERIMENTAL and not run on hardware: limit {} steps per motor per motion tick, some steps late by a few us (Embassy critical sections); default builds use burst",
+        crate::step_irq::LIMITS.steps_per_tick
     );
     [Ok(()), Ok(())]
 }
@@ -414,11 +419,11 @@ const _: () = {
 /// burst step output SysTick 0, every line 2; timed step output TIM2 (the
 /// step event interrupt, NVIC position 15, RM0444 Rev 6 table 61, p. 313)
 /// 0, SysTick 1, every other line 2.
-#[cfg(not(step_precise_interrupt))]
+#[cfg(not(step_event_irq))]
 pub const PRIO_SCHEME: kiseki_fw_support::irq_prio::Scheme =
     kiseki_fw_support::irq_prio::Scheme::BURST;
 /// See the burst build's.
-#[cfg(step_precise_interrupt)]
+#[cfg(step_event_irq)]
 pub const PRIO_SCHEME: kiseki_fw_support::irq_prio::Scheme =
     kiseki_fw_support::irq_prio::Scheme::precise_interrupt(
         embassy_stm32::interrupt::Interrupt::TIM2 as u16,
@@ -452,7 +457,8 @@ pub fn set_interrupt_priorities(cp: &mut cortex_m::Peripherals) {
         // mode, so no line is active here, and a pending one is taken at
         // its new level. Every line gets the HAL level below SysTick
         // (which is not running yet), except, with timed step output,
-        // TIM2 above it (not unmasked yet: `step_events::start`).
+        // TIM2 above it (not unmasked yet: `step_events::start` or
+        // `precise_ring::start`).
         #[allow(unsafe_code)]
         unsafe {
             ipr.write(word)

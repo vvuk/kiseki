@@ -31,11 +31,24 @@
 //! so no handler run can interleave with it), instead of pending an entry
 //! that would only take the queue entry.
 //!
-//! What masks it: PRIMASK critical sections (every lock in the firmware;
-//! the M0+ has no BASEPRI), and [`stop`] for good: the overrun guard's
-//! trip, lock-outs through `force_safe_levels`, the panic and hard-fault
-//! handlers, bootloader entry. `discard` (lock-outs, `Shutdown` faults)
-//! runs inside a critical section.
+//! What masks it: PRIMASK critical sections (every lock in the
+//! firmware; the M0+ has no BASEPRI), and [`stop`] for good (until
+//! reset): every `force_safe_levels` (the stall supervisor, the overrun
+//! guard's trip, a refused tick, the panic and hard-fault handlers,
+//! bootloader entry) and `all_off` (the guard's trip, bootloader entry
+//! through `all_off_masked`). The boot's `safe_outputs_early` also
+//! calls `force_safe_levels` before [`start`]: that stop leaves the
+//! interrupt startable ([`STOPPED`], `step_interval::EventIrqStop`'s
+//! boot order). `discard` (lock-outs, `Shutdown` faults) runs inside a
+//! critical section; lock-outs do not stop the interrupt (fw-core
+//! refuses motion afterwards).
+//!
+//! **After a stop** nothing plays again, but the stall supervisor's
+//! `MotionStalled` is cleared by `ClearFault`, so motion could resume:
+//! [`TimedOut::tick_end`] then finds it not running ([`STOPPED`]) with steps
+//! handed over or queued, drops them and reports them lost, and the board
+//! latches `InternalError` at once (K-736 review finding 1, the same in
+//! `precise_ring.rs`).
 //!
 //! RM0444 Rev 6: TIM2 is NVIC position 15 (table 61, p. 313); CC1IF is set
 //! when CNT matches CCR1 (22.3.8, p. 639; 22.4.5 TIMx_SR, p. 671), raises
@@ -49,8 +62,8 @@ use crate::board;
 use embassy_stm32::interrupt;
 use embassy_stm32::pac;
 use kiseki_fw_support::step_interval::{
-    Chord, FillStats, Filler, LEAD_TICKS, Limits, MotorBits, PlayTiming, Player, Queues,
-    STATS_BUSY, STATS_FULL, STATS_LEAN, SharedPlayStats, StepIo,
+    Chord, EventIrqStop, FillStats, Filler, LEAD_TICKS, Limits, MotorBits, PlayTiming, Player,
+    Queues, STATS_BUSY, STATS_FULL, STATS_LEAN, SharedPlayStats, StepIo,
 };
 
 const M: usize = board::MOTOR_COUNT;
@@ -263,6 +276,13 @@ const fn bits(i: usize) -> MotorBits {
 /// initialiser). Nothing is armed: every motor is idle until the first
 /// fill arms the compare.
 pub fn start() {
+    // The event interrupt's boot order: running from here, unless
+    // started before or stopped after a start (then it stays off and every
+    // step latches `InternalError`, `TimedOut::tick_end`).
+    if !STOPPED.start() {
+        defmt::error!("step event interrupt: start refused (started before or stopped)");
+        return;
+    }
     pac::TIM2.dier().modify(|w| w.set_ccie(0, true));
     // SAFETY: unmasking an NVIC line is `unsafe` in cortex-m 0.7.10
     // (`src/peripheral/nvic.rs`) because it can break a critical section
@@ -291,12 +311,22 @@ pub fn discard(clear: impl FnOnce() -> u32) -> u32 {
     })
 }
 
+/// The event interrupt's boot order (`step_interval::EventIrqStop`):
+/// running from [`start`], stopped for good by a [`stop`] after it; the
+/// boot's stop before [`start`] (`hal::safe_outputs_early`) leaves it
+/// startable.
+static STOPPED: EventIrqStop = EventIrqStop::new();
+
 /// No step event from now on (until reset): CC1IE off and the line
-/// masked. Register writes only (the panic and fault handlers call it);
-/// safe in any context. A pulse in progress has completed: the handler
-/// never returns with STEP active, and nothing below it runs while it
-/// does (a hard fault inside it never returns to it).
+/// masked, [`STOPPED`] stopped first (after [`start`]). A load, a store
+/// and register writes only (the panic and fault handlers call it); safe
+/// in any context. A pulse in
+/// progress has completed: the handler never returns with STEP active,
+/// and nothing below it runs while it does (a hard fault inside it never
+/// returns to it). Steps handed over afterwards latch `InternalError`
+/// ([`TimedOut::tick_end`]).
 pub fn stop() {
+    STOPPED.stop();
     pac::TIM2.dier().modify(|w| w.set_ccie(0, false));
     cortex_m::peripheral::NVIC::mask(interrupt::TIM2);
 }
@@ -310,6 +340,8 @@ pub struct TimedOut {
     filler: Option<Filler<M>>,
     /// `FillStats::lost` already reported as a fault.
     lost_seen: u32,
+    /// A sample with steps was handed over this tick.
+    handed: bool,
     #[cfg(feature = "bench-stream")]
     cost: FillCost,
 }
@@ -320,6 +352,7 @@ impl TimedOut {
         Self {
             filler: Filler::new(crate::motion::MOTION_TICK_TICKS, TIMING),
             lost_seen: 0,
+            handed: false,
             #[cfg(feature = "bench-stream")]
             cost: FillCost::new(),
         }
@@ -331,6 +364,7 @@ impl TimedOut {
         #[cfg(feature = "bench-stream")]
         let (t0, b0) = bench_pair();
         let (f, d) = eval.chord_before_last();
+        self.handed = true;
         if let Some(fl) = self.filler.as_mut() {
             let _ = fl.push(
                 &QUEUES,
@@ -352,7 +386,9 @@ impl TimedOut {
     /// Every tick, after the fast path: held entries out, the compare owed
     /// for motors queued while idle (armed here, the handler held off for
     /// the few instructions). `Some(lost)`: steps newly lost (the caller
-    /// latches `InternalError`).
+    /// latches `InternalError`): steps the filler could not queue, and,
+    /// once the event interrupt is stopped ([`stop`]), every step handed
+    /// over or queued (dropped here; at least 1 is reported).
     #[inline(always)]
     pub fn tick_end(&mut self) -> Option<u32> {
         let f = self.filler.as_mut()?;
@@ -362,12 +398,22 @@ impl TimedOut {
         #[cfg(feature = "bench-stream")]
         self.cost.end_tick();
         let lost = f.stats.lost;
-        if lost != self.lost_seen {
-            let new = lost.wrapping_sub(self.lost_seen);
-            self.lost_seen = lost;
-            return Some(new);
+        let mut new = lost.wrapping_sub(self.lost_seen);
+        self.lost_seen = lost;
+        let handed = core::mem::take(&mut self.handed);
+        if STOPPED.unplayable(handed, || (0..M).any(|i| !QUEUES.is_empty(i))) {
+            new = new.wrapping_add(self.drop_unplayable());
         }
-        None
+        (new != 0).then_some(new)
+    }
+
+    /// The event interrupt is stopped and steps wait: drop them all and
+    /// return their count, at least 1.
+    #[cold]
+    #[inline(never)]
+    fn drop_unplayable(&mut self) -> u32 {
+        let f = &mut self.filler;
+        discard(|| f.as_mut().map_or(0, Filler::clear)).max(1)
     }
 
     /// Lock-out or `Shutdown` fault: drop every step not yet on the pins

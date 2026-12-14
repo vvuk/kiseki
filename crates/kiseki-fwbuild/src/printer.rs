@@ -86,13 +86,14 @@ pub fn resolve_stm32(
         ));
     }
     if let Some(s) = &fw.step_output
-        && s.value == "precise-interrupt"
+        && (s.value == "precise-interrupt" || s.value == "precise-ring")
         && !g0
     {
         return Err(fail(
             &s.origin,
             format!(
-                "`step-output \"precise-interrupt\"` is built for the STM32G0 only (board {}); leave it out{}",
+                "`step-output \"{}\"` is built for the STM32G0 only (board {}); leave it out{}",
+                s.value,
                 d.board.id,
                 if family == ChipFamily::H7 {
                     " (the STM32H7's precise output is `step-output \"precise-dma\"`)"

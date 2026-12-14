@@ -819,7 +819,12 @@ burst output.
 **Stops.** Ordinary stops (halt, host stop, session end, `StopMotion`
 faults, triggered stops) let queued entries play out (at most the lead,
 two ticks); lock-outs and `Shutdown` faults drop them inside a critical
-section (DECIDED, `docs/decisions.md`).
+section (DECIDED, `docs/decisions.md`). The terminal paths and the stall
+supervisor stop the event interrupt until reset; since the stall's
+`MotionStalled` can be cleared, the first tick afterwards with steps
+handed over or queued drops them and latches `InternalError` at once
+(K-736 review finding 1, as precise-ring): a motion stall on a G0 timed
+image now needs a reset before it moves again.
 
 **Simulator and tests.** The simulator runs the firmware's filler and
 handler on a counter that follows the device clock (`SimTimedSpec::
@@ -836,6 +841,81 @@ the end instant), worst error 0.26 us at one step per tick or more and
 7.0 us at the slowest steps checked (within the chord bound dp / v),
 X cruise intervals within one device tick (0.1 us) of 125 us. (At 10
 kHz: worst 0.86 us.)
+
+## Precise-ring step output (G0, behind `step-output "precise-ring"`; EXPERIMENTAL, not run on hardware)
+
+**Experimental; the default is burst. Never run on hardware** (its
+hardware tests are filed for K-736 slice 3). Design, decisions and the
+review amendments: `docs/g0-precise-ring-proposal.md` (K-736). Code:
+`kiseki-fw-support` `step_event_ring` (merger, ring, player, cost model;
+host-tested and run by the simulator), the firmware glue
+`fw/kiseki-fw-stm32/src/precise_ring.rs` (`fw/README.md` "Precise-ring
+step output").
+
+**Mechanism.** The motion tick (5 kHz, the evaluation two ticks ahead as
+precise-interrupt) turns each motor sample with steps into one entry
+(`Filler::entry`: the chord, the incremental reciprocal; at most two per
+motor and tick, fw-core's catch-up) and, at the tick's end, merges every
+motor's entries in time order into one ring of ready-to-write BSRR words
+with their device tick (256 events). A STEP event is one write of the
+STEP port: every motor whose step is due within the tick's group window
+(0.5 us) and whose own least period and DIR setup have passed. A DIR
+change is its own event on its port. The step event interrupt (TIM2
+compare, the highest priority) only pops events: it is armed `lead`
+before an event, waits for its tick, writes it (STEP: set word, 3 ticks =
+375 ns high, reset word), and arms the next or plays it in the same run
+when it is within 2 us (at most four STEP writes per run).
+
+**Rules** (`step_event_ring` module doc; property-tested on every pin
+write): exact counts and directions per motor; STEP high and low at least
+3 ticks; at least 2 us between two steps of one motor; DIR written at
+least 1 us before the motor's next step and 1 us after its last falling
+edge; the ring's due ticks never decrease (the merger clamps an event to
+the last pushed one, counted). A player held off by an interrupt-masked
+section catches up without compressing any gap below the smaller of the
+planned gap and the least period, so every per-motor rule still holds on
+the pins. Above the event budget (28 events per tick) the tick's group
+window widens to `T / budget` (coarsening: different motors' steps share
+events, up to 7 us early); one motor's steps are never merged, so the
+per-motor limit below stays. With today's estimated costs the tick
+budget, not the event budget, sets that limit at every motor count, so
+coarsening acts only above the limit, in a tick that already raises
+`Late`; whether it earns its keep (the user's decision 3 wanted travel to
+degrade without `Late`) is decided from the costs hwtests 390 and 391
+measure (K-739, K-740).
+
+**Limit** (`step_event_ring::g0_ring`, from cost ESTIMATES until hwtest
+390 measures them: an event 200 cycles in the interrupt, per merged step
+40 cycles plus 16 per motor slot of the board (100 with four), 48 per
+push; the whole tick within 7/8 of the period, a catch-up tick of two
+samples per motor within 3/2): SKR (four motors) 5 steps per tick =
+25 000 steps/s per motor, EBB36 (one motor) 26. Above the limit a sample
+still plays in full and `Late` StopMotion is raised, as the other
+outputs. Steps the merger cannot place (a full ring, a third sample of a
+motor in one tick) latch `InternalError`.
+
+**Stops.** Ordinary stops (halt, host stop, session end, `StopMotion`
+faults, triggered stops) let the events in the ring play out (at most the
+two-tick lead plus the current tick). Lock-outs and `Shutdown` faults drop
+every event and staged entry under PRIMASK (the ring's head moved to its
+tail and the merger cleared: by reading 2-3 us) and count them afterwards;
+every motor's next entry then writes DIR first. Lock-outs do not stop the
+event interrupt (fw-core refuses motion afterwards). The terminal paths
+(panic, hard fault, the overrun guard's trip, a refused tick, bootloader
+entry, the stall supervisor) stop it before forcing the STEP pins
+inactive, until reset. Because the stall supervisor's `MotionStalled` can
+be cleared, a stopped interrupt is made loud: the first tick afterwards
+with steps handed over or waiting drops them and latches `InternalError`
+at once (the same in precise-interrupt): a motion stall on a G0 timed
+image now needs a reset before it moves again. The boot's own safe levels
+stop it before its start, which leaves it startable
+(`step_interval::EventIrqStop`).
+
+**Simulator and tests.** `SimStepOutput::PreciseRing` runs the same
+merger and player on the simulated counter (STM32G0 devices); host tests
+and the end-to-end figures are in the proposal's section 10 (worst error
+0.4 us at one step per tick or more, 7.1 us at the slowest steps checked;
+X cruise within one device tick of 125 us).
 
 ## Validation at enqueue (fw-core, implemented, impl)
 

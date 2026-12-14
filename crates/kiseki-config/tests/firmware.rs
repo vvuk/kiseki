@@ -874,6 +874,17 @@ fn timed_step_output_without_a_driven_motor_is_refused() {
         e.contains("`step-output \"precise-interrupt\"`") && e.contains("drives no motor"),
         "{e}"
     );
+    // precise-ring (K-736) likewise.
+    let v = view(
+        "precise-ring-none",
+        "    link \"usb\" id=\"a\"\n    firmware { step-output \"precise-ring\"; }",
+    )
+    .unwrap();
+    let e = kiseki_config::firmware_options::derive(&v, 0).unwrap_err();
+    assert!(
+        e.contains("`step-output \"precise-ring\"`") && e.contains("drives no motor"),
+        "{e}"
+    );
     let text = "format-version 1\ndevice \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\" id=\"a\"\n    firmware { step-output \"precise-interrupt\"; }\n}\nstepper \"e\" motor=\"main:E\" { }\n";
     let v =
         PrinterConfig::load_firmware(write("precise-interrupt-one", &[("p.kdl", text)]), &opts())

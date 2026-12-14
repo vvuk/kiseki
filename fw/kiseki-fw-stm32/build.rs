@@ -398,21 +398,34 @@ fn main() {
     // Step output (bean ksk-3kkc, docs/step-timing-proposal.md): `burst`
     // (default: every sample's steps as one burst in the motion tick),
     // `precise-interrupt` (G0 only: steps placed inside the tick, played by the TIM2
-    // compare interrupt; motion tick 5 kHz) or `precise-dma` (H7 only:
-    // timer-paced DMA playback of per-port rings, `precise_dma.rs`,
-    // docs/h7-dma-step-output-proposal.md; motion tick 20 kHz).
-    let (precise_interrupt, precise_dma) = match opt(OptionKey::StepOutput).as_deref() {
-        None | Some("burst") => (false, false),
-        Some("precise-interrupt") => (true, false),
-        Some("precise-dma") => (false, true),
+    // compare interrupt; motion tick 5 kHz), `precise-ring` (G0 only: the
+    // motion tick merges every motor's steps into a ring of BSRR writes a
+    // minimal TIM2 compare interrupt plays, `precise_ring.rs`,
+    // docs/g0-precise-ring-proposal.md, K-736; motion tick 5 kHz) or
+    // `precise-dma` (H7 only: timer-paced DMA playback of per-port rings,
+    // `precise_dma.rs`, docs/h7-dma-step-output-proposal.md; motion tick
+    // 20 kHz).
+    let step_output = opt(OptionKey::StepOutput);
+    let (precise_interrupt, precise_ring, precise_dma) = match step_output.as_deref() {
+        None | Some("burst") => (false, false, false),
+        Some("precise-interrupt") => (true, false, false),
+        Some("precise-ring") => (false, true, false),
+        Some("precise-dma") => (false, false, true),
         Some(v) => fail(format!(
-            "step-output \"{v}\": expected `burst`, `precise-interrupt` or `precise-dma`"
+            "step-output \"{v}\": expected `burst`, `precise-interrupt`, `precise-ring` or `precise-dma`"
         )),
     };
-    if precise_interrupt && !matches!(family, Family::G0) {
+    // Either G0 output played by the TIM2 step event interrupt.
+    let event_irq = precise_interrupt || precise_ring;
+    if event_irq && !matches!(family, Family::G0) {
         fail(format!(
-            "board {}: step-output \"precise-interrupt\" is built for the STM32G0 only ({} family{}); build without it",
+            "board {}: step-output \"{}\" is built for the STM32G0 only ({} family{}); build without it",
             board.id,
+            if precise_ring {
+                "precise-ring"
+            } else {
+                "precise-interrupt"
+            },
             family.name(),
             if family == Family::H7 {
                 ": its precise output is step-output \"precise-dma\""
@@ -434,21 +447,34 @@ fn main() {
         ));
     }
     println!("cargo::rustc-check-cfg=cfg(step_precise_interrupt)");
+    println!("cargo::rustc-check-cfg=cfg(step_precise_ring)");
+    println!("cargo::rustc-check-cfg=cfg(step_event_irq)");
     println!("cargo::rustc-check-cfg=cfg(step_precise_dma)");
     println!("cargo::rustc-check-cfg=cfg(step_precise)");
-    if precise_interrupt || precise_dma {
+    if event_irq || precise_dma {
         println!("cargo::rustc-cfg=step_precise");
     }
     if precise_dma {
         println!("cargo::rustc-cfg=step_precise_dma");
     }
+    if event_irq {
+        println!("cargo::rustc-cfg=step_event_irq");
+    }
+    if precise_ring {
+        println!("cargo::rustc-cfg=step_precise_ring");
+    }
     if precise_interrupt {
         println!("cargo::rustc-cfg=step_precise_interrupt");
-        if !ram_tick {
-            println!(
-                "cargo::warning=step-output \"precise-interrupt\" without tick-in-ram: the step event interrupt runs from flash (wait states; not the measured configuration)"
-            );
-        }
+    }
+    if event_irq && !ram_tick {
+        println!(
+            "cargo::warning=step-output \"{}\" without tick-in-ram: the step event interrupt runs from flash (wait states; not the measured configuration)",
+            if precise_ring {
+                "precise-ring"
+            } else {
+                "precise-interrupt"
+            }
+        );
     }
     // memory.x is written below, once the motor table is known: the
     // `tick-in-ram` section list depends on whether any motor is driven.
@@ -975,20 +1001,29 @@ fn main() {
     // step path: the compiler drops the step functions, so `tick-in-ram`
     // places only the tick's segment functions, and the image carries the
     // `__kiseki_no_motors` marker `check-tick-code.sh` reads.
-    if (precise_interrupt || precise_dma) && driven == 0 {
+    if (event_irq || precise_dma) && driven == 0 {
         fail(format!(
             "board {}: step-output \"{}\" with no driven motor (every motor unused): \
              there is no step to time; build without it",
             board.id,
             if precise_dma {
                 "precise-dma"
+            } else if precise_ring {
+                "precise-ring"
             } else {
                 "precise-interrupt"
             }
         ));
     }
     let ramtext_sections = if ram_tick {
-        ramtext_sections(precise_interrupt, driven > 0)
+        ramtext_sections(
+            match (precise_interrupt, precise_ring) {
+                (true, _) => StepPath::Timed,
+                (_, true) => StepPath::Ring,
+                _ => StepPath::Burst,
+            },
+            driven > 0,
+        )
     } else {
         String::new()
     };
@@ -1044,6 +1079,21 @@ fn main() {
             } else {
                 "precise-dma: kiseki_fw_support::step_ring::h7_dma, the fill's cost model and the reversal rule (every driven motor's DIR on its STEP's port)"
             },
+        )
+    } else if precise_ring {
+        // The merger's and the player's cost model with every driven motor
+        // at the limit, the merger's tracks every motor slot
+        // (kiseki_fw_support::step_event_ring::g0_ring).
+        let l = kiseki_fw_support::step_event_ring::g0_ring(driven, res.motors.len() as u32);
+        if l.steps_per_tick == 0 {
+            fail(format!(
+                "board {}: precise-ring: a motion tick with {driven} motors at one step per tick does not fit the period (kiseki_fw_support::step_event_ring::g0_ring)",
+                board.id
+            ));
+        }
+        (
+            l.steps_per_tick,
+            "precise-ring: kiseki_fw_support::step_event_ring::g0_ring, the player's share and the tick budget with every motor at the limit",
         )
     } else if precise_interrupt {
         let motors = res.motors.iter().filter(|m| !m.unused).count() as u32;
@@ -1434,10 +1484,17 @@ fn main() {
         println!("cargo::rustc-cfg=neopixel");
     }
     rs.push_str(&kiseki_fw_support::tables::neopixel_render(&res, neo_g0));
-    if precise_interrupt {
+    if event_irq {
+        // precise-ring writes the same BSRR words (one STEP port, DIR per
+        // port, the analyser mirrors).
         let t = kiseki_fw_support::tables::precise_interrupt_bits(&res).unwrap_or_else(|e| {
             fail(format!(
-                "step-output \"precise-interrupt\": board {}: {e}",
+                "step-output \"{}\": board {}: {e}",
+                if precise_ring {
+                    "precise-ring"
+                } else {
+                    "precise-interrupt"
+                },
                 board.id
             ))
         });
@@ -1770,18 +1827,49 @@ const RAMTEXT_TIMED: &[(&str, &str)] = &[
     ),
 ];
 
+/// `tick-in-ram` with `step-output "precise-ring"`: the step event
+/// interrupt (TIM2, `RingPlayer::service` inlined into it) and the motion
+/// tick's out-of-line ring functions (the hand-over with `Merger::stage`
+/// inlined, the merge at the tick's end, the reciprocal update on a speed
+/// change). The bench's lateness note and the capped run's return stay
+/// in flash: statistics and rare.
+const RAMTEXT_RING: &[(&str, &str)] = &[
+    ("TIM2", ".text.TIM2"),
+    (
+        "motion::step_timed_out",
+        ".text*._R*14kiseki_fw_core6motion14step_timed_out*",
+    ),
+    (
+        "step_event_ring::Merger::tick_end",
+        ".text*._R*17kiseki_fw_support15step_event_ring*6Merger*8tick_end*",
+    ),
+    (
+        "step_interval::recip_change",
+        ".text*._R*17kiseki_fw_support13step_interval12recip_change*",
+    ),
+];
+
+/// Which step path `tick-in-ram` places.
+#[derive(Clone, Copy)]
+enum StepPath {
+    Burst,
+    Timed,
+    Ring,
+}
+
 /// The `.kiseki_ramtext` output section: [`RAMTEXT_FUNCTIONS`] in order,
 /// each between two symbols an ASSERT checks; VMA at the start of RAM,
 /// load image in FLASH between the vector table and `.text` (counted by
 /// the size budget like all other flash). With no driven motor the step
 /// path's lists are left out (the compiler drops those functions).
-fn ramtext_sections(precise_interrupt: bool, motors: bool) -> String {
+fn ramtext_sections(path: StepPath, motors: bool) -> String {
     let mut body = String::new();
     let mut checks = String::new();
-    let step_path: &[(&str, &str)] = match (motors, precise_interrupt) {
+    let step_path: &[(&str, &str)] = match (motors, path) {
         (false, _) => &[],
-        (true, true) => RAMTEXT_TIMED,
-        (true, false) => RAMTEXT_BURST,
+        (true, StepPath::Timed) => RAMTEXT_TIMED,
+        (true, StepPath::Ring) => RAMTEXT_RING,
+        (true, StepPath::Burst) => RAMTEXT_BURST,
     };
     let list = RAMTEXT_FUNCTIONS.iter().chain(step_path);
     for (i, (name, pat)) in list.enumerate() {

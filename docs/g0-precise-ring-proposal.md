@@ -4,7 +4,8 @@ Status: **ACCEPTED** by the user on 2026-12-14 with all four
 recommendations of section 9 (DECIDED there), and with the coordinator's
 review amendments of the same day (folded into sections 1 to 7; they
 override the first draft, see section 3a). Slice 1 (host and simulator)
-is built (section 10); slices 2 (firmware) and 3 (hardware) are not.
+is built (section 10), slice 2 (firmware) too (section 11); slice 3
+(hardware, hwtests 390 to 392) is not run.
 Lific: K-736, plan K-PLAN-18.
 
 This proposal adds a build-time selectable G0 timed step-output mode
@@ -119,9 +120,10 @@ Stored as three words per slot. With ring capacity `N = 256`
   tick (the event budget plus slack), so it is at most about a third
   full in steady state.
 * **Lock-free SPSC (`EventRing<N>`):** `head` (written by the player),
-  `tail` (written by the merger), `idle` (1: the player found the ring
-  empty and armed nothing; written by the player at the end of each run,
-  and by `arm_idle` and `drop_all` with the player held off), the slots
+  `tail` (written by the merger), `armed` (0, idle: the player found the
+  ring empty and armed nothing; written by the player at the end of each
+  run, and by `arm_idle` and `drop_all` with the player held off; idle is
+  0 so that the `static` ring is all zero, in `.bss`), the slots
   as `[[AtomicU32; 3]; N]`. Load/store atomics only (Release on the
   publishing index store, Acquire on the other side's): **no `unsafe`**
   (the first draft's `UnsafeCell` slots are not needed; on the
@@ -219,14 +221,12 @@ pulse low time) still holds on the pins.
 4. Grouping fires early: a motor joins an event at `best` only if its
    own earliest allowed time is `<= best`.
 5. Coarsening, simplified: grouping merges only different motors' steps;
-   `group` chosen once per tick from the staged step total. **Correction
-   of the first draft:** there is still a hard per-motor limit
+   `group` chosen once per tick from the staged step total. One motor's
+   steps are never merged, so there is a per-motor limit
    (`MAX_STEPS_PER_TICK <= event_budget`; above it the sample still plays
-   in full and the board raises `Late`); coarsening bounds the events per
-   tick, it does not remove a speed wall. A one-motor board (EBB36) gains
-   nothing from it. With the conservative costs of section 5 the tick
-   budget binds before the event budget at the advertised limit, so
-   coarsening acts only above the limit (where `Late` is raised).
+   in full and the board raises `Late`), and a one-motor board (EBB36)
+   gains nothing from coarsening. How this stands against the user's
+   decision 3: the "As built" note under it (section 9).
 6. Constant step latency: `lead` constant, armed at `due - lead`, always
    waiting for `due` before the write.
 7. Cost model: conservative estimates, the limit derived by `g0_ring`
@@ -239,9 +239,10 @@ pulse low time) still holds on the pins.
 | condition | behaviour |
 |---|---|
 | Triggered stop, halt, host stop, session end, `StopMotion` fault, host loss | `fw-core` stops queuing new samples; events already rendered in the ring play out (at most the lead, two ticks, plus the current one). Positions stay bit-exact; no host change. |
-| Lock-out or `Shutdown` fault (`discard_steps`) | Inside `cortex_m::interrupt::free`: `RingPlayer::drop_all` (pops every event, summing their `steps`, sets `idle`) + `Merger::clear` (staged steps; every motor's planned DIR becomes unknown, so its next entry writes DIR first), then the compare disarmed. Returns the exact count of steps not on the pins, as `precise-interrupt`'s discard. **Bound:** one pass over at most `N` = 256 events (a load and an add each, about 1 500 cycles = 24 us under PRIMASK); acceptable on a lock-out only. |
-| `force_safe_levels`, panic, hard fault, overrun guard trip, `all_off` | Call `precise_ring::stop()` (`CC1IE = false`, `NVIC::mask(TIM2)`) **before** forcing STEP pins inactive. The player never returns with STEP active. |
-| Restart after lock-out / stop | Lock-outs hold until reset (unchanged). After a `Shutdown` cleared by `ClearFault`, the next entry of each motor writes DIR first. |
+| Lock-out or `Shutdown` fault (`discard_steps`) | Inside `cortex_m::interrupt::free`: `RingPlayer::drop_all` (O(1): the head moved to the tail, `idle` set), the compare disarmed, `Merger::clear` (staged steps; every motor's planned DIR becomes unknown, so its next entry writes DIR first). Afterwards, unmasked, `EventRing::steps_in` counts the dropped events' steps: the exact count of steps not on the pins, as `precise-interrupt`'s discard. **Bound** (fix round, review finding 4): by reading about 100-200 cycles masked (2-3 us at 64 MHz) with four tracks, the merger's clear being most of it; hwtest 390 measures it. (Before the fix round the drop popped every event under PRIMASK: about 8-10 k cycles, 130-160 us, for a full ring.) Lock-outs do not stop the event interrupt: fw-core refuses motion afterwards. |
+| `force_safe_levels` (panic, hard fault, overrun guard trip, refused tick, bootloader entry, stall supervisor), `all_off` (guard trip, bootloader entry) | Call `precise_ring::stop()` (stops the latch, then `CC1IE = false`, `NVIC::mask(TIM2)`) **before** forcing STEP pins inactive. The player never returns with STEP active. The interrupt stays stopped until reset. The boot's `safe_outputs_early` also forces the safe levels, before `start()`: the latch (`step_interval::EventIrqStop`: not started, running, stopped) ignores a stop before `start()`, and `start()` runs it once; a later `start()` is refused (delta review D1). |
+| Stall supervisor, then `ClearFault` (fix round, review finding 1) | The stall supervisor's `MotionStalled` is a `StopMotion` fault that `ClearFault` clears, but its `all_off` stopped the event interrupt for good. So the motion tick's end checks the stop latch (`step_interval::EventIrqStop`): once stopped, a tick with steps handed over or events waiting drops them (`discard`) and latches `InternalError` (`INTERNAL_STEPS_LOST`) at once, instead of leaving them silently unplayed until the ring fills. The interrupt is not restarted after a stall. In effect a stall ends motion until reset in both G0 timed outputs (`precise-interrupt` had the same defect and the same fix): a motion stall on a G0 timed image now needs a reset. |
+| Restart after lock-out / stop | Lock-outs and a stopped event interrupt hold until reset. After a `Shutdown` cleared by `ClearFault` (the interrupt not stopped), the next entry of each motor writes DIR first. |
 
 ## 5. Config, build surface, and safety checks
 
@@ -253,24 +254,38 @@ pulse low time) still holds on the pins.
     `cfg(step_precise)`; refuses non-G0, `driven == 0`, `STEP_PORTS.len()
     != 1`; adds `precise_ring` hot symbols to `RAMTEXT` under
     `tick-in-ram`)
-* **Cost model (`step_event_ring::g0_ring(motors)`, built):** the same
-  shape of bounds as `g0_timed`: the player's share 1/2 of the tick
+* **Cost model (`step_event_ring::g0_ring(motors, tracks)`, built):** the
+  same shape of bounds as `g0_timed`: the player's share 1/2 of the tick
   (`events * event <= share`), the whole tick 7/8
-  (`tick_guard::budget`: `other + m fill + m L step + events (push +
-  event) <= budget`), `L <= event_budget` (one motor's steps are one event
-  each), `L * min_period <= T`; `events = min(m L, event_budget +
-  COARSE_SLACK)`, `event_budget = share / event - COARSE_SLACK` (28).
+  (`tick_guard::budget`: `other + m fill + m L s + events (push + event)
+  <= budget`, a merged step costing `s = step + k step_track` with `k`
+  the merger's tracks, every motor slot of the board, inert ones too),
+  `L <= event_budget` (one motor's steps are one event each), `L *
+  min_period <= T`; `events = min(m L, event_budget + COARSE_SLACK)`,
+  `event_budget = share / event - COARSE_SLACK` (28). The catch-up tick
+  (two samples per motor after a held tick: `2 other + 2 m fill + 2 m L s
+  + E2 push + events event`, two windows pushed, one played meanwhile) is
+  bounded by 3/2 of the period, as the burst output's catch-up tick: the
+  next tick then enters at most half a period late. It is above the
+  guard's per-tick budget at the limit (SKR about 1 960 of 1 400), which
+  is safe: one follows each held tick, the guard trips only on 8
+  over-budget ticks in a row, and a trip is the safe direction.
   `G0_RING_COST`, **ESTIMATES**, deliberately conservative until `hwtest
   390` measures: `event` 25 ticks (200 cycles; an instruction count gives
-  150-200), `step` 13 (100 cycles per merged step, the top of the 60-100
-  estimate), `push` 6 (48 cycles), `fill` 40 and `other` 190 (as
-  `G0_COST`, measured for the interval filler and the four-motor tick).
-  Result: **SKR (four motors) 5 steps per tick = 25 000 steps/s per motor**
-  (tick 1 230 of 1 400, player 500 of 800), three motors 8, two 12, one
-  motor (EBB36) 26, eight 2. Compile-time asserts in `step_event_ring.rs`
-  keep the modelled tick within the guard's budget and the player within
-  its share for 1 to 8 motors; slice 2 asserts the board's
-  `MAX_STEPS_PER_TICK` against it.
+  150-200), `step` 5 + `step_track` 2 per track (13 = 100 cycles per
+  merged step with four tracks, the top of the 60-100 estimate; fewer than
+  four tracks are counted as four until measured), `push` 6 (48 cycles),
+  `fill` 40 and `other` 190 (as `G0_COST`, measured for the interval
+  filler and the four-motor tick). Result (motors = tracks): **SKR (four
+  motors) 5 steps per tick = 25 000 steps/s per motor** (tick 1 230 of 1
+  400, catch-up tick 1 960 of 2 400, player 500 of 800), three motors 8,
+  two 12, one motor (EBB36) 26, five 4, six 3, seven 2 (3 before the fix
+  round's per-track term), eight 2; more tracks than moving motors lower
+  it (one motor with eight tracks 22). Compile-time asserts in
+  `step_event_ring.rs` keep the modelled tick within the guard's budget,
+  the catch-up tick within 3/2 of the period and the player within its
+  share for 1 to 8 motors and every track count; slice 2 asserts the
+  board's `MAX_STEPS_PER_TICK` against it.
 * **Bench telemetry (`bench-stream`):**
   * Reuses `TimingPage::StepEvents` (setting `precise_interrupt: true`)
     and `TimingPage::StepFill` for event counts, busy ticks, max run,
@@ -312,7 +327,7 @@ pulse low time) still holds on the pins.
 | Flash | ~3-5 KiB over `burst` (similar to `precise-interrupt`, no dense clearing or `Player` state machine) | Check EBB36 (120 KiB, 95% budget) in Slice 2 |
 | Wire | 0 bytes (`SCHEMA_HASH` unchanged) | Reuses `StepEvents`/`StepFill` |
 | CPU (ISR) | 150-200 cycles per event (modelled 25 device ticks = 3.1 us) | Estimate; `hwtest 390` measures |
-| CPU (motion tick) | 60-100 cycles per merged step (modelled 13 ticks) + 48 per event + ~40 ticks per motor sample | Estimate; `hwtest 390` measures |
+| CPU (motion tick) | 60-100 cycles per merged step with four tracks (modelled 5 + 2 per track: 13 ticks) + 48 per event + ~40 ticks per motor sample | Estimate; `hwtest 390` measures |
 
 ## 8. Staged build plan
 
@@ -327,12 +342,20 @@ pulse low time) still holds on the pins.
 1. **Mode name and `precise-interrupt` coexistence:** **DECIDED:** add `"precise-ring"` alongside `"precise-interrupt"` (keeps side-by-side comparison easy until hardware confirms `"precise-ring"` dominates).
 2. **Motion tick rate:** **DECIDED:** start at **5 kHz** (`G0_TIMED_PERIOD = 1600`, matches `precise-interrupt`, doubles per-tick merge horizon and lowers fixed tick overhead).
 3. **Adaptive coarsening vs hard cap:** **DECIDED:** widen `group` automatically above `EVENT_BUDGET` so high-speed travels degrade smoothly without hitting `Late` or `TickOverrun`.
+
+   **As built (not yet met; review finding 2, 2026-12-14):** the merger
+   widens `group` above the event budget as decided, but one motor's steps
+   are never merged, so the per-motor limit and `Late` above it remain.
+   With today's ESTIMATED costs (section 5) the tick budget, not the event
+   budget, sets the advertised limit at every motor count (`m L` stays
+   below the event budget of 28), so coarsening acts only above the limit,
+   in a tick that already raises `Late`. Whether it earns its keep is
+   decided from the costs hwtests 390 and 391 measure (K-739, K-740): they
+   may raise the limit past the event budget (coarsening then acts within
+   the limit), or show it should be removed. The user decides then.
 4. **New `unsafe`:** **DECIDED:** accept `NVIC::unmask(TIM2)` + single-writer/single-reader `EventRing` (`UnsafeCell` with `Acquire`/`Release` indices, Miri-tested like `spsc.rs`) in `docs/decisions.md`'s `unsafe` register.
 
-Notes on section 9 after the review: decision 3's wording "without
-hitting `Late`" is corrected by amendment 5 (section 3a): coarsening
-bounds events per tick; one motor's steps are never merged, so the
-per-motor limit and `Late` above it remain. Decision 4 accepted an
+Note on decision 4 as built: decision 4 accepted an
 `UnsafeCell` ring; as built the ring needs no `unsafe` (atomic slots,
 section 3), so only slice 2's `NVIC::unmask(TIM2)` and the player's
 owned state (as `step_events.rs`) remain for the register.
@@ -375,3 +398,83 @@ owned state (as `step_events.rs`) remain for the register.
   (the group) early; a player 5 to 20 us late adds at most 39 ticks
   beyond its lateness; coarsened ticks at 4 motors with 42 to 54 steps
   per tick: at most 21 events per tick (budget 28).
+
+## 11. As built: slice 2 (firmware)
+
+* `fw/kiseki-fw-stm32/src/precise_ring.rs`: `RING` (`EventRing<256>`,
+  `.bss`), `PLAYER` (`RingPlayer` in an owned `UnsafeCell`, as
+  `step_events.rs`), the TIM2 handler (`RingPlayer::service` against the
+  same `StepIo` as precise-interrupt), `start` (CC1IE, `NVIC::unmask`),
+  `stop`, `discard`, `TimedOut` (the motion tick's side in `BoardHal`:
+  `push` -> `Merger::stage`, `tick_end` -> `Merger::tick_end` and
+  `arm_idle` under PRIMASK, the lost-step latch, `discard`, the bench's
+  statistics and fill cost), `LIMITS` = `g0_ring(available motors)`,
+  `LEAD` = two motion ticks. Compile-time asserts as `step_events.rs`
+  (limit = `MAX_STEPS_PER_TICK` outside bench images, handler within its
+  share, tick within the guard's budget, one STEP port, timing valid) plus
+  the limit within the event budget and the merger constructible.
+* The board glue shared with precise-interrupt is under a new cfg
+  `step_event_irq` (either G0 timed output) and reaches the mode's module
+  as `crate::step_irq` (a `use ... as` in `main.rs`): `hal.rs`
+  (`force_safe_levels`, `all_off`, `step_lead`, `step_timed`,
+  `flush_steps`, `discard_steps`, `timed_tick_end`, the bench words),
+  `motion.rs` (5 kHz tick, `start` before SysTick, the player's busy time
+  out of the tick's own cost, the lost-step latch), `chip/g0.rs` (the
+  priority scheme). The precise-interrupt image is the same code as
+  before (only the cfg and path names changed).
+* Build: `step-output "precise-ring"` in `kiseki-config` (parse),
+  `kiseki-fwbuild` (refused off the G0 at the option's line, the
+  no-driven-motor refusal shared), `build.rs` (`cfg(step_precise_ring)`,
+  `step_event_irq`, `step_precise`; refusals off the G0, with no driven
+  motor, with STEP on more than one port; `MAX_STEPS_PER_TICK` from
+  `g0_ring`; `RAMTEXT_RING` under `tick-in-ram`: `TIM2`,
+  `step_timed_out`, `Merger::tick_end`, `recip_change`).
+  `fw/check-tick-code.sh` bounds them on the SKR image.
+* Slice 1 changed for the hardware: the ring's idle word became `armed`
+  (0 idle) so the static ring needs no 3 KiB load image in flash;
+  `Merger::tick_end` is `#[inline(never)]` (one function for the
+  `tick-in-ram` list and the code bound); the budget test multiplies with
+  `wrapping_mul` (`saturating_mul` called a 64-bit multiply helper on the
+  M0+) and `Merger::new` refuses a budget above the period.
+* Bench words (no wire change): `fw/README.md` "Precise-ring step output".
+* Sizes (2026-12-14): SKR image 136 532 bytes of flash (precise-interrupt
+  137 308, burst 132 744), static RAM 41 088 (precise-interrupt 37 664);
+  EBB36 90 428 bytes (73.6 % of 122 880, budget 95 %; burst 87 084). No
+  compile-out for one motor was needed.
+* Test configs: `skr-precise-ring` (normal set, clippy and tick-code),
+  `full/skr-bench-precise-ring-mirror`, `full/ebb36-precise-ring`,
+  `refusals/h7-precise-ring.options.kdl` (build.rs's own refusal,
+  `check-fw.sh full`).
+
+## 12. As built: review fix round (2026-12-14)
+
+The review (`precise-ring-slices-1-2.md`, 2 major, 6 minor, 6 notes)
+changed:
+
+* A stopped event interrupt is loud (finding 1, section 4's stall row),
+  in both G0 timed outputs: `stop()` sets `step_interval::EventIrqStop`;
+  `TimedOut::tick_end` drops what is handed over or waiting once stopped
+  and latches `InternalError` at once.
+* Decision 3's "As built" note (finding 2); the coarsening's
+  `COARSE_SLACK` is documented as an observation from its own test, not a
+  bound (note 13).
+* The lock-out drop is O(1) under PRIMASK, the count taken afterwards
+  (finding 4; section 4).
+* The cost model grows with the merger's tracks and bounds the catch-up
+  tick (findings 6 and 7; section 5): the limits of one to six and eight
+  motors are unchanged, seven motors 2 (was 3), more tracks than motors
+  lower.
+* Tests: the armed word's polarity (finding 3), a stopped player
+  (finding 1), a jittered player with spurious entries preempting the
+  merge, one to four motors just under their limits (finding 8), the
+  stop latch, the per-track and catch-up limits.
+* The run length's DIR writes (note 10) and the `lead` against the
+  instruction path (note 12) are stated in `RingTiming`; notes 11 and 14
+  are K-744.
+* Delta review D1 (2026-12-14): the boot's `safe_outputs_early` stop set
+  the first latch for good, so no timed move could run; `EventIrqStop`
+  now has the boot order (not started, running, stopped; a stop before
+  `start()` ignored, a second `start()` refused), host-tested; the glue
+  only calls it.
+* Sizes after the fix round: SKR image 137 660 bytes of flash (static
+  RAM 41 176), EBB36 90 724 (73.8 % of 122 880).

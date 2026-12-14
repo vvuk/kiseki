@@ -284,11 +284,13 @@ run on hardware.
   (`docs/g0-precise-ring-proposal.md`, K-736: every motor's steps merged
   in the motion tick into one time-ordered ring of BSRR writes, played by
   a minimal compare interrupt), has its merger, ring, player and cost
-  model in `kiseki-fw-support` `step_event_ring` (host-tested) and the
+  model in `kiseki-fw-support` `step_event_ring` (host-tested), the
   simulator back end (`SimStepOutput::PreciseRing`, end to end on the
   Ender 3 config in virtual time: moves, homing, a print, a late player,
-  halt, lock-out); no firmware, build option or image yet (slice 2), not
-  run on hardware. On the STM32H7, `precise-dma` (DMA playback of per-port BSRR
+  halt, lock-out) and the G0 firmware (`step-output "precise-ring"`,
+  `fw/kiseki-fw-stm32/src/precise_ring.rs`; images for the SKR, its
+  bench and the EBB36 build in the checks); EXPERIMENTAL, never run on
+  hardware (slice 3: hwtests 390 to 392). On the STM32H7, `precise-dma` (DMA playback of per-port BSRR
   rings, `docs/h7-dma-step-output-proposal.md`, K-643) has its renderer
   (`kiseki-fw-support` `step_ring`, host-tested) and the simulator back end
   (`SimStepOutput::PreciseDma`, end to end on the Sovol Zero config in

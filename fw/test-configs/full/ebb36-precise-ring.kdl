@@ -1,0 +1,11 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// EBB36 with precise-ring step output (K-736): one driven motor, the
+// image that tracks the merger's and player's flash against the EBB36's
+// budget.
+test-build board="btt-ebb36-v1.2" {
+    clippy
+}
+firmware { step-output "precise-ring"; }

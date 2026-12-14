@@ -1459,6 +1459,39 @@ fn precise_dma_is_an_h7_option() {
     );
 }
 
+/// K-736: `step-output "precise-ring"` reaches the build on an STM32G0
+/// (the Ender 3's SKR Mini) and is refused on the H7 (with the
+/// precise-dma hint) at the option's line.
+#[test]
+fn precise_ring_is_a_g0_option() {
+    let ender = std::fs::read_to_string(repo().join("configs/printers/ender3-skr-mini-eddy.kdl"))
+        .unwrap()
+        .replacen(
+            "device \"main\" board=\"btt-skr-mini-e3-v3.0\" {",
+            "device \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    firmware { step-output \"precise-ring\"; }",
+            1,
+        );
+    assert!(ender.contains("precise-ring"));
+    let f = write("precise-ring-g0", &ender);
+    let p = plan_file(&f, "--device main").unwrap();
+    assert_eq!(opt(&p, OptionKey::StepOutput), Some("precise-ring"));
+    let zero = std::fs::read_to_string(repo().join("configs/printers/sovol-zero.kdl"))
+        .unwrap()
+        .replacen(
+            "firmware { step-output \"precise-dma\"; }",
+            "firmware { step-output \"precise-ring\"; }",
+            1,
+        );
+    assert!(zero.contains("precise-ring"));
+    let f = write("precise-ring-h750", &zero);
+    let e = plan_file(&f, "--device main").unwrap_err();
+    assert!(
+        e.contains("`step-output \"precise-ring\"` is built for the STM32G0 only")
+            && e.contains("precise-dma"),
+        "{e}"
+    );
+}
+
 /// ksk-pirk: an STM32F103 USB image (the build-check fixture board, no
 /// real board): planned as a USB link flashed by Katapult over USB from
 /// 0x0800_2000; a CAN bridge beside it is refused for the shared packet
