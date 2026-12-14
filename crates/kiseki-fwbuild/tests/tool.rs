@@ -1281,3 +1281,42 @@ fn stepper_mirror_gives_the_step_mirror_option_and_refuses_a_second_set() {
     let e = plan_nodes("sovol-zero-main", &[node], &["--set", "step-mirror=PC9"]).unwrap_err();
     assert!(e.contains("the config gives `step-mirror` already"), "{e}");
 }
+
+#[test]
+fn tree_root_is_beside_the_binary_when_it_holds_fw_and_configs() {
+    struct Rm(std::path::PathBuf);
+    impl Drop for Rm {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let tmp = std::env::temp_dir().join(format!("kiseki-fwbuild-root-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let _rm = Rm(tmp.clone());
+    let pkg = tmp.join("kiseki");
+    std::fs::create_dir_all(pkg.join("bin")).unwrap();
+    let exe = pkg.join("bin/ks-fw");
+    let checkout = tmp.join("checkout");
+    // Neither fw/ nor configs/ beside bin/: the checkout.
+    assert_eq!(plan::tree_root(Some(&exe), &checkout), checkout);
+    // fw/ and configs/ as in a deploy (images, no workspace): the checkout.
+    std::fs::create_dir_all(pkg.join("fw")).unwrap();
+    std::fs::create_dir_all(pkg.join("configs")).unwrap();
+    assert_eq!(plan::tree_root(Some(&exe), &checkout), checkout);
+    // The firmware workspace without configs/: the checkout.
+    std::fs::write(pkg.join("fw/Cargo.toml"), "").unwrap();
+    std::fs::remove_dir(pkg.join("configs")).unwrap();
+    assert_eq!(plan::tree_root(Some(&exe), &checkout), checkout);
+    // Both: the package.
+    std::fs::create_dir_all(pkg.join("configs")).unwrap();
+    assert_eq!(plan::tree_root(Some(&exe), &checkout), pkg);
+    // No known binary path, or one without a parent: the checkout.
+    assert_eq!(plan::tree_root(None, &checkout), checkout);
+    assert_eq!(
+        plan::tree_root(Some(std::path::Path::new("ks-fw")), &checkout),
+        checkout
+    );
+    // A checkout's own build (target/debug/ks-fw) has no fw/ beside target/debug.
+    let built = repo().join("target/debug/ks-fw");
+    assert_eq!(plan::tree_root(Some(&built), &checkout), checkout);
+}

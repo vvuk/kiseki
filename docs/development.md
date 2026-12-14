@@ -818,6 +818,21 @@ debug info; the flash image is much smaller). The binaries need glibc 2.30
 at most (`aarch64-linux-gnu-objdump -T bin/ks-printer | grep -o
 'GLIBC_[0-9.]*' | sort -uV | tail -1`).
 
+**Release package** (`scripts/build-release-package.sh TARGET
+[--no-vendor]`, `--help`; K-722): the same cross-build for any target
+(`aarch64-unknown-linux-gnu.2.31`), packed with `configs/`, `web/dist/` and
+the firmware source into `target/release-package/kiseki-<id>-<TARGET>.tar.gz`
+(`<id>` as a deploy's). The host crates under `crates/` are the path
+packages of `cargo metadata` in `fw/` (no hand-kept list), the root
+`Cargo.toml` comes along for their inherited fields, and only files jj
+tracks are copied (no `fw/target`, no calibration files). `cargo vendor`
+runs in the staged `fw/` and its source replacement is appended to the
+staged `fw/.cargo/config.toml`. The packaged `ks-fw` builds against the
+package (`fw/README.md`, "Which tree"). Measured 2026-12-13: 45 MB
+vendored, 8.8 MB with `--no-vendor`; a host `ks-fw` copied into an
+unpacked vendored package built `deadender.kdl` `main` and `eddy` with
+`CARGO_NET_OFFLINE=true` and an empty `CARGO_HOME`.
+
 Flashing from the printer host: the deployed `ks-fw` is `cargo
 build-fw` without cargo; it writes prebuilt images from `fw/` once its
 flash-only mode lands (bean ksk-uxyw).

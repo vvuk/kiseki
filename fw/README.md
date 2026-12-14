@@ -633,6 +633,24 @@ cargo build-fw btt-octopus-v1.1-h723 --board --print                    # resolv
 cargo build-fw btt-eddy-usb --board --out /tmp/images                   # also writes the UF2
 ```
 
+**Which tree** (K-722): the tool builds the `fw/` and reads the
+`configs/boards/` of one tree. When the directory above its own binary
+holds `fw/Cargo.toml` and `configs/` (a release package from
+`scripts/build-release-package.sh`: `kiseki/bin/ks-fw` beside `kiseki/fw/`
+and `kiseki/configs/`), that is the tree; otherwise it is the checkout the
+tool was compiled in (`cargo build-fw` and a `target/*/ks-fw`, which have no
+`fw/` beside their directory, and a deploy, whose `fw/` holds images). `plan::tree_root`. The package
+carries the host crates `fw/` uses by path under `crates/` and the root `Cargo.toml`
+(they inherit their package fields from it), and by default `fw/vendor/`
+with the source replacement appended to its `fw/.cargo/config.toml`, so it
+builds offline (`docs/user/01-getting-started.md`, "Installing from a
+release package"). An image built from a vendored package has the same
+code as the checkout's but not the same bytes: panic locations in the
+vendored crates read `/kiseki/fw/vendor/...` instead of
+`/cargo/registry/src/...` (the SKR Mini E3 image of `deadender.kdl` `main`
+was 752 bytes smaller, 2026-12-13); a `--no-vendor` package's image has
+the checkout's size.
+
 It loads the board, refuses a `simulated #true` board, takes crate, target,
 chip feature and profile from `kiseki_board::build_target`, writes the options
 file `<target dir>/kiseki-build/options-<hash of the text>.kdl` (only when

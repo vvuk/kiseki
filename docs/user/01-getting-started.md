@@ -134,6 +134,68 @@ real-time priority for some of its threads; to grant it, see "Real-time
 priority for the relay threads" in
 [`docs/development.md`](../development.md).
 
+### Installing from a release package
+
+A release package is a single tarball you copy to the printer's computer
+and unpack. Unlike a deploy it holds no firmware images. It holds the
+firmware source, so firmware can be built on that computer. Make one on
+your own machine, which needs the same tools as for `deploy.sh` plus `jj`,
+`python3` and Node 22 for the web pages:
+
+```sh
+scripts/build-release-package.sh aarch64-unknown-linux-gnu.2.31
+```
+
+The argument is the target: a Rust target triple, optionally followed by
+the oldest glibc version the programs must run with (cargo-zigbuild's
+form). `aarch64-unknown-linux-gnu.2.31` runs on 64-bit ARM with Debian 11
+or newer. The script prints the path of
+`target/release-package/kiseki-<version>-<target>.tar.gz`, where
+`<version>` is named as for a deploy. On the printer's computer:
+
+```sh
+tar xzf kiseki-<version>-aarch64-unknown-linux-gnu.2.31.tar.gz
+cd kiseki
+./bin/ks-printer configs/printers/trident-manta-ebb36.kdl
+```
+
+The package unpacks to `kiseki/`:
+
+| path | contents |
+|---|---|
+| `bin/` | `ks-printer`, `ks`, `ks-device`, `ks-fw` |
+| `configs/` | the configs of the tree it was made from |
+| `web/dist/` | the web pages |
+| `fw/`, `crates/`, `Cargo.toml` | the firmware source and the host crates it uses |
+| `RELEASE` | version, target, commit, and whether the sources are vendored |
+
+To build firmware on the printer's computer, install Rust with `rustup`
+(stable 1.95 or newer: the vendored `kdl` crate requires it), a C
+toolchain for the host (`apt install build-essential` or `gcc`; rustc
+links the build scripts with `cc`), the targets and the LLVM tools:
+
+```sh
+rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf thumbv7m-none-eabi
+rustup component add llvm-tools
+```
+
+The LLVM tools are needed only for images that run the stack frame check
+(the Sovol Zero toolhead). Nothing else is needed beyond that: `fw/.cargo/config.toml`
+uses only a shell script in `fw/`. Then build with `ks-fw`, which takes the
+same arguments as `cargo build-fw`, from anywhere:
+
+```sh
+./bin/ks-fw configs/printers/trident-manta-ebb36.kdl --device main --out images
+```
+
+`ks-fw` finds `fw/` and `configs/` beside its own `bin/` directory (to
+use it from elsewhere, symlink it; a copy does not find them). The
+build writes `fw/target/`, so the `kiseki/` directory must be writable. By
+default the package holds every crates.io dependency of the firmware
+(`fw/vendor/`), so the build needs no network. A package made with
+`--no-vendor` is about a fifth of the size, but the first firmware build
+downloads the dependencies.
+
 ## Where things are
 
 | path | contents |

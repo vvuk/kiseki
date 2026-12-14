@@ -77,8 +77,23 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
     if let Some(elf) = &a.elf {
         return flash_only(&a, &cwd, elf);
     }
-    // The checkout this tool was built from holds fw/ and configs/.
-    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // fw/ and configs/: beside the binary in a release package, else the
+    // checkout this tool was built from.
+    let exe = std::env::current_exe().ok();
+    let built_from = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let repo = plan::tree_root(exe.as_deref(), &built_from);
+    if !repo.join("fw").is_dir() {
+        return Err(format!(
+            "no fw/ and configs/ beside this binary ({}/..), and the checkout it was built in ({}) is not here; \
+             run the ks-fw of an unpacked release package (symlink it, do not copy it)",
+            exe.as_deref()
+                .and_then(std::path::Path::parent)
+                .unwrap_or(std::path::Path::new("."))
+                .display(),
+            built_from.display()
+        )
+        .into());
+    }
     let repo = std::fs::canonicalize(&repo).map_err(|e| format!("{}: {e}", repo.display()))?;
     let removed = plan::shaping_removed(std::env::vars());
     if !removed.is_empty() {

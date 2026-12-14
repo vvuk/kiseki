@@ -278,6 +278,20 @@ pub fn find_root(starts: &[&Path]) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// The tree a build uses (`fw/` and `configs/`): the directory above the
+/// tool's own binary when that holds `fw/Cargo.toml` and `configs/` (a
+/// release package, `scripts/build-release-package.sh`: `kiseki/bin/ks-fw`
+/// beside `kiseki/fw` and `kiseki/configs`), else `built_from`, the
+/// checkout the tool was compiled in. A checkout's `target/<profile>/` has
+/// no `fw/` beside it, and a deploy's `fw/` holds images, not the
+/// workspace, so a tool in either keeps using its checkout.
+pub fn tree_root(exe: Option<&Path>, built_from: &Path) -> PathBuf {
+    exe.and_then(Path::parent)
+        .and_then(Path::parent)
+        .filter(|d| d.join("fw/Cargo.toml").is_file() && d.join("configs").is_dir())
+        .map_or_else(|| built_from.to_path_buf(), Path::to_path_buf)
+}
+
 /// Make `p` a plan of the prebuilt image `elf` (`--elf`): no build, no UF2.
 pub fn into_prebuilt(mut p: Plan, elf: PathBuf) -> Plan {
     p.elf = elf;
