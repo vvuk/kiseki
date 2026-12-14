@@ -20,14 +20,20 @@
 //! | a fan with the `with-motors` rule | `controller_fan <name>` |
 //! | any other fan | `fan_generic <name>` |
 //!
+//! | `leds.<name>` of kind `led` | `led <name>` |
+//! | `leds.<name>` of kind `neopixel` | `neopixel <name>` |
+//! | `devices.<name>` | `mcu <name>` (the first device also as `mcu`) |
+//! | `probes.<name>` | `probe` |
+//!
 //! Units are the same in both (fan duty and heater duty are 0..1, as
 //! Klipper's `speed` and `power`); positions are four-element
 //! `[X, Y, Z, E]` arrays.
 
 use kiseki_api::objects::{
-    Axes3Opt, ConfigObj, FanObj, HeaterObj, JobObj, Model, Object, SensorObj, ToolheadObj,
+    Axes3Opt, ConfigObj, DeviceObj, FanObj, HeaterObj, JobObj, LedObj, Model, Object, SensorObj,
+    ShaperObj, ToolheadObj,
 };
-use kiseki_api::{JobStatus, Summary};
+use kiseki_api::{JobStatus, MacroInfo, MeshState, ObjectState, Summary};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -35,6 +41,10 @@ use std::collections::BTreeMap;
 /// °C: the daemon does not publish the configured one
 /// (`kiseki_config::MIN_EXTRUDE_TEMP_DEFAULT` is the same value).
 pub const ASSUMED_MIN_EXTRUDE_TEMP: f64 = 170.0;
+
+/// The one bed-mesh profile name this shim reports: Kiseki holds one
+/// mesh and keeps no named profiles.
+pub const MESH_PROFILE: &str = "default";
 
 /// The objects of one look, by Klipper name.
 pub type Objects = BTreeMap<String, Value>;
@@ -55,15 +65,26 @@ pub struct ViewCtx {
     /// metadata (`print_stats.info.total_layer`); `None` when the file
     /// was not parsed or says nothing.
     pub total_layer: Option<u64>,
+    /// The config's G-code macros (`macros.list`, which is a method and
+    /// not an object): the `gcode_macro <name>` objects, the
+    /// `gcode_macro` sections of `configfile` and `printer.gcode.help`.
+    pub macros: Vec<MacroInfo>,
+    /// The running job's labelled objects (`job.objects`, also a
+    /// method), for `exclude_object.objects`.
+    pub job_objects: Vec<ObjectState>,
+    /// The active toolhead's nozzle diameter, for `configfile`.
+    pub nozzle_diameter: Option<f64>,
+    /// The active toolhead's filament diameter, for `configfile`.
+    pub filament_diameter: Option<f64>,
 }
 
 /// A finite number, else `null` (JSON has no NaN).
-fn num(v: f64) -> Value {
+pub(crate) fn num(v: f64) -> Value {
     serde_json::Number::from_f64(v).map_or(Value::Null, Value::Number)
 }
 
 /// An optional number.
-fn onum(v: Option<f64>) -> Value {
+pub(crate) fn onum(v: Option<f64>) -> Value {
     v.map_or(Value::Null, num)
 }
 
@@ -86,6 +107,14 @@ pub struct Names {
     pub sensors: Vec<(String, String)>,
     /// Fans: object id, Klipper name.
     pub fans: Vec<(String, String)>,
+    /// LEDs: object id, Klipper name (`led <n>` or `neopixel <n>`).
+    pub leds: Vec<(String, String)>,
+    /// Devices: object id, Klipper name (`mcu <n>`).
+    pub devices: Vec<(String, String)>,
+    /// Each device's board id, in the order of `devices`.
+    pub device_boards: Vec<String>,
+    /// The probe, if the printer has one: object id and config name.
+    pub probe: Option<(String, String)>,
 }
 
 impl Names {
@@ -95,6 +124,8 @@ impl Names {
             .iter()
             .chain(&self.sensors)
             .chain(&self.fans)
+            .chain(&self.leds)
+            .chain(&self.devices)
             .find(|(i, _)| i == id)
             .map(|(_, n)| n.as_str())
     }
@@ -138,6 +169,21 @@ pub fn names(model: &Model) -> Names {
                 };
                 n.fans.push((id.clone(), name));
             }
+            Object::Led(l) => {
+                let word = if l.kind == "neopixel" {
+                    "neopixel"
+                } else {
+                    "led"
+                };
+                n.leds.push((id.clone(), format!("{word} {}", member(id))));
+            }
+            Object::Device(d) => {
+                n.devices.push((id.clone(), format!("mcu {}", member(id))));
+                n.device_boards.push(d.board.clone());
+            }
+            Object::Probe(_) if n.probe.is_none() => {
+                n.probe = Some((id.clone(), member(id).to_string()));
+            }
             _ => {}
         }
     }
@@ -152,11 +198,41 @@ fn toolhead(model: &Model) -> Option<&ToolheadObj> {
     }
 }
 
-fn heater_of<'a>(model: &'a Model, id: &str) -> Option<&'a HeaterObj> {
+pub(crate) fn heater_of<'a>(model: &'a Model, id: &str) -> Option<&'a HeaterObj> {
     match model.get(id) {
         Some(Object::Heater(h)) => Some(h),
         _ => None,
     }
+}
+
+pub(crate) fn led_of<'a>(model: &'a Model, id: &str) -> Option<&'a LedObj> {
+    match model.get(id) {
+        Some(Object::Led(l)) => Some(l),
+        _ => None,
+    }
+}
+
+pub(crate) fn device_of<'a>(model: &'a Model, id: &str) -> Option<&'a DeviceObj> {
+    match model.get(id) {
+        Some(Object::Device(d)) => Some(d),
+        _ => None,
+    }
+}
+
+/// The bed mesh in hand, if there is one.
+pub(crate) fn mesh_of(model: &Model) -> Option<&MeshState> {
+    model.objects.iter().find_map(|(_, o)| match o {
+        Object::Mesh(m) => m.mesh.as_ref(),
+        _ => None,
+    })
+}
+
+/// The input shapers in force, if the model carries them.
+pub(crate) fn shaper_of(model: &Model) -> Option<&ShaperObj> {
+    model.objects.iter().find_map(|(_, o)| match o {
+        Object::Shaper(s) => Some(s),
+        _ => None,
+    })
 }
 
 fn fan_of<'a>(model: &'a Model, id: &str) -> Option<&'a FanObj> {
@@ -455,6 +531,23 @@ fn fan_fields(f: &FanObj) -> Value {
     })
 }
 
+/// An LED as Klipper reports it: `color_data`, one `[r, g, b, w]` per
+/// LED. A Kiseki `neopixel` carries exactly that. A Kiseki `led` is a
+/// single channel with a brightness and no colour of its own, so its
+/// brightness is reported as white (`[0, 0, 0, b]`), which is what such
+/// an LED or strip almost always is.
+fn led_fields(l: &LedObj) -> Value {
+    let colors: Vec<Value> = match (&l.colors, l.brightness) {
+        (Some(c), _) if !c.is_empty() => c
+            .iter()
+            .map(|c| json!([num(c[0]), num(c[1]), num(c[2]), num(c[3])]))
+            .collect(),
+        (_, Some(b)) => vec![json!([0.0, 0.0, 0.0, num(b)])],
+        _ => Vec::new(),
+    };
+    json!({"color_data": colors})
+}
+
 /// A temperature sensor, with the extremes the shim has tracked.
 fn sensor_fields(s: &SensorObj, name: &str, ctx: &ViewCtx) -> Value {
     let (lo, hi) = ctx
@@ -469,67 +562,135 @@ fn sensor_fields(s: &SensorObj, name: &str, ctx: &ViewCtx) -> Value {
     })
 }
 
-/// A minimal `configfile`: the sections the objects above imply, so that a
-/// front end that reads `config`/`settings` finds them consistent. The
-/// full synthesis from the printer config is stage 3.
-fn configfile(model: &Model, names: &Names) -> Value {
-    let cfg = model.config();
-    let mut config = Map::new();
-    let mut settings = Map::new();
-    let mut put = |section: &str, typed: Value| {
-        let text = match &typed {
-            Value::Object(o) => Value::Object(
-                o.iter()
-                    .map(|(k, v)| {
-                        let s = match v {
-                            Value::String(s) => s.clone(),
-                            other => other.to_string(),
-                        };
-                        (k.clone(), Value::String(s))
-                    })
-                    .collect(),
-            ),
-            _ => json!({}),
-        };
-        config.insert(section.to_string(), text);
-        settings.insert(section.to_string(), typed);
+/// `bed_mesh`, as Klipper reports it. Kiseki holds one mesh and keeps no
+/// profiles, so the mesh in hand is the profile `default` and there is
+/// no other; with no mesh the object is still there and empty, as
+/// Klipper's is before a `BED_MESH_CALIBRATE`.
+///
+/// Kiseki interpolates the probed grid itself (bilinearly, with no
+/// points added between the probed ones), so `probed_matrix` and
+/// `mesh_matrix` are the same grid.
+fn bed_mesh(model: &Model) -> Value {
+    let Some(m) = mesh_of(model) else {
+        return json!({
+            "profile_name": "",
+            "mesh_min": [0.0, 0.0],
+            "mesh_max": [0.0, 0.0],
+            "probed_matrix": [[]],
+            "mesh_matrix": [[]],
+            "profiles": {},
+        });
     };
-    put(
-        "printer",
-        json!({
-            // Placeholder (proposal section 6, K-717): the daemon's
-            // object model does not say which kinematics the config
-            // chose, so a CoreXY or delta reads `cartesian` here. A
-            // front end uses it for its move panel only.
-            "kinematics": "cartesian",
-            "max_velocity": onum(cfg.and_then(|c| c.kinematics.max_velocity)),
-            "max_accel": onum(cfg.and_then(|c| c.kinematics.max_accel)),
-            "square_corner_velocity": onum(cfg.and_then(|c| c.kinematics.square_corner_velocity)),
-        }),
+    let rows: Value = Value::Array(
+        m.z.iter()
+            .map(|row| Value::Array(row.iter().map(|v| num(*v)).collect()))
+            .collect(),
     );
-    put("mcu", json!({"serial": "kiseki"}));
-    put("pause_resume", json!({}));
-    put("display_status", json!({}));
-    put(
-        "virtual_sdcard",
-        json!({"path": model.objects.iter().find_map(|(_, o)| match o {
-            Object::Files(f) => Some(f.dir.clone()),
-            _ => None,
-        }).unwrap_or_default()}),
-    );
-    for (_, name) in names.heaters.iter().chain(&names.sensors) {
-        put(name, json!({}));
+    let params = json!({
+        "min_x": num(m.min[0]),
+        "max_x": num(m.max[0]),
+        "min_y": num(m.min[1]),
+        "max_y": num(m.max[1]),
+        "x_count": m.count[0],
+        "y_count": m.count[1],
+        "mesh_x_pps": 0,
+        "mesh_y_pps": 0,
+        "algo": "direct",
+        "tension": 0.2,
+    });
+    json!({
+        "profile_name": MESH_PROFILE,
+        "mesh_min": [num(m.min[0]), num(m.min[1])],
+        "mesh_max": [num(m.max[0]), num(m.max[1])],
+        "probed_matrix": rows.clone(),
+        "mesh_matrix": rows.clone(),
+        "profiles": {
+            MESH_PROFILE: {"points": rows, "mesh_params": params},
+        },
+    })
+}
+
+/// `exclude_object`: what the job layer says about the file's labelled
+/// objects. The names and the excluded set come from the `job` object
+/// (live), the outlines from the `job.objects` method the shim calls
+/// when a job starts ([`ViewCtx::job_objects`]).
+fn exclude_object(job: Option<&JobObj>, ctx: &ViewCtx) -> Value {
+    let objects: Vec<Value> = ctx
+        .job_objects
+        .iter()
+        .map(|o| {
+            json!({
+                "name": o.name,
+                "center": o.center.map_or(Value::Null, |c| json!([num(c[0]), num(c[1])])),
+                "polygon": o.polygon.iter().map(|p| json!([num(p[0]), num(p[1])])).collect::<Vec<Value>>(),
+            })
+        })
+        .collect();
+    let excluded = job
+        .and_then(|j| j.excluded_objects.clone())
+        .unwrap_or_default();
+    json!({
+        "objects": objects,
+        "excluded_objects": excluded,
+        "current_object": job
+            .and_then(|j| j.current_object.clone())
+            .map_or(Value::Null, Value::String),
+    })
+}
+
+/// `probe`: Kiseki publishes the probe's kind and nothing else, so the
+/// query figures are placeholders (K-717).
+fn probe(kind: &str, name: &str) -> Value {
+    json!({
+        "name": format!("{kind} {name}"),
+        "last_query": false,
+        "last_z_result": 0.0,
+        "last_probe_position": [0.0, 0.0],
+    })
+}
+
+/// `mcu <name>`: what Kiseki knows about one device. The firmware's own
+/// version is not published, so `mcu_version` is the daemon's version,
+/// which is the version the image was built from unless it is stale
+/// (a placeholder, proposal section 6).
+fn mcu(d: &DeviceObj, daemon_version: &str) -> Value {
+    let mut stats = Map::new();
+    if let Some(l) = &d.link {
+        stats.insert("bytes_write".into(), json!(l.sent_bytes));
+        stats.insert("bytes_read".into(), json!(l.received_bytes));
+        stats.insert("send_seq".into(), json!(l.sent_messages));
+        stats.insert("receive_seq".into(), json!(l.received_messages));
     }
-    for (_, name) in &names.fans {
-        put(name, json!({}));
+    if let Some(ppm) = d.clock_ppm {
+        stats.insert("clock_ppm".into(), num(ppm));
     }
     json!({
-        "config": config,
-        "settings": settings,
-        "save_config_pending": false,
-        "save_config_pending_items": {},
-        "warnings": cfg.map(|c| c.errors.clone()).unwrap_or_default(),
+        "mcu_version": format!("kiseki-{daemon_version}"),
+        "mcu_build_versions": "",
+        "mcu_constants": {"MCU": d.board.clone()},
+        "last_stats": Value::Object(stats),
     })
+}
+
+/// The `gcode` object: every command a front end may offer, with its one
+/// line of help. The config's macros (the daemon's `macros.list`) and
+/// the Klipper commands this shim translates itself
+/// ([`crate::script`]); Kiseki's own G-code is in its guide, not here,
+/// because the daemon does not publish a list of it.
+pub fn gcode_commands(ctx: &ViewCtx) -> Map<String, Value> {
+    let mut out = Map::new();
+    for (name, help) in crate::script::TRANSLATED {
+        out.insert(name.to_string(), json!({"help": *help}));
+    }
+    for m in &ctx.macros {
+        let help = if m.description.is_empty() {
+            "a Kiseki macro".to_string()
+        } else {
+            m.description.clone()
+        };
+        out.insert(m.name.clone(), json!({"help": help}));
+    }
+    out
 }
 
 /// Build every Klipper object of one look.
@@ -544,8 +705,14 @@ pub fn build(model: &Model, ctx: &ViewCtx) -> Objects {
         "webhooks".into(),
         json!({"state": state, "state_message": state_message}),
     );
-    out.insert("configfile".into(), configfile(model, &names));
+    out.insert(
+        "configfile".into(),
+        crate::conf::configfile(model, &names, ctx),
+    );
     out.insert("print_stats".into(), print_stats(model, ctx));
+    out.insert("bed_mesh".into(), bed_mesh(model));
+    out.insert("exclude_object".into(), exclude_object(job, ctx));
+    out.insert("gcode".into(), json!({"commands": gcode_commands(ctx)}));
     out.insert("virtual_sdcard".into(), virtual_sdcard(model, ctx));
     out.insert("toolhead".into(), toolhead_obj(model, th, ctx));
     out.insert("gcode_move".into(), gcode_move(model, th));
@@ -598,6 +765,37 @@ pub fn build(model: &Model, ctx: &ViewCtx) -> Objects {
             out.insert(name.clone(), sensor_fields(s, name, ctx));
         }
     }
+    for (id, name) in &names.leds {
+        if let Some(l) = led_of(model, id) {
+            out.insert(name.clone(), led_fields(l));
+        }
+    }
+    let daemon_version = model
+        .daemon()
+        .map(|d| d.version.clone())
+        .unwrap_or_default();
+    for (i, (id, name)) in names.devices.iter().enumerate() {
+        if let Some(d) = device_of(model, id) {
+            let value = mcu(d, &daemon_version);
+            if i == 0 {
+                out.insert("mcu".into(), value.clone());
+            }
+            out.insert(name.clone(), value);
+        }
+    }
+    if let Some((id, name)) = &names.probe
+        && let Some(Object::Probe(p)) = model.get(id)
+    {
+        out.insert("probe".into(), probe(&p.kind, name));
+    }
+    // One empty object per macro, as Klipper has one per `gcode_macro`
+    // section: a front end lists the printer's macros from these names.
+    // Klipper's carry the macro's `variable_*` values; a Kiseki macro
+    // has parameters rather than variables, so there is nothing to put
+    // in them.
+    for m in &ctx.macros {
+        out.insert(format!("gcode_macro {}", m.name), json!({}));
+    }
     let heater_names: Vec<&str> = names.heaters.iter().map(|(_, n)| n.as_str()).collect();
     let sensor_names: Vec<&str> = heater_names
         .iter()
@@ -643,14 +841,16 @@ pub fn job_print_state(job: Option<&JobObj>, last: Option<&JobStatus>) -> &'stat
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use kiseki_api::Session;
     use kiseki_api::objects::{
-        AxesBool, ConfigAxes, DaemonObj, FilesObj, KinematicsLimits, MotionObj,
+        AxesBool, ConfigAxes, DaemonObj, FilesObj, KinematicsLimits, MeshObj, MotionObj, ProbeObj,
     };
 
-    fn model() -> Model {
+    /// A printer with one of everything, shared with the `configfile`
+    /// tests (`crate::conf`).
+    pub(crate) fn model() -> Model {
         let heater = |temp: f64, target: f64| {
             Object::Heater(HeaterObj {
                 temp: Some(temp),
@@ -769,6 +969,45 @@ mod tests {
                 ("fans.drivers".into(), fan(0.0, None, Some("with-motors"))),
                 ("fans.extra".into(), fan(0.0, None, None)),
                 (
+                    "leds.case".into(),
+                    Object::Led(LedObj {
+                        kind: "led".into(),
+                        brightness: Some(0.5),
+                        colors: None,
+                    }),
+                ),
+                (
+                    "leds.strip".into(),
+                    Object::Led(LedObj {
+                        kind: "neopixel".into(),
+                        brightness: None,
+                        colors: Some(vec![[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]]),
+                    }),
+                ),
+                (
+                    "devices.main".into(),
+                    Object::Device(DeviceObj {
+                        board: "skr-mini-e3-v3".into(),
+                        link_failed: None,
+                        drivers_unreleased: None,
+                        clock_ppm: Some(-3.5),
+                        clock_uncertainty_us: None,
+                        clock_samples: None,
+                        link: Some(kiseki_api::LinkCounters {
+                            sent_messages: 10,
+                            sent_bytes: 100,
+                            received_messages: 20,
+                            received_bytes: 200,
+                        }),
+                    }),
+                ),
+                (
+                    "probes.eddy".into(),
+                    Object::Probe(ProbeObj {
+                        kind: "eddy".into(),
+                    }),
+                ),
+                (
                     "files".into(),
                     Object::Files(FilesObj {
                         dir: "/data/gcode".into(),
@@ -776,8 +1015,47 @@ mod tests {
                     }),
                 ),
                 ("job".into(), Object::Job(JobObj::from_status(None))),
+                (
+                    "mesh".into(),
+                    Object::Mesh(MeshObj {
+                        mesh: None,
+                        age_s: 0.0,
+                    }),
+                ),
             ],
         }
+    }
+
+    /// The same printer with a mesh measured.
+    pub(crate) fn model_with_mesh() -> Model {
+        let mut m = model();
+        let mesh = MeshState {
+            min: [20.0, 20.0],
+            max: [200.0, 200.0],
+            count: [3, 2],
+            z: vec![vec![0.0, 0.01, 0.02], vec![-0.01, 0.0, 0.03]],
+            reference: [110.0, 110.0],
+            shift: 0.0,
+            fade: [1.0, 10.0],
+            stats: kiseki_api::MeshStatsState {
+                min: -0.01,
+                max: 0.03,
+                range: 0.04,
+                rms_from_plane: 0.015,
+                mean: 0.0,
+            },
+            active: true,
+            text: Vec::new(),
+        };
+        for (id, o) in &mut m.objects {
+            if id == "mesh" {
+                *o = Object::Mesh(MeshObj {
+                    mesh: Some(mesh.clone()),
+                    age_s: 0.0,
+                });
+            }
+        }
+        m
     }
 
     #[test]
@@ -791,6 +1069,13 @@ mod tests {
         assert_eq!(n.of("fans.hotend-fan"), Some("heater_fan hotend-fan"));
         assert_eq!(n.of("fans.drivers"), Some("controller_fan drivers"));
         assert_eq!(n.of("fans.extra"), Some("fan_generic extra"));
+        assert_eq!(n.of("leds.case"), Some("led case"));
+        assert_eq!(n.of("leds.strip"), Some("neopixel strip"));
+        assert_eq!(n.of("devices.main"), Some("mcu main"));
+        assert_eq!(
+            n.probe.as_ref().map(|(i, p)| (i.as_str(), p.as_str())),
+            Some(("probes.eddy", "eddy"))
+        );
     }
 
     #[test]
@@ -859,11 +1144,134 @@ mod tests {
         // No job: standby, and the four-element positions are arrays.
         assert_eq!(v["print_stats"]["state"], json!("standby"));
         assert_eq!(v["virtual_sdcard"]["is_active"], json!(false));
-        assert_eq!(v["configfile"]["settings"]["heater_bed"], json!({}));
         assert_eq!(
             v["configfile"]["config"]["printer"]["max_velocity"],
             json!("300.0")
         );
+    }
+
+    /// The objects stage 3 added, from the same printer.
+    #[test]
+    fn the_stage_three_objects_are_built_from_the_model() {
+        let ctx = ViewCtx {
+            macros: vec![kiseki_api::MacroInfo {
+                name: "START_PRINT".into(),
+                description: "warm up".into(),
+                visible: true,
+                group: None,
+                params: Vec::new(),
+            }],
+            ..ViewCtx::default()
+        };
+        let v = build(&model(), &ctx);
+        for name in [
+            "bed_mesh",
+            "exclude_object",
+            "gcode",
+            "led case",
+            "neopixel strip",
+            "mcu",
+            "mcu main",
+            "probe",
+            "gcode_macro START_PRINT",
+        ] {
+            assert!(v.contains_key(name), "{name} is missing");
+        }
+        // No mesh measured yet: the object is there and empty, as
+        // Klipper's is.
+        assert_eq!(v["bed_mesh"]["profile_name"], json!(""));
+        assert_eq!(v["bed_mesh"]["profiles"], json!({}));
+        assert_eq!(v["bed_mesh"]["mesh_matrix"], json!([[]]));
+        // A single-colour LED reads as white at its brightness.
+        assert_eq!(v["led case"]["color_data"], json!([[0.0, 0.0, 0.0, 0.5]]));
+        assert_eq!(
+            v["neopixel strip"]["color_data"],
+            json!([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]])
+        );
+        assert_eq!(v["mcu"]["mcu_constants"]["MCU"], json!("skr-mini-e3-v3"));
+        assert_eq!(v["mcu"]["mcu_version"], json!("kiseki-0.1.0"));
+        assert_eq!(v["mcu"]["last_stats"]["bytes_read"], json!(200));
+        assert_eq!(v["probe"]["name"], json!("eddy eddy"));
+        assert_eq!(v["gcode_macro START_PRINT"], json!({}));
+        assert_eq!(
+            v["gcode"]["commands"]["START_PRINT"]["help"],
+            json!("warm up")
+        );
+        assert!(
+            v["gcode"]["commands"].get("PAUSE").is_some(),
+            "the commands the shim translates are listed too"
+        );
+        // Nothing is printing: no objects, nothing excluded.
+        assert_eq!(v["exclude_object"]["objects"], json!([]));
+        assert_eq!(v["exclude_object"]["current_object"], Value::Null);
+    }
+
+    /// A measured mesh is reported as the one profile `default`.
+    #[test]
+    fn a_measured_mesh_is_the_default_profile() {
+        let v = build(&model_with_mesh(), &ViewCtx::default());
+        let m = &v["bed_mesh"];
+        assert_eq!(m["profile_name"], json!("default"));
+        assert_eq!(m["mesh_min"], json!([20.0, 20.0]));
+        assert_eq!(m["mesh_max"], json!([200.0, 200.0]));
+        assert_eq!(
+            m["mesh_matrix"],
+            json!([[0.0, 0.01, 0.02], [-0.01, 0.0, 0.03]]),
+            "one row per Y, as Klipper's is"
+        );
+        assert_eq!(m["probed_matrix"], m["mesh_matrix"]);
+        assert_eq!(m["profiles"]["default"]["mesh_params"]["x_count"], json!(3));
+        assert_eq!(m["profiles"]["default"]["mesh_params"]["y_count"], json!(2));
+        assert_eq!(m["profiles"]["default"]["points"], m["mesh_matrix"]);
+    }
+
+    /// The objects of the file being printed, and what is excluded.
+    #[test]
+    fn exclude_object_carries_the_jobs_objects() {
+        let mut m = model();
+        for (id, o) in &mut m.objects {
+            if id == "job" {
+                *o = Object::Job(JobObj {
+                    state: "running".into(),
+                    name: Some("a.gcode".into()),
+                    current_object: Some("cube_a".into()),
+                    excluded_objects: Some(vec!["cube_b".into()]),
+                    object_count: Some(2),
+                    ..JobObj::from_status(None)
+                });
+            }
+        }
+        let ctx = ViewCtx {
+            job_objects: vec![
+                ObjectState {
+                    name: "cube_a".into(),
+                    center: Some([10.0, 20.0]),
+                    polygon: vec![[0.0, 0.0], [5.0, 0.0], [5.0, 5.0]],
+                    excluded: false,
+                    current: true,
+                },
+                ObjectState {
+                    name: "cube_b".into(),
+                    center: None,
+                    polygon: Vec::new(),
+                    excluded: true,
+                    current: false,
+                },
+            ],
+            ..ViewCtx::default()
+        };
+        let v = build(&m, &ctx);
+        let e = &v["exclude_object"];
+        assert_eq!(e["objects"][0]["name"], json!("cube_a"));
+        assert_eq!(e["objects"][0]["center"], json!([10.0, 20.0]));
+        assert_eq!(
+            e["objects"][0]["polygon"],
+            json!([[0.0, 0.0], [5.0, 0.0], [5.0, 5.0]])
+        );
+        assert_eq!(e["objects"][1]["center"], Value::Null);
+        assert_eq!(e["objects"][1]["polygon"], json!([]));
+        assert_eq!(e["excluded_objects"], json!(["cube_b"]));
+        assert_eq!(e["current_object"], json!("cube_a"));
     }
 
     #[test]

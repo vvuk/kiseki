@@ -1,8 +1,8 @@
 # `ks-moonraker`: a Moonraker-compatible API shim (ACCEPTED)
 
-Status: stages 1 and 2 built (K-719, K-720), stage 3 not built (K-721).
-Epic K-718, plan K-PLAN-17. The daemon is unchanged by this work: what it
-does not publish is a placeholder here, listed in section 6 and in K-717.
+Status: stages 1, 2 and 3 built (K-719, K-720, K-721). Epic K-718, plan
+K-PLAN-17. The daemon is unchanged by this work: what it does not publish
+is a placeholder here, listed in section 6 and in K-717.
 
 `ks-moonraker` is a separate program (crate `crates/kiseki-moonraker`)
 that connects to a running `ks-printer` as an ordinary API client and
@@ -212,8 +212,17 @@ Klipper-shaped view on each update. `printer.objects.query` and
 `.subscribe` answer with a full snapshot of the fields asked for;
 afterwards each client is sent the changes of its own selection as
 `notify_status_update`. An object a front end asks for that this shim
-does not have (`bed_mesh`, `exclude_object` before stage 3) is left out
-of the answer rather than being an error.
+does not have is left out of the answer rather than being an error.
+
+Two things a front end needs are **methods** of the daemon's API and not
+objects, so the shim asks for them and keeps the answer beside the
+mirror: the config's macros (`macros.list`, asked for again whenever the
+set of objects changes, which a config reload does) and the running job's
+labelled objects (`job.objects`, asked for again when another job starts
+or the job has read more definitions out of the file). Both are asked
+for from the daemon's reader thread and answered to it; no client waits
+for either, and a view built before the answer arrives simply has an
+empty list.
 
 ### 5.1 Names
 
@@ -227,10 +236,22 @@ of the answer rather than being an error.
 | a fan with a heater link or the `cool` rule | `heater_fan <name>` |
 | a fan with the `with-motors` rule | `controller_fan <name>` |
 | any other fan | `fan_generic <name>` |
+| `leds.<name>` of kind `led` | `led <name>` |
+| `leds.<name>` of kind `neopixel` | `neopixel <name>` |
+| `devices.<name>` | `mcu <name>`, and the first device also as `mcu` |
+| `probes.<name>` | `probe` |
+| each macro of `macros.list` | `gcode_macro <NAME>` |
 
 Units are the same in both: fan duty and heater duty are 0..1, as
 Klipper's `speed` and `power`; positions are four-element `[X, Y, Z, E]`
 arrays.
+
+A Kiseki `led` is one channel with a brightness and no colour of its own,
+so it reads as white at that brightness (`color_data [[0, 0, 0, b]]`);
+a `neopixel` carries Klipper's `color_data` exactly. Klipper names no
+primary MCU in Kiseki's object model, so the **first** device of the
+model is reported as `mcu` as well as `mcu <name>`: a front end looks
+for that name.
 
 ### 5.2 States
 
@@ -267,16 +288,95 @@ that the last print's figures stay visible as Klipper's do):
 `motion_report`, `extruder`, `heater_bed`, `heater_generic <n>`,
 `heaters`, `fan`, `heater_fan <n>`, `controller_fan <n>`,
 `fan_generic <n>`, `temperature_sensor <n>`, `idle_timeout`,
-`display_status`, `pause_resume`, `system_stats` and a minimal
-`configfile` (enough sections that the objects above are consistent: the
-full synthesis from the printer config is stage 3). `bed_mesh` and
-`exclude_object` are stage 3.
+`display_status`, `pause_resume`, `system_stats`, `configfile`
+(section 5.4), `bed_mesh` (5.5), `exclude_object` (5.6),
+`led <n>`, `neopixel <n>`, `mcu`, `mcu <n>`, `probe`, `gcode` (its
+`commands`) and one `gcode_macro <NAME>` a macro.
 
 Two mappings are worth naming: the live G-code offset (babystepping) is
 Klipper's `gcode_move.homing_origin`, and `gcode_position` is the live
 position with that offset removed. `temperature_sensor`'s
 `measured_min_temp` and `measured_max_temp` are the extremes the shim has
 seen since it started (the daemon does not keep them).
+
+A `gcode_macro <NAME>` object is **empty**. Klipper's carries the macro's
+`variable_*` values; a Kiseki macro has parameters rather than variables,
+so there is nothing to put in one. The names are what a front end lists
+the printer's macros from, and the description is in
+`configfile.settings` beside them.
+
+### 5.4 `configfile`
+
+Kiseki has no Klipper config file, so `configfile.config` (every option
+as text) and `configfile.settings` (typed, defaults filled in) are both
+**synthesised from the object model** and hold the same options. Two
+rules: a section is only there when the printer has the thing, and an
+option the daemon does not publish is left out — unless a front end needs
+it to draw a control at all, in which case it is a placeholder named in
+section 6.
+
+| section | from | options |
+|---|---|---|
+| `printer` | `config.kinematics` | `kinematics` (placeholder), `max_velocity`, `max_accel`, `square_corner_velocity`, `minimum_cruise_ratio` |
+| `mcu`, `mcu <n>` | each `devices.<n>` | `board` (its board file's id; Kiseki addresses a device by config name, not by a serial path, so there is no `serial`) |
+| `stepper_x/y/z` | `config.axes` | `position_min`, `position_max` (no `position_endstop`: the daemon does not publish which end an axis homes to) |
+| `extruder` | the toolhead's heater and extruder | `min_temp` (placeholder 0), `max_temp` (the heater's `max-target`), `nozzle_diameter`, `filament_diameter`, `min_extrude_temp` (placeholder 170) |
+| `heater_bed`, `heater_generic <n>` | each heater | `min_temp`, `max_temp` |
+| `temperature_sensor <n>` | each sensor | none (the section's presence is what is read) |
+| `fan`, `heater_fan <n>`, `controller_fan <n>`, `fan_generic <n>` | each fan | `heater` (the Klipper name of the linked heater) where there is one |
+| `led <n>`, `neopixel <n>` | each LED | `chain_count` for a neopixel |
+| `probe` | `probes.<n>` | `z_offset` (placeholder 0) |
+| `bed_mesh` | the mesh **in hand** | `mesh_min`, `mesh_max`, `probe_count`, `algorithm`, `mesh_x_pps`, `mesh_y_pps`, `fade_start`, `fade_end`, `zero_reference_position` |
+| `input_shaper` | `shaper`, per axis in force | `shaper_type_<a>`, `shaper_freq_<a>`, `damping_ratio_<a>` |
+| `virtual_sdcard` | the `files` object | `path` |
+| `pause_resume`, `display_status`, `exclude_object`, `gcode_arcs` | always (Kiseki has all of them) | none |
+| `force_move` | always | `enable_force_move` |
+| `gcode_macro <NAME>` | each macro | `description`; `gcode` is empty (the body is not published) |
+
+`save_config_pending` is always `false` (Kiseki has no `SAVE_CONFIG`) and
+`warnings` carries the config's own warnings, which is what Klipper's
+does.
+
+**Until a mesh has been measured there is no `bed_mesh` section**: the
+daemon publishes the configured mesh region and probe counts nowhere, and
+inventing them would put a wrong area on a front end's mesh page (added
+to K-717). The `bed_mesh` *object* is always there.
+
+### 5.5 `bed_mesh`
+
+From the mesh the daemon holds (`mesh.mesh`). Kiseki keeps **one** mesh
+and no named profiles, so the mesh in hand is reported as the profile
+`default` and `profiles` has that one entry; with no mesh the object is
+there and empty (`profile_name ""`, `mesh_matrix [[]]`, no profiles), as
+Klipper's is before a `BED_MESH_CALIBRATE`. Kiseki interpolates the
+probed grid itself (bilinearly, adding no points between the probed
+ones), so `probed_matrix` and `mesh_matrix` are the same grid and the
+mesh parameters say `algo: direct` with `mesh_x_pps`/`mesh_y_pps` 0.
+
+`BED_MESH_CALIBRATE`, `G29` and `BED_MESH_CLEAR` are Kiseki G-code and go
+straight through. `BED_MESH_PROFILE LOAD=default` is accepted and does
+nothing (the mesh in hand *is* `default`); every other form (`SAVE=`,
+`REMOVE=`, another `LOAD=`, no parameters) is refused here with a message
+naming `BED_MESH_CALIBRATE` and `BED_MESH_CLEAR`, because the daemon's
+own "unknown command" would not say what to send instead.
+
+### 5.6 `exclude_object`
+
+`excluded_objects` and `current_object` come from the `job` object, which
+carries them live. `objects` — the names with their centres and outlines
+— comes from the `job.objects` method (5, above): it is asked for when a
+job starts and whenever the job has read more definitions out of the
+file, and it is empty while no job is on the machine.
+
+`EXCLUDE_OBJECT NAME=<name>` in a script becomes the typed
+`job.exclude_object` (with the id of the job whose object list the shim last read, so
+the daemon refuses it once another job runs),
+and the name is passed exactly as the front end got it from
+`exclude_object.objects`. `EXCLUDE_OBJECT` with no parameters and the
+`EXCLUDE_OBJECT_DEFINE`, `_START` and `_END` markers are Kiseki G-code of
+their own and go through unchanged. Klipper's `RESET=` and `CURRENT=`
+forms are refused with a message: Kiseki cannot put an excluded object
+back, and has no "exclude whatever is printing now" form.
 
 ## 6. Placeholders
 
@@ -296,14 +396,27 @@ None is critical; a front end shows a number that does not move.
 | `toolhead` | `stalls`, `minimum_cruise_ratio` | `0` | no such figures |
 | `motion_report` | `live_velocity`, `live_extruder_velocity` | `0` | only in the diagnostic monitor feed |
 | `configfile` | `settings.printer.kinematics` | `cartesian` | the object model does not say which kinematics the config chose, so a CoreXY or delta reads `cartesian` (a front end uses it for its move panel) |
+| `configfile` | `settings.extruder.min_temp`, `heater_bed.min_temp`, ... | `0` | the daemon publishes no configured minimum; a Kiseki heater takes 0 (off) to its `max-target` |
+| `configfile` | `settings.extruder.min_extrude_temp` | `170` | the configured `min-extrude-temp` is not published (the same value `can_extrude` assumes) |
+| `configfile` | `settings.probe.z_offset` | `0` | the probe's configured offsets are not published |
+| `configfile` | `settings.force_move.enable_force_move` | `true` | Kiseki's `FORCE_MOVE` needs no enabling and the flag is not a config option |
+| `configfile` | `settings.gcode_macro <n>.gcode` | `""` | the macro's body is not published (only a config editor would show it, and the shim has none) |
 | `extruder` | `can_extrude` | `temperature >= 170 °C` | the configured `min-extrude-temp` is not published (the default is 170) |
 | `extruder` | `pressure_advance`, `smooth_time` | `0`, `0.04` | the value in force is not published |
 | any fan | `rpm` | `null` | no tachometer anywhere in Kiseki |
+| `led <n>` | `color_data` | `[[0, 0, 0, b]]` | a Kiseki `led` is one channel with a brightness and no colour; white at that brightness is what such an LED usually is |
+| `mcu <n>` | `mcu_version` | the daemon's version | the firmware's own version is not published; Kiseki builds host and firmware from one tree, so this is right unless the image is stale |
+| `mcu <n>` | `mcu_build_versions` | `""` | not published |
+| `probe` | `last_query`, `last_z_result`, `last_probe_position` | `false`, `0`, `[0, 0]` | the daemon publishes the probe's kind and nothing else |
+| `bed_mesh` | `probed_matrix` | the mesh grid | Kiseki keeps the probed grid as the mesh; there is no separate interpolated one |
 | `server.files.get_directory` | `disk_usage` | zeros | the shim does not read the file system's figures |
 | `server.history.*` | `filament_used`, `user` | `0`, `null` | the daemon counts no filament; this stage has no users |
 | `server.job_queue.*` | empty | - | the daemon has no job queue and the shim keeps none |
 | `machine.update.status` | empty `version_info` | - | this is not Moonraker; nothing updates itself |
-| `machine.system_info`, `machine.proc_stats` | mostly empty | - | the real values that are trivial (`/proc/loadavg`, `/proc/meminfo`, CPU time, uptime, client count) are filled in |
+| `machine.system_info` | `available_services`, `service_state`, `instance_ids`, `sd_info`, `virtualization`, `python` | empty | they need systemd, a privilege the shim has not got, or a Python runtime it is not |
+| `machine.system_info` | `network.<if>.ip_addresses` | `[]` | the addresses on an interface need `getifaddrs`, which would be a new dependency; the MAC and the interface names are read from `/sys` |
+| `machine.proc_stats` | `throttled_state` | `null` | a Pi's throttling flags need its mailbox interface |
+| `server.webcams.test` | refused | - | the shim does not fetch a URL a client gave it (that is a request from the printer's own network to wherever the client said) and serves no video |
 | `server.restart` | answers `"ok"` | - | restarting the shim is the host's business (systemd) |
 
 ## 7. G-code and print control
@@ -323,7 +436,15 @@ methods, and the front ends send them, so they are intercepted:
 | `FIRMWARE_RESTART` | `machine.recover`, then `session.reconnect` |
 | `SDCARD_PRINT_FILE FILENAME="x"` | `job.start` (what Moonraker's own `printer.print.start` sends) |
 | `SDCARD_RESET_FILE`, `CLEAR_PAUSE` | nothing: answered `ok` (no such state here) |
+| `EXCLUDE_OBJECT NAME="x"` | `job.exclude_object` (section 5.6) |
+| `BED_MESH_PROFILE LOAD=default` | nothing: answered `ok` (section 5.5) |
 | `G28` | `machine.enable` **when the motors are released**, then the line itself |
+
+Two forms are **refused here**, with a message naming what to send
+instead, because Kiseki has no such thing and the daemon's own "unknown
+command" would not say why: `BED_MESH_PROFILE` other than
+`LOAD=default` (section 5.5) and `EXCLUDE_OBJECT RESET=`/`CURRENT=`
+(section 5.6). A refusal stops the whole script: nothing of it runs.
 
 The last one: Klipper's `G28` enables the steppers it homes, Kiseki's
 refuses to home with the motors released, and no front end has a button
@@ -363,9 +484,12 @@ Also served: `printer.print.start/pause/resume/cancel` (the typed job
 methods), `printer.emergency_stop` (`estop`), `printer.restart`
 (`config.reload`), `printer.firmware_restart` (as above),
 `printer.query_endstops.status` (`machine.endstops`, each axis
-`TRIGGERED` or `open`), `printer.info` and `printer.gcode.help` (the
-config's macros with their descriptions: Kiseki's built-in commands are
-in its own guide).
+`TRIGGERED` or `open`), `printer.info` and `printer.gcode.help`. The
+last one — and the `gcode` object's `commands`, which is the same list —
+is **the config's macros with their descriptions plus the Klipper
+commands this shim translates** (the table above). Kiseki's own G-code is
+deliberately not in it: the daemon publishes no catalogue of it, and a
+list written into the shim would go stale (the user guide has it).
 
 `notify_gcode_response` carries the daemon's `console` topic: every
 `gcode.run` line's output, from any client, and an error as `!! message`.
@@ -378,7 +502,10 @@ a front end does not see an hour of history as news. The same lines go to
 
 ## 8. Files
 
-One root, `gcodes`, flat, because the daemon's store is flat.
+Two roots: `gcodes` (read and write), flat because the daemon's store is
+flat, and `config` (read only, section 8.2). Moonraker's `logs`,
+`config_examples` and `docs` roots are not served, and naming one says
+so.
 
 * **Listing and download read the daemon's G-code directory directly**
   (its path is the `files` object's `dir`): the daemon's `files.list` has
@@ -482,14 +609,78 @@ which the shim reads itself; the daemon has nothing to do with it.
   archives, and the 32x32 preview Moonraker synthesises with Pillow when
   a file has none.
 
-## 9. Valid empty answers
+### 8.2 The `config` root
+
+A **read-only** view of the printer's config file and the files it
+includes, so that a front end's configuration page can show and download
+them. Klipper's front ends edit `printer.cfg` through this root and send
+`RESTART`; Kiseki has no `SAVE_CONFIG` and the daemon never writes its
+config, so every write — an upload with `root=config`, a delete, a
+directory — is refused with a message saying to edit the `.kdl` file on
+the host and send `RESTART` (which is `config.reload`).
+
+What is in it: the file the daemon loaded (the `config` object's `file`)
+and, recursively, every file it `include`s, **as long as the result stays
+inside the directory of the main config file**. An include that reaches
+outside it (a shared file found through `--include-dir`) is left out
+rather than served from wherever it is, and board files are not in the
+root at all. The include lines are read with `kiseki-kdl`, the parser
+the config loader uses (so block comments and `/-` nodes mean what they
+mean to it): `include "<file>"` comes before every other node but
+`format-version` (`docs/config.md`), so the scan stops at the first other
+node. A file larger than 256 KiB has none listed. The shim resolves
+includes beside the including file only, not through `--include-dir`
+(that is the "outside the directory" case above). The daemon publishes
+the config path as an absolute one; a relative path is refused with a
+message naming it. At most 32 files; a cycle of includes is read once.
+
+**A download is only served for a path the listing holds**, so no request
+can name a file of its own: every path is resolved and checked against
+the config's directory before it is listed, and `path_of` answers 404 for
+anything not in that list.
+
+## 9. The host (`machine.*`)
+
+`machine.system_info` and `machine.proc_stats` are read from `/proc` and
+`/sys` with no new dependency: the CPU count and description, the
+distribution, a Pi's `device-tree` model, total memory, the network
+interfaces and their MACs (CAN interfaces told apart by
+`ARPHRD_CAN`), this process's CPU time and resident size, the per-CPU
+busy fraction, the per-interface byte counters and bandwidth, the host's
+uptime and the CPU temperature. What needs systemd, a privilege or a
+library is left empty rather than guessed (section 6).
+
+One thread samples once a second into a ring of 30 samples, as
+Moonraker's does, for as long as the shim runs;
+`notify_proc_stat_update` goes out **only while a client is connected**,
+so an idle shim says nothing. `machine.proc_stats` answers the whole
+ring, the notification the last sample.
+
+`server.webcams.*` keeps the camera list a front end writes
+(`list`, `get_item`, `post_item`, `delete_item`, with
+`notify_webcams_changed` on every change), in `webcams.json` in the
+shim's data directory, replaced atomically **while the list's lock is held**: a post whose write
+fails is answered with the error and leaves the list as it was. **The shim serves no
+video**: a camera is a pair of URLs a front end puts in an `<img>`,
+served by whatever streams it. The list is bounded (16 cameras, 512 bytes
+a text field, 4 KiB of `extra_data`) and validated: a URL must be a path
+on this host or an `http`/`https` one, so a client cannot leave a
+`javascript:` URL in a list every other client loads; `rotation` is one
+of 0/90/180/270 and the frame rates are 1..240. A camera is identified by
+its `uid`, and a post naming an existing camera's `name` changes that
+one, as in Moonraker; a rename onto another camera's name is refused
+(`400`), names being unique. A new camera needs a `stream_url`, and
+`service` defaults to `mjpegstreamer`, as Moonraker's do. Moonraker keeps its cameras in its database
+namespace `webcams`; this shim keeps its own file, so `server.database`
+namespace `webcams` is an unrelated, ordinary namespace.
+`server.webcams.test` is refused with a reason (section 6).
+
+## 9.1 Valid empty answers
 
 A front end needs these to come up at all, so each answers in the right
 shape with nothing in it: `machine.update.status`,
-`server.announcements.list/feeds/update/dismiss`, `server.webcams.list`,
-`server.job_queue.status`, `machine.device_power.devices`, and
-`machine.system_info` / `machine.proc_stats` (with the cheap real values
-filled in).
+`server.announcements.list/feeds/update/dismiss`,
+`server.job_queue.status` and `machine.device_power.devices`.
 
 ## 10. The key/value store
 
@@ -744,9 +935,63 @@ not on hardware.
   finds the history entry with its metadata, the layer count in
   `print_stats` and the temperature store filling.
 
-## 14. Stage 3 (not built)
+## 14. As built: stage 3 (K-721)
 
-**Stage 3 (K-721)**: a full `configfile` synthesised from the printer
-config, `bed_mesh`, `exclude_object`, macros as `gcode_macro` objects,
-webcams, and the `machine.*` endpoints that mean something on a Kiseki
-host.
+Built and tested on the simulator; not run against a real front end and
+not on hardware.
+
+* **`configfile`** (section 5.4): `conf` synthesises both maps from the
+  object model, the macros and the mesh in hand (pure, no I/O). The
+  minimal `configfile` of stage 1 is gone.
+* **`bed_mesh`** (5.5) from the daemon's mesh, as the one profile
+  `default`; `BED_MESH_PROFILE` answered honestly in `script`.
+* **`exclude_object`** (5.6) from the `job` object and the `job.objects`
+  method, and `EXCLUDE_OBJECT NAME=` translated to
+  `job.exclude_object`.
+* **Macros**: `macros.list` is read with every change of the object set
+  and kept beside the mirror; it becomes the `gcode_macro <NAME>`
+  objects, their `configfile` sections, `printer.gcode.help` and the
+  `gcode` object's `commands`. `gcode.help` no longer calls the daemon
+  per request.
+* **`led`/`neopixel`, `mcu`/`mcu <n>`, `probe`** objects (5.1, 5.3).
+* **`server.webcams.*`** (section 9): `webcams`, its own bounded and
+  validated file in the data directory, with
+  `notify_webcams_changed`.
+* **`machine.system_info` and `machine.proc_stats`** (section 9):
+  `procstats`, the `/proc` and `/sys` readers and the one-second
+  sampler thread, with `notify_proc_stat_update` while clients are
+  connected.
+* **The `config` file root** (8.2): `configroot`, the include resolver
+  and the download route, read only.
+* No new dependency: everything here is `std` and `serde_json`.
+* Tests: the `configfile` sections of a printer with one of everything
+  and of one without a probe, LEDs or a shaper, a measured mesh's
+  section and object, the shaper per axis, the stage 3 objects from the
+  model, `exclude_object` from a job, the script translations and
+  refusals, the camera list (added, changed, read by uid and by name,
+  deleted, persisted, validated, bounded, unique ids), the `/proc`
+  parsers against written-out file contents, the sampler ring and its
+  bound, `machine.system_info` on this host, the include scan, the
+  config root's listing and what it refuses (a file beside the config, a
+  parent reference, an absolute path, a cycle), the new methods over
+  `dispatch` (the camera CRUD and its notification, the config root, the
+  G-code help), and an end-to-end test that reads `configfile` and the
+  config root over HTTP, keeps a camera over the WebSocket, prints a
+  file with two labelled objects and excludes one of them while it runs,
+  then checks the host's figures and their notification.
+
+### 14.1 What stage 3 does not do
+
+* **No `SET_LED` translation.** Klipper's colour form
+  (`SET_LED LED=x RED=.. GREEN=.. BLUE=..`) is Kiseki's for a
+  `neopixel`, but a Kiseki `led` takes `BRIGHTNESS=` and refuses the
+  colour form, so a front end's slider for a single-colour LED gets the
+  daemon's refusal. Deferred with its own issue.
+* **No `temperature_fan`, `z_tilt`, `quad_gantry_level`,
+  `filament_switch_sensor`, `output_pin` or `stepper_enable` objects.**
+  Kiseki has the first three as commands, not as published objects, and
+  nothing is invented for hardware it has not got.
+* **No job queue, no power devices, no update manager, no
+  announcements** (still the empty answers of section 9.1), and no
+  `/klippysocket` bridge.
+* **The config root is read only** and holds no board files.

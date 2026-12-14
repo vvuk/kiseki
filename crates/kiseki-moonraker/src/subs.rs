@@ -12,7 +12,8 @@
 //! fields goes out as `notify_status_update [delta, eventtime]`, where
 //! the delta holds only the objects and fields that changed. An object
 //! named in a selection that this shim does not have is left out of both
-//! (a front end asking for `bed_mesh` before stage 3 is not an error).
+//! (a front end asking for an object this shim does not build is not an
+//! error).
 
 use crate::view::Objects;
 use serde_json::{Map, Value};

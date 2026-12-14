@@ -24,8 +24,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
-/// The only root.
+/// The G-code root.
 pub const ROOT: &str = "gcodes";
+/// Every root a reference may name: the G-code store (`rw`) and the
+/// read-only view of the printer config (`crate::configroot`). Moonraker
+/// has `logs`, `config_examples` and `docs` as well; this shim has not,
+/// and says so when one is named.
+pub const ROOTS: [&str; 5] = [
+    ROOT,
+    crate::configroot::ROOT,
+    "logs",
+    "config_examples",
+    "docs",
+];
 /// What a G-code file may be called.
 pub const EXTENSIONS: [&str; 3] = [".gcode", ".gco", ".g"];
 /// How often the G-code directory is looked at for changes.
@@ -56,24 +67,35 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// As Moonraker lists it.
-    pub fn to_value(&self) -> Value {
+    /// As Moonraker lists it, with the root's permissions (`rw` for the
+    /// G-code store, `r` for the read-only config root).
+    pub fn to_value_perm(&self, permissions: &str) -> Value {
         json!({
             "path": self.path,
             "modified": self.modified,
             "size": self.size,
-            "permissions": "rw",
+            "permissions": permissions,
         })
     }
 
+    /// As Moonraker lists it.
+    pub fn to_value(&self) -> Value {
+        self.to_value_perm("rw")
+    }
+
     /// As Moonraker lists it inside a directory (`filename` there).
-    pub fn to_directory_value(&self) -> Value {
+    pub fn to_directory_value_perm(&self, permissions: &str) -> Value {
         json!({
             "filename": self.path,
             "modified": self.modified,
             "size": self.size,
-            "permissions": "rw",
+            "permissions": permissions,
         })
+    }
+
+    /// As Moonraker lists it inside a directory.
+    pub fn to_directory_value(&self) -> Value {
+        self.to_directory_value_perm("rw")
     }
 }
 
@@ -99,19 +121,29 @@ pub fn check_name(name: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
-/// The name inside the root of a `<root>/<path>` reference
+/// Which root a `<root>/<path>` reference names, and the path inside it.
+/// A reference without a root (a bare `a.gcode`) is the G-code store, as
+/// in Moonraker.
+pub fn split_root(reference: &str) -> (&str, &str) {
+    let text = reference.trim_start_matches('/');
+    let known = |r: &str| ROOTS.contains(&r);
+    match text.split_once('/') {
+        Some((root, rest)) if known(root) => (root, rest),
+        None if known(text) => (text, ""),
+        _ => (ROOT, text),
+    }
+}
+
+/// The name inside the G-code root of a `<root>/<path>` reference
 /// (`gcodes/a.gcode`, or a bare `a.gcode`).
 pub fn name_in_root(reference: &str) -> Result<String, RpcError> {
-    let text = reference.trim_start_matches('/');
-    let name = match text.split_once('/') {
-        Some((root, rest)) if root == ROOT => rest,
-        Some((root, _)) => {
-            return Err(RpcError::bad(format!(
-                "this shim has one file root, {ROOT}, not {root}"
-            )));
-        }
-        None => text,
-    };
+    let (root, name) = split_root(reference);
+    if root != ROOT {
+        return Err(RpcError::bad(format!(
+            "{root} is not the G-code store (the {} root is read only)",
+            crate::configroot::ROOT
+        )));
+    }
     check_name(name)?;
     Ok(name.to_string())
 }
@@ -455,12 +487,23 @@ mod tests {
         assert_eq!(name_in_root("/gcodes/a.gcode").unwrap(), "a.gcode");
         assert_eq!(name_in_root("a.gcode").unwrap(), "a.gcode");
         assert!(
-            name_in_root("config/printer.cfg")
+            name_in_root("config/printer.kdl")
                 .unwrap_err()
                 .message
-                .contains("one file root")
+                .contains("not the G-code store")
         );
         assert!(name_in_root("gcodes/sub/a.gcode").is_err());
+        assert_eq!(split_root("config/printer.kdl"), ("config", "printer.kdl"));
+        assert_eq!(split_root("/gcodes/a.gcode"), ("gcodes", "a.gcode"));
+        assert_eq!(split_root("a.gcode"), ("gcodes", "a.gcode"));
+        assert_eq!(split_root("logs/x"), ("logs", "x"));
+        assert_eq!(split_root("nonsense/x"), ("gcodes", "nonsense/x"));
+        assert!(
+            name_in_root("logs/moonraker.log")
+                .unwrap_err()
+                .message
+                .contains("not the G-code store")
+        );
     }
 
     #[test]

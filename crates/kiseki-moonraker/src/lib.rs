@@ -21,10 +21,16 @@
 //! * The pure parts are separate modules and unit-tested without any
 //!   socket: [`routes`] (the path to JSON-RPC name rule and the query
 //!   string), [`jsonrpc`] (the envelope), [`view`] (the Klipper-shaped
-//!   printer objects built from the daemon's object model), [`subs`]
+//!   printer objects built from the daemon's object model), [`conf`]
+//!   (the `configfile` sections synthesised from it), [`subs`]
 //!   (per-client subscriptions and their deltas), [`script`] (G-code
 //!   script splitting and the intercepted commands), [`multipart`] (the
-//!   upload body), [`db`] (the key/value semantics).
+//!   upload body), [`db`] (the key/value semantics), and the parsers of
+//!   [`procstats`] (`/proc`) and [`configroot`] (the config's
+//!   `include` lines).
+//! * One thread samples the host's figures once a second
+//!   ([`procstats::poll`]) and tells the clients only while there are
+//!   any.
 //! * A client thread never waits for the daemon: a method that needs a
 //!   daemon call (`gcode.run` is answered only when its motion has
 //!   finished) is answered late, from the reader thread, through the
@@ -46,6 +52,10 @@
 // world, as `kiseki-httpd` and the daemon's `server.rs` are. The pure
 // modules stay under the rule, so a wait that creeps into one is caught.
 
+pub mod conf;
+/// Real time: it reads the printer's config file and its includes.
+#[allow(clippy::disallowed_methods)]
+pub mod configroot;
 pub mod db;
 /// Real time: the G-code directory watcher and file modification times.
 #[allow(clippy::disallowed_methods)]
@@ -64,6 +74,9 @@ pub mod metastore;
 pub mod methods;
 pub mod multipart;
 pub mod options;
+/// Real time: `/proc` and `/sys`, and the one-second sampler thread.
+#[allow(clippy::disallowed_methods)]
+pub mod procstats;
 pub mod routes;
 pub mod script;
 /// Real time: the listener, its connection threads and their timeouts.
@@ -77,6 +90,9 @@ pub mod subs;
 #[allow(clippy::disallowed_methods)]
 pub mod tempstore;
 pub mod view;
+/// Real time: the camera list's own file.
+#[allow(clippy::disallowed_methods)]
+pub mod webcams;
 
 pub use options::Options;
 pub use shim::Shim;

@@ -119,6 +119,46 @@ A print the shim was not running for is not in it, and a print it was
 stopped in the middle of is recorded as "interrupted". The entry of the print
 that is running cannot be deleted from the history page until it ends.
 
+The **printer's settings** as a front end reads them (`configfile`) are
+built from what the daemon publishes: the heaters with the highest target
+each accepts, the axis limits, the nozzle and filament diameter, the
+fans and which heater each follows, the LEDs, the probe, the input
+shapers in force, the bed mesh once one has been measured, and the
+config's macros with their descriptions. The macros are also what the
+front end's macro buttons and its `HELP` list are built from, together
+with the handful of Klipper commands the shim translates; Kiseki's own
+G-code is in [Supported G-code](08-supported-gcode.md), not in that list.
+
+The **printer config files** are served read-only under the front end's
+"configuration" page: the `.kdl` file the daemon loaded and the files it
+includes, to look at and to download. **They cannot be edited from the
+front end** — Kiseki has no `SAVE_CONFIG`, and the daemon never writes
+its own config. Edit the file on the printer's host and press the front
+end's "restart" (which reloads the config).
+
+**Cancelling one object of a print** works: the objects a sliced file
+labels, their outlines and which of them are excluded are all reported,
+and the front end's "cancel object" sends `EXCLUDE_OBJECT NAME=...`,
+which becomes the daemon's own method. Klipper's "un-cancel" (`RESET=1`)
+is refused — Kiseki cannot put an excluded object back.
+
+The **bed mesh** is shown as a profile called `default`, because Kiseki
+holds one mesh and keeps no named profiles. Measuring it
+(`BED_MESH_CALIBRATE` or `G29`) and dropping it (`BED_MESH_CLEAR`) work;
+saving, loading or removing a *profile* is refused with a message saying
+so.
+
+**Webcams**: the front end's camera settings are kept by the shim (its
+list survives a restart), so the camera panel works as usual — but the
+shim serves no video itself. The stream has to come from something else
+on the host (a webcam streamer, or the camera's own web server), exactly
+as under Moonraker; put its URL in the camera settings. The "test"
+button is refused: the shim does not fetch a URL you gave it.
+
+The **system panel** shows real figures: the CPU and its temperature,
+memory, the host's uptime, per-interface traffic, the distribution and
+the printer's boards (one "MCU" an electronics board).
+
 Klipper commands that Kiseki does not have are translated: `PAUSE`,
 `RESUME`, `CANCEL_PRINT`, `M112`, `RESTART`, `FIRMWARE_RESTART` and
 `SDCARD_PRINT_FILE` become the daemon's own methods, and a `G28` from a
@@ -136,14 +176,22 @@ so press "motors off" (or send `M84`) if you walk away.
 * **Not tried with a real front end.** Pages may be blank or wrong in
   ways no test here would catch.
 * **No job queue**: that page is empty; print one file at a time.
-* **No webcams, no power devices, no update manager**: those panels are
-  empty or missing. Nothing updates itself through the front end.
+* **No power devices and no update manager**: those panels are empty or
+  missing. Nothing updates itself through the front end.
+* **No video**: the camera list is kept, the stream is not served (above).
 * **One flat folder of G-code**, as the daemon has: no directories, no
   move, copy or rename. Uploading again replaces a file.
-* **No configuration editor**: the config files are not served, and
-  `SAVE_CONFIG` does not exist in Kiseki. Edit the printer's `.kdl` file
-  yourself and use the front end's "restart" (which reloads the config)
-  afterwards.
+* **No configuration editor**: the config files can be read and
+  downloaded but not changed (above).
+* **A single-colour LED cannot be set from the front end's colour
+  picker**: it sends Klipper's `RED=`/`GREEN=`/`BLUE=`, and a Kiseki
+  `led` takes `SET_LED LED=<name> BRIGHTNESS=<0..1>`. A `neopixel`
+  strip works. Send the `BRIGHTNESS` form from the console meanwhile.
+* **The force-move buttons do not work**: they send Klipper's
+  `FORCE_MOVE STEPPER=/DISTANCE=/VELOCITY=`, and Kiseki's `FORCE_MOVE`
+  takes `X=`/`Y=`/`Z=`/`SPEED=` (send that form from the console).
+* **The move panel says "cartesian"** whatever the printer is: the daemon
+  does not publish which kinematics the config chose.
 * **Some figures stand still**: speed and extrusion factors read 100 %,
   filament used reads 0 (in the history too), and `M117` messages do not
   show. The daemon does not publish them yet; the full list is in

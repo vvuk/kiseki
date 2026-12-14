@@ -863,7 +863,12 @@ fn run(o: Opts) -> Result<i32, String> {
         source,
         gcode_dir.clone(),
     );
-    dopts.config_file = o.config.display().to_string();
+    // Absolute, so that a client in another working directory (the
+    // Moonraker shim) finds the same file.
+    dopts.config_file = std::fs::canonicalize(&o.config)
+        .unwrap_or_else(|_| o.config.clone())
+        .display()
+        .to_string();
     dopts.telemetry = telemetry;
     dopts.machine = mopts;
     if let Some(u) = &o.unknown {

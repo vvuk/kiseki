@@ -12,6 +12,7 @@
 //! client the part of it that client follows. A client's thread only ever
 //! reads the view and writes to its own outbox.
 
+use crate::configroot::ConfigRoot;
 use crate::db::Db;
 use crate::files::Files;
 use crate::history::History;
@@ -19,11 +20,15 @@ use crate::jsonrpc::{self, Reply, RpcError};
 use crate::link::Link;
 use crate::metastore::MetaStore;
 use crate::options::Options;
+use crate::procstats::ProcStats;
 use crate::subs::{Selection, Subscription};
 use crate::tempstore::TempStore;
 use crate::view::{self, Objects, ViewCtx};
+use crate::webcams::Webcams;
 use kiseki_api::objects::{Mirror, ObjectsDelta};
-use kiseki_api::{Call, ConsoleEntry, Event, Hello, Level};
+use kiseki_api::{
+    Call, ConsoleEntry, Event, Hello, JobObjectsResult, Level, MacroInfo, MacrosResult, ObjectState,
+};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::os::unix::net::UnixStream;
@@ -173,6 +178,14 @@ struct State {
     system_at: Option<Instant>,
     /// The last link problem reported, to say it once.
     last_problem: String,
+    /// The config's macros (`macros.list`, which is a method, not an
+    /// object), and the model generation they were read for.
+    macros: Vec<MacroInfo>,
+    macros_for: Option<u64>,
+    /// The running job's labelled objects (`job.objects`, also a
+    /// method), with the job and object count they were read for.
+    job_objects: Vec<ObjectState>,
+    objects_for: Option<(String, u32)>,
 }
 
 /// Everything the shim's connections share.
@@ -191,6 +204,14 @@ pub struct Shim {
     pub history: History,
     /// The temperature history (`server.temperature_store`).
     pub temps: TempStore,
+    /// The host's figures (`machine.proc_stats`).
+    pub proc: ProcStats,
+    /// The cameras a front end has been told about
+    /// (`server.webcams.*`).
+    pub webcams: Webcams,
+    /// The read-only view of the printer's config file (the `config`
+    /// file root).
+    pub config_root: ConfigRoot,
     /// Its own data directory, when it is known.
     pub data: Mutex<Option<PathBuf>>,
     started: Instant,
@@ -226,6 +247,9 @@ impl Shim {
             meta: MetaStore::open(data.as_deref()),
             history: History::open(data.as_deref()),
             temps: TempStore::new(),
+            proc: ProcStats::new(),
+            webcams: Webcams::open(data.as_deref()),
+            config_root: ConfigRoot::new(),
             data: Mutex::new(data),
             opts,
             started: Instant::now(),
@@ -270,6 +294,17 @@ impl Shim {
         }
     }
 
+    /// The id of the job the object list was read for: what an
+    /// exclusion names, so that the daemon refuses it once the job has
+    /// changed.
+    pub fn objects_job(&self) -> Option<String> {
+        self.lock_state()
+            .objects_for
+            .as_ref()
+            .map(|(id, _)| id.clone())
+            .filter(|id| !id.is_empty())
+    }
+
     fn lock_state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -287,6 +322,11 @@ impl Shim {
     /// refuse.
     pub fn motors_released(&self) -> bool {
         self.lock_state().machine_state.as_deref() == Some("configured")
+    }
+
+    /// The config's macros as of the last look (`macros.list`).
+    pub fn macros(&self) -> Vec<MacroInfo> {
+        self.lock_state().macros.clone()
     }
 
     /// The printer's name, from the daemon's hello.
@@ -351,13 +391,23 @@ impl Shim {
     }
 
     /// The daemon's connection is up and subscribed.
-    pub fn daemon_up(&self, hello: Hello, mirror: Mirror, since_t_s: f64, writer: UnixStream) {
+    pub fn daemon_up(
+        self: &Arc<Shim>,
+        hello: Hello,
+        mirror: Mirror,
+        since_t_s: f64,
+        writer: UnixStream,
+    ) {
         let printer = hello.printer.clone();
         {
             let mut s = self.lock_state();
             s.mirror = Some(mirror);
             s.since_t_s = since_t_s;
             s.last_problem.clear();
+            // What the methods answer (the macros, the job's objects) is
+            // read again for this connection.
+            s.macros_for = None;
+            s.objects_for = None;
         }
         self.link.set_connection(hello, writer);
         self.resolve_data_dir(&printer);
@@ -368,6 +418,7 @@ impl Shim {
             self.db.use_dir(&dir);
             self.meta.use_dir(&dir);
             self.history.use_dir(&dir);
+            self.webcams.use_dir(&dir);
         }
         self.rebuild();
         self.files.refresh_dir(&self.gcode_dir());
@@ -393,6 +444,10 @@ impl Shim {
             let mut s = self.lock_state();
             s.mirror = None;
             s.view = Objects::new();
+            s.macros.clear();
+            s.macros_for = None;
+            s.job_objects.clear();
+            s.objects_for = None;
         }
         eprintln!("ks-moonraker: the daemon connection ended");
         self.broadcast("notify_klippy_disconnected", vec![]);
@@ -441,7 +496,7 @@ impl Shim {
     }
 
     /// Apply an `objects` delta and tell every client what changed.
-    pub fn objects_delta(&self, delta: &ObjectsDelta) {
+    pub fn objects_delta(self: &Arc<Shim>, delta: &ObjectsDelta) {
         {
             let mut s = self.lock_state();
             let Some(mirror) = s.mirror.as_mut() else {
@@ -460,7 +515,7 @@ impl Shim {
     }
 
     /// Build the Klipper view from the mirror again.
-    fn rebuild(&self) {
+    fn rebuild(self: &Arc<Shim>) {
         let model = {
             let s = self.lock_state();
             let Some(mirror) = s.mirror.as_ref() else {
@@ -477,6 +532,17 @@ impl Shim {
         let system = self.system_stats();
         let machine_state = model.machine().and_then(|m| m.state.clone());
         let job = view::job_snapshot(&model);
+        // Two things a front end needs are methods, not objects: the
+        // config's macros and the running job's labelled objects. They
+        // are asked for here, from the reader thread, and the answer is
+        // kept for the view; nothing waits for them.
+        self.refresh_methods(&model);
+        let th = match model.get(kiseki_api::objects::TOOLHEAD_VIEW) {
+            Some(kiseki_api::objects::Object::Toolhead(t)) => Some(t.clone()),
+            _ => None,
+        };
+        self.config_root
+            .set_file(model.config().map(|c| c.file.as_str()));
         // The layer count of the file on the machine, from the metadata
         // already parsed: this runs on the daemon's reader thread, which
         // must not read a file.
@@ -497,6 +563,10 @@ impl Shim {
                 extremes: s.extremes.clone(),
                 system,
                 total_layer,
+                macros: s.macros.clone(),
+                job_objects: s.job_objects.clone(),
+                nozzle_diameter: th.as_ref().and_then(|t| t.nozzle_diameter),
+                filament_diameter: th.as_ref().and_then(|t| t.filament_diameter),
             };
             s.view = view::build(&model, &ctx);
         }
@@ -512,6 +582,88 @@ impl Shim {
                 "notify_history_changed",
                 vec![json!({"action": change.action, "job": job})],
             );
+        }
+    }
+
+    /// Ask the daemon for what the object model does not carry: the
+    /// config's macros (`macros.list`) and the running job's labelled
+    /// objects (`job.objects`). Called from the reader thread on every
+    /// look; a request only goes out when the answer it holds has gone
+    /// stale:
+    ///
+    /// * the macros when the set of objects changes (a config reload
+    ///   gives a new `generation`), and
+    /// * the job's objects when another job starts or the job has read
+    ///   more object definitions out of the file (`object_count`).
+    ///
+    /// The answers come back on this same thread, through
+    /// [`crate::link::Link::call_async`], so nothing here waits. The
+    /// generation and count are recorded **before** the request goes
+    /// out, so a look between the request and its answer does not send
+    /// a second one.
+    fn refresh_methods(self: &Arc<Shim>, model: &kiseki_api::objects::Model) {
+        let job = model.job().filter(|j| view::job_live(Some(j)));
+        let wanted = job.map(|j| {
+            (
+                j.id.clone().unwrap_or_default(),
+                j.object_count.unwrap_or(0),
+            )
+        });
+        let (macros_stale, objects_stale) = {
+            let mut s = self.lock_state();
+            let macros_stale = s.macros_for != Some(model.generation);
+            if macros_stale {
+                s.macros_for = Some(model.generation);
+            }
+            let objects_stale = s.objects_for != wanted;
+            if objects_stale {
+                s.objects_for = wanted.clone();
+                if wanted.is_none() {
+                    // No job: nothing to ask for, and the objects of the
+                    // last one are not the next one's.
+                    s.job_objects.clear();
+                }
+            }
+            (macros_stale, objects_stale)
+        };
+        if macros_stale {
+            let shim = self.clone();
+            let generation = model.generation;
+            self.link.call_async(Call::MacrosList, move |r| {
+                if let Ok(v) = r
+                    && let Ok(list) = serde_json::from_value::<MacrosResult>(v)
+                {
+                    shim.lock_state().macros = list.macros;
+                    shim.rebuild();
+                } else {
+                    // Refused or lost: the next look asks again (a look
+                    // is only made when the model changes).
+                    let mut s = shim.lock_state();
+                    if s.macros_for == Some(generation) {
+                        s.macros_for = None;
+                    }
+                }
+            });
+        }
+        if objects_stale && let Some((id, count)) = wanted {
+            let shim = self.clone();
+            self.link.call_async(Call::JobObjects, move |r| {
+                // A job that ended between the request and its answer,
+                // or one the daemon refused: keep what is there, and
+                // ask again at the next look.
+                if let Ok(v) = r
+                    && let Ok(result) = serde_json::from_value::<JobObjectsResult>(v)
+                    && result.job.as_deref().unwrap_or_default() == id
+                {
+                    shim.lock_state().job_objects = result.objects;
+                    shim.rebuild();
+                } else {
+                    let mut s = shim.lock_state();
+                    if s.objects_for == Some((id, count)) {
+                        s.objects_for = None;
+                    }
+                }
+            });
         }
     }
 
@@ -779,6 +931,30 @@ mod tests {
         assert!(c.dead(), "a client that cannot keep up is dropped");
         c.push(&json!({"a": 3}));
         assert!(c.take().is_empty(), "nothing more is queued for it");
+    }
+
+    /// A refused or lost `macros.list` / `job.objects` is asked for
+    /// again at the next look, not never.
+    #[test]
+    fn a_failed_macros_or_objects_request_is_asked_for_again() {
+        let shim = shim();
+        let model = crate::view::tests::model();
+        // No connection: both requests fail at once.
+        shim.refresh_methods(&model);
+        assert_eq!(shim.lock_state().macros_for, None, "asked again next time");
+        let mut live = model.clone();
+        for (id, o) in &mut live.objects {
+            if id == "job" {
+                *o = kiseki_api::objects::Object::Job(kiseki_api::objects::JobObj {
+                    state: "running".into(),
+                    id: Some("j1".into()),
+                    object_count: Some(2),
+                    ..kiseki_api::objects::JobObj::from_status(None)
+                });
+            }
+        }
+        shim.refresh_methods(&live);
+        assert_eq!(shim.lock_state().objects_for, None);
     }
 
     #[test]

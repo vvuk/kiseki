@@ -78,6 +78,10 @@ pub enum Method {
     AnnouncementsUpdate,
     AnnouncementsDismiss,
     WebcamsList,
+    WebcamsGetItem,
+    WebcamsPostItem,
+    WebcamsDeleteItem,
+    WebcamsTest,
     MachineSystemInfo,
     MachineProcStats,
     MachineUpdateStatus,
@@ -242,6 +246,19 @@ pub const ROUTES: &[Route] = &[
         &[("POST", Method::AnnouncementsDismiss)],
     ),
     r("/server/webcams/list", &[("GET", Method::WebcamsList)]),
+    // One path, three meanings, as the database's item has.
+    Route {
+        path: "/server/webcams/item",
+        verbs: &[
+            ("GET", Method::WebcamsGetItem),
+            ("POST", Method::WebcamsPostItem),
+            ("DELETE", Method::WebcamsDeleteItem),
+        ],
+        verb_names: true,
+        serve: Where::Both,
+        acts: false,
+    },
+    r("/server/webcams/test", &[("POST", Method::WebcamsTest)]),
     r(
         "/machine/system_info",
         &[("GET", Method::MachineSystemInfo)],
@@ -737,6 +754,7 @@ mod tests {
             "/server/announcements/list",
             "/server/announcements/feeds",
             "/server/webcams/list",
+            "/server/webcams/item",
             "/machine/system_info",
             "/machine/proc_stats",
             "/machine/update/status",

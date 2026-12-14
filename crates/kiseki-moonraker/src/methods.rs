@@ -16,6 +16,7 @@
 //!   These are listed in `docs/moonraker-shim-proposal.md` section 9; a
 //!   front end needs them to come up at all.
 
+use crate::configroot;
 use crate::db;
 use crate::files;
 use crate::jsonrpc::{Reply, RpcError};
@@ -23,7 +24,7 @@ use crate::routes::Method;
 use crate::script;
 use crate::shim::{Answer, ClientInfo, Ctx, Outcome, Shim};
 use crate::subs::{Selection, Subscription};
-use kiseki_api::{Call, FilesDeleteParams, JobStartParams, MacrosResult};
+use kiseki_api::{Call, FilesDeleteParams, JobStartParams};
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -53,11 +54,18 @@ pub fn dispatch(ctx: &mut Ctx, method: Method) -> Outcome {
 
         // ------------------------------------------------------ files
         Method::FilesList => Outcome::Done(files_list(ctx)),
-        Method::FilesRoots => Outcome::Done(Ok(json!([{
-            "name": files::ROOT,
-            "path": ctx.shim.files.dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(),
-            "permissions": "rw",
-        }]))),
+        Method::FilesRoots => Outcome::Done(Ok(json!([
+            {
+                "name": files::ROOT,
+                "path": ctx.shim.files.dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(),
+                "permissions": "rw",
+            },
+            {
+                "name": configroot::ROOT,
+                "path": ctx.shim.config_root.dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(),
+                "permissions": "r",
+            },
+        ]))),
         Method::FilesMetadata => Outcome::Done(metadata(ctx, false)),
         Method::FilesMetascan => Outcome::Done(metadata(ctx, true)),
         Method::FilesThumbnails => Outcome::Done(thumbnails(ctx)),
@@ -68,6 +76,7 @@ pub fn dispatch(ctx: &mut Ctx, method: Method) -> Outcome {
         Method::FilesMove | Method::FilesCopy | Method::FilesZip => Outcome::Done(Err(
             RpcError::bad("the Kiseki G-code store has no move, copy or zip; upload again instead"),
         )),
+
         Method::FilesDeleteFile => delete_file(ctx),
 
         // --------------------------------------------------- database
@@ -103,7 +112,27 @@ pub fn dispatch(ctx: &mut Ctx, method: Method) -> Outcome {
         Method::AnnouncementsDismiss => Outcome::Done(Ok(json!({
             "entry_id": ctx.maybe_text("entry_id").unwrap_or_default(),
         }))),
-        Method::WebcamsList => Outcome::Done(Ok(json!({"webcams": []}))),
+        Method::WebcamsList => Outcome::Done(Ok(ctx.shim.webcams.list_value())),
+        Method::WebcamsGetItem => Outcome::Done(
+            ctx.shim
+                .webcams
+                .find(&ctx.params)
+                .map(|c| json!({"webcam": c.to_value()})),
+        ),
+        Method::WebcamsPostItem => {
+            Outcome::Done(webcams_changed(ctx, |s| s.webcams.put(&ctx.params)))
+        }
+        Method::WebcamsDeleteItem => {
+            Outcome::Done(webcams_changed(ctx, |s| s.webcams.delete(&ctx.params)))
+        }
+        // Moonraker fetches the camera's snapshot URL to say whether it
+        // answers. This shim does not fetch URLs a client gave it (that
+        // is a request from the printer's own network, to wherever the
+        // client said) and serves no video of its own.
+        Method::WebcamsTest => Outcome::Done(Err(RpcError::bad(
+            "ks-moonraker does not stream or test video: it only keeps the camera list. \
+             Open the stream URL yourself to test it",
+        ))),
         Method::DevicePowerDevices => Outcome::Done(Ok(json!({"devices": []}))),
         Method::MachineUpdateStatus => Outcome::Done(Ok(json!({
             "busy": false,
@@ -114,8 +143,10 @@ pub fn dispatch(ctx: &mut Ctx, method: Method) -> Outcome {
         }))),
 
         // ---------------------------------------------------- machine
-        Method::MachineSystemInfo => Outcome::Done(Ok(system_info(ctx.shim))),
-        Method::MachineProcStats => Outcome::Done(Ok(proc_stats(ctx.shim))),
+        Method::MachineSystemInfo => Outcome::Done(Ok(crate::procstats::system_info())),
+        Method::MachineProcStats => {
+            Outcome::Done(Ok(ctx.shim.proc.answer(ctx.shim.clients().len())))
+        }
         Method::AccessInfo => Outcome::Done(Ok(json!({
             "default_source": "moonraker",
             "available_sources": [],
@@ -250,7 +281,14 @@ fn identify(ctx: &mut Ctx) -> Reply {
 
 /// `server.files.list`.
 fn files_list(ctx: &Ctx) -> Reply {
-    check_root(ctx.maybe_text("root").as_deref())?;
+    let root = ctx.maybe_text("root").unwrap_or_else(|| files::ROOT.into());
+    check_root(Some(&root))?;
+    if root == configroot::ROOT {
+        let list = ctx.shim.config_root.entries()?;
+        return Ok(Value::Array(
+            list.iter().map(|e| e.to_value_perm("r")).collect(),
+        ));
+    }
     // Read-only: a listing must not take the change the watcher has not
     // announced yet (review finding 7).
     let list = ctx.shim.files.read_dir()?;
@@ -265,11 +303,25 @@ fn files_list(ctx: &Ctx) -> Reply {
 /// has parsed what it announced.
 fn get_directory(ctx: &Ctx) -> Reply {
     let path = ctx.maybe_text("path").unwrap_or_else(|| files::ROOT.into());
-    let trimmed = path.trim_matches('/');
-    if trimmed != files::ROOT && !trimmed.is_empty() {
+    let (root, rest) = files::split_root(&path);
+    check_root(Some(root))?;
+    if root == configroot::ROOT {
+        if !rest.trim_matches('/').is_empty() {
+            return Err(RpcError::bad(format!(
+                "{path}: the config root is listed whole, not by directory"
+            )));
+        }
+        let list = ctx.shim.config_root.entries()?;
+        return Ok(json!({
+            "dirs": [],
+            "files": list.iter().map(|e| e.to_directory_value_perm("r")).collect::<Vec<Value>>(),
+            "disk_usage": {"total": 0, "used": 0, "free": 0},
+            "root_info": {"name": configroot::ROOT, "permissions": "r"},
+        }));
+    }
+    if !rest.trim_matches('/').is_empty() {
         return Err(RpcError::bad(format!(
-            "this shim has one flat file root, {}: {path} is not in it",
-            files::ROOT
+            "this shim's G-code root is flat: {path} is not in it"
         )));
     }
     let extended = ctx.flag("extended");
@@ -412,14 +464,16 @@ fn delete_file(ctx: &Ctx) -> Outcome {
     )
 }
 
-/// The only root this shim serves.
+/// The roots this shim serves: the G-code store and the read-only view
+/// of the printer config.
 fn check_root(root: Option<&str>) -> Result<(), RpcError> {
     match root {
         None => Ok(()),
-        Some(r) if r == files::ROOT => Ok(()),
+        Some(r) if r == files::ROOT || r == configroot::ROOT => Ok(()),
         Some(r) => Err(RpcError::bad(format!(
-            "this shim has one file root, {}, not {r}",
-            files::ROOT
+            "this shim has two file roots, {} and {}, not {r}",
+            files::ROOT,
+            configroot::ROOT
         ))),
     }
 }
@@ -455,53 +509,15 @@ fn hostname() -> String {
         .unwrap_or_default()
 }
 
-/// `machine.system_info`: the little the shim can say for certain.
-fn system_info(shim: &Arc<Shim>) -> Value {
-    let stats = shim.system_stats();
-    json!({
-        "system_info": {
-            "provider": "ks-moonraker",
-            "cpu_info": {
-                "cpu_count": std::thread::available_parallelism().map_or(0, std::num::NonZero::get),
-                "bits": "64bit",
-                "processor": "",
-                "cpu_desc": "",
-                "serial_number": "",
-                "hardware_desc": "",
-                "model": "",
-                "total_memory": stats.get("memavail").cloned().unwrap_or(json!(0)),
-                "memory_units": "kB",
-            },
-            "sd_info": {},
-            "distribution": {},
-            "available_services": [],
-            "instance_ids": {},
-            "service_state": {},
-            "virtualization": {},
-            "python": {},
-            "network": {},
-            "canbus": {},
-        },
-    })
-}
-
-/// `machine.proc_stats`.
-fn proc_stats(shim: &Arc<Shim>) -> Value {
-    let stats = shim.system_stats();
-    json!({
-        "moonraker_stats": [{
-            "time": shim.uptime(),
-            "cpu_usage": 0.0,
-            "memory": 0,
-            "mem_units": "kB",
-        }],
-        "throttled_state": Value::Null,
-        "cpu_temp": Value::Null,
-        "network": {},
-        "system_cpu_usage": {"cpu": stats.get("sysload").cloned().unwrap_or(json!(0.0))},
-        "system_uptime": shim.uptime(),
-        "websocket_connections": shim.clients().len(),
-    })
+/// Run a change to the camera list and tell every client about it, as
+/// Moonraker does (`notify_webcams_changed` carries the whole list).
+fn webcams_changed(ctx: &Ctx, f: impl FnOnce(&Arc<Shim>) -> Reply) -> Reply {
+    let answer = f(ctx.shim)?;
+    ctx.shim.broadcast(
+        "notify_webcams_changed",
+        vec![ctx.shim.webcams.list_value()],
+    );
+    Ok(answer)
 }
 
 /// `printer.info`.
@@ -606,7 +622,13 @@ fn gcode_script(ctx: &mut Ctx) -> Outcome {
         Err(e) => return Outcome::Done(Err(e)),
     };
     let motors_released = ctx.shim.motors_released();
-    run_calls(ctx, script::calls(&text, motors_released))
+    // A command this shim refuses itself (Kiseki has no such thing and
+    // the daemon's "unknown command" would not say what to send
+    // instead): nothing of the script runs.
+    match script::calls(&text, motors_released, ctx.shim.objects_job().as_deref()) {
+        Ok(calls) => run_calls(ctx, calls),
+        Err(why) => Outcome::Done(Err(RpcError::bad(why))),
+    }
 }
 
 /// Run `calls` in order, stopping at the first error, and answer `"ok"`.
@@ -661,28 +683,33 @@ fn chain(shim: Arc<Shim>, answer: Answer, mut calls: VecDeque<Call>) {
     });
 }
 
-/// `printer.gcode.help`: the config's macros, which is what a front end
-/// can usefully offer (Kiseki's built-in commands are in its guide).
+/// `printer.gcode.help`: the config's macros (read with every look at
+/// the object model) and the Klipper commands this shim translates
+/// itself. Kiseki's own G-code is not in it: the daemon publishes no
+/// catalogue of it and a list written here would go stale (the user
+/// guide has it).
 fn gcode_help(ctx: &Ctx) -> Outcome {
     if let Err(e) = ready(ctx) {
         return Outcome::Done(Err(e));
     }
-    ctx.relay(Call::MacrosList, |v| {
-        let mut out = Map::new();
-        if let Ok(list) = serde_json::from_value::<MacrosResult>(v) {
-            for m in list.macros {
-                out.insert(
-                    m.name,
-                    json!(if m.description.is_empty() {
-                        "a Kiseki macro".to_string()
-                    } else {
-                        m.description.clone()
-                    }),
-                );
-            }
-        }
-        Value::Object(out)
-    })
+    let commands = ctx
+        .shim
+        .view()
+        .get("gcode")
+        .and_then(|g| g.get("commands"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Map::new();
+    for (name, value) in commands {
+        let help = value
+            .get("help")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        out.insert(name, Value::String(help));
+    }
+    Outcome::Done(Ok(Value::Object(out)))
 }
 
 /// `printer.print.start`.
@@ -808,10 +835,19 @@ mod tests {
             json!({})
         );
         let stats = call(&shim, Method::MachineProcStats, json!({})).unwrap();
+        assert_eq!(
+            stats["moonraker_stats"],
+            json!([]),
+            "nothing has been sampled yet"
+        );
+        assert_eq!(stats["websocket_connections"], json!(0));
+        shim.proc.sample(shim.uptime());
+        let stats = call(&shim, Method::MachineProcStats, json!({})).unwrap();
         assert!(
             stats["moonraker_stats"]
                 .as_array()
-                .is_some_and(|a| a.len() == 1)
+                .is_some_and(|a| a.len() == 1),
+            "{stats}"
         );
         assert!(call(&shim, Method::MachineSystemInfo, json!({})).unwrap()["system_info"]
             ["cpu_info"]["cpu_count"]
@@ -882,9 +918,14 @@ mod tests {
         let shim = shim();
         let e = call(&shim, Method::FilesList, json!({})).expect_err("no directory");
         assert_eq!(e.code, 503, "{e}");
-        let e = call(&shim, Method::FilesList, json!({"root": "config"})).expect_err("one root");
+        let e = call(&shim, Method::FilesList, json!({"root": "logs"})).expect_err("no such root");
         assert_eq!(e.code, 400);
-        assert!(e.message.contains("one file root"), "{e}");
+        assert!(e.message.contains("two file roots"), "{e}");
+        // The config root is a root of this shim, but the daemon has
+        // not said which file it loaded.
+        let e =
+            call(&shim, Method::FilesList, json!({"root": "config"})).expect_err("no config file");
+        assert_eq!(e.code, 503, "{e}");
     }
 
     #[test]
@@ -1185,6 +1226,147 @@ mod tests {
             )
             .unwrap(),
             store
+        );
+    }
+
+    /// The camera list through its four methods, with the list kept in
+    /// the data directory.
+    #[test]
+    fn the_webcam_list_is_served_through_its_methods() {
+        let rig = Rig::new("webcams");
+        let shim = &rig.shim;
+        assert_eq!(
+            call(shim, Method::WebcamsList, json!({}))
+                .unwrap()
+                .get("webcams")
+                .cloned(),
+            Some(json!([]))
+        );
+        let added = call(
+            shim,
+            Method::WebcamsPostItem,
+            json!({"name": "bed", "stream_url": "/webcam/?action=stream"}),
+        )
+        .expect("added");
+        let uid = added["webcam"]["uid"].as_str().expect("a uid").to_string();
+        let listed = call(shim, Method::WebcamsList, json!({})).unwrap();
+        assert_eq!(listed["webcams"].as_array().map(Vec::len), Some(1));
+        assert_eq!(listed["webcams"][0]["name"], json!("bed"));
+        let one = call(shim, Method::WebcamsGetItem, json!({"uid": uid.clone()})).unwrap();
+        assert_eq!(one["webcam"]["stream_url"], json!("/webcam/?action=stream"));
+        assert_eq!(
+            call(shim, Method::WebcamsGetItem, json!({"uid": "nope"}))
+                .unwrap_err()
+                .code,
+            404
+        );
+        // The shim does not fetch a client's URL to test it.
+        let e = call(shim, Method::WebcamsTest, json!({"uid": uid.clone()})).unwrap_err();
+        assert_eq!(e.code, 400);
+        assert!(e.message.contains("does not stream"), "{e}");
+        let gone = call(shim, Method::WebcamsDeleteItem, json!({"uid": uid})).expect("deleted");
+        assert_eq!(gone["webcam"]["name"], json!("bed"));
+        assert_eq!(
+            call(shim, Method::WebcamsList, json!({})).unwrap()["webcams"],
+            json!([])
+        );
+    }
+
+    /// A change to the list reaches every client.
+    #[test]
+    fn a_webcam_change_is_announced() {
+        let rig = Rig::new("webcams-notify");
+        let shim = &rig.shim;
+        let client = shim.add_client();
+        call(
+            shim,
+            Method::WebcamsPostItem,
+            json!({"name": "bed", "stream_url": "/s"}),
+        )
+        .expect("added");
+        let lines = client.take();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("notify_webcams_changed"), "{}", lines[0]);
+        assert!(lines[0].contains("\"name\":\"bed\""), "{}", lines[0]);
+    }
+
+    /// The `config` root: the printer's config file and its includes,
+    /// listed and downloadable, and nothing else.
+    #[test]
+    fn the_config_root_is_listed_read_only() {
+        let rig = Rig::new("config-root");
+        let shim = &rig.shim;
+        let dir = rig.root.join("conf");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("printer.kdl"),
+            "include \"common.kdl\"\naxes { }\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("common.kdl"), "format-version 1\n").unwrap();
+        std::fs::write(dir.join("other.kdl"), "not included\n").unwrap();
+        shim.config_root
+            .set_file(Some(&dir.join("printer.kdl").to_string_lossy()));
+        let roots = call(shim, Method::FilesRoots, json!({})).unwrap();
+        assert_eq!(roots[0]["name"], json!("gcodes"));
+        assert_eq!(roots[1]["name"], json!("config"));
+        assert_eq!(roots[1]["permissions"], json!("r"));
+        let list = call(shim, Method::FilesList, json!({"root": "config"})).unwrap();
+        let names: Vec<&str> = list
+            .as_array()
+            .expect("a list")
+            .iter()
+            .filter_map(|e| e["path"].as_str())
+            .collect();
+        assert_eq!(names, vec!["printer.kdl", "common.kdl"]);
+        assert_eq!(list[0]["permissions"], json!("r"));
+        let dir_list = call(shim, Method::FilesGetDirectory, json!({"path": "config"})).unwrap();
+        assert_eq!(dir_list["root_info"]["permissions"], json!("r"));
+        assert_eq!(dir_list["files"][0]["filename"], json!("printer.kdl"));
+        assert_eq!(dir_list["dirs"], json!([]));
+        // Only what the listing holds can be read.
+        assert!(shim.config_root.path_of("printer.kdl").is_ok());
+        assert_eq!(
+            shim.config_root.path_of("other.kdl").unwrap_err().code,
+            404,
+            "a file the config does not include"
+        );
+        // A delete of a config file is not a delete of a G-code file.
+        let e = call(
+            shim,
+            Method::FilesDeleteFile,
+            json!({"path": "config/printer.kdl"}),
+        )
+        .expect_err("refused");
+        assert_eq!(e.code, 400);
+        assert!(e.message.contains("not the G-code store"), "{e}");
+    }
+
+    /// `printer.gcode.help` is the macros plus the commands the shim
+    /// translates, and nothing invented.
+    #[test]
+    fn the_gcode_help_lists_the_macros_and_the_translations() {
+        let shim = shim();
+        // Without a daemon it is unavailable, as every `printer.*` is.
+        assert_eq!(
+            call(&shim, Method::GcodeHelp, json!({})).unwrap_err().code,
+            503
+        );
+        let help = crate::view::gcode_commands(&crate::view::ViewCtx {
+            macros: vec![kiseki_api::MacroInfo {
+                name: "LOAD_FILAMENT".into(),
+                description: String::new(),
+                visible: true,
+                group: None,
+                params: Vec::new(),
+            }],
+            ..Default::default()
+        });
+        assert_eq!(help["LOAD_FILAMENT"]["help"], json!("a Kiseki macro"));
+        assert!(help.contains_key("CANCEL_PRINT"));
+        assert!(
+            !help.contains_key("G28"),
+            "Kiseki's own G-code is in its guide, not invented here"
         );
     }
 

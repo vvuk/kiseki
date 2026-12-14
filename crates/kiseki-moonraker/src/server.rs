@@ -154,6 +154,10 @@ pub fn start(shim: &Arc<Shim>) -> std::io::Result<SocketAddr> {
     std::thread::Builder::new()
         .name("temp-store".into())
         .spawn(move || crate::tempstore::poll(temps_shim))?;
+    let proc_shim = shim.clone();
+    std::thread::Builder::new()
+        .name("proc-stats".into())
+        .spawn(move || crate::procstats::poll(proc_shim))?;
     let serve_shim = shim.clone();
     let limit = kiseki_httpd::Limit::new(MAX_CONNECTIONS);
     let peers = PeerLimit::new();
@@ -457,6 +461,10 @@ fn file_route(
     if let Some(file) = thumb_of(&decoded) {
         return thumbnail(shim, s, method, &file, cors);
     }
+    // A file of the read-only config root.
+    if let (crate::configroot::ROOT, name) = files::split_root(&decoded) {
+        return config_file(shim, s, method, name, cors);
+    }
     let name = match files::name_in_root(&decoded) {
         Ok(n) => n,
         Err(e) => return refuse(&mut s, method, cors, &e),
@@ -506,6 +514,40 @@ fn file_route(
             cors,
             &RpcError::bad("a file takes GET, HEAD or DELETE"),
         ),
+    }
+}
+
+/// `GET`, `HEAD` or a refused write of `/server/files/config/<name>`:
+/// the printer's own config file or one it includes
+/// ([`crate::configroot`]). Only a file the listing holds is served, so
+/// a request cannot name one of its own.
+fn config_file(
+    shim: &Arc<Shim>,
+    mut s: TcpStream,
+    method: &str,
+    name: &str,
+    cors: &[(String, String)],
+) -> std::io::Result<()> {
+    if !matches!(method, "GET" | "HEAD") {
+        return refuse(&mut s, method, cors, &crate::configroot::read_only());
+    }
+    let path = match shim.config_root.path_of(name) {
+        Ok(p) => p,
+        Err(e) => return refuse(&mut s, method, cors, &e),
+    };
+    let file = name.rsplit('/').next().unwrap_or(name).replace('"', "");
+    match files::send_path(
+        &mut s,
+        method,
+        &path,
+        &format!("attachment; filename=\"{file}\""),
+        "text/plain; charset=utf-8",
+        cors,
+        "no such config file",
+    ) {
+        Ok(()) => Ok(()),
+        Err(e) if e.sent => Err(std::io::Error::other(e.error.message)),
+        Err(e) => refuse(&mut s, method, cors, &e.error),
     }
 }
 
@@ -694,8 +736,11 @@ fn upload(
         if let Some(root) = field("root").filter(|r| !r.is_empty())
             && root != files::ROOT
         {
+            if root == crate::configroot::ROOT {
+                return Err(crate::configroot::read_only());
+            }
             return Err(RpcError::bad(format!(
-                "this shim has one file root, {}, not {root}",
+                "an upload goes to the {} root, not {root}",
                 files::ROOT
             )));
         }

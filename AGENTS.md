@@ -112,7 +112,7 @@ decisions and "as built" sections; their status is in
 | `resonance-measurement` | ringing tower and accelerometer resonance measurement |
 | `can-bridge`, `usb-traffic` | a USB mainboard as the CAN interface; the Trident hub resets |
 | `std-heater-macros`, `exclude-object` | builtin heater commands; cancelling one object of a print |
-| `moonraker-shim` | `ks-moonraker`: Moonraker's API in front of the daemon (stages 1 and 2 built) |
+| `moonraker-shim` | `ks-moonraker`: Moonraker's API in front of the daemon (built, never run against a real front end) |
 | `extensions` | Python extensions and extended macros (not built) |
 | `iteration-speed` | faster build and test cycle with several agents |
 

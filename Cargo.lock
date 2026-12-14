@@ -1040,6 +1040,7 @@ dependencies = [
  "kiseki-api",
  "kiseki-config",
  "kiseki-httpd",
+ "kiseki-kdl",
  "kiseki-machine",
  "kiseki-printer",
  "kiseki-time",
