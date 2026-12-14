@@ -1269,13 +1269,16 @@ fn flash_flags_are_checked() {
     };
     assert!(e("--port /dev/ttyACM0").contains("belong to --flash"));
     assert!(e("--flash --clippy").contains("clippy builds no image"));
-    assert!(e("--flash --flash-method dfu").contains("expected probe-rs, katapult or rp2040-rom"));
+    assert!(
+        e("--flash --flash-method dfu")
+            .contains("[possible values: probe-rs, katapult, rp2040-rom]")
+    );
     assert!(e("--flash --uuid 1").contains("--katapult-uuid"));
     assert!(e("--flash --katapult-uuid 12345").contains("12 hex digits"));
     assert!(e("--katapult-uuid 90a4ae022dfc").contains("belong to --flash"));
     assert!(e("--usb-path 1-1").contains("belong to --flash"));
     assert!(e("--flash --flash-only x").contains("does not exist"));
-    assert!(e("--flash --yes=1").contains("takes no value"));
+    assert!(e("--flash --yes=1").contains("unexpected value '1' for '--yes'"));
 }
 
 /// The writable flash window is one fact (`Mcu::window_end_kib`): for every

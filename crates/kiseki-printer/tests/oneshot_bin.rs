@@ -62,12 +62,24 @@ fn cmd(tmp: &Dir, run: &Dir, args: &[&str]) -> Command {
     cmd_with(&config(), tmp, run, args)
 }
 
-/// [`cmd`] with another config.
+/// [`cmd`] with another config. `args` are the options and the mode as
+/// written before the config became positional (`--sim exec M114`): the
+/// mode goes first, then the config, then the rest in order.
 fn cmd_with(config: &Path, tmp: &Dir, run: &Dir, args: &[&str]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_ks-printer"));
-    c.arg("--config")
-        .arg(config)
-        .args(args)
+    let mode = args
+        .iter()
+        .position(|a| matches!(*a, "check" | "run" | "print" | "exec"));
+    if let Some(i) = mode {
+        c.arg(args[i]);
+    }
+    c.arg(config)
+        .args(
+            args.iter()
+                .enumerate()
+                .filter(|(i, _)| Some(*i) != mode)
+                .map(|(_, a)| a),
+        )
         .env("TMPDIR", &tmp.0)
         .env("XDG_RUNTIME_DIR", &run.0)
         .env_remove("KISEKI_LOCK_DIR")

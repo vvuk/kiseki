@@ -11,7 +11,7 @@ This chapter walks through an example. The complete reference is
 ## Checking a config
 
 ```sh
-ks-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl check
+ks-printer check configs/printers/ender3-skr-mini-test-fixture.kdl
 ```
 
 ```text

@@ -11,7 +11,7 @@ separate format: [board-definition.md](board-definition.md),
 
 ## Format 1
 
-`ks-printer --config FILE check` loads, checks and summarises a file.
+`ks-printer check FILE` loads, checks and summarises a file.
 
 Examples:
 
@@ -245,7 +245,7 @@ or `.board.kdl` in it is an error); the id is the file stem of
   script, which loads the resolved file, finds the same base as the host.
 * A board that is not found lists the directories searched in order
   (missing ones marked) and suggests ids found there. `ks-printer
-  --config F check` prints the file each board was loaded from and notes a
+  check F` prints the file each board was loaded from and notes a
   board id that also exists further down the list (a `--board-dir` copy
   shadowing the stock board; a note, not an error).
 * The examples in `configs/printers/` find boards through `../boards`;
@@ -354,7 +354,7 @@ Every other socket (no module named, `plain`, or no comm line) refuses
 those keys rather than ignoring them, and gives a load-time warning that
 its current is set by the module's VREF potentiometer and is not controlled
 or checked by Kiseki (shown with the other config warnings by
-`ks-printer ... check` and at bring-up).
+`ks-printer check ...` and at bring-up).
 
 ### Axes, endstops and homing
 

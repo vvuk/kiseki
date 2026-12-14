@@ -11,13 +11,19 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    if argv.is_empty() || argv.iter().any(|a| a == "--help" || a == "-h") {
-        println!("{}", args::USAGE);
-        return if argv.is_empty() {
-            ExitCode::from(2)
-        } else {
-            ExitCode::SUCCESS
-        };
+    // No arguments: the help, exit 2. Help and version are clap's; any
+    // other error is reported by `args::parse` below (exit 1).
+    if argv.is_empty() {
+        use clap::CommandFactory as _;
+        let _ = args::Cli::command().print_help();
+        return ExitCode::from(2);
+    }
+    if let Err(e) = args::cli(&argv) {
+        use clap::error::ErrorKind as K;
+        if matches!(e.kind(), K::DisplayHelp | K::DisplayVersion) {
+            let _ = e.print();
+            return ExitCode::from(u8::try_from(e.exit_code()).unwrap_or(2));
+        }
     }
     match go(&argv) {
         Ok(()) => ExitCode::SUCCESS,

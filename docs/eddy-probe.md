@@ -270,7 +270,7 @@ probe bus, 0 otherwise.
   bring-up. Since the build hash folds in the bus pins
   (`docs/firmware-build-proposal.md` slice 4), a printer config's bring-up
   refuses such an image earlier, on its hash, and this device-side check is
-  defence in depth; it is reached only with `ks-printer --config ...
+  defence in depth; it is reached only with `ks-printer ...
   --allow-firmware-mismatch` (hardware test 91). Ender 3 example config: `i2c-bus "probe" scl="main:EXP1.4" sda="main:EXP1.5"`
   and `i2c-bus "EXP1.4,EXP1.5"`; a coil board on EXP1.8/EXP1.6 (the user's former bare-coil setup,
   whose config was removed 2026-12-03): `scl="main:EXP1.8"
@@ -1189,7 +1189,7 @@ the user acts). A client that ends releases nothing. So every Z step
 below runs under **one** daemon:
 
 ```
-ks-printer --config configs/printers/ender3-skr-mini-eddy.kdl
+ks-printer configs/printers/ender3-skr-mini-eddy.kdl
 ks console          # in another terminal: one command per line
 ```
 
@@ -1241,7 +1241,7 @@ temperature compensation ("Temperature drift").
 On `--sim` the probe uses a calibration from the simulator's own model
 (never the machine's file), and a calibration run writes
 `$TMPDIR/kiseki-sim-<printer>.eddy-probe.kdl`, never next to the config. Try
-it: `ks-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim
+it: `ks-printer configs/printers/ender3-skr-mini-test-fixture.kdl --sim
 --sim-start 30,30,6`, then `ks home x y`, `ks eddy start`,
 `ks force-move z=-5` ..., `ks eddy accept`, `ks home z`.
 

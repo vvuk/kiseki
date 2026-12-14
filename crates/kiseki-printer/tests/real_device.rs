@@ -165,7 +165,6 @@ fn the_daemon_drives_a_device_over_a_serial_link_through_loss_and_return() {
     let child = Command::new(env!("CARGO_BIN_EXE_ks-printer"))
         .current_dir(root())
         .env(kiseki_link::owner::LOCK_DIR_ENV, &locks)
-        .arg("--config")
         .arg(&cfg_path)
         .arg("--board-dir")
         .arg(root().join("configs/boards"))

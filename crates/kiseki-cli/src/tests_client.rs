@@ -564,8 +564,16 @@ fn accel_record_writes_the_csv() {
     assert!(res.is_err(), "{out}");
     // Out of range for the field: named, not "not a number".
     for (opt, v, want) in [
-        ("--rate", "70000", "--rate 70000: give 800, 1600 or 3200"),
-        ("--range", "300", "--range 300: give 2, 4, 8 or 16"),
+        (
+            "--rate",
+            "70000",
+            "'70000' for '--rate <HZ>': give 800, 1600 or 3200",
+        ),
+        (
+            "--range",
+            "300",
+            "'300' for '--range <G>': give 2, 4, 8 or 16",
+        ),
     ] {
         let (res, out) = r.run(&mut c, &["accel", "record", "toolhead", opt, v]);
         let e = res.unwrap_err();
@@ -1146,7 +1154,7 @@ fn model_lists_gets_and_watches_objects() {
 #[test]
 fn model_selections_parse() {
     use client::parse_select;
-    let s = parse_select(&[]).unwrap();
+    let s = parse_select::<&str>(&[]).unwrap();
     assert_eq!(s, [("*".to_string(), None)].into());
     let s = parse_select(&[
         "heaters.bed:temp",

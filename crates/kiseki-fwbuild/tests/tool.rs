@@ -86,10 +86,10 @@ fn grammar_of_the_proposal() {
 fn argument_errors_say_what_is_wrong() {
     let e = |l: &str| parse(l).unwrap_err();
     assert!(e("--board").contains("nothing to build"));
-    assert!(e("a b --board").contains("more than one board"));
-    assert!(e("a --board --nope").contains("unknown option --nope"));
-    assert!(e("a --board --confg-node x").contains("did you mean --config-node"));
-    assert!(e("a --board --config-node").contains("needs a value"));
+    assert!(e("a b --board").contains("unexpected argument 'b'"));
+    assert!(e("a --board --nope").contains("unexpected argument '--nope'"));
+    assert!(e("a --board --confg-node x").contains("a similar argument exists: '--config-node'"));
+    assert!(e("a --board --config-node").contains("a value is required for '--config-node <KDL>'"));
     assert!(e("a --board --set link=usb").contains("--config-node"));
     assert!(e("a --board --set bogus=1").contains("not an option"));
     // a renamed option says what it is called now
@@ -566,14 +566,17 @@ fn build_shaping_variables_are_removed_from_the_child() {
 #[test]
 fn flag_values_are_checked() {
     let e = parse("btt-skr-mini-e3-v3.0 --board --out --print").unwrap_err();
+    assert!(e.contains("a value is required for '--out <DIR>'"), "{e}");
+    let e = parse("btt-skr-mini-e3-v3.0 --board --config-node --print").unwrap_err();
     assert!(
-        e.contains("--out needs a value") && e.contains("--print"),
+        e.contains("a value is required for '--config-node <KDL>'"),
         "{e}"
     );
-    let e = parse("btt-skr-mini-e3-v3.0 --board --config-node --print").unwrap_err();
-    assert!(e.contains("--config-node needs a value"), "{e}");
     let e = parse("btt-skr-mini-e3-v3.0 --board --config-node=").unwrap_err();
-    assert!(e.contains("--config-node: the value is empty"), "{e}");
+    assert!(
+        e.contains("a value is required for '--config-node <KDL>'"),
+        "{e}"
+    );
     let e = parse("b --board --set boot-marker=").unwrap_err();
     assert!(e.contains("--set boot-marker=: the value is empty"), "{e}");
     // an inline value may start with dashes

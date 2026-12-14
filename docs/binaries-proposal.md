@@ -56,6 +56,12 @@ telemetry-over-WebSocket merge (future bean ksk-039p).
 
 ## 2. `ks-printer` grammar
 
+As built since K-716 the config is positional and each mode is a
+subcommand with its own options: `ks-printer CONFIG [OPTIONS]` (daemon),
+`ks-printer check|run|exec CONFIG ...`, `ks-printer token add|list|remove
+CONFIG ...`, `ks-printer replay FILE` (`ks-printer --help`). The grammar
+below is the design as proposed.
+
 ```text
 ks-printer --config FILE [COMMON] [DAEMON]                 daemon (default)
 ks-printer --config FILE [COMMON] check                    load and check the config, print the summary
@@ -394,7 +400,9 @@ fine"). OPEN: G-code for a heater that is neither extruder nor bed.
 ## 15. Slice 1 as built (ksk-ifx4; simulator only)
 
 Built: `ks-printer --config FILE ... check | run FILE | print FILE |
-exec LINE...`; with no subcommand the daemon exactly as before.
+exec LINE...`; with no subcommand the daemon exactly as before (since
+K-716: `ks-printer check|run|exec CONFIG ...`, the daemon `ks-printer
+CONFIG`).
 
 | piece | where |
 |---|---|

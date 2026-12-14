@@ -8,18 +8,16 @@
 //! slice 1: `check`, `run FILE` / `print FILE`, `exec LINE...`).
 //!
 //! ```text
-//! ks-printer --config FILE [--sim [--seed N] [--pace N | --realtime]]
-//!               [--board-dir DIR]... [--include-dir DIR]... [--no-rt]
-//!               [--socket PATH] [--listen ADDR:PORT | --no-listen]
-//!               [--allow-origin ORIGIN]... [--require-token | --disable-web-auth-token] [--static DIR]
-//!               [--no-telemetry | --telemetry-history-mb N]
-//!               [--data DIR]
-//! ks-printer --config FILE [COMMON] check
-//! ks-printer --config FILE [--data DIR] token add NAME | token list | token remove NAME
-//! ks-printer --config FILE [COMMON] [--socket PATH] [--listen ADDR:PORT]
-//!               [--data DIR] [--quiet] [--telemetry] run FILE | print FILE | exec LINE...
-//! ks-printer replay FILE [--speed N] [--no-skip] [--listen ADDR:PORT] [--static DIR]
+//! ks-printer [OPTIONS] CONFIG                       the daemon
+//! ks-printer check [OPTIONS] CONFIG
+//! ks-printer run|print [OPTIONS] CONFIG FILE
+//! ks-printer exec [OPTIONS] CONFIG LINE... | exec [OPTIONS] CONFIG --file FILE [--stats]
+//! ks-printer token add|list|remove CONFIG [NAME] [--data DIR]
+//! ks-printer replay [OPTIONS] FILE
 //! ```
+//!
+//! The options of each are in `cli.rs` (`ks-printer --help`,
+//! `ks-printer <mode> --help`).
 //!
 //! One-shot (`run`, `exec`): no listener unless `--socket`/`--listen`, a
 //! private temporary data directory removed at exit unless `--data`,
@@ -117,6 +115,8 @@ macro_rules! errln {
         let _ = writeln!(std::io::stderr(), $($t)*);
     }};
 }
+
+mod cli;
 
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_machine::sim::SimOptions;
@@ -216,411 +216,291 @@ struct Opts {
     cmd: Cmd,
 }
 
-/// `A,B,C` as three numbers.
-fn triple(flag: &str, what: &str, v: &str) -> Result<[f64; 3], String> {
-    let p: Vec<f64> = v
-        .split(',')
-        .map(|s| s.trim().parse::<f64>())
-        .collect::<Result<_, _>>()
-        .map_err(|_| format!("{flag} {what}: bad `{v}`"))?;
-    match p[..] {
-        [a, b, c] if p.iter().all(|x| x.is_finite()) => Ok([a, b, c]),
-        _ => Err(format!("{flag} needs {what}")),
+/// The subcommand words (a usage error after one exits 64).
+const SUBCOMMANDS: [&str; 6] = ["check", "run", "print", "exec", "token", "replay"];
+
+/// What the command line asks for.
+enum Parsed {
+    /// The daemon, a one-shot or `token`.
+    Opts(Box<Opts>),
+    /// `replay FILE`.
+    Replay(cli::ReplayArgs),
+}
+
+/// A usage error: exit 64 with a subcommand (`docs/binaries-proposal.md`
+/// section 2), 1 for the daemon as before. Clap's own (help and version
+/// included), or one of ours.
+struct Usage {
+    code: i32,
+    err: Result<clap::Error, String>,
+}
+
+impl Usage {
+    #[cfg(test)]
+    fn msg(&self) -> String {
+        match &self.err {
+            Ok(e) => e.render().to_string(),
+            Err(m) => m.clone(),
+        }
     }
 }
 
-const USAGE: &str = "usage: ks-printer --config FILE [--sim [--seed N] [--pace N | --realtime] \
-[--sim-pty] [--sim-scale S] [--sim-start X,Y,Z] [--sim-bed-tilt C,BX,BY] [--sim-bed-surface B,T,U]] \
-[--unknown POLICY] [--stop-at-corners] [--merge-tolerance U] [--allow-firmware-mismatch] [--force-can-reset] \
-[--board-dir DIR]... [--include-dir DIR]... [--no-rt] [--socket PATH] [--listen ADDR:PORT | --no-listen] \
-[--allow-origin ORIGIN]... [--require-token | --disable-web-auth-token] [--static DIR] [--no-telemetry | --telemetry-history-mb N] \
-[--data DIR]
-       ks-printer --config FILE [COMMON] check
-       ks-printer --config FILE [--data DIR] token add NAME | token list | token remove NAME
-       ks-printer --config FILE [COMMON] [--socket PATH] [--listen ADDR:PORT] [--data DIR] [--quiet] \
-[--telemetry] run FILE | print FILE | exec LINE... | exec --file FILE [--stats]
-       ks-printer replay FILE [--speed N] [--no-skip] [--listen ADDR:PORT] [--static DIR]";
-
-/// A usage error: exit 64 with a subcommand (`docs/binaries-proposal.md`
-/// section 2), 1 for the daemon as before.
-struct Usage {
-    code: i32,
-    msg: String,
+/// What replaced a former flag, for the command lines that used it: the old
+/// `--config FILE` (the new command line is shown), and the daemon's former
+/// monitor flags on a one-shot (`run`, `exec`, `check`).
+fn gone_hint(args: &[String]) -> Option<String> {
+    let mode = |a: &String| SUBCOMMANDS.contains(&a.as_str());
+    if let Some(i) = args
+        .iter()
+        .position(|a| a == "--config" || a.starts_with("--config="))
+    {
+        let (value, skip) = match args[i].strip_prefix("--config=") {
+            Some(v) => (Some(v.to_string()), 1),
+            None => (args.get(i + 1).cloned(), 2),
+        };
+        let mut rest: Vec<&String> = args[..i].iter().collect();
+        rest.extend(args.iter().skip(i + skip));
+        let word = rest.iter().position(|a| mode(a));
+        let mut new = vec!["ks-printer".to_string()];
+        let value = value.unwrap_or_else(|| "CONFIG".into());
+        match word {
+            // `replay` takes a recording and no config.
+            Some(w) if rest[w] == "replay" => {
+                return Some("--config is gone, and replay takes no config".into());
+            }
+            Some(w) => {
+                new.push(rest[w].clone());
+                new.push(value);
+                new.extend(
+                    rest.iter()
+                        .enumerate()
+                        .filter(|(j, _)| *j != w)
+                        .map(|(_, a)| (*a).clone()),
+                );
+            }
+            None => {
+                new.push(value);
+                new.extend(rest.iter().map(|a| (*a).clone()));
+            }
+        }
+        return Some(format!(
+            "--config is gone: the config is now the first argument, after the mode if any: {}",
+            new.join(" ")
+        ));
+    }
+    if args
+        .first()
+        .is_some_and(|a| mode(a) && a != "token" && a != "replay")
+    {
+        for a in args {
+            if a == "--monitor" || a.starts_with("--monitor=") || a == "--no-monitor" {
+                return Some(
+                    "--monitor/--no-monitor are gone: the monitor's feed runs in the daemon; \
+                     a one-shot serves it with --telemetry --listen ADDR"
+                        .into(),
+                );
+            }
+            if a.starts_with("--telemetry=") {
+                return Some(
+                    "--telemetry=PATH|ADDR:PORT is gone: the raw telemetry socket was removed; \
+                     use --telemetry --listen ADDR for the monitor feed"
+                        .into(),
+                );
+            }
+        }
+    }
+    None
 }
 
-fn parse(args: &[String]) -> Result<Opts, Usage> {
-    let sub = args
+fn parse(args: &[String]) -> Result<Parsed, Usage> {
+    use clap::Parser as _;
+    let is_mode = |a: &String| SUBCOMMANDS.contains(&a.as_str());
+    let old_config = args
         .iter()
-        .any(|a| matches!(a.as_str(), "check" | "run" | "print" | "exec" | "token"));
-    let code = if sub {
+        .any(|a| a == "--config" || a.starts_with("--config="));
+    // A mode word first, or the old `--config C MODE` form: a mode command.
+    let code = if args.first().is_some_and(is_mode) || (old_config && args.iter().any(is_mode)) {
         kiseki_printer::oneshot::EXIT_USAGE
     } else {
         1
     };
-    parse_inner(args).map_err(|msg| Usage { code, msg })
+    if let Some(m) = gone_hint(args) {
+        return Err(Usage { code, err: Err(m) });
+    }
+    let c = cli::Cli::try_parse_from(
+        std::iter::once("ks-printer").chain(args.iter().map(String::as_str)),
+    )
+    .map_err(|e| Usage { code, err: Ok(e) })?;
+    from_cli(c).map_err(|m| Usage { code, err: Err(m) })
 }
 
-fn parse_inner(args: &[String]) -> Result<Opts, String> {
-    let mut o = Opts {
-        config: PathBuf::new(),
-        board_dirs: Vec::new(),
-        include_dirs: Vec::new(),
-        sim: false,
-        seed: 1,
-        pace: None,
-        realtime: false,
-        no_rt: false,
-        socket: None,
-        listen: None,
-        allow_origins: Vec::new(),
-        require_token: false,
-        disable_token: false,
-        static_dir: None,
-        no_telemetry: false,
-        history_mb: None,
-        data: None,
-        telemetry: false,
-        quiet: false,
-        sim_pty: false,
-        sim_scale: None,
-        sim_start: None,
-        sim_bed_tilt: None,
-        sim_bed_surface: None,
-        unknown: None,
-        stop_at_corners: false,
-        merge_tolerance: None,
-        allow_firmware_mismatch: false,
-        force_can_reset: false,
-        cmd: Cmd::Daemon,
+impl Opts {
+    fn new(config: PathBuf, cmd: Cmd) -> Opts {
+        Opts {
+            config,
+            board_dirs: Vec::new(),
+            include_dirs: Vec::new(),
+            sim: false,
+            seed: 1,
+            pace: None,
+            realtime: false,
+            no_rt: false,
+            socket: None,
+            listen: None,
+            allow_origins: Vec::new(),
+            require_token: false,
+            disable_token: false,
+            static_dir: None,
+            no_telemetry: false,
+            history_mb: None,
+            data: None,
+            telemetry: false,
+            quiet: false,
+            sim_pty: false,
+            sim_scale: None,
+            sim_start: None,
+            sim_bed_tilt: None,
+            sim_bed_surface: None,
+            unknown: None,
+            stop_at_corners: false,
+            merge_tolerance: None,
+            allow_firmware_mismatch: false,
+            force_can_reset: false,
+            cmd,
+        }
+    }
+
+    fn load(&mut self, l: cli::LoadArgs) {
+        self.board_dirs = l.board_dirs;
+        self.include_dirs = l.include_dirs;
+    }
+
+    fn machine(&mut self, s: cli::SimArgs, m: cli::MachineArgs) {
+        self.sim = s.sim;
+        self.seed = s.seed;
+        self.pace = s.pace;
+        self.realtime = s.realtime;
+        self.sim_pty = s.sim_pty;
+        self.sim_scale = s.sim_scale;
+        self.sim_start = s.sim_start;
+        self.sim_bed_tilt = s.sim_bed_tilt;
+        self.sim_bed_surface = s.sim_bed_surface;
+        self.unknown = m.unknown;
+        self.stop_at_corners = m.stop_at_corners;
+        self.merge_tolerance = m.merge_tolerance;
+        self.allow_firmware_mismatch = m.allow_firmware_mismatch;
+        self.force_can_reset = m.force_can_reset;
+        self.no_rt = m.no_rt;
+    }
+
+    fn oneshot(&mut self, o: cli::OneShot) {
+        self.load(o.load);
+        self.machine(o.sim, o.machine);
+        self.socket = o.socket;
+        self.listen = o.listen;
+        self.data = o.data;
+        self.telemetry = o.telemetry;
+        self.quiet = o.quiet;
+    }
+}
+
+/// The clap result as `Opts`: what clap cannot say itself (the daemon's
+/// defaults, the former flags).
+fn from_cli(c: cli::Cli) -> Result<Parsed, String> {
+    use cli::{Sub, TokenVerb};
+    let o = match c.cmd {
+        Some(Sub::Replay(r)) => return Ok(Parsed::Replay(r)),
+        Some(Sub::Check(a)) => {
+            let mut o = Opts::new(a.config, Cmd::Check);
+            o.load(a.load);
+            o.sim = a.sim;
+            o
+        }
+        Some(Sub::Run(a)) => {
+            let mut o = Opts::new(a.config, Cmd::Run(a.file));
+            o.oneshot(a.o);
+            o
+        }
+        Some(Sub::Exec(a)) => {
+            let cmd = match a.file {
+                Some(f) => Cmd::ExecFile(f, a.stats),
+                None => Cmd::Exec(a.lines),
+            };
+            let mut o = Opts::new(a.config, cmd);
+            o.oneshot(a.o);
+            o
+        }
+        Some(Sub::Token { verb }) => {
+            let (at, v) = match verb {
+                TokenVerb::Add { at, name } => (at, TokenCmd::Add(name)),
+                TokenVerb::List { at } => (at, TokenCmd::List),
+                TokenVerb::Remove { at, name } => (at, TokenCmd::Remove(name)),
+            };
+            let mut o = Opts::new(at.config, Cmd::Token(v));
+            o.data = at.data;
+            o
+        }
+        None => daemon(c.daemon)?,
     };
-    let mut no_listen = false;
-    // Daemon-only options given (refused with a subcommand).
-    let mut daemon_only: Option<&str> = None;
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        let mut val = |name: &str| {
-            it.next()
-                .cloned()
-                .ok_or_else(|| format!("{name} needs a value"))
+    Ok(Parsed::Opts(Box::new(o)))
+}
+
+/// The daemon's options with their defaults.
+fn daemon(d: cli::DaemonArgs) -> Result<Opts, String> {
+    if d.gone.monitor.is_some() || d.gone.no_monitor {
+        let f = if d.gone.no_monitor {
+            "--no-monitor"
+        } else {
+            "--monitor"
         };
-        match a.as_str() {
-            "--config" => o.config = val("--config")?.into(),
-            "--board-dir" => o.board_dirs.push(val("--board-dir")?.into()),
-            "--include-dir" => o.include_dirs.push(val("--include-dir")?.into()),
-            "--sim" => o.sim = true,
-            "--realtime" => o.realtime = true,
-            "--no-rt" => o.no_rt = true,
-            "--quiet" => o.quiet = true,
-            "--seed" => {
-                o.seed = val("--seed")?
-                    .parse()
-                    .map_err(|_| "--seed: an unsigned integer")?;
-            }
-            "--pace" => {
-                o.pace = Some(
-                    val("--pace")?
-                        .parse()
-                        .ok()
-                        .filter(|v: &f64| v.is_finite() && *v > 0.0)
-                        .ok_or("--pace: a positive number (1 = real time)")?,
-                );
-            }
-            "--sim-pty" => o.sim_pty = true,
-            "--sim-scale" => {
-                o.sim_scale = Some(
-                    val("--sim-scale")?
-                        .parse()
-                        .ok()
-                        .filter(|v: &f64| v.is_finite() && *v > 0.0)
-                        .ok_or("--sim-scale: a positive number")?,
-                );
-            }
-            "--sim-start" => {
-                o.sim_start = Some(triple("--sim-start", "X,Y,Z", &val("--sim-start")?)?);
-            }
-            "--sim-bed-tilt" => {
-                o.sim_bed_tilt = Some(triple(
-                    "--sim-bed-tilt",
-                    "C,BX,BY",
-                    &val("--sim-bed-tilt")?,
-                )?);
-            }
-            "--sim-bed-surface" => {
-                o.sim_bed_surface = Some(triple(
-                    "--sim-bed-surface",
-                    "BOWL,TWIST,BUMPS",
-                    &val("--sim-bed-surface")?,
-                )?);
-            }
-            "--unknown" => {
-                o.unknown = Some(kiseki_gcode::UnknownPolicy::parse(&val("--unknown")?)?);
-            }
-            "--stop-at-corners" => o.stop_at_corners = true,
-            "--merge-tolerance" => {
-                o.merge_tolerance = Some(
-                    val("--merge-tolerance")?
-                        .parse()
-                        .ok()
-                        .filter(|v: &f64| (0.0..=1.0).contains(v))
-                        .ok_or("--merge-tolerance: microsteps, 0 to 1")?,
-                );
-            }
-            "--allow-firmware-mismatch" => o.allow_firmware_mismatch = true,
-            "--force-can-reset" => o.force_can_reset = true,
-            "--socket" => o.socket = Some(val("--socket")?.into()),
-            "--listen" => o.listen = Some(val("--listen")?),
-            "--no-listen" => {
-                no_listen = true;
-                daemon_only = Some("--no-listen");
-            }
-            "--allow-origin" => {
-                o.allow_origins.push(val("--allow-origin")?);
-                daemon_only = Some("--allow-origin");
-            }
-            "--require-token" => {
-                o.require_token = true;
-                daemon_only = Some("--require-token");
-            }
-            "--disable-web-auth-token" => {
-                o.disable_token = true;
-                daemon_only = Some("--disable-web-auth-token");
-            }
-            "--static" => {
-                o.static_dir = Some(val("--static")?.into());
-                daemon_only = Some("--static");
-            }
-            "--monitor" | "--no-monitor" => {
-                return Err(format!(
-                    "{a} is gone: the monitor's feed runs in the daemon (--no-telemetry turns it off)"
-                ));
-            }
-            "--no-telemetry" => {
-                o.no_telemetry = true;
-                daemon_only = Some("--no-telemetry");
-            }
-            "--telemetry-history-mb" => {
-                let lim = kiseki_printer::monitor::HISTORY_MB_MIN
-                    ..=kiseki_printer::monitor::HISTORY_MB_MAX;
-                o.history_mb = Some(
-                    val("--telemetry-history-mb")?
-                        .parse()
-                        .ok()
-                        .filter(|v| lim.contains(v))
-                        .ok_or_else(|| {
-                            format!(
-                                "--telemetry-history-mb: MB, {} to {}",
-                                lim.start(),
-                                lim.end()
-                            )
-                        })?,
-                );
-                daemon_only = Some("--telemetry-history-mb");
-            }
-            "--data" => o.data = Some(val("--data")?.into()),
-            "--telemetry" => o.telemetry = true,
-            "-h" | "--help" => return Err(USAGE.into()),
-            // A subcommand ends the options.
-            "token" => {
-                let verb = it.next().map(String::as_str);
-                let name = it.next().cloned();
-                let more = it.next();
-                o.cmd = Cmd::Token(match (verb, name, more) {
-                    (Some("add"), Some(n), None) => TokenCmd::Add(n),
-                    (Some("remove"), Some(n), None) => TokenCmd::Remove(n),
-                    (Some("list"), None, None) => TokenCmd::List,
-                    _ => {
-                        return Err(format!(
-                            "token takes add NAME, list or remove NAME\n{USAGE}"
-                        ));
-                    }
-                });
-            }
-            "check" => {
-                o.cmd = Cmd::Check;
-                if let Some(x) = it.next() {
-                    return Err(format!("check takes no arguments (`{x}`)\n{USAGE}"));
-                }
-            }
-            "run" | "print" => {
-                let file = it
-                    .next()
-                    .ok_or_else(|| format!("{a} needs FILE (the G-code file to print)"))?;
-                if let Some(x) = it.next() {
-                    return Err(format!("{a} takes one FILE (`{x}`)\n{USAGE}"));
-                }
-                o.cmd = Cmd::Run(file.into());
-            }
-            "exec" => {
-                let lines: Vec<String> = it.by_ref().cloned().collect();
-                if lines.iter().any(|l| l == "--file" || l == "--stats") {
-                    let (mut file, mut stats) = (None, false);
-                    let mut w = lines.iter();
-                    while let Some(x) = w.next() {
-                        match x.as_str() {
-                            "--stats" => stats = true,
-                            "--file" if file.is_none() => {
-                                file = Some(w.next().ok_or_else(|| {
-                                    format!("exec --file needs FILE (`-`: stdin)\n{USAGE}")
-                                })?);
-                            }
-                            _ => {
-                                return Err(format!(
-                                    "exec --file FILE [--stats] takes nothing else (`{x}`)\n{USAGE}"
-                                ));
-                            }
-                        }
-                    }
-                    let Some(file) = file else {
-                        return Err(format!("--stats applies to exec --file FILE\n{USAGE}"));
-                    };
-                    o.cmd = Cmd::ExecFile(file.into(), stats);
-                    continue;
-                }
-                if lines.is_empty() {
-                    return Err(format!("exec needs LINE... (G-code; `-`: stdin)\n{USAGE}"));
-                }
-                o.cmd = Cmd::Exec(lines);
-            }
-            a if a.starts_with("--telemetry=") => {
-                return Err(
-                    "--telemetry=PATH|ADDR:PORT is gone: the raw telemetry socket was removed; \
-                     the feed is the daemon's /monitor/ws (a one-shot: --telemetry --listen ADDR)"
-                        .into(),
-                );
-            }
-            "replay" => {
-                return Err(format!(
-                    "`replay` is a command of its own: it must be the first word and takes no --config or other option before it\n{USAGE}"
-                ));
-            }
-            a => return Err(format!("unknown argument `{a}`\n{USAGE}")),
-        }
-    }
-    if o.config.as_os_str().is_empty() {
-        return Err(format!("--config FILE is required\n{USAGE}"));
-    }
-    if o.realtime && o.pace.is_some() {
-        return Err("--pace and --realtime exclude each other".into());
-    }
-    if !o.sim && (o.realtime || o.pace.is_some()) {
-        return Err("--pace and --realtime apply to --sim only".into());
-    }
-    for (given, f) in [
-        (o.sim_pty, "--sim-pty"),
-        (o.sim_scale.is_some(), "--sim-scale"),
-        (o.sim_start.is_some(), "--sim-start"),
-        (o.sim_bed_tilt.is_some(), "--sim-bed-tilt"),
-        (o.sim_bed_surface.is_some(), "--sim-bed-surface"),
-    ] {
-        if given && !o.sim {
-            return Err(format!("{f} applies to --sim only\n{USAGE}"));
-        }
-    }
-    for (given, f) in [
-        (o.sim_pty, "--sim-pty"),
-        (o.sim_scale.is_some(), "--sim-scale"),
-    ] {
-        if given && !o.realtime {
-            return Err(format!(
-                "{f} needs a real-time simulation (--sim --realtime)\n{USAGE}"
-            ));
-        }
-    }
-    if o.sim && o.force_can_reset {
         return Err(format!(
-            "--force-can-reset applies to real devices only\n{USAGE}"
+            "{f} is gone: the monitor's feed runs in the daemon (--no-telemetry turns it off)"
         ));
     }
-    if o.cmd != Cmd::Daemon
-        && let Some(f) = daemon_only
-    {
+    match d.gone.telemetry {
+        Some(Some(_)) => {
+            return Err(
+                "--telemetry=PATH|ADDR:PORT is gone: the raw telemetry socket was removed; \
+                 the feed is the daemon's /monitor/ws (a one-shot: --telemetry --listen ADDR)"
+                    .into(),
+            );
+        }
+        Some(None) => {
+            return Err(
+                "--telemetry applies to one-shots (run, exec); the daemon has the monitor feed by default (--no-telemetry turns it off)"
+                    .into(),
+            );
+        }
+        None => {}
+    }
+    let config = d.config.ok_or("CONFIG is required")?;
+    let mut o = Opts::new(config, Cmd::Daemon);
+    o.load(d.load);
+    o.machine(d.sim, d.machine);
+    let a = d.api;
+    o.socket = a.socket.or_else(kiseki_api::default_socket);
+    if o.socket.is_none() {
         return Err(format!(
-            "{f} applies to the daemon only (no subcommand)\n{USAGE}"
+            "{} with --socket PATH",
+            kiseki_api::NO_DEFAULT_SOCKET
         ));
     }
-    match &o.cmd {
-        Cmd::Daemon => {
-            if o.socket.is_none() {
-                o.socket = kiseki_api::default_socket();
-            }
-            if o.socket.is_none() {
-                return Err(format!(
-                    "{} with --socket PATH",
-                    kiseki_api::NO_DEFAULT_SOCKET
-                ));
-            }
-            if o.disable_token && o.require_token {
-                return Err(
-                    "--disable-web-auth-token and --require-token exclude each other".into(),
-                );
-            }
-            if o.disable_token && no_listen {
-                return Err(
-                    "--disable-web-auth-token and --no-listen exclude each other (no TCP port)"
-                        .into(),
-                );
-            }
-            if o.listen.is_none() && !no_listen {
-                // `--disable-web-auth-token`: every address, the default port.
-                o.listen = Some(if o.disable_token {
-                    kiseki_api::DEFAULT_ADDR.replace("127.0.0.1", "0.0.0.0")
-                } else {
-                    kiseki_api::DEFAULT_ADDR.into()
-                });
-            }
-            if no_listen {
-                o.listen = None;
-            }
-            if o.no_telemetry && o.history_mb.is_some() {
-                return Err("--no-telemetry and --telemetry-history-mb exclude each other".into());
-            }
-            if no_listen && o.history_mb.is_some() {
-                return Err(
-                    "--no-listen and --telemetry-history-mb exclude each other (no TCP port, no monitor feed)"
-                        .into(),
-                );
-            }
-            if o.telemetry {
-                return Err(
-                    "--telemetry applies to one-shots (run, exec); the daemon has the monitor feed by default (--no-telemetry turns it off)"
-                        .into(),
-                );
-            }
+    o.listen = match (a.listen, a.no_listen) {
+        (_, true) => None,
+        (Some(l), false) => Some(l),
+        // `--disable-web-auth-token`: every address, the default port.
+        (None, false) if a.disable_token => {
+            Some(kiseki_api::DEFAULT_ADDR.replace("127.0.0.1", "0.0.0.0"))
         }
-        Cmd::Check => {
-            for (given, f) in [
-                (o.socket.is_some(), "--socket"),
-                (o.listen.is_some(), "--listen"),
-                (o.data.is_some(), "--data"),
-                (o.telemetry, "--telemetry"),
-                (o.quiet, "--quiet"),
-            ] {
-                if given {
-                    return Err(format!("{f} does not apply to check\n{USAGE}"));
-                }
-            }
-        }
-        Cmd::Token(_) => {
-            for (given, f) in [
-                (o.socket.is_some(), "--socket"),
-                (o.listen.is_some(), "--listen"),
-                (o.telemetry, "--telemetry"),
-                (o.quiet, "--quiet"),
-                (o.sim, "--sim"),
-            ] {
-                if given {
-                    return Err(format!("{f} does not apply to token\n{USAGE}"));
-                }
-            }
-        }
-        Cmd::Run(_) | Cmd::Exec(_) | Cmd::ExecFile(..) => {
-            if o.telemetry && o.listen.is_none() {
-                return Err(format!(
-                    "--telemetry needs --listen ADDR:PORT (the feed is served there; nothing would read it)\n{USAGE}"
-                ));
-            }
-        }
-    }
+        (None, false) => Some(kiseki_api::DEFAULT_ADDR.into()),
+    };
+    o.allow_origins = a.allow_origins;
+    o.require_token = a.require_token;
+    o.disable_token = a.disable_token;
+    o.static_dir = a.static_dir;
+    o.data = a.data;
+    o.no_telemetry = a.no_telemetry;
+    o.history_mb = a.history_mb;
     Ok(o)
 }
 
@@ -1364,47 +1244,15 @@ fn journal_file(data: &std::path::Path, sim: bool) -> PathBuf {
     data.join(if sim { "job-sim.json" } else { "job.json" })
 }
 
-/// `replay FILE [--speed N] [--no-skip] [--listen ADDR:PORT] [--static DIR]`:
-/// serve a recording of the monitor's feed and the web app until stopped
-/// (`replay.rs`).
-fn replay_cmd(args: &[String]) -> i32 {
+/// `replay FILE`: serve a recording of the monitor's feed and the web
+/// app until stopped (`replay.rs`).
+fn replay_cmd(a: cli::ReplayArgs) -> i32 {
     use kiseki_printer::replay::{self, ReplayOptions};
-    let usage =
-        "usage: ks-printer replay FILE [--speed N] [--no-skip] [--listen ADDR:PORT] [--static DIR]";
-    let mut file = None;
-    let mut o = ReplayOptions::new(PathBuf::new());
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        let mut val = |n: &str| it.next().cloned().ok_or(format!("{n} needs a value"));
-        let r: Result<(), String> = (|| {
-            match a.as_str() {
-                "--speed" => {
-                    o.speed = val("--speed")?
-                        .parse()
-                        .ok()
-                        .filter(|v: &f64| v.is_finite() && *v >= 0.0)
-                        .ok_or("--speed: a number >= 0 (0: as fast as possible)")?;
-                }
-                "--no-skip" => o.skip_gaps = false,
-                "--listen" => o.addr = val("--listen")?,
-                "--static" => o.static_dir = Some(val("--static")?.into()),
-                "-h" | "--help" => return Err(usage.into()),
-                x if x.starts_with("--") => return Err(format!("unknown option {x}\n{usage}")),
-                x if file.is_none() => file = Some(PathBuf::from(x)),
-                x => return Err(format!("replay takes one FILE (`{x}`)\n{usage}")),
-            }
-            Ok(())
-        })();
-        if let Err(e) = r {
-            errln!("ks-printer: {e}");
-            return oneshot::EXIT_USAGE;
-        }
-    }
-    let Some(file) = file else {
-        errln!("ks-printer: replay needs FILE (a recording)\n{usage}");
-        return oneshot::EXIT_USAGE;
-    };
-    o.file = file;
+    let mut o = ReplayOptions::new(a.file);
+    o.speed = a.speed;
+    o.skip_gaps = !a.no_skip;
+    o.addr = a.listen;
+    o.static_dir = a.static_dir;
     let mut signals = match signal_hook::iterator::Signals::new([
         signal_hook::consts::SIGINT,
         signal_hook::consts::SIGTERM,
@@ -1447,15 +1295,10 @@ fn replay_cmd(args: &[String]) -> i32 {
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("replay") {
-        return code(replay_cmd(&args[1..]));
-    }
     let o = match parse(&args) {
-        Ok(o) => o,
-        Err(u) => {
-            errln!("ks-printer: {}", u.msg);
-            return code(u.code);
-        }
+        Ok(Parsed::Opts(o)) => *o,
+        Ok(Parsed::Replay(r)) => return code(replay_cmd(r)),
+        Err(u) => return code(usage(&args, u)),
     };
     if o.cmd == Cmd::Check {
         return code(check(&o));
@@ -1470,6 +1313,39 @@ fn main() -> std::process::ExitCode {
         Err(e) => {
             errln!("ks-printer: {e}");
             std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+/// Print a usage error (or the help, exit 0): its exit code.
+fn usage(args: &[String], u: Usage) -> i32 {
+    match u.err {
+        Ok(e) => {
+            use clap::error::ErrorKind as K;
+            let _ = e.print();
+            if matches!(e.kind(), K::DisplayHelp | K::DisplayVersion) {
+                return 0;
+            }
+            // `ks-printer CONFIG check`: the mode comes first.
+            if let Some(w) = args
+                .iter()
+                .skip(1)
+                .find(|a| SUBCOMMANDS.contains(&a.as_str()))
+                && !args
+                    .first()
+                    .is_some_and(|a| SUBCOMMANDS.contains(&a.as_str()))
+            {
+                if w == "replay" {
+                    errln!("  tip: the mode comes first: ks-printer replay FILE [OPTIONS]");
+                } else {
+                    errln!("  tip: the mode comes first: ks-printer {w} CONFIG [OPTIONS] ...");
+                }
+            }
+            u.code
+        }
+        Err(m) => {
+            errln!("ks-printer: {m}");
+            u.code
         }
     }
 }
@@ -1817,35 +1693,174 @@ mod tests {
         a.split_whitespace().map(String::from).collect()
     }
 
+    /// The options of a daemon, one-shot or `token` command line.
+    fn p(a: &str) -> Result<Opts, Usage> {
+        match parse(&args(a))? {
+            Parsed::Opts(o) => Ok(*o),
+            Parsed::Replay(_) => Err(Usage {
+                code: -1,
+                err: Err("replay".into()),
+            }),
+        }
+    }
+
+    /// The old `--config FILE` form names the new command line; the former
+    /// monitor flags keep their hints on a one-shot.
+    #[test]
+    fn former_flags_get_their_hints() {
+        let m = |a: &str| p(a).err().map(|u| u.msg()).unwrap_or_default();
+        assert!(
+            m("--config c.kdl --sim").contains("ks-printer c.kdl --sim"),
+            "{}",
+            m("--config c.kdl --sim")
+        );
+        assert!(m("--sim --config=c.kdl check").contains("ks-printer check c.kdl --sim"));
+        assert!(m("--config c.kdl exec G28").contains("ks-printer exec c.kdl G28"));
+        assert!(m("run c.kdl f.gcode --monitor x").contains("--monitor/--no-monitor are gone"));
+        assert!(m("exec c.kdl --no-monitor G28").contains("are gone"));
+        assert!(m("check c.kdl --telemetry=/x").contains("raw telemetry socket"));
+    }
+
+    #[test]
+    fn the_command_line_definition_is_consistent() {
+        use clap::CommandFactory as _;
+        cli::Cli::command().debug_assert();
+    }
+
+    /// The config is the daemon's positional argument and the first one of
+    /// every mode; `--config` is gone.
+    #[test]
+    fn the_config_is_positional() {
+        let o = p("c.kdl --socket /s --sim").ok();
+        assert_eq!(
+            o.as_ref().map(|o| (o.config.clone(), o.cmd.clone(), o.sim)),
+            Some(("c.kdl".into(), Cmd::Daemon, true))
+        );
+        // Options before the config too.
+        assert!(
+            p("--socket /s --sim c.kdl")
+                .ok()
+                .is_some_and(|o| o.config == PathBuf::from("c.kdl"))
+        );
+        let o = p("check c.kdl --sim").ok();
+        assert_eq!(
+            o.map(|o| (o.config, o.cmd, o.sim)),
+            Some(("c.kdl".into(), Cmd::Check, true))
+        );
+        let o = p("run c.kdl f.gcode --sim").ok();
+        assert_eq!(
+            o.map(|o| (o.config, o.cmd)),
+            Some(("c.kdl".into(), Cmd::Run("f.gcode".into())))
+        );
+        let o = p("print c.kdl f.gcode").ok();
+        assert_eq!(o.map(|o| o.cmd), Some(Cmd::Run("f.gcode".into())));
+        let o = p("exec c.kdl --sim G28 M114").ok();
+        assert_eq!(
+            o.map(|o| (o.config, o.cmd)),
+            Some(("c.kdl".into(), Cmd::Exec(vec!["G28".into(), "M114".into()])))
+        );
+        let o = p("exec c.kdl - --sim").ok();
+        assert_eq!(o.map(|o| o.cmd), Some(Cmd::Exec(vec!["-".into()])));
+        let o = p("exec c.kdl --file f.gcode --stats").ok();
+        assert_eq!(
+            o.map(|o| o.cmd),
+            Some(Cmd::ExecFile("f.gcode".into(), true))
+        );
+        for (bad, code) in [
+            ("--socket /s", 1),
+            ("--config c.kdl --socket /s", 1),
+            ("--config c.kdl check", oneshot::EXIT_USAGE),
+            ("--config=c.kdl --sim exec G28", oneshot::EXIT_USAGE),
+            ("run c.kdl f.gcode --monitor x", oneshot::EXIT_USAGE),
+            ("exec c.kdl --no-monitor G28", oneshot::EXIT_USAGE),
+            ("check c.kdl --telemetry=/x", oneshot::EXIT_USAGE),
+            ("c.kdl d.kdl --socket /s", 1),
+            ("c.kdl --socket /s check", 1),
+            ("check", oneshot::EXIT_USAGE),
+            ("check --config c.kdl", oneshot::EXIT_USAGE),
+            ("check c.kdl extra", oneshot::EXIT_USAGE),
+            ("run c.kdl", oneshot::EXIT_USAGE),
+            ("run c.kdl a.gcode b.gcode", oneshot::EXIT_USAGE),
+            ("exec c.kdl", oneshot::EXIT_USAGE),
+            ("exec c.kdl --stats G28", oneshot::EXIT_USAGE),
+            ("exec c.kdl --file f.gcode G28", oneshot::EXIT_USAGE),
+            ("replay", oneshot::EXIT_USAGE),
+            ("replay r.ksmon --config c.kdl", oneshot::EXIT_USAGE),
+        ] {
+            assert_eq!(p(bad).err().map(|u| u.code), Some(code), "{bad}");
+        }
+        // Help is not an error of either kind.
+        let h = p("run --help").err().and_then(|u| u.err.ok());
+        assert_eq!(
+            h.map(|e| e.kind()),
+            Some(clap::error::ErrorKind::DisplayHelp)
+        );
+        assert!(matches!(
+            parse(&args("replay r.ksmon --speed 0 --no-skip")),
+            Ok(Parsed::Replay(cli::ReplayArgs {
+                speed: 0.0,
+                no_skip: true,
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn sim_options_need_sim() {
+        assert!(p("c.kdl --socket /s --sim --pace 4").is_ok());
+        assert!(p("c.kdl --socket /s --sim --realtime --sim-pty --sim-scale 2").is_ok());
+        assert!(
+            p("run c.kdl f --sim --sim-start 1,2,3 --sim-bed-tilt 0,0.01,0")
+                .ok()
+                .is_some_and(|o| o.sim_start == Some([1.0, 2.0, 3.0]))
+        );
+        for bad in [
+            "c.kdl --socket /s --pace 2",
+            "c.kdl --socket /s --realtime",
+            "c.kdl --socket /s --sim --pace 2 --realtime",
+            "c.kdl --socket /s --sim --pace 0",
+            "c.kdl --socket /s --sim --sim-pty",
+            "c.kdl --socket /s --sim --sim-scale 2",
+            "c.kdl --socket /s --sim-start 1,2,3",
+            "c.kdl --socket /s --sim --sim-start 1,2",
+            "c.kdl --socket /s --sim --force-can-reset",
+            "c.kdl --socket /s --merge-tolerance 2",
+            "c.kdl --socket /s --unknown bogus",
+        ] {
+            assert!(p(bad).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn token_verbs_parse() {
-        let p = |a: &str| parse(&args(a));
         assert_eq!(
-            p("--config c.kdl token add phone").ok().map(|o| o.cmd),
+            p("token add c.kdl phone").ok().map(|o| o.cmd),
             Some(Cmd::Token(TokenCmd::Add("phone".into())))
         );
+        let o = p("token list c.kdl --data /d").ok();
         assert_eq!(
-            p("--config c.kdl --data /d token list").ok().map(|o| o.cmd),
-            Some(Cmd::Token(TokenCmd::List))
+            o.map(|o| (o.cmd, o.data)),
+            Some((Cmd::Token(TokenCmd::List), Some("/d".into())))
         );
         assert_eq!(
-            p("--config c.kdl token remove phone").ok().map(|o| o.cmd),
+            p("token remove c.kdl phone").ok().map(|o| o.cmd),
             Some(Cmd::Token(TokenCmd::Remove("phone".into())))
         );
         for bad in [
-            "--config c.kdl token",
-            "--config c.kdl token add",
-            "--config c.kdl token list x",
-            "--config c.kdl token add a b",
-            "--config c.kdl token drop a",
-            "--config c.kdl --listen 0.0.0.0:1 token list",
-            "--config c.kdl --require-token token list",
+            "token",
+            "token add c.kdl",
+            "token list c.kdl x",
+            "token add c.kdl a b",
+            "token drop c.kdl a",
+            "token list c.kdl --listen 0.0.0.0:1",
+            "token list c.kdl --require-token",
+            "token list c.kdl --sim",
         ] {
             let e = p(bad).err().map(|u| u.code);
             assert_eq!(e, Some(oneshot::EXIT_USAGE), "{bad}");
         }
         assert!(
-            p("--config c.kdl --require-token")
+            p("c.kdl --socket /s --require-token")
                 .ok()
                 .is_some_and(|o| o.require_token)
         );
@@ -1853,26 +1868,27 @@ mod tests {
 
     #[test]
     fn disable_web_auth_token() {
-        let p = |a: &str| parse(&args(a));
         let l = |a: &str| p(a).ok().map(|o| (o.disable_token, o.listen));
         // Every interface on the default port, or the address given.
         assert_eq!(
-            l("--config c.kdl --socket /s --disable-web-auth-token"),
+            l("c.kdl --socket /s --disable-web-auth-token"),
             Some((true, Some("0.0.0.0:8780".into())))
         );
         assert_eq!(
-            l("--config c.kdl --socket /s --disable-web-auth-token --listen 10.0.0.2:9000"),
+            l("c.kdl --socket /s --disable-web-auth-token --listen 10.0.0.2:9000"),
             Some((true, Some("10.0.0.2:9000".into())))
         );
         assert_eq!(
-            l("--config c.kdl --socket /s"),
+            l("c.kdl --socket /s"),
             Some((false, Some(kiseki_api::DEFAULT_ADDR.into())))
         );
+        assert_eq!(l("c.kdl --socket /s --no-listen"), Some((false, None)));
         for bad in [
-            "--config c.kdl --socket /s --disable-web-auth-token --require-token",
-            "--config c.kdl --socket /s --disable-web-auth-token --no-listen",
-            "--config c.kdl --disable-web-auth-token check",
-            "--config c.kdl --disable-web-auth-token exec G28",
+            "c.kdl --socket /s --disable-web-auth-token --require-token",
+            "c.kdl --socket /s --disable-web-auth-token --no-listen",
+            "c.kdl --socket /s --listen 127.0.0.1:1 --no-listen",
+            "check c.kdl --disable-web-auth-token",
+            "exec c.kdl --disable-web-auth-token G28",
         ] {
             assert!(p(bad).is_err(), "{bad}");
         }
@@ -1880,58 +1896,51 @@ mod tests {
 
     #[test]
     fn telemetry_flags() {
-        let p = |a: &str| parse(&args(a));
         let t = |s: &str| p(s).ok().map(|o| (o.no_telemetry, o.history_mb));
-        assert_eq!(t("--config c.kdl --socket /s"), Some((false, None)));
+        assert_eq!(t("c.kdl --socket /s"), Some((false, None)));
+        assert_eq!(t("c.kdl --socket /s --no-telemetry"), Some((true, None)));
         assert_eq!(
-            t("--config c.kdl --socket /s --no-telemetry"),
-            Some((true, None))
-        );
-        assert_eq!(
-            t("--config c.kdl --socket /s --telemetry-history-mb 64"),
+            t("c.kdl --socket /s --telemetry-history-mb 64"),
             Some((false, Some(64)))
         );
         for bad in [
-            "--config c.kdl --socket /s --telemetry-history-mb 3",
-            "--config c.kdl --socket /s --telemetry-history-mb 1025",
-            "--config c.kdl --socket /s --telemetry-history-mb x",
-            "--config c.kdl --socket /s --no-telemetry --telemetry-history-mb 64",
-            "--config c.kdl --socket /s --no-telemetry --telemetry",
-            "--config c.kdl --socket /s --no-listen --telemetry-history-mb 64",
+            "c.kdl --socket /s --telemetry-history-mb 3",
+            "c.kdl --socket /s --telemetry-history-mb 1025",
+            "c.kdl --socket /s --telemetry-history-mb x",
+            "c.kdl --socket /s --no-telemetry --telemetry-history-mb 64",
+            "c.kdl --socket /s --no-telemetry --telemetry",
+            "c.kdl --socket /s --no-listen --telemetry-history-mb 64",
         ] {
             assert!(p(bad).is_err(), "{bad}");
         }
         // The feed runs in the daemon with a TCP port and telemetry on.
         let feed = |a: &str| p(a).ok().map(|o| serves_feed(&o));
-        assert_eq!(feed("--config c.kdl --socket /s"), Some(true));
-        assert_eq!(feed("--config c.kdl --socket /s --no-listen"), Some(false));
-        assert_eq!(
-            feed("--config c.kdl --socket /s --no-telemetry"),
-            Some(false)
-        );
-        assert_eq!(feed("--config c.kdl run f.gcode"), Some(false));
+        assert_eq!(feed("c.kdl --socket /s"), Some(true));
+        assert_eq!(feed("c.kdl --socket /s --no-listen"), Some(false));
+        assert_eq!(feed("c.kdl --socket /s --no-telemetry"), Some(false));
+        assert_eq!(feed("run c.kdl f.gcode"), Some(false));
         // A one-shot has the feed with `--telemetry --listen`, only then;
         // the daemon has it by default and refuses the flag. The raw
         // socket forms are gone, with a hint.
         assert_eq!(
-            feed("--config c.kdl --telemetry --listen 127.0.0.1:0 run f.gcode"),
+            feed("run c.kdl f.gcode --telemetry --listen 127.0.0.1:0"),
             Some(true)
         );
         assert_eq!(
-            feed("--config c.kdl --telemetry --listen 127.0.0.1:0 exec G28"),
+            feed("exec c.kdl --telemetry --listen 127.0.0.1:0 G28"),
             Some(true)
         );
         for bad in [
-            "--config c.kdl --telemetry run f.gcode",
-            "--config c.kdl --telemetry --socket /s",
-            "--config c.kdl --telemetry check",
-            "--config c.kdl --telemetry --listen 127.0.0.1:0",
+            "run c.kdl f.gcode --telemetry",
+            "c.kdl --telemetry --socket /s",
+            "check c.kdl --telemetry",
+            "c.kdl --telemetry --listen 127.0.0.1:0",
         ] {
             assert!(p(bad).is_err(), "{bad}");
         }
-        let e = p("--config c.kdl --socket /s --telemetry=/tmp/t.sock")
+        let e = p("c.kdl --socket /s --telemetry=/tmp/t.sock")
             .err()
-            .map(|u| u.msg)
+            .map(|u| u.msg())
             .unwrap_or_default();
         assert!(
             e.contains("is gone") && e.contains("--telemetry --listen"),
@@ -1939,17 +1948,15 @@ mod tests {
         );
         // The proxy's flags are gone, with a hint.
         for gone in ["--no-monitor", "--monitor 127.0.0.1:8765"] {
-            let e = p(&format!("--config c.kdl --socket /s {gone}"))
+            let e = p(&format!("c.kdl --socket /s {gone}"))
                 .err()
-                .map(|u| u.msg)
+                .map(|u| u.msg())
                 .unwrap_or_default();
             assert!(e.contains("--no-telemetry"), "{e}");
         }
         // Daemon only.
         for f in ["--no-telemetry", "--telemetry-history-mb 64"] {
-            let e = p(&format!("--config c.kdl {f} check"))
-                .err()
-                .map(|u| u.code);
+            let e = p(&format!("check c.kdl {f}")).err().map(|u| u.code);
             assert_eq!(e, Some(oneshot::EXIT_USAGE), "{f}");
         }
     }

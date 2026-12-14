@@ -145,10 +145,14 @@ fn elf_arguments() {
     .unwrap_err();
     assert!(e.contains("--out"), "{e}");
     let e = args::parse(&argv(&[TRIDENT, "--flash", "--elf"])).unwrap_err();
-    assert!(e.contains("needs a value"), "{e}");
+    assert!(e.contains("a value is required for '--elf <FILE>'"), "{e}");
     let e = args::parse(&argv(&[TRIDENT, "--flash-only"])).unwrap_err();
     assert!(e.contains("--flash --elf FILE"), "{e}");
-    assert!(args::USAGE.contains("--elf FILE"));
+    let help = {
+        use clap::CommandFactory as _;
+        args::Cli::command().render_long_help().to_string()
+    };
+    assert!(help.contains("--elf <FILE>"), "{help}");
 }
 
 /// The approved rule (2026-12-05): a deployed tree (configs copied, no fw/)

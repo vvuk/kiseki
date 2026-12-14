@@ -52,6 +52,9 @@
 //! `failed`), 2 the followed job was cancelled, 3 no daemon (cannot
 //! connect, or the connection was lost), 64 usage.
 
+use crate::cli::{
+    AccelCmd, Axis, Cli, Cmd, EddyCmd, HeaterCmd, MeshAction, ModelCmd, ResonanceCmd,
+};
 use kiseki_api::objects::{
     GcodeOffsetObj, Mirror, ObjectsGetParams, ObjectsGetResult, ObjectsListResult,
     ObjectsSubscribeParams, Selection,
@@ -70,7 +73,7 @@ use kiseki_time::Clock;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 /// Exit code: done.
@@ -454,28 +457,6 @@ pub const COMMANDS: [&str; 40] = [
     "quit",
 ];
 
-/// The usage text.
-pub const USAGE: &str = "usage: ks [--socket SOCK] COMMAND
-  status [--verbose] | temps [--verbose] | endstops | mesh [show|calibrate|clear] | log [--after SEQ] [--limit N]
-  gcode LINE... | batch FILE|- [--stats] | home [x] [y] [z]
-  force-move [x=MM] [y=MM] [z=MM] [speed=MM/S]
-  enable | disable | recover | reconnect | estop | abort | skip-dwell | clear-queue | reload
-  files | upload LOCAL [NAME] [--http ADDR:PORT] | delete NAME
-  print NAME [--no-wait] | print --run MACRO [KEY=VALUE]... | pause | resume | cancel
-  objects | exclude NAME        the running job's labelled objects; cancel one (a unique prefix of its name)
-  heater calibrate H T [FAN] | probe-at X Y | eddy status|start|accept|abort
-  resonance check|measure X|Y [--from HZ] [--to HZ] [--max-accel MM/S2] [--accel NAME]
-  resonance last [X|Y] | resonance apply X|Y [zv|mzv|zvd]   (apply: run time only, not in the config)
-  accel record NAME [--rate HZ] [--range G] [--seconds S] [FILE]   (at rest, moves nothing; FILE: CSV of the samples and reads)
-  model list | model get [SELECT]... | model watch [--count N] [SELECT]...
-                               (the object model as JSON; SELECT is ID or ID:FIELD,FIELD; none: every object)
-  offset [z+MM | z-MM | z=MM ...]   live G-code offset (none: show it)
-  console                      interactive session (line editing on a terminal)
-  tui                          full-screen session: status panel, log, input line
-  monitor [--plain] [--record FILE[.gz]] [--url [ws://]HOST:PORT] [--token-file FILE]
-                               (the telemetry monitor over the daemon's TCP port, default 127.0.0.1:8780)
-SOCK defaults to $XDG_RUNTIME_DIR/kiseki.sock. Device-level commands: ks-device.";
-
 /// The commands that are answered at once even while a queued command
 /// runs (immediate class): the console sends them at once when typed
 /// while a line waits.
@@ -606,45 +587,6 @@ pub fn immediate_text(word: &str, v: Value) -> Res<Vec<String>> {
     })
 }
 
-/// The socket and the command words from the arguments (`--socket SOCK`
-/// before the command).
-pub fn parse_args(args: &[String]) -> Res<(PathBuf, Vec<String>)> {
-    let mut sock = None;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--daemon" => {
-                return Err(Fail::usage(
-                    "ks is the daemon client; drop --daemon (the socket is --socket SOCK)",
-                ));
-            }
-            "--socket" => {
-                let p = args
-                    .get(i + 1)
-                    .ok_or_else(|| Fail::usage("--socket SOCK"))?;
-                sock = Some(PathBuf::from(p));
-                i += 2;
-            }
-            a if a.starts_with("--socket=") => {
-                sock = Some(PathBuf::from(&a["--socket=".len()..]));
-                i += 1;
-            }
-            _ => break,
-        }
-    }
-    let rest = args[i..].to_vec();
-    if rest.is_empty() {
-        return Err(Fail::usage(USAGE));
-    }
-    let sock = match sock {
-        Some(s) => s,
-        None => kiseki_api::default_socket().ok_or_else(|| {
-            Fail::usage(format!("{}: --socket SOCK", kiseki_api::NO_DEFAULT_SOCKET))
-        })?,
-    };
-    Ok((sock, rest))
-}
-
 /// `inner` with every line's control characters escaped
 /// ([`text::escape_controls`]): the one-shot commands print daemon text (a
 /// G-code line, a job's output) and none of it may reach a terminal raw
@@ -703,29 +645,74 @@ impl Drop for Escaped<'_> {
 /// The whole client from the arguments: the exit code. What it prints
 /// goes through [`Escaped`].
 pub fn main(args: &[String], out: &mut dyn Write) -> Res<u8> {
+    use clap::Parser as _;
+    use clap::error::ErrorKind as K;
+    if args.iter().any(|a| a == "--daemon") {
+        return Err(Fail::usage(
+            "ks is the daemon client; drop --daemon (the socket is --socket SOCK)",
+        ));
+    }
     let mut out = Escaped::new(out);
     let out: &mut dyn Write = &mut out;
-    let (sock, rest) = parse_args(args)?;
-    let words: Vec<&str> = rest.iter().map(String::as_str).collect();
-    match words[0] {
+    let cli =
+        match Cli::try_parse_from(std::iter::once("ks").chain(args.iter().map(String::as_str))) {
+            Ok(c) => c,
+            Err(e) if matches!(e.kind(), K::DisplayHelp | K::DisplayVersion) => {
+                write!(out, "{}", e.render())?;
+                return Ok(EXIT_OK);
+            }
+            Err(e) if e.kind() == K::DisplayHelpOnMissingArgumentOrSubcommand => {
+                let _ = e.print();
+                return Ok(EXIT_USAGE);
+            }
+            Err(e) => return Err(clap_fail(&e)),
+        };
+    let sock = || match &cli.socket {
+        Some(s) => Ok(s.clone()),
+        None => kiseki_api::default_socket().ok_or_else(|| {
+            Fail::usage(format!("{}: --socket SOCK", kiseki_api::NO_DEFAULT_SOCKET))
+        }),
+    };
+    match &cli.cmd {
         // Over the TCP port, not the socket.
-        "upload" => upload(&words[1..], out).map(|_| EXIT_OK),
-        "help" | "--help" | "-h" => {
-            writeln!(out, "{USAGE}")?;
-            Ok(EXIT_OK)
-        }
-        "console" => crate::console::main(&sock),
-        "tui" => crate::tui::main(&sock),
-        // Over the TCP port, not the socket.
-        "monitor" => crate::monitor_cmd::main(&words[1..]),
-        w if !COMMANDS.contains(&w) || matches!(w, "sleep" | "quit") => {
-            Err(Fail::usage(format!("unknown command `{w}`\n{USAGE}")))
-        }
+        Cmd::Upload { .. } | Cmd::Monitor(_) => {}
         _ => {
-            let mut c = Conn::open(&sock)?;
-            command(&mut c, &words, out, false)
+            sock()?;
         }
     }
+    match &cli.cmd {
+        Cmd::Upload { local, name, http } => {
+            upload(local, name.as_deref(), http, out).map(|_| EXIT_OK)
+        }
+        Cmd::Console => crate::console::main(&sock()?),
+        Cmd::Tui => crate::tui::main(&sock()?),
+        Cmd::Monitor(m) => crate::monitor_cmd::main(m),
+        cmd => {
+            let mut c = Conn::open(&sock()?)?;
+            run(&mut c, cmd, out, false)
+        }
+    }
+}
+
+/// A clap error as a usage failure (its text without the `error: `
+/// prefix, which the caller adds).
+pub fn clap_fail(e: &clap::Error) -> Fail {
+    let t = e.render().to_string();
+    let t = t.trim_end();
+    Fail::usage(t.strip_prefix("error: ").unwrap_or(t))
+}
+
+/// The console's list of commands (`help`).
+pub fn console_help() -> String {
+    use clap::CommandFactory as _;
+    // `console`, `tui` and `monitor` answer "already in the console" there,
+    // and clap's own `help` entry is the console's `help`.
+    let mut c = crate::cli::Line::command();
+    c.build();
+    for w in ["console", "tui", "monitor", "help"] {
+        c = c.mut_subcommand(w, |s| s.hide(true));
+    }
+    c.render_help().to_string()
 }
 
 /// The highest event `seq` kept now (events up to it are not shown
@@ -789,50 +776,31 @@ fn objects_get(c: &mut Conn, select: Selection) -> Res<ObjectsGetResult> {
     c.call(&Call::ObjectsGet(ObjectsGetParams { select }), |_| {})
 }
 
-/// The usage of `model`.
-const MODEL_USAGE: &str = "model list | model get [SELECT]... | model watch [--count N] [SELECT]... (SELECT: ID or ID:FIELD,FIELD)";
-
-/// `model watch` arguments: `--count N` anywhere, then the selection.
-fn parse_watch<'a>(args: &[&'a str]) -> Result<(Option<u64>, Vec<&'a str>), String> {
-    let mut count = None;
-    let mut sel = Vec::new();
-    let mut it = args.iter().copied();
-    while let Some(a) = it.next() {
-        if a == "--count" {
-            let n = it.next().ok_or("--count N")?;
-            count = Some(
-                n.parse::<u64>()
-                    .map_err(|_| format!("--count {n}: not a number"))?,
-            );
-        } else if a.starts_with("--") {
-            return Err(format!("`{a}`: unknown option\n{MODEL_USAGE}"));
-        } else {
-            sel.push(a);
-        }
-    }
-    Ok((count, sel))
-}
-
 /// `model` arguments into a selection: `ID` (every field) or
 /// `ID:FIELD,FIELD`; none is every object.
-pub fn parse_select(args: &[&str]) -> Result<Selection, String> {
+pub fn parse_select<S: AsRef<str>>(args: &[S]) -> Result<Selection, String> {
     if args.is_empty() {
         return Ok(every_object());
     }
     let mut sel = Selection::new();
     for a in args {
+        let a = a.as_ref();
         let (id, fields) = match a.split_once(':') {
-            None => (*a, None),
+            None => (a, None),
             Some((id, f)) => {
                 let fields: Vec<String> = f.split(',').map(str::to_string).collect();
                 if fields.iter().any(String::is_empty) {
-                    return Err(format!("`{a}`: an empty field path\n{MODEL_USAGE}"));
+                    return Err(format!(
+                        "`{a}`: an empty field path (SELECT: ID or ID:FIELD,FIELD)"
+                    ));
                 }
                 (id, Some(fields))
             }
         };
         if id.is_empty() {
-            return Err(format!("`{a}`: no object id\n{MODEL_USAGE}"));
+            return Err(format!(
+                "`{a}`: no object id (SELECT: ID or ID:FIELD,FIELD)"
+            ));
         }
         // The same id twice: the field lists join (every field wins).
         match (sel.get_mut(id), fields) {
@@ -849,28 +817,27 @@ pub fn parse_select(args: &[&str]) -> Result<Selection, String> {
 
 /// `model list|get|watch`: the object model for scripts (one JSON
 /// document per line, `get` pretty-printed).
-fn model(c: &mut Conn, rest: &[&str], out: &mut dyn Write, console: bool) -> Res {
-    match rest {
-        ["list"] => {
+fn model(c: &mut Conn, what: &ModelCmd, out: &mut dyn Write, console: bool) -> Res {
+    match what {
+        ModelCmd::List => {
             let r: ObjectsListResult = c.call(&Call::ObjectsList, |_| {})?;
             writeln!(out, "generation {}", r.generation)?;
             for e in &r.objects {
                 writeln!(out, "{} {}", e.id, e.kind.name())?;
             }
         }
-        ["get", sel @ ..] => {
-            let select = parse_select(sel).map_err(Fail::usage)?;
+        ModelCmd::Get { select } => {
+            let select = parse_select(select).map_err(Fail::usage)?;
             let r = objects_get(c, select)?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
         }
-        ["watch", args @ ..] => {
+        ModelCmd::Watch { count, select } => {
             if console {
                 return Err(Fail::usage(
                     "model watch runs until interrupted: run it outside the console",
                 ));
             }
-            let (count, sel) = parse_watch(args).map_err(Fail::usage)?;
-            let select = parse_select(&sel).map_err(Fail::usage)?;
+            let (count, select) = (*count, parse_select(select).map_err(Fail::usage)?);
             let r: ObjectsGetResult = c.call(
                 &Call::ObjectsSubscribe(ObjectsSubscribeParams {
                     select,
@@ -889,49 +856,24 @@ fn model(c: &mut Conn, rest: &[&str], out: &mut dyn Write, console: bool) -> Res
                 }
             }
         }
-        _ => return Err(Fail::usage(MODEL_USAGE)),
     }
     Ok(())
 }
 
-const RESONANCE_USAGE: &str = "resonance check|measure X|Y [--from HZ] [--to HZ] [--max-accel MM/S2] [--accel NAME] | resonance last [X|Y] | resonance apply X|Y [zv|mzv|zvd]";
-
 /// `resonance ...`: the accelerometer measurement (`docs/user/`, "Measuring
 /// resonances").
-fn resonance(c: &mut Conn, rest: &[&str], out: &mut dyn Write) -> Res<()> {
+fn resonance(c: &mut Conn, what: &ResonanceCmd, out: &mut dyn Write) -> Res<()> {
     let ignore = |_: Notification| {};
-    let axis = |a: &str| -> Res<String> {
-        match a.to_ascii_lowercase().as_str() {
-            v @ ("x" | "y") => Ok(v.to_string()),
-            _ => Err(Fail::usage(format!("`{a}`: the axis is X or Y"))),
-        }
-    };
-    match rest {
-        [cmd @ ("check" | "measure"), a, opts @ ..] => {
-            let mut p = kiseki_api::ResonanceParams {
-                axis: axis(a)?,
-                ..kiseki_api::ResonanceParams::default()
+    match what {
+        ResonanceCmd::Check(w) | ResonanceCmd::Measure(w) => {
+            let p = kiseki_api::ResonanceParams {
+                axis: w.axis.name().to_string(),
+                f_min: w.from,
+                f_max: w.to,
+                max_accel: w.max_accel,
+                accel: w.accel.clone(),
             };
-            let mut it = opts.iter();
-            while let Some(k) = it.next() {
-                let v = it
-                    .next()
-                    .ok_or_else(|| Fail::usage(format!("{k} needs a value")))?;
-                let num = || {
-                    v.parse::<f64>()
-                        .ok()
-                        .filter(|x| x.is_finite())
-                        .ok_or_else(|| Fail::usage(format!("{k}: `{v}` is not a number")))
-                };
-                match *k {
-                    "--from" => p.f_min = Some(num()?),
-                    "--to" => p.f_max = Some(num()?),
-                    "--max-accel" => p.max_accel = Some(num()?),
-                    "--accel" => p.accel = Some(v.to_string()),
-                    _ => return Err(Fail::usage(RESONANCE_USAGE)),
-                }
-            }
-            if *cmd == "check" {
+            if matches!(what, ResonanceCmd::Check(_)) {
                 let r: kiseki_api::ResonanceCheckResult =
                     c.call(&Call::ResonanceCheck(p), ignore)?;
                 for l in text::resonance_check_lines(&r) {
@@ -950,15 +892,11 @@ fn resonance(c: &mut Conn, rest: &[&str], out: &mut dyn Write) -> Res<()> {
                 writeln!(out, "{}", r.config_text)?;
             }
         }
-        ["last", sel @ ..] => {
-            let only = match sel {
-                [] => None,
-                [a] => Some(axis(a)?),
-                _ => return Err(Fail::usage(RESONANCE_USAGE)),
-            };
+        ResonanceCmd::Last { axis } => {
+            let only = axis.map(Axis::name);
             let r: kiseki_api::ResonanceLastResult = c.call(&Call::ResonanceLast, ignore)?;
             for (name, a) in [("x", &r.x), ("y", &r.y)] {
-                if only.as_deref().is_some_and(|o| o != name) {
+                if only.is_some_and(|o| o != name) {
                     continue;
                 }
                 match &a.result {
@@ -991,16 +929,11 @@ fn resonance(c: &mut Conn, rest: &[&str], out: &mut dyn Write) -> Res<()> {
                 }
             }
         }
-        ["apply", a, kind @ ..] => {
-            let shaper = match kind {
-                [] => None,
-                [k] => Some(k.to_ascii_lowercase()),
-                _ => return Err(Fail::usage(RESONANCE_USAGE)),
-            };
+        ResonanceCmd::Apply { axis, shaper } => {
             let r: kiseki_api::ResonanceApplyResult = c.call(
                 &Call::ResonanceApply(kiseki_api::ResonanceApplyParams {
-                    axis: axis(a)?,
-                    shaper,
+                    axis: axis.name().to_string(),
+                    shaper: shaper.as_ref().map(|k| k.to_ascii_lowercase()),
                 }),
                 ignore,
             )?;
@@ -1008,63 +941,28 @@ fn resonance(c: &mut Conn, rest: &[&str], out: &mut dyn Write) -> Res<()> {
                 writeln!(out, "{l}")?;
             }
         }
-        _ => return Err(Fail::usage(RESONANCE_USAGE)),
     }
     Ok(())
 }
 
-const ACCEL_USAGE: &str =
-    "accel record NAME [--rate 800|1600|3200] [--range 2|4|8|16] [--seconds S] [FILE]";
-
 /// `accel record ...`: a raw recording of an accelerometer at rest
 /// (`accel.record`), its rows fetched by `accel.data` into FILE as CSV
 /// (`docs/user/`, "ks").
-fn accel(c: &mut Conn, rest: &[&str], out: &mut dyn Write) -> Res<()> {
-    let ["record", name, opts @ ..] = rest else {
-        return Err(Fail::usage(ACCEL_USAGE));
+fn accel(c: &mut Conn, what: &AccelCmd, out: &mut dyn Write) -> Res<()> {
+    let AccelCmd::Record {
+        name,
+        rate,
+        range,
+        seconds,
+        file,
+    } = what;
+    let p = kiseki_api::AccelRecordParams {
+        accel: name.clone(),
+        rate: *rate,
+        range: *range,
+        seconds: *seconds,
     };
-    let mut p = kiseki_api::AccelRecordParams {
-        accel: (*name).to_string(),
-        rate: 1600,
-        range: 16,
-        seconds: 10.0,
-    };
-    let mut file = None;
-    let mut it = opts.iter();
-    while let Some(k) = it.next() {
-        if !k.starts_with("--") {
-            if file.replace(*k).is_some() {
-                return Err(Fail::usage(ACCEL_USAGE));
-            }
-            continue;
-        }
-        let v = it
-            .next()
-            .ok_or_else(|| Fail::usage(format!("{k} needs a value")))?;
-        let bad = || Fail::usage(format!("{k}: `{v}` is not a number"));
-        match *k {
-            // A number too big for the field is refused naming the values
-            // allowed; the machine checks the rest.
-            "--rate" => {
-                let n: u32 = v.parse().map_err(|_| bad())?;
-                p.rate = u16::try_from(n)
-                    .map_err(|_| Fail::usage(format!("--rate {n}: give 800, 1600 or 3200")))?;
-            }
-            "--range" => {
-                let n: u32 = v.parse().map_err(|_| bad())?;
-                p.range = u8::try_from(n)
-                    .map_err(|_| Fail::usage(format!("--range {n}: give 2, 4, 8 or 16")))?;
-            }
-            "--seconds" => {
-                p.seconds = v
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|x| x.is_finite())
-                    .ok_or_else(bad)?;
-            }
-            _ => return Err(Fail::usage(ACCEL_USAGE)),
-        }
-    }
+    let file = file.as_deref();
     writeln!(
         out,
         "recording `{}` at {} Hz ±{} g for {} s (nothing moves; abort ends it early)",
@@ -1183,38 +1081,48 @@ fn output(out: &mut dyn Write, o: OutputResult) -> Res {
 
 /// One command (`words[0]` is the command word) on an open connection:
 /// the exit code. `console`: run from the console (`print` does not
-/// follow the job; `batch -` is refused).
+/// follow the job; `batch -` is refused). `--help` after a command (or
+/// `help COMMAND`) prints its help.
 pub fn command(c: &mut Conn, words: &[&str], out: &mut dyn Write, console: bool) -> Res<u8> {
-    let Some((cmd, rest)) = words.split_first() else {
-        return Err(Fail::usage(USAGE));
-    };
+    use clap::Parser as _;
+    use clap::error::ErrorKind as K;
+    match crate::cli::Line::try_parse_from(words) {
+        Ok(l) => run(c, &l.cmd, out, console),
+        Err(e) if matches!(e.kind(), K::DisplayHelp | K::DisplayVersion) => {
+            write!(out, "{}", e.render())?;
+            Ok(EXIT_OK)
+        }
+        Err(e) => Err(clap_fail(&e)),
+    }
+}
+
+/// One parsed command on an open connection: the exit code.
+pub fn run(c: &mut Conn, cmd: &Cmd, out: &mut dyn Write, console: bool) -> Res<u8> {
     let ignore = |_: Notification| {};
-    match *cmd {
-        "status" => {
-            let verbose = verbose_flag(rest, "status [--verbose]")?;
+    match cmd {
+        Cmd::Status(v) => {
             let d = state_now(c)?;
             write!(out, "{}", text::status_text(&c.hello.printer, &d))?;
-            if verbose {
+            if v.verbose {
                 write!(out, "{}", text::temps_detail_text(&d))?;
                 write!(out, "{}", text::diagnostics_text(&d))?;
             }
         }
-        "temps" => {
-            let verbose = verbose_flag(rest, "temps [--verbose]")?;
+        Cmd::Temps(v) => {
             let d = state_now(c)?;
             write!(out, "{}", text::temps_text(&d))?;
-            if verbose {
+            if v.verbose {
                 write!(out, "{}", text::temps_detail_text(&d))?;
             }
         }
-        "endstops" => {
+        Cmd::Endstops => {
             let r: EndstopsResult = call_live(c, &Call::MachineEndstops, out)?;
             for l in &r.output {
                 writeln!(out, "{l}")?;
             }
         }
-        "mesh" => match rest {
-            [] | ["show"] => {
+        Cmd::Mesh { action } => match action {
+            MeshAction::Show => {
                 let r: MeshGetResult = c.call(&Call::MeshGet, ignore)?;
                 match r.mesh {
                     Some(m) => {
@@ -1225,82 +1133,53 @@ pub fn command(c: &mut Conn, words: &[&str], out: &mut dyn Write, console: bool)
                     None => writeln!(out, "no bed mesh")?,
                 }
             }
-            ["calibrate"] => gcode(c, "BED_MESH_CALIBRATE", out)?,
-            ["clear"] => gcode(c, "BED_MESH_CLEAR", out)?,
-            _ => return Err(Fail::usage("mesh [show | calibrate | clear]")),
+            MeshAction::Calibrate => gcode(c, "BED_MESH_CALIBRATE", out)?,
+            MeshAction::Clear => gcode(c, "BED_MESH_CLEAR", out)?,
         },
-        "gcode" => {
-            if rest.is_empty() {
-                return Err(Fail::usage("gcode LINE"));
-            }
-            gcode(c, &rest.join(" "), out)?;
-        }
-        "batch" => return batch(c, rest, out, console),
-        "home" => {
-            let axes = rest.iter().map(|a| a.to_lowercase()).collect();
+        Cmd::Gcode { line } => gcode(c, &line.join(" "), out)?,
+        Cmd::Batch { file, stats } => return batch(c, file, *stats, out, console),
+        Cmd::Home { axes } => {
+            let axes = axes.iter().map(|a| a.to_lowercase()).collect();
             let o = call_live(c, &Call::MachineHome(HomeParams { axes }), out)?;
             output(out, o)?;
         }
-        "force-move" => {
-            let p = parse_force_move(rest).map_err(Fail::usage)?;
+        Cmd::ForceMove { moves } => {
+            let p = parse_force_move(moves).map_err(Fail::usage)?;
             let o = call_live(c, &Call::MachineForceMove(p), out)?;
             output(out, o)?;
         }
-        "enable" => output(out, c.call(&Call::MachineEnable, ignore)?)?,
-        "disable" => output(out, c.call(&Call::MachineDisable, ignore)?)?,
-        "recover" => output(out, c.call(&Call::MachineRecover, ignore)?)?,
+        Cmd::Enable => output(out, c.call(&Call::MachineEnable, ignore)?)?,
+        Cmd::Disable => output(out, c.call(&Call::MachineDisable, ignore)?)?,
+        Cmd::Recover => output(out, c.call(&Call::MachineRecover, ignore)?)?,
         // End the session (motors released, heaters off) and bring the
         // devices up again: after a lost link.
-        "reconnect" => output(out, c.call(&Call::SessionReconnect, ignore)?)?,
-        "files" => {
+        Cmd::Reconnect => output(out, c.call(&Call::SessionReconnect, ignore)?)?,
+        Cmd::Files => {
             let f: FilesResult = c.call(&Call::FilesList, ignore)?;
             writeln!(out, "{}", f.dir)?;
             for x in &f.files {
                 writeln!(out, "  {:>10}  {}", x.size, x.name)?;
             }
         }
-        "upload" => {
-            upload(rest, out)?;
+        Cmd::Upload { local, name, http } => {
+            upload(local, name.as_deref(), http, out)?;
         }
-        "delete" => {
-            let [name] = rest else {
-                return Err(Fail::usage(
-                    "delete NAME (a file in the daemon's G-code directory: `files`)",
-                ));
-            };
+        Cmd::Delete { name } => {
             let r: FilesDeleteResult = c.call(
-                &Call::FilesDelete(FilesDeleteParams {
-                    name: (*name).into(),
-                }),
+                &Call::FilesDelete(FilesDeleteParams { name: name.clone() }),
                 ignore,
             )?;
             writeln!(out, "deleted {}", r.name)?;
         }
-        "print" => {
-            let wait = !console && !rest.contains(&"--no-wait");
+        Cmd::Print { name, run, no_wait } => {
+            let wait = !console && !no_wait;
             // `print --run MACRO KEY=VALUE...`: one macro call is the job.
-            if let Some(i) = rest.iter().position(|a| *a == "--run") {
-                let call: Vec<&str> = rest[i + 1..]
-                    .iter()
-                    .copied()
-                    .filter(|a| *a != "--no-wait")
-                    .collect();
-                if call.is_empty() {
-                    return Err(Fail::usage(
-                        "print --run MACRO [KEY=VALUE]... (a macro of the config)",
-                    ));
-                }
+            if let Some(call) = run {
                 return print(c, "", Some(call.join(" ")), wait, out);
             }
-            let file = rest.iter().find(|a| !a.starts_with("--")).ok_or_else(|| {
-                Fail::usage("print NAME (a name in the daemon's G-code directory: `files`), or print --run MACRO [KEY=VALUE]...")
-            })?;
-            return print(c, file, None, wait, out);
+            return print(c, name.as_deref().unwrap_or(""), None, wait, out);
         }
-        "objects" => {
-            if !rest.is_empty() {
-                return Err(Fail::usage("objects"));
-            }
+        Cmd::Objects => {
             let r: JobObjectsResult = c.call(&Call::JobObjects, ignore)?;
             if r.objects.is_empty() {
                 writeln!(out, "the job's file labels no objects")?;
@@ -1319,35 +1198,37 @@ pub fn command(c: &mut Conn, words: &[&str], out: &mut dyn Write, console: bool)
                 writeln!(out, "{l}")?;
             }
         }
-        "model" => model(c, rest, out, console)?,
-        "exclude" => {
+        Cmd::Model { what } => model(c, what, out, console)?,
+        Cmd::Exclude { name } => {
             // The rest of the line is the name (the console splits on
             // whitespace and has no quoting): words joined by one space,
             // one pair of single quotes stripped.
-            let joined = rest.join(" ");
+            let joined = name.join(" ");
             let prefix = joined
                 .strip_prefix('\'')
                 .and_then(|t| t.strip_suffix('\''))
                 .unwrap_or(&joined);
-            if rest.is_empty() {
-                return Err(Fail::usage(
-                    "exclude NAME (an object of the running job, or a unique prefix of its name: `objects`)",
-                ));
-            }
             let r: JobObjectsResult = c.call(&Call::JobObjects, ignore)?;
             let names: Vec<&str> = r.objects.iter().map(|o| o.name.as_str()).collect();
             let name = resolve_object(&names, prefix).map_err(Fail::failed)?;
             let _: Ack = c.call(&exclude_call(&r, name), ignore)?;
             writeln!(out, "excluded {name}")?;
         }
-        w if immediate_call(w).is_some() => {
+        Cmd::Estop
+        | Cmd::Abort
+        | Cmd::SkipDwell
+        | Cmd::ClearQueue
+        | Cmd::Pause
+        | Cmd::Resume
+        | Cmd::Cancel => {
+            let w = cmd_word(cmd);
             let call = immediate_call(w).ok_or("immediate")?;
             let v = c.call_value(&call, &mut |_| {})?;
             for l in immediate_text(w, v)? {
                 writeln!(out, "{l}")?;
             }
         }
-        "reload" => {
+        Cmd::Reload => {
             let r: ReloadResult = c.call(&Call::ConfigReload, ignore)?;
             for e in &r.errors {
                 writeln!(out, "{e}")?;
@@ -1362,21 +1243,10 @@ pub fn command(c: &mut Conn, words: &[&str], out: &mut dyn Write, console: bool)
                 return Ok(EXIT_FAILED);
             }
         }
-        "log" => {
-            let num = |flag: &str| -> Res<Option<u64>> {
-                match rest.iter().position(|a| *a == flag) {
-                    None => Ok(None),
-                    Some(i) => Ok(Some(
-                        rest.get(i + 1)
-                            .ok_or_else(|| Fail::usage(format!("{flag} N")))?
-                            .parse()
-                            .map_err(|e| Fail::usage(format!("{flag}: {e}")))?,
-                    )),
-                }
-            };
+        Cmd::Log { after, limit } => {
             let p = LogGetParams {
-                after: num("--after")?,
-                limit: num("--limit")?.map(|n| n.min(u64::from(u32::MAX)) as u32),
+                after: *after,
+                limit: limit.map(|n| n.min(u64::from(u32::MAX)) as u32),
             };
             let r: LogResult = c.call(&Call::LogGet(p), ignore)?;
             for e in &r.events {
@@ -1388,17 +1258,18 @@ pub fn command(c: &mut Conn, words: &[&str], out: &mut dyn Write, console: bool)
                 writeln!(out, "(more: --after {})", l.seq)?;
             }
         }
-        "heater" => {
-            let (heater, target, fan) = match rest {
-                ["calibrate", h, t] => (h, t, None),
-                ["calibrate", h, t, f] => (h, t, Some(f.to_string())),
-                _ => return Err(Fail::usage("heater calibrate HEATER TARGET [FAN]")),
-            };
-            let target: f64 = target
-                .parse()
-                .ok()
+        Cmd::Heater {
+            what:
+                HeaterCmd::Calibrate {
+                    heater,
+                    target,
+                    fan,
+                },
+        } => {
+            let target = Some(*target)
                 .filter(|t: &f64| t.is_finite() && *t > 0.0)
                 .ok_or_else(|| Fail::usage(format!("`{target}`: not a target in °C")))?;
+            let fan = fan.clone();
             writeln!(
                 out,
                 "calibrating {heater} at {target:.0} °C (several minutes; abort ends it with the heater off)"
@@ -1417,21 +1288,17 @@ pub fn command(c: &mut Conn, words: &[&str], out: &mut dyn Write, console: bool)
             }
             writeln!(out, "{}", r.config_text)?;
         }
-        "resonance" => resonance(c, rest, out)?,
-        "accel" => accel(c, rest, out)?,
-        "probe-at" => {
-            let [x, y] = rest else {
-                return Err(Fail::usage("probe-at X Y"));
-            };
-            let num = |s: &str| {
-                s.parse::<f64>()
-                    .ok()
+        Cmd::Resonance { what } => resonance(c, what, out)?,
+        Cmd::Accel { what } => accel(c, what, out)?,
+        Cmd::ProbeAt { x, y } => {
+            let num = |v: f64| {
+                Some(v)
                     .filter(|v| v.is_finite())
-                    .ok_or_else(|| Fail::usage(format!("`{s}`: not a position in mm")))
+                    .ok_or_else(|| Fail::usage(format!("`{v}`: not a position in mm")))
             };
             let p = ProbeAtParams {
-                x: num(x)?,
-                y: num(y)?,
+                x: num(*x)?,
+                y: num(*y)?,
             };
             let r: ProbeAtResult = call_live(c, &Call::ProbeAt(p), out)?;
             for l in &r.output {
@@ -1439,8 +1306,8 @@ pub fn command(c: &mut Conn, words: &[&str], out: &mut dyn Write, console: bool)
             }
             writeln!(out, "machine {}", r.machine)?;
         }
-        "offset" => {
-            let u = match parse_offset(rest).map_err(Fail::usage)? {
+        Cmd::Offset { adjust } => {
+            let u = match parse_offset(adjust).map_err(Fail::usage)? {
                 None => {
                     let r = objects_get(c, [("gcode_offset".to_string(), None)].into())?;
                     let o: GcodeOffsetObj = serde_json::from_value(
@@ -1456,10 +1323,26 @@ pub fn command(c: &mut Conn, words: &[&str], out: &mut dyn Write, console: bool)
             };
             writeln!(out, "{}", offset_text(u))?;
         }
-        "eddy" => eddy(c, rest, out)?,
-        other => return Err(Fail::usage(format!("unknown command `{other}`\n{USAGE}"))),
+        Cmd::Eddy { what } => eddy(c, what, out)?,
+        Cmd::Console | Cmd::Tui | Cmd::Monitor(_) => {
+            return Err(Fail::usage("already in the console"));
+        }
     }
     Ok(EXIT_OK)
+}
+
+/// The word of an immediate command.
+fn cmd_word(cmd: &Cmd) -> &'static str {
+    match cmd {
+        Cmd::Estop => "estop",
+        Cmd::Abort => "abort",
+        Cmd::SkipDwell => "skip-dwell",
+        Cmd::ClearQueue => "clear-queue",
+        Cmd::Pause => "pause",
+        Cmd::Resume => "resume",
+        Cmd::Cancel => "cancel",
+        _ => "",
+    }
 }
 
 /// One console line through `gcode.run`, progress shown.
@@ -1483,14 +1366,8 @@ const BATCH_ENVELOPE: usize = 256;
 /// a test checks they agree).
 pub const DAEMON_MAX_REQUEST: usize = 1 << 20;
 
-fn batch(c: &mut Conn, rest: &[&str], out: &mut dyn Write, console: bool) -> Res<u8> {
-    const U: &str = "batch FILE|- [--stats]";
-    let stats = rest.contains(&"--stats");
-    let files: Vec<&&str> = rest.iter().filter(|a| **a != "--stats").collect();
-    let [file] = files[..] else {
-        return Err(Fail::usage(U));
-    };
-    let text_in = if *file == "-" {
+fn batch(c: &mut Conn, file: &str, stats: bool, out: &mut dyn Write, console: bool) -> Res<u8> {
+    let text_in = if file == "-" {
         if console {
             return Err(Fail::usage("batch -: not in the console (give a file)"));
         }
@@ -1527,15 +1404,6 @@ fn batch(c: &mut Conn, rest: &[&str], out: &mut dyn Write, console: bool) -> Res
     match &b.failed {
         Some(f) => Err(Fail::failed(text::batch_failure_line(f))),
         None => Ok(EXIT_OK),
-    }
-}
-
-/// `--verbose` (or `-v`) as the only argument of `status` and `temps`.
-fn verbose_flag(rest: &[&str], usage: &str) -> Res<bool> {
-    match rest {
-        [] => Ok(false),
-        ["--verbose" | "-v"] => Ok(true),
-        _ => Err(Fail::usage(format!("usage: {usage}"))),
     }
 }
 
@@ -1647,36 +1515,20 @@ fn encode_name(name: &str) -> String {
 
 /// `upload LOCAL [NAME] [--http ADDR:PORT]`: one `PUT /api/files/NAME`;
 /// a leading `~` of LOCAL is the home directory.
-fn upload(rest: &[&str], out: &mut dyn Write) -> Res<UploadResult> {
+fn upload(local: &str, name: Option<&str>, addr: &str, out: &mut dyn Write) -> Res<UploadResult> {
     use std::io::Read;
-    let mut addr = kiseki_api::DEFAULT_ADDR.to_string();
-    let mut pos = Vec::new();
-    let mut it = rest.iter();
-    while let Some(a) = it.next() {
-        if *a == "--http" {
-            addr = it
-                .next()
-                .ok_or_else(|| Fail::usage("--http ADDR:PORT"))?
-                .to_string();
-        } else {
-            pos.push(*a);
-        }
-    }
-    let (local, name) = match pos[..] {
-        [l] => (
-            crate::editor::expand_tilde(l),
-            Path::new(l)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .ok_or_else(|| Fail::usage("upload LOCAL: not a file name"))?
-                .to_string(),
-        ),
-        [l, n] => (crate::editor::expand_tilde(l), n.to_string()),
-        _ => return Err(Fail::usage("upload LOCAL [NAME] [--http ADDR:PORT]")),
+    let name = match name {
+        Some(n) => n.to_string(),
+        None => Path::new(local)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| Fail::usage("upload LOCAL: not a file name"))?
+            .to_string(),
     };
+    let local = crate::editor::expand_tilde(local);
     let mut f = std::fs::File::open(&local).map_err(|e| format!("{}: {e}", local.display()))?;
     let len = f.metadata()?.len();
-    let mut s = std::net::TcpStream::connect(&addr).map_err(|e| {
+    let mut s = std::net::TcpStream::connect(addr).map_err(|e| {
         Fail::no_daemon(format!(
             "{addr}: {e} (the daemon's TCP port: --listen of ks-printer; --http here)"
         ))
@@ -1724,10 +1576,11 @@ fn upload(rest: &[&str], out: &mut dyn Write) -> Res<UploadResult> {
 
 /// `force-move` arguments: `x=MM`, `y=MM`, `z=MM`, each at most once, at
 /// least one.
-fn parse_force_move(rest: &[&str]) -> Result<ForceMoveParams, String> {
+fn parse_force_move<S: AsRef<str>>(rest: &[S]) -> Result<ForceMoveParams, String> {
     const U: &str = "force-move [x=MM] [y=MM] [z=MM] [speed=MM/S]";
     let mut p = ForceMoveParams::default();
     for a in rest {
+        let a = a.as_ref();
         let (k, v) = a
             .split_once('=')
             .ok_or_else(|| format!("`{a}` is not AXIS=MM ({U})"))?;
@@ -1777,10 +1630,10 @@ fn eddy_session(c: &mut Conn) -> Res<u64> {
 }
 
 /// `eddy ...`: one request each, never retried.
-fn eddy(c: &mut Conn, rest: &[&str], out: &mut dyn Write) -> Res {
+fn eddy(c: &mut Conn, what: &EddyCmd, out: &mut dyn Write) -> Res {
     let ignore = |_: Notification| {};
-    match rest {
-        ["status"] => {
+    match what {
+        EddyCmd::Status => {
             let r: EddyStatusResult = c.call(&Call::EddyStatus, ignore)?;
             for l in &r.output {
                 writeln!(out, "{l}")?;
@@ -1797,7 +1650,7 @@ fn eddy(c: &mut Conn, rest: &[&str], out: &mut dyn Write) -> Res {
                 writeln!(out, "  last session ended: {why}")?;
             }
         }
-        ["start"] => {
+        EddyCmd::Start => {
             let r: EddyStartResult = c.call(&Call::EddyStart, ignore)?;
             for l in &r.output {
                 writeln!(out, "{l}")?;
@@ -1811,7 +1664,7 @@ fn eddy(c: &mut Conn, rest: &[&str], out: &mut dyn Write) -> Res {
                 "  WARNING: force-move moves blind and has no limit (Z is unhomed): each step goes exactly as far as you type."
             )?;
         }
-        ["accept"] => {
+        EddyCmd::Accept => {
             let session = eddy_session(c)?;
             writeln!(
                 out,
@@ -1823,7 +1676,7 @@ fn eddy(c: &mut Conn, rest: &[&str], out: &mut dyn Write) -> Res {
                 writeln!(out, "{l}")?;
             }
         }
-        ["abort"] => {
+        EddyCmd::Abort => {
             let r: EddyAbortResult = c.call(&Call::EddyAbort, ignore)?;
             writeln!(
                 out,
@@ -1834,9 +1687,6 @@ fn eddy(c: &mut Conn, rest: &[&str], out: &mut dyn Write) -> Res {
                     "no calibration session was open"
                 }
             )?;
-        }
-        _ => {
-            return Err(Fail::usage("eddy status | start | accept | abort"));
         }
     }
     Ok(())
@@ -1849,7 +1699,7 @@ fn offset_text(u: GcodeOffsetState) -> String {
 
 /// `offset` arguments: `z+0.02`, `z-0.02` (adjust) or `z=0.1` (set), one
 /// form per call, each axis once; none: `None` (show).
-fn parse_offset(rest: &[&str]) -> Result<Option<Call>, String> {
+fn parse_offset<S: AsRef<str>>(rest: &[S]) -> Result<Option<Call>, String> {
     const USAGE: &str = "offset [z+MM | z-MM | z=MM] (x, y, z; all adjust or all set)";
     if rest.is_empty() {
         return Ok(None);
@@ -1857,6 +1707,7 @@ fn parse_offset(rest: &[&str]) -> Result<Option<Call>, String> {
     let mut p = GcodeOffsetParams::default();
     let mut set = None;
     for a in rest {
+        let a = a.as_ref();
         let mut ch = a.chars();
         let axis = ch.next().map(|c| c.to_ascii_lowercase());
         let tail = ch.as_str();
@@ -1915,41 +1766,29 @@ mod tests {
         );
     }
 
-    /// Every command the usage text names is a word the binary, the console
-    /// and its completion accept (`COMMANDS`), and the other way round
-    /// (ksk-bc92: `resonance` was in the usage and in `command()`, but not
-    /// in `COMMANDS`, so the binary answered "unknown command" and the
-    /// console sent the line as G-code).
+    /// Every command of the clap definition is a word the console and its
+    /// completion accept (`COMMANDS`), and the other way round (ksk-bc92:
+    /// `resonance` was in the usage and in `command()`, but not in
+    /// `COMMANDS`, so the console sent the line as G-code). `sleep` and
+    /// `quit` are the console's own; `help` is clap's.
     #[test]
-    fn the_usage_and_the_command_list_agree() {
-        let mut named = std::collections::BTreeSet::new();
-        for line in USAGE.lines().skip(1) {
-            if line.starts_with("SOCK ") {
-                break;
-            }
-            for part in line.split(" | ") {
-                let Some(w) = part.split_whitespace().next() else {
-                    continue;
-                };
-                if w.len() > 1 && w.chars().all(|c| c.is_ascii_lowercase() || c == '-') {
-                    named.insert(w);
-                }
-            }
-        }
-        for w in &named {
-            assert!(
-                COMMANDS.contains(w),
-                "`{w}` is in USAGE but not in COMMANDS"
-            );
-        }
-        for w in COMMANDS {
-            if !matches!(w, "help" | "sleep" | "quit") {
-                assert!(named.contains(w), "`{w}` is in COMMANDS but not in USAGE");
-            }
-        }
-        // The console's completion offers them too.
-        let words = crate::term::completer().words;
-        assert!(words.contains(&"resonance"), "{words:?}");
+    fn the_commands_and_the_command_list_agree() {
+        use clap::CommandFactory as _;
+        let named: std::collections::BTreeSet<String> = crate::cli::Line::command()
+            .get_subcommands()
+            .map(|c| c.get_name().to_string())
+            .chain(["help", "sleep", "quit"].map(String::from))
+            .collect();
+        let listed: std::collections::BTreeSet<String> =
+            COMMANDS.iter().map(|w| (*w).to_string()).collect();
+        assert_eq!(named, listed);
+    }
+
+    #[test]
+    fn the_command_line_definitions_are_consistent() {
+        use clap::CommandFactory as _;
+        crate::cli::Cli::command().debug_assert();
+        crate::cli::Line::command().debug_assert();
     }
 
     #[test]
@@ -1970,7 +1809,7 @@ mod tests {
     #[allow(clippy::unwrap_used)]
     #[allow(clippy::panic)]
     fn offset_arguments() {
-        assert_eq!(parse_offset(&[]).unwrap(), None);
+        assert_eq!(parse_offset::<&str>(&[]).unwrap(), None);
         let Some(Call::GcodeOffsetAdjust(p)) = parse_offset(&["z+0.02", "X-1"]).unwrap() else {
             panic!("adjust expected");
         };
@@ -1994,26 +1833,38 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
+    #[allow(clippy::unwrap_used, clippy::panic)]
     fn model_watch_arguments() {
-        use super::parse_watch;
+        use crate::cli::{Cmd, Line, ModelCmd};
+        use clap::Parser as _;
+        let watch = |w: &[&str]| {
+            let mut v = vec!["model", "watch"];
+            v.extend_from_slice(w);
+            match Line::try_parse_from(v).map(|l| l.cmd) {
+                Ok(Cmd::Model {
+                    what: ModelCmd::Watch { count, select },
+                }) => Ok((count, select)),
+                Ok(other) => panic!("{other:?}"),
+                Err(e) => Err(e),
+            }
+        };
         // `--count` before or after the selection.
-        let (c, s) = parse_watch(&["--count", "2", "heaters.bed:temp"]).unwrap();
-        assert_eq!((c, s.as_slice()), (Some(2), &["heaters.bed:temp"][..]));
-        let (c, s) = parse_watch(&["heaters.bed:temp", "daemon", "--count", "1"]).unwrap();
+        let (c, s) = watch(&["--count", "2", "heaters.bed:temp"]).unwrap();
+        assert_eq!((c, s), (Some(2), vec!["heaters.bed:temp".to_string()]));
+        let (c, s) = watch(&["heaters.bed:temp", "daemon", "--count", "1"]).unwrap();
         assert_eq!(
-            (c, s.as_slice()),
-            (Some(1), &["heaters.bed:temp", "daemon"][..])
+            (c, s),
+            (Some(1), vec!["heaters.bed:temp".into(), "daemon".into()])
         );
-        let (c, s) = parse_watch(&["heaters.bed"]).unwrap();
-        assert_eq!((c, s.as_slice()), (None, &["heaters.bed"][..]));
+        let (c, s) = watch(&["heaters.bed"]).unwrap();
+        assert_eq!((c, s), (None, vec!["heaters.bed".to_string()]));
         // Unknown options and a missing or non-number count are usage errors.
         for bad in [
             &["--bogus"][..],
             &["heaters.bed", "--count"][..],
             &["heaters.bed", "--count", "z"][..],
         ] {
-            assert!(parse_watch(bad).is_err(), "{bad:?}");
+            assert!(watch(bad).is_err(), "{bad:?}");
         }
     }
 
@@ -2044,12 +1895,19 @@ mod tests {
 
     #[test]
     fn status_and_temps_take_only_verbose() {
-        use super::verbose_flag;
-        assert!(matches!(verbose_flag(&[], "status"), Ok(false)));
-        assert!(matches!(verbose_flag(&["--verbose"], "status"), Ok(true)));
-        assert!(matches!(verbose_flag(&["-v"], "temps"), Ok(true)));
-        assert!(verbose_flag(&["--all"], "status").is_err());
-        assert!(verbose_flag(&["-v", "-v"], "status").is_err());
+        use crate::cli::{Cmd, Line, Verbose};
+        use clap::Parser as _;
+        let v = |w: &[&str]| Line::try_parse_from(w).map(|l| l.cmd);
+        let verbose = |on| Verbose { verbose: on };
+        assert_eq!(v(&["status"]).ok(), Some(Cmd::Status(verbose(false))));
+        assert_eq!(
+            v(&["status", "--verbose"]).ok(),
+            Some(Cmd::Status(verbose(true)))
+        );
+        assert_eq!(v(&["temps", "-v"]).ok(), Some(Cmd::Temps(verbose(true))));
+        assert!(v(&["status", "--all"]).is_err());
+        assert!(v(&["status", "-v", "-v"]).is_err());
+        assert!(v(&["status", "x"]).is_err());
     }
 
     #[test]
@@ -2073,8 +1931,21 @@ mod tests {
             assert_eq!(code, EXIT_OK, "{h}");
             let text = String::from_utf8(out).unwrap();
             assert!(
-                text.contains(USAGE) && !text.contains("unknown command"),
+                text.contains("Usage: ks") && text.contains("force-move"),
                 "{h}: {text}"
+            );
+        }
+    }
+
+    /// The console's `help` lists no word the console refuses.
+    #[test]
+    fn console_help_hides_what_the_console_refuses() {
+        let h = console_help();
+        assert!(h.contains("force-move") && h.contains("status"), "{h}");
+        for w in ["console", "tui", "monitor", "help"] {
+            assert!(
+                !h.lines().any(|l| l.split_whitespace().next() == Some(w)),
+                "{w} listed: {h}"
             );
         }
     }
@@ -2082,19 +1953,34 @@ mod tests {
     #[test]
     #[allow(clippy::unwrap_used)]
     fn arguments_socket_and_daemon() {
-        let (p, r) = parse_args(&s(&["--socket", "/x.sock", "gcode", "G28"])).unwrap();
-        assert_eq!(p, PathBuf::from("/x.sock"));
-        assert_eq!(r, s(&["gcode", "G28"]));
-        let (p, _) = parse_args(&s(&["--socket=/y", "status"])).unwrap();
-        assert_eq!(p, PathBuf::from("/y"));
-        let e = parse_args(&s(&["--daemon", "/x", "status"])).unwrap_err();
+        use crate::cli::{Cli, Cmd};
+        use clap::Parser as _;
+        let p = |a: &[&str]| Cli::try_parse_from(std::iter::once(&"ks").chain(a));
+        let c = p(&["--socket", "/x.sock", "gcode", "G28"]).unwrap();
+        assert_eq!(c.socket, Some(std::path::PathBuf::from("/x.sock")));
+        assert_eq!(c.cmd, Cmd::Gcode { line: s(&["G28"]) });
+        let c = p(&["--socket=/y", "status"]).unwrap();
+        assert_eq!(c.socket, Some(std::path::PathBuf::from("/y")));
+        // A G-code line keeps its words, dashes included.
+        let c = p(&["gcode", "G1", "X-5", "-", "--x"]).unwrap();
+        assert_eq!(
+            c.cmd,
+            Cmd::Gcode {
+                line: s(&["G1", "X-5", "-", "--x"])
+            }
+        );
+        let mut out = Vec::new();
+        let e = main(&s(&["--daemon", "/x", "status"]), &mut out).unwrap_err();
         assert_eq!(e.code, EXIT_USAGE);
         assert!(e.msg.contains("drop --daemon"), "{e}");
-        assert_eq!(parse_args(&s(&["--socket"])).unwrap_err().code, EXIT_USAGE);
-        assert_eq!(
-            parse_args(&s(&["--socket", "/x"])).unwrap_err().code,
-            EXIT_USAGE
-        );
+        for bad in [
+            &["--socket"][..],
+            &["--socket", "/x"],
+            &["status", "--socket", "/x"],
+        ] {
+            let e = main(&s(bad), &mut out).unwrap_err();
+            assert_eq!(e.code, EXIT_USAGE, "{bad:?}");
+        }
     }
 
     #[test]

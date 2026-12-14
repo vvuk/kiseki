@@ -350,17 +350,17 @@ from nothing took 39 s before; the rebuild after the profile change took
 Run a whole printer on the simulator:
 
 ```sh
-cargo run -p kiseki-printer -- --config configs/printers/ender3-skr-mini-test-fixture.kdl check
-cargo run -p kiseki-printer -- --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim --sim-start 20,20,3 \
-    exec M17 G28 "G1 X100 Y100 Z10 F6000" M114
-cargo run -p kiseki-printer -- --config configs/sim/corexy-4z-ebb36.kdl --sim --sim-pty   # daemon, devices on ptys;
+cargo run -p kiseki-printer -- check configs/printers/ender3-skr-mini-test-fixture.kdl
+cargo run -p kiseki-printer -- exec configs/printers/ender3-skr-mini-test-fixture.kdl --sim --sim-start 20,20,3 \
+    M17 G28 "G1 X100 Y100 Z10 F6000" M114
+cargo run -p kiseki-printer -- configs/sim/corexy-4z-ebb36.kdl --sim --sim-pty   # daemon, devices on ptys;
 cargo run -p kiseki-cli -- console                                                 # its interactive client
-cargo run -p kiseki-printer -- --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim --sim-start 20,20,3 \
-    exec --file configs/printers/square.gcode --stats   # virtual time: machine time, wall time, speed-up
-cargo run --release -p kiseki-printer -- --config configs/sim/corexy-4z-ebb36.kdl --sim --sim-start 150,150,10 \
-    --unknown warn exec --file configs/printers/test-print.gcode --stats   # motion statistics, segment rates
-cargo run --release -p kiseki-printer -- --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim \
-    run configs/printers/test-print.gcode  # print job: progress line, Ctrl-C cancels, a second Ctrl-C estops
+cargo run -p kiseki-printer -- exec configs/printers/ender3-skr-mini-test-fixture.kdl --sim --sim-start 20,20,3 \
+    --file configs/printers/square.gcode --stats   # virtual time: machine time, wall time, speed-up
+cargo run --release -p kiseki-printer -- exec configs/sim/corexy-4z-ebb36.kdl --sim --sim-start 150,150,10 \
+    --unknown warn --file configs/printers/test-print.gcode --stats   # motion statistics, segment rates
+cargo run --release -p kiseki-printer -- run configs/printers/ender3-skr-mini-test-fixture.kdl --sim \
+    configs/printers/test-print.gcode  # print job: progress line, Ctrl-C cancels, a second Ctrl-C estops
 cargo run --release -p kiseki-machine --example shaping_experiment   # numbers of docs/motion-shaping-proposal.md
 ```
 
@@ -806,7 +806,7 @@ configs in the tree, not on the host.
 
 ```sh
 scripts/deploy.sh bigfoot configs/printers/trident-manta-ebb36.kdl
-ssh bigfoot 'cd ~/kiseki/current && ./bin/ks-printer --config configs/printers/trident-manta-ebb36.kdl check'
+ssh bigfoot 'cd ~/kiseki/current && ./bin/ks-printer check configs/printers/trident-manta-ebb36.kdl'
 ssh -t bigfoot 'cd ~/kiseki/current && ./bin/ks tui'
 ```
 

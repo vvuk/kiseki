@@ -8,8 +8,8 @@ takes commands from any number of clients: the command-line client
 ## Starting
 
 ```sh
-ks-printer --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim   # simulated devices
-ks-printer --config configs/printers/ender3-skr-mini-eddy.kdl                 # real devices
+ks-printer configs/printers/ender3-skr-mini-test-fixture.kdl --sim   # simulated devices
+ks-printer configs/printers/ender3-skr-mini-eddy.kdl                 # real devices
 ```
 
 ```text
@@ -49,14 +49,18 @@ tree without them, so an old unit stops working until it is replaced.
 
 ### Options
 
+The printer config is the one argument without a dash: `ks-printer
+CONFIG [OPTIONS]` (options before or after it). `ks-printer --help` lists
+everything, grouped; `ks-printer check --help` and so on for each
+command.
+
 | option | meaning | default |
 |---|---|---|
-| `--config FILE` | the printer config | |
 | `--board-dir DIR`, `--include-dir DIR` | extra directories to search for board files and included files | |
 | `--sim` | use simulated devices | real devices |
 | `--socket PATH` | the Unix socket for clients | `$XDG_RUNTIME_DIR/kiseki.sock` |
 | `--listen ADDR:PORT` | the address for the web pages, the WebSocket API and uploads | `127.0.0.1:8780` |
-| `--no-listen` | do not open a TCP port | |
+| `--no-listen` | do not open a TCP port (not with `--listen`) | |
 | `--allow-origin ORIGIN` | a further web origin that may connect; repeatable | none |
 | `--require-token` | require an API token on a loopback port too (see [Access](#access)) | only off loopback |
 | `--disable-web-auth-token` | never require an API token, on any address, and allow pages from any origin; the default `--listen` becomes `0.0.0.0:8780` (see [Access](#access)) | off |
@@ -77,7 +81,8 @@ for the one-shot commands; see [Other commands](07-other-commands.md#options).
 | SIGUSR1 | Emergency stop. The program keeps running. This works even when no client can connect. |
 | SIGHUP | Reload the config, and read the token file again. |
 
-The exit code is 0, or 70 if an internal error stopped the program. In
+The exit code is 0, 1 for a usage or config error, or 70 if an internal error
+stopped the program. In
 that case the printer was halted and the emergency stop stays latched.
 
 ## A first session with ks
@@ -223,7 +228,8 @@ kiseki> quit
 ```
 
 A line that starts with one of the `ks` command words runs that
-command. Anything else is G-code. `help` lists the commands, `sleep S`
+command. Anything else is G-code. `help` lists the commands (`help
+CMD` or `CMD --help`: one command's options), `sleep S`
 waits, and `quit` or Ctrl-D leaves. Leaving changes nothing on the
 printer.
 
@@ -428,8 +434,8 @@ Trident; the coil reads 20 mm behind the nozzle, without touching the
 bed):
 
 ```sh
-ks-printer --config configs/sim/trident-eddy.kdl --sim --sim-start 150,150,10 \
-    --sim-bed-tilt 0.2,0.001,-0.0005 exec M17 G28 Z_TILT_ADJUST
+ks-printer exec configs/sim/trident-eddy.kdl --sim --sim-start 150,150,10 \
+    --sim-bed-tilt 0.2,0.001,-0.0005 M17 G28 Z_TILT_ADJUST
 ```
 
 ```text
@@ -1065,15 +1071,15 @@ browser can show the login form.
 The daemon **refuses to start** on such an address without a token:
 
 ```text
-ks-printer: --listen 0.0.0.0:8780: an API token is required here: no API tokens: create one with `ks-printer token add NAME` (.../tokens)
+ks-printer: --listen 0.0.0.0:8780: an API token is required here: no API tokens: create one with `ks-printer token add CONFIG NAME` (.../tokens)
 ```
 
 Make one token per device or person, so each can be removed alone:
 
 ```sh
-ks-printer --config printer.kdl token add laptop    # prints the token once
-ks-printer --config printer.kdl token list          # names only
-ks-printer --config printer.kdl token remove laptop
+ks-printer token add printer.kdl laptop    # prints the token once
+ks-printer token list printer.kdl          # names only
+ks-printer token remove printer.kdl laptop
 ```
 
 The tokens are in `tokens` in the data directory (`--data`, default

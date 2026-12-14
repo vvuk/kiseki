@@ -170,11 +170,11 @@ fn a_port_that_needs_a_token_refuses_to_start_without_one() {
     // Off loopback: no token store, an empty or missing file.
     for tokens in [None, Some(Tokens::open(&file))] {
         let e = start(&d, &b, "0.0.0.0:0", tokens, false).unwrap_err();
-        assert!(e.to_string().contains("token add NAME"), "{e}");
+        assert!(e.to_string().contains("token add CONFIG NAME"), "{e}");
     }
     // On loopback only with --require-token.
     let e = start(&d, &b, "127.0.0.1:0", Some(Tokens::open(&file)), true).unwrap_err();
-    assert!(e.to_string().contains("token add NAME"), "{e}");
+    assert!(e.to_string().contains("token add CONFIG NAME"), "{e}");
     let srv = start(&d, &b, "127.0.0.1:0", Some(Tokens::open(&file)), false).unwrap();
     assert!(!srv.token_required());
     drop(srv);
@@ -632,14 +632,13 @@ fn the_token_verbs_of_the_binary() {
     let cfg = root.join("configs/printers/ender3-skr-mini-test-fixture.kdl");
     let data = b.join("data");
     let run = |args: &[&str]| {
-        let o = std::process::Command::new(bin)
-            .arg("--config")
-            .arg(&cfg)
-            .arg("--data")
-            .arg(&data)
-            .args(args)
-            .output()
-            .unwrap();
+        // `token VERB CONFIG [NAME]`, or the daemon's `CONFIG [OPTIONS]`.
+        let mut c = std::process::Command::new(bin);
+        match args {
+            ["token", verb, rest @ ..] => c.args(["token", verb]).arg(&cfg).args(rest),
+            _ => c.arg(&cfg).args(args),
+        };
+        let o = c.arg("--data").arg(&data).output().unwrap();
         (
             o.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -680,7 +679,7 @@ fn the_token_verbs_of_the_binary() {
     ]);
     assert_ne!(code, 0);
     assert!(
-        err.contains("an API token is required here") && err.contains("token add NAME"),
+        err.contains("an API token is required here") && err.contains("token add CONFIG NAME"),
         "{err}"
     );
     assert!(!sock.exists());
@@ -702,7 +701,6 @@ fn a_token_file_error_reaches_stderr() {
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ks-printer"))
         .current_dir(&root)
         .args([
-            "--config",
             "configs/printers/ender3-skr-mini-test-fixture.kdl",
             "--sim",
             "--pace",

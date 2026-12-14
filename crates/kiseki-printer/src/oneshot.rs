@@ -532,7 +532,7 @@ pub fn check_persisted_latch(latch: &std::path::Path) -> Result<(), String> {
     };
     Err(format!(
         "the emergency-stop latch of this printer is set ({}: {why}); a one-shot \
-         never clears it: start the daemon (ks-printer --config FILE) and run \
+         never clears it: start the daemon (ks-printer CONFIG) and run \
          `ks recover`, or give --data DIR to come up latched",
         latch.display()
     ))

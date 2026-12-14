@@ -7,7 +7,7 @@
 //! session `console.rs`):
 //!
 //! ```text
-//! ks [--socket SOCK] COMMAND ...     (`ks help` lists the commands)
+//! ks [--socket SOCK] COMMAND ...     (`ks --help` lists the commands, `cli.rs`)
 //! ks [--socket SOCK] console         interactive session
 //! ks [--socket SOCK] tui             full-screen session (`tui.rs`)
 //! ```
@@ -20,6 +20,7 @@
 //! 2026-12-03); `--config` is refused with a hint to `ks-printer`.
 #![forbid(unsafe_code)]
 
+mod cli;
 mod client;
 mod console;
 mod editor;
@@ -61,8 +62,23 @@ const MOVED: &[&str] = &[
 /// The refusal of the removed standalone path (slice 6).
 const CONFIG_GONE: &str = "ks: --config is gone: ks is the client of a running \
 ks-printer. Drive a printer from its config with ks-printer: \
-`ks-printer --config FILE [--sim] check | run FILE | exec LINE... | exec --file FILE --stats` \
-for one command, or `ks-printer --config FILE` as the daemon, then `ks console`.";
+`ks-printer check|run|exec CONFIG [--sim] ...` for one command, or `ks-printer CONFIG` \
+as the daemon, then `ks console`.";
+
+/// The arguments without `--socket X` / `--socket=X` (ks-device has no such
+/// option).
+fn without_socket(args: &[String]) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--socket" {
+            it.next();
+        } else if !a.starts_with("--socket=") {
+            out.push(a.as_str());
+        }
+    }
+    out
+}
 
 fn main() -> std::process::ExitCode {
     match real_main() {
@@ -92,7 +108,7 @@ fn real_main() -> Result<u8, Box<dyn std::error::Error>> {
         eprintln!(
             "ks: `{m}` is a device-level command and moved to `ks-device`; \
              run `ks-device {}`",
-            args.join(" ")
+            without_socket(&args).join(" ")
         );
         return Ok(client::EXIT_USAGE);
     }
@@ -106,5 +122,21 @@ fn real_main() -> Result<u8, Box<dyn std::error::Error>> {
             );
             Ok(e.code)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_moved_hint_drops_the_socket() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            super::without_socket(&a(&["--socket", "S", "identify"])),
+            ["identify"]
+        );
+        assert_eq!(
+            super::without_socket(&a(&["--socket=S", "led", "info"])),
+            ["led", "info"]
+        );
     }
 }

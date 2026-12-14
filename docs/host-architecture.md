@@ -2385,7 +2385,7 @@ and while paused.
   a job*).
 * **CLI** (the standalone `ks --config FILE [--sim] print FILE`
   until slice 6 of `docs/binaries-proposal.md`; today `ks-printer
-  --config FILE [--sim] run FILE`, section 15 there): a live progress
+  run CONFIG [--sim] FILE`, section 15 there): a live progress
   line on a TTY (`\r`, every 500 ms machine time; one line per state
   change), plain lines every 10 s otherwise; keys `p`/`r`/`c` on a TTY
   (cbreak via `stty`, restored on every exit: normal, signal, panic);

@@ -7,9 +7,9 @@
 //
 //   D=$(mktemp -d)   # short: the --socket path must fit a unix socket name
 //   mkdir -p $D/a/gcode $D/n; printf 'G28\nG4 P600000\n' > $D/a/gcode/long.gcode
-//   ks-printer --config configs/sim/corexy-accel-ebb36.kdl --sim --pace 10 \
+//   ks-printer configs/sim/corexy-accel-ebb36.kdl --sim --pace 10 \
 //       --listen 127.0.0.1:8791 --socket $D/a.sock --data $D/a &
-//   ks-printer --config configs/sim/corexy-4z-ebb36.kdl --sim --pace 10 \
+//   ks-printer configs/sim/corexy-4z-ebb36.kdl --sim --pace 10 \
 //       --listen 127.0.0.1:8792 --socket $D/n.sock --data $D/n &
 //   node web/scripts/record-resonance.mjs ws://127.0.0.1:8791/api/ws ws://127.0.0.1:8792/api/ws \
 //       web/src/lib/calibration/resonance-recorded.json

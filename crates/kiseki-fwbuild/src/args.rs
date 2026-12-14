@@ -18,37 +18,6 @@ use kiseki_board::build_options::OptionKey;
 /// in `kiseki-board`, which refuses the former option variables with it.
 pub use kiseki_board::build_options::FORMER_FLAGS as REMOVED_FLAGS;
 
-/// Every flag the parser takes (for did-you-mean).
-const KNOWN: &[&str] = &[
-    "board",
-    "config-node",
-    "device",
-    "set",
-    "features",
-    "out",
-    "clippy",
-    "print",
-    "board-dir",
-    "include-dir",
-    "flash",
-    "flash-method",
-    "port",
-    "probe",
-    "force-release",
-    "allow-link-change",
-    "force-firmware-change",
-    "yes",
-    "dead-board",
-    "accept-unknown-state",
-    "usb-path",
-    "uf2-dir",
-    "katapult-uuid",
-    "can-interface",
-    "elf",
-    "run",
-    "options-file",
-];
-
 /// The parsed command line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Args {
@@ -127,217 +96,269 @@ pub struct FlashArgs {
     pub run: bool,
 }
 
-/// The usage text.
-pub const USAGE: &str = r#"usage: cargo build-fw <printer.kdl> --device NAME [common]
-       cargo build-fw <board.board.kdl | board-id> --board [--config-node KDL].. [common]
-       cargo build-fw <test-config.kdl> [--print] [--clippy] [--out DIR] [flash]
+/// The command line as clap sees it (`cargo build-fw --help`); [`parse`]
+/// turns it into [`Args`] and refuses the combinations that do not go
+/// together.
+#[derive(clap::Parser, Debug)]
+#[command(
+    name = "ks-fw",
+    bin_name = "cargo build-fw",
+    version,
+    about = "Build (and flash) a firmware image: from a printer config, a board, or a test config",
+    long_about = LONG_ABOUT,
+    after_help = AFTER_HELP,
+    after_long_help = AFTER_LONG_HELP,
+    max_term_width = 100
+)]
+pub struct Cli {
+    /// What to build: a printer config (<printer>.kdl), a board file or board
+    /// id (with --board), or a test config (fw/test-configs/<x>.kdl).
+    #[arg(value_name = "INPUT")]
+    pub input: Option<String>,
 
-test config mode (fw/test-configs/, docs/fw-test-configs-proposal.md): a .kdl file whose
-first node is `test-build board="<id or path>"` (board mode; the rest of the file is its
-config nodes) or `test-build config="<printer.kdl>" device="<name>"`; paths are relative
-to the file. Children: `clippy`, `tick-code` (the checks scripts/check-fw.sh runs; --print
-lists them on its `test:` line), `features "<f>"..`, `set "<bench-key>" <value>`. --print
-also shows `same as:`, the equivalent command. --board, --device, --config-node, --set,
---features, --board-dir and --include-dir are refused: the file names them itself.
+    /// The device of the printer config to build (may be left out when the
+    /// config has exactly one).
+    #[arg(long, value_name = "NAME", value_parser = non_empty(), help_heading = "Printer-config mode")]
+    pub device: Option<String>,
+    /// A directory searched for boards before the config's own, ./boards and
+    /// ../boards (repeatable, the order ks-printer uses).
+    #[arg(long = "board-dir", value_name = "DIR", value_parser = non_empty(), help_heading = "Printer-config mode")]
+    pub board_dirs: Vec<String>,
+    /// A directory searched for `include` files not found beside the
+    /// including file (repeatable, as ks-printer).
+    #[arg(long = "include-dir", value_name = "DIR", value_parser = non_empty(), help_heading = "Printer-config mode")]
+    pub include_dirs: Vec<String>,
 
-printer-config mode (the usual way): the options come from the config
-  <printer.kdl> a printer config (configs/printers/...); its `device` NAME is built:
-                board, link, bootloader, flash size, device id (`link id=`), CAN bit rate,
-                the eddy probe bus, the accelerometer, the LED driver and the device's
-                `firmware { }` node.
-                --config-node is not taken here; edit the config.
-  --device NAME the device (may be left out when the config has exactly one)
+    /// Build the board itself: INPUT is a board file or board id, built with
+    /// an in-memory config of one device `main` on its first link.
+    #[arg(long = "board", help_heading = "Board mode")]
+    pub board_mode: bool,
+    /// Config nodes added to the board's config (repeatable, in order; @FILE reads them from a file).
+    ///
+    /// Device children (link, jumper, bootloader, flash-kib, heat-without-watchdog, firmware,
+    /// ...) go into `device "main"` and replace the one of the same name; other nodes are
+    /// top-level (same type and name replaces, `remove "<type>" "<name>"` takes one out).
+    /// --print shows the config made. Examples:
+    ///   --config-node 'link "usb" id="eddy"'
+    ///   --config-node 'firmware { step-output "precise-interrupt"; watchdog #false }'
+    ///   --config-node 'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"'
+    ///   --config-node 'eddy-probe "p" bus="b" {}'
+    ///   --config-node 'spi-bus "s" from="main:SPI2"'
+    ///   --config-node 'accelerometer "a" from="main:ADXL345" bus="s"'
+    #[arg(long = "config-node", value_name = "KDL", value_parser = non_empty(), help_heading = "Board mode", verbatim_doc_comment)]
+    pub config_nodes: Vec<String>,
 
-board mode: a board with no printer config (an in-memory config with one device
-`main` on the board, its first link; docs/user/04-building-firmware.md)
-  <board>       a board file, or the id of configs/boards/<id>.board.kdl
-  --board       build the board itself
-  --config-node KDL   one or more config nodes added to that config, repeatable, in order;
-                `@FILE` reads them from a file. Device children (link, jumper, bootloader,
-                flash-kib, heat-without-watchdog, firmware, ...) go into `device "main"`
-                and replace the one of the same name; other nodes are top-level (same type
-                and name replaces, `remove "<type>" "<name>"` takes one out). Examples:
-                  --config-node 'link "usb" id="eddy"'
-                  --config-node 'firmware { step-output "precise-interrupt"; watchdog #false }'
-                  --config-node 'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"'
-                  --config-node 'eddy-probe "p" bus="b" {}'
-                  --config-node 'spi-bus "s" from="main:SPI2"'
-                  --config-node 'accelerometer "a" from="main:ADXL345" bus="s"'
-                (`--print` shows the config made)
+    /// Cargo features passed through (bench-stream, panic-test, ...),
+    /// comma-separated or repeated.
+    #[arg(
+        long,
+        value_name = "F,..",
+        value_delimiter = ',',
+        help_heading = "Build"
+    )]
+    pub features: Vec<String>,
+    /// A bench or test option, repeatable.
+    ///
+    /// Keys: test-pwm-outputs, test-neopixel, boot-marker, step-mirror,
+    /// steps-per-tick-limit, allow-placeholder, opt-level, size-budget-pct.
+    /// The first five change the image and enter its build hash (a printer
+    /// config's bring-up refuses it); opt-level also sets the cargo
+    /// profile's (cargo --config).
+    #[arg(long, value_name = "KEY=VALUE", value_parser = non_empty(), help_heading = "Build")]
+    pub set: Vec<String>,
+    /// Copy the ELF (and UF2) to DIR as <board>-<link>.elf.
+    #[arg(long, value_name = "DIR", value_parser = non_empty(), help_heading = "Build")]
+    pub out: Option<String>,
+    /// Run clippy instead of build, with the same options.
+    #[arg(long, help_heading = "Build")]
+    pub clippy: bool,
+    /// Print the resolved options and the cargo command; build nothing.
+    ///
+    /// With --flash also the flash plan; with --elf the ELF's build hash and
+    /// whether it matches, no cargo command. Nothing is touched.
+    #[arg(long, help_heading = "Build")]
+    pub print: bool,
+    /// Write the resolved options file to PATH and print the variables and
+    /// cargo flags that build with it; build nothing.
+    ///
+    /// PATH is relative to the current directory (fw/rust-analyzer.toml's
+    /// view, fw/README.md).
+    #[arg(long = "options-file", value_name = "PATH", value_parser = non_empty(), help_heading = "Build")]
+    pub options_file: Option<String>,
 
-common:
-  --features F,..     cargo features passed through (bench-stream, panic-test, ...)
-  --set KEY=VALUE     a bench/test option, repeatable: test-pwm-outputs, test-neopixel,
-                      boot-marker, step-mirror, steps-per-tick-limit, allow-placeholder,
-                      opt-level, size-budget-pct. The first five change the image and
-                      enter its build hash (a printer config's bring-up refuses it);
-                      opt-level also sets the cargo profile's (cargo --config)
-  --board-dir DIR     printer-config mode: a directory searched for boards before the
-                      config's own, ./boards and ../boards (repeatable, as ks-printer)
-  --include-dir DIR   printer-config mode: a directory searched for `include` files not
-                      found beside the including file (repeatable, as ks-printer)
-  --out DIR           copy the ELF (and UF2) to DIR as <board>-<link>.elf
-  --clippy            run clippy instead of build, same options
-  --options-file PATH write the resolved options file to PATH (relative to the current
-                      directory) and print the variables and cargo flags that build with
-                      it; build nothing (fw/rust-analyzer.toml's view, fw/README.md)
-  --print             print the resolved options and the cargo command; build nothing
-                      (with --flash also the flash plan; with --elf the ELF's build hash
-                      and whether it matches, no cargo command; nothing is touched)
+    /// Build (or take --elf), write the image to the device, and check that
+    /// it comes back under its id with the image's build hash.
+    ///
+    /// Refused while a daemon owns the device, while it moves, while a driver
+    /// is enabled (without --force-release) and while its state is unknown
+    /// (without a confirmation or --accept-unknown-state). Heaters are not
+    /// checked: entering a bootloader cuts them in the firmware, probe-rs
+    /// leaves them as they are (turn a heater off first). Before writing it
+    /// reads the chip UID through the probe and compares it with the UID the
+    /// board reported; a mismatch refuses.
+    #[arg(long = "flash", help_heading = "Flash")]
+    pub flash_on: bool,
+    /// Build (or take --elf), run the probe-rs checks of --flash, then
+    /// `probe-rs run` in the foreground (defmt log until stopped).
+    ///
+    /// The checks are the board state and the chip UID through the probe,
+    /// with the same refusals and flags (--probe, --port, --force-release,
+    /// --accept-unknown-state, --dead-board, --yes). `probe-rs run` writes
+    /// the image, resets and streams the defmt log until stopped. No come-back
+    /// check (use --flash for that). A board it cannot reach on its link (a
+    /// CAN or UART link; no device id and no --port) needs --dead-board:
+    /// state and identity unknown, asked on a terminal (or
+    /// --accept-unknown-state --probe ... --yes). Ctrl-C stops it (exit 0).
+    /// Not with --flash, --clippy or another --flash-method; refused on the
+    /// STM32H750.
+    #[arg(long, help_heading = "Flash")]
+    pub run: bool,
+    /// With --flash or --run: this prebuilt ELF instead of building.
+    ///
+    /// On a printer host without fw/ or cargo the binary, configs/ and the
+    /// ELF suffice. The options are resolved from the config as for a build;
+    /// before anything is touched the build hash the ELF carries is compared
+    /// with the one they give (a different config hash: a notice; another
+    /// link kind or CPU, flash, bootloader or board: refused without the
+    /// flags below; an ELF from an older firmware: refused without
+    /// --force-firmware-change), then the flash runs as usual, refusals and
+    /// come-back check included. --features and the --set options that
+    /// change the image (test-pwm-outputs, test-neopixel,
+    /// steps-per-tick-limit, step-mirror, boot-marker) are in the hash: give
+    /// the ones the ELF was built with.
+    #[arg(long, value_name = "FILE", value_parser = non_empty(), help_heading = "Flash")]
+    pub elf: Option<String>,
+    /// How to write the image (default: from the board's bootloader and
+    /// link).
+    #[arg(long = "flash-method", value_name = "METHOD", value_parser = ["probe-rs", "katapult", "rp2040-rom"], help_heading = "Flash")]
+    pub flash_method: Option<String>,
+    /// The board's serial device (instead of finding it by its id).
+    #[arg(long, value_name = "TTY", value_parser = non_empty(), help_heading = "Flash")]
+    pub port: Option<String>,
+    /// rp2040-rom: an RP2040 already in its ROM bootloader (BOOT held at
+    /// plug-in) on this USB port path (1-1.3).
+    ///
+    /// Written without an identity check, which the come-back check makes
+    /// afterwards.
+    #[arg(long = "usb-path", value_name = "PATH", value_parser = non_empty(), help_heading = "Flash")]
+    pub usb_path: Option<String>,
+    /// rp2040-rom fallback: write the UF2 file to the RP2040's boot drive
+    /// mounted at DIR (no read-back; the come-back check decides).
+    #[arg(long = "uf2-dir", value_name = "DIR", value_parser = non_empty(), help_heading = "Flash")]
+    pub uf2_dir: Option<String>,
+    /// katapult on CAN: a board already waiting in Katapult (blank or stuck),
+    /// named by its CAN UUID (12 hex digits, wire order).
+    ///
+    /// Written without an identity check, which the come-back check makes
+    /// afterwards. Without it the UUID is computed from the chip id the
+    /// running image reports.
+    #[arg(long = "katapult-uuid", value_name = "UUID", value_parser = kiseki_flash::katapult::can::parse_uuid, help_heading = "Flash")]
+    pub katapult_uuid: Option<[u8; 6]>,
+    /// katapult on CAN: the interface (a board without a printer config; with
+    /// one it must be the config's).
+    #[arg(long = "can-interface", value_name = "IF", value_parser = non_empty(), help_heading = "Flash")]
+    pub can_interface: Option<String>,
+    /// The debug probe, when more than one is attached (every probe-rs call
+    /// of the run names the probe chosen, in full).
+    #[arg(long, value_name = "VID:PID[:SN]", value_parser = non_empty(), help_heading = "Flash")]
+    pub probe: Option<String>,
+    /// Reset even though a driver is enabled (drivers release: an unbraked Z
+    /// drops; support it first). Does not cover an unknown state.
+    #[arg(long = "force-release", help_heading = "Flash")]
+    pub force_release: bool,
+    /// Flash although the board runs an image for another link kind (USB,
+    /// CAN, UART; the board then answers on the new link only).
+    #[arg(long = "allow-link-change", help_heading = "Flash")]
+    pub allow_link_change: bool,
+    /// Flash although the board runs an image for another CPU, flash size or
+    /// boot2, bootloader offset or board (allows a link change too).
+    ///
+    /// The build hashes are compared first: a different config hash alone is
+    /// a notice. A board that runs an image from an older firmware (before
+    /// the build hash split) cannot be compared and needs this flag once.
+    #[arg(long = "force-firmware-change", help_heading = "Flash")]
+    pub force_firmware_change: bool,
+    /// Flash although the board's state could not be read (drivers release;
+    /// an unbraked Z drops).
+    #[arg(long = "accept-unknown-state", help_heading = "Flash")]
+    pub accept_unknown_state: bool,
+    /// Answer the confirmation asked before the reset.
+    ///
+    /// When the board's identity is not checked, only together with the flag
+    /// that named the target (--probe, --port, --usb-path, --uf2-dir,
+    /// --katapult-uuid).
+    #[arg(long, help_heading = "Flash")]
+    pub yes: bool,
+    /// The board need not answer on its link (blank or crashed image); its
+    /// state and identity are then unknown.
+    #[arg(long = "dead-board", help_heading = "Flash")]
+    pub dead_board: bool,
+}
 
-flash (docs/user/05-flashing.md; probe-rs, katapult over USB and CAN, rp2040-rom):
-  --flash             build (or take --elf), then write the image to the device and check
-                      that it comes back under its id with the image's build hash. Refused
-                      while a daemon owns the device, while it moves, while a driver
-                      is enabled (without --force-release) and while its state is unknown
-                      (without a confirmation or --accept-unknown-state). Heaters are not
-                      checked: entering a bootloader cuts them in the firmware, probe-rs
-                      leaves them as they are (turn a heater off first).
-                      Before writing it reads the chip UID through the probe and compares
-                      it with the UID the board reported; a mismatch refuses
-  --flash-method M    probe-rs | katapult | rp2040-rom (default: from the board's bootloader
-                      and link)
-  --port TTY          the board's serial device (instead of finding it by its id)
-  --usb-path PATH     rp2040-rom: an RP2040 already in its ROM bootloader (BOOT held at
-                      plug-in) on this USB port path (1-1.3); written without an identity
-                      check, which the come-back check makes afterwards
-  --uf2-dir DIR       rp2040-rom fallback: write the UF2 file to the RP2040's boot drive
-                      that you mounted at DIR (no read-back; the come-back check decides)
-  --katapult-uuid U   katapult on CAN: a board already waiting in Katapult (blank or stuck),
-                      named by its CAN UUID (12 hex digits, wire order); written without
-                      an identity check, which the come-back check makes afterwards. Without
-                      it the UUID is computed from the chip id the running image reports
-  --can-interface IF  katapult on CAN: the interface (a board without a printer config;
-                      with one it must be the config's)
-  --probe VID:PID[:SN] the debug probe, when more than one is attached (every probe-rs
-                      call of the run names the probe chosen, in full)
-  --force-release     reset even though a driver is enabled (drivers release: an
-                      unbraked Z drops; support it first). Does not cover an unknown state
-  --allow-link-change flash although the board runs an image for another link kind (USB,
-                      CAN, UART; the board then answers on the new link only)
-  --force-firmware-change flash although the board runs an image for another CPU, flash
-                      size or boot2, bootloader offset or board (allows a link change too).
-                      The build hashes are compared first: a different config hash alone
-                      is a notice. A board that runs an image from an older firmware
-                      (before the build hash split, every board once) cannot be compared
-                      and needs this flag once
-  --accept-unknown-state flash although the board's state could not be read (drivers
-                      release; an unbraked Z drops)
-  --yes               answer the confirmation asked before the reset; when the board's
-                      identity is not checked, only together with the flag that named
-                      the target (--probe, --port, --usb-path, --uf2-dir, --katapult-uuid)
-  --dead-board        the board need not answer on its link (blank or crashed image);
-                      its state and identity are then unknown
-  --run               build (or take --elf), run the probe-rs method's checks of --flash
-                      (board state, chip UID through the probe; the same refusals and
-                      flags: --probe, --port, --force-release, --accept-unknown-state,
-                      --dead-board, --yes), then `probe-rs run` in the foreground: it
-                      writes the image, resets and streams the defmt log until stopped.
-                      No come-back check (use --flash for that). A board it cannot
-                      reach on its link (a CAN or UART link; no device id and no
-                      --port) needs --dead-board: state and identity unknown, asked on
-                      a terminal (or --accept-unknown-state --probe ... --yes).
-                      Ctrl-C stops it (exit 0). Not with --flash, --clippy or another
-                      --flash-method; refused on the STM32H750
-  --elf FILE          with --flash: flash this prebuilt ELF instead of building (on a printer
-                      host without fw/ or cargo: the binary, configs/ and the ELF suffice).
-                      The options are resolved from the config as for a build; before
-                      anything is touched the build hash the ELF carries is compared with
-                      the one they give (a different config hash: a notice; another link
-                      kind or CPU, flash, bootloader or board: refused without the flags
-                      above; an ELF from an older firmware: refused without
-                      --force-firmware-change), then the flash runs as
-                      above, refusals and come-back check included. --features and the
-                      --set options that change the image (test-pwm-outputs, test-neopixel,
-                      steps-per-tick-limit, step-mirror, boot-marker) are in the hash: give the
-                      ones the ELF was built with
+fn non_empty() -> clap::builder::NonEmptyStringValueParser {
+    clap::builder::NonEmptyStringValueParser::new()
+}
 
-Every firmware image is built with this tool: a bare `cargo build` in fw/ fails at
-once. The former per-option KISEKI_* variables and KISEKI_BUILD_OPTIONS may not be
-set in the environment: the options come from the config and the flags."#;
+const LONG_ABOUT: &str = "\
+Build (and flash) a firmware image. Every firmware image is built with this tool \
+(`cargo build-fw` runs it from the checkout; the binary is `ks-fw`): a bare `cargo build` \
+in fw/ fails at once.
 
-/// Parse the arguments after the program name.
-pub fn parse(argv: &[String]) -> Result<Args, String> {
-    let mut a = Args::default();
-    let mut input: Option<String> = None;
-    let mut it = argv.iter().peekable();
-    while let Some(arg) = it.next() {
+Three modes, chosen by INPUT:
+
+  printer-config mode (the usual way): INPUT is a printer config (configs/printers/...); \
+its device NAME (--device) is built with the board, link, bootloader, flash size, device \
+id (`link id=`), CAN bit rate, eddy probe bus, accelerometer, LED driver and the device's \
+`firmware { }` node from the config. --config-node is not taken: edit the config.
+
+  board mode (--board): INPUT is a board file or the id of \
+configs/boards/<id>.board.kdl, built with an in-memory config of one device `main` on \
+its first link, changed by --config-node (docs/user/04-building-firmware.md).
+
+  test config mode (fw/test-configs/, docs/fw-test-configs-proposal.md): INPUT is a .kdl \
+file whose first node is `test-build board=\"<id or path>\"` (board mode; the rest of the \
+file is its config nodes) or `test-build config=\"<printer.kdl>\" device=\"<name>\"`; paths \
+are relative to the file. Children: `clippy`, `tick-code` (the checks scripts/check-fw.sh \
+runs; --print lists them on its `test:` line), `features \"<f>\"..`, \
+`set \"<bench-key>\" <value>`. --print also shows `same as:`, the equivalent command. \
+--board, --device, --config-node, --set, --features, --board-dir and --include-dir are \
+refused: the file names them itself.";
+
+const AFTER_HELP: &str = "\
+Examples:
+  cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main
+  cargo build-fw btt-skr-mini-e3-v3.0 --board --print
+  cargo build-fw fw/test-configs/skr.kdl --flash";
+
+const AFTER_LONG_HELP: &str = "\
+Examples:
+  cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main
+  cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash
+  cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'link \"usb\" id=\"eddy\"' --print
+  cargo build-fw fw/test-configs/skr.kdl --print
+
+Exit codes: 0 done; 1 a build error, or a flash that failed after touching the board; \
+2 a flash refused before touching the board; 3 the board was left in a bootloader.
+
+The former per-option KISEKI_* variables and KISEKI_BUILD_OPTIONS may not be set in the \
+environment: the options come from the config and the flags. Flashing: \
+docs/user/05-flashing.md (probe-rs, katapult over USB and CAN, rp2040-rom).";
+
+/// The flags that do not exist (any more), refused with what to say
+/// instead before clap sees them.
+fn refuse_former(argv: &[String]) -> Result<(), String> {
+    for arg in argv {
         let Some(flag) = arg.strip_prefix("--") else {
-            if input.replace(arg.clone()).is_some() {
-                return Err(format!(
-                    "more than one board: `{}` and `{arg}`",
-                    input.unwrap_or_default()
-                ));
-            }
             continue;
         };
-        let (name, inline) = match flag.split_once('=') {
-            Some((n, v)) => (n, Some(v.to_string())),
-            None => (flag, None),
-        };
-        let mut value = |what: &str| -> Result<String, String> {
-            let (v, inline_value) = match inline.clone() {
-                Some(v) => (v, true),
-                None => match it.next() {
-                    Some(v) => (v.clone(), false),
-                    None => return Err(format!("--{name} needs a value ({what})")),
-                },
-            };
-            if v.is_empty() {
-                return Err(format!(
-                    "--{name}: the value is empty ({what} expected); leave the flag out to use the default"
-                ));
-            }
-            if !inline_value && v.starts_with("--") {
-                return Err(format!(
-                    "--{name} needs a value ({what}), but the next argument is the flag `{v}`"
-                ));
-            }
-            Ok(v)
-        };
+        let name = flag.split_once('=').map_or(flag, |(n, _)| n);
+        if let Some((_, node)) = REMOVED_FLAGS.iter().find(|(n, _)| *n == name) {
+            return Err(format!(
+                "--{name} is gone: say it in the config: {node} \
+                 (with a printer config: edit the config; docs/board-mode-config-proposal.md)"
+            ));
+        }
         match name {
-            "board" => {
-                no_value(name, &inline)?;
-                a.board_mode = true;
-            }
-            "clippy" => {
-                no_value(name, &inline)?;
-                a.clippy = true;
-            }
-            "print" => {
-                no_value(name, &inline)?;
-                a.print = true;
-            }
-            "device" => a.device = Some(value("a device name")?),
-            "config-node" => a.config_nodes.push(value("KDL nodes, or @FILE")?),
-            "flash" => {
-                no_value(name, &inline)?;
-                a.flash_mut();
-                a.flash_on = true;
-            }
-            "flash-method" => {
-                let v = value("probe-rs|katapult|rp2040-rom")?;
-                if !["probe-rs", "katapult", "rp2040-rom"].contains(&v.as_str()) {
-                    return Err(format!(
-                        "--flash-method {v}: expected probe-rs, katapult or rp2040-rom"
-                    ));
-                }
-                a.flash_mut().method = Some(v);
-            }
-            "port" => a.flash_mut().port = Some(value("a serial device")?),
-            "probe" => a.flash_mut().probe = Some(value("VID:PID[:SERIAL]")?),
-            "force-release" => {
-                no_value(name, &inline)?;
-                a.flash_mut().force_release = true;
-            }
-            "allow-link-change" => {
-                no_value(name, &inline)?;
-                a.flash_mut().allow_link_change = true;
-            }
-            "force-firmware-change" => {
-                no_value(name, &inline)?;
-                a.flash_mut().force_firmware_change = true;
-            }
             "allow-firmware-mismatch" => {
                 return Err(
                     "--allow-firmware-mismatch is a startup flag (ks-printer), not a flashing one: \
@@ -346,70 +367,89 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                         .into(),
                 );
             }
-            "yes" => {
-                no_value(name, &inline)?;
-                a.flash_mut().yes = true;
+            "uuid" => {
+                return Err("--uuid does not exist: a board waiting in Katapult on CAN is named by --katapult-uuid".into());
             }
-            "dead-board" => {
-                no_value(name, &inline)?;
-                a.flash_mut().dead_board = true;
+            "flash-only" => {
+                return Err("--flash-only does not exist: to flash an image built earlier (or on another machine) without building, give it with `--flash --elf FILE`; its build hash must be the one this config and device resolve to".into());
             }
-            "accept-unknown-state" => {
-                no_value(name, &inline)?;
-                a.flash_mut().accept_unknown_state = true;
-            }
-            "usb-path" => a.flash_mut().usb_path = Some(value("a USB port path (1-1.3)")?),
-            "uf2-dir" => a.flash_mut().uf2_dir = Some(value("a directory")?),
-            "katapult-uuid" => {
-                let v = value("12 hex digits")?;
-                a.flash_mut().katapult_uuid = Some(kiseki_flash::katapult::can::parse_uuid(&v)?);
-            }
-            "can-interface" => a.flash_mut().can_interface = Some(value("a CAN interface (can0)")?),
-            "elf" => a.elf = Some(value("a firmware ELF file")?),
-            "run" => {
-                no_value(name, &inline)?;
-                a.flash_mut().run = true;
-            }
-            "options-file" => a.options_file = Some(value("a file to write")?),
-            "uuid" | "flash-only" => {
-                return Err(match name {
-                    "uuid" => "--uuid does not exist: a board waiting in Katapult on CAN is named by --katapult-uuid".into(),
-                    _ => "--flash-only does not exist: to flash an image built earlier (or on another machine) without building, give it with `--flash --elf FILE`; its build hash must be the one this config and device resolve to".to_string(),
-                });
-            }
-            "out" => a.out = Some(value("a directory")?),
-            "board-dir" => a.board_dirs.push(value("a directory")?),
-            "include-dir" => a.include_dirs.push(value("a directory")?),
-            "features" => {
-                let v = value("a comma-separated list")?;
-                for f in v.split(',').filter(|f| !f.is_empty()) {
-                    check_feature(f, "--features")?;
-                    a.features.push(f.to_string());
-                }
-            }
-            "set" => {
-                let v = value("KEY=VALUE")?;
-                let Some((k, val)) = v.split_once('=') else {
-                    return Err(format!("--set {v}: expected KEY=VALUE"));
-                };
-                let key = bench_key(k, val, "--set", "with --board: --config-node, see --help")?;
-                a.add(key, val.to_string(), &format!("--set {k}"))?;
-            }
-            _ => {
-                if let Some((_, node)) = REMOVED_FLAGS.iter().find(|(n, _)| *n == name) {
-                    return Err(format!(
-                        "--{name} is gone: say it in the config: {node} \
-                         (with a printer config: edit the config; docs/board-mode-config-proposal.md)"
-                    ));
-                }
-                return Err(format!(
-                    "unknown option --{name}{}",
-                    did_you_mean(name, KNOWN)
-                ));
-            }
+            _ => {}
         }
     }
-    let run = a.flash.as_ref().is_some_and(|f| f.run);
+    Ok(())
+}
+
+/// Clap's parse of the arguments after the program name (help and version
+/// come back as errors of their kinds).
+pub fn cli(argv: &[String]) -> Result<Cli, clap::Error> {
+    use clap::Parser as _;
+    Cli::try_parse_from(std::iter::once("cargo build-fw".to_string()).chain(argv.iter().cloned()))
+}
+
+/// A clap error as one message without its `error: ` prefix (the caller
+/// adds its own).
+fn clap_msg(e: &clap::Error) -> String {
+    let t = e.render().to_string();
+    t.trim_end()
+        .strip_prefix("error: ")
+        .unwrap_or(t.trim_end())
+        .to_string()
+}
+
+/// Parse the arguments after the program name.
+pub fn parse(argv: &[String]) -> Result<Args, String> {
+    refuse_former(argv)?;
+    let c = cli(argv).map_err(|e| clap_msg(&e))?;
+    let mut a = Args {
+        board_mode: c.board_mode,
+        device: c.device,
+        config_nodes: c.config_nodes,
+        board_dirs: c.board_dirs,
+        include_dirs: c.include_dirs,
+        out: c.out,
+        clippy: c.clippy,
+        print: c.print,
+        flash_on: c.flash_on,
+        elf: c.elf,
+        options_file: c.options_file,
+        ..Args::default()
+    };
+    for f in &c.features {
+        if f.is_empty() {
+            return Err(
+                "--features: the value (or an item of it) is empty; leave the flag out".into(),
+            );
+        }
+        check_feature(f, "--features")?;
+        a.features.push(f.clone());
+    }
+    for v in &c.set {
+        let Some((k, val)) = v.split_once('=') else {
+            return Err(format!("--set {v}: expected KEY=VALUE"));
+        };
+        let key = bench_key(k, val, "--set", "with --board: --config-node, see --help")?;
+        a.add(key, val.to_string(), &format!("--set {k}"))?;
+    }
+    let f = FlashArgs {
+        method: c.flash_method,
+        port: c.port,
+        probe: c.probe,
+        force_release: c.force_release,
+        allow_link_change: c.allow_link_change,
+        force_firmware_change: c.force_firmware_change,
+        yes: c.yes,
+        dead_board: c.dead_board,
+        accept_unknown_state: c.accept_unknown_state,
+        usb_path: c.usb_path,
+        uf2_dir: c.uf2_dir,
+        katapult_uuid: c.katapult_uuid,
+        can_interface: c.can_interface,
+        run: c.run,
+    };
+    if c.flash_on || f != FlashArgs::default() {
+        a.flash = Some(f);
+    }
+    let run = c.run;
     if a.flash.is_some() {
         if run && a.flash_on {
             return Err("--run flashes and runs: give one of --run and --flash".into());
@@ -446,7 +486,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             return Err("--elf builds nothing: --out has nothing to copy".into());
         }
     }
-    a.input = input.ok_or(
+    a.input = c.input.ok_or(
         "nothing to build: give a printer config (`cargo build-fw configs/printers/<x>.kdl \
          --device <name>`) or a board (`cargo build-fw <board> --board`)",
     )?;
@@ -494,10 +534,6 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
 }
 
 impl Args {
-    fn flash_mut(&mut self) -> &mut FlashArgs {
-        self.flash.get_or_insert_default()
-    }
-
     fn add(&mut self, key: OptionKey, value: String, how: &str) -> Result<(), String> {
         if self.options.iter().any(|(k, _)| *k == key) {
             return Err(format!("{how}: `{}` is given twice", key.file_name()));
@@ -570,37 +606,30 @@ fn bench_keys() -> impl Iterator<Item = OptionKey> {
     OptionKey::ALL.iter().copied().filter(|k| k.is_bench())
 }
 
-fn no_value(name: &str, inline: &Option<String>) -> Result<(), String> {
-    match inline {
-        Some(_) => Err(format!("--{name} takes no value")),
-        None => Ok(()),
-    }
-}
-
-fn did_you_mean(name: &str, names: &[&str]) -> String {
-    let best = names
-        .iter()
-        .map(|n| (distance(name, n), n))
-        .filter(|(d, n)| *d <= 2 || n.starts_with(name) || name.starts_with(**n))
-        .min_by_key(|(d, _)| *d);
-    match best {
-        Some((_, n)) => format!(" (did you mean --{n}?)"),
-        None => " (see --help)".to_string(),
-    }
-}
-
-/// Edit distance (insert, delete, replace) of two short words.
-fn distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.chars().enumerate() {
-        let mut prev = row[0];
-        row[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            let cur = row[j + 1];
-            row[j + 1] = (prev + usize::from(ca != *cb)).min(row[j] + 1).min(cur + 1);
-            prev = cur;
+#[cfg(test)]
+mod tests {
+    /// An empty `--features` value or item is refused, as before clap.
+    #[test]
+    fn an_empty_feature_is_refused() {
+        let a = |s: &str| {
+            let v: Vec<String> = ["--board", "x"]
+                .into_iter()
+                .chain(s.split_whitespace())
+                .map(String::from)
+                .collect();
+            super::parse(&v)
+        };
+        for bad in ["--features=", "--features a,,b", "--features ,"] {
+            let e = a(bad).err().unwrap_or_default();
+            assert!(e.contains("is empty"), "{bad}: {e}");
         }
+        let e = a("--features bench-stream").err().unwrap_or_default();
+        assert!(!e.contains("is empty"), "{e}");
     }
-    row[b.len()]
+
+    #[test]
+    fn the_command_line_definition_is_consistent() {
+        use clap::CommandFactory as _;
+        super::Cli::command().debug_assert();
+    }
 }

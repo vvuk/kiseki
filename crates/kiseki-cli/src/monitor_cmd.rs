@@ -24,7 +24,6 @@ use kiseki_monitor::recording::Recorder;
 use kiseki_telemetry::Record;
 use std::io::IsTerminal;
 use std::net::TcpStream;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -310,45 +309,6 @@ fn apply(m: Msg, app: &mut App, target: &Target) {
     }
 }
 
-const USAGE: &str =
-    "monitor [--plain] [--record FILE[.gz]] [--url [ws://]HOST:PORT[/PATH]] [--token-file FILE]";
-
-struct Opts {
-    plain: bool,
-    record: Option<PathBuf>,
-    url: Target,
-    token_file: Option<PathBuf>,
-}
-
-fn parse(args: &[&str]) -> Res<Opts> {
-    let mut o = Opts {
-        plain: false,
-        record: None,
-        url: Target::parse(kiseki_api::DEFAULT_ADDR).map_err(Fail::usage)?,
-        token_file: None,
-    };
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        let mut val = |k: &str| {
-            it.next()
-                .map(|s| (*s).to_string())
-                .ok_or_else(|| Fail::usage(format!("{k} needs a value\nusage: {USAGE}")))
-        };
-        match *a {
-            "--plain" => o.plain = true,
-            "--record" => o.record = Some(val("--record")?.into()),
-            "--url" => o.url = Target::parse(&val("--url")?).map_err(Fail::usage)?,
-            "--token-file" => o.token_file = Some(val("--token-file")?.into()),
-            x => {
-                return Err(Fail::usage(format!(
-                    "unknown argument `{x}`\nusage: {USAGE}"
-                )));
-            }
-        }
-    }
-    Ok(o)
-}
-
 /// The token from `--token-file` (the first line, trimmed).
 fn read_token(p: &std::path::Path) -> Res<String> {
     let t = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -360,8 +320,8 @@ fn read_token(p: &std::path::Path) -> Res<String> {
 }
 
 /// `ks monitor ...`: the exit code.
-pub fn main(args: &[&str]) -> Res<u8> {
-    let o = parse(args)?;
+pub fn main(o: &crate::cli::MonitorArgs) -> Res<u8> {
+    let url = Target::parse(&o.url).map_err(Fail::usage)?;
     let token = o.token_file.as_deref().map(read_token).transpose()?;
     let stop = Arc::new(AtomicBool::new(false));
     {
@@ -380,7 +340,7 @@ pub fn main(args: &[&str]) -> Res<u8> {
     let query = if rec.is_some() { "?cap=0" } else { "" };
     let (tx, rx) = channel();
     let reader = spawn_reader(
-        o.url.clone(),
+        url.clone(),
         token,
         query.into(),
         tx,
@@ -389,9 +349,9 @@ pub fn main(args: &[&str]) -> Res<u8> {
     )?;
     let tty = std::io::stdout().is_terminal() && std::io::stdin().is_terminal();
     let r = if o.plain || !tty {
-        plain(&rx, &o.url, &stop)
+        plain(&rx, &url, &stop)
     } else {
-        ui(&rx, &o.url, &stop)
+        ui(&rx, &url, &stop)
     };
     stop.store(true, Ordering::Relaxed);
     drop(rx);
@@ -521,8 +481,8 @@ mod tests {
     use super::*;
     use kiseki_monitor::recording::read_recording;
 
-    fn sample() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    fn sample() -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../kiseki-monitor/testdata/trident-sim-print.jsonl.gz")
     }
 
@@ -543,15 +503,35 @@ mod tests {
         }
     }
 
+    /// `ks monitor ARGS` as the console and the command line parse it.
+    #[allow(clippy::panic)]
+    fn parse(a: &[&str]) -> Result<crate::cli::MonitorArgs, clap::Error> {
+        use clap::Parser as _;
+        let words = std::iter::once("monitor").chain(a.iter().copied());
+        match crate::cli::Line::try_parse_from(words).map(|l| l.cmd) {
+            Ok(crate::cli::Cmd::Monitor(m)) => Ok(m),
+            Ok(other) => panic!("{other:?}"),
+            Err(e) => Err(e),
+        }
+    }
+
     #[test]
     fn arguments_are_checked() {
-        assert!(parse(&["--plain", "--record", "x.gz", "--url", "h:1"]).is_ok());
-        for bad in [&["--record"][..], &["--bogus"], &["--url", "nope"]] {
-            assert_eq!(
-                parse(bad).err().map(|f| f.code),
-                Some(crate::client::EXIT_USAGE)
-            );
+        let m = parse(&["--plain", "--record", "x.gz", "--url", "h:1"]).unwrap();
+        assert!(m.plain && Target::parse(&m.url).is_ok());
+        assert_eq!(
+            parse(&[]).map(|m| m.url).ok().as_deref(),
+            Some(kiseki_api::DEFAULT_ADDR)
+        );
+        for bad in [&["--record"][..], &["--bogus"]] {
+            assert!(parse(bad).is_err(), "{bad:?}");
         }
+        // A malformed URL is a usage error of the command (exit 64).
+        let m = parse(&["--url", "nope"]).unwrap();
+        assert_eq!(
+            main(&m).err().map(|f| f.code),
+            Some(crate::client::EXIT_USAGE)
+        );
     }
 
     /// `--plain --record` against `ks-printer replay`: the recording
@@ -567,7 +547,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let out = dir.join("rec.jsonl.gz");
         let addr = r.addr.to_string();
-        let code = main(&["--plain", "--url", &addr, "--record", out.to_str().unwrap()]).unwrap();
+        let code =
+            main(&parse(&["--plain", "--url", &addr, "--record", out.to_str().unwrap()]).unwrap())
+                .unwrap();
         assert_eq!(code, EXIT_OK);
         let got = read_recording(&out).unwrap();
         r.stop();

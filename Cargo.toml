@@ -49,6 +49,9 @@ serialport = { version = "4.10.1", default-features = false }
 # Same version serialport uses (no second copy); fcntl only.
 # MIT. Optional real-time scheduling of the host link threads.
 thread-priority = "3.1.1"
+# MIT/Apache-2.0. The command lines of every program (user decision
+# 2026-12-13, K-716): derive, help, usage, errors with suggestions, colour.
+clap = { version = "4.6.7", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions", "color", "wrap_help"] }
 nix = { version = "0.26", default-features = false, features = ["fs"] }
 
 [workspace.lints.rust]

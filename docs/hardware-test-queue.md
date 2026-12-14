@@ -108,7 +108,7 @@ them with this table; the deployed tree has only the new names:
 | `kiseki-device bench stream` without `--config`/`--gcode` (used built-in defaults) | `ks-device tick-bench` needs both for profiles b, d, all |
 | `kiseki-device --sim-bench ...` | `ks-device --sim tick-bench ...` |
 
-**A test that runs `ks-printer --config configs/printers/<x>.kdl ...` (bring-up
+**A test that runs `ks-printer configs/printers/<x>.kdl ...` (bring-up
 from a config) needs an image built for that config**: `cargo build-fw
 configs/printers/<x>.kdl --device <name>`. The build hash an image reports folds
 in the firmware options (`docs/firmware-build-proposal.md` section 6), so a
@@ -161,7 +161,7 @@ then expects that term, and refuses the image without it.)
 
 **Escape hatch for tests that deliberately run a config against another image**
 (a test or bench image, or an image built for other options, as test 91 does to
-reach the device-side `Bus` refusal): `ks-printer --config ... --allow-firmware-mismatch
+reach the device-side `Bus` refusal): `ks-printer ... --allow-firmware-mismatch
 ...` (a command-line option of the daemon and its one-shots; not the API,
 not the config). A hash mismatch is
 then a `WARNING: device ... runs firmware that was NOT built for this config`

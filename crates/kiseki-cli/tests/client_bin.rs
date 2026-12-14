@@ -74,7 +74,7 @@ impl Daemon {
         let sock = dir.join("k.sock");
         let child = Command::new(printer())
             .current_dir(root())
-            .args(["--config", config, "--sim", "--pace", pace])
+            .args([config, "--sim", "--pace", pace])
             .args(extra)
             .arg("--socket")
             .arg(&sock)
@@ -222,7 +222,7 @@ fn the_removed_standalone_path_is_refused_with_a_hint() {
             .unwrap();
         let err = String::from_utf8_lossy(&o.stderr);
         assert_eq!(o.status.code(), Some(64), "{args:?}: {err}");
-        assert!(err.contains("ks-printer --config FILE"), "{err}");
+        assert!(err.contains("`ks-printer CONFIG`"), "{err}");
         assert!(err.contains("ks console"), "{err}");
         assert!(o.stdout.is_empty());
     }

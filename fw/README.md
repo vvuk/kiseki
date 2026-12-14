@@ -595,7 +595,7 @@ hash it expects with). A printer config's bring-up accepts only the hash
 `cargo build-fw <config> --device D` gives (no features, no `--set`), so
 `--features watchdog-test|panic-test|stack-overflow-test|bench-stream|tick-profile` images (any feature) and
 every image built with one of those bench options are refused by a config. To run a config against such an image on purpose, use
-`ks-printer --config ... --allow-firmware-mismatch` (a WARNING with both hashes). `cargo build-fw <config> --board-dir DIR` / `--include-dir DIR` add search
+`ks-printer ... --allow-firmware-mismatch` (a WARNING with both hashes). `cargo build-fw <config> --board-dir DIR` / `--include-dir DIR` add search
 directories for boards and includes as `ks-printer` does. An image
 built in board mode or from a test config matches a config only when its
 options (and no extra features) equal the config's derived ones.
@@ -668,8 +668,10 @@ options come from config nodes (`--config-node 'link "usb" id="eddy"'`,
 `docs/user/04-building-firmware.md`; the old flags `--link`, `--eddy-probe`,
 `--watchdog`, ... are refused naming their node), `--set KEY=VALUE` for the
 bench options, `--features F,..` for cargo features (bench-stream, ...),
-`--out DIR`, `--clippy`, `--print`; `cargo build-fw --help`. A flag's value may
-not be empty or another flag; `--features` may not name a chip feature (the
+`--out DIR`, `--clippy`, `--print`; `cargo build-fw --help` (`-h`: the
+short form; the parser is clap, `crates/kiseki-fwbuild/src/args.rs`). A
+flag's value may not be empty or another flag (`--flag=VALUE` may start
+with dashes); `--features` may not name a chip feature (the
 chip comes from the board's mcu).
 
 The tool always passes the chip feature (the firmware crates have no

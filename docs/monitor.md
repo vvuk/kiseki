@@ -34,8 +34,8 @@ The tap is a **diagnostic stream, not the host's public API**
 ```sh
 # Simulated Trident print, held to real time so it can be watched (the
 # daemon has the feed by default; a one-shot needs --telemetry --listen):
-ks-printer --config configs/printers/trident-manta-ebb36.kdl --sim \
-    --telemetry --listen 127.0.0.1:8780 --pace 1 run configs/printers/test-print.gcode
+ks-printer run configs/printers/trident-manta-ebb36.kdl --sim \
+    --telemetry --listen 127.0.0.1:8780 --pace 1 configs/printers/test-print.gcode
 # In another terminal (same machine, or --url HOST:PORT; --token-file FILE
 # where the daemon needs a token):
 ks monitor

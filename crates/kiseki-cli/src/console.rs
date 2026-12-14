@@ -587,8 +587,8 @@ fn run_line(c: &mut Conn, st: &Rc<RefCell<State>>, line: &str, w: &mut dyn Write
     let words: Vec<&str> = line.split_whitespace().collect();
     match words[0] {
         "quit" | "exit" => return Ok(Outcome::Quit),
-        "help" => {
-            writeln!(w, "{HELP}\n{}", client::USAGE)?;
+        "help" if words.len() == 1 => {
+            writeln!(w, "{HELP}\n\n{}", client::console_help())?;
         }
         "console" | "tui" | "monitor" => return Err(Fail::usage("already in the console")),
         "sleep" => {
@@ -609,7 +609,7 @@ fn run_line(c: &mut Conn, st: &Rc<RefCell<State>>, line: &str, w: &mut dyn Write
             st.borrow_mut().sleeping = false;
             r?;
         }
-        x if COMMANDS.contains(&x) => {
+        x if COMMANDS.contains(&x) || x == "help" => {
             client::command(c, &words, w, true)?;
         }
         x if repl_hint(x).is_some() => {

@@ -102,11 +102,7 @@ fn sigusr1_stops_the_machine_and_the_daemon_keeps_serving() {
     let sock = dir.join("d.sock");
     let child = Command::new(env!("CARGO_BIN_EXE_ks-printer"))
         .current_dir(root())
-        .args([
-            "--config",
-            "configs/printers/ender3-skr-mini-test-fixture.kdl",
-            "--sim",
-        ])
+        .args(["configs/printers/ender3-skr-mini-test-fixture.kdl", "--sim"])
         .args(["--pace", "4", "--no-listen", "--socket"])
         .arg(&sock)
         .arg("--data")
@@ -187,11 +183,7 @@ fn a_panic_in_the_daemon_shutdown_halts_and_exits_70() {
     let data = dir.join("data");
     let child = Command::new(env!("CARGO_BIN_EXE_ks-printer"))
         .current_dir(root())
-        .args([
-            "--config",
-            "configs/printers/ender3-skr-mini-test-fixture.kdl",
-            "--sim",
-        ])
+        .args(["configs/printers/ender3-skr-mini-test-fixture.kdl", "--sim"])
         .args(["--pace", "4", "--no-listen", "--socket"])
         .arg(&sock)
         .arg("--data")
