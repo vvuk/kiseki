@@ -508,7 +508,10 @@ fn run_and_options_file_flags() {
     let p = plan_line("run fw/test-configs/zero-main-drv-spi.kdl").unwrap();
     let a = args::parse(&shell_split("run fw/test-configs/zero-main-drv-spi.kdl")).unwrap();
     let e = kiseki_fwbuild::flash::plan(&p, a.flash.as_ref().unwrap()).unwrap_err();
-    assert!(e.message.contains("outside the flash map"), "{e}");
+    assert!(
+        e.message.to_string().contains("outside the flash map"),
+        "{e}"
+    );
     // Review finding 1: board mode and CAN boards run under the probe
     // (the old run-* runners' images), through --port or --dead-board.
     let flash_plan = |l: &str| {
@@ -523,7 +526,7 @@ fn run_and_options_file_flags() {
         "run fw/test-configs/zero-toolhead-lis2dw.kdl",
     ] {
         let e = flash_plan(l).unwrap_err();
-        assert!(e.message.contains("--dead-board"), "{l}: {e}");
+        assert!(e.message.to_string().contains("--dead-board"), "{l}: {e}");
         let p = flash_plan(&format!("{l} --dead-board")).unwrap_or_else(|e| panic!("{l}: {e}"));
         assert!(
             p.describe().contains("not looked for on its link"),

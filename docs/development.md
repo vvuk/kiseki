@@ -721,7 +721,12 @@ What the programs print is read by a person at a terminal, so it is short
   written.` for one after the board was reset or its node id set) are
   printed once by the program, not repeated in every message.
 - A message is a `kiseki_term::Message` (level, an optional location,
-  text, details, one `help`, a list), rendered the same way everywhere.
+  text, details, one `help`, a list), rendered the same way everywhere:
+  the first line coloured (red error, yellow warning or notice), the
+  details, `  help: ...` indented, the list last under its heading. The flash
+  step's `kiseki_flash::Failure` carries one (`Failure::message`), built
+  with `Message::error(..).detail(..).help(..).list(heading, items)`;
+  `cargo fw`'s `report()` prints it with `Term::message`.
   Diagnostics (`kiseki-kdl`, `Diagnostic::message`): **`file:line:col:`**
   then yellow `warning` or red `error`, a short message, and at most one
   short `help:` line; no help that only restates the message.

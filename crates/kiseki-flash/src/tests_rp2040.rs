@@ -521,10 +521,14 @@ fn a_boot_device_on_another_port_is_never_used() {
     assert_eq!(e.kind, ExitKind::Failed);
     assert!(
         e.message
+            .to_string()
             .contains("no RP2040 boot device appeared on USB 3-2"),
         "{e}"
     );
-    assert!(e.message.contains("RP2040 boot devices:"), "{e}");
+    assert!(
+        e.message.to_string().contains("RP2040 boot devices:"),
+        "{e}"
+    );
     assert!(!f.logged("open picoboot"));
     assert!(f.rom().commands.is_empty());
 }
@@ -536,7 +540,9 @@ fn two_boot_devices_on_the_path_are_refused() {
     let e = run(&mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::InBootloader);
     assert!(
-        e.message.contains("2 RP2040 boot devices on USB 3-2"),
+        e.message
+            .to_string()
+            .contains("2 RP2040 boot devices on USB 3-2"),
         "{e}"
     );
     assert!(!f.logged("open picoboot"));
@@ -548,7 +554,7 @@ fn unknown_usb_path_is_refused_before_the_reboot() {
     f.usb = None;
     let e = run(&mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
-    assert!(e.message.contains("--usb-path"), "{e}");
+    assert!(e.message.to_string().contains("--usb-path"), "{e}");
     assert!(!f.logged("enter"));
 }
 
@@ -559,7 +565,13 @@ fn energised_moving_and_other_schema_boards() {
         moving: vec![0],
         ..BoardState::default()
     });
-    assert!(run(&mut f).unwrap_err().message.contains("moving"));
+    assert!(
+        run(&mut f)
+            .unwrap_err()
+            .message
+            .to_string()
+            .contains("moving")
+    );
     assert!(!f.logged("enter"));
 
     let mut f = RFake::new();
@@ -574,7 +586,8 @@ fn energised_moving_and_other_schema_boards() {
     .unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(
-        e.message.contains("another schema") && e.message.contains("--usb-path 3-2"),
+        e.message.to_string().contains("another schema")
+            && e.message.to_string().contains("--usb-path 3-2"),
         "{e}"
     );
     assert!(!f.logged("enter"));
@@ -601,8 +614,13 @@ fn permission_denied_prints_the_udev_rule() {
     f.accessible = false;
     let e = run(&mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::InBootloader);
-    assert!(e.message.contains(crate::picoboot::usb::UDEV_RULE), "{e}");
-    assert!(e.message.contains("--usb-path 3-2"), "{e}");
+    assert!(
+        e.message
+            .to_string()
+            .contains(crate::picoboot::usb::UDEV_RULE),
+        "{e}"
+    );
+    assert!(e.message.to_string().contains("--usb-path 3-2"), "{e}");
     assert!(f.rom().commands.is_empty());
 }
 
@@ -614,11 +632,13 @@ fn interrupt_stops_between_sectors_and_leaves_the_rom_waiting() {
     let e = run(&mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::InBootloader);
     assert!(
-        e.message.contains("PARTIAL image") && e.message.contains("2 of 3 sectors"),
+        e.message.to_string().contains("PARTIAL image")
+            && e.message.to_string().contains("2 of 3 sectors"),
         "{e}"
     );
     assert!(
-        e.message.contains("hold BOOT") && e.message.contains("--usb-path 3-2"),
+        e.message.to_string().contains("hold BOOT")
+            && e.message.to_string().contains("--usb-path 3-2"),
         "{e}"
     );
     let rom = f.rom();
@@ -647,7 +667,7 @@ fn faults_leave_the_rom_waiting_and_say_so() {
             "wrong" => "VERIFY FAILED",
             _ => "nothing was written",
         };
-        assert!(e.message.contains(want), "{fault}: {e}");
+        assert!(e.message.to_string().contains(want), "{fault}: {e}");
         assert!(!f.rom().rebooted, "{fault}");
     }
 }
@@ -661,7 +681,8 @@ fn a_wrong_image_coming_back_fails() {
     let e = run(&mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::Failed);
     assert!(
-        e.message.contains("did not come back") && e.message.contains("RP2040 ROM"),
+        e.message.to_string().contains("did not come back")
+            && e.message.to_string().contains("RP2040 ROM"),
         "{e}"
     );
 }
@@ -673,12 +694,15 @@ fn a_blank_board_in_bootsel_is_written_when_named() {
     let mut f = RFake::blank_in_bootsel();
     let e = run(&mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused, "never found without being named");
-    assert!(e.message.contains("--usb-path"), "{e}");
+    assert!(e.message.to_string().contains("--usb-path"), "{e}");
     assert!(f.rom().commands.is_empty());
 
     let e = run_with(&mut f, usb_path("9-9")).unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
-    assert!(e.message.contains("no RP2040 boot device"), "{e}");
+    assert!(
+        e.message.to_string().contains("no RP2040 boot device"),
+        "{e}"
+    );
 
     let ok = run_with(&mut f, usb_path_yes("3-2")).unwrap();
     assert!(ok.contains("ready as 'eddy'"), "{ok}");
@@ -718,6 +742,7 @@ fn uf2_dir_verified_unverified_and_wrong() {
         run_with(&mut f, dir())
             .unwrap_err()
             .message
+            .to_string()
             .contains("not an RP2040 boot drive")
     );
     assert!(!f.logged("write uf2"));
@@ -732,6 +757,7 @@ fn uf2_dir_verified_unverified_and_wrong() {
         run_with(&mut f, r)
             .unwrap_err()
             .message
+            .to_string()
             .contains("not on USB 3-2")
     );
     assert!(!f.logged("write uf2"));
@@ -741,8 +767,11 @@ fn uf2_dir_verified_unverified_and_wrong() {
     let mut f = RFake::blank_in_bootsel();
     f.drive = Some((info.clone(), None));
     let e = run_with(&mut f, dir()).unwrap_err();
-    assert!(e.message.contains("could not be matched"), "{e}");
-    assert!(e.message.contains("--uf2-dir --yes"), "{e}");
+    assert!(
+        e.message.to_string().contains("could not be matched"),
+        "{e}"
+    );
+    assert!(e.message.to_string().contains("--uf2-dir --yes"), "{e}");
     assert!(!f.logged("write uf2"));
     // --uf2-dir with --yes: written without a question, terminal or not,
     // after the notice.
@@ -820,16 +849,19 @@ fn a_named_board_is_asked_or_needs_yes_without_a_terminal() {
                         }
                         (true, false, false) => {
                             let e = r.unwrap_err();
-                            assert!(e.message.contains("not confirmed"), "{case}: {e}");
+                            assert!(
+                                e.message.to_string().contains("not confirmed"),
+                                "{case}: {e}"
+                            );
                             assert!(asked && !wrote, "{case}");
                         }
                         (false, false, _) => {
                             let e = r.unwrap_err();
                             assert_eq!(e.kind, ExitKind::Refused, "{case}");
                             assert!(
-                                e.message.contains("no terminal")
-                                    && (e.message.contains("--usb-path --yes")
-                                        || e.message.contains("--uf2-dir --yes")),
+                                e.message.to_string().contains("no terminal")
+                                    && (e.message.to_string().contains("--usb-path --yes")
+                                        || e.message.to_string().contains("--uf2-dir --yes")),
                                 "{case}: {e}"
                             );
                             assert!(!asked && !wrote, "{case}: nothing touched");
@@ -887,13 +919,13 @@ fn uf2_dir_a_vanished_drive_after_the_last_byte_is_not_a_failure() {
     f.s.borrow_mut().pages[5].1[0] ^= 1; // the image the ROM wrote never boots
     let e = run_with(&mut f, dir.clone()).unwrap_err();
     assert!(
-        e.message.contains("drive then disappeared")
-            && e.message.contains("which is normal")
-            && e.message.contains("did not come back")
-            && e.message.contains("hold BOOT"),
+        e.message.to_string().contains("drive then disappeared")
+            && e.message.to_string().contains("which is normal")
+            && e.message.to_string().contains("did not come back")
+            && e.message.to_string().contains("hold BOOT"),
         "{e}"
     );
-    assert!(!e.message.contains("PARTIAL"), "{e}");
+    assert!(!e.message.to_string().contains("PARTIAL"), "{e}");
 
     // a failure before the last byte is a failure: PARTIAL, in bootloader
     let mut f = RFake::blank_in_bootsel();
@@ -902,7 +934,8 @@ fn uf2_dir_a_vanished_drive_after_the_last_byte_is_not_a_failure() {
     let e = run_with(&mut f, dir).unwrap_err();
     assert_eq!(e.kind, ExitKind::InBootloader);
     assert!(
-        e.message.contains("PARTIAL") && e.message.contains("before its last byte"),
+        e.message.to_string().contains("PARTIAL")
+            && e.message.to_string().contains("before its last byte"),
         "{e}"
     );
     assert!(!f.logged("say probe: every byte"));
@@ -917,7 +950,10 @@ fn a_boot_device_replugged_between_scan_and_open_is_refused() {
     f.address_at_open = 9;
     let e = run(&mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::InBootloader);
-    assert!(e.message.contains("is not the one found now"), "{e}");
+    assert!(
+        e.message.to_string().contains("is not the one found now"),
+        "{e}"
+    );
     assert!(f.rom().commands.is_empty());
 }
 
@@ -930,8 +966,8 @@ fn a_transfer_timeout_resets_the_interface_before_giving_up() {
     f.with_rom(|r| r.timeout_on = Some((crate::picoboot::proto::FLASH_ERASE, 1)));
     let e = run(&mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::InBootloader);
-    assert!(e.message.contains("INTERFACE_RESET"), "{e}");
-    assert!(e.message.contains("PARTIAL"), "{e}");
+    assert!(e.message.to_string().contains("INTERFACE_RESET"), "{e}");
+    assert!(e.message.to_string().contains("PARTIAL"), "{e}");
     assert_eq!(f.rom().resets, 1);
     assert!(!f.rom().rebooted, "never rebooted after a failure");
 }
@@ -967,8 +1003,8 @@ fn prebuilt_image_flashes_and_a_mismatch_is_refused_before_anything() {
     .unwrap();
     let e = flash(&p, &mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
-    assert!(e.message.contains("0x01a414409abcdef0"), "{e}");
-    assert!(e.message.contains("0x0000000000004242"), "{e}");
+    assert!(e.message.to_string().contains("0x01a414409abcdef0"), "{e}");
+    assert!(e.message.to_string().contains("0x0000000000004242"), "{e}");
     assert!(f.log().is_empty(), "{:?}", f.log());
     assert!(f.rom().commands.is_empty());
 }
@@ -1015,7 +1051,7 @@ fn an_interrupt_ends_the_boot_node_rescan() {
     f.s.borrow_mut().interrupt_after = Some(0);
     let e = run(&mut f).unwrap_err();
     assert!(
-        e.message.contains("permission") || e.message.contains("udev"),
+        e.message.to_string().contains("permission") || e.message.to_string().contains("udev"),
         "{e}"
     );
     assert!(f.scans.get() <= 3, "{} scans", f.scans.get());
@@ -1050,7 +1086,8 @@ fn another_board_is_refused_before_the_reboot() {
     let e = flash(&p, &mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused, "{e}");
     assert!(
-        e.message.contains("the board differ") && e.message.contains("--force-firmware-change"),
+        e.message.to_string().contains("the board differ")
+            && e.message.to_string().contains("--force-firmware-change"),
         "{e}"
     );
     assert!(f.logged("identify"), "{:?}", f.log());

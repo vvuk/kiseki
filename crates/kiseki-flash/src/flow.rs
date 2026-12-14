@@ -9,6 +9,7 @@ use crate::env::{BoardState, Env};
 use crate::{Failure, Finding, FlashPlan, Method, probe};
 use kiseki_link::owner::{self, Claim, OwnershipError};
 use kiseki_proto::SCHEMA_HASH;
+use kiseki_term::Message;
 use std::path::{Path, PathBuf};
 
 /// The identity locks of a run: the new id and the previous one.
@@ -57,10 +58,10 @@ fn holder(owner: &Option<String>) -> String {
 
 pub(crate) fn owned(name: &str, e: &OwnershipError) -> Failure {
     match e {
-        OwnershipError::InUse { owner, .. } => Failure::refused(format!(
-            "{name} is owned by {}\nhelp: stop it (systemctl stop kiseki, or that ks-printer or ks-device run)",
-            holder(owner)
-        )),
+        OwnershipError::InUse { owner, .. } => Failure::refused(
+            Message::error(format!("{name} is owned by {}", holder(owner)))
+                .help("stop it (systemctl stop kiseki, or that ks-printer or ks-device run)"),
+        ),
         e => Failure::refused(format!("{name}: {e}")),
     }
 }
@@ -205,18 +206,21 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
             } else {
                 let seen = id_list(&devs);
                 let help = if p.method == Method::Rp2040Rom {
-                    "help: an RP2040 in its ROM bootloader is written only when named: --usb-path <its USB port path>"
+                    "an RP2040 in its ROM bootloader is written only when named: --usb-path <its USB port path>"
                 } else {
-                    "help: --dead-board flashes a board that runs no Kiseki image, through the debug probe (state and identity unknown)"
+                    "--dead-board flashes a board that runs no Kiseki image, through the debug probe (state and identity unknown)"
                 };
-                return Err(Failure::refused(format!(
-                    "{name}: no Kiseki USB device `{id}`{}\n{help}{}",
-                    previous
-                        .as_ref()
-                        .map(|pr| format!(" or `{pr}`"))
-                        .unwrap_or_default(),
-                    crate::out::list_lines("Kiseki USB devices", &seen)
-                )));
+                return Err(Failure::refused(
+                    Message::error(format!(
+                        "{name}: no Kiseki USB device `{id}`{}",
+                        previous
+                            .as_ref()
+                            .map(|pr| format!(" or `{pr}`"))
+                            .unwrap_or_default(),
+                    ))
+                    .help(help)
+                    .list("Kiseki USB devices", seen),
+                ));
             }
         }
     };
@@ -241,19 +245,20 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
                     Known::Unknown(format!("{shown} cannot be opened ({e})"))
                 }
                 Err(e) => {
-                    return Err(Failure::refused(format!(
-                        "{name}: {e}\nhelp: --dead-board flashes a board that does not answer"
-                    )));
+                    return Err(Failure::refused(
+                        Message::error(format!("{name}: {e}"))
+                            .help("--dead-board flashes a board that does not answer"),
+                    ));
                 }
                 Ok(mut s) => match s.identify() {
                     Err(e) if req.dead_board => {
                         Known::Unknown(format!("{shown} does not answer Identify ({e})"))
                     }
                     Err(e) => {
-                        return Err(Failure::refused(format!(
-                            "{name} does not answer Identify ({e})\n\
-                             help: --dead-board flashes a board that runs no Kiseki image, through the debug probe"
-                        )));
+                        return Err(Failure::refused(
+                            Message::error(format!("{name} does not answer Identify ({e})"))
+                                .help("--dead-board flashes a board that runs no Kiseki image, through the debug probe"),
+                        ));
                     }
                     Ok(ident) => {
                         let got = ident.device_id.to_string();
@@ -290,7 +295,7 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
                             Ok(Some(n)) => env.notice(&n),
                             Ok(None) => {}
                             Err(why) => {
-                                return Err(Failure::refused(format!("{name}: {why}")));
+                                return Err(Failure::refused((*why).prefixed(&name)));
                             }
                         }
                         answered_id = Some(got);
@@ -368,19 +373,23 @@ pub(crate) fn check_known(
                 "its chip id's hash, kiseki/describe uid_hash",
             )?;
             if !st.moving.is_empty() {
-                return Err(Failure::refused(format!(
-                    "{name} is moving (motor {}): a moving board is never reset, whatever the flags\n\
-                     help: let it finish or stop it, then run this again",
-                    motors(&st.moving)
-                )));
+                return Err(Failure::refused(
+                    Message::error(format!(
+                        "{name} is moving (motor {}): a moving board is never reset, whatever the flags",
+                        motors(&st.moving)
+                    ))
+                    .help("let it finish or stop it, then run this again"),
+                ));
             }
             if !st.enabled.is_empty() {
                 let what = format!("motor {} is enabled and holding", motors(&st.enabled));
                 if !req.force_release {
-                    return Err(Failure::refused(format!(
-                        "{name}: {what}; resetting releases it and an unbraked Z drops\n\
-                         help: release the drivers (they also release at the board's host-loss timeout once no host talks to it; this tool's reads do not count), or support the axis and add --force-release"
-                    )));
+                    return Err(Failure::refused(
+                        Message::error(format!(
+                            "{name}: {what}; resetting releases it and an unbraked Z drops"
+                        ))
+                        .help("release the drivers (they also release at the board's host-loss timeout once no host talks to it; this tool's reads do not count), or support the axis and add --force-release"),
+                    ));
                 }
                 env.notice(&format!("{name}: {what} (--force-release)"));
             }
@@ -400,10 +409,14 @@ pub(crate) fn check_known(
                 } else {
                     ""
                 };
-                return Err(Failure::refused(format!(
-                    "{name}: state unknown ({why}) and no terminal to ask (--force-release and --yes do not accept an unknown state)\n\
-                     help: run it on a terminal, or, after supporting the axes, with --accept-unknown-state{identity}"
-                )));
+                return Err(Failure::refused(
+                    Message::error(format!(
+                        "{name}: state unknown ({why}) and no terminal to ask (--force-release and --yes do not accept an unknown state)"
+                    ))
+                    .help(format!(
+                        "run it on a terminal, or, after supporting the axes, with --accept-unknown-state{identity}"
+                    )),
+                ));
             } else {
                 confirm.push(format!("the state of {name} is unknown ({why})"));
             }
@@ -464,9 +477,9 @@ fn probe_rest(
             )));
         }
         Err(e) => {
-            return Err(Failure::refused(format!(
-                "{e}\nhelp: is probe-rs installed and on PATH (fw/README.md)?"
-            )));
+            return Err(Failure::refused(
+                Message::error(e).help("is probe-rs installed and on PATH (fw/README.md)?"),
+            ));
         }
     };
     let list =
@@ -484,24 +497,29 @@ fn probe_rest(
         ([e], _) => *e,
         ([], None) => {
             return Err(Failure::refused(
-                "no debug probe found\nhelp: connect the probe to the board's SWD header",
+                Message::error("no debug probe found")
+                    .help("connect the probe to the board's SWD header"),
             ));
         }
         ([], Some(sel)) => {
-            return Err(Failure::refused(format!(
-                "no debug probe matches --probe {sel}{}",
-                crate::out::list_lines("Debug probes", &list(&all))
-            )));
+            return Err(Failure::refused(
+                Message::error(format!("no debug probe matches --probe {sel}"))
+                    .list("Debug probes", list(&all)),
+            ));
         }
         (_, sel) => {
-            return Err(Failure::refused(format!(
-                "{} debug probes {}\n\
-                 help: a probe says nothing about which board it is wired to: name the one wired to {name} with --probe VID:PID:SERIAL{}",
-                chosen.len(),
-                sel.as_ref()
-                    .map_or("are attached".into(), |s| format!("match --probe {s}")),
-                crate::out::list_lines("Debug probes", &list(&chosen))
-            )));
+            return Err(Failure::refused(
+                Message::error(format!(
+                    "{} debug probes {}",
+                    chosen.len(),
+                    sel.as_ref()
+                        .map_or("are attached".into(), |s| format!("match --probe {s}"))
+                ))
+                .help(format!(
+                    "a probe says nothing about which board it is wired to: name the one wired to {name} with --probe VID:PID:SERIAL"
+                ))
+                .list("Debug probes", list(&chosen)),
+            ));
         }
     };
     // Every later call names this probe in full.
@@ -569,13 +587,17 @@ fn probe_rest(
             Ok(uid) => {
                 let got = kiseki_proto::identity::uid_hash(&uid);
                 if got != want {
-                    return Err(Failure::refused(format!(
-                        "the debug probe {sel} is NOT wired to {name}: the chip behind it has UID {} (default id `{}`), \
-                         {name} reported UID hash {want:#018x}\n\
-                         help: wire the probe to {name}'s SWD header, or name the right one with --probe",
-                        hex(&uid),
-                        kiseki_proto::identity::derive_device_id(&uid)
-                    )));
+                    return Err(Failure::refused(
+                        Message::error(format!(
+                            "the debug probe {sel} is NOT wired to {name}: the chip behind it has UID {} (default id `{}`), \
+                             {name} reported UID hash {want:#018x}",
+                            hex(&uid),
+                            kiseki_proto::identity::derive_device_id(&uid)
+                        ))
+                        .help(format!(
+                            "wire the probe to {name}'s SWD header, or name the right one with --probe"
+                        )),
+                    ));
                 }
                 Ok(got)
             }
@@ -616,15 +638,18 @@ fn probe_rest(
 
     if !confirm.is_empty() {
         if !env.interactive() {
-            return Err(Failure::refused(format!(
-                "{name}: not confirmed and no terminal to ask\nhelp: run it on a terminal, or {}{}",
-                if unknown_state {
-                    "(after supporting the axes) with --accept-unknown-state"
-                } else {
-                    "with --probe VID:PID:SERIAL --yes"
-                },
-                crate::out::list_lines("To confirm", &confirm)
-            )));
+            return Err(Failure::refused(
+                Message::error(format!("{name}: not confirmed and no terminal to ask"))
+                    .help(format!(
+                        "run it on a terminal, or {}",
+                        if unknown_state {
+                            "(after supporting the axes) with --accept-unknown-state"
+                        } else {
+                            "with --probe VID:PID:SERIAL --yes"
+                        }
+                    ))
+                    .list("To confirm", confirm),
+            ));
         }
         env.gap();
         for c in &confirm {
@@ -659,11 +684,15 @@ fn probe_rest(
     env.line(&format!("running: {}", dl.render()));
     match env.run(&dl, p.timeouts.download) {
         Ok(Some(0)) if env.interrupted() => {
-            return Err(Failure::failed(format!(
-                "flash interrupted: the write was let finish, {name} was NOT reset\n\
-                 {name} is probably halted with the new image, unchecked\n\
-                 help: run the flash again (the probe can always rewrite it; the bootloader region is never written)"
-            )));
+            return Err(Failure::failed(
+                Message::error(format!(
+                    "flash interrupted: the write was let finish, {name} was NOT reset"
+                ))
+                .detail(format!(
+                    "{name} is probably halted with the new image, unchecked"
+                ))
+                .help("run the flash again (the probe can always rewrite it; the bootloader region is never written)"),
+            ));
         }
         Ok(Some(0)) => {}
         r => {
@@ -674,16 +703,20 @@ fn probe_rest(
                 ),
                 Err(e) => e,
             };
-            return Err(Failure::failed(format!(
-                "{}{what}\n\
-                 {name} is likely halted with a partly written image; it may not start\n\
-                 help: fix the cause above and run this again (the probe can always rewrite it)",
-                if env.interrupted() {
-                    "flash interrupted: "
-                } else {
-                    ""
-                }
-            )));
+            return Err(Failure::failed(
+                Message::error(format!(
+                    "{}{what}",
+                    if env.interrupted() {
+                        "flash interrupted: "
+                    } else {
+                        ""
+                    }
+                ))
+                .detail(format!(
+                    "{name} is likely halted with a partly written image; it may not start"
+                ))
+                .help("fix the cause above and run this again (the probe can always rewrite it)"),
+            ));
         }
     }
     if req.run {
@@ -704,14 +737,16 @@ fn probe_rest(
         }
         return match r {
             Ok(Some(0)) => Ok(format!("Done: {name} runs the new image")),
-            r => Err(Failure::failed(format!(
-                "`probe-rs run` ended ({}): the image is written and verified, but {name} may be halted\n\
-                 help: run it again, or flash with `ks-fw flash` for the come-back check",
-                match r {
-                    Ok(code) => code.map_or("killed".into(), |c| format!("exit {c}")),
-                    Err(e) => e,
-                }
-            ))),
+            r => Err(Failure::failed(
+                Message::error(format!(
+                    "`probe-rs run` ended ({}): the image is written and verified, but {name} may be halted",
+                    match r {
+                        Ok(code) => code.map_or("killed".into(), |c| format!("exit {c}")),
+                        Err(e) => e,
+                    }
+                ))
+                .help("run it again, or flash with `ks-fw flash` for the come-back check"),
+            )),
         };
     }
     // The copy is not needed past the write: removed now, before the
@@ -729,12 +764,14 @@ fn probe_rest(
                 ),
                 Err(e) => e,
             };
-            return Err(Failure::failed(format!(
-                "{what}\n\
-                 the image is written and verified, but the MCU may still be halted\n\
-                 help: run `{}` or power-cycle the board, then `ks-device --serial <tty> identify`",
-                rs.render()
-            )));
+            return Err(Failure::failed(
+                Message::error(what)
+                    .detail("the image is written and verified, but the MCU may still be halted")
+                    .help(format!(
+                        "run `{}` or power-cycle the board, then `ks-device --serial <tty> identify`",
+                        rs.render()
+                    )),
+            ));
         }
     }
 
@@ -773,7 +810,7 @@ pub(crate) fn come_back(
                     && env.usb_path(path).as_deref() == Some(b)
                 {
                     return Err(Failure::failed(wrong_board_flashed(
-                        name, new_id, i, &other, true,
+                        name, new_id, i, &other,
                     )));
                 }
             }
@@ -783,11 +820,15 @@ pub(crate) fn come_back(
             if let (Some(b), Some(h)) = (usb_before, here.as_deref())
                 && b != h
             {
-                return Err(Failure::failed(format!(
-                    "a device `{new_id}` appeared on USB {h}, not on {b} where {name} was: another board with the same id?\n\
-                     {name} is in an unknown state\n\
-                     help: unplug the other board and check {name} with `ks-device devices`"
-                )));
+                return Err(Failure::failed(
+                    Message::error(format!(
+                        "a device `{new_id}` appeared on USB {h}, not on {b} where {name} was: another board with the same id?"
+                    ))
+                    .detail(format!("{name} is in an unknown state"))
+                    .help(format!(
+                        "unplug the other board and check {name} with `ks-device devices`"
+                    )),
+                ));
             }
             match try_identify(env, path) {
                 Ok(ident) => {
@@ -796,34 +837,34 @@ pub(crate) fn come_back(
                         || ident.schema_hash != SCHEMA_HASH
                         || ident.build_hash != p.target.build_hash
                     {
-                        return Err(Failure::failed(format!(
-                            "{name} came back as `{got}` with build hash {:#018x}{}, not `{new_id}` with {:#018x}\n\
-                             {}\n\
-                             help: {}",
-                            ident.build_hash,
-                            if ident.schema_hash == SCHEMA_HASH {
-                                String::new()
-                            } else {
-                                format!(
-                                    " (schema {:#018x}, this host {SCHEMA_HASH:#018x})",
-                                    ident.schema_hash
-                                )
-                            },
-                            p.target.build_hash,
-                            kiseki_board::build_word::explain(
+                        return Err(Failure::failed(
+                            Message::error(format!(
+                                "{name} came back as `{got}` with build hash {:#018x}{}, not `{new_id}` with {:#018x}",
+                                ident.build_hash,
+                                if ident.schema_hash == SCHEMA_HASH {
+                                    String::new()
+                                } else {
+                                    format!(
+                                        " (schema {:#018x}, this host {SCHEMA_HASH:#018x})",
+                                        ident.schema_hash
+                                    )
+                                },
+                                p.target.build_hash,
+                            ))
+                            .detail(kiseki_board::build_word::explain(
                                 p.target.build_hash,
                                 "the image is for",
                                 Some(&p.target.board),
                                 ident.build_hash,
                                 "the board runs",
-                                &[]
-                            ),
-                            if enters_bootloader(p.method) {
+                                &[],
+                            ))
+                            .help(if enters_bootloader(p.method) {
                                 "the bootloader started an image other than the one written: run this again"
                             } else {
                                 "the write did not take, or the probe is wired to another board: check the wiring and run this again"
-                            }
-                        )));
+                            }),
+                        ));
                     }
                     return Ok(format!("Device is ready as '{new_id}'"));
                 }
@@ -836,10 +877,12 @@ pub(crate) fn come_back(
         if env.interrupted() {
             // Nothing is left to protect: the image is written and the
             // board was started; only the check is skipped.
-            return Err(Failure::failed(format!(
-                "interrupted while waiting for {name}: the image was written and the board started, but was not checked\n\
-                 help: check it with `ks-device devices`"
-            )));
+            return Err(Failure::failed(
+                Message::error(format!(
+                    "interrupted while waiting for {name}: the image was written and the board started, but was not checked"
+                ))
+                .help("check it with `ks-device devices`"),
+            ));
         }
         clock.sleep(p.timeouts.poll);
     }
@@ -854,28 +897,32 @@ pub(crate) fn come_back(
             && let Some(other) = other_chip_suffix(&p.target, new_id, i)
         {
             old.push('\n');
-            old.push_str(&wrong_board_flashed(name, new_id, i, &other, false));
+            old.push_str(&maybe_wrong_board(new_id, i, &other));
         }
     }
-    let what = match p.method {
-        Method::Rp2040Rom => {
-            "the image was written and read back through the RP2040 ROM, then the board rebooted\n\
-             help: check `ks-device devices`; to flash again, hold BOOT while plugging it in and run with --usb-path <its USB path>"
-        }
-        Method::Katapult => {
-            "the image was written and read back through Katapult, then started; the board may wait in Katapult again\n\
-             help: check `ks-device devices`; to flash again, reach Katapult by its double reset or button and run with --port <its node>"
-        }
-        Method::ProbeRs => {
-            "the image was written by the probe; the board is likely running something else or nothing\n\
-             help: check the probe wiring and `ks-device devices`, then run this again"
-        }
+    let (what, help) = match p.method {
+        Method::Rp2040Rom => (
+            "the image was written and read back through the RP2040 ROM, then the board rebooted",
+            "check `ks-device devices`; to flash again, hold BOOT while plugging it in and run with --usb-path <its USB path>",
+        ),
+        Method::Katapult => (
+            "the image was written and read back through Katapult, then started; the board may wait in Katapult again",
+            "check `ks-device devices`; to flash again, reach Katapult by its double reset or button and run with --port <its node>",
+        ),
+        Method::ProbeRs => (
+            "the image was written by the probe; the board is likely running something else or nothing",
+            "check the probe wiring and `ks-device devices`, then run this again",
+        ),
     };
-    Err(Failure::failed(format!(
-        "{name} did not come back as `{new_id}` within {} s ({last}){old}\n{what}{}",
+    let mut m = Message::error(format!(
+        "{name} did not come back as `{new_id}` within {} s ({last})",
         p.timeouts.come_back.as_secs(),
-        crate::out::list_lines("Kiseki USB devices", &seen)
-    )))
+    ));
+    m.details
+        .extend(old.lines().filter(|l| !l.is_empty()).map(String::from));
+    Err(Failure::failed(
+        m.detail(what).help(help).list("Kiseki USB devices", seen),
+    ))
 }
 
 /// For a chip-suffixed target coming back as `new_id`: the chip suffix of
@@ -892,19 +939,26 @@ fn other_chip_suffix(t: &crate::Target, new_id: &str, got: &str) -> Option<Strin
 
 /// The come-back failure of a chip-suffixed image written to another
 /// board of the kind. `sure`: it appeared on this board's USB path.
-fn wrong_board_flashed(name: &str, new_id: &str, got: &str, suffix: &str, sure: bool) -> String {
+fn wrong_board_flashed(name: &str, new_id: &str, got: &str, suffix: &str) -> Message {
     let want = new_id.rsplit_once('-').map_or("", |(_, s)| s);
-    if sure {
-        format!(
-            "WRONG BOARD FLASHED: it came back as `{got}` (chip suffix {suffix}), not {name} `{new_id}` (chip suffix {want})\n\
-             that board now runs {name}'s image; {name} itself was not flashed\n\
-             help: flash the board whose Katapult CAN UUID starts with {want}, or name `{got}` in the config (`id=\"{got}\"`)"
-        )
-    } else {
-        format!(
-            "`{got}` is on USB: if it was not there before, the WRONG BOARD was flashed (chip suffix {suffix}, not {want})"
-        )
-    }
+    Message::error(format!(
+        "WRONG BOARD FLASHED: it came back as `{got}` (chip suffix {suffix}), not {name} `{new_id}` (chip suffix {want})"
+    ))
+    .detail(format!(
+        "that board now runs {name}'s image; {name} itself was not flashed"
+    ))
+    .help(format!(
+        "flash the board whose Katapult CAN UUID starts with {want}, or name `{got}` in the config (`id=\"{got}\"`)"
+    ))
+}
+
+/// The line for a come-back failure when a board of the same kind appeared
+/// that may be the wrong one.
+fn maybe_wrong_board(new_id: &str, got: &str, suffix: &str) -> String {
+    let want = new_id.rsplit_once('-').map_or("", |(_, s)| s);
+    format!(
+        "`{got}` is on USB: if it was not there before, the WRONG BOARD was flashed (chip suffix {suffix}, not {want})"
+    )
 }
 
 /// The chip's unique ID read through probe `sel` at `addr`; `Err` says why

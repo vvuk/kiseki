@@ -70,7 +70,7 @@ pub fn plan(p: &Plan, a: &FlashArgs) -> Result<FlashPlan, Failure> {
 pub fn check_elf(p: &Plan, a: &FlashArgs, full: bool) -> Result<String, Failure> {
     let bytes = std::fs::read(&p.elf).map_err(|e| Failure {
         kind: kiseki_flash::ExitKind::Refused,
-        message: format!("{}: {e}", p.elf.display()),
+        message: Box::new(format!("{}: {e}", p.elf.display()).into()),
         nothing: Some("Nothing was touched."),
     })?;
     let (h, note) = kiseki_flash::check_prebuilt(&target(p), &bytes, &request(a))?;

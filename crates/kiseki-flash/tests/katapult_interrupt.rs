@@ -40,10 +40,17 @@ fn ctrl_c_stops_between_blocks_and_leaves_katapult_waiting() {
         .unwrap_err();
     let out = w.finish();
     assert_eq!(e.kind, ExitKind::InBootloader, "{e}");
-    assert!(e.message.starts_with("flash interrupted at block"), "{e}");
-    assert!(e.message.contains("PARTIAL image"), "{e}");
     assert!(
-        e.message.contains(&format!("--port {}", node.display())),
+        e.message
+            .to_string()
+            .starts_with("flash interrupted at block"),
+        "{e}"
+    );
+    assert!(e.message.to_string().contains("PARTIAL image"), "{e}");
+    assert!(
+        e.message
+            .to_string()
+            .contains(&format!("--port {}", node.display())),
         "{e}"
     );
     assert!(!out.completed, "COMPLETE was sent");
@@ -52,7 +59,9 @@ fn ctrl_c_stops_between_blocks_and_leaves_katapult_waiting() {
     let frames = (out.received - 8 - 2 * 12) / 76;
     assert_eq!(frames, 10, "{frames} blocks sent");
     assert!(
-        e.message.starts_with("flash interrupted at block 11 of 40"),
+        e.message
+            .to_string()
+            .starts_with("flash interrupted at block 11 of 40"),
         "{e}"
     );
 }

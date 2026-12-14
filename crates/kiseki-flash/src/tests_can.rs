@@ -492,17 +492,17 @@ fn node_never_appears_under_the_uuid() {
     let r = run_req(&mut e, "vcan-test3", Request::default()).unwrap_err();
     assert_eq!(r.kind, ExitKind::Failed);
     assert!(
-        r.message.contains("no answer on vcan-test3"),
+        r.message.to_string().contains("no answer on vcan-test3"),
         "{}",
         r.message
     );
     assert!(
-        r.message.contains("dead00000001"),
+        r.message.to_string().contains("dead00000001"),
         "the nodes seen are listed: {}",
         r.message
     );
     // The old bit-rate hint survives (finding 4).
-    assert!(r.message.contains("bit rate"), "{}", r.message);
+    assert!(r.message.to_string().contains("bit rate"), "{}", r.message);
     let n = e.b.node.lock().unwrap();
     assert!(n.dev.commands.is_empty() && n.node.is_none());
 }
@@ -515,7 +515,8 @@ fn no_chip_id_is_refused() {
     let r = run_req(&mut e, "vcan-test4", Request::default()).unwrap_err();
     assert_eq!(r.kind, ExitKind::Refused);
     assert!(
-        r.message.contains("uid_hash 0") && r.message.contains("--katapult-uuid"),
+        r.message.to_string().contains("uid_hash 0")
+            && r.message.to_string().contains("--katapult-uuid"),
         "{}",
         r.message
     );
@@ -532,13 +533,18 @@ fn not_found_lists_waiting_nodes() {
     let r = run_req(&mut e, "vcan-test5", Request::default()).unwrap_err();
     assert_eq!(r.kind, ExitKind::Refused);
     assert!(
-        r.message.contains("no Kiseki device `tool`"),
+        r.message.to_string().contains("no Kiseki device `tool`"),
         "{}",
         r.message
     );
-    assert!(r.message.contains("--katapult-uuid"), "{}", r.message);
     assert!(
-        r.message.contains(&uuid_hex(&uuid())) && r.message.contains("030303030303"),
+        r.message.to_string().contains("--katapult-uuid"),
+        "{}",
+        r.message
+    );
+    assert!(
+        r.message.to_string().contains(&uuid_hex(&uuid()))
+            && r.message.to_string().contains("030303030303"),
         "{}",
         r.message
     );
@@ -555,7 +561,9 @@ fn interrupted_then_rerun_by_uuid() {
     assert_eq!(r.kind, ExitKind::InBootloader, "{}", r.message);
     let hex = uuid_hex(&uuid());
     assert!(
-        r.message.contains(&format!("--katapult-uuid {hex}")),
+        r.message
+            .to_string()
+            .contains(&format!("--katapult-uuid {hex}")),
         "{}",
         r.message
     );
@@ -588,6 +596,7 @@ fn katapult_uuid_confirmation_rule() {
     assert_eq!(r.kind, ExitKind::Refused);
     assert!(
         r.message
+            .to_string()
             .contains(&format!("--katapult-uuid {} --yes", uuid_hex(&uuid()))),
         "{}",
         r.message
@@ -641,7 +650,9 @@ fn katapult_uuid_without_a_node() {
     .unwrap_err();
     assert_eq!(r.kind, ExitKind::Refused, "{}", r.message);
     assert!(
-        r.message.contains("Katapult UUID 050505050505: no answer"),
+        r.message
+            .to_string()
+            .contains("Katapult UUID 050505050505: no answer"),
         "{}",
         r.message
     );
@@ -663,7 +674,8 @@ fn another_link_kind_is_refused_without_the_flag() {
     let r = run_target(&mut e, t.clone(), Request::default()).unwrap_err();
     assert_eq!(r.kind, ExitKind::Refused);
     assert!(
-        r.message.contains("the link kind differs") && r.message.contains("--allow-link-change"),
+        r.message.to_string().contains("the link kind differs")
+            && r.message.to_string().contains("--allow-link-change"),
         "{}",
         r.message
     );
@@ -690,7 +702,11 @@ fn wrong_hash_after_is_a_failure() {
     let mut e = CanEnv::new(bench(&UID, true, Some(0x1234)));
     let r = run_req(&mut e, "vcan-test10", Request::default()).unwrap_err();
     assert_eq!(r.kind, ExitKind::Failed);
-    assert!(r.message.contains("came back as `tool`"), "{}", r.message);
+    assert!(
+        r.message.to_string().contains("came back as `tool`"),
+        "{}",
+        r.message
+    );
 }
 
 /// Never comes back after COMPLETE: a failure naming --katapult-uuid.
@@ -700,7 +716,8 @@ fn never_comes_back() {
     let r = run_req(&mut e, "vcan-test11", Request::default()).unwrap_err();
     assert_eq!(r.kind, ExitKind::Failed);
     assert!(
-        r.message.contains("did not come back") && r.message.contains("--katapult-uuid"),
+        r.message.to_string().contains("did not come back")
+            && r.message.to_string().contains("--katapult-uuid"),
         "{}",
         r.message
     );
@@ -719,6 +736,7 @@ fn interrupted_while_waiting_names_uuid() {
     assert_eq!(r.kind, ExitKind::InBootloader, "{}", r.message);
     assert!(
         r.message
+            .to_string()
             .contains(&format!("--katapult-uuid {}", uuid_hex(&uuid()))),
         "{}",
         r.message
@@ -736,11 +754,16 @@ fn wait_timeout_names_computed_uuid() {
     assert_eq!(r.kind, ExitKind::Failed, "{}", r.message);
     assert!(
         r.message
+            .to_string()
             .contains(&format!("--katapult-uuid {}", uuid_hex(&uuid()))),
         "{}",
         r.message
     );
-    assert!(r.message.contains("090909090909"), "{}", r.message);
+    assert!(
+        r.message.to_string().contains("090909090909"),
+        "{}",
+        r.message
+    );
 }
 
 /// `ks-fw flash --elf` on CAN: the prebuilt image's identity is
@@ -785,10 +808,19 @@ fn prebuilt_image_of_another_device_is_refused_before_the_bus() {
     e.elf = crate::image::tests::firmware_elf(START, &image(), main);
     let err = run_prebuilt(&mut e).unwrap_err();
     assert_eq!(err.kind, ExitKind::Refused);
-    assert!(err.message.contains("0x015c09440bad0001"), "{err}");
-    assert!(err.message.contains("0x00780885600d0002"), "{err}");
-    assert!(err.message.contains("--force-firmware-change"), "{err}");
-    assert!(err.message.contains("device `tool`"), "{err}");
+    assert!(
+        err.message.to_string().contains("0x015c09440bad0001"),
+        "{err}"
+    );
+    assert!(
+        err.message.to_string().contains("0x00780885600d0002"),
+        "{err}"
+    );
+    assert!(
+        err.message.to_string().contains("--force-firmware-change"),
+        "{err}"
+    );
+    assert!(err.message.to_string().contains("device `tool`"), "{err}");
     assert!(e.log.is_empty(), "{:#?}", e.log);
     let n = e.b.node.lock().unwrap();
     assert!(n.dev.commands.is_empty());
@@ -874,12 +906,15 @@ fn chip_suffix_of_another_board_is_refused_before_anything_is_touched() {
     .unwrap_err();
     assert_eq!(r.kind, ExitKind::Refused, "{}", r.message);
     assert!(
-        r.message.contains("wrong board for device `tool`"),
+        r.message
+            .to_string()
+            .contains("wrong board for device `tool`"),
         "{}",
         r.message
     );
     assert!(
         r.message
+            .to_string()
             .contains(&format!("would come back as `tool-{}`", uid_suffix())),
         "{}",
         r.message
@@ -918,8 +953,11 @@ fn katapult_uuid_must_give_the_configured_chip_suffix() {
     .unwrap_err();
     assert_eq!(r.kind, ExitKind::Refused, "{}", r.message);
     assert!(
-        r.message.contains("--katapult-uuid 1c5d71fffcd7")
+        r.message
+            .to_string()
+            .contains("--katapult-uuid 1c5d71fffcd7")
             && r.message
+                .to_string()
                 .contains("would come back as `trident-ebb36-1c5d`, not `trident-ebb36-7572`"),
         "{}",
         r.message

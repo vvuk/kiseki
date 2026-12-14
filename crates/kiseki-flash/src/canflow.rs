@@ -37,6 +37,7 @@ use kiseki_link::canlink::CanLink;
 use kiseki_link::owner;
 use kiseki_proto::SCHEMA_HASH;
 use kiseki_proto::identity::katapult_can_uuid;
+use kiseki_term::Message;
 
 /// Receive filter of a discovery socket (`SocketCanIo::open_discovery`):
 /// discovery ids and Kiseki's node ids.
@@ -224,7 +225,7 @@ pub(crate) fn describe(p: &FlashPlan) -> String {
 /// at the end of a failure.
 fn recover(iface: &str, uuid: &Uuid) -> String {
     format!(
-        "\nrecover: run again with --katapult-uuid {} --yes on {iface} while it waits, or flash it by hand with a debug probe (fw/README.md)",
+        "recover: run again with --katapult-uuid {} --yes on {iface} while it waits, or flash it by hand with a debug probe (fw/README.md)",
         uuid_hex(uuid)
     )
 }
@@ -236,23 +237,19 @@ fn options(p: &FlashPlan) -> DiscoveryOptions {
     )
 }
 
-/// Unassigned Katapult nodes on the interface, as the lines of a list
-/// block at the end of a failure (a query: only such nodes answer it).
-fn waiting(env: &mut dyn Env, iface: &str) -> String {
+/// Unassigned Katapult nodes on the interface, as the heading and items of
+/// the list at the end of a failure (a query: only such nodes answer it).
+fn waiting(env: &mut dyn Env, iface: &str) -> (String, Vec<String>) {
     let clock = env.clock();
     let r = env
         .can_port(iface, &[(can::ADMIN_REPLY_ID, 0x7ff)])
         .and_then(|mut b| can::query(&mut b, &clock, crate::katapult::assumed::CAN_QUERY_WAIT));
     match r {
-        Ok(q) if q.nodes.is_empty() => String::new(),
-        Ok(q) => crate::out::list_lines(
-            &format!("Katapult nodes on {iface}"),
-            &q.nodes.iter().map(uuid_hex).collect::<Vec<_>>(),
+        Ok(q) => (
+            format!("Katapult nodes on {iface}"),
+            q.nodes.iter().map(uuid_hex).collect(),
         ),
-        Err(e) => crate::out::list_lines(
-            &format!("Katapult query on {iface} failed"),
-            std::slice::from_ref(&e),
-        ),
+        Err(e) => (format!("Katapult query on {iface} failed"), vec![e]),
     }
 }
 
@@ -337,13 +334,16 @@ fn running(
     );
     env.line(&l);
     if ident.schema_hash != SCHEMA_HASH {
-        return Err(Failure::refused(format!(
-            "{name} runs an image on another schema ({:#018x}, this host {SCHEMA_HASH:#018x})\n\
-             its chip id cannot be read, so the Katapult node it would become cannot be addressed\n\
-             help: put it into Katapult another way (its double reset or button) and run with --katapult-uuid <its UUID>{}",
-            ident.schema_hash,
-            waiting(env, iface)
-        )));
+        let (heading, nodes) = waiting(env, iface);
+        return Err(Failure::refused(
+            Message::error(format!(
+                "{name} runs an image on another schema ({:#018x}, this host {SCHEMA_HASH:#018x})",
+                ident.schema_hash
+            ))
+            .detail("its chip id cannot be read, so the Katapult node it would become cannot be addressed")
+            .help("put it into Katapult another way (its double reset or button) and run with --katapult-uuid <its UUID>")
+            .list(heading, nodes),
+        ));
     }
     // The image against the one the board runs (K-622).
     match crate::firmware_change(
@@ -357,7 +357,7 @@ fn running(
         Ok(Some(n)) => env.notice(&n),
         Ok(None) => {}
         Err(why) => {
-            return Err(Failure::refused(format!("{name}: {why}")));
+            return Err(Failure::refused((*why).prefixed(name)));
         }
     }
     let node = dev.node.ok_or_else(|| {
@@ -375,17 +375,22 @@ fn running(
         client: kiseki_host::Client::new(link),
     };
     let st = session.read_state().map_err(|e| {
-        Failure::refused(format!(
-            "{name}: its state and chip id could not be read ({e})\n\
-             on CAN the Katapult node is addressed by the chip id, so an unknown state is not accepted here"
-        ))
+        Failure::refused(
+            Message::error(format!(
+                "{name}: its state and chip id could not be read ({e})"
+            ))
+            .detail("on CAN the Katapult node is addressed by the chip id, so an unknown state is not accepted here"),
+        )
     })?;
     let Some(h) = st.uid_hash else {
-        return Err(Failure::refused(format!(
-            "{name} reports no chip id (uid_hash 0): the UUID of its Katapult node is not known\n\
-             help: put it into Katapult another way and run with --katapult-uuid <its UUID>{}",
-            waiting(env, iface)
-        )));
+        let (heading, nodes) = waiting(env, iface);
+        return Err(Failure::refused(
+            Message::error(format!(
+                "{name} reports no chip id (uid_hash 0): the UUID of its Katapult node is not known"
+            ))
+            .help("put it into Katapult another way and run with --katapult-uuid <its UUID>")
+            .list(heading, nodes),
+        ));
     };
     let uuid = katapult_can_uuid(h);
     let (reasons, _) = check_known(p, env, name, &Known::State(st))?;
@@ -438,10 +443,12 @@ fn running(
                 env.line("Entering Katapult...");
             }
             Ok(k) => {
-                return Err(Failure::refused_written(format!(
-                    "{name} runs an image built for bootloader {k:?}, not Katapult: it would not reset into Katapult\n\
-                     help: flash it by the method its image was built for"
-                )));
+                return Err(Failure::refused_written(
+                    Message::error(format!(
+                        "{name} runs an image built for bootloader {k:?}, not Katapult: it would not reset into Katapult"
+                    ))
+                    .help("flash it by the method its image was built for"),
+                ));
             }
             Err(e) if e.starts_with("refused") => {
                 return Err(Failure::refused_written(format!(
@@ -473,15 +480,18 @@ fn not_found(
     previous: &Option<String>,
     seen: &str,
 ) -> Failure {
-    Failure::refused(format!(
-        "{name}: no Kiseki device `{id}`{} on {iface} (found: {seen})\n\
-         help: a board already waiting in Katapult is written only when named: --katapult-uuid <its UUID>{}",
-        previous
-            .as_ref()
-            .map(|pr| format!(" or `{pr}`"))
-            .unwrap_or_default(),
-        waiting(env, iface)
-    ))
+    let (heading, nodes) = waiting(env, iface);
+    Failure::refused(
+        Message::error(format!(
+            "{name}: no Kiseki device `{id}`{} on {iface} (found: {seen})",
+            previous
+                .as_ref()
+                .map(|pr| format!(" or `{pr}`"))
+                .unwrap_or_default(),
+        ))
+        .help("a board already waiting in Katapult is written only when named: --katapult-uuid <its UUID>")
+        .list(heading, nodes),
+    )
 }
 
 /// Query until the node with `uuid` answers (it has no node id after the
@@ -499,10 +509,12 @@ fn wait_for_node(
     let mut seen: Vec<Uuid> = Vec::new();
     loop {
         let r = can::query(q, &clock, crate::katapult::assumed::CAN_QUERY_WAIT).map_err(|e| {
-            Failure::failed(format!(
-                "the Katapult query on {iface} failed ({e}) after {name} was asked to reset: nothing was written{}",
-                recover(iface, uuid)
-            ))
+            Failure::failed(
+                Message::error(format!(
+                    "the Katapult query on {iface} failed ({e}) after {name} was asked to reset: nothing was written"
+                ))
+                .detail(recover(iface, uuid)),
+            )
         })?;
         if r.nodes.contains(uuid) {
             env.line(&format!("Found Katapult node {}", uuid_hex(uuid)));
@@ -514,26 +526,34 @@ fn wait_for_node(
             }
         }
         if env.interrupted() {
-            return Err(in_bootloader(format!(
-                "interrupted while waiting for {name}'s bootloader: nothing was written\n\
-                 its old image is intact; it waits in Katapult (power-cycle to start the old image) or runs the old image{}",
-                recover(iface, uuid)
-            )));
+            return Err(in_bootloader(
+                Message::error(format!(
+                    "interrupted while waiting for {name}'s bootloader: nothing was written"
+                ))
+                .detail("its old image is intact; it waits in Katapult (power-cycle to start the old image) or runs the old image")
+                .detail(recover(iface, uuid)),
+            ));
         }
         if clock.now() >= end {
-            return Err(Failure::failed(format!(
-                "Katapult UUID {}: no answer on {iface} within {} s, nothing was written\n\
-                 {name} is probably running its old image (the reset did not reach Katapult; power-cycle to start it), or its Katapult \
-                 has another UUID than the chip id gives (hardware test 238)\n\
-                 help: check `ks-device devices --can {iface}`; a Katapult built for another bit rate is not heard{}{}",
-                uuid_hex(uuid),
-                p.timeouts.bootloader.as_secs(),
-                recover(iface, uuid),
-                crate::out::list_lines(
-                    &format!("Katapult nodes on {iface}"),
-                    &seen.iter().map(uuid_hex).collect::<Vec<_>>()
-                )
-            )));
+            return Err(Failure::failed(
+                Message::error(format!(
+                    "Katapult UUID {}: no answer on {iface} within {} s, nothing was written",
+                    uuid_hex(uuid),
+                    p.timeouts.bootloader.as_secs()
+                ))
+                .detail(format!(
+                    "{name} is probably running its old image (the reset did not reach Katapult; power-cycle to start it), or its Katapult \
+                     has another UUID than the chip id gives (hardware test 238)"
+                ))
+                .detail(recover(iface, uuid))
+                .help(format!(
+                    "check `ks-device devices --can {iface}`; a Katapult built for another bit rate is not heard"
+                ))
+                .list(
+                    format!("Katapult nodes on {iface}"),
+                    seen.iter().map(uuid_hex).collect(),
+                ),
+            ));
         }
         clock.sleep(p.timeouts.poll);
     }
@@ -552,15 +572,21 @@ fn session_write(
     let again = recover(iface, uuid);
     let (_, rx) = can::node_ids(NODE_ID);
     let mut bus = env.can_port(iface, &[(rx, 0x7ff)]).map_err(|e| {
-        in_bootloader(format!(
-            "{name} waits in Katapult on {iface} but the interface cannot be opened ({e})\n\
-             its old image is intact (power-cycle to start it){again}"
-        ))
+        in_bootloader(
+            Message::error(format!(
+                "{name} waits in Katapult on {iface} but the interface cannot be opened ({e})"
+            ))
+            .detail("its old image is intact (power-cycle to start it)")
+            .detail(again.clone()),
+        )
     })?;
     can::set_node(&mut bus, uuid, NODE_ID).map_err(|e| {
-        in_bootloader(format!(
-            "set node id on {iface} failed ({e}): nothing was written, {name}'s old image is intact{again}"
-        ))
+        in_bootloader(
+            Message::error(format!(
+                "set node id on {iface} failed ({e}): nothing was written, {name}'s old image is intact"
+            ))
+            .detail(again.clone()),
+        )
     })?;
     let clock = env.clock();
     let port: Box<dyn Port> = Box::new(NodePort::new(bus, clock.clone(), NODE_ID));
@@ -570,23 +596,34 @@ fn session_write(
         Ok(u) if u == *uuid => {}
         Ok(u) => {
             // Not ours: nothing more is sent to it.
-            return Err(in_bootloader(format!(
-                "the node given id {NODE_ID} on {iface} reports UUID {}, not {}: nothing was written to it\n\
-                 {name} waits in Katapult with its old image intact{again}",
-                uuid_hex(&u),
-                uuid_hex(uuid)
-            )));
+            return Err(in_bootloader(
+                Message::error(format!(
+                    "the node given id {NODE_ID} on {iface} reports UUID {}, not {}: nothing was written to it",
+                    uuid_hex(&u),
+                    uuid_hex(uuid)
+                ))
+                .detail(format!(
+                    "{name} waits in Katapult with its old image intact"
+                ))
+                .detail(again),
+            ));
         }
         Err(e) => {
             let note = layout_note(match &e {
                 KError::Layout { assumption, .. } => Some(*assumption),
                 _ => None,
             });
-            return Err(in_bootloader(format!(
-                "Katapult UUID {} on {iface} does not answer GET_CANBUS_ID as expected ({e})\n\
-                 nothing was written, {name}'s old image is intact (power-cycle to start it){note}{again}",
-                uuid_hex(uuid)
-            )));
+            return Err(in_bootloader(
+                Message::error(format!(
+                    "Katapult UUID {} on {iface} does not answer GET_CANBUS_ID as expected ({e})",
+                    uuid_hex(uuid)
+                ))
+                .detail(format!(
+                    "nothing was written, {name}'s old image is intact (power-cycle to start it)"
+                ))
+                .detail_opt(note)
+                .detail(again),
+            ));
         }
     }
     write_session(p, env, name, c, img, &at, &again)
@@ -630,12 +667,15 @@ fn already_in(
             }
         }
         session_write(p, env, name, iface, &uuid, img).map_err(|mut f| {
-            if f.message.contains("does not answer GET_CANBUS_ID") {
-                f = Failure::refused_written(format!(
-                    "Katapult UUID {hex}: no answer on {iface}, nothing was written\n\
-                     help: check the UUID, that the board waits in Katapult, and that Katapult runs at the bus's bit rate{}",
-                    waiting(env, iface)
-                ));
+            if f.message.to_string().contains("does not answer GET_CANBUS_ID") {
+                let (heading, nodes) = waiting(env, iface);
+                f = Failure::refused_written(
+                    Message::error(format!(
+                        "Katapult UUID {hex}: no answer on {iface}, nothing was written"
+                    ))
+                    .help("check the UUID, that the board waits in Katapult, and that Katapult runs at the bus's bit rate")
+                    .list(heading, nodes),
+                );
             }
             f
         })?;
@@ -672,29 +712,30 @@ fn come_back(
                     && let Ok(ident) = &d.identity
                 {
                     if ident.schema_hash != SCHEMA_HASH || ident.build_hash != p.target.build_hash {
-                        return Err(Failure::failed(format!(
-                            "{name} came back as `{new_id}` with build hash {:#018x}{}, not {:#018x}\n\
-                             {}\n\
-                             help: the bootloader started an image other than the one written: run this again",
-                            ident.build_hash,
-                            if ident.schema_hash == SCHEMA_HASH {
-                                String::new()
-                            } else {
-                                format!(
-                                    " (schema {:#018x}, this host {SCHEMA_HASH:#018x})",
-                                    ident.schema_hash
-                                )
-                            },
-                            p.target.build_hash,
-                            kiseki_board::build_word::explain(
+                        return Err(Failure::failed(
+                            Message::error(format!(
+                                "{name} came back as `{new_id}` with build hash {:#018x}{}, not {:#018x}",
+                                ident.build_hash,
+                                if ident.schema_hash == SCHEMA_HASH {
+                                    String::new()
+                                } else {
+                                    format!(
+                                        " (schema {:#018x}, this host {SCHEMA_HASH:#018x})",
+                                        ident.schema_hash
+                                    )
+                                },
+                                p.target.build_hash,
+                            ))
+                            .detail(kiseki_board::build_word::explain(
                                 p.target.build_hash,
                                 "the image is for",
                                 Some(&p.target.board),
                                 ident.build_hash,
                                 "the board runs",
-                                &[]
-                            )
-                        )));
+                                &[],
+                            ))
+                            .help("the bootloader started an image other than the one written: run this again"),
+                        ));
                     }
                     return Ok(format!("Device is ready as '{new_id}'"));
                 }
@@ -705,22 +746,28 @@ fn come_back(
             break;
         }
         if env.interrupted() {
-            return Err(Failure::failed(format!(
-                "interrupted while waiting for {name}: the image was written and the board started, but was not checked\n\
-                 help: check it with `ks-device devices --can {iface}`"
-            )));
+            return Err(Failure::failed(
+                Message::error(format!(
+                    "interrupted while waiting for {name}: the image was written and the board started, but was not checked"
+                ))
+                .help(format!("check it with `ks-device devices --can {iface}`")),
+            ));
         }
         clock.sleep(p.timeouts.poll);
     }
     let old = old_id
         .filter(|o| *o != new_id && seen.split(", ").any(|s| s == *o))
-        .map(|o| format!("\nstill on {iface} under its old id `{o}`: the new image did not start"))
-        .unwrap_or_default();
-    Err(Failure::failed(format!(
-        "{name} did not come back as `{new_id}` on {iface} within {} s (devices seen: {seen}){old}\n\
-         the image was written and read back through Katapult, then started; the board may wait in Katapult again\n\
-         help: check `ks-device devices --can {iface}`; to flash again, reach Katapult by its double reset or button \
-         and run with --katapult-uuid <its UUID>",
-        p.timeouts.come_back.as_secs()
-    )))
+        .map(|o| format!("still on {iface} under its old id `{o}`: the new image did not start"));
+    Err(Failure::failed(
+        Message::error(format!(
+            "{name} did not come back as `{new_id}` on {iface} within {} s (devices seen: {seen})",
+            p.timeouts.come_back.as_secs()
+        ))
+        .detail_opt(old)
+        .detail("the image was written and read back through Katapult, then started; the board may wait in Katapult again")
+        .help(format!(
+            "check `ks-device devices --can {iface}`; to flash again, reach Katapult by its double reset or button \
+             and run with --katapult-uuid <its UUID>"
+        )),
+    ))
 }

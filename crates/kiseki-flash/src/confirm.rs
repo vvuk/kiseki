@@ -18,6 +18,7 @@
 
 use crate::Failure;
 use crate::env::Env;
+use kiseki_term::Message;
 
 /// How an unchecked identity was answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,10 +54,12 @@ pub(crate) fn decide(
     if env.interactive() {
         return Ok(Unchecked::Ask);
     }
-    Err(Failure::refused(format!(
-        "{name}: identity not checked ({question}) and no terminal to ask\n\
-         help: run it on a terminal, or with {naming} --yes"
-    )))
+    Err(Failure::refused(
+        Message::error(format!(
+            "{name}: identity not checked ({question}) and no terminal to ask"
+        ))
+        .help(format!("run it on a terminal, or with {naming} --yes")),
+    ))
 }
 
 /// [`decide`], with the question asked here when it must be: the caller

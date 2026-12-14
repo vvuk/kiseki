@@ -295,6 +295,7 @@ fn method_table() {
         plan(t.clone(), Request::default())
             .unwrap_err()
             .message
+            .to_string()
             .contains("--can-interface")
     );
     let mut tc = t.clone();
@@ -307,6 +308,7 @@ fn method_table() {
         plan(t.clone(), Request::default())
             .unwrap_err()
             .message
+            .to_string()
             .contains("UART")
     );
     t.link = LinkClass::Usb;
@@ -315,6 +317,7 @@ fn method_table() {
         plan(t.clone(), Request::default())
             .unwrap_err()
             .message
+            .to_string()
             .contains("firmware.bin")
     );
     t.bootloader = "none".into();
@@ -328,7 +331,12 @@ fn method_table() {
         },
     )
     .unwrap_err();
-    assert!(e.message.contains("linked at the start of flash"), "{e}");
+    assert!(
+        e.message
+            .to_string()
+            .contains("linked at the start of flash"),
+        "{e}"
+    );
     t.rp2040 = true;
     assert_eq!(
         plan(t.clone(), Request::default()).unwrap().method,
@@ -348,11 +356,14 @@ fn plan_refusals_and_finding() {
     let mut t = target("a");
     t.link = LinkClass::Can;
     let e = plan(t, probe_req()).unwrap_err();
-    assert!(e.message.contains("CAN link is not built yet"), "{e}");
+    assert!(
+        e.message.to_string().contains("CAN link is not built yet"),
+        "{e}"
+    );
     let mut t = target("a");
     t.id = None;
     let e = plan(t.clone(), probe_req()).unwrap_err();
-    assert!(e.message.contains("--port"), "{e}");
+    assert!(e.message.to_string().contains("--port"), "{e}");
     let p = plan(
         t,
         Request {
@@ -423,9 +434,11 @@ fn not_found_refuses_without_touching() {
     let e = run(target("nf-1"), probe_req(), &mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(
-        e.message.contains("no Kiseki USB device `nf-1`")
-            && e.message.contains("\n  other")
-            && e.message.contains("--dead-board"),
+        e.message
+            .to_string()
+            .contains("no Kiseki USB device `nf-1`")
+            && e.message.to_string().contains("\n  other")
+            && e.message.to_string().contains("--dead-board"),
         "{e}"
     );
     assert!(f.log().is_empty(), "{:?}", f.log());
@@ -459,8 +472,12 @@ fn comes_back_under_the_old_id_fails() {
     let e = run(t, probe_req(), &mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::Failed);
     assert!(
-        e.message.contains("did not come back as `new-3`")
-            && e.message.contains("still on USB under its old id `old-3`"),
+        e.message
+            .to_string()
+            .contains("did not come back as `new-3`")
+            && e.message
+                .to_string()
+                .contains("still on USB under its old id `old-3`"),
         "{e}"
     );
 }
@@ -474,6 +491,7 @@ fn wrong_hash_after_is_a_failure() {
     assert_eq!(e.kind, ExitKind::Failed);
     assert!(
         e.message
+            .to_string()
             .contains("came back as `h-4` with build hash 0x0000000000000077"),
         "{e}"
     );
@@ -487,7 +505,8 @@ fn never_comes_back_is_a_failure_after_the_timeout() {
     let e = run(target("nb-5"), probe_req(), &mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::Failed);
     assert!(
-        e.message.contains("did not come back") && e.message.contains("within 2 s"),
+        e.message.to_string().contains("did not come back")
+            && e.message.to_string().contains("within 2 s"),
         "{e}"
     );
     assert!(f.clock.now() - t0 >= std::time::Duration::from_secs(2));
@@ -501,7 +520,9 @@ fn another_usb_path_after_is_a_failure() {
     f.after.insert("/dev/ttyACM1".into(), ("up-6".into(), d));
     let e = run(target("up-6"), probe_req(), &mut f).unwrap_err();
     assert!(
-        e.message.contains("appeared on USB 1-2, not on 1-1.3"),
+        e.message
+            .to_string()
+            .contains("appeared on USB 1-2, not on 1-1.3"),
         "{e}"
     );
 }
@@ -513,9 +534,9 @@ fn tool_failures_are_failures_with_recovery() {
     let e = run(target("tf-7"), probe_req(), &mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::Failed);
     assert!(
-        e.message.contains("download` failed (exit 1)")
-            && e.message.contains("partly written")
-            && e.message.contains("run this again"),
+        e.message.to_string().contains("download` failed (exit 1)")
+            && e.message.to_string().contains("partly written")
+            && e.message.to_string().contains("run this again"),
         "{e}"
     );
     assert!(!f.log().iter().any(|l| l.contains("run probe-rs reset")));
@@ -523,7 +544,8 @@ fn tool_failures_are_failures_with_recovery() {
     f.reset = 2;
     let e = run(target("tf-8"), probe_req(), &mut f).unwrap_err();
     assert!(
-        e.message.contains("reset` failed (exit 2)") && e.message.contains("power-cycle"),
+        e.message.to_string().contains("reset` failed (exit 2)")
+            && e.message.to_string().contains("power-cycle"),
         "{e}"
     );
 }
@@ -552,7 +574,8 @@ fn moving_is_refused_even_forced() {
     )
     .unwrap_err();
     assert!(
-        e.message.contains("is moving (motor 1") && e.message.contains("never reset"),
+        e.message.to_string().contains("is moving (motor 1")
+            && e.message.to_string().contains("never reset"),
         "{e}"
     );
     refused_untouched(&f, &e);
@@ -569,8 +592,9 @@ fn enabled_driver_refused_then_forced() {
     let e = run(target("en-11"), probe_req(), &mut f).unwrap_err();
     assert!(
         e.message
+            .to_string()
             .contains("motor 2 is enabled and holding; resetting releases it")
-            && e.message.contains("--force-release"),
+            && e.message.to_string().contains("--force-release"),
         "{e}"
     );
     refused_untouched(&f, &e);
@@ -609,9 +633,9 @@ fn unknown_state_non_interactive_refuses_interactive_asks() {
     let mut f = mk("us-13");
     let e = run(target("us-13"), probe_req(), &mut f).unwrap_err();
     assert!(
-        e.message.contains("state unknown")
-            && e.message.contains("another schema")
-            && e.message.contains("--accept-unknown-state"),
+        e.message.to_string().contains("state unknown")
+            && e.message.to_string().contains("another schema")
+            && e.message.to_string().contains("--accept-unknown-state"),
         "{e}"
     );
     refused_untouched(&f, &e);
@@ -654,7 +678,10 @@ fn unknown_state_non_interactive_refuses_interactive_asks() {
         &mut f,
     )
     .unwrap_err();
-    assert!(e.message.contains("--accept-unknown-state"), "{e}");
+    assert!(
+        e.message.to_string().contains("--accept-unknown-state"),
+        "{e}"
+    );
     refused_untouched(&f, &e);
     // The explicit flag does; the identity (not readable on another
     // schema) still needs --probe with --yes.
@@ -669,7 +696,10 @@ fn unknown_state_non_interactive_refuses_interactive_asks() {
         &mut f,
     )
     .unwrap_err();
-    assert!(e.message.contains("identity not checked"), "{e}");
+    assert!(
+        e.message.to_string().contains("identity not checked"),
+        "{e}"
+    );
     refused_untouched(&f, &e);
     let mut f = mk("us-16c");
     run(
@@ -691,7 +721,7 @@ fn interactive_confirmation_and_yes() {
     let mut f = Fake::new("cf-17");
     f.interactive = true;
     let e = run(target("cf-17"), probe_req(), &mut f).unwrap_err();
-    assert!(e.message.contains("not confirmed"), "{e}");
+    assert!(e.message.to_string().contains("not confirmed"), "{e}");
     refused_untouched(&f, &e);
     let mut f = Fake::new("cf-18");
     f.interactive = true;
@@ -714,16 +744,21 @@ fn probes_zero_two_and_selected() {
     f.probes = two.into();
     let e = run(target("pr-19"), probe_req(), &mut f).unwrap_err();
     assert!(
-        e.message.contains("2 debug probes are attached")
-            && e.message.contains("0483:3748:55FF")
-            && e.message.contains("--probe"),
+        e.message
+            .to_string()
+            .contains("2 debug probes are attached")
+            && e.message.to_string().contains("0483:3748:55FF")
+            && e.message.to_string().contains("--probe"),
         "{e}"
     );
     refused_untouched(&f, &e);
     let mut f = Fake::new("pr-20");
     f.probes = "No debug probes were found.\n".into();
     let e = run(target("pr-20"), probe_req(), &mut f).unwrap_err();
-    assert!(e.message.contains("no debug probe found"), "{e}");
+    assert!(
+        e.message.to_string().contains("no debug probe found"),
+        "{e}"
+    );
     refused_untouched(&f, &e);
     let mut f = Fake::new("pr-21");
     f.probes = two.into();
@@ -751,6 +786,7 @@ fn probes_zero_two_and_selected() {
     .unwrap_err();
     assert!(
         e.message
+            .to_string()
             .contains("no debug probe matches --probe 0483:3748"),
         "{e}"
     );
@@ -770,7 +806,9 @@ fn wrong_device_on_the_port_is_refused() {
     )
     .unwrap_err();
     assert!(
-        e.message.contains("is `someone-else`, not mcu (`wd-23`"),
+        e.message
+            .to_string()
+            .contains("is `someone-else`, not mcu (`wd-23`"),
         "{e}"
     );
     refused_untouched(&f, &e);
@@ -782,7 +820,8 @@ fn dead_board_needs_the_flag_and_then_force_or_a_prompt() {
     f.now.get_mut("/dev/ttyACM0").unwrap().1.ident = None;
     let e = run(target("db-24"), probe_req(), &mut f).unwrap_err();
     assert!(
-        e.message.contains("does not answer Identify") && e.message.contains("--dead-board"),
+        e.message.to_string().contains("does not answer Identify")
+            && e.message.to_string().contains("--dead-board"),
         "{e}"
     );
     refused_untouched(&f, &e);
@@ -799,7 +838,7 @@ fn dead_board_needs_the_flag_and_then_force_or_a_prompt() {
         &mut f,
     )
     .unwrap_err();
-    assert!(e.message.contains("state unknown"), "{e}");
+    assert!(e.message.to_string().contains("state unknown"), "{e}");
     refused_untouched(&f, &e);
     let mut f = Fake::new("x");
     f.now.clear();
@@ -818,7 +857,8 @@ fn dead_board_needs_the_flag_and_then_force_or_a_prompt() {
     )
     .unwrap_err();
     assert!(
-        e.message.contains("state unknown") && e.message.contains("--accept-unknown-state"),
+        e.message.to_string().contains("state unknown")
+            && e.message.to_string().contains("--accept-unknown-state"),
         "{e}"
     );
     refused_untouched(&f, &e);
@@ -893,11 +933,16 @@ fn chip_suffix_is_checked_through_the_probe_when_the_state_is_unknown() {
     let e = run(t(), req(), &mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(
-        e.message.contains("wrong board for device `mcu`")
+        e.message
+            .to_string()
+            .contains("wrong board for device `mcu`")
             && e.message
+                .to_string()
                 .contains("read through the debug probe 1366:0101:000801")
-            && e.message.contains(&format!("the suffix `{theirs}`"))
-            && e.message.contains(&format!("not `{id}`")),
+            && e.message
+                .to_string()
+                .contains(&format!("the suffix `{theirs}`"))
+            && e.message.to_string().contains(&format!("not `{id}`")),
         "{e}"
     );
     refused_untouched(&f, &e);
@@ -918,8 +963,12 @@ fn chip_suffix_is_checked_through_the_probe_when_the_state_is_unknown() {
     let e = run(t(), req(), &mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::Failed);
     assert!(
-        e.message.contains(&format!("`{back}` is on USB"))
-            && e.message.contains("the WRONG BOARD was flashed"),
+        e.message
+            .to_string()
+            .contains(&format!("`{back}` is on USB"))
+            && e.message
+                .to_string()
+                .contains("the WRONG BOARD was flashed"),
         "{e}"
     );
     assert!(
@@ -948,8 +997,10 @@ fn a_chip_id_of_zeros_gives_none_and_is_refused() {
     };
     let e = run(t, probe_req(), &mut f).unwrap_err();
     assert!(
-        e.message.contains("the suffix `none`")
-            && e.message.contains("would come back as `tool-none`"),
+        e.message.to_string().contains("the suffix `none`")
+            && e.message
+                .to_string()
+                .contains("would come back as `tool-none`"),
         "{e}"
     );
     refused_untouched(&f, &e);
@@ -978,8 +1029,10 @@ fn unknown_state_refusal_names_every_flag_needed() {
     )
     .unwrap_err();
     assert!(
-        e.message.contains("--accept-unknown-state")
-            && e.message.contains("--probe VID:PID:SERIAL --yes"),
+        e.message.to_string().contains("--accept-unknown-state")
+            && e.message
+                .to_string()
+                .contains("--probe VID:PID:SERIAL --yes"),
         "{e}"
     );
     refused_untouched(&f, &e);
@@ -1011,8 +1064,11 @@ fn unknown_state_refusal_names_every_flag_needed() {
     )
     .unwrap_err();
     assert!(
-        e.message.contains("--accept-unknown-state")
-            && !e.message.contains("--probe VID:PID:SERIAL --yes"),
+        e.message.to_string().contains("--accept-unknown-state")
+            && !e
+                .message
+                .to_string()
+                .contains("--probe VID:PID:SERIAL --yes"),
         "{e}"
     );
     // Only --accept-unknown-state: the identity refusal names --probe --yes.
@@ -1027,7 +1083,12 @@ fn unknown_state_refusal_names_every_flag_needed() {
         &mut f,
     )
     .unwrap_err();
-    assert!(e.message.contains("--probe VID:PID:SERIAL --yes"), "{e}");
+    assert!(
+        e.message
+            .to_string()
+            .contains("--probe VID:PID:SERIAL --yes"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -1050,10 +1111,18 @@ fn a_held_identity_lock_refuses_naming_the_owner() {
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(
         e.message
+            .to_string()
             .starts_with("mcu is owned by ks-printer (pid 4242)")
-            && e.message.contains("systemctl stop kiseki"),
+            && e.message.to_string().contains("systemctl stop kiseki"),
         "{e}"
     );
+    // The help is its own part of the message, rendered as one indented
+    // line after the first (K-749).
+    assert_eq!(e.message.help.len(), 1, "{e}");
+    assert!(e.message.help[0].starts_with("stop it (systemctl stop kiseki"));
+    let lines = e.message.lines();
+    assert!(lines[0].contains("\x1b[31m"), "{lines:?}");
+    assert!(lines[1].starts_with("  help: stop it"), "{lines:?}");
     assert!(f.log().is_empty(), "{:?}", f.log());
     drop(file);
 }
@@ -1081,9 +1150,10 @@ fn a_probe_wired_to_another_board_is_refused_naming_both() {
 
     assert!(
         e.message
+            .to_string()
             .contains("probe 1366:0101:000801 is NOT wired to mcu")
-            && e.message.contains("990203040506070809")
-            && e.message.contains(&format!("{want:#018x}")),
+            && e.message.to_string().contains("990203040506070809")
+            && e.message.to_string().contains(&format!("{want:#018x}")),
         "{e}"
     );
     refused_untouched(&f, &e);
@@ -1108,10 +1178,13 @@ fn identity_not_checked_needs_a_confirmation_yes_only_with_probe() {
     )
     .unwrap_err();
     assert!(
-        e.message.contains("identity not checked")
+        e.message.to_string().contains("identity not checked")
             && e.message
+                .to_string()
                 .contains("is probe 1366:0101:000801 wired to mcu (STM32G0B1RE)")
-            && e.message.contains("--probe VID:PID:SERIAL --yes"),
+            && e.message
+                .to_string()
+                .contains("--probe VID:PID:SERIAL --yes"),
         "{e}"
     );
     refused_untouched(&f, &e);
@@ -1150,7 +1223,10 @@ fn identity_not_checked_needs_a_confirmation_yes_only_with_probe() {
     let mut f = Fake::new("in-34");
     f.now.get_mut("/dev/ttyACM0").unwrap().1.state = Ok(BoardState::default());
     let e = run(target("in-34"), probe_req(), &mut f).unwrap_err();
-    assert!(e.message.contains("identity not checked"), "{e}");
+    assert!(
+        e.message.to_string().contains("identity not checked"),
+        "{e}"
+    );
     assert!(
         f.log()
             .iter()
@@ -1161,7 +1237,10 @@ fn identity_not_checked_needs_a_confirmation_yes_only_with_probe() {
     t.chip = "RP2040".into();
     t.rp2040 = true;
     let e = run(t, probe_req(), &mut f).unwrap_err();
-    assert!(e.message.contains("identity not checked"), "{e}");
+    assert!(
+        e.message.to_string().contains("identity not checked"),
+        "{e}"
+    );
     assert!(!f.log().iter().any(|l| l.contains("probe-rs read")));
 }
 
@@ -1241,15 +1320,20 @@ fn identity_not_checked_shared_rule_matrix() {
                     }
                     (true, false, false) => {
                         let e = r.unwrap_err();
-                        assert!(e.message.contains("not confirmed"), "{case}: {e}");
+                        assert!(
+                            e.message.to_string().contains("not confirmed"),
+                            "{case}: {e}"
+                        );
                         refused_untouched(&f, &e);
                         assert!(asked, "{case}");
                     }
                     (false, false, _) => {
                         let e = r.unwrap_err();
                         assert!(
-                            e.message.contains("no terminal")
-                                && e.message.contains("--probe VID:PID:SERIAL --yes"),
+                            e.message.to_string().contains("no terminal")
+                                && e.message
+                                    .to_string()
+                                    .contains("--probe VID:PID:SERIAL --yes"),
                             "{case}: {e}"
                         );
                         refused_untouched(&f, &e);
@@ -1281,7 +1365,7 @@ fn prebuilt_image_is_checked_before_probe_rs() {
     let mut f = Fake::new("a");
     let e = run(t.clone(), probe_req(), &mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
-    assert!(e.message.contains("0x0000000000000099"), "{e}");
+    assert!(e.message.to_string().contains("0x0000000000000099"), "{e}");
     assert!(f.log().is_empty(), "{:?}", f.log());
     // A missing file: refused the same way.
     let mut f = Fake::new("a");
@@ -1295,7 +1379,7 @@ fn prebuilt_image_is_checked_before_probe_rs() {
     )
     .unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
-    assert!(e.message.contains("missing.elf"), "{e}");
+    assert!(e.message.to_string().contains("missing.elf"), "{e}");
     assert!(f.log().is_empty(), "{:?}", f.log());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1406,7 +1490,7 @@ fn run_is_refused_where_flash_is() {
         ..Default::default()
     });
     let e = run(target("mv-9"), run_req(), &mut f).unwrap_err();
-    assert!(e.message.contains("is moving (motor 1"), "{e}");
+    assert!(e.message.to_string().contains("is moving (motor 1"), "{e}");
     refused_untouched(&f, &e);
 }
 
@@ -1421,7 +1505,9 @@ fn run_refuses_other_methods_and_the_h750() {
     )
     .unwrap_err();
     assert!(
-        e.message.contains("through a debug probe (probe-rs) only"),
+        e.message
+            .to_string()
+            .contains("through a debug probe (probe-rs) only"),
         "{e}"
     );
     let e = plan(
@@ -1432,12 +1518,14 @@ fn run_refuses_other_methods_and_the_h750() {
         },
     )
     .unwrap_err();
-    assert!(e.message.contains("not to `run`"), "{e}");
+    assert!(e.message.to_string().contains("not to `run`"), "{e}");
     let mut t = target("x");
     t.chip = "STM32H750VB".into();
     let e = plan(t, run_req()).unwrap_err();
     assert!(
-        e.message.contains("outside the flash map probe-rs has"),
+        e.message
+            .to_string()
+            .contains("outside the flash map probe-rs has"),
         "{e}"
     );
     let p = plan(target("x"), run_req()).unwrap();
@@ -1462,9 +1550,9 @@ fn run_without_an_id_or_on_can_takes_the_dead_board_route() {
     // No id, no --port, no --dead-board: refused at plan time, naming both ways.
     let e = plan(board_mode(), run_req()).unwrap_err();
     assert!(
-        e.message.contains("no device id")
-            && e.message.contains("--port TTY")
-            && e.message.contains("--dead-board"),
+        e.message.to_string().contains("no device id")
+            && e.message.to_string().contains("--port TTY")
+            && e.message.to_string().contains("--dead-board"),
         "{e}"
     );
     // With --port: found and checked on that port, like `flash`.
@@ -1523,7 +1611,7 @@ fn run_without_an_id_or_on_can_takes_the_dead_board_route() {
         &mut f,
     )
     .unwrap_err();
-    assert!(e.message.contains("state unknown"), "{e}");
+    assert!(e.message.to_string().contains("state unknown"), "{e}");
     refused_untouched(&f, &e);
     assert!(
         !f.log()
@@ -1544,8 +1632,10 @@ fn run_without_an_id_or_on_can_takes_the_dead_board_route() {
     )
     .unwrap_err();
     assert!(
-        e.message.contains("identity not checked")
-            && e.message.contains("--probe VID:PID:SERIAL --yes"),
+        e.message.to_string().contains("identity not checked")
+            && e.message
+                .to_string()
+                .contains("--probe VID:PID:SERIAL --yes"),
         "{e}"
     );
     assert!(!f.log().iter().any(|l| l.contains("probe-rs run")));
@@ -1598,9 +1688,9 @@ fn run_without_an_id_or_on_can_takes_the_dead_board_route() {
         t.can_interface = Some("can0".into());
         let e = plan(t.clone(), run_req()).unwrap_err();
         assert!(
-            e.message.contains("on a CAN link")
-                && e.message.contains("--dead-board")
-                && !e.message.contains("--port"),
+            e.message.to_string().contains("on a CAN link")
+                && e.message.to_string().contains("--dead-board")
+                && !e.message.to_string().contains("--port"),
             "{e}"
         );
         let e = plan(
@@ -1613,7 +1703,9 @@ fn run_without_an_id_or_on_can_takes_the_dead_board_route() {
         )
         .unwrap_err();
         assert!(
-            e.message.contains("--port names a USB serial device"),
+            e.message
+                .to_string()
+                .contains("--port names a USB serial device"),
             "{e}"
         );
         let p = plan(
@@ -1710,8 +1802,8 @@ fn another_link_kind_needs_allow_link_change() {
     let e = r.unwrap_err();
     refused_untouched(&f, &e);
     assert!(
-        e.message.contains("the link kind differs: the image is for STM32G0B1 (512 KiB flash), bootloader at 8 KiB, USB, board btt-skr-mini-e3-v3.0; the board runs STM32G0B1 (512 KiB flash), bootloader at 8 KiB, CAN, board btt-skr-mini-e3-v3.0")
-            && e.message.contains("--allow-link-change"),
+        e.message.to_string().contains("the link kind differs: the image is for STM32G0B1 (512 KiB flash), bootloader at 8 KiB, USB, board btt-skr-mini-e3-v3.0; the board runs STM32G0B1 (512 KiB flash), bootloader at 8 KiB, CAN, board btt-skr-mini-e3-v3.0")
+            && e.message.to_string().contains("--allow-link-change"),
         "{e}"
     );
     for r in [
@@ -1744,9 +1836,9 @@ fn another_cpu_needs_force_firmware_change() {
     let e = r.unwrap_err();
     refused_untouched(&f, &e);
     assert!(
-        e.message.contains("the CPU, board differ")
-            && e.message.contains("the board runs STM32H750")
-            && e.message.contains("--force-firmware-change"),
+        e.message.to_string().contains("the CPU, board differ")
+            && e.message.to_string().contains("the board runs STM32H750")
+            && e.message.to_string().contains("--force-firmware-change"),
         "{e}"
     );
     // --allow-link-change does not cover it.
@@ -1788,8 +1880,11 @@ fn an_old_format_running_image_needs_force_firmware_change() {
     refused_untouched(&f, &e);
     assert!(
         e.message
+            .to_string()
             .contains("the board runs an image built by an older firmware")
-            && e.message.contains("--force-firmware-change once"),
+            && e.message
+                .to_string()
+                .contains("--force-firmware-change once"),
         "{e}"
     );
     // --allow-link-change does not cover it.

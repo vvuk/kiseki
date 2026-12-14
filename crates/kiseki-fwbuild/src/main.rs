@@ -17,15 +17,19 @@ use std::process::ExitCode;
 /// Print a failure: its first line red, the rest as it is, then what was
 /// left alone (once, from the failure, instead of in every message), then
 /// `Failed.` ([`kiseki_term`]; the streams are stderr's).
-fn report(message: &str, nothing: Option<&str>) {
+fn report(message: &kiseki_term::Message, nothing: Option<&str>) {
     use kiseki_term::Term as _;
     let mut t = kiseki_term::StdTerm::stderr();
-    t.message(&kiseki_term::Message::error(message));
+    t.message(message);
     if let Some(line) = nothing {
         t.line(line);
     }
     t.line(&format!("\n{}", kiseki_term::failure("Failed.")));
 }
+
+/// What a failed run ends with: the exit code, the message and what was
+/// left alone.
+type Exit = (u8, Box<kiseki_term::Message>, Option<&'static str>);
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -56,7 +60,7 @@ fn main() -> ExitCode {
 
 /// Exit 1 for a build error; the flash step's own codes (1 failed after
 /// touching the board, 2 refused before touching it, 3 left in a bootloader).
-fn go(argv: &[String]) -> Result<(), (u8, String, Option<&'static str>)> {
+fn go(argv: &[String]) -> Result<(), Exit> {
     build(argv)?.map_or(Ok(()), |fp| {
         let mut env = kiseki_flash::SystemEnv::new(kiseki_time::Clock::real());
         match kiseki_flash::flash(&fp, &mut env) {
@@ -71,11 +75,9 @@ fn go(argv: &[String]) -> Result<(), (u8, String, Option<&'static str>)> {
 
 /// Parse, plan, print or build; the flash plan when `flash` or `run` remains
 /// to run.
-fn build(
-    argv: &[String],
-) -> Result<Option<kiseki_flash::FlashPlan>, (u8, String, Option<&'static str>)> {
+fn build(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Exit> {
     build_inner(argv).map_err(|e| match e {
-        Stop::Build(m) => (1, m, None),
+        Stop::Build(m) => (1, Box::new(m.into()), None),
         Stop::Flash(f) => (f.kind as u8, f.message, f.nothing),
     })
 }

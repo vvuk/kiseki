@@ -227,6 +227,7 @@ fn comes_back_with_the_old_hash() {
     assert_eq!(e.kind, ExitKind::Failed);
     assert!(
         e.message
+            .to_string()
             .contains(&format!("came back as `skr` with build hash {OLD:#018x}")),
         "{e}"
     );
@@ -246,7 +247,9 @@ fn never_comes_back() {
     let e = b.run(target("skr"), req()).unwrap_err();
     assert_eq!(e.kind, ExitKind::Failed);
     assert!(
-        e.message.contains("did not come back as `skr` within 2 s"),
+        e.message
+            .to_string()
+            .contains("did not come back as `skr` within 2 s"),
         "{e}"
     );
 }
@@ -269,6 +272,7 @@ fn comes_back_under_the_old_id() {
     assert_eq!(e.kind, ExitKind::Failed);
     assert!(
         e.message
+            .to_string()
             .contains("still on USB under its old id `skr-old`"),
         "{e}"
     );
@@ -284,8 +288,10 @@ fn the_tool_fails_midway() {
     let e = b.run(target("skr"), req()).unwrap_err();
     assert_eq!(e.kind, ExitKind::Failed);
     assert!(
-        e.message.contains("`probe-rs download` failed (exit 3)")
-            && e.message.contains("partly written"),
+        e.message
+            .to_string()
+            .contains("`probe-rs download` failed (exit 3)")
+            && e.message.to_string().contains("partly written"),
         "{e}"
     );
     assert!(!b.tool_log().contains("reset"));
@@ -304,7 +310,12 @@ fn two_probes_are_refused() {
     );
     let e = b.run(target("skr"), req()).unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
-    assert!(e.message.contains("2 debug probes are attached"), "{e}");
+    assert!(
+        e.message
+            .to_string()
+            .contains("2 debug probes are attached"),
+        "{e}"
+    );
     no_tool_write(&b);
 }
 
@@ -330,6 +341,7 @@ fn energised_board_refused_then_forced() {
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(
         e.message
+            .to_string()
             .contains("motor 0 is enabled and holding; resetting releases it"),
         "{e}"
     );
@@ -375,8 +387,9 @@ fn owned_by_a_daemon_nothing_reaches_the_pty() {
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(
         e.message
+            .to_string()
             .starts_with("mcu is owned by ks-printer (pid 4242)")
-            && e.message.contains("systemctl stop kiseki"),
+            && e.message.to_string().contains("systemctl stop kiseki"),
         "{e}"
     );
     assert!(b.tool_log().is_empty());
@@ -403,7 +416,8 @@ fn silent_board_is_refused_non_interactive() {
     let e = b.run(target("skr"), req()).unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(
-        e.message.contains("does not answer Identify") && e.message.contains("--dead-board"),
+        e.message.to_string().contains("does not answer Identify")
+            && e.message.to_string().contains("--dead-board"),
         "{e}"
     );
     let e = b
@@ -417,7 +431,8 @@ fn silent_board_is_refused_non_interactive() {
         .unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(
-        e.message.contains("state unknown") && e.message.contains("no terminal to ask"),
+        e.message.to_string().contains("state unknown")
+            && e.message.to_string().contains("no terminal to ask"),
         "{e}"
     );
     assert!(b.tool_log().is_empty(), "{}", b.tool_log());
@@ -436,6 +451,7 @@ fn a_probe_on_another_board_is_refused_before_the_write() {
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(
         e.message
+            .to_string()
             .contains("probe 1366:0101:000801 is NOT wired to mcu"),
         "{e}"
     );
@@ -530,7 +546,10 @@ fn a_timeout_kills_the_whole_process_group() {
     p.timeouts.short_tool = Duration::from_secs(10);
     let e = flash(&p, &mut b.env()).unwrap_err();
     assert_eq!(e.kind, ExitKind::Failed);
-    assert!(e.message.contains("did not finish within"), "{e}");
+    assert!(
+        e.message.to_string().contains("did not finish within"),
+        "{e}"
+    );
     let pid: i32 = std::fs::read_to_string(&pidfile)
         .unwrap()
         .trim()

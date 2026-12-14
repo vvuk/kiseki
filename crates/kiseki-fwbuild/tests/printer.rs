@@ -581,7 +581,11 @@ fn can_flash_plan() {
     ] {
         let e = fp(flags).unwrap_err();
         assert_eq!(e.kind, ExitKind::Refused);
-        assert!(e.message.contains(want), "{flags}: {}", e.message);
+        assert!(
+            e.message.to_string().contains(want),
+            "{flags}: {}",
+            e.message
+        );
     }
     assert!(fp("--can-interface can0").is_ok());
 }

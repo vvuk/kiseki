@@ -262,7 +262,7 @@ fn flash_retried_every_two_seconds_does_not_keep_a_dead_hosts_board_on() {
         if clk.now() >= next && released.is_none() {
             let e = flash(&p, &mut env).unwrap_err();
             assert_eq!(e.kind, ExitKind::Refused, "{e}");
-            refusals.push((clk.elapsed(last), e.message));
+            refusals.push((clk.elapsed(last), e.message.to_string()));
             next += Duration::from_secs(2);
         }
         clk.sleep(Duration::from_millis(10));
@@ -304,9 +304,13 @@ fn flash_retried_every_two_seconds_does_not_keep_a_dead_hosts_board_on() {
     // the run is not refused for an unknown state. It goes on to the
     // probe, which finds none here.
     let e = flash(&p, &mut env).unwrap_err();
-    assert!(e.message.contains("no debug probe found"), "{e}");
     assert!(
-        !e.message.contains("state is unknown") && !e.message.to_lowercase().contains("heater"),
+        e.message.to_string().contains("no debug probe found"),
+        "{e}"
+    );
+    assert!(
+        !e.message.to_string().contains("state is unknown")
+            && !e.message.to_string().to_lowercase().contains("heater"),
         "{e}"
     );
     let state = read_state(&mut client.borrow_mut()).unwrap();

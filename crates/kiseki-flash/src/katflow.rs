@@ -15,12 +15,13 @@ use crate::katapult::assumed::Assumption;
 use crate::katapult::client::{Client, KError, Port, Stage, transfer};
 use crate::katapult::proto::ConnectInfo;
 use crate::{ExitKind, Failure, FlashPlan};
+use kiseki_term::Message;
 use std::path::{Path, PathBuf};
 
-pub(crate) fn in_bootloader(m: impl Into<String>) -> Failure {
+pub(crate) fn in_bootloader(m: impl Into<Message>) -> Failure {
     Failure {
         kind: ExitKind::InBootloader,
-        message: m.into(),
+        message: Box::new(m.into()),
         nothing: None,
     }
 }
@@ -140,11 +141,11 @@ pub(crate) fn confirm_reset(
 ) -> Result<(), Failure> {
     if !reasons.is_empty() {
         if !env.interactive() {
-            return Err(Failure::refused(format!(
-                "{name}: not confirmed and no terminal to ask\n\
-                 help: run it on a terminal, or (after supporting the axes) with --accept-unknown-state{}",
-                crate::out::list_lines("To confirm", reasons)
-            )));
+            return Err(Failure::refused(
+                Message::error(format!("{name}: not confirmed and no terminal to ask"))
+                    .help("run it on a terminal, or (after supporting the axes) with --accept-unknown-state")
+                    .list("To confirm", reasons.to_vec()),
+            ));
         }
         env.gap();
         for c in reasons {
@@ -181,18 +182,22 @@ pub(crate) fn run(
         ..
     } = pre;
     let Some(path) = path else {
-        return Err(Failure::refused(format!(
-            "{name} was not found on its link: Katapult is reached through the running image\n\
-             help: a board already waiting in Katapult is named with --port <its node>"
-        )));
+        return Err(Failure::refused(
+            Message::error(format!(
+                "{name} was not found on its link: Katapult is reached through the running image"
+            ))
+            .help("a board already waiting in Katapult is named with --port <its node>"),
+        ));
     };
     let shown = path.display().to_string();
     // The bootloader is matched to this board by the USB port path only.
     let Some(usb) = usb_before else {
-        return Err(Failure::refused(format!(
-            "{name} on {shown}: no USB port path in sysfs, so the bootloader could not be matched to this board\n\
-             help: a board already waiting in Katapult is named with --port <its node>"
-        )));
+        return Err(Failure::refused(
+            Message::error(format!(
+                "{name} on {shown}: no USB port path in sysfs, so the bootloader could not be matched to this board"
+            ))
+            .help("a board already waiting in Katapult is named with --port <its node>"),
+        ));
     };
     env.gap();
     env.notice(&format!(
@@ -217,10 +222,12 @@ pub(crate) fn run(
                     env.line("Entering Katapult");
                 }
                 Ok(k) => {
-                    return Err(Failure::refused_written(format!(
-                        "{name} runs an image built for bootloader {k:?}, not Katapult: it would not reset into Katapult\n\
-                         help: flash it by the method its image was built for"
-                    )));
+                    return Err(Failure::refused_written(
+                        Message::error(format!(
+                            "{name} runs an image built for bootloader {k:?}, not Katapult: it would not reset into Katapult"
+                        ))
+                        .help("flash it by the method its image was built for"),
+                    ));
                 }
                 Err(e) if e.starts_with("refused") => {
                     return Err(Failure::refused_written(format!(
@@ -259,14 +266,16 @@ pub(crate) fn run(
             |env| env.open_katapult(&node),
         )
         .map_err(|e| {
-            in_bootloader(format!(
-                "{name} is in Katapult on {} but cannot be opened ({e})\n\
-                 its old image is intact; it waits in Katapult (power-cycling starts the old image)\n\
-                 help: `Permission denied`: check the udev rule and the `dialout` group (docs/user/05-flashing.md); \
-                 `busy`: another program (ModemManager) holds the port{}",
-                node.display(),
-                recover(&node)
-            ))
+            in_bootloader(
+                Message::error(format!(
+                    "{name} is in Katapult on {} but cannot be opened ({e})",
+                    node.display()
+                ))
+                .detail("its old image is intact; it waits in Katapult (power-cycling starts the old image)")
+                .detail(recover(&node))
+                .help("`Permission denied`: check the udev rule and the `dialout` group (docs/user/05-flashing.md); \
+                       `busy`: another program (ModemManager) holds the port"),
+            )
         })?;
         write(p, env, &name, port, img, &node, &usb)?;
         come_back(p, env, &name, &new_id, Some(&usb), answered_id.as_deref())
@@ -322,12 +331,12 @@ pub(crate) fn already_in(
             |env| env.open_katapult(&node),
         )
         .map_err(|e| {
-            Failure::refused(format!(
-                "{port}: {e}\n\
-                 the board is still in Katapult\n\
-                 help: `Permission denied`: check the udev rule and the `dialout` group (docs/user/05-flashing.md); \
-                 `busy`: another program (ModemManager) holds the port"
-            ))
+            Failure::refused(
+                Message::error(format!("{port}: {e}"))
+                    .detail("the board is still in Katapult")
+                    .help("`Permission denied`: check the udev rule and the `dialout` group (docs/user/05-flashing.md); \
+                           `busy`: another program (ModemManager) holds the port"),
+            )
         })?;
         let usb_shown = usb.clone().unwrap_or_else(|| "?".into());
         write(p, env, &name, kp, img, &node, &usb_shown)?;
@@ -369,38 +378,45 @@ fn wait_for_katapult(
             }
             [] => {}
             many => {
-                return Err(in_bootloader(format!(
-                    "{} Katapult devices on USB {usb}, where {name} was: written to none of them\n\
-                     help: name the right one with --port{}",
-                    many.len(),
-                    crate::out::list_lines(
+                return Err(in_bootloader(
+                    Message::error(format!(
+                        "{} Katapult devices on USB {usb}, where {name} was: written to none of them",
+                        many.len()
+                    ))
+                    .help("name the right one with --port")
+                    .list(
                         "Katapult devices",
-                        &many
-                            .iter()
+                        many.iter()
                             .map(|t| t.node.display().to_string())
-                            .collect::<Vec<_>>()
-                    )
-                )));
+                            .collect(),
+                    ),
+                ));
             }
         }
         if env.interrupted() {
-            return Err(Failure::failed(format!(
-                "interrupted while waiting for {name}'s bootloader: nothing was written\n\
-                 its old image is intact; it waits in Katapult (power-cycle to start the old image) or runs the old image"
-            )));
+            return Err(Failure::failed(
+                Message::error(format!(
+                    "interrupted while waiting for {name}'s bootloader: nothing was written"
+                ))
+                .detail("its old image is intact; it waits in Katapult (power-cycle to start the old image) or runs the old image"),
+            ));
         }
         if clock.now() >= end {
             let seen: Vec<String> = ttys
                 .iter()
                 .map(|t| format!("{} (USB {}, {})", t.node.display(), t.usb_path, t.usb_id))
                 .collect();
-            return Err(Failure::failed(format!(
-                "no Katapult device appeared on USB {usb}, where {name} was, within {} s: nothing was written\n\
-                 {name} is probably running its old image (the reset did not reach Katapult)\n\
-                 help: check `ks-device devices`, or name a waiting Katapult with --port{}",
-                p.timeouts.bootloader.as_secs(),
-                crate::out::list_lines("USB serial devices", &seen)
-            )));
+            return Err(Failure::failed(
+                Message::error(format!(
+                    "no Katapult device appeared on USB {usb}, where {name} was, within {} s: nothing was written",
+                    p.timeouts.bootloader.as_secs()
+                ))
+                .detail(format!(
+                    "{name} is probably running its old image (the reset did not reach Katapult)"
+                ))
+                .help("check `ks-device devices`, or name a waiting Katapult with --port")
+                .list("USB serial devices", seen),
+            ));
         }
         clock.sleep(p.timeouts.poll);
     }
@@ -412,7 +428,7 @@ fn wait_for_katapult(
 /// failure.
 fn recover(node: &Path) -> String {
     format!(
-        "\nrecover: run again with --port {} --yes while it waits, or flash through the debug probe \
+        "recover: run again with --port {} --yes while it waits, or flash through the debug probe \
          (--flash-method probe-rs --dead-board, which does not depend on Katapult's replies)",
         node.display()
     )
@@ -420,11 +436,10 @@ fn recover(node: &Path) -> String {
 
 /// The note added when a reply contradicted an assumed layout: a line of
 /// its own in the failure.
-pub(crate) fn layout_note(a: Option<Assumption>) -> String {
+pub(crate) fn layout_note(a: Option<Assumption>) -> Option<String> {
     a.map(|a| {
-        format!("\nthe reply contradicts {a}: report this message (docs/katapult-interface.md)")
+        format!("the reply contradicts {a}: report this message (docs/katapult-interface.md)")
     })
-    .unwrap_or_default()
 }
 
 /// What the block at the application start holds before the write, as a
@@ -488,10 +503,16 @@ pub(crate) fn write_session(
             KError::Layout { assumption, .. } => Some(*assumption),
             _ => None,
         });
-        in_bootloader(format!(
-            "Katapult on {at} does not answer CONNECT as expected ({e})\n\
-             nothing was written, {name}'s old image is intact (power-cycle to start it){note}{again}"
-        ))
+        in_bootloader(
+            Message::error(format!(
+                "Katapult on {at} does not answer CONNECT as expected ({e})"
+            ))
+            .detail(format!(
+                "nothing was written, {name}'s old image is intact (power-cycle to start it)"
+            ))
+            .detail_opt(note)
+            .detail(again),
+        )
     })?;
     env.gap();
     env.line(&format!(
@@ -509,9 +530,10 @@ pub(crate) fn write_session(
         .and_then(|()| check_extent(info.app_start, info.block_size, img.len(), end))
     {
         let r = abort(&mut c);
-        return Err(Failure::failed(format!(
-            "refused before writing: {why}\nnothing was written; {r}"
-        )));
+        return Err(Failure::failed(
+            Message::error(format!("refused before writing: {why}"))
+                .detail(format!("nothing was written; {r}")),
+        ));
     }
     let block = info.block_size as usize;
     let total = img.len().div_ceil(block);
@@ -527,11 +549,15 @@ pub(crate) fn write_session(
                 _ => None,
             });
             let r = abort(&mut c);
-            return Err(Failure::failed(format!(
-                "the read-back check of the blocks at {:#010x} and {last:#010x} failed ({e})\n\
-                 nothing was written; {r}{note}{again}",
-                info.app_start
-            )));
+            return Err(Failure::failed(
+                Message::error(format!(
+                    "the read-back check of the blocks at {:#010x} and {last:#010x} failed ({e})",
+                    info.app_start
+                ))
+                .detail(format!("nothing was written; {r}"))
+                .detail_opt(note)
+                .detail(again),
+            ));
         }
     }
     env.gap();
@@ -573,35 +599,58 @@ pub(crate) fn write_session(
             Err(match e.stage {
                 Stage::BeforeWrite => {
                     let r = abort(&mut c);
-                    Failure::failed(format!(
-                        "{head} before the first block\nnothing was written, {name}'s old image is intact; {r}"
-                    ))
+                    Failure::failed(
+                        Message::error(format!("{head} before the first block")).detail(format!(
+                            "nothing was written, {name}'s old image is intact; {r}"
+                        )),
+                    )
                 }
                 Stage::Writing { done: 0, .. } if e.assumption().is_some() => {
-                    in_bootloader(format!(
-                        "{head} at the first block ({})\n\
-                         the first page at {:#010x} was erased: {name} has NO runnable application and waits in Katapult\n\
-                         the bootloader itself is intact; COMPLETE was not sent\n\
-                         help: run the flash again once the cause is fixed (until then it fails the same way){note}{again}",
-                        e.why, info.app_start
-                    ))
+                    in_bootloader(
+                        Message::error(format!("{head} at the first block ({})", e.why))
+                            .detail(format!(
+                                "the first page at {:#010x} was erased: {name} has NO runnable application and waits in Katapult",
+                                info.app_start
+                            ))
+                            .detail("the bootloader itself is intact; COMPLETE was not sent")
+                            .detail_opt(note)
+                            .detail(again)
+                            .help("run the flash again once the cause is fixed (until then it fails the same way)"),
+                    )
                 }
-                Stage::Writing { done, total } => in_bootloader(format!(
-                    "{head} at block {} of {total}, address {:#010x} ({})\n\
-                     {name} holds a PARTIAL image and waits in Katapult; the bootloader itself is intact{note}{again}",
-                    done + 1,
-                    info.app_start as usize + done * block,
-                    e.why
-                )),
-                Stage::Verifying => in_bootloader(format!(
-                    "{head} while reading the image back ({})\n\
-                     every block was written, not every block was checked; {name} waits in Katapult, not started (COMPLETE was not sent){note}{again}",
-                    e.why
-                )),
-                Stage::Mismatch { addr } => in_bootloader(format!(
-                    "VERIFY FAILED: the block at {addr:#010x} reads back different from the image\n\
-                     {name} holds a damaged image and waits in Katapult, not started{again}"
-                )),
+                Stage::Writing { done, total } => in_bootloader(
+                    Message::error(format!(
+                        "{head} at block {} of {total}, address {:#010x} ({})",
+                        done + 1,
+                        info.app_start as usize + done * block,
+                        e.why
+                    ))
+                    .detail(format!(
+                        "{name} holds a PARTIAL image and waits in Katapult; the bootloader itself is intact"
+                    ))
+                    .detail_opt(note)
+                    .detail(again),
+                ),
+                Stage::Verifying => in_bootloader(
+                    Message::error(format!(
+                        "{head} while reading the image back ({})",
+                        e.why
+                    ))
+                    .detail(format!(
+                        "every block was written, not every block was checked; {name} waits in Katapult, not started (COMPLETE was not sent)"
+                    ))
+                    .detail_opt(note)
+                    .detail(again),
+                ),
+                Stage::Mismatch { addr } => in_bootloader(
+                    Message::error(format!(
+                        "VERIFY FAILED: the block at {addr:#010x} reads back different from the image"
+                    ))
+                    .detail(format!(
+                        "{name} holds a damaged image and waits in Katapult, not started"
+                    ))
+                    .detail(again),
+                ),
                 Stage::Completing => {
                     // The bootloader resets right after its reply, so the
                     // reply can be lost with the USB device; whether the

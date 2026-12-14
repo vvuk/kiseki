@@ -59,8 +59,8 @@ fn a_bootloader_on_another_usb_path_is_refused() {
     let e = b.run(Request::default()).unwrap_err();
     let out = w.finish();
     assert_eq!(e.kind, ExitKind::Failed);
-    assert!(e.message.contains("no Katapult device"), "{e}");
-    assert!(e.message.contains("USB 1-4"), "{e}");
+    assert!(e.message.to_string().contains("no Katapult device"), "{e}");
+    assert!(e.message.to_string().contains("USB 1-4"), "{e}");
     assert_eq!(out.received, 0, "bytes reached the other bootloader");
 }
 
@@ -72,7 +72,7 @@ fn an_energised_board_is_never_reset() {
     let e = b.run(Request::default()).unwrap_err();
     let out = w.finish();
     assert_eq!(e.kind, ExitKind::Refused);
-    assert!(e.message.contains("enabled and holding"), "{e}");
+    assert!(e.message.to_string().contains("enabled and holding"), "{e}");
     assert!(!out.entered, "the board was reset");
 }
 
