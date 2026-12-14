@@ -12,7 +12,7 @@ use kiseki_proto::identity::Identity;
 use kiseki_proto::{Describe, GetPosition, Position, SCHEMA_HASH};
 use kiseki_time::Clock;
 use std::ffi::OsString;
-use std::io::{BufRead, IsTerminal, Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -187,8 +187,10 @@ pub fn progress_bar(phase: Phase, done: usize, total: usize) -> String {
     )
 }
 
-/// The machine the flash step runs on.
-pub trait Env {
+/// The machine the flash step runs on. What it says to the user goes
+/// through its [`kiseki_term::Term`] (the real one ends an open progress
+/// bar first).
+pub trait Env: kiseki_term::Term {
     /// Time source of every wait.
     fn clock(&self) -> Clock;
     /// The Kiseki USB devices present: (device id, serial path).
@@ -210,11 +212,6 @@ pub trait Env {
     ) -> Result<(Option<i32>, String), String>;
     /// Whether a person can answer questions (standard input is a terminal).
     fn interactive(&self) -> bool;
-    /// Ask a yes/no question; true only for `y` or `yes`.
-    fn ask(&mut self, prompt: &str) -> bool;
-    /// Tell the user something (the line may hold styles, which the
-    /// real environment's stream strips off a terminal).
-    fn say(&mut self, line: &str);
     /// A step of `phase` finished: `done` of `total` units. Drawn as a
     /// progress bar by the real environment; the default shows nothing.
     fn progress(&self, _phase: Phase, _done: usize, _total: usize) {}
@@ -619,6 +616,23 @@ pub mod interrupt {
     }
 }
 
+impl kiseki_term::Term for SystemEnv {
+    fn line(&mut self, text: &str) {
+        // A failed write is ignored (StdTerm): after a hangup `println!`
+        // would panic (exit 101 instead of the flash's own code).
+        self.end_bar();
+        kiseki_term::StdTerm::stdout().line(text);
+    }
+
+    fn confirm(&mut self, question: &str) -> bool {
+        if !self.interactive() {
+            return false;
+        }
+        self.end_bar();
+        kiseki_term::StdTerm::stdout().prompt(question)
+    }
+}
+
 impl Env for SystemEnv {
     fn clock(&self) -> Clock {
         self.clock.clone()
@@ -667,28 +681,6 @@ impl Env for SystemEnv {
     fn interactive(&self) -> bool {
         self.interactive
             .unwrap_or_else(|| std::io::stdin().is_terminal())
-    }
-
-    fn ask(&mut self, prompt: &str) -> bool {
-        if !self.interactive() {
-            return false;
-        }
-        self.end_bar();
-        let _ = write!(std::io::stdout(), "{prompt} [y/N] ");
-        let _ = std::io::stdout().flush();
-        let mut l = String::new();
-        if std::io::stdin().lock().read_line(&mut l).is_err() {
-            return false;
-        }
-        matches!(l.trim().to_ascii_lowercase().as_str(), "y" | "yes")
-    }
-
-    fn say(&mut self, line: &str) {
-        // Not `println!`: after a hangup (SIGHUP, a closed terminal) the
-        // write fails with EIO and `println!` would panic (exit 101
-        // instead of the flash's own code).
-        self.end_bar();
-        let _ = writeln!(kiseki_term::stdout(), "{line}");
     }
 
     fn progress(&self, phase: Phase, done: usize, total: usize) {

@@ -112,7 +112,7 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
         Some(bytes) => {
             let (h, note) = crate::check_prebuilt(t, bytes, req)?;
             if let Some(n) = note {
-                env.say(&n);
+                env.line(&n);
             }
             if h == t.build_hash {
                 p
@@ -176,32 +176,31 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
             )));
         }
         Finding::Port(port) => {
-            crate::out::header(env, &name, port);
+            env.heading(&name, port);
             Some(PathBuf::from(port))
         }
         Finding::ProbeOnly { why } => {
-            crate::out::header(env, &name, &format!("debug probe only ({why})"));
-            crate::out::note(env, "--dead-board: nothing is asked over the link");
+            env.heading(&name, &format!("debug probe only ({why})"));
+            env.notice("--dead-board: nothing is asked over the link");
             None
         }
         Finding::ById { id, previous } => {
             let devs = env.usb_devices();
             if let Some((_, path)) = devs.iter().find(|(i, _)| i == id) {
-                crate::out::header(env, &name, &path.display().to_string());
+                env.heading(&name, &path.display().to_string());
                 Some(path.clone())
             } else if let Some((prev, path)) = previous
                 .as_ref()
                 .and_then(|pr| devs.iter().find(|(i, _)| i == pr))
             {
-                crate::out::header(env, &name, &path.display().to_string());
-                crate::out::note(
-                    env,
-                    &format!("Found under its previous id `{prev}`, comes back as `{id}`"),
-                );
+                env.heading(&name, &path.display().to_string());
+                env.notice(&format!(
+                    "Found under its previous id `{prev}`, comes back as `{id}`"
+                ));
                 Some(path.clone())
             } else if req.dead_board {
-                crate::out::header(env, &name, &format!("debug probe only (`{id}` not on USB)"));
-                crate::out::note(env, "--dead-board: nothing is asked over the link");
+                env.heading(&name, &format!("debug probe only (`{id}` not on USB)"));
+                env.notice("--dead-board: nothing is asked over the link");
                 None
             } else {
                 let seen = id_list(&devs);
@@ -278,7 +277,7 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
                                 .unwrap_or_default(),
                             kiseki_term::bold(format!("{:#018x}", ident.build_hash))
                         );
-                        env.say(&l);
+                        env.line(&l);
                         // The image against the one the board runs (K-622).
                         match crate::firmware_change(
                             t.build_hash,
@@ -288,7 +287,7 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
                             "the board runs",
                             req,
                         ) {
-                            Ok(Some(n)) => crate::out::note(env, &n),
+                            Ok(Some(n)) => env.notice(&n),
                             Ok(None) => {}
                             Err(why) => {
                                 return Err(Failure::refused(format!("{name}: {why}")));
@@ -383,14 +382,14 @@ pub(crate) fn check_known(
                          help: release the drivers (they also release at the board's host-loss timeout once no host talks to it; this tool's reads do not count), or support the axis and add --force-release"
                     )));
                 }
-                crate::out::note(env, &format!("{name}: {what} (--force-release)"));
+                env.notice(&format!("{name}: {what} (--force-release)"));
             }
         }
         Known::Unknown(why) => {
             unknown_state = true;
-            crate::out::note(env, &format!("State unknown: {why}"));
+            env.notice(&format!("State unknown: {why}"));
             if req.accept_unknown_state {
-                crate::out::note(env, "--accept-unknown-state: continuing");
+                env.notice("--accept-unknown-state: continuing");
             } else if !env.interactive() {
                 // Refused before the probe is touched at all. With the
                 // state unknown the UID was not read either, so the
@@ -546,13 +545,11 @@ fn probe_rest(
                     kiseki_proto::identity::chip_suffix(h),
                     &format!("UID {} read through the debug probe {sel}", hex(&uid)),
                 )?;
-                env.say(&format!(
+                env.line(&format!(
                     "Chip suffix: the chip behind the probe gives `{new_id}`"
                 ));
             }
-            Err(e) => crate::out::note(
-                env,
-                &format!(
+            Err(e) => env.notice(&format!(
                     "Chip suffix not checked ({e}): another board of this kind comes back under another id"
                 ),
             ),
@@ -586,21 +583,20 @@ fn probe_rest(
         },
     };
 
-    crate::out::blank(env);
+    env.gap();
     let l = format!(
         "Debug probe: {} ({})",
         kiseki_term::bold(&entry.line),
         t.chip
     );
-    env.say(&l);
+    env.line(&l);
     match &identity {
-        Ok(_) => env.say(&format!("Identity checked: the chip behind it is {name}")),
+        Ok(_) => env.line(&format!("Identity checked: the chip behind it is {name}")),
         Err(why) => {
-            crate::out::note(env, &format!("Identity not checked: {why}"));
-            crate::out::note(
-                env,
-                &format!("The probe writes the board it is wired to; checked: {checked}"),
-            );
+            env.notice(&format!("Identity not checked: {why}"));
+            env.notice(&format!(
+                "The probe writes the board it is wired to; checked: {checked}"
+            ));
             // The shared rule (confirm.rs): --probe with --yes answers it;
             // a terminal is asked (with any other reason, in one question).
             let q = format!("is probe {sel} wired to {name} ({})?", t.chip);
@@ -630,15 +626,15 @@ fn probe_rest(
                 crate::out::list_lines("To confirm", &confirm)
             )));
         }
-        crate::out::blank(env);
+        env.gap();
         for c in &confirm {
-            crate::out::note(env, c);
+            env.notice(c);
         }
         if !crate::confirm::go_ahead(env) {
             return Err(Failure::refused("not confirmed"));
         }
     } else if env.interactive() && !req.yes {
-        crate::out::blank(env);
+        env.gap();
         // Only a board that is running resets into its bootloader; the
         // unknown and probe-only cases printed their own warning above.
         if !crate::confirm::go_ahead(env) {
@@ -659,8 +655,8 @@ fn probe_rest(
         Some(c) => probe::download_command(&p.target.chip, &sel, c.path()),
         None => p.download_command(&sel),
     };
-    crate::out::blank(env);
-    env.say(&format!("running: {}", dl.render()));
+    env.gap();
+    env.line(&format!("running: {}", dl.render()));
     match env.run(&dl, p.timeouts.download) {
         Ok(Some(0)) if env.interrupted() => {
             return Err(Failure::failed(format!(
@@ -698,7 +694,7 @@ fn probe_rest(
         // SIGINT). No come-back check.
         let elf = copy.as_ref().map_or(p.target.elf.as_path(), |c| c.path());
         let run = probe::run_command(&p.target.chip, &sel, elf);
-        env.say(&format!("running: {}", run.render()));
+        env.line(&format!("running: {}", run.render()));
         let r = env.run(&run, crate::RUN_TIMEOUT);
         drop(copy);
         if env.interrupted() {
@@ -722,7 +718,7 @@ fn probe_rest(
     // reset and the come-back wait.
     drop(copy);
     let rs = p.reset_command(&sel);
-    env.say(&format!("running: {}", rs.render()));
+    env.line(&format!("running: {}", rs.render()));
     match env.run(&rs, p.timeouts.short_tool) {
         Ok(Some(0)) => {}
         r => {
@@ -920,7 +916,7 @@ fn read_probe_uid(
     addr: u32,
 ) -> Result<[u8; 12], String> {
     let rd = probe::read_uid_command(&p.target.chip, sel, addr);
-    env.say(&format!("running: {}", rd.render()));
+    env.line(&format!("running: {}", rd.render()));
     match env.capture(&rd, p.timeouts.short_tool) {
         Ok((Some(0), out)) => probe::parse_uid_words(&out)
             .ok_or_else(|| format!("`probe-rs read` gave no UID words: {}", out.trim())),

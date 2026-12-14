@@ -73,12 +73,9 @@ fn confirm_unchecked(
     what: &str,
     checked: &str,
 ) -> Result<(), Failure> {
-    crate::out::blank(env);
-    crate::out::note(
-        env,
-        &format!("Erasing and writing whichever RP2040 is {what}"),
-    );
-    crate::out::note(env, &format!("Identity not checked: only {checked}"));
+    env.gap();
+    env.notice(&format!("Erasing and writing whichever RP2040 is {what}"));
+    env.notice(&format!("Identity not checked: only {checked}"));
     unchecked_rule(p, env, name, &format!("only {checked} was checked"))
 }
 
@@ -129,15 +126,12 @@ pub(crate) fn run(
              help: hold BOOT while plugging it in, then run again with --usb-path {usb}"
         )));
     }
-    crate::out::blank(env);
-    crate::out::note(
-        env,
-        &format!(
-            "Rebooting into the RP2040 ROM to write {} pages in {} sectors",
-            img.pages.len(),
-            img.sectors
-        ),
-    );
+    env.gap();
+    env.notice(&format!(
+        "Rebooting into the RP2040 ROM to write {} pages in {} sectors",
+        img.pages.len(),
+        img.sectors
+    ));
     confirm_reset(p, env, &name, &reasons)?;
 
     env.hold_interrupts(true);
@@ -147,8 +141,8 @@ pub(crate) fn run(
             .map_err(|e| Failure::refused(format!("{name}: {e}")))?;
         match s.enter_bootloader() {
             Ok(kiseki_proto::BootloaderKind::RomUsb | kiseki_proto::BootloaderKind::Simulated) => {
-                crate::out::blank(env);
-                env.say("Rebooting into the ROM bootloader");
+                env.gap();
+                env.line("Rebooting into the ROM bootloader");
             }
             Ok(k) => {
                 return Err(Failure::refused_written(format!(
@@ -161,11 +155,10 @@ pub(crate) fn run(
                 )));
             }
             Err(e) => {
-                crate::out::blank(env);
-                crate::out::note(
-                    env,
-                    &format!("No reply to the bootloader request ({e}); it may be rebooting"),
-                );
+                env.gap();
+                env.notice(&format!(
+                    "No reply to the bootloader request ({e}); it may be rebooting"
+                ));
             }
         }
         drop(s);
@@ -191,7 +184,7 @@ fn wait_for_rom(
         let here: Vec<&BootDevice> = all.iter().filter(|d| d.usb_path == usb).collect();
         match here.as_slice() {
             [d] => {
-                env.say(&format!(
+                env.line(&format!(
                     "RP2040 boot device on USB {usb} (serial {})",
                     if d.serial.is_empty() { "?" } else { &d.serial }
                 ));
@@ -285,8 +278,8 @@ fn write_rom(
             recover(usb)
         ))
     })?;
-    crate::out::blank(env);
-    env.say(&format!(
+    env.gap();
+    env.line(&format!(
         "writing {} pages ({} sectors), then reading every page back:",
         img.pages.len(),
         img.sectors
@@ -350,15 +343,14 @@ fn write_rom(
             )));
         }
     }
-    crate::out::blank(env);
-    env.say(&format!("Done: verified {} pages", img.pages.len()));
+    env.gap();
+    env.line(&format!("Done: verified {} pages", img.pages.len()));
     if let Err(e) = c.reboot(500) {
         // The ROM may reboot before its acknowledgement arrives; the
         // come-back check decides.
-        crate::out::note(
-            env,
-            &format!("REBOOT not acknowledged ({e}); the come-back check decides"),
-        );
+        env.notice(&format!(
+            "REBOOT not acknowledged ({e}); the come-back check decides"
+        ));
     }
     Ok(())
 }
@@ -397,11 +389,10 @@ pub(crate) fn already_in(
             )));
         }
     };
-    crate::out::header(env, &name, &format!("USB {usb}"));
-    crate::out::note(
-        env,
-        &format!("Found RP2040 in its ROM bootloader; it must come back as `{new_id}`"),
-    );
+    env.heading(&name, &format!("USB {usb}"));
+    env.notice(&format!(
+        "Found RP2040 in its ROM bootloader; it must come back as `{new_id}`"
+    ));
     confirm_unchecked(
         p,
         env,
@@ -451,11 +442,10 @@ pub(crate) fn uf2_dir(
             )));
         }
         (Some(m), _) => {
-            crate::out::header(env, &name, &shown.to_string());
-            crate::out::note(
-                env,
-                &format!("Boot drive of the RP2040 on USB {m}; it must come back as `{new_id}`"),
-            );
+            env.heading(&name, &shown.to_string());
+            env.notice(&format!(
+                "Boot drive of the RP2040 on USB {m}; it must come back as `{new_id}`"
+            ));
             confirm_unchecked(
                 p,
                 env,
@@ -469,16 +459,13 @@ pub(crate) fn uf2_dir(
         }
         (None, _) => {
             // Unverified: the notice says so; the shared rule decides.
-            crate::out::header(env, &name, &shown.to_string());
-            crate::out::note(
-                env,
-                &format!("An RP2040 boot drive; it must come back as `{new_id}`"),
-            );
-            crate::out::blank(env);
-            crate::out::note(env, "Writing image directly");
-            crate::out::note(
-                env,
-                "Identity not checked: no USB device in sysfs for this mount, so which board the drive \
+            env.heading(&name, &shown.to_string());
+            env.notice(&format!(
+                "An RP2040 boot drive; it must come back as `{new_id}`"
+            ));
+            env.gap();
+            env.notice("Writing image directly");
+            env.notice("Identity not checked: no USB device in sysfs for this mount, so which board the drive \
                  belongs to is UNVERIFIED",
             );
             unchecked_rule(
@@ -492,8 +479,8 @@ pub(crate) fn uf2_dir(
     };
     env.hold_interrupts(true);
     let r = (|| {
-        crate::out::blank(env);
-        env.say(&format!(
+        env.gap();
+        env.line(&format!(
             "writing kiseki.uf2 ({} bytes, {} pages) to {shown}",
             img.uf2.len(),
             img.pages.len()
@@ -501,13 +488,10 @@ pub(crate) fn uf2_dir(
         let late = match env.write_uf2(dir, &img.uf2) {
             Ok(()) => None,
             Err(e) if e.all_written => {
-                crate::out::note(
-                    env,
-                    &format!(
-                        "Written whole, then: {}. Expected: the ROM reboots and the drive disappears",
-                        e.message
-                    ),
-                );
+                env.notice(&format!(
+                    "Written whole, then: {}. Expected: the ROM reboots and the drive disappears",
+                    e.message
+                ));
                 Some(e.message)
             }
             Err(e) => {

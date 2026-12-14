@@ -245,14 +245,16 @@ impl Env for Fake {
     fn interactive(&self) -> bool {
         self.interactive
     }
-    fn ask(&mut self, prompt: &str) -> bool {
-        self.log.borrow_mut().push(format!("ask {prompt}"));
-        self.answer
-    }
-    fn say(&mut self, line: &str) {
+}
+impl kiseki_term::Term for Fake {
+    fn line(&mut self, line: &str) {
         self.log
             .borrow_mut()
             .push(format!("say {}", kiseki_term::plain(line)));
+    }
+    fn confirm(&mut self, prompt: &str) -> bool {
+        self.log.borrow_mut().push(format!("ask {prompt}"));
+        self.answer
     }
 }
 

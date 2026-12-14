@@ -276,14 +276,7 @@ impl Env for CanEnv {
     fn interactive(&self) -> bool {
         self.interactive
     }
-    fn ask(&mut self, prompt: &str) -> bool {
-        self.asked += 1;
-        self.log.push(format!("? {prompt}"));
-        self.answer
-    }
-    fn say(&mut self, line: &str) {
-        self.log.push(kiseki_term::plain(line));
-    }
+
     fn interrupted(&self) -> bool {
         (self.interrupt_after_reset
             && self
@@ -314,6 +307,16 @@ impl Env for CanEnv {
             (Some(later), 1..) => later.clone(),
             _ => self.elf.clone(),
         })
+    }
+}
+impl kiseki_term::Term for CanEnv {
+    fn line(&mut self, line: &str) {
+        self.log.push(kiseki_term::plain(line));
+    }
+    fn confirm(&mut self, prompt: &str) -> bool {
+        self.asked += 1;
+        self.log.push(format!("? {prompt}"));
+        self.answer
     }
 }
 

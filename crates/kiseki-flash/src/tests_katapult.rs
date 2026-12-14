@@ -253,16 +253,7 @@ impl Env for KFake {
     fn interactive(&self) -> bool {
         self.interactive
     }
-    fn ask(&mut self, p: &str) -> bool {
-        self.s.borrow_mut().log.push(format!("ask {p}"));
-        self.answer
-    }
-    fn say(&mut self, l: &str) {
-        self.s
-            .borrow_mut()
-            .log
-            .push(format!("say {}", kiseki_term::plain(l)));
-    }
+
     fn interrupted(&self) -> bool {
         self.s.borrow().interrupted
     }
@@ -319,6 +310,18 @@ impl Env for KFake {
     }
     fn hold_interrupts(&mut self, on: bool) {
         self.s.borrow_mut().log.push(format!("hold {on}"));
+    }
+}
+impl kiseki_term::Term for KFake {
+    fn line(&mut self, l: &str) {
+        self.s
+            .borrow_mut()
+            .log
+            .push(format!("say {}", kiseki_term::plain(l)));
+    }
+    fn confirm(&mut self, p: &str) -> bool {
+        self.s.borrow_mut().log.push(format!("ask {p}"));
+        self.answer
     }
 }
 

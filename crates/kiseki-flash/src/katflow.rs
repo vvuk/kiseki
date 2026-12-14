@@ -146,15 +146,15 @@ pub(crate) fn confirm_reset(
                 crate::out::list_lines("To confirm", reasons)
             )));
         }
-        crate::out::blank(env);
+        env.gap();
         for c in reasons {
-            crate::out::note(env, c);
+            env.notice(c);
         }
         if !crate::confirm::go_ahead(env) {
             return Err(Failure::refused("not confirmed"));
         }
     } else if env.interactive() && !p.request.yes {
-        crate::out::blank(env);
+        env.gap();
         if !crate::confirm::go_ahead(env) {
             return Err(Failure::refused("not confirmed"));
         }
@@ -194,11 +194,11 @@ pub(crate) fn run(
              help: a board already waiting in Katapult is named with --port <its node>"
         )));
     };
-    crate::out::blank(env);
-    crate::out::note(
-        env,
-        &format!("Resetting into Katapult to write {} bytes", img.len()),
-    );
+    env.gap();
+    env.notice(&format!(
+        "Resetting into Katapult to write {} bytes",
+        img.len()
+    ));
     confirm_reset(p, env, &name, &reasons)?;
 
     env.hold_interrupts(true);
@@ -213,8 +213,8 @@ pub(crate) fn run(
                     kiseki_proto::BootloaderKind::Katapult
                     | kiseki_proto::BootloaderKind::Simulated,
                 ) => {
-                    crate::out::blank(env);
-                    env.say("Entering Katapult");
+                    env.gap();
+                    env.line("Entering Katapult");
                 }
                 Ok(k) => {
                     return Err(Failure::refused_written(format!(
@@ -231,19 +231,15 @@ pub(crate) fn run(
                     // The board resets right after its reply, so the reply
                     // can be lost; whether it reset is what the wait for
                     // Katapult on its USB path shows.
-                    crate::out::blank(env);
-                    crate::out::note(
-                        env,
-                        &format!("No reply to the bootloader request ({e}); it may be resetting"),
-                    );
+                    env.gap();
+                    env.notice(&format!(
+                        "No reply to the bootloader request ({e}); it may be resetting"
+                    ));
                 }
             }
         } else {
-            crate::out::blank(env);
-            crate::out::note(
-                env,
-                "Image on another schema: entering Katapult by the 1200-baud touch",
-            );
+            env.gap();
+            env.notice("Image on another schema: entering Katapult by the 1200-baud touch");
             let doubt = env.touch_1200(&shown).map_err(|e| {
                 Failure::refused(format!("{name}: the 1200-baud touch failed ({e})"))
             })?;
@@ -251,10 +247,9 @@ pub(crate) fn run(
                 // The board resets on DTR falling, so that request can
                 // fail as the device leaves the bus (ksk-pkgs): whether it
                 // reset is what the wait for Katapult on its USB path shows.
-                crate::out::note(
-                    env,
-                    &format!("The 1200-baud touch ended with an error ({e}); it may be resetting"),
-                );
+                env.notice(&format!(
+                    "The 1200-baud touch ended with an error ({e}); it may be resetting"
+                ));
             }
         }
         let node = wait_for_katapult(p, env, &name, &usb)?;
@@ -295,26 +290,20 @@ pub(crate) fn already_in(
     };
     let node = PathBuf::from(port);
     let usb = env.usb_path(&node);
-    crate::out::header(env, &name, port);
-    crate::out::note(
-        env,
-        &format!(
-            "Found bare Katapult bootloader{}",
-            usb.as_deref()
-                .map(|u| format!(" on USB {u}"))
-                .unwrap_or_default()
-        ),
-    );
+    env.heading(&name, port);
+    env.notice(&format!(
+        "Found bare Katapult bootloader{}",
+        usb.as_deref()
+            .map(|u| format!(" on USB {u}"))
+            .unwrap_or_default()
+    ));
     if p.target.chip_suffix {
-        crate::out::note(
-            env,
-            &format!(
-                "Chip suffix not checked: whether it gives `{new_id}` is seen only when it comes back"
-            ),
-        );
+        env.notice(&format!(
+            "Chip suffix not checked: whether it gives `{new_id}` is seen only when it comes back"
+        ));
     }
-    crate::out::blank(env);
-    crate::out::note(env, "Writing image directly");
+    env.gap();
+    env.notice("Writing image directly");
     // The identity is not checked: the shared rule (confirm.rs), --port
     // being the naming flag.
     crate::confirm::ask(
@@ -375,7 +364,7 @@ fn wait_for_katapult(
             .collect();
         match kats.as_slice() {
             [k] => {
-                env.say(&format!("Katapult on {}", k.node.display()));
+                env.line(&format!("Katapult on {}", k.node.display()));
                 return Ok(k.node.clone());
             }
             [] => {}
@@ -504,8 +493,8 @@ pub(crate) fn write_session(
              nothing was written, {name}'s old image is intact (power-cycle to start it){note}{again}"
         ))
     })?;
-    crate::out::blank(env);
-    env.say(&format!(
+    env.gap();
+    env.line(&format!(
         "Katapult reports: MCU `{}`, application at {:#010x}, block {} bytes, version `{}`",
         info.mcu, info.app_start, info.block_size, info.version
     ));
@@ -528,7 +517,7 @@ pub(crate) fn write_session(
     let total = img.len().div_ceil(block);
     let last = info.app_start + ((total.max(1) - 1) * block) as u32;
     match c.preflight(info.app_start, last, block) {
-        Ok((first, _)) => env.say(&format!(
+        Ok((first, _)) => env.line(&format!(
             "Existing contents: {}",
             describe_first_block(&first, info.app_start, p.target.flash_end)
         )),
@@ -545,13 +534,13 @@ pub(crate) fn write_session(
             )));
         }
     }
-    crate::out::blank(env);
+    env.gap();
     let l = format!(
         "writing {} bytes ({total} blocks of {block}) to {}:",
         img.len(),
         kiseki_term::bold(format!("{:#010x}", info.app_start))
     );
-    env.say(&l);
+    env.line(&l);
     let r = {
         let env_ro: &dyn Env = env;
         transfer(
@@ -566,8 +555,8 @@ pub(crate) fn write_session(
     let st = c.stats;
     match r {
         Ok(()) => {
-            crate::out::blank(env);
-            env.say(&format!(
+            env.gap();
+            env.line(&format!(
                 "Done: verified {total} blocks ({} resends, {} NACKs)",
                 st.resends, st.nacks
             ));
@@ -617,11 +606,9 @@ pub(crate) fn write_session(
                     // The bootloader resets right after its reply, so the
                     // reply can be lost with the USB device; whether the
                     // new image started is what the come-back check sees.
-                    crate::out::blank(env);
-                    env.say(&format!("Done: verified {total} blocks"));
-                    crate::out::note(
-                        env,
-                        &format!(
+                    env.gap();
+                    env.line(&format!("Done: verified {total} blocks"));
+                    env.notice(&format!(
                             "COMPLETE was not acknowledged ({}): checking whether the new image started",
                             e.why
                         ),

@@ -283,16 +283,7 @@ impl Env for RFake {
     fn interactive(&self) -> bool {
         self.interactive
     }
-    fn ask(&mut self, p: &str) -> bool {
-        self.s.borrow_mut().log.push(format!("ask {p}"));
-        self.answer
-    }
-    fn say(&mut self, l: &str) {
-        self.s
-            .borrow_mut()
-            .log
-            .push(format!("say {}", kiseki_term::plain(l)));
-    }
+
     fn interrupted(&self) -> bool {
         let s = self.s.borrow();
         s.interrupt_after.is_some_and(|k| s.rom.commands.len() >= k)
@@ -377,6 +368,18 @@ impl Env for RFake {
     }
     fn hold_interrupts(&mut self, on: bool) {
         self.s.borrow_mut().log.push(format!("hold {on}"));
+    }
+}
+impl kiseki_term::Term for RFake {
+    fn line(&mut self, l: &str) {
+        self.s
+            .borrow_mut()
+            .log
+            .push(format!("say {}", kiseki_term::plain(l)));
+    }
+    fn confirm(&mut self, p: &str) -> bool {
+        self.s.borrow_mut().log.push(format!("ask {p}"));
+        self.answer
     }
 }
 

@@ -32,7 +32,7 @@ pub(crate) enum Unchecked {
 /// The one question the tool asks before it writes, whatever the reason:
 /// the lines above it say what is about to happen.
 pub(crate) fn go_ahead(env: &mut dyn Env) -> bool {
-    env.ask("Continue?")
+    env.confirm("Continue?")
 }
 
 /// The decision for an unchecked identity. `named`: the naming flag was
@@ -47,7 +47,7 @@ pub(crate) fn decide(
     question: &str,
 ) -> Result<Unchecked, Failure> {
     if yes && named {
-        env.say(&format!("--yes with {naming}: continuing"));
+        env.line(&format!("--yes with {naming}: continuing"));
         return Ok(Unchecked::ByFlags);
     }
     if env.interactive() {

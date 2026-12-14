@@ -284,7 +284,7 @@ fn running(
     let clock = env.clock();
     let opts = options(p);
     // 4.1: Kiseki discovery (a bring-up, as a host start does).
-    crate::out::header(env, name, &format!("{iface}:{id}"));
+    env.heading(name, &format!("{iface}:{id}"));
     let mut disc = DynCan(
         env.can_port(iface, DISCOVERY_FILTERS)
             .map_err(|e| Failure::refused(format!("{name}: {e}")))?,
@@ -302,7 +302,7 @@ fn running(
         Failure::refused(format!("{name}: Kiseki discovery on {iface} failed ({e})"))
     })?;
     for w in &scan.warnings {
-        crate::out::note(env, &format!("{iface}: {w}"));
+        env.notice(&format!("{iface}: {w}"));
     }
     let found = match scan.with_id(id).as_slice() {
         [d] => Some(((*d).clone(), id.to_string())),
@@ -318,10 +318,9 @@ fn running(
         (Some(f), _) => f,
         (None, Some(pr)) => match scan.with_id(pr).as_slice() {
             [d] => {
-                crate::out::note(
-                    env,
-                    &format!("Found under its previous id `{pr}`, comes back as `{id}`"),
-                );
+                env.notice(&format!(
+                    "Found under its previous id `{pr}`, comes back as `{id}`"
+                ));
                 ((*d).clone(), pr.clone())
             }
             _ => return Err(not_found(env, name, iface, id, previous, &scan.id_list())),
@@ -336,7 +335,7 @@ fn running(
         "Found Kiseki image `{answered_id}`, build hash {}",
         kiseki_term::bold(format!("{:#018x}", ident.build_hash))
     );
-    env.say(&l);
+    env.line(&l);
     if ident.schema_hash != SCHEMA_HASH {
         return Err(Failure::refused(format!(
             "{name} runs an image on another schema ({:#018x}, this host {SCHEMA_HASH:#018x})\n\
@@ -355,7 +354,7 @@ fn running(
         "the board runs",
         &p.request,
     ) {
-        Ok(Some(n)) => crate::out::note(env, &n),
+        Ok(Some(n)) => env.notice(&n),
         Ok(None) => {}
         Err(why) => {
             return Err(Failure::refused(format!("{name}: {why}")));
@@ -410,29 +409,23 @@ fn running(
         )));
     }
     if !before.nodes.is_empty() {
-        crate::out::note(
-            env,
-            &format!(
-                "Ignoring {} other Katapult node(s) on {iface}: {}",
-                before.nodes.len(),
-                before
-                    .nodes
-                    .iter()
-                    .map(uuid_hex)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        );
+        env.notice(&format!(
+            "Ignoring {} other Katapult node(s) on {iface}: {}",
+            before.nodes.len(),
+            before
+                .nodes
+                .iter()
+                .map(uuid_hex)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
     }
-    crate::out::blank(env);
-    crate::out::note(
-        env,
-        &format!(
-            "Resetting into Katapult (UUID {}) to write {} bytes",
-            uuid_hex(&uuid),
-            img.len()
-        ),
-    );
+    env.gap();
+    env.notice(&format!(
+        "Resetting into Katapult (UUID {}) to write {} bytes",
+        uuid_hex(&uuid),
+        img.len()
+    ));
     confirm_reset(p, env, name, &reasons)?;
 
     env.hold_interrupts(true);
@@ -441,8 +434,8 @@ fn running(
             Ok(
                 kiseki_proto::BootloaderKind::Katapult | kiseki_proto::BootloaderKind::Simulated,
             ) => {
-                crate::out::blank(env);
-                env.say("Entering Katapult...");
+                env.gap();
+                env.line("Entering Katapult...");
             }
             Ok(k) => {
                 return Err(Failure::refused_written(format!(
@@ -456,11 +449,10 @@ fn running(
                 )));
             }
             Err(e) => {
-                crate::out::blank(env);
-                crate::out::note(
-                    env,
-                    &format!("No reply to the bootloader request ({e}); it may be resetting"),
-                );
+                env.gap();
+                env.notice(&format!(
+                    "No reply to the bootloader request ({e}); it may be resetting"
+                ));
             }
         }
         drop(session);
@@ -513,7 +505,7 @@ fn wait_for_node(
             ))
         })?;
         if r.nodes.contains(uuid) {
-            env.say(&format!("Found Katapult node {}", uuid_hex(uuid)));
+            env.line(&format!("Found Katapult node {}", uuid_hex(uuid)));
             return Ok(());
         }
         for u in r.nodes {
@@ -610,9 +602,9 @@ fn already_in(
     img: &[u8],
 ) -> Result<String, Failure> {
     let hex = uuid_hex(&uuid);
-    crate::out::header(env, name, &format!("{iface}:{hex}"));
-    crate::out::blank(env);
-    crate::out::note(env, "Writing image directly");
+    env.heading(name, &format!("{iface}:{hex}"));
+    env.gap();
+    env.notice("Writing image directly");
     confirm::ask(
         env,
         p.request.yes,
@@ -630,11 +622,11 @@ fn already_in(
         if let Ok(mut q) = env.can_port(iface, &[(can::ADMIN_REPLY_ID, 0x7ff)])
             && let Ok(r) = can::query(&mut q, &clock, crate::katapult::assumed::CAN_QUERY_WAIT)
         {
-            crate::out::blank(env);
+            env.gap();
             if r.nodes.contains(&uuid) {
-                env.say(&format!("Katapult UUID {hex} answers on {iface}"));
+                env.line(&format!("Katapult UUID {hex} answers on {iface}"));
             } else {
-                crate::out::note(env, &format!("Katapult UUID {hex}: setting node id"));
+                env.notice(&format!("Katapult UUID {hex}: setting node id"));
             }
         }
         session_write(p, env, name, iface, &uuid, img).map_err(|mut f| {

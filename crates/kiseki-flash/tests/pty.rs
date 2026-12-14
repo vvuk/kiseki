@@ -1104,7 +1104,7 @@ fn helper_say_after_hangup() {
     }
     let mut env = SystemEnv::new(kiseki_time::Clock::real());
     for i in 0..3 {
-        kiseki_flash::env::Env::say(&mut env, &format!("line {i} after the hangup"));
+        kiseki_term::Term::line(&mut env, &format!("line {i} after the hangup"));
     }
     std::process::exit(3);
 }

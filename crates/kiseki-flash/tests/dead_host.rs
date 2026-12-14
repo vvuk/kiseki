@@ -114,11 +114,13 @@ impl Env for VtEnv {
     fn interactive(&self) -> bool {
         false
     }
-    fn ask(&mut self, _: &str) -> bool {
-        false
-    }
-    fn say(&mut self, line: &str) {
+}
+impl kiseki_term::Term for VtEnv {
+    fn line(&mut self, line: &str) {
         self.said.push(kiseki_term::plain(line));
+    }
+    fn confirm(&mut self, _: &str) -> bool {
+        false
     }
 }
 
