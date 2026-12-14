@@ -896,3 +896,424 @@ fn out_copies_a_saved_image() {
     );
     let _ = std::fs::remove_dir_all(&pkg);
 }
+
+/// A release package (bin/ks-fw beside fw/Cargo.toml and configs/, the
+/// configs as `deployed`), with `RELEASE` when given.
+fn release_package(name: &str, release: Option<&str>) -> PathBuf {
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("kiseki-fwbuild-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let src = deployed(name);
+    std::fs::create_dir_all(&d).unwrap();
+    for sub in ["configs/boards", "configs/printers"] {
+        std::fs::create_dir_all(d.join(sub)).unwrap();
+        for e in std::fs::read_dir(src.join(sub)).unwrap() {
+            let e = e.unwrap();
+            std::fs::copy(e.path(), d.join(sub).join(e.file_name())).unwrap();
+        }
+    }
+    let _ = std::fs::remove_dir_all(&src);
+    std::fs::create_dir_all(d.join("fw")).unwrap();
+    std::fs::write(d.join("fw/Cargo.toml"), "").unwrap();
+    std::fs::create_dir_all(d.join("bin")).unwrap();
+    let exe = d.join("bin/ks-fw");
+    std::fs::hard_link(env!("CARGO_BIN_EXE_ks-fw"), &exe)
+        .or_else(|_| std::fs::copy(env!("CARGO_BIN_EXE_ks-fw"), &exe).map(|_| ()))
+        .unwrap();
+    if let Some(r) = release {
+        std::fs::write(d.join("RELEASE"), r).unwrap();
+    }
+    std::fs::canonicalize(&d).unwrap()
+}
+
+/// A cargo stand-in in `dir`: `metadata` names `dir/target`; `clippy` is
+/// logged and passes; `build` copies `dir/<options file name>.elf` (put
+/// there by the test for each device) to the path in
+/// `dir/<options file name>.dest`, so each device's build leaves its own
+/// image at the shared target path, as cargo does. Returns the script.
+fn fake_cargo(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::create_dir_all(dir).unwrap();
+    let script = dir.join("cargo");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+D='{d}'
+echo "$1 $KISEKI_BUILD_OPTIONS" >> "$D/log"
+case "$1" in
+metadata) printf '{{"packages":[],"target_directory":"%s"}}\n' "$D/target" ;;
+clippy) exit 0 ;;
+build)
+    b=$(basename "$KISEKI_BUILD_OPTIONS")
+    [ -f "$D/$b.elf" ] || {{ echo "fake cargo: no image for $b" >&2; exit 7; }}
+    dest=$(cat "$D/$b.dest")
+    [ -f "$D/$b.nocopy" ] && exit 0
+    mkdir -p "$(dirname "$dest")"
+    cp "$D/$b.elf" "$dest" ;;
+*) exit 9 ;;
+esac
+"#,
+            d = dir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+/// The plans of `config`'s devices as the tool makes them from `root`
+/// with the fake cargo's target directory, each with its image staged for
+/// the fake cargo. Returns (device, plan, image bytes).
+fn stage(root: &Path, fake: &Path, config: &str, devices: &[&str]) -> Vec<(String, Plan, Vec<u8>)> {
+    devices
+        .iter()
+        .map(|d| {
+            let a = args::parse(&argv(&["build", config, "--device", d])).unwrap();
+            let p = plan::plan(
+                &a,
+                &Where {
+                    repo: root.to_path_buf(),
+                    cwd: root.to_path_buf(),
+                    target_dir: Some(fake.join("target")),
+                },
+            )
+            .unwrap();
+            let image = firmware_elf(p.flash.app_start, 256, Some(p.build_hash));
+            let b = p
+                .options_path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            std::fs::write(fake.join(format!("{b}.elf")), &image).unwrap();
+            std::fs::write(fake.join(format!("{b}.dest")), p.elf.display().to_string()).unwrap();
+            (d.to_string(), p, image)
+        })
+        .collect()
+}
+
+fn ks_fw(exe: &Path, cwd: &Path, cargo: &Path, v: &[&str]) -> (Option<i32>, String, String) {
+    let out = Command::new(exe)
+        .current_dir(cwd)
+        .env("CARGO", cargo)
+        .env("NO_COLOR", "1")
+        .args(v)
+        .output()
+        .unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+/// K-761, checkout: `build` of a printer config without --device is
+/// refused before anything runs unless --out names a directory; with it,
+/// every device is built in turn and saved there as a package saves its
+/// images (name, `.key`), the key without release lines. `print` and
+/// `clippy` cover every device without --out; `flash` still needs --device.
+#[test]
+fn build_without_device_builds_every_device_in_a_checkout() {
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_ks-fw"));
+    let root = repo();
+    let fake = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("kiseki-fwbuild-every-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&fake);
+    let cargo = fake_cargo(&fake);
+    // No --out: refused, cargo never asked (not even for metadata).
+    let (code, text, err) = ks_fw(&exe, &root, &cargo, &["build", TRIDENT]);
+    assert_eq!(code, Some(1), "{text}\n{err}");
+    assert!(err.contains("give --out DIR"), "{err}");
+    assert!(!fake.join("log").exists());
+    // The config is read before the refusal: a missing file and a config
+    // with nothing to build are reported as that, still without cargo.
+    let (code, _, err) = ks_fw(
+        &exe,
+        &root,
+        &cargo,
+        &["build", "configs/printers/nonexist.kdl"],
+    );
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("no printer config"), "{err}");
+    assert!(!err.contains("give --out"), "{err}");
+    let (code, _, err) = ks_fw(
+        &exe,
+        &root,
+        &cargo,
+        &["build", "configs/sim/sovol-zero-sim.kdl"],
+    );
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("has firmware to build"), "{err}");
+    assert!(!fake.join("log").exists());
+    let staged = stage(&root, &fake, TRIDENT, &["main", "tool"]);
+    let out = fake.join("out");
+    let (code, text, err) = ks_fw(
+        &exe,
+        &root,
+        &cargo,
+        &["build", TRIDENT, "--out", out.to_str().unwrap()],
+    );
+    assert_eq!(code, Some(0), "{text}\n{err}");
+    let mut want = Vec::new();
+    for (i, (d, p, image)) in staged.iter().enumerate() {
+        let stem = kiseki_fwbuild::saved::file_stem(p);
+        assert!(stem.contains(&format!("-{d}-")), "{stem}");
+        assert!(
+            text.contains(&format!(
+                "device {d} ({} of 2): board {}",
+                i + 1,
+                p.board_id
+            )),
+            "{text}"
+        );
+        let elf = out.join(format!("{stem}.elf"));
+        assert!(
+            text.contains(&format!("saved: {}", elf.display())),
+            "{text}"
+        );
+        assert_eq!(&std::fs::read(&elf).unwrap(), image, "{d}");
+        let key = std::fs::read_to_string(out.join(format!("{stem}.key"))).unwrap();
+        assert!(key.starts_with("kiseki saved image key 1\nboard "), "{key}");
+        assert!(key.contains(&format!("\ndevice {d}\n")), "{key}");
+        want.push(format!("{stem}.elf"));
+        want.push(format!("{stem}.key"));
+    }
+    want.sort();
+    assert_eq!(names_in(&out), want);
+    assert!(
+        text.contains(&format!(
+            "built 2 of 2 devices (main, tool) into {}",
+            out.display()
+        )),
+        "{text}"
+    );
+    // A failed device stops the rest and says what was done before it.
+    std::fs::remove_file(fake.join(format!(
+        "{}.elf",
+        staged[1].1.options_path.file_name().unwrap().to_string_lossy()
+    )))
+    .unwrap();
+    let (code, text, err) = ks_fw(
+        &exe,
+        &root,
+        &cargo,
+        &["build", TRIDENT, "--out", out.to_str().unwrap()],
+    );
+    assert_eq!(code, Some(1), "{text}\n{err}");
+    assert!(err.contains("device `tool`: cargo failed"), "{err}");
+    assert!(err.contains("done before it: main"), "{err}");
+    assert!(!err.contains("not built"), "{err}");
+    // The first device failing says the rest were not built.
+    let main_elf = fake.join(format!(
+        "{}.elf",
+        staged[0]
+            .1
+            .options_path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+    ));
+    let main_image = std::fs::read(&main_elf).unwrap();
+    std::fs::remove_file(&main_elf).unwrap();
+    let (code, _, err) = ks_fw(
+        &exe,
+        &root,
+        &cargo,
+        &["build", TRIDENT, "--out", out.to_str().unwrap()],
+    );
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("device `main`: cargo failed"), "{err}");
+    assert!(!err.contains("done before it"), "{err}");
+    assert!(err.contains("not built: tool"), "{err}");
+    std::fs::write(&main_elf, main_image).unwrap();
+    // clippy: every device, nothing saved, no --out needed.
+    std::fs::remove_file(fake.join("log")).unwrap();
+    let (code, text, err) = ks_fw(&exe, &root, &cargo, &["clippy", TRIDENT]);
+    assert_eq!(code, Some(0), "{text}\n{err}");
+    let log = std::fs::read_to_string(fake.join("log")).unwrap();
+    assert_eq!(log.matches("clippy ").count(), 2, "{log}");
+    assert!(
+        text.contains("checked 2 of 2 devices (main, tool)"),
+        "{text}"
+    );
+    // print: every device described.
+    let (code, text, err) = ks_fw(&exe, &root, &cargo, &["print", TRIDENT]);
+    assert_eq!(code, Some(0), "{text}\n{err}");
+    for (d, p, _) in &staged {
+        assert!(text.contains(&format!("device {d} (")), "{text}");
+        assert!(text.contains(&format!("{:#018x}", p.build_hash)), "{text}");
+    }
+    // flash: still one device.
+    let (code, _, err) = ks_fw(&exe, &root, &cargo, &["flash", TRIDENT, "--dry-run"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(
+        err.contains("say which one with `--device <name>`"),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&fake);
+}
+
+/// K-761: a build that leaves another build's image at the target path
+/// (cargo exits 0 without writing) is refused by `save_in`, nothing of
+/// that device saved; a `--device` build with --out saves one image.
+#[test]
+fn every_device_refuses_a_stale_image() {
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_ks-fw"));
+    let root = repo();
+    let fake = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("kiseki-fwbuild-stale-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&fake);
+    let cargo = fake_cargo(&fake);
+    let staged = stage(&root, &fake, TRIDENT, &["main", "tool"]);
+    let b = |i: usize| {
+        staged[i]
+            .1
+            .options_path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    };
+    // `tool`'s build writes nothing; the target path holds main's image.
+    std::fs::write(fake.join(format!("{}.nocopy", b(1))), "").unwrap();
+    std::fs::create_dir_all(staged[1].1.elf.parent().unwrap()).unwrap();
+    std::fs::write(&staged[1].1.elf, &staged[0].2).unwrap();
+    let out = fake.join("out");
+    let (code, _, err) = ks_fw(
+        &exe,
+        &root,
+        &cargo,
+        &["build", TRIDENT, "--out", out.to_str().unwrap()],
+    );
+    assert_eq!(code, Some(1), "{err}");
+    assert!(
+        err.contains("device `tool`:") && err.contains("carries build hash"),
+        "{err}"
+    );
+    assert!(err.contains("done before it: main"), "{err}");
+    let saved = names_in(&out);
+    assert_eq!(saved.len(), 2, "{saved:?}");
+    assert!(saved.iter().all(|n| n.contains("-main-")), "{saved:?}");
+    // One device with --out: one image, named for the config and device.
+    let _ = std::fs::remove_dir_all(&out);
+    let (code, text, err) = ks_fw(
+        &exe,
+        &root,
+        &cargo,
+        &[
+            "build",
+            TRIDENT,
+            "--device",
+            "main",
+            "--out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, Some(0), "{text}\n{err}");
+    let names = names_in(&out);
+    assert!(
+        names.len() == 1 && names[0].ends_with("-main.elf"),
+        "{names:?}"
+    );
+    let _ = std::fs::remove_dir_all(&fake);
+}
+
+/// K-761: a device with nothing to build (a simulated board) is skipped
+/// with its reason; a config with none to build is refused.
+#[test]
+fn every_device_skips_simulated_ones() {
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_ks-fw"));
+    let root = repo();
+    let fake = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("kiseki-fwbuild-skip-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&fake);
+    let cargo = fake_cargo(&fake);
+    let (code, text, err) = ks_fw(
+        &exe,
+        &root,
+        &cargo,
+        &["print", "configs/sim/corexy-4z-ebb36.kdl"],
+    );
+    assert_eq!(code, Some(0), "{text}\n{err}");
+    assert!(
+        text.contains(
+            "device main (1 of 2): skipped: device `main` is on board kiseki-sim-mainboard"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("device tool (2 of 2): board btt-ebb36-v1.2"),
+        "{text}"
+    );
+    let (code, text, err) = ks_fw(
+        &exe,
+        &root,
+        &cargo,
+        &["print", "configs/sim/sovol-zero-sim.kdl"],
+    );
+    assert_eq!(code, Some(1), "{text}\n{err}");
+    assert!(err.contains("has firmware to build"), "{err}");
+    let _ = std::fs::remove_dir_all(&fake);
+}
+
+/// K-761, release package: without --out every device's image is saved
+/// under builds/<release>/ (and a later `flash --device` finds it); with
+/// --out the images go to DIR only, keyed with the release, and nothing is
+/// saved under builds/.
+#[test]
+fn build_without_device_in_a_package() {
+    let pkg = release_package("every", Some(RELEASE));
+    let exe = pkg.join("bin/ks-fw");
+    let fake = pkg.join("fake");
+    let cargo = fake_cargo(&fake);
+    let staged = stage(&pkg, &fake, TRIDENT, &["main", "tool"]);
+    // --out: only there.
+    let out = pkg.join("out");
+    let (code, text, err) = ks_fw(
+        &exe,
+        &pkg,
+        &cargo,
+        &["build", TRIDENT, "--out", out.to_str().unwrap()],
+    );
+    assert_eq!(code, Some(0), "{text}\n{err}");
+    assert!(!pkg.join("builds").exists(), "{text}");
+    for (_, p, _) in &staged {
+        let stem = kiseki_fwbuild::saved::file_stem(p);
+        let key = std::fs::read_to_string(out.join(format!("{stem}.key"))).unwrap();
+        assert!(
+            key.contains("\nrelease id       abcd1234-ef567890\n"),
+            "{key}"
+        );
+    }
+    assert_eq!(names_in(&out).len(), 4);
+    // No --out: the release's directory, found again by `flash`.
+    let (code, text, err) = ks_fw(&exe, &pkg, &cargo, &["build", TRIDENT]);
+    assert_eq!(code, Some(0), "{text}\n{err}");
+    let rel = kiseki_fwbuild::saved::release(&pkg).unwrap();
+    for (d, p, _) in &staged {
+        let elf = kiseki_fwbuild::saved::elf_path(&pkg, &rel, p);
+        assert!(
+            text.contains(&format!("saved: {}", kiseki_fwbuild::saved::shown(&elf))),
+            "{text}"
+        );
+        assert!(
+            matches!(found(&pkg, p), kiseki_fwbuild::saved::Found::Hit(_)),
+            "{d}"
+        );
+    }
+    assert!(
+        text.contains("built 2 of 2 devices (main, tool) into"),
+        "{text}"
+    );
+    let _ = std::fs::remove_dir_all(&pkg);
+}

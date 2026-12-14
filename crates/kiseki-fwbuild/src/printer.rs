@@ -311,8 +311,8 @@ fn load_options(cwd: &Path, boards: &[String], includes: &[String]) -> LoadOptio
     }
 }
 
-/// `cargo fw build <printer.kdl> [--device NAME]`.
-pub fn plan_printer(args: &Args, at_: &Where) -> Result<Plan, String> {
+/// The printer config INPUT names, loaded: its absolute path and view.
+fn load(args: &Args, at_: &Where) -> Result<(PathBuf, FirmwareView), String> {
     let file = {
         let p = PathBuf::from(&args.input);
         if p.is_absolute() { p } else { at_.cwd.join(p) }
@@ -325,6 +325,76 @@ pub fn plan_printer(args: &Args, at_: &Where) -> Result<Plan, String> {
         &load_options(&at_.cwd, &args.board_dirs, &args.include_dirs),
     )
     .map_err(|e| format!("printer config {} does not load:\n{e}", file.display()))?;
+    Ok((file, view))
+}
+
+/// A device of the config as `build`, `print` and `clippy` without
+/// `--device` see it (K-761).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EveryDevice {
+    /// The device's name.
+    pub name: String,
+    /// Why it has nothing to build (a simulated board or a `sim` link), if
+    /// so: it is skipped.
+    pub skip: Option<String>,
+}
+
+/// Every device of the printer config INPUT, in the config's order.
+pub fn every_device(args: &Args, at_: &Where) -> Result<Vec<EveryDevice>, String> {
+    let (_, view) = load(args, at_)?;
+    Ok(view
+        .devices
+        .iter()
+        .map(|d| EveryDevice {
+            name: d.name.clone(),
+            skip: refuse_unbuildable(d).err(),
+        })
+        .collect())
+}
+
+/// `e` with `device \`name\`: ` in front unless it names the device already.
+pub fn naming(name: &str, e: String) -> String {
+    if e.starts_with(&format!("device `{name}`")) {
+        e
+    } else {
+        format!("device `{name}`: {e}")
+    }
+}
+
+/// The plans of every device of the printer config INPUT (K-761), in the
+/// config's order, each made as `--device <name>` makes it; `None` for a
+/// skipped device. All are made before anything builds, so a config error
+/// stops them all; a config with no buildable device is an error.
+pub fn plan_every(args: &Args, at_: &Where) -> Result<Vec<(EveryDevice, Option<Plan>)>, String> {
+    let devices = every_device(args, at_)?;
+    if devices.iter().all(|d| d.skip.is_some()) {
+        let why: Vec<String> = devices.iter().filter_map(|d| d.skip.clone()).collect();
+        return Err(format!(
+            "no device of {} has firmware to build:\n{}",
+            args.input,
+            why.join("\n")
+        ));
+    }
+    let mut plans = Vec::new();
+    for d in devices {
+        let p = match d.skip {
+            Some(_) => None,
+            None => {
+                let mut one = args.clone();
+                one.device = Some(d.name.clone());
+                Some(crate::plan::plan(&one, at_).map_err(|e| naming(&d.name, e))?)
+            }
+        };
+        plans.push((d, p));
+    }
+    Ok(plans)
+}
+
+/// `cargo fw build <printer.kdl> [--device NAME]`: one device (without
+/// `--device` the config's only one; `build`, `print` and `clippy` without
+/// `--device` go through [`every_device`] instead).
+pub fn plan_printer(args: &Args, at_: &Where) -> Result<Plan, String> {
+    let (file, view) = load(args, at_)?;
     let names: Vec<&str> = view.devices.iter().map(|d| d.name.as_str()).collect();
     let index = match &args.device {
         Some(n) => view
@@ -342,7 +412,8 @@ pub fn plan_printer(args: &Args, at_: &Where) -> Result<Plan, String> {
         None if view.devices.len() == 1 => 0,
         None => {
             return Err(format!(
-                "{} has {} devices: say which one with `--device <name>` (devices: {})",
+                "{} has {} devices: say which one with `--device <name>` (devices: {}; \
+                 `build`, `print` and `clippy` without --device cover them all)",
                 file.display(),
                 view.devices.len(),
                 names.join(", ")

@@ -10,6 +10,12 @@
 //! saved image instead of building when its key is exactly the key of this
 //! build. A checkout saves nothing.
 //!
+//! `build` of a printer config without `--device` (K-761) writes every
+//! device's image the same way ([`save_in`]): into `--out DIR` when given
+//! (then nothing under `builds/`), else into the package's release
+//! directory; a checkout needs `--out`. A key written outside a package has
+//! no `release` lines.
+//!
 //! The directory is the package's release (`RELEASE`: the build date and
 //! the `id` line, both stamped by `scripts/build-release-package.sh`), so
 //! a new release unpacked over an old one never uses the old one's images,
@@ -127,8 +133,10 @@ pub fn shown(path: &Path) -> String {
 
 /// The key of the plan's image (without the file lines): everything that
 /// goes into the build. The options file's path (`env_set`) is left out: it
-/// depends on the target directory, its text is in the key.
-pub fn key(r: &Release, p: &Plan) -> String {
+/// depends on the target directory, its text is in the key. `r` is the
+/// package's release; `None` (a checkout's `build --out DIR` of every
+/// device) leaves the release lines out.
+pub fn key(r: Option<&Release>, p: &Plan) -> String {
     let mut k = format!("{KEY_HEADER}\n");
     let mut line = |tag: &str, v: &str| {
         k.push_str(tag);
@@ -136,7 +144,7 @@ pub fn key(r: &Release, p: &Plan) -> String {
         k.push_str(v);
         k.push('\n');
     };
-    for l in r.text.lines() {
+    for l in r.map(|r| r.text.lines()).into_iter().flatten() {
         line("release", l);
     }
     line("board", &p.board_id);
@@ -192,7 +200,7 @@ pub fn lookup(pkg: &Path, r: &Release, p: &Plan) -> Found {
     if !elf.exists() && !key_path.exists() {
         return Found::Nothing;
     }
-    match check(&elf, &key_path, &key(r, p), p.build_hash) {
+    match check(&elf, &key_path, &key(Some(r), p), p.build_hash) {
         Ok(()) => Found::Hit(elf),
         Err(why) => Found::Stale(elf, why),
     }
@@ -239,6 +247,13 @@ fn check(elf: &Path, key_path: &Path, want: &str, build_hash: u64) -> Result<(),
 /// shared target file since this one's cargo ended); when it does not,
 /// nothing is changed. Returns the saved files.
 pub fn save(pkg: &Path, r: &Release, p: &Plan) -> Result<Vec<PathBuf>, String> {
+    save_in(&dir(pkg, r), Some(r), p)
+}
+
+/// [`save`] into the directory `dir`: the release's directory of saved
+/// images, or `build --out DIR` without `--device` (K-761; `r` is `None`
+/// outside a package). The same names, key and order.
+pub fn save_in(dir: &Path, r: Option<&Release>, p: &Plan) -> Result<Vec<PathBuf>, String> {
     let mut files = Vec::new();
     for (from, ext) in [(Some(&p.elf), "elf"), (p.uf2.as_ref(), "uf2")] {
         let Some(from) = from else { continue };
@@ -257,8 +272,7 @@ pub fn save(pkg: &Path, r: &Release, p: &Plan) -> Result<Vec<PathBuf>, String> {
         }
         files.push((ext, bytes));
     }
-    let dir = dir(pkg, r);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let stem = file_stem(p);
     let key_path = dir.join(format!("{stem}.key"));
     match std::fs::remove_file(&key_path) {

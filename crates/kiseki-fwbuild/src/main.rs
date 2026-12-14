@@ -9,7 +9,7 @@
 // "CLI messages").
 #![warn(clippy::print_stdout, clippy::print_stderr)]
 
-use kiseki_fwbuild::{args, flash, plan, run, saved};
+use kiseki_fwbuild::{args, flash, plan, printer, run, saved};
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -130,13 +130,23 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
             match saved::release(&repo) {
                 Ok(r) => Some(r),
                 Err(e) => {
-                    warn(&format!("{e}: built images are not saved"));
+                    warn(&format!("{e}: built images are not saved under builds/"));
                     None
                 }
             }
         }
         _ => None,
     };
+    // `build`, `print` and `clippy` of a printer config without --device:
+    // every device (K-761).
+    let probe_at = plan::Where {
+        repo: repo.clone(),
+        cwd: cwd.clone(),
+        target_dir: None,
+    };
+    if plan::is_every_device(&a, &probe_at)? {
+        return every_device(&a, probe_at, out.as_deref(), release.as_ref()).map(|()| None);
+    }
     // A package's saved image of exactly this build: flashed as `--elf`
     // would flash it, no cargo (nothing of the key depends on the target
     // directory, so the plan is made without asking cargo for it).
@@ -171,13 +181,7 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
         }
         save_to = Some(saved::elf_path(&repo, rel, &probe));
     }
-    let removed = plan::shaping_removed(std::env::vars());
-    if !removed.is_empty() {
-        warn(&format!(
-            "removed from cargo's environment (the build takes its flags from fw/.cargo/config.toml only): {}",
-            removed.join(", ")
-        ));
-    }
+    warn_removed();
     let at = plan::Where {
         repo: repo.clone(),
         cwd: cwd.clone(),
@@ -244,6 +248,124 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
         }
     }
     Ok(fp)
+}
+
+/// The caller's build-shaping variables cargo does not get, said once.
+fn warn_removed() {
+    let removed = plan::shaping_removed(std::env::vars());
+    if !removed.is_empty() {
+        warn(&format!(
+            "removed from cargo's environment (the build takes its flags from fw/.cargo/config.toml only): {}",
+            removed.join(", ")
+        ));
+    }
+}
+
+/// `build`, `print` or `clippy` of a printer config without `--device`
+/// (K-761): every device of the config in turn, in the config's order
+/// ([`printer::plan_every`]: all planned first, skipped devices named). A
+/// failed build (or save) stops the rest. `build` saves each image as `saved::save_in`
+/// names it: in `out` when given (only there), else in the package's
+/// release directory; with neither (a checkout) it is refused before
+/// anything else.
+fn every_device(
+    a: &args::Args,
+    probe: plan::Where,
+    out: Option<&std::path::Path>,
+    release: Option<&saved::Release>,
+) -> Result<(), Stop> {
+    let building = !a.print && !a.clippy;
+    let dest = match (building, out, release) {
+        (false, ..) => None,
+        (true, Some(d), _) => Some(d.to_path_buf()),
+        (true, None, Some(r)) => Some(saved::dir(&probe.repo, r)),
+        (true, None, None) => {
+            // Load and plan the config first (no cargo needed), so a bad
+            // path or a config with nothing to build is reported as that.
+            printer::plan_every(a, &probe)?;
+            return Err(format!(
+                "`build` without --device builds every device of {} and needs a directory for \
+                 the images: give --out DIR (or --device NAME to build one device as before)",
+                a.input
+            )
+            .into());
+        }
+    };
+    warn_removed();
+    let at = plan::Where {
+        target_dir: Some(run::target_dir(&probe.repo)?),
+        ..probe
+    };
+    let plans = printer::plan_every(a, &at)?;
+    let shown = |f: &std::path::Path| match out {
+        Some(_) => f.display().to_string(),
+        None => saved::shown(f),
+    };
+    let n = plans.len();
+    let mut done: Vec<&str> = Vec::new();
+    for (i, (d, p)) in plans.iter().enumerate() {
+        let head = format!("device {} ({} of {n})", d.name, i + 1);
+        let Some(p) = p else {
+            let why = d.skip.as_deref().unwrap_or_default();
+            let _ = writeln!(
+                kiseki_term::stdout(),
+                "{}: skipped: {why}",
+                kiseki_term::bold(&head)
+            );
+            continue;
+        };
+        let _ = writeln!(
+            kiseki_term::stdout(),
+            "{}: board {}",
+            kiseki_term::bold(&head),
+            p.board_id
+        );
+        if a.print {
+            let _ = write!(kiseki_term::stdout(), "{}", p.describe());
+            continue;
+        }
+        let failed = |e: String| -> Stop {
+            let mut m = printer::naming(&d.name, e);
+            if !done.is_empty() {
+                m.push_str(&format!("\ndone before it: {}", done.join(", ")));
+            }
+            let rest: Vec<&str> = plans[i + 1..]
+                .iter()
+                .filter(|(_, p)| p.is_some())
+                .map(|(d, _)| d.name.as_str())
+                .collect();
+            if !rest.is_empty() {
+                m.push_str(&format!("\nnot built: {}", rest.join(", ")));
+            }
+            m.into()
+        };
+        run::run(p, &at.repo, None).map_err(failed)?;
+        if let Some(dir) = &dest {
+            for f in saved::save_in(dir, release, p).map_err(failed)? {
+                let _ = writeln!(kiseki_term::stdout(), "saved: {}", shown(&f));
+            }
+        }
+        done.push(&d.name);
+    }
+    if !a.print {
+        let what = if a.clippy { "checked" } else { "built" };
+        let _ = match &dest {
+            Some(dir) => writeln!(
+                kiseki_term::stdout(),
+                "{what} {} of {n} devices ({}) into {}",
+                done.len(),
+                done.join(", "),
+                dir.display()
+            ),
+            None => writeln!(
+                kiseki_term::stdout(),
+                "{what} {} of {n} devices ({})",
+                done.len(),
+                done.join(", ")
+            ),
+        };
+    }
+    Ok(())
 }
 
 /// A warning line on stderr.

@@ -463,7 +463,12 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   [--out DIR] [--clippy] [--print]`; the generic flags are refused here with the config
   node that carries the option; `<board> --board ...` unchanged. A board id or board file
   without `--board` says to add it. `--device` may be left out when the config has exactly
-  one device (user decision 2026-12-01).
+  one device (user decision 2026-12-01). Since K-761 (user decision 2026-12-14) `build`,
+  `print` and `clippy` without `--device` cover every device of the config (one included):
+  `build` saves each image as a release package saves it (`<board>-<device>-<build
+  hash>.elf` and its `.key`) in `--out DIR`, else in the package's `builds/<release>/`, and
+  in a checkout without `--out` it is refused; `flash`, `run` and `options-file` still take
+  one device. `docs/user/04-building-firmware.md` has the details.
 * `kiseki-config`: `device { firmware { watchdog tick-in-ram step-output status-pin
   spare-pins unused-motors hardware-pwm } }` (`FirmwareConfig`, each value with the origin of its
   node; strict, each once, did-you-mean; words, booleans and non-empty name lists checked on

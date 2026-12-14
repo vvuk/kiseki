@@ -344,6 +344,9 @@ build succeeds but saving fails (a read-only package directory), the tool
 warns and flashes anyway. `--force-rebuild` always builds (and replaces
 the saved image); it does not go with `--elf`. `--dry-run` says which it
 would do. A checkout (`cargo fw`) saves nothing and builds every time.
+`build` without `--device` saves every device's image the same way, in
+`--out DIR` instead of `builds/` when given ([Building
+firmware](04-building-firmware.md#from-a-printer-config)).
 
 Removing a `builds/` subdirectory, or all of `builds/`, is always safe:
 the next flash builds the image again. Only the current release's

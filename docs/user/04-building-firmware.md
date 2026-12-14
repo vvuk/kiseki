@@ -1,6 +1,7 @@
 # 4. Building firmware
 
-`cargo fw build` builds the firmware image for one device. It takes every
+`cargo fw build` builds the firmware image for one device, or for every
+device of a printer config. It takes every
 option of the image from the printer config, so the image always fits the
 config it was built for. Run it from the repository root (in a release
 package the program is `ks-fw`, with the same arguments).
@@ -9,11 +10,11 @@ package the program is `ks-fw`, with the same arguments).
 
 | subcommand | what it does |
 |---|---|
-| `build` | build the image (`--out DIR` copies it) |
-| `print` | show the resolved options, the build hash and the cargo command; build nothing |
+| `build` | build the image (`--out DIR` copies it); without `--device`, every device's |
+| `print` | show the resolved options, the build hash and the cargo command; build nothing (without `--device`: every device's) |
 | `flash` | build the image and write it to the board ([Flashing](05-flashing.md)) |
 | `run` | build the image and run it under a debug probe with its log |
-| `clippy` | run clippy on the image's code with the same options |
+| `clippy` | run clippy on the image's code with the same options (without `--device`: every device) |
 | `options-file` | write the resolved options file, for an editor's view |
 
 Firmware exists for these boards:
@@ -40,11 +41,34 @@ The full reference is [`fw/README.md`](../../fw/README.md) and
 cargo fw build configs/printers/ender3-skr-mini-eddy.kdl --device main     # the SKR
 cargo fw build configs/printers/ender3-skr-mini-eddy.kdl --device eddy     # the RP2040 probe
 cargo fw print configs/printers/trident-manta-ebb36.kdl --device tool           # show the options, build nothing
+cargo fw build configs/printers/trident-manta-ebb36.kdl --out images            # every device, into images/
 ```
 
-`--device` names the device to build for. It can be left out when the
-config has only one. `--board-dir` and `--include-dir` work as they do for
-`ks-printer`.
+`--device` names the device to build for. `--board-dir` and
+`--include-dir` work as they do for `ks-printer`.
+
+Without `--device`, `build`, `print` and `clippy` cover every device of
+the config in turn, in the config's order (a config of one device too). A
+device on a simulated board or with a `sim` link has no firmware and is
+skipped with a line saying why; a config with no device to build is an
+error. Every device's options are resolved before anything builds, so a
+config error builds nothing; a device whose build fails stops the ones
+after it, and the error names the devices built before it.
+
+`build` without `--device` needs a place for the images, which all come
+out of the same cargo target file:
+
+* `--out DIR`: each image is saved in `DIR` as
+  `<board>-<device>-<build hash>.elf` (and `.uf2` for the RP2040), with a
+  `.key` file beside it, the names and key a release package uses for its
+  saved images ([Where the image goes](#where-the-image-goes)).
+* no `--out`, in a release package: saved under the release's
+  `builds/<YYYYMMDD>-<release id>/`, where `flash` finds them.
+* no `--out`, in a checkout: refused before anything builds; give
+  `--out DIR` (or `--device NAME` for one image).
+
+`flash`, `run` and `options-file` take one device: they need `--device`
+when the config has more than one.
 
 The tool reads these from the device's part of the config:
 
@@ -180,7 +204,12 @@ options.
 | Eddy USB | `fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp`, with `kiseki-fw-rp.uf2` beside it |
 | Sovol Zero toolhead | `fw/target/thumbv7m-none-eabi/release-small/kiseki-fw-stm32` |
 
-`--out DIR` copies the image to a directory of your choice.
+`--out DIR` copies the image to a directory of your choice, as
+`<config>-<device>.elf` (board mode: `<board>-<link>.elf`). Without
+`--device`, `--out DIR` holds every device's image under its saved name
+(above). In a release package every image `ks-fw` builds is also saved
+under `builds/<YYYYMMDD>-<release id>/` (with `--device`, or without it
+and without `--out`); `ks-fw flash --help` describes the saved images.
 `cargo fw flash` uses the image directly; see
 [Flashing](05-flashing.md). To flash by hand with Katapult, make a raw
 binary first:

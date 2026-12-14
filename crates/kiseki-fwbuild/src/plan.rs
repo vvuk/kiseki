@@ -346,6 +346,18 @@ pub fn plan(args: &Args, at: &Where) -> Result<Plan, String> {
     }
 }
 
+/// Whether the command covers every device of a printer config (K-761):
+/// `build`, `print` or `clippy` of a printer config (not a board, not a
+/// test config) without `--device`.
+pub fn is_every_device(args: &Args, at: &Where) -> Result<bool, String> {
+    Ok(args.flash.is_none()
+        && args.elf.is_none()
+        && args.options_file.is_none()
+        && !args.board_mode
+        && args.device.is_none()
+        && crate::testcfg::detect(args, at)?.is_none())
+}
+
 /// The value of the `board` option for a board file: its id when it is a
 /// file of `configs/boards` (the same text in every checkout), else the
 /// absolute path.

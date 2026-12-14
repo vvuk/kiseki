@@ -34,6 +34,9 @@ bfw configs/printers/ender3-skr-mini-eddy.kdl --device eddy
 bfw configs/printers/trident-manta-ebb36.kdl --device tool
 bfw configs/printers/sovol-zero.kdl --device main
 bfw configs/printers/sovol-zero.kdl --device toolhead
+# Without --device, print covers every device of the config (K-761).
+expect_out 'device tool (2 of 2): board btt-ebb36-v1.2' \
+    cargo fw print configs/printers/trident-manta-ebb36.kdl
 
 # The owner's machines (configs/machines/): they resolve, nothing more.
 bfw configs/machines/deadender.kdl --device main

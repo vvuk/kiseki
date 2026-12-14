@@ -123,7 +123,14 @@ pub struct Cli {
 /// The subcommands.
 #[derive(clap::Subcommand, Debug)]
 pub enum Command {
-    /// Build the image.
+    /// Build the image (of a printer config without --device: every device's).
+    ///
+    /// A printer config without --device: every device of the config in turn
+    /// (one included), each saved as <board>-<device>-<build hash>.elf (and
+    /// .uf2) with its .key, in --out DIR when given, else in a release
+    /// package under builds/<YYYYMMDD>-<release id>/; in a checkout --out is
+    /// required. A simulated device is skipped; a failed device stops the
+    /// rest. With --device, a board or a test config: one image.
     Build(BuildCmd),
     /// Build (or take --elf, or a saved image), write it to the device and
     /// check that it comes back under its id with the image's build hash.
@@ -171,8 +178,10 @@ pub struct InputArgs {
     #[arg(value_name = "INPUT")]
     pub input: String,
 
-    /// The device of the printer config to build (may be left out when the
-    /// config has exactly one).
+    /// The device of the printer config to build.
+    ///
+    /// Without it build, print and clippy cover every device of the config;
+    /// flash, run and options-file need it unless the config has exactly one.
     #[arg(long, value_name = "NAME", value_parser = non_empty(), help_heading = "Printer-config mode")]
     pub device: Option<String>,
     /// A directory searched for boards before the config's own, ./boards and
@@ -229,7 +238,14 @@ pub struct BuildCmd {
     /// INPUT, mode and build flags.
     #[command(flatten)]
     pub input: InputArgs,
-    /// Copy the ELF (and UF2) to DIR as <board>-<link>.elf.
+    /// Where the image goes besides cargo's target directory.
+    ///
+    /// With --device: the ELF (and UF2) copied to DIR as
+    /// <config>-<device>.elf (board mode: <board>-<link>.elf; a test config
+    /// as the mode it names). A printer
+    /// config without --device: every device's image saved in DIR as
+    /// <board>-<device>-<build hash>.elf with its .key (in a release package
+    /// then nothing under builds/); required in a checkout.
     #[arg(long, value_name = "DIR", value_parser = non_empty(), help_heading = "Build")]
     pub out: Option<String>,
 }
@@ -281,7 +297,8 @@ pub struct DeviceArgs {
     /// package), and save the new one in its place.
     #[arg(long = "force-rebuild", help_heading = "Flash")]
     pub force_rebuild: bool,
-    /// Copy the ELF (and UF2) to DIR as <board>-<link>.elf.
+    /// Copy the ELF (and UF2) to DIR as <config>-<device>.elf (board mode:
+    /// <board>-<link>.elf).
     #[arg(long, value_name = "DIR", value_parser = non_empty(), help_heading = "Build")]
     pub out: Option<String>,
     /// The board's serial device (instead of finding it by its id).
@@ -387,7 +404,9 @@ Three modes, chosen by INPUT:
   printer-config mode (the usual way): INPUT is a printer config (configs/printers/...); \
 its device NAME (--device) is built with the board, link, bootloader, flash size, device \
 id (`link id=`), CAN bit rate, eddy probe bus, accelerometer, LED driver and the device's \
-`firmware { }` node from the config. --config-node is not taken: edit the config.
+`firmware { }` node from the config. Without --device, build, print and clippy cover every \
+device of the config (build: into --out DIR, or a release package's builds/; `build --help`). \
+--config-node is not taken: edit the config.
 
   board mode (--board): INPUT is a board file or the id of \
 configs/boards/<id>.board.kdl, built with an in-memory config of one device `main` on \
@@ -408,12 +427,14 @@ use the saved image of exactly this build when there is one (`flash --help`).";
 const AFTER_HELP: &str = "\
 Examples:
   cargo fw build configs/printers/ender3-skr-mini-eddy.kdl --device main
+  cargo fw build configs/printers/trident-manta-ebb36.kdl --out images
   cargo fw print btt-skr-mini-e3-v3.0 --board
   cargo fw flash fw/test-configs/skr.kdl";
 
 const AFTER_LONG_HELP: &str = "\
 Examples:
   cargo fw build configs/printers/ender3-skr-mini-eddy.kdl --device main
+  cargo fw build configs/printers/trident-manta-ebb36.kdl --out images
   cargo fw flash configs/printers/ender3-skr-mini-eddy.kdl --device main
   cargo fw print btt-skr-mini-e3-v3.0 --board --config-node 'link \"usb\" id=\"eddy\"'
   cargo fw print fw/test-configs/skr.kdl
@@ -431,7 +452,9 @@ builds/<YYYYMMDD>-<release id>/<board>-<device>-<build hash>.elf beside bin/, wi
 .key file of everything that went into the build. Without --elf a saved image is used \
 when its key is exactly this build's (this release, config, options and features; \
 checked as --elf checks a file; no cargo), else the image is built and saved over it. \
---force-rebuild always builds. In a checkout nothing is saved.";
+--force-rebuild always builds. In a checkout nothing is saved. `build` of a printer \
+config without --device saves every device's image the same way, in --out DIR instead \
+of builds/ when given (also in a checkout).";
 
 /// The flags that do not exist (any more), refused with what to say
 /// instead before clap sees them.
