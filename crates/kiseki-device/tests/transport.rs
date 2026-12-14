@@ -132,3 +132,23 @@ fn tick_bench_profile_b_without_config_is_refused_before_anything_runs() {
     let e = stderr(&o);
     assert!(e.contains("--config") && e.contains("--gcode"), "{e}");
 }
+
+/// A usage error exits 2 (documented), also the refusals that need the whole
+/// line; a failed command exits 1.
+#[test]
+fn usage_errors_exit_2() {
+    for args in [
+        &["--sim", "--serial", "/dev/x", "identify"][..],
+        &["--sim", "devices"],
+        &["--id", "x", "identify", "--sim"],
+        &["--sim-bench"],
+        &["clock"],
+        &["--sim", "bogus"],
+    ] {
+        let o = run(args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {}", stderr(&o));
+        assert!(stderr(&o).contains("error:"), "{args:?}");
+    }
+    let o = run(&["--serial", "/nonexistent/ttyACM9", "identify"]);
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+}

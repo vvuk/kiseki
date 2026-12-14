@@ -137,102 +137,45 @@ pub struct Opts {
 
 impl Opts {
     /// Parse the options of `tick-bench` (`args` are the words after it).
+    #[cfg(test)]
     pub fn parse(args: &[String]) -> Result<Self, String> {
-        let usage = "usage: tick-bench [--profile a|b|c|d|s|all] [--seconds N] [--config FILE] [--gcode FILE] [--board-dir DIR]... [--include-dir DIR]... [--motor M] [--leds MS] [--steps N] [--from N] [--series steady1|steady2|steady3|steady4|rev4]... [--repeat K]";
-        let mut o = Opts {
-            profiles: vec!['a', 'b', 'c', 'd'],
-            seconds: 20.0,
-            config: String::new(),
-            gcode: String::new(),
-            board_dirs: Vec::new(),
-            include_dirs: Vec::new(),
-            motor: None,
-            leds: None,
-            steps: None,
-            from: 1,
-            series: Vec::new(),
-            repeat: 1,
-        };
-        let mut it = args.iter();
-        while let Some(a) = it.next() {
-            let mut val = || {
-                it.next()
-                    .cloned()
-                    .ok_or_else(|| format!("{a} needs a value"))
-            };
-            match a.as_str() {
-                "--profile" => {
-                    let v = val()?;
-                    o.profiles = if v == "all" {
-                        vec!['a', 'b', 'c', 'd']
-                    } else {
-                        v.split(',')
-                            .map(|p| match p {
-                                "a" | "b" | "c" | "d" | "s" => Ok(p.chars().next().unwrap_or('a')),
-                                _ => Err(format!("unknown profile `{p}` ({usage})")),
-                            })
-                            .collect::<Result<_, _>>()?
-                    };
-                }
-                "--seconds" => {
-                    o.seconds = val()?
-                        .parse()
-                        .ok()
-                        .filter(|s: &f64| s.is_finite() && *s > 0.0 && *s <= 3600.0)
-                        .ok_or("--seconds: 0 < N <= 3600")?;
-                }
-                "--config" => o.config = val()?,
-                "--gcode" => o.gcode = val()?,
-                "--board-dir" => o.board_dirs.push(val()?.into()),
-                "--include-dir" => o.include_dirs.push(val()?.into()),
-                "--motor" => o.motor = Some(val()?.parse().map_err(|_| "--motor: a number")?),
-                "--steps" => {
-                    o.steps = Some(
-                        val()?
-                            .parse()
-                            .ok()
-                            .filter(|n: &u8| *n >= 1)
-                            .ok_or("--steps: 1..=255")?,
-                    );
-                }
-                "--from" => {
-                    o.from = val()?
-                        .parse()
-                        .ok()
-                        .filter(|n: &u8| *n >= 1)
-                        .ok_or("--from: 1..=255")?;
-                }
-                "--series" => {
-                    let v = val()?;
-                    if !SERIES_NAMES.contains(&v.as_str()) {
-                        return Err(format!(
-                            "--series: unknown series `{v}` (one of {})",
-                            SERIES_NAMES.join(", ")
-                        ));
-                    }
-                    if !o.series.contains(&v) {
-                        o.series.push(v);
-                    }
-                }
-                "--repeat" => {
-                    o.repeat = val()?
-                        .parse()
-                        .ok()
-                        .filter(|n: &u32| (1..=100).contains(n))
-                        .ok_or("--repeat: 1..=100")?;
-                }
-                "--leds" => {
-                    o.leds = Some(Duration::from_millis(
-                        val()?
-                            .parse::<u64>()
-                            .ok()
-                            .filter(|v| (1..=10_000).contains(v))
-                            .ok_or("--leds: 1..=10000 ms")?,
-                    ));
-                }
-                _ => return Err(format!("unknown option `{a}` ({usage})")),
+        use clap::Parser;
+        #[derive(Parser)]
+        #[command(name = "tick-bench", no_binary_name = true)]
+        struct P {
+            #[command(flatten)]
+            a: crate::cli::BenchArgs,
+        }
+        let p = P::try_parse_from(args).map_err(|e| e.to_string())?;
+        Self::from_args(&p.a)
+    }
+
+    /// The options of `tick-bench` from its parsed command line, with the
+    /// defaults and the cross-option checks.
+    pub fn from_args(a: &crate::cli::BenchArgs) -> Result<Self, String> {
+        let mut series = Vec::new();
+        for v in &a.series {
+            if !series.contains(v) {
+                series.push(v.clone());
             }
         }
+        let o = Opts {
+            profiles: a
+                .profile
+                .clone()
+                .map_or_else(|| vec!['a', 'b', 'c', 'd'], |p| p.0),
+            seconds: a.seconds.unwrap_or(20.0),
+            config: a.config.clone().unwrap_or_default(),
+            gcode: a.gcode.clone().unwrap_or_default(),
+            board_dirs: a.board_dir.clone(),
+            include_dirs: a.include_dir.clone(),
+            motor: a.motor,
+            leds: a.leds.map(Duration::from_millis),
+            steps: a.steps,
+            from: a.from.unwrap_or(1),
+            series,
+            repeat: a.repeat.unwrap_or(1),
+        };
         // The recorded profiles (b, d, so also `all`) replay a print: no
         // default file; refused before anything is sent to the device.
         if o.profiles.iter().any(|p| matches!(p, 'b' | 'd')) {

@@ -867,6 +867,7 @@ dependencies = [
 name = "kiseki-device"
 version = "0.1.0"
 dependencies = [
+ "clap",
  "ctrlc",
  "kiseki-board",
  "kiseki-config",
@@ -1073,6 +1074,7 @@ dependencies = [
 name = "kiseki-sim"
 version = "0.1.0"
 dependencies = [
+ "clap",
  "kiseki-board",
  "kiseki-fw-core",
  "kiseki-fw-support",
@@ -1104,6 +1106,9 @@ version = "0.1.0"
 [[package]]
 name = "kiseki-uf2"
 version = "0.1.0"
+dependencies = [
+ "clap",
+]
 
 [[package]]
 name = "libc"

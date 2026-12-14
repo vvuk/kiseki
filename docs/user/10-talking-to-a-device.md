@@ -18,7 +18,17 @@ ks-device [--serial PATH | --can IFNAME [--id ID] | --sim] COMMAND
 | `--serial PATH` | a USB device, at `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00` (`-if01` for an image with a CAN bridge) |
 | `--can IFNAME [--id ID]` | a device on CAN (Linux SocketCAN) |
 
-One of the three is required; without any, `ks-device` refuses and names them.
+One of the three is required; without any, `ks-device` refuses and names them
+(nothing is simulated unless you give `--sim`). Without a command, `ks-device`
+runs `identify`. The transport options go before or after the command. The
+CAN options `--force-can-reset`, `--can-fixed-ids` and `--bitrate N` go with
+`--can` (they are refused with `--sim`).
+
+`devices`, `board`, `home`, `home-sim` and `sync-toggle` take their own options
+and no `--serial` or `--sim`: give the word first (`ks-device devices --can
+can0`). `ks-device COMMAND --help` lists the options of one command. A usage
+error (a missing, unknown or conflicting argument) exits with 2, a failed
+command (also a bad argument of `led`) with 1.
 
 A board that another Kiseki program owns, such as a running
 `ks-printer`, is refused before anything is sent. Use `ks`
@@ -121,7 +131,8 @@ position the host computed.
 
 With `--sim`, `ks-device` creates a fresh simulated device for each
 command. For a simulated device that lasts across commands, run
-`ks-sim` on a pty:
+`ks-sim` on a pty (`ks-sim --help`: `--id`, `--can IFNAME` with `--tx-id`/`--rx-id`
+for a fixed CAN id pair, `--pty`):
 
 ```sh
 cargo build -p kiseki-sim --features serial

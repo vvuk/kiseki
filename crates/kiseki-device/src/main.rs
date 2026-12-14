@@ -2,118 +2,34 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `ks-device` — talk to one Kiseki device (the device-level debug tool).
+//! `ks-device`: talk to one Kiseki device (the device-level debug tool);
+//! `ks-device --help` lists the commands and options (`cli.rs`).
 //!
-//! ```text
-//! ks-device [--serial PATH | --can IFNAME | --sim] [--schema-dir DIR] <command>
-//!   (one transport is required; --sim is a simulated device in-process)
-//!   identify                 identify + schema check, bootloader kind, reset
-//!                            cause and watchdog state (kiseki/system/info)
-//!   bootloader               reboot the device into its bootloader (Katapult,
-//!                            the RP2040 ROM's USB drive (UF2);
-//!                            USB, or CAN with `--can IF --id ID`) and print
-//!                            the flashing command; refused while a
-//!                            motor moves or for bootloaders without software
-//!                            entry (SD card)
-//!   clock                    estimate clock offset/rate
-//!   move <motor> <usteps> <s> [--poll-driver M]  enable the motor, wait the
-//!                            settle time, move <usteps> microsteps in <s>
-//!                            seconds (trapezoid); with --poll-driver, read
-//!                            driver M's status back to back during the move
-//!   motor enable|disable <motor>   energise / release a motor's driver
-//!                            (the device releases every driver once it hears
-//!                            nothing from a host for its host-loss timeout,
-//!                            default 5 s: after the CLI exits, unless
-//!                            `host-timeout off` was set first)
-//!   host-timeout [off|<seconds>]   query or set the device's host-loss
-//!                            timeout (1 s to 86400 s, or off = never release;
-//!                            RAM only, a device reset restores 5 s)
-//!   driver info <motor>      driver kind and bus address: the image's
-//!                            driver table entry (board file plus the socket
-//!                            modules it was built with: `cargo build-fw`);
-//!                            every entry is gated until `driver setup`
-//!   driver read <motor> <reg>        read a register (name or number)
-//!   driver write <motor> <reg> <val> write a register, checked by IFCNT
-//!   driver status <motor>    GSTAT and DRV_STATUS decoded; a driver reset
-//!                            marks the motor unconfigured
-//!   driver unconfigure <motor>   mark unconfigured (releases the motor)
-//!   driver setup <motor> --current A [--hold F] [--microsteps N]
-//!         [--spreadcycle] [--no-interpolate] [--sense-ohm R | --board FILE]
-//!                            configure a TMC2209 from physical units, verify
-//!                            and mark it configured (required before enable;
-//!                            the motor must be released) (sense resistor from the board file's
-//!                            stepper in motor order, default the SKR Mini E3 V3.0)
-//!   halt                     stop all motion (a latched fault stays latched)
-//!   led info | led <hex> [--repeat N] [--every MS]
-//!                            addressable LED chain 0: report it, or send a
-//!                            frame of raw bytes in wire order (repeats
-//!                            rotate it by 3 bytes, every MS ms)
-//!   pwm <index> <duty> [--hold SECS]
-//!                            set PWM output <index> (board `pwm-output`
-//!                            order) to a duty: 0..1, `N%` or `A/B` (e.g.
-//!                            1/255); raw, no
-//!                            printer config; keeps the session open SECS
-//!                            seconds (default 0) before exiting. Touches no
-//!                            heater and no motor
-//!   clear-fault              clear the latched fault and re-arm the device
-//!   tick-bench [--profile a|b|c|d|s|all] [--seconds N] [--motor M]
-//!         [--config FILE --gcode FILE]   (both required for b, d, all)
-//!                            measure the motion tick with motors streaming
-//!                            (`bench.rs`); refused unless the device is a
-//!                            bench image (firmware feature `bench-stream`).
-//!                            `--sim` instead of `--serial`/`--can`: a
-//!                            simulated bench device in virtual time
-//!   call <path> <json>       call an endpoint by name using the schema file
-//!   board check <file>       load a board definition file and print a summary
-//!   devices [--by-id-dir DIR] [--usb-details] [--can IFNAME]... [--reset [--force]] [--sim-bus N]
-//!                            list Kiseki devices (the id to put in a printer
-//!                            config): USB ones by their /dev/serial/by-id
-//!                            name (--usb-details opens them); CAN ones by a
-//!                            passive scan (changes nothing; id, board hash,
-//!                            firmware compatibility, current node id);
-//!                            --reset first resets every node id (refused
-//!                            while another host is active unless --force)
-//!   home-sim [ms-delay]      triggered stop on two simulated devices (motors on
-//!                            one, endstop on the other, host-relayed stop), with
-//!                            the given link delay in ms (default 1)
-//!   home --sensor-serial PATH | --sensor-can IFNAME [--sensor-id ID]   --motor-serial PATH
-//!         --motors 0[,1..] --distance USTEPS --speed USTEPS_PER_S
-//!         [--input N] [--level high|low] [--accel USTEPS_PER_S2]
-//!         [--keepalive-ms T] [--rt-priority P]
-//!                            triggered move on real devices: the motors on the
-//!                            motor device move up to USTEPS (sign = direction)
-//!                            until input N on the sensor device reaches the
-//!                            level; the host relays the stop. Same path for
-//!                            both = trigger local to one device.
-//!   sync-toggle --a-serial PATH | --a-can IFNAME [--a-id ID]  --b-serial PATH | --b-can IFNAME [--b-id ID]
-//!         --pin-a N --pin-b M [--count K] [--period-ms T]
-//!                            toggle pin N on device A and pin M on device B at
-//!                            the same host instant (each device's clock model),
-//!                            K times, T ms apart: the edge offset on a logic
-//!                            analyser is the cross-device clock error, incl.
-//!                            link-delay asymmetry (hardware-test-queue #34)
-//! ```
+//! One transport is required for the commands that talk to a device:
+//! `--serial PATH` opens a USB CDC-ACM device (e.g. `/dev/ttyACM0`) or the
+//! pty printed by `ks-sim --pty`; `--can IFNAME [--id ID]` brings the bus
+//! up as a host does (guard, reset node ids, discovery; `--force-can-reset`
+//! overrides the guard) and talks to the device with that id, or to the only
+//! device on the bus (it needs Linux SocketCAN and a running `ks-sim --can
+//! IFNAME`, or a real device); `--sim` starts a simulated device in the
+//! process, in virtual time (K-715), a bench device for `tick-bench`.
+//! Nothing is simulated without `--sim`. Every CAN-using command does the
+//! same bring-up (`home --sensor-can IF [--sensor-id ID]`, `sync-toggle
+//! --a-can IF [--a-id ID]`). `--can-fixed-ids` (debug, simulator only) skips
+//! discovery and uses the fixed node-0 pair 0x100/0x101, e.g. against
+//! `ks-sim --can IF --tx-id 0x101 --rx-id 0x100`; real firmware never
+//! answers there.
 //!
-//! `--can IFNAME [--id ID]` brings the bus up as a host does (guard, reset
-//! node ids, discovery; `--force-can-reset` overrides the guard) and talks
-//! to the device with that id, or to the only device on the bus. Every
-//! CAN-using command does the same (`home --sensor-can IF [--sensor-id ID]`,
-//! `sync-toggle --a-can IF [--a-id ID]`). `--can-fixed-ids` (debug,
-//! simulator only) skips discovery and uses the fixed node-0 pair
-//! 0x100/0x101, e.g. against `ks-sim --can IF --tx-id 0x101 --rx-id
-//! 0x100`; real firmware never answers there.
-//!
-//! Without `--serial` or `--can`, a simulated device is started in-process on
-//! the in-memory CAN bus. `--serial` opens a USB CDC-ACM device (e.g.
-//! `/dev/ttyACM0`) or the pty printed by `ks-sim --pty`. `--can` needs the
-//! Linux (SocketCAN) and a running `ks-sim --can IFNAME` (or a real
-//! device).
+//! `devices`, `board`, `home`, `home-sim` and `sync-toggle` take their own
+//! options and no `--serial` or `--sim`.
 #![forbid(unsafe_code)]
 
 mod bench;
 mod can_open;
+mod cli;
 mod devices_cmd;
 
+use cli::{Cmd, DriverCmd};
 use kiseki_host::Client;
 use kiseki_host::clock::ClockModel;
 use kiseki_host::motion::{Streamer, segment_from_poly};
@@ -123,14 +39,14 @@ use std::time::Duration;
 
 type Res = Result<(), Box<dyn std::error::Error>>;
 
-fn run<L: BlockingLink>(c: &mut Client<L>, cmd: &[String], schema_dir: &str) -> Res
+fn run<L: BlockingLink>(c: &mut Client<L>, cmd: &Cmd, schema_dir: &str) -> Res
 where
     L::Error: std::fmt::Debug,
 {
     let info = c.identify()?;
     let caps = info.caps;
-    match cmd.first().map(String::as_str) {
-        Some("identify") | None => {
+    match cmd {
+        Cmd::Identify => {
             if let Some(id) = c.identity() {
                 println!("{}", devices_cmd::describe(id));
             }
@@ -184,7 +100,7 @@ where
                 }
             }
         }
-        Some("bootloader") => match c.request::<BootloaderEnterEp>(&BootloaderEnter {
+        Cmd::Bootloader => match c.request::<BootloaderEnterEp>(&BootloaderEnter {
             magic: BOOTLOADER_MAGIC,
         })? {
             Ok(ack) => {
@@ -232,7 +148,7 @@ where
                 );
             }
         },
-        Some("clock") => {
+        Cmd::Clock => {
             let mut m = ClockModel::new(caps.tick_rate_hz, &c.clock().clone());
             for _ in 0..50 {
                 let t0 = c.clock().now();
@@ -252,24 +168,15 @@ where
                 u.as_secs_f64() * 1e6
             );
         }
-        Some("move") => {
-            let motor: u8 = arg(cmd, 1, "move <motor> <usteps> <seconds>")?;
-            let usteps: f64 = arg(cmd, 2, "move <motor> <usteps> <seconds>")?;
-            let secs: f64 = arg(cmd, 3, "move <motor> <usteps> <seconds>")?;
-            let poll = match cmd.get(4).map(String::as_str) {
-                Some("--poll-driver") => Some(arg::<u8>(cmd, 5, "--poll-driver <motor>")?),
-                _ => None,
-            };
-            move_motor(c, &caps, motor, usteps, secs, poll)?;
-        }
-        Some("motor") => {
-            let on = match cmd.get(1).map(String::as_str) {
-                Some("enable") => true,
-                Some("disable") => false,
-                _ => return Err("motor enable|disable <motor>".into()),
-            };
-            let motor: u8 = arg(cmd, 2, "motor enable|disable <motor>")?;
-            println!("{:?}", c.enable_motor(motor, on)?);
+        Cmd::Move {
+            motor,
+            usteps,
+            seconds,
+            poll_driver,
+        } => move_motor(c, &caps, *motor, *usteps, *seconds, *poll_driver)?,
+        Cmd::Motor { action, motor } => {
+            let on = *action == cli::Switch::Enable;
+            println!("{:?}", c.enable_motor(*motor, on)?);
             if on {
                 match c.host_timeout(None)? {
                     HostTimeout::Millis(ms) => println!(
@@ -283,20 +190,13 @@ where
                 }
             }
         }
-        Some("host-timeout") => {
-            let set = match cmd.get(1).map(String::as_str) {
+        Cmd::HostTimeout { value } => {
+            let set = match value {
                 None => None,
-                Some("off") => Some(HostTimeout::Off),
-                Some(v) => {
-                    let secs: f64 = v
-                        .parse()
-                        .ok()
-                        .filter(|s: &f64| s.is_finite() && *s >= 0.0)
-                        .ok_or("usage: host-timeout [off|<seconds>]")?;
-                    Some(HostTimeout::Millis(
-                        (secs * 1000.0).round().min(f64::from(u32::MAX)) as u32,
-                    ))
-                }
+                Some(cli::HostTimeoutArg::Off) => Some(HostTimeout::Off),
+                Some(cli::HostTimeoutArg::Seconds(secs)) => Some(HostTimeout::Millis(
+                    (secs * 1000.0).round().min(f64::from(u32::MAX)) as u32,
+                )),
             };
             match c.host_timeout(set)? {
                 HostTimeout::Off => {
@@ -308,21 +208,14 @@ where
                 ),
             }
         }
-        Some("driver") => driver_cmd(c, cmd)?,
-        Some("tick-bench") => {
-            let o = bench::Opts::parse(&cmd[1..])?;
+        Cmd::Driver(d) => driver_cmd(c, d)?,
+        Cmd::TickBench(args) => {
+            let o = bench::Opts::from_args(args)?;
             bench::main(c, &caps, &o)?;
         }
-        Some("halt") => println!("{:?}", c.halt()?),
-        Some("pwm") => {
-            let usage = "pwm <index> <duty: 0..1 | N% | A/B> [--hold SECS]";
-            let output: u8 = arg(cmd, 1, usage)?;
-            let duty = parse_pwm_duty(cmd.get(2).ok_or(usage)?).ok_or(usage)?;
-            let hold: f64 = match cmd.get(3).map(String::as_str) {
-                None => 0.0,
-                Some("--hold") => arg(cmd, 4, usage)?,
-                Some(_) => return Err(usage.into()),
-            };
+        Cmd::Halt => println!("{:?}", c.halt()?),
+        Cmd::Pwm { index, duty, hold } => {
+            let (output, duty, hold) = (*index, *duty, *hold);
             let t = c.thermal_info()?;
             if output >= t.pwm_outputs {
                 return Err(format!("the device has {} PWM outputs", t.pwm_outputs).into());
@@ -339,36 +232,27 @@ where
                 c.clock().sleep(Duration::from_secs_f64(hold));
             }
         }
-        Some("led") => {
+        Cmd::Led {
+            words,
+            repeat,
+            every,
+        } => {
             let usage = "led info | led <hex bytes, wire order, e.g. 00ff00 ff0000> [--repeat N] [--every MS]";
-            if cmd.get(1).map(String::as_str) == Some("info") {
+            let (repeat, every) = (*repeat, *every);
+            if words.first().map(String::as_str) == Some("info") {
                 println!("{:?}", c.led_info()?);
             } else {
-                let (mut frame, mut repeat, mut every) = (Vec::new(), 1u32, 20u64);
-                let mut i = 1;
-                while let Some(a) = cmd.get(i) {
-                    match a.as_str() {
-                        "--repeat" => {
-                            repeat = arg(cmd, i + 1, usage)?;
-                            i += 1;
-                        }
-                        "--every" => {
-                            every = arg(cmd, i + 1, usage)?;
-                            i += 1;
-                        }
-                        h => {
-                            if h.len() % 2 != 0 {
-                                return Err(usage.into());
-                            }
-                            for k in (0..h.len()).step_by(2) {
-                                frame.push(
-                                    u8::from_str_radix(h.get(k..k + 2).ok_or(usage)?, 16)
-                                        .map_err(|_| usage)?,
-                                );
-                            }
-                        }
+                let mut frame = Vec::new();
+                for h in words {
+                    if h.len() % 2 != 0 {
+                        return Err(usage.into());
                     }
-                    i += 1;
+                    for k in (0..h.len()).step_by(2) {
+                        frame.push(
+                            u8::from_str_radix(h.get(k..k + 2).ok_or(usage)?, 16)
+                                .map_err(|_| usage)?,
+                        );
+                    }
                 }
                 if frame.is_empty() {
                     return Err(usage.into());
@@ -401,14 +285,12 @@ where
                 );
             }
         }
-        Some("clear-fault") => match c.clear_fault()? {
+        Cmd::ClearFault => match c.clear_fault()? {
             Some(f) => println!("cleared {f:?}"),
             None => println!("no fault was latched"),
         },
-        Some("call") => {
-            let path = cmd.get(1).ok_or("call <path> <json>")?;
-            let args: serde_json::Value =
-                serde_json::from_str(cmd.get(2).map_or("null", String::as_str))?;
+        Cmd::Call { path, json } => {
+            let args: serde_json::Value = serde_json::from_str(json.as_deref().unwrap_or("null"))?;
             // The schema this binary was built with needs no file (a
             // deployed host has no `schema-out/`, ksk-er11); a device on
             // another schema is resolved from the directory.
@@ -419,34 +301,15 @@ where
             };
             println!("{}", kiseki_host::dynamic::call(c, &schema, path, &args)?);
         }
-        Some(other) => return Err(format!("unknown command {other}").into()),
+        Cmd::Devices(_)
+        | Cmd::Board(_)
+        | Cmd::HomeSim { .. }
+        | Cmd::Home(_)
+        | Cmd::SyncToggle(_) => {
+            return Err("this command opens its own devices".into());
+        }
     }
     Ok(())
-}
-
-/// A PWM duty on the wire's scale from `0..1`, `N%` or `A/B` (rounded to
-/// the nearest of 0..=65 535); `None` if malformed or outside 0..=1.
-fn parse_pwm_duty(s: &str) -> Option<u16> {
-    let f = if let Some(p) = s.strip_suffix('%') {
-        p.trim().parse::<f64>().ok()? / 100.0
-    } else if let Some((a, b)) = s.split_once('/') {
-        let b: f64 = b.trim().parse().ok()?;
-        if b == 0.0 {
-            return None;
-        }
-        a.trim().parse::<f64>().ok()? / b
-    } else {
-        s.trim().parse().ok()?
-    };
-    (0.0..=1.0)
-        .contains(&f)
-        .then(|| (f * 65_535.0).round() as u16)
-}
-
-fn arg<T: std::str::FromStr>(cmd: &[String], i: usize, usage: &str) -> Result<T, String> {
-    cmd.get(i)
-        .and_then(|a| a.parse().ok())
-        .ok_or_else(|| format!("usage: {usage}"))
 }
 
 /// Enable `motor` (if not already) and wait the driver settle time.
@@ -592,7 +455,7 @@ where
 }
 
 /// Register by name or number (`0x6c`, `108`).
-fn parse_reg(s: &str) -> Result<u8, String> {
+pub(crate) fn parse_reg(s: &str) -> Result<u8, String> {
     use kiseki_host::tmc2209::reg;
     let named = [
         ("gconf", reg::GCONF),
@@ -620,7 +483,7 @@ fn parse_reg(s: &str) -> Result<u8, String> {
         })
 }
 
-fn parse_u32(s: &str) -> Result<u32, String> {
+pub(crate) fn parse_u32(s: &str) -> Result<u32, String> {
     let r = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
         Some(h) => u32::from_str_radix(&h.replace('_', ""), 16),
         None => s.replace('_', "").parse(),
@@ -646,41 +509,49 @@ fn board_sense(file: &str, motor: u8) -> Result<f64, String> {
         .ok_or_else(|| format!("{file}: stepper {motor} has no driver sense-ohm"))
 }
 
-fn driver_cmd<L: BlockingLink>(c: &mut Client<L>, cmd: &[String]) -> Res
+fn driver_cmd<L: BlockingLink>(c: &mut Client<L>, cmd: &DriverCmd) -> Res
 where
     L::Error: std::fmt::Debug,
 {
     use kiseki_host::tmc2209::{self, Chopper, MotorBus, Settings};
-    let sub = cmd.get(1).map(String::as_str).unwrap_or("");
-    let motor: u8 = arg(cmd, 2, "driver info|read|write|status|setup <motor> ...")?;
+    let motor: u8 = match cmd {
+        DriverCmd::Attach { .. } => 0,
+        DriverCmd::Info { motor }
+        | DriverCmd::Read { motor, .. }
+        | DriverCmd::Write { motor, .. }
+        | DriverCmd::Status { motor }
+        | DriverCmd::Unconfigure { motor }
+        | DriverCmd::Setup { motor, .. } => *motor,
+    };
     // A TMC5160 (SPI) on this motor: write and status take its path.
-    let spi = !matches!(sub, "attach" | "info")
+    let spi = !matches!(cmd, DriverCmd::Attach { .. } | DriverCmd::Info { .. })
         && c.driver_info(motor)?
             .is_some_and(|i| i.kind == kiseki_proto::DriverKind::Tmc5160);
-    match sub {
-        "attach" => {
+    match cmd {
+        DriverCmd::Attach { .. } => {
             return Err(
                 "`driver attach` is gone: the drivers of an image are fixed when it is built (board file plus the printer config's socket modules); build it with `cargo build-fw <printer config> --device <name>`, or for a bare board `cargo build-fw <board-id> --board --config-node 'firmware { socket-modules \"<socket>=tmc2209\" }'`"
                     .into(),
             );
         }
-        "info" => match c.driver_info(motor)? {
+        DriverCmd::Info { .. } => match c.driver_info(motor)? {
             Some(i) => println!("motor {motor}: {:?} at address {}", i.kind, i.address),
             None => println!("motor {motor}: no driver register bus"),
         },
-        "read" => {
-            let r = parse_reg(cmd.get(3).ok_or("driver read <motor> <reg>")?)?;
+        DriverCmd::Read { reg: r, .. } => {
+            let r = *r;
             let v = c.read_driver_reg(motor, r)?;
             println!("motor {motor} reg {r:#04x} = {v:#010x} ({v})");
         }
-        "write" if spi => {
+        DriverCmd::Write {
+            reg: r, value: v, ..
+        } if spi => {
             // SPI: the device checks the mirrored value; no write counter.
-            let r = parse_reg(cmd.get(3).ok_or("driver write <motor> <reg> <value>")?)?;
-            let v = parse_u32(cmd.get(4).ok_or("driver write <motor> <reg> <value>")?)?;
+            let (r, v) = (*r, *v);
             c.write_driver_reg(motor, r, v)?;
             println!("motor {motor} reg {r:#04x} <- {v:#010x} (mirrored back)");
         }
-        "status" if spi => {
+        DriverCmd::Status { .. } if spi => {
             let checked = kiseki_host::tmc5160::check_status(c, motor);
             match checked {
                 Ok(st) => println!(
@@ -698,13 +569,14 @@ where
                 Err(e) => println!("{e}"),
             }
         }
-        "write" => {
-            let r = parse_reg(cmd.get(3).ok_or("driver write <motor> <reg> <value>")?)?;
-            let v = parse_u32(cmd.get(4).ok_or("driver write <motor> <reg> <value>")?)?;
+        DriverCmd::Write {
+            reg: r, value: v, ..
+        } => {
+            let (r, v) = (*r, *v);
             let n = tmc2209::write_checked(&mut MotorBus::new(c, motor)?, r, v)?;
             println!("motor {motor} reg {r:#04x} <- {v:#010x}, IFCNT now {n}");
         }
-        "status" => {
+        DriverCmd::Status { .. } => {
             let st = tmc2209::status(&mut MotorBus::new(c, motor)?)?;
             let checked = tmc2209::check_status(c, motor);
             println!(
@@ -728,33 +600,33 @@ where
                 Err(e) => println!("{e}"),
             }
         }
-        "setup" => {
-            let mut current = None;
-            let mut sense = None;
-            let mut board = "configs/boards/btt-skr-mini-e3-v3.0.board.kdl".to_string();
+        DriverCmd::Setup {
+            current,
+            hold,
+            microsteps,
+            spreadcycle,
+            no_interpolate,
+            sense_ohm,
+            board,
+            ..
+        } => {
             let mut s = Settings::new(0.0, 0.0);
-            let mut it = cmd.iter().skip(3);
-            while let Some(a) = it.next() {
-                let mut val = |n: &str| {
-                    it.next()
-                        .cloned()
-                        .ok_or_else(|| format!("{n} needs a value"))
-                };
-                match a.as_str() {
-                    "--current" => current = Some(val("--current")?.parse::<f64>()?),
-                    "--hold" => s.hold_fraction = val("--hold")?.parse()?,
-                    "--microsteps" => s.microsteps = val("--microsteps")?.parse()?,
-                    "--sense-ohm" => sense = Some(val("--sense-ohm")?.parse::<f64>()?),
-                    "--board" => board = val("--board")?,
-                    "--spreadcycle" => s.chopper = Chopper::SpreadCycle,
-                    "--no-interpolate" => s.interpolate = false,
-                    other => return Err(format!("driver setup: unknown option {other}").into()),
-                }
+            if let Some(h) = hold {
+                s.hold_fraction = *h;
+            }
+            if let Some(m) = microsteps {
+                s.microsteps = *m;
+            }
+            if *spreadcycle {
+                s.chopper = Chopper::SpreadCycle;
+            }
+            if *no_interpolate {
+                s.interpolate = false;
             }
             s.run_current = current.ok_or("driver setup needs --current <A rms>")?;
-            s.sense_ohm = match sense {
-                Some(r) => r,
-                None => board_sense(&board, motor)?,
+            s.sense_ohm = match sense_ohm {
+                Some(r) => *r,
+                None => board_sense(board, motor)?,
             };
             if spi {
                 let a = kiseki_host::tmc5160::setup(c, motor, &s)?;
@@ -789,12 +661,9 @@ where
                 a.was_reset
             );
         }
-        "unconfigure" => {
+        DriverCmd::Unconfigure { .. } => {
             c.set_driver_configured(motor, false)?;
             println!("motor {motor}: marked unconfigured (and released)");
-        }
-        _ => {
-            return Err("driver info|read|write|status|setup|unconfigure <motor> ...".into());
         }
     }
     Ok(())
@@ -991,76 +860,36 @@ struct HomeOpts {
     rt_priority: Option<u8>,
 }
 
-fn parse_home(args: &[String]) -> Result<HomeOpts, String> {
-    let mut o = HomeOpts {
-        level: true,
-        ..HomeOpts::default()
-    };
-    let mut it = args.iter();
-    let val = |it: &mut std::slice::Iter<'_, String>, n: &str| -> Result<String, String> {
-        it.next()
-            .cloned()
-            .ok_or_else(|| format!("{n} needs a value"))
-    };
-    let num = |s: String, n: &str| -> Result<f64, String> {
-        s.parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite())
-            .ok_or_else(|| format!("{n}: bad number {s}"))
-    };
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--sensor-serial" => o.sensor_serial = Some(val(&mut it, a)?),
-            "--sensor-can" => o.sensor_can = Some(val(&mut it, a)?),
-            "--sensor-id" => o.sensor_id = Some(val(&mut it, a)?),
-            "--force-can-reset" => o.can.force = true,
-            "--can-fixed-ids" => o.can.fixed = true,
-            "--bitrate" => {
-                o.can.bitrate = Some(
-                    val(&mut it, a)?
-                        .parse()
-                        .map_err(|_| "--bitrate: bit/s".to_string())?,
-                )
-            }
-            "--motor-serial" => o.motor_serial = Some(val(&mut it, a)?),
-            "--motors" => {
-                o.motors = val(&mut it, a)?
-                    .split(',')
-                    .map(|m| {
-                        m.trim()
-                            .parse()
-                            .map_err(|_| format!("--motors: bad index {m}"))
-                    })
-                    .collect::<Result<_, _>>()?
-            }
-            "--distance" => o.distance = num(val(&mut it, a)?, a)?,
-            "--speed" => o.speed = num(val(&mut it, a)?, a)?,
-            "--accel" => o.accel = Some(num(val(&mut it, a)?, a)?),
-            "--input" => {
-                o.input = val(&mut it, a)?
-                    .parse()
-                    .map_err(|_| "--input: bad index".to_string())?
-            }
-            "--level" => {
-                o.level = match val(&mut it, a)?.as_str() {
-                    "high" | "1" => true,
-                    "low" | "0" => false,
-                    l => return Err(format!("--level: {l} (high|low)")),
-                }
-            }
-            "--keepalive-ms" => {
-                o.keepalive = Some(Duration::from_secs_f64(num(val(&mut it, a)?, a)? / 1e3))
-            }
-            "--rt-priority" => {
-                o.rt_priority = Some(
-                    val(&mut it, a)?
-                        .parse()
-                        .map_err(|_| "--rt-priority: 1..=99".to_string())?,
-                )
-            }
-            other => return Err(format!("home: unknown option {other}")),
+/// The checked options of `home` from its command line and the CAN flags.
+fn home_opts(a: &cli::HomeArgs, can: can_open::CanFlags) -> Result<HomeOpts, String> {
+    let num = |v: Option<f64>, n: &str| -> Result<f64, String> {
+        match v {
+            Some(v) if v.is_finite() => Ok(v),
+            Some(v) => Err(format!("{n}: bad number {v}")),
+            None => Ok(0.0),
         }
-    }
+    };
+    let o = HomeOpts {
+        sensor_serial: a.sensor_serial.clone(),
+        sensor_can: a.sensor_can.clone(),
+        sensor_id: a.sensor_id.clone(),
+        can,
+        motor_serial: a.motor_serial.clone(),
+        motors: a.motors.clone(),
+        distance: num(a.distance, "--distance")?,
+        speed: num(a.speed, "--speed")?,
+        accel: a.accel.map(|v| num(Some(v), "--accel")).transpose()?,
+        input: a.input,
+        level: a.level == cli::Level::High,
+        keepalive: a
+            .keepalive_ms
+            .map(|v| {
+                num(Some(v), "--keepalive-ms")
+                    .and_then(|v| Duration::try_from_secs_f64(v / 1e3).map_err(|e| e.to_string()))
+            })
+            .transpose()?,
+        rt_priority: a.rt_priority,
+    };
     if o.motor_serial.is_none() || (o.sensor_serial.is_none() == o.sensor_can.is_none()) {
         return Err("home: need --motor-serial and one of --sensor-serial / --sensor-can".into());
     }
@@ -1196,52 +1025,39 @@ fn home(o: &HomeOpts) -> Res {
     Ok(())
 }
 
-/// Attach `--X-serial PATH` or `--X-can IFNAME [--X-id ID]` (from `args`)
-/// to `hub`; CAN devices are found by discovery (`can_open`).
+/// Attach `--X-serial PATH` or `--X-can IFNAME [--X-id ID]` (given as
+/// `serial`, `can`, `id`) to `hub`; CAN devices are found by discovery
+/// (`can_open`).
 fn attach_named(
     hub: &mut kiseki_host::relay::Hub,
     #[cfg(target_os = "linux")] buses: &mut can_open::CanBuses,
-    args: &[String],
+    (serial, can, id): (&Option<String>, &Option<String>, &Option<String>),
+    flags: can_open::CanFlags,
     x: &str,
 ) -> Result<kiseki_host::relay::HubLink, Box<dyn std::error::Error>> {
-    let get = |k: String| {
-        args.iter()
-            .position(|a| *a == k)
-            .and_then(|i| args.get(i + 1))
-            .cloned()
-    };
-    if let Some(p) = get(format!("--{x}-serial")) {
-        return Ok(hub.attach(kiseki_link::serial::SerialLink::open(&p)?)?);
+    if let Some(p) = serial {
+        return Ok(hub.attach(kiseki_link::serial::SerialLink::open(p)?)?);
     }
     #[cfg(target_os = "linux")]
-    if let Some(i) = get(format!("--{x}-can")) {
-        let id = get(format!("--{x}-id"));
-        let link = buses.open(&i, id.as_deref(), can_open::CanFlags::from_args(args))?;
+    if let Some(i) = can {
+        let link = buses.open(i, id.as_deref(), flags)?;
         return Ok(hub.attach(link)?);
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (can, id, flags);
     Err(format!("need --{x}-serial PATH or --{x}-can IFNAME [--{x}-id ID] (CAN on Linux)").into())
 }
 
 /// `sync-toggle`: see the usage.
-fn sync_toggle(args: &[String]) -> Res {
+fn sync_toggle(a: &cli::SyncArgs, flags: can_open::CanFlags) -> Res {
     use kiseki_host::relay::Hub;
     use kiseki_host::trigger::Device;
-    let num = |k: &str, d: Option<u64>| -> Result<u64, String> {
-        match args
-            .iter()
-            .position(|a| a == k)
-            .and_then(|i| args.get(i + 1))
-        {
-            Some(v) => v.parse().map_err(|_| format!("{k}: bad number {v}")),
-            None => d.ok_or_else(|| format!("sync-toggle: need {k}")),
-        }
-    };
     let pins = [
-        u8::try_from(num("--pin-a", None)?)?,
-        u8::try_from(num("--pin-b", None)?)?,
+        a.pin_a.ok_or("sync-toggle: need --pin-a")?,
+        a.pin_b.ok_or("sync-toggle: need --pin-b")?,
     ];
-    let count = num("--count", Some(20))?;
-    let period = Duration::from_millis(num("--period-ms", Some(200))?);
+    let count = a.count;
+    let period = Duration::from_millis(a.period_ms);
     let mut hub = Hub::new();
     #[cfg(target_os = "linux")]
     let mut buses = can_open::CanBuses::default();
@@ -1249,14 +1065,16 @@ fn sync_toggle(args: &[String]) -> Res {
         &mut hub,
         #[cfg(target_os = "linux")]
         &mut buses,
-        args,
+        (&a.a_serial, &a.a_can, &a.a_id),
+        flags,
         "a",
     )?;
     let lb = attach_named(
         &mut hub,
         #[cfg(target_os = "linux")]
         &mut buses,
-        args,
+        (&a.b_serial, &a.b_can, &a.b_id),
+        flags,
         "b",
     )?;
     let mut devs = [
@@ -1296,166 +1114,43 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-const HELP: &str = "\
-ks-device: talk to one Kiseki device (the device-level debug tool)
-
-USAGE:
-  ks-device [OPTIONS] [COMMAND]
-
-One of --serial, --can or --sim is required (except for the
-commands that need no device: devices, board, home, home-sim, sync-toggle).
-
-OPTIONS:
-  --serial PATH        USB CDC-ACM device (e.g. /dev/ttyACM0) or a ks-sim pty
-  --can IFNAME         SocketCAN interface (Linux); brings the bus up as a host does
-  --id ID              with --can: the device id (default: the only device on the bus)
-  --force-can-reset    override the guard against resetting node ids
-  --can-fixed-ids      debug, simulator only: fixed node-0 pair 0x100/0x101
-  --bitrate N          CAN bit rate
-  --schema-dir DIR     schema files for `call` (default schema-out)
-  --sim                simulated device in-process, in virtual time (a bench
-                       device for `tick-bench`); not with --serial or --can
-  -h, --help           print this help
-
-COMMANDS (default: identify):
-  identify                    identity, schema check, bootloader kind, reset cause
-  bootloader                  reboot into the bootloader and print the flash command
-  clock                       estimate clock offset and rate
-  move <motor> <usteps> <s> [--poll-driver M]
-                              enable the motor and move <usteps> microsteps in <s> seconds
-  motor enable|disable <motor>
-  host-timeout [off|<seconds>]  query or set the host-loss timeout
-  driver info|read|write|status|unconfigure|setup <motor> ...
-      info <motor>                    driver kind and bus address (the image's table)
-      read <motor> <reg>              read a register (name or number)
-      write <motor> <reg> <val>       write a register, checked by IFCNT (TMC5160: mirrored)
-      status <motor>                  GSTAT and DRV_STATUS decoded
-      unconfigure <motor>             mark unconfigured (releases the motor)
-      setup <motor> --current A [--hold F] [--microsteps N] [--spreadcycle]
-            [--no-interpolate] [--sense-ohm R | --board FILE]
-  halt                        stop all motion
-  clear-fault                 clear the latched fault and re-arm the device
-  led info | led <hex> [--repeat N] [--every MS]
-  pwm <index> <duty: 0..1 | N% | A/B> [--hold SECS]
-  tick-bench [--profile a|b|c|d|s|all] [--seconds N] [--motor M]
-            [--config FILE --gcode FILE]   (both required for profiles b, d, all)
-  call <path> <json>          call an endpoint by name using the schema file
-
-COMMANDS THAT TAKE THEIR OWN OPTIONS (no --serial/--can):
-  board check <file>          load a board definition file and print a summary
-  devices [--by-id-dir DIR] [--usb-details] [--can IFNAME]... [--reset [--force]] [--sim-bus N]
-                              list Kiseki devices
-  home-sim [ms-delay]         triggered stop on two simulated devices
-  home --sensor-serial PATH | --sensor-can IFNAME [--sensor-id ID]
-       --motor-serial PATH --motors 0[,1..] --distance USTEPS --speed USTEPS_PER_S
-       [--input N] [--level high|low] [--accel USTEPS_PER_S2]
-       [--keepalive-ms T] [--rt-priority P]
-                              triggered move on real devices
-  sync-toggle --a-serial PATH | --a-can IFNAME [--a-id ID]
-       --b-serial PATH | --b-can IFNAME [--b-id ID]
-       --pin-a N --pin-b M [--count K] [--period-ms T]
-                              toggle a pin on each of two devices at the same host instant
-";
-
 fn real_main() -> Res {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args
-        .iter()
-        .any(|a| matches!(a.as_str(), "-h" | "--help" | "help"))
-        && args.first().is_none_or(|a| a != "call")
-    {
-        print!("{HELP}");
-        return Ok(());
-    }
-    if args.first().map(String::as_str) == Some("devices") {
-        return devices_cmd::main(&args[1..]);
-    }
-    if args.first().map(String::as_str) == Some("board") {
-        return match (args.get(1).map(String::as_str), args.get(2)) {
-            (Some("check"), Some(f)) => board_check(f),
-            _ => Err("usage: ks-device board check <file>".into()),
-        };
-    }
-    if args.first().map(String::as_str) == Some("sync-toggle") {
-        return sync_toggle(&args[1..]);
-    }
-    if args.first().map(String::as_str) == Some("home") {
-        return home(&parse_home(&args[1..])?);
-    }
-    if args.first().map(String::as_str) == Some("home-sim") {
-        let ms: f64 = args.get(1).map_or(Ok(1.0), |a| a.parse())?;
-        return home_sim(Duration::from_secs_f64(ms / 1e3));
-    }
-    let mut can = None;
-    let mut can_id: Option<String> = None;
+    let cli = cli::parse();
+    cli.check_or_exit();
+    let t = &cli.transport;
     #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
-    let can_flags = can_open::CanFlags::from_args(&args);
-    let mut serial = None;
-    let mut sim = false;
-    let mut can_only: Option<String> = None;
-    let mut schema_dir = "schema-out".to_string();
-    let mut cmd = Vec::new();
-    let mut it = args.into_iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--can" => can = it.next(),
-            "--id" => can_id = Some(it.next().ok_or("--id DEVICE-ID")?),
-            "--force-can-reset" | "--can-fixed-ids" => can_only = Some(a),
-            "--bitrate" => {
-                it.next().ok_or("--bitrate N")?;
-                can_only = Some(a);
-            }
-            "--sim-bench" => {
-                return Err("--sim-bench was removed: use --sim (the bench device for \
-                            `tick-bench`)"
-                    .into());
-            }
-            "--serial" => serial = Some(it.next().ok_or("--serial PATH")?),
-            "--sim" => sim = true,
-            "--schema-dir" => schema_dir = it.next().ok_or("--schema-dir DIR")?,
-            _ => cmd.push(a),
+    let can_flags = can_open::CanFlags {
+        force: t.force_can_reset,
+        fixed: t.can_fixed_ids,
+        bitrate: t.bitrate,
+    };
+    // The commands that open their own devices.
+    match &cli.cmd {
+        Some(Cmd::Devices(a)) => return devices_cmd::main(a, &t.can, t.bitrate),
+        Some(Cmd::Board(cli::BoardCmd::Check { file })) => return board_check(file),
+        Some(Cmd::SyncToggle(a)) => return sync_toggle(a, can_flags),
+        Some(Cmd::Home(a)) => return home(&home_opts(a, can_flags)?),
+        Some(Cmd::HomeSim { delay_ms }) => {
+            let d = Duration::try_from_secs_f64(delay_ms / 1e3)
+                .map_err(|e| format!("home-sim: {e}"))?;
+            return home_sim(d);
         }
+        _ => {}
     }
-    if can_id.is_some() && can.is_none() {
-        return Err("--id needs --can IFNAME".into());
-    }
-    if sim && (serial.is_some() || can.is_some()) {
-        return Err(
-            "--sim starts a simulated device in-process: not with --serial or --can".into(),
-        );
-    }
-    if sim && (can_only.is_some() || can_id.is_some()) {
-        return Err(format!(
-            "{} is a CAN option: not with --sim",
-            can_only.as_deref().unwrap_or("--id")
-        )
-        .into());
-    }
-    if let Some(w) = cmd.first().map(String::as_str)
-        && matches!(w, "devices" | "board" | "home" | "home-sim" | "sync-toggle")
-    {
-        return Err(format!(
-            "`{w}` takes its own options and no transport: give it first, \
-             as `ks-device {w} ...` (see `ks-device --help`)"
-        )
-        .into());
-    }
-    if !sim && serial.is_none() && can.is_none() {
-        return Err(
-            "no device given: use --serial PATH, --can IFNAME or --sim (a simulated \
-                    device in-process; see `ks-device --help`)"
-                .into(),
-        );
-    }
+    let cmd = cli.cmd.unwrap_or(Cmd::Identify);
+    let schema_dir = t.schema_dir.clone();
     // Refused here, before any transport is opened or anything is sent.
-    if cmd.first().map(String::as_str) == Some("tick-bench") {
-        bench::Opts::parse(&cmd[1..])?;
+    if let Cmd::TickBench(a) = &cmd {
+        bench::Opts::from_args(a)?;
     }
+    let sim = t.sim;
+    let (serial, can) = (t.serial.clone(), t.can.first().cloned());
+    let can_id = t.id.clone();
     if sim {
         // One simulated device in virtual time. `tick-bench` gets the bench
         // image (four UART motors); every other command the normal one.
         use kiseki_link::canlink::CanLink;
-        let bench = cmd.first().map(String::as_str) == Some("tick-bench");
+        let bench = matches!(cmd, Cmd::TickBench(_));
         let clock = kiseki_time::World::new(1);
         let (h, d) = kiseki_link::vlink::can_pair(&clock, 5);
         let config = if bench {
@@ -1506,7 +1201,7 @@ fn real_main() -> Res {
 
 #[cfg(test)]
 mod pwm_duty_tests {
-    use super::parse_pwm_duty;
+    use crate::cli::parse_pwm_duty;
 
     #[test]
     fn forms() {
@@ -1528,11 +1223,21 @@ mod pwm_duty_tests {
 #[allow(clippy::unwrap_used)]
 mod led_cmd_tests {
     use super::*;
+    use crate::cli::Cli;
+    use clap::Parser as _;
     use kiseki_link::canlink::CanLink;
     use kiseki_sim::{SimConfig, spawn_virtual};
 
-    fn cmd(words: &[&str]) -> Vec<String> {
-        words.iter().map(|w| (*w).to_string()).collect()
+    /// The command of `ks-device --sim WORDS`, through the real parser.
+    fn cmd(words: &[&str]) -> Cmd {
+        Cli::try_parse_from(
+            ["ks-device", "--sim"]
+                .into_iter()
+                .chain(words.iter().copied()),
+        )
+        .unwrap()
+        .cmd
+        .unwrap()
     }
 
     /// `call` on a host with no schema file (a deployed one): the schema
@@ -1594,11 +1299,12 @@ mod led_cmd_tests {
         for bad in [
             cmd(&["led", "abc"]),
             cmd(&["led", "zz"]),
-            cmd(&["led"]),
             cmd(&["led", &"00".repeat(257)]),
         ] {
             assert!(run(&mut c, &bad, "").is_err(), "{bad:?}");
         }
+        // No frame at all is a usage error of the parser.
+        assert!(Cli::try_parse_from(["ks-device", "--sim", "led"]).is_err());
         assert_eq!(c.led_info().unwrap().frames, 4);
         drop(c);
         sim.stop().unwrap();

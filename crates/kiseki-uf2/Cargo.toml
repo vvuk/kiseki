@@ -1,6 +1,6 @@
 [package]
 name = "kiseki-uf2"
-description = "Writes a UF2 file from a firmware ELF's loadable segments (RP2040 BOOTSEL flashing); no dependencies, no network."
+description = "Writes a UF2 file from a firmware ELF's loadable segments (RP2040 BOOTSEL flashing); no network."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+clap.workspace = true
 
 [lints]
 workspace = true

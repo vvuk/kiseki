@@ -292,39 +292,20 @@ fn can(
     Err("--can needs SocketCAN, which is Linux only".into())
 }
 
-/// `devices` with its arguments (after the word `devices`).
-pub fn main(args: &[String]) -> Res {
-    let mut dir = kiseki_machine::devices::USB_BY_ID_DIR.to_string();
-    let mut details = false;
-    let mut cans = Vec::new();
-    let mut sim = None;
-    let mut do_reset = false;
-    let mut force = false;
-    let mut sim_busy = false;
-    let mut bitrate = None;
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--by-id-dir" => dir = it.next().ok_or("--by-id-dir DIR")?.clone(),
-            "--usb-details" => details = true,
-            "--can" => cans.push(it.next().ok_or("--can IFNAME")?.clone()),
-            "--reset" => do_reset = true,
-            "--force" => force = true,
-            "--bitrate" => bitrate = Some(it.next().ok_or("--bitrate N")?.parse::<u32>()?),
-            "--sim-bus" => sim = Some(it.next().ok_or("--sim-bus N")?.parse::<usize>()?),
-            "--sim-busy" => sim_busy = true,
-            o => return Err(format!("devices: unknown argument `{o}`").into()),
-        }
-    }
-    if force && !do_reset {
-        return Err("--force only goes with --reset".into());
-    }
+/// `devices` with its arguments; `cans` are the `--can` interfaces given.
+pub fn main(a: &crate::cli::DevicesArgs, cans: &[String], bitrate: Option<u32>) -> Res {
+    let dir = a
+        .by_id_dir
+        .clone()
+        .unwrap_or_else(|| kiseki_machine::devices::USB_BY_ID_DIR.to_string());
+    let (details, sim, do_reset, force, sim_busy) =
+        (a.usb_details, a.sim_bus, a.reset, a.force, a.sim_busy);
     if sim.is_none() {
         print!("{}", usb(Path::new(&dir), details));
         print!("{}", bridges(&kiseki_link::owner::identity_roots().sys));
     }
     for c in cans {
-        print!("{}", can(&c, do_reset, force, bitrate)?);
+        print!("{}", can(c, do_reset, force, bitrate)?);
     }
     if let Some(n) = sim {
         print!(

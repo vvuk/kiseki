@@ -30,22 +30,6 @@ pub struct CanFlags {
     pub bitrate: Option<u32>,
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-impl CanFlags {
-    /// Read the flags from anywhere in `args`.
-    pub fn from_args(args: &[String]) -> Self {
-        Self {
-            force: args.iter().any(|a| a == "--force-can-reset"),
-            fixed: args.iter().any(|a| a == "--can-fixed-ids"),
-            bitrate: args
-                .iter()
-                .position(|a| a == "--bitrate")
-                .and_then(|i| args.get(i + 1))
-                .and_then(|v| v.parse().ok()),
-        }
-    }
-}
-
 #[cfg(target_os = "linux")]
 mod imp {
     use super::CanFlags;

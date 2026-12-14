@@ -2816,7 +2816,7 @@ no other tool; it checks the file it wrote: magics, RP2040 family id
 ```sh
 cargo build-fw btt-eddy-usb --board --out /tmp/images   # writes the UF2 with ks-uf2
 cp /tmp/images/*.uf2 /media/$USER/RPI-RP2/
-# or by hand: cargo run -q -p kiseki-uf2 -- fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp kiseki-eddy.uf2
+# or by hand (ks-uf2 IN.elf OUT.uf2): cargo run -q -p kiseki-uf2 -- fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp kiseki-eddy.uf2
 ```
 
 (`elf2uf2-rs` 2.1.1 refuses rustc's ELF: "Unrecognized ABI", OS/ABI byte
