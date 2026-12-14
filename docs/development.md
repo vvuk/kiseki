@@ -673,6 +673,34 @@ or faults. Device crates are no_std, no alloc. Firmware release profile:
 opt-level 2 (speed, user decision 2026-11-28), fat LTO, 1 codegen unit;
 the dev profile stays `"s"`.
 
+## CLI messages
+
+What the programs print is read by a person at a terminal, so it is short
+(K-733):
+
+- One fact per line, no reasoning chains and no parenthetical asides. The
+  line says what happened, not why the tool decided it.
+- A blank line between phases; never repeat what an earlier line already
+  said (the device path, the id, the image).
+- A banner of one line per program (`Kiseki Printer 0.1`), then what it
+  works on (`Using config: <path>`).
+- Three styles, through `kiseki-style` (`Styles::for_stdout`,
+  `for_stderr`), written only on a terminal with `NO_COLOR` unset, so
+  tests, pipes and log files see plain text: **bold** for the thing the
+  line is about (a path, a device, a hash), yellow for a notice the user
+  should read, red for a failure.
+- A question is one line: `Continue? [y/N]`; the lines above it say what
+  is about to happen.
+- A failure is a short first line, then at most a few lines of state and
+  one `help:` line with the way out; lists come last, indented under
+  their own heading (`Katapult nodes on can0:`). Facts that hold for a
+  whole class of exits (`Nothing was touched.` for a refusal, `Nothing was
+  written.` for one after the board was reset or its node id set) are
+  printed once by the program, not repeated in every message.
+- Diagnostics (`kiseki-kdl`): **`file:line:col:`** then yellow `warning`
+  or red `error`, a short message, and at most one short `help:` line;
+  no help that only restates the message.
+
 ## How work is done
 
 - Tracking: Lific, project `K`, through the Lific MCP tools only (never

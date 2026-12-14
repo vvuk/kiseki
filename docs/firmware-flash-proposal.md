@@ -227,10 +227,10 @@ the device drives a motor the config maps to Z (config knows; generic
 mode: always):
 
 ```
-WARNING: flashing resets device D. Its stepper drivers release at the
-reset: an unbraked Z axis (motor M) DROPS. Support the gantry/bed now.
-Heaters on D are cut.
+Flashing resets D: its drivers release, an unbraked Z axis DROPS
 ```
+
+(one yellow line since K-733, section 16)
 
 (Bootloader-entry methods only; superseded by K-515 for the checks: the
 tool reads no heater state, and a probe-rs flash leaves heaters as they
@@ -253,7 +253,7 @@ Katapult button`). A board with `sd-card` or `None` refuses entry
    10 s CAN, 15 s RP2040 (PROPOSED, generous; Katapult's double-reset wait
    adds 0.5 s).
 3. Identify; compare schema hash and **build hash with the one just
-   built**. Only then: `flashed D: <image> build hash H, came back as I`.
+   built**. Only then: `Device is ready as 'I'` (K-733, section 16).
 4. The tool does no clock exchange, enables nothing, clears no fault.
 
 | failure | board left in | printed recovery |
@@ -478,7 +478,10 @@ sysfs shows Katapult's USB id on that node; nothing Kiseki is sent; the
 state needs no reading (no Kiseki image runs); the identity is not checked,
 so the shared rule applies (`--port` with `--yes` answers it without a
 question; a terminal without `--yes` is asked; no terminal without `--yes`
-is refused; user decision 2026-12-02, ksk-31m9); then the
+is refused; user decision 2026-12-02, ksk-31m9); no separate notice is
+printed: `Found bare Katapult bootloader`, `Writing image directly` and
+`Continue?` are the whole prompt, and the unchecked identity is named in
+the refusal and `--yes` lines (user decision 2026-12-13, K-733); then the
 same CONNECT ... COMPLETE and the come-back check on that node's USB path.
 
 | item | as built | status |
@@ -677,9 +680,12 @@ come-back check: passive discovery scans (they change nothing) until the
 device answers under its new id, with this host's schema and this run's
 build hash, 10 s.
 
-Case 3, `--katapult-uuid UUID`: nothing Kiseki is sent; the notice says
-IDENTITY NOT CHECKED; the shared rule (`--katapult-uuid` with `--yes`, a
-terminal question, or refused without a terminal; `confirm.rs`); a query
+Case 3, `--katapult-uuid UUID`: nothing Kiseki is sent; no separate notice
+is printed (the header and `Writing image directly` precede `Continue?`;
+the unchecked identity is named in the refusal and `--yes` lines, user
+decision 2026-12-13, K-733); the shared rule (`--katapult-uuid` with
+`--yes`, a terminal question, or refused without a terminal;
+`confirm.rs`); a query
 (informational: a node still holding an id from an interrupted run does
 not answer it); set-id, GET_CANBUS_ID (no answer: refused, nothing
 written), the session and the come-back check. The image must carry a
@@ -833,3 +839,59 @@ H723 images built by `cargo build-fw --out` match from a copied `configs/`
 tree, and the `main` image is refused for `tool`.
 
 Not shown without hardware: flashing from the CM5 (hwtest 268).
+
+## 16. The output as built (K-733)
+
+What the tool prints was rewritten in K-733 ("CLI messages" in
+`docs/development.md`); nothing about what is checked, refused or written
+changed. The shape of a run:
+
+```
+Kiseki Firmware Tool 0.1
+image: fw/crankyfrank-main.elf
+build hash: 0x02ec11d81175db3c
+
+main: /dev/serial/by-id/usb-katapult_stm32h750xx_3B001D...-if00
+Found bare Katapult bootloader on USB 5-1
+
+Writing image directly
+Continue? [y/N] y
+
+Katapult reports: MCU `stm32h750xx`, application at 0x08020000, block 64 bytes, version `32c53b2-dirty`
+Flash before writing: the current image (stack and reset vector as expected)
+
+writing 157540 bytes (2462 blocks of 64) to 0x08020000:
+writing   [####################] 100%
+verifying [####################] 100%
+
+Done: verified 2462 blocks (4 resends, 2 NACKs)
+Device is ready as 'main'
+```
+
+* The banner, `image:` and `build hash:` come from `cargo build-fw`
+  (`--elf` prints `elf hash:` instead); the rest from `kiseki-flash`
+  through `Env::say`, with `Env::styles` deciding whether escapes are
+  written (a terminal and no `NO_COLOR`; tests and pipes see none).
+* Per device: a blank line, then `name: <target>` (the serial node, the
+  CAN `interface:id` or `interface:uuid`, the USB path, the UF2 drive, or
+  `debug probe only (...)`), then the facts found, one per line.
+* Yellow: notices the user should read (a bare bootloader, an unchecked
+  identity on the probe, RP2040 and dead-board paths, an unknown state,
+  the reset warning, a build-hash difference allowed by a flag). A board
+  already waiting in Katapult and named by `--port` or `--katapult-uuid`
+  prints no separate identity notice (owner's choice, K-733): the header
+  and `Writing image directly` are the whole prompt above `Continue?`.
+  Bold: the thing a line is about (path, hash, address, probe).
+* Confirmations are the single question `Continue? [y/N]`; the lines
+  above it say what is about to happen. The flag rules are unchanged
+  (`confirm.rs`).
+* Failures: one short first line, then at most a few lines of state and
+  one `help:` line, then any list (`Katapult nodes on can0:`, `Kiseki USB
+  devices:`, `Debug probes:`) indented under its own heading.
+  `cargo build-fw` prints the first line red and ends with a red
+  `Failed.`; the exit codes are unchanged. "Nothing was touched" is no
+  longer repeated in the messages: a refusal says it once, and one after
+  the board was reset or its node id set says `Nothing was written.`
+  instead.
+* The `--print` plan output is unchanged, including the `--elf` identity
+  line (plain and worded as before: scripts parse it).

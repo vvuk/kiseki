@@ -9,9 +9,10 @@
 //! terminal or not; otherwise a terminal is asked, and without a terminal
 //! the write is refused before anything is touched, naming the flags.
 //!
-//! The caller prints the notice (what is about to be written, where, and
-//! that the identity is not checked) before calling this, whichever way it
-//! is answered. This rule is only about identity: an unknown board state
+//! The caller prints the notice (what is about to be written and that the
+//! identity is not checked) before calling this, whichever way it is
+//! answered; the question itself is the short `Continue? [y/N]`
+//! ([`go_ahead`]). This rule is only about identity: an unknown board state
 //! (`--accept-unknown-state`) and the energised-board refusals are not
 //! answered here.
 
@@ -28,9 +29,15 @@ pub(crate) enum Unchecked {
     Ask,
 }
 
+/// The one question the tool asks before it writes, whatever the reason:
+/// the lines above it say what is about to happen.
+pub(crate) fn go_ahead(env: &mut dyn Env) -> bool {
+    env.ask("Continue?")
+}
+
 /// The decision for an unchecked identity. `named`: the naming flag was
 /// given; `naming`: how to name the target (e.g. `--probe VID:PID:SERIAL`);
-/// `question`: what would be asked, quoted in the refusal.
+/// `question`: what is not checked, named in the refusal.
 pub(crate) fn decide(
     env: &mut dyn Env,
     yes: bool,
@@ -40,21 +47,20 @@ pub(crate) fn decide(
     question: &str,
 ) -> Result<Unchecked, Failure> {
     if yes && named {
-        env.say(&format!(
-            "--yes with {naming}: taken as the answer (the identity is not checked; the named target is written)"
-        ));
+        env.say(&format!("--yes with {naming}: continuing"));
         return Ok(Unchecked::ByFlags);
     }
     if env.interactive() {
         return Ok(Unchecked::Ask);
     }
     Err(Failure::refused(format!(
-        "{name}: the identity is not checked and there is no terminal to ask: {question}\n\
-         Run it interactively, or with {naming} --yes. Nothing was touched"
+        "{name}: identity not checked ({question}) and no terminal to ask\n\
+         help: run it on a terminal, or with {naming} --yes"
     )))
 }
 
-/// [`decide`], with the question asked here when it must be.
+/// [`decide`], with the question asked here when it must be: the caller
+/// has printed the yellow notice, this asks `Continue?`.
 pub(crate) fn ask(
     env: &mut dyn Env,
     yes: bool,
@@ -66,10 +72,10 @@ pub(crate) fn ask(
     match decide(env, yes, named, naming, name, question)? {
         Unchecked::ByFlags => Ok(()),
         Unchecked::Ask => {
-            if env.ask(question) {
+            if go_ahead(env) {
                 Ok(())
             } else {
-                Err(Failure::refused("not confirmed; nothing was touched"))
+                Err(Failure::refused("not confirmed"))
             }
         }
     }

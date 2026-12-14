@@ -33,6 +33,7 @@ mod flow;
 pub mod image;
 pub mod katapult;
 mod katflow;
+mod out;
 pub mod picoboot;
 mod private;
 pub mod probe;
@@ -65,6 +66,11 @@ pub struct Failure {
     pub kind: ExitKind,
     /// The message.
     pub message: String,
+    /// What was left alone, printed once by the caller after the message
+    /// (`ks-fw`'s `report()`): `Nothing was touched.` for a refusal before
+    /// anything was sent, `Nothing was written.` for one after the board was
+    /// reset or its node id set; `None` when the board was written to.
+    pub nothing: Option<&'static str>,
 }
 
 impl Failure {
@@ -72,12 +78,23 @@ impl Failure {
         Failure {
             kind: ExitKind::Refused,
             message: m.into(),
+            nothing: Some("Nothing was touched."),
+        }
+    }
+    /// A refusal after the board was reset or its node id set: the old image
+    /// is intact, but "nothing was touched" would be false.
+    pub(crate) fn refused_written(m: impl Into<String>) -> Self {
+        Failure {
+            kind: ExitKind::Refused,
+            message: m.into(),
+            nothing: Some("Nothing was written."),
         }
     }
     pub(crate) fn failed(m: impl Into<String>) -> Self {
         Failure {
             kind: ExitKind::Failed,
             message: m.into(),
+            nothing: None,
         }
     }
 }
@@ -324,9 +341,9 @@ pub fn chip_suffix_mismatch(t: &Target, got: Option<[u8; 4]>, source: &str) -> R
         None => format!("board {}", t.board),
     };
     Err(Failure::refused(format!(
-        "wrong board for {who}: its chip ({source}) gives the chip suffix `{got}`, so the image (prefix `{prefix}`, \
-         id-suffix=\"chip\") would come back as `{prefix}-{got}`, not `{id}`. Nothing was touched. Flash the board whose \
-         Katapult CAN UUID starts with {want}, or, if this is the board you mean, name it `id=\"{prefix}-{got}\"` in the config"
+        "wrong board for {who}: its chip ({source}) gives the suffix `{got}`, so the image would come back as \
+         `{prefix}-{got}`, not `{id}`\n\
+         help: flash the board whose Katapult CAN UUID starts with {want}, or name this one `id=\"{prefix}-{got}\"` in the config"
     )))
 }
 
@@ -379,7 +396,7 @@ pub fn firmware_change(
         Difference::Config => Ok(Some(format!("note: {}", why()))),
         Difference::LinkKind if req.allow_link_change || req.force_firmware_change => {
             Ok(Some(format!(
-                "WARNING: {}; going on because {} was given",
+                "warning: {}; going on ({})",
                 why(),
                 if req.allow_link_change {
                     "--allow-link-change"
@@ -389,25 +406,21 @@ pub fn firmware_change(
             )))
         }
         Difference::LinkKind => Err(format!(
-            "{}: the image is for another link kind, and the board answers only on the new one after \
-             the flash. Give --allow-link-change if that is intended",
+            "{}: after the flash the board answers only on the new link kind\n\
+             help: give --allow-link-change if that is intended",
             why()
         )),
-        Difference::Hardware | Difference::OldFormat if req.force_firmware_change => {
-            Ok(Some(format!(
-                "WARNING: {}; going on because --force-firmware-change was given",
-                why()
-            )))
-        }
+        Difference::Hardware | Difference::OldFormat if req.force_firmware_change => Ok(Some(
+            format!("warning: {}; going on (--force-firmware-change)", why()),
+        )),
         Difference::OldFormat => Err(format!(
-            "{}: its CPU, flash, bootloader and link cannot be compared with the image's. Check \
-             that the image is for this board (the board file, its bootloader offset) and give \
-             --force-firmware-change once to flash it",
+            "{}: its CPU, flash, bootloader and link cannot be compared with the image's\n\
+             help: check that the image is for this board, then give --force-firmware-change once",
             why()
         )),
         Difference::Hardware => Err(format!(
-            "{}: an image for another CPU, flash size, bootloader or board may not start on this \
-             board. Give --force-firmware-change if that is intended",
+            "{}: an image for another CPU, flash size, bootloader or board may not start\n\
+             help: give --force-firmware-change if that is intended",
             why()
         )),
     }
@@ -452,9 +465,8 @@ pub fn check_prebuilt(
     };
     let hash = image::build_hash(elf).map_err(|e| {
         Failure::refused(format!(
-            "{path} carries no build identity: {e}. Only an image built by `cargo build-fw` \
-             with the build-identity static can be flashed with --elf; rebuild it. \
-             Nothing was sent to the board."
+            "{path} carries no build identity: {e}\n\
+             help: --elf takes an image built by `cargo build-fw`; rebuild it"
         ))
     })?;
     // The ELF is the image to write; the config's hash is the other side.
@@ -468,14 +480,14 @@ pub fn check_prebuilt(
     )
     .map_err(|why| {
         Failure::refused(format!(
-            "{path} was built with build hash {hash:#018x}, but {who} resolves to build hash \
-             {:#018x} from this config: {why}. Otherwise build it for {who} from the same \
-             config (and flags) and copy that ELF. Nothing was sent to the board.",
+            "{path} has build hash {hash:#018x}, but {who} resolves to {:#018x}\n\
+             {why}\n\
+             help: build the image for {who} from the same config and flags",
             t.build_hash
         ))
     })?;
     image::flat_binary(elf, t.app_start, t.flash_end)
-        .map_err(|e| Failure::refused(format!("{path}: {e}. Nothing was sent to the board.")))?;
+        .map_err(|e| Failure::refused(format!("{path}: {e}")))?;
     Ok((hash, note))
 }
 
@@ -924,7 +936,7 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
                 }
                 Some((
                     format!("--run does not look for a device on a {link_name} link"),
-                    "With the debug probe wired to it, add --dead-board",
+                    "with the debug probe wired to it, add --dead-board",
                 ))
             }
             LinkClass::Usb
@@ -933,9 +945,8 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
                     && target.id.is_none() =>
             {
                 Some((
-                    "the image has no device id (a board-mode build or a config without `link id=`) and no --port names its serial device"
-                        .to_string(),
-                    "Name the board's serial device with --port TTY (its state is then read), \
+                    "the image has no device id and no --port names its serial device".to_string(),
+                    "name the board's serial device with --port TTY (its state is then read), \
                      or, with the debug probe wired to it, add --dead-board",
                 ))
             }
@@ -944,8 +955,8 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
         if let Some((why, fix)) = unreachable {
             if !request.dead_board {
                 return Err(Failure::refused(format!(
-                    "{name}: {why}, so its state and identity cannot be checked. Nothing was touched. \
-                     {fix}: state and identity unknown (a terminal confirmation, or, after supporting the axes, \
+                    "{name}: {why}, so its state and identity cannot be checked\n\
+                     help: {fix} (state and identity unknown: a terminal confirmation, or, after supporting the axes, \
                      --accept-unknown-state with --probe VID:PID:SERIAL --yes)"
                 )));
             }
@@ -963,8 +974,8 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
     }
     if target.link != LinkClass::Usb {
         return Err(Failure::refused(format!(
-            "{}: finding a device on a {} link is not built yet (flash slice 1 finds USB devices only; CAN is slice 4). \
-             Flash it by probe with the board on USB, or by hand (fw/README.md)",
+            "{}: finding a device on a {} link is not built yet\n\
+             help: flash it by probe with the board on USB, or by hand (fw/README.md)",
             target.device.as_deref().unwrap_or(&target.board),
             match target.link {
                 LinkClass::Can => "CAN",
@@ -981,8 +992,7 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
         },
         (None, None, None) => {
             return Err(Failure::refused(format!(
-                "{}: the image has no device id (a board-mode build or a config without `link id=`): \
-                 name the board's serial device with --port TTY",
+                "{}: the image has no device id\nhelp: name the board's serial device with --port TTY",
                 target.device.as_deref().unwrap_or(&target.board)
             )));
         }
@@ -1010,8 +1020,8 @@ pub fn choose_method(t: &Target, over: Option<Method>) -> Result<(Method, String
     if let Some(m) = over {
         if m == Method::Katapult && bl == "none" {
             return Err(Failure::refused(format!(
-                "--flash-method katapult: board {} is built with `bootloader \"none\"`: the image is linked at the start of flash, \
-                 where Katapult lives; build it for Katapult (the device's `bootloader` child) or use --flash-method probe-rs",
+                "--flash-method katapult: board {} is built with `bootloader \"none\"`, so the image is linked at the start of flash, where Katapult lives\n\
+                 help: build it for Katapult (the device's `bootloader` child), or use --flash-method probe-rs",
                 t.board
             )));
         }
@@ -1035,14 +1045,15 @@ pub fn choose_method(t: &Target, over: Option<Method>) -> Result<(Method, String
         ),
         ("sd-card", _) => {
             return Err(Failure::refused(format!(
-                "board {} is built for its SD-card bootloader: copy the image to the SD card as firmware.bin and power cycle \
-                 (or --flash-method probe-rs with a debug probe on this board)",
+                "board {} is built for its SD-card bootloader\n\
+                 help: copy the image to the SD card as firmware.bin and power cycle, or use --flash-method probe-rs",
                 t.board
             )));
         }
         (other, _) => {
             return Err(Failure::refused(format!(
-                "board {}: no flash method for bootloader `{other}` on this link; --flash-method probe-rs with a debug probe",
+                "board {}: no flash method for bootloader `{other}` on this link\n\
+                 help: --flash-method probe-rs with a debug probe",
                 t.board
             )));
         }
@@ -1058,8 +1069,8 @@ fn not_built(m: Method, t: &Target) -> String {
         (Method::ProbeRs, _) => "slice 1",
     };
     format!(
-        "flash method {} for {} is not built yet ({slice} of docs/firmware-flash-proposal.md). \
-         With a debug probe wired to this board: --flash-method probe-rs; otherwise flash by hand (docs/user/05-flashing.md)",
+        "flash method {} for {} is not built yet ({slice} of docs/firmware-flash-proposal.md)\n\
+         help: with a debug probe wired to this board, --flash-method probe-rs; otherwise flash by hand (docs/user/05-flashing.md)",
         m.name(),
         t.device.as_deref().unwrap_or(&t.board)
     )

@@ -216,12 +216,15 @@ fn the_elf_identity_is_checked_against_the_plan() {
     // The tool's own image.
     let p = with(firmware_elf(start, 256, Some(tool.build_hash)));
     assert!(p.prebuilt && p.uf2.is_none());
-    let ok = kiseki_fwbuild::flash::check_elf(&p, &none).unwrap();
+    let ok =
+        kiseki_fwbuild::flash::check_elf(&p, &none, kiseki_style::Styles::plain(), false).unwrap();
     assert!(ok.contains(&format!("{:#018x}", tool.build_hash)), "{ok}");
     // The main device's image given for the tool.
     let e = kiseki_fwbuild::flash::check_elf(
         &with(firmware_elf(start, 256, Some(main.build_hash))),
         &none,
+        kiseki_style::Styles::plain(),
+        false,
     )
     .unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
@@ -246,14 +249,18 @@ fn the_elf_identity_is_checked_against_the_plan() {
     let ok = kiseki_fwbuild::flash::check_elf(
         &with(firmware_elf(start, 256, Some(main.build_hash))),
         &force,
+        kiseki_style::Styles::plain(),
+        false,
     )
     .unwrap();
-    assert!(ok.contains("--force-firmware-change was given"), "{ok}");
+    assert!(ok.contains("going on (--force-firmware-change)"), "{ok}");
     // Only the config hash differs: a note, it may be flashed.
     let other_config = tool.build_hash ^ 1;
     let ok = kiseki_fwbuild::flash::check_elf(
         &with(firmware_elf(start, 256, Some(other_config))),
         &none,
+        kiseki_style::Styles::plain(),
+        false,
     )
     .unwrap();
     assert!(
@@ -262,25 +269,37 @@ fn the_elf_identity_is_checked_against_the_plan() {
     );
     // Another link kind only: --allow-link-change.
     let can_word = tool.build_hash ^ (1 << 32);
-    let e =
-        kiseki_fwbuild::flash::check_elf(&with(firmware_elf(start, 256, Some(can_word))), &none)
-            .unwrap_err();
+    let e = kiseki_fwbuild::flash::check_elf(
+        &with(firmware_elf(start, 256, Some(can_word))),
+        &none,
+        kiseki_style::Styles::plain(),
+        false,
+    )
+    .unwrap_err();
     assert!(e.message.contains("--allow-link-change"), "{e:?}");
     // No identity (built before the static, or not Kiseki).
-    let e =
-        kiseki_fwbuild::flash::check_elf(&with(firmware_elf(start, 256, None)), &none).unwrap_err();
+    let e = kiseki_fwbuild::flash::check_elf(
+        &with(firmware_elf(start, 256, None)),
+        &none,
+        kiseki_style::Styles::plain(),
+        false,
+    )
+    .unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(e.message.contains("carries no build identity"), "{e:?}");
     // The right hash for another bootloader offset (the start differs).
     let e = kiseki_fwbuild::flash::check_elf(
         &with(firmware_elf(start - 0x2000, 256, Some(tool.build_hash))),
         &none,
+        kiseki_style::Styles::plain(),
+        false,
     )
     .unwrap_err();
     assert!(e.message.contains("overwrite the bootloader"), "{e:?}");
     // A file that is not there.
     let missing = plan::into_prebuilt(tool.clone(), d.join("missing.elf"));
-    let e = kiseki_fwbuild::flash::check_elf(&missing, &none).unwrap_err();
+    let e = kiseki_fwbuild::flash::check_elf(&missing, &none, kiseki_style::Styles::plain(), false)
+        .unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(e.message.contains("missing.elf"), "{e:?}");
     let _ = std::fs::remove_dir_all(&d);
@@ -320,7 +339,11 @@ fn print_with_elf_in_a_deployed_tree() {
     assert!(out.status.success(), "{text}\n{err}");
     for want in [
         "(prebuilt, --elf)",
-        &format!("elf hash: {:#018x}", tool.build_hash),
+        // The old wording, so scripts parsing --print keep working.
+        &format!(
+            "elf hash: {:#018x}, the build hash this config resolves to: it may be flashed",
+            tool.build_hash
+        ),
         "flash plan for tool:",
         "katapult over CAN",
         "nothing is touched by --print",
@@ -391,4 +414,71 @@ fn a_board_found_outside_configs_boards_hashes_as_the_checkout() {
         assert_eq!(p.build_hash, checkout.build_hash, "{dev}");
     }
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A refusal before anything is touched: exit 2, the first line on stderr,
+/// `Nothing was touched.` once, then `Failed.`; nothing styled in a pipe.
+#[test]
+fn a_refusal_reports_what_was_left_alone_once() {
+    let out = Command::new(env!("CARGO_BIN_EXE_ks-fw"))
+        .current_dir(repo())
+        .args([
+            TRIDENT,
+            "--device",
+            "tool",
+            "--flash",
+            "--elf",
+            "/nonexistent/x.elf",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.starts_with("/nonexistent/x.elf: "), "{err}");
+    assert_eq!(err.matches("Nothing was touched.").count(), 1, "{err}");
+    assert!(err.ends_with("Failed.\n"), "{err}");
+    assert!(!err.contains('\x1b'), "{err:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("Kiseki Firmware Tool"),
+        "{:?}",
+        out.stdout
+    );
+}
+
+/// On a terminal the first line and `Failed.` are red, `Nothing was
+/// touched.` plain; `NO_COLOR` gives plain output (K-733: the stream and
+/// `NO_COLOR` choice, end to end through the binary).
+#[test]
+fn a_terminal_is_styled_and_no_color_is_not() {
+    if Command::new("script").arg("--version").output().is_err() {
+        eprintln!("script(1) not found: skipping the terminal style check");
+        return;
+    }
+    let run = |no_color: bool| {
+        let mut c = Command::new("script");
+        c.current_dir(repo()).args([
+            "-qec",
+            &format!(
+                "'{}' {TRIDENT} --device tool --flash --elf /nonexistent/x.elf",
+                env!("CARGO_BIN_EXE_ks-fw")
+            ),
+            "/dev/null",
+        ]);
+        if no_color {
+            c.env("NO_COLOR", "1");
+        } else {
+            c.env_remove("NO_COLOR");
+        }
+        let out = c.output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let coloured = run(false);
+    assert!(coloured.contains("\x1b[31m"), "{coloured:?}");
+    assert_eq!(
+        coloured.matches("Nothing was touched.").count(),
+        1,
+        "{coloured}"
+    );
+    assert!(coloured.contains("Failed."), "{coloured}");
+    assert!(!run(true).contains('\x1b'));
 }

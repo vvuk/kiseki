@@ -9,6 +9,36 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+/// The program's banner line, printed before a flash run.
+fn banner() -> String {
+    format!(
+        "Kiseki Firmware Tool {}",
+        env!("CARGO_PKG_VERSION")
+            .rsplit_once('.')
+            .map_or(env!("CARGO_PKG_VERSION"), |(major_minor, _)| major_minor)
+    )
+}
+
+/// Print a failure: its first line red, the rest as it is, then what was
+/// left alone (once, from the failure, instead of in every message), then
+/// `Failed.` ([`kiseki_style`]; the styles are stderr's).
+fn report(message: &str, nothing: Option<&str>) {
+    let s = kiseki_style::Styles::for_stderr();
+    let mut lines = message.lines();
+    let _ = writeln!(
+        std::io::stderr(),
+        "{}",
+        s.error(lines.next().unwrap_or_default())
+    );
+    for l in lines {
+        let _ = writeln!(std::io::stderr(), "{l}");
+    }
+    if let Some(line) = nothing {
+        let _ = writeln!(std::io::stderr(), "{line}");
+    }
+    let _ = writeln!(std::io::stderr(), "\n{}", s.error("Failed."));
+}
+
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     // No arguments: the help, exit 2. Help and version are clap's; any
@@ -27,10 +57,10 @@ fn main() -> ExitCode {
     }
     match go(&argv) {
         Ok(()) => ExitCode::SUCCESS,
-        Err((code, e)) => {
+        Err((code, e, nothing)) => {
             // A closed terminal (SIGHUP) must not turn the exit code into a
             // panic's 101: the write's error is ignored.
-            let _ = writeln!(std::io::stderr(), "error: {e}");
+            report(&e, nothing);
             ExitCode::from(code)
         }
     }
@@ -38,7 +68,7 @@ fn main() -> ExitCode {
 
 /// Exit 1 for a build error; the flash step's own codes (1 failed after
 /// touching the board, 2 refused before touching it, 3 left in a bootloader).
-fn go(argv: &[String]) -> Result<(), (u8, String)> {
+fn go(argv: &[String]) -> Result<(), (u8, String, Option<&'static str>)> {
     build(argv)?.map_or(Ok(()), |fp| {
         let mut env = kiseki_flash::SystemEnv::new(kiseki_time::Clock::real());
         match kiseki_flash::flash(&fp, &mut env) {
@@ -46,16 +76,18 @@ fn go(argv: &[String]) -> Result<(), (u8, String)> {
                 let _ = writeln!(std::io::stdout(), "{line}");
                 Ok(())
             }
-            Err(f) => Err((f.kind as u8, f.message)),
+            Err(f) => Err((f.kind as u8, f.message, f.nothing)),
         }
     })
 }
 
 /// Parse, plan, print or build; the flash plan when `--flash` remains to run.
-fn build(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, (u8, String)> {
+fn build(
+    argv: &[String],
+) -> Result<Option<kiseki_flash::FlashPlan>, (u8, String, Option<&'static str>)> {
     build_inner(argv).map_err(|e| match e {
-        Stop::Build(m) => (1, m),
-        Stop::Flash(f) => (f.kind as u8, f.message),
+        Stop::Build(m) => (1, m, None),
+        Stop::Flash(f) => (f.kind as u8, f.message, f.nothing),
     })
 }
 
@@ -129,6 +161,20 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
         let d = PathBuf::from(d);
         if d.is_absolute() { d } else { cwd.join(d) }
     });
+    if fp.is_some() {
+        let s = kiseki_style::Styles::for_stdout();
+        let _ = writeln!(std::io::stdout(), "{}", banner());
+        let _ = writeln!(
+            std::io::stdout(),
+            "image: {}",
+            s.bold(&p.elf.display().to_string())
+        );
+        let _ = writeln!(
+            std::io::stdout(),
+            "build hash: {}",
+            s.bold(&format!("{:#018x}", p.build_hash))
+        );
+    }
     run::run(&p, &repo, out.as_deref())?;
     Ok(fp)
 }
@@ -157,7 +203,25 @@ fn flash_only(
     let Some(f) = &a.flash else {
         return Err(Stop::Build("--elf needs --flash".into()));
     };
-    let identity = flash::check_elf(&p, f);
+    let s = kiseki_style::Styles::for_stdout();
+    if !a.print {
+        let _ = writeln!(std::io::stdout(), "{}", banner());
+        let _ = writeln!(
+            std::io::stdout(),
+            "image: {}",
+            s.bold(&p.elf.display().to_string())
+        );
+    }
+    let identity = flash::check_elf(
+        &p,
+        f,
+        if a.print {
+            kiseki_style::Styles::plain()
+        } else {
+            s
+        },
+        a.print,
+    );
     if a.print {
         print!("{}", p.describe_prebuilt());
     }

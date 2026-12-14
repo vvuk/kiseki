@@ -475,7 +475,7 @@ fn chosen_by_default_and_described() {
 fn flashes_verifies_reboots_and_comes_back() {
     let mut f = RFake::new();
     let ok = run(&mut f).unwrap();
-    assert!(ok.contains("came back as eddy"), "{ok}");
+    assert!(ok.contains("ready as 'eddy'"), "{ok}");
     let rom = f.rom();
     assert!(rom.rebooted);
     // 9000 bytes: 36 pages in 3 sectors; only those erased
@@ -515,10 +515,10 @@ fn a_boot_device_on_another_port_is_never_used() {
     assert_eq!(e.kind, ExitKind::Failed);
     assert!(
         e.message
-            .contains("no RP2040 boot device (2e8a:0003) appeared on USB 3-2"),
+            .contains("no RP2040 boot device appeared on USB 3-2"),
         "{e}"
     );
-    assert!(e.message.contains("never used"), "{e}");
+    assert!(e.message.contains("RP2040 boot devices:"), "{e}");
     assert!(!f.logged("open picoboot"));
     assert!(f.rom().commands.is_empty());
 }
@@ -580,6 +580,8 @@ fn the_entry_to_another_bootloader_is_refused() {
     f.entry = Ok(BootloaderKind::Katapult);
     let e = run(&mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
+    // The board was asked to reboot, so "nothing was touched" would be false.
+    assert_eq!(e.nothing, Some("Nothing was written."), "{e:?}");
     assert!(f.rom().commands.is_empty());
     // a lost reply is not a failure by itself
     let mut f = RFake::new();
@@ -610,7 +612,7 @@ fn interrupt_stops_between_sectors_and_leaves_the_rom_waiting() {
         "{e}"
     );
     assert!(
-        e.message.contains("hold its BOOT button") && e.message.contains("--usb-path 3-2"),
+        e.message.contains("hold BOOT") && e.message.contains("--usb-path 3-2"),
         "{e}"
     );
     let rom = f.rom();
@@ -619,7 +621,7 @@ fn interrupt_stops_between_sectors_and_leaves_the_rom_waiting() {
     // and the same run again, naming the waiting board, finishes it
     f.s.borrow_mut().interrupt_after = None;
     let ok = run_with(&mut f, usb_path_yes("3-2")).unwrap();
-    assert!(ok.contains("came back as eddy"), "{ok}");
+    assert!(ok.contains("ready as 'eddy'"), "{ok}");
 }
 
 #[test]
@@ -673,8 +675,8 @@ fn a_blank_board_in_bootsel_is_written_when_named() {
     assert!(e.message.contains("no RP2040 boot device"), "{e}");
 
     let ok = run_with(&mut f, usb_path_yes("3-2")).unwrap();
-    assert!(ok.contains("came back as eddy"), "{ok}");
-    assert!(f.logged("say IDENTITY NOT CHECKED: only the USB id 2e8a:0003 and the port path 3-2"));
+    assert!(ok.contains("ready as 'eddy'"), "{ok}");
+    assert!(f.logged("say Identity not checked: only the USB id 2e8a:0003 and the port path 3-2"));
     let log = f.log();
     assert!(
         log.iter().position(|l| l == "identify").unwrap()
@@ -696,7 +698,7 @@ fn uf2_dir_verified_unverified_and_wrong() {
     let mut f = RFake::blank_in_bootsel();
     f.drive = Some((info.clone(), Some("3-2".into())));
     let ok = run_with(&mut f, Request { yes: true, ..dir() }).unwrap();
-    assert!(ok.contains("came back as eddy"), "{ok}");
+    assert!(ok.contains("ready as 'eddy'"), "{ok}");
     let pages = kiseki_uf2::rp2040_pages(&elf()).unwrap();
     assert!(pages.iter().all(|(a, d)| f.rom().bytes(*a, 256) == d));
 
@@ -733,7 +735,7 @@ fn uf2_dir_verified_unverified_and_wrong() {
     let mut f = RFake::blank_in_bootsel();
     f.drive = Some((info.clone(), None));
     let e = run_with(&mut f, dir()).unwrap_err();
-    assert!(e.message.contains("UNVERIFIED"), "{e}");
+    assert!(e.message.contains("could not be matched"), "{e}");
     assert!(e.message.contains("--uf2-dir --yes"), "{e}");
     assert!(!f.logged("write uf2"));
     // --uf2-dir with --yes: written without a question, terminal or not,
@@ -746,7 +748,7 @@ fn uf2_dir_verified_unverified_and_wrong() {
         r.yes = true;
         assert!(run_with(&mut f, r).is_ok());
         assert!(f.logged("write uf2") && !f.logged("ask "));
-        assert!(f.logged("say IDENTITY NOT CHECKED") && f.logged("say --yes with --uf2-dir"));
+        assert!(f.logged("say Identity not checked") && f.logged("say --yes with --uf2-dir"));
     }
     // on a terminal without --yes it is asked; a no writes nothing, a yes writes
     let mut f = RFake::blank_in_bootsel();
@@ -800,7 +802,7 @@ fn a_named_board_is_asked_or_needs_yes_without_a_terminal() {
                         format!("{what} interactive {interactive} yes {yes} answer {answer}");
                     let wrote = f.logged("write uf2") || f.logged("open picoboot");
                     let asked = f.logged("ask ");
-                    let notice = f.logged("say IDENTITY NOT CHECKED");
+                    let notice = f.logged("say Identity not checked");
                     match (interactive, yes, answer) {
                         (_, true, _) => {
                             assert!(r.is_ok(), "{case}: {r:?}");
@@ -836,9 +838,16 @@ fn a_named_board_is_asked_or_needs_yes_without_a_terminal() {
                     let n = f
                         .log()
                         .into_iter()
-                        .find(|l| l.starts_with("say IDENTITY NOT CHECKED"))
+                        .find(|l| l.starts_with("say Identity not checked"))
                         .unwrap();
-                    assert!(n.contains("ERASED") && n.contains("only "), "{case}: {n}");
+                    assert!(n.contains("only "), "{case}: {n}");
+                    // The erase warning is its own note and still says ERASED.
+                    assert!(
+                        f.log()
+                            .iter()
+                            .any(|l| l.contains("Erasing and writing whichever RP2040")),
+                        "{case}"
+                    );
                 }
             }
         }
@@ -861,9 +870,8 @@ fn uf2_dir_a_vanished_drive_after_the_last_byte_is_not_a_failure() {
     f.drive = Some((info.clone(), Some("3-2".into())));
     f.uf2_vanish_after_write = true;
     let ok = run_with(&mut f, dir.clone()).unwrap();
-    assert!(ok.contains("came back as eddy"), "{ok}");
-    assert!(f.logged("say probe: every byte of the UF2 file was handed over"));
-    assert!(f.logged("say probe: every byte of the UF2 file was handed over, then: kiseki.uf2: sync: No such device"));
+    assert!(ok.contains("ready as 'eddy'"), "{ok}");
+    assert!(f.logged("say Written whole, then: kiseki.uf2: sync: No such device"));
 
     // the same, but the board does not come back: the message says the
     // drive's disappearance is normal and gives the recovery
@@ -938,7 +946,7 @@ fn prebuilt_image_flashes_and_a_mismatch_is_refused_before_anything() {
     )
     .unwrap();
     let ok = flash(&p, &mut f).unwrap();
-    assert!(ok.contains("came back"), "{ok}");
+    assert!(ok.contains("ready as"), "{ok}");
     assert_eq!(f.running(), Some(HASH));
 
     let mut f = RFake::new();
@@ -976,7 +984,7 @@ fn prebuilt_image_replaced_after_the_check_is_not_what_is_written() {
     )
     .unwrap();
     let ok = flash(&p, &mut f).unwrap();
-    assert!(ok.contains("came back"), "{ok}");
+    assert!(ok.contains("ready as"), "{ok}");
     assert_eq!(f.reads.get(), 1);
     // Every page of the checked image is in flash.
     assert_eq!(f.running(), Some(HASH));
@@ -990,7 +998,7 @@ fn a_boot_node_that_becomes_accessible_is_used() {
     f.accessible = false;
     f.ok_from_scan = 6;
     let ok = run(&mut f).unwrap();
-    assert!(ok.contains("came back as eddy"), "{ok}");
+    assert!(ok.contains("ready as 'eddy'"), "{ok}");
 }
 
 /// An interrupt ends the wait for the boot node to become accessible.

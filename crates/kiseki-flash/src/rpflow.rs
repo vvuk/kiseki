@@ -12,7 +12,7 @@
 
 use crate::env::Env;
 use crate::flow::{Pre, come_back};
-use crate::katflow::confirm_via;
+use crate::katflow::confirm_reset;
 use crate::picoboot::usb::{BootDevice, ROM_USB_ID, permission_help};
 use crate::picoboot::{Picoboot, Stage, WriteError, write_image};
 use crate::{ExitKind, Failure, FlashPlan, flow};
@@ -30,6 +30,7 @@ fn in_bootloader(m: impl Into<String>) -> Failure {
     Failure {
         kind: ExitKind::InBootloader,
         message: m.into(),
+        nothing: None,
     }
 }
 
@@ -38,8 +39,7 @@ fn in_bootloader(m: impl Into<String>) -> Failure {
 /// `elf`: the image file's bytes, read once by [`crate::flash`].
 pub(crate) fn load(p: &FlashPlan, elf: &[u8]) -> Result<RpImage, Failure> {
     let t = &p.target;
-    let refuse =
-        |e: String| Failure::refused(format!("{}: {e}. Nothing was touched", t.elf.display()));
+    let refuse = |e: String| Failure::refused(format!("{}: {e}", t.elf.display()));
     let pages = kiseki_uf2::rp2040_pages(elf).map_err(refuse)?;
     let sectors = crate::picoboot::client::sectors(&pages, t.flash_end)
         .map_err(refuse)?
@@ -52,12 +52,12 @@ pub(crate) fn load(p: &FlashPlan, elf: &[u8]) -> Result<RpImage, Failure> {
     })
 }
 
-/// The recovery for a board left in its ROM bootloader.
+/// The recovery for a board left in its ROM bootloader: a line of its own
+/// at the end of a failure.
 fn recover(usb: &str) -> String {
     format!(
-        "The ROM bootloader cannot be damaged and the board waits in it: run the flash again with --usb-path {usb} (the board's identity is then not checked: \
-         --usb-path with --yes answers that, otherwise it is asked on a terminal). \
-         If it was unplugged or reset since, hold its BOOT button while plugging it in, then run again with --usb-path {usb}"
+        "\nrecover: the ROM bootloader cannot be damaged and the board waits in it: run again with --usb-path {usb} \
+         (hold BOOT while plugging it in if it was reset since)"
     )
 }
 
@@ -73,19 +73,13 @@ fn confirm_unchecked(
     what: &str,
     checked: &str,
 ) -> Result<(), Failure> {
-    env.say(&format!(
-        "IDENTITY NOT CHECKED: only {checked} was verified; whichever RP2040 is {what} will be ERASED and written with {name}'s image \
-         (no Kiseki image is asked who it is). After the write the board must come back as `{}`",
-        p.new_id.as_deref().unwrap_or("?")
-    ));
-    unchecked_rule(
-        p,
+    crate::out::blank(env);
+    crate::out::note(
         env,
-        name,
-        &format!(
-            "Erase and write whatever RP2040 is {what} with {name}'s image (identity not checked)?"
-        ),
-    )
+        &format!("Erasing and writing whichever RP2040 is {what}"),
+    );
+    crate::out::note(env, &format!("Identity not checked: only {checked}"));
+    unchecked_rule(p, env, name, &format!("only {checked} was checked"))
 }
 
 /// The shared rule with this method's naming flag.
@@ -118,62 +112,61 @@ pub(crate) fn run(
     } = pre;
     let Some(path) = path else {
         return Err(Failure::refused(format!(
-            "{name} was not found on its link: the ROM bootloader is reached through the running image. \
-             If the board sits in its ROM bootloader already (BOOT held at plug-in), name it with --usb-path. Nothing was touched"
+            "{name} was not found on its link: the ROM bootloader is reached through the running image\n\
+             help: a board already in its ROM bootloader (BOOT held at plug-in) is named with --usb-path"
         )));
     };
     let shown = path.display().to_string();
     let Some(usb) = usb_before else {
         return Err(Failure::refused(format!(
-            "the USB port path of {name} on {shown} cannot be established (sysfs has no USB device for it): \
-             the boot device that appears after the reboot could not be matched to this board. Nothing was touched. \
-             Instead: hold BOOT while plugging it in and name it with --usb-path"
+            "{name} on {shown}: no USB port path in sysfs, so the boot device could not be matched to this board\n\
+             help: hold BOOT while plugging it in and name it with --usb-path"
         )));
     };
     if !schema_ok {
         return Err(Failure::refused(format!(
-            "{name} runs an image on another schema: the reboot request may not decode, and the RP2040 has no other way in \
-             from the host. Nothing was touched. Hold BOOT while plugging it in, then run again with --usb-path {usb}"
+            "{name} runs an image on another schema: the reboot request may not decode\n\
+             help: hold BOOT while plugging it in, then run again with --usb-path {usb}"
         )));
     }
-    env.say(&format!(
-        "about to reboot {name} (`{}` on {shown}, USB {usb}) into the RP2040 ROM bootloader and write {} pages in {} sectors",
-        answered_id.as_deref().unwrap_or("?"),
-        img.pages.len(),
-        img.sectors
-    ));
-    confirm_via(
-        p,
+    crate::out::blank(env);
+    crate::out::note(
         env,
-        &name,
-        "the RP2040 ROM",
-        &format!("USB {usb}"),
-        &reasons,
-    )?;
+        &format!(
+            "Rebooting into the RP2040 ROM to write {} pages in {} sectors",
+            img.pages.len(),
+            img.sectors
+        ),
+    );
+    confirm_reset(p, env, &name, &reasons)?;
 
     env.hold_interrupts(true);
     let r = (|| {
         let mut s = env
             .open(&shown)
-            .map_err(|e| Failure::refused(format!("{name}: {e}. Nothing was reset")))?;
+            .map_err(|e| Failure::refused(format!("{name}: {e}")))?;
         match s.enter_bootloader() {
             Ok(kiseki_proto::BootloaderKind::RomUsb | kiseki_proto::BootloaderKind::Simulated) => {
-                env.say(&format!("{name}: rebooting into the ROM bootloader"));
+                crate::out::blank(env);
+                env.say("Rebooting into the ROM bootloader");
             }
             Ok(k) => {
-                return Err(Failure::refused(format!(
-                    "{name} runs an image built for bootloader {k:?}, not the RP2040 ROM: it would not reboot into it. \
-                     Nothing was reset"
+                return Err(Failure::refused_written(format!(
+                    "{name} runs an image built for bootloader {k:?}, not the RP2040 ROM: it would not reboot into it"
                 )));
             }
             Err(e) if e.starts_with("refused") => {
-                return Err(Failure::refused(format!(
-                    "{name} refused to enter its bootloader ({e}). Nothing was reset"
+                return Err(Failure::refused_written(format!(
+                    "{name} refused to enter its bootloader ({e})"
                 )));
             }
-            Err(e) => env.say(&format!(
-                "{name}: no reply to the bootloader request ({e}); it may be rebooting: waiting for the boot device on USB {usb}"
-            )),
+            Err(e) => {
+                crate::out::blank(env);
+                crate::out::note(
+                    env,
+                    &format!("No reply to the bootloader request ({e}); it may be rebooting"),
+                );
+            }
         }
         drop(s);
         let dev = wait_for_rom(p, env, &name, &usb)?;
@@ -199,7 +192,7 @@ fn wait_for_rom(
         match here.as_slice() {
             [d] => {
                 env.say(&format!(
-                    "RP2040 boot device appeared on USB {usb} (serial {})",
+                    "RP2040 boot device on USB {usb} (serial {})",
                     if d.serial.is_empty() { "?" } else { &d.serial }
                 ));
                 return Ok((*d).clone());
@@ -207,7 +200,7 @@ fn wait_for_rom(
             [] => {}
             many => {
                 return Err(in_bootloader(format!(
-                    "{} RP2040 boot devices on USB {usb}, where {name} was: not written to any of them. {}",
+                    "{} RP2040 boot devices on USB {usb}, where {name} was: written to none of them{}",
                     many.len(),
                     recover(usb)
                 )));
@@ -215,25 +208,19 @@ fn wait_for_rom(
         }
         if env.interrupted() {
             return Err(Failure::failed(format!(
-                "interrupted while waiting for {name}'s boot device: it was asked to reboot into the ROM bootloader and was NOT written. \
-                 Its old image is intact: unplug and replug it to start it, or {}",
+                "interrupted while waiting for {name}'s boot device: nothing was written\n\
+                 its old image is intact: unplug and replug it to start it{}",
                 recover(usb)
             )));
         }
         if clock.now() >= end {
             let seen: Vec<String> = all.iter().map(|d| format!("USB {}", d.usb_path)).collect();
             return Err(Failure::failed(format!(
-                "no RP2040 boot device ({}:{}) appeared on USB {usb}, where {name} was, within {} s. Nothing was written. \
-                 Boot devices seen: {}; boot devices on other ports are never used. {name} is probably running its old image; \
-                 check with `ks-device devices`",
-                ROM_USB_ID.0,
-                ROM_USB_ID.1,
+                "no RP2040 boot device appeared on USB {usb}, where {name} was, within {} s: nothing was written\n\
+                 {name} is probably running its old image\n\
+                 help: check `ks-device devices`{}",
                 p.timeouts.bootloader.as_secs(),
-                if seen.is_empty() {
-                    "none".into()
-                } else {
-                    seen.join(", ")
-                }
+                crate::out::list_lines("RP2040 boot devices", &seen)
             )));
         }
         clock.sleep(p.timeouts.poll);
@@ -273,9 +260,9 @@ fn write_rom(
     };
     if !dev.accessible {
         return Err(in_bootloader(format!(
-            "{name}: {}. Nothing was written; the board waits in its ROM bootloader (its old image is intact: unplug and \
-             replug it to start it). After installing the rule: run again with --usb-path {usb}",
-            permission_help(dev)
+            "{name}: {}\nnothing was written; the board waits in its ROM bootloader, its old image intact{}",
+            permission_help(dev),
+            recover(usb)
         )));
     }
     let port = crate::env::retry_open(
@@ -294,13 +281,13 @@ fn write_rom(
             String::new()
         };
         in_bootloader(format!(
-            "{name}: {e}.{help} Nothing was written; the board waits in its ROM bootloader (its old image is intact: unplug \
-             and replug it to start it). {}",
+            "{name}: {e}{help}\nnothing was written; the board waits in its ROM bootloader, its old image intact{}",
             recover(usb)
         ))
     })?;
+    crate::out::blank(env);
     env.say(&format!(
-        "writing {} pages ({} sectors, erased one at a time just before writing), then reading every page back",
+        "writing {} pages ({} sectors), then reading every page back:",
         img.pages.len(),
         img.sectors
     ));
@@ -318,9 +305,7 @@ fn write_rom(
     match r {
         Ok(()) => {}
         Err(WriteError::Layout(e)) => {
-            return Err(Failure::refused(format!(
-                "{name}: {e}. Nothing was written"
-            )));
+            return Err(Failure::refused(format!("{name}: {e}")));
         }
         Err(WriteError::Interrupted(Stage::Before) | WriteError::Command(Stage::Before, _)) => {
             let why = match &r {
@@ -328,8 +313,8 @@ fn write_rom(
                 _ => "interrupted".into(),
             };
             return Err(in_bootloader(format!(
-                "{name}: stopped before the first erase ({why}): nothing was written, its old image is intact and the board \
-                 waits in its ROM bootloader (unplug and replug it to start the old image). {}",
+                "{name}: stopped before the first erase ({why})\n\
+                 nothing was written, its old image is intact and the board waits in its ROM bootloader{}",
                 recover(usb)
             )));
         }
@@ -360,20 +345,20 @@ fn write_rom(
                 WriteError::Layout(_) => unreachable!("handled above"),
             };
             return Err(in_bootloader(format!(
-                "{name}: {what}. It was NOT rebooted. {}",
+                "{name}: {what}\nit was NOT rebooted{}",
                 recover(usb)
             )));
         }
     }
-    env.say(&format!(
-        "{name}: written and every page read back equal; rebooting into the application"
-    ));
+    crate::out::blank(env);
+    env.say(&format!("Done: verified {} pages", img.pages.len()));
     if let Err(e) = c.reboot(500) {
         // The ROM may reboot before its acknowledgement arrives; the
         // come-back check decides.
-        env.say(&format!(
-            "{name}: REBOOT not acknowledged ({e}); the come-back check decides"
-        ));
+        crate::out::note(
+            env,
+            &format!("REBOOT not acknowledged ({e}); the come-back check decides"),
+        );
     }
     Ok(())
 }
@@ -390,7 +375,7 @@ pub(crate) fn already_in(
     let name = p.name();
     let Some(new_id) = p.new_id.clone() else {
         return Err(Failure::refused(format!(
-            "{name}: the image has no device id: nothing could be checked after the flash. Nothing was touched"
+            "{name}: the image has no device id: nothing could be checked after the flash"
         )));
     };
     let all = env.rp_boot_devices();
@@ -400,29 +385,23 @@ pub(crate) fn already_in(
         [] => {
             let seen: Vec<String> = all.iter().map(|d| format!("USB {}", d.usb_path)).collect();
             return Err(Failure::refused(format!(
-                "--usb-path {usb}: no RP2040 boot device ({}:{}) there (boot devices seen: {}). Nothing was touched. \
-                 Hold BOOT while plugging the board in; `ls /sys/bus/usb/devices` names the port paths",
-                ROM_USB_ID.0,
-                ROM_USB_ID.1,
-                if seen.is_empty() {
-                    "none".into()
-                } else {
-                    seen.join(", ")
-                }
+                "--usb-path {usb}: no RP2040 boot device there\n\
+                 help: hold BOOT while plugging the board in; `ls /sys/bus/usb/devices` names the port paths{}",
+                crate::out::list_lines("RP2040 boot devices", &seen)
             )));
         }
         many => {
             return Err(Failure::refused(format!(
-                "--usb-path {usb}: {} boot devices there. Nothing was touched",
+                "--usb-path {usb}: {} boot devices there",
                 many.len()
             )));
         }
     };
-    env.say(&format!(
-        "{name}: USB {usb} is an RP2040 in its ROM bootloader (no Kiseki image is running: nothing to check or release). \
-         It is written because --usb-path names it: which board this is can NOT be checked before the write; after it, the \
-         board must come back as `{new_id}`"
-    ));
+    crate::out::header(env, &name, &format!("USB {usb}"));
+    crate::out::note(
+        env,
+        &format!("Found RP2040 in its ROM bootloader; it must come back as `{new_id}`"),
+    );
     confirm_unchecked(
         p,
         env,
@@ -452,30 +431,31 @@ pub(crate) fn uf2_dir(
     let name = p.name();
     let Some(new_id) = p.new_id.clone() else {
         return Err(Failure::refused(format!(
-            "{name}: the image has no device id: nothing could be checked after the flash. Nothing was touched"
+            "{name}: the image has no device id: nothing could be checked after the flash"
         )));
     };
     let shown = dir.display();
     let (info, mounted) = env
         .uf2_drive(dir)
-        .map_err(|e| Failure::refused(format!("--uf2-dir: {e}. Nothing was touched")))?;
+        .map_err(|e| Failure::refused(format!("--uf2-dir: {e}")))?;
     if !crate::usb::names_rp2040(&info) {
         return Err(Failure::refused(format!(
-            "--uf2-dir {shown}: its INFO_UF2.TXT has no line `{}`: not an RP2040 boot drive. Nothing was touched",
+            "--uf2-dir {shown}: not an RP2040 boot drive (its INFO_UF2.TXT has no line `{}`)",
             crate::usb::RP2040_BOARD_ID
         )));
     }
     let usb = match (&mounted, &p.request.usb_path) {
         (Some(m), Some(u)) if m != u => {
             return Err(Failure::refused(format!(
-                "--uf2-dir {shown} is the drive of the device on USB {m}, not on USB {u} (--usb-path). Nothing was touched"
+                "--uf2-dir {shown} is the drive of the device on USB {m}, not on USB {u} (--usb-path)"
             )));
         }
         (Some(m), _) => {
-            env.say(&format!(
-                "{name}: {shown} is the boot drive of the RP2040 on USB {m}; which board this is can NOT be checked before \
-                 the write; after it, the board must come back as `{new_id}`"
-            ));
+            crate::out::header(env, &name, &shown.to_string());
+            crate::out::note(
+                env,
+                &format!("Boot drive of the RP2040 on USB {m}; it must come back as `{new_id}`"),
+            );
             confirm_unchecked(
                 p,
                 env,
@@ -489,45 +469,52 @@ pub(crate) fn uf2_dir(
         }
         (None, _) => {
             // Unverified: the notice says so; the shared rule decides.
-            env.say(&format!(
-                "IDENTITY NOT CHECKED: {shown} could not be matched to a USB port (sysfs shows no USB device for the mount): \
-                 it is UNVERIFIED which board this drive belongs to; it will be written with {name}'s image, and after the \
-                 write the board must come back as `{new_id}`"
-            ));
+            crate::out::header(env, &name, &shown.to_string());
+            crate::out::note(
+                env,
+                &format!("An RP2040 boot drive; it must come back as `{new_id}`"),
+            );
+            crate::out::blank(env);
+            crate::out::note(env, "Writing image directly");
+            crate::out::note(
+                env,
+                "Identity not checked: no USB device in sysfs for this mount, so which board the drive \
+                 belongs to is UNVERIFIED",
+            );
             unchecked_rule(
                 p,
                 env,
                 &name,
-                &format!(
-                    "Write {name}'s image to the UNVERIFIED drive {shown} (identity not checked)?"
-                ),
+                &format!("the drive {shown} could not be matched to a board"),
             )?;
             p.request.usb_path.clone()
         }
     };
     env.hold_interrupts(true);
     let r = (|| {
+        crate::out::blank(env);
         env.say(&format!(
-            "writing {} ({} bytes, {} pages) to {shown}; the RP2040 writes the flash as it arrives and reboots after the last block",
-            "kiseki.uf2",
+            "writing kiseki.uf2 ({} bytes, {} pages) to {shown}",
             img.uf2.len(),
             img.pages.len()
         ));
         let late = match env.write_uf2(dir, &img.uf2) {
             Ok(()) => None,
             Err(e) if e.all_written => {
-                env.say(&format!(
-                    "{name}: every byte of the UF2 file was handed over, then: {}. That is expected: the ROM reboots after the \
-                     last block and the drive disappears. The come-back check decides",
-                    e.message
-                ));
+                crate::out::note(
+                    env,
+                    &format!(
+                        "Written whole, then: {}. Expected: the ROM reboots and the drive disappears",
+                        e.message
+                    ),
+                );
                 Some(e.message)
             }
             Err(e) => {
                 return Err(in_bootloader(format!(
-                    "{name}: writing the UF2 file failed before its last byte ({}): the flash may hold a PARTIAL image. \
-                     The ROM bootloader cannot be damaged: if the drive is still there, run again with --uf2-dir; otherwise \
-                     hold BOOT while plugging the board in, mount the drive and run again",
+                    "{name}: writing the UF2 file failed before its last byte ({})\n\
+                     the flash may hold a PARTIAL image; the ROM bootloader cannot be damaged\n\
+                     help: if the drive is still there, run again with --uf2-dir; otherwise hold BOOT while plugging the board in",
                     e.message
                 )));
             }
@@ -535,10 +522,10 @@ pub(crate) fn uf2_dir(
         come_back(p, env, &name, &new_id, usb.as_deref(), None).map_err(|f| match late {
             Some(m) => Failure {
                 kind: f.kind,
+                nothing: f.nothing,
                 message: format!(
-                    "{name}: the UF2 file was written whole and the drive then disappeared ({m}), which is normal, \
-                     but the board did not come back. {} If the drive is mounted again the ROM is waiting: run again with \
-                     --uf2-dir; otherwise hold BOOT while plugging the board in, mount the drive and run again",
+                    "{}\nthe UF2 file was written whole and the drive then disappeared ({m}), which is normal\n\
+                     help: if the drive is mounted again the ROM is waiting: run again with --uf2-dir",
                     f.message
                 ),
             },

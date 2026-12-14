@@ -362,7 +362,7 @@ fn run(f: &mut KFake) -> Result<String, Failure> {
 fn flashes_verifies_and_comes_back() {
     let mut f = KFake::new();
     let ok = run(&mut f).unwrap();
-    assert!(ok.contains("came back as a"), "{ok}");
+    assert!(ok.contains("ready as 'a'"), "{ok}");
     let dev = f.dev();
     assert_eq!(dev.image(3000), image().as_slice());
     assert!(dev.completed);
@@ -450,7 +450,7 @@ fn energised_and_moving_boards() {
         },
     )
     .unwrap();
-    assert!(f.logged("say WARNING: flashing resets mcu"));
+    assert!(f.logged("say Flashing resets mcu"));
 
     // moving: refused whatever the flags
     let mut f = KFake::new();
@@ -560,7 +560,11 @@ fn a_touch_that_cannot_open_the_port_is_refused() {
     )
     .unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
-    assert!(e.message.contains("Nothing was reset"), "{}", e.message);
+    assert!(
+        e.message.contains("1200-baud touch failed"),
+        "{}",
+        e.message
+    );
 }
 
 #[test]
@@ -617,6 +621,7 @@ fn cut_off_mid_transfer_leaves_a_partial_image_and_says_so() {
     let e = run(&mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::InBootloader);
     assert!(e.message.contains("PARTIAL image"), "{e}");
+    assert!(e.message.contains("bootloader itself is intact"), "{e}");
     assert!(e.message.contains("--port /dev/ttyACM1"), "{e}");
     assert!(!f.dev().completed);
     assert!(!f.logged("open /dev/ttyACM2"));
@@ -675,7 +680,7 @@ fn already_in_katapult_by_port() {
         },
     )
     .unwrap();
-    assert!(ok.contains("came back as a"));
+    assert!(ok.contains("ready as 'a'"));
     assert!(!f.logged("identify /dev/ttyACM1"));
     assert!(!f.logged("enter"));
     assert_eq!(f.dev().image(3000), image().as_slice());
@@ -712,11 +717,17 @@ fn already_in_katapult_identity_rule() {
                 assert!(
                     f.log()
                         .iter()
-                        .any(|l| l.contains("/dev/ttyACM1 is a Katapult bootloader")),
+                        .any(|l| l.contains("Found bare Katapult bootloader")),
                     "{case}"
                 );
                 assert!(
-                    f.log().iter().any(|l| l.contains("IDENTITY NOT CHECKED")),
+                    f.log().iter().any(|l| l.contains("Writing image directly")),
+                    "{case}"
+                );
+                // Owner's choice (K-733): no separate identity notice on
+                // this path; the refusal and --yes line carry it.
+                assert!(
+                    !f.log().iter().any(|l| l.contains("Identity not checked")),
                     "{case}"
                 );
                 match (interactive, yes, answer) {
@@ -782,7 +793,7 @@ fn already_in_katapult_chip_suffix_is_checked_at_the_come_back() {
     assert!(
         f.log()
             .iter()
-            .any(|l| l.contains("CHIP SUFFIX NOT CHECKED") && l.contains("`tool-1c5d`")),
+            .any(|l| l.contains("Chip suffix not checked") && l.contains("`tool-1c5d`")),
         "{:?}",
         f.log()
     );
@@ -801,7 +812,7 @@ fn already_in_katapult_chip_suffix_is_checked_at_the_come_back() {
     f.s.borrow_mut().phase = Phase::Boot;
     f.back_id = "tool-1c5d".into();
     let ok = run_target(&mut f, suffixed(), req()).unwrap();
-    assert!(ok.contains("came back as tool-1c5d"), "{ok}");
+    assert!(ok.contains("ready as 'tool-1c5d'"), "{ok}");
     // The plan says where the suffix is and is not checked first.
     let p = plan(suffixed(), req()).unwrap();
     let text = p.describe();
@@ -818,7 +829,7 @@ fn coming_back_with_another_hash_fails() {
     f.back_hash = OLD;
     let e = run(&mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::Failed);
-    assert!(e.message.contains("not the one this run built"), "{e}");
+    assert!(e.message.contains("came back as `a`"), "{e}");
 }
 
 #[test]
@@ -831,10 +842,8 @@ fn interactive_asks_once() {
 
 fn both_recoveries(m: &str) {
     assert!(m.contains("--port /dev/ttyACM1"), "{m}");
-    assert!(
-        m.contains("--flash-method probe-rs --dead-board") && m.contains("does not depend"),
-        "{m}"
-    );
+    assert!(m.contains("--flash-method probe-rs --dead-board"), "{m}");
+    assert!(m.contains("does not depend"), "{m}");
 }
 
 /// A REQUEST_BLOCK reply laid out other than assumed is found by the
@@ -858,11 +867,11 @@ fn a_wrong_request_block_layout_refuses_before_any_write() {
         let t0 = f.clock.now();
         let e = run(&mut f).unwrap_err();
         assert_eq!(e.kind, ExitKind::Failed, "{what}: {e}");
-        assert!(e.message.contains("refused before writing"), "{what}: {e}");
-        assert!(e.message.contains("Nothing was written"), "{what}: {e}");
+        assert!(e.message.contains("read-back check"), "{what}: {e}");
+        assert!(e.message.contains("nothing was written"), "{what}: {e}");
         assert!(e.message.contains("open question 3"), "{what}: {e}");
         assert!(e.message.contains("REQUEST_BLOCK"), "{what}: {e}");
-        assert!(e.message.contains("needs correcting"), "{what}: {e}");
+        assert!(e.message.contains("report this message"), "{what}: {e}");
         both_recoveries(&e.message);
         let dev = f.dev();
         assert!(dev.block_addrs.is_empty(), "{what}: a block was sent");
@@ -892,12 +901,13 @@ fn a_wrong_send_block_layout_is_diagnosed_at_the_first_block() {
     assert_eq!(e.kind, ExitKind::InBootloader, "{e}");
     assert!(e.message.contains("at the first block"), "{e}");
     assert!(
-        e.message.contains("erased the first page at 0x08002000"),
+        e.message.contains("first page at 0x08002000 was erased"),
         "{e}"
     );
     assert!(e.message.contains("NO runnable application"), "{e}");
     assert!(e.message.contains("bootloader itself is intact"), "{e}");
     assert!(e.message.contains("COMPLETE was not sent"), "{e}");
+    assert!(e.message.contains("fails the same way"), "{e}");
     assert!(e.message.contains("SEND_BLOCK"), "{e}");
     both_recoveries(&e.message);
     let dev = f.dev();
@@ -928,7 +938,7 @@ fn the_first_block_is_described_before_the_write() {
     assert!(
         f.log()
             .iter()
-            .any(|l| l.contains("read-back check before writing") && l.contains("a vector table")),
+            .any(|l| l.contains("Flash before writing: the current image")),
         "{:?}",
         f.log()
     );
@@ -954,7 +964,7 @@ fn a_buffer_read_back_is_shown_by_the_first_block() {
     f.s.borrow_mut().port.as_mut().unwrap().dev.read_buffer = true;
     f.back_hash = 0x99;
     let e = run(&mut f).unwrap_err();
-    assert!(e.message.contains("not the one this run built"), "{e}");
+    assert!(e.message.contains("came back as `a`"), "{e}");
 }
 
 /// An interrupt after COMPLETE ends the come-back wait: written and
@@ -969,8 +979,7 @@ fn an_interrupt_during_the_come_back_wait_ends_it() {
     let e = run(&mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::Failed);
     assert!(
-        e.message
-            .starts_with("interrupted while waiting for mcu to come back"),
+        e.message.starts_with("interrupted while waiting for mcu:"),
         "{e}"
     );
     assert!(f.dev().completed);
@@ -1032,7 +1041,7 @@ fn prebuilt_image_flashes_and_comes_back() {
     let mut f = KFake::new();
     f.image_elf = crate::image::tests::firmware_elf(START, &image(), HASH);
     let ok = run_prebuilt(&mut f).unwrap();
-    assert!(ok.contains("came back as a"), "{ok}");
+    assert!(ok.contains("ready as 'a'"), "{ok}");
     let mut want = image();
     want[16..24].copy_from_slice(&HASH.to_le_bytes());
     assert_eq!(f.dev().image(3000), want.as_slice());
@@ -1080,7 +1089,7 @@ fn prebuilt_image_replaced_after_the_check_is_not_what_is_written() {
     let other: Vec<u8> = image().iter().map(|b| b ^ 0x5a).collect();
     f.image_later = Some(crate::image::tests::firmware_elf(START, &other, HASH));
     let ok = run_prebuilt(&mut f).unwrap();
-    assert!(ok.contains("came back as a"), "{ok}");
+    assert!(ok.contains("ready as 'a'"), "{ok}");
     assert_eq!(f.reads.get(), 1);
     let mut want = image();
     want[16..24].copy_from_slice(&HASH.to_le_bytes());
@@ -1162,11 +1171,13 @@ fn a_stall_past_the_bound_says_where_and_how_to_retry() {
         "{m}"
     );
     assert!(
-        m.contains("PARTIAL image") && m.contains("waits in Katapult"),
+        m.contains("PARTIAL image")
+            && m.contains("waits in Katapult")
+            && m.contains("bootloader itself is intact"),
         "{m}"
     );
     assert!(
-        m.contains("run the same command again with --port /dev/ttyACM1 --yes"),
+        m.contains("run again with --port /dev/ttyACM1 --yes"),
         "{m}"
     );
     assert!(!f.dev().completed);
@@ -1180,7 +1191,7 @@ fn katapult_open_retries_permission_denied_after_enumeration() {
     f.kat_open_failures = 5;
     let t0 = f.clock.now();
     let ok = run(&mut f).unwrap();
-    assert!(ok.contains("came back as a"), "{ok}");
+    assert!(ok.contains("ready as 'a'"), "{ok}");
     assert_eq!(
         f.log()
             .iter()
@@ -1205,7 +1216,7 @@ fn katapult_open_retries_for_a_named_port_too() {
         },
     )
     .unwrap();
-    assert!(ok.contains("came back as a"));
+    assert!(ok.contains("ready as 'a'"));
 }
 
 /// Past the bound the error is accurate: still in Katapult, how to recover.
@@ -1269,7 +1280,7 @@ fn a_missing_katapult_node_still_on_its_path_is_retried() {
     f.kat_open_failures = 3;
     f.kat_open_error = "No such file or directory".into();
     let ok = run(&mut f).unwrap();
-    assert!(ok.contains("came back as a"), "{ok}");
+    assert!(ok.contains("ready as 'a'"), "{ok}");
     assert_eq!(open_count(&f), 4);
 }
 
@@ -1336,5 +1347,5 @@ fn another_cpu_is_refused_before_the_bootloader() {
         ..Request::default()
     };
     run_target(&mut f, t(), r).unwrap();
-    assert!(f.logged("say WARNING: the CPU"), "{:?}", f.log());
+    assert!(f.logged("say warning: the CPU"), "{:?}", f.log());
 }

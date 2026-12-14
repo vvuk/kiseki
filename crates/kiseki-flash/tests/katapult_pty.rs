@@ -31,7 +31,7 @@ fn flashes_through_katapult_and_comes_back() {
     let r = b.run(Request::default());
     let out = w.finish();
     let ok = r.unwrap();
-    assert!(ok.contains("came back as skr"), "{ok}");
+    assert!(ok.contains("ready as 'skr'"), "{ok}");
     assert_eq!(out.flash.as_deref(), Some(image().as_slice()));
     assert!(out.completed);
 }
@@ -47,7 +47,7 @@ fn a_bridge_image_is_found_at_if01_before_and_after() {
     let r = b.run(Request::default());
     let out = w.finish();
     let ok = r.unwrap();
-    assert!(ok.contains("came back as skr"), "{ok}");
+    assert!(ok.contains("ready as 'skr'"), "{ok}");
     assert_eq!(out.flash.as_deref(), Some(image().as_slice()));
 }
 

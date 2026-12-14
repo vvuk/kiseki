@@ -59,6 +59,7 @@ A hardware claim counts as tested only when its hwtest issue says it ran.
 | `crates/kiseki-fwbuild` | `cargo build-fw`: build options from a printer config or board, cargo in `fw/` |
 | `crates/kiseki-flash` | the `--flash` step: probe-rs, Katapult over USB and CAN, RP2040 PICOBOOT |
 | `crates/kiseki-uf2` | UF2 files for the RP2040 ROM bootloader |
+| `crates/kiseki-style` | terminal styles of the programs' messages (bold, warning, error) |
 | `fw/` | separate firmware workspace: `kiseki-fw-stm32` (G0B1, H723, H750, F103), `kiseki-fw-rp` (RP2040), `kiseki-fw-support` (host-testable pieces); `fw/test-configs/` one image per file |
 | `web/` | web front end (Svelte 5, TypeScript, Vite, uPlot) |
 | `configs/boards/` | real board files `<id>.board.kdl` |

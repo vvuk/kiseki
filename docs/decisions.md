@@ -435,6 +435,11 @@ history at revision `d90c92ab`.
     drivers; before the flash the tool sends reads only;
   - a bootloader is written only if the tool watched the named board turn
     into it or the user named it; ambiguity refuses;
+  - a board already waiting in Katapult and named by `--port` or
+    `--katapult-uuid` prints no separate unchecked-identity notice: the
+    header and `Writing image directly` precede `Continue?`, and the
+    unchecked identity is named in the refusal and `--yes` lines (user,
+    2026-12-13, K-733);
   - success only when the board answers under its new id with the build
     hash just built;
   - `--flash` builds first; amended (user, 2026-12-05): `--flash --elf FILE`

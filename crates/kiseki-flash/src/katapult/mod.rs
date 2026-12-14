@@ -649,7 +649,7 @@ mod tests {
         let mut v = vec![0u8; 64];
         v[0..4].copy_from_slice(&0x2002_4000u32.to_le_bytes());
         v[4..8].copy_from_slice(&0x0800_31c5u32.to_le_bytes());
-        assert!(d(&v, START, end).starts_with("a vector table"));
+        assert!(d(&v, START, end).starts_with("the current image"));
         v[4..8].copy_from_slice(&0x0800_31c4u32.to_le_bytes());
         assert!(d(&v, START, end).starts_with("neither"));
         assert!(d(&[0; 64], START, end).starts_with("neither"));

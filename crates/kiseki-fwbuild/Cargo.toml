@@ -17,6 +17,7 @@ kiseki-kdl.workspace = true
 kiseki-fw-support = { path = "../../fw/kiseki-fw-support", features = ["build"] }
 kiseki-uf2 = { path = "../kiseki-uf2" }
 kiseki-flash = { path = "../kiseki-flash" }
+kiseki-style.workspace = true
 kiseki-time.workspace = true
 
 [dev-dependencies]

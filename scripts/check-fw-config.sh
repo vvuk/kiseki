@@ -43,6 +43,11 @@ bfw configs/machines/bigfoot.kdl --device tool
 bfw configs/machines/crankyfrank.kdl --device main
 bfw configs/machines/crankyfrank.kdl --device toolhead
 
+# scripts/deploy.sh reads a config's device list from this refusal (K-733:
+# the line lost its `error: ` prefix and the parser stopped matching).
+step sh -c 'out=$(cargo build-fw configs/machines/bigfoot.kdl --device / --print 2>&1 || true);
+    [ "$(printf "%s\n" "$out" | sed -n "s/.*devices: //p" | tr -d ,)" = "main tool" ]'
+
 # The SPI bus option: only from an `spi-bus` declaration (none in the repo's
 # real configs).
 expect_no_out 'spi-bus' cargo build-fw btt-manta-m8p-v2.0 --board --print

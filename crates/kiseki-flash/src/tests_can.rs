@@ -362,7 +362,7 @@ fn flashes_by_the_computed_uuid_and_comes_back() {
     let mut e = CanEnv::new(bench(&UID, true, Some(NEW)));
     let r = run_req(&mut e, "vcan-test0", Request::default());
     assert!(
-        r.as_ref().is_ok_and(|m| m.contains("came back as tool")),
+        r.as_ref().is_ok_and(|m| m.contains("ready as 'tool'")),
         "{r:?}\n{:#?}",
         e.log
     );
@@ -376,10 +376,7 @@ fn flashes_by_the_computed_uuid_and_comes_back() {
             .contains(&crate::katapult::proto::GET_CANBUS_ID)
     );
     drop(n);
-    assert!(e.said(&format!(
-        "Katapult appeared on vcan-test0: UUID {}",
-        uuid_hex(&uuid())
-    )));
+    assert!(e.said(&format!("Katapult node {}", uuid_hex(&uuid()))));
     assert!(e.said("GET_CANBUS_ID confirms the UUID"));
 }
 
@@ -433,7 +430,7 @@ fn crowded_bus_addresses_only_ours() {
     assert!(r.is_ok(), "{r:?}\n{:#?}", e.log);
     assert!(written(&e));
     assert!(
-        e.said("1 other Katapult node(s) wait on vcan-test1 (010101010101)"),
+        e.said("Ignoring 1 other Katapult node(s) on vcan-test1: 010101010101"),
         "{:#?}",
         e.log
     );
@@ -493,7 +490,7 @@ fn node_never_appears_under_the_uuid() {
     let r = run_req(&mut e, "vcan-test3", Request::default()).unwrap_err();
     assert_eq!(r.kind, ExitKind::Failed);
     assert!(
-        r.message.contains("no Katapult node with tool's UUID"),
+        r.message.contains("no answer on vcan-test3"),
         "{}",
         r.message
     );
@@ -502,6 +499,8 @@ fn node_never_appears_under_the_uuid() {
         "the nodes seen are listed: {}",
         r.message
     );
+    // The old bit-rate hint survives (finding 4).
+    assert!(r.message.contains("bit rate"), "{}", r.message);
     let n = e.b.node.lock().unwrap();
     assert!(n.dev.commands.is_empty() && n.node.is_none());
 }
@@ -531,7 +530,7 @@ fn not_found_lists_waiting_nodes() {
     let r = run_req(&mut e, "vcan-test5", Request::default()).unwrap_err();
     assert_eq!(r.kind, ExitKind::Refused);
     assert!(
-        r.message.contains("no Kiseki device with id `tool`"),
+        r.message.contains("no Kiseki device `tool`"),
         "{}",
         r.message
     );
@@ -592,7 +591,9 @@ fn katapult_uuid_confirmation_rule() {
         r.message
     );
     assert!(e.b.node.lock().unwrap().dev.commands.is_empty());
-    assert!(e.said("IDENTITY NOT CHECKED"));
+    assert!(e.said("Writing image directly"));
+    // Owner's choice (K-733): no separate identity notice on this path.
+    assert!(!e.said("Identity not checked"));
     // A terminal: asked; "no" refuses, nothing sent.
     e.interactive = true;
     e.answer = false;
@@ -638,8 +639,7 @@ fn katapult_uuid_without_a_node() {
     .unwrap_err();
     assert_eq!(r.kind, ExitKind::Refused, "{}", r.message);
     assert!(
-        r.message
-            .contains("no Katapult node with UUID 050505050505"),
+        r.message.contains("Katapult UUID 050505050505: no answer"),
         "{}",
         r.message
     );
@@ -679,7 +679,7 @@ fn another_link_kind_is_refused_without_the_flag() {
         },
     );
     assert!(r.is_ok(), "{r:?}");
-    assert!(e.said("WARNING: the link kind differs"));
+    assert!(e.said("warning: the link kind differs"));
 }
 
 /// The new image comes back with another build hash: a failure (exit 1).
@@ -688,11 +688,7 @@ fn wrong_hash_after_is_a_failure() {
     let mut e = CanEnv::new(bench(&UID, true, Some(0x1234)));
     let r = run_req(&mut e, "vcan-test10", Request::default()).unwrap_err();
     assert_eq!(r.kind, ExitKind::Failed);
-    assert!(
-        r.message.contains("not the one this run built"),
-        "{}",
-        r.message
-    );
+    assert!(r.message.contains("came back as `tool`"), "{}", r.message);
 }
 
 /// Never comes back after COMPLETE: a failure naming --katapult-uuid.
@@ -767,7 +763,7 @@ fn prebuilt_image_flashes_by_the_computed_uuid() {
     e.elf = crate::image::tests::firmware_elf(START, &image(), NEW);
     let r = run_prebuilt(&mut e);
     assert!(
-        r.as_ref().is_ok_and(|m| m.contains("came back as tool")),
+        r.as_ref().is_ok_and(|m| m.contains("ready as 'tool'")),
         "{r:?}\n{:#?}",
         e.log
     );
@@ -851,7 +847,7 @@ fn chip_suffixed_image_comes_back_under_the_full_id() {
     );
     assert!(
         r.as_ref()
-            .is_ok_and(|m| m.contains(&format!("came back as {id}"))),
+            .is_ok_and(|m| m.contains(&format!("ready as '{id}'"))),
         "{r:?}\n{:#?}",
         e.log
     );
@@ -886,7 +882,6 @@ fn chip_suffix_of_another_board_is_refused_before_anything_is_touched() {
         "{}",
         r.message
     );
-    assert!(r.message.contains("Nothing was touched"), "{}", r.message);
     assert!(e.b.node.lock().unwrap().dev.commands.is_empty());
     // The Kiseki device was not reset.
     assert!(!e.b.devices.lock().unwrap()[0].is_finished());

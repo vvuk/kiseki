@@ -202,12 +202,7 @@ fn flashes_and_checks_the_new_image() {
     b.plug("skr", &old.path);
     b.tool(ONE_PROBE, 0, &b.reboot_into("skr", "skr", &new.path));
     let r = b.run(target("skr"), req()).unwrap();
-    assert_eq!(
-        r,
-        format!(
-            "flashed mcu: /nonexistent/kiseki-fw-stm32 build hash {NEW:#018x}, came back as skr"
-        )
-    );
+    assert_eq!(r, "Device is ready as 'skr'");
     let l = b.tool_log();
     assert_eq!(
         l,
@@ -251,8 +246,7 @@ fn never_comes_back() {
     let e = b.run(target("skr"), req()).unwrap_err();
     assert_eq!(e.kind, ExitKind::Failed);
     assert!(
-        e.message
-            .contains("did not come back under id `skr` within 2 s"),
+        e.message.contains("did not come back as `skr` within 2 s"),
         "{e}"
     );
 }
@@ -353,7 +347,7 @@ fn energised_board_refused_then_forced() {
             },
         )
         .unwrap();
-    assert!(r.contains("came back as skr"), "{r}");
+    assert!(r.contains("ready as 'skr'"), "{r}");
 }
 
 #[test]
@@ -380,9 +374,9 @@ fn owned_by_a_daemon_nothing_reaches_the_pty() {
     let e = b.run(target("skr"), req()).unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(
-        e.message.starts_with(
-            "device mcu is owned by ks-printer (pid 4242). Stop it (systemctl stop kiseki"
-        ),
+        e.message
+            .starts_with("mcu is owned by ks-printer (pid 4242)")
+            && e.message.contains("systemctl stop kiseki"),
         "{e}"
     );
     assert!(b.tool_log().is_empty());
@@ -423,7 +417,7 @@ fn silent_board_is_refused_non_interactive() {
         .unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(
-        e.message.contains("state is unknown") && e.message.contains("no terminal to ask"),
+        e.message.contains("state unknown") && e.message.contains("no terminal to ask"),
         "{e}"
     );
     assert!(b.tool_log().is_empty(), "{}", b.tool_log());
@@ -981,7 +975,12 @@ fn run_ctrl_c_during_the_log_is_passed_on_and_ends_normally() {
         out.contains("passed on to `probe-rs run` as SIGINT"),
         "{out}"
     );
-    assert!(out.contains("HELPER FLASHED: stopped (interrupt)"), "{out}");
+    assert!(
+        out.contains(
+            "HELPER FLASHED: Stopped: the image is written and verified; mcu may be left halted"
+        ),
+        "{out}"
+    );
     assert!(
         log.contains("run --chip") && log.contains("--preverify"),
         "{log}"

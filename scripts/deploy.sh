@@ -126,7 +126,9 @@ fi
 devices=
 if [ -n "$config" ] && [ -n "$fw" ]; then
     out=$(cargo build-fw "$config" --device / --print 2>&1 || true)
-    devices=$(printf '%s\n' "$out" | sed -n 's/^error: no device `\/` in .*devices: //p' | tr -d ',')
+    # The `error: ` prefix is gone (K-733): match the line itself, so the
+    # parser does not depend on the prefix.
+    devices=$(printf '%s\n' "$out" | sed -n 's/.*no device `\/` in .*devices: //p' | tr -d ',')
     [ -n "$devices" ] || { printf 'deploy: cannot list the devices of %s:\n%s\n' "$config" "$out" >&2; exit 2; }
 fi
 

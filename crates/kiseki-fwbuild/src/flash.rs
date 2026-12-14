@@ -64,17 +64,32 @@ pub fn plan(p: &Plan, a: &FlashArgs) -> Result<FlashPlan, Failure> {
 
 /// `--elf`: the prebuilt image's identity against this plan, before anything
 /// is touched ([`kiseki_flash::check_prebuilt`]; the flash step checks it
-/// again). `Ok` is the line `--print` shows.
-pub fn check_elf(p: &Plan, a: &FlashArgs) -> Result<String, Failure> {
+/// again). `Ok` is the line shown; `full` gives the old `--print` wording
+/// (plain, so scripts keep parsing it) and the terse line otherwise.
+pub fn check_elf(
+    p: &Plan,
+    a: &FlashArgs,
+    styles: kiseki_style::Styles,
+    full: bool,
+) -> Result<String, Failure> {
     let bytes = std::fs::read(&p.elf).map_err(|e| Failure {
         kind: kiseki_flash::ExitKind::Refused,
-        message: format!("{}: {e}. Nothing was sent to the board.", p.elf.display()),
+        message: format!("{}: {e}", p.elf.display()),
+        nothing: Some("Nothing was touched."),
     })?;
     let (h, note) = kiseki_flash::check_prebuilt(&target(p), &bytes, &request(a))?;
-    Ok(match note {
-        None => format!(
-            "elf hash: {h:#018x}, the build hash this config resolves to: it may be flashed\n"
-        ),
-        Some(n) => format!("elf hash: {h:#018x}: it may be flashed; {n}\n"),
+    let hash = styles.bold(&format!("{h:#018x}")).to_string();
+    Ok(if full {
+        match note {
+            None => format!(
+                "elf hash: {hash}, the build hash this config resolves to: it may be flashed\n"
+            ),
+            Some(n) => format!("elf hash: {hash}: it may be flashed; {n}\n"),
+        }
+    } else {
+        match note {
+            None => format!("elf hash: {hash}\n"),
+            Some(n) => format!("elf hash: {hash}\n{}\n", styles.warn(&n)),
+        }
     })
 }
