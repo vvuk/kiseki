@@ -277,13 +277,8 @@ impl Db {
         let Some(file) = file else {
             return Ok(());
         };
-        let tmp = file.with_extension("json.new");
-        std::fs::write(&tmp, bytes)
-            .and_then(|()| std::fs::rename(&tmp, file))
-            .map_err(|e| {
-                let _ = std::fs::remove_file(&tmp);
-                RpcError::internal(format!("{}: {e}", file.display()))
-            })
+        crate::write_atomic(file, bytes)
+            .map_err(|e| RpcError::internal(format!("{}: {e}", file.display())))
     }
 
     /// The namespaces a client may see.

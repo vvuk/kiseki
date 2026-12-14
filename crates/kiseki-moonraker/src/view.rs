@@ -51,6 +51,10 @@ pub struct ViewCtx {
     pub extremes: BTreeMap<String, (f64, f64)>,
     /// `system_stats` as the host reports it.
     pub system: Value,
+    /// The layer count of the file being printed, from its slicer
+    /// metadata (`print_stats.info.total_layer`); `None` when the file
+    /// was not parsed or says nothing.
+    pub total_layer: Option<u64>,
 }
 
 /// A finite number, else `null` (JSON has no NaN).
@@ -225,43 +229,101 @@ pub fn job_live(job: Option<&JobObj>) -> bool {
     )
 }
 
-/// The fields `print_stats` takes from a running job, or from the last
-/// finished one when there is none (Klipper keeps the last print's
-/// figures until the next one starts).
-fn print_stats(model: &Model) -> Value {
+/// What the job layer says about the print now: the figures
+/// `print_stats` reports, with the daemon's own job state and id beside
+/// them (what the shim's history is built from, `crate::history`).
+///
+/// It comes from the running job, or from the last finished one when
+/// there is none (Klipper keeps the last print's figures until the next
+/// one starts). `None` when the daemon has never had a job.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JobSnapshot {
+    /// The file being printed.
+    pub filename: String,
+    /// The daemon's job id: new for every started job, unique across
+    /// daemon restarts.
+    pub id: Option<String>,
+    /// `print_stats.state`.
+    pub state: &'static str,
+    /// The daemon's own job state (`running`, `done`, `interrupted`...).
+    pub kiseki_state: String,
+    /// Why it failed, when it did.
+    pub message: Option<String>,
+    /// The layer being printed.
+    pub layer: Option<u32>,
+    /// Seconds since it started, time paused included.
+    pub total_duration: f64,
+    /// Seconds printing.
+    pub print_duration: f64,
+    /// Filament used, mm (a placeholder: the daemon does not count it,
+    /// K-717).
+    pub filament_used: f64,
+}
+
+/// The job as of this look.
+pub fn job_snapshot(model: &Model) -> Option<JobSnapshot> {
     let job = model.job().filter(|j| j.state != "none");
     let last = model
         .last_job()
         .and_then(|l| l.status.as_ref())
         .filter(|_| job.is_none());
-    let (name, state, message, layer, elapsed, paused) = match (job, last) {
+    let (name, kiseki_state, id, message, layer, elapsed, paused) = match (job, last) {
         (Some(j), _) => (
-            j.name.clone(),
-            print_state(&j.state),
+            j.name.clone().unwrap_or_default(),
+            j.state.clone(),
+            j.id.clone(),
             j.reason.clone(),
             j.layer,
             j.elapsed_s.unwrap_or(0.0),
             j.paused_s.unwrap_or(0.0),
         ),
         (None, Some(l)) => (
-            Some(l.name.clone()),
-            print_state(&l.state),
+            l.name.clone(),
+            l.state.clone(),
+            l.id.clone(),
             l.reason.clone(),
             l.layer,
             l.elapsed_s,
             l.paused_s,
         ),
-        (None, None) => (None, "standby", None, None, 0.0, 0.0),
+        (None, None) => return None,
+    };
+    Some(JobSnapshot {
+        filename: name,
+        state: print_state(&kiseki_state),
+        kiseki_state,
+        id,
+        message,
+        layer,
+        total_duration: elapsed,
+        print_duration: (elapsed - paused).max(0.0),
+        filament_used: 0.0,
+    })
+}
+
+/// `print_stats`, from the same snapshot the history is built from.
+fn print_stats(model: &Model, ctx: &ViewCtx) -> Value {
+    let snap = job_snapshot(model);
+    let total_layer = match &snap {
+        // Only while a file is on the machine: the layer count belongs
+        // to that file.
+        Some(_) => ctx.total_layer.map_or(Value::Null, Value::from),
+        None => Value::Null,
     };
     json!({
-        "filename": name.unwrap_or_default(),
-        "total_duration": num(elapsed),
-        "print_duration": num((elapsed - paused).max(0.0)),
+        "filename": snap.as_ref().map(|s| s.filename.clone()).unwrap_or_default(),
+        "total_duration": num(snap.as_ref().map_or(0.0, |s| s.total_duration)),
+        "print_duration": num(snap.as_ref().map_or(0.0, |s| s.print_duration)),
         // Placeholder: the daemon does not publish filament used (K-717).
-        "filament_used": 0.0,
-        "state": state,
-        "message": message.unwrap_or_default(),
-        "info": {"total_layer": Value::Null, "current_layer": layer.map_or(Value::Null, Value::from)},
+        "filament_used": snap.as_ref().map_or(0.0, |s| s.filament_used),
+        "state": snap.as_ref().map_or("standby", |s| s.state),
+        "message": snap.as_ref().and_then(|s| s.message.clone()).unwrap_or_default(),
+        "info": {
+            // From the file's slicer metadata (`crate::metastore`); null
+            // when the file says nothing or was not parsed.
+            "total_layer": total_layer,
+            "current_layer": snap.as_ref().and_then(|s| s.layer).map_or(Value::Null, Value::from),
+        },
     })
 }
 
@@ -483,7 +545,7 @@ pub fn build(model: &Model, ctx: &ViewCtx) -> Objects {
         json!({"state": state, "state_message": state_message}),
     );
     out.insert("configfile".into(), configfile(model, &names));
-    out.insert("print_stats".into(), print_stats(model));
+    out.insert("print_stats".into(), print_stats(model, ctx));
     out.insert("virtual_sdcard".into(), virtual_sdcard(model, ctx));
     out.insert("toolhead".into(), toolhead_obj(model, th, ctx));
     out.insert("gcode_move".into(), gcode_move(model, th));
@@ -837,10 +899,16 @@ mod tests {
             &m,
             &ViewCtx {
                 gcode_dir: Some("/data/gcode".into()),
+                total_layer: Some(42),
                 ..ViewCtx::default()
             },
         );
         assert_eq!(v["print_stats"]["state"], json!("printing"));
+        assert_eq!(
+            v["print_stats"]["info"]["total_layer"],
+            json!(42),
+            "the layer count of the file, from its slicer metadata"
+        );
         assert_eq!(v["print_stats"]["filename"], json!("a.gcode"));
         assert_eq!(v["print_stats"]["total_duration"], json!(60.0));
         assert_eq!(v["print_stats"]["print_duration"], json!(50.0));
@@ -855,6 +923,67 @@ mod tests {
         assert_eq!(v["display_status"]["progress"], json!(0.25));
         assert_eq!(v["idle_timeout"]["state"], json!("Printing"));
         assert_eq!(v["pause_resume"]["is_paused"], json!(false));
+    }
+
+    /// A `JobStatus` as `last_job` carries it.
+    fn job_status(state: &str, id: &str) -> JobStatus {
+        serde_json::from_value(json!({
+            "name": "a.gcode",
+            "state": state,
+            "id": id,
+            "reason": "the host was stopped",
+            "line": 10,
+            "read_line": 12,
+            "total_lines": 100,
+            "bytes": 512,
+            "total_bytes": 2048,
+            "layer": 3,
+            "progress": 0.5,
+            "z_mm": 0.6,
+            "elapsed_s": 60.0,
+            "paused_s": 10.0,
+            "remaining_s": 0.0,
+            "waiting": Value::Null,
+            "current_object": Value::Null,
+            "excluded_objects": [],
+            "object_count": 0,
+        }))
+        .expect("a job status")
+    }
+
+    /// The snapshot the history is built from carries the daemon's own
+    /// job state and id beside the Klipper ones.
+    #[test]
+    fn the_job_snapshot_carries_the_daemons_own_state() {
+        let mut m = model();
+        assert_eq!(job_snapshot(&m), None, "the daemon has never had a job");
+        // A job the daemon finished: `print_stats` keeps its figures,
+        // and `interrupted` (which Klipper has no word for) is still
+        // there for the history.
+        m.objects.push((
+            "last_job".into(),
+            Object::JobReport(kiseki_api::objects::JobReportObj {
+                status: Some(job_status("interrupted", "j7")),
+                output: None,
+                heaters: None,
+            }),
+        ));
+        let snap = job_snapshot(&m).expect("the last job");
+        assert_eq!(snap.filename, "a.gcode");
+        assert_eq!(snap.id.as_deref(), Some("j7"));
+        assert_eq!(snap.state, "error", "what a front end is shown");
+        assert_eq!(snap.kiseki_state, "interrupted", "what the history uses");
+        assert_eq!(snap.total_duration, 60.0);
+        assert_eq!(snap.print_duration, 50.0, "time paused taken off");
+        assert_eq!(snap.message.as_deref(), Some("the host was stopped"));
+        let v = build(&m, &ViewCtx::default());
+        assert_eq!(v["print_stats"]["state"], json!("error"));
+        assert_eq!(v["print_stats"]["filename"], json!("a.gcode"));
+        assert_eq!(
+            v["print_stats"]["info"]["total_layer"],
+            Value::Null,
+            "nothing parsed that file"
+        );
     }
 
     #[test]

@@ -267,36 +267,19 @@ impl Files {
         name: &str,
         extra: &[(String, String)],
     ) -> Result<(), SendError> {
-        let before = |e: RpcError| SendError {
+        let path = self.path_of(name).map_err(|e| SendError {
             error: e,
             sent: false,
-        };
-        let path = self.path_of(name).map_err(before)?;
-        let mut file = std::fs::File::open(&path).map_err(|_| {
-            before(RpcError::not_found(format!(
-                "{name} is not in the G-code store"
-            )))
         })?;
-        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-        let headers: String = extra.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
-        let head = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n\
-             Content-Length: {len}\r\nContent-Disposition: attachment; filename=\"{}\"\r\n\
-             Cache-Control: no-store\r\nConnection: close\r\n{headers}\r\n",
-            name.replace('"', "")
-        );
-        w.write_all(head.as_bytes())
-            .map_err(|e| before(RpcError::internal(e.to_string())))?;
-        // From here the client has a `200` with a length: a failure can
-        // only end the connection, never write a second response.
-        let sent = |e: std::io::Error| SendError {
-            error: RpcError::internal(e.to_string()),
-            sent: true,
-        };
-        if method != "HEAD" {
-            std::io::copy(&mut file, w).map_err(sent)?;
-        }
-        w.flush().map_err(sent)
+        send_path(
+            w,
+            method,
+            &path,
+            &format!("attachment; filename=\"{}\"", name.replace('"', "")),
+            "text/plain; charset=utf-8",
+            extra,
+            &format!("{name} is not in the G-code store"),
+        )
     }
 
     /// Hand a spooled file to the daemon: `PUT /api/files/NAME` on its
@@ -360,6 +343,48 @@ impl Files {
     }
 }
 
+/// Send a file as the body of an HTTP response, in chunks (a G-code
+/// file is far too big to hold in memory). Used for a download and for
+/// a thumbnail; `extra` are headers to carry (the CORS ones, so a
+/// browser page may read it).
+///
+/// Once the `200` head has gone out a failure can only end the
+/// connection: the client is reading a body of the length it was
+/// promised, so a second response must never be written onto it.
+pub fn send_path(
+    w: &mut impl Write,
+    method: &str,
+    path: &Path,
+    disposition: &str,
+    ctype: &str,
+    extra: &[(String, String)],
+    missing: &str,
+) -> Result<(), SendError> {
+    let before = |e: RpcError| SendError {
+        error: e,
+        sent: false,
+    };
+    let mut file =
+        std::fs::File::open(path).map_err(|_| before(RpcError::not_found(missing.to_string())))?;
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let headers: String = extra.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {len}\r\n\
+         Content-Disposition: {disposition}\r\nCache-Control: no-store\r\n\
+         X-Content-Type-Options: nosniff\r\nConnection: close\r\n{headers}\r\n"
+    );
+    w.write_all(head.as_bytes())
+        .map_err(|e| before(RpcError::internal(e.to_string())))?;
+    let sent = |e: std::io::Error| SendError {
+        error: RpcError::internal(e.to_string()),
+        sent: true,
+    };
+    if method != "HEAD" {
+        std::io::copy(&mut file, w).map_err(sent)?;
+    }
+    w.flush().map_err(sent)
+}
+
 /// Watch the G-code directory and tell the clients what changed.
 pub fn poll(shim: std::sync::Arc<crate::Shim>) {
     while !shim.stopping() {
@@ -371,6 +396,20 @@ pub fn poll(shim: std::sync::Arc<crate::Shim>) {
             continue;
         };
         for (action, entry) in shim.files.changes(&fresh) {
+            // The metadata of a file that appeared or changed is parsed
+            // here, in this thread, so that a front end's request for it
+            // finds the answer waiting instead of reading the file in a
+            // connection's thread. A file that went takes its metadata
+            // and thumbnails with it.
+            match action {
+                "create_file" | "modify_file" => {
+                    if let Err(e) = shim.meta.metadata(&shim.files, &entry.path, false) {
+                        eprintln!("ks-moonraker: {}: {e}", entry.path);
+                    }
+                }
+                "delete_file" => shim.meta.forget(&entry.path),
+                _ => {}
+            }
             shim.broadcast(
                 "notify_filelist_changed",
                 vec![json!({
@@ -519,6 +558,10 @@ mod tests {
         assert!(text.starts_with("HTTP/1.1 200 OK\r\n"), "{text}");
         assert!(text.contains("Content-Length: 10"), "{text}");
         assert!(text.contains("filename=\"a.gcode\""));
+        assert!(
+            text.contains("X-Content-Type-Options: nosniff\r\n"),
+            "a browser takes the declared type: {text}"
+        );
         assert!(
             text.contains("Access-Control-Allow-Origin: http://pi.local\r\n"),
             "a page on an allowed origin may read it with fetch: {text}"

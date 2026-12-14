@@ -150,6 +150,10 @@ pub fn start(shim: &Arc<Shim>) -> std::io::Result<SocketAddr> {
     std::thread::Builder::new()
         .name("files-poll".into())
         .spawn(move || files::poll(files_shim))?;
+    let temps_shim = shim.clone();
+    std::thread::Builder::new()
+        .name("temp-store".into())
+        .spawn(move || crate::tempstore::poll(temps_shim))?;
     let serve_shim = shim.clone();
     let limit = kiseki_httpd::Limit::new(MAX_CONNECTIONS);
     let peers = PeerLimit::new();
@@ -448,6 +452,11 @@ fn file_route(
 ) -> std::io::Result<()> {
     kiseki_httpd::consume_request(&mut s, Duration::from_secs(2));
     let decoded = routes::decode(rest, false);
+    // A thumbnail: `gcodes/.thumbs/<file>`, the path Moonraker's own
+    // metadata gives, served from the shim's data directory.
+    if let Some(file) = thumb_of(&decoded) {
+        return thumbnail(shim, s, method, &file, cors);
+    }
     let name = match files::name_in_root(&decoded) {
         Ok(n) => n,
         Err(e) => return refuse(&mut s, method, cors, &e),
@@ -497,6 +506,60 @@ fn file_route(
             cors,
             &RpcError::bad("a file takes GET, HEAD or DELETE"),
         ),
+    }
+}
+
+/// The thumbnail file a `<root>/<path>` reference means, if it is one:
+/// `gcodes/.thumbs/<file>` (or a bare `.thumbs/<file>`).
+fn thumb_of(reference: &str) -> Option<String> {
+    let text = reference.trim_start_matches('/');
+    let rest = match text.split_once('/') {
+        Some((root, rest)) if root == files::ROOT => rest,
+        _ => text,
+    };
+    let file = rest.strip_prefix(&format!("{}/", crate::metastore::THUMBS))?;
+    (!file.is_empty()).then(|| file.to_string())
+}
+
+/// Serve one thumbnail image.
+fn thumbnail(
+    shim: &Arc<Shim>,
+    mut s: TcpStream,
+    method: &str,
+    file: &str,
+    cors: &[(String, String)],
+) -> std::io::Result<()> {
+    if !matches!(method, "GET" | "HEAD") {
+        return refuse(
+            &mut s,
+            method,
+            cors,
+            &RpcError::bad("a thumbnail takes GET or HEAD"),
+        );
+    }
+    let path = match shim.meta.thumb_path(file) {
+        Ok(p) => p,
+        Err(e) => return refuse(&mut s, method, cors, &e),
+    };
+    let ctype = if file.to_ascii_lowercase().ends_with(".jpg") {
+        "image/jpeg"
+    } else {
+        "image/png"
+    };
+    // `inline`: a front end shows it in an `<img>`, it does not download
+    // it.
+    match files::send_path(
+        &mut s,
+        method,
+        &path,
+        "inline",
+        ctype,
+        cors,
+        "no such thumbnail",
+    ) {
+        Ok(()) => Ok(()),
+        Err(e) if e.sent => Err(std::io::Error::other(e.error.message)),
+        Err(e) => refuse(&mut s, method, cors, &e.error),
     }
 }
 
@@ -657,6 +720,13 @@ fn upload(
             modified: 0.0,
             size: result.get("size").and_then(Value::as_u64).unwrap_or(0),
         });
+        // Parse the slicer's figures and write the thumbnails now, in
+        // this thread: the upload announces itself to the clients (so
+        // the directory watcher will not parse it), and a front end asks
+        // for the metadata of a file it has just uploaded at once.
+        if let Err(e) = shim.meta.metadata(&shim.files, &name, true) {
+            eprintln!("ks-moonraker: {name}: {e}");
+        }
         announce(shim, "create_file", &entry);
         let mut started = false;
         if print {

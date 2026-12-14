@@ -50,10 +50,17 @@ pub mod db;
 /// Real time: the G-code directory watcher and file modification times.
 #[allow(clippy::disallowed_methods)]
 pub mod files;
+/// Real time: the history's own file and the wall-clock times in it.
+#[allow(clippy::disallowed_methods)]
+pub mod history;
 pub mod jsonrpc;
 /// Real time: the daemon connection's reader thread and its waits.
 #[allow(clippy::disallowed_methods)]
 pub mod link;
+pub mod meta;
+/// Real time: the bounded file reads and the thumbnail files.
+#[allow(clippy::disallowed_methods)]
+pub mod metastore;
 pub mod methods;
 pub mod multipart;
 pub mod options;
@@ -66,10 +73,34 @@ pub mod server;
 #[allow(clippy::disallowed_methods)]
 pub mod shim;
 pub mod subs;
+/// Real time: the one-second sampler thread.
+#[allow(clippy::disallowed_methods)]
+pub mod tempstore;
 pub mod view;
 
 pub use options::Options;
 pub use shim::Shim;
+
+/// Write `bytes` as the file `path`, atomically: a temporary file of a
+/// name no other write shares (the process id and a counter), then a
+/// rename. Two writers of one file cannot truncate each other's
+/// temporary any more; the last rename wins.
+pub(crate) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(
+        ".{}.{}.new",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let tmp = path.with_file_name(name);
+    std::fs::write(&tmp, bytes)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+}
 
 /// The Moonraker API version this shim answers with (`server.info`).
 pub const API_VERSION: [u32; 3] = [1, 5, 0];

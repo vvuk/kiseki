@@ -31,7 +31,7 @@ on `127.0.0.1:8780`, the defaults `ks-printer` uses. The options:
 | `--trusted CIDR` | a client address or range allowed to use the API (repeatable) |
 | `--cors ORIGIN` | a browser origin allowed to use the API (repeatable) |
 | `--static DIR` | serve a front-end build from `DIR` on the same port |
-| `--data DIR` | the shim's own data directory |
+| `--data DIR` | the shim's own data directory (the front end's settings, the file metadata and previews, the print history) |
 
 Clients on loopback are always served. To reach the printer from another
 machine you must both listen off loopback and say who may connect:
@@ -93,11 +93,31 @@ else, and `--cors '*'` turns the whole browser check off.
 
 ## What works
 
-The dashboard, the temperature graph's live values, the console, the file
-list with upload, download and delete, starting, pausing, resuming and
-cancelling a print, the emergency stop, homing and jogging, the fan and
-heater controls, and the front end's own settings (they are stored by the
-shim, in its data directory).
+The dashboard, the temperature graph (the last twenty minutes are kept,
+so it is not empty when the page opens), the console, the file list with
+upload, download and delete, starting, pausing, resuming and cancelling a
+print, the emergency stop, homing and jogging, the fan and heater
+controls, and the front end's own settings (they are stored by the shim,
+in its data directory).
+
+Each file's **slicer figures and preview image** are read out of the
+G-code itself: the slicer and its version, the estimated time, the layer
+height and count, the object height, the filament length, weight and
+type, the nozzle diameter and the first layer's temperatures. The shim
+reads the first megabyte and the last 128 kB of a file when it is
+uploaded (or when it first sees it), keeps what it found in its data
+directory, and serves the previews from there. PrusaSlicer, SuperSlicer,
+OrcaSlicer, BambuStudio and Cura are the ones tested; another slicer
+gives whatever of these its comments say, and a file with no slicer
+comments shows its name, size and date alone. A preview in a format the
+shim cannot pass through (QOI) is skipped rather than shown wrong.
+
+The **print history** is the shim's own: it watches the daemon's job and
+records each print with its file, its times and the file's metadata, so
+the history page, its totals and the per-file "last printed" are real.
+A print the shim was not running for is not in it, and a print it was
+stopped in the middle of is recorded as "interrupted". The entry of the print
+that is running cannot be deleted from the history page until it ends.
 
 Klipper commands that Kiseki does not have are translated: `PAUSE`,
 `RESUME`, `CANCEL_PRINT`, `M112`, `RESTART`, `FIRMWARE_RESTART` and
@@ -115,13 +135,7 @@ so press "motors off" (or send `M84`) if you walk away.
 
 * **Not tried with a real front end.** Pages may be blank or wrong in
   ways no test here would catch.
-* **No metadata or thumbnails yet**: a file's slicer, estimated time,
-  filament use and preview image are not read, so the file list shows
-  only name, size and date, and a print has no estimate from the slicer
-  (the daemon's own estimate is in Kiseki's pages).
-* **No print history and no job queue**: those pages are empty.
-* **No temperature history**: the graph starts empty when the page opens
-  and fills as it runs.
+* **No job queue**: that page is empty; print one file at a time.
 * **No webcams, no power devices, no update manager**: those panels are
   empty or missing. Nothing updates itself through the front end.
 * **One flat folder of G-code**, as the daemon has: no directories, no
@@ -131,9 +145,10 @@ so press "motors off" (or send `M84`) if you walk away.
   yourself and use the front end's "restart" (which reloads the config)
   afterwards.
 * **Some figures stand still**: speed and extrusion factors read 100 %,
-  filament used reads 0, the layer count is unknown, and `M117` messages
-  do not show. The daemon does not publish them yet; the full list is in
-  `docs/moonraker-shim-proposal.md`.
+  filament used reads 0 (in the history too), and `M117` messages do not
+  show. The daemon does not publish them yet; the full list is in
+  `docs/moonraker-shim-proposal.md`. The layer count does show, when the
+  slicer wrote it in the file.
 * The emergency stop leaves the printer in what a front end calls
   "shutdown"; its "firmware restart" button clears the fault and brings
   the session up again.

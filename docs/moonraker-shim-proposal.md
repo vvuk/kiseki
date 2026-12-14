@@ -1,6 +1,6 @@
 # `ks-moonraker`: a Moonraker-compatible API shim (ACCEPTED)
 
-Status: stage 1 built (K-719), stages 2 and 3 not built (K-720, K-721).
+Status: stages 1 and 2 built (K-719, K-720), stage 3 not built (K-721).
 Epic K-718, plan K-PLAN-17. The daemon is unchanged by this work: what it
 does not publish is a placeholder here, listed in section 6 and in K-717.
 
@@ -66,8 +66,9 @@ stage needs its own grant.
   `notify_klippy_disconnected`; `notify_klippy_ready` follows when the
   daemon is back. The shim tries to connect once a second, for as long as
   it runs.
-* The shim keeps its own state (the key/value store; later the history and
-  thumbnails) in its own data directory: `--data DIR`, else
+* The shim keeps its own state (the key/value store, the G-code
+  metadata and its thumbnails, the print history) in its own data
+  directory: `--data DIR`, else
   `$XDG_DATA_HOME/kiseki-moonraker/<printer name from the daemon's
   hello>`. With the default, the directory is only known once the daemon
   has said hello.
@@ -286,7 +287,6 @@ None is critical; a front end shows a number that does not move.
 | object or call | field | placeholder | why |
 |---|---|---|---|
 | `print_stats` | `filament_used` | `0` | the daemon does not count extruded mm |
-| `print_stats` | `info.total_layer` | `null` | the daemon has no layer count for a file |
 | `display_status` | `message` | `null` | M117/M118 messages are not published |
 | `gcode_move` | `speed_factor`, `extrude_factor` | `1.0` | M220/M221 are not in the object model |
 | `gcode_move` | `speed` | `0` | not published |
@@ -300,8 +300,8 @@ None is critical; a front end shows a number that does not move.
 | `extruder` | `pressure_advance`, `smooth_time` | `0`, `0.04` | the value in force is not published |
 | any fan | `rpm` | `null` | no tachometer anywhere in Kiseki |
 | `server.files.get_directory` | `disk_usage` | zeros | the shim does not read the file system's figures |
-| `server.temperature_store` | the whole answer | `{}` | stage 2 keeps a history |
-| `server.history.*`, `server.job_queue.*` | empty | - | the daemon has no history or queue (stage 2 keeps the shim's own history) |
+| `server.history.*` | `filament_used`, `user` | `0`, `null` | the daemon counts no filament; this stage has no users |
+| `server.job_queue.*` | empty | - | the daemon has no job queue and the shim keeps none |
 | `machine.update.status` | empty `version_info` | - | this is not Moonraker; nothing updates itself |
 | `machine.system_info`, `machine.proc_stats` | mostly empty | - | the real values that are trivial (`/proc/loadavg`, `/proc/meminfo`, CPU time, uptime, client count) are filled in |
 | `server.restart` | answers `"ok"` | - | restarting the shim is the host's business (systemd) |
@@ -406,16 +406,88 @@ One root, `gcodes`, flat, because the daemon's store is flat.
 * The directory is looked at every 2 seconds; what changed goes out as
   `notify_filelist_changed` (`create_file`, `modify_file`,
   `delete_file`). An upload through the shim announces itself at once.
-* `server.files.metadata` answers the name, size and modification time
-  only. Parsing the slicer's figures and extracting thumbnails is stage 2.
+* `server.files.metadata`, `.metascan` and `.thumbnails` answer what the
+  slicer wrote in the file (section 8.1).
+
+### 8.1 Metadata and thumbnails
+
+What a front end shows about a file — its slicer, the estimate, the
+filament, the layers, the preview image — is in the file's own comments,
+which the shim reads itself; the daemon has nothing to do with it.
+
+* **The field names are Moonraker's**, because that is the API a front
+  end reads: `slicer`, `slicer_version`, `estimated_time`,
+  `layer_height`, `first_layer_height`, `object_height`, `layer_count`,
+  `filament_total` (mm), `filament_weight_total` (g), `filament_type`,
+  `filament_name`, `nozzle_diameter`, `first_layer_extr_temp`,
+  `first_layer_bed_temp`, `chamber_temp`, `thumbnails`, and the file's
+  own `filename`, `size`, `modified`, `uuid`. A field no comment gives
+  is **left out**, not invented.
+* **The parser is written fresh** from the two comment shapes slicers
+  write: `; key = value` (the configuration block PrusaSlicer,
+  SuperSlicer, OrcaSlicer and BambuStudio append) and `;Key: value`
+  (Cura's header, OrcaSlicer's header block). Keys are matched lower
+  case with their spaces collapsed, so the same figure is read whichever
+  of them a slicer uses, and several names map to one field
+  (`first_layer_temperature` and `nozzle_temperature_initial_layer` are
+  both the first layer's hotend temperature). Where a slicer says a
+  figure only in its start G-code, the first `M104`/`M109` and
+  `M140`/`M190` of the header stand in for it (this is how Cura's first
+  layer temperatures are read).
+* **Nothing is guessed from the moves.** `object_height` comes from a
+  slicer that says it (`max_z_height`, Cura's `;MAXZ:`) or from the
+  layer count and the layer heights; `layer_count` likewise from the
+  heights when no slicer says it. Reading the last `G1 Z` of a file
+  would give the "move the head up at the end" height, not the object's.
+* **Bounded reads**: the first 1 MiB and the last 128 KiB of a file,
+  never the whole of it, and one parse at a time across the whole
+  process. A file is parsed when it is uploaded or when the directory
+  watcher sees it appear or change, so a front end's request normally
+  finds the answer ready; a request for a file nothing has parsed yet
+  parses it then and there (tens of milliseconds, bounded by the read).
+  A file larger than the head read has its last 128 KiB read (the whole
+  file if it is smaller than that); for a file just over 1 MiB the two
+  reads overlap, which loses no line at the seam. Only a regular file is
+  read: a symlink or a FIFO in the G-code folder is refused.
+* **Cached by name, size and modification time** in the shim's data
+  directory (`metadata.json`), at most 128 files, the least recently
+  used dropped with its images. A file parsed again drops the images of
+  its earlier parse, and opening the store deletes every image no entry
+  lists, so the image directory is bounded by the cache (at most 128
+  files of 6 images). `server.files.metascan` parses a file
+  again whatever the cache says.
+* **Thumbnails** are the `; thumbnail begin <w>x<h> <size>` base64
+  blocks. PNG and JPEG are written to the data directory as they are;
+  **a format the shim cannot pass through (QOI) is skipped** with a note
+  in `parsing_errors`, because decoding it would need an image library
+  and no slicer writes only QOI. The bytes must be a PNG or JPEG and the
+  one the block declares (`thumbnail_PNG`), else the image is skipped
+  with a note; each note carries Moonraker's `field` and `message`. The
+  image route sends `X-Content-Type-Options: nosniff`. At most 6 images a file, 512 KiB each
+  and 1 MiB together. They are served at the path Moonraker's own
+  metadata gives, `GET /server/files/gcodes/.thumbs/<file>`, out of the
+  shim's data directory (the G-code directory is the daemon's and the
+  shim never writes into it); `relative_path` and `thumbnail_path` are
+  the same here, the store being flat.
+* `server.files.get_directory` with `extended` carries the metadata
+  **already parsed** for each file. A listing must not read every file
+  of the store in a connection's thread, so a file nothing has parsed
+  yet carries its name, size and date alone.
+* `print_stats.info.total_layer` is the `layer_count` of the file being
+  printed, from this cache (K-717's entry for it is answered); it is
+  `null` when the file says nothing about its layers.
+* Not implemented: `gcode_start_byte`/`gcode_end_byte` (Moonraker's own
+  restart logic needs them, a front end does not), the per-tool lists
+  (`filament_colors`, `filament_temps`, `referenced_tools`), UFP
+  archives, and the 32x32 preview Moonraker synthesises with Pillow when
+  a file has none.
 
 ## 9. Valid empty answers
 
 A front end needs these to come up at all, so each answers in the right
 shape with nothing in it: `machine.update.status`,
 `server.announcements.list/feeds/update/dismiss`, `server.webcams.list`,
-`server.job_queue.status`, `server.history.list/totals/reset_totals`,
-`machine.device_power.devices`, `server.temperature_store`, and
+`server.job_queue.status`, `machine.device_power.devices`, and
 `machine.system_info` / `machine.proc_stats` (with the cheap real values
 filled in).
 
@@ -440,7 +512,77 @@ write that fails leaves neither the file nor memory changed. A file that
 does not parse is kept as `database.json.bad` and reported, rather than
 being overwritten in silence.
 
-## 11. As built: stage 1 (K-719)
+## 11. The history and the stores
+
+### 11.1 The print history
+
+The daemon keeps no history of its prints (its journal holds the current
+job alone), so `server.history.*` is the shim's own record, built from
+what it can see: the job the object model reports, look by look.
+
+* A job that is `printing` or `paused` and is not the one being recorded
+  **opens** an entry; the job's end state **closes** it:
+  `done` -> `completed`, `cancelled` -> `cancelled`, `failed` -> `error`,
+  and the daemon's `interrupted` (a job its process was stopped in) ->
+  `interrupted`, which is Moonraker's word for the same thing. A job
+  that starts while another is still open closes that one as
+  `interrupted`. A job the daemon loses to a fault is recorded as
+  `error`; Moonraker's `klippy_shutdown` and `klippy_disconnect` are not
+  told apart.
+* Entries are told apart by the **daemon's own job id**, which is new for
+  every started job and unique across daemon restarts, so printing the
+  same file twice gives two entries. The shim's `job_id` is its own
+  counter in Moonraker's shape (six hex digits).
+* A job the shim finds **already running** is recorded from where it is,
+  with `start_time` taken from the daemon's elapsed figure. A shim
+  stopped mid-print leaves one `in_progress` entry behind; the first look
+  after it starts again adopts it (the same job is still running) or
+  closes it as `interrupted` (also when the daemon's last job is another
+  one that has already ended). A restart therefore cannot leave two
+  entries for one print or lose the figures of one.
+* The record is a JSON file in the data directory, replaced atomically,
+  written when an entry is opened or closed — not while a print runs,
+  which would write it several times a second. The list is bounded at
+  1000 entries.
+* `exists` is worked out when the entry is read: the file is still in the
+  store with the size its metadata recorded. `metadata` is the file's
+  metadata as it was when the job started (from the cache alone: this
+  runs on the daemon's reader thread, which must not read a file).
+* Both ends of a job go out as `notify_history_changed`
+  (`[{action: "added"|"finished", job: {...}}]`).
+* `server.history.list` takes `limit` (50), `start`, `since`, `before`
+  and `order`; `get_job`/`delete_job` take a `uid` (`all` deletes every
+  finished entry); the entry of the print that is running is not
+  deleted (`delete_job` of it answers 400, `all` leaves it), because the
+  next look would open it again as a second entry; `totals` and `reset_totals` keep the six figures Moonraker
+  keeps (`reset_totals` answers `last_totals`). `auxiliary_data` and
+  `auxiliary_totals` are always empty: they are Moonraker's sensor and
+  Spoolman extensions.
+
+### 11.2 The temperature store
+
+`server.temperature_store` keeps the last 1200 readings of every heater
+and sensor, one a second, so a front end's graph is not empty when its
+page opens. The sampler is one thread; it takes the values from the
+Klipper view the shim already builds, by the names
+`heaters.available_sensors` lists, so the store and the live values
+cannot disagree about what a sensor is called. A heater also carries
+`targets` and `powers`; `speeds` belongs to Klipper's `temperature_fan`,
+which Kiseki has not got, so no series carries it. A sensor with no
+reading yet is left out until it has one, and one that stops reporting
+keeps its last value, so the series stay the same length. Nothing is
+sampled while the daemon is away (the graph keeps what it had), and a
+sensor the printer no longer has after a config reload is dropped.
+Nothing of this is persisted, as in Moonraker.
+
+### 11.3 The G-code store
+
+`server.gcode_store` is the last 1000 commands and responses with their
+wall-clock times, as Moonraker's is: every `gcode.run` line the daemon
+reports on its console topic, from any client, and the daemon's events
+(`!! ` for a warning or error, `// ` otherwise). `count` answers fewer.
+
+## 12. As built: stage 1 (K-719)
 
 Built and tested on the simulator; not run against a real front end and
 not on hardware.
@@ -482,7 +624,7 @@ not on hardware.
   and no Unix socket to reach the daemon on. Trying the shim with a real
   Fluidd and Mainsail is K-727.
 
-### 11.1 Fix round (review of 2026-12-13)
+### 12.1 Fix round (review of 2026-12-13)
 
 The review of the first build found one blocker, three majors and eleven
 minors; what changed, beyond what the sections above now say:
@@ -523,7 +665,7 @@ minors; what changed, beyond what the sections above now say:
   `docs/decisions.md`; the reverse-proxy caveat is in section 4 and in
   the user guide.
 
-### 11.2 Second fix round (delta review of 2026-12-14)
+### 12.2 Second fix round (delta review of 2026-12-14)
 
 The delta review found the fixes sound but caught one functional hole the
 new door rules sat on top of, and one older bug underneath them:
@@ -559,13 +701,52 @@ new door rules sat on top of, and one older bug underneath them:
   reading. A front end that cannot take `null` would show an empty
   reading for that moment.
 
-## 12. Stages 2 and 3 (not built)
+## 13. As built: stage 2 (K-720)
 
-* **Stage 2 (K-720)**: G-code metadata and thumbnails (parsing the
-  slicer's header and footer, `.thumbs`), the shim's own print history
-  (`server.history.*` with a real store), the temperature store and a
-  real G-code store.
-* **Stage 3 (K-721)**: a full `configfile` synthesised from the printer
-  config, `bed_mesh`, `exclude_object`, macros as `gcode_macro` objects,
-  webcams, and the `machine.*` endpoints that mean something on a Kiseki
-  host.
+Built and tested on the simulator; not run against a real front end and
+not on hardware.
+
+* **G-code metadata** (section 8.1): `meta` parses a file's head and
+  tail (pure, no I/O: a table of the comment keys the slicers write, the
+  thumbnail blocks, base64 by hand — no new dependency), `metastore`
+  keeps what it read in the data directory and writes the thumbnail
+  files. `server.files.metadata`, `.metascan`, `.thumbnails` and
+  `extended` in `get_directory` answer from it, and the download route
+  serves `gcodes/.thumbs/<file>`. PrusaSlicer, SuperSlicer, OrcaSlicer
+  (and BambuStudio, which writes the same keys) and Cura are covered by
+  tests of their own; another slicer gets whatever of its comments the
+  table matches.
+* **The print history** (section 11.1): `history` holds the state
+  machine, the file and the totals; `server.history.list`,
+  `.get_job`, `.delete_job`, `.totals`, `.reset_totals` and
+  `notify_history_changed` are served from it. It is driven from the
+  same job snapshot `print_stats` is built from
+  (`view::job_snapshot`), so the two cannot disagree.
+* **The temperature store** (section 11.2): `tempstore`, one sampler
+  thread at 1 Hz.
+* **`print_stats.info.total_layer`** is filled from the metadata.
+* The placeholder table (section 6) lost the layer count, the
+  temperature store and the history; what stays of K-717 is listed
+  there.
+* Dependencies: `clap` (K-728) and no other new one. The thumbnails are
+  passed through, not decoded, so there is no image library.
+* Tests: the slicer formats (one test a slicer, fixtures written here),
+  the metadata store (parsed once, parsed again when the file changes,
+  the cache read after a restart, an entry dropped with its images, only
+  the ends of a large file read, two names that sanitise alike), the
+  history state machine (a print from start to finish, every way a job
+  can end, a second print of the same file, a job already running when
+  the shim starts, an entry left open by a restart, the paging and the
+  totals, the bound), the temperature ring (the shape, the bound, a
+  sensor without a reading, a config reload), the methods over
+  `dispatch`, and the end-to-end test now uploads a sliced file with a
+  thumbnail, reads its metadata, downloads the image, prints it and
+  finds the history entry with its metadata, the layer count in
+  `print_stats` and the temperature store filling.
+
+## 14. Stage 3 (not built)
+
+**Stage 3 (K-721)**: a full `configfile` synthesised from the printer
+config, `bed_mesh`, `exclude_object`, macros as `gcode_macro` objects,
+webcams, and the `machine.*` endpoints that mean something on a Kiseki
+host.

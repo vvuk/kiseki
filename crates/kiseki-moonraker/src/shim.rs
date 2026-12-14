@@ -14,10 +14,13 @@
 
 use crate::db::Db;
 use crate::files::Files;
+use crate::history::History;
 use crate::jsonrpc::{self, Reply, RpcError};
 use crate::link::Link;
+use crate::metastore::MetaStore;
 use crate::options::Options;
 use crate::subs::{Selection, Subscription};
+use crate::tempstore::TempStore;
 use crate::view::{self, Objects, ViewCtx};
 use kiseki_api::objects::{Mirror, ObjectsDelta};
 use kiseki_api::{Call, ConsoleEntry, Event, Hello, Level};
@@ -182,6 +185,12 @@ pub struct Shim {
     pub db: Db,
     /// The G-code directory and the uploads.
     pub files: Files,
+    /// What the slicer wrote in each file, and the thumbnails.
+    pub meta: MetaStore,
+    /// The record of the prints it watched.
+    pub history: History,
+    /// The temperature history (`server.temperature_store`).
+    pub temps: TempStore,
     /// Its own data directory, when it is known.
     pub data: Mutex<Option<PathBuf>>,
     started: Instant,
@@ -214,6 +223,9 @@ impl Shim {
             link: Link::new(&socket),
             db: Db::open(data.as_deref()),
             files: Files::new(&opts),
+            meta: MetaStore::open(data.as_deref()),
+            history: History::open(data.as_deref()),
+            temps: TempStore::new(),
             data: Mutex::new(data),
             opts,
             started: Instant::now(),
@@ -323,9 +335,7 @@ impl Shim {
     }
 
     fn store_gcode(&self, kind: &str, text: &str) {
-        let time = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map_or(0.0, |d| d.as_secs_f64());
+        let time = unix_now();
         let mut g = self.gcode_store.lock().unwrap_or_else(|e| e.into_inner());
         if g.len() >= GCODE_STORE {
             g.pop_front();
@@ -356,6 +366,8 @@ impl Shim {
         // being memory-only.
         if let Some(dir) = self.data.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             self.db.use_dir(&dir);
+            self.meta.use_dir(&dir);
+            self.history.use_dir(&dir);
         }
         self.rebuild();
         self.files.refresh_dir(&self.gcode_dir());
@@ -464,19 +476,50 @@ impl Shim {
         };
         let system = self.system_stats();
         let machine_state = model.machine().and_then(|m| m.state.clone());
-        let mut s = self.lock_state();
-        s.machine_state = machine_state;
-        crate::link::track_extremes(&mut s.extremes, &view::temperatures(&model));
-        let ctx = ViewCtx {
-            gcode_dir: model.objects.iter().find_map(|(_, o)| match o {
-                kiseki_api::objects::Object::Files(f) => Some(f.dir.clone()),
-                _ => None,
-            }),
-            uptime_s: self.started.elapsed().as_secs_f64(),
-            extremes: s.extremes.clone(),
-            system,
-        };
-        s.view = view::build(&model, &ctx);
+        let job = view::job_snapshot(&model);
+        // The layer count of the file on the machine, from the metadata
+        // already parsed: this runs on the daemon's reader thread, which
+        // must not read a file.
+        let total_layer = job
+            .as_ref()
+            .filter(|j| !j.filename.is_empty())
+            .and_then(|j| self.meta.layer_count(&j.filename));
+        {
+            let mut s = self.lock_state();
+            s.machine_state = machine_state;
+            crate::link::track_extremes(&mut s.extremes, &view::temperatures(&model));
+            let ctx = ViewCtx {
+                gcode_dir: model.objects.iter().find_map(|(_, o)| match o {
+                    kiseki_api::objects::Object::Files(f) => Some(f.dir.clone()),
+                    _ => None,
+                }),
+                uptime_s: self.started.elapsed().as_secs_f64(),
+                extremes: s.extremes.clone(),
+                system,
+                total_layer,
+            };
+            s.view = view::build(&model, &ctx);
+        }
+        // The history follows the same snapshot `print_stats` reports.
+        // Outside the state lock: it writes its own file and tells the
+        // clients.
+        let changes = self
+            .history
+            .update(job.as_ref(), unix_now(), |name| self.meta.cached(name));
+        for change in changes {
+            let job = self.history_value(&change.job);
+            self.broadcast(
+                "notify_history_changed",
+                vec![json!({"action": change.action, "job": job})],
+            );
+        }
+    }
+
+    /// One history entry as a front end reads it, with `exists` worked
+    /// out from the G-code store.
+    pub fn history_value(&self, job: &crate::history::Job) -> Value {
+        let size = self.files.entry(&job.filename).ok().map(|e| e.size);
+        job.to_value(self.history.file_matches(job, size))
     }
 
     /// `system_stats` as Klipper reports it, from `/proc` (at most one
@@ -528,6 +571,14 @@ impl Shim {
         };
         self.gcode_response(&text);
     }
+}
+
+/// The wall clock, UNIX seconds: what the G-code store's and the
+/// history's times are in (Moonraker's are too).
+pub fn unix_now() -> f64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
 }
 
 /// `$XDG_DATA_HOME/kiseki-moonraker`, else `$HOME/.local/share/...`.

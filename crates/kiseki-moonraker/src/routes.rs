@@ -68,6 +68,8 @@ pub enum Method {
     DatabasePostItem,
     DatabaseDeleteItem,
     HistoryList,
+    HistoryGetJob,
+    HistoryDeleteJob,
     HistoryTotals,
     HistoryResetTotals,
     JobQueueStatus,
@@ -203,6 +205,17 @@ pub const ROUTES: &[Route] = &[
         acts: false,
     },
     r("/server/history/list", &[("GET", Method::HistoryList)]),
+    // One path, two meanings: `server.history.get_job`, `.delete_job`.
+    Route {
+        path: "/server/history/job",
+        verbs: &[
+            ("GET", Method::HistoryGetJob),
+            ("DELETE", Method::HistoryDeleteJob),
+        ],
+        verb_names: true,
+        serve: Where::Both,
+        acts: false,
+    },
     r("/server/history/totals", &[("GET", Method::HistoryTotals)]),
     r(
         "/server/history/reset_totals",
@@ -718,6 +731,7 @@ mod tests {
             "/server/database/list",
             "/server/database/item",
             "/server/history/list",
+            "/server/history/job",
             "/server/history/totals",
             "/server/job_queue/status",
             "/server/announcements/list",

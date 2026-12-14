@@ -37,8 +37,10 @@ pub fn dispatch(ctx: &mut Ctx, method: Method) -> Outcome {
         // Restarting the shim is the host's business (systemd), not a
         // client's: answered as Moonraker does, and nothing happens.
         Method::ServerRestart => Outcome::Done(Ok(json!("ok"))),
-        // Stage 2 keeps a real temperature history.
-        Method::TemperatureStore => Outcome::Done(Ok(json!({}))),
+        // `include_monitors` is taken and ignored: Kiseki has no
+        // temperature monitors (a sensor that may read null), so the
+        // answer is the same either way.
+        Method::TemperatureStore => Outcome::Done(Ok(ctx.shim.temps.answer())),
         Method::GcodeStore => {
             let count = ctx.number("count").unwrap_or(1000.0).max(0.0) as usize;
             Outcome::Done(Ok(json!({"gcode_store": ctx.shim.gcode_store(count)})))
@@ -56,9 +58,9 @@ pub fn dispatch(ctx: &mut Ctx, method: Method) -> Outcome {
             "path": ctx.shim.files.dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(),
             "permissions": "rw",
         }]))),
-        Method::FilesMetadata | Method::FilesMetascan => Outcome::Done(metadata(ctx)),
-        // Stage 2 extracts thumbnails from the G-code.
-        Method::FilesThumbnails => Outcome::Done(Ok(json!([]))),
+        Method::FilesMetadata => Outcome::Done(metadata(ctx, false)),
+        Method::FilesMetascan => Outcome::Done(metadata(ctx, true)),
+        Method::FilesThumbnails => Outcome::Done(thumbnails(ctx)),
         Method::FilesGetDirectory => Outcome::Done(get_directory(ctx)),
         Method::FilesPostDirectory | Method::FilesDeleteDirectory => Outcome::Done(Err(
             RpcError::bad("the Kiseki G-code store is flat: it has no directories"),
@@ -78,10 +80,17 @@ pub fn dispatch(ctx: &mut Ctx, method: Method) -> Outcome {
         Method::DatabaseDeleteItem => Outcome::Done(database(ctx, DbVerb::Delete)),
 
         // ------------------------------------- history and job queue
-        Method::HistoryList => Outcome::Done(Ok(json!({"count": 0, "jobs": []}))),
-        Method::HistoryTotals | Method::HistoryResetTotals => {
-            Outcome::Done(Ok(json!({"job_totals": totals(), "auxiliary_totals": []})))
-        }
+        Method::HistoryList => Outcome::Done(history_list(ctx)),
+        Method::HistoryGetJob => Outcome::Done(history_job(ctx)),
+        Method::HistoryDeleteJob => Outcome::Done(history_delete(ctx)),
+        Method::HistoryTotals => Outcome::Done(Ok(json!({
+            "job_totals": ctx.shim.history.totals().to_value(),
+            "auxiliary_totals": [],
+        }))),
+        Method::HistoryResetTotals => Outcome::Done(Ok(json!({
+            "last_totals": ctx.shim.history.reset_totals().to_value(),
+            "last_auxiliary_totals": [],
+        }))),
         Method::JobQueueStatus => Outcome::Done(Ok(json!({
             "queued_jobs": [],
             "queue_state": "ready",
@@ -250,7 +259,10 @@ fn files_list(ctx: &Ctx) -> Reply {
     ))
 }
 
-/// `server.files.get_directory`.
+/// `server.files.get_directory`. With `extended` each file carries the
+/// metadata **already parsed** for it: a listing must not read every
+/// file of the store in a connection's thread, and the directory watcher
+/// has parsed what it announced.
 fn get_directory(ctx: &Ctx) -> Reply {
     let path = ctx.maybe_text("path").unwrap_or_else(|| files::ROOT.into());
     let trimmed = path.trim_matches('/');
@@ -260,29 +272,122 @@ fn get_directory(ctx: &Ctx) -> Reply {
             files::ROOT
         )));
     }
+    let extended = ctx.flag("extended");
     let list = ctx.shim.files.read_dir()?;
+    let files: Vec<Value> = list
+        .iter()
+        .map(|e| {
+            let mut value = e.to_directory_value();
+            if extended
+                && let Some(fields) = ctx.shim.meta.cached(&e.path)
+                && let Some(o) = value.as_object_mut()
+            {
+                for (k, v) in fields {
+                    // What the listing itself says wins: it is fresh.
+                    o.entry(k).or_insert(v);
+                }
+            }
+            value
+        })
+        .collect();
     Ok(json!({
         "dirs": [],
-        "files": list.iter().map(files::Entry::to_directory_value).collect::<Vec<Value>>(),
+        "files": files,
         // Placeholder: the shim does not read the file system's figures.
         "disk_usage": {"total": 0, "used": 0, "free": 0},
         "root_info": {"name": files::ROOT, "permissions": "rw"},
     }))
 }
 
-/// `server.files.metadata`: what the shim knows without reading the file
-/// (stage 2 parses the G-code for the slicer's figures and thumbnails).
-fn metadata(ctx: &Ctx) -> Reply {
+/// `server.files.metadata` (and `.metascan`, which parses the file
+/// again): what the slicer wrote in the file, parsed once and cached
+/// (`crate::metastore`).
+fn metadata(ctx: &Ctx, force: bool) -> Reply {
     let name = files::name_in_root(&ctx.text("filename")?)?;
-    let entry = ctx.shim.files.entry(&name)?;
-    Ok(json!({
-        "filename": entry.path,
-        "size": entry.size,
-        "modified": entry.modified,
-        "thumbnails": [],
-        "print_start_time": Value::Null,
-        "job_id": Value::Null,
-    }))
+    let mut fields = ctx.shim.meta.metadata(&ctx.shim.files, &name, force)?;
+    // What the shim's own history knows about this file, as Moonraker's
+    // metadata carries it.
+    let last = ctx.shim.history.last_for(&name);
+    fields.insert(
+        "job_id".into(),
+        last.as_ref()
+            .map_or(Value::Null, |(id, _)| Value::String(id.clone())),
+    );
+    fields.insert(
+        "print_start_time".into(),
+        last.as_ref().map_or(Value::Null, |(_, at)| json!(at)),
+    );
+    Ok(Value::Object(fields))
+}
+
+/// `server.files.thumbnails`: the same images as the metadata, by their
+/// path inside the `gcodes` root (which is flat, so it is the same path
+/// the metadata gives relative to the file's folder).
+fn thumbnails(ctx: &Ctx) -> Reply {
+    let name = files::name_in_root(&ctx.text("filename")?)?;
+    let fields = ctx.shim.meta.metadata(&ctx.shim.files, &name, false)?;
+    Ok(Value::Array(
+        crate::metastore::thumbs_of(&fields)
+            .into_iter()
+            .map(|t| {
+                let mut o = t.value;
+                if let Some(map) = o.as_object_mut() {
+                    map.remove("relative_path");
+                    map.insert("thumbnail_path".into(), json!(t.path));
+                }
+                o
+            })
+            .collect(),
+    ))
+}
+
+/// `server.history.list`.
+fn history_list(ctx: &Ctx) -> Reply {
+    let limit = ctx
+        .number("limit")
+        .map_or(crate::history::DEFAULT_LIMIT, |n| n.max(0.0) as usize);
+    let start = ctx.number("start").map_or(0, |n| n.max(0.0) as usize);
+    let order = ctx.maybe_text("order").unwrap_or_default();
+    let jobs: Vec<Value> = ctx
+        .shim
+        .history
+        .list(
+            start,
+            limit,
+            ctx.number("since"),
+            ctx.number("before"),
+            order.eq_ignore_ascii_case("asc"),
+        )
+        .iter()
+        .map(|j| ctx.shim.history_value(j))
+        .collect();
+    Ok(json!({"count": jobs.len(), "jobs": jobs}))
+}
+
+/// `server.history.get_job`.
+fn history_job(ctx: &Ctx) -> Reply {
+    let uid = ctx.text("uid")?;
+    let job = ctx
+        .shim
+        .history
+        .get(&uid)
+        .ok_or_else(|| RpcError::not_found(format!("no history entry {uid}")))?;
+    Ok(json!({"job": ctx.shim.history_value(&job)}))
+}
+
+/// `server.history.delete_job` (`all` removes every entry).
+fn history_delete(ctx: &Ctx) -> Reply {
+    let all = ctx.flag("all");
+    let uid = ctx.maybe_text("uid");
+    if !all && uid.is_none() {
+        return Err(RpcError::bad("uid is required (or all=true)"));
+    }
+    let deleted = ctx
+        .shim
+        .history
+        .delete(uid.as_deref(), all)
+        .map_err(RpcError::bad)?;
+    Ok(json!({"deleted_jobs": deleted}))
 }
 
 /// `server.files.delete_file` and `DELETE /server/files/<root>/<path>`.
@@ -292,9 +397,13 @@ fn delete_file(ctx: &Ctx) -> Outcome {
         Err(e) => return Outcome::Done(Err(e)),
     };
     let item = name.clone();
+    // The file is going: its metadata and thumbnails go with it, once
+    // the daemon has accepted the delete (a refused one leaves both).
+    let shim = ctx.shim.clone();
     ctx.relay(
-        Call::FilesDelete(FilesDeleteParams { name }),
+        Call::FilesDelete(FilesDeleteParams { name: name.clone() }),
         move |_| {
+            shim.meta.forget(&name);
             json!({
                 "item": {"path": item, "root": files::ROOT, "size": 0, "modified": 0, "permissions": "rw"},
                 "action": "delete_file",
@@ -337,18 +446,6 @@ fn database(ctx: &Ctx, verb: DbVerb) -> Reply {
         }
         DbVerb::Delete => ctx.shim.db.delete(&namespace, &key),
     }
-}
-
-/// Zeros for a history this shim does not keep yet.
-fn totals() -> Value {
-    json!({
-        "total_jobs": 0,
-        "total_time": 0.0,
-        "total_print_time": 0.0,
-        "total_filament_used": 0.0,
-        "longest_job": 0.0,
-        "longest_print": 0.0,
-    })
 }
 
 /// The host's name.
@@ -847,6 +944,248 @@ mod tests {
         assert_eq!(all["gcode_store"].as_array().map(Vec::len), Some(2));
         let one = call(&shim, Method::GcodeStore, json!({"count": 1})).unwrap();
         assert_eq!(one["gcode_store"][0]["message"], json!("// two"));
+    }
+
+    /// A shim with a G-code directory and a data directory of its own.
+    struct Rig {
+        root: PathBuf,
+        shim: Arc<Shim>,
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    impl Rig {
+        fn new(name: &str) -> Rig {
+            let root = std::env::temp_dir().join(format!(
+                "ks-moonraker-methods-{name}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("gcode")).unwrap();
+            std::fs::create_dir_all(root.join("data")).unwrap();
+            let shim = Shim::new(Options {
+                socket: Some(PathBuf::from("/nonexistent/kiseki.sock")),
+                data: Some(root.join("data")),
+                ..Options::default()
+            });
+            shim.files
+                .refresh_dir(&Some(root.join("gcode").to_string_lossy().into_owned()));
+            Rig { root, shim }
+        }
+
+        fn write(&self, name: &str, text: &str) {
+            std::fs::write(self.root.join("gcode").join(name), text).unwrap();
+        }
+    }
+
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+    #[test]
+    fn a_files_metadata_is_parsed_and_its_thumbnails_listed() {
+        let rig = Rig::new("metadata");
+        rig.write(
+            "part.gcode",
+            &format!(
+                "; generated by PrusaSlicer 2.7.1 on 2026-01-01 at 00:00:00\n\
+                 ; thumbnail begin 32x32 10\n; {PNG}\n; thumbnail end\n\
+                 G28\n; layer_height = 0.2\n; total layer number: 12\n\
+                 ; filament used [mm] = 250.5\n; estimated printing time (normal mode) = 10m\n"
+            ),
+        );
+        let shim = &rig.shim;
+        let m = call(
+            shim,
+            Method::FilesMetadata,
+            json!({"filename": "part.gcode"}),
+        )
+        .expect("answered");
+        assert_eq!(m["filename"], json!("part.gcode"));
+        assert_eq!(m["slicer"], json!("PrusaSlicer"));
+        assert_eq!(m["layer_count"], json!(12));
+        assert_eq!(m["filament_total"], json!(250.5));
+        assert_eq!(m["estimated_time"], json!(600.0));
+        assert_eq!(m["job_id"], Value::Null, "it has never been printed");
+        assert_eq!(m["print_start_time"], Value::Null);
+        let path = m["thumbnails"][0]["relative_path"]
+            .as_str()
+            .expect("a thumbnail")
+            .to_string();
+        assert!(path.starts_with(".thumbs/"), "{path}");
+        // `thumbnails` gives the same images by their path in the root.
+        let t = call(
+            shim,
+            Method::FilesThumbnails,
+            json!({"filename": "part.gcode"}),
+        )
+        .expect("answered");
+        assert_eq!(t[0]["thumbnail_path"], json!(path));
+        assert_eq!(t[0]["width"], json!(32));
+        assert!(t[0].get("relative_path").is_none(), "{t}");
+        // A metascan parses it again and answers the same shape.
+        let again = call(
+            shim,
+            Method::FilesMetascan,
+            json!({"filename": "part.gcode"}),
+        )
+        .expect("answered");
+        assert_eq!(again["layer_count"], json!(12));
+        // A file that is not there, and one that is not G-code.
+        assert_eq!(
+            call(
+                shim,
+                Method::FilesMetadata,
+                json!({"filename": "nope.gcode"})
+            )
+            .unwrap_err()
+            .code,
+            404
+        );
+        assert_eq!(
+            call(shim, Method::FilesMetadata, json!({"filename": "a.txt"}))
+                .unwrap_err()
+                .code,
+            400
+        );
+    }
+
+    #[test]
+    fn a_directory_listing_carries_the_metadata_when_it_is_asked_for() {
+        let rig = Rig::new("extended");
+        rig.write(
+            "part.gcode",
+            "; generated by OrcaSlicer 2.3.1 on x\n; total layer number: 3\nG28\n",
+        );
+        let shim = &rig.shim;
+        let plain = call(shim, Method::FilesGetDirectory, json!({})).expect("answered");
+        assert_eq!(plain["files"][0]["filename"], json!("part.gcode"));
+        assert!(
+            plain["files"][0].get("layer_count").is_none(),
+            "nothing extra without `extended`"
+        );
+        // Nothing has parsed it yet: `extended` carries what is known.
+        let before = call(shim, Method::FilesGetDirectory, json!({"extended": true})).unwrap();
+        assert!(before["files"][0].get("slicer").is_none());
+        call(
+            shim,
+            Method::FilesMetadata,
+            json!({"filename": "part.gcode"}),
+        )
+        .unwrap();
+        let after = call(shim, Method::FilesGetDirectory, json!({"extended": true})).unwrap();
+        assert_eq!(after["files"][0]["slicer"], json!("OrcaSlicer"));
+        assert_eq!(after["files"][0]["layer_count"], json!(3));
+        assert_eq!(
+            after["files"][0]["filename"],
+            json!("part.gcode"),
+            "the listing's own fields stand"
+        );
+    }
+
+    #[test]
+    fn the_history_is_served_through_its_methods() {
+        let rig = Rig::new("history");
+        let shim = &rig.shim;
+        // One finished print, recorded as the job layer reported it.
+        let snap = |state: &'static str, kiseki: &str, total: f64| crate::view::JobSnapshot {
+            filename: "part.gcode".into(),
+            id: Some("j1".into()),
+            state,
+            kiseki_state: kiseki.into(),
+            message: None,
+            layer: None,
+            total_duration: total,
+            print_duration: total,
+            filament_used: 0.0,
+        };
+        shim.history
+            .update(Some(&snap("printing", "running", 0.0)), 1000.0, |_| None);
+        shim.history
+            .update(Some(&snap("complete", "done", 60.0)), 1060.0, |_| None);
+        let list = call(shim, Method::HistoryList, json!({})).expect("answered");
+        assert_eq!(list["count"], json!(1));
+        let job = list["jobs"][0].clone();
+        assert_eq!(job["filename"], json!("part.gcode"));
+        assert_eq!(job["status"], json!("completed"));
+        assert_eq!(job["total_duration"], json!(60.0));
+        assert_eq!(
+            job["exists"],
+            json!(false),
+            "the file is not in the store any more"
+        );
+        let uid = job["job_id"].as_str().expect("an id").to_string();
+        let one = call(shim, Method::HistoryGetJob, json!({"uid": uid})).expect("answered");
+        assert_eq!(one["job"]["job_id"], json!(uid));
+        assert_eq!(
+            call(shim, Method::HistoryGetJob, json!({"uid": "nope"}))
+                .unwrap_err()
+                .code,
+            404
+        );
+        let totals = call(shim, Method::HistoryTotals, json!({})).expect("answered");
+        assert_eq!(totals["job_totals"]["total_jobs"], json!(1));
+        assert_eq!(totals["job_totals"]["total_time"], json!(60.0));
+        assert_eq!(totals["auxiliary_totals"], json!([]));
+        let reset = call(shim, Method::HistoryResetTotals, json!({})).expect("answered");
+        assert_eq!(reset["last_totals"]["total_jobs"], json!(1));
+        assert_eq!(
+            call(shim, Method::HistoryTotals, json!({})).unwrap()["job_totals"]["total_jobs"],
+            json!(0)
+        );
+        // Deleting needs a uid or `all`.
+        assert_eq!(
+            call(shim, Method::HistoryDeleteJob, json!({}))
+                .unwrap_err()
+                .code,
+            400
+        );
+        let deleted = call(shim, Method::HistoryDeleteJob, json!({"uid": uid})).expect("answered");
+        assert_eq!(deleted["deleted_jobs"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            call(shim, Method::HistoryList, json!({})).unwrap()["count"],
+            json!(0)
+        );
+    }
+
+    #[test]
+    fn the_temperature_store_is_served_from_the_ring() {
+        let shim = shim();
+        assert_eq!(
+            call(&shim, Method::TemperatureStore, json!({})).unwrap(),
+            json!({}),
+            "nothing has been sampled yet"
+        );
+        let mut view: crate::view::Objects = Default::default();
+        view.insert(
+            "heaters".into(),
+            json!({
+                "available_heaters": ["extruder"],
+                "available_sensors": ["extruder"],
+                "available_monitors": [],
+            }),
+        );
+        view.insert(
+            "extruder".into(),
+            json!({"temperature": 205.0, "target": 210.0, "power": 0.5}),
+        );
+        shim.temps.sample(&view);
+        let store = call(&shim, Method::TemperatureStore, json!({})).unwrap();
+        assert_eq!(store["extruder"]["temperatures"], json!([205.0]));
+        assert_eq!(store["extruder"]["targets"], json!([210.0]));
+        assert_eq!(store["extruder"]["powers"], json!([0.5]));
+        // `include_monitors` is accepted and changes nothing here.
+        assert_eq!(
+            call(
+                &shim,
+                Method::TemperatureStore,
+                json!({"include_monitors": true})
+            )
+            .unwrap(),
+            store
+        );
     }
 
     #[test]
