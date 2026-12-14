@@ -4,7 +4,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 # The firmware configurations: every board, printer config device and build
-# option resolved by the build tool (`cargo fw print ...`), and the
+# option resolved by the build tool (`cargo fw plan ...`), and the
 # flash plans. It builds no image and touches no board (the flash plans are
 # dry runs). Part of the everyday checks. Add a line when a board, config,
 # device or build option is added.
@@ -14,7 +14,7 @@ set -euo pipefail
 source "$(dirname "$0")/checks-lib.sh"
 cd "$ROOT"
 
-bfw() { step cargo fw print "$@"; }
+bfw() { step cargo fw plan "$@"; }
 F1_USB=fw/test-configs/boards/stm32f103-usb-check.board.kdl
 
 # Every board, board mode.
@@ -34,9 +34,9 @@ bfw configs/printers/ender3-skr-mini-eddy.kdl --device eddy
 bfw configs/printers/trident-manta-ebb36.kdl --device tool
 bfw configs/printers/sovol-zero.kdl --device main
 bfw configs/printers/sovol-zero.kdl --device toolhead
-# Without --device, print covers every device of the config (K-761).
+# Without --device, plan covers every device of the config (K-761).
 expect_out 'device tool (2 of 2): board btt-ebb36-v1.2' \
-    cargo fw print configs/printers/trident-manta-ebb36.kdl
+    cargo fw plan configs/printers/trident-manta-ebb36.kdl
 
 # The owner's machines (configs/machines/): they resolve, nothing more.
 bfw configs/machines/deadender.kdl --device main
@@ -48,131 +48,131 @@ bfw configs/machines/crankyfrank.kdl --device toolhead
 
 # scripts/deploy.sh reads a config's device list from this refusal (K-733:
 # the line lost its `error: ` prefix and the parser stopped matching).
-step sh -c 'out=$(NO_COLOR=1 cargo fw print configs/machines/bigfoot.kdl --device / 2>&1 || true);
+step sh -c 'out=$(NO_COLOR=1 cargo fw plan configs/machines/bigfoot.kdl --device / 2>&1 || true);
     [ "$(printf "%s\n" "$out" | sed -n "s/.*devices: //p" | tr -d ,)" = "main tool" ]'
 
 # The SPI bus option: only from an `spi-bus` declaration (none in the repo's
 # real configs).
-expect_no_out 'spi-bus' cargo fw print btt-manta-m8p-v2.0 --board
-expect_out 'spi-bus "MOT-SPI"' cargo fw print btt-manta-m8p-v2.0 --board \
+expect_no_out 'spi-bus' cargo fw plan btt-manta-m8p-v2.0 --board
+expect_out 'spi-bus "MOT-SPI"' cargo fw plan btt-manta-m8p-v2.0 --board \
     --config-node 'spi-bus "drivers" from="main:MOT-SPI"'
 
 # The driver table's socket modules: from the steppers, or board mode's
 # firmware node.
 expect_out 'socket-modules "M1=tmc2209,M2=tmc2209,M3=tmc2209,M4=tmc2209,M5=tmc2209"' \
-    cargo fw print configs/printers/trident-manta-ebb36.kdl --device main
+    cargo fw plan configs/printers/trident-manta-ebb36.kdl --device main
 expect_out 'socket-modules "M2=tmc5160,M5=tmc2209@1"' \
-    cargo fw print btt-manta-m8p-v2.0 --board --config-node 'spi-bus "d" from="main:MOT-SPI"' \
+    cargo fw plan btt-manta-m8p-v2.0 --board --config-node 'spi-bus "d" from="main:MOT-SPI"' \
     --config-node 'firmware { socket-modules "M5=tmc2209@1" "M2=tmc5160"; }'
 
 # The comm pins of sockets no module uses: board order, the default dropped
 # (the unit tests pin that `pull-up` alone leaves no option).
 expect_out 'comm-pin-idle "M2=high,M6=float"' \
-    cargo fw print btt-manta-m8p-v2.0 --board \
+    cargo fw plan btt-manta-m8p-v2.0 --board \
     --config-node 'firmware { comm-pin-idle "M6=float" "M2=high" "M3=pull-up"; }'
 # `low` on a socket whose SPI bus the image opens (by name and by pins), and
 # on the Manta's 470 ohm pull-up.
 expect_refusal 'chip select asserted' \
-    cargo fw print btt-octopus-v1.1-h723 --board --config-node 'spi-bus "s" from="main:SPI1"' \
+    cargo fw plan btt-octopus-v1.1-h723 --board --config-node 'spi-bus "s" from="main:SPI1"' \
     --config-node 'firmware { comm-pin-idle "MOTOR3=low"; }'
 expect_refusal 'chip select asserted' \
-    cargo fw print btt-octopus-v1.1-h723 --board \
+    cargo fw plan btt-octopus-v1.1-h723 --board \
     --config-node 'spi-bus "s" sck="main:@PA5" miso="main:@PA6" mosi="main:@PA7"' \
     --config-node 'firmware { comm-pin-idle "MOTOR3=low"; }'
 expect_refusal '470 ohm pull-up' \
-    cargo fw print btt-manta-m8p-v2.0 --board --config-node 'firmware { comm-pin-idle "M3=low"; }'
+    cargo fw plan btt-manta-m8p-v2.0 --board --config-node 'firmware { comm-pin-idle "M3=low"; }'
 bfw fw/test-configs/full/manta-comm-pin-idle.kdl
 
 # The CAN bridge option (no repo config declares a bridge).
 expect_out 'can-bridge "can"' \
-    cargo fw print btt-manta-m8p-v2.0 --board --config-node 'bridge "can" interface="can0"'
+    cargo fw plan btt-manta-m8p-v2.0 --board --config-node 'bridge "can" interface="can0"'
 expect_out 'can-bridge "can"' \
-    cargo fw print sovol-zero-main --board --config-node 'bridge "can" interface="can0"'
+    cargo fw plan sovol-zero-main --board --config-node 'bridge "can" interface="can0"'
 
 # Analyser mirrors (K-631): `stepper-mirror` gives `step-mirror` in a normal
 # image (no repo config has one); the Zero's STEP pins span three ports and
 # its X STEP (PE1) has no free port-E header pin.
 expect_out 'step-mirror "PC9,-/PD10,PD8/PD9,PA8/PA9"' \
-    cargo fw print fw/test-configs/full/zero-main-mirror.kdl
+    cargo fw plan fw/test-configs/full/zero-main-mirror.kdl
 expect_refusal 'is not on port E' \
-    cargo fw print sovol-zero-main --board \
+    cargo fw plan sovol-zero-main --board \
     --config-node 'stepper-mirror { stepper "X" step="main:EXP1.7"; }'
 # A pin the board uses (here the X STEP port's board input TWINE_DET) is
 # refused by the plan, as by the firmware build.
 expect_refusal 'used on board sovol-zero-main by input `TWINE_DET`' \
-    cargo fw print sovol-zero-main --board \
+    cargo fw plan sovol-zero-main --board \
     --config-node 'stepper-mirror { stepper "X" step="main:TWINE_DET"; }'
-expect_out 'step-mirror "PD6,PB8/PB9,PB5"' cargo fw print fw/test-configs/skr-mirror.kdl
+expect_out 'step-mirror "PD6,PB8/PB9,PB5"' cargo fw plan fw/test-configs/skr-mirror.kdl
 
 # precise-dma (K-650): the STM32H7's precise step output (the Zero main
 # board and the Octopus H723); refused on the G0 and the F1, and
 # precise-interrupt refused on the H7.
 expect_out 'step-output "precise-dma"' \
-    cargo fw print fw/test-configs/zero-main-precise-dma.kdl
+    cargo fw plan fw/test-configs/zero-main-precise-dma.kdl
 expect_out 'step-output "precise-dma"' \
-    cargo fw print fw/test-configs/full/octopus-precise-dma.kdl
+    cargo fw plan fw/test-configs/full/octopus-precise-dma.kdl
 expect_out 'step-mirror "PC9,-/PD10,PD8/PD9,PA8/PA9"' \
-    cargo fw print fw/test-configs/full/zero-main-precise-dma-mirror.kdl
+    cargo fw plan fw/test-configs/full/zero-main-precise-dma-mirror.kdl
 # K-697: the bench-only steps-per-tick limit by hand on precise-dma (the
 # overrun guard stays in force; build.rs refuses it without bench-stream).
 expect_out 'steps-per-tick-limit' \
-    cargo fw print fw/test-configs/full/zero-main-precise-dma-limit.kdl
+    cargo fw plan fw/test-configs/full/zero-main-precise-dma-limit.kdl
 expect_refusal 'built for the STM32H7 only' \
-    cargo fw print configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board \
+    cargo fw plan configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board \
     --config-node 'firmware { step-output "precise-dma"; }'
 expect_refusal 'built for the STM32H7 only' \
-    cargo fw print btt-ebb36-v1.2 --board --config-node 'firmware { step-output "precise-dma"; }'
+    cargo fw plan btt-ebb36-v1.2 --board --config-node 'firmware { step-output "precise-dma"; }'
 expect_refusal 'STM32G0 only' \
-    cargo fw print sovol-zero-main --board \
+    cargo fw plan sovol-zero-main --board \
     --config-node 'firmware { step-output "precise-interrupt"; }'
 
 # precise-ring (K-736): the STM32G0's ring step output (the SKR image in
 # the normal set, the bench image and the EBB36 in full/); refused on the
 # H7 with the precise-dma hint.
 expect_out 'step-output "precise-ring"' \
-    cargo fw print fw/test-configs/skr-precise-ring.kdl
+    cargo fw plan fw/test-configs/skr-precise-ring.kdl
 expect_out 'step-mirror "PB5,PB8,PB9"' \
-    cargo fw print fw/test-configs/full/skr-bench-precise-ring-mirror.kdl
+    cargo fw plan fw/test-configs/full/skr-bench-precise-ring-mirror.kdl
 expect_out 'step-output "precise-ring"' \
-    cargo fw print fw/test-configs/full/ebb36-precise-ring.kdl
+    cargo fw plan fw/test-configs/full/ebb36-precise-ring.kdl
 expect_refusal 'STM32G0 only' \
-    cargo fw print sovol-zero-main --board \
+    cargo fw plan sovol-zero-main --board \
     --config-node 'firmware { step-output "precise-ring"; }'
 
 # The accelerometer option: only with the node, not from its declared bus
 # (no real config declares one yet).
 expect_out 'accelerometer "ADXL345"' \
-    cargo fw print btt-ebb36-v1.2 --board --config-node 'spi-bus "accel" from="main:SPI2"' \
+    cargo fw plan btt-ebb36-v1.2 --board --config-node 'spi-bus "accel" from="main:SPI2"' \
     --config-node 'accelerometer "a" from="main:ADXL345" bus="accel"'
 expect_no_out 'accelerometer "' \
-    cargo fw print btt-ebb36-v1.2 --board --config-node 'spi-bus "accel" from="main:SPI2"'
+    cargo fw plan btt-ebb36-v1.2 --board --config-node 'spi-bus "accel" from="main:SPI2"'
 
 # The LIS2DW12 accelerometer (ksk-bthe; build-check fixture board, no real
 # board): the chip from the board resource's kind.
 expect_out 'accelerometer "LIS2DW"' \
-    cargo fw print fw/test-configs/boards/stm32g0b1-lis2dw-check.board.kdl --board \
+    cargo fw plan fw/test-configs/boards/stm32g0b1-lis2dw-check.board.kdl --board \
     --config-node 'spi-bus "accel" from="main:SPI2"' \
     --config-node 'accelerometer "a" from="main:LIS2DW" bus="accel"'
 
 # The F1's hardware SPI bus (ksk-nadl): the toolhead's SPI2, opened when
 # declared.
 expect_out 'spi-bus "SPI2"' \
-    cargo fw print sovol-zero-toolhead --board \
+    cargo fw plan sovol-zero-toolhead --board \
     --config-node 'spi-bus "accel" from="main:SPI2"'
 
 # The toolhead's LIS2DW12 on that SPI2 (ksk-iwoq).
 expect_out 'accelerometer "LIS2DW"' \
-    cargo fw print sovol-zero-toolhead --board \
+    cargo fw plan sovol-zero-toolhead --board \
     --config-node 'spi-bus "accel" from="main:SPI2"' \
     --config-node 'accelerometer "a" from="main:LIS2DW" bus="accel"'
 
 # The toolhead's LDC1612 bus on I2C2 (K-553), alone and beside the
 # LIS2DW12 (both: DMA1 channels 4 and 5 shared, one sensor at a time).
 expect_out 'i2c-bus "I2C2"' \
-    cargo fw print sovol-zero-toolhead --board \
+    cargo fw plan sovol-zero-toolhead --board \
     --config-node 'i2c-bus "probe" from="main:I2C2"'
 expect_out 'i2c-bus "I2C2"' \
-    cargo fw print sovol-zero-toolhead --board \
+    cargo fw plan sovol-zero-toolhead --board \
     --config-node 'i2c-bus "probe" from="main:I2C2"' \
     --config-node 'spi-bus "accel" from="main:SPI2"' \
     --config-node 'accelerometer "a" from="main:LIS2DW" bus="accel"'
@@ -184,32 +184,32 @@ expect_out 'method        katapult (bootloader katapult, USB link)' \
     cargo fw flash "$F1_USB" --board --config-node 'link "usb" id="f1"' \
     --config-node 'firmware { status-pin "PC13"; }' --dry-run
 expect_refusal 'share one 512-byte packet SRAM' \
-    cargo fw print "$F1_USB" --board --config-node 'link "usb"' \
+    cargo fw plan "$F1_USB" --board --config-node 'link "usb"' \
     --config-node 'bridge "can" interface="can0"' --config-node 'firmware { status-pin "PC13"; }'
 
 # The I2C bus: only from an `i2c-bus` declaration (board mode declares the
 # board probe's).
-expect_no_out 'i2c-bus' cargo fw print configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board
-expect_out 'i2c-bus "LDC-I2C"' cargo fw print btt-eddy-usb --board
+expect_no_out 'i2c-bus' cargo fw plan configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board
+expect_out 'i2c-bus "LDC-I2C"' cargo fw plan btt-eddy-usb --board
 
 # Test config mode (fw/test-configs/): the header's checks and the
 # equivalent command; a test config refuses the flags it names itself.
-expect_out 'test:     clippy tick-code' cargo fw print fw/test-configs/skr-precise-interrupt.kdl
+expect_out 'test:     clippy tick-code' cargo fw plan fw/test-configs/skr-precise-interrupt.kdl
 expect_out "same as:  cargo fw build btt-ebb36-v1.2 --board --config-node 'i2c-bus" \
-    cargo fw print fw/test-configs/ebb36-i2c-spi-adxl.kdl
+    cargo fw plan fw/test-configs/ebb36-i2c-spi-adxl.kdl
 expect_out 'same as:  cargo fw build fw/test-configs/../../configs/printers/trident-manta-ebb36.kdl --device tool' \
-    cargo fw print fw/test-configs/trident-tool.kdl
-expect_refusal 'is a test config' cargo fw print fw/test-configs/skr.kdl --set step-mirror=PB5
+    cargo fw plan fw/test-configs/trident-tool.kdl
+expect_refusal 'is a test config' cargo fw plan fw/test-configs/skr.kdl --set step-mirror=PB5
 # The F103 image with logging on, whose boot stack fw/check-boot-stack.sh
 # checks (K-615).
-expect_out 'log "on"' cargo fw print fw/test-configs/zero-toolhead-eddy-lis2dw-log.kdl
+expect_out 'log "on"' cargo fw plan fw/test-configs/zero-toolhead-eddy-lis2dw-log.kdl
 
 # The former option variables are refused with their config spelling; other
 # KISEKI_* variables are not build options (user decision 2026-12-08).
 expect_refusal 'KISEKI_LINK is no longer read' \
-    env KISEKI_LINK=usb cargo fw print fw/test-configs/skr.kdl
+    env KISEKI_LINK=usb cargo fw plan fw/test-configs/skr.kdl
 expect_out 'test:     tick-code' \
-    env KISEKI_VCAN=x cargo fw print fw/test-configs/skr.kdl
+    env KISEKI_VCAN=x cargo fw plan fw/test-configs/skr.kdl
 
 # The flash plan (dry run: touches no board, runs no probe-rs).
 step cargo fw flash configs/printers/ender3-skr-mini-eddy.kdl --device main --flash-method probe-rs --dry-run

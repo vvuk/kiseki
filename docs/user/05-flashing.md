@@ -187,7 +187,7 @@ else that changes the image, such as a `neopixel`, a `firmware { }` node
 or a probe bus, a motor no stepper uses (the config's image leaves it
 unused; board mode keeps every motor) or a register-bus driver module in a
 socket (`driver "tmc2209"` or `"tmc5160"` on a socketed stepper). Compare
-the build hash that `cargo fw print` shows for both. Toolheads that share an image
+the build hash that `cargo fw plan` shows for both. Toolheads that share an image
 must use the same motors with the same modules.
 
 The flash refuses a wrong board before writing whenever it can read the
@@ -210,11 +210,11 @@ compares it with the ID the board reported over USB, so a probe wired to
 another board is refused. Only the application area is written; the
 bootloader stays.
 
-To watch the firmware's log while it runs, use `run` instead of
+To watch the firmware's log while it runs, use `debug-run` instead of
 `flash`:
 
 ```sh
-cargo fw run configs/printers/ender3-skr-mini-eddy.kdl --device main
+cargo fw debug-run configs/printers/ender3-skr-mini-eddy.kdl --device main
 ```
 
 It makes the same checks as `flash --flash-method probe-rs` (the board's
@@ -229,11 +229,11 @@ running the new image). There is no come-back check; `flash` makes one.
 An image built with `--board` or from a test config has no device id, so
 the tool cannot find the board by itself: name its serial device with
 `--port /dev/ttyACM0`, or, for a board that does not answer, add
-`--dead-board`. `run` does not search a CAN link, so a CAN board (EBB36,
+`--dead-board`. `debug-run` does not search a CAN link, so a CAN board (EBB36,
 Sovol Zero toolhead) also needs `--dead-board`. With `--dead-board` the
 board's state and identity are not known: the tool asks on the terminal
 (without one: `--accept-unknown-state --probe VID:PID:SERIAL --yes`, after
-supporting the axes). `run` is refused on the Sovol Zero main board
+supporting the axes). `debug-run` is refused on the Sovol Zero main board
 (H750), whose image is outside the flash probe-rs knows for the part.
 
 On the EBB36 and the Octopus the status LED shares a pin with the debug
@@ -323,7 +323,7 @@ image from before the build hash was split is refused unless you give
 
 `ks-fw` of a release package (see
 [Getting started](01-getting-started.md#installing-from-a-release-package))
-keeps every image it builds (`build`, `flash` and `run`) in the package's
+keeps every image it builds (`build`, `flash` and `debug-run`) in the package's
 `builds/<YYYYMMDD>-<release id>/` directory, named
 `<board>-<device>-<build hash>.elf` (and `.uf2` for an RP2040), with a
 `.key` file beside it that records everything that went into the build:
@@ -333,7 +333,7 @@ package was built and the release id is the `id` line of its `RELEASE`
 file, so the directories sort by age and a newer release unpacked over an
 older one never flashes the older one's images.
 
-`ks-fw flash` and `ks-fw run` first look there. When the saved image's key
+`ks-fw flash` and `ks-fw debug-run` first look there. When the saved image's key
 is exactly this build's and the image is the one the key names, the tool
 says `using saved image builds/...` and flashes it as `--elf` would,
 identity check included, without running cargo (`--out DIR` copies the

@@ -447,13 +447,13 @@ cargo fw build btt-manta-m8p-v2.0 --board                                # Manta
 cargo fw build sovol-zero-main --board                                   # Sovol Zero main board (STM32H750VB), USB
 cargo fw build btt-manta-m8p-v2.0 --board --config-node 'bridge "can" interface="can0"'   # also the host's CAN adapter ("CAN bridge")
 cargo fw build fw/test-configs/zero-toolhead-spi2.kdl                    # a test config (below)
-cargo fw print fw/test-configs/skr-precise-interrupt.kdl                             # resolve and print, build nothing
+cargo fw plan fw/test-configs/skr-precise-interrupt.kdl                             # resolve and print, build nothing
 ```
 
 The tool picks the crate, the target, the chip feature (a board file whose
 `mcu` is `STM32G0B1RC` builds with `stm32g0b1rc`), the cargo profile
 (`release-small` for 128 KiB boards, see "Size") and `DEFMT_LOG` itself;
-`cargo fw print` names them and the ELF:
+`cargo fw plan` names them and the ELF:
 `fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32` (G0),
 `fw/target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32` (G0, 128 KiB
 boards), `fw/target/thumbv7em-none-eabihf/release/kiseki-fw-stm32` (H7),
@@ -473,7 +473,7 @@ per-chip aliases or runners. It keeps `[build] target`, the rustc wrapper and
 `fw/test-configs/` (the normal set) and `fw/test-configs/full/` (every
 variation), each a `test-build` header (board or printer config and device,
 `clippy`, `tick-code`, `features`, `set`) and the config nodes of one image.
-`cargo fw print <file>` shows the checks it asks for (`test:`) and
+`cargo fw plan <file>` shows the checks it asks for (`test:`) and
 the equivalent command (`same as:`).
 
 ```sh
@@ -606,8 +606,8 @@ derives every option from the config's device (board, link, bootloader, flash-ki
 only when the probe is on this device, the LED driver only when a `neopixel` is on it,
 `heat-without-watchdog` and the `firmware { }` node: `docs/config.md`,
 `docs/user/04-building-firmware.md`). `--config-node` is refused there; `--set`,
-`--features` work with every subcommand, `--out` with `build`, `flash` and `run`;
-`cargo fw print` names the config line of each option. The tool reads only the devices, the eddy probe bus and the `neopixel` nodes of the
+`--features` work with every subcommand, `--out` with `build`, `flash` and `debug-run`;
+`cargo fw plan` names the config line of each option. The tool reads only the devices, the eddy probe bus and the `neopixel` nodes of the
 config, so a config with PLACEHOLDERs elsewhere builds. The board-dependent checks of the
 `firmware` node run with this crate's own `kiseki_fw_support::tables` functions. Measured
 byte-identical (when the direct `fw/` builds still existed) to the direct builds with the
@@ -618,7 +618,7 @@ bytes of flash (text 88 480 + data 168; 72.1 % of its 120 KiB window; 2026-12-05
 
 **For a board** (board mode, `docs/board-mode-config-proposal.md`): a printer config
 made in memory (one device `main` on the board, its first link) plus the
-`--config-node` layers, then the printer-config path above; `cargo fw print` shows the config made.
+`--config-node` layers, then the printer-config path above; `cargo fw plan` shows the config made.
 
 From the repository root (the root `.cargo/config.toml` aliases
 `fw` to `run -q -p kiseki-fwbuild --`; the alias
@@ -629,7 +629,7 @@ cargo looks for the tool in the `fw/` workspace):
 ```sh
 cargo fw build configs/boards/btt-skr-mini-e3-v3.0.board.kdl --board    # or the board id
 cargo fw build btt-ebb36-v1.2 --board --config-node 'link "usb"'
-cargo fw print btt-octopus-v1.1-h723 --board                            # resolve, print, build nothing
+cargo fw plan btt-octopus-v1.1-h723 --board                            # resolve, print, build nothing
 cargo fw build btt-eddy-usb --board --out /tmp/images                   # also writes the UF2
 ```
 
@@ -651,11 +651,14 @@ vendored crates read `/kiseki/fw/vendor/...` instead of
 was 752 bytes smaller, 2026-12-13); a `--no-vendor` package's image has
 the checkout's size.
 
-**Subcommands** (user decision 2026-12-14): `build`, `print`, `clippy`,
-`flash`, `run`, `options-file INPUT PATH`; each takes INPUT, the mode
+**Subcommands** (user decision 2026-12-14; `print` renamed `plan` and
+`run` renamed `debug-run` by K-762, the old names refused with the new
+one; `plan`, `clippy`, `options-file` and `debug-run` hidden from the
+help, which lists `build` and `flash`): `build`, `plan`, `clippy`,
+`flash`, `debug-run`, `options-file INPUT PATH`; each takes INPUT, the mode
 flags and `--features`/`--set`, and only its own flags besides (`--out` on
-`build`, `flash`, `run`; `--dry-run`, `--elf`, `--force-rebuild` and the
-flash flags on `flash` and `run`; the other flash methods' flags on
+`build`, `flash`, `debug-run`; `--dry-run`, `--elf`, `--force-rebuild` and the
+flash flags on `flash` and `debug-run`; the other flash methods' flags on
 `flash` only). A flag of another subcommand, or one of the former
 `--flash`/`--run`/`--print`/`--clippy`/`--options-file`, is clap's
 unknown argument. The checkout's alias is `cargo fw` (`build-fw` and
@@ -664,7 +667,7 @@ unknown argument. The checkout's alias is `cargo fw` (`build-fw` and
 **Saved builds** (release package only, user decisions 2026-12-14): a
 `ks-fw` that found its tree beside its binary (`plan::package_root`, the
 same test as the tree above) and a `RELEASE` with `id` and `built` lines
-saves every image it builds (`build`, `flash`, `run`; not `clippy`) as
+saves every image it builds (`build`, `flash`, `debug-run`; not `clippy`) as
 `<package>/builds/<YYYYMMDD>-<id>/<board>-<device>-<build hash, 16
 hex>.elf` (and `.uf2` for the RP2040; board mode's device is `main`), with
 `<same stem>.key` beside it (`saved.rs`). `YYYYMMDD` is the package's
@@ -683,7 +686,7 @@ writes the key last. A hit needs the key text equal, every listed file of
 its length and digest, and the ELF's own build hash equal to the plan's,
 so a cut-short save, two interleaved saves or a damaged file are misses,
 never a wrong pair (and `check_prebuilt` never sees a config-hash-only
-difference on a saved image). `flash` and `run` without `--elf` first plan
+difference on a saved image). `flash` and `debug-run` without `--elf` first plan
 without asking cargo for the target directory (the key leaves out the
 options file's path, which depends on it) and look up: a hit prints
 `using saved image builds/...`, copies the files to `--out DIR` if given,
@@ -760,7 +763,7 @@ was built by `cargo fw` and by the direct command from `fw/` with the
 `KISEKI_*` variables (a clean environment, the same checkout path, the same
 `fw/target`), whole ELF compared with `cmp`. Since ksk-npum the tool always
 wrote `log` into the build options, so a plain direct command matched the
-tool only with every variable `--print` (now `print`) showed. Only the EBB36 CAN and H723
+tool only with every variable `--print` (now `plan`) showed. Only the EBB36 CAN and H723
 rows were re-measured (2026-12-05); the other rows are the slice 2 result.
 The table keeps the commands of then; none of them runs now (the variables
 are refused, the aliases are gone, `--eddy-probe*` and `--link` are
@@ -848,7 +851,7 @@ load; their tick code is unchanged).
 **Stack frame check** (K-618). For a chip whose image has the stack below
 the statics (`kiseki_fw_support::chip::stack_below_statics`: the
 STM32F103), `cargo fw` runs `fw/check-stack-frames.sh` on the
-linked ELF and fails the build, and so `flash`, when it fails; `print`
+linked ELF and fails the build, and so `flash`, when it fails; `plan`
 says `checks: stack frames after the link`. It needs `llvm-objdump`,
 `llvm-nm` and `llvm-readobj`: on PATH or the Rust toolchain's
 (`rustup component add llvm-tools`); without them the build fails with
@@ -3008,13 +3011,13 @@ and the build-hash check afterwards, use the tool instead:
 `cargo fw flash <printer.kdl> --device NAME --flash-method probe-rs`
 (`docs/user/05-flashing.md`, "Debug probe"; flash slice 1, run on
 the simulator only, hardware test 229). To run an image under the probe and
-stream its defmt log, `run` does the same checks and the same write
+stream its defmt log, `debug-run` does the same checks and the same write
 (`probe-rs download --verify`, a Ctrl-C held until it ends), then `probe-rs
 run --preverify` (reads the image back, no second write; Ctrl-C passed on as
 SIGINT ends it normally) (hardware test 352). A board-mode or test-config
 image has no device id: name the board's serial device with `--port TTY`
 (its state is read as for a config's device), or, for a board that does not
-answer (or on a CAN link, which `run` does not search), `--dead-board`:
+answer (or on a CAN link, which `debug-run` does not search), `--dead-board`:
 state and identity unknown, asked on a terminal (or `--accept-unknown-state
 --probe VID:PID:SERIAL --yes`).
 
@@ -3022,7 +3025,7 @@ Wire the probe to the SKR's SWD header (SWDIO PA13, SWCLK PA14, GND, and RST if
 available). Power the board (USB or 12/24 V). Then:
 
 ```sh
-cargo fw run btt-skr-mini-e3-v3.0 --board --port /dev/ttyACM0           # or --dead-board
+cargo fw debug-run btt-skr-mini-e3-v3.0 --board --port /dev/ttyACM0           # or --dead-board
 # runs, after the pre-flight checks:
 probe-rs download --chip STM32G0B1RE --probe <probe> --non-interactive --verify fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32
 probe-rs run --chip STM32G0B1RE --probe <probe> --non-interactive --preverify fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32
@@ -3215,7 +3218,7 @@ own `FLASH_SIZE` default for the H723 is 256 KiB, and with it an image over
 128 KiB (the H723 image is about 137 KiB) is rejected part-way through the
 write and the board stays in Katapult (docs/katapult-interface.md).
 
-**Debug probe:** `cargo fw run btt-octopus-v1.1-h723 --board --config-node 'firmware { status-pin "<free pin>"; }' --port <tty>`
+**Debug probe:** `cargo fw debug-run btt-octopus-v1.1-h723 --board --config-node 'firmware { status-pin "<free pin>"; }' --port <tty>`
 (or `--dead-board` for a board that does not answer)
 (probe-rs, chip `STM32H723ZETx`; writes from `0x0802_0000` only).
 

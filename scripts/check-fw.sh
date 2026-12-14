@@ -22,14 +22,14 @@
 #             refusals at build.rs and compile_error. Rarely: on demand, or
 #             daily in CI.
 #   --out DIR copy each image to DIR/<name>/ (<board>-<link>.elf, and .uf2),
-#             with DIR/<name>/print.txt (the `print` text: options, hash,
+#             with DIR/<name>/print.txt (the `plan` text: options, hash,
 #             `same as:`). Without it nothing beyond fw/target is kept, and
 #             each build overwrites the last of its target and profile.
 #   NAME...   only these test configs (a file stem, looked up in the normal
 #             set, then the full set; `full/NAME` is accepted), without the
 #             fixed steps.
 #
-# Each file is one image (docs/fw-test-configs-proposal.md): `cargo fw print
+# Each file is one image (docs/fw-test-configs-proposal.md): `cargo fw plan
 # <file>` names its checks (`test:` line) and ELF, then the build,
 # then `fw/check-tick-code.sh <elf>` at once if the header has `tick-code`,
 # `fw/check-boot-stack.sh <elf>` and `fw/check-h7-ram.sh <elf>` (before
@@ -118,10 +118,10 @@ cd "$ROOT"
 for f in "${files[@]}"; do
     rel="${f#"$ROOT"/}"
     name="$(basename "$f" .kdl)"
-    capture cargo fw print "$rel"
+    capture cargo fw plan "$rel"
     checks="$(sed -n 's/^test: *//p' <<<"$CAPTURED")"
     elf="$(sed -n 's/^elf: *//p' <<<"$CAPTURED")"
-    [ -n "$checks" ] || fail "$rel: no 'test:' line in \`print\` (not a test config?)"
+    [ -n "$checks" ] || fail "$rel: no 'test:' line in \`plan\` (not a test config?)"
     [ -n "$elf" ] || fail "$rel: no 'elf:' line in \`print\`"
     if [ -n "$out" ]; then
         mkdir -p "$out/$name"

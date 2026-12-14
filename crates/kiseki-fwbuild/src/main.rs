@@ -73,7 +73,7 @@ fn go(argv: &[String]) -> Result<(), Exit> {
     })
 }
 
-/// Parse, plan, print or build; the flash plan when `flash` or `run` remains
+/// Parse, plan, print or build; the flash plan when `flash` or `debug-run` remains
 /// to run.
 fn build(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Exit> {
     build_inner(argv).map_err(|e| match e {
@@ -137,7 +137,7 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
         }
         _ => None,
     };
-    // `build`, `print` and `clippy` of a printer config without --device:
+    // `build`, `plan` and `clippy` of a printer config without --device:
     // every device (K-761).
     let probe_at = plan::Where {
         repo: repo.clone(),
@@ -235,7 +235,7 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
         );
     }
     run::run(&p, &repo, out.as_deref())?;
-    // Every image a package builds is saved (`build`, `flash`, `run`); a
+    // Every image a package builds is saved (`build`, `flash`, `debug-run`); a
     // failed save leaves the build good: a warning, and the flash goes on.
     if let Some(rel) = &release {
         match saved::save(&repo, rel, &p) {
@@ -261,7 +261,7 @@ fn warn_removed() {
     }
 }
 
-/// `build`, `print` or `clippy` of a printer config without `--device`
+/// `build`, `plan` or `clippy` of a printer config without `--device`
 /// (K-761): every device of the config in turn, in the config's order
 /// ([`printer::plan_every`]: all planned first, skipped devices named). A
 /// failed build (or save) stops the rest. `build` saves each image as `saved::save_in`
@@ -373,7 +373,7 @@ fn warn(m: &str) {
     let _ = writeln!(kiseki_term::stderr(), "{}", kiseki_term::notice(m));
 }
 
-/// `flash --elf FILE` (or `run`): no checkout, no cargo. Boards resolve
+/// `flash --elf FILE` (or `debug-run`): no checkout, no cargo. Boards resolve
 /// against the nearest `configs/boards` above the input (then the caller's
 /// directory), the ELF's identity is checked before the flash plan is made.
 fn flash_only(
@@ -395,7 +395,7 @@ fn flash_only(
     };
     let p = plan::into_prebuilt(plan::plan(a, &at)?, abs(elf));
     let Some(f) = &a.flash else {
-        return Err(Stop::Build("--elf needs flash or run".into()));
+        return Err(Stop::Build("--elf needs flash or debug-run".into()));
     };
     flash_prebuilt(a, f, p, "--elf", "")
 }

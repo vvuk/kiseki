@@ -23,7 +23,14 @@ fn at() -> Where {
 }
 
 /// The subcommands; a test line without one is a `build`.
-const SUBCOMMANDS: [&str; 6] = ["build", "flash", "run", "print", "clippy", "options-file"];
+const SUBCOMMANDS: [&str; 6] = [
+    "build",
+    "flash",
+    "debug-run",
+    "plan",
+    "clippy",
+    "options-file",
+];
 
 fn plan_argv(v: &[String]) -> Result<Plan, String> {
     let mut v = v.to_vec();
@@ -367,7 +374,7 @@ fn opt_level_goes_to_cargo_as_a_profile_config() {
 #[test]
 fn a_printer_config_that_is_not_a_test_config_is_unchanged() {
     let a = plan_line("configs/printers/ender3-skr-mini-eddy.kdl --device main");
-    let b = plan_line("print configs/printers/ender3-skr-mini-eddy.kdl --device main");
+    let b = plan_line("plan configs/printers/ender3-skr-mini-eddy.kdl --device main");
     assert_eq!(a.unwrap().build_hash, b.unwrap().build_hash);
 }
 
@@ -491,22 +498,25 @@ fn rust_analyzer_view_is_current() {
 fn run_and_options_file_flags() {
     let ok = |l: &str| args::parse(&shell_split(l)).unwrap_or_else(|e| panic!("{l}: {e}"));
     let err = |l: &str| args::parse(&shell_split(l)).unwrap_err();
-    let a = ok("run fw/test-configs/skr.kdl --probe 1366:0101 --force-release");
+    let a = ok("debug-run fw/test-configs/skr.kdl --probe 1366:0101 --force-release");
     let f = a.flash.unwrap();
     assert!(f.run && f.force_release);
-    assert!(ok("run x.kdl --elf fw.elf").elf.is_some());
+    assert!(ok("debug-run x.kdl --elf fw.elf").elf.is_some());
     assert!(!ok("flash x.kdl").flash.unwrap().run);
     assert!(err("build x.kdl --probe 1:2").contains("unexpected argument '--probe'"));
     for extra in ["--dry-run", "--out d", "--elf x.elf"] {
         let e = err(&format!("options-file x.kdl o.kdl {extra}"));
         assert!(e.contains("unexpected argument"), "{extra}: {e}");
     }
-    // `run` takes no other flash method (structural, the parser's) ...
-    let e = err("run fw/test-configs/skr.kdl --flash-method katapult");
+    // `debug-run` takes no other flash method (structural, the parser's) ...
+    let e = err("debug-run fw/test-configs/skr.kdl --flash-method katapult");
     assert!(e.contains("unexpected argument '--flash-method'"), "{e}");
     // ... and its own refusals come from the flash plan (kiseki-flash)
-    let p = plan_line("run fw/test-configs/zero-main-drv-spi.kdl").unwrap();
-    let a = args::parse(&shell_split("run fw/test-configs/zero-main-drv-spi.kdl")).unwrap();
+    let p = plan_line("debug-run fw/test-configs/zero-main-drv-spi.kdl").unwrap();
+    let a = args::parse(&shell_split(
+        "debug-run fw/test-configs/zero-main-drv-spi.kdl",
+    ))
+    .unwrap();
     let e = kiseki_fwbuild::flash::plan(&p, a.flash.as_ref().unwrap()).unwrap_err();
     assert!(
         e.message.to_string().contains("outside the flash map"),
@@ -520,10 +530,10 @@ fn run_and_options_file_flags() {
         kiseki_fwbuild::flash::plan(&p, a.flash.as_ref().unwrap())
     };
     for l in [
-        "run btt-skr-mini-e3-v3.0 --board",
-        "run fw/test-configs/skr.kdl",
-        "run btt-ebb36-v1.2 --board",
-        "run fw/test-configs/zero-toolhead-lis2dw.kdl",
+        "debug-run btt-skr-mini-e3-v3.0 --board",
+        "debug-run fw/test-configs/skr.kdl",
+        "debug-run btt-ebb36-v1.2 --board",
+        "debug-run fw/test-configs/zero-toolhead-lis2dw.kdl",
     ] {
         let e = flash_plan(l).unwrap_err();
         assert!(e.message.to_string().contains("--dead-board"), "{l}: {e}");
@@ -534,7 +544,7 @@ fn run_and_options_file_flags() {
             p.describe()
         );
     }
-    let p = flash_plan("run fw/test-configs/skr.kdl --port /dev/ttyACM0").unwrap();
+    let p = flash_plan("debug-run fw/test-configs/skr.kdl --port /dev/ttyACM0").unwrap();
     assert!(p.describe().contains("the Kiseki device on /dev/ttyACM0"));
 }
 

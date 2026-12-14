@@ -16,7 +16,7 @@
 //! layers and derives them the same way; test config mode ([`testcfg`]) turns a
 //! `fw/test-configs/` file into the equivalent board-mode or printer-config
 //! command. [`flash`] hands the image to `kiseki-flash` for `flash` and
-//! `run`; [`saved`] keeps a release package's built images.
+//! `debug-run`; [`saved`] keeps a release package's built images.
 
 // Output goes through kiseki-term or `write!` to a stream, never `print!`:
 // the macros panic on a closed pipe or a hangup (docs/development.md,

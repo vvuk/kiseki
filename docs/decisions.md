@@ -487,10 +487,11 @@ history at revision `d90c92ab`.
   `kiseki-style` crate (K-733); both crates are already in the lock
   through clap.
 - The firmware tool's command line is subcommands (user, 2026-12-14,
-  K-737): `ks-fw build | flash | run | print | clippy` (and
-  `options-file INPUT PATH`), each taking only its own flags; they replace
+  K-737): `ks-fw build | flash | clippy` (and `options-file INPUT PATH`),
+  plus the developer commands `plan` and `debug-run` (K-762, below), each
+  taking only its own flags; they replace
   `--flash`, `--run`, `--print`, `--clippy` and `--options-file`, and the
-  flash dry run is `flash --dry-run` / `run --dry-run`. The old flag forms
+  flash dry run is `flash --dry-run` / `debug-run --dry-run`. The old flag forms
   are removed with no compatibility and no message of their own (clap's
   unknown argument). The checkout alias is `cargo fw <subcommand>`;
   `cargo build-fw` and `cargo build-firmware` are removed (user,
@@ -498,15 +499,32 @@ history at revision `d90c92ab`.
   decision 1 of 2026-12-01, `docs/firmware-build-proposal.md`). This
   renames the commands in the bullets above, nothing else.
 - Saved builds, release package only (user, 2026-12-14, K-737): a
-  packaged `ks-fw` saves every image it builds (`build`, `flash`, `run`)
+  packaged `ks-fw` saves every image it builds (`build`, `flash`, `debug-run`)
   as `<package>/builds/<YYYYMMDD>-<release id>/<board>-<device>-<build
   hash>.elf`, `YYYYMMDD` being the package's build date (user,
   2026-12-14: per-release directories that sort by age, so older ones
   can be removed), with a key of everything that went into the build;
-  `flash` and `run` without `--elf` use a saved image only when its key
+  `flash` and `debug-run` without `--elf` use a saved image only when its key
   is exactly this build's (through the `--elf` identity check, no
   cargo), else build, save and flash; `--force-rebuild` always builds. A
   checkout saves nothing.
+- The firmware tool's developer commands are renamed and hidden (user,
+  2026-12-14, K-762): `print` is `plan` and `run` is `debug-run`; the
+  help lists only `build`, `flash` and `help`, the long help ends with a
+  line naming `plan`, `debug-run`, `clippy` and `options-file`. The old
+  names are refused with the new name, no alias.
+- `ks-fw build` without `--device` builds every device of the printer
+  config, a one-device config included (user, 2026-12-14, K-761); `plan`
+  and `clippy` likewise cover every device. The images go to `--out DIR`
+  when given (only there), else a release package's `builds/<release>/`;
+  in a checkout without `--out` it is refused after the config is read
+  and before cargo runs. Simulated devices are skipped with a reason, a
+  config with nothing to build is an error. `flash`, `debug-run` and
+  `options-file` still take one device.
+- `ks-fw flash` without `--device` (user, 2026-12-14, K-735; decided,
+  not built): builds every device first, then flashes them; in a checkout
+  a config with more than one device needs `--out` (counting the devices
+  needs the config loaded first, as for `build`).
 
 ## Probing
 

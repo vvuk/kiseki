@@ -447,7 +447,7 @@ fn refuse_flags(args: &Args, file: &Path) -> Result<(), String> {
 }
 
 /// The plan of a test config: the plan of its equivalent command, with the
-/// test lines for `print`.
+/// test lines for `plan`.
 pub fn plan(args: &Args, at: &Where, t: &TestConfig) -> Result<Plan, String> {
     refuse_flags(args, &t.file)?;
     let mut p = crate::plan::plan(&t.args(args), at)?;

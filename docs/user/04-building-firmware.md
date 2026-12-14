@@ -11,11 +11,16 @@ package the program is `ks-fw`, with the same arguments).
 | subcommand | what it does |
 |---|---|
 | `build` | build the image (`--out DIR` copies it); without `--device`, every device's |
-| `print` | show the resolved options, the build hash and the cargo command; build nothing (without `--device`: every device's) |
+| `plan` | show the resolved options, the build hash and the cargo command; build nothing (without `--device`: every device's) |
 | `flash` | build the image and write it to the board ([Flashing](05-flashing.md)) |
-| `run` | build the image and run it under a debug probe with its log |
+| `debug-run` | build the image and run it under a debug probe with its log |
 | `clippy` | run clippy on the image's code with the same options (without `--device`: every device) |
 | `options-file` | write the resolved options file, for an editor's view |
+
+`cargo fw --help` lists `build` and `flash` only: `plan`, `clippy`,
+`options-file` and `debug-run` are developer commands, left out of the
+list (`cargo fw help plan` shows the help of one). The former names
+`print` and `run` are refused with the new name.
 
 Firmware exists for these boards:
 
@@ -40,14 +45,14 @@ The full reference is [`fw/README.md`](../../fw/README.md) and
 ```sh
 cargo fw build configs/printers/ender3-skr-mini-eddy.kdl --device main     # the SKR
 cargo fw build configs/printers/ender3-skr-mini-eddy.kdl --device eddy     # the RP2040 probe
-cargo fw print configs/printers/trident-manta-ebb36.kdl --device tool           # show the options, build nothing
+cargo fw plan configs/printers/trident-manta-ebb36.kdl --device tool           # show the options, build nothing
 cargo fw build configs/printers/trident-manta-ebb36.kdl --out images            # every device, into images/
 ```
 
 `--device` names the device to build for. `--board-dir` and
 `--include-dir` work as they do for `ks-printer`.
 
-Without `--device`, `build`, `print` and `clippy` cover every device of
+Without `--device`, `build`, `plan` and `clippy` cover every device of
 the config in turn, in the config's order (a config of one device too). A
 device on a simulated board or with a `sim` link has no firmware and is
 skipped with a line saying why; a config with no device to build is an
@@ -67,7 +72,7 @@ out of the same cargo target file:
 * no `--out`, in a checkout: refused before anything builds; give
   `--out DIR` (or `--device NAME` for one image).
 
-`flash`, `run` and `options-file` take one device: they need `--device`
+`flash`, `debug-run` and `options-file` take one device: they need `--device`
 when the config has more than one.
 
 The tool reads these from the device's part of the config:
@@ -97,7 +102,7 @@ The tool reads these from the device's part of the config:
 * `heat-without-watchdog`,
 * the device's `firmware { }` node (below).
 
-`cargo fw print` lists each option with the config line it came from. Only the
+`cargo fw plan` lists each option with the config line it came from. Only the
 firmware-relevant part of the config is read, so a config that still has
 unfilled placeholders elsewhere builds.
 
@@ -108,7 +113,7 @@ the options above. It has two halves. The first says what the image is
 for: the CPU, the flash size (on an RP2040: the flash boot setup), the
 bootloader offset, the board and the link kind. The second is a hash of
 everything else: the board file, the link name, the firmware options and
-any cargo features. `cargo fw print` shows the first half in words on its
+any cargo features. `cargo fw plan` shows the first half in words on its
 `word:` line, for example
 `word:     STM32G0B1 (512 KiB flash), bootloader at 8 KiB, USB, board btt-skr-mini-e3-v3.0 (config hash 0x38d244a6)`.
 
@@ -168,7 +173,7 @@ config:
 cargo fw build btt-skr-mini-e3-v3.0 --board
 cargo fw build btt-ebb36-v1.2 --board --config-node 'link "usb"'    # the EBB36 on its USB-C port
 cargo fw build btt-eddy-usb --board --config-node 'link "usb" id="eddy"'
-cargo fw print btt-skr-mini-e3-v3.0 --board                         # show the config used and the options
+cargo fw plan btt-skr-mini-e3-v3.0 --board                         # show the config used and the options
 ```
 
 This builds for a config with a single device, `main`, on the board's
@@ -190,7 +195,7 @@ be separated by `;`, and `@FILE` reads the nodes from a file.
 Pin, motor and connector names are those of the board file. A name the
 board does not have is refused.
 
-An image built this way has the build hash of the config that `print`
+An image built this way has the build hash of the config that `plan`
 shows. A printer config accepts it only if its own device implies the same
 options.
 
@@ -247,17 +252,17 @@ config nodes. `cargo fw` is the only way to build an image: a plain
 variables are refused, each with the config node that replaces it.
 
 ```sh
-cargo fw print fw/test-configs/ebb36-i2c-spi-adxl.kdl
+cargo fw plan fw/test-configs/ebb36-i2c-spi-adxl.kdl
 cargo fw build fw/test-configs/full/skr-bench-precise-interrupt-mirror.kdl --out /tmp/img
 ```
 
-`print` shows the image's options, its build hash and a `same as:` line:
+`plan` shows the image's options, its build hash and a `same as:` line:
 the board-mode command that gives the same image. Bench and test images
 take extra options (`--set KEY=VALUE`, `--features bench-stream`,
 described in [`fw/README.md`](../../fw/README.md)); `--set opt-level=s`
 also sets the cargo profile's level.
 
-`cargo fw run <input>` builds the image and runs it under a debug
+`cargo fw debug-run <input>` builds the image and runs it under a debug
 probe, streaming the firmware's log ([Flashing](05-flashing.md), "Debug
 probe").
 

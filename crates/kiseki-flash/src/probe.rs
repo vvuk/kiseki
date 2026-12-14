@@ -45,7 +45,7 @@ pub fn download_command(chip: &str, probe: &str, elf: &Path) -> ExtCommand {
 }
 
 /// `probe-rs run --chip C --probe P --non-interactive --preverify ELF`
-/// (`run`, after [`download_command`] wrote the image): read it back
+/// (`debug-run`, after [`download_command`] wrote the image): read it back
 /// (no second write when it matches), reset and stream the defmt log until
 /// stopped.
 pub fn run_command(chip: &str, probe: &str, elf: &Path) -> ExtCommand {

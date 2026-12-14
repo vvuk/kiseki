@@ -10,7 +10,7 @@ of 10 s or more and the total; agents report these numbers (`AGENTS.md`
 | script | contents |
 |---|---|
 | `scripts/check-host.sh [gate \| affected]` | the host workspace block below: tests (`cargo test-quick`; `gate`: `cargo test-gate`; `affected`: `cargo test-quick` limited to the changed crates and their dependents, "Test speed"), doc-tests, clippy, fmt, the device crates' no_std cross-build |
-| `scripts/check-fw-config.sh` | `cargo fw print ...` for every board, printer config device and build option, and the flash plans; builds no image |
+| `scripts/check-fw-config.sh` | `cargo fw plan ...` for every board, printer config device and build option, and the flash plans; builds no image |
 | `scripts/check-fw.sh [full] [--out DIR] [NAME...]` | the firmware workspace: the test configs of the normal set or of every variation ("Firmware checks: normal and full" below); `--out DIR` keeps each image in `DIR/<name>/`, `NAME` builds only those files |
 | `scripts/check-web.sh` | `npm ci`, check, lint, test, build in `web/` |
 | `scripts/check-miri.sh` | the two Miri lines (landing gate only) |
@@ -156,7 +156,7 @@ process"; the rule itself is in `AGENTS.md` "Checks and tests").
 | tests | `cargo test-quick` and the doc-tests | `cargo test-gate` and the doc-tests |
 | serial step | `cargo test-realtime`, only by a task that touches its area ("Slow tests") | `cargo test-realtime`, as its own command after `cargo test-gate` has finished |
 | Miri | no | both lines, only when the branch touches what they cover (`AGENTS.md` "Checks": `fw/kiseki-fw-support`, `kiseki-fw-core`, `kiseki-proto`, `kiseki-motion-eval`, `kiseki-link`, or the Miri lines themselves) |
-| clippy, fmt, thumbv6m build, `cargo fw print` lines | yes (`scripts/check-host.sh`, `scripts/check-fw-config.sh`) | yes |
+| clippy, fmt, thumbv6m build, `cargo fw plan` lines | yes (`scripts/check-host.sh`, `scripts/check-fw-config.sh`) | yes |
 | firmware, web | `scripts/check-fw.sh`, `scripts/check-web.sh` when the change touches what they build | the words `fw`, `web` (`fw-full` for a change to build options or board selection) |
 | the whole | the scripts above | `scripts/landing-gate.sh` |
 
@@ -194,7 +194,7 @@ Every firmware image a check builds is a **test config** file
 set) or `fw/test-configs/full/<name>.kdl` (full set), one image each, a
 `test-build` header (the board, or a printer config and device; the checks:
 `clippy`, `tick-code`; cargo `features`; bench `set` options) followed by
-board-mode config nodes. `cargo fw build <file>` builds it; `cargo fw print` shows
+board-mode config nodes. `cargo fw build <file>` builds it; `cargo fw plan` shows
 its `test:` checks and the `same as:` command line, the board-mode or
 printer-config command that gives the same options and build hash. Every
 file's resolved options, features and build hash are pinned in
@@ -210,7 +210,7 @@ real image (`trident-tool`, EBB36 CAN) and, per chip family, the images of
 the repo's printers and the most complete feature images (so every optional
 feature, I2C, SPI, accelerometer, socket modules, CAN bridge, timed steps,
 F1 USB, is in at least one built and linted image). For each file it runs
-`cargo fw print <file>` (reading the `test:` and `elf:` lines), the
+`cargo fw plan <file>` (reading the `test:` and `elf:` lines), the
 build, `fw/check-tick-code.sh <elf>` at once when the header has
 `tick-code`, and `cargo fw clippy` when it has `clippy`. The stack frame check of
 the images with the stack below the statics (every STM32F103 image: no
@@ -382,7 +382,7 @@ Firmware: images are built only with `cargo fw` from the top directory (`docs/us
 cargo fw build btt-skr-mini-e3-v3.0 --board                # one board (board mode)
 cargo fw build fw/test-configs/eddy-usb.kdl                 # one test config (RP2040, BTT Eddy USB with its probe; docs/rp2040.md)
 cargo fw clippy fw/test-configs/skr-precise-interrupt.kdl               # clippy on it
-cargo fw print fw/test-configs/skr-precise-interrupt.kdl                # its checks (`test:`) and the equivalent command (`same as:`)
+cargo fw plan fw/test-configs/skr-precise-interrupt.kdl                # its checks (`test:`) and the equivalent command (`same as:`)
 scripts/check-fw.sh skr-precise-interrupt eddy-usb                      # build and check some test configs as the firmware check does
 (cd fw && cargo fmt --check && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)
 ```
@@ -817,7 +817,7 @@ switches): cross-builds `ks-printer`, `ks`, `ks-device`
 and `ks-fw` (release), builds the firmware image
 of every device of the config (`cargo fw build PRINTER.kdl --device NAME
 --out`; the device names come from the config loader, through `cargo
-fw print`'s list of devices, so includes and `remove` count), builds the
+fw plan`'s list of devices, so includes and `remove` count), builds the
 web app (`web/dist`; the daemon serves it from files, found next to its
 binary, so it is copied) and copies all of it with `configs/` to
 `HOST:~/kiseki/<id>/`. The config must be under `configs/` (only that is
@@ -894,7 +894,7 @@ tracks are copied (no `fw/target`, no calibration files). `cargo vendor`
 runs in the staged `fw/` and its source replacement is appended to the
 staged `fw/.cargo/config.toml`. The packaged `ks-fw` builds against the
 package (`fw/README.md`, "Which tree") and saves every image it builds in
-the package's `builds/<YYYYMMDD>-<id>/` (from RELEASE), which `ks-fw flash` and `ks-fw run` then use
+the package's `builds/<YYYYMMDD>-<id>/` (from RELEASE), which `ks-fw flash` and `ks-fw debug-run` then use
 instead of building (`fw/README.md`, "Saved builds"; not in the tarball,
 made on first use). Measured 2026-12-13: 45 MB
 vendored, 8.8 MB with `--no-vendor`; a host `ks-fw` copied into an

@@ -37,10 +37,12 @@ board's `mcu` (`kiseki_board::build_target`):
 
 The tool (`ks-fw`, `cargo fw` in a checkout) has one subcommand per job,
 each taking only its own flags (clap subcommands sharing the INPUT, mode
-and build flags; user decision 2026-12-14): `build`, `print` (resolve and
+and build flags; user decision 2026-12-14): `build`, `plan` (resolve and
 print, build nothing), `clippy` (clippy on the same image), `flash`,
-`run` (under a debug probe: `probe-rs run`, after the flash step's
-checks) and `options-file INPUT PATH`. `flash` and `run` take `--dry-run`
+`debug-run` (under a debug probe: `probe-rs run`, after the flash step's
+checks) and `options-file INPUT PATH`; the help lists `build` and
+`flash` only, the others are hidden developer commands, and the former
+names `print` and `run` are refused with the new one (K-762). `flash` and `debug-run` take `--dry-run`
 (print the build and flash plans), `--elf FILE` and `--force-rebuild`. The F1 target needs
 `rustup target add thumbv7m-none-eabi`.
 
@@ -246,7 +248,7 @@ For a board with a supported chip no code changes:
    derive it from an existing file. Check it with
    `ks-device board check configs/boards/<id>.board.kdl`.
 2. Build with `cargo fw build <id> --board`.
-3. Add a `cargo fw print` line to `scripts/check-fw-config.sh`, the image to
+3. Add a `cargo fw plan` line to `scripts/check-fw-config.sh`, the image to
    `scripts/check-fw.sh` (normal set if it is the board's most complete
    image, otherwise the full set), and the board to `fw/README.md`.
 4. Add entries to the hardware test queue for the board's first power-up.
@@ -298,7 +300,7 @@ modes:
 In both modes the tool writes an options file, passes it as
 `KISEKI_BUILD_OPTIONS`, and runs cargo inside `fw/` with the crate,
 target, chip feature and profile from `kiseki_board::build_target`. For
-the RP2040 it also writes a UF2 file. `print` resolves and prints
+the RP2040 it also writes a UF2 file. `plan` resolves and prints
 without building. The images are byte-identical to those of the direct
 commands in `fw/`.
 

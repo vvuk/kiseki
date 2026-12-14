@@ -161,7 +161,7 @@ FDCAN1 and pins shared with the USB link
 for the STM32H723 (slice 2, ksk-dkgu) and the STM32H750 (the Sovol Zero,
 ksk-px0s), neither run on hardware: a bridge on any other chip (an
 STM32G0, F1 or the RP2040) is refused by
-`cargo fw` (`print` too), by every real bring-up and by
+`cargo fw` (`plan` too), by every real bring-up and by
 `ks-printer check` without `--sim`
 (`firmware_options::refuse_unbuilt`), with the reason the firmware build
 scripts give (one rule: `kiseki_board::build_target::can_bridge_refusal`);
@@ -758,7 +758,7 @@ pins; an accelerometer's bus counts), `low` and `pull-down` are refused (a
 fitted SPI module would see its chip select asserted and answer every
 datagram on the bus), and `float` and `untouched` give a warning (a
 module's chip select has no pull of its own). The warning is printed by the
-build of the image (`cargo fw build`), not by `cargo fw print`
+build of the image (`cargo fw build`), not by `cargo fw plan`
 or `ks-printer check`. The option is in the build hash in board motor
 order with `pull-up` entries left out, so writing the default changes
 nothing.

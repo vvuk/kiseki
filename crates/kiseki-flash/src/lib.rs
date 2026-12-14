@@ -242,13 +242,13 @@ pub struct Request {
     /// `--can-interface IF`: the CAN interface (a board without a printer
     /// config; with one it must equal the config's).
     pub can_interface: Option<String>,
-    /// `run` (`ks-fw`): the probe-rs method's pre-flight
+    /// `debug-run` (`ks-fw`): the probe-rs method's pre-flight
     /// unchanged, then `probe-rs run` in the foreground (the defmt log)
     /// instead of `probe-rs download`, the reset and the come-back check.
     pub run: bool,
 }
 
-/// The longest `probe-rs run` (`run`): until the user stops it; a bound
+/// The longest `probe-rs run` (`debug-run`): until the user stops it; a bound
 /// only so the wait has one.
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(30 * 24 * 3600);
 
@@ -856,7 +856,7 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
     if request.run {
         if request.method.is_some_and(|m| m != Method::ProbeRs) {
             return Err(Failure::refused(
-                "`run` flashes and runs through a debug probe (probe-rs) only, by no other method",
+                "`debug-run` flashes and runs through a debug probe (probe-rs) only, by no other method",
             ));
         }
         if request.usb_path.is_some()
@@ -865,12 +865,12 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
             || request.can_interface.is_some()
         {
             return Err(Failure::refused(
-                "--usb-path, --uf2-dir, --katapult-uuid and --can-interface belong to other flash methods, not to `run` (probe-rs)",
+                "--usb-path, --uf2-dir, --katapult-uuid and --can-interface belong to other flash methods, not to `debug-run` (probe-rs)",
             ));
         }
         if target.chip.to_ascii_uppercase().starts_with("STM32H750") {
             return Err(Failure::refused(format!(
-                "`run` on the {}: the image sits in the Katapult slot (0x0802_0000), outside the flash map probe-rs has for the part; \
+                "`debug-run` on the {}: the image sits in the Katapult slot (0x0802_0000), outside the flash map probe-rs has for the part; \
                  flash it with Katapult and read the log with `probe-rs attach` (fw/README.md, STM32H750)",
                 target.chip
             )));
@@ -883,7 +883,7 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
     };
     let (method, mut method_why) = choose_method(&target, over)?;
     if request.run && request.method.is_none() {
-        method_why = "`run`: through a debug probe".into();
+        method_why = "`debug-run`: through a debug probe".into();
     }
     let built = match method {
         Method::ProbeRs => true,
@@ -931,7 +931,7 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
         ));
     }
     if request.run {
-        // `run` has no come-back check, so it needs no id to wait for. Where
+        // `debug-run` has no come-back check, so it needs no id to wait for. Where
         // the board cannot be reached on its link, only the probe-only
         // path is left: --dead-board's (state and identity unknown).
         let name = target
@@ -952,7 +952,7 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
                     )));
                 }
                 Some((
-                    format!("`run` does not look for a device on a {link_name} link"),
+                    format!("`debug-run` does not look for a device on a {link_name} link"),
                     "with the debug probe wired to it, add --dead-board",
                 ))
             }

@@ -139,7 +139,12 @@ fn elf_arguments() {
     .unwrap();
     assert_eq!(a.elf.as_deref(), Some("x.elf"));
     let a = args::parse(&argv(&[
-        "run", TRIDENT, "--device", "tool", "--elf", "x.elf",
+        "debug-run",
+        TRIDENT,
+        "--device",
+        "tool",
+        "--elf",
+        "x.elf",
     ]))
     .unwrap();
     assert!(a.elf.is_some() && a.flash.unwrap().run);
@@ -546,7 +551,7 @@ fn only_the_stream_that_is_a_terminal_is_styled() {
 }
 
 /// A release package (bin/ks-fw beside fw/Cargo.toml and configs/): `flash`
-/// and `run` take the saved image of the resolved build hash from builds/,
+/// and `debug-run` take the saved image of the resolved build hash from builds/,
 /// through the `--elf` identity check and with no cargo; `--force-rebuild`
 /// and a miss go to cargo (here a cargo that cannot run, so they fail
 /// there, having used no saved image).
@@ -654,11 +659,11 @@ fn a_package_flashes_its_saved_image() {
     assert_eq!(code, Some(1), "{text}\n{err}");
     assert!(err.contains("not this build's image"), "{err}");
     assert!(!text.contains("using saved image"), "{text}");
-    // `run` looks the same up.
+    // `debug-run` looks the same up.
     let out = Command::new(d.join("bin/ks-fw"))
         .current_dir(&d)
         .env("CARGO", "/nonexistent/cargo-must-not-run")
-        .args(["run", TRIDENT, "--device", "main", "--dry-run"])
+        .args(["debug-run", TRIDENT, "--device", "main", "--dry-run"])
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
@@ -1020,7 +1025,7 @@ fn names_in(dir: &Path) -> Vec<String> {
 /// K-761, checkout: `build` of a printer config without --device is
 /// refused before anything runs unless --out names a directory; with it,
 /// every device is built in turn and saved there as a package saves its
-/// images (name, `.key`), the key without release lines. `print` and
+/// images (name, `.key`), the key without release lines. `plan` and
 /// `clippy` cover every device without --out; `flash` still needs --device.
 #[test]
 fn build_without_device_builds_every_device_in_a_checkout() {
@@ -1147,7 +1152,7 @@ fn build_without_device_builds_every_device_in_a_checkout() {
         "{text}"
     );
     // print: every device described.
-    let (code, text, err) = ks_fw(&exe, &root, &cargo, &["print", TRIDENT]);
+    let (code, text, err) = ks_fw(&exe, &root, &cargo, &["plan", TRIDENT]);
     assert_eq!(code, Some(0), "{text}\n{err}");
     for (d, p, _) in &staged {
         assert!(text.contains(&format!("device {d} (")), "{text}");
@@ -1242,7 +1247,7 @@ fn every_device_skips_simulated_ones() {
         &exe,
         &root,
         &cargo,
-        &["print", "configs/sim/corexy-4z-ebb36.kdl"],
+        &["plan", "configs/sim/corexy-4z-ebb36.kdl"],
     );
     assert_eq!(code, Some(0), "{text}\n{err}");
     assert!(
@@ -1259,7 +1264,7 @@ fn every_device_skips_simulated_ones() {
         &exe,
         &root,
         &cargo,
-        &["print", "configs/sim/sovol-zero-sim.kdl"],
+        &["plan", "configs/sim/sovol-zero-sim.kdl"],
     );
     assert_eq!(code, Some(1), "{text}\n{err}");
     assert!(err.contains("has firmware to build"), "{err}");

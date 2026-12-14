@@ -658,8 +658,8 @@ impl Interrupted {
         Self::start_as(name, Phase::FlashDownload)
     }
 
-    /// As [`Interrupted::start`], for `phase`: `flash`'s or `run`'s
-    /// download, or `run`'s `probe-rs run` (which then records a SIGINT
+    /// As [`Interrupted::start`], for `phase`: `flash`'s or `debug-run`'s
+    /// download, or `debug-run`'s `probe-rs run` (which then records a SIGINT
     /// in `sigint` and ends with exit 0, as probe-rs does on Ctrl-C).
     fn start_as(name: &str, phase: Phase) -> Self {
         let b = Bench::new(name);

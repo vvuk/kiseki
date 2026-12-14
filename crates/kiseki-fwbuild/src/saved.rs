@@ -6,7 +6,7 @@
 //! packaged `ks-fw` ([`crate::plan::package_root`]) saves every image it
 //! builds as `<package>/builds/<YYYYMMDD>-<release id>/<board>-<device>-<build
 //! hash>.elf` (and the `.uf2` where one is made), with a key file
-//! `<same stem>.key` beside it, and `flash`/`run` without `--elf` use the
+//! `<same stem>.key` beside it, and `flash`/`debug-run` without `--elf` use the
 //! saved image instead of building when its key is exactly the key of this
 //! build. A checkout saves nothing.
 //!
@@ -193,7 +193,7 @@ pub enum Found {
     Stale(PathBuf, String),
 }
 
-/// The saved image `flash`/`run` use instead of building (module docs).
+/// The saved image `flash`/`debug-run` use instead of building (module docs).
 pub fn lookup(pkg: &Path, r: &Release, p: &Plan) -> Found {
     let elf = elf_path(pkg, r, p);
     let key_path = elf.with_extension("key");

@@ -44,23 +44,23 @@ pub struct Plan {
     pub uf2: Option<PathBuf>,
     /// Name of a copy made by `--out`, without extension.
     pub copy_name: String,
-    /// Printer-config mode: where each derived option came from (`print`).
+    /// Printer-config mode: where each derived option came from (`plan`).
     pub sources: Vec<String>,
     /// The build hash the image will report (`BOARD_HASH`): the board, the
     /// link, the options and the cargo features beyond the chip's; what the
     /// host expects of a config's image.
     pub build_hash: u64,
-    /// The flash step's view of the image (`flash`, `run`).
+    /// The flash step's view of the image (`flash`, `debug-run`).
     pub flash: FlashFacts,
-    /// Board mode: the config made in memory, as `print` shows it.
+    /// Board mode: the config made in memory, as `plan` shows it.
     pub config: Option<String>,
     /// `--elf`: `elf` is a prebuilt image given by the caller; nothing is
     /// built and its build identity is checked before the flash.
     pub prebuilt: bool,
     /// The image has no status LED: the board has no `led` and the config
-    /// sets no `status-pin` (`print` says so).
+    /// sets no `status-pin` (`plan` says so).
     pub no_status_led: bool,
-    /// A test config: its checks and the equivalent command (`print`).
+    /// A test config: its checks and the equivalent command (`plan`).
     pub test: Option<TestInfo>,
     /// The image has its stack below the statics (K-618, the STM32F103:
     /// `kiseki_fw_support::chip::stack_below_statics`): after the link the
@@ -69,7 +69,7 @@ pub struct Plan {
     pub frame_check: bool,
 }
 
-/// What `print` says of a test config (`docs/fw-test-configs-proposal.md`
+/// What `plan` says of a test config (`docs/fw-test-configs-proposal.md`
 /// 4.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestInfo {
@@ -347,7 +347,7 @@ pub fn plan(args: &Args, at: &Where) -> Result<Plan, String> {
 }
 
 /// Whether the command covers every device of a printer config (K-761):
-/// `build`, `print` or `clippy` of a printer config (not a board, not a
+/// `build`, `plan` or `clippy` of a printer config (not a board, not a
 /// test config) without `--device`.
 pub fn is_every_device(args: &Args, at: &Where) -> Result<bool, String> {
     Ok(args.flash.is_none()
@@ -451,7 +451,7 @@ pub fn assemble(
         .map_err(|e| format!("board {}: {e}", board.id))?;
     // The RP2040 image starts at the beginning of flash (the ROM boots it;
     // `fw/kiseki-fw-rp/build.rs` refuses an offset too): refused here so
-    // that `print` and the flash step never plan one.
+    // that `plan` and the flash step never plan one.
     if target.family == kiseki_board::build_target::ChipFamily::Rp2040
         && device.mcu.app_offset() != 0
     {
@@ -614,7 +614,7 @@ pub fn assemble(
 
 impl Plan {
     /// The decoded must-match word of the build hash (the `word:` line of
-    /// `print`; `kiseki_board::build_word`).
+    /// `plan`; `kiseki_board::build_word`).
     fn word_text(&self) -> String {
         match kiseki_board::build_word::Word::decode(self.build_hash) {
             Some(w) => format!(
@@ -626,7 +626,7 @@ impl Plan {
         }
     }
 
-    /// The text `print` shows.
+    /// The text `plan` shows.
     pub fn describe(&self) -> String {
         let mut s = String::new();
         s.push_str(&format!(
@@ -644,7 +644,7 @@ impl Plan {
             self.profile
         ));
         s.push_str(&format!(
-            "options:  {} (written by a build, not by `print`)\n",
+            "options:  {} (written by a build, not by `plan`)\n",
             self.options_path.display()
         ));
         for l in self.options_text.lines() {

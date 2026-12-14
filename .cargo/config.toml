@@ -3,7 +3,7 @@
 # builds). The firmware has its own cargo workspace and configuration in
 # fw/.cargo/config.toml.
 #
-# `cargo fw <build|flash|run|print|clippy|options-file> ...` builds (and
+# `cargo fw <build|flash|plan|clippy|options-file|debug-run> ...` builds (and
 # flashes) a firmware image: `ks-fw` (docs/user/04-building-firmware.md);
 # it runs this checkout's tool, so there is nothing to install. No `--release`:
 # the tool only drives cargo in fw/ (and is not in a hurry).

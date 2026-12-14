@@ -6,11 +6,15 @@
 //! subcommand (`cargo fw` in a checkout, `ks-fw` in a release package).
 //!
 //! ```text
-//! ks-fw build|flash|run|print|clippy <printer.kdl> [--device <name>] [flags]
-//! ks-fw build|flash|run|print|clippy <board.board.kdl | board-id> --board [--config-node KDL].. [flags]
-//! ks-fw build|flash|run|print|clippy <test-config.kdl> [flags]
+//! ks-fw build|flash|plan|clippy|debug-run <printer.kdl> [--device <name>] [flags]
+//! ks-fw build|flash|plan|clippy|debug-run <board.board.kdl | board-id> --board [--config-node KDL].. [flags]
+//! ks-fw build|flash|plan|clippy|debug-run <test-config.kdl> [flags]
 //! ks-fw options-file <INPUT ...> <PATH>
 //! ```
+//!
+//! The help lists `build` and `flash`; `plan`, `clippy`, `options-file`
+//! and `debug-run` are developer commands, hidden from it (K-762). The
+//! former names `print` and `run` are refused with the new one.
 
 use kiseki_board::build_options::OptionKey;
 
@@ -46,14 +50,14 @@ pub struct Args {
     pub out: Option<String>,
     /// `clippy`.
     pub clippy: bool,
-    /// Build nothing, describe: `print`, or `--dry-run` of `flash`/`run`.
+    /// Build nothing, describe: `plan`, or `--dry-run` of `flash`/`debug-run`.
     pub print: bool,
-    /// The flash step's flags (`flash` and `run`).
+    /// The flash step's flags (`flash` and `debug-run`).
     pub flash: Option<FlashArgs>,
-    /// `--elf FILE` (`flash`, `run`): flash this prebuilt image instead of
+    /// `--elf FILE` (`flash`, `debug-run`): flash this prebuilt image instead of
     /// building one (relative to the caller's directory).
     pub elf: Option<String>,
-    /// `--force-rebuild` (`flash`, `run`): build even when a saved image of
+    /// `--force-rebuild` (`flash`, `debug-run`): build even when a saved image of
     /// this build is there (release package, `crate::saved`).
     pub force_rebuild: bool,
     /// `options-file PATH`: write the resolved options there, build nothing.
@@ -95,7 +99,7 @@ pub struct FlashArgs {
     pub katapult_uuid: Option<[u8; 6]>,
     /// `--can-interface IF`.
     pub can_interface: Option<String>,
-    /// The `run` subcommand: the probe-rs pre-flight, then `probe-rs run`.
+    /// The `debug-run` subcommand: the probe-rs pre-flight, then `probe-rs run`.
     pub run: bool,
 }
 
@@ -156,17 +160,20 @@ pub enum Command {
     /// state and identity unknown, asked on a terminal (or
     /// --accept-unknown-state --probe ... --yes). Ctrl-C stops it (exit 0).
     /// Refused on the STM32H750.
-    #[command(after_long_help = SAVED_HELP)]
-    Run(RunCmd),
+    #[command(after_long_help = SAVED_HELP, hide = true)]
+    DebugRun(RunCmd),
     /// Print the resolved options and the cargo command; build nothing.
-    Print(PlanCmd),
+    #[command(hide = true)]
+    Plan(PlanCmd),
     /// Run clippy instead of build, with the same options.
+    #[command(hide = true)]
     Clippy(PlanCmd),
     /// Write the resolved options file to PATH and print the variables and
     /// cargo flags that build with it; build nothing.
     ///
     /// PATH is relative to the current directory (fw/rust-analyzer.toml's
     /// view, fw/README.md).
+    #[command(hide = true)]
     OptionsFile(OptionsFileCmd),
 }
 
@@ -180,8 +187,8 @@ pub struct InputArgs {
 
     /// The device of the printer config to build.
     ///
-    /// Without it build, print and clippy cover every device of the config;
-    /// flash, run and options-file need it unless the config has exactly one.
+    /// Without it build, plan and clippy cover every device of the config;
+    /// flash, debug-run and options-file need it unless the config has exactly one.
     #[arg(long, value_name = "NAME", value_parser = non_empty(), help_heading = "Printer-config mode")]
     pub device: Option<String>,
     /// A directory searched for boards before the config's own, ./boards and
@@ -202,7 +209,7 @@ pub struct InputArgs {
     /// Device children (link, jumper, bootloader, flash-kib, heat-without-watchdog, firmware,
     /// ...) go into `device "main"` and replace the one of the same name; other nodes are
     /// top-level (same type and name replaces, `remove "<type>" "<name>"` takes one out).
-    /// `print` shows the config made. Examples:
+    /// `plan` shows the config made. Examples:
     ///   --config-node 'link "usb" id="eddy"'
     ///   --config-node 'firmware { step-output "precise-interrupt"; watchdog #false }'
     ///   --config-node 'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"'
@@ -250,7 +257,7 @@ pub struct BuildCmd {
     pub out: Option<String>,
 }
 
-/// `print` and `clippy`.
+/// `plan` and `clippy`.
 #[derive(clap::Args, Debug)]
 pub struct PlanCmd {
     /// INPUT, mode and build flags.
@@ -269,7 +276,7 @@ pub struct OptionsFileCmd {
     pub path: String,
 }
 
-/// The flags `flash` and `run` share.
+/// The flags `flash` and `debug-run` share.
 #[derive(clap::Args, Debug)]
 pub struct DeviceArgs {
     /// Print the build plan and the flash plan; build and touch nothing.
@@ -341,13 +348,13 @@ pub struct DeviceArgs {
     pub dead_board: bool,
 }
 
-/// `run`.
+/// `debug-run`.
 #[derive(clap::Args, Debug)]
 pub struct RunCmd {
     /// INPUT, mode and build flags.
     #[command(flatten)]
     pub input: InputArgs,
-    /// The flags `flash` and `run` share.
+    /// The flags `flash` and `debug-run` share.
     #[command(flatten)]
     pub device: DeviceArgs,
 }
@@ -358,7 +365,7 @@ pub struct FlashCmd {
     /// INPUT, mode and build flags.
     #[command(flatten)]
     pub input: InputArgs,
-    /// The flags `flash` and `run` share.
+    /// The flags `flash` and `debug-run` share.
     #[command(flatten)]
     pub device: DeviceArgs,
     /// How to write the image (default: from the board's bootloader and
@@ -404,7 +411,7 @@ Three modes, chosen by INPUT:
   printer-config mode (the usual way): INPUT is a printer config (configs/printers/...); \
 its device NAME (--device) is built with the board, link, bootloader, flash size, device \
 id (`link id=`), CAN bit rate, eddy probe bus, accelerometer, LED driver and the device's \
-`firmware { }` node from the config. Without --device, build, print and clippy cover every \
+`firmware { }` node from the config. Without --device, build, plan and clippy cover every \
 device of the config (build: into --out DIR, or a release package's builds/; `build --help`). \
 --config-node is not taken: edit the config.
 
@@ -416,19 +423,19 @@ its first link, changed by --config-node (docs/user/04-building-firmware.md).
 file whose first node is `test-build board=\"<id or path>\"` (board mode; the rest of the \
 file is its config nodes) or `test-build config=\"<printer.kdl>\" device=\"<name>\"`; paths \
 are relative to the file. Children: `clippy`, `tick-code` (the checks scripts/check-fw.sh \
-runs; `print` lists them on its `test:` line), `features \"<f>\"..`, \
-`set \"<bench-key>\" <value>`. `print` also shows `same as:`, the equivalent command. \
+runs; `plan` lists them on its `test:` line), `features \"<f>\"..`, \
+`set \"<bench-key>\" <value>`. `plan` also shows `same as:`, the equivalent command. \
 --board, --device, --config-node, --set, --features, --board-dir and --include-dir are \
 refused: the file names them itself.
 
-In a release package every image built is saved under builds/, and `flash` and `run` \
+In a release package every image built is saved under builds/, and `flash` and `debug-run` \
 use the saved image of exactly this build when there is one (`flash --help`).";
 
 const AFTER_HELP: &str = "\
 Examples:
   cargo fw build configs/printers/ender3-skr-mini-eddy.kdl --device main
   cargo fw build configs/printers/trident-manta-ebb36.kdl --out images
-  cargo fw print btt-skr-mini-e3-v3.0 --board
+  cargo fw plan btt-skr-mini-e3-v3.0 --board
   cargo fw flash fw/test-configs/skr.kdl";
 
 const AFTER_LONG_HELP: &str = "\
@@ -436,15 +443,17 @@ Examples:
   cargo fw build configs/printers/ender3-skr-mini-eddy.kdl --device main
   cargo fw build configs/printers/trident-manta-ebb36.kdl --out images
   cargo fw flash configs/printers/ender3-skr-mini-eddy.kdl --device main
-  cargo fw print btt-skr-mini-e3-v3.0 --board --config-node 'link \"usb\" id=\"eddy\"'
-  cargo fw print fw/test-configs/skr.kdl
+  cargo fw plan btt-skr-mini-e3-v3.0 --board --config-node 'link \"usb\" id=\"eddy\"'
+  cargo fw plan fw/test-configs/skr.kdl
 
 Exit codes: 0 done; 1 a build error, or a flash that failed after touching the board; \
 2 a flash refused before touching the board; 3 the board was left in a bootloader.
 
 The former per-option KISEKI_* variables and KISEKI_BUILD_OPTIONS may not be set in the \
 environment: the options come from the config and the flags. Flashing: \
-docs/user/05-flashing.md (probe-rs, katapult over USB and CAN, rp2040-rom).";
+docs/user/05-flashing.md (probe-rs, katapult over USB and CAN, rp2040-rom).
+
+Developer commands (not listed; `cargo fw help <command>`): plan, clippy, options-file, debug-run.";
 
 const SAVED_HELP: &str = "\
 Saved images (release package only): every image ks-fw builds is saved as \
@@ -456,9 +465,23 @@ checked as --elf checks a file; no cargo), else the image is built and saved ove
 config without --device saves every device's image the same way, in --out DIR instead \
 of builds/ when given (also in a checkout).";
 
-/// The flags that do not exist (any more), refused with what to say
-/// instead before clap sees them.
+/// The former subcommand names (K-762), refused with the new one.
+pub const RENAMED_COMMANDS: [(&str, &str); 2] = [("print", "plan"), ("run", "debug-run")];
+
+/// The flags that do not exist (any more), and the former subcommand
+/// names, refused with what to say instead before clap sees them.
 fn refuse_former(argv: &[String]) -> Result<(), String> {
+    let command = match argv.first().map(String::as_str) {
+        Some("help") => argv.get(1),
+        _ => argv.first(),
+    };
+    if let Some(first) = command
+        && let Some((old, new)) = RENAMED_COMMANDS.iter().find(|(o, _)| o == first)
+    {
+        return Err(format!(
+            "`{old}` is now `{new}`: `ks-fw {new} ...` (`cargo fw {new}` in a checkout)"
+        ));
+    }
     for arg in argv {
         let Some(flag) = arg.strip_prefix("--") else {
             continue;
@@ -516,7 +539,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             a.out = b.out;
             b.input
         }
-        Command::Print(p) => {
+        Command::Plan(p) => {
             a.print = true;
             p.input
         }
@@ -543,7 +566,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             });
             f.input
         }
-        Command::Run(r) => {
+        Command::DebugRun(r) => {
             a.print = r.device.dry_run;
             a.elf = r.device.elf.clone();
             a.force_rebuild = r.device.force_rebuild;

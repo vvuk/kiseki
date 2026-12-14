@@ -18,7 +18,7 @@ use kiseki_kdl::Ctx;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-/// The name of the generated base in diagnostics and `print`.
+/// The name of the generated base in diagnostics and `plan`.
 pub const BASE_NAME: &str = "board mode config";
 
 /// The device's name in board mode (fixed, user decision 2026-12-02).
@@ -44,7 +44,7 @@ pub struct BoardConfig {
 }
 
 impl BoardConfig {
-    /// The config as `print` shows it: every layer with its name.
+    /// The config as `plan` shows it: every layer with its name.
     pub fn describe(&self) -> String {
         let mut s = String::new();
         for (name, text) in &self.layers {

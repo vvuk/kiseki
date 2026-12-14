@@ -23,7 +23,14 @@ fn at() -> Where {
 }
 
 /// The subcommands; a test line without one is a `build`.
-const SUBCOMMANDS: [&str; 6] = ["build", "flash", "run", "print", "clippy", "options-file"];
+const SUBCOMMANDS: [&str; 6] = [
+    "build",
+    "flash",
+    "debug-run",
+    "plan",
+    "clippy",
+    "options-file",
+];
 
 fn parse(line: &str) -> Result<Args, String> {
     let mut v: Vec<String> = line.split_whitespace().map(str::to_string).collect();
@@ -91,7 +98,7 @@ fn grammar_of_the_proposal() {
     );
     let a = parse("clippy btt-ebb36-v1.2 --board").unwrap();
     assert!(a.clippy && !a.print && a.out.is_none());
-    let a = parse("print btt-ebb36-v1.2 --board").unwrap();
+    let a = parse("plan btt-ebb36-v1.2 --board").unwrap();
     assert!(a.print && !a.clippy);
     let a = parse("options-file btt-ebb36-v1.2 --board o.kdl").unwrap();
     assert_eq!(a.options_file.as_deref(), Some("o.kdl"));
@@ -99,7 +106,7 @@ fn grammar_of_the_proposal() {
     let a = parse("flash btt-ebb36-v1.2 --board --dry-run --port /dev/x").unwrap();
     let f = a.flash.unwrap();
     assert!(a.print && !f.run && f.port.as_deref() == Some("/dev/x"));
-    let a = parse("run btt-ebb36-v1.2 --board --force-rebuild").unwrap();
+    let a = parse("debug-run btt-ebb36-v1.2 --board --force-rebuild").unwrap();
     assert!(a.flash.unwrap().run && a.force_rebuild && !a.print);
 }
 
@@ -123,7 +130,7 @@ fn each_subcommand_takes_only_its_own_flags() {
     unknown("build b --board --dry-run", "--dry-run");
     unknown("build b --board --elf x.elf", "--elf");
     unknown("build b --board --port /dev/x", "--port");
-    unknown("print b --board --out d", "--out");
+    unknown("plan b --board --out d", "--out");
     unknown("clippy b --board --out d", "--out");
     unknown("options-file b --board o.kdl --out d", "--out");
     for f in [
@@ -133,12 +140,15 @@ fn each_subcommand_takes_only_its_own_flags() {
         "--katapult-uuid 0123456789ab",
         "--can-interface can0",
     ] {
-        unknown(&format!("run b --board {f}"), f.split(' ').next().unwrap());
+        unknown(
+            &format!("debug-run b --board {f}"),
+            f.split(' ').next().unwrap(),
+        );
         assert!(parse(&format!("flash b --board {f}")).is_ok(), "{f}");
     }
     let m = e("flash b --board --elf x.elf --force-rebuild");
     assert!(m.contains("cannot be used with"), "{m}");
-    let m = e("run b --board --elf x.elf --out d");
+    let m = e("debug-run b --board --elf x.elf --out d");
     assert!(m.contains("cannot be used with"), "{m}");
     let m = e("options-file b --board");
     assert!(m.contains("<PATH>"), "{m}");
@@ -380,7 +390,7 @@ fn options_become_the_file_and_features_are_added() {
             ("DEFMT_LOG".to_string(), "info".to_string())
         ]
     );
-    // the command line names the file; `print` text names everything,
+    // the command line names the file; `plan` text names everything,
     // the config made included
     let d = p.describe();
     assert!(d.contains("cd fw && KISEKI_BUILD_OPTIONS="));
@@ -1410,4 +1420,90 @@ fn package_root_is_only_a_package() {
         None
     );
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// K-762: `print` is `plan` and `run` is `debug-run`; the old names are
+/// refused with the new one (also after `help`). The help lists build and
+/// flash only; the developer commands still work, `help <command>` shows
+/// theirs, and the long help ends naming them.
+#[test]
+fn renamed_and_hidden_commands() {
+    let ks_fw = |v: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_ks-fw"))
+            .current_dir(repo())
+            .env("NO_COLOR", "1")
+            .args(v)
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    for (old, new) in [("print", "plan"), ("run", "debug-run")] {
+        for v in [vec![old, "btt-ebb36-v1.2", "--board"], vec!["help", old]] {
+            let (code, _, err) = ks_fw(&v);
+            assert_eq!(code, Some(1), "{v:?}: {err}");
+            assert!(
+                err.contains(&format!("`{old}` is now `{new}`")),
+                "{v:?}: {err}"
+            );
+        }
+        let e = kiseki_fwbuild::args::parse(&[old.to_string(), "b".into(), "--board".into()])
+            .unwrap_err();
+        assert!(e.contains(&format!("is now `{new}`")), "{e}");
+    }
+    assert!(parse("plan btt-ebb36-v1.2 --board").unwrap().print);
+    assert!(
+        parse("debug-run btt-ebb36-v1.2 --board")
+            .unwrap()
+            .flash
+            .unwrap()
+            .run
+    );
+    let commands = |text: &str| -> Vec<String> {
+        text.split("Commands:")
+            .nth(1)
+            .unwrap_or_default()
+            .lines()
+            .skip(1)
+            .take_while(|l| !l.trim().is_empty())
+            .filter(|l| l.starts_with("  ") && !l.starts_with("   "))
+            .map(|l| l.split_whitespace().next().unwrap_or_default().to_string())
+            .collect()
+    };
+    for v in [&["--help"][..], &["-h"], &["help"]] {
+        let (code, text, err) = ks_fw(v);
+        assert_eq!(code, Some(0), "{v:?}: {err}");
+        assert_eq!(
+            commands(&text),
+            ["build", "flash", "help"],
+            "{v:?}:\n{text}"
+        );
+    }
+    let (_, long, _) = ks_fw(&["--help"]);
+    let last = long
+        .trim_end()
+        .lines()
+        .last()
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(
+        last,
+        "Developer commands (not listed; `cargo fw help <command>`): plan, clippy, options-file, debug-run."
+    );
+    for (cmd, want) in [
+        ("plan", "Print the resolved options"),
+        ("clippy", "Run clippy"),
+        ("options-file", "Write the resolved options file"),
+        ("debug-run", "probe-rs run"),
+    ] {
+        let (code, text, err) = ks_fw(&["help", cmd]);
+        assert_eq!(code, Some(0), "{cmd}: {err}");
+        assert!(text.contains(want), "{cmd}:\n{text}");
+    }
+    let (code, text, err) = ks_fw(&["plan", "btt-ebb36-v1.2", "--board"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(text.contains("board:    btt-ebb36-v1.2"), "{text}");
 }

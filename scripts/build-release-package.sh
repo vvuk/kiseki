@@ -39,7 +39,7 @@ kiseki/:
 
 ks-fw adds builds/ when it first builds an image there: every image it
 builds, as builds/<YYYYMMDD>-<id>/<board>-<device>-<build hash>.elf with
-a .key file, which `ks-fw flash` and `ks-fw run` then use instead of
+a .key file, which `ks-fw flash` and `ks-fw debug-run` then use instead of
 building again (fw/README.md). The directory comes from the `built` date
 and the `id` line of RELEASE, so a newer release unpacked over this one
 never uses this one's images.

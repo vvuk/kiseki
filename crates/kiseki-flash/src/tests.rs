@@ -1442,7 +1442,7 @@ fn prebuilt_image_replaced_after_the_check_is_not_what_probe_rs_writes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// ---- `run` (ks-fw): the probe-rs pre-flight, then `probe-rs run` ----
+// ---- `debug-run` (ks-fw): the probe-rs pre-flight, then `probe-rs run` ----
 
 fn run_req() -> Request {
     Request {
@@ -1454,7 +1454,7 @@ fn run_req() -> Request {
 #[test]
 fn run_shares_the_probe_preflight_then_runs_instead_of_download() {
     let mut f = Fake::new("ok-1");
-    // a Katapult board: `run` still takes the probe
+    // a Katapult board: `debug-run` still takes the probe
     let r = run(target("ok-1"), run_req(), &mut f).unwrap();
     assert!(r.contains("runs the new image"), "{r}");
     let log = f.log();
@@ -1464,7 +1464,7 @@ fn run_shares_the_probe_preflight_then_runs_instead_of_download() {
             .unwrap_or_else(|| panic!("{s} in {log:?}"))
     };
     assert!(i("identify /dev/ttyACM0") < i("state") && i("state") < i("capture probe-rs list"));
-    // The write is `flash`'s (its interrupt handling), then `run` reads it
+    // The write is `flash`'s (its interrupt handling), then `debug-run` reads it
     // back instead of writing it again (review finding 3).
     assert!(
         i("say Identity checked: the chip behind it is mcu")
@@ -1518,7 +1518,7 @@ fn run_refuses_other_methods_and_the_h750() {
         },
     )
     .unwrap_err();
-    assert!(e.message.to_string().contains("not to `run`"), "{e}");
+    assert!(e.message.to_string().contains("not to `debug-run`"), "{e}");
     let mut t = target("x");
     t.chip = "STM32H750VB".into();
     let e = plan(t, run_req()).unwrap_err();
@@ -1533,7 +1533,7 @@ fn run_refuses_other_methods_and_the_h750() {
     assert!(p.describe().contains("`probe-rs run` in the foreground"));
 }
 
-/// Review finding 1 (ksk-kxs9): `run` reaches every image the old `run-*`
+/// Review finding 1 (ksk-kxs9): `debug-run` reaches every image the old `run-*`
 /// runners did. A board-mode image (no id) with --port reads its state as
 /// `flash` does; without --port, and on a CAN or UART link, only
 /// --dead-board's probe-only path is left, with its rules (state and

@@ -125,7 +125,7 @@ fi
 # exist.
 devices=
 if [ -n "$config" ] && [ -n "$fw" ]; then
-    out=$(NO_COLOR=1 cargo fw print "$config" --device / 2>&1 || true)
+    out=$(NO_COLOR=1 cargo fw plan "$config" --device / 2>&1 || true)
     # The `error: ` prefix is gone (K-733): match the line itself, so the
     # parser does not depend on the prefix.
     devices=$(printf '%s\n' "$out" | sed -n 's/.*no device `\/` in .*devices: //p' | tr -d ',')

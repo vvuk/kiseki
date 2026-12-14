@@ -17,7 +17,7 @@ pub(crate) fn identity_claims(p: &FlashPlan) -> Vec<Claim> {
     let mut v = Vec::new();
     // Not looked for on its link (`run --dead-board` on a CAN or UART
     // link, or without an id): no claim names it (a CAN claim needs the
-    // interface, which `run` does not take).
+    // interface, which `debug-run` does not take).
     if matches!(p.finding, Finding::ProbeOnly { .. }) {
         return v;
     }
@@ -321,7 +321,7 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
 
     let new_id = match p.new_id.clone().or_else(|| answered_id.clone()) {
         Some(i) => i,
-        // `run` has no come-back check: nothing waits for an id.
+        // `debug-run` has no come-back check: nothing waits for an id.
         None if req.run => "<no id: not checked>".into(),
         None => {
             return Err(Failure::refused(format!(
@@ -720,7 +720,7 @@ fn probe_rest(
         }
     }
     if req.run {
-        // `run`: the image is written and verified above with `flash`'s
+        // `debug-run`: the image is written and verified above with `flash`'s
         // interrupt handling; `probe-rs run --preverify` reads it back,
         // skips the write, resets and streams the defmt log from the
         // start until the user stops it (env passes the interrupt on as

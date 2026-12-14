@@ -70,7 +70,7 @@ fails (user decision 2026-12-08). An older issue or bean that spells a
 `KISEKI_X=v` variable means the config node or `--set` that
 `cargo fw` names when the variable is set (`KISEKI_WATCHDOG=on` is
 `--config-node 'firmware { watchdog #true }'`, `KISEKI_STEPS_PER_TICK_LIMIT=25` is
-`--set steps-per-tick-limit=25`). Under the debug probe: `cargo fw run`; a cargo profile
+`--set steps-per-tick-limit=25`). Under the debug probe: `cargo fw debug-run`; a cargo profile
 level: `--set opt-level=V`.
 
 **Trident** (main board: a BTT Manta M8P V2.0 (STM32H723) with the host, a
@@ -186,7 +186,7 @@ Equipment: debug probe (SWD), logic analyser (>= 24 MS/s, 3.3 V logic),
 micro-USB data cable. A scope is optional. A motor and 12/24 V supply only for
 tests 15 and 27-31 (motor supply only, no motor, for 27, 29, 30).
 
-The defmt log (`cargo fw run <input>`, with `--port <tty>` or
+The defmt log (`cargo fw debug-run <input>`, with `--port <tty>` or
 `--dead-board` for a board-mode image; or `probe-rs attach ...`) is
 needed for tests 1, 9 and 13. Without a probe, skip the log checks.
 

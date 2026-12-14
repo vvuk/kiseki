@@ -193,7 +193,7 @@ same arguments as `cargo fw`, from anywhere:
 Every image `ks-fw` builds is kept in `builds/<YYYYMMDD>-<release id>/`
 (the release package's build date and id; `ks-fw build <config>` without
 `--device` builds every device of the config and keeps them there, or
-only in `--out DIR` when given); `ks-fw flash` and `ks-fw run`
+only in `--out DIR` when given); `ks-fw flash` and `ks-fw debug-run`
 use a kept image when it was built from exactly the same release, config
 and options, instead of building again (`--force-rebuild` builds anyway;
 [Flashing](05-flashing.md#saved-images-in-a-release-package)). Removing

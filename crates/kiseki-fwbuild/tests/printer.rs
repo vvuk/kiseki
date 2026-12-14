@@ -24,7 +24,14 @@ fn at() -> Where {
 }
 
 /// The subcommands; an argument list without one is a `build`.
-const SUBCOMMANDS: [&str; 6] = ["build", "flash", "run", "print", "clippy", "options-file"];
+const SUBCOMMANDS: [&str; 6] = [
+    "build",
+    "flash",
+    "debug-run",
+    "plan",
+    "clippy",
+    "options-file",
+];
 
 fn parse(v: &[String]) -> Result<args::Args, String> {
     let mut v = v.to_vec();
@@ -423,7 +430,7 @@ fn a_board_without_a_status_led_resolves() {
 }
 
 /// The F103 image (stack below the statics, K-618) gets the stack frame
-/// check after its link, and `print` says so; the G0 image does not, nor
+/// check after its link, and `plan` says so; the G0 image does not, nor
 /// a prebuilt `--elf` (nothing is built).
 #[test]
 fn only_the_stack_below_statics_image_gets_the_frame_check() {
@@ -592,7 +599,7 @@ fn can_flash_plan() {
 
 /// Chip-suffixed ids (ksk-mxnz): two toolheads with one prefix resolve to
 /// the same options file and the same build hash (one image); the flash
-/// plan carries the full id and the suffix flag and `print` says how the
+/// plan carries the full id and the suffix flag and `plan` says how the
 /// id is formed; board mode takes the same link node.
 #[test]
 fn chip_suffixed_devices_share_one_image() {
@@ -1105,7 +1112,7 @@ fn a_derived_board_found_by_board_dir_builds_and_its_location_is_not_in_the_hash
     assert!(kiseki_board::Board::load(dir.join("lonely/mine.board.kdl")).is_err());
 }
 
-/// A board id present in two searched directories: `print` says which file
+/// A board id present in two searched directories: `plan` says which file
 /// is used and which one is shadowed (finding 4).
 #[test]
 fn print_notes_a_shadowed_board() {
@@ -1297,7 +1304,7 @@ fn flash_flags_are_checked() {
     assert!(e("flash", "--uuid 1").contains("unexpected argument '--uuid'"));
     assert!(e("flash", "--katapult-uuid 12345").contains("12 hex digits"));
     assert!(e("build", "--katapult-uuid 90a4ae022dfc").contains("unexpected argument"));
-    assert!(e("print", "--usb-path 1-1").contains("unexpected argument '--usb-path'"));
+    assert!(e("plan", "--usb-path 1-1").contains("unexpected argument '--usb-path'"));
     assert!(e("flash", "--flash-only x").contains("unexpected argument '--flash-only'"));
     assert!(e("flash", "--yes=1").contains("unexpected value '1' for '--yes'"));
 }

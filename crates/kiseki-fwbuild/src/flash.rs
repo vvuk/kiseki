@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `flash` and `run`: the build's image handed to the flash step (`kiseki-flash`).
+//! `flash` and `debug-run`: the build's image handed to the flash step (`kiseki-flash`).
 
 use crate::args::FlashArgs;
 use crate::plan::Plan;

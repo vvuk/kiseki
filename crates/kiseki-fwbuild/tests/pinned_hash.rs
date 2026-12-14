@@ -129,7 +129,7 @@ fn pinned_words_decode() {
     assert_eq!(tool.board, board_name_hash(2, "btt-ebb36-v1.2"));
 }
 
-/// `print` shows the hash the image will report; a cargo feature changes it.
+/// `plan` shows the hash the image will report; a cargo feature changes it.
 #[test]
 fn print_shows_the_pinned_hash_and_features_change_it() {
     let at = kiseki_fwbuild::plan::Where {

@@ -328,7 +328,7 @@ fn load(args: &Args, at_: &Where) -> Result<(PathBuf, FirmwareView), String> {
     Ok((file, view))
 }
 
-/// A device of the config as `build`, `print` and `clippy` without
+/// A device of the config as `build`, `plan` and `clippy` without
 /// `--device` see it (K-761).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EveryDevice {
@@ -391,7 +391,7 @@ pub fn plan_every(args: &Args, at_: &Where) -> Result<Vec<(EveryDevice, Option<P
 }
 
 /// `cargo fw build <printer.kdl> [--device NAME]`: one device (without
-/// `--device` the config's only one; `build`, `print` and `clippy` without
+/// `--device` the config's only one; `build`, `plan` and `clippy` without
 /// `--device` go through [`every_device`] instead).
 pub fn plan_printer(args: &Args, at_: &Where) -> Result<Plan, String> {
     let (file, view) = load(args, at_)?;
@@ -413,7 +413,7 @@ pub fn plan_printer(args: &Args, at_: &Where) -> Result<Plan, String> {
         None => {
             return Err(format!(
                 "{} has {} devices: say which one with `--device <name>` (devices: {}; \
-                 `build`, `print` and `clippy` without --device cover them all)",
+                 `build`, `plan` and `clippy` without --device cover them all)",
                 file.display(),
                 view.devices.len(),
                 names.join(", ")
