@@ -131,6 +131,12 @@ so a front end does not offer a login.
 * Binding to anything but loopback **requires** at least one `--trusted`
   range: without one the shim refuses to start, rather than answer anyone
   who can reach the port.
+* `--disable-web-auth` (K-759) is the daemon's flag of the same name: no
+  trusted-range check (`Options::allows` admits every address), no
+  `Origin` or `Sec-Fetch-Site` refusal, no `--trusted` needed off
+  loopback, a warning naming the bound address at start. It does not
+  change `--listen`. `--listen` takes a bare IP (`0.0.0.0`, `::`), which
+  gets port 7125.
 * A browser page's `Origin` must be **the shim's own** (below) or in the
   `--cors ORIGIN` list (`*` and `*.suffix` are allowed); a request
   without an `Origin` (a program) is served, subject to the two rules

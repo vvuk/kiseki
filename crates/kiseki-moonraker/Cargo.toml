@@ -16,6 +16,7 @@ clap.workspace = true
 kiseki-api.workspace = true
 kiseki-httpd.workspace = true
 kiseki-kdl.workspace = true
+kiseki-term.workspace = true
 serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true
 

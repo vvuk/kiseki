@@ -595,6 +595,10 @@ history at revision `d90c92ab`.
 - Remote access assumes a trusted intranet: no TLS; a non-loopback bind
   requires a token (named tokens in a file), loopback may, the Unix socket
   never does (user, 2026-12-06; `docs/daemon-front-door-proposal.md`).
+  Exception: `--disable-web-auth` (`ks-printer serve` and `ks-moonraker`,
+  K-716, K-759) drops the token, the trusted-range and the Origin checks
+  for a non-loopback bind; the default listen address stays loopback and
+  a bare IP address in `--listen` takes the default port.
 - Console lines during a print run between job lines under an allow-list
   (heater and fan changes, reads, feed and flow factors, LEDs, the G-code
   offset); moves, homing, modal changes and waits are refused (user,

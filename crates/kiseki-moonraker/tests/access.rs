@@ -382,3 +382,33 @@ fn one_address_cannot_take_every_place() {
     assert_eq!(peers.live(mine), 0, "its places come back");
     assert!(peers.admit(mine, server::MAX_PER_PEER).is_some());
 }
+
+/// `--disable-web-auth` turns the Origin check off: a foreign page is
+/// served with its origin echoed (and credentials allowed); without the
+/// flag the same request is refused `403` (K-759).
+#[test]
+fn a_foreign_origin_is_served_only_without_web_auth() {
+    let headers = "Origin: http://evil.test\r\n";
+    let (shim, addr) = shim_with(Options::default());
+    let (code, body) = get_with(addr, "/server/info", headers);
+    assert_eq!(code, 403, "{body}");
+    assert!(!body.contains("Access-Control-Allow-Origin"), "{body}");
+    shim.shutdown();
+
+    let (shim, addr) = shim_with(Options {
+        disable_web_auth: true,
+        ..Options::default()
+    });
+    let (code, body) = get_with(addr, "/server/info", headers);
+    assert_eq!(code, 200, "{body}");
+    let lower = body.to_ascii_lowercase();
+    assert!(
+        lower.contains("access-control-allow-origin: http://evil.test"),
+        "{body}"
+    );
+    assert!(
+        lower.contains("access-control-allow-credentials: true"),
+        "{body}"
+    );
+    shim.shutdown();
+}

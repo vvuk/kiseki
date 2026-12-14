@@ -30,6 +30,14 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
+    if shim.opts.disable_web_auth {
+        eprintln!(
+            "{}",
+            kiseki_term::notice(format!(
+                "--disable-web-auth: no trusted-range and no Origin check on {bound}: anyone who reaches this port controls the printer"
+            ))
+        );
+    }
     println!("ks-moonraker: serving http://{bound} (daemon socket {socket})");
     // The listener and the daemon's reader thread do the work; this
     // thread only keeps the process alive.

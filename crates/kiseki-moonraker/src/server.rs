@@ -22,6 +22,10 @@
 //! what stands in for the API key this stage has not got: a tag on
 //! someone else's page cannot reach the printer. There are no API keys
 //! and no users in this stage, and `access.info` says so.
+//!
+//! `--disable-web-auth` switches all three checks off (`allows`,
+//! `allows_page` and `allows_fetch_site` are always true): every origin
+//! is echoed with `Access-Control-Allow-Credentials: true`.
 
 use crate::jsonrpc::{self, Incoming, RpcError};
 use crate::methods;

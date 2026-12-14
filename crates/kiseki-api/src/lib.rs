@@ -41,6 +41,25 @@ pub const API_VERSION: u32 = 0;
 
 /// Default TCP address of the WebSocket (and the web app's files).
 pub const DEFAULT_ADDR: &str = "127.0.0.1:8780";
+/// Default port of [`DEFAULT_ADDR`].
+pub const DEFAULT_PORT: u16 = 8780;
+
+/// A `--listen` value as `ADDR:PORT`: a bare IP address (`0.0.0.0`,
+/// `192.168.1.5`, `::`, `[::]`) gets `default_port`; anything else
+/// (`ADDR:PORT`, `host:port`, a host name) is returned trimmed.
+pub fn listen_addr(text: &str, default_port: u16) -> String {
+    let t = text.trim();
+    let bare = t
+        .strip_prefix('[')
+        .and_then(|r| r.strip_suffix(']'))
+        .unwrap_or(t);
+    match bare.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => format!("{ip}:{default_port}"),
+        Ok(std::net::IpAddr::V6(ip)) => format!("[{ip}]:{default_port}"),
+        Err(_) => t.to_string(),
+    }
+}
+
 /// Path of the WebSocket on the TCP port.
 pub const WS_PATH: &str = "/api/ws";
 /// Prefix of the upload path on the TCP port: `PUT /api/files/NAME` with
@@ -2658,6 +2677,22 @@ pub struct ConsoleEntry {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_bare_ip_gets_the_default_port() {
+        let l = |t: &str| super::listen_addr(t, 8780);
+        assert_eq!(l("0.0.0.0"), "0.0.0.0:8780");
+        assert_eq!(l("192.168.1.5"), "192.168.1.5:8780");
+        assert_eq!(l("::"), "[::]:8780");
+        assert_eq!(l("[::]"), "[::]:8780");
+        assert_eq!(l("::1"), "[::1]:8780");
+        // Already with a port, or a name: unchanged.
+        assert_eq!(l("0.0.0.0:9000"), "0.0.0.0:9000");
+        assert_eq!(l("[::]:9000"), "[::]:9000");
+        assert_eq!(l("printer.local:80"), "printer.local:80");
+        assert_eq!(l("localhost"), "localhost");
+        assert_eq!(super::listen_addr("10.0.0.2", 7125), "10.0.0.2:7125");
+    }
+
     #[test]
     fn exclude_object_job_parameter_forms() {
         let p = |v: serde_json::Value| serde_json::from_value::<ExcludeObjectParams>(v);

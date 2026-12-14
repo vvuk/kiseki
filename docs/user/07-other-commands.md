@@ -64,7 +64,7 @@ before or after the command) and the command's own arguments in any order:
 | `--no-rt` | Do not ask for real-time thread priority. |
 | `--telemetry` | Serve the monitor feed on the `--listen` port; see [below](#telemetry-and-the-monitor). |
 | `--quiet` | Print only errors and the final line. |
-| `--socket PATH`, `--listen ADDR:PORT` | Listen for clients, so that `ks --socket PATH` can watch or cancel the run. |
+| `--socket PATH`, `--listen ADDR[:PORT]` | Listen for clients (a bare IP address uses port 8780), so that `ks --socket PATH` can watch or cancel the run. |
 | `--data DIR` | The data directory. The default is a temporary one that is removed at exit. |
 
 ### Exit codes and signals

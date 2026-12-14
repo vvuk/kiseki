@@ -383,7 +383,7 @@ fn login_sets_a_cookie_that_opens_the_socket() {
     std::fs::remove_dir_all(&b).unwrap();
 }
 
-/// `--disable-web-auth-token`: a wildcard port starts with no token store
+/// `--disable-web-auth`: a wildcard port starts with no token store
 /// and needs nothing, even with `require_token` set; any origin is let in
 /// (a host name, a forwarded port).
 #[test]

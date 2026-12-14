@@ -44,16 +44,16 @@
 //! * `--socket PATH`: the Unix socket (default
 //!   `$XDG_RUNTIME_DIR/kiseki.sock`, mode 0600; required when
 //!   `XDG_RUNTIME_DIR` is not set).
-//! * `--listen ADDR:PORT`: the WebSocket (`/api/ws`) and the web app
+//! * `--listen ADDR[:PORT]` (a bare IP uses 8780): the WebSocket (`/api/ws`) and the web app
 //!   (default `127.0.0.1:8780`). Any process of any local user can open
 //!   the loopback port (`--no-listen`: the owner-only socket alone). An
 //!   address that is not loopback is reachable from the network: every
 //!   `/api/` request there needs an API token, and the daemon refuses to
 //!   start without one (`docs/daemon-front-door-proposal.md` section 3).
 //! * `--require-token`: the same on a loopback port (behind a local proxy).
-//! * `--disable-web-auth-token`: no token and no Origin check on any
-//!   address, and the default listen address becomes `0.0.0.0:8780`
-//!   (every interface); anyone who can reach the port, or any page a
+//! * `--disable-web-auth`: no token and no Origin check on any
+//!   address (the listen address stays the default; `--listen 0.0.0.0`
+//!   opens the port); anyone who can reach the port, or any page a
 //!   browser on the network opens, controls the printer.
 //! * `token add NAME | list | remove NAME`: the token file
 //!   `<data>/tokens` (mode 0600), whether or not the daemon runs; `add`
@@ -199,7 +199,7 @@ struct Opts {
     listen: Option<String>,
     allow_origins: Vec<String>,
     require_token: bool,
-    /// `--disable-web-auth-token` (daemon only).
+    /// `--disable-web-auth` (daemon only).
     disable_token: bool,
     static_dir: Option<PathBuf>,
     /// `--no-telemetry` (daemon only).
@@ -436,7 +436,9 @@ impl Opts {
         self.load(o.load);
         self.machine(o.sim, o.machine);
         self.socket = o.socket;
-        self.listen = o.listen;
+        self.listen = o
+            .listen
+            .map(|l| kiseki_api::listen_addr(&l, kiseki_api::DEFAULT_PORT));
         self.data = o.data;
         self.telemetry = o.telemetry;
         self.quiet = o.quiet;
@@ -533,11 +535,7 @@ fn daemon(config: PathBuf, d: cli::ServeArgs) -> Result<Opts, String> {
     }
     o.listen = match (a.listen, a.no_listen) {
         (_, true) => None,
-        (Some(l), false) => Some(l),
-        // `--disable-web-auth-token`: every address, the default port.
-        (None, false) if a.disable_token => {
-            Some(kiseki_api::DEFAULT_ADDR.replace("127.0.0.1", "0.0.0.0"))
-        }
+        (Some(l), false) => Some(kiseki_api::listen_addr(&l, kiseki_api::DEFAULT_PORT)),
         (None, false) => Some(kiseki_api::DEFAULT_ADDR.into()),
     };
     o.allow_origins = a.allow_origins;
@@ -1168,7 +1166,7 @@ fn run(o: Opts) -> Result<i32, String> {
             errln!(
                 "{}",
                 kiseki_term::notice(format!(
-                    "--disable-web-auth-token: no token and no Origin check on {a}: anyone who reaches this port controls the printer"
+                    "--disable-web-auth: no token and no Origin check on {a}: anyone who reaches this port controls the printer"
                 ))
             );
         }
@@ -1356,7 +1354,7 @@ fn replay_cmd(a: cli::ReplayArgs) -> i32 {
     let mut o = ReplayOptions::new(a.file);
     o.speed = a.speed;
     o.skip_gaps = !a.no_skip;
-    o.addr = a.listen;
+    o.addr = kiseki_api::listen_addr(&a.listen, kiseki_api::DEFAULT_PORT);
     o.static_dir = a.static_dir;
     let mut signals = match signal_hook::iterator::Signals::new([
         signal_hook::consts::SIGINT,
@@ -2142,15 +2140,30 @@ mod tests {
     }
 
     #[test]
-    fn disable_web_auth_token() {
+    fn disable_web_auth() {
         let l = |a: &str| p(a).ok().map(|o| (o.disable_token, o.listen));
-        // Every interface on the default port, or the address given.
+        // The listen address is the default unless given; a bare IP gets
+        // the default port.
         assert_eq!(
-            l("serve --config c.kdl --socket /s --disable-web-auth-token"),
+            l("serve --config c.kdl --socket /s --disable-web-auth"),
+            Some((true, Some(kiseki_api::DEFAULT_ADDR.into())))
+        );
+        assert_eq!(
+            l("serve --config c.kdl --socket /s --disable-web-auth --listen 0.0.0.0"),
             Some((true, Some("0.0.0.0:8780".into())))
         );
         assert_eq!(
-            l("serve --config c.kdl --socket /s --disable-web-auth-token --listen 10.0.0.2:9000"),
+            l("serve --config c.kdl --socket /s --listen [::]"),
+            Some((false, Some("[::]:8780".into())))
+        );
+        assert!(p("serve --config c.kdl --socket /s --disable-web-auth-token").is_err());
+        let one = |a: &str| p(a).ok().map(|o| o.listen);
+        assert_eq!(
+            one("run --config c.kdl f.gcode --telemetry --listen 192.168.1.5"),
+            Some(Some("192.168.1.5:8780".into()))
+        );
+        assert_eq!(
+            l("serve --config c.kdl --socket /s --disable-web-auth --listen 10.0.0.2:9000"),
             Some((true, Some("10.0.0.2:9000".into())))
         );
         assert_eq!(
@@ -2162,11 +2175,11 @@ mod tests {
             Some((false, None))
         );
         for bad in [
-            "serve --config c.kdl --socket /s --disable-web-auth-token --require-token",
-            "serve --config c.kdl --socket /s --disable-web-auth-token --no-listen",
+            "serve --config c.kdl --socket /s --disable-web-auth --require-token",
+            "serve --config c.kdl --socket /s --disable-web-auth --no-listen",
             "serve --config c.kdl --socket /s --listen 127.0.0.1:1 --no-listen",
-            "check --config c.kdl --disable-web-auth-token",
-            "exec --config c.kdl --disable-web-auth-token G28",
+            "check --config c.kdl --disable-web-auth",
+            "exec --config c.kdl --disable-web-auth G28",
         ] {
             assert!(p(bad).is_err(), "{bad}");
         }

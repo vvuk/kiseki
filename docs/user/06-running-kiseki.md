@@ -71,11 +71,11 @@ commands, `ks-printer serve --help` the daemon's options grouped, and
 | `--board-dir DIR`, `--include-dir DIR` | extra directories to search for board files and included files | |
 | `--sim` | use simulated devices | real devices |
 | `--socket PATH` | the Unix socket for clients | `$XDG_RUNTIME_DIR/kiseki.sock` |
-| `--listen ADDR:PORT` | the address for the web pages, the WebSocket API and uploads | `127.0.0.1:8780` |
+| `--listen ADDR[:PORT]` | the address for the web pages, the WebSocket API and uploads; a bare IP address (`0.0.0.0`, `192.168.1.5`, `::`) uses port 8780 | `127.0.0.1:8780` |
 | `--no-listen` | do not open a TCP port (not with `--listen`) | |
 | `--allow-origin ORIGIN` | a further web origin that may connect; repeatable | none |
 | `--require-token` | require an API token on a loopback port too (see [Access](#access)) | only off loopback |
-| `--disable-web-auth-token` | never require an API token, on any address, and allow pages from any origin; the default `--listen` becomes `0.0.0.0:8780` (see [Access](#access)) | off |
+| `--disable-web-auth` | never require an API token, on any address, and allow pages from any origin; `--listen` is not changed, add `--listen 0.0.0.0` to open the port (see [Access](#access)) | off |
 | `--static DIR` | the built web pages | `web/dist` |
 | `--no-telemetry` | no telemetry: no sampler, no Monitor page feed | on |
 | `--telemetry-history-mb N` | memory for the Monitor page's history, MB (4 to 1024; not with `--no-listen`, which serves no Monitor page) | 32 |
@@ -1134,9 +1134,11 @@ Using a token:
 `--require-token` asks for a token on a loopback port too, for a daemon
 behind a reverse proxy on the same host.
 
-`--disable-web-auth-token` does the opposite: the daemon listens on every
-interface (`0.0.0.0:8780` unless `--listen` says otherwise) and no request
-needs a token, so anyone who can reach the port controls the printer. The
+`--disable-web-auth` does the opposite: no request needs a token on any
+address, so anyone who can reach the port controls the printer. It does
+not change where the daemon listens (`127.0.0.1:8780` unless `--listen`
+says otherwise): add `--listen 0.0.0.0` to open the port on every
+interface. The
 page may come from any origin too (a host name such as
 `http://printer.local:8780`, a forwarded port), with no `--allow-origin`;
 that also means a page of another site, opened in a browser on the same

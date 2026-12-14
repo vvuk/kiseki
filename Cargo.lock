@@ -1043,6 +1043,7 @@ dependencies = [
  "kiseki-kdl",
  "kiseki-machine",
  "kiseki-printer",
+ "kiseki-term",
  "kiseki-time",
  "serde",
  "serde_json",

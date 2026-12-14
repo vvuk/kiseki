@@ -24,11 +24,12 @@ on `127.0.0.1:8780`, the defaults `ks-printer` uses. The options:
 
 | option | what it does |
 |---|---|
-| `--listen ADDR:PORT` | where to serve (default `127.0.0.1:7125`) |
+| `--listen ADDR[:PORT]` | where to serve (default `127.0.0.1:7125`; a bare IP address such as `0.0.0.0` uses port 7125) |
 | `--socket PATH` | the daemon's Unix socket |
 | `--daemon-http ADDR:PORT` | the daemon's TCP port, which uploads go through |
 | `--daemon-token-file PATH` | a file holding one API token of the daemon, if it needs one |
 | `--trusted CIDR` | a client address or range allowed to use the API (repeatable) |
+| `--disable-web-auth` | no `--trusted` check and no origin check, on any address; the listen address is not changed (see below) |
 | `--cors ORIGIN` | a browser origin allowed to use the API (repeatable) |
 | `--static DIR` | serve a front-end build from `DIR` on the same port |
 | `--data DIR` | the shim's own data directory (the front end's settings, the file metadata and previews, the print history) |
@@ -37,7 +38,7 @@ Clients on loopback are always served. To reach the printer from another
 machine you must both listen off loopback and say who may connect:
 
 ```sh
-ks-moonraker --listen 0.0.0.0:7125 --trusted 192.168.1.0/24
+ks-moonraker --listen 0.0.0.0 --trusted 192.168.1.0/24
 ```
 
 Without a `--trusted` range it refuses to start on a non-loopback
@@ -45,6 +46,14 @@ address, rather than answer anyone who can reach the port. There is no
 password and no API key: anything inside the trusted ranges can move the
 printer, exactly as the daemon's own door works
 ([Safety and limits](02-safety-and-limits.md)).
+
+`--disable-web-auth` turns both checks off: every address is served
+without a `--trusted` range, and a page from any origin may use the API.
+It does not change where the shim listens (still `127.0.0.1:7125`); add
+`--listen 0.0.0.0` to open the port. Anyone who can reach the port, and
+any page of another site opened in a browser on that network, controls
+the printer. The shim prints a warning at start. Use it only on a
+network where every device and browser is trusted.
 
 **Do not put a reverse proxy in front of it.** Only the address the
 connection comes from decides who is asking, and `X-Forwarded-For` is

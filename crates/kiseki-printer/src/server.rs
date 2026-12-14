@@ -290,7 +290,7 @@ pub struct ServerOptions {
     /// bound to any other address always requires one.
     pub require_token: bool,
     /// Never require a token, on any address, and allow every origin
-    /// (`--disable-web-auth-token`): the TCP port is open to anyone who
+    /// (`--disable-web-auth`): the TCP port is open to anyone who
     /// can reach it, and to any page. Wins over `require_token`.
     pub disable_token: bool,
     /// The monitor's feed the TCP port serves; `None` (`--no-telemetry`,
@@ -992,7 +992,7 @@ struct HttpAuth {
     refusals: Refusals,
     /// The monitor's feed (`None`: its paths answer `404`).
     feed: Option<crate::monitor::Feed>,
-    /// Every origin is allowed (`--disable-web-auth-token`).
+    /// Every origin is allowed (`--disable-web-auth`).
     any_origin: bool,
 }
 

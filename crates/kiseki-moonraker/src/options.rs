@@ -22,12 +22,13 @@ the daemon's own host.
 
 It has no authentication of its own: a client on loopback is always served, any other \
 address must be in a --trusted range (else 401), and a browser page's origin must be the \
-shim's own or in the --cors list.";
+shim's own or in the --cors list. --disable-web-auth turns both checks off.";
 
 const AFTER_HELP: &str = "\
 Examples:
   ks-moonraker
-  ks-moonraker --listen 0.0.0.0:7125 --trusted 192.168.1.0/24
+  ks-moonraker --listen 0.0.0.0 --trusted 192.168.1.0/24
+  ks-moonraker --listen 0.0.0.0 --disable-web-auth
   ks-moonraker --static /srv/fluidd";
 
 /// `ks-moonraker`'s command line.
@@ -41,9 +42,9 @@ Examples:
     max_term_width = 100
 )]
 pub struct Cli {
-    /// Serve here. An address that is not loopback needs at least one
-    /// --trusted range.
-    #[arg(long, value_name = "ADDR:PORT", default_value = DEFAULT_LISTEN)]
+    /// Serve here; a bare IP address uses port 7125. An address that is not
+    /// loopback needs at least one --trusted range (or --disable-web-auth).
+    #[arg(long, value_name = "ADDR[:PORT]", default_value = DEFAULT_LISTEN)]
     pub listen: String,
     /// The daemon's Unix socket (default $XDG_RUNTIME_DIR/kiseki.sock;
     /// required when XDG_RUNTIME_DIR is not set).
@@ -62,6 +63,12 @@ pub struct Cli {
     /// `*.suffix` are allowed).
     #[arg(long, value_name = "ORIGIN")]
     pub cors: Vec<String>,
+    /// No trusted-range check and no Origin / CORS check, on any address:
+    /// anyone who can reach the port, or any page a browser on the network
+    /// opens, controls the printer. The listen address stays the default:
+    /// add --listen 0.0.0.0 to open the port.
+    #[arg(long = "disable-web-auth")]
+    pub disable_web_auth: bool,
     /// Serve a front-end build (Fluidd, Mainsail) from DIR on the same
     /// port.
     #[arg(long = "static", value_name = "DIR")]
@@ -76,12 +83,13 @@ impl Cli {
     /// What this command line means, or why it is refused.
     pub fn options(self) -> Result<Options, String> {
         let o = Options {
-            listen: self.listen,
+            listen: kiseki_api::listen_addr(&self.listen, DEFAULT_PORT),
             socket: self.socket.or_else(kiseki_api::default_socket),
             daemon_http: self.daemon_http,
             daemon_token_file: self.daemon_token_file,
             trusted: self.trusted,
             cors: self.cors,
+            disable_web_auth: self.disable_web_auth,
             static_dir: self.static_dir,
             data: self.data,
         };
@@ -117,6 +125,9 @@ pub fn exit_code(kind: clap::error::ErrorKind) -> i32 {
         _ => 64,
     }
 }
+
+/// The default port of [`DEFAULT_LISTEN`].
+pub const DEFAULT_PORT: u16 = 7125;
 
 /// Where the shim listens by default.
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:7125";
@@ -203,6 +214,8 @@ pub struct Options {
     pub trusted: Vec<Cidr>,
     /// Browser origins allowed.
     pub cors: Vec<String>,
+    /// `--disable-web-auth`: no trusted-range and no Origin checks.
+    pub disable_web_auth: bool,
     /// A front-end build to serve.
     pub static_dir: Option<PathBuf>,
     /// The shim's data directory, when it was given.
@@ -218,6 +231,7 @@ impl Default for Options {
             daemon_token_file: None,
             trusted: Vec::new(),
             cors: Vec::new(),
+            disable_web_auth: false,
             static_dir: None,
             data: None,
         }
@@ -230,11 +244,11 @@ impl Options {
         let addr: SocketAddr = self
             .listen
             .parse()
-            .map_err(|_| format!("--listen {}: not ADDR:PORT", self.listen))?;
-        if !addr.ip().is_loopback() && self.trusted.is_empty() {
+            .map_err(|_| format!("--listen {}: not ADDR:PORT or an IP address", self.listen))?;
+        if !addr.ip().is_loopback() && self.trusted.is_empty() && !self.disable_web_auth {
             return Err(format!(
-                "--listen {} is not loopback: name at least one --trusted CIDR, \
-                 or the printer would answer anyone who can reach this port",
+                "--listen {} is not loopback: name at least one --trusted CIDR \
+                 (or pass --disable-web-auth), or the printer would answer anyone who can reach this port",
                 self.listen
             ));
         }
@@ -250,6 +264,9 @@ impl Options {
     /// May a client at `ip` use the API? Loopback always may; anything
     /// else must be in a `--trusted` range.
     pub fn allows(&self, ip: IpAddr) -> bool {
+        if self.disable_web_auth {
+            return true;
+        }
         let mapped = match ip {
             IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
             v4 => v4,
@@ -282,6 +299,9 @@ impl Options {
     /// says; any other page must be in the `--cors` list. `own` is
     /// [`own_origins`] of the address **this connection** arrived on.
     pub fn allows_page(&self, origin: Option<&str>, own: &[String]) -> bool {
+        if self.disable_web_auth {
+            return true;
+        }
         match origin {
             // Not a browser (a program sends no `Origin`).
             None => true,
@@ -303,6 +323,9 @@ impl Options {
         origin: Option<&str>,
         own: &[String],
     ) -> bool {
+        if self.disable_web_auth {
+            return true;
+        }
         match site {
             Some(s) if s.trim().eq_ignore_ascii_case("cross-site") => {
                 origin.is_some_and(|o| self.allows_page(Some(o), own))
@@ -418,6 +441,47 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_ip_listens_on_the_default_port() {
+        let l = |a: &str| {
+            parse(&["--socket", "/s", "--disable-web-auth", "--listen", a])
+                .unwrap()
+                .listen
+        };
+        assert_eq!(l("0.0.0.0"), "0.0.0.0:7125");
+        assert_eq!(l("192.168.1.5"), "192.168.1.5:7125");
+        assert_eq!(l("::"), "[::]:7125");
+        assert_eq!(l("[::]"), "[::]:7125");
+        assert_eq!(l("0.0.0.0:9000"), "0.0.0.0:9000");
+    }
+
+    #[test]
+    fn disabling_web_auth_opens_everything_and_keeps_the_default_address() {
+        let o = parse(&["--socket", "/s", "--disable-web-auth"]).unwrap();
+        assert_eq!(o.listen, "127.0.0.1:7125");
+        assert!(o.disable_web_auth);
+        assert!(o.allows("10.1.1.1".parse().unwrap()));
+        let own = own_origins(&"192.168.1.20:7125".parse().unwrap());
+        assert!(o.allows_page(Some("http://evil.test"), &own));
+        assert!(o.allows_fetch_site(Some("cross-site"), None, &own));
+        // Without it the same checks refuse.
+        let shut = parse(&["--socket", "/s"]).unwrap();
+        assert!(!shut.allows("10.1.1.1".parse().unwrap()));
+        assert!(!shut.allows_page(Some("http://evil.test"), &own));
+        // A public address needs no --trusted now.
+        assert!(
+            parse(&[
+                "--socket",
+                "/s",
+                "--disable-web-auth",
+                "--listen",
+                "0.0.0.0"
+            ])
+            .is_ok()
+        );
+        assert!(parse(&["--socket", "/s", "--listen", "0.0.0.0"]).is_err());
+    }
+
+    #[test]
     fn bad_arguments_are_named() {
         assert!(parse(&["--nope"]).unwrap_err().contains("--nope"));
         assert!(
@@ -429,7 +493,7 @@ mod tests {
         assert!(
             parse(&["--socket", "/s", "--listen", "nope"])
                 .unwrap_err()
-                .contains("ADDR:PORT")
+                .contains("ADDR:PORT or an IP address")
         );
         assert!(
             parse(&["--socket", "/s", "--trusted", "10.0.0.0/40"])

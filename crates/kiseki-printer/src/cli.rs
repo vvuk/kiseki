@@ -272,13 +272,14 @@ pub struct DaemonApi {
     #[arg(long, value_name = "PATH")]
     pub socket: Option<PathBuf>,
     /// The TCP address of the WebSocket (/api/ws), the web app and the
-    /// monitor feed (default 127.0.0.1:8780).
+    /// monitor feed (default 127.0.0.1:8780; a bare IP address uses port
+    /// 8780).
     ///
     /// Any local user can open the loopback port. An address that is not
     /// loopback is reachable from the network: every /api/ request there
     /// needs an API token (`ks-printer token add`), and the daemon refuses to
     /// start without one.
-    #[arg(long, value_name = "ADDR:PORT")]
+    #[arg(long, value_name = "ADDR[:PORT]")]
     pub listen: Option<String>,
     /// No TCP port: the owner-only Unix socket alone (no web app, no monitor
     /// feed).
@@ -291,10 +292,10 @@ pub struct DaemonApi {
     /// Require an API token on a loopback port too (behind a local proxy).
     #[arg(long = "require-token")]
     pub require_token: bool,
-    /// No token and no Origin check on any address; the default listen
-    /// address becomes 0.0.0.0:8780. Anyone who can reach the port controls
-    /// the printer.
-    #[arg(long = "disable-web-auth-token", conflicts_with_all = ["require_token", "no_listen"])]
+    /// No token and no Origin check on any address (the listen address stays
+    /// the default: add --listen 0.0.0.0 to open the port). Anyone who can
+    /// reach the port controls the printer.
+    #[arg(long = "disable-web-auth", conflicts_with_all = ["require_token", "no_listen"])]
     pub disable_token: bool,
     /// The web app's files (default: the built web app, if found).
     #[arg(long = "static", value_name = "DIR")]
@@ -355,8 +356,8 @@ pub struct OneShot {
     #[arg(long, value_name = "PATH", help_heading = "API")]
     pub socket: Option<PathBuf>,
     /// Also serve the API (and with --telemetry the monitor feed) on this TCP
-    /// address while it runs.
-    #[arg(long, value_name = "ADDR:PORT", help_heading = "API")]
+    /// address while it runs (a bare IP address uses port 8780).
+    #[arg(long, value_name = "ADDR[:PORT]", help_heading = "API")]
     pub listen: Option<String>,
     /// The data directory (default: a private temporary one, removed at
     /// exit, with no latch and no journal).
@@ -411,9 +412,9 @@ pub struct ReplayArgs {
     /// Do not skip the gaps in the recording.
     #[arg(long = "no-skip")]
     pub no_skip: bool,
-    /// The TCP address to serve on. Not loopback: reachable from the network
-    /// with no authentication.
-    #[arg(long, value_name = "ADDR:PORT", default_value = kiseki_printer::replay::DEFAULT_ADDR)]
+    /// The TCP address to serve on (a bare IP address uses port 8780). Not
+    /// loopback: reachable from the network with no authentication.
+    #[arg(long, value_name = "ADDR[:PORT]", default_value = kiseki_printer::replay::DEFAULT_ADDR)]
     pub listen: String,
     /// The web app's files (default: the built web app, if found).
     #[arg(long = "static", value_name = "DIR")]
