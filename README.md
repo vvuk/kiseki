@@ -38,7 +38,7 @@ without issues; not yet ready for general printing.
 
 ## Build and test
 
-Requires a recent stable Rust (1.90 or newer).
+Requires a recent stable Rust (1.95 or newer).
 
 ```sh
 cargo test --workspace

@@ -11,7 +11,7 @@ firmware, on your computer.
 
 ## What you need
 
-Linux and stable Rust 1.90 or newer (`rustup`) are enough for the host
+Linux and stable Rust 1.95 or newer (`rustup`) are enough for the host
 programs and the simulator. The rest depends on what you want to do:
 
 | to | you need |
