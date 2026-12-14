@@ -166,7 +166,7 @@ requested bus with it (`i2c::check_bus`: board number, or both pin
 codes) before any bus traffic, answers `Bus` on a mismatch (no bus
 recovery) and logs the pins it was built for. The reply carries no pins,
 so the host message says to rebuild the image from the config (`cargo
-build-fw`, which takes the bus from the config's `i2c-bus`).
+fw build`, which takes the bus from the config's `i2c-bus`).
 
 `EddyProbeReading` = `Data(u32)` (MSB << 16 | LSB as read, flags in 31:28),
 `Status(u16)` (STATUS with a fatal error bit), `Bus` (I2C failure),
@@ -253,7 +253,7 @@ probe bus, 0 otherwise.
   unset or `off` = no I2C bus and no probe (there is no default bus: user
   decision 2026-12-08, a device opens a bus only when the printer config
   declares it); an `i2c-bus` name; or `<scl>,<sda>` as header references
-  (`EXP1.4,EXP1.5`) or `@<pin>`. `cargo build-fw` derives it from the
+  (`EXP1.4,EXP1.5`) or `@<pin>`. `cargo fw` derives it from the
   config's `i2c-bus` declaration on the device alone (the board bus's name,
   or `@<scl>,@<sda>`), never from the `eddy-probe` node, which names that
   declaration with `bus=` (a board probe taken by `from=` too); a declared

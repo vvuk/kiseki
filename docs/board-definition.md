@@ -152,7 +152,7 @@ children are `chip` and `reference-clock`, in the printer config's grammar
   `eddy-probe "<n>" from="<device>:<name>" bus="<printer i2c-bus>"`, the
   bus declared on the probe's board bus (`i2c-bus "<printer i2c-bus>"
   from="<device>:<board i2c-bus>"`; a device opens a bus only when the
-  config declares it). A board-mode build (`cargo build-fw <board>
+  config declares it). A board-mode build (`cargo fw build <board>
   --board`) declares that bus, under the board bus's name, and compiles
   the probe in.
 * It is in the hash as its children in a canonical text (formatting and
@@ -619,7 +619,7 @@ remove "pwm-output" "FAN2"
   position, new nodes are appended in file order.
 * `based-on "<id>"` is looked up as `<id>.board.kdl` beside the board file
   being loaded, and nowhere else (`Board::load`). The host loader, `cargo
-  build-fw` and the firmware build script all call that one function on the
+  fw` and the firmware build script all call that one function on the
   resolved board file, so they cannot disagree. A derived board and its base
   therefore live in one directory; where the derived file itself is found
   (`--board-dir`, the config's directory, `boards/`, `../boards/`) is the
@@ -684,7 +684,7 @@ Decided 2026-11-25.
   which returns the overridden MCU, the chosen link and the reserved-pin set
   (non-chosen links' pins are left out). The firmware build script takes
   these choices as `link`, `bootloader` and `flash-kib`,
-  which `cargo build-fw` sets from the printer config (`fw/README.md`).
+  which `cargo fw` sets from the printer config (`fw/README.md`).
 
 
 

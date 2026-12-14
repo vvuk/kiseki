@@ -19,7 +19,7 @@
 // Run it on the simulator:
 //   ks-printer serve --config configs/printers/sovol-zero.kdl --sim   (daemon; `ks console`)
 //   ks-printer check --config configs/printers/sovol-zero.kdl --sim
-// Images: cargo build-fw configs/printers/sovol-zero.kdl --device main
+// Images: cargo fw build configs/printers/sovol-zero.kdl --device main
 //         (and --device toolhead)
 //
 // NOT A PRINTING CONFIG YET:
@@ -36,7 +36,7 @@
 format-version 1
 
 device "main" board="sovol-zero-main" {
-    // A placeholder id: `cargo build-fw` bakes the config's id into the
+    // A placeholder id: `cargo fw` bakes the config's id into the
     // image; each machine's file gives its own (configs/machines/).
     link "usb" id="zero-main"
     // The toolhead's CAN bus, forwarded to the host as can0. The OS sets

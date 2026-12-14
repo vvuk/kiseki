@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Board mode: `cargo build-fw <board> --board [--config-node KDL]...` builds
+//! Board mode: `cargo fw build <board> --board [--config-node KDL]...` builds
 //! a printer config made in memory, one device `main` on the board with its
 //! first link, plus the `--config-node` layers
 //! (`docs/board-mode-config-proposal.md` section 2). From the loaded view on
@@ -17,7 +17,7 @@ use kiseki_config::{DEVICE_CHILD_NAMES, LoadOptions, PrinterConfig};
 use kiseki_kdl::Ctx;
 use std::path::{Path, PathBuf};
 
-/// The name of the generated base in diagnostics and `--print`.
+/// The name of the generated base in diagnostics and `print`.
 pub const BASE_NAME: &str = "board mode config";
 
 /// The device's name in board mode (fixed, user decision 2026-12-02).
@@ -43,7 +43,7 @@ pub struct BoardConfig {
 }
 
 impl BoardConfig {
-    /// The config as `--print` shows it: every layer with its name.
+    /// The config as `print` shows it: every layer with its name.
     pub fn describe(&self) -> String {
         let mut s = String::new();
         for (name, text) in &self.layers {

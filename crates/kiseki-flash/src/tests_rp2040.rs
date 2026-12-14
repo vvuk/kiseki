@@ -930,7 +930,7 @@ fn a_transfer_timeout_resets_the_interface_before_giving_up() {
     assert!(!f.rom().rebooted, "never rebooted after a failure");
 }
 
-/// `cargo build-fw --flash --elf` for the Eddy USB: a matching prebuilt image
+/// `ks-fw flash --elf` for the Eddy USB: a matching prebuilt image
 /// flashes as usual, the image of another build is refused before the
 /// bootloader request.
 #[test]

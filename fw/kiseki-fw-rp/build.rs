@@ -5,7 +5,7 @@
 //! Reads the board definition file and generates `memory.x` and `board.rs`
 //! for an RP-series board (RP2040).
 //!
-//! Every option comes from the options file `cargo build-fw` writes
+//! Every option comes from the options file `cargo fw` writes
 //! (`KISEKI_BUILD_OPTIONS`); without one the build fails at once. The board
 //! is its `board`: a board id (`btt-eddy-usb`, the file
 //! `configs/boards/<id>.board.kdl`) or a path (relative paths are taken
@@ -78,7 +78,7 @@ fn main() {
         }
         Some(p) => repo.join(p),
         None => {
-            fail("the options file has no `board`: write it with `cargo build-fw` (fw/README.md)")
+            fail("the options file has no `board`: write it with `cargo fw build` (fw/README.md)")
         }
     };
     if let Some(dir) = board_path.parent() {
@@ -114,7 +114,7 @@ fn main() {
         );
     }
     // The device-instance choices (`link`, `bootloader`, `flash-kib`) the
-    // options state: the same function `cargo build-fw`'s plan resolves
+    // options state: the same function `cargo fw`'s plan resolves
     // with, so both compute the same build hash (K-622 review finding 1).
     let choices = kiseki_board::build_options::device_choices(&opts).unwrap_or_else(|e| fail(e));
     let device = board
@@ -145,7 +145,7 @@ fn main() {
     let target = std::env::var("TARGET").unwrap_or_default();
     if target != ChipFamily::Rp2040.target() {
         fail(format!(
-            "the RP2040 builds for {}, not {target}: build it with `cargo build-fw`",
+            "the RP2040 builds for {}, not {target}: build it with `cargo fw build`",
             ChipFamily::Rp2040.target(),
         ));
     }
@@ -216,7 +216,7 @@ fn main() {
         rs,
         "/// Device build hash, reported in identify: the must-match word (CPU, flash size or boot2, bootloader offset, board-name hash, link kind; `kiseki_board::build_word`) in the upper half, the config hash (board hash + chosen link name + the firmware-shaping options + the cargo features beyond the chip's + a term per bench option that changes the image: `BuildOptions::image_build_hash`) in the lower.\npub const BOARD_HASH: u64 = {:#018x};",
         {
-            // The function `cargo build-fw` computes the hash it expects
+            // The function `cargo fw` computes the hash it expects
             // with (a bench option set here adds its term, used or not).
             let chip_feats: Vec<&str> = chip_features("kiseki-fw-rp").collect();
             let features = extra_features(std::env::vars(), &chip_feats);
@@ -306,7 +306,7 @@ fn main() {
     }
 
     // The I2C bus, the eddy probe's: only with the `i2c-bus` option (a
-    // board i2c-bus name; `cargo build-fw` derives it from the printer config's
+    // board i2c-bus name; `cargo fw` derives it from the printer config's
     // `i2c-bus` declaration on this device; user decision 2026-12-08).
     // Without it the image never touches an I2C block or its pins. A board
     // bus only: pins (`<scl>,<sda>`) are refused (pin functions:

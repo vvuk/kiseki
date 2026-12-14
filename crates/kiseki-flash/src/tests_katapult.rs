@@ -1020,7 +1020,7 @@ fn an_image_inside_the_chips_flash_is_accepted_on_the_h723() {
     assert_eq!(img.len(), 130 * 1024);
 }
 
-/// `cargo build-fw --flash --elf`: a prebuilt image is flashed exactly as a
+/// `ks-fw flash --elf`: a prebuilt image is flashed exactly as a
 /// fresh one once its build identity matches.
 fn run_prebuilt(f: &mut KFake) -> Result<String, Failure> {
     kiseki_link::owner::private_lock_dir_for_tests();

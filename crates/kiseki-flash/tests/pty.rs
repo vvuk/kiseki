@@ -83,7 +83,7 @@ impl Bench {
         self.tool_script(probes, read, download, "exit 0", on_reset);
     }
 
-    /// The fake probe-rs with `run`'s shell too (`--run`).
+    /// The fake probe-rs with `run`'s shell too (`run`).
     fn tool_script(&self, probes: &str, read: &str, download: &str, run: &str, on_reset: &str) {
         let s = format!(
             "#!/bin/sh\necho \"$*\" >> '{log}'\ncase \"$1\" in\n\
@@ -594,7 +594,7 @@ fn uid_vector_through_the_firmware_report() {
 // The flash runs in a separate process (this test binary, `helper_flash`)
 // started by `setsid -c` on a pty: it leads its own session with the pty
 // as its controlling terminal and is the foreground process group, as
-// `cargo build-fw` is in a terminal (`cargo run` execs the tool on Unix).
+// `ks-fw` is in a terminal (`cargo run` execs the tool on Unix).
 // Ctrl-C is the byte 0x03 written to the pty master: the line discipline
 // sends SIGINT to the foreground group, exactly as a terminal does. The
 // fake `probe-rs` runs in its own group (`process_group(0)`), so only the
@@ -603,11 +603,11 @@ fn uid_vector_through_the_firmware_report() {
 /// Where the interrupt tests hold the fake probe-rs.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
-    /// `--flash`: `probe-rs download`.
+    /// `flash`: `probe-rs download`.
     FlashDownload,
-    /// `--run`: its `probe-rs download`.
+    /// `run`: its `probe-rs download`.
     RunDownload,
-    /// `--run`: `probe-rs run` (the log).
+    /// `run`: `probe-rs run` (the log).
     RunRun,
 }
 
@@ -639,8 +639,8 @@ impl Interrupted {
         Self::start_as(name, Phase::FlashDownload)
     }
 
-    /// As [`Interrupted::start`], for `phase`: `--flash`'s or `--run`'s
-    /// download, or `--run`'s `probe-rs run` (which then records a SIGINT
+    /// As [`Interrupted::start`], for `phase`: `flash`'s or `run`'s
+    /// download, or `run`'s `probe-rs run` (which then records a SIGINT
     /// in `sigint` and ends with exit 0, as probe-rs does on Ctrl-C).
     fn start_as(name: &str, phase: Phase) -> Self {
         let b = Bench::new(name);
@@ -931,7 +931,7 @@ fn sigterm_during_the_write_is_held_then_a_second_stops_it() {
     assert!(!log.contains("reset"), "{log}");
 }
 
-/// `--run` (review finding 3): Ctrl-C during the write is --flash's (held,
+/// `run` (review finding 3): Ctrl-C during the write is `flash`'s (held,
 /// the write let finish, nothing more: no `probe-rs run`), exit 1.
 #[test]
 fn run_ctrl_c_during_the_write_is_held_as_flash() {
@@ -957,7 +957,7 @@ fn run_ctrl_c_during_the_write_is_held_as_flash() {
     );
 }
 
-/// `--run`: Ctrl-C while `probe-rs run` streams the log reaches probe-rs as
+/// `run`: Ctrl-C while `probe-rs run` streams the log reaches probe-rs as
 /// SIGINT (its own way out), and the run ends normally, exit 0.
 #[test]
 fn run_ctrl_c_during_the_log_is_passed_on_and_ends_normally() {

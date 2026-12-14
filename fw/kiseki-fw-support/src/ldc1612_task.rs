@@ -361,7 +361,7 @@ async fn session<B: I2c, L: EddyProbeLink>(
                 Ok(m) => m,
                 Err(e) => {
                     log_warn!(
-                        "eddy probe: config names another bus than this image's (built for SCL 0x{=u8:x} SDA 0x{=u8:x}, board bus {}) or an unknown bus mode 0x{=u8:x}; rebuild from the config (cargo build-fw: its i2c-bus)",
+                        "eddy probe: config names another bus than this image's (built for SCL 0x{=u8:x} SDA 0x{=u8:x}, board bus {}) or an unknown bus mode 0x{=u8:x}; rebuild from the config (cargo fw build: its i2c-bus)",
                         built.scl,
                         built.sda,
                         built.board_index,

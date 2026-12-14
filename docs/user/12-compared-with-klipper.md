@@ -81,11 +81,11 @@ latency does not move the reference and the board keeps no step history.
 
 | | Klipper | Kiseki |
 |---|---|---|
-| a firmware image | generic for a chip (`make menuconfig`); the host assigns every pin at start | built for one board from its board file (pins, drivers, outputs), with the device id and options of the printer config baked in: `cargo build-fw printer.kdl --device main` |
+| a firmware image | generic for a chip (`make menuconfig`); the host assigns every pin at start | built for one board from its board file (pins, drivers, outputs), with the device id and options of the printer config baked in: `cargo fw build printer.kdl --device main` |
 | pins in the config | chip pins (`PB13`, `!PC2`, `^PA5`) | board names (`main:X`, `main:HE0`); the chip pins, polarities and pull-ups are in `configs/boards/<id>.board.kdl`, shared by the firmware build and the host |
 | config format | `printer.cfg`, sections of `key: value` | KDL, with `include` and node removal or replacement for variants |
 | calibration results | `SAVE_CONFIG` rewrites `printer.cfg` | the host never rewrites a user file; results go to files of their own beside it |
-| flashing | per-board procedures, or Katapult's flashtool | `cargo build-fw ... --flash`, with its own clients for Katapult (USB and CAN) and the RP2040 ROM, or a debug probe; it refuses a board that is moving or heating and succeeds only when the board answers with this build's hash |
+| flashing | per-board procedures, or Katapult's flashtool | `cargo fw flash ...`, with its own clients for Katapult (USB and CAN) and the RP2040 ROM, or a debug probe; it refuses a board that is moving or heating and succeeds only when the board answers with this build's hash |
 
 ### Host structure and API
 

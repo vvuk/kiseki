@@ -175,5 +175,5 @@ A device never needs the host in order to become safe:
 | schema hash | a 64-bit hash of the whole protocol schema (`SCHEMA_HASH`); host and device must match |
 | board file | `configs/boards/<id>.board.kdl`: a board's MCU, pins and resources |
 | printer config | a KDL file describing one printer in terms of board resources |
-| `cargo build-fw` | the firmware build tool (`ks-fw`): builds, and with `--flash` flashes, an image from a printer config or a board file |
+| `cargo fw` | the firmware build tool (`ks-fw`): builds (`build`), and flashes (`flash`), an image from a printer config or a board file |
 | bean | one work item in `.beans/` (the project's issue tracker) |

@@ -1,9 +1,9 @@
 [build]
-# Not an image default: `cargo build-fw` passes `--target` and DEFMT_LOG
+# Not an image default: `cargo fw` passes `--target` and DEFMT_LOG
 # itself. These serve rust-analyzer (fw/rust-analyzer.toml) and the
 # step-time bench (fw/step-time-bench). There are no per-chip aliases and no
-# runners: every image is built with `cargo build-fw` and run on a debug
-# probe with `cargo build-fw ... --run` (user decision 2026-12-08); a bare
+# runners: every image is built with `cargo fw build` and run on a debug
+# probe with `cargo fw run ...` (user decision 2026-12-08); a bare
 # `cargo build` here fails at once in the firmware build script.
 target = "thumbv6m-none-eabi"
 # Paths in the image do not depend on the checkout (rustc-remap.sh).

@@ -24,12 +24,12 @@ usage: scripts/deploy.sh HOST [PRINTER.kdl] [options]
 
   HOST          ssh host of the printer's computer
   PRINTER.kdl   a printer config: the firmware image of each of its devices is
-                built (cargo build-fw PRINTER.kdl --device NAME) and deployed
+                built (cargo fw build PRINTER.kdl --device NAME) and deployed
                 under fw/ (none without a config); it must be under configs/
 
 options:
   --no-build    deploy the host programs and web/dist already built (firmware
-                images still go through cargo build-fw, which rebuilds nothing
+                images still go through cargo fw build, which rebuilds nothing
                 that is up to date); DEPLOY then says the programs are prebuilt
   --no-fw       no firmware images
   --no-web      no web app
@@ -121,11 +121,11 @@ else
 fi
 
 # The config's devices, from the config loader itself (includes, `remove`,
-# comments): cargo build-fw names them when asked for a device that cannot
+# comments): cargo fw names them when asked for a device that cannot
 # exist.
 devices=
 if [ -n "$config" ] && [ -n "$fw" ]; then
-    out=$(cargo build-fw "$config" --device / --print 2>&1 || true)
+    out=$(cargo fw print "$config" --device / 2>&1 || true)
     # The `error: ` prefix is gone (K-733): match the line itself, so the
     # parser does not depend on the prefix.
     devices=$(printf '%s\n' "$out" | sed -n 's/.*no device `\/` in .*devices: //p' | tr -d ',')
@@ -148,10 +148,10 @@ for b in $bins; do
 done
 
 for d in $devices; do
-    # Also under --no-build: cargo build-fw is the only way to the image of
+    # Also under --no-build: cargo fw build is the only way to the image of
     # a config's device, and it rebuilds nothing that is up to date.
     echo "== firmware: $config --device $d"
-    cargo build-fw "$config" --device "$d" --out "$stage/fw"
+    cargo fw build "$config" --device "$d" --out "$stage/fw"
 done
 
 if [ -n "$web" ]; then

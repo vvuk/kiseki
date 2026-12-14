@@ -1481,7 +1481,7 @@ fn signal_pin(board: &kiseki_board::Board, reference: &str) -> Result<String, St
     }
 }
 
-/// The I2C bus from `i2c-bus` (`cargo build-fw` derives it from the
+/// The I2C bus from `i2c-bus` (`cargo fw` derives it from the
 /// printer config's `i2c-bus` declaration on this device, user decision
 /// 2026-12-08); the eddy probe runs on it. Unset or `off`: no bus (the
 /// image never clocks, configures or takes the pins of an I2C bus); a
@@ -1735,7 +1735,7 @@ pub fn f1_swd_bus_pins(what: &str, pins: &[String]) -> Result<(), String> {
 
 /// Refuse socket lines (a driver's own `comm-pin`) where the image cannot
 /// run them. Motors left unused ([`park_motors`]) do not count. The build
-/// script and `cargo build-fw` both call this.
+/// script and `cargo fw` both call this.
 ///
 /// * STM32H7: any pins (TIM6/TIM7 and DMA2 move every line, socket_bus.rs).
 /// * STM32F103: one line, on PA12 (socket_bus_f1.rs): one timer (TIM1)
@@ -1801,7 +1801,7 @@ pub fn f1_swd_option_pins(option: &str, spec: &str) -> Result<(), String> {
 }
 
 /// Whether this build has the driver SPI bus: the `spi-bus` option,
-/// which `cargo build-fw` derives from a printer
+/// which `cargo fw` derives from a printer
 /// config's `spi-bus` declaration on this device (user decision
 /// 2026-12-08); `off` or unset: none. The bus is opened (clocked,
 /// configured, its pins taken) only with the option. Its value is a board
@@ -1987,7 +1987,7 @@ pub fn driver_spi_render(r: &Resources) -> String {
 /// soldered driver or no socket, on a socket without a line, on an unused
 /// motor; a `tmc5160` module on a socket whose board names no SPI bus or
 /// whose bus is not the image's driver bus (`spi-bus`); modules not
-/// in board motor order (the canonical order `cargo build-fw` writes); a
+/// in board motor order (the canonical order `cargo fw` writes); a
 /// TMC2209 address above 3; a line entry on a chip other than the STM32H7,
 /// a UART bus entry on a chip other than the STM32G0, an SPI entry on the
 /// STM32F103's hardware SPI (its bit-banged bus is built).
@@ -2161,7 +2161,7 @@ pub fn driver_table(
 /// Refused: a name that is no board stepper, a soldered driver, no socket
 /// or a socket without a `comm-pin`; a socket with a table entry (a
 /// module); entries not in board motor order (the canonical order `cargo
-/// build-fw` writes), so a duplicate too; a comm pin another part of the
+/// fw` writes), so a duplicate too; a comm pin another part of the
 /// build uses; `low` and `pull-down` on a socket whose SPI bus is the one
 /// this image opens (`spi`): a fitted SPI module would see its chip select
 /// asserted and answer every datagram on the bus. `float` and `untouched`
@@ -2445,7 +2445,7 @@ pub fn driver_table_render(r: &Resources) -> String {
 }
 
 /// The accelerometer of this build: the `accelerometer` option
-/// (`accelerometer`, a board resource; `cargo build-fw` sets it from
+/// (`accelerometer`, a board resource; `cargo fw` sets it from
 /// an `accelerometer` node, user decision 2026-12-08), read on the SPI bus
 /// the `spi-bus` option names, which must be the board bus the sensor is
 /// on. `None`: no accelerometer option. Refused: the sensor's bus not
@@ -3026,7 +3026,7 @@ pub const PRECISE_DMA_TIMERS: [(u8, &str); 2] = [
 
 /// `step-output "precise-dma"`: refuses a board whose hardware PWM
 /// channels or LED chain name a timer of [`PRECISE_DMA_TIMERS`] (the
-/// check `cargo build-fw` runs before cargo; `build.rs` adds them to the
+/// check `cargo fw` runs before cargo; `build.rs` adds them to the
 /// reserved timers, with the same effect).
 pub fn precise_dma_timers(r: &Resources) -> Result<(), String> {
     let taken = |t: u8| PRECISE_DMA_TIMERS.iter().find(|(n, _)| *n == t);

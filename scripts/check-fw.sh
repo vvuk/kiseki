@@ -22,20 +22,20 @@
 #             refusals at build.rs and compile_error. Rarely: on demand, or
 #             daily in CI.
 #   --out DIR copy each image to DIR/<name>/ (<board>-<link>.elf, and .uf2),
-#             with DIR/<name>/print.txt (the --print text: options, hash,
+#             with DIR/<name>/print.txt (the `print` text: options, hash,
 #             `same as:`). Without it nothing beyond fw/target is kept, and
 #             each build overwrites the last of its target and profile.
 #   NAME...   only these test configs (a file stem, looked up in the normal
 #             set, then the full set; `full/NAME` is accepted), without the
 #             fixed steps.
 #
-# Each file is one image (docs/fw-test-configs-proposal.md): `cargo build-fw
-# <file> --print` names its checks (`test:` line) and ELF, then the build,
+# Each file is one image (docs/fw-test-configs-proposal.md): `cargo fw print
+# <file>` names its checks (`test:` line) and ELF, then the build,
 # then `fw/check-tick-code.sh <elf>` at once if the header has `tick-code`,
 # `fw/check-boot-stack.sh <elf>` and `fw/check-h7-ram.sh <elf>` (before
-# another build overwrites the ELF), then `--clippy` if it has `clippy`. The stack frame check of the
+# another build overwrites the ELF), then `cargo fw clippy` if it has `clippy`. The stack frame check of the
 # images with the stack below the statics (every STM32F103 image, K-618)
-# is part of `cargo build-fw` itself, so the build step fails on it; the
+# is part of `cargo fw build` itself, so the build step fails on it; the
 # fixed steps run its self-test (fw/check-stack-frames-test.sh). All four
 # image guards find the LLVM tools on PATH or in the Rust toolchain
 # (fw/llvm-tools.sh).
@@ -118,17 +118,17 @@ cd "$ROOT"
 for f in "${files[@]}"; do
     rel="${f#"$ROOT"/}"
     name="$(basename "$f" .kdl)"
-    capture cargo build-fw "$rel" --print
+    capture cargo fw print "$rel"
     checks="$(sed -n 's/^test: *//p' <<<"$CAPTURED")"
     elf="$(sed -n 's/^elf: *//p' <<<"$CAPTURED")"
-    [ -n "$checks" ] || fail "$rel: no 'test:' line in --print (not a test config?)"
-    [ -n "$elf" ] || fail "$rel: no 'elf:' line in --print"
+    [ -n "$checks" ] || fail "$rel: no 'test:' line in \`print\` (not a test config?)"
+    [ -n "$elf" ] || fail "$rel: no 'elf:' line in \`print\`"
     if [ -n "$out" ]; then
         mkdir -p "$out/$name"
         printf '%s\n' "$CAPTURED" >"$out/$name/print.txt"
-        step cargo build-fw "$rel" --out "$out/$name"
+        step cargo fw build "$rel" --out "$out/$name"
     else
-        step cargo build-fw "$rel"
+        step cargo fw build "$rel"
     fi
     case " $checks " in *" tick-code "*) step fw/check-tick-code.sh "$elf" ;; esac
     # Every image: it checks the F103 ones, passes the others with a note.
@@ -136,11 +136,11 @@ for f in "${files[@]}"; do
     # Every image: it checks the H7 ones' RAM placement (K-665), passes the
     # others with a note.
     step fw/check-h7-ram.sh "$elf"
-    case " $checks " in *" clippy "*) step cargo build-fw "$rel" --clippy ;; esac
+    case " $checks " in *" clippy "*) step cargo fw clippy "$rel" ;; esac
 done
 
 if [ "$full" = 1 ] && [ ${#names[@]} -eq 0 ]; then
-    # USB and CAN share the F103's packet SRAM. cargo build-fw refuses the
+    # USB and CAN share the F103's packet SRAM. cargo fw refuses the
     # pair at plan time (scripts/check-fw-config.sh), so these two steps feed
     # the firmware an options file directly to prove its own refusals: the
     # only raw cargo builds left (fw/test-configs/refusals/).

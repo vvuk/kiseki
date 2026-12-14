@@ -22,8 +22,15 @@ fn at() -> Where {
     }
 }
 
+/// The subcommands; a test line without one is a `build`.
+const SUBCOMMANDS: [&str; 6] = ["build", "flash", "run", "print", "clippy", "options-file"];
+
 fn plan_argv(v: &[String]) -> Result<Plan, String> {
-    plan::plan(&args::parse(v)?, &at())
+    let mut v = v.to_vec();
+    if !v.first().is_some_and(|w| SUBCOMMANDS.contains(&w.as_str())) {
+        v.insert(0, "build".into());
+    }
+    plan::plan(&args::parse(&v)?, &at())
 }
 
 fn plan_line(line: &str) -> Result<Plan, String> {
@@ -66,7 +73,7 @@ fn shell_split(line: &str) -> Vec<String> {
 fn same_as(p: &Plan) -> Plan {
     let t = p.test.as_ref().expect("a test config plan");
     let argv = shell_split(&t.same_as);
-    assert_eq!(&argv[..2], ["cargo", "build-fw"], "{}", t.same_as);
+    assert_eq!(&argv[..3], ["cargo", "fw", "build"], "{}", t.same_as);
     plan_argv(&argv[2..]).unwrap_or_else(|e| panic!("`{}` does not plan: {e}", t.same_as))
 }
 
@@ -81,8 +88,16 @@ fn write(test: &str, name: &str, text: &str) -> PathBuf {
     p
 }
 
+/// The plan of a test config file; `extra` may start with the subcommand.
 fn plan_file(p: &Path, extra: &str) -> Result<Plan, String> {
-    plan_line(&format!("{} {extra}", p.display()))
+    match extra.split_once(' ').map_or(extra, |(w, _)| w) {
+        w if SUBCOMMANDS.contains(&w) => plan_line(&format!(
+            "{w} {} {}",
+            p.display(),
+            extra[w.len()..].trim_start()
+        )),
+        _ => plan_line(&format!("{} {extra}", p.display())),
+    }
 }
 
 #[test]
@@ -101,7 +116,7 @@ fn a_board_mode_test_config_is_its_same_as_command() {
     assert_eq!(t.checks(), "clippy tick-code");
     assert!(
         t.same_as
-            .starts_with("cargo build-fw btt-ebb36-v1.2 --board --config-node 'i2c-bus"),
+            .starts_with("cargo fw build btt-ebb36-v1.2 --board --config-node 'i2c-bus"),
         "{}",
         t.same_as
     );
@@ -113,7 +128,7 @@ fn a_board_mode_test_config_is_its_same_as_command() {
     let d = p.describe();
     assert!(d.contains("\ntest:     clippy tick-code\n"), "{d}");
     assert!(
-        d.contains("\nsame as:  cargo build-fw btt-ebb36-v1.2 --board"),
+        d.contains("\nsame as:  cargo fw build btt-ebb36-v1.2 --board"),
         "{d}"
     );
     // the hash line comes first, then the test lines
@@ -277,9 +292,11 @@ fn flags_the_file_names_itself_are_refused() {
             "{extra}: {e}"
         );
     }
-    // print, clippy and out are the caller's
-    let p = plan_file(&f, "--clippy --print --out /tmp/x").unwrap();
+    // clippy and out are the caller's
+    let p = plan_file(&f, "clippy").unwrap();
     assert_eq!(p.cargo_args[0], "clippy");
+    let p = plan_file(&f, "--out /tmp/x").unwrap();
+    assert_eq!(p.cargo_args[0], "build");
 }
 
 #[test]
@@ -350,7 +367,7 @@ fn opt_level_goes_to_cargo_as_a_profile_config() {
 #[test]
 fn a_printer_config_that_is_not_a_test_config_is_unchanged() {
     let a = plan_line("configs/printers/ender3-skr-mini-eddy.kdl --device main");
-    let b = plan_line("configs/printers/ender3-skr-mini-eddy.kdl --device main --print");
+    let b = plan_line("print configs/printers/ender3-skr-mini-eddy.kdl --device main");
     assert_eq!(a.unwrap().build_hash, b.unwrap().build_hash);
 }
 
@@ -392,7 +409,7 @@ fn every_test_config_is_its_same_as_command() {
         assert_eq!(p.options_text, q.options_text, "{name}");
         assert_eq!(p.build_hash, q.build_hash, "{name}");
         assert_eq!(p.cargo_args, q.cargo_args, "{name}");
-        let c = plan_file(f, "--clippy").unwrap();
+        let c = plan_file(f, "clippy").unwrap();
         assert_eq!(c.cargo_args[0], "clippy", "{name}");
     }
 }
@@ -436,11 +453,11 @@ fn rust_analyzer_view_is_current() {
         })
         .expect("the toml names its test config");
     let regen = format!(
-        "regenerate: cargo build-fw fw/{name} --options-file fw/rust-analyzer.options.kdl, and fix fw/rust-analyzer.toml"
+        "regenerate: cargo fw options-file fw/{name} fw/rust-analyzer.options.kdl, and fix fw/rust-analyzer.toml"
     );
     assert!(
         toml.contains(&format!(
-            "cargo build-fw fw/{name} --options-file fw/rust-analyzer.options.kdl"
+            "cargo fw options-file fw/{name} fw/rust-analyzer.options.kdl"
         )),
         "the regenerate line names fw/{name}"
     );
@@ -474,29 +491,22 @@ fn rust_analyzer_view_is_current() {
 fn run_and_options_file_flags() {
     let ok = |l: &str| args::parse(&shell_split(l)).unwrap_or_else(|e| panic!("{l}: {e}"));
     let err = |l: &str| args::parse(&shell_split(l)).unwrap_err();
-    let a = ok("fw/test-configs/skr.kdl --run --probe 1366:0101 --force-release");
+    let a = ok("run fw/test-configs/skr.kdl --probe 1366:0101 --force-release");
     let f = a.flash.unwrap();
-    assert!(f.run && f.force_release && !a.flash_on);
-    assert!(ok("x.kdl --run --elf fw.elf").elf.is_some());
-    assert!(err("x.kdl --run --flash").contains("give one of --run and --flash"));
-    assert!(err("x.kdl --run --clippy").contains("no image to run"));
-    assert!(err("x.kdl --probe 1:2").contains("belong to --flash (or --run)"));
-    for extra in ["--print", "--clippy", "--run", "--out d", "--flash"] {
-        assert!(
-            err(&format!("x.kdl --options-file o.kdl {extra}")).contains("builds nothing"),
-            "{extra}"
-        );
+    assert!(f.run && f.force_release);
+    assert!(ok("run x.kdl --elf fw.elf").elf.is_some());
+    assert!(!ok("flash x.kdl").flash.unwrap().run);
+    assert!(err("build x.kdl --probe 1:2").contains("unexpected argument '--probe'"));
+    for extra in ["--dry-run", "--out d", "--elf x.elf"] {
+        let e = err(&format!("options-file x.kdl o.kdl {extra}"));
+        assert!(e.contains("unexpected argument"), "{extra}: {e}");
     }
-    // --run's own refusals come from the flash plan (kiseki-flash)
-    let p = plan_line("fw/test-configs/skr.kdl --run --flash-method katapult").unwrap();
-    let a = args::parse(&shell_split(
-        "fw/test-configs/skr.kdl --run --flash-method katapult",
-    ))
-    .unwrap();
-    let e = kiseki_fwbuild::flash::plan(&p, a.flash.as_ref().unwrap()).unwrap_err();
-    assert!(e.message.contains("probe-rs or left out"), "{e}");
-    let p = plan_line("fw/test-configs/zero-main-drv-spi.kdl --run").unwrap();
-    let a = args::parse(&shell_split("fw/test-configs/zero-main-drv-spi.kdl --run")).unwrap();
+    // `run` takes no other flash method (structural, the parser's) ...
+    let e = err("run fw/test-configs/skr.kdl --flash-method katapult");
+    assert!(e.contains("unexpected argument '--flash-method'"), "{e}");
+    // ... and its own refusals come from the flash plan (kiseki-flash)
+    let p = plan_line("run fw/test-configs/zero-main-drv-spi.kdl").unwrap();
+    let a = args::parse(&shell_split("run fw/test-configs/zero-main-drv-spi.kdl")).unwrap();
     let e = kiseki_fwbuild::flash::plan(&p, a.flash.as_ref().unwrap()).unwrap_err();
     assert!(e.message.contains("outside the flash map"), "{e}");
     // Review finding 1: board mode and CAN boards run under the probe
@@ -507,10 +517,10 @@ fn run_and_options_file_flags() {
         kiseki_fwbuild::flash::plan(&p, a.flash.as_ref().unwrap())
     };
     for l in [
-        "btt-skr-mini-e3-v3.0 --board --run",
-        "fw/test-configs/skr.kdl --run",
-        "btt-ebb36-v1.2 --board --run",
-        "fw/test-configs/zero-toolhead-lis2dw.kdl --run",
+        "run btt-skr-mini-e3-v3.0 --board",
+        "run fw/test-configs/skr.kdl",
+        "run btt-ebb36-v1.2 --board",
+        "run fw/test-configs/zero-toolhead-lis2dw.kdl",
     ] {
         let e = flash_plan(l).unwrap_err();
         assert!(e.message.contains("--dead-board"), "{l}: {e}");
@@ -521,7 +531,7 @@ fn run_and_options_file_flags() {
             p.describe()
         );
     }
-    let p = flash_plan("fw/test-configs/skr.kdl --run --port /dev/ttyACM0").unwrap();
+    let p = flash_plan("run fw/test-configs/skr.kdl --port /dev/ttyACM0").unwrap();
     assert!(p.describe().contains("the Kiseki device on /dev/ttyACM0"));
 }
 

@@ -14,7 +14,7 @@
 // feature's setting) goes in the included config instead.
 //
 // Run: ks-printer --config configs/machines/bigfoot.kdl
-// Images: cargo build-fw configs/machines/bigfoot.kdl --device main
+// Images: cargo fw build configs/machines/bigfoot.kdl --device main
 //         (and --device tool)
 format-version 1
 include "../printers/trident-manta-ebb36.kdl"

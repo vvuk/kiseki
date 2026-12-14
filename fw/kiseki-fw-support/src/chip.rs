@@ -8,7 +8,7 @@
 //! family whose code `kiseki-fw-stm32` compiles (`cfg(chip_family = ...)`),
 //! the Rust target and Cargo chip feature the build must have been started
 //! with (both are fixed before `build.rs` runs, so the build checks them;
-//! `cargo build-fw` picks both), the RAM the linker may use, and the bits
+//! `cargo fw` picks both), the RAM the linker may use, and the bits
 //! of per-family code generation (ADC channels) that depend on it.
 //!
 //! Adding a family (F4 next, bean ksk-rm47): a row in `kiseki-board`'s

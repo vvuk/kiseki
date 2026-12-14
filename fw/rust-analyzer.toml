@@ -4,7 +4,7 @@
 
 # Firmware view for rust-analyzer: the image of test-configs/skr-i2c-exp1-4.kdl.
 # Regenerate after changing that file or the build options (from the top directory):
-#   cargo build-fw fw/test-configs/skr-i2c-exp1-4.kdl --options-file fw/rust-analyzer.options.kdl
+#   cargo fw options-file fw/test-configs/skr-i2c-exp1-4.kdl fw/rust-analyzer.options.kdl
 # (test rust_analyzer_view_is_current in kiseki-fwbuild checks this file and the options file)
 #
 # One chip family at a time: kiseki-fw-rp is not checked here (its build

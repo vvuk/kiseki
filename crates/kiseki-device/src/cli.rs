@@ -293,7 +293,7 @@ pub enum DriverCmd {
     /// Driver kind and bus address: the image's driver table entry
     #[command(long_about = "\
 Print the driver kind and bus address of a motor: the image's driver table entry (the board \
-file plus the socket modules it was built with, `cargo build-fw`). Every entry is gated until \
+file plus the socket modules it was built with, `cargo fw`). Every entry is gated until \
 `driver setup`.")]
     Info {
         /// The motor index.

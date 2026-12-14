@@ -479,6 +479,27 @@ history at revision `d90c92ab`.
     is refused unless `--force-firmware-change`. A prebuilt `--elf` that
     differs only in the config hash is a notice.
     `--allow-firmware-mismatch` is not a flashing flag.
+- The firmware tool's command line is subcommands (user, 2026-12-14,
+  K-737): `ks-fw build | flash | run | print | clippy` (and
+  `options-file INPUT PATH`), each taking only its own flags; they replace
+  `--flash`, `--run`, `--print`, `--clippy` and `--options-file`, and the
+  flash dry run is `flash --dry-run` / `run --dry-run`. The old flag forms
+  are removed with no compatibility and no message of their own (clap's
+  unknown argument). The checkout alias is `cargo fw <subcommand>`;
+  `cargo build-fw` and `cargo build-firmware` are removed (user,
+  2026-12-14: the `build-firmware` alias stays removed; this reverses
+  decision 1 of 2026-12-01, `docs/firmware-build-proposal.md`). This
+  renames the commands in the bullets above, nothing else.
+- Saved builds, release package only (user, 2026-12-14, K-737): a
+  packaged `ks-fw` saves every image it builds (`build`, `flash`, `run`)
+  as `<package>/builds/<YYYYMMDD>-<release id>/<board>-<device>-<build
+  hash>.elf`, `YYYYMMDD` being the package's build date (user,
+  2026-12-14: per-release directories that sort by age, so older ones
+  can be removed), with a key of everything that went into the build;
+  `flash` and `run` without `--elf` use a saved image only when its key
+  is exactly this build's (through the `--elf` identity check, no
+  cargo), else build, save and flash; `--force-rebuild` always builds. A
+  checkout saves nothing.
 
 ## Probing
 
@@ -639,7 +660,7 @@ fw-core stays `forbid`), and is listed here.
 | where | what | why |
 |---|---|---|
 | `fw/kiseki-fw-stm32/src/panic.rs` | `HardFault` and `DefaultHandler` | cortex-m-rt requires `unsafe fn`; they only force the safe levels and halt |
-| `fw/kiseki-fw-stm32/src/panic.rs` | `hard_fault_vector`: the `HardFault` entry in `global_asm!` (STM32F103 images, stack below the statics, K-618; STM32H7 images, stack at the bottom of the DTCM, K-665): the stacked PC is read from the frame at SP only when SP is within the stack (`_stack_end` to `_stack_start - 32`), then on every path SP is moved to `_stack_start` before the Rust handler runs, so the handler never runs on the faulting SP. On the F103 an overflow reaches it only if its first write below the SRAM lands in the 2032 reserved bytes there (RM0008 Rev 21 p. 50; `cargo build-fw` bounds the frames with `fw/check-stack-frames.sh`; hwtest 363); on the H7 the 896 KiB below the DTCM are reserved (RM0433 Rev 9 p. 131, RM0468 Rev 3 p. 133) | after a stack overflow the core enters HardFault with SP below the SRAM, and the first push of a Rust prologue at priority -1 would lock the core up (ARM DDI 0403E.b B1.5.11, B1.5.15); only assembly can run before SP is valid |
+| `fw/kiseki-fw-stm32/src/panic.rs` | `hard_fault_vector`: the `HardFault` entry in `global_asm!` (STM32F103 images, stack below the statics, K-618; STM32H7 images, stack at the bottom of the DTCM, K-665): the stacked PC is read from the frame at SP only when SP is within the stack (`_stack_end` to `_stack_start - 32`), then on every path SP is moved to `_stack_start` before the Rust handler runs, so the handler never runs on the faulting SP. On the F103 an overflow reaches it only if its first write below the SRAM lands in the 2032 reserved bytes there (RM0008 Rev 21 p. 50; `ks-fw build` bounds the frames with `fw/check-stack-frames.sh`; hwtest 363); on the H7 the 896 KiB below the DTCM are reserved (RM0433 Rev 9 p. 131, RM0468 Rev 3 p. 133) | after a stack overflow the core enters HardFault with SP below the SRAM, and the first push of a Rust prologue at priority -1 would lock the core up (ARM DDI 0403E.b B1.5.11, B1.5.15); only assembly can run before SP is valid |
 | `fw/kiseki-fw-stm32/src/logger.rs` | `_SEGGER_RTT` symbol, `Sync` impls for the RTT header and the frame-state cells, the `&mut` in `with_frame`, `impl defmt::Logger` | a global logger cannot be written without them |
 | `fw/kiseki-fw-stm32/src/ramtext.rs` | the `tick-in-ram` boot copy (word copy and read-back between linker symbols, before SysTick starts) | code must be placed in RAM before it runs |
 | `fw/kiseki-fw-stm32/src/chip/g0.rs`, `h7.rs`, `f1.rs`; `fw/kiseki-fw-rp/src/main.rs` | NVIC priority register stores and the SysTick priority in `set_interrupt_priorities` | no safe API sets priorities |

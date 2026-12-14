@@ -37,6 +37,13 @@ kiseki/:
                 workspace they inherit their package fields from)
   LICENSE, RELEASE
 
+ks-fw adds builds/ when it first builds an image there: every image it
+builds, as builds/<YYYYMMDD>-<id>/<board>-<device>-<build hash>.elf with
+a .key file, which `ks-fw flash` and `ks-fw run` then use instead of
+building again (fw/README.md). The directory comes from the `built` date
+and the `id` line of RELEASE, so a newer release unpacked over this one
+never uses this one's images.
+
 Files packaged: those of configs/, fw/ and the crates that are in the working
 copy and not ignored (so uncommitted new files are included; ignored
 calibration files and build output are not).
@@ -159,6 +166,9 @@ if [ -n "$vendor" ]; then
     rm -f "$out/vendor.toml" "$out/vendor.log"
 fi
 
+# ks-fw names its saved images' directory builds/<YYYYMMDD>-<id>/ after
+# the `id` and the date of `built` (UTC), and keys them on this whole
+# file (crates/kiseki-fwbuild/src/saved.rs): keep both lines.
 {
     echo "id       $id"
     echo "target   $target"

@@ -3,7 +3,7 @@
 Kiseki firmware can hand a board back to the Katapult bootloader so that
 Katapult's own flashtool can flash it (blt-0fv4). Kiseki never speaks the
 Katapult or Klipper protocol; it only needs the facts below.
-(Since flash slice 2, ksk-ymwh: `cargo build-fw ... --flash` speaks
+(Since flash slice 2, ksk-ymwh: `cargo fw flash ...` speaks
 Katapult's documented flash protocol over USB serial with its own client,
 section "Flash protocol" below and "What the flash client relies on";
 built and tested on the simulator only.)
@@ -81,8 +81,8 @@ with double-reset detection; the power-on counts as the first reset); then
 flash a `watchdog "off"` image. (b) A plain double press of reset
 **without** the power cycle does not help: the first press already reboots
 into Kiseki, which starts the IWDG, and a pin reset is just another system
-reset. (c) SWD (`cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node
-'firmware { watchdog #false }' --run --dead-board`, writes only from
+reset. (c) SWD (`cargo fw run btt-skr-mini-e3-v3.0 --board --config-node
+'firmware { watchdog #false }' --dead-board`, writes only from
 `0x0800_2000`; the board in Katapult does not answer, so its state is
 unknown and the run asks on a terminal) is the last resort. No
 application-side mechanism removes the dependency: the firmware does not
@@ -277,7 +277,7 @@ flashtool is pointed at the Katapult device.
 2. On it, a Katapult build writes `0x5984E3FA6CA1589B` to the last 8 bytes of
    RAM and performs a system reset.
 3. Katapult then stays in the bootloader and enumerates with its own USB ids;
-   the user flashes with Kiseki's own client (`cargo build-fw ... --flash`,
+   the user flashes with Kiseki's own client (`cargo fw flash ...`,
    flash slice 2, facts in "What the flash client relies on") or with
    Katapult's flashtool.
 
@@ -332,7 +332,7 @@ hardware test 229), which does not depend on any of these assumptions.
 | 3 | REQUEST_BLOCK's reply is [echo][address][exactly one block]; SEND_BLOCK's is [echo][address]; EOF's is [echo] with or without a page count | `assumed::BLOCK_ADDR_WORD`, `REQUEST_DATA_AT`, `EOF_PAGES_WORD`; `client::match_ack`, `request_block`, `eof` | REQUEST_BLOCK: found by the read-back check before any write, COMPLETE, nothing written: **safe**. EOF: any layout is accepted. SEND_BLOCK: found at the first block, at once (an acknowledgement carrying an address never sent): the first page is already erased, so the board has **no runnable application** and waits in Katapult, bootloader intact, COMPLETE not sent; `--port` fails the same way; recover with the debug probe | 231 (by its first lines) |
 | 4 | REQUEST_BLOCK reads the flash, not a buffer, and is answered before EOF as well as after it | `assumed::READ_BACK_AFTER_EOF`; the read-back check before writing; the read-back after EOF | a buffer: the read-back after the write proves nothing (the come-back check, which requires the new image to boot and report the build hash just built, is what proves the write and still catches a write that did not take); REQUEST_BLOCK refused before EOF: the read-back check fails, nothing written, **safe** | 231 step "first block" (the read-back check describes the first block: the old image's vector table means it reads flash) |
 | 5 | SEND_BLOCK of a block already written in the session (a resend after a lost reply) is accepted. **Answered by the source** (2026-12-05, "Flash erase and resends"): on STM32 an identical resend is acknowledged without writing; a different block where one is written gets the error reply | the retry rule (`client::transact`) | an error reply to the resend: it arrives late, while the next block waits; one error reply is answered by waiting and one resend, so a late one is never taken as a refusal of another block; only a resend of the same block refused twice fails (partial image, bootloader intact) | only with lost replies; not 231 |
-| 6 | Katapult rejects an address past its flash; it reports no flash size | `kiseki_board::model::Mcu::window_end_kib` (the chip's flash end: Kiseki assumes a Katapult built for the whole flash, "STM32H723" above; the one source of the writable window, used by the firmware's flash budget and memory.x, the `--print` plan and the flash step); `katflow::check_extent` | the client never sends such an address: an image past the end is refused before anything is touched, and an image whose last block, padded to the block size CONNECT reported, would end past it is refused right after CONNECT (COMPLETE sent, nothing read or written). A Katapult built for less than the chip's flash (a default H723 one) is sent such an address: if it rejects it, the write fails part-way and the board waits in Katapult with no runnable application (rebuild Katapult for the whole flash); if it does not, the result is unknown | — |
+| 6 | Katapult rejects an address past its flash; it reports no flash size | `kiseki_board::model::Mcu::window_end_kib` (the chip's flash end: Kiseki assumes a Katapult built for the whole flash, "STM32H723" above; the one source of the writable window, used by the firmware's flash budget and memory.x, the `print` plan and the flash step); `katflow::check_extent` | the client never sends such an address: an image past the end is refused before anything is touched, and an image whose last block, padded to the block size CONNECT reported, would end past it is refused right after CONNECT (COMPLETE sent, nothing read or written). A Katapult built for less than the chip's flash (a default H723 one) is sent such an address: if it rejects it, the write fails part-way and the board waits in Katapult with no runnable application (rebuild Katapult for the whole flash); if it does not, the result is unknown | — |
 
 Four more for Katapult on CAN (flash slice 4, ksk-z91r; questions 7 to
 10, `assumed.rs` the same way):

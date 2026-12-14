@@ -15,7 +15,7 @@ depend on each other, and where to start reading.
 | `web/` | The web front end (Svelte 5, TypeScript, Vite, uPlot): the control, calibration and monitor pages. |
 | `docs/` | Design documents and decisions. `docs/user/` and `docs/dev/` are the two guides. |
 | `.beans/` | The work tracker: one Markdown file per work item. |
-| `.cargo/config.toml` | The cargo aliases `build-fw`, `test-quick`, `test-gate` and `test-realtime`. |
+| `.cargo/config.toml` | The cargo aliases `fw`, `test-quick`, `test-gate` and `test-realtime`. |
 | `.config/nextest.toml` | The test runner's configuration, including the list of slow tests and the serial step's. |
 | `clippy.toml` | The lint that forbids host code from using the OS clock, sleeps and blocking primitives directly. |
 | `scripts/` | The check scripts (`check-host.sh`, `check-fw-config.sh`, `check-fw.sh` normal and full, `check-web.sh`, `check-miri.sh`), the landing gate `landing-gate.sh`, and helpers: deploy and remote runner for the printer host, USB capture, agent sync. |
@@ -69,7 +69,7 @@ flowchart BT
     mon["kiseki-monitor"]:::host
     api["kiseki-api"]:::host
     daemon["kiseki-printer"]:::host
-    fwb["kiseki-fwbuild<br/>cargo build-fw"]:::host
+    fwb["kiseki-fwbuild<br/>ks-fw, cargo fw"]:::host
     flash["kiseki-flash"]:::host
     uf2["kiseki-uf2"]:::host
     style["kiseki-style"]:::host
@@ -139,7 +139,7 @@ the daemon, `ks monitor` and `ks-printer replay`.
 | `fw/kiseki-fw-support` | See above. |
 | `fw/step-time-bench` | A standalone benchmark of the timed step placement code ([chapter 6](06-step-output-and-drivers.md)). |
 | `fw/check-tick-code.sh` | Disassembles the image and fails if the motion tick's code calls wide-arithmetic helpers or outgrows its bounds ([chapter 10](10-simulator-and-tests.md)). |
-| `fw/check-stack-frames.sh`, `fw/check-stack-frames-test.sh` | Run by `cargo build-fw` after linking an image with the stack below the statics (STM32F103): fails on any function frame larger than the budget that keeps an overflow's first write in the reserved range below the SRAM, or one it cannot size; and its self-test. |
+| `fw/check-stack-frames.sh`, `fw/check-stack-frames-test.sh` | Run by `cargo fw` after linking an image with the stack below the statics (STM32F103): fails on any function frame larger than the budget that keeps an overflow's first write in the reserved range below the SRAM, or one it cannot size; and its self-test. |
 | `fw/llvm-tools.sh` | Finds the LLVM tools for both guards, on PATH or in the Rust toolchain. |
 | [`fw/README.md`](../../fw/README.md) | The firmware reference: every build option, flashing, behaviour notes. |
 
@@ -165,8 +165,8 @@ files.
 | [`kiseki-httpd`](../../crates/kiseki-httpd/src/lib.rs) | A small synchronous HTTP and WebSocket front shared by the daemon and `ks-printer replay`. | `lib.rs` |
 | [`kiseki-telemetry`](../../crates/kiseki-telemetry/src/lib.rs) | The record types of the telemetry stream (newline-delimited JSON). | `lib.rs` |
 | [`kiseki-monitor`](../../crates/kiseki-monitor/src/lib.rs) | The monitor's library: stream history (byte budget), the WebSocket feed and range reply the daemon serves, recordings and replay pacing. No binary: the terminal UI is `ks monitor`. | `lib.rs` |
-| [`kiseki-fwbuild`](../../crates/kiseki-fwbuild/src/main.rs) | (binary `ks-fw`) `cargo build-fw`: resolves the build options of a device, picks the crate, target and profile, and runs cargo in `fw/`. | [chapter 11](11-build-system.md) |
-| [`kiseki-flash`](../../crates/kiseki-flash/src/lib.rs) | The flash step behind `--flash`: probe-rs, Katapult over USB and CAN, and the RP2040 ROM bootloader. All system access goes through one `Env` trait, so the flows are tested against simulated bootloaders. | `lib.rs`, then `flow.rs` |
+| [`kiseki-fwbuild`](../../crates/kiseki-fwbuild/src/main.rs) | (binary `ks-fw`) `cargo fw`: resolves the build options of a device, picks the crate, target and profile, and runs cargo in `fw/`. | [chapter 11](11-build-system.md) |
+| [`kiseki-flash`](../../crates/kiseki-flash/src/lib.rs) | The flash step behind `ks-fw flash`: probe-rs, Katapult over USB and CAN, and the RP2040 ROM bootloader. All system access goes through one `Env` trait, so the flows are tested against simulated bootloaders. | `lib.rs`, then `flow.rs` |
 | [`kiseki-uf2`](../../crates/kiseki-uf2/src/lib.rs) | (binary `ks-uf2`) Converts an ELF to a UF2 file for the RP2040. | `lib.rs` |
 | [`kiseki-style`](../../crates/kiseki-style/src/lib.rs) | The three styles of the programs' messages (bold, yellow notice, red failure), written only when the stream they go to is a terminal and `NO_COLOR` is unset (`docs/development.md`, "CLI messages"). | `lib.rs` |
 

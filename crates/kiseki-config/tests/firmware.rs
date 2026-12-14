@@ -794,7 +794,7 @@ fn socket_modules_in_board_mode() {
 }
 
 /// `unused-motors` naming a motor a stepper uses is refused at the
-/// `unused-motors` line, by the firmware view (`cargo build-fw`) and the
+/// `unused-motors` line, by the firmware view (`cargo fw`) and the
 /// full load (`ks-printer check`) alike, naming the stepper.
 #[test]
 fn unused_motors_naming_a_used_motor_are_refused_by_both_loads() {

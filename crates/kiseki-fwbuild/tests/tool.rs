@@ -22,8 +22,14 @@ fn at() -> Where {
     }
 }
 
+/// The subcommands; a test line without one is a `build`.
+const SUBCOMMANDS: [&str; 6] = ["build", "flash", "run", "print", "clippy", "options-file"];
+
 fn parse(line: &str) -> Result<Args, String> {
-    let v: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+    let mut v: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+    if !v.first().is_some_and(|w| SUBCOMMANDS.contains(&w.as_str())) {
+        v.insert(0, "build".into());
+    }
     args::parse(&v)
 }
 
@@ -33,7 +39,11 @@ fn plan_of(line: &str) -> Result<Plan, String> {
 
 /// A board-mode plan with `--config-node` values (which hold spaces).
 fn plan_nodes(board: &str, nodes: &[&str], extra: &[&str]) -> Result<Plan, String> {
-    let mut v = vec![board.to_string(), "--board".to_string()];
+    let mut v = vec![
+        "build".to_string(),
+        board.to_string(),
+        "--board".to_string(),
+    ];
     for n in nodes {
         v.push("--config-node".into());
         v.push(n.to_string());
@@ -45,6 +55,7 @@ fn plan_nodes(board: &str, nodes: &[&str], extra: &[&str]) -> Result<Plan, Strin
 #[test]
 fn grammar_of_the_proposal() {
     let v: Vec<String> = [
+        "build",
         "btt-ebb36-v1.2",
         "--board",
         "--config-node",
@@ -58,13 +69,11 @@ fn grammar_of_the_proposal() {
         "test-pwm-outputs=PB1",
         "--out",
         "/tmp/x",
-        "--clippy",
-        "--print",
     ]
     .map(String::from)
     .to_vec();
     let a = args::parse(&v).unwrap();
-    assert!(a.board_mode && a.clippy && a.print);
+    assert!(a.board_mode && !a.clippy && !a.print && a.flash.is_none());
     assert_eq!(a.input, "btt-ebb36-v1.2");
     assert_eq!(a.features, ["bench-stream", "panic-test"]);
     assert_eq!(a.out.as_deref(), Some("/tmp/x"));
@@ -80,12 +89,68 @@ fn grammar_of_the_proposal() {
         ],
         "only bench options are flags"
     );
+    let a = parse("clippy btt-ebb36-v1.2 --board").unwrap();
+    assert!(a.clippy && !a.print && a.out.is_none());
+    let a = parse("print btt-ebb36-v1.2 --board").unwrap();
+    assert!(a.print && !a.clippy);
+    let a = parse("options-file btt-ebb36-v1.2 --board o.kdl").unwrap();
+    assert_eq!(a.options_file.as_deref(), Some("o.kdl"));
+    assert!(!a.print && !a.clippy && a.flash.is_none());
+    let a = parse("flash btt-ebb36-v1.2 --board --dry-run --port /dev/x").unwrap();
+    let f = a.flash.unwrap();
+    assert!(a.print && !f.run && f.port.as_deref() == Some("/dev/x"));
+    let a = parse("run btt-ebb36-v1.2 --board --force-rebuild").unwrap();
+    assert!(a.flash.unwrap().run && a.force_rebuild && !a.print);
+}
+
+/// Each subcommand takes its own flags only; the former flag forms are
+/// clap's unknown arguments, no message of their own (user decision
+/// 2026-12-14).
+#[test]
+fn each_subcommand_takes_only_its_own_flags() {
+    let e = |l: &str| parse(l).unwrap_err();
+    let unknown = |l: &str, flag: &str| {
+        let m = e(l);
+        assert!(
+            m.contains(&format!("unexpected argument '{flag}'")),
+            "{l}: {m}"
+        );
+    };
+    for old in ["--flash", "--print", "--clippy", "--run", "--flash-only"] {
+        unknown(&format!("build b --board {old}"), old);
+    }
+    unknown("build b --board --options-file o.kdl", "--options-file");
+    unknown("build b --board --dry-run", "--dry-run");
+    unknown("build b --board --elf x.elf", "--elf");
+    unknown("build b --board --port /dev/x", "--port");
+    unknown("print b --board --out d", "--out");
+    unknown("clippy b --board --out d", "--out");
+    unknown("options-file b --board o.kdl --out d", "--out");
+    for f in [
+        "--flash-method probe-rs",
+        "--usb-path 1-1",
+        "--uf2-dir d",
+        "--katapult-uuid 0123456789ab",
+        "--can-interface can0",
+    ] {
+        unknown(&format!("run b --board {f}"), f.split(' ').next().unwrap());
+        assert!(parse(&format!("flash b --board {f}")).is_ok(), "{f}");
+    }
+    let m = e("flash b --board --elf x.elf --force-rebuild");
+    assert!(m.contains("cannot be used with"), "{m}");
+    let m = e("run b --board --elf x.elf --out d");
+    assert!(m.contains("cannot be used with"), "{m}");
+    let m = e("options-file b --board");
+    assert!(m.contains("<PATH>"), "{m}");
+    let m = args::parse(&["--board".to_string()]).unwrap_err();
+    assert!(m.contains("unexpected argument '--board'"), "{m}");
 }
 
 #[test]
 fn argument_errors_say_what_is_wrong() {
     let e = |l: &str| parse(l).unwrap_err();
-    assert!(e("--board").contains("nothing to build"));
+    let m = e("--board");
+    assert!(m.contains("required arguments were not provided"), "{m}");
     assert!(e("a b --board").contains("unexpected argument 'b'"));
     assert!(e("a --board --nope").contains("unexpected argument '--nope'"));
     assert!(e("a --board --confg-node x").contains("a similar argument exists: '--config-node'"));
@@ -262,7 +327,7 @@ fn resolution_of_the_check_block_images() {
             .ends_with("release/kiseki-fw-rp.uf2")
     );
     assert!(
-        plan_of("btt-eddy-usb --board --clippy")
+        plan_of("clippy btt-eddy-usb --board")
             .unwrap()
             .uf2
             .is_none()
@@ -315,7 +380,7 @@ fn options_become_the_file_and_features_are_added() {
             ("DEFMT_LOG".to_string(), "info".to_string())
         ]
     );
-    // the command line names the file; --print text names everything,
+    // the command line names the file; `print` text names everything,
     // the config made included
     let d = p.describe();
     assert!(d.contains("cd fw && KISEKI_BUILD_OPTIONS="));
@@ -347,6 +412,7 @@ fn the_options_file_is_a_function_of_its_content() {
     let c = plan::plan(
         &args::parse(
             &[
+                "build",
                 "../configs/boards/btt-skr-mini-e3-v3.0.board.kdl",
                 "--board",
                 "--config-node",
@@ -565,9 +631,9 @@ fn build_shaping_variables_are_removed_from_the_child() {
 
 #[test]
 fn flag_values_are_checked() {
-    let e = parse("btt-skr-mini-e3-v3.0 --board --out --print").unwrap_err();
+    let e = parse("btt-skr-mini-e3-v3.0 --out --board").unwrap_err();
     assert!(e.contains("a value is required for '--out <DIR>'"), "{e}");
-    let e = parse("btt-skr-mini-e3-v3.0 --board --config-node --print").unwrap_err();
+    let e = parse("btt-skr-mini-e3-v3.0 --config-node --board").unwrap_err();
     assert!(
         e.contains("a value is required for '--config-node <KDL>'"),
         "{e}"
@@ -785,6 +851,7 @@ fn config_node_diagnostics_and_files() {
     let argv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let p = plan::plan(
         &args::parse(&argv(&[
+            "build",
             "btt-skr-mini-e3-v3.0",
             "--board",
             "--config-node",
@@ -799,6 +866,7 @@ fn config_node_diagnostics_and_files() {
     assert!(p.describe().contains("// bench.kdl:5"), "{}", p.describe());
     let e = plan::plan(
         &args::parse(&argv(&[
+            "build",
             "btt-skr-mini-e3-v3.0",
             "--board",
             "--config-node",
@@ -819,6 +887,7 @@ fn config_node_diagnostics_and_files() {
     .unwrap();
     let e = plan::plan(
         &args::parse(&argv(&[
+            "build",
             "btt-skr-mini-e3-v3.0",
             "--board",
             "--config-node",
@@ -1185,7 +1254,7 @@ fn socket_modules_reach_the_options() {
     assert!(e.contains("board stepper `X` has a soldered driver"), "{e}");
 }
 
-/// `comm-pin-idle` through `cargo build-fw` (driver table slice 2b): board
+/// `comm-pin-idle` through `cargo fw build` (driver table slice 2b): board
 /// order and no default entries in the option; the board facts the
 /// resolver checks are refused before cargo runs, naming the source.
 #[test]
@@ -1319,4 +1388,26 @@ fn tree_root_is_beside_the_binary_when_it_holds_fw_and_configs() {
     // A checkout's own build (target/debug/ks-fw) has no fw/ beside target/debug.
     let built = repo().join("target/debug/ks-fw");
     assert_eq!(plan::tree_root(Some(&built), &checkout), checkout);
+}
+
+/// The package root is what `tree_root` takes from beside the binary; a
+/// checkout has none (and so saves nothing).
+#[test]
+fn package_root_is_only_a_package() {
+    let tmp = std::env::temp_dir().join(format!("kiseki-fwbuild-pkg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let pkg = tmp.join("kiseki");
+    std::fs::create_dir_all(pkg.join("bin")).unwrap();
+    std::fs::create_dir_all(pkg.join("fw")).unwrap();
+    std::fs::create_dir_all(pkg.join("configs")).unwrap();
+    let exe = pkg.join("bin/ks-fw");
+    assert_eq!(plan::package_root(Some(&exe)), None);
+    std::fs::write(pkg.join("fw/Cargo.toml"), "").unwrap();
+    assert_eq!(plan::package_root(Some(&exe)), Some(pkg.clone()));
+    assert_eq!(plan::package_root(None), None);
+    assert_eq!(
+        plan::package_root(Some(&repo().join("target/debug/ks-fw"))),
+        None
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
 }

@@ -23,9 +23,20 @@ fn at() -> Where {
     }
 }
 
+/// The subcommands; an argument list without one is a `build`.
+const SUBCOMMANDS: [&str; 6] = ["build", "flash", "run", "print", "clippy", "options-file"];
+
+fn parse(v: &[String]) -> Result<args::Args, String> {
+    let mut v = v.to_vec();
+    if !v.first().is_some_and(|w| SUBCOMMANDS.contains(&w.as_str())) {
+        v.insert(0, "build".into());
+    }
+    args::parse(&v)
+}
+
 fn plan_of(line: &str) -> Result<Plan, String> {
     let v: Vec<String> = line.split_whitespace().map(str::to_string).collect();
-    plan::plan(&args::parse(&v)?, &at())
+    plan::plan(&parse(&v)?, &at())
 }
 
 fn write(test: &str, text: &str) -> PathBuf {
@@ -203,7 +214,7 @@ fn the_accelerometer_is_built_only_into_the_device_that_carries_it() {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    let p = plan::plan(&args::parse(&v).unwrap(), &at()).unwrap();
+    let p = plan::plan(&parse(&v).unwrap(), &at()).unwrap();
     assert_eq!(opt(&p, OptionKey::SpiBus), Some("SPI2"));
 }
 
@@ -331,7 +342,7 @@ fn the_spi_bus_is_built_only_when_declared() {
             v.push("--config-node".into());
             v.push((*n).into());
         }
-        plan::plan(&args::parse(&v).unwrap(), &at()).unwrap()
+        plan::plan(&parse(&v).unwrap(), &at()).unwrap()
     };
     assert_eq!(opt(&board(&[]), OptionKey::SpiBus), None);
     let p = board(&["spi-bus \"drivers\" from=\"main:MOT-SPI\""]);
@@ -351,7 +362,7 @@ fn the_f1_toolhead_opens_a_declared_spi_bus() {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    let p = plan::plan(&args::parse(&v).unwrap(), &at()).unwrap();
+    let p = plan::plan(&parse(&v).unwrap(), &at()).unwrap();
     assert_eq!(opt(&p, OptionKey::SpiBus), Some("SPI2"));
 }
 
@@ -361,7 +372,7 @@ fn toolhead_plan(nodes: &[&str]) -> Result<Plan, String> {
         v.push("--config-node".into());
         v.push(n.to_string());
     }
-    plan::plan(&args::parse(&v).unwrap(), &at())
+    plan::plan(&parse(&v).unwrap(), &at())
 }
 
 /// ksk-fxtx, K-639: the toolhead's extruder TMC2209 is on its own line
@@ -412,7 +423,7 @@ fn a_board_without_a_status_led_resolves() {
 }
 
 /// The F103 image (stack below the statics, K-618) gets the stack frame
-/// check after its link, and `--print` says so; the G0 image does not, nor
+/// check after its link, and `print` says so; the G0 image does not, nor
 /// a prebuilt `--elf` (nothing is built).
 #[test]
 fn only_the_stack_below_statics_image_gets_the_frame_check() {
@@ -523,11 +534,11 @@ fn can_flash_plan() {
         "canflash",
         "format-version 1\ndevice \"tool\" board=\"btt-ebb36-v1.2\" {\n    link \"can\" interface=\"can0\" id=\"new-tool\" previous-id=\"old-tool\" bitrate=500000\n}\n",
     );
-    let plan = plan_file(&f, "--flash").unwrap();
+    let plan = plan_file(&f, "").unwrap();
     let fp = |rest: &str| {
-        let mut v = vec![f.display().to_string(), "--flash".into()];
+        let mut v = vec!["flash".into(), f.display().to_string()];
         v.extend(rest.split_whitespace().map(str::to_string));
-        let a = args::parse(&v).unwrap();
+        let a = parse(&v).unwrap();
         kiseki_fwbuild::flash::plan(&plan, a.flash.as_ref().unwrap())
     };
     let p = fp("").unwrap();
@@ -577,7 +588,7 @@ fn can_flash_plan() {
 
 /// Chip-suffixed ids (ksk-mxnz): two toolheads with one prefix resolve to
 /// the same options file and the same build hash (one image); the flash
-/// plan carries the full id and the suffix flag and `--print` says how the
+/// plan carries the full id and the suffix flag and `print` says how the
 /// id is formed; board mode takes the same link node.
 #[test]
 fn chip_suffixed_devices_share_one_image() {
@@ -602,12 +613,12 @@ fn chip_suffixed_devices_share_one_image() {
         p0.sources
     );
 
-    let plan = plan_file(&f, "--device t0 --flash").unwrap();
-    let a = args::parse(&[
+    let plan = plan_file(&f, "--device t0").unwrap();
+    let a = parse(&[
+        "flash".into(),
         f.display().to_string(),
         "--device".into(),
         "t0".into(),
-        "--flash".into(),
     ])
     .unwrap();
     let fp = kiseki_fwbuild::flash::plan(&plan, a.flash.as_ref().unwrap()).unwrap();
@@ -630,7 +641,7 @@ fn chip_suffixed_devices_share_one_image() {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    let b = plan::plan(&args::parse(&v).unwrap(), &at()).unwrap();
+    let b = plan::plan(&parse(&v).unwrap(), &at()).unwrap();
     assert_eq!(opt(&b, OptionKey::DeviceId), Some("trident-ebb36"));
     assert_eq!(opt(&b, OptionKey::DeviceIdSuffix), Some("chip"));
     assert_eq!(b.flash.id.as_deref(), Some("trident-ebb36-7572"));
@@ -928,7 +939,7 @@ fn rp2040_overrides_give_the_hash_the_host_expects() {
 /// names them); each one that changes the image adds its own term on top
 /// (`BuildOptions::image_build_hash`), in the plan's hash as in the hash the
 /// build script computes from the options file the plan writes, so a bench
-/// image never matches a config's expectation and `--flash --elf` with the
+/// image never matches a config's expectation and `flash --elf` with the
 /// same `--set` expects exactly the hash the image carries (review of
 /// ksk-uxyw, finding 2).
 #[test]
@@ -1090,7 +1101,7 @@ fn a_derived_board_found_by_board_dir_builds_and_its_location_is_not_in_the_hash
     assert!(kiseki_board::Board::load(dir.join("lonely/mine.board.kdl")).is_err());
 }
 
-/// A board id present in two searched directories: `--print` says which file
+/// A board id present in two searched directories: `print` says which file
 /// is used and which one is shadowed (finding 4).
 #[test]
 fn print_notes_a_shadowed_board() {
@@ -1137,7 +1148,7 @@ fn print_notes_a_shadowed_board() {
     );
 }
 
-/// `--flash`: the device's ids, chip, bootloader and link reach the flash
+/// `flash`: the device's ids, chip, bootloader and link reach the flash
 /// step; the method follows the board's bootloader unless overridden.
 #[test]
 fn flash_facts_and_plan_from_the_config() {
@@ -1147,16 +1158,16 @@ fn flash_facts_and_plan_from_the_config() {
         "link \"usb\" id=\"skr-new\" previous-id=\"skr-old\"",
         "",
     );
-    let plan = plan_file(&p, "--flash --flash-method probe-rs --probe 1366:0101").unwrap();
+    let plan = plan_file(&p, "").unwrap();
     assert_eq!(plan.flash.device.as_deref(), Some("main"));
     assert_eq!(plan.flash.id.as_deref(), Some("skr-new"));
     assert_eq!(plan.flash.previous_id.as_deref(), Some("skr-old"));
     assert_eq!(plan.flash.chip, "STM32G0B1RE");
     assert_eq!(plan.flash.bootloader, "katapult");
     assert_eq!(plan.flash.link_kind, "usb");
-    let a = args::parse(
+    let a = parse(
         &format!(
-            "{} --flash --flash-method probe-rs --probe 1366:0101 --force-release --accept-unknown-state",
+            "flash {} --flash-method probe-rs --probe 1366:0101 --force-release --accept-unknown-state",
             p.display()
         )
         .split_whitespace()
@@ -1198,8 +1209,8 @@ fn flash_facts_and_plan_from_the_config() {
         fp.describe()
     );
     let flags = |extra: &str| {
-        args::parse(
-            &format!("{} --flash {extra}", p.display())
+        parse(
+            &format!("flash {} {extra}", p.display())
                 .split_whitespace()
                 .map(str::to_string)
                 .collect::<Vec<_>>(),
@@ -1215,14 +1226,20 @@ fn flash_facts_and_plan_from_the_config() {
         fp.describe()
     );
     let e = flags("--allow-firmware-mismatch").unwrap_err();
-    assert!(e.contains("is a startup flag"), "{e}");
-    let e = args::parse(&[p.display().to_string(), "--allow-link-change".into()]).unwrap_err();
-    assert!(e.contains("belong to --flash"), "{e}");
+    assert!(
+        e.contains("unexpected argument '--allow-firmware-mismatch'"),
+        "{e}"
+    );
+    let e = parse(&[p.display().to_string(), "--allow-link-change".into()]).unwrap_err();
+    assert!(
+        e.contains("unexpected argument '--allow-link-change'"),
+        "{e}"
+    );
     // Without the override: Katapult over USB (slice 2), from the board
     // file's bootloader and offset.
     assert_eq!(plan.flash.app_start, 0x0800_2000);
     assert_eq!(plan.flash.flash_end, 0x0808_0000);
-    let a = args::parse(&[p.display().to_string(), "--flash".into()]).unwrap();
+    let a = parse(&["flash".into(), p.display().to_string()]).unwrap();
     let fp = kiseki_fwbuild::flash::plan(&plan, a.flash.as_ref().unwrap()).unwrap();
     assert_eq!(fp.method, Method::Katapult);
     let d = fp.describe();
@@ -1233,9 +1250,9 @@ fn flash_facts_and_plan_from_the_config() {
     assert!(d.contains("SAME USB port path"), "{d}");
     assert!(d.contains("from 0x08002000"), "{d}");
     // --dead-board does not apply to Katapult
-    let a = args::parse(&[
+    let a = parse(&[
+        "flash".into(),
         p.display().to_string(),
-        "--flash".into(),
         "--dead-board".into(),
     ])
     .unwrap();
@@ -1247,9 +1264,9 @@ fn flash_facts_and_plan_from_the_config() {
         "link \"usb\" id=\"skr\"\nbootloader \"none\"",
         "",
     );
-    let plan = plan_file(&p, "--flash").unwrap();
+    let plan = plan_file(&p, "").unwrap();
     assert_eq!(plan.flash.bootloader, "none");
-    let a = args::parse(&[p.display().to_string(), "--flash".into()]).unwrap();
+    let a = parse(&["flash".into(), p.display().to_string()]).unwrap();
     assert_eq!(
         kiseki_fwbuild::flash::plan(&plan, a.flash.as_ref().unwrap())
             .unwrap()
@@ -1262,28 +1279,28 @@ fn flash_facts_and_plan_from_the_config() {
 fn flash_flags_are_checked() {
     let p = skr("flashflags", "link \"usb\" id=\"skr\"", "");
     let f = p.display().to_string();
-    let e = |rest: &str| {
-        let mut v = vec![f.clone()];
+    let e = |cmd: &str, rest: &str| {
+        let mut v = vec![cmd.to_string(), f.clone()];
         v.extend(rest.split_whitespace().map(str::to_string));
-        args::parse(&v).unwrap_err()
+        parse(&v).unwrap_err()
     };
-    assert!(e("--port /dev/ttyACM0").contains("belong to --flash"));
-    assert!(e("--flash --clippy").contains("clippy builds no image"));
+    assert!(e("build", "--port /dev/ttyACM0").contains("unexpected argument '--port'"));
+    assert!(e("clippy", "--yes").contains("unexpected argument '--yes'"));
     assert!(
-        e("--flash --flash-method dfu")
+        e("flash", "--flash-method dfu")
             .contains("[possible values: probe-rs, katapult, rp2040-rom]")
     );
-    assert!(e("--flash --uuid 1").contains("--katapult-uuid"));
-    assert!(e("--flash --katapult-uuid 12345").contains("12 hex digits"));
-    assert!(e("--katapult-uuid 90a4ae022dfc").contains("belong to --flash"));
-    assert!(e("--usb-path 1-1").contains("belong to --flash"));
-    assert!(e("--flash --flash-only x").contains("does not exist"));
-    assert!(e("--flash --yes=1").contains("unexpected value '1' for '--yes'"));
+    assert!(e("flash", "--uuid 1").contains("unexpected argument '--uuid'"));
+    assert!(e("flash", "--katapult-uuid 12345").contains("12 hex digits"));
+    assert!(e("build", "--katapult-uuid 90a4ae022dfc").contains("unexpected argument"));
+    assert!(e("print", "--usb-path 1-1").contains("unexpected argument '--usb-path'"));
+    assert!(e("flash", "--flash-only x").contains("unexpected argument '--flash-only'"));
+    assert!(e("flash", "--yes=1").contains("unexpected value '1' for '--yes'"));
 }
 
 /// The writable flash window is one fact (`Mcu::window_end_kib`): for every
-/// shipped board with a bootloader, the plan's flash end, the `--flash
-/// --print` text (and so the flash step's `Target`) and the logging default
+/// shipped board with a bootloader, the plan's flash end, the `flash
+/// --dry-run` text (and so the flash step's `Target`) and the logging default
 /// all follow it (ksk-b7tb).
 #[test]
 fn the_writable_window_is_the_same_in_plan_print_and_flash_target() {
@@ -1323,7 +1340,7 @@ fn the_writable_window_is_the_same_in_plan_print_and_flash_target() {
         );
         let target = kiseki_fwbuild::flash::target(&plan);
         assert_eq!(target.flash_end, end, "{id}");
-        let a = args::parse(&[id.into(), "--board".into(), "--flash".into()]).unwrap();
+        let a = parse(&["flash".into(), id.into(), "--board".into()]).unwrap();
         if let Ok(fp) = kiseki_fwbuild::flash::plan(&plan, a.flash.as_ref().unwrap()) {
             assert!(
                 fp.describe().contains(&format!("end before {end:#010x}")),
@@ -1367,7 +1384,7 @@ fn a_bootloader_flash_size_is_refused() {
     ]
     .map(String::from)
     .to_vec();
-    let e = plan::plan(&args::parse(&v).unwrap(), &at()).unwrap_err();
+    let e = plan::plan(&parse(&v).unwrap(), &at()).unwrap_err();
     assert!(e.contains("flash-size"), "{e}");
 }
 
@@ -1395,7 +1412,7 @@ fn a_bridge_is_derived_on_the_h723_and_h750_and_refused_elsewhere() {
         ]
         .map(str::to_string)
         .to_vec();
-        args::parse(&v).and_then(|a| plan::plan(&a, &at()))
+        parse(&v).and_then(|a| plan::plan(&a, &at()))
     };
     let p = board("btt-manta-m8p-v2.0").unwrap();
     assert_eq!(opt(&p, OptionKey::CanBridge), Some("can"));
@@ -1507,7 +1524,7 @@ fn an_f103_usb_device_is_planned_and_a_bridge_beside_it_refused() {
             v.push("--config-node".into());
             v.push((*n).into());
         }
-        plan::plan(&args::parse(&v).unwrap(), &at())
+        plan::plan(&parse(&v).unwrap(), &at())
     };
     let p = v(&[
         "link \"usb\" id=\"f1\"",

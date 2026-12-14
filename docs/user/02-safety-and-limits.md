@@ -122,13 +122,13 @@ Katapult (if configured), or use the chip's ROM bootloader. See [Flashing](05-fl
   sits below the data, so an overflow faults instead: outputs off, the
   device halts and the watchdog resets it (not yet run on hardware). This
   relies on an overflow's first write landing in the 2032 bytes just
-  below the chip's RAM. `cargo build-fw` checks every image it builds for
+  below the chip's RAM. `cargo fw` checks every image it builds for
   the toolhead, the one you flash included: no function may lower the
   stack by more than 1536 bytes (448 without saving registers first), and
   an image it cannot check this way is not built. It checks each
   function's own frame, not how deep calls nest; the depth is limited
   separately by a link check that keeps at least 5 KiB of stack. An image
-  flashed with `--flash --elf` is not checked again.
+  flashed with `flash --elf` (or a saved image) is not checked again.
 * **Access from the network.** On an address that is not loopback the
   daemon's port needs an API token for everything, the emergency stop
   included, and refuses to start without one. The token travels in clear

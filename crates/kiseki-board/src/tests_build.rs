@@ -269,7 +269,7 @@ fn every_option_variable_is_refused_with_its_config_spelling() {
                 e.contains(&format!("{} is no longer read", k.env_name())),
                 "{k:?}: {e}"
             );
-            assert!(e.contains("cargo build-fw"), "{k:?}: {e}");
+            assert!(e.contains("cargo fw"), "{k:?}: {e}");
             assert!(e.contains(&k.config_spelling()), "{k:?}: {e}");
         }
         // empty counts as unset
@@ -360,7 +360,7 @@ fn no_options_file_is_an_error_naming_the_tool() {
             .unwrap_err()
             .to_string();
         assert!(e.contains("no build options"), "{e}");
-        assert!(e.contains("`cargo build-fw`"), "{e}");
+        assert!(e.contains("`cargo fw`"), "{e}");
         assert!(
             e.contains("a bare `cargo build` in fw/ builds nothing"),
             "{e}"
@@ -542,13 +542,13 @@ fn table_agrees_with_the_fw_config_and_features() {
     let fw = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fw");
     let cfg = std::fs::read_to_string(fw.join(".cargo/config.toml")).unwrap();
     // the default target of the fw workspace is the G0's (rust-analyzer,
-    // the step-time bench); images get `--target` from `cargo build-fw`
+    // the step-time bench); images get `--target` from `cargo fw`
     assert!(
         cfg.contains(&format!("target = \"{}\"", ChipFamily::G0.target())),
         "fw/.cargo/config.toml build.target"
     );
     // no per-chip aliases and no runners: every image goes through
-    // `cargo build-fw` (user decision 2026-12-08)
+    // `cargo fw` (user decision 2026-12-08)
     assert!(
         !cfg.contains("[alias]"),
         "fw/.cargo/config.toml has aliases"
@@ -981,7 +981,7 @@ fn the_resolved_log_enters_the_build_hash() {
 }
 
 /// The build scripts' DEFMT_LOG check: off needs `off`, on any level but
-/// `off`; the error names the value that fits and `cargo build-fw`.
+/// `off`; the error names the value that fits and `cargo fw`.
 #[test]
 fn check_log_wants_defmt_log_to_fit_and_names_the_tool() {
     let o = BuildOptions::empty();
@@ -993,7 +993,7 @@ fn check_log_wants_defmt_log_to_fit_and_names_the_tool() {
         e.contains("logging is off")
             && e.contains("default for a 128 KiB writable window")
             && e.contains("must be `off`")
-            && e.contains("cargo build-fw"),
+            && e.contains("cargo fw"),
         "{e}"
     );
     assert!(o.check_log("b", 512, Some("off")).is_err());

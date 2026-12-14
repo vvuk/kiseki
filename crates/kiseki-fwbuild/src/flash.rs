@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `--flash`: the build's image handed to the flash step (`kiseki-flash`).
+//! `flash` and `run`: the build's image handed to the flash step (`kiseki-flash`).
 
 use crate::args::FlashArgs;
 use crate::plan::Plan;
@@ -64,7 +64,7 @@ pub fn plan(p: &Plan, a: &FlashArgs) -> Result<FlashPlan, Failure> {
 
 /// `--elf`: the prebuilt image's identity against this plan, before anything
 /// is touched ([`kiseki_flash::check_prebuilt`]; the flash step checks it
-/// again). `Ok` is the line shown; `full` gives the old `--print` wording
+/// again). `Ok` is the line shown; `full` gives the `--dry-run` wording
 /// (plain, so scripts keep parsing it) and the terse line otherwise.
 pub fn check_elf(
     p: &Plan,

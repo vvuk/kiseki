@@ -259,7 +259,7 @@ impl Peripherals {
                 return Err(MachineError::Refused(format!(
                     "device `{}` runs firmware built with `heat-without-watchdog` and no hardware watchdog: \
                      a hung firmware could leave a heater on. Add `heat-without-watchdog #true` to the device \
-                     to accept that, or flash an image built with the watchdog on (`cargo build-fw <printer config> --device {}` \
+                     to accept that, or flash an image built with the watchdog on (`cargo fw build <printer config> --device {}` \
                      without `firmware {{ watchdog #false }}`)",
                     cfg.devices[i].name, cfg.devices[i].name
                 )));
@@ -460,7 +460,7 @@ impl Peripherals {
                 missing(
                     dev,
                     format!(
-                        "neopixel `{}`: the firmware has no addressable LED support ({e}); rebuild with `cargo build-fw <printer config> --device <name>`, which builds the LED driver when the config has a `neopixel` on the device (fw/README.md)",
+                        "neopixel `{}`: the firmware has no addressable LED support ({e}); rebuild with `cargo fw build <printer config> --device <name>`, which builds the LED driver when the config has a `neopixel` on the device (fw/README.md)",
                         n.name
                     ),
                 )

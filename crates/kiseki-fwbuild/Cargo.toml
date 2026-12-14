@@ -1,6 +1,6 @@
 [package]
 name = "kiseki-fwbuild"
-description = "cargo build-fw: builds the firmware image of a board (resolves the build options, runs cargo in fw/)."
+description = "ks-fw (cargo fw): builds the firmware image of a board (resolves the build options, runs cargo in fw/)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

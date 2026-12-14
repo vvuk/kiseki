@@ -36,7 +36,7 @@
 # so counting it over the whole boot is conservative. Raise MARGIN, with
 # the reason in the commit message, when the README's analysis shows a
 # deeper handler or SysTick; any single frame is `fw/check-stack-frames.sh`'s
-# (K-618, run by `cargo build-fw`), not this script's.
+# (K-618, run by `cargo fw`), not this script's.
 set -eu
 if [ $# -ne 1 ]; then
     echo "usage: $0 <ELF> (the image to check; scripts/check-fw.sh passes it)" >&2

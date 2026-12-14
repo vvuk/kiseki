@@ -14,7 +14,7 @@
 // distance is user-stated (ruler check open); the bound FAN0 rule and the
 // part-cooling fan during a print have not run on hardware.
 //
-// Images: `cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl
+// Images: `cargo fw build configs/printers/ender3-skr-mini-eddy.kdl
 // --device main` and `--device eddy`. Eddy calibration:
 // `ender3-skr-mini-eddy.eddy-probe.kdl` beside this file (generated,
 // not committed).

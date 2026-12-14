@@ -1,5 +1,5 @@
 # Access to the RP2040's ROM USB bootloader (BOOTSEL, USB id 2e8a:0003) for
-# `cargo build-fw ... --flash` (method rp2040-rom, PICOBOOT over USB) without
+# `cargo fw flash ...` (method rp2040-rom, PICOBOOT over USB) without
 # root. TAG+="uaccess" gives access to the user logged in at the machine's
 # seat (a desktop or console session; systemd-logind). It does NOT cover an
 # ssh login without a seat: for that, add a group your user is in, for

@@ -73,7 +73,7 @@ pub struct SimOptions {
     /// `unused-motors`), as board stepper names, per device (missing
     /// entries: none), on top of those the config leaves unused (its
     /// `firmware { unused-motors }` and the motors no stepper uses, as
-    /// `cargo build-fw` derives them).
+    /// `cargo fw` derives them).
     pub unused_motors: Vec<Vec<String>>,
     /// The device id each simulated device reports instead of the config's
     /// (per device; missing or `None`: the config's), as a board that still
@@ -335,7 +335,7 @@ impl EndstopWiring {
     }
 }
 
-/// Device `index`'s image as `cargo build-fw` builds it from the config:
+/// Device `index`'s image as `cargo fw` builds it from the config:
 /// its socket modules (the `socket-modules` option) and its unused motors
 /// (the `unused-motors` option: the `firmware` node's list and, outside
 /// board mode, every motor no stepper uses), plus the test's
@@ -695,7 +695,7 @@ impl SimPrinter {
         // Per device, the id its simulated image reports (its USB serial).
         let mut reported_ids: Vec<String> = Vec::new();
         // The images' driver tables and inert motors, from the same view
-        // `cargo build-fw` derives the build options from.
+        // `cargo fw` derives the build options from.
         let view = cfg.firmware_view();
         for (i, d) in cfg.devices.iter().enumerate() {
             let resolved = d.board.resolve(&d.choices)?;
@@ -703,7 +703,7 @@ impl SimPrinter {
             let unused: Vec<&str> = unused.iter().map(String::as_str).collect();
             let mut res = SimResources::from_device(&resolved, &modules, &unused)
                 .map_err(|e| format!("device `{}`: {e}", d.name))?;
-            // The hash the config implies, as the image `cargo build-fw`
+            // The hash the config implies, as the image `cargo fw`
             // builds for this device reports it.
             res.board_hash = cfg.expected_build(i).hash;
             if let Some(Some(h)) = opts.board_hash.get(i) {
@@ -784,7 +784,7 @@ impl SimPrinter {
                     LinkClass::Uart => LinkKind::Uart,
                 },
                 // The image's `can-bitrate` is the config's bitrate=
-                // (`cargo build-fw` derives it), so the simulated device
+                // (`cargo fw` derives it), so the simulated device
                 // bounds an accelerometer stream's share with it.
                 link_bit_rate: d.can_bitrate.unwrap_or(0),
                 resources: res,
@@ -1683,7 +1683,7 @@ mod tests {
     use super::*;
 
     /// The simulator's image ([`image_drivers`]) has the socket modules and
-    /// unused motors `cargo build-fw` derives for every device of the
+    /// unused motors `cargo fw` derives for every device of the
     /// repo's configs whose options derive (the firmware view's
     /// `socket-modules` and `unused-motors`).
     #[test]

@@ -572,8 +572,8 @@ operating system sets the bus rate (below). The toolhead's
 
 The rules: the bridging device is on its USB link; its board has the named
 CAN link, on pins other than the USB pins; the chip is an STM32H7; one
-bridge per interface name. `cargo build-fw --device main` builds the
-bridge into the image (`can-bridge "can"` in `--print`).
+bridge per interface name. `cargo fw build --device main` builds the
+bridge into the image (`can-bridge "can"` in `cargo fw print`).
 
 What the host does at every start:
 

@@ -2,9 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `cargo build-fw` (alias of `run -q -p kiseki-fwbuild --`): see the crate docs.
+//! `ks-fw` (`cargo fw`, alias of `run -q -p kiseki-fwbuild --`): see the crate docs.
 
-use kiseki_fwbuild::{args, flash, plan, run};
+use kiseki_fwbuild::{args, flash, plan, run, saved};
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -81,7 +81,8 @@ fn go(argv: &[String]) -> Result<(), (u8, String, Option<&'static str>)> {
     })
 }
 
-/// Parse, plan, print or build; the flash plan when `--flash` remains to run.
+/// Parse, plan, print or build; the flash plan when `flash` or `run` remains
+/// to run.
 fn build(
     argv: &[String],
 ) -> Result<Option<kiseki_flash::FlashPlan>, (u8, String, Option<&'static str>)> {
@@ -113,7 +114,8 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
     // checkout this tool was built from.
     let exe = std::env::current_exe().ok();
     let built_from = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let repo = plan::tree_root(exe.as_deref(), &built_from);
+    let package = plan::package_root(exe.as_deref());
+    let repo = package.clone().unwrap_or_else(|| built_from.clone());
     if !repo.join("fw").is_dir() {
         return Err(format!(
             "no fw/ and configs/ beside this binary ({}/..), and the checkout it was built in ({}) is not here; \
@@ -127,16 +129,64 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
         .into());
     }
     let repo = std::fs::canonicalize(&repo).map_err(|e| format!("{}: {e}", repo.display()))?;
+    let out = a.out.as_ref().map(|d| {
+        let d = PathBuf::from(d);
+        if d.is_absolute() { d } else { cwd.join(d) }
+    });
+    // The package's release (`builds/<YYYYMMDD>-<id>/`); a package without
+    // a readable RELEASE builds as a checkout does, saving nothing.
+    let release = match &package {
+        Some(_) if !a.clippy && a.options_file.is_none() && (a.flash.is_some() || !a.print) => {
+            match saved::release(&repo) {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    warn(&format!("{e}: built images are not saved"));
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    // A package's saved image of exactly this build: flashed as `--elf`
+    // would flash it, no cargo (nothing of the key depends on the target
+    // directory, so the plan is made without asking cargo for it).
+    let mut save_to = None;
+    if let (Some(f), Some(rel)) = (&a.flash, &release) {
+        let probe = plan::plan(
+            &a,
+            &plan::Where {
+                repo: repo.clone(),
+                cwd: cwd.clone(),
+                target_dir: None,
+            },
+        )?;
+        if !a.force_rebuild {
+            match saved::lookup(&repo, rel, &probe) {
+                saved::Found::Hit(path) => {
+                    let line = format!("using saved image {}", saved::shown(&path));
+                    if let (Some(dir), false) = (&out, a.print) {
+                        for to in saved::copy_out(&path, dir, &probe.copy_name)? {
+                            println!("copy: {}", to.display());
+                        }
+                    }
+                    let p = plan::into_prebuilt(probe, path);
+                    return flash_prebuilt(&a, f, p, "saved", &line);
+                }
+                saved::Found::Stale(path, why) => warn(&format!(
+                    "{} is not this build's image ({why}): rebuilding",
+                    saved::shown(&path)
+                )),
+                saved::Found::Nothing => {}
+            }
+        }
+        save_to = Some(saved::elf_path(&repo, rel, &probe));
+    }
     let removed = plan::shaping_removed(std::env::vars());
     if !removed.is_empty() {
-        let s = kiseki_style::Styles::for_stderr();
-        eprintln!(
-            "{}",
-            s.warn(&format!(
-                "removed from cargo's environment (the build takes its flags from fw/.cargo/config.toml only): {}",
-                removed.join(", ")
-            ))
-        );
+        warn(&format!(
+            "removed from cargo's environment (the build takes its flags from fw/.cargo/config.toml only): {}",
+            removed.join(", ")
+        ));
     }
     let at = plan::Where {
         repo: repo.clone(),
@@ -156,15 +206,22 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
     };
     if a.print {
         print!("{}", p.describe());
+        if let Some(to) = &save_to {
+            println!(
+                "saved:    {}: built and saved as {}",
+                if a.force_rebuild {
+                    "--force-rebuild".to_string()
+                } else {
+                    "none of this build".to_string()
+                },
+                saved::shown(to)
+            );
+        }
         if let Some(fp) = &fp {
             print!("{}", fp.describe());
         }
         return Ok(None);
     }
-    let out = a.out.as_ref().map(|d| {
-        let d = PathBuf::from(d);
-        if d.is_absolute() { d } else { cwd.join(d) }
-    });
     if fp.is_some() {
         let s = kiseki_style::Styles::for_stdout();
         let _ = writeln!(std::io::stdout(), "{}", banner());
@@ -180,12 +237,30 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
         );
     }
     run::run(&p, &repo, out.as_deref())?;
+    // Every image a package builds is saved (`build`, `flash`, `run`); a
+    // failed save leaves the build good: a warning, and the flash goes on.
+    if let Some(rel) = &release {
+        match saved::save(&repo, rel, &p) {
+            Ok(files) => {
+                for f in files {
+                    println!("saved: {}", saved::shown(&f));
+                }
+            }
+            Err(e) => warn(&format!("the image was not saved: {e}")),
+        }
+    }
     Ok(fp)
 }
 
-/// `--flash --elf FILE`: no checkout, no cargo. Boards resolve against the
-/// nearest `configs/boards` above the input (then the caller's directory),
-/// the ELF's identity is checked before the flash plan is made.
+/// A warning line on stderr.
+fn warn(m: &str) {
+    let s = kiseki_style::Styles::for_stderr();
+    let _ = writeln!(std::io::stderr(), "{}", s.warn(m));
+}
+
+/// `flash --elf FILE` (or `run`): no checkout, no cargo. Boards resolve
+/// against the nearest `configs/boards` above the input (then the caller's
+/// directory), the ELF's identity is checked before the flash plan is made.
 fn flash_only(
     a: &args::Args,
     cwd: &std::path::Path,
@@ -205,9 +280,25 @@ fn flash_only(
     };
     let p = plan::into_prebuilt(plan::plan(a, &at)?, abs(elf));
     let Some(f) = &a.flash else {
-        return Err(Stop::Build("--elf needs --flash".into()));
+        return Err(Stop::Build("--elf needs flash or run".into()));
     };
+    flash_prebuilt(a, f, p, "--elf", "")
+}
+
+/// Flash the prebuilt image of `p` (`--elf`, or a saved image: `how`,
+/// with `line` said first): its identity is checked against the plan
+/// before the flash plan is made; `--dry-run` prints both.
+fn flash_prebuilt(
+    a: &args::Args,
+    f: &args::FlashArgs,
+    p: plan::Plan,
+    how: &str,
+    line: &str,
+) -> Result<Option<kiseki_flash::FlashPlan>, Stop> {
     let s = kiseki_style::Styles::for_stdout();
+    if !line.is_empty() {
+        let _ = writeln!(std::io::stdout(), "{line}");
+    }
     if !a.print {
         let _ = writeln!(std::io::stdout(), "{}", banner());
         let _ = writeln!(
@@ -227,7 +318,7 @@ fn flash_only(
         a.print,
     );
     if a.print {
-        print!("{}", p.describe_prebuilt());
+        print!("{}", p.describe_prebuilt(how));
     }
     let line = identity.map_err(Stop::Flash)?;
     let fp = flash::plan(&p, f).map_err(Stop::Flash)?;

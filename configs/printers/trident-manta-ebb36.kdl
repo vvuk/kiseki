@@ -29,7 +29,7 @@
 //   * the second toolhead and tool changing;
 //   * the Manta's RGB header and the toolhead LEDs: `neopixel` has no
 //     H723 driver yet (ksk-zp13), and the EBB36 image leaves it out unless
-//     the config has a `neopixel` on the tool device (`cargo build-fw`,
+//     the config has a `neopixel` on the tool device (`cargo fw`,
 //     fw/README.md); PS-ON is ksk-jlm3 / blt-c07b;
 //   * CAN through the Manta's own FDCAN (ksk-no9u): not built; the
 //     USB-CAN adapter is used.

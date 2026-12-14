@@ -21,7 +21,7 @@ pub fn write_options(plan: &Plan) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", plan.options_path.display()))
 }
 
-/// `--options-file`: write the plan's options text to `path`.
+/// `options-file`: write the plan's options text to `path`.
 pub fn write_options_to(plan: &Plan, path: &Path) -> Result<(), String> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -106,7 +106,7 @@ const FRAME_CHECK_NO_TOOL: i32 = 3;
 /// The stack frame check of an image with the stack below the statics
 /// (K-618): `fw/check-stack-frames.sh` on the linked ELF. Its output goes
 /// to the terminal; any failure, a missing tool included, fails the build
-/// (and so `--flash`): it is never skipped.
+/// (and so `flash`): it is never skipped.
 fn check_stack_frames(repo: &Path, elf: &Path) -> Result<(), String> {
     let script = repo.join("fw/check-stack-frames.sh");
     let status = Command::new("sh")

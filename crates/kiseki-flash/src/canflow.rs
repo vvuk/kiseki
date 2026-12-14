@@ -121,7 +121,7 @@ pub(crate) fn plan(
     })
 }
 
-/// `--print` for Katapult on CAN.
+/// `--dry-run` for Katapult on CAN.
 pub(crate) fn describe(p: &FlashPlan) -> String {
     let t = &p.target;
     let mut s = String::new();
@@ -216,7 +216,7 @@ pub(crate) fn describe(p: &FlashPlan) -> String {
         t.build_hash
     ));
     line("  interrupt     Ctrl-C/SIGTERM/SIGHUP stop between blocks; the board is left waiting in Katapult (rerun with --katapult-uuid)".into());
-    line("  nothing is touched by --print".into());
+    line("  nothing is touched by --dry-run".into());
     s
 }
 

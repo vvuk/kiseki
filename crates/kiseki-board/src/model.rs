@@ -120,7 +120,7 @@ impl Mcu {
     /// are measured against the chip's actual flash; a bootloader is
     /// assumed to be built for all of it, `docs/katapult-interface.md`
     /// "STM32H723"). The one source of the writable window: the firmware's
-    /// FLASH region and size budget, the `--print` plan and the flash step
+    /// FLASH region and size budget, the `print` plan and the flash step
     /// all use it.
     pub fn window_end_kib(&self) -> u32 {
         self.flash_kib

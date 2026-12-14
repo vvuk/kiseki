@@ -4,7 +4,7 @@
 
 // An options file (not a test config) for scripts/check-fw.sh full:
 // `step-output "precise-ring"` on the STM32H7, which the firmware's
-// build.rs refuses (G0 only, K-736). cargo build-fw refuses it earlier, at
+// build.rs refuses (G0 only, K-736). cargo fw refuses it earlier, at
 // plan time, so the script feeds build.rs this file directly.
 board "configs/boards/btt-octopus-v1.1-h723.board.kdl"
 step-output "precise-ring"

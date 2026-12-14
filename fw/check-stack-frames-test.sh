@@ -209,7 +209,7 @@ NOTAIL=1 case_ 'a disassembly without Reset and HardFault is refused' 2 'no code
  8000100:      	bx	lr
 EOF
 
-# No LLVM tool on PATH and no rustc: exit 3 (cargo build-fw names the fix).
+# No LLVM tool on PATH and no rustc: exit 3 (cargo fw build names the fix).
 mkdir "$tmp/bin"
 for t in sh dirname mktemp rm cat awk sort grep; do
     ln -s "$(command -v "$t")" "$tmp/bin/$t"

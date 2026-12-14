@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Test config mode: `cargo build-fw <test-config.kdl>`
+//! Test config mode: `cargo fw build <test-config.kdl>`
 //! (`docs/fw-test-configs-proposal.md` sections 3 and 4).
 //!
 //! A test config is a `.kdl` file whose first node is `test-build`. The
@@ -362,7 +362,7 @@ fn show(p: &Path, repo: &Path) -> String {
 impl TestConfig {
     /// The equivalent command line (`same as:`).
     pub fn same_as(&self, repo: &Path) -> String {
-        let mut v = vec!["cargo".to_string(), "build-fw".to_string()];
+        let mut v = vec!["cargo".to_string(), "fw".to_string(), "build".to_string()];
         match &self.source {
             Source::Board(b) => {
                 v.push(shell_word(&show(Path::new(b), repo)));
@@ -399,8 +399,8 @@ impl TestConfig {
             clippy: args.clippy,
             out: args.out.clone(),
             flash: args.flash.clone(),
-            flash_on: args.flash_on,
             elf: args.elf.clone(),
+            force_rebuild: args.force_rebuild,
             features: self.features.clone(),
             options: self.options.clone(),
             ..Args::default()
@@ -447,7 +447,7 @@ fn refuse_flags(args: &Args, file: &Path) -> Result<(), String> {
 }
 
 /// The plan of a test config: the plan of its equivalent command, with the
-/// test lines for `--print`.
+/// test lines for `print`.
 pub fn plan(args: &Args, at: &Where, t: &TestConfig) -> Result<Plan, String> {
     refuse_flags(args, &t.file)?;
     let mut p = crate::plan::plan(&t.args(args), at)?;
@@ -529,7 +529,7 @@ mod tests {
         );
         assert_eq!(
             t.same_as(Path::new("/r")),
-            "cargo build-fw fw/test-configs/../../configs/printers/a.kdl --device tool"
+            "cargo fw build fw/test-configs/../../configs/printers/a.kdl --device tool"
         );
     }
 
@@ -624,7 +624,7 @@ mod tests {
         let t = p("test-build board=\"btt-skr-mini-e3-v3.0\" { features \"bench-stream\"; set \"step-mirror\" \"PB5,PB8\"; }\ni2c-bus \"probe\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"\nfirmware { step-output \"precise-interrupt\"; watchdog #false; }\n").unwrap().unwrap();
         assert_eq!(
             t.same_as(Path::new("/r")),
-            "cargo build-fw btt-skr-mini-e3-v3.0 --board --config-node 'i2c-bus \"probe\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"' --config-node 'firmware { step-output \"precise-interrupt\"; watchdog #false }' --features bench-stream --set step-mirror=PB5,PB8"
+            "cargo fw build btt-skr-mini-e3-v3.0 --board --config-node 'i2c-bus \"probe\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"' --config-node 'firmware { step-output \"precise-interrupt\"; watchdog #false }' --features bench-stream --set step-mirror=PB5,PB8"
         );
         assert_eq!(shell_word("it's"), r"'it'\''s'");
     }

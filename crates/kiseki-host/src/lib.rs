@@ -823,7 +823,7 @@ where
                 c.eddy_probe,
                 match e {
                     EddyProbeError::NoSuchEddyProbe =>
-                        "this firmware image has no eddy-probe bus (or not this one): rebuild with `cargo build-fw <printer config> --device <name>`".to_string(),
+                        "this firmware image has no eddy-probe bus (or not this one): rebuild with `cargo fw build <printer config> --device <name>`".to_string(),
                     EddyProbeError::NoChip => format!(
                         "no chip answers at 0x{:02x}: wiring, power or address",
                         c.address
@@ -832,7 +832,7 @@ where
                         format!("ids 0x{id:08x} are not an LDC1612's (0x54493055)"),
                     EddyProbeError::Bus =>
                         "I2C bus error, or this firmware image was built for other I2C bus pins \
-                         than the config's (rebuild it with `cargo build-fw <printer config> --device <name>`, \
+                         than the config's (rebuild it with `cargo fw build <printer config> --device <name>`, \
                          which takes the bus pins from the config; the clock and pull-ups are set at run time; \
                          the device log names the pins it was built for)"
                             .to_string(),
@@ -962,7 +962,7 @@ where
                  (a hung motion interrupt could leave the heater on). The image was built with \
                  the watchdog off (`firmware {{ watchdog #false }}`): \
                  rebuild without that opt-out and flash (or, accepting the risk, set \
-                 `heat-without-watchdog #true` on the device and rebuild with `cargo build-fw`)",
+                 `heat-without-watchdog #true` on the device and rebuild with `cargo fw`)",
                 c.heater
             )),
             ThermalError::WouldWeaken => HostError::Invalid(format!(

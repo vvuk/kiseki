@@ -4,7 +4,7 @@
 
 //! Reads the board definition file and generates `memory.x` and `board.rs`.
 //!
-//! Every option comes from the options file `cargo build-fw` writes
+//! Every option comes from the options file `cargo fw` writes
 //! (`KISEKI_BUILD_OPTIONS`); without one the build fails at once. The board
 //! is its `board`: a board id (`btt-ebb36-v1.2`, the file
 //! `configs/boards/<id>.board.kdl`) or a path (relative paths are taken
@@ -49,7 +49,7 @@ fn main() {
         }
         Some(p) => repo.join(p),
         None => {
-            fail("the options file has no `board`: write it with `cargo build-fw` (fw/README.md)")
+            fail("the options file has no `board`: write it with `cargo fw build` (fw/README.md)")
         }
     };
     // Bases live next to the file; watch the whole directory.
@@ -71,7 +71,7 @@ fn main() {
     }
     // Device-instance choices (a firmware image is built for one instance).
     let opt = |k: OptionKey| opts.get(k).map(str::to_string);
-    // The same choices `cargo build-fw`'s plan resolves (one function), so
+    // The same choices `cargo fw`'s plan resolves (one function), so
     // both compute the same build hash.
     let choices = kiseki_board::build_options::device_choices(&opts).unwrap_or_else(|e| fail(e));
     let device = board
@@ -105,7 +105,7 @@ fn main() {
     if target != family.target() {
         fail(format!(
             "board {} has an {} ({} family) and builds for {}, not {target}.\n\
-             Build it with `cargo build-fw`: it picks the target and the chip feature",
+             Build it with `cargo fw build`: it picks the target and the chip feature",
             board.id,
             mcu.chip,
             family.name(),
@@ -128,11 +128,11 @@ fn main() {
             mcu.chip
         ),
         [] => fail(
-            "no chip feature enabled: build it with `cargo build-fw`, which picks the chip feature",
+            "no chip feature enabled: build it with `cargo fw build`, which picks the chip feature",
         ),
         _ => fail(format!(
             "chip feature mismatch: board {} has mcu \"{}\" but the enabled chip feature(s) are {:?}.\n\
-             Build it with `cargo build-fw`: it picks the chip feature{}.",
+             Build it with `cargo fw build`: it picks the chip feature{}.",
             board.id,
             mcu.chip,
             enabled,
@@ -630,7 +630,7 @@ fn main() {
             // and the cargo features other than the chip's (`watchdog-test`,
             // `bench-stream`, ...) folded in, then the bench terms
             // (`test-pwm-outputs`, `steps-per-tick-limit`, `boot-marker`, ...): such
-            // an image is not the config's. The function `cargo build-fw`
+            // an image is not the config's. The function `cargo fw`
             // computes the hash it expects with.
             // `log` resolved when not set (review finding 1): the hash says
             // whether the image logs on every build path.
@@ -921,7 +921,7 @@ fn main() {
     kiseki_fw_support::tables::park_motors(&mut res, &unused)
         .unwrap_or_else(|e| fail(format!("`unused-motors`: board {}: {e}", board.id)));
     // The SPI bus only with `spi-bus "<board bus or pins>"` (`cargo
-    // build-fw` derives it from the printer config's `spi-bus` declaration
+    // fw` derives it from the printer config's `spi-bus` declaration
     // on this device): without it the image never clocks, configures or
     // takes the pins of any SPI bus, and soldered SPI drivers are left
     // unused. One SPI bus per image: the driver bus, the accelerometer's
@@ -1160,7 +1160,7 @@ fn main() {
     kiseki_fw_support::tables::check_safe_ports(&res, family.ports())
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
     // The I2C bus, the eddy probe's (`i2c-bus`; docs/eddy-probe.md
-    // "Firmware"): only with the option (`cargo build-fw` derives it from the
+    // "Firmware"): only with the option (`cargo fw` derives it from the
     // printer config's `i2c-bus` declaration on this device; user decision
     // 2026-12-08). Marks its pins' input slots unavailable, so it goes
     // before render.
@@ -1516,7 +1516,7 @@ fn main() {
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
     // The driver table (docs/driver-table-proposal.md section 2): per motor,
     // its register-bus driver from the board file and the socket modules
-    // (`socket-modules`, which `cargo build-fw` derives from the
+    // (`socket-modules`, which `cargo fw` derives from the
     // printer config's stepper `driver` lines). Rendered as `DRIVER`,
     // `DRIVER_ROUTE` and the pins of the one driver task (drivers.rs), which
     // dispatches every job by `DRIVER_ROUTE`.
@@ -1689,9 +1689,9 @@ fn write(path: &Path, text: &str) {
 
 /// The optimisation level must fit the board's flash size (ksk-184d):
 /// level 2 (`--release`) above [`SMALL_FLASH_KIB`], `s` (`--profile
-/// release-small`) at or below; `cargo build-fw` picks the profile. The
+/// release-small`) at or below; `cargo fw` picks the profile. The
 /// `opt-level` option names the level an experiment expects instead (`2`,
-/// `s`, `z`): `cargo build-fw ... --set opt-level=z` sets it and the
+/// `s`, `z`): `cargo fw build ... --set opt-level=z` sets it and the
 /// profile's level together.
 /// Debug builds are not checked.
 fn check_opt_level(opts: &BuildOptions, board: &str, flash_kib: u32) {
@@ -1713,7 +1713,7 @@ fn check_opt_level(opts: &BuildOptions, board: &str, flash_kib: u32) {
     if built != want {
         fail(format!(
             "board {board}: optimisation level {built} built, {want} expected ({why}).\n\
-             Build it with `cargo build-fw`: it picks the profile"
+             Build it with `cargo fw build`: it picks the profile"
         ));
     }
     println!("cargo::warning=optimisation level {built} ({why}; motion evaluator at 2)");

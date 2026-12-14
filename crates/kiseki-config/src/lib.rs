@@ -508,9 +508,9 @@ pub struct Setting<T> {
 
 /// `device { firmware { ... } }`: properties of the firmware image built for
 /// this device (`docs/firmware-build-proposal.md` section 3). Every key is
-/// optional; the host ignores them at run time (`cargo build-fw` reads them).
+/// optional; the host ignores them at run time (`cargo fw` reads them).
 /// Syntax is checked here; what depends on the board (pins, motor names, the
-/// chip family) is checked by `cargo build-fw` with the firmware build
+/// chip family) is checked by `cargo fw` with the firmware build
 /// script's own functions.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FirmwareConfig {
@@ -530,7 +530,7 @@ pub struct FirmwareConfig {
     /// `unused-motors "<stepper>" ...`: steppers kept inert.
     pub unused_motors: Option<Setting<Vec<String>>>,
     /// `socket-modules "<motor>=<kind>[@<address>]" ...`: the register-bus
-    /// modules in the board's sockets, board mode of `cargo build-fw` only
+    /// modules in the board's sockets, board mode of `cargo fw` only
     /// (a printer config names them on each stepper's `driver` line; user
     /// decision 2026-12-08, `docs/driver-table-proposal.md` section 2.2).
     pub socket_modules: Option<Setting<Vec<String>>>,
@@ -1179,7 +1179,7 @@ impl PrinterConfig {
         build(path, items, opts)
     }
 
-    /// Load only what a firmware build needs (`cargo build-fw`): the devices
+    /// Load only what a firmware build needs (`cargo fw`): the devices
     /// with their `firmware` nodes, the eddy probe's bus, clock and pull-ups,
     /// and the `neopixel` nodes. Every other top-level node is skipped
     /// unread, so a config whose measured values are still PLACEHOLDERs (the
@@ -1198,7 +1198,7 @@ impl PrinterConfig {
     }
 
     /// [`PrinterConfig::load_firmware`] of a config held in memory as
-    /// layers (board mode of `cargo build-fw`,
+    /// layers (board mode of `cargo fw`,
     /// `docs/board-mode-config-proposal.md` 2.3): `layers[0]` is the base
     /// (with `format-version`), every later one is applied on the result as
     /// an include layer is (same type and name replaces the node whole,
@@ -1686,7 +1686,7 @@ fn build_option_kind(k: ModuleKind) -> Option<kiseki_board::build_options::Socke
 /// `firmware { unused-motors }` naming a motor a stepper uses (`used`:
 /// device, motor index, stepper name): the full load's and the firmware
 /// view's one error, at the `unused-motors` line. Names that are no board
-/// stepper are `cargo build-fw`'s to refuse.
+/// stepper are `cargo fw`'s to refuse.
 fn unused_motors_in_use(e: &mut Errs, devices: &[DeviceConfig], used: &[(usize, u8, &str)]) {
     for (di, d) in devices.iter().enumerate() {
         let Some(s) = &d.firmware.unused_motors else {
@@ -1773,14 +1773,14 @@ pub struct FirmwareView {
     /// `(device, motor index)` of every motor a stepper uses: the others
     /// are left unused (inert) by the image, except in board mode.
     pub motors_used: Vec<(usize, u8)>,
-    /// Made by `cargo build-fw --board`: no stepper, every motor kept.
+    /// Made by `cargo fw build --board`: no stepper, every motor kept.
     pub board_mode: bool,
     /// Analyser mirror pins (`stepper-mirror`): build option `step-mirror`
     /// of their device.
     pub stepper_mirror: Option<stepper_mirror::StepperMirrorConfig>,
 }
 
-/// `board_mode`: the config was made by `cargo build-fw --board`; a link
+/// `board_mode`: the config was made by `cargo fw build --board`; a link
 /// needs no `path=`, `interface=` or `id=` there (none reaches the image).
 /// One namespace per printer config (user decision 2026-12-02): every
 /// named top-level node, after include/replace/remove layering.
@@ -2140,7 +2140,7 @@ fn board_mode_modules(
 /// section 2.4): each entry names a board socket with a comm pin that no
 /// module of the table uses (`with_module`: the motor indices that have
 /// one), with a known state, each socket once. What needs the image (the
-/// SPI bus it opens, a pin another feature claims) is `cargo build-fw`'s
+/// SPI bus it opens, a pin another feature claims) is `cargo fw`'s
 /// and the full load's claim. Returns the entries that passed: (socket
 /// name, comm pin).
 fn check_comm_pin_idle(
@@ -2805,7 +2805,7 @@ fn build_devices(
         if let Some(sm) = d.firmware.socket_modules.as_ref().filter(|_| !board_mode) {
             e.at(
                 &sm.origin,
-                "`socket-modules` is taken in board mode only (`cargo build-fw <board> --board`)",
+                "`socket-modules` is taken in board mode only (`cargo fw build <board> --board`)",
                 Some(
                     "in a printer config each stepper's `driver` line names its socket's module \
                      (`driver \"tmc2209\" sense-ohm=0.11`); delete this line"

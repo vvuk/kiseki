@@ -1,8 +1,20 @@
 # 4. Building firmware
 
-`cargo build-fw` builds the firmware image for one device. It takes every
+`cargo fw build` builds the firmware image for one device. It takes every
 option of the image from the printer config, so the image always fits the
-config it was built for. Run it from the repository root.
+config it was built for. Run it from the repository root (in a release
+package the program is `ks-fw`, with the same arguments).
+
+`cargo fw` has one subcommand per job, each with its own flags:
+
+| subcommand | what it does |
+|---|---|
+| `build` | build the image (`--out DIR` copies it) |
+| `print` | show the resolved options, the build hash and the cargo command; build nothing |
+| `flash` | build the image and write it to the board ([Flashing](05-flashing.md)) |
+| `run` | build the image and run it under a debug probe with its log |
+| `clippy` | run clippy on the image's code with the same options |
+| `options-file` | write the resolved options file, for an editor's view |
 
 Firmware exists for these boards:
 
@@ -20,14 +32,14 @@ The Octopus F407, F429 and F446 cannot be built: there is no STM32F4
 support.
 
 The full reference is [`fw/README.md`](../../fw/README.md) and
-`cargo build-fw --help`.
+`cargo fw --help`.
 
 ## From a printer config
 
 ```sh
-cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main     # the SKR
-cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device eddy     # the RP2040 probe
-cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --print   # show the options, build nothing
+cargo fw build configs/printers/ender3-skr-mini-eddy.kdl --device main     # the SKR
+cargo fw build configs/printers/ender3-skr-mini-eddy.kdl --device eddy     # the RP2040 probe
+cargo fw print configs/printers/trident-manta-ebb36.kdl --device tool           # show the options, build nothing
 ```
 
 `--device` names the device to build for. It can be left out when the
@@ -54,14 +66,14 @@ The tool reads these from the device's part of the config:
   serve the sensor. Before a measurement there, add
   `spi-bus "accel" from="tool:SPI2"` and
   `accelerometer "toolhead" from="tool:ADXL345" bus="accel"` to the config, then rebuild
-  and reflash the toolhead (`--device tool --flash`). On the EBB36 the
+  and reflash the toolhead (`cargo fw flash ... --device tool`). On the EBB36 the
   accelerometer leaves about 17 KiB of flash; only an image with both an
   eddy probe and the accelerometer is tight (2 136 bytes left (114 600 of 116 736) when slice 5 landed),
 * the addressable-LED driver, if a `neopixel` is on this device,
 * `heat-without-watchdog`,
 * the device's `firmware { }` node (below).
 
-`--print` lists each option with the config line it came from. Only the
+`cargo fw print` lists each option with the config line it came from. Only the
 firmware-relevant part of the config is read, so a config that still has
 unfilled placeholders elsewhere builds.
 
@@ -72,14 +84,14 @@ the options above. It has two halves. The first says what the image is
 for: the CPU, the flash size (on an RP2040: the flash boot setup), the
 bootloader offset, the board and the link kind. The second is a hash of
 everything else: the board file, the link name, the firmware options and
-any cargo features. `--print` shows the first half in words on its
+any cargo features. `cargo fw print` shows the first half in words on its
 `word:` line, for example
 `word:     STM32G0B1 (512 KiB flash), bootloader at 8 KiB, USB, board btt-skr-mini-e3-v3.0 (config hash 0x38d244a6)`.
 
 When the host connects, it refuses an image whose hash is not the one its
 config implies, and says which part differs. In practice:
 
-* An image built with `cargo build-fw` from a config always matches that
+* An image built with `cargo fw` from a config always matches that
   config.
 * Moving a board to a different config means building and flashing again.
 * `ks-printer serve --allow-firmware-mismatch` brings the printer up anyway,
@@ -129,10 +141,10 @@ With `--board`, the argument is a board id or a board file instead of a
 config:
 
 ```sh
-cargo build-fw btt-skr-mini-e3-v3.0 --board
-cargo build-fw btt-ebb36-v1.2 --board --config-node 'link "usb"'    # the EBB36 on its USB-C port
-cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"'
-cargo build-fw btt-skr-mini-e3-v3.0 --board --print                 # show the config used and the options
+cargo fw build btt-skr-mini-e3-v3.0 --board
+cargo fw build btt-ebb36-v1.2 --board --config-node 'link "usb"'    # the EBB36 on its USB-C port
+cargo fw build btt-eddy-usb --board --config-node 'link "usb" id="eddy"'
+cargo fw print btt-skr-mini-e3-v3.0 --board                         # show the config used and the options
 ```
 
 This builds for a config with a single device, `main`, on the board's
@@ -154,7 +166,7 @@ be separated by `;`, and `@FILE` reads the nodes from a file.
 Pin, motor and connector names are those of the board file. A name the
 board does not have is refused.
 
-An image built this way has the build hash of the config that `--print`
+An image built this way has the build hash of the config that `print`
 shows. A printer config accepts it only if its own device implies the same
 options.
 
@@ -169,7 +181,7 @@ options.
 | Sovol Zero toolhead | `fw/target/thumbv7m-none-eabi/release-small/kiseki-fw-stm32` |
 
 `--out DIR` copies the image to a directory of your choice.
-`cargo build-fw --flash` uses the image directly; see
+`cargo fw flash` uses the image directly; see
 [Flashing](05-flashing.md). To flash by hand with Katapult, make a raw
 binary first:
 
@@ -184,10 +196,9 @@ For the Sovol Zero toolhead (STM32F103) the build also checks every
 function's stack frame after the link (`fw/check-stack-frames.sh`): its
 stack sits below the firmware's data, and a frame larger than the
 reserved range below the chip's RAM could let a stack overflow go
-unnoticed. A frame over the budget fails the build, and `--flash` with
+unnoticed. A frame over the budget fails the build, and `flash` with
 it. The check needs the Rust toolchain's LLVM tools; without them the
 build fails and says so: `rustup component add llvm-tools`.
-it.
 
 ## Checking a board file
 
@@ -202,25 +213,25 @@ This prints the board's resources and the hash of the board file.
 Every image the firmware checks build is a **test config**, a file in
 `fw/test-configs/` (`full/` for the rarer variations): a `test-build` header
 naming a board (or a printer config and device), followed by board-mode
-config nodes. `cargo build-fw` is the only way to build an image: a plain
+config nodes. `cargo fw` is the only way to build an image: a plain
 `cargo build` in `fw/` stops at once, and the old `KISEKI_*` option
 variables are refused, each with the config node that replaces it.
 
 ```sh
-cargo build-fw fw/test-configs/ebb36-i2c-spi-adxl.kdl --print
-cargo build-fw fw/test-configs/full/skr-bench-precise-interrupt-mirror.kdl --out /tmp/img
+cargo fw print fw/test-configs/ebb36-i2c-spi-adxl.kdl
+cargo fw build fw/test-configs/full/skr-bench-precise-interrupt-mirror.kdl --out /tmp/img
 ```
 
-`--print` shows the image's options, its build hash and a `same as:` line:
+`print` shows the image's options, its build hash and a `same as:` line:
 the board-mode command that gives the same image. Bench and test images
 take extra options (`--set KEY=VALUE`, `--features bench-stream`,
 described in [`fw/README.md`](../../fw/README.md)); `--set opt-level=s`
 also sets the cargo profile's level.
 
-`cargo build-fw <input> --run` builds the image and runs it under a debug
+`cargo fw run <input>` builds the image and runs it under a debug
 probe, streaming the firmware's log ([Flashing](05-flashing.md), "Debug
 probe").
 
-`cargo build-fw <input> --options-file FILE` writes the resolved options
+`cargo fw options-file <input> FILE` writes the resolved options
 file and prints the variables and cargo flags that build with it, for an
 editor's view of the firmware (`fw/rust-analyzer.toml`).

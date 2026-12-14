@@ -1151,7 +1151,7 @@ impl Machine {
                 });
             }
             // The build hash: board, the exact link and the firmware
-            // options the config derives (the function `cargo build-fw`
+            // options the config derives (the function `cargo fw`
             // uses; `docs/firmware-build-proposal.md` section 6).
             let build = cfg.expected_build(idx);
             if info.board_hash != build.hash {
@@ -1346,7 +1346,7 @@ impl Machine {
                     return Err(MachineError::MissingResource {
                         device: dname.clone(),
                         what: format!(
-                            "stepper `{}` uses socket {} (motor {}), which this firmware image leaves unused (`unused-motors` of the device's `firmware` node, naming {}{spi}): remove it there and run `cargo build-fw <printer config> --device <name>`, or move the stepper to another socket",
+                            "stepper `{}` uses socket {} (motor {}), which this firmware image leaves unused (`unused-motors` of the device's `firmware` node, naming {}{spi}): remove it there and run `cargo fw build <printer config> --device <name>`, or move the stepper to another socket",
                             s.name, s.motor.name, s.motor.index, s.motor.name
                         ),
                     });
@@ -1377,7 +1377,7 @@ impl Machine {
                             return Err(MachineError::DriverMismatch {
                                 stepper: s.name.clone(),
                                 msg: format!(
-                                    "device reports {:?} at address {}, the {} says {} at {} (an image built for another config? rebuild it: `cargo build-fw <printer config> --device {dname}`)",
+                                    "device reports {:?} at address {}, the {} says {} at {} (an image built for another config? rebuild it: `cargo fw build <printer config> --device {dname}`)",
                                     got.kind,
                                     got.address,
                                     if s.module.is_some() {
@@ -1401,7 +1401,7 @@ impl Machine {
                         return Err(MachineError::DriverMismatch {
                             stepper: s.name.clone(),
                             msg: format!(
-                                "the device's image has no {} for motor {} (its driver table is built from the printer config): rebuild the image: `cargo build-fw <printer config> --device {dname}`",
+                                "the device's image has no {} for motor {} (its driver table is built from the printer config): rebuild the image: `cargo fw build <printer config> --device {dname}`",
                                 want.kind.chip(),
                                 s.motor.index
                             ),
@@ -1411,7 +1411,7 @@ impl Machine {
                         return Err(MachineError::DriverMismatch {
                             stepper: s.name.clone(),
                             msg: format!(
-                                "the device's image has a {:?} for motor {} that the config does not configure (its driver table is built from the printer config): rebuild the image: `cargo build-fw <printer config> --device {dname}`",
+                                "the device's image has a {:?} for motor {} that the config does not configure (its driver table is built from the printer config): rebuild the image: `cargo fw build <printer config> --device {dname}`",
                                 got.kind, s.motor.index
                             ),
                         });

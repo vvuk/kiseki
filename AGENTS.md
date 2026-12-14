@@ -56,8 +56,8 @@ A hardware claim counts as tested only when its hwtest issue says it ran.
 | `crates/kiseki-moonraker` | `ks-moonraker`: a Moonraker-compatible API in front of the daemon, for the Klipper web front ends |
 | `crates/kiseki-httpd` | small synchronous HTTP/WebSocket server |
 | `crates/kiseki-telemetry`, `crates/kiseki-monitor` | telemetry stream format; monitor library (history, feed, recordings) |
-| `crates/kiseki-fwbuild` | `cargo build-fw`: build options from a printer config or board, cargo in `fw/` |
-| `crates/kiseki-flash` | the `--flash` step: probe-rs, Katapult over USB and CAN, RP2040 PICOBOOT |
+| `crates/kiseki-fwbuild` | `ks-fw` (`cargo fw build\|flash\|run\|print\|...`): build options from a printer config or board, cargo in `fw/` |
+| `crates/kiseki-flash` | the `ks-fw flash` step: probe-rs, Katapult over USB and CAN, RP2040 PICOBOOT |
 | `crates/kiseki-uf2` | UF2 files for the RP2040 ROM bootloader |
 | `crates/kiseki-style` | terminal styles of the programs' messages (bold, warning, error) |
 | `fw/` | separate firmware workspace: `kiseki-fw-stm32` (G0B1, H723, H750, F103), `kiseki-fw-rp` (RP2040), `kiseki-fw-support` (host-testable pieces); `fw/test-configs/` one image per file |
@@ -220,7 +220,7 @@ decisions and "as built" sections; their status is in
 | script | what | when |
 |---|---|---|
 | `scripts/check-host.sh` | `cargo test-quick`, doc-tests, clippy, fmt, the device crates' no_std build | everyday (`affected`: the changed crates and dependents) |
-| `scripts/check-fw-config.sh` | `cargo build-fw ... --print` for every board, device and option, flash dry runs | everyday; add a line for a new board, config, device or option |
+| `scripts/check-fw-config.sh` | `cargo fw print ...` for every board, device and option, flash dry runs | everyday; add a line for a new board, config, device or option |
 | `scripts/check-fw.sh [NAME...]` | fmt, fw-support tests, every image in `fw/test-configs/` | when the change touches what `fw/` builds |
 | `scripts/check-fw.sh full` | also `fw/test-configs/full/` and the F1 refusals | on demand, daily CI, or a change to build options or board selection |
 | `scripts/check-web.sh` | web front end (Node 22) | when `web/`, the telemetry format or `kiseki-api` changed |
@@ -228,7 +228,7 @@ decisions and "as built" sections; their status is in
 | `scripts/landing-gate.sh [fw\|fw-full] [web] [miri\|skip-miri] [land]` | the everyday checks, `cargo test-gate`, `cargo test-realtime` alone, the named sets; `land` advances `main` | landing; `--help` for its refusals |
 
 Tests run under `cargo-nextest` 0.9.123 or newer. A new board or build
-option gets a `--print` line in `check-fw-config.sh` and its most complete
+option gets a `cargo fw print` line in `check-fw-config.sh` and its most complete
 image as a test config in `fw/test-configs/` (variations in `full/`). HTML
 site of the guides: `docs/build-html.sh`.
 

@@ -311,7 +311,7 @@ fn load_options(cwd: &Path, boards: &[String], includes: &[String]) -> LoadOptio
     }
 }
 
-/// `cargo build-fw <printer.kdl> [--device NAME]`.
+/// `cargo fw build <printer.kdl> [--device NAME]`.
 pub fn plan_printer(args: &Args, at_: &Where) -> Result<Plan, String> {
     let file = {
         let p = PathBuf::from(&args.input);

@@ -53,7 +53,7 @@ Source of truth is the code; this doc explains it and records why.
   there only for a request the image was not built for: an eddy probe
   configured on a device whose image has no probe bus (bring-up warns
   `eddy probe ...: device wire error: UnknownKey; Z homing with the eddy
-  probe is refused`; `cargo build-fw` from the config builds the bus, and
+  probe is refused`; `cargo fw` from the config builds the bus, and
   the build-hash check refuses a mismatched image first), or
   `ks-device sync-toggle` on an image without spare pins. No host
   code sends `kiseki/sensor/cfg`.
@@ -405,7 +405,7 @@ upper half. The firmware build script computes it from its
 resolved options (an options file or the `KISEKI_*` variables, same text
 either way); the host computes the same value from the printer config with
 `kiseki_config::firmware_options::expected_build`, the function that also
-derives the options `cargo build-fw <config> --device D` builds with
+derives the options `cargo fw build <config> --device D` builds with
 (`docs/firmware-build-proposal.md` section 6).
 
 `Capabilities::max_steps_per_tick` (protocol 10) is the most microsteps

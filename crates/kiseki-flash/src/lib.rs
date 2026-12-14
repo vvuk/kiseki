@@ -4,12 +4,12 @@
 
 //! The firmware flash step (`docs/dev/11-build-system.md`, "Flashing").
 //!
-//! One library that `cargo build-fw --flash` calls (and later the daemon): no command-line parsing here. The caller describes the
+//! One library that `ks-fw flash` calls (and later the daemon): no command-line parsing here. The caller describes the
 //! image and the device ([`Target`]) and what the user asked for
 //! ([`Request`]); [`plan`] resolves that to a [`FlashPlan`] (a pure
 //! function: the method, how the board will be found, what is checked, the
 //! exact external commands), which [`FlashPlan::describe`] prints for
-//! `--print`; [`flash`] runs it against an [`Env`] (the system's, or a fake
+//! `--dry-run`; [`flash`] runs it against an [`Env`] (the system's, or a fake
 //! in tests).
 //!
 //! The sequence of [`flash`]: take the identity locks of the old and the new
@@ -191,7 +191,7 @@ pub struct Target {
     pub can_interface: Option<String>,
     /// The config's CAN bit rate (`bitrate=`), for discovery timeouts.
     pub can_bitrate: Option<u32>,
-    /// The image was not built by this run (`cargo build-fw --flash --elf`):
+    /// The image was not built by this run (`ks-fw flash --elf`):
     /// [`flash`] first reads its build identity and checks it against
     /// `build_hash` ([`check_prebuilt`]), before anything is touched.
     pub prebuilt: bool,
@@ -238,13 +238,13 @@ pub struct Request {
     /// `--can-interface IF`: the CAN interface (a board without a printer
     /// config; with one it must equal the config's).
     pub can_interface: Option<String>,
-    /// `--run` (`cargo build-fw`): the probe-rs method's pre-flight
+    /// `run` (`ks-fw`): the probe-rs method's pre-flight
     /// unchanged, then `probe-rs run` in the foreground (the defmt log)
     /// instead of `probe-rs download`, the reset and the come-back check.
     pub run: bool,
 }
 
-/// The longest `probe-rs run` (`--run`): until the user stops it; a bound
+/// The longest `probe-rs run` (`run`): until the user stops it; a bound
 /// only so the wait has one.
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(30 * 24 * 3600);
 
@@ -308,7 +308,7 @@ pub enum Finding {
         /// Its CAN UUID, wire order.
         uuid: [u8; 6],
     },
-    /// Not looked for on its link at all (`--run --dead-board` where the
+    /// Not looked for on its link at all (`run --dead-board` where the
     /// link cannot be reached: a CAN or UART link, or an image without a
     /// device id and no `--port`): the probe-only path, state and identity
     /// unknown, the `--dead-board` confirmation rules. `why` says why.
@@ -347,7 +347,7 @@ pub fn chip_suffix_mismatch(t: &Target, got: Option<[u8; 4]>, source: &str) -> R
     )))
 }
 
-/// The `--print` line of a chip-suffixed target: how the id it comes back
+/// The `--dry-run` line of a chip-suffixed target: how the id it comes back
 /// under is formed, and (with `--katapult-uuid`) the id that UUID gives.
 fn chip_suffix_line(t: &Target, katapult_uuid: Option<&[u8; 6]>) -> Option<String> {
     let id = t.id.as_deref().filter(|_| t.chip_suffix)?;
@@ -426,7 +426,7 @@ pub fn firmware_change(
     }
 }
 
-/// The `--print` line of [`firmware_change`] against the running image.
+/// The `--dry-run` line of [`firmware_change`] against the running image.
 pub(crate) fn firmware_change_line(req: &Request) -> String {
     format!(
         "  firmware      the image's build hash against the one the board runs: a different config hash is a note; \
@@ -466,7 +466,7 @@ pub fn check_prebuilt(
     let hash = image::build_hash(elf).map_err(|e| {
         Failure::refused(format!(
             "{path} carries no build identity: {e}\n\
-             help: --elf takes an image built by `cargo build-fw`; rebuild it"
+             help: --elf takes an image built by `ks-fw`; rebuild it"
         ))
     })?;
     // The ELF is the image to write; the config's hash is the other side.
@@ -491,7 +491,7 @@ pub fn check_prebuilt(
     Ok((hash, note))
 }
 
-/// The resolved flash step: what [`flash`] will do. Printed by `--print`.
+/// The resolved flash step: what [`flash`] will do. Printed by `--dry-run`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FlashPlan {
     /// The target.
@@ -552,7 +552,7 @@ impl FlashPlan {
             .or(self.target.can_interface.as_deref())
     }
 
-    /// The plan as text (`--print`): method, finding, checks, commands.
+    /// The plan as text (`--dry-run`): method, finding, checks, commands.
     pub fn describe(&self) -> String {
         let mut s = self.describe_method();
         if let Some(l) = chip_suffix_line(&self.target, self.request.katapult_uuid.as_ref()) {
@@ -592,7 +592,7 @@ impl FlashPlan {
         ));
         if self.request.run {
             line(
-                "  run           after the checks below: the write as --flash's, then `probe-rs run` in the foreground (resets, streams the defmt log until stopped); no come-back check"
+                "  run           after the checks below: the write as `flash`'s, then `probe-rs run` in the foreground (resets, streams the defmt log until stopped); no come-back check"
                     .into(),
             );
         }
@@ -712,7 +712,7 @@ impl FlashPlan {
                 "  run           {} (reads the image back, no second write; resets; the defmt log until stopped)",
                 probe::run_command(&t.chip, &sel, &t.elf).render()
             ));
-            line("  interrupt     during the write as --flash: the first Ctrl-C is held until the write ends, then nothing more is done (the board is NOT reset); a second stops the write".into());
+            line("  interrupt     during the write as `flash`'s: the first Ctrl-C is held until the write ends, then nothing more is done (the board is NOT reset); a second stops the write".into());
             line("                during the run: Ctrl-C is passed on to probe-rs as SIGINT and ends the run normally (exit 0); a second stops it at once".into());
         } else {
             line(format!(
@@ -728,7 +728,7 @@ impl FlashPlan {
                 t.build_hash
             ));
         }
-        line("  nothing is touched by --print".into());
+        line("  nothing is touched by --dry-run".into());
         s
     }
 }
@@ -828,7 +828,7 @@ impl FlashPlan {
             t.build_hash
         ));
         line("  interrupt     Ctrl-C/SIGTERM/SIGHUP stop between blocks; the board is left waiting in Katapult (partial image: flash again)".into());
-        line("  nothing is touched by --print".into());
+        line("  nothing is touched by --dry-run".into());
         s
     }
 }
@@ -839,7 +839,7 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
     if request.run {
         if request.method.is_some_and(|m| m != Method::ProbeRs) {
             return Err(Failure::refused(
-                "--run flashes and runs through a debug probe (probe-rs); --flash-method is probe-rs or left out",
+                "`run` flashes and runs through a debug probe (probe-rs) only, by no other method",
             ));
         }
         if request.usb_path.is_some()
@@ -848,12 +848,12 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
             || request.can_interface.is_some()
         {
             return Err(Failure::refused(
-                "--usb-path, --uf2-dir, --katapult-uuid and --can-interface belong to other flash methods, not to --run (probe-rs)",
+                "--usb-path, --uf2-dir, --katapult-uuid and --can-interface belong to other flash methods, not to `run` (probe-rs)",
             ));
         }
         if target.chip.to_ascii_uppercase().starts_with("STM32H750") {
             return Err(Failure::refused(format!(
-                "--run on the {}: the image sits in the Katapult slot (0x0802_0000), outside the flash map probe-rs has for the part; \
+                "`run` on the {}: the image sits in the Katapult slot (0x0802_0000), outside the flash map probe-rs has for the part; \
                  flash it with Katapult and read the log with `probe-rs attach` (fw/README.md, STM32H750)",
                 target.chip
             )));
@@ -866,7 +866,7 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
     };
     let (method, mut method_why) = choose_method(&target, over)?;
     if request.run && request.method.is_none() {
-        method_why = "--run: through a debug probe".into();
+        method_why = "`run`: through a debug probe".into();
     }
     let built = match method {
         Method::ProbeRs => true,
@@ -914,7 +914,7 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
         ));
     }
     if request.run {
-        // --run has no come-back check, so it needs no id to wait for. Where
+        // `run` has no come-back check, so it needs no id to wait for. Where
         // the board cannot be reached on its link, only the probe-only
         // path is left: --dead-board's (state and identity unknown).
         let name = target
@@ -935,7 +935,7 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
                     )));
                 }
                 Some((
-                    format!("--run does not look for a device on a {link_name} link"),
+                    format!("`run` does not look for a device on a {link_name} link"),
                     "with the debug probe wired to it, add --dead-board",
                 ))
             }

@@ -54,23 +54,23 @@ STM32F103xB (128 KiB flash, 20 KiB RAM; hwtest 333, K-549, through
 Katapult over CAN) and the images are built as the STM32F103CB; the
 package marking and DEV_ID are not read yet (they need SWD). The image
 drives the extruder, its TMC2209 on the PA12 line (K-639).
-Images: `cargo build-fw sovol-zero-toolhead --board` (opt-level s, logging off by default; add `log #true` to the
+Images: `cargo fw build sovol-zero-toolhead --board` (opt-level s, logging off by default; add `log #true` to the
 `firmware` node for a debug image; with both sensors and logging on, add
 `unused-motors "E"` too: that image has no room for the extruder).
 
 ## Common setup
 
 From the repository root unless noted. Firmware images are built with
-`cargo build-fw` (`docs/user/04-building-firmware.md`): `<board> --board`
+`cargo fw` (`docs/user/04-building-firmware.md`): `<board> --board`
 plus the option flags, `--set key=value` for bench options, `--features` for
 cargo features, and `CARGO_TARGET_DIR=<dir>` in front for a separate
 directory (relative to `fw/`, as before). It is the only way: the
 `KISEKI_*` option variables are refused and a bare `cargo build` in `fw/`
 fails (user decision 2026-12-08). An older issue or bean that spells a
 `KISEKI_X=v` variable means the config node or `--set` that
-`cargo build-fw` names when the variable is set (`KISEKI_WATCHDOG=on` is
+`cargo fw` names when the variable is set (`KISEKI_WATCHDOG=on` is
 `--config-node 'firmware { watchdog #true }'`, `KISEKI_STEPS_PER_TICK_LIMIT=25` is
-`--set steps-per-tick-limit=25`). Under the debug probe: `--run`; a cargo profile
+`--set steps-per-tick-limit=25`). Under the debug probe: `cargo fw run`; a cargo profile
 level: `--set opt-level=V`.
 
 **Trident** (main board: a BTT Manta M8P V2.0 (STM32H723) with the host, a
@@ -86,7 +86,7 @@ configs/machines/bigfoot.kdl` (host programs, the `main` and
 from the deployed directory: `ssh -t bigfoot 'cd ~/kiseki/current &&
 ./bin/ks-device ...'`. Where a test below says `ks-device` or
 `ks-printer`, it is `./bin/<name>` in `~/kiseki/current`; `cargo
-build-fw` stays on this machine. `docs/development.md` "Developing for a
+fw` stays on this machine. `docs/development.md` "Developing for a
 printer host that cannot build".
 
 **Old program names.** Hardware-test issues written before the rename
@@ -98,7 +98,7 @@ them with this table; the deployed tree has only the new names:
 | `kiseki-printer` (before that `kiseki-daemon`) | `ks-printer` |
 | `kiseki-cli` | `ks` |
 | `kiseki-device` | `ks-device` |
-| `kiseki-fwbuild`, `cargo build-fw` | `ks-fw`, `cargo build-fw` unchanged |
+| `kiseki-fwbuild`, `cargo fw` | `ks-fw`, `cargo fw` unchanged |
 | `kiseki-uf2` | `ks-uf2` |
 | `kiseki-sim` | `ks-sim` |
 | `kiseki-schema-dump` | `ks-schema-dump` |
@@ -109,7 +109,7 @@ them with this table; the deployed tree has only the new names:
 | `kiseki-device --sim-bench ...` | `ks-device --sim tick-bench ...` |
 
 **A test that runs `ks-printer serve --config configs/printers/<x>.kdl ...` (bring-up
-from a config) needs an image built for that config**: `cargo build-fw
+from a config) needs an image built for that config**: `cargo fw
 configs/printers/<x>.kdl --device <name>`. The build hash an image reports folds
 in the firmware options (`docs/firmware-build-proposal.md` section 6), so a
 generic-board image (`<board> --board ...`, the default image) is refused by the
@@ -151,7 +151,7 @@ has one image per device. **Switching between configs on the same board needs a
 reflash** with the other config's image. The image now on the bench board predates
 the build-option check (it reports only the board and link): the first
 `--config` bring-up with it is refused ("predates build-option checking"); build
-and flash the config's image once with `cargo build-fw`. Cargo features
+and flash the config's image once with `cargo fw`. Cargo features
 (`bench-stream`, `tick-profile`, `panic-test`, `watchdog-test`, ...) are part of
 the hash too, and so are the bench options that change the image
 (`test-pwm-outputs`, `test-neopixel`, `steps-per-tick-limit`, `step-mirror`,
@@ -173,7 +173,7 @@ where it is used. Without it a mismatch is the refusal of #223.
 # Firmware (default board file). Add --config-node 'firmware { spare-pins "IO.1" }' for tests 11
 # and 12 (exposes header I/O pin 1 = PD5 as pin 0; the default image has no
 # host pins: the status LED belongs to the firmware).
-cargo build-fw btt-skr-mini-e3-v3.0 --board
+cargo fw build btt-skr-mini-e3-v3.0 --board
 # Host tools (`$DEVICE`) and the schema file `call` needs:
 cargo build -p kiseki-device -p kiseki-cli
 cargo run -p kiseki-proto --features std --bin ks-schema-dump   # writes schema-out/
@@ -186,7 +186,7 @@ Equipment: debug probe (SWD), logic analyser (>= 24 MS/s, 3.3 V logic),
 micro-USB data cable. A scope is optional. A motor and 12/24 V supply only for
 tests 15 and 27-31 (motor supply only, no motor, for 27, 29, 30).
 
-The defmt log (`cargo build-fw <input> --run`, with `--port <tty>` or
+The defmt log (`cargo fw run <input>`, with `--port <tty>` or
 `--dead-board` for a board-mode image; or `probe-rs attach ...`) is
 needed for tests 1, 9 and 13. Without a probe, skip the log checks.
 

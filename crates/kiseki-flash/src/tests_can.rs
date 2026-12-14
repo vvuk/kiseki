@@ -740,7 +740,7 @@ fn wait_timeout_names_computed_uuid() {
     assert!(r.message.contains("090909090909"), "{}", r.message);
 }
 
-/// `cargo build-fw --flash --elf` on CAN: the prebuilt image's identity is
+/// `ks-fw flash --elf` on CAN: the prebuilt image's identity is
 /// checked before the bus is touched; a matching one flashes as usual.
 fn run_prebuilt(e: &mut CanEnv) -> Result<String, Failure> {
     kiseki_link::owner::private_lock_dir_for_tests();
@@ -888,7 +888,7 @@ fn chip_suffix_of_another_board_is_refused_before_anything_is_touched() {
 
 /// `--katapult-uuid` gives the chip suffix before anything is touched: a
 /// UUID whose first 4 hex digits are not the config's suffix is refused at
-/// the plan; the matching one is planned and `--print` shows the id.
+/// the plan; the matching one is planned and `--dry-run` shows the id.
 #[test]
 fn katapult_uuid_must_give_the_configured_chip_suffix() {
     let uuid = [0x1c, 0x5d, 0x71, 0xff, 0xfc, 0xd7];

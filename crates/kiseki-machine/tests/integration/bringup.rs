@@ -29,7 +29,7 @@ fn board_hash_mismatch_says_reflash() {
             // Not in the current format (K-622).
             assert!(msg.contains("built by an older firmware"), "{msg}");
             assert!(msg.ends_with(
-                "Rebuild and flash the firmware for this device (`cargo build-fw <printer config> --device tool`)"
+                "Rebuild and flash the firmware for this device (`cargo fw build <printer config> --device tool`)"
             ));
         }
         r => panic!("{r:?}"),
@@ -181,12 +181,12 @@ fn generic_image_is_refused_with_what_differs() {
             assert!(msg.starts_with(
                 "ERROR: device `main` must be reflashed: it runs firmware that was not built for this config: its image \
                  was built with no firmware options (an older hand build in `fw/`; \
-                 `cargo build-fw` always states some), and the config asks for "
+                 `cargo fw` always states some), and the config asks for "
             ));
             assert!(msg.contains("i2c-bus"), "{msg}");
             assert!(msg.ends_with(
                 ". Rebuild and flash the firmware for this device \
-                 (`cargo build-fw <printer config> --device main`)"
+                 (`cargo fw build <printer config> --device main`)"
             ));
         }
         r => panic!("{r:?}"),

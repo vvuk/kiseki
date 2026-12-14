@@ -6,7 +6,7 @@
 # Stack frame guard for the images with the stack below the statics
 # (K-618: the STM32F103), no hardware needed.
 #
-# Usage: fw/check-stack-frames.sh <ELF>. `cargo build-fw` runs it on every
+# Usage: fw/check-stack-frames.sh <ELF>. `cargo fw` runs it on every
 # image it links whose chip has that layout (`kiseki-fwbuild`, `run.rs`;
 # so scripts/check-fw.sh, which builds through it, and every `--flash`
 # get it too), and fails the build when it fails. Exit 0 pass, 1 a frame
@@ -81,7 +81,7 @@
 # range of the part, if another chip gets this layout).
 set -eu
 if [ $# -ne 1 ]; then
-    echo "usage: $0 <ELF> (an image with the stack below the statics; cargo build-fw runs it)" >&2
+    echo "usage: $0 <ELF> (an image with the stack below the statics; cargo fw build runs it)" >&2
     exit 2
 fi
 ELF=$1

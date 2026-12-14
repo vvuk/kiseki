@@ -12,12 +12,12 @@ use std::process::ExitCode;
 
 const LONG_ABOUT: &str = "\
 Write the UF2 file of an RP2040 firmware ELF: its loadable segments as 256-byte UF2 blocks for \
-the RP2040 ROM bootloader (BOOTSEL mode, a USB drive), the file `cargo build-fw` also writes \
+the RP2040 ROM bootloader (BOOTSEL mode, a USB drive), the file `cargo fw` also writes \
 for the Eddy USB. The file is read back and checked; the block count and the address range are \
 printed on stdout. Exit 0 on success, 1 on a failure (an unreadable file, not an RP2040 image), 2 on a usage error.
 
-Copy the result to the RPI-RP2 drive, or flash the image directly with `cargo build-fw ... \
---flash` (PICOBOOT).";
+Copy the result to the RPI-RP2 drive, or flash the image directly with `cargo fw flash ...` \
+(PICOBOOT; `ks-fw flash` in a release package).";
 
 const AFTER_HELP: &str = "\
 Example:

@@ -8,7 +8,7 @@
 //! [`BuildOptions`] (`docs/firmware-build-proposal.md`, section 5):
 //! `KISEKI_BUILD_OPTIONS=<path>` names an options file (KDL, one node per
 //! option: `link "usb"`; a relative path is relative to `fw/`), which
-//! `cargo build-fw` writes. Without it the build fails at once: a bare
+//! `cargo fw` writes. Without it the build fails at once: a bare
 //! `cargo build` in `fw/` builds nothing. The per-option `KISEKI_*`
 //! variables are no longer read (user decision 2026-12-08); one set is
 //! refused, naming its config spelling ([`OptionKey::config_spelling`];
@@ -108,7 +108,7 @@ pub fn log_default(window_kib: u32) -> bool {
 }
 
 /// The `DEFMT_LOG` value an image with logging on or off is built with
-/// (defmt reads it in every crate at macro expansion; `cargo build-fw` sets
+/// (defmt reads it in every crate at macro expansion; `cargo fw` sets
 /// it; the build scripts check that it fits).
 pub fn defmt_log(on: bool) -> &'static str {
     if on { "info" } else { "off" }
@@ -146,16 +146,16 @@ pub const REMOVED: &[(&str, &str, &str)] = &[
     (
         "burst-limit",
         "KISEKI_BURST_LIMIT",
-        "renamed `steps-per-tick-limit` (K-697): the same bench-image option, now for every step output (`--set steps-per-tick-limit=N` on `cargo build-fw`, or `set \"steps-per-tick-limit\" \"N\"` in a test config)",
+        "renamed `steps-per-tick-limit` (K-697): the same bench-image option, now for every step output (`--set steps-per-tick-limit=N` on `cargo fw`, or `set \"steps-per-tick-limit\" \"N\"` in a test config)",
     ),
     (
         "test-fans",
         "KISEKI_TEST_FANS",
-        "renamed `test-pwm-outputs` since user decision 2026-12-04, same value (`--set test-pwm-outputs=...` on `cargo build-fw`, or `set \"test-pwm-outputs\" \"...\"` in a test config)",
+        "renamed `test-pwm-outputs` since user decision 2026-12-04, same value (`--set test-pwm-outputs=...` on `cargo fw`, or `set \"test-pwm-outputs\" \"...\"` in a test config)",
     ),
 ];
 
-/// The removed per-option command line flags of `cargo build-fw` (option
+/// The removed per-option command line flags of `cargo fw` (option
 /// name, how the option is said in a config now, as a board-mode
 /// `--config-node`). Read by the tool's flag refusal and, through
 /// [`OptionKey::config_spelling`], by the refusal of the old variables.
@@ -230,7 +230,7 @@ impl OptionKey {
         let name = self.file_name();
         if self.is_bench() {
             return format!(
-                "`--set {name}=...` on `cargo build-fw`, or `set \"{name}\" \"...\"` in a test config's `test-build`"
+                "`--set {name}=...` on `cargo fw`, or `set \"{name}\" \"...\"` in a test config's `test-build`"
             );
         }
         let lookup = match self {
@@ -242,7 +242,7 @@ impl OptionKey {
         }
         match self {
             OptionKey::Board => {
-                "the device's `board` in the printer config (`cargo build-fw <printer.kdl> --device NAME`), or `cargo build-fw <board-id> --board`, or a test config's `test-build board=`".into()
+                "the device's `board` in the printer config (`cargo fw build <printer.kdl> --device NAME`), or `cargo fw build <board-id> --board`, or a test config's `test-build board=`".into()
             }
             OptionKey::DeviceIdSuffix => {
                 r#"--config-node 'link "can" id="tool-0000" id-suffix="chip"'"#.into()
@@ -290,7 +290,7 @@ pub fn refuse_var(var: &str) -> Option<Diagnostic> {
         Path::new(var),
         format!(
             "{var} is no longer read (user decision 2026-12-08): firmware images are built with \
-             `cargo build-fw` (fw/README.md)"
+             `cargo fw` (fw/README.md)"
         ),
         Some(format!(
             "unset it; the option `{}` is {}",
@@ -401,7 +401,7 @@ impl BuildOptions {
     /// These options with `log` stated: the resolved value ([`log_on`](Self::log_on)
     /// for a `window_kib` writable window) when it is not set. The firmware
     /// build scripts hash these, so the build hash always says whether the
-    /// image logs, as a `cargo build-fw` build's does (it states `log`
+    /// image logs, as a `cargo fw` build's does (it states `log`
     /// always); two images that differ in logging never share a hash.
     pub fn with_resolved_log(&self, window_kib: u32) -> Result<BuildOptions, String> {
         let on = self.log_on(window_kib)?;
@@ -415,11 +415,11 @@ impl BuildOptions {
     /// the script sees it) fits. defmt reads `DEFMT_LOG` in every crate at
     /// macro expansion and a build script cannot set it for them. Logging
     /// off needs `off` exactly (anything else links the logger); logging
-    /// on needs any level but `off` (`info` is what `cargo build-fw` and
+    /// on needs any level but `off` (`info` is what `cargo fw` and
     /// `fw/.cargo/config.toml` set). So logging-on images of different
     /// levels share one build hash: accepted for debug and bench builds. A
     /// mismatch only happens to a cargo run by hand, so the error points to
-    /// `cargo build-fw`, which sets both.
+    /// `cargo fw`, which sets both.
     pub fn check_log(
         &self,
         board: &str,
@@ -445,7 +445,7 @@ impl BuildOptions {
         Err(format!(
             "board {board}: defmt logging is {state} for this image ({why}) but DEFMT_LOG is `{got}` \
              (it must be `{}`).\n\
-             Build it with `cargo build-fw`: it sets DEFMT_LOG from the config's `firmware {{ log }}`",
+             Build it with `cargo fw build`: it sets DEFMT_LOG from the config's `firmware {{ log }}`",
             defmt_log(on),
         ))
     }
@@ -540,8 +540,8 @@ impl BuildOptions {
     /// reports: [`build_hash_with_features`](Self::build_hash_with_features)
     /// with a term on top for each set bench option that changes the image
     /// ([`IMAGE_BENCH_OPTIONS`]), so a bench image never passes as a config's
-    /// (bring-up, or `cargo build-fw --flash --elf`). The one function both
-    /// firmware build scripts and `cargo build-fw` compute it with. No bench
+    /// (bring-up, or `cargo fw flash --elf`). The one function both
+    /// firmware build scripts and `cargo fw` compute it with. No bench
     /// option set: exactly `build_hash_with_features`, so every image built
     /// from a printer config keeps its hash.
     pub fn image_build_hash(&self, base: u64, features: &[String]) -> u64 {
@@ -662,12 +662,12 @@ impl BuildOptions {
         let Some(path) = var(BUILD_OPTIONS_VAR).filter(|v| !v.is_empty()) else {
             return Err(Error(vec![Diagnostic::file(
                 Path::new(BUILD_OPTIONS_VAR),
-                "no build options: firmware images are built with `cargo build-fw` \
+                "no build options: firmware images are built with `cargo fw` \
                  (fw/README.md); a bare `cargo build` in fw/ builds nothing"
                     .to_string(),
                 Some(
-                    "`cargo build-fw <printer.kdl> --device NAME`, `cargo build-fw <board-id> --board`, \
-                     or `cargo build-fw fw/test-configs/<name>.kdl`"
+                    "`cargo fw build <printer.kdl> --device NAME`, `cargo fw build <board-id> --board`, \
+                     or `cargo fw build fw/test-configs/<name>.kdl`"
                         .to_string(),
                 ),
             )]));
@@ -732,7 +732,7 @@ impl BuildOptions {
 
 /// The device-instance choices an options file states (`link`,
 /// `bootloader`, `flash-kib`; no jumpers): what both firmware build scripts
-/// and `cargo build-fw`'s plan resolve the board with, so the two compute
+/// and `cargo fw`'s plan resolve the board with, so the two compute
 /// the same build hash (review finding 1 of K-622).
 pub fn device_choices(o: &BuildOptions) -> Result<crate::DeviceChoices, String> {
     use crate::model::Bootloader;

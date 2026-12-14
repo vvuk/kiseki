@@ -403,7 +403,7 @@ impl SystemEnv {
     ) -> Result<Option<i32>, String> {
         let end = self.clock.now() + timeout;
         let deferrable = cmd.args.first().is_some_and(|a| a == "download");
-        // `probe-rs run` (--run) streams the log until the user stops it:
+        // `probe-rs run` (`run`) streams the log until the user stops it:
         // the first interrupt is passed on as SIGINT, probe-rs's own way
         // out (it leaves the board running); a second one, or no end
         // within STOP_GRACE, stops its group as below.

@@ -2,9 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `--flash --elf FILE`: flashing a prebuilt image. The arguments, the root a
+//! `flash --elf FILE`: flashing a prebuilt image. The arguments, the root a
 //! deployed tree (no `fw/`) resolves boards against, the identity check of
-//! the ELF, and the binary's `--print` from such a tree. Nothing is flashed
+//! the ELF, and the binary's `--dry-run` from such a tree, and a release
+//! package's saved images. Nothing is flashed
 //! here; the flash flow with a prebuilt image runs against the simulated
 //! bootloaders in `kiseki-flash` (`prebuilt_*` tests).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -133,24 +134,34 @@ fn firmware_elf(start: u32, len: usize, hash: Option<u64>) -> Vec<u8> {
 #[test]
 fn elf_arguments() {
     let a = args::parse(&argv(&[
-        TRIDENT, "--device", "tool", "--flash", "--elf", "x.elf",
+        "flash", TRIDENT, "--device", "tool", "--elf", "x.elf",
     ]))
     .unwrap();
     assert_eq!(a.elf.as_deref(), Some("x.elf"));
-    let e = args::parse(&argv(&[TRIDENT, "--device", "tool", "--elf", "x.elf"])).unwrap_err();
-    assert!(e.contains("give --flash with it"), "{e}");
+    let a = args::parse(&argv(&[
+        "run", TRIDENT, "--device", "tool", "--elf", "x.elf",
+    ]))
+    .unwrap();
+    assert!(a.elf.is_some() && a.flash.unwrap().run);
     let e = args::parse(&argv(&[
-        TRIDENT, "--device", "tool", "--flash", "--elf", "x.elf", "--out", "d",
+        "build", TRIDENT, "--device", "tool", "--elf", "x.elf",
+    ]))
+    .unwrap_err();
+    assert!(e.contains("unexpected argument '--elf'"), "{e}");
+    let e = args::parse(&argv(&[
+        "flash", TRIDENT, "--device", "tool", "--elf", "x.elf", "--out", "d",
     ]))
     .unwrap_err();
     assert!(e.contains("--out"), "{e}");
-    let e = args::parse(&argv(&[TRIDENT, "--flash", "--elf"])).unwrap_err();
+    let e = args::parse(&argv(&["flash", TRIDENT, "--elf"])).unwrap_err();
     assert!(e.contains("a value is required for '--elf <FILE>'"), "{e}");
-    let e = args::parse(&argv(&[TRIDENT, "--flash-only"])).unwrap_err();
-    assert!(e.contains("--flash --elf FILE"), "{e}");
     let help = {
         use clap::CommandFactory as _;
-        args::Cli::command().render_long_help().to_string()
+        let mut c = args::Cli::command();
+        c.find_subcommand_mut("flash")
+            .unwrap()
+            .render_long_help()
+            .to_string()
     };
     assert!(help.contains("--elf <FILE>"), "{help}");
 }
@@ -162,7 +173,7 @@ fn a_deployed_tree_hashes_as_the_checkout() {
     let d = deployed("hash");
     assert!(!d.join("fw").exists());
     for dev in ["main", "tool"] {
-        let v = [TRIDENT, "--device", dev, "--flash"];
+        let v = ["flash", TRIDENT, "--device", dev];
         let checkout = plan_from(&repo(), &v);
         let there = plan_from(&d, &v);
         assert_eq!(there.build_hash, checkout.build_hash, "{dev}");
@@ -177,15 +188,16 @@ fn a_deployed_tree_hashes_as_the_checkout() {
         let sub = d.join("configs/printers");
         let cfg = sub.join("trident-manta-ebb36.kdl");
         let cfg = cfg.to_str().unwrap();
-        let p = plan_from(Path::new("/"), &[cfg, "--device", dev, "--flash"]);
+        let p = plan_from(Path::new("/"), &["flash", cfg, "--device", dev]);
         assert_eq!(p.build_hash, checkout.build_hash, "{dev} from /");
         assert_eq!(
-            plan_from(&sub, &["trident-manta-ebb36.kdl", "--device", dev]).build_hash,
+            plan_from(&sub, &["build", "trident-manta-ebb36.kdl", "--device", dev]).build_hash,
             checkout.build_hash
         );
     }
     // Board mode by id from the deployed tree.
     let v = [
+        "build",
         "btt-eddy-usb",
         "--board",
         "--config-node",
@@ -203,9 +215,9 @@ fn a_deployed_tree_hashes_as_the_checkout() {
 #[test]
 fn the_elf_identity_is_checked_against_the_plan() {
     let d = deployed("check");
-    let v = [TRIDENT, "--device", "tool", "--flash"];
+    let v = ["flash", TRIDENT, "--device", "tool"];
     let tool = plan_from(&d, &v);
-    let main = plan_from(&d, &[TRIDENT, "--device", "main", "--flash"]);
+    let main = plan_from(&d, &["flash", TRIDENT, "--device", "main"]);
     let elf = d.join("tool.elf");
     let with = |bytes: Vec<u8>| {
         std::fs::write(&elf, bytes).unwrap();
@@ -305,14 +317,14 @@ fn the_elf_identity_is_checked_against_the_plan() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
-/// The binary in a deployed tree with only configs/ and the ELF: `--print`
+/// The binary in a deployed tree with only configs/ and the ELF: `--dry-run`
 /// shows the plan and the ELF's identity, runs no cargo and touches nothing;
 /// a mismatching ELF exits 2 (refused) naming both hashes.
 #[test]
 fn print_with_elf_in_a_deployed_tree() {
     let d = deployed("print");
-    let tool = plan_from(&d, &[TRIDENT, "--device", "tool", "--flash"]);
-    let main = plan_from(&d, &[TRIDENT, "--device", "main", "--flash"]);
+    let tool = plan_from(&d, &["flash", TRIDENT, "--device", "tool"]);
+    let main = plan_from(&d, &["flash", TRIDENT, "--device", "main"]);
     std::fs::write(
         d.join("tool.elf"),
         firmware_elf(tool.flash.app_start, 256, Some(tool.build_hash)),
@@ -328,7 +340,13 @@ fn print_with_elf_in_a_deployed_tree() {
             .current_dir(&d)
             .env("CARGO", "/nonexistent/cargo-must-not-run")
             .args([
-                TRIDENT, "--device", "tool", "--flash", "--elf", elf, "--print",
+                "flash",
+                TRIDENT,
+                "--device",
+                "tool",
+                "--elf",
+                elf,
+                "--dry-run",
             ])
             .output()
             .unwrap()
@@ -339,14 +357,14 @@ fn print_with_elf_in_a_deployed_tree() {
     assert!(out.status.success(), "{text}\n{err}");
     for want in [
         "(prebuilt, --elf)",
-        // The old wording, so scripts parsing --print keep working.
+        // The full wording, so scripts parsing --dry-run keep working.
         &format!(
             "elf hash: {:#018x}, the build hash this config resolves to: it may be flashed",
             tool.build_hash
         ),
         "flash plan for tool:",
         "katapult over CAN",
-        "nothing is touched by --print",
+        "nothing is touched by --dry-run",
     ] {
         assert!(text.contains(want), "{want}:\n{text}");
     }
@@ -387,7 +405,7 @@ fn a_board_found_outside_configs_boards_hashes_as_the_checkout() {
     let cfg = d.join("ender3-skr-mini-eddy.kdl");
     let cfg = cfg.to_str().unwrap();
     for dev in ["main", "eddy"] {
-        let a = args::parse(&argv(&[cfg, "--device", dev, "--flash"])).unwrap();
+        let a = args::parse(&argv(&["flash", cfg, "--device", dev])).unwrap();
         assert_eq!(plan::find_root(&[&d, Path::new("/")]), None);
         let p = plan::plan(
             &a,
@@ -401,10 +419,10 @@ fn a_board_found_outside_configs_boards_hashes_as_the_checkout() {
         let checkout = plan_from(
             &repo(),
             &[
+                "flash",
                 "configs/printers/ender3-skr-mini-eddy.kdl",
                 "--device",
                 dev,
-                "--flash",
             ],
         );
         assert!(
@@ -423,10 +441,10 @@ fn a_refusal_reports_what_was_left_alone_once() {
     let out = Command::new(env!("CARGO_BIN_EXE_ks-fw"))
         .current_dir(repo())
         .args([
+            "flash",
             TRIDENT,
             "--device",
             "tool",
-            "--flash",
             "--elf",
             "/nonexistent/x.elf",
         ])
@@ -459,7 +477,7 @@ fn a_terminal_is_styled_and_no_color_is_not() {
         c.current_dir(repo()).args([
             "-qec",
             &format!(
-                "'{}' {TRIDENT} --device tool --flash --elf /nonexistent/x.elf",
+                "'{}' flash {TRIDENT} --device tool --elf /nonexistent/x.elf",
                 env!("CARGO_BIN_EXE_ks-fw")
             ),
             "/dev/null",
@@ -481,4 +499,356 @@ fn a_terminal_is_styled_and_no_color_is_not() {
     );
     assert!(coloured.contains("Failed."), "{coloured}");
     assert!(!run(true).contains('\x1b'));
+}
+
+/// A release package (bin/ks-fw beside fw/Cargo.toml and configs/): `flash`
+/// and `run` take the saved image of the resolved build hash from builds/,
+/// through the `--elf` identity check and with no cargo; `--force-rebuild`
+/// and a miss go to cargo (here a cargo that cannot run, so they fail
+/// there, having used no saved image).
+#[test]
+fn a_package_flashes_its_saved_image() {
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("kiseki-fwbuild-pkg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let src = deployed("pkg");
+    std::fs::rename(&src, &d)
+        .or_else(|_| {
+            // Another filesystem: copy the configs over.
+            for sub in ["configs/boards", "configs/printers"] {
+                std::fs::create_dir_all(d.join(sub))?;
+                for e in std::fs::read_dir(src.join(sub))? {
+                    let e = e?;
+                    std::fs::copy(e.path(), d.join(sub).join(e.file_name()))?;
+                }
+            }
+            std::fs::remove_dir_all(&src)
+        })
+        .unwrap();
+    std::fs::create_dir_all(d.join("fw")).unwrap();
+    std::fs::write(d.join("fw/Cargo.toml"), "").unwrap();
+    std::fs::create_dir_all(d.join("bin")).unwrap();
+    let exe = d.join("bin/ks-fw");
+    std::fs::hard_link(env!("CARGO_BIN_EXE_ks-fw"), &exe)
+        .or_else(|_| std::fs::copy(env!("CARGO_BIN_EXE_ks-fw"), &exe).map(|_| ()))
+        .unwrap();
+    let d = std::fs::canonicalize(&d).unwrap();
+    let tool = plan_from(&d, &["flash", TRIDENT, "--device", "tool"]);
+    let name = format!(
+        "builds/20261214-abcd1234-ef567890/btt-ebb36-v1.2-tool-{:016x}.elf",
+        tool.build_hash
+    );
+    let run = |extra: &[&str]| {
+        let out = Command::new(d.join("bin/ks-fw"))
+            .current_dir(&d)
+            .env("CARGO", "/nonexistent/cargo-must-not-run")
+            .args(["flash", TRIDENT, "--device", "tool", "--dry-run"])
+            .args(extra)
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    // No RELEASE: nothing is looked up or saved (a warning), it builds.
+    let (code, text, err) = run(&[]);
+    assert_eq!(code, Some(1), "{text}\n{err}");
+    assert!(err.contains("RELEASE"), "{err}");
+    assert!(err.contains("built images are not saved"), "{err}");
+    assert!(err.contains("cannot run cargo"), "{err}");
+    std::fs::write(d.join("RELEASE"), RELEASE).unwrap();
+    // Miss: it goes to cargo to build.
+    let (code, text, err) = run(&[]);
+    assert_eq!(code, Some(1), "{text}\n{err}");
+    assert!(err.contains("cannot run cargo"), "{err}");
+    assert!(!text.contains("saved image"), "{text}");
+    // Hit: the saved image, checked as --elf checks a file, no cargo.
+    let image = firmware_elf(tool.flash.app_start, 256, Some(tool.build_hash));
+    save_as(&d, &tool, &image).unwrap();
+    let (code, text, err) = run(&[]);
+    assert_eq!(code, Some(0), "{text}\n{err}");
+    for want in [
+        format!("using saved image {name}"),
+        "(prebuilt, saved)".to_string(),
+        format!(
+            "elf hash: {:#018x}, the build hash this config resolves to: it may be flashed",
+            tool.build_hash
+        ),
+        "flash plan for tool:".to_string(),
+    ] {
+        assert!(text.contains(&want), "{want}:\n{text}");
+    }
+    // A saved file that does not carry its hash (finding 5): a miss with a
+    // warning naming the file, rebuilt; not --elf's refusal.
+    std::fs::write(d.join(&name), firmware_elf(tool.flash.app_start, 256, None)).unwrap();
+    let (code, text, err) = run(&[]);
+    assert_eq!(code, Some(1), "{text}\n{err}");
+    assert!(
+        err.contains(&format!("{name} is not this build's image")),
+        "{err}"
+    );
+    assert!(err.contains("rebuilding"), "{err}");
+    assert!(err.contains("cannot run cargo"), "{err}");
+    assert!(!err.contains("carries no build identity"), "{err}");
+    // --force-rebuild: never the saved image.
+    save_as(&d, &tool, &image).unwrap();
+    let (code, text, err) = run(&["--force-rebuild"]);
+    assert_eq!(code, Some(1), "{text}\n{err}");
+    assert!(err.contains("cannot run cargo"), "{err}");
+    assert!(!text.contains("saved image"), "{text}");
+    // Finding 1: another release unpacked over this one: a miss.
+    std::fs::write(d.join("RELEASE"), RELEASE.replace("abcd1234", "99998888")).unwrap();
+    let (code, text, err) = run(&[]);
+    assert_eq!(code, Some(1), "{text}\n{err}");
+    assert!(err.contains("cannot run cargo"), "{err}");
+    assert!(!text.contains("saved image"), "{text}");
+    std::fs::write(d.join("RELEASE"), RELEASE).unwrap();
+    // Finding 2: the same build hash with another opt-level: rebuilt.
+    let (code, text, err) = run(&["--set", "opt-level=z"]);
+    assert_eq!(code, Some(1), "{text}\n{err}");
+    assert!(err.contains("not this build's image"), "{err}");
+    assert!(!text.contains("using saved image"), "{text}");
+    // `run` looks the same up.
+    let out = Command::new(d.join("bin/ks-fw"))
+        .current_dir(&d)
+        .env("CARGO", "/nonexistent/cargo-must-not-run")
+        .args(["run", TRIDENT, "--device", "main", "--dry-run"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("saved image"), "{text}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+const RELEASE: &str = "id       abcd1234-ef567890\ntarget   aarch64-unknown-linux-gnu\nbuilt    2026-12-14T10:00:00Z\nvendored no\n";
+
+/// A package root for the saved-image tests: the configs (as `deployed`)
+/// and a `RELEASE`.
+fn package(name: &str, release: &str) -> PathBuf {
+    let d = deployed(name);
+    std::fs::write(d.join("RELEASE"), release).unwrap();
+    d
+}
+
+/// `p` saved as if cargo had built `elf` (its bytes written to a file of
+/// the test's).
+fn save_as(pkg: &Path, p: &Plan, elf: &[u8]) -> Result<Vec<PathBuf>, String> {
+    use kiseki_fwbuild::saved;
+    let mut p = p.clone();
+    p.elf = pkg.join("built.elf");
+    std::fs::write(&p.elf, elf).unwrap();
+    if p.uf2.is_some() {
+        let to = pkg.join("built.uf2");
+        std::fs::write(&to, b"uf2 of the build").unwrap();
+        p.uf2 = Some(to);
+    }
+    saved::save(pkg, &saved::release(pkg).unwrap(), &p)
+}
+
+fn found(pkg: &Path, p: &Plan) -> kiseki_fwbuild::saved::Found {
+    use kiseki_fwbuild::saved;
+    saved::lookup(pkg, &saved::release(pkg).unwrap(), p)
+}
+
+fn is_stale(f: &kiseki_fwbuild::saved::Found) -> bool {
+    matches!(f, kiseki_fwbuild::saved::Found::Stale(..))
+}
+
+/// The release directory: the build date (YYYYMMDD) and the id of RELEASE.
+#[test]
+fn saved_images_are_per_release() {
+    use kiseki_fwbuild::saved;
+    let r = saved::release_of(RELEASE).unwrap();
+    assert_eq!(r.dir, "20261214-abcd1234-ef567890");
+    assert_eq!(r.text, RELEASE);
+    let dirty = RELEASE.replace("ef567890", "ef567890-dirty");
+    assert_eq!(
+        saved::release_of(&dirty).unwrap().dir,
+        "20261214-abcd1234-ef567890-dirty"
+    );
+    assert_eq!(saved::release_of("id x\n"), None);
+    assert_eq!(saved::release_of("built 2026-12-14T00:00:00Z\n"), None);
+    assert_eq!(saved::release_of("id x\nbuilt yesterday\n"), None);
+
+    // Finding 1 (K-737 review): a new release unpacked over an old one
+    // never takes the old one's images.
+    let pkg = package("rel", RELEASE);
+    let tool = plan_from(&pkg, &["flash", TRIDENT, "--device", "tool"]);
+    let image = firmware_elf(tool.flash.app_start, 256, Some(tool.build_hash));
+    let files = save_as(&pkg, &tool, &image).unwrap();
+    let want = pkg
+        .join("builds/20261214-abcd1234-ef567890")
+        .join(format!("btt-ebb36-v1.2-tool-{:016x}.elf", tool.build_hash));
+    assert_eq!(files, std::slice::from_ref(&want));
+    assert_eq!(
+        saved::shown(&want),
+        format!(
+            "builds/20261214-abcd1234-ef567890/btt-ebb36-v1.2-tool-{:016x}.elf",
+            tool.build_hash
+        )
+    );
+    assert_eq!(found(&pkg, &tool), saved::Found::Hit(want.clone()));
+    std::fs::write(
+        pkg.join("RELEASE"),
+        RELEASE
+            .replace("abcd1234-ef567890", "11112222-33334444")
+            .replace("2026-12-14", "2027-01-02"),
+    )
+    .unwrap();
+    assert_eq!(found(&pkg, &tool), saved::Found::Nothing);
+    // The same id rebuilt (a dirty tree packaged twice the same day): the
+    // RELEASE text is in the key.
+    std::fs::write(pkg.join("RELEASE"), RELEASE.replace("10:00:00", "11:00:00")).unwrap();
+    assert!(is_stale(&found(&pkg, &tool)));
+    let _ = std::fs::remove_dir_all(&pkg);
+}
+
+/// Saved images (user decision 2026-12-14; K-737 review findings 2, 4, 5):
+/// a hit needs the whole key (release, options, cargo arguments), the files
+/// it names and the ELF's own build hash; anything else is a miss that the
+/// rebuild replaces.
+#[test]
+fn saved_images_need_the_whole_key() {
+    use kiseki_fwbuild::saved::{self, Found};
+    let pkg = package("key", RELEASE);
+    let tool = plan_from(&pkg, &["flash", TRIDENT, "--device", "tool"]);
+    let main = plan_from(&pkg, &["flash", TRIDENT, "--device", "main"]);
+    let image = firmware_elf(tool.flash.app_start, 256, Some(tool.build_hash));
+    // Miss: nothing saved yet, and builds/ not made by a lookup.
+    assert_eq!(found(&pkg, &tool), Found::Nothing);
+    assert!(!pkg.join("builds").exists());
+    let files = save_as(&pkg, &tool, &image).unwrap();
+    let elf = files[0].clone();
+    let dir = elf.parent().unwrap().to_path_buf();
+    // The image and its key, no temporary file left.
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    let stem = kiseki_fwbuild::saved::file_stem(&tool);
+    assert_eq!(names, [format!("{stem}.elf"), format!("{stem}.key")]);
+    let key = std::fs::read_to_string(elf.with_extension("key")).unwrap();
+    assert!(
+        key.starts_with("kiseki saved image key 1\nrelease id "),
+        "{key}"
+    );
+    assert!(key.contains("\noption "), "{key}");
+    assert!(key.contains("\ncargo-arg --features\n"), "{key}");
+    assert!(!key.contains("KISEKI_BUILD_OPTIONS"), "{key}");
+    assert_eq!(found(&pkg, &tool), Found::Hit(elf.clone()));
+    assert_eq!(found(&pkg, &main), Found::Nothing);
+
+    // Finding 4: save refuses an ELF of another build (the shared target
+    // file replaced by a concurrent build), and keeps the old pair.
+    let other = firmware_elf(tool.flash.app_start, 256, Some(main.build_hash));
+    let e = save_as(&pkg, &tool, &other).unwrap_err();
+    assert!(e.contains("another build replaced it"), "{e}");
+    // A key paired with another build's image (two saves interleaved): the
+    // image is not the one the key names.
+    let mut longer = image.clone();
+    longer.extend_from_slice(&[0; 4]);
+    std::fs::write(&elf, &longer).unwrap();
+    let f = found(&pkg, &tool);
+    assert!(
+        matches!(&f, Found::Stale(_, why) if why.contains("not the one its key names")),
+        "{f:?}"
+    );
+    // Finding 5: a corrupt saved image is a miss (rebuilt), not a refusal.
+    std::fs::write(&elf, b"not an elf").unwrap();
+    assert!(is_stale(&found(&pkg, &tool)));
+    // No key (a save cut short before its key): a miss.
+    save_as(&pkg, &tool, &image).unwrap();
+    assert!(matches!(found(&pkg, &tool), Found::Hit(_)));
+    std::fs::remove_file(elf.with_extension("key")).unwrap();
+    assert!(is_stale(&found(&pkg, &tool)));
+    // A key of a former format or foreign text: a miss.
+    std::fs::write(elf.with_extension("key"), "something else\n").unwrap();
+    assert!(is_stale(&found(&pkg, &tool)));
+    // The rebuild replaces the pair.
+    save_as(&pkg, &tool, &image).unwrap();
+    assert_eq!(found(&pkg, &tool), Found::Hit(elf.clone()));
+
+    // Finding 2: options outside the build hash change the key.
+    for set in ["opt-level=z", "size-budget-pct=100", "allow-placeholder=1"] {
+        let p = plan_from(&pkg, &["flash", TRIDENT, "--device", "tool", "--set", set]);
+        assert_eq!(saved::file_stem(&p), stem, "{set}");
+        assert!(is_stale(&found(&pkg, &p)), "{set}");
+    }
+    let _ = std::fs::remove_dir_all(&pkg);
+}
+
+/// Finding 2: two configs that differ only in the device id (`link id=`,
+/// compiled into the image) have one build hash and one file name, but not
+/// one key: the second is rebuilt, and saving it replaces the first.
+#[test]
+fn a_saved_image_is_not_reused_for_another_device_id() {
+    use kiseki_fwbuild::saved::{self, Found};
+    let pkg = package("devid", RELEASE);
+    let src =
+        std::fs::read_to_string(pkg.join("configs/printers/ender3-skr-mini-eddy.kdl")).unwrap();
+    assert!(src.contains("id=\"eddy\""));
+    std::fs::write(pkg.join("configs/printers/a.kdl"), &src).unwrap();
+    std::fs::write(
+        pkg.join("configs/printers/b.kdl"),
+        src.replace("id=\"eddy\"", "id=\"eddy2\""),
+    )
+    .unwrap();
+    let a = plan_from(
+        &pkg,
+        &["flash", "configs/printers/a.kdl", "--device", "eddy"],
+    );
+    let b = plan_from(
+        &pkg,
+        &["flash", "configs/printers/b.kdl", "--device", "eddy"],
+    );
+    assert_ne!(a.options_text, b.options_text);
+    assert_eq!(saved::file_stem(&a), saved::file_stem(&b));
+    let image = firmware_elf(a.flash.app_start, 256, Some(a.build_hash));
+    let files = save_as(&pkg, &a, &image).unwrap();
+    // The RP2040's UF2 is saved beside the ELF and named in the key.
+    assert_eq!(files.len(), 2, "{files:?}");
+    assert!(files[1].to_string_lossy().ends_with(".uf2"), "{files:?}");
+    assert!(matches!(found(&pkg, &a), Found::Hit(_)));
+    assert!(is_stale(&found(&pkg, &b)));
+    save_as(&pkg, &b, &image).unwrap();
+    assert!(matches!(found(&pkg, &b), Found::Hit(_)));
+    assert!(is_stale(&found(&pkg, &a)));
+    // A UF2 the key names is checked too.
+    std::fs::write(&files[1], b"another uf2").unwrap();
+    assert!(is_stale(&found(&pkg, &b)));
+    let _ = std::fs::remove_dir_all(&pkg);
+}
+
+/// Finding 3: `--out DIR` on a saved-image hit copies the saved files as a
+/// build copies its own.
+#[test]
+fn out_copies_a_saved_image() {
+    use kiseki_fwbuild::saved;
+    let pkg = package("out", RELEASE);
+    let a = plan_from(
+        &pkg,
+        &[
+            "flash",
+            "configs/printers/ender3-skr-mini-eddy.kdl",
+            "--device",
+            "eddy",
+        ],
+    );
+    let image = firmware_elf(a.flash.app_start, 256, Some(a.build_hash));
+    let files = save_as(&pkg, &a, &image).unwrap();
+    let out = pkg.join("out");
+    let copied = saved::copy_out(&files[0], &out, &a.copy_name).unwrap();
+    assert_eq!(copied.len(), 2);
+    assert_eq!(
+        std::fs::read(out.join(format!("{}.elf", a.copy_name))).unwrap(),
+        image
+    );
+    assert_eq!(
+        std::fs::read(out.join(format!("{}.uf2", a.copy_name))).unwrap(),
+        b"uf2 of the build"
+    );
+    let _ = std::fs::remove_dir_all(&pkg);
 }

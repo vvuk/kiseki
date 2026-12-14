@@ -536,7 +536,7 @@ pub(crate) fn uf2_dir(
     r
 }
 
-/// The plan as text (`--print`).
+/// The plan as text (`--dry-run`).
 pub(crate) fn describe(p: &FlashPlan) -> String {
     let t = &p.target;
     let mut s = String::new();
@@ -632,6 +632,6 @@ pub(crate) fn describe(p: &FlashPlan) -> String {
         t.build_hash
     ));
     line("  interrupt     Ctrl-C/SIGTERM/SIGHUP stop between sectors; the board is left in its ROM bootloader (flash again with --usb-path)".into());
-    line("  nothing is touched by --print".into());
+    line("  nothing is touched by --dry-run".into());
     s
 }

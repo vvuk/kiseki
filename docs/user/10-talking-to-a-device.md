@@ -123,7 +123,7 @@ position the host computed.
 | `driver` subcommand | does |
 |---|---|
 | `setup M --current A` | Configure the driver. Options: `--hold F`, `--microsteps N`, `--spreadcycle`, `--no-interpolate`, and the sense resistor as `--sense-ohm R` or `--board FILE`. |
-| `status M`, `info M` | Show the driver's state. `info` shows the image's driver for the motor: which drivers an image has is fixed when it is built (the board file plus the socket modules of the printer config, `cargo build-fw <config>`, or in board mode `--config-node 'firmware { socket-modules "M1=tmc2209" }'`); every one of them refuses to be enabled until `setup` has configured it. There is no `attach`. |
+| `status M`, `info M` | Show the driver's state. `info` shows the image's driver for the motor: which drivers an image has is fixed when it is built (the board file plus the socket modules of the printer config, `cargo fw build <config>`, or in board mode `--config-node 'firmware { socket-modules "M1=tmc2209" }'`); every one of them refuses to be enabled until `setup` has configured it. There is no `attach`. |
 | `read M REG`, `write M REG VAL` | Access one register. |
 | `unconfigure M` | Forget the driver's configuration. |
 
@@ -143,7 +143,7 @@ ks-device --serial /dev/pts/17 identify
 ## Measuring the motion tick
 
 `tick-bench` measures how long the motion tick takes while motors
-stream. It needs a bench image (`cargo build-fw ... --features
+stream. It needs a bench image (`cargo fw build ... --features
 bench-stream`), which keeps the drivers disabled so that nothing moves.
 
 ```sh

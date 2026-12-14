@@ -108,7 +108,7 @@ pub(crate) fn h7_bridge_part(chip: &str) -> bool {
 /// can. The one rule both sides read: the firmware build scripts
 /// (`kiseki_fw_support::chip::can_bridge_refusal`, for `can-bridge`)
 /// and the printer config's derivation of the build options (a `bridge`
-/// node, so `ks-printer check` and `cargo build-fw` refuse what no image
+/// node, so `ks-printer check` and `cargo fw` refuse what no image
 /// can be built for).
 ///
 /// The bridge firmware exists for the two H7 parts the firmware builds,
@@ -213,7 +213,7 @@ impl BuildTarget {
             .map_or(self.feature, |t| t.feature)
     }
 
-    /// The chip feature `cargo build-fw` builds this part with: the crate's
+    /// The chip feature `cargo fw` builds this part with: the crate's
     /// base feature whenever it fits ([`feature_fits`]: one die, only the
     /// package differs, so the EBB36's G0B1CB builds with `stm32g0b1re`),
     /// else the row's own. One feature per die keeps one image per die (an

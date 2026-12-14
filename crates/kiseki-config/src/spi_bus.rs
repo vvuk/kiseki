@@ -343,7 +343,7 @@ pub(crate) fn resolve(
 /// the declared buses: a TMC5160 (soldered, or a `tmc5160` module in a
 /// socket on the board's SPI bus: `socket_5160`) names the declared bus on
 /// its wires; nothing else names one. Shared by the full load and the
-/// firmware view (`cargo build-fw` refuses what the host refuses).
+/// firmware view (`cargo fw` refuses what the host refuses).
 #[allow(clippy::too_many_arguments)] // the stepper's facts, as the resolver has them
 pub(crate) fn check_stepper_bus(
     e: &mut Errs,

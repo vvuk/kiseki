@@ -3,7 +3,8 @@
 # builds). The firmware has its own cargo workspace and configuration in
 # fw/.cargo/config.toml.
 #
-# `cargo build-fw ...` builds a firmware image (docs/firmware-build-proposal.md);
+# `cargo fw <build|flash|run|print|clippy|options-file> ...` builds (and
+# flashes) a firmware image: `ks-fw` (docs/user/04-building-firmware.md);
 # it runs this checkout's tool, so there is nothing to install. No `--release`:
 # the tool only drives cargo in fw/ (and is not in a hurry).
 #
@@ -24,8 +25,7 @@ runner = "scripts/remote-run.sh"
 rustflags = ["-C", "link-arg=-fuse-ld=mold"]
 
 [alias]
-build-fw = "run -q -p kiseki-fwbuild --"
-build-firmware = "run -q -p kiseki-fwbuild --"
+fw = "run -q -p kiseki-fwbuild --"
 # Tests under cargo-nextest (.config/nextest.toml; `cargo install cargo-nextest
 # --locked`). test-quick: everyday validation, every test except the slow
 # ones and the serial step's. test-gate: every test except the serial step's,

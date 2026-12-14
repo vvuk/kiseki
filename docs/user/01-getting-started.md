@@ -41,12 +41,12 @@ cargo build --release -p kiseki-printer -p kiseki-cli -p kiseki-device
 |---|---|---|
 | `ks-printer` | Runs the printer described by a config, on real devices or, with `--sim`, on simulated ones. | [Running Kiseki](06-running-kiseki.md), [Other commands](07-other-commands.md) |
 | `ks` | Talks to a running `ks-printer`: status, G-code, files, prints, calibration, an interactive console and a full-screen TUI, and `ks monitor`, the live statistics of a running printer. | [Running Kiseki](06-running-kiseki.md), [Other commands](07-other-commands.md#telemetry-and-the-monitor) |
-| `cargo build-fw` | Builds and flashes firmware. Run it from the repository root. | [Building firmware](04-building-firmware.md), [Flashing](05-flashing.md) |
+| `cargo fw` | Builds and flashes firmware. Run it from the repository root. | [Building firmware](04-building-firmware.md), [Flashing](05-flashing.md) |
 | `ks-device` | Debug tool that talks to one board without a printer config. | [Talking to a device](10-talking-to-a-device.md) |
 
 In this guide a program name such as `ks-printer` stands for
 `target/release/ks-printer`. Every program starts with `ks`; the crates keep
-their `kiseki-` names (`-p kiseki-cli` builds `ks`), `cargo build-fw` runs
+their `kiseki-` names (`-p kiseki-cli` builds `ks`), `cargo fw` runs
 `ks-fw`, and the systemd unit is `kiseki.service`.
 
 ## First commands, no hardware
@@ -168,6 +168,7 @@ The package unpacks to `kiseki/`:
 | `web/dist/` | the web pages |
 | `fw/`, `crates/`, `Cargo.toml` | the firmware source and the host crates it uses |
 | `RELEASE` | version, target, commit, and whether the sources are vendored |
+| `builds/` | made by `ks-fw`: every image it builds, kept for a later flash, one directory per release |
 
 To build firmware on the printer's computer, install Rust with `rustup`
 (stable 1.95 or newer: the vendored `kdl` crate requires it), a C
@@ -182,15 +183,24 @@ rustup component add llvm-tools
 The LLVM tools are needed only for images that run the stack frame check
 (the Sovol Zero toolhead). Nothing else is needed beyond that: `fw/.cargo/config.toml`
 uses only a shell script in `fw/`. Then build with `ks-fw`, which takes the
-same arguments as `cargo build-fw`, from anywhere:
+same arguments as `cargo fw`, from anywhere:
 
 ```sh
-./bin/ks-fw configs/printers/trident-manta-ebb36.kdl --device main --out images
+./bin/ks-fw build configs/printers/trident-manta-ebb36.kdl --device main --out images
+./bin/ks-fw flash configs/printers/trident-manta-ebb36.kdl --device main
 ```
+
+Every image `ks-fw` builds is kept in `builds/<YYYYMMDD>-<release id>/`
+(the release package's build date and id); `ks-fw flash` and `ks-fw run`
+use a kept image when it was built from exactly the same release, config
+and options, instead of building again (`--force-rebuild` builds anyway;
+[Flashing](05-flashing.md#saved-images-in-a-release-package)). Removing
+older `builds/` directories, or all of `builds/`, is safe: a missing
+image is built again.
 
 `ks-fw` finds `fw/` and `configs/` beside its own `bin/` directory (to
 use it from elsewhere, symlink it; a copy does not find them). The
-build writes `fw/target/`, so the `kiseki/` directory must be writable. By
+build writes `fw/target/` and `builds/`, so the `kiseki/` directory must be writable. By
 default the package holds every crates.io dependency of the firmware
 (`fw/vendor/`), so the build needs no network. A package made with
 `--no-vendor` is about a fifth of the size, but the first firmware build

@@ -284,7 +284,7 @@ pub fn bridge_error(
         ),
         (BridgeProblem::Absent, None) => format!(
             "CAN interface `{iface}`, the bridge of device `{b}`{id}, did not appear within {} s \
-             although `{b}` answers: is its image built with its `bridge` node (`cargo build-fw \
+             although `{b}` answers: is its image built with its `bridge` node (`cargo fw build \
              <printer config> --device {b}`)? See {BRIDGE_SETUP_DOC}",
             wait.as_secs()
         ),

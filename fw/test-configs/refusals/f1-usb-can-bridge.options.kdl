@@ -4,7 +4,7 @@
 
 // An options file (not a test config) for scripts/check-fw.sh full: USB and
 // a CAN bridge on the F103 share one packet SRAM, which the firmware's
-// build.rs refuses. cargo build-fw refuses this earlier, at plan time, so
+// build.rs refuses. cargo fw build refuses this earlier, at plan time, so
 // the script feeds build.rs this file directly.
 board "fw/test-configs/boards/stm32f103-usb-check.board.kdl"
 status-pin "PC13"

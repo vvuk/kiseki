@@ -23,7 +23,7 @@ before you connect motors or heaters, and see
 | # | chapter | what it covers |
 |---|---|---|
 | 3 | [Printer configuration](03-printer-configuration.md) | the config file, with a worked example |
-| 4 | [Building firmware](04-building-firmware.md) | `cargo build-fw` and the firmware options |
+| 4 | [Building firmware](04-building-firmware.md) | `cargo fw` and the firmware options |
 | 5 | [Flashing](05-flashing.md) | writing firmware to a board, installing Katapult, troubleshooting |
 
 **Using the printer**

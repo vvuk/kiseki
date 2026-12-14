@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The firmware options a printer config assigns to one device: the
-//! derivation behind `cargo build-fw <printer.kdl>` and, folded into the
+//! derivation behind `cargo fw build <printer.kdl>` and, folded into the
 //! image's build hash ([`expected_build_hash`]), the host's check that a
 //! device runs an image built for this config
 //! (`docs/firmware-build-proposal.md`, sections 2 to 4 and 6). One function
@@ -40,7 +40,7 @@ fn on_off(b: bool) -> &'static str {
 /// The one refusal of what the config describes but no firmware can be
 /// built for: a `bridge` node on a device whose chip has no bridge
 /// firmware (`kiseki_board::build_target::can_bridge_refusal`, the rule the
-/// firmware build scripts read too: the STM32H723 and the STM32H750). Called by `cargo build-fw` and by the derivation (so no
+/// firmware build scripts read too: the STM32H723 and the STM32H750). Called by `cargo fw` and by the derivation (so no
 /// image claims a bridge it lacks), by the host's bring-up of real devices
 /// (so no host waits for an interface that cannot appear) and by
 /// `ks-printer check` without `--sim`. The simulator takes the node on
@@ -343,7 +343,7 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
     // 0..7 can be left unused (the 8-bit availability mask on the wire):
     // a motor past them that no stepper uses is refused rather than left
     // live (no repo board has more than 8 motors). Names that are no board
-    // stepper are kept, after the rest, for `cargo build-fw` to refuse.
+    // stepper are kept, after the rest, for `cargo fw` to refuse.
     let all_unused = {
         let written: &[String] = fw.unused_motors.as_ref().map_or(&[], |s| &s.value);
         let mut derived = Vec::new();
@@ -550,7 +550,7 @@ pub struct ExpectedBuild {
     pub no_options: u64,
     /// The hash the config implies: the base with the options the config
     /// derives folded in. Equal to `base` for a device that has nothing to
-    /// build (a simulated board, a `sim` link), which `cargo build-fw`
+    /// build (a simulated board, a `sim` link), which `cargo fw`
     /// refuses.
     pub hash: u64,
     /// The firmware-shaping options the config derives, as the canonical

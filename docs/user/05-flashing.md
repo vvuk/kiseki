@@ -1,11 +1,12 @@
 # 5. Flashing
 
-Add `--flash` to a `cargo build-fw` command to build a device's image and
-write it to the board:
+`cargo fw flash` builds a device's image and writes it to the board
+(`ks-fw flash` in a release package; it takes the same arguments as
+`cargo fw build`):
 
 ```sh
-cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash --print   # show the plan, touch nothing
-cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash
+cargo fw flash configs/printers/ender3-skr-mini-eddy.kdl --device main --dry-run         # show the plan, touch nothing
+cargo fw flash configs/printers/ender3-skr-mini-eddy.kdl --device main
 ```
 
 The tool chooses the method from the board's bootloader and link.
@@ -73,6 +74,8 @@ confirmation. Without a terminal, name the target explicitly (`--port`,
 | `--dead-board` | do not expect the board to answer (blank or crashed image) |
 | `--yes` | answer the confirmation |
 | `--elf FILE` | flash this prebuilt image instead of building one |
+| `--force-rebuild` | build even when a release package has a saved image (below) |
+| `--dry-run` | print the build and flash plans; build and touch nothing |
 
 ### Exit status and interruption
 
@@ -100,7 +103,7 @@ A board that is already waiting in Katapult (after a double reset, or with
 no application) is written only when you name its port:
 
 ```sh
-cargo build-fw CONFIG --device main --flash --port /dev/serial/by-path/... --yes
+cargo fw flash CONFIG --device main --port /dev/serial/by-path/... --yes
 ```
 
 If a flash fails partway, the board stays in Katapult with a partial
@@ -124,7 +127,7 @@ Used for the EBB36. Bring the interface up first:
 
 ```sh
 sudo ip link set can0 up type can bitrate 1000000
-cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --flash
+cargo fw flash configs/printers/trident-manta-ebb36.kdl --device tool
 ```
 
 The `ip link` line lasts until the adapter leaves USB. For a printer, set
@@ -171,12 +174,12 @@ board mode with the same link node:
 
 ```sh
 # toolhead 1, declared in the config as trident-ebb36-7572
-cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --flash
+cargo fw flash configs/printers/trident-manta-ebb36.kdl --device tool
 
 # toolhead 0, waiting in Katapult
-cargo build-fw btt-ebb36-v1.2 --board \
+cargo fw flash btt-ebb36-v1.2 --board \
     --config-node 'link "can" interface="can0" id="trident-ebb36-1c5d" id-suffix="chip"' \
-    --flash --katapult-uuid 1c5d71fffcd7 --yes
+    --katapult-uuid 1c5d71fffcd7 --yes
 ```
 
 Board mode produces the same image only if the config's device has nothing
@@ -184,7 +187,7 @@ else that changes the image, such as a `neopixel`, a `firmware { }` node
 or a probe bus, a motor no stepper uses (the config's image leaves it
 unused; board mode keeps every motor) or a register-bus driver module in a
 socket (`driver "tmc2209"` or `"tmc5160"` on a socketed stepper). Compare
-the build hash that `--print` shows for both. Toolheads that share an image
+the build hash that `cargo fw print` shows for both. Toolheads that share an image
 must use the same motors with the same modules.
 
 The flash refuses a wrong board before writing whenever it can read the
@@ -197,7 +200,7 @@ meant was not flashed.
 ## Debug probe
 
 ```sh
-cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --flash --flash-method probe-rs
+cargo fw flash configs/printers/ender3-skr-mini-eddy.kdl --device main --flash-method probe-rs
 ```
 
 This works for USB boards and needs [`probe-rs`](https://probe.rs).
@@ -207,30 +210,30 @@ compares it with the ID the board reported over USB, so a probe wired to
 another board is refused. Only the application area is written; the
 bootloader stays.
 
-To watch the firmware's log while it runs, use `--run` instead of
-`--flash`:
+To watch the firmware's log while it runs, use `run` instead of
+`flash`:
 
 ```sh
-cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device main --run
+cargo fw run configs/printers/ender3-skr-mini-eddy.kdl --device main
 ```
 
-It makes the same checks as `--flash --flash-method probe-rs` (the board's
+It makes the same checks as `flash --flash-method probe-rs` (the board's
 state, the chip ID through the probe, the same flags: `--probe`, `--port`,
 `--force-release`, `--accept-unknown-state`, `--dead-board`, `--yes`) and
 the same write (a Ctrl-C during the write is held until the write ends;
 then nothing more is done and the board is not reset), then runs `probe-rs
 run`: it reads the image back, resets the board and prints the defmt log
 until you stop it with Ctrl-C (the run ends normally and the board keeps
-running the new image). There is no come-back check; `--flash` makes one.
+running the new image). There is no come-back check; `flash` makes one.
 
 An image built with `--board` or from a test config has no device id, so
 the tool cannot find the board by itself: name its serial device with
 `--port /dev/ttyACM0`, or, for a board that does not answer, add
-`--dead-board`. `--run` does not search a CAN link, so a CAN board (EBB36,
+`--dead-board`. `run` does not search a CAN link, so a CAN board (EBB36,
 Sovol Zero toolhead) also needs `--dead-board`. With `--dead-board` the
 board's state and identity are not known: the tool asks on the terminal
 (without one: `--accept-unknown-state --probe VID:PID:SERIAL --yes`, after
-supporting the axes). `--run` is refused on the Sovol Zero main board
+supporting the axes). `run` is refused on the Sovol Zero main board
 (H750), whose image is outside the flash probe-rs knows for the part.
 
 On the EBB36 and the Octopus the status LED shares a pin with the debug
@@ -257,7 +260,7 @@ ssh, use the commented group line in the file instead.
 **A board that runs Kiseki** is the usual case:
 
 ```sh
-cargo build-fw configs/printers/ender3-skr-mini-eddy.kdl --device eddy --flash
+cargo fw flash configs/printers/ender3-skr-mini-eddy.kdl --device eddy
 ```
 
 The tool asks the firmware to reboot into the ROM bootloader, writes and
@@ -273,7 +276,7 @@ dirname $(grep -l 2e8a /sys/bus/usb/devices/*/idVendor)   # the last part, such 
 Then name that path:
 
 ```sh
-cargo build-fw btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --flash --usb-path 1-1.3 --yes
+cargo fw flash btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --usb-path 1-1.3 --yes
 ```
 
 Whatever RP2040 is on that port is erased; the tool never picks a board in
@@ -291,7 +294,7 @@ drive.
 ## Flashing a prebuilt image
 
 A printer's computer that cannot build firmware can flash an image built
-elsewhere, with `--flash --elf FILE`. It needs only the `ks-fw`
+elsewhere, with `ks-fw flash --elf FILE`. It needs only the `ks-fw`
 program, the `configs/` directory and the image. `scripts/deploy.sh`
 copies all three (see
 [Getting started](01-getting-started.md#installing-on-the-printers-computer)).
@@ -299,12 +302,12 @@ To do it by hand:
 
 ```sh
 # on the machine that builds
-cargo build-fw configs/printers/trident-manta-ebb36.kdl --device tool --out dist/
+cargo fw build configs/printers/trident-manta-ebb36.kdl --device tool --out dist/
 cargo zigbuild --release --target aarch64-unknown-linux-gnu.2.31 -p kiseki-fwbuild
 
 # copy ks-fw, configs/ and dist/*.elf to the printer's computer; there:
-./ks-fw configs/printers/trident-manta-ebb36.kdl --device tool \
-    --flash --elf dist/trident-manta-ebb36-tool.elf
+./ks-fw flash configs/printers/trident-manta-ebb36.kdl --device tool \
+    --elf dist/trident-manta-ebb36-tool.elf
 ```
 
 Before anything is touched, the tool compares the image's build hash with
@@ -315,6 +318,39 @@ flash the config's image. An image for another link kind, CPU, flash size,
 bootloader or board is refused unless you give the flag named below. An
 image from before the build hash was split is refused unless you give
 `--force-firmware-change`. The flash then runs as described above.
+
+## Saved images in a release package
+
+`ks-fw` of a release package (see
+[Getting started](01-getting-started.md#installing-from-a-release-package))
+keeps every image it builds (`build`, `flash` and `run`) in the package's
+`builds/<YYYYMMDD>-<release id>/` directory, named
+`<board>-<device>-<build hash>.elf` (and `.uf2` for an RP2040), with a
+`.key` file beside it that records everything that went into the build:
+the release, the resolved options (device id and bench options included),
+the features and cargo's arguments. `YYYYMMDD` is the date the release
+package was built and the release id is the `id` line of its `RELEASE`
+file, so the directories sort by age and a newer release unpacked over an
+older one never flashes the older one's images.
+
+`ks-fw flash` and `ks-fw run` first look there. When the saved image's key
+is exactly this build's and the image is the one the key names, the tool
+says `using saved image builds/...` and flashes it as `--elf` would,
+identity check included, without running cargo (`--out DIR` copies the
+saved image there). Otherwise it builds the image, saves it over the old
+one and flashes it; a saved image that does not match (another device id
+or `--set`, a damaged file) is named in a warning and rebuilt. When the
+build succeeds but saving fails (a read-only package directory), the tool
+warns and flashes anyway. `--force-rebuild` always builds (and replaces
+the saved image); it does not go with `--elf`. `--dry-run` says which it
+would do. A checkout (`cargo fw`) saves nothing and builds every time.
+
+Removing a `builds/` subdirectory, or all of `builds/`, is always safe:
+the next flash builds the image again. Only the current release's
+directory is ever used, so the older ones (the lower dates) can go.
+
+A saved image is not rebuilt when you edit the package's own `fw/`
+sources: after such an edit, flash with `--force-rebuild`.
 
 ## Changing what a board runs
 
@@ -333,7 +369,7 @@ board who it is and before anything else is sent:
 **First flash after updating Kiseki.** Every board flashed before the
 build hash was split runs an image whose hash cannot be compared, so its
 first flash with this version is refused. Check that the image is for that
-board (the right config, device and bootloader offset: `--print` shows the
+board (the right config, device and bootloader offset: `--dry-run` shows the
 image's `word:` line), then flash it once with `--force-firmware-change`.
 From then on the check runs without the flag.
 
@@ -364,7 +400,7 @@ takes only RP2040 images, and the RP2040 image always starts at the
 beginning of flash. A debug probe (probe-rs) checks only the chip: in the
 `--dead-board` cases above nothing checks the bootloader offset, so an image built for
 `bootloader "none"` written to a board with Katapult overwrites Katapult.
-Check the `--print` output (its `word:` line and the application start)
+Check the `--dry-run` output (its `word:` line and the application start)
 before such a flash.
 
 A flash size or bootloader offset that is not in the hash's tables (none

@@ -47,7 +47,7 @@ device "main" board="btt-skr-mini-e3-v3.0" {
     flash-kib 512
     host-loss-timeout 5                // seconds (1 to 86400) or "off"; default 5
     heat-without-watchdog #false       // accept an image built with heat-without-watchdog "1"
-    firmware {                         // optional: the image `cargo build-fw` builds for this device
+    firmware {                         // optional: the image `cargo fw` builds for this device
         watchdog #true                 // the independent watchdog (default: on in every image)
         tick-in-ram #true              // motion tick code in RAM (default: board file, then G0 on, H7 off)
         step-output "burst"            // "burst" | "precise-interrupt" (EXPERIMENTAL, STM32G0 only) | "precise-ring" (EXPERIMENTAL, STM32G0 only, not run on hardware) | "precise-dma" (STM32H7 only; run on the Sovol Zero's H750 only)
@@ -153,7 +153,7 @@ device is on its USB link; the board has a CAN link of that name whose pins
 are not the USB link's; `interface=` is a Linux interface name (1 to 15
 characters, no `/`, `:` or white space); no two bridges name one interface;
 no `bitrate=` (the OS sets the bridge's rate; the toolhead's `bitrate=` and
-firmware must agree with it). `cargo build-fw` derives `can-bridge "<link>"`
+firmware must agree with it). `cargo fw` derives `can-bridge "<link>"`
 (`can-bridge`, in the build hash) and refuses a board without
 `hse-hz`; the firmware build script refuses a CAN link on FDCAN other than
 FDCAN1 and pins shared with the USB link
@@ -161,7 +161,7 @@ FDCAN1 and pins shared with the USB link
 for the STM32H723 (slice 2, ksk-dkgu) and the STM32H750 (the Sovol Zero,
 ksk-px0s), neither run on hardware: a bridge on any other chip (an
 STM32G0, F1 or the RP2040) is refused by
-`cargo build-fw` (`--print` too), by every real bring-up and by
+`cargo fw` (`print` too), by every real bring-up and by
 `ks-printer check` without `--sim`
 (`firmware_options::refuse_unbuilt`), with the reason the firmware build
 scripts give (one rule: `kiseki_board::build_target::can_bridge_refusal`);
@@ -339,7 +339,7 @@ driver table holds it with the board's address (gated from boot);
 bring-up sets it up over its line; the line's pin is claimed.
 
 A `tmc2209` module on a socket with a `comm-pin` is configured over that
-line. The module is a build fact: `cargo build-fw` puts it in the image's
+line. The module is a build fact: `cargo fw` puts it in the image's
 driver table (`socket-modules` below,
 [driver-table-proposal.md](driver-table-proposal.md)), so its motor is
 gated from boot, and bring-up sets it up and verifies it like a soldered
@@ -577,7 +577,7 @@ share a name, whatever their types. A clash is refused at the later node,
 naming both nodes with their file and line (`name `x` is used twice:
 stepper "x" at p.kdl:15:1 and axis "x" here`).
 
-The firmware view (`cargo build-fw`) reads only some node types, but it keeps
+The firmware view (`cargo fw`) reads only some node types, but it keeps
 every other named node by name, so the same check refuses the same clashes there.
 
 The inventory (`crates/kiseki-config/src/parse.rs` `NAMED_TYPES`):
@@ -603,7 +603,7 @@ convention); the Eddy USB bench config's probe is `eddy-probe "probe"`
 Bean ksk-i0s8.
 
 The `id=` of a device's `link` is the id the device has. The host finds and checks
-the device by it, and `cargo build-fw <config> --device <name>` bakes it into
+the device by it, and `cargo fw build <config> --device <name>` bakes it into
 the image as the device id (not for a `sim=#true` link; without `id=`
 the image derives its id from the chip's unique ID). Renaming a board is
 therefore changing `id=` and flashing the new image.
@@ -664,7 +664,7 @@ the config says (every key optional, each once; strict like the rest: an unknown
 is an error with a suggestion; the host ignores the node at run time). Syntax
 (words, `#true`/`#false`, non-empty name lists) is checked on load; what depends on the
 board (a pin free on the board, a stepper that exists, G0-only options) is checked
-by `cargo build-fw` with the firmware build script's own functions, with the line of
+by `cargo fw` with the firmware build script's own functions, with the line of
 the key. The other build options come from facts the config already has: the link,
 `bootloader`, `flash-kib`, `heat-without-watchdog`, the CAN `bitrate=`, the
 `eddy-probe`'s bus pins, and a `neopixel` on the
@@ -690,13 +690,13 @@ offset is refused: its image starts at the beginning of flash.
   never stepped, reported unavailable), together with the `firmware` node's
   own `unused-motors`, in board order. A device without steppers has all its
   motors unused (its image has no step path; `step-output "precise-interrupt"`, `"precise-ring"` and
-  `"precise-dma"` are refused there). Board mode (`cargo build-fw <board> --board`) adds none: a
+  `"precise-dma"` are refused there). Board mode (`cargo fw build <board> --board`) adds none: a
   bench image keeps every motor, and `ks-device` can drive a motor only
   in such an image (or one whose config uses it). `unused-motors` naming a
   motor a stepper uses is an error at that line (both `ks-printer check`
-  and `cargo build-fw`). A motor past the eighth (index 8 and up; the device
+  and `cargo fw`). A motor past the eighth (index 8 and up; the device
   reports availability in an 8-bit mask) that no stepper uses is refused by
-  `cargo build-fw` and the host's expected-hash derivation: give it a stepper
+  `cargo fw` and the host's expected-hash derivation: give it a stepper
   or build a board-mode image (no repo board has more than 8 motors).
 * `socket-modules`: the register-bus module of every socket a stepper
   configures (`driver "tmc2209"` on a socket with a `comm-pin`, `driver
@@ -704,7 +704,7 @@ offset is refused: its image starts at the beginning of flash.
   `<socket>=<kind>[@<address>]` in board motor order (`M1=tmc2209,M3=tmc5160,M5=tmc2209@1`;
   address 0 is not written). `plain` modules and sockets without a module
   are not listed. The image's per-motor driver table is built from the board
-  file and this list; `cargo build-fw` refuses what the table cannot hold
+  file and this list; `cargo fw` refuses what the table cannot hold
   (a TMC5160 module whose socket's SPI bus the device does not declare, a
   line on a chip other than the STM32H7), with the source of the option.
 * `comm-pin-idle`: the state of the comm pin of a socket no module uses
@@ -720,7 +720,7 @@ needs a new image (the host's build-hash check says so at bring-up).
 no steppers, names the modules there:
 
 ```sh
-cargo build-fw btt-manta-m8p-v2.0 --board \
+cargo fw build btt-manta-m8p-v2.0 --board \
     --config-node 'firmware { socket-modules "M1=tmc2209" "M5=tmc2209@1" }'
 ```
 
@@ -749,16 +749,16 @@ motor's included; a soldered driver's line is not a socket and stays
 pulled up). Entries naming a socket that a stepper's `driver` or
 `socket-modules` gives a module, an unknown name or state, a duplicate, and
 a comm pin another part of the config claims are errors at the key's line
-(`ks-printer check` and `cargo build-fw` give the same text; the
+(`ks-printer check` and `cargo fw` give the same text; the
 duplicate check of the name list reads `"M2=low,M3=high"` in one string as
-one entry, so give one string per socket). `cargo build-fw` adds the checks
+one entry, so give one string per socket). `cargo fw` adds the checks
 that need the image: on a socket whose SPI bus is the one the image opens
 (`spi-bus`, whether named by the board bus or by the same wires given as
 pins; an accelerometer's bus counts), `low` and `pull-down` are refused (a
 fitted SPI module would see its chip select asserted and answer every
 datagram on the bus), and `float` and `untouched` give a warning (a
 module's chip select has no pull of its own). The warning is printed by the
-build of the image (`cargo build-fw` without `--print`), not by `--print`
+build of the image (`cargo fw build`), not by `cargo fw print`
 or `ks-printer check`. The option is in the build hash in board motor
 order with `pull-up` entries left out, so writing the default changes
 nothing.
@@ -771,7 +771,7 @@ resistor overpowers the MCU's 25 to 55 kOhm pull-down, so `pull-down`,
 `float` and `untouched` all read high, and driving the line low sinks about
 13 mA through it for the life of the image (the Manta's M1 line is a
 backup-domain pin specified only to 3 mA). So on such a board `low` and
-`pull-down` are refused, in `ks-printer check` and `cargo build-fw`,
+`pull-down` are refused, in `ks-printer check` and `cargo fw`,
 with an error naming the resistor and the board file, and only `pull-up`
 and `high` have an effect (the others are accepted and read high).
 
@@ -1296,7 +1296,7 @@ accelerometer task (user decision 2026-12-08). A declared bus without the node i
 and nothing reads it. STM32G0 and STM32F103 devices only (the F103 build
 accepts SPI2 only, the Sovol Zero toolhead's LIS2DW12: the firmware build
 refuses another bus, the host check does not look at which): an `accelerometer` on an STM32H7
-or RP2040 device is refused by `cargo build-fw` and by the host's image
+or RP2040 device is refused by `cargo fw` and by the host's image
 check ("the accelerometer is read by the STM32G0 and STM32F103 firmware
 only so far"). An image built without it answers a request
 for the sensor with "this firmware image has no accelerometer". The real
@@ -1412,7 +1412,7 @@ stepper-mirror {
 - Layering: a later layer's `stepper-mirror` replaces the included one
   whole; an empty `stepper-mirror {}` drops it (unnamed nodes cannot be
   `remove`d).
-- Board mode (`cargo build-fw <board> --board --config-node`): there are
+- Board mode (`cargo fw build <board> --board --config-node`): there are
   no printer steppers there, so `stepper` names a board motor (`"Y"`).
 
 Free header pins per port on the Sovol Zero main board, and the SKR Mini
@@ -1878,7 +1878,7 @@ the board file's value, then the default.
 * An `i2c-bus` no probe uses is accepted silently (user decision
   2026-12-02), and it is built into the device's image all the same: the
   declaration is what opens it.
-* **Build option.** `cargo build-fw` derives the device's `i2c-bus` build
+* **Build option.** `cargo fw` derives the device's `i2c-bus` build
   option (`i2c-bus`) from the declaration alone: the board bus name,
   or `@<scl>,@<sda>`. No declaration, no option: the image never clocks,
   configures or takes the pins of an I2C bus (there is no default bus).
@@ -1930,12 +1930,12 @@ stepper "y" motor="main:Y" {
   socket on the bus) names the declared bus with `bus=`, as does an
   `accelerometer`; a TMC5160 whose bus is not declared, a `bus=` naming
   no declared bus or another bus, and `bus=` on a driver without SPI are
-  errors at load, and `cargo build-fw` refuses them too (it reads each
+  errors at load, and `cargo fw` refuses them too (it reads each
   stepper's motor and driver for this check, nothing else of it).
 * **An `spi-bus` nothing names** is accepted silently, as an unused
   `i2c-bus` is, and still opens the bus in the image: the declaration is
   what opens it.
-* **Build option.** `cargo build-fw` derives the device's `spi-bus` build
+* **Build option.** `cargo fw` derives the device's `spi-bus` build
   option (`spi-bus`) from the declaration: the board bus name, or
   `@<sck>,@<miso>,@<mosi>`. No declaration, no option: the image never
   clocks, configures or takes the pins of the bus. A declared bus that no

@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `cargo build-fw`: builds the firmware image of one device of a printer
-//! config, or of a board with no config.
+//! `ks-fw` (`cargo fw` in a checkout): builds the firmware image of one device
+//! of a printer config, or of a board with no config.
 //!
 //! A thin driver (`docs/firmware-build-proposal.md`): [`args`] parses the
 //! command line, [`plan`] resolves it, with the board file and the chip table
@@ -15,7 +15,8 @@
 //! `--board`) builds a config in memory from the board and `--config-node`
 //! layers and derives them the same way; test config mode ([`testcfg`]) turns a
 //! `fw/test-configs/` file into the equivalent board-mode or printer-config
-//! command. [`flash`] hands the image to `kiseki-flash` for `--flash`.
+//! command. [`flash`] hands the image to `kiseki-flash` for `flash` and
+//! `run`; [`saved`] keeps a release package's built images.
 
 pub mod args;
 pub mod board;
@@ -23,4 +24,5 @@ pub mod flash;
 pub mod plan;
 pub mod printer;
 pub mod run;
+pub mod saved;
 pub mod testcfg;

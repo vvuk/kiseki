@@ -762,6 +762,20 @@ core and `SCHEMA_HASH` are unchanged), but is two halves
   (old-format, config-only and another-CPU texts). Not run on hardware:
   hardware test K-624.
 
+### Command line, as changed (K-737, user decision 2026-12-14)
+
+The text above keeps the commands of its time. Since K-737 the tool is
+`ks-fw <subcommand>` (`cargo fw <subcommand>` in a checkout; the
+`build-fw` and `build-firmware` aliases are gone): `build`, `print` (was
+`--print`), `clippy` (was `--clippy`), `flash` (was `--flash`), `run` (was
+`--run`) and `options-file INPUT PATH` (was `--options-file PATH`); the
+flash dry run `--flash --print` is `flash --dry-run`. A release package's
+`ks-fw` saves the images it builds under `builds/<YYYYMMDD>-<release id>/`
+and `flash`/`run` use one when its key matches the build exactly
+(`fw/README.md`, "Saved builds"). Decision 1 below (`build-firmware` as a
+second alias) is reversed: the user decided 2026-12-14 that it stays
+removed.
+
 ## 9. Costs
 
 Flash/RAM/wire: none (slice 4 changes a hash value only). CPU: the tool's
@@ -791,7 +805,9 @@ decision, and they are DECIDED in `docs/decisions.md`.
 1. **Command name.** (a) `cargo build-fw`; (b) `cargo build-firmware`;
    (c) both, one an alias. DECIDED (a) plus `build-firmware` as a second
    alias line: short to type, the long one costs one line and matches the
-   other spelling.
+   other spelling. **Reversed by the user 2026-12-14 (K-737):** both
+   aliases are gone; the checkout alias is `cargo fw <subcommand>`
+   ("Command line, as changed" above).
 2. **How cargo finds it.** (a) root `.cargo/config.toml` alias to
    `run -p kiseki-fwbuild`; (b) installed `cargo-build-fw` binary.
    Recommend (a): no install step, never stale.

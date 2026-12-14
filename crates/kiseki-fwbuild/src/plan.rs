@@ -44,23 +44,23 @@ pub struct Plan {
     pub uf2: Option<PathBuf>,
     /// Name of a copy made by `--out`, without extension.
     pub copy_name: String,
-    /// Printer-config mode: where each derived option came from (`--print`).
+    /// Printer-config mode: where each derived option came from (`print`).
     pub sources: Vec<String>,
     /// The build hash the image will report (`BOARD_HASH`): the board, the
     /// link, the options and the cargo features beyond the chip's; what the
     /// host expects of a config's image.
     pub build_hash: u64,
-    /// The flash step's view of the image (`--flash`).
+    /// The flash step's view of the image (`flash`, `run`).
     pub flash: FlashFacts,
-    /// Board mode: the config made in memory, as `--print` shows it.
+    /// Board mode: the config made in memory, as `print` shows it.
     pub config: Option<String>,
     /// `--elf`: `elf` is a prebuilt image given by the caller; nothing is
     /// built and its build identity is checked before the flash.
     pub prebuilt: bool,
     /// The image has no status LED: the board has no `led` and the config
-    /// sets no `status-pin` (`--print` says so).
+    /// sets no `status-pin` (`print` says so).
     pub no_status_led: bool,
-    /// A test config: its checks and the equivalent command (`--print`).
+    /// A test config: its checks and the equivalent command (`print`).
     pub test: Option<TestInfo>,
     /// The image has its stack below the statics (K-618, the STM32F103:
     /// `kiseki_fw_support::chip::stack_below_statics`): after the link the
@@ -69,7 +69,7 @@ pub struct Plan {
     pub frame_check: bool,
 }
 
-/// What `--print` says of a test config (`docs/fw-test-configs-proposal.md`
+/// What `print` says of a test config (`docs/fw-test-configs-proposal.md`
 /// 4.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestInfo {
@@ -155,7 +155,7 @@ pub fn is_build_var(k: &str) -> bool {
 
 /// A build variable ([`is_build_var`]) set in the caller's environment is an
 /// error: the options of a tool build come from its config and flags only
-/// (one source), and `cargo build-fw` sets `KISEKI_BUILD_OPTIONS` itself. An
+/// (one source), and `ks-fw` sets `KISEKI_BUILD_OPTIONS` itself. An
 /// option variable is refused with its config spelling (`refuse_var`).
 /// Empty values count as unset, as in the build scripts.
 pub fn check_env(vars: impl IntoIterator<Item = (String, String)>) -> Result<(), String> {
@@ -169,7 +169,7 @@ pub fn check_env(vars: impl IntoIterator<Item = (String, String)>) -> Result<(),
     }
     set.sort();
     let mut msg = format!(
-        "{} {} set in the environment; `cargo build-fw` takes its options from the config and \
+        "{} {} set in the environment; `ks-fw` takes its options from the config and \
          its flags only (and sets {BUILD_OPTIONS_VAR} itself). Unset {}",
         set.join(", "),
         if set.len() == 1 { "is" } else { "are" },
@@ -286,19 +286,28 @@ pub fn find_root(starts: &[&Path]) -> Option<PathBuf> {
 /// no `fw/` beside it, and a deploy's `fw/` holds images, not the
 /// workspace, so a tool in either keeps using its checkout.
 pub fn tree_root(exe: Option<&Path>, built_from: &Path) -> PathBuf {
+    package_root(exe).unwrap_or_else(|| built_from.to_path_buf())
+}
+
+/// The release package the tool runs from: the directory above its binary
+/// when that holds `fw/Cargo.toml` and `configs/` (see [`tree_root`]);
+/// `None` in a checkout. A package saves the images it builds
+/// ([`crate::saved`]).
+pub fn package_root(exe: Option<&Path>) -> Option<PathBuf> {
     exe.and_then(Path::parent)
         .and_then(Path::parent)
         .filter(|d| d.join("fw/Cargo.toml").is_file() && d.join("configs").is_dir())
-        .map_or_else(|| built_from.to_path_buf(), Path::to_path_buf)
+        .map(Path::to_path_buf)
 }
 
-/// Make `p` a plan of the prebuilt image `elf` (`--elf`): no build, no UF2.
+/// Make `p` a plan of the prebuilt image `elf` (`--elf`, or a saved image):
+/// no build, no UF2.
 pub fn into_prebuilt(mut p: Plan, elf: PathBuf) -> Plan {
     p.elf = elf;
     p.uf2 = None;
     p.prebuilt = true;
     // Nothing is built, so nothing runs the frame check: an image of that
-    // layout is checked when `cargo build-fw` builds it.
+    // layout is checked when `ks-fw` builds it.
     p.frame_check = false;
     p
 }
@@ -430,7 +439,7 @@ pub fn assemble(
         .map_err(|e| format!("board {}: {e}", board.id))?;
     // The RP2040 image starts at the beginning of flash (the ROM boots it;
     // `fw/kiseki-fw-rp/build.rs` refuses an offset too): refused here so
-    // that `--print` and the flash step never plan one.
+    // that `print` and the flash step never plan one.
     if target.family == kiseki_board::build_target::ChipFamily::Rp2040
         && device.mcu.app_offset() != 0
     {
@@ -593,7 +602,7 @@ pub fn assemble(
 
 impl Plan {
     /// The decoded must-match word of the build hash (the `word:` line of
-    /// `--print`; `kiseki_board::build_word`).
+    /// `print`; `kiseki_board::build_word`).
     fn word_text(&self) -> String {
         match kiseki_board::build_word::Word::decode(self.build_hash) {
             Some(w) => format!(
@@ -605,7 +614,7 @@ impl Plan {
         }
     }
 
-    /// The text `--print` shows.
+    /// The text `print` shows.
     pub fn describe(&self) -> String {
         let mut s = String::new();
         s.push_str(&format!(
@@ -623,7 +632,7 @@ impl Plan {
             self.profile
         ));
         s.push_str(&format!(
-            "options:  {} (written by a build, not by --print)\n",
+            "options:  {} (written by a build, not by `print`)\n",
             self.options_path.display()
         ));
         for l in self.options_text.lines() {
@@ -685,7 +694,7 @@ impl Plan {
             .map_or("", |(_, v)| v.as_str())
     }
 
-    /// What `--options-file` prints: the file, and the variables and cargo
+    /// What `options-file` prints: the file, and the variables and cargo
     /// flags that build with it.
     pub fn describe_options_file(&self, path: &Path) -> String {
         format!(
@@ -699,9 +708,10 @@ impl Plan {
         )
     }
 
-    /// The text `--print` shows with `--elf`: the board, chip, options and
-    /// build hash the config resolves to, and the ELF; no build.
-    pub fn describe_prebuilt(&self) -> String {
+    /// The text `--dry-run` shows with a prebuilt image (`how`: `--elf` or
+    /// `saved`): the board, chip, options and build hash the config resolves
+    /// to, and the ELF; no build.
+    pub fn describe_prebuilt(&self, how: &str) -> String {
         let mut s = String::new();
         s.push_str(&format!(
             "board:    {} ({}), link {}\n",
@@ -738,7 +748,7 @@ impl Plan {
             }
         }
         s.push_str(&format!(
-            "elf:      {} (prebuilt, --elf)\n",
+            "elf:      {} (prebuilt, {how})\n",
             self.elf.display()
         ));
         s

@@ -61,7 +61,7 @@ where
             );
             if info.uid_hash != 0 {
                 // The chip's Katapult CAN UUID (user decision 2026-12-02):
-                // what `cargo build-fw ... --flash --katapult-uuid` takes.
+                // what `cargo fw flash ... --katapult-uuid` takes.
                 let u = kiseki_proto::identity::katapult_can_uuid(info.uid_hash);
                 let hex = u.iter().map(|b| format!("{b:02x}")).collect::<String>();
                 // Its first 4 hex digits: the chip suffix of an image built
@@ -126,8 +126,8 @@ where
                     // RP2040 ROM: BOOTSEL mode, a USB drive taking UF2.
                     println!(
                         "next: wait ~2 s for the RPI-RP2 USB drive (BOOTSEL mode, USB 2e8a:0003), then\n  \
-                         cargo build-fw <printer config> --device <name> --flash   # writes the UF2 over PICOBOOT\n  \
-                         (or: cargo build-fw fw/test-configs/eddy-usb.kdl, then copy the .uf2 it names to /media/$USER/RPI-RP2/)"
+                         cargo fw flash <printer config> --device <name>   # writes the UF2 over PICOBOOT\n  \
+                         (or: cargo fw build fw/test-configs/eddy-usb.kdl, then copy the .uf2 it names to /media/$USER/RPI-RP2/)"
                     );
                 } else if ack.kind == BootloaderKind::Katapult {
                     println!(
@@ -534,7 +534,7 @@ where
     match cmd {
         DriverCmd::Attach { .. } => {
             return Err(
-                "`driver attach` is gone: the drivers of an image are fixed when it is built (board file plus the printer config's socket modules); build it with `cargo build-fw <printer config> --device <name>`, or for a bare board `cargo build-fw <board-id> --board --config-node 'firmware { socket-modules \"<socket>=tmc2209\" }'`"
+                "`driver attach` is gone: the drivers of an image are fixed when it is built (board file plus the printer config's socket modules); build it with `cargo fw build <printer config> --device <name>`, or for a bare board `cargo fw build <board-id> --board --config-node 'firmware { socket-modules \"<socket>=tmc2209\" }'`"
                     .into(),
             );
         }

@@ -25,7 +25,7 @@
 //     machine inherits it); its tap settings are not carried over.
 //
 // Run: ks-printer --config configs/machines/crankyfrank.kdl
-// Images: cargo build-fw configs/machines/crankyfrank.kdl --device main
+// Images: cargo fw build configs/machines/crankyfrank.kdl --device main
 //         (and --device toolhead)
 format-version 1
 include "../printers/sovol-zero.kdl"

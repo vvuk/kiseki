@@ -334,7 +334,7 @@ impl SimResources {
     /// (lines on the STM32H7, and on PA12 on the STM32F103; a UART bus on
     /// the STM32G0 only) and
     /// the image's SPI bus selection, which simulated boards need not
-    /// follow (a config's real boards are checked by `cargo build-fw`;
+    /// follow (a config's real boards are checked by `cargo fw`;
     /// `kiseki-fwbuild` tests that both tables agree on the repo's configs).
     /// Errors also when the board has more than [`MAX_SIM_MOTORS`]
     /// steppers.

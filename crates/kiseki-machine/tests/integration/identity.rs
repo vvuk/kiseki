@@ -92,7 +92,7 @@ fn chip_suffixed_toolheads_differ_only_in_unused_motors_and_are_found_by_their_f
     assert_eq!(a.get(OptionKey::UnusedMotors), None);
     // The second toolhead uses no motor: its image leaves the EBB36's one
     // motor unused, and that is the only difference between the options
-    // files (what `cargo build-fw` hands the firmware build).
+    // files (what `cargo fw` hands the firmware build).
     assert_eq!(b.get(OptionKey::UnusedMotors), Some("E"));
     assert_eq!(a.render(), opts(2, Some(OptionKey::UnusedMotors)).render());
     let (ha, hb) = (cfg.expected_build(1), cfg.expected_build(2));
@@ -244,7 +244,7 @@ fn a_device_under_its_previous_id_is_refused_with_an_error() {
             );
             assert!(
                 msg.contains("this board has old firmware")
-                    && msg.contains("cargo build-fw <printer config> --device main"),
+                    && msg.contains("cargo fw build <printer config> --device main"),
                 "{msg}"
             );
         }

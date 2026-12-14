@@ -101,8 +101,8 @@ impl Led {
     }
 }
 
-/// The build hash as image metadata: a static the host's `cargo build-fw
-/// --flash --elf` finds by name in the ELF's symbol table and reads, so a
+/// The build hash as image metadata: a static the host's `ks-fw
+/// flash --elf` finds by name in the ELF's symbol table and reads, so a
 /// prebuilt image is checked against the config it is flashed for before any
 /// board is touched (`docs/user/05-flashing.md`, "Flashing a prebuilt
 /// image"). Read through `black_box` below so it stays in flash, no `unsafe`.
