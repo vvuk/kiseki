@@ -1028,6 +1028,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiseki-moonraker"
+version = "0.1.0"
+dependencies = [
+ "kiseki-api",
+ "kiseki-config",
+ "kiseki-httpd",
+ "kiseki-machine",
+ "kiseki-printer",
+ "kiseki-time",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kiseki-motion-eval"
 version = "0.1.0"
 dependencies = [

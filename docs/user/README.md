@@ -42,6 +42,7 @@ before you connect motors or heaters, and see
 | 10 | [Talking to a device](10-talking-to-a-device.md) | `ks-device`, the board-level debug tool |
 | 11 | [Hardware status](11-hardware-status.md) | what has run on real hardware |
 | 12 | [Compared with Klipper](12-compared-with-klipper.md) | how Kiseki differs in design and implementation |
+| 13 | [Fluidd and Mainsail](13-moonraker-shim.md) | `ks-moonraker`, a Moonraker-compatible API for the Klipper front ends |
 
 To learn how Kiseki works inside, read the
 [developer guide](../dev/README.md).

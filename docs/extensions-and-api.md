@@ -47,7 +47,9 @@ declared API instead.
 - Object state is published generically (object model), not per-feature.
   (Designed: [api-object-model-proposal.md](api-object-model-proposal.md),
   accepted 2026-12-06, not built.)
-- Clean break from Moonraker; a compatibility shim is possible later.
+- Clean break from Moonraker; a compatibility shim is possible later
+  (built since, outside the daemon: `ks-moonraker`,
+  [moonraker-shim-proposal.md](moonraker-shim-proposal.md)).
 - Front-end wire format: OPEN.
 - Web and touchscreen front ends are separate programs using the front-end
   API.

@@ -53,6 +53,7 @@ A hardware claim counts as tested only when its hwtest issue says it ran.
 | `crates/kiseki-printer` | `ks-printer`: the daemon (`serve`) and its one-shot modes (`check`, `run`, `exec`, `token`, `replay`) |
 | `crates/kiseki-cli` | `ks`: client of a running daemon (`console`, `tui`, `monitor`, `model`) |
 | `crates/kiseki-device` | `ks-device`: device-level debug and bench tool |
+| `crates/kiseki-moonraker` | `ks-moonraker`: a Moonraker-compatible API in front of the daemon, for the Klipper web front ends |
 | `crates/kiseki-httpd` | small synchronous HTTP/WebSocket server |
 | `crates/kiseki-telemetry`, `crates/kiseki-monitor` | telemetry stream format; monitor library (history, feed, recordings) |
 | `crates/kiseki-fwbuild` | `cargo build-fw`: build options from a printer config or board, cargo in `fw/` |
@@ -110,6 +111,7 @@ decisions and "as built" sections; their status is in
 | `resonance-measurement` | ringing tower and accelerometer resonance measurement |
 | `can-bridge`, `usb-traffic` | a USB mainboard as the CAN interface; the Trident hub resets |
 | `std-heater-macros`, `exclude-object` | builtin heater commands; cancelling one object of a print |
+| `moonraker-shim` | `ks-moonraker`: Moonraker's API in front of the daemon (stage 1 built) |
 | `extensions` | Python extensions and extended macros (not built) |
 | `iteration-speed` | faster build and test cycle with several agents |
 

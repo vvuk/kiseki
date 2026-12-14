@@ -18,6 +18,7 @@ Every program has the prefix `ks`; crate and package names do not change
 | `kiseki-cli` | `ks` |
 | `kiseki-fwbuild` | `ks-fw` (`cargo build-fw` keeps working) |
 | `kiseki-device` | `ks-device` |
+| `kiseki-moonraker` | `ks-moonraker` (added later, K-719) |
 | `kiseki-uf2` | `ks-uf2` |
 | `kiseki-sim` | `ks-sim` |
 | `kiseki-proto` | `ks-schema-dump` |

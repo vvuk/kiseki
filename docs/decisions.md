@@ -20,7 +20,12 @@ history at revision `d90c92ab`.
 ## Scope and process
 
 - Klipper/Kalico is the feature baseline; the work is clean-room (rules and
-  the three user-granted exceptions in `AGENTS.md`).
+  the three user-granted exceptions in `AGENTS.md`). One further grant was
+  given for one task only: Moonraker's own API documentation and code, and
+  Klipper's `get_status()` object shapes, could be read to build
+  `ks-moonraker` (user, 2026-12-13). It is **not** standing and is not in
+  `AGENTS.md`'s exceptions; Fluidd and Mainsail stayed off-limits
+  throughout (`docs/moonraker-shim-proposal.md` section 1).
 - Licence MPL-2.0. Rust for firmware and host.
 - Build structure and capability first; optimisation ideas go into beans.
 - Nothing is released: renames and removals are done at once, with no
@@ -609,7 +614,12 @@ work starts.
 
 - Native Rust extensions as crates in a custom host build.
 - The front-end API is a clean break from Moonraker. No Klipper macro or
-  `printer.cfg` compatibility.
+  `printer.cfg` compatibility. Moonraker compatibility is a **separate
+  program** in front of the daemon (`ks-moonraker`, K-718): the daemon's
+  own API stays as it is and gains nothing Moonraker-shaped, and the shim
+  is a client like any other (user, 2026-12-13;
+  `docs/moonraker-shim-proposal.md`, whose section 4 holds the shim's own
+  door rules).
 - Config: KDL with includes; the host never rewrites user files (overlays
   with recorded base values). Macros are evaluated command by command with
   live state.

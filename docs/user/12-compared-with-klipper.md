@@ -92,7 +92,7 @@ latency does not move the reference and the board keeps no step history.
 | | Klipper | Kiseki |
 |---|---|---|
 | host process | a Python event loop with C code for step generation | Rust; a command thread and a motion thread split at the planner, with the daemon's intake, files and publisher threads around them |
-| API | Klipper's socket; Moonraker in front of it for web front ends | a typed JSON API in the daemon itself (Unix socket and WebSocket); every method is classed as queued, immediate or read, and G-code is one client of the same calls |
+| API | Klipper's socket; Moonraker in front of it for web front ends | a typed JSON API in the daemon itself (Unix socket and WebSocket); every method is classed as queued, immediate or read, and G-code is one client of the same calls. `ks-moonraker` serves Moonraker's API in front of it for the Klipper front ends ([chapter 13](13-moonraker-shim.md)) |
 | macros and extensions | G-code macros with templates; Python modules loaded into the host | G-code macros defined in the config, with typed parameters and expressions. Extensions are not built; they are designed as clients of the API, not code inside the host |
 | one board, two programs | whoever opens the port | an exclusive lock per board, taken before any open |
 

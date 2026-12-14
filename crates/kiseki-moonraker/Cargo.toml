@@ -1,0 +1,27 @@
+[package]
+name = "kiseki-moonraker"
+description = "ks-moonraker: a Moonraker-compatible HTTP and JSON-RPC front for the Kiseki daemon, so Klipper web front ends can drive a Kiseki printer. An API client of ks-printer; the daemon knows nothing of it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ks-moonraker"
+path = "src/main.rs"
+
+[dependencies]
+kiseki-api.workspace = true
+kiseki-httpd.workspace = true
+serde = { workspace = true, features = ["std"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+kiseki-config.workspace = true
+kiseki-machine = { workspace = true, features = ["sim"] }
+kiseki-printer.workspace = true
+kiseki-time.workspace = true
+
+[lints]
+workspace = true
