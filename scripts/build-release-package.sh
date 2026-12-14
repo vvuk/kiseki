@@ -28,7 +28,7 @@ before .tar.gz under --no-vendor) and prints its path. <id> is the jj
 change and commit, as scripts/deploy.sh names a deploy. It unpacks to
 kiseki/:
 
-  bin/          ks-printer, ks, ks-device, ks-fw (release)
+  bin/          ks-printer, ks, ks-device, ks-fw, ks-moonraker (release)
   configs/      the repository's configs/
   web/dist/     the built web pages
   fw/           the firmware workspace (Cargo.lock, .cargo/config.toml;
@@ -95,7 +95,8 @@ trap 'rm -rf "$stage" "$out/vendor.toml" "$out/vendor.log" "$out/files"' EXIT
 
 echo "== host programs ($target)"
 cargo zigbuild --release --target "$target" \
-    -p kiseki-printer -p kiseki-cli -p kiseki-device -p kiseki-fwbuild
+    -p kiseki-printer -p kiseki-cli -p kiseki-device -p kiseki-fwbuild \
+    -p kiseki-moonraker
 t1=$(date +%s)
 
 echo "== web app"
@@ -114,7 +115,7 @@ mkdir -p "$pkg/bin" "$pkg/web"
 tdir=$(cargo metadata --no-deps --format-version 1 --locked | python3 -I -c '
 import json, sys
 print(json.load(sys.stdin)["target_directory"])')
-for b in ks-printer ks ks-device ks-fw; do
+for b in ks-printer ks ks-device ks-fw ks-moonraker; do
     [ -f "$tdir/$triple/release/$b" ] ||
         { echo "release: $tdir/$triple/release/$b was not built" >&2; exit 1; }
     cp -p "$tdir/$triple/release/$b" "$pkg/bin/"

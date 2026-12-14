@@ -163,7 +163,7 @@ The package unpacks to `kiseki/`:
 
 | path | contents |
 |---|---|
-| `bin/` | `ks-printer`, `ks`, `ks-device`, `ks-fw` |
+| `bin/` | `ks-printer`, `ks`, `ks-device`, `ks-fw`, `ks-moonraker` |
 | `configs/` | the configs of the tree it was made from |
 | `web/dist/` | the web pages |
 | `fw/`, `crates/`, `Cargo.toml` | the firmware source and the host crates it uses |
