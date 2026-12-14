@@ -250,7 +250,9 @@ impl Env for Fake {
         self.answer
     }
     fn say(&mut self, line: &str) {
-        self.log.borrow_mut().push(format!("say {line}"));
+        self.log
+            .borrow_mut()
+            .push(format!("say {}", kiseki_term::plain(line)));
     }
 }
 

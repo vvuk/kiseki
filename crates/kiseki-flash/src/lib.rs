@@ -24,6 +24,10 @@
 //! Only the `probe-rs` method is built (slice 1); the others resolve to an
 //! error naming their slice, never to a silent fallback.
 
+// Output goes through kiseki-term or `write!` to a stream, never `print!`:
+// the macros panic on a closed pipe or a hangup (docs/development.md,
+// "CLI messages").
+#![warn(clippy::print_stdout, clippy::print_stderr)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod canflow;

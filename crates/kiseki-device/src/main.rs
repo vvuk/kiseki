@@ -23,10 +23,17 @@
 //! `devices`, `board`, `home`, `home-sim` and `sync-toggle` take their own
 //! options and no `--serial` or `--sim`.
 #![forbid(unsafe_code)]
+// A styled line goes through `kiseki_term::stdout()`, never `println!`
+// (it would not strip the styles off a pipe). The legacy unstyled output
+// below keeps `println!` under an `allow` on its function or module.
+#![warn(clippy::print_stdout, clippy::print_stderr)]
 
+#[allow(clippy::print_stdout, clippy::print_stderr)]
 mod bench;
+#[allow(clippy::print_stdout, clippy::print_stderr)]
 mod can_open;
 mod cli;
+#[allow(clippy::print_stdout, clippy::print_stderr)]
 mod devices_cmd;
 
 use cli::{Cmd, DriverCmd};
@@ -35,10 +42,12 @@ use kiseki_host::clock::ClockModel;
 use kiseki_host::motion::{Streamer, segment_from_poly};
 use kiseki_link::BlockingLink;
 use kiseki_proto::*;
+use std::io::Write;
 use std::time::Duration;
 
 type Res = Result<(), Box<dyn std::error::Error>>;
 
+#[allow(clippy::print_stdout, clippy::print_stderr)]
 fn run<L: BlockingLink>(c: &mut Client<L>, cmd: &Cmd, schema_dir: &str) -> Res
 where
     L::Error: std::fmt::Debug,
@@ -77,10 +86,10 @@ where
                 Ok(s) => {
                     println!("{s:#?}");
                     if s.reset_cause.independent_watchdog {
-                        let st = kiseki_style::Styles::for_stdout();
-                        println!(
+                        let _ = writeln!(
+                            kiseki_term::stdout(),
                             "{}",
-                            st.warn(
+                            kiseki_term::notice(
                                 "the last reset was the hardware watchdog: the firmware hung or faulted"
                             )
                         );
@@ -334,6 +343,7 @@ where
 
 /// Accelerate for a quarter, cruise for half, decelerate for a quarter of
 /// `secs`, covering `usteps` microsteps (rounded to the wire grid).
+#[allow(clippy::print_stdout, clippy::print_stderr)]
 fn move_motor<L: BlockingLink>(
     c: &mut Client<L>,
     caps: &Capabilities,
@@ -388,6 +398,7 @@ where
 /// Queue the whole (3-segment) move at once, then read driver status of
 /// `poll` back to back until the motor stops: checks that the driver bus
 /// survives the motion tick's load (hardware test 35).
+#[allow(clippy::print_stdout, clippy::print_stderr)]
 fn move_polling<L: BlockingLink>(
     c: &mut Client<L>,
     m: &ClockModel,
@@ -513,6 +524,7 @@ fn board_sense(file: &str, motor: u8) -> Result<f64, String> {
         .ok_or_else(|| format!("{file}: stepper {motor} has no driver sense-ohm"))
 }
 
+#[allow(clippy::print_stdout, clippy::print_stderr)]
 fn driver_cmd<L: BlockingLink>(c: &mut Client<L>, cmd: &DriverCmd) -> Res
 where
     L::Error: std::fmt::Debug,
@@ -674,6 +686,7 @@ where
 }
 
 /// `board check <file>`: load, resolve and validate a board file.
+#[allow(clippy::print_stdout, clippy::print_stderr)]
 fn board_check(file: &str) -> Res {
     match kiseki_board::Board::load(file) {
         Ok(b) => {
@@ -758,6 +771,7 @@ fn board_check(file: &str) -> Res {
 
 /// Home motor 0 of a simulated mainboard against an endstop on a simulated
 /// toolhead (input closes at 2000 µsteps), relayed through the host.
+#[allow(clippy::print_stdout, clippy::print_stderr)]
 fn home_sim(delay: Duration) -> Res {
     use kiseki_host::motion::decel_to_rest;
     use kiseki_host::relay::Hub;
@@ -933,6 +947,7 @@ fn home_segments(caps: &Capabilities, o: &HomeOpts) -> Result<Vec<WireSegment>, 
 }
 
 /// `home`: a triggered move across two real devices (see the usage).
+#[allow(clippy::print_stdout, clippy::print_stderr)]
 fn home(o: &HomeOpts) -> Res {
     use kiseki_host::relay::{Hub, HubConfig};
     use kiseki_host::trigger::{Device, Keepalive, MotorMove, TriggerSource, TriggeredMove, run};
@@ -1053,6 +1068,7 @@ fn attach_named(
 }
 
 /// `sync-toggle`: see the usage.
+#[allow(clippy::print_stdout, clippy::print_stderr)]
 fn sync_toggle(a: &cli::SyncArgs, flags: can_open::CanFlags) -> Res {
     use kiseki_host::relay::Hub;
     use kiseki_host::trigger::Device;
@@ -1109,11 +1125,15 @@ fn sync_toggle(a: &cli::SyncArgs, flags: can_open::CanFlags) -> Res {
 }
 
 fn main() -> std::process::ExitCode {
+    use std::io::Write as _;
     match real_main() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            let s = kiseki_style::Styles::for_stderr();
-            eprintln!("{}: {e}", s.error("error"));
+            let _ = writeln!(
+                kiseki_term::stderr(),
+                "{}: {e}",
+                kiseki_term::failure("error")
+            );
             std::process::ExitCode::FAILURE
         }
     }

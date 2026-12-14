@@ -45,7 +45,7 @@ bfw configs/machines/crankyfrank.kdl --device toolhead
 
 # scripts/deploy.sh reads a config's device list from this refusal (K-733:
 # the line lost its `error: ` prefix and the parser stopped matching).
-step sh -c 'out=$(cargo fw print configs/machines/bigfoot.kdl --device / 2>&1 || true);
+step sh -c 'out=$(NO_COLOR=1 cargo fw print configs/machines/bigfoot.kdl --device / 2>&1 || true);
     [ "$(printf "%s\n" "$out" | sed -n "s/.*devices: //p" | tr -d ,)" = "main tool" ]'
 
 # The SPI bus option: only from an `spi-bus` declaration (none in the repo's

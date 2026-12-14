@@ -118,7 +118,7 @@ impl Env for VtEnv {
         false
     }
     fn say(&mut self, line: &str) {
-        self.said.push(line.into());
+        self.said.push(kiseki_term::plain(line));
     }
 }
 

@@ -1,0 +1,16 @@
+[package]
+name = "kiseki-term"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Terminal output of the command-line programs: styles, messages, the Term trait (anstyle and anstream)"
+
+[dependencies]
+# MIT/Apache-2.0, already in the lock through clap.
+anstyle.workspace = true
+anstream.workspace = true
+
+[lints]
+workspace = true

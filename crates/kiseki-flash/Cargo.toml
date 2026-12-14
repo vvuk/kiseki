@@ -15,7 +15,7 @@ kiseki-host.workspace = true
 kiseki-time.workspace = true
 kiseki-board.workspace = true
 kiseki-uf2.workspace = true
-kiseki-style.workspace = true
+kiseki-term.workspace = true
 # the raw serial port to Katapult (katapult/serial.rs)
 serialport = { workspace = true }
 nix = { workspace = true, features = ["signal"] }

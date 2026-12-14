@@ -282,7 +282,7 @@ impl Env for CanEnv {
         self.answer
     }
     fn say(&mut self, line: &str) {
-        self.log.push(line.to_string());
+        self.log.push(kiseki_term::plain(line));
     }
     fn interrupted(&self) -> bool {
         (self.interrupt_after_reset

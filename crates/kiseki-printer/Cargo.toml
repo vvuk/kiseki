@@ -15,7 +15,7 @@ kiseki-httpd.workspace = true
 kiseki-config.workspace = true
 # the config diagnostics as the program shows them
 kiseki-kdl.workspace = true
-kiseki-style.workspace = true
+kiseki-term.workspace = true
 kiseki-machine = { workspace = true, features = ["sim"] }
 kiseki-gcode.workspace = true
 kiseki-host.workspace = true

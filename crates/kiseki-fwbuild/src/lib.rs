@@ -18,6 +18,11 @@
 //! command. [`flash`] hands the image to `kiseki-flash` for `flash` and
 //! `run`; [`saved`] keeps a release package's built images.
 
+// Output goes through kiseki-term or `write!` to a stream, never `print!`:
+// the macros panic on a closed pipe or a hangup (docs/development.md,
+// "CLI messages").
+#![warn(clippy::print_stdout, clippy::print_stderr)]
+
 pub mod args;
 pub mod board;
 pub mod flash;

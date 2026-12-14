@@ -5,6 +5,7 @@
 //! Running the plan: write the options file, run cargo in `fw/`, make the UF2.
 
 use crate::plan::{Plan, env_to_remove, target_directory};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -76,7 +77,7 @@ pub fn run(plan: &Plan, repo: &Path, out: Option<&Path>) -> Result<(), String> {
     if plan.cargo_args.first().map(String::as_str) == Some("clippy") {
         return Ok(());
     }
-    println!("elf: {}", plan.elf.display());
+    let _ = writeln!(kiseki_term::stdout(), "elf: {}", plan.elf.display());
     if plan.frame_check {
         check_stack_frames(repo, &plan.elf)?;
     }
@@ -85,7 +86,7 @@ pub fn run(plan: &Plan, repo: &Path, out: Option<&Path>) -> Result<(), String> {
         let elf = std::fs::read(&plan.elf).map_err(|e| format!("{}: {e}", plan.elf.display()))?;
         let (bytes, summary) = kiseki_uf2::rp2040_uf2(&elf)?;
         std::fs::write(uf2, bytes).map_err(|e| format!("{}: {e}", uf2.display()))?;
-        println!("uf2: {} ({summary})", uf2.display());
+        let _ = writeln!(kiseki_term::stdout(), "uf2: {} ({summary})", uf2.display());
         copies.push((uf2.clone(), "uf2"));
     }
     if let Some(dir) = out {
@@ -93,7 +94,7 @@ pub fn run(plan: &Plan, repo: &Path, out: Option<&Path>) -> Result<(), String> {
         for (from, ext) in copies {
             let to = dir.join(format!("{}.{ext}", plan.copy_name));
             std::fs::copy(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
-            println!("copy: {}", to.display());
+            let _ = writeln!(kiseki_term::stdout(), "copy: {}", to.display());
         }
     }
     Ok(())

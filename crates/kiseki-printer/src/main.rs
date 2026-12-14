@@ -96,6 +96,11 @@
 //! same states); its outcome is an event in the log. The token file is
 //! read again at the same time.
 
+// Output goes through kiseki-term or `write!` to a stream, never `print!`:
+// the macros panic on a closed pipe or a hangup (docs/development.md,
+// "CLI messages").
+#![warn(clippy::print_stdout, clippy::print_stderr)]
+
 // Output never panics (review finding 1): `println!` panics on a closed
 // pipe, and in a one-shot that panic on the main thread would skip the
 // shutdown (heaters off, motors released). A failed write is ignored;
@@ -103,19 +108,19 @@
 macro_rules! outln {
     ($($t:tt)*) => {{
         use std::io::Write as _;
-        let _ = writeln!(std::io::stdout(), $($t)*);
+        let _ = writeln!(kiseki_term::stdout(), $($t)*);
     }};
 }
 macro_rules! out {
     ($($t:tt)*) => {{
         use std::io::Write as _;
-        let _ = write!(std::io::stdout(), $($t)*);
+        let _ = write!(kiseki_term::stdout(), $($t)*);
     }};
 }
 macro_rules! errln {
     ($($t:tt)*) => {{
         use std::io::Write as _;
-        let _ = writeln!(std::io::stderr(), $($t)*);
+        let _ = writeln!(kiseki_term::stderr(), $($t)*);
     }};
 }
 
@@ -621,39 +626,32 @@ fn default_data(printer: &str) -> PathBuf {
     base.join("kiseki").join(printer)
 }
 
-/// Load the printer config (with the simulator's eddy-probe calibration under
-/// `--sim`): the config, or its diagnostics one per line.
 /// The banner and the config this run uses (`docs/development.md`, "CLI
 /// messages"), on standard error with the rest of the startup lines.
 fn banner(config: &std::path::Path) {
-    let s = kiseki_style::Styles::for_stderr();
-    errln!(
-        "Kiseki Printer {}",
-        env!("CARGO_PKG_VERSION")
-            .rsplit_once('.')
-            .map_or(env!("CARGO_PKG_VERSION"), |(major_minor, _)| major_minor)
-    );
-    errln!("Using config: {}", s.bold(&config.display().to_string()));
+    errln!("{}", kiseki_term::banner("Printer"));
+    errln!("Using config: {}", kiseki_term::bold(config.display()));
 }
 
 /// The config's diagnostics, each `file:line:col: warning|error: message`
 /// with its styles, after a blank line.
-fn show_diagnostics(ds: &[kiseki_kdl::Diagnostic], severity: kiseki_kdl::Severity) {
+fn show_diagnostics(ds: &[kiseki_kdl::Diagnostic], level: kiseki_term::Level) {
+    use kiseki_term::Term as _;
     if ds.is_empty() {
         return;
     }
-    let s = kiseki_style::Styles::for_stderr();
-    errln!();
+    let mut t = kiseki_term::StdTerm::stderr();
+    t.gap();
     for d in ds {
-        errln!("{}", d.render(severity, s));
+        t.message(&d.message(level));
     }
 }
 
 /// A fatal line of the program itself: red, one line
 /// (`docs/development.md`, "CLI messages").
 fn error_line(message: &str) {
-    let s = kiseki_style::Styles::for_stderr();
-    errln!("{}", s.error(message));
+    use kiseki_term::Term as _;
+    kiseki_term::StdTerm::stderr().message(&kiseki_term::Message::error(message));
 }
 
 /// The lines of a config error, for the API and the daemon's state (never
@@ -662,6 +660,8 @@ fn diagnostic_lines(e: &kiseki_config::Error) -> Vec<String> {
     e.to_string().lines().map(String::from).collect()
 }
 
+/// Load the printer config (with the simulator's eddy-probe calibration under
+/// `--sim`): the config, or its diagnostics one per line.
 fn load_config(
     path: &std::path::Path,
     board_dirs: &[PathBuf],
@@ -713,12 +713,12 @@ fn run(o: Opts) -> Result<i32, String> {
     let config = load();
     match &config {
         Err(e) => {
-            show_diagnostics(&e.0, kiseki_kdl::Severity::Error);
+            show_diagnostics(&e.0, kiseki_term::Level::Error);
             if oneshot {
                 return Ok(oneshot::EXIT_NOT_READY);
             }
         }
-        Ok(c) => show_diagnostics(&c.warnings, kiseki_kdl::Severity::Warning),
+        Ok(c) => show_diagnostics(&c.warnings, kiseki_term::Level::Warning),
     }
     if let Cmd::Run(f) = &o.cmd
         && !f.is_file()
@@ -881,8 +881,8 @@ fn run(o: Opts) -> Result<i32, String> {
         dopts.reload = Some(Box::new(move || {
             let r = load();
             match &r {
-                Err(e) => show_diagnostics(&e.0, kiseki_kdl::Severity::Error),
-                Ok(c) => show_diagnostics(&c.warnings, kiseki_kdl::Severity::Warning),
+                Err(e) => show_diagnostics(&e.0, kiseki_term::Level::Error),
+                Ok(c) => show_diagnostics(&c.warnings, kiseki_term::Level::Warning),
             }
             r.map_err(|e| diagnostic_lines(&e))
         }));
@@ -1136,7 +1136,6 @@ fn run(o: Opts) -> Result<i32, String> {
             return Err(e);
         }
     };
-    let sty = kiseki_style::Styles::for_stderr();
     errln!();
     errln!("Printer `{printer}`");
     errln!("G-code files in {}", gcode_dir.display());
@@ -1155,13 +1154,8 @@ fn run(o: Opts) -> Result<i32, String> {
             rows.push(("web app", format!("http://{a}/")));
         }
     }
-    let width = rows.iter().map(|(l, _)| l.len()).max().unwrap_or(0);
-    for (label, value) in &rows {
-        errln!(
-            "{}{}: {value}",
-            " ".repeat(width - label.len()),
-            sty.bold(label)
-        );
+    for l in kiseki_term::labelled(&rows) {
+        errln!("{l}");
     }
     if let Some(a) = srv.tcp_addr() {
         if srv.token_required() {
@@ -1173,7 +1167,7 @@ fn run(o: Opts) -> Result<i32, String> {
         } else if o.disable_token {
             errln!(
                 "{}",
-                sty.warn(&format!(
+                kiseki_term::notice(format!(
                     "--disable-web-auth-token: no token and no Origin check on {a}: anyone who reaches this port controls the printer"
                 ))
             );
@@ -1181,14 +1175,17 @@ fn run(o: Opts) -> Result<i32, String> {
         if server::is_exposed(&a) {
             errln!(
                 "{}",
-                sty.warn(&format!(
+                kiseki_term::notice(format!(
                     "a page opened at another address needs --allow-origin http://NAME:PORT (port {})",
                     a.port()
                 ))
             );
         }
         if static_dir.is_none() {
-            errln!("{}", sty.warn("web app not built (web/README.md)"));
+            errln!(
+                "{}",
+                kiseki_term::notice("web app not built (web/README.md)")
+            );
         }
         if o.no_telemetry {
             errln!("telemetry: off (--no-telemetry)");
@@ -1507,7 +1504,7 @@ fn check(o: &Opts) -> i32 {
     }
     match load_config(&o.config, &o.board_dirs, &o.include_dirs, o.sim) {
         Ok(cfg) => {
-            show_diagnostics(&cfg.warnings, kiseki_kdl::Severity::Warning);
+            show_diagnostics(&cfg.warnings, kiseki_term::Level::Warning);
             out!("{}", cfg.summary());
             let unbuilt: Vec<String> = if o.sim {
                 Vec::new()
@@ -1518,11 +1515,12 @@ fn check(o: &Opts) -> i32 {
                     .collect()
             };
             if !unbuilt.is_empty() {
-                let s = kiseki_style::Styles::for_stderr();
                 errln!();
                 errln!(
                     "{}",
-                    s.error("the config loads, but a real start refuses it (`--sim` takes it)")
+                    kiseki_term::failure(
+                        "the config loads, but a real start refuses it (`--sim` takes it)"
+                    )
                 );
                 errln!("{}", unbuilt.join("\n"));
                 return oneshot::EXIT_FAILED;
@@ -1530,7 +1528,7 @@ fn check(o: &Opts) -> i32 {
             oneshot::EXIT_OK
         }
         Err(e) => {
-            show_diagnostics(&e.0, kiseki_kdl::Severity::Error);
+            show_diagnostics(&e.0, kiseki_term::Level::Error);
             oneshot::EXIT_FAILED
         }
     }
@@ -1656,9 +1654,11 @@ fn run_oneshot(
                     last_state.clone_from(&st.state);
                     let line = kiseki_api::text::job_line(&st, &heaters);
                     if term {
-                        out!("\r{line}\x1b[K");
+                        // Raw: the erase is a control sequence anstream
+                        // would strip under NO_COLOR.
+                        let _ = write!(std::io::stdout(), "\r{line}\x1b[K");
                         if changed {
-                            outln!();
+                            let _ = writeln!(std::io::stdout());
                         }
                         let _ = std::io::stdout().flush();
                     } else if changed || last_plain.is_none_or(|t| st.elapsed_s >= t + 10.0) {

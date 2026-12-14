@@ -23,6 +23,11 @@
 //!   fed by the telemetry sampler, its panics contained.
 //!
 //! The wire types are `kiseki-api`'s.
+
+// Output goes through kiseki-term or `write!` to a stream, never `print!`:
+// the macros panic on a closed pipe or a hangup (docs/development.md,
+// "CLI messages").
+#![warn(clippy::print_stdout, clippy::print_stderr)]
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 

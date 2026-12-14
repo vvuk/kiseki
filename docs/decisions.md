@@ -479,6 +479,13 @@ history at revision `d90c92ab`.
     is refused unless `--force-firmware-change`. A prebuilt `--elf` that
     differs only in the config hash is a notice.
     `--allow-firmware-mismatch` is not a flashing flag.
+- CLI colour goes through `anstyle` and `anstream` (user, 2026-12-14,
+  K-747): the programs' styles are `anstyle` values written into the
+  strings, and the output streams (`kiseki-term`) strip them per stream
+  (terminal, `NO_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE`); text for the API,
+  daemon state, logs and `--print` is plain. This replaces the hand-rolled
+  `kiseki-style` crate (K-733); both crates are already in the lock
+  through clap.
 - The firmware tool's command line is subcommands (user, 2026-12-14,
   K-737): `ks-fw build | flash | run | print | clippy` (and
   `options-file INPUT PATH`), each taking only its own flags; they replace

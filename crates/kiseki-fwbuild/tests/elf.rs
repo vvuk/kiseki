@@ -228,14 +228,12 @@ fn the_elf_identity_is_checked_against_the_plan() {
     // The tool's own image.
     let p = with(firmware_elf(start, 256, Some(tool.build_hash)));
     assert!(p.prebuilt && p.uf2.is_none());
-    let ok =
-        kiseki_fwbuild::flash::check_elf(&p, &none, kiseki_style::Styles::plain(), false).unwrap();
+    let ok = kiseki_fwbuild::flash::check_elf(&p, &none, false).unwrap();
     assert!(ok.contains(&format!("{:#018x}", tool.build_hash)), "{ok}");
     // The main device's image given for the tool.
     let e = kiseki_fwbuild::flash::check_elf(
         &with(firmware_elf(start, 256, Some(main.build_hash))),
         &none,
-        kiseki_style::Styles::plain(),
         false,
     )
     .unwrap_err();
@@ -261,7 +259,6 @@ fn the_elf_identity_is_checked_against_the_plan() {
     let ok = kiseki_fwbuild::flash::check_elf(
         &with(firmware_elf(start, 256, Some(main.build_hash))),
         &force,
-        kiseki_style::Styles::plain(),
         false,
     )
     .unwrap();
@@ -271,7 +268,6 @@ fn the_elf_identity_is_checked_against_the_plan() {
     let ok = kiseki_fwbuild::flash::check_elf(
         &with(firmware_elf(start, 256, Some(other_config))),
         &none,
-        kiseki_style::Styles::plain(),
         false,
     )
     .unwrap();
@@ -284,34 +280,26 @@ fn the_elf_identity_is_checked_against_the_plan() {
     let e = kiseki_fwbuild::flash::check_elf(
         &with(firmware_elf(start, 256, Some(can_word))),
         &none,
-        kiseki_style::Styles::plain(),
         false,
     )
     .unwrap_err();
     assert!(e.message.contains("--allow-link-change"), "{e:?}");
     // No identity (built before the static, or not Kiseki).
-    let e = kiseki_fwbuild::flash::check_elf(
-        &with(firmware_elf(start, 256, None)),
-        &none,
-        kiseki_style::Styles::plain(),
-        false,
-    )
-    .unwrap_err();
+    let e = kiseki_fwbuild::flash::check_elf(&with(firmware_elf(start, 256, None)), &none, false)
+        .unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(e.message.contains("carries no build identity"), "{e:?}");
     // The right hash for another bootloader offset (the start differs).
     let e = kiseki_fwbuild::flash::check_elf(
         &with(firmware_elf(start - 0x2000, 256, Some(tool.build_hash))),
         &none,
-        kiseki_style::Styles::plain(),
         false,
     )
     .unwrap_err();
     assert!(e.message.contains("overwrite the bootloader"), "{e:?}");
     // A file that is not there.
     let missing = plan::into_prebuilt(tool.clone(), d.join("missing.elf"));
-    let e = kiseki_fwbuild::flash::check_elf(&missing, &none, kiseki_style::Styles::plain(), false)
-        .unwrap_err();
+    let e = kiseki_fwbuild::flash::check_elf(&missing, &none, false).unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(e.message.contains("missing.elf"), "{e:?}");
     let _ = std::fs::remove_dir_all(&d);
@@ -474,14 +462,18 @@ fn a_terminal_is_styled_and_no_color_is_not() {
     }
     let run = |no_color: bool| {
         let mut c = Command::new("script");
-        c.current_dir(repo()).args([
-            "-qec",
-            &format!(
-                "'{}' flash {TRIDENT} --device tool --elf /nonexistent/x.elf",
-                env!("CARGO_BIN_EXE_ks-fw")
-            ),
-            "/dev/null",
-        ]);
+        c.current_dir(repo())
+            .env("TERM", "xterm")
+            .env_remove("CLICOLOR")
+            .env_remove("CLICOLOR_FORCE")
+            .args([
+                "-qec",
+                &format!(
+                    "'{}' flash {TRIDENT} --device tool --elf /nonexistent/x.elf",
+                    env!("CARGO_BIN_EXE_ks-fw")
+                ),
+                "/dev/null",
+            ]);
         if no_color {
             c.env("NO_COLOR", "1");
         } else {
@@ -499,6 +491,42 @@ fn a_terminal_is_styled_and_no_color_is_not() {
     );
     assert!(coloured.contains("Failed."), "{coloured}");
     assert!(!run(true).contains('\x1b'));
+}
+
+/// Each stream is judged by itself: standard output to a file and standard
+/// error on a terminal gives red on the terminal and not an escape in the
+/// file.
+#[test]
+fn only_the_stream_that_is_a_terminal_is_styled() {
+    if Command::new("script").arg("--version").output().is_err() {
+        eprintln!("script(1) not found: skipping the terminal style check");
+        return;
+    }
+    let out_file = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("kiseki-fwbuild-stdout-{}", std::process::id()));
+    let out = Command::new("script")
+        .current_dir(repo())
+        .env("TERM", "xterm")
+        .env_remove("NO_COLOR")
+        .env_remove("CLICOLOR")
+        .env_remove("CLICOLOR_FORCE")
+        .args([
+            "-qec",
+            &format!(
+                "'{}' flash {TRIDENT} --device tool --elf /nonexistent/x.elf > '{}'",
+                env!("CARGO_BIN_EXE_ks-fw"),
+                out_file.display()
+            ),
+            "/dev/null",
+        ])
+        .output()
+        .unwrap();
+    let on_terminal = String::from_utf8_lossy(&out.stdout).into_owned();
+    let in_file = std::fs::read_to_string(&out_file).unwrap_or_default();
+    let _ = std::fs::remove_file(&out_file);
+    assert!(on_terminal.contains("\x1b[31m"), "{on_terminal:?}");
+    assert!(in_file.contains("Kiseki Firmware Tool"), "{in_file:?}");
+    assert!(!in_file.contains('\x1b'), "{in_file:?}");
 }
 
 /// A release package (bin/ks-fw beside fw/Cargo.toml and configs/): `flash`

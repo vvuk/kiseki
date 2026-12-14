@@ -332,10 +332,9 @@ fn running(
     let ident = dev.identity.clone().map_err(|e| {
         Failure::refused(format!("{name} on {iface} did not give its identity ({e})"))
     })?;
-    let sty = env.styles();
     let l = format!(
         "Found Kiseki image `{answered_id}`, build hash {}",
-        sty.bold(&format!("{:#018x}", ident.build_hash))
+        kiseki_term::bold(format!("{:#018x}", ident.build_hash))
     );
     env.say(&l);
     if ident.schema_hash != SCHEMA_HASH {

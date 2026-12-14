@@ -4,39 +4,27 @@
 
 //! `ks-fw` (`cargo fw`, alias of `run -q -p kiseki-fwbuild --`): see the crate docs.
 
+// Output goes through kiseki-term or `write!` to a stream, never `print!`:
+// the macros panic on a closed pipe or a hangup (docs/development.md,
+// "CLI messages").
+#![warn(clippy::print_stdout, clippy::print_stderr)]
+
 use kiseki_fwbuild::{args, flash, plan, run, saved};
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-/// The program's banner line, printed before a flash run.
-fn banner() -> String {
-    format!(
-        "Kiseki Firmware Tool {}",
-        env!("CARGO_PKG_VERSION")
-            .rsplit_once('.')
-            .map_or(env!("CARGO_PKG_VERSION"), |(major_minor, _)| major_minor)
-    )
-}
-
 /// Print a failure: its first line red, the rest as it is, then what was
 /// left alone (once, from the failure, instead of in every message), then
-/// `Failed.` ([`kiseki_style`]; the styles are stderr's).
+/// `Failed.` ([`kiseki_term`]; the streams are stderr's).
 fn report(message: &str, nothing: Option<&str>) {
-    let s = kiseki_style::Styles::for_stderr();
-    let mut lines = message.lines();
-    let _ = writeln!(
-        std::io::stderr(),
-        "{}",
-        s.error(lines.next().unwrap_or_default())
-    );
-    for l in lines {
-        let _ = writeln!(std::io::stderr(), "{l}");
-    }
+    use kiseki_term::Term as _;
+    let mut t = kiseki_term::StdTerm::stderr();
+    t.message(&kiseki_term::Message::error(message));
     if let Some(line) = nothing {
-        let _ = writeln!(std::io::stderr(), "{line}");
+        t.line(line);
     }
-    let _ = writeln!(std::io::stderr(), "\n{}", s.error("Failed."));
+    t.line(&format!("\n{}", kiseki_term::failure("Failed.")));
 }
 
 fn main() -> ExitCode {
@@ -73,7 +61,7 @@ fn go(argv: &[String]) -> Result<(), (u8, String, Option<&'static str>)> {
         let mut env = kiseki_flash::SystemEnv::new(kiseki_time::Clock::real());
         match kiseki_flash::flash(&fp, &mut env) {
             Ok(line) => {
-                let _ = writeln!(std::io::stdout(), "{line}");
+                let _ = writeln!(kiseki_term::stdout(), "{line}");
                 Ok(())
             }
             Err(f) => Err((f.kind as u8, f.message, f.nothing)),
@@ -166,7 +154,7 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
                     let line = format!("using saved image {}", saved::shown(&path));
                     if let (Some(dir), false) = (&out, a.print) {
                         for to in saved::copy_out(&path, dir, &probe.copy_name)? {
-                            println!("copy: {}", to.display());
+                            let _ = writeln!(kiseki_term::stdout(), "copy: {}", to.display());
                         }
                     }
                     let p = plan::into_prebuilt(probe, path);
@@ -197,7 +185,7 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
     if let Some(f) = &a.options_file {
         let path = cwd.join(f);
         run::write_options_to(&p, &path)?;
-        print!("{}", p.describe_options_file(&path));
+        let _ = write!(kiseki_term::stdout(), "{}", p.describe_options_file(&path));
         return Ok(None);
     }
     let fp = match &a.flash {
@@ -205,9 +193,10 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
         None => None,
     };
     if a.print {
-        print!("{}", p.describe());
+        let _ = write!(kiseki_term::stdout(), "{}", p.describe());
         if let Some(to) = &save_to {
-            println!(
+            let _ = writeln!(
+                kiseki_term::stdout(),
                 "saved:    {}: built and saved as {}",
                 if a.force_rebuild {
                     "--force-rebuild".to_string()
@@ -218,22 +207,25 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
             );
         }
         if let Some(fp) = &fp {
-            print!("{}", fp.describe());
+            let _ = write!(kiseki_term::stdout(), "{}", fp.describe());
         }
         return Ok(None);
     }
     if fp.is_some() {
-        let s = kiseki_style::Styles::for_stdout();
-        let _ = writeln!(std::io::stdout(), "{}", banner());
         let _ = writeln!(
-            std::io::stdout(),
-            "image: {}",
-            s.bold(&p.elf.display().to_string())
+            kiseki_term::stdout(),
+            "{}",
+            kiseki_term::banner("Firmware Tool")
         );
         let _ = writeln!(
-            std::io::stdout(),
+            kiseki_term::stdout(),
+            "image: {}",
+            kiseki_term::bold(p.elf.display())
+        );
+        let _ = writeln!(
+            kiseki_term::stdout(),
             "build hash: {}",
-            s.bold(&format!("{:#018x}", p.build_hash))
+            kiseki_term::bold(format!("{:#018x}", p.build_hash))
         );
     }
     run::run(&p, &repo, out.as_deref())?;
@@ -243,7 +235,7 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
         match saved::save(&repo, rel, &p) {
             Ok(files) => {
                 for f in files {
-                    println!("saved: {}", saved::shown(&f));
+                    let _ = writeln!(kiseki_term::stdout(), "saved: {}", saved::shown(&f));
                 }
             }
             Err(e) => warn(&format!("the image was not saved: {e}")),
@@ -254,8 +246,7 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
 
 /// A warning line on stderr.
 fn warn(m: &str) {
-    let s = kiseki_style::Styles::for_stderr();
-    let _ = writeln!(std::io::stderr(), "{}", s.warn(m));
+    let _ = writeln!(kiseki_term::stderr(), "{}", kiseki_term::notice(m));
 }
 
 /// `flash --elf FILE` (or `run`): no checkout, no cargo. Boards resolve
@@ -295,38 +286,34 @@ fn flash_prebuilt(
     how: &str,
     line: &str,
 ) -> Result<Option<kiseki_flash::FlashPlan>, Stop> {
-    let s = kiseki_style::Styles::for_stdout();
     if !line.is_empty() {
-        let _ = writeln!(std::io::stdout(), "{line}");
+        let _ = writeln!(kiseki_term::stdout(), "{line}");
     }
     if !a.print {
-        let _ = writeln!(std::io::stdout(), "{}", banner());
         let _ = writeln!(
-            std::io::stdout(),
+            kiseki_term::stdout(),
+            "{}",
+            kiseki_term::banner("Firmware Tool")
+        );
+        let _ = writeln!(
+            kiseki_term::stdout(),
             "image: {}",
-            s.bold(&p.elf.display().to_string())
+            kiseki_term::bold(p.elf.display())
         );
     }
-    let identity = flash::check_elf(
-        &p,
-        f,
-        if a.print {
-            kiseki_style::Styles::plain()
-        } else {
-            s
-        },
-        a.print,
-    );
+    // `--print` is plain whatever the stream is (scripts parse it).
+    let identity =
+        flash::check_elf(&p, f, a.print).map(|l| if a.print { kiseki_term::plain(&l) } else { l });
     if a.print {
-        print!("{}", p.describe_prebuilt(how));
+        let _ = write!(kiseki_term::stdout(), "{}", p.describe_prebuilt(how));
     }
     let line = identity.map_err(Stop::Flash)?;
     let fp = flash::plan(&p, f).map_err(Stop::Flash)?;
     if a.print {
-        print!("{line}");
-        print!("{}", fp.describe());
+        let _ = write!(kiseki_term::stdout(), "{line}");
+        let _ = write!(kiseki_term::stdout(), "{}", fp.describe());
         return Ok(None);
     }
-    print!("{line}");
+    let _ = write!(kiseki_term::stdout(), "{line}");
     Ok(Some(fp))
 }

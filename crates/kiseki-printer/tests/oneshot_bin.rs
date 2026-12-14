@@ -956,15 +956,19 @@ fn terminal_styles_and_no_color_end_to_end() {
     }
     let run = |no_color: bool| {
         let mut c = Command::new("script");
-        c.current_dir(root()).args([
-            "-qec",
-            &format!(
-                "'{}' check --config '{}'",
-                env!("CARGO_BIN_EXE_ks-printer"),
-                config().display()
-            ),
-            "/dev/null",
-        ]);
+        c.current_dir(root())
+            .env("TERM", "xterm")
+            .env_remove("CLICOLOR")
+            .env_remove("CLICOLOR_FORCE")
+            .args([
+                "-qec",
+                &format!(
+                    "'{}' check --config '{}'",
+                    env!("CARGO_BIN_EXE_ks-printer"),
+                    config().display()
+                ),
+                "/dev/null",
+            ]);
         if no_color {
             c.env("NO_COLOR", "1");
         } else {

@@ -842,8 +842,8 @@ dependencies = [
  "kiseki-monitor",
  "kiseki-printer",
  "kiseki-proto",
- "kiseki-style",
  "kiseki-telemetry",
+ "kiseki-term",
  "kiseki-time",
  "ratatui",
  "serde",
@@ -878,7 +878,7 @@ dependencies = [
  "kiseki-machine",
  "kiseki-proto",
  "kiseki-sim",
- "kiseki-style",
+ "kiseki-term",
  "kiseki-time",
  "serde_json",
 ]
@@ -892,7 +892,7 @@ dependencies = [
  "kiseki-link",
  "kiseki-proto",
  "kiseki-sim",
- "kiseki-style",
+ "kiseki-term",
  "kiseki-thermal",
  "kiseki-time",
  "kiseki-uf2",
@@ -932,7 +932,7 @@ dependencies = [
  "kiseki-fw-support",
  "kiseki-kdl",
  "kiseki-sim",
- "kiseki-style",
+ "kiseki-term",
  "kiseki-time",
  "kiseki-uf2",
 ]
@@ -984,7 +984,7 @@ name = "kiseki-kdl"
 version = "0.1.0"
 dependencies = [
  "kdl",
- "kiseki-style",
+ "kiseki-term",
 ]
 
 [[package]]
@@ -1072,8 +1072,8 @@ dependencies = [
  "kiseki-printer",
  "kiseki-proto",
  "kiseki-sim",
- "kiseki-style",
  "kiseki-telemetry",
+ "kiseki-term",
  "kiseki-time",
  "serde",
  "serde_json",
@@ -1111,15 +1111,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "kiseki-style"
-version = "0.1.0"
-
-[[package]]
 name = "kiseki-telemetry"
 version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "kiseki-term"
+version = "0.1.0"
+dependencies = [
+ "anstream",
+ "anstyle",
 ]
 
 [[package]]

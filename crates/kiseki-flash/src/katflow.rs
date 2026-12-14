@@ -546,11 +546,10 @@ pub(crate) fn write_session(
         }
     }
     crate::out::blank(env);
-    let sty = env.styles();
     let l = format!(
         "writing {} bytes ({total} blocks of {block}) to {}:",
         img.len(),
-        sty.bold(&format!("{:#010x}", info.app_start))
+        kiseki_term::bold(format!("{:#010x}", info.app_start))
     );
     env.say(&l);
     let r = {

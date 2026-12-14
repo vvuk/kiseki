@@ -288,7 +288,10 @@ impl Env for RFake {
         self.answer
     }
     fn say(&mut self, l: &str) {
-        self.s.borrow_mut().log.push(format!("say {l}"));
+        self.s
+            .borrow_mut()
+            .log
+            .push(format!("say {}", kiseki_term::plain(l)));
     }
     fn interrupted(&self) -> bool {
         let s = self.s.borrow();

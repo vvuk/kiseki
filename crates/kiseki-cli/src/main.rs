@@ -19,6 +19,9 @@
 //! (`ks --config FILE ...`) was removed in slice 6 (user decision
 //! 2026-12-03); `--config` is refused with a hint to `ks-printer`.
 #![forbid(unsafe_code)]
+// Output goes through `writeln!` on a stream (kiseki-term): `println!` panics
+// on a closed pipe or a hangup.
+#![warn(clippy::print_stdout, clippy::print_stderr)]
 
 mod cli;
 mod client;
@@ -81,20 +84,25 @@ fn without_socket(args: &[String]) -> Vec<&str> {
 }
 
 fn main() -> std::process::ExitCode {
+    use std::io::Write as _;
     match real_main() {
         Ok(code) => std::process::ExitCode::from(code),
         Err(e) => {
-            let s = kiseki_style::Styles::for_stderr();
-            eprintln!("{}: {e}", s.error("error"));
+            let _ = writeln!(
+                kiseki_term::stderr(),
+                "{}: {e}",
+                kiseki_term::failure("error")
+            );
             std::process::ExitCode::FAILURE
         }
     }
 }
 
 fn real_main() -> Result<u8, Box<dyn std::error::Error>> {
+    use std::io::Write as _;
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--config") {
-        eprintln!("{CONFIG_GONE}");
+        let _ = writeln!(std::io::stderr(), "{CONFIG_GONE}");
         return Ok(client::EXIT_USAGE);
     }
     // A moved device-level command (not a client word).
@@ -106,7 +114,8 @@ fn real_main() -> Result<u8, Box<dyn std::error::Error>> {
     if !client::COMMANDS.contains(&word)
         && let Some(m) = args.iter().find(|a| MOVED.contains(&a.as_str()))
     {
-        eprintln!(
+        let _ = writeln!(
+            std::io::stderr(),
             "ks: `{m}` is a device-level command and moved to `ks-device`; \
              run `ks-device {}`",
             without_socket(&args).join(" ")
@@ -117,7 +126,8 @@ fn real_main() -> Result<u8, Box<dyn std::error::Error>> {
         Ok(code) => Ok(code),
         Err(e) => {
             // The daemon's error text may quote client text.
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr(),
                 "error: {}",
                 kiseki_api::text::escape_controls(&e.to_string())
             );

@@ -11,7 +11,7 @@ license.workspace = true
 default = []
 
 [dependencies]
-kiseki-style.workspace = true
+kiseki-term.workspace = true
 clap.workspace = true
 kiseki-time.workspace = true
 kiseki-board.workspace = true

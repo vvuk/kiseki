@@ -270,14 +270,13 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
                                     .unwrap_or_default()
                             )));
                         }
-                        let sty = env.styles();
                         let l = format!(
                             "Found Kiseki image `{got}`{}, build hash {}",
                             usb_before
                                 .as_ref()
                                 .map(|u| format!(" on USB {u}"))
                                 .unwrap_or_default(),
-                            sty.bold(&format!("{:#018x}", ident.build_hash))
+                            kiseki_term::bold(format!("{:#018x}", ident.build_hash))
                         );
                         env.say(&l);
                         // The image against the one the board runs (K-622).
@@ -588,8 +587,11 @@ fn probe_rest(
     };
 
     crate::out::blank(env);
-    let sty = env.styles();
-    let l = format!("Debug probe: {} ({})", sty.bold(&entry.line), t.chip);
+    let l = format!(
+        "Debug probe: {} ({})",
+        kiseki_term::bold(&entry.line),
+        t.chip
+    );
     env.say(&l);
     match &identity {
         Ok(_) => env.say(&format!("Identity checked: the chip behind it is {name}")),

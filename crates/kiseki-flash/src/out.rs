@@ -6,7 +6,8 @@
 //! messages"): short lines, one fact per line, a blank line between
 //! phases, bold for the thing a line is about, yellow for a notice.
 //!
-//! The styles come from the [`Env`], so a test or a pipe sees plain text.
+//! The lines hold styles; the stream strips them (a test's `say` uses
+//! [`kiseki_term::plain`]).
 
 use crate::env::Env;
 
@@ -17,16 +18,14 @@ pub(crate) fn blank(env: &mut dyn Env) {
 
 /// The header of a device: `name: <target>`, after a blank line.
 pub(crate) fn header(env: &mut dyn Env, name: &str, target: &str) {
-    let s = env.styles();
-    let l = format!("{name}: {}", s.bold(target));
+    let l = format!("{name}: {}", kiseki_term::bold(target));
     blank(env);
     env.say(&l);
 }
 
 /// A notice: the user should read it, the run goes on.
 pub(crate) fn note(env: &mut dyn Env, text: &str) {
-    let s = env.styles();
-    let l = s.warn(text).to_string();
+    let l = kiseki_term::notice(text).to_string();
     env.say(&l);
 }
 

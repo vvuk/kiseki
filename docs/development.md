@@ -684,11 +684,34 @@ What the programs print is read by a person at a terminal, so it is short
   said (the device path, the id, the image).
 - A banner of one line per program (`Kiseki Printer 0.1`), then what it
   works on (`Using config: <path>`).
-- Three styles, through `kiseki-style` (`Styles::for_stdout`,
-  `for_stderr`), written only on a terminal with `NO_COLOR` unset, so
-  tests, pipes and log files see plain text: **bold** for the thing the
-  line is about (a path, a device, a hash), yellow for a notice the user
-  should read, red for a failure.
+- Three styles, through `kiseki-term` (`bold`, `notice`, `failure`, on
+  `anstyle`): **bold** for the thing the line is about (a path, a device,
+  a hash), yellow for a notice the user should read, red for a failure.
+  Styles are always written into the strings; the output goes through
+  `kiseki_term::StdTerm::stdout()` / `stderr()` (or `kiseki_term::stdout()`
+  / `stderr()`, `anstream`'s streams), which strip them per stream when
+  that stream is not a terminal or `NO_COLOR` is set (`CLICOLOR_FORCE`
+  keeps them even in a pipe, but `NO_COLOR` wins over it), so tests, pipes and log files see plain text, and stdout
+  piped with stderr on a terminal colours only stderr. Text that leaves
+  for the API, the daemon's state, a log or `--print` is plain
+  (`kiseki_term::plain`, or a `Message`'s `Display`); `plain` removes
+  every control sequence, not only styles, so a config value or a device's
+  text cannot carry one into the API.
+- A script or test that captures and parses a program's output sets
+  `NO_COLOR=1` (`scripts/check-fw-config.sh`, `scripts/deploy.sh`;
+  nextest runs every test with it, through `scripts/nextest-no-color.sh`),
+  so a `CLICOLOR_FORCE` in the environment cannot put escapes into the
+  parsed text. The tests of the colour choice run the program on a pty
+  (`script`) with `TERM=xterm` and `CLICOLOR*`/`NO_COLOR` removed from the
+  child. The one raw escape is `ks-printer run`'s progress line
+  (`\r...\x1b[K`, written to `std::io::stdout()`): `NO_COLOR` does not
+  remove it.
+- Write with `let _ = writeln!(stream, ..)` (or a `Term`), never
+  `println!`/`eprintln!`, nor anstream's own macros: after a hangup the
+  write fails with EIO and the macro panics. The CLI crates (`ks-printer`,
+  `ks`, `ks-fw` and its flash step) warn on `clippy::print_stdout` and
+  `print_stderr`; `ks-device` warns too, with an `allow` on each function
+  that still has its older unstyled `println!` lines.
 - A question is one line: `Continue? [y/N]`; the lines above it say what
   is about to happen.
 - A failure is a short first line, then at most a few lines of state and
@@ -697,9 +720,11 @@ What the programs print is read by a person at a terminal, so it is short
   whole class of exits (`Nothing was touched.` for a refusal, `Nothing was
   written.` for one after the board was reset or its node id set) are
   printed once by the program, not repeated in every message.
-- Diagnostics (`kiseki-kdl`): **`file:line:col:`** then yellow `warning`
-  or red `error`, a short message, and at most one short `help:` line;
-  no help that only restates the message.
+- A message is a `kiseki_term::Message` (level, an optional location,
+  text, details, one `help`, a list), rendered the same way everywhere.
+  Diagnostics (`kiseki-kdl`, `Diagnostic::message`): **`file:line:col:`**
+  then yellow `warning` or red `error`, a short message, and at most one
+  short `help:` line; no help that only restates the message.
 
 ## How work is done
 

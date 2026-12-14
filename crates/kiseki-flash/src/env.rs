@@ -212,13 +212,9 @@ pub trait Env {
     fn interactive(&self) -> bool;
     /// Ask a yes/no question; true only for `y` or `yes`.
     fn ask(&mut self, prompt: &str) -> bool;
-    /// Tell the user something.
+    /// Tell the user something (the line may hold styles, which the
+    /// real environment's stream strips off a terminal).
     fn say(&mut self, line: &str);
-    /// The styles of the stream [`Env::say`] writes to (plain unless that
-    /// is a terminal: tests and pipes see no escapes).
-    fn styles(&self) -> kiseki_style::Styles {
-        kiseki_style::Styles::plain()
-    }
     /// A step of `phase` finished: `done` of `total` units. Drawn as a
     /// progress bar by the real environment; the default shows nothing.
     fn progress(&self, _phase: Phase, _done: usize, _total: usize) {}
@@ -692,11 +688,7 @@ impl Env for SystemEnv {
         // write fails with EIO and `println!` would panic (exit 101
         // instead of the flash's own code).
         self.end_bar();
-        let _ = writeln!(std::io::stdout(), "{line}");
-    }
-
-    fn styles(&self) -> kiseki_style::Styles {
-        kiseki_style::Styles::for_stdout()
+        let _ = writeln!(kiseki_term::stdout(), "{line}");
     }
 
     fn progress(&self, phase: Phase, done: usize, total: usize) {

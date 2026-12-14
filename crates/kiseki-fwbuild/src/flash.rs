@@ -65,20 +65,16 @@ pub fn plan(p: &Plan, a: &FlashArgs) -> Result<FlashPlan, Failure> {
 /// `--elf`: the prebuilt image's identity against this plan, before anything
 /// is touched ([`kiseki_flash::check_prebuilt`]; the flash step checks it
 /// again). `Ok` is the line shown; `full` gives the `--dry-run` wording
-/// (plain, so scripts keep parsing it) and the terse line otherwise.
-pub fn check_elf(
-    p: &Plan,
-    a: &FlashArgs,
-    styles: kiseki_style::Styles,
-    full: bool,
-) -> Result<String, Failure> {
+/// and the terse line otherwise. The line holds styles (a stream strips
+/// them; `--print` callers use [`kiseki_term::plain`]).
+pub fn check_elf(p: &Plan, a: &FlashArgs, full: bool) -> Result<String, Failure> {
     let bytes = std::fs::read(&p.elf).map_err(|e| Failure {
         kind: kiseki_flash::ExitKind::Refused,
         message: format!("{}: {e}", p.elf.display()),
         nothing: Some("Nothing was touched."),
     })?;
     let (h, note) = kiseki_flash::check_prebuilt(&target(p), &bytes, &request(a))?;
-    let hash = styles.bold(&format!("{h:#018x}")).to_string();
+    let hash = kiseki_term::bold(format!("{h:#018x}")).to_string();
     Ok(if full {
         match note {
             None => format!(
@@ -89,7 +85,7 @@ pub fn check_elf(
     } else {
         match note {
             None => format!("elf hash: {hash}\n"),
-            Some(n) => format!("elf hash: {hash}\n{}\n", styles.warn(&n)),
+            Some(n) => format!("elf hash: {hash}\n{}\n", kiseki_term::notice(&n)),
         }
     })
 }

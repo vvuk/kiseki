@@ -15,6 +15,7 @@ use crate::plan::{Plan, Where};
 use kiseki_board::{Board, DeviceChoices};
 use kiseki_config::{DEVICE_CHILD_NAMES, LoadOptions, PrinterConfig};
 use kiseki_kdl::Ctx;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 /// The name of the generated base in diagnostics and `print`.
@@ -204,10 +205,12 @@ pub fn board_config(
                     }
                     // the generated base link is meant to be replaced
                     if p > 0 {
-                        eprintln!(
+                        let _ = writeln!(
+                            kiseki_term::stderr(),
                             "warning: `{n}` at {} replaces the one from {} (the whole node, not merged: \
                          put everything in one `{n}` node)",
-                            c.from, children[p].from
+                            c.from,
+                            children[p].from
                         );
                     }
                     children[p] = c;

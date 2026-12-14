@@ -9,8 +9,8 @@ license.workspace = true
 
 [dependencies]
 kdl = { version = "6.7.1", default-features = false, features = ["span"] }
-# the styles of a diagnostic's line (bold location, warning, error)
-kiseki-style.workspace = true
+# a diagnostic renders as a kiseki_term::Message
+kiseki-term.workspace = true
 
 [lints]
 workspace = true

@@ -31,6 +31,7 @@ nextest-version = { required = "0.9.123" }
 # lock, scripts.wrapper.realtime-lock below.
 [experimental]
 wrapper-scripts = true
+setup-scripts = true
 
 [profile.default]
 # The slowest tests, by name. Keep this list in step with the table in
@@ -139,6 +140,17 @@ target-runner = "within-wrapper"
 # parallel suite; the tests whose bounds a loaded machine breaks are in the
 # serial step (profile.realtime) instead, which runs one test at a time by
 # its own test-threads and so needs no group.
+# Every test runs with NO_COLOR=1, so a CLICOLOR_FORCE in the developer's
+# environment cannot put escapes into the output the tests parse (anstream
+# checks NO_COLOR first). The tests of the colour choice remove it from the
+# child they start.
+[scripts.setup.no-color]
+command = { command-line = "scripts/nextest-no-color.sh", relative-to = "workspace-root" }
+
+[[profile.default.scripts]]
+filter = 'all()'
+setup = 'no-color'
+
 [test-groups]
 realtime = { max-threads = 1 }
 

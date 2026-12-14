@@ -411,7 +411,8 @@ fn plain(rx: &Receiver<Msg>, target: &Target, stop: &AtomicBool) -> Res<()> {
                 let status = matches!(m, Msg::Status(_));
                 apply(m, &mut app, target);
                 if status {
-                    eprintln!("{}", app.status);
+                    use std::io::Write as _;
+                    let _ = writeln!(std::io::stderr(), "{}", app.status);
                 }
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}

@@ -84,51 +84,27 @@ pub fn line_col(src: &str, offset: usize) -> (usize, usize) {
     (line, col)
 }
 
-/// Whether a diagnostic stops the load or only warns.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Severity {
-    /// The load went on.
-    Warning,
-    /// The load failed.
-    Error,
-}
-
-impl Severity {
-    /// The word in the line.
-    pub fn label(self) -> &'static str {
-        match self {
-            Severity::Warning => "warning",
-            Severity::Error => "error",
-        }
-    }
-}
-
 impl Diagnostic {
-    /// The diagnostic as one or two lines: the location bold, the severity
-    /// in its colour, the message, and the help indented under it
-    /// (`docs/development.md`, "CLI messages"). Plain styles give the
-    /// text [`fmt::Display`] gives.
-    pub fn render(&self, severity: Severity, styles: kiseki_style::Styles) -> String {
+    /// The diagnostic as a [`kiseki_term::Message`] of `level`
+    /// ([`kiseki_term::Level::Warning`] or [`kiseki_term::Level::Error`]):
+    /// the location bold, the level word in its colour, the message, and
+    /// the help indented under it (`docs/development.md`, "CLI messages").
+    pub fn message(&self, level: kiseki_term::Level) -> kiseki_term::Message {
         let mut at = self.file.display().to_string();
         if let Some((l, c)) = self.location {
             at.push_str(&format!(":{l}:{c}"));
         }
-        let word = severity.label();
-        let word = match severity {
-            Severity::Warning => styles.warn(word),
-            Severity::Error => styles.error(word),
-        };
-        let mut s = format!("{}: {word}: {}", styles.bold(&at), self.message);
-        if let Some(h) = &self.help {
-            s.push_str(&format!("\n  help: {h}"));
+        let m = kiseki_term::Message::new(level, self.message.clone()).at(at);
+        match &self.help {
+            Some(h) => m.help(h.clone()),
+            None => m,
         }
-        s
     }
 }
 
 impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.render(Severity::Error, kiseki_style::Styles::plain()))
+        write!(f, "{}", self.message(kiseki_term::Level::Error))
     }
 }
 
@@ -136,26 +112,15 @@ impl fmt::Display for Diagnostic {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error(pub Vec<Diagnostic>);
 
-impl Error {
-    /// Every diagnostic, one per line ([`Diagnostic::render`]).
-    pub fn render(&self, severity: Severity, styles: kiseki_style::Styles) -> String {
-        self.0
-            .iter()
-            .map(|d| d.render(severity, styles))
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-}
-
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // A blank line between diagnostics, as before the render split (the
-        // program prints them one per line; logs keep the separation).
+        // A blank line between diagnostics (the program prints them one
+        // per line; logs and the API keep the separation).
         f.write_str(
             &self
                 .0
                 .iter()
-                .map(|d| d.render(Severity::Error, kiseki_style::Styles::plain()))
+                .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join("\n\n"),
         )
