@@ -13,11 +13,22 @@ ks-printer serve --config configs/printers/ender3-skr-mini-eddy.kdl             
 ```
 
 ```text
+Kiseki Printer 0.1
+Using config: configs/printers/ender3-skr-mini-test-fixture.kdl
 sim: virtual time, paced at 1x real time
-printer `ender3-skr-mini-test-fixture`; G-code files in /home/you/.local/share/kiseki/ender3-skr-mini-test-fixture/gcode
-api: unix socket /run/user/1000/kiseki.sock (mode 0600)
-api: ws://127.0.0.1:8780/api/ws; web app http://127.0.0.1:8780/#/control (files from .../web/dist)
+
+Printer `ender3-skr-mini-test-fixture`
+G-code files in /home/you/.local/share/kiseki/ender3-skr-mini-test-fixture/gcode
+      api: /run/user/1000/kiseki.sock (mode 0600)
+      api: ws://127.0.0.1:8780/api/ws
+telemetry: http://127.0.0.1:8780/#/monitor
+  web app: http://127.0.0.1:8780/
 ```
+
+On a terminal the labels, paths and the config are bold, notices
+yellow and failures red; piped or with `NO_COLOR` set the same lines are
+plain. Warnings about the config come first, each as
+`file:line:col: warning: ...`.
 
 The web pages must be built once before they can be served:
 

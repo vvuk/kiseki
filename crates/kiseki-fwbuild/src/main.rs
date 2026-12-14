@@ -129,9 +129,13 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
     let repo = std::fs::canonicalize(&repo).map_err(|e| format!("{}: {e}", repo.display()))?;
     let removed = plan::shaping_removed(std::env::vars());
     if !removed.is_empty() {
+        let s = kiseki_style::Styles::for_stderr();
         eprintln!(
-            "note: removed from cargo's environment (the build takes its flags from fw/.cargo/config.toml only): {}",
-            removed.join(", ")
+            "{}",
+            s.warn(&format!(
+                "removed from cargo's environment (the build takes its flags from fw/.cargo/config.toml only): {}",
+                removed.join(", ")
+            ))
         );
     }
     let at = plan::Where {

@@ -123,11 +123,16 @@ fn board_dirs_come_first_in_the_order_given_and_the_shadowed_copy_is_reported() 
         d.join("one").join(format!("{SKR}.board.kdl"))
     );
     assert_eq!(c.devices[0].shadowed_boards.len(), 2);
-    let text = c.summary();
-    assert!(
-        text.contains("board file:") && text.contains("also exists in"),
-        "{text}"
-    );
+    assert!(c.summary().contains("board file:"), "{}", c.summary());
+    // The shadowed copy is a warning, which the program prints in its own
+    // style (not repeated inside the summary).
+    let warnings = c
+        .warnings
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(warnings.contains("also exists in"), "{warnings}");
     let c = load(&d.join("cfg/p.kdl"), vec![d.join("two"), d.join("one")])
         .map_err(|e| e.to_string())
         .unwrap();

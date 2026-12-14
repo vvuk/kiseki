@@ -84,7 +84,8 @@ fn main() -> std::process::ExitCode {
     match real_main() {
         Ok(code) => std::process::ExitCode::from(code),
         Err(e) => {
-            eprintln!("error: {e}");
+            let s = kiseki_style::Styles::for_stderr();
+            eprintln!("{}: {e}", s.error("error"));
             std::process::ExitCode::FAILURE
         }
     }

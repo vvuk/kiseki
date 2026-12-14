@@ -945,3 +945,38 @@ fn check_reports_what_a_real_start_refuses() {
     let o = with(&extra, &["--sim", "check"]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
 }
+
+/// The CLI messages' colour choice end to end: `check` on a terminal colours
+/// the config warning yellow, `NO_COLOR` gives plain text (K-733).
+#[test]
+fn terminal_styles_and_no_color_end_to_end() {
+    if Command::new("script").arg("--version").output().is_err() {
+        eprintln!("script(1) not found: skipping the terminal style check");
+        return;
+    }
+    let run = |no_color: bool| {
+        let mut c = Command::new("script");
+        c.current_dir(root()).args([
+            "-qec",
+            &format!(
+                "'{}' check --config '{}'",
+                env!("CARGO_BIN_EXE_ks-printer"),
+                config().display()
+            ),
+            "/dev/null",
+        ]);
+        if no_color {
+            c.env("NO_COLOR", "1");
+        } else {
+            c.env_remove("NO_COLOR");
+        }
+        let out = c.output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let coloured = run(false);
+    assert!(
+        coloured.contains("\x1b[33m") && coloured.contains("warning"),
+        "{coloured:?}"
+    );
+    assert!(!run(true).contains('\x1b'));
+}

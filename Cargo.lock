@@ -842,6 +842,7 @@ dependencies = [
  "kiseki-monitor",
  "kiseki-printer",
  "kiseki-proto",
+ "kiseki-style",
  "kiseki-telemetry",
  "kiseki-time",
  "ratatui",
@@ -877,6 +878,7 @@ dependencies = [
  "kiseki-machine",
  "kiseki-proto",
  "kiseki-sim",
+ "kiseki-style",
  "kiseki-time",
  "serde_json",
 ]
@@ -982,6 +984,7 @@ name = "kiseki-kdl"
 version = "0.1.0"
 dependencies = [
  "kdl",
+ "kiseki-style",
 ]
 
 [[package]]
@@ -1060,12 +1063,14 @@ dependencies = [
  "kiseki-gcode",
  "kiseki-host",
  "kiseki-httpd",
+ "kiseki-kdl",
  "kiseki-link",
  "kiseki-machine",
  "kiseki-monitor",
  "kiseki-printer",
  "kiseki-proto",
  "kiseki-sim",
+ "kiseki-style",
  "kiseki-telemetry",
  "kiseki-time",
  "serde",

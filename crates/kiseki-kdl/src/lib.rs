@@ -84,17 +84,51 @@ pub fn line_col(src: &str, offset: usize) -> (usize, usize) {
     (line, col)
 }
 
+/// Whether a diagnostic stops the load or only warns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Severity {
+    /// The load went on.
+    Warning,
+    /// The load failed.
+    Error,
+}
+
+impl Severity {
+    /// The word in the line.
+    pub fn label(self) -> &'static str {
+        match self {
+            Severity::Warning => "warning",
+            Severity::Error => "error",
+        }
+    }
+}
+
+impl Diagnostic {
+    /// The diagnostic as one or two lines: the location bold, the severity
+    /// in its colour, the message, and the help indented under it
+    /// (`docs/development.md`, "CLI messages"). Plain styles give the
+    /// text [`fmt::Display`] gives.
+    pub fn render(&self, severity: Severity, styles: kiseki_style::Styles) -> String {
+        let mut at = self.file.display().to_string();
+        if let Some((l, c)) = self.location {
+            at.push_str(&format!(":{l}:{c}"));
+        }
+        let word = severity.label();
+        let word = match severity {
+            Severity::Warning => styles.warn(word),
+            Severity::Error => styles.error(word),
+        };
+        let mut s = format!("{}: {word}: {}", styles.bold(&at), self.message);
+        if let Some(h) = &self.help {
+            s.push_str(&format!("\n  help: {h}"));
+        }
+        s
+    }
+}
+
 impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.file.display())?;
-        if let Some((l, c)) = self.location {
-            write!(f, ":{l}:{c}")?;
-        }
-        write!(f, ": error: {}", self.message)?;
-        if let Some(h) = &self.help {
-            write!(f, "\n  help: {h}")?;
-        }
-        Ok(())
+        f.write_str(&self.render(Severity::Error, kiseki_style::Styles::plain()))
     }
 }
 
@@ -102,15 +136,29 @@ impl fmt::Display for Diagnostic {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error(pub Vec<Diagnostic>);
 
+impl Error {
+    /// Every diagnostic, one per line ([`Diagnostic::render`]).
+    pub fn render(&self, severity: Severity, styles: kiseki_style::Styles) -> String {
+        self.0
+            .iter()
+            .map(|d| d.render(severity, styles))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, d) in self.0.iter().enumerate() {
-            if i > 0 {
-                writeln!(f)?;
-            }
-            write!(f, "{d}")?;
-        }
-        Ok(())
+        // A blank line between diagnostics, as before the render split (the
+        // program prints them one per line; logs keep the separation).
+        f.write_str(
+            &self
+                .0
+                .iter()
+                .map(|d| d.render(Severity::Error, kiseki_style::Styles::plain()))
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+        )
     }
 }
 
@@ -883,6 +931,13 @@ pub fn check_namespace(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn error_display_separates_diagnostics_with_a_blank_line() {
+        let d = |m: &str| Diagnostic::file(Path::new("p.kdl"), m.into(), None);
+        let e = Error(vec![d("first"), d("second")]);
+        assert_eq!(e.to_string(), "p.kdl: error: first\n\np.kdl: error: second");
+    }
+
     #[test]
     fn a_kind_articles() {
         assert_eq!(super::a_kind("uart-bus"), "a uart-bus");

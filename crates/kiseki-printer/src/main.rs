@@ -589,7 +589,7 @@ fn token_cmd(o: &Opts, verb: &TokenCmd) -> i32 {
     match r {
         Ok(()) => oneshot::EXIT_OK,
         Err(e) => {
-            errln!("ks-printer: {e}");
+            error_line(&format!("ks-printer: {e}"));
             oneshot::EXIT_FAILED
         }
     }
@@ -623,12 +623,51 @@ fn default_data(printer: &str) -> PathBuf {
 
 /// Load the printer config (with the simulator's eddy-probe calibration under
 /// `--sim`): the config, or its diagnostics one per line.
+/// The banner and the config this run uses (`docs/development.md`, "CLI
+/// messages"), on standard error with the rest of the startup lines.
+fn banner(config: &std::path::Path) {
+    let s = kiseki_style::Styles::for_stderr();
+    errln!(
+        "Kiseki Printer {}",
+        env!("CARGO_PKG_VERSION")
+            .rsplit_once('.')
+            .map_or(env!("CARGO_PKG_VERSION"), |(major_minor, _)| major_minor)
+    );
+    errln!("Using config: {}", s.bold(&config.display().to_string()));
+}
+
+/// The config's diagnostics, each `file:line:col: warning|error: message`
+/// with its styles, after a blank line.
+fn show_diagnostics(ds: &[kiseki_kdl::Diagnostic], severity: kiseki_kdl::Severity) {
+    if ds.is_empty() {
+        return;
+    }
+    let s = kiseki_style::Styles::for_stderr();
+    errln!();
+    for d in ds {
+        errln!("{}", d.render(severity, s));
+    }
+}
+
+/// A fatal line of the program itself: red, one line
+/// (`docs/development.md`, "CLI messages").
+fn error_line(message: &str) {
+    let s = kiseki_style::Styles::for_stderr();
+    errln!("{}", s.error(message));
+}
+
+/// The lines of a config error, for the API and the daemon's state (never
+/// styled: they leave the terminal).
+fn diagnostic_lines(e: &kiseki_config::Error) -> Vec<String> {
+    e.to_string().lines().map(String::from).collect()
+}
+
 fn load_config(
     path: &std::path::Path,
     board_dirs: &[PathBuf],
     include_dirs: &[PathBuf],
     sim: bool,
-) -> Result<PrinterConfig, Vec<String>> {
+) -> Result<PrinterConfig, kiseki_config::Error> {
     PrinterConfig::load(
         path,
         &LoadOptions {
@@ -654,7 +693,6 @@ fn load_config(
         }
         kiseki_machine::sim::with_model_calibration(cfg)
     })
-    .map_err(|e| e.to_string().lines().map(String::from).collect::<Vec<_>>())
 }
 
 /// The daemon, or a one-shot: `Ok(code)` is the exit code.
@@ -669,23 +707,24 @@ fn run(o: Opts) -> Result<i32, String> {
         let (path, sim) = (o.config.clone(), o.sim);
         move || load_config(&path, &boards, &includes, sim)
     };
-    let config = load();
-    if let Err(e) = &config {
-        errln!("config: {}", e.join("\n"));
-        if oneshot {
-            return Ok(oneshot::EXIT_NOT_READY);
-        }
+    if !o.quiet {
+        banner(&o.config);
     }
-    if let Ok(c) = &config {
-        for w in &c.warnings {
-            errln!("{}", w.to_string().replace(": error: ", ": warning: "));
+    let config = load();
+    match &config {
+        Err(e) => {
+            show_diagnostics(&e.0, kiseki_kdl::Severity::Error);
+            if oneshot {
+                return Ok(oneshot::EXIT_NOT_READY);
+            }
         }
+        Ok(c) => show_diagnostics(&c.warnings, kiseki_kdl::Severity::Warning),
     }
     if let Cmd::Run(f) = &o.cmd
         && !f.is_file()
     {
         // Before any device is touched.
-        errln!("ks-printer: {}: not a readable file", f.display());
+        error_line(&format!("ks-printer: {}: not a readable file", f.display()));
         return Ok(oneshot::EXIT_FAILED);
     }
     // A one-shot without `--data`: a private temporary directory, removed
@@ -696,7 +735,7 @@ fn run(o: Opts) -> Result<i32, String> {
     if private && !o.sim {
         let latch = latch_file(&default_data(&printer), false);
         if let Err(e) = oneshot::check_persisted_latch(&latch) {
-            errln!("ks-printer: {e}");
+            error_line(&format!("ks-printer: {e}"));
             return Ok(oneshot::EXIT_NOT_READY);
         }
     }
@@ -818,7 +857,12 @@ fn run(o: Opts) -> Result<i32, String> {
     } else {
         None
     };
-    let mut dopts = DaemonOptions::new(printer.clone(), config, source, gcode_dir.clone());
+    let mut dopts = DaemonOptions::new(
+        printer.clone(),
+        config.map_err(|e| diagnostic_lines(&e)),
+        source,
+        gcode_dir.clone(),
+    );
     dopts.config_file = o.config.display().to_string();
     dopts.telemetry = telemetry;
     dopts.machine = mopts;
@@ -831,10 +875,11 @@ fn run(o: Opts) -> Result<i32, String> {
     } else {
         dopts.reload = Some(Box::new(move || {
             let r = load();
-            if let Err(e) = &r {
-                errln!("config reload: {}", e.join("\n"));
+            match &r {
+                Err(e) => show_diagnostics(&e.0, kiseki_kdl::Severity::Error),
+                Ok(c) => show_diagnostics(&c.warnings, kiseki_kdl::Severity::Warning),
             }
-            r
+            r.map_err(|e| diagnostic_lines(&e))
         }));
     }
     if !private {
@@ -1087,46 +1132,62 @@ fn run(o: Opts) -> Result<i32, String> {
             return Err(e);
         }
     };
-    errln!(
-        "printer `{printer}`; G-code files in {}",
-        gcode_dir.display()
-    );
+    let sty = kiseki_style::Styles::for_stderr();
+    errln!();
+    errln!("Printer `{printer}`");
+    errln!("G-code files in {}", gcode_dir.display());
+    // The addresses as a block: the labels right-aligned on the longest
+    // one, bold, each address on its own line.
+    let mut rows: Vec<(&str, String)> = Vec::new();
     if let Some(p) = srv.unix_path() {
-        errln!("api: unix socket {} (mode 0600)", p.display());
+        rows.push(("api", format!("{} (mode 0600)", p.display())));
+    }
+    if let Some(a) = srv.tcp_addr() {
+        rows.push(("api", format!("ws://{a}/api/ws")));
+        if !o.no_telemetry {
+            rows.push(("telemetry", format!("http://{a}/#/monitor")));
+        }
+        if static_dir.is_some() {
+            rows.push(("web app", format!("http://{a}/")));
+        }
+    }
+    let width = rows.iter().map(|(l, _)| l.len()).max().unwrap_or(0);
+    for (label, value) in &rows {
+        errln!(
+            "{}{}: {value}",
+            " ".repeat(width - label.len()),
+            sty.bold(label)
+        );
     }
     if let Some(a) = srv.tcp_addr() {
         if srv.token_required() {
             errln!(
-                "api: every /api/ request on {a} needs an API token ({} in {}; no TLS: keep it on a trusted network)",
+                "API token required on {a}: {} in {} (no TLS: keep it on a trusted network)",
                 tokens.count(),
                 tokens.path().display()
             );
         } else if o.disable_token {
             errln!(
-                "warning: --disable-web-auth-token: no API token and no Origin check on {a}; anyone who can reach this port, or any web page a browser on the network opens, controls the printer"
+                "{}",
+                sty.warn(&format!(
+                    "--disable-web-auth-token: no token and no Origin check on {a}: anyone who reaches this port controls the printer"
+                ))
             );
         }
         if server::is_exposed(&a) {
             errln!(
-                "note: a browser page may connect when it was opened at the address it reaches this daemon on (http://<address>:{}); a host name or a forwarded port needs --allow-origin http://NAME:PORT",
-                a.port()
+                "{}",
+                sty.warn(&format!(
+                    "a page opened at another address needs --allow-origin http://NAME:PORT (port {})",
+                    a.port()
+                ))
             );
         }
-        match &static_dir {
-            Some(d) => errln!(
-                "api: ws://{a}/api/ws; web app http://{a}/#/control (files from {})",
-                d.display()
-            ),
-            None => errln!("api: ws://{a}/api/ws; web app not built (web/README.md)"),
+        if static_dir.is_none() {
+            errln!("{}", sty.warn("web app not built (web/README.md)"));
         }
         if o.no_telemetry {
             errln!("telemetry: off (--no-telemetry)");
-        } else {
-            errln!(
-                "telemetry: the monitor feed on http://{a}/#/monitor (history {} MB; --no-telemetry: off)",
-                o.history_mb
-                    .unwrap_or(kiseki_printer::monitor::HISTORY_MB_DEFAULT)
-            );
         }
     }
     while !stop.load(Ordering::SeqCst) {
@@ -1209,7 +1270,9 @@ fn fail_exit(h: &kiseki_printer::DaemonHandle, thread: &str) -> ! {
 }
 
 fn fail_exit_now(h: &kiseki_printer::DaemonHandle, thread: &str) -> ! {
-    errln!("ks-printer: thread `{thread}` failed; halting the machine and exiting");
+    error_line(&format!(
+        "ks-printer: thread `{thread}` failed; halting the machine and exiting"
+    ));
     start_exit_timer();
     h.fatal("ks-printer process");
     exit(EXIT_THREAD_FAILED);
@@ -1300,14 +1363,14 @@ fn replay_cmd(a: cli::ReplayArgs) -> i32 {
     ]) {
         Ok(s) => s,
         Err(e) => {
-            errln!("ks-printer: signals: {e}");
+            error_line(&format!("ks-printer: signals: {e}"));
             return oneshot::EXIT_FAILED;
         }
     };
     let r = match replay::start(&o) {
         Ok(r) => r,
         Err(e) => {
-            errln!("ks-printer: replay {e}");
+            error_line(&format!("ks-printer: replay {e}"));
             return oneshot::EXIT_FAILED;
         }
     };
@@ -1352,7 +1415,7 @@ fn main() -> std::process::ExitCode {
     match r {
         Ok(c) => code(c),
         Err(e) => {
-            errln!("ks-printer: {e}");
+            error_line(&format!("ks-printer: {e}"));
             std::process::ExitCode::FAILURE
         }
     }
@@ -1391,7 +1454,7 @@ fn usage(args: &[String], u: Usage) -> i32 {
             u.code
         }
         Err(m) => {
-            errln!("ks-printer: {m}");
+            error_line(&format!("ks-printer: {m}"));
             u.code
         }
     }
@@ -1435,11 +1498,12 @@ fn code(c: i32) -> std::process::ExitCode {
 /// config describes but no firmware can be built for (a CAN bridge on a
 /// chip without bridge firmware, `firmware_options::refuse_unbuilt`).
 fn check(o: &Opts) -> i32 {
+    if !o.quiet {
+        banner(&o.config);
+    }
     match load_config(&o.config, &o.board_dirs, &o.include_dirs, o.sim) {
         Ok(cfg) => {
-            for w in &cfg.warnings {
-                errln!("{}", w.to_string().replace(": error: ", ": warning: "));
-            }
+            show_diagnostics(&cfg.warnings, kiseki_kdl::Severity::Warning);
             out!("{}", cfg.summary());
             let unbuilt: Vec<String> = if o.sim {
                 Vec::new()
@@ -1450,16 +1514,19 @@ fn check(o: &Opts) -> i32 {
                     .collect()
             };
             if !unbuilt.is_empty() {
+                let s = kiseki_style::Styles::for_stderr();
+                errln!();
                 errln!(
-                    "{}\nthe config loads, but a real start refuses it (`--sim` takes it)",
-                    unbuilt.join("\n")
+                    "{}",
+                    s.error("the config loads, but a real start refuses it (`--sim` takes it)")
                 );
+                errln!("{}", unbuilt.join("\n"));
                 return oneshot::EXIT_FAILED;
             }
             oneshot::EXIT_OK
         }
         Err(e) => {
-            errln!("{}", e.join("\n"));
+            show_diagnostics(&e.0, kiseki_kdl::Severity::Error);
             oneshot::EXIT_FAILED
         }
     }
@@ -1552,7 +1619,7 @@ fn run_oneshot(
     use std::io::Write;
     let c = daemon.handle().client();
     if let Err((code, why)) = oneshot::wait_ready(&c, sigs) {
-        errln!("ks-printer: {why}");
+        error_line(&format!("ks-printer: {why}"));
         return code;
     }
     if failed.get().is_some() {
@@ -1615,7 +1682,7 @@ fn run_oneshot(
             let lines = match oneshot::split_lines(args, &mut std::io::stdin().lock()) {
                 Ok(l) => l,
                 Err(e) => {
-                    errln!("ks-printer: stdin: {e}");
+                    error_line(&format!("ks-printer: stdin: {e}"));
                     return oneshot::EXIT_USAGE;
                 }
             };
@@ -1635,7 +1702,7 @@ fn run_oneshot(
             let text = match text {
                 Ok(t) => t,
                 Err(e) => {
-                    errln!("ks-printer: {}: {e}", path.display());
+                    error_line(&format!("ks-printer: {}: {e}", path.display()));
                     return oneshot::EXIT_FAILED;
                 }
             };
@@ -1761,6 +1828,7 @@ mod tty {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 
@@ -2234,15 +2302,12 @@ mod tests {
         let cfg = root.join("configs/printers/ender3-skr-mini-test-fixture.kdl");
         assert!(load_config(&cfg, &[], &[], true).is_ok());
         let e = load_config(&cfg, &[PathBuf::from("/nonexistent-board-dir")], &[], true)
-            .err()
-            .unwrap_or_default();
-        assert!(
-            e.join("\n").contains("--board-dir /nonexistent-board-dir"),
-            "{e:?}"
-        );
+            .expect_err("a missing board dir fails the load")
+            .to_string();
+        assert!(e.contains("--board-dir /nonexistent-board-dir"), "{e}");
         let e = load_config(&cfg, &[], &[PathBuf::from("/nonexistent-inc")], true)
-            .err()
-            .unwrap_or_default();
-        assert!(e.join("\n").contains("--include-dir"), "{e:?}");
+            .expect_err("a missing include dir fails the load")
+            .to_string();
+        assert!(e.contains("--include-dir"), "{e}");
     }
 }

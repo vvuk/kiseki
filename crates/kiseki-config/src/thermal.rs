@@ -497,7 +497,7 @@ fn extrapolated(
             "{user}: max-temp {max_temp} °C is {} °C above the highest point ({top} °C); readings there are extrapolated",
             max_temp - top
         ),
-        Some("check the readings against a reference thermometer up there before printing that hot, or add a point near max-temp".into()),
+        None,
     ))
 }
 
@@ -1335,10 +1335,10 @@ pub(crate) fn resolve(
         if res > RESOLUTION_WARN_C {
             warnings.push(h.origin.diag(
                 format!(
-                    "heater `{}`: poor resolution near max-temp: {res:.2} °C per ADC code at {max_temp} °C (sensor `{}`, {} Ω pull-up, {}-bit ADC)",
-                    h.name, cfg.sensor_type, pullup, CHECK_ADC_BITS
+                    "heater `{}`: poor resolution near max-temp: {res:.2} °C per ADC code at {max_temp} °C",
+                    h.name
                 ),
-                Some("readings and control get coarse up there; a sensor with a lower resistance at temperature (PT1000) or a smaller pull-up resolves better".into()),
+                Some("consider a sensor with a lower resistance at temperature (PT1000) or a smaller pull-up".into()),
             ));
         }
         if let Some(w) = extrapolated(&format!("heater `{}`", h.name), top, max_temp, &h.origin) {

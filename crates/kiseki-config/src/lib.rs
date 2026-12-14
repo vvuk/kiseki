@@ -1472,9 +1472,8 @@ impl PrinterConfig {
             );
         }
         s.push_str(&thermal::summary(self));
-        for w in &self.warnings {
-            let _ = writeln!(s, "{}", w.to_string().replace(": error: ", ": warning: "));
-        }
+        // The warnings are not repeated here: the program prints them
+        // itself, in their styles (`docs/development.md`, "CLI messages").
         s
     }
 }

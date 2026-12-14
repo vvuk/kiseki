@@ -72,6 +72,7 @@ flowchart BT
     fwb["kiseki-fwbuild<br/>cargo build-fw"]:::host
     flash["kiseki-flash"]:::host
     uf2["kiseki-uf2"]:::host
+    style["kiseki-style"]:::host
     board --> kdl
     config --> kdl
     config --> board
@@ -100,10 +101,17 @@ flowchart BT
     fwb --> uf2
     flash --> host
     flash --> uf2
+    kdl --> style
+    daemon --> style
+    cli --> style
+    dev --> style
+    fwb --> style
+    flash --> style
 ```
 
 The diagrams leave out some edges to stay readable. Every host crate that
-waits or sleeps uses `kiseki-time`. `kiseki-host` uses the three wire
+waits or sleeps uses `kiseki-time`; the four user programs (`ks-printer`,
+`ks`, `ks-device`, `ks-fw`) use `kiseki-style`. `kiseki-host` uses the three wire
 crates. The firmware's `build.rs` uses `kiseki-board`. `kiseki-monitor`
 is a library of `kiseki-telemetry` and `kiseki-httpd`: it holds a stream's
 history and serves it, shares no code with the machine layer, and is used by
@@ -160,6 +168,7 @@ files.
 | [`kiseki-fwbuild`](../../crates/kiseki-fwbuild/src/main.rs) | (binary `ks-fw`) `cargo build-fw`: resolves the build options of a device, picks the crate, target and profile, and runs cargo in `fw/`. | [chapter 11](11-build-system.md) |
 | [`kiseki-flash`](../../crates/kiseki-flash/src/lib.rs) | The flash step behind `--flash`: probe-rs, Katapult over USB and CAN, and the RP2040 ROM bootloader. All system access goes through one `Env` trait, so the flows are tested against simulated bootloaders. | `lib.rs`, then `flow.rs` |
 | [`kiseki-uf2`](../../crates/kiseki-uf2/src/lib.rs) | (binary `ks-uf2`) Converts an ELF to a UF2 file for the RP2040. | `lib.rs` |
+| [`kiseki-style`](../../crates/kiseki-style/src/lib.rs) | The three styles of the programs' messages (bold, yellow notice, red failure), written only when the stream they go to is a terminal and `NO_COLOR` is unset (`docs/development.md`, "CLI messages"). | `lib.rs` |
 
 ### Simulator
 

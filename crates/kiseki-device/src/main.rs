@@ -77,8 +77,12 @@ where
                 Ok(s) => {
                     println!("{s:#?}");
                     if s.reset_cause.independent_watchdog {
+                        let st = kiseki_style::Styles::for_stdout();
                         println!(
-                            "WARNING: the last reset was the hardware watchdog: the firmware hung or faulted"
+                            "{}",
+                            st.warn(
+                                "the last reset was the hardware watchdog: the firmware hung or faulted"
+                            )
                         );
                     }
                 }
@@ -1108,7 +1112,8 @@ fn main() -> std::process::ExitCode {
     match real_main() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("error: {e}");
+            let s = kiseki_style::Styles::for_stderr();
+            eprintln!("{}: {e}", s.error("error"));
             std::process::ExitCode::FAILURE
         }
     }
