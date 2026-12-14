@@ -12,7 +12,8 @@
 //!   thread, with the read and write timeouts set.
 //! * [`PeekedHead::peek`] reads the whole request head (at most
 //!   [`MAX_HEAD`]) without consuming it, with its cookies and Bearer
-//!   credentials (the daemon's token check).
+//!   credentials (the daemon's token check); a head that arrives in
+//!   several reads is waited for, within the budget it is given.
 //! * [`Request::peek`] reads the request line without consuming it (the
 //!   WebSocket handshake reads the request itself).
 //! * [`accept_websocket`] upgrades, with a check of the `Origin` header
@@ -209,29 +210,47 @@ pub struct PeekedHead {
 /// Least time one `peek` waits: a zero read timeout means "no timeout"
 /// to the kernel.
 const MIN_PEEK: Duration = Duration::from_millis(1);
+/// How long to wait before peeking again when the last peek brought
+/// nothing new. A peek returns at once while the receive queue holds
+/// anything at all, so without this the wait for the rest of a head
+/// would be a busy loop.
+const PEEK_AGAIN: Duration = Duration::from_millis(10);
 
 impl PeekedHead {
     /// Look at the head of `s` without consuming it: at most [`MAX_HEAD`]
     /// bytes, waiting at most `budget` in all for the blank line. One
-    /// buffer of [`MAX_HEAD`] bytes per call, whatever the client sends;
-    /// each wait only peeks the bytes not looked at yet, so a partial head
-    /// is not copied again every step.
+    /// buffer of [`MAX_HEAD`] bytes per call, whatever the client sends.
+    ///
+    /// `MSG_PEEK` does not consume, so every peek answers the receive
+    /// queue **from its start**: the length it returns is the total so
+    /// far, never an increment (K-731 was reading it as an increment,
+    /// which copied a partial head into the buffer again at a growing
+    /// offset until the buffer was full and then called it incomplete).
     pub fn peek(s: &TcpStream, budget: Duration) -> std::io::Result<PeekedHead> {
         let end = std::time::Instant::now() + budget;
         let old = s.read_timeout()?;
         let mut buf = vec![0u8; MAX_HEAD];
         let mut n = 0;
         loop {
-            // The read timeout is the budget left: one deadline, not a
-            // 10 ms poll that a blocking peek could overrun.
+            // The read timeout is the budget left: one deadline for a
+            // peek that has to wait for the first byte.
             let left = end.saturating_duration_since(std::time::Instant::now());
             let _ = s.set_read_timeout(Some(left.max(MIN_PEEK)));
-            match s.peek(&mut buf[n..]) {
+            match s.peek(&mut buf) {
                 Ok(0) => break,
                 Ok(m) => {
-                    n += m;
+                    let grew = m > n;
+                    n = m;
                     if n == buf.len() || head_end(&buf[..n]).is_some() {
                         break;
+                    }
+                    if left.is_zero() {
+                        break;
+                    }
+                    // The head is still arriving: a peek would answer the
+                    // same bytes at once, so wait for more first.
+                    if !grew {
+                        std::thread::sleep(PEEK_AGAIN.min(left));
                     }
                 }
                 // The budget passed: judged on what arrived.
@@ -718,6 +737,70 @@ mod tests {
         assert_eq!(cut.len, 0);
         assert_eq!(cut.cookie("kiseki_token"), None);
         assert_eq!(PeekedHead::parse(b"").request.method, "");
+    }
+
+    /// A head that arrives in two writes is read whole, not called
+    /// incomplete at once (K-731: `MSG_PEEK` answers the queue from its
+    /// start, so the length it returns is the total, not an increment).
+    #[test]
+    fn peek_reads_a_head_that_arrives_in_two_writes() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let writer = std::thread::spawn(move || {
+            let mut c = TcpStream::connect(addr).unwrap();
+            c.write_all(b"GET /server/info HTTP/1.1\r\nHost: shim\r\n")
+                .unwrap();
+            c.flush().unwrap();
+            // The rest only after the server has had a good look at the
+            // first part: exactly the shape a split head has.
+            std::thread::sleep(Duration::from_millis(150));
+            c.write_all(b"Accept: application/json\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            c.flush().unwrap();
+            // Hold the connection open until the server is done.
+            std::thread::sleep(Duration::from_millis(200));
+        });
+        let (s, _) = l.accept().unwrap();
+        let t = std::time::Instant::now();
+        let head = PeekedHead::peek(&s, Duration::from_secs(2)).unwrap();
+        let took = t.elapsed();
+        assert!(head.complete, "the whole head was read: {head:?}");
+        assert_eq!(head.request.method, "GET");
+        assert_eq!(head.request.path, "/server/info");
+        assert_eq!(head.get("host"), Some("shim"));
+        assert_eq!(head.get("accept"), Some("application/json"));
+        assert_eq!(
+            head.len,
+            b"GET /server/info HTTP/1.1\r\nHost: shim\r\nAccept: application/json\r\nConnection: close\r\n\r\n".len(),
+            "the length is the whole head, counted once"
+        );
+        assert!(
+            took >= Duration::from_millis(100) && took < Duration::from_secs(2),
+            "it waited for the rest and no longer: {took:?}"
+        );
+        // The head is still there to be read: peeking consumed nothing.
+        let again = PeekedHead::peek(&s, Duration::from_millis(100)).unwrap();
+        assert_eq!(again.len, head.len);
+        writer.join().unwrap();
+    }
+
+    /// A client that says nothing is judged on nothing, at its budget.
+    #[test]
+    fn peek_gives_up_on_a_silent_client_at_its_budget() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let silent = std::thread::spawn(move || {
+            let c = TcpStream::connect(addr).unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+            drop(c);
+        });
+        let (s, _) = l.accept().unwrap();
+        let t = std::time::Instant::now();
+        let head = PeekedHead::peek(&s, Duration::from_millis(100)).unwrap();
+        let took = t.elapsed();
+        assert!(!head.complete && head.len == 0 && head.request.method.is_empty());
+        assert!(took < Duration::from_secs(1), "{took:?}");
+        silent.join().unwrap();
     }
 
     #[test]
