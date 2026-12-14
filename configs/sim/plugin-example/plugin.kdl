@@ -1,0 +1,29 @@
+// TEST FIXTURE, simulator only: a small plugin manifest
+// (docs/plugin-interface-proposal.md section 3). Nothing here runs: no
+// extension host exists yet, so its commands fail "plugin example is not
+// running". `configs/sim/ender3-plugin.kdl` names it.
+plugin "example" version="0.1.0" api=0 license="MPL-2.0"
+
+extension python="kiseki_example.ext"
+needs "motion" "stream:accel" "files"
+
+command "EXAMPLE_SWEEP" group="calibration" {
+    description "Sweep one axis and record the accelerometer"
+    param "AXIS" type="string" default="x" description="x or y"
+    param "FREQ_START" type="number" default=5 min=1 max=200
+    param "FREQ_END" type="number" default=120 min=1 max=200
+}
+command "EXAMPLE_RESET" visible=#false {
+    description "Forget the last result"
+}
+
+method "status" class="read"
+
+object {
+    field "busy" type="bool"
+    field "sweeps" type="number"
+    field "last_result" type="string"
+}
+
+option "sweeps-to-keep" type="number" default=10 min=1 max=100
+option "keep-raw-data" type="bool" default=#false

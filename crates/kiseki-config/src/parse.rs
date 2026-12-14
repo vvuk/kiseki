@@ -38,6 +38,9 @@ pub(crate) enum Top {
     ExcludeObject(crate::exclude_object::ExcludeObjectConfig),
     BedMesh(crate::mesh::RawMesh),
     Macro(crate::macros::RawMacro),
+    /// Its manifest is read with the node, but its errors are kept until
+    /// the node survives layering (`remove`).
+    Plugin(Box<crate::plugin::Pending>),
     Accelerometer(crate::accelerometer::RawAccelerometer),
     ResonanceTest(crate::accelerometer::RawResonanceTest),
     StepperMirror(crate::stepper_mirror::RawStepperMirror),
@@ -91,9 +94,10 @@ pub(crate) const NAMED_TYPES: &[&str] = &[
     "neopixel",
     "accelerometer",
     crate::macros::NODE,
+    crate::plugin::NODE,
 ];
 
-pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, temperature-sensor, fan, led, neopixel, extruder, i2c-bus, spi-bus, eddy-probe, probing, z-tilt, bed-mesh, gcode-offset, exclude-object, accelerometer, resonance-test, stepper-mirror, gcode-macro";
+pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, temperature-sensor, fan, led, neopixel, extruder, i2c-bus, spi-bus, eddy-probe, probing, z-tilt, bed-mesh, gcode-offset, exclude-object, accelerometer, resonance-test, stepper-mirror, gcode-macro, plugin";
 
 /// Top-level node types of the planned vocabulary that this format version
 /// does not have yet (reported as such rather than as typos).
@@ -404,6 +408,18 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode, mode: Mode) -> Option<Item> {
             let name = name_arg(ctx, node)?;
             let m = crate::macros::macro_node(ctx, node, name.clone())?;
             (crate::macros::NODE, Some(name), Top::Macro(m))
+        }
+        crate::plugin::NODE => {
+            shape(ctx, node, 1, &["path"], true);
+            let name = name_arg(ctx, node)?;
+            let before = ctx.errors.len();
+            let config = crate::plugin::plugin_node(ctx, node, name.clone());
+            let errors = ctx.errors.split_off(before);
+            (
+                crate::plugin::NODE,
+                Some(name),
+                Top::Plugin(Box::new(crate::plugin::Pending { config, errors })),
+            )
         }
         "input-shaper" | "pressure-advance" => {
             ctx.err_help(

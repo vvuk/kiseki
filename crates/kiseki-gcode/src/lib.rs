@@ -2389,6 +2389,16 @@ impl Interpreter {
             } => self.wait_range(m, source, minimum, maximum)?,
             Command::Nothing => {}
             Command::Unknown(name) => {
+                // A plugin's command (the dispatch table's plugin entries,
+                // from the manifests): no extension host serves one yet,
+                // so the call fails as a command, never a fault
+                // (`docs/plugin-interface-proposal.md` "As built: P1a").
+                if let Some((p, _)) = m.config().plugin_command(&name) {
+                    return Err(MachineError::Refused(format!(
+                        "{name}: plugin {} is not running",
+                        p.name
+                    )));
+                }
                 let harmless = HARMLESS.contains(&name.as_str());
                 let note = |me: &mut Self| {
                     me.skipped += 1;

@@ -905,6 +905,10 @@ readable. Where it differs from section 7.4, and why:
   `null`, or a structure is an error. With no extensions built, every read
   is the error "no extension `<name>` is running". Enforcing a declared
   extension schema's type (section 7.6) is left to OM3.
+  Since plugins slice P1a a plugin whose manifest declares an `object`
+  types its fields at load (an undeclared field is a load error) and the
+  read enforces that type (`docs/plugin-interface-proposal.md` "As
+  built: P1a").
 * **`toolheads.t<n>` other than `t0`** exists on no config, so it is a
   load error ("no toolhead named `t1` (toolheads: t0)").
 * **`Status.position` is live.** The publisher's look had been filling

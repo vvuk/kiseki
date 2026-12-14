@@ -5666,6 +5666,19 @@ impl CommandThread {
                             "job.start: give `file` or `run`, not both",
                         ));
                     }
+                    // A plugin's command: no extension host serves one yet
+                    // (the same text as the console's).
+                    let word: String = line
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect::<String>()
+                        .to_ascii_uppercase();
+                    if let Some((p, _)) = m.config().plugin_command(&word) {
+                        return Err(ApiError::new(
+                            ErrorCode::Refused,
+                            format!("{word}: plugin {} is not running", p.name),
+                        ));
+                    }
                     match kiseki_gcode::macros::called(&m.config().macros, line) {
                         None => {
                             return Err(ApiError::new(

@@ -1879,6 +1879,61 @@ fn object_fields_without_and_with_a_source() {
     down(m, sim);
 }
 
+/// A plugin's command through a computed word fails "not running" at run
+/// time (no extension host yet), and `printer.ext.<plugin>.<field>` is
+/// read as the manifest's type: a mismatch is an error, a string field
+/// takes any value's text.
+#[test]
+fn plugin_commands_and_typed_ext_fields_at_run_time() {
+    use kiseki_api::objects::{FanObj, Object};
+    use kiseki_gcode::macros::{ObjectSource, ObjectSourceRef};
+    let pdir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("gcode-macros-plugin-files");
+    let _ = std::fs::remove_dir_all(&pdir);
+    std::fs::create_dir_all(&pdir).unwrap();
+    std::fs::write(
+        pdir.join("plugin.kdl"),
+        "plugin \"tune\" version=\"1\" api=0 license=\"MIT\"\nextension exec=\"x\"\ncommand \"TUNE_RESET\"\nobject {\n    field \"duty\" type=\"bool\"\n    field \"forced\" type=\"bool\"\n    field \"set_duty\" type=\"string\"\n}\n",
+    )
+    .unwrap();
+    let mut extra = format!("plugin \"tune\" path=\"{}\"\n", pdir.display());
+    extra += &mac("COMPUTED", r#"        {"TUNE_RESET"}"#);
+    extra += &mac("MISMATCH", "        ECHO {printer.ext.tune.duty}");
+    extra += &mac(
+        "BOOL",
+        "        IF {printer.ext.tune.forced}\n          ECHO yes\n        END",
+    );
+    extra += &mac("TEXT", "        ECHO {printer.ext.tune.set_duty}");
+    let cfg = config("plugin-run", &extra);
+    let mut it = Interpreter::default();
+    let (_, _, m, sim) = run(&cfg, &mut it, &[]);
+    let e = it.run_line(&m, "COMPUTED", 1).unwrap_err().to_string();
+    assert!(e.contains("plugin tune is not running"), "{e}");
+    struct Src;
+    impl ObjectSource for Src {
+        fn object(&self, _: &kiseki_machine::Machine, id: &str) -> Option<Object> {
+            // A fan object stands in for the extension's: `duty` is a
+            // number, `forced` a bool, `set_duty` a number.
+            (id == "ext.tune").then_some(Object::Fan(FanObj {
+                duty: Some(0.5),
+                set_duty: Some(0.25),
+                heater: None,
+                forced: Some(true),
+                rule: None,
+            }))
+        }
+    }
+    it.object_source = Some(ObjectSourceRef(std::sync::Arc::new(Src)));
+    let e = it.run_line(&m, "MISMATCH", 2).unwrap_err().to_string();
+    assert!(
+        e.contains("the plugin's manifest makes it a bool, the extension gave a number"),
+        "{e}"
+    );
+    assert_eq!(it.run_line(&m, "BOOL", 3).unwrap().as_deref(), Some("yes"));
+    assert_eq!(it.run_line(&m, "TEXT", 4).unwrap().as_deref(), Some("0.25"));
+    let _ = m.wait_idle();
+    down(m, sim);
+}
+
 /// A heater-linked fan reads the duty it runs at: 0 while its heater is
 /// cold, 1 once the heater holds it on (its set duty stays 0).
 #[test]

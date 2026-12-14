@@ -234,33 +234,39 @@ fn number_form(word: &str) -> bool {
     digits > 0 && !rest[digits..].starts_with('_')
 }
 
-/// Parse `gcode-macro "NAME" [restore-modes=#false] [visible=#false] [group="..."] { description; param; gcode }`.
-pub(crate) fn macro_node(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawMacro> {
-    let off = node.span().offset();
-    if !valid_name(&name) {
+/// Whether `name` may name a macro or a plugin command (`what`): the
+/// extended-command form, not a control word, not a built-in. Reports why
+/// not at `off`.
+pub(crate) fn command_name_ok(ctx: &mut Ctx<'_>, off: usize, name: &str, what: &str) -> bool {
+    if !valid_name(name) {
         ctx.err_help(
             off,
-            format!("invalid macro name `{name}`"),
-            Some("a macro name is upper case: letters, digits and `_`, starting with a letter, not a G/M/T number (`PA_TOWER`)"),
+            format!("invalid {what} name `{name}`"),
+            Some(format!("a {what} name is upper case: letters, digits and `_`, starting with a letter, not a G/M/T number (`PA_TOWER`)")),
         );
-        return None;
+        return false;
     }
-    if CONTROL_WORDS.contains(&name.as_str()) {
-        ctx.err(off, format!("`{name}` is a control word, not a macro name"));
-        return None;
+    if CONTROL_WORDS.contains(&name) {
+        ctx.err(
+            off,
+            format!("`{name}` is a control word, not a {what} name"),
+        );
+        return false;
     }
-    if BUILTIN_COMMANDS.contains(&name.as_str()) {
+    if BUILTIN_COMMANDS.contains(&name) {
         ctx.err_help(
             off,
-            format!("macro `{name}` has the name of a built-in command"),
-            Some("give the macro a name of its own"),
+            format!("{what} `{name}` has the name of a built-in command"),
+            Some(format!("give the {what} a name of its own")),
         );
-        return None;
+        return false;
     }
-    let restore_modes = match prop(node, "restore-modes") {
-        None => RESTORE_MODES_DEFAULT,
-        Some(e) => v_bool(ctx, e)?,
-    };
+    true
+}
+
+/// The front-end hints `visible=` and `group=` of a macro or plugin
+/// command node.
+pub(crate) fn hints(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<(bool, Option<String>)> {
     let visible = match prop(node, "visible") {
         None => true,
         Some(e) => v_bool(ctx, e)?,
@@ -278,6 +284,20 @@ pub(crate) fn macro_node(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Opt
             }
         },
     };
+    Some((visible, group))
+}
+
+/// Parse `gcode-macro "NAME" [restore-modes=#false] [visible=#false] [group="..."] { description; param; gcode }`.
+pub(crate) fn macro_node(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawMacro> {
+    let off = node.span().offset();
+    if !command_name_ok(ctx, off, &name, "macro") {
+        return None;
+    }
+    let restore_modes = match prop(node, "restore-modes") {
+        None => RESTORE_MODES_DEFAULT,
+        Some(e) => v_bool(ctx, e)?,
+    };
+    let (visible, group) = hints(ctx, node)?;
     let mut m = RawMacro {
         name,
         description: String::new(),
@@ -365,7 +385,7 @@ pub(crate) fn macro_node(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Opt
 
 /// A KDL number as an exact decimal (the shortest decimal of the value
 /// KDL read: what was written).
-fn kdl_num(ctx: &mut Ctx<'_>, e: &kiseki_kdl::kdl::KdlEntry) -> Option<Num> {
+pub(crate) fn kdl_num(ctx: &mut Ctx<'_>, e: &kiseki_kdl::kdl::KdlEntry) -> Option<Num> {
     let x = v_finite(ctx, e)?;
     match Num::from_f64(x) {
         Ok(n) => Some(n),
@@ -376,7 +396,7 @@ fn kdl_num(ctx: &mut Ctx<'_>, e: &kiseki_kdl::kdl::KdlEntry) -> Option<Num> {
     }
 }
 
-fn param(ctx: &mut Ctx<'_>, c: &KdlNode, earlier: &[RawParam]) -> Option<RawParam> {
+pub(crate) fn param(ctx: &mut Ctx<'_>, c: &KdlNode, earlier: &[RawParam]) -> Option<RawParam> {
     shape(
         ctx,
         c,
@@ -1105,13 +1125,42 @@ fn resolve_state(cfg: &PrinterConfig, p: &[&str]) -> Result<(Expr, Type), String
     let unknown = |why: String| format!("unknown printer name `{full}`: {why}");
     if p.first() == Some(&"ext") {
         return match p {
-            [_, name, key] => Ok((
-                Expr::State(StateRef::Ext {
-                    name: (*name).into(),
-                    key: (*key).into(),
-                }),
-                Type::Str,
-            )),
+            [_, name, key] => {
+                // A plugin whose manifest declares an `object`: its fields,
+                // typed. Otherwise (no object, or an extension the config
+                // does not name) any key, read as text.
+                let fields = cfg
+                    .plugins
+                    .iter()
+                    .find(|x| x.name == *name)
+                    .and_then(|x| x.manifest.object.as_ref());
+                let ty = match fields {
+                    None => Type::Str,
+                    Some(fs) => match fs.iter().find(|f| f.name == *key) {
+                        Some(f) => f.ty,
+                        None => {
+                            let names: Vec<String> = fs.iter().map(|f| f.name.clone()).collect();
+                            return Err(unknown(format!(
+                                "plugin {name} declares no field `{key}`{} (fields: {})",
+                                dym(key, &names),
+                                if names.is_empty() {
+                                    "none".into()
+                                } else {
+                                    names.join(", ")
+                                }
+                            )));
+                        }
+                    },
+                };
+                Ok((
+                    Expr::State(StateRef::Ext {
+                        name: (*name).into(),
+                        key: (*key).into(),
+                        ty,
+                    }),
+                    ty,
+                ))
+            }
             _ => Err(unknown(
                 "an extension's value is `printer.ext.<extension>.<key>`".into(),
             )),
@@ -1476,6 +1525,59 @@ pub(crate) fn compile(raws: &[RawMacro], cfg: &PrinterConfig) -> Result<Macros, 
     }
 }
 
+/// The plugins' commands: their parameters compiled (as a macro's), and
+/// their names against the macros and each other. A macro and a plugin
+/// command, or two plugins' commands, with one name are a load error
+/// (the static form of `docs/extensions-proposal.md` 4.8: the
+/// manifests are read with the config, so neither shadows the other
+/// unseen).
+pub(crate) fn compile_plugins(
+    raws: &[RawMacro],
+    cfg: &mut PrinterConfig,
+) -> Result<(), Vec<Diagnostic>> {
+    let mut errors = Vec::new();
+    let mut compiled = Vec::new();
+    let mut seen: Vec<(&str, &str, &Origin)> = Vec::new();
+    for p in &cfg.plugins {
+        let mut v = Vec::new();
+        for c in &p.manifest.commands {
+            let who = format!("command {} of plugin {}", c.name, p.name);
+            v.push(compile_params(&who, &c.raw, cfg, &mut errors));
+            if let Some(m) = raws.iter().find(|m| m.name == c.name) {
+                errors.push(m.origin.diag(
+                    format!(
+                        "macro {} has the name of a command of plugin {} ({})",
+                        m.name, p.name, c.origin
+                    ),
+                    Some(
+                        "a macro and a plugin command cannot share a name; rename the macro".into(),
+                    ),
+                ));
+            }
+            if let Some((_, q, o)) = seen.iter().find(|(n, ..)| *n == c.name) {
+                errors.push(p.origin.diag(
+                    format!(
+                        "plugin {}: command {} is also a command of plugin {q} ({o})",
+                        p.name, c.name
+                    ),
+                    Some("two plugins cannot declare one command; name only one of them".into()),
+                ));
+            }
+            seen.push((&c.name, &p.name, &c.origin));
+        }
+        compiled.push(v);
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    for (p, v) in cfg.plugins.iter_mut().zip(compiled) {
+        for (c, params) in p.manifest.commands.iter_mut().zip(v) {
+            c.params = params;
+        }
+    }
+    Ok(())
+}
+
 fn calls(d: &MacroDef) -> impl Iterator<Item = &str> {
     d.steps.iter().filter_map(|s| match &s.kind {
         StepKind::Call(CallStep {
@@ -1506,21 +1608,16 @@ fn cycle_from(name: &str, defs: &[MacroDef], path: &mut Vec<String>) -> Option<V
     None
 }
 
-fn compile_one(
-    m: &RawMacro,
-    all: &[RawMacro],
+/// The parameters of a macro or plugin command (`who`, for messages):
+/// their defaults compiled (printer names only).
+pub(crate) fn compile_params(
+    who: &str,
+    raw: &[RawParam],
     cfg: &PrinterConfig,
     errors: &mut Vec<Diagnostic>,
-) -> Option<MacroDef> {
-    let n0 = errors.len();
-    let mut cx = BodyCx {
-        file: m.body_file.clone(),
-        errors,
-        macro_name: m.name.clone(),
-    };
-    // Parameter defaults: printer names only.
+) -> Vec<ParamDef> {
     let mut params = Vec::new();
-    for p in &m.params {
+    for p in raw {
         let default = match &p.default {
             None => None,
             Some(RawDefault::Value(v)) => Some(Expr::Const(v.clone())),
@@ -1534,10 +1631,9 @@ fn compile_one(
                 match expr::parse(src, &scope) {
                     Ok((e, t)) if t == p.ty => Some(e),
                     Ok((_, t)) => {
-                        cx.errors.push(at.diag(
+                        errors.push(at.diag(
                             format!(
-                                "macro {}: the default of {} is a {}, the parameter a {}",
-                                m.name,
+                                "{who}: the default of {} is a {}, the parameter a {}",
                                 p.name,
                                 t.name(),
                                 p.ty.name()
@@ -1547,8 +1643,8 @@ fn compile_one(
                         None
                     }
                     Err(ExprError { msg, .. }) => {
-                        cx.errors.push(at.diag(
-                            format!("macro {}: default of {}: {msg}", m.name, p.name),
+                        errors.push(at.diag(
+                            format!("{who}: default of {}: {msg}", p.name),
                             Some("a default expression may read `printer.` names only".into()),
                         ));
                         None
@@ -1566,8 +1662,8 @@ fn compile_one(
                 match str_template(src, &scope) {
                     Ok(e) => Some(e),
                     Err((_, msg)) => {
-                        cx.errors.push(at.diag(
-                            format!("macro {}: default of {}: {msg}", m.name, p.name),
+                        errors.push(at.diag(
+                            format!("{who}: default of {}: {msg}", p.name),
                             Some("a default expression may read `printer.` names only".into()),
                         ));
                         None
@@ -1590,11 +1686,29 @@ fn compile_one(
             description: p.description.clone(),
         });
     }
+    params
+}
+
+fn compile_one(
+    m: &RawMacro,
+    all: &[RawMacro],
+    cfg: &PrinterConfig,
+    errors: &mut Vec<Diagnostic>,
+) -> Option<MacroDef> {
+    let n0 = errors.len();
+    let mut cx = BodyCx {
+        file: m.body_file.clone(),
+        errors,
+        macro_name: m.name.clone(),
+    };
+    let params = compile_params(&format!("macro {}", m.name), &m.params, cfg, cx.errors);
     let src_lines: Option<Vec<&str>> = m.body_src.as_deref().map(|s| s.lines().collect());
     let mut locals: Vec<(String, Type)> = Vec::new();
     let mut steps: Vec<Step> = Vec::new();
     let mut blocks: Vec<Block> = Vec::new();
-    let is_macro = |n: &str| all.iter().any(|x| x.name == n);
+    // A plugin's command is called like a macro: `NAME=1` glued is a
+    // call too, and its arguments are lexed and checked the same way.
+    let is_macro = |n: &str| all.iter().any(|x| x.name == n) || cfg.plugin_command(n).is_some();
     for (i, raw) in m.body.lines().enumerate() {
         let line = m.body_line + i;
         // The column of the body line's first character in the file (the
@@ -1669,7 +1783,7 @@ fn compile_one(
                         && !number_form(&h.lead)
                         && !known(&h.lead.to_ascii_uppercase())
                     {
-                        return Err(unknown_command(&h.lead, all, word_col));
+                        return Err(unknown_command(&h.lead, all, cfg, word_col));
                     }
                     let start = cs.iter().position(|c| !c.is_whitespace()).unwrap_or(0);
                     let at = line::atoms(&cs, start, true, false)?;
@@ -1934,10 +2048,16 @@ fn compile_one(
                 }
                 line::Class::Macro(n) => {
                     let r = call(WordT::Named(n.clone()), &scope!())?;
-                    if let Some(StepKind::Call(c)) = &r
-                        && let Some(callee) = all.iter().find(|x| x.name == n)
-                    {
-                        check_call_keys(callee, &c.args).map_err(|e| (word_col, e))?;
+                    if let Some(StepKind::Call(c)) = &r {
+                        // A macro, or a plugin's command (checked against
+                        // its manifest; at run time it is an unknown word
+                        // the dispatch gives the plugin).
+                        if let Some(callee) = all.iter().find(|x| x.name == n) {
+                            check_call_keys(&n, &callee.params, &c.args)
+                                .map_err(|e| (word_col, e))?;
+                        } else if let Some((_, pc)) = cfg.plugin_command(&n) {
+                            check_call_keys(&n, &pc.raw, &c.args).map_err(|e| (word_col, e))?;
+                        }
                     }
                     Ok(r)
                 }
@@ -1945,7 +2065,7 @@ fn compile_one(
                 line::Class::Unknown(n) if HARMLESS_EXTENDED.contains(&n.as_str()) => {
                     call(WordT::Named(n), &scope!())
                 }
-                line::Class::Unknown(_) => Err(unknown_command(&h.lead, all, word_col)),
+                line::Class::Unknown(_) => Err(unknown_command(&h.lead, all, cfg, word_col)),
                 line::Class::Computed => {
                     let w = line::atoms(&cs[..h.end], word_col, true, false)?;
                     // The same rule as when it runs: letters, digits, `_`
@@ -2120,9 +2240,19 @@ fn known(up: &str) -> bool {
 }
 
 /// The load error of an unknown command word.
-fn unknown_command(word: &str, all: &[RawMacro], col: usize) -> (usize, String) {
+fn unknown_command(
+    word: &str,
+    all: &[RawMacro],
+    cfg: &PrinterConfig,
+    col: usize,
+) -> (usize, String) {
     let mut cands: Vec<String> = BUILTIN_COMMANDS.iter().map(|s| s.to_string()).collect();
     cands.extend(all.iter().map(|x| x.name.clone()));
+    cands.extend(
+        cfg.plugins
+            .iter()
+            .flat_map(|p| p.manifest.commands.iter().map(|c| c.name.clone())),
+    );
     cands.extend(CONTROL_WORDS.iter().map(|s| s.to_string()));
     (
         col,
@@ -2155,20 +2285,21 @@ pub fn quoted_not_text(key: &str, ty: Type, value: Option<&str>) -> String {
     }
 }
 
-/// A literal call inside a body: its keys are parameters of the callee,
-/// none twice, no quoted value for a number or bool, every required one
-/// given.
-fn check_call_keys(callee: &RawMacro, args: &[ArgT]) -> Result<(), String> {
+/// A literal call inside a body (to a macro or a plugin command): its
+/// keys are parameters of the callee, none twice, no quoted value for a
+/// number or bool, a literal value of the parameter's type and in its
+/// range, every required one given.
+fn check_call_keys(callee: &str, params: &[RawParam], args: &[ArgT]) -> Result<(), String> {
     let mut given = Vec::new();
-    // Bare words are refused before (`compile_one`).
+    // Bare words are refused before (`compile_one`), for a macro and a
+    // plugin command alike.
     for a in args.iter() {
         let Some(k) = &a.key else { continue };
         let ku = k.to_ascii_uppercase();
-        let Some(p) = callee.params.iter().find(|p| p.name == ku) else {
-            let names: Vec<String> = callee.params.iter().map(|p| p.name.clone()).collect();
+        let Some(p) = params.iter().find(|p| p.name == ku) else {
+            let names: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
             return Err(format!(
-                "{}: unknown parameter `{k}`{} (parameters: {})",
-                callee.name,
+                "{callee}: unknown parameter `{k}`{} (parameters: {})",
                 expr::dym(&ku, &names),
                 if names.is_empty() {
                     "none".into()
@@ -2178,26 +2309,40 @@ fn check_call_keys(callee: &RawMacro, args: &[ArgT]) -> Result<(), String> {
             ));
         };
         if given.contains(&ku) {
-            return Err(format!("{}: {ku} is given twice", callee.name));
+            return Err(format!("{callee}: {ku} is given twice"));
         }
-        if let ValueT::Quoted(e) = &a.value
-            && p.ty != Type::Str
-        {
-            let lit = match e {
-                Expr::Const(Value::Str(s)) => Some(s.as_str()),
-                _ => None,
-            };
-            return Err(format!(
-                "{}: {}",
-                callee.name,
-                quoted_not_text(&ku, p.ty, lit)
-            ));
+        match &a.value {
+            ValueT::Quoted(e) if p.ty != Type::Str => {
+                let lit = match e {
+                    Expr::Const(Value::Str(s)) => Some(s.as_str()),
+                    _ => None,
+                };
+                return Err(format!("{callee}: {}", quoted_not_text(&ku, p.ty, lit)));
+            }
+            // A literal: what `MacroDef::bind` would refuse at every call.
+            ValueT::Text(t) => match Value::parse_as(t, p.ty) {
+                Err(e) => return Err(format!("{callee}: {ku} {e}")),
+                Ok(Value::Number(x)) => {
+                    if let Some(lo) = p.min
+                        && x < lo
+                    {
+                        return Err(format!("{callee}: {ku}={x} is below its minimum {lo}"));
+                    }
+                    if let Some(hi) = p.max
+                        && x > hi
+                    {
+                        return Err(format!("{callee}: {ku}={x} is above its maximum {hi}"));
+                    }
+                }
+                Ok(_) => {}
+            },
+            _ => {}
         }
         given.push(ku);
     }
-    for p in &callee.params {
+    for p in params {
         if p.default.is_none() && !given.contains(&p.name) {
-            return Err(format!("{}: {} is required", callee.name, p.name));
+            return Err(format!("{callee}: {} is required", p.name));
         }
     }
     Ok(())

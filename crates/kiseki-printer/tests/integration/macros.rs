@@ -628,3 +628,111 @@ fn reconnect_and_shutdown_during_a_console_wait() {
     assert!(resp.error.is_some(), "{resp:?}");
     assert!(r.sim.lock().unwrap().is_none());
 }
+
+/// The example plugin (`configs/sim/ender3-plugin.kdl`): no extension
+/// host exists yet, so each of its commands fails as a command (from the
+/// console, from a macro, in a file job) and the machine stays ready;
+/// `macros.list` carries its commands beside the macros.
+#[test]
+fn a_plugin_command_without_a_host_fails_as_a_command() {
+    let cfg = PrinterConfig::load(
+        root().join("configs/sim/ender3-plugin.kdl"),
+        &LoadOptions {
+            board_dirs: vec![root().join("configs/boards")],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let cfg = kiseki_machine::sim::with_model_calibration(cfg);
+    let (_r, c) = Rig::with(
+        31,
+        "plugin",
+        cfg,
+        &[("p.gcode", "G4 P10\nEXAMPLE_RESET\nG4 P10\n")],
+    );
+    c.call(Call::MachineEnable).unwrap();
+    let e = gcode(&c, "EXAMPLE_SWEEP AXIS=y").unwrap_err();
+    assert_eq!(e.code, ErrorCode::Refused, "{e:?}");
+    assert!(
+        e.message
+            .contains("EXAMPLE_SWEEP: plugin example is not running"),
+        "{}",
+        e.message
+    );
+    // From a macro: the line fails, so the macro does, naming where.
+    let e = gcode(&c, "SWEEP_X").unwrap_err();
+    assert!(
+        e.message.contains("plugin example is not running") && e.message.contains("SWEEP_X ("),
+        "{}",
+        e.message
+    );
+    // Its object is read at run time: nothing publishes it yet.
+    let e = gcode(&c, "EXAMPLE_IDLE").unwrap_err();
+    assert!(
+        e.message.contains("no extension `example` is running"),
+        "{}",
+        e.message
+    );
+    // Nothing of it is a fault.
+    assert_eq!(c.state().unwrap().summary, Summary::Idle);
+    // In a file job: the job fails at that line.
+    start(&c, "p.gcode");
+    let d = wait(&c, 60, |d| d.job.is_none());
+    let last = d.last_job.as_ref().expect("last_job");
+    assert_eq!(last.status.state, "failed", "{last:?}");
+    assert!(
+        format!("{last:?}").contains("plugin example is not running"),
+        "{last:?}"
+    );
+    assert_eq!(d.summary, Summary::Idle, "{d:?}");
+    // `job.start {run}` with a plugin command: the same refusal as the
+    // console's, not "does not call a macro".
+    let e = c
+        .call(Call::JobStart(JobStartParams {
+            file: String::new(),
+            run: Some("EXAMPLE_SWEEP AXIS=x".into()),
+        }))
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Refused, "{e:?}");
+    assert!(
+        e.message
+            .contains("EXAMPLE_SWEEP: plugin example is not running"),
+        "{}",
+        e.message
+    );
+    // `gcode.batch`: the second line fails, the first ran.
+    let b: kiseki_api::BatchResult = serde_json::from_value(
+        c.call(Call::GcodeBatch(kiseki_api::GcodeBatchParams {
+            lines: vec!["G4 P10".into(), "EXAMPLE_RESET".into()],
+            stats: false,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let f = b.failed.expect("the plugin line fails");
+    assert_eq!(f.line, 2);
+    assert!(
+        f.error.message.contains("plugin example is not running"),
+        "{f:?}"
+    );
+    assert_eq!(c.state().unwrap().summary, Summary::Idle);
+    // A lower-case console call too.
+    let e = gcode(&c, "example_reset").unwrap_err();
+    assert!(
+        e.message.contains("plugin example is not running"),
+        "{}",
+        e.message
+    );
+    // The list for front ends: plugin commands with their parameters.
+    let l: kiseki_api::MacrosResult =
+        serde_json::from_value(c.call(Call::MacrosList).unwrap()).unwrap();
+    let s = l.macros.iter().find(|m| m.name == "EXAMPLE_SWEEP").unwrap();
+    assert_eq!(s.plugin.as_deref(), Some("example"));
+    assert_eq!(s.group.as_deref(), Some("calibration"));
+    assert_eq!(s.params[2].name, "FREQ_END");
+    assert_eq!(s.params[2].max.as_deref(), Some("200"));
+    let r = l.macros.iter().find(|m| m.name == "EXAMPLE_RESET").unwrap();
+    assert!(!r.visible);
+    let m = l.macros.iter().find(|m| m.name == "SWEEP_X").unwrap();
+    assert_eq!(m.plugin, None);
+}

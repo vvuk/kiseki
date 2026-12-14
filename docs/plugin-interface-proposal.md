@@ -1,10 +1,10 @@
 # Plugin interface: proposal
 
-Status: **ACCEPTED** (user, 2026-12-14), not built. A general plugin interface for
+Status: **ACCEPTED** (user, 2026-12-14); slice P1a (the manifest at
+config load) built, see "As built: P1a" at the end. A general plugin interface for
 the host, replacing sections 5.4 and 6 of
 [plugin-proposal-phase-correction.md](plugin-proposal-phase-correction.md)
-(the `kiseki-plugin-abi` vtables). Nothing here is built. Section 11
-lists the decisions.
+(the `kiseki-plugin-abi` vtables). Section 11 lists the decisions.
 
 Sources: [extensions-proposal.md](extensions-proposal.md) (the extension
 host, sessions, lockstep; slice 1 built, the rest not),
@@ -102,6 +102,11 @@ plugin "shaketune" path="~/kiseki-plugins/shaketune" {
   dispatch table (collision rules of extensions-proposal 4.8), type-checks
   macro calls to them and macro reads of `printer.ext.shaketune.busy`,
   and reports `api` outside the daemon's range.
+  *PROPOSED, pending the user:* as built, a plugin command named like a
+  macro, or like another plugin's command, is a load error naming both
+  (both are known at load). The accepted wording above stays: 4.8 says
+  "the macro wins", which would let a user wrap or override a plugin's
+  command with a macro of the same name.
 - `command` and `param` use the `gcode-macro` node's `param` grammar, so
   `macros.list` and the web forms treat macros and plugin commands alike.
 - **`needs`** is what the daemon lets this plugin call; anything else is
@@ -496,3 +501,94 @@ Decided (user, 2026-12-14):
   daemon, which only serves the files.
 
 No decision is open.
+
+## As built: P1a (K-750, 2026-12-14)
+
+Section 3 without any plugin code: the manifest is read and checked at
+config load, its commands are in the dispatch, and every call to one
+fails because no extension host exists yet (K-389, K-388). Simulator
+only; nothing of it depends on hardware.
+
+Where things are:
+
+- `crates/kiseki-config/src/plugin.rs`: the manifest (`Manifest`,
+  `parse_manifest`), the closed `needs` list (`Need`; stream sources
+  `STREAM_SOURCES` = `accel`), `Extension`, `Method`, `Field`,
+  `OptionDecl`, `Stage` with `Control` (kinds `STAGE_KINDS` =
+  `motor-offset`), the supported `api` range (`API_MIN`..`API_MAX`, 0..0),
+  and the printer config's node (`plugin_node`: the manifest read from
+  `<path>/plugin.kdl`, path relative to the declaring file or `~/`, its
+  options checked and filled with the defaults). `PluginConfig::summary`
+  is what `ks-printer check` prints for it.
+- `crates/kiseki-config/src/macros/mod.rs`: what macros and plugin
+  commands share, used by both (nothing copied): `command_name_ok`,
+  `hints` (`visible`, `group`), `param` (the `param` grammar),
+  `compile_params` (defaults compiled against the config) and
+  `check_call_keys`. `compile_plugins` compiles the commands' parameters
+  and refuses the name collisions; `compile_one` takes a call to a plugin
+  command (an extended word the config's plugins declare) as a call and
+  checks it against the manifest; `resolve_state` types
+  `printer.ext.<plugin>.<field>` from the manifest's `object`
+  (`StateRef::Ext` carries the type).
+- `PrinterConfig::plugins` and `PrinterConfig::plugin_command` (the
+  dispatch table's plugin entries). The `plugin` node is a named node
+  (one namespace, `remove`), skipped by a firmware load.
+- `crates/kiseki-gcode/src/lib.rs`: `Command::Unknown` asks the config
+  for a plugin command before the unknown-command policy and fails it
+  ("`NAME`: plugin `p` is not running", `MachineError::Refused`): from
+  the console, a macro body (also through a computed word) and a file
+  job alike. `macros.rs` enforces the manifest's type when an extension
+  value is read (none can be yet).
+- `kiseki-api`: `MacroInfo.plugin` (absent for a macro); `macros.list`
+  (`kiseki-printer` `convert::macros`) lists plugin commands beside the
+  macros, sorted together.
+- Example: `configs/sim/plugin-example/plugin.kdl`, named by
+  `configs/sim/ender3-plugin.kdl` (loaded by the every-config test).
+  Tests: `crates/kiseki-config/tests/plugins.rs`, the unit tests of
+  `plugin.rs`, and `a_plugin_command_without_a_host_fails_as_a_command`
+  in `crates/kiseki-printer/tests/integration/macros.rs` (the daemon in
+  virtual time).
+
+Deviations and choices:
+
+- Collisions (*PROPOSED, pending the user*; section 3 keeps the accepted
+  wording): a macro and a plugin command with one name, or two plugins'
+  commands, are a load error naming both. 4.8 says "the macro wins"
+  (written for a run-time `ext.command.add`; a manifest is known at
+  load); the alternative is "macro wins", with a warning.
+- Review round: a plugin name that is the first segment of an API method
+  in `kiseki_api::METHODS` (`machine`, `job`, `config`, ...) or `ext` is
+  a load error at the manifest's `plugin` node (the methods are
+  `<plugin>.<verb>`). A command may not have the name of a command the
+  G-code layer skips (`HARMLESS_EXTENDED`: a file carrying it would fail
+  while the host is down). A plugin command named `PAUSE`, `RESUME` or
+  `CANCEL_PRINT` loads, as a macro of that name does, but `ks-moonraker`
+  translates those words itself and they never reach the plugin.
+- A bare word or a glued `NAME=1` in a macro's call to a plugin command
+  is the same load error as for a macro. `job.start {run}` with a plugin
+  command is refused "`NAME`: plugin P is not running" (`refused`).
+- A `plugin` node's manifest is read when the file is parsed, but its
+  errors count only when the node survives layering: `remove "plugin"
+  "x"` clears a plugin that is not installed. The manifest must be a
+  regular file of at most 1 MiB (a FIFO would hang the load).
+- The manifest's `plugin` node needs `version`, `api` and `license`; the
+  config node's name must equal the manifest's. Names: plugin, field and
+  stage names lower case with `_`; option names kebab case; method verbs
+  lower-case words joined by `.`.
+- `extension` is required as soon as the manifest declares a command,
+  method or object (nothing else could serve them); a `stage` requires
+  `stage` in `needs`. `exec`, `python` and `lib` are not looked for on
+  disk yet.
+- `stream:` takes only `accel`, the one source designed; others join the
+  list with their sources.
+- A parameter default may be a `"{expr}"` as in a macro; it is compiled
+  against the config but nothing evaluates it until a host exists.
+- The literal checks of a body call (a written-out value of the wrong
+  type, or a number outside `min`/`max`) now also apply to calls between
+  macros: such a call failed every time that line ran before; now the
+  config does not load, also when the line never runs (inside an `IF`
+  that is never true).
+- Not built: anything that runs, the `needs` enforcement (nothing can be
+  called), `ext.<plugin>` objects in the model, methods, stages, the web
+  page's treatment beyond the list (the control page shows plugin
+  commands as macro buttons; a click fails "not running").

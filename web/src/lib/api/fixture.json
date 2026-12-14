@@ -1516,6 +1516,7 @@
               "type": "number"
             }
           ],
+          "plugin": "calibration_kit",
           "visible": true
         }
       ]

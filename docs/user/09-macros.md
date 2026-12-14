@@ -306,6 +306,21 @@ gcode-macro "RELATIVE" restore-modes=#false { ... }
   [Running Kiseki](06-running-kiseki.md#what-the-console-accepts-during-a-print)).
   The print waits while the macro runs.
 
+## Plugin commands
+
+A plugin (`docs/config.md` "Plugins") declares its commands in its
+`plugin.kdl`, with parameters written as a macro's. A macro calls one as
+it calls another macro, and the call is checked when the config loads in
+the same way: `EXAMPLE_SWEEP AXIS=x FREQ_END=500` is a load error when
+the plugin's `FREQ_END` has `max=200`. A macro reads the plugin's
+published values as `printer.ext.<plugin>.<field>`, typed as its manifest
+says (`IF {printer.ext.example.busy}` needs `busy` to be a bool there).
+
+Plugins do not run yet: every call to a plugin command fails with
+"plugin NAME is not running", and so does the macro or print that made
+it. Nothing else stops; it is not a fault. Front ends list plugin
+commands beside the macros.
+
 ## Errors
 
 Most mistakes are found when the config loads. `ks-printer check`
@@ -317,7 +332,8 @@ printer.kdl:231:22: error: macro PA_TOWER: unknown name `heigth` (did you mean `
 
 This covers syntax errors, unknown names and functions, type mismatches,
 unclosed blocks, unknown commands, wrong parameters in a call to another
-macro, and recursion.
+macro or a plugin command (an unknown key, a missing required one, or a
+written-out value of the wrong type or out of range), and recursion.
 
 Two load errors deserve an explanation:
 

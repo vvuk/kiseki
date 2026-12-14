@@ -1045,6 +1045,10 @@ fn fixture() -> Value {
                         required: false,
                         description: Some("First pressure advance".into()),
                     }],
+                    // One entry for the web's shape check: a plugin's command (the
+                    // key is absent for a macro, which the web's shape check cannot
+                    // express with both in one list).
+                    plugin: Some("calibration_kit".into()),
                 }],
             }),
             Call::MeshGet => serde_json::to_value(MeshGetResult {

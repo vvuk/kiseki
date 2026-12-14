@@ -656,8 +656,8 @@ pub enum Call {
     /// `mesh.get` -> [`MeshGetResult`]: the bed mesh held, from the last
     /// look at the machine.
     MeshGet,
-    /// `macros.list` -> [`MacrosResult`]: the G-code macros of the loaded
-    /// config, hidden ones included.
+    /// `macros.list` -> [`MacrosResult`]: the G-code macros and plugin
+    /// commands of the loaded config, hidden ones included.
     MacrosList,
     /// `machine.skip_dwell` -> [`SkipDwellResult`]: end the dwell (`G4`)
     /// being waited out now and go on with the next line (console, batch
@@ -1940,6 +1940,11 @@ pub struct MacroInfo {
     pub group: Option<String>,
     /// Parameters, in declaration order.
     pub params: Vec<MacroParamInfo>,
+    /// The plugin that declares this command (`null`: a `gcode-macro`).
+    /// Called and listed as a macro is; while the plugin is not running a
+    /// call fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
 }
 
 /// Result of `macros.list`.

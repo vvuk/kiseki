@@ -36,6 +36,7 @@ pub mod macros;
 pub mod mesh;
 pub mod neopixel;
 mod parse;
+pub mod plugin;
 pub use parse::DEVICE_CHILD_NAMES;
 pub mod probing;
 pub mod search;
@@ -1147,6 +1148,8 @@ pub struct PrinterConfig {
     pub stepper_mirror: Option<stepper_mirror::StepperMirrorConfig>,
     /// Extended G-code macros (`gcode-macro` nodes), compiled.
     pub macros: macros::Macros,
+    /// Plugins (`plugin` nodes) with their manifests.
+    pub plugins: Vec<plugin::PluginConfig>,
     /// Problems that do not stop the config from working.
     pub warnings: Vec<Diagnostic>,
     /// The test-only kinematics' options when a test installed it
@@ -1170,6 +1173,21 @@ pub struct LoadOptions {
 pub const MAX_INCLUDE_DEPTH: usize = 16;
 
 impl PrinterConfig {
+    /// The plugin command `name` (upper case) and its plugin: the
+    /// dispatch table's plugin entries.
+    pub fn plugin_command(
+        &self,
+        name: &str,
+    ) -> Option<(&plugin::PluginConfig, &plugin::PluginCommand)> {
+        self.plugins.iter().find_map(|p| {
+            p.manifest
+                .commands
+                .iter()
+                .find(|c| c.name == name)
+                .map(|c| (p, c))
+        })
+    }
+
     /// Load and validate a printer config.
     pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> Result<PrinterConfig, Error> {
         let path = path.as_ref();
@@ -1474,6 +1492,9 @@ impl PrinterConfig {
             );
         }
         s.push_str(&thermal::summary(self));
+        for p in &self.plugins {
+            let _ = writeln!(s, "{}", p.summary());
+        }
         // The warnings are not repeated here: the program prints them
         // itself, in their styles (`docs/development.md`, "CLI messages").
         s
@@ -2875,6 +2896,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let mut raw_resonance_test = None;
     let mut raw_mesh = None;
     let mut raw_macros = Vec::new();
+    let mut raw_plugins = Vec::new();
     let mut raw_mirror = None;
     for it in items {
         match it.top {
@@ -2906,6 +2928,12 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             Top::ResonanceTest(r) => raw_resonance_test = Some(r),
             Top::BedMesh(m) => raw_mesh = Some(m),
             Top::Macro(m) => raw_macros.push(m),
+            Top::Plugin(p) => {
+                // The manifest's errors count only for a node that
+                // survived `remove` and the layering.
+                e.0.extend(p.errors);
+                raw_plugins.extend(p.config);
+            }
             Top::SpiBus(b) => raw_spi_buses.push(b),
             Top::StepperMirror(m) => raw_mirror = Some(m),
             Top::Skipped => {}
@@ -4187,6 +4215,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         resonance_test,
         stepper_mirror,
         macros: macros::Macros::default(),
+        plugins: raw_plugins,
         warnings,
         #[cfg(any(test, feature = "test-kinematics"))]
         test_kinematics: None,
@@ -4207,6 +4236,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     if let Err(msg) = built {
         return Err(Error(vec![kin_origin.diag(msg, None)]));
     }
+    macros::compile_plugins(&raw_macros, &mut cfg).map_err(Error)?;
     cfg.macros = macros::compile(&raw_macros, &cfg).map_err(Error)?;
     for d in &cfg.macros.0 {
         let lower = d.name.to_ascii_lowercase();

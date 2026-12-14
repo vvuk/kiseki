@@ -2034,6 +2034,49 @@ Queued versus instantaneous: `printer.toolhead.position.*` is the queued view,
 fan duties are instantaneous (a target set by a queued `M104` is seen
 once it has executed).
 
+## Plugins
+
+Slice P1a of [plugin-interface-proposal.md](plugin-interface-proposal.md)
+(section 3 and "As built: P1a"): the manifest is read and checked; no
+plugin code runs yet, so every plugin command fails "plugin NAME is not
+running".
+
+```kdl
+plugin "shaketune" path="~/kiseki-plugins/shaketune" {
+    results-to-keep 20
+}
+```
+
+| node | form |
+|---|---|
+| `plugin "name" path="dir"` | top-level, named (one namespace; `remove "plugin" "name"` as any named node); the name is the manifest's `plugin` name (lower-case letters, digits, `_`; not the first segment of an API method such as `machine` or `job`, and not `ext`); `path` the plugin's directory, relative to the file that declares the node, `~/` for the home directory, or absolute; it holds `plugin.kdl`, a regular file of at most 1 MiB; it is read only when the node survives `remove` |
+| children `<option> <value>` | one per option the manifest declares, at most once, of its type and inside its `min`/`max`; an option without a `default` must be given; an unknown option is an error that lists the plugin's options |
+
+The manifest, `<path>/plugin.kdl` (its errors name that file):
+
+| node | form |
+|---|---|
+| `plugin "name" version="..." api=N license="..."` | once, required: all four; `api` inside the daemon's range (0 to 0 today) |
+| `extension python="module"` or `extension exec="path"` | once, optional, exactly one of the two (`exec` relative to the plugin's directory; neither is started yet); required when the manifest has a `command`, `method` or `object` |
+| `needs "word" ...` | once, optional: `motion`, `excite`, `stream:accel`, `files`, `driver-registers`, `stage`, `overlay`; any other word or a repeated one is an error |
+| `command "NAME" [group=] [visible=] { description "..."; param ... }` | a G-code command: named as a macro (upper case, not a built-in, a control word or a command the G-code layer skips such as `SET_PRINT_STATS_INFO`), its `param` children exactly as a `gcode-macro`'s; no body |
+| `method "verb" class="read\|queued"` | an API method `<plugin>.<verb>` (verb: lower-case words joined by `.`); declared only, not served |
+| `object { field "name" type="number\|bool\|string" }` | once: the fields of `ext.<plugin>`; a macro reads them as `printer.ext.<plugin>.<field>`, typed |
+| `option "name" type="number\|bool\|string" [default=] [min=] [max=]` | what the config node may set (kebab-case name; `min`/`max` for numbers; the default inside them) |
+| `stage "name" kind="motor-offset" lib="path" { control "name" default= min= max= }` | a motion stage, checked only (needs `stage` in `needs`); nothing loads it |
+
+At load, with no plugin code run: a plugin command named like a macro,
+or like another plugin's command, is an error naming both (PROPOSED, pending the user: `docs/plugin-interface-proposal.md` section 3); a macro call
+to a plugin command is checked like a call to a macro (unknown key, a
+quoted value for a number or bool, a literal of the wrong type or out of
+range, a required parameter missing); `printer.ext.<plugin>.<field>` is
+typed from the manifest's `object`, and a field it does not declare is
+an error (a plugin without an `object`, and an extension the config does
+not name, keep the old rule: any key, read as a string). `ks-printer
+check` prints each plugin, what it needs in words, its commands,
+methods, stages and options; `macros.list` lists its commands beside the
+macros, with `plugin` set.
+
 ## Design, not implemented
 
 Nothing below this heading is built.

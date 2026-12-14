@@ -440,8 +440,21 @@ pub(crate) fn bed(c: &kiseki_config::PrinterConfig) -> kiseki_api::BedRange {
     kiseki_api::BedRange { x: a(0), y: a(1) }
 }
 
-/// `macros.list`: the config's macros, by name.
+/// `macros.list`: the config's macros and its plugins' commands, by name.
 pub(crate) fn macros(c: &kiseki_config::PrinterConfig) -> Vec<kiseki_api::MacroInfo> {
+    let params = |ps: &[kiseki_config::macros::ParamDef]| -> Vec<kiseki_api::MacroParamInfo> {
+        ps.iter()
+            .map(|p| kiseki_api::MacroParamInfo {
+                name: p.name.clone(),
+                ty: p.ty.name().to_string(),
+                default: p.default_text.clone(),
+                min: p.min.map(|x| x.text()),
+                max: p.max.map(|x| x.text()),
+                required: p.required(),
+                description: p.description.clone(),
+            })
+            .collect()
+    };
     let mut v: Vec<_> = c
         .macros
         .0
@@ -451,21 +464,20 @@ pub(crate) fn macros(c: &kiseki_config::PrinterConfig) -> Vec<kiseki_api::MacroI
             description: m.description.clone(),
             visible: m.visible,
             group: m.group.clone(),
-            params: m
-                .params
-                .iter()
-                .map(|p| kiseki_api::MacroParamInfo {
-                    name: p.name.clone(),
-                    ty: p.ty.name().to_string(),
-                    default: p.default_text.clone(),
-                    min: p.min.map(|x| x.text()),
-                    max: p.max.map(|x| x.text()),
-                    required: p.required(),
-                    description: p.description.clone(),
-                })
-                .collect(),
+            params: params(&m.params),
+            plugin: None,
         })
         .collect();
+    for p in &c.plugins {
+        v.extend(p.manifest.commands.iter().map(|m| kiseki_api::MacroInfo {
+            name: m.name.clone(),
+            description: m.description.clone(),
+            visible: m.visible,
+            group: m.group.clone(),
+            params: params(&m.params),
+            plugin: Some(p.name.clone()),
+        }));
+    }
     v.sort_by(|a, b| a.name.cmp(&b.name));
     v
 }

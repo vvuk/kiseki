@@ -289,13 +289,24 @@ mod tests {
             gcode_dir: Some("/data/gcode".into()),
             nozzle_diameter: Some(0.4),
             filament_diameter: Some(1.75),
-            macros: vec![kiseki_api::MacroInfo {
-                name: "START_PRINT".into(),
-                description: "warm up and home".into(),
-                visible: true,
-                group: None,
-                params: Vec::new(),
-            }],
+            macros: vec![
+                kiseki_api::MacroInfo {
+                    name: "START_PRINT".into(),
+                    description: "warm up and home".into(),
+                    visible: true,
+                    group: None,
+                    params: Vec::new(),
+                    plugin: None,
+                },
+                kiseki_api::MacroInfo {
+                    name: "TUNE_SWEEP".into(),
+                    description: String::new(),
+                    visible: true,
+                    group: None,
+                    params: Vec::new(),
+                    plugin: Some("tune".into()),
+                },
+            ],
             ..ViewCtx::default()
         };
         let n = names(&model);
@@ -326,6 +337,7 @@ mod tests {
             "exclude_object",
             "force_move",
             "gcode_macro START_PRINT",
+            "gcode_macro TUNE_SWEEP",
         ] {
             assert!(settings.get(section).is_some(), "{section} is missing");
             assert!(config.get(section).is_some(), "{section} is missing");

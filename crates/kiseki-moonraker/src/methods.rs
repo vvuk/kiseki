@@ -1359,6 +1359,7 @@ mod tests {
                 visible: true,
                 group: None,
                 params: Vec::new(),
+                plugin: None,
             }],
             ..Default::default()
         });

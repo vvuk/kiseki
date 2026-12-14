@@ -119,13 +119,15 @@ pub enum StateRef {
         path: String,
     },
     /// `printer.ext.<name>.<key>`: an extension's value, resolved at
-    /// evaluation (extensions register after the config loads; section
-    /// 7.6). A string at load: the value's text.
+    /// evaluation (section 7.6). Typed by a plugin manifest's `object`;
+    /// without one a string: the value's text.
     Ext {
         /// The extension.
         name: String,
         /// Its key.
         key: String,
+        /// The manifest's type of the field, or [`Type::Str`].
+        ty: Type,
     },
 }
 
@@ -134,7 +136,7 @@ impl StateRef {
     pub fn name(&self) -> String {
         match self {
             StateRef::Field { id, path, .. } => format!("printer.{id}.{path}"),
-            StateRef::Ext { name, key } => format!("printer.ext.{name}.{key}"),
+            StateRef::Ext { name, key, .. } => format!("printer.ext.{name}.{key}"),
         }
     }
 

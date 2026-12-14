@@ -512,6 +512,8 @@ export interface MacroInfo {
   visible: boolean;
   group: string | null;
   params: MacroParamInfo[];
+  /** The plugin declaring this command; absent for a `gcode-macro`. */
+  plugin?: string;
 }
 export interface MacrosResult {
   macros: MacroInfo[];

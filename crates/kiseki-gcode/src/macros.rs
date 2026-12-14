@@ -35,8 +35,8 @@
 use crate::Interpreter;
 use kiseki_api::objects::Kind;
 use kiseki_config::macros::{
-    Arg, Env, MAX_CALL_DEPTH, MAX_WHILE_PASSES, MacroDef, Macros, Num, StateRef, StepKind, Value,
-    WordT, line,
+    Arg, Env, MAX_CALL_DEPTH, MAX_WHILE_PASSES, MacroDef, Macros, Num, StateRef, StepKind, Type,
+    Value, WordT, line,
 };
 use kiseki_machine::Machine;
 use std::sync::Arc;
@@ -133,7 +133,7 @@ impl StateView<'_> {
     fn read(&self, r: &StateRef) -> Result<Value, String> {
         let (id, kind, path) = match r {
             StateRef::Field { id, kind, path } => (id.as_str(), *kind, path.as_str()),
-            StateRef::Ext { name, key } => return self.ext(name, key),
+            StateRef::Ext { name, key, ty } => return self.ext(name, key, *ty),
         };
         let name = r.name();
         // Machine values are f64: the shortest decimal that round-trips.
@@ -352,10 +352,11 @@ impl StateView<'_> {
         json_value(name, v)
     }
 
-    /// `printer.ext.<name>.<key>`: resolved now (section 7.6). A number,
-    /// string or boolean reads as its text; an unknown extension or key,
-    /// `null`, or a structure is an error.
-    fn ext(&self, ext: &str, key: &str) -> Result<Value, String> {
+    /// `printer.ext.<ext>.<key>`: resolved now (section 7.6), of the
+    /// manifest's type `ty`; a string field (or one no manifest types)
+    /// takes a number or boolean as its text. An unknown extension or
+    /// key, `null`, a structure or a value of another type is an error.
+    fn ext(&self, ext: &str, key: &str, ty: Type) -> Result<Value, String> {
         let name = format!("printer.ext.{ext}.{key}");
         let o = self
             .it
@@ -368,8 +369,14 @@ impl StateView<'_> {
             .get(key)
             .ok_or_else(|| format!("{name}: extension `{ext}` has no `{key}`"))?;
         match json_value(&name, v)? {
-            Value::Str(s) => Ok(Value::Str(s)),
-            other => Ok(Value::Str(other.render())),
+            Value::Str(s) if ty == Type::Str => Ok(Value::Str(s)),
+            other if ty == Type::Str => Ok(Value::Str(other.render())),
+            other if other.ty() == ty => Ok(other),
+            other => Err(format!(
+                "{name}: the plugin's manifest makes it a {}, the extension gave a {}",
+                ty.name(),
+                other.ty().name()
+            )),
         }
     }
 }

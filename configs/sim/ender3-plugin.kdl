@@ -1,0 +1,26 @@
+// TEST FIXTURE, simulator only: the test-fixture Ender 3 with the example
+// plugin of `plugin-example/` and a macro that calls one of its commands
+// and reads its object (docs/config.md "Plugins").
+format-version 1
+include "../printers/ender3-skr-mini-test-fixture.kdl"
+
+plugin "example" path="plugin-example" {
+    sweeps-to-keep 3
+}
+
+gcode-macro "SWEEP_X" group="calibration" {
+    description "Sweep X with the example plugin"
+    gcode """
+        ECHO sweeping X
+        EXAMPLE_SWEEP AXIS=x FREQ_END=100
+        """
+}
+
+// The plugin's object, typed by its manifest: `busy` is a bool.
+gcode-macro "EXAMPLE_IDLE" {
+    gcode """
+        IF {printer.ext.example.busy}
+          ABORT the example plugin is busy
+        END
+        """
+}

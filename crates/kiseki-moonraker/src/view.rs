@@ -1154,13 +1154,24 @@ pub(crate) mod tests {
     #[test]
     fn the_stage_three_objects_are_built_from_the_model() {
         let ctx = ViewCtx {
-            macros: vec![kiseki_api::MacroInfo {
-                name: "START_PRINT".into(),
-                description: "warm up".into(),
-                visible: true,
-                group: None,
-                params: Vec::new(),
-            }],
+            macros: vec![
+                kiseki_api::MacroInfo {
+                    name: "START_PRINT".into(),
+                    description: "warm up".into(),
+                    visible: true,
+                    group: None,
+                    params: Vec::new(),
+                    plugin: None,
+                },
+                kiseki_api::MacroInfo {
+                    name: "TUNE_SWEEP".into(),
+                    description: "a plugin's command".into(),
+                    visible: true,
+                    group: None,
+                    params: Vec::new(),
+                    plugin: Some("tune".into()),
+                },
+            ],
             ..ViewCtx::default()
         };
         let v = build(&model(), &ctx);
@@ -1193,6 +1204,12 @@ pub(crate) mod tests {
         assert_eq!(v["mcu"]["last_stats"]["bytes_read"], json!(200));
         assert_eq!(v["probe"]["name"], json!("eddy eddy"));
         assert_eq!(v["gcode_macro START_PRINT"], json!({}));
+        // A plugin's command is listed as a macro (it is one for a front end).
+        assert_eq!(v["gcode_macro TUNE_SWEEP"], json!({}));
+        assert_eq!(
+            v["gcode"]["commands"]["TUNE_SWEEP"]["help"],
+            json!("a plugin's command")
+        );
         assert_eq!(
             v["gcode"]["commands"]["START_PRINT"]["help"],
             json!("warm up")
