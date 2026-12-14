@@ -258,6 +258,7 @@ run on hardware.
 | extensions slices 2 to 5 (Python, sessions) | `docs/extensions-proposal.md` |
 | plugins: `plugin.kdl` manifest, extension hosts in any language, streams, excitation, artifacts, `motor-offset` stage libraries (accepted 2026-12-14; slice P1a, the manifest at load, built: above) | `docs/plugin-interface-proposal.md` |
 | typed actions apart from the G-code stream (fan, heater target, G-code offset, speed and flow; design decided 2026-12-12/13, not built) | `docs/explicit-actions-proposal.md` |
+| `step-output "precise-ring"` on the STM32H7 (Sovol Zero main first; per-port STEP event words, 10 kHz tick; accepted 2026-12-14, not built, K-764) | `docs/h7-precise-ring-proposal.md` |
 
 ## In progress
 

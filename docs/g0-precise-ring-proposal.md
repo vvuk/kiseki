@@ -59,7 +59,9 @@ e3-v3.0`, `btt-ebb36-v1.2`), alongside `burst`, `precise-interrupt`, and
   or `BASEPRI` chips avoid it).
 * For STM32H7 (which has `precise-dma`) or STM32F1 (not built here; F1
   has 20 KiB RAM and uses `TIM2`/`TIM3` cascaded for the 32-bit device
-  tick).
+  tick). The H7 port is proposed in `docs/h7-precise-ring-proposal.md`
+  (ACCEPTED 2026-12-14, 10 kHz tick on the H7, K-764), with a per-port STEP event format that keeps this
+  one-port format as its W = 1 case.
 
 ## 2. Why this beats `precise-interrupt` and Round A/B
 
