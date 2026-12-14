@@ -310,7 +310,7 @@ from="eddy:LDC" bus="ldc-i2c"`.
 ### Flashing (`--flash`)
 
 Code: [`crates/kiseki-flash`](../../crates/kiseki-flash/src/lib.rs).
-Design: [`docs/firmware-flash-proposal.md`](../firmware-flash-proposal.md).
+Guide: [`docs/user/05-flashing.md`](../user/05-flashing.md).
 
 `--flash` hands the built image to `kiseki-flash`, a library whose only
 contact with the system is its `Env` trait. That is what lets the flows

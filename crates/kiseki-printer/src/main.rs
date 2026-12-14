@@ -987,7 +987,6 @@ fn run(o: Opts) -> Result<i32, String> {
         (None, true) => None,
     };
     let pacer = if !o.sim {
-        errln!("devices: real, from the config");
         None
     } else if virtual_time {
         match pace {

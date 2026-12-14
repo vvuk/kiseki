@@ -985,8 +985,8 @@ What is locked (lock files in the lock directory, "Lock directory" below):
   refused again as soon as it comes back as a Kiseki device. While the
   board is in its bootloader it has no Kiseki identity: only the node
   lock applies there (held only while some process has that port open),
-  so any opener reaches it. The future flash tool
-  (`docs/firmware-flash-proposal.md` 4.2) must therefore hold the
+  so any opener reaches it. The flash tool
+  must therefore hold the
   identity lock itself for the whole flash and match the bootloader by
   USB port, not by name; the primitive is there: one owner may hold the
   old and the new id at once, with no port open
@@ -1124,8 +1124,7 @@ different users (above); the local denial
 of service above; a board whose identity cannot be read when it is opened
 by path (sysfs not mounted and no by-id link: a container) is locked by
 its node only; a board in its bootloader (not a Kiseki USB name) has no
-identity, so the flash tool must hold the identity itself
-(`docs/firmware-flash-proposal.md` 4.2). The node of a USB board no
+identity, so the flash tool must hold the identity itself. The node of a USB board no
 longer outlives its port, so a `ttyACM*` number another board gets after
 an unplug is never blocked (review finding 6). Hardware test 227.
 

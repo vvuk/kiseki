@@ -105,7 +105,7 @@ mod board {
 /// The build hash as image metadata: a static the host's `cargo build-fw
 /// --flash --elf` finds by name in the ELF's symbol table and reads, so a
 /// prebuilt image is checked against the config it is flashed for before any
-/// board is touched (`docs/firmware-flash-proposal.md`, "Flashing a prebuilt
+/// board is touched (`docs/user/05-flashing.md`, "Flashing a prebuilt
 /// image"). Read through `black_box` below so it stays in flash, no `unsafe`.
 static IMAGE_BUILD_HASH: u64 = board::BOARD_HASH;
 

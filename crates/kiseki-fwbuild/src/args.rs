@@ -61,7 +61,7 @@ pub struct Args {
     pub test_layer: Option<(std::path::PathBuf, String)>,
 }
 
-/// The flags of the flash step (`docs/firmware-flash-proposal.md` section 5).
+/// The flags of the flash step (`docs/user/05-flashing.md`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FlashArgs {
     /// `--flash-method`.

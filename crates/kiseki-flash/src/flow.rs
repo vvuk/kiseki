@@ -71,11 +71,6 @@ pub(crate) enum Known {
     Unknown(String),
 }
 
-/// The one warning before every reset: short, yellow, one line.
-pub(crate) fn reset_warning(name: &str) -> String {
-    format!("Flashing resets {name}: its drivers release, an unbraked Z axis DROPS")
-}
-
 /// The names of the Kiseki USB devices found, for a list block.
 pub(crate) fn id_list(devs: &[(String, PathBuf)]) -> Vec<String> {
     devs.iter().map(|(i, _)| i.clone()).collect()
@@ -390,13 +385,11 @@ pub(crate) fn check_known(
                     )));
                 }
                 crate::out::note(env, &format!("{name}: {what} (--force-release)"));
-                crate::out::note(env, &reset_warning(name));
             }
         }
         Known::Unknown(why) => {
             unknown_state = true;
             crate::out::note(env, &format!("State unknown: {why}"));
-            crate::out::note(env, &reset_warning(name));
             if req.accept_unknown_state {
                 crate::out::note(env, "--accept-unknown-state: continuing");
             } else if !env.interactive() {
@@ -414,9 +407,7 @@ pub(crate) fn check_known(
                      help: run it on a terminal, or, after supporting the axes, with --accept-unknown-state{identity}"
                 )));
             } else {
-                confirm.push(format!(
-                    "the state of {name} is unknown ({why}): its drivers release"
-                ));
+                confirm.push(format!("the state of {name} is unknown ({why})"));
             }
         }
     }
@@ -648,9 +639,6 @@ fn probe_rest(
         crate::out::blank(env);
         // Only a board that is running resets into its bootloader; the
         // unknown and probe-only cases printed their own warning above.
-        if matches!(known, Known::State(_)) {
-            crate::out::note(env, &reset_warning(&name));
-        }
         if !crate::confirm::go_ahead(env) {
             return Err(Failure::refused("not confirmed"));
         }

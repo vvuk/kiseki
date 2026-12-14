@@ -1123,6 +1123,7 @@ name = "kiseki-kdl"
 version = "0.1.0"
 dependencies = [
  "kdl",
+ "kiseki-style",
 ]
 
 [[package]]
@@ -1146,6 +1147,10 @@ dependencies = [
  "postcard-schema",
  "serde",
 ]
+
+[[package]]
+name = "kiseki-style"
+version = "0.1.0"
 
 [[package]]
 name = "lalrpop"

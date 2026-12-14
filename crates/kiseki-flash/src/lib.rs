@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The firmware flash step (`docs/firmware-flash-proposal.md`, slice 1).
+//! The firmware flash step (`docs/dev/11-build-system.md`, "Flashing").
 //!
 //! One library that `cargo build-fw --flash` calls (and later the daemon): no command-line parsing here. The caller describes the
 //! image and the device ([`Target`]) and what the user asked for
@@ -1062,14 +1062,8 @@ pub fn choose_method(t: &Target, over: Option<Method>) -> Result<(Method, String
 }
 
 fn not_built(m: Method, t: &Target) -> String {
-    let slice = match (m, t.link) {
-        (Method::Katapult, LinkClass::Can) => "slice 4",
-        (Method::Katapult, _) => "slice 2",
-        (Method::Rp2040Rom, _) => "slice 3",
-        (Method::ProbeRs, _) => "slice 1",
-    };
     format!(
-        "flash method {} for {} is not built yet ({slice} of docs/firmware-flash-proposal.md)\n\
+        "flash method {} for {} is not built yet\n\
          help: with a debug probe wired to this board, --flash-method probe-rs; otherwise flash by hand (docs/user/05-flashing.md)",
         m.name(),
         t.device.as_deref().unwrap_or(&t.board)

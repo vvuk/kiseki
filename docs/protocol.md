@@ -378,9 +378,8 @@ none, the simulator by default). User decision 2026-12-02 (before it was
 so its low 6 bytes, low byte first, are the chip's Katapult CAN UUID
 (`docs/katapult-interface.md` "fasthash64 and the CAN UUID"). The flash
 step compares it with the UID it reads through the debug probe, so it
-writes only the board whose state it checked
-(`docs/firmware-flash-proposal.md` section 11), and addresses the Katapult
-node a CAN board resets into by it (section 14). A read like the rest of
+writes only the board whose state it checked, and addresses the Katapult
+node a CAN board resets into by it. A read like the rest of
 Describe: it never restarts the host-loss timer. The meaning change is
 folded into `SCHEMA_HASH` by `SEMANTIC_REVISION` (below).
 

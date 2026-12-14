@@ -975,7 +975,7 @@ where
 }
 
 /// The state reads over any link (requests that exist in this schema:
-/// Describe and Position per motor; heaters are not read, see `docs/firmware-flash-proposal.md`).
+/// Describe and Position per motor; heaters are not read, K-515).
 pub fn read_state<L: kiseki_link::BlockingLink>(c: &mut Client<L>) -> Result<BoardState, String>
 where
     L::Error: std::fmt::Debug,

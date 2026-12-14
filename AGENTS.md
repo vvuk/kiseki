@@ -104,7 +104,7 @@ decisions and "as built" sections; their status is in
 | `explicit-actions` | typed actions (fan, heater, Z offset, speed and flow) apart from the G-code stream |
 | `daemon`, `daemon-front-door`, `binaries`, `monitor-in-daemon` | the daemon, API tokens and threat model, the programs, the monitor feed in the daemon |
 | `api-object-model` | the remote API's object model, subscriptions, schema |
-| `firmware-build`, `firmware-flash`, `fw-test-configs`, `board-mode-config` | building and flashing images, test configs, board mode |
+| `firmware-build`, `fw-test-configs`, `board-mode-config` | building images, test configs, board mode |
 | `firmware-contexts`, `driver-table` | firmware execution contexts; every stepper driver known at build time |
 | `step-timing`, `h7-dma-step-output` | precisely timed steps; the H7 DMA playback |
 | `motion-shaping`, `kinematics-trait`, `gcode-offset` | input shaping and pressure advance; kinematics as a trait; live G-code offset (babystepping) |

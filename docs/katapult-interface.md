@@ -556,8 +556,7 @@ bootloader through Kiseki's own bootloader request):
 4. On `0x3F0`: `[0x11, uuid..., 128]`; the node now listens on `0x200` and replies on `0x201`.
 5. The framed protocol over `0x200`/`0x201`: connect, write blocks, EOF, complete. `CMD_GET_CANBUS_ID` (`0x16`) confirms the UUID of the node being talked to.
 
-What slice 4 does with this (ksk-z91r, `docs/firmware-flash-proposal.md`
-section 14): step 2 (`[0x12]`) is NOT sent: a board that just reset into
+What the CAN flash does with this (ksk-z91r): step 2 (`[0x12]`) is NOT sent: a board that just reset into
 Katapult has no node id (question 9), and the set-id rule frees id 128
 from a stale holder; step 3 is the wait (query until the computed UUID
 answers); step 4 as described; step 5 starts with GET_CANBUS_ID.

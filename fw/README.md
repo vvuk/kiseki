@@ -3361,8 +3361,7 @@ run is hardware test 231):** `cargo build-fw <printer.kdl> --device NAME
 --flash` flashes a Katapult USB board through Kiseki's own Katapult client
 (bootloader request, Katapult matched on the same USB port path, every
 block read back, build hash checked after); a board already waiting in
-Katapult with `--port <node>`. `docs/user/05-flashing.md` and
-`docs/firmware-flash-proposal.md` section 12. The manual flashtool path
+Katapult with `--port <node>`. `docs/user/05-flashing.md`. The manual flashtool path
 below stays the fallback.
 
 Prerequisite: Katapult is installed on the board (built for STM32G0B1, USB,

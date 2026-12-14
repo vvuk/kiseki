@@ -755,8 +755,7 @@ private lock directory, a fake by-id directory and a fake `probe-rs` on a
 test `PATH` (`crates/kiseki-flash/tests/pty.rs`, in the `realtime` test
 group), never a real board or probe; `crates/kiseki-flash/tests/dead_host.rs`
 retries a refused flash against a dead host's board in virtual time and
-checks every request it sends is a read. `docs/firmware-flash-proposal.md`
-section 11.
+checks every request it sends is a read.
 
 ## Developing for a printer host that cannot build
 

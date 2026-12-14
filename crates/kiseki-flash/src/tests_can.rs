@@ -376,8 +376,7 @@ fn flashes_by_the_computed_uuid_and_comes_back() {
             .contains(&crate::katapult::proto::GET_CANBUS_ID)
     );
     drop(n);
-    assert!(e.said(&format!("Katapult node {}", uuid_hex(&uuid()))));
-    assert!(e.said("GET_CANBUS_ID confirms the UUID"));
+    assert!(e.said(&format!("Found Katapult node {}", uuid_hex(&uuid()))));
 }
 
 /// The simulated device's `kiseki/describe` and the host's computation of

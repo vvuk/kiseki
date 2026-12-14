@@ -555,7 +555,7 @@ fn moving_is_refused_even_forced() {
 }
 
 #[test]
-fn enabled_driver_refused_then_forced_with_the_warning() {
+fn enabled_driver_refused_then_forced() {
     let mut f = Fake::new("en-11");
     f.now.get_mut("/dev/ttyACM0").unwrap().1.state = Ok(BoardState {
         uid_hash: Some(kiseki_proto::identity::uid_hash(&UID)),
@@ -588,7 +588,9 @@ fn enabled_driver_refused_then_forced_with_the_warning() {
     assert!(
         f.log()
             .iter()
-            .any(|l| l.contains("Flashing resets mcu") && l.contains("Z axis DROPS"))
+            .any(|l| l.starts_with("say mcu: motor 2 is enabled and holding (--force-release)")),
+        "{:?}",
+        f.log()
     );
 }
 
@@ -624,12 +626,12 @@ fn unknown_state_non_interactive_refuses_interactive_asks() {
     run(target("us-15"), probe_req(), &mut f).unwrap();
     // one question only
     assert_eq!(f.log().iter().filter(|l| l.starts_with("ask")).count(), 1);
-    // And one reset warning: the unknown state printed its own; the
-    // running-board warning would be false here (finding 12).
+    // One confirmation line: the state is unknown, and no other reset
+    // warning would be true here (finding 12).
     assert_eq!(
         f.log()
             .iter()
-            .filter(|l| l.contains("Flashing resets mcu"))
+            .filter(|l| l.contains("the state of mcu is unknown"))
             .count(),
         1,
         "{:?}",
@@ -1174,7 +1176,6 @@ fn the_notice_before_the_write_names_probe_chip_and_board() {
     let notice = i("say Debug probe: [0]: J-Link");
     assert!(log[notice].contains("STM32G0B1RE"), "{}", log[notice]);
     assert!(i("say Identity checked: the chip behind it is mcu") > notice);
-    assert!(i("say Flashing resets mcu") > notice);
     assert!(i("ask Continue?") < i("run probe-rs download"));
 }
 

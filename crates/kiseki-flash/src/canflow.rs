@@ -443,7 +443,7 @@ fn running(
                 kiseki_proto::BootloaderKind::Katapult | kiseki_proto::BootloaderKind::Simulated,
             ) => {
                 crate::out::blank(env);
-                env.say("Entering Katapult");
+                env.say("Entering Katapult...");
             }
             Ok(k) => {
                 return Err(Failure::refused_written(format!(
@@ -514,7 +514,7 @@ fn wait_for_node(
             ))
         })?;
         if r.nodes.contains(uuid) {
-            env.say(&format!("Katapult node {}", uuid_hex(uuid)));
+            env.say(&format!("Found Katapult node {}", uuid_hex(uuid)));
             return Ok(());
         }
         for u in r.nodes {
@@ -598,7 +598,6 @@ fn session_write(
             )));
         }
     }
-    env.say("GET_CANBUS_ID confirms the UUID");
     write_session(p, env, name, c, img, &at, &again)
 }
 

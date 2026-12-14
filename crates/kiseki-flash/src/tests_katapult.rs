@@ -450,7 +450,7 @@ fn energised_and_moving_boards() {
         },
     )
     .unwrap();
-    assert!(f.logged("say Flashing resets mcu"));
+    assert!(f.logged("say mcu: motor 2 is enabled and holding (--force-release)"));
 
     // moving: refused whatever the flags
     let mut f = KFake::new();
@@ -938,7 +938,7 @@ fn the_first_block_is_described_before_the_write() {
     assert!(
         f.log()
             .iter()
-            .any(|l| l.contains("Flash before writing: the current image")),
+            .any(|l| l.contains("Existing contents: application firmware")),
         "{:?}",
         f.log()
     );

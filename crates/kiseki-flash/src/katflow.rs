@@ -155,7 +155,6 @@ pub(crate) fn confirm_reset(
         }
     } else if env.interactive() && !p.request.yes {
         crate::out::blank(env);
-        crate::out::note(env, &crate::flow::reset_warning(name));
         if !crate::confirm::go_ahead(env) {
             return Err(Failure::refused("not confirmed"));
         }
@@ -452,7 +451,7 @@ pub fn describe_first_block(b: &[u8], app_start: u32, flash_end: u32) -> String 
         && reset & 1 == 1
         && (app_start..flash_end).contains(&(reset & !1))
     {
-        "the current image (stack and reset vector as expected)".into()
+        "application firmware".into()
     } else {
         format!("neither erased nor a vector table (first words {sp:#010x} {reset:#010x})")
     }
@@ -530,7 +529,7 @@ pub(crate) fn write_session(
     let last = info.app_start + ((total.max(1) - 1) * block) as u32;
     match c.preflight(info.app_start, last, block) {
         Ok((first, _)) => env.say(&format!(
-            "Flash before writing: {}",
+            "Existing contents: {}",
             describe_first_block(&first, info.app_start, p.target.flash_end)
         )),
         Err(e) => {
