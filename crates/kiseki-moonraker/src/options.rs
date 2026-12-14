@@ -2,33 +2,121 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `ks-moonraker`'s options, and who is allowed to talk to it. Pure:
-//! arguments in, an [`Options`] (or a message) out.
+//! `ks-moonraker`'s options, and who is allowed to talk to it: the
+//! command line ([`Cli`], clap derive as every other program of the
+//! workspace) and what it means ([`Options`], pure).
 
+use clap::Parser;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
-/// The usage text (`--help`).
-pub const USAGE: &str = "\
-ks-moonraker [OPTIONS]: a Moonraker-compatible API in front of ks-printer
+const ABOUT: &str = "A Moonraker-compatible API in front of the Kiseki daemon";
 
-  --listen ADDR:PORT        serve here (default 127.0.0.1:7125)
-  --socket PATH             the daemon's Unix socket (default $XDG_RUNTIME_DIR/kiseki.sock)
-  --daemon-http ADDR:PORT   the daemon's TCP port, for uploads (default 127.0.0.1:8780)
-  --daemon-token-file PATH  a file holding one API token of the daemon
-  --trusted CIDR            a client address or range allowed to use the API
-                            (repeatable; at least one is required to listen
-                            on anything but loopback)
-  --cors ORIGIN             a browser origin allowed to use the API (repeatable)
-  --static DIR              serve a front-end build (Fluidd, Mainsail) from DIR
-  --data DIR                the shim's own data directory (default
-                            $XDG_DATA_HOME/kiseki-moonraker/<printer>)
-  --help, --version
+const LONG_ABOUT: &str = "\
+Serve a Moonraker-compatible HTTP and JSON-RPC 2.0 WebSocket API in front of a running \
+ks-printer, so that the Klipper web front ends (Fluidd, Mainsail) can drive a Kiseki printer.
 
-Everything the printer does is done by the daemon; this program only
-translates. It has no authentication of its own in this stage: a request
-from outside the trusted ranges is answered 401.
-";
+Everything the printer does is done by the daemon; this program only translates. It is an \
+ordinary API client of the daemon (its Unix socket, and its HTTP port for uploads) and runs on \
+the daemon's own host.
+
+It has no authentication of its own: a client on loopback is always served, any other \
+address must be in a --trusted range (else 401), and a browser page's origin must be the \
+shim's own or in the --cors list.";
+
+const AFTER_HELP: &str = "\
+Examples:
+  ks-moonraker
+  ks-moonraker --listen 0.0.0.0:7125 --trusted 192.168.1.0/24
+  ks-moonraker --static /srv/fluidd";
+
+/// `ks-moonraker`'s command line.
+#[derive(Parser, Debug)]
+#[command(
+    name = "ks-moonraker",
+    version,
+    about = ABOUT,
+    long_about = LONG_ABOUT,
+    after_help = AFTER_HELP,
+    max_term_width = 100
+)]
+pub struct Cli {
+    /// Serve here. An address that is not loopback needs at least one
+    /// --trusted range.
+    #[arg(long, value_name = "ADDR:PORT", default_value = DEFAULT_LISTEN)]
+    pub listen: String,
+    /// The daemon's Unix socket (default $XDG_RUNTIME_DIR/kiseki.sock;
+    /// required when XDG_RUNTIME_DIR is not set).
+    #[arg(long, value_name = "PATH")]
+    pub socket: Option<PathBuf>,
+    /// The daemon's TCP port, which uploads go through.
+    #[arg(long = "daemon-http", value_name = "ADDR:PORT", default_value = kiseki_api::DEFAULT_ADDR)]
+    pub daemon_http: String,
+    /// A file holding one API token of the daemon, if it needs one.
+    #[arg(long = "daemon-token-file", value_name = "PATH")]
+    pub daemon_token_file: Option<PathBuf>,
+    /// A client address or range allowed to use the API (repeatable).
+    #[arg(long, value_name = "CIDR", value_parser = Cidr::parse)]
+    pub trusted: Vec<Cidr>,
+    /// A browser origin allowed to use the API (repeatable; `*` and
+    /// `*.suffix` are allowed).
+    #[arg(long, value_name = "ORIGIN")]
+    pub cors: Vec<String>,
+    /// Serve a front-end build (Fluidd, Mainsail) from DIR on the same
+    /// port.
+    #[arg(long = "static", value_name = "DIR")]
+    pub static_dir: Option<PathBuf>,
+    /// The shim's own data directory (default
+    /// $XDG_DATA_HOME/kiseki-moonraker/<printer>).
+    #[arg(long, value_name = "DIR")]
+    pub data: Option<PathBuf>,
+}
+
+impl Cli {
+    /// What this command line means, or why it is refused.
+    pub fn options(self) -> Result<Options, String> {
+        let o = Options {
+            listen: self.listen,
+            socket: self.socket.or_else(kiseki_api::default_socket),
+            daemon_http: self.daemon_http,
+            daemon_token_file: self.daemon_token_file,
+            trusted: self.trusted,
+            cors: self.cors,
+            static_dir: self.static_dir,
+            data: self.data,
+        };
+        o.check()?;
+        Ok(o)
+    }
+
+    /// Parse the process's arguments and work out the options; a usage
+    /// error exits 64 (`EX_USAGE`, as `ks` and `ks-printer` do), help and
+    /// version 0.
+    pub fn options_or_exit() -> Options {
+        use clap::CommandFactory as _;
+        let err = match Cli::try_parse() {
+            Ok(cli) => match cli.options() {
+                Ok(o) => return o,
+                Err(e) => Cli::command().error(clap::error::ErrorKind::ValueValidation, e),
+            },
+            Err(e) => e,
+        };
+        let code = exit_code(err.kind());
+        // Nothing useful to do if the terminal is gone.
+        let _ = err.print();
+        std::process::exit(code)
+    }
+}
+
+/// The exit code of a command-line error: 0 for help and version, 64
+/// (usage) for everything else.
+pub fn exit_code(kind: clap::error::ErrorKind) -> i32 {
+    use clap::error::ErrorKind;
+    match kind {
+        ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => 0,
+        _ => 64,
+    }
+}
 
 /// Where the shim listens by default.
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:7125";
@@ -136,49 +224,7 @@ impl Default for Options {
     }
 }
 
-/// What `parse` answers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Parsed {
-    /// Run with these.
-    Run(Box<Options>),
-    /// Print this and exit 0.
-    Print(String),
-}
-
 impl Options {
-    /// Parse the arguments (without the program name).
-    pub fn parse(args: &[String]) -> Result<Parsed, String> {
-        let mut o = Options::default();
-        let mut it = args.iter();
-        let need = |v: Option<&String>, what: &str| -> Result<String, String> {
-            v.cloned().ok_or_else(|| format!("{what} needs a value"))
-        };
-        while let Some(a) = it.next() {
-            match a.as_str() {
-                "--help" | "-h" => return Ok(Parsed::Print(USAGE.into())),
-                "--version" | "-V" => {
-                    return Ok(Parsed::Print(format!("{}\n", crate::version())));
-                }
-                "--listen" => o.listen = need(it.next(), "--listen")?,
-                "--socket" => o.socket = Some(PathBuf::from(need(it.next(), "--socket")?)),
-                "--daemon-http" => o.daemon_http = need(it.next(), "--daemon-http")?,
-                "--daemon-token-file" => {
-                    o.daemon_token_file =
-                        Some(PathBuf::from(need(it.next(), "--daemon-token-file")?));
-                }
-                "--trusted" => o.trusted.push(Cidr::parse(&need(it.next(), "--trusted")?)?),
-                "--cors" => o.cors.push(need(it.next(), "--cors")?),
-                "--static" => o.static_dir = Some(PathBuf::from(need(it.next(), "--static")?)),
-                "--data" => o.data = Some(PathBuf::from(need(it.next(), "--data")?)),
-                other => {
-                    return Err(format!("unknown option {other} (--help for the options)"));
-                }
-            }
-        }
-        o.check()?;
-        Ok(Parsed::Run(Box::new(o)))
-    }
-
     /// Refusals that do not depend on anything outside the options.
     fn check(&self) -> Result<(), String> {
         let addr: SocketAddr = self
@@ -330,16 +376,24 @@ fn origin_host(origin: &str) -> String {
 mod tests {
     use super::*;
 
-    fn args(words: &[&str]) -> Vec<String> {
-        words.iter().map(|w| w.to_string()).collect()
+    /// Parse a command line as the process would (without the program
+    /// name), and work out the options.
+    fn parse(words: &[&str]) -> Result<Options, String> {
+        Cli::try_parse_from(std::iter::once("ks-moonraker").chain(words.iter().copied()))
+            .map_err(|e| e.to_string())
+            .and_then(Cli::options)
+    }
+
+    #[test]
+    fn the_command_line_definition_is_consistent() {
+        use clap::CommandFactory as _;
+        Cli::command().debug_assert();
     }
 
     #[test]
     fn the_defaults_are_loopback_and_the_daemons_own_addresses() {
         // The default socket needs XDG_RUNTIME_DIR; pass one.
-        let Parsed::Run(o) = Options::parse(&args(&["--socket", "/run/k.sock"])).unwrap() else {
-            panic!("runs");
-        };
+        let o = parse(&["--socket", "/run/k.sock"]).unwrap();
         assert_eq!(o.listen, "127.0.0.1:7125");
         assert_eq!(o.daemon_http, kiseki_api::DEFAULT_ADDR);
         assert_eq!(o.socket, Some(PathBuf::from("/run/k.sock")));
@@ -348,53 +402,93 @@ mod tests {
 
     #[test]
     fn a_public_port_needs_a_trusted_range() {
-        let e = Options::parse(&args(&[
-            "--socket",
-            "/run/k.sock",
-            "--listen",
-            "0.0.0.0:7125",
-        ]))
-        .unwrap_err();
+        let e = parse(&["--socket", "/run/k.sock", "--listen", "0.0.0.0:7125"]).unwrap_err();
         assert!(e.contains("--trusted"), "{e}");
         assert!(
-            Options::parse(&args(&[
+            parse(&[
                 "--socket",
                 "/run/k.sock",
                 "--listen",
                 "0.0.0.0:7125",
                 "--trusted",
                 "192.168.1.0/24",
-            ]))
+            ])
             .is_ok()
         );
     }
 
     #[test]
     fn bad_arguments_are_named() {
+        assert!(parse(&["--nope"]).unwrap_err().contains("--nope"));
         assert!(
-            Options::parse(&args(&["--nope"]))
+            parse(&["--listen"])
                 .unwrap_err()
-                .contains("--nope")
+                .contains("a value is required"),
+            "clap says which option wants a value"
         );
         assert!(
-            Options::parse(&args(&["--listen"]))
-                .unwrap_err()
-                .contains("needs a value")
-        );
-        assert!(
-            Options::parse(&args(&["--socket", "/s", "--listen", "nope"]))
+            parse(&["--socket", "/s", "--listen", "nope"])
                 .unwrap_err()
                 .contains("ADDR:PORT")
         );
         assert!(
-            Options::parse(&args(&["--socket", "/s", "--trusted", "10.0.0.0/40"]))
+            parse(&["--socket", "/s", "--trusted", "10.0.0.0/40"])
                 .unwrap_err()
                 .contains("at most /32")
         );
-        assert!(matches!(
-            Options::parse(&args(&["--help"])),
-            Ok(Parsed::Print(_))
-        ));
+        assert!(
+            parse(&["--socket", "/s", "--trusted", "nonsense"])
+                .unwrap_err()
+                .contains("not an IP address")
+        );
+        // `--help` and `--version` are clap's own, and exit 0.
+        for flag in ["--help", "-h", "--version", "-V"] {
+            let e = Cli::try_parse_from(["ks-moonraker", flag]).expect_err("clap prints and exits");
+            assert!(!e.use_stderr(), "{flag} goes to stdout");
+            assert_eq!(exit_code(e.kind()), 0, "{flag} exits 0");
+        }
+        // Every usage error exits 64, like `ks` and `ks-printer`.
+        for words in [&["--nope"][..], &["--listen"], &["--trusted", "nonsense"]] {
+            let e =
+                Cli::try_parse_from(std::iter::once("ks-moonraker").chain(words.iter().copied()))
+                    .expect_err("a usage error");
+            assert_eq!(exit_code(e.kind()), 64, "{words:?}");
+        }
+    }
+
+    /// Several options at once, each reaching the right field.
+    #[test]
+    fn every_option_reaches_its_field() {
+        let o = parse(&[
+            "--listen",
+            "0.0.0.0:7000",
+            "--socket",
+            "/run/k.sock",
+            "--daemon-http",
+            "10.0.0.2:8780",
+            "--daemon-token-file",
+            "/etc/ks/tokens",
+            "--trusted",
+            "10.0.0.0/8",
+            "--trusted",
+            "192.168.1.5",
+            "--cors",
+            "http://pi.local",
+            "--cors",
+            "*.example.com",
+            "--static",
+            "/srv/fluidd",
+            "--data",
+            "/var/lib/ks-moonraker",
+        ])
+        .expect("accepted");
+        assert_eq!(o.listen, "0.0.0.0:7000");
+        assert_eq!(o.daemon_http, "10.0.0.2:8780");
+        assert_eq!(o.daemon_token_file, Some(PathBuf::from("/etc/ks/tokens")));
+        assert_eq!(o.trusted.len(), 2);
+        assert_eq!(o.cors, vec!["http://pi.local", "*.example.com"]);
+        assert_eq!(o.static_dir, Some(PathBuf::from("/srv/fluidd")));
+        assert_eq!(o.data, Some(PathBuf::from("/var/lib/ks-moonraker")));
     }
 
     #[test]

@@ -12,6 +12,7 @@ name = "ks-moonraker"
 path = "src/main.rs"
 
 [dependencies]
+clap.workspace = true
 kiseki-api.workspace = true
 kiseki-httpd.workspace = true
 serde = { workspace = true, features = ["std"] }

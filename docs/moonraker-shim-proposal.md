@@ -473,10 +473,14 @@ not on hardware.
   nothing; and the daemon going away and coming back (the `disconnected`
   state, `503` for `printer.*`, both notifications, the subscription sent
   again in full, and service again afterwards).
-* Argument parsing is hand-rolled, as the other programs' was when this
-  was written; K-716 is moving them to `clap` derive and this one can
-  follow (K-728). Trying the shim with a real Fluidd and Mainsail is
-  K-727.
+* The arguments are `clap` derive (`options::Cli`), as every other
+  program of the workspace (K-728; they were hand-rolled while K-716 was
+  moving the others). `--help` and `--version` are clap's own, so
+  `--version` reads `ks-moonraker <version>`; `server.info` still
+  answers `ks-moonraker-<version>` as `moonraker_version`. The refusals
+  are unchanged: a non-loopback `--listen` without a `--trusted` range,
+  and no Unix socket to reach the daemon on. Trying the shim with a real
+  Fluidd and Mainsail is K-727.
 
 ### 11.1 Fix round (review of 2026-12-13)
 

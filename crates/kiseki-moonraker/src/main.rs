@@ -10,22 +10,11 @@
 // `kiseki-time`'s. The same reason as the library's.
 #![allow(clippy::disallowed_methods)]
 
-use kiseki_moonraker::options::Parsed;
-use kiseki_moonraker::{Options, Shim, server};
+use kiseki_moonraker::options::Cli;
+use kiseki_moonraker::{Shim, server};
 
 fn main() -> std::process::ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let opts = match Options::parse(&args) {
-        Ok(Parsed::Run(o)) => *o,
-        Ok(Parsed::Print(text)) => {
-            print!("{text}");
-            return std::process::ExitCode::SUCCESS;
-        }
-        Err(e) => {
-            eprintln!("ks-moonraker: {e}");
-            return std::process::ExitCode::from(64);
-        }
-    };
+    let opts = Cli::options_or_exit();
     let listen = opts.listen.clone();
     let socket = opts
         .socket

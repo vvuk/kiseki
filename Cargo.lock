@@ -1036,6 +1036,7 @@ dependencies = [
 name = "kiseki-moonraker"
 version = "0.1.0"
 dependencies = [
+ "clap",
  "kiseki-api",
  "kiseki-config",
  "kiseki-httpd",
