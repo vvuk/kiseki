@@ -28,6 +28,7 @@ mod mesh;
 mod neopixel;
 mod periph;
 mod precise_dma;
+mod precise_ring;
 mod print;
 mod resonance_towers;
 mod retraction;

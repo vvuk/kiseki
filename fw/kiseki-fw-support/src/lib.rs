@@ -12,6 +12,11 @@
 //!   count) from the chord and the incremental reciprocal, per-motor
 //!   queues, and the event interrupt without the hardware (pulse, DIR and
 //!   spacing rules, lateness, statistics, the advertised limit).
+//! * [`step_event_ring`] (no_std): precise-ring step output (G0): the
+//!   interval entries of every motor merged in the motion tick into one
+//!   time-ordered ring of BSRR writes (grouping, DIR as its own event,
+//!   coarsening above the event budget), the compare interrupt's player
+//!   against `StepIo`, the cost model and the advertised limit.
 //! * [`step_ring`] (no_std): precise step output by DMA playback: the
 //!   interval entries rendered into per-port rings of BSRR words with the
 //!   slot clamps, clearing, the exact unplayed-step count at a stop, the
@@ -118,6 +123,7 @@ pub mod spsc;
 pub mod stall;
 pub mod status_led;
 pub mod step;
+pub mod step_event_ring;
 pub mod step_interval;
 pub mod step_ring;
 pub mod sw_uart;

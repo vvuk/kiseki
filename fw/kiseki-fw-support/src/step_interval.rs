@@ -93,7 +93,7 @@
 //!   most one early, empty entry; none can be lost, because the handler's
 //!   own next instant is in its state and every entry re-arms it.
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
 /// Fixed-point bits of [`Chord`] and of the reciprocal (Q.24).
 pub const CHORD_BITS: u32 = 24;
@@ -1237,9 +1237,29 @@ impl SharedPlayStats {
         }
     }
 
+    /// The reader's reset request count (a handler restarts its maxima
+    /// when it changed).
+    #[inline(always)]
+    pub(crate) fn reset_req(&self) -> u32 {
+        self.reset_req.load(Ordering::Relaxed)
+    }
+
+    /// The lean level's counters (entries and steps).
+    #[inline(always)]
+    pub(crate) fn publish_lean(&self, s: &PlayStats) {
+        self.store(W_ENTRIES, s.entries);
+        self.store(W_STEPS, s.steps);
+    }
+
+    /// The busy total (stored last in every run).
+    #[inline(always)]
+    pub(crate) fn publish_busy(&self, busy: u32) {
+        self.store(BUSY, busy);
+    }
+
     /// Everything but the busy total (stored last by the caller).
     #[inline(never)]
-    fn publish(&self, s: &PlayStats) {
+    pub(crate) fn publish(&self, s: &PlayStats) {
         let v = [
             s.entries,
             s.pulses,
@@ -1980,7 +2000,7 @@ impl<const M: usize> Player<M> {
 /// One step's lateness `late` (device ticks, negative: early) into the
 /// histogram, the maximum and the late count (bench).
 #[inline(never)]
-fn note_late(s: &mut PlayStats, edges: &[u32; LATE_EDGES_NS.len()], late: i32) {
+pub(crate) fn note_late(s: &mut PlayStats, edges: &[u32; LATE_EDGES_NS.len()], late: i32) {
     let l = if late < 0 { 0 } else { late as u32 };
     s.late_max = s.late_max.max(l);
     let mut bin = edges.len();
@@ -2014,7 +2034,7 @@ const fn low_bit(a: u32) -> usize {
 
 /// The later of two device ticks (wrapping, within 2^31 of each other).
 #[inline(always)]
-const fn later(a: u32, b: u32) -> u32 {
+pub(crate) const fn later(a: u32, b: u32) -> u32 {
     if (b.wrapping_sub(a) as i32) > 0 { b } else { a }
 }
 
@@ -2027,6 +2047,81 @@ const fn all_bits(m: usize) -> u32 {
 }
 
 // ------------------------------------------------------------ limits
+
+/// The step event interrupt's life on the G0 timed outputs, in boot
+/// order: **not started** (reset), **running** (the board's `start()`,
+/// once, in `motion::install`, before the motion tick), **stopped** for
+/// good (the board's `stop()` after `start()`: `force_safe_levels` from
+/// the stall supervisor, the overrun guard's trip or a refused tick;
+/// `all_off`; nothing starts it again before reset).
+///
+/// A stop before `start()` (boot's `safe_outputs_early`, which forces the
+/// safe levels before anything runs) leaves it not started, so `start()`
+/// still runs it; every other stop before `start()` is terminal (panic,
+/// hard fault, bootloader entry) and never reaches `start()`. A `start()`
+/// after a stop, or a second one, is refused and changes nothing.
+///
+/// A stop by the stall supervisor raises `MotionStalled`, which
+/// `ClearFault` clears: motion may then resume, and every step handed to
+/// the timed output would sit unplayed (the line is masked) while fw-core
+/// and the host count it as moved. So the motion tick asks
+/// [`EventIrqStop::unplayable`] at its end: unless running, a tick with
+/// steps handed over or still waiting drops them and latches the
+/// lost-step lock-out (`InternalError`) at once (K-736 review finding 1).
+///
+/// Load and store only (the Cortex-M0+ has no atomic read-modify-write):
+/// `start()` runs once in thread mode before the motion tick, and a stop
+/// that preempts it is terminal.
+#[derive(Debug, Default)]
+pub struct EventIrqStop(AtomicU8);
+
+const IRQ_NOT_STARTED: u8 = 0;
+const IRQ_RUNNING: u8 = 1;
+const IRQ_STOPPED: u8 = 2;
+
+impl EventIrqStop {
+    /// Not started (const: a `static`, all zero).
+    pub const fn new() -> Self {
+        Self(AtomicU8::new(IRQ_NOT_STARTED))
+    }
+
+    /// The board's `start()`: running, when not started yet. `false`
+    /// (nothing changed): started before or stopped after a start; the
+    /// board then leaves the interrupt off.
+    #[inline(always)]
+    pub fn start(&self) -> bool {
+        if self.0.load(Ordering::Relaxed) != IRQ_NOT_STARTED {
+            return false;
+        }
+        self.0.store(IRQ_RUNNING, Ordering::Relaxed);
+        true
+    }
+
+    /// The board's `stop()`: stopped for good once started; before
+    /// `start()` (the boot's safe levels) nothing changes. A load and a
+    /// store: safe in any context, the panic and fault handlers included.
+    #[inline(always)]
+    pub fn stop(&self) {
+        if self.0.load(Ordering::Relaxed) != IRQ_NOT_STARTED {
+            self.0.store(IRQ_STOPPED, Ordering::Relaxed);
+        }
+    }
+
+    /// Stopped for good (after a start).
+    pub fn stopped(&self) -> bool {
+        self.0.load(Ordering::Relaxed) == IRQ_STOPPED
+    }
+
+    /// At the tick's end: `true` when the interrupt is not running
+    /// (stopped, or never started) and steps were handed over this tick
+    /// (`handed`) or wait to be played (`waiting`, asked only then: the
+    /// hot path pays one load): they can never play, so the caller drops
+    /// them and latches the lock-out.
+    #[inline(always)]
+    pub fn unplayable(&self, handed: bool, waiting: impl FnOnce() -> bool) -> bool {
+        self.0.load(Ordering::Relaxed) != IRQ_RUNNING && (handed || waiting())
+    }
+}
 
 /// Cost model of the timed output in device ticks ([`Limits::derive`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

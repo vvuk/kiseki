@@ -968,3 +968,45 @@ fn division_free_seed_is_the_exact_ceiling() {
         assert_eq!(super::seed(md), u32::MAX / md + 1, "md {md}");
     }
 }
+
+/// The event interrupt's life of both G0 timed outputs (K-736 review
+/// finding 1, delta D1): the boot's stop before `start()` leaves it
+/// startable and steps are then accepted; a stop after `start()` refuses
+/// steps for good, and no later `start()` clears it; before `start()`
+/// nothing is playable either; the waiting check runs only off the hot
+/// path.
+#[test]
+fn the_event_interrupt_stop_follows_the_boot_order() {
+    let asked = Cell::new(0u32);
+    let waiting = |w: bool| {
+        asked.set(asked.get() + 1);
+        w
+    };
+    // Boot: safe levels first (a stop), then start: steps accepted.
+    let s = EventIrqStop::new();
+    assert!(
+        s.unplayable(true, || waiting(false)),
+        "not started: unplayable"
+    );
+    s.stop();
+    assert!(!s.stopped());
+    assert!(s.start());
+    assert!(!s.unplayable(true, || waiting(true)));
+    assert!(!s.unplayable(false, || waiting(true)));
+    assert_eq!(asked.get(), 0, "the hot path does not ask");
+    // A second start is refused and changes nothing.
+    assert!(!s.start());
+    assert!(!s.unplayable(true, || waiting(true)));
+    // A stop after start: refused for good.
+    s.stop();
+    assert!(s.stopped());
+    assert!(!s.unplayable(false, || waiting(false)));
+    assert!(s.unplayable(true, || waiting(false)));
+    assert!(s.unplayable(false, || waiting(true)));
+    // A start after the stop does not clear it.
+    assert!(!s.start());
+    assert!(s.stopped());
+    assert!(s.unplayable(true, || waiting(false)));
+    s.stop();
+    assert!(s.stopped());
+}

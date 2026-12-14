@@ -2,12 +2,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Timed step output in the simulator: the firmware's mechanism
+//! Timed step output in the simulator: the firmware's mechanism run in
+//! virtual time against a simulated counter, recording a device tick per
+//! step ([`crate::SimOutputs::timed_log`]): precise-interrupt
 //! (`kiseki_fw_support::step_interval`: filler, per-motor queues, the
-//! event handler) run in virtual time against a simulated counter,
-//! recording a device tick per step ([`crate::SimOutputs::timed_log`]).
-//! Selected by [`crate::SimConfig::step_output`]; the burst recording stays
-//! the default.
+//! event handler) or precise-ring (`kiseki_fw_support::step_event_ring`:
+//! the merger, the event ring, the ring player). Selected by
+//! [`crate::SimConfig::step_output`]; the burst recording stays the
+//! default.
 //!
 //! The simulated handler runs at each armed instant (and at each pend, at
 //! the end of the motion tick's fill), so the recorded times are the ones
@@ -18,6 +20,9 @@
 //! when it is played, up to one motion tick before its recorded time (the
 //! simulated endstops read that count).
 
+use kiseki_fw_support::step_event_ring::{
+    EventRing, MergeStats, Merger, RING_EVENTS, RingPlayer, RingTiming, g0_ring,
+};
 use kiseki_fw_support::step_interval::{
     Chord, FillStats, Filler, LEAD_TICKS, MotorBits, Outcome, PlayStats, PlayTiming, Player,
     Queues, STATS_FULL, SharedPlayStats, StepIo,
@@ -52,6 +57,12 @@ pub enum SimStepOutput {
     Burst,
     /// Precisely timed steps (`docs/step-timing-proposal.md`).
     PreciseInterrupt(SimTimedSpec),
+    /// Precisely timed steps merged into one event ring in the motion
+    /// tick and played by a minimal compare interrupt
+    /// (`docs/g0-precise-ring-proposal.md`). A simulated printer gives it
+    /// to its STM32G0 devices only, as the firmware builds it for those
+    /// only; [`SimTimedSpec::handler_late`] delays every player entry.
+    PreciseRing(SimTimedSpec),
     /// Precise steps by DMA playback of per-port rings
     /// (`docs/h7-dma-step-output-proposal.md`; [`crate::precise_dma`]).
     /// A simulated printer gives it to its STM32H7 devices only, as the
@@ -62,10 +73,12 @@ pub enum SimStepOutput {
 /// The timed output's statistics (filler and handler).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TimedStats {
-    /// The motion tick's side.
+    /// The motion tick's side (precise-interrupt).
     pub fill: FillStats,
-    /// The event handler's side.
+    /// The event handler's side (either output).
     pub play: PlayStats,
+    /// The merger's side (precise-ring only).
+    pub ring: Option<MergeStats>,
 }
 
 const MOTORS: usize = 8;
@@ -129,26 +142,82 @@ impl StepIo for SimIo {
     }
 }
 
+/// The mechanism behind a [`TimedSim`] (one per simulated device, which
+/// holds it boxed: the variants' sizes do not matter).
+#[allow(clippy::large_enum_variant)]
+enum Backend {
+    Interval {
+        filler: Filler<MOTORS>,
+        q: Box<Queues<MOTORS>>,
+        player: Player<MOTORS>,
+    },
+    Ring {
+        merger: Merger<MOTORS>,
+        ring: Box<EventRing<RING_EVENTS>>,
+        player: RingPlayer,
+    },
+}
+
 pub(crate) struct TimedSim {
-    filler: Filler<MOTORS>,
-    q: Box<Queues<MOTORS>>,
-    player: Player<MOTORS>,
+    backend: Backend,
     shared: SharedPlayStats,
     io: SimIo,
     pub(crate) lead: u32,
     motion_ticks: u32,
     late: u32,
+    ring_lead: u32,
 }
 
 impl TimedSim {
-    /// `None` when the motion tick does not fit the filler.
+    /// Precise-interrupt; `None` when the motion tick does not fit the
+    /// filler.
     pub(crate) fn new(spec: SimTimedSpec, motion_tick_ticks: u32, now: Tick) -> Option<Self> {
         let b: [MotorBits; MOTORS] = core::array::from_fn(bits);
         let timing = PlayTiming::for_tick(8_000_000);
-        Some(Self {
-            filler: Filler::new(motion_tick_ticks, timing)?,
-            q: Box::default(),
-            player: Player::new(b, timing),
+        Some(Self::with(
+            Backend::Interval {
+                filler: Filler::new(motion_tick_ticks, timing)?,
+                q: Box::default(),
+                player: Player::new(b, timing),
+            },
+            spec,
+            motion_tick_ticks,
+            now,
+        ))
+    }
+
+    /// Precise-ring with the G0 rules (8 MHz widths, as the interrupt
+    /// output's simulation) and the event budget of `g0_ring` for the
+    /// device's `motors` (the driven ones); `None` when the motion tick
+    /// does not fit.
+    pub(crate) fn new_ring(
+        spec: SimTimedSpec,
+        motion_tick_ticks: u32,
+        motors: u32,
+        now: Tick,
+    ) -> Option<Self> {
+        let b: [MotorBits; MOTORS] = core::array::from_fn(bits);
+        let timing = RingTiming::for_tick(8_000_000);
+        // The event budget depends on the player's cost only (not on the
+        // track count).
+        let budget = g0_ring(motors.max(1), MOTORS as u32).event_budget;
+        let mut t = Self::with(
+            Backend::Ring {
+                merger: Merger::new(b, motion_tick_ticks, timing, budget)?,
+                ring: Box::default(),
+                player: RingPlayer::new(timing),
+            },
+            spec,
+            motion_tick_ticks,
+            now,
+        );
+        t.ring_lead = timing.lead;
+        Some(t)
+    }
+
+    fn with(backend: Backend, spec: SimTimedSpec, motion_tick_ticks: u32, now: Tick) -> Self {
+        Self {
+            backend,
             shared: SharedPlayStats::new(),
             io: SimIo {
                 t: Cell::new(now),
@@ -160,7 +229,8 @@ impl TimedSim {
             lead: LEAD_TICKS.saturating_mul(motion_tick_ticks),
             motion_ticks: motion_tick_ticks,
             late: spec.handler_late.unwrap_or(0),
-        })
+            ring_lead: 0,
+        }
     }
 
     pub(crate) fn push(
@@ -171,21 +241,33 @@ impl TimedSim {
         eval: &kiseki_motion_eval::Evaluator,
     ) {
         let (f, d) = eval.chord_before_last();
-        let _ = self.filler.push(
-            &*self.q,
-            usize::from(motor),
-            steps,
-            Chord::from_q55(f, d),
-            at,
-        );
+        let chord = Chord::from_q55(f, d);
+        match &mut self.backend {
+            Backend::Interval { filler, q, .. } => {
+                let _ = filler.push(&**q, usize::from(motor), steps, chord, at);
+            }
+            Backend::Ring { merger, .. } => merger.stage(usize::from(motor), steps, chord, at),
+        }
     }
 
     /// The motion tick's end (fw-core's flush and the board's tick hook):
-    /// held entries out, the compare owed for motors queued while idle
-    /// (the handler does not run inside, as with PRIMASK on the device).
-    pub(crate) fn fill(&mut self, _now: Tick) {
-        if let Some(a) = self.filler.tick_end(&*self.q) {
-            self.q.arm_idle(&mut self.io, a);
+    /// precise-interrupt: held entries out, the compare owed for motors
+    /// queued while idle; precise-ring: the staged entries merged into the
+    /// ring, the compare armed when the player is idle (the handler does
+    /// not run inside, as with PRIMASK on the device).
+    pub(crate) fn fill(&mut self, now: Tick) {
+        let io = &mut self.io;
+        match &mut self.backend {
+            Backend::Interval { filler, q, .. } => {
+                if let Some(a) = filler.tick_end(&**q) {
+                    q.arm_idle(io, a);
+                }
+            }
+            Backend::Ring { merger, ring, .. } => {
+                if merger.tick_end(&**ring, now) {
+                    ring.arm_idle(io, self.ring_lead);
+                }
+            }
         }
     }
 
@@ -217,11 +299,14 @@ impl TimedSim {
                 self.io.t.set(at);
             }
             self.io.armed = None;
-            if self
-                .player
-                .service::<STATS_FULL, MOTORS, SimIo>(&self.q, &mut self.io, &self.shared)
-                == Outcome::Idle
-            {
+            let out = match &mut self.backend {
+                Backend::Interval { q, player, .. } => {
+                    player.service::<STATS_FULL, MOTORS, SimIo>(q, &mut self.io, &self.shared)
+                }
+                Backend::Ring { ring, player, .. } => player
+                    .service::<STATS_FULL, RING_EVENTS, SimIo>(ring, &mut self.io, &self.shared),
+            };
+            if out == Outcome::Idle {
                 self.io.armed = None;
             }
         }
@@ -233,19 +318,41 @@ impl TimedSim {
     /// dropped.
     pub(crate) fn clear(&mut self) -> u32 {
         self.io.armed = None;
-        self.player.drop_all(&*self.q) + self.filler.clear()
+        match &mut self.backend {
+            Backend::Interval { filler, q, player } => player.drop_all(&**q) + filler.clear(),
+            Backend::Ring {
+                merger,
+                ring,
+                player,
+            } => {
+                // As the board: the O(1) drop, then the count.
+                let d = player.drop_all(&**ring);
+                ring.steps_in(d) + merger.clear()
+            }
+        }
     }
 
-    /// Steps the filler could not queue: the firmware latches
+    /// Steps the filler or merger could not place: the firmware latches
     /// `InternalError`.
     pub(crate) fn lost(&self) -> u32 {
-        self.filler.stats.lost
+        match &self.backend {
+            Backend::Interval { filler, .. } => filler.stats.lost,
+            Backend::Ring { merger, .. } => merger.stats.lost,
+        }
     }
 
     pub(crate) fn stats(&self) -> TimedStats {
-        TimedStats {
-            fill: self.filler.stats,
-            play: self.player.stats,
+        match &self.backend {
+            Backend::Interval { filler, player, .. } => TimedStats {
+                fill: filler.stats,
+                play: player.stats,
+                ring: None,
+            },
+            Backend::Ring { merger, player, .. } => TimedStats {
+                fill: FillStats::default(),
+                play: player.stats,
+                ring: Some(merger.stats),
+            },
         }
     }
 }
@@ -269,11 +376,16 @@ mod tests {
     use super::*;
     use kiseki_motion_eval::{Evaluator, ONE, Prepared};
 
-    /// One motor at 2.5 steps per tick: every step played once, forward.
+    /// One motor at 2.5 steps per tick: every step played once, forward,
+    /// by either output.
     #[test]
     fn plays_every_step_in_order() {
+        plays_in_order(TimedSim::new(SimTimedSpec::G0, 1000, 3).unwrap());
+        plays_in_order(TimedSim::new_ring(SimTimedSpec::G0, 1000, 4, 3).unwrap());
+    }
+
+    fn plays_in_order(mut t: TimedSim) {
         let mt = 1000;
-        let mut t = TimedSim::new(SimTimedSpec::G0, mt, 3).unwrap();
         let base = 3_225_000_000u32;
         let mut e = Evaluator::new(0);
         e.load_prepared(&Prepared {

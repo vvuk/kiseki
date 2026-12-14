@@ -25,7 +25,7 @@ use kiseki_sim::{SimOutputs, SimStepOutput, SimTimedSpec};
 use std::path::{Path, PathBuf};
 
 /// 5 kHz on the simulator's 10 MHz clock (the G0 timed firmware's rate).
-const MT: u32 = SimTimedSpec::G0_MOTION_TICK_TICKS;
+pub(super) const MT: u32 = SimTimedSpec::G0_MOTION_TICK_TICKS;
 /// The tolerance unit: 1 us (the handler's group window and the counter's
 /// resolution are below it).
 const SLOT: u32 = 10;
@@ -44,10 +44,10 @@ fn config() -> PrinterConfig {
     )
 }
 
-struct Outcome {
-    out: SimOutputs,
+pub(super) struct Outcome {
+    pub(super) out: SimOutputs,
     /// Segments with a cubic term the device received.
-    cubics: usize,
+    pub(super) cubics: usize,
     /// First and last step index of the X cruise (middle third of the
     /// constant-speed move).
     cruise: (usize, usize),
@@ -55,12 +55,12 @@ struct Outcome {
     final_steps: Vec<i64>,
 }
 
-fn scenario(output: SimStepOutput) -> Outcome {
+pub(super) fn scenario(output: SimStepOutput) -> Outcome {
     scenario_with(output, 0.4)
 }
 
 /// [`scenario`] with the print fragment's chord length (mm).
-fn scenario_with(output: SimStepOutput, chord: f64) -> Outcome {
+pub(super) fn scenario_with(output: SimStepOutput, chord: f64) -> Outcome {
     let timed = output != SimStepOutput::Burst;
     let cfg = config();
     let (sim, links) = SimPrinter::spawn(
@@ -195,7 +195,7 @@ fn cruise_spread(times: &[u32], cruise: (usize, usize)) -> (f64, f64) {
 const TIMED: SimStepOutput = SimStepOutput::PreciseInterrupt(SimTimedSpec::G0);
 
 /// The timed invariants of a finished scenario.
-fn check_timed(t: &Outcome, late: u32) -> f64 {
+pub(super) fn check_timed(t: &Outcome, late: u32) -> f64 {
     let o = &t.out;
     assert_eq!(o.discarded_steps, 0);
     let stats = o.timed_stats.unwrap();
@@ -365,15 +365,20 @@ fn timed_steps_with_a_late_handler() {
 /// the device reports the motors, with an on-time player.
 #[test]
 fn halt_lets_pending_timed_steps_play_out() {
+    halt_plays_out(SimStepOutput::PreciseInterrupt(SimTimedSpec::G0), 9);
+}
+
+/// [`halt_lets_pending_timed_steps_play_out`] on `output`.
+pub(super) fn halt_plays_out(output: SimStepOutput, seed: u64) {
     let cfg = config();
     let (sim, links) = SimPrinter::spawn(
         &cfg,
         &SimOptions {
-            clock: Some(kiseki_time::World::new(9)),
+            clock: Some(kiseki_time::World::new(seed)),
             start: Some([150.0, 150.0, 10.0]),
             record_steps: true,
             motion_tick_ticks: Some(MT),
-            step_output: SimStepOutput::PreciseInterrupt(SimTimedSpec::G0),
+            step_output: output,
             ..SimOptions::default()
         },
     )
@@ -429,17 +434,25 @@ fn halt_lets_pending_timed_steps_play_out() {
 /// dropped and counted; pins + dropped = every step counted.
 #[test]
 fn lock_out_drops_pending_timed_steps() {
+    lock_out_drops(
+        SimStepOutput::PreciseInterrupt(SimTimedSpec {
+            handler_late: Some(100),
+        }),
+        11,
+    );
+}
+
+/// [`lock_out_drops_pending_timed_steps`] on `output`.
+pub(super) fn lock_out_drops(output: SimStepOutput, seed: u64) {
     let cfg = config();
     let (sim, links) = SimPrinter::spawn(
         &cfg,
         &SimOptions {
-            clock: Some(kiseki_time::World::new(11)),
+            clock: Some(kiseki_time::World::new(seed)),
             start: Some([150.0, 150.0, 10.0]),
             record_steps: true,
             motion_tick_ticks: Some(MT),
-            step_output: SimStepOutput::PreciseInterrupt(SimTimedSpec {
-                handler_late: Some(100),
-            }),
+            step_output: output,
             ..SimOptions::default()
         },
     )

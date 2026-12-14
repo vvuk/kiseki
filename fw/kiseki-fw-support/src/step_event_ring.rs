@@ -1,0 +1,1401 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Precise-ring step output (`docs/g0-precise-ring-proposal.md`, K-736):
+//! the step events of every motor merged in the motion tick into one
+//! time-ordered ring of ready-to-write BSRR words, played by a minimal
+//! compare interrupt.
+//!
+//! The evaluator's sample stays the truth, as for [`crate::step_interval`]:
+//! the count of steps of a sample is its whole-step delta; this module only
+//! decides when each step goes. Each sample with steps becomes one
+//! [`Entry`] ([`Filler::entry`]: the chord, the incremental reciprocal),
+//! staged per motor ([`Merger::stage`], at most [`STAGE`] per motor and
+//! tick: fw-core's catch-up hands over up to two samples per motor, each
+//! with its own window). At the end of the motion tick
+//! ([`Merger::tick_end`]) the staged entries of every motor are merged in
+//! time order into [`RingEvent`]s pushed into the [`EventRing`]:
+//!
+//! * a **STEP event** is one write of the STEP port's BSRR: every motor
+//!   whose next step is due within the tick's group window of the event
+//!   and whose own earliest allowed time (least period, DIR setup) has
+//!   come; one motor's steps are always separate events;
+//! * a **DIR event** is one write of a DIR port's BSRR, its own action:
+//!   due `dir_setup` before the motor's first step of the new direction,
+//!   and not before its last step's falling edge plus `dir_hold`.
+//!
+//! **Ring order is an invariant**: the player arms its compare from the
+//! ring's head only, so `due` never decreases along the ring, across
+//! ticks too. The merger keeps the last pushed `due` and clamps every
+//! event to it ([`MergeStats::clamped`]); a step spilling past its window
+//! end, a DIR action before a window start, a motor lagging behind (a
+//! catch-up sample) are all ordered that way.
+//!
+//! The player ([`RingPlayer::service`], the compare interrupt's body
+//! against [`StepIo`]) pops events in order and writes them: no per-motor
+//! state, no scheduling. Every write waits for its `due` (the compare is
+//! armed [`RingTiming::lead`] before it, so the wait covers the entry
+//! latency and every step is written at its time plus the same few
+//! cycles, whether reached by a compare entry or inside a run). A player
+//! held off (a PRIMASK section) catches up without compressing any gap
+//! below the least period: an event goes no earlier than the previous
+//! write plus `min(planned gap, min_period)`. Since `high + low`,
+//! `high + dir_hold` and `dir_setup` are at most `min_period`
+//! ([`RingTiming::valid`]), every per-motor rule the merger planned still
+//! holds on the pins (the sum of compressed gaps between two actions of
+//! one motor is at least the smaller of their planned distance and
+//! `min_period`).
+//!
+//! **Coarsening.** The tick's group window is chosen once per tick from
+//! the staged step total: the base window ([`RingTiming::group`]) when the
+//! total is within the event budget (per window: a catch-up tick stages
+//! two windows' samples), else `T / budget`. Different motors'
+//! steps then share events, so events per tick stay about the budget
+//! whatever the motor count. One motor's steps are never merged, so the
+//! per-motor limit ([`RingLimits::steps_per_tick`], at most the budget)
+//! is still a hard limit: above it a sample still plays in full and the
+//! board raises `Late`, as with the other outputs. A one-motor board gains
+//! nothing from coarsening. As built, with the ESTIMATED costs of
+//! [`G0_RING_COST`] the tick budget, not the event budget, sets the
+//! advertised limit for every motor count ([`g0_ring`]: `m L` stays below
+//! the event budget), so coarsening acts only in a tick already above
+//! the limit (the one that raises `Late`). Whether it earns its keep is
+//! decided from the costs hwtests 390 and 391 measure (K-739, K-740).
+//!
+//! **Arming.** The player stores the ring's armed word at the end of every
+//! run (0, idle: it found the ring empty and left the compare disarmed). After a
+//! tick's pushes the board calls [`EventRing::arm_idle`] with the player
+//! held off (G0: a short PRIMASK section): when idle, it arms the compare
+//! for the head event. A player armed for a later event never misses an
+//! earlier one: by the order invariant, new events are due no earlier
+//! than the head it armed for.
+//!
+//! **Sharing.** The ring's slots are load/store atomics (three words per
+//! event), the head written only by the consumer (the player, or
+//! [`RingPlayer::drop_all`] with the player held off), the tail only by
+//! the producer (the merger): no `unsafe`, correct on the Cortex-M0+
+//! (Release on the publishing index store, Acquire on the other side's).
+
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use crate::step_interval::{
+    Chord, Entry, Filler, LATE_EDGES_NS, MAX_MOTORS, MotorBits, Outcome, PlayStats, PlayTiming,
+    STATS_FULL, STATS_LEAN, SharedPlayStats, StepIo, later, note_late,
+};
+
+/// Ring capacity of the G0 build (events, a power of two): 3 KiB. Two
+/// to three motion ticks of events are in the ring at the evaluation lead
+/// ([`crate::step_interval::LEAD_TICKS`]), so the event budget
+/// ([`RingLimits::event_budget`]) leaves it at most about a third full.
+pub const RING_EVENTS: usize = 256;
+/// Entries staged per motor and motion tick: fw-core hands over up to its
+/// catch-up count (two) samples per motor per tick. A further one counts
+/// as lost ([`MergeStats::lost`]; the board latches `InternalError`).
+pub const STAGE: usize = 2;
+/// [`RingEvent::port`] of a STEP event.
+pub const STEP_EVENT: u8 = 0xFF;
+
+/// One ring entry: a BSRR write due at a device tick.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RingEvent {
+    /// Device tick of the write.
+    pub due: u32,
+    /// BSRR word: the STEP set word (the reset word is its halves
+    /// swapped), or the DIR word for port `port`.
+    pub word: u32,
+    /// [`STEP_EVENT`], or the DIR port index.
+    pub port: u8,
+    /// Motor steps in a STEP event (0 for DIR).
+    pub steps: u8,
+}
+
+impl RingEvent {
+    /// A STEP event.
+    pub const fn is_step(&self) -> bool {
+        self.port == STEP_EVENT
+    }
+    const fn meta(&self) -> u32 {
+        self.port as u32 | (self.steps as u32) << 8
+    }
+}
+
+// ------------------------------------------------------------ ring
+
+/// The ring span [`RingPlayer::drop_all`] dropped (free-running
+/// indices), for [`EventRing::steps_in`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub struct Dropped {
+    from: u32,
+    to: u32,
+}
+
+/// The single-producer single-consumer event ring: `N` events (a power of
+/// two, at most 2^16), free-running indices, three atomic words per event
+/// (no `unsafe`).
+#[repr(C)]
+pub struct EventRing<const N: usize> {
+    /// Events taken (consumer only), free running.
+    head: AtomicU32,
+    /// Events pushed (producer only), free running.
+    tail: AtomicU32,
+    /// 0 (idle): the player found the ring empty and armed nothing; 1:
+    /// armed or running (written by the player at the end of each run,
+    /// and by [`EventRing::arm_idle`] and [`RingPlayer::drop_all`] with the
+    /// player held off). Idle is 0 so that a `static` ring is all zero
+    /// (`.bss`, no 3 KiB load image in flash).
+    armed: AtomicU32,
+    slots: [[AtomicU32; 3]; N],
+}
+
+impl<const N: usize> Default for EventRing<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> EventRing<N> {
+    const MASK: u32 = (N as u32).wrapping_sub(1);
+
+    /// Empty, the player idle (const: a `static`).
+    pub const fn new() -> Self {
+        const { assert!(N.is_power_of_two() && N <= 1 << 16) };
+        Self {
+            head: AtomicU32::new(0),
+            tail: AtomicU32::new(0),
+            armed: AtomicU32::new(0),
+            slots: [const { [const { AtomicU32::new(0) }; 3] }; N],
+        }
+    }
+
+    /// Events in the ring, as seen now.
+    pub fn len(&self) -> u32 {
+        let h = self.head.load(Ordering::Acquire);
+        self.tail.load(Ordering::Acquire).wrapping_sub(h)
+    }
+
+    /// No events.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The player is idle (nothing armed).
+    pub fn is_idle(&self) -> bool {
+        self.armed.load(Ordering::Relaxed) == 0
+    }
+
+    #[inline(always)]
+    fn slot(&self, i: u32) -> Option<&[AtomicU32; 3]> {
+        self.slots.get((i & Self::MASK) as usize)
+    }
+
+    #[inline(always)]
+    fn read(&self, i: u32) -> RingEvent {
+        let Some([a, b, c]) = self.slot(i) else {
+            return RingEvent::default();
+        };
+        let m = c.load(Ordering::Relaxed);
+        RingEvent {
+            due: a.load(Ordering::Relaxed),
+            word: b.load(Ordering::Relaxed),
+            port: m as u8,
+            steps: (m >> 8) as u8,
+        }
+    }
+
+    /// Producer: append `e`; `false` when full (nothing written).
+    #[inline(always)]
+    pub fn push(&self, e: &RingEvent) -> bool {
+        let t = self.tail.load(Ordering::Relaxed);
+        // Acquire: the consumer's reads of the slot it freed happen before
+        // our writes to it.
+        if t.wrapping_sub(self.head.load(Ordering::Acquire)) >= N as u32 {
+            return false;
+        }
+        if let Some([a, b, c]) = self.slot(t) {
+            a.store(e.due, Ordering::Relaxed);
+            b.store(e.word, Ordering::Relaxed);
+            c.store(e.meta(), Ordering::Relaxed);
+        }
+        self.tail.store(t.wrapping_add(1), Ordering::Release);
+        true
+    }
+
+    /// Consumer: the oldest event, not taken.
+    #[inline(always)]
+    pub fn peek(&self) -> Option<RingEvent> {
+        let h = self.head.load(Ordering::Relaxed);
+        // Acquire: the producer's slot writes happen before our reads.
+        if self.tail.load(Ordering::Acquire) == h {
+            return None;
+        }
+        Some(self.read(h))
+    }
+
+    /// Consumer: take the oldest event (after [`EventRing::peek`] found
+    /// it).
+    #[inline(always)]
+    pub fn pop(&self) {
+        let h = self.head.load(Ordering::Relaxed);
+        if self.tail.load(Ordering::Relaxed) != h {
+            // Release: our slot reads happen before the producer reuses it.
+            self.head.store(h.wrapping_add(1), Ordering::Release);
+        }
+    }
+
+    /// The head event's due tick (the producer may read published slots:
+    /// the consumer never writes them).
+    pub fn head_due(&self) -> Option<u32> {
+        let h = self.head.load(Ordering::Acquire);
+        if self.tail.load(Ordering::Relaxed) == h {
+            return None;
+        }
+        Some(self.read(h).due)
+    }
+
+    /// The steps of the events [`RingPlayer::drop_all`] dropped: one pass
+    /// over at most `N` slots, outside any masked section. Exact only
+    /// while the producer has pushed nothing since the drop (the board
+    /// counts in the motion tick's own context, where the merger runs).
+    pub fn steps_in(&self, d: Dropped) -> u32 {
+        let mut n = 0u32;
+        let mut i = d.from;
+        let len = d.to.wrapping_sub(d.from).min(N as u32);
+        for _ in 0..len {
+            n = n.wrapping_add(u32::from(self.read(i).steps));
+            i = i.wrapping_add(1);
+        }
+        n
+    }
+
+    #[inline(always)]
+    fn set_idle(&self, idle: bool) {
+        self.armed.store(u32::from(!idle), Ordering::Relaxed);
+    }
+
+    /// After a tick's pushes: when the player is idle, arm the compare
+    /// `lead` before the head event (an instant already past pends the
+    /// interrupt). A few loads and the compare write.
+    ///
+    /// **The player must not run during this call** (G0: inside a PRIMASK
+    /// section): the armed word and the compare have one writer at a time.
+    #[inline(always)]
+    pub fn arm_idle<IO: StepIo>(&self, io: &mut IO, lead: u32) {
+        if !self.is_idle() {
+            return;
+        }
+        let Some(due) = self.head_due() else {
+            return;
+        };
+        let at = due.wrapping_sub(lead);
+        io.arm(at);
+        self.set_idle(false);
+        if (at.wrapping_sub(io.now()) as i32) <= 0 {
+            io.pend();
+        }
+    }
+}
+
+// ------------------------------------------------------------ timing
+
+/// Pulse, DIR and spacing rules and the player's arming, in device ticks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RingTiming {
+    /// STEP active, timed from a counter read after the set write.
+    pub high: u32,
+    /// STEP inactive after a falling edge before the next set write (the
+    /// merger spaces STEP events `high + low` apart).
+    pub low: u32,
+    /// DIR written at least this long before the motor's next step.
+    pub dir_setup: u32,
+    /// DIR written at least this long after the motor's last falling edge.
+    pub dir_hold: u32,
+    /// Least time between two steps of one motor; also the least gap the
+    /// player keeps between two writes while catching up.
+    pub min_period: u32,
+    /// Base group window: a motor joins an event when its step is due at
+    /// most this much after it (and its own earliest time has come).
+    pub group: u32,
+    /// The compare is armed this long before an event's `due`; the player
+    /// then waits for `due` itself (calibration constant: about the entry
+    /// latency, so the wait is short).
+    pub lead: u32,
+    /// An event at most this far ahead is waited for in the same run
+    /// instead of armed (at least `lead`).
+    pub near: u32,
+    /// Most STEP writes per run; then the player returns with the next event
+    /// armed no earlier than `resume` later. DIR writes are not counted: a
+    /// DIR event due with a STEP event needs no gap, so a run holds up to
+    /// this many STEP writes plus about one DIR write per motor between
+    /// them (by reading, about 25 us at priority 0 in the worst case;
+    /// hwtest 390 records the bench's `run_max`).
+    pub max_events: u32,
+    /// Least device ticks from a capped return to the next entry.
+    pub resume: u32,
+    /// Device ticks of each entry the player cannot time itself
+    /// (exception entry and exit): added to [`PlayStats::busy`].
+    pub overhead: u32,
+    /// Device ticks per microsecond.
+    pub ticks_per_us: u32,
+}
+
+impl RingTiming {
+    /// At a device tick of `tick_hz`: the widths and DIR times of
+    /// [`PlayTiming::for_tick`] (G0 at 8 MHz: high and low 3 ticks, DIR
+    /// setup and hold 1 us, least period 2 us, group 0.5 us), the compare
+    /// lead about 0.6 us (5 ticks at 8 MHz: exception entry and the code
+    /// before the wait, an ESTIMATE to calibrate on the bench), spin below
+    /// 2 us, runs of 4 writes, resume after 3 us.
+    ///
+    /// The `lead` of 5 ticks (40 cycles) is likely shorter than the path
+    /// to the wait (exception entry about 16 cycles from SRAM, then
+    /// `service`, `peek` with its barrier and `target`: 50-70 cycles by
+    /// reading). The steps then go a near-constant 1-4 ticks late instead
+    /// of at `due`: harmless (the latency stays constant), and hwtest 390
+    /// (K-739) calibrates it.
+    pub const fn for_tick(tick_hz: u32) -> Self {
+        let p = PlayTiming::for_tick(tick_hz);
+        let lead = tick_hz / 1_600_000;
+        Self {
+            high: p.high,
+            low: p.low,
+            dir_setup: p.dir_setup,
+            dir_hold: p.dir_hold,
+            min_period: p.min_period,
+            group: p.group,
+            lead: if lead == 0 { 1 } else { lead },
+            near: p.near,
+            max_events: p.max_pulses,
+            resume: p.resume,
+            overhead: p.overhead,
+            ticks_per_us: p.ticks_per_us,
+        }
+    }
+
+    /// The rules hold together: every rule the player's catch-up keeps is
+    /// within the least period, the group below it, the arming ordered.
+    pub const fn valid(&self) -> bool {
+        self.high >= 1
+            && self.low >= 1
+            && self.high.saturating_add(self.low) <= self.min_period
+            && self.high.saturating_add(self.dir_hold) <= self.min_period
+            && self.dir_setup <= self.min_period
+            && self.group < self.min_period
+            && self.near >= self.lead
+            && self.resume > self.near
+            && self.max_events >= 1
+    }
+
+    /// The [`PlayTiming`] the shared [`Filler`] is built with (it reads
+    /// only the motion tick and its reciprocal state from it).
+    const fn play(&self) -> PlayTiming {
+        let mut p = PlayTiming::for_tick(self.ticks_per_us.saturating_mul(1_000_000));
+        p.group = self.group;
+        p.dir_setup = self.dir_setup;
+        p
+    }
+}
+
+// ------------------------------------------------------------ merger
+
+/// The merger's statistics (counters wrap; maxima since boot).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MergeStats {
+    /// Entries staged (motor samples with steps).
+    pub entries: u32,
+    /// Steps pushed.
+    pub steps: u32,
+    /// STEP events pushed.
+    pub events: u32,
+    /// DIR events pushed.
+    pub dirs: u32,
+    /// Events moved later to keep the ring's order (after the last pushed
+    /// event).
+    pub clamped: u32,
+    /// Motion ticks merged with a widened group window (coarsened).
+    pub coarse: u32,
+    /// Steps placed after their sample's window end.
+    pub late_steps: u32,
+    /// Events placed already due when pushed (the motion tick late).
+    pub late_events: u32,
+    /// Steps that could not be placed (ring full, more than [`STAGE`]
+    /// samples of a motor in a tick, a sample above `i16::MAX`): the
+    /// count on the pins would be wrong, the board latches
+    /// `InternalError`.
+    pub lost: u32,
+    /// Most events (STEP and DIR) pushed in one motion tick.
+    pub events_max: u32,
+    /// Most events in the ring after a tick's pushes.
+    pub ring_max: u32,
+}
+
+/// One motor's entry being merged: the next step's time (integer and
+/// Q.16 fraction), the interval, steps left, the window end, direction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Cursor {
+    at: u32,
+    frac: u32,
+    interval: u32,
+    left: u32,
+    end: u32,
+    dir: i8,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Track {
+    staged: [Entry; STAGE],
+    /// Entries staged this tick, and the next to load.
+    n: u8,
+    next: u8,
+    cur: Cursor,
+    /// DIR level on the pin as planned: 0 unknown (the first entry writes
+    /// it), 1 forward, -1 backward.
+    pin: i8,
+    /// The motor's last step (set write, planned), and its earliest next
+    /// step (least period, DIR setup); valid with the flags.
+    last: u32,
+    has_last: bool,
+    allowed: u32,
+    has_allowed: bool,
+    bits: MotorBits,
+}
+
+impl Track {
+    #[inline(always)]
+    fn load_next(&mut self) {
+        while self.cur.left == 0 && self.next < self.n {
+            let Some(e) = self.staged.get(usize::from(self.next)).copied() else {
+                return;
+            };
+            self.next = self.next.wrapping_add(1);
+            self.cur = Cursor {
+                at: e.first,
+                frac: u32::from(e.frac),
+                interval: e.interval,
+                left: u32::from(e.steps.unsigned_abs()),
+                end: e.end,
+                dir: if e.steps > 0 { 1 } else { -1 },
+            };
+        }
+    }
+
+    #[inline(always)]
+    fn advance(&mut self) {
+        let c = &mut self.cur;
+        c.left = c.left.wrapping_sub(1);
+        if c.left != 0 {
+            let f = c.frac.wrapping_add(c.interval & 0xFFFF);
+            c.at = c.at.wrapping_add(c.interval >> 16).wrapping_add(f >> 16);
+            c.frac = f & 0xFFFF;
+        } else {
+            self.load_next();
+        }
+    }
+
+    /// Steps staged or loaded and not yet pushed.
+    fn pending(&self) -> u32 {
+        let mut n = self.cur.left;
+        let mut i = self.next;
+        while i < self.n {
+            if let Some(e) = self.staged.get(usize::from(i)) {
+                n = n.wrapping_add(u32::from(e.steps.unsigned_abs()));
+            }
+            i = i.wrapping_add(1);
+        }
+        n
+    }
+}
+
+/// The motion tick's side: stages one [`Entry`] per motor sample and, at
+/// the tick's end, merges them into the [`EventRing`].
+#[derive(Clone, Copy, Debug)]
+pub struct Merger<const M: usize> {
+    filler: Filler<M>,
+    t: RingTiming,
+    /// Device ticks per motion tick.
+    period: u32,
+    /// Event budget per tick and the widened group window above it.
+    budget: u32,
+    coarse_group: u32,
+    tracks: [Track; M],
+    /// Steps staged this tick.
+    staged: u32,
+    /// Last pushed event, last STEP event (valid with the flags).
+    last_due: u32,
+    has_due: bool,
+    last_step: u32,
+    has_step: bool,
+    /// Statistics.
+    pub stats: MergeStats,
+}
+
+/// Device ticks within which a remembered instant still counts (either
+/// side of the motion tick's `now`): 2^30, 134 s at 8 MHz. Older ones are
+/// forgotten, so a wrapped counter never makes them look ahead.
+const FRESH: u32 = 1 << 30;
+
+#[inline(always)]
+const fn fresh(x: u32, now: u32) -> bool {
+    (x.wrapping_sub(now) as i32).unsigned_abs() < FRESH
+}
+
+impl<const M: usize> Merger<M> {
+    /// For a motion tick of `period` device ticks (`1..=2^14`), the
+    /// motors' BSRR words, the rules, and the event budget per tick
+    /// (`1..=period`; [`RingLimits::event_budget`]). `None` outside.
+    pub const fn new(
+        bits: [MotorBits; M],
+        period: u32,
+        t: RingTiming,
+        budget: u32,
+    ) -> Option<Self> {
+        if M > MAX_MOTORS || budget == 0 || budget > period {
+            return None;
+        }
+        let Some(filler) = Filler::new(period, t.play()) else {
+            return None;
+        };
+        let wide = match period.checked_div(budget) {
+            Some(w) => w,
+            None => 0,
+        };
+        let e0 = Entry {
+            first: 0,
+            interval: 0,
+            end: 0,
+            steps: 0,
+            frac: 0,
+        };
+        let tr = Track {
+            staged: [e0; STAGE],
+            n: 0,
+            next: 0,
+            cur: Cursor {
+                at: 0,
+                frac: 0,
+                interval: 0,
+                left: 0,
+                end: 0,
+                dir: 0,
+            },
+            pin: 0,
+            last: 0,
+            has_last: false,
+            allowed: 0,
+            has_allowed: false,
+            bits: MotorBits {
+                step: 0,
+                dir_port: 0,
+                dir_fwd: 0,
+                dir_rev: 0,
+            },
+        };
+        let mut tracks = [tr; M];
+        let mut i = 0;
+        #[allow(clippy::indexing_slicing)]
+        while i < M {
+            tracks[i].bits = bits[i];
+            i = i.wrapping_add(1);
+        }
+        Some(Self {
+            filler,
+            t,
+            period,
+            budget,
+            coarse_group: if wide > t.group { wide } else { t.group },
+            tracks,
+            staged: 0,
+            last_due: 0,
+            has_due: false,
+            last_step: 0,
+            has_step: false,
+            stats: MergeStats {
+                entries: 0,
+                steps: 0,
+                events: 0,
+                dirs: 0,
+                clamped: 0,
+                coarse: 0,
+                late_steps: 0,
+                late_events: 0,
+                lost: 0,
+                events_max: 0,
+                ring_max: 0,
+            },
+        })
+    }
+
+    /// Device ticks per motion tick.
+    pub const fn period(&self) -> u32 {
+        self.period
+    }
+
+    /// Stage one sample's steps (`steps` non-zero, sign = direction) of
+    /// `motor` on `chord`, window starting at device tick `at`: O(1), the
+    /// entry only ([`Filler::entry`]).
+    #[inline(always)]
+    pub fn stage(&mut self, motor: usize, steps: i32, chord: Chord, at: u32) {
+        if steps == 0 {
+            return;
+        }
+        let n = steps.unsigned_abs();
+        let Some(e) = self.filler.entry(motor, steps, chord, at) else {
+            self.stats.lost = self.stats.lost.wrapping_add(n);
+            return;
+        };
+        let Some(tr) = self.tracks.get_mut(motor) else {
+            self.stats.lost = self.stats.lost.wrapping_add(n);
+            return;
+        };
+        let Some(slot) = tr.staged.get_mut(usize::from(tr.n)) else {
+            self.stats.lost = self.stats.lost.wrapping_add(n);
+            return;
+        };
+        *slot = e;
+        tr.n = tr.n.wrapping_add(1);
+        let kept = u32::from(e.steps.unsigned_abs());
+        // A sample beyond i16 (far above any limit) loses its excess.
+        self.stats.lost = self.stats.lost.wrapping_add(n.wrapping_sub(kept));
+        self.staged = self.staged.wrapping_add(kept);
+        self.stats.entries = self.stats.entries.wrapping_add(1);
+    }
+
+    /// End of the motion tick at device tick `now`: merge every staged
+    /// entry into `ring`. Returns `true` when it pushed an event (the
+    /// board then calls [`EventRing::arm_idle`] with the player held off).
+    /// Work: per event a pass over the motors; per step a few compares.
+    /// Out of line: one function for the board's `tick-in-ram` list and
+    /// its code bound (`fw/check-tick-code.sh`), not inlined into the tick.
+    #[inline(never)]
+    pub fn tick_end<const N: usize>(&mut self, ring: &EventRing<N>, now: u32) -> bool {
+        if self.staged == 0 {
+            return false;
+        }
+        self.expire(now);
+        // The budget is per motion tick of windows: a catch-up tick stages
+        // two windows' samples, which play over two ticks.
+        let windows = self
+            .tracks
+            .iter()
+            .fold(1u32, |a, tr| a.max(u32::from(tr.n)));
+        // `windows` <= STAGE and `budget` <= `period` (2^14): no overflow;
+        // `wrapping_mul` is one `muls` on the M0+ (`saturating_mul` calls a
+        // 64-bit multiply helper).
+        let group = if self.staged > self.budget.wrapping_mul(windows) {
+            self.stats.coarse = self.stats.coarse.wrapping_add(1);
+            self.coarse_group
+        } else {
+            self.t.group
+        };
+        for tr in &mut self.tracks {
+            tr.load_next();
+        }
+        let mut pushed = 0u32;
+        while let Some((i, key)) = self.earliest(now) {
+            let ok = match self.tracks.get(i) {
+                Some(tr) if tr.cur.dir != tr.pin => self.push_dir(ring, i, key, now),
+                Some(_) => self.push_step(ring, key, group, now),
+                None => false,
+            };
+            if !ok {
+                // Ring full: nothing more fits this tick; every step not
+                // placed is lost (the board latches InternalError).
+                let mut n = 0u32;
+                for tr in &mut self.tracks {
+                    n = n.wrapping_add(tr.pending());
+                    tr.cur.left = 0;
+                    tr.next = tr.n;
+                }
+                self.stats.lost = self.stats.lost.wrapping_add(n);
+                break;
+            }
+            pushed = pushed.wrapping_add(1);
+        }
+        for tr in &mut self.tracks {
+            tr.n = 0;
+            tr.next = 0;
+        }
+        self.staged = 0;
+        self.stats.events_max = self.stats.events_max.max(pushed);
+        self.stats.ring_max = self.stats.ring_max.max(ring.len());
+        pushed != 0
+    }
+
+    /// Forget remembered instants too old to compare (a long idle).
+    fn expire(&mut self, now: u32) {
+        for tr in &mut self.tracks {
+            tr.has_last &= fresh(tr.last, now);
+            tr.has_allowed &= fresh(tr.allowed, now);
+        }
+        self.has_due &= fresh(self.last_due, now);
+        self.has_step &= fresh(self.last_step, now);
+    }
+
+    /// The motor whose next action comes first, and that action's
+    /// earliest time: a DIR write (setup before the step, hold after the
+    /// last one) or a step (its time, not before its allowed time).
+    #[inline(always)]
+    fn earliest(&self, now: u32) -> Option<(usize, u32)> {
+        let mut best: Option<(usize, u32)> = None;
+        let mut best_d = i32::MAX;
+        for (i, tr) in self.tracks.iter().enumerate() {
+            if tr.cur.left == 0 {
+                continue;
+            }
+            let key = if tr.cur.dir != tr.pin {
+                let k = tr.cur.at.wrapping_sub(self.t.dir_setup);
+                if tr.has_last {
+                    later(
+                        k,
+                        tr.last
+                            .wrapping_add(self.t.high)
+                            .wrapping_add(self.t.dir_hold),
+                    )
+                } else {
+                    k
+                }
+            } else if tr.has_allowed {
+                later(tr.cur.at, tr.allowed)
+            } else {
+                tr.cur.at
+            };
+            let d = key.wrapping_sub(now) as i32;
+            if d < best_d {
+                best_d = d;
+                best = Some((i, key));
+            }
+        }
+        best
+    }
+
+    /// The order clamp: not before the last pushed event (counted).
+    #[inline(always)]
+    fn ordered(&mut self, t: u32) -> u32 {
+        if self.has_due && (self.last_due.wrapping_sub(t) as i32) > 0 {
+            self.stats.clamped = self.stats.clamped.wrapping_add(1);
+            return self.last_due;
+        }
+        t
+    }
+
+    fn note_pushed(&mut self, due: u32, now: u32) {
+        self.last_due = due;
+        self.has_due = true;
+        if (due.wrapping_sub(now) as i32) < 0 {
+            self.stats.late_events = self.stats.late_events.wrapping_add(1);
+        }
+    }
+
+    fn push_dir<const N: usize>(
+        &mut self,
+        ring: &EventRing<N>,
+        i: usize,
+        key: u32,
+        now: u32,
+    ) -> bool {
+        let due = self.ordered(key);
+        let setup = self.t.dir_setup;
+        let Some(tr) = self.tracks.get_mut(i) else {
+            return false;
+        };
+        let b = tr.bits;
+        let e = RingEvent {
+            due,
+            word: if tr.cur.dir > 0 { b.dir_fwd } else { b.dir_rev },
+            port: b.dir_port,
+            steps: 0,
+        };
+        if !ring.push(&e) {
+            return false;
+        }
+        tr.pin = tr.cur.dir;
+        let a = due.wrapping_add(setup);
+        tr.allowed = if tr.has_allowed {
+            later(tr.allowed, a)
+        } else {
+            a
+        };
+        tr.has_allowed = true;
+        self.stats.dirs = self.stats.dirs.wrapping_add(1);
+        self.note_pushed(due, now);
+        true
+    }
+
+    fn push_step<const N: usize>(
+        &mut self,
+        ring: &EventRing<N>,
+        key: u32,
+        group: u32,
+        now: u32,
+    ) -> bool {
+        let mut due = self.ordered(key);
+        if self.has_step {
+            due = later(
+                due,
+                self.last_step
+                    .wrapping_add(self.t.high)
+                    .wrapping_add(self.t.low),
+            );
+        }
+        // Every motor whose step is due within the group window and whose
+        // own earliest time has come (it never fires before that).
+        let (mut word, mut n, mut mask) = (0u32, 0u8, 0u32);
+        for (j, tr) in self.tracks.iter().enumerate() {
+            if tr.cur.left == 0 || tr.cur.dir != tr.pin {
+                continue;
+            }
+            if tr.has_allowed && (tr.allowed.wrapping_sub(due) as i32) > 0 {
+                continue;
+            }
+            if (tr.cur.at.wrapping_sub(due) as i32) > group as i32 {
+                continue;
+            }
+            word |= tr.bits.step;
+            n = n.wrapping_add(1);
+            mask |= 1 << j;
+        }
+        if n == 0 {
+            // Unreachable: the earliest motor is due by `due`.
+            return false;
+        }
+        if !ring.push(&RingEvent {
+            due,
+            word,
+            port: STEP_EVENT,
+            steps: n,
+        }) {
+            return false;
+        }
+        let mp = self.t.min_period;
+        for (j, tr) in self.tracks.iter_mut().enumerate() {
+            if mask & (1 << j) == 0 {
+                continue;
+            }
+            tr.last = due;
+            tr.has_last = true;
+            tr.allowed = due.wrapping_add(mp);
+            tr.has_allowed = true;
+            if (due.wrapping_sub(tr.cur.end) as i32) > 0 {
+                self.stats.late_steps = self.stats.late_steps.wrapping_add(1);
+            }
+            tr.advance();
+        }
+        self.last_step = due;
+        self.has_step = true;
+        self.stats.events = self.stats.events.wrapping_add(1);
+        self.stats.steps = self.stats.steps.wrapping_add(u32::from(n));
+        self.note_pushed(due, now);
+        true
+    }
+
+    /// Lock-out: forget the staged entries (the ring's events are dropped
+    /// by [`RingPlayer::drop_all`]). Returns the steps forgotten. The DIR
+    /// pins are unknown afterwards (dropped DIR events): the next entry of
+    /// every motor writes DIR first.
+    pub fn clear(&mut self) -> u32 {
+        let mut n = 0u32;
+        for tr in &mut self.tracks {
+            n = n.wrapping_add(tr.pending());
+            tr.cur.left = 0;
+            tr.n = 0;
+            tr.next = 0;
+            tr.pin = 0;
+        }
+        self.staged = 0;
+        n
+    }
+}
+
+// ------------------------------------------------------------ player
+
+/// The compare interrupt's state (owned by it): what the catch-up rule
+/// and the pulse need.
+///
+/// Two known, harmless offsets (review notes, K-744): `last_write` of a
+/// STEP event is the counter read after the set write, so a DIR write
+/// the catch-up spaces from it may come `dir_hold - 1` ticks after the
+/// real falling edge (7 instead of 8 ticks; TMC2209 needs 20 ns); and the
+/// remembered instants never expire, so after an idle of an exact multiple
+/// of 2^32 ticks (536 s) the first event may be held up by at most
+/// `min_period` (2 us).
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub struct RingPlayer {
+    /// The previous event's `due` and the counter at its write.
+    prev_due: u32,
+    last_write: u32,
+    /// Counter after the last STEP falling edge.
+    last_low: u32,
+    t: RingTiming,
+    /// Statistics (the level's fields, [`RingPlayer::service`]).
+    pub stats: PlayStats,
+    reset_seen: u32,
+    late_edges: [u32; LATE_EDGES_NS.len()],
+}
+
+impl RingPlayer {
+    /// Nothing played yet.
+    pub const fn new(t: RingTiming) -> Self {
+        let mut late_edges = [0u32; LATE_EDGES_NS.len()];
+        let mut i = 0;
+        #[allow(clippy::indexing_slicing)]
+        while i < late_edges.len() {
+            late_edges[i] = LATE_EDGES_NS[i].saturating_mul(t.ticks_per_us) / 1000;
+            i = i.wrapping_add(1);
+        }
+        Self {
+            prev_due: 0,
+            last_write: 0,
+            last_low: 0,
+            t,
+            stats: PlayStats {
+                entries: 0,
+                pulses: 0,
+                steps: 0,
+                late_steps: 0,
+                dirs: 0,
+                capped: 0,
+                busy: 0,
+                run_max: 0,
+                late_max: 0,
+                late_hist: [0; crate::step_interval::LATE_BINS],
+                dropped: 0,
+            },
+            reset_seen: 0,
+            late_edges,
+        }
+    }
+
+    /// Lock-out (the caller holds the player off; it runs no further
+    /// entry before this returns): drop every event not yet written, in
+    /// O(1) (the head moved to the tail, the player idle: a few loads and
+    /// stores, the G0's whole interrupt-masked part). The dropped events'
+    /// steps are counted afterwards, outside the masked section, by
+    /// [`EventRing::steps_in`] (valid until the merger pushes again).
+    /// [`PlayStats::dropped`] is not kept by this player (it would be
+    /// published only by a later entry, and after a lock-out none comes).
+    pub fn drop_all<const N: usize>(&mut self, ring: &EventRing<N>) -> Dropped {
+        let from = ring.head.load(Ordering::Relaxed);
+        // Acquire: the producer's slot writes up to `to` happen before
+        // the count's reads.
+        let to = ring.tail.load(Ordering::Acquire);
+        // Release: as `pop`, our reads of the freed slots happen before
+        // the producer reuses them.
+        ring.head.store(to, Ordering::Release);
+        ring.set_idle(true);
+        Dropped { from, to }
+    }
+
+    /// The handler body: write the events that are due, return with the
+    /// compare armed for the next one or idle. `S`: the statistics level
+    /// ([`crate::step_interval::STATS_BUSY`], [`STATS_LEAN`],
+    /// [`STATS_FULL`]); the busy total is kept at every level and stored
+    /// last.
+    #[inline(always)]
+    pub fn service<const S: u8, const N: usize, IO: StepIo>(
+        &mut self,
+        ring: &EventRing<N>,
+        io: &mut IO,
+        shared: &SharedPlayStats,
+    ) -> Outcome {
+        let entry = io.now();
+        let out = self.run::<S, N, IO>(ring, io, entry);
+        ring.set_idle(out == Outcome::Idle);
+        if S >= STATS_LEAN {
+            self.stats.entries = self.stats.entries.wrapping_add(1);
+            if S >= STATS_FULL {
+                let req = shared.reset_req();
+                if req != self.reset_seen {
+                    self.reset_seen = req;
+                    self.stats.run_max = 0;
+                    self.stats.late_max = 0;
+                }
+                shared.publish(&self.stats);
+            } else {
+                shared.publish_lean(&self.stats);
+            }
+        }
+        let run = io.now().wrapping_sub(entry).wrapping_add(self.t.overhead);
+        self.stats.busy = self.stats.busy.wrapping_add(run);
+        if S >= STATS_FULL && run > self.stats.run_max {
+            self.stats.run_max = run;
+        }
+        shared.publish_busy(self.stats.busy);
+        out
+    }
+
+    /// When event `e` may be written: its `due`, not before the previous
+    /// write plus the smaller of the planned gap and the least period
+    /// (catch-up), a STEP not before the low time after the last falling
+    /// edge. Ages are unsigned (a write long ago is old, not ahead).
+    #[inline(always)]
+    fn target(&self, e: &RingEvent, now: u32) -> u32 {
+        let mut at = e.due;
+        let gap = e.due.wrapping_sub(self.prev_due).min(self.t.min_period);
+        if now.wrapping_sub(self.last_write) < gap {
+            at = later(at, self.last_write.wrapping_add(gap));
+        }
+        if e.is_step() && now.wrapping_sub(self.last_low) < self.t.low {
+            at = later(at, self.last_low.wrapping_add(self.t.low));
+        }
+        at
+    }
+
+    /// One run: events until the next is not near, at most
+    /// [`RingTiming::max_events`] writes.
+    #[inline(always)]
+    fn run<const S: u8, const N: usize, IO: StepIo>(
+        &mut self,
+        ring: &EventRing<N>,
+        io: &mut IO,
+        mut now: u32,
+    ) -> Outcome {
+        let mut writes = 0u32;
+        loop {
+            let Some(e) = ring.peek() else {
+                io.disarm();
+                return Outcome::Idle;
+            };
+            let at = self.target(&e, now);
+            if (at.wrapping_sub(now) as i32) > self.t.near as i32 {
+                let c = at.wrapping_sub(self.t.lead);
+                io.arm(c);
+                if (c.wrapping_sub(io.now()) as i32) > 0 {
+                    return Outcome::Armed(c);
+                }
+                // The compare passed while arming: play on.
+                io.disarm();
+            }
+            if e.is_step() {
+                if writes >= self.t.max_events {
+                    return self.yield_at::<S, IO>(io, at);
+                }
+                writes = writes.wrapping_add(1);
+            }
+            io.wait_until(at);
+            now = self.write::<S, IO>(io, &e);
+            ring.pop();
+        }
+    }
+
+    /// Write `e` (the counter has reached its time); returns a counter
+    /// read after it.
+    #[inline(always)]
+    fn write<const S: u8, IO: StepIo>(&mut self, io: &mut IO, e: &RingEvent) -> u32 {
+        self.prev_due = e.due;
+        if !e.is_step() {
+            io.dir_word(usize::from(e.port), e.word);
+            let w = io.now();
+            self.last_write = w;
+            if S >= STATS_FULL {
+                self.stats.dirs = self.stats.dirs.wrapping_add(1);
+            }
+            return w;
+        }
+        io.step_word(e.word);
+        let s = io.now();
+        self.last_write = s;
+        io.wait_until(s.wrapping_add(self.t.high));
+        io.step_word(e.word.rotate_left(16));
+        let n = io.now();
+        self.last_low = n;
+        if S >= STATS_LEAN {
+            self.stats.steps = self.stats.steps.wrapping_add(u32::from(e.steps));
+        }
+        if S >= STATS_FULL {
+            self.stats.pulses = self.stats.pulses.wrapping_add(1);
+            self.note(s, e);
+        }
+        n
+    }
+
+    #[inline(never)]
+    fn note(&mut self, s: u32, e: &RingEvent) {
+        let late = s.wrapping_sub(e.due) as i32;
+        for _ in 0..e.steps {
+            note_late(&mut self.stats, &self.late_edges, late);
+        }
+    }
+
+    /// Return with the next entry armed `resume` from now (or `lead`
+    /// before `at` when later): the cap of one run.
+    #[cold]
+    #[inline(never)]
+    fn yield_at<const S: u8, IO: StepIo>(&mut self, io: &mut IO, at: u32) -> Outcome {
+        if S >= STATS_FULL {
+            self.stats.capped = self.stats.capped.wrapping_add(1);
+        }
+        let c = later(
+            io.now().wrapping_add(self.t.resume),
+            at.wrapping_sub(self.t.lead),
+        );
+        io.arm(c);
+        if (c.wrapping_sub(io.now()) as i32) <= 0 {
+            io.pend();
+        }
+        Outcome::Armed(c)
+    }
+}
+
+// ------------------------------------------------------------ limits
+
+/// Cost model of the precise-ring output in device ticks
+/// ([`RingLimits::derive`]). ESTIMATES until the bench measures them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RingCost {
+    /// One player entry with one event written: exception entry and exit,
+    /// the head read, the wait, the pulse, the pop, the next compare.
+    pub event: u32,
+    /// The merger's work per motor step independent of the motor count
+    /// (the advance, the order clamp, the bookkeeping of the push).
+    pub step: u32,
+    /// The merger's work per motor step and per track (the merger's
+    /// `M` slots, inert ones included): each step's event takes three
+    /// passes over every track (the earliest action, the group
+    /// collection, the joined motors' advance).
+    pub step_track: u32,
+    /// The merger's push per event (three words and the tail).
+    pub push: u32,
+    /// The fill of one motor sample with steps ([`Merger::stage`]).
+    pub fill: u32,
+    /// The rest of the motion tick with every motor moving.
+    pub other: u32,
+}
+
+/// What a precise-ring build advertises, from its cost model.
+///
+/// Worst case every step is its own event (motors out of phase) until the
+/// event budget; above it coarsening keeps events about at the budget
+/// (plus [`COARSE_SLACK`]). With `L` steps per motor and tick, `m`
+/// motors and `k` tracks, `E = min(m L, event_budget + COARSE_SLACK)`
+/// events and a merged step costs `s = step + k step_track`. Bounds: the
+/// player's share, `E * event <= share`; the whole tick with the player's
+/// preemptions, `other + m fill + m L s + E (push + event) <= budget`;
+/// `L <= event_budget` (one motor's steps are never merged); `L *
+/// min_period <= T`. The event budget is `share / event` less the slack.
+///
+/// **The catch-up tick** (fw-core hands over two samples per motor after
+/// a held tick) stages and merges two windows: `2 other + 2 m fill + 2 m
+/// L s + E2 push + E event`, with `E2 = min(2 m L, 2 (event_budget +
+/// COARSE_SLACK))` pushed and one window's `E` played meanwhile. It is
+/// bounded as the burst output's (`crate::step::BurstCost::
+/// catch_up_budget`): at most 3/2 of the period, so the tick after it is
+/// entered at most half a period late and no motion tick is lost. It is
+/// over the guard's per-tick budget at the limit, which is safe: one such
+/// tick follows each held tick, the guard trips only on
+/// [`crate::tick_guard::TRIP_TICKS`] over-budget ticks in a row, and the
+/// window rule weighs it against the wall time it took (a trip is the
+/// safe direction).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RingLimits {
+    /// Most whole steps per motor per motion tick (the advertised
+    /// `max_steps_per_tick`).
+    pub steps_per_tick: u32,
+    /// Motors the bound assumes moving at once.
+    pub motors: u32,
+    /// Events per tick above which the merger coarsens.
+    pub event_budget: u32,
+    /// Device ticks per motion tick the player may take.
+    pub share: u32,
+    /// Device ticks per motion tick the whole tick may take.
+    pub budget: u32,
+    /// The player's ticks per motion tick at the limit.
+    pub handler: u32,
+    /// The whole tick at the limit (device ticks).
+    pub tick_cost: u32,
+    /// Device ticks a catch-up tick may take: 3/2 of the period.
+    pub catch_up_budget: u32,
+    /// A catch-up tick at the limit (device ticks).
+    pub catch_up_cost: u32,
+}
+
+/// Events a coarsened tick may exceed the budget by: motors held back by
+/// their least period after an early join fire as their own events. An
+/// observation, not a bound: taken from the merger's coarsening test (four
+/// motors at three sets of unequal rates), which then checks it for the
+/// same sets; other rates may exceed it. Coarsening acts only above the
+/// advertised limit as built (module doc).
+pub const COARSE_SLACK: u32 = 4;
+
+impl RingLimits {
+    /// The limit for `motors` moving motors of a merger with `tracks`
+    /// slots, a motion tick of `period` device ticks of which the player
+    /// may take `share_eighths` / 8 and the whole tick `budget_eighths` /
+    /// 8 (a catch-up tick 3/2 of the period), least step period
+    /// `min_period`.
+    pub const fn derive(
+        cost: RingCost,
+        motors: u32,
+        tracks: u32,
+        period: u32,
+        share_eighths: u32,
+        budget_eighths: u32,
+        min_period: u32,
+    ) -> Self {
+        let share = (period / 8).saturating_mul(share_eighths);
+        let budget = (period / 8).saturating_mul(budget_eighths);
+        let catch_up_budget = period.saturating_add(period / 2);
+        let raw = match share.checked_div(cost.event) {
+            Some(b) => b,
+            None => 0,
+        };
+        let event_budget = raw.saturating_sub(COARSE_SLACK);
+        let cap = match period.checked_div(min_period) {
+            Some(c) => c,
+            None => 0,
+        };
+        let mut l = 0u32;
+        loop {
+            let n = l.saturating_add(1);
+            let (h, tick, cu) = Self::cost_at(cost, motors, tracks, n, event_budget);
+            if n > cap
+                || n > event_budget
+                || h > share
+                || tick > budget
+                || cu > catch_up_budget
+                || n > 127
+            {
+                break;
+            }
+            l = n;
+        }
+        let (handler, tick_cost, catch_up_cost) =
+            Self::cost_at(cost, motors, tracks, l, event_budget);
+        Self {
+            steps_per_tick: l,
+            motors,
+            event_budget,
+            share,
+            budget,
+            handler,
+            tick_cost,
+            catch_up_budget,
+            catch_up_cost,
+        }
+    }
+
+    /// (player ticks, whole tick, catch-up tick) at `n` steps per motor.
+    const fn cost_at(
+        cost: RingCost,
+        motors: u32,
+        tracks: u32,
+        n: u32,
+        event_budget: u32,
+    ) -> (u32, u32, u32) {
+        let steps = motors.saturating_mul(n);
+        let per_step = cost
+            .step
+            .saturating_add(tracks.saturating_mul(cost.step_track));
+        let cap = event_budget.saturating_add(COARSE_SLACK);
+        let events = if steps < cap { steps } else { cap };
+        let h = events.saturating_mul(cost.event);
+        let tick = cost
+            .other
+            .saturating_add(motors.saturating_mul(cost.fill))
+            .saturating_add(steps.saturating_mul(per_step))
+            .saturating_add(events.saturating_mul(cost.push))
+            .saturating_add(h);
+        // Two windows staged, merged and pushed; one window played while
+        // the tick runs.
+        let steps2 = steps.saturating_mul(2);
+        let cap2 = cap.saturating_mul(2);
+        let events2 = if steps2 < cap2 { steps2 } else { cap2 };
+        let cu = cost
+            .other
+            .saturating_mul(2)
+            .saturating_add(motors.saturating_mul(cost.fill).saturating_mul(2))
+            .saturating_add(steps2.saturating_mul(per_step))
+            .saturating_add(events2.saturating_mul(cost.push))
+            .saturating_add(h);
+        (h, tick, cu)
+    }
+
+    /// A sample of `steps` whole steps is within the limit.
+    pub const fn admits(&self, steps: i32) -> bool {
+        steps.unsigned_abs() <= self.steps_per_tick
+    }
+}
+
+/// The G0B1's costs at 64 MHz, 8 cycles per device tick: **ESTIMATES**,
+/// deliberately conservative, the one block to update from a hardware run
+/// (slice 3, the bench's fill and handler costs):
+///
+/// * `event` 25 (200 cycles): exception entry and exit (28), pushes and
+///   pops, the head read (an acquire: a barrier), the target and the wait,
+///   the set write and counter read, the 3-tick high time (24 cycles, part
+///   overlapped), the reset write, the pop (a barrier), the next event's
+///   read, the compare written and checked, the armed word, the busy total.
+///   A count of the instructions gives about 150-180 cycles.
+/// * `step` 5 and `step_track` 2 (per merged step 5 + 2 per track: 13,
+///   about 100 cycles, with four tracks, the upper end of the builder's
+///   60-100 cycle estimate for four motors; the split is an estimate too):
+///   the advance and the push's bookkeeping, and per track the three
+///   passes (the earliest action, the group collection, the advance of
+///   the joined motors). [`g0_ring`] counts at least four tracks: a
+///   smaller merger is not assumed cheaper until hwtest 390 measures one.
+/// * `push` 6 (48 cycles): three slot stores and the tail (a barrier).
+/// * `fill` 40, `other` 190: as [`crate::step_interval::G0_COST`]
+///   (measured for the interval filler, round C, and the four-motor tick).
+pub const G0_RING_COST: RingCost = RingCost {
+    event: 25,
+    step: 5,
+    step_track: 2,
+    push: 6,
+    fill: 40,
+    other: 190,
+};
+
+/// Tracks [`g0_ring`] counts at least: the anchor of the merge estimate.
+pub const G0_RING_MIN_TRACKS: u32 = 4;
+
+/// The G0B1 at 5 kHz ([`crate::step_interval::G0_TIMED_PERIOD`]) for
+/// `motors` moving motors of a merger with `tracks` slots (the board's
+/// motor count; at least [`G0_RING_MIN_TRACKS`] is counted): the player
+/// takes at most 1/2 of the core, the whole tick at most 7/8 (the overrun
+/// guard's window rule, [`crate::tick_guard::budget`]), a catch-up tick
+/// at most 3/2 of the period, least step period 2 us. With
+/// [`G0_RING_COST`]: four motors 5 steps per tick (25 000 steps/s per
+/// motor), one motor 26.
+pub const fn g0_ring(motors: u32, tracks: u32) -> RingLimits {
+    RingLimits::derive(
+        G0_RING_COST,
+        motors,
+        if tracks < G0_RING_MIN_TRACKS {
+            G0_RING_MIN_TRACKS
+        } else {
+            tracks
+        },
+        crate::step_interval::G0_TIMED_PERIOD,
+        4,
+        7,
+        16,
+    )
+}
+
+// The modelled tick at the limit is within the guard's window budget, a
+// catch-up tick within 3/2 of the period and the player within its share,
+// for every motor and track count a G0 board can have.
+const _: () = {
+    let mut m = 1;
+    while m <= 8 {
+        let mut k = m;
+        while k <= 8 {
+            let l = g0_ring(m, k);
+            assert!(l.steps_per_tick >= 1);
+            assert!(l.steps_per_tick <= l.event_budget);
+            assert!(l.budget == crate::tick_guard::budget(crate::step_interval::G0_TIMED_PERIOD));
+            assert!(l.tick_cost <= l.budget);
+            assert!(l.catch_up_cost <= l.catch_up_budget);
+            assert!(l.handler <= l.share);
+            k += 1;
+        }
+        m += 1;
+    }
+    assert!(RingTiming::for_tick(8_000_000).valid());
+    assert!(RING_EVENTS.is_power_of_two());
+};
+
+#[cfg(test)]
+#[path = "step_event_ring_tests.rs"]
+mod tests;
