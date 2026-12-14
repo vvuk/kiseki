@@ -62,18 +62,17 @@ fn cmd(tmp: &Dir, run: &Dir, args: &[&str]) -> Command {
     cmd_with(&config(), tmp, run, args)
 }
 
-/// [`cmd`] with another config. `args` are the options and the mode as
-/// written before the config became positional (`--sim exec M114`): the
-/// mode goes first, then the config, then the rest in order.
+/// [`cmd`] with another config. `args` are the options and the mode in any
+/// order (`--sim exec M114`): the mode goes first (`serve` if none), then
+/// `--config`, then the rest in order.
 fn cmd_with(config: &Path, tmp: &Dir, run: &Dir, args: &[&str]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_ks-printer"));
     let mode = args
         .iter()
         .position(|a| matches!(*a, "check" | "run" | "print" | "exec"));
-    if let Some(i) = mode {
-        c.arg(args[i]);
-    }
-    c.arg(config)
+    c.arg(mode.map_or("serve", |i| args[i]));
+    c.arg("--config")
+        .arg(config)
         .args(
             args.iter()
                 .enumerate()
@@ -140,6 +139,141 @@ fn text(o: &Output) -> String {
     )
 }
 
+/// The command line of K-729: `--config` is global (before or after the
+/// subcommand), a subcommand is required, `serve` is the daemon, and the
+/// renamed flags say so. Nothing here starts a printer.
+#[test]
+fn global_config_serve_and_the_renamed_flags() {
+    let (tmp, rt) = (Dir::new("tmp"), Dir::new("rt"));
+    let cfg = config();
+    let go = |args: &[&str]| -> Output {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_ks-printer"));
+        c.args(args)
+            .env("TMPDIR", &tmp.0)
+            .env("XDG_RUNTIME_DIR", &rt.0)
+            .env_remove("KISEKI_LOCK_DIR")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        finish(Proc::new(&mut c), 60)
+    };
+    let stderr = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+    let c = cfg.to_str().unwrap();
+    // `--config` before and after the subcommand: the same check.
+    for args in [["--config", c, "check"], ["check", "--config", c]] {
+        let o = go(&args);
+        assert_eq!(o.status.code(), Some(0), "{args:?}: {}", text(&o));
+        assert!(String::from_utf8_lossy(&o.stdout).contains("Cartesian kinematics"));
+    }
+    // A mode that reads a config needs it (64); `replay` takes none.
+    let o = go(&["check"]);
+    assert_eq!(o.status.code(), Some(64), "{}", text(&o));
+    assert!(
+        stderr(&o).contains("--config FILE is required"),
+        "{}",
+        text(&o)
+    );
+    let o = go(&["replay", "x.ksmon", "--config", c]);
+    assert_eq!(o.status.code(), Some(64), "{}", text(&o));
+    // The positional config is gone.
+    let o = go(&["check", c]);
+    assert_eq!(o.status.code(), Some(64), "{}", text(&o));
+    // Bare `ks-printer` prints the help, listing `serve` first.
+    let o = go(&[]);
+    let help = format!("{}{}", String::from_utf8_lossy(&o.stdout), stderr(&o));
+    let (s, ch) = (help.find("  serve"), help.find("  check"));
+    assert!(s.is_some() && s < ch, "{help}");
+    // A config alone: a usage error that names `serve`.
+    let o = go(&["--config", c]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(
+        stderr(&o).contains(&format!("ks-printer serve --config {c}")),
+        "{}",
+        text(&o)
+    );
+    // The old daemon lines get the `serve` tip (exit 1, no mode).
+    let o = go(&["--config", c, "--socket", "/s"]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(
+        stderr(&o).contains(&format!("ks-printer serve --config {c} --socket /s")),
+        "{}",
+        text(&o)
+    );
+    // Bare `token`: a usage error (64) naming its verbs, never the `serve` tip.
+    for a in [&["token"][..], &["token", "--config", c][..]] {
+        let o = go(a);
+        assert_eq!(o.status.code(), Some(64), "{a:?}: {}", text(&o));
+        assert!(!stderr(&o).contains("serve --config"), "{}", text(&o));
+    }
+    assert!(stderr(&go(&["token", "--config", c])).contains("token add|list|remove"));
+    // A repeated `--config` is refused; a hint only where the flag exists.
+    let o = go(&["--config", c, "check", "--config", c, "--sim"]);
+    assert_eq!(o.status.code(), Some(64), "{}", text(&o));
+    assert!(stderr(&o).contains("more than once"), "{}", text(&o));
+    let o = go(&["check", "--config", c, "--sim", "--seed", "3"]);
+    assert!(!stderr(&o).contains("renamed"), "{}", text(&o));
+    let o = go(&["replay", "x.ksmon", "--pace", "2"]);
+    assert_eq!(o.status.code(), Some(64), "{}", text(&o));
+    assert!(stderr(&o).contains("--speed"), "{}", text(&o));
+    // `serve` is the daemon: it starts, answers `--sim` options and stops
+    // on SIGTERM; the renamed flags are refused with their new names.
+    for (old, new) in [
+        ("--seed", "--sim-seed"),
+        ("--pace", "--sim-pace"),
+        ("--realtime", "--sim-realtime"),
+    ] {
+        for mode in ["serve", "run", "exec"] {
+            let mut a = vec![mode, "--config", c, "--sim", old];
+            if old != "--realtime" {
+                a.push("2");
+            }
+            let o = go(&a);
+            let want = if mode == "serve" { 1 } else { 64 };
+            assert_eq!(o.status.code(), Some(want), "{a:?}: {}", text(&o));
+            assert!(
+                stderr(&o).contains(&format!("{old} was renamed to {new}")),
+                "{a:?}: {}",
+                text(&o)
+            );
+        }
+    }
+    let sock = tmp.0.join("serve.sock");
+    let data = tmp.0.join("data");
+    let mut d = Command::new(env!("CARGO_BIN_EXE_ks-printer"));
+    d.args([
+        "serve",
+        "--sim",
+        "--sim-seed",
+        "3",
+        "--no-listen",
+        "--socket",
+    ])
+    .arg(&sock)
+    .arg("--data")
+    .arg(&data)
+    .arg("--config")
+    .arg(&cfg)
+    .env("TMPDIR", &tmp.0)
+    .env("XDG_RUNTIME_DIR", &rt.0)
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+    let mut p = Proc::new(&mut d);
+    let t0 = Instant::now();
+    while !sock.exists() {
+        assert!(p.child().try_wait().unwrap().is_none(), "serve exited");
+        assert!(t0.elapsed() < Duration::from_secs(60), "no socket");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let st = Command::new("kill")
+        .args(["-TERM", &p.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let o = finish(p, 30);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+}
+
 #[test]
 fn exit_codes_of_check_run_print_exec_and_usage() {
     let (tmp, rt) = (Dir::new("tmp"), Dir::new("rt"));
@@ -191,7 +325,7 @@ fn exit_codes_of_check_run_print_exec_and_usage() {
         &["run"][..],
         &["--sim", "exec"],
         &["--sim", "--no-listen", "exec", "M114"],
-        &["--sim", "--pace", "2", "--realtime", "exec", "M114"],
+        &["--sim", "--sim-pace", "2", "--sim-realtime", "exec", "M114"],
         &["--bogus", "check"],
     ] {
         let o = run(&tmp, &rt, args);
@@ -316,7 +450,7 @@ fn listening(pid: u32) -> Vec<String> {
 #[test]
 fn two_oneshots_in_parallel_listen_nowhere_and_leave_nothing() {
     let (tmp, rt) = (Dir::new("tmp"), Dir::new("rt"));
-    let args = ["--sim", "--pace", "10", "exec", "M17", "G4 S10", "M105"];
+    let args = ["--sim", "--sim-pace", "10", "exec", "M17", "G4 S10", "M105"];
     let a = Proc::new(&mut cmd(&tmp, &rt, &args));
     let b = Proc::new(&mut cmd(&tmp, &rt, &args));
     // Look while both run (the dwell is 1 s of real time at 10x).
@@ -363,7 +497,7 @@ fn a_oneshot_serves_the_monitor_feed_with_telemetry_and_listen() {
     // A dwell of 1 s of real time at 10x.
     let args = [
         "--sim",
-        "--pace",
+        "--sim-pace",
         "10",
         "--telemetry",
         "--listen",
@@ -439,7 +573,7 @@ fn interrupted(sigs: &[&str]) -> (Output, Dir) {
     let mut p = Proc::new(&mut cmd(
         &tmp,
         &rt,
-        &["--sim", "--pace", "10", "run", small.to_str().unwrap()],
+        &["--sim", "--sim-pace", "10", "run", small.to_str().unwrap()],
     ));
     let stdout = p.child().stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -715,7 +849,7 @@ fn a_panic_in_any_oneshot_thread_halts_and_exits_70() {
             &rt,
             &[
                 "--sim",
-                "--pace",
+                "--sim-pace",
                 pace,
                 "--data",
                 d,

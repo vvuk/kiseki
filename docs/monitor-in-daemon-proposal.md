@@ -211,7 +211,7 @@ the measurement may show it is not needed. OPEN, after the hwtest.
 | daemon telemetry | **on by default** (decision 2): the sampler with its sink and the feed; `--no-telemetry` turns both off and `/monitor/*` answers `404` with "telemetry is off (--no-telemetry)" |
 | `--telemetry-history-mb N` | daemon; default 32 |
 | `--monitor ADDR`, `--no-monitor` | removed; `--no-monitor` refused with a hint to `--no-telemetry` (API 0: no stability promise) |
-| `--telemetry[=PATH\|ADDR:PORT]` | removed (decision 4): the one-shot form becomes `ks-printer ... --telemetry --listen ADDR run FILE` (the feed on the one-shot's port; `--telemetry` without `--listen` is refused: nothing would read it) |
+| `--telemetry[=PATH\|ADDR:PORT]` | removed (decision 4): the one-shot form becomes `ks-printer run --config CONFIG --telemetry --listen ADDR FILE` (the feed on the one-shot's port; `--telemetry` without `--listen` is refused: nothing would read it) |
 | `ks-printer replay FILE [--speed N] [--no-skip] [--listen ADDR] [--static DIR]` | new one-shot (decision 5): serves the web app and the feed of a recording on loopback (default `127.0.0.1:8780`), no machine, no config |
 | `ks monitor [--plain] [--record FILE] [--url URL] [--token-file F]` | new: TUI or summary lines over `/monitor/ws` (decision 6); `--record` writes the hello, events and live records (it asks for `cap=0`: no backlog snapshots in a recording) |
 

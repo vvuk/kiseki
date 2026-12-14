@@ -9,7 +9,7 @@
 //
 // Run it on the simulator (the simulator's model calibration stands in for
 // a measured one):
-//   ks-printer configs/sim/trident-eddy.kdl --sim
+//   ks-printer serve --config configs/sim/trident-eddy.kdl --sim
 format-version 1
 include "../printers/trident-manta-ebb36.kdl"
 

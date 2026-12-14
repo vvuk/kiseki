@@ -7,9 +7,9 @@
 //
 //   D=$(mktemp -d)   # short: the --socket path must fit a unix socket name
 //   mkdir -p $D/a/gcode $D/n; printf 'G28\nG4 P600000\n' > $D/a/gcode/long.gcode
-//   ks-printer configs/sim/corexy-accel-ebb36.kdl --sim --pace 10 \
+//   ks-printer serve --config configs/sim/corexy-accel-ebb36.kdl --sim --sim-pace 10 \
 //       --listen 127.0.0.1:8791 --socket $D/a.sock --data $D/a &
-//   ks-printer configs/sim/corexy-4z-ebb36.kdl --sim --pace 10 \
+//   ks-printer serve --config configs/sim/corexy-4z-ebb36.kdl --sim --sim-pace 10 \
 //       --listen 127.0.0.1:8792 --socket $D/n.sock --data $D/n &
 //   node web/scripts/record-resonance.mjs ws://127.0.0.1:8791/api/ws ws://127.0.0.1:8792/api/ws \
 //       web/src/lib/calibration/resonance-recorded.json
@@ -87,7 +87,7 @@ await a.keep('last-after-x', 'resonance.last');
 await a.keep('apply-x', 'resonance.apply', { axis: 'x', shaper: 'zv' });
 await a.keep('apply-x-mzv', 'resonance.apply', { axis: 'x', shaper: 'mzv' });
 const my = a.keep('measure-y-stopped', 'resonance.measure', { axis: 'y', f_min: 20, f_max: 70 });
-await sleep(1500); // into the sweep at --pace 10
+await sleep(1500); // into the sweep at --sim-pace 10
 await a.keep('abort', 'machine.abort');
 await my;
 await a.keep('last-after-stopped', 'resonance.last');

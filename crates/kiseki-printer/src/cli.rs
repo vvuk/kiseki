@@ -2,10 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The command line of `ks-printer` (clap): the daemon takes the printer
-//! config as its one positional argument, each mode is a subcommand whose
-//! first positional argument is the config (`replay`: the recording).
-//! `main.rs` turns the result into its `Opts`.
+//! The command line of `ks-printer` (clap): each mode is a subcommand
+//! (`serve` is the daemon), the printer config is the global `--config FILE`
+//! (before or after the subcommand; `replay` takes none). `main.rs` turns
+//! the result into its `Opts`.
 
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
@@ -13,22 +13,36 @@ use std::path::PathBuf;
 const ABOUT: &str = "The Kiseki printer daemon, and the same core as one-shot commands";
 
 const LONG_ABOUT: &str = "\
-The Kiseki printer daemon: drives the printer of CONFIG (its devices over their links, or a \
-simulated printer with --sim) and serves the API on a Unix socket and a TCP port (WebSocket \
-/api/ws, the web app, the monitor feed). The same core runs one command and exits: check, \
-run, exec. token manages the API tokens; replay serves a monitor recording.
+The Kiseki printer daemon: `serve` drives the printer of the config (its devices over their \
+links, or a simulated printer with --sim) and serves the API on a Unix socket and a TCP port \
+(WebSocket /api/ws, the web app, the monitor feed). The same core runs one command and exits: \
+check, run, exec. token manages the API tokens; replay serves a monitor recording.
 
-Signals (daemon): SIGINT or SIGTERM cancel a running job and shut the machine down (every \
+Every mode but replay reads the printer config named by --config FILE, which may stand before \
+or after the subcommand.
+
+Signals (serve): SIGINT or SIGTERM cancel a running job and shut the machine down (every \
 device halted, heaters off, motors released); a second exits at once. SIGUSR1 is an \
 emergency stop (latched until machine.recover). SIGHUP reloads the config and the token file.";
 
 const AFTER_HELP: &str = "\
 Examples:
-  ks-printer configs/machines/deadender.kdl
-  ks-printer configs/printers/sovol-zero.kdl --sim
-  ks-printer check configs/printers/sovol-zero.kdl
-  ks-printer run configs/printers/sovol-zero.kdl --sim configs/printers/square.gcode
-  ks-printer exec configs/printers/sovol-zero.kdl --sim G28 'G1 X10 F3000'";
+  ks-printer serve --config configs/machines/deadender.kdl
+  ks-printer serve --config configs/printers/sovol-zero.kdl --sim
+  ks-printer check --config configs/printers/sovol-zero.kdl
+  ks-printer run --config configs/printers/sovol-zero.kdl --sim configs/printers/square.gcode
+  ks-printer exec --config configs/printers/sovol-zero.kdl --sim G28 'G1 X10 F3000'";
+
+const SERVE_LONG: &str = "\
+Run the printer daemon until it is stopped: bring up the devices of the config (or, with --sim, \
+a simulated printer), then serve the API on a Unix socket (default $XDG_RUNTIME_DIR/kiseki.sock) \
+and a TCP port (default 127.0.0.1:8780: WebSocket /api/ws, the web app, the monitor feed). \
+Without --sim the printer is real: devices over their links. A config that does not load leaves \
+the daemon up in config-error until a config.reload or SIGHUP.
+
+Signals: SIGINT or SIGTERM cancel a running job and shut the machine down (every device \
+halted, heaters off, motors released); a second exits at once. SIGUSR1 is an emergency stop \
+(latched until machine.recover). SIGHUP reloads the config and the token file.";
 
 /// `ks-printer`.
 #[derive(Parser, Debug)]
@@ -38,22 +52,26 @@ Examples:
     about = ABOUT,
     long_about = LONG_ABOUT,
     after_help = AFTER_HELP,
-    args_conflicts_with_subcommands = true,
-    subcommand_negates_reqs = true,
+    subcommand_required = true,
+    arg_required_else_help = true,
     max_term_width = 100
 )]
 pub struct Cli {
-    /// The daemon (no subcommand).
-    #[command(flatten)]
-    pub daemon: DaemonArgs,
-    /// A one-shot mode, `token` or `replay`.
+    /// The printer config: required by every mode but replay (which refuses
+    /// it); before or after the subcommand, once.
+    #[arg(long, value_name = "FILE", global = true)]
+    pub config: Option<PathBuf>,
+    /// The mode.
     #[command(subcommand)]
-    pub cmd: Option<Sub>,
+    pub cmd: Sub,
 }
 
 /// The subcommands.
 #[derive(Subcommand, Debug)]
 pub enum Sub {
+    /// Run the printer daemon: devices (or --sim), the API, the web app.
+    #[command(long_about = SERVE_LONG, after_help = SERVE_AFTER)]
+    Serve(ServeArgs),
     /// Load and check the config, print its summary; opens nothing.
     #[command(long_about = "\
 Load and check the config and print its summary (exit 0), or its diagnostics (exit 1). \
@@ -81,10 +99,15 @@ removed token. The config is not loaded; it names the default data directory.")]
     Replay(ReplayArgs),
 }
 
+const SERVE_AFTER: &str = "\
+Examples:
+  ks-printer serve --config configs/machines/deadender.kdl
+  ks-printer serve --config configs/printers/sovol-zero.kdl --sim --listen 0.0.0.0:8780";
+
 const ONESHOT_LONG: &str = "\
 One command, then exit. No listener unless --socket/--listen; a private temporary data \
 directory removed at exit unless --data; bring-up once (failure: exit 3); under --sim \
-virtual time as fast as the CPU allows unless --pace N or --realtime. The end is the \
+virtual time as fast as the CPU allows unless --sim-pace N or --sim-realtime. The end is the \
 daemon's shutdown (every device halted, heaters off, motors released). On real devices a \
 latched emergency stop of the daemon refuses the start.
 
@@ -99,12 +122,12 @@ const RUN_AFTER: &str = "\
 On a terminal: p pause, r resume, c cancel; Ctrl-C cancel (twice: halt).
 
 Example:
-  ks-printer run configs/printers/sovol-zero.kdl --sim configs/printers/square.gcode";
+  ks-printer run --config configs/printers/sovol-zero.kdl --sim configs/printers/square.gcode";
 
 const EXEC_AFTER: &str = "\
 Examples:
-  ks-printer exec configs/printers/sovol-zero.kdl --sim G28 'G1 X10 F3000'
-  ks-printer exec configs/printers/sovol-zero.kdl --sim --file part.gcode --stats";
+  ks-printer exec --config configs/printers/sovol-zero.kdl --sim G28 'G1 X10 F3000'
+  ks-printer exec --config configs/printers/sovol-zero.kdl --sim --file part.gcode --stats";
 
 /// The `token` verbs.
 #[derive(Subcommand, Debug)]
@@ -133,8 +156,6 @@ pub enum TokenVerb {
 /// Where the token file is.
 #[derive(Args, Debug)]
 pub struct TokenAt {
-    /// The printer config (its name picks the default data directory).
-    pub config: PathBuf,
     /// The data directory (default $XDG_DATA_HOME/kiseki/<printer>/).
     #[arg(long, value_name = "DIR")]
     pub data: Option<PathBuf>,
@@ -161,20 +182,29 @@ pub struct SimArgs {
     /// A simulated printer from the config instead of its devices.
     #[arg(long)]
     pub sim: bool,
-    /// The simulation's seed (link jitter, bed bumps).
-    #[arg(long, value_name = "N", default_value_t = 1, requires = "sim")]
+    /// The simulation's seed (link jitter, bed bumps); the same seed gives the
+    /// same run.
+    #[arg(
+        long = "sim-seed",
+        value_name = "N",
+        default_value_t = 1,
+        requires = "sim"
+    )]
     pub seed: u64,
-    /// Virtual time at N times real time (daemon default 1; one-shots: as
-    /// fast as possible).
-    #[arg(long, value_name = "N", value_parser = positive, requires = "sim", conflicts_with = "realtime")]
+    /// Pace seeded virtual time at N times real time (serve default 1; run
+    /// and exec: as fast as possible). Still deterministic, unlike
+    /// --sim-realtime.
+    #[arg(long = "sim-pace", value_name = "N", value_parser = positive, requires = "sim", conflicts_with = "realtime")]
     pub pace: Option<f64>,
-    /// Run the simulation on the real clock instead of virtual time.
-    #[arg(long, requires = "sim")]
+    /// Run the simulator on the real clock instead of virtual time. Not
+    /// deterministic, and not the same as --sim-pace 1, which paces seeded
+    /// virtual time.
+    #[arg(long = "sim-realtime", requires = "sim")]
     pub realtime: bool,
-    /// Serve each simulated device on a pseudo-terminal (needs --realtime).
+    /// Serve each simulated device on a pseudo-terminal (needs --sim-realtime).
     #[arg(long = "sim-pty", requires = "realtime")]
     pub sim_pty: bool,
-    /// Simulated time per real time (needs --realtime).
+    /// Simulated time per real time (needs --sim-realtime).
     #[arg(long = "sim-scale", value_name = "S", value_parser = positive, requires = "realtime")]
     pub sim_scale: Option<f64>,
     /// The toolhead's start position, mm.
@@ -218,12 +248,9 @@ pub struct MachineArgs {
     pub no_rt: bool,
 }
 
-/// The daemon.
+/// `serve`.
 #[derive(Args, Debug)]
-pub struct DaemonArgs {
-    /// The printer config.
-    #[arg(required = true)]
-    pub config: Option<PathBuf>,
+pub struct ServeArgs {
     #[command(flatten)]
     pub load: LoadArgs,
     #[command(flatten)]
@@ -308,8 +335,6 @@ pub struct Gone {
 /// `check`.
 #[derive(Args, Debug)]
 pub struct CheckArgs {
-    /// The printer config.
-    pub config: PathBuf,
     #[command(flatten)]
     pub load: LoadArgs,
     /// Check it as the simulator loads it (and skip the real-start refusals).
@@ -348,8 +373,6 @@ pub struct OneShot {
 /// `run`.
 #[derive(Args, Debug)]
 pub struct RunArgs {
-    /// The printer config.
-    pub config: PathBuf,
     /// The G-code file to print.
     pub file: PathBuf,
     #[command(flatten)]
@@ -359,8 +382,6 @@ pub struct RunArgs {
 /// `exec`.
 #[derive(Args, Debug)]
 pub struct ExecArgs {
-    /// The printer config.
-    pub config: PathBuf,
     /// G-code lines, each run as the console runs it (`-`: lines from stdin).
     #[arg(
         value_name = "LINE",

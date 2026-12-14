@@ -241,7 +241,7 @@ Code: `crates/kiseki-machine/src/{machine,homing,planner,kinematics}.rs`.
   older firmware's hash; or "the config hash differs") and both hashes; a
   bench or test image (its terms and cargo features are in the config hash)
   is refused the same way; `MachineOptions::allow_firmware_mismatch`,
-  `ks-printer --allow-firmware-mismatch`, turns the refusal into a
+  `ks-printer serve --allow-firmware-mismatch`, turns the refusal into a
   warning), link kind (`LinkMismatch`), every used motor and input index exists
   (`MissingResource`), queue depth >= 4 and a stop-group slot, each
   stepper's driver (TMC2209 at the board file's address, or none:
@@ -2385,14 +2385,14 @@ and while paused.
   a job*).
 * **CLI** (the standalone `ks --config FILE [--sim] print FILE`
   until slice 6 of `docs/binaries-proposal.md`; today `ks-printer
-  run CONFIG [--sim] FILE`, section 15 there): a live progress
+  run --config CONFIG [--sim] FILE`, section 15 there): a live progress
   line on a TTY (`\r`, every 500 ms machine time; one line per state
   change), plain lines every 10 s otherwise; keys `p`/`r`/`c` on a TTY
   (cbreak via `stty`, restored on every exit: normal, signal, panic);
   Ctrl-C cancels, a second halts. On real devices the
   CLI exits without releasing the motors (host-loss timeout). With
   `--sim` the job runs in virtual time (a pause there runs the virtual
-  clock fast; use `--realtime` to watch). `gcode FILE` is unchanged.
+  clock fast; use `--sim-realtime` to watch). `gcode FILE` is unchanged.
 * Gaps: homing (G28) is not interruptible by pause or cancel until it
   returns (a blocked `queue_move` returns within about one move); the executed view lags at most 25 lines.
 

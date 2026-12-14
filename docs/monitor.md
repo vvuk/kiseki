@@ -34,8 +34,8 @@ The tap is a **diagnostic stream, not the host's public API**
 ```sh
 # Simulated Trident print, held to real time so it can be watched (the
 # daemon has the feed by default; a one-shot needs --telemetry --listen):
-ks-printer run configs/printers/trident-manta-ebb36.kdl --sim \
-    --telemetry --listen 127.0.0.1:8780 --pace 1 configs/printers/test-print.gcode
+ks-printer run --config configs/printers/trident-manta-ebb36.kdl --sim \
+    --telemetry --listen 127.0.0.1:8780 --sim-pace 1 configs/printers/test-print.gcode
 # In another terminal (same machine, or --url HOST:PORT; --token-file FILE
 # where the daemon needs a token):
 ks monitor
@@ -65,12 +65,12 @@ and a hello only if it differs from the last. It is written until `q`, Ctrl-C, S
 end of a replay (`--plain` exits by itself when a replay says `ended`); the
 gzip trailer is written then.
 
-`--pace N` (N >= 0.01) holds a virtual-time simulation to N times real time (a daemon
+`--sim-pace N` (N >= 0.01) holds a virtual-time simulation to N times real time (a daemon
 participant sleeps in real time while it holds the run token, so the
 interleaving is that of an unpaced run with the same daemon). Without it a
 simulation runs as fast as the CPU allows and the monitor sees snapshots
 every 50 ms of *virtual* time, far faster than real time (they are dropped
-when the monitor cannot read them fast enough). `--realtime` (real-time
+when the monitor cannot read them fast enough). `--sim-realtime` (real-time
 simulation) works with the tap too.
 
 At most 8 feed WebSockets are served at once; a ninth is `503`.
@@ -463,7 +463,7 @@ The first look emits the current machine and job state.
   scenario twice tapped (identical plan, queue minima, guarantee times,
   sync checkpoints), twice with no tap constructed (identical in all of
   that), and compares tapped with untapped (identical plan, queue minima
-  within 1 ms). `--pace` only stretches real time (it sleeps holding the
+  within 1 ms). `--sim-pace` only stretches real time (it sleeps holding the
   token, at most 5 s a step); its wakeups reorder events like the tap's.
 
 ## Not covered (yet)

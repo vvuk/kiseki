@@ -55,14 +55,14 @@ Check a printer config. This loads and validates the file and opens no
 device:
 
 ```sh
-ks-printer check configs/printers/ender3-skr-mini-test-fixture.kdl
+ks-printer check --config configs/printers/ender3-skr-mini-test-fixture.kdl
 ```
 
 Run the same printer on the simulator: enable the motors, home, move and
 report the position.
 
 ```sh
-ks-printer exec configs/printers/ender3-skr-mini-test-fixture.kdl --sim \
+ks-printer exec --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim \
     M17 G28 "G1 X50 Y50 F6000" M114
 ```
 
@@ -112,7 +112,7 @@ printer's computer. Then, on that computer:
 
 ```sh
 cd ~/kiseki/current
-./bin/ks-printer configs/printers/trident-manta-ebb36.kdl
+./bin/ks-printer serve --config configs/printers/trident-manta-ebb36.kdl
 ```
 
 Things to know:

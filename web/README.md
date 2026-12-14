@@ -64,7 +64,7 @@ Node.
 # (KISEKI_DAEMON=http://host:port to point elsewhere); the daemon checks
 # the WebSockets' Origin, so the dev server's must be allowed. With
 # `--require-token` the page shows its login form (src/lib/Login.svelte).
-cargo run -p kiseki-printer -- configs/printers/ender3-skr-mini-test-fixture.kdl --sim --allow-origin http://localhost:5173
+cargo run -p kiseki-printer -- serve --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim --allow-origin http://localhost:5173
 # The dev server with hot reload
 cd web && npm run dev
 ```

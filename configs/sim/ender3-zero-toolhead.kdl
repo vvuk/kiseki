@@ -11,7 +11,7 @@
 //
 // Run it on the simulator (the simulator's model calibration stands in for
 // a measured one):
-//   ks-printer configs/sim/ender3-zero-toolhead.kdl --sim
+//   ks-printer serve --config configs/sim/ender3-zero-toolhead.kdl --sim
 format-version 1
 include "../printers/ender3-skr-mini-eddy.kdl"
 

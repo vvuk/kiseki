@@ -56,10 +56,12 @@ telemetry-over-WebSocket merge (future bean ksk-039p).
 
 ## 2. `ks-printer` grammar
 
-As built since K-716 the config is positional and each mode is a
-subcommand with its own options: `ks-printer CONFIG [OPTIONS]` (daemon),
-`ks-printer check|run|exec CONFIG ...`, `ks-printer token add|list|remove
-CONFIG ...`, `ks-printer replay FILE` (`ks-printer --help`). The grammar
+As built since K-729 each mode is a subcommand with its own options and
+the config is the global `--config FILE` (before or after the subcommand):
+`ks-printer serve --config FILE [OPTIONS]` (daemon),
+`ks-printer check|run|exec --config FILE ...`, `ks-printer token
+add|list|remove --config FILE ...`, `ks-printer replay FILE` (no config;
+`ks-printer --help`). The grammar
 below is the design as proposed.
 
 ```text
@@ -71,7 +73,7 @@ ks-printer --config FILE [COMMON] [ONESHOT] exec --file FILE [--stats]
                                                               a G-code file as console G-code, no job (today's `gcode`)
 
 COMMON  : [--board-dir DIR]... [--include-dir DIR]... [--no-rt]
-          [--sim [--seed N] [--pace N | --realtime] [--sim-pty] [--sim-scale S]
+          [--sim [--sim-seed N] [--sim-pace N | --sim-realtime] [--sim-pty] [--sim-scale S]
                  [--sim-start X,Y,Z] [--sim-bed-tilt C,BX,BY] [--sim-bed-surface B,T,U]]
           [--unknown POLICY] [--stop-at-corners] [--merge-tolerance U]
           [--allow-firmware-mismatch] [--force-can-reset] [--telemetry[=PATH|ADDR:PORT]]
@@ -99,7 +101,7 @@ lookahead (section 4), and `--stats` prints today's motion statistics.
 | estop latch file | `DIR/estop-latched` | in memory (none with the temp dir) | — |
 | job journal | `DIR/job.json` (`job-sim.json`) | none with the temp dir | — |
 | device locks | taken (ksk-67fo) | taken on real devices, exactly as the daemon: a one-shot against a board the daemon owns is refused before a byte is sent, hint `use ks` | not opened |
-| `--sim` time | virtual, held to real time (`--pace` default 1) | virtual, as fast as the CPU allows; `--pace N` holds it to N x; `--realtime` real clock | — |
+| `--sim` time | virtual, held to real time (`--sim-pace` default 1) | virtual, as fast as the CPU allows; `--sim-pace N` holds it to N x; `--sim-realtime` real clock | — |
 | bring-up retry | every 2 s (`no-device`) | once; failure exits 3 | — |
 | `--sim-pty`, `--sim-scale` | real time only (refused with virtual time) | same | — |
 
@@ -214,7 +216,7 @@ Flags of the standalone mode:
 | flag | goes to | kind |
 |---|---|---|
 | `--config`, `--board-dir`, `--include-dir`, `--no-rt` | `ks-printer` (exist) | available |
-| `--sim`, `--seed`, `--realtime`, `--pace`, `--telemetry` | `ks-printer` (exist; one-shot defaults differ, section 2) | available |
+| `--sim`, `--sim-seed`, `--sim-realtime`, `--sim-pace`, `--telemetry` | `ks-printer` (exist; one-shot defaults differ, section 2) | available |
 | `--sim-start`, `--sim-bed-tilt`, `--sim-bed-surface` | `ks-printer` sim options (`SimOptions`) | new option |
 | `--sim-scale` | `ks-printer`, real-time sim only | new option |
 | `--pty` | `ks-printer --sim-pty` (the `SerialLink` path; real time) | new option |
@@ -286,7 +288,7 @@ unchanged: a one-shot is the daemon with no listener and a short life.
 
 | test | how |
 |---|---|
-| one-shot `run` / `exec` / `exec --file --stats` end to end | spawn `CARGO_BIN_EXE_ks-printer --sim` on the example configs; exit codes 0/1/3/64 |
+| one-shot `run` / `exec` / `exec --file --stats` end to end | spawn `CARGO_BIN_EXE_ks-printer <mode> --config CONFIG --sim` on the example configs; exit codes 0/1/3/64 |
 | no listener in one-shot | after a run, no socket file in a temp `XDG_RUNTIME_DIR`, no TCP listener (two runs in parallel in one test) |
 | signals | today's `crates/kiseki-daemon/tests/signal.rs` pattern: SIGINT once (130, job cancelled), twice (131) |
 | `gcode.batch` lookahead | in-process `LocalClient`: the batch's motion statistics equal today's `gcode` numbers on the same file (stops, junction speeds), virtual time |
@@ -298,7 +300,7 @@ Tests on the standalone path today, and where they go:
 
 | test | migrates to |
 |---|---|
-| `crates/kiseki-cli/tests/eddy_session.rs` (X/Y refused during eddy calibration, via `machine`) | `ks-printer --sim exec` with the eddy methods, or in-process (slice 6; already covered by daemon slice 1 tests in part) |
+| `crates/kiseki-cli/tests/eddy_session.rs` (X/Y refused during eddy calibration, via `machine`) | `ks-printer exec --config CONFIG --sim` with the eddy methods, or in-process (slice 6; already covered by daemon slice 1 tests in part) |
 | `crates/kiseki-cli/tests/interactive_liveness.rs` (ksk-ah7s: reads do not keep a dead host alive, interactive `machine`) | daemon host-liveness tests exist (ksk-ah7s); this one is deleted with the standalone (slice 6) |
 | `machine_cmd.rs` unit tests (parsing) | deleted with it; parser tests of `ks-printer` replace them |
 | `crates/kiseki-daemon/tests/{signal,ownership,real_device}.rs` | renamed binary (slice 0) |
@@ -402,7 +404,9 @@ fine"). OPEN: G-code for a heater that is neither extruder nor bed.
 Built: `ks-printer --config FILE ... check | run FILE | print FILE |
 exec LINE...`; with no subcommand the daemon exactly as before (since
 K-716: `ks-printer check|run|exec CONFIG ...`, the daemon `ks-printer
-CONFIG`).
+CONFIG`; since K-729: the global `--config FILE` again, the daemon is
+`ks-printer serve --config FILE`, and `--sim-seed`, `--sim-pace`,
+`--sim-realtime`).
 
 | piece | where |
 |---|---|
@@ -512,12 +516,12 @@ the batch's machine time), on stdout, also with `--quiet`. Signals as for
 Options (section 5's table): `--sim-start X,Y,Z`, `--sim-bed-tilt C,BX,BY`,
 `--sim-bed-surface BOWL,TWIST,BUMPS` (`SimOptions`, the surface over the
 config's X/Y travel as in `ks`), `--sim-pty` and `--sim-scale S`
-(real-time simulation only: they need `--realtime`), `--unknown POLICY`
+(real-time simulation only: they need `--sim-realtime`), `--unknown POLICY`
 (`DaemonOptions::unknown`), `--stop-at-corners`, `--merge-tolerance U`
 (`MachineOptions::queue`), `--allow-firmware-mismatch` (`MachineOptions`),
 `--force-can-reset` (`OpenOptions`, real devices). They apply to the daemon
 and every subcommand. A `--sim-*` option without `--sim`, `--sim-pty` or
-`--sim-scale` without `--realtime`, and `--force-can-reset` with `--sim`
+`--sim-scale` without `--sim-realtime`, and `--force-can-reset` with `--sim`
 are usage errors (64 with a subcommand, 1 for the daemon).
 
 Differences from sections 4 and 5 (smaller options taken; DECIDED by the
@@ -718,7 +722,7 @@ stops at the first failure, a script with immediate words in order,
 Ctrl-C aborting a running dwell while a typed line waits, estop typed
 during a dwell, Ctrl-C at the prompt, events shown); `client.rs` unit
 tests (arguments, `--daemon`, exit codes); `tests/client_bin.rs` (the
-real binaries, `ks-printer --sim --pace 20 --socket`: status, batch
+real binaries, `ks-printer serve --config CONFIG --sim --sim-pace 20 --socket`: status, batch
 `--stats`, skip-dwell, refused 1, usage 64, `--daemon` 64, scripted
 console, no daemon 3; realtime test group); `kiseki-api` fixture test of
 the sensor/LED/event rendering. Not run on hardware (hardware test 253);
@@ -894,7 +898,7 @@ Capability table (every standalone capability against its replacement):
 | any G-code line | `gcode.run`, `exec`, console | |
 | `gcode FILE\|-` | `ks-printer ... exec --file FILE\|- --stats` | per-device CAN frames, link counters, the simulated CAN bus total and load (gap 4) and the heater hold lines (ksk-5mvm; were ksk-v9hw, ksk-pylt) |
 | `print FILE` (progress line, `p`/`r`/`c` keys, Ctrl-C cancels, second halts) | `ks-printer ... run FILE` (alias `print`) | second signal estops (latched in memory); exit codes of section 2 |
-| `--board-dir`, `--include-dir`, `--no-rt`, `--sim`, `--seed`, `--realtime`, `--pace`, `--telemetry` | the same `ks-printer` options | |
+| `--board-dir`, `--include-dir`, `--no-rt`, `--sim`, `--sim-seed`, `--sim-realtime`, `--sim-pace`, `--telemetry` | the same `ks-printer` options | |
 | `--pty`, `--sim-start`, `--sim-scale`, `--sim-bed-tilt`, `--sim-bed-surface` | `--sim-pty` and the same `--sim-*` options | |
 | `--unknown`, `--stop-at-corners`, `--merge-tolerance`, `--allow-firmware-mismatch`, `--force-can-reset` | the same `ks-printer` options | |
 | SIGINT/SIGTERM: halt, motors kept enabled, exit 130 | one-shot: first signal cancels or aborts (130), second estops (131); the daemon's shutdown releases the motors | decided in section 2 and decision 4 |

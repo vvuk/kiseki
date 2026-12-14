@@ -361,8 +361,8 @@ Only where they attach; their design is not part of this proposal.
   the core (outbound queue test).
 * **Schema.** The fixture test of section 4, and `npm run check` in `web/`.
 * **By hand.** `kiseki-daemon --config configs/printers/<x>.kdl --sim` runs a
-  virtual-time printer **paced at 1x by default** (`--pace N`,
-  `--realtime` as the CLI): an unpaced idle world would spin through
+  virtual-time printer **paced at 1x by default** (`--sim-pace N`,
+  `--sim-realtime` as the CLI): an unpaced idle world would spin through
   virtual time. Real devices: every claim gets an hwtest
   bean with slice 2.
 
@@ -787,7 +787,7 @@ Simulator and pty only; nothing has run against the SKR (hardware tests
 | piece | where | what |
 |---|---|---|
 | real link source | `kiseki_daemon::real_source` | every bring-up calls `kiseki_machine::open_links_with` (serial path, USB id under `/dev/serial/by-id`, CAN discovery on Linux); dropping the links closes them |
-| the binary without `--sim` | `src/main.rs` | the config's devices on the real clock; `--no-rt`; `--pace`/`--realtime` only with `--sim`; the simulator's eddy-probe-calibration override only with `--sim` |
+| the binary without `--sim` | `src/main.rs` | the config's devices on the real clock; `--no-rt`; `--sim-pace`/`--sim-realtime` only with `--sim`; the simulator's eddy-probe-calibration override only with `--sim` |
 | bring-up retry | `CommandThread::run` | while there is no session (`no-device`) and the config loaded, a bring-up every 2 s (`BRING_UP_RETRY`, decision 6), and at once on a queued `session.reconnect`; the summary stays `no-device` during a retry and a failure is logged only when its reason changed |
 | `session.reconnect` | `kiseki-api` (queued), `CommandThread::reconnect` | ends the session (`Machine::shutdown`: heaters off, every device halted, motors released), starts a fresh console interpreter, brings up again; answer `{output, machine}`, or `io` with the bring-up error (the daemon is then in `no-device` and retries by itself). Allowed in `no-device`, `idle`, `faulted`, `shutdown` (section 3's table); refused while `connecting`, printing or paused |
 | device presence | state document | `machine.devices[].link_failed` (slice 1's field) now matters: a lost link faults the machine ("device `main`: link: Disconnected") and names the device; `ks --daemon status` prints one line per device |

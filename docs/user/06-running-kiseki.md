@@ -8,8 +8,8 @@ takes commands from any number of clients: the command-line client
 ## Starting
 
 ```sh
-ks-printer configs/printers/ender3-skr-mini-test-fixture.kdl --sim   # simulated devices
-ks-printer configs/printers/ender3-skr-mini-eddy.kdl                 # real devices
+ks-printer serve --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim   # simulated devices
+ks-printer serve --config configs/printers/ender3-skr-mini-eddy.kdl                 # real devices
 ```
 
 ```text
@@ -49,10 +49,11 @@ tree without them, so an old unit stops working until it is replaced.
 
 ### Options
 
-The printer config is the one argument without a dash: `ks-printer
-CONFIG [OPTIONS]` (options before or after it). `ks-printer --help` lists
-everything, grouped; `ks-printer check --help` and so on for each
-command.
+`serve` runs the daemon and needs the printer config: `ks-printer serve
+--config FILE [OPTIONS]`. `--config` is accepted before or after the
+subcommand, and the options in any order. `ks-printer --help` lists the
+commands, `ks-printer serve --help` the daemon's options grouped, and
+`ks-printer check --help` and so on for each command.
 
 | option | meaning | default |
 |---|---|---|
@@ -434,7 +435,7 @@ Trident; the coil reads 20 mm behind the nozzle, without touching the
 bed):
 
 ```sh
-ks-printer exec configs/sim/trident-eddy.kdl --sim --sim-start 150,150,10 \
+ks-printer exec --config configs/sim/trident-eddy.kdl --sim --sim-start 150,150,10 \
     --sim-bed-tilt 0.2,0.001,-0.0005 M17 G28 Z_TILT_ADJUST
 ```
 
@@ -1071,15 +1072,15 @@ browser can show the login form.
 The daemon **refuses to start** on such an address without a token:
 
 ```text
-ks-printer: --listen 0.0.0.0:8780: an API token is required here: no API tokens: create one with `ks-printer token add CONFIG NAME` (.../tokens)
+ks-printer: --listen 0.0.0.0:8780: an API token is required here: no API tokens: create one with `ks-printer token add --config CONFIG NAME` (.../tokens)
 ```
 
 Make one token per device or person, so each can be removed alone:
 
 ```sh
-ks-printer token add printer.kdl laptop    # prints the token once
-ks-printer token list printer.kdl          # names only
-ks-printer token remove printer.kdl laptop
+ks-printer token add --config printer.kdl laptop    # prints the token once
+ks-printer token list --config printer.kdl          # names only
+ks-printer token remove --config printer.kdl laptop
 ```
 
 The tokens are in `tokens` in the data directory (`--data`, default

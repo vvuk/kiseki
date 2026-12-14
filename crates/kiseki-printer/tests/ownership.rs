@@ -133,6 +133,7 @@ impl Env {
         let child = Command::new(env!("CARGO_BIN_EXE_ks-printer"))
             .current_dir(root())
             .env("KISEKI_LOCK_DIR", &self.locks)
+            .args(["serve", "--config"])
             .arg(cfg)
             .arg("--board-dir")
             .arg(root().join("configs/boards"))
@@ -170,6 +171,7 @@ impl Env {
             PathBuf::from(env!("CARGO_BIN_EXE_ks-printer")),
             &[
                 "exec",
+                "--config",
                 cfg.to_str().unwrap(),
                 "--board-dir",
                 board_dir.to_str().unwrap(),
@@ -583,7 +585,12 @@ fn a_simulator_daemon_takes_no_lock() {
     let child = Command::new(env!("CARGO_BIN_EXE_ks-printer"))
         .current_dir(root())
         .env("KISEKI_LOCK_DIR", &env.locks)
-        .args(["configs/printers/ender3-skr-mini-test-fixture.kdl", "--sim"])
+        .args([
+            "serve",
+            "--config",
+            "configs/printers/ender3-skr-mini-test-fixture.kdl",
+            "--sim",
+        ])
         .args(["--no-rt", "--no-listen", "--socket"])
         .arg(&sock)
         .arg("--data")
@@ -640,7 +647,7 @@ fn a_running_oneshot_owns_its_printer_until_it_ends() {
     let owner = Command::new(env!("CARGO_BIN_EXE_ks-printer"))
         .current_dir(root())
         .env("KISEKI_LOCK_DIR", &env.locks)
-        .arg("exec")
+        .args(["exec", "--config"])
         .arg(&cfg_path)
         .arg("--board-dir")
         .arg(&board_dir)

@@ -105,7 +105,7 @@ pub fn generate(p: &TestPrint) -> String {
     };
     g.line("; Generated test print (kiseki-gcode example gen_test_print).");
     g.line(
-        "; Run: ks-printer run configs/printers/ender3-skr-mini-test-fixture.kdl --sim configs/printers/test-print.gcode",
+        "; Run: ks-printer run --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim configs/printers/test-print.gcode",
     );
     g.line(";FLAVOR:Marlin");
     g.line("M73 P0 R4");

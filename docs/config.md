@@ -493,7 +493,7 @@ reachable device is released; `recover` before that cancels it; `status`
 shows the pending release; `"off"` keeps the drivers enabled until the
 user acts. `realtime-priority` (bean ksk-56x5, default `#true`): the
 relay threads ask for `SCHED_FIFO` and fall back silently without the
-privilege; `#false` or `ks-printer --no-rt` turns it off; the simulator
+privilege; `#false` or `ks-printer serve --no-rt` turns it off; the simulator
 never asks (granting the privilege: [development.md](development.md)).
 
 ### Extruder

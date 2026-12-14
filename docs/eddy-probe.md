@@ -1189,7 +1189,7 @@ the user acts). A client that ends releases nothing. So every Z step
 below runs under **one** daemon:
 
 ```
-ks-printer configs/printers/ender3-skr-mini-eddy.kdl
+ks-printer serve --config configs/printers/ender3-skr-mini-eddy.kdl
 ks console          # in another terminal: one command per line
 ```
 
@@ -1241,7 +1241,7 @@ temperature compensation ("Temperature drift").
 On `--sim` the probe uses a calibration from the simulator's own model
 (never the machine's file), and a calibration run writes
 `$TMPDIR/kiseki-sim-<printer>.eddy-probe.kdl`, never next to the config. Try
-it: `ks-printer configs/printers/ender3-skr-mini-test-fixture.kdl --sim
+it: `ks-printer serve --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim
 --sim-start 30,30,6`, then `ks home x y`, `ks eddy start`,
 `ks force-move z=-5` ..., `ks eddy accept`, `ks home z`.
 

@@ -8,13 +8,15 @@
 //! slice 1: `check`, `run FILE` / `print FILE`, `exec LINE...`).
 //!
 //! ```text
-//! ks-printer [OPTIONS] CONFIG                       the daemon
-//! ks-printer check [OPTIONS] CONFIG
-//! ks-printer run|print [OPTIONS] CONFIG FILE
-//! ks-printer exec [OPTIONS] CONFIG LINE... | exec [OPTIONS] CONFIG --file FILE [--stats]
-//! ks-printer token add|list|remove CONFIG [NAME] [--data DIR]
+//! ks-printer serve [OPTIONS] --config FILE          the daemon
+//! ks-printer check [OPTIONS] --config FILE
+//! ks-printer run|print [OPTIONS] --config FILE FILE
+//! ks-printer exec [OPTIONS] --config FILE LINE... | exec ... --file FILE [--stats]
+//! ks-printer token add|list|remove --config FILE [NAME] [--data DIR]
 //! ks-printer replay [OPTIONS] FILE
 //! ```
+//!
+//! `--config` is global: it may stand before or after the subcommand.
 //!
 //! The options of each are in `cli.rs` (`ks-printer --help`,
 //! `ks-printer <mode> --help`).
@@ -22,7 +24,7 @@
 //! One-shot (`run`, `exec`): no listener unless `--socket`/`--listen`, a
 //! private temporary data directory removed at exit unless `--data`,
 //! bring-up once (failure: exit 3), under `--sim` virtual time as fast as
-//! the CPU allows unless `--pace N`/`--realtime`; the end is the daemon's
+//! the CPU allows unless `--sim-pace N`/`--sim-realtime`; the end is the daemon's
 //! shutdown (every device halted, heaters off, motors released). First
 //! SIGINT/SIGTERM: the job cancelled (`run`) or the queue cleared and the
 //! line aborted (`exec`), exit 130; a second: emergency stop, exit 131;
@@ -36,8 +38,9 @@
 //!   ask for real-time priority as the standalone `ks` did (config
 //!   `realtime-priority #false` or `--no-rt` turns it off).
 //! * `--sim`: a simulated printer in virtual time held to real time
-//!   (`--pace N`: N times real time, default 1), or on the real clock with
-//!   `--realtime`.
+//!   (`--sim-pace N`: N times real time, default 1; still seeded and
+//!   deterministic), or on the real clock with `--sim-realtime` (not
+//!   deterministic).
 //! * `--socket PATH`: the Unix socket (default
 //!   `$XDG_RUNTIME_DIR/kiseki.sock`, mode 0600; required when
 //!   `XDG_RUNTIME_DIR` is not set).
@@ -136,7 +139,7 @@ const SIM_LINK_JITTER: Duration = Duration::from_micros(50);
 /// What the process does.
 #[derive(Debug, Clone, PartialEq)]
 enum Cmd {
-    /// No subcommand: the daemon.
+    /// `serve`: the daemon.
     Daemon,
     /// `check`: load and check the config.
     Check,
@@ -183,7 +186,7 @@ struct Opts {
     include_dirs: Vec<PathBuf>,
     sim: bool,
     seed: u64,
-    /// `--pace N` as given.
+    /// `--sim-pace N` as given.
     pace: Option<f64>,
     realtime: bool,
     no_rt: bool,
@@ -216,8 +219,9 @@ struct Opts {
     cmd: Cmd,
 }
 
-/// The subcommand words (a usage error after one exits 64).
-const SUBCOMMANDS: [&str; 6] = ["check", "run", "print", "exec", "token", "replay"];
+/// The subcommand words (a usage error after one exits 64, after `serve`
+/// 1 as the daemon's always did).
+const SUBCOMMANDS: [&str; 7] = ["serve", "check", "run", "print", "exec", "token", "replay"];
 
 /// What the command line asks for.
 enum Parsed {
@@ -245,53 +249,77 @@ impl Usage {
     }
 }
 
-/// What replaced a former flag, for the command lines that used it: the old
-/// `--config FILE` (the new command line is shown), and the daemon's former
-/// monitor flags on a one-shot (`run`, `exec`, `check`).
-fn gone_hint(args: &[String]) -> Option<String> {
-    let mode = |a: &String| SUBCOMMANDS.contains(&a.as_str());
-    if let Some(i) = args
-        .iter()
-        .position(|a| a == "--config" || a.starts_with("--config="))
-    {
-        let (value, skip) = match args[i].strip_prefix("--config=") {
-            Some(v) => (Some(v.to_string()), 1),
-            None => (args.get(i + 1).cloned(), 2),
-        };
-        let mut rest: Vec<&String> = args[..i].iter().collect();
-        rest.extend(args.iter().skip(i + skip));
-        let word = rest.iter().position(|a| mode(a));
-        let mut new = vec!["ks-printer".to_string()];
-        let value = value.unwrap_or_else(|| "CONFIG".into());
-        match word {
-            // `replay` takes a recording and no config.
-            Some(w) if rest[w] == "replay" => {
-                return Some("--config is gone, and replay takes no config".into());
-            }
-            Some(w) => {
-                new.push(rest[w].clone());
-                new.push(value);
-                new.extend(
-                    rest.iter()
-                        .enumerate()
-                        .filter(|(j, _)| *j != w)
-                        .map(|(_, a)| (*a).clone()),
-                );
-            }
-            None => {
-                new.push(value);
-                new.extend(rest.iter().map(|a| (*a).clone()));
+/// The long options that take a value (from the clap definition), so the
+/// scan for the mode can skip their values.
+fn value_options() -> Vec<String> {
+    use clap::CommandFactory as _;
+    fn walk(c: &clap::Command, out: &mut Vec<String>) {
+        for a in c.get_arguments() {
+            if let (true, Some(l)) = (
+                a.get_num_args().is_some_and(|n| n.takes_values()),
+                a.get_long(),
+            ) {
+                out.push(format!("--{l}"));
             }
         }
-        return Some(format!(
-            "--config is gone: the config is now the first argument, after the mode if any: {}",
-            new.join(" ")
-        ));
+        for s in c.get_subcommands() {
+            walk(s, out);
+        }
     }
-    if args
-        .first()
-        .is_some_and(|a| mode(a) && a != "token" && a != "replay")
-    {
+    let mut v = Vec::new();
+    let mut c = cli::Cli::command();
+    c.build();
+    walk(&c, &mut v);
+    v
+}
+
+/// The arguments before a bare `--`.
+fn before_dashes(args: &[String]) -> &[String] {
+    let n = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    &args[..n]
+}
+
+/// The mode word of a command line: the first subcommand word that is not
+/// the value of an option, before any `--`.
+fn mode_word(args: &[String]) -> Option<&str> {
+    let values = value_options();
+    let mut it = before_dashes(args).iter().map(String::as_str);
+    while let Some(a) = it.next() {
+        if SUBCOMMANDS.contains(&a) {
+            return Some(a);
+        }
+        if values.iter().any(|v| v == a) {
+            it.next();
+        }
+    }
+    None
+}
+
+/// What replaced a former flag, for the command lines that used it: the
+/// simulator flags that gained the `sim-` prefix (in the modes that have
+/// them), and the daemon's former monitor flags on a one-shot (`run`,
+/// `exec`, `check`). Arguments after `--` are not looked at.
+fn gone_hint(args: &[String]) -> Option<String> {
+    let mode = mode_word(args)?;
+    let args = before_dashes(args);
+    if mode == "replay" {
+        if args
+            .iter()
+            .any(|a| a == "--pace" || a.starts_with("--pace="))
+        {
+            return Some("--pace: replay's rate is --speed".into());
+        }
+    } else if matches!(mode, "serve" | "run" | "print" | "exec") {
+        for a in args {
+            let name = a.split('=').next().unwrap_or(a);
+            for old in ["seed", "pace", "realtime"] {
+                if name == format!("--{old}") {
+                    return Some(format!("--{old} was renamed to --sim-{old}"));
+                }
+            }
+        }
+    }
+    if matches!(mode, "check" | "run" | "print" | "exec") {
         for a in args {
             if a == "--monitor" || a.starts_with("--monitor=") || a == "--no-monitor" {
                 return Some(
@@ -314,18 +342,24 @@ fn gone_hint(args: &[String]) -> Option<String> {
 
 fn parse(args: &[String]) -> Result<Parsed, Usage> {
     use clap::Parser as _;
-    let is_mode = |a: &String| SUBCOMMANDS.contains(&a.as_str());
-    let old_config = args
-        .iter()
-        .any(|a| a == "--config" || a.starts_with("--config="));
-    // A mode word first, or the old `--config C MODE` form: a mode command.
-    let code = if args.first().is_some_and(is_mode) || (old_config && args.iter().any(is_mode)) {
-        kiseki_printer::oneshot::EXIT_USAGE
-    } else {
-        1
+    // A mode other than `serve`: 64; the daemon (and no mode) 1.
+    let code = match mode_word(args) {
+        Some("serve") | None => 1,
+        Some(_) => kiseki_printer::oneshot::EXIT_USAGE,
     };
     if let Some(m) = gone_hint(args) {
         return Err(Usage { code, err: Err(m) });
+    }
+    // `--config` may stand before or after the mode, but only once.
+    let configs = before_dashes(args)
+        .iter()
+        .filter(|a| *a == "--config" || a.starts_with("--config="))
+        .count();
+    if configs > 1 {
+        return Err(Usage {
+            code,
+            err: Err("--config is given more than once".into()),
+        });
     }
     let c = cli::Cli::try_parse_from(
         std::iter::once("ks-printer").chain(args.iter().map(String::as_str)),
@@ -404,49 +438,57 @@ impl Opts {
     }
 }
 
-/// The clap result as `Opts`: what clap cannot say itself (the daemon's
-/// defaults, the former flags).
+/// The clap result as `Opts`: what clap cannot say itself (the config of
+/// every mode but `replay`, the daemon's defaults, the former flags).
 fn from_cli(c: cli::Cli) -> Result<Parsed, String> {
     use cli::{Sub, TokenVerb};
+    let config = c.config;
+    if let Sub::Replay(r) = c.cmd {
+        if config.is_some() {
+            return Err("replay takes no config: --config does not apply".into());
+        }
+        return Ok(Parsed::Replay(r));
+    }
+    let config = config.ok_or("--config FILE is required: the printer config")?;
     let o = match c.cmd {
-        Some(Sub::Replay(r)) => return Ok(Parsed::Replay(r)),
-        Some(Sub::Check(a)) => {
-            let mut o = Opts::new(a.config, Cmd::Check);
+        Sub::Replay(_) => unreachable!("handled above"),
+        Sub::Serve(d) => daemon(config, d)?,
+        Sub::Check(a) => {
+            let mut o = Opts::new(config, Cmd::Check);
             o.load(a.load);
             o.sim = a.sim;
             o
         }
-        Some(Sub::Run(a)) => {
-            let mut o = Opts::new(a.config, Cmd::Run(a.file));
+        Sub::Run(a) => {
+            let mut o = Opts::new(config, Cmd::Run(a.file));
             o.oneshot(a.o);
             o
         }
-        Some(Sub::Exec(a)) => {
+        Sub::Exec(a) => {
             let cmd = match a.file {
                 Some(f) => Cmd::ExecFile(f, a.stats),
                 None => Cmd::Exec(a.lines),
             };
-            let mut o = Opts::new(a.config, cmd);
+            let mut o = Opts::new(config, cmd);
             o.oneshot(a.o);
             o
         }
-        Some(Sub::Token { verb }) => {
+        Sub::Token { verb } => {
             let (at, v) = match verb {
                 TokenVerb::Add { at, name } => (at, TokenCmd::Add(name)),
                 TokenVerb::List { at } => (at, TokenCmd::List),
                 TokenVerb::Remove { at, name } => (at, TokenCmd::Remove(name)),
             };
-            let mut o = Opts::new(at.config, Cmd::Token(v));
+            let mut o = Opts::new(config, Cmd::Token(v));
             o.data = at.data;
             o
         }
-        None => daemon(c.daemon)?,
     };
     Ok(Parsed::Opts(Box::new(o)))
 }
 
 /// The daemon's options with their defaults.
-fn daemon(d: cli::DaemonArgs) -> Result<Opts, String> {
+fn daemon(config: PathBuf, d: cli::ServeArgs) -> Result<Opts, String> {
     if d.gone.monitor.is_some() || d.gone.no_monitor {
         let f = if d.gone.no_monitor {
             "--no-monitor"
@@ -473,7 +515,6 @@ fn daemon(d: cli::DaemonArgs) -> Result<Opts, String> {
         }
         None => {}
     }
-    let config = d.config.ok_or("CONFIG is required")?;
     let mut o = Opts::new(config, Cmd::Daemon);
     o.load(d.load);
     o.machine(d.sim, d.machine);
@@ -1326,20 +1367,26 @@ fn usage(args: &[String], u: Usage) -> i32 {
             if matches!(e.kind(), K::DisplayHelp | K::DisplayVersion) {
                 return 0;
             }
-            // `ks-printer CONFIG check`: the mode comes first.
-            if let Some(w) = args
-                .iter()
-                .skip(1)
-                .find(|a| SUBCOMMANDS.contains(&a.as_str()))
-                && !args
-                    .first()
-                    .is_some_and(|a| SUBCOMMANDS.contains(&a.as_str()))
-            {
-                if w == "replay" {
-                    errln!("  tip: the mode comes first: ks-printer replay FILE [OPTIONS]");
-                } else {
-                    errln!("  tip: the mode comes first: ks-printer {w} CONFIG [OPTIONS] ...");
+            // Bare `ks-printer` shows the help, as `--help`; bare `token`
+            // is a usage error.
+            if e.kind() == K::DisplayHelpOnMissingArgumentOrSubcommand {
+                return if args.is_empty() { 0 } else { u.code };
+            }
+            match mode_word(args) {
+                // `ks-printer token` without a verb.
+                Some("token") if e.kind() == K::MissingSubcommand => {
+                    errln!("  tip: token add|list|remove: ks-printer token add --config FILE NAME");
                 }
+                // The daemon's old command lines (`--config C [options]`,
+                // `C [options]`): the daemon is `serve` now.
+                None if matches!(
+                    e.kind(),
+                    K::MissingSubcommand | K::UnknownArgument | K::InvalidSubcommand
+                ) =>
+                {
+                    errln!("  tip: the daemon is a subcommand now: {}", serve_tip(args));
+                }
+                _ => {}
             }
             u.code
         }
@@ -1348,6 +1395,34 @@ fn usage(args: &[String], u: Usage) -> i32 {
             u.code
         }
     }
+}
+
+/// The `serve` command line that an old daemon command line means: the
+/// config (after `--config`, or a word ending in `.kdl`) and the rest.
+fn serve_tip(args: &[String]) -> String {
+    let mut cfg = None;
+    let mut rest = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--config" {
+            cfg = it.next().cloned();
+        } else if let Some(v) = a.strip_prefix("--config=") {
+            cfg = Some(v.to_string());
+        } else if cfg.is_none() && a.ends_with(".kdl") {
+            cfg = Some(a.clone());
+        } else {
+            rest.push(a.as_str());
+        }
+    }
+    let mut t = format!(
+        "ks-printer serve --config {}",
+        cfg.as_deref().unwrap_or("FILE")
+    );
+    for r in rest {
+        t.push(' ');
+        t.push_str(r);
+    }
+    t
 }
 
 fn code(c: i32) -> std::process::ExitCode {
@@ -1704,21 +1779,34 @@ mod tests {
         }
     }
 
-    /// The old `--config FILE` form names the new command line; the former
-    /// monitor flags keep their hints on a one-shot.
+    /// The renamed simulator flags and the former monitor flags keep their
+    /// hints.
     #[test]
     fn former_flags_get_their_hints() {
         let m = |a: &str| p(a).err().map(|u| u.msg()).unwrap_or_default();
+        for (old, new) in [
+            ("--seed 3", "--sim-seed"),
+            ("--pace 2", "--sim-pace"),
+            ("--realtime", "--sim-realtime"),
+            ("--seed=3", "--sim-seed"),
+        ] {
+            let name = old.split(['=', ' ']).next().unwrap_or("");
+            for pre in [
+                "serve --config c.kdl --sim",
+                "run --config c.kdl --sim f.gcode",
+            ] {
+                let e = m(&format!("{pre} {old}"));
+                assert!(
+                    e.contains(&format!("{name} was renamed to {new}")),
+                    "{pre} {old}: {e}"
+                );
+            }
+        }
         assert!(
-            m("--config c.kdl --sim").contains("ks-printer c.kdl --sim"),
-            "{}",
-            m("--config c.kdl --sim")
+            m("run --config c.kdl f.gcode --monitor x").contains("--monitor/--no-monitor are gone")
         );
-        assert!(m("--sim --config=c.kdl check").contains("ks-printer check c.kdl --sim"));
-        assert!(m("--config c.kdl exec G28").contains("ks-printer exec c.kdl G28"));
-        assert!(m("run c.kdl f.gcode --monitor x").contains("--monitor/--no-monitor are gone"));
-        assert!(m("exec c.kdl --no-monitor G28").contains("are gone"));
-        assert!(m("check c.kdl --telemetry=/x").contains("raw telemetry socket"));
+        assert!(m("exec --config c.kdl --no-monitor G28").contains("are gone"));
+        assert!(m("check --config c.kdl --telemetry=/x").contains("raw telemetry socket"));
     }
 
     #[test]
@@ -1727,63 +1815,75 @@ mod tests {
         cli::Cli::command().debug_assert();
     }
 
-    /// The config is the daemon's positional argument and the first one of
-    /// every mode; `--config` is gone.
+    /// `--config` is global (before or after the subcommand), required by
+    /// every mode that reads a config; `replay` takes none.
     #[test]
-    fn the_config_is_positional() {
-        let o = p("c.kdl --socket /s --sim").ok();
-        assert_eq!(
-            o.as_ref().map(|o| (o.config.clone(), o.cmd.clone(), o.sim)),
-            Some(("c.kdl".into(), Cmd::Daemon, true))
-        );
-        // Options before the config too.
-        assert!(
-            p("--socket /s --sim c.kdl")
-                .ok()
-                .is_some_and(|o| o.config == PathBuf::from("c.kdl"))
-        );
-        let o = p("check c.kdl --sim").ok();
-        assert_eq!(
-            o.map(|o| (o.config, o.cmd, o.sim)),
-            Some(("c.kdl".into(), Cmd::Check, true))
-        );
-        let o = p("run c.kdl f.gcode --sim").ok();
+    fn the_config_is_a_global_option() {
+        // Both places, and the same result.
+        for a in [
+            "--config c.kdl serve --socket /s --sim",
+            "serve --config c.kdl --socket /s --sim",
+            "serve --socket /s --sim --config c.kdl",
+            "--config=c.kdl serve --socket /s --sim",
+        ] {
+            let o = p(a).ok();
+            assert_eq!(
+                o.as_ref().map(|o| (o.config.clone(), o.cmd.clone(), o.sim)),
+                Some(("c.kdl".into(), Cmd::Daemon, true)),
+                "{a}"
+            );
+        }
+        for a in ["--config c.kdl check --sim", "check --config c.kdl --sim"] {
+            let o = p(a).ok();
+            assert_eq!(
+                o.map(|o| (o.config, o.cmd, o.sim)),
+                Some(("c.kdl".into(), Cmd::Check, true)),
+                "{a}"
+            );
+        }
+        let o = p("run --config c.kdl f.gcode --sim").ok();
         assert_eq!(
             o.map(|o| (o.config, o.cmd)),
             Some(("c.kdl".into(), Cmd::Run("f.gcode".into())))
         );
-        let o = p("print c.kdl f.gcode").ok();
+        let o = p("--config c.kdl print f.gcode").ok();
         assert_eq!(o.map(|o| o.cmd), Some(Cmd::Run("f.gcode".into())));
-        let o = p("exec c.kdl --sim G28 M114").ok();
+        let o = p("exec --config c.kdl --sim G28 M114").ok();
         assert_eq!(
             o.map(|o| (o.config, o.cmd)),
             Some(("c.kdl".into(), Cmd::Exec(vec!["G28".into(), "M114".into()])))
         );
-        let o = p("exec c.kdl - --sim").ok();
+        let o = p("exec --sim --config c.kdl -").ok();
         assert_eq!(o.map(|o| o.cmd), Some(Cmd::Exec(vec!["-".into()])));
-        let o = p("exec c.kdl --file f.gcode --stats").ok();
+        let o = p("exec --config c.kdl --file f.gcode --stats").ok();
         assert_eq!(
             o.map(|o| o.cmd),
             Some(Cmd::ExecFile("f.gcode".into(), true))
         );
+        let o = p("token add phone --config c.kdl").ok();
+        assert_eq!(
+            o.map(|o| (o.config, o.cmd)),
+            Some(("c.kdl".into(), Cmd::Token(TokenCmd::Add("phone".into()))))
+        );
         for (bad, code) in [
-            ("--socket /s", 1),
-            ("--config c.kdl --socket /s", 1),
-            ("--config c.kdl check", oneshot::EXIT_USAGE),
-            ("--config=c.kdl --sim exec G28", oneshot::EXIT_USAGE),
-            ("run c.kdl f.gcode --monitor x", oneshot::EXIT_USAGE),
-            ("exec c.kdl --no-monitor G28", oneshot::EXIT_USAGE),
-            ("check c.kdl --telemetry=/x", oneshot::EXIT_USAGE),
-            ("c.kdl d.kdl --socket /s", 1),
-            ("c.kdl --socket /s check", 1),
+            // A config is required by every mode that reads one.
+            ("serve --socket /s", 1),
             ("check", oneshot::EXIT_USAGE),
-            ("check --config c.kdl", oneshot::EXIT_USAGE),
-            ("check c.kdl extra", oneshot::EXIT_USAGE),
-            ("run c.kdl", oneshot::EXIT_USAGE),
-            ("run c.kdl a.gcode b.gcode", oneshot::EXIT_USAGE),
-            ("exec c.kdl", oneshot::EXIT_USAGE),
-            ("exec c.kdl --stats G28", oneshot::EXIT_USAGE),
-            ("exec c.kdl --file f.gcode G28", oneshot::EXIT_USAGE),
+            ("run f.gcode", oneshot::EXIT_USAGE),
+            ("exec G28", oneshot::EXIT_USAGE),
+            ("token list", oneshot::EXIT_USAGE),
+            // The positional config is gone.
+            ("serve c.kdl --socket /s", 1),
+            ("check c.kdl", oneshot::EXIT_USAGE),
+            ("c.kdl --socket /s", 1),
+            ("run --config c.kdl", oneshot::EXIT_USAGE),
+            ("run --config c.kdl a.gcode b.gcode", oneshot::EXIT_USAGE),
+            ("exec --config c.kdl", oneshot::EXIT_USAGE),
+            ("exec --config c.kdl --stats G28", oneshot::EXIT_USAGE),
+            (
+                "exec --config c.kdl --file f.gcode G28",
+                oneshot::EXIT_USAGE,
+            ),
             ("replay", oneshot::EXIT_USAGE),
             ("replay r.ksmon --config c.kdl", oneshot::EXIT_USAGE),
         ] {
@@ -1805,27 +1905,130 @@ mod tests {
         ));
     }
 
+    /// A subcommand is required: bare `ks-printer` is the help, and a
+    /// config alone points at `serve`.
+    #[test]
+    fn a_subcommand_is_required() {
+        use clap::error::ErrorKind as K;
+        let kind = |a: &str| p(a).err().and_then(|u| u.err.ok()).map(|e| e.kind());
+        assert_eq!(kind(""), Some(K::DisplayHelpOnMissingArgumentOrSubcommand));
+        assert_eq!(kind("--config c.kdl"), Some(K::MissingSubcommand));
+        assert_eq!(kind("--config c.kdl --sim"), Some(K::UnknownArgument));
+        assert_eq!(p("--config c.kdl").err().map(|u| u.code), Some(1));
+        // The hint (printed by `usage`) names the command line to use.
+        let exit = |a: &str| p(a).err().map(|u| usage(&args(a), u));
+        assert_eq!(exit("--config c.kdl"), Some(1));
+        // Bare `token` is a usage error (64); bare `ks-printer` is help (0).
+        assert_eq!(exit("token"), Some(oneshot::EXIT_USAGE));
+        assert_eq!(exit(""), Some(0));
+    }
+
+    /// The old daemon command lines get the `serve` tip; `token` without a
+    /// verb gets its own; nothing else does.
+    #[test]
+    fn old_daemon_lines_get_the_serve_tip() {
+        use clap::error::ErrorKind as K;
+        let kind = |a: &str| p(a).err().and_then(|u| u.err.ok()).map(|e| e.kind());
+        assert_eq!(kind("--config c.kdl --socket /s"), Some(K::UnknownArgument));
+        assert_eq!(kind("c.kdl --sim"), Some(K::InvalidSubcommand));
+        assert_eq!(
+            serve_tip(&args("--config c.kdl --socket /s --sim")),
+            "ks-printer serve --config c.kdl --socket /s --sim"
+        );
+        assert_eq!(
+            serve_tip(&args("c.kdl --sim")),
+            "ks-printer serve --config c.kdl --sim"
+        );
+        assert_eq!(kind("token --config c.kdl"), Some(K::MissingSubcommand));
+        assert_eq!(mode_word(&args("token --config c.kdl")), Some("token"));
+    }
+
+    /// The mode is not an option's value, and not after `--`.
+    #[test]
+    fn the_mode_skips_option_values() {
+        assert_eq!(
+            mode_word(&args("--config serve check --sim")),
+            Some("check")
+        );
+        assert_eq!(mode_word(&args("--config exec serve --sim")), Some("serve"));
+        assert_eq!(mode_word(&args("--config c.kdl -- run")), None);
+        // A file named like a mode: `serve` keeps the daemon's code 1, the
+        // others 64.
+        assert_eq!(p("--config serve check --sim").err().map(|u| u.code), None);
+        assert_eq!(
+            p("check --config serve --bogus").err().map(|u| u.code),
+            Some(oneshot::EXIT_USAGE)
+        );
+    }
+
+    /// The rename hints only where the new flag exists, and not after `--`.
+    #[test]
+    fn rename_hints_are_per_mode() {
+        let m = |a: &str| p(a).err().map(|u| u.msg()).unwrap_or_default();
+        assert!(!m("check --config c.kdl --sim --seed 3").contains("renamed"));
+        assert!(!m("token list --config c.kdl --realtime").contains("renamed"));
+        assert!(!m("run --config c.kdl --sim -- --seed").contains("renamed"));
+        assert!(!m("exec --config c.kdl --sim -- --realtime").contains("renamed"));
+        let r = parse(&args("replay r.ksmon --pace 2"))
+            .err()
+            .map(|u| u.msg());
+        assert!(r.is_some_and(|r| r.contains("replay's rate is --speed")));
+    }
+
+    /// `--config` twice is refused, wherever the two stand.
+    #[test]
+    fn a_repeated_config_is_refused() {
+        for a in [
+            "--config a.kdl check --config b.kdl --sim",
+            "check --config a.kdl --config b.kdl --sim",
+            "--config=a.kdl check --config b.kdl --sim",
+        ] {
+            let e = p(a).err().map(|u| (u.code, u.msg()));
+            assert!(
+                e.is_some_and(|(c, m)| c == oneshot::EXIT_USAGE && m.contains("more than once")),
+                "{a}"
+            );
+        }
+    }
+
+    /// `serve` is the daemon, with the daemon's options.
+    #[test]
+    fn serve_is_the_daemon() {
+        let o =
+            p("serve --config c.kdl --socket /s --no-listen --sim --sim-seed 7 --sim-pace 4").ok();
+        assert_eq!(o.as_ref().map(|o| &o.cmd), Some(&Cmd::Daemon));
+        assert_eq!(
+            o.map(|o| (o.seed, o.pace, o.realtime, o.listen)),
+            Some((7, Some(4.0), false, None))
+        );
+        assert!(
+            p("serve --config c.kdl --socket /s --sim --sim-realtime --sim-pty --sim-scale 2")
+                .is_ok()
+        );
+    }
+
     #[test]
     fn sim_options_need_sim() {
-        assert!(p("c.kdl --socket /s --sim --pace 4").is_ok());
-        assert!(p("c.kdl --socket /s --sim --realtime --sim-pty --sim-scale 2").is_ok());
+        assert!(p("serve --config c.kdl --socket /s --sim --sim-pace 4").is_ok());
+        assert!(p("serve --config c.kdl --socket /s --sim --sim-seed 9").is_ok());
         assert!(
-            p("run c.kdl f --sim --sim-start 1,2,3 --sim-bed-tilt 0,0.01,0")
+            p("run --config c.kdl f --sim --sim-start 1,2,3 --sim-bed-tilt 0,0.01,0")
                 .ok()
                 .is_some_and(|o| o.sim_start == Some([1.0, 2.0, 3.0]))
         );
         for bad in [
-            "c.kdl --socket /s --pace 2",
-            "c.kdl --socket /s --realtime",
-            "c.kdl --socket /s --sim --pace 2 --realtime",
-            "c.kdl --socket /s --sim --pace 0",
-            "c.kdl --socket /s --sim --sim-pty",
-            "c.kdl --socket /s --sim --sim-scale 2",
-            "c.kdl --socket /s --sim-start 1,2,3",
-            "c.kdl --socket /s --sim --sim-start 1,2",
-            "c.kdl --socket /s --sim --force-can-reset",
-            "c.kdl --socket /s --merge-tolerance 2",
-            "c.kdl --socket /s --unknown bogus",
+            "serve --config c.kdl --socket /s --sim-pace 2",
+            "serve --config c.kdl --socket /s --sim-realtime",
+            "serve --config c.kdl --socket /s --sim-seed 2",
+            "serve --config c.kdl --socket /s --sim --sim-pace 2 --sim-realtime",
+            "serve --config c.kdl --socket /s --sim --sim-pace 0",
+            "serve --config c.kdl --socket /s --sim --sim-pty",
+            "serve --config c.kdl --socket /s --sim --sim-scale 2",
+            "serve --config c.kdl --socket /s --sim-start 1,2,3",
+            "serve --config c.kdl --socket /s --sim --sim-start 1,2",
+            "serve --config c.kdl --socket /s --sim --force-can-reset",
+            "serve --config c.kdl --socket /s --merge-tolerance 2",
+            "serve --config c.kdl --socket /s --unknown bogus",
         ] {
             assert!(p(bad).is_err(), "{bad}");
         }
@@ -1834,33 +2037,33 @@ mod tests {
     #[test]
     fn token_verbs_parse() {
         assert_eq!(
-            p("token add c.kdl phone").ok().map(|o| o.cmd),
+            p("token add --config c.kdl phone").ok().map(|o| o.cmd),
             Some(Cmd::Token(TokenCmd::Add("phone".into())))
         );
-        let o = p("token list c.kdl --data /d").ok();
+        let o = p("token list --config c.kdl --data /d").ok();
         assert_eq!(
             o.map(|o| (o.cmd, o.data)),
             Some((Cmd::Token(TokenCmd::List), Some("/d".into())))
         );
         assert_eq!(
-            p("token remove c.kdl phone").ok().map(|o| o.cmd),
+            p("token remove --config c.kdl phone").ok().map(|o| o.cmd),
             Some(Cmd::Token(TokenCmd::Remove("phone".into())))
         );
         for bad in [
             "token",
-            "token add c.kdl",
-            "token list c.kdl x",
-            "token add c.kdl a b",
+            "token add --config c.kdl",
+            "token list --config c.kdl x",
+            "token add --config c.kdl a b",
             "token drop c.kdl a",
-            "token list c.kdl --listen 0.0.0.0:1",
-            "token list c.kdl --require-token",
-            "token list c.kdl --sim",
+            "token list --config c.kdl --listen 0.0.0.0:1",
+            "token list --config c.kdl --require-token",
+            "token list --config c.kdl --sim",
         ] {
             let e = p(bad).err().map(|u| u.code);
             assert_eq!(e, Some(oneshot::EXIT_USAGE), "{bad}");
         }
         assert!(
-            p("c.kdl --socket /s --require-token")
+            p("serve --config c.kdl --socket /s --require-token")
                 .ok()
                 .is_some_and(|o| o.require_token)
         );
@@ -1871,24 +2074,27 @@ mod tests {
         let l = |a: &str| p(a).ok().map(|o| (o.disable_token, o.listen));
         // Every interface on the default port, or the address given.
         assert_eq!(
-            l("c.kdl --socket /s --disable-web-auth-token"),
+            l("serve --config c.kdl --socket /s --disable-web-auth-token"),
             Some((true, Some("0.0.0.0:8780".into())))
         );
         assert_eq!(
-            l("c.kdl --socket /s --disable-web-auth-token --listen 10.0.0.2:9000"),
+            l("serve --config c.kdl --socket /s --disable-web-auth-token --listen 10.0.0.2:9000"),
             Some((true, Some("10.0.0.2:9000".into())))
         );
         assert_eq!(
-            l("c.kdl --socket /s"),
+            l("serve --config c.kdl --socket /s"),
             Some((false, Some(kiseki_api::DEFAULT_ADDR.into())))
         );
-        assert_eq!(l("c.kdl --socket /s --no-listen"), Some((false, None)));
+        assert_eq!(
+            l("serve --config c.kdl --socket /s --no-listen"),
+            Some((false, None))
+        );
         for bad in [
-            "c.kdl --socket /s --disable-web-auth-token --require-token",
-            "c.kdl --socket /s --disable-web-auth-token --no-listen",
-            "c.kdl --socket /s --listen 127.0.0.1:1 --no-listen",
-            "check c.kdl --disable-web-auth-token",
-            "exec c.kdl --disable-web-auth-token G28",
+            "serve --config c.kdl --socket /s --disable-web-auth-token --require-token",
+            "serve --config c.kdl --socket /s --disable-web-auth-token --no-listen",
+            "serve --config c.kdl --socket /s --listen 127.0.0.1:1 --no-listen",
+            "check --config c.kdl --disable-web-auth-token",
+            "exec --config c.kdl --disable-web-auth-token G28",
         ] {
             assert!(p(bad).is_err(), "{bad}");
         }
@@ -1897,48 +2103,57 @@ mod tests {
     #[test]
     fn telemetry_flags() {
         let t = |s: &str| p(s).ok().map(|o| (o.no_telemetry, o.history_mb));
-        assert_eq!(t("c.kdl --socket /s"), Some((false, None)));
-        assert_eq!(t("c.kdl --socket /s --no-telemetry"), Some((true, None)));
+        assert_eq!(t("serve --config c.kdl --socket /s"), Some((false, None)));
         assert_eq!(
-            t("c.kdl --socket /s --telemetry-history-mb 64"),
+            t("serve --config c.kdl --socket /s --no-telemetry"),
+            Some((true, None))
+        );
+        assert_eq!(
+            t("serve --config c.kdl --socket /s --telemetry-history-mb 64"),
             Some((false, Some(64)))
         );
         for bad in [
-            "c.kdl --socket /s --telemetry-history-mb 3",
-            "c.kdl --socket /s --telemetry-history-mb 1025",
-            "c.kdl --socket /s --telemetry-history-mb x",
-            "c.kdl --socket /s --no-telemetry --telemetry-history-mb 64",
-            "c.kdl --socket /s --no-telemetry --telemetry",
-            "c.kdl --socket /s --no-listen --telemetry-history-mb 64",
+            "serve --config c.kdl --socket /s --telemetry-history-mb 3",
+            "serve --config c.kdl --socket /s --telemetry-history-mb 1025",
+            "serve --config c.kdl --socket /s --telemetry-history-mb x",
+            "serve --config c.kdl --socket /s --no-telemetry --telemetry-history-mb 64",
+            "serve --config c.kdl --socket /s --no-telemetry --telemetry",
+            "serve --config c.kdl --socket /s --no-listen --telemetry-history-mb 64",
         ] {
             assert!(p(bad).is_err(), "{bad}");
         }
         // The feed runs in the daemon with a TCP port and telemetry on.
         let feed = |a: &str| p(a).ok().map(|o| serves_feed(&o));
-        assert_eq!(feed("c.kdl --socket /s"), Some(true));
-        assert_eq!(feed("c.kdl --socket /s --no-listen"), Some(false));
-        assert_eq!(feed("c.kdl --socket /s --no-telemetry"), Some(false));
-        assert_eq!(feed("run c.kdl f.gcode"), Some(false));
+        assert_eq!(feed("serve --config c.kdl --socket /s"), Some(true));
+        assert_eq!(
+            feed("serve --config c.kdl --socket /s --no-listen"),
+            Some(false)
+        );
+        assert_eq!(
+            feed("serve --config c.kdl --socket /s --no-telemetry"),
+            Some(false)
+        );
+        assert_eq!(feed("run --config c.kdl f.gcode"), Some(false));
         // A one-shot has the feed with `--telemetry --listen`, only then;
         // the daemon has it by default and refuses the flag. The raw
         // socket forms are gone, with a hint.
         assert_eq!(
-            feed("run c.kdl f.gcode --telemetry --listen 127.0.0.1:0"),
+            feed("run --config c.kdl f.gcode --telemetry --listen 127.0.0.1:0"),
             Some(true)
         );
         assert_eq!(
-            feed("exec c.kdl --telemetry --listen 127.0.0.1:0 G28"),
+            feed("exec --config c.kdl --telemetry --listen 127.0.0.1:0 G28"),
             Some(true)
         );
         for bad in [
-            "run c.kdl f.gcode --telemetry",
-            "c.kdl --telemetry --socket /s",
-            "check c.kdl --telemetry",
-            "c.kdl --telemetry --listen 127.0.0.1:0",
+            "run --config c.kdl f.gcode --telemetry",
+            "serve --config c.kdl --telemetry --socket /s",
+            "check --config c.kdl --telemetry",
+            "serve --config c.kdl --telemetry --listen 127.0.0.1:0",
         ] {
             assert!(p(bad).is_err(), "{bad}");
         }
-        let e = p("c.kdl --socket /s --telemetry=/tmp/t.sock")
+        let e = p("serve --config c.kdl --socket /s --telemetry=/tmp/t.sock")
             .err()
             .map(|u| u.msg())
             .unwrap_or_default();
@@ -1948,7 +2163,7 @@ mod tests {
         );
         // The proxy's flags are gone, with a hint.
         for gone in ["--no-monitor", "--monitor 127.0.0.1:8765"] {
-            let e = p(&format!("c.kdl --socket /s {gone}"))
+            let e = p(&format!("serve --config c.kdl --socket /s {gone}"))
                 .err()
                 .map(|u| u.msg())
                 .unwrap_or_default();
@@ -1956,7 +2171,9 @@ mod tests {
         }
         // Daemon only.
         for f in ["--no-telemetry", "--telemetry-history-mb 64"] {
-            let e = p(&format!("check c.kdl {f}")).err().map(|u| u.code);
+            let e = p(&format!("check --config c.kdl {f}"))
+                .err()
+                .map(|u| u.code);
             assert_eq!(e, Some(oneshot::EXIT_USAGE), "{f}");
         }
     }

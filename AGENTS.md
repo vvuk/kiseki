@@ -50,7 +50,7 @@ A hardware claim counts as tested only when its hwtest issue says it ran.
 | `crates/kiseki-machine` | machine layer: bring-up, faults, queue, lookahead, shaping, homing, probing; `sim` feature |
 | `crates/kiseki-gcode` | G-code layer over the machine; print job runner |
 | `crates/kiseki-api` | wire types of the daemon API (no I/O) |
-| `crates/kiseki-printer` | `ks-printer`: the daemon and its one-shot modes (`check`, `run`, `exec`, `replay`) |
+| `crates/kiseki-printer` | `ks-printer`: the daemon (`serve`) and its one-shot modes (`check`, `run`, `exec`, `token`, `replay`) |
 | `crates/kiseki-cli` | `ks`: client of a running daemon (`console`, `tui`, `monitor`, `model`) |
 | `crates/kiseki-device` | `ks-device`: device-level debug and bench tool |
 | `crates/kiseki-httpd` | small synchronous HTTP/WebSocket server |

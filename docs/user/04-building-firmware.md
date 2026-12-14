@@ -82,7 +82,7 @@ config implies, and says which part differs. In practice:
 * An image built with `cargo build-fw` from a config always matches that
   config.
 * Moving a board to a different config means building and flashing again.
-* `ks-printer --allow-firmware-mismatch` brings the printer up anyway,
+* `ks-printer serve --allow-firmware-mismatch` brings the printer up anyway,
   with a warning per device. Use it for tests only.
 
 ### Firmware options

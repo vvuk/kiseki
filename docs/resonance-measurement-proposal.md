@@ -2317,7 +2317,7 @@ is on the slow list.
 Untested:
 
 * a real-time `--sim` measurement in the test suite (a sensor without a
-  motion source stands in; one manual `--sim --realtime` run while writing
+  motion source stands in; one manual `--sim --sim-realtime` run while writing
   this ended in "accelerometer data do not follow the motion");
 * a bed-slinger;
 * the queue's clock fault inside a measurement;
@@ -2392,7 +2392,7 @@ ksk-s1bm).
 
 **Not built:** an end-to-end test of the built page against a `--sim`
 daemon in the suite (the repo has no such path; the section was walked
-through by hand against `--sim --pace 2`, handoff
+through by hand against `--sim --sim-pace 2`, handoff
 `docs/handoff/ksk-2xzs-slice6.md`).
 
 ## 17. As built: LIS2DW12 (ksk-bthe; never run on hardware)

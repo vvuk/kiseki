@@ -350,16 +350,16 @@ from nothing took 39 s before; the rebuild after the profile change took
 Run a whole printer on the simulator:
 
 ```sh
-cargo run -p kiseki-printer -- check configs/printers/ender3-skr-mini-test-fixture.kdl
-cargo run -p kiseki-printer -- exec configs/printers/ender3-skr-mini-test-fixture.kdl --sim --sim-start 20,20,3 \
+cargo run -p kiseki-printer -- check --config configs/printers/ender3-skr-mini-test-fixture.kdl
+cargo run -p kiseki-printer -- exec --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim --sim-start 20,20,3 \
     M17 G28 "G1 X100 Y100 Z10 F6000" M114
-cargo run -p kiseki-printer -- configs/sim/corexy-4z-ebb36.kdl --sim --sim-pty   # daemon, devices on ptys;
+cargo run -p kiseki-printer -- serve --config configs/sim/corexy-4z-ebb36.kdl --sim --sim-pty   # daemon, devices on ptys;
 cargo run -p kiseki-cli -- console                                                 # its interactive client
-cargo run -p kiseki-printer -- exec configs/printers/ender3-skr-mini-test-fixture.kdl --sim --sim-start 20,20,3 \
+cargo run -p kiseki-printer -- exec --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim --sim-start 20,20,3 \
     --file configs/printers/square.gcode --stats   # virtual time: machine time, wall time, speed-up
-cargo run --release -p kiseki-printer -- exec configs/sim/corexy-4z-ebb36.kdl --sim --sim-start 150,150,10 \
+cargo run --release -p kiseki-printer -- exec --config configs/sim/corexy-4z-ebb36.kdl --sim --sim-start 150,150,10 \
     --unknown warn --file configs/printers/test-print.gcode --stats   # motion statistics, segment rates
-cargo run --release -p kiseki-printer -- run configs/printers/ender3-skr-mini-test-fixture.kdl --sim \
+cargo run --release -p kiseki-printer -- run --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim \
     configs/printers/test-print.gcode  # print job: progress line, Ctrl-C cancels, a second Ctrl-C estops
 cargo run --release -p kiseki-machine --example shaping_experiment   # numbers of docs/motion-shaping-proposal.md
 ```
@@ -371,9 +371,9 @@ zig-zag infill, retractions and z-hop travel; 23 k lines); speed in
 "Virtual-time speed-up".
 
 With `--sim`, the one-shots (`check`, `run`, `exec`) run in **virtual
-time** (as fast as the CPU allows; `--seed N` seeds the simulated link
-jitter; `--pace N` holds it to N times real time); the daemon, `--sim-pty`
-and `--realtime` run in real time (`--sim-scale` applies there only).
+time** (as fast as the CPU allows; `--sim-seed N` seeds the simulated link
+jitter; `--sim-pace N` holds it to N times real time); the daemon, `--sim-pty`
+and `--sim-realtime` run in real time (`--sim-scale` applies there only).
 `docs/user/07-other-commands.md` and `06-running-kiseki.md` have the full grammar.
 
 Firmware: images are built only with `cargo build-fw` from the top directory (`docs/user/04-building-firmware.md`; user decision 2026-12-08: a bare `cargo build` in `fw/` fails at once, the `KISEKI_*` option variables are refused). Every checked image is a test config in `fw/test-configs/`:
@@ -649,7 +649,7 @@ A dev (unoptimised) build is slower (a reviewer saw ~70x there). Where the
 time goes and ideas: bean ksk-4ynw.
 
 The virtual `--sim` CLI gives every link a 100 us delay and up to 50 us
-jitter each way (seeded by `--seed`). With ideal links the printed clock
+jitter each way (seeded by `--sim-seed`). With ideal links the printed clock
 uncertainty was 0.0 us, which is not representative of any real link; the
 small default makes the printed numbers look like a USB link at no cost in
 virtual time. Tests choose their own links and are not affected.
@@ -806,7 +806,7 @@ configs in the tree, not on the host.
 
 ```sh
 scripts/deploy.sh bigfoot configs/printers/trident-manta-ebb36.kdl
-ssh bigfoot 'cd ~/kiseki/current && ./bin/ks-printer check configs/printers/trident-manta-ebb36.kdl'
+ssh bigfoot 'cd ~/kiseki/current && ./bin/ks-printer check --config configs/printers/trident-manta-ebb36.kdl'
 ssh -t bigfoot 'cd ~/kiseki/current && ./bin/ks tui'
 ```
 

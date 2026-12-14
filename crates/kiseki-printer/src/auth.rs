@@ -52,7 +52,8 @@ pub fn token_file(data: &Path) -> PathBuf {
 }
 
 /// What to print when a token is required and none is configured.
-pub const NO_TOKENS: &str = "no API tokens: create one with `ks-printer token add CONFIG NAME`";
+pub const NO_TOKENS: &str =
+    "no API tokens: create one with `ks-printer token add --config CONFIG NAME`";
 
 /// One token of the file. `Debug` leaves the value out.
 #[derive(Clone, PartialEq, Eq)]

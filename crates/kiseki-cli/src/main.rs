@@ -62,7 +62,7 @@ const MOVED: &[&str] = &[
 /// The refusal of the removed standalone path (slice 6).
 const CONFIG_GONE: &str = "ks: --config is gone: ks is the client of a running \
 ks-printer. Drive a printer from its config with ks-printer: \
-`ks-printer check|run|exec CONFIG [--sim] ...` for one command, or `ks-printer CONFIG` \
+`ks-printer check|run|exec --config CONFIG [--sim] ...` for one command, or `ks-printer serve --config CONFIG` \
 as the daemon, then `ks console`.";
 
 /// The arguments without `--socket X` / `--socket=X` (ks-device has no such

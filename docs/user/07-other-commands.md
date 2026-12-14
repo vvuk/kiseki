@@ -8,10 +8,10 @@ and `ks-printer replay`; the terminal monitor is `ks monitor`.
 ## One-shot commands
 
 ```text
-ks-printer check CONFIG [OPTIONS]
-ks-printer run CONFIG [OPTIONS] FILE
-ks-printer exec CONFIG [OPTIONS] LINE...
-ks-printer exec CONFIG [OPTIONS] --file FILE [--stats]
+ks-printer check --config CONFIG [OPTIONS]
+ks-printer run --config CONFIG [OPTIONS] FILE
+ks-printer exec --config CONFIG [OPTIONS] LINE...
+ks-printer exec --config CONFIG [OPTIONS] --file FILE [--stats]
 ```
 
 | command | does |
@@ -41,20 +41,20 @@ first.
 
 ### Options
 
-The command comes first, then the printer config, then options and the
-command's own arguments in any order: `ks-printer run CONFIG --sim
-FILE`. `ks-printer run --help` lists them. `check` takes only
+The command comes first, then options (`--config CONFIG` among them,
+before or after the command) and the command's own arguments in any order:
+`ks-printer run --config CONFIG --sim FILE`. `ks-printer run --help` lists them. `check` takes only
 `--board-dir`, `--include-dir` and `--sim`.
 
 | option | meaning |
 |---|---|
 | `--sim` | Simulate the config's devices. |
-| `--pace N` | With `--sim`: run at N times real time. Without it a one-shot command runs as fast as possible. |
-| `--realtime` | With `--sim`: run on the real clock. |
-| `--seed N` | The simulation's random seed (link jitter, bed bumps). |
+| `--sim-pace N` | With `--sim`: run at N times real time. Without it a one-shot command runs as fast as possible. |
+| `--sim-realtime` | With `--sim`: run on the real clock. |
+| `--sim-seed N` | The simulation's random seed (link jitter, bed bumps). |
 | `--sim-start X,Y,Z` | Where the simulated toolhead is before homing. |
 | `--sim-bed-tilt C,BX,BY`, `--sim-bed-surface BOWL,TWIST,BUMPS` | An uneven simulated bed. |
-| `--sim-pty`, `--sim-scale S` | With `--sim --realtime`: put the simulated devices on ptys; run simulated time at S times real time. |
+| `--sim-pty`, `--sim-scale S` | With `--sim --sim-realtime`: put the simulated devices on ptys; run simulated time at S times real time. |
 | `--unknown POLICY` | What to do with unknown G-code: `harmless` (default), `error`, `warn` or `ignore=M201,...`. See [Supported G-code](08-supported-gcode.md#everything-else-the-unknown-command-policy). |
 | `--stop-at-corners` | Turn lookahead off. |
 | `--merge-tolerance U` | The segment merge tolerance in microsteps, 0 to 1. |
@@ -85,7 +85,7 @@ SIGUSR1 is an emergency stop.
 ### Running a G-code file
 
 ```sh
-(echo M17; cat configs/printers/square.gcode) | ks-printer exec configs/printers/ender3-skr-mini-test-fixture.kdl \
+(echo M17; cat configs/printers/square.gcode) | ks-printer exec --config configs/printers/ender3-skr-mini-test-fixture.kdl \
     --sim --sim-start 20,20,3 --quiet --file - --stats
 ```
 
@@ -105,7 +105,7 @@ held its target. `configs/printers/heat.gcode` is an example.
 ### Running a print job
 
 ```sh
-ks-printer run configs/printers/ender3-skr-mini-test-fixture.kdl --sim configs/printers/small-print.gcode
+ks-printer run --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim configs/printers/small-print.gcode
 ```
 
 ```text
@@ -117,7 +117,7 @@ job done: 58 lines of 58, 0:03:38 elapsed (0:00:00 paused); machine configured
 On a terminal the progress is one live line, and the keys `p`, `r` and `c`
 pause, resume and cancel. Otherwise a line is printed every 10 s of
 machine time. A simulated run in virtual time is too fast for the keys;
-add `--pace 1`.
+add `--sim-pace 1`.
 
 Pause, cancel and the end states of a job behave as described in
 [Running Kiseki](06-running-kiseki.md#pause-cancel-and-how-a-job-ends).
@@ -136,7 +136,7 @@ it); there is no separate telemetry socket and no `kiseki-monitor`
 program any more.
 
 ```sh
-ks-printer run configs/printers/trident-manta-ebb36.kdl --sim --pace 1 \
+ks-printer run --config configs/printers/trident-manta-ebb36.kdl --sim --sim-pace 1 \
     --telemetry --listen 127.0.0.1:8780 configs/printers/test-print.gcode
 ks monitor            # in a second terminal
 ```

@@ -74,7 +74,7 @@ A simulated device runs in one of two ways:
 `kiseki_machine::sim::SimPrinter` (feature `sim`) builds every device of a
 printer config, connects simulated toolhead position to the endstop inputs
 and the probe, and optionally models a tilted or uneven bed. This is what
-`ks-printer --sim` uses.
+`ks-printer serve --sim` uses.
 
 For a config with an `accelerometer`, and in virtual time only,
 `SimPrinter` also runs the **mechanical plant**

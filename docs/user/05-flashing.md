@@ -467,7 +467,7 @@ works. If the pattern returns after a reset, the cause is real.
 | symptom | cause and remedy |
 |---|---|
 | `schema hash mismatch` or `protocol version mismatch` | The host and the firmware come from different source trees. Rebuild both and flash again. |
-| `device ... must be reflashed: it runs firmware that was not built for this config` | The image's build hash is not the config's; the message says which part differs. Run the command at the end of the message. For a deliberate test, `ks-printer --allow-firmware-mismatch` turns the error into a warning. |
+| `device ... must be reflashed: it runs firmware that was not built for this config` | The image's build hash is not the config's; the message says which part differs. Run the command at the end of the message. For a deliberate test, `ks-printer serve --config CONFIG --allow-firmware-mismatch` (or `run`, `exec`) turns the error into a warning. |
 | `... differs: ... Give --allow-link-change` or `--force-firmware-change` | The board runs an image for another link kind, or for another CPU, flash size, bootloader or board. Check that you flash the right device; see "Changing what a board runs". |
 | `... is in use by another Kiseki process (pid N, ks-printer)` | The daemon owns the board. Stop it first. |
 | `Permission denied` on the Katapult or RP2040 device right after the reset | Check the udev rule and that you are in the `dialout` group. The board is waiting in its bootloader; run again with `--port ... --yes` (Katapult) or `--usb-path ... --yes` (RP2040). |

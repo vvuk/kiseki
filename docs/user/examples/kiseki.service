@@ -28,8 +28,8 @@ WorkingDirectory=%h/kiseki
 # A config in configs/printers/ finds its boards through ../boards. A config
 # kept outside the repository needs the board directory (and, for includes
 # not beside it, --include-dir):
-#   ExecStart=... ks-printer %h/printer/my-printer.kdl --board-dir %h/kiseki/configs/boards
-ExecStart=%h/kiseki/target/release/ks-printer configs/printers/my-printer.kdl
+#   ExecStart=... ks-printer serve --config %h/printer/my-printer.kdl --board-dir %h/kiseki/configs/boards
+ExecStart=%h/kiseki/target/release/ks-printer serve --config configs/printers/my-printer.kdl
 # SIGTERM: a running job is cancelled, the machine shut down (heaters
 # off, every device halted, motors released), the socket removed. The
 # daemon's own shutdown is bounded (about 5 s plus the machine shutdown);
