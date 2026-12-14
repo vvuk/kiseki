@@ -15,6 +15,12 @@ Sources in Kiseki: `docs/motion.md`, `docs/decisions.md`,
 `crates/kiseki-host/src/{motion,tmc2209,tmc5160}.rs`,
 `crates/kiseki-proto/src/lib.rs`, `crates/kiseki-printer/src/core.rs`.
 
+> Sections 5.4 and 6 (the `kiseki-plugin-abi` vtables) and the staged
+> plan of section 7 are superseded by
+> [plugin-interface-proposal.md](plugin-interface-proposal.md) (accepted
+> 2026-12-14): the plugin is an extension process plus a `motor-offset`
+> stage library. Sections 3, 4 and 5.1 to 5.3 stand.
+
 ## 1. Verdict and scope
 
 **Can it be a standalone GPL-3 Rust `.so` plugin in Kiseki?**

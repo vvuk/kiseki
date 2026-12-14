@@ -632,13 +632,36 @@ Design: `docs/extensions-proposal.md` (PROPOSED).
   extension host; no embedded second scripting engine (user, 2026-12-03).
 - Per-move hooks are out of scope for now; the design must not close the
   door to them (user, 2026-12-03).
+- A plugin is a directory with a `plugin.kdl` manifest (commands,
+  parameters, options, state schema, what it may call), checked at
+  config load without running plugin code. It has two kinds of part: an
+  **extension**, out of process at command time over the daemon API,
+  and **motion stages**, shared libraries the daemon loads and calls at
+  print time behind one small ABI per stage kind, with no host API
+  (user, 2026-12-14; `docs/plugin-interface-proposal.md`).
+- An extension and its stage share no memory and never call each
+  other: the host carries parameters and live controls down and a trace
+  back. A parameter change applies at the motor's next rest, without a
+  flush, also during a print (user, 2026-12-14, for now).
+- An extension host is any program speaking the envelope and the yield
+  rule, not only Python; one host process per plugin (user, 2026-12-14,
+  for now; this replaces "one extension host runs many extensions" as
+  the default).
+- Phase correction and Shake&Tune are to be rebuilt as GPL-3 Kiseki
+  plugins outside this repo; the plugin interface is built to carry
+  both. The daemon stays MPL-2.0 and ships no plugin code (user,
+  2026-12-14).
+- A plugin's process may render images and publish them as artifacts
+  the daemon serves; "the host renders nothing" (2026-12-11) is about
+  the printer daemon (user, 2026-12-14).
 
 ## Design intentions, not built
 
 From `docs/extensions-and-api.md` and `docs/config.md`; revisit when the
 work starts.
 
-- Native Rust extensions as crates in a custom host build.
+- Native Rust extensions as crates in a custom host build (superseded
+  2026-12-14 by plugin motion stages, above).
 - The front-end API is a clean break from Moonraker. No Klipper macro or
   `printer.cfg` compatibility. Moonraker compatibility is a **separate
   program** in front of the daemon (`ks-moonraker`, K-718): the daemon's
