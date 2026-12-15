@@ -488,7 +488,7 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode, mode: Mode) -> Option<Item> {
 
 /// A number for messages: plain, or in exponent form when very large or
 /// very small.
-fn show(v: f64) -> String {
+pub(crate) fn show(v: f64) -> String {
     if v != 0.0 && (v.abs() >= 1e7 || v.abs() < 1e-3) {
         format!("{v:e}")
     } else {
@@ -1350,7 +1350,7 @@ fn kinematics(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawKinematics> {
                 }
             }
             r @ ("x" | "y" | "z" | "a" | "b" | "e") => {
-                shape(ctx, c, usize::MAX, &[], false);
+                shape(ctx, c, usize::MAX, &["group"], false);
                 let mut names = Vec::new();
                 for (i, e) in c
                     .entries()
@@ -1365,6 +1365,23 @@ fn kinematics(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawKinematics> {
                     }
                     let _ = i;
                 }
+                // `group=`: a role of two or more steppers is a motor group
+                // unless `group=#false` (docs/config.md, "Motor groups").
+                let mut group = true;
+                if let Some(g) = prop(c, "group") {
+                    match v_bool(ctx, g) {
+                        Some(_) if names.len() == 1 => {
+                            ctx.err_help(
+                                g.span().offset(),
+                                format!("kinematics role `{r}`: `group=` on a role of one stepper"),
+                                Some("a motor group is a role of two or more steppers; remove `group=`"),
+                            );
+                            ok = false;
+                        }
+                        Some(b) => group = b,
+                        None => ok = false,
+                    }
+                }
                 if names.is_empty() {
                     ctx.err_help(
                         c.span().offset(),
@@ -1376,6 +1393,7 @@ fn kinematics(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawKinematics> {
                 k.roles.push(RawRole {
                     role: r.to_string(),
                     steppers: names,
+                    group,
                     origin: ctx.origin(c.span().offset()),
                 });
             }

@@ -39,9 +39,11 @@ pub mod kinematics;
 pub mod lookup;
 pub mod macros;
 pub mod mesh;
+pub mod motor_group;
 pub mod neopixel;
 mod parse;
 pub mod plugin;
+pub use motor_group::MotorGroupConfig;
 pub use parse::DEVICE_CHILD_NAMES;
 pub mod probing;
 pub mod search;
@@ -205,6 +207,9 @@ pub(crate) struct RawRetraction {
 pub(crate) struct RawRole {
     pub role: String,
     pub steppers: Vec<(String, Origin)>,
+    /// `false` with `group=#false`: a role of several steppers runs them
+    /// as independent motors, not as a motor group.
+    pub group: bool,
     pub origin: Origin,
 }
 
@@ -1115,6 +1120,9 @@ pub struct PrinterConfig {
     pub devices: Vec<DeviceConfig>,
     /// Steppers.
     pub steppers: Vec<StepperConfig>,
+    /// Motor groups: the kinematics roles of two or more steppers without
+    /// `group=#false` (`docs/config.md`, "Motor groups"), in role order.
+    pub motor_groups: Vec<MotorGroupConfig>,
     /// Kinematics.
     pub kinematics: KinematicsConfig,
     /// Axes in X, Y, Z order.
@@ -3627,6 +3635,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             .map(|s| (s.motor.device, s.motor.index, s.name.as_str()))
             .collect::<Vec<_>>(),
     );
+    let motor_groups = motor_group::resolve(&mut e, &raw_roles, &steppers, &dev_names);
     // `comm-pin-idle`: the idle state of module-less sockets' comm pins;
     // the pin is the entry's, so another user of it is an error.
     for (di, d) in devices.iter().enumerate() {
@@ -4433,6 +4442,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         file: path.to_path_buf(),
         devices,
         steppers,
+        motor_groups,
         kinematics,
         axes: vec![x, y, z],
         heaters,

@@ -159,6 +159,19 @@ CoreXY has `a`, `b` and `z`, where `a = x + y` and `b = x - y`. `e` is the
 extruder. A role can take several steppers (`z "z-left" "z-right"`), and
 every stepper must be assigned exactly once.
 
+A role with several steppers is a **motor group**: its motors always get
+the same steps, so a device whose step output supports it (only
+`precise-ring`, once its images carry groups) sends them one step
+stream. A group's steppers must be on one device and have the same
+microsteps per mm (full steps x microsteps / rotation distance); they may
+differ in `invert-direction`, driver and current. Otherwise the config is
+refused, whatever the step output. To run the motors as independent
+motors instead (and lift those rules), write `group=#false` on the role:
+`z "z-left" "z-right" group=#false`. This holds for every role, `e`
+too (two extruder motors with different gearing need `group=#false`).
+On every other step output a group
+runs as independent motors anyway; nothing changes there.
+
 In a `stepper`:
 
 * `rotation-distance` is the travel in mm for one turn of the motor.

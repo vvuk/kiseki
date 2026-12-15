@@ -373,6 +373,49 @@ mapped exactly once; errors name unknown steppers (did-you-mean), a
 stepper mapped twice, a missing or foreign role (CoreXY has no `x`), a
 stepper driving no role.
 
+**Motor groups** ([motor-groups-proposal.md](proposals/motor-groups-proposal.md),
+`kiseki-config` `motor_group`). A role of two or more steppers is a motor
+group (user decision, `docs/decisions.md` "Motor groups"): the role line
+is the declaration. This holds for every role, `e` too: two extruder
+motors on one `e` role share one stream, and a dual-motor extruder with
+different gearing needs `group=#false`. `group=#false` on the role opts
+out (its motors run as independent motors); `group=#true` is the default
+written out; any `group=` on a role of one stepper is refused. Every
+grouped role is checked, whatever the device's step output (the output
+only decides whether the group is used: the device reports its groups at
+bring-up); an opted-out role is checked as before. Errors, at the role's
+line, each pointing to `group=#false`:
+
+* members on more than one device: ``kinematics role `z`: its steppers
+  form a motor group but are on devices `main` (z-left) and `aux`
+  (z-right)``;
+* unequal microsteps per mm, compared exactly as rationals (full steps x
+  microsteps / rotation distance): ``kinematics role `z`: its steppers
+  form a motor group but step differently: z-left 200 x 16 / 8 mm = 400
+  per mm; z-right 200 x 32 / 4 mm = 1600 per mm`` (when two rates
+  print alike, the message adds that they are not exactly equal: a
+  decimal rotation distance such as 0.1 is not exact in binary);
+* a member above motor index 7 of its device (the wire's motor masks are
+  8 bits).
+
+Two members on one DIR pin cannot occur: the pin check above refuses
+any MCU pin used by two steppers, group or not (and the device's `join`
+refuses members sharing a DIR pin with different inversion).
+
+Allowed in a group: different `invert-direction`, drivers, currents,
+chopper modes, and different microsteps with equal microsteps per mm.
+The loaded config lists the groups (`PrinterConfig::motor_groups`):
+role, device, members ordered by motor index (the first, the lowest
+index, is the leader the device streams to, whatever the order on the
+role line), the members' motor mask and the inversion mask relative to
+the leader (a member whose `invert-direction` differs from the
+leader's).
+
+Layering: `kinematics` merges by type, and a role line is a leaf child
+replaced whole by a later layer. A layer that opts a role out restates the
+whole line, `z "z1" "z2" "z3" group=#false`; `z group=#false` alone is a
+role that names no stepper (an error). Nothing needs `remove`.
+
 **CoreXY sign convention**: with motor travel in mm of belt, `a = x + y`,
 `b = x - y`: +X turns A and B forward, +Y turns A forward and B back.
 "Forward" is after `invert-direction`. A mirrored machine swaps the names

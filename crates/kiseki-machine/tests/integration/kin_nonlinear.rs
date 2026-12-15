@@ -1132,12 +1132,16 @@ fn retract_without_a_position_sends_each_motor_to_its_target() {
         std::fs::read_to_string(root().join("configs/printers/trident-manta-ebb36.kdl")).unwrap();
     let first = "stepper \"z-front-left\" motor=\"main:M3\" {\n    rotation-distance 4\n    microsteps 64\n";
     assert!(t.contains(first));
+    // Unequal Z motors: no motor group (`group=#false`, K-840).
+    let role = "z \"z-front-left\" \"z-rear\" \"z-front-right\"\n";
+    assert!(t.contains(role));
     let lin = config_text(
         "kin-nl-apart",
         &t.replace(
             first,
             "stepper \"z-front-left\" motor=\"main:M3\" {\n    rotation-distance 20\n    microsteps 2\n",
-        ),
+        )
+        .replace(role, "z \"z-front-left\" \"z-rear\" \"z-front-right\" group=#false\n"),
     );
     let zs = motors_of(&lin, Axis::Z);
     let h = lin.axis(Axis::Z).homing.clone().unwrap();

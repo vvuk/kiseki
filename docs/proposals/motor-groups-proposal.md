@@ -1,7 +1,8 @@
 # Motor groups: coupled motors share one step schedule
 
 Status: **design; slice 1 (K-810) reviewed and landed with K-810; slice 2
-reviewed and landed with K-822 ("As built: slice 2" at the end).** Section 15
+reviewed and landed with K-822; slice 3 built as 3a (config, K-840) and
+3b (host, K-841) ("As built" at the end).** Section 15
 lists what the user decided (2026-12-14, three rounds; also in
 `docs/decisions.md`, "Motor groups"). Every other design choice in this
 document is **PROPOSED**; unresolved points are marked **OPEN** (section
@@ -195,14 +196,13 @@ different ticks compare):
 | an opted-out role on another output | nothing |
 
 **Layering.** The opt-out is part of the role's line inside `kinematics`.
-Under today's whole-node replace a machine file restates the `kinematics`
-node. Under K-805's merge rule as built on bookmark `config-merge` (not
-landed): `MERGE_RULES` keys no `kinematics` children, so a role line is a
+Under the merge rule on `main` (K-805, landed): `kinematics` merges by
+type, and `MERGE_RULES` keys no `kinematics` children, so a role line is a
 leaf child identified by its node name and **replaced whole**. A layer
 therefore restates the whole role line (`z "z1" "z2" "z3" group=#false`);
-it cannot write only `z group=#false`. Nothing needs `remove`. This holds
-if K-805 lands as built; the slice that builds the opt-out pins it with a
-layering test.
+`z group=#false` alone is a role naming no stepper (an error). Nothing
+needs `remove`. Pinned by `kiseki-config` `motor_groups`
+`a_layer_restates_the_whole_role_line` (slice 3a).
 
 **Shipped configs.** No change is needed for any of them: the Trident and
 `corexy-4z-ebb36` roles become groups by inference, and both run outputs
@@ -690,7 +690,8 @@ hwtests 270-272 and 285, and the H7 ring tests 394-396 on the Zero):
 * The DIR event per port for a group: one event with per-port DIR words
   (a ring format change) if hwtest 1 shows the gap between ports matters.
 * Whether QGL (four Z, not built) needs anything beyond split and join.
-* The layering rule holds if K-805 lands as built (section 3).
+* ~~The layering rule holds if K-805 lands as built (section 3).~~
+  Resolved: K-805 landed as built; the rule holds and is pinned (slice 3a).
 
 ## 15. Decisions (user, 2026-12-14)
 
@@ -1073,3 +1074,56 @@ groups counts as host activity.
   rule, and slice 3 tests that use `discarded_steps` trust simulator
   code.
 
+
+## As built: slice 3a (K-840)
+
+Config only (`kiseki-config` `motor_group`); no host reads it yet (3b).
+Docs: `docs/config.md` "Motor groups", the user guide's printer
+configuration chapter.
+
+* **Parse.** A role line takes `group=` (bool). `group=` on a role of one
+  stepper: ``kinematics role `x`: `group=` on a role of one stepper``
+  (help: remove it). A non-bool value is the usual "expected #true or
+  #false".
+* **Checks** (`motor_group::resolve`, after the steppers resolve, on every
+  role of two or more without `group=#false`, whatever the step output;
+  each error at the role's line, its help ending "or add `group=#false`
+  to the role to run them as independent motors"): two devices (names
+  each device with its steppers), unequal microsteps per mm (compared as
+  exact rationals: `n1 x r2 == n2 x r1` on the f64 values' exact binary
+  expansions; every member printed as `name full x micro / rd mm = spm
+  per mm`; when two of them print alike, the message adds that rates
+  that print alike are not exactly equal), and a member above motor 7.
+  Two members on one DIR pin need no check of their own: the config's
+  pin check refuses any MCU pin used by two steppers, group or not (and
+  the device's `join` refuses such members inverted relative to each
+  other, slice 1). A role whose steppers did not all resolve, or that
+  names a stepper also named by another role, is skipped (their errors
+  are already reported: "mapped twice" only). A two-stepper `e` role is a
+  group like any other.
+  The error texts quote names in backticks, as the config's other
+  errors do, not in the proposal's double quotes.
+* **Representation.** `PrinterConfig::motor_groups: Vec<MotorGroupConfig
+  { role, device, members(), origin }>`, members ordered by motor index
+  (leader first, the device's rule, whatever the role line's order); the
+  members are private (two or more, motors 0 to 7: only `resolve` builds
+  a group), and `leader()`, `mask(&steppers)` and
+  `invert_mask(&steppers)` (relative to the leader: the bits of members
+  whose `invert-direction` differs from the leader's, slice 1's record).
+* **Not built:** the `motor-offset` refusal: on `main` a plugin manifest
+  may declare a `motor-offset` stage kind, but nothing in the config names
+  the stepper a stage targets (the plugin seam, P4, is not built), so
+  there is nothing to check; the row stays recorded for P4.
+* **Shipped configs:** the Trident, bigfoot and `corexy-4z-ebb36` load
+  with one Z group (3, 3, 4 members); the Ender, deadender and crankyfrank
+  have none. No config under `configs/` needed a change.
+* **Tests:** `kiseki-config` `motor_groups` (9: inference and leader
+  order, inversion relative to the leader incl. an inverted leader, the
+  opt-out with unequal members, `group=` on a role of one, unequal rates
+  with the text pinned and equal rates with different microsteps, two
+  devices with the text pinned and opted out, the scope over burst,
+  precise-interrupt and precise-ring, layering, the shipped configs) and
+  unit tests in `motor_group` (exact rate comparison, motor 9, texts
+  pinned). Fix round: the leader-order test writes the role out of motor
+  order; `unequal_rates_that_print_alike_are_printed_in_full`,
+  `a_stepper_in_two_roles_is_only_that_error`.
