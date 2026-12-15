@@ -244,36 +244,98 @@ fn example_printers_load() {
     assert_eq!(c.steppers[4].driver.as_ref().unwrap().address, 0);
 }
 
+/// Layering (docs/config.md "Includes"): an included node merges with the
+/// including file's node of the same type and name; leaf children replace,
+/// `remove` works at any depth and in file order.
 #[test]
-fn include_replace_remove() {
-    let base = MIN.replace(
-        "stepper \"stepper-z\" motor=\"main:Z\" {",
-        "stepper \"z1\" motor=\"main:E\" {\n    rotation-distance 8\n    run-current 0.5\n}\nstepper \"stepper-z\" motor=\"main:Z\" {",
-    )
-    .replace("z \"stepper-z\"\n", "z \"stepper-z\" \"z1\"\n");
+fn include_merge_remove() {
+    let base = MIN
+        .replace(
+            "stepper \"stepper-z\" motor=\"main:Z\" {",
+            "stepper \"z1\" motor=\"main:E\" {\n    rotation-distance 8\n    run-current 0.5\n}\nstepper \"stepper-z\" motor=\"main:Z\" {",
+        )
+        .replace("z \"stepper-z\"\n", "z \"stepper-z\" \"z1\"\n");
     let top = r#"format-version 1
 include "base.kdl"
-remove "stepper" "z1"
-// Replaces the base's stepper "stepper-x" and kinematics whole.
-stepper "stepper-x" motor="main:X" {
-    rotation-distance 32
-    run-current 0.7
-}
-kinematics "cartesian" {
+// Only the values that change.
+kinematics {
     max-velocity 100
-    max-accel 1000
-    x "stepper-x"; y "stepper-y"; z "stepper-z"
+    z "stepper-z"
 }
+stepper "stepper-x" {
+    rotation-distance 32
+}
+axis "x" {
+    endstop "main:X-STOP" trigger="low"
+    homing { speed 30; }
+}
+device "main" {
+    remove jumper "Z-DIAG"
+}
+stepper "z1" {
+    run-current 0.6
+}
+remove "stepper" z1
 "#;
     let c = load("include", &[("top.kdl", top), ("base.kdl", &base)]).unwrap();
     assert_eq!(c.steppers.len(), 3);
     assert!(c.steppers.iter().all(|s| s.name != "z1"));
     let x = &c.steppers[0];
-    assert_eq!((x.name.as_str(), x.rotation_distance), ("stepper-x", 32.0));
-    assert_eq!(c.kinematics.max_velocity, 100.0);
-    // The axes keep the base's velocity default? No: defaults are taken at
-    // build time from the resolved kinematics node.
+    assert_eq!(
+        (x.name.as_str(), x.rotation_distance, x.motor.name.as_str()),
+        ("stepper-x", 32.0, "X")
+    );
+    assert_eq!(x.driver.as_ref().unwrap().run_current, 0.5);
+    assert_eq!(c.kinematics.kind, KinematicsKind::Cartesian);
+    assert_eq!(
+        (c.kinematics.max_velocity, c.kinematics.max_accel),
+        (100.0, 2000.0)
+    );
+    // The axes take their defaults from the resolved kinematics node.
     assert_eq!(c.axis(Axis::X).max_velocity, 100.0);
+    // `endstop` is a leaf: replaced whole; `homing` merges.
+    let ax = c.axis(Axis::X);
+    assert!(!ax.endstop.as_ref().unwrap().active_high);
+    let h = ax.homing.as_ref().unwrap();
+    assert_eq!((h.speed, h.direction), (30.0, Direction::Min));
+    assert_eq!(ax.max, 200.0);
+    // The removed jumper is no longer stated; a remove of a node this file
+    // changed is a warning, at its line in top.kdl.
+    assert!(
+        c.warnings
+            .iter()
+            .any(|w| w.message.contains("when jumper Z-DIAG is fitted")),
+        "{:?}",
+        c.warnings
+    );
+    let w = c
+        .warnings
+        .iter()
+        .find(|w| w.message.contains("which this file changed above"))
+        .unwrap();
+    assert!(
+        w.file.ends_with("top.kdl") && w.location == Some((21, 1)),
+        "{w}"
+    );
+
+    // Remove then define: a new node, nothing of the included one.
+    let top = "format-version 1\ninclude \"base.kdl\"\nremove axis \"x\"\naxis \"x\" {\n    position-min 0\n    position-max 150\n}\n";
+    let c = load("include-redefine", &[("top.kdl", top), ("base.kdl", MIN)]).unwrap();
+    assert_eq!(c.axis(Axis::X).max, 150.0);
+    assert!(c.axis(Axis::X).endstop.is_none() && c.axis(Axis::X).homing.is_none());
+
+    // A value of the including file is reported at its own line, though its
+    // node merged into the included one.
+    let top = "format-version 1\ninclude \"base.kdl\"\n\nstepper \"stepper-y\" {\n    rotation-distance -1\n}\n";
+    let e = errors("include-where", &[("top.kdl", top), ("base.kdl", MIN)]);
+    let d = e
+        .iter()
+        .find(|d| d.message.contains("rotation-distance"))
+        .unwrap();
+    assert!(
+        d.file.ends_with("top.kdl") && d.location == Some((5, 5)),
+        "{d}"
+    );
 
     // Stale remove, include cycle, include after a node, missing file.
     let e = errors(
@@ -297,10 +359,11 @@ kinematics "cartesian" {
             ("b.kdl", MIN),
         ],
     );
-    assert!(has(
-        &e,
-        "cannot remove stepper \"q\": the included files has no such node"
-    ));
+    assert!(
+        has(&e, "cannot remove stepper \"q\": there is none here"),
+        "{e:?}"
+    );
+    assert!(e[0].file.ends_with("a.kdl") && e[0].location == Some((3, 1)));
     let e = errors(
         "include-late",
         &[
@@ -321,7 +384,109 @@ kinematics "cartesian" {
         "remove-no-base",
         &[("a.kdl", "format-version 1\nremove \"stepper\" \"x\"\n")],
     );
-    assert!(has(&e, "`remove` needs an included file"));
+    assert!(
+        has(
+            &e,
+            "cannot remove stepper \"x\": there is no `stepper` here"
+        ),
+        "{e:?}"
+    );
+    // In one file, the same node twice without a remove between.
+    let e = errors(
+        "twice",
+        &[(
+            "a.kdl",
+            &format!("{MIN}stepper \"stepper-x\" {{ run-current 0.6; }}\n"),
+        )],
+    );
+    assert!(
+        has(&e, "duplicate stepper \"stepper-x\" in this file"),
+        "{e:?}"
+    );
+}
+
+/// Errors from checks made after the parse name the file and line that
+/// wrote the value, not the included node's: a stepper current, a heater
+/// limit, axis and homing values, a value taken out by `remove`, and a
+/// changed `control` kind (review of K-805, findings 2 and 7).
+#[test]
+fn post_parse_errors_name_the_file_that_wrote_the_value() {
+    let fixture =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap();
+    let one = |test: &str, body: &str, msg: &str| -> Diagnostic {
+        let top = format!("format-version 1\ninclude \"base.kdl\"\n{body}");
+        let e = errors(test, &[("top.kdl", &top), ("base.kdl", &fixture)]);
+        let d = e
+            .into_iter()
+            .find(|d| d.message.contains(msg))
+            .unwrap_or_else(|| panic!("{test}: no `{msg}`"));
+        assert!(d.file.ends_with("top.kdl"), "{test}: {d}");
+        d
+    };
+    // Stepper: the override's run-current, above the base's max-current.
+    let d = one(
+        "spot-stepper",
+        "stepper \"stepper-x\" {\n    max-current 0.8\n    run-current 0.9\n}\n",
+        "run-current 0.9 A is above its max-current 0.8 A",
+    );
+    assert_eq!(d.location, Some((5, 5)), "{d}");
+    // The limit written later than the value: the limit's line.
+    let d = one(
+        "spot-stepper-limit",
+        "stepper \"stepper-x\" { max-current 0.3; }\n",
+        "is above its max-current 0.3 A",
+    );
+    assert_eq!(d.location, Some((3, 23)), "{d}");
+    // Thermal limit.
+    let d = one(
+        "spot-heater",
+        "\nheater \"bed\" {\n    max-target 130\n}\n",
+        "max-target 130 must be strictly below max-temp 120",
+    );
+    assert_eq!(d.location, Some((5, 5)), "{d}");
+    // Axis and homing values.
+    let d = one(
+        "spot-axis",
+        "axis \"x\" {\n    position-min 300\n}\n",
+        "is not below position-max",
+    );
+    assert_eq!(d.location, Some((4, 5)), "{d}");
+    let d = one(
+        "spot-homing",
+        "axis \"y\" {\n    homing { speed 9000; }\n}\n",
+        "homing speed 9000 is above the axis limit",
+    );
+    assert_eq!(d.location, Some((4, 14)), "{d}");
+    // A value taken out by `remove`: the "needs" error is at the remove,
+    // in the typed parse and in a check after it.
+    let d = one(
+        "spot-needs",
+        "stepper \"stepper-x\" {\n    remove rotation-distance\n}\n",
+        "needs `rotation-distance`",
+    );
+    assert_eq!(d.location, Some((4, 5)), "{d}");
+    let d = one(
+        "spot-needs-current",
+        "stepper \"stepper-x\" {\n    remove run-current\n}\n",
+        "needs `run-current`",
+    );
+    assert_eq!(d.location, Some((4, 5)), "{d}");
+    // A changed control kind: the error is at the included child that
+    // stays, with a note naming the change and `remove control`.
+    let top = "format-version 1\ninclude \"base.kdl\"\nheater \"bed\" {\n    control \"model\" { gain 1; time-constant 100; dead-time 2; }\n}\n";
+    let e = errors("spot-control", &[("top.kdl", top), ("base.kdl", &fixture)]);
+    let d = e
+        .iter()
+        .find(|d| d.message.contains("hysteresis"))
+        .unwrap_or_else(|| panic!("{e:?}"));
+    let help = d.help.as_deref().unwrap_or("");
+    assert!(
+        help.contains("`control` was changed from \"bang-bang\" to \"model\" at ")
+            && help.contains("top.kdl:4:13")
+            && help.contains("write `remove control` before it"),
+        "{d}"
+    );
 }
 
 #[test]
@@ -3536,7 +3701,10 @@ fn z_tilt_with_the_eddy_probe() {
     assert!(t.probe_depth((150.0, 40.0), (0.0, 20.0)) > d);
     // Z homing in place: refused for Z tilt (and the mesh).
     let e = eddy_trident_errors("zte-no-xy", |t| {
-        t.replace("        xy-position 150 100\n", "")
+        t.replace(
+            "        xy-position 150 100\n",
+            "        remove xy-position\n",
+        )
     });
     assert!(has(
         &e,
@@ -4937,7 +5105,7 @@ accelerometer "t" from="tool:ADXL345" bus="accel""#
         ),
         (
             format!("{a}\nresonance-test {{ accel \"t\" axes=\"x\"; accel \"t\" axes=\"x\"; }}"),
-            "already measured",
+            "duplicate accel \"t\" in this file",
         ),
         (format!("{a}\nresonance-test {{ speed 3; }}"), "unknown"),
     ];

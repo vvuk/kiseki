@@ -399,7 +399,7 @@ fn options_become_the_file_and_features_are_added() {
     assert!(d.contains("step-mirror \"PB5,PB8,PB9\""));
     assert!(d.contains("config:   made by board mode"), "{d}");
     assert!(
-        d.contains(r#"firmware { step-output "precise-interrupt" } // --config-node #3:1"#),
+        d.contains("// --config-node #3\n    firmware { step-output \"precise-interrupt\" }"),
         "{d}"
     );
     assert!(d.contains("// --config-node #1\n    i2c-bus \"b\""), "{d}");
@@ -716,8 +716,9 @@ fn bootloader_offset_is_parsed_or_refused() {
 
 /// Placement (proposal 2.3): device children go into `device "main"` and
 /// replace the generated one of the same name (a jumper by its name);
-/// other nodes are top level, replaced whole by type and name, taken out by
-/// `remove`; `device`, `format-version` and `include` are refused.
+/// other nodes are top level, merged by type and name as an include layer
+/// is (`docs/config.md` "Includes"), taken out by `remove`; `device`,
+/// `format-version` and `include` are refused.
 #[test]
 fn config_nodes_are_placed_replaced_and_removed() {
     // a later link replaces the generated one and an earlier --config-node
@@ -734,34 +735,27 @@ fn config_nodes_are_placed_replaced_and_removed() {
     );
     assert!(!p.options_text.contains("first"));
     assert_eq!(p.flash.id.as_deref(), Some("second"));
-    let c = p.config.clone().unwrap();
-    assert_eq!(c.matches("link \"usb\"").count(), 1, "{c}");
-    // jumpers are keyed by name: two kept, the second X-DIAG replaces the first
-    let p = plan_nodes(
-        "btt-skr-mini-e3-v3.0",
-        &[
-            r#"jumper "X-DIAG" off; jumper "Y-DIAG" off"#,
-            r#"jumper "X-DIAG" on"#,
-        ],
-        &[],
-    )
-    .unwrap();
-    let c = p.config.unwrap();
-    assert!(
-        c.contains(r#"jumper "X-DIAG" on // --config-node #2:1"#),
-        "{c}"
-    );
-    assert!(c.contains(r#"jumper "Y-DIAG" off"#), "{c}");
-    assert!(!c.contains(r#"jumper "X-DIAG" off"#), "{c}");
-    // top-level: same type and name replaces, remove takes out
+    // top-level: same type and name merges, so a bus on other wiring is a
+    // remove and a new node; remove takes out
     let bus = r#"i2c-bus "b" from="main:I2C1""#;
     let probe = r#"eddy-probe "p" bus="b" {}"#;
-    let p = plan_nodes(
+    let e = plan_nodes(
         "btt-skr-mini-e3-v3.0",
         &[
             bus,
             probe,
             r#"i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5""#,
+        ],
+        &[],
+    )
+    .unwrap_err();
+    assert!(e.contains("drop `scl=` and `sda=`"), "{e}");
+    let p = plan_nodes(
+        "btt-skr-mini-e3-v3.0",
+        &[
+            bus,
+            probe,
+            r#"remove i2c-bus "b"; i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5""#,
         ],
         &[],
     )
@@ -822,6 +816,70 @@ fn config_nodes_are_placed_replaced_and_removed() {
     }
 }
 
+/// K-811: a `--config-node`'s device children merge into the device by
+/// the printer config's rule, as an included file's would: `firmware`
+/// blocks merge key by key, jumpers by name, a `remove` takes one out, and
+/// the same child twice in one value is an error at that value's line.
+#[test]
+fn config_node_device_children_merge() {
+    let b = "btt-skr-mini-e3-v3.0";
+    let p = plan_nodes(
+        b,
+        &["firmware { watchdog #true }", "firmware { log #true }"],
+        &[],
+    )
+    .unwrap();
+    assert!(
+        p.options_text.contains("watchdog") && p.options_text.contains("log"),
+        "{}",
+        p.options_text
+    );
+    // the same as both in one block
+    let q = plan_nodes(b, &["firmware { watchdog #true; log #true }"], &[]).unwrap();
+    assert_eq!(p.build_hash, q.build_hash);
+    // a later value changes one key and keeps the other
+    let r = plan_nodes(
+        b,
+        &[
+            "firmware { watchdog #true; log #true }",
+            "firmware { log #false }",
+        ],
+        &[],
+    )
+    .unwrap();
+    let w = plan_nodes(b, &["firmware { watchdog #true; log #false }"], &[]).unwrap();
+    assert_eq!(r.build_hash, w.build_hash, "{}", r.options_text);
+    // remove
+    let r = plan_nodes(b, &["firmware { watchdog #true }", "remove firmware"], &[]).unwrap();
+    let plain = plan_nodes(b, &[], &[]).unwrap();
+    assert_eq!(r.build_hash, plain.build_hash);
+    let r = plan_nodes(
+        b,
+        &[
+            r#"jumper "X-DIAG" off; jumper "Y-DIAG" off"#,
+            r#"remove jumper "X-DIAG""#,
+        ],
+        &[],
+    );
+    assert!(r.is_ok(), "{r:?}");
+    let e = plan_nodes(b, &[r#"remove jumper "Q""#], &[]).unwrap_err();
+    assert!(
+        e.contains("--config-node #1:1:1") && e.contains("cannot remove jumper \"Q\""),
+        "{e}"
+    );
+    // twice in one value
+    let e = plan_nodes(
+        b,
+        &["firmware { log #true }; firmware { watchdog #true }"],
+        &[],
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("--config-node #1:1:") && e.contains("duplicate `firmware` in this file"),
+        "{e}"
+    );
+}
+
 /// Diagnostics carry the value's origin (proposal 2.5); `@file` reads a
 /// layer relative to the caller's directory.
 #[test]
@@ -843,7 +901,7 @@ fn config_node_diagnostics_and_files() {
         e.contains("--config-node #1:1:") && e.contains("speed-khz"),
         "{e}"
     );
-    // a bad device child: its place in the config made, which is printed
+    // a bad device child: the value's own line and column
     let e = plan_nodes(
         "btt-skr-mini-e3-v3.0",
         &["firmware { watchdgo #true }"],
@@ -851,7 +909,7 @@ fn config_node_diagnostics_and_files() {
     )
     .unwrap_err();
     assert!(
-        e.contains("board mode config:4:")
+        e.contains("--config-node #1:1:12")
             && e.contains("watchdog")
             && e.contains("the config made"),
         "{e}"
@@ -884,7 +942,7 @@ fn config_node_diagnostics_and_files() {
     .unwrap();
     assert!(p.options_text.contains("step-output \"precise-interrupt\""));
     assert!(p.options_text.contains("device-id \"bench\""));
-    assert!(p.describe().contains("// bench.kdl:5"), "{}", p.describe());
+    assert!(p.describe().contains("// bench.kdl"), "{}", p.describe());
     let e = plan::plan(
         &common::parse(&argv(&[
             "build",

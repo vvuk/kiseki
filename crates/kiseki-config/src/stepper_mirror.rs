@@ -85,7 +85,9 @@ pub(crate) struct RawStepperMirror {
 }
 
 /// Parse `stepper-mirror { motion-tick "<pin>"; stepper "<name>" step="<pin>" dir="<pin>" }`.
-/// An empty block is no mirror (a layer that drops an included one).
+/// An empty block is no mirror. Layered, it merges like any node: an
+/// empty one over an included mirror changes nothing (`remove
+/// stepper-mirror` drops that).
 pub(crate) fn stepper_mirror(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawStepperMirror> {
     let mut m = RawStepperMirror {
         motion_tick: None,

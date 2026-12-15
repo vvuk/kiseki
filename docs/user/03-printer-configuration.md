@@ -64,12 +64,20 @@ these files.
 `configs/machines/` holds three configs of individual printers,
 `deadender.kdl` (an Ender 3), `bigfoot.kdl` (a Trident) and
 `crankyfrank.kdl` (a Sovol Zero). Each one
-`include`s the matching config above and gives again only the nodes that
-differ on that one machine: device ids, probe offsets, the Z homing
-position. A node given in the including file replaces the included node of
-the same type and name whole, so copy the full node before you change a
-value in it. Keep your own printer the same way: include an example, give
-again only the nodes you tune, and calibrate there. The eddy probe
+`include`s the matching config above and gives only the values that
+belong to that one machine: device ids, probe offsets, the Z homing
+position. A node given in the including file merges into the included node
+of the same type and name, so it needs only the values that change:
+
+```kdl
+include "../printers/trident-manta-ebb36.kdl"
+axis "z" {
+    homing { position -0.2; }
+}
+```
+
+Keep your own printer the same way: include an example, give only the
+values you tune, and calibrate there. The eddy probe
 calibration file is named after the top file (`deadender.eddy-probe.kdl`).
 
 ## A worked example
@@ -752,10 +760,17 @@ changes the interface itself: it has no network administration rights.
 
 ## Sharing settings between configs
 
-A config can begin with `include "common.kdl"` lines and then `remove` or
-replace nodes. A variant of a printer is then a small file on top of a
-shared one. An included file is looked for beside the including file, then
-in each `--include-dir DIR`.
+A config can begin with `include "common.kdl"` lines; its own nodes then
+merge into the included ones, and `remove <type> [<name>]` takes a node
+out, at the top level or inside another (`axis "z" { remove probe-offset
+}`). A variant of a printer is then a small file on top of a shared one.
+A property cannot be removed on its own: to drop the included
+`eddy-probe "probe" from=...`, write `remove eddy-probe "probe"` and then
+the new node. Errors name the file and line that wrote the value, also
+when the node came from the included file.
+An included file is looked for beside the including file, then in each
+`--include-dir DIR`. The rules in full: [`docs/config.md`](../config.md),
+"Includes".
 
 ## Board files
 

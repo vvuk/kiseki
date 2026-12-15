@@ -8,9 +8,11 @@
 //! `machine` (machine-level settings), `device` (a board instance and its
 //! link), `stepper` (a freely named motor, its mechanics and driver
 //! settings), `kinematics` (limits and which steppers drive which role),
-//! `axis` (limits, the endstop input with its pull, and homing). Files are layered with `include` and the same whole-node
-//! replace / explicit `remove` rules as board files (shared code in
-//! `kiseki-kdl`). [`PrinterConfig::load`] parses, resolves includes, loads
+//! `axis` (limits, the endstop input with its pull, and homing). Files are
+//! layered with `include` by the same rule as board files: each file read
+//! and checked alone, the KDL trees merged (`remove` at any depth), then
+//! the merged document parsed once (`kiseki_kdl::merge_layer`,
+//! `docs/config.md` "Includes"). [`PrinterConfig::load`] parses, resolves includes, loads
 //! the board files the devices name, checks every reference against them
 //! and returns the typed config, or every problem found with file, line,
 //! column and a hint.
@@ -59,7 +61,7 @@ pub use kiseki_board::model::Pull;
 use kiseki_board::model::{DriverKind, LinkKind as BoardLinkKind, ResourceKind};
 use kiseki_board::{Board, DeviceChoices};
 use kiseki_kdl::Ctx;
-use parse::{FileDoc, Item, Top};
+use parse::{Item, Top};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -147,6 +149,8 @@ pub(crate) struct RawStepper {
     /// Child node names as written (to tell an explicit default from none).
     pub written: Vec<String>,
     pub origin: Origin,
+    /// Where each value was written (checks after the parse report there).
+    pub spots: kiseki_kdl::Spots,
 }
 
 #[derive(Clone, Debug)]
@@ -163,6 +167,8 @@ pub(crate) struct RawKinematics {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RawExtruder {
     pub origin: Option<Origin>,
+    /// Where each value was written, `retraction`'s included.
+    pub spots: kiseki_kdl::Spots,
     pub max_velocity: Option<f64>,
     pub max_accel: Option<f64>,
     pub max_only_velocity: Option<f64>,
@@ -187,7 +193,6 @@ pub(crate) struct RawRetraction {
     pub unretract_speed: Option<f64>,
     pub unretract_extra_length: f64,
     pub z_hop: f64,
-    pub origin: Origin,
 }
 
 /// `x "stepper" ...` in `kinematics`.
@@ -208,7 +213,6 @@ pub(crate) struct RawHoming {
     pub retract: Option<f64>,
     pub accel: Option<f64>,
     pub xy: Option<(f64, f64)>,
-    pub origin: Origin,
 }
 
 /// `endstop stall="<stepper>" threshold=N [current=A]` as written.
@@ -238,6 +242,8 @@ pub(crate) struct RawAxis {
     /// `input-shaper "<type>" frequency= damping=` (X, Y).
     pub input_shaper: Option<(ShaperConfig, Origin)>,
     pub origin: Origin,
+    /// Where each value was written, `homing`'s included (`homing/speed`).
+    pub spots: kiseki_kdl::Spots,
 }
 
 // ------------------------------------------------------------------ resolved model
@@ -1193,9 +1199,10 @@ impl PrinterConfig {
     pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> Result<PrinterConfig, Error> {
         let path = path.as_ref();
         check_dirs(path, opts)?;
-        let mut stack = Vec::new();
-        let items = resolve(path, &mut stack, parse::Mode::Full, &opts.include_dirs)?;
-        build(path, items, opts)
+        let (items, warnings) = resolve(path, parse::Mode::Full, &opts.include_dirs)?;
+        let mut cfg = build(path, items, opts)?;
+        cfg.warnings.splice(0..0, warnings);
+        Ok(cfg)
     }
 
     /// Load only what a firmware build needs (`cargo fw`): the devices
@@ -1211,56 +1218,62 @@ impl PrinterConfig {
     ) -> Result<FirmwareView, Error> {
         let path = path.as_ref();
         check_dirs(path, opts)?;
-        let mut stack = Vec::new();
-        let items = resolve(path, &mut stack, parse::Mode::Firmware, &opts.include_dirs)?;
+        let (items, _warnings) = resolve(path, parse::Mode::Firmware, &opts.include_dirs)?;
         build_firmware(path, items, opts, false)
     }
 
     /// [`PrinterConfig::load_firmware`] of a config held in memory as
     /// layers (board mode of `cargo fw`): `layers[0]` is the base
-    /// (with `format-version`), every later one is applied on the result as
-    /// an include layer is (same type and name replaces the node whole,
-    /// `remove` takes one out and must find it). Each layer's name is the
-    /// "file" of its diagnostics. `path` stands for the config (its
-    /// directory is searched for boards after `opts.board_dirs`). No layer may
-    /// `include` or repeat `format-version`.
+    /// (with `format-version`), every later one is merged on the result as
+    /// an included file is (`docs/config.md`, "Includes"). Each layer's
+    /// name is the "file" of its diagnostics. `path` stands for the config
+    /// (its directory is searched for boards after `opts.board_dirs`). No
+    /// layer may `include` or repeat `format-version`. With `device`, a
+    /// later layer writes that device's children bare (`link`, `jumper`,
+    /// `firmware`, ... and a `remove` of one): they are merged into the
+    /// device by the same rule (K-811).
     pub fn load_firmware_layers(
         path: impl AsRef<Path>,
         layers: &[(PathBuf, String)],
+        device: Option<&str>,
         opts: &LoadOptions,
     ) -> Result<FirmwareView, Error> {
         let path = path.as_ref();
         check_dirs(path, opts)?;
-        let mut result: Vec<Item> = Vec::new();
+        let mut map = kiseki_kdl::SourceMap::new();
+        let mut file_layers = Vec::new();
         let mut errors = Vec::new();
         for (i, (name, src)) in layers.iter().enumerate() {
-            let mut ctx = Ctx::new(name, src);
-            let doc = parse::parse_file_with(&mut ctx, parse::Mode::Firmware, i == 0);
-            kiseki_kdl::check_duplicates(&mut ctx, &doc.items, &doc.removes);
-            for (_, off) in &doc.includes {
+            let mut doc = match map.parse(name, src) {
+                Ok(d) => d,
+                Err(e) => {
+                    errors.extend(e);
+                    continue;
+                }
+            };
+            let base = map.files().last().map_or(0, |f| f.base);
+            let mut ctx = Ctx::with_map(map.clone());
+            let (includes, layer) =
+                parse::file_head(&mut ctx, std::mem::take(doc.nodes_mut()), base, i == 0);
+            for (_, off) in &includes {
                 ctx.err_help(
                     *off,
                     "`include` is not taken here",
                     Some("for more than a few nodes write a printer config and build it with `<printer.kdl> --device <name>`"),
                 );
             }
-            if i == 0 && !doc.removes.is_empty() {
-                ctx.err(doc.removes[0].offset, "`remove` in the base layer");
-            }
-            kiseki_kdl::apply_layer(
-                &mut ctx,
-                &mut result,
-                &doc.removes,
-                doc.items,
-                |i| i,
-                "the config so far",
-            );
             errors.extend(ctx.errors);
+            file_layers.push(match device {
+                Some(d) if i > 0 => in_device(layer, d),
+                _ => layer,
+            });
         }
         if !errors.is_empty() {
             return Err(Error(errors));
         }
-        build_firmware(path, result, opts, true)
+        let (items, _warnings) =
+            merge_and_parse(map, file_layers, parse::Mode::Firmware, "the config so far")?;
+        build_firmware(path, items, opts, true)
     }
 
     /// The axis config.
@@ -1523,12 +1536,80 @@ fn check_dirs(path: &Path, opts: &LoadOptions) -> Result<(), Error> {
 
 // ------------------------------------------------------------------ includes
 
+/// Load `path` and its includes: each file read and checked alone
+/// ([`parse::file_head`]), the trees merged in include order
+/// (`kiseki_kdl::merge_layer`), then the typed parse once on the merged
+/// document. Returns the items and the layering's warnings.
 fn resolve(
     path: &Path,
-    stack: &mut Vec<PathBuf>,
     mode: parse::Mode,
     include_dirs: &[PathBuf],
-) -> Result<Vec<Item>, Error> {
+) -> Result<(Vec<Item>, Vec<Diagnostic>), Error> {
+    let mut map = kiseki_kdl::SourceMap::new();
+    let mut layers = Vec::new();
+    read_files(path, &mut Vec::new(), include_dirs, &mut map, &mut layers)?;
+    merge_and_parse(map, layers, mode, "the included files")
+}
+
+/// A board mode layer: its device children (and a `remove` of one) go
+/// into a `device "<device>"` node, which the merge puts into the base's
+/// device; their spans stay, so diagnostics name the layer's lines.
+fn in_device(layer: Vec<kiseki_kdl::kdl::KdlNode>, device: &str) -> Vec<kiseki_kdl::kdl::KdlNode> {
+    use kiseki_kdl::kdl::{KdlEntry, KdlNode};
+    let child = |n: &KdlNode| {
+        let t = n.name().value();
+        let removed = || {
+            n.entries()
+                .iter()
+                .find(|e| e.name().is_none())
+                .and_then(|e| e.value().as_string())
+        };
+        DEVICE_CHILD_NAMES.contains(&t)
+            || (t == "remove" && removed().is_some_and(|r| DEVICE_CHILD_NAMES.contains(&r)))
+    };
+    let (kids, mut rest): (Vec<_>, Vec<_>) = layer.into_iter().partition(child);
+    let Some(first) = kids.first() else {
+        return rest;
+    };
+    let mut d = KdlNode::new("device");
+    d.set_span(first.span());
+    d.push(KdlEntry::new(device));
+    d.ensure_children().nodes_mut().extend(kids);
+    rest.insert(0, d);
+    rest
+}
+
+fn merge_and_parse(
+    map: kiseki_kdl::SourceMap,
+    layers: Vec<Vec<kiseki_kdl::kdl::KdlNode>>,
+    mode: parse::Mode,
+    below: &str,
+) -> Result<(Vec<Item>, Vec<Diagnostic>), Error> {
+    let mut ctx = Ctx::with_map(map);
+    let mut merged = Vec::new();
+    for layer in layers {
+        kiseki_kdl::merge_layer(&mut ctx, &parse::MERGE_RULES, &mut merged, layer, below);
+    }
+    if !ctx.errors.is_empty() {
+        return Err(Error(ctx.errors));
+    }
+    let items = parse::parse_items(&mut ctx, &merged, mode);
+    if ctx.errors.is_empty() {
+        Ok((items, ctx.warnings))
+    } else {
+        Err(Error(ctx.errors))
+    }
+}
+
+/// Read `path` into `map`, its includes first (recursively), and push each
+/// file's layer to `layers` in merge order.
+fn read_files(
+    path: &Path,
+    stack: &mut Vec<PathBuf>,
+    include_dirs: &[PathBuf],
+    map: &mut kiseki_kdl::SourceMap,
+    layers: &mut Vec<Vec<kiseki_kdl::kdl::KdlNode>>,
+) -> Result<(), Error> {
     let src = std::fs::read_to_string(path).map_err(|e| {
         Error(vec![Diagnostic::file(
             path,
@@ -1537,24 +1618,15 @@ fn resolve(
         )])
     })?;
     let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut ctx = Ctx::new(path, &src);
-    let doc: FileDoc = parse::parse_file(&mut ctx, mode);
-    kiseki_kdl::check_duplicates(&mut ctx, &doc.items, &doc.removes);
-    if doc.includes.is_empty()
-        && let Some(r) = doc.removes.first()
-    {
-        ctx.err_help(
-            r.offset,
-            "`remove` needs an included file to remove from",
-            Some("add `include \"<file>\"` or delete this line"),
-        );
-    }
+    let mut doc = map.parse(path, &src).map_err(Error)?;
+    let base = map.files().last().map_or(0, |f| f.base);
+    let mut ctx = Ctx::with_map(map.clone());
+    let (includes, layer) = parse::file_head(&mut ctx, std::mem::take(doc.nodes_mut()), base, true);
     if !ctx.errors.is_empty() {
         return Err(Error(ctx.errors));
     }
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-    let mut result: Vec<Item> = Vec::new();
-    for (inc, off) in &doc.includes {
+    for (inc, off) in &includes {
         let p = match search::include_file(inc, &dir, include_dirs) {
             Ok(p) => p,
             Err(search::NotFound::Absolute) => {
@@ -1593,32 +1665,12 @@ fn resolve(
             return Err(Error(ctx.errors));
         }
         stack.push(canon.clone());
-        let below = resolve(&p, stack, mode, include_dirs);
+        let below = read_files(&p, stack, include_dirs, map, layers);
         stack.pop();
-        let below = below?;
-        // Each include is a layer on the earlier ones.
-        kiseki_kdl::apply_layer(
-            &mut ctx,
-            &mut result,
-            &[],
-            below,
-            |i| i,
-            "the included files",
-        );
+        below?;
     }
-    kiseki_kdl::apply_layer(
-        &mut ctx,
-        &mut result,
-        &doc.removes,
-        doc.items,
-        |i| i,
-        "the included files",
-    );
-    if ctx.errors.is_empty() {
-        Ok(result)
-    } else {
-        Err(Error(ctx.errors))
-    }
+    layers.push(layer);
+    Ok(())
 }
 
 // ------------------------------------------------------------------ firmware view
@@ -2927,12 +2979,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             Top::ResonanceTest(r) => raw_resonance_test = Some(r),
             Top::BedMesh(m) => raw_mesh = Some(m),
             Top::Macro(m) => raw_macros.push(m),
-            Top::Plugin(p) => {
-                // The manifest's errors count only for a node that
-                // survived `remove` and the layering.
-                e.0.extend(p.errors);
-                raw_plugins.extend(p.config);
-            }
+            Top::Plugin(p) => raw_plugins.extend(p.map(|b| *b)),
             Top::SpiBus(b) => raw_spi_buses.push(b),
             Top::StepperMirror(m) => raw_mirror = Some(m),
             Top::Skipped => {}
@@ -3200,7 +3247,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         module_without_socket(&mut e, &s.name, &s.origin, s.module.as_ref(), &res.name, bs);
         match (&s.module, socket) {
             (None, Some(_)) if s.run_current.is_some() || s.max_current.is_some() => e.at(
-                &s.origin,
+                s.spots.at(&["run-current", "max-current"]),
                 format!(
                     "stepper `{}`: board stepper `{}` is a module socket; say which module sits in it",
                     s.name, res.name
@@ -3235,7 +3282,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                     && (s.module.is_some() || !key.ends_with("current"))
                 {
                     e.at(
-                        &s.origin,
+                        s.spots.at(&[key]),
                         format!(
                             "stepper `{}`: `{key}` would be silently ignored: socket `{}` {why}",
                             s.name, res.name
@@ -3336,7 +3383,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             _ => {
                 if s.run_current.is_some() || s.max_current.is_some() {
                     e.at(
-                        &s.origin,
+                        s.spots.at(&["run-current", "max-current"]),
                         format!(
                             "stepper `{}`: run-current needs a driver with a UART and a sense resistor; board stepper `{}` has none",
                             s.name, res.name
@@ -3350,7 +3397,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         if let Some((kind, address, sense, socket_name)) = tmc {
             match s.run_current {
                 None => e.at(
-                    &s.origin,
+                    s.spots.at(&["run-current"]),
                     format!("stepper `{}` needs `run-current` (A RMS): its {} must be configured before the motor can be enabled", s.name, kind.chip()),
                     Some("e.g. `run-current 0.8`; check the motor's rating".into()),
                 ),
@@ -3358,7 +3405,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                     let hw = driver_max_current(kind, sense);
                     if i > hw {
                         e.at(
-                            &s.origin,
+                            s.spots.at(&["run-current"]),
                             format!(
                                 "stepper `{}`: run-current {i} A is above the {}'s {hw:.3} A with a {sense} Ohm sense resistor",
                                 s.name,
@@ -3371,7 +3418,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                         && i > m
                     {
                         e.at(
-                            &s.origin,
+                            s.spots.at(&["run-current", "max-current"]),
                             format!("stepper `{}`: run-current {i} A is above its max-current {m} A", s.name),
                             None,
                         );
@@ -3470,6 +3517,9 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let mut axes: [Option<AxisConfig>; 3] = [None, None, None];
     // (stall stepper, axis) per sensorless axis so far.
     let mut stall_steppers: Vec<(usize, Axis)> = Vec::new();
+    // Where axis Z's values were written (the X/Y check of its
+    // `xy-position` below).
+    let mut z_spots = None;
     for a in raw_axes {
         let Some(ax) = Axis::parse(&a.name) else {
             e.at(
@@ -3482,12 +3532,15 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             );
             continue;
         };
+        if ax == Axis::Z {
+            z_spots = Some(a.spots.clone());
+        }
         let (Some(min), Some(max)) = (a.min, a.max) else {
             continue;
         };
         if min >= max {
             e.at(
-                &a.origin,
+                a.spots.at(&["position-min", "position-max"]),
                 format!("axis {ax}: position-min {min} is not below position-max {max}"),
                 None,
             );
@@ -3646,12 +3699,16 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             let end = if direction == Direction::Min { min } else { max };
             let position = h.position.unwrap_or(end);
             if !(min..=max).contains(&position) {
-                e.at(&h.origin, format!("axis {ax}: homing position {position} is outside {min}..{max}"), None);
+                e.at(
+                    a.spots.at(&["homing/position", "position-min", "position-max"]),
+                    format!("axis {ax}: homing position {position} is outside {min}..{max}"),
+                    None,
+                );
             }
             let second_speed = match (h.second_approach, h.second_speed) {
                 (Some(false), Some(_)) => {
                     e.at(
-                        &h.origin,
+                        a.spots.at(&["homing/second-speed", "homing/second-approach"]),
                         format!("axis {ax}: `second-speed` with `second-approach #false`"),
                         Some("remove `second-speed`, or the `second-approach` line".into()),
                     );
@@ -3663,17 +3720,29 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             if let Some(s) = second_speed
                 && s > speed
             {
-                e.at(&h.origin, format!("axis {ax}: second-speed {s} is above speed {speed}"), None);
+                e.at(
+                    a.spots.at(&["homing/second-speed", "homing/speed"]),
+                    format!("axis {ax}: second-speed {s} is above speed {speed}"),
+                    None,
+                );
             }
             if speed > max_velocity {
-                e.at(&h.origin, format!("axis {ax}: homing speed {speed} is above the axis limit {max_velocity} mm/s"), None);
+                e.at(
+                    a.spots.at(&["homing/speed", "max-velocity"]),
+                    format!("axis {ax}: homing speed {speed} is above the axis limit {max_velocity} mm/s"),
+                    None,
+                );
             }
             let retract = h.retract.unwrap_or(5.0);
             if retract >= max - min {
-                e.at(&h.origin, format!("axis {ax}: retract {retract} mm is not below the travel {} mm", max - min), None);
+                e.at(
+                    a.spots.at(&["homing/retract", "position-min", "position-max"]),
+                    format!("axis {ax}: retract {retract} mm is not below the travel {} mm", max - min),
+                    None,
+                );
             }
             if h.xy.is_some() && ax != Axis::Z {
-                e.at(&h.origin, "`xy-position` is only for homing Z", None);
+                e.at(a.spots.at(&["homing/xy-position"]), "`xy-position` is only for homing Z", None);
             }
             Some(HomingConfig {
                 direction,
@@ -3689,7 +3758,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         if let (Some(st), Some(rh)) = (&stall, &a.homing) {
             if rh.second_speed.is_some() || rh.second_approach == Some(true) {
                 e.at(
-                    &rh.origin,
+                    a.spots.at(&["homing/second-speed", "homing/second-approach"]),
                     format!("axis {ax}: sensorless homing has one approach: `second-speed` and `second-approach #true` do not apply"),
                     Some("StallGuard needs speed (datasheet 11.5): a slow second approach would not detect the stall; remove the lines".into()),
                 );
@@ -3714,7 +3783,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                     let enable = STALL_ENABLE_FRACTION * rps;
                     if enable < STALL_MIN_RPS {
                         e.at(
-                        &rh.origin,
+                        a.spots.at(&["homing/speed"]),
                         format!(
                             "axis {ax}: homing speed {} mm/s turns stepper `{}` at {rps:.2} rev/s, so StallGuard is enabled from {enable:.2} rev/s ({STALL_ENABLE_FRACTION} x the homing speed); it needs at least {STALL_MIN_RPS} rev/s there (datasheet Rev. 1.09 section 11.5, p. 59: unstable well below 1 rev/s)",
                             h.speed, s.name
@@ -3740,7 +3809,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 };
                 if accel_dist >= 2.0 * h.retract {
                     e.at(
-                        &rh.origin,
+                        a.spots.at(&["homing/retract", "homing/accel", "homing/speed"]),
                         format!(
                             "axis {ax}: the homing move needs {accel_dist:.2} mm to reach {v} mm/s at {acc} mm/s^2, not less than the back-off of 2 x retract = {:.2} mm: from the end a sensorless retry could never reach its speed",
                             2.0 * h.retract
@@ -3817,7 +3886,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             if let Some(h) = &a.homing {
                 if h.direction != Some(Direction::Min) {
                     e.at(
-                        &h.origin,
+                        a.spots.at(&["homing/direction"]),
                         format!(
                             "axis {ax}: eddy-probe homing is toward the bed: `direction \"min\"`"
                         ),
@@ -3826,7 +3895,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 }
                 if h.position.is_some() || h.second_speed.is_some() || h.second_approach.is_some() {
                     e.at(
-                        &h.origin,
+                        a.spots.at(&["homing/position", "homing/second-speed", "homing/second-approach"]),
                         format!("axis {ax}: `position`, `second-speed` and `second-approach` do not apply to eddy-probe homing (the probe's reading sets Z)"),
                         None,
                     );
@@ -3842,7 +3911,9 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         for (v, c, n) in [(px, x, "X"), (py, y, "Y")] {
             if !(c.min..=c.max).contains(&v) {
                 e.at(
-                    &file_origin,
+                    z_spots
+                        .as_ref()
+                        .map_or(&file_origin, |s| s.at(&["homing/xy-position"])),
                     format!(
                         "axis Z: homing xy-position {n} {v} is outside the {n} limits {}..{}",
                         c.min, c.max
@@ -4108,16 +4179,16 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         ]));
     }
     let mut x_heater_err = None;
-    let raw_retraction_origin = raw_extruder
+    let raw_retraction_spots = raw_extruder
         .as_ref()
-        .and_then(|x| x.retraction.as_ref())
-        .map(|r| r.origin.clone());
+        .filter(|x| x.retraction.is_some())
+        .map(|x| x.spots.clone());
     let extruder = e_stepper.map(|stepper| {
         let x = raw_extruder.unwrap_or_default();
         let heater = match &x.heater {
             Some(n) if heaters.iter().any(|h: &HeaterConfig| h.name == *n) => Some(n.clone()),
             Some(n) => {
-                x_heater_err = Some(x.origin.clone().unwrap_or(file_origin.clone()).diag(
+                x_heater_err = Some(x.spots.at(&["heater"]).diag(
                     format!("the extruder's heater `{n}` is not configured"),
                     Some(format!(
                         "heaters: {}",
@@ -4179,9 +4250,21 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     if let Some(e) = &extruder
         && let Some(r) = e.retraction
     {
-        let o = raw_retraction_origin.clone().unwrap_or(file_origin.clone());
         for (key, v) in [("speed", r.speed), ("unretract-speed", r.unretract_speed)] {
             if v > e.max_only_velocity {
+                // The value, or `speed` when `unretract-speed` is its
+                // default; the limit if that was written later.
+                let k = format!("retraction/{key}");
+                let o = raw_retraction_spots
+                    .as_ref()
+                    .map_or(file_origin.clone(), |sp| {
+                        let v = if sp.get(&k).is_some() {
+                            k.as_str()
+                        } else {
+                            "retraction/speed"
+                        };
+                        sp.at(&[v, "max-extrude-only-velocity"]).clone()
+                    });
                 return Err(Error(vec![o.diag(
                     format!(
                         "retraction `{key}` {v} mm/s is above the extruder's extrude-only velocity limit {} mm/s",

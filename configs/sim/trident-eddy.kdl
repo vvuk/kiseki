@@ -23,7 +23,12 @@ axis "z" {
     // Z homes on the eddy probe: Z 0 is the bed under the coil at the
     // homing point.
     endstop eddy-probe="probe"
+    // The switch probe's offset and homing values go (the tests edit this
+    // file's text, so its nodes are written out in full).
+    remove probe-offset
     homing {
+        remove position
+        remove second-speed
         direction "min"
         speed 5
         retract 3
@@ -55,6 +60,10 @@ eddy-probe "probe" bus="probe-bus" {
 // or not covering the racking (max-skew 2 here is 0.56 % over the pivots,
 // inside the guard's default 2.5 %; config.md "Z tilt").
 probing {
+    // The switch probe's descent settings go.
+    remove lift
+    remove probe-speed
+    remove sample-retract
     speed 200                       // travel between points, mm/s
     scan-height 3                   // coil height of the readings and of travel, mm
     samples 2

@@ -2,15 +2,15 @@
 // F103 toolhead on CAN).
 //
 // This file is the config of that one machine. It includes the tested,
-// representative config `configs/printers/sovol-zero.kdl` and replaces the
-// nodes that belong to this instance: device ids and calibrations. Tune
-// values HERE, never
-// in the included file: the tests pin that one, and nothing but a load
-// check (crates/kiseki-config/tests/machines.rs) reads this one.
+// representative config `configs/printers/sovol-zero.kdl` and sets the
+// values that belong to this instance: device ids and calibrations. Tune
+// values HERE, never in the included file: the tests pin that one, and
+// nothing but a load check (crates/kiseki-config/tests/machines.rs) reads
+// this one.
 //
-// A node given here replaces the included node of the same type and name
-// WHOLE (docs/config.md, "Includes"): copy the full node before changing
-// one property in it. `remove "<type>" "<name>"` drops an included node.
+// A node given here merges into the included node of the same type and
+// name (docs/config.md, "Includes"): give only the values that differ.
+// `remove <type> [<name>]` drops an included node, at any depth.
 // A change that holds for every Sovol Zero (a fix, a new feature's
 // setting) goes in the included config instead.
 //
@@ -30,13 +30,11 @@
 format-version 1
 include "../printers/sovol-zero.kdl"
 
-device "main" board="sovol-zero-main" {
+device "main" {
     // The id seen at the bench (USB serial "main").
     link "usb" id="main"
-    bridge "can" interface="can0"
-    firmware { step-output "precise-dma"; }   // as included (whole node replaced)
 }
-device "toolhead" board="sovol-zero-toolhead" {
+device "toolhead" {
     // The id seen at the bench.
     link "can" interface="can0" id="toolhead" bitrate=1000000
 }
@@ -54,27 +52,12 @@ stepper-mirror {
 // This unit's travel limits (owner, 2026-12-11; the included config: 300
 // and 5000). At 250 mm/s a belt runs at most 354 mm/s on a diagonal, 5.7
 // steps per motion tick, well under the main board's limit.
-kinematics "corexy" {
+kinematics {
     max-velocity 250
     max-accel 15000
-    square-corner-velocity 5
-    a "belt-x"
-    b "belt-y"
-    z "stepper-z"
-    e "extruder"
 }
 
-// Input shaping, Y only: the stock setup's measurement of this unit; the
-// rest as included.
+// Input shaping, Y only: the stock setup's measurement of this unit.
 axis "y" {
-    position-min -2
-    position-max 152.5
-    endstop "main:LIMIT_Y" trigger="high"
-    homing {
-        direction "max"
-        speed 50
-        second-speed 10
-        retract 3
-    }
     input-shaper "mzv" frequency=49.4 damping=0.1
 }

@@ -913,15 +913,6 @@ fn expand_home(p: &str) -> PathBuf {
     }
 }
 
-/// A `plugin` node as parsed: the plugin, or the errors that kept it from
-/// loading. The errors are reported only if the node survives layering, so
-/// a `remove "plugin" "x"` clears a plugin that is not installed.
-#[derive(Clone, Debug)]
-pub(crate) struct Pending {
-    pub config: Option<PluginConfig>,
-    pub errors: Vec<Diagnostic>,
-}
-
 /// Parse `plugin "name" path="..." { <option> <value> ... }`: read the
 /// manifest from `<path>/plugin.kdl` (relative to the file declaring the
 /// node, `~` for the home directory) and check the options against it.
@@ -941,7 +932,12 @@ pub(crate) fn plugin_node(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Op
     let dir = if path.is_absolute() {
         path
     } else {
-        ctx.file().parent().unwrap_or(Path::new(".")).join(path)
+        // Relative to the file that wrote `path=` (a layered config merges
+        // several).
+        ctx.file_at(p.span().offset())
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join(path)
     };
     let manifest = read_manifest(ctx, p.span().offset(), &dir)?;
     if manifest.name != name {

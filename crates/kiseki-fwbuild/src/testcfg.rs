@@ -291,7 +291,7 @@ pub fn parse(file: &Path, src: &str) -> Result<Option<TestConfig>, String> {
         ));
     }
     t.nodes = rest.iter().map(|n| one_line(src, n)).collect();
-    // blank the header and its `;`, as board mode blanks the nodes it takes
+    // blank the header and its `;`: every other line keeps its place
     let mut body = src.to_string();
     let end = (hoff + head.span().len()).min(src.len());
     let after = &src[end..];

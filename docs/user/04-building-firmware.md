@@ -188,7 +188,10 @@ cargo fw plan --board btt-skr-mini-e3-v3.0                         # show the co
 This builds for a config with a single device, `main`, on the board's
 first link. `--config-node 'KDL'` adds a config node to it, exactly as you
 would write it in a printer config. It can be repeated, several nodes can
-be separated by `;`, and `@FILE` reads the nodes from a file.
+be separated by `;`, and `@FILE` reads the nodes from a file. Each value
+is merged on the ones before it as an included file is: a second
+`firmware { ... }` adds to the first, and `remove firmware` or `remove
+jumper "X-DIAG"` takes one out.
 
 | to set | `--config-node` |
 |---|---|

@@ -760,6 +760,7 @@ fn socket_modules_in_board_mode() {
         PrinterConfig::load_firmware_layers(
             root().join("configs/boards/board mode config"),
             &[(PathBuf::from("board mode config"), base)],
+            None,
             &opts(),
         )
     };
@@ -786,6 +787,7 @@ fn socket_modules_in_board_mode() {
     let e = PrinterConfig::load_firmware_layers(
         root().join("configs/boards/board mode config"),
         &[(PathBuf::from("board mode config"), base.to_string())],
+        None,
         &opts(),
     )
     .unwrap_err()
@@ -906,6 +908,7 @@ fn comm_pin_idle_in_both_modes_and_its_refusals() {
         PrinterConfig::load_firmware_layers(
             root().join("configs/boards/board mode config"),
             &[(PathBuf::from("board mode config"), base)],
+            None,
             &opts(),
         )
     };
@@ -941,6 +944,7 @@ fn comm_pin_idle_in_both_modes_and_its_refusals() {
     let e = PrinterConfig::load_firmware_layers(
         root().join("configs/boards/board mode config"),
         &[(PathBuf::from("board mode config"), base.to_string())],
+        None,
         &opts(),
     )
     .unwrap_err()
@@ -1133,15 +1137,16 @@ fn stepper_mirror_on_another_step_port_with_precise_ring() {
     }
 }
 
-/// A layer replaces the node whole; an empty node drops it.
+/// A layer merges into the included mirror: `remove` drops it whole or
+/// entry by entry; an empty node (the old way to drop it) is refused.
 #[test]
-fn stepper_mirror_layers_replace_it_whole() {
+fn stepper_mirror_layers_merge() {
     use kiseki_board::build_options::OptionKey::StepMirror;
     let mid = format!("format-version 1\ninclude \"sovol-zero.kdl\"\n{ZERO_MIRROR}\n");
     for (top, want) in [
-        ("stepper-mirror {}", None),
+        ("remove stepper-mirror", None),
         (
-            "stepper-mirror { stepper \"stepper-z\" step=\"main:@PA8\"; }",
+            "stepper-mirror { remove motion-tick; remove stepper \"belt-x\"; remove stepper \"belt-y\"; stepper \"stepper-z\" step=\"main:@PA8\"; }",
             Some("-,-,-,PA8"),
         ),
     ] {
@@ -1152,6 +1157,31 @@ fn stepper_mirror_layers_replace_it_whole() {
         assert_eq!(full.stepper_mirror.is_some(), want.is_some(), "{top}");
         assert_eq!(option_of(&fw, 0, StepMirror).as_deref(), want, "{top}");
     }
+    // An empty block (its contents commented out) merges like any node:
+    // over an included mirror it changes nothing; on its own it is no
+    // mirror.
+    let top = "format-version 1\ninclude \"mid.kdl\"\nstepper-mirror {\n    // motion-tick \"main:PA0\"\n}\n";
+    let p = write(
+        "mirror-layers-empty",
+        &[("top.kdl", top), ("mid.kdl", &mid)],
+    );
+    let base = p.with_file_name("mid.kdl");
+    let full = PrinterConfig::load(&p, &inc_opts()).unwrap();
+    let fw = PrinterConfig::load_firmware(&p, &inc_opts()).unwrap();
+    let full_base = PrinterConfig::load(&base, &inc_opts()).unwrap();
+    let fw_base = PrinterConfig::load_firmware(&base, &inc_opts()).unwrap();
+    assert!(full.stepper_mirror.is_some());
+    assert_eq!(full.stepper_mirror, full_base.stepper_mirror);
+    assert_eq!(
+        option_of(&fw, 0, StepMirror),
+        option_of(&fw_base, 0, StepMirror)
+    );
+    let alone = "format-version 1\ninclude \"sovol-zero.kdl\"\nstepper-mirror {}\n";
+    let p = write("mirror-empty-alone", &[("top.kdl", alone)]);
+    let full = PrinterConfig::load(&p, &inc_opts()).unwrap();
+    let fw = PrinterConfig::load_firmware(&p, &inc_opts()).unwrap();
+    assert!(full.stepper_mirror.is_none());
+    assert_eq!(option_of(&fw, 0, StepMirror), None);
 }
 
 /// Each refusal names the reason, in both loads.
@@ -1177,7 +1207,7 @@ fn stepper_mirror_refusals() {
     zero_refused(
         "mirror-twice",
         r#"stepper-mirror { stepper "belt-y" step="main:EXP1.7"; stepper "belt-y" dir="main:PRESSURE.6"; }"#,
-        "stepper `belt-y` is listed twice",
+        "duplicate stepper \"belt-y\" in this file",
     );
     zero_refused(
         "mirror-pin-twice",
@@ -1281,6 +1311,7 @@ fn stepper_mirror_in_board_mode_names_board_motors() {
                 r#"stepper-mirror { stepper "Y" step="main:EXP1.7"; }"#.to_string(),
             ),
         ],
+        None,
         &opts(),
     )
     .unwrap();
@@ -1297,6 +1328,7 @@ fn stepper_mirror_in_board_mode_names_board_motors() {
                 r#"stepper-mirror { stepper "Z" dir="main:@PC4"; }"#.to_string(),
             ),
         ],
+        None,
         &opts(),
     )
     .unwrap_err()

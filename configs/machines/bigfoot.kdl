@@ -2,14 +2,14 @@
 //
 // This file is the config of that one machine. It includes the tested,
 // representative config `configs/printers/trident-manta-ebb36.kdl` and
-// replaces the nodes that belong to this instance: device ids, the Z
+// sets the values that belong to this instance: device ids, the Z
 // homing position (the probe's Z offset), probing tolerances. Tune values
 // HERE, never in the included file: the tests pin that one, and nothing
 // but a load check (crates/kiseki-config/tests/machines.rs) reads this one.
 //
-// A node given here replaces the included node of the same type and name
-// WHOLE (docs/config.md, "Includes"): copy the full node before changing
-// one property in it. `remove "<type>" "<name>"` drops an included node.
+// A node given here merges into the included node of the same type and
+// name (docs/config.md, "Includes"): give only the values that differ.
+// `remove <type> [<name>]` drops an included node, at any depth.
 // A change that holds for every Trident of this build (a fix, a new
 // feature's setting) goes in the included config instead.
 //
@@ -19,20 +19,11 @@
 format-version 1
 include "../printers/trident-manta-ebb36.kdl"
 
-device "main" board="btt-manta-m8p-v2.0" {
+device "main" {
     // VERIFY: the id Kiseki's image reports (`ks-device devices`).
     link "usb" id="trident-manta"
-    jumper "M1-DIAG" on
-    jumper "M2-DIAG" on
-    jumper "M3-DIAG" off
-    jumper "M4-DIAG" off
-    jumper "M5-DIAG" off
-    jumper "M6-DIAG" off
-    jumper "TH1-PT1000" off
-    jumper "TH2-PT1000" off
 }
-device "tool" board="btt-ebb36-v1.2" {
-    jumper "PT1000" off
+device "tool" {
     // toolhead 0 (Katapult UUID 1c5d71fffcd7)
     //link "can" interface="can0" id="trident-ebb36-1c5d" id-suffix="chip"
     // toolhead 1 (Katapult UUID 7572a3173ee8)
@@ -40,29 +31,14 @@ device "tool" board="btt-ebb36-v1.2" {
 }
 
 axis "z" {
-    position-min -0.5
-    position-max 250
-    max-velocity 15
-    max-accel 350
-    endstop "tool:ENDSTOP-PB6" trigger="high"
-    probe-offset x=0 y=0
     homing {
-        direction "min"
         // The probe's Z offset: Z at which the nozzle switch fires, below
         // the touch. Paper test (hardware test 134).
         position -0.2
-        speed 5
-        second-speed 2
-        retract 3
-        xy-position 150 100
     }
 }
 
 probing {
-    speed 200
-    lift 5
-    probe-speed 5
-    samples 3
-    sample-retract 2
+    // The probe's repeatability (hardware test 143).
     sample-tolerance 0.02
 }

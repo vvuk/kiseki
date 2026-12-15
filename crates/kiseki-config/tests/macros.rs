@@ -275,6 +275,34 @@ impl macros::Env for NoEnv {
     }
 }
 
+/// A macro of an included file in another directory: its body file is
+/// relative to that file, its body's lines are that file's, and the
+/// including file's node merges into it.
+#[test]
+fn a_macro_of_an_included_file_keeps_its_file() {
+    let lib = "format-version 1\ngcode-macro \"T\" {\n    description \"x\"\n    gcode file=\"t.gcode\"\n}\ngcode-macro \"I\" {\n    gcode \"G1 Z{1 +}\"\n}\n";
+    let ok_lib = lib.replace("{1 +}", "{1 + 1}");
+    let top = "include \"macros/lib.kdl\"\ngcode-macro \"T\" {\n    description \"y\"\n}\n";
+    let c = load(
+        "inc-lib",
+        top,
+        &[("macros/lib.kdl", &ok_lib), ("macros/t.gcode", "G28\n")],
+    )
+    .unwrap();
+    let t = c.macros.get("T").unwrap();
+    assert!(t.file.ends_with("macros/t.gcode"), "{}", t.file.display());
+    assert_eq!(t.description, "y");
+    let i = c.macros.get("I").unwrap();
+    assert!(i.file.ends_with("macros/lib.kdl"), "{}", i.file.display());
+    assert_eq!(i.steps[0].line, 7);
+    let e = error_files(
+        "inc-lib-err",
+        top,
+        &[("macros/lib.kdl", lib), ("macros/t.gcode", "G28\n")],
+    );
+    assert_eq!((e.0.as_str(), e.1), ("lib.kdl", 7), "{e:?}");
+}
+
 #[test]
 fn a_body_file_relative_to_the_config() {
     let c = load(

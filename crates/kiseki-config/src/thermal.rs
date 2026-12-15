@@ -687,6 +687,8 @@ pub(crate) struct RawHeater {
     control: Option<ControlConfig>,
     runaway: Vec<(String, f64, Origin)>,
     origin: Origin,
+    /// Where each value was written (checks after the parse report there).
+    spots: Spots,
 }
 
 #[derive(Clone, Debug)]
@@ -700,6 +702,7 @@ pub(crate) struct RawFan {
     motors: Option<MotorFan>,
     cool: Option<RawCool>,
     origin: Origin,
+    spots: Spots,
 }
 
 #[derive(Clone, Debug)]
@@ -723,6 +726,7 @@ pub(crate) struct RawSensor {
     min_temp: f64,
     max_temp: f64,
     origin: Origin,
+    spots: Spots,
 }
 
 /// A `max-power` child: above 0 up to 1. 0 is an error, not a silent
@@ -997,6 +1001,7 @@ pub(crate) fn heater(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<
         control: None,
         runaway: Vec::new(),
         origin: ctx.origin(node.span().offset()),
+        spots: Spots::new(ctx, node),
     };
     let mut seen = Vec::new();
     let mut ok = true;
@@ -1094,7 +1099,7 @@ pub(crate) fn heater(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<
     }
     if h.sensor_type.is_none() && !seen.iter().any(|s| s == "sensor-type") {
         ctx.err_help(
-            node.span().offset(),
+            ctx.missing_at(node, "sensor-type"),
             format!("heater `{}` needs `sensor-type`", h.name),
             Some(format!("built in: {}", Curve::BUILTIN.join(", "))),
         );
@@ -1102,7 +1107,7 @@ pub(crate) fn heater(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<
     }
     if h.max_temp.is_none() && !seen.iter().any(|s| s == "max-temp") {
         ctx.err_help(
-            node.span().offset(),
+            ctx.missing_at(node, "max-temp"),
             format!("heater `{}` needs `max-temp`", h.name),
             Some("the hard limit in °C (the device shuts the heater down at it), e.g. `max-temp 285`"),
         );
@@ -1117,7 +1122,7 @@ pub(crate) fn heater(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<
             None => "the highest target in °C the host accepts, strictly below `max-temp`; 5 to 10 °C below it".to_string(),
         };
         ctx.err_help(
-            node.span().offset(),
+            ctx.missing_at(node, "max-target"),
             format!("heater `{}` needs `max-target`", h.name),
             Some(help),
         );
@@ -1138,6 +1143,7 @@ pub(crate) fn fan(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<Raw
         motors: None,
         cool: None,
         origin: ctx.origin(node.span().offset()),
+        spots: Spots::new(ctx, node),
     };
     let mut seen = Vec::new();
     let mut ok = true;
@@ -1336,7 +1342,7 @@ fn cool(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<RawCool> {
     let Some(t) = target else {
         if !seen.iter().any(|s| s == "target") {
             ctx.err_help(
-                c.span().offset(),
+                ctx.missing_at(c, "target"),
                 "`cool` needs `target`",
                 Some("the temperature in °C to keep the sensor at or below, e.g. `target 45`: the fan runs at `max-duty` from there up"),
             );
@@ -1385,6 +1391,7 @@ pub(crate) fn sensor(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<
         min_temp: DEFAULT_SENSOR_RANGE_C.0,
         max_temp: DEFAULT_SENSOR_RANGE_C.1,
         origin: ctx.origin(node.span().offset()),
+        spots: Spots::new(ctx, node),
     };
     let mut seen = Vec::new();
     let mut ok = true;
@@ -1413,7 +1420,7 @@ pub(crate) fn sensor(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<
     }
     if s.sensor_type.is_none() && !seen.iter().any(|x| x == "sensor-type") {
         ctx.err_help(
-            node.span().offset(),
+            ctx.missing_at(node, "sensor-type"),
             format!("temperature-sensor `{}` needs `sensor-type`", s.name),
             Some(format!("built in: {}", Curve::BUILTIN.join(", "))),
         );
@@ -1578,7 +1585,7 @@ pub(crate) fn resolve(
         if runaway.passive_ceiling > max_ceiling {
             if h.runaway.iter().any(|(k, _, _)| k == "passive-ceiling") {
                 e.at(
-                    &h.origin,
+                    h.spots.at(&["runaway/passive-ceiling", "max-temp", "runaway/stuck-rise"]),
                     format!(
                         "heater `{}`: runaway `passive-ceiling` {} °C is above max-temp {max_temp} - stuck-rise {} = {max_ceiling} °C",
                         h.name, runaway.passive_ceiling, runaway.stuck_rise
@@ -1587,7 +1594,7 @@ pub(crate) fn resolve(
                 );
                 continue;
             }
-            warnings.push(h.origin.diag(
+            warnings.push(h.spots.at(&["max-temp", "runaway/stuck-rise"]).diag(
                 format!(
                     "heater `{}`: runaway `passive-ceiling` lowered from the default {} °C to max-temp {max_temp} - stuck-rise {} = {max_ceiling} °C",
                     h.name, runaway.passive_ceiling, runaway.stuck_rise
@@ -1612,7 +1619,7 @@ pub(crate) fn resolve(
         let mut rates_ok = true;
         if runaway.stuck_grace > STUCK_MAX_S_PER_C * runaway.stuck_rise + BOUND_EPS {
             e.at(
-                &h.origin,
+                h.spots.at(&["runaway/stuck-grace", "runaway/stuck-rise"]),
                 format!(
                     "heater `{}`: {} is longer than {STUCK_MAX_S_PER_C} s per °C of {} (a rise of 10 °C/min)",
                     h.name,
@@ -1662,7 +1669,7 @@ pub(crate) fn resolve(
                     None
                 };
                 e.at(
-                    &h.origin,
+                    h.spots.at(&["runaway/heating-window", "runaway/stuck-rise", "control/dead-time"]),
                     format!(
                         "heater `{}`: the model divergence window {w} s (the longer of `heating-window` and 2 x dead-time) is longer than {mspc} s per °C of {}",
                         h.name,
@@ -1697,7 +1704,7 @@ pub(crate) fn resolve(
                 let max_rise = down01(heating_max_rise(bed, window));
 
                 e.at(
-                    &h.origin,
+                    h.spots.at(&[&format!("runaway/{rk}"), &format!("runaway/{wk}")]),
                     format!(
                         "heater `{}`: {} within {} is too strict: a {} needs at least {} s for that rise ({spc} s per °C, or {lag} s + {} s per °C, whichever is longer)",
                         h.name,
@@ -1733,7 +1740,7 @@ pub(crate) fn resolve(
         }
         if max_temp <= h.min_temp + 10.0 {
             e.at(
-                &h.origin,
+                h.spots.at(&["max-temp", "min-temp"]),
                 format!(
                     "heater `{}`: max-temp {max_temp} must be at least 10 °C above min-temp {}",
                     h.name, h.min_temp
@@ -1747,7 +1754,7 @@ pub(crate) fn resolve(
         };
         if max_target >= max_temp {
             e.at(
-                &h.origin,
+                h.spots.at(&["max-target", "max-temp"]),
                 format!(
                     "heater `{}`: max-target {max_target} must be strictly below max-temp {max_temp}",
                     h.name
@@ -1765,7 +1772,7 @@ pub(crate) fn resolve(
         if max_target - runaway.hold_band < HOLD_LIVE_ABOVE {
             let fit = max_target - HOLD_LIVE_ABOVE;
             e.at(
-                &h.origin,
+                h.spots.at(&["max-target", "runaway/hold-band"]),
                 format!(
                     "heater `{}`: max-target {max_target} °C - {} is below {HOLD_LIVE_ABOVE} °C",
                     h.name,
@@ -1795,7 +1802,7 @@ pub(crate) fn resolve(
             && runaway.hold_band < hysteresis + HOLD_HYSTERESIS_MARGIN
         {
             e.at(
-                &h.origin,
+                h.spots.at(&["runaway/hold-band", "control/hysteresis"]),
                 format!(
                     "heater `{}`: {} is less than the bang-bang hysteresis {hysteresis} °C + {HOLD_HYSTERESIS_MARGIN} °C",
                     h.name,
@@ -1834,7 +1841,7 @@ pub(crate) fn resolve(
         // (max-temp + 40), as the rising fit is checked (K-603).
         if !monotonic(
             e,
-            &h.origin,
+            h.spots.at(&["sensor-type", "max-temp", "min-temp"]),
             &format!("heater `{}`", h.name),
             &cfg.curve,
             pts,
@@ -1860,7 +1867,7 @@ pub(crate) fn resolve(
         };
         if (hot - cold).abs() < 64.0 || hot_ward < 1.0 || hot <= 0.0 || hot >= full {
             e.at(
-                &h.origin,
+                h.spots.at(&["sensor-type", "max-temp", "min-temp"]),
                 format!(
                     "heater `{}`: sensor `{}` with a {} Ω pull-up cannot tell {} °C from {max_temp} °C on a {}-bit ADC",
                     h.name, cfg.sensor_type, pullup, h.min_temp, CHECK_ADC_BITS
@@ -1872,7 +1879,7 @@ pub(crate) fn resolve(
         let jump_raw = d.max_slope(h.min_temp, max_temp) * cfg.runaway.jump;
         if jump_raw > full / f64::from(kiseki_proto::MAX_JUMP_DIVISOR) {
             e.at(
-                &h.origin,
+                h.spots.at(&["runaway/jump"]),
                 format!(
                     "heater `{}`: runaway `jump` {} °C is more than a quarter of the sensor's full scale at its steepest point (the device refuses it)",
                     h.name, cfg.runaway.jump
@@ -1883,7 +1890,7 @@ pub(crate) fn resolve(
         }
         let res = d.resolution(max_temp);
         if res > RESOLUTION_WARN_C {
-            warnings.push(h.origin.diag(
+            warnings.push(h.spots.at(&["sensor-type", "max-temp"]).diag(
                 format!(
                     "heater `{}`: poor resolution near max-temp: {res:.2} °C per ADC code at {max_temp} °C",
                     h.name
@@ -1891,11 +1898,16 @@ pub(crate) fn resolve(
                 Some("consider a sensor with a lower resistance at temperature (PT1000) or a smaller pull-up".into()),
             ));
         }
-        if let Some(w) = extrapolated(&format!("heater `{}`", h.name), pts, max_temp, &h.origin) {
+        if let Some(w) = extrapolated(
+            &format!("heater `{}`", h.name),
+            pts,
+            max_temp,
+            h.spots.at(&["max-temp", "sensor-type"]),
+        ) {
             warnings.push(w);
         }
         if matches!(cfg.curve, Curve::Beta { .. }) && max_temp > 150.0 {
-            warnings.push(h.origin.diag(
+            warnings.push(h.spots.at(&["sensor-type", "max-temp"]).diag(
                 format!(
                     "heater `{}`: a beta-only sensor model is exact only near its reference temperatures; expect several °C error at {max_temp} °C",
                     h.name
@@ -1943,7 +1955,7 @@ pub(crate) fn resolve(
         );
         if s.max_temp <= s.min_temp + 10.0 {
             e.at(
-                &s.origin,
+                s.spots.at(&["max-temp", "min-temp"]),
                 format!(
                     "{user}: max-temp {} must be at least 10 °C above min-temp {}",
                     s.max_temp, s.min_temp
@@ -1965,7 +1977,7 @@ pub(crate) fn resolve(
         };
         if !monotonic(
             e,
-            &s.origin,
+            s.spots.at(&["sensor-type", "max-temp", "min-temp"]),
             &user,
             &cfg.curve,
             pts,
@@ -1978,7 +1990,7 @@ pub(crate) fn resolve(
         let d = cfg.divider(CHECK_ADC_BITS, CHECK_OVERSAMPLE);
         if (d.raw(s.max_temp) - d.raw(s.min_temp)).abs() < 64.0 {
             e.at(
-                &s.origin,
+                s.spots.at(&["sensor-type", "max-temp", "min-temp"]),
                 format!(
                     "{user}: sensor `{}` with a {} Ω pull-up cannot tell {} °C from {} °C on a {}-bit ADC",
                     cfg.sensor_type, pullup, s.min_temp, s.max_temp, CHECK_ADC_BITS
@@ -1987,7 +1999,12 @@ pub(crate) fn resolve(
             );
             continue;
         }
-        if let Some(w) = extrapolated(&user, pts, s.max_temp, &s.origin) {
+        if let Some(w) = extrapolated(
+            &user,
+            pts,
+            s.max_temp,
+            s.spots.at(&["max-temp", "sensor-type"]),
+        ) {
             warnings.push(w);
         }
         sensors.push(cfg);
@@ -2015,7 +2032,7 @@ pub(crate) fn resolve(
             (Some(h), Some(t)) => {
                 if !names.contains(h) {
                     e.at(
-                        &f.origin,
+                        f.spots.at(&["heater"]),
                         format!(
                             "fan `{}`: no heater named `{h}`{}",
                             f.name,
@@ -2037,7 +2054,7 @@ pub(crate) fn resolve(
         if let Some(m) = &mut motors {
             if let Some(bad) = m.steppers.iter().find(|s| !steppers.contains(s)) {
                 e.at(
-                    &f.origin,
+                    f.spots.at(&["with-motors"]),
                     format!(
                         "fan `{}`: `with-motors` names stepper `{bad}`, which does not exist",
                         f.name
@@ -2052,7 +2069,7 @@ pub(crate) fn resolve(
             }
             if steppers.is_empty() {
                 e.at(
-                    &f.origin,
+                    f.spots.at(&["with-motors"]),
                     format!(
                         "fan `{}`: `with-motors` but the config has no stepper",
                         f.name
@@ -2087,7 +2104,7 @@ pub(crate) fn resolve(
                         .chain(names.iter().map(String::as_str))
                         .collect();
                     e.at(
-                        &f.origin,
+                        f.spots.at(&["cool/sensor", "cool"]),
                         format!(
                             "fan `{}`: `cool` names `{}`, which is no temperature-sensor or heater",
                             f.name, c.sensor
@@ -2104,7 +2121,7 @@ pub(crate) fn resolve(
                 let top = c.max_temp.unwrap_or(c.target);
                 if min_temp - c.hysteresis <= lo || top >= hi {
                     e.at(
-                        &f.origin,
+                        f.spots.at(&["cool/min-temp", "cool/max-temp", "cool/target", "cool/hysteresis"]),
                         format!(
                             "fan `{}`: `cool` works between {} and {top} °C, outside what `{}` can report ({lo}..{hi} °C)",
                             f.name,

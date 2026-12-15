@@ -2,9 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! One printer-config file: KDL text to raw top-level items. Only the shape
-//! and local value ranges of each node are checked here; references to
-//! devices and board resources are checked after all includes are resolved.
+//! Printer-config KDL to raw top-level items: each file's own lines
+//! ([`file_head`]: `format-version`, `include`), the layering rule table
+//! ([`MERGE_RULES`]) and the typed parse of the merged nodes
+//! ([`parse_items`]). Only the shape and local value ranges of each node are
+//! checked here; references to devices and board resources are checked
+//! after.
 
 use crate::{
     Bootloader, Chopper, Direction, KinematicsKind, Origin, RawAxis, RawDevice, RawEndstop,
@@ -38,9 +41,9 @@ pub(crate) enum Top {
     ExcludeObject(crate::exclude_object::ExcludeObjectConfig),
     BedMesh(crate::mesh::RawMesh),
     Macro(crate::macros::RawMacro),
-    /// Its manifest is read with the node, but its errors are kept until
-    /// the node survives layering (`remove`).
-    Plugin(Box<crate::plugin::Pending>),
+    /// Its manifest is read with the node (`None`: it did not load, the
+    /// errors are reported).
+    Plugin(Option<Box<crate::plugin::PluginConfig>>),
     Accelerometer(crate::accelerometer::RawAccelerometer),
     ResonanceTest(crate::accelerometer::RawResonanceTest),
     StepperMirror(crate::stepper_mirror::RawStepperMirror),
@@ -55,31 +58,25 @@ pub(crate) struct Item {
     pub ty: &'static str,
     pub name: Option<String>,
     pub top: Top,
-    pub offset: usize,
     pub origin: Origin,
 }
 
-impl Keyed for Item {
-    fn ty(&self) -> &str {
-        self.ty
-    }
-    fn name(&self) -> Option<&str> {
-        self.name.as_deref()
-    }
-    fn offset(&self) -> usize {
-        self.offset
-    }
-}
+/// The printer config's layering rules (`kiseki_kdl::merge_layer`): the
+/// named top-level types, and the repeated children of the vocabulary,
+/// keyed by their first argument or replaced as a list.
+pub(crate) const MERGE_RULES: MergeRules = MergeRules {
+    top_named: NAMED_TYPES,
+    keyed: &[
+        ("device", "jumper"),
+        ("stepper-mirror", "stepper"),
+        ("z-tilt", "pivot"),
+        (crate::macros::NODE, "param"),
+        ("resonance-test", "accel"),
+    ],
+    lists: &[("z-tilt", "point"), ("sensor-type", "point")],
+};
 
-/// One parsed file.
-#[derive(Debug, Default)]
-pub(crate) struct FileDoc {
-    pub includes: Vec<(String, usize)>,
-    pub items: Vec<Item>,
-    pub removes: Vec<Remove>,
-}
-
-/// Named node types (can be removed).
+/// Named node types (identified by type and name when layered).
 pub(crate) const NAMED_TYPES: &[&str] = &[
     "device",
     "stepper",
@@ -136,6 +133,9 @@ const HOMING_CHILDREN: &str =
 /// `eddy-probe`, `accelerometer`, a `stepper`'s motor and driver;
 /// `neopixel` and `stepper-mirror`; every other top-level node, and every other child of those,
 /// is skipped unread, so a placeholder elsewhere does not stop a build).
+/// The layering itself runs over the whole tree in both modes, so a merge
+/// error anywhere (a duplicate child, a stale `remove`) stops a firmware
+/// build too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
     Full,
@@ -154,32 +154,35 @@ const FIRMWARE_TYPES: &[&str] = &[
     "stepper-mirror",
 ];
 
-pub(crate) fn parse_file(ctx: &mut Ctx<'_>, mode: Mode) -> FileDoc {
-    parse_file_with(ctx, mode, true)
-}
-
-/// [`parse_file`]; `need_format_version` false for an in-memory layer on a
-/// generated base (`cargo fw build --board ID --config-node`).
-pub(crate) fn parse_file_with(ctx: &mut Ctx<'_>, mode: Mode, need_format_version: bool) -> FileDoc {
-    let Some(doc) = parse_document(ctx) else {
-        return FileDoc::default();
-    };
-    let mut out = FileDoc::default();
+/// A file's own lines, checked and taken out before the merge:
+/// `format-version` (required unless `need_format_version` is false, for
+/// an in-memory layer on a generated base) and the `include`s, which come
+/// first. Returns the includes (path, offset) and the file's layer: its
+/// other nodes, in file order. `base` is the file's base offset (where a
+/// missing `format-version` is reported).
+pub(crate) fn file_head(
+    ctx: &mut Ctx<'_>,
+    nodes: Vec<KdlNode>,
+    base: usize,
+    need_format_version: bool,
+) -> (Vec<(String, usize)>, Vec<KdlNode>) {
+    let mut includes = Vec::new();
+    let mut layer = Vec::new();
     let mut format_version_seen = false;
-    for (i, node) in doc.nodes().iter().enumerate() {
+    let mut only_head = true;
+    for node in nodes {
         let off = node.span().offset();
-        let ty = node.name().value();
-        if node.ty().is_some() {
-            ctx.err(off, "type annotations are not used in this file format");
-        }
-        match ty {
+        match node.name().value() {
             "format-version" => {
-                shape(ctx, node, 1, &[], false);
+                if node.ty().is_some() {
+                    ctx.err(off, "type annotations are not used in this file format");
+                }
+                shape(ctx, &node, 1, &[], false);
                 if format_version_seen {
                     ctx.err(off, "duplicate `format-version`");
                 }
                 format_version_seen = true;
-                if let Some(e) = arg(ctx, node, 0, "the format version") {
+                if let Some(e) = arg(ctx, &node, 0, "the format version") {
                     match e.value().as_integer() {
                         Some(1) => {}
                         _ => ctx.err_help(
@@ -191,38 +194,57 @@ pub(crate) fn parse_file_with(ctx: &mut Ctx<'_>, mode: Mode, need_format_version
                 }
             }
             "include" => {
-                shape(ctx, node, 1, &[], false);
-                let only_before = doc.nodes()[..i]
-                    .iter()
-                    .all(|n| matches!(n.name().value(), "format-version" | "include"));
-                if !only_before {
+                if node.ty().is_some() {
+                    ctx.err(off, "type annotations are not used in this file format");
+                }
+                shape(ctx, &node, 1, &[], false);
+                if !only_head {
                     ctx.err_help(
                         off,
                         "`include` must come before every node except `format-version`",
                         Some("an included file is the base this file builds on; move the line up"),
                     );
                 }
-                if let Some(p) = str_arg(ctx, node, 0, "the file to include") {
+                if let Some(p) = str_arg(ctx, &node, 0, "the file to include") {
                     if p.is_empty() {
                         ctx.err(off, "empty include path");
                     } else {
-                        out.includes.push((p, off));
+                        includes.push((p, off));
                     }
                 }
             }
-            "remove" => {
-                if let Some(r) = parse_remove(ctx, node, NAMED_TYPES) {
-                    out.removes.push(r);
-                }
+            _ => {
+                only_head = false;
+                layer.push(node);
             }
+        }
+    }
+    if need_format_version && !format_version_seen {
+        ctx.err_help(
+            base,
+            "missing `format-version`",
+            Some("start the file with `format-version 1`"),
+        );
+    }
+    (includes, layer)
+}
+
+/// The typed parse of the merged top-level nodes (every file's `include`
+/// and `format-version` taken out, every `remove` applied).
+pub(crate) fn parse_items(ctx: &mut Ctx<'_>, nodes: &[KdlNode], mode: Mode) -> Vec<Item> {
+    let mut out = Vec::new();
+    for node in nodes {
+        let off = node.span().offset();
+        let ty = node.name().value();
+        match ty {
             // Every other top-level node is skipped unread, but its NAME is
             // checked against the full set (a typo is still found).
             _ if mode == Mode::Firmware
                 && !FIRMWARE_TYPES.contains(&ty)
                 && TOP_TYPES.split(", ").any(|t| t == ty) =>
             {
-                // A named one stays as a name-only item: it takes part in the
-                // layering and in the one-namespace check.
+                // A named one stays as a name-only item: it takes part in
+                // the one-namespace check.
                 if let Some(nt) = NAMED_TYPES.iter().find(|t| **t == ty)
                     && let Some(name) = node
                         .entries()
@@ -230,28 +252,20 @@ pub(crate) fn parse_file_with(ctx: &mut Ctx<'_>, mode: Mode, need_format_version
                         .find(|e| e.name().is_none())
                         .and_then(|e| e.value().as_string())
                 {
-                    out.items.push(Item {
+                    out.push(Item {
                         ty: nt,
                         name: Some(name.to_string()),
                         top: Top::Skipped,
-                        offset: off,
                         origin: ctx.origin(off),
                     });
                 }
             }
             _ => {
                 if let Some(item) = parse_top(ctx, node, mode) {
-                    out.items.push(item);
+                    out.push(item);
                 }
             }
         }
-    }
-    if need_format_version && !format_version_seen {
-        ctx.err_help(
-            0,
-            "missing `format-version`",
-            Some("start the file with `format-version 1`"),
-        );
     }
     out
 }
@@ -412,13 +426,11 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode, mode: Mode) -> Option<Item> {
         crate::plugin::NODE => {
             shape(ctx, node, 1, &["path"], true);
             let name = name_arg(ctx, node)?;
-            let before = ctx.errors.len();
             let config = crate::plugin::plugin_node(ctx, node, name.clone());
-            let errors = ctx.errors.split_off(before);
             (
                 crate::plugin::NODE,
                 Some(name),
-                Top::Plugin(Box::new(crate::plugin::Pending { config, errors })),
+                Top::Plugin(config.map(Box::new)),
             )
         }
         "input-shaper" | "pressure-advance" => {
@@ -468,7 +480,6 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode, mode: Mode) -> Option<Item> {
         ty,
         name,
         top,
-        offset: off,
         origin,
     })
 }
@@ -1044,6 +1055,7 @@ fn stepper(ctx: &mut Ctx<'_>, node: &KdlNode, name: String, bus_only: bool) -> O
         spi_bus: None,
         written: Vec::new(),
         origin: ctx.origin(node.span().offset()),
+        spots: kiseki_kdl::Spots::new(ctx, node),
     };
     let mut seen = Vec::new();
     let mut ok = true;
@@ -1179,7 +1191,7 @@ fn stepper(ctx: &mut Ctx<'_>, node: &KdlNode, name: String, bus_only: bool) -> O
     if !bus_only && s.rotation_distance.is_none() && !seen.iter().any(|n| n == "rotation-distance")
     {
         ctx.err_help(
-            node.span().offset(),
+            ctx.missing_at(node, "rotation-distance"),
             format!("stepper `{}` needs `rotation-distance`", s.name),
             Some("millimetres of travel per motor rotation, e.g. `rotation-distance 40` for a GT2 belt on a 20-tooth pulley"),
         );
@@ -1370,7 +1382,7 @@ fn kinematics(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawKinematics> {
     for need in ["max-velocity", "max-accel"] {
         if !seen.iter().any(|n| n == need) {
             ctx.err_help(
-                node.span().offset(),
+                ctx.missing_at(node, need),
                 format!("`kinematics` needs `{need}`"),
                 Some("toolhead limits in mm/s and mm/s^2, e.g. `max-velocity 300` and `max-accel 3000`"),
             );
@@ -1521,6 +1533,7 @@ fn extruder(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawExtruder> {
         }
     }
     x.origin = Some(ctx.origin(node.span().offset()));
+    x.spots = kiseki_kdl::Spots::new(ctx, node);
     ok.then_some(x)
 }
 
@@ -1575,7 +1588,7 @@ fn retraction(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<crate::RawRetraction>
     for need in ["length", "speed"] {
         if !seen.iter().any(|n| n == need) {
             ctx.err_help(
-                node.span().offset(),
+                ctx.missing_at(node, need),
                 format!("`retraction` needs `{need}`"),
                 Some("e.g. `retraction { length 0.8; speed 35; }`"),
             );
@@ -1591,7 +1604,6 @@ fn retraction(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<crate::RawRetraction>
         unretract_speed,
         unretract_extra_length: extra,
         z_hop: hop,
-        origin: ctx.origin(node.span().offset()),
     })
 }
 
@@ -1609,6 +1621,7 @@ fn axis(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawAxis> {
         probe_offset: None,
         input_shaper: None,
         origin: ctx.origin(node.span().offset()),
+        spots: kiseki_kdl::Spots::new(ctx, node),
     };
     let mut seen = Vec::new();
     let mut ok = true;
@@ -1736,7 +1749,7 @@ fn axis(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawAxis> {
     for need in ["position-min", "position-max"] {
         if !seen.iter().any(|n| n == need) {
             ctx.err(
-                node.span().offset(),
+                ctx.missing_at(node, need),
                 format!("axis `{}` needs `{need}` (mm)", a.name),
             );
             ok = false;
@@ -1795,7 +1808,6 @@ fn homing(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawHoming> {
         retract: None,
         accel: None,
         xy: None,
-        origin: ctx.origin(node.span().offset()),
     };
     let mut seen = Vec::new();
     let mut ok = true;
@@ -1852,7 +1864,10 @@ fn homing(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawHoming> {
     }
     for need in ["direction", "speed"] {
         if !seen.iter().any(|n| n == need) {
-            ctx.err(node.span().offset(), format!("`homing` needs `{need}`"));
+            ctx.err(
+                ctx.missing_at(node, need),
+                format!("`homing` needs `{need}`"),
+            );
             ok = false;
         }
     }

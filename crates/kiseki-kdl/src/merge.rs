@@ -228,9 +228,13 @@ fn merge_children(
         };
         let id = (ty, key);
         if here.iter().any(|h| h.0 == id) {
+            let w = match &id.1 {
+                Some(k) => format!("{} {}", id.0, show_value(k)),
+                None => format!("`{}`", id.0),
+            };
             ctx.err_help(
                 off,
-                format!("duplicate {} in this file", what(&id.0, id.1.as_ref())),
+                format!("duplicate {w} in this file"),
                 Some(format!(
                     "write it once; to replace it, put `remove {}` between the two",
                     what(&id.0, id.1.as_ref())
@@ -928,7 +932,10 @@ mod tests {
             "{e:?}"
         );
         let e = errors(&["axis \"x\" { max-velocity 1; max-velocity 2 }"]);
-        assert!(e[0].contains("duplicate max-velocity"), "{e:?}");
+        assert!(
+            e[0].contains("duplicate `max-velocity` in this file"),
+            "{e:?}"
+        );
         let e = errors(&["device \"m\" { jumper \"A\"; jumper \"A\" }"]);
         assert!(e[0].contains("duplicate jumper \"A\""), "{e:?}");
         // Across files it is a merge, in one file with a remove between a

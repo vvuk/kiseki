@@ -153,7 +153,7 @@ files.
 |---|---|---|
 | [`kiseki-time`](../../crates/kiseki-time/src/lib.rs) | `Clock` (real or virtual), `Monitor`, `Lock`, `World`. Every host timer, sleep and blocking wait goes through it. | the module documentation |
 | [`kiseki-host`](../../crates/kiseki-host/src/lib.rs) | The client of one device: `Client` (requests and events), `ClockModel`, `Mirror` and `Streamer` for motion, the relay `Hub`, triggered moves, TMC2209 configuration. | `Client` in `lib.rs`, then `clock.rs` |
-| [`kiseki-kdl`](../../crates/kiseki-kdl/src/lib.rs) | Strict KDL parsing shared by both file formats: diagnostics with locations, suggestions, include and replace layering. | `lib.rs` |
+| [`kiseki-kdl`](../../crates/kiseki-kdl/src/lib.rs) | Strict KDL parsing shared by both file formats: diagnostics with locations, suggestions, the merge/remove layering of `include` and `based-on`. | `lib.rs`, `merge.rs` |
 | [`kiseki-board`](../../crates/kiseki-board/src/lib.rs) | Loads and validates board files; the board hash and the build hash; the firmware build options and the table from chip to build target. | `model.rs` |
 | [`kiseki-config`](../../crates/kiseki-config/src/lib.rs) | Loads a printer config and validates it against the board files, giving a typed `PrinterConfig`. Derives the firmware options a device needs. | `lib.rs`, then `parse.rs` |
 | [`kiseki-thermal`](../../crates/kiseki-thermal/src/lib.rs) | Pure thermal maths: sensor curves, controllers, model fit, runaway monitor, simulated plant. | `sensor.rs`, `control.rs` |

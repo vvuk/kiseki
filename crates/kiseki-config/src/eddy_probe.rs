@@ -906,7 +906,7 @@ fn eddy_probe_node(
     }
     if p.chip.is_none() && !bus_only && p.from.is_none() {
         ctx.err_help(
-            off,
+            ctx.missing_at(node, "chip"),
             format!("eddy probe `{}` needs `chip`", p.name),
             Some("add `chip \"ldc1612\" address=0x2a`"),
         );

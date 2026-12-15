@@ -67,6 +67,28 @@ fn with_tune(test: &str, body: &str, extra: &str) -> Result<PrinterConfig, Error
     )
 }
 
+/// A plugin node in an included file in another directory: its `path` is
+/// relative to that file; the including file merges an option into it.
+#[test]
+fn a_plugin_of_an_included_file_finds_its_directory_beside_it() {
+    let c = load(
+        "inc-path",
+        "include \"lib/plugins.kdl\"\nplugin \"tune\" { keep 20; }\n",
+        &[
+            (
+                "lib/plugins.kdl",
+                "format-version 1\nplugin \"tune\" path=\"tune\" {\n    label \"a\"\n}\n",
+            ),
+            ("lib/tune/plugin.kdl", MANIFEST),
+        ],
+    )
+    .unwrap();
+    let p = &c.plugins[0];
+    assert!(p.manifest.file.ends_with("lib/tune/plugin.kdl"));
+    assert_eq!(p.option("keep"), Some(&Value::Number(Num::int(20))));
+    assert_eq!(p.option("label"), Some(&Value::Str("a".into())));
+}
+
 /// The errors as `file:line:col: message`, one per line.
 fn errors(r: Result<PrinterConfig, Error>) -> String {
     let e = match r {
@@ -141,7 +163,7 @@ fn options_are_checked_against_the_manifest() {
     );
     assert_eq!(
         errors(with_tune("opts-twice", "label \"a\"\nlabel \"b\"", "")),
-        "top.kdl:5:1: option `label` is given twice"
+        "top.kdl:5:1: duplicate `label` in this file"
     );
 }
 

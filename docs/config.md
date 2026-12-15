@@ -23,7 +23,7 @@ Examples:
 | `configs/printers/ender3-skr-mini-eddy.kdl` | the Ender 3 that runs on hardware: SKR Mini E3 V3.0 and a BTT Eddy USB, both on USB |
 | `configs/printers/ender3-skr-mini-test-fixture.kdl` | simulator test fixture: cartesian, SKR Mini E3 V3.0 on USB, eddy probe on the SKR's EXP1 |
 | `configs/printers/trident-manta-ebb36.kdl` | the Voron Trident (a tool changer; one toolhead declared, at present toolhead 1): Manta M8P V2.0 (H723, CM5 on the board) on USB with TMC2209 socket modules, three Z motors, EBB36 toolhead on CAN with the Z probe, bed on HE0 through an SSR, X and Y homed sensorless; pins, currents and positions are the printer's. Its header lists what it needs that format 1 cannot express yet (the second toolhead, neopixels on the H723, ksk-zp13, while the EBB36's needs `neopixel "board"`; CAN through the Manta, ksk-no9u). Its Manta image builds (H723 thermistors on ADC1, ksk-eipv) and has never run |
-| `configs/machines/deadender.kdl`, `configs/machines/bigfoot.kdl` | the owner's Ender 3 and Trident: each `include`s the representative config above and replaces the nodes specific to that machine (device ids, probe offsets and Z homing position, eddy tuning, probing tolerances). Calibrations and tuning from hardware tests go here, so the tested configs stay fixed; only a load check reads them |
+| `configs/machines/deadender.kdl`, `configs/machines/bigfoot.kdl` | the owner's Ender 3 and Trident: each `include`s the representative config above and sets the values specific to that machine (device ids, probe offsets and Z homing position, eddy tuning, probing tolerances). Calibrations and tuning from hardware tests go here, so the tested configs stay fixed; only a load check reads them |
 | `configs/sim/trident-manta-extras.kdl` | test fixture: `include`s the Trident config and adds outputs and sensors that are not on the real printer (bound fans, the `chamber` and `bay` sensors, a case light) for the simulator tests; `configs/sim/trident-chamber-heat.kdl` adds a third heater on top |
 | `configs/sim/trident-eddy.kdl` | test fixture: the Trident config with an eddy probe (LDC1612 on the EBB36's I2C header, 20 mm behind the nozzle) as the Z endstop instead of its switch probe, `probing { scan-height 3 }` and a `z-tilt` sized for the reading window: Z tilt with the eddy probe on the simulator (not a hardware config) |
 | `configs/sim/corexy-4z-ebb36.kdl` | CoreXY, four Z motors on a simulator-only 7-port mainboard (`configs/sim/kiseki-sim-mainboard`), Z probe on the EBB36's `Probe` header on CAN |
@@ -34,7 +34,7 @@ Units are mm, mm/s, mm/s^2, A unless the property name says otherwise.
 ```kdl
 format-version 1
 include "common.kdl"                  // before any other node; repeatable
-remove "stepper" "z3"                 // removes a node the includes define
+remove stepper "z3"                   // removes a node the includes define (at any depth)
 
 machine {                              // optional, machine-level settings
     faulted-release-timeout 600        // seconds (1 to 86400) or "off"; default 600
@@ -263,10 +263,80 @@ or `.board.kdl` in it is an error); the id is the file stem of
 to the file that contains it, then in each `--include-dir DIR` in the order
 given; absolute paths are refused.
 
-Includes follow the same whole-node replace and explicit `remove` rules as
-a board's `based-on` (shared code in `crates/kiseki-kdl`). Each include is
-a layer on the earlier ones, then come the file's own removes and nodes.
 Cycles and a depth above 16 are refused.
+
+**Layering** (user decisions 2026-12-14; the same rule as a board's
+`based-on`, shared code in `crates/kiseki-kdl` module `merge`). Each file
+is read and checked alone (KDL syntax, `format-version`, `include`), then
+the files' node trees are merged, then the merged document is parsed and
+checked once. So an including file gives only the values it changes:
+
+```kdl
+include "../printers/trident-manta-ebb36.kdl"
+device "main" { link "usb" id="trident-manta"; }   // only the link
+axis "z" {
+    homing { position -0.25; }                     // only the homing position
+    remove probe-offset                            // a child taken out
+}
+remove stepper "z3"
+```
+
+* Order. The includes come first, in order (each with its own includes
+  before it), then the file's nodes in file order. A definition merges
+  into the result so far, a `remove` removes from it.
+* Merge. A node with the identity of one already there merges into it:
+  properties key by key, children recursively, new children appended. At
+  the top level the identity is the type and, for the named types (list
+  below), the name; `kinematics`, `extruder`, `probing`, `machine`,
+  `z-tilt`, `bed-mesh` and the other unnamed nodes by type alone.
+* Arguments. A node's arguments beyond its name may be left out
+  (`kinematics { max-velocity 400 }` keeps `"corexy"`); given, they
+  replace. A changed kind merges like anything else: the values of the
+  old kind stay (stale kinematics roles, a `control "model"` over
+  `control "bang-bang" { hysteresis 1 }` keeping `hysteresis`) and are
+  then ordinary errors, with a note naming the change; write `remove
+  control` (or `remove kinematics`) before the new one to start afresh.
+* A property cannot be removed on its own: remove the node and write it
+  again. Optional properties of a merged node stay when not written again
+  (`eddy-probe "probe" from=`, a heater's `output=`, a device's
+  `board=`): a probe on other wiring is `remove eddy-probe "probe"`
+  followed by the new node.
+* Leaf children. A child written without a block (`endstop ...
+  trigger= pull=`, `input-shaper "mzv" frequency=`, `link`, `driver`,
+  `xy-position`, `spare-pins`) is one value: the layer's replaces the
+  earlier one whole (a `pull=` not written again is gone). A child with a
+  block (`homing {}`, `retraction {}`, `firmware {}`, `calibrate {}`,
+  `runaway {}`) merges recursively.
+* Keyed children are identified by their first argument as well: a
+  device's `jumper`, a `stepper-mirror`'s `stepper`, a `z-tilt` `pivot`,
+  a macro's `param`, a `resonance-test`'s `accel`. A plugin's options are
+  children by name.
+* List children replace as a set: a `z-tilt`'s `point`s and a
+  `sensor-type "points"` curve's `point`s. A layer that writes one
+  writes them all.
+* `remove <type> [<name>]`, at the top level or inside a block
+  (`axis "z" { remove probe-offset }`, `device "main" { remove jumper
+  "M1-DIAG" }`, `remove stepper-mirror`). The type may be bare or quoted;
+  the name is given for a named or keyed node and left out otherwise (a
+  mismatch is an error); for a list it removes the whole set. Removing
+  something that is not there at that point is an error.
+* `remove heater "bed"` then `heater "bed" {...}` defines the node anew
+  (nothing of the included one stays). A `remove` after the same file's
+  own definition removes it with a warning (to disable a node for a
+  while); after the same file changed an included node, the warning says
+  those changes are lost. The same node twice in one file is an error
+  unless a `remove` comes between. An empty block (`stepper-mirror {}`,
+  its lines commented out) merges like any node: it changes nothing.
+* Diagnostics name the file and line each value was written at, also
+  those of the checks made after the parse (a `run-current` above
+  `max-current`, a `max-target` not below `max-temp`, a homing speed
+  above the axis limit): of two values compared, the one written last.
+  A value missing because a `remove` took it out is reported at the
+  `remove`. A relative path (a macro's `gcode file=`, a plugin's `path=`)
+  is relative to the file that wrote it; the eddy probe's `calibration`
+  file is the exception: it lives next to the top config.
+* Warnings of the layering (a `remove` of the file's own node) are shown
+  by `ks-printer check` and the daemon; `cargo fw` does not print them.
 
 ### Kinematics and steppers
 
@@ -578,9 +648,9 @@ part of an API object id (`heaters.bed`) and of a macro name
 3.1). Anything else is refused at load.
 
 Every named top-level node of a printer config shares one namespace, so
-a name alone says which object it is. After include/replace/remove
-layering (a node of the same type and name in a later layer replaces the
-earlier one and is one node; a `remove` frees the name), no two nodes may
+a name alone says which object it is. After layering (a node of the same
+type and name in a later layer merges into the earlier one and is one
+node; a `remove` frees the name), no two nodes may
 share a name, whatever their types. A clash is refused at the later node,
 naming both nodes with their file and line (`name `x` is used twice:
 stepper "x" at p.kdl:15:1 and axis "x" here`).
@@ -1415,9 +1485,11 @@ stepper-mirror {
   build hash carries it, so the host expects the image with these mirrors
   and refuses one without (and the reverse). Changing the node means a new
   image.
-- Layering: a later layer's `stepper-mirror` replaces the included one
-  whole; an empty `stepper-mirror {}` drops it (unnamed nodes cannot be
-  `remove`d).
+- Layering: a later layer's `stepper-mirror` merges into the included
+  one (its `stepper` entries keyed by name); `remove stepper-mirror` drops
+  it. An empty `stepper-mirror {}` (its lines commented out, say) merges
+  like any node: over an included mirror it changes nothing, and on its
+  own it is no mirror.
 - Board mode (`cargo fw build --board <board> --config-node`): there are
   no printer steppers there, so `stepper` names a board motor (`"Y"`).
 
@@ -2155,7 +2227,7 @@ plugin "shaketune" path="~/kiseki-plugins/shaketune" {
 
 | node | form |
 |---|---|
-| `plugin "name" path="dir"` | top-level, named (one namespace; `remove "plugin" "name"` as any named node); the name is the manifest's `plugin` name (lower-case letters, digits, `_`; not the first segment of an API method such as `machine` or `job`, and not `ext`); `path` the plugin's directory, relative to the file that declares the node, `~/` for the home directory, or absolute; it holds `plugin.kdl`, a regular file of at most 1 MiB; it is read only when the node survives `remove` |
+| `plugin "name" path="dir"` | top-level, named (one namespace; `remove plugin "name"` as any named node); the name is the manifest's `plugin` name (lower-case letters, digits, `_`; not the first segment of an API method such as `machine` or `job`, and not `ext`); `path` the plugin's directory, relative to the file that declares the node, `~/` for the home directory, or absolute; it holds `plugin.kdl`, a regular file of at most 1 MiB; it is read once, after the layering |
 | children `<option> <value>` | one per option the manifest declares, at most once, of its type and inside its `min`/`max`; an option without a `default` must be given; an unknown option is an error that lists the plugin's options |
 
 The manifest, `<path>/plugin.kdl` (its errors name that file):
@@ -2189,10 +2261,8 @@ Nothing below this heading is built.
 
 ### Format and conditionals
 
-- KDL, with includes and conditional sections driven by values defined in
-  the config.
-- Includes use the same whole-node replace / explicit remove rules as board
-  files.
+- Conditional sections driven by values defined in the config (includes
+  and their merge rule are built: "Includes" above).
 - Expression language for config conditions: the macro expression
   language of [extensions-proposal.md](proposals/extensions-proposal.md) section 4
   (built for macros) is PROPOSED for conditionals (4.9).

@@ -428,6 +428,15 @@ history at revision `d90c92ab`.
   several MCUs is an abstract base plus one thin variant per chip (user,
   2026-11-27). One namespace per board file and per printer config (user,
   2026-12-02).
+- One KDL layering rule for printer configs (`include`) and board files
+  (`based-on`), by merging, replacing whole-node replacement (user,
+  2026-12-14, K-PLAN-24): a node with the identity of one below merges
+  into it (properties key by key, children recursively); a child without
+  a block replaces whole; keyed children by their first argument, list
+  children replace as a set; `remove <type> [<key>]` at any depth;
+  sequential order within a file (a `remove` after the file's own
+  definition is a warning, of something not there an error); type
+  annotations stay refused. The rules: `docs/config.md` "Includes".
 - Every board is assumed to have Katapult installed (user, 2026-11-27).
 - A board's switched, PWM-capable outputs are a generic resource:
   `pwm-output` in the board file (the old `fan` keyword is an error, no

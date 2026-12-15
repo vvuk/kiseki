@@ -132,8 +132,9 @@ firmware option). A config change a hardware test leads to goes:
   printer: a calibration or tuning result (probe Z offset, homing
   `position`, eddy drive current, StallGuard threshold, rotation distance
   measured with a ruler, PID or model values, input-shaper frequencies),
-  device ids, positions measured on that frame. Replace the whole node
-  (copy it from the included config first);
+  device ids, positions measured on that frame. Write only the values
+  that change: a node there merges into the included one (`docs/config.md`
+  "Includes");
 * into the representative config only when it holds for every printer of
   that configuration: a wrong pin or board fact, a direction fixed by the
   build, a missing node a new feature needs, a limit that is wrong for the
