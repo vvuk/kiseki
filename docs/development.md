@@ -276,6 +276,7 @@ bound and has a recorded failure under parallel load.
 | `kiseki-gcode` `job`: `range_wait_deadline_runs_through_pause_and_expires_while_paused` (30 virtual minutes) | `TEMPERATURE_WAIT` in a job: its deadline, pause and resume in the wait |
 | `kiseki-gcode` `mesh`: `trident_home_z_tilt_mesh_and_a_heated_print`, `trident_eddy_home_z_tilt_mesh_and_a_heated_print` | bed mesh, Z tilt, homing by probe, a whole print on the Trident example and the simulated eddy Trident |
 | `kiseki-config` `config`: `mutated_configs_never_panic` | the printer config loader, `kiseki-kdl`, board files, the example configs |
+| `kiseki-config` `runaway_corners`: `no_corner_faults_a_healthy_heater` (6-11 s: simulated plants at every accepted runaway bound) | the `runaway` bounds in `kiseki-config` `thermal.rs`, `kiseki-thermal` monitor rules, the simulated plants |
 | `kiseki-printer` `ownership` (all tests; real time) | device ownership between processes, opening a device, `ks` sessions against real links |
 | **serial step:** `kiseki-printer` `real_device` (real time, the real binary over a pty) | the daemon's real-device path: bring-up retry, link loss, reconnect, signals, shutdown |
 | `kiseki-printer` `exclude_object`: `the_api_request_prints_what_the_gcode_command_prints` (three whole prints) | excluding an object of a running job: `job.exclude_object`, `EXCLUDE_OBJECT` in `kiseki-gcode` |

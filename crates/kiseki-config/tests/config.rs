@@ -6,6 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_config::probing::ProbeHeight;
+use kiseki_config::thermal::RUNAWAY_BOUNDS;
 use kiseki_config::*;
 use std::path::{Path, PathBuf};
 
@@ -1344,6 +1345,54 @@ fn rising_points_turning_over_inside_the_device_margin_are_refused() {
     assert!(has(&e, "does not rise over -100..540"), "{e:?}");
 }
 
+/// K-603: the Sovol Zero's stock bed points (100000 Ω at 25 °C, 18085.4 at
+/// 50, 5762.6 at 100) fit a Steinhart-Hart curve that turns over near
+/// 25 °C. It is refused for the curve, naming the points, not for `jump`;
+/// the same for a temperature sensor.
+#[test]
+fn a_turning_steinhart_hart_fit_is_refused() {
+    let zero = std::fs::read_to_string(root().join("configs/printers/sovol-zero.kdl")).unwrap();
+    let pts = "sensor-type \"points\" { point 25 100000; point 50 18085.4; point 100 5762.6; }";
+    let t = zero.replace("sensor-type \"ntc-100k-3950\"", pts);
+    assert!(t.contains("point 50 18085.4"));
+    let e = errors("sh_turns_over", &[("p.kdl", &t)]);
+    assert!(
+        has(
+            &e,
+            "heater `bed`: the curve through the points 25 °C 100000 Ω, 50 °C 18085.4 Ω, 100 °C 5762.6 Ω is not monotonic over min-temp..max-temp + 40 (the device's range end) (0..155 °C): the curve turns over at 25.0 °C"
+        ),
+        "{e:?}"
+    );
+    assert!(!has(&e, "runaway `jump`"), "{e:?}");
+    // The chamber sensor with the same points, read 0..80 °C.
+    let t = zero.replace(
+        "sensor-type \"epcos-b57560g104f\"\n    min-temp 0",
+        &format!("{pts}\n    min-temp 0"),
+    );
+    assert!(t.contains("point 50 18085.4"));
+    let e = errors("sh_turns_over_sensor", &[("p.kdl", &t)]);
+    assert!(
+        has(
+            &e,
+            "temperature-sensor `chamber`: the curve through the points 25 °C 100000 Ω, 50 °C 18085.4 Ω, 100 °C 5762.6 Ω is not monotonic over min-temp..max-temp (0..80 °C)"
+        ),
+        "{e:?}"
+    );
+    // Coefficients given directly are checked the same way.
+    let t = zero.replace(
+        "sensor-type \"ntc-100k-3950\"",
+        "sensor-type \"steinhart-hart\" a=0.0007 b=0.0002 c=-0.000001",
+    );
+    let e = errors("sh_coeff_turns_over", &[("p.kdl", &t)]);
+    assert!(
+        has(
+            &e,
+            "heater `bed`: the Steinhart-Hart curve a=0.0007 b=0.0002 c=-0.000001 is not monotonic"
+        ),
+        "{e:?}"
+    );
+}
+
 /// The device's valid range ends at max-temp + 40 °C, which must read at
 /// least one ADC code hot-ward of max-temp: a falling curve that reaches
 /// raw 0 just past max-temp is refused at load (K-601 delta review, D3:
@@ -1454,10 +1503,16 @@ fn runaway_numbers_match_the_device_caps() {
         ))
     };
     for (r, msg) in [
-        ("device-window 121", "`device-window` must be 1..=120 s"),
-        ("stuck-time 0", "`stuck-time` above 0"),
-        ("stuck-time 601", "at most 600 s"),
-        ("jump 400", "more than a quarter of the sensor's full scale"),
+        (
+            "device-window 121",
+            "runaway `device-window` 121 s is outside 12.5..=120 s",
+        ),
+        (
+            "stuck-time 0",
+            "runaway `stuck-time` 0 s is outside 10..=600 s",
+        ),
+        ("stuck-time 601", "outside 10..=600 s"),
+        ("jump 60", "more than a quarter of the sensor's full scale"),
     ] {
         let e = errors(&format!("caps-{}", r.replace(' ', "")), &[("p.kdl", &h(r))]);
         assert!(has(&e, msg), "{r}: {e:?}");
@@ -1468,6 +1523,113 @@ fn runaway_numbers_match_the_device_caps() {
     )
     .unwrap();
     assert_eq!(c.heaters[0].runaway.device_window, 120.0);
+}
+
+/// K-402: every runaway key has a range that keeps its rule able to fire;
+/// each end is accepted, just outside it is refused with a message naming
+/// the heater, the key and the range, and a help saying why.
+#[test]
+fn runaway_keys_are_bounded() {
+    let hc = |max: u32, control: &str, r: &str| {
+        with(&format!(
+            "heater \"hotend\" output=\"main:HE0\" sensor=\"main:TH0\" {{\n    sensor-type \"epcos-b57560g104f\"\n    max-temp {max}\n    max-target {}\n    {control}\n    runaway {{ {r} }}\n}}\n",
+            max - 10
+        ))
+    };
+    let h = |max: u32, r: &str| hc(max, "", r);
+    let keys: Vec<&str> = RUNAWAY_BOUNDS.iter().map(|b| b.0).collect();
+    assert_eq!(
+        keys,
+        [
+            "heating-window",
+            "heating-rise",
+            "hold-band",
+            "hold-time",
+            "stuck-rise",
+            "stuck-grace",
+            "passive-ceiling",
+            "device-window",
+            "device-rise",
+            "jump",
+            "stuck-time"
+        ]
+    );
+    for &(key, lo, hi, unit, why) in RUNAWAY_BOUNDS {
+        for v in [lo - 0.01, hi + 1.0] {
+            let r = format!("{key} {v}");
+            let e = errors(&format!("bound-{key}-{v}"), &[("p.kdl", &h(500, &r))]);
+            let msg = format!(
+                "heater `hotend`: runaway `{key}` {v} {unit} is outside {lo}..={hi} {unit}"
+            );
+            assert!(
+                e.iter()
+                    .any(|d| d.message == msg && d.help.as_deref() == Some(why)),
+                "{r}: {e:?}"
+            );
+        }
+        // The ends are accepted, with the other key of a cross-key bound
+        // set to fit (at max-temp 500: passive-ceiling at most 490; `jump`
+        // within a quarter of the scale; hold-band 2 needs a model
+        // controller, bang-bang wants hysteresis + 2).
+        for v in [lo, hi] {
+            let mut control = "";
+            let ctx = match (key, v == hi) {
+                ("heating-window", false) => "heating-rise 0.5; ",
+                ("heating-rise", true) => "heating-window 500; ",
+                ("hold-band", false) => {
+                    control = "control \"model\" { gain 600; time-constant 220; dead-time 2; }";
+                    ""
+                }
+                ("stuck-grace", true) => "stuck-rise 50; ",
+                ("device-window", false) => "device-rise 0.5; ",
+                ("device-rise", true) => "device-window 120; ",
+                ("passive-ceiling", true) | ("jump", true) => continue,
+                _ => "",
+            };
+            let r = format!("{ctx}{key} {v}");
+            let c = load(
+                &format!("bound-ok-{key}-{v}"),
+                &[("p.kdl", &hc(500, control, &r))],
+            )
+            .unwrap_or_else(|e| panic!("{r}: {e}"));
+            assert_eq!(c.heaters.len(), 1, "{r}");
+        }
+    }
+    // The cases of the issue: each switched a host rule off.
+    for (r, msg) in [
+        (
+            "heating-rise 0",
+            "`heating-rise` 0 °C is outside 0.5..=50 °C",
+        ),
+        ("stuck-rise 0", "`stuck-rise` 0 °C is outside 10..=50 °C"),
+        ("hold-band 3600", "`hold-band` 3600 °C is outside 2..=30 °C"),
+        ("hold-time 3600", "`hold-time` 3600 s is outside 5..=600 s"),
+        ("device-rise 0", "`device-rise` 0 °C is outside 0.5..=12 °C"),
+        ("jump 0", "`jump` 0 °C is outside 5..=100 °C"),
+    ] {
+        let e = errors(
+            &format!("issue-{}", r.replace(' ', "")),
+            &[("p.kdl", &h(285, r))],
+        );
+        assert!(has(&e, msg), "{r}: {e:?}");
+    }
+    // "Temperature lost" stays live: max-target - hold-band at least
+    // 30 °C (a bed at max-target 60: band 30 is the most).
+    let bed = |band: u32| {
+        with(&format!(
+            "heater \"bed\" output=\"main:HB\" sensor=\"main:THB\" {{\n    sensor-type \"ntc-100k-3950\"\n    max-temp 70\n    max-target 55\n    runaway {{ hold-band {band}; passive-ceiling 60 }}\n}}\n"
+        ))
+    };
+    let e = errors("band-target", &[("p.kdl", &bed(26))]);
+    assert!(
+        e.iter().any(|d| d.message
+            == "heater `bed`: max-target 55 °C - runaway `hold-band` 26 °C is below 30 °C"
+            && d.help
+                .as_deref()
+                .is_some_and(|h| h.contains("use `hold-band 25` or less"))),
+        "{e:?}"
+    );
+    load("band-target-ok", &[("p.kdl", &bed(25))]).unwrap();
 }
 
 /// `stuck-grace` is also the window of the stuck-on rate rule: below 10 s
@@ -1483,9 +1645,17 @@ fn stuck_on_numbers_cannot_switch_the_rule_off() {
         ))
     };
     for (max, r, msg) in [
-        (285, "stuck-grace 0", "`stuck-grace` 0 s is below 10 s"),
-        (285, "stuck-grace 2", "`stuck-grace` 2 s is below 10 s"),
-        (285, "stuck-grace 9.5", "below 10 s"),
+        (
+            285,
+            "stuck-grace 0",
+            "`stuck-grace` 0 s is outside 10..=300 s",
+        ),
+        (
+            285,
+            "stuck-grace 2",
+            "`stuck-grace` 2 s is outside 10..=300 s",
+        ),
+        (285, "stuck-grace 9.5", "would switch the rule off"),
         (
             285,
             "passive-ceiling 276",
@@ -1506,7 +1676,7 @@ fn stuck_on_numbers_cannot_switch_the_rule_off() {
     for (max, r, grace, ceiling) in [
         (285, "stuck-grace 10", 10.0, 75.0),
         (285, "passive-ceiling 275", 20.0, 275.0),
-        (285, "passive-ceiling 40", 20.0, 40.0),
+        (285, "passive-ceiling 60", 20.0, 60.0),
         (120, "", 60.0, 75.0),
         (120, "passive-ceiling 110", 60.0, 110.0),
         // Defaults lowered to the bound.
@@ -1539,6 +1709,488 @@ fn stuck_on_numbers_cannot_switch_the_rule_off() {
         "{:?}",
         c.warnings
     );
+}
+
+/// The K-402 review's in-range values that switched a rule off or faulted
+/// an idle or healthy heater, and the cross-key bounds added for them
+/// (`tests/runaway_corners.rs` runs the accepted corners on plants).
+#[test]
+fn runaway_review_cases_are_refused() {
+    let heater = |name: &str, max: u32, target: u32, control: &str, r: &str| {
+        let (out, sen, st) = if name == "bed" {
+            ("HB", "THB", "ntc-100k-3950")
+        } else {
+            ("HE0", "TH0", "epcos-b57560g104f")
+        };
+        with(&format!(
+            "heater \"{name}\" output=\"main:{out}\" sensor=\"main:{sen}\" {{\n    sensor-type \"{st}\"\n    max-temp {max}\n    max-target {target}\n    {control}\n    runaway {{ {r} }}\n}}\n"
+        ))
+    };
+    let bed = |r: &str| heater("bed", 130, 120, "", r);
+    let hot = |r: &str| heater("hotend", 285, 270, "", r);
+    let model = "control \"model\" { gain 600; time-constant 220; dead-time 2; }";
+    for (n, text, msg) in [
+        // Finding 1: a band that puts the threshold below room temperature.
+        (
+            "hb99",
+            bed("hold-band 99"),
+            "`hold-band` 99 °C is outside 2..=30 °C",
+        ),
+        (
+            "hb100h",
+            hot("hold-band 100"),
+            "`hold-band` 100 °C is outside 2..=30 °C",
+        ),
+        (
+            "hb-target",
+            heater("bed", 70, 45, "", "hold-band 20"),
+            "max-target 45 °C - runaway `hold-band` 20 °C is below 30 °C",
+        ),
+        // Finding 5: the default band is named as the default.
+        (
+            "hb-default",
+            heater("bed", 50, 35, "", ""),
+            "max-target 35 °C - the default runaway `hold-band` 10 °C is below 30 °C",
+        ),
+        (
+            "hb-hysteresis",
+            heater(
+                "bed",
+                130,
+                120,
+                "control \"bang-bang\" { hysteresis 10; }",
+                "",
+            ),
+            "heater `bed`: the default runaway `hold-band` 10 °C is less than the bang-bang hysteresis 10 °C + 2 °C",
+        ),
+        (
+            "hb-hysteresis-set",
+            heater("hotend", 285, 270, "", "hold-band 3"),
+            "runaway `hold-band` 3 °C is less than the bang-bang hysteresis 2 °C + 2 °C",
+        ),
+        // Finding 2: stuck on, too sensitive for an idle heater.
+        (
+            "sr2sg600",
+            hot("stuck-rise 2; stuck-grace 600"),
+            "`stuck-rise` 2 °C is outside 10..=50 °C",
+        ),
+        (
+            "sr10sg120",
+            hot("stuck-rise 10; stuck-grace 120"),
+            "runaway `stuck-grace` 120 s is longer than 6 s per °C of runaway `stuck-rise` 10 °C",
+        ),
+        (
+            "sg-default-rise",
+            hot("stuck-grace 61"),
+            "runaway `stuck-grace` 61 s is longer than 6 s per °C of the default runaway `stuck-rise` 10 °C",
+        ),
+        (
+            "model-window",
+            heater("hotend", 285, 270, model, "heating-window 41"),
+            "the model divergence window 41 s (the longer of `heating-window` and 2 x dead-time) is longer than 4 s per °C of the default runaway `stuck-rise` 10 °C",
+        ),
+        (
+            "model-window-help",
+            heater("hotend", 285, 270, model, "heating-window 41"),
+            "use `stuck-rise` at least 10.3 °C or `heating-window` at most 40 s",
+        ),
+        (
+            "model-dead-time",
+            heater(
+                "hotend",
+                285,
+                270,
+                "control \"model\" { gain 600; time-constant 220; dead-time 61; }",
+                "",
+            ),
+            "the model divergence window 122 s",
+        ),
+        (
+            "pc0",
+            hot("passive-ceiling 0"),
+            "`passive-ceiling` 0 °C is outside 60..=500 °C",
+        ),
+        ("pc59", hot("passive-ceiling 59"), "outside 60..=500 °C"),
+        // Finding 3 and delta D1: healthy heaters tripped.
+        (
+            "st025",
+            hot("stuck-time 0.25"),
+            "`stuck-time` 0.25 s is outside 10..=600 s",
+        ),
+        (
+            "dw1",
+            hot("device-window 1; device-rise 50"),
+            "`device-window` 1 s is outside 12.5..=120 s",
+        ),
+        (
+            "dw30dr5",
+            hot("device-window 30; device-rise 5"),
+            "runaway `device-rise` 5 °C within runaway `device-window` 30 s is too strict: a hotend needs at least 50 s for that rise (10 s per °C, or 10 s + 5 s per °C, whichever is longer)",
+        ),
+        (
+            "hr50hw5",
+            hot("heating-rise 50; heating-window 5"),
+            "`heating-window` 5 s is outside 12.5..=600 s",
+        ),
+        (
+            "hr50hw60",
+            hot("heating-rise 50; heating-window 60"),
+            "a hotend needs at least 500 s for that rise",
+        ),
+        (
+            "hr1hw14",
+            hot("heating-rise 1; heating-window 14"),
+            "a hotend needs at least 15 s for that rise",
+        ),
+        (
+            "bed-rate",
+            bed("heating-rise 2.5; heating-window 60"),
+            "a bed needs at least 75 s for that rise (30 s per °C, or 30 s + 15 s per °C, whichever is longer)",
+        ),
+        // D1: 1 °C in 30 s tripped a healthy simulated bed.
+        (
+            "bed-hr1-hw30",
+            bed("heating-rise 1; heating-window 30"),
+            "runaway `heating-rise` 1 °C within runaway `heating-window` 30 s is too strict: a bed needs at least 45 s",
+        ),
+        (
+            "bed-dr1-dw30",
+            bed("device-rise 1; device-window 30"),
+            "runaway `device-rise` 1 °C within runaway `device-window` 30 s is too strict: a bed needs at least 45 s",
+        ),
+        (
+            "bed-window",
+            bed("heating-rise 0.5; heating-window 20"),
+            "a bed needs at least 37.5 s for that rise",
+        ),
+        ("jump1", hot("jump 1"), "`jump` 1 °C is outside 5..=100 °C"),
+    ] {
+        let e = errors(&format!("rv-{n}"), &[("p.kdl", &text)]);
+        assert!(has(&e, msg), "{n}: {e:?}");
+    }
+    // D4: a window set by the dead-time is not shortened by heating-window,
+    // so the help does not suggest it.
+    let e = errors(
+        "rv-d4",
+        &[(
+            "p.kdl",
+            &heater(
+                "hotend",
+                285,
+                270,
+                "control \"model\" { gain 600; time-constant 220; dead-time 61; }",
+                "",
+            ),
+        )],
+    );
+    let help = e[0].help.as_deref().unwrap();
+    assert!(
+        help.ends_with("use `stuck-rise` at least 30.5 °C"),
+        "{help}"
+    );
+    // Just inside: each pair at its bound loads.
+    for (n, text) in [
+        ("hb30", bed("hold-band 30")),
+        ("hb-target-ok", heater("bed", 70, 50, "", "hold-band 20")),
+        (
+            "hb-model-2",
+            heater("hotend", 285, 270, model, "hold-band 2"),
+        ),
+        ("hb-hyst-4", hot("hold-band 4")),
+        ("sr10sg60", hot("stuck-rise 10; stuck-grace 60")),
+        ("sr50sg300", hot("stuck-rise 50; stuck-grace 300")),
+        (
+            "model-40",
+            heater("hotend", 285, 270, model, "heating-window 40"),
+        ),
+        (
+            "model-dt61-fixed",
+            heater(
+                "hotend",
+                285,
+                270,
+                "control \"model\" { gain 600; time-constant 220; dead-time 61; }",
+                "stuck-rise 30.5",
+            ),
+        ),
+        ("pc60", hot("passive-ceiling 60")),
+        ("dw30dr3", hot("device-window 30; device-rise 3")),
+        ("hr6hw60", hot("heating-rise 6; heating-window 60")),
+        ("hr1hw15", hot("heating-rise 1; heating-window 15")),
+        ("hr05hw12.5", hot("heating-rise 0.5; heating-window 12.5")),
+        ("bed-rate-ok", bed("heating-rise 2; heating-window 60")),
+        (
+            "bed-window-ok",
+            bed("heating-rise 1; heating-window 45; device-rise 1; device-window 45"),
+        ),
+        (
+            "bed-hr05-hw37.5",
+            bed("heating-rise 0.5; heating-window 37.5"),
+        ),
+        ("st10", hot("stuck-time 10")),
+        ("jump5", hot("jump 5")),
+    ] {
+        load(&format!("rv-ok-{n}"), &[("p.kdl", &text)]).unwrap_or_else(|e| panic!("{n}: {e}"));
+    }
+}
+
+/// Delta review D3: a pair written exactly at a bound between keys loads
+/// despite float rounding, and the values a refusal suggests are rounded
+/// to 0.1 on the safe side and load.
+#[test]
+fn runaway_bounds_round_and_suggest_loadable_values() {
+    let hot = |r: &str| {
+        with(&format!(
+            "heater \"hotend\" output=\"main:HE0\" sensor=\"main:TH0\" {{\n    sensor-type \"epcos-b57560g104f\"\n    max-temp 285\n    max-target 270\n    runaway {{ {r} }}\n}}\n"
+        ))
+    };
+    // Exactly at the bound (6 x 10.1 = 60.599999..., 10 x 3.3 = 33.000...).
+    for (n, r) in [
+        ("sr10.1", "stuck-rise 10.1; stuck-grace 60.6"),
+        ("sr10.7", "stuck-rise 10.7; stuck-grace 64.2"),
+        ("hr3.3", "heating-rise 3.3; heating-window 33"),
+        ("hr1.1", "heating-rise 1.1; heating-window 15.5"),
+        ("dr2.3", "device-rise 2.3; device-window 23"),
+    ] {
+        load(&format!("round-{n}"), &[("p.kdl", &hot(r))]).unwrap_or_else(|e| panic!("{r}: {e}"));
+    }
+    // Refused: the help's suggestions load.
+    for (n, r, help, fixes) in [
+        (
+            "sg",
+            "stuck-rise 10.1; stuck-grace 61",
+            "use `stuck-grace` at most 60.6 s or `stuck-rise` at least 10.2 °C",
+            [
+                "stuck-rise 10.1; stuck-grace 60.6",
+                "stuck-rise 10.2; stuck-grace 61",
+            ],
+        ),
+        (
+            "hw",
+            "heating-rise 3.3; heating-window 32.9",
+            "use `heating-window` at least 33 s or `heating-rise` at most 3.2 °C",
+            [
+                "heating-rise 3.3; heating-window 33",
+                "heating-rise 3.2; heating-window 32.9",
+            ],
+        ),
+    ] {
+        let e = errors(&format!("suggest-{n}"), &[("p.kdl", &hot(r))]);
+        assert!(
+            e.iter()
+                .any(|d| d.help.as_deref().is_some_and(|h| h.ends_with(help))),
+            "{r}: {e:?}"
+        );
+        for f in fixes {
+            load(
+                &format!("suggest-ok-{n}-{}", f.len()),
+                &[("p.kdl", &hot(f))],
+            )
+            .unwrap_or_else(|e| panic!("{f}: {e}"));
+        }
+    }
+}
+
+/// Delta review 2, D2-2: a help text never suggests a value outside the
+/// key's own range. Walks refusals (bed and hotend, bang-bang and model,
+/// including the two reviewed cases), reads every "`key` at least|most V"
+/// out of the help, checks V is in the key's range and that the config
+/// with that one value changed loads.
+#[test]
+fn refusal_help_suggests_only_values_in_range() {
+    let heater = |bed: bool, control: &str, r: &[(&str, &str)]| {
+        let (name, max, target, out, sen, st) = if bed {
+            ("bed", 130, 120, "HB", "THB", "ntc-100k-3950")
+        } else {
+            ("hotend", 285, 270, "HE0", "TH0", "epcos-b57560g104f")
+        };
+        let r: String = r.iter().map(|(k, v)| format!("{k} {v}; ")).collect();
+        with(&format!(
+            "heater \"{name}\" output=\"main:{out}\" sensor=\"main:{sen}\" {{\n    sensor-type \"{st}\"\n    max-temp {max}\n    max-target {target}\n    {control}\n    runaway {{ {r}}}\n}}\n"
+        ))
+    };
+    let model =
+        |dt: u32| format!("control \"model\" {{ gain 600; time-constant 220; dead-time {dt}; }}");
+    type Case<'a> = (&'a str, bool, String, Vec<(&'a str, &'a str)>);
+    let cases: Vec<Case> = vec![
+        // The reviewed bed: a window of 150 s is beyond the device's 120 s.
+        (
+            "bed-device-rise-5",
+            true,
+            String::new(),
+            vec![("device-rise", "5")],
+        ),
+        // The reviewed model: stuck-rise 60 is beyond 50.
+        ("model-dead-time-120", false, model(120), vec![]),
+        (
+            "bed-heating-rise-5",
+            true,
+            String::new(),
+            vec![("heating-rise", "5")],
+        ),
+        (
+            "hot-heating-rise-40",
+            false,
+            String::new(),
+            vec![("heating-rise", "40")],
+        ),
+        (
+            "hot-device-rise-12",
+            false,
+            String::new(),
+            vec![("device-rise", "12")],
+        ),
+        (
+            "hot-stuck-grace-300",
+            false,
+            String::new(),
+            vec![("stuck-grace", "300")],
+        ),
+        (
+            "bed-stuck-grace-61",
+            true,
+            String::new(),
+            vec![("stuck-grace", "61")],
+        ),
+        (
+            "hot-model-window-41",
+            false,
+            model(2),
+            vec![("heating-window", "41")],
+        ),
+        ("hot-model-dead-time-25", false, model(25), vec![]),
+        (
+            "bed-model-window-150",
+            true,
+            model(2),
+            vec![("heating-window", "150")],
+        ),
+    ];
+    let mut suggested = 0;
+    for (n, bed, control, r) in cases {
+        let e = errors(
+            &format!("range-{n}"),
+            &[("p.kdl", &heater(bed, &control, &r))],
+        );
+        for d in &e {
+            let Some(help) = d.help.as_deref() else {
+                continue;
+            };
+            let mut rest = help;
+            while let Some(i) = rest.find(" at ") {
+                let before = &rest[..i];
+                let after = &rest[i + 4..];
+                rest = after;
+                let Some(key) = before
+                    .rsplit_once('`')
+                    .and_then(|(b, _)| b.rsplit_once('`'))
+                    .map(|(_, k)| k)
+                else {
+                    continue;
+                };
+                let Some(&(_, lo, hi, _, _)) = RUNAWAY_BOUNDS.iter().find(|b| b.0 == key) else {
+                    continue;
+                };
+                let (least, val) = if let Some(v) = after.strip_prefix("least ") {
+                    (true, v)
+                } else if let Some(v) = after.strip_prefix("most ") {
+                    (false, v)
+                } else {
+                    continue;
+                };
+                let _ = least;
+                let v: f64 = val.split(' ').next().unwrap().parse().unwrap();
+                assert!(
+                    (lo..=hi).contains(&v),
+                    "{n}: `{key}` {v} suggested outside {lo}..={hi}: {help}"
+                );
+                let mut fixed: Vec<(&str, String)> =
+                    r.iter().map(|(k, v)| (*k, (*v).to_string())).collect();
+                match fixed.iter_mut().find(|(k, _)| *k == key) {
+                    Some(f) => f.1 = v.to_string(),
+                    None => fixed.push((
+                        RUNAWAY_BOUNDS.iter().find(|b| b.0 == key).unwrap().0,
+                        v.to_string(),
+                    )),
+                }
+                let fr: Vec<(&str, &str)> = fixed.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                load(
+                    &format!("range-ok-{n}-{key}"),
+                    &[("p.kdl", &heater(bed, &control, &fr))],
+                )
+                .unwrap_or_else(|e| panic!("{n}: `{key}` {v}: {e}"));
+                suggested += 1;
+            }
+        }
+    }
+    assert!(
+        suggested >= 6,
+        "the walk found only {suggested} suggestions"
+    );
+    // The reviewed cases, by text: the bed is told only about the rise,
+    // the model hotend about nothing it can set alone.
+    let e = errors(
+        "range-bed",
+        &[("p.kdl", &heater(true, "", &[("device-rise", "5")]))],
+    );
+    assert!(
+        e.iter().any(|d| {
+            let h = d.help.as_deref().unwrap_or("");
+            h.contains("`device-rise` at most") && !h.contains("`device-window` at least")
+        }),
+        "{e:?}"
+    );
+    let e = errors(
+        "range-model",
+        &[("p.kdl", &heater(false, &model(120), &[]))],
+    );
+    assert!(
+        e.iter().any(|d| {
+            let h = d.help.as_deref().unwrap_or("");
+            h.contains("no value of these keys alone") && !h.contains("`stuck-rise` at least")
+        }),
+        "{e:?}"
+    );
+}
+
+/// Every key of `RUNAWAY_BOUNDS` sets its own field (review finding 6:
+/// the resolve match used to fall through to `stuck-time`).
+#[test]
+fn every_runaway_key_has_its_own_field() {
+    let mut r = kiseki_config::thermal::RunawayConfig {
+        heating_window: 0.0,
+        heating_rise: 0.0,
+        hold_band: 0.0,
+        hold_time: 0.0,
+        stuck_rise: 0.0,
+        stuck_grace: 0.0,
+        passive_ceiling: 0.0,
+        device_window: 0.0,
+        device_rise: 0.0,
+        jump: 0.0,
+        stuck_time: 0.0,
+    };
+    for (i, b) in RUNAWAY_BOUNDS.iter().enumerate() {
+        let slot = kiseki_config::thermal::runaway_slot(&mut r, b.0)
+            .unwrap_or_else(|| panic!("{} has no field", b.0));
+        *slot = i as f64 + 1.0;
+    }
+    let mut v = [
+        r.heating_window,
+        r.heating_rise,
+        r.hold_band,
+        r.hold_time,
+        r.stuck_rise,
+        r.stuck_grace,
+        r.passive_ceiling,
+        r.device_window,
+        r.device_rise,
+        r.jump,
+        r.stuck_time,
+    ];
+    v.sort_by(f64::total_cmp);
+    assert_eq!(v, std::array::from_fn(|i| i as f64 + 1.0));
+    assert!(kiseki_config::thermal::runaway_slot(&mut r, "nope").is_none());
 }
 
 #[test]

@@ -108,7 +108,22 @@ link or the control algorithm do. The device enforces everything it can
 without temperature maths; the host adds what needs temperatures and the
 target. Time bounds are from the simulator tests (virtual time, exact)
 with the default numbers (hotend: `max-temp` 275-285 °C, 40 W / 15 J/K
-plant).
+plant). Every rule's number is configurable within a range, and some
+pairs within a bound between them, that keep the rule able to fire and
+keep it from firing on the simulated healthy heaters and idle ones
+warmed from outside (K-402: no 0 or huge value switches a host rule off; the "stuck
+on" rate rule faults only faster than 10 °C/min, and the model
+divergence window is bounded per °C of `stuck-rise` too; "not heating" and the device
+rule demand no faster heating than the defaults and leave a lag
+allowance at switch-on; `max-target` - `hold-band` at least 30 °C). The
+ranges, the bounds and what they rest on are in `docs/config.md`,
+"Heaters and fans", the Heater list. `kiseki-config/tests/runaway_corners.rs`
+walks the heating-rate bound along its line and puts the other keys at
+their strictest accepted values on simulated plants, healthy and idle;
+those scenarios do not fault (what the test does and does not model is
+in config.md). The sensor curve must give one temperature per resistance
+over the heater's range (K-603), so a reading never stands for two
+temperatures.
 
 | hazard | mechanism | where | bound |
 |---|---|---|---|
@@ -119,7 +134,7 @@ plant).
 | sensor open (wire broken, connector out) | range check: reading colder than `min-temp` → `SensorRange` (or `SensorJump` mid-report) | device | ≤ 250 ms (test 190 ms) |
 | sensor shorted | range check: hotter than `max-temp + 40 °C` → `SensorRange` | device | ≤ 250 ms (test 190 ms) |
 | loose contact, glitches | jump check: change of more than 20 °C-equivalent between reports → `SensorJump` | device | ≤ 250 ms |
-| sensor fell off the block / heater disconnected (the classic runaway) | duty ≥ 90 % for `device-window` (default 1.5 × host window: 30 s hotend, 90 s bed; device cap 120 s) without the reading moving 2 °C hot-ward → `HeatingStalled` | device | 30 s; test: block 254 °C from 200 °C at fault |
+| sensor fell off the block / heater disconnected (the classic runaway) | duty ≥ 90 % for `device-window` (default 30 s hotend, 90 s bed, whatever `heating-window` is set to (K-779); device cap 120 s) without the reading moving 2 °C hot-ward → `HeatingStalled` | device | 30 s; test: block 254 °C from 200 °C at fault |
 | same, at temperature | host "falling while heating": after 5 s (bed 15 s) of continuous ≥ 90 % duty, a reading 3 °C (bed 2 °C) below its peak since → fault | host | see "Worst cases" below: hotend 200 °C target → block max 214 °C, 260 °C → 265 °C (model 269 °C); bed 60 → 62 °C, 110 → 112 °C |
 | same, from cold / heater disconnected | host "not heating" (20 s at ≥ 90 % without +2 °C), "temperature lost" (30 s more than 15 °C below a reached target), "falling while heating", model divergence (block + first-order sensor lag = `dead-time` run continuously; a window of max(20 s, 2 × lag) measuring < 20 % of a predicted rise ≥ 10 °C; 20 % from the error analysis: worst healthy ratio 0.26 over gain/τ ±30 %, lag ×0.5..2, both lags) | host | disconnected: 7.5 s (lag 2), 38.7 s (lag 15) |
 | sensor reads low/high since calibration (wrong pull-up or type, partial contact) | model controller only: mean hold duty over 60 s (bed 120 s) outside the model's band × 1.1, the band allowing an ambient error of ±15 °C (`AMBIENT_TOLERANCE`; off where target − (ambient + 15) < 30 °C); the model's `ambient` is configured (default 22, calibration records it) | host | 2130 Ω vs 4700 Ω, target 200: 197 s (lag 2), 574 s (lag 15); bang-bang NOT detected |
@@ -273,9 +288,10 @@ a time: Ender-like bed at hold 80 149 to 219 s, hotend f = 0.45 at hold
 240 86 to 87 s). A heater cooling after a target change still cannot
 trip it: it makes a new minimum at every sample.
 
-`passive-ceiling` (runaway key, °C, default 75 for hotend and bed, at
-most `max-temp` - `stuck-rise`; a default above that bound is lowered to
-it, an explicit value above it is refused). What the default rests on:
+`passive-ceiling` (runaway key, °C, default 75 for hotend and bed, an
+explicit value 60..500 (an idle nozzle in a 35 °C room warmed 15 °C by
+the bed reaches 50 °C, and a ceiling there faults it on noise), at most `max-temp` - `stuck-rise`; a default above
+that bound is lowered to it, an explicit value above it is refused). What the default rests on:
 the idle hotend over a 110 °C bed reaches 52 °C in the simulator, with
 its plant ambient following the bed (22 + 0.35 × (bed - 22), an
 assumption: `kiseki-machine/tests/integration/thermal.rs::bed_heat_soak_does_not_fault_the_idle_hotend`),
@@ -985,7 +1001,7 @@ resistance; a board with a resistor inside the sensor leg declares
 | `ntc-100k-3950` | beta, R25 = 100 kΩ, B = 3950 K | the generic part's name states these numbers; no datasheet; a config warning says the beta model is approximate at printing temperatures |
 | `"beta" r25= beta=` | beta | user |
 | `"steinhart-hart" a= b= c=` | Steinhart–Hart | user |
-| `"points" { point T R; point T R; point T R }` | through three measured points (solved exactly): Steinhart–Hart when the resistance falls with temperature (NTC); when it rises (an RTD-like sensor, e.g. the Sovol Zero's hotend), `R = c0 + c1 t + c2 t²` (the Callendar–Van Dusen form above 0 °C), refused unless it rises and stays positive over −100..540 °C (the lowest `min-temp` to the highest `max-temp` plus the device's 40 °C range margin); points that do not change in one direction are refused | user |
+| `"points" { point T R; point T R; point T R }` | through three measured points (solved exactly): Steinhart–Hart when the resistance falls with temperature (NTC); when it rises (an RTD-like sensor, e.g. the Sovol Zero's hotend), `R = c0 + c1 t + c2 t²` (the Callendar–Van Dusen form above 0 °C), refused unless it rises and stays positive over −100..540 °C (the lowest `min-temp` to the highest `max-temp` plus the device's 40 °C range margin); points that do not change in one direction are refused; a Steinhart–Hart fit (from points or `"steinhart-hart"`) is refused unless it falls at every point and gives one temperature per resistance over the heater's `min-temp`..`max-temp` + 40 °C (a sensor's `min-temp`..`max-temp`): with `c` < 0 it turns over, and past the turning point a larger resistance reads hotter again (K-603) | user |
 
 Not built in: Semitec 104GT-2 (its R/T table is not in the obtainable
 catalog; no invented coefficients: use `"points"` with its datasheet
@@ -1020,7 +1036,8 @@ least one code hot-ward of raw(`max-temp`) (the device refuses the
 heater otherwise); jump = 20 °C × the steepest |d raw/dT| over
 the range; runaway rise = 2 °C × the flattest slope (so 2 °C anywhere is
 at least that many units), at least one ADC code; runaway duty 90 % of
-`max-power`; stuck reports = `stuck-time` × 4.
+`max-power`; stuck reports = `stuck-time` × the device's reports per
+second (4, fw-core `REPORT_HZ`), clamped to 1..`MAX_STUCK_REPORTS`.
 
 ## Device protocol
 

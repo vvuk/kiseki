@@ -263,7 +263,71 @@ impl Curve {
         if !(s[0].1 > s[1].1 && s[1].1 > s[2].1) || !x.iter().all(|v| v.is_finite()) {
             return Err("points must have falling resistance with rising temperature (NTC)".into());
         }
+        // The curve must fall at every point, not only from one point to
+        // the next (a turned-over fit can pass through falling points).
+        if p.iter().any(|&(_, r)| sh_slope(x[1], x[2], r.ln()) <= 0.0) {
+            return Err(
+                "the Steinhart-Hart curve through these points turns over between them: check the points"
+                    .into(),
+            );
+        }
         Ok(c)
+    }
+
+    /// Checks that a Steinhart-Hart curve maps resistance to temperature
+    /// one to one over `lo..=hi` °C (K-603): `1/T = a + b L + c L^3`
+    /// (L = ln R) must rise with L across the resistances of that range.
+    /// A fit with `c < 0` turns over: past its turning point a larger
+    /// resistance reads hotter again. Other curves pass (the quadratic is
+    /// checked when it is built, the tables and the beta curve are
+    /// monotonic).
+    pub fn check_monotonic(&self, lo: f64, hi: f64) -> Result<(), String> {
+        let &Curve::SteinhartHart { a, b, c } = self else {
+            return Ok(());
+        };
+        let y = |l: f64| a + b * l + c * l * l * l;
+        let t_of = |l: f64| 1.0 / y(l) - KELVIN;
+        // The interval of L on which y rises: the slope b + 3 c L^2 is
+        // positive. `None` is unbounded on that side. With c > 0 and b < 0
+        // the slope is positive on two rays; only the right one (R > 1 Ω
+        // past the turn) is considered: the left one needs R < 1 Ω.
+        let (llo, lhi) = if c == 0.0 && b > 0.0 || c > 0.0 && b > 0.0 {
+            (None, None)
+        } else if c > 0.0 {
+            (Some((-b / (3.0 * c)).sqrt()), None)
+        } else if c < 0.0 && b > 0.0 {
+            let s = (-b / (3.0 * c)).sqrt();
+            (Some(-s), Some(s))
+        } else {
+            return Err("the curve does not fall with resistance anywhere (b <= 0)".into());
+        };
+        // Extreme coefficients put the turning point at infinity and y
+        // there at NaN, which passed every comparison below: refuse.
+        if [llo, lhi].into_iter().flatten().any(|l| !y(l).is_finite()) {
+            return Err("the curve's coefficients put its turning point out of range".into());
+        }
+        // Cold end: y must exceed 1/(lo + K) inside the interval.
+        if let Some(l) = lhi
+            && y(l) <= 1.0 / (lo + KELVIN)
+        {
+            return Err(format!(
+                "the curve turns over at {:.1} °C ({:.0} Ω): larger resistances read hotter again, so it cannot read down to {lo} °C",
+                t_of(l),
+                l.exp()
+            ));
+        }
+        // Hot end: y must fall below 1/(hi + K) inside the interval.
+        if let Some(l) = llo
+            && y(l) >= 1.0 / (hi + KELVIN)
+        {
+            // y(l) >= 1/(hi + K) > 0: a finite temperature.
+            return Err(format!(
+                "the curve turns over at {:.1} °C ({:.3} Ω): smaller resistances read colder again, so it cannot read up to {hi} °C",
+                t_of(l),
+                l.exp()
+            ));
+        }
+        Ok(())
     }
 
     /// A curve through three (°C, Ω) points: Steinhart-Hart when the
@@ -409,6 +473,12 @@ impl Curve {
             }
         }
     }
+}
+
+/// d(1/T)/d(ln R) of a Steinhart-Hart curve at `l` = ln R: positive where
+/// the temperature falls with resistance.
+fn sh_slope(b: f64, c: f64, l: f64) -> f64 {
+    b + 3.0 * c * l * l
 }
 
 /// Index `i` of the segment `[i, i+1]` of an ascending key sequence that
@@ -670,6 +740,99 @@ mod tests {
         let p = [(0.0, 1500.0), (200.0, 3140.0), (400.0, 3980.0)];
         let e = Curve::from_points(p).unwrap_err();
         assert!(e.contains("does not rise over -100..540"), "{e}");
+    }
+
+    /// Extreme coefficients: the turning point overflows to infinity and
+    /// y there is NaN, which passed every comparison (K-402 review,
+    /// finding 7). A tiny negative c alone keeps the turn far out but
+    /// finite, and the curve is monotonic over the range: accepted.
+    #[test]
+    fn steinhart_hart_extreme_coefficients_are_refused() {
+        let cv = Curve::SteinhartHart {
+            a: 1e-3,
+            b: 1e300,
+            c: -1e-300,
+        };
+        assert!(cv.check_monotonic(0.0, 340.0).is_err());
+        for c in [-1e-310, -f64::MIN_POSITIVE] {
+            let cv = Curve::SteinhartHart {
+                a: 1e-3,
+                b: 2e-4,
+                c,
+            };
+            assert_eq!(cv.check_monotonic(0.0, 340.0), Ok(()), "{c}");
+        }
+        // A sound curve still passes.
+        let cv = Curve::SteinhartHart {
+            a: 7e-4,
+            b: 2.2e-4,
+            c: 7e-8,
+        };
+        assert_eq!(cv.check_monotonic(0.0, 340.0), Ok(()));
+    }
+
+    /// K-603: a Steinhart-Hart fit with c < 0 turns over. The Sovol Zero's
+    /// stock bed points give a curve with its coldest reading near 25 °C.
+    #[test]
+    fn steinhart_hart_turning_over_is_refused_over_the_range() {
+        let pts = [(25.0, 100_000.0), (50.0, 18_085.4), (100.0, 5_762.6)];
+        let c = Curve::from_points(pts).unwrap();
+        let Curve::SteinhartHart { c: c3, .. } = c else {
+            panic!("{c:?}")
+        };
+        assert!(c3 < 0.0);
+        // Exact through its points.
+        for (t, r) in pts {
+            close(c.temperature(r), t, 1e-6);
+        }
+        // An open-ish sensor reads warm: the issue's numbers.
+        assert!((c.temperature(300_000.0) - 33.0).abs() < 1.0);
+        assert!((c.temperature(1_000_000.0) - 71.0).abs() < 1.0);
+        let e = c.check_monotonic(0.0, 155.0).unwrap_err();
+        assert!(
+            e.contains("turns over at") && e.contains("down to 0 °C"),
+            "{e}"
+        );
+        // Above the turning point the fit is one to one.
+        let turn: f64 = e["the curve turns over at ".len()..]
+            .split(' ')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((20.0..=25.0).contains(&turn), "{turn}");
+        c.check_monotonic(turn + 0.1, 155.0).unwrap();
+        // Falling points of which one lies past the turning point: the
+        // same curve, refused when it is built.
+        let past = (c.temperature(300_000.0), 300_000.0);
+        let e = Curve::from_points([past, pts[1], pts[2]]).unwrap_err();
+        assert!(e.contains("turns over between them"), "{e}");
+        // A sound NTC fit and the other curves pass over the widest range.
+        let n = Curve::from_points([(25.0, 100_000.0), (150.0, 1655.0), (250.0, 227.8)]).unwrap();
+        n.check_monotonic(-100.0, 540.0).unwrap();
+        for name in Curve::BUILTIN {
+            Curve::builtin(name)
+                .unwrap()
+                .check_monotonic(-100.0, 540.0)
+                .unwrap();
+        }
+        // Hot end: c > 0 with b < 0 is monotonic only above sqrt(-b / 3c).
+        let h = Curve::SteinhartHart {
+            a: 2.0e-3,
+            b: -1.0e-5,
+            c: 1.0e-6,
+        };
+        let e = h.check_monotonic(0.0, 300.0).unwrap_err();
+        assert!(e.contains("up to 300 °C"), "{e}");
+        // b <= 0 and c <= 0: never falls.
+        let e = Curve::SteinhartHart {
+            a: 1.0e-3,
+            b: -1.0e-4,
+            c: -1.0e-7,
+        }
+        .check_monotonic(0.0, 300.0)
+        .unwrap_err();
+        assert!(e.contains("b <= 0"), "{e}");
     }
 
     #[test]

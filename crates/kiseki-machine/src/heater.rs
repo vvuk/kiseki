@@ -571,7 +571,11 @@ pub(crate) fn device_config(
         max_duty: duty16(h.max_power),
         pwm_period_ms: h.pwm_period_ms,
         max_jump: clamp16(jump.max(f64::from(d.oversample))),
-        stuck_reports: (rw.stuck_time * reports_per_s).round().clamp(0.0, 65_535.0) as u16,
+        // Within the device's cap whatever its report rate (the config
+        // bounds `stuck-time` at 4 reports/s, fw-core's rate).
+        stuck_reports: (rw.stuck_time * reports_per_s)
+            .round()
+            .clamp(1.0, f64::from(kiseki_proto::MAX_STUCK_REPORTS)) as u16,
         runaway: RunawayRule {
             min_duty: duty16(0.9 * h.max_power).max(1),
             window_ms: (rw.device_window * 1000.0).round() as u32,
@@ -625,5 +629,34 @@ mod tests {
             assert!(u32::from(c.raw_max) < 16 * 4095, "{name}: {c:?}");
             assert!(c.raw_min > 0, "{name}: {c:?}");
         }
+    }
+
+    /// `stuck-time`'s upper end is the device cap at 4 reports/s; a
+    /// device reporting a little faster (a tick rate not divisible by 64)
+    /// still gets a count the device accepts (K-402 review, finding 8).
+    #[test]
+    fn stuck_reports_stay_within_the_device_cap() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let o = kiseki_config::LoadOptions {
+            board_dirs: vec![root.join("configs/boards")],
+            include_dirs: Vec::new(),
+        };
+        let cfg =
+            kiseki_config::PrinterConfig::load(root.join("configs/printers/sovol-zero.kdl"), &o)
+                .unwrap();
+        let mut h = cfg.heaters[0].clone();
+        let d = h.divider(12, 16);
+        h.runaway.stuck_time = kiseki_proto::MAX_STUCK_REPORTS as f64 / 4.0;
+        assert_eq!(
+            device_config(&h, &d, 4.0).stuck_reports,
+            kiseki_proto::MAX_STUCK_REPORTS
+        );
+        // 10 kHz ticks: 156 ticks per sample, 4.006 reports/s.
+        assert_eq!(
+            device_config(&h, &d, 10_000.0 / (156.0 * 16.0)).stuck_reports,
+            kiseki_proto::MAX_STUCK_REPORTS
+        );
+        h.runaway.stuck_time = 10.0;
+        assert_eq!(device_config(&h, &d, 4.0).stuck_reports, 40);
     }
 }

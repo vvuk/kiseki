@@ -28,11 +28,229 @@ const COOL_CHILDREN: &str =
 const SENSOR_CHILDREN: &str = "sensor-type, min-temp, max-temp";
 const LED_CHILDREN: &str = "default, max-power";
 const WITH_MOTORS_CHILDREN: &str = "steppers, duty, idle-duty, off-delay";
-const RUNAWAY_CHILDREN: &str = "heating-window, heating-rise, hold-band, hold-time, stuck-rise, \
-     stuck-grace, passive-ceiling, device-window, device-rise, jump, stuck-time";
 /// Shortest `stuck-grace` accepted, s: it is also the rate rule's window,
 /// and a window of a few samples never sees a rise (review of ksk-mxbp).
 pub const MIN_STUCK_GRACE: f64 = 10.0;
+/// Device reports (and safety checks) per second: fw-core's `REPORT_HZ`.
+/// `stuck-time`'s upper end is the device cap in reports at this rate;
+/// the machine clamps the converted count to the cap whatever the rate.
+pub const DEVICE_REPORTS_PER_S: f64 = 4.0;
+/// "Stuck on" rate rule: `stuck-grace` (its window) at most this many
+/// seconds per °C of `stuck-rise`, i.e. the rule faults only on a rise
+/// faster than 10 °C/min, the bed default's rate (hotend 30 °C/min). An
+/// idle heater warmed from outside climbs slower: an enclosure warming
+/// about 1 °C/min; a step of the surroundings of ΔT faults it only if
+/// ΔT (1 - e^(-window/τ)) reaches `stuck-rise`, and a nozzle warmed 15 °C
+/// by the bed (τ 90 s, the simulated small hotend) faulted with 12 s per
+/// °C, not with 6 (`tests/runaway_corners.rs`).
+pub const STUCK_MAX_S_PER_C: f64 = 6.0;
+/// Model control, (hotend, bed): the model divergence window (the longer
+/// of `heating-window` and 2 x dead-time) at most this many seconds per °C
+/// of `stuck-rise`. The rule compares the measured rise with the model's,
+/// which cools towards the model's `ambient`; a hotend in a room 13 °C
+/// warmer than that, warmed 15 °C more by the bed, faulted with a window
+/// of 6 s per °C on the simulated small hotend, not with 4 (beds: none up
+/// to 12). The defaults (20 s, bed 60 s, for 10 °C) are inside.
+pub const MODEL_MAX_S_PER_C: (f64, f64) = (4.0, 12.0);
+/// "Not heating" and the device runaway rule, (hotend, bed): `S` s per
+/// °C of rise and a lag allowance `L` s. The window must be at least
+/// `max(S x rise, L + S / 2 x rise)` ([`heating_min_window`]). `S x rise`
+/// keeps the demanded rate at or below the default's (2 °C per 20 s, bed
+/// 60 s): a heater heating slower at full power, as a bed does close to
+/// its target, trips a stricter rule. `L + S / 2 x rise` leaves room for
+/// the reading to keep falling for the sensor's lag after a switch-on (a
+/// bed held by bang-bang: 5-10 s), which a short window at the default's
+/// rate does not (1 °C in 30 s tripped a healthy simulated bed). The
+/// defaults sit on both lines. `tests/runaway_corners.rs` walks the bound
+/// on simulated plants (see there for what it models).
+pub const HEATING_WINDOW_BOUND: [(f64, f64); 2] = [(10.0, 10.0), (30.0, 30.0)];
+
+/// Shortest window, s, accepted for a rise of `rise` °C per window
+/// ([`HEATING_WINDOW_BOUND`]).
+pub fn heating_min_window(bed: bool, rise: f64) -> f64 {
+    let (lag, spc) = HEATING_WINDOW_BOUND[usize::from(bed)];
+    (spc * rise).max(lag + spc / 2.0 * rise)
+}
+
+/// Largest rise, °C, accepted with a window of `window` s (the inverse of
+/// [`heating_min_window`]).
+pub fn heating_max_rise(bed: bool, window: f64) -> f64 {
+    let (lag, spc) = HEATING_WINDOW_BOUND[usize::from(bed)];
+    (window / spc).min(2.0 * (window - lag) / spc)
+}
+
+/// Tolerance of the bounds between keys: a value written at the bound
+/// (stuck-rise 10.1, stuck-grace 121.2) is accepted despite rounding.
+const BOUND_EPS: f64 = 1e-9;
+
+/// `v` rounded to 0.1 upwards (a suggested minimum), past rounding noise.
+fn up01(v: f64) -> f64 {
+    (v * 10.0 - 1e-6).ceil() / 10.0
+}
+
+/// `v` rounded to 0.1 downwards (a suggested maximum).
+fn down01(v: f64) -> f64 {
+    (v * 10.0 + 1e-6).floor() / 10.0
+}
+
+/// Whether `v` is inside the range of runaway key `key`
+/// ([`RUNAWAY_BOUNDS`]).
+fn in_range(key: &str, v: f64) -> bool {
+    RUNAWAY_BOUNDS
+        .iter()
+        .find(|b| b.0 == key)
+        .is_some_and(|b| v >= b.1 - BOUND_EPS && v <= b.2 + BOUND_EPS)
+}
+
+/// A suggestion "`key` at least/at most v unit", only when `v` is a value
+/// the key accepts (a help text never suggests a refused value).
+fn suggest(key: &str, least: bool, v: f64, unit: &str) -> Option<String> {
+    in_range(key, v).then(|| {
+        format!(
+            "`{key}` at {} {v} {unit}",
+            if least { "least" } else { "most" }
+        )
+    })
+}
+
+/// "use A or B" over the suggestions that exist; without any, no single
+/// key fixes it.
+fn use_one_of(opts: Vec<Option<String>>) -> String {
+    let o: Vec<String> = opts.into_iter().flatten().collect();
+    if o.is_empty() {
+        "no value of these keys alone fits their ranges: change the other keys of the rule (a smaller rise or a shorter window elsewhere)".into()
+    } else {
+        format!("use {}", o.join(" or "))
+    }
+}
+
+/// "Temperature lost": the rule's threshold at `max-target`
+/// (`max-target` - `hold-band`) is at least this, °C, so a lost heater
+/// cooling to room temperature crosses it.
+pub const HOLD_LIVE_ABOVE: f64 = 30.0;
+/// "Temperature lost" with bang-bang control: `hold-band` at least the
+/// hysteresis plus this, °C (the reading dips below `target - hysteresis`
+/// by the sensor's lag: under 1 °C on the simulated beds and hotends).
+pub const HOLD_HYSTERESIS_MARGIN: f64 = 2.0;
+/// Bang-bang hysteresis of a heater without `control`, °C.
+const DEFAULT_HYSTERESIS: f64 = 2.0;
+
+/// Bounds of every `runaway` key (K-402), inclusive: key, lowest, highest,
+/// unit, and why (the help of the refusal). Each range keeps its rule
+/// able to fire and keeps it from firing on a healthy or idle heater;
+/// values outside switched a host rule off, delayed it past use or
+/// tripped a healthy heater. Cross-key bounds are checked at resolution:
+/// `hold-band` against `max-target` and the bang-bang hysteresis,
+/// `stuck-rise` per `stuck-grace` (and per model window), the rise per
+/// window of "not heating" and the device rule, `passive-ceiling` at most
+/// `max-temp` - `stuck-rise`, `jump` within a quarter of the ADC's scale.
+pub const RUNAWAY_BOUNDS: &[(&str, f64, f64, &str, &str)] = &[
+    (
+        "heating-window",
+        12.5,
+        600.0,
+        "s",
+        "the \"not heating\" window: shorter trips on a healthy heater's lag at switch-on (12.5 s is the shortest for the smallest rise; a bed needs 37.5 s), longer lets a heater run at full power for over 10 minutes before the host's rule sees it",
+    ),
+    (
+        "heating-rise",
+        0.5,
+        50.0,
+        "°C",
+        "the rise \"not heating\" needs per window: at 0 any wobble of the reading restarts the window and the rule never fires",
+    ),
+    (
+        "hold-band",
+        2.0,
+        30.0,
+        "°C",
+        "how far below a reached target \"temperature lost\" starts counting: below 2 °C a healthy hold trips it; above 30 °C the threshold of a low target (a 60 °C bed) is at room temperature and the rule never counts",
+    ),
+    (
+        "hold-time",
+        5.0,
+        600.0,
+        "s",
+        "how long \"temperature lost\" waits below the band: shorter trips on a disturbance, longer lets a lost heater run for over 10 minutes before the host's rule sees it",
+    ),
+    (
+        "stuck-rise",
+        10.0,
+        50.0,
+        "°C",
+        "the rise with the heater off that the \"stuck on\" rules fault on: an idle nozzle warmed by the bed rises about 10 °C, so a smaller rise faults it; above 50 °C they come late",
+    ),
+    (
+        "stuck-grace",
+        MIN_STUCK_GRACE,
+        300.0,
+        "s",
+        "also the window of the \"stuck on\" rate rule: a shorter window never sees a rise of `stuck-rise`, which would switch the rule off; a longer one delays all three rules, and above 300 s no accepted `stuck-rise` (at most 50 °C, 6 s per °C) goes with it",
+    ),
+    (
+        "passive-ceiling",
+        60.0,
+        500.0,
+        "°C",
+        "the hottest the surroundings make the heater while it is off, with a margin: an open printer in a warm room (35 °C) with the nozzle warmed up to 15 °C by the bed reaches 50 °C, and a ceiling at that temperature faults it on sensor noise, so the lowest is 10 °C above; an enclosure needs more (the default is 75); it is also at most max-temp - stuck-rise",
+    ),
+    (
+        "device-window",
+        12.5,
+        kiseki_proto::MAX_RUNAWAY_WINDOW_MS as f64 / 1000.0,
+        "s",
+        "the device's own runaway window: shorter trips on a healthy heater's lag at switch-on, as the host's `heating-window`; the device refuses anything longer",
+    ),
+    (
+        "device-rise",
+        0.5,
+        12.0,
+        "°C",
+        "the rise the device's runaway rule needs per window: at 0 it never fires; more than 12 °C needs a longer `device-window` than the device's 120 s",
+    ),
+    (
+        "jump",
+        5.0,
+        100.0,
+        "°C",
+        "the largest change between two 250 ms reports: a small hotend heating at full power moves up to about 2 °C per report, so below 5 °C a healthy heat-up can trip it; above 100 °C a loose contact goes unseen",
+    ),
+    (
+        "stuck-time",
+        10.0,
+        kiseki_proto::MAX_STUCK_REPORTS as f64 / DEVICE_REPORTS_PER_S,
+        "s",
+        "how long a bit-identical reading with the heater on is a frozen ADC: shorter can catch a quiet ADC at a steady hold; it cannot be off, and the device counts at most 2400 reports of 250 ms",
+    ),
+];
+
+/// The `runaway` children, for the unknown-key message.
+fn runaway_children() -> String {
+    RUNAWAY_BOUNDS
+        .iter()
+        .map(|b| b.0)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The field of `r` that runaway key `key` sets (`None`: not a key of
+/// [`RUNAWAY_BOUNDS`]; a test pins that every key has one).
+pub fn runaway_slot<'a>(r: &'a mut RunawayConfig, key: &str) -> Option<&'a mut f64> {
+    Some(match key {
+        "heating-window" => &mut r.heating_window,
+        "heating-rise" => &mut r.heating_rise,
+        "hold-band" => &mut r.hold_band,
+        "hold-time" => &mut r.hold_time,
+        "stuck-rise" => &mut r.stuck_rise,
+        "stuck-grace" => &mut r.stuck_grace,
+        "passive-ceiling" => &mut r.passive_ceiling,
+        "device-window" => &mut r.device_window,
+        "device-rise" => &mut r.device_rise,
+        "jump" => &mut r.jump,
+        "stuck-time" => &mut r.stuck_time,
+        _ => return None,
+    })
+}
 
 /// How a heater is controlled.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,7 +310,7 @@ pub struct RunawayConfig {
     /// Device jump limit per report, °C (converted at the most sensitive
     /// point).
     pub jump: f64,
-    /// Device stuck-reading time, s (0 = off).
+    /// Device stuck-reading time, s (never off).
     pub stuck_time: f64,
 }
 
@@ -487,11 +705,12 @@ pub const MAX_PWM_OUTPUTS: u8 = 4;
 /// own error dominates; docs/thermal.md "Sensor curves").
 fn extrapolated(
     user: &str,
-    top: Option<f64>,
+    pts: Option<Points>,
     max_temp: f64,
     origin: &Origin,
 ) -> Option<kiseki_kdl::Diagnostic> {
-    let top = top.filter(|&t| max_temp > t)?;
+    let top = pts?.iter().map(|p| p.0).reduce(f64::max)?;
+    let top = Some(top).filter(|&t| max_temp > t)?;
     Some(origin.diag(
         format!(
             "{user}: max-temp {max_temp} °C is {} °C above the highest point ({top} °C); readings there are extrapolated",
@@ -501,14 +720,58 @@ fn extrapolated(
     ))
 }
 
+/// The three (°C, Ω) points of a `sensor-type "points"`.
+type Points = [(f64, f64); 3];
+
 /// A parsed `sensor-type`: its name, the curve, and for `points` the
-/// highest point's temperature (above it the curve is extrapolated).
-type SensorType = (String, Curve, Option<f64>);
+/// points (above the highest the curve is extrapolated).
+type SensorType = (String, Curve, Option<Points>);
+
+/// Refuses a curve that does not map resistance to temperature one to one
+/// over `lo..=hi` °C (K-603: a Steinhart-Hart fit that turns over), with
+/// a message naming the points or the coefficients. Returns whether it
+/// passed.
+#[allow(clippy::too_many_arguments)]
+fn monotonic(
+    e: &mut Errs,
+    origin: &Origin,
+    user: &str,
+    curve: &Curve,
+    pts: Option<Points>,
+    lo: f64,
+    hi: f64,
+    range: &str,
+) -> bool {
+    let Err(why) = curve.check_monotonic(lo, hi) else {
+        return true;
+    };
+    let what = match (pts, curve) {
+        (Some(p), _) => format!(
+            "the curve through the points {}",
+            p.iter()
+                .map(|(t, r)| format!("{t} °C {r} Ω"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        (None, Curve::SteinhartHart { a, b, c }) => {
+            format!("the Steinhart-Hart curve a={a} b={b} c={c}")
+        }
+        _ => "the sensor curve".into(),
+    };
+    e.at(
+        origin,
+        format!("{user}: {what} is not monotonic over {range} ({lo}..{hi} °C): {why}"),
+        Some(
+            "a reading past the turning point would be taken for a cooler or hotter one; measure points spread over the range you use (e.g. 25 °C, the middle, the top), or use a datasheet table type".into(),
+        ),
+    );
+    false
+}
 
 fn sensor_type(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<SensorType> {
     let kind = str_arg(ctx, c, 0, "the sensor type")?;
     let off = c.span().offset();
-    let mut top = None;
+    let mut pts3 = None;
     let num = |ctx: &mut Ctx<'_>, key: &str| -> Option<f64> {
         let e = req(ctx, c, key)?;
         let v = v_finite(ctx, e)?;
@@ -558,7 +821,7 @@ fn sensor_type(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<SensorType> {
                 );
                 return None;
             }
-            top = pts.iter().map(|p| p.0).reduce(f64::max);
+            pts3 = Some([pts[0], pts[1], pts[2]]);
             match Curve::from_points([pts[0], pts[1], pts[2]]) {
                 Ok(c) => c,
                 Err(m) => {
@@ -586,7 +849,7 @@ fn sensor_type(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<SensorType> {
             }
         }
     };
-    Some((kind, curve, top))
+    Some((kind, curve, pts3))
 }
 
 fn control(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<ControlConfig> {
@@ -733,18 +996,30 @@ pub(crate) fn heater(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<
                         continue;
                     }
                     let n = k.name().value();
-                    if !RUNAWAY_CHILDREN.split(", ").any(|x| x == n) {
-                        unknown_child(ctx, "runaway", k, RUNAWAY_CHILDREN);
+                    let Some(&(_, lo, hi, unit, why)) = RUNAWAY_BOUNDS.iter().find(|b| b.0 == n)
+                    else {
+                        unknown_child(ctx, "runaway", k, &runaway_children());
+                        ok = false;
+                        continue;
+                    };
+                    let Some(v) = child_f64(ctx, k) else {
+                        ok = false;
+                        continue;
+                    };
+                    if !(lo..=hi).contains(&v) {
+                        ctx.err_help(
+                            k.span().offset(),
+                            format!(
+                                "heater `{}`: runaway `{n}` {v} {unit} is outside {lo}..={hi} {unit}",
+                                h.name
+                            ),
+                            Some(why),
+                        );
                         ok = false;
                         continue;
                     }
-                    match ranged(ctx, k, 0.0, 3600.0) {
-                        Some(v) => {
-                            h.runaway
-                                .push((n.to_string(), v, ctx.origin(k.span().offset())))
-                        }
-                        None => ok = false,
-                    }
+                    h.runaway
+                        .push((n.to_string(), v, ctx.origin(k.span().offset())));
                 }
             }
             _ => {
@@ -1125,7 +1400,7 @@ pub(crate) fn resolve(
     let (raw_heaters, raw_fans, raw_sensors) = raw;
     let mut heaters = Vec::new();
     for h in raw_heaters {
-        let (Some(o), Some(s), Some((st, curve, top)), Some(max_temp)) =
+        let (Some(o), Some(s), Some((st, curve, pts)), Some(max_temp)) =
             (&h.output, &h.sensor, h.sensor_type.clone(), h.max_temp)
         else {
             continue;
@@ -1168,54 +1443,14 @@ pub(crate) fn resolve(
         let bed = max_temp <= 150.0;
         let mut runaway = RunawayConfig::defaults(bed);
         for (k, v, _) in &h.runaway {
-            let slot = match k.as_str() {
-                "heating-window" => &mut runaway.heating_window,
-                "heating-rise" => &mut runaway.heating_rise,
-                "hold-band" => &mut runaway.hold_band,
-                "hold-time" => &mut runaway.hold_time,
-                "stuck-rise" => &mut runaway.stuck_rise,
-                "stuck-grace" => &mut runaway.stuck_grace,
-                "passive-ceiling" => &mut runaway.passive_ceiling,
-                "device-window" => &mut runaway.device_window,
-                "device-rise" => &mut runaway.device_rise,
-                "jump" => &mut runaway.jump,
-                _ => &mut runaway.stuck_time,
-            };
-            *slot = *v;
+            // Parse admits only keys of RUNAWAY_BOUNDS, each with a slot.
+            if let Some(slot) = runaway_slot(&mut runaway, k) {
+                *slot = *v;
+            }
         }
-        // The device's caps (kiseki-proto), checked here so bring-up never
-        // meets a generic `BadLimits`.
-        let max_window = f64::from(kiseki_proto::MAX_RUNAWAY_WINDOW_MS) / 1000.0;
-        let max_stuck = f64::from(kiseki_proto::MAX_STUCK_REPORTS) / 4.0;
-        if !(1.0..=max_window).contains(&runaway.device_window)
-            || runaway.device_rise <= 0.0
-            || runaway.jump <= 0.0
-            || runaway.heating_window <= 0.0
-            || !(runaway.stuck_time > 0.0 && runaway.stuck_time <= max_stuck)
-        {
-            e.at(
-                &h.origin,
-                format!(
-                    "heater `{}`: runaway `device-window` must be 1..={max_window} s, `stuck-time` above 0 and at most {max_stuck} s (it cannot be off), `device-rise`, `jump` and `heating-window` positive",
-                    h.name
-                ),
-                Some("these are the device's own limits; it refuses anything else".into()),
-            );
-            continue;
-        }
-        if runaway.stuck_grace < MIN_STUCK_GRACE {
-            e.at(
-                &h.origin,
-                format!(
-                    "heater `{}`: runaway `stuck-grace` {} s is below {MIN_STUCK_GRACE} s",
-                    h.name, runaway.stuck_grace
-                ),
-                Some(format!(
-                    "`stuck-grace` is also the window of the \"stuck on\" rate rule; a shorter window never sees a rise of `stuck-rise`, which would switch the rule off; use at least `stuck-grace {MIN_STUCK_GRACE}`"
-                )),
-            );
-            continue;
-        }
+        // Each key's own range, including the device's caps (kiseki-proto,
+        // so bring-up never meets a generic `BadLimits`), is checked at
+        // parse (RUNAWAY_BOUNDS).
         // The passive ceiling leaves at least one `stuck-rise` below
         // `max-temp`, so the rule can fire before the device's cut-off. An
         // explicit value above that is refused; the default is lowered to it
@@ -1243,6 +1478,129 @@ pub(crate) fn resolve(
                 )),
             ));
             runaway.passive_ceiling = max_ceiling;
+        }
+        // Rates the rules demand (K-402 review): "stuck on" never faults
+        // a heater warmed from outside slower than 10 °C/min, "not heating"
+        // and the device rule never demand more than the default heating
+        // rate. Each names the key as set or as the default.
+        let named = |key: &str, v: f64, unit: &str| {
+            if h.runaway.iter().any(|(k, _, _)| k == key) {
+                format!("runaway `{key}` {v} {unit}")
+            } else {
+                format!("the default runaway `{key}` {v} {unit}")
+            }
+        };
+        let mut rates_ok = true;
+        if runaway.stuck_grace > STUCK_MAX_S_PER_C * runaway.stuck_rise + BOUND_EPS {
+            e.at(
+                &h.origin,
+                format!(
+                    "heater `{}`: {} is longer than {STUCK_MAX_S_PER_C} s per °C of {} (a rise of 10 °C/min)",
+                    h.name,
+                    named("stuck-grace", runaway.stuck_grace, "s"),
+                    named("stuck-rise", runaway.stuck_rise, "°C"),
+                ),
+                Some(format!(
+                    "the \"stuck on\" rate rule faults on a rise of `stuck-rise` within `stuck-grace`; slower than 10 °C/min, an idle heater warmed from outside (an enclosure warming up, a nozzle over a heating bed) trips it: {}",
+                    use_one_of(vec![
+                        suggest(
+                            "stuck-grace",
+                            false,
+                            down01(STUCK_MAX_S_PER_C * runaway.stuck_rise),
+                            "s"
+                        ),
+                        suggest(
+                            "stuck-rise",
+                            true,
+                            up01(runaway.stuck_grace / STUCK_MAX_S_PER_C),
+                            "°C"
+                        ),
+                    ])
+                )),
+            );
+            rates_ok = false;
+        }
+        if let Some(ControlConfig::Model { dead_time, .. }) = &h.control {
+            // The model divergence rule's window (kiseki-thermal monitor).
+            let lag_window = 2.0 * dead_time.max(0.1);
+            let w = runaway.heating_window.max(lag_window);
+            let mspc = if bed {
+                MODEL_MAX_S_PER_C.1
+            } else {
+                MODEL_MAX_S_PER_C.0
+            };
+            if w > mspc * runaway.stuck_rise + BOUND_EPS {
+                // A shorter heating-window helps only if it is the longer
+                // term.
+                let shorter = if runaway.heating_window > lag_window {
+                    suggest(
+                        "heating-window",
+                        false,
+                        down01((mspc * runaway.stuck_rise).max(lag_window)),
+                        "s",
+                    )
+                } else {
+                    None
+                };
+                e.at(
+                    &h.origin,
+                    format!(
+                        "heater `{}`: the model divergence window {w} s (the longer of `heating-window` and 2 x dead-time) is longer than {mspc} s per °C of {}",
+                        h.name,
+                        named("stuck-rise", runaway.stuck_rise, "°C"),
+                    ),
+                    Some(format!(
+                        "the rule faults on a measured rise `stuck-rise` above the model's prediction within the window; with a longer window an idle heater warmed from outside, in a room warmer than the model's `ambient`, trips it: {}",
+                        use_one_of(vec![
+                            suggest("stuck-rise", true, up01(w / mspc), "°C"),
+                            shorter
+                        ])
+                    )),
+                );
+                rates_ok = false;
+            }
+        }
+        let (lag, spc) = HEATING_WINDOW_BOUND[usize::from(bed)];
+        for (rule, (rk, rise), (wk, window)) in [
+            (
+                "\"not heating\"",
+                ("heating-rise", runaway.heating_rise),
+                ("heating-window", runaway.heating_window),
+            ),
+            (
+                "the device's runaway rule",
+                ("device-rise", runaway.device_rise),
+                ("device-window", runaway.device_window),
+            ),
+        ] {
+            let min = heating_min_window(bed, rise);
+            if window + BOUND_EPS < min {
+                let max_rise = down01(heating_max_rise(bed, window));
+
+                e.at(
+                    &h.origin,
+                    format!(
+                        "heater `{}`: {} within {} is too strict: a {} needs at least {} s for that rise ({spc} s per °C, or {lag} s + {} s per °C, whichever is longer)",
+                        h.name,
+                        named(rk, rise, "°C"),
+                        named(wk, window, "s"),
+                        if bed { "bed" } else { "hotend" },
+                        up01(min),
+                        spc / 2.0,
+                    ),
+                    Some(format!(
+                        "{rule} faults a heater at full power that rises less than `{rk}` within `{wk}`; a healthy heater rises slower close to its target and keeps falling for its sensor lag after switching on: {}",
+                        use_one_of(vec![
+                            suggest(wk, true, up01(min), "s"),
+                            suggest(rk, false, max_rise, "°C"),
+                        ]),
+                    )),
+                );
+                rates_ok = false;
+            }
+        }
+        if !rates_ok {
+            continue;
         }
         if max_temp <= h.min_temp + 10.0 {
             e.at(
@@ -1272,6 +1630,55 @@ pub(crate) fn resolve(
             );
             continue;
         }
+        // "Temperature lost" counts below target - hold-band: at
+        // max-target that threshold is above room temperature, or a lost
+        // heater never crosses it (K-402).
+        if max_target - runaway.hold_band < HOLD_LIVE_ABOVE {
+            let fit = max_target - HOLD_LIVE_ABOVE;
+            e.at(
+                &h.origin,
+                format!(
+                    "heater `{}`: max-target {max_target} °C - {} is below {HOLD_LIVE_ABOVE} °C",
+                    h.name,
+                    named("hold-band", runaway.hold_band, "°C"),
+                ),
+                Some(if fit >= 2.0 {
+                    format!(
+                        "below target - hold-band \"temperature lost\" starts counting; a lost heater cools to room temperature, so a threshold below {HOLD_LIVE_ABOVE} °C even at max-target may never be crossed: use `hold-band {fit}` or less"
+                    )
+                } else {
+                    format!(
+                        "below target - hold-band \"temperature lost\" starts counting; a lost heater cools to room temperature, so with max-target below {} °C the rule can never count: raise `max-target`",
+                        HOLD_LIVE_ABOVE + 2.0
+                    )
+                }),
+            );
+            continue;
+        }
+        // Bang-bang switches on at target - hysteresis and the reading
+        // dips a little further (sensor lag): the band stays outside that.
+        let hysteresis = match &h.control {
+            Some(ControlConfig::BangBang { hysteresis, .. }) => Some(*hysteresis),
+            Some(ControlConfig::Model { .. }) => None,
+            None => Some(DEFAULT_HYSTERESIS),
+        };
+        if let Some(hysteresis) = hysteresis
+            && runaway.hold_band < hysteresis + HOLD_HYSTERESIS_MARGIN
+        {
+            e.at(
+                &h.origin,
+                format!(
+                    "heater `{}`: {} is less than the bang-bang hysteresis {hysteresis} °C + {HOLD_HYSTERESIS_MARGIN} °C",
+                    h.name,
+                    named("hold-band", runaway.hold_band, "°C"),
+                ),
+                Some(format!(
+                    "bang-bang switches on at target - hysteresis and the reading dips a little further by the sensor's lag, so a narrower band makes \"temperature lost\" count on a healthy hold: use `hold-band {}` or more, or a smaller hysteresis",
+                    hysteresis + HOLD_HYSTERESIS_MARGIN
+                )),
+            );
+            continue;
+        }
         let cfg = HeaterConfig {
             name: h.name.clone(),
             output: out,
@@ -1287,13 +1694,27 @@ pub(crate) fn resolve(
             pwm_period_ms: h.pwm_period_ms,
             min_extrude_temp: h.min_extrude_temp,
             control: h.control.clone().unwrap_or(ControlConfig::BangBang {
-                hysteresis: 2.0,
+                hysteresis: DEFAULT_HYSTERESIS,
                 lead: None,
             }),
             runaway,
             bed,
             origin: h.origin.clone(),
         };
+        // One temperature per resistance up to the device's range end
+        // (max-temp + 40), as the rising fit is checked (K-603).
+        if !monotonic(
+            e,
+            &h.origin,
+            &format!("heater `{}`", h.name),
+            &cfg.curve,
+            pts,
+            h.min_temp,
+            max_temp + 40.0,
+            "min-temp..max-temp + 40 (the device's range end)",
+        ) {
+            continue;
+        }
         // Resolution and range checks on the divider.
         let d = cfg.divider(CHECK_ADC_BITS, CHECK_OVERSAMPLE);
         let full = d.raw_full();
@@ -1341,7 +1762,7 @@ pub(crate) fn resolve(
                 Some("consider a sensor with a lower resistance at temperature (PT1000) or a smaller pull-up".into()),
             ));
         }
-        if let Some(w) = extrapolated(&format!("heater `{}`", h.name), top, max_temp, &h.origin) {
+        if let Some(w) = extrapolated(&format!("heater `{}`", h.name), pts, max_temp, &h.origin) {
             warnings.push(w);
         }
         if matches!(cfg.curve, Curve::Beta { .. }) && max_temp > 150.0 {
@@ -1358,7 +1779,7 @@ pub(crate) fn resolve(
     let names: Vec<String> = heaters.iter().map(|h| h.name.clone()).collect();
     let mut sensors: Vec<SensorConfig> = Vec::new();
     for s in raw_sensors {
-        let (Some(r), Some((st, curve, top))) = (&s.sensor, s.sensor_type.clone()) else {
+        let (Some(r), Some((st, curve, pts))) = (&s.sensor, s.sensor_type.clone()) else {
             continue;
         };
         if names.contains(&s.name) {
@@ -1413,6 +1834,18 @@ pub(crate) fn resolve(
             max_temp: s.max_temp,
             origin: s.origin.clone(),
         };
+        if !monotonic(
+            e,
+            &s.origin,
+            &user,
+            &cfg.curve,
+            pts,
+            s.min_temp,
+            s.max_temp,
+            "min-temp..max-temp",
+        ) {
+            continue;
+        }
         let d = cfg.divider(CHECK_ADC_BITS, CHECK_OVERSAMPLE);
         if (d.raw(s.max_temp) - d.raw(s.min_temp)).abs() < 64.0 {
             e.at(
@@ -1425,7 +1858,7 @@ pub(crate) fn resolve(
             );
             continue;
         }
-        if let Some(w) = extrapolated(&user, top, s.max_temp, &s.origin) {
+        if let Some(w) = extrapolated(&user, pts, s.max_temp, &s.origin) {
             warnings.push(w);
         }
         sensors.push(cfg);

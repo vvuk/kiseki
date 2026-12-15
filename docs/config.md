@@ -1625,21 +1625,22 @@ heater "hotend" output="main:HE0" sensor="main:TH0" {
                                                    // (default 5 s, beds 0; set it to the sensor lag)
     // control "model" { gain 600; time-constant 220; dead-time 2; fan-loss 0.5; fan "part"; response 11; ambient 22; }
     //   recommended for hotends; `ambient`: the ambient the model refers to (calibration prints it)
-    runaway {             // all optional; defaults hotend / bed (max-temp <= 150 °C)
-        heating-window 20     // s: host "not heating" (60 for a bed)
-        heating-rise 2        // °C
-        hold-band 15          // °C below a reached target ... (10 bed)
-        hold-time 30          // s ... for this long: "temperature lost" (60 bed)
+    runaway {             // all optional; defaults hotend / bed (max-temp <= 150 °C); ranges below
+        heating-window 20     // s: host "not heating" (60 for a bed); 12.5..600, and at least
+                              // max(10 s x rise, 10 s + 5 s x rise) (bed: 30 s, 30 s + 15 s; table below)
+        heating-rise 2        // °C; 0.5..50
+        hold-band 15          // °C below a reached target ... (10 bed); 2..30, see the table
+        hold-time 30          // s ... for this long: "temperature lost" (60 bed); 5..600
         stuck-rise 10         // °C rise with the heater off: "stuck on" (within stuck-grace s, or
-                              // above a held target, or above passive-ceiling; thermal.md "Stuck on")
+                              // above a held target, or above passive-ceiling; thermal.md "Stuck on"); 10..50
         stuck-grace 20        // s after switching off before those rules run, and the rate window
-                              // (60 bed); at least 10
+                              // (60 bed); 10..300, at most 6 s per °C of stuck-rise
         passive-ceiling 75    // °C: hottest the surroundings make this heater while off (hotend and
-                              // bed); at most max-temp - stuck-rise; raise it in a warm enclosure
-        device-window 30      // s: device rule (default 1.5 x heating-window), 1..120 (device cap)
-        device-rise 2         // °C, converted at the flattest point of the curve
-        jump 20               // °C per 250 ms report, converted at the steepest point
-        stuck-time 60         // s of a bit-identical reading while on (frozen ADC), 0.25..600, cannot be off
+                              // bed); 60..500 and at most max-temp - stuck-rise; raise it in a warm enclosure
+        device-window 30      // s: device rule (default 30, bed 90), 12.5..120 (device cap), as heating-window
+        device-rise 2         // °C, converted at the flattest point of the curve; 0.5..12
+        jump 20               // °C per 250 ms report, converted at the steepest point; 5..100
+        stuck-time 60         // s of a bit-identical reading while on (frozen ADC), 10..600, cannot be off
     }
 }
 fan "part" output="main:FAN0" { max-power 1.0; }
@@ -1677,22 +1678,81 @@ led "case" output="main:FAN3" { default 0; max-power 1.0; }             // LED s
 * `control "model"` needs `gain`, `time-constant` and `dead-time` (from
   `calibrate`); `response` defaults to `max(time-constant / 20, 3 x
   dead-time)`; its `fan` must exist.
-* The `runaway` numbers are checked at load against the device's own caps
-  (kiseki-proto `MAX_RUNAWAY_WINDOW_MS`, `MAX_STUCK_REPORTS`,
-  `MAX_JUMP_DIVISOR`: `jump` converted at the steepest point of the curve
-  must stay within a quarter of full scale), with a message naming the
-  rule.
+* A `"points"` or `"steinhart-hart"` curve must give one temperature per
+  resistance over `min-temp`..`max-temp` + 40 °C (the device's range
+  end; a `temperature-sensor`: `min-temp`..`max-temp`). A Steinhart-Hart
+  fit with a negative `c` turns over: past its turning point a larger
+  resistance reads hotter again (the Sovol Zero's stock bed points, 25 °C
+  100000 Ω, 50 °C 18085.4 Ω, 100 °C 5762.6 Ω, turn over at 25 °C, so an
+  open sensor would read hot). Such a curve is refused with a message
+  naming the points (or coefficients) and the turning point; measure
+  points spread over the range in use, or use a table type.
+* Every `runaway` key has a range (inclusive), and some pairs a bound
+  between them, that keep each rule able to fire and keep it from firing
+  on the healthy and idle heaters of the plant test below. A value
+  outside is refused with a message naming the heater, the key (or "the
+  default" key when it is not set) and the range, and a help saying why
+  with values that load (rounded to 0.1 on the safe side; a pair written
+  exactly at a bound loads). A value of 0, or a very large one, used to
+  switch a host rule off without saying so; a very small one faulted a
+  healthy or idle heater. "Bed" is any heater with `max-temp` at most
+  150 °C (a chamber heater too); a high-temperature bed above that gets
+  the hotend's defaults and bounds (K-792):
+
+  | key | range | why |
+  |---|---|---|
+  | `heating-window` | 12.5..600 s, and the rate bound below | at switch-on the reading keeps falling for the sensor's lag (hotend about 2 s, bed 5-10 s), so a short window trips a healthy heater; longer leaves a heater at full power for over 10 min before the host's rule sees it |
+  | `heating-rise` | 0.5..50 °C; `heating-window` at least max(10 s x rise, 10 s + 5 s x rise), a bed max(30 s x rise, 30 s + 15 s x rise) | at 0 any wobble of the reading restarts the window: "not heating" never fires. `S x rise` keeps the demanded rate at or below the default's (2 °C per 20 s, bed 60 s): a heater heating slower at full power, as a bed does close to its target, trips a stricter one. `L + S/2 x rise` leaves room for the lag at switch-on: 1 °C in 30 s, inside the rate, tripped a healthy simulated bed. The defaults sit on both lines; the shortest window is 12.5 s (bed 37.5 s) for 0.5 °C |
+  | `hold-band` | 2..30 °C; `max-target` - `hold-band` at least 30 °C; with bang-bang at least the hysteresis + 2 °C | below 2 °C a healthy hold trips. The rule counts below target - `hold-band`, and a lost heater cools to room temperature: above 30 °C, or with a threshold below 30 °C at `max-target`, a low target's threshold is at room temperature and "temperature lost" never fires. Bang-bang switches on at target - hysteresis and the reading dips a little further (sensor lag, under 1 °C on the simulated plants) |
+  | `hold-time` | 5..600 s | shorter trips on a disturbance; longer leaves a lost heater on for over 10 min before the host's rule sees it |
+  | `stuck-rise` | 10..50 °C | the bed warms an idle nozzle about 10-15 °C; with a smaller rise the rate rule faults it whenever its window is long against the nozzle's time constant; above 50 °C the "stuck on" rules come late |
+  | `stuck-grace` | 10..300 s, and at most 6 s per °C of `stuck-rise` | also the window of the "stuck on" rate rule: a shorter window never sees a rise of `stuck-rise`. A step ΔT of the surroundings faults the rule if ΔT (1 - e^(-window/τ)) reaches `stuck-rise`: a nozzle warmed 15 °C by the bed (τ 90 s) faulted at 12 s per °C, not at 6 (the bed default's 10 °C/min). 300 s is 6 s x 50 °C |
+  | (model control) | the model divergence window (the longer of `heating-window` and 2 x `dead-time`) at most 4 s (bed 12 s) per °C of `stuck-rise` | that rule faults a measured rise `stuck-rise` above the model's prediction; the model cools towards its `ambient`, so in a room 13 °C warmer than that, with the nozzle warmed 15 °C by the bed, the simulated small hotend faulted at 6 s per °C, not at 4 |
+  | `passive-ceiling` | 60..500 °C, and at most `max-temp` - `stuck-rise` | the hottest the surroundings make the heater while it is off, with a margin: an open printer in a 35 °C room with the nozzle warmed 15 °C by the bed reaches 50 °C, and a ceiling of 50 faulted it on sensor noise. An enclosure needs more (default 75; see below) |
+  | `device-window` | 12.5..120 s, and the rate bound as `heating-window` | 120 s is the device's cap (kiseki-proto `MAX_RUNAWAY_WINDOW_MS`) |
+  | `device-rise` | 0.5..12 °C, and the rate bound as `heating-rise` with `device-window` | at 0 the device's runaway rule never fires; a larger rise needs a window past the device's 120 s |
+  | `jump` | 5..100 °C, and converted at the curve's steepest point within a quarter of the ADC's full scale (`MAX_JUMP_DIVISOR`) | a small hotend heating at full power moves up to about 2 °C per 250 ms report, so below 5 °C a heat-up can trip it; above, a loose contact goes unseen |
+  | `stuck-time` | 10..600 s | the device faults a bit-identical reading held this long with the heater on: shorter can catch a quiet ADC at a steady hold (a judgement, not measured: the old lower end of 0.25 s faulted on two equal reports); cannot be off; the device counts at most 2400 reports (`MAX_STUCK_REPORTS`, 600 s at fw-core's 4 reports/s) |
+
+  The defaults (hotend / bed) are inside every range and meet every
+  bound between keys, except where the heater itself rules them out: a
+  bed with `max-target` below 40 °C (hotend 45 °C) needs a smaller
+  `hold-band`, a bang-bang hysteresis above 8 °C (bed; 13 °C hotend) a
+  wider one, and a model with `dead-time` above 20 s (bed 60 s) a larger
+  `stuck-rise`; the message then names the default.
+
+  What is tested (`tests/runaway_corners.rs`, kiseki-config): the rate
+  bound of "not heating" and of the device rule walked along its whole
+  line (every rise of the key's range, 0.25 °C steps to 4 °C then 1 °C,
+  at the shortest window accepted for it), and the other keys at their
+  strictest accepted values, on five simulated plants (two hotends,
+  three beds) at two targets each with bang-bang ±2 and ±10 and model
+  control: heat-up, hold, a part fan switching on, cool-down, no fault.
+  Idle, the strictest accepted stuck-on pairs and the lowest ceiling,
+  with bang-bang and model control (model `ambient` 22 °C): an enclosure
+  warming 1 °C/min to 45 °C, a nozzle warmed 10 °C by the bed, a 35 °C
+  room with the nozzle warmed 10 or 15 °C, no fault. The values the
+  reviews found faulting do fault there. The test shows that these
+  scenarios do not fault, not that no printer can: first-order plants
+  with a first-order sensor lag, ±0.1 °C noise from one seed, no ADC
+  quantisation, the device rules emulated in °C, a few fixed
+  surroundings. Not covered: a bed held close to its full-power
+  equilibrium trips "not heating" even with the defaults (K-783);
+  surroundings hotter than the passive ceiling need it raised.
 * `stuck-grace` is at least 10 s: it is also the window of the "stuck on"
   rate rule, and a shorter window never sees a rise, which would switch
   that rule off. `passive-ceiling` is at most `max-temp` - `stuck-rise`, so
   the rule can fire before the device's cut-off; the default 75 °C is
   lowered to that bound on a heater with a low `max-temp` (a chamber
   heater at `max-temp` 80 gets 70) with a warning naming the heater and
-  the new ceiling, an explicit value above it is refused. A chamber heater
-  therefore needs `max-temp` at least the temperature the bed warms the
-  chamber to + `stuck-rise`, or the rule faults it while it is off.
-  An enclosed printer whose chamber passes about 50 °C should raise the
-  hotend's `passive-ceiling` ([thermal.md](thermal.md) "Stuck on").
+  the new ceiling, an explicit value above it is refused. A lowered
+  default may be below the 60 °C lower end (it is not refused: the
+  heater's `max-temp` leaves no room); an explicit value cannot be. A
+  chamber heater therefore needs `max-temp` at least the temperature the
+  bed warms the chamber to + `stuck-rise`, or the rule faults it while
+  it is off. An enclosed printer whose chamber passes about 50 °C should
+  raise the hotend's `passive-ceiling` ([thermal.md](thermal.md) "Stuck
+  on").
 * A device node may say `heat-without-watchdog #true` (see
   [thermal.md](thermal.md)).
 
