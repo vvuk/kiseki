@@ -514,7 +514,10 @@ extruding more than `max-extrude-cross-section` mm^2 of filament per mm
 of path is refused (catches E in mm^3). **Cold extrusion** (user
 decision: 170 °C, per extruder): an E move is refused when queued unless
 the extruder's `heater` reads at least `min-extrude-temp` now (heat with
-M109 first); without a heater it is refused; `allow-cold-extrusion #true`
+M109 first); a move that feeds filament is also refused when the heater's
+target was turned down below `min-extrude-temp` (`M104 S0`,
+`TURN_OFF_HEATERS`, a fault) and none is queued again (set a target with
+M109; `docs/thermal.md`, "Cold extrusion at queue time"); without a heater it is refused; `allow-cold-extrusion #true`
 bypasses (only with the filament unloaded); a simulated printer without
 the extruder's heater allows it. A named heater that is not configured
 is an error.

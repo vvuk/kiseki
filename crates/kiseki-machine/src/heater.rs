@@ -24,6 +24,41 @@ use kiseki_thermal::control::{BangBang, ControlInput, Controller, ModelControlle
 use kiseki_thermal::model::{Sample, ThermalModel};
 use kiseki_thermal::monitor::{Alarm, Monitor, MonitorParams};
 use kiseki_thermal::sensor::Divider;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// The number of a heater's queued targets still in the queue: a
+/// [`QueuedTarget`] is taken when one is queued and travels inside the
+/// queued action, so the count drops when the action has run or is
+/// dropped with the queue (stop, fault), whichever happens. An all-off
+/// does not drop the queue: it gives the heater a fresh counter instead
+/// (the targets queued before it are no-ops when due), see
+/// `Peripherals::all_off_checked`.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct QueuedTargets(Arc<AtomicUsize>);
+
+impl QueuedTargets {
+    /// One more queued target until the returned token is dropped.
+    pub(crate) fn take(&self) -> QueuedTarget {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        QueuedTarget(self.0.clone())
+    }
+
+    /// Whether any queued target is still in the queue.
+    pub(crate) fn any(&self) -> bool {
+        self.0.load(Ordering::SeqCst) > 0
+    }
+}
+
+/// One queued target in the queue (see [`QueuedTargets`]).
+#[derive(Debug)]
+pub(crate) struct QueuedTarget(Arc<AtomicUsize>);
+
+impl Drop for QueuedTarget {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// Deadline of a heater command after the report it answers. PROPOSED:
 /// eight report periods, well below the device cap
@@ -125,6 +160,10 @@ pub(crate) struct HeaterRt {
     /// rose (the commit-time cold-extrusion rule: lowered from at least
     /// `min-extrude-temp` to below it).
     pub lowered_from: Option<f64>,
+    /// Queued targets (M104/M140 in a stream) not yet applied or dropped
+    /// (the queue-time cold-extrusion rule: with none, the target now is
+    /// the target in force when a move queued now runs).
+    pub(crate) queued: QueuedTargets,
     pub last_tick: Option<Tick>,
     /// Seconds of device time since the first report.
     pub time: f64,
@@ -333,6 +372,7 @@ impl HeaterRt {
             armed: true,
             rearm_grace: 0,
             lowered_from: None,
+            queued: QueuedTargets::default(),
         })
     }
 
@@ -589,6 +629,20 @@ pub(crate) fn device_config(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// A queued target counts until its token drops (run or dropped).
+    #[test]
+    fn queued_targets_count_until_dropped() {
+        let q = QueuedTargets::default();
+        assert!(!q.any());
+        let a = q.take();
+        let b = q.clone().take();
+        assert!(q.any());
+        drop(a);
+        assert!(q.any());
+        drop(b);
+        assert!(!q.any());
+    }
 
     /// A rising sensor (the Sovol Zero's hotend) gets its range the other
     /// way round from an NTC: raw_min = raw(min-temp), raw_hot =

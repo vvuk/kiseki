@@ -4370,6 +4370,11 @@ impl Inner {
                 AllowExtrusion.may_extrude()
             } else if let Some(g) = &self.guard {
                 g.may_extrude()
+            } else if de > 0.0 {
+                // Feeding: also a target turned down (`may_feed`).
+                // Retractions only need the reading (end G-code retracts
+                // after M104 S0).
+                self.peripherals.may_feed(x)
             } else {
                 self.peripherals.may_extrude(x)
             };
@@ -6004,7 +6009,7 @@ impl Machine {
     /// (`queue_action`). Not Ready (nothing can be queued): at once, as
     /// [`Machine::set_temperature`].
     pub fn queue_temperature(&self, heater: &str, target: f64) -> Result<(), MachineError> {
-        let (i, off_gen) = {
+        let (i, off_gen, token) = {
             let mut g = lock(&self.inner);
             Self::thermal_state(&g, "set a heater")?;
             let i = g.peripherals.heater(heater)?;
@@ -6026,17 +6031,25 @@ impl Machine {
                     })?;
             }
             // The off generation under the same lock as the checks: an
-            // all-off after this point drops the target (below).
-            (i, g.peripherals.off_gen)
+            // all-off after this point drops the target (below). The
+            // token marks the target as queued until the action has run
+            // or is dropped (the queue-time cold-extrusion rule leaves a
+            // move queued behind it to commit time).
+            (i, g.peripherals.off_gen, g.peripherals.queued_target(i))
         };
         self.queue_action(
             Duration::ZERO,
-            Box::new(move |ctx| match ctx.peripherals.as_deref_mut() {
-                // Queued before an all-off ([`Machine::turn_off_heaters`]):
-                // dropped, not an error (it must not reheat).
-                Some(th) if th.off_gen != off_gen => Ok(()),
-                Some(th) => th.apply_target(i, target, ctx.devices),
-                None => Err("no thermal state".into()),
+            Box::new(move |ctx| {
+                // Dropped after the target is applied (or with the
+                // action, unrun).
+                let _token = token;
+                match ctx.peripherals.as_deref_mut() {
+                    // Queued before an all-off ([`Machine::turn_off_heaters`]):
+                    // dropped, not an error (it must not reheat).
+                    Some(th) if th.off_gen != off_gen => Ok(()),
+                    Some(th) => th.apply_target(i, target, ctx.devices),
+                    None => Err("no thermal state".into()),
+                }
             }),
         )
     }

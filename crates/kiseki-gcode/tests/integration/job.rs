@@ -308,8 +308,11 @@ fn cancel_while_waiting_in_m109() {
 }
 
 /// The hotend turned off mid-print (below `min-extrude-temp` while
-/// extruding): a machine fault at commit time (user decision 2026-11-27),
-/// the job ends Failed.
+/// extruding): the job ends Failed, every target 0. The moves already
+/// queued meet the commit-time guard (a machine fault, user decision
+/// 2026-11-27) unless the next line read is refused first (K-406: the
+/// target is already 0 when it is queued; the job stops motion, no
+/// fault). Here the refusal comes first.
 #[test]
 fn cold_extrusion_mid_print_fails_the_job() {
     let cfg = config();
@@ -327,9 +330,38 @@ fn cold_extrusion_mid_print_fails_the_job() {
     let JobState::Failed(why) = &r.status.state else {
         panic!("{}", r.status.state)
     };
-    assert!(why.contains("cold extrusion"), "{why}");
-    assert!(matches!(m.state(), State::Faulted(_)));
+    println!("{why}; {}", m.state());
+    assert!(why.contains("extrusion refused"), "{why}");
+    assert!(why.contains("target is 0 °C"), "{why}");
+    assert_eq!(m.state(), State::Ready);
     assert!(m.temperatures().iter().all(|h| h.target == 0.0));
+    down(m, sim);
+}
+
+/// K-406: a file that turns the hotend off and waits for it, then
+/// extrudes on the still-hot nozzle: the job fails with the queue-time
+/// refusal at that line, the machine stays Ready (no fault), nothing was
+/// extruded.
+#[test]
+fn extrude_after_m104_s0_in_a_job_fails_the_job_without_a_fault() {
+    let cfg = config();
+    let (m, sim) = up(&cfg, 13);
+    let text =
+        "G28\nG1 Z5 F600\nM109 S200\nM83\nG1 E1 F300\nM104 S0\nM400\nG1 E5 F300\nG1 X50 F6000\n";
+    let r = job(text).run(&m, |_| {});
+    let JobState::Failed(why) = &r.status.state else {
+        panic!("{}", r.status.state)
+    };
+    println!("{why}");
+    assert!(why.contains("line 8"), "{why}");
+    assert!(why.contains("extrusion refused"), "{why}");
+    assert!(why.contains("target is 0 °C"), "{why}");
+    assert_eq!(r.exit_code(), 1);
+    assert_eq!(m.state(), State::Ready);
+    assert_eq!(m.motion_stats().last_fault, None);
+    let xs = cfg.extruder.as_ref().unwrap().stepper;
+    let e = sim.motor_steps()[xs] as f64 / cfg.steppers[xs].steps_per_mm();
+    assert!((e - 1.0).abs() < 0.01, "{e}");
     down(m, sim);
 }
 

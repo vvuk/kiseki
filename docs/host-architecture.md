@@ -1820,7 +1820,11 @@ The seams below were built for thermal support, which is now connected.
   `allow-cold-extrusion #true` bypasses; a simulator without the
   extruder's heater allows; `Machine::set_extrusion_guard` overrides (tests
   of motion only). So `M104 S210` followed at once by extrusion is refused
-  unless an `M109` made the hotend hot first; slicers emit M109 first.
+  unless an `M109` made the hotend hot first; slicers emit M109 first. A
+  feeding move is also refused when the target was turned down below the
+  minimum and no queued target of the heater is pending
+  (`Peripherals::may_feed`, `docs/thermal.md` "Cold extrusion at queue
+  time"); the commit-time check covers the rest.
 * **Thermal fault mid-print** (device-latched or host monitor): heaters
   off, Faulted, motion halted, the queue dropped; queued actions of
   dropped moves (a later M106, M104) never fire; fans keep running.

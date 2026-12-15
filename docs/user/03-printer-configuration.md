@@ -182,8 +182,15 @@ extruder {
 ```
 
 **Cold extrusion.** Extrusion is refused while the hotend is below its
-`min-extrude-temp` (170 °C by default). `allow-cold-extrusion #true` turns
-the check off, for running an extruder with no filament loaded.
+`min-extrude-temp` (170 °C by default). It is also refused once the
+hotend's target has been turned down below that minimum (`M104 S0`,
+`TURN_OFF_HEATERS`, or a fault followed by `M999`), even while the
+nozzle is still hot: set a target again (`M109 S<temp>`) to extrude.
+Retracting still works. If the target is turned down by a line already
+queued ahead of an extruding move, that move cannot be refused in
+advance; it stops the machine with a fault when it is about to run.
+`allow-cold-extrusion #true` turns the check off, for running an extruder
+with no filament loaded.
 
 **Pressure advance** moves the extruder ahead by `pressure-advance` times
 the filament speed. Typical values are 0.02 to 0.08 for direct drive and

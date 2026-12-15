@@ -764,6 +764,11 @@ impl Peripherals {
         let mut errs = Vec::new();
         for h in &mut self.heaters {
             h.clear_target();
+            // Targets queued before the all-off are no-ops when they
+            // come due (off generation): a fresh count, so their tokens
+            // (which decrement the orphaned one) no longer count as
+            // pending for the queue-time cold-extrusion rule.
+            h.queued = crate::heater::QueuedTargets::default();
             let dev = h.cfg.output.device;
             let why = if failed(dev) {
                 Some("link failed".to_string())
@@ -940,19 +945,51 @@ impl Peripherals {
     /// low `min-extrude-temp` with target 0).
     pub fn may_keep_extruding(&self, x: &kiseki_config::ExtruderConfig) -> Result<(), String> {
         self.may_extrude(x)?;
-        let name = x.heater.as_deref().unwrap_or_default();
-        match self.heaters.iter().find(|h| h.cfg.name == name) {
-            Some(h)
-                if h.target < x.min_extrude_temp
-                    && h.lowered_from.is_some_and(|f| f >= x.min_extrude_temp) =>
-            {
-                Err(format!(
-                    "heater `{name}` target {:.1} °C is below `min-extrude-temp` {:.0} °C",
-                    h.target, x.min_extrude_temp
-                ))
-            }
+        match self.lowered(x) {
+            Some(h) => Err(format!(
+                "heater `{}` target {:.1} °C is below `min-extrude-temp` {:.0} °C",
+                h.cfg.name, h.target, x.min_extrude_temp
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// The cold-extrusion guard at queue time for a move that feeds
+    /// filament (E increases): [`Peripherals::may_extrude`], and the
+    /// commit-time target rule of [`Peripherals::may_keep_extruding`]
+    /// applied now when no queued target of that heater is still in the
+    /// queue (then the target now is the one in force when the move runs;
+    /// a queued target ahead of the move leaves the rule to commit time).
+    /// Turns the commit-time fault after `M104 S0`, `TURN_OFF_HEATERS` or
+    /// a recover into a refusal before anything moves.
+    pub fn may_feed(&self, x: &kiseki_config::ExtruderConfig) -> Result<(), String> {
+        self.may_extrude(x)?;
+        match self.lowered(x) {
+            Some(h) if !h.queued.any() => Err(format!(
+                "heater `{}` target is {:.0} °C, turned down below `min-extrude-temp` {:.0} °C \
+                 (set a target again to extrude: M109 S<temp>)",
+                h.cfg.name, h.target, x.min_extrude_temp
+            )),
             _ => Ok(()),
         }
+    }
+
+    /// The extruder's heater when its target was lowered from at least
+    /// `min-extrude-temp` to below it (a heater never heated may sit at a
+    /// low `min-extrude-temp` with target 0: not lowered).
+    fn lowered(&self, x: &kiseki_config::ExtruderConfig) -> Option<&HeaterRt> {
+        let name = x.heater.as_deref()?;
+        self.heaters.iter().find(|h| {
+            h.cfg.name == name
+                && h.target < x.min_extrude_temp
+                && h.lowered_from.is_some_and(|f| f >= x.min_extrude_temp)
+        })
+    }
+
+    /// A token counting one queued target of heater `i` until dropped
+    /// (see [`Peripherals::may_feed`]).
+    pub(crate) fn queued_target(&self, i: usize) -> crate::heater::QueuedTarget {
+        self.heaters[i].queued.take()
     }
 
     /// Heater by name.

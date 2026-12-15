@@ -75,8 +75,11 @@ Kiseki at the same time.)
 
 Dropping the hotend target below `min-extrude-temp` while the nozzle is
 still hot (`M104 S0`, `TURN_OFF_HEATERS`, or a fault followed by `recover`)
-and then extruding is a machine fault, even though the nozzle is hot. Set
-a target at or above `min-extrude-temp` again first.
+and then extruding is refused, even though the nozzle is hot; a print
+job ends failed at that line. Set a target at or above `min-extrude-temp`
+again first. When the target drops while extruding moves are already
+queued (an `M104 S0` mid-stream, or the target set to 0 from elsewhere
+during a print), those moves stop with a machine fault instead.
 
 ### The watchdog
 

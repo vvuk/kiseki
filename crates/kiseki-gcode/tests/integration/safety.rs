@@ -266,23 +266,171 @@ fn turn_off_heaters_stops_queued_extrusion_cleanly() {
     end(m, sim);
 }
 
-/// Review finding 5 (documented in `docs/thermal.md`, "Cold extrusion at
-/// commit time"): after an idle `TURN_OFF_HEATERS` with the nozzle still
-/// hot, an extruding move faults as after `M104 S0`; once a hot target is
-/// set again (equal, or lower but above the minimum), extrusion runs.
+/// Extruder motor position, mm.
+fn e_mm(m: &Machine, sim: &SimPrinter) -> f64 {
+    let xs = m.config().extruder.as_ref().unwrap().stepper;
+    sim.motor_steps()[xs] as f64 / m.config().steppers[xs].steps_per_mm()
+}
+
+/// `G1 E5` on the still-hot nozzle: refused when queued (K-406), nothing
+/// moves, the machine stays Ready.
+fn feed_is_refused(m: &Machine, sim: &SimPrinter, it: &mut Interpreter) {
+    m.wait_idle().unwrap();
+    let t = m.temperatures();
+    let hot = t.iter().find(|h| h.name == "hotend").unwrap();
+    assert!(hot.temp.unwrap() > 170.0, "{hot:?}");
+    let e0 = e_mm(m, sim);
+    let msg = it.run_line(m, "G1 E5 F300", 1).unwrap_err().to_string();
+    println!("{msg}");
+    assert!(msg.contains("extrusion refused"), "{msg}");
+    assert!(msg.contains("heater `hotend` target is 0 °C"), "{msg}");
+    assert!(msg.contains("M109"), "{msg}");
+    m.wait_idle().unwrap();
+    assert_eq!(m.state(), State::Ready);
+    assert_eq!(e_mm(m, sim), e0);
+    // A retraction on the hot nozzle still runs (end G-code retracts
+    // after M104 S0), and a new target lets it extrude again.
+    lines(m, it, &["G1 E-1 F300", "M109 S200", "G1 E5 F300"]);
+    m.wait_idle().unwrap();
+    assert_eq!(m.state(), State::Ready);
+    assert!(
+        (e_mm(m, sim) - e0 - 4.0).abs() < 0.01,
+        "{}",
+        e_mm(m, sim) - e0
+    );
+}
+
+/// K-406: after `M104 S0` at rest the target in force when a move runs is
+/// already 0, so an extruding move is refused when queued, not faulted at
+/// commit.
+#[test]
+fn m104_s0_at_rest_then_extrude_is_refused() {
+    let (m, sim) = up(33);
+    let mut it = Interpreter::default();
+    lines(
+        &m,
+        &mut it,
+        &["G28", "G1 Z5 F600", "M109 S200", "M83", "M104 S0"],
+    );
+    feed_is_refused(&m, &sim, &mut it);
+    end(m, sim);
+}
+
+/// K-406: after a fault and recover (every target cleared), an extruding
+/// move on the still-hot nozzle is refused when queued. The `M104` is
+/// queued behind a travel and the failing action, so it is still in the
+/// queue when the fault drops it (not a matter of timing).
+#[test]
+fn recover_then_extrude_is_refused() {
+    let (m, sim) = up(34);
+    let mut it = Interpreter::default();
+    lines(&m, &mut it, &["G28", "G1 Z5 F600", "M109 S200", "M83"]);
+    lines(&m, &mut it, &["G1 X100 F600"]);
+    m.queue_action(Duration::ZERO, Box::new(|_| Err("injected".into())))
+        .unwrap();
+    lines(&m, &mut it, &["G1 X120 F600", "M104 S200"]);
+    assert!(m.wait_idle().is_err());
+    assert!(matches!(m.state(), State::Faulted(_)), "{}", m.state());
+    m.recover().unwrap();
+    m.enable().unwrap();
+    lines(&m, &mut it, &["G28", "G1 Z5 F600"]);
+    feed_is_refused(&m, &sim, &mut it);
+    end(m, sim);
+}
+
+/// K-406: a target queued behind a long travel is dropped by
+/// `stop_motion`; it no longer counts as pending, so the feed is refused.
+#[test]
+fn stop_motion_drops_the_queued_target() {
+    let (m, sim) = up(37);
+    let mut it = Interpreter::default();
+    lines(
+        &m,
+        &mut it,
+        &["G28", "G1 Z5 F600", "M109 S200", "M83", "M104 S0", "M400"],
+    );
+    lines(&m, &mut it, &["G1 X100 F600", "M104 S200"]);
+    m.stop_motion("test").unwrap();
+    feed_is_refused(&m, &sim, &mut it);
+    end(m, sim);
+}
+
+/// K-406: a target queued before `TURN_OFF_HEATERS` is a no-op when it
+/// comes due and does not count as pending: the feed is refused when
+/// queued, not accepted and faulted at commit.
+#[test]
+fn target_queued_before_all_off_does_not_defer_the_feed() {
+    let (m, sim) = up(38);
+    let mut it = Interpreter::default();
+    lines(&m, &mut it, &["G28", "G1 Z5 F600", "M109 S200", "M83"]);
+    lines(&m, &mut it, &["G1 X100 F600", "M104 S210"]);
+    m.turn_off_heaters().unwrap();
+    // No wait before the line: the stale target is still in the queue.
+    let msg = it.run_line(&m, "G1 E5 F300", 1).unwrap_err().to_string();
+    assert!(msg.contains("extrusion refused"), "{msg}");
+    m.wait_idle().unwrap();
+    assert_eq!(m.state(), State::Ready);
+    end(m, sim);
+}
+
+/// K-406: a queued `M104 S0` ahead of an extruding move leaves that move
+/// to the commit-time guard (the target is still hot when it is queued):
+/// the queue stops there with a fault, exactly as before.
+#[test]
+fn queued_m104_s0_mid_stream_still_stops_at_commit() {
+    let (m, sim) = up(35);
+    let mut it = Interpreter::default();
+    lines(&m, &mut it, &["G28", "G1 Z5 F600", "M109 S200", "M83"]);
+    let e0 = e_mm(&m, &sim);
+    // The second move (20 s) outlasts the commit horizon: its pieces
+    // still to commit when the M104 S0 is applied stop there.
+    let r = ["G1 E3 F300", "M104 S0", "G1 E20 F60"]
+        .iter()
+        .enumerate()
+        .try_for_each(|(i, l)| {
+            it.run_line(&m, l, i + 1)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+        .and_then(|_| m.wait_idle().map_err(|e| e.to_string()));
+    let msg = r.unwrap_err();
+    println!("{msg}");
+    assert!(msg.contains("cold extrusion"), "{msg}");
+    assert!(matches!(m.state(), State::Faulted(_)), "{}", m.state());
+    let fed = e_mm(&m, &sim) - e0;
+    assert!(fed < 3.0 + 1.6, "fed {fed} mm");
+    end(m, sim);
+}
+
+/// K-406: a queued target ahead of the move that raises it again keeps
+/// the move (the queue-time rule only refuses when no queued target of the
+/// heater is pending).
+#[test]
+fn queued_target_ahead_of_the_move_lets_it_extrude() {
+    let (m, sim) = up(36);
+    let mut it = Interpreter::default();
+    lines(&m, &mut it, &["G28", "G1 Z5 F600", "M109 S200", "M83"]);
+    m.turn_off_heaters().unwrap();
+    let e0 = e_mm(&m, &sim);
+    lines(&m, &mut it, &["M104 S200", "G1 E2 F300"]);
+    m.wait_idle().unwrap();
+    assert_eq!(m.state(), State::Ready);
+    assert!((e_mm(&m, &sim) - e0 - 2.0).abs() < 0.01);
+    end(m, sim);
+}
+
+/// Review finding 5 (documented in `docs/thermal.md`, "Cold extrusion"):
+/// after an idle `TURN_OFF_HEATERS` with the nozzle still hot, an
+/// extruding move is refused as after `M104 S0` (K-406: when queued, no
+/// fault); once a hot target is set again (equal, or lower but above the
+/// minimum), extrusion runs.
 #[test]
 fn turn_off_heaters_at_rest_then_extrude_needs_a_new_target() {
     let (m, sim) = up(32);
     let mut it = Interpreter::default();
     lines(&m, &mut it, &["G28", "G1 Z5 F600", "M109 S200", "M83"]);
     m.turn_off_heaters().unwrap();
-    let r = it
-        .run_line(&m, "G1 E5 F300", 1)
-        .map_err(|e| e.to_string())
-        .and_then(|_| m.wait_idle().map_err(|e| e.to_string()));
-    let msg = r.unwrap_err();
-    assert!(msg.contains("cold extrusion"), "{msg}");
-    assert!(matches!(m.state(), State::Faulted(_)), "{}", m.state());
+    feed_is_refused(&m, &sim, &mut it);
     end(m, sim);
 
     for (first, second) in [(200.0, 200.0), (200.0, 175.0)] {

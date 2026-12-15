@@ -1187,16 +1187,37 @@ Simulated hotend: gain 607 (true 597), τ 231 s (224), dead time 1.8 s
   (`cold extrusion while printing: …`): heaters off, devices halted, queue
   dropped, homing lost, `recover` needed; a running job ends Failed.
   DECIDED (user, 2026-11-27). The queue-time refusal before any motion
-  stays a plain error. So after `TURN_OFF_HEATERS`, or a fault then
-  `recover`, with the nozzle still hot, an extruding move faults exactly
-  as after `M104 S0` (even at rest, from the console): the dropped target
-  counts, not the reading. A new hotend target at or above the minimum
-  (`M104`/`M109`, at once or queued before the move) clears it; that is
-  how to extrude again. The queue-time check (`may_extrude`) looks at the
-  reading only, so such a move passes it and is stopped at commit. Long
-  extruding moves are queued in pieces of at
-  most 1 s, so the check repeats at least every second (PROPOSED). Tests:
-  `crates/kiseki-gcode/tests/integration/safety.rs`.
+  stays a plain error. A new hotend target at or above the minimum
+  (`M104`/`M109`, at once, or queued when no motion is ahead of the
+  move) clears a lowered target; that is how to extrude again. Long extruding moves are queued
+  in pieces of at most 1 s, so the check repeats at least every second
+  (PROPOSED). Tests: `crates/kiseki-gcode/tests/integration/safety.rs`.
+* Cold extrusion at queue time (K-406): a move is refused when queued
+  (`extrusion refused: …`, a plain error, nothing moves, the machine stays
+  Ready) when the reading is below `min-extrude-temp`, and, for a move that
+  feeds filament, when the target is lowered as above **and no queued
+  target of that heater is still in the queue**. The rule is "the target
+  in force when the move runs": with no queued `M104`/`M140` for the
+  heater pending, that is the target now (an all-off or fault only lowers
+  it further, and the commit-time check stays). With one pending, the
+  move is left to the commit-time check. That check judges the target
+  at commit time, which is up to the commit horizon (about 250 ms) before
+  the move runs, so it does not see a raise queued ahead of the move
+  while motion is still running: at rest the raise fires at once and the
+  move runs; behind queued motion the move is committed first and faults
+  (use `M109` to set a target again; K-406 follow-up). So after `M104 S0` (applied), `TURN_OFF_HEATERS`, or
+  a fault then `recover`, with the nozzle still hot, `G1 E5` is refused
+  with `heater `hotend` target is 0 °C, turned down below
+  `min-extrude-temp` 170 °C (set a target again to extrude: M109 S<temp>)`;
+  a file job ends Failed with that error at that line and stops motion
+  (no fault). A queued `M104 S0` mid-stream ahead of an extruding move
+  still stops that move at commit with the fault above. Retractions only
+  need the reading (end G-code retracts after `M104 S0`). Each queued
+  target holds a counter token (`heater::QueuedTargets`) that drops when
+  its action runs or is dropped with the queue, so a target dropped by a
+  stop or fault is not counted as pending. An all-off does not drop the
+  queue, so it gives each heater a fresh counter: targets queued before
+  it are no-ops when due and no longer count.
 * Console heater changes during a daemon job (`docs/daemon-proposal.md`
   section 16, PROPOSED): `M104`/`M140`/`M106`/`M107` from the console act
   at once through `set_temperature`/`set_fan` (the same checks as an idle

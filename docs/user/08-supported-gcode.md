@@ -139,9 +139,11 @@ and it latches nothing; the next line can heat again. Use `estop` to stop
 everything.
 
 After `TURN_OFF_HEATERS` or `M104 S0` the hotend has no target. An
-extruding move then faults the machine, even while the nozzle is still
-hot. Set a hotend target at or above `min-extrude-temp` before extruding
-again.
+extruding move is then refused, even while the nozzle is still hot (a
+retraction is not). Set a hotend target at or above `min-extrude-temp`
+before extruding again. An `M104 S0` queued ahead of extruding moves in
+the same stream stops them with a machine fault when they are about to
+run.
 
 ```text
 TEMPERATURE_WAIT SENSOR=bed: no sensor `bed` (sensors: chamber)
