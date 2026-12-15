@@ -1,6 +1,6 @@
 # Motor groups: coupled motors share one step schedule
 
-Status: **design; slice 1 built on a branch, not landed.** Section 15
+Status: **design; slice 1 (K-810) reviewed and landed with K-810.** Section 15
 lists what the user decided (2026-12-14, three rounds; also in
 `docs/decisions.md`, "Motor groups"). Every other design choice in this
 document is **PROPOSED**; unresolved points are marked **OPEN** (section
@@ -273,6 +273,7 @@ u8 }` (`invert`: motor mask, relative to the leader; read only on a join)
 | join a split group | computes `K` per member (section 4), rewrites the schedule table (section 7), returns the state with the new grouping's limit |
 | join a joined group, same `invert` | nothing; returns the state (idempotent: `K` is **not** recomputed) |
 | join a joined group, other `invert` | refused `Mismatch` (the host splits first) |
+| join with `invert` naming the leader or a motor outside the group, or inverting one of two members on one DIR pin relative to the other | refused (`BadInvert` in slice 1's merger; the host sends each member's config `invert-direction` XOR the leader's) |
 | split a joined group | derived positions become the members' own, table rewritten, returns the state and limit |
 | split a split group | nothing; returns the state (idempotent) |
 | any motor of the device busy (`busy`: active, staged, or segments queued) | refused `Busy` |
@@ -734,8 +735,8 @@ hwtests 270-272 and 285, and the H7 ring tests 394-396 on the Zero):
 
 ## As built: slice 1 (K-810)
 
-Built on bookmark `k810` (change `tmnlnkvr`), **not yet reviewed or
-landed**; nothing instantiates it yet (slice 4). Module
+Built on bookmark `k810` (change `tmnlnkvr`), **reviewed, with one fix
+round, landed with K-810**; nothing instantiates it yet (slice 4). Module
 `kiseki_fw_support::motor_group` (no_std, no alloc, no `unsafe`, no
 atomics of its own); `step_event_ring.rs`, `h7_ring`, `g0_ring` and every
 caller unchanged.
@@ -746,8 +747,8 @@ caller unchanged.
   into one item). `GroupMerger<M, W>::with_ports(bits, step_words, driven,
   groups: [u8; 4], period, timing, budget)`, every group split at
   construction; `join(group, invert)` and `split(group)` live in the
-  merger, with idempotence, `Mismatch`, `Busy` and `NoSuchGroup`, so fw-core
-  maps them onto `MotorGroupError`. `Cursor`, `Track`, `fresh` and the
+  merger, with idempotence, `Mismatch`, `Busy`, `NoSuchGroup` and
+  `BadInvert` (below), so fw-core maps them onto `MotorGroupError`. `Cursor`, `Track`, `fresh` and the
   merge loop are copies of `Merger`'s (private there).
 * **Handover** as section 7. A join or split refuses only when an
   **affected** track has anything staged or loaded; other live tracks are
@@ -756,7 +757,18 @@ caller unchanged.
 * **DIR list:** one DIR event per item, all at the same `due` (the order
   clamp keeps them ordered), then `pin` and `allowed = due + dir_setup`
   once. A ring that fills in the middle of a list takes the lost path
-  (`InternalError`), as `Merger` on a full ring.
+  (`InternalError`), as `Merger` on a full ring, and leaves the
+  schedule's DIR **unknown** (`pin = 0`: the items already pushed play,
+  so the ports no longer share one level; the next entry writes every
+  item first). Correctness after a loss does not depend on the caller
+  clearing.
+* **Inversion masks are checked** (`join` refuses `BadInvert`, nothing
+  changed): a mask with the leader's bit or a bit outside the group (the
+  mask is relative to the leader), and a mask that would set and reset one
+  DIR pin in one word (two members on one DIR pin, one inverted relative
+  to the other: BSRR's set half wins, so the inverted member would turn
+  the wrong way). The pure `ScheduleTable::grouped` still ignores such
+  bits; `join` is the gate.
 * **Counts once per group.** `MergeStats::steps` and `RingEvent::steps`
   count schedule steps: a joined group counts once. **For slice 2:** a
   lock-out's dropped count (`EventRing::steps_in`) is per schedule, so
@@ -769,26 +781,69 @@ caller unchanged.
   within every budget, and **a join never lowers the limit**. The pinned
   values match section 7; "A only" and "B only" on the AWD shape give 1.
   `build.rs`'s per-board assert is slice 4.
-* **Tests** (11): the section 9 slice 1 tests, plus
+* **Equivalence.** With every group split, `GroupMerger` pushes
+  `Merger`'s events and keeps its statistics for any input **on the
+  driven slots**; a sample on a slot outside `driven` is counted lost
+  (where `Merger` stages it), so the board locks out instead of pulsing
+  an unconfigured socket.
+* **Tests** (19): the section 9 slice 1 tests, plus
   `group_join_keeps_the_latest_members_hold` (the join half of the
   instants rule), `group_idle_near_a_wrap_forgets_the_last_move` (K-802),
   a seeded join/split test (random masks and moves, player late), and
   table and validation tests. The differential test compared over 100 000
   events, inert slots, ring full and the counter wrap included. Mutation
-  checks of each handover rule made a test fail.
+  checks of each handover rule made a test fail. The review added six
+  (kept as regression tests: rewrites right after a merge with the ring
+  not drained, the differential at the wrap and i16 edges, a sample on an
+  undriven slot, hostile inputs, rewrites with other tracks staged, the
+  shared DIR pin), and the fix round three:
+  `group_partial_dir_list_leaves_dir_unknown`,
+  `group_handover_keeps_the_least_period_with_short_dir_times` (with DIR
+  setup and hold of one tick the handed-over earliest next step is what
+  keeps the least period; the review found that mutation surviving), and
+  the `BadInvert` cases in `group_rewrite_refused_with_pending_steps`. A
+  const assert pins that the shipped timings (`for_tick`, `for_h7`, 1 to
+  64 MHz) have `high + dir_hold + dir_setup >= min_period`, so the DIR
+  rules alone keep the least period across a rewrite there and the copied
+  instants are the backstop.
 * **Tick code**, measured in a standalone build, not inside an image:
   `GroupMerger::tick_end` 814 to 970 instructions on thumbv7em and 1 073
   to 1 352 on thumbv6m over the shapes tried, within `check-tick-code.sh`'s
   bound of 1 460 for `Merger`; its own line is slice 4.
-* **Byte-identical:** `skr-precise-ring` and `zero-main-precise-ring`
-  identical in every loaded section and in the plan text (the ELF differs
-  only in defmt symbol names in debug sections); the other images of
-  `fw/test-configs/` not compared.
+* **Byte-identical:** `skr-precise-ring`, `zero-main-precise-ring`,
+  `manta-sockets` and `eddy-usb` identical in their loadable binary and
+  allocated sections (the ELF differs only in defmt symbol names in
+  debug sections); none instantiates `GroupMerger`. The other images of
+  `fw/test-configs/` were not compared.
+* **Stack at join and split.** `rebuild` holds a new table, tracks, STEP
+  words, slot map and the handover track at once: about 1.8 KiB at
+  `<8, 5>` (`ScheduleTable<8, 5>` 960 bytes, `[Track; 8]` 576), up to
+  about 2.8 KiB if `grouped`'s result is not built in place (`<5, 3>`:
+  about half). Not reduced in slice 1 (an in-place rebuild of the tracks
+  is not a small change). **For slices 2 and 4:** the context that runs a
+  join (OPEN, section 5) needs this much stack; slice 4 checks it in the
+  image's stack budget.
+
+Records for later slices (from the review):
+
+* **Slice 3, host:** the `invert` mask of `MotorGroupSet` is relative to
+  the leader: per member, its config `invert-direction` XOR the leader's.
+  Sending the absolute config bits is refused (`BadInvert`) when the
+  leader is inverted. A test with an inverted leader belongs there.
+* **Slice 3, config check:** members of one group that share a DIR pin
+  must have the same `invert-direction`; refuse the config otherwise (the
+  device refuses the join too).
+* **Slice 2:** map `BadInvert` onto a `MotorGroupError`; the dropped count
+  of a lock-out applies to every member of a joined group (above).
+* **Slice 4:** the joined limit leaves almost no slack in the cost model
+  (bigfoot joined: 698 of 700 device ticks), and a group reversal pushes
+  one DIR event per DIR port, outside the model as on plain images: the
+  tick measurement at the joined shape includes Z reversals at the
+  limit. `check-tick-code.sh` has no H7 line; the `GroupMerger::tick_end`
+  line and any H7 group image check are slice 4.
 
 Implementer's choices, **PROPOSED** (not decided):
 
-* `invert` bits outside the group or on the leader are ignored, not
-  refused;
 * a group of one motor is accepted (joining it changes nothing); an empty
   group index is `NoSuchGroup`;
 * the DIR list per schedule is sized by the motor count `M`, not by the

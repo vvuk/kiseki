@@ -17,6 +17,10 @@
 //!   time-ordered ring of BSRR writes (grouping, DIR as its own event,
 //!   coarsening above the event budget), the compare interrupt's player
 //!   against `StepIo`, the cost model and the advertised limit.
+//! * [`motor_group`] (no_std): motor groups on the precise-ring output:
+//!   the schedule table, `GroupMerger` beside the unchanged `Merger` (live
+//!   tracks, DIR per port of a group, join and split with the track
+//!   handover), the limit of every grouping. Not used by any image yet.
 //! * [`step_ring`] (no_std): precise step output by DMA playback: the
 //!   interval entries rendered into per-port rings of BSRR words with the
 //!   slot clamps, clearing, the exact unplayed-step count at a stop, the
@@ -112,6 +116,7 @@ mod lis2dw12_task_tests;
 // every image's symbol hashes and with them the function order.
 pub mod log_ring;
 pub mod mailbox;
+pub mod motor_group;
 pub mod neopixel;
 pub mod otg_in_abort;
 pub mod pwm;
