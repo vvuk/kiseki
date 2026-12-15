@@ -2083,6 +2083,8 @@ mod at_rest_tests {
             unreachable: Vec::new(),
             recovered: Vec::new(),
             reference_uncertainty: None,
+            late_steps: None,
+            step_lags: Vec::new(),
         }
     }
 

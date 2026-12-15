@@ -67,7 +67,17 @@ A simulated device runs in one of two ways:
 
 * **on a thread in real time** (`spawn`, `spawn_can`, `spawn_pty`), behind any link: an
   in-memory link, a pty with the serial framing, or SocketCAN. The
-  `ks-sim` binary does this.
+  `ks-sim` binary does this. The loop services the device every pass
+  (about every 20 µs); when the thread was starved for more than a motion
+  tick, it first runs each missed motion tick with the device clock held
+  at that tick's scheduled time, as the virtual-time device runs them,
+  then handles the datagram and services at real time (K-793: a late pass
+  hit the catch-up cap and left the steps behind the clock the endstops
+  are read on). At most 4000 missed ticks per pass; not while the clock
+  is frozen (`freeze_clock` models a stalled timer, which jumps).
+  `SimHandle::starve_motion(period, held)` holds the motion tick off for
+  `held` of every `period` device ticks, in either mode, to test late
+  motion ticks.
 * **as events in a virtual-time world** (`spawn_virtual`, `spawn_can_virtual`): each motion tick
   and each link delivery is a scheduled callback.
 

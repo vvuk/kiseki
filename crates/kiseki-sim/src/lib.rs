@@ -869,6 +869,11 @@ pub struct SimClock {
     rate: f64,
     /// `NOT_FROZEN`, or the tick the clock is frozen at.
     frozen: Arc<AtomicU64>,
+    /// The tick this copy reads while set (not shared with the other
+    /// copies): the real-time device loop holds its HAL's clock at a
+    /// missed motion tick's scheduled tick while it runs that tick
+    /// (`run_with`, K-793). Below a freeze.
+    held: Option<Tick>,
 }
 
 const NOT_FROZEN: u64 = u64::MAX;
@@ -882,7 +887,12 @@ impl SimClock {
             base: cfg.initial_tick,
             rate: f64::from(cfg.tick_rate_hz) * (1.0 + cfg.drift_ppm * 1e-6) * cfg.time_scale,
             frozen: Arc::new(AtomicU64::new(NOT_FROZEN)),
+            held: None,
         }
+    }
+
+    fn is_frozen(&self) -> bool {
+        self.frozen.load(Ordering::Relaxed) != NOT_FROZEN
     }
 
     /// Ground truth: the real instant at which the (running, unfrozen)
@@ -919,9 +929,10 @@ impl SimClock {
 
 impl Clock for SimClock {
     fn now(&self) -> Tick {
-        match self.frozen.load(Ordering::Relaxed) {
-            NOT_FROZEN => self.running_now(),
-            t => t as Tick,
+        match (self.frozen.load(Ordering::Relaxed), self.held) {
+            (NOT_FROZEN, Some(t)) => t,
+            (NOT_FROZEN, None) => self.running_now(),
+            (t, _) => t as Tick,
         }
     }
 }
@@ -1718,6 +1729,7 @@ pub struct SimHandle {
     eddy_probe: Arc<Mutex<SimEddyProbe>>,
     accel: Option<Arc<Mutex<SimAccel>>>,
     dma: Arc<DmaSwitches>,
+    starve: Arc<AtomicU64>,
     join: Option<kiseki_time::Joiner<Result<(), SimError>>>,
     /// Virtual-time device: set when it ended (`""`: stopped, else the
     /// link error).
@@ -1879,6 +1891,22 @@ impl SimHandle {
         self.overrun.store(true, Ordering::Relaxed);
     }
 
+    /// Test hook: a starved motion interrupt. In every `period` device
+    /// ticks (counted from tick 0 of the device clock) the motion ticks of
+    /// the first `held` ticks do not run (held off, as behind a
+    /// higher-priority interrupt); the first one after runs late and
+    /// catches up at most `CATCH_UP` samples per motor per tick, so the
+    /// motors' steps lag the device clock (K-793). `held == 0` or
+    /// `period == 0` turns it off.
+    pub fn starve_motion(&self, period: u32, held: u32) {
+        let v = if period == 0 || held == 0 {
+            0
+        } else {
+            (u64::from(period) << 32) | u64::from(held.min(period))
+        };
+        self.starve.store(v, Ordering::Relaxed);
+    }
+
     /// Test hook: the device raises `f` (its `tick` is set to the device's
     /// now) at its next tick: with `lock_out` as the firmware's lock-outs
     /// (`MotionCtx::lock_out`: latched until reset, `ClearFault` cannot
@@ -1971,6 +1999,7 @@ where
         eddy_probe: new_eddy_probe(&cfg),
         accel: new_accel(&cfg),
         dma: Arc::default(),
+        starve: Arc::default(),
     };
     run_with(link, cfg, outputs, stop, hooks)
 }
@@ -1998,6 +2027,9 @@ struct Hooks {
     accel: Option<Arc<Mutex<SimAccel>>>,
     /// [`SimHandle::dma`].
     dma: Arc<DmaSwitches>,
+    /// [`SimHandle::starve_motion`]: period and held ticks packed
+    /// (`period << 32 | held`), 0 = off.
+    starve: Arc<AtomicU64>,
 }
 
 fn new_accel(cfg: &SimConfig) -> Option<Arc<Mutex<SimAccel>>> {
@@ -2048,6 +2080,12 @@ trait Core: Send {
     /// `kiseki/bootloader/enter` was accepted (and its reply sent by the
     /// last `service`): the device goes away.
     fn rebooting(&self) -> bool;
+    /// The device clock now, and whether it is frozen
+    /// ([`SimHandle::freeze_clock`]).
+    fn clock_now(&self) -> (Tick, bool);
+    /// Hold the device clock at `at` (`None`: release it) for the
+    /// services that follow (see [`run_with`]).
+    fn hold_clock(&mut self, at: Option<Tick>);
 }
 
 type SimM<const M: usize> = kiseki_fw_core::MotionCtx<'static, M, SIM_QUEUE, SIM_PIN_SLOTS>;
@@ -2358,6 +2396,14 @@ impl<const M: usize> CoreN<M> {
 }
 
 impl<const M: usize> Core for CoreN<M> {
+    fn clock_now(&self) -> (Tick, bool) {
+        (self.hal.clock.now(), self.hal.clock.is_frozen())
+    }
+
+    fn hold_clock(&mut self, at: Option<Tick>) {
+        self.hal.clock.held = at;
+    }
+
     fn handle(&mut self, msg: &[u8]) {
         if !self.hooks.mute.load(Ordering::Relaxed) {
             if self.cfg.record_segments {
@@ -2418,13 +2464,22 @@ impl<const M: usize> Core for CoreN<M> {
         // DMA playback: a motion tick the switches skip does not run at all
         // (a hung motion interrupt); the pacer plays on to the gate.
         let dma_skip = hal.dma.is_some() && hal.dma_switches.take_skip();
+        // A starved motion interrupt (`SimHandle::starve_motion`): this
+        // motion tick does not run at all.
+        let starved = match hooks.starve.load(Ordering::Relaxed) {
+            0 => false,
+            v => {
+                let (period, held) = ((v >> 32) as u32, v as u32);
+                hal.clock.now() % period.max(1) < held
+            }
+        };
         if dma_skip {
             hal.dma_play();
             if let Some(d) = hal.dma.as_mut() {
                 d.count_skip();
             }
         }
-        if !self.tripped && !dma_skip {
+        if !self.tripped && !dma_skip && !starved {
             // DMA playback: the board's part at the start of the tick
             // (play to it, gate and stream checks, clearing); a closed gate
             // with steps pending, or a stopped stream, latches the lock-out
@@ -2829,26 +2884,88 @@ where
     L::Error: std::fmt::Debug,
 {
     let remake = (cfg.clone(), outputs.clone(), hooks.clone(), link.mtu());
+    let mt = cfg.motion_tick_ticks.max(1);
     let mut core = make_core(cfg, outputs, hooks, link.mtu());
     let mut buf = vec![0u8; link.mtu()];
+    // Device tick of the last service (`None`: none yet, or the clock was
+    // frozen).
+    let mut last: Option<Tick> = None;
     while !stop.load(Ordering::Relaxed) {
         if remake.2.reboot.swap(false, Ordering::Relaxed) {
             let (c, o, h, mtu) = remake.clone();
             core = make_core(c, o, h, mtu);
         }
-        match link.recv_timeout(&mut buf, Duration::from_micros(20)) {
-            Ok(Some(n)) => core.handle(buf.get(..n).unwrap_or(&[])),
-            Ok(None) => {}
+        let msg = match link.recv_timeout(&mut buf, Duration::from_micros(20)) {
+            Ok(m) => m,
             Err(e) => return Err(SimError::Link(format!("{e:?}"))),
+        };
+        // Missed motion ticks first (the thread was starved), each at its
+        // scheduled tick with the device clock held there, as the
+        // virtual-time device runs every motion tick (K-793): a late pass
+        // would hit the catch-up cap and leave the steps behind the clock
+        // the inputs are read on. Then the datagram, at real time (the
+        // firmware's interrupt runs its due ticks before the thread code
+        // goes on), and the ordinary service at real time.
+        if let Some(l) = last
+            && catch_up(core.as_mut(), l, mt, &mut |m| {
+                link.send(m).map_err(|e| format!("{e:?}"))
+            })?
+        {
+            break;
         }
+        if let Some(n) = msg {
+            core.handle(buf.get(..n).unwrap_or(&[]));
+        }
+        let (now, frozen) = core.clock_now();
         core.service(&mut |m| link.send(m).map_err(|e| format!("{e:?}")))
             .map_err(SimError::Link)?;
+        last = (!frozen).then_some(now);
         if core.rebooting() {
             // "Reset into the bootloader": the device leaves the link.
             break;
         }
     }
     Ok(())
+}
+
+/// Most missed motion ticks [`catch_up`] runs in one go (a bounded loop:
+/// 0.2 s at the default 50 us motion tick); a longer gap is left to the
+/// device's own bounded catch-up.
+const CATCH_UP_TICKS: u32 = 4_000;
+
+/// Run the motion ticks due after `last` and before now, each with the
+/// device clock held at its scheduled tick (`last + k * mt`). Not while
+/// the clock is frozen ([`SimHandle::freeze_clock`]: it jumps when let go,
+/// a stalled timer, not a starved thread), checked again after every tick
+/// since a test may freeze it during the pass. `true`: the device is
+/// rebooting.
+fn catch_up(
+    core: &mut dyn Core,
+    last: Tick,
+    mt: u32,
+    send: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+) -> Result<bool, SimError> {
+    let (now, frozen) = core.clock_now();
+    if frozen {
+        return Ok(false);
+    }
+    let mut t = last.wrapping_add(mt);
+    let mut n = 0;
+    while kiseki_proto::tick_diff(now, t) > 0 && n < CATCH_UP_TICKS {
+        core.hold_clock(Some(t));
+        let r = core.service(send);
+        core.hold_clock(None);
+        r.map_err(SimError::Link)?;
+        if core.rebooting() {
+            return Ok(true);
+        }
+        if core.clock_now().1 {
+            break;
+        }
+        t = t.wrapping_add(mt);
+        n += 1;
+    }
+    Ok(false)
 }
 
 struct Parts {
@@ -2873,6 +2990,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
     let eddy_probe = new_eddy_probe(cfg);
     let accel = new_accel(cfg);
     let dma: Arc<DmaSwitches> = Arc::default();
+    let starve: Arc<AtomicU64> = Arc::default();
     let hooks = Hooks {
         halt: halt.clone(),
         reboot: reboot.clone(),
@@ -2889,6 +3007,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
         eddy_probe: eddy_probe.clone(),
         accel: accel.clone(),
         dma: dma.clone(),
+        starve: starve.clone(),
     };
     Parts {
         handle: SimHandle {
@@ -2907,6 +3026,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
             eddy_probe,
             accel,
             dma,
+            starve,
             join: None,
             ended: Arc::default(),
         },

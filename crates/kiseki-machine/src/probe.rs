@@ -738,6 +738,16 @@ impl Inner {
                 ));
             }
         }
+        self.note_step_lags("probe", &rep);
+        // A motor device that ran late where the trigger tick cannot
+        // account for it: the height at the trigger tick is not where the
+        // nozzle was (K-793).
+        if let Some(l) = rep.late_steps {
+            return Err(probe_err(format!(
+                "{}; the probe result is refused: probe again",
+                l.reason(&self.dname(l.device))
+            )));
+        }
         // Checked above: a position at the trigger exists.
         Ok(self.toolhead_of(&at)?[2])
     }

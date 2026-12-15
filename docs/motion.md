@@ -430,6 +430,21 @@ poll) first emits what is buffered, so samples keep their order.
   same tick as before or one later, so its margin before its window
   shrinks by the entry lateness (one period less that lateness remains).
 
+  **Catch-up cap and triggers (K-793).** A tick entered more than one
+  whole period late leaves samples unevaluated at the cap: the motor's
+  steps then trail the device clock, one sample less per tick, and the
+  fast path counts it (`catch_up_capped`). The stop groups read their
+  inputs at the tick's `now` right after the motion pass, so a trigger
+  seen in such a tick is stamped with the tick of the position stepped
+  out (`min(now, last_sample)` of the lagging members), not `now`, and
+  every device reports the largest lag of an arming's motors in its
+  disarm ack (taken at the tick's scheduled time); the host refuses a
+  triggered move's reference when the lag on a device whose motors the
+  trigger tick cannot account for is past
+  two motion ticks ([triggered-stops.md](triggered-stops.md), "Late
+  motion ticks"). Whether a lag past the lead should stop motion in
+  general stays OPEN (`docs/decisions.md`).
+
   Typical tick (the model is fitted to the sweep's highest running mean, so its output is a running-mean tick, not the worst single tick): `other + m*motor + emit + n*slot + est(m*plan + (r-1)*run
   + dir)` with `r = min(m, n)` runs of slots. Catch-up tick: `other +
   2m*motor + emit + 2n*slot + est(m*plan + (r-1)*run + dir)` with `r =

@@ -40,6 +40,12 @@ pub(crate) struct Trigger {
     /// First tick of the current run (input at `level`, or eddy probe samples
     /// past the threshold: that run's first sample tick).
     pub since: Option<Tick>,
+    /// Step lag of the member motors on this device when `since` was set
+    /// (ticks, 0 when on time): the trigger tick is `since` minus this,
+    /// the tick of the position they had stepped out. `since` itself stays
+    /// the observation tick, so the `min_ticks` filter runs on the input's
+    /// own time line.
+    pub since_lag: u32,
     pub alive_ticks: u32,
     pub next_alive: Tick,
     /// Trigger tick once fired.
@@ -62,6 +68,10 @@ pub(crate) struct Group {
     pub report_triggered: bool,
     pub report_stopped: bool,
     pub alive_due: bool,
+    /// Largest step lag of the member motors on this device while the
+    /// group was armed, ticks (0: they were never behind the clock;
+    /// `docs/triggered-stops.md` "Late motion ticks").
+    pub max_lag: u32,
 }
 
 impl Group {
@@ -77,6 +87,7 @@ impl Group {
             report_triggered: false,
             report_stopped: false,
             alive_due: false,
+            max_lag: 0,
         }
     }
 }

@@ -182,7 +182,7 @@ messages; 5 and 6 added the stricter arming rules, errors and
 |---|---|---|---|
 | `kiseki/group/join` | request -> `Result<(), GroupError>` | `GroupJoin { group: GroupRef { group, seq }, motors: u8 mask, keepalive_ticks: u32 }` | 11 B |
 | `kiseki/trigger/arm` | request -> `Result<ArmAck { tick }, GroupError>` | `TriggerArm { group, condition: TriggerCondition, alive_ticks: u32 }` | 18 B |
-| `kiseki/group/disarm` | request -> `DisarmAck { triggered, stopped }` | `GroupRef` | 5 B / 16 B |
+| `kiseki/group/disarm` | request -> `DisarmAck { triggered, stopped, max_lag }` | `GroupRef` | 5 B / 21 B |
 | `kiseki/group/stop` | topic host -> device | `GroupRef` | 5 B (one CAN frame) |
 | `kiseki/group/alive` | topic host -> device | `GroupRef` | 5 B |
 | `kiseki/trigger/fired` | topic device -> host | `Triggered { group, tick }` | 10 B |
@@ -268,6 +268,143 @@ groups}`.
   in the ack). A host that gives up on a move, for any reason, cannot leave
   it running. `disarm` returns the trigger tick and stop record and frees
   the slot; a late stop after disarm is ignored. `Halt` disarms every slot.
+
+### Late motion ticks (K-793)
+
+A motion tick that runs late (held off by another interrupt, or after an
+overrunning tick) evaluates at most `CATCH_UP` = 2 samples per motor
+([motion.md](motion.md), "Catch-up"), so after a long hold the steps put
+out trail the device clock by several motion ticks and catch up one
+sample per tick. The trigger condition is read at the tick's `now`; the
+physical position at that read is the one stepped out so far, not the
+mirror's position at `now`.
+
+* **The trigger tick is the tick of the stepped-out position.** When the
+  condition is first seen (`since` set), the device takes the step lag of
+  the arming's member motors on this device: for each member that is
+  still behind after this tick's motion pass (a sample due against the
+  tick time plus the timed output's lead not evaluated, which after a pass
+  only happens at the catch-up cap), `now - last_sample` when positive;
+  the largest of these. The trigger tick is the observation tick minus
+  that lag, i.e. `min(now, earliest last_sample of the lagging
+  members)`. `run_groups` runs right after the motion pass in the fast
+  path, so `last_sample` is this tick's. On one device the host's mapping
+  of a tick to samples (`read_back`: every sample at or before the tick)
+  then gives exactly the samples that motor put out. Another member of
+  the same arming on that device, on the same sample grid and still
+  moving, that is behind by less gets a reference up to its catch-up (at
+  most two samples) short, inside the motion-tick quantisation the
+  reference already carries. A member that is not behind at all (on
+  another sample grid, or whose stream ended between the stamp and `now`)
+  gets a reference up to the whole lag short; the host starts every
+  member at one tick, so this needs an unusual move, and it is not
+  refused. The `min_ticks` filter
+  still runs on the observation ticks (the input's own time line); only
+  the reported tick moves.
+* **No change when the ticks keep up.** A motor is only "behind" when the
+  cap was hit, so an on-time tick, and a late one the cap catches up (two
+  ticks merged into one), stamp `now` exactly as before (fw-core tests
+  `trigger_tick_unchanged_when_the_motion_ticks_keep_up` and the existing
+  stop-group tests).
+* **Timed output (a lead).** Samples are evaluated `lead` ahead and their
+  steps placed, to play at their sample tick. A motor behind by less than
+  the lead still has steps placed past `now`: what has played by `now` is
+  the mirror at `now`, so the lag is 0 and the stamp is `now` (steps
+  placed but not yet played are after the observation and do not move
+  the motor before it). Behind by more than the lead, `last_sample <
+  now`: every placed step is due by `now`, the stamp is `last_sample`.
+  The steps of this tick's own catch-up (at most two samples) may still
+  be playing when the input is read; that is within the quantisation as
+  well.
+* **Eddy-probe trigger.** Its tick is a sample's tick, earlier than the
+  motion tick that sees it, and only the lag of that motion tick is
+  known: the device shifts the sample's tick by the current lag, which is
+  exact only if the lag was the same at the sample's tick. An
+  approximation, so the host refuses the reference of an eddy trigger
+  after a lag past the bound (below), on its own device too.
+* **No member motors on the trigger's device** (the sensor device of an
+  arming spanning devices): nothing to shift, the tick is the observation
+  tick.
+* **Lag report.** Every device records, per arming, the largest step lag
+  of its member motors over every motion tick while it holds the arming,
+  and reports it in the disarm ack (`DisarmAck::max_lag`, device ticks; 0
+  when every tick kept up, 0 on a device with no member motors). This lag
+  is taken at the tick's scheduled time (`tick_time`), not at `now`: on
+  hardware `now` is read after the intake, and the report should not
+  grow by the intake's time, so the bound below sees the same value on
+  hardware as in the simulator, where the two are equal. A tick that
+  missed exactly three periods reports two motion ticks (at the bound,
+  not refused); one more missed period passes it (fw-core test
+  `reported_lag_is_taken_at_the_scheduled_tick_time`). The stamp uses
+  the lag at `now`, when the input is read. On hardware the scheduled
+  time is the latest grid point at or before the tick's entry, so the
+  reported lag is never larger than the stamp's and is smaller by just
+  under one motion tick plus the intake at most. A reference on another
+  device, read at the shifted stamp, can therefore carry up to just under
+  three motion ticks (plus the intake) of lag without a refusal, where
+  the bound alone suggests two: the extra is the entry lateness every
+  on-time tick carries too, about 1 µm at homing speeds. The
+  disarm ack, not `group/stopped`: the host requests it from every
+  involved device after every move whatever happened (trigger, end of
+  travel, error), it is a reply (retried, never lost silently), and it is
+  sent once the arming is over, so it covers the whole move;
+  `group/stopped` is a topic sent only when a stop happens, before the
+  lag of the ticks after it is known.
+* **Host refusal.** The host cannot correct a lag on another device: it
+  maps the sensor's trigger tick onto the motor device's clock and
+  assumes that device stepped on schedule. `trigger::run` sets
+  `TriggeredReport::late_steps` when the trigger fired and a motor device
+  reported `max_lag` above `LATE_STEPS_MOTION_TICKS` = 2 of its motion
+  ticks, counting a device only where the trigger tick cannot account for
+  its lag: every motor device other than the sensor's; the sensor's own
+  for an eddy-probe trigger; and the sensor's own when the move also has
+  motors on another device (the stamp is shifted by the sensor device's
+  lag, and the host maps that shifted tick onto the other devices, which
+  stepped on schedule: their references would be off by the lag; host
+  test `sensor_device_lag_is_refused_when_members_span_devices`, for
+  example an axis whose motors sit on two boards with the endstop on one
+  of them). A digital trigger on the device that carries every motor of
+  the move is corrected by the stamp and not refused. The bound applies
+  to the lag at the scheduled tick time (above: a reference on another
+  device can also carry the tick's entry lateness, under one motion
+  tick). The bound
+  of two motion ticks is the size of the quantisation the reference
+  already has (one motion tick on each device, see
+  `MotorResult::at_trigger_uncertainty`); a device that keeps up reports
+  0, and a lag needs a tick that hit the cap, so any lag at all is an
+  abnormal device. The report is otherwise unchanged: the reference is
+  computed as before, the check only refuses it. Homing (`set_reference`,
+  also sensorless homing) and the switch probe's descent refuse with the
+  lag in the message, for example `homing z: device `main` ran late
+  during the move (its steps lagged its clock by 39987 us, limit 100 us),
+  so the position at the trigger is not known; the reference is refused:
+  home again` (a homing error: nothing is shifted, the axes are unhomed
+  as on any homing error) and `... the probe result is refused: probe
+  again`; the microseconds are rounded (the bound goes through the
+  measured clock rate). Any lag above 0, also under the bound, is in
+  `TriggeredReport::step_lags`, and homing and the switch probe write a
+  line to the daemon's stderr for each, `homing z: device `main` steps
+  lagged its clock by N us during the move` (`probe: ...`), so a
+  hardware run can see a lag that did not refuse (hwtest 405, K-801).
+  Moves that take no reference from the trigger ignore it: eddy
+  Z homing (the stationary reading sets Z), the eddy travel guard (it
+  stops on the trigger; the trigger position in its report may be off by
+  the lag), the stall check of the sensorless helper.
+* Whether a lag past the lead should stop motion in general stays OPEN
+  (`docs/decisions.md`); triggered moves now refuse their reference.
+* Tests: fw-core `tests_groups.rs` (stamp after a capped catch-up, two
+  members, `min_ticks` filter, no local members, timed lead below and
+  past the lead, lag over the whole arming) and `tests_eddy_probe.rs`
+  (eddy shift); machine `late_ticks.rs` in virtual time with the
+  simulator's `SimHandle::starve_motion` (motion interrupt held off 40 ms
+  in every 100 ms): local endstops home right (0.14 mm off without the
+  stamp), a remote Z probe refuses homing and probing and works once the
+  board keeps up; host `triggered.rs`
+  `sensor_device_lag_is_refused_when_members_span_devices` (a starved
+  sensor device with a member on another device is refused). Not run on
+  hardware (no bench reproduction of late motion ticks during a homing
+  move exists); hwtest 405 (K-801) checks that normal homing, z-tilt and
+  mesh on the Trident are never refused.
 
 ### Host
 

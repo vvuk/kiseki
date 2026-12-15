@@ -958,6 +958,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         g.trigger = Some(Trigger {
             watch,
             since: None,
+            since_lag: 0,
             alive_ticks: r.alive_ticks,
             next_alive: now,
             fired: None,
@@ -975,6 +976,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         let none = DisarmAck {
             triggered: None,
             stopped: None,
+            max_lag: 0,
         };
         let Some(idx) = self
             .groups
@@ -1001,6 +1003,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         DisarmAck {
             triggered: g.trigger.and_then(|t| t.fired),
             stopped: g.stopped,
+            max_lag: g.max_lag,
         }
     }
 
@@ -1279,6 +1282,11 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         self.hint_groups = self.groups.iter().any(Option::is_some);
         self.sync_busy();
         let mut changed = false;
+        // The motion pass of this tick ran just before (`fast_path`):
+        // a motor still has a sample due against `due` only if it hit the
+        // catch-up cap.
+        let tick_time = hal.tick_time();
+        let due = tick_time.wrapping_add(hal.step_lead());
         for i in 0..MAX_GROUPS {
             if !matches!(self.groups.get(i), Some(Some(_))) {
                 continue;
@@ -1286,6 +1294,13 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             let Some(Some(mut g)) = self.groups.get(i).copied() else {
                 continue;
             };
+            let behind = self.behind_since(g.motors, due);
+            // The stamp: lag at the input's read (`now`). The report: lag
+            // at the tick's scheduled time, so it does not include the
+            // intake's time and the host's bound sees the same value on
+            // hardware as in the simulator (where the two are equal).
+            let lag = lag_at(behind, now);
+            g.max_lag = g.max_lag.max(lag_at(behind, tick_time));
             let mut stop = None;
             let mut eddy_probe_fault = None;
             if let Some(t) = g.trigger.as_mut() {
@@ -1297,11 +1312,14 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                             min_ticks,
                         } => {
                             if hal.read_input(*input) == *level {
+                                if t.since.is_none() {
+                                    t.since_lag = lag;
+                                }
                                 let since = *t.since.get_or_insert(now);
                                 if tick_diff(now, since) >= 0
                                     && tick_diff(now, since) as u32 >= *min_ticks
                                 {
-                                    t.fired = Some(since);
+                                    t.fired = Some(since.wrapping_sub(t.since_lag));
                                     g.report_triggered = true;
                                     stop = Some(StopCause::LocalTrigger);
                                 }
@@ -1336,10 +1354,18 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                                     t.since = None;
                                 }
                                 EddyProbeCheck::Past(tick) => {
+                                    // Only the lag now is known, not the
+                                    // lag at the sample's tick: taken as
+                                    // the same (an approximation; the host
+                                    // refuses a reference after a large
+                                    // lag on an eddy trigger).
+                                    if t.since.is_none() {
+                                        t.since_lag = lag;
+                                    }
                                     let since = *t.since.get_or_insert(tick);
                                     *run = run.saturating_add(1);
                                     if *run >= *count {
-                                        t.fired = Some(since);
+                                        t.fired = Some(since.wrapping_sub(t.since_lag));
                                         g.report_triggered = true;
                                         stop = Some(StopCause::LocalTrigger);
                                     }
@@ -1418,6 +1444,26 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         }
     }
 
+    /// After this tick's motion pass, the earliest last stepped-out sample
+    /// (`last_sample`) of the motors `mask` still behind, or `None` when
+    /// none is. A motor is behind when a sample due against `due` (the
+    /// tick time plus the timed output's lead) was not evaluated, which
+    /// after a pass happens only at the catch-up cap ([`CATCH_UP`]). The
+    /// step lag at a tick is how far this trails it ([`lag_at`]).
+    /// `docs/triggered-stops.md` "Late motion ticks".
+    fn behind_since(&self, mask: u8, due: Tick) -> Option<Tick> {
+        let mut earliest: Option<Tick> = None;
+        for (i, m) in self.motors.iter().enumerate().take(8) {
+            if mask & (1u8 << i) != 0 && m.active && tick_diff(due, m.next_sample) >= 0 {
+                earliest = match earliest {
+                    Some(e) if tick_diff(e, m.last_sample) <= 0 => Some(e),
+                    _ => Some(m.last_sample),
+                };
+            }
+        }
+        earliest
+    }
+
     /// `Triggered`, `GroupStopped`, `TriggerAlive`: M's own path.
     pub(crate) fn flush_group_reports(&mut self, p: &MotionPort<'_, M, Q>, out: &mut impl Outbox) {
         for i in 0..MAX_GROUPS {
@@ -1468,6 +1514,17 @@ enum Start {
     /// The entry was prepared at another position (`PositionMismatch`;
     /// the motor is made inactive, nothing loaded).
     Mismatch,
+}
+
+/// Step lag at tick `at`, ticks: how far `behind` (the earliest last
+/// sample of the motors still behind, `MotionCore::behind_since`) trails
+/// it. 0 when no motor is behind, and when that sample is not before `at`
+/// (timed output: steps placed ahead, played on time).
+fn lag_at(behind: Option<Tick>, at: Tick) -> u32 {
+    match behind.map(|s| tick_diff(at, s)) {
+        Some(d) if d > 0 => d as u32,
+        _ => 0,
+    }
 }
 
 /// The `PositionMismatch` fault of motor `i` (cold; `current_seq` holds the

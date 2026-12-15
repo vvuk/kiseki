@@ -17,11 +17,18 @@ struct Mock {
     steps: [i64; 3],
     inputs: [bool; 2],
     pulls: [Option<InputPull>; 2],
+    /// `StepOutput::step_lead` (0: the burst output).
+    lead: u32,
+    /// `Clock::tick_time` when set (the scheduled tick time); `None`: `now`.
+    tick_at: Option<Tick>,
 }
 
 impl Clock for Mock {
     fn now(&self) -> Tick {
         self.now
+    }
+    fn tick_time(&self) -> Tick {
+        self.tick_at.unwrap_or(self.now)
     }
 }
 impl Pins for Mock {
@@ -43,6 +50,9 @@ impl Pins for Mock {
 impl StepOutput for Mock {
     fn step(&mut self, motor: u8, steps: i32) {
         self.steps[usize::from(motor)] += i64::from(steps);
+    }
+    fn step_lead(&self) -> u32 {
+        self.lead
     }
 }
 impl DeviceIdentity for Mock {}
@@ -926,4 +936,228 @@ fn ctx_keepalive_expires_in_m_without_h() {
     let s: Vec<GroupStopped> = o.take(GroupStoppedTopic::TOPIC_ID);
     assert_eq!(s[0].cause, StopCause::KeepaliveLost);
     assert_eq!(s[0].tick, 1341);
+}
+
+// ------------------------------------------------- late motion ticks (K-793)
+
+/// One motion tick entered at `to` (late when `to` is more than a tick
+/// after the last one).
+fn tick_at(d: &mut Dev, o: &mut Out, to: Tick) {
+    d.hal_mut().now = to;
+    d.tick(o);
+}
+
+/// Samples at or before tick `t` of a stream started at `start` (the host's
+/// mapping of a trigger tick onto the mirror, `kiseki-host` `read_back`).
+fn samples_through(t: Tick, start: Tick) -> u32 {
+    t.wrapping_sub(start) / MT + 1
+}
+
+/// On time, and late but caught up within the cap: the trigger keeps the
+/// tick it was seen (no change from before K-793), no lag recorded.
+#[test]
+fn trigger_tick_unchanged_when_the_motion_ticks_keep_up() {
+    let mut d = dev();
+    let mut o = Out::default();
+    join(&mut d, G, 0b001, 0).unwrap();
+    arm(&mut d, G, 0, 0, 0).unwrap();
+    stream(&mut d, 0, 1000);
+    // Motion ticks every MT: on schedule.
+    let mut t = 1000;
+    while t != 1100 {
+        t += MT;
+        tick_at(&mut d, &mut o, t);
+    }
+    // Two ticks merged into one (20 late): the cap catches it up.
+    tick_at(&mut d, &mut o, 1120);
+    assert_eq!(d.catch_up_capped(), 0);
+    d.hal_mut().inputs[0] = true;
+    tick_at(&mut d, &mut o, 1127);
+    let tr: Vec<Triggered> = o.take(TriggeredTopic::TOPIC_ID);
+    assert_eq!(
+        tr,
+        [Triggered {
+            group: G,
+            tick: 1127
+        }]
+    );
+    let a = disarm(&mut d, G);
+    assert_eq!(a.triggered, Some(1127));
+    assert_eq!(a.max_lag, 0);
+    assert_eq!(pos(&d, 0).stream_ticks, samples_through(1127, 1000));
+}
+
+/// A motion tick far behind hits the catch-up cap: the trigger is stamped
+/// with the tick of the last sample the motor stepped out, which the host
+/// maps to exactly the samples the device ran, and the lag is reported.
+#[test]
+fn trigger_after_a_capped_catch_up_is_stamped_at_the_stepped_out_sample() {
+    let mut d = dev();
+    let mut o = Out::default();
+    join(&mut d, G, 0b011, 0).unwrap();
+    arm(&mut d, G, 0, 0, 0).unwrap();
+    stream(&mut d, 0, 1000);
+    stream(&mut d, 1, 1005);
+    advance(&mut d, &mut o, 1100);
+    // Last samples: motor 0 at 1100, motor 1 at 1095. Entered 100 late:
+    // two samples each (1110, 1120 and 1105, 1115), still behind.
+    d.hal_mut().inputs[0] = true;
+    tick_at(&mut d, &mut o, 1200);
+    assert!(d.catch_up_capped() > 0);
+    let tr: Vec<Triggered> = o.take(TriggeredTopic::TOPIC_ID);
+    // The earliest stepped-out sample of the members: motor 1's.
+    assert_eq!(
+        tr,
+        [Triggered {
+            group: G,
+            tick: 1115
+        }]
+    );
+    let s: Vec<GroupStopped> = o.take(GroupStoppedTopic::TOPIC_ID);
+    assert_eq!(s[0].tick, 1200, "the stop is at the tick it happened");
+    let (p0, p1) = (pos(&d, 0), pos(&d, 1));
+    assert!(!p0.moving && !p1.moving);
+    assert_eq!(p1.stream_ticks, samples_through(1115, 1005));
+    assert_eq!(p1.position, i128::from(p1.stream_ticks) * ONE as i128);
+    // Motor 0 ran one sample past the stamp (1120): within the sampling
+    // quantisation of a motion tick, as for any trigger.
+    assert_eq!(p0.stream_ticks, samples_through(1115, 1000) + 1);
+    let a = disarm(&mut d, G);
+    assert_eq!(a.triggered, Some(1115));
+    assert_eq!(a.max_lag, 1200 - 1115);
+}
+
+/// The `min_ticks` filter still runs on the input's own time line: a
+/// capped catch-up does not shorten it; the stamp is the stepped-out tick
+/// of the run's first observation.
+#[test]
+fn min_ticks_filter_is_not_shortened_by_the_lag() {
+    let mut d = dev();
+    let mut o = Out::default();
+    join(&mut d, G, 0b001, 0).unwrap();
+    arm(&mut d, G, 0, 30, 0).unwrap();
+    stream(&mut d, 0, 1000);
+    advance(&mut d, &mut o, 1100);
+    d.hal_mut().inputs[0] = true;
+    tick_at(&mut d, &mut o, 1200);
+    assert!(o.take::<Triggered>(TriggeredTopic::TOPIC_ID).is_empty());
+    tick_at(&mut d, &mut o, 1229);
+    assert!(o.take::<Triggered>(TriggeredTopic::TOPIC_ID).is_empty());
+    tick_at(&mut d, &mut o, 1230);
+    let tr: Vec<Triggered> = o.take(TriggeredTopic::TOPIC_ID);
+    // First observation at 1200 with motor 0 stepped out to 1120.
+    assert_eq!(
+        tr,
+        [Triggered {
+            group: G,
+            tick: 1120
+        }]
+    );
+    assert!(disarm(&mut d, G).max_lag >= 80);
+}
+
+/// A trigger with no member motors on its device (the sensor device of a
+/// group spanning devices) keeps the observation tick, even with a motor
+/// of that device lagging outside the group.
+#[test]
+fn trigger_without_local_members_keeps_the_observation_tick() {
+    let mut d = dev();
+    let mut o = Out::default();
+    arm(&mut d, G, 0, 0, 0).unwrap();
+    stream(&mut d, 2, 1000);
+    advance(&mut d, &mut o, 1100);
+    d.hal_mut().inputs[0] = true;
+    tick_at(&mut d, &mut o, 1200);
+    assert!(d.catch_up_capped() > 0);
+    let tr: Vec<Triggered> = o.take(TriggeredTopic::TOPIC_ID);
+    assert_eq!(
+        tr,
+        [Triggered {
+            group: G,
+            tick: 1200
+        }]
+    );
+    assert_eq!(disarm(&mut d, G).max_lag, 0);
+}
+
+/// Timed output (a lead): a catch-up behind by less than the lead leaves
+/// the steps placed ahead of the clock, played on time: no lag, the stamp
+/// is the observation tick. Behind by more than the lead: the stamp is the
+/// last placed sample.
+#[test]
+fn timed_output_lag_counts_only_past_the_lead() {
+    for (late_to, want_tick, want_lag) in [(1140, 1140, 0), (1200, 1150, 50)] {
+        let mut d = dev();
+        let mut o = Out::default();
+        d.hal_mut().lead = 3 * MT;
+        join(&mut d, G, 0b001, 0).unwrap();
+        arm(&mut d, G, 0, 0, 0).unwrap();
+        stream(&mut d, 0, 1000);
+        advance(&mut d, &mut o, 1100);
+        // Evaluated through 1130 (now + lead).
+        assert_eq!(pos(&d, 0).stream_ticks, 14);
+        d.hal_mut().inputs[0] = true;
+        tick_at(&mut d, &mut o, late_to);
+        assert!(d.catch_up_capped() > 0, "{late_to}");
+        let tr: Vec<Triggered> = o.take(TriggeredTopic::TOPIC_ID);
+        assert_eq!(
+            tr,
+            [Triggered {
+                group: G,
+                tick: want_tick
+            }],
+            "{late_to}"
+        );
+        assert_eq!(disarm(&mut d, G).max_lag, want_lag, "{late_to}");
+    }
+}
+
+/// K-793 review finding 2: on hardware `now` is read after the intake, so
+/// it is later than the tick's scheduled time. The stamp uses the lag at
+/// `now` (the input is read then); the reported lag is taken at the
+/// scheduled time, as in the simulator where the two are equal, so a tick
+/// that missed exactly three periods reports two motion ticks (at the
+/// host's bound, not past it) on both.
+#[test]
+fn reported_lag_is_taken_at_the_scheduled_tick_time() {
+    let mut d = dev();
+    let mut o = Out::default();
+    join(&mut d, G, 0b001, 0).unwrap();
+    arm(&mut d, G, 0, 0, 0).unwrap();
+    stream(&mut d, 0, 1000);
+    advance(&mut d, &mut o, 1100);
+    // Scheduled at 1140 (1110, 1120, 1130 missed), entered 5 ticks later:
+    // the cap runs 1110 and 1120.
+    d.hal_mut().inputs[0] = true;
+    d.hal_mut().tick_at = Some(1140);
+    tick_at(&mut d, &mut o, 1145);
+    assert!(d.catch_up_capped() > 0);
+    let tr: Vec<Triggered> = o.take(TriggeredTopic::TOPIC_ID);
+    assert_eq!(
+        tr,
+        [Triggered {
+            group: G,
+            tick: 1120
+        }]
+    );
+    let a = disarm(&mut d, G);
+    assert_eq!(a.triggered, Some(1120));
+    assert_eq!(a.max_lag, 2 * MT);
+}
+
+/// The lag is recorded over the whole arming, also when it is over before
+/// the trigger (the device caught up again), and reported in the disarm.
+#[test]
+fn lag_while_armed_is_reported_in_the_disarm() {
+    let mut d = dev();
+    let mut o = Out::default();
+    join(&mut d, G, 0b001, 0).unwrap();
+    arm(&mut d, G, 1, 0, 0).unwrap();
+    stream(&mut d, 0, 1000);
+    advance(&mut d, &mut o, 1100);
+    tick_at(&mut d, &mut o, 1160);
+    advance(&mut d, &mut o, 1300);
+    let a = disarm(&mut d, G);
+    assert_eq!(a.max_lag, 1160 - 1120);
+    assert!(a.triggered.is_none());
 }

@@ -624,3 +624,38 @@ fn poll_timing_is_reported_per_window() {
     let u = r.unwrap();
     assert_eq!((u.poll_max_us, u.interval_max_us), (u16::MAX, u16::MAX));
 }
+
+/// K-793: an eddy trigger seen in a motion tick that hit its catch-up cap
+/// is stamped at its sample's tick minus the step lag of that tick (the lag
+/// at the sample's own tick is not known: the lag now stands in for it),
+/// and the lag is reported in the disarm.
+#[test]
+fn eddy_trigger_after_a_capped_catch_up_is_shifted_by_the_lag() {
+    let mut d = dev(1);
+    configure(&mut d);
+    sample(&mut d, 1000);
+    join_and_move(&mut d);
+    arm(&mut d, 2000, 1).unwrap();
+    let start = d.hal().now + 5;
+    stream(&mut d);
+    let mut o = Out::default();
+    tick(&mut d, &mut o, 30);
+    // A past sample, then a motion tick entered 100 ticks late.
+    sample(&mut d, 2100);
+    let s_tick = d.hal().now - 25;
+    d.hal_mut().now += 100;
+    d.poll(&mut o);
+    assert!(d.catch_up_capped() > 0);
+    let now = d.hal().now;
+    let p = d.position(0).unwrap();
+    assert!(!p.moving);
+    let last = start + (p.stream_ticks - 1) * MT;
+    let lag = now - last;
+    assert!(lag > 2 * MT, "{lag}");
+    let t: Vec<Triggered> = o.take(TriggeredTopic::TOPIC_ID);
+    assert_eq!(t.len(), 1);
+    assert_eq!(t[0].tick, s_tick - lag);
+    let a: DisarmAck = reply(&mut d, GroupDisarmEp::REQ_ID, &G);
+    assert_eq!(a.max_lag, lag);
+    assert_eq!(a.triggered, Some(s_tick - lag));
+}

@@ -1009,6 +1009,20 @@ impl Inner {
         Ok((motors, members))
     }
 
+    /// A diagnostic line (the daemon's stderr) per motor device whose
+    /// steps lagged its clock during a triggered move that gives a
+    /// reference, also under the refusal bound: any lag is abnormal, and
+    /// this is where a hardware run sees it (K-793).
+    pub(crate) fn note_step_lags(&self, what: &str, rep: &TriggeredReport) {
+        for &(d, lag) in &rep.step_lags {
+            note!(
+                "{what}: device `{}` steps lagged its clock by {} us during the move",
+                self.dname(d),
+                (lag.as_secs_f64() * 1e6).round()
+            );
+        }
+    }
+
     /// Shift the axis so that its position at the trigger tick is
     /// `position`. Works from the motors and the axis's constant shares
     /// (proposal 5.3): the toolhead position is used where the kinematics
@@ -1027,6 +1041,19 @@ impl Inner {
         backed_off: bool,
         clock_retries: usize,
     ) -> Result<Approach, MachineError> {
+        self.note_step_lags(&format!("homing {}", axis.name()), rep);
+        // A motor device that ran late where the trigger tick cannot
+        // account for it: the mirror at the trigger tick is not where the
+        // motors were (K-793). Nothing is shifted.
+        if let Some(l) = rep.late_steps {
+            return Err(self.homing_err(
+                axis,
+                format!(
+                    "{}; the reference is refused: home again",
+                    l.reason(&self.dname(l.device))
+                ),
+            ));
+        }
         let ai = axis.index();
         let start: Vec<f64> = self.motors.iter().map(|m| m.mm()).collect();
         let mut at: Vec<f64> = start.clone();

@@ -266,6 +266,16 @@ history at revision `d90c92ab`.
   that fails after its first register write releases that motor and
   faults the machine, as any driver fault; a Z that drops unpowered can
   fall then (user, 2026-12-07).
+- Late motion ticks during triggered moves (user, 2026-12-14, K-793): a
+  device stamps a trigger with the tick of the position its motors had
+  actually stepped out, not the tick the input was read; every motor
+  device reports the largest step lag of the arming's motors in its
+  disarm ack; the host refuses the reference of a homing or probe move
+  (an error, not a fault; the reference is never corrected) when a lag
+  the trigger tick cannot account for passes a small bound (two motion
+  ticks). The real-time simulator runs each due motion tick at its
+  scheduled time. Reporting the stream count in `Triggered` was dropped.
+  `docs/triggered-stops.md` "Late motion ticks".
 
 ## Safety: heaters
 
@@ -766,7 +776,9 @@ fw-core stays `forbid`), and is listed here.
   reads (blt-svab).
 - Precise-interrupt step output: about 10 % of step intervals deviate by more than 1 µs
   on hardware (hwtest 173), attributed but not proven to interrupt-masked
-  sections. Whether a lag beyond the catch-up cap should raise `Late`.
+  sections. Whether a lag beyond the catch-up cap should raise `Late`
+  (triggered moves are decided, "Safety: motors", 2026-12-14, K-793; the
+  general question stays open).
 - `tick-in-ram` on the H723.
 - H723 facts taken from headers and HALs, not checked against a document
   or the board (hwtests 106 to 115): VDD33USB wired to 3.3 V, the AXI SRAM

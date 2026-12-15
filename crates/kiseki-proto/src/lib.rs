@@ -1501,7 +1501,12 @@ pub enum StopCause {
 pub struct Triggered {
     /// Which arming.
     pub group: GroupRef,
-    /// Device tick of the trigger (see [`TriggerCondition`]).
+    /// Device tick of the trigger (see [`TriggerCondition`]): the tick of
+    /// the position the member motors on this device had stepped out when
+    /// the condition was first seen. Normally the tick it was seen; after
+    /// motion ticks that hit their catch-up cap, the earlier tick of the
+    /// last sample those motors put out (`docs/triggered-stops.md` "Late
+    /// motion ticks").
     pub tick: Tick,
 }
 
@@ -1551,6 +1556,15 @@ pub struct DisarmAck {
     pub triggered: Option<Tick>,
     /// Stop tick and cause, if member motors on this device were stopped.
     pub stopped: Option<(Tick, StopCause)>,
+    /// Largest step lag of the arming's member motors on this device while
+    /// it was armed, ticks: how far the position stepped out trailed the
+    /// device clock after a motion tick hit its catch-up cap (0 when every
+    /// motion tick kept up; 0 for a device without member motors). A
+    /// [`Triggered::tick`] already accounts for the lag of the motors on
+    /// the trigger's own device; a host mapping that tick onto another
+    /// device's motors cannot, and refuses the reference when this is
+    /// large (`docs/triggered-stops.md` "Late motion ticks").
+    pub max_lag: u32,
 }
 
 // ---------------------------------------------------------------- eddy-current probe
@@ -3756,8 +3770,9 @@ mod tests {
         let d = DisarmAck {
             triggered: Some(u32::MAX),
             stopped: Some((u32::MAX, StopCause::KeepaliveLost)),
+            max_lag: u32::MAX,
         };
-        assert_eq!(encode(&mut buf, GroupDisarmEp::RESP_ID, 0, &d).unwrap(), 16);
+        assert_eq!(encode(&mut buf, GroupDisarmEp::RESP_ID, 0, &d).unwrap(), 21);
     }
 
     #[test]

@@ -1287,3 +1287,48 @@ fn trigger_between_the_wait_and_the_disarm_is_a_confirmed_stop() {
         assert!(devs[1].client.clear_fault().unwrap().is_none());
     }
 }
+
+/// K-793 review finding 1: a digital trigger on a device whose own member
+/// lags, with another member on a second, on-time device. The device
+/// stamps the trigger at its lagging member's stepped-out position, so the
+/// on-time device's reference (mapped from that tick) is off by the lag:
+/// the report must refuse it (`late_steps`) whenever that can happen.
+#[test]
+fn sensor_device_lag_is_refused_when_members_span_devices() {
+    let hz = kiseki_sim::SIM_TICK_HZ;
+    let mut refused = 0;
+    for at in (500..3800).step_by(300) {
+        let mut r = relayed_rig();
+        r.sims[0].set_input(
+            0,
+            InputSource::Motor {
+                outputs: r.sims[1].outputs_handle(),
+                clock: r.sims[1].clock(),
+                motor: 0,
+                steps: at,
+                above: true,
+            },
+        );
+        r.sims[0].starve_motion(hz / 10, hz / 25);
+        let segs = homing_move(4000);
+        let mut ms = members(1, &[0], &segs);
+        ms.extend(members(0, &[0], &segs));
+        let mv = TriggeredMove::new(GroupRef { group: 3, seq: 9 }, ms, trigger_on(0));
+        let rep = run_ok(&mv, &mut r.devs, Some(&r.hub));
+        assert_eq!(rep.outcome, Outcome::Triggered);
+        let (_, truth_steps) = r.sims[0].input_truth(0).unwrap().motor.unwrap();
+        let err = usteps(rep.motors[0].at_trigger.unwrap()) - truth_steps;
+        match rep.late_steps {
+            Some(l) => {
+                assert_eq!(l.device, 0, "switch at {at}");
+                assert_eq!(rep.step_lags, [(0, l.lag)], "switch at {at}");
+                refused += 1;
+            }
+            None => assert!(
+                err.abs() <= 5,
+                "switch at {at}: device 1 reference off by {err} usteps with no refusal"
+            ),
+        }
+    }
+    assert!(refused > 0, "the starved sensor device was never refused");
+}

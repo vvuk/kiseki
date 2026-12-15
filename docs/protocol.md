@@ -237,7 +237,7 @@ and invalidates users' configs. Golden vectors: UID `00 01 .. 0b` ->
 | `kiseki/group/join` | `GroupJoin { group: GroupRef, motors (bit mask), keepalive_ticks }` | `Result<(), GroupError>` |
 | `kiseki/trigger/arm` | `TriggerArm { group: GroupRef, condition: TriggerCondition, alive_ticks }` | `Result<ArmAck { tick }, GroupError>` |
 | `kiseki/group/list` | `()` | `GroupList { armings: [Option<GroupRef>; 4] }` |
-| `kiseki/group/disarm` | `GroupRef { group, seq }` | `DisarmAck { triggered: Option<Tick>, stopped: Option<(Tick, StopCause)> }` |
+| `kiseki/group/disarm` | `GroupRef { group, seq }` | `DisarmAck { triggered: Option<Tick>, stopped: Option<(Tick, StopCause)>, max_lag: u32 }` (`max_lag`: largest step lag of the arming's motors on this device while armed, taken at each motion tick's scheduled time, device ticks; K-793, see `docs/triggered-stops.md` "Late motion ticks") |
 | `kiseki/motor/enable` | `MotorEnable { motor, enable }` | `Result<EnableAck { since: Tick, enabled }, EnableError>` |
 | `kiseki/driver/info` | `u8` (motor) | `Result<DriverInfo { kind: DriverKind, address }, DriverError>` |
 | `kiseki/driver/reg` | `DriverReg { motor, reg, write: Option<u32> }` | `Result<u32, DriverError>` (value read, or value written) |

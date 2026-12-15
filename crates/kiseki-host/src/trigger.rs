@@ -328,6 +328,62 @@ pub struct TriggeredReport {
     /// Does not include a constant link-delay asymmetry, which no
     /// round-trip estimate can see.
     pub reference_uncertainty: Option<Duration>,
+    /// The trigger fired, but a motor device's steps lagged its clock
+    /// during the move by more than [`LATE_STEPS_MOTION_TICKS`] of its
+    /// motion ticks where the trigger tick cannot account for it (see
+    /// [`LateSteps`]): the positions at the trigger tick are not where the
+    /// motors were, and a caller taking a reference from them must refuse
+    /// it. `None` otherwise. Nothing else in the report changes.
+    pub late_steps: Option<LateSteps>,
+    /// Every motor device whose disarm reported a step lag above 0
+    /// (`DisarmAck::max_lag`), whether or not it passed the bound or
+    /// counts towards [`Self::late_steps`]: device index and lag. Empty
+    /// when every motor device kept up; for logging (a lag is abnormal
+    /// even under the bound).
+    pub step_lags: Vec<(usize, Duration)>,
+}
+
+/// Largest step lag of a motor device, in its motion ticks, that a
+/// triggered move's reference tolerates where the trigger tick does not
+/// account for it: two motion ticks, the size of the sampling
+/// quantisation the reference already carries (one motion tick on each
+/// device). A device that keeps up reports 0; a lag needs a motion tick
+/// that hit its catch-up cap (`docs/triggered-stops.md` "Late motion
+/// ticks").
+pub const LATE_STEPS_MOTION_TICKS: u32 = 2;
+
+/// A motor device whose steps lagged its clock past the bound
+/// ([`LATE_STEPS_MOTION_TICKS`]) during a triggered move whose trigger
+/// tick cannot account for it: the trigger is on another device; it is
+/// an eddy-probe trigger (whose correction on its own device is an
+/// approximation); or the lagging device is the trigger's and the move
+/// also has motors on another device (the stamp, shifted by the lag, is
+/// wrong for those). A digital trigger on the device that carries every
+/// motor of the move is stamped with the stepped-out position's tick by
+/// the device and never gives this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LateSteps {
+    /// Device index.
+    pub device: usize,
+    /// Its largest step lag while the group was armed.
+    pub lag: Duration,
+    /// The bound it passed.
+    pub limit: Duration,
+}
+
+impl LateSteps {
+    /// Why the reference is refused, for an error message (`device` is
+    /// the device's name).
+    pub fn reason(&self, device: &str) -> String {
+        // Rounded: the limit is a whole number of motion ticks converted
+        // through the measured clock rate, so truncating shows 99 for 100.
+        let us = |d: Duration| (d.as_secs_f64() * 1e6).round() as u64;
+        format!(
+            "device `{device}` ran late during the move (its steps lagged its clock by {} us, limit {} us), so the position at the trigger is not known",
+            us(self.lag),
+            us(self.limit)
+        )
+    }
 }
 
 impl TriggeredReport {
@@ -521,6 +577,8 @@ where
             unreachable,
             recovered,
             reference_uncertainty: None,
+            late_steps: None,
+            step_lags: Vec::new(),
         });
     }
     if !remote.is_empty() && mv.clock.post_samples > 0 {
@@ -616,6 +674,23 @@ where
         (None, None) if wait_timed_out => Outcome::StoppedAtDeadline,
         (None, None) => Outcome::NotTriggered,
     };
+    let late_steps = trigger_tick.and_then(|_| {
+        let eddy = matches!(mv.trigger.condition, TriggerCondition::EddyProbe { .. });
+        // The sensor's own device counts too when other devices carry
+        // motors: its stamp is shifted by its own lag, and the on-time
+        // devices' positions are read at that shifted tick.
+        late_steps(devs, &acked, &motor_devs, |d| {
+            d != sensor || eddy || !remote.is_empty()
+        })
+    });
+    let step_lags = acked
+        .iter()
+        .filter(|(d, a)| motor_devs.contains(d) && a.max_lag > 0)
+        .map(|&(d, a)| {
+            let rate = devs[d].clock.rate.max(1.0);
+            (d, Duration::from_secs_f64(f64::from(a.max_lag) / rate))
+        })
+        .collect();
     Ok(TriggeredReport {
         outcome,
         trigger_tick,
@@ -624,7 +699,41 @@ where
         unreachable,
         recovered,
         reference_uncertainty,
+        late_steps,
+        step_lags,
     })
+}
+
+/// The worst motor device (of `motor_devs`, where `counts`) whose disarm
+/// reported a step lag past [`LATE_STEPS_MOTION_TICKS`] of its motion
+/// ticks.
+fn late_steps<L>(
+    devs: &[Device<L>],
+    acked: &[(usize, DisarmAck)],
+    motor_devs: &[usize],
+    counts: impl Fn(usize) -> bool,
+) -> Option<LateSteps> {
+    let secs = |d: &Device<L>, ticks: u32| {
+        Duration::from_secs_f64(f64::from(ticks) / d.clock.rate.max(1.0))
+    };
+    acked
+        .iter()
+        .filter(|(d, _)| motor_devs.contains(d) && counts(*d))
+        .filter_map(|&(d, a)| {
+            let dev = &devs[d];
+            let limit = dev
+                .info
+                .caps
+                .motion_tick_ticks
+                .max(1)
+                .saturating_mul(LATE_STEPS_MOTION_TICKS);
+            (a.max_lag > limit).then(|| LateSteps {
+                device: d,
+                lag: secs(dev, a.max_lag),
+                limit: secs(dev, limit),
+            })
+        })
+        .max_by_key(|l| l.lag)
 }
 
 /// Speed of member `m` at extended device tick `t`, microsteps per second.

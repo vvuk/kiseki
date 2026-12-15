@@ -41,6 +41,7 @@ mod inputs;
 mod kin_golden;
 mod kin_limits;
 mod kin_nonlinear;
+mod late_ticks;
 mod liveness;
 mod lookahead;
 mod machine;

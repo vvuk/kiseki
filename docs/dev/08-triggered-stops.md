@@ -134,6 +134,16 @@ The result, `TriggeredReport`, gives for each motor the position at the
 trigger tick (the reference), its uncertainty, the final position and the
 overshoot.
 
+A device whose motion ticks ran late (the catch-up cap hit, so its steps
+trail its clock) stamps a trigger with the tick of the position its
+motors had stepped out, and reports the largest lag of the arming's
+motors in its disarm ack. Where the trigger tick cannot account for that
+lag (motors on another device than the sensor, then the sensor's own
+device too, or an eddy-probe trigger) and it is more than two motion
+ticks (taken at the tick's scheduled time), the report carries `late_steps` and
+homing and the switch probe refuse the reference
+([`docs/triggered-stops.md`](../triggered-stops.md), "Late motion ticks").
+
 ## Homing
 
 Code: [`crates/kiseki-machine/src/homing.rs`](../../crates/kiseki-machine/src/homing.rs).
@@ -239,6 +249,7 @@ are in `docs/eddy-probe.md`.
 | two simulated devices with drift and link delay: local and relayed paths, reference against simulator ground truth, keepalive loss, races | `crates/kiseki-host/tests/triggered.rs` |
 | the relay over real link types (ptys; virtual CAN opt-in) | `crates/kiseki-host/tests/triggered_links.rs` |
 | homing outcomes on whole simulated printers (a failure after motion unhomes every axis: `g28_unhome.rs`) | `crates/kiseki-machine/tests/integration/motion.rs`, `g28_unhome.rs`, `single_approach.rs`, `sensorless.rs`, `stall_tune.rs`, `probe.rs`, `ztilt.rs`, `mesh.rs` |
+| triggers with late motion ticks (stamp, lag report, refusal) | `crates/kiseki-machine/tests/integration/late_ticks.rs` |
 
 ## Invariants
 
