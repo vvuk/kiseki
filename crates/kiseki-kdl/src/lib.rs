@@ -7,27 +7,33 @@
 //!
 //! Both formats have the same rules: a closed vocabulary (unknown nodes and
 //! properties are errors, with a "did you mean" hint), every problem
-//! reported with file, line and column, and layering of files by
-//! **whole-node replacement** (same type and name replaces the earlier node
-//! whole) plus explicit `remove "<type>" "<name>"` (removing something that
-//! does not exist is an error). See `docs/board-definition.md`, "Basing one
-//! board on another", and `docs/config.md`.
+//! reported with file, line and column, and one layering rule for files
+//! (`include`, `based-on`): the KDL trees are **merged** before the typed
+//! parse, with `remove <type> [<name>]` at any depth (module `merge`, user
+//! decisions 2026-12-14). See `docs/config.md`, "Includes", and
+//! `docs/board-definition.md`, "Basing one board on another".
 //!
 //! * [`Diagnostic`], [`Error`]: problems with location and help.
-//! * [`Ctx`]: collects diagnostics for one file.
+//! * [`SourceMap`]: the files of a layered document in one offset space.
+//! * [`Ctx`]: collects errors and warnings for one file or a source map.
+//! * [`Spots`]: where each value of a merged node was written, for checks
+//!   made after the parse.
 //! * [`parse_document`]: depth check, then KDL v2 parse.
 //! * shape and value helpers ([`shape`], [`arg`], [`req`], [`v_str`], ...).
 //! * [`suggest`]: closest candidate for a misspelt word.
-//! * [`Keyed`], [`check_duplicates`], [`apply_layer`]: the replace/remove
-//!   rules over any node type.
+//! * [`MergeRules`], [`merge_layer`]: the merge/remove layering.
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 use kdl::{KdlDocument, KdlEntry, KdlNode, KdlValue};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub use kdl;
+
+mod merge;
+pub use merge::{ChildKind, MergeRules, merge_layer};
 
 // ------------------------------------------------------------------ errors
 
@@ -168,25 +174,306 @@ impl fmt::Display for Origin {
     }
 }
 
-/// Collects diagnostics for one file.
+/// Where each value of a node was written. After layering, the values of
+/// one node can come from several files (module `merge`), and the node's
+/// own origin is where it was first defined. A check made after the parse
+/// reports at the value it is about through this, so the diagnostic names
+/// the file and line that wrote the value.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Spots {
+    node: Origin,
+    /// Key, where it was written, rank of its layer (later layers higher).
+    values: Vec<(String, Origin, usize)>,
+}
+
+impl Spots {
+    /// The spots of `node` and of every value under it. Keys: a property
+    /// is `"key="`, a child `"name"`, the values under a child
+    /// `"name/key="`, `"name/child"` and so on (a repeated child: its
+    /// first). A child that a `remove` took out of the merged node, and
+    /// that no later layer wrote again, is at that `remove`.
+    pub fn new(ctx: &Ctx<'_>, node: &KdlNode) -> Spots {
+        let mut s = Spots {
+            node: ctx.origin(node.span().offset()),
+            values: Vec::new(),
+        };
+        s.add(ctx, "", node);
+        s
+    }
+
+    fn has(&self, key: &str) -> bool {
+        self.values.iter().any(|v| v.0 == key)
+    }
+
+    fn push(&mut self, ctx: &Ctx<'_>, key: String, offset: usize) {
+        if !self.has(&key) {
+            self.values.push((
+                key,
+                ctx.origin(offset),
+                ctx.trace.rank(ctx.file_index(offset)),
+            ));
+        }
+    }
+
+    fn add(&mut self, ctx: &Ctx<'_>, prefix: &str, node: &KdlNode) {
+        for e in node.entries() {
+            if let Some(k) = e.name() {
+                self.push(ctx, format!("{prefix}{}=", k.value()), e.span().offset());
+            }
+        }
+        for c in children(node) {
+            let key = format!("{prefix}{}", c.name().value());
+            if self.has(&key) {
+                continue;
+            }
+            self.push(ctx, key.clone(), c.span().offset());
+            self.add(ctx, &format!("{key}/"), c);
+        }
+        for (ty, off) in ctx.trace.removed_under(node.span().offset()) {
+            self.push(ctx, format!("{prefix}{ty}"), off);
+        }
+    }
+
+    /// Where `key` was written, if it was.
+    pub fn get(&self, key: &str) -> Option<&Origin> {
+        self.values.iter().find(|v| v.0 == key).map(|v| &v.1)
+    }
+
+    /// Where the node was defined (first).
+    pub fn node(&self) -> &Origin {
+        &self.node
+    }
+
+    /// Where the value a diagnostic is about was written: of `keys`, the
+    /// one written in the latest layer (the first given on a tie); the
+    /// node when none of them was written.
+    pub fn at(&self, keys: &[&str]) -> &Origin {
+        let mut best: Option<&(String, Origin, usize)> = None;
+        for k in keys {
+            if let Some(v) = self.values.iter().find(|v| v.0 == *k)
+                && best.is_none_or(|b| v.2 > b.2)
+            {
+                best = Some(v);
+            }
+        }
+        best.map_or(&self.node, |b| &b.1)
+    }
+}
+
+/// One file of a [`SourceMap`].
+#[derive(Clone, Debug)]
+pub struct SourceFile {
+    /// The file.
+    pub file: PathBuf,
+    /// Its text.
+    pub src: Arc<str>,
+    /// Offset of its first byte in the map's offset space.
+    pub base: usize,
+}
+
+/// The files of a layered document in one offset space: each file's
+/// parsed tree has its spans shifted by the file's base ([`shift_spans`]),
+/// so the nodes of several files can sit in one merged tree and every span
+/// still names its file, line and column. Cheap to clone.
+#[derive(Clone, Debug, Default)]
+pub struct SourceMap(Arc<Vec<SourceFile>>);
+
+impl SourceMap {
+    /// An empty map.
+    pub fn new() -> Self {
+        SourceMap::default()
+    }
+
+    /// A map of one file at base 0.
+    pub fn single(file: &Path, src: &str) -> Self {
+        let mut m = SourceMap::new();
+        m.add(file.to_path_buf(), Arc::from(src));
+        m
+    }
+
+    /// Add a file after the others; returns its base.
+    pub fn add(&mut self, file: PathBuf, src: Arc<str>) -> usize {
+        let files = Arc::make_mut(&mut self.0);
+        // One byte of gap: an offset at the very end of a file (an error
+        // "at end of input") still maps to that file.
+        let base = files.last().map_or(0, |f| f.base + f.src.len() + 1);
+        files.push(SourceFile { file, src, base });
+        base
+    }
+
+    /// The files, in the order added.
+    pub fn files(&self) -> &[SourceFile] {
+        &self.0
+    }
+
+    /// The file holding `offset`, its text and the offset within it. An
+    /// offset past every file maps to the last one (clamped); an empty map
+    /// gives `None`.
+    pub fn locate(&self, offset: usize) -> Option<(&Path, &str, usize)> {
+        let i = self
+            .0
+            .partition_point(|f| f.base <= offset)
+            .checked_sub(1)?;
+        let f = &self.0[i];
+        Some((&f.file, &f.src, (offset - f.base).min(f.src.len())))
+    }
+
+    /// Read `src` as one more file of the map: depth check, KDL v2 parse,
+    /// spans shifted into the map's offset space. Syntax problems are
+    /// returned as diagnostics (and `None`).
+    pub fn parse(&mut self, file: &Path, src: &str) -> Result<KdlDocument, Vec<Diagnostic>> {
+        let base = self.add(file.to_path_buf(), Arc::from(src));
+        let mut ctx = Ctx::new(file, src);
+        match parse_document(&mut ctx) {
+            Some(mut doc) => {
+                shift_spans(&mut doc, base);
+                Ok(doc)
+            }
+            None => Err(ctx.errors),
+        }
+    }
+}
+
+/// Shift every span in `doc` (nodes, names, type annotations, entries,
+/// child documents) by `by` bytes: the file's base in a [`SourceMap`].
+pub fn shift_spans(doc: &mut KdlDocument, by: usize) {
+    // `kdl`'s span type is `miette::SourceSpan`; it converts from
+    // `(offset, len)`.
+    macro_rules! sh {
+        ($s:expr, $by:expr) => {{
+            let s = $s;
+            (s.offset() + $by, s.len())
+        }};
+    }
+    doc.set_span(sh!(doc.span(), by));
+    for n in doc.nodes_mut() {
+        n.set_span(sh!(n.span(), by));
+        let ns = sh!(n.name().span(), by);
+        n.name_mut().set_span(ns);
+        if let Some(t) = n.ty_mut() {
+            t.set_span(sh!(t.span(), by));
+        }
+        for e in n.entries_mut() {
+            e.set_span(sh!(e.span(), by));
+            if let Some(k) = e.name_mut() {
+                k.set_span(sh!(k.span(), by));
+            }
+            if let Some(t) = e.ty_mut() {
+                t.set_span(sh!(t.span(), by));
+            }
+        }
+        if let Some(c) = n.children_mut() {
+            shift_spans(c, by);
+        }
+    }
+}
+
+#[derive(Debug)]
+enum Sources<'s> {
+    One(&'s Path, &'s str),
+    Map(SourceMap),
+}
+
+/// Collects diagnostics (errors and warnings) for one file, or for a
+/// layered document of several files ([`Ctx::with_map`]): every offset is
+/// mapped back to its file, line and column.
 #[derive(Debug)]
 pub struct Ctx<'s> {
-    /// The file.
-    pub file: &'s Path,
-    /// Its text.
-    pub src: &'s str,
+    sources: Sources<'s>,
     /// Problems found so far.
     pub errors: Vec<Diagnostic>,
+    /// Problems that do not stop the file from loading.
+    pub warnings: Vec<Diagnostic>,
+    /// What the merge left for the typed parse (module `merge`).
+    trace: merge::Trace,
 }
 
 impl<'s> Ctx<'s> {
-    /// New context for `file` with text `src`.
+    /// New context for `file` with text `src` (offsets from 0).
     pub fn new(file: &'s Path, src: &'s str) -> Self {
         Ctx {
-            file,
-            src,
+            sources: Sources::One(file, src),
             errors: Vec::new(),
+            warnings: Vec::new(),
+            trace: merge::Trace::default(),
         }
+    }
+
+    /// New context over the files of `map` (offsets in its space).
+    pub fn with_map(map: SourceMap) -> Ctx<'static> {
+        Ctx {
+            sources: Sources::Map(map),
+            errors: Vec::new(),
+            warnings: Vec::new(),
+            trace: merge::Trace::default(),
+        }
+    }
+
+    /// The index of the file holding `offset` (0 for a one-file context).
+    fn file_index(&self, offset: usize) -> usize {
+        match &self.sources {
+            Sources::One(..) => 0,
+            Sources::Map(m) => m.0.partition_point(|f| f.base <= offset).saturating_sub(1),
+        }
+    }
+
+    /// Where a diagnostic about the missing child `child` of `node` goes:
+    /// the `remove` that took it out of the merged node, if one did, else
+    /// the node.
+    pub fn missing_at(&self, node: &KdlNode, child: &str) -> usize {
+        self.trace
+            .removed_from(node.span().offset(), child)
+            .unwrap_or(node.span().offset())
+    }
+
+    /// The sources as a map (a one-file context gives a map of that file).
+    pub fn source_map(&self) -> SourceMap {
+        match &self.sources {
+            Sources::One(f, s) => SourceMap::single(f, s),
+            Sources::Map(m) => m.clone(),
+        }
+    }
+
+    /// The first file (the one file of a one-file context).
+    pub fn file(&self) -> &Path {
+        match &self.sources {
+            Sources::One(f, _) => f,
+            Sources::Map(m) => m.files().first().map_or(Path::new(""), |f| &f.file),
+        }
+    }
+
+    /// The first file's text.
+    pub fn src(&self) -> &str {
+        match &self.sources {
+            Sources::One(_, s) => s,
+            Sources::Map(m) => m.files().first().map_or("", |f| &f.src),
+        }
+    }
+
+    /// The file `offset` is in, its text, and the offset within it.
+    pub fn locate(&self, offset: usize) -> (&Path, &str, usize) {
+        match &self.sources {
+            Sources::One(f, s) => (f, s, offset.min(s.len())),
+            Sources::Map(m) => m.locate(offset).unwrap_or((Path::new(""), "", 0)),
+        }
+    }
+
+    /// The file `offset` is in: relative paths written at `offset` are
+    /// relative to it.
+    pub fn file_at(&self, offset: usize) -> &Path {
+        self.locate(offset).0
+    }
+
+    fn diag(&self, offset: usize, message: String, help: Option<String>) -> Diagnostic {
+        let (f, s, o) = self.locate(offset);
+        // A value kept under a node whose kind a later layer changed: say
+        // so, the value is likely the old kind's.
+        let help = match (help, self.trace.note(offset)) {
+            (h, None) => h,
+            (None, Some(n)) => Some(n.to_string()),
+            (Some(h), Some(n)) => Some(format!("{h}; {n}")),
+        };
+        Diagnostic::at(f, s, o, message, help)
     }
 
     /// Report a problem at `offset`.
@@ -201,18 +488,25 @@ impl<'s> Ctx<'s> {
         message: impl Into<String>,
         help: Option<impl Into<String>>,
     ) {
-        self.errors.push(Diagnostic::at(
-            self.file,
-            self.src,
-            offset,
-            message.into(),
-            help.map(Into::into),
-        ));
+        let d = self.diag(offset, message.into(), help.map(Into::into));
+        self.errors.push(d);
+    }
+
+    /// Report a warning at `offset` with an optional hint.
+    pub fn warn(
+        &mut self,
+        offset: usize,
+        message: impl Into<String>,
+        help: Option<impl Into<String>>,
+    ) {
+        let d = self.diag(offset, message.into(), help.map(Into::into));
+        self.warnings.push(d);
     }
 
     /// The origin of `offset`.
     pub fn origin(&self, offset: usize) -> Origin {
-        Origin::new(self.file, self.src, offset)
+        let (f, s, o) = self.locate(offset);
+        Origin::new(f, s, o)
     }
 }
 
@@ -301,14 +595,15 @@ pub fn too_deep(src: &str) -> Option<usize> {
     None
 }
 
-/// Parse `ctx.src` as KDL v2 after the depth check; syntax errors go to
+/// Parse `ctx.src()` as KDL v2 after the depth check; syntax errors go to
 /// `ctx` and give `None`.
 pub fn parse_document(ctx: &mut Ctx<'_>) -> Option<KdlDocument> {
-    if let Some(off) = too_deep(ctx.src) {
+    if let Some(off) = too_deep(ctx.src()) {
         ctx.err(off, format!("nesting deeper than {MAX_DEPTH} levels"));
         return None;
     }
-    match KdlDocument::parse_v2(ctx.src) {
+    let parsed = KdlDocument::parse_v2(ctx.src());
+    match parsed {
         Ok(d) => Some(d),
         Err(e) => {
             for d in e.diagnostics {
@@ -471,7 +766,7 @@ pub fn once(ctx: &mut Ctx<'_>, seen: &mut Vec<String>, child: &KdlNode) -> bool 
 /// Report a missing required child.
 pub fn missing(ctx: &mut Ctx<'_>, node: &KdlNode, child: &str) {
     ctx.err(
-        node.span().offset(),
+        ctx.missing_at(node, child),
         format!("`{}` needs a `{child}` child", node.name().value()),
     );
 }

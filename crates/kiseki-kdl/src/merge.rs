@@ -1,0 +1,1019 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Layering of KDL trees: one rule for printer configs (`include`) and
+//! board files (`based-on`) (user decisions 2026-12-14).
+//!
+//! The trees are merged before the typed parse, so an override may give
+//! only the values it changes. Each layer's nodes are applied in file
+//! order to the result so far:
+//!
+//! * a node with the identity of one already there **merges** into it
+//!   (top level: type and, for named types, name; below: type, and the
+//!   first argument for keyed children): properties key by key, children
+//!   recursively, new children appended in file order; arguments beyond
+//!   the identity replace the earlier ones when given, else stay;
+//! * a child written **without a block** below the top level is a leaf:
+//!   it replaces the earlier one whole;
+//! * a **list** child type (`point`): the layer's set replaces the set
+//!   below;
+//! * `remove <type> [<key>]` at any depth removes a node from the result so
+//!   far (an error if there is none; a warning if this same file defined
+//!   it); a definition after a `remove` defines the node anew;
+//! * the same node twice in one file is an error unless a `remove` comes
+//!   between; type annotations are refused.
+//!
+//! The rule tables ([`MergeRules`]) name each format's keyed and list
+//! children; every other child type appears at most once.
+
+use crate::{Ctx, did_you_mean};
+use kdl::{KdlNode, KdlValue};
+
+/// How a child type is identified among its siblings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChildKind {
+    /// At most one per parent: identified by its type.
+    Single,
+    /// Repeated, identified by type and first argument.
+    Keyed,
+    /// Repeated, an ordered set: a layer's set replaces the one below.
+    List,
+}
+
+/// A format's rule table.
+#[derive(Clone, Copy, Debug)]
+pub struct MergeRules {
+    /// Top-level node types identified by type and name (first argument).
+    pub top_named: &'static [&'static str],
+    /// `(parent type, child type)` of keyed children.
+    pub keyed: &'static [(&'static str, &'static str)],
+    /// `(parent type, child type)` of list children.
+    pub lists: &'static [(&'static str, &'static str)],
+}
+
+impl MergeRules {
+    /// The kind of `child` under a parent of type `parent` (`""`: the top
+    /// level).
+    pub fn kind(&self, parent: &str, child: &str) -> ChildKind {
+        if parent.is_empty() {
+            if self.top_named.contains(&child) {
+                ChildKind::Keyed
+            } else {
+                ChildKind::Single
+            }
+        } else if self.keyed.contains(&(parent, child)) {
+            ChildKind::Keyed
+        } else if self.lists.contains(&(parent, child)) {
+            ChildKind::List
+        } else {
+            ChildKind::Single
+        }
+    }
+}
+
+/// What a merge leaves in its [`Ctx`] for the typed parse and the checks
+/// after it: diagnostics about a merged node then point at the file that
+/// wrote the value ([`crate::Spots`], [`Ctx::missing_at`]).
+#[derive(Debug, Default)]
+pub(crate) struct Trace {
+    /// The file index of each layer, in merge order.
+    layers: Vec<usize>,
+    /// `(parent node offset, child type, offset of the remove)`.
+    removed: Vec<(usize, String, usize)>,
+    /// `(offset, note)`: a help line for any diagnostic at the offset.
+    notes: Vec<(usize, String)>,
+}
+
+impl Trace {
+    /// The rank of file `index` in merge order (later layers higher; 0
+    /// when no merge ran).
+    pub(crate) fn rank(&self, index: usize) -> usize {
+        self.layers.iter().rposition(|&i| i == index).unwrap_or(0)
+    }
+
+    /// The last `remove <child>` that took a node out of the node at
+    /// `parent`.
+    pub(crate) fn removed_from(&self, parent: usize, child: &str) -> Option<usize> {
+        self.removed
+            .iter()
+            .rev()
+            .find(|r| r.0 == parent && r.1 == child)
+            .map(|r| r.2)
+    }
+
+    /// The `(child type, remove offset)` of the removes made in the node at
+    /// `parent`, the last first.
+    pub(crate) fn removed_under(&self, parent: usize) -> Vec<(String, usize)> {
+        self.removed
+            .iter()
+            .rev()
+            .filter(|r| r.0 == parent)
+            .map(|r| (r.1.clone(), r.2))
+            .collect()
+    }
+
+    pub(crate) fn note(&self, offset: usize) -> Option<&str> {
+        self.notes
+            .iter()
+            .rev()
+            .find(|n| n.0 == offset)
+            .map(|n| n.1.as_str())
+    }
+}
+
+/// Offset given as the parent of top-level nodes.
+const TOP: usize = usize::MAX;
+
+/// Apply one layer (a file's top-level nodes after its `include` or
+/// `based-on` lines) to `result`, the merged tree of the layers below.
+/// `below` names those layers in messages (`"the included files"`).
+/// Problems go to `ctx` (errors and warnings).
+pub fn merge_layer(
+    ctx: &mut Ctx<'_>,
+    rules: &MergeRules,
+    result: &mut Vec<KdlNode>,
+    layer: Vec<KdlNode>,
+    below: &str,
+) {
+    if let Some(n) = layer.first() {
+        let i = ctx.file_index(n.span().offset());
+        ctx.trace.layers.push(i);
+    }
+    merge_children(ctx, rules, "", TOP, result, layer, below);
+}
+
+type Ident = (String, Option<KdlValue>);
+
+fn first_arg(n: &KdlNode) -> Option<KdlValue> {
+    n.entries()
+        .iter()
+        .find(|e| e.name().is_none())
+        .map(|e| e.value().clone())
+}
+
+fn show_value(v: &KdlValue) -> String {
+    match v {
+        KdlValue::String(s) => format!("\"{}\"", s.escape_debug()),
+        v => v.to_string(),
+    }
+}
+
+fn what(ty: &str, key: Option<&KdlValue>) -> String {
+    match key {
+        Some(k) => format!("{ty} {}", show_value(k)),
+        None => ty.to_string(),
+    }
+}
+
+fn matches(n: &KdlNode, ty: &str, key: Option<&KdlValue>) -> bool {
+    n.name().value() == ty && key.is_none_or(|k| first_arg(n).as_ref() == Some(k))
+}
+
+/// What a layer wrote at one level: its identity, and whether it created
+/// the node (else it merged into one from below).
+type Here = (Ident, bool);
+
+/// `parent` is the parent's type (`""` at the top level), `parent_off`
+/// its span offset ([`TOP`] at the top level).
+fn merge_children(
+    ctx: &mut Ctx<'_>,
+    rules: &MergeRules,
+    parent: &str,
+    parent_off: usize,
+    result: &mut Vec<KdlNode>,
+    layer: Vec<KdlNode>,
+    below: &str,
+) {
+    // What this layer has written here so far (duplicates, and removes of
+    // the layer's own nodes), and the list types it has started.
+    let mut here: Vec<Here> = Vec::new();
+    let mut lists: Vec<String> = Vec::new();
+    for node in layer {
+        let ty = node.name().value().to_string();
+        let off = node.span().offset();
+        if node.ty().is_some() {
+            ctx.err(off, "type annotations are not used in this file format");
+            continue;
+        }
+        if ty == "remove" {
+            let at = Level {
+                parent,
+                parent_off,
+                below,
+            };
+            remove(ctx, rules, &at, result, &node, &mut here, &mut lists);
+            continue;
+        }
+        let kind = rules.kind(parent, &ty);
+        if kind == ChildKind::List {
+            if !lists.contains(&ty) {
+                result.retain(|n| n.name().value() != ty);
+                lists.push(ty);
+            }
+            result.push(fresh(ctx, rules, node, below));
+            continue;
+        }
+        let key = if kind == ChildKind::Keyed {
+            match first_arg(&node) {
+                Some(k) => Some(k),
+                // No name: the typed parse reports it.
+                None => {
+                    result.push(fresh(ctx, rules, node, below));
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        let id = (ty, key);
+        if here.iter().any(|h| h.0 == id) {
+            ctx.err_help(
+                off,
+                format!("duplicate {} in this file", what(&id.0, id.1.as_ref())),
+                Some(format!(
+                    "write it once; to replace it, put `remove {}` between the two",
+                    what(&id.0, id.1.as_ref())
+                )),
+            );
+            continue;
+        }
+        let pos = result.iter().position(|n| matches(n, &id.0, id.1.as_ref()));
+        let ident_args = usize::from(id.1.is_some());
+        here.push((id, pos.is_none()));
+        match pos {
+            None => result.push(fresh(ctx, rules, node, below)),
+            Some(i) if parent.is_empty() || node.children().is_some() => {
+                merge_node(ctx, rules, &mut result[i], node, ident_args, below);
+            }
+            // A leaf child: replaced whole.
+            Some(i) => result[i] = node,
+        }
+    }
+}
+
+/// A node new at this point: its own children still go through the rules
+/// (a `remove` or a duplicate inside it).
+fn fresh(ctx: &mut Ctx<'_>, rules: &MergeRules, mut node: KdlNode, below: &str) -> KdlNode {
+    let ty = node.name().value().to_string();
+    let off = node.span().offset();
+    if let Some(c) = node.children_mut() {
+        let nodes = std::mem::take(c.nodes_mut());
+        let mut out = Vec::new();
+        merge_children(ctx, rules, &ty, off, &mut out, nodes, below);
+        *c.nodes_mut() = out;
+    }
+    node
+}
+
+fn merge_node(
+    ctx: &mut Ctx<'_>,
+    rules: &MergeRules,
+    base: &mut KdlNode,
+    mut layer: KdlNode,
+    ident_args: usize,
+    below: &str,
+) {
+    // Arguments: given beyond the identity, they replace the earlier ones.
+    let largs: Vec<_> = layer
+        .entries()
+        .iter()
+        .filter(|e| e.name().is_none())
+        .cloned()
+        .collect();
+    if largs.len() > ident_args {
+        let props: Vec<_> = base
+            .entries()
+            .iter()
+            .filter(|e| e.name().is_some())
+            .cloned()
+            .collect();
+        let old: Vec<KdlValue> = base
+            .entries()
+            .iter()
+            .filter(|e| e.name().is_none())
+            .map(|e| e.value().clone())
+            .collect();
+        let new: Vec<KdlValue> = largs.iter().map(|e| e.value().clone()).collect();
+        if !old.is_empty() && old != new {
+            let at = largs[ident_args].span().offset();
+            note_kind_change(ctx, base, ident_args > 0, &old, &new, at);
+        }
+        *base.entries_mut() = largs;
+        base.entries_mut().extend(props);
+    }
+    // Properties, key by key.
+    let mut seen: Vec<String> = Vec::new();
+    for e in layer.entries().iter().filter(|e| e.name().is_some()) {
+        let k = e.name().map_or("", |n| n.value());
+        if seen.iter().any(|s| s == k) {
+            ctx.err(e.span().offset(), format!("duplicate property `{k}`"));
+            continue;
+        }
+        seen.push(k.to_string());
+        match base
+            .entries_mut()
+            .iter_mut()
+            .find(|b| b.name().is_some_and(|n| n.value() == k))
+        {
+            Some(b) => *b = e.clone(),
+            None => base.entries_mut().push(e.clone()),
+        }
+    }
+    // Children, recursively.
+    if let Some(mut lc) = layer.children_mut().take() {
+        let nodes = std::mem::take(lc.nodes_mut());
+        let ty = base.name().value().to_string();
+        let off = base.span().offset();
+        let bc = base.ensure_children();
+        merge_children(ctx, rules, &ty, off, bc.nodes_mut(), nodes, below);
+    }
+}
+
+/// A layer changed the arguments (the kind: `control "model"` over
+/// `control "bang-bang"`) of a node that has properties or children from
+/// below. Those stay under the rule, so an error about one of them gets a
+/// note naming the change and the way out.
+fn note_kind_change(
+    ctx: &mut Ctx<'_>,
+    base: &KdlNode,
+    keyed: bool,
+    old: &[KdlValue],
+    new: &[KdlValue],
+    at: usize,
+) {
+    let mut kept: Vec<usize> = base
+        .entries()
+        .iter()
+        .filter(|e| e.name().is_some())
+        .map(|e| e.span().offset())
+        .collect();
+    for c in base.children().map_or(&[][..], |c| c.nodes()) {
+        kept.push(c.span().offset());
+        kept.push(c.name().span().offset());
+    }
+    if kept.is_empty() {
+        return;
+    }
+    let show = |v: &[KdlValue]| v.iter().map(show_value).collect::<Vec<_>>().join(" ");
+    let ty = base.name().value();
+    let note = format!(
+        "`{ty}` was changed from {} to {} at {}; the values written for {} stay: to start afresh, write `remove {}` before it",
+        show(old),
+        show(new),
+        ctx.origin(at),
+        show(old),
+        what(ty, old.first().filter(|_| keyed)),
+    );
+    for k in kept {
+        ctx.trace.notes.push((k, note.clone()));
+    }
+}
+
+/// The level a `remove` is at.
+struct Level<'a> {
+    parent: &'a str,
+    parent_off: usize,
+    below: &'a str,
+}
+
+fn remove(
+    ctx: &mut Ctx<'_>,
+    rules: &MergeRules,
+    at: &Level<'_>,
+    result: &mut Vec<KdlNode>,
+    node: &KdlNode,
+    here: &mut Vec<Here>,
+    lists: &mut Vec<String>,
+) {
+    let (parent, below) = (at.parent, at.below);
+    let off = node.span().offset();
+    let mut ok = true;
+    for e in node.entries() {
+        if e.ty().is_some() {
+            ctx.err(
+                e.span().offset(),
+                "type annotations are not used in this file format",
+            );
+            ok = false;
+        }
+        if let Some(k) = e.name() {
+            ctx.err(
+                e.span().offset(),
+                format!("`remove` takes no properties (found `{}=`)", k.value()),
+            );
+            ok = false;
+        }
+    }
+    if node.children().is_some_and(|c| !c.nodes().is_empty()) {
+        ctx.err(off, "`remove` takes no children");
+        ok = false;
+    }
+    let args: Vec<&KdlValue> = node
+        .entries()
+        .iter()
+        .filter(|e| e.name().is_none())
+        .map(|e| e.value())
+        .collect();
+    let usage = "write `remove <type>` for a node identified by its type, `remove <type> <name>` for a named one";
+    let ty = match args.first() {
+        Some(KdlValue::String(s)) => s.clone(),
+        Some(v) => {
+            ctx.err_help(
+                off,
+                format!("`remove` needs a node type, found `{}`", show_value(v)),
+                Some(usage),
+            );
+            return;
+        }
+        None => {
+            ctx.err_help(
+                off,
+                "`remove` needs the type of the node to remove",
+                Some(usage),
+            );
+            return;
+        }
+    };
+    if args.len() > 2 {
+        ctx.err_help(
+            off,
+            "`remove` takes a type and at most one name",
+            Some(usage),
+        );
+        return;
+    }
+    if !ok {
+        return;
+    }
+    let key = args.get(1).map(|v| (*v).clone());
+    let place = if parent.is_empty() {
+        "here".to_string()
+    } else {
+        format!("in this `{parent}`")
+    };
+    if !result.iter().any(|n| n.name().value() == ty) {
+        let mut types: Vec<&str> = result.iter().map(|n| n.name().value()).collect();
+        types.dedup();
+        ctx.err_help(
+            off,
+            format!(
+                "cannot remove {}: there is no `{ty}` {place} at this point",
+                what(&ty, key.as_ref())
+            ),
+            Some(format!(
+                "{}neither {below} nor this file so far defines it; a stale `remove` usually means {below} changed: delete this line",
+                did_you_mean(&ty, types.iter().copied())
+            )),
+        );
+        return;
+    }
+    let kind = rules.kind(parent, &ty);
+    match (kind, &key) {
+        (ChildKind::Keyed, None) => {
+            ctx.err_help(
+                off,
+                format!("`remove {ty}` needs the name of the {ty} to remove"),
+                Some(format!("write `remove {ty} \"<name>\"`")),
+            );
+            return;
+        }
+        (ChildKind::Single | ChildKind::List, Some(k)) => {
+            ctx.err_help(
+                off,
+                format!(
+                    "`{ty}` is not named {place}: `remove {ty}` takes no name (found {})",
+                    show_value(k)
+                ),
+                Some(format!("write `remove {ty}`")),
+            );
+            return;
+        }
+        _ => {}
+    }
+    let before = result.len();
+    if kind == ChildKind::Single {
+        // One at most; the first if a bad file has more.
+        if let Some(i) = result.iter().position(|n| n.name().value() == ty) {
+            result.remove(i);
+        }
+    } else {
+        result.retain(|n| !matches(n, &ty, key.as_ref()));
+    }
+    if result.len() == before {
+        let names: Vec<String> = result
+            .iter()
+            .filter(|n| n.name().value() == ty)
+            .filter_map(first_arg)
+            .map(|v| show_value(&v))
+            .collect();
+        ctx.err_help(
+            off,
+            format!(
+                "cannot remove {}: there is none {place} at this point",
+                what(&ty, key.as_ref())
+            ),
+            Some(format!(
+                "the {ty} nodes {place} are: {}; a stale `remove` usually means {below} changed: delete this line",
+                names.join(", ")
+            )),
+        );
+        return;
+    }
+    if at.parent_off != TOP {
+        ctx.trace.removed.push((at.parent_off, ty.clone(), off));
+    }
+    let id = (ty, key);
+    // Whether this file wrote the node above: `Some(true)` it created it,
+    // `Some(false)` it changed one from below.
+    let own = if kind == ChildKind::List {
+        let p = lists.iter().position(|t| *t == id.0);
+        p.map(|p| lists.remove(p)).map(|_| true)
+    } else {
+        let p = here.iter().position(|h| h.0 == id);
+        p.map(|p| here.remove(p).1)
+    };
+    let w = what(&id.0, id.1.as_ref());
+    match own {
+        Some(true) => ctx.warn(
+            off,
+            format!("`remove` takes out {w}, which this file defined above"),
+            Some("the node is not used; delete both when it is no longer needed"),
+        ),
+        Some(false) => ctx.warn(
+            off,
+            format!("`remove` takes out {w} (from {below}), which this file changed above"),
+            Some("the changes above are lost with it: delete them and keep the `remove`"),
+        ),
+        None => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SourceMap;
+    use std::path::Path;
+
+    const RULES: MergeRules = MergeRules {
+        top_named: &["stepper", "heater", "device", "axis"],
+        keyed: &[("device", "jumper"), ("z-tilt", "pivot")],
+        lists: &[("z-tilt", "point")],
+    };
+
+    fn show_nodes(nodes: &[KdlNode]) -> String {
+        nodes.iter().map(show).collect::<Vec<_>>().join("; ")
+    }
+
+    fn show(n: &KdlNode) -> String {
+        let mut s = n.name().value().to_string();
+        for e in n.entries() {
+            s.push(' ');
+            if let Some(k) = e.name() {
+                s.push_str(k.value());
+                s.push('=');
+            }
+            s.push_str(&show_value(e.value()));
+        }
+        if let Some(c) = n.children() {
+            s.push_str(" { ");
+            s.push_str(&show_nodes(c.nodes()));
+            s.push_str(" }");
+        }
+        s
+    }
+
+    /// Merge the files in order; returns the result and the context.
+    fn run(files: &[&str]) -> (String, Ctx<'static>) {
+        let mut map = SourceMap::new();
+        let docs: Vec<_> = files
+            .iter()
+            .enumerate()
+            .map(|(i, src)| {
+                map.parse(Path::new(&format!("f{i}.kdl")), src)
+                    .expect("syntax")
+            })
+            .collect();
+        let mut ctx = Ctx::with_map(map);
+        let mut result = Vec::new();
+        for mut d in docs {
+            let nodes = std::mem::take(d.nodes_mut());
+            merge_layer(&mut ctx, &RULES, &mut result, nodes, "the included files");
+        }
+        (show_nodes(&result), ctx)
+    }
+
+    fn ok(files: &[&str]) -> String {
+        let (r, ctx) = run(files);
+        assert!(ctx.errors.is_empty(), "{:?}", ctx.errors);
+        assert!(ctx.warnings.is_empty(), "{:?}", ctx.warnings);
+        r
+    }
+
+    fn errors(files: &[&str]) -> Vec<String> {
+        run(files)
+            .1
+            .errors
+            .iter()
+            .map(|e| e.message.clone())
+            .collect()
+    }
+
+    #[test]
+    fn top_level_nodes_merge_properties_and_children() {
+        let r = ok(&[
+            "stepper \"x\" motor=\"X\" { microsteps 16; run-current 0.8 }\nstepper \"y\" motor=\"Y\"",
+            "stepper \"x\" motor=\"E\" { run-current 1.0; invert-direction #true }\nheater \"bed\"",
+        ]);
+        assert_eq!(
+            r,
+            "stepper \"x\" motor=\"E\" { microsteps 16; run-current 1.0; invert-direction #true }; stepper \"y\" motor=\"Y\"; heater \"bed\""
+        );
+    }
+
+    #[test]
+    fn top_level_node_without_a_block_merges_its_properties() {
+        let r = ok(&[
+            "heater \"bed\" output=\"A\" sensor=\"B\"",
+            "heater \"bed\" output=\"C\"",
+        ]);
+        assert_eq!(r, "heater \"bed\" output=\"C\" sensor=\"B\"");
+    }
+
+    #[test]
+    fn leaf_children_are_replaced_whole() {
+        let r = ok(&[
+            "axis \"x\" { endstop \"m:X\" trigger=\"low\" pull=\"up\"; position-max 200 }",
+            "axis \"x\" { endstop \"m:Y\" trigger=\"high\" }",
+        ]);
+        assert_eq!(
+            r,
+            "axis \"x\" { endstop \"m:Y\" trigger=\"high\"; position-max 200 }"
+        );
+    }
+
+    #[test]
+    fn children_with_a_block_merge_recursively() {
+        let r = ok(&[
+            "axis \"x\" { homing { speed 5; retract 3 } }",
+            "axis \"x\" { homing { retract 2; accel 100 } }",
+        ]);
+        assert_eq!(r, "axis \"x\" { homing { speed 5; retract 2; accel 100 } }");
+    }
+
+    #[test]
+    fn keyed_children_merge_by_first_argument() {
+        let r = ok(&[
+            "device \"m\" { jumper \"A\"; jumper \"B\" note=1; link \"usb\" }",
+            "device \"m\" { jumper \"B\" note=2; jumper \"C\" }",
+        ]);
+        assert_eq!(
+            r,
+            "device \"m\" { jumper \"A\"; jumper \"B\" note=2; link \"usb\"; jumper \"C\" }"
+        );
+    }
+
+    #[test]
+    fn list_children_are_replaced_as_a_set() {
+        let r = ok(&[
+            "z-tilt { point 1 1; point 2 2; pivot \"z0\" 0 0; tolerance 0.1 }",
+            "z-tilt { point 5 5; point 6 6; point 7 7 }",
+        ]);
+        assert_eq!(
+            r,
+            "z-tilt { pivot \"z0\" 0 0; tolerance 0.1; point 5 5; point 6 6; point 7 7 }"
+        );
+        // A layer without the list keeps it.
+        let r = ok(&["z-tilt { point 1 1 }", "z-tilt { tolerance 0.2 }"]);
+        assert_eq!(r, "z-tilt { point 1 1; tolerance 0.2 }");
+    }
+
+    #[test]
+    fn singleton_arguments_may_be_left_out() {
+        let base = "kinematics \"corexy\" { max-velocity 300 }";
+        assert_eq!(
+            ok(&[base, "kinematics { max-velocity 400 }"]),
+            "kinematics \"corexy\" { max-velocity 400 }"
+        );
+        assert_eq!(
+            ok(&[base, "kinematics \"cartesian\""]),
+            "kinematics \"cartesian\" { max-velocity 300 }"
+        );
+    }
+
+    #[test]
+    fn remove_at_any_depth() {
+        let base = "stepper \"z3\" motor=\"A\"\nstepper-mirror { x 1 }\naxis \"z\" { probe-offset 1 2; max-velocity 5 }\ndevice \"m\" { jumper \"M1-DIAG\"; jumper \"M2\" }";
+        let r = ok(&[
+            base,
+            "remove stepper \"z3\"\nremove \"stepper-mirror\"\naxis \"z\" { remove probe-offset }\ndevice \"m\" { remove jumper \"M1-DIAG\" }",
+        ]);
+        assert_eq!(
+            r,
+            "axis \"z\" { max-velocity 5 }; device \"m\" { jumper \"M2\" }"
+        );
+    }
+
+    #[test]
+    fn remove_of_a_list_takes_the_whole_set() {
+        let r = ok(&[
+            "z-tilt { point 1 1; point 2 2; tolerance 1 }",
+            "z-tilt { remove point }",
+        ]);
+        assert_eq!(r, "z-tilt { tolerance 1 }");
+    }
+
+    #[test]
+    fn remove_key_must_match_the_kind() {
+        let base = "stepper \"z3\"\nstepper-mirror";
+        let e = errors(&[base, "remove stepper"]);
+        assert!(e[0].contains("needs the name"), "{e:?}");
+        let e = errors(&[base, "remove stepper-mirror \"x\""]);
+        assert!(e[0].contains("is not named"), "{e:?}");
+        let e = errors(&[base, "remove stepper \"z4\""]);
+        assert!(e[0].contains("cannot remove stepper \"z4\""), "{e:?}");
+        let e = errors(&[base, "remove steper \"z3\""]);
+        assert!(e[0].contains("no `steper`"), "{e:?}");
+        let (_, ctx) = run(&[base, "remove steper \"z3\""]);
+        assert!(
+            ctx.errors[0]
+                .help
+                .as_deref()
+                .unwrap_or("")
+                .contains("did you mean `stepper`"),
+            "{:?}",
+            ctx.errors
+        );
+        let e = errors(&[base, "remove stepper \"z3\" x=1"]);
+        assert!(e[0].contains("no properties"), "{e:?}");
+        let e = errors(&[base, "remove 3"]);
+        assert!(e[0].contains("needs a node type"), "{e:?}");
+    }
+
+    #[test]
+    fn remove_then_define_defines_anew() {
+        let r = ok(&[
+            "heater \"bed\" output=\"A\" { max-temp 120; control \"pid\" }",
+            "remove heater \"bed\"\nheater \"bed\" output=\"B\" { max-temp 100 }",
+        ]);
+        assert_eq!(r, "heater \"bed\" output=\"B\" { max-temp 100 }");
+    }
+
+    #[test]
+    fn remove_after_the_same_files_definition_warns() {
+        let (r, ctx) = run(&[
+            "heater \"bed\" { max-temp 120 }",
+            "heater \"bed\" { max-temp 100 }\nremove heater \"bed\"",
+        ]);
+        assert_eq!(r, "");
+        assert!(ctx.errors.is_empty(), "{:?}", ctx.errors);
+        assert_eq!(ctx.warnings.len(), 1);
+        assert_eq!(ctx.warnings[0].file, Path::new("f1.kdl"));
+        assert_eq!(ctx.warnings[0].location, Some((2, 1)));
+        // In one file with no include too; the node may then be defined
+        // again.
+        let (r, ctx) = run(&["heater \"a\"\nremove heater \"a\"\nheater \"a\" output=\"x\""]);
+        assert_eq!(r, "heater \"a\" output=\"x\"");
+        assert!(ctx.errors.is_empty());
+        assert_eq!(ctx.warnings.len(), 1);
+    }
+
+    /// A file that only changed an included node and then removes it is
+    /// told its changes are lost, not to delete both (that would bring the
+    /// included node back).
+    #[test]
+    fn remove_after_the_same_files_change_warns_differently() {
+        let (r, ctx) = run(&[
+            "heater \"bed\" { max-temp 120 }",
+            "heater \"bed\" { max-target 100 }\nremove heater \"bed\"",
+        ]);
+        assert_eq!(r, "");
+        assert!(ctx.errors.is_empty(), "{:?}", ctx.errors);
+        assert_eq!(ctx.warnings.len(), 1);
+        let w = &ctx.warnings[0];
+        assert!(
+            w.message
+                .contains("(from the included files), which this file changed above"),
+            "{w:?}"
+        );
+        let help = w.help.as_deref().unwrap_or("");
+        assert!(help.contains("delete them and keep the `remove`"), "{w:?}");
+        assert!(!help.contains("delete both"), "{w:?}");
+        assert_eq!(w.location, Some((2, 1)));
+    }
+
+    /// A changed kind keeps the children from below; an error about one of
+    /// them says so and names the way out.
+    #[test]
+    fn a_changed_kind_notes_the_kept_values() {
+        let mut map = SourceMap::new();
+        let mut a = map
+            .parse(
+                Path::new("a.kdl"),
+                "heater \"bed\" {\n  control \"bang-bang\" k=1 { hysteresis 1 }\n}\n",
+            )
+            .unwrap();
+        let mut b = map
+            .parse(
+                Path::new("b.kdl"),
+                "heater \"bed\" {\n  control \"model\" { gain 1 }\n}\n",
+            )
+            .unwrap();
+        let mut ctx = Ctx::with_map(map);
+        let mut result = Vec::new();
+        for d in [&mut a, &mut b] {
+            let nodes = std::mem::take(d.nodes_mut());
+            merge_layer(&mut ctx, &RULES, &mut result, nodes, "x");
+        }
+        let control = &result[0].children().unwrap().nodes()[0];
+        let hyst = &control.children().unwrap().nodes()[0];
+        assert_eq!(hyst.name().value(), "hysteresis");
+        crate::unknown_child(&mut ctx, "control \"model\"", hyst, "gain");
+        let k = control
+            .entries()
+            .iter()
+            .find(|e| e.name().is_some())
+            .unwrap();
+        ctx.err(k.span().offset(), "unknown property `k`");
+        assert_eq!(ctx.errors.len(), 2);
+        for e in &ctx.errors {
+            assert_eq!(e.file, Path::new("a.kdl"), "{e:?}");
+            let help = e.help.as_deref().unwrap_or("");
+            assert!(
+                help.contains(
+                    "`control` was changed from \"bang-bang\" to \"model\" at b.kdl:2:11"
+                ) && help.contains("write `remove control` before it"),
+                "{e:?}"
+            );
+        }
+        // The new kind's own children get no note.
+        let gain = &control.children().unwrap().nodes()[1];
+        ctx.err(gain.span().offset(), "x");
+        assert_eq!(ctx.errors[2].help, None);
+    }
+
+    /// `Spots`: a value's diagnostic goes to the file and line that wrote
+    /// it; of two values, the later layer's; a removed child is at its
+    /// `remove`, and so is a "needs" error of the typed parse.
+    #[test]
+    fn spots_point_at_the_layer_that_wrote_the_value() {
+        let mut map = SourceMap::new();
+        // The top file is read (added to the map) before its include, as
+        // the config loader does: offsets do not follow the layer order.
+        let mut top = map
+            .parse(
+                Path::new("top.kdl"),
+                "stepper \"x\" {\n  run-current 9\n  remove microsteps\n  homing { remove speed }\n}\n",
+            )
+            .unwrap();
+        let mut base = map
+            .parse(
+                Path::new("base.kdl"),
+                "stepper \"x\" {\n  max-current 1\n  microsteps 16\n  homing { speed 5; retract 2 }\n  run-current 0.5\n}\n",
+            )
+            .unwrap();
+        let mut ctx = Ctx::with_map(map);
+        let mut result = Vec::new();
+        for d in [&mut base, &mut top] {
+            let nodes = std::mem::take(d.nodes_mut());
+            merge_layer(&mut ctx, &RULES, &mut result, nodes, "x");
+        }
+        assert!(ctx.errors.is_empty(), "{:?}", ctx.errors);
+        let s = crate::Spots::new(&ctx, &result[0]);
+        assert_eq!(s.node().to_string(), "base.kdl:1:1");
+        assert_eq!(s.at(&["run-current"]).to_string(), "top.kdl:2:3");
+        assert_eq!(s.at(&["max-current"]).to_string(), "base.kdl:2:3");
+        // The later layer's of two, in either order.
+        assert_eq!(
+            s.at(&["max-current", "run-current"]).to_string(),
+            "top.kdl:2:3"
+        );
+        assert_eq!(
+            s.at(&["run-current", "max-current"]).to_string(),
+            "top.kdl:2:3"
+        );
+        assert_eq!(s.at(&["homing/retract"]).to_string(), "base.kdl:4:21");
+        assert_eq!(s.at(&["microsteps"]).to_string(), "top.kdl:3:3");
+        assert_eq!(s.at(&["homing/speed"]).to_string(), "top.kdl:4:12");
+        assert_eq!(s.at(&["nothing"]).to_string(), "base.kdl:1:1");
+        let at = ctx.missing_at(&result[0], "microsteps");
+        assert_eq!(ctx.origin(at).to_string(), "top.kdl:3:3");
+        let at = ctx.missing_at(&result[0], "driver");
+        assert_eq!(ctx.origin(at).to_string(), "base.kdl:1:1");
+    }
+
+    #[test]
+    fn remove_of_nothing_is_an_error() {
+        let e = errors(&["remove heater \"bed\""]);
+        assert_eq!(e.len(), 1);
+        assert!(e[0].contains("cannot remove heater \"bed\""), "{e:?}");
+        let e = errors(&[
+            "axis \"z\" { max-velocity 5 }",
+            "axis \"z\" { remove probe-offset }",
+        ]);
+        assert!(e[0].contains("no `probe-offset` in this `axis`"), "{e:?}");
+        // Removed twice.
+        let e = errors(&[
+            "heater \"bed\"",
+            "remove heater \"bed\"\nremove heater \"bed\"",
+        ]);
+        assert_eq!(e.len(), 1, "{e:?}");
+    }
+
+    #[test]
+    fn the_same_node_twice_in_one_file_is_an_error() {
+        let e = errors(&["stepper \"x\"\nstepper \"x\""]);
+        assert!(
+            e[0].contains("duplicate stepper \"x\" in this file"),
+            "{e:?}"
+        );
+        let e = errors(&["axis \"x\" { max-velocity 1; max-velocity 2 }"]);
+        assert!(e[0].contains("duplicate max-velocity"), "{e:?}");
+        let e = errors(&["device \"m\" { jumper \"A\"; jumper \"A\" }"]);
+        assert!(e[0].contains("duplicate jumper \"A\""), "{e:?}");
+        // Across files it is a merge, in one file with a remove between a
+        // replacement.
+        assert_eq!(ok(&["stepper \"x\"", "stepper \"x\""]), "stepper \"x\"");
+        assert_eq!(
+            run(&["stepper \"x\" a=1\nremove stepper \"x\"\nstepper \"x\" b=2"]).0,
+            "stepper \"x\" b=2"
+        );
+    }
+
+    #[test]
+    fn duplicate_property_in_a_merging_layer() {
+        let e = errors(&["heater \"bed\" a=1", "heater \"bed\" a=2 a=3"]);
+        assert!(e[0].contains("duplicate property `a`"), "{e:?}");
+    }
+
+    #[test]
+    fn type_annotations_are_refused() {
+        let e = errors(&["(t)stepper \"x\""]);
+        assert!(e[0].contains("type annotations"), "{e:?}");
+        let e = errors(&["axis \"x\" { (t)homing { speed 1 } }"]);
+        assert!(e[0].contains("type annotations"), "{e:?}");
+        let e = errors(&["stepper \"x\"", "remove (t)stepper \"x\""]);
+        assert!(e[0].contains("type annotations"), "{e:?}");
+    }
+
+    /// Spans keep their file: a diagnostic at a merged entry points at the
+    /// file and line it came from.
+    #[test]
+    fn diagnostics_point_at_the_right_file() {
+        let mut map = SourceMap::new();
+        let mut a = map
+            .parse(Path::new("a.kdl"), "// base\nheater \"bed\" output=\"A\"\n")
+            .unwrap();
+        let mut b = map
+            .parse(
+                Path::new("dir/b.kdl"),
+                "\n\n  heater \"bed\" sensor=\"S\"\n",
+            )
+            .unwrap();
+        let mut ctx = Ctx::with_map(map);
+        let mut result = Vec::new();
+        merge_layer(
+            &mut ctx,
+            &RULES,
+            &mut result,
+            std::mem::take(a.nodes_mut()),
+            "x",
+        );
+        merge_layer(
+            &mut ctx,
+            &RULES,
+            &mut result,
+            std::mem::take(b.nodes_mut()),
+            "x",
+        );
+        let n = &result[0];
+        let out = n.entries()[1].span().offset();
+        let sen = n.entries()[2].span().offset();
+        assert_eq!(ctx.origin(n.span().offset()).to_string(), "a.kdl:2:1");
+        assert_eq!(ctx.origin(out).to_string(), "a.kdl:2:14");
+        assert_eq!(ctx.origin(sen).to_string(), "dir/b.kdl:3:16");
+        assert_eq!(ctx.file_at(sen), Path::new("dir/b.kdl"));
+        ctx.err(sen, "bad");
+        assert_eq!(ctx.errors[0].file, Path::new("dir/b.kdl"));
+        assert_eq!(ctx.errors[0].location, Some((3, 16)));
+    }
+
+    #[test]
+    fn source_map_locates_offsets() {
+        let mut m = SourceMap::new();
+        assert!(m.locate(0).is_none());
+        assert_eq!(m.add("a".into(), "abc".into()), 0);
+        assert_eq!(m.add("b".into(), "de".into()), 4);
+        assert_eq!(m.locate(2).map(|l| l.2), Some(2));
+        // End of input maps to its file.
+        assert_eq!(
+            m.locate(3).map(|l| (l.0.to_path_buf(), l.2)),
+            Some(("a".into(), 3))
+        );
+        assert_eq!(
+            m.locate(5).map(|l| (l.0.to_path_buf(), l.2)),
+            Some(("b".into(), 1))
+        );
+        assert_eq!(m.locate(99).map(|l| l.2), Some(2));
+    }
+}

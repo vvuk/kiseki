@@ -313,8 +313,8 @@ fn eddy_probe(ctx: &mut Ctx<'_>, node: &KdlNode, name: &str) -> Option<BoardEddy
         bus,
         children: canon,
         source: BoardNodeSource {
-            file: ctx.file.to_path_buf(),
-            src: std::sync::Arc::from(ctx.src),
+            file: ctx.file().to_path_buf(),
+            src: std::sync::Arc::from(ctx.src()),
             node: node.clone(),
         },
     })

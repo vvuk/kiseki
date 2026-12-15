@@ -313,7 +313,7 @@ pub(crate) fn macro_node(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Opt
         group,
         params: Vec::new(),
         body: String::new(),
-        body_file: ctx.file.to_path_buf(),
+        body_file: ctx.file().to_path_buf(),
         body_line: 1,
         body_one_line: None,
         body_src: None,
@@ -344,24 +344,24 @@ pub(crate) fn macro_node(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Opt
                         (Some(e), None) => {
                             m.body = v_str(ctx, e)?;
                             let at = e.span().offset();
-                            let (l, _) = line_col(ctx.src, at);
+                            let (l, _) = line_col(ctx.src(), at);
                             // A multi-line string (`"""`, raw or not) starts
                             // its body on the next line; a one-line string
                             // is on its own line (the column is found from
                             // the line's text).
-                            let lit = ctx.src.get(at..).unwrap_or("");
+                            let lit = ctx.src().get(at..).unwrap_or("");
                             let multi = lit.trim_start_matches('#').starts_with("\"\"\"");
                             m.body_line = if multi { l + 1 } else { l };
                             if !multi {
-                                let line_start = ctx.src[..at].rfind('\n').map_or(0, |p| p + 1);
+                                let line_start = ctx.src()[..at].rfind('\n').map_or(0, |p| p + 1);
                                 let quote = lit.find('"').unwrap_or(0);
                                 m.body_one_line = Some(at - line_start + quote + 1);
                             }
-                            m.body_src = Some(Arc::from(ctx.src));
+                            m.body_src = Some(Arc::from(ctx.src()));
                         }
                         (None, Some(f)) => {
                             let rel = v_str(ctx, f)?;
-                            let path = ctx.file.parent().unwrap_or(Path::new(".")).join(&rel);
+                            let path = ctx.file().parent().unwrap_or(Path::new(".")).join(&rel);
                             match std::fs::read_to_string(&path) {
                                 Ok(t) => {
                                     m.body = t;

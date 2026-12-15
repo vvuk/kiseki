@@ -433,7 +433,7 @@ fn read_manifest(ctx: &mut Ctx<'_>, at: usize, dir: &Path) -> Option<Manifest> {
 pub(crate) fn parse_manifest(ctx: &mut Ctx<'_>) -> Option<Manifest> {
     let doc = parse_document(ctx)?;
     let mut out = Manifest {
-        file: ctx.file.to_path_buf(),
+        file: ctx.file().to_path_buf(),
         name: String::new(),
         version: String::new(),
         api: 0,
@@ -941,7 +941,7 @@ pub(crate) fn plugin_node(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Op
     let dir = if path.is_absolute() {
         path
     } else {
-        ctx.file.parent().unwrap_or(Path::new(".")).join(path)
+        ctx.file().parent().unwrap_or(Path::new(".")).join(path)
     };
     let manifest = read_manifest(ctx, p.span().offset(), &dir)?;
     if manifest.name != name {
