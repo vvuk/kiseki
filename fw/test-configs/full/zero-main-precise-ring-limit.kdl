@@ -4,7 +4,7 @@
 
 // Sovol Zero main board, precise-ring sweep image (K-697, hwtest 395):
 // `bench-stream` with `steps-per-tick-limit` 25 advertises 25 steps per
-// 10 kHz tick instead of the estimated `h7_ring` limit (17), so
+// 10 kHz tick instead of the refitted `h7_ring` limit (14, hwtest 394), so
 // `ks-device tick-bench --profile s` can find where the ring coarsens, goes
 // late or `TickOverrun` (the motion tick's cost guard) trips. It stays in
 // force.

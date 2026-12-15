@@ -10,7 +10,7 @@
 //! the toolhead keeps burst output), at the H7 ring's 10 kHz motion tick,
 //! in virtual time.
 //!
-//! Checked: the device reports a 10 kHz tick and the limit 17; homing and
+//! Checked: the device reports a 10 kHz tick and the limit 14; homing and
 //! moves bit-exact (pins = device = host mirror = targets) and the same as
 //! burst; every step once, in its sample's window, and against its ideal
 //! time on the sample's cubic at most the coarse window early (beyond the
@@ -102,9 +102,9 @@ fn ring_stats(o: &SimOutputs) -> kiseki_sim::MergeStats {
     r
 }
 
-/// The coarse window (`T / event budget`, 18 events per tick) plus a
+/// The coarse window (`T / event budget`, 14 events per tick) plus a
 /// microsecond, simulator ticks: how early a coarsened step may go.
-const EARLY: f64 = (MT / 18 + 10) as f64;
+const EARLY: f64 = (MT / 14 + 10) as f64;
 
 /// Every step on the pins in its own sample's window: not before it by
 /// more than [`EARLY`], not after its end by more than a reversal's extra
@@ -181,7 +181,7 @@ fn cruise_spread(o: &SimOutputs, motor: u8, from: usize, to: usize, ideal: f64) 
 }
 
 /// The device runs the H7 ring's 10 kHz tick and advertises its limit
-/// (`step_event_ring::h7_ring`: 17 per tick on three motors and three
+/// (`step_event_ring::h7_ring`: 14 per tick on three motors and three
 /// STEP ports).
 #[test]
 fn zero_ring_runs_at_10_khz_with_the_ring_limit() {
@@ -200,7 +200,7 @@ fn zero_ring_runs_at_10_khz_with_the_ring_limit() {
     m.with_devices(|devs, _| {
         let caps = devs[0].info.caps;
         assert_eq!(caps.motion_tick_ticks, MT);
-        assert_eq!(caps.max_steps_per_tick, 17);
+        assert_eq!(caps.max_steps_per_tick, 14);
     });
     drop(m);
     sim.stop();
@@ -255,7 +255,7 @@ fn zero_ring_homes_and_moves_bit_exact() {
     assert!(r.coarse > 0 && checked > 100_000);
     assert!(early > 10.0, "worst early {early}");
     // 100 mm/s along X: 32 000 steps/s per belt, 312.5 ticks apart, not
-    // coarsened (6.4 steps per tick against 18 events).
+    // coarsened (6.4 steps per tick against 14 events).
     let spread = cruise_spread(&o, 0, a, b, 312.5);
     println!("X cruise at 100 mm/s: within {spread} ticks of 312.5; worst early {early}");
     assert!(spread <= 1.0, "{spread}");

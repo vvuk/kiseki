@@ -3506,17 +3506,18 @@ mod tests {
         assert_eq!(skr.0, Some(5));
         assert!(matches!(skr.1, SimStepOutput::PreciseRing(_)));
         // The H7: `step_event_ring::h7_ring`, the Zero's three motors on
-        // three STEP ports 17, without X (two ports) 21; the H7 model.
+        // three STEP ports 14, without X (two ports) 16 (hwtest 394 refit);
+        // the H7 model.
         let zero = ring("configs/boards/sovol-zero-main.board.kdl", 0);
         assert_eq!(
             zero,
-            (Some(17), SimStepOutput::PreciseRing(SimTimedSpec::H7))
+            (Some(14), SimStepOutput::PreciseRing(SimTimedSpec::H7))
         );
         let zero = ring("configs/boards/sovol-zero-main.board.kdl", 1);
-        assert_eq!(zero.0, Some(21));
+        assert_eq!(zero.0, Some(16));
         assert_eq!(
             ring("configs/boards/btt-manta-m8p-v2.0.board.kdl", 0).0,
-            Some(2)
+            Some(1)
         );
         assert_eq!(
             dma("configs/boards/btt-octopus-v1.1-h723.board.kdl", 0),

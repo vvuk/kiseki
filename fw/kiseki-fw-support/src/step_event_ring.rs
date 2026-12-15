@@ -424,22 +424,27 @@ impl RingTiming {
 
     /// The STM32H7 at a device tick of `tick_hz` (8 MHz, 50 cycles per
     /// tick at 400 MHz): [`RingTiming::for_tick`]'s rules and arming,
-    /// with the H7's run cap and entry overhead instead of the M0+'s (K-765
-    /// review findings 2 and 4; ESTIMATES from [`H7_RING_COST`], refitted
-    /// by hwtest 394, K-766):
+    /// with the H7's run cap and entry overhead instead of the M0+'s
+    /// (K-765 review findings 2 and 4; refitted by hwtest 394, K-766):
     ///
-    /// * `max_events` [`H7_RING_MAX_EVENTS`] (8): at `H7_RING_COST`'s
-    ///   event of 12 + 2 per port (the Zero's 18 ticks, 2.25 us; the
-    ///   Manta's 22) a capped run is about 18 to 22 us at priority 0, plus
-    ///   its DIR writes: within the G0's own bound of about 25 us (four
-    ///   M0+ events). The M0+'s 4 would let a player late by 20 us at every
-    ///   entry keep up only to about 12 events per 100 us tick, below the
-    ///   Zero's event budget of 18; 8 keeps up to about 20 on the host
-    ///   model (`h7_late_player_keeps_up_at_the_event_budget`).
-    /// * `overhead` 1: exception entry and exit, about 30 M7 cycles
-    ///   (section 6's event estimate), against the M0+'s 5 ticks of 8
-    ///   cycles; a larger value would make the overrun monitor see the
-    ///   tick cheaper than it is.
+    /// * `lead` stays the M0+'s 5 ticks (0.6 us), the lead hwtest 394 was
+    ///   measured at: isolated steps (cold entry) were more than 0.25 us
+    ///   late 0.6 % of the time, at most 1.12 us. A larger lead (1 us, 8
+    ///   ticks, is the candidate) adds its difference to every isolated
+    ///   entry's spin, i.e. to [`H7_RING_COST`]'s `event`, which was
+    ///   fitted at 5: the two move together, only after the hwtest 394
+    ///   re-run re-measures `event` at the new lead (K-766).
+    /// * `max_events` [`H7_RING_MAX_EVENTS`] (8): at the measured event of
+    ///   16 + 2 per port (the Zero's 22 ticks, 2.75 us) a capped run is
+    ///   about 22 us at priority 0 plus its DIR writes (computed from the
+    ///   measured event: no run was capped in any bench profile, run
+    ///   maximum 10.1 us). The M0+'s 4 loses steps at the Zero's event
+    ///   budget when the player is 25 us late at every entry (4.67 steps
+    ///   per motor, `h7_late_player_keeps_up_at_the_event_budget`); 8 keeps
+    ///   up to 40 us late.
+    /// * `overhead` 1, kept (not measurable without a probe): exception
+    ///   entry and exit, about 30 M7 cycles; a larger value would make
+    ///   the overrun monitor see the tick cheaper than it is.
     pub const fn for_h7(tick_hz: u32) -> Self {
         let t = Self::for_tick(tick_hz);
         Self {
@@ -1562,37 +1567,55 @@ impl H7RingCost {
     }
 }
 
-/// The STM32H7's costs at 400 MHz, 50 cycles per device tick:
-/// **ESTIMATES** (`docs/h7-precise-ring-proposal.md` section 6), not
-/// measured on the H750; the one block hwtest 394 (K-766) refits:
+/// The STM32H7's costs at 400 MHz, 50 cycles per device tick. `event` and
+/// `fill` are fitted to hwtest 394 (K-766, H750 on the Sovol Zero,
+/// 2026-12-14, `docs/h7-precise-ring-proposal.md` "hwtest 394 refit");
+/// `step` and `step_track` keep the estimate's split under the measured
+/// total; `push`, `other` and `other_per_motor` are still **ESTIMATES**
+/// (not separable without a debug probe: the tick wall includes the
+/// player's preemptions):
 ///
-/// * `event` 12 + 2 per STEP port (the Sovol Zero's three: 18, 900
-///   cycles): exception entry and exit 30, five counter reads 200, the
-///   DTCM peek and pop with their barriers 70, set and reset writes 30
-///   each per port, two settles 90 (`chip/h7.rs` `settle_gpio`), the high
-///   time 150, compare and SR writes 60, statistics 20; rounded up.
-/// * `step` 1 and `step_track` 1: the G0's three passes over the tracks
-///   at about 50 M7 cycles per track pass (one device tick is the unit:
-///   deliberately coarse).
-/// * `push` 1: 2 + W DTCM stores and a barrier.
-/// * `fill` 10: `crate::step_ring::H7_DMA_COST`'s measured per-sample
-///   term (hwtest 380), an upper bound for the entry alone.
+/// * `event` 16 + 2 per STEP port (the Zero's three: 22, 1100 cycles),
+///   fitted: the player's busy per STEP write was 19.5 (one port written)
+///   to 22.0 (three ports). The split per port is not separable on one
+///   board; 2 per port is the estimate's. The busy time includes the
+///   spin from the compare (`lead` before due) to due, so `event` is
+///   valid at the lead it was measured at (5 ticks, [`RingTiming::for_h7`]):
+///   change the lead and `event` together.
+/// * `step` 1 and `step_track` 1 (the estimate's, unchanged): the measured
+///   per merged step was 1.4 to 1.6 at three tracks, covered by the 4 at
+///   three tracks; the split between step and track was not resolvable,
+///   and a per-track term keeps boards with more slots (Octopus, Manta)
+///   from getting a higher limit than the estimate gave, on a shape
+///   nothing was measured on.
+/// * `push` 1: 2 + W DTCM stores and a barrier (estimate).
+/// * `fill` 26 (fitted: median 21.6, maximum 26.4 per motor entry; with
+///   the 4 per step at three tracks the pair covers both measured
+///   maxima for any entry with at least one step).
 /// * `other` 20 + 6 per moving motor: `H7_DMA_COST`'s fit (the rest of
-///   the tick 1000 cycles, evaluation 300 per motor; K-703).
+///   the tick 1000 cycles, evaluation 300 per motor; K-703); the
+///   measured tick wall (maximum 432 device ticks at the old limit)
+///   stays under the model's.
 pub const H7_RING_COST: H7RingCost = H7RingCost {
-    event: 12,
+    event: 16,
     event_per_port: 2,
     step: 1,
     step_track: 1,
     push: 1,
-    fill: 10,
+    fill: 26,
     other: 20,
     other_per_motor: 6,
 };
 
 /// [`RingTiming::max_events`] on the STM32H7 ([`RingTiming::for_h7`]):
-/// STEP writes per player run, an ESTIMATE from [`H7_RING_COST`].
+/// STEP writes per player run, computed from the event hwtest 394
+/// measured (a capped run is 22 us at level 0 on the Zero; no run was
+/// capped on the bench).
 pub const H7_RING_MAX_EVENTS: u32 = 8;
+
+/// Device ticks of one DIR write in a player run (ESTIMATE, not
+/// measured: only the capped-run bound uses it).
+const H7_RING_DIR_WRITE: u32 = 6;
 
 /// Tracks [`h7_ring`] counts at least (the Sovol Zero's three).
 pub const H7_RING_MIN_TRACKS: u32 = 3;
@@ -1602,8 +1625,8 @@ pub const H7_RING_MIN_TRACKS: u32 = 3;
 /// counted) on `step_ports` STEP ports: the player takes at most 1/2 of
 /// the core, the whole tick at most 7/8, a catch-up tick at most 3/2 of
 /// the period, least step period 2 us. With [`H7_RING_COST`]: the Sovol
-/// Zero (three motors, three ports) 17 steps per tick (170 000 steps/s
-/// per motor), event budget 18.
+/// Zero (three motors, three ports) 14 steps per tick (140 000 steps/s
+/// per motor), event budget 14 (hwtest 394 refit).
 pub const fn h7_ring(motors: u32, tracks: u32, step_ports: u32) -> RingLimits {
     RingLimits::derive(
         H7_RING_COST.at(motors, step_ports),
@@ -1653,14 +1676,22 @@ const _: () = {
         m += 1;
     }
     assert!(crate::tick_guard::budget(H7_RING_PERIOD) == 700);
-    // A capped run at the widest event stays within about 25 us at
-    // priority 0 (200 device ticks), as the G0's ([`RingTiming::for_h7`]).
+    // A capped run at the widest event stays under 40 us at priority 0
+    // (320 device ticks): shorter than the shortest classic CAN frame at
+    // 1 Mbit/s (about 47 us), so the FDCAN receive FIFO never waits on it
+    // for a whole frame, and USB endpoints NAK until serviced; well under
+    // the 100 us tick. The run: the cap in STEP events at the widest
+    // event, one DIR write per motor at `H7_RING_DIR_WRITE` ticks (an
+    // ESTIMATE: pop, store, settle, a counter read) and the entry
+    // overhead. The Zero's: 8 x 22 + 3 x 6 + 1 = 195 ticks (24 us).
     assert!(
         H7_RING_MAX_EVENTS
             * H7_RING_COST
                 .at(MAX_MOTORS as u32, MAX_STEP_PORTS as u32)
                 .event
-            <= 200
+            + MAX_MOTORS as u32 * H7_RING_DIR_WRITE
+            + 1
+            < 321
     );
 };
 

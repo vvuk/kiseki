@@ -349,6 +349,9 @@ impl StepIo for Io {
     fn settle(&mut self) {
         crate::chip::settle_gpio(SETTLE_GPIO);
     }
+    /// No settle after the DIR store: decided by the user 2026-12-14
+    /// after hwtest 394 (992 ns setup measured on Z, 996 ns on
+    /// precise-dma: the analyser's resolution); DIR setup stays 1 us.
     #[inline(always)]
     fn dir_word(&mut self, port: usize, w: u32) {
         if let Some(g) = DIR_GPIO.get(port) {

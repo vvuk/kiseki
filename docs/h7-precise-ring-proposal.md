@@ -4,8 +4,10 @@ Status: **ACCEPTED** by the user on 2026-12-14: the recommendations of
 section 14 are DECIDED, except decision 2, where the user chose a
 **10 kHz** motion tick (not the recommended 20 kHz). Everything that
 depends on the tick (sections 5, 6, 8, 9, 11, 13) is stated for 10 kHz.
-Slices 1 and 2 are built (section 15, "As built"); nothing has run on
-hardware. Lific: K-764 (feature), K-765 (slice 1), K-774 (slice 2), plan
+Slices 1 and 2 are built (section 15, "As built") and landed; hwtest 394
+(K-766) has run on the Sovol Zero bench in part (tick-bench, lateness,
+analyser; stall and ClearFault not run) and its costs are refitted
+(section 6). Lific: K-764 (feature), K-765 (slice 1), K-774 (slice 2), plan
 K-PLAN-21; hardware tests 394 to 396 (K-766, K-767, K-768).
 
 This extends the G0's precise-ring output (`docs/g0-precise-ring-
@@ -231,8 +233,9 @@ T = 100 us; new constant `step_event_ring::H7_RING_PERIOD = 800`.
 | overrun guard budget (`tick_guard::budget`) | 700 device ticks | 350 |
 | toolhead (F103 burst) | 10 kHz: the same tick as the main board | main 20 kHz, toolhead 10 kHz |
 
-**`H7_RING_COST`, ESTIMATES in device ticks of 50 cycles** (one block
-for hwtest 394 to refit; independent of the tick):
+**`H7_RING_COST`, ESTIMATES in device ticks of 50 cycles** (as first
+built; refitted by hwtest 394, see "hwtest 394 refit" at the end of this
+section, whose figures are the current ones):
 
 | term | estimate | basis |
 |---|---|---|
@@ -245,8 +248,9 @@ for hwtest 394 to refit; independent of the tick):
 `h7_ring(motors, tracks, ports)` = `RingLimits::derive` with these terms,
 `period` 800, player share 4/8 (400 device ticks), tick 7/8 (700),
 catch-up 3/2 (1 200), least period 16 ticks (2 us: at most 50 steps per
-tick), tracks counted at least 3. Results (a Python replica of `derive`;
-slice 1 pins them in tests):
+tick), tracks counted at least 3. Results **as first built (superseded by the
+refit note below; history)** (a Python replica of `derive`; slice 1 pinned
+them in tests):
 
 | board (motors, ports) | event budget per tick (per second) | limit per motor per tick (steps/s) | at the limit: player / tick / catch-up (device ticks) | coarsens above (steps per motor per tick, all moving) |
 |---|---|---|---|---|
@@ -263,46 +267,124 @@ Zero's raw 22 events per tick, 220 000 events/s, at half the core.)
 **crankyfrank's need at 10 kHz.** 250 mm/s travel; on the CoreXY
 diagonal one belt runs at 354 mm/s x 320 steps/mm = 113 300 steps/s =
 **11.3 steps per 100 us tick**, against the limit **17** (170 000
-steps/s): 1.5 times margin. Along X both belts run 250 mm/s = 8 steps
+steps/s; **superseded: 14 after the refit**): 1.5 times margin (1.24 after). Along X both belts run 250 mm/s = 8 steps
 per tick each. For any CoreXY direction the two belts together make at
 most 2 x 250 mm/s = 160 000 steps/s = 16 per tick, plus Z (20 mm/s x 800
 steps/mm = 1.6 per tick when it moves with them): at most 17.6 staged
-steps per tick, **within the event budget of 18, so no tick coarsens
-within crankyfrank's travel limits** (outside catch-up ticks). For
+steps per tick, within the event budget of 18 **(superseded: the refit's
+budget is 14, so those ticks coarsen; see below)** (outside catch-up
+ticks). For
 reference: `precise-dma` advertises 21 per 50 us tick (420 000 steps/s).
 
-* Coarsening acts within the advertised limit (above 6 steps per tick
-  with all three motors at the same rate; window T / event budget = 44
-  ticks, about 5.5 us early at most), so the G0's decision 3 is met on
-  the H7 at these estimates; crankyfrank's own moves never reach it.
+**hwtest 394 refit (2026-12-14, K-766, K-803; user decision to apply
+it).** Measured on the H750 (Sovol Zero main board, `RESULTS-394.md`
+section 4): the player's busy per STEP write 19.5 device ticks with one
+port written, 22.0 with three; the fill per tick 21.6 (median) to 26.4
+(maximum) per motor entry plus 1.4 to 1.6 per merged step. `H7_RING_COST`
+is now `event` 16 + 2 per port (Zero 22) and `fill` 26, both fitted to
+that; `step` 1 and `step_track` 1 are the estimate's, unchanged: the
+measured 1.4 to 1.6 per step at three tracks is covered by their 4, the
+split between step and track was not resolvable, and keeping the
+per-track term stops boards with more motor slots from getting a limit
+above their pre-refit one on a shape nothing was measured on. (`fill` 26
+is under the fitted maximum 26.4; with the 4 per step at three tracks the
+pair covers both measured maxima for any entry with at least one step.)
+`push` 1 and `other` 20 + 6 per motor stay estimates (not separable
+without a debug probe: the tick wall includes the player's preemptions;
+measured tick wall at the old limit: maximum 432, typical 317 to 330
+device ticks, against the model's 690). Results:
+
+| board (motors, tracks, ports) | event budget | limit per motor per tick (steps/s) | at the limit: player / tick / catch-up | before the refit |
+|---|---|---|---|---|
+| **Sovol Zero (3, 3, 3)** | **14 (140 k events/s)** | **14 (140 000)** | 396/400, 698/700, 1 000/1 200 | 17 (budget 18) |
+| Zero without X (2, 3, 2) | 16 | 16 (160 000) | 400/400, 632/700 | 21 |
+| one motor (1, 3, 1) | 18 | 18 (180 000) | 324/400, 466/700 | 24 |
+| four motors, three ports (4, 4, 3) | 14 | 6 (60 000) | 396/400, 682/700 | 9 |
+| (4, 8, 4), (3, 8, 3), (6, 8, 4) | 12, 14, 12 | 4, 6, 2 | | 5, 7, 3 |
+| Octopus (8, 8, 4) / Manta (8, 8, 5), all eight motors moving | 12 / 11 | 1 (10 000) | | 2 |
+
+No shape of the compile-time assert's range (165 combinations) has a
+limit above its pre-refit one (an earlier draft of the refit took
+`step` 2 and `step_track` 0, which raised 94 of them, e.g. Octopus with
+four motors from 5 to 12; reverted in the fix round). The Zero's tick at
+its limit is 698 of 700: the model has no margin left there, which is
+what the fit gives (the measured tick wall is far below it).
+
+The hardware itself held 17 events per tick on three motors (player at
+47 % of the core) in the bench; the refit's costs are the measured ones
+at the lead they were measured at (below), with the model's own
+margins. crankyfrank's need, 11.3 steps per tick on the diagonal at
+250 mm/s, still fits under 14 (margin 1.24 instead of 1.5); its worst
+case of 17.6 staged steps per tick (both belts at their maximum plus Z)
+is now above the event budget, so those ticks coarsen: steps early by at
+most the widened window T / budget = 800 / 14 = **57 device ticks, about
+7.1 us** (was 44 ticks, 5.5 us), positions exact. The player run cap 8
+and entry overhead 1 are kept: a capped run at 22 is 22 us at level 0
+(computed from the measured event: no run was capped in any profile, run
+maximum 10.1 us). The compile-time assert on a capped run now states its
+requirement: at the widest event (5 ports, 26 ticks) plus one DIR write
+per motor (6 ticks each, an estimate) and the entry overhead, the run
+stays under 40 us (320 ticks): shorter than the shortest classic CAN
+frame at 1 Mbit/s (about 47 us), so no CAN frame waits for a whole frame
+in the FDCAN FIFO, and USB endpoints NAK until serviced. The widest
+shape's run is 8 x 26 + 8 x 6 + 1 = 257 ticks (32 us); the Zero's
+195 (24 us).
+
+**The lead stays at 5 device ticks (user decision, 2026-12-14).** The
+hwtest 394 fit was taken at lead 5, and the lead is part of `event`: the
+player's busy time includes the spin from the compare (lead before due)
+to due, so every isolated entry (those more than `near` ahead of their
+predecessor) spins up to the lead less its entry latency. Raising the
+lead to 8 on the fitted `event` would understate it by 1 to 3 ticks per
+event (the host model: +2.7 ticks per entry when the latency is under 5
+ticks), enough to put the player over its share at the new limit. With 5,
+isolated steps (cold entry) were more than 0.25 us late 0.6 % of the time
+(at most 1.12 us). The lead and `event` move together: raise the lead
+(candidate 8 ticks, 1 us) only after the hwtest 394 re-run (K-766)
+measures the busy per write at the new lead (profiles a and c) and
+`event` is refitted.
+
+* **Coarsening acts within the advertised limit**: above 14 events per
+  tick, i.e. above 4.67 steps per motor with all three motors at the same
+  rate (was 6 per motor). The window is T / event budget = 57 device
+  ticks, **about 7.1 us early at most** (was 44 ticks, 5.5 us); steps
+  are grouped, positions and counts exact. The G0's decision 3 is met on
+  the H7. crankyfrank's diagonal (11.3 on one belt pair at 250 mm/s) and
+  its 17.6 worst case are above 4.67 per motor, so the precise-ring
+  image coarsens within crankyfrank's own travel limits (the
+  precise-dma image does not); hwtests 391 and 395 judge it. The
+  end-to-end bound in `precise_ring_h7.rs` is `EARLY` = T / 14 + 1 us.
 * **Compile-time asserts** (`step_event_ring.rs`, as for `g0_ring`): for
   1..=8 motors, tracks from max(motors, 3) to 8, 1..=5 ports at
-  `H7_RING_PERIOD`: limit >= 1 (the replica gives at least 2 for every
-  combination), limit <= event budget, tick <= `tick_guard::budget(800)`,
+  `H7_RING_PERIOD`: limit >= 1 (the replica gives at least 2 as first built, **1
+  after the refit**), limit <= event budget, tick <= `tick_guard::budget(800)`,
   catch-up <= 1 200, handler <= share, `limit * min_period <= 800`. In
   the firmware (`precise_ring.rs`): `MAX_STEPS_PER_TICK ==
   h7_ring(...).steps_per_tick` outside bench images,
   `MOTION_TICK_TICKS == H7_RING_PERIOD` on the H7 (`G0_TIMED_PERIOD` on
   the G0), `LEAD == 2 * MOTION_TICK_TICKS`, `TIMING.valid()`, at most 5
   STEP ports.
-* Eight-motor H7 boards now build, with a limit of 2 (20 000 steps/s):
-  usable for tests, not for printing, until measured costs raise it.
+* Eight-motor H7 boards now build, with a limit of 2 as first built (**1 with
+  all eight motors moving after the refit**, 10 000 steps/s; fewer moving
+  motors get more): usable for tests, not for printing, until measured
+  costs raise it.
 * **Player run cap and entry overhead** (added in the slice 1 fix round,
   review findings 2 and 4). The G0's `RingTiming::for_tick` caps a run
   at 4 STEP writes (`max_events`) and charges 5 device ticks per entry
   (`overhead`: M0+ exception entry and exit at 8 cycles per tick). On
   the H7 `RingTiming::for_h7` uses 8 and 1: at this section's event cost
-  (18 device ticks on the Zero, 22 on the Manta) 8 writes are a run of
-  about 18 to 22 us at level 0, within the G0's own bound of about 25 us
-  (a compile-time assert); entry and exit are about 30 M7 cycles, under
-  one device tick. Both are ESTIMATES that hwtest 394 refits. Why the cap
-  matters: a player held off at *every* entry plays at most `max_events`
-  writes per entry and re-arms; with 4 and 20 us late it keeps up only to
-  about 13 events per 100 us tick, so at crankyfrank's 14 to 17.6 the
-  backlog grows until the ring is full, steps are lost and the board
-  latches `InternalError`. With 8 it keeps up at the event budget (18)
-  up to about 25 us late at every entry; at 35 us it loses steps (host
-  model, `h7_late_player_keeps_up_at_the_event_budget`).
+  (18 device ticks on the Zero, 22 on the Manta; 22 and 26 after the
+  refit) 8 writes are a run of about 22 to 26 us at level 0 (bound and
+  requirement: see the refit note). Entry and exit are about 30 M7
+  cycles, under one device tick; the overhead is kept, not measured. Why
+  the cap matters: a player held off at *every* entry plays at most
+  `max_events` writes per entry and re-arms. With 4 (the M0+'s) it keeps
+  up at the refitted event budget of 14 while it is 20 us late, but
+  loses steps at 25 us late (host model; as first built, at the
+  estimates' budget 18, it lost them at 20 us late: about 13 events per
+  tick); with 8 it keeps up at the event budget up to 40 us late at every
+  entry and loses steps at 50 us (`h7_late_player_keeps_up_at_the_event_budget`;
+  the bench measured at most 2.1 us late).
 
 ## 7. Build and config surface (fact 6)
 
@@ -345,8 +427,8 @@ separately from the output's own timing (latency, spread, port skew).
 
 | hwtest | issue | pattern of | content |
 |---|---|---|---|
-| 394 | K-766 | 390 (K-739) | cold-boot move (identify: `motion_tick_ticks` 800, limit 17); priorities read back; stall + `ClearFault` -> `InternalError`; panic/bootloader STEP low; tick-bench all profiles (player and fill cost, refit `H7_RING_COST`); `lead` against cold entries; lateness spread under USB + CAN-bridge load; STEP high, D-A port skew, X STEP via its PA10 mirror, cross-port DIR setup/hold; masked drop time; the same profiles on precise-dma (20 kHz), compared per second |
-| 395 | K-767 | 391 (K-740) | `steps-per-tick-limit` sweep at 10 kHz (fitted 17, 19, 21, 23, 25: the K-697 override stops at 25 = 250 000 steps/s) steady and reversing; coarsened ticks on the analyser; where `Late` and the guard trip; the coarsening question; precise-dma at 21 per 50 us (420 000 steps/s) as reference |
+| 394 | K-766 | 390 (K-739) | cold-boot move (identify: `motion_tick_ticks` 800, limit 14 after the refit; 17 as first built); priorities read back; stall + `ClearFault` -> `InternalError`; panic/bootloader STEP low; tick-bench all profiles (player and fill cost, refit `H7_RING_COST`); `lead` against cold entries; lateness spread under USB + CAN-bridge load; STEP high, D-A port skew, X STEP via its PA10 mirror, cross-port DIR setup/hold; masked drop time; the same profiles on precise-dma (20 kHz), compared per second |
+| 395 | K-767 | 391 (K-740) | `steps-per-tick-limit` sweep at 10 kHz (14 after the refit, then 16, 18, 20, 25: the K-697 override stops at 25 = 250 000 steps/s) steady and reversing; coarsened ticks on the analyser; where `Late` and the guard trip; the coarsening question; precise-dma at 21 per 50 us (420 000 steps/s) as reference |
 | 396 | K-768 | 392 (K-741) | crankyfrank driven: homing (repeatability and travel after the trigger with the 200 us lead), jogs, 50/150/250 mm/s moves (250 mm/s diagonal = 11.3 steps per tick) with interval histograms and placement against the ideal curve, against precise-dma; halt, triggered stop, lock-out; Z socket line during motion; heater PWM at the halved rate; sound and accelerometer spectra (as hwtest 377); a print with both |
 
 Order: 394 blocks 395 and 396; 395 blocks 396.
@@ -371,7 +453,7 @@ Order: 394 blocks 395 and 396; 395 blocks 396.
   built no per-write time, section 15),
   `firmware_step_limit` from `h7_ring`.
 * End to end (`kiseki-gcode`, Sovol Zero config with precise-ring on the
-  main device, `motion_tick_ticks` 800, limit 17): bit-exact positions; every step in its window or within
+  main device, `motion_tick_ticks` 800, limit 17 as first built, 14 after the refit): bit-exact positions; every step in its window or within
   the coarse window; cruise intervals within a device tick when not
   coarsened; halt plays out; lock-out drops exactly; a 20 us late player.
 
@@ -418,20 +500,23 @@ run on the SKR, as decision 8 allows.
 No blocker found. What the estimates say to expect, so the comparison is
 read right:
 
-* Headroom: 17 steps per 100 us tick (170 000 steps/s) on the Zero
+* Headroom (as first built; **14 per tick, 140 000 steps/s after the
+  refit**): 17 steps per 100 us tick (170 000 steps/s) on the Zero
   against `precise-dma`'s 21 per 50 us tick (420 000 steps/s); enough for
   crankyfrank's 250 mm/s (11.3 per tick on the diagonal), not for the
   stock 700 mm/s (31.7 per tick).
 * Timing: `precise-dma` has no CPU in the step path (every edge on the
   1 us grid); the ring writes at `due` plus a constant, but late by up to
   the longest PRIMASK section, and coarsened groups up to about 5.5 us
-  early above 6 steps per tick on all three motors (never within
-  crankyfrank's travel limits). The 10 kHz tick adds a longer lead
+  early above 6 steps per tick on all three motors (as first built;
+  **after the refit up to about 7.1 us early above 4.67 per motor**, and
+  crankyfrank's own worst case does coarsen). The 10 kHz tick adds a longer lead
   (200 us) and chord (about 250 ns in the aggressive case).
 * What the ring could win: no DMA, no TIM5/TIM8, less bus traffic at low
   rates, sub-microsecond placement when not coarsened (the 125 ns device
   tick against the 1 us slot), less RAM (5 KiB against 6 KiB).
-* Eight-motor H7 boards build at 10 kHz with a limit of 2 (20 000
+* Eight-motor H7 boards build at 10 kHz with a limit of 2 (as first
+  built; 1 after the refit, all eight moving; 10 000
   steps/s): not useful for printing with these estimates.
 
 ## 14. Decisions (user, 2026-12-14: every recommendation accepted except decision 2)
@@ -446,7 +531,7 @@ read right:
    (c) 5 kHz as the G0. The draft recommended (a) (the same tick as burst
    and precise-dma would isolate the output; 6 per tick would cover
    crankyfrank). **DECIDED (b), 10 kHz, by the user:** limit 17 per tick
-   (170 000 steps/s) against crankyfrank's 11.3; the comparison with
+   (170 000 steps/s; 14 after the refit) against crankyfrank's 11.3; the comparison with
    precise-dma then also measures the tick (section 8).
 3. **Player code placement.** (a) Flash through the I-cache, ITCM only
    if hwtest 394 shows a cold-entry spread above about 0.5 us; (b) ITCM
@@ -460,15 +545,17 @@ read right:
 5. **Boards.** (a) Every H7 board the cost model admits; (b) the Zero
    (H750) only. **DECIDED (a):** the code is chip-family code anyway.
    At 10 kHz the model admits every H7 board: the eight-motor Octopus and
-   Manta build with a limit of 2 (the draft's reason, that they would be
+   Manta build with a limit of 2 (1 after the refit; the draft's reason, that they would be
    refused, no longer holds; section 6).
 6. **Coarsening on the H7.** (a) As on the G0; (b) off on the H7.
    **DECIDED (a).** At 10 kHz: it acts within the limit above 6 steps per
-   tick with all three Zero motors moving (window about 5.5 us); without
+   tick with all three Zero motors moving (window about 5.5 us; **above 4.67
+   and about 7.1 us after the refit**); without
    it the limit would be the event budget over three motors, 6 per tick
    (60 000 steps/s), below crankyfrank's 11.3. Within crankyfrank's own
-   travel limits no tick coarsens (at most 17.6 staged steps against a
-   budget of 18). hwtests 391 and 395 decide whether it stays.
+   travel limits no tick coarsens as first built (at most 17.6 staged
+   steps against a budget of 18; **after the refit's budget of 14 the
+   worst case coarsens**). hwtests 391 and 395 decide whether it stays.
 7. **X STEP mirror.** (a) Allow a precise-ring mirror on another STEP
    port's word, and mirror X STEP on PA10 (EXP1.3, port A) in
    crankyfrank's bench image; (b) keep the same-port rule. **DECIDED
@@ -521,13 +608,16 @@ Host and simulator only; no firmware file changed. The G0 image is the
     it.
   * `H7_RING_PERIOD` = 800, `H7_RING_COST` (an `H7RingCost`: `event` 12 +
     2 per port, `step` 1, `step_track` 1, `push` 1, `fill` 10, `other` 20
-    + 6 per motor; `H7RingCost::at(motors, ports)` gives the
+    + 6 per motor (as first built: `event` 12, `fill` 10; refitted: `event` 16, `fill` 26,
+    `step` and `step_track` unchanged); `H7RingCost::at(motors, ports)` gives the
     `RingCost`), `H7_RING_MIN_TRACKS` = 3, `h7_ring(motors, tracks,
     step_ports)`, and the compile-time asserts of section 6 for 1..=8
     motors, tracks max(motors, 3)..=8 and 1..=5 ports. The section 6
-    figures are reproduced exactly (Zero 17, budget 18, 396 / 690 / 984;
-    two motors 21; one motor 24; four motors on three ports 9; Octopus
-    and Manta 2).
+    figures are reproduced exactly (as first built: Zero 17, budget 18,
+    396 / 690 / 984; two motors 21; one motor 24; four motors on three
+    ports 9; Octopus and Manta 2; after the refit: Zero 14, budget 14,
+    396 / 698 / 1 000; two motors 16; one motor 18; four motors on
+    three ports 6; Octopus and Manta 1 with all eight moving).
 * `kiseki-fw-support::tables::precise_ring_bits(r, mirrors)`: renders
   `DIR_PORTS`, `RING_STEP_WORDS: [[u32; W]; M]` and `RING_BITS: [(STEP
   port index, DIR port index, DIR forward, DIR backward); M]`. `mirrors`
@@ -549,7 +639,7 @@ Host and simulator only; no firmware file changed. The G0 image is the
   is `W = 5` with each motor's STEP bit in its STEP port's word (the
   driven motors' ports from the board's pins); its event budget is
   `h7_ring`'s on the H7; `firmware_step_limit` gives `h7_ring` (Zero 17,
-  without X 21, Manta 2). `kiseki-machine`'s simulated printer runs an H7
+  without X 21, Manta 2 as first built; 14, 16, 1 after the refit). `kiseki-machine`'s simulated printer runs an H7
   ring device at 10 kHz.
 
 **Deviations from section 3.** (1) `MotorBits` is unchanged: instead
@@ -591,7 +681,7 @@ octopus_and_manta`.
 
 **End to end** (`kiseki-gcode` `precise_ring_h7::*`, the Sovol Zero
 config, its main board on precise-ring): the device reports
-`motion_tick_ticks` 1000 (10 kHz) and limit 17; homing and moves at 100
+`motion_tick_ticks` 1000 (10 kHz) and limit 17 (14 after the refit); homing and moves at 100
 and 300 mm/s and Z at 20 mm/s bit-exact and equal to burst, every step in
 its sample's window, and against its ideal time on the sample's cubic at
 most the coarse window early beyond the chord's error bound (533 656
@@ -608,12 +698,14 @@ the host model; above that the backlog grows until the ring is full, the
 merger counts lost steps and the board latches `InternalError` (review
 finding 2: at 15 events per tick, inside crankyfrank's travel envelope,
 2 553 steps lost in 2 000 ticks). Hence the H7's own cap of 8 (section
-6): it keeps up at the event budget of 18 up to about 25 us late at
-every entry, and loses steps at 35 us. An occasional held-off entry (a
+6): it kept up at the event budget of 18 up to about 25 us late at
+every entry, and lost steps at 35 us (after the refit, budget 14: the
+M0+'s 4 loses steps at 25 us late, the H7's 8 still keeps up at 40 us
+and loses at 50 us). An occasional held-off entry (a
 PRIMASK section) does not cause this: the re-armed compare tail-chains.
 Hwtest 394 (K-766) has the pass criterion: the measured per-entry
 lateness under USB and CAN-bridge load stays below 20 us, and a sustained
-run at 16 to 18 events per tick loses nothing.
+run at the event budget (14 after the refit) loses nothing.
 
 ### Slice 2 (K-774): the H7 firmware and the build surface
 
@@ -716,7 +808,11 @@ plan lines, the RAM placement check).
     (`board::MAX_STEPS_PER_TICK`, a bench `steps-per-tick-limit`
     included) and the fitted one when they differ.
   * The DIR store is not settled before `dir_setup` is timed (the
-    posted-store delay comes off the 1 us setup); left as is, measured
-    by hwtest 394, which now says to settle the DIR port in `Io::dir_word`
-    if setup is under 1 us. Hwtest 394 also checks that the CAN bridge
+    posted-store delay comes off the 1 us setup); left as is. **DECIDED
+    by the user, 2026-12-14, after hwtest 394: no DIR settle (no read-back
+    in `Io::dir_word`), DIR setup stays 1 us.** Reason: the analyser
+    measured 992 ns minimum on Z (DIR and STEP on port A), 8 ns under the
+    bound at 4 ns sampling, and precise-dma shows 996 ns at the same bound,
+    so it is the analyser's resolution and threshold, not a short setup;
+    the other ports measured 1 284 ns and more. Hwtest 394 also checks that the CAN bridge
     loses no received frame under the sustained load.

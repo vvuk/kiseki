@@ -2121,9 +2121,11 @@ and reach the mode's module as `crate::step_irq`):
 * **Step event interrupt** (TIM2 capture/compare 1, level 0, the
   device clock itself; `RingPlayer::service` inlined): the head event,
   the wait for its tick, the write (STEP: set word, 3 ticks high, reset
-  word; DIR: its port's word), the next compare `lead` (5 ticks, an
-  ESTIMATE) before the next event, or the next event in the same run when
-  it is within 2 us (at most 4 STEP writes per run). Its state (`PLAYER`)
+  word; DIR: its port's word), the next compare `lead` (5 ticks, an ESTIMATE on the G0; the H7
+  keeps 5, the lead hwtest 394 was measured at, and raises it with a
+  refit of `event` after the re-run) before the next event, or the next
+  event in the same run when it is within 2 us (at most 4 STEP writes per
+  run on the G0, 8 on the H7). Its state (`PLAYER`)
   is owned by the handler (`unsafe` register in `docs/decisions.md`).
 * **Stops.** `force_safe_levels` (panic, hard fault, bootloader entry,
   a refused tick, the overrun guard's trip, the stall supervisor) and
@@ -2193,11 +2195,16 @@ The same module (`src/precise_ring.rs`) and the same glue; what differs
   DSB, `chip::settle_gpio`; the burst path's argument, hwtest 118). The
   Zero: three ports (A: Z, D: Y, E: X), one motor each.
 * **Limit** `step_event_ring::h7_ring(available motors, motor slots,
-  STEP ports)` from cost ESTIMATES (`H7_RING_COST`): the Zero 17 steps per
-  motor per tick (170 000 steps/s), the Octopus and the Manta 2 (eight
-  motors). Player rules `RingTiming::for_h7` (run cap 8 writes, entry
-  overhead 1 tick). Compile-time asserts as on the G0, with the H7 period
-  and `LEAD` = two ticks.
+  STEP ports)` from `H7_RING_COST` (`event` and `fill` fitted to hwtest
+  394, `step`, `step_track`, push and other still ESTIMATES): the Zero 14
+  steps per motor per tick (140 000 steps/s, event budget 14), the
+  Octopus and the Manta 1 with all eight motors moving (more with fewer;
+  no shape above its pre-refit limit). Player rules
+  `RingTiming::for_h7` (lead 5 ticks as measured; run cap 8 writes,
+  computed from the measured event, entry overhead 1 tick, kept). No DIR
+  settle (user decision 2026-12-14, hwtest 394 measured 992 ns DIR setup
+  on Z). Compile-time asserts as on the G0, with the H7 period and `LEAD`
+  = two ticks.
 * **Priorities** (`chip/h7.rs` `PRIO_SCHEME`): the G0's timed scheme,
   TIM2 (NVIC position 28) at level 0, SysTick 1, every other line 2;
   written at boot and read back (the `InterruptPriority` latch). Locks

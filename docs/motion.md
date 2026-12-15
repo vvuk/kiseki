@@ -929,9 +929,9 @@ push; the whole tick within 7/8 of the period, a catch-up tick of two
 samples per motor within 3/2): SKR (four motors) 5 steps per tick =
 25 000 steps/s per motor, EBB36 (one motor) 26. On the STM32H7
 (`step_event_ring::h7_ring(motors, tracks, STEP ports)`, a 10 kHz tick of
-800 device ticks, `H7_RING_COST` ESTIMATES until hwtest 394): the Sovol
-Zero (three motors, three ports) 17 per tick = 170 000 steps/s per motor
-with an event budget of 18, the eight-motor Octopus and Manta 2. Above the limit a sample
+800 device ticks, `H7_RING_COST`, event and fill terms measured by hwtest 394): the Sovol
+Zero (three motors, three ports) 14 per tick = 140 000 steps/s per motor
+with an event budget of 14, the Octopus and Manta with all eight motors moving 1. Above the limit a sample
 still plays in full and `Late` StopMotion is raised, as the other
 outputs. Steps the merger cannot place (a full ring, a third sample of a
 motor in one tick) latch `InternalError`.

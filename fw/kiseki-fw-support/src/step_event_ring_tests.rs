@@ -227,6 +227,8 @@ struct Rig<const M: usize = MM, const P: usize = 1> {
     io: Io,
     /// Every compare entry this late (device ticks).
     late: u32,
+    /// The rig's own compare lead (an idle ring is armed with it).
+    lead: u32,
     base: u32,
     /// Ring order check: the last due seen pushed, the tail seen.
     seen_tail: u32,
@@ -286,6 +288,7 @@ impl<const M: usize, const P: usize> Rig<M, P> {
                 wcost: 0,
             },
             late,
+            lead: timing.lead,
             base,
             seen_tail: 0,
             last_due: None,
@@ -335,7 +338,7 @@ impl<const M: usize, const P: usize> Rig<M, P> {
         }
         let before = self.merger.stats.events + self.merger.stats.dirs;
         if self.merger.tick_end(&*self.ring, now) {
-            self.ring.arm_idle(&mut self.io, TIMING.lead);
+            self.ring.arm_idle(&mut self.io, self.lead);
         }
         self.events_per_tick
             .push(self.merger.stats.events + self.merger.stats.dirs - before);
@@ -1496,11 +1499,14 @@ fn zero_rig(base: u32, late: u32, mirrors: &[(usize, &str)]) -> Rig<3, 3> {
     )
 }
 
-/// The pin limits of `docs/h7-precise-ring-proposal.md` section 6,
-/// pinned: the Sovol Zero 17 per 100 us tick (event budget 18, player
-/// 396 of 400, tick 690 of 700, catch-up 984 of 1 200), without X 21, one
-/// motor 24, four motors on three ports 9, the Octopus (8, 4) and the
-/// Manta (8, 5) 2.
+/// The pin limits of `docs/h7-precise-ring-proposal.md` section 6 after
+/// the hwtest 394 refit, pinned: the Sovol Zero 14 per 100 us tick (event
+/// budget 14, player 396 of 400, tick 698 of 700, catch-up 1 000 of
+/// 1 200), without X 16, one motor 18, four motors on three ports with
+/// four slots 6 (was 9), on eight slots with four STEP ports 4 (was 5);
+/// no shape gets a limit above its pre-refit one (the per-track step
+/// term is kept: only the Zero's three tracks were measured), the
+/// Octopus (8, 4) and the Manta (8, 5) with all eight motors moving 1.
 #[test]
 fn h7_ring_limits_per_board() {
     let zero = h7_ring(3, 3, 3);
@@ -1513,7 +1519,7 @@ fn h7_ring_limits_per_board() {
             zero.tick_cost,
             zero.catch_up_cost
         ),
-        (17, 18, 396, 690, 984)
+        (14, 14, 396, 698, 1000)
     );
     assert_eq!(
         (zero.share, zero.budget, zero.catch_up_budget),
@@ -1523,15 +1529,18 @@ fn h7_ring_limits_per_board() {
         let l = h7_ring(m, k, p);
         (l.event_budget, l.steps_per_tick)
     };
-    assert_eq!(row(2, 3, 2), (21, 21));
-    assert_eq!(row(1, 1, 1), (24, 24));
+    assert_eq!(row(2, 3, 2), (16, 16));
+    assert_eq!(row(1, 1, 1), (18, 18));
     assert_eq!(h7_ring(1, 1, 1), h7_ring(1, 3, 1), "at least three tracks");
-    assert_eq!(row(4, 4, 3), (18, 9));
-    assert_eq!(row(8, 8, 4), (16, 2));
-    assert_eq!(row(8, 8, 5), (14, 2));
+    assert_eq!(row(4, 4, 3), (14, 6));
+    assert_eq!(row(4, 8, 4), (12, 4));
+    assert_eq!(row(3, 8, 3), (14, 6));
+    assert_eq!(row(6, 8, 4), (12, 2));
+    assert_eq!(row(8, 8, 4), (12, 1));
+    assert_eq!(row(8, 8, 5), (11, 1));
     // crankyfrank's 250 mm/s diagonal: 11.3 steps per tick, within.
-    assert!(zero.admits(12) && !zero.admits(18));
-    assert_eq!(H7_RING_COST.at(3, 3).event, 18);
+    assert!(zero.admits(12) && !zero.admits(15));
+    assert_eq!(H7_RING_COST.at(3, 3).event, 22);
     assert_eq!(H7_RING_COST.at(3, 3).other, 38);
 }
 
@@ -1631,7 +1640,7 @@ fn zero_grouped_steps_of_three_ports_share_an_event() {
     assert_eq!(rig.merger.stats.dirs, 3);
 }
 
-/// Seeded runs on the Zero map at 10 kHz up to its limit (17 per tick),
+/// Seeded runs on the Zero map at 10 kHz up to its limit (14 per tick),
 /// catch-up pairs, reversals (X's DIR on port D, its STEP on port E):
 /// counts exact, every rule on the pins (pulse, least period, DIR setup
 /// and hold across ports), the ring ordered, nothing lost; steps go
@@ -1753,28 +1762,32 @@ fn zero_sustained_late(timing: RingTiming, rate: f64, late: u32, ticks: u32) -> 
 
 /// K-765 review finding 2: a player late at *every* entry plays at most
 /// [`RingTiming::max_events`] STEP writes per entry, then re-arms. With
-/// the M0+'s 4 ([`RingTiming::for_tick`]) and 20 us late it keeps up only
-/// to about 13 events per 100 us tick: at 5 steps per motor (15 events,
-/// within crankyfrank's travel) the backlog grows until the ring is full
-/// and steps are lost (`InternalError` on the device). The H7's 8
-/// ([`RingTiming::for_h7`]) keeps up at the Zero's event budget (18) and
-/// at the coarsened ticks above it, with a lag of the lateness plus a few
-/// device ticks, up to 25 us late at every entry; at 35 us late it loses
-/// steps at the budget (the threshold lies between, about 30 us; hwtest
-/// 394, K-766, bounds the real lateness against it).
+/// the M0+'s 4 ([`RingTiming::for_tick`]) it keeps up at the Zero's event
+/// budget (14: 4.67 steps per motor) only while it is under about 20 us
+/// late; at 25 us late the backlog grows until the ring is full and steps
+/// are lost (`InternalError` on the device). The H7's 8
+/// ([`RingTiming::for_h7`]) keeps up at the budget and at the coarsened
+/// ticks above it, with a lag of the lateness plus a few device ticks, up
+/// to 25 us late at every entry (and still at 40 us); at 50 us late it
+/// loses steps (the threshold lies between; hwtest 394 measured at most
+/// 2.1 us late).
 #[test]
 fn h7_late_player_keeps_up_at_the_event_budget() {
     let ticks = 2000;
-    // The M0+'s cap: keeps up at 13.5, loses at 15 events per tick.
+    // The M0+'s cap: keeps up at 13.5 events per tick and 20 us late, loses
+    // at the H7 budget (14 events) 25 us late: why the H7 caps at 8.
     let (lost, worst, _) = zero_sustained_late(TIMING, 4.5, 160, ticks);
     assert_eq!(lost, 0, "M0+ cap at 13.5 events per tick (worst {worst})");
-    let (lost, _, deepest) = zero_sustained_late(TIMING, 5.0, 160, ticks);
-    assert!(lost > 0, "M0+ cap at 15 events per tick: deepest {deepest}");
-    // The H7's: 15, 17.7 (crankyfrank's most, 17.6), 18 (the budget) and
-    // coarsened ticks, 20 and 25 us late at every entry: nothing lost,
+    let (lost, _, deepest) = zero_sustained_late(TIMING, 4.67, 200, ticks);
+    assert!(
+        lost > 0,
+        "M0+ cap 25 us late at the budget: deepest {deepest}"
+    );
+    // The H7's: 13.5, 14 (the budget), 15, 17.7 (crankyfrank's most, 17.6)
+    // and coarsened ticks, 20 and 25 us late at every entry: nothing lost,
     // the lag within the lateness plus three least periods.
     for late in [160, 200] {
-        for rate in [5.0, 5.9, 6.0, 8.0, 12.0] {
+        for rate in [4.5, 4.67, 5.0, 5.9, 6.0, 8.0, 12.0] {
             let (lost, worst, deepest) = zero_sustained_late(H7_TIMING, rate, late, ticks);
             std::println!("H7, {late} late, {rate} per motor: worst lag {worst}, ring {deepest}");
             assert_eq!(lost, 0, "{late} late, {rate} per motor and tick");
@@ -1784,12 +1797,12 @@ fn h7_late_player_keeps_up_at_the_event_budget() {
             );
         }
     }
-    let (lost, _, deepest) = zero_sustained_late(H7_TIMING, 6.0, 280, ticks);
-    assert!(lost > 0, "H7 35 us late at the budget: deepest {deepest}");
+    let (lost, _, deepest) = zero_sustained_late(H7_TIMING, 4.7, 400, ticks);
+    assert!(lost > 0, "H7 50 us late at the budget: deepest {deepest}");
 }
 
 /// Above the event budget on the Zero (three motors at 9 to 15 steps per
-/// tick, 36 in all against 18): every tick coarsens, the events per tick
+/// tick, 36 in all against 14): every tick coarsens, the events per tick
 /// stay within the budget plus [`COARSE_SLACK`], counts exact, every
 /// rule holds, steps early at most the widened window.
 #[test]
