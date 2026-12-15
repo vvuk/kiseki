@@ -519,12 +519,21 @@ history at revision `d90c92ab`.
   when given (only there), else a release package's `builds/<release>/`;
   in a checkout without `--out` it is refused after the config is read
   and before cargo runs. Simulated devices are skipped with a reason, a
-  config with nothing to build is an error. `flash`, `debug-run` and
+  config with nothing to build is an error. `debug-run` and
   `options-file` still take one device.
-- `ks-fw flash` without `--device` (user, 2026-12-14, K-735; decided,
-  not built): builds every device first, then flashes them; in a checkout
-  a config with more than one device needs `--out` (counting the devices
-  needs the config loaded first, as for `build`).
+- `ks-fw flash` without `--device` (user, 2026-12-14, K-735; built):
+  builds every device first, then pre-checks every device, then flashes
+  each in turn (CAN first), stopping at the first failure; each device
+  keeps its own confirmation and every refusal. In a checkout a config
+  with more than one device needs `--out` (counting the devices needs the
+  config loaded first, as for `build`); the images are staged where
+  `build` without `--device` puts them. `--elf` and the flags that name
+  one board need `--device`. So do `--dead-board`,
+  `--force-firmware-change`, `--allow-link-change` and `--flash-method`
+  (user, 2026-12-14); `--yes`, `--force-release`, `--accept-unknown-state`
+  and `--can-interface` apply to every device. A Ctrl-C counted during a
+  pre-check fails it, and one counted at any point stops the run before
+  the next write, the first included (user, 2026-12-14).
 
 ## Probing
 

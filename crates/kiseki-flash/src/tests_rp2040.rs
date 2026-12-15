@@ -1094,3 +1094,19 @@ fn another_board_is_refused_before_the_reboot() {
     assert!(!f.logged("state") && !f.logged("enter"), "{:?}", f.log());
     assert!(f.rom().commands.is_empty());
 }
+
+/// K-735: the pre-check stops before the reboot request and asks nothing.
+#[test]
+fn precheck_stops_before_the_reboot_request() {
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let mut f = RFake::new();
+    let p = plan(target(), Request::default()).unwrap();
+    let r = crate::precheck(&p, &mut f).unwrap();
+    assert!(r.contains("checks passed, nothing written"), "{r}");
+    assert!(f.logged("identify") && f.logged("state"), "{:?}", f.log());
+    assert!(!f.logged("enter") && !f.rom().rebooted, "{:?}", f.log());
+    // Named in its ROM bootloader: not pre-checked.
+    let e = crate::precheck(&plan(target(), usb_path_yes("3-2")).unwrap(), &mut f).unwrap_err();
+    assert!(e.message.to_string().contains("flashed alone"), "{e}");
+    assert!(run(&mut f).unwrap().contains("ready as 'eddy'"));
+}

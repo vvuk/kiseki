@@ -131,6 +131,19 @@ pub fn check_extent(
     Ok(())
 }
 
+/// The refusal of [`confirm_reset`] when something must be confirmed and
+/// there is no terminal to ask (a pre-check's too, `flow::precheck`).
+pub(crate) fn unconfirmable(env: &dyn Env, name: &str, reasons: &[String]) -> Result<(), Failure> {
+    if !reasons.is_empty() && !env.interactive() {
+        return Err(Failure::refused(
+            Message::error(format!("{name}: not confirmed and no terminal to ask"))
+                .help("run it on a terminal, or (after supporting the axes) with --accept-unknown-state")
+                .list("To confirm", reasons.to_vec()),
+        ));
+    }
+    Ok(())
+}
+
 /// The confirmation before the reset (slice 1's rule): the lines above it
 /// say what is about to happen, the question is `Continue?`.
 pub(crate) fn confirm_reset(
@@ -139,14 +152,8 @@ pub(crate) fn confirm_reset(
     name: &str,
     reasons: &[String],
 ) -> Result<(), Failure> {
+    unconfirmable(env, name, reasons)?;
     if !reasons.is_empty() {
-        if !env.interactive() {
-            return Err(Failure::refused(
-                Message::error(format!("{name}: not confirmed and no terminal to ask"))
-                    .help("run it on a terminal, or (after supporting the axes) with --accept-unknown-state")
-                    .list("To confirm", reasons.to_vec()),
-            ));
-        }
         env.gap();
         for c in reasons {
             env.notice(c);
@@ -179,6 +186,7 @@ pub(crate) fn run(
         new_id,
         confirm: reasons,
         schema_ok,
+        check,
         ..
     } = pre;
     let Some(path) = path else {
@@ -199,6 +207,10 @@ pub(crate) fn run(
             .help("a board already waiting in Katapult is named with --port <its node>"),
         ));
     };
+    if check {
+        unconfirmable(env, &name, &reasons)?;
+        return Ok(crate::flow::prechecked(&name));
+    }
     env.gap();
     env.notice(&format!(
         "Resetting into Katapult to write {} bytes",

@@ -137,7 +137,20 @@ pub enum Command {
     /// rest. With --device, a board or a test config: one image.
     Build(BuildCmd),
     /// Build (or take --elf, or a saved image), write it to the device and
-    /// check that it comes back under its id with the image's build hash.
+    /// check that it comes back under its id with the image's build hash
+    /// (of a printer config without --device: every device's).
+    ///
+    /// A printer config without --device and more than one device: every
+    /// image is built first and saved as `build` without --device saves it
+    /// (--out DIR, required in a checkout, else the package's builds/), then
+    /// every device is checked up to its confirmation before the first is
+    /// written, then each is flashed in turn, CAN devices first, with its own
+    /// confirmation and refusals; the first failure stops the rest. --yes,
+    /// --force-release, --accept-unknown-state and --can-interface then
+    /// apply to every device; --elf, --port, --probe, --usb-path,
+    /// --uf2-dir, --katapult-uuid, --dead-board, --force-firmware-change,
+    /// --allow-link-change and --flash-method are for one board and need
+    /// --device.
     ///
     /// Refused while a daemon owns the device, while it moves, while a driver
     /// is enabled (without --force-release) and while its state is unknown
@@ -187,8 +200,9 @@ pub struct InputArgs {
 
     /// The device of the printer config to build.
     ///
-    /// Without it build, plan and clippy cover every device of the config;
-    /// flash, debug-run and options-file need it unless the config has exactly one.
+    /// Without it build, plan, clippy and flash cover every device of the
+    /// config; debug-run and options-file need it unless the config has
+    /// exactly one.
     #[arg(long, value_name = "NAME", value_parser = non_empty(), help_heading = "Printer-config mode")]
     pub device: Option<String>,
     /// A directory searched for boards before the config's own, ./boards and
@@ -306,6 +320,10 @@ pub struct DeviceArgs {
     pub force_rebuild: bool,
     /// Copy the ELF (and UF2) to DIR as <config>-<device>.elf (board mode:
     /// <board>-<link>.elf).
+    ///
+    /// `flash` of a printer config without --device: every device's image
+    /// saved in DIR as `build` without --device saves it, and flashed from
+    /// there (required in a checkout).
     #[arg(long, value_name = "DIR", value_parser = non_empty(), help_heading = "Build")]
     pub out: Option<String>,
     /// The board's serial device (instead of finding it by its id).
@@ -317,6 +335,8 @@ pub struct DeviceArgs {
     pub probe: Option<String>,
     /// Reset even though a driver is enabled (drivers release: an unbraked Z
     /// drops; support it first). Does not cover an unknown state.
+    ///
+    /// `flash` without --device: every board's drivers, the toolhead's too.
     #[arg(long = "force-release", help_heading = "Flash")]
     pub force_release: bool,
     /// Flash although the board runs an image for another link kind (USB,
@@ -333,6 +353,8 @@ pub struct DeviceArgs {
     pub force_firmware_change: bool,
     /// Flash although the board's state could not be read (drivers release;
     /// an unbraked Z drops).
+    ///
+    /// `flash` without --device: every board whose state cannot be read.
     #[arg(long = "accept-unknown-state", help_heading = "Flash")]
     pub accept_unknown_state: bool,
     /// Answer the confirmation asked before the reset.
@@ -340,6 +362,9 @@ pub struct DeviceArgs {
     /// When the board's identity is not checked, only together with the flag
     /// that named the target (--probe, --port, --usb-path, --uf2-dir,
     /// --katapult-uuid).
+    ///
+    /// `flash` without --device: every checked board is reset with no
+    /// question, one after another.
     #[arg(long, help_heading = "Flash")]
     pub yes: bool,
     /// The board need not answer on its link (blank or crashed image); its
@@ -412,8 +437,8 @@ Three modes, chosen by INPUT:
 its device NAME (--device) is built with the board, link, bootloader, flash size, device \
 id (`link id=`), CAN bit rate, eddy probe bus, accelerometer, LED driver and the device's \
 `firmware { }` node from the config. Without --device, build, plan and clippy cover every \
-device of the config (build: into --out DIR, or a release package's builds/; `build --help`). \
---config-node is not taken: edit the config.
+device of the config (build: into --out DIR, or a release package's builds/; `build --help`), \
+and so does flash (`flash --help`). --config-node is not taken: edit the config.
 
   board mode (--board): INPUT is a board file or the id of \
 configs/boards/<id>.board.kdl, built with an in-memory config of one device `main` on \
@@ -443,6 +468,7 @@ Examples:
   cargo fw build configs/printers/ender3-skr-mini-eddy.kdl --device main
   cargo fw build configs/printers/trident-manta-ebb36.kdl --out images
   cargo fw flash configs/printers/ender3-skr-mini-eddy.kdl --device main
+  cargo fw flash configs/printers/ender3-skr-mini-eddy.kdl --out images
   cargo fw plan btt-skr-mini-e3-v3.0 --board --config-node 'link \"usb\" id=\"eddy\"'
   cargo fw plan fw/test-configs/skr.kdl
 
@@ -463,7 +489,8 @@ when its key is exactly this build's (this release, config, options and features
 checked as --elf checks a file; no cargo), else the image is built and saved over it. \
 --force-rebuild always builds. In a checkout nothing is saved. `build` of a printer \
 config without --device saves every device's image the same way, in --out DIR instead \
-of builds/ when given (also in a checkout).";
+of builds/ when given (also in a checkout); so does `flash` without --device, which \
+then flashes every device from there.";
 
 /// The former subcommand names (K-762), refused with the new one.
 pub const RENAMED_COMMANDS: [(&str, &str); 2] = [("print", "plan"), ("run", "debug-run")];

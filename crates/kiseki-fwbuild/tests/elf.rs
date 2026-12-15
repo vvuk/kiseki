@@ -1158,13 +1158,10 @@ fn build_without_device_builds_every_device_in_a_checkout() {
         assert!(text.contains(&format!("device {d} (")), "{text}");
         assert!(text.contains(&format!("{:#018x}", p.build_hash)), "{text}");
     }
-    // flash: still one device.
+    // flash: every device too (K-735), so --out in a checkout.
     let (code, _, err) = ks_fw(&exe, &root, &cargo, &["flash", TRIDENT, "--dry-run"]);
     assert_eq!(code, Some(1), "{err}");
-    assert!(
-        err.contains("say which one with `--device <name>`"),
-        "{err}"
-    );
+    assert!(err.contains("give --out DIR"), "{err}");
     let _ = std::fs::remove_dir_all(&fake);
 }
 
@@ -1320,5 +1317,333 @@ fn build_without_device_in_a_package() {
         text.contains("built 2 of 2 devices (main, tool) into"),
         "{text}"
     );
+    let _ = std::fs::remove_dir_all(&pkg);
+}
+
+const ENDER: &str = "configs/printers/ender3-skr-mini-eddy.kdl";
+
+/// `ks-fw` with the flash step's system paths in `fake` (empty: no Kiseki
+/// USB device, no sysfs, a private lock directory), so nothing of this
+/// machine is found or touched.
+fn ks_fw_hermetic(
+    exe: &Path,
+    cwd: &Path,
+    cargo: &Path,
+    fake: &Path,
+    v: &[&str],
+) -> (Option<i32>, String, String) {
+    use std::os::unix::fs::PermissionsExt as _;
+    for d in ["by-id", "sys", "locks"] {
+        std::fs::create_dir_all(fake.join(d)).unwrap();
+    }
+    std::fs::set_permissions(fake.join("locks"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let out = Command::new(exe)
+        .current_dir(cwd)
+        .env("CARGO", cargo)
+        .env("NO_COLOR", "1")
+        .env("KISEKI_LOCK_DIR", fake.join("locks"))
+        .env("KISEKI_TEST_BY_ID_DIR", fake.join("by-id"))
+        .env("KISEKI_TEST_SYS_DIR", fake.join("sys"))
+        .stdin(std::process::Stdio::null())
+        .args(v)
+        .output()
+        .unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// K-735, checkout: `flash` of a printer config without --device needs
+/// --out (refused before cargo runs); the flags that name one board and
+/// --elf need --device; --dry-run prints every device's build and flash
+/// plan, CAN devices first; a config with one device to write flashes it
+/// as with --device, without --out.
+#[test]
+fn flash_without_device_refusals_and_dry_run() {
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_ks-fw"));
+    let root = repo();
+    let fake = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("kiseki-fwbuild-flash-every-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&fake);
+    let cargo = fake_cargo(&fake);
+    let out = fake.join("out");
+    let o = out.to_str().unwrap();
+    let (code, text, err) = ks_fw(&exe, &root, &cargo, &["flash", TRIDENT]);
+    assert_eq!(code, Some(1), "{text}\n{err}");
+    assert!(
+        err.contains("`flash` without --device builds and flashes every device of")
+            && err.contains("give --out DIR"),
+        "{err}"
+    );
+    for (flags, named) in [
+        (&["--port", "/dev/ttyACM0"][..], "--port is for one board"),
+        (&["--probe", "1366:0101"][..], "--probe is for one board"),
+        (&["--usb-path", "1-1"][..], "--usb-path is for one board"),
+        (&["--uf2-dir", "/mnt"][..], "--uf2-dir is for one board"),
+        (
+            &["--katapult-uuid", "0123456789ab"][..],
+            "--katapult-uuid is for one board",
+        ),
+        (
+            &["--port", "/dev/x", "--probe", "1:2"][..],
+            "--port, --probe are for one board",
+        ),
+        (&["--dead-board"][..], "--dead-board is for one board"),
+        (
+            &["--force-firmware-change"][..],
+            "--force-firmware-change is for one board",
+        ),
+        (
+            &["--allow-link-change"][..],
+            "--allow-link-change is for one board",
+        ),
+        (
+            &["--flash-method", "probe-rs"][..],
+            "--flash-method is for one board",
+        ),
+    ] {
+        let mut v = vec!["flash", TRIDENT, "--out", o];
+        v.extend_from_slice(flags);
+        let (code, _, err) = ks_fw(&exe, &root, &cargo, &v);
+        assert_eq!(code, Some(1), "{v:?}: {err}");
+        assert!(
+            err.contains(named)
+                && err.contains("give --device NAME")
+                && err.contains("(main, tool)"),
+            "{v:?}: {err}"
+        );
+    }
+    let (code, _, err) = ks_fw(
+        &exe,
+        &root,
+        &cargo,
+        &["flash", TRIDENT, "--elf", "/nonexistent/x.elf"],
+    );
+    assert_eq!(code, Some(1), "{err}");
+    assert!(
+        err.contains("--elf is for one board: give --device NAME"),
+        "{err}"
+    );
+    assert!(!fake.join("log").exists(), "cargo ran");
+    assert!(!out.exists());
+    // --dry-run: every device's plans, the CAN toolhead first.
+    let (code, text, err) = ks_fw(
+        &exe,
+        &root,
+        &cargo,
+        &["flash", TRIDENT, "--dry-run", "--out", o],
+    );
+    assert_eq!(code, Some(0), "{text}\n{err}");
+    let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s} in\n{text}"));
+    assert!(at("device tool (1 of 2): board btt-ebb36-v1.2") < at("flash plan for tool"));
+    assert!(at("flash plan for tool") < at("device main (2 of 2): board btt-manta-m8p-v2.0"));
+    assert!(at("device main (2 of 2)") < at("flash plan for main"));
+    assert!(
+        text.contains(&format!(
+            "built and saved as {}/btt-ebb36-v1.2-tool-",
+            out.display()
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains("flash order: tool, main (CAN devices first)"),
+        "{text}"
+    );
+    // --can-interface goes to the CAN toolhead only; the USB main board
+    // does not refuse it (K-735 delta review finding 1). Another
+    // interface than the config's is still refused, for the toolhead.
+    let (code, text, err) = ks_fw(
+        &exe,
+        &root,
+        &cargo,
+        &[
+            "flash",
+            TRIDENT,
+            "--dry-run",
+            "--out",
+            o,
+            "--can-interface",
+            "can0",
+        ],
+    );
+    assert_eq!(code, Some(0), "{text}\n{err}");
+    assert!(
+        text.contains("flash order: tool, main (CAN devices first)"),
+        "{text}"
+    );
+    let (code, text, err) = ks_fw(
+        &exe,
+        &root,
+        &cargo,
+        &[
+            "flash",
+            TRIDENT,
+            "--dry-run",
+            "--out",
+            o,
+            "--can-interface",
+            "can9",
+        ],
+    );
+    assert_eq!(code, Some(2), "{text}\n{err}");
+    assert!(err.contains("device `tool`"), "{err}");
+    let log = std::fs::read_to_string(fake.join("log")).unwrap_or_default();
+    assert!(!log.contains("build "), "{log}");
+    assert!(!out.exists());
+    // One device to write (the other simulated): as with --device, no --out.
+    let (code, text, err) = ks_fw(
+        &exe,
+        &root,
+        &cargo,
+        &["flash", "configs/sim/corexy-4z-ebb36.kdl", "--dry-run"],
+    );
+    assert_eq!(code, Some(0), "{text}\n{err}");
+    assert!(text.contains("flash plan for tool"), "{text}");
+    assert!(!text.contains("flash order"), "{text}");
+    let _ = std::fs::remove_dir_all(&fake);
+}
+
+/// K-735, checkout: every image is built and saved in --out before any
+/// board is looked at; then every device is pre-checked before the first
+/// write. With no board on this machine (hermetic paths) the first
+/// pre-check refuses: exit 2, no device written, both named. A failed
+/// build stops before any board is looked at.
+#[test]
+fn flash_without_device_builds_all_then_checks_all() {
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_ks-fw"));
+    let root = repo();
+    let fake = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("kiseki-fwbuild-flash-all-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&fake);
+    let cargo = fake_cargo(&fake);
+    let staged = stage(&root, &fake, ENDER, &["main", "eddy"]);
+    let out = fake.join("out");
+    let o = out.to_str().unwrap();
+    let (code, text, err) =
+        ks_fw_hermetic(&exe, &root, &cargo, &fake, &["flash", ENDER, "--out", o]);
+    assert_eq!(code, Some(2), "{text}\n{err}");
+    for (_, p, image) in &staged {
+        let elf = out.join(format!("{}.elf", kiseki_fwbuild::saved::file_stem(p)));
+        assert_eq!(&std::fs::read(&elf).unwrap(), image);
+        assert!(
+            text.contains(&format!("saved: {}", elf.display())),
+            "{text}"
+        );
+    }
+    let log = std::fs::read_to_string(fake.join("log")).unwrap();
+    assert_eq!(log.matches("build ").count(), 2, "{log}");
+    assert!(
+        text.contains("Checking 2 devices before any is written: main, eddy"),
+        "{text}"
+    );
+    assert!(
+        err.contains("main: no Kiseki USB device `jv4d97r6md1r`"),
+        "{err}"
+    );
+    assert!(err.contains("not written: main, eddy"), "{err}");
+    assert_eq!(err.matches("No device was written.").count(), 1, "{err}");
+    assert!(!text.contains("Flashing"), "{text}");
+    // A failed build: the rest not built, no board looked at.
+    std::fs::remove_file(fake.join(format!(
+        "{}.elf",
+        staged[1].1.options_path.file_name().unwrap().to_string_lossy()
+    )))
+    .unwrap();
+    let (code, text, err) =
+        ks_fw_hermetic(&exe, &root, &cargo, &fake, &["flash", ENDER, "--out", o]);
+    assert_eq!(code, Some(1), "{text}\n{err}");
+    assert!(
+        err.contains("device `eddy`: cargo failed")
+            && err.contains("built before it: main")
+            && err.contains("no device was flashed"),
+        "{err}"
+    );
+    assert!(!text.contains("Checking"), "{text}");
+    let _ = std::fs::remove_dir_all(&fake);
+}
+
+/// K-735 review finding 7: two devices of one chip share cargo's target
+/// file, so each image is saved right after its own build; each saved
+/// ELF is that device's build, not the last one's.
+#[test]
+fn flash_without_device_saves_each_build_of_one_chip_before_the_next() {
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_ks-fw"));
+    let root = repo();
+    let fake = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("kiseki-fwbuild-flash-chip-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&fake);
+    let cargo = fake_cargo(&fake);
+    // The Ender config with a second SKR Mini (same G0B1 chip as main).
+    let text = std::fs::read_to_string(root.join(ENDER)).unwrap();
+    // `../boards` of the config is where its boards are looked for.
+    std::fs::create_dir_all(fake.join("printers")).unwrap();
+    std::os::unix::fs::symlink(root.join("configs/boards"), fake.join("boards")).unwrap();
+    let config = fake.join("printers/two-skr.kdl");
+    std::fs::write(
+        &config,
+        text.replace(
+            "device \"eddy\"",
+            "device \"aux\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\" id=\"aux1\"\n}\n\ndevice \"eddy\"",
+        ),
+    )
+    .unwrap();
+    let c = config.to_str().unwrap();
+    let staged = stage(&root, &fake, c, &["main", "aux"]);
+    assert_eq!(staged[0].1.elf, staged[1].1.elf, "one target file");
+    assert_ne!(staged[0].2, staged[1].2);
+    stage(&root, &fake, c, &["eddy"]);
+    let out = fake.join("out");
+    let o = out.to_str().unwrap();
+    let (code, text, err) = ks_fw_hermetic(&exe, &root, &cargo, &fake, &["flash", c, "--out", o]);
+    assert_eq!(code, Some(2), "{text}\n{err}");
+    for (d, p, image) in &staged {
+        let elf = out.join(format!("{}.elf", kiseki_fwbuild::saved::file_stem(p)));
+        assert_eq!(&std::fs::read(&elf).unwrap(), image, "{d}");
+    }
+    assert!(
+        text.contains("Checking 3 devices before any is written: main, aux, eddy"),
+        "{text}"
+    );
+    let _ = std::fs::remove_dir_all(&fake);
+}
+
+/// K-735, release package: without --out the images are staged under
+/// builds/<release>/ and a saved image of exactly the build is used
+/// (no cargo); then the pre-check refuses (no board here).
+#[test]
+fn flash_without_device_in_a_package_uses_saved_images() {
+    let pkg = release_package("flash-every", Some(RELEASE));
+    let exe = pkg.join("bin/ks-fw");
+    let fake = pkg.join("fake");
+    let cargo = fake_cargo(&fake);
+    let staged = stage(&pkg, &fake, ENDER, &["main", "eddy"]);
+    let (code, text, err) = ks_fw_hermetic(&exe, &pkg, &cargo, &fake, &["flash", ENDER]);
+    assert_eq!(code, Some(2), "{text}\n{err}");
+    for (d, p, _) in &staged {
+        assert!(
+            matches!(found(&pkg, p), kiseki_fwbuild::saved::Found::Hit(_)),
+            "{d}"
+        );
+    }
+    let builds = |log: &str| log.matches("build ").count();
+    assert_eq!(
+        builds(&std::fs::read_to_string(fake.join("log")).unwrap()),
+        2
+    );
+    // Again: the saved images, no build.
+    let (code, text, err) = ks_fw_hermetic(&exe, &pkg, &cargo, &fake, &["flash", ENDER]);
+    assert_eq!(code, Some(2), "{text}\n{err}");
+    assert_eq!(
+        text.matches("using saved image builds/").count(),
+        2,
+        "{text}"
+    );
+    assert_eq!(
+        builds(&std::fs::read_to_string(fake.join("log")).unwrap()),
+        2
+    );
+    assert!(err.contains("No device was written."), "{err}");
     let _ = std::fs::remove_dir_all(&pkg);
 }

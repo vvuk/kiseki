@@ -963,3 +963,39 @@ fn katapult_uuid_must_give_the_configured_chip_suffix() {
         r.message
     );
 }
+
+/// K-735: the pre-check on CAN brings the bus up, reads the chip id and
+/// queries Katapult, then stops: no bootloader request, nothing written;
+/// the flash after it runs as before. A board named by --katapult-uuid is
+/// not pre-checked.
+#[test]
+fn precheck_on_can_stops_before_the_bootloader_request() {
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let mut e = CanEnv::new(bench(&UID, true, Some(NEW)));
+    let p = plan(target("vcan-test0"), Request::default()).unwrap();
+    let r = crate::precheck(&p, &mut e).unwrap();
+    assert!(
+        r.contains("checks passed, nothing written"),
+        "{r}\n{:#?}",
+        e.log
+    );
+    assert!(!written(&e));
+    assert!(
+        e.b.node.lock().unwrap().dev.commands.is_empty(),
+        "no Katapult command"
+    );
+    let by_uuid = Request {
+        katapult_uuid: Some(uuid()),
+        yes: true,
+        ..Request::default()
+    };
+    let p = plan(target("vcan-test0"), by_uuid).unwrap();
+    let err = crate::precheck(&p, &mut e).unwrap_err();
+    assert!(err.message.to_string().contains("flashed alone"), "{err}");
+    let r = run_req(&mut e, "vcan-test0", Request::default());
+    assert!(
+        r.as_ref().is_ok_and(|m| m.contains("ready as 'tool'")),
+        "{r:?}"
+    );
+    assert!(written(&e));
+}

@@ -9,6 +9,9 @@ cargo fw flash configs/printers/ender3-skr-mini-eddy.kdl --device main --dry-run
 cargo fw flash configs/printers/ender3-skr-mini-eddy.kdl --device main
 ```
 
+Without `--device` it flashes every device of the config
+([Every device in one run](#every-device-in-one-run)).
+
 The tool chooses the method from the board's bootloader and link.
 `--flash-method` selects another.
 
@@ -89,6 +92,72 @@ confirmation. Without a terminal, name the target explicitly (`--port`,
 Ctrl-C stops the write cleanly and leaves the board in its bootloader.
 With a debug probe, the first Ctrl-C lets the current write finish and
 stops before the reset; a second one stops at once.
+
+## Every device in one run
+
+```sh
+ks-fw flash configs/printers/ender3-skr-mini-eddy.kdl                     # release package
+cargo fw flash configs/printers/ender3-skr-mini-eddy.kdl --out images     # checkout
+```
+
+Without `--device`, `flash` writes every device of the config that has
+firmware (devices on a simulated board or a `sim` link are skipped). It
+runs in three stages and stops at the first failure:
+
+1. **Build every image.** Each is saved, as `build` without `--device`
+   saves it, right after its build: in a release package under
+   `builds/<release>/` (a saved image of exactly this build is used
+   without building), or in `--out DIR` when given. In a checkout `--out`
+   is required, and checked before anything builds. A failed build stops
+   the run before any board is looked at.
+2. **Check every device** before the first is written: each goes through
+   every step of [What a flash does](#what-a-flash-does) up to its
+   confirmation (lock, find, Identify, build hash, state, and the
+   method's own checks: the debug probe and the UID read through it,
+   the USB port path, on CAN the discovery and the chip id). Nothing is
+   asked, reset or written. A board that is missing, owned, moving,
+   energised, or in an unknown state with no terminal to ask stops the
+   run here: no device is written (exit 2).
+3. **Flash each device in turn**, CAN devices first (finding a CAN device
+   resets the node ids of every Kiseki device on the interface, and the
+   interface may be a USB board of the same config), then USB, each
+   group in the config's order. Each device goes through the whole
+   sequence again, its own `Continue?` and every refusal included: a
+   board's state can change between its check and its write. A failure
+   stops the run and names the devices written and the ones not started;
+   once a device is written, a refusal of a later one exits 1, not 2.
+
+A Ctrl-C while a check runs a tool (the debug probe's UID read) fails
+that check: no device is written (exit 2). One counted during a write
+stops the run before the next device is touched. A Ctrl-C while no tool
+runs (between two devices, at a question) ends the process at once,
+without the summary of written and not started devices; the success
+line of each device already written has been printed.
+
+`--dry-run` prints every device's build and flash plan in the flash
+order (in a checkout it too needs `--out`, as the run would). A config
+with exactly one device to write flashes as with `--device` (no `--out`
+needed in a checkout). `debug-run` always takes one device.
+
+Which flags apply to every device of the run:
+
+| flag | without `--device` |
+|---|---|
+| `--yes` | every checked board is reset with no `Continue?`, one after another |
+| `--force-release` | every board's enabled drivers are released: support the axes of all of them, the toolhead's too |
+| `--accept-unknown-state` | every board whose state cannot be read is flashed |
+| `--can-interface` | the interface of every CAN device |
+| `--elf`, `--port`, `--probe`, `--usb-path`, `--uf2-dir`, `--katapult-uuid` | refused: each names one board; give `--device NAME` |
+| `--dead-board`, `--force-firmware-change`, `--allow-link-change`, `--flash-method` | refused: each says something true of one board only; give `--device NAME` |
+
+A check refusal that a flag of the last two rows would answer is
+answered by flashing that device alone: run again with `--device NAME`
+and the flag.
+
+`--out` means two things. With one device to write it copies the ELF as
+`<config>-<device>.elf`. Without `--device` and several devices it is
+where every image is saved (`<board>-<device>-<hash>.elf` with its
+`.key`) and flashed from.
 
 ## Katapult over USB
 
@@ -344,8 +413,9 @@ build succeeds but saving fails (a read-only package directory), the tool
 warns and flashes anyway. `--force-rebuild` always builds (and replaces
 the saved image); it does not go with `--elf`. `--dry-run` says which it
 would do. A checkout (`cargo fw`) saves nothing and builds every time.
-`build` without `--device` saves every device's image the same way, in
-`--out DIR` instead of `builds/` when given ([Building
+`build` and `flash` without `--device` save every device's image the
+same way, in `--out DIR` instead of `builds/` when given (`flash` then
+builds every image, `--out` is not searched for saved ones) ([Building
 firmware](04-building-firmware.md#from-a-printer-config)).
 
 Removing a `builds/` subdirectory, or all of `builds/`, is always safe:

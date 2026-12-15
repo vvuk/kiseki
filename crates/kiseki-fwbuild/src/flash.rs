@@ -53,6 +53,7 @@ pub fn request(a: &FlashArgs) -> Request {
         katapult_uuid: a.katapult_uuid,
         can_interface: a.can_interface.clone(),
         run: a.run,
+        staged: false,
     }
 }
 
@@ -60,6 +61,19 @@ pub fn request(a: &FlashArgs) -> Request {
 /// before anything is built).
 pub fn plan(p: &Plan, a: &FlashArgs) -> Result<FlashPlan, Failure> {
     kiseki_flash::plan(target(p), request(a))
+}
+
+/// [`plan`] of one device of `flash` without `--device` (K-735):
+/// `--can-interface` applies to the CAN devices of the run, and is not
+/// given to the others (a USB main board with a CAN toolhead would refuse
+/// it).
+pub fn plan_every(p: &Plan, a: &FlashArgs) -> Result<FlashPlan, Failure> {
+    let t = target(p);
+    let mut r = request(a);
+    if t.link != kiseki_flash::LinkClass::Can {
+        r.can_interface = None;
+    }
+    kiseki_flash::plan(t, r)
 }
 
 /// `--elf`: the prebuilt image's identity against this plan, before anything

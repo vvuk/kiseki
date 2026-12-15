@@ -467,8 +467,14 @@ path) and add one `cargo build-fw --print` per printer; Decision 7.
   `plan` and `clippy` without `--device` cover every device of the config (one included):
   `build` saves each image as a release package saves it (`<board>-<device>-<build
   hash>.elf` and its `.key`) in `--out DIR`, else in the package's `builds/<release>/`, and
-  in a checkout without `--out` it is refused; `flash`, `debug-run` and `options-file` still take
-  one device. `docs/user/04-building-firmware.md` has the details.
+  in a checkout without `--out` it is refused. Since K-735 `flash` without `--device` builds
+  every device the same way, then pre-checks every device (`kiseki_flash::precheck`: the
+  flow up to its confirmation), then flashes each, CAN devices first, stopping at the first
+  failure (`kiseki_flash::flash_every`; an interrupt counted during a pre-check fails it,
+  and one counted before any write stops the run there); the flags for one board
+  (`plan::one_board_flags`, `kiseki_flash::ONE_BOARD_FLAGS`) are refused without `--device`,
+  and a pre-check help naming one says it needs `--device NAME`; `debug-run` and
+  `options-file` still take one device. `docs/user/04-building-firmware.md` and `docs/user/05-flashing.md` have the details.
 * `kiseki-config`: `device { firmware { watchdog tick-in-ram step-output status-pin
   spare-pins unused-motors hardware-pwm } }` (`FirmwareConfig`, each value with the origin of its
   node; strict, each once, did-you-mean; words, booleans and non-empty name lists checked on

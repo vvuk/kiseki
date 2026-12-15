@@ -1429,3 +1429,24 @@ fn another_cpu_is_refused_before_the_bootloader() {
     run_target(&mut f, t(), r).unwrap();
     assert!(f.logged("say warning: the CPU"), "{:?}", f.log());
 }
+
+/// K-735: the pre-check finds and checks the board, then stops before the
+/// question: no bootloader request, no Katapult session; the flash after it
+/// runs as before.
+#[test]
+fn precheck_stops_before_the_bootloader_request() {
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let mut f = KFake::new();
+    f.interactive = true;
+    let p = plan(target(), Request::default()).unwrap();
+    let r = crate::precheck(&p, &mut f).unwrap();
+    assert!(r.contains("checks passed, nothing written"), "{r}");
+    assert!(f.logged("identify") && f.logged("state"), "{:?}", f.log());
+    assert!(
+        !f.logged("enter") && !f.logged("open katapult") && !f.logged("ask"),
+        "{:?}",
+        f.log()
+    );
+    f.interactive = false;
+    assert!(run(&mut f).unwrap().contains("ready as 'a'"));
+}

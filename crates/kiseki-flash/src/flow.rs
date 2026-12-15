@@ -88,6 +88,51 @@ pub(crate) fn motors(v: &[u8]) -> String {
 /// Run the plan. `Ok` is the success line, printed only after the device
 /// answered under its new id with this run's build hash.
 pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
+    run(p, env, false)
+}
+
+/// Every check [`flash`] makes before its confirmation, then stop: nothing
+/// is asked, the board is not reset and nothing is written (K-735: every
+/// device of a config is checked before the first one is written). The
+/// image is read and checked, the identity locks are taken (and released
+/// at the end), the board is found, Identified, its build hash compared
+/// and its state read, and the method's own checks before its question
+/// run (probe-rs: the probe chosen and the chip UID read through it;
+/// Katapult and the RP2040 ROM: the USB port path and the schema; Katapult
+/// on CAN: the discovery bring-up, the chip id and the Katapult query). A
+/// refusal is the one [`flash`] gives; so is the refusal of what would
+/// need a confirmation with no terminal to ask. `Ok` is a line saying the
+/// checks passed. [`flash`] makes every check again right before its write.
+/// A board named by `--port`, `--usb-path`, `--uf2-dir` or `--katapult-uuid`
+/// (already in a bootloader) is not pre-checked: refused. A pre-check
+/// during which the user interrupted the run (a signal counted while a
+/// tool such as `probe-rs read` ran) is refused: an interrupted read never
+/// counts as passed.
+pub fn precheck(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
+    let r = run(p, env, true)?;
+    if env.interrupted() {
+        return Err(Failure::refused(format!(
+            "interrupted during the checks of {}",
+            p.name()
+        )));
+    }
+    Ok(r)
+}
+
+/// The line of a passed [`precheck`].
+pub(crate) fn prechecked(name: &str) -> String {
+    format!("{name}: checks passed, nothing written")
+}
+
+/// [`precheck`] of a board named in its bootloader: refused.
+fn not_prechecked(name: &str, how: &str) -> Failure {
+    Failure::refused(format!(
+        "{name} is named by {how}: a board already in its bootloader is flashed alone (--device)"
+    ))
+}
+
+/// [`flash`], or with `check` [`precheck`].
+fn run(p: &FlashPlan, env: &mut dyn Env, check: bool) -> Result<String, Failure> {
     let name = p.name();
     let t = &p.target;
     let req = &p.request;
@@ -138,7 +183,7 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
         _ => None,
     };
     if let (Method::Katapult, crate::LinkClass::Can, Some(img)) = (p.method, t.link, &image) {
-        return crate::canflow::flash(p, env, img);
+        return crate::canflow::flash(p, env, img, check);
     }
     if let Some(sel) = &req.probe
         && !probe::valid_selector(sel)
@@ -155,9 +200,15 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
     // its mounted drive (proposal 4.1 case 3).
     if let Some(img) = &rp {
         if let Some(dir) = &req.uf2_dir {
+            if check {
+                return Err(not_prechecked(&name, "--uf2-dir"));
+            }
             return crate::rpflow::uf2_dir(p, env, img, dir);
         }
         if let Some(u) = &req.usb_path {
+            if check {
+                return Err(not_prechecked(&name, "--usb-path"));
+            }
             return crate::rpflow::already_in(p, env, img, u);
         }
     }
@@ -166,6 +217,9 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
     if let (Some(img), Finding::Port(port)) = (&image, &p.finding)
         && env.is_katapult(Path::new(port))
     {
+        if check {
+            return Err(not_prechecked(&name, "--port"));
+        }
         return crate::katflow::already_in(p, env, port, img);
     }
 
@@ -342,6 +396,7 @@ pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
         confirm,
         unknown_state,
         schema_ok,
+        check,
     };
     match (p.method, image, rp) {
         (Method::Katapult, Some(img), _) => crate::katflow::run(p, env, pre, &img),
@@ -443,6 +498,8 @@ pub(crate) struct Pre {
     pub(crate) confirm: Vec<String>,
     pub(crate) unknown_state: bool,
     pub(crate) schema_ok: bool,
+    /// [`precheck`]: the method's part stops before its confirmation.
+    pub(crate) check: bool,
 }
 
 /// `prebuilt`: a prebuilt image's checked bytes; probe-rs is given a
@@ -463,6 +520,7 @@ fn probe_rest(
         known,
         mut confirm,
         unknown_state,
+        check,
         ..
     } = pre;
     let t = &p.target;
@@ -636,21 +694,24 @@ fn probe_rest(
         }
     }
 
+    if !confirm.is_empty() && !env.interactive() {
+        return Err(Failure::refused(
+            Message::error(format!("{name}: not confirmed and no terminal to ask"))
+                .help(format!(
+                    "run it on a terminal, or {}",
+                    if unknown_state {
+                        "(after supporting the axes) with --accept-unknown-state"
+                    } else {
+                        "with --probe VID:PID:SERIAL --yes"
+                    }
+                ))
+                .list("To confirm", confirm),
+        ));
+    }
+    if check {
+        return Ok(prechecked(&name));
+    }
     if !confirm.is_empty() {
-        if !env.interactive() {
-            return Err(Failure::refused(
-                Message::error(format!("{name}: not confirmed and no terminal to ask"))
-                    .help(format!(
-                        "run it on a terminal, or {}",
-                        if unknown_state {
-                            "(after supporting the axes) with --accept-unknown-state"
-                        } else {
-                            "with --probe VID:PID:SERIAL --yes"
-                        }
-                    ))
-                    .list("To confirm", confirm),
-            ));
-        }
         env.gap();
         for c in &confirm {
             env.notice(c);

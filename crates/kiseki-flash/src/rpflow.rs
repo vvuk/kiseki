@@ -106,6 +106,7 @@ pub(crate) fn run(
         new_id,
         confirm: reasons,
         schema_ok,
+        check,
         ..
     } = pre;
     let Some(path) = path else {
@@ -134,6 +135,10 @@ pub(crate) fn run(
                 "hold BOOT while plugging it in, then run again with --usb-path {usb}"
             )),
         ));
+    }
+    if check {
+        crate::katflow::unconfirmable(env, &name, &reasons)?;
+        return Ok(crate::flow::prechecked(&name));
     }
     env.gap();
     env.notice(&format!(

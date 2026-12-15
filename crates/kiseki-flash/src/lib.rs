@@ -33,6 +33,7 @@
 mod canflow;
 mod confirm;
 pub mod env;
+mod every;
 mod flow;
 pub mod image;
 pub mod katapult;
@@ -44,7 +45,8 @@ mod rpflow;
 pub mod usb;
 
 pub use env::{BoardState, Env, ExtCommand, Session, SystemEnv};
-pub use flow::flash;
+pub use every::{ONE_BOARD_FLAGS, flash_every, flash_order};
+pub use flow::{flash, precheck};
 pub use katflow::{check_connect, mcu_matches};
 
 use kiseki_term::Message;
@@ -246,6 +248,13 @@ pub struct Request {
     /// unchanged, then `probe-rs run` in the foreground (the defmt log)
     /// instead of `probe-rs download`, the reset and the come-back check.
     pub run: bool,
+    /// The prebuilt image is one this run built and saved (or a saved
+    /// image of exactly this build, `ks-fw flash` without `--device`,
+    /// K-735): its build hash must equal the plan's, any difference is
+    /// refused ([`check_prebuilt`]). The file is read again at its write,
+    /// after every other device; one replaced in that window is never
+    /// written under a note.
+    pub staged: bool,
 }
 
 /// The longest `probe-rs run` (`debug-run`): until the user stops it; a bound
@@ -483,6 +492,15 @@ pub fn check_prebuilt(
                 .help("--elf takes an image built by `ks-fw`; rebuild it"),
         )
     })?;
+    if req.staged && hash != t.build_hash {
+        return Err(Failure::refused(
+            Message::error(format!(
+                "{path} has build hash {hash:#018x}, but this run saved {who}'s image with {:#018x}: the file was replaced",
+                t.build_hash
+            ))
+            .help("run this again (each image is built and saved anew); keep other runs out of the directory"),
+        ));
+    }
     // The ELF is the image to write; the config's hash is the other side.
     let note = firmware_change(
         t.build_hash,

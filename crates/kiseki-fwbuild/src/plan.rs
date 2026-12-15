@@ -358,6 +358,41 @@ pub fn is_every_device(args: &Args, at: &Where) -> Result<bool, String> {
         && crate::testcfg::detect(args, at)?.is_none())
 }
 
+/// Whether the command is `flash` of a printer config (not a board, not a
+/// test config) without `--device` (K-735): every device of the config.
+/// `debug-run` stays one device.
+pub fn is_flash_every(args: &Args, at: &Where) -> Result<bool, String> {
+    Ok(args.flash.as_ref().is_some_and(|f| !f.run)
+        && args.options_file.is_none()
+        && !args.board_mode
+        && args.device.is_none()
+        && crate::testcfg::detect(args, at)?.is_none())
+}
+
+/// The flags of `flash` that name or describe one board, given in `f`:
+/// refused by `flash` without `--device` of a config with more than one
+/// device (the user's decision on K-735, 2026-12-14). `--dead-board`,
+/// `--force-firmware-change`, `--allow-link-change` and `--flash-method`
+/// say something about one board that would be wrong, or would lift a
+/// refusal, for the others. `--yes`, `--force-release`,
+/// `--accept-unknown-state` and `--can-interface` apply to every device.
+pub fn one_board_flags(f: &crate::args::FlashArgs) -> Vec<&'static str> {
+    [
+        ("--port", f.port.is_some()),
+        ("--probe", f.probe.is_some()),
+        ("--usb-path", f.usb_path.is_some()),
+        ("--uf2-dir", f.uf2_dir.is_some()),
+        ("--katapult-uuid", f.katapult_uuid.is_some()),
+        ("--dead-board", f.dead_board),
+        ("--force-firmware-change", f.force_firmware_change),
+        ("--allow-link-change", f.allow_link_change),
+        ("--flash-method", f.method.is_some()),
+    ]
+    .into_iter()
+    .filter_map(|(n, on)| on.then_some(n))
+    .collect()
+}
+
 /// The value of the `board` option for a board file: its id when it is a
 /// file of `configs/boards` (the same text in every checkout), else the
 /// absolute path.
@@ -778,5 +813,31 @@ impl Plan {
             env.join(" "),
             self.cargo_args.join(" ")
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The flags refused without `--device` are the ones whose mention in a
+    /// pre-check's help `kiseki-flash` turns into "only with --device".
+    #[test]
+    fn one_board_flags_are_kiseki_flash_s() {
+        let all = crate::args::FlashArgs {
+            method: Some("probe-rs".into()),
+            port: Some("p".into()),
+            probe: Some("1:2".into()),
+            allow_link_change: true,
+            force_firmware_change: true,
+            dead_board: true,
+            usb_path: Some("1-1".into()),
+            uf2_dir: Some("d".into()),
+            katapult_uuid: Some([0; 6]),
+            ..Default::default()
+        };
+        let mut got = super::one_board_flags(&all);
+        got.sort_unstable();
+        let mut want = kiseki_flash::ONE_BOARD_FLAGS.to_vec();
+        want.sort_unstable();
+        assert_eq!(got, want);
     }
 }

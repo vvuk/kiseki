@@ -11,7 +11,7 @@ use crate::env::{BoardState, Env, ExtCommand, Session};
 use kiseki_proto::identity::Identity;
 use kiseki_proto::{DeviceId, FirmwareVersion, PROTOCOL_VERSION, SCHEMA_HASH};
 use kiseki_time::{Clock, World};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -109,6 +109,11 @@ struct Fake {
     /// Private copies (this process's `kiseki-flash-<pid>-*` directories)
     /// seen at each probe-rs call before the download, and at the reset.
     copies_seen: Vec<(String, usize)>,
+    /// A signal counted while a tool ran ([`Env::interrupted`]).
+    interrupted: bool,
+    /// The probe's UID read is interrupted (the user's Ctrl-C while it
+    /// runs): the tool is stopped and counts the signal.
+    interrupt_uid_read: bool,
 }
 
 impl Fake {
@@ -134,6 +139,8 @@ impl Fake {
             replace: None,
             downloaded: None,
             copies_seen: Vec::new(),
+            interrupted: false,
+            interrupt_uid_read: false,
         }
     }
     fn log(&self) -> Vec<String> {
@@ -230,6 +237,10 @@ impl Env for Fake {
             .borrow_mut()
             .push(format!("capture {}", cmd.render()));
         if cmd.args[0] == "read" {
+            if self.interrupt_uid_read {
+                self.interrupted = true;
+                return Err(format!("interrupted: `{}` was stopped", cmd.render()));
+            }
             return Ok(match self.probe_uid {
                 Some(u) => (Some(0), words(&u)),
                 None => (Some(1), String::new()),
@@ -244,6 +255,9 @@ impl Env for Fake {
     }
     fn interactive(&self) -> bool {
         self.interactive
+    }
+    fn interrupted(&self) -> bool {
+        self.interrupted || INTR.with(Cell::get)
     }
 }
 impl kiseki_term::Term for Fake {
@@ -1939,12 +1953,363 @@ fn prebuilt_with_another_config_hash_comes_back_with_its_own() {
         build_hash: config,
         ..target("p-1")
     };
-    let r = run(t, probe_req(), &mut f).unwrap();
+    let r = run(t.clone(), probe_req(), &mut f).unwrap();
     assert!(r.contains("ready as"), "{r}");
     assert!(
         f.log().iter().any(|l| l.starts_with("say note: ")),
         "{:?}",
         f.log()
     );
+    // A staged image (`flash` without --device saved it with the plan's
+    // hash) replaced by another config's before its write: refused, not a
+    // note (K-735 review finding 6).
+    let mut f = Fake::new("p-1");
+    let e = run(
+        t,
+        Request {
+            staged: true,
+            ..probe_req()
+        },
+        &mut f,
+    )
+    .unwrap_err();
+    assert!(
+        e.message.to_string().contains("the file was replaced"),
+        "{e}"
+    );
+    refused_untouched(&f, &e);
+    assert!(f.log().is_empty(), "{:?}", f.log());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- K-735: pre-check, and every device in one run ----
+
+fn precheck_with(t: Target, r: Request, f: &mut Fake) -> Result<String, Failure> {
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let p = plan(t, r)?;
+    precheck(&p, f)
+}
+
+/// The pre-check makes every check of the flow up to the confirmation
+/// (Identify, state, the probe and the UID read through it) and stops:
+/// nothing asked, nothing written, no reset.
+#[test]
+fn precheck_checks_everything_before_the_question_and_writes_nothing() {
+    let mut f = Fake::new("pc-1");
+    f.interactive = true;
+    let r = precheck_with(target("pc-1"), probe_req(), &mut f).unwrap();
+    assert_eq!(r, "mcu: checks passed, nothing written");
+    let log = f.log();
+    for s in [
+        "identify /dev/ttyACM0",
+        "state /dev/ttyACM0",
+        "capture probe-rs list",
+        "capture probe-rs read",
+    ] {
+        assert!(log.iter().any(|l| l.starts_with(s)), "{s} in {log:?}");
+    }
+    assert!(!f.ran_tool(), "{log:?}");
+    assert!(!log.iter().any(|l| l.starts_with("ask")), "{log:?}");
+    // The same plan then flashes as before.
+    let mut f = Fake::new("pc-1b");
+    let r = run(target("pc-1b"), probe_req(), &mut f).unwrap();
+    assert!(r.starts_with("Device is ready as 'pc-1b'"), "{r}");
+}
+
+/// Every refusal of the flow before its question is the pre-check's: a
+/// moving board, an enabled driver, an unknown state with no terminal, a
+/// board not found, the probe wired to another chip.
+#[test]
+fn precheck_refuses_what_the_flash_refuses() {
+    let with_state = |id: &str, moving: Vec<u8>, enabled: Vec<u8>| {
+        let mut f = Fake::new(id);
+        f.now.get_mut("/dev/ttyACM0").unwrap().1.state = Ok(BoardState {
+            uid_hash: Some(kiseki_proto::identity::uid_hash(&UID)),
+            moving,
+            enabled,
+        });
+        f
+    };
+    let mut f = with_state("pr-1", vec![1], vec![]);
+    let e = precheck_with(target("pr-1"), probe_req(), &mut f).unwrap_err();
+    assert!(e.message.to_string().contains("is moving"), "{e}");
+    refused_untouched(&f, &e);
+    let mut f = with_state("pr-2", vec![], vec![2]);
+    let e = precheck_with(target("pr-2"), probe_req(), &mut f).unwrap_err();
+    assert!(e.message.to_string().contains("--force-release"), "{e}");
+    refused_untouched(&f, &e);
+    let mut f = Fake::new("pr-3");
+    f.now.get_mut("/dev/ttyACM0").unwrap().1.ident =
+        Some(ident("pr-3", 0x015c_0944_0000_0077, 0xdead));
+    let e = precheck_with(target("pr-3"), probe_req(), &mut f).unwrap_err();
+    assert!(e.message.to_string().contains("state unknown"), "{e}");
+    refused_untouched(&f, &e);
+    let mut f = Fake::new("other");
+    let e = precheck_with(target("pr-4"), probe_req(), &mut f).unwrap_err();
+    assert!(
+        e.message
+            .to_string()
+            .contains("no Kiseki USB device `pr-4`"),
+        "{e}"
+    );
+    let mut f = Fake::new("pr-5");
+    f.probe_uid = Some([9; 12]);
+    let e = precheck_with(target("pr-5"), probe_req(), &mut f).unwrap_err();
+    assert!(e.message.to_string().contains("NOT wired to mcu"), "{e}");
+    refused_untouched(&f, &e);
+    // A board named by --port that waits in a bootloader is not pre-checked.
+    let mut t = target("pr-6");
+    t.rp2040 = true;
+    let e = precheck_with(
+        t,
+        Request {
+            usb_path: Some("1-1.3".into()),
+            ..Default::default()
+        },
+        &mut Fake::new("pr-6"),
+    );
+    assert!(e.is_err());
+}
+
+fn named(name: &str, link: LinkClass) -> FlashPlan {
+    let mut t = target(name);
+    t.device = Some(name.into());
+    t.link = link;
+    if link == LinkClass::Can {
+        t.can_interface = Some("can0".into());
+    }
+    plan(t, Request::default()).unwrap()
+}
+
+thread_local! {
+    static STEPS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static FAIL: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The step during which the user interrupts the run (a signal
+    /// counted while its tool ran).
+    static INTR_AT: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The signal was counted (read by [`Fake::interrupted`]).
+    static INTR: Cell<bool> = const { Cell::new(false) };
+}
+
+fn step(what: &str, p: &FlashPlan, refuse: bool) -> Result<String, Failure> {
+    let entry = format!("{what} {}", p.name());
+    STEPS.with(|s| s.borrow_mut().push(entry.clone()));
+    if INTR_AT.with(|f| f.borrow().as_deref() == Some(entry.as_str())) {
+        INTR.with(|c| c.set(true));
+    }
+    if FAIL.with(|f| f.borrow().as_deref() == Some(entry.as_str())) {
+        return Err(if refuse {
+            Failure::refused(format!("{} refused", p.name()))
+        } else {
+            Failure::failed(format!("{} failed", p.name()))
+        });
+    }
+    Ok(format!("{what} ok {}", p.name()))
+}
+fn check_step(p: &FlashPlan, _: &mut dyn Env) -> Result<String, Failure> {
+    step("check", p, true)
+}
+fn write_step(p: &FlashPlan, _: &mut dyn Env) -> Result<String, Failure> {
+    step("write", p, true)
+}
+fn write_step_failed(p: &FlashPlan, _: &mut dyn Env) -> Result<String, Failure> {
+    step("write", p, false)
+}
+
+fn sequence_with(
+    plans: &[FlashPlan],
+    fail: Option<&str>,
+    write: super::every::Step,
+) -> (Result<Vec<String>, Failure>, Vec<String>) {
+    sequence_interrupted(plans, fail, None, write)
+}
+
+/// [`sequence_with`], the run interrupted during step `intr`.
+fn sequence_interrupted(
+    plans: &[FlashPlan],
+    fail: Option<&str>,
+    intr: Option<&str>,
+    write: super::every::Step,
+) -> (Result<Vec<String>, Failure>, Vec<String>) {
+    STEPS.with(|s| s.borrow_mut().clear());
+    FAIL.with(|f| *f.borrow_mut() = fail.map(String::from));
+    INTR_AT.with(|f| *f.borrow_mut() = intr.map(String::from));
+    INTR.with(|c| c.set(false));
+    let mut f = Fake::new("x");
+    let r = super::every::sequence(plans, &mut f, check_step, write);
+    INTR_AT.with(|f| *f.borrow_mut() = None);
+    INTR.with(|c| c.set(false));
+    (r, STEPS.with(|s| s.borrow().clone()))
+}
+
+/// A Ctrl-C counted during a pre-check (whose step still passed) stops the
+/// run before the first write: nothing written, exit 2. One counted during
+/// a write stops it before the next device: exit 1, written and not
+/// started named (K-735 review findings 1 and 2).
+#[test]
+fn an_interrupt_stops_before_every_write_the_first_included() {
+    let plans = [
+        named("mcu", LinkClass::Usb),
+        named("th", LinkClass::Can),
+        named("eddy", LinkClass::Usb),
+    ];
+    let (r, steps) = sequence_interrupted(&plans, None, Some("check mcu"), write_step);
+    assert_eq!(steps, ["check th", "check mcu", "check eddy"]);
+    let e = r.unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert_eq!(e.nothing, Some("No device was written."));
+    let m = e.message.to_string();
+    assert!(
+        m.contains("interrupted: th was not started") && m.contains("not written: th, mcu, eddy"),
+        "{m}"
+    );
+
+    let (r, steps) = sequence_interrupted(&plans, None, Some("write th"), write_step);
+    assert_eq!(steps[3..], ["write th"]);
+    let e = r.unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    assert_eq!(e.nothing, None);
+    let m = e.message.to_string();
+    assert!(
+        m.contains("interrupted: mcu was not started")
+            && m.contains("written: th")
+            && m.contains("not started: mcu, eddy"),
+        "{m}"
+    );
+}
+
+/// A pre-check whose probe UID read the user interrupted is refused, also
+/// on a terminal (where the unchecked identity would otherwise become a
+/// question at the write, and pass the pre-check).
+#[test]
+fn an_interrupted_precheck_is_refused() {
+    let mut f = Fake::new("pi-1");
+    f.interactive = true;
+    f.interrupt_uid_read = true;
+    let e = precheck_with(target("pi-1"), probe_req(), &mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    // The pre-check's own refusal, or (K-776) the flow's before its
+    // question: either names the interrupt.
+    let m = e.message.to_string();
+    assert!(m.starts_with("interrupted") && m.contains("mcu"), "{e}");
+    refused_untouched(&f, &e);
+    assert!(
+        !f.log().iter().any(|l| l.starts_with("ask")),
+        "{:?}",
+        f.log()
+    );
+}
+
+/// CAN devices first, then the rest, each group in the config's order.
+#[test]
+fn flash_order_puts_can_first() {
+    let plans = [
+        named("mcu", LinkClass::Usb),
+        named("eddy", LinkClass::Usb),
+        named("toolhead", LinkClass::Can),
+    ];
+    assert_eq!(flash_order(&plans), vec![2, 0, 1]);
+}
+
+/// Every device is checked before the first write; a failed check writes
+/// nothing; a failed write stops the rest and names what was written.
+#[test]
+fn every_device_checked_first_then_written_in_order_stopping_at_a_failure() {
+    let plans = [
+        named("mcu", LinkClass::Usb),
+        named("th", LinkClass::Can),
+        named("eddy", LinkClass::Usb),
+    ];
+    let (r, steps) = sequence_with(&plans, None, write_step);
+    assert_eq!(
+        steps,
+        [
+            "check th",
+            "check mcu",
+            "check eddy",
+            "write th",
+            "write mcu",
+            "write eddy"
+        ]
+    );
+    assert_eq!(r.unwrap(), ["write ok th", "write ok mcu", "write ok eddy"]);
+
+    // A pre-check refused: nothing written, exit 2.
+    let (r, steps) = sequence_with(&plans, Some("check eddy"), write_step);
+    assert_eq!(steps, ["check th", "check mcu", "check eddy"]);
+    let e = r.unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert_eq!(e.nothing, Some("No device was written."));
+    assert!(
+        e.message.to_string().contains("not written: th, mcu, eddy"),
+        "{e}"
+    );
+
+    // The first write refused: the rest not started, still exit 2.
+    let (r, steps) = sequence_with(&plans, Some("write th"), write_step);
+    assert_eq!(steps.last().map(String::as_str), Some("write th"));
+    let e = r.unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert_eq!(e.nothing, Some("Nothing was touched."));
+    assert!(
+        e.message.to_string().contains("not started: mcu, eddy"),
+        "{e}"
+    );
+
+    // A later write refused: the run changed a board, so exit 1, and the
+    // message names what was written, what not.
+    let (r, steps) = sequence_with(&plans, Some("write mcu"), write_step);
+    assert_eq!(steps[3..], ["write th", "write mcu"]);
+    let e = r.unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    assert_eq!(e.nothing, None);
+    let m = e.message.to_string();
+    assert!(
+        m.contains("Nothing was touched (mcu).")
+            && m.contains("written: th")
+            && m.contains("not started: eddy"),
+        "{m}"
+    );
+    // A later write failed: its own kind and message.
+    let (r, _) = sequence_with(&plans, Some("write eddy"), write_step_failed);
+    let e = r.unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    let m = e.message.to_string();
+    assert!(
+        m.contains("eddy failed") && m.contains("written: th, mcu"),
+        "{m}"
+    );
+    assert!(!m.contains("not started"), "{m}");
+}
+
+/// A pre-check refusal whose help names a flag for one board (refused
+/// without --device) says it needs --device NAME (K-735 review finding 4);
+/// a flag named only in the text gets a help line of its own.
+#[test]
+fn a_precheck_help_naming_a_one_board_flag_says_device() {
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let mut f = Fake::new("ob-1");
+    f.probes
+        .push_str("[1]: J-Link (J-Link) -- 1366:0101:000802 (J-Link)\n");
+    let p = plan(target("ob-1"), probe_req()).unwrap();
+    let e = super::every::sequence(&[p], &mut f, precheck, write_step).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert_eq!(e.nothing, Some("No device was written."));
+    let help = e.message.help.join("\n");
+    assert!(
+        help.contains("with --probe VID:PID:SERIAL (--probe only with --device mcu)"),
+        "{e}"
+    );
+    refused_untouched(&f, &e);
+
+    let e = super::every::alone(Failure::refused("mcu: refused without --dead-board"), "mcu");
+    assert_eq!(
+        e.message.help,
+        ["flash mcu alone: --dead-board only with --device mcu"]
+    );
+    let e = super::every::alone(
+        Failure::refused(kiseki_term::Message::error("mcu is moving").help("let it finish")),
+        "mcu",
+    );
+    assert_eq!(e.message.help, ["let it finish"]);
 }

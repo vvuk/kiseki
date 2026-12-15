@@ -227,5 +227,15 @@ expect_out 'method        katapult (bootloader katapult, USB link)' \
     cargo fw flash configs/printers/sovol-zero.kdl --device main --dry-run
 expect_out 'method        katapult over CAN' \
     cargo fw flash configs/printers/sovol-zero.kdl --device toolhead --dry-run
+# Without --device, flash covers every device, CAN first (K-735); --out is
+# needed in a checkout and is not created by a dry run.
+expect_out 'flash order: main, eddy' \
+    cargo fw flash configs/printers/ender3-skr-mini-eddy.kdl --out target/k735-dry-run --dry-run
+expect_out 'flash order: tool, main (CAN devices first)' \
+    cargo fw flash configs/printers/trident-manta-ebb36.kdl --out target/k735-dry-run --dry-run
+expect_out 'flash order: toolhead, main (CAN devices first)' \
+    cargo fw flash configs/printers/sovol-zero.kdl --out target/k735-dry-run --dry-run
+expect_refusal 'give --out DIR' \
+    cargo fw flash configs/printers/trident-manta-ebb36.kdl --dry-run
 
 finish

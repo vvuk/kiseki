@@ -72,8 +72,11 @@ out of the same cargo target file:
 * no `--out`, in a checkout: refused before anything builds; give
   `--out DIR` (or `--device NAME` for one image).
 
-`flash`, `debug-run` and `options-file` take one device: they need `--device`
-when the config has more than one.
+`flash` without `--device` builds every device's image the same way
+(same places, same `--out` rule), then checks and flashes each
+([Every device in one run](05-flashing.md#every-device-in-one-run)).
+`debug-run` and `options-file` take one device: they need `--device` when
+the config has more than one.
 
 The tool reads these from the device's part of the config:
 

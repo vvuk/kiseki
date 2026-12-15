@@ -253,8 +253,14 @@ fn waiting(env: &mut dyn Env, iface: &str) -> (String, Vec<String>) {
     }
 }
 
-/// The run (called by [`crate::flash`] once the image is loaded).
-pub(crate) fn flash(p: &FlashPlan, env: &mut dyn Env, img: &[u8]) -> Result<String, Failure> {
+/// The run (called by [`crate::flash`] once the image is loaded); `check`:
+/// [`crate::precheck`], which stops before the confirmation.
+pub(crate) fn flash(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    img: &[u8],
+    check: bool,
+) -> Result<String, Failure> {
     let name = p.name();
     let iface = p
         .can_interface()
@@ -263,8 +269,11 @@ pub(crate) fn flash(p: &FlashPlan, env: &mut dyn Env, img: &[u8]) -> Result<Stri
     // 4.2: the interface and the identity locks, for the whole run.
     let _locks = owner::claim_all(&identity_claims(p)).map_err(|e| owned(&name, &e))?;
     match &p.finding {
+        Finding::KatapultUuid { .. } if check => Err(Failure::refused(format!(
+            "{name} is named by --katapult-uuid: a board already in its bootloader is flashed alone (--device)"
+        ))),
         Finding::KatapultUuid { uuid, .. } => already_in(p, env, &name, &iface, *uuid, img),
-        Finding::Can { id, previous, .. } => running(p, env, &name, &iface, id, previous, img),
+        Finding::Can { id, previous, .. } => running(p, env, &iface, id, previous, img, check),
         _ => Err(Failure::refused(format!("{name}: not a CAN plan"))),
     }
 }
@@ -272,12 +281,13 @@ pub(crate) fn flash(p: &FlashPlan, env: &mut dyn Env, img: &[u8]) -> Result<Stri
 fn running(
     p: &FlashPlan,
     env: &mut dyn Env,
-    name: &str,
     iface: &str,
     id: &str,
     previous: &Option<String>,
     img: &[u8],
+    check: bool,
 ) -> Result<String, Failure> {
+    let name = &p.name();
     let clock = env.clock();
     let opts = options(p);
     // 4.1: Kiseki discovery (a bring-up, as a host start does).
@@ -424,6 +434,10 @@ fn running(
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
+    }
+    if check {
+        crate::katflow::unconfirmable(env, name, &reasons)?;
+        return Ok(crate::flow::prechecked(name));
     }
     env.gap();
     env.notice(&format!(
