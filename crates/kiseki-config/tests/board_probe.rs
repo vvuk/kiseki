@@ -456,8 +456,9 @@ fn a_bad_board_value_is_reported_at_the_board_files_line() {
 
 #[test]
 fn chip_is_needed_from_one_side() {
+    // A new node (the base's, with its chip, removed first).
     let board = eddy_board(
-        "eddy-probe \"LDC\" bus=\"LDC-I2C\" { reference-clock \"external\" hz=12_000_000; }",
+        "remove eddy-probe \"LDC\"\neddy-probe \"LDC\" bus=\"LDC-I2C\" { reference-clock \"external\" hz=12_000_000; }",
     );
     let e = errs(load(
         "no-chip",

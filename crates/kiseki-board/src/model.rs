@@ -732,14 +732,13 @@ pub struct BoardEddyProbe {
     pub source: BoardNodeSource,
 }
 
-/// A board node as written: its file, the file's text and the node (spans
-/// are offsets into `src`).
+/// A board node as written: the board's files and the node, merged from
+/// them (spans are offsets in `map`, so each value still names the file
+/// and line it was written at: `kiseki_kdl::Ctx::with_map`).
 #[derive(Clone, Debug)]
 pub struct BoardNodeSource {
-    /// The board file the node is in.
-    pub file: std::path::PathBuf,
-    /// That file's text.
-    pub src: std::sync::Arc<str>,
+    /// The files of the board (the file and its bases).
+    pub map: kiseki_kdl::SourceMap,
     /// The node.
     pub node: kdl::KdlNode,
 }

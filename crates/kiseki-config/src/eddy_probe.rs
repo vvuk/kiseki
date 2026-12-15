@@ -1168,8 +1168,7 @@ pub(crate) fn merge_board_probe(
         resource: bp.bus.clone(),
         origin: from.origin.clone(),
     });
-    let src = bp.source.src.clone();
-    let mut ctx = Ctx::new(&bp.source.file, &src);
+    let mut ctx = Ctx::with_map(bp.source.map.clone());
     let mut ok = true;
     for c in children(&bp.source.node) {
         if r.given.iter().any(|g| g == c.name().value()) {
@@ -1217,8 +1216,7 @@ pub(crate) fn merge_board_probe(
 pub fn check_board_probes(board: &kiseki_board::Board) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for bp in &board.eddy_probes {
-        let src = bp.source.src.clone();
-        let mut ctx = Ctx::new(&bp.source.file, &src);
+        let mut ctx = Ctx::with_map(bp.source.map.clone());
         let mut p =
             RawEddyProbe::empty(bp.name.clone(), ctx.origin(bp.source.node.span().offset()));
         for c in children(&bp.source.node) {

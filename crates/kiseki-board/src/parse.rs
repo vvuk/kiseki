@@ -33,15 +33,8 @@ pub(crate) struct Item {
     pub offset: usize,
 }
 
-/// One parsed file.
-#[derive(Debug, Default)]
-pub(crate) struct FileDoc {
-    pub based_on: Option<(String, usize)>,
-    pub items: Vec<Item>,
-    pub removes: Vec<Remove>,
-}
-
-/// Node types that carry a name argument and can be removed.
+/// Node types that carry a name argument (identified by type and name
+/// when layered).
 pub(crate) const NAMED_TYPES: &[&str] = &[
     "link",
     "uart-bus",
@@ -69,27 +62,47 @@ const TOP_TYPES: &str = "format-version, based-on, remove, board, mcu, link, uar
      i2c-bus, stepper, heater, pwm-output, thermistor, input, output, led, neopixel, eeprom, sd-card, \
      accelerometer, rtd, header, jumper, shared, eddy-probe";
 
-pub(crate) fn parse_file(ctx: &mut Ctx<'_>) -> FileDoc {
-    let Some(doc) = parse_document(ctx) else {
-        return FileDoc::default();
-    };
-    let mut out = FileDoc::default();
+/// The board file's layering rules (`kiseki_kdl::merge_layer`): the named
+/// top-level types, and the repeated children of the vocabulary, keyed by
+/// their first argument. The board vocabulary has no list children.
+pub(crate) const MERGE_RULES: MergeRules = MergeRules {
+    top_named: NAMED_TYPES,
+    keyed: &[
+        ("thermistor", "jumper"),
+        ("header", "pin"),
+        ("stepper", "also-connector"),
+    ],
+    lists: &[],
+};
+
+/// A file's own lines, checked and taken out before the merge:
+/// `format-version` (required) and `based-on` (at most one, first). Returns
+/// the base id with its offset and the file's layer (its other nodes, in
+/// file order). `base` is the file's base offset.
+pub(crate) fn file_head(
+    ctx: &mut Ctx<'_>,
+    nodes: Vec<KdlNode>,
+    base: usize,
+) -> (Option<(String, usize)>, Vec<KdlNode>) {
+    let mut based_on = None;
+    let mut based_on_seen = false;
+    let mut layer = Vec::new();
     let mut format_version_seen = false;
-    let mut boards = 0usize;
-    for (i, node) in doc.nodes().iter().enumerate() {
+    let mut only_head = true;
+    for node in nodes {
         let off = node.span().offset();
         let ty = node.name().value();
-        if node.ty().is_some() {
+        if matches!(ty, "format-version" | "based-on") && node.ty().is_some() {
             ctx.err(off, "type annotations are not used in this file format");
         }
         match ty {
             "format-version" => {
-                shape(ctx, node, 1, &[], false);
+                shape(ctx, &node, 1, &[], false);
                 if format_version_seen {
                     ctx.err(off, "duplicate `format-version`");
                 }
                 format_version_seen = true;
-                if let Some(e) = arg(ctx, node, 0, "the format version") {
+                if let Some(e) = arg(ctx, &node, 0, "the format version") {
                     match e.value().as_integer() {
                         Some(1) => {}
                         _ => ctx.err_help(
@@ -101,26 +114,24 @@ pub(crate) fn parse_file(ctx: &mut Ctx<'_>) -> FileDoc {
                 }
             }
             "based-on" => {
-                shape(ctx, node, 1, &[], false);
-                let allowed_before = doc.nodes()[..i]
-                    .iter()
-                    .all(|n| n.name().value() == "format-version");
-                if out.based_on.is_some() {
+                shape(ctx, &node, 1, &[], false);
+                if based_on_seen {
                     ctx.err(off, "`based-on` may appear only once");
-                } else if !allowed_before {
+                } else if !only_head {
                     ctx.err(
                         off,
                         "`based-on` must come before every node except `format-version`",
                     );
                 }
-                if let Some(s) = str_arg(ctx, node, 0, "the base board id") {
+                based_on_seen = true;
+                if let Some(s) = str_arg(ctx, &node, 0, "the base board id") {
                     let plain = !s.is_empty()
                         && s != "."
                         && s != ".."
                         && !s.contains(['/', '\\', ':'])
                         && !s.ends_with(".board.kdl");
                     if plain {
-                        out.based_on = Some((s, off));
+                        based_on.get_or_insert((s, off));
                     } else {
                         ctx.err_help(
                             off,
@@ -130,52 +141,41 @@ pub(crate) fn parse_file(ctx: &mut Ctx<'_>) -> FileDoc {
                     }
                 }
             }
-            "remove" => {
-                let first = node
-                    .entries()
-                    .iter()
-                    .find(|e| e.name().is_none())
-                    .and_then(|e| e.value().as_string());
-                if first == Some("fan") {
+            _ => {
+                only_head = false;
+                if ty == "remove"
+                    && node
+                        .entries()
+                        .iter()
+                        .find(|e| e.name().is_none())
+                        .and_then(|e| e.value().as_string())
+                        == Some("fan")
+                {
                     ctx.err_help(
                         off,
                         "cannot remove nodes of type `fan`",
-                        Some(format!(
-                            "{OLD_FAN_HINT}: `remove \"pwm-output\" \"<name>\"`"
-                        )),
+                        Some(format!("{OLD_FAN_HINT}: `remove pwm-output \"<name>\"`")),
                     );
-                } else if let Some(r) = parse_remove(ctx, node, NAMED_TYPES) {
-                    out.removes.push(r);
+                    continue;
                 }
-            }
-            _ => {
-                if ty == "board" {
-                    boards += 1;
-                    if boards == 2 {
-                        ctx.err(off, "a board file has exactly one `board` node");
-                    }
-                }
-                if let Some(item) = parse_top(ctx, node) {
-                    out.items.push(item);
-                }
+                layer.push(node);
             }
         }
     }
     if !format_version_seen {
         ctx.err_help(
-            0,
+            base,
             "missing `format-version`",
             Some("start the file with `format-version 1`"),
         );
     }
-    if boards == 0 {
-        ctx.err_help(
-            0,
-            "missing `board` node",
-            Some("add `board { name \"...\"; vendor \"...\"; revision \"...\" }`"),
-        );
-    }
-    out
+    (based_on, layer)
+}
+
+/// The typed parse of the merged top-level nodes (every file's
+/// `format-version` and `based-on` taken out, every `remove` applied).
+pub(crate) fn parse_items(ctx: &mut Ctx<'_>, nodes: &[KdlNode]) -> Vec<Item> {
+    nodes.iter().filter_map(|n| parse_top(ctx, n)).collect()
 }
 
 /// The hint for the board resource keyword `fan`, renamed `pwm-output`
@@ -313,8 +313,7 @@ fn eddy_probe(ctx: &mut Ctx<'_>, node: &KdlNode, name: &str) -> Option<BoardEddy
         bus,
         children: canon,
         source: BoardNodeSource {
-            file: ctx.file().to_path_buf(),
-            src: std::sync::Arc::from(ctx.src()),
+            map: ctx.source_map(),
             node: node.clone(),
         },
     })
@@ -1376,16 +1375,4 @@ fn header(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Header> {
         }
     }
     ok.then_some(Header { label, pins })
-}
-
-impl Keyed for Item {
-    fn ty(&self) -> &str {
-        self.ty
-    }
-    fn name(&self) -> Option<&str> {
-        self.name.as_deref()
-    }
-    fn offset(&self) -> usize {
-        self.offset
-    }
 }

@@ -65,7 +65,7 @@ R = required, O = optional. Every top-level node is optional unless marked R.
 | `jumper` | name, `connects=`, `to=` (references) | | a user-selectable shared path; the position is set in the printer config |
 | `shared` | name, `connects=`, `to=` (references) | | a fixed shared path (no jumper), e.g. a status LED on SWDIO |
 | `eddy-probe` | name, `bus=` R (a board `i2c-bus`) | `chip`, `reference-clock` (each once) | an eddy-current probe fitted to the board, at most one; "On-board eddy probe" below |
-| `remove` | `"<type>" "<name>"` | | only in a `based-on` file (see below) |
+| `remove` | `<type> [<name>]` | | at any depth; removes a node of the result so far ("Basing one board on another") |
 
 Names may not be empty or contain `.`, `:`, `@`, `"` or a control
 character (the same rule as a printer config's names).
@@ -158,13 +158,13 @@ children are `chip` and `reference-clock`, in the printer config's grammar
 * It is in the hash as its children in a canonical text (formatting and
   comments do not count), and absent from the hash when the board has
   none.
-* It can be replaced and removed in a `based-on` file.
+* A `based-on` file can merge into it, or remove it.
 
 ### One namespace per board
 
 User decision 2026-12-02 (ksk-xnrj): every named node of a board file
 shares one namespace, so a name alone says which object it is. After
-`based-on` layering (a node of the same type and name replaces the
+`based-on` layering (a node of the same type and name merges into the
 earlier one and is one node; a `remove` frees the name), no two nodes may
 share a name, whatever their types. A clash is refused at the later node,
 naming both nodes with their file and line:
@@ -584,37 +584,60 @@ A board file may start from another and change it:
 format-version 1
 based-on "btt-ebb36-v1.1"
 
+// Merged into the base's `board`: only the values that change.
 board {
     name "BigTreeTech EBB36 CAN V1.2"
-    vendor "BigTreeTech"
     revision "1.2"
 }
 
-// Same type and name as a node in the base: replaces that node whole.
-thermistor "TH0" pin="PA3" pullup-ohm=2200
+// Same type and name as a node in the base: merged into it (here the
+// pull-up changes, the pin stays the base's).
+thermistor "TH0" pullup-ohm=2200
 
 // New name: added.
 accelerometer "ADXL345" spi-bus="SPI2" cs="PB12"
 
-// Deletes a node of the base.
-remove "pwm-output" "FAN2"
+// Deletes a node of the base, or a child of one.
+remove pwm-output "FAN2"
+header "EXP1" { remove pin 3 }
 ```
 
-* A node is identified by its type and name (`thermistor "TH0"`). `mcu` and `board`
-  have no name and are identified by type alone.
-* A node in the derived file **replaces the base node whole**. Properties and
-  children are not merged, so the derived file always shows the complete truth
-  for anything it touches.
-* `remove "<type>" "<name>"` deletes a base node. Removing something the base
-  does not have is an error, so a stale `remove` is noticed when the base changes.
+The rule is the printer config's (user decisions 2026-12-14; `docs/config.md`
+"Includes" has it in full, shared code in `crates/kiseki-kdl`):
+
+* The base chain is read first (each file checked alone), the node trees are
+  merged, then the merged board is parsed and checked once.
+* A node is identified by its type and name (`thermistor "TH0"`). `mcu` and
+  `board` have no name and are identified by type alone.
+* A node with the identity of a base node **merges** into it: properties key
+  by key, children recursively, new children appended. A child written
+  without a block is one value and replaces the base's whole (`step "PB13"
+  active-low=#true`); a child with a block (`driver "tmc2209" { ... }`)
+  merges. Keyed children are identified by their first argument as well: a
+  thermistor's `jumper`, a header's `pin` (by number), a stepper's
+  `also-connector`. Arguments beyond the name may be left out; given, they
+  replace (`mcu "STM32H723ZE"`).
+* `remove <type> [<name>]` at the top level or inside a block deletes a node
+  of the result so far; the type may be bare or quoted, the name is given for
+  named and keyed nodes only. Removing something that is not there is an
+  error, so a stale `remove` is noticed when the base changes; a `remove`
+  after the same file's own definition removes it with a warning. A
+  property cannot be removed on its own: remove the node and write it again
+  (`remove thermistor "TH0"` then `thermistor "TH0" ...` defines it anew).
+* The same node twice in one file is an error unless a `remove` comes
+  between. Type annotations are refused.
 * A base may itself have a base. Cycles are an error.
 * The board hash is taken over the resolved result, not the file text. It is
   the first 8 bytes (big-endian u64) of SHA-256 over `"kiseki-board-hash-v1\n"`
   followed by the compact JSON serialization of the resolved model in
   `kiseki-board` (board id included; comments, whitespace, number spelling and
-  property order do not matter). See the `kiseki-board` crate docs.
-* Resolved order: base nodes in base order, a replaced node keeps its base
-  position, new nodes are appended in file order.
+  property order do not matter). See the `kiseki-board` crate docs. The
+  change to merging (2026-12-14) changed no existing board's hash
+  (`existing_board_hashes_are_pinned`).
+* Resolved order: base nodes in base order, a merged node keeps its base
+  position, new nodes are appended in file order. A diagnostic names the file
+  and line each value was written at; a node's origin is where it was first
+  defined.
 * `based-on "<id>"` is looked up as `<id>.board.kdl` beside the board file
   being loaded, and nowhere else (`Board::load`). The host loader, `cargo
   fw` and the firmware build script all call that one function on the
@@ -628,22 +651,23 @@ remove "pwm-output" "FAN2"
 * The same mechanism covers user board mods: a user file based on the vendor
   board, kept beside the printer config.
 
-Decided 2026-11-25: whole-node replacement and explicit `remove`. Includes in the
-printer config follow the same rules.
+Decided 2026-11-25: whole-node replacement and explicit `remove`; replaced
+2026-12-14 (user) by the merge rule above, the same for printer configs.
 
 ## File naming and validation
 
 * A board file is named `<board id>.board.kdl`.
 * `based-on` works like an include: the named base is resolved first, then this
-  file's nodes are applied on top. The file you name is the board definition; its
+  file's nodes are merged on top. The file you name is the board definition; its
   bases only contribute nodes.
 * **The board id is the file stem and nothing else.** `btt-ebb36-v1.2.board.kdl`
   defines the board `btt-ebb36-v1.2`. The `board` node takes no id argument, so
   there is no second name to disagree with the filename, and a base's id never
   leaks into a board derived from it.
-* Each file has **exactly one `board` node** (`board { name ...; vendor ...;
-  revision ... }`). In a derived file it replaces the base's `board` node whole,
-  like any other node, so a derived board always states its own name and revision.
+* The resolved board has **exactly one `board` node** (`board { name ...;
+  vendor ...; revision ... }`). In a derived file it merges into the base's
+  `board` node, like any other node; a derived board states its own name and
+  revision by giving them (the shipped variants do).
 * `based-on` appears at most once, before any other node except `format-version`.
 * `based-on` takes a plain board id: no path separators, no `..`, no `.board.kdl`.
 * Value checks: `flash-kib` 1..=16384; the bootloader offset is a multiple of

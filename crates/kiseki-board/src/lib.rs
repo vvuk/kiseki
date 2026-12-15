@@ -5,7 +5,8 @@
 //! Loader for Kiseki board definition files (`<id>.board.kdl`).
 //!
 //! The format is specified in `docs/board-definition.md`. [`Board::load`]
-//! parses a file (KDL v2), resolves its `based-on` chain, checks it and
+//! parses a file (KDL v2), resolves its `based-on` chain (the files' trees
+//! merged, `kiseki_kdl::merge_layer`), checks it and
 //! returns the typed, resolved [`Board`]. Every problem is reported as a
 //! [`Diagnostic`] with file, line and column.
 //!
@@ -24,7 +25,7 @@
 //! `SHA-256("kiseki-board-hash-v1\n" ++ json)`, where `json` is the compact
 //! `serde_json` serialization of [`Board`] (fields in declaration order,
 //! nodes of each kind in resolved order). The resolved order is the base's
-//! order with replaced nodes kept in place and added nodes appended. Changing
+//! order with merged nodes kept in place and added nodes appended. Changing
 //! the model types changes the hash, which is intended: the hash identifies
 //! the board facts as this crate version understands them.
 #![forbid(unsafe_code)]
@@ -124,6 +125,10 @@ pub struct Board {
     pub eddy_probes: Vec<BoardEddyProbe>,
     #[serde(skip)]
     origins: HashMap<(&'static str, String), Origin>,
+    /// Problems that do not stop the board from loading (a `remove` of a
+    /// node the same file defined). Not part of the hash.
+    #[serde(skip)]
+    pub warnings: Vec<Diagnostic>,
 }
 
 /// What a reference (`X`, `X.diag`, `EXP1.8`, `@PB9`) points at.
@@ -186,8 +191,10 @@ impl Board {
         let path = path.as_ref();
         let id = board_id(path).map_err(|d| Error(vec![d]))?;
         let mut stack = Vec::new();
-        let items = resolve(path, &id, search_path, &mut stack, &mut Vec::new())?;
-        build(id, items, search_path)
+        let (items, warnings) = resolve(path, &id, search_path, &mut stack, &mut Vec::new())?;
+        let mut b = build(id, items, search_path)?;
+        b.warnings = warnings;
+        Ok(b)
     }
 
     /// The files [`Board::load`] reads for the board file at `path`: the
@@ -424,29 +431,60 @@ struct Placed {
     origin: Origin,
 }
 
-impl kiseki_kdl::Keyed for Placed {
-    fn ty(&self) -> &str {
-        self.item.ty
-    }
-    fn name(&self) -> Option<&str> {
-        self.item.name.as_deref()
-    }
-    fn offset(&self) -> usize {
-        self.item.offset
-    }
-}
-
-fn origin(file: &Path, src: &str, offset: usize) -> Origin {
-    Origin::new(file, src, offset)
-}
-
+/// Load `path` and its base chain: each file read and checked alone
+/// ([`parse::file_head`]), the trees merged base first
+/// (`kiseki_kdl::merge_layer`), then the typed parse once on the merged
+/// document. Returns the items and the layering's warnings.
 fn resolve(
     path: &Path,
     id: &str,
     search: &[PathBuf],
     stack: &mut Vec<String>,
     files: &mut Vec<PathBuf>,
-) -> Result<Vec<Placed>, Error> {
+) -> Result<(Vec<Placed>, Vec<Diagnostic>), Error> {
+    let mut map = kiseki_kdl::SourceMap::new();
+    let mut layers = Vec::new();
+    read_files(path, id, search, stack, &mut map, &mut layers, files)?;
+    let mut ctx = Ctx::with_map(map);
+    let mut merged = Vec::new();
+    for layer in layers {
+        kiseki_kdl::merge_layer(
+            &mut ctx,
+            &parse::MERGE_RULES,
+            &mut merged,
+            layer,
+            "the base",
+        );
+    }
+    if !ctx.errors.is_empty() {
+        return Err(Error(ctx.errors));
+    }
+    let items = parse::parse_items(&mut ctx, &merged);
+    if !ctx.errors.is_empty() {
+        return Err(Error(ctx.errors));
+    }
+    let placed = items
+        .into_iter()
+        .map(|item| Placed {
+            origin: ctx.origin(item.offset),
+            item,
+        })
+        .collect();
+    Ok((placed, ctx.warnings))
+}
+
+/// Read `path` into `map`, its base chain first, and push each file's layer
+/// to `layers` in merge order (the root base first). `files` gets each file
+/// read, the file itself before its base.
+fn read_files(
+    path: &Path,
+    id: &str,
+    search: &[PathBuf],
+    stack: &mut Vec<String>,
+    map: &mut kiseki_kdl::SourceMap,
+    layers: &mut Vec<Vec<kdl::KdlNode>>,
+    files: &mut Vec<PathBuf>,
+) -> Result<(), Error> {
     files.push(path.to_path_buf());
     let src = std::fs::read_to_string(path).map_err(|e| {
         Error(vec![Diagnostic::file(
@@ -455,25 +493,15 @@ fn resolve(
             None,
         )])
     })?;
-    let mut ctx = Ctx::new(path, &src);
-    let doc = parse::parse_file(&mut ctx);
-    kiseki_kdl::check_duplicates(&mut ctx, &doc.items, &doc.removes);
-    if doc.based_on.is_none()
-        && let Some(r) = doc.removes.first()
-    {
-        ctx.err_help(
-            r.offset,
-            "`remove` needs a base",
-            Some("add `based-on \"<id>\"` or delete this line"),
-        );
-    }
+    let mut doc = map.parse(path, &src).map_err(Error)?;
+    let base = map.files().last().map_or(0, |f| f.base);
+    let mut ctx = Ctx::with_map(map.clone());
+    let (based_on, layer) = parse::file_head(&mut ctx, std::mem::take(doc.nodes_mut()), base);
     if !ctx.errors.is_empty() {
         return Err(Error(ctx.errors));
     }
-
-    let mut result: Vec<Placed> = Vec::new();
-    if let Some((base, off)) = &doc.based_on {
-        if base == id || stack.contains(base) {
+    if let Some((base, off)) = &based_on {
+        if base == id || stack.iter().any(|s| s == base) {
             let mut chain = stack.clone();
             chain.push(id.to_string());
             chain.push(base.clone());
@@ -493,25 +521,12 @@ fn resolve(
             return Err(Error(ctx.errors));
         };
         stack.push(id.to_string());
-        result = resolve(&base_path, base, search, stack, files)?;
+        let r = read_files(&base_path, base, search, stack, map, layers, files);
         stack.pop();
+        r?;
     }
-    kiseki_kdl::apply_layer(
-        &mut ctx,
-        &mut result,
-        &doc.removes,
-        doc.items,
-        |item| {
-            let origin = origin(path, &src, item.offset);
-            Placed { item, origin }
-        },
-        "the base",
-    );
-    if ctx.errors.is_empty() {
-        Ok(result)
-    } else {
-        Err(Error(ctx.errors))
-    }
+    layers.push(layer);
+    Ok(())
 }
 
 // ------------------------------------------------------------------ build + validate
@@ -544,6 +559,7 @@ fn build(id: String, items: Vec<Placed>, search: &[PathBuf]) -> Result<Board, Er
         shared: Vec::new(),
         eddy_probes: Vec::new(),
         origins: HashMap::new(),
+        warnings: Vec::new(),
     };
     // One namespace per board (user decision 2026-12-02): every named node,
     // and the MCU pin names, which references name alone too.

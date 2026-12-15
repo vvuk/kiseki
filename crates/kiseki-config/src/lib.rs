@@ -2990,6 +2990,15 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     // their references do not cascade into "no device named" errors.
     let failed_devices: Vec<String> = raw_devices.iter().map(|(d, _)| d.name.clone()).collect();
     let devices = build_devices(raw_devices, &config_dir, opts, &file_origin, false, &mut e);
+    // A board file's own warnings (a `remove` of a node it defined), once
+    // per board file.
+    let mut warned: Vec<&Path> = Vec::new();
+    for d in &devices {
+        if !warned.contains(&d.board_file.as_path()) {
+            warned.push(&d.board_file);
+            warnings.extend(d.board.warnings.iter().cloned());
+        }
+    }
     for d in &devices {
         if !d.shadowed_boards.is_empty() {
             warnings.push(d.origin.diag(

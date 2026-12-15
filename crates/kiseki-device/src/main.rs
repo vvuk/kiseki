@@ -738,6 +738,14 @@ fn board_check(file: &str) -> Res {
                     p.children.join("; ")
                 );
             }
+            if !b.warnings.is_empty() {
+                use kiseki_term::Term as _;
+                let mut t = kiseki_term::StdTerm::stderr();
+                t.gap();
+                for w in &b.warnings {
+                    t.message(&w.message(kiseki_term::Level::Warning));
+                }
+            }
             // The board's eddy-probe values, read by the printer config's
             // parser (kiseki-board checks only their names).
             let probe_errs = kiseki_config::eddy_probe::check_board_probes(&b);

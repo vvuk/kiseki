@@ -145,16 +145,16 @@ remove "pwm-output" "FAN0"
 "#;
 
 #[test]
-fn based_on_replace_add_remove() {
+fn based_on_merge_add_remove() {
     let d = dir_with(&[("base.board.kdl", MINI), ("derived.board.kdl", DERIVED)]);
     let b = Board::load(d.join("derived.board.kdl")).unwrap();
     assert_eq!(b.id, "derived");
     assert_eq!(b.info.name, "Derived");
-    // Replaced whole: connector= from the base is gone.
+    // Merged: the pin replaced, connector= kept from the base.
     match &b.resource("HE0").unwrap().kind {
         ResourceKind::Heater(h) => {
             assert_eq!(h.pin.as_str(), "PC9");
-            assert_eq!(h.connector, None);
+            assert_eq!(h.connector.as_deref(), Some("E0"));
         }
         k => panic!("{k:?}"),
     }
@@ -162,12 +162,18 @@ fn based_on_replace_add_remove() {
     assert!(b.resource("FAN0").is_none());
     assert!(b.resource("X").is_some()); // inherited
     assert_eq!(b.mcu.flash_kib, 512); // mcu inherited
-    // Replaced node keeps its position, added nodes go last.
+    // A merged node keeps its position, added nodes go last.
     let names: Vec<&str> = b.resources.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names, ["X", "X-STOP", "HE0", "EXP1", "RGB"]);
-    // Origins point at the file that defined the node.
+    // Origins point at the file that first defined the node.
     assert!(
         b.origin("heater", "HE0")
+            .unwrap()
+            .file
+            .ends_with("base.board.kdl")
+    );
+    assert!(
+        b.origin("neopixel", "RGB")
             .unwrap()
             .file
             .ends_with("derived.board.kdl")
@@ -221,10 +227,23 @@ fn based_on_cycle_and_missing_base() {
 fn based_on_rules() {
     let late = MINI.replace("pwm-output \"FAN0\"", "based-on \"x\"\npwm-output \"FAN0\"");
     assert!(has(&errors(&late), "must come before"));
-    let no_base = format!("{MINI}\nremove \"pwm-output\" \"FAN0\"\n");
-    assert!(has(&errors(&no_base), "`remove` needs a base"));
+    // A remove of the file's own node: a warning, the node gone.
+    let own = format!("{MINI}\nremove \"pwm-output\" \"FAN0\"\n");
+    let b = load_text(&own).unwrap();
+    assert!(b.resource("FAN0").is_none());
+    assert_eq!(b.warnings.len(), 1, "{:?}", b.warnings);
+    assert!(
+        b.warnings[0]
+            .message
+            .contains("which this file defined above")
+    );
+    let no_base = format!("{MINI}\nremove \"pwm-output\" \"FAN9\"\n");
+    assert!(has(&errors(&no_base), "cannot remove pwm-output \"FAN9\""));
     let bad_type = format!("{MINI}\nremove \"mcu\" \"x\"\n");
-    assert!(has(&errors(&bad_type), "cannot remove nodes of type `mcu`"));
+    assert!(has(&errors(&bad_type), "`mcu` is not named here"));
+    // A singleton is removable: the board then has no `mcu`.
+    let no_mcu = format!("{MINI}\nremove mcu\n");
+    assert!(has(&errors(&no_mcu), "missing `mcu` node"));
 }
 
 // ------------------------------------------------------------------ validation
@@ -251,7 +270,7 @@ fn old_fan_keyword_is_an_error() {
     assert!(
         e.contains("cannot remove nodes of type `fan`")
             && e.contains("`pwm-output`s")
-            && e.contains("remove \"pwm-output\""),
+            && e.contains("remove pwm-output \"<name>\""),
         "{e}"
     );
 }
@@ -315,7 +334,7 @@ fn file_and_board_node_rules() {
         "`board` takes no arguments"
     ));
     let two = format!("{MINI}board {{\n name \"a\"; vendor \"b\"; revision \"c\"\n}}\n");
-    assert!(has(&errors(&two), "exactly one `board` node"));
+    assert!(has(&errors(&two), "duplicate `board` in this file"));
     let none = MINI.replace("board {", "/-board {");
     assert!(has(&errors(&none), "missing `board` node"));
     assert!(has(
@@ -454,7 +473,7 @@ fn bad_values() {
     ));
     assert!(has(
         &errors(&MINI.replace("pin 2 gnd=#true", "pin 1 gnd=#true")),
-        "duplicate header pin 1"
+        "duplicate pin 1 in this file"
     ));
     assert!(has(
         &errors(&MINI.replace("pin 2 gnd=#true", "pin 2")),
@@ -1293,18 +1312,31 @@ fn spi_driver_rules() {
 /// decision of its own): the Octopus variants' and the Manta's sockets
 /// name their SPI bus (`spi-bus`), the Manta's a new `gpio` bus
 /// `MOT-SPI`; a Manta or Octopus flashed before must be flashed again.
+/// Added (2026-12-14, K-806, `based-on` by merging): every other board of
+/// `configs/boards` and `configs/sim`, at its hash before that change.
 #[test]
 fn existing_board_hashes_are_pinned() {
-    for (id, hash) in [
-        ("btt-skr-mini-e3-v3.0", 0xfbf2_727d_8f33_1277_u64),
-        ("btt-ebb36-v1.2", 0x95d5_6063_b7af_b060),
-        ("btt-octopus-v1.1-f446", 0x181f_5148_59a6_8d16),
-        ("btt-octopus-v1.1-f407", 0xfb01_16b1_1e96_0387),
-        ("btt-octopus-v1.1-f429", 0x7c92_54aa_27a0_3bce),
-        ("btt-octopus-v1.1-h723", 0x1bbc_e1e1_d0ae_967d),
-        ("btt-manta-m8p-v2.0", 0x76f7_e7d2_ff7d_2143),
+    let sim = boards_dir().join("../sim");
+    for (dir, id, hash) in [
+        (
+            boards_dir(),
+            "btt-skr-mini-e3-v3.0",
+            0xfbf2_727d_8f33_1277_u64,
+        ),
+        (boards_dir(), "btt-ebb36-v1.2", 0x95d5_6063_b7af_b060),
+        (boards_dir(), "btt-octopus-v1.1-f446", 0x181f_5148_59a6_8d16),
+        (boards_dir(), "btt-octopus-v1.1-f407", 0xfb01_16b1_1e96_0387),
+        (boards_dir(), "btt-octopus-v1.1-f429", 0x7c92_54aa_27a0_3bce),
+        (boards_dir(), "btt-octopus-v1.1-h723", 0x1bbc_e1e1_d0ae_967d),
+        (boards_dir(), "btt-manta-m8p-v2.0", 0x76f7_e7d2_ff7d_2143),
+        (boards_dir(), "btt-eddy-usb", 0x63f6_a905_3f39_d6dd),
+        (boards_dir(), "sovol-zero-main", 0xa353_5066_d9a7_fb88),
+        (boards_dir(), "sovol-zero-toolhead", 0x2d86_db79_8b55_7beb),
+        (sim.clone(), "kiseki-sim-mainboard", 0x64cf_cd0c_676b_f06c),
+        (sim.clone(), "sovol-zero-sim-main", 0xa3cc_ca4a_b130_90c5),
+        (sim, "sovol-zero-sim-tool", 0x8990_4088_d438_710b),
     ] {
-        let b = Board::load(boards_dir().join(format!("{id}.board.kdl"))).unwrap();
+        let b = Board::load(dir.join(format!("{id}.board.kdl"))).unwrap();
         assert_eq!(b.hash(), hash, "{id}: {:#018x}", b.hash());
     }
 }
@@ -1667,23 +1699,45 @@ fn board_eddy_probe_refusals() {
 }
 
 #[test]
-fn board_eddy_probe_based_on_replace_and_remove() {
+fn board_eddy_probe_based_on_merge_and_remove() {
     let base = format!("{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC-I2C\" {{ chip \"ldc1612\"; }}\n");
     let d = dir_with(&[
         ("base.board.kdl", &base),
         (
+            "merge.board.kdl",
+            "format-version 1\nbased-on \"base\"\nboard { name \"R\"; }\neddy-probe \"LDC\" { reference-clock \"internal\"; }\n",
+        ),
+        (
             "repl.board.kdl",
-            "format-version 1\nbased-on \"base\"\nboard { name \"R\"; vendor \"T\"; revision \"1\"; }\neddy-probe \"LDC\" bus=\"LDC-I2C\" { reference-clock \"internal\"; }\n",
+            "format-version 1\nbased-on \"base\"\nremove eddy-probe \"LDC\"\neddy-probe \"LDC\" bus=\"LDC-I2C\" { reference-clock \"internal\"; }\n",
         ),
         (
             "rm.board.kdl",
             "format-version 1\nbased-on \"base\"\nboard { name \"R\"; vendor \"T\"; revision \"1\"; }\nremove \"eddy-probe\" \"LDC\"\n",
         ),
     ]);
-    let r = Board::load(d.join("repl.board.kdl")).unwrap();
+    // Merged: the base's chip and the variant's clock; each child keeps
+    // its file; `board` merged too (vendor and revision from the base).
+    let r = Board::load(d.join("merge.board.kdl")).unwrap();
+    assert_eq!(r.info.name, "R");
     assert_eq!(r.eddy_probes.len(), 1);
+    let p = &r.eddy_probes[0];
+    assert_eq!(p.children, ["chip ldc1612", "reference-clock internal"]);
+    let files: Vec<_> = kiseki_kdl::children(&p.source.node)
+        .iter()
+        .map(|c| {
+            p.source
+                .map
+                .locate(c.span().offset())
+                .unwrap()
+                .0
+                .to_path_buf()
+        })
+        .collect();
+    assert!(files[0].ends_with("base.board.kdl") && files[1].ends_with("merge.board.kdl"));
+    // Remove then define: the base's children gone.
+    let r = Board::load(d.join("repl.board.kdl")).unwrap();
     assert_eq!(r.eddy_probes[0].children, ["reference-clock internal"]);
-    assert!(r.eddy_probes[0].source.file.ends_with("repl.board.kdl"));
     let m = Board::load(d.join("rm.board.kdl")).unwrap();
     assert!(m.eddy_probes.is_empty());
 }

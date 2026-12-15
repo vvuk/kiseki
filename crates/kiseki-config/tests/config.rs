@@ -489,6 +489,37 @@ fn post_parse_errors_name_the_file_that_wrote_the_value() {
     );
 }
 
+/// A board file's layering warning (a `remove` of a node it defined)
+/// reaches the printer config's warnings.
+#[test]
+fn board_layering_warnings_reach_the_config() {
+    let skr = std::fs::read_to_string(root().join("configs/boards/btt-skr-mini-e3-v3.0.board.kdl"))
+        .unwrap();
+    let my = "format-version 1\nbased-on \"btt-skr-mini-e3-v3.0\"\nboard { name \"mine\"; }\noutput \"SPARE\" pin=\"PA8\"\nremove output \"SPARE\"\n";
+    let c = load(
+        "board-warning",
+        &[
+            ("p.kdl", &MIN.replace("btt-skr-mini-e3-v3.0", "my-skr")),
+            ("my-skr.board.kdl", my),
+            ("btt-skr-mini-e3-v3.0.board.kdl", &skr),
+        ],
+    )
+    .unwrap();
+    let w = c
+        .warnings
+        .iter()
+        .find(|w| {
+            w.message
+                .contains("output \"SPARE\", which this file defined above")
+        })
+        .unwrap_or_else(|| panic!("{:?}", c.warnings));
+    assert!(
+        w.file.ends_with("my-skr.board.kdl") && w.location == Some((5, 1)),
+        "{w}"
+    );
+    assert_eq!(c.devices[0].board.info.name, "mine");
+}
+
 #[test]
 fn errors_have_locations_and_suggestions() {
     // Misspelt property, child and top-level node.

@@ -1008,129 +1008,6 @@ pub fn v_enum<T: Copy>(ctx: &mut Ctx<'_>, e: &KdlEntry, options: &[(&str, T)]) -
     found
 }
 
-// ------------------------------------------------------------------ layering
-
-/// A top-level node identity for the replace/remove rules: its type and,
-/// for named nodes, its name (`None` for singleton nodes such as `board`).
-pub trait Keyed {
-    /// Node type.
-    fn ty(&self) -> &str;
-    /// Node name.
-    fn name(&self) -> Option<&str>;
-    /// Byte offset in its file (for duplicate reports).
-    fn offset(&self) -> usize;
-}
-
-/// `remove "<type>" "<name>"`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Remove {
-    /// Node type.
-    pub ty: String,
-    /// Node name.
-    pub name: String,
-    /// Byte offset of the `remove` node.
-    pub offset: usize,
-}
-
-/// Parse a `remove "<type>" "<name>"` node, allowed for `named_types`.
-pub fn parse_remove(ctx: &mut Ctx<'_>, node: &KdlNode, named_types: &[&str]) -> Option<Remove> {
-    shape(ctx, node, 2, &[], false);
-    let t = str_arg(ctx, node, 0, "the node type");
-    let n = str_arg(ctx, node, 1, "the node name");
-    let (t, n) = (t?, n?);
-    if named_types.contains(&t.as_str()) {
-        Some(Remove {
-            ty: t,
-            name: n,
-            offset: node.span().offset(),
-        })
-    } else {
-        ctx.err_help(
-            node.span().offset(),
-            format!("cannot remove nodes of type `{t}`"),
-            Some(format!(
-                "{}only named nodes can be removed: {}",
-                did_you_mean(&t, named_types.iter().copied()),
-                named_types.join(", ")
-            )),
-        );
-        None
-    }
-}
-
-/// Within one file: no (type, name) twice, and nothing both defined and
-/// removed.
-pub fn check_duplicates<T: Keyed>(ctx: &mut Ctx<'_>, items: &[T], removes: &[Remove]) {
-    let mut keys: Vec<(String, Option<String>)> = Vec::new();
-    for it in items {
-        let k = (it.ty().to_string(), it.name().map(str::to_string));
-        if keys.contains(&k) {
-            let what = it
-                .name()
-                .map_or(it.ty().to_string(), |n| format!("{} \"{n}\"", it.ty()));
-            ctx.err(it.offset(), format!("duplicate {what} in this file"));
-        } else {
-            keys.push(k);
-        }
-    }
-    for r in removes {
-        if keys.contains(&(r.ty.clone(), Some(r.name.clone()))) {
-            ctx.err(
-                r.offset,
-                format!(
-                    "{} \"{}\" is both defined and removed in this file",
-                    r.ty, r.name
-                ),
-            );
-        }
-    }
-}
-
-/// Apply one file on top of `result` (the resolved earlier layers): first
-/// its removes (an error if the node does not exist below), then its items
-/// (same type and name replaces the earlier node whole, keeping its
-/// position; new ones are appended in file order). `item_of` maps a placed
-/// value back to its key.
-pub fn apply_layer<T, P: Keyed>(
-    ctx: &mut Ctx<'_>,
-    result: &mut Vec<P>,
-    removes: &[Remove],
-    items: Vec<T>,
-    place: impl Fn(T) -> P,
-    what_below: &str,
-) {
-    for r in removes {
-        let pos = result
-            .iter()
-            .position(|p| p.ty() == r.ty && p.name() == Some(r.name.as_str()));
-        match pos {
-            Some(i) => {
-                result.remove(i);
-            }
-            None => ctx.err_help(
-                r.offset,
-                format!(
-                    "cannot remove {} \"{}\": {what_below} has no such node",
-                    r.ty, r.name
-                ),
-                Some(format!(
-                    "a stale `remove` usually means {what_below} changed; delete this line"
-                )),
-            ),
-        }
-    }
-    for item in items {
-        let placed = place(item);
-        let pos = result
-            .iter()
-            .position(|p| p.ty() == placed.ty() && p.name() == placed.name());
-        match pos {
-            Some(i) => result[i] = placed,
-            None => result.push(placed),
-        }
-    }
-}
-
 // ------------------------------------------------------------------ namespace
 
 /// `word` with its indefinite article (`a fan`, `an axis`, `an MCU pin`).
@@ -1154,7 +1031,7 @@ pub struct NamedNode<'a> {
 
 /// One namespace per board file and per printer config (user decision
 /// 2026-12-02): every named node's name is unique across all node types,
-/// after layering (a replace of the same type and name is one node). A
+/// after layering (a merge of the same type and name is one node). A
 /// name that `reserved` claims (an MCU pin name in a board) is refused
 /// too. `scope` names the namespace in the help (`"board"`, `"printer
 /// config"`). Each clash is reported once, at the later node, naming both.
