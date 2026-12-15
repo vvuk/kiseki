@@ -104,7 +104,7 @@
    "response": {
     "error": {
      "code": "refused",
-     "message": "refused (nothing was sent, machine unchanged): frequency range 2 to 130 Hz: a run may only narrow the config's frequency-range 5 to 130 Hz",
+     "message": "frequency range 2 to 130 Hz: a run may only narrow the config's frequency-range 5 to 130 Hz",
      "summary": null
     }
    }
@@ -118,7 +118,7 @@
    "response": {
     "error": {
      "code": "refused",
-     "message": "refused (nothing was sent, machine unchanged): max_accel 9000 mm/s²: a run may only lower resonance-test max-accel (6000 mm/s²)",
+     "message": "max_accel 9000 mm/s²: a run may only lower resonance-test max-accel (6000 mm/s²)",
      "summary": null
     }
    }
@@ -2616,7 +2616,7 @@
    "response": {
     "error": {
      "code": "refused",
-     "message": "refused (nothing was sent, machine unchanged): no accelerometer measures X: name one in resonance-test (`accel \"NAME\" axes=\"x\"`)",
+     "message": "no accelerometer measures X: name one in resonance-test (`accel \"NAME\" axes=\"x\"`)",
      "summary": null
     }
    }

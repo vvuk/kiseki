@@ -6969,7 +6969,7 @@ mod kinematics_error_tests {
         assert!(matches!(e, MachineError::Refused(_)), "{e:?}");
         assert_eq!(
             e.to_string(),
-            "refused (nothing was sent, machine unchanged): X1.5 Y-2 Z30: the kinematics cannot reach it: outside the arms"
+            "X1.5 Y-2 Z30: the kinematics cannot reach it: outside the arms"
         );
     }
 
@@ -6983,7 +6983,7 @@ mod kinematics_error_tests {
         assert!(matches!(e, MachineError::Refused(_)), "{e:?}");
         assert_eq!(
             e.to_string(),
-            "refused (nothing was sent, machine unchanged): move X0 Y0 Z5 -> X120 Y0.5 Z5: the kinematics cannot reach it: passes the centre"
+            "move X0 Y0 Z5 -> X120 Y0.5 Z5: the kinematics cannot reach it: passes the centre"
         );
     }
 

@@ -349,7 +349,7 @@ zero, a parameter out of range, a refused G-code line and a fault. The
 message names the macro, the file and the line:
 
 ```
-PA_TOWER (printer.kdl:251): G1 X137.5 Y97.5 E0.598 F2400: refused (...)
+PA_TOWER (printer.kdl:251): G1 X137.5 Y97.5 E0.598 F2400: (the reason)
 ```
 
 The complete rules for quoting and substitution are in

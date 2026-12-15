@@ -911,15 +911,10 @@ fn range_wait_arguments_and_wrong_kind_lookups() {
     m.wait_temperature_range(S("chamber"), 0.0, None, secs(1800))
         .unwrap();
     let e = bad(S("chamber_heat"), 0.0, None, secs(1));
-    assert_eq!(
-        e,
-        "refused (nothing was sent, machine unchanged): no sensor `chamber_heat` (sensors: chamber, bay)",
-        "{e}"
-    );
+    assert_eq!(e, "no sensor `chamber_heat` (sensors: chamber, bay)", "{e}");
     let e = bad(H("chamber"), 0.0, None, secs(1));
     assert_eq!(
-        e,
-        "refused (nothing was sent, machine unchanged): no heater `chamber` (heaters: hotend, bed, chamber_heat)",
+        e, "no heater `chamber` (heaters: hotend, bed, chamber_heat)",
         "{e}"
     );
     let (m2, _sim2) = chamber(|c| {

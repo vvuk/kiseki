@@ -511,7 +511,7 @@ running").
   load, as for any other config error (strict config).
 - Run errors and failed commands end the macro and fail its caller like
   any failed line: `PA_TOWER (printer.kdl:231): SET_PRESSURE_ADVANCE
-  ADVANCE=0.0425: refused (...)`, one `called from` line per macro level.
+  ADVANCE=0.0425: (the reason)`, one `called from` line per macro level.
   In a job, the job ends `Failed` by today's path; motion already queued
   runs out to its planned stop (2.5). Nothing a macro does is a machine
   fault by itself.

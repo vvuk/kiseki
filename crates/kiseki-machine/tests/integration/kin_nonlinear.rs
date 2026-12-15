@@ -179,7 +179,6 @@ fn unreachable_single_moves_are_refused_with_nothing_sent() {
             .move_to([Some(to[0]), Some(to[1]), None], 100.0)
             .unwrap_err();
         refused(&e, has);
-        assert!(e.to_string().contains("nothing was sent"), "{e}");
         assert_eq!(at_rest(&m, &sim), before);
         assert_eq!(m.position(), pos);
         assert_eq!(m.state(), State::Ready);
@@ -250,10 +249,6 @@ fn unreachable_guarded_travel_is_refused_with_nothing_sent() {
     let e = m.probe_point(60.0, 60.0).unwrap_err();
     assert!(matches!(e, MachineError::Probe(_)), "{e:?}");
     let t = e.to_string();
-    assert!(
-        t.contains("refused (nothing was sent, machine unchanged)"),
-        "{t}"
-    );
     assert!(t.contains("crosses the test kinematics' reach disc"), "{t}");
     assert_eq!(at_rest(&m, &sim), before);
     assert_eq!(m.homed(), [true; 3]);

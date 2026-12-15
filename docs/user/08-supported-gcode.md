@@ -66,7 +66,7 @@ An arc is refused as a whole, before any of it moves, when:
 * X or Y is not homed. This holds in `G91` too.
 
 ```text
-G2 X130 Y100 R10: refused (...): G2: radius 10 is too small: start and end are 30 mm apart
+G2 X130 Y100 R10: G2: radius 10 is too small: start and end are 30 mm apart
 ```
 
 In a print job, pause and cancel take effect partway through an arc. A
@@ -288,7 +288,7 @@ The harmless list is: `M73`, `M117`, `M118` (display), `M75`, `M77`, `M31`
 (timers), `M300` (beep), `M115`, `M110` and `SET_PRINT_STATS_INFO`.
 
 ```text
-line 12: refused; the job stops (motion already sent is not undone): unsupported command `M204` (...)
+line 12: unsupported command `M204` (...)
 ```
 
 When a job stops this way (an unknown command, a parse error or a refused

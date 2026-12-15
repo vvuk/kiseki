@@ -147,12 +147,7 @@ fn print_move_refused_mid_print() {
         };
         assert!(why.starts_with(&format!("line {line}: ")), "{why}");
         assert!(why.contains("X40 Y140 -> X80 Y150"), "{why}");
-        // The job's own wording: the job stopped, not "machine unchanged".
-        assert!(
-            why.contains("refused; the job stops (motion already sent is not undone): "),
-            "{why}"
-        );
-        assert!(!why.contains("machine unchanged"), "{why}");
+        assert!(why.contains("the kinematics cannot reach it"), "{why}");
         let p = m.position().toolhead.map(Option::unwrap);
         println!("{wait:?}: stopped at {p:?}");
         assert!(
@@ -196,7 +191,8 @@ fn arc_across_the_disc() {
     let JobState::Failed(why) = &r.status.state else {
         unreachable!()
     };
-    assert!(why.starts_with("line 11: refused; the job stops"), "{why}");
+    assert!(why.starts_with("line 11: "), "{why}");
+    assert!(why.contains("the kinematics cannot reach it"), "{why}");
     let p = m.position().toolhead.map(Option::unwrap);
     println!("late crossing: stopped at {p:?}");
     assert!(
@@ -235,7 +231,7 @@ fn macro_move_across_the_disc() {
         unreachable!()
     };
     assert!(why.starts_with("line 11: "), "{why}");
-    assert!(why.contains("G1 X80 Y150: refused; the job stops"), "{why}");
+    assert!(why.contains("G1 X80 Y150: "), "{why}");
     let p = m.position().toolhead.map(Option::unwrap);
     assert!(
         (p[0] - 40.0).abs() < 0.01 && (p[1] - 170.0).abs() < 0.01,

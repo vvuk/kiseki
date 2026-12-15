@@ -215,8 +215,9 @@ pub enum MachineError {
     /// A probe operation (calibration, reading) failed.
     #[error("eddy probe: {0}")]
     EddyProbe(String),
-    /// Refused before anything was sent; the machine is unchanged.
-    #[error("refused (nothing was sent, machine unchanged): {0}")]
+    /// Refused before anything was sent; the machine is unchanged. The
+    /// text is the reason alone.
+    #[error("{0}")]
     Refused(String),
     /// The kinematics has no toolhead position for where the motors stand
     /// (`KinematicsModel::toolhead_from_motors` gave none; a non-linear
