@@ -1334,7 +1334,11 @@ mod tests {
         l0.send(&[1, 2, 3]).unwrap();
         let i = hub.take_send_interval(0).unwrap();
         assert!(i.max >= Duration::from_millis(20), "{i:?}");
-        assert!(i.total >= i.max * 2 - Duration::from_millis(1), "{i:?}");
+        // Each send sleeps at least 20 ms, so the sum covers both however
+        // slow either was; the longest never exceeds the sum. (No upper
+        // bound and no `total >= 2 * max`: one slow send breaks those.)
+        assert!(i.total >= Duration::from_millis(40), "{i:?}");
+        assert!(i.total >= i.max, "{i:?}");
         assert_eq!(hub.take_send_interval(0).unwrap(), SendInterval::default());
         assert_eq!(hub.link_tx_timeouts(0), None);
     }
