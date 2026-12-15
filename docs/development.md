@@ -899,8 +899,13 @@ the firmware source into `target/release-package/kiseki-<id>-<TARGET>.tar.gz`
 packages of `cargo metadata` in `fw/` (no hand-kept list), the root
 `Cargo.toml` comes along for their inherited fields, and only files jj
 tracks are copied (no `fw/target`, no calibration files). `cargo vendor`
-runs in the staged `fw/` and its source replacement is appended to the
-staged `fw/.cargo/config.toml`. The packaged `ks-fw` builds against the
+runs in the staged `fw/` and its source replacement goes into the staged
+package root's `.cargo/config.toml` with `directory = "fw/vendor"` (K-785:
+`fw/` stays as in the checkout, so the firmware source id of the saved
+images' keys is the same vendored or not; checked 2026-12-15 on an
+x86_64 package built with `--bin-dir`: one id in the checkout, the
+vendored and the unvendored package, and the vendored one built the EBB36
+image with `CARGO_NET_OFFLINE=true` and an empty `CARGO_HOME`). The packaged `ks-fw` builds against the
 package (`fw/README.md`, "Which tree") and saves every image it builds in
 the package's `builds/<YYYYMMDD>-<id>/` (from RELEASE), which `ks-fw flash` and `ks-fw debug-run` then use
 instead of building (`fw/README.md`, "Saved builds"; not in the tarball,

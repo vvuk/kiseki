@@ -935,6 +935,7 @@ dependencies = [
  "kiseki-term",
  "kiseki-time",
  "kiseki-uf2",
+ "sha2",
 ]
 
 [[package]]

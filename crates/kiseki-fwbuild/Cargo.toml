@@ -18,6 +18,8 @@ kiseki-fw-support = { path = "../../fw/kiseki-fw-support", features = ["build"] 
 kiseki-uf2 = { path = "../kiseki-uf2" }
 kiseki-flash = { path = "../kiseki-flash" }
 kiseki-term.workspace = true
+# the firmware source id (`source.rs`)
+sha2 = "0.11.2"
 kiseki-time.workspace = true
 
 [dev-dependencies]

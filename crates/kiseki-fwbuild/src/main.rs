@@ -9,7 +9,7 @@
 // "CLI messages").
 #![warn(clippy::print_stdout, clippy::print_stderr)]
 
-use kiseki_fwbuild::{args, flash, plan, printer, run, saved};
+use kiseki_fwbuild::{args, flash, plan, printer, run, saved, source};
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -93,18 +93,10 @@ impl From<String> for Stop {
     }
 }
 
-fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop> {
-    let mut a = args::parse(argv)?;
-    plan::check_env(std::env::vars())?;
-    if let Some(note) = a.resolve_config(&|k| std::env::var(k).ok(), &|p| p.is_file())? {
-        warn(&note);
-    }
-    let cwd = std::env::current_dir().map_err(|e| format!("current directory: {e}"))?;
-    if let Some(elf) = &a.elf {
-        return flash_only(&a, &cwd, elf);
-    }
-    // fw/ and configs/: beside the binary in a release package, else the
-    // checkout this tool was built from.
+/// fw/ and configs/: beside the binary in a release package, else the
+/// checkout this tool was built from. Returns the tree's root
+/// (canonical) and the package root when it runs from one.
+fn tree() -> Result<(PathBuf, Option<PathBuf>), String> {
     let exe = std::env::current_exe().ok();
     let built_from = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let package = plan::package_root(exe.as_deref());
@@ -118,10 +110,51 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
                 .unwrap_or(std::path::Path::new("."))
                 .display(),
             built_from.display()
-        )
-        .into());
+        ));
     }
     let repo = std::fs::canonicalize(&repo).map_err(|e| format!("{}: {e}", repo.display()))?;
+    Ok((repo, package))
+}
+
+/// The firmware source id of the tree at `repo` ([`source::compute`]).
+fn source_id(repo: &std::path::Path) -> Result<String, String> {
+    source::compute(repo)
+        .map(|s| s.id)
+        .map_err(|e| format!("the firmware source id cannot be computed: {e}"))
+}
+
+/// `source-id [--files]`: the id of the tree this tool builds from, and
+/// with `files` one `<sha256> <path>` line per file.
+fn print_source_id(files: bool) -> Result<(), String> {
+    let (repo, _) = tree()?;
+    let s = source::compute(&repo)
+        .map_err(|e| format!("the firmware source id cannot be computed: {e}"))?;
+    let mut out = kiseki_term::stdout();
+    let _ = writeln!(out, "{}", s.id);
+    if files {
+        for f in &s.files {
+            let _ = writeln!(out, "{} {}", f.sha256, f.path);
+        }
+    }
+    Ok(())
+}
+
+fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop> {
+    if let Ok(c) = args::cli(argv)
+        && let args::Command::SourceId(s) = c.command
+    {
+        return print_source_id(s.files).map(|()| None).map_err(Stop::from);
+    }
+    let mut a = args::parse(argv)?;
+    plan::check_env(std::env::vars())?;
+    if let Some(note) = a.resolve_config(&|k| std::env::var(k).ok(), &|p| p.is_file())? {
+        warn(&note);
+    }
+    let cwd = std::env::current_dir().map_err(|e| format!("current directory: {e}"))?;
+    if let Some(elf) = &a.elf {
+        return flash_only(&a, &cwd, elf);
+    }
+    let (repo, package) = tree()?;
     let out = a.out.as_ref().map(|d| {
         let d = PathBuf::from(d);
         if d.is_absolute() { d } else { cwd.join(d) }
@@ -139,6 +172,16 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
             }
         }
         _ => None,
+    };
+    // The firmware source id of the saved images' keys; a package whose id
+    // cannot be computed builds as a checkout does, saving nothing.
+    let (release, source) = match release.map(|r| (source_id(&repo), r)) {
+        Some((Ok(s), r)) => (Some(r), Some(s)),
+        Some((Err(e), _)) => {
+            warn(&format!("{e}: built images are not saved under builds/"));
+            (None, None)
+        }
+        None => (None, None),
     };
     // `build`, `plan` and `clippy` of a printer config without --device:
     // every device (K-761).
@@ -163,7 +206,7 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
     // would flash it, no cargo (nothing of the key depends on the target
     // directory, so the plan is made without asking cargo for it).
     let mut save_to = None;
-    if let (Some(f), Some(rel)) = (&a.flash, &release) {
+    if let (Some(f), Some(rel), Some(src)) = (&a.flash, &release, &source) {
         let probe = plan::plan(
             &a,
             &plan::Where {
@@ -173,9 +216,9 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
             },
         )?;
         if !a.force_rebuild {
-            match saved::lookup(&repo, rel, &probe) {
+            match saved::lookup(&repo, rel, src, &probe) {
                 saved::Found::Hit(path) => {
-                    let line = format!("using saved image {}", saved::shown(&path));
+                    let line = using_line(&path);
                     if let (Some(dir), false) = (&out, a.print) {
                         for to in saved::copy_out(&path, dir, &probe.copy_name)? {
                             let _ = writeln!(kiseki_term::stdout(), "copy: {}", to.display());
@@ -249,8 +292,9 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
     run::run(&p, &repo, out.as_deref())?;
     // Every image a package builds is saved (`build`, `flash`, `debug-run`); a
     // failed save leaves the build good: a warning, and the flash goes on.
-    if let Some(rel) = &release {
-        match saved::save(&repo, rel, &p) {
+    if let (Some(rel), Some(src)) = (&release, &source) {
+        let info = saved::info_lines(&repo, Some(rel));
+        match saved::save(&repo, rel, src, &info, &p) {
             Ok(files) => {
                 for f in files {
                     let _ = writeln!(kiseki_term::stdout(), "saved: {}", saved::shown(&f));
@@ -291,6 +335,10 @@ fn every_device(
         true => Some(destination(a, &probe, out, release)?),
         false => None,
     };
+    let source = match building {
+        true => Some(source_id(&probe.repo)?),
+        false => None,
+    };
     warn_removed();
     let at = plan::Where {
         target_dir: Some(run::target_dir(&probe.repo)?),
@@ -303,6 +351,7 @@ fn every_device(
     };
     let n = plans.len();
     let mut done: Vec<&str> = Vec::new();
+    let mut info: Option<Vec<String>> = None;
     for (i, (d, p)) in plans.iter().enumerate() {
         let head = format!("device {} ({} of {n})", d.name, i + 1);
         let Some(p) = p else {
@@ -340,8 +389,9 @@ fn every_device(
             m.into()
         };
         run::run(p, &at.repo, None).map_err(failed)?;
-        if let Some(dir) = &dest {
-            for f in saved::save_in(dir, release, p).map_err(failed)? {
+        if let (Some(dir), Some(src)) = (&dest, &source) {
+            let info = info.get_or_insert_with(|| saved::info_lines(&at.repo, release));
+            for f in saved::save_in(dir, src, info, p).map_err(failed)? {
                 let _ = writeln!(kiseki_term::stdout(), "saved: {}", shown(&f));
             }
         }
@@ -454,6 +504,7 @@ fn flash_every(
         return Err(needs_device(a, names, &named));
     }
     let dest = destination(a, &probe, out, release)?;
+    let source = source_id(&probe.repo)?;
     warn_removed();
     let at = plan::Where {
         target_dir: Some(run::target_dir(&probe.repo)?),
@@ -492,7 +543,7 @@ fn flash_every(
         (None, Some(r)) if !a.force_rebuild => Some(r),
         _ => None,
     };
-    let saved_image = |p: &plan::Plan| match reuse.map(|r| saved::lookup(&at.repo, r, p)) {
+    let saved_image = |p: &plan::Plan| match reuse.map(|r| saved::lookup(&at.repo, r, &source, p)) {
         Some(saved::Found::Hit(path)) => Ok(path),
         Some(saved::Found::Stale(path, why)) => Err(Some((path, why))),
         _ => Err(None),
@@ -512,11 +563,7 @@ fn flash_every(
             head(k, name, p);
             let fp = match saved_image(p) {
                 Ok(path) => {
-                    let _ = writeln!(
-                        kiseki_term::stdout(),
-                        "using saved image {}",
-                        saved::shown(&path)
-                    );
+                    let _ = writeln!(kiseki_term::stdout(), "{}", using_line(&path));
                     let pp = plan::into_prebuilt(p.clone(), path);
                     let _ = write!(kiseki_term::stdout(), "{}", pp.describe_prebuilt("saved"));
                     flash::plan_every(&pp, f).map_err(|e| named_failure(name, e))?
@@ -547,6 +594,7 @@ fn flash_every(
     );
     // Stage 1: every image, saved where it is flashed from.
     let mut ready: Vec<plan::Plan> = Vec::with_capacity(n);
+    let mut info: Option<Vec<String>> = None;
     for (k, (name, p)) in staged.iter().enumerate() {
         head(k, name, p);
         let failed = |e: String| -> Stop {
@@ -564,11 +612,7 @@ fn flash_every(
         };
         let elf = match saved_image(p) {
             Ok(path) => {
-                let _ = writeln!(
-                    kiseki_term::stdout(),
-                    "using saved image {}",
-                    saved::shown(&path)
-                );
+                let _ = writeln!(kiseki_term::stdout(), "{}", using_line(&path));
                 path
             }
             Err(stale) => {
@@ -579,7 +623,8 @@ fn flash_every(
                     ));
                 }
                 run::run(p, &at.repo, None).map_err(failed)?;
-                let files = saved::save_in(&dest, release, p).map_err(failed)?;
+                let info = info.get_or_insert_with(|| saved::info_lines(&at.repo, release));
+                let files = saved::save_in(&dest, &source, info, p).map_err(failed)?;
                 for file in &files {
                     let shown = match out {
                         Some(_) => file.display().to_string(),
@@ -614,6 +659,14 @@ fn flash_every(
         order_names.join(", ")
     );
     Ok(())
+}
+
+/// `using saved image builds/...`, with what its key says of the build.
+fn using_line(path: &std::path::Path) -> String {
+    match saved::built_with(path) {
+        Some(w) => format!("using saved image {} ({w})", saved::shown(path)),
+        None => format!("using saved image {}", saved::shown(path)),
+    }
 }
 
 /// A warning line on stderr.

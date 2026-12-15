@@ -423,19 +423,24 @@ keeps every image it builds (`build`, `flash` and `debug-run`) in the package's
 `builds/<YYYYMMDD>-<release id>/` directory, named
 `<board>-<device>-<build hash>.elf` (and `.uf2` for an RP2040), with a
 `.key` file beside it that records everything that went into the build:
-the release, the resolved options (device id and bench options included),
-the features and cargo's arguments. `YYYYMMDD` is the date the release
+the firmware source id (`ks-fw source-id` prints it: a digest of `fw/`,
+the crates it uses and `Cargo.toml`), the board file and its bases, the
+resolved options (device id and bench options included), the features
+and cargo's arguments. The compiler and the computer that built the image
+are recorded too, but not compared. `YYYYMMDD` is the date the release
 package was built and the release id is the `id` line of its `RELEASE`
 file, so the directories sort by age and a newer release unpacked over an
-older one never flashes the older one's images.
+older one starts a new directory.
 
 `ks-fw flash` and `ks-fw debug-run` first look there. When the saved image's key
 is exactly this build's and the image is the one the key names, the tool
-says `using saved image builds/...` and flashes it as `--elf` would,
+says `using saved image builds/... (built with rustc ... on ...)` and flashes it as `--elf` would,
 identity check included, without running cargo (`--out DIR` copies the
 saved image there). Otherwise it builds the image, saves it over the old
 one and flashes it; a saved image that does not match (another device id
-or `--set`, a damaged file) is named in a warning and rebuilt. When the
+or `--set`, an edited board file or firmware source, a damaged file, a
+key written by an older `ks-fw`) is named in a warning with the reason
+and rebuilt. When the
 build succeeds but saving fails (a read-only package directory), the tool
 warns and flashes anyway. `--force-rebuild` always builds (and replaces
 the saved image); it does not go with `--elf`. `--dry-run` says which it
@@ -449,8 +454,11 @@ Removing a `builds/` subdirectory, or all of `builds/`, is always safe:
 the next flash builds the image again. Only the current release's
 directory is ever used, so the older ones (the lower dates) can go.
 
-A saved image is not rebuilt when you edit the package's own `fw/`
-sources: after such an edit, flash with `--force-rebuild`.
+Editing the package's own `fw/` sources (or the crates under `crates/`)
+changes the firmware source id, so the saved images no longer match and
+are rebuilt. Installing another Rust version does not: an image of the
+same source and options is used as it is (`--force-rebuild` builds it
+with the new compiler).
 
 ## Changing what a board runs
 

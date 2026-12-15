@@ -186,8 +186,24 @@ impl Board {
         let path = path.as_ref();
         let id = board_id(path).map_err(|d| Error(vec![d]))?;
         let mut stack = Vec::new();
-        let items = resolve(path, &id, search_path, &mut stack)?;
+        let items = resolve(path, &id, search_path, &mut stack, &mut Vec::new())?;
         build(id, items, search_path)
+    }
+
+    /// The files [`Board::load`] reads for the board file at `path`: the
+    /// file itself, then its `based-on` base, that base's base and so on
+    /// (looked up in the file's own directory, as `load` does). Fails as
+    /// `load` fails on an unreadable or malformed file of the chain.
+    pub fn files(path: impl AsRef<Path>) -> Result<Vec<PathBuf>, Error> {
+        let path = path.as_ref();
+        let dir = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        let id = board_id(path).map_err(|d| Error(vec![d]))?;
+        let mut files = Vec::new();
+        resolve(path, &id, &[dir], &mut Vec::new(), &mut files)?;
+        Ok(files)
     }
 
     /// The stable board hash (see the crate docs for its definition).
@@ -429,7 +445,9 @@ fn resolve(
     id: &str,
     search: &[PathBuf],
     stack: &mut Vec<String>,
+    files: &mut Vec<PathBuf>,
 ) -> Result<Vec<Placed>, Error> {
+    files.push(path.to_path_buf());
     let src = std::fs::read_to_string(path).map_err(|e| {
         Error(vec![Diagnostic::file(
             path,
@@ -475,7 +493,7 @@ fn resolve(
             return Err(Error(ctx.errors));
         };
         stack.push(id.to_string());
-        result = resolve(&base_path, base, search, stack)?;
+        result = resolve(&base_path, base, search, stack, files)?;
         stack.pop();
     }
     kiseki_kdl::apply_layer(

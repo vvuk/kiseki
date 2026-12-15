@@ -37,8 +37,12 @@ without jj, as CI has: the commit). It unpacks to kiseki/:
   bin/          ks-printer, ks, ks-device, ks-fw, ks-moonraker (release)
   configs/      the repository's configs/
   web/dist/     the built web pages
-  fw/           the firmware workspace (Cargo.lock, .cargo/config.toml;
-                vendor/ and its source replacement unless --no-vendor)
+  fw/           the firmware workspace (Cargo.lock, .cargo/config.toml),
+                as in the checkout; fw/vendor/ unless --no-vendor
+  .cargo/       config.toml, always: the source replacement for fw/vendor/
+                (comment only under --no-vendor, so unpacking over a
+                vendored package replaces it); outside fw/, so fw/ is the
+                same file for file in every package of one source
   crates/       the host crates fw/ uses by path, and Cargo.toml (the
                 workspace they inherit their package fields from)
   LICENSE, RELEASE
@@ -47,8 +51,9 @@ ks-fw adds builds/ when it first builds an image there: every image it
 builds, as builds/<YYYYMMDD>-<id>/<board>-<device>-<build hash>.elf with
 a .key file, which `ks-fw flash` and `ks-fw debug-run` then use instead of
 building again (fw/README.md). The directory comes from the `built` date
-and the `id` line of RELEASE, so a newer release unpacked over this one
-never uses this one's images.
+and the `id` line of RELEASE; the key holds the firmware source id
+(`ks-fw source-id`: fw/, the crates and Cargo.toml, not fw/vendor/), so a
+package and a checkout of one source key their images alike.
 
 Files packaged: those of configs/, fw/ and the crates that are in the working
 copy and not ignored (so uncommitted new files are included; ignored
@@ -183,10 +188,23 @@ for f in Cargo.toml fw/Cargo.toml fw/Cargo.lock configs/boards crates/kiseki-pro
     [ -e "$pkg/$f" ] || { echo "release: the package has no $f" >&2; exit 1; }
 done
 
+# Every package ships the root .cargo/config.toml, so unpacking a
+# --no-vendor package over a vendored one replaces the source replacement.
+mkdir -p "$pkg/.cargo"
+{
+    echo "# Written by scripts/build-release-package.sh."
+    echo "# No vendored dependencies in this package: cargo fetches them."
+} >"$pkg/.cargo/config.toml"
+
 if [ -n "$vendor" ]; then
     echo "== vendoring the crates.io dependencies of fw/"
     # In the package's own fw/, so the package's paths are what cargo
-    # resolves; the source replacement goes into its .cargo/config.toml.
+    # resolves. The source replacement goes into the package root's
+    # .cargo/config.toml, which cargo reads for fw/ as an ancestor's, with
+    # the directory relative to the package root (cargo resolves a config
+    # file's relative paths against the directory holding its .cargo/):
+    # fw/ itself stays as in the checkout, so the firmware source id
+    # (crates/kiseki-fwbuild/src/source.rs) is the same vendored or not.
     # Not --quiet: that also drops the configuration it prints. Its
     # progress lines go to a log, shown when it fails.
     if ! (cd "$pkg/fw" && cargo vendor --locked vendor) >"$out/vendor.toml" 2>"$out/vendor.log"; then
@@ -194,20 +212,19 @@ if [ -n "$vendor" ]; then
         echo "release: cargo vendor failed" >&2
         exit 1
     fi
-    grep -q '^directory = "vendor"' "$out/vendor.toml" ||
+    grep -q '^directory = "vendor"$' "$out/vendor.toml" ||
         { echo "release: cargo vendor printed no source replacement" >&2; exit 1; }
     {
-        echo
         echo "# Written by scripts/build-release-package.sh: the crates.io"
-        echo "# dependencies come from fw/vendor (no network needed)."
-        cat "$out/vendor.toml"
-    } >>"$pkg/fw/.cargo/config.toml"
+        echo "# dependencies of fw/ come from fw/vendor (no network needed)."
+        sed 's,^directory = "vendor"$,directory = "fw/vendor",' "$out/vendor.toml"
+    } >"$pkg/.cargo/config.toml"
     rm -f "$out/vendor.toml" "$out/vendor.log"
 fi
 
 # ks-fw names its saved images' directory builds/<YYYYMMDD>-<id>/ after
-# the `id` and the date of `built` (UTC), and keys them on this whole
-# file (crates/kiseki-fwbuild/src/saved.rs): keep both lines.
+# the `id` and the date of `built` (UTC), and records the `id` in each
+# key as an info line (crates/kiseki-fwbuild/src/saved.rs): keep both.
 {
     echo "id       $id"
     echo "target   $target"

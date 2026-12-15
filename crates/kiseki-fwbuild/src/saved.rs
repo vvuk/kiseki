@@ -13,26 +13,30 @@
 //! `build` of a printer config without `--device` (K-761) writes every
 //! device's image the same way ([`save_in`]): into `--out DIR` when given
 //! (then nothing under `builds/`), else into the package's release
-//! directory; a checkout needs `--out`. A key written outside a package has
-//! no `release` lines.
+//! directory; a checkout needs `--out`.
 //!
 //! The directory is the package's release (`RELEASE`: the build date and
 //! the `id` line, both stamped by `scripts/build-release-package.sh`), so
-//! a new release unpacked over an old one never uses the old one's images,
-//! and the directories sort by age.
+//! the directories sort by age and a new release unpacked over an old one
+//! starts an empty one.
 //!
-//! The key holds everything that goes into the image, not only the build
-//! hash (which leaves out the device id and most bench options, K-737
-//! review finding 2): the whole `RELEASE` text, board, device, build hash,
-//! target, crate, profile, every cargo argument, `DEFMT_LOG`, the options
-//! file's text; then one line per saved file with its length and FNV-64
-//! digest. A hit needs the key equal line by line, every file listed and
-//! of that digest, and the ELF's own build hash equal to the plan's. Any
-//! difference (a missing, unreadable or foreign key, a half-written or
-//! concurrently replaced file) is a miss: the image is rebuilt and saved
-//! over the old one. The key is written last, after the files, and names
-//! their digests, so two concurrent saves can never pair one build's key
-//! with another build's image.
+//! The key (format 2, `docs/remote-fw-build-proposal.md` 4.2) holds
+//! everything that goes into the image, not only the build hash (which
+//! leaves out the device id and most bench options, K-737 review finding
+//! 2): the firmware [`crate::source`] id, board, every file of the board's
+//! `based-on` chain (name, length, FNV-64), device, build hash, target,
+//! crate, profile, every cargo argument, `DEFMT_LOG`, the options file's
+//! text. Then `info` lines that are not compared (the compiler, the host it
+//! ran on, the release: the toolchain is not part of the key, user decision
+//! 2026-12-14), then one line per saved file with its length and FNV-64
+//! digest. A hit needs the key equal line by line up to the first `info`
+//! or `file` line, every file listed and of that digest, and the ELF's own
+//! build hash equal to the plan's. Any difference (a missing, unreadable,
+//! foreign or format-1 key, a half-written or concurrently replaced file)
+//! is a miss, with the reason: the image is rebuilt and saved over the old
+//! one. The key is written last, after the files, and names their digests,
+//! so two concurrent saves can never pair one build's key with another
+//! build's image.
 
 use crate::plan::Plan;
 use std::path::{Path, PathBuf};
@@ -40,16 +44,19 @@ use std::path::{Path, PathBuf};
 /// The directory of saved images, under the package root.
 pub const DIR: &str = "builds";
 
-/// Format line of a key file.
-const KEY_HEADER: &str = "kiseki saved image key 1";
+/// The key format this `ks-fw` writes.
+pub const KEY_FORMAT: u32 = 2;
+
+/// The first line of a key file, before its format number.
+const KEY_PREFIX: &str = "kiseki saved image key ";
 
 /// The package's release: from its `RELEASE` file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
     /// `<YYYYMMDD>-<id>`: the directory under [`DIR`].
     pub dir: String,
-    /// The whole `RELEASE` text (part of every key).
-    pub text: String,
+    /// The `id` line (`info release` of a key; not compared).
+    pub id: String,
 }
 
 /// Characters other than ASCII letters, digits, `.`, `_` and `-` become `_`.
@@ -94,7 +101,7 @@ pub fn release_of(text: &str) -> Option<Release> {
     }
     Some(Release {
         dir: format!("{date}-{}", clean(id)),
-        text: text.to_string(),
+        id: id.to_string(),
     })
 }
 
@@ -131,23 +138,25 @@ pub fn shown(path: &Path) -> String {
     format!("{DIR}/{}/{}", name(path.parent()), name(Some(path)))
 }
 
-/// The key of the plan's image (without the file lines): everything that
-/// goes into the build. The options file's path (`env_set`) is left out: it
-/// depends on the target directory, its text is in the key. `r` is the
-/// package's release; `None` (a checkout's `build --out DIR` of every
-/// device) leaves the release lines out.
-pub fn key(r: Option<&Release>, p: &Plan) -> String {
-    let mut k = format!("{KEY_HEADER}\n");
+/// The key of the plan's image (without the `info` and file lines):
+/// everything that goes into the build. `source` is the firmware source id
+/// ([`crate::source::compute`] of the tree that builds). The options file's
+/// path (`env_set`) is left out: it depends on the target directory, its
+/// text is in the key. Fails when a file of the board's `based-on` chain
+/// cannot be read.
+pub fn key(source: &str, p: &Plan) -> Result<String, String> {
+    let mut k = format!("{KEY_PREFIX}{KEY_FORMAT}\n");
     let mut line = |tag: &str, v: &str| {
         k.push_str(tag);
         k.push(' ');
         k.push_str(v);
         k.push('\n');
     };
-    for l in r.map(|r| r.text.lines()).into_iter().flatten() {
-        line("release", l);
-    }
+    line("source", source);
     line("board", &p.board_id);
+    for f in board_file_lines(&p.board_file)? {
+        line("board-file", &f);
+    }
     line("device", p.flash.device.as_deref().unwrap_or("main"));
     line("build-hash", &format!("{:#018x}", p.build_hash));
     line("target", p.target.target());
@@ -165,7 +174,80 @@ pub fn key(r: Option<&Release>, p: &Plan) -> String {
     for l in p.options_text.lines() {
         line("option", l);
     }
-    k
+    Ok(k)
+}
+
+/// `<name> <length> <FNV-64>` of each file the firmware build reads for
+/// the board file at `path`: the file, then its `based-on` chain
+/// (`kiseki_board::Board::files`).
+pub fn board_file_lines(path: &Path) -> Result<Vec<String>, String> {
+    let files = kiseki_board::Board::files(path)
+        .map_err(|e| format!("board file {} does not load:\n{e}", path.display()))?;
+    files
+        .iter()
+        .map(|f| {
+            let bytes = std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?;
+            let name = f.file_name().unwrap_or_default().to_string_lossy();
+            Ok(format!("{name} {} {:016x}", bytes.len(), digest(&bytes)))
+        })
+        .collect()
+}
+
+/// The `info` lines of a key saved now: the compiler (`rustc -vV` run in
+/// `fw/` of `repo`, as cargo finds it there), the host it runs on, and the
+/// release when there is one. Not compared by a lookup; a compiler that
+/// does not answer leaves its lines out.
+pub fn info_lines(repo: &Path, release: Option<&Release>) -> Vec<String> {
+    let mut out = Vec::new();
+    let vv = std::process::Command::new("rustc")
+        .arg("-vV")
+        .current_dir(repo.join("fw"))
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    if let Some(v) = vv.lines().next().and_then(|l| l.strip_prefix("rustc ")) {
+        out.push(format!("rustc {}", one_line(v)));
+    }
+    if let Some(h) = vv.lines().find_map(|l| l.strip_prefix("host: ")) {
+        out.push(format!("built-on {}", one_line(h)));
+    }
+    if let Some(r) = release {
+        out.push(format!("release {}", one_line(&r.id)));
+    }
+    out
+}
+
+/// `s` with control characters (a line break) as spaces, trimmed.
+fn one_line(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// What the `info` lines of the saved image `elf`'s key say of its build,
+/// for the line that uses it: `built with rustc 1.95.0 (...) on
+/// x86_64-unknown-linux-gnu`; `None` when they say nothing.
+pub fn built_with(elf: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(elf.with_extension("key")).ok()?;
+    let info = |tag: &str| {
+        text.lines().find_map(|l| {
+            l.strip_prefix("info ")?
+                .strip_prefix(tag)?
+                .strip_prefix(' ')
+        })
+    };
+    match (info("rustc"), info("built-on")) {
+        (Some(r), Some(h)) => Some(format!("built with rustc {r} on {h}")),
+        (Some(r), None) => Some(format!("built with rustc {r}")),
+        (None, Some(h)) => Some(format!("built on {h}")),
+        (None, None) => None,
+    }
 }
 
 /// FNV-1a, 64 bits, of a file's bytes: tells a saved file from another
@@ -194,30 +276,84 @@ pub enum Found {
 }
 
 /// The saved image `flash`/`debug-run` use instead of building (module docs).
-pub fn lookup(pkg: &Path, r: &Release, p: &Plan) -> Found {
+/// `source` is the firmware source id of the tree that runs.
+pub fn lookup(pkg: &Path, r: &Release, source: &str, p: &Plan) -> Found {
     let elf = elf_path(pkg, r, p);
     let key_path = elf.with_extension("key");
     if !elf.exists() && !key_path.exists() {
         return Found::Nothing;
     }
-    match check(&elf, &key_path, &key(Some(r), p), p.build_hash) {
+    match key(source, p).and_then(|want| check(&elf, &key_path, &want, p.build_hash)) {
         Ok(()) => Found::Hit(elf),
         Err(why) => Found::Stale(elf, why),
     }
 }
 
+/// Why the key text `have` does not start with this build's key `want`:
+/// its format, or its first line that differs.
+fn differs(want: &str, have: &str) -> String {
+    let first = have.lines().next().unwrap_or_default();
+    let want_first = want.lines().next().unwrap_or_default();
+    if first != want_first {
+        return match first.strip_prefix(KEY_PREFIX) {
+            Some(n) => {
+                format!("saved by a ks-fw with key format {n}, this one reads format {KEY_FORMAT}")
+            }
+            None => "not a saved-image key".into(),
+        };
+    }
+    let mut have_lines = have.lines();
+    for w in want.lines() {
+        let Some(h) = have_lines
+            .next()
+            .filter(|h| !h.starts_with("info ") && !h.starts_with("file "))
+        else {
+            return format!("its key lacks this build's `{w}`");
+        };
+        if w == h {
+            continue;
+        }
+        let (tag, value) = w.split_once(' ').unwrap_or((w, ""));
+        return match tag {
+            "source" => format!(
+                "built from firmware source {}, this tree is {}",
+                short(h.strip_prefix("source ").unwrap_or(h)),
+                short(value)
+            ),
+            "board-file" => format!(
+                "the board file {} differs",
+                value.split(' ').next().unwrap_or(value)
+            ),
+            "option" => format!(
+                "option {} differs",
+                value.split(char::is_whitespace).next().unwrap_or(value)
+            ),
+            _ => format!("its `{tag}` line differs (`{h}`, this build `{w}`)"),
+        };
+    }
+    "its key differs".into()
+}
+
+/// The first 12 digits of a source id, as messages show it.
+fn short(id: &str) -> &str {
+    id.get(..12).unwrap_or(id)
+}
+
 fn check(elf: &Path, key_path: &Path, want: &str, build_hash: u64) -> Result<(), String> {
     let text = std::fs::read_to_string(key_path).map_err(|e| format!("key file: {e}"))?;
-    let files = text
+    let rest = text
         .strip_prefix(want)
-        .ok_or("built from another release, config or options")?;
+        .ok_or_else(|| differs(want, &text))?;
     let mut has_elf = false;
-    for l in files.lines() {
+    for l in rest.lines() {
+        if l.starts_with("info ") {
+            continue;
+        }
         let ext = l
             .strip_prefix("file ")
             .and_then(|r| r.split(' ').next())
             .filter(|e| matches!(*e, "elf" | "uf2"))
-            .ok_or("key file has an unknown line")?;
+            .ok_or_else(|| format!("its key has a line this build has not: `{l}`"))?;
         let path = elf.with_extension(ext);
         let bytes = std::fs::read(&path).map_err(|e| format!("{ext} file: {e}"))?;
         if format!("{l}\n") != file_line(ext, &bytes) {
@@ -246,14 +382,33 @@ fn check(elf: &Path, key_path: &Path, want: &str, build_hash: u64) -> Result<(),
 /// plan's build hash (another build of this package may have replaced the
 /// shared target file since this one's cargo ended); when it does not,
 /// nothing is changed. Returns the saved files.
-pub fn save(pkg: &Path, r: &Release, p: &Plan) -> Result<Vec<PathBuf>, String> {
-    save_in(&dir(pkg, r), Some(r), p)
+/// `source` is the firmware source id, `info` the key's `info` lines
+/// ([`info_lines`]).
+pub fn save(
+    pkg: &Path,
+    r: &Release,
+    source: &str,
+    info: &[String],
+    p: &Plan,
+) -> Result<Vec<PathBuf>, String> {
+    save_in(&dir(pkg, r), source, info, p)
 }
 
 /// [`save`] into the directory `dir`: the release's directory of saved
-/// images, or `build --out DIR` without `--device` (K-761; `r` is `None`
-/// outside a package). The same names, key and order.
-pub fn save_in(dir: &Path, r: Option<&Release>, p: &Plan) -> Result<Vec<PathBuf>, String> {
+/// images, or `build --out DIR` without `--device` (K-761). The same names,
+/// key and order.
+pub fn save_in(
+    dir: &Path,
+    source: &str,
+    info: &[String],
+    p: &Plan,
+) -> Result<Vec<PathBuf>, String> {
+    let mut key = key(source, p)?;
+    for l in info {
+        key.push_str("info ");
+        key.push_str(&one_line(l));
+        key.push('\n');
+    }
     let mut files = Vec::new();
     for (from, ext) in [(Some(&p.elf), "elf"), (p.uf2.as_ref(), "uf2")] {
         let Some(from) = from else { continue };
@@ -281,7 +436,6 @@ pub fn save_in(dir: &Path, r: Option<&Release>, p: &Plan) -> Result<Vec<PathBuf>
         }
         _ => {}
     }
-    let mut key = key(r, p);
     let mut saved = Vec::new();
     for (ext, bytes) in files {
         let to = dir.join(format!("{stem}.{ext}"));

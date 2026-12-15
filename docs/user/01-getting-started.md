@@ -178,6 +178,7 @@ The package unpacks to `kiseki/`:
 | `configs/` | the configs of the tree it was made from |
 | `web/dist/` | the web pages |
 | `fw/`, `crates/`, `Cargo.toml` | the firmware source and the host crates it uses |
+| `.cargo/config.toml` | (vendored packages) tells cargo to take the crates.io dependencies from `fw/vendor/` |
 | `RELEASE` | version, target, commit, and whether the sources are vendored |
 | `builds/` | made by `ks-fw`: every image it builds, kept for a later flash, one directory per release |
 
@@ -205,8 +206,8 @@ Every image `ks-fw` builds is kept in `builds/<YYYYMMDD>-<release id>/`
 (the release package's build date and id; `ks-fw build --config <config>` without
 `--device` builds every device of the config and keeps them there, or
 only in `--out DIR` when given); `ks-fw flash` and `ks-fw debug-run`
-use a kept image when it was built from exactly the same release, config
-and options, instead of building again (`--force-rebuild` builds anyway;
+use a kept image when it was built from exactly the same firmware source
+(`ks-fw source-id`), config and options, instead of building again (`--force-rebuild` builds anyway;
 [Flashing](05-flashing.md#saved-images-in-a-release-package)). Removing
 older `builds/` directories, or all of `builds/`, is safe: a missing
 image is built again.

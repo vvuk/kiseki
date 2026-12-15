@@ -12,6 +12,7 @@
 //! ks-fw build|flash|plan|clippy|debug-run --board <board.board.kdl | board-id> [--config-node KDL].. [flags]
 //! ks-fw build|flash|plan|clippy|debug-run --test-config <test-config.kdl> [flags]
 //! ks-fw options-file <INPUT flags> <PATH>
+//! ks-fw source-id [--files]
 //! ```
 //!
 //! Without `--config` the printer config is looked up as `ks-printer`
@@ -197,6 +198,23 @@ pub enum Command {
     /// view, fw/README.md).
     #[command(hide = true)]
     OptionsFile(OptionsFileCmd),
+    /// Print the firmware source id: SHA-256 of fw/, the crates it uses and
+    /// the root Cargo.toml of the tree this ks-fw builds from.
+    ///
+    /// Saved images are keyed on it (`flash --help`): two machines with the
+    /// same id build the same firmware from the same config. Build output
+    /// (fw/target, fw/target-*, fw/*.bin), fw/vendor and *.rs.bk are left
+    /// out. With --files, one `<sha256> <path>` line per file follows, to
+    /// compare two machines with diff.
+    SourceId(SourceIdCmd),
+}
+
+/// `source-id`.
+#[derive(clap::Args, Debug)]
+pub struct SourceIdCmd {
+    /// Also print one `<sha256> <path>` line per file of the source.
+    #[arg(long)]
+    pub files: bool,
 }
 
 /// What to build and what selects and changes the config: every subcommand's.
@@ -529,8 +547,10 @@ const SAVED_HELP: &str = "\
 Saved images (release package only): every image ks-fw builds is saved as \
 builds/<YYYYMMDD>-<release id>/<board>-<device>-<build hash>.elf beside bin/, with a \
 .key file of everything that went into the build. Without --elf a saved image is used \
-when its key is exactly this build's (this release, config, options and features; \
-checked as --elf checks a file; no cargo), else the image is built and saved over it. \
+when its key is exactly this build's (the firmware source id of `ks-fw source-id`, the \
+board files, config, options and features; checked as --elf checks a file; no cargo), \
+else the image is built and saved over it; the compiler that built it is recorded, not \
+compared. \
 --force-rebuild always builds. In a checkout nothing is saved. `build` of a printer \
 config without --device saves every device's image the same way, in --out DIR instead \
 of builds/ when given (also in a checkout); so does `flash` without --device, which \
@@ -675,6 +695,11 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                 ..flash_args(f.device, false)
             });
             f.input
+        }
+        Command::SourceId(_) => {
+            return Err(
+                "`source-id` builds nothing: it is run by itself (`ks-fw source-id`)".into(),
+            );
         }
         Command::DebugRun(r) => {
             command = "debug-run";

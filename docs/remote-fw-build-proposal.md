@@ -1,6 +1,6 @@
 # Firmware built on another machine: proposal
 
-Status: design (2026-12-14). Section 2 holds the user's decisions (three
+Status: design (2026-12-14); slice 1a built (K-785, section 15). Section 2 holds the user's decisions (three
 rounds, all 2026-12-14); the rest is PROPOSED. Nothing is open (section
 14). Lific: plan K-PLAN-23 (anchor K-784);
 slices K-785 (1a), K-786 (1b), K-787 (1c), K-788 (2a), K-789 (2b);
@@ -452,4 +452,75 @@ None open: every question is answered (section 2, decisions 1 to 10).
 
 ## 15. As built
 
-(empty)
+### Slice 1a (K-785)
+
+- **Source id**: `crates/kiseki-fwbuild/src/source.rs` (`compute`,
+  `excluded`), exactly the file set and feed of 4.1 (no domain prefix
+  before the first path). The lock's path packages are read by line from
+  `fw/Cargo.lock` (no TOML parser). A symbolic link to a file counts as
+  the file; one to a directory is refused (none in the tree). A tree
+  without `fw/Cargo.lock` or the root `Cargo.toml` has no id. A test keeps
+  the exclusions in step with the root `.gitignore`'s lines that apply
+  under `fw/` (an unknown one fails it). This checkout: 258 files, about
+  0.1 s for `ks-fw source-id` (debug build).
+- **When it is computed**: once per `ks-fw` run that looks up or saves
+  (a package's `build`/`flash`/`debug-run`, `build` and `flash` without
+  `--device`). In a package whose id cannot be computed, a one-device
+  run warns and saves nothing (as without `RELEASE`); `build`/`flash`
+  without `--device` fail (they need it for the keys).
+- **`ks-fw source-id [--files]`**: listed in the help beside `build` and
+  `flash`; prints the id, then with `--files` one `<sha256> <path>` line
+  per file.
+- **Key format 2** (`saved.rs`): as 4.2. `board-file` lines come from
+  `kiseki_board::Board::files` (the board file, then its `based-on` chain,
+  looked up in the file's own directory as the build scripts' `Board::load`
+  does), computed when the key is made (not stored in the plan). `info`
+  lines: `rustc <version>` and `built-on <host>` from one `rustc -vV` run
+  in `fw/` (left out when it fails), `release <id>` in a package. A lookup
+  compares the lines up to the first `info` or `file` line and names the
+  reason of a miss: "saved by a ks-fw with key format 1, this one reads
+  format 2", "built from firmware source <12 hex>, this tree is <12 hex>",
+  "the board file <name> differs", "option <name> differs", "its key has
+  a line this build has not: ...". A hit prints `using saved image ...
+  (built with rustc ... on ...)`. `Release` keeps `dir` and `id` (the
+  text is no longer part of the key).
+- **`builds/` naming**: unchanged, `builds/<YYYYMMDD>-<release id>/` (4.2).
+  A package rebuilt the same day under the same id now hits its images
+  when the source is the same (the key had the whole RELEASE text before).
+- **Vendoring**: `scripts/build-release-package.sh` writes the source
+  replacement to the package root's `.cargo/config.toml` with
+  `directory = "fw/vendor"`; `fw/.cargo/config.toml` stays the checkout's.
+  Verified 2026-12-15 with real packages (x86_64, `--bin-dir` of debug
+  host programs): the checkout, the vendored and the `--no-vendor` package
+  had the same id; in the vendored package `ks-fw build --board
+  btt-ebb36-v1.2` built offline (`CARGO_NET_OFFLINE=true`, an empty
+  `CARGO_HOME`), the id was the same after the build, and `flash --dry-run`
+  used the saved image. The fallback (stop hashing at a marker) was not
+  needed.
+- Not in 1a: the zips, `build-request`, `import`, `flash` without cargo
+  for every device (K-786 and later).
+
+### Slice 1a fix round (K-785)
+
+- Crates are found by manifest directory (`crates/*/Cargo.toml` names the
+  package), as the release script does; a path package of the lock found
+  neither under `fw/` nor there is an error.
+- A symbolic link that does not resolve is left out of the id (checked
+  before the exclusions are applied), so an editor's lock file or a
+  dangling `fw/target` no longer fails `ks-fw`. Skipped in a package too,
+  so both agree.
+- In a checkout the walk hashes the files on disk: untracked and ignored
+  files under `fw/` and the crates count (a false miss for a developer,
+  never a false hit). A test compares this checkout's hashed set with the
+  VCS file list (`jj file list`, else `git ls-files`), which is the
+  release script's rule, and the `.gitignore` test now treats unanchored
+  patterns as applying under `fw/`.
+- Every package ships the root `.cargo/config.toml` (a comment only under
+  `--no-vendor`), so unpacking over a vendored package replaces the
+  source replacement.
+- Limitations kept: the saved `.uf2` is made by `kiseki-uf2`, outside the
+  id (flashing remakes it from the ELF; K-786 may regenerate on a hit);
+  cargo configuration outside the tree (`$CARGO_HOME/config.toml`,
+  ancestors' `.cargo/config.toml`) is in neither key nor id (not covered,
+  for K-786); the id is computed before cargo runs, so an edit during a
+  build is saved under the earlier id.

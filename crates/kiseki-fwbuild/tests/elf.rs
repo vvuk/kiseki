@@ -586,8 +586,7 @@ fn a_package_flashes_its_saved_image() {
             std::fs::remove_dir_all(&src)
         })
         .unwrap();
-    std::fs::create_dir_all(d.join("fw")).unwrap();
-    std::fs::write(d.join("fw/Cargo.toml"), "").unwrap();
+    fake_source(&d);
     std::fs::create_dir_all(d.join("bin")).unwrap();
     let exe = d.join("bin/ks-fw");
     std::fs::hard_link(env!("CARGO_BIN_EXE_ks-fw"), &exe)
@@ -672,6 +671,16 @@ fn a_package_flashes_its_saved_image() {
     assert!(err.contains("cannot run cargo"), "{err}");
     assert!(!text.contains("saved image"), "{text}");
     std::fs::write(d.join("RELEASE"), RELEASE).unwrap();
+    // K-785: an edit of the package's own firmware source: a miss that
+    // says so, rebuilt.
+    save_as(&d, &tool, &image).unwrap();
+    std::fs::write(d.join("fw/src.rs"), "// edited\n").unwrap();
+    let (code, text, err) = run(&[]);
+    assert_eq!(code, Some(1), "{text}\n{err}");
+    assert!(err.contains("built from firmware source"), "{err}");
+    assert!(err.contains("rebuilding"), "{err}");
+    assert!(err.contains("cannot run cargo"), "{err}");
+    std::fs::write(d.join("fw/src.rs"), FW_SRC).unwrap();
     // Finding 2: the same build hash with another opt-level: rebuilt.
     let (code, text, err) = run(&["--set", "opt-level=z"]);
     assert_eq!(code, Some(1), "{text}\n{err}");
@@ -697,12 +706,32 @@ fn a_package_flashes_its_saved_image() {
 
 const RELEASE: &str = "id       abcd1234-ef567890\ntarget   aarch64-unknown-linux-gnu\nbuilt    2026-12-14T10:00:00Z\nvendored no\n";
 
-/// A package root for the saved-image tests: the configs (as `deployed`)
-/// and a `RELEASE`.
+/// A package root for the saved-image tests: the configs (as `deployed`),
+/// a firmware source ([`fake_source`]) and a `RELEASE`.
 fn package(name: &str, release: &str) -> PathBuf {
     let d = deployed(name);
+    fake_source(&d);
     std::fs::write(d.join("RELEASE"), release).unwrap();
     d
+}
+
+/// A source file of the fake firmware source.
+const FW_SRC: &str = "// firmware\n";
+
+/// The files the firmware source id is computed over, in a fake tree:
+/// the root `Cargo.toml`, `fw/Cargo.toml`, `fw/Cargo.lock` (no path
+/// package) and one source file.
+fn fake_source(d: &Path) {
+    std::fs::create_dir_all(d.join("fw")).unwrap();
+    std::fs::write(d.join("Cargo.toml"), "[workspace]\n").unwrap();
+    std::fs::write(d.join("fw/Cargo.toml"), "").unwrap();
+    std::fs::write(d.join("fw/Cargo.lock"), "version = 4\n").unwrap();
+    std::fs::write(d.join("fw/src.rs"), FW_SRC).unwrap();
+}
+
+/// The firmware source id of the tree at `pkg`.
+fn source_of(pkg: &Path) -> String {
+    kiseki_fwbuild::source::compute(pkg).unwrap().id
 }
 
 /// `p` saved as if cargo had built `elf` (its bytes written to a file of
@@ -717,12 +746,22 @@ fn save_as(pkg: &Path, p: &Plan, elf: &[u8]) -> Result<Vec<PathBuf>, String> {
         std::fs::write(&to, b"uf2 of the build").unwrap();
         p.uf2 = Some(to);
     }
-    saved::save(pkg, &saved::release(pkg).unwrap(), &p)
+    let info = [
+        "rustc 1.95.0 (test)".to_string(),
+        "built-on test-host".to_string(),
+    ];
+    saved::save(
+        pkg,
+        &saved::release(pkg).unwrap(),
+        &source_of(pkg),
+        &info,
+        &p,
+    )
 }
 
 fn found(pkg: &Path, p: &Plan) -> kiseki_fwbuild::saved::Found {
     use kiseki_fwbuild::saved;
-    saved::lookup(pkg, &saved::release(pkg).unwrap(), p)
+    saved::lookup(pkg, &saved::release(pkg).unwrap(), &source_of(pkg), p)
 }
 
 fn is_stale(f: &kiseki_fwbuild::saved::Found) -> bool {
@@ -735,7 +774,7 @@ fn saved_images_are_per_release() {
     use kiseki_fwbuild::saved;
     let r = saved::release_of(RELEASE).unwrap();
     assert_eq!(r.dir, "20261214-abcd1234-ef567890");
-    assert_eq!(r.text, RELEASE);
+    assert_eq!(r.id, "abcd1234-ef567890");
     let dirty = RELEASE.replace("ef567890", "ef567890-dirty");
     assert_eq!(
         saved::release_of(&dirty).unwrap().dir,
@@ -771,10 +810,17 @@ fn saved_images_are_per_release() {
     )
     .unwrap();
     assert_eq!(found(&pkg, &tool), saved::Found::Nothing);
-    // The same id rebuilt (a dirty tree packaged twice the same day): the
-    // RELEASE text is in the key.
+    // The same id packaged again the same day (K-785): the RELEASE text is
+    // not in the key, the firmware source is. Same source: a hit.
     std::fs::write(pkg.join("RELEASE"), RELEASE.replace("10:00:00", "11:00:00")).unwrap();
-    assert!(is_stale(&found(&pkg, &tool)));
+    assert_eq!(found(&pkg, &tool), saved::Found::Hit(want.clone()));
+    // An edited firmware source: a miss that says so.
+    std::fs::write(pkg.join("fw/src.rs"), "// edited\n").unwrap();
+    let f = found(&pkg, &tool);
+    assert!(
+        matches!(&f, saved::Found::Stale(_, why) if why.contains("built from firmware source")),
+        "{f:?}"
+    );
     let _ = std::fs::remove_dir_all(&pkg);
 }
 
@@ -804,10 +850,20 @@ fn saved_images_need_the_whole_key() {
     let stem = kiseki_fwbuild::saved::file_stem(&tool);
     assert_eq!(names, [format!("{stem}.elf"), format!("{stem}.key")]);
     let key = std::fs::read_to_string(elf.with_extension("key")).unwrap();
+    let source = format!(
+        "kiseki saved image key 2\nsource {}\nboard btt-ebb36-v1.2\n",
+        source_of(&pkg)
+    );
+    assert!(key.starts_with(&source), "{key}");
     assert!(
-        key.starts_with("kiseki saved image key 1\nrelease id "),
+        key.contains("\nboard-file btt-ebb36-v1.2.board.kdl "),
         "{key}"
     );
+    assert!(
+        key.contains("\ninfo rustc 1.95.0 (test)\ninfo built-on test-host\nfile elf "),
+        "{key}"
+    );
+    assert!(!key.contains("\nrelease"), "{key}");
     assert!(key.contains("\noption "), "{key}");
     assert!(key.contains("\ncargo-arg --features\n"), "{key}");
     assert!(!key.contains("KISEKI_FW_BUILD_OPTIONS"), "{key}");
@@ -837,9 +893,66 @@ fn saved_images_need_the_whole_key() {
     assert!(matches!(found(&pkg, &tool), Found::Hit(_)));
     std::fs::remove_file(elf.with_extension("key")).unwrap();
     assert!(is_stale(&found(&pkg, &tool)));
-    // A key of a former format or foreign text: a miss.
+    // A key of a former format or foreign text: a miss, saying which.
     std::fs::write(elf.with_extension("key"), "something else\n").unwrap();
-    assert!(is_stale(&found(&pkg, &tool)));
+    let f = found(&pkg, &tool);
+    assert!(
+        matches!(&f, Found::Stale(_, why) if why == "not a saved-image key"),
+        "{f:?}"
+    );
+    std::fs::write(
+        elf.with_extension("key"),
+        format!(
+            "kiseki saved image key 1\nrelease id x\n{}",
+            key.split_once("\nboard ").unwrap().1
+        ),
+    )
+    .unwrap();
+    let f = found(&pkg, &tool);
+    assert!(
+        matches!(&f, Found::Stale(_, why) if why.contains("key format 1, this one reads format 2")),
+        "{f:?}"
+    );
+    // `info` lines are not compared: other ones (another compiler or
+    // host) are still a hit.
+    std::fs::write(
+        elf.with_extension("key"),
+        key.replace("info rustc 1.95.0 (test)", "info rustc 1.200.0 (other)")
+            .replace(
+                "info built-on test-host\n",
+                "info built-on other\ninfo imported now\n",
+            ),
+    )
+    .unwrap();
+    assert_eq!(found(&pkg, &tool), Found::Hit(elf.clone()));
+    assert_eq!(
+        saved::built_with(&elf).as_deref(),
+        Some("built with rustc 1.200.0 (other) on other")
+    );
+    // A compared line after the key's own: a miss naming it.
+    std::fs::write(
+        elf.with_extension("key"),
+        key.replacen("\ninfo ", "\noption extra 1\ninfo ", 1),
+    )
+    .unwrap();
+    let f = found(&pkg, &tool);
+    assert!(
+        matches!(&f, Found::Stale(_, why) if why.contains("a line this build has not: `option extra 1`")),
+        "{f:?}"
+    );
+    // A board file of the chain edited (a comment: the board hash and the
+    // build hash stay): a miss naming the file.
+    let board = pkg.join("configs/boards/btt-ebb36-v1.2.board.kdl");
+    let text = std::fs::read_to_string(&board).unwrap();
+    std::fs::write(&board, format!("{text}// a comment\n")).unwrap();
+    let edited = plan_from(&pkg, &["flash", TRIDENT, "--device", "tool"]);
+    assert_eq!(edited.build_hash, tool.build_hash);
+    let f = found(&pkg, &edited);
+    assert!(
+        matches!(&f, Found::Stale(_, why) if why == "the board file btt-ebb36-v1.2.board.kdl differs"),
+        "{f:?}"
+    );
+    std::fs::write(&board, &text).unwrap();
     // The rebuild replaces the pair.
     save_as(&pkg, &tool, &image).unwrap();
     assert_eq!(found(&pkg, &tool), Found::Hit(elf.clone()));
@@ -942,8 +1055,7 @@ fn release_package(name: &str, release: Option<&str>) -> PathBuf {
         }
     }
     let _ = std::fs::remove_dir_all(&src);
-    std::fs::create_dir_all(d.join("fw")).unwrap();
-    std::fs::write(d.join("fw/Cargo.toml"), "").unwrap();
+    fake_source(&d);
     std::fs::create_dir_all(d.join("bin")).unwrap();
     let exe = d.join("bin/ks-fw");
     std::fs::hard_link(env!("CARGO_BIN_EXE_ks-fw"), &exe)
@@ -1129,7 +1241,15 @@ fn build_without_device_builds_every_device_in_a_checkout() {
         let dir = names_in(p.elf.parent().unwrap());
         assert!(dir.iter().all(|n| !n.contains(".stamp-")), "{dir:?}");
         let key = std::fs::read_to_string(out.join(format!("{stem}.key"))).unwrap();
-        assert!(key.starts_with("kiseki saved image key 1\nboard "), "{key}");
+        assert!(
+            key.starts_with("kiseki saved image key 2\nsource "),
+            "{key}"
+        );
+        // The checkout's own firmware source.
+        assert!(
+            key.contains(&format!("\nsource {}\nboard ", source_of(&root))),
+            "{key}"
+        );
         assert!(key.contains(&format!("\ndevice {d}\n")), "{key}");
         want.push(format!("{stem}.elf"));
         want.push(format!("{stem}.key"));
@@ -1334,9 +1454,10 @@ fn build_without_device_in_a_package() {
         let stem = kiseki_fwbuild::saved::file_stem(p);
         let key = std::fs::read_to_string(out.join(format!("{stem}.key"))).unwrap();
         assert!(
-            key.contains("\nrelease id       abcd1234-ef567890\n"),
+            key.contains(&format!("\nsource {}\n", source_of(&pkg))),
             "{key}"
         );
+        assert!(key.contains("\ninfo release abcd1234-ef567890\n"), "{key}");
     }
     assert_eq!(names_in(&out).len(), 4);
     // No --out: the release's directory, found again by `flash`.

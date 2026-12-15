@@ -178,6 +178,17 @@ fn based_on_replace_add_remove() {
             .file
             .ends_with("base.board.kdl")
     );
+    // The files `load` reads: the board, then its base.
+    assert_eq!(
+        Board::files(d.join("derived.board.kdl")).unwrap(),
+        [d.join("derived.board.kdl"), d.join("base.board.kdl")]
+    );
+    assert_eq!(
+        Board::files(d.join("base.board.kdl")).unwrap(),
+        [d.join("base.board.kdl")]
+    );
+    std::fs::remove_file(d.join("base.board.kdl")).unwrap();
+    assert!(Board::files(d.join("derived.board.kdl")).is_err());
 }
 
 #[test]

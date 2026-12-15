@@ -638,7 +638,10 @@ tool was compiled in (`cargo fw` and a `target/*/ks-fw`, which have no
 `fw/` beside their directory, and a deploy, whose `fw/` holds images). `plan::tree_root`. The package
 carries the host crates `fw/` uses by path under `crates/` and the root `Cargo.toml`
 (they inherit their package fields from it), and by default `fw/vendor/`
-with the source replacement appended to its `fw/.cargo/config.toml`, so it
+with the source replacement in the package root's `.cargo/config.toml`
+(`directory = "fw/vendor"`, relative to the package root; cargo reads it
+as an ancestor's config; K-785: `fw/` stays file for file the checkout's,
+so the source id below is the same vendored or not), so it
 builds offline (`docs/user/01-getting-started.md`, "Installing from a
 release package"). An image built from a vendored package has the same
 code as the checkout's but not the same bytes: panic locations in the
@@ -650,8 +653,10 @@ the checkout's size.
 **Subcommands** (user decision 2026-12-14; `print` renamed `plan` and
 `run` renamed `debug-run` by K-762, the old names refused with the new
 one; `plan`, `clippy`, `options-file` and `debug-run` hidden from the
-help, which lists `build` and `flash`): `build`, `plan`, `clippy`,
-`flash`, `debug-run`, `options-file PATH`; each takes the INPUT flag (`--config FILE`, `--board ID` or `--test-config FILE`; no positional INPUT since K-775), the mode
+help, which lists `build`, `flash` and `source-id`): `build`, `plan`, `clippy`,
+`flash`, `debug-run`, `options-file PATH`, and `source-id [--files]`
+(K-785: the firmware source id below; `--files` adds one `<sha256>
+<path>` line per file, to diff two machines); each but `source-id` takes the INPUT flag (`--config FILE`, `--board ID` or `--test-config FILE`; no positional INPUT since K-775), the mode
 flags and `--features`/`--set`, and only its own flags besides (`--out` on
 `build`, `flash`, `debug-run`; `--dry-run`, `--elf`, `--force-rebuild` and the
 flash flags on `flash` and `debug-run`; the other flash methods' flags on
@@ -668,24 +673,47 @@ saves every image it builds (`build`, `flash`, `debug-run`; not `clippy`) as
 hex>.elf` (and `.uf2` for the RP2040; board mode's device is `main`), with
 `<same stem>.key` beside it (`saved.rs`). `YYYYMMDD` is the package's
 build date (UTC, RELEASE's `built`), so the directories sort by age and a
-release unpacked over another never uses the other's images (review
-finding 1). The key is everything that goes into the image, since the
-build hash leaves out the device id and most bench options (finding 2):
-the whole RELEASE text, board, device, build hash, target, crate,
-profile, each cargo argument (features, `--config` opt-level),
-`DEFMT_LOG`, `frame-check`, and each line of the options file; then one
-`file <ext> <length> <FNV-64>` line per saved file. Save checks that the
+release unpacked over another starts an empty directory. The key (format
+2 since K-785, `docs/remote-fw-build-proposal.md` 4.2) is everything that
+goes into the image, since the build hash leaves out the device id and
+most bench options (K-737 finding 2): `source <firmware source id>`,
+board, one `board-file <name> <length> <FNV-64>` line per file of the
+board's `based-on` chain (`kiseki_board::Board::files`, the files the
+build script loads), device, build hash, target, crate, profile, each
+cargo argument (features, `--config` opt-level), `DEFMT_LOG`,
+`frame-check`, and each line of the options file; then `info` lines that
+are not compared (`info rustc <version>`, `info built-on <host triple>`
+from `rustc -vV` run in `fw/`, `info release <RELEASE id>`; the toolchain
+is not in the key, user decision 2026-12-14); then one `file <ext>
+<length> <FNV-64>` line per saved file. The **firmware source id**
+(`source.rs`, computed by `ks-fw` each run that saves or looks up, about
+0.1 s for this tree's 258 files) is SHA-256 over the root `Cargo.toml`,
+every file under `fw/` but `fw/target/`, `fw/target-*/`, `fw/vendor/`,
+`fw/*.bin` and `*.rs.bk`, and every file under `crates/<dir>/` (but its
+`target/`) for each path package of `fw/Cargo.lock` that is not a member
+of `fw/` (`<dir>` is found by the `Cargo.toml` naming the package; a
+package found nowhere is an error); in a checkout the files on disk
+count, so an untracked or ignored file under `fw/` (an editor's `*.swp`)
+changes the id (a miss, never a false hit), and a link that does not
+resolve is left out; sorted by path, each fed as `path \0 length \0 bytes`. A
+checkout and an unpacked package of one source have one id (checked by
+hand on a real vendored and an unvendored package, 2026-12-15). A key of
+format 1 (the RELEASE text) is a miss ("saved by a ks-fw with key format
+1"), rebuilt. Save checks that the
 ELF carries the plan's build hash (another build in the package may have
 replaced the shared target file; then nothing is saved), removes the old
 key, writes each file to a per-process temporary name and renames it, and
-writes the key last. A hit needs the key text equal, every listed file of
-its length and digest, and the ELF's own build hash equal to the plan's,
+writes the key last. A hit needs the key's lines equal up to its first
+`info` or `file` line (a miss names the first that differs: another
+source id, a board file, an option), every listed file of its length and
+digest, and the ELF's own build hash equal to the plan's,
 so a cut-short save, two interleaved saves or a damaged file are misses,
 never a wrong pair (and `check_prebuilt` never sees a config-hash-only
 difference on a saved image). `flash` and `debug-run` without `--elf` first plan
 without asking cargo for the target directory (the key leaves out the
 options file's path, which depends on it) and look up: a hit prints
-`using saved image builds/...`, copies the files to `--out DIR` if given,
+`using saved image builds/... (built with rustc <version> on <host>)`,
+copies the files to `--out DIR` if given,
 and goes the `--elf` way (`plan::into_prebuilt`, the identity check of
 `flash::check_elf`, no cargo); a stale file is named in a warning and
 rebuilt; nothing there builds. After a build the image is saved; a failed
@@ -694,10 +722,11 @@ and replaces the saved files; with `--elf` it is refused (clap).
 `--dry-run` prints `saved: ...` (whether a saved image would be used, or
 which file a build would write). A package without a readable RELEASE
 saves nothing (a warning). A checkout saves nothing. Nothing removes old
-saved images; removing any `builds/` directory is safe. Not covered: an
-edit of the package's own `fw/` sources (not in the key; use
-`--force-rebuild`; `docs/remote-fw-build-proposal.md` proposes a key of a
-source id instead of the RELEASE text, which closes this), and two concurrent builds in one package still share
+saved images; removing any `builds/` directory is safe. An edit of the
+package's own `fw/` or crates changes the source id: a miss, rebuilt.
+Not covered: another compiler (not in the key: an image of the same
+source and options built by another rustc is a hit), and two concurrent
+builds in one package still share
 `fw/target` as before (a save of the other build's ELF is refused or, for
 the same build hash, a miss on the next lookup).
 
