@@ -302,6 +302,16 @@ run on hardware.
   its own want has been answered for, the banners never covered, one
   source of panel positions, failures kept per method, a refused Save
   reported, third-party notices in the build); not landed.
+  Stage 2 part A (K-845) is built on its own branch (`web-ui-s2a`,
+  stacked on `web-ui-s1`), not landed: the Job, Temperatures (with the
+  chart), Live tune and Toolhead panels, each with a basic and an
+  advanced view; the Dashboard first and the default tab with the
+  mockup's arrangement; stage 1 layouts migrated; Monitor and
+  Calibration loaded on demand. Reviewed, one fix round (one number
+  parser for every field, presets validated and repaired, reasons shown
+  without hover, controls gated on a live state). Component tests and
+  the browser checks against `--sim` daemons; not viewed on a real
+  printer. The proposal's section 16.
 
 * **Driver table**. All four slices are
   built: the `socket-modules` build option from the steppers' socket

@@ -36,7 +36,9 @@ section 3) frames every tab:
 - the tabs (`Shell.svelte`, the entries of `src/routes.ts` with a Lucide
   icon each): on the left or along the top (a per-browser setting,
   `localStorage` `kiseki.tabs`), a bottom bar below 900 px. Hash routing:
-  `#/monitor`, `#/dashboard` (`#/control` leads there), `#/calibration`.
+  `#/dashboard` (the first tab and the default; `#/control` leads
+  there), `#/monitor`, `#/calibration`. The Monitor and Calibration
+  pages are loaded on demand (their own chunks).
   On a layout tab the top bar has "Edit layout".
 - **one connection for the whole app** (`app.svelte.ts`, `App`, given to
   the components by context: `useApp()`), opened unless a login is known
@@ -96,9 +98,106 @@ advanced, min, in cells of a 12-column grid), `hasAdvanced`, defaults,
 `want` (the objects it reads: the frame registers them) and a line for
 the library; a component test. State that outlives one render (a list
 read on every hello, a pick) goes in a small model attached to `App`
-(`control/files.svelte.ts` is the pattern). The old control page's parts
-are the eight types in `src/lib/panels/control/` (their look,
-`control.css`, is the old page's until stage 2).
+(`control/files.svelte.ts` is the pattern). A type with both views
+gets its advanced size in `known` too: switching a panel to advanced
+grows it to that size where it is smaller (wider only where the added
+columns, over the grown rows, hold no panel; in a fit-rows tab at most
+the rows that fit), pushing the panels below down; switching back
+restores its size and x and puts each pushed panel back where it was
+unless the user moved it since (`withView` in `layout.ts`, through
+`setPanel`; a size set while advanced is not kept).
+
+**The printing panels** (`src/lib/panels/printing/`, stage 2 part A;
+`docs/proposals/web-ui-proposal.md` section 16), each with a basic and
+an advanced view, styled by `printing.css` (`.pp`: labelled readouts in
+mono tabular numbers, small uppercase labels, buttons of one height,
+the accent for the main action, the heater colours):
+
+- `JobPanel.svelte`: file, state, a big percent and bar, elapsed,
+  remaining, the clock time it finishes, layer, height, the speed and
+  flow factors, the current object and the excluded count; Pause or
+  Resume and Cancel (asks first unless `prefs.confirmCancel` is off,
+  `localStorage` `kiseki.confirm.cancel`: the focus goes to "Keep
+  printing", Esc backs out, and the question is withdrawn when the job or
+  its state changes, the link drops, after 10 s or on a remount). The
+  finish time says "tomorrow" past midnight. Without a job the last job.
+  Advanced: line and byte counters, the last job's heater holds and
+  output.
+- `TemperaturesPanel.svelte`: a row per heater (colour, now, power bar,
+  a target field sent on Enter or its Set button, Esc puts it back;
+  Off), sensors read-only, preheat presets (`presets.svelte.ts`,
+  `localStorage` `kiseki.presets`; shipped PLA, PETG, ABS for the
+  extruder and bed by name until edited; at most 8, names of at most 24
+  characters, used once (compared trimmed and case-folded); a damaged
+  stored list is shown repaired with a notice, never thrown on; a
+  preset sets only the heaters the printer has and is refused whole,
+  with a message, when a target is above its heater's `max_target`),
+  All off (idle only, its reason as a line). Advanced: the chart (`TempChart.svelte`, uPlot,
+  loaded on demand), its span (2 min, 10 min, 1 h, the job) and legend
+  rows that hide and show series (both in the panel's options), each
+  heater's control kind and limit, the presets' editor. The chart's
+  history (`heat-history.svelte.ts`) is sampled every second from the
+  object store from the moment the page opened (`App.svelte` starts it)
+  and, once, the monitor's backlog in front of it (the feed's
+  WebSocket, closed at `backlog_end`); with telemetry off the panel says
+  it draws from when the page opened.
+- `LiveTunePanel.svelte`: the Z offset with four steps, speed and flow
+  (sent on release; the dragged value shown while held; the slider runs
+  10..300 % in steps of 5, widened to a value in force outside that and
+  stepped by 1 from a value off the grid), the active
+  toolhead's part fan (its rule when it has one). Advanced: Z to 0, X/Y
+  offset, pressure advance and smooth time (`SET_PRESSURE_ADVANCE`; not
+  an object field, so "set from this page" and an Ask button that shows
+  the daemon's answer, both forgotten on a new connection, a config
+  reload or a job's start or end: `tune.svelte.ts`), max speed, accel and corner velocity
+  (`SET_VELOCITY_LIMIT`, read back from `motion`; "Config's values"),
+  the shapers in use. The console lines are idle only (the daemon's
+  allow-list during a job): disabled with that reason.
+- `ToolheadPanel.svelte`: X/Y/Z with homed marks, the jog pad (step 0.1,
+  1, 10, 50; home all in its centre; one jog at a time across panels),
+  extrude and retract; locked with the reason during a job; a jog and a
+  homing wait for each other. Advanced:
+  axis limits, home per axis, enable and release the motors, jog speed,
+  extruder length and speed, the endstops on demand, the motors'
+  position and the mesh correction.
+
+Every disabled control says why, visibly: a lock line in the panel
+(`LockLine.svelte`) names the reason once and the disabled controls
+point at it (`aria-describedby`); a field's refusal is a line under it.
+Disabled controls are drawn in the third text tone on a dashed border
+(legible, about 4.8:1), not faded. `reasons()` in `control/controls.ts`
+is the one table; `stateWhy()` there gates every panel (the stage 1
+ones too) on a live state: while the shell says Updating or State
+unknown, controls that act on the state are disabled with "State not
+live" (the emergency stop is not gated).
+
+Every number field of these panels goes through `control/numbers.ts`
+(`parseNum`): plain decimal only (digits, one `.`, a `-` only where a
+sign means something; no hex, exponent, `Infinity`, `+` or trailing
+letters; a decimal comma is refused with a message), each field with its
+range; a field that does not parse disables its action and says why,
+nothing falls back to a default. The ranges:
+
+| panel | field | accepted | empty |
+|---|---|---|---|
+| Temperatures | heater target | 0 to the heater's `max_target` (500 °C when none is served) | 0, off |
+| Temperatures | preset editor target | 0 to the heater's `max_target` (500 °C when none) | heater left out |
+| Live tune | X / Y offset | −100 to 100 mm | left as it is |
+| Live tune | pressure advance | 0 to 2 s | left out |
+| Live tune | smooth time | 0 to 0.5 s | left out |
+| Live tune | speed limit | above 0 up to the config's max velocity (10 000 mm/s when not known) | left out |
+| Live tune | accel limit | above 0 up to the config's max accel (1 000 000 mm/s² when not known) | left out |
+| Live tune | corner velocity | 0 to the config's square corner velocity (1000 mm/s when not known) | left out |
+| Toolhead | jog speed | above 0 up to 500 mm/s | the daemon's |
+| Toolhead | extruder length | above 0 up to 100 mm (the daemon has no cap on an extrude-only move, K-856) | refused |
+| Toolhead | filament speed | above 0 up to 50 mm/s | the daemon's |
+
+The sliders (Live tune's speed, flow and part fan) are not typed. The other types (Objects, Files,
+Macros, Console, Machine, Events) are the old control page's parts in
+`src/lib/panels/control/` (their look, `control.css`, until part B).
+A stored stage 1 layout is migrated (version 2): `jog` becomes
+`toolhead`, and a tab with Machine or Job gets Temperatures or Live tune
+below its panels (the heaters, the factors and the offset moved there).
 
 ### The emergency stop and overlays
 
@@ -332,6 +431,21 @@ and edit mode's Save, Cancel and Reset; `frame.svelte.test.ts` the
 frame (wants live and die with a panel, the error boundary, the
 placeholder, maximise and Esc) and the Dashboard in jsdom (static
 outside edit mode, remove, Cancel, Save, the library).
+
+`src/lib/panels/printing/*.test.ts` mount each printing panel on a fake
+socket (`testkit.svelte.ts`): both views from the objects and with each
+absent, every button's one typed request and its params (both Z jog
+directions on a homed Z), the enable rules per summary with the reason
+shown as a line, every number field's refusals, the sliders sent on
+release only and stepped from a value outside their range, the cancel
+confirmation (focus, Esc, withdrawn on a job change, a dropped link and
+a timeout), the presets applied (absent heaters skipped, a target over
+the limit refusing the whole preset), stored, edited (names refused) and
+read back damaged, the pressure advance memory forgotten,
+the legend and the span, the chart's history (samples, the monitor's
+backlog, telemetry off, a gap while not live, a backlog that never
+ends); `layout.test.ts` the stage 1 migration and the advanced view's
+growth and exact return.
 
 `src/lib/shell/Shell.test.ts` mounts the shell on a fake socket: the
 state pill per summary, the heater chips from the objects and a heater

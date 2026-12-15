@@ -681,3 +681,141 @@ type.
     Playwright takes for a native drag and waits for drag data that
     never comes. A person's mouse is not affected; the check stops that
     CustomEvent at the window before Playwright's listener.
+
+## 16. As built: stage 2 part A (K-845)
+
+Not landed; on its own branch (`web-ui-s2a`, stacked on stage 1) for
+review. Part B (Console, Files, Objects, Macros, Machine's rest, Fans,
+the settings page) is separate. `web/README.md` lists the panels.
+
+- **Four panel types with two views each** in
+  `src/lib/panels/printing/`: Job, Temperatures, Live tune, Toolhead.
+  Sizes in cells of 12 columns (basic / advanced / smallest): Job 4×5 /
+  4×8 / 3×4, Temperatures 5×5 / 5×9 / 3×3, Live tune 3×5 / 4×10 / 3×5
+  (its basic view did not fit 3×4), Toolhead 4×4 / 5×8 / 3×4. Switching
+  a panel to advanced grows it to the advanced size: wider only where
+  the added columns, over every grown row, hold no other panel
+  (otherwise only downwards); in a fit-rows tab at most the rows that
+  fit. The panels below are pushed down. It records its own size and x
+  and where each pushed panel was; back to basic restores them exactly,
+  except a pushed panel the user moved since (it stays) and a size set
+  in edit mode while advanced (not kept). Container queries tighten and drop columns (Temperatures' power
+  column, Job's three figure columns to two, the jog pad's side column
+  under the pad, the view switch into the menu in a frame under 300 px, so a 3-column frame shows its title and menu;
+  the title shrinks before the frame's buttons, so the menu keeps its
+  place); every basic view fits its smallest size without scrolling in
+  normal use (a lock or refusal line can make it scroll; the advanced
+  views scroll there).
+- **Look** (`printing.css`): small uppercase labels, mono tabular
+  figures, buttons of one height with the accent for the main action,
+  the heater colours (extruder orange, bed blue, chamber green) on the
+  swatches, power bars and chart lines, the state chips in the state
+  colours, the paused bar in the warning colour.
+- **Rules.** Every disabled control says why without hover: a lock line
+  in the panel (`LockLine.svelte`) names the group's reason once, a
+  field's refusal is a line under it, and the disabled controls point at
+  the line (`aria-describedby`); the title says it too. Disabled
+  controls are drawn in the third text tone on a dashed border (about
+  4.8:1 in both schemes), not faded. The reasons come from `reasons()`
+  in `control/controls.ts` (move, heat, factors, offset, console lines
+  during a job, pause, resume, cancel) and `jogWhy` (homed axes, no
+  toolhead). `stateWhy()` there makes every panel (the stage 1 ones
+  too) act only on a live state: between a reconnect and its snapshot
+  (the shell's Updating or State unknown) the controls that act on the
+  state are disabled with "State not live"; the emergency stop is not
+  gated. A jog and a homing wait for each other.
+- **Number fields** go through one parser (`control/numbers.ts`): plain
+  decimal only, a sign only where it means something, a decimal comma
+  refused with a message, a range per field (listed in
+  `web/README.md`); a field that does not parse or is out of range
+  disables its action and says why, never a silent default. The page's
+  own caps where the daemon has none: extruder length 100 mm (the daemon
+  has no cap on an extrude-only move, K-856), filament speed 50 mm/s,
+  jog speed 500 mm/s, X/Y offset ±100 mm, pressure advance 2 s, smooth
+  time 0.5 s, a heater target 500 °C when its limit is not served.
+- **Job.** Cancel asks inline first; `prefs.confirmCancel`
+  (`kiseki.confirm.cancel`, default on) is there for the settings page
+  to switch it off. While it asks, the focus is on "Keep printing"; Esc
+  backs out; the question is withdrawn when the job or its state
+  changes, the link drops, after 10 s and on a remount. The finish time
+  is the clock time (with "tomorrow" past midnight, "in N days"
+  beyond). The factors and the G-code offset moved to Live tune.
+- **Temperatures.** The target field sends on Enter or its Set button
+  (blur alone sends nothing), a value above the heater's limit is
+  refused on the page. Presets (`kiseki.presets`, at most 8, names of at
+  most 24 characters used once, compared trimmed and case-folded; the
+  editor refuses a name or a target that breaks this, naming the preset
+  and the heater) are applied as one `heater.set_target` per heater
+  they name that the printer has; a target above a heater's limit
+  refuses the whole preset with a message, nothing sent. A damaged
+  stored list is shown repaired (entries without a name dropped, a name
+  used twice numbered, bad targets dropped) with a notice; unreadable
+  text shows the shipped ones with a notice. The list is drawn keyed by
+  place, so no stored data can make the panel fail. The shipped ones (PLA
+  210/60, PETG 240/80, ABS 250/100) name the extruder and the bed by
+  role. All off is idle only. The basic view has a small chart without
+  axes where the panel has room; the advanced view the full chart, its
+  span (2 min, 10 min, 1 h, the job), legend rows that hide series,
+  and the control kind and limit per heater. The heater rows left the
+  Machine panel.
+- **The chart's history** (`heat-history.svelte.ts`) samples the object
+  store every second from page load (2 h kept) and once reads the
+  monitor's backlog (`/monitor/ws?full_s=0&every_s=2&cap=7200` up to
+  `backlog_end`) to fill in before it; telemetry `t_s` (monotonic) is
+  put on the page's clock by the newest snapshot. The page's clock is
+  the wall clock read once and advanced by `performance.now()`, so it
+  never steps back; under `--sim-pace` other than 1 the backlog is drawn
+  stretched or compressed. While the state is not live a sample is a
+  gap. A backlog that does not end within 15 s is given up, said so.
+  With telemetry off the panel says the chart starts when the page
+  opened.
+- **Live tune.** Speed, flow and the part fan are sent on release, the
+  dragged value shown while held. The speed and flow sliders run 10..300
+  % in steps of 5; a value in force outside that (set by a line) widens
+  the slider to it, and one off the grid is stepped by 1 %, so a key
+  press moves one step from the value in force. What this page set for
+  pressure advance, and the Ask answer, are forgotten on a new
+  connection (a reconnect or a restarted daemon), a config reload (a new
+  objects generation) and a job's start or end; while shown, the text
+  says a macro or another client may have changed it since. Pressure advance and the velocity
+  limits are console lines (`SET_PRESSURE_ADVANCE`,
+  `SET_VELOCITY_LIMIT`): idle only (the daemon's allow-list during a
+  job), disabled with that reason. "Config's values" for the limits
+  only (the config's kinematics are served; pressure advance's are
+  not).
+- **Toolhead.** One jog at a time across panels (the `machine.jog`
+  busy flag); the pad is locked with the reason during a job. Jog speed
+  is sent as `machine.jog`'s `speed`. Move-to-position is left out: no
+  typed absolute move exists (a console `G1` would be one, but idle-only
+  and outside the typed requests). The endstops are read on demand.
+- **Defaults and migration.** The Dashboard is the first tab and the
+  default route, Monitor second. Its default: Job, Temperatures, Live
+  tune; Toolhead, Objects, Console; Files, Macros, Machine; all basic
+  (Events stays in the library). Layout version 2: a stage 1 document's
+  `jog` becomes `toolhead`; a tab with Machine and no Temperatures gets
+  Temperatures, a tab with Job and no Live tune gets Live tune, below
+  its panels; nothing is dropped.
+- **Chunks.** Monitor and Calibration load on demand; uPlot comes only
+  with the Temperatures chart (or those pages). Main chunk 400 kB (128
+  kB gzipped), down from 505 kB; Monitor 48 kB, Calibration 55 kB,
+  uPlot 51 kB, TempChart 2 kB, gridstack 97 kB. K-852 is the fuller
+  split.
+- **Maximised panel.** The box starts at the bar or banners exactly and
+  is opaque; the panel sits 8 px inside it, so no strip of the grid
+  shows above it.
+- **Left out.** "Calibrate a heater" (minutes-long, with progress and a
+  config result: the Calibration tab's kind of procedure); a time to
+  target; the current speed (below).
+- **What the daemon does not serve** (shown honestly, not invented):
+  - the toolhead's current speed (`motion.last_move` is null outside
+    macros): the Job panel shows the speed and flow factors instead;
+  - the pressure advance and smooth time in force: the panel shows what
+    it set (until the connection, config or job changes) and an Ask button that sends a bare
+    `SET_PRESSURE_ADVANCE` and shows the answer;
+  - the config's pressure advance, so no "back to the config's" for it;
+  - the running job's heater holds and output: only `last_job` has
+    them, after the job ends;
+  - `min-extrude-temp`: not an object field; the extruder hint names
+    the rule and the hotend's temperature;
+  - the monitor feed's heater names without a hello on
+    `/monitor/history`: the backlog over `/monitor/ws` is read instead.
