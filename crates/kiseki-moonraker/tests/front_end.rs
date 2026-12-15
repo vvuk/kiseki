@@ -20,6 +20,7 @@ use kiseki_api::{StateDoc, Summary};
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_httpd::tungstenite::{self, Message, client::IntoClientRequest};
 use kiseki_machine::sim::SimOptions;
+use kiseki_moonraker::shim::Client;
 use kiseki_moonraker::{Options, Shim, server};
 use kiseki_printer::server::{Server, ServerOptions};
 use kiseki_printer::{Daemon, DaemonOptions, LocalClient};
@@ -177,12 +178,24 @@ impl Rig {
     /// Wait (at most `secs` of real time) for something the shim's own
     /// real-time threads do, advancing virtual time so the daemon keeps
     /// running meanwhile.
-    fn wait_real(&self, secs: u64, f: impl Fn(&Rig) -> bool) {
+    fn wait_real(&self, secs: u64, mut f: impl FnMut(&Rig) -> bool) {
         let end = Instant::now() + Duration::from_secs(secs);
         while !f(self) {
             assert!(Instant::now() < end, "not reached within {secs} s");
             self.clock.sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Wait for the notification `method` to reach `client`; every line
+    /// it was sent up to then. The link's `ready` flips before the
+    /// clients are told, so it says nothing about what has arrived.
+    fn lines_until(&self, client: &Client, secs: u64, method: &str) -> Vec<String> {
+        let mut lines = Vec::new();
+        self.wait_real(secs, |_| {
+            lines.extend(client.take());
+            lines.iter().any(|l| l.contains(method))
+        });
+        lines
     }
 
     /// Serve the daemon's sockets again, on the same Unix socket path
@@ -1374,8 +1387,10 @@ fn the_shim_reports_the_daemon_going_away_and_coming_back() {
     let (mut rig, addr, _client) = Rig::up("reconnect");
     // A client that is connected throughout sees both notifications.
     let client = rig.shim.add_client();
-    let ready = |rig: &Rig| rig.shim.link.ready();
-    rig.wait_real(20, |r| ready(r));
+    // Not just `link.ready()`: the view is built after it.
+    rig.wait_real(20, |r| {
+        r.shim.link.state().klippy_state(&r.shim.view()) == "ready"
+    });
     // It follows the printer, as a front end does.
     client.subscribe(
         kiseki_moonraker::subs::selection_of(
@@ -1394,31 +1409,22 @@ fn the_shim_reports_the_daemon_going_away_and_coming_back() {
     if let Some(s) = rig.server.take() {
         s.shutdown();
     }
-    rig.wait_real(20, |r| !ready(r));
+    // A first `notify_klippy_ready` still on its way arrives before
+    // this, so it cannot stand in for the one after the reconnect.
+    let lines = rig.lines_until(&client, 20, "notify_klippy_disconnected");
+    assert!(!rig.shim.link.ready(), "the clients were told: {lines:?}");
     let (code, body) = get(addr, "/server/info");
     assert_eq!(code, 200, "the shim itself stays up");
     assert_eq!(body["result"]["klippy_state"], json!("disconnected"));
     assert_eq!(body["result"]["klippy_connected"], json!(false));
     let (code, body) = get(addr, "/printer/info");
     assert_eq!(code, 503, "{body}");
-    let lines = client.take();
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.contains("notify_klippy_disconnected")),
-        "the clients were told: {lines:?}"
-    );
 
     // It comes back on the same socket.
     rig.serve_again();
-    rig.wait_real(30, |r| ready(r));
+    let lines = rig.lines_until(&client, 30, "notify_klippy_ready");
     let (_, body) = get(addr, "/server/info");
     assert_eq!(body["result"]["klippy_state"], json!("ready"));
-    let lines = client.take();
-    assert!(
-        lines.iter().any(|l| l.contains("notify_klippy_ready")),
-        "and told again: {lines:?}"
-    );
     // Its whole selection comes again, not a delta against the values it
     // was shown before the outage (review finding 11): the view was
     // emptied while the daemon was away.
