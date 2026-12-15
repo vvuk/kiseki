@@ -55,6 +55,10 @@ history at revision `d90c92ab`.
   a branch touching Miri's paths may land without Miri when the user says
   so; agents report the durations the check scripts print (user,
   2026-12-08).
+- Implement or fix work ends landed on `main`: once it is finished,
+  reviewed, rebased and green with no major open question, the agent runs
+  the landing gate with `land` without asking first. Open hwtest issues do
+  not hold up landing (user, 2026-12-15).
 - Build and test cycle (user, 2026-12-09,
   `docs/iteration-speed-proposal.md`): dev and test builds carry line
   tables only; `kiseki-machine`, `kiseki-gcode` and `kiseki-printer` have

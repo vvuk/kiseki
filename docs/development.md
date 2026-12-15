@@ -5,7 +5,7 @@
 The checks are scripts (each step under `timeout 600`, stopping at the
 first failure). Each prints every step's duration and ends with the steps
 of 10 s or more and the total; agents report these numbers (`AGENTS.md`
-"Checks and tests") so the cost of the checks can be tracked:
+"Checks") so the cost of the checks can be tracked:
 
 | script | contents |
 |---|---|
@@ -148,7 +148,7 @@ workspace's, and every later edit compiles both (measured in
 ### Two levels of checking
 
 User decision 2026-12-01 ([decisions](decisions.md) "Scope and
-process"; the rule itself is in `AGENTS.md` "Checks and tests").
+process"; the rule itself is in `AGENTS.md` "Checks").
 
 | | everyday checks | landing gate |
 |---|---|---|

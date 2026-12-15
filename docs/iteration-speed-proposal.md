@@ -325,7 +325,7 @@ recorded as a deferred draft issue (K-586).
 - An edit to a low or mid crate rebuilds in 7 to 16 s instead of 35 to
   60 s at the same load.
 - Agents iterate with `cargo test-quick -E 'package(x)'` instead of
-  `cargo nextest run -p x` (AGENTS.md "Checks and tests" and the
+  `cargo nextest run -p x` (AGENTS.md "Checks" and the
   implementer and fixer roles get one line each).
 - Slice 2 renames test binaries: briefs, issues and docs that name a test
   as `binary(thermal)` or `--test thermal` change to `--test <all>` with
@@ -417,7 +417,7 @@ the test profile inherits it. A debugger session sets
 `CARGO_PROFILE_DEV_DEBUG=true CARGO_PROFILE_TEST_DEBUG=true` with its own
 `--target-dir` (`docs/development.md` "Test speed"). The workspace
 feature-set rule (`cargo test-quick -E 'package(x)'`, never `-p x`) is in
-`docs/development.md` "Checks", `AGENTS.md` "Checks and tests", and the
+`docs/development.md` "Checks", `AGENTS.md` "Checks", and the
 implementer and fixer roles.
 
 **Slice 2.** `crates/<crate>/tests/integration/main.rs` in
