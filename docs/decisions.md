@@ -30,6 +30,14 @@ representative and machine configs, `PROTOCOL_VERSION`).
   programs are cross-built on the development machine, deployed with the
   firmware images and configs of the same tree, and run over ssh; nothing
   is built on the printer host (user, 2026-12-05).
+- Build directories: one `target/` per jj workspace and no compiler cache
+  shared between workspaces (sccache). Rejected on measurement twice: K-585
+  (user, 2026-12-09; sccache 0.13, no hit across paths) and K-839
+  (2026-12-15; sccache 0.21 with `SCCACHE_BASEDIRS`: 97 % hits, but a
+  fresh workspace's test build is no faster, the dependencies being off
+  its critical path, and a hit for a crate that uses a proc-macro is not
+  the rlib that workspace would build). Numbers: `docs/development.md`
+  "Test speed".
 
 ## Architecture
 

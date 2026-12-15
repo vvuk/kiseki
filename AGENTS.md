@@ -130,7 +130,8 @@ Designs not yet fully built are in `docs/proposals/<feature>-proposal.md`
 - **Build directories.** Each agent builds in its own jj workspace's
   `target/`; leave `CARGO_TARGET_DIR` unset. The only cache outside the
   repo is `~/.cache/kiseki-miri`; never keep results or notes under
-  `~/.cache`.
+  `~/.cache`. No compiler cache (sccache) between workspaces: measured
+  and rejected (`docs/development.md` "Test speed").
 - Licence MPL-2.0. No personal names or emails in files.
 - **The code is the truth.** If a doc disagrees with code, fix the doc or
   open an issue.

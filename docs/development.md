@@ -291,6 +291,26 @@ Build settings for fast iteration (user decisions 2026-12-09):
   still runs clippy, fmt and the no_std build. No change at all runs every
   test. It prints what it chose and why. For iterating only (the gate word
   `affected`): the check before review stays the full validation run.
+- **No compiler cache between workspaces** (`docs/decisions.md`). sccache
+  0.21 with `SCCACHE_BASEDIRS` set per workspace (it is read per compile,
+  so one server would serve every workspace) was measured on 32 cores
+  (K-839, 2026-12-15). A fresh workspace with the cache warmed by another
+  got 151 of 155 cacheable compiles as hits, yet its test build (`cargo
+  nextest run --workspace --no-run`) took 42.8 s and 628 CPU-s against
+  39.1 s and 589 CPU-s without the wrapper. The dependencies are 220 of
+  352 units but 65 of 360 unit-seconds, and all of them have finished 6 s
+  into the build; the critical path is workspace members, which are
+  incremental and so never cached, and test binaries, which are linked.
+  An edit to `kiseki-machine` rebuilds in the same time either way
+  (about 4.9 s). Clippy's dependency builds hit as well (152 of 156)
+  and gain nothing either: 22.7 s against 23.1 s. Of 153 dependency rlibs, 19 (every
+  dependent of a proc-macro, e.g. `serde`, `thiserror`, `postcard`)
+  differ between two workspaces in the crate hashes they record, so a hit
+  is not the rlib the workspace would build; in release builds, workspace
+  members are cached too, where `env!("CARGO_MANIFEST_DIR")` would carry
+  the other workspace's path. Firmware builds (`fw/`) would not see a
+  user-level wrapper anyway: `fw/.cargo/config.toml` sets its own
+  (`rustc-remap.sh`) and `cargo fw` removes `RUSTC_WRAPPER`.
 
 ## Running a printer on the simulator
 
