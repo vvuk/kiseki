@@ -385,14 +385,17 @@ impl TimedOut {
 
     /// Every tick, after the fast path: held entries out, the compare owed
     /// for motors queued while idle (armed here, the handler held off for
-    /// the few instructions). `Some(lost)`: steps newly lost (the caller
+    /// the few instructions), and the quiet accounting that ages the
+    /// handler's remembered last step (`step_interval` "Remembered
+    /// instants and idle time": it must run on idle ticks too, K-808).
+    /// `Some(lost)`: steps newly lost (the caller
     /// latches `InternalError`): steps the filler could not queue, and,
     /// once the event interrupt is stopped ([`stop`]), every step handed
     /// over or queued (dropped here; at least 1 is reported).
     #[inline(always)]
     pub fn tick_end(&mut self) -> Option<u32> {
         let f = self.filler.as_mut()?;
-        if let Some(a) = f.tick_end(&QUEUES) {
+        if let Some(a) = f.tick_end(&QUEUES, crate::hal::TickTimer::now_raw()) {
             cortex_m::interrupt::free(|_| QUEUES.arm_idle(&mut Io, a));
         }
         #[cfg(feature = "bench-stream")]

@@ -386,6 +386,35 @@ with the next event time.
 * **Steps of one motor in one event slot.** At most one step per motor per
   slot event; a motor that needs more steps than free slots in a tick (only
   above S/2 steps per tick) takes the coarse path for that tick.
+* **Remembered instants and idle time** (*as built, K-808, 2026-12-14*).
+  The handler keeps per motor the device tick of its last STEP set, for
+  the least period and the DIR hold across entries, and treats it as
+  fresh while it is within 2^30 ticks (134 s at 8 MHz) of the new
+  entry's first step. Device ticks wrap every 2^32, and the handler
+  cannot age that value itself: it does not run while the motor has
+  nothing to play. So the motion tick ages it, from a path that runs
+  whether or not anything moves: `Filler::tick_end` counts the device
+  ticks since the last checkpoint and which motors had an entry in that
+  window; at each checkpoint (every `QUIET` = 2^29 ticks) it bumps the
+  quiet epoch of the motors that had none in the shared
+  queues (one plain store, the filler the only writer); the handler
+  compares the epoch when it starts an idle motor again
+  (`Player::refill`, the only path by which a motor with no action takes
+  an entry) and forgets the instant when it changed. The freshness
+  window misjudges a gap only above 3 * 2^30 ticks, which contains at
+  least five whole quiet windows (a window is `QUIET` plus one tick), so
+  the epoch is bumped; a kept instant is at most 2 * (`QUIET` + one tick)
+  old, which the window already calls stale. This needs tick ends much
+  closer together than `QUIET` (SysTick never stops); a shorter gap the
+  freshness window judges correctly. Before this, an
+  idle of 2^32 - 2^30 to 2^32 ticks (403 to 537 s, and every 537 s
+  after) left the stale instant looking up to 2^30 ticks ahead: the next
+  move was held back by that much, its queues filled and its steps were
+  lost (`InternalError`). It is per motor: a motor idle that long while
+  others keep stepping had the same stale instant. The ring merger had
+  the same bug and the same shape of cure (K-802); the precise-dma
+  renderer re-anchors its slots at every motion tick already and is safe
+  (audited under K-808, with a host test).
 * **Jitter.** The event interrupt must preempt the motion interrupt (whose
   body is up to 546 device ticks, measured 2026-11-29). New priority order
   on the M0+ (four levels): **0 step events, 1 M (SysTick), 2 H and the HAL

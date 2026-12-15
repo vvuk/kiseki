@@ -330,7 +330,7 @@ impl TimedSim {
         let io = &mut self.io;
         match &mut self.backend {
             Backend::Interval { filler, q, .. } => {
-                if let Some(a) = filler.tick_end(&**q) {
+                if let Some(a) = filler.tick_end(&**q, now) {
                     q.arm_idle(io, a);
                 }
             }

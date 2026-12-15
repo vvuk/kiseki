@@ -360,7 +360,7 @@ impl<const M: usize> Run<M> {
                 self.next[i] = self.next[i].wrapping_add(T);
             }
         }
-        let arm = self.filler.tick_end(self.q);
+        let arm = self.filler.tick_end(self.q, now);
         let stalled = self.stall.contains(&self.tick);
         self.tick += 1;
         if !stalled {
@@ -827,6 +827,274 @@ fn steps_written_at_their_time_on_every_path() {
     }
 }
 
+// ------------------------------------------------------ long idles
+
+/// Filler and player on a virtual counter, driven tick by tick without
+/// the evaluator: for idles too long to tick through one period at a
+/// time. Every motor pushed to in a tick gets the same steps at constant
+/// speed, their window `LEAD_TICKS` ahead as on the board.
+struct Idle<const M: usize> {
+    q: &'static Queues<M>,
+    shared: &'static SharedPlayStats,
+    f: Filler<M>,
+    pl: Player<M>,
+    io: VIo,
+}
+
+/// Two steps per motion tick (the window's start fraction 0).
+const IDLE_CHORD: Chord = Chord {
+    frac: 0,
+    d1: 2 << CHORD_BITS,
+};
+
+impl<const M: usize> Idle<M> {
+    fn new(t0: u32) -> Self {
+        let mut b = [MotorBits::default(); M];
+        for (i, x) in b.iter_mut().enumerate() {
+            *x = bits(i);
+        }
+        Self {
+            q: leak(Queues::new()),
+            shared: leak(SharedPlayStats::new()),
+            f: Filler::new(T, TIMING).unwrap(),
+            pl: Player::new(b, TIMING),
+            io: VIo::new(t0, 1),
+        }
+    }
+
+    /// One motion tick at device tick `now`: what was due before it, the
+    /// entries of `push`, the tick's end (the quiet accounting and the
+    /// arm owed, the handler held off), then the handler to the tick's end.
+    fn tick(&mut self, now: u32, push: &[usize], steps: i32) {
+        self.io.set(now);
+        self.play(now);
+        for &m in push {
+            self.f.push(
+                self.q,
+                m,
+                steps,
+                IDLE_CHORD,
+                now.wrapping_add(LEAD_TICKS * T),
+            );
+        }
+        let arm = self.f.tick_end(self.q, now);
+        if let Some(a) = arm {
+            self.q.arm_idle(&mut self.io, a);
+        }
+        self.play(now.wrapping_add(T));
+    }
+
+    /// The handler's runs up to `horizon` (a capped loop: a run that does
+    /// not settle is a failure, not a hang).
+    fn play(&mut self, horizon: u32) {
+        for _ in 0..10_000 {
+            let at = if self.io.pended {
+                self.io.pended = false;
+                self.io.t.get()
+            } else if let Some(a) = self.io.armed {
+                if (a.wrapping_sub(horizon) as i32) >= 0 {
+                    return;
+                }
+                a
+            } else {
+                return;
+            };
+            self.io.set(at);
+            self.io.armed = None;
+            self.pl
+                .service::<STATS_FULL, M, VIo>(self.q, &mut self.io, self.shared);
+        }
+        std::panic!("the handler did not settle");
+    }
+
+    /// The device ticks of motor `m`'s STEP set writes.
+    fn rises(&self, m: usize) -> Vec<u32> {
+        self.io
+            .steps
+            .iter()
+            .filter(|(_, w)| w & (1 << m) != 0)
+            .map(|(t, _)| *t)
+            .collect()
+    }
+}
+
+/// The idle's stride: 2^22 device ticks per tick end, 128 to a quiet
+/// window. The filler counts the device ticks between tick ends (not the
+/// ends themselves), so a stride stands for the board's ticks over the
+/// same span.
+const STRIDE: u32 = 1 << 22;
+/// Strides in 2^32 - 2^29 device ticks (469 s at 8 MHz).
+const IDLE_STRIDES: u32 = 896;
+
+/// An idle of 2^32 - 2^29 device ticks between two moves of the one
+/// motor: its last step before the idle is forgotten while idle, not
+/// wrapped into the freshness window ahead of the next move (K-808).
+/// Without the quiet epoch the first move after it is held up to 2^29
+/// ticks (67 s). Both directions for the second move: the same
+/// remembered instant clamps the step (`space`) and, on a reversal, the
+/// DIR write and the step after it (`hold_space`, `dir_actions`).
+#[test]
+fn idle_near_a_wrap_forgets_the_last_step() {
+    for second in [2i32, -2] {
+        let base = 1_000u32;
+        let mut r: Idle<1> = Idle::new(base);
+        let mut now = base;
+        for k in 0..12 {
+            r.tick(now, if k < 6 { &[0] } else { &[] }, 2);
+            now = now.wrapping_add(T);
+        }
+        let before = r.rises(0).len();
+        assert_eq!(before, 12, "the first move played");
+        // No checkpoint while it was moving: the spacing rules still hold.
+        assert_eq!(r.q.epoch(0), 0);
+        let idle_end = base.wrapping_add(IDLE_STRIDES.wrapping_mul(STRIDE));
+        for i in 1..IDLE_STRIDES {
+            r.tick(base.wrapping_add(i.wrapping_mul(STRIDE)), &[], 2);
+        }
+        // 895 strides of 2^22 span 6 windows of 2^29, the first of them
+        // with the move before the idle in it: 5 checkpoints bump motor 0.
+        // Checkpoints every 128 strides: 256 .. 768 find motor 0 quiet
+        // (the first one has the first move in its window).
+        assert_eq!(r.q.epoch(0), 5, "quiet checkpoints");
+        now = idle_end;
+        for k in 0..10 {
+            r.tick(now, if k < 4 { &[0] } else { &[] }, second);
+            now = now.wrapping_add(T);
+        }
+        assert_eq!(r.f.stats.lost, 0, "second move {second}");
+        let rises = r.rises(0);
+        assert_eq!(
+            rises.len(),
+            before + 8,
+            "every step of the second move ({second})"
+        );
+        let last = *rises.last().unwrap();
+        assert!(
+            last.wrapping_sub(idle_end) < 10 * T,
+            "held by a stale instant ({second}): +{}",
+            last.wrapping_sub(idle_end)
+        );
+        // The reversal: one DIR write for the second move, before its
+        // first step and after the first move's last one.
+        if second < 0 {
+            assert_eq!(r.io.dirs.len(), 2, "one DIR write per direction");
+            let d = r.io.dirs[1].0;
+            assert!(
+                (d.wrapping_sub(idle_end) as i32) > 0 && d.wrapping_sub(idle_end) < 10 * T,
+                "the DIR write held by a stale instant: +{}",
+                d.wrapping_sub(idle_end)
+            );
+        }
+    }
+}
+
+/// The same idle for motor 0 while motor 1 keeps stepping: the quiet
+/// epoch is per motor, so motor 0's stale instant goes and motor 1's
+/// (fresh at every checkpoint) stays.
+#[test]
+fn one_motor_idle_near_a_wrap_while_another_steps() {
+    let base = 1_000u32;
+    let mut r: Idle<2> = Idle::new(base);
+    let mut now = base;
+    for k in 0..12 {
+        r.tick(now, if k < 6 { &[0, 1] } else { &[] }, 2);
+        now = now.wrapping_add(T);
+    }
+    let before = r.rises(0).len();
+    let moved_before = r.rises(1).len();
+    let idle_end = base.wrapping_add(IDLE_STRIDES.wrapping_mul(STRIDE));
+    for i in 1..IDLE_STRIDES {
+        r.tick(base.wrapping_add(i.wrapping_mul(STRIDE)), &[1], 2);
+    }
+    // Motor 1 queued in every window: never quiet, so its spacing and DIR
+    // rules keep their last step. Motor 0 was bumped.
+    assert_eq!(r.q.epoch(1), 0, "the moving motor was aged");
+    assert_eq!(r.q.epoch(0), 5, "quiet checkpoints");
+    now = idle_end;
+    for k in 0..10 {
+        r.tick(now, if k < 4 { &[0] } else { &[] }, 2);
+        now = now.wrapping_add(T);
+    }
+    assert_eq!(r.f.stats.lost, 0);
+    let rises = r.rises(0);
+    assert_eq!(rises.len(), before + 8, "every step of the second move");
+    let last = *rises.last().unwrap();
+    assert!(
+        last.wrapping_sub(idle_end) < 10 * T,
+        "held by a stale instant: +{}",
+        last.wrapping_sub(idle_end)
+    );
+    // Every step the moving motor was given, two per strided tick (the
+    // last pair plays at the tick after it, so after the idle).
+    assert_eq!(
+        r.rises(1).len() - moved_before,
+        2 * (IDLE_STRIDES as usize - 1),
+        "the moving motor's steps"
+    );
+}
+
+/// The same idle at the board's real cadence: a tick end every `T`
+/// device ticks over 2^32 - 2^29 ticks (4.7M motion ticks), not in
+/// strides. The second move still plays on time.
+#[test]
+fn idle_near_a_wrap_at_the_real_cadence() {
+    let base = 1_000u32;
+    let mut r: Idle<1> = Idle::new(base);
+    let mut now = base;
+    for k in 0..12 {
+        r.tick(now, if k < 6 { &[0] } else { &[] }, 2);
+        now = now.wrapping_add(T);
+    }
+    let before = r.rises(0).len();
+    let n = ((IDLE_STRIDES * STRIDE) / T) as u64;
+    for _ in 12..n {
+        r.tick(now, &[], 2);
+        now = now.wrapping_add(T);
+    }
+    let idle_end = now;
+    for k in 0..10 {
+        r.tick(now, if k < 4 { &[0] } else { &[] }, -2);
+        now = now.wrapping_add(T);
+    }
+    assert_eq!(r.f.stats.lost, 0);
+    let rises = r.rises(0);
+    assert_eq!(rises.len(), before + 8, "every step of the second move");
+    assert!(rises.last().unwrap().wrapping_sub(idle_end) < 10 * T);
+}
+
+/// A motor that steps through a checkpoint is not aged at it: its epoch
+/// stays, and its spacing and DIR rules keep their last step (a bump
+/// needs no entry in the whole window).
+#[test]
+fn a_stepping_motor_is_not_aged_at_a_checkpoint() {
+    let base = 1_000u32;
+    let mut r: Idle<2> = Idle::new(base);
+    let mut now = base;
+    let ticks = 2 * QUIET / T + 2_000;
+    for k in 0..ticks {
+        // Motor 1 every tick; motor 0 only at the very start (the first
+        // checkpoint has that in its window, the second bumps it).
+        r.tick(now, if k < 3 { &[0, 1] } else { &[1] }, 2);
+        now = now.wrapping_add(T);
+    }
+    assert_eq!(r.q.epoch(1), 0, "the stepping motor was aged");
+    assert_eq!(r.q.epoch(0), 1, "the quiet motor at the checkpoint");
+    assert_eq!(r.f.stats.lost, 0);
+    let rises = r.rises(1);
+    assert!(rises.len() as u32 >= 2 * (ticks - 4), "steps on the pins");
+    for w in rises.windows(2) {
+        assert!(w[1].wrapping_sub(w[0]) >= TIMING.min_period, "{w:?}");
+    }
+    // A reversal right after the checkpoint keeps the DIR hold.
+    for k in 0..4 {
+        r.tick(now, if k < 2 { &[1] } else { &[] }, -2);
+        now = now.wrapping_add(T);
+    }
+    assert_eq!(r.f.stats.lost, 0);
+    let dirs: Vec<_> = r.io.dirs.iter().collect();
+    assert!(dirs.len() >= 2, "the reversal wrote DIR");
+}
+
 /// The arming interleavings between the filler (push, then the arm at
 /// the tick's end with the handler held off) and the handler.
 #[test]
@@ -841,7 +1109,7 @@ fn arming_interleavings() {
     // (a) Idle motor: the arm is the first step less the leads (DIR first).
     let mut r: Run<2> = Run::new(0, [Vec::new(), Vec::new()]);
     assert!(r.filler.push(r.q, 0, 1, c, 2 * T));
-    let a = r.filler.tick_end(r.q).unwrap();
+    let a = r.filler.tick_end(r.q, r.io.t.get()).unwrap();
     assert_eq!(a.motors, 1);
     let first = 2 * T + T / 2;
     assert!(a.at.abs_diff(first - lk - ds - TIMING.group) <= 1, "{a:?}");
@@ -851,7 +1119,7 @@ fn arming_interleavings() {
     // (b) The same motor, still idle, queued again next tick with a later
     // first step: the earlier instant stays armed.
     assert!(r.filler.push(r.q, 0, 1, c, 3 * T));
-    let b = r.filler.tick_end(r.q).unwrap();
+    let b = r.filler.tick_end(r.q, r.io.t.get()).unwrap();
     r.q.arm_idle(&mut r.io, b);
     assert_eq!(r.io.armed, Some(a.at));
     // The handler at that instant takes both entries in order, writes DIR,
@@ -872,7 +1140,7 @@ fn arming_interleavings() {
         r.filler
             .push(r.q, 1, 1, c, 3 * T - T / 2 - 5 * TIMING.lead_kick)
     );
-    let d = r.filler.tick_end(r.q).unwrap();
+    let d = r.filler.tick_end(r.q, r.io.t.get()).unwrap();
     assert_eq!(d.motors, 2);
     r.q.arm_idle(&mut r.io, d);
     assert_eq!(r.io.armed, Some(d.at));
@@ -889,13 +1157,13 @@ fn arming_interleavings() {
     r.player
         .service::<STATS_FULL, 2, VIo>(r.q, &mut r.io, r.shared);
     let h = r.io.armed;
-    let e = r.filler.tick_end(r.q).unwrap();
+    let e = r.filler.tick_end(r.q, r.io.t.get()).unwrap();
     r.q.arm_idle(&mut r.io, e);
     assert_eq!(r.io.armed, h);
     // (e) An arm for an instant already past pends the interrupt.
     let mut r: Run<1> = Run::new(0, [Vec::new()]);
     assert!(r.filler.push(r.q, 0, 1, c, 0));
-    let a = r.filler.tick_end(r.q).unwrap();
+    let a = r.filler.tick_end(r.q, r.io.t.get()).unwrap();
     r.io.set(5 * T);
     r.q.arm_idle(&mut r.io, a);
     assert!(r.io.pended);

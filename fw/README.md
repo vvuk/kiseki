@@ -1941,6 +1941,18 @@ What changes in a timed image:
   path, every tick, held entries go out and TIM2 is pended once when an
   entry went to a motor the handler has idle (`TimedOut::tick_end`); a
   lost step latches `InternalError` (`INTERNAL_STEPS_LOST`).
+* **Idle ticks matter**: `TimedOut::tick_end` runs on every motion tick,
+  idle ones too, and counts the device ticks since the last checkpoint and
+  which motors had an entry in that window. At each checkpoint
+  (`step_interval::QUIET`, 2^29 ticks, 67 s) it bumps the quiet epoch of
+  the motors that had none; the handler then forgets the motor's remembered
+  last step when it starts it again (`Player::refill`). The handler
+  cannot age that instant itself (it does not run while the motor has
+  nothing to play), and after an idle of 2^32 - 2^30 to 2^32 device ticks
+  the wrapped difference looks fresh, so the first move after it was held
+  back by up to 2^30 ticks, 134 s (K-808; the ring had the same bug,
+  K-802). It is per motor: a motor idle that long while others step had
+  the same stale instant.
 * **The step event interrupt** (`src/step_events.rs`, TIM2 capture/compare
   1, the device clock itself): `kiseki_fw_support::step_interval::Player::
   service` per entry, hand-shaped for the M0+ (ksk-3380: the single-motor

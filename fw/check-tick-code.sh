@@ -75,6 +75,12 @@ SysTick|3550|__aeabi_uidiv=1
 # queue (`take`), the kick's refill. Bounds cover the bench image
 # (2026-11-30: TIM2 338, step_timed_out 318, run_one_more 198, run_many
 # 110, event_many 284, take 95, refill 47, recip_change 263).
+# K-808 (2026-12-14, the quiet epoch that ages the handler's remembered
+# last step): refill 47 -> 58 (one word read per refill, the per-motor
+# epochs only after a checkpoint, in a cold callee), step_timed_out
+# 294 -> 302 and SysTick 3084 -> 3117 (the filler's quiet accounting at
+# every tick end); `take` unchanged. refill's bound raised 60 -> 65 (58
+# measured 2026-12-14: 3 % room was a tripwire, not a guard).
 # Run it on a
 # timed image too: `sh check-tick-code.sh <timed ELF>`.
 CHECKS_TIMED='kiseki_fw_stm32::motion::run_chore|3200|__aeabi_lmul=9 __aeabi_uldivmod=10
@@ -87,7 +93,7 @@ TIM2|380|
 ~::run_many::<|130|
 ~::event_many::<|330|
 ~step_interval::Player<4>>::take::<|115|
-~::refill::<|60|
+~::refill::<|65|
 kiseki_fw_support::step_interval::recip_change|300|'
 # A precise-ring image (`step-output "precise-ring"`, K-736: it has the
 # `precise_ring::RING`): TIM2 is the whole player with

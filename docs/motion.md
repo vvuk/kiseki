@@ -754,6 +754,18 @@ once, in order; nothing is dropped except by a lock-out
 (`Player::drop_all`). A step after its window end plus 2.5 us counts in
 `late_steps`.
 
+**Idle time** (K-808). The remembered last step of a motor counts for
+those clamps while it is within 2^30 device ticks (134 s) of the new
+entry, and the motion tick ages it besides: `Filler::tick_end` runs on
+every tick, idle ones too, and bumps a motor's quiet epoch at the first
+checkpoint (every 2^29 ticks, 67 s) after a window in which it queued
+nothing; the handler forgets the instant
+when it starts that motor again. The handler cannot do it itself (it
+does not run while the motor has nothing to play), and an idle of
+2^32 - 2^30 to 2^32 ticks made the stale instant look up to 2^30 ticks
+ahead: the next move was held that long, filled its queues and lost
+steps. Whole board or one motor among moving ones, the same.
+
 **Queues and lead.** Four entries per motor (load/store atomics; fill
 writes, handler reads). With the lead of two ticks a punctual tick queues
 entries one to two periods before their first step, so a motion tick up

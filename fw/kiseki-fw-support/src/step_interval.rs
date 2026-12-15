@@ -92,6 +92,27 @@
 //!   push and the arm that took the entry (an earlier kick) leaves at
 //!   most one early, empty entry; none can be lost, because the handler's
 //!   own next instant is in its state and every entry re-arms it.
+//!
+//! **Remembered instants and idle time.** The handler keeps per motor the
+//! device tick of its last STEP set (`Mot::last`), for the spacing and
+//! DIR rules across entries. Device ticks wrap every 2^32 ticks (537 s at
+//! 8 MHz), and the handler cannot age the value itself: it does not run
+//! while the motor has nothing to play. So the filler ages it from the
+//! motion tick, which runs anyway ([`Filler::tick_end`], every tick, idle
+//! ones too): a motor that queued nothing for [`QUIET`] = 2^29 device
+//! ticks has its epoch bumped, and the handler forgets its last step when
+//! it starts that motor again (`Player::refill`; `Player::take` keeps the
+//! 2^30-tick window on the value itself). The window misjudges a gap only
+//! above 3 * 2^30 ticks (a smaller one it drops or keeps correctly), and
+//! such a gap contains at least five whole quiet windows (a window is
+//! `QUIET` plus one tick), so the epoch is bumped; a kept instant is at
+//! most 2 * (`QUIET` + one tick) old, which the window itself already
+//! calls stale. This holds while tick ends come much closer together than
+//! `QUIET` (SysTick never stops). Without this, an idle of 2^32 - 2^30 to
+//! 2^32 ticks left the stale instant looking up to 2^30 ticks ahead and
+//! held the next move back by that much (K-808; the same bug as the ring
+//! merger's, K-802). It is per motor: a motor idle that long while others
+//! keep stepping has the same stale instant.
 
 use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
@@ -107,6 +128,12 @@ const ONE: u32 = 1 << CHORD_BITS;
 pub const LEAD_TICKS: u32 = 2;
 /// Most motors a [`Filler`] / [`Player`] serves (the idle word's bits).
 pub const MAX_MOTORS: usize = 8;
+/// Device ticks of quiet after which the filler bumps a motor's epoch
+/// ([`Filler::tick_end`]) and the handler forgets its last step
+/// (`Player::refill`): 2^29, 67 s at 8 MHz. Half the handler's freshness
+/// window, so a gap the window misjudges (above 3 * 2^30 ticks) always
+/// contains whole quiet windows (K-808).
+pub const QUIET: u32 = 1 << 29;
 /// Entries per motor queue (a power of two). In steady state a motor has
 /// the entry being played (taken out of the queue) and up to
 /// [`LEAD_TICKS`] queued; four leaves two more for a handler held off for
@@ -418,6 +445,17 @@ pub struct Queues<const M: usize> {
     head: [AtomicU32; M],
     /// Entries pushed (producer), free running.
     tail: [AtomicU32; M],
+    /// Quiet checkpoints, free running: bumped with any of `epoch`, so
+    /// the consumer reads one word per refill and the per-motor epochs
+    /// only when it changed (once per [`QUIET`] ticks at most).
+    epoch_any: AtomicU32,
+    /// Per-motor quiet epoch, free running: the producer bumps motor
+    /// `i`'s when it has queued nothing for [`QUIET`] device ticks
+    /// ([`Filler::tick_end`]), and the consumer forgets that motor's
+    /// remembered last step when it changes ([`Player::refill`], K-808).
+    /// Written by the producer only, read by the consumer only (a store
+    /// and a load: no read-modify-write, so it holds on the Cortex-M0+).
+    epoch: [AtomicU32; M],
     /// The entries (`repr(C)`, words last: the scalars above sit at small
     /// offsets, one load each on the Cortex-M0+).
     words: [[[AtomicU32; 4]; QUEUE]; M],
@@ -440,6 +478,8 @@ impl<const M: usize> Queues<M> {
             armed_on: AtomicU32::new(0),
             head: [const { AtomicU32::new(0) }; M],
             tail: [const { AtomicU32::new(0) }; M],
+            epoch_any: AtomicU32::new(0),
+            epoch: [const { AtomicU32::new(0) }; M],
             words: [const { [const { [const { AtomicU32::new(0) }; 4] }; QUEUE] }; M],
         }
     }
@@ -577,6 +617,34 @@ impl<const M: usize> Queues<M> {
         Some(r)
     }
 
+    /// Consumer: the quiet checkpoints seen by the producer. One load per
+    /// refill; unchanged, the per-motor epochs need not be read.
+    #[inline(always)]
+    fn epoch_any(&self) -> u32 {
+        self.epoch_any.load(Ordering::Acquire)
+    }
+
+    /// Consumer: motor `i`'s quiet epoch (see `epoch`).
+    #[inline(always)]
+    fn epoch(&self, i: usize) -> u32 {
+        self.epoch.get(i).map_or(0, |e| e.load(Ordering::Relaxed))
+    }
+
+    /// Producer: the motors in `quiet` have queued nothing for [`QUIET`]
+    /// device ticks. A load, an add and a store each: the producer is the
+    /// only writer. `epoch_any` last, with Release: the consumer reads it
+    /// first, so a change it sees means every epoch below it is stored.
+    #[inline(always)]
+    fn bump_epochs(&self, quiet: u32) {
+        for (i, e) in self.epoch.iter().enumerate() {
+            if quiet & (1 << i) != 0 {
+                e.store(e.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
+            }
+        }
+        let a = &self.epoch_any;
+        a.store(a.load(Ordering::Relaxed).wrapping_add(1), Ordering::Release);
+    }
+
     /// Producer: an entry for an idle motor is queued (see `kick`).
     #[inline(always)]
     fn bump_kick(&self) {
@@ -659,6 +727,13 @@ pub struct Filler<const M: usize> {
     tracks: [Track; M],
     held_any: bool,
     arm: Option<Arm>,
+    /// Device tick of the last [`Filler::tick_end`] (`prev_on`: one has
+    /// run), and the device ticks since the last quiet checkpoint.
+    prev_now: u32,
+    prev_on: bool,
+    quiet_for: u32,
+    /// Bit per motor: an entry was made for it since that checkpoint.
+    moved: u32,
     /// Statistics.
     pub stats: FillStats,
 }
@@ -685,6 +760,10 @@ impl<const M: usize> Filler<M> {
             }; M],
             held_any: false,
             arm: None,
+            prev_now: 0,
+            prev_on: false,
+            quiet_for: 0,
+            moved: 0,
             stats: FillStats {
                 entries: 0,
                 steps: 0,
@@ -746,6 +825,9 @@ impl<const M: usize> Filler<M> {
             self.stats.lost = self.stats.lost.wrapping_add(steps.unsigned_abs());
             return false;
         };
+        // The motor is not quiet this checkpoint (`entry` bounds `motor`
+        // below `M <= MAX_MOTORS`, so the shift is in range).
+        self.moved |= 1 << motor;
         self.stats.entries = self.stats.entries.wrapping_add(1);
         self.stats.steps = self.stats.steps.wrapping_add(steps.unsigned_abs());
         let n = if self.held_any {
@@ -910,15 +992,61 @@ impl<const M: usize> Filler<M> {
         pend
     }
 
-    /// End of a motion tick: held entries go out as soon as there is
-    /// room; the compare owed for motors queued while idle, if any (the
-    /// caller hands it to [`Queues::arm_idle`] with the handler held off).
+    /// End of a motion tick at device tick `now`: held entries go out as
+    /// soon as there is room; the compare owed for motors queued while
+    /// idle, if any (the caller hands it to [`Queues::arm_idle`] with the
+    /// handler held off).
+    ///
+    /// The board calls it on every motion tick, idle ones too: the quiet
+    /// accounting below is the only thing that ages the handler's
+    /// remembered last step, which the handler itself cannot age (it does
+    /// not run while a motor has nothing to play, K-808). Tick ends must
+    /// come much more often than [`QUIET`] (and the difference of `now`
+    /// needs them closer than 2^31 ticks). It is the only caller of
+    /// [`Queues::bump_epochs`], which is a load/add/store: a second writer
+    /// would lose bumps and needs a critical section first.
     #[inline(always)]
-    pub fn tick_end<const QM: usize>(&mut self, q: &Queues<QM>) -> Option<Arm> {
+    pub fn tick_end<const QM: usize>(&mut self, q: &Queues<QM>, now: u32) -> Option<Arm> {
+        // Device ticks since the last tick end (the first one starts the
+        // count); `now` can be the counter itself, so the difference is
+        // wrapping (the difference needs ticks closer than 2^31), and the
+        // guarantee needs tick ends much closer together than `QUIET`: a
+        // motor that queues inside a checkpoint's window is not bumped at
+        // that checkpoint, however long it was quiet before.
+        let d = if self.prev_on {
+            now.wrapping_sub(self.prev_now)
+        } else {
+            self.prev_on = true;
+            0
+        };
+        self.prev_now = now;
+        self.quiet_for = self.quiet_for.saturating_add(d);
+        if self.quiet_for >= QUIET {
+            self.checkpoint(q);
+        }
         if self.held_any {
             self.flush_held(q);
         }
         self.arm.take()
+    }
+
+    /// A quiet checkpoint (once per [`QUIET`] device ticks at most, so
+    /// cold): every motor with no entry since the last one has its epoch
+    /// bumped, and the handler forgets its last step at the next entry
+    /// ([`Player::take`]). A window is `QUIET` plus the tick's own
+    /// delta, so a gap of exactly 2^30 need not hold a whole one; but the
+    /// handler's freshness window misjudges a gap only above 3 * 2^30,
+    /// which holds at least five whole windows, so such a motor is always
+    /// bumped; a shorter gap is judged correctly by the window itself.
+    #[cold]
+    #[inline(never)]
+    fn checkpoint<const QM: usize>(&mut self, q: &Queues<QM>) {
+        let quiet = all_bits(M) & !self.moved;
+        self.moved = 0;
+        self.quiet_for = 0;
+        if quiet != 0 {
+            q.bump_epochs(quiet);
+        }
     }
 
     /// Lock-out: forget held entries (the handler's side is dropped with
@@ -1460,6 +1588,14 @@ pub struct Player<const M: usize> {
     t: PlayTiming,
     reset_seen: u32,
     late_edges: [u32; LATE_EDGES_NS.len()],
+    /// The checkpoint count seen at the last refill
+    /// ([`Queues::epoch_any`]), and per motor the quiet epoch seen then
+    /// ([`Queues::epoch`]): a change means the filler saw the motor quiet
+    /// for [`QUIET`] ticks or more, so [`Mot::last`] is history (K-808).
+    /// Outside [`Mot`], which the step path reads and which stays 32
+    /// bytes; only [`Player::refill`] reads them.
+    seen_any: u32,
+    seen_epoch: [u32; MM],
 }
 
 impl<const M: usize> Player<M> {
@@ -1518,6 +1654,8 @@ impl<const M: usize> Player<M> {
             t,
             reset_seen: 0,
             late_edges,
+            seen_any: 0,
+            seen_epoch: [0; MM],
         }
     }
 
@@ -1963,11 +2101,47 @@ impl<const M: usize> Player<M> {
     }
 
     /// Take entries for motors without an action (after a kick).
+    ///
+    /// The quiet epoch is checked here, the one path by which a motor
+    /// starts again after having nothing to play (K-808): a motor whose
+    /// entry [`Player::advance`] takes was playing the entry before it,
+    /// whose steps are at most a motion tick away, so its [`Mot::last`]
+    /// cannot have gone stale there. A motor the filler saw queue nothing
+    /// for [`QUIET`] device ticks or more forgets its last step, however
+    /// the freshness window in [`Player::take`] compares (a counter that
+    /// wrapped past it looks fresh).
     #[inline(never)]
     fn refill<const S: u8, const QM: usize>(&mut self, q: &Queues<QM>) {
+        // One word for every motor: the per-motor epochs are read only
+        // when the filler has made a checkpoint since the last refill
+        // (once per `QUIET` ticks at most, so cold).
+        let any = q.epoch_any();
+        if any != self.seen_any {
+            self.seen_any = any;
+            self.forget_quiet(q);
+        }
         for i in 0..M {
             if self.active & (1 << i) == 0 && self.take(q, i) {
                 self.active |= 1 << i;
+            }
+        }
+    }
+
+    /// Forget the last step of every motor the filler saw quiet
+    /// ([`Player::refill`], K-808). Also for a motor that still has an
+    /// action: nothing was queued for it for [`QUIET`] ticks, so every
+    /// step it holds is that old too and no spacing clamp of its next
+    /// entry can bind.
+    #[cold]
+    #[inline(never)]
+    // Indices are `i & (MAX_MOTORS - 1)` into `[_; MAX_MOTORS]`: in bounds.
+    #[allow(clippy::indexing_slicing)]
+    fn forget_quiet<const QM: usize>(&mut self, q: &Queues<QM>) {
+        for i in 0..M {
+            let e = q.epoch(i);
+            if self.seen_epoch[i & IM] != e {
+                self.seen_epoch[i & IM] = e;
+                self.m[i & IM].flags &= !F_LAST;
             }
         }
     }
@@ -2042,9 +2216,11 @@ impl<const M: usize> Player<M> {
             return false;
         }
         // The last step counts for the spacing and DIR rules only when it
-        // is recent (within 2^30 ticks, 134 s at 8 MHz, of the entry's
-        // first step, either side: a late entry starts before it): a stale
-        // time would compare as ahead after the counter wrapped.
+        // is recent: within 2^30 ticks (134 s at 8 MHz) of the entry's
+        // first step, either side (a late entry starts before it). A gap
+        // the window cannot judge (it wrapped past 2^30) is only reachable
+        // through an idle motor, whose flag [`Player::refill`] has
+        // cleared by then (K-808).
         let last = m.last;
         let mut flags = m.flags;
         if (first.wrapping_sub(last) as i32).unsigned_abs() >= 1 << 30 {
