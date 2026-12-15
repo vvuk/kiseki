@@ -21,7 +21,7 @@ use kiseki_motion_eval::RawPosition;
 use kiseki_proto::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A connected device: client, identity and clock model.
 pub struct Device<L> {
@@ -311,6 +311,19 @@ pub struct DeviceStop {
     pub latency: Option<f64>,
 }
 
+/// How long [`run`] waits at least for the sensor device's group list
+/// after a wait with no trigger (K-355): many round trips on USB or CAN
+/// (1 to 3 ms each), far less than the client timeout, so a silent sensor
+/// device costs this plus the disarm's client timeout. On a link that was
+/// slower already before the move the wait is [`GROUP_LIST_TIMEOUT_RTTS`]
+/// of its recent round trips, up to the client timeout. A reply that comes
+/// later still counts: it arrives in front of the disarm ack and is taken
+/// from the events after the disarm. PROPOSED.
+pub const GROUP_LIST_TIMEOUT: Duration = Duration::from_millis(50);
+
+/// See [`GROUP_LIST_TIMEOUT`].
+pub const GROUP_LIST_TIMEOUT_RTTS: u32 = 4;
+
 /// Result of [`run`].
 #[derive(Debug, Clone)]
 pub struct TriggeredReport {
@@ -327,6 +340,18 @@ pub struct TriggeredReport {
     /// Leftover armings found on member devices at the start and disarmed
     /// (device index, arming).
     pub recovered: Vec<(usize, GroupRef)>,
+    /// The sensor device, when it no longer held the arming at the end of a
+    /// wait with no trigger (halted or reset from outside mid-move: it
+    /// could not fire). Asked with the device's group list before the
+    /// disarm (a late reply counts); a list with no reply lists nothing here
+    /// (see `unanswered`). Its motors, if any, may still have run to the
+    /// planned end (K-355).
+    pub lost_arming: Vec<usize>,
+    /// The sensor device, when the outcome is [`Outcome::NotTriggered`] and
+    /// it answered neither its group list (not even late, after
+    /// [`GROUP_LIST_TIMEOUT`]) nor its disarm: whether it could still have
+    /// fired is unknown, so "did not trigger" cannot be trusted (K-355).
+    pub unanswered: Vec<usize>,
     /// Uncertainty of the trigger instant as mapped to the motor devices:
     /// sum of the sensor's and the worst motor device's clock uncertainty
     /// at that instant (zero when all motors are on the sensor device).
@@ -546,6 +571,7 @@ where
         involved: involved.clone(),
         hub,
         armed: true,
+        last_alive: None,
     };
     let res = arm_and_move(
         mv,
@@ -556,6 +582,9 @@ where
         &remote,
         idle,
     );
+    // The wait loop's last lifelines; after an error, none known (the
+    // disarm's lifelines go out at once).
+    guard.last_alive = res.as_ref().ok().and_then(|w| w.last_alive);
     if res.as_ref().map_or(true, |w| w.timed_out) {
         // Never leave a started move running: stop before disarming. Also
         // at the hard deadline with members still moving, so their stop
@@ -564,25 +593,80 @@ where
         // relayed stop still reaches each motor device before its disarm.
         guard.stop_members();
     }
+    // No trigger: does the sensor device still hold the arming? A halt or
+    // reset disarms it, and its motors (if any) need not have stopped
+    // early (K-355). Asked before the disarm, which would drop it anyway; a
+    // trigger after this look still shows in the disarm ack. Lifelines to
+    // every device first and a short timeout: a silent sensor device must
+    // not hold up the disarm by a full client timeout on top of the
+    // disarm's own. A reply that misses the timeout still comes in front of
+    // the disarm ack on the sensor's link and is taken from the events
+    // after the disarm: a slow link is not a silent device.
+    let mut list = ListAsk::NotAsked;
+    if let Ok(w) = &res
+        && !w.already
+        && w.triggered.is_none()
+        && w.fault.is_none()
+    {
+        guard.lifelines();
+        let d = &mut guard.devs[sensor];
+        let rtt = d.clock.recent_rtt().unwrap_or_default();
+        let within = rtt
+            .saturating_mul(GROUP_LIST_TIMEOUT_RTTS)
+            .max(GROUP_LIST_TIMEOUT)
+            .min(d.client.timeout);
+        list = match d.client.request_within::<GroupListEp>(&(), within) {
+            Ok((_, Ok(l))) => ListAsk::Answered(l),
+            Ok((seq, Err(_))) => ListAsk::Late(seq),
+            Err(_) => ListAsk::Unanswered,
+        };
+    }
     let acks = guard.disarm();
+    // Every blocking request from here on goes through the same lifeline
+    // gate, so the bound holds to the end of `run`.
+    let mut life = guard.last_alive;
     let devs = &mut *guard.devs;
+    if let ListAsk::Late(seq) = list {
+        list = match devs[sensor].client.take_response::<GroupListEp>(seq) {
+            Some(Ok(l)) => ListAsk::Answered(l),
+            _ => ListAsk::Unanswered,
+        };
+    }
+    let mut lost_arming = Vec::new();
+    if let ListAsk::Answered(l) = &list
+        && !l.armings.contains(&Some(mv.group))
+    {
+        lost_arming.push(sensor);
+    }
     let wait = res?;
     let wait_timed_out = wait.timed_out;
     // A device that does not answer the disarm (it vanished) is reported;
     // the motor devices' own state decides the outcome.
     let mut acked = Vec::new();
     let mut unreachable = Vec::new();
+    // The first motor device that did not answer: the read-back would only
+    // time out on it again (a second client timeout in a row), so `run`
+    // ends with its error instead.
+    let mut member_lost = None;
     for (d, a) in acks {
         match a {
             Ok(a) => acked.push((d, a)),
             // Silent (timeout) or gone (link error: unplugged, port closed).
-            Err(HostError::Timeout(_) | HostError::Link(_)) => unreachable.push(d),
+            Err(e @ (HostError::Timeout(_) | HostError::Link(_))) => {
+                unreachable.push(d);
+                if motor_devs.contains(&d) && member_lost.is_none() {
+                    member_lost = Some(e);
+                }
+            }
             Err(e) => return Err(e),
         }
     }
+    if let Some(e) = member_lost {
+        return Err(e);
+    }
     if wait.already {
         // Refused at arm: nothing was started.
-        let motors = read_back(devs, &members, None, &[])?;
+        let motors = read_back(devs, &members, None, &[], &mut life)?;
         return Ok(TriggeredReport {
             outcome: Outcome::AlreadyTriggered,
             trigger_tick: None,
@@ -590,6 +674,8 @@ where
             stops: Vec::new(),
             unreachable,
             recovered,
+            lost_arming,
+            unanswered: Vec::new(),
             reference_uncertainty: None,
             late_steps: None,
             step_lags: Vec::new(),
@@ -598,6 +684,7 @@ where
     if !remote.is_empty() && mv.clock.post_samples > 0 {
         for &d in &involved {
             if !unreachable.contains(&d) {
+                lifelines(devs, &mut life);
                 devs[d].sync_clock(mv.clock.post_samples.max(2), Duration::from_millis(2))?;
             }
         }
@@ -649,7 +736,7 @@ where
         });
     }
     let conv: Vec<Option<f64>> = members.iter().map(|m| to_device(m.device, devs)).collect();
-    let mut motors = read_back(devs, &members, Some(&conv), &stops)?;
+    let mut motors = read_back(devs, &members, Some(&conv), &stops, &mut life)?;
     for (r, m) in motors.iter_mut().zip(&members) {
         r.overshoot = r.at_trigger.map(|p| r.final_position - p);
         r.at_trigger_uncertainty = reference_uncertainty.and_then(|u| {
@@ -719,6 +806,16 @@ where
             (d, Duration::from_secs_f64(f64::from(a.max_lag) / rate))
         })
         .collect();
+    // A sensor device that did not answer after a wait with no trigger:
+    // "did not trigger" is not known (K-355).
+    let unanswered = if outcome == Outcome::NotTriggered
+        && matches!(list, ListAsk::Unanswered)
+        && unreachable.contains(&sensor)
+    {
+        vec![sensor]
+    } else {
+        Vec::new()
+    };
     Ok(TriggeredReport {
         outcome,
         trigger_tick,
@@ -726,6 +823,8 @@ where
         stops,
         unreachable,
         recovered,
+        lost_arming,
+        unanswered,
         reference_uncertainty,
         late_steps,
         step_lags,
@@ -814,6 +913,44 @@ where
     Ok(())
 }
 
+/// Fire-and-forget `kiseki/host/alive` to every device before a blocking
+/// request of [`run`] after the wait (the group list, each disarm, each
+/// clock sync, each read-back), once the last ones (`last`: the wait
+/// loop's or these) are [`crate::HOST_ALIVE_INTERVAL`] old, and always
+/// when none is known (after a failed wait). Only the list and the
+/// disarms can time out without ending `run`, and each is preceded by this
+/// gate; so a device hears from the host at least every interval plus one
+/// client timeout and a few round trips, however many devices stop
+/// answering (the idle hook's bound, [`IdleHook`]). On a healthy path
+/// these requests take a few round trips and add no message.
+fn lifelines<L: BlockingLink>(devs: &mut [Device<L>], last: &mut Option<Instant>)
+where
+    L::Error: std::fmt::Debug,
+{
+    let Some(clk) = devs.first().map(|d| d.client.clock().clone()) else {
+        return;
+    };
+    if last.is_some_and(|t| clk.elapsed(t) < crate::HOST_ALIVE_INTERVAL) {
+        return;
+    }
+    for d in devs.iter_mut() {
+        let _ = d.client.send_alive();
+    }
+    *last = Some(clk.now());
+}
+
+/// What the sensor device's group list after a wait with no trigger gave.
+enum ListAsk {
+    /// Not asked (a trigger, a fault, a refused arm, an error).
+    NotAsked,
+    /// The reply.
+    Answered(GroupList),
+    /// No reply within the short timeout yet (request sequence number).
+    Late(u8),
+    /// No reply up to the disarm ack, or the request could not be sent.
+    Unanswered,
+}
+
 /// Stops and disarms the group on every involved device when `run` leaves
 /// early (error or panic). The normal path disarms explicitly.
 struct Guard<'a, L: BlockingLink>
@@ -826,6 +963,9 @@ where
     involved: Vec<usize>,
     hub: Option<&'a Hub>,
     armed: bool,
+    /// When the last lifelines went to every device (the wait loop's or
+    /// [`Guard::lifelines`]'); `None` before the wait loop sent any.
+    last_alive: Option<Instant>,
 }
 
 impl<L: BlockingLink> Guard<'_, L>
@@ -849,6 +989,11 @@ where
         }
     }
 
+    /// [`lifelines`] with the guard's state.
+    fn lifelines(&mut self) {
+        lifelines(self.devs, &mut self.last_alive);
+    }
+
     /// Disarm every involved device (a device-side disarm also stops member
     /// motors that still move) and remove the route.
     ///
@@ -863,10 +1008,17 @@ where
     /// its threshold after the wait loop ended). Motor devices first left
     /// a gap in which such a stop met a device with no arming
     /// ([`Outcome::StopUnconfirmed`]).
+    ///
+    /// Lifelines to every device before each request: a device that does
+    /// not answer costs one client timeout, and two of them in a row (the
+    /// sensor device and a motor device) would otherwise leave every other
+    /// device without a host message past the 1 s minimum host-loss timeout.
     fn disarm(&mut self) -> Vec<(usize, Result<DisarmAck, HostError>)> {
         self.armed = false;
         let mut acks = Vec::new();
-        for &d in &self.involved {
+        for i in 0..self.involved.len() {
+            let d = self.involved[i];
+            self.lifelines();
             acks.push((d, self.devs[d].client.request::<GroupDisarmEp>(&self.group)));
         }
         if let Some(h) = self.hub {
@@ -895,6 +1047,8 @@ struct Wait {
     fault: Option<Fault>,
     /// Members were still moving at the hard deadline.
     timed_out: bool,
+    /// When the wait loop last sent lifelines to every device.
+    last_alive: Option<Instant>,
 }
 
 fn arm_and_move<L: BlockingLink>(
@@ -1045,6 +1199,9 @@ where
     let deadline = end_at + mv.settle;
     let hard_deadline = deadline + Duration::from_secs(2);
     let mut last_alive = clk.now();
+    // Counted from here as the loop counts it (the setup's requests just
+    // went out).
+    w.last_alive = Some(last_alive);
     loop {
         // Abort (Ctrl-C, SIGTERM): the caller stops the members and
         // disarms (the guard path), right away.
@@ -1059,6 +1216,7 @@ where
                 let _ = d.client.send_alive();
             }
             last_alive = clk.now();
+            w.last_alive = Some(last_alive);
         }
         idle(devs).map_err(HostError::Invalid)?;
         for &d in motor_devs.iter().chain(std::iter::once(&sensor)) {
@@ -1183,6 +1341,7 @@ fn read_back<L: BlockingLink>(
     members: &[Member],
     conv: Option<&[Option<f64>]>,
     stops: &[DeviceStop],
+    life: &mut Option<Instant>,
 ) -> Result<Vec<MotorResult>, HostError>
 where
     L::Error: std::fmt::Debug,
@@ -1190,6 +1349,7 @@ where
     let mut out = Vec::new();
     let mut unrun = None;
     for (i, m) in members.iter().enumerate() {
+        lifelines(devs, life);
         let d = &mut devs[m.device];
         let p = d
             .client

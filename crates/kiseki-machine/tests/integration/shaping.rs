@@ -263,7 +263,11 @@ fn stream_digest(sim: &SimPrinter, from: usize) -> (usize, u64) {
 /// (seeded) and the clock model fits other samples, which moves the
 /// host's request timing, same cause (the request count moved from 425
 /// to 424; in the ksk-23tv fix round back to 425).
-const LEGACY_STREAM: (usize, u64) = (425, 0xb5fc_b111_af96_306a);
+/// Again for K-355: a triggered move that ends with no trigger now asks
+/// the sensor device for its group list before the disarm (one round
+/// trip), which shifts the host's request timing after the bring-up's
+/// homing, same cause (the request count moved from 425 to 428).
+const LEGACY_STREAM: (usize, u64) = (428, 0xc465_fd57_1096_a047);
 
 /// The same stream with the default fit (corner tolerance tied to the
 /// merge tolerance, cubic fit; user decision 2026-11-30). Re-recorded
@@ -281,8 +285,9 @@ const LEGACY_STREAM: (usize, u64) = (425, 0xb5fc_b111_af96_306a);
 /// (with the old order the old digests still come out). Again for
 /// ksk-23tv: clock samples dithered by 0 to 1 ms and a new clock fit,
 /// same cause (the request count moved from 344 to 346; re-recorded in
-/// its fix round, same cause).
-const UNSHAPED_STREAM: (usize, u64) = (346, 0x51ff_b517_81b0_27c7);
+/// its fix round, same cause). Again for K-355 (the group-list round trip
+/// before a no-trigger disarm), same cause.
+const UNSHAPED_STREAM: (usize, u64) = (346, 0xb4d7_a786_1031_bcac);
 
 /// [`LEGACY_STREAM`] and [`UNSHAPED_STREAM`] were recorded with the SKR's
 /// device at 20 kHz (500 simulator ticks per motion tick). Since the G0
@@ -311,8 +316,9 @@ const PINNED_TICK: Option<u32> = Some(500);
 /// the range entry height, same cause (all three digests; the legacy
 /// stream's request count moved from 424 to 425 with it). Again for
 /// ksk-23tv: clock samples dithered by 0 to 1 ms and a new clock fit,
-/// same cause (re-recorded in its fix round, same cause).
-const UNSHAPED_STREAM_10K: (usize, u64) = (344, 0x3f3e_b5d0_7da7_9f03);
+/// same cause (re-recorded in its fix round, same cause). Again for K-355
+/// (the group-list round trip before a no-trigger disarm), same cause.
+const UNSHAPED_STREAM_10K: (usize, u64) = (344, 0x07aa_5f86_0791_8b2d);
 
 /// A segment request as the simulated device logs it (motor, stream
 /// start, segment).

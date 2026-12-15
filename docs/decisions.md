@@ -281,7 +281,10 @@ history at revision `d90c92ab`.
   has sat Faulted for `faulted-release-timeout` (default 600 s)
   (2026-11-26).
 - A homing approach that ends without a trigger and with a motor short of
-  its planned end faults the machine (user, 2026-12-02).
+  its planned end faults the machine (user, 2026-12-02). So does one whose
+  sensor device lost its arming (halted or reset from outside) or answered
+  neither its group list nor its disarm in time; this covers homing,
+  probe-at-point descents and the guarded eddy travel (user, 2026-12-15).
 - Driver current and chopper may be changed on an enabled motor at
   standstill (no release); driver register writes are still refused while
   the motor moves (user, 2026-12-06).

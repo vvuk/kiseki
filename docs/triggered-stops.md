@@ -457,13 +457,27 @@ mirror's position at `now`.
      other error fail the move;
   6. waits for the trigger and a stop report from every motor device, a
      fault, or the planned end plus `settle` (50 ms) with all members idle;
+  6b. after a wait that ended with no trigger, no fault and no refused
+     arm, sends `kiseki/host/alive` to every device and asks the sensor
+     device for its group list (`kiseki/group/list`) with a short timeout
+     (`GROUP_LIST_TIMEOUT`, 50 ms, or four of the link's recent round
+     trips if longer, at most the 500 ms client timeout). A reply that
+     misses it still arrives in front of the disarm ack on the sensor's
+     ordered link and is taken from the client's events after the
+     disarm, so a slow link is never read as a silent device. An arming
+     no longer held (a halt or reset disarms everything) goes in
+     `lost_arming` (K-355). A silent sensor device costs this timeout
+     plus its disarm's client timeout. A halt between this list and the
+     disarm is not seen;
   7. on any error, and at the hard deadline with members still moving,
      first queues `group/stop` to every motor device (without waiting on
      any link, so the ordering below still holds); then, on
      every exit (a drop guard covers panics and early returns), disarms
      every device, which also stops members still moving; the acks are the
      authoritative trigger and stop ticks; a device that does not answer is
-     listed in `unreachable`. The sensor device is disarmed first
+     listed in `unreachable`; a motor device among them ends `run` with
+     its error (the read-back would only time out on it again). The
+     sensor device is disarmed first
      (ksk-38qu): after its ack no trigger can fire, and a trigger that
      fired before it is in front of the ack on the sensor's link, so the
      relay has already queued the stop on every motor link (the reader
@@ -475,7 +489,18 @@ mirror's position at `now`.
      ended). With the motor devices disarmed first, such a stop met a
      device with no arming and the move ended `StopUnconfirmed`
      (simulator test
-     `trigger_between_the_wait_and_the_disarm_is_a_confirmed_stop`);
+     `trigger_between_the_wait_and_the_disarm_is_a_confirmed_stop`).
+     Lifelines: before every blocking request after the wait (the group
+     list of step 6b, each disarm, each clock sync of step 8, each read
+     of step 9) a `kiseki/host/alive` goes to every device once the last
+     ones are `HOST_ALIVE_INTERVAL` (250 ms) old, always after a failed
+     wait. Only the list and the disarms can time out without ending
+     `run`, so from the end of the wait to the return of `run` no device
+     waits more than 250 ms plus one client timeout (500 ms) and a few
+     round trips for a host message, however many devices stop answering
+     (kiseki-host tests `a_motor_device_silent_after_the_wait_...`,
+     `a_local_device_silent_after_the_wait_...`,
+     `two_silent_devices_at_the_disarm_...`);
   8. for a spanning group, takes `post_samples` (8) more clock samples on
      every involved device, so the trigger instant lies between samples;
   9. reads every member's final position and checks it bit-exactly against
@@ -506,7 +531,14 @@ mirror's position at `now`.
   `Fault(f)`, `StopUnconfirmed(devices)` when the
   trigger fired but a motor device recorded no real stop, or
   `StoppedAtDeadline` when members were still moving at the hard deadline
-  and the stop of step 7 stopped them), `recovered` leftovers, the sensor's
+  and the stop of step 7 stopped them), `recovered` leftovers,
+  `lost_arming` (the sensor device, when after a wait with no trigger,
+  fault or already-triggered, its group list, asked just before the
+  disarm, no longer holds the arming: it was halted or reset and could not
+  fire, K-355), `unanswered` (the sensor device, when the outcome is
+  `NotTriggered` and it answered neither the group list of step 6b (not
+  even late) nor its disarm: whether it could still fire is unknown), the
+  sensor's
   trigger tick, `reference_uncertainty` (sensor plus worst motor device
   clock uncertainty at the trigger instant; zero for a local group), and
   per motor: the trigger tick converted to its device, the position at that

@@ -464,7 +464,26 @@ fn trident_bind(perturb: Option<u64>) -> Rec {
 /// (fixture, stream, count, digest, checkpoints). Recorded on `main`
 /// 2d3c2c31 (K-588); the stream start ticks, the status and telemetry
 /// positions and the `trident_bind` fixture added in the fix round (the
-/// segments themselves unchanged). See the module docs before changing a line.
+/// segments themselves unchanged). Re-recorded for K-355 (`ender3` and
+/// `trident_eddy` only): a triggered move that ends with no trigger now
+/// asks the sensor device for its group list before the disarm (one round
+/// trip); that shifts the eddy probe's sampling against the later
+/// approaches, so the eddy Z homing result moved by about 10 nm and the
+/// `trident_eddy` guard stop's trigger point by about 0.4 mm along the
+/// 200 mm/s travel (about 2 ms); segment counts unchanged. Re-recorded
+/// in the K-355 fix round (`trident_ztilt` only): the lifelines the
+/// disarm now sends once the wait loop's last ones are a
+/// `HOST_ALIVE_INTERVAL` old went out once there, so two stream start
+/// ticks moved (0.27 and 0.6 ms) and the Z re-home's slow approach
+/// measured 0.1 µm more overshoot; segments, shifts, travels and final
+/// positions unchanged. Re-recorded in the K-355 second fix round
+/// (`trident_ztilt`, `trident_mesh_print`, `trident_eddy`): lifelines now
+/// also go out before the clock syncs and read-backs after a disarm once
+/// due, which moved later requests in virtual time; segment counts are
+/// unchanged, the switch-probe stops moved by one Z µstep (mesh points by
+/// up to 0.7 µm, the print's final Z by one µstep), the eddy guard's
+/// trigger point by 0.016 mm along its 200 mm/s travel and the X/Y re-home
+/// after it by a few µsteps. See the module docs before changing a line.
 const GOLDEN: &[(&str, &str, usize, u64, &str)] = &[
     (
         "corexy_accel",
@@ -534,36 +553,36 @@ const GOLDEN: &[(&str, &str, usize, u64, &str)] = &[
         "ender3",
         "events",
         10,
-        0xd9d91fbd84f7d169,
-        "50fcdf2845e7531c8ebf5904e725d5d8b915d169",
+        0x9c9fe594fba3a1fa,
+        "50fcdf2824013ae40f114b7ee6ab524a8480a1fa",
     ),
     (
         "ender3",
         "main/0",
         396,
-        0xf6bde73b679e3315,
-        "1ba6dc8e4a9bf906f3757b7e9867c5444e7f118fbf00042928a047f3af84a65c1b596366ef1e70aa2f17ddb033202456",
+        0x49fe0d6b7a00262d,
+        "1ba63dc817e5edcdee1a9470c5aa27af2f78b3b82a080dfd8309c415cca6587a6e6c2f7f61e6d6a95505ac421aa2095f",
     ),
     (
         "ender3",
         "main/1",
         378,
-        0x5e3b5969556834f7,
-        "34bd29b4f0048efeedfccbeab0c9409f0def0a32dec33a3bb6eccb8ae26de386dd2bb2f9a77bfb5eaeb16e576456",
+        0x0a313208bb89940e,
+        "34bd0fe32069fa87c86f29d189d62e8f1ecca2859f4f5123134c436cf524f6ea853e1b2a7415dbbba5dc99e505d0",
     ),
     (
         "ender3",
         "main/2",
         92,
-        0xe35d8a2d49b5837f,
-        "c60b91203c38af7ae162",
+        0x527d0958439240b2,
+        "f5fdce708f10a082fde9",
     ),
     (
         "ender3",
         "main/3",
         176,
-        0x91b68ce30fabd640,
-        "8063f664bf7ae65058e767618d43d561c97b46c4d640",
+        0xbf80fc2d1adfa6c9,
+        "bf76b546ad491846febccc0664a720e0407e7427a6c9",
     ),
     (
         "ender3",
@@ -633,43 +652,43 @@ const GOLDEN: &[(&str, &str, usize, u64, &str)] = &[
         "trident_eddy",
         "events",
         10,
-        0xee0f34b345bdd59e,
-        "b87789303b28b04aff4ea5b8b1f9cbf45fcbd59e",
+        0x54413492340d28a4,
+        "b87789306f0df9e7a708bbff1917b507913e28a4",
     ),
     (
         "trident_eddy",
         "main/0",
         35,
-        0xde0d62cad9fbaa85,
-        "cecadffb6ee463c4470aab1fae73e5ad26e9758d0788f08d21c2ee7290a89e43f79d5ee33b65157086bb432bb8514ca7fbdb22b153ba2971a5bc71f9b2bd6178a43c76b0aa85",
+        0x1a1fbad0ca698514,
+        "cecadffb6ee463c4470aab1fae73e5ad26e9758d0788f08d21c2ee7290a89e43f79d004776b9210cec8904e96e271bcd99750763932586e673ad2153002f219e9fe01c1f8514",
     ),
     (
         "trident_eddy",
         "main/1",
         35,
-        0xbbc24c4865d09ad0,
-        "cecadffb6ee463c4470aab1fae73e5adaca90e86f42739ae6d12e3f6d77d4cae3e5e02b180bd3ff7d9587e09cbcbcd8d5db5e023a403c9233a1e77775af4737d4029c4399ad0",
+        0x458533fa7b8ab8a4,
+        "cecadffb6ee463c4470aab1fae73e5adaca90e86f42739ae6d12e3f6d77d4cae3e5e00a9f0352eef026267534efd192b4cd720d57e487fb5fd77c2edc62c014b90197f23b8a4",
     ),
     (
         "trident_eddy",
         "main/2",
         23,
-        0x72fd3d3ed2ac2637,
-        "cecadffb625f0b2378f907dd44dccc7805ae94990ea7697b8012ae6aef8908c1580f09c92b05dbf4f8fc289c2637",
+        0x172799e685b84f2d,
+        "cecadffbef81bfe5207338105bd3cdb51d5559040da056368591737f648c700fc9aeb2fa04c83e0b2857abea4f2d",
     ),
     (
         "trident_eddy",
         "main/3",
         23,
-        0x72fd3d3ed2ac2637,
-        "cecadffb625f0b2378f907dd44dccc7805ae94990ea7697b8012ae6aef8908c1580f09c92b05dbf4f8fc289c2637",
+        0x172799e685b84f2d,
+        "cecadffbef81bfe5207338105bd3cdb51d5559040da056368591737f648c700fc9aeb2fa04c83e0b2857abea4f2d",
     ),
     (
         "trident_eddy",
         "main/4",
         23,
-        0x72fd3d3ed2ac2637,
-        "cecadffb625f0b2378f907dd44dccc7805ae94990ea7697b8012ae6aef8908c1580f09c92b05dbf4f8fc289c2637",
+        0x172799e685b84f2d,
+        "cecadffbef81bfe5207338105bd3cdb51d5559040da056368591737f648c700fc9aeb2fa04c83e0b2857abea4f2d",
     ),
     (
         "trident_eddy",
@@ -684,43 +703,43 @@ const GOLDEN: &[(&str, &str, usize, u64, &str)] = &[
         "trident_mesh_print",
         "events",
         5,
-        0x6a794c574f7651bb,
-        "b8778930a573240351bb",
+        0xd22a069b6e0239ac,
+        "b8778930a57370d839ac",
     ),
     (
         "trident_mesh_print",
         "main/0",
         508,
-        0x1852f59cbb98e69d,
-        "b0f95b1456a33e4370cdcb03c0e6a10ee3acfdba670e9822a2af273c33fc70698a370811a2db25a2b08655c3590420ee6a3a491a0b78c886f2d03b929c9e",
+        0x6bacae703151dbac,
+        "b0f9f666d283136922187945c253945c4edbf900c9a4bde896c6f4c5efc4a8a3ca00748c7a23b9f6aac81020bf2420e164eb31ba555a2ec20eef97010d65",
     ),
     (
         "trident_mesh_print",
         "main/1",
         499,
-        0x2064253899777b9b,
-        "3172192c72dd96695fbc35942ee9df372e5bfb6f3a02acd34c361b47f08d7171ef7d6c75ccfef205fe67f45ad31b2da60811b38f82ef0926ab9e51cb8db2",
+        0xb810d168ebd9e4e2,
+        "3172f9ea07fbc40de605cb04454d65e453afb6c9b8e4338c76d4db2ddcf0c3f6e255bd3bce0aff7f1d0ebbaa411f674587b9863fa722c97f7d5452b1a63d",
     ),
     (
         "trident_mesh_print",
         "main/2",
         146,
-        0x09d946d93b49f3a7,
-        "77521870dcfa7ce5f22635f4d8dd31d3926a",
+        0x78b6ddab582c925f,
+        "7752fda3c92a1bbb40bf6cdc69a47cb9cd22",
     ),
     (
         "trident_mesh_print",
         "main/3",
         146,
-        0x09d946d93b49f3a7,
-        "77521870dcfa7ce5f22635f4d8dd31d3926a",
+        0x78b6ddab582c925f,
+        "7752fda3c92a1bbb40bf6cdc69a47cb9cd22",
     ),
     (
         "trident_mesh_print",
         "main/4",
         146,
-        0x09d946d93b49f3a7,
-        "77521870dcfa7ce5f22635f4d8dd31d3926a",
+        0x78b6ddab582c925f,
+        "7752fda3c92a1bbb40bf6cdc69a47cb9cd22",
     ),
     (
         "trident_mesh_print",
@@ -733,8 +752,8 @@ const GOLDEN: &[(&str, &str, usize, u64, &str)] = &[
         "trident_mesh_print",
         "tool/0",
         179,
-        0x17305209dc154370,
-        "a1f4e2ee3b97ef765ee0d0e6cec2477c9b0819110d06",
+        0x32b5b962d2a1589a,
+        "247a02c50cff43b09428f4e0ccdc5b0980e7e344f915",
     ),
     (
         "trident_mesh_print",
@@ -747,43 +766,43 @@ const GOLDEN: &[(&str, &str, usize, u64, &str)] = &[
         "trident_ztilt",
         "events",
         5,
-        0x61a5688af83ea15f,
-        "b8778930ad88d1aea15f",
+        0xdf4eb81efd4f0093,
+        "b8778930ad88dcf20093",
     ),
     (
         "trident_ztilt",
         "main/0",
         38,
-        0x73e1210bfeec17ac,
-        "5e4e1727ca3cc69cb3e28e24d866363003b00db64a2fe25efe1483dba54bb0f927e28f1b028f57483c95d4c11be1587cb63666f78b225a756c1ed719b14d4afd1ab0a8e139a047628fd317ac",
+        0x8da3d9ce5f4b6cc0,
+        "5e4e1727ca3cc69cb3e28e24d866363003b00db64a2fe25efe1483dba54bb0f927e28f1b028f57483c95d4c11be1587cb63666f78b225a756c1ed719b14d4afd1ab0a8e139a060b6087f6cc0",
     ),
     (
         "trident_ztilt",
         "main/1",
         38,
-        0xad4d5eb7ac0dfea2,
-        "5e4e1727ca3cc69cb3e28e24d866363005801bfd678e9bd7034c1d0b36da3172f92051602eb970643200b5316cf00d766f0a0a3ee7957b40973fe36f64f50da4812a0a36755a1c367122fea2",
+        0x7c8487179cbf8c6a,
+        "5e4e1727ca3cc69cb3e28e24d866363005801bfd678e9bd7034c1d0b36da3172f92051602eb970643200b5316cf00d766f0a0a3ee7957b40973fe36f64f50da4812a0a36755a27fe02ca8c6a",
     ),
     (
         "trident_ztilt",
         "main/2",
         104,
-        0xb790392cca940d99,
-        "c26ed13d9afa3fbffcf3356b",
+        0xd1e8188650d5d564,
+        "c26ed13d9afa3fbffcf37f15",
     ),
     (
         "trident_ztilt",
         "main/3",
         104,
-        0x0efef785a677c54d,
-        "c26ed13d9afaec0b7994a1e7",
+        0x64b6bc2bbc0381f0,
+        "c26ed13d9afaec0b7994e2d1",
     ),
     (
         "trident_ztilt",
         "main/4",
         104,
-        0x3dc758a6c62a086d,
-        "c26ed13d9afaac8b2d37e307",
+        0x36b48154b8eb5e60,
+        "c26ed13d9afaac8b2d374701",
     ),
     (
         "trident_ztilt",

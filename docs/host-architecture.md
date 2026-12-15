@@ -791,13 +791,47 @@ sensorless and eddy-probe homing share this (`Inner::ended_early`,
 `a_device_halted_from_outside_mid_approach_...`); probe-at-point
 descents (Z tilt, switch-probe bed mesh) do the same, worded "probing:
 device(s) ... stopped the motors ..." (`tests/integration/ztilt.rs`
-`a_device_halted_mid_descent_...`). Each device is named once. Known
-limit: only a halt of a device that drives a motor of the approach is
-detected. A device that holds only the sensor (relayed trigger: the
-Trident toolhead probe, the Eddy USB) halted mid-approach is not: the
-motor device runs to its planned end, and the old "did not trigger" with
-the machine Ready comes back (a wrong message; no wrong result is
-accepted, the axis stays unhomed; ksk-2qdz). A healthy missed
+`a_device_halted_mid_descent_...`). Each device is named once. A
+device that holds only the sensor (relayed trigger: the Trident toolhead
+probe, the Eddy USB) halted mid-approach usually stops the motors through
+the motor device's keepalive (a `KeepaliveLost` device fault). Halted in
+the last keepalive timeout before the disarm (the motors at their planned
+end, during the settle), it stops nothing; so after a wait with no
+trigger the host asks the sensor device for its group list just before
+the disarm, and an arming that is gone (a halt or reset disarms
+everything) is reported in `TriggeredReport::lost_arming`. `ended_early`
+counts that too, so the machine faults with "device(s) <name> holding
+the trigger lost its arming during the approach with no trigger (halted
+or reset from outside)" instead of "did not trigger" (K-355, no wire
+change; tests `homing_halted.rs`
+`a_sensor_only_device_halted_at_the_end_of_the_approach_...`,
+kiseki-host `sensor_device_halted_mid_move_is_reported_as_lost_arming`).
+The guarded eddy travel and probe-at-point descents share the check.
+A sensor device that answers neither the group list (not even late:
+a reply that misses the list's short timeout still arrives before the
+disarm ack and counts) nor its disarm is reported in
+`TriggeredReport::unanswered`, and `ended_early` counts that as well
+(user, 2026-12-15, `docs/decisions.md`): the machine faults with
+"device(s) <name> holding the trigger did not answer in time after the
+approach with no trigger". This holds for a guarded eddy travel too, so
+a sensor link that stalls through its disarm at the end of a travel
+faults the machine mid-print; a link that only got slower (test
+`a_sensor_link_that_slows_at_the_end_of_the_approach_is_a_healthy_miss`)
+does not. A sensor device that is fully silent there usually also trips
+the motor device's keepalive, and the machine faults with that device
+fault instead (`a_sensor_only_device_silent_at_the_end_...`). A silent
+sensor device costs the list's timeout (50 ms) plus its disarm's 500 ms
+client timeout. Before every blocking request after the wait the host
+sends every device a lifeline once the last ones are 250 ms old, and a
+motor device that did not answer its disarm ends the run instead of
+being read back; so up to the return of the triggered move no device
+waits longer than 250 ms plus one client timeout and a few round trips
+for a host message, under the 1 s minimum host-loss timeout
+(`docs/triggered-stops.md`, `run` step 7). Remaining limit: a halt
+between the group list and the disarm is not seen (the result is "did
+not trigger" with the machine Ready). The extra round trip costs every
+no-trigger triggered move (an eddy guarded travel above all) one request
+before its disarm. A healthy missed
 trigger (every motor ran to the planned end) stays a `Homing` error and
 the machine Ready. Measured (simulator): local
 endstops reference error 0 µsteps; relayed toolhead Z probe with 1.0 /

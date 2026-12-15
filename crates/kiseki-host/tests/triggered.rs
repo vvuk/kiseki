@@ -58,6 +58,8 @@ struct Rig {
     sims: Vec<SimHandle>,
     hub: Hub,
     clock: Clock,
+    /// Per device: the (host -> device, device -> host) delay handles.
+    delays: Vec<(DelayHandle, DelayHandle)>,
 }
 
 /// `delays[i]` = (host -> device, device -> host) delay for device `i`.
@@ -71,6 +73,7 @@ fn rig_jitter(drift_ppm: &[f64], delays: &[(Duration, Duration)], jitter: Durati
     let mut hub = Hub::new();
     let mut sims = Vec::new();
     let mut links = Vec::new();
+    let mut handles = Vec::new();
     for (i, (&drift, &(down, up))) in drift_ppm.iter().zip(delays).enumerate() {
         let (h, d) = link_pair(&clock, 255, i as u64);
         let set = |dh: DelayHandle, v| dh.set(v);
@@ -78,6 +81,7 @@ fn rig_jitter(drift_ppm: &[f64], delays: &[(Duration, Duration)], jitter: Durati
         set(d.delay_handle(), up);
         set(h.jitter_handle(), jitter);
         set(d.jitter_handle(), jitter);
+        handles.push((h.delay_handle(), d.delay_handle()));
         sims.push(spawn_virtual(
             d,
             SimConfig {
@@ -97,6 +101,7 @@ fn rig_jitter(drift_ppm: &[f64], delays: &[(Duration, Duration)], jitter: Durati
         sims,
         hub,
         clock,
+        delays: handles,
     }
 }
 
@@ -563,6 +568,344 @@ fn sensor_device_vanishing_stops_group_via_keepalive() {
     assert!(m.final_position < m.planned_end);
     let f = r.devs[0].client.clear_fault().unwrap().unwrap();
     assert_eq!(f.code, FaultCode::KeepaliveLost);
+}
+
+/// K-355: the device that holds only the sensor is halted from outside
+/// mid-move, and its keepalive does not stop the motors before their end
+/// (here a long timeout; on a machine, a halt in the last keepalive
+/// timeout of the approach). The motors run to the planned end with no
+/// trigger, but the report names the sensor device as having lost the
+/// arming, so the caller does not take it for a healthy miss. A healthy
+/// miss lists nothing.
+#[test]
+fn sensor_device_halted_mid_move_is_reported_as_lost_arming() {
+    let mut r = relayed_rig();
+    endstop(&r, 1, 0, 100_000);
+    let mut mv = TriggeredMove::new(
+        GroupRef { group: 2, seq: 5 },
+        members(0, &[0], &homing_move(8000)),
+        trigger_on(1),
+    );
+    mv.keepalive.timeout = Duration::from_secs(10);
+    let rep = std::thread::scope(|s| {
+        let sim1 = &r.sims[1];
+        let sim0 = &r.sims[0];
+        let h = r
+            .clock
+            .spawn_scoped(s, "halt", move || {
+                wait_moved(sim0, 500);
+                sim1.halt_device();
+            })
+            .unwrap();
+        let rep = run_ok(&mv, &mut r.devs, Some(&r.hub));
+        h.join().unwrap();
+        rep
+    });
+    assert_eq!(rep.outcome, Outcome::NotTriggered, "{rep:#?}");
+    assert_eq!(rep.motors[0].final_position, rep.motors[0].planned_end);
+    assert_eq!(rep.lost_arming, [1], "{rep:#?}");
+    // A healthy miss: the sensor device still held the arming.
+    let mut mv = TriggeredMove::new(
+        GroupRef { group: 2, seq: 6 },
+        members(0, &[0], &homing_move(300)),
+        trigger_on(1),
+    );
+    mv.keepalive.timeout = Duration::from_secs(10);
+    let rep = run_ok(&mv, &mut r.devs, Some(&r.hub));
+    assert_eq!(rep.outcome, Outcome::NotTriggered);
+    assert!(rep.lost_arming.is_empty(), "{rep:#?}");
+    assert!(rep.unanswered.is_empty(), "{rep:#?}");
+}
+
+/// K-355 review finding 1: the sensor device goes silent at the very end
+/// of a missed move (no keepalive stop: a long keepalive timeout here, so
+/// that only host loss is measured). Its group list and its disarm both
+/// time out; the motor device, on the shortest host-loss timeout a device
+/// accepts (1 s), must keep hearing from the host meanwhile and keep its
+/// drivers enabled. The report names the silent sensor device as
+/// `unanswered` (finding 3), so a caller does not take it for a miss.
+#[test]
+fn a_silent_sensor_device_after_a_miss_does_not_release_the_motor_drivers() {
+    let mut r = relayed_rig();
+    r.devs[0]
+        .client
+        .host_timeout(Some(HostTimeout::Millis(HOST_TIMEOUT_MIN_MS)))
+        .unwrap();
+    endstop(&r, 1, 0, 100_000);
+    let mut mv = TriggeredMove::new(
+        GroupRef { group: 2, seq: 5 },
+        members(0, &[0], &homing_move(3000)),
+        trigger_on(1),
+    );
+    mv.keepalive.timeout = Duration::from_secs(10);
+    let rep = std::thread::scope(|s| {
+        let sim1 = &r.sims[1];
+        let sim0 = &r.sims[0];
+        let h = r
+            .clock
+            .spawn_scoped(s, "mute", move || {
+                wait_moved(sim0, 2995);
+                sim1.mute(true);
+            })
+            .unwrap();
+        let rep = run_ok(&mv, &mut r.devs, Some(&r.hub));
+        h.join().unwrap();
+        rep
+    });
+    println!("{rep:#?}");
+    assert_eq!(rep.outcome, Outcome::NotTriggered, "{rep:#?}");
+    assert_eq!(rep.unreachable, [1], "{rep:#?}");
+    assert_eq!(rep.unanswered, [1], "{rep:#?}");
+    assert!(rep.lost_arming.is_empty(), "{rep:#?}");
+    assert!(
+        r.sims[0].outputs().enabled.iter().all(|&e| e),
+        "drivers released: {:?}",
+        r.sims[0].outputs().enabled
+    );
+    assert_eq!(r.devs[0].client.clear_fault().unwrap(), None);
+}
+
+/// K-355 delta review finding 4: the short group-list timeout on its
+/// own. A sensor device silent at the end of a miss costs the list's
+/// short timeout (`GROUP_LIST_TIMEOUT`, 50 ms) plus one disarm timeout
+/// (500 ms) over the same healthy miss, not two client timeouts (less the
+/// skipped post-move clock samples of the silent device).
+#[test]
+fn a_silent_sensor_device_costs_the_short_list_timeout_and_one_disarm_timeout() {
+    let one = |mute: bool| -> (Duration, TriggeredReport) {
+        let mut r = relayed_rig();
+        endstop(&r, 1, 0, 100_000);
+        let mut mv = TriggeredMove::new(
+            GroupRef { group: 2, seq: 5 },
+            members(0, &[0], &homing_move(3000)),
+            trigger_on(1),
+        );
+        mv.keepalive.timeout = Duration::from_secs(10);
+        let clk = r.clock.clone();
+        std::thread::scope(|s| {
+            let sim1 = &r.sims[1];
+            let sim0 = &r.sims[0];
+            let h = r
+                .clock
+                .spawn_scoped(s, "mute", move || {
+                    wait_moved(sim0, 2995);
+                    sim1.mute(mute);
+                })
+                .unwrap();
+            let t0 = clk.now();
+            let rep = run_ok(&mv, &mut r.devs, Some(&r.hub));
+            let took = clk.elapsed(t0);
+            h.join().unwrap();
+            (took, rep)
+        })
+    };
+    let (healthy, rep) = one(false);
+    assert!(rep.unanswered.is_empty(), "{rep:#?}");
+    let (silent, rep) = one(true);
+    assert_eq!(rep.unanswered, [1], "{rep:#?}");
+    let extra = silent.saturating_sub(healthy);
+    println!("healthy {healthy:?}, silent {silent:?}, extra {extra:?}");
+    let list = kiseki_host::trigger::GROUP_LIST_TIMEOUT;
+    let disarm = Duration::from_millis(500);
+    assert!(
+        extra > disarm - list && extra < disarm + list + Duration::from_millis(30),
+        "extra {extra:?}: expected the list's {list:?} plus one disarm timeout"
+    );
+}
+
+/// The disarm's worst case before K-355 too: two devices of the move (the
+/// sensor device and a motor device) go silent at the end, so the wait's
+/// position read and two disarms time out in a row (1.5 s). A device
+/// outside the move (1 s host-loss timeout) gets no group stop or disarm
+/// and must keep hearing from the host through the lifelines.
+#[test]
+fn two_silent_devices_at_the_disarm_do_not_release_the_others_drivers() {
+    let mut r = rig(
+        &[75.0, -120.0, 40.0, -30.0],
+        &[
+            (Duration::from_micros(1500), Duration::from_micros(1500)),
+            (Duration::from_micros(1000), Duration::from_micros(1000)),
+            (Duration::from_micros(1200), Duration::from_micros(1200)),
+            (Duration::from_micros(1100), Duration::from_micros(1100)),
+        ],
+    );
+    for d in [0, 3] {
+        r.devs[d]
+            .client
+            .host_timeout(Some(HostTimeout::Millis(HOST_TIMEOUT_MIN_MS)))
+            .unwrap();
+    }
+    endstop(&r, 1, 0, 100_000);
+    // Device 2 first: its position read comes before device 0's.
+    let mut motors = members(2, &[0], &homing_move(3000));
+    motors.extend(members(0, &[0], &homing_move(3000)));
+    let mut mv = TriggeredMove::new(GroupRef { group: 2, seq: 7 }, motors, trigger_on(1));
+    mv.keepalive.timeout = Duration::from_secs(10);
+    let res = std::thread::scope(|s| {
+        let sim1 = &r.sims[1];
+        let sim2 = &r.sims[2];
+        let sim0 = &r.sims[0];
+        let h = r
+            .clock
+            .spawn_scoped(s, "mute", move || {
+                wait_moved(sim0, 2995);
+                sim1.mute(true);
+                sim2.mute(true);
+            })
+            .unwrap();
+        let res = run(&mv, &mut r.devs, Some(&r.hub));
+        h.join().unwrap();
+        res
+    });
+    println!("{res:#?}");
+    assert!(matches!(res, Err(HostError::Timeout(_))), "{res:#?}");
+    for d in [0, 3] {
+        assert!(
+            r.sims[d].outputs().enabled.iter().all(|&e| e),
+            "device {d} drivers released: {:?}",
+            r.sims[d].outputs().enabled
+        );
+        assert_eq!(r.devs[d].client.clear_fault().unwrap(), None, "device {d}");
+    }
+}
+
+/// One run of the silent-device sweep (K-355 delta review finding 1):
+/// three devices on the relayed rig's links (1.5, 1.0, 1.2 ms each way),
+/// a 3000-µstep miss of motor 0 on device 0 with the trigger on `sensor`
+/// (1: relayed, device 2 outside the move; 0: local, devices 1 and 2
+/// outside), keepalive 10 s (host loss alone is measured). Device 0 goes
+/// silent `off` after its motor reached 2990 µsteps: just before or after
+/// the wait's last position poll, its disarm or the read-back. Every
+/// other device runs the shortest host-loss timeout (1 s). Returns, per
+/// other device, whether its drivers stayed enabled and its fault. Swept
+/// over 52 to 62 ms in 0.4 ms steps: on this rig, before the fix, every
+/// instant from 54.0 to 60.4 ms released the others' drivers (relayed: a
+/// timed-out disarm, then a read-back of the same device; local: also the
+/// group list first).
+fn silent_after_wait(sensor: usize, off: Duration) -> Vec<(usize, bool, Option<Fault>)> {
+    let mut r = rig(
+        &[75.0, -120.0, 40.0],
+        &[
+            (Duration::from_micros(1500), Duration::from_micros(1500)),
+            (Duration::from_micros(1000), Duration::from_micros(1000)),
+            (Duration::from_micros(1200), Duration::from_micros(1200)),
+        ],
+    );
+    for d in [1, 2] {
+        r.devs[d]
+            .client
+            .host_timeout(Some(HostTimeout::Millis(HOST_TIMEOUT_MIN_MS)))
+            .unwrap();
+    }
+    endstop(&r, sensor, 0, 100_000);
+    let mut mv = TriggeredMove::new(
+        GroupRef { group: 2, seq: 5 },
+        members(0, &[0], &homing_move(3000)),
+        trigger_on(sensor),
+    );
+    mv.keepalive.timeout = Duration::from_secs(10);
+    let res = std::thread::scope(|s| {
+        let sim0 = &r.sims[0];
+        let h = r
+            .clock
+            .spawn_scoped(s, "mute", move || {
+                wait_moved(sim0, 2990);
+                sim0.time().sleep(off);
+                sim0.mute(true);
+            })
+            .unwrap();
+        let res = run(&mv, &mut r.devs, Some(&r.hub));
+        h.join().unwrap();
+        res
+    });
+    // Read right when `run` returned: a host loss seen here happened
+    // inside it.
+    let enabled: Vec<bool> = [1, 2]
+        .iter()
+        .map(|&d| r.sims[d].outputs().enabled.iter().all(|&e| e))
+        .collect();
+    println!(
+        "off {:.1} ms: {}",
+        off.as_secs_f64() * 1e3,
+        match &res {
+            Ok(rep) => format!("{:?}", rep.outcome),
+            Err(e) => format!("{e:?}"),
+        }
+    );
+    [1, 2]
+        .iter()
+        .zip(enabled)
+        .map(|(&d, en)| (d, en, r.devs[d].client.clear_fault().unwrap()))
+        .collect()
+}
+
+fn silent_sweep(sensor: usize, from_us: u64, to_us: u64) {
+    let mut bad = Vec::new();
+    for off in (from_us..=to_us).step_by(400) {
+        for (d, en, f) in silent_after_wait(sensor, Duration::from_micros(off)) {
+            if !en || f.is_some() {
+                bad.push(format!("off {off} us: device {d} enabled {en} fault {f:?}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// Relayed: the motor device goes silent around the end of the wait; the
+/// sensor device and the device outside the move keep their drivers.
+#[test]
+fn a_motor_device_silent_after_the_wait_does_not_release_the_others() {
+    silent_sweep(1, 52_000, 62_000);
+}
+
+/// Local: the device with the sensor and the motors goes silent around the
+/// end of the wait (group list, disarm and read-back all time out on it);
+/// the devices outside the move keep their drivers.
+#[test]
+fn a_local_device_silent_after_the_wait_does_not_release_the_others() {
+    silent_sweep(0, 52_000, 62_000);
+}
+
+/// K-355 delta review finding 2: the sensor device's link slows to 26 to
+/// 40 ms each way halfway through a missed move (a busy hub), with the
+/// machine's keepalive (10 ms / 50 ms, which still holds). Its group list
+/// misses its short timeout, judged by the round trips from before the
+/// move, but answers before the disarm ack: a healthy miss, neither
+/// `unanswered` nor `lost_arming`.
+#[test]
+fn a_sensor_link_that_slows_mid_move_is_a_healthy_miss() {
+    for d_ms in [26u64, 30, 35, 40] {
+        let mut r = relayed_rig();
+        endstop(&r, 1, 0, 100_000);
+        let mv = TriggeredMove::new(
+            GroupRef { group: 2, seq: 5 },
+            members(0, &[0], &homing_move(3000)),
+            trigger_on(1),
+        );
+        let (down, up) = (r.delays[1].0.clone(), r.delays[1].1.clone());
+        let rep = std::thread::scope(|s| {
+            let sim0 = &r.sims[0];
+            let h = r
+                .clock
+                .spawn_scoped(s, "slow", move || {
+                    wait_moved(sim0, 1500);
+                    down.set(Duration::from_millis(d_ms));
+                    up.set(Duration::from_millis(d_ms));
+                })
+                .unwrap();
+            let rep = run_ok(&mv, &mut r.devs, Some(&r.hub));
+            h.join().unwrap();
+            rep
+        });
+        println!(
+            "{d_ms} ms: {:?} unanswered {:?}",
+            rep.outcome, rep.unanswered
+        );
+        assert_eq!(rep.outcome, Outcome::NotTriggered, "{d_ms} ms: {rep:#?}");
+        assert!(rep.unanswered.is_empty(), "{d_ms} ms: {rep:#?}");
+        assert!(rep.lost_arming.is_empty(), "{d_ms} ms: {rep:#?}");
+        assert!(rep.unreachable.is_empty(), "{d_ms} ms: {rep:#?}");
+    }
 }
 
 #[test]

@@ -31,14 +31,20 @@ use std::time::{Duration, Instant};
 /// The committed trapezoids (queued limits + run profile) of the dense
 /// job, FNV-1a over their debug text: (moves, digest). Recorded on the
 /// unchanged base `1b8eb668` and bit-identical after the restructure.
-const MOVES_DIGEST: (u64, u64) = (3000, 0xb929_d3b1_3884_e57b);
+/// Re-recorded for K-355: a triggered move that ends with no trigger now
+/// asks the sensor device for its group list before the disarm (one
+/// round trip), which shifts the eddy probe's sampling against the Z
+/// homing approach; the homed Z (every move's end Z) moved by 6.5 nm,
+/// every other field of every move is unchanged.
+const MOVES_DIGEST: (u64, u64) = (3000, 0x3483_f3c5_8fbb_9b23);
 /// The wire segments sent, in order per motor: (segments, digest).
 /// Re-recorded for ksk-23tv (clock samples dithered by 0 to 1 ms, a new
 /// clock fit; again in its fix round: the queue's asynchronous samples at
 /// their dithered instants, the fit's gap, wander and break terms): the
 /// host's streaming instants moved, so the segment boundaries did; the
-/// trapezoids above are unchanged.
-const SEGMENTS_DIGEST: (usize, u64) = (169, 0xb3c5_5c0d_1e39_4c49);
+/// trapezoids above are unchanged. Again for K-355, as [`MOVES_DIGEST`]:
+/// same segment count, the boundaries moved.
+const SEGMENTS_DIGEST: (usize, u64) = (169, 0x7a99_fb07_20f9_bf9e);
 
 fn up_capture(cfg: &PrinterConfig, so: &SimOptions) -> (Machine, SimPrinter) {
     let (sim, links) = SimPrinter::spawn(cfg, so).unwrap();
@@ -118,11 +124,12 @@ fn run(test: &str) -> ((u64, u64), (usize, u64), u64) {
     (dm, ds, moves)
 }
 
-/// The mixed job's committed trapezoids: (moves, digest).
-const MIXED_MOVES_DIGEST: (u64, u64) = (400, 0x427e_a02e_c488_0608);
+/// The mixed job's committed trapezoids: (moves, digest). Re-recorded
+/// for K-355, as [`MOVES_DIGEST`].
+const MIXED_MOVES_DIGEST: (u64, u64) = (400, 0xdf2d_9946_d415_c8ba);
 /// The mixed job's wire segments: (segments, digest). Re-recorded for
-/// ksk-23tv, as [`SEGMENTS_DIGEST`].
-const MIXED_SEGMENTS_DIGEST: (usize, u64) = (1503, 0xf941_8a57_dff0_5574);
+/// ksk-23tv and K-355, as [`SEGMENTS_DIGEST`].
+const MIXED_SEGMENTS_DIGEST: (usize, u64) = (1503, 0xf05b_bc0a_702c_64e8);
 /// The mixed job's print actions in firing order, with their instants
 /// (`ActionContext::at`) as nanoseconds after the first action's: digest
 /// of the debug text of the log.

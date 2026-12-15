@@ -104,9 +104,17 @@ impl Inner {
     /// itself (halted from outside, for example another client's
     /// `kiseki/halt`), so "did not trigger" would be wrong. A healthy
     /// missed trigger runs every motor to its planned end (the read-back
-    /// is checked bit-exactly against the mirror).
+    /// is checked bit-exactly against the mirror). Also when the sensor's
+    /// device no longer held the arming (halted or reset from outside): a
+    /// device that holds only the sensor stops no motor, so the motors ran
+    /// to their end but the trigger could not fire (K-355). And when the
+    /// sensor's device did not answer after the approach (its group list or
+    /// its disarm): an unanswered request faults the machine
+    /// (`docs/decisions.md`), and "did not trigger" is not known.
     pub(crate) fn ended_early(rep: &kiseki_host::trigger::TriggeredReport) -> bool {
         rep.motors.iter().any(|m| m.final_position != m.planned_end)
+            || !rep.lost_arming.is_empty()
+            || !rep.unanswered.is_empty()
     }
 
     /// The machine's answer to an approach that a device ended early with
@@ -127,14 +135,50 @@ impl Inner {
             .collect();
         devs.sort_unstable();
         devs.dedup();
-        let names: Vec<String> = devs
-            .into_iter()
-            .map(|d| self.cfg.devices[d].name.clone())
+        let names = |devs: &[usize]| -> String {
+            devs.iter()
+                .map(|&d| self.cfg.devices[d].name.clone())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut parts = Vec::new();
+        if !devs.is_empty() {
+            parts.push(format!(
+                "device(s) {} stopped the motors before the end of the approach with no trigger (halted from outside, or stopped by the device)",
+                names(&devs)
+            ));
+        }
+        // Each device named once: a halted device that drives motors of the
+        // approach and holds the sensor is already named above.
+        let lost: Vec<usize> = rep
+            .lost_arming
+            .iter()
+            .copied()
+            .filter(|d| !devs.contains(d))
             .collect();
-        let msg = format!(
-            "{what}: device(s) {} stopped the motors before the end of the approach with no trigger (halted from outside, or stopped by the device)",
-            names.join(", ")
-        );
+        if !lost.is_empty() {
+            parts.push(format!(
+                "device(s) {} holding the trigger lost its arming during the approach with no trigger (halted or reset from outside)",
+                names(&lost)
+            ));
+        }
+        let silent: Vec<usize> = rep
+            .unanswered
+            .iter()
+            .copied()
+            .filter(|d| !devs.contains(d) && !lost.contains(d))
+            .collect();
+        if !silent.is_empty() {
+            parts.push(format!(
+                "device(s) {} holding the trigger did not answer in time after the approach with no trigger (link lost or stalled, or device silent)",
+                names(&silent)
+            ));
+        }
+        if parts.is_empty() {
+            // Not reached (`ended_early` holds); never an empty message.
+            parts.push("the approach ended early with no trigger".into());
+        }
+        let msg = format!("{what}: {}", parts.join("; "));
         self.fault(msg.clone());
         MachineError::Faulted(msg)
     }
@@ -1127,6 +1171,61 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A miss with every motor at its planned end is a healthy miss unless
+    /// the sensor device lost its arming or answered neither its group list
+    /// nor its disarm (K-355; the machine-level paths are in
+    /// `tests/integration/homing_halted.rs`).
+    #[test]
+    fn ended_early_counts_a_lost_arming_and_an_unanswered_sensor() {
+        use kiseki_host::trigger::{MotorResult, Outcome, TriggeredReport};
+        let m = MotorResult {
+            device: 0,
+            motor: 0,
+            start_tick: 0,
+            start_position: 0,
+            planned_end: 100,
+            trigger_tick: None,
+            at_trigger: None,
+            final_position: 100,
+            final_stream_ticks: 10,
+            overshoot: None,
+            at_trigger_uncertainty: None,
+        };
+        let rep = TriggeredReport {
+            outcome: Outcome::NotTriggered,
+            trigger_tick: None,
+            motors: vec![m],
+            stops: Vec::new(),
+            unreachable: Vec::new(),
+            recovered: Vec::new(),
+            lost_arming: Vec::new(),
+            unanswered: Vec::new(),
+            reference_uncertainty: None,
+            late_steps: None,
+            step_lags: Vec::new(),
+        };
+        assert!(!Inner::ended_early(&rep));
+        let lost = TriggeredReport {
+            lost_arming: vec![1],
+            ..rep.clone()
+        };
+        assert!(Inner::ended_early(&lost));
+        let silent = TriggeredReport {
+            unreachable: vec![1],
+            unanswered: vec![1],
+            ..rep.clone()
+        };
+        assert!(Inner::ended_early(&silent));
+        // A sensor device that missed only its disarm (the list answered)
+        // is not `unanswered` (the host decides); `unreachable` alone does
+        // not end the approach early.
+        let late = TriggeredReport {
+            unreachable: vec![1],
+            ..rep
+        };
+        assert!(!Inner::ended_early(&late));
+    }
 
     /// Homing's own texts for a kinematics without a position before the
     /// reference, or one that homes in motor space: never "home first"

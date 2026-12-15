@@ -1005,6 +1005,8 @@ mod tests {
             stops: Vec::new(),
             unreachable: Vec::new(),
             recovered: Vec::new(),
+            lost_arming: Vec::new(),
+            unanswered: Vec::new(),
             reference_uncertainty: None,
             late_steps: None,
             step_lags: Vec::new(),

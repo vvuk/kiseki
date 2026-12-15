@@ -569,6 +569,47 @@ where
         decode(&body).map_err(|_| HostError::Decode(E::PATH))
     }
 
+    /// [`Client::request`] with its own timeout instead of
+    /// [`Client::timeout`]. Returns the request's sequence number with the
+    /// result; a reply that comes after the timeout is kept as an
+    /// [`Event::Response`] by the next wait on this client, and
+    /// [`Client::take_response`] finds it. The outer error is a failed send.
+    pub fn request_within<E: EndpointId>(
+        &mut self,
+        req: &E::Request,
+        timeout: Duration,
+    ) -> Result<(u8, Result<E::Response, HostError>), HostError>
+    where
+        E::Request: Serialize,
+        E::Response: DeserializeOwned,
+    {
+        let seq = self.send_request::<E>(req)?;
+        let saved = std::mem::replace(&mut self.timeout, timeout);
+        let body = self.wait_raw(E::RESP_ID, seq, E::PATH);
+        self.timeout = saved;
+        let r = body.and_then(|b| decode(&b).map_err(|_| HostError::Decode(E::PATH)));
+        Ok((seq, r))
+    }
+
+    /// Take the late reply to request `seq` of `E` from the queued events
+    /// (see [`Client::request_within`]), if it has arrived.
+    pub fn take_response<E: EndpointId>(
+        &mut self,
+        seq: u8,
+    ) -> Option<Result<E::Response, HostError>>
+    where
+        E::Response: DeserializeOwned,
+    {
+        let i = self.events.iter().position(|e| {
+            matches!(e, Event::Response { key, seq: s, .. }
+                if *key == E::RESP_ID && *s == VarSeq::Seq1(seq))
+        })?;
+        let Some(Event::Response { body, .. }) = self.events.remove(i) else {
+            return None;
+        };
+        Some(decode(&body).map_err(|_| HostError::Decode(E::PATH)))
+    }
+
     /// Typed blocking request, timed for clock sampling: returns the
     /// response, the instant right before the request's own write
     /// ([`BlockingLink::send_at`]: for a hub link inside the send lock, after
