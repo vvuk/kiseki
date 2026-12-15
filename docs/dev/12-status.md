@@ -288,6 +288,20 @@ run on hardware.
   (`web/scripts/estop-check.mjs`) and screenshots against a `--sim`
   daemon; not viewed on a real printer. `web/README.md`, the proposal's
   section 14.
+  Stage 1 (K-844) is built on its own branch (`web-ui-s1`, stacked on
+  `web-ui-s0`), not landed: one connection for the whole
+  app (the Dashboard's panels and the calibration page on the shell's
+  `App`); the layout document in `localStorage` with import and export;
+  the Dashboard tab (`#/dashboard`, `#/control` leads there) as a grid
+  on gridstack.js with the old control page's parts as eight panel
+  types in a shared frame; edit mode (grid settings, the panel library,
+  drag and resize, Reset, Cancel, Save). Component tests and browser
+  checks (`web/scripts/estop-check.mjs`, `web/scripts/layout-check.mjs`)
+  against a `--sim` daemon; not viewed on a real printer. The proposal's
+  section 15. Reviewed; the fix round is in (a panel reads only objects
+  its own want has been answered for, the banners never covered, one
+  source of panel positions, failures kept per method, a refused Save
+  reported, third-party notices in the build); not landed.
 
 * **Driver table**. All four slices are
   built: the `socket-modules` build option from the steppers' socket

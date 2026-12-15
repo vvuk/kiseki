@@ -25,22 +25,80 @@ section 3) frames every tab:
   the snapshot: after every reconnect), "State unknown" and the reason
   (the subscribe refused), "Not logged in" (the login form shows: the
   shell's link is `closed` and the stop disabled) or "Not connected".
-- the banner (`Banner.svelte`): an API version mismatch, a lost
-  connection, a fault with its reason and the motors' release, and a
-  failed stop: "Refused" (the daemon's error answer), "No answer" (sent,
-  then the connection was lost: it may or may not have reached the
-  daemon; never re-sent) or "Not sent" (no connection).
+- the banners (`Banner.svelte`, sticky under the top bar): an API
+  version mismatch, a lost connection, a fault with its reason and the
+  motors' release, the config's errors, the daemon's last error, and a
+  failed request of any tab or panel, one line per method, each kept
+  until dismissed or until that method is sent again: "Refused" (the
+  daemon's error answer), "No answer" (sent, then the connection was
+  lost: it may or may not have reached the daemon; never re-sent) or
+  "Not sent" (no connection).
 - the tabs (`Shell.svelte`, the entries of `src/routes.ts` with a Lucide
   icon each): on the left or along the top (a per-browser setting,
-  `localStorage` `kiseki.tabs`), a bottom bar below 900 px. Hash routing
-  as before: `#/monitor`, `#/control`, `#/calibration`.
-- one connection for the shell (`app.svelte.ts`, `App`), opened unless a
-  login is known to be needed (it does not wait for `/api/auth`): an `ApiClient`,
-  an `ObjectStore` following `SHELL_WANT` and a request sender with the
-  control page's rules (one request per click, never re-sent, busy per
-  method, the refusal shown). The control and calibration pages still
-  open their own connection (stage 1 moves them onto this one), so the
-  control tab has two WebSockets to the daemon.
+  `localStorage` `kiseki.tabs`), a bottom bar below 900 px. Hash routing:
+  `#/monitor`, `#/dashboard` (`#/control` leads there), `#/calibration`.
+  On a layout tab the top bar has "Edit layout".
+- **one connection for the whole app** (`app.svelte.ts`, `App`, given to
+  the components by context: `useApp()`), opened unless a login is known
+  to be needed (it does not wait for `/api/auth`): an `ApiClient`, one
+  `ObjectStore`, the request sender (`run`: one request per click, never
+  re-sent, `busy` per method, the refusal in `failures`, the banner), and
+  the event log and shared console (the daemon replays them only to a
+  new subscriber, so they are kept here). A part of the page `attach`es
+  with the objects it wants and a port (`hello`, `note`, `change`,
+  `objects`, `event`); detaching drops its wants. Want changes in one
+  task make one `objects.subscribe`. A port callback that throws is
+  caught: the other parts still hear the event, and the error goes to
+  the panel the part was attached from (its frame shows it). The monitor's feed is a stream of
+  its own (`/monitor/ws`).
+
+### Panels and layouts
+
+The Dashboard (`src/routes/Dashboard.svelte`) is a grid of panels
+described by the layout document (`src/lib/panels/layout.ts`; stored in
+this browser, `localStorage` `kiseki.layout`, by `store.svelte.ts`):
+per tab the columns (1..24), the rows (`fixed` px, the tab scrolls, or
+`fit` N: the window's height under the grid divided into N rows, at
+least 40 px), the gap, and each panel's type, place and size in cells.
+Unknown panel types and a newer version are kept, never dropped; an
+unreadable text is kept too (`kiseki.layout.unreadable`).
+
+- `Grid.svelte` puts the panels on gridstack.js (loaded on demand):
+  static outside edit mode; in edit mode a panel drags by its header and
+  resizes from its edges, never below its type's minimum; below 900 px
+  one column in reading order, no gridstack (crossing 900 px keeps the
+  panels mounted). Positions have one source, the layout: gridstack
+  reads a panel's place only from what the grid writes from the layout
+  just before it reads; a column change settles panels that would
+  overlap in the document, so the screen, the stored document and a
+  reload agree.
+- `PanelFrame.svelte`: header (title, the panel's own line through
+  `Aside.svelte`, "values not live", the basic/advanced switch where a
+  type has both, maximise, menu), remove in edit mode, an error boundary.
+  It registers the type's wants while mounted and hands the panel
+  `objs`: only the objects of that want, each only once the store holds
+  every field it asks for (`Objects.narrow`). The body is a container
+  (`@container panel (...)` in a panel's style).
+- Edit mode (`EditBar.svelte`, `Library.svelte`): grid settings, the
+  panel library (click or drag onto the grid), Import and Export of the
+  document as a JSON file, Reset to default, Cancel, Save. Nothing is
+  stored before Save. Save asks before replacing a newer version or a
+  layout another browser tab saved meanwhile (outside edit mode that
+  tab's layout is shown at once); a write the browser refuses (storage
+  full or off) says "Not saved" and edit mode stays open.
+
+**Adding a panel type**: a component in `src/lib/panels/` taking
+`PanelProps` (`app`, `objs`, `view`, `options`, `setOptions`, `size`;
+read `objs`, never `app.objs`, and expect any object to be absent; send
+with `app.run`, enable by `control/controls.ts`); an
+entry in `PANELS` (`registry.ts`) with its title, group, sizes (basic,
+advanced, min, in cells of a 12-column grid), `hasAdvanced`, defaults,
+`want` (the objects it reads: the frame registers them) and a line for
+the library; a component test. State that outlives one render (a list
+read on every hello, a pick) goes in a small model attached to `App`
+(`control/files.svelte.ts` is the pattern). The old control page's parts
+are the eight types in `src/lib/panels/control/` (their look,
+`control.css`, is the old page's until stage 2).
 
 ### The emergency stop and overlays
 
@@ -56,6 +114,12 @@ dialog, sheet):
   Keep that default in any wrapper added later (a dialog's or sheet's
   focus trap and backdrop included);
 - it never covers the top bar (a backdrop starts below it);
+- nothing a panel does covers the top bar or the banners: a maximised
+  panel sits below both (measured, again when a banner comes or goes
+  and on scroll); the grid is its own stacking context, so a dragged or
+  resizing panel stays under the banners (sticky under the bar,
+  z-index 40), the menus and tooltips (50) and the top bar (10001); the
+  library's drag helper is held at 30 (`Grid.svelte`, "Stacking");
 - independently, `.estop` has `pointer-events: auto`, so it takes the
   click even under a `<body>` set to none.
 
@@ -65,14 +129,45 @@ stop, exactly one `estop` frame; a tooltip open, the same; the menu
 opened from the keyboard, Tab reaches the stop, Enter and Space send one
 each; with `TOKEN` set, after log out the stop is disabled and the bar
 shows no state. Run it by hand before a stage lands (it faults the
-simulated machine; not part of `npm test`, which has no Chromium):
+simulated machine and latches the fault in the daemon's data directory:
+give it its own; not part of `npm test`, which has no Chromium):
 
 ```sh
 npm run build
-ks-printer serve --config ../configs/printers/ender3-skr-mini-test-fixture.kdl \
-  --sim --listen 127.0.0.1:8795 --static dist      # add --require-token and TOKEN=... for the log-out check
-node scripts/estop-check.mjs http://127.0.0.1:8795/
+# its own Unix socket and data directory, so it does not collide with
+# another daemon or leave a latched fault in the printer's own
+CFG=../configs/printers/ender3-skr-mini-test-fixture.kdl
+ks-printer token add --config $CFG --data /tmp/k-check check   # prints the token
+ks-printer serve --config $CFG --sim --listen 127.0.0.1:8795 --socket /tmp/k-check.sock \
+  --data /tmp/k-check --static dist --require-token
+TOKEN=<the token> node scripts/estop-check.mjs http://127.0.0.1:8795/
+node scripts/layout-check.mjs http://127.0.0.1:8795/ /tmp/layout-shots
 ```
+
+(Without `--require-token` and `TOKEN` the log-out section is skipped.
+`layout-check.mjs` does not log in: run it against a daemon without
+`--require-token`.)
+
+`estop-check.mjs` also covers the Dashboard: a panel's menu open, a
+panel maximised under the fault banner (and following it as the fault
+goes and comes back), edit mode with the library open, and a panel held
+mid-drag with its box over the stop and the banners. Every case judges
+"covered" by hit testing a grid of points over the stop and every
+banner (a lifted panel is made hit-testable for that measurement:
+gridstack makes it transparent to hits) and asserts `<body>` is never
+`pointer-events: none`. `layout-check.mjs` drags and resizes panels
+with the mouse, checks that nothing moves outside edit mode, that Save
+stores the moves and a reload shows them, the fit rows and maximise, a
+panel dragged in from the library, a panel removed and Cancel, and a
+column change (the edit screen, the stored document and a reload agree
+cell by cell; Cancel restores the screen); it takes screenshots. Its
+library drag stops gridstack's `dragstart` CustomEvent at the window:
+Playwright's mouse takes it for a native drag and would wait forever
+for drag data (a person's mouse is not affected).
+
+The build writes `dist/THIRD-PARTY-NOTICES.txt`: each npm package whose
+code is in the bundle, with its version, licence and licence file
+(`vite.config.ts`, `notices`).
 
 Chromium: `CHROMIUM=/path/to/chrome`, else `/snap/bin/chromium`, else
 Playwright's own download (`npx playwright-core install
@@ -81,8 +176,8 @@ chromium-headless-shell`; on a machine without its system libraries,
 and `dpkg -x` and put on `LD_LIBRARY_PATH` work).
 
 Three tabs inside it (`src/routes.ts`): the live monitor (`#/monitor`, fed by
-`ks-printer`'s telemetry; `docs/monitor.md`, "Web UI"), the control page
-(`#/control`, fed by `ks-printer`; `docs/user/06-running-kiseki.md`) and the
+`ks-printer`'s telemetry; `docs/monitor.md`, "Web UI"), the Dashboard
+(`#/dashboard`, the panels above; `docs/user/06-running-kiseki.md`) and the
 calibration page (`#/calibration`, fed by `ks-printer`: one section per
 procedure in `src/lib/calibration/procedures.ts`: the eddy probe
 and the resonance
@@ -132,8 +227,8 @@ CLI would rewrite `app.css`). Icons: `import XIcon from
 '@lucide/svelte/icons/x'`, one import per icon, so only those used are
 bundled.
 
-The control page and the calibration page read the daemon's object model
-(`docs/proposals/api-object-model-proposal.md`) through one store per connection,
+The panels and the calibration page read the daemon's object model
+(`docs/proposals/api-object-model-proposal.md`) through the app's one store,
 `src/lib/api/objects.ts`: each part of a page says which objects it wants
 (`store.want(owner, {daemon: null, 'heaters.*': null, ...})`; `null` is
 every field, `collection.*` every member); the store lists the objects
@@ -145,11 +240,11 @@ keeps the store's immutable `Objects` look in `$state.raw` and reads
 `objs.get<HeaterObj>('heaters.bed')` or `objs.members<FanObj>('fans')`.
 The daemon has no `state` topic any more; `state.get` remains.
 
-The control page's buttons send one request per click and never re-send
-one (`src/lib/control/view.svelte.ts`); which are enabled follows the
+The control panels' buttons send one request per click and never re-send
+one (`App.run`, `src/lib/control/actions.ts`); which are enabled follows the
 daemon's `summary` (`src/lib/control/controls.ts`, the table of
 enable rules) and the daemon's refusal
-is shown in the banner. Jog (`machine.jog`, one at a time: disabled
+is shown in the shell's banner. Jog (`machine.jog`, one at a time: disabled
 while one runs), per-axis home, heater targets and all off
 (`heater.set_target`, `heater.off_all`; all off enabled only while the
 printer is idle, `allOffBlocked`, with the reason as its tooltip), a slider per fan whose `rule` is null (`fan.set`; put back
@@ -179,7 +274,7 @@ Node.
 # (KISEKI_DAEMON=http://host:port to point elsewhere); the daemon checks
 # the WebSockets' Origin, so the dev server's must be allowed. With
 # `--require-token` the page shows its login form (src/lib/Login.svelte).
-cargo run -p kiseki-printer -- serve --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim --allow-origin http://localhost:5173
+cargo run -p kiseki-printer -- serve --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim --socket /tmp/k-dev.sock --allow-origin http://localhost:5173
 # The dev server with hot reload
 cd web && npm run dev
 ```
@@ -213,7 +308,10 @@ set of methods differ. After a Rust change:
 (`src/lib/api/objects.test.ts`: snapshot then deltas, null fields, the full
 active-toolhead delta, added and removed ids, a new generation, merged
 wants, reconnect; pages' tests answer through `objects-testkit.ts`), the
-control page's state, its typed requests and its enable rules
+app's one connection (`src/lib/shell/app.test.ts`: wants attached and
+dropped, one request per click with several parts attached), the
+control panels' state and typed requests (`control/panels-state.test.ts`)
+and their enable rules
 (`src/lib/control/controls.test.ts`: per summary, the macro call line), the
 eddy calibration's steps and request rules (`src/lib/calibration/eddy.test.ts`:
 one request per click, the step from `calibration.eddy`, nothing re-sent after a
@@ -226,6 +324,14 @@ The resonance section's tests (`resonance-view.test.ts`,
 `resonance.*` answers, record them again with
 `scripts/record-resonance.mjs` (its header gives the daemons to start;
 `KISEKI_TOKEN` for daemons that require an API token).
+
+`src/lib/panels/layout.test.ts` covers the layout document (validation,
+the default, unknown types and newer versions kept, migration, an
+unreadable store, import and export), the fit-mode rows, the registry
+and edit mode's Save, Cancel and Reset; `frame.svelte.test.ts` the
+frame (wants live and die with a panel, the error boundary, the
+placeholder, maximise and Esc) and the Dashboard in jsdom (static
+outside edit mode, remove, Cancel, Save, the library).
 
 `src/lib/shell/Shell.test.ts` mounts the shell on a fake socket: the
 state pill per summary, the heater chips from the objects and a heater

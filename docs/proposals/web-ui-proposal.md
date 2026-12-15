@@ -456,7 +456,12 @@ structure.
   sets `pointer-events: none` on `<body>`, to off; the tooltip never
   set it), and the stop has `pointer-events: auto`, so it takes the click
   even under a `<body>` set to none. No overlay may cover the top bar (a
-  later dialog's or sheet's backdrop starts below it). Before the fix, a
+  later dialog's or sheet's backdrop starts below it). From stage 1:
+  nothing a panel does covers the top bar or the banners either (a
+  maximised panel sits below both and follows them; a dragged or resized
+  panel stays under them: the grid is its own stacking context, the
+  banners stick under the bar at z-index 40, the top bar is at 10001;
+  section 15, "Fix round"). Before the fix, a
   click on the stop with the settings menu open only closed the menu.
   `web/scripts/estop-check.mjs` checks it in Chromium at 1440 and 390 px
   (menu open: one click one `estop`; a tooltip open; from the keyboard
@@ -499,3 +504,180 @@ structure.
 - **A fix on the way**: "values not live" on the control page and the
   eddy section stayed on after the subscription went live (their `live`
   read plain fields of the store); both views now mirror them as state.
+
+## 15. As built: stage 1 (K-844)
+
+Not landed; on its own branch (`web-ui-s1`, stacked on stage 0) for
+review. `web/README.md` describes the structure and how to add a panel
+type.
+
+- **Library**: gridstack.js 14.1.1 (MIT), loaded on demand in its own
+  chunk (97 kB, 27 kB gzipped). The main chunk is 505 kB (168 kB
+  gzipped) after the fix round, over Vite's 500 kB warning, which stays
+  as the reminder: splitting the routes is K-852. Its CSS is bundled;
+  nothing comes from a CDN.
+- **One connection.** `App` (`src/lib/shell/app.svelte.ts`) holds the
+  `ApiClient`, the one `ObjectStore`, the request sender (`run`: one
+  request per click, never re-sent, `busy` per method, `failures` in the
+  banner), and the event log and the shared console (the daemon replays
+  them only to a new subscriber, so a panel mounted later reads them
+  from `App`). Parts of the page `attach` with a want and a port
+  (`hello`, `note`, `change`, `objects`, `event` for events not seen
+  before) and detach on unmount; the store merges the wants. The panel
+  frame attaches the panel type's want, the Files, Macros and Objects
+  models and the eddy and resonance views attach their own. The
+  monitor's feed (`/monitor/ws`) stays its own stream.
+  `control/view.svelte.ts` is gone: its requests are `control/actions.ts`
+  (`Actions` over `App.run`), its files, macros and exclude-object parts
+  are `control/files.svelte.ts`, `macros.svelte.ts` and
+  `exclude.svelte.ts`; `controls.ts` stays the table of enable rules.
+- **Top bar values while a panel subscribes.** Adding a panel changes
+  the subscription, so the store has no snapshot of the new selection
+  for a round trip. The top bar's `live` now means "a snapshot of this
+  connection was applied" (what section 14 says), so the pill does not
+  flash "Updating" when a tab or panel mounts; a panel's own "values not
+  live" (in its frame header) follows the store (`App.panelsLive`).
+- **Layout document** (`src/lib/panels/layout.ts`, stored by
+  `store.svelte.ts` in `localStorage` `kiseki.layout`): `v` (1), `tabs`
+  with `id`, `name`, `icon`, `grid` (`columns` 1..24, `rows` `fixed`
+  40..800 px or `fit` 1..48 rows, `gap` 0..48 px) and `panels` (`id`,
+  `type`, `x`, `y`, `w`, `h`, `view`, `options`). Out-of-range values are
+  clamped and a notice says what was repaired; a panel is fitted into
+  the grid and to its type's minimum. Unknown fields stay on their
+  object; a panel of an unknown type is kept with every field and shown
+  as a placeholder frame; a newer `v` is kept as text, the default is
+  shown with a notice, Export gives the stored text back and Save asks
+  before replacing it; a text that is no layout is copied to
+  `kiseki.layout.unreadable`, the default shown, and the stored text left
+  until a Save. `MIGRATIONS` is the hook (empty at version 1). Not in the
+  document yet: `tabs_at` and `theme` (still `kiseki.tabs` and
+  `kiseki.theme`, stage 4).
+- **Grid** (`Grid.svelte`): gridstack in `float` mode (panels stay where
+  put; no gravity), static outside edit mode; in edit mode a panel drags
+  by its header and resizes from its sides and corners (handles always
+  shown), at least its type's minimum. Fit rows: the height from the
+  grid's top edge to the window's bottom (less 16 px) divided by the
+  count, at least 40 px (then the tab scrolls), recomputed on resize and
+  twice a second while in fit mode (a banner or the edit bar moving the
+  grid). Below 900 px gridstack is not used: one column in reading order
+  (top to bottom, left to right), each panel as high as its content (a
+  list or log 260 px to 60 % of the window), no drag or resize; crossing
+  900 px keeps every panel mounted. Changing the column count scales
+  each panel's edges by the ratio, fits it, then moves a panel that now
+  overlaps one before it (reading order) down below it, in the document.
+- **Panel frame** (`PanelFrame.svelte`): header (title, the panel's line
+  via `Aside.svelte`, "values not live", the basic/advanced switch only
+  where `hasAdvanced`, maximise, a menu with maximise), remove in edit
+  mode, an error boundary (`<svelte:boundary>`: "This panel stopped: …"
+  and Try again). Maximise makes the panel fill the content area under
+  the top bar and the banners (fixed, never over either); Esc or the
+  button returns; edit
+  mode ends it. The body is a size container (`container: panel`); the
+  Machine panel drops its power column under 380 px, Files its size
+  column under 420 px.
+- **Registry** (`registry.ts`): `job`, `objects`, `files`, `macros`,
+  `console` (Printing), `machine`, `jog` (Machine), `events`
+  (Diagnostics); none has an advanced form yet. Default sizes in a
+  12-column grid: Machine 5×6, Job 7×6, Objects 12×5, Jog 5×4, Files 7×4,
+  Macros 12×2, Console 7×5, Events 5×5. Each panel's look is the old
+  page's (`panels/control/control.css` holds its rules under `.cp`).
+- **Edit mode**: "Edit layout" in the top bar on a layout tab; the edit
+  bar (columns, rows fixed or fit and their value, gap, Panels, Import,
+  Export, Reset to default, Cancel, Save) over the grid; the library as a
+  column beside the grid (sticky under the top bar; above the grid below
+  900 px): grouped, default size, add by click (below every panel) or by
+  dragging onto the grid. Nothing is stored before Save.
+- **The emergency stop and edit mode.** The top bar now sits at
+  `z-index: 10001`, above a panel gridstack lifts while dragging (10000).
+  `estop-check.mjs` adds the Dashboard at 1440 and 390 px: a panel menu
+  open, a panel maximised, edit mode with the library open, and (at
+  1440) a panel held over the top bar mid-drag (the stop on top, Enter
+  sends one); every case now also asserts the stop is under its centre
+  and `<body>` is not `pointer-events: none`. `layout-check.mjs` drags
+  and resizes with the mouse and checks the stored document and a
+  reload.
+- **Tabs**: Monitor, Dashboard, Calibration (in that order, the monitor
+  still first and the default); `#/control` opens the Dashboard.
+- **Carried over from stage 0's review**: a link that never opened since
+  the page started says "Cannot connect · retrying" and "Cannot connect
+  to the daemon" instead of "Disconnected" and "Lost the connection";
+  `auth.lost()` adds no `/api/auth` request while its own paced retry is
+  pending; a failure banner is cleared by a log out; the banner also
+  shows the config's errors and the daemon's `last_error` (from the
+  control page).
+- **Changed from the old control page** (nothing removed):
+  the page's own connection chip ("connected", "daemon away") is gone
+  (the pill says it); "values not live" is per panel; the machine's
+  state chip is in the Machine panel's header; refusals show in the
+  shell's banner ("Refused: method: …", dismissible) instead of the
+  page's own line; the Objects and Macros panels say "No labelled
+  objects" and "No visible macros" instead of disappearing; "All heaters
+  off" now also waits for an eddy calibration session (the old page read
+  the object under a wrong id, `eddy_calibration`, so it never did);
+  "Start one from the files below" reads "from the Files panel".
+- **Fix round** (the review of stage 1, 2026-12-15):
+  - *What a panel reads.* A panel gets `objs`, the objects of its own
+    want (`Objects.narrow`), never the store's whole look: an object is
+    there only once the snapshot in force covers every field the want
+    asks for. While a newly mounted panel's subscribe is on its way the
+    store still holds the old selection's objects, some field-limited by
+    another panel's want (Jog's `toolhead: ['homed']`); the Machine
+    panel read one as complete and crashed. Every panel renders with any
+    object absent. The Files and Objects models and the eddy view read
+    through their own wants the same way.
+  - *Subscribes.* Want changes in one task make one subscribe (eight
+    panels mounting: one, not eight), and a selection whose answer is on
+    its way is not sent again (the key ignores the order of the wants).
+  - *A part that throws.* A port callback that throws no longer stops
+    the other ports or escapes the socket's handler: `App` catches it,
+    logs it and hands it to the panel the part was attached from (the
+    frame shows "This panel stopped" with Try again).
+  - *Failures.* The banner keeps one failure per method (at most six),
+    each until dismissed or until that method is sent again; another
+    panel's request, the stop included, no longer wipes it. A refused
+    `job.exclude_object` goes to the banner too (it was the model's own
+    line, lost when the panel unmounted).
+  - *Stacking.* The banners stick under the top bar (z-index 40) and
+    the grid is its own stacking context (`isolation: isolate`), so a
+    maximised (25), dragged (gridstack's 10000) or resizing panel never
+    covers the bar or a banner; the library's drag helper is held at 30.
+    A maximised panel's top is measured from the bar and the banners and
+    measured again when a banner comes, goes or changes size and when
+    the page scrolls.
+  - *One source of positions.* gridstack reads a panel's place only from
+    what the grid writes from the layout just before it reads (Svelte no
+    longer writes `gs-*` attributes, which gridstack also writes back):
+    after a column change the edit screen is the draft, Save stores it,
+    a reload shows it, Cancel restores it without a reload. A stored or
+    imported document with overlapping panels is settled the same way
+    on reading, with a notice.
+  - *Crossing 900 px* keeps the frames mounted (typed input, a form, a
+    request in flight stay); gridstack is torn down and its places
+    removed from the elements.
+  - *Save.* A write the browser refuses (storage full or off) says "Not
+    saved: …" and edit mode stays open. Save compares the stored text
+    with what this page read or wrote: a layout saved meanwhile from
+    another browser tab, like a newer version, is replaced only after a
+    question; outside edit mode another tab's Save (a `storage` event)
+    is shown at once. `setPanel` outside edit mode (stage 2's view and
+    options) writes only when that replaces nothing unasked, else holds
+    the change on the page with a notice.
+  - *Licences.* The build writes `dist/THIRD-PARTY-NOTICES.txt`: every
+    npm package whose code is in a chunk, with its version, licence and
+    licence file (gridstack's MIT notice among them).
+  - *Checks.* `estop-check.mjs` judges "covered" by hit testing a grid of
+    points over the stop and over every banner in every case (a lifted
+    panel is made hit-testable for the measurement), drags a panel until
+    its box holds the stop's centre, and checks a maximised panel under
+    the fault banner as the fault goes (Recover) and comes back. With
+    the top bar's z-index set to `auto`, with the maximised box measured
+    from the bar only, or with the grid's stacking context and the
+    banners' z-index removed, it fails. `layout-check.mjs` adds a
+    library drag with the mouse, remove and Cancel, and a column change
+    compared cell by cell on screen, in the document and after a reload.
+  - *Library drag under automation.* Playwright's Chromium mouse hung
+    after pressing on a library item: gridstack's drag-in announces its
+    own drag with a bubbling `CustomEvent` named `dragstart`, which
+    Playwright takes for a native drag and waits for drag data that
+    never comes. A person's mouse is not affected; the check stops that
+    CustomEvent at the window before Playwright's listener.
