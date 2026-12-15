@@ -411,6 +411,10 @@ pub struct JobOptions {
     /// The part of the offset already in the machine position when the
     /// job starts (the console interpreter's `offset_applied`).
     pub offset_applied: [f64; 3],
+    /// The speed and flow factor cell the job's interpreter shares (the
+    /// daemon session's; default: a cell of its own). The job sets it to
+    /// 100 % when it starts and when it ends.
+    pub factors: crate::MotionFactors,
     /// The job is one macro call ([`Job::macro_call`]): its `PROGRESS`
     /// lines are the job's progress (in a file job they are ignored).
     pub macro_job: bool,
@@ -426,6 +430,7 @@ impl Default for JobOptions {
             status_interval: Duration::from_millis(250),
             gcode_offset: crate::GcodeOffset::default(),
             offset_applied: [0.0; 3],
+            factors: crate::MotionFactors::default(),
             macro_job: false,
             object_source: None,
         }
@@ -622,11 +627,15 @@ impl Job {
         // now come back at its end, on every path (user decision 9 of
         // `docs/resonance-measurement-proposal.md`, 2026-12-06).
         let shapers = m.shapers();
+        // Every print starts at the rates its file assumes (decision 6 of
+        // `docs/explicit-actions-proposal.md`); reset again at its end.
+        self.opts.factors.reset();
         let mut r = Runner {
             m,
             it: Interpreter {
                 unknown: self.opts.unknown.clone(),
                 gcode_offset: self.opts.gcode_offset.clone(),
+                factors: self.opts.factors.clone(),
                 offset_applied: self.opts.offset_applied,
                 in_job: true,
                 print_area: self.print_area,
@@ -715,6 +724,10 @@ impl Job {
         // Firmware retraction is forgotten with the job: the console
         // starts unretracted, without a hop.
         r.it.clear_retraction();
+        // The speed and flow factors last one job (decision 6 of
+        // `docs/explicit-actions-proposal.md`): back to 100 % on every
+        // end, before the final state is visible.
+        r.it.factors.reset();
         r.set_state(state);
         // A panicking callback cannot undo the stop above.
         let _ = catch(|| r.refresh(&mut on_status, true));

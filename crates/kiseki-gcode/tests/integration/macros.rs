@@ -1954,3 +1954,19 @@ fn a_held_fan_reads_the_duty_it_runs_at() {
     assert_eq!(out, ["0", "1"]);
     down(m, sim);
 }
+
+/// `printer.factors.*` reads the interpreter's cell: an `M220`/`M221`
+/// earlier in the same macro is seen at once (K-685).
+#[test]
+fn a_macro_reads_the_factors_cell() {
+    let extra = mac(
+        "FACT",
+        "        ECHO s {printer.factors.speed}\n        M220 S70\n        M221 S105\n        ECHO s {printer.factors.speed} f {printer.factors.flow}",
+    );
+    let cfg = config("factors", &extra);
+    let mut it = Interpreter::default();
+    let (out, err, m, sim) = run(&cfg, &mut it, &["FACT"]);
+    assert_eq!(err, None);
+    assert_eq!(out.join("\n"), "s 100\ns 70 f 105");
+    down(m, sim);
+}

@@ -481,12 +481,15 @@ fn gcode_move(model: &Model, th: Option<&ToolheadObj>) -> Value {
         y: live.y.map(|v| v - oy),
         z: live.z.map(|v| v - oz),
     };
+    // The `factors` object is in percent; the front ends want ratios.
+    let (speed, flow) = model
+        .factors()
+        .map_or((1.0, 1.0), |f| (f.speed / 100.0, f.flow / 100.0));
     json!({
-        // Placeholders: no speed or extrusion factor in the object model,
-        // and the modal G90/G91 state is not published (K-717).
-        "speed_factor": 1.0,
+        "speed_factor": num(speed),
+        // Placeholders: the modal G90/G91 state is not published (K-717).
         "speed": 0.0,
-        "extrude_factor": 1.0,
+        "extrude_factor": num(flow),
         "absolute_coordinates": true,
         "absolute_extrude": true,
         "homing_origin": json!([num(ox), num(oy), num(oz), 0.0]),
@@ -951,6 +954,13 @@ pub(crate) mod tests {
                         z: -0.05,
                     }),
                 ),
+                (
+                    "factors".into(),
+                    Object::Factors(kiseki_api::objects::FactorsObj {
+                        speed: 150.0,
+                        flow: 90.0,
+                    }),
+                ),
                 ("heaters.hotend".into(), heater(205.0, 210.0)),
                 ("heaters.bed".into(), heater(60.0, 60.0)),
                 ("heaters.chamber".into(), heater(30.0, 0.0)),
@@ -1123,6 +1133,14 @@ pub(crate) mod tests {
             ])
         );
         assert_eq!(v["toolhead"]["homed_axes"], json!("xyz"));
+        // The factors object is percent; gcode_move wants ratios.
+        assert_eq!(v["gcode_move"]["speed_factor"], json!(1.5));
+        assert_eq!(v["gcode_move"]["extrude_factor"], json!(0.9));
+        let mut bare = model();
+        bare.objects.retain(|(id, _)| id != "factors");
+        let b = build(&bare, &ViewCtx::default());
+        assert_eq!(b["gcode_move"]["speed_factor"], json!(1.0));
+        assert_eq!(b["gcode_move"]["extrude_factor"], json!(1.0));
         assert_eq!(
             v["toolhead"]["axis_maximum"],
             json!([235.0, 235.0, 250.0, 0.0])

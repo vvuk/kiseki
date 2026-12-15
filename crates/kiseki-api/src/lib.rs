@@ -596,6 +596,28 @@ pub struct GcodeOffsetState {
     pub z: f64,
 }
 
+/// `factors.set` parameters: the speed and flow factors, percent
+/// (1..=1000); an absent one is unchanged.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactorsParams {
+    /// Speed factor (as `M220 S`), percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
+    /// Flow factor (as `M221 S`), percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<f64>,
+}
+
+/// The speed and flow factors, percent (result of `factors.set`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FactorsState {
+    /// Speed factor, percent.
+    pub speed: f64,
+    /// Flow factor, percent.
+    pub flow: f64,
+}
+
 /// `log.get` page size without a `limit`.
 pub const LOG_PAGE_DEFAULT: u32 = 100;
 /// The largest `log.get` page (the whole kept log).
@@ -745,6 +767,12 @@ pub enum Call {
     /// `gcode_offset.adjust` -> [`GcodeOffsetState`]: add to the live
     /// G-code offset (as `SET_GCODE_OFFSET Z_ADJUST=`).
     GcodeOffsetAdjust(GcodeOffsetParams),
+    /// `factors.set` -> [`FactorsState`]: set the speed and/or flow factor
+    /// (as `M220 S`/`M221 S`), percent 1..=1000. An action: applied at
+    /// once in every state, from the next move planned (also during a
+    /// print or a running command); a job sets both to 100 % when it
+    /// starts and when it ends.
+    FactorsSet(FactorsParams),
     /// `objects.list` -> [`objects::ObjectsListResult`]: every object id
     /// with its kind, and the generation.
     ObjectsList,
@@ -789,7 +817,7 @@ pub enum Call {
 
 /// Every method of this API version with its class (the `hello` lists the
 /// names).
-pub const METHODS: [(&str, Class); 51] = [
+pub const METHODS: [(&str, Class); 52] = [
     ("state.get", Class::Read),
     ("subscribe", Class::Read),
     ("unsubscribe", Class::Read),
@@ -826,6 +854,7 @@ pub const METHODS: [(&str, Class); 51] = [
     ("macros.list", Class::Read),
     ("gcode_offset.set", Class::Action),
     ("gcode_offset.adjust", Class::Action),
+    ("factors.set", Class::Action),
     ("objects.list", Class::Read),
     ("objects.schema", Class::Read),
     ("objects.get", Class::Read),
@@ -883,6 +912,7 @@ impl Call {
             Self::MacrosList => "macros.list",
             Self::GcodeOffsetSet(_) => "gcode_offset.set",
             Self::GcodeOffsetAdjust(_) => "gcode_offset.adjust",
+            Self::FactorsSet(_) => "factors.set",
             Self::ObjectsList => "objects.list",
             Self::ObjectsSchema(_) => "objects.schema",
             Self::ObjectsGet(_) => "objects.get",
@@ -926,6 +956,7 @@ impl Call {
             Self::HeaterCalibrate(p) => serde_json::to_value(p),
             Self::ProbeAt(p) => serde_json::to_value(p),
             Self::GcodeOffsetSet(p) | Self::GcodeOffsetAdjust(p) => serde_json::to_value(p),
+            Self::FactorsSet(p) => serde_json::to_value(p),
             Self::ObjectsSchema(p) => serde_json::to_value(p),
             Self::ObjectsGet(p) => serde_json::to_value(p),
             Self::ObjectsSubscribe(p) => serde_json::to_value(p),
@@ -991,6 +1022,7 @@ impl Call {
             "macros.list" => Self::MacrosList,
             "gcode_offset.set" => Self::GcodeOffsetSet(p(method, params)?),
             "gcode_offset.adjust" => Self::GcodeOffsetAdjust(p(method, params)?),
+            "factors.set" => Self::FactorsSet(p(method, params)?),
             "objects.list" => Self::ObjectsList,
             "objects.schema" => Self::ObjectsSchema(p(method, params)?),
             "objects.get" => Self::ObjectsGet(p(method, params)?),
@@ -2915,6 +2947,10 @@ mod tests {
                 x: Some(0.2),
                 y: None,
                 z: Some(-0.02),
+            }),
+            Call::FactorsSet(FactorsParams {
+                speed: Some(90.0),
+                flow: None,
             }),
             Call::ObjectsList,
             Call::ObjectsSchema(objects::ObjectsSchemaParams {

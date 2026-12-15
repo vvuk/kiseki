@@ -25,7 +25,7 @@
 //! | `M17` | enable motors | `enable` |
 //! | `M18`, `M84` | release motors (flushes; homing is lost) | `disable` |
 //! | `M114` | report the queued logical position | `queued_pose` |
-//! | `M220 S<pct>` / `M221 S<pct>` | speed / flow factor for later moves (flow scales the filament of extruding X/Y/Z moves, not the G-code E) | modal state |
+//! | `M220 S<pct>` / `M221 S<pct>` | speed / flow factor for later moves (flow scales the filament of extruding X/Y/Z moves, not the G-code E); written when the line is read, used from the next planned move or arc chord | the shared [`MotionFactors`] |
 //! | `M400` | wait until queued motion has run (print-time hook) | `wait_idle` |
 //! | `M999` | recover from a fault | `recover` |
 //! | `M104 S<°C> [T0]` | tool heater target (no wait) | `set_temperature` |
@@ -68,6 +68,7 @@ pub mod arc;
 #[cfg(test)]
 mod arc_hop_tests;
 pub mod extents;
+pub mod factors;
 pub mod job;
 pub mod macros;
 pub mod objects;
@@ -75,6 +76,7 @@ pub mod offset;
 #[cfg(feature = "sim")]
 pub mod sim;
 pub mod testprint;
+pub use factors::{Factors, MotionFactors};
 pub use offset::{GcodeOffset, OffsetChange, format_offset};
 
 use kiseki_config::Axis;
@@ -1695,10 +1697,10 @@ pub struct Interpreter {
     /// Machine position minus logical position, per x y z (G92; index 3
     /// unused: E is [`Interpreter::e`]).
     pub offset: [f64; 4],
-    /// M220 factor (1 = 100 %).
-    pub speed_factor: f64,
-    /// M221 factor.
-    pub flow_factor: f64,
+    /// The speed (M220) and flow (M221) factors (shared with the daemon
+    /// session; a default interpreter has its own cell), read once per
+    /// planned move.
+    pub factors: MotionFactors,
     /// Unknown commands.
     pub unknown: UnknownPolicy,
     /// Unknown commands skipped.
@@ -1799,8 +1801,7 @@ impl Default for Interpreter {
             feed: 3000.0,
             lines: 0,
             offset: [0.0; 4],
-            speed_factor: 1.0,
-            flow_factor: 1.0,
+            factors: MotionFactors::default(),
             unknown: UnknownPolicy::Harmless,
             skipped: 0,
             noted: Vec::new(),
@@ -2328,8 +2329,17 @@ impl Interpreter {
                 }
                 return Ok(Some(format_offset(new)));
             }
-            Command::SpeedFactor(p) => self.speed_factor = p / 100.0,
-            Command::FlowFactor(p) => self.flow_factor = p / 100.0,
+            // Written when the line is read; the next planned move uses it.
+            Command::SpeedFactor(p) => {
+                self.factors
+                    .apply(Some(p), None)
+                    .map_err(|e| MachineError::Refused(format!("M220: {e}")))?;
+            }
+            Command::FlowFactor(p) => {
+                self.factors
+                    .apply(None, Some(p))
+                    .map_err(|e| MachineError::Refused(format!("M221: {e}")))?;
+            }
             Command::WaitIdle => m.wait_idle()?,
             Command::Recover => {
                 // Queued motion was dropped: whether a G10/G11 ran is
@@ -2575,19 +2585,22 @@ impl Interpreter {
             return Err(MachineError::NotHomed { axes: unhomed });
         }
         let has_xyz = (0..3).any(|i| target[i].is_some_and(|t| (t - q[i]).abs() > 1e-12));
+        // The factors as they are now, once for this move: a change
+        // applies from the next move planned (the next chord in an arc).
+        let f = self.factors.get();
         // Delta in G-code space; the machine moves it times the flow
         // factor (extrusion with X/Y/Z motion only).
         let delta = e.map(|v| if relative_e { v } else { v - self.e });
         let e_target = delta.map(|d| {
             let flow = if has_xyz && d > 0.0 {
-                self.flow_factor
+                f.flow_ratio()
             } else {
                 1.0
             };
             q[3] + d * flow
         });
         if target.iter().any(Option::is_some) || e_target.is_some() {
-            let speed = self.feed / 60.0 * if has_xyz { self.speed_factor } else { 1.0 };
+            let speed = self.feed / 60.0 * if has_xyz { f.speed_ratio() } else { 1.0 };
             m.queue_move(target, e_target, speed)
                 .map_err(|err| self.name_the_hop(err))?;
             self.moves += 1;

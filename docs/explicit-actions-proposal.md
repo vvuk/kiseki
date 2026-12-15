@@ -169,12 +169,12 @@ machine lock is an atomic or a value passed in.
 
 | item | design |
 |---|---|
-| cell | `kiseki_gcode::MotionFactors` (clone shares the value): `speed`, `flow`, each a factor (1 = 100 %), range 1..1000 % as `M220`/`M221` today |
+| cell | `kiseki_gcode::MotionFactors` (clone shares the value): `speed`, `flow`, each a factor (1 = 100 %; as built: percent, see section 15), range 1..1000 % as `M220`/`M221` today |
 | owner | one per daemon session, as `GcodeOffset`; the console interpreter and each job's interpreter get a clone; a default interpreter (one-shot modes) has its own |
 | writers | `M220 S`/`M221 S` lines of any stream (when the line is read), the job's injected console `M220`/`M221` (unchanged path), `factors.set {speed?, flow?}` (percent) at intake |
 | reader | `Interpreter::linear` (which calls `Machine::queue_move`) reads the cell once per call: feed times `speed` for moves with X/Y/Z, positive E with X/Y/Z times `flow` (today's rule, `lib.rs` `linear`) |
 | arcs | every chord of a `G2`/`G3` goes through `linear`, so a factor change applies from the next chord. This differs on purpose from the offset, which is taken once per arc (a mid-arc offset would bend the arc's geometry; a factor only changes speed and flow) |
-| effect | from the next move the interpreter plans; moves already planned (the lookahead and commit window, about 2 s of motion) keep the old value. At the nozzle a change shows after that window |
+| effect | from the next move the interpreter plans; moves already planned (the lookahead and commit window, about 2 s of motion; as built: can be tens of seconds for long slow moves, section 15) keep the old value. At the nozzle a change shows after that window |
 | last writer | by the order of writes: an `M220` read after a `factors.set` overrides it, and the other way round. No print-time queue is involved (factors act at plan time), so the "file is the plan" rule has nothing to drop |
 | lifetime | reset to 100 % when a job starts and when it ends (decision 6, DECIDED 2026-12-12) |
 | model | a `factors` object (`speed`, `flow` in percent) in the object model, published on change by a kick (section 4's intake rule); the `motion` and `gcode_offset` objects are unchanged |
@@ -603,3 +603,75 @@ the simulated Ender 3 fixture probes with an uncalibrated eddy probe, so
 only the homing is tested; the mesh and Z tilt hold the same lock the same
 way. `actions_during_a_job` checks the job ends `done`, not that its motor
 steps equal the plain job's.
+
+## 15. As built: slice 2 (K-685)
+
+Simulator only; nothing in it depends on hardware (the factors act at plan
+time on the host, as `M220`/`M221` did), so it has no hwtest.
+
+**Where.** `crates/kiseki-gcode/src/factors.rs`: `MotionFactors` (the
+cell; clones share it), `Factors` (speed and flow in percent, kept as
+given so 90 reads back as 90; `speed_ratio`/`flow_ratio` for the
+planner). `Interpreter::factors` replaces the `speed_factor` and
+`flow_factor` fields; `M220 S`/`M221 S` write the cell when executed;
+`Interpreter::linear` reads it once per call. `JobOptions::factors` hands
+the session's cell to the job; `Job::run` resets it at its start and
+before the final state on every end (done, failed, cancelled, a panic).
+`crates/kiseki-printer/src/core.rs`: `Shared::factors` (one per daemon
+session, kept across `machine.recover`, `session.reconnect` and
+`config.reload`, as the offset), given to the console interpreter (also
+the one a reconnect or reload makes) and to every job; the `FactorsSet`
+arm on the intake. `kiseki-api`: `Call::FactorsSet` (`factors.set`,
+`Class::Action`), `FactorsParams`, `FactorsState`, the `factors` object
+kind (`FactorsObj`, unit `percent`) with `factors.set` as its method.
+`kiseki-config` lists the `factors` id for macros; a macro reads
+`printer.factors.speed`/`.flow` from the interpreter's cell (an `M220`
+earlier in the macro is seen). `ks-moonraker` maps the object to
+`gcode_move.speed_factor`/`extrude_factor` (ratios).
+
+**Intake.** `factors.set {speed?, flow?}` is checked as a whole (each
+1..=1000 %, a number; at least one given) and written in every state,
+latched and faulted included; no machine lock, no `Machine::state()`.
+An applied change publishes with `refresh(false, ..)` before the answer
+(`FactorsState`, the new values), so the `factors` object follows it. A
+bad value or an empty call is `bad-request`, nothing changed.
+
+**Console line and event.** One `console` entry per call, applied or
+refused: `factors.set speed=90`, `factors.set speed=90 flow=105`, with the
+error when refused. A change makes one `info` event: `factors.set by
+client 3: speed 90 %, flow 100 %`; the same values again make the console
+entry and no event. `M220`/`M221` lines make no event (they are lines of
+their stream, as before).
+
+**How far ahead.** "Moves already planned" is what the queue holds when
+the value changes: the lookahead window (at least two moves, at most
+about 2 s of motion), the pending moves and the committed ones. For long
+slow moves that is several moves: in
+`factors_set_during_a_console_batch_applies_to_later_moves` (36 mm at
+10 mm/s) about seven moves, some 25 s, kept the old speed. The user
+guide says so; K-820 tracks bounding the queue ahead by time.
+
+**Tests.** `kiseki-gcode`: `factors::tests` (range, whole refusal,
+sharing); `factors::a_change_applies_from_the_next_move_and_chord` (a
+console arc of about a minute, the speed halved from another thread 20 s
+in: the chords queued before keep 10 mm/s, later ones 5 mm/s, the next
+G1 too, a later `M220 S100` overrides);
+`factors::flow_applies_to_the_next_extruding_move`;
+`factors::a_job_resets_the_factors_at_start_and_end` (done, failed and
+cancelled ends, a console value not carried into the job, the file's
+`M220` in force mid-job); `macros::a_macro_reads_the_factors_cell`.
+`kiseki-printer` (`actions.rs`):
+`factors_set_during_a_console_batch_applies_to_later_moves` (answered
+within 250 ms while the batch runs; the batch ends far sooner than at
+100 %; the batch's later `M220 S100` overrides),
+`factors_during_a_job_and_their_lifetime` (100 % at the job's start after
+a console setting, `factors.set` and an injected `M221` while printing,
+100 % after the end); `intake_stays_free_during_a_homing` now sends
+`factors.set` during the homing (answered within 200 ms);
+`actions_make_console_lines_and_events` and `actions_refused_by_state`
+cover `factors.set` (refusals, no event for the same value, applied while
+latched).
+
+**Not done.** The `motion` and `gcode_offset` objects and the state
+document are unchanged (the state document has no `factors`). No CLI word
+(K-684) and no web control (K-686).

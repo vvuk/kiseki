@@ -139,13 +139,14 @@ Four classes. The class is a property of the method, fixed in
 |---|---|---|---|
 | **queued** | command thread | one FIFO for all clients (bound 64; full: error `busy`); one runs at a time; the response is sent when it has finished or was refused | `gcode.run`, `machine.home`, `machine.enable`, `machine.disable`, `machine.recover`, `job.start`, `session.reconnect`, `config.reload` |
 | **immediate** | intake thread | acts now, bounded time, never waits for the queue | `estop`, `job.pause`, `job.resume`, `job.cancel`, `machine.abort` (`Machine::abort`: ends the running operation), `queue.clear` (drops queued commands not yet started, each answered `cancelled`) |
-| **action** | outputs: the `daemon-actions` thread (its own FIFO, bound 16; full: `busy`); cells: the intake thread | apart from every G-code stream: never waits for the queue, a running command or a job's lines; an output waits only while an operation holds the machine lock (a homing, `probe.at`, Z tilt, bed mesh, eddy sweep); answered when applied, with one `console` entry each and an `info` event per change | `fan.set`, `heater.set_target` (K-683), `gcode_offset.set`/`adjust` |
+| **action** | outputs: the `daemon-actions` thread (its own FIFO, bound 16; full: `busy`); cells: the intake thread | apart from every G-code stream: never waits for the queue, a running command or a job's lines; an output waits only while an operation holds the machine lock (a homing, `probe.at`, Z tilt, bed mesh, eddy sweep); answered when applied, with one `console` entry each and an `info` event per change | `fan.set`, `heater.set_target` (K-683), `gcode_offset.set`/`adjust`, `factors.set` (K-685) |
 | **read** | intake thread, from the published state | no machine lock on the request path | `state.get`, `subscribe`, `unsubscribe`, `files.list`, `log.get` |
 
 The action class is
 [explicit-actions-proposal.md](explicit-actions-proposal.md) (decided
 2026-12-12); slice 1 (K-683) built the output actions and the console
-entries, `factors.set` is slice 2 (K-685). The actions thread is a daemon
+entries, slice 2 (K-685) the speed and flow factors as a shared cell with
+`factors.set`. The actions thread is a daemon
 thread like the others (its failure halts the machine and ends the
 daemon); it holds no daemon lock while it waits for the machine lock
 (the lock order below).
@@ -1425,15 +1426,18 @@ paused; everything else is refused `refused`, nothing done):
 | `SET_HEATER_TEMPERATURE HEATER= TARGET=` | `Machine::set_temperature` at once, with the same extrusion-minimum refusal as `M104` while printing (ksk-3wzc) |
 | `TURN_OFF_HEATERS` | `Machine::turn_off_heaters` at once when paused; while printing (running or pausing) refused, nothing changed, when the extruder's heater has an extrusion minimum (0 °C would fault the next extruding move): pause or cancel instead (ksk-3wzc) |
 | `M105`, `M114` | report (M114 in the job's coordinates) |
-| `M220`, `M221` | change the job's speed and flow factors: the stated intent of those lines during a print; they apply from the planning point on and stay for the rest of the job |
+| `M220`, `M221` | change the speed and flow factors: the stated intent of those lines during a print; they apply from the planning point on and stay until something writes them again (a later `M220`/`M221`, `factors.set`) or the job ends. Since K-685 the factors are one shared cell of the daemon session, also written by `factors.set`, and every job resets them to 100 % at its start and its end ([explicit-actions-proposal.md](explicit-actions-proposal.md) section 5) |
 | `SET_LED` | queued at the planning point, as from the file |
 | comments, blank lines, `G21` | nothing, answered with no output |
 | `M109`, `M190`, `TEMPERATURE_WAIT` | refused: a blocking wait from the console would hold the job. Use `M104`/`M140` and watch the temperature |
 | moves (`G0`/`G1`), `G28`, `G92`, `G90`/`G91`, `M82`/`M83`, `M17`, `M18`/`M84`, `M400`, `M999`, `G4`, `Z_TILT_ADJUST`, `BED_MESH_*`, `SET_PRESSURE_ADVANCE`/`M900`, `SET_INPUT_SHAPER`, unknown commands | refused. They would move the toolhead away from the job's path (a paused job resumes from where it stopped, so no console move may run while paused either), change the job's modal state (G90/G91, M82/M83, G92 offsets, feed) or its position, or end it (motors released, homing lost). Parking and filament changes while paused are a later feature |
 
-So no modal state leaks into the job: only `M220`/`M221` change the job's
-interpreter, on purpose; the console's own interpreter is untouched and,
-as before, is replaced by the job's when the job ends.
+So no modal state leaks into the job: only `M220`/`M221` change what the
+job plans, on purpose (through the shared factors cell, which the job
+resets at its start and end, so a console `M220 S50` before a print is
+undone by the print); the console's modal state is untouched and, as
+before, the console's interpreter is replaced by the job's when the job
+ends.
 
 **Heaters: the safety argument** (hazard -> mechanism -> bound):
 

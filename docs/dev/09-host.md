@@ -43,8 +43,11 @@ Every G-code command maps to one or a few `Machine` calls. G-code is one
 front end of the core API, not a special path.
 
 Modal state stays in the `Interpreter`: `G90`/`G91`, `M82`/`M83`, the
-G-code E position, the `G92` offsets, the speed and flow factors, and the
-firmware retraction state. The machine sees only ordinary moves. This
+G-code E position, the `G92` offsets and the firmware retraction state.
+The speed and flow factors and the live G-code offset are shared cells
+(`MotionFactors`, `GcodeOffset`) that the daemon session gives to the
+console interpreter and every job's; the interpreter reads them when it
+plans a move. The machine sees only ordinary moves. This
 state describes what has been queued, so the interpreter resets the parts
 that depend on queued motion whenever the machine drops its queue, which
 it detects through `Machine::motion_drops`.
@@ -439,6 +442,18 @@ the machine layer refuses X/Y motion, and Z is brought to the bed with
 per daemon session, separate from `G92`. The G-code layer adds it to every
 move target, before bed-mesh compensation
 ([`docs/gcode-offset-proposal.md`](../gcode-offset-proposal.md)).
+
+**Speed and flow factors** (K-685,
+[`docs/explicit-actions-proposal.md`](../explicit-actions-proposal.md)
+"As built: slice 2"). `kiseki_gcode::MotionFactors` is a second session
+cell built like the offset: `M220 S`/`M221 S` lines of any stream write
+it when they are read, `factors.set {speed?, flow?}` (percent, 1 to 1000)
+writes it on the intake in every state (`core.rs`, the `FactorsSet` arm:
+no machine lock, published with `refresh(false, ..)`).
+`Interpreter::linear` reads it once per call, so a change applies from
+the next `G1` and the next chord of an arc; moves already queued keep
+theirs. `Job::run` resets it to 100 % at the start and at every end.
+The `factors` object of the model shows it.
 
 **Control page methods** (`core.rs`, `jog`, `action_intake`,
 `actions_loop`, `off_all_not_idle`, `Command::off_all`). `machine.jog` is queued and runs on the

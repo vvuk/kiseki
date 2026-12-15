@@ -50,7 +50,9 @@ use kiseki_api::{
 use kiseki_config::PrinterConfig;
 use kiseki_gcode::job::{InjectError, Job, JobHandle, JobOptions, JobState};
 use kiseki_gcode::macros::{ObjectSource, ObjectSourceRef};
-use kiseki_gcode::{Command, GcodeError, GcodeOffset, Interpreter, OffsetChange, UnknownPolicy};
+use kiseki_gcode::{
+    Command, GcodeError, GcodeOffset, Interpreter, MotionFactors, OffsetChange, UnknownPolicy,
+};
 use kiseki_machine::telemetry::{BoundTap, Tap};
 use kiseki_machine::{
     EddyProbeSessionInfo, FanStatus, Machine, MachineError, MachineLink, MachineOptions, State,
@@ -563,6 +565,12 @@ struct Shared {
     /// shared by the console interpreter and every job's; kept across
     /// recover, reconnect and reload, 0 at daemon start.
     gcode_offset: GcodeOffset,
+    /// The speed and flow factors of the session
+    /// (`docs/explicit-actions-proposal.md` section 5): shared as the
+    /// offset is, written by `M220`/`M221` lines and `factors.set`, 100 %
+    /// at daemon start and at every job's start and end; kept across
+    /// recover, reconnect and reload.
+    factors: MotionFactors,
     t0: Instant,
     hello: Hello,
     /// The config part of the state (changed by `config.reload`).
@@ -1069,6 +1077,7 @@ impl Shared {
             job,
             last_job,
             gcode_offset: self.gcode_offset.get(),
+            factors: self.factors.get(),
             files_dir: self.gcode_dir.display().to_string(),
             files: lock(&self.files_list).clone(),
             eddy,
@@ -1433,6 +1442,7 @@ impl Daemon {
         };
         let shared = Arc::new(Shared {
             gcode_offset: GcodeOffset::default(),
+            factors: MotionFactors::default(),
             clock: clock.clone(),
             t0: clock.now(),
             hello: Hello {
@@ -3390,6 +3400,40 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             // An action's console entry (section 8); no machine read.
             action_answer(s, c, id, line, r);
         }
+        // A cell action (explicit-actions section 5): written here in every
+        // state, read by the interpreter at its next planned move.
+        Call::FactorsSet(ref p) => {
+            let line = factors_line(p);
+            let r = if p.speed.is_none() && p.flow.is_none() {
+                Err(ApiError::new(
+                    ErrorCode::BadRequest,
+                    "factors.set: give speed or flow (percent)",
+                ))
+            } else {
+                match s.factors.apply(p.speed, p.flow) {
+                    Ok((old, new)) => {
+                        if old != new {
+                            s.event(
+                                Level::Info,
+                                format!(
+                                    "factors.set by client {}: speed {} %, flow {} %",
+                                    c.0, new.speed, new.flow
+                                ),
+                            );
+                            // Daemon-sourced (the session's cell): never
+                            // the machine lock (K-705).
+                            s.refresh(false, Some(c));
+                        }
+                        to_value(&convert::factors(new))
+                    }
+                    Err(e) => Err(ApiError::new(
+                        ErrorCode::BadRequest,
+                        format!("factors.set: {e}"),
+                    )),
+                }
+            };
+            action_answer(s, c, id, line, r);
+        }
         Call::QueueClear => {
             let why = format!("cancelled by queue.clear (client {})", c.0);
             let mut n = drop_queued(s, &why);
@@ -3763,6 +3807,18 @@ fn offset_line(call: &Call, p: &kiseki_api::GcodeOffsetParams) -> String {
             } else {
                 format!(" {n}={v}")
             };
+        }
+    }
+    line
+}
+
+/// The `console` topic line of a `factors.set` call:
+/// `factors.set speed=90 flow=105`.
+fn factors_line(p: &kiseki_api::FactorsParams) -> String {
+    let mut line = "factors.set".to_string();
+    for (n, v) in [("speed", p.speed), ("flow", p.flow)] {
+        if let Some(v) = v {
+            line += &format!(" {n}={v}");
         }
     }
     line
@@ -4347,6 +4403,7 @@ impl CommandThread {
     fn run(mut self) {
         self.it.unknown = self.s.unknown.clone();
         self.it.gcode_offset = self.s.gcode_offset.clone();
+        self.it.factors = self.s.factors.clone();
         self.it.object_source = Some(object_source(&self.s));
         if let Some(c) = &self.cfg {
             self.s
@@ -5292,6 +5349,7 @@ impl CommandThread {
         self.it = Interpreter {
             unknown: self.s.unknown.clone(),
             gcode_offset: self.s.gcode_offset.clone(),
+            factors: self.s.factors.clone(),
             object_source: Some(object_source(&self.s)),
             ..Interpreter::default()
         };
@@ -5404,6 +5462,7 @@ impl CommandThread {
         self.it = Interpreter {
             unknown: s.unknown.clone(),
             gcode_offset: s.gcode_offset.clone(),
+            factors: s.factors.clone(),
             object_source: Some(object_source(&s)),
             ..Interpreter::default()
         };
@@ -6232,6 +6291,7 @@ impl CommandThread {
                 status_interval: s.job_status_interval,
                 gcode_offset: s.gcode_offset.clone(),
                 offset_applied: self.it.offset_applied,
+                factors: s.factors.clone(),
                 macro_job: false,
                 object_source: Some(object_source(&s)),
             };

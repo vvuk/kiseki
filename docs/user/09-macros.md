@@ -241,6 +241,7 @@ The names used most:
 | `printer.job.objects.all.<x\|y\|z>.min` `.max` `.center` | number | The bounds over all labelled objects: X/Y from the labels' outlines and centres only, Z from the extruding moves inside each object's START/END markers. `.center` is the midpoint of the min and max. |
 | `printer.job.objects.<index>.<x\|y\|z>.min` `.max` `.center` | number | One object's bounds, in file order (`0` is the first), from the same sources. |
 | `printer.gcode_offset.x` `.y` `.z` | number | The live G-code offset. |
+| `printer.factors.speed` `.flow` | number | The speed (`M220`) and flow (`M221`) factors in percent, as set now (an `M220` earlier in the same macro included). |
 | `printer.motion.velocity` `.accel` `.square_corner_velocity` | number | The limits in force for moves queued from now on: the config's, or lower ones set by `SET_VELOCITY_LIMIT`. |
 | `printer.motion.last_move.cruise` | number | The cruise speed of the last queued move in mm/s, after every limit and the `M220` speed factor. A short move may not reach it. An error before any move, after a fault or homing, and in a job before its first move. |
 | `printer.shaper.x` `.y` `.type` | string | The input shaper in force: `zv`, `mzv`, `zvd`, or `none`. |

@@ -40,6 +40,7 @@
       "toolhead",
       "shaper",
       "gcode_offset",
+      "factors",
       "heater",
       "fan",
       "sensor",
@@ -128,6 +129,7 @@
       "macros.list",
       "gcode_offset.set",
       "gcode_offset.adjust",
+      "factors.set",
       "objects.list",
       "objects.schema",
       "objects.get",
@@ -256,6 +258,10 @@
         "z": 3.75
       },
       "uncalibrated": "not calibrated"
+    },
+    "factors": {
+      "flow": 105.0,
+      "speed": 90.0
     },
     "fan": {
       "duty": 0.5,
@@ -591,7 +597,7 @@
   },
   "requests": {
     "accel.data": {
-      "id": 51,
+      "id": 52,
       "method": "accel.data",
       "params": {
         "count": 4096,
@@ -601,7 +607,7 @@
       }
     },
     "accel.record": {
-      "id": 50,
+      "id": 51,
       "method": "accel.record",
       "params": {
         "accel": "toolhead",
@@ -641,6 +647,14 @@
       "id": 17,
       "method": "estop",
       "params": {}
+    },
+    "factors.set": {
+      "id": 41,
+      "method": "factors.set",
+      "params": {
+        "flow": 105.0,
+        "speed": 90.0
+      }
     },
     "fan.set": {
       "id": 34,
@@ -837,7 +851,7 @@
       "params": {}
     },
     "objects.get": {
-      "id": 43,
+      "id": 44,
       "method": "objects.get",
       "params": {
         "select": {
@@ -849,12 +863,12 @@
       }
     },
     "objects.list": {
-      "id": 41,
+      "id": 42,
       "method": "objects.list",
       "params": {}
     },
     "objects.schema": {
-      "id": 42,
+      "id": 43,
       "method": "objects.schema",
       "params": {
         "kinds": [
@@ -864,7 +878,7 @@
       }
     },
     "objects.subscribe": {
-      "id": 44,
+      "id": 45,
       "method": "objects.subscribe",
       "params": {
         "min_interval_s": 1.0,
@@ -874,7 +888,7 @@
       }
     },
     "objects.unsubscribe": {
-      "id": 45,
+      "id": 46,
       "method": "objects.unsubscribe",
       "params": {}
     },
@@ -892,7 +906,7 @@
       "params": {}
     },
     "resonance.apply": {
-      "id": 49,
+      "id": 50,
       "method": "resonance.apply",
       "params": {
         "axis": "x",
@@ -900,7 +914,7 @@
       }
     },
     "resonance.check": {
-      "id": 46,
+      "id": 47,
       "method": "resonance.check",
       "params": {
         "accel": "toolhead",
@@ -911,12 +925,12 @@
       }
     },
     "resonance.last": {
-      "id": 48,
+      "id": 49,
       "method": "resonance.last",
       "params": {}
     },
     "resonance.measure": {
-      "id": 47,
+      "id": 48,
       "method": "resonance.measure",
       "params": {
         "accel": "toolhead",
@@ -1218,6 +1232,10 @@
       "dropped": 2,
       "halted": true,
       "pending": false
+    },
+    "factors.set": {
+      "flow": 105.0,
+      "speed": 90.0
     },
     "fan.set": {
       "machine": "ready (motors enabled)",
@@ -1683,6 +1701,10 @@
           },
           "link_failed": "timeout"
         },
+        "factors": {
+          "flow": 105.0,
+          "speed": 90.0
+        },
         "fans.part": {
           "duty": 0.5,
           "forced": false,
@@ -1995,6 +2017,10 @@
         {
           "id": "gcode_offset",
           "kind": "gcode_offset"
+        },
+        {
+          "id": "factors",
+          "kind": "factors"
         },
         {
           "id": "heaters.bed",
@@ -2875,6 +2901,36 @@
             },
             {
               "method": "eddy.abort",
+              "param": null
+            }
+          ]
+        },
+        "factors": {
+          "fields": [
+            {
+              "class": "live",
+              "doc": "Flow factor: filament of extruding moves with X/Y/Z motion.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "flow",
+              "type": "number",
+              "unit": "percent"
+            },
+            {
+              "class": "live",
+              "doc": "Speed factor: feed rate of moves with X/Y/Z motion.",
+              "enum": null,
+              "items": null,
+              "nullable": false,
+              "path": "speed",
+              "type": "number",
+              "unit": "percent"
+            }
+          ],
+          "methods": [
+            {
+              "method": "factors.set",
               "param": null
             }
           ]
@@ -4666,6 +4722,10 @@
             "sent_messages": 120
           },
           "link_failed": "timeout"
+        },
+        "factors": {
+          "flow": 105.0,
+          "speed": 90.0
         },
         "fans.part": {
           "duty": 0.5,

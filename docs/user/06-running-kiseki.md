@@ -403,7 +403,7 @@ only these lines:
 |---|---|
 | `M104 S..`, `M140 S..`, `SET_HEATER_TEMPERATURE ...` | The heater target changes at once. |
 | `M106 S..`, `M107`, `SET_FAN ...` | The fan changes at once. |
-| `M220 S..`, `M221 S..` | The speed and flow factors change, about 2 s ahead of the nozzle. |
+| `M220 S..`, `M221 S..` | The speed and flow factors change from the next move the printer plans: what is already queued (about 2 s of motion, or the next few moves when they are long and slow, which can be tens of seconds) keeps the old value; K-820 tracks bounding this by time. `factors.set` does the same without going through the console. |
 | `SET_GCODE_OFFSET ...`, `GET_GCODE_OFFSET` | The live offset. The job's next move applies it. `MOVE=1` is refused. |
 | `EXCLUDE_OBJECT NAME=..`, `EXCLUDE_OBJECT` | Cancel one labelled object, or list the objects; see [Supported G-code](08-supported-gcode.md#object-labels-and-excluding-an-object). |
 | `TURN_OFF_HEATERS` | Only while paused. |
@@ -423,6 +423,9 @@ Notes on heater changes:
   `M140` changes what it waits for. Turning the heater off during that
   wait fails the print.
 * `M221` accepts 1 to 1000 %. Check the number before you send it.
+* Every print starts at 100 % speed and flow and puts both back to
+  100 % when it ends, however it ends. A factor set before the print
+  does not carry into it, nor does one set while it finishes its last moves.
 
 ## Homing
 

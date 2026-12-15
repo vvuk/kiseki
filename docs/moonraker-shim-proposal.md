@@ -299,9 +299,11 @@ that the last print's figures stay visible as Klipper's do):
 `led <n>`, `neopixel <n>`, `mcu`, `mcu <n>`, `probe`, `gcode` (its
 `commands`) and one `gcode_macro <NAME>` a macro.
 
-Two mappings are worth naming: the live G-code offset (babystepping) is
+Mappings worth naming: the live G-code offset (babystepping) is
 Klipper's `gcode_move.homing_origin`, and `gcode_position` is the live
-position with that offset removed. `temperature_sensor`'s
+position with that offset removed. `gcode_move.speed_factor` and
+`extrude_factor` are the daemon's `factors` object (percent) as ratios
+(K-685). `temperature_sensor`'s
 `measured_min_temp` and `measured_max_temp` are the extremes the shim has
 seen since it started (the daemon does not keep them).
 
@@ -394,7 +396,6 @@ None is critical; a front end shows a number that does not move.
 |---|---|---|---|
 | `print_stats` | `filament_used` | `0` | the daemon does not count extruded mm |
 | `display_status` | `message` | `null` | M117/M118 messages are not published |
-| `gcode_move` | `speed_factor`, `extrude_factor` | `1.0` | M220/M221 are not in the object model |
 | `gcode_move` | `speed` | `0` | not published |
 | `gcode_move` | `absolute_coordinates`, `absolute_extrude` | `true` | the modal state is not published |
 | `toolhead` | `position` | the live position | the commanded G-code position is macro-only |

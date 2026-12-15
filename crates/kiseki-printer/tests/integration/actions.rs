@@ -9,9 +9,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_api::{
-    ApiError, BatchResult, Call, ErrorCode, FanSetParams, GcodeBatchParams, GcodeOffsetParams,
-    GcodeRunParams, HeaterCalibrateParams, HeaterSetTargetParams, HomeParams, JobStartParams,
-    Notification, StateDoc, Summary, Topic, TopicsParams,
+    ApiError, BatchResult, Call, ErrorCode, FactorsParams, FactorsState, FanSetParams,
+    GcodeBatchParams, GcodeOffsetParams, GcodeRunParams, HeaterCalibrateParams,
+    HeaterSetTargetParams, HomeParams, JobStartParams, Notification, StateDoc, Summary, Topic,
+    TopicsParams,
 };
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_gcode::testprint::{Heat, TestPrint, generate};
@@ -195,6 +196,23 @@ fn prompt(r: &Rig, c: &LocalClient, call: Call, ms: u64) -> Result<serde_json::V
     let took = r.clock.elapsed(t0);
     a.unwrap_or_else(|| panic!("not answered within {ms} ms ({took:?})"))
         .into_result()
+}
+
+fn factors_set(speed: Option<f64>, flow: Option<f64>) -> Call {
+    Call::FactorsSet(FactorsParams { speed, flow })
+}
+
+/// The `factors` object: (speed, flow), percent.
+fn factors(c: &LocalClient) -> (f64, f64) {
+    let r: kiseki_api::objects::ObjectsGetResult = serde_json::from_value(
+        c.call(Call::ObjectsGet(kiseki_api::objects::ObjectsGetParams {
+            select: [("factors".to_string(), None)].into(),
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let f: FactorsState = serde_json::from_value(r.objects["factors"].clone()).unwrap();
+    (f.speed, f.flow)
 }
 
 fn home(c: &LocalClient) {
@@ -433,6 +451,12 @@ fn actions_make_console_lines_and_events() {
         ..GcodeOffsetParams::default()
     }))
     .unwrap();
+    c.call(factors_set(Some(90.0), None)).unwrap();
+    c.call(factors_set(Some(90.0), None)).unwrap(); // no change: no event
+    let e = c.call(factors_set(None, Some(0.5))).unwrap_err();
+    assert_eq!(e.code, ErrorCode::BadRequest, "{e:?}");
+    let e = c.call(factors_set(None, None)).unwrap_err();
+    assert_eq!(e.code, ErrorCode::BadRequest, "{e:?}");
     let notes = c.take_notifications();
     let lines: Vec<(String, bool)> = notes
         .iter()
@@ -449,6 +473,10 @@ fn actions_make_console_lines_and_events() {
             ("heater.set_target hotend 50".to_string(), false),
             ("fan.set nope 0.50".to_string(), true),
             ("gcode_offset.adjust z=+0.02".to_string(), false),
+            ("factors.set speed=90".to_string(), false),
+            ("factors.set speed=90".to_string(), false),
+            ("factors.set flow=0.5".to_string(), true),
+            ("factors.set".to_string(), true),
         ]
     );
     let events: Vec<String> = notes
@@ -458,16 +486,18 @@ fn actions_make_console_lines_and_events() {
             _ => None,
         })
         .collect();
-    assert_eq!(events.len(), 3, "{events:?}");
+    assert_eq!(events.len(), 4, "{events:?}");
     assert!(events[0].starts_with("fan.set by client"), "{events:?}");
     assert!(events[0].ends_with("part 50 %"), "{events:?}");
     assert!(events[1].ends_with("hotend 50 °C"), "{events:?}");
     assert!(events[2].starts_with("gcode_offset.adjust"), "{events:?}");
+    assert!(events[3].starts_with("factors.set by client"), "{events:?}");
+    assert!(events[3].ends_with("speed 90 %, flow 100 %"), "{events:?}");
 }
 
 /// K-705 for actions: during a homing (the machine lock held for its
-/// whole length) `fan.set` waits, `gcode_offset.adjust` and `estop` are
-/// answered at once; the waiting action is dropped by the stop.
+/// whole length) `fan.set` waits, `gcode_offset.adjust`, `factors.set`
+/// and `estop` are answered at once; the waiting action is dropped by the stop.
 #[test]
 fn intake_stays_free_during_a_homing() {
     let (r, c) = Rig::up(78, &[]);
@@ -487,6 +517,9 @@ fn intake_stays_free_during_a_homing() {
         200,
     )
     .unwrap();
+    let v = prompt(&r, &c, factors_set(Some(80.0), None), 200).unwrap();
+    assert_eq!(v["speed"], 80.0);
+    assert!(!c.answered(homing), "the homing ended");
     let t0 = r.clock.now();
     c.call(Call::Estop).unwrap();
     assert!(r.clock.elapsed(t0) < Duration::from_secs(1));
@@ -642,6 +675,8 @@ fn actions_refused_by_state() {
         ..GcodeOffsetParams::default()
     }))
     .unwrap();
+    c.call(factors_set(None, Some(95.0))).unwrap();
+    assert_eq!(factors(&c), (100.0, 95.0));
 }
 
 /// 16 actions may wait (the one being applied included); the 17th is
@@ -789,4 +824,75 @@ fn raise_across_fault_and_recover_is_dropped() {
     // A new request after the recover applies.
     c.call(heater("hotend", 50.0)).unwrap();
     assert_eq!(target(&c, "hotend"), 50.0);
+}
+
+/// `factors.set` during a console batch of long moves: answered at once,
+/// the batch still running; the moves planned after it run at the new
+/// speed (the batch ends far sooner than at 100 %), and an `M220` the
+/// batch reads later overrides it (K-685).
+#[test]
+fn factors_set_during_a_console_batch_applies_to_later_moves() {
+    let (r, c) = Rig::up(85, &[]);
+    home(&c);
+    gcode(&c, "G1 X20 Y20 F6000").unwrap();
+    // 20 moves of 36 mm at 10 mm/s: 3.6 s each, 72 s at 100 %; then
+    // M220 S100 and two more moves.
+    let mut lines: Vec<&str> = ["G1 X56 F600", "G1 X20 F600"].repeat(10);
+    lines.extend(["M220 S100", "G1 X56 F600", "G1 X20 F600"]);
+    let t0 = r.clock.now();
+    let b = batch(&c, &lines);
+    r.sleep(5000);
+    let v = prompt(&r, &c, factors_set(Some(200.0), None), 250).unwrap();
+    assert_eq!(v["speed"], 200.0);
+    assert_eq!(factors(&c), (200.0, 100.0));
+    assert!(!c.answered(b), "the batch ended");
+    let v: BatchResult = serde_json::from_value(answer(&c, b, 300).unwrap()).unwrap();
+    assert!(v.failed.is_none(), "{v:?}");
+    let took = r.clock.elapsed(t0);
+    // At 100 % throughout: 79 s. The moves already queued when the factor
+    // changed (the window takes at least two moves, plus the pending and
+    // committed ones: about 7 here) keep 10 mm/s, the rest of the 20 run
+    // at 20 mm/s, the last two at 10 again: 56 s. Every one of the 20 at
+    // 20 mm/s would be 43 s.
+    assert!(took < Duration::from_secs(70), "{took:?}");
+    assert!(took > Duration::from_secs(43), "{took:?}");
+    assert_eq!(factors(&c), (100.0, 100.0));
+}
+
+/// Decision 6 and the job: a console setting does not reach a job (100 %
+/// at its start), `factors.set` and an injected console `M221` act while
+/// it prints, and its end puts both back to 100 % (K-685).
+#[test]
+fn factors_during_a_job_and_their_lifetime() {
+    // 30 s of 3.6 s moves before the file's own M220 is read.
+    let file = format!(
+        "G90\nG1 X20 Y20 F6000\n{}M220 S50\nG1 X56 F600\n",
+        "G1 X56 F600\nG1 X20 F600\n".repeat(5)
+    );
+    let (r, c) = Rig::up(86, &[("f.gcode", &file)]);
+    home(&c);
+    let v: FactorsState =
+        serde_json::from_value(c.call(factors_set(Some(80.0), Some(90.0))).unwrap()).unwrap();
+    assert_eq!((v.speed, v.flow), (80.0, 90.0));
+    c.call(Call::JobStart(JobStartParams {
+        file: "f.gcode".into(),
+        run: None,
+    }))
+    .unwrap();
+    wait(&c, 60, |d| d.summary == Summary::Printing);
+    assert_eq!(factors(&c), (100.0, 100.0));
+    r.sleep(3000);
+    prompt(&r, &c, factors_set(None, Some(110.0)), 250).unwrap();
+    assert_eq!(factors(&c), (100.0, 110.0));
+    // A console line given to the job writes the same cell.
+    gcode(&c, "M221 S95").unwrap();
+    let mut polls = 0;
+    while factors(&c) != (100.0, 95.0) {
+        polls += 1;
+        assert!(polls < 50, "{:?}", factors(&c));
+        r.sleep(100);
+    }
+    let d = wait(&c, 600, |d| d.summary == Summary::Idle);
+    assert_eq!(d.last_job.expect("a last job").status.state, "done");
+    assert_eq!(factors(&c), (100.0, 100.0));
 }

@@ -10,9 +10,9 @@
 use crate::convert;
 use kiseki_api::objects::{
     Axes3, Axes3Opt, Axes4Opt, AxesBool, AxisRange, ConfigAxes, ConfigObj, DaemonObj, DeviceObj,
-    EddyCalibrationObj, FanObj, FilesObj, GcodeOffsetObj, HeaterObj, JobObj, JobReportObj,
-    KinematicsLimits, LastMove, LedObj, MachineObj, MeshObj, MotionObj, Object, ProbeObj,
-    SensorObj, ShaperAxis, ShaperObj, SimObj, StepperObj, TOOLHEAD_VIEW, ToolheadObj,
+    EddyCalibrationObj, FactorsObj, FanObj, FilesObj, GcodeOffsetObj, HeaterObj, JobObj,
+    JobReportObj, KinematicsLimits, LastMove, LedObj, MachineObj, MeshObj, MotionObj, Object,
+    ProbeObj, SensorObj, ShaperAxis, ShaperObj, SimObj, StepperObj, TOOLHEAD_VIEW, ToolheadObj,
 };
 use kiseki_api::{ConfigState, EddyState, FileInfo, JobReport, JobStatus};
 use kiseki_config::PrinterConfig;
@@ -166,6 +166,8 @@ pub(crate) struct DaemonPart {
     pub job: Option<JobStatus>,
     pub last_job: Option<JobReport>,
     pub gcode_offset: [f64; 3],
+    /// The session's speed and flow factors.
+    pub factors: kiseki_gcode::Factors,
     pub files_dir: String,
     pub files: Option<Vec<FileInfo>>,
     pub eddy: Option<EddyState>,
@@ -480,6 +482,13 @@ pub(crate) fn build(s: &Statics, d: &DaemonPart, look: Option<&Look<'_>>) -> Vec
             z: d.gcode_offset[2],
         }),
     ));
+    v.push((
+        "factors".into(),
+        Object::Factors(FactorsObj {
+            speed: d.factors.speed,
+            flow: d.factors.flow,
+        }),
+    ));
     let heaters = names(
         st.into_iter()
             .flat_map(|s| s.heaters.iter().map(|h| h.name.as_str())),
@@ -678,6 +687,7 @@ mod tests {
             job: None,
             last_job: None,
             gcode_offset: [0.0; 3],
+            factors: kiseki_gcode::Factors::default(),
             files_dir: "/g".into(),
             files: None,
             eddy: None,

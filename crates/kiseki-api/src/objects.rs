@@ -55,6 +55,8 @@ pub enum Kind {
     Shaper,
     /// `gcode_offset`: [`GcodeOffsetObj`].
     GcodeOffset,
+    /// `factors`: [`FactorsObj`].
+    Factors,
     /// `heaters.<name>`: [`HeaterObj`].
     Heater,
     /// `fans.<name>`: [`FanObj`].
@@ -84,7 +86,7 @@ pub enum Kind {
 }
 
 /// Every kind.
-pub const KINDS: [Kind; 20] = [
+pub const KINDS: [Kind; 21] = [
     Kind::Daemon,
     Kind::Config,
     Kind::Machine,
@@ -92,6 +94,7 @@ pub const KINDS: [Kind; 20] = [
     Kind::Toolhead,
     Kind::Shaper,
     Kind::GcodeOffset,
+    Kind::Factors,
     Kind::Heater,
     Kind::Fan,
     Kind::Sensor,
@@ -118,6 +121,7 @@ impl Kind {
             Kind::Toolhead => "toolhead",
             Kind::Shaper => "shaper",
             Kind::GcodeOffset => "gcode_offset",
+            Kind::Factors => "factors",
             Kind::Heater => "heater",
             Kind::Fan => "fan",
             Kind::Sensor => "sensor",
@@ -137,7 +141,7 @@ impl Kind {
 
 /// Singleton ids (a bare word); the collection words are in
 /// [`COLLECTIONS`]. The two sets are disjoint.
-pub const SINGLETONS: [&str; 13] = [
+pub const SINGLETONS: [&str; 14] = [
     "daemon",
     "config",
     "machine",
@@ -145,6 +149,7 @@ pub const SINGLETONS: [&str; 13] = [
     "toolhead",
     "shaper",
     "gcode_offset",
+    "factors",
     "job",
     "last_job",
     "files",
@@ -503,6 +508,18 @@ pub struct GcodeOffsetObj {
     pub z: f64,
 }
 
+/// `factors`: the speed and flow factors (`M220`, `M221`, `factors.set`;
+/// machine-wide, 100 at every job's start and end).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FactorsObj {
+    /// Speed factor: feed rate of moves with X/Y/Z motion.
+    #[schemars(extend("x-unit" = "percent", "x-class" = "live"))]
+    pub speed: f64,
+    /// Flow factor: filament of extruding moves with X/Y/Z motion.
+    #[schemars(extend("x-unit" = "percent", "x-class" = "live"))]
+    pub flow: f64,
+}
+
 /// `heaters.<name>`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct HeaterObj {
@@ -801,6 +818,7 @@ pub enum Object {
     Toolhead(ToolheadObj),
     Shaper(ShaperObj),
     GcodeOffset(GcodeOffsetObj),
+    Factors(FactorsObj),
     Heater(HeaterObj),
     Fan(FanObj),
     Sensor(SensorObj),
@@ -827,6 +845,7 @@ impl Object {
             Object::Toolhead(_) => Kind::Toolhead,
             Object::Shaper(_) => Kind::Shaper,
             Object::GcodeOffset(_) => Kind::GcodeOffset,
+            Object::Factors(_) => Kind::Factors,
             Object::Heater(_) => Kind::Heater,
             Object::Fan(_) => Kind::Fan,
             Object::Sensor(_) => Kind::Sensor,
@@ -912,6 +931,7 @@ impl Model {
     getter!(job, Job, JobObj);
     getter!(last_job, JobReport, JobReportObj);
     getter!(gcode_offset, GcodeOffset, GcodeOffsetObj);
+    getter!(factors, Factors, FactorsObj);
     getter!(sim, Sim, SimObj);
 
     /// The members of `collection` with their names, in model order.
@@ -1363,6 +1383,7 @@ impl Kind {
             TOOLHEAD_VIEW => Kind::Toolhead,
             "shaper" => Kind::Shaper,
             "gcode_offset" => Kind::GcodeOffset,
+            "factors" => Kind::Factors,
             "job" => Kind::Job,
             "last_job" => Kind::JobReport,
             "files" => Kind::Files,
@@ -1402,6 +1423,7 @@ impl Object {
             Kind::Toolhead => Object::Toolhead(f(v)?),
             Kind::Shaper => Object::Shaper(f(v)?),
             Kind::GcodeOffset => Object::GcodeOffset(f(v)?),
+            Kind::Factors => Object::Factors(f(v)?),
             Kind::Heater => Object::Heater(f(v)?),
             Kind::Fan => Object::Fan(f(v)?),
             Kind::Sensor => Object::Sensor(f(v)?),
@@ -1927,6 +1949,7 @@ fn methods_of(kind: Kind) -> Vec<MethodRef> {
             m("machine.endstops", None),
         ],
         Kind::GcodeOffset => vec![m("gcode_offset.set", None), m("gcode_offset.adjust", None)],
+        Kind::Factors => vec![m("factors.set", None)],
         Kind::Heater => vec![
             m("heater.set_target", Some("heater")),
             m("heater.off_all", None),
@@ -1972,6 +1995,7 @@ fn root_schema(kind: Kind) -> Value {
         Kind::Toolhead => gen_for::<ToolheadObj>(),
         Kind::Shaper => gen_for::<ShaperObj>(),
         Kind::GcodeOffset => gen_for::<GcodeOffsetObj>(),
+        Kind::Factors => gen_for::<FactorsObj>(),
         Kind::Heater => gen_for::<HeaterObj>(),
         Kind::Fan => gen_for::<FanObj>(),
         Kind::Sensor => gen_for::<SensorObj>(),

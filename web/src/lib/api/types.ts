@@ -75,6 +75,7 @@ export const KINDS = [
   'toolhead',
   'shaper',
   'gcode_offset',
+  'factors',
   'heater',
   'fan',
   'sensor',
@@ -333,6 +334,11 @@ export interface StateDoc {
   diagnostics: Diagnostics | null;
 }
 
+/** The speed and flow factors, percent (`factors.set`). */
+export interface FactorsState {
+  speed: number;
+  flow: number;
+}
 /** The live G-code offset, mm. */
 export interface GcodeOffsetState {
   x: number;
@@ -960,6 +966,11 @@ export interface ShaperObj {
   y: ShaperAxis;
 }
 export type GcodeOffsetObj = Axes3;
+/** Speed and flow factors, percent. */
+export interface FactorsObj {
+  speed: number;
+  flow: number;
+}
 export interface HeaterObj {
   temp: N;
   target: N;
@@ -1068,6 +1079,7 @@ export interface ObjectKinds {
   toolhead: ToolheadObj;
   shaper: ShaperObj;
   gcode_offset: GcodeOffsetObj;
+  factors: FactorsObj;
   heater: HeaterObj;
   fan: FanObj;
   sensor: SensorObj;
@@ -1165,6 +1177,8 @@ export interface Methods {
   'gcode_offset.set': { params: { x?: number; y?: number; z?: number }; result: GcodeOffsetState };
   /** Add to the live G-code offset (mm per axis, at most max-change each). */
   'gcode_offset.adjust': { params: { x?: number; y?: number; z?: number }; result: GcodeOffsetState };
+  /** Set the speed and/or flow factor (percent, 1..1000); applies from the next planned move; 100 at every job's start and end. */
+  'factors.set': { params: { speed?: number; flow?: number }; result: FactorsState };
   'objects.list': { params: Empty; result: ObjectsListResult };
   'objects.schema': { params: { kinds?: Kind[] }; result: { kinds: Partial<Record<Kind, KindSchema>> } };
   'objects.get': { params: { select: Selection }; result: ObjectsGetResult };

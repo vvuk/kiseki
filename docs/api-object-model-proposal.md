@@ -204,6 +204,7 @@ Each field has a **class**:
 | `toolhead` | toolhead | the same fields as the active `toolheads.t<n>`; `id` names it (live) | view (section 3.2) |
 | `shaper` | shaper | `x.type`, `y.type` **M** (`zv`, `mzv`, `zvd`, `none`); `x.frequency`, `x.damping`, `y.frequency`, `y.damping` **M** (Hz, ratio; `null` without a shaper) (live) | new (`Machine::shapers`) |
 | `gcode_offset` | gcode_offset | `x`, `y`, `z` **M** (live) | `gcode_offset` |
+| `factors` | factors | `speed`, `flow` **M** (percent; live) | new (K-685, `docs/explicit-actions-proposal.md` section 5) |
 | `heaters.<name>` | heater | `temp` **M**, `target` **M**, `duty`, `control` (live); `max_target` (static); `c_per_code` (diagnostic) | `heaters[]`, `diagnostics.heaters[]` |
 | `fans.<name>` | fan | `duty` **M** (the duty the fan runs at), `set_duty`, `heater` (static), `forced` (live) | `fans[]` |
 | `sensors.<name>` | sensor | `temp` **M**, `fault` (live) | `sensors[]` |

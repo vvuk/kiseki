@@ -426,6 +426,14 @@ pub(crate) fn calibration(
     }
 }
 
+/// The speed and flow factors as the API gives them (percent).
+pub(crate) fn factors(f: kiseki_gcode::Factors) -> kiseki_api::FactorsState {
+    kiseki_api::FactorsState {
+        speed: f.speed,
+        flow: f.flow,
+    }
+}
+
 /// The live G-code offset as the API gives it.
 pub(crate) fn gcode_offset(u: [f64; 3]) -> kiseki_api::GcodeOffsetState {
     kiseki_api::GcodeOffsetState {

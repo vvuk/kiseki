@@ -189,6 +189,11 @@ impl StateView<'_> {
             (Kind::GcodeOffset, [a @ ("x" | "y" | "z")]) => {
                 num(self.it.gcode_offset.get()[axis(a).unwrap_or(0)])
             }
+            // The cell itself: an `M220` earlier in the macro is seen.
+            (Kind::Factors, [f @ ("speed" | "flow")]) => {
+                let x = self.it.factors.get();
+                num(if *f == "speed" { x.speed } else { x.flow })
+            }
             (Kind::Heater, [f @ ("temp" | "target")]) => {
                 let n = named("heaters.");
                 let h = self

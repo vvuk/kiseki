@@ -29,7 +29,7 @@ An unsupported word on a known command is always an error:
 | `M82`, `M83` | | Absolute or relative E. E is absolute only under both `G90` and `M82`. |
 | `G92` | `X` `Y` `Z` `E` | Set the logical position without moving. A bare `G92` sets everything to 0. |
 | `G10`, `G11` | | Firmware retract and unretract; see [Firmware retraction](#firmware-retraction). |
-| `M220`, `M221` | `S<percent>` | Speed factor and flow factor for later moves, 1 to 1000. |
+| `M220`, `M221` | `S<percent>` | Speed factor and flow factor for later moves, 1 to 1000: from the next move planned, shared by the console and the print (as `factors.set`), back to 100 at the start and end of every print. |
 | `M400` | | Wait until queued motion has finished. |
 | `M114` | | Report the position. An unhomed axis shows `?`. |
 | `G17`, `G21` | | XY plane and millimetres. Accepted; they are the only modes. |

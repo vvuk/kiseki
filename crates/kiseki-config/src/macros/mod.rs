@@ -978,6 +978,7 @@ pub fn object_ids(cfg: &PrinterConfig) -> Vec<(String, Kind)> {
         (objects::TOOLHEAD_VIEW.into(), Kind::Toolhead),
         ("shaper".into(), Kind::Shaper),
         ("gcode_offset".into(), Kind::GcodeOffset),
+        ("factors".into(), Kind::Factors),
     ];
     let coll = |v: &mut Vec<(String, Kind)>, word: &str, kind: Kind, names: Vec<&str>| {
         v.extend(names.into_iter().map(|n| (format!("{word}.{n}"), kind)));

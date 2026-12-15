@@ -16,6 +16,7 @@
 mod arcs;
 mod ender3_skr_mini_eddy;
 mod exclude_object;
+mod factors;
 mod gcode;
 mod gcode_offset;
 mod job;

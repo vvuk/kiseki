@@ -290,6 +290,7 @@ fn enums() -> Value {
             | Kind::Toolhead
             | Kind::Shaper
             | Kind::GcodeOffset
+            | Kind::Factors
             | Kind::Heater
             | Kind::Fan
             | Kind::Sensor
@@ -479,6 +480,13 @@ fn kinds() -> Vec<(&'static str, Object)> {
                 x: 0.0,
                 y: 0.0,
                 z: 0.05,
+            }),
+        ),
+        (
+            "factors",
+            Object::Factors(FactorsObj {
+                speed: 90.0,
+                flow: 105.0,
             }),
         ),
         (
@@ -709,6 +717,10 @@ fn fixture() -> Value {
             x: Some(0.01),
             y: Some(0.02),
             z: Some(-0.01),
+        }),
+        Call::FactorsSet(FactorsParams {
+            speed: Some(90.0),
+            flow: Some(105.0),
         }),
         Call::ObjectsList,
         Call::ObjectsSchema(ObjectsSchemaParams {
@@ -1035,6 +1047,10 @@ fn fixture() -> Value {
                     z: 0.04,
                 })
             }
+            Call::FactorsSet(_) => serde_json::to_value(FactorsState {
+                speed: 90.0,
+                flow: 105.0,
+            }),
             Call::MacrosList => serde_json::to_value(MacrosResult {
                 macros: vec![MacroInfo {
                     name: "PA_TOWER".into(),
