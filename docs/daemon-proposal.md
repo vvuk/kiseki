@@ -158,7 +158,14 @@ intake (the job ended or its inbox is full, or `estop`/`queue.clear`
 cancels it) is answered without a look at the machine. The one exception
 is `estop` itself: `Machine::halt` ends the holder on the abort flag and
 takes the lock ahead of everyone, and the answer's `refresh(true, ..)`
-follows the halt. The rule is written on `intake` in
+follows the halt. Nor does the intake wait on the machine lock through
+another thread (K-782): the machine lock comes before every daemon `std`
+lock and every job handle lock (`status`, `inbox`, the object cell): a
+thread may take those while it holds the machine lock, and none waits
+for the machine lock while holding one (`live`, `eddy`, `published`,
+`clients`, `queue`, ... are examples, not the list); it reads the
+machine first, or copies what it needs out of the lock and releases it
+before. The rule is written on `intake` in
 `crates/kiseki-printer/src/core.rs`.
 
 **Why one queue.** `Interpreter` holds modal state (G90/G91, feed, E) and

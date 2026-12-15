@@ -1297,3 +1297,126 @@ fn gcode_offset_api_state_and_session_life() {
     gcode(&c, "G1 X50 Y50 Z5 F6000").unwrap();
     assert!((r.toolhead()[2] - 5.2).abs() < 0.01, "{:?}", r.toolhead());
 }
+
+/// K-782: the command thread stops at `point` of `call` (just before the
+/// machine read that once ran under the `eddy` or `live` lock), a thread of
+/// the test starts a homing on the machine (the machine lock held by a
+/// thread other than the command thread, as an actions thread would),
+/// then the command goes on and waits for the machine lock. The intake,
+/// which takes `eddy` and `live`, answers `estop` at once all the same.
+/// With the lock order reverted the intake blocks on that std lock while
+/// the command thread waits: the virtual world stops and its watchdog
+/// fails the test.
+fn estop_answered_while_another_thread_holds_the_machine(
+    r: &Rig,
+    c: &LocalClient,
+    point: &'static str,
+    call: Call,
+) {
+    let h = r.handle();
+    h.pause_command_at(Some(point));
+    let req = c.send(call);
+    let mut polls = 0;
+    while h.command_paused_at() != Some(point) {
+        polls += 1;
+        assert!(polls < 600, "the command did not reach {point}");
+        r.sleep(100);
+    }
+    let m = h.machine().expect("a machine");
+    let _ = m.enable();
+    let hm = m.clone();
+    let holder = r
+        .clock
+        .spawn("k782-holder", move || {
+            hm.home(&[
+                kiseki_config::Axis::X,
+                kiseki_config::Axis::Y,
+                kiseki_config::Axis::Z,
+            ])
+        })
+        .unwrap();
+    r.sleep(300);
+    assert!(
+        m.try_status().is_none(),
+        "the homing holds the machine lock"
+    );
+    h.pause_command_at(None);
+    r.sleep(200);
+    assert!(!c.answered(req), "{point} waits for the machine lock");
+    let t0 = r.clock.now();
+    let e: EstopResult = serde_json::from_value(c.call(Call::Estop).unwrap()).unwrap();
+    let took = r.clock.now() - t0;
+    assert!(e.halted, "{e:?}");
+    assert!(
+        took < Duration::from_secs(1),
+        "{point}: estop answered after {took:?}"
+    );
+    assert!(
+        holder.join().unwrap().is_err(),
+        "the homing ended by the stop"
+    );
+    // The command goes on once the stop has released the machine lock.
+    let a = answer(c, req, 60);
+    match point {
+        "config.reload" => {
+            let r: ReloadResult = serde_json::from_value(a.expect("the reload answers")).unwrap();
+            let m = r.machine.as_deref().unwrap_or_default();
+            assert!(m.starts_with("faulted"), "{r:?}");
+        }
+        "session.reconnect" => {
+            a.expect("the reconnect answers");
+        }
+        _ => {
+            a.expect_err("the command ends on the fault");
+        }
+    }
+    assert_eq!(c.state().unwrap().summary, Summary::Faulted);
+}
+
+#[test]
+fn estop_answered_while_off_all_waits_for_the_machine() {
+    let (r, c) = Rig::up(63, &[]);
+    estop_answered_while_another_thread_holds_the_machine(
+        &r,
+        &c,
+        "heater.off_all",
+        Call::HeaterOffAll,
+    );
+}
+
+#[test]
+fn estop_answered_while_job_start_waits_for_the_machine() {
+    let (r, c) = Rig::up(64, &[("ring.gcode", &program(1))]);
+    estop_answered_while_another_thread_holds_the_machine(
+        &r,
+        &c,
+        "job.start",
+        Call::JobStart(JobStartParams {
+            file: "ring.gcode".into(),
+            run: None,
+        }),
+    );
+}
+
+#[test]
+fn estop_answered_while_reload_waits_for_the_machine() {
+    let (r, c) = Rig::up(65, &[]);
+    r.set_next(Ok(changed()));
+    estop_answered_while_another_thread_holds_the_machine(
+        &r,
+        &c,
+        "config.reload",
+        Call::ConfigReload,
+    );
+}
+
+#[test]
+fn estop_answered_while_reconnect_waits_for_the_machine() {
+    let (r, c) = Rig::up(66, &[]);
+    estop_answered_while_another_thread_holds_the_machine(
+        &r,
+        &c,
+        "session.reconnect",
+        Call::SessionReconnect,
+    );
+}

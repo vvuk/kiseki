@@ -105,7 +105,15 @@ cancelled by `estop` or `queue.clear`) no longer reads
 `exclude_queue_clear_and_estop_answered_while_the_job_homes`
 (`tests/integration/exclude_object.rs`). K-685 (factors) builds on the
 corrected pattern. K-683's console line and event for `gcode_offset.*`
-must not bring the lock back.
+must not bring the lock back. The rule also binds every other thread,
+`daemon-actions` included (K-782): the lock order is machine lock first, then any daemon
+`std` lock or job handle lock (`live`, `eddy`, `published`, `clients`,
+`queue`, a job's `status`, ... are examples); none waits for the machine
+lock while holding one, or the intake would wait behind it. K-782 made the command thread
+keep it (`config.reload` and `session.reconnect` read the new machine's
+state under `live`); `estop_answered_while_*_waits_for_the_machine`
+(`tests/integration/control.rs`) pin it with a test thread holding the
+machine lock.
 
 **What holds the machine lock.** An output action waits for the lock. A
 cell action never does.

@@ -401,6 +401,13 @@ struct CmdQueue {
     /// thread does not end the command it ran while set.
     #[cfg(feature = "test-hooks")]
     hold_done: bool,
+    /// Test hook ([`DaemonHandle::pause_command_at`]): the command thread
+    /// stops at this point of a command ([`Shared::test_point`]) while set.
+    #[cfg(feature = "test-hooks")]
+    pause_at: Option<&'static str>,
+    /// Test hook: the point the command thread is stopped at now.
+    #[cfg(feature = "test-hooks")]
+    paused_at: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -877,6 +884,27 @@ impl Shared {
     fn machine(&self) -> Option<Arc<Machine>> {
         lock(&self.live).machine.clone()
     }
+
+    /// Test hook ([`DaemonHandle::pause_command_at`]): on the command
+    /// thread, with no `std` lock held, stop here while `name` is the
+    /// pause point (not past the shutdown's close). A no-op without the
+    /// `test-hooks` feature.
+    #[cfg(feature = "test-hooks")]
+    fn test_point(&self, name: &'static str) {
+        let mut q = self.queue.lock();
+        if q.pause_at != Some(name) {
+            return;
+        }
+        q.paused_at = Some(name);
+        drop(q);
+        self.queue.notify_all();
+        self.queue.wait_until(None, |q| {
+            (q.pause_at != Some(name) || q.closing).then(|| q.paused_at = None)
+        });
+    }
+
+    #[cfg(not(feature = "test-hooks"))]
+    fn test_point(&self, _name: &'static str) {}
 
     fn doc(&self) -> Arc<StateDoc> {
         lock(&self.published).doc.clone()
@@ -1959,6 +1987,36 @@ impl DaemonHandle {
         self.shared.queue.notify_all();
     }
 
+    /// Test hook (feature `test-hooks`): the command thread stops at the
+    /// point `at` of a command (`heater.off_all`, `job.start`,
+    /// `config.reload`, `session.reconnect`: just before the machine read
+    /// that K-782 moved ahead of the `eddy` or `live` lock) and stays
+    /// there until this is called again with another value (`None`).
+    /// [`DaemonHandle::command_paused_at`] tells when it got there.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn pause_command_at(&self, at: Option<&'static str>) {
+        self.shared.queue.lock().pause_at = at;
+        self.shared.queue.notify_all();
+    }
+
+    /// Test hook (feature `test-hooks`): the point the command thread is
+    /// stopped at now ([`DaemonHandle::pause_command_at`]).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn command_paused_at(&self) -> Option<&'static str> {
+        self.shared.queue.lock().paused_at
+    }
+
+    /// Test hook (feature `test-hooks`): the machine of the session, to
+    /// run an operation on it from a thread of the test (as a thread
+    /// other than the command thread would).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn machine(&self) -> Option<Arc<Machine>> {
+        self.shared.machine()
+    }
+
     /// Test hook: while `on`, removing the latch file (a
     /// `machine.recover`) does not return (a hung mount). Shows that an
     /// estop is never blocked by it.
@@ -2783,6 +2841,19 @@ fn objects_subscribe(s: &Shared, c: ClientId, id: u64, p: objects::ObjectsSubscr
 /// exception is [`estop`]: `Machine::halt` takes the lock ahead of every
 /// other caller once the abort flag has ended its holder, and its
 /// `refresh(true, ..)` follows the halt.
+///
+/// Nor does it wait on the machine lock through another thread (K-782).
+/// The rule is a lock order: **the machine lock comes before every daemon
+/// `std` lock and every job handle lock** (`status`, `inbox`, the object
+/// cell). A thread may take those while it holds the machine lock (the
+/// recover gate, the eddy progress callback, progress events, macro
+/// object reads do); **none waits for the machine lock while holding
+/// one**, whichever the intake or the publisher may take (`live`, `eddy`,
+/// `published`, `clients`, `queue`, ... are examples, not the list). Read
+/// the machine first, or copy what is needed out of the `std` lock and
+/// release it, then read the machine. (In a virtual-time test a breach
+/// stops the world: the intake or the publisher blocks on the `std` lock
+/// holding the run token.)
 fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
     // A console line: to the running job's runner, refused, or queued,
     // decided under one look at the live state (section 16).
@@ -4907,13 +4978,13 @@ impl CommandThread {
             ));
         }
         self.bring_up(false);
-        let l = lock(&self.s.live);
-        match (&l.machine, &l.last_error) {
-            (Some(m), _) => {
-                output.push(format!("bring-up: machine {}", m.state()));
+        self.s.test_point("session.reconnect");
+        match self.brought_up() {
+            (Some(state), _) => {
+                output.push(format!("bring-up: machine {state}"));
                 to_value(&OutputResult {
                     output,
-                    machine: m.state().to_string(),
+                    machine: state.to_string(),
                 })
             }
             (None, e) => Err(ApiError::new(
@@ -5017,9 +5088,10 @@ impl CommandThread {
             ));
         }
         self.bring_up(false);
-        let l = lock(&s.live);
-        match (&l.machine, &l.last_error) {
-            (Some(m), _) => output.push(format!("bring-up: machine {}", m.state())),
+        s.test_point("config.reload");
+        let (state, last_error) = self.brought_up();
+        match (&state, &last_error) {
+            (Some(state), _) => output.push(format!("bring-up: machine {state}")),
             (None, e) => output.push(format!(
                 "bring-up failed: {}; retried every {} s",
                 e.as_deref().unwrap_or("unknown"),
@@ -5030,8 +5102,19 @@ impl CommandThread {
             outcome: ReloadOutcome::Reloaded,
             errors: warnings,
             output,
-            machine: l.machine.as_ref().map(|m| m.state().to_string()),
+            machine: state.map(|st| st.to_string()),
         })
+    }
+
+    /// After a bring-up: the new machine's state (`None`: no machine) and
+    /// the last bring-up error. The state is read with `live` released:
+    /// the intake takes `live` (the rule on [`intake`], K-782).
+    fn brought_up(&self) -> (Option<State>, Option<String>) {
+        let (machine, last_error) = {
+            let l = lock(&self.s.live);
+            (l.machine.clone(), l.last_error.clone())
+        };
+        (machine.map(|m| m.state()), last_error)
     }
 
     fn clear_starting(&self, call: &Call) {
@@ -5669,6 +5752,7 @@ impl CommandThread {
                 format!("heater.off_all: the machine is faulted ({r}): every heater is off"),
             ));
         }
+        s.test_point("heater.off_all");
         let why = {
             let l = lock(&s.live);
             if l.session != Session::Up {
@@ -5686,9 +5770,12 @@ impl CommandThread {
                 .then(|| format!("the machine is {state}"))
         })
         .or_else(|| {
-            (lock(&s.eddy).session.is_some()
-                || m.eddy_probe_session().is_some_and(|i| i.session.is_some()))
-            .then(|| "an eddy calibration session is open".into())
+            // The machine first, `eddy` after: no lock the intake takes is
+            // held while this waits for the machine lock (the rule on
+            // [`intake`], K-782).
+            let machine_open = m.eddy_probe_session().is_some_and(|i| i.session.is_some());
+            (machine_open || lock(&s.eddy).session.is_some())
+                .then(|| "an eddy calibration session is open".into())
         });
         if let Some(why) = why {
             let reason = format!("heater.off_all ran while the printer was not idle ({why})");
@@ -5792,9 +5879,12 @@ impl CommandThread {
             // slice 1): it would switch heaters on and then fail at its
             // first move. Also checked at intake; here for a job queued
             // behind an `eddy.start`.
-            if lock(&s.eddy).session.is_some()
-                || m.eddy_probe_session().is_some_and(|i| i.session.is_some())
-            {
+            // The machine first, `eddy` after: no lock the intake takes is
+            // held while this waits for the machine lock (the rule on
+            // [`intake`], K-782).
+            s.test_point("job.start");
+            let machine_open = m.eddy_probe_session().is_some_and(|i| i.session.is_some());
+            if machine_open || lock(&s.eddy).session.is_some() {
                 return Err(ApiError::state(
                     s.quick_summary(),
                     "job.start: an eddy calibration session is open: eddy.accept or eddy.abort first",
