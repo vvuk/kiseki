@@ -25,7 +25,7 @@ use crate::{Client, HostError};
 use kiseki_link::BlockingLink;
 use kiseki_link::can::{CanFrame, Reassembler};
 use kiseki_link::can_discovery::{
-    IDENTITY_ID, KEY_NIBBLES, Msg, NODES, Scope, TWIN_ROUNDS, is_node_id, key_from,
+    IDENTITY_ID, KEY_NIBBLES, Msg, NODE_BASE_ID, NODES, Scope, TWIN_ROUNDS, is_node_id, key_from,
 };
 use kiseki_link::mem::BlockingCanIo;
 use kiseki_proto::{EndpointId, Identify, Identity};
@@ -33,8 +33,26 @@ use kiseki_time::Clock;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
+/// Receiver of progress lines of a long wait (a daemon logs them as
+/// events, `ks-device` prints them).
+#[derive(Clone)]
+pub struct Progress(pub std::sync::Arc<dyn Fn(&str) + Send + Sync>);
+
+impl Progress {
+    /// A receiver from a function.
+    pub fn new(f: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(f))
+    }
+}
+
+impl std::fmt::Debug for Progress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Progress")
+    }
+}
+
 /// Timing and retries of discovery.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct DiscoveryOptions {
     /// Wait after the reset before searching.
     pub settle: Duration,
@@ -57,7 +75,8 @@ pub struct DiscoveryOptions {
     /// silent) or still found devices.
     pub rounds: u32,
     /// Reset: listen this long first (courtesy check for another host's
-    /// traffic; the real guard is device-side: busy answers).
+    /// traffic: what a host sends on node ids and discovery commands; the
+    /// real guard is device-side: busy answers).
     pub guard: Duration,
     /// Reset: while devices answer busy (their host is alive), retry this
     /// long — the longest host-loss timeout on the bus plus a margin —
@@ -66,7 +85,7 @@ pub struct DiscoveryOptions {
     /// Reset: pause between tries while busy.
     pub busy_retry: Duration,
     /// Progress messages while waiting (e.g. for busy devices).
-    pub progress: Option<fn(&str)>,
+    pub progress: Option<Progress>,
 }
 
 /// Bits on the wire of a classic 8-byte frame with 11-bit id, worst-case
@@ -223,6 +242,7 @@ struct Bus<'a, IO> {
 /// What a guard listen saw.
 #[derive(Debug, Default, Clone, Copy)]
 struct Traffic {
+    /// Frames on the host's id of a node pair.
     node: usize,
     commands: usize,
 }
@@ -494,12 +514,17 @@ where
         Err(last)
     }
 
-    /// Listen for `d`: frames on node ids and discovery commands.
+    /// Listen for `d`: frames a host sends on node ids, and discovery
+    /// commands. Frames devices send on node ids are not counted (K-638):
+    /// a device keeps sending its reports (thermal, 4 Hz) for as long as
+    /// it counts its host alive, also after that host ended its session
+    /// (a reload, reconnect or restart of this daemon); whether that host
+    /// is still alive is the devices' busy answer to the reset.
     fn listen(&mut self, d: Duration) -> Result<Traffic, HostError> {
         let mut t = Traffic::default();
         let until = self.clock.now() + d;
         while let Some(f) = self.frame(until)? {
-            if is_node_id(f.id) {
+            if is_host_node_id(f.id) {
                 t.node += 1;
             } else if Msg::from_frame(&f).is_some_and(|m| m.is_command()) {
                 t.commands += 1;
@@ -512,8 +537,8 @@ where
     }
 
     fn progress(&self, m: &str) {
-        if let Some(p) = self.opts.progress {
-            p(m);
+        if let Some(p) = &self.opts.progress {
+            (p.0)(m);
         }
     }
 
@@ -525,7 +550,7 @@ where
         let t = self.listen(self.opts.guard)?;
         if t.node + t.commands > 0 {
             let what = format!(
-                "{} frame(s) on node ids and {} discovery command(s) in {} ms",
+                "{} frame(s) from a host on node ids and {} discovery command(s) in {} ms",
                 t.node,
                 t.commands,
                 self.opts.guard.as_millis()
@@ -546,6 +571,12 @@ where
             let busy = !self
                 .collect_after_send(self.opts.settle, |r| matches!(r, Msg::Busy).then_some(()))?
                 .is_empty();
+            if !busy && last_note.is_some() {
+                self.progress(&format!(
+                    "the devices' previous host is gone (their host-loss timeout ran out after {:.0} s); resetting node ids",
+                    self.clock.elapsed(start).as_secs_f64()
+                ));
+            }
             if busy {
                 let waited = self.clock.elapsed(start);
                 if waited >= self.opts.busy_wait {
@@ -643,6 +674,12 @@ where
     }
 }
 
+/// Whether `id` is the id a host sends on for some node (the first of a
+/// node pair, [`kiseki_link::can_discovery::node_ids`]).
+fn is_host_node_id(id: u32) -> bool {
+    is_node_id(id) && (id - NODE_BASE_ID).is_multiple_of(2)
+}
+
 /// Decode an identify reply datagram (header + stable `Identity`).
 pub fn decode_identity_reply(msg: &[u8]) -> Result<Identity, String> {
     let (h, body) = kiseki_proto::split(msg).map_err(|e| format!("{e:?}"))?;
@@ -656,7 +693,7 @@ fn bus<'a, IO>(io: &'a mut IO, clock: &'a Clock, opts: &DiscoveryOptions) -> Bus
     Bus {
         io,
         clock,
-        opts: *opts,
+        opts: opts.clone(),
         warnings: Vec::new(),
         foreign_warned: false,
         queries: 0,

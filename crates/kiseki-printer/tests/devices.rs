@@ -92,9 +92,9 @@ impl Rig {
         });
         let present = Arc::new(AtomicBool::new(present));
         let p = present.clone();
-        let source: LinkSource = Box::new(move |cfg| {
+        let source: LinkSource = Box::new(move |cfg, pr| {
             if p.load(Ordering::SeqCst) {
-                inner(cfg)
+                inner(cfg, pr)
             } else {
                 Err(
                     "device `main` (USB device `sim-test`): not found under /dev/serial/by-id"

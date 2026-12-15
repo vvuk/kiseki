@@ -2286,12 +2286,12 @@ fn event_and_console_replays_together_are_bounded() {
     });
     // The first bring-ups fail with a huge error, each one an event.
     let mut calls = 0;
-    let source: kiseki_printer::LinkSource = Box::new(move |cfg| {
+    let source: kiseki_printer::LinkSource = Box::new(move |cfg, p| {
         calls += 1;
         if calls <= FAILS {
             Err("\u{1}".repeat(100_000))
         } else {
-            source(cfg)
+            source(cfg, p)
         }
     });
     let mut opts = DaemonOptions::new("ender3-skr-mini-test-fixture", Ok(config()), source, &dir);

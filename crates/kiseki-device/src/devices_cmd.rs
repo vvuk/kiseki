@@ -183,7 +183,7 @@ pub fn sim_bus(o: SimBus) -> Result<String, Box<dyn std::error::Error>> {
         )
     };
     let opts = DiscoveryOptions {
-        progress: Some(progress),
+        progress: Some(kiseki_host::can_discovery::Progress::new(progress)),
         ..options_for(None)
     };
     let half = n.div_ceil(2);
@@ -266,7 +266,7 @@ fn can(
     use kiseki_link::socketcan_io::SocketCanIo;
     let clock = kiseki_time::Clock::real();
     let opts = DiscoveryOptions {
-        progress: Some(progress),
+        progress: Some(kiseki_host::can_discovery::Progress::new(progress)),
         ..options_for(bitrate)
     };
     let mut out = String::new();

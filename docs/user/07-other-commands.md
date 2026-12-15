@@ -59,7 +59,7 @@ before or after the command) and the command's own arguments in any order:
 | `--stop-at-corners` | Turn lookahead off. |
 | `--merge-tolerance U` | The segment merge tolerance in microsteps, 0 to 1. |
 | `--allow-firmware-mismatch` | Bring the printer up although a device's firmware was not built for this config (other options, board, link or CPU), with a warning per device. Command line only, in every mode. For tests. |
-| `--force-can-reset` | Reset CAN node ids although another host seems to be active. |
+| `--force-can-reset` | Reset CAN node ids although another host seems to be active, and do not wait for the devices' previous host to time out. Needed after a restart, reconnect or reload when a CAN device has `host-loss-timeout "off"`. |
 | `--board-dir DIR`, `--include-dir DIR` | Extra search directories; repeatable. |
 | `--no-rt` | Do not ask for real-time thread priority. |
 | `--telemetry` | Serve the monitor feed on the `--listen` port; see [below](#telemetry-and-the-monitor). |

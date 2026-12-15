@@ -61,9 +61,9 @@ impl Rig {
             ..SimOptions::default()
         });
         let mut source = source;
-        let source: kiseki_printer::LinkSource = Box::new(move |cfg| match fail {
+        let source: kiseki_printer::LinkSource = Box::new(move |cfg, p| match fail {
             Some(e) => Err(e.into()),
-            None => source(cfg),
+            None => source(cfg, p),
         });
         let mut opts =
             DaemonOptions::new("ender3-skr-mini-test-fixture", Ok(config()), source, &dir);

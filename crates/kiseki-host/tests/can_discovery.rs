@@ -16,7 +16,8 @@ use kiseki_link::can_discovery::{Msg, Scope, node_ids};
 use kiseki_link::canlink::CanLink;
 use kiseki_link::membus::{MemBusEnd, MemCanBus};
 use kiseki_proto::{DeviceId, SCHEMA_HASH};
-use kiseki_sim::{SimConfig, SimHandle, spawn_can_virtual};
+use kiseki_sim::{SimChannelSpec, SimConfig, SimHandle, SimThermalSpec, spawn_can_virtual};
+use kiseki_thermal::sensor::{Curve, Divider};
 use kiseki_time::{Clock, World};
 use std::time::Duration;
 
@@ -728,4 +729,205 @@ fn bootloader_enter_over_can_by_device_id() {
     assert_eq!(ids(&p), ["a"]);
     a.stop().unwrap();
     let _ = b.stop();
+}
+
+/// A device with one thermistor channel (ambient): it sends a thermal
+/// report on its node id every 250 ms while it counts its host alive.
+fn thermal_dev(clock: &Clock, bus: &MemCanBus, id: &str, uid: &[u8]) -> SimHandle {
+    let mut c = sim(id, uid, None);
+    c.thermal = SimThermalSpec {
+        channels: vec![SimChannelSpec {
+            divider: Divider {
+                curve: Curve::builtin("epcos-b57560g104f").unwrap(),
+                pullup: 4700.0,
+                series: 0.0,
+                bits: 12,
+                oversample: 16,
+            },
+            plant: None,
+        }],
+        ..SimThermalSpec::default()
+    };
+    spawn_can_virtual(bus.endpoint(), clock, c)
+}
+
+/// Bring the bus up and make the session on node 0 heard (a lifeline),
+/// so the device sends its thermal reports; returns the session's client.
+fn up_with_session(clock: &Clock, bus: &MemCanBus) -> Client<CanLink<MemBusEnd>> {
+    let (s, mut links) = up(clock, bus);
+    assert_eq!(s.with_id("a")[0].node, Some(0));
+    let mut c = Client::new(take(&mut links, 0));
+    c.set_session(true);
+    c.clock_sample().unwrap();
+    c
+}
+
+/// Wait until the device on node 0 sends on its node id (a report), then
+/// `after` more: the next report (250 ms period) falls `250 ms - after`
+/// later.
+fn sync_to_report(clock: &Clock, bus: &MemCanBus, after: Duration) {
+    let dev_id = node_ids(0).1;
+    let mut h = bus.endpoint();
+    let t0 = clock.now();
+    loop {
+        assert!(
+            clock.elapsed(t0) < Duration::from_secs(1),
+            "no report from the device on its node id"
+        );
+        if let Some(f) =
+            kiseki_link::mem::BlockingCanIo::recv_frame_timeout(&mut h, Duration::from_millis(10))
+                .unwrap()
+            && f.id == dev_id
+        {
+            break;
+        }
+    }
+    clock.sleep(after);
+}
+
+/// K-638: the host closes its session (a daemon's reload, reconnect or
+/// restart) and brings the bus up again at once. Its device still counts
+/// it alive and sends its reports on its node id during the courtesy
+/// listen: they are not another host. The bring-up waits for the
+/// device's host-loss timeout (busy answers), then succeeds.
+#[test]
+fn a_new_bring_up_right_after_a_session_ends_is_not_refused() {
+    let (clock, bus) = world();
+    let a = thermal_dev(&clock, &bus, "a", b"1");
+    let c = up_with_session(&clock, &bus);
+    // A report lands inside the 50 ms listen (it starts after `after`).
+    sync_to_report(&clock, &bus, Duration::from_millis(220));
+    drop(c); // the session ends
+    let t0 = clock.now();
+    let r = bring_up(
+        &mut bus.endpoint(),
+        &clock,
+        &DiscoveryOptions::default(),
+        false,
+        |n| Ok(node_link(&clock, &bus, n)),
+    );
+    let waited = clock.elapsed(t0);
+    let (s, _l) = r.unwrap();
+    assert_eq!(ids(&s), ["a"]);
+    // Waited for the host-loss timeout (5 s from the last session message).
+    assert!(
+        waited >= Duration::from_secs(4) && waited < Duration::from_secs(7),
+        "{waited:?}"
+    );
+    a.stop().unwrap();
+}
+
+/// K-638 (review finding 1): the closed session had set a longer
+/// host-loss timeout (10 s) than the new bring-up's config (5 s). The
+/// daemon bounds the wait by the larger of the two (+ 2 s = 12 s): the
+/// reload comes up after the 10 s, it is not refused as "another host".
+#[test]
+fn a_reload_after_a_longer_timeout_waits_for_it() {
+    let (clock, bus) = world();
+    let a = thermal_dev(&clock, &bus, "a", b"1");
+    let mut c = up_with_session(&clock, &bus);
+    c.host_timeout(Some(kiseki_proto::HostTimeout::Millis(10_000)))
+        .unwrap();
+    c.clock_sample().unwrap();
+    drop(c);
+    let t0 = clock.now();
+    let r = bring_up(
+        &mut bus.endpoint(),
+        &clock,
+        &DiscoveryOptions {
+            busy_wait: Duration::from_secs(12),
+            ..DiscoveryOptions::default()
+        },
+        false,
+        |n| Ok(node_link(&clock, &bus, n)),
+    );
+    let waited = clock.elapsed(t0);
+    let (s, _l) = r.unwrap();
+    assert_eq!(ids(&s), ["a"]);
+    assert!(
+        waited >= Duration::from_secs(9) && waited < Duration::from_secs(12),
+        "{waited:?}"
+    );
+    a.stop().unwrap();
+}
+
+/// K-638 (finding 2): the bring-up says it waits for the devices' previous
+/// host, and when that ends.
+#[test]
+fn the_wait_for_the_previous_host_is_reported() {
+    let (clock, bus) = world();
+    let a = thermal_dev(&clock, &bus, "a", b"1");
+    let c = up_with_session(&clock, &bus);
+    drop(c);
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let l2 = lines.clone();
+    let opts = DiscoveryOptions {
+        progress: Some(kiseki_host::can_discovery::Progress::new(move |m| {
+            l2.lock().unwrap().push(m.to_string());
+        })),
+        ..DiscoveryOptions::default()
+    };
+    let (s, _l) = bring_up(&mut bus.endpoint(), &clock, &opts, false, |n| {
+        Ok(node_link(&clock, &bus, n))
+    })
+    .unwrap();
+    assert_eq!(ids(&s), ["a"]);
+    let lines = lines.lock().unwrap();
+    assert!(
+        lines
+            .first()
+            .is_some_and(|l| l.contains("waiting for their host-loss timeout")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .last()
+            .is_some_and(|l| l.contains("previous host is gone")),
+        "{lines:?}"
+    );
+    a.stop().unwrap();
+}
+
+/// K-638, the other side: a host that is alive and talking on its node
+/// ids is still refused by the courtesy listen at once (its device's
+/// reports there too), and its device keeps its node id.
+#[test]
+fn another_live_host_on_the_bus_is_still_refused() {
+    let (clock, bus) = world();
+    let a = thermal_dev(&clock, &bus, "a", b"1");
+    let mut c = up_with_session(&clock, &bus);
+    let chatter = {
+        let clock2 = clock.clone();
+        clock
+            .spawn("other-host", move || {
+                for _ in 0..100 {
+                    if c.clock_sample().is_err() {
+                        break;
+                    }
+                    clock2.sleep(Duration::from_millis(20));
+                }
+            })
+            .unwrap()
+    };
+    clock.sleep(Duration::from_millis(30));
+    let t0 = clock.now();
+    let e = bring_up(
+        &mut bus.endpoint(),
+        &clock,
+        &DiscoveryOptions::default(),
+        false,
+        |n| Ok(node_link(&clock, &bus, n)),
+    )
+    .err()
+    .unwrap();
+    assert!(clock.elapsed(t0) < Duration::from_millis(100));
+    assert!(
+        e.to_string().contains("the CAN bus is in use (")
+            && e.to_string().contains("from a host on node ids"),
+        "{e}"
+    );
+    let p = passive(&clock, &bus);
+    assert_eq!(p.with_id("a")[0].node, Some(0));
+    chatter.join().unwrap();
+    a.stop().unwrap();
 }

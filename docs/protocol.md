@@ -1234,8 +1234,13 @@ Warns when two keys report the same node id.
 **Bring-up** (`bring_up`, first step of every machine start, `ks-device
 --can`; `devices --reset` does steps 1-2):
 
-1. Courtesy listen (50 ms): frames on node ids or another host's
-   discovery commands → refuse unless forced.
+1. Courtesy listen (50 ms): frames a host sends on node ids (the first
+   id of a pair) or another host's discovery commands → refuse unless
+   forced. Frames devices send on node ids do not count (K-638): a
+   device keeps sending its reports (thermal, 4 Hz) for as long as it
+   counts its host alive, also after that host ended its session (this
+   host's own reload, reconnect or restart); whether that host is alive
+   is the devices' busy answer in step 2.
 2. `RESET` (forced only with `--force-can-reset` / `OpenOptions::force_can_reset` /
    `devices --reset --force`). Busy answers → the old host is alive, or
    just died and its devices' host-loss timeout has not run out: resend
@@ -1321,10 +1326,24 @@ per key `PROBE` (A on `0x700`, B on `0x701`) and `READ_ID`.
   inside a running session: bean ksk-bzol).
 - Host restart: the old host's devices count it alive until their
   host-loss timeout; the new host's reset waits for that (bounded) or is
-  forced. Assignments do not expire by themselves.
+  forced. Assignments do not expire by themselves. The same holds for a
+  daemon's config reload and reconnect, which end the CAN session and
+  bring the bus up again at once: they wait out the devices' host-loss
+  timeout (5 s default), the devices' reports meanwhile notwithstanding.
+  The devices run the timeout the *previous* session set, so the daemon
+  bounds the wait by the larger of the previous session's longest timeout
+  on that bus and the new config's, plus 2 s (a reload from 30 s to 5 s
+  waits for the 30 s). After a restart the previous value is unknown:
+  the new config's longest (at least the 5 s default) bounds the wait,
+  and a device that was set to a longer timeout than that is refused as
+  "their host is alive"; start again after it has timed out, or force. The
+  protocol's maximum (24 h) is far too long to wait by default. The
+  wait is logged ("devices report a live host; waiting ...", and when it
+  ends).
 - Another host on the bus: its devices refuse the reset (busy); the
-  courtesy listen also notices traffic; a discovery command seen during a
-  scan is a warning. One host per bus is supported.
+  courtesy listen also notices what that host sends on node ids; a
+  discovery command seen during a scan is a warning. One host per bus is
+  supported.
 - Duplicate device ids: both found (different keys) and reported; a
   configured duplicate id is a bring-up error; duplicate `id=` in the
   config is a config error.

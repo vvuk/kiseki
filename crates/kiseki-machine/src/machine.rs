@@ -207,7 +207,7 @@ fn owner_device_name(cfg: &PrinterConfig, link: &str) -> String {
 }
 
 /// How [`open_links_with`] opens links.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct OpenOptions {
     /// Reset CAN node ids even if another host's traffic is seen on the
     /// bus (`ks-device --force-can-reset`).
@@ -215,6 +215,14 @@ pub struct OpenOptions {
     /// CAN discovery timing; `None`: from the config
     /// (`devices::discovery_options`).
     pub discovery: Option<kiseki_host::can_discovery::DiscoveryOptions>,
+    /// The longest host-loss timeout the devices may be running from the
+    /// previous session (the previous config's, on a reload or reconnect);
+    /// the wait for their host to time out is at least that long.
+    /// `None`: not known (a restart).
+    pub previous_host_loss: Option<std::time::Duration>,
+    /// Told when the bring-up waits for the devices' previous host
+    /// (`None`: silent). Replaces the one in `discovery`.
+    pub progress: Option<kiseki_host::can_discovery::Progress>,
 }
 
 /// [`open_links_report`] with options.
@@ -284,9 +292,12 @@ pub fn open_links_with(
             crate::bridge::gate_bridged(cfg, iface, &probe, &Clock::real(), |bi| can[bi].take())?;
             let mut io = kiseki_link::socketcan_io::SocketCanIo::open_discovery(iface)
                 .map_err(|e| open_err(format!("{e:?}")))?;
-            let dopts = opts
-                .discovery
-                .unwrap_or_else(|| crate::devices::discovery_options(cfg, iface));
+            let mut dopts = opts.discovery.clone().unwrap_or_else(|| {
+                crate::devices::discovery_options(cfg, iface, opts.previous_host_loss)
+            });
+            if opts.progress.is_some() {
+                dopts.progress.clone_from(&opts.progress);
+            }
             let want = crate::devices::can_wanted(cfg, iface);
             let previous = crate::devices::can_previous(cfg, iface);
             let (links, n) = crate::devices::open_can_bus(

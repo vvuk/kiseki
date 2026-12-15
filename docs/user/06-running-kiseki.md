@@ -1034,6 +1034,21 @@ Nothing reconnects automatically: once the board is back, run
 are turned off and the **motors are released, so Z may drop**. Homing,
 heater targets and G-code modes are lost.
 
+**On CAN, `reconnect`, a reload and a restart wait.** The devices on a CAN
+bus do not know the session ended; they hold their node ids until their
+host-loss timeout runs out (5 s by default), and the new session may not
+take them before. So the printer stays in `connecting` for about that
+long, and the event log says
+"devices report a live host; waiting for their host-loss timeout". If
+that host is really still alive (another program), the printer gives up
+after the timeout plus 2 s and stays in `no-device`. With
+`host-loss-timeout "off"` on a CAN device the timeout never runs out: the
+printer never comes back after a reconnect, a reload or a restart until
+you start it with `--force-can-reset` (or power-cycle that board). After a
+restart the printer does not know which timeout the last run set: if
+you have since shortened it in the config, the wait follows the new
+value and can end too early; try again after the old, longer time.
+
 **One owner per board.** `ks-printer` holds a lock on each of its
 boards for as long as it runs. Another `ks-printer`, `ks-device`
 or a flash on the same board is refused, with a message that names the
@@ -1049,7 +1064,10 @@ Kiseki program.
 * If it does not load, the errors are printed and the running printer is
   not touched.
 * If it changed, the session ends as for `reconnect` (**motors
-  released**) and the printer comes up with the new config.
+  released**) and the printer comes up with the new config. With a CAN
+  device this takes about its host-loss timeout (5 s by default), and
+  with the timeout `off` it needs `--force-can-reset`; see
+  [`reconnect`](#real-devices).
 
 A reload is refused while a print runs or is paused. Changes to
 command-line options need a restart.

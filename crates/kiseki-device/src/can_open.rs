@@ -61,7 +61,9 @@ mod imp {
                     &mut io,
                     &kiseki_time::Clock::real(),
                     &DiscoveryOptions {
-                        progress: Some(crate::devices_cmd::progress),
+                        progress: Some(kiseki_host::can_discovery::Progress::new(
+                            crate::devices_cmd::progress,
+                        )),
                         ..crate::devices_cmd::options_for(f.bitrate)
                     },
                     f.force,

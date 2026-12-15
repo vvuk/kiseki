@@ -530,7 +530,7 @@ fn the_daemon_keeps_a_usb_board_while_absent_and_across_re_enumeration() {
     let node0_lock = locks.join(kiseki_link::owner::serial_lock_name(&node0).unwrap());
     std::os::unix::fs::symlink(&node0, &entry).unwrap();
     let mut source = kiseki_printer::real_source(kiseki_machine::OpenOptions::default());
-    let links = source(&cfg).unwrap();
+    let links = source(&cfg, &kiseki_host::can_discovery::Progress::new(|_| {})).unwrap();
     assert!(foreign_locked(&id_lock) && foreign_locked(&node0_lock));
 
     // The board resets: the port closes, the board is absent.
@@ -541,7 +541,9 @@ fn the_daemon_keeps_a_usb_board_while_absent_and_across_re_enumeration() {
         !foreign_locked(&node0_lock),
         "the old node went with the port (another board may get it)"
     );
-    let e = source(&cfg).err().expect("absent: no-device");
+    let e = source(&cfg, &kiseki_host::can_discovery::Progress::new(|_| {}))
+        .err()
+        .expect("absent: no-device");
     assert!(e.contains(&id), "{e}");
     assert!(foreign_locked(&id_lock), "kept through a failed retry");
 
@@ -566,7 +568,7 @@ fn the_daemon_keeps_a_usb_board_while_absent_and_across_re_enumeration() {
         "opened"
     );
     // The daemon's retry takes the board under its new node.
-    let links = source(&cfg).unwrap();
+    let links = source(&cfg, &kiseki_host::can_discovery::Progress::new(|_| {})).unwrap();
     assert_eq!(links.links.len(), 1);
     drop(links);
     drop(source);

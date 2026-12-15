@@ -103,12 +103,14 @@ impl Rig {
         let fail = Arc::new(AtomicU32::new(0));
         let f = fail.clone();
         let mut source = source;
-        let source: kiseki_printer::LinkSource = Box::new(move |cfg| {
+        let source: kiseki_printer::LinkSource = Box::new(move |cfg, p| {
+            // A source that waits tells the event log (K-638).
+            (p.0)("test: waiting for the devices' previous host");
             if f.load(Ordering::SeqCst) > 0 {
                 f.fetch_sub(1, Ordering::SeqCst);
                 return Err("simulated: no device".into());
             }
-            source(cfg)
+            source(cfg, p)
         });
         let next: Next = Arc::new(Mutex::new(Ok(config())));
         let mut opts = DaemonOptions::new("ender3-skr-mini-test-fixture", first, source, &dir);
@@ -941,6 +943,20 @@ fn queue_clear_cancels_the_waiters_and_keeps_the_running_command() {
 }
 
 // ---- log.get ----
+
+/// K-638: what a link source says while it waits (the CAN bring-up
+/// waiting for the devices' previous host) is in the event log.
+#[test]
+fn a_link_sources_wait_notice_is_in_the_event_log() {
+    let (_r, c) = Rig::up(51, &[]);
+    assert!(
+        all_events(&c)
+            .iter()
+            .any(|m| m == "test: waiting for the devices' previous host"),
+        "{:?}",
+        all_events(&c)
+    );
+}
 
 #[test]
 fn log_get_pages_through_the_kept_events() {

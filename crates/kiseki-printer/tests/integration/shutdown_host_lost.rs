@@ -77,7 +77,7 @@ fn a_normal_daemon_stop_leaves_no_host_lost() {
     let (sim, ports) = spawn(&clock, &cfg);
     let source: LinkSource = {
         let ports = ports.clone();
-        Box::new(move |_| {
+        Box::new(move |_, _| {
             Ok(Links {
                 links: ports
                     .lock()

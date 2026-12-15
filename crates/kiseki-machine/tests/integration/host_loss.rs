@@ -97,3 +97,46 @@ fn kiseki_gcode_free_dwell(clk: &kiseki_time::Clock, d: Duration) -> Duration {
     clk.sleep(d);
     clk.elapsed(t0)
 }
+
+/// The CoreXY example with `timeout` (a KDL value: seconds or `"off"`) as
+/// the CAN tool's host-loss timeout; `None`: the default.
+fn cfg_tool_timeout(timeout: Option<&str>) -> kiseki_config::PrinterConfig {
+    let text = std::fs::read_to_string(root().join("configs/sim/corexy-4z-ebb36.kdl")).unwrap();
+    let text = match timeout {
+        Some(t) => text.replace(
+            "id=\"corexy-tool\"\n}",
+            &format!("id=\"corexy-tool\"\n    host-loss-timeout {t}\n}}"),
+        ),
+        None => text,
+    };
+    config_text("host-loss-can", &text)
+}
+
+/// K-638: the CAN bring-up's busy wait covers the timeout the devices are
+/// running, which the previous session set: the larger of the previous
+/// config's longest and the new one's, plus the margin.
+#[test]
+fn can_busy_wait_covers_the_previous_sessions_timeout() {
+    use kiseki_machine::devices::{discovery_options, longest_host_loss};
+    let s = Duration::from_secs;
+    let old = cfg_tool_timeout(Some("10"));
+    let new = cfg_tool_timeout(Some("5"));
+    assert_eq!(longest_host_loss(&old, "can0"), Some(s(10)));
+    assert_eq!(longest_host_loss(&new, "can0"), Some(s(5)));
+    assert_eq!(longest_host_loss(&new, "can1"), None);
+    assert_eq!(
+        longest_host_loss(&cfg_tool_timeout(None), "can0"),
+        Some(s(5))
+    );
+    // A reload 10 s -> 5 s waits for 10 s (+ 2 s), not 5 s (+ 2 s).
+    let prev = longest_host_loss(&old, "can0");
+    assert_eq!(discovery_options(&new, "can0", prev).busy_wait, s(12));
+    // Unknown (a restart): the new config's.
+    assert_eq!(discovery_options(&new, "can0", None).busy_wait, s(7));
+    // Shorter before: the new config's.
+    assert_eq!(discovery_options(&old, "can0", Some(s(3))).busy_wait, s(12));
+    // `off` before or now: no finite bound (counts as nothing; the
+    // default 5 s + 2 s apply and the refusal tells to force).
+    let off = cfg_tool_timeout(Some("\"off\""));
+    assert_eq!(discovery_options(&off, "can0", None).busy_wait, s(7));
+}

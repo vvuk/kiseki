@@ -72,13 +72,39 @@ use std::sync::{Arc, Mutex};
 /// a refusal (another process owns a device) fails the attempt with that
 /// error, keeping the locks already held. A successful claim replaces the
 /// held set, so a reload that drops a device releases it.
+///
+/// The CAN bring-up waits for the devices' previous host to time out
+/// (K-638); the devices run the host-loss timeout the previous session
+/// set, so the source remembers the longest one of the last config that
+/// came up and bounds the wait by the larger of it and the new config's.
+/// After a restart that is unknown: the new config's (and the default)
+/// bound it.
 pub fn real_source(opts: kiseki_machine::OpenOptions) -> LinkSource {
     let mut held: Vec<kiseki_machine::Ownership> = Vec::new();
-    Box::new(move |cfg| {
+    // Per CAN interface: the longest timeout of the last config that came up.
+    let mut previous: Vec<(String, std::time::Duration)> = Vec::new();
+    Box::new(move |cfg, progress| {
         let claimed = kiseki_machine::claim_devices(cfg).map_err(|e| e.to_string())?;
         // The node locks in `claimed` are held until the links have
         // their own; the old set goes only after the new one is held.
-        let opened = kiseki_machine::open_links_with(cfg, &opts);
+        let mut o = opts.clone();
+        o.progress = Some(progress.clone());
+        // One bound for all interfaces: the longest remembered.
+        o.previous_host_loss = previous.iter().map(|p| p.1).max();
+        let opened = kiseki_machine::open_links_with(cfg, &o);
+        if opened.is_ok() {
+            previous = cfg
+                .devices
+                .iter()
+                .filter_map(|d| match &d.link.transport {
+                    kiseki_config::Transport::Can { interface, .. } => Some(interface.clone()),
+                    _ => None,
+                })
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .filter_map(|i| kiseki_machine::devices::longest_host_loss(cfg, &i).map(|t| (i, t)))
+                .collect();
+        }
         held.clear();
         held.extend(claimed.into_iter().filter(|o| o.persistent()));
         opened
@@ -102,7 +128,7 @@ pub type SimSlot = Arc<Mutex<Option<SimPrinter>>>;
 pub fn sim_source(opts: SimOptions) -> (LinkSource, SimSlot) {
     let slot = SimSlot::default();
     let s = slot.clone();
-    let source: LinkSource = Box::new(move |cfg| {
+    let source: LinkSource = Box::new(move |cfg, _| {
         let (sim, links) = SimPrinter::spawn(cfg, &opts)?;
         let notes = sim.notes().to_vec();
         if let Ok(mut g) = s.lock() {

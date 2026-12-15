@@ -256,15 +256,42 @@ pub fn can_wanted<'a>(cfg: &'a PrinterConfig, interface: &str) -> Vec<Wanted<'a>
         .collect()
 }
 
+/// The longest host-loss timeout of the devices of `cfg` on CAN interface
+/// `interface` (the default for a device that does not set one; a timeout
+/// `off` does not count: those devices never time out). `None`: no device
+/// of `cfg` is on the interface.
+pub fn longest_host_loss(cfg: &PrinterConfig, interface: &str) -> Option<std::time::Duration> {
+    let mut longest: Option<std::time::Duration> = None;
+    for d in &cfg.devices {
+        if let Transport::Can { interface: f, .. } = &d.link.transport
+            && f == interface
+        {
+            let ms = match d.host_loss_timeout {
+                kiseki_config::HostLossTimeout::Millis(ms) => ms,
+                kiseki_config::HostLossTimeout::Off => 0,
+            };
+            let t = std::time::Duration::from_millis(u64::from(ms));
+            longest = Some(longest.map_or(t, |l| l.max(t)));
+        }
+    }
+    longest
+}
+
 /// Discovery options for CAN interface `interface`: timeouts for the bus
 /// bit rate the config gives (`bitrate=`), and a busy wait covering the
-/// longest host-loss timeout of the devices on it plus 2 s (a fresh host
-/// started while an old one's devices still count it alive waits for
+/// longest host-loss timeout the devices may be running plus 2 s (a fresh
+/// host started while an old one's devices still count it alive waits for
 /// that; with a timeout `off` they never stop refusing: force needed).
-pub fn discovery_options(cfg: &PrinterConfig, interface: &str) -> DiscoveryOptions {
+/// The devices run the timeout the previous session set, which may not be
+/// the config's: `previous` is the longest of the previous session's
+/// config (a reload, a reconnect), if known; the longer one bounds the
+/// wait.
+pub fn discovery_options(
+    cfg: &PrinterConfig,
+    interface: &str,
+    previous: Option<std::time::Duration>,
+) -> DiscoveryOptions {
     let mut bitrate = kiseki_config::DEFAULT_CAN_BITRATE;
-    let mut longest =
-        std::time::Duration::from_millis(u64::from(kiseki_proto::HOST_TIMEOUT_DEFAULT_MS));
     for d in &cfg.devices {
         if let Transport::Can {
             interface: f,
@@ -274,11 +301,14 @@ pub fn discovery_options(cfg: &PrinterConfig, interface: &str) -> DiscoveryOptio
             && f == interface
         {
             bitrate = *b;
-            if let kiseki_config::HostLossTimeout::Millis(ms) = d.host_loss_timeout {
-                longest = longest.max(std::time::Duration::from_millis(u64::from(ms)));
-            }
         }
     }
+    let default =
+        std::time::Duration::from_millis(u64::from(kiseki_proto::HOST_TIMEOUT_DEFAULT_MS));
+    let longest = longest_host_loss(cfg, interface)
+        .unwrap_or(default)
+        .max(previous.unwrap_or_default())
+        .max(default);
     DiscoveryOptions {
         busy_wait: longest + std::time::Duration::from_secs(2),
         ..DiscoveryOptions::for_bitrate(bitrate, kiseki_host::can_discovery::DEVICE_LATENCY)

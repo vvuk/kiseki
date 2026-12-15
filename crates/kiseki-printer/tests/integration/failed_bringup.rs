@@ -94,7 +94,7 @@ fn a_retried_failing_bring_up_keeps_a_dead_hosts_board_released() {
     let attempts = Arc::new(AtomicU32::new(0));
     let source: LinkSource = {
         let (ports, attempts) = (ports.clone(), attempts.clone());
-        Box::new(move |_| {
+        Box::new(move |_, _| {
             attempts.fetch_add(1, Ordering::SeqCst);
             Ok(Links {
                 links: ports

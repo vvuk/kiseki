@@ -175,7 +175,13 @@ pub type SimDiagFn = Arc<dyn Fn() -> convert::SimDiag + Send + Sync>;
 /// ([`crate::sim_source`]) or the config's real devices
 /// ([`crate::real_source`]). Called again for every bring-up (a retry in
 /// `no-device`, a `session.reconnect`).
-pub type LinkSource = Box<dyn FnMut(&PrinterConfig) -> Result<Links, String> + Send>;
+///
+/// The second argument tells the event log of a long wait inside the
+/// source (the CAN bring-up waiting for the devices' previous host).
+pub type LinkSource = Box<
+    dyn FnMut(&PrinterConfig, &kiseki_host::can_discovery::Progress) -> Result<Links, String>
+        + Send,
+>;
 
 /// Loads the printer config again for a `config.reload` (`ks-printer`:
 /// the same file, board directories and simulator adjustments as at
@@ -3993,7 +3999,11 @@ impl CommandThread {
                 s.event(Level::Error, format!("bring-up failed: {e}"));
             }
         };
-        let links = match (self.source)(&cfg) {
+        let progress = {
+            let s = s.clone();
+            kiseki_host::can_discovery::Progress::new(move |m| s.event(Level::Info, m))
+        };
+        let links = match (self.source)(&cfg, &progress) {
             Ok(l) => l,
             Err(e) => return fail(e),
         };
