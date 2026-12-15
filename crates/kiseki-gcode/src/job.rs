@@ -1730,6 +1730,7 @@ fn flushes(c: &Command) -> bool {
         Command::WaitIdle
             | Command::SetTemp { wait: Some(_), .. }
             | Command::Home(_)
+            | Command::Enable
             | Command::Disable
             | Command::ForceMove(..)
             | Command::ZTiltAdjust

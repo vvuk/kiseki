@@ -623,3 +623,70 @@ fn quick_switch_h7() {
 fn quick_switch_g0() {
     quick_switch(SimTimedSpec::G0, 301);
 }
+
+impl Host {
+    /// Send `body`; the reply within 50 ms, or `None`.
+    fn call_or_none<E: EndpointId>(&mut self, body: &E::Request) -> Option<E::Response>
+    where
+        E::Request: serde::Serialize,
+        E::Response: serde::de::DeserializeOwned,
+    {
+        self.seq = self.seq.wrapping_add(1);
+        let mut buf = [0u8; 255];
+        let n = kiseki_proto::encode(&mut buf, E::REQ_ID, self.seq, body).unwrap();
+        self.link.send(&buf[..n]).unwrap();
+        let mut rx = [0u8; 255];
+        let until = self.c.now() + Duration::from_millis(50);
+        for _ in 0..1000 {
+            let left = until.saturating_duration_since(self.c.now());
+            let n = self.link.recv_timeout(&mut rx, left).unwrap()?;
+            let (hdr, b) = kiseki_proto::split(&rx[..n]).unwrap();
+            if hdr.key == E::RESP_ID && hdr.seq_no == VarSeq::Seq1(self.seq) {
+                return Some(kiseki_proto::decode(b).unwrap());
+            }
+        }
+        None
+    }
+}
+
+/// The request hook ([`SimHandle::hook_requests`]): an answer of the
+/// test's choosing (the device unchanged), a lost request (unchanged, no
+/// reply), a lost reply (applied, no reply); other requests pass, and with
+/// the hook removed everything passes.
+#[test]
+fn request_hook_answers_loses_and_drops_replies() {
+    let (mut host, h) = spawn_group_dev(SimTimedSpec::H7, 61);
+    let set = |joined| MotorGroupSet {
+        group: 0,
+        joined,
+        invert: 0,
+    };
+    let fates = std::sync::Arc::new(Mutex::new(std::collections::VecDeque::from([
+        RequestFate::answer(&MotorGroupResult::Err(MotorGroupError::Busy)),
+        RequestFate::Lose,
+        RequestFate::LoseReply,
+    ])));
+    let f = fates.clone();
+    h.hook_requests(Some(Box::new(move |key, _| {
+        if key == MotorGroupSetEp::REQ_ID {
+            f.lock().unwrap().pop_front().unwrap_or(RequestFate::Pass)
+        } else {
+            RequestFate::Pass
+        }
+    })));
+    let joined = |host: &mut Host| host.call::<MotorGroupGetEp>(&()).joined;
+    assert_eq!(
+        host.call_or_none::<MotorGroupSetEp>(&set(true)),
+        Some(Err(MotorGroupError::Busy))
+    );
+    assert_eq!(joined(&mut host), 0, "an answered request changes nothing");
+    assert_eq!(host.call_or_none::<MotorGroupSetEp>(&set(true)), None);
+    assert_eq!(joined(&mut host), 0, "a lost request changes nothing");
+    assert_eq!(host.call_or_none::<MotorGroupSetEp>(&set(true)), None);
+    assert_eq!(joined(&mut host), 1, "a lost reply: applied");
+    assert!(fates.lock().unwrap().is_empty());
+    assert!(host.set(false, 0).is_ok(), "the hook passes the rest");
+    h.hook_requests(None);
+    assert!(host.set(true, 0).is_ok());
+    assert_eq!(joined(&mut host), 1);
+}

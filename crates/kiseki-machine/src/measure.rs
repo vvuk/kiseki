@@ -272,7 +272,7 @@ impl Inner {
             let share = self.kin.worst_axis_share(i, axis);
             motors.push(MotorShare {
                 c: self.motor_map(i).c[ai],
-                step_rate: STEP_MARGIN * step_cap(caps.max_steps_per_tick) * tick_rate,
+                step_rate: STEP_MARGIN * step_cap(self.step_limit(d)) * tick_rate,
                 max_accel: cfg
                     .steppers
                     .get(i)

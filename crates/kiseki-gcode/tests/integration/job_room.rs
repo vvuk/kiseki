@@ -348,7 +348,11 @@ fn an_uninterrupted_job_plans_the_same_segments() {
 /// (runner inside `queue_move`), identical with the room wait.
 const JOB_MOVES_DIGEST: (usize, u64) = (121, 0xa27a_58a8_79ac_5460);
 /// The same job's wire segments, in order: (segments, digest).
-const JOB_SEGMENTS_DIGEST: (usize, u64) = (292, 0xb51d_9ed2_5318_56aa);
+/// Re-recorded for motor groups (K-841): bring-up's `kiseki/motor-group/get`
+/// is one more round trip per device, which shifts later requests in
+/// virtual time; with it answered locally the digest is the earlier
+/// `0xb51d_9ed2_5318_56aa`.
+const JOB_SEGMENTS_DIGEST: (usize, u64) = (292, 0xda88_c4b2_68f9_216d);
 
 fn fnv(bytes: impl Iterator<Item = u8>) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;

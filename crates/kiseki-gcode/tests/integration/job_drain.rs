@@ -239,6 +239,7 @@ fn every_flush_command_serves_a_cancel_while_it_waits_for_the_motion() {
         "M109 S40",
         "M190 S40",
         "M84",
+        "M17",
         "FORCE_MOVE X=1",
         "Z_TILT_ADJUST",
         "STALLGUARD_TUNE AXIS=X",
@@ -295,6 +296,19 @@ fn a_pause_before_g28_or_m109_pauses_before_the_command() {
     assert!(
         targets.iter().any(|t| (*t - 40.0).abs() < 1e-9),
         "{targets:?}"
+    );
+}
+
+/// `M17` in Ready waits for the queued motion (motor groups, K-841): the
+/// job runner drains before it, so a pause while the motion ahead of it
+/// runs is honoured at once, not when `enable`'s own wait ends; resume
+/// runs `M17` and the rest, ending where the file without `M17` ends.
+#[test]
+fn a_pause_before_m17_pauses_before_the_command() {
+    run_pause(
+        "G1 X50 Y50 F6000\nG1 X150 F600\nM17\nG1 X20 F6000\n",
+        "M114",
+        [20.0, 50.0],
     );
 }
 

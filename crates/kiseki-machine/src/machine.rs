@@ -497,6 +497,19 @@ impl Motor {
     }
 }
 
+/// A motor group in use ([`Machine::motor_groups`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MotorGroupStatus {
+    /// The kinematics role (`z`).
+    pub role: String,
+    /// Its device.
+    pub device: String,
+    /// Member steppers, leader first.
+    pub members: Vec<String>,
+    /// Joined, as the host last confirmed.
+    pub joined: bool,
+}
+
 /// Per-device status.
 #[derive(Debug, Clone)]
 pub struct DeviceStatus {
@@ -725,6 +738,9 @@ pub(crate) struct Inner {
     /// `None`: unknown (a correction or its undo stopped part way): every
     /// Z tilt run is refused until the motors are released.
     pub zt_skew: Option<Vec<f64>>,
+    /// Motor groups in use, the step limit in force per device, the
+    /// followers of joined groups (`crate::motor_groups`).
+    pub groups: crate::motor_groups::Groups,
     /// The eddy travel guard's last stop (`crate::guard`); cleared when a
     /// probing procedure starts ([`Inner::bed_probe`]).
     pub guard_stop: Option<crate::GuardStop>,
@@ -1245,6 +1261,8 @@ impl Machine {
         };
         let rest = (|| -> Result<_, MachineError> {
             let devs = &mut started.devs;
+            // Per device: its motor-group state after the bring-up split.
+            let mut group_states = Vec::new();
             // Pass 2: per device, the clock exchange, then what changes the
             // device's state.
             for (d, (client, info)) in cfg.devices.iter().zip(identified) {
@@ -1319,6 +1337,18 @@ impl Machine {
                 }
                 // The host-loss timeout is set at the end, once every device
                 // has passed: a failed bring-up leaves each device's as it was.
+            }
+            // Split every motor group before the positions are read (a
+            // restarted host adopts no grouping, whatever mask the device
+            // holds); a latched fault refuses it, so this pass follows
+            // every device's clear. `enable` joins.
+            for (dev, d) in devs.iter_mut().zip(&cfg.devices) {
+                let st =
+                    crate::motor_groups::split_all(dev).map_err(|why| MachineError::Device {
+                        device: d.name.clone(),
+                        source: HostError::Invalid(why),
+                    })?;
+                group_states.push(st);
             }
             for e in cfg.axes.iter().filter_map(|a| a.endstop.as_ref()) {
                 let ecaps = devs[e.device].info.caps;
@@ -1485,7 +1515,27 @@ impl Machine {
                     },
                 });
             }
-            check_step_rates(&cfg, &kin, devs, &motors)?;
+            let used = crate::motor_groups::resolve(&cfg, &group_states, &mut warnings);
+            // The step-rate check uses the all-joined limit on a device with
+            // a group in use: that is what `Ready` runs at.
+            let joined_limits: Vec<u8> = group_states
+                .iter()
+                .enumerate()
+                .map(|(d, st)| {
+                    if used.iter().any(|g| g.device == d) {
+                        st.limit_joined
+                    } else {
+                        st.limit
+                    }
+                })
+                .collect();
+            check_step_rates(&cfg, &kin, devs, &motors, &joined_limits)?;
+            let groups = crate::motor_groups::Groups {
+                used,
+                limit: group_states.iter().map(|s| s.limit).collect(),
+                limit_joined: group_states.iter().map(|s| s.limit_joined).collect(),
+                follow: vec![None; motors.len()],
+            };
             let peripherals = crate::peripherals::Peripherals::connect(&cfg, devs)?;
             let eddy_probe = crate::eddy_probe::EddyProbeRt::connect(&cfg, devs, &mut warnings);
             if timeouts {
@@ -1493,9 +1543,9 @@ impl Machine {
                     apply_host_timeout(dev, d)?;
                 }
             }
-            Ok((motors, peripherals, eddy_probe))
+            Ok((motors, peripherals, eddy_probe, groups))
         })();
-        let (motors, mut peripherals, eddy_probe) = match rest {
+        let (motors, mut peripherals, eddy_probe, groups) = match rest {
             Ok(r) => r,
             Err(e) => {
                 let errs = started.make_safe();
@@ -1541,6 +1591,7 @@ impl Machine {
                 devs,
                 hub,
                 zt_skew: Some(vec![0.0; motors.len()]),
+                groups,
                 guard_stop: None,
                 guard_blind_lift: false,
                 mesh: None,
@@ -1814,6 +1865,11 @@ impl Machine {
     /// Configured -> Ready. [`Machine::abort`] during the settle wait
     /// faults the machine (as it does for motion) within one 20 ms step.
     pub fn enable(&self) -> Result<(), MachineError> {
+        // A flush point in Ready, as `disable`: the alignment is a move and
+        // the group check reads positions at rest.
+        if self.state() == State::Ready {
+            self.wait_idle()?;
+        }
         let mut g = lock(&self.inner);
         match g.state {
             State::Configured | State::Ready => {}
@@ -1886,10 +1942,30 @@ impl Machine {
         }
         g.state = State::Ready;
         self.forget_tail();
+        // The grouping as the device holds it (a join of an earlier
+        // `enable` whose reply was lost, a device reset), before anything
+        // is streamed. Failed: as a failed join below.
+        let reread = g.groups_reread();
+        if let Err(why) = reread {
+            let _ = g.release_all();
+            g.homed = [false; 3];
+            g.state = State::Configured;
+            return Err(MachineError::Refused(format!("enable: {why}")));
+        }
         // Put every motor in the middle of its microstep (a physically null
         // move): from then on motors of one axis stay symmetric under
         // direction inversion (see `align`).
         g.align()?;
+        // Join every motor group (idempotent for a joined one) and check
+        // every member's position: a machine in Ready has every group
+        // joined. Refused, unanswered or a member elsewhere: the motors are
+        // released and the machine stays Configured.
+        if let Err(why) = g.join_all() {
+            let _ = g.release_all();
+            g.homed = [false; 3];
+            g.state = State::Configured;
+            return Err(MachineError::Refused(format!("enable: {why}")));
+        }
         Ok(())
     }
 
@@ -1919,6 +1995,27 @@ impl Machine {
         g.homed = [false; 3];
         g.state = State::Configured;
         Ok(())
+    }
+
+    /// The motor groups in use (the config's groups their device carries):
+    /// role, device and whether the host last confirmed it joined. Empty
+    /// when no device carries a group (`crate::motor_groups`).
+    pub fn motor_groups(&self) -> Vec<MotorGroupStatus> {
+        let g = lock(&self.inner);
+        g.groups
+            .used
+            .iter()
+            .map(|u| MotorGroupStatus {
+                role: u.role.clone(),
+                device: g.dname(u.device),
+                members: u
+                    .members
+                    .iter()
+                    .map(|&i| g.motors[i].stepper.clone())
+                    .collect(),
+                joined: u.joined,
+            })
+            .collect()
     }
 
     /// Current state.
@@ -3947,6 +4044,7 @@ fn check_step_rates(
     kin: &Kinematics,
     devs: &[Device<HubLink>],
     motors: &[Motor],
+    limits: &[u8],
 ) -> Result<(), MachineError> {
     for ax in Axis::ALL {
         let ac = cfg.axis(ax);
@@ -3961,7 +4059,7 @@ fn check_step_rates(
             let d = &devs[m.device];
             // The fitted clock rate (a simulator may run slower than nominal).
             let f = d.clock.rate.max(1.0) / f64::from(d.info.caps.motion_tick_ticks.max(1));
-            let limit = step_cap(d.info.caps.max_steps_per_tick) * f;
+            let limit = step_cap(limits[m.device]) * f;
             let need = v * m.spm * share;
             if need > limit {
                 return Err(MachineError::StepRate {
@@ -4260,12 +4358,7 @@ impl Inner {
                 used[j] = true;
             }
             let cap = STEP_MARGIN
-                * step_cap(
-                    self.devs[self.motors[i].device]
-                        .info
-                        .caps
-                        .max_steps_per_tick,
-                )
+                * step_cap(self.step_limit(self.motors[i].device))
                 * self.tick_rate(self.motors[i].device);
             let need: f64 = on.iter().map(|&j| map.c[j].abs() * lim_v[j]).sum();
             if need > cap {
@@ -4331,7 +4424,7 @@ impl Inner {
             let c3 = self.motor_map(i).c[3].abs();
             if c3 > 1e-12 {
                 let d = self.motors[i].device;
-                let cap = step_cap(self.devs[d].info.caps.max_steps_per_tick);
+                let cap = step_cap(self.step_limit(d));
                 step = step.min(STEP_MARGIN * cap * self.tick_rate(d) / c3);
             }
         }
@@ -4561,7 +4654,9 @@ impl Inner {
                 // 0.5 % below the cap: wire rounding and the clock-rate
                 // estimate. With shaping this stays a bound on the wire
                 // (`Inner::mixed_axis_caps`, `Inner::advance_limits`).
-                v = v.min(STEP_MARGIN * step_cap(d.info.caps.max_steps_per_tick) * f / share);
+                v = v.min(
+                    STEP_MARGIN * step_cap(self.step_limit(self.motors[i].device)) * f / share,
+                );
             }
         }
         if let (Some(x), Some(al)) = (x, self.advance_limits()) {
@@ -5219,6 +5314,11 @@ impl Inner {
                 configured &= info.configured;
             }
         }
+        // The grouping as the device holds it, with each follower's `K` from
+        // the positions just read: nothing of the host's earlier belief (a
+        // lost switch reply, a device reset) survives a recover.
+        self.groups_reread()
+            .map_err(|why| MachineError::Faulted(format!("recover: {why}")))?;
         for i in 0..self.devs.len() {
             self.recover_halt_point()?;
             // 8 samples 50 ms apart (a 350 ms fit): after a long fault the
@@ -5277,6 +5377,15 @@ impl Inner {
         };
         if self.state == State::Ready {
             self.align()?;
+            // Ready has every group joined (a group split for a Z tilt
+            // correction when the fault came): refused or unanswered, the
+            // machine stays Faulted with the reason.
+            if let Err(why) = self.join_all() {
+                return Err(self.fault_lost(Lost {
+                    device: None,
+                    reason: format!("recover: {why}"),
+                }));
+            }
         }
         Ok(())
     }
@@ -5361,7 +5470,7 @@ impl Inner {
             if share > 1e-12 {
                 let d = &self.devs[m.device];
                 let f = d.clock.rate.max(1.0) / f64::from(d.info.caps.motion_tick_ticks.max(1));
-                v = v.min(step_cap(d.info.caps.max_steps_per_tick) * f / (m.spm * share));
+                v = v.min(step_cap(self.step_limit(m.device)) * f / (m.spm * share));
             }
         }
         (v, a)
@@ -5426,6 +5535,19 @@ impl Inner {
         prof: Option<&Profile>,
         distance: f64,
     ) -> Result<MoveReport, MachineError> {
+        // A follower of a joined group moves only with its leader (the
+        // group's stream is the leader's); asked to move alone it is
+        // refused, before anything is sent.
+        for &(i, _) in targets {
+            if let Some(f) = self.groups.follow.get(i).copied().flatten()
+                && !targets.iter().any(|&(j, _)| j == f.leader)
+            {
+                return Err(MachineError::Refused(format!(
+                    "stepper `{}` is in a joined motor group with `{}`: it moves only with its group",
+                    self.motors[i].stepper, self.motors[f.leader].stepper
+                )));
+            }
+        }
         let moving: Vec<(usize, RawPosition)> = targets
             .iter()
             .copied()
@@ -5457,12 +5579,21 @@ impl Inner {
         prof: &Profile,
         align: bool,
     ) -> Result<MoveReport, MachineError> {
-        let p = match self.prepare(moving, prof, align) {
+        // A joined group's stream is its leader's: followers are left out
+        // and take the leader's motion (their derived positions).
+        let own: Vec<(usize, RawPosition)> = moving
+            .iter()
+            .copied()
+            .filter(|&(i, _)| !self.is_follower(i))
+            .collect();
+        let p = match self.prepare(&own, prof, align) {
             Ok(p) => p,
             Err(Ok(lost)) => return Err(self.fault_lost(lost)),
             Err(Err(e)) => return Err(e),
         };
-        match self.run(p, prof) {
+        let r = self.run(p, prof);
+        self.sync_followers();
+        match r {
             Ok(r) => Ok(r),
             Err(lost) => Err(self.fault_lost(lost)),
         }
@@ -5500,7 +5631,7 @@ impl Inner {
             let segs = planner::motor_segments(
                 delta,
                 &ph,
-                step_cap(d.info.caps.max_steps_per_tick),
+                step_cap(self.step_limit(m.device)),
                 self.opts.max_segment_ticks,
             )
             .map_err(|e| {
@@ -5544,8 +5675,11 @@ impl Inner {
             self.ensure_clock(d)
                 .map_err(|e| e.map_err(MachineError::Refused))?;
         }
-        // The device must stand where the host thinks it is.
-        for &(i, _) in moving {
+        // The device must stand where the host thinks it is: every moving
+        // motor and every follower of a moving leader (it moves with it).
+        let mut check: Vec<usize> = moving.iter().map(|&(i, _)| i).collect();
+        check.extend(self.followers_of(&check));
+        for i in check {
             let p = self.read_position(i).map_err(Ok)?;
             if p.moving || p.position != self.motors[i].raw {
                 return Err(Ok(Lost {

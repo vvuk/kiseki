@@ -1,8 +1,9 @@
 # Motor groups: coupled motors share one step schedule
 
 Status: **design; slice 1 (K-810) reviewed and landed with K-810; slice 2
-reviewed and landed with K-822; slice 3 built as 3a (config, K-840) and
-3b (host, K-841) ("As built" at the end).** Section 15
+reviewed and landed with K-822; slice 3, built as 3a (config, K-840) and
+3b (host, K-841), reviewed and landed with K-840 and K-841 ("As built" at
+the end); slices 4 (firmware) and 5 (hwtests) remain.** Section 15
 lists what the user decided (2026-12-14, three rounds; also in
 `docs/decisions.md`, "Motor groups"). Every other design choice in this
 document is **PROPOSED**; unresolved points are marked **OPEN** (section
@@ -1077,6 +1078,8 @@ groups counts as host activity.
 
 ## As built: slice 3a (K-840)
 
+Reviewed and landed with K-840 (with 3b).
+
 Config only (`kiseki-config` `motor_group`); no host reads it yet (3b).
 Docs: `docs/config.md` "Motor groups", the user guide's printer
 configuration chapter.
@@ -1127,3 +1130,157 @@ configuration chapter.
   pinned). Fix round: the leader-order test writes the role out of motor
   order; `unequal_rates_that_print_alike_are_printed_in_full`,
   `a_stepper_in_two_roles_is_only_that_error`.
+
+## As built: slice 3b (K-841)
+
+Reviewed and landed with K-841 (with 3a).
+
+Host side, on the simulator only; nothing has run on hardware and no
+firmware image carries groups (slice 4). `docs/host-architecture.md`
+"Motor groups" describes what is built.
+
+* **Built:** group discovery at bring-up (`get`, then a split of every
+  joined group of every device, in a pass after every device's fault
+  clear: placing it right after each device's own clear changed which
+  device's error a failed bring-up reports, `failed_bringup`); the groups
+  in use (exact member masks); the limit accessor `Inner::step_limit` for
+  every planner reader of `max_steps_per_tick` (queue, homing, guard,
+  measure, `mixed_axis_caps`, `advance_limits_for`, `move_spec`,
+  `limits`, `prepare`); the all-joined limit in `check_step_rates`; join
+  at `enable` and `recover` with the members' positions checked; followers
+  left out of every stream path and derived afterwards; Z tilt split and
+  join with the failure table of section 5; `Machine::motor_groups()`
+  (status); `kiseki_machine::sim::SimOptions::motor_groups` (devices carry
+  the config's groups).
+* **Test support** (`kiseki-sim`, off by default, no effect on other
+  tests): `SimHandle::hook_requests` runs a test closure on each request
+  the simulated device receives (key and body) and applies its
+  `RequestFate`: `Pass`, `Lose` (the device never sees it), `LoseReply`
+  (handled, the first message with its key and sequence number dropped
+  on the way back) or `Answer(body)` (not handled; the device answers the
+  test's body, `RequestFate::answer` encodes one, e.g. a refusal).
+  `SimHandle::fault_injector` hands out `inject_fault` for such a closure
+  or a test thread. Pinned by `request_hook_answers_loses_and_drops_replies`.
+* **Choices (PROPOSED):** a follower asked to move alone while joined is
+  refused (no automatic split for single-motor moves); a device whose
+  groups do not match the config runs the config's group ungrouped with a
+  bring-up warning (not an error); the inversion mask is sent on every
+  join, including the idempotent ones; a split refused at bring-up names
+  its cause (`Busy`: still stopping, try again; `Faulted`: a fault the
+  device did not clear, reset it).
+* **Side effect, explained:** the bring-up `get` is one more round trip
+  per device, which shifts every later request in virtual time; the
+  golden streams were re-recorded (`kin_golden`, `planner_golden`, three
+  `shaping` digests) and `probe::eddy_probe_point_failures_at_the_point`
+  waits 50 ms for a fresh probe sample after clearing an injected fault.
+  Planning did not change: with the `get` answered locally (no request,
+  as on `main`), every `kin_golden` fixture, `planner_golden` and
+  `shaping` match `main`'s recorded constants bit for bit. The shift
+  moves the instants of homing and probe triggers relative to the
+  simulated samples, so measured values move by fractions of a
+  microstep (`trident_mesh_print`: mesh heights by up to 0.0002 mm, the
+  final Z by one microstep), and the print under that mesh has
+  slightly different Z targets: hence belt `main/0` 508 -> 507 segments.
+  "Unchanged where no group is in use" is pinned by
+  `unused_group_streams_as_opted_out` (identical segment logs with the
+  inferred group and with `group=#false`).
+* **Tests** (`kiseki-machine` integration `motor_groups`, the Trident on
+  an H7 precise-ring device carrying its Z group unless named):
+  `ready_has_every_group_joined`, `step_rate_check_uses_joined_limit`,
+  `ztilt_corrections_split_and_rejoin`, `unused_group_streams_as_opted_out`;
+  the failure table: `ztilt_split_refused_nothing_moved` (`Busy`: refused
+  before motion, no follower streamed, no member moved apart, `Ready`,
+  joined; `Faulted`: the fault path, `recover`), `ztilt_split_lost_reads_state`
+  (request lost: `get` reads joined, refused, nothing moved; `get` lost
+  too: faults, nothing moved), `ztilt_split_reply_lost_reads_state`
+  (split and join replies lost, both applied: the run completes joined),
+  `ztilt_join_refused_faults` (join refused, and join lost with `get`
+  reading split: faults, the correction named, Z unhomed, split;
+  `recover` joins, homing and a joined move exact), `recover_rejoins_split_group`
+  (a fault injected while a follower's correction steps play: faulted
+  split, `recover` joins without a step, joined moves keep the skew);
+  limits: `ztilt_correction_capped_at_split_limit` (corrections at 15
+  mm/s: follower samples peak at the split limit 3, a joined Z move above
+  it; with the correction planned at the joined limit the device faults
+  `Late`, checked by mutation), `print_at_the_joined_limit` (belt samples
+  of 7 per tick through the queue, above the split limit 3, no fault);
+  restart: `bring_up_splits_joined_device` (a latched fault and a joined
+  group left by a dead host: cleared, split, joined at `enable`),
+  `restart_with_changed_inversion` (the simulator wired with z-rear
+  reversed, the old config without it: bring-up splits the mask-0 group,
+  `enable` joins with z-rear's bit, the bed stays level and z-rear's pins
+  count exactly the other way), `bring_up_fails_on_a_locked_out_joined_device`
+  (`LockedOut`, no `set` sent); `inverted_member_end_to_end`,
+  `inverted_leader_end_to_end` (the join's mask relative to the leader,
+  homing, moves and Z tilt level and exact); `four_z_group_h7`,
+  `four_z_group_g0` (`configs/sim/corexy-4z-ebb36.kdl`, four members, Z
+  homed on the toolhead's probe: a stop relayed to the joined leader,
+  moves and a print); `host_loss_mid_print_with_a_joined_group`,
+  `device_reset_mid_print_with_a_joined_group` (session 2 splits, or
+  finds the reset device split and sends no `set`; positions exact from
+  there); `device_without_groups_gets_no_group_request` (burst: one `get`,
+  no `set` through enable, homing, Z tilt and a print, the Z motors
+  streamed one by one; `get` no groups and both limits the device's,
+  `set` `NoSuchGroup`); `halt_during_joined_z_homing` (a halt mid
+  triggered move: faulted, still joined, `recover` exact). Unit test
+  `derivation_matches_the_join_rule`; `kiseki-sim`
+  `request_hook_answers_loses_and_drops_replies`. Fix round:
+  `enable_after_a_lost_join_reply`, `recover_after_a_lost_join_reply_and_get`,
+  `recover_after_its_own_join_reply_lost`,
+  `device_reset_after_ztilt_then_recover_configure_enable` (Ready is
+  reached only with every host position the device's),
+  `enable_refuses_when_a_member_stands_elsewhere`,
+  `move_start_checks_followers`, `triggered_move_start_checks_followers`,
+  `leader_is_the_lowest_motor_whatever_the_role_order`,
+  `two_queue_runs_with_z`. Every test checks every
+  motor's host position against the steps its simulated pins played
+  (from the session's start where a device reset).
+* **Where the host's grouping is re-read (fix round, review finding 1).**
+  The host never acts on a belief about the device's grouping it has not
+  confirmed: bring-up reads `get` and splits; `recover` reads `get` after
+  reading every motor's position and adopts it (a joined group's
+  followers get their `K` afresh from the positions just read, a split
+  group has none, so a reset device is handled as without groups:
+  positions as read, unhomed); `enable` reads `get` before its alignment
+  and adopts it the same way; every switch whose reply is lost is
+  followed by `get` (`split_for`, and `rejoin`, which `join_all` now
+  uses). After **every** join, including one the host believed in force,
+  every member's device position is checked against the host's; a
+  mismatch refuses `enable` (motors released, Configured) or faults
+  `recover`. `enable` in Ready is a flush point (it waits for queued
+  motion, as `disable` does) so the check reads members at rest. This
+  holds on every machine, with groups or not: `M17` in Ready waits for
+  queued motion, like `M84`. In a print job `M17` is in the job runner's
+  drain set (`flushes`, delta review D1), so the runner drains before it
+  and a pause, cancel or console line during that wait is served
+  (`job_drain::a_pause_before_m17_pauses_before_the_command`, and `M17`
+  in `every_flush_command_serves_a_cancel_while_it_waits_for_the_motion`).
+* **Follower checks (fix round, review finding 2).** Every stream start
+  reads the device position of every moving motor and of every follower
+  of a moving leader (`prepare`, used by every direct move); a triggered
+  move with followers reads each follower at rest before streaming (its
+  report gives the leaders' positions, the followers' are derived); the
+  queue's run start reads every motor. A mismatch faults before anything
+  is streamed.
+* **Limits of the bring-up rate check (review note 6).** When a device
+  carries groups the config does not use (an image for another config:
+  warned at bring-up) as well as one it uses, `check_step_rates` uses the
+  device's all-joined limit, which assumes every carried group joined,
+  so it can be optimistic for the grouping Ready actually runs. Not
+  unsafe: the planner takes the limit in force from the last motor-group
+  reply (`step_limit`), so nothing is planned above what the device
+  plays; a print planned at that limit is only slower than the check
+  promised. Slice 4 builds images from the config, after which this
+  cannot happen.
+* **A follower's own target (review note 7).** In a joined direct move
+  (`execute`), a target given for a follower is not streamed: the
+  follower ends at its leader's motion plus `K`. The difference from its
+  own target is below one microstep for every target the machine builds
+  (members of a role get the same motion; Z tilt folds its corrections
+  into whole-microstep offsets before the join), and the host's position
+  stays the device's (derived, checked at the next start). Not unsafe:
+  the members cannot be moved apart while joined, which is the point of
+  the group.
+* **Not done:** the `motor-offset` refusal (P4); slice 4 (build option,
+  firmware); hwtests (slice 5). The G0 cases run the simulator's G0 ring
+  model on `kiseki-sim-mainboard`, not a G0 board file with a pair.

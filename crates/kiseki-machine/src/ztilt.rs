@@ -266,13 +266,36 @@ impl Inner {
             })
             .collect();
         let dist = corr.iter().map(|c| c.1.abs()).fold(0.0, f64::max);
+        // The Z motor group runs split for the correction (each member its
+        // own move) and joined again after (`crate::motor_groups`; the
+        // failure table of docs/host-architecture.md "Motor groups").
+        let mut split = Vec::new();
         if dist > 0.0 {
+            let ms: Vec<usize> = corr.iter().map(|c| c.0).collect();
+            split = match self.split_for(&ms) {
+                Ok(s) => s,
+                // Refused, or the device reads joined: nothing moved.
+                Err(Ok(m)) => return Err(MachineError::Refused(m)),
+                Err(Err(lost)) => return Err(self.fault_lost(lost)),
+            };
+            // Planned after the split: its limit binds the move.
             let (v, a) = self.limits(None, [0.0, 0.0, 1.0], speed, None);
-            let prof = planner::plan(dist, v, a).map_err(MachineError::Refused)?;
-            if let Err(e) = self.execute(&targets, Some(&prof), dist) {
+            let prof = planner::plan(dist, v, a);
+            let r = prof
+                .map_err(MachineError::Refused)
+                .and_then(|prof| self.execute(&targets, Some(&prof), dist));
+            if let Err(e) = r {
                 if matches!(e, MachineError::Faulted(_)) {
                     // Stopped part way: what the motors kept is unknown.
+                    // The group stays split until `recover` joins it.
                     self.zt_skew = None;
+                } else if let Err(why) = self.rejoin(&split) {
+                    // Refused before anything moved, and the join after
+                    // it failed: the machine cannot stay Ready split.
+                    return Err(self.fault_lost(crate::machine::Lost {
+                        device: None,
+                        reason: format!("Z tilt: {why}"),
+                    }));
                 }
                 return Err(e);
             }
@@ -285,6 +308,23 @@ impl Inner {
             if let Some(acc) = self.zt_skew.as_mut() {
                 acc[i] += d;
             }
+        }
+        if let Err(why) = self.rejoin(&split) {
+            // The corrections stay applied (folded above) and are named;
+            // Z is not homed; `recover` joins again.
+            let list: Vec<String> = corr
+                .iter()
+                .zip(&moved)
+                .map(|(&(i, _), d)| format!("{} {:+.4} mm", self.motors[i].stepper, d))
+                .collect();
+            self.homed[2] = false;
+            return Err(self.fault_lost(crate::machine::Lost {
+                device: None,
+                reason: format!(
+                    "Z tilt: {why}; this correction was applied ({}), Z is not homed",
+                    list.join(", ")
+                ),
+            }));
         }
         Ok(moved)
     }

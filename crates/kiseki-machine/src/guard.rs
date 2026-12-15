@@ -545,7 +545,7 @@ impl Inner {
             let segs = planner::motor_segments(
                 delta,
                 &ph,
-                crate::machine::step_cap(dev.info.caps.max_steps_per_tick),
+                crate::machine::step_cap(self.step_limit(m.device)),
                 self.opts.max_segment_ticks,
             )
             .map_err(|e| MachineError::Refused(format!("stepper `{}`: {e}", m.stepper)))?;

@@ -531,6 +531,11 @@ fn eddy_probe_point_failures_at_the_point() {
         assert!((p[2].unwrap() - lift).abs() <= us, "{fault:?}: {p:?}");
         assert!(!s.contains("moved back"), "{s}");
         sim.eddy_probe().unwrap().lock().unwrap().fault = SimEddyProbeFault::None;
+        // The next point's guarded travel arms only on a fresh error-free
+        // sample: give the probe a few sample periods after the fault
+        // (otherwise the outcome depends on the sampling phase, which any
+        // change of host traffic shifts).
+        m.clock().sleep(Duration::from_millis(50));
     }
     // Readings work again.
     m.probe_point(100.0, 100.0).unwrap();

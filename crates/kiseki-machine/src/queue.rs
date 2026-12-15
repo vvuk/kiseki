@@ -1815,15 +1815,17 @@ impl Inner {
             let dv = &self.devs[d];
             let mt = f64::from(dv.info.caps.motion_tick_ticks.max(1));
             let start_tick = dv.clock.tick_at_f64(epoch).round().max(0.0) as u64;
-            let cap = step_cap(dv.info.caps.max_steps_per_tick);
+            let cap = step_cap(self.step_limit(d));
             let depth = u64::from(dv.info.caps.queue_depth);
             let mut motors = Vec::new();
             let mut streams = Vec::new();
+            // A joined group is one stream, its leader's (followers take
+            // their derived positions at the run's end).
             for (i, m) in self
                 .motors
                 .iter()
                 .enumerate()
-                .filter(|(_, m)| m.device == d)
+                .filter(|&(i, m)| m.device == d && !self.is_follower(i))
             {
                 let mut g = MotorGen::new(
                     self.motor_map(i),
@@ -2656,6 +2658,8 @@ impl Inner {
                 worst = worst.max(rd.tg.motors[slot].1.worst_end_error);
             }
         }
+        // Followers of joined groups had no stream: their leader's motion.
+        self.sync_followers();
         eng.stats.worst_end_error = worst;
         for (t, _, f) in actions {
             self.fire(f, at_pt(epoch, t), &mut eng.stats)?;
@@ -2666,6 +2670,9 @@ impl Inner {
     /// Instantaneous raw position of motor `i` (predicted from the run's
     /// streams while one runs).
     pub(crate) fn live_raw(&self, i: usize) -> RawPosition {
+        if let Some(f) = self.groups.follow.get(i).copied().flatten() {
+            return crate::motor_groups::derived(self.live_raw(f.leader), f);
+        }
         let Some(run) = &self.engine.run else {
             return self.motors[i].raw;
         };

@@ -717,6 +717,85 @@ but not applied while any axis is unhomed. Not saved.
 Tests: `crates/kiseki-machine/tests/integration/mesh.rs`,
 `crates/kiseki-gcode/tests/integration/mesh.rs`.
 
+### Motor groups
+
+`kiseki-machine` `motor_groups`; design in
+[motor-groups-proposal.md](proposals/motor-groups-proposal.md), config in
+`docs/config.md` "Motor groups". A config group is **in use** when its
+device's `kiseki/motor-group/get` reports a group with exactly its
+members; a device reporting none (every image without groups, every
+output but precise-ring) runs the role's motors as independent motors
+and gets no `set` request. A device that reports groups the config does
+not match: the config's group runs ungrouped, with a bring-up warning.
+
+* **Bring-up:** after every device's latched fault is cleared, one pass
+  reads `get` and splits every joined group of every device (refused:
+  bring-up fails with the device's answer); then the positions are read
+  per motor. The step-rate check uses the all-joined limit on a device
+  with a group in use.
+* **Step limit:** `Inner::step_limit(device)` is the limit in force (the
+  last motor-group reply's, which bring-up's `get` sets); every planner
+  reader of the limit goes through it.
+* **Join:** at `enable` after the half-step alignment and at `recover`
+  back to `Ready`, every group in use is joined with the config's
+  inversion mask (relative to the leader). The host fixes each follower's
+  `K` from the positions it holds (`floor(m) - floor(l)`, inverted
+  `floor(m) + floor(l)`), then reads every member's device position and
+  requires it to equal the derived one, after every join (also one the
+  host believed in force). A lost reply is followed by `get`. Refused,
+  unanswered or a member elsewhere: `enable` releases the motors and
+  stays `Configured`; `recover` faults again. `disable` leaves the
+  grouping. `enable` in `Ready` first waits for queued motion (a flush
+  point, as `disable`).
+* **The host's belief is re-read, never assumed.** The grouping (joined
+  or split, each follower's `K`) is read from the device at bring-up
+  (then split), at `recover` (`get` after every motor's position is
+  read: a joined group's `K` is computed afresh from them, a split group
+  has no followers, so a reset device is handled as without groups) and
+  at `enable` (`get` before the alignment), and after every switch whose
+  reply was lost. Nothing of an earlier belief (a lost reply, a device
+  reset) survives to `Ready`.
+* **Streams:** while joined only the leader streams. The three stream
+  paths leave followers out: `Inner::execute` (a follower asked to move
+  without its leader is refused; a follower's own target is not streamed,
+  it ends at its leader's motion plus `K`, under a microstep from it for
+  every target the machine builds), the print queue's run (`start_run`),
+  and every triggered move (`run_triggered_now`: the stop group names the
+  leader; each follower's report entry is derived from the leader's).
+  After each, the followers' positions are derived from the leader's,
+  bit for bit as the device derives them. Every start checks the device
+  positions against the host's before streaming: a direct move every
+  moving motor and every follower of a moving leader (`prepare`), a
+  triggered move every follower, a queue run every motor.
+* **Z tilt:** each correction move splits the Z group first (its split
+  limit then caps the move through `limits`), and joins after folding the
+  corrections into each motor's `offset_mm`. Split refused, or its reply
+  lost and `get` reads joined: the round fails before any motion, the
+  group stays joined, the machine stays `Ready`; `get` unanswered or a
+  `Faulted` refusal: the fault path. Join refused, or its reply lost and
+  `get` reads split or fails: the machine faults, the message names the
+  correction applied, Z is not homed; `recover` joins.
+* **Stops and faults:** a halt, a fault or a triggered stop leaves the
+  grouping as it is: a group joined when it came stays joined, and
+  `recover` re-reads every member's (derived) position. A fault in the
+  middle of a split correction leaves the group split (Z tilt's skew
+  unknown, as without groups); `recover` back to `Ready` joins it with a
+  new `K` from the positions it just read. After a fault the host's
+  positions are not the stop's until `recover` re-reads them.
+* **Host loss, device reset, restart:** the device keeps a joined group
+  through a host loss (and releases its drivers at its host-loss
+  timeout); the next bring-up finds it joined and splits it, after
+  clearing the fault the host loss latched, so nothing of the old
+  session's grouping or inversion mask is adopted (a changed
+  `invert-direction` takes effect at the next `enable`). A reset device
+  boots split, at position 0: bring-up sends no `set`. A locked-out device
+  fails bring-up (`LockedOut`) before the split.
+* **Tests:** `kiseki-machine` integration `motor_groups` drives the
+  failure paths through the simulator's request hook
+  (`kiseki_sim::SimHandle::hook_requests`: a request lost, its reply lost,
+  or answered with a refusal of the test's choosing; off by default) and
+  its fault injector (`SimHandle::fault_injector`).
+
 ## Print-time queue
 
 Code: `crates/kiseki-machine/src/queue.rs`, `lookahead.rs`,
@@ -1053,7 +1132,7 @@ correlates the two must add `D` ([monitor.md](monitor.md)).
 flags between lines, macro steps and arc chords, and every 100 ms in a
 heat wait, while paused, and while it waits for queued motion to run out:
 after the last line and before a command that waits for the queue (`M400`,
-M109/M190, `G28`, `M18`/`M84`, `FORCE_MOVE`, `Z_TILT_ADJUST`,
+M109/M190, `G28`, `M17`, `M18`/`M84`, `FORCE_MOVE`, `Z_TILT_ADJUST`,
 `BED_MESH_CALIBRATE`, `BED_MESH_CLEAR`, the StallGuard tune), which the
 runner drains first (`Runner::drain`, `begin_drain`, `poll_drain`; K-819).
 Pressure advance and shaper changes keep their own wait. A pause asked

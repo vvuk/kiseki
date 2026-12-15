@@ -94,7 +94,7 @@ pulls the filament back and then raises Z by `z-hop`. `G11` reverses both.
 
 | command | behaviour |
 |---|---|
-| `M17` | Enable the motors. |
+| `M17` | Enable the motors. When they are already on, it first waits for queued motion to finish. |
 | `M18`, `M84` | Release the motors after queued motion has finished. Homing is lost. |
 | `M999` | Recover from a fault. It does not clear an emergency stop; use `recover`. |
 

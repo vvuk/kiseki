@@ -174,6 +174,11 @@ pub struct SimOptions {
     /// Every device's step output (`kiseki_sim::SimStepOutput`; default
     /// burst).
     pub step_output: kiseki_sim::SimStepOutput,
+    /// Give every device the config's motor groups on it
+    /// (`kiseki_sim::SimConfig::motor_groups`, as a `motor-groups` image
+    /// would carry them; used only on precise-ring). Default off: no
+    /// device carries a group.
+    pub motor_groups: bool,
     /// The simulated accelerometer's model, for a config with an
     /// `accelerometer` (default [`kiseki_sim::SimAccelSpec::default`]; its
     /// `chip` is always the board resource's `kind=`).
@@ -468,6 +473,7 @@ impl Default for SimOptions {
             tx_can: None,
             motion_tick_ticks: None,
             step_output: kiseki_sim::SimStepOutput::Burst,
+            motor_groups: false,
             accel_spec: None,
             plant: None,
             boot_lock_out: Vec::new(),
@@ -861,6 +867,22 @@ impl SimPrinter {
                 // An addressable LED chain where the config has one.
                 neopixel: cfg.neopixels.iter().any(|n| n.device == i),
                 step_output: output,
+                motor_groups: {
+                    let mut g = [0u8; kiseki_proto::MAX_MOTOR_GROUPS];
+                    if opts.motor_groups {
+                        for (k, mg) in cfg
+                            .motor_groups
+                            .iter()
+                            .filter(|g| g.device == i)
+                            .enumerate()
+                        {
+                            if let Some(slot) = g.get_mut(k) {
+                                *slot = mg.mask(&cfg.steppers);
+                            }
+                        }
+                    }
+                    g
+                },
                 // An RP2040 device runs at its firmware's rates (1 MHz
                 // device tick, 10 kHz motion tick) whatever the options
                 // set for the others (`motion_tick_ticks` is in 10 MHz

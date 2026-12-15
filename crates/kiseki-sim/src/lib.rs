@@ -1815,6 +1815,68 @@ pub enum SimError {
 /// locks the device out.
 type Injected = Arc<Mutex<Option<(kiseki_proto::Fault, bool)>>>;
 
+/// What the test hook [`SimHandle::hook_requests`] does with one request
+/// the device receives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestFate {
+    /// Handled as usual.
+    Pass,
+    /// Lost on the way: the device never sees it.
+    Lose,
+    /// Handled, and its reply lost on the way back (the next message the
+    /// device sends with the request's key and sequence number).
+    LoseReply,
+    /// Not handled: the device answers this body instead (postcard bytes
+    /// of the endpoint's response; [`RequestFate::answer`]), as a refusal
+    /// the device chose.
+    Answer(Vec<u8>),
+}
+
+impl RequestFate {
+    /// [`RequestFate::Answer`] with `reply` encoded.
+    pub fn answer<T: serde::Serialize>(reply: &T) -> RequestFate {
+        let mut buf = [0u8; 512];
+        let body = kiseki_proto::encode(&mut buf, kiseki_proto::WireKey(0), 0, reply)
+            .ok()
+            .and_then(|n| buf.get(..n))
+            .and_then(|m| kiseki_proto::split(m).ok())
+            .map(|(_, b)| b.to_vec());
+        body.map_or(RequestFate::Pass, RequestFate::Answer)
+    }
+}
+
+/// [`SimHandle::hook_requests`]: called with each received request's key
+/// and body (not while muted).
+pub type RequestHook = Box<dyn FnMut(kiseki_proto::WireKey, &[u8]) -> RequestFate + Send>;
+
+/// [`SimHandle::fault_injector`].
+#[derive(Clone, Debug)]
+pub struct FaultInjector(Injected);
+
+impl FaultInjector {
+    /// As [`SimHandle::inject_fault`].
+    pub fn inject(&self, f: kiseki_proto::Fault, lock_out: bool) {
+        if let Ok(mut g) = self.0.lock() {
+            *g = Some((f, lock_out));
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct RequestHooks(Arc<Mutex<Option<RequestHook>>>);
+
+impl RequestHooks {
+    fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, Option<RequestHook>>> {
+        self.0.lock()
+    }
+}
+
+impl std::fmt::Debug for RequestHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RequestHooks")
+    }
+}
+
 /// Handle to a running simulator thread.
 #[derive(Debug)]
 pub struct SimHandle {
@@ -1825,6 +1887,7 @@ pub struct SimHandle {
     disconnect: Arc<AtomicBool>,
     overrun: Arc<AtomicBool>,
     injected: Injected,
+    requests: RequestHooks,
     clock: SimClock,
     outputs: Arc<Mutex<SimOutputs>>,
     inputs: Inputs,
@@ -2021,6 +2084,22 @@ impl SimHandle {
         }
     }
 
+    /// [`SimHandle::inject_fault`] as a handle of its own, for a test hook
+    /// that runs on the device's side ([`SimHandle::hook_requests`]).
+    pub fn fault_injector(&self) -> FaultInjector {
+        FaultInjector(self.injected.clone())
+    }
+
+    /// Test hook: `hook` decides the fate of every request the device
+    /// receives from now on ([`RequestFate`]: lost, its reply lost, or
+    /// answered with a reply of the test's choosing); `None` removes it.
+    /// Deterministic: it acts on the requests in the order they arrive.
+    pub fn hook_requests(&self, hook: Option<RequestHook>) {
+        if let Ok(mut g) = self.requests.lock() {
+            *g = hook;
+        }
+    }
+
     /// Test hook: freeze the device clock where it is (`true`) or let it
     /// run again (`false`; it jumps to real time). While frozen nothing is
     /// sampled but requests are still answered.
@@ -2094,6 +2173,7 @@ where
         disconnect: Arc::default(),
         overrun: Arc::default(),
         injected: Arc::default(),
+        requests: RequestHooks::default(),
         clock: SimClock::new(&cfg, &link.clock()),
         inputs: new_inputs(&cfg.resources),
         tmc: new_tmc(&cfg.resources),
@@ -2117,6 +2197,8 @@ struct Hooks {
     disconnect: Arc<AtomicBool>,
     overrun: Arc<AtomicBool>,
     injected: Injected,
+    /// [`SimHandle::hook_requests`].
+    requests: RequestHooks,
     clock: SimClock,
     inputs: Inputs,
     tmc: Arc<Mutex<SimTmcBus>>,
@@ -2230,6 +2312,8 @@ struct CoreN<const M: usize> {
     /// motion interrupt, M and H no longer run. A lock-out raised by board
     /// code (`lock_out`) keeps them running.
     tripped: bool,
+    /// Replies to lose ([`RequestFate::LoseReply`]): the request's header.
+    lose_replies: Vec<kiseki_proto::Header>,
 }
 
 /// State of an interleaved schedule.
@@ -2496,6 +2580,7 @@ impl<const M: usize> CoreN<M> {
             can_path: std::collections::VecDeque::new(),
             heard_seen: 0,
             tripped: false,
+            lose_replies: Vec::new(),
             hooks,
             eddy_probe_last,
             eddy_probe_secs: 0.0,
@@ -2528,6 +2613,9 @@ impl<const M: usize> Core for CoreN<M> {
 
     fn handle(&mut self, msg: &[u8]) {
         if !self.hooks.mute.load(Ordering::Relaxed) {
+            if !self.request_hook(msg) {
+                return;
+            }
             if self.cfg.record_segments {
                 record_segment(&self.hal.outputs, msg);
             }
@@ -2787,6 +2875,21 @@ impl<const M: usize> Core for CoreN<M> {
                 &mut self.accel_poll,
             );
         }
+        // Replies the request hook loses (each the first message with its
+        // request's header).
+        if !self.lose_replies.is_empty() {
+            let lose = &mut self.lose_replies;
+            out.0.retain(|m| {
+                let h = kiseki_proto::split(m).ok().map(|(h, _)| h);
+                match lose.iter().position(|l| Some(*l) == h) {
+                    Some(k) => {
+                        lose.remove(k);
+                        false
+                    }
+                    None => true,
+                }
+            });
+        }
         if hooks.mute.load(Ordering::Relaxed) {
             out.0.clear();
             self.can_path.clear();
@@ -2861,6 +2964,35 @@ impl<const M: usize> CoreN<M> {
     fn room(&self) -> bool {
         self.l.ready()
             && !(self.cfg.tx.is_some_and(|t| t.backpressure) && self.out.0.len() >= self.out.2)
+    }
+
+    /// [`SimHandle::hook_requests`]: `false` when the request is not
+    /// handled (lost, or answered by the hook).
+    fn request_hook(&mut self, msg: &[u8]) -> bool {
+        let Ok((h, body)) = kiseki_proto::split(msg) else {
+            return true;
+        };
+        let fate = match self.hooks.requests.lock() {
+            Ok(mut g) => g.as_mut().map_or(RequestFate::Pass, |f| f(h.key, body)),
+            Err(_) => RequestFate::Pass,
+        };
+        match fate {
+            RequestFate::Pass => true,
+            RequestFate::Lose => false,
+            RequestFate::LoseReply => {
+                self.lose_replies.push(h);
+                true
+            }
+            RequestFate::Answer(b) => {
+                let mut m = vec![0u8; 8 + b.len()];
+                if let Some(n) = h.write_to_slice(&mut m) {
+                    m.truncate(n);
+                    m.extend_from_slice(&b);
+                    self.out.0.push(m);
+                }
+                false
+            }
+        }
     }
 
     fn handle_now(&mut self, msg: &[u8]) {
@@ -3106,6 +3238,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
     let disconnect = Arc::new(AtomicBool::new(false));
     let overrun = Arc::new(AtomicBool::new(false));
     let injected = Injected::default();
+    let requests = RequestHooks::default();
     let inputs = new_inputs(&cfg.resources);
     let tmc = new_tmc(&cfg.resources);
     let thermal = Arc::new(Mutex::new(SimThermal::new(cfg.thermal.clone())));
@@ -3120,6 +3253,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
         disconnect: disconnect.clone(),
         overrun: overrun.clone(),
         injected: injected.clone(),
+        requests: requests.clone(),
         clock: clock.clone(),
         inputs: inputs.clone(),
         tmc: tmc.clone(),
@@ -3140,6 +3274,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
             disconnect,
             overrun,
             injected,
+            requests,
             clock,
             outputs,
             inputs,

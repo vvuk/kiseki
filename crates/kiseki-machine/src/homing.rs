@@ -958,6 +958,71 @@ impl Inner {
         sensor: usize,
         cond: TriggerCondition,
         min_us: f64,
+        sampler: Option<&mut crate::stall::SgSampler>,
+    ) -> Result<(TriggeredReport, Vec<usize>), TrigErr> {
+        // A joined group is one stream, its leader's, and a stop group
+        // names the leader only (the device refuses a follower there):
+        // followers are left out of the move and their results derived
+        // from the leader's afterwards, in the caller's order.
+        let all = members.clone();
+        if all.iter().all(|&i| !self.is_follower(i)) {
+            return self.run_triggered_streams(motors, members, sensor, cond, min_us, sampler);
+        }
+        for &i in &all {
+            if let Some(f) = self.groups.follow[i]
+                && !all.contains(&f.leader)
+            {
+                return Err(TrigErr::Refused(MachineError::Refused(format!(
+                    "stepper `{}` is in a joined motor group with `{}`: it moves only with its group",
+                    self.motors[i].stepper, self.motors[f.leader].stepper
+                ))));
+            }
+        }
+        // The report gives the leaders' positions from the device; the
+        // followers' are derived, so they are checked before the move (a
+        // device that lost its grouping would move the leader alone).
+        if let Err(l) = self.check_followers_at_rest(&all) {
+            return Err(TrigErr::Host(HostError::Invalid(l.reason)));
+        }
+        let (motors, members): (Vec<MotorMove>, Vec<usize>) = motors
+            .into_iter()
+            .zip(members)
+            .filter(|&(_, i)| !self.is_follower(i))
+            .unzip();
+        let (mut rep, members) =
+            self.run_triggered_streams(motors, members, sensor, cond, min_us, sampler)?;
+        let mut out = Vec::with_capacity(all.len());
+        for &i in &all {
+            let (lead, f) = match self.groups.follow[i] {
+                Some(f) => (f.leader, Some(f)),
+                None => (i, None),
+            };
+            let Some(k) = members.iter().position(|&j| j == lead) else {
+                continue;
+            };
+            let mut r = rep.motors[k];
+            if let Some(f) = f {
+                use crate::motor_groups::derived;
+                r.motor = self.motors[i].index;
+                r.start_position = derived(r.start_position, f);
+                r.planned_end = derived(r.planned_end, f);
+                r.at_trigger = r.at_trigger.map(|p| derived(p, f));
+                r.final_position = derived(r.final_position, f);
+                r.overshoot = r.at_trigger.map(|a| r.final_position - a);
+            }
+            out.push(r);
+        }
+        rep.motors = out;
+        Ok((rep, all))
+    }
+
+    fn run_triggered_streams(
+        &mut self,
+        motors: Vec<MotorMove>,
+        members: Vec<usize>,
+        sensor: usize,
+        cond: TriggerCondition,
+        min_us: f64,
         mut sampler: Option<&mut crate::stall::SgSampler>,
     ) -> Result<(TriggeredReport, Vec<usize>), TrigErr> {
         let cond = match cond {
@@ -1034,7 +1099,7 @@ impl Inner {
             let segs = planner::motor_segments(
                 delta,
                 &ph,
-                crate::machine::step_cap(dev.info.caps.max_steps_per_tick),
+                crate::machine::step_cap(self.step_limit(m.device)),
                 self.opts.max_segment_ticks,
             )?;
             if segs.len() > usize::from(dev.info.caps.queue_depth) {
