@@ -43,7 +43,12 @@ mcu "STM32H750VB" {
     // the H743 die; user decision 2026-12-08), so the image has the 896 KiB after Katapult.
     // UNVERIFIED on this board: a write above 0x0802_0000 + 128 KiB (hardware test).
     flash-kib 1024
-    // No SWD header is shown in [PIN]: no `swd`.
+    // SWD header on the board (stated by the user 2026-12-11; not shown in [PIN], its place on
+    // the PCB not recorded yet). SWDIO PA13, SWCLK PA14 (DS12556 Rev 8 Table 7). probe-rs
+    // knows the part's flash only to 0x0801_FFFF, so it cannot write the image at 0x0802_0000:
+    // the flash plan refuses probe-rs for it (K-646). UNVERIFIED: the header serves `probe-rs attach`
+    // (hwtest 403).
+    swd swdio="PA13" swclk="PA14"
 }
 
 // ---------------------------------------------------------------- Links to the host

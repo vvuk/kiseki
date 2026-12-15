@@ -20,7 +20,7 @@ The tool chooses the method from the board's bootloader and link.
 | SKR Mini E3 V3.0 (USB) | Katapult over USB | debug probe |
 | Octopus H723 (USB) | Katapult over USB | debug probe |
 | Manta M8P V2.0 (USB) | Katapult over USB | debug probe (SWD header J24) |
-| Sovol Zero main board (USB) | Katapult over USB (never run; Sovol's Katapult enumerates as a plain USB serial device, as the user reports; hardware test 323 records its USB id) | none: probe-rs knows the H750's flash as ending at `0x0801_FFFF`, and the image starts at `0x0802_0000` |
+| Sovol Zero main board (USB) | Katapult over USB (never run; Sovol's Katapult enumerates as a plain USB serial device, as the user reports; hardware test 323 records its USB id) | none: the board has an SWD header, but probe-rs knows the H750's flash as ending at `0x0801_FFFF` and the image starts at `0x0802_0000`, so `--flash-method probe-rs` is refused, also for an image without Katapult that ends past it (attaching the probe to read the log is not tested yet: hardware test 403) |
 | EBB36 (CAN) | Katapult over CAN | |
 | Eddy USB (RP2040) | the RP2040 ROM bootloader | copying a UF2 file |
 
@@ -305,8 +305,9 @@ the tool cannot find the board by itself: name its serial device with
 Sovol Zero toolhead) also needs `--dead-board`. With `--dead-board` the
 board's state and identity are not known: the tool asks on the terminal
 (without one: `--accept-unknown-state --probe VID:PID:SERIAL --yes`, after
-supporting the axes). `debug-run` is refused on the Sovol Zero main board
-(H750), whose image is outside the flash probe-rs knows for the part.
+supporting the axes). `debug-run` and `flash --flash-method probe-rs` are
+refused on the Sovol Zero main board (H750), whose image is outside the
+flash probe-rs knows for the part.
 
 On the EBB36 and the Octopus the status LED shares a pin with the debug
 port (PA13, SWDIO), so once the firmware runs the probe cannot attach.

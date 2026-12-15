@@ -3450,9 +3450,15 @@ Rev 8); it shares `src/chip/h7.rs` with the H723, and `build.rs` sets
   the H743 die). Katapult takes the first 128 KiB, so the FLASH region is
   0x0802_0000 + 896 KiB (917 504 bytes) and the 85 % budget is 779 878
   bytes. probe-rs knows the part's flash as 0x0800_0000..0x0801_FFFF, so
-  flashing with a debug probe (`--flash-method probe-rs`) cannot write any
-  image linked at 0x0802_0000, whatever its size (the flash plan does not
-  refuse it; the board has no SWD header anyway); Katapult is the path.
+  flashing with a debug probe (`--flash-method probe-rs`, `debug-run`)
+  cannot write any image linked at 0x0802_0000, whatever its size: the
+  flash plan refuses it (K-646); Katapult is the path. An image built
+  with `bootloader "none"` starts at 0x0800_0000 and is refused for
+  probe-rs too once it ends past 0x0802_0000 (checked when the image is
+  read, before the board is touched). The board has an SWD header
+  (SWDIO PA13, SWCLK PA14; stated by the user 2026-12-11, its place on
+  the PCB not recorded yet), so `probe-rs attach` should read the defmt
+  log: UNVERIFIED, nobody has attached yet (hwtest 403).
 * **Katapult**: installed by Sovol. It enumerates as plain USB serial
   (CDC-ACM), not as a USB-to-CAN bridge (stated by the user 2026-12-08, not
   measured; hardware test 323 records its VID:PID). Katapult offers the
@@ -3489,8 +3495,8 @@ Rev 8); it shares `src/chip/h7.rs` with the H723, and `build.rs` sets
   §25.6.3). On any other revision ADC1 stays out of service and nothing
   heats. The host sees only stale readings (`SensorStale` once a heater
   uses one), the same as any other ADC1 bring-up failure; the revision and
-  the cause go to the defmt log, which this board (no SWD) cannot show
-  (bean ksk-1y34).
+  the cause go to the defmt log (over SWD, `probe-rs attach`, UNVERIFIED
+  on this board: hwtest 403; bean ksk-1y34).
 * **NVIC**: 150 lines (the H723 has 163).
 * **Drivers** (ksk-on50): the Z TMC2209 on its own line PA6 runs as a
   socket line (timer-paced DMA, `socket_bus.rs`; the H750's DMA2, DMAMUX1

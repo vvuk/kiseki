@@ -251,6 +251,9 @@ expect_out 'method        katapult (bootloader katapult, USB link)' \
     cargo fw flash --config configs/printers/sovol-zero.kdl --device main --dry-run
 expect_out 'method        katapult over CAN' \
     cargo fw flash --config configs/printers/sovol-zero.kdl --device toolhead --dry-run
+# The H750's image lies past the flash probe-rs knows for the part (K-646).
+expect_refusal 'outside the flash map probe-rs has' \
+    cargo fw flash --config configs/printers/sovol-zero.kdl --device main --flash-method probe-rs --dry-run
 # Without --device, flash covers every device, CAN first (K-735); --out is
 # needed in a checkout and is not created by a dry run.
 expect_out 'flash order: main, eddy' \

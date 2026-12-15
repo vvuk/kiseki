@@ -153,13 +153,17 @@ fn run(p: &FlashPlan, env: &mut dyn Env, check: bool) -> Result<String, Failure>
     // every method writes (Katapult and the RP2040 ROM from these bytes,
     // probe-rs from a private copy of them), whatever happens to the file
     // afterwards. probe-rs with an image this run built reads the build
-    // output itself.
-    let elf = match (t.prebuilt, p.method) {
-        (true, _) | (_, Method::Katapult | Method::Rp2040Rom) => Some(
+    // output itself, but on an STM32H750 the image is read here too, for
+    // where it ends (K-646).
+    let h750_probe = p.method == Method::ProbeRs && crate::probe_rs_map_limited(t);
+    let read = t.prebuilt || h750_probe || matches!(p.method, Method::Katapult | Method::Rp2040Rom);
+    let elf = if read {
+        Some(
             env.read_image(&t.elf)
                 .map_err(|e| Failure::refused(format!("cannot read the image: {e}")))?,
-        ),
-        _ => None,
+        )
+    } else {
+        None
     };
     let elf = elf.as_deref();
     // A prebuilt image: its build identity before anything is touched. One
@@ -185,6 +189,15 @@ fn run(p: &FlashPlan, env: &mut dyn Env, check: bool) -> Result<String, Failure>
         None => p,
     };
     let t = &p.target;
+    // probe-rs on an STM32H750: an image that starts inside the flash
+    // probe-rs knows must end inside it too (K-646).
+    if h750_probe && let Some(b) = elf {
+        let flat = crate::image::flat_binary(b, t.app_start, t.flash_end)
+            .map_err(|e| Failure::refused(format!("{}: {e}", t.elf.display())))?;
+        if let Some(e) = crate::ends_beyond_probe_rs_map(t, flat.len(), req.run) {
+            return Err(Failure::refused(e));
+        }
+    }
     // Katapult: the image is checked before anything is touched.
     let image = match (p.method, elf) {
         (Method::Katapult, Some(b)) => Some(crate::katflow::load_image(p, b)?),

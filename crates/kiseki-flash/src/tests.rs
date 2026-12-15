@@ -1535,6 +1535,7 @@ fn run_refuses_other_methods_and_the_h750() {
     assert!(e.message.to_string().contains("not to `debug-run`"), "{e}");
     let mut t = target("x");
     t.chip = "STM32H750VB".into();
+    t.app_start = 0x0802_0000;
     let e = plan(t, run_req()).unwrap_err();
     assert!(
         e.message
@@ -2363,4 +2364,100 @@ fn an_interrupt_during_the_uid_read_stops_before_the_write() {
     )
     .unwrap();
     assert!(r.starts_with("Device is ready as 'k776-ok'"), "{r}");
+}
+
+/// K-646: the Sovol Zero main board (STM32H750) has an SWD header, but
+/// probe-rs knows the part's flash only up to 0x0802_0000: a probe-rs flash
+/// of an image linked there is refused before anything is touched;
+/// Katapult stays the method.
+#[test]
+fn probe_rs_is_refused_for_an_h750_image_past_its_flash_map() {
+    let h750 = |app_start: u32| {
+        let mut t = target("x");
+        t.chip = "STM32H750VB".into();
+        t.app_start = app_start;
+        t
+    };
+    let e = plan(h750(0x0802_0000), probe_req()).unwrap_err();
+    let m = e.message.to_string();
+    assert!(
+        m.contains("probe-rs on the STM32H750VB: the image starts at 0x08020000, outside the flash map probe-rs has")
+            && m.contains("--flash-method katapult"),
+        "{m}"
+    );
+    let e = plan(
+        h750(0x0802_0000),
+        Request {
+            dead_board: true,
+            ..probe_req()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        e.message
+            .to_string()
+            .contains("outside the flash map probe-rs has"),
+        "{e}"
+    );
+    // Katapult (the board's bootloader) is still planned.
+    let p = plan(h750(0x0802_0000), Request::default()).unwrap();
+    assert_eq!(p.method, Method::Katapult);
+    // An image inside the map probe-rs has would be written.
+    assert_eq!(
+        plan(h750(0x0800_0000), probe_req()).unwrap().method,
+        Method::ProbeRs
+    );
+}
+
+/// An STM32H750 image built without a bootloader starts at 0x08000000,
+/// inside the flash probe-rs knows, but one longer than 128 KiB ends past
+/// it: refused once its bytes are read, before the board is opened or
+/// probe-rs runs, for a flash and for `debug-run` (quickfix review
+/// finding 5). One that ends inside the map goes on.
+#[test]
+fn probe_rs_is_refused_for_an_h750_image_ending_past_its_flash_map() {
+    let dir = std::env::temp_dir().join(format!("kiseki-flash-h750-end-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let h750 = |name: &str, len: usize| {
+        let path = dir.join(name);
+        std::fs::write(
+            &path,
+            crate::image::tests::firmware_elf(0x0800_0000, &vec![3u8; len], HASH),
+        )
+        .unwrap();
+        Target {
+            chip: "STM32H750VB".into(),
+            bootloader: "none".into(),
+            app_start: 0x0800_0000,
+            flash_end: 0x0810_0000,
+            elf: path,
+            ..target("a")
+        }
+    };
+    let big = h750("big.elf", 130 * 1024);
+    for req in [
+        probe_req(),
+        Request {
+            run: true,
+            ..Default::default()
+        },
+    ] {
+        let mut f = Fake::new("a");
+        let e = run(big.clone(), req.clone(), &mut f).unwrap_err();
+        assert_eq!(e.kind, ExitKind::Refused, "{e}");
+        let m = e.message.to_string();
+        assert!(
+            m.contains("the image ends at 0x08020800, past the flash map probe-rs has"),
+            "{m}"
+        );
+        assert!(f.log().is_empty(), "{:?}", f.log());
+    }
+    // Exactly 128 KiB ends at the map's end: not refused for the map.
+    let mut f = Fake::new("a");
+    let r = run(h750("fits.elf", 128 * 1024), probe_req(), &mut f);
+    if let Err(e) = &r {
+        assert!(!e.message.to_string().contains("past the flash map"), "{e}");
+    }
+    assert!(!f.log().is_empty(), "the flow went on to the board");
+    let _ = std::fs::remove_dir_all(&dir);
 }

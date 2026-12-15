@@ -555,13 +555,13 @@ hardware tests 374 to 379, K-651 to K-656; none run):
   comparison.
 * (f) Octopus H723 bench, five rings (Octopus plan, no printer).
 
-**Bench on the Zero:** the board has an SWD header (the board file and
-`fw/README.md` say otherwise; K-646), so a probe gives the defmt/RTT log
+**Bench on the Zero:** the board has an SWD header (in the board file
+since K-646), so a probe gives the defmt/RTT log
 and probe-rs access to registers and memory (TIM5/TIM8 state, NDTR, the
 rings) alongside the USB bench statistics (`bench-stream`). It matters
 for flashing: probe-rs knows the H750's flash as 0x0800_0000..0x0801_FFFF
-only and cannot write an image linked at 0x0802_0000 (`fw/README.md`),
-so images still go in by Katapult and the probe attaches to the running
+only and cannot write an image linked at 0x0802_0000 (`fw/README.md`;
+the flash plan refuses it), so images still go in by Katapult and the probe attaches to the running
 image (RTT, reads, halts; a halt freezes TIM5 and TIM8, section 5).
 Hardware test 323 (the way back to stock) is done. Logic analyser of at least 8
 channels at 24 MS/s or more (100 MS/s to see the port skew), ground on

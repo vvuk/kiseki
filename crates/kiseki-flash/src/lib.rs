@@ -868,6 +868,62 @@ impl FlashPlan {
     }
 }
 
+/// The end of the flash probe-rs knows for the STM32H750 (its target
+/// description has the datasheet's 128 KiB; the board file treats the part
+/// as 1 MiB, fw/README.md "STM32H750").
+const H750_PROBE_RS_FLASH_END: u32 = 0x0802_0000;
+
+/// An STM32H750 target: probe-rs knows less flash than the board uses.
+pub(crate) fn probe_rs_map_limited(target: &Target) -> bool {
+    target.chip.to_ascii_uppercase().starts_with("STM32H750")
+}
+
+/// Why probe-rs cannot write this image: an STM32H750 image linked past the
+/// flash probe-rs knows for the part (K-646). `run`: for `debug-run`.
+fn beyond_probe_rs_map(target: &Target, run: bool) -> Option<String> {
+    if !probe_rs_map_limited(target) || target.app_start < H750_PROBE_RS_FLASH_END {
+        return None;
+    }
+    let (what, help) = probe_rs_refusal_words(run);
+    Some(format!(
+        "{what} on the {}: the image starts at {:#010x}, outside the flash map probe-rs has for the part \
+         (0x08000000..{H750_PROBE_RS_FLASH_END:#010x}); {help} (fw/README.md, STM32H750)",
+        target.chip, target.app_start
+    ))
+}
+
+/// Why probe-rs cannot write this image of `len` bytes from the
+/// application start: an STM32H750 image that starts inside the flash
+/// probe-rs knows but ends past it (`bootloader "none"` puts it at
+/// 0x08000000; quickfix review finding 5). Checked once the image's bytes
+/// are read, before anything is touched.
+pub(crate) fn ends_beyond_probe_rs_map(target: &Target, len: usize, run: bool) -> Option<String> {
+    let end = u64::from(target.app_start) + len as u64;
+    if !probe_rs_map_limited(target) || end <= u64::from(H750_PROBE_RS_FLASH_END) {
+        return None;
+    }
+    let (what, help) = probe_rs_refusal_words(run);
+    Some(format!(
+        "{what} on the {}: the image ends at {end:#010x}, past the flash map probe-rs has for the part \
+         (0x08000000..{H750_PROBE_RS_FLASH_END:#010x}); {help} (fw/README.md, STM32H750)",
+        target.chip
+    ))
+}
+
+fn probe_rs_refusal_words(run: bool) -> (&'static str, &'static str) {
+    if run {
+        (
+            "`debug-run`",
+            "flash it with Katapult and read the log with `probe-rs attach`",
+        )
+    } else {
+        (
+            "probe-rs",
+            "flash it with Katapult (--flash-method katapult)",
+        )
+    }
+}
+
 /// Resolve what the user asked for: method, finding, refusals that need no
 /// board (proposal sections 3 and 5). Pure.
 pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
@@ -886,13 +942,6 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
                 "--usb-path, --uf2-dir, --katapult-uuid and --can-interface belong to other flash methods, not to `debug-run` (probe-rs)",
             ));
         }
-        if target.chip.to_ascii_uppercase().starts_with("STM32H750") {
-            return Err(Failure::refused(format!(
-                "`debug-run` on the {}: the image sits in the Katapult slot (0x0802_0000), outside the flash map probe-rs has for the part; \
-                 flash it with Katapult and read the log with `probe-rs attach` (fw/README.md, STM32H750)",
-                target.chip
-            )));
-        }
     }
     let over = if request.run {
         Some(Method::ProbeRs)
@@ -902,6 +951,11 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
     let (method, mut method_why) = choose_method(&target, over)?;
     if request.run && request.method.is_none() {
         method_why = "`debug-run`: through a debug probe".into();
+    }
+    if method == Method::ProbeRs
+        && let Some(e) = beyond_probe_rs_map(&target, request.run)
+    {
+        return Err(Failure::refused(e));
     }
     let built = match method {
         Method::ProbeRs => true,
