@@ -511,6 +511,29 @@ fn wrong_hash_after_is_a_failure() {
     );
 }
 
+/// K-505: this run's build hash under the new id, on another schema (a
+/// tool built from other sources than the image): still not a success,
+/// but the message says the schema differs from the tool's, not that
+/// another image runs.
+#[test]
+fn same_build_hash_on_another_schema_names_the_schema() {
+    let mut f = Fake::new("h-4");
+    let mut d = dev("h-4", HASH);
+    d.ident = Some(ident("h-4", HASH, SCHEMA_HASH ^ 1));
+    f.after.insert("/dev/ttyACM1".into(), ("h-4".into(), d));
+    let e = run(target("h-4"), probe_req(), &mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    let m = e.message.to_string();
+    assert!(
+        m.contains(&format!(
+            "with this run's build hash {HASH:#018x}, but on schema"
+        )) && m.contains("not this tool's")
+            && m.contains("most likely written")
+            && !m.contains("started an image other than"),
+        "{m}"
+    );
+}
+
 #[test]
 fn never_comes_back_is_a_failure_after_the_timeout() {
     let mut f = Fake::new("nb-5");

@@ -727,6 +727,15 @@ fn come_back(
                 if let [d] = s.with_id(&new_id).as_slice()
                     && let Ok(ident) = &d.identity
                 {
+                    if let Some(m) = crate::flow::schema_only_differs(
+                        name,
+                        &new_id,
+                        ident.build_hash,
+                        ident.schema_hash,
+                        p.target.build_hash,
+                    ) {
+                        return Err(Failure::failed(m));
+                    }
                     if ident.schema_hash != SCHEMA_HASH || ident.build_hash != p.target.build_hash {
                         return Err(Failure::failed(
                             Message::error(format!(

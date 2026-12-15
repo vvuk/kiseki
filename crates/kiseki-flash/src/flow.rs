@@ -874,6 +874,33 @@ fn probe_rest(
     )
 }
 
+/// The come-back check found this run's build hash under the new id, but
+/// on a schema other than this tool's (K-505): expected when a tool older
+/// or newer than the firmware source flashes it (a deployed `ks-fw` with a
+/// newer checkout). The image is most likely the one written, but the
+/// build hash does not cover the code and the image's own schema is not
+/// known to the tool, so it is not taken as checked; the message says what
+/// differs instead of "another image". `None` when the schema matches or
+/// the build hash differs (the general mismatch).
+pub(crate) fn schema_only_differs(
+    name: &str,
+    new_id: &str,
+    build_hash: u64,
+    schema_hash: u64,
+    want_build: u64,
+) -> Option<Message> {
+    if schema_hash == SCHEMA_HASH || build_hash != want_build {
+        return None;
+    }
+    Some(
+        Message::error(format!(
+            "{name} came back as `{new_id}` with this run's build hash {build_hash:#018x}, but on schema {schema_hash:#018x}, not this tool's {SCHEMA_HASH:#018x}: the image was most likely written, but this tool cannot check it"
+        ))
+        .detail("a flash tool built from other sources than the image (an older deployed ks-fw with a newer checkout, or the other way round) gives this")
+        .help("check the board with `ks-device identify` built from the same sources as the image; to flash with a check, use a tool built from those sources"),
+    )
+}
+
 pub(crate) fn come_back(
     p: &FlashPlan,
     env: &mut dyn Env,
@@ -921,6 +948,17 @@ pub(crate) fn come_back(
             match try_identify(env, path) {
                 Ok(ident) => {
                     let got = ident.device_id.to_string();
+                    if got == new_id
+                        && let Some(m) = schema_only_differs(
+                            name,
+                            new_id,
+                            ident.build_hash,
+                            ident.schema_hash,
+                            p.target.build_hash,
+                        )
+                    {
+                        return Err(Failure::failed(m));
+                    }
                     if got != new_id
                         || ident.schema_hash != SCHEMA_HASH
                         || ident.build_hash != p.target.build_hash
