@@ -189,6 +189,7 @@
       "clock_samples": 40,
       "clock_uncertainty_us": 3.5,
       "drivers_unreleased": true,
+      "image_id": "1a2b3c4d",
       "link": {
         "received_bytes": 2048,
         "received_messages": 130,
@@ -1671,6 +1672,7 @@
           "clock_samples": 40,
           "clock_uncertainty_us": 3.5,
           "drivers_unreleased": true,
+          "image_id": "1a2b3c4d",
           "link": {
             "received_bytes": 2048,
             "received_messages": 130,
@@ -2408,6 +2410,16 @@
               "nullable": true,
               "path": "drivers_unreleased",
               "type": "boolean",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "Which firmware image the device runs, as it reported at bring-up (eight hex digits, K-475; `null`: no machine, or not known).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "image_id",
+              "type": "string",
               "unit": "none"
             },
             {
@@ -4644,6 +4656,7 @@
           "clock_samples": 40,
           "clock_uncertainty_us": 3.5,
           "drivers_unreleased": true,
+          "image_id": "1a2b3c4d",
           "link": {
             "received_bytes": 2048,
             "received_messages": 130,
@@ -5514,6 +5527,7 @@
           {
             "board": "btt-manta-m8p-v2.0",
             "drivers_unreleased": true,
+            "image_id": "1a2b3c4d",
             "link_failed": "timeout",
             "name": "main"
           }

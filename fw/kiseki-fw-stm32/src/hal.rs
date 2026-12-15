@@ -2210,6 +2210,12 @@ impl DeviceIdentity for BoardLink {
             None => kiseki_proto::identity::derive_device_id(&self.uid),
         }
     }
+    fn image_id(&self) -> kiseki_proto::ImageId {
+        // Written after the link (K-475): loaded, not folded.
+        kiseki_proto::ImageId::from_u32(
+            core::hint::black_box(&crate::IMAGE_ID).load(core::sync::atomic::Ordering::Relaxed),
+        )
+    }
     fn firmware_version(&self) -> FirmwareVersion {
         // A bench image says so in identify (`ks-device identify`).
         #[cfg(feature = "bench-stream")]

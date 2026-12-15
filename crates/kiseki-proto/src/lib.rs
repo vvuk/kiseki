@@ -183,7 +183,7 @@ pub struct DeviceInfo {
 pub mod identity;
 pub use identity::{
     DEVICE_ID_MAX, DeviceId, FIRMWARE_MAX, FirmwareVersion, IDENTITY_MAX_MESSAGE, Identity,
-    ShortStr,
+    ImageId, ShortStr,
 };
 
 // ---------------------------------------------------------------- clock
@@ -3616,6 +3616,7 @@ mod tests {
             build_hash: u64::MAX,
             device_id: DeviceId::new("a".repeat(DEVICE_ID_MAX).as_str()).unwrap(),
             firmware: FirmwareVersion::new("9".repeat(FIRMWARE_MAX).as_str()).unwrap(),
+            image_id: ImageId::from_u32(u32::MAX),
         };
         let n = encode(&mut buf, Identify::RESP_ID, 0, &id).unwrap();
         assert!(n <= IDENTITY_MAX_MESSAGE, "{n}");

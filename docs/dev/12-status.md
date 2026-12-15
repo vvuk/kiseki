@@ -150,6 +150,7 @@ Everything else. In particular:
 | saved images in a release package (K-737): every image a packaged `ks-fw` builds kept in `builds/<YYYYMMDD>-<release id>/` by board, device and build hash with a key of everything in the build; `ks-fw flash`/`debug-run` use a saved one whose key matches exactly, through the `--elf` identity check, no cargo (`--force-rebuild` builds) | not run (tests with a fake package and fake ELFs only) | 393 |
 | image's build options checked at connect | not run | 223 |
 | build hash split (K-622): decoded must-match word (CPU, flash size or boot2, bootloader offset, board, link kind) over a 32-bit config hash; startup refuses any difference, decoded (`--allow-firmware-mismatch` warns); the flash step compares the image with the running one (config hash: a note; link kind: `--allow-link-change`; the rest, and a running image from before the split: `--force-firmware-change`, so every board needs it once); every image's hash changed | not run | 366 |
+| image id (K-475): a 32-bit hash of the image's loadable bytes written into every image by `ks-fw build` (`IMAGE_ID` static), reported in identify after the frozen core (wire change, `SCHEMA_HASH` changed), shown by `ks-device identify`/`devices` and the daemon's status (`machine.devices[].image_id`, `devices.<name>.image_id`), compared by the flash's come-back check on USB and CAN | not run | 404 |
 | overrun guard, boot checks, lock-outs, logger flood on purpose-built test images | not run | 149, 154, 156, 157, 168 |
 
 ## Firmware images

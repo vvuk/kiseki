@@ -119,6 +119,7 @@ pub(crate) fn plan(
         finding,
         new_id,
         timeouts: crate::Timeouts::default(),
+        image_id: None,
     })
 }
 
@@ -727,14 +728,9 @@ fn come_back(
                 if let [d] = s.with_id(&new_id).as_slice()
                     && let Ok(ident) = &d.identity
                 {
-                    if let Some(m) = crate::flow::schema_only_differs(
-                        name,
-                        &new_id,
-                        ident.build_hash,
-                        ident.schema_hash,
-                        p.target.build_hash,
-                    ) {
-                        return Err(Failure::failed(m));
+                    if let Some(r) = crate::flow::schema_only_differs(p, name, &new_id, ident) {
+                        env.notice(&r?);
+                        return Ok(format!("Device is ready as '{new_id}'"));
                     }
                     if ident.schema_hash != SCHEMA_HASH || ident.build_hash != p.target.build_hash {
                         return Err(Failure::failed(
@@ -762,6 +758,7 @@ fn come_back(
                             .help("the bootloader started an image other than the one written: run this again"),
                         ));
                     }
+                    crate::flow::image_id_check(p, env, name, ident.image_id)?;
                     return Ok(format!("Device is ready as '{new_id}'"));
                 }
             }

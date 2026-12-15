@@ -594,6 +594,10 @@ pub struct DeviceObj {
     /// confirmed (`null`: no machine).
     #[schemars(extend("x-unit" = "none", "x-class" = "live"))]
     pub drivers_unreleased: Option<bool>,
+    /// Which firmware image the device runs, as it reported at bring-up
+    /// (eight hex digits, K-475; `null`: no machine, or not known).
+    #[schemars(extend("x-unit" = "none", "x-class" = "live"))]
+    pub image_id: Option<String>,
     /// Clock rate error against nominal.
     #[schemars(extend("x-unit" = "ppm", "x-class" = "diagnostic"))]
     pub clock_ppm: Option<f64>,
@@ -960,6 +964,7 @@ impl Model {
                     board: d.board.clone(),
                     link_failed: d.link_failed.clone(),
                     drivers_unreleased: d.drivers_unreleased.unwrap_or(false),
+                    image_id: d.image_id.clone(),
                 })
                 .collect(),
             lock_hold_max_s: m.lock_hold_max_s.unwrap_or(0.0),

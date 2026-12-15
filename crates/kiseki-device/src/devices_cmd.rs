@@ -35,7 +35,9 @@ use std::time::Duration;
 
 type Res = Result<(), Box<dyn std::error::Error>>;
 
-/// One line about an identity: id, board hash, firmware, compatibility.
+/// One line about an identity: id, build hash, image id (`none` from
+/// firmware older than it or an image not built by `ks-fw`), firmware,
+/// compatibility.
 pub fn describe(id: &Identity) -> String {
     let compat = if id.schema_hash == SCHEMA_HASH && id.protocol_version == PROTOCOL_VERSION {
         "compatible".to_string()
@@ -46,9 +48,10 @@ pub fn describe(id: &Identity) -> String {
         )
     };
     format!(
-        "id {}  build hash {:016x}  firmware {}  {compat}",
+        "id {}  build hash {:016x}  image id {}  firmware {}  {compat}",
         id.device_id,
         id.build_hash,
+        id.image_id,
         if id.firmware.as_str().is_empty() {
             "?"
         } else {
@@ -384,12 +387,19 @@ mod tests {
             build_hash: 5,
             device_id: kiseki_proto::DeviceId::new("old").unwrap(),
             firmware: kiseki_proto::FirmwareVersion::new("0.0.1").unwrap(),
+            image_id: kiseki_proto::ImageId::from_u32(0x1a2b_3c4d),
         };
         let d = describe(&id);
         assert!(
             d.contains("id old") && d.contains("INCOMPATIBLE") && d.contains("reflash"),
             "{d}"
         );
+        assert!(d.contains("image id 1a2b3c4d"), "{d}");
+        let old = Identity {
+            image_id: kiseki_proto::ImageId::NONE,
+            ..id
+        };
+        assert!(describe(&old).contains("image id none"), "{d}");
     }
 
     #[test]

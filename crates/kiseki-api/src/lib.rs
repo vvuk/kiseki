@@ -2042,6 +2042,12 @@ pub struct DeviceState {
     /// confirmed (retried every second; an unreachable device stays so).
     #[serde(default)]
     pub drivers_unreleased: bool,
+    /// Which firmware image the device runs, as it reported at bring-up
+    /// (`kiseki_proto::ImageId`, eight hex digits, K-475); `null` when
+    /// not known (firmware older than the image id, an image not built
+    /// by `ks-fw build`, a simulated device) or from an older daemon.
+    #[serde(default)]
+    pub image_id: Option<String>,
 }
 
 /// The machine (`kiseki_machine::Status`), present while a session is up.

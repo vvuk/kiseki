@@ -171,6 +171,29 @@ The tool asks the running firmware to enter Katapult, waits for the
 Katapult device to appear on the same USB port, writes and verifies the
 image, and waits for the board to come back.
 
+Every method ends with the come-back check: the board must answer under
+its id with this host's schema, the image's build hash and the image's
+**image id** (the `image id:` line of the build). A board that comes back
+with another image id runs other firmware code than the image written:
+
+```text
+error: main came back with image id 0c11e4a2, not 5d03b7f1: it runs other firmware code than the image written
+```
+
+Run the flash again; no flag skips this. A board that reports no image id
+for an image that has one fails the same way.
+
+A board that comes back with the image's build hash and image id, but on
+another schema than the flash tool's, is the image written: the flash
+succeeds, with a notice that the tool was built from other sources than
+the image (typically an older installed `ks-fw` with a newer checkout).
+
+An image without an image id (built before the image id existed, or
+linked by plain `cargo build`) is not checked this way; the flash says so
+in a notice. Without an image id the other-schema case above is a
+failure: the tool cannot tell the image written from other code. A
+prebuilt `--elf` whose image id cannot be read is refused.
+
 A board that is already waiting in Katapult (after a double reset, or with
 no application) is written only when you name its port:
 

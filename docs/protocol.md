@@ -167,20 +167,48 @@ exactly (`kiseki_proto::identity`; golden bytes pinned in
    `PROTOCOL_VERSION` bump).
 
 Example (`frozen_identify.rs`): request `00 01 2a`; reply `00 01 2a 0c 88
-8e 98 a8 c0 e0 80 81 01 00 0c "q0eysk1s87ex" 05 "0.1.0"` (33 bytes, five
-CAN frames, the first `80 00 21 00 01 2a 0c 88`).
+8e 98 a8 c0 e0 80 81 01 00 0c "q0eysk1s87ex" 05 "0.1.0" 4d 3c 2b 1a` (37
+bytes, six CAN frames, the first `80 00 25 00 01 2a 0c 88`); a device from
+before the image id sends the same without the last four bytes (33 bytes,
+five frames), and decodes with image id none.
 
 **Extensions.** The core never grows or changes. Later versions may append
 *optional* fields after it; `decode_identity_ext` returns the bytes after
-the core and `take_optional` reads each extension, giving `None` when an
-older device's reply ends early. An older host ignores trailing bytes. So
-new host / old device and old host / new device both work (tested). The
-largest core reply is 3 + 57 = 60 bytes; every message must fit
-`MIN_LINK_MESSAGE` (64), so extensions get at most 4 bytes
-(`IDENTITY_EXTENSION_BUDGET`) with the 1-byte sequence number hosts send,
-and only 1 byte when a host uses the 4-byte sequence number (6-byte
-header): extensions must therefore be optional and a device must leave
-out any that would not fit. Anything larger belongs in `kiseki/describe`.
+the fields the host knows and `take_optional` reads each extension, giving
+`None` when an older device's reply ends early. An older host ignores
+trailing bytes. So new host / old device and old host / new device both
+work (tested). Every message must fit `MIN_LINK_MESSAGE` (64). Counted
+with the longest varints the core reply is 3 + 57 = 60 bytes, which
+leaves 4 bytes (`IDENTITY_EXTENSION_BUDGET`) after the 1-byte sequence
+number hosts send. Counted with the real values (protocol version 12 and
+a build hash below 2^58, below) the core is 4 bytes shorter, which also
+leaves room for those 4 bytes after a 4-byte sequence number
+(`identity::IDENTITY_REPLY_MAX`). The image id below takes them all: no
+further extension fits, at any sequence width. Anything more belongs in
+`kiseki/describe`.
+
+The first extension, which takes the whole budget, is the **image id**
+(K-475; user decision 2026-12-15, a wire change before the first tester
+release): `image_id`, 4 bytes, little endian, fixed width (not a varint),
+`Identity::image_id` (`kiseki_proto::ImageId`). It says which firmware
+image the device runs, where the build hash says only which board, link and
+options it was built for: 32 bits of `hash64` (FNV-1a 64 with the
+SplitMix64 finaliser) over the image's loadable bytes, each `PT_LOAD`
+segment of the ELF in address order as `load address (u32 LE) ++ length
+(u32 LE) ++ bytes`, with the id's own 4 bytes taken as zero
+(`identity::compute_image_id`; how the build writes it:
+`docs/firmware-build-proposal.md`, "Image id"). `0` (`ImageId::NONE`:
+firmware older than the field, a simulated device) and `0xffffffff`
+(`ImageId::UNSTAMPED`: an image not built by `ks-fw build`) mean not
+known; the hash never gives either. A Kiseki device always sends it, also
+after a 2- or 4-byte sequence number: a real reply has protocol version
+12 (1 byte) and a build hash below 2^58 (its 6 reserved top bits are 0:
+9 bytes), so even with the 6-byte header, the longest id and firmware
+strings and the image id it is 64 bytes (`identity::IDENTITY_REPLY_MAX`,
+a compile-time assertion; a protocol version above 127 would break it,
+and each firmware asserts at compile time that its build hash is below
+2^58). The type change
+of `Identity` changed `SCHEMA_HASH`; `PROTOCOL_VERSION` stays 12.
 
 Everything else, including `LinkKind` and `Capabilities`, comes from
 `kiseki/describe` (`0x15`) after the hash matched. `Client::identify` does

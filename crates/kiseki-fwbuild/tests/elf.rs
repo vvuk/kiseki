@@ -67,11 +67,13 @@ fn plan_from(cwd: &Path, v: &[&str]) -> Plan {
 /// A 32-bit ARM ELF: `bytes` at `start` (one `PT_LOAD`), `hash` written at
 /// offset 16 and named by the build-identity symbol, as rustc's v0 mangling
 /// names the firmware's `IMAGE_BUILD_HASH` static (`None`: no symbol table,
-/// an image from before the identity).
+/// an image from before the identity), and the `IMAGE_ID` static (K-475)
+/// at offset 24, unstamped (0).
 fn firmware_elf(start: u32, len: usize, hash: Option<u64>) -> Vec<u8> {
     let mut bytes = vec![0x5Au8; len];
     if let Some(h) = hash {
         bytes[16..24].copy_from_slice(&h.to_le_bytes());
+        bytes[24..28].fill(0);
     }
     let mut e = vec![0u8; 84];
     e[0..4].copy_from_slice(b"\x7fELF");
@@ -97,9 +99,13 @@ fn firmware_elf(start: u32, len: usize, hash: Option<u64>) -> Vec<u8> {
         return e;
     }
     let name = b"_RNvCs646AefCybHB_15kiseki_fw_stm3216IMAGE_BUILD_HASH";
+    let id_name = b"_RNvCs646AefCybHB_15kiseki_fw_stm328IMAGE_ID";
     let str_off = e.len();
     e.push(0);
     e.extend_from_slice(name);
+    e.push(0);
+    let id_name_off = e.len() - str_off;
+    e.extend_from_slice(id_name);
     e.push(0);
     let str_len = e.len() - str_off;
     while !e.len().is_multiple_of(4) {
@@ -114,10 +120,14 @@ fn firmware_elf(start: u32, len: usize, hash: Option<u64>) -> Vec<u8> {
     sym[12] = 1; // STT_OBJECT
     sym[14..16].copy_from_slice(&1u16.to_le_bytes()); // defined
     e.extend_from_slice(&sym);
+    sym[0..4].copy_from_slice(&(id_name_off as u32).to_le_bytes());
+    sym[4..8].copy_from_slice(&(start + 24).to_le_bytes());
+    sym[8..12].copy_from_slice(&4u32.to_le_bytes());
+    e.extend_from_slice(&sym);
     let sh_off = e.len();
     for (kind, off, size, link) in [
         (0u32, 0usize, 0usize, 0u32),
-        (2, sym_off, 32, 2),
+        (2, sym_off, 48, 2),
         (3, str_off, str_len, 0),
     ] {
         let mut h = [0u8; 40];
@@ -984,6 +994,8 @@ esac
 /// The plans of `config`'s devices as the tool makes them from `root`
 /// with the fake cargo's target directory, each with its image staged for
 /// the fake cargo. Returns (device, plan, image bytes).
+/// Each device's image as the fake cargo links it (unstamped), and as the
+/// build leaves it (stamped with its image id) for the checks.
 fn stage(root: &Path, fake: &Path, config: &str, devices: &[&str]) -> Vec<(String, Plan, Vec<u8>)> {
     devices
         .iter()
@@ -1007,6 +1019,9 @@ fn stage(root: &Path, fake: &Path, config: &str, devices: &[&str]) -> Vec<(Strin
                 .into_owned();
             std::fs::write(fake.join(format!("{b}.elf")), &image).unwrap();
             std::fs::write(fake.join(format!("{b}.dest")), p.elf.display().to_string()).unwrap();
+            // What the build leaves: the image with its id written (K-475).
+            let mut image = image;
+            kiseki_flash::image::stamp_image_id(&mut image).unwrap();
             (d.to_string(), p, image)
         })
         .collect()
@@ -1105,6 +1120,14 @@ fn build_without_device_builds_every_device_in_a_checkout() {
             "{text}"
         );
         assert_eq!(&std::fs::read(&elf).unwrap(), image, "{d}");
+        let id = kiseki_flash::image::image_id(image).unwrap().unwrap();
+        assert!(id.known().is_some(), "{d}");
+        assert!(text.contains(&format!("image id: {id}")), "{text}");
+        // The target ELF itself is stamped, replaced by a rename: no
+        // temporary file is left beside it.
+        assert_eq!(&std::fs::read(&p.elf).unwrap(), image, "{d}");
+        let dir = names_in(p.elf.parent().unwrap());
+        assert!(dir.iter().all(|n| !n.contains(".stamp-")), "{dir:?}");
         let key = std::fs::read_to_string(out.join(format!("{stem}.key"))).unwrap();
         assert!(key.starts_with("kiseki saved image key 1\nboard "), "{key}");
         assert!(key.contains(&format!("\ndevice {d}\n")), "{key}");

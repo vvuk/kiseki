@@ -43,6 +43,7 @@ fn ident(id: &str, hash: u64, schema: u64) -> Identity {
         build_hash: hash,
         device_id: DeviceId::new(id).unwrap(),
         firmware: FirmwareVersion::new("0.1.0").unwrap(),
+        image_id: kiseki_proto::ImageId::NONE,
     }
 }
 

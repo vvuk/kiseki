@@ -232,6 +232,14 @@ binary first:
 arm-none-eabi-objcopy -O binary fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32 kiseki.bin
 ```
 
+After the link `cargo fw` writes the image's **image id** into it and
+prints it (`image id: 5d03b7f1`): a hash of everything the image puts in
+flash. A board running the image reports the same id (`ks-device
+identify`, `ks status`), and the flash's come-back check requires it. The
+same source built the same way in the same directory gives the same id;
+other code gives another. An image linked by plain `cargo build` in `fw/`
+has none.
+
  The build fails if an image is larger than 85 % of the flash available to
 it (EBB36: 95 %).
 

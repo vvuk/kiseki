@@ -108,6 +108,23 @@ impl Led {
 /// image"). Read through `black_box` below so it stays in flash, no `unsafe`.
 static IMAGE_BUILD_HASH: u64 = board::BOARD_HASH;
 
+// The identify reply's 64-byte bound (`kiseki_proto::identity::
+// IDENTITY_REPLY_MAX`) counts the build hash as at most 9 varint bytes: its
+// 6 reserved top bits are zero (K-475 review finding 6).
+const _: () = assert!(board::BOARD_HASH >> 58 == 0);
+
+/// The image id (`kiseki_proto::ImageId`, K-475): `ImageId::UNSTAMPED` as
+/// linked; `ks-fw build` then writes the id of the image's loadable bytes
+/// into its initial value, in the ELF (`kiseki_flash::image::stamp_image_id`),
+/// and the device reports it in identify. Not a constant: a `static` of
+/// constant bytes may share them with an equal constant (the stamp would
+/// then change that one too) or be folded into its readers; an atomic
+/// lives in `.data`, its own 4 bytes copied from flash at boot, and is read
+/// through `black_box` (`DeviceIdentity::image_id` in `hal.rs`) so the load
+/// stays. 4 bytes of RAM; no `unsafe`.
+static IMAGE_ID: core::sync::atomic::AtomicU32 =
+    core::sync::atomic::AtomicU32::new(kiseki_proto::ImageId::UNSTAMPED.get());
+
 /// NVIC priority bits on the Cortex-M0+ (RP2040 datasheet 2.3.2: the two
 /// most significant bits of each 8-bit field, four levels).
 const PRIO_BITS: u8 = 2;

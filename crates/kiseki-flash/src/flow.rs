@@ -188,6 +188,44 @@ fn run(p: &FlashPlan, env: &mut dyn Env, check: bool) -> Result<String, Failure>
         }
         None => p,
     };
+    // K-475: the image id the board must come back with, from the bytes
+    // written (probe-rs with a built image: the build output it reads
+    // next). An image without a known id (older than the image id, not
+    // stamped by `ks-fw build`, or unreadable) is not checked, and the
+    // come-back says so ([`image_id_check`]); a prebuilt
+    // image with a malformed `IMAGE_ID` static cannot be a `ks-fw` image
+    // and is refused. A file that cannot be read here leaves it unchecked
+    // (probe-rs reports the file itself).
+    let with_image_id;
+    let read_back;
+    let bytes = match elf {
+        Some(b) => Some(b),
+        None => {
+            read_back = env.read_image(&p.target.elf).ok();
+            read_back.as_deref()
+        }
+    };
+    let want_id = match bytes.map(crate::image::image_id) {
+        Some(Ok(id)) => id.filter(|i| i.known().is_some()),
+        Some(Err(e)) if t.prebuilt => {
+            return Err(Failure::refused(
+                Message::error(format!(
+                    "{}: its image id static is malformed ({e}): not an image built by `ks-fw`",
+                    t.elf.display()
+                ))
+                .help("--elf takes an image built by `ks-fw`; rebuild it"),
+            ));
+        }
+        _ => None,
+    };
+    let p = if want_id.is_some() {
+        let mut q = p.clone();
+        q.image_id = want_id;
+        with_image_id = q;
+        &with_image_id
+    } else {
+        p
+    };
     let t = &p.target;
     // probe-rs on an STM32H750: an image that starts inside the flash
     // probe-rs knows must end inside it too (K-646).
@@ -877,28 +915,81 @@ fn probe_rest(
 /// The come-back check found this run's build hash under the new id, but
 /// on a schema other than this tool's (K-505): expected when a tool older
 /// or newer than the firmware source flashes it (a deployed `ks-fw` with a
-/// newer checkout). The image is most likely the one written, but the
-/// build hash does not cover the code and the image's own schema is not
-/// known to the tool, so it is not taken as checked; the message says what
-/// differs instead of "another image". `None` when the schema matches or
-/// the build hash differs (the general mismatch).
+/// newer checkout). `None` when the schema matches or the build hash
+/// differs (the general mismatch). Otherwise the image id decides
+/// (K-475, user decision 2026-12-15), as it does not depend on the schema:
+/// - the image has an id and the board reports it: the image written runs,
+///   a success; `Ok` holds the notice that only the schema differs;
+/// - the image has an id and the board reports another (or none): the
+///   image-id failure ([`image_id_check`]);
+/// - the image has no id: not a success, the message says what differs
+///   (the build hash does not cover the code) instead of "another image".
 pub(crate) fn schema_only_differs(
+    p: &FlashPlan,
     name: &str,
     new_id: &str,
-    build_hash: u64,
-    schema_hash: u64,
-    want_build: u64,
-) -> Option<Message> {
-    if schema_hash == SCHEMA_HASH || build_hash != want_build {
+    ident: &kiseki_proto::Identity,
+) -> Option<Result<String, Failure>> {
+    let (build_hash, schema_hash) = (ident.build_hash, ident.schema_hash);
+    if schema_hash == SCHEMA_HASH || build_hash != p.target.build_hash {
         return None;
     }
-    Some(
+    if p.image_id.is_some() {
+        return Some(image_id_mismatch(p, name, ident.image_id).map(|()| {
+            format!(
+                "{name} came back with the image id of the image written, on schema {schema_hash:#018x}, not this tool's {SCHEMA_HASH:#018x}: this tool is built from other (likely older) sources than the image"
+            )
+        }));
+    }
+    Some(Err(Failure::failed(
         Message::error(format!(
             "{name} came back as `{new_id}` with this run's build hash {build_hash:#018x}, but on schema {schema_hash:#018x}, not this tool's {SCHEMA_HASH:#018x}: the image was most likely written, but this tool cannot check it"
         ))
-        .detail("a flash tool built from other sources than the image (an older deployed ks-fw with a newer checkout, or the other way round) gives this")
+        .detail("a flash tool built from other sources than the image (an older deployed ks-fw with a newer checkout, or the other way round) gives this; the image has no image id to tell its code apart")
         .help("check the board with `ks-device identify` built from the same sources as the image; to flash with a check, use a tool built from those sources"),
-    )
+    )))
+}
+
+/// The come-back's image check (K-475): a board that came back with the
+/// right id, schema and build hash must also report the image id of the
+/// image written ([`FlashPlan::image_id`]; not checked without one, which
+/// a notice says). The
+/// build hash covers board, link and options only, so this is what tells
+/// the image written from other code built for the same board.
+pub(crate) fn image_id_check(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    name: &str,
+    got: kiseki_proto::ImageId,
+) -> Result<(), Failure> {
+    if p.image_id.is_none() {
+        env.notice(&format!(
+            "{name}: the image has no image id (not built by `ks-fw build`, or from before the image id): the come-back check cannot compare image ids for it"
+        ));
+    }
+    image_id_mismatch(p, name, got)
+}
+
+/// [`image_id_check`] without its notice: `Err` when the image has an id
+/// and the board reports another one (or none).
+fn image_id_mismatch(p: &FlashPlan, name: &str, got: kiseki_proto::ImageId) -> Result<(), Failure> {
+    let Some(want) = p.image_id else {
+        return Ok(());
+    };
+    if got == want {
+        return Ok(());
+    }
+    Err(Failure::failed(
+        Message::error(format!(
+            "{name} came back with image id {got}, not {want}: it runs other firmware code than the image written"
+        ))
+        .detail("its build hash matches: the same board, link and options, other code (or firmware older than the image id)")
+        .help(if enters_bootloader(p.method) {
+            "the bootloader started an image other than the one written: run this again"
+        } else {
+            "the write did not take, or the probe is wired to another board: check the wiring and run this again"
+        }),
+    ))
 }
 
 pub(crate) fn come_back(
@@ -949,15 +1040,10 @@ pub(crate) fn come_back(
                 Ok(ident) => {
                     let got = ident.device_id.to_string();
                     if got == new_id
-                        && let Some(m) = schema_only_differs(
-                            name,
-                            new_id,
-                            ident.build_hash,
-                            ident.schema_hash,
-                            p.target.build_hash,
-                        )
+                        && let Some(r) = schema_only_differs(p, name, new_id, &ident)
                     {
-                        return Err(Failure::failed(m));
+                        env.notice(&r?);
+                        return Ok(format!("Device is ready as '{new_id}'"));
                     }
                     if got != new_id
                         || ident.schema_hash != SCHEMA_HASH
@@ -992,6 +1078,7 @@ pub(crate) fn come_back(
                             }),
                         ));
                     }
+                    image_id_check(p, env, name, ident.image_id)?;
                     return Ok(format!("Device is ready as '{new_id}'"));
                 }
                 Err(e) => last = e,

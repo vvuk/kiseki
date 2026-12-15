@@ -787,6 +787,113 @@ and `flash`/`run` use one when its key matches the build exactly
 second alias) is reversed: the user decided 2026-12-14 that it stays
 removed.
 
+### Image id (K-475, user decision 2026-12-15)
+
+The build hash names the board, link and options an image was built for,
+not its code: two images of different firmware source for the same
+config have the same build hash, so identify, `ks-device devices`, the
+daemon's bring-up and the flash's come-back check could not tell them
+apart (seen on the Trident, 2026-12-06). The user decided to close that
+before the first tester release with a wire field: the device reports an
+**image id** next to the build hash.
+
+* **What it is.** 32 bits of `hash64` (FNV-1a 64, SplitMix64 finaliser)
+  over the image's loadable bytes: each `PT_LOAD` segment of the ELF, in
+  address order, as its load address and length (`u32` little-endian each)
+  and its bytes, with the id's own 4 bytes taken as zero
+  (`kiseki_proto::identity::compute_image_id`). So it covers code, rodata,
+  the `.data` load image and the build hash, everything written to flash,
+  and does not depend on itself. Images are reproducible (the same source,
+  toolchain, options and checkout directory give the same bytes:
+  `fw/rustc-remap.sh`, `fw/README.md` "Panic locations do not carry the
+  checkout path"), so the same source gives the same id; any other code
+  gives another (up to a 2^-32 chance). The checkout directory counts:
+  cargo's crate metadata hashes include the path, so another checkout of
+  the same commit gives other symbol names, other code bytes and another
+  id (seen in the K-475 review: `5240e09f` against `04ebcab3`). An id is
+  compared with the ELF that was flashed, never with "a build of commit X"
+  made elsewhere. It is an image identity, not a VCS
+  revision: no commit id, no dirty flag, no rebuild when only the history
+  changes, and an image built from a tarball has one too.
+* **How it gets into the image.** The firmware (`kiseki-fw-stm32`,
+  `kiseki-fw-rp` `main.rs`) has `static IMAGE_ID: AtomicU32`, initial value
+  `0xffffffff` (`ImageId::UNSTAMPED`). After cargo links the ELF, `ks-fw
+  build` (`run::stamp`, `kiseki_flash::image::stamp_image_id`) finds the
+  static in the symbol table (as for `IMAGE_BUILD_HASH`), computes the id
+  over the loadable bytes and writes it into the static's bytes in the ELF
+  file, before the UF2, the `--out` copies and the saved image. Stamping is
+  idempotent (an ELF cargo did not relink keeps its id, the file is not
+  rewritten); a changed file is written beside the target ELF and renamed
+  over it, so another `ks-fw` reading the shared target file never sees a
+  truncated one. An ELF without the static is refused by the build. The build
+  prints `image id: xxxxxxxx`.
+* **Why an atomic.** A constant `static` of 4 zero bytes vanished from the
+  SKR image: the compiler may share a constant's bytes with an equal
+  constant (stamping would then change that one too) or fold its value
+  into readers. An `AtomicU32` is not a constant: it lives in `.data`, its
+  own 4 bytes copied from flash at boot (the stamped bytes are its load
+  image), and it is read through `core::hint::black_box` so the load
+  stays. No `unsafe`. Cost: 4 bytes of RAM.
+* **On the wire.** Appended to the identify reply after the frozen core, 4
+  bytes little-endian, fixed width (`Identity::image_id`,
+  `kiseki_proto::ImageId`; `docs/protocol.md` "Extensions"), after any
+  sequence number width: with the real protocol version and build hash
+  the longest reply is 64 bytes (`IDENTITY_REPLY_MAX`). A first version
+  sent a core-only reply after a wide sequence number and cost 1.2 KiB of
+  flash per image (a second serializer); it was dropped. `0`
+  (`ImageId::NONE`: firmware older than the field, a simulated device) and
+  `0xffffffff` (an image not built by `ks-fw build`) mean not known and
+  show as `none`; the hash maps its own 0 and `0xffffffff` to 1 and
+  `0xfffffffe`. A wire change: `SCHEMA_HASH` changed, `PROTOCOL_VERSION`
+  did not.
+* **Where it shows.** `ks-device identify`, `ks-device devices` (USB with
+  `--details`, and CAN): `image id xxxxxxxx` after the build hash. The
+  daemon's state document `machine.devices[].image_id` and object
+  `devices.<name>.image_id` (eight hex digits, `null` when not known), and
+  `ks status`: `device main (board): connected, image id xxxxxxxx`. Bring-up
+  only shows it and does not compare it with anything (user decision
+  2026-12-15; the daemon has no image to compare with).
+* **The flash's come-back check.** The flash step reads the image id from
+  the image it writes (the bytes read once for Katapult, the RP2040 ROM and
+  a prebuilt ELF; the build output probe-rs writes) and, after the board
+  came back with the right id, schema and build hash, requires the same
+  image id: `<device> came back with image id X, not Y: it runs other
+  firmware code than the image written` (exit 1, after the write). The
+  user decisions of 2026-12-15 (K-475 review):
+  - no flag skips an image-id mismatch;
+  - a board that reports none for an image with an id is a failure;
+  - a board back under the new id with this run's build hash but another
+    schema (a flash tool built from other sources than the image, K-505)
+    is decided by the image id, which does not depend on the schema: the
+    image's id is a success with a notice that the tool's schema is not
+    the image's; another id is the failure above. Only an image without
+    an id keeps K-505's "most likely written, but this tool cannot check
+    it" failure.
+
+  An image without an id (from before the field, linked by plain `cargo
+  build`) is not checked, and the come-back says so in a notice (`the
+  come-back check cannot compare image ids for it`). A prebuilt `--elf`
+  whose `IMAGE_ID` static is malformed (two symbols, another size) is
+  refused before anything is touched: `ks-fw build` never makes one.
+* **Costs.** Flash (text + data against `main` before K-475, every image
+  of `fw/test-configs/`, 2026-12-14): 24 to 132 bytes; EBB36 images +128
+  and +132 (`ebb36-i2c-spi-adxl` 115 812 of its 116 736-byte budget), SKR
+  +72 to +80, Eddy USB +108, Sovol Zero toolhead +96 to +100, H7 images
+  +24 to +56, F103 USB +80. RAM: the 4-byte static (`.data` grows by 8
+  with alignment). Wire: 4 bytes in the identify reply.
+* **Tests.** `kiseki-proto` (encoding, old-device decode, masking, golden
+  id), `frozen_identify.rs` (golden bytes with and without the field),
+  `kiseki-fw-core` (the field after every sequence number width),
+  `kiseki-flash` (stamp, read, idempotence; come-back
+  failure on USB and CAN; another schema decided by the image id on USB
+  and CAN; the notice for an image without an id; a malformed prebuilt
+  refused), `kiseki-fwbuild` (built images stamped, the target ELF
+  replaced with no temporary left, the `image id:` line),
+  `kiseki-printer` `devices.rs` (state document and status text). The
+  firmware asserts at compile time that the build hash's 6 reserved top
+  bits are zero (the 64-byte bound). Not run on hardware: hwtest 404
+  (K-800).
+
 ## 9. Costs
 
 Flash/RAM/wire: none (slice 4 changes a hash value only). CPU: the tool's

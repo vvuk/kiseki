@@ -18,6 +18,12 @@
 //!   may only *append* fields; a host decodes the prefix it knows and
 //!   ignores the rest ([`decode_identity`]).
 //!
+//! The first appended field is the image id ([`ImageId`], K-475): 4
+//! fixed bytes, the whole room the identify reply has left in
+//! [`crate::MIN_LINK_MESSAGE`] ([`IDENTITY_EXTENSION_BUDGET`]). A host
+//! reads it when it is there and takes [`ImageId::NONE`] when an older
+//! device sends none.
+//!
 //! Everything else (capabilities, link kind, every other endpoint) is read
 //! with [`crate::Describe`] only after the schema hash matched.
 //!
@@ -492,17 +498,137 @@ pub struct Identity {
     pub device_id: DeviceId,
     /// Firmware version (the firmware crate's version).
     pub firmware: FirmwareVersion,
+    /// The first appended field (K-475): which image the device runs
+    /// ([`ImageId`]). Optional on the wire: a device whose firmware is
+    /// older than the field sends none, and [`decode_identity`] gives
+    /// [`ImageId::NONE`] for it.
+    pub image_id: ImageId,
 }
 
-/// Decode an identify response body: the frozen core field by field,
-/// ignoring whatever a newer device appended after it.
+/// Which firmware image a device runs (K-475): 32 bits of a hash of the
+/// image's loadable bytes (every `PT_LOAD` segment of its ELF, addresses
+/// and bytes, as written to flash) with the 4 bytes of the id itself taken
+/// as zero, so the id does not depend on itself. `ks-fw build` computes it
+/// after the link and writes it into the image's `IMAGE_ID` static, which
+/// the firmware reports here; the flash step's come-back check compares
+/// the device's with the ELF's. Two images of the same source, toolchain
+/// and options built in the same directory are byte-identical
+/// (`fw/rustc-remap.sh`), so they have the same id; any change of code,
+/// data or build identity gives another one (up to a 2^-32 chance).
+/// `docs/firmware-build-proposal.md`, "Image id".
+///
+/// On the wire 4 bytes, little-endian, fixed width (not a varint): the
+/// whole room the identify reply has after its frozen core
+/// ([`IDENTITY_EXTENSION_BUDGET`]); the reply still fits
+/// [`crate::MIN_LINK_MESSAGE`] after a 4-byte sequence number, because the
+/// real protocol version and build hash are short varints
+/// ([`IDENTITY_REPLY_MAX`]). Two values mean not known:
+/// 0 ([`ImageId::NONE`]: firmware older than the field, or a simulated
+/// device) and `0xffffffff` ([`ImageId::UNSTAMPED`]: an image whose id was
+/// never written, as cargo links it without `ks-fw build`).
+#[derive(Serialize, Deserialize, Schema, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct ImageId(pub [u8; 4]);
+
+impl ImageId {
+    /// Not known (see the type's docs).
+    pub const NONE: ImageId = ImageId([0; 4]);
+    /// The firmware's initial value of its image-id static, before
+    /// `ks-fw build` writes the id there: not known either.
+    pub const UNSTAMPED: ImageId = ImageId([0xff; 4]);
+    /// Encoded size, bytes.
+    pub const WIRE_LEN: usize = 4;
+
+    /// From the 32-bit value.
+    pub const fn from_u32(v: u32) -> Self {
+        ImageId(v.to_le_bytes())
+    }
+
+    /// The 32-bit value as sent.
+    pub const fn get(self) -> u32 {
+        u32::from_le_bytes(self.0)
+    }
+
+    /// The value, `None` when not known ([`ImageId::NONE`],
+    /// [`ImageId::UNSTAMPED`]).
+    pub const fn known(self) -> Option<u32> {
+        match self.get() {
+            0 | u32::MAX => None,
+            v => Some(v),
+        }
+    }
+}
+
+impl core::fmt::Debug for ImageId {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "ImageId({:08x})", self.get())
+    }
+}
+
+/// Eight lowercase hex digits; `none` when not known.
+impl core::fmt::Display for ImageId {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self.known() {
+            Some(v) => write!(f, "{v:08x}"),
+            None => f.write_str("none"),
+        }
+    }
+}
+
+/// The image id of an image whose loadable bytes are `segments` (load
+/// address, bytes; in any order, none overlapping) with the id's own 4
+/// bytes at load address `id_at` (any value there; they are hashed as
+/// zero): [`hash64`] over each segment in address order as its address
+/// and length (`u32` little-endian each) and its bytes, the low 32 bits,
+/// with 0 and `0xffffffff` ([`ImageId::NONE`], [`ImageId::UNSTAMPED`])
+/// taken as 1 and `0xfffffffe`. Host side only in practice
+/// (the build stamps the id, the flash step reads it); `const`-free and
+/// allocation-free so it stays in this crate beside the type.
+pub fn compute_image_id(segments: &mut [(u32, &[u8])], id_at: u32) -> ImageId {
+    segments.sort_unstable_by_key(|(a, _)| *a);
+    // hash64 one byte at a time, the same steps as `hash64` over the
+    // concatenation, without building it.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |b: u8| {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    for (addr, bytes) in segments.iter() {
+        for b in addr.to_le_bytes() {
+            feed(b);
+        }
+        for b in u32::try_from(bytes.len()).unwrap_or(u32::MAX).to_le_bytes() {
+            feed(b);
+        }
+        for (i, b) in bytes.iter().enumerate() {
+            let at = u64::from(*addr) + i as u64;
+            let masked = at >= u64::from(id_at) && at < u64::from(id_at) + ImageId::WIRE_LEN as u64;
+            feed(if masked { 0 } else { *b });
+        }
+    }
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
+    let v = match (h ^ (h >> 31)) as u32 {
+        0 => 1,
+        u32::MAX => u32::MAX - 1,
+        v => v,
+    };
+    ImageId::from_u32(v)
+}
+
+/// Decode an identify response body: the frozen core field by field, then
+/// the appended [`Identity::image_id`] if the device sent one
+/// ([`ImageId::NONE`] if not), ignoring whatever a newer device appended
+/// after that.
 pub fn decode_identity(body: &[u8]) -> Result<Identity, crate::CodecError> {
     decode_identity_ext(body).map(|(v, _rest)| v)
 }
 
-/// [`decode_identity`], also returning the bytes after the core: where
-/// optional extension fields live. Read each with [`take_optional`], in
-/// order; an older device simply has fewer (or none).
+/// [`decode_identity`], also returning the bytes after the fields this
+/// host knows: where later extension fields live. Read each with
+/// [`take_optional`], in order; an older device simply has fewer (or
+/// none).
 pub fn decode_identity_ext(body: &[u8]) -> Result<(Identity, &[u8]), crate::CodecError> {
     fn take<'a, T: serde::Deserialize<'a>>(
         b: &'a [u8],
@@ -514,6 +640,7 @@ pub fn decode_identity_ext(body: &[u8]) -> Result<(Identity, &[u8]), crate::Code
     let (build_hash, b) = take(b)?;
     let (device_id, b) = take(b)?;
     let (firmware, b) = take(b)?;
+    let (image_id, b) = take_optional::<ImageId>(b)?;
     Ok((
         Identity {
             protocol_version,
@@ -521,6 +648,7 @@ pub fn decode_identity_ext(body: &[u8]) -> Result<(Identity, &[u8]), crate::Code
             build_hash,
             device_id,
             firmware,
+            image_id: image_id.unwrap_or(ImageId::NONE),
         },
         b,
     ))
@@ -540,10 +668,38 @@ pub fn take_optional<'a, T: serde::Deserialize<'a>>(
 }
 
 /// Bytes left in [`crate::MIN_LINK_MESSAGE`] for identity extensions
-/// after the 3-byte header and the largest frozen core (57 bytes). The
-/// core never grows; extensions must stay within this, anything larger
-/// belongs in `kiseki/describe`.
+/// after the 3-byte header and the largest frozen core (57 bytes): 4,
+/// all taken by [`Identity::image_id`] ([`ImageId::WIRE_LEN`]). The core
+/// never grows; extensions must stay within this, anything more belongs
+/// in `kiseki/describe`.
 pub const IDENTITY_EXTENSION_BUDGET: usize = crate::MIN_LINK_MESSAGE - 3 - IDENTITY_CORE_MAX;
+const _: () = assert!(ImageId::WIRE_LEN <= IDENTITY_EXTENSION_BUDGET);
+
+/// Largest identify reply a Kiseki device sends: the longest header
+/// (a 4-byte sequence number: 6 bytes), [`crate::PROTOCOL_VERSION`] as
+/// the varint it is (1 byte while it is below 128), a schema hash of 10
+/// varint bytes, a build hash of at most 9 (its 6 reserved top bits are 0:
+/// `kiseki_board::build_word`), the longest id and firmware strings, and
+/// the image id. It fits [`crate::MIN_LINK_MESSAGE`], so the image id is
+/// sent whatever sequence width the host used; a protocol version above
+/// 127 or a build hash with a reserved bit set would break this (a
+/// compile-time assertion).
+pub const IDENTITY_REPLY_MAX: usize = 6
+    + varint_len(crate::PROTOCOL_VERSION as u64)
+    + 10
+    + 9
+    + 1
+    + DEVICE_ID_MAX
+    + 1
+    + FIRMWARE_MAX
+    + ImageId::WIRE_LEN;
+const _: () = assert!(IDENTITY_REPLY_MAX <= crate::MIN_LINK_MESSAGE);
+
+/// Bytes of `v` as a postcard varint.
+const fn varint_len(v: u64) -> usize {
+    let bits = 64 - v.leading_zeros() as usize;
+    if bits == 0 { 1 } else { bits.div_ceil(7) }
+}
 /// Largest encoded frozen core: u16 (3) + 2 x u64 (10 + 10) + id (1 + 20)
 /// + firmware (1 + 12).
 pub const IDENTITY_CORE_MAX: usize = 3 + 10 + 10 + 1 + DEVICE_ID_MAX + 1 + FIRMWARE_MAX;
@@ -783,14 +939,15 @@ mod tests {
             build_hash: 7,
             device_id: DeviceId::new("dev").unwrap(),
             firmware: FirmwareVersion::new("0.1.0").unwrap(),
+            image_id: ImageId::from_u32(0x1a2b_3c4d),
         };
         let mut buf = [0u8; 64];
         let n = postcard::to_slice(&id, &mut buf).unwrap().len();
-        // A future device appends a field.
+        // A future device appends a field after the image id.
         buf[n] = 0x55;
         assert_eq!(decode_identity(&buf[..n + 1]).unwrap(), id);
-        // Old host, new device and new host, old device: a "version 2"
-        // reply with one extension field (`uptime_s: u32`).
+        // Old host, new device and new host, old device: a "version 3"
+        // reply with one more extension field (`uptime_s: u32`).
         let mut v2 = [0u8; 64];
         let m = postcard::to_slice(&(id, 4000u32), &mut v2).unwrap().len();
         assert_eq!(decode_identity(&v2[..m]).unwrap(), id); // old host
@@ -799,17 +956,80 @@ mod tests {
         assert_eq!((core, up, rest.len()), (id, Some(4000), 0));
         let (core, rest) = decode_identity_ext(&buf[..n]).unwrap(); // new host, old device
         assert_eq!((core, take_optional::<u32>(rest).unwrap().0), (id, None));
-        // A truncated core is an error, not a short identity.
+        // A device older than the image id: the five frozen fields only.
+        let old = n - ImageId::WIRE_LEN;
+        let (core, rest) = decode_identity_ext(&buf[..old]).unwrap();
+        assert_eq!(
+            (core.image_id, rest.len()),
+            (ImageId::NONE, 0),
+            "an old device's reply has no image id"
+        );
+        assert_eq!(core.build_hash, 7);
+        // A truncated core is an error, not a short identity; so is a cut
+        // image id.
+        assert!(decode_identity(&buf[..old - 1]).is_err());
         assert!(decode_identity(&buf[..n - 1]).is_err());
         assert_eq!(IDENTITY_CORE_MAX, 57);
         assert_eq!(IDENTITY_EXTENSION_BUDGET, 4);
         // Frozen encoding: version, hash, board hash as varints, then the
-        // two strings.
+        // two strings, then the image id as 4 fixed little-endian bytes.
         assert_eq!(
             &buf[..n],
             &[
-                12, 0xb4, 0x24, 7, 3, b'd', b'e', b'v', 5, b'0', b'.', b'1', b'.', b'0'
+                12, 0xb4, 0x24, 7, 3, b'd', b'e', b'v', 5, b'0', b'.', b'1', b'.', b'0', 0x4d,
+                0x3c, 0x2b, 0x1a
             ]
         );
+    }
+
+    #[test]
+    fn image_id_display_and_none() {
+        assert_eq!(ImageId::from_u32(0xab).to_string(), "000000ab");
+        assert_eq!(ImageId::NONE.to_string(), "none");
+        assert_eq!(ImageId::NONE.known(), None);
+        assert_eq!(ImageId::UNSTAMPED.known(), None);
+        assert_eq!(ImageId::UNSTAMPED.to_string(), "none");
+        assert_eq!(ImageId::from_u32(7).known(), Some(7));
+        assert_eq!(ImageId::default(), ImageId::NONE);
+    }
+
+    /// The id hashes addresses and bytes, takes its own 4 bytes as zero
+    /// (so writing it does not change it), does not depend on segment
+    /// order, and is never 0. Golden value: a change of the function is
+    /// a change of every image's id.
+    #[test]
+    fn image_id_masks_itself_and_sees_every_byte() {
+        let code: std::vec::Vec<u8> = (0..64u8).collect();
+        let data = [9u8; 8];
+        let id = |code: &[u8], data: &[u8], at: u32| {
+            compute_image_id(&mut [(0x2000_0000 + 0x100, data), (0x0800_0000, code)], at)
+        };
+        let base = id(&code, &data, 0x0800_0010);
+        assert_eq!(base, ImageId::from_u32(0x0881_407a), "golden: {base:?}");
+        // The 4 bytes at the id's address do not count; the ones beside do.
+        let mut stamped = code.clone();
+        stamped[0x10..0x14].copy_from_slice(&base.0);
+        assert_eq!(id(&stamped, &data, 0x0800_0010), base);
+        let mut beside = code.clone();
+        beside[0x14] ^= 1;
+        assert_ne!(id(&beside, &data, 0x0800_0010), base);
+        beside = code.clone();
+        beside[0x0f] ^= 1;
+        assert_ne!(id(&beside, &data, 0x0800_0010), base);
+        // Another byte of data, another address, another id position.
+        assert_ne!(id(&code, &[9, 9, 9, 9, 9, 9, 9, 8], 0x0800_0010), base);
+        assert_ne!(
+            compute_image_id(&mut [(0x0800_0004, &code[..])], 0x0800_0014),
+            compute_image_id(&mut [(0x0800_0000, &code[..])], 0x0800_0010)
+        );
+        // Segment order does not matter.
+        assert_eq!(
+            compute_image_id(
+                &mut [(0x0800_0000, &code[..]), (0x2000_0100, &data[..])],
+                0x0800_0010
+            ),
+            base
+        );
+        assert_ne!(base, ImageId::NONE);
     }
 }

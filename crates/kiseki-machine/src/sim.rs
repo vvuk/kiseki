@@ -69,6 +69,8 @@ pub struct SimOptions {
     pub pty: bool,
     /// Report this board hash instead of the board file's (per device).
     pub board_hash: Vec<Option<u64>>,
+    /// Report this image id (K-475) instead of none (per device).
+    pub image_id: Vec<Option<kiseki_proto::ImageId>>,
     /// Motors each device's image leaves unused (inert slots, as built with
     /// `unused-motors`), as board stepper names, per device (missing
     /// entries: none), on top of those the config leaves unused (its
@@ -428,6 +430,7 @@ impl Default for SimOptions {
             start: None,
             pty: false,
             board_hash: Vec::new(),
+            image_id: Vec::new(),
             max_steps_per_tick: None,
             unused_motors: Vec::new(),
             wiring: [None; 3],
@@ -708,6 +711,9 @@ impl SimPrinter {
             res.board_hash = cfg.expected_build(i).hash;
             if let Some(Some(h)) = opts.board_hash.get(i) {
                 res.board_hash = *h;
+            }
+            if let Some(Some(id)) = opts.image_id.get(i) {
+                res.image_id = *id;
             }
             let pick = |v: &[f64], dflt: f64| {
                 if v.is_empty() { dflt } else { v[i % v.len()] }

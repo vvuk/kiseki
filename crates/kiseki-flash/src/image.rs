@@ -53,21 +53,17 @@ pub const BUILD_HASH_SYMBOL: &str = "IMAGE_BUILD_HASH";
 /// The firmware crates that define the build-identity static.
 const BUILD_HASH_CRATES: &[&str] = &["kiseki_fw_stm32", "kiseki_fw_rp"];
 
-/// Whether a symbol table name is the build-identity static: unmangled, or
-/// rustc's mangled name of `IMAGE_BUILD_HASH` at the root of one of the
-/// firmware crates ([`BUILD_HASH_CRATES`]): v0 `_R..._<n><crate>16IMAGE_BUILD_HASH`
-/// (the crate's disambiguator ends in `_`), legacy
-/// `_ZN<n><crate>16IMAGE_BUILD_HASH17h<hash>E`.
-fn is_build_hash_symbol(name: &[u8]) -> bool {
-    if name == BUILD_HASH_SYMBOL.as_bytes() {
+/// Whether a symbol table name is the root static `symbol` of a firmware
+/// crate: unmangled, or rustc's mangled name of `symbol` at the root of one
+/// of the firmware crates ([`BUILD_HASH_CRATES`]): v0
+/// `_R..._<n><crate><len><symbol>` (the crate's disambiguator ends in
+/// `_`), legacy `_ZN<n><crate><len><symbol>17h<hash>E`.
+fn is_root_static(name: &[u8], symbol: &str) -> bool {
+    if name == symbol.as_bytes() {
         return true;
     }
     BUILD_HASH_CRATES.iter().any(|c| {
-        let path = format!(
-            "{}{c}{}{BUILD_HASH_SYMBOL}",
-            c.len(),
-            BUILD_HASH_SYMBOL.len()
-        );
+        let path = format!("{}{c}{}{symbol}", c.len(), symbol.len());
         let v0 = format!("_{path}");
         let legacy = format!("_ZN{path}17h");
         (name.starts_with(b"_R") && name.ends_with(v0.as_bytes()))
@@ -94,6 +90,16 @@ fn u32_at(b: &[u8], o: usize) -> Option<u32> {
 /// is none (not a 32-bit little-endian ELF, no symbol table, no such symbol
 /// or more than one, wrong size, not in exactly one loadable segment).
 pub fn build_hash_address(elf: &[u8]) -> Result<u32, String> {
+    static_location(elf, BUILD_HASH_SYMBOL, 8)?
+        .map(|(at, _)| at)
+        .ok_or_else(|| format!("the ELF has no `{BUILD_HASH_SYMBOL}` symbol"))
+}
+
+/// Where a firmware crate's root static `symbol` of `size` bytes is: its
+/// load address and the offset of its bytes in the ELF file. `Ok(None)`:
+/// the symbol table has no such symbol; `Err` as for
+/// [`build_hash_address`].
+fn static_location(elf: &[u8], symbol: &str, size: u32) -> Result<Option<(u32, usize)>, String> {
     let bad = || "not a 32-bit little-endian ELF (truncated or another format)".to_string();
     if elf.get(0..4) != Some(b"\x7fELF".as_slice())
         || elf.get(4) != Some(&1)
@@ -142,7 +148,7 @@ pub fn build_hash_address(elf: &[u8]) -> Result<u32, String> {
                 continue;
             };
             let name = &rest[..rest.iter().position(|&c| c == 0).unwrap_or(rest.len())];
-            if is_build_hash_symbol(name) {
+            if is_root_static(name, symbol) {
                 found.push((value, sz));
             }
         }
@@ -150,18 +156,15 @@ pub fn build_hash_address(elf: &[u8]) -> Result<u32, String> {
     if !symtab {
         return Err("the ELF has no symbol table (stripped?)".into());
     }
-    let (addr, size) = match found.as_slice() {
-        [] => return Err(format!("the ELF has no `{BUILD_HASH_SYMBOL}` symbol")),
+    let (addr, sz) = match found.as_slice() {
+        [] => return Ok(None),
         [one] => *one,
         _ => {
-            return Err(format!(
-                "the ELF has {} `{BUILD_HASH_SYMBOL}` symbols",
-                found.len()
-            ));
+            return Err(format!("the ELF has {} `{symbol}` symbols", found.len()));
         }
     };
-    if size != 8 {
-        return Err(format!("`{BUILD_HASH_SYMBOL}` is {size} bytes, not 8"));
+    if sz != size {
+        return Err(format!("`{symbol}` is {sz} bytes, not {size}"));
     }
     // The program headers: the PT_LOAD segment whose file bytes hold it.
     let phoff = u32_at(elf, 0x1C).ok_or_else(bad)? as usize;
@@ -174,27 +177,76 @@ pub fn build_hash_address(elf: &[u8]) -> Result<u32, String> {
             .and_then(|o| o.checked_add(phoff))
             .ok_or_else(bad)?;
         let field = |k: usize| h.checked_add(k).and_then(|o| u32_at(elf, o));
-        let (Some(kind), Some(vaddr), Some(paddr), Some(filesz)) =
-            (field(0), field(8), field(12), field(16))
+        let (Some(kind), Some(offset), Some(vaddr), Some(paddr), Some(filesz)) =
+            (field(0), field(4), field(8), field(12), field(16))
         else {
             return Err(bad());
         };
-        if kind != 1 || addr < vaddr || u64::from(addr) + 8 > u64::from(vaddr) + u64::from(filesz) {
+        if kind != 1
+            || addr < vaddr
+            || u64::from(addr) + u64::from(size) > u64::from(vaddr) + u64::from(filesz)
+        {
             continue;
         }
         let at = u64::from(paddr) + u64::from(addr - vaddr);
-        lma.push(u32::try_from(at).map_err(|_| bad())?);
+        let file =
+            usize::try_from(u64::from(offset) + u64::from(addr - vaddr)).map_err(|_| bad())?;
+        if file
+            .checked_add(size as usize)
+            .is_none_or(|e| e > elf.len())
+        {
+            return Err(bad());
+        }
+        lma.push((u32::try_from(at).map_err(|_| bad())?, file));
     }
     match lma.as_slice() {
-        [one] => Ok(*one),
+        [one] => Ok(Some(*one)),
         [] => Err(format!(
-            "`{BUILD_HASH_SYMBOL}` at {addr:#010x} is in no loadable segment"
+            "`{symbol}` at {addr:#010x} is in no loadable segment"
         )),
         _ => Err(format!(
-            "`{BUILD_HASH_SYMBOL}` at {addr:#010x} is in {} loadable segments",
+            "`{symbol}` at {addr:#010x} is in {} loadable segments",
             lma.len()
         )),
     }
+}
+
+/// The name of the firmware's image-id static (`IMAGE_ID` in
+/// `kiseki-fw-stm32` and `kiseki-fw-rp` `main.rs`, K-475): 4 bytes in
+/// flash, 0 as built, the image id ([`kiseki_proto::ImageId`]) once
+/// [`stamp_image_id`] wrote it.
+pub const IMAGE_ID_SYMBOL: &str = "IMAGE_ID";
+
+/// The image id a firmware ELF carries in its [`IMAGE_ID_SYMBOL`] static
+/// (the bytes that are written to flash there). `Ok(None)`: an image from
+/// before the image id (no such static); `Ok(Some(ImageId::NONE))`: one
+/// whose id was never written (not built by `ks-fw build`).
+pub fn image_id(elf: &[u8]) -> Result<Option<kiseki_proto::ImageId>, String> {
+    let Some((_, file)) = static_location(elf, IMAGE_ID_SYMBOL, 4)? else {
+        return Ok(None);
+    };
+    elf.get(file..file + 4)
+        .and_then(|b| b.try_into().ok())
+        .map(|b| Some(kiseki_proto::ImageId(b)))
+        .ok_or_else(|| format!("`{IMAGE_ID_SYMBOL}` lies outside the file"))
+}
+
+/// Compute a firmware ELF's image id over its loadable bytes
+/// ([`kiseki_proto::identity::compute_image_id`], the static's own bytes
+/// taken as zero) and write it into its [`IMAGE_ID_SYMBOL`] static, in the
+/// file. Idempotent: stamping a stamped image writes the same id. `Err`
+/// when the ELF has no such static (a firmware crate without it) or it is
+/// not in the loadable bytes.
+pub fn stamp_image_id(elf: &mut [u8]) -> Result<kiseki_proto::ImageId, String> {
+    let (at, file) = static_location(elf, IMAGE_ID_SYMBOL, 4)?
+        .ok_or_else(|| format!("the ELF has no `{IMAGE_ID_SYMBOL}` symbol"))?;
+    let owned = kiseki_uf2::load_segments(elf)?;
+    let mut segs: Vec<(u32, &[u8])> = owned.iter().map(|(a, b)| (*a, b.as_slice())).collect();
+    let id = kiseki_proto::identity::compute_image_id(&mut segs, at);
+    elf.get_mut(file..file + 4)
+        .ok_or_else(|| format!("`{IMAGE_ID_SYMBOL}` lies outside the file"))?
+        .copy_from_slice(&id.0);
+    Ok(id)
 }
 
 /// The build hash in `flat`, the image as it will be written from
@@ -277,10 +329,20 @@ pub(crate) mod tests {
     /// [`elf`] with a symbol table holding `name` at `addr` (8 bytes): the
     /// shape of a firmware ELF's build-identity static.
     pub(crate) fn elf_with_symbol(segs: &[(u32, &[u8])], name: &str, addr: u32) -> Vec<u8> {
+        elf_with_symbols(segs, &[(name, addr, 8)])
+    }
+
+    /// [`elf`] with a symbol table holding `syms` (name, address, size),
+    /// in order, after the null symbol.
+    pub(crate) fn elf_with_symbols(segs: &[(u32, &[u8])], syms: &[(&str, u32, u32)]) -> Vec<u8> {
         let mut e = elf(segs);
         let mut strtab = vec![0u8];
-        strtab.extend_from_slice(name.as_bytes());
-        strtab.push(0);
+        let mut names = Vec::new();
+        for (name, _, _) in syms {
+            names.push(strtab.len() as u32);
+            strtab.extend_from_slice(name.as_bytes());
+            strtab.push(0);
+        }
         let str_off = e.len();
         e.extend_from_slice(&strtab);
         while !e.len().is_multiple_of(4) {
@@ -288,13 +350,15 @@ pub(crate) mod tests {
         }
         let sym_off = e.len();
         e.extend_from_slice(&[0u8; 16]); // the null symbol
-        let mut sym = [0u8; 16];
-        sym[0..4].copy_from_slice(&1u32.to_le_bytes());
-        sym[4..8].copy_from_slice(&addr.to_le_bytes());
-        sym[8..12].copy_from_slice(&8u32.to_le_bytes());
-        sym[12] = 1; // STT_OBJECT, local
-        sym[14..16].copy_from_slice(&1u16.to_le_bytes()); // defined (section 1)
-        e.extend_from_slice(&sym);
+        for ((_, addr, size), name) in syms.iter().zip(names) {
+            let mut sym = [0u8; 16];
+            sym[0..4].copy_from_slice(&name.to_le_bytes());
+            sym[4..8].copy_from_slice(&addr.to_le_bytes());
+            sym[8..12].copy_from_slice(&size.to_le_bytes());
+            sym[12] = 1; // STT_OBJECT, local
+            sym[14..16].copy_from_slice(&1u16.to_le_bytes()); // defined (section 1)
+            e.extend_from_slice(&sym);
+        }
         let sh_off = e.len();
         let sh = |kind: u32, off: usize, size: usize, link: u32| {
             let mut h = [0u8; 40];
@@ -305,7 +369,7 @@ pub(crate) mod tests {
             h
         };
         let null = sh(0, 0, 0, 0);
-        let symtab = sh(2, sym_off, 32, 2);
+        let symtab = sh(2, sym_off, 16 * (syms.len() + 1), 2);
         let strs = sh(3, str_off, strtab.len(), 0);
         for h in [null, symtab, strs] {
             e.extend_from_slice(&h);
@@ -327,6 +391,106 @@ pub(crate) mod tests {
             "_RNvCs646AefCybHB_15kiseki_fw_stm3216IMAGE_BUILD_HASH",
             start + 16,
         )
+    }
+
+    /// [`firmware_elf`] with the image-id static at offset 24 too
+    /// (`bytes` at least 28 long), stamped as `ks-fw build` does: the
+    /// shape of an image built since K-475.
+    pub(crate) fn stamped_firmware_elf(start: u32, bytes: &[u8], hash: u64) -> Vec<u8> {
+        let mut b = bytes.to_vec();
+        b[16..24].copy_from_slice(&hash.to_le_bytes());
+        let mut e = elf_with_symbols(
+            &[(start, &b)],
+            &[
+                (
+                    "_RNvCs646AefCybHB_15kiseki_fw_stm3216IMAGE_BUILD_HASH",
+                    start + 16,
+                    8,
+                ),
+                (
+                    "_RNvCs646AefCybHB_15kiseki_fw_stm328IMAGE_ID",
+                    start + 24,
+                    4,
+                ),
+            ],
+        );
+        stamp_image_id(&mut e).unwrap();
+        e
+    }
+
+    /// `stamp_image_id` writes the id of the loadable bytes into the
+    /// static, in the file, where the flat image (what is written) has it;
+    /// `image_id` reads it back; stamping again changes nothing; an image
+    /// from before the static has none and cannot be stamped.
+    #[test]
+    fn image_id_is_stamped_and_read_back() {
+        let start = 0x0800_2000;
+        let bytes: Vec<u8> = (0..64u8).collect();
+        let e = stamped_firmware_elf(start, &bytes, 0x55);
+        let id = image_id(&e).unwrap().unwrap();
+        assert_ne!(id, kiseki_proto::ImageId::NONE);
+        // The flat image carries it at the static's load address.
+        let flat = flat_binary(&e, start, start + 0x1000).unwrap();
+        assert_eq!(&flat[24..28], &id.0);
+        // It is the id of those bytes, its own 4 taken as zero.
+        let mut segs = [(start, flat.as_slice())];
+        assert_eq!(
+            kiseki_proto::identity::compute_image_id(&mut segs, start + 24),
+            id
+        );
+        // Idempotent.
+        let mut again = e.clone();
+        assert_eq!(stamp_image_id(&mut again).unwrap(), id);
+        assert_eq!(again, e);
+        // Another byte of code or another build hash: another id.
+        let mut other = bytes.clone();
+        other[40] ^= 1;
+        assert_ne!(
+            image_id(&stamped_firmware_elf(start, &other, 0x55))
+                .unwrap()
+                .unwrap(),
+            id
+        );
+        assert_ne!(
+            image_id(&stamped_firmware_elf(start, &bytes, 0x56))
+                .unwrap()
+                .unwrap(),
+            id
+        );
+        // Unstamped: the static is there and says none.
+        let mut b = bytes.clone();
+        b[16..24].copy_from_slice(&0x55u64.to_le_bytes());
+        let unstamped = elf_with_symbols(
+            &[(start, &b)],
+            &[
+                ("IMAGE_BUILD_HASH", start + 16, 8),
+                ("IMAGE_ID", start + 24, 4),
+            ],
+        );
+        // (bytes 24..28 of `b` are 24..27, not zero: what is there is read.)
+        assert_eq!(
+            image_id(&unstamped).unwrap(),
+            Some(kiseki_proto::ImageId([24, 25, 26, 27]))
+        );
+        // An image from before the static: none, and no stamp.
+        let old = firmware_elf(start, &bytes, 0x55);
+        assert_eq!(image_id(&old).unwrap(), None);
+        let mut o = old.clone();
+        assert!(
+            stamp_image_id(&mut o)
+                .unwrap_err()
+                .contains("no `IMAGE_ID`")
+        );
+        assert_eq!(o, old);
+        // The wrong size is refused, not read.
+        let bad = elf_with_symbols(&[(start, &b)], &[("IMAGE_ID", start + 24, 8)]);
+        assert!(image_id(&bad).unwrap_err().contains("not 4"));
+        // Every truncation: an error or nothing, no panic.
+        for n in 0..e.len() {
+            let _ = image_id(&e[..n]);
+            let mut t = e[..n].to_vec();
+            let _ = stamp_image_id(&mut t);
+        }
     }
 
     #[test]

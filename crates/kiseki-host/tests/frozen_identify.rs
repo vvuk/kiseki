@@ -18,6 +18,7 @@ fn identity() -> Identity {
         build_hash: 0,
         device_id: DeviceId::new("q0eysk1s87ex").unwrap(),
         firmware: FirmwareVersion::new("0.1.0").unwrap(),
+        image_id: ImageId::from_u32(0x1a2b_3c4d),
     }
 }
 
@@ -51,7 +52,9 @@ fn reply() -> Vec<u8> {
     b[..n].to_vec()
 }
 
-const REPLY: &[u8] = &[
+/// The reply of a device from before the image id (K-475): the frozen
+/// core only.
+const CORE_REPLY: &[u8] = &[
     0x00, 0x01, 0x2a, // header: key 0x01, seq 0x2a
     0x0c, // protocol_version 12
     0x88, 0x8e, 0x98, 0xa8, 0xc0, 0xe0, 0x80, 0x81, 0x01, // schema_hash varint
@@ -60,12 +63,36 @@ const REPLY: &[u8] = &[
     0x05, b'0', b'.', b'1', b'.', b'0', // firmware
 ];
 
+/// Today's reply: the frozen core, then the appended image id (4 fixed
+/// bytes, little-endian).
+const REPLY: &[u8] = &[
+    0x00, 0x01, 0x2a, // header: key 0x01, seq 0x2a
+    0x0c, // protocol_version 12
+    0x88, 0x8e, 0x98, 0xa8, 0xc0, 0xe0, 0x80, 0x81, 0x01, // schema_hash varint
+    0x00, // build_hash 0
+    0x0c, b'q', b'0', b'e', b'y', b's', b'k', b'1', b's', b'8', b'7', b'e', b'x', // device id
+    0x05, b'0', b'.', b'1', b'.', b'0', // firmware
+    0x4d, 0x3c, 0x2b, 0x1a, // image id 0x1a2b3c4d (K-475)
+];
+
 #[test]
 fn identify_reply_datagram() {
     assert_eq!(reply(), REPLY);
+    assert_eq!(&REPLY[..CORE_REPLY.len()], CORE_REPLY);
     let (h, body) = split(REPLY).unwrap();
     assert_eq!(h.key, Identify::RESP_ID);
     assert_eq!(identity::decode_identity(body).unwrap(), identity());
+    // A device from before the image id still decodes, with none.
+    let (_, body) = split(CORE_REPLY).unwrap();
+    let old = identity::decode_identity(body).unwrap();
+    assert_eq!(old.image_id, ImageId::NONE);
+    assert_eq!(
+        Identity {
+            image_id: identity().image_id,
+            ..old
+        },
+        identity()
+    );
 }
 
 #[test]
@@ -91,7 +118,9 @@ fn identify_reply_cobs_frame() {
     want.append(&mut block);
     want.push(0x00);
     assert_eq!(&out[..n], &want[..]);
-    assert_eq!(crc, 0xf38a, "CRC-16/CCITT-FALSE of the golden reply");
+    assert_eq!(crc, 0x76b3, "CRC-16/CCITT-FALSE of the golden reply");
+    // The core-only reply of a device from before the image id.
+    assert_eq!(kiseki_link::cobs::crc16(CORE_REPLY), 0xf38a);
 }
 
 #[test]
@@ -109,8 +138,8 @@ fn identify_reply_can_fragments() {
         want.push([&[ctr | if last { 0x40 } else { 0 }][..], c].concat());
     }
     assert_eq!(frames, want);
-    assert_eq!(frames.len(), 5);
-    assert_eq!(frames[0], [0x80, 0x00, 33, 0x00, 0x01, 0x2a, 0x0c, 0x88]);
+    assert_eq!(frames.len(), 6);
+    assert_eq!(frames[0], [0x80, 0x00, 37, 0x00, 0x01, 0x2a, 0x0c, 0x88]);
 }
 
 /// A device answers an identify whatever the sequence-number width the

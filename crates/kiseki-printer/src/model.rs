@@ -381,6 +381,7 @@ pub(crate) fn device(s: &Statics, name: &str, look: Option<&Look<'_>>) -> Device
         drivers_unreleased: look
             .filter(|_| st.is_some())
             .map(|l| l.status.unreleased.iter().any(|u| u == name)),
+        image_id: st.and_then(|d| d.image_id.known().map(|_| d.image_id.to_string())),
         clock_ppm: diag.as_ref().map(|d| d.clock_ppm),
         clock_uncertainty_us: diag.as_ref().map(|d| d.clock_uncertainty_us),
         clock_samples: diag.as_ref().map(|d| d.clock_samples),

@@ -132,11 +132,18 @@ ks gcode M114
 printer ender3-skr-mini-test-fixture: idle
 machine configured
 position X not homed Y not homed Z not homed
-device main (btt-skr-mini-e3-v3.0): connected
+device main (btt-skr-mini-e3-v3.0): connected, image id 1a2b3c4d
 heater hotend: 22.0 / 0 °C
 ...
 X:50.0000 Y:50.0000 Z:? E:0.0000 (not homed: Z)
 ```
+
+A device line ends with the image id the board reported: which firmware
+image it runs, the `image id:` line of `cargo fw build`. The simulator and
+firmware older than the image id report none, and the line ends at
+`connected`. The API has it as `machine.devices[].image_id` and
+`devices.<name>.image_id`. The daemon only shows it: it does not compare
+it with any image (the flash's come-back check does that).
 
 `ks` connects to `$XDG_RUNTIME_DIR/kiseki.sock`; `--socket SOCK`
 names another socket.

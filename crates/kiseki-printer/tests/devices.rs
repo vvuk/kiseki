@@ -57,12 +57,17 @@ struct Rig {
 
 impl Rig {
     fn new(seed: u64, present: bool, files: &[(&str, &str)], tap: Option<Sink>) -> Rig {
-        Rig::build(seed, present, files, tap, None)
+        Rig::build(seed, present, files, tap, None, None)
     }
 
     /// A device whose image reports `hash` as its build hash.
     fn with_hash(seed: u64, hash: u64) -> Rig {
-        Rig::build(seed, true, &[], None, Some(hash))
+        Rig::build(seed, true, &[], None, Some(hash), None)
+    }
+
+    /// A device whose image reports `id` as its image id (K-475).
+    fn with_image_id(seed: u64, id: kiseki_proto::ImageId) -> Rig {
+        Rig::build(seed, true, &[], None, None, Some(id))
     }
 
     fn build(
@@ -71,6 +76,7 @@ impl Rig {
         files: &[(&str, &str)],
         tap: Option<Sink>,
         hash: Option<u64>,
+        image_id: Option<kiseki_proto::ImageId>,
     ) -> Rig {
         let dir = std::env::temp_dir().join(format!(
             "kiseki-printer-dev-{}-{}",
@@ -88,6 +94,7 @@ impl Rig {
             seed,
             start: Some([100.0, 100.0, 10.0]),
             board_hash: vec![hash],
+            image_id: vec![image_id],
             ..SimOptions::default()
         });
         let present = Arc::new(AtomicBool::new(present));
@@ -205,6 +212,33 @@ fn events(c: &LocalClient) -> Vec<kiseki_api::Event> {
             _ => None,
         })
         .collect()
+}
+
+/// K-475: the image id a device reports at bring-up is in the state
+/// document (`machine.devices[].image_id`), the object model
+/// (`devices.<name>.image_id`) and the status text; a device that reports
+/// none (the simulator by default, firmware older than the field) shows
+/// `null` and no text.
+#[test]
+fn the_image_id_is_in_the_status() {
+    let r = Rig::with_image_id(31, kiseki_proto::ImageId::from_u32(0x1a2b_3c4d));
+    let c = r.client();
+    let d = wait(&c, 5, |d| d.summary == Summary::Idle);
+    let m = d.machine.as_ref().unwrap();
+    assert_eq!(m.devices[0].image_id.as_deref(), Some("1a2b3c4d"), "{m:?}");
+    let text = kiseki_api::text::status_text("ender3", &d);
+    assert!(
+        text.contains("device main (") && text.contains("): connected, image id 1a2b3c4d"),
+        "{text}"
+    );
+    drop(c);
+    drop(r);
+    let r = Rig::new(32, true, &[], None);
+    let c = r.client();
+    let d = wait(&c, 5, |d| d.summary == Summary::Idle);
+    let m = d.machine.as_ref().unwrap();
+    assert_eq!(m.devices[0].image_id, None, "{m:?}");
+    assert!(!kiseki_api::text::status_text("ender3", &d).contains("image id"));
 }
 
 #[test]

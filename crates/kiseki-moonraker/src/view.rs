@@ -990,6 +990,7 @@ pub(crate) mod tests {
                         board: "skr-mini-e3-v3".into(),
                         link_failed: None,
                         drivers_unreleased: None,
+                        image_id: None,
                         clock_ppm: Some(-3.5),
                         clock_uncertainty_us: None,
                         clock_samples: None,

@@ -127,6 +127,8 @@ export interface DeviceState {
   link_failed: S;
   /** faulted: driver release started, not yet confirmed */
   drivers_unreleased: boolean;
+  /** the firmware image the device runs (8 hex digits); null: not known */
+  image_id: S;
 }
 
 export interface MachineState {
@@ -989,6 +991,7 @@ export interface DeviceObj {
   board: string;
   link_failed: S;
   drivers_unreleased: boolean | null;
+  image_id: S;
   clock_ppm: N;
   clock_uncertainty_us: N;
   clock_samples: N;

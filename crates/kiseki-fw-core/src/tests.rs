@@ -49,7 +49,14 @@ impl StepOutput for Mock {
         }
     }
 }
-impl DeviceIdentity for Mock {}
+impl DeviceIdentity for Mock {
+    fn image_id(&self) -> kiseki_proto::ImageId {
+        kiseki_proto::ImageId::from_u32(MOCK_IMAGE_ID)
+    }
+}
+
+/// The image id the mock board reports (K-475).
+const MOCK_IMAGE_ID: u32 = 0x0a0b_0c0d;
 impl crate::EddyProbes for Mock {}
 impl crate::Leds for Mock {}
 impl crate::Accelerometers for Mock {}
@@ -1204,6 +1211,38 @@ fn bootloader_refused_while_moving_then_accepted_after_halt() {
     // Nothing more is answered.
     req(&mut d, &mut o, Identify::REQ_ID, &());
     assert!(o.0.is_empty());
+}
+
+/// K-475: identify carries the board's image id whatever the sequence
+/// number width the request used (the reply fits the smallest message
+/// even after a 4-byte one: `kiseki_proto::identity::IDENTITY_REPLY_MAX`).
+#[test]
+fn identify_carries_the_image_id_at_every_sequence_width() {
+    let mut d = dev();
+    for seq in [
+        VarSeq::Seq1(7),
+        VarSeq::Seq2(0x1234),
+        VarSeq::Seq4(0x1234_5678),
+    ] {
+        let mut o = Out::default();
+        let mut buf = [0u8; 16];
+        let n = Header {
+            key: Identify::REQ_ID,
+            seq_no: seq,
+        }
+        .write_to_slice(&mut buf)
+        .unwrap();
+        d.handle(&buf[..n], &mut o);
+        assert_eq!(o.0.len(), 1, "{seq:?}");
+        let (h, body) = split(&o.0[0]).unwrap();
+        assert_eq!((h.key, h.seq_no), (Identify::RESP_ID, seq));
+        let id = kiseki_proto::identity::decode_identity(body).unwrap();
+        assert_eq!(
+            id.image_id,
+            kiseki_proto::ImageId::from_u32(MOCK_IMAGE_ID),
+            "{seq:?}"
+        );
+    }
 }
 
 #[test]

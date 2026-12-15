@@ -773,6 +773,7 @@ mod tests {
                 build_hash: 0,
                 device_id: DeviceId::new("t").unwrap(),
                 firmware: FirmwareVersion::default(),
+                image_id: kiseki_proto::ImageId::NONE,
             };
             let n = encode(&mut buf, Identify::RESP_ID, 1, &id).unwrap();
             kiseki_link::Link::send(&mut dev, &buf[..n]).unwrap();

@@ -48,6 +48,7 @@ pub(crate) fn machine_state(s: &Status) -> MachineState {
                 board: d.board.clone(),
                 link_failed: d.link_failed.clone(),
                 drivers_unreleased: s.unreleased.contains(&d.name),
+                image_id: d.image_id.known().map(|_| d.image_id.to_string()),
             })
             .collect(),
         lock_hold_max_s: 0.0,

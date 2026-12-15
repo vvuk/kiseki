@@ -369,9 +369,15 @@ pub fn status_text(printer: &str, d: &StateDoc) -> String {
             );
         }
         for dev in &m.devices {
+            // The image the device runs (K-475), when it said.
+            let image = dev
+                .image_id
+                .as_deref()
+                .map(|i| format!(", image id {i}"))
+                .unwrap_or_default();
             match &dev.link_failed {
                 None => {
-                    let _ = writeln!(s, "device {} ({}): connected", dev.name, dev.board);
+                    let _ = writeln!(s, "device {} ({}): connected{image}", dev.name, dev.board);
                 }
                 Some(e) => {
                     let _ = writeln!(

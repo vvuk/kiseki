@@ -512,6 +512,11 @@ pub struct DeviceStatus {
     pub samples: usize,
     /// Link failure, if any.
     pub link_failed: Option<String>,
+    /// The image id the device reported at bring-up (K-475;
+    /// `kiseki_proto::ImageId::NONE` when it sent none). Shown only:
+    /// bring-up compares it with nothing (user decision 2026-12-15; the
+    /// daemon has no image to compare with).
+    pub image_id: kiseki_proto::ImageId,
     /// Link counters of the host side (the relay hub): messages written
     /// to the link (client and priority), bytes of the client messages
     /// (datagram bytes before link framing), datagrams and bytes read.
@@ -1979,6 +1984,10 @@ impl Machine {
                     uncertainty: d.clock.uncertainty(now),
                     samples: d.clock.len(),
                     link_failed: g.hub.link_failed(i),
+                    image_id: d
+                        .client
+                        .identity()
+                        .map_or(kiseki_proto::ImageId::NONE, |id| id.image_id),
                     link: g.hub.link_stats(i).unwrap_or_default(),
                 })
                 .collect(),

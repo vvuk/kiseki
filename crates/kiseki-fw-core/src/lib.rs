@@ -446,6 +446,19 @@ pub trait DeviceIdentity {
     fn firmware_version(&self) -> FirmwareVersion {
         FirmwareVersion::new(env!("CARGO_PKG_VERSION")).unwrap_or_default()
     }
+    /// Which image this is (`kiseki_proto::ImageId`, K-475): the value
+    /// `ks-fw build` wrote into the image after the link. Default
+    /// [`ImageId::NONE`] (not known), as for the simulator.
+    fn image_id(&self) -> ImageId {
+        ImageId::NONE
+    }
+    /// The schema hash reported by Identify and Describe: this build's
+    /// [`kiseki_proto::SCHEMA_HASH`]. Only the simulator overrides it, to
+    /// stand for firmware built from other sources (the flash's come-back
+    /// tests, K-475/K-505).
+    fn schema_hash(&self) -> u64 {
+        kiseki_proto::SCHEMA_HASH
+    }
 }
 
 /// Everything a board provides.

@@ -101,6 +101,19 @@ fn bench_suffix(
     old_suffix: bool,
     new_suffix: bool,
 ) -> Bench {
+    bench_with(uid, kiseki, back, old_suffix, new_suffix, |_| {})
+}
+
+/// [`bench_suffix`] with `new` applied to the new image's simulated device
+/// (its schema hash, its image id).
+fn bench_with(
+    uid: &[u8],
+    kiseki: bool,
+    back: Option<u64>,
+    old_suffix: bool,
+    new_suffix: bool,
+    new: impl Fn(&mut SimConfig) + Send + Sync + 'static,
+) -> Bench {
     let clock = World::new(11);
     let bus = MemCanBus::new(&clock, 11);
     bus.set_latency(Duration::from_micros(150), Duration::from_micros(50));
@@ -139,7 +152,9 @@ fn bench_suffix(
             && !came.swap(true, Ordering::SeqCst)
             && let Some(h) = back
         {
-            let dev = spawn_can_virtual(b2.endpoint(), &c2, sim_cfg_suffix(&uid2, h, new_suffix));
+            let mut cfg = sim_cfg_suffix(&uid2, h, new_suffix);
+            new(&mut cfg);
+            let dev = spawn_can_virtual(b2.endpoint(), &c2, cfg);
             d2.lock().unwrap().push(dev);
         }
     });
@@ -780,6 +795,89 @@ fn run_prebuilt(e: &mut CanEnv) -> Result<String, Failure> {
     p.timeouts.come_back = Duration::from_secs(3);
     p.timeouts.bootloader = Duration::from_secs(3);
     flash(&p, e)
+}
+
+/// K-475 on CAN: the image written carries an image id and the board
+/// comes back with the right id and build hash but no image id (the
+/// simulated board here, as firmware older than the field): the come-back
+/// check fails, after the write.
+#[test]
+fn image_id_is_checked_at_the_can_come_back() {
+    let mut e = CanEnv::new(bench(&UID, true, Some(NEW)));
+    let mut code = image();
+    code.resize(code.len().max(28), 0x5a);
+    e.elf = crate::image::tests::stamped_firmware_elf(START, &code, NEW);
+    let want = crate::image::image_id(&e.elf).unwrap().unwrap();
+    let r = run_prebuilt(&mut e).unwrap_err();
+    assert_eq!(r.kind, ExitKind::Failed);
+    assert!(
+        r.message
+            .to_string()
+            .contains(&format!("came back with image id none, not {want}")),
+        "{}",
+        r.message
+    );
+    assert!(e.b.node.lock().unwrap().dev.completed, "written first");
+}
+
+/// K-475 with K-505 on CAN: the board comes back under the new id with
+/// this run's build hash but another schema (a tool built from other
+/// sources than the image). The image id decides: the id written is a
+/// success with a notice; another id is the image-id failure; an image
+/// without an id keeps K-505's "cannot check it".
+#[test]
+fn another_schema_at_the_can_come_back_is_decided_by_the_image_id() {
+    let mut code = image();
+    code.resize(code.len().max(28), 0x5a);
+    let stamped = crate::image::tests::stamped_firmware_elf(START, &code, NEW);
+    let want = crate::image::image_id(&stamped).unwrap().unwrap();
+    let other = kiseki_proto::ImageId::from_u32(want.get() ^ 1);
+    let on = |image_id: kiseki_proto::ImageId, elf: &[u8]| {
+        let mut e = CanEnv::new(bench_with(&UID, true, Some(NEW), false, false, move |c| {
+            c.resources.schema_hash = kiseki_proto::SCHEMA_HASH ^ 1;
+            c.resources.image_id = image_id;
+        }));
+        e.elf = elf.to_vec();
+        let r = run_prebuilt(&mut e);
+        (r, e)
+    };
+    // The image written: a success, with a notice on the schema.
+    let (r, e) = on(want, &stamped);
+    assert!(
+        r.as_ref().is_ok_and(|m| m.contains("ready as 'tool'")),
+        "{r:?}\n{:#?}",
+        e.log
+    );
+    assert!(
+        e.log.iter().any(
+            |l| l.contains("came back with the image id of the image written")
+                && l.contains("not this tool's")
+        ),
+        "{:#?}",
+        e.log
+    );
+    // Other code: the image-id failure, not "most likely written".
+    let (r, _) = on(other, &stamped);
+    let m = r.unwrap_err();
+    assert_eq!(m.kind, ExitKind::Failed);
+    let m = m.message.to_string();
+    assert!(
+        m.contains(&format!("came back with image id {other}, not {want}"))
+            && !m.contains("most likely written"),
+        "{m}"
+    );
+    // No image id in the image: K-505's message.
+    let (r, _) = on(
+        other,
+        &crate::image::tests::firmware_elf(START, &image(), NEW),
+    );
+    let m = r.unwrap_err();
+    assert_eq!(m.kind, ExitKind::Failed);
+    let m = m.message.to_string();
+    assert!(
+        m.contains("but on schema") && m.contains("most likely written"),
+        "{m}"
+    );
 }
 
 #[test]

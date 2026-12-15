@@ -519,6 +519,7 @@ fn kinds() -> Vec<(&'static str, Object)> {
                 board: "btt-manta-m8p-v2.0".into(),
                 link_failed: Some("timeout".into()),
                 drivers_unreleased: Some(true),
+                image_id: Some("1a2b3c4d".into()),
                 clock_ppm: Some(-12.5),
                 clock_uncertainty_us: Some(3.5),
                 clock_samples: Some(40),

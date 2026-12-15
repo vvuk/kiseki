@@ -78,6 +78,8 @@ pub fn run(plan: &Plan, repo: &Path, out: Option<&Path>) -> Result<(), String> {
         return Ok(());
     }
     let _ = writeln!(kiseki_term::stdout(), "elf: {}", plan.elf.display());
+    let id = stamp(&plan.elf)?;
+    let _ = writeln!(kiseki_term::stdout(), "image id: {id}");
     if plan.frame_check {
         check_stack_frames(repo, &plan.elf)?;
     }
@@ -98,6 +100,35 @@ pub fn run(plan: &Plan, repo: &Path, out: Option<&Path>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Write the image id into the linked ELF (K-475,
+/// `kiseki_flash::image::stamp_image_id`): after the link, before the UF2
+/// and every copy, so each carries it. Idempotent, so an ELF cargo did not
+/// relink keeps its id; the file is replaced (atomically, by a rename) only
+/// when it changes.
+/// Returns the id as shown (eight hex digits).
+pub fn stamp(elf: &Path) -> Result<String, String> {
+    let mut bytes = std::fs::read(elf).map_err(|e| format!("{}: {e}", elf.display()))?;
+    let before = bytes.clone();
+    let id = kiseki_flash::image::stamp_image_id(&mut bytes)
+        .map_err(|e| format!("{}: cannot write the image id: {e}", elf.display()))?;
+    if bytes != before {
+        // A temporary file beside it, then a rename: another `ks-fw`
+        // reading the shared target ELF sees the old file or the new one,
+        // never a truncated one (K-475 review finding 8).
+        let tmp = elf.with_extension(format!("stamp-{}", std::process::id()));
+        let err = |e: std::io::Error| format!("{}: {e}", tmp.display());
+        std::fs::write(&tmp, &bytes).map_err(err)?;
+        let renamed = std::fs::metadata(elf)
+            .and_then(|m| std::fs::set_permissions(&tmp, m.permissions()))
+            .and_then(|()| std::fs::rename(&tmp, elf));
+        if let Err(e) = renamed {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("{}: {e}", elf.display()));
+        }
+    }
+    Ok(id.to_string())
 }
 
 /// Exit status of `fw/check-stack-frames.sh` when it cannot find an LLVM

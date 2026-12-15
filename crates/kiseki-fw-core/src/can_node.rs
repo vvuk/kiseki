@@ -183,6 +183,7 @@ mod tests {
             build_hash: 3,
             device_id: kiseki_proto::DeviceId::new("x").unwrap(),
             firmware: kiseki_proto::FirmwareVersion::default(),
+            image_id: kiseki_proto::ImageId::from_u32(0x0102_0304),
         };
         let len = identity_reply(&id, &mut b);
         n.set_identity(&b[..len]);

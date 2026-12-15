@@ -293,6 +293,13 @@ pub struct SimResources {
     pub pins: u8,
     /// Board hash reported at Identify.
     pub board_hash: u64,
+    /// Image id reported at Identify (K-475): `ImageId::NONE` by default,
+    /// as a simulated device has no image; tests set one.
+    pub image_id: kiseki_proto::ImageId,
+    /// Schema hash reported at Identify and Describe: this build's
+    /// `SCHEMA_HASH` by default; a test sets another to stand for firmware
+    /// built from other sources.
+    pub schema_hash: u64,
     /// Motors that keep their index but are not driven (bit i = motor i):
     /// a firmware image built with `unused-motors`.
     pub unavailable_motors: u8,
@@ -332,6 +339,8 @@ impl Default for SimResources {
             external_pulls: Vec::new(),
             pins: 4,
             board_hash: 0,
+            image_id: kiseki_proto::ImageId::NONE,
+            schema_hash: kiseki_proto::SCHEMA_HASH,
             unavailable_motors: 0,
             line_chips: [None; 8],
             spi_chips: 0,
@@ -467,6 +476,8 @@ impl SimResources {
             external_pulls: table.iter().map(|s| s.external_pull).collect(),
             pins: 0,
             board_hash: device.build_hash(),
+            image_id: kiseki_proto::ImageId::NONE,
+            schema_hash: kiseki_proto::SCHEMA_HASH,
             unavailable_motors,
             line_chips,
             spi_chips,
@@ -1430,6 +1441,12 @@ impl DeviceIdentity for SimHal {
     }
     fn device_id(&self) -> kiseki_proto::DeviceId {
         self.device_id
+    }
+    fn image_id(&self) -> kiseki_proto::ImageId {
+        self.resources.image_id
+    }
+    fn schema_hash(&self) -> u64 {
+        self.resources.schema_hash
     }
 }
 

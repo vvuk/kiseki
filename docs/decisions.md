@@ -490,6 +490,17 @@ history at revision `d90c92ab`.
     is refused unless `--force-firmware-change`. A prebuilt `--elf` that
     differs only in the config hash is a notice.
     `--allow-firmware-mismatch` is not a flashing flag.
+- The device reports an **image id** (user, 2026-12-15, K-475): a wire
+  field after the frozen identify core, 32 bits of a hash of the image's
+  loadable bytes written by `ks-fw build`; it takes the whole identify
+  extension budget, so a further identify extension does not fit (it goes
+  in `kiseki/describe`). Shown by identify, `devices` and the daemon's
+  status; the daemon's bring-up only shows it, never compares it. The
+  flash's come-back check requires the written image's id, with no flag
+  to skip a mismatch; a board reporting none for an image with an id is a
+  failure; this run's build hash on another schema with the right image
+  id is a success with a notice (supersedes K-505's "not a success" for
+  images with an id).
 - CLI colour goes through `anstyle` and `anstream` (user, 2026-12-14,
   K-747): the programs' styles are `anstyle` values written into the
   strings, and the output streams (`kiseki-term`) strip them per stream

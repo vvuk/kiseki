@@ -61,7 +61,7 @@ synchronisation across two devices (`home`, `home-sim`, `sync-toggle`).
 ## identify
 
 ```text
-id sim  build hash 0000000000000000  firmware 0.1.0  compatible
+id sim  build hash 0000000000000000  image id none  firmware 0.1.0  compatible
 DeviceInfo { schema_hash: ..., protocol_version: 12, board_hash: 0, link: Virtual,
     caps: Capabilities { tick_rate_hz: 10000000, motion_tick_ticks: 500, motors: 3, ... max_steps_per_tick: 25, ... }, uid_hash: 0 }
 SystemInfo { bootloader: Simulated, reset_cause: ResetCause { ... }, watchdog: true, bench: false }
@@ -69,7 +69,8 @@ SystemInfo { bootloader: Simulated, reset_cause: ResetCause { ... }, watchdog: t
 
 | field | meaning |
 |---|---|
-| first line | The device id, build hash and firmware version. `compatible` means the firmware's protocol matches this host. |
+| first line | The device id, build hash, image id and firmware version. `compatible` means the firmware's protocol matches this host. |
+| image id | Which firmware image the board runs: eight hex digits, the same as the `image id:` line `cargo fw build` printed for that image. Two images of other code for the same board and options have the same build hash but different image ids. `none` from firmware older than the image id, from an image built without `cargo fw`, and from the simulator. `ks-device devices` shows it too (USB with `--details`, and CAN). |
 | `board_hash` | The build hash: the board file, link and firmware options of the image. |
 | `tick_rate_hz`, `motion_tick_ticks` | The device's clock rate and the length of a motion tick in clock ticks. An STM32G0 has 8 MHz and 800 (10 kHz); an H723 has 400 (20 kHz). |
 | `max_steps_per_tick` | The step limit per motor per motion tick. |

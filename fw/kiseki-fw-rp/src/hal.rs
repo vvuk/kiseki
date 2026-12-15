@@ -126,6 +126,12 @@ impl DeviceIdentity for Hal {
         }
     }
 
+    fn image_id(&self) -> kiseki_proto::ImageId {
+        // Written after the link (K-475): loaded, not folded.
+        kiseki_proto::ImageId::from_u32(
+            core::hint::black_box(&crate::IMAGE_ID).load(core::sync::atomic::Ordering::Relaxed),
+        )
+    }
     fn firmware_version(&self) -> FirmwareVersion {
         // A test image from a placeholder board file says so.
         let v = if crate::board::PLACEHOLDER {

@@ -359,10 +359,11 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
     pub(crate) fn identity<H: LinkHal>(&self, hal: &H) -> Identity {
         Identity {
             protocol_version: PROTOCOL_VERSION,
-            schema_hash: SCHEMA_HASH,
+            schema_hash: hal.schema_hash(),
             build_hash: self.cfg.board_hash,
             device_id: hal.device_id(),
             firmware: hal.firmware_version(),
+            image_id: hal.image_id(),
         }
     }
 
@@ -766,7 +767,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             self.reply(out, &hdr, Identify::RESP_ID, &id);
         } else if *k == Describe::REQ_ID {
             let info = DeviceInfo {
-                schema_hash: SCHEMA_HASH,
+                schema_hash: hal.schema_hash(),
                 protocol_version: PROTOCOL_VERSION,
                 board_hash: self.cfg.board_hash,
                 link: self.cfg.link,

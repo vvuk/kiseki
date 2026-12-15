@@ -65,6 +65,7 @@ fn ident(id: &str, hash: u64, schema: u64) -> Identity {
         build_hash: hash,
         device_id: DeviceId::new(id).unwrap(),
         firmware: FirmwareVersion::new("0.1.0").unwrap(),
+        image_id: kiseki_proto::ImageId::NONE,
     }
 }
 
@@ -532,6 +533,215 @@ fn same_build_hash_on_another_schema_names_the_schema() {
             && !m.contains("started an image other than"),
         "{m}"
     );
+}
+
+/// K-475: a board that comes back with the right id and build hash but
+/// another image id runs other code than the image written: a failure.
+/// The right image id passes; an image without one (from before the image
+/// id, or never stamped) is not checked, so an old board's `none` passes
+/// there.
+#[test]
+fn wrong_image_id_after_is_a_failure() {
+    let dir = std::env::temp_dir().join(format!("kiseki-flash-image-id-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("fw.elf");
+    let elf = crate::image::tests::stamped_firmware_elf(0x0800_2000, &[3u8; 256], HASH);
+    let want = crate::image::image_id(&elf).unwrap().unwrap();
+    std::fs::write(&path, &elf).unwrap();
+    let t = Target {
+        elf: path.clone(),
+        ..target("im-1")
+    };
+    let back = |image_id| {
+        let mut f = Fake::new("im-1");
+        let mut d = dev("im-1", HASH);
+        d.ident = d.ident.map(|i| Identity { image_id, ..i });
+        f.after.insert("/dev/ttyACM1".into(), ("im-1".into(), d));
+        f
+    };
+    // Other code: refused at the come-back.
+    let other = kiseki_proto::ImageId::from_u32(want.get() ^ 1);
+    let e = run(t.clone(), probe_req(), &mut back(other)).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    let m = e.message.to_string();
+    assert!(
+        m.contains(&format!("came back with image id {other}, not {want}")),
+        "{m}"
+    );
+    // Firmware older than the image id reports none: also not the image.
+    let e = run(
+        t.clone(),
+        probe_req(),
+        &mut back(kiseki_proto::ImageId::NONE),
+    )
+    .unwrap_err();
+    assert!(e.message.to_string().contains("image id none"), "{e}");
+    // The image written.
+    let ok = run(t.clone(), probe_req(), &mut back(want)).unwrap();
+    assert!(ok.contains("ready as"), "{ok}");
+    // An image from before the image id: not checked.
+    std::fs::write(
+        &path,
+        crate::image::tests::firmware_elf(0x0800_2000, &[3u8; 256], HASH),
+    )
+    .unwrap();
+    run(t.clone(), probe_req(), &mut back(other)).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// K-475 with K-505: this run's build hash under the new id on another
+/// schema, from an image with an image id. The image id decides (user
+/// decision 2026-12-15): the id written is a success with a notice that
+/// only the schema differs; another id (or none) is the image-id failure.
+/// Without an id in the image K-505's message stays (the test above).
+#[test]
+fn another_schema_is_decided_by_the_image_id() {
+    let dir = std::env::temp_dir().join(format!("kiseki-flash-schema-id-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("fw.elf");
+    let elf = crate::image::tests::stamped_firmware_elf(0x0800_2000, &[3u8; 256], HASH);
+    let want = crate::image::image_id(&elf).unwrap().unwrap();
+    std::fs::write(&path, &elf).unwrap();
+    let t = Target {
+        elf: path.clone(),
+        ..target("im-9")
+    };
+    let back = |image_id| {
+        let mut f = Fake::new("im-9");
+        let mut d = dev("im-9", HASH);
+        d.ident = Some(Identity {
+            image_id,
+            ..ident("im-9", HASH, SCHEMA_HASH ^ 1)
+        });
+        f.after.insert("/dev/ttyACM1".into(), ("im-9".into(), d));
+        f
+    };
+    // The image written: a success, the schema named in a notice.
+    let mut f = back(want);
+    let ok = run(t.clone(), probe_req(), &mut f).unwrap();
+    assert!(ok.contains("ready as 'im-9'"), "{ok}");
+    assert!(
+        f.log().iter().any(
+            |l| l.contains("came back with the image id of the image written")
+                && l.contains("not this tool's")
+        ),
+        "{:#?}",
+        f.log()
+    );
+    // Other code, or no id: the image-id failure, not "most likely written".
+    for got in [
+        kiseki_proto::ImageId::from_u32(want.get() ^ 1),
+        kiseki_proto::ImageId::NONE,
+    ] {
+        let e = run(t.clone(), probe_req(), &mut back(got)).unwrap_err();
+        assert_eq!(e.kind, ExitKind::Failed);
+        let m = e.message.to_string();
+        assert!(
+            m.contains(&format!("came back with image id {got}, not {want}"))
+                && !m.contains("most likely written"),
+            "{m}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// K-475 review finding 3: an image without a usable image id says that
+/// the come-back cannot compare ids (unstamped, from before the image id,
+/// or a malformed static in an image built here); a prebuilt `--elf` with
+/// a malformed static is refused before anything is touched.
+#[test]
+fn an_image_without_a_usable_image_id_is_named() {
+    let dir = std::env::temp_dir().join(format!("kiseki-flash-no-id-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("fw.elf");
+    let t = Target {
+        elf: path.clone(),
+        ..target("ni-1")
+    };
+    let note = "the come-back check cannot compare image ids for it";
+    let back = || {
+        let mut f = Fake::new("ni-1");
+        let d = dev("ni-1", HASH);
+        f.after.insert("/dev/ttyACM1".into(), ("ni-1".into(), d));
+        f
+    };
+    let hash_sym = (
+        "_RNvCs646AefCybHB_15kiseki_fw_stm3216IMAGE_BUILD_HASH",
+        0x0800_2010,
+        8,
+    );
+    let mut code = [3u8; 256];
+    code[16..24].copy_from_slice(&HASH.to_le_bytes());
+    // As the firmware is built: `ImageId::UNSTAMPED`.
+    code[24..28].copy_from_slice(&[0xff; 4]);
+    let unstamped = crate::image::tests::elf_with_symbols(
+        &[(0x0800_2000, &code)],
+        &[hash_sym, ("IMAGE_ID", 0x0800_2018, 4)],
+    );
+    let malformed = crate::image::tests::elf_with_symbols(
+        &[(0x0800_2000, &code)],
+        &[hash_sym, ("IMAGE_ID", 0x0800_2018, 8)],
+    );
+    for (what, elf) in [
+        (
+            "from before the image id",
+            crate::image::tests::firmware_elf(0x0800_2000, &[3u8; 256], HASH),
+        ),
+        ("never stamped", unstamped),
+        ("malformed, built here", malformed.clone()),
+    ] {
+        std::fs::write(&path, &elf).unwrap();
+        let mut f = back();
+        run(t.clone(), probe_req(), &mut f).unwrap();
+        assert!(
+            f.log()
+                .iter()
+                .any(|l| l.contains("mcu: the image has no image id") && l.contains(note)),
+            "{what}: {:#?}",
+            f.log()
+        );
+    }
+    // A stamped image: no such line.
+    std::fs::write(
+        &path,
+        crate::image::tests::stamped_firmware_elf(0x0800_2000, &[3u8; 256], HASH),
+    )
+    .unwrap();
+    let mut f = back();
+    let want = crate::image::image_id(&std::fs::read(&path).unwrap())
+        .unwrap()
+        .unwrap();
+    f.after
+        .get_mut("/dev/ttyACM1")
+        .unwrap()
+        .1
+        .ident
+        .as_mut()
+        .unwrap()
+        .image_id = want;
+    run(t.clone(), probe_req(), &mut f).unwrap();
+    assert!(!f.log().iter().any(|l| l.contains(note)), "{:#?}", f.log());
+    // A prebuilt image with a malformed static: refused, nothing touched.
+    std::fs::write(&path, &malformed).unwrap();
+    let mut f = back();
+    let e = run(
+        Target {
+            prebuilt: true,
+            ..t.clone()
+        },
+        probe_req(),
+        &mut f,
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(
+        e.message
+            .to_string()
+            .contains("not an image built by `ks-fw`"),
+        "{e}"
+    );
+    assert!(f.log().is_empty(), "{:?}", f.log());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

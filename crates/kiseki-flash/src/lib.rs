@@ -544,6 +544,11 @@ pub struct FlashPlan {
     pub new_id: Option<String>,
     /// Timeouts.
     pub timeouts: Timeouts,
+    /// The image id the board must come back with (K-475): the one in the
+    /// image written, read with it when the flash runs (`None` before
+    /// that, and for an image from before the image id or never stamped:
+    /// then not checked).
+    pub image_id: Option<kiseki_proto::ImageId>,
 }
 
 impl FlashPlan {
@@ -1062,6 +1067,7 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
                 finding: Finding::ProbeOnly { why },
                 new_id,
                 timeouts: Timeouts::default(),
+                image_id: None,
             });
         }
     }
@@ -1109,6 +1115,7 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
         finding,
         new_id,
         timeouts,
+        image_id: None,
     })
 }
 
