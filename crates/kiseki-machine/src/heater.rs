@@ -303,7 +303,7 @@ impl HeaterRt {
             })?;
         let (controller, model, fan_name): (Box<dyn Controller>, _, _) = match &h.control {
             ControlConfig::BangBang { hysteresis, lead } => {
-                let lead = lead.unwrap_or(if h.bed { 0.0 } else { DEFAULT_LEAD_S });
+                let lead = lead.unwrap_or(default_lead(h));
                 (Box::new(BangBang::with_lead(*hysteresis, lead)), None, None)
             }
             ControlConfig::Model {
@@ -329,23 +329,7 @@ impl HeaterRt {
                 )
             }
         };
-        let r = &h.runaway;
-        let base = if h.bed {
-            MonitorParams::bed()
-        } else {
-            MonitorParams::hotend()
-        };
-        let monitor = Monitor::new(MonitorParams {
-            heating_window: r.heating_window,
-            heating_rise: r.heating_rise,
-            heating_duty: 0.9,
-            hold_band: r.hold_band,
-            hold_time: r.hold_time,
-            stuck_rise: r.stuck_rise,
-            stuck_grace: r.stuck_grace,
-            passive_ceiling: r.passive_ceiling,
-            ..base
-        });
+        let monitor = Monitor::new(monitor_params(h));
         Ok(HeaterRt {
             cfg: h.clone(),
             device_cfg: dc,
@@ -579,6 +563,38 @@ impl HeaterRt {
 /// before the configuration reply still show the heater disarmed).
 const REARM_GRACE: u8 = 2;
 
+/// A bang-bang controller's `lead` when the config sets none: 0 for a
+/// bed-like kind, [`DEFAULT_LEAD_S`] for a `hotend` (by kind, K-792).
+fn default_lead(h: &HeaterConfig) -> f64 {
+    if h.kind.bed_like() {
+        0.0
+    } else {
+        DEFAULT_LEAD_S
+    }
+}
+
+/// The host's runaway rules of heater `h`: its config's `runaway` values
+/// over the base of its kind (the bed's for a bed-like kind, K-792).
+fn monitor_params(h: &HeaterConfig) -> MonitorParams {
+    let r = &h.runaway;
+    let base = if h.kind.bed_like() {
+        MonitorParams::bed()
+    } else {
+        MonitorParams::hotend()
+    };
+    MonitorParams {
+        heating_window: r.heating_window,
+        heating_rise: r.heating_rise,
+        heating_duty: 0.9,
+        hold_band: r.hold_band,
+        hold_time: r.hold_time,
+        stuck_rise: r.stuck_rise,
+        stuck_grace: r.stuck_grace,
+        passive_ceiling: r.passive_ceiling,
+        ..base
+    }
+}
+
 /// The device-side configuration of heater `h`: every limit converted to
 /// raw units with its divider (PROPOSED numbers in docs/thermal.md).
 pub(crate) fn device_config(
@@ -683,6 +699,44 @@ mod tests {
             assert!(u32::from(c.raw_max) < 16 * 4095, "{name}: {c:?}");
             assert!(c.raw_min > 0, "{name}: {c:?}");
         }
+    }
+
+    /// K-792: the host monitor's base (the rules the config does not set,
+    /// e.g. the fall rule) and the bang-bang default lead follow the
+    /// heater's kind, not its name or `max-temp`.
+    #[test]
+    fn monitor_base_and_default_lead_follow_the_kind() {
+        use kiseki_config::HeaterKind;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let o = kiseki_config::LoadOptions {
+            board_dirs: vec![root.join("configs/boards")],
+            include_dirs: Vec::new(),
+        };
+        let cfg =
+            kiseki_config::PrinterConfig::load(root.join("configs/printers/sovol-zero.kdl"), &o)
+                .unwrap();
+        let base = |p: MonitorParams| (p.fall_grace, p.fall_drop, p.hold_window, p.hold_ratio);
+        let (bed, hot) = (MonitorParams::bed(), MonitorParams::hotend());
+        assert_ne!(base(bed), base(hot));
+        let from = |name: &str| cfg.heaters.iter().find(|h| h.name == name).unwrap().clone();
+        // A hot heater (the hotend's own config) of kind `other`: the bed's.
+        let mut h = from("hotend");
+        h.kind = HeaterKind::Other;
+        h.max_temp = 300.0;
+        assert_eq!(base(monitor_params(&h)), base(bed));
+        assert_eq!(default_lead(&h), 0.0);
+        // A cool heater named `bed` of kind `hotend`: the hotend's.
+        let mut h = from("bed");
+        h.kind = HeaterKind::Hotend;
+        h.max_temp = 120.0;
+        assert_eq!(base(monitor_params(&h)), base(hot));
+        assert_eq!(default_lead(&h), DEFAULT_LEAD_S);
+        // The config's own values are kept over the base.
+        let p = monitor_params(&h);
+        assert_eq!(
+            (p.heating_window, p.stuck_grace),
+            (h.runaway.heating_window, h.runaway.stuck_grace)
+        );
     }
 
     /// `stuck-time`'s upper end is the device cap at 4 reports/s; a

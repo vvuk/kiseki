@@ -20,8 +20,8 @@ pub const CHECK_OVERSAMPLE: u8 = 16;
 /// Warn when one ADC code is worth more than this many °C at `max-temp`.
 pub const RESOLUTION_WARN_C: f64 = 1.0;
 
-const HEATER_CHILDREN: &str = "sensor-type, min-temp, max-temp, max-target, max-power, pwm-period-ms, \
-     min-extrude-temp, control, runaway";
+const HEATER_CHILDREN: &str = "kind, sensor-type, min-temp, max-temp, max-target, max-power, \
+     pwm-period-ms, min-extrude-temp, control, runaway";
 const FAN_CHILDREN: &str = "max-power, heater, on-above, on-duty, with-motors, cool";
 const COOL_CHILDREN: &str =
     "target, min-temp, min-duty, max-duty, hysteresis, kick, fault-duty, max-temp";
@@ -66,16 +66,16 @@ pub const MODEL_MAX_S_PER_C: (f64, f64) = (4.0, 12.0);
 pub const HEATING_WINDOW_BOUND: [(f64, f64); 2] = [(10.0, 10.0), (30.0, 30.0)];
 
 /// Shortest window, s, accepted for a rise of `rise` °C per window
-/// ([`HEATING_WINDOW_BOUND`]).
-pub fn heating_min_window(bed: bool, rise: f64) -> f64 {
-    let (lag, spc) = HEATING_WINDOW_BOUND[usize::from(bed)];
+/// ([`HEATING_WINDOW_BOUND`]; `bed_like`: [`HeaterKind::bed_like`]).
+pub fn heating_min_window(bed_like: bool, rise: f64) -> f64 {
+    let (lag, spc) = HEATING_WINDOW_BOUND[usize::from(bed_like)];
     (spc * rise).max(lag + spc / 2.0 * rise)
 }
 
 /// Largest rise, °C, accepted with a window of `window` s (the inverse of
 /// [`heating_min_window`]).
-pub fn heating_max_rise(bed: bool, window: f64) -> f64 {
-    let (lag, spc) = HEATING_WINDOW_BOUND[usize::from(bed)];
+pub fn heating_max_rise(bed_like: bool, window: f64) -> f64 {
+    let (lag, spc) = HEATING_WINDOW_BOUND[usize::from(bed_like)];
     (window / spc).min(2.0 * (window - lag) / spc)
 }
 
@@ -260,7 +260,7 @@ pub enum ControlConfig {
         /// Half band, °C.
         hysteresis: f64,
         /// Predictive switch-off horizon, s: off once `temp + rate x lead`
-        /// reaches `target + hysteresis` (`None`: 0 for a bed, else 5 s).
+        /// reaches `target + hysteresis` (`None`: 5 s for a hotend, else 0).
         lead: Option<f64>,
     },
     /// Model-based controller with an identified model.
@@ -315,8 +315,8 @@ pub struct RunawayConfig {
 }
 
 impl RunawayConfig {
-    fn defaults(bed: bool) -> Self {
-        let m = if bed {
+    fn defaults(kind: HeaterKind) -> Self {
+        let m = if kind.bed_like() {
             kiseki_thermal::monitor::MonitorParams::bed()
         } else {
             kiseki_thermal::monitor::MonitorParams::hotend()
@@ -346,6 +346,53 @@ pub struct ThermalRef {
     pub index: u8,
     /// Board resource name.
     pub name: String,
+}
+
+/// What a heater heats (`kind`; user decision 2026-12-14, K-792). It
+/// picks the safety defaults: the hotend's for `Hotend`, the bed's for
+/// every other kind ([`HeaterKind::bed_like`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeaterKind {
+    /// The bed; at most one per config.
+    Bed,
+    /// A hotend (nozzle heater).
+    Hotend,
+    /// A chamber heater.
+    Chamber,
+    /// Anything else.
+    Other,
+}
+
+impl HeaterKind {
+    /// Every kind, in the order the config names them.
+    pub const ALL: [HeaterKind; 4] = [Self::Bed, Self::Hotend, Self::Chamber, Self::Other];
+
+    /// The name in the config (`"bed"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bed => "bed",
+            Self::Hotend => "hotend",
+            Self::Chamber => "chamber",
+            Self::Other => "other",
+        }
+    }
+
+    /// The kind named `s` in the config.
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.as_str() == s)
+    }
+
+    /// The kind of a heater without `kind`: from its name exactly
+    /// (`bed`, `hotend`, `chamber`), else `Other`.
+    pub fn from_name(name: &str) -> Self {
+        Self::parse(name).unwrap_or(Self::Other)
+    }
+
+    /// Takes the bed's safety defaults and bounds: every kind but
+    /// `Hotend`.
+    pub fn bed_like(self) -> bool {
+        self != Self::Hotend
+    }
 }
 
 /// A heater.
@@ -381,8 +428,8 @@ pub struct HeaterConfig {
     pub control: ControlConfig,
     /// Runaway numbers.
     pub runaway: RunawayConfig,
-    /// Defaults were those of a bed (`max-temp` <= 150 °C).
-    pub bed: bool,
+    /// What it heats (`kind`, or from the name); picks the defaults.
+    pub kind: HeaterKind,
     /// Where.
     pub origin: Origin,
 }
@@ -627,6 +674,7 @@ pub const DEFAULT_MOTOR_FAN_OFF_DELAY_S: f64 = 30.0;
 #[derive(Clone, Debug)]
 pub(crate) struct RawHeater {
     name: String,
+    kind: Option<HeaterKind>,
     output: Option<Ref>,
     sensor: Option<Ref>,
     sensor_type: Option<SensorType>,
@@ -936,6 +984,7 @@ pub(crate) fn heater(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<
     let sensor = req(ctx, node, "sensor").and_then(|e| parse::reference(ctx, e));
     let mut h = RawHeater {
         name,
+        kind: None,
         output,
         sensor,
         sensor_type: None,
@@ -956,6 +1005,21 @@ pub(crate) fn heater(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<
             continue;
         }
         match c.name().value() {
+            "kind" => {
+                shape(ctx, c, 1, &[], false);
+                let s = str_arg(ctx, c, 0, "what the heater heats");
+                h.kind = s.as_deref().and_then(HeaterKind::parse);
+                if let (Some(s), None) = (&s, h.kind) {
+                    ctx.err_help(
+                        c.span().offset(),
+                        format!("heater `{}`: unknown kind `{s}`", h.name),
+                        Some(
+                            "use \"bed\", \"hotend\", \"chamber\" or \"other\"; \"hotend\" takes the hotend's safety defaults, the others the bed's",
+                        ),
+                    );
+                }
+                ok &= h.kind.is_some();
+            }
             "sensor-type" => {
                 h.sensor_type = sensor_type(ctx, c);
                 ok &= h.sensor_type.is_some();
@@ -1387,6 +1451,42 @@ fn pullup_of(
 
 // ------------------------------------------------------------------ resolve
 
+/// Refuse a heater that is evidently a hotend (it has `min-extrude-temp`,
+/// or it is `extruder_heater`) but whose kind, inferred from its name, is
+/// bed-like: it would silently get the bed's runaway limits (user decision
+/// 2026-12-14, K-792). An explicit `kind` is accepted.
+pub(crate) fn check_hotend_kinds(
+    raw_heaters: &[RawHeater],
+    extruder_heater: Option<&str>,
+    e: &mut Errs,
+) {
+    for h in raw_heaters {
+        let kind = h.kind.unwrap_or_else(|| HeaterKind::from_name(&h.name));
+        if h.kind.is_some() || kind == HeaterKind::Hotend {
+            continue;
+        }
+        let why = if h.min_extrude_temp.is_some() {
+            "it has `min-extrude-temp`"
+        } else if extruder_heater == Some(h.name.as_str()) {
+            "it is the extruder's heater"
+        } else {
+            continue;
+        };
+        e.at(
+            &h.origin,
+            format!(
+                "heater `{}` looks like a hotend ({why}) but its kind from its name is \"{}\", which takes the bed's runaway limits",
+                h.name,
+                kind.as_str()
+            ),
+            Some(
+                "name it `hotend` or set `kind \"hotend\"`; to accept the bed's limits, set the kind explicitly (e.g. `kind \"other\"`)"
+                    .into(),
+            ),
+        );
+    }
+}
+
 /// Resolve heaters and fans against the devices' boards.
 pub(crate) fn resolve(
     devices: &[crate::DeviceConfig],
@@ -1398,6 +1498,24 @@ pub(crate) fn resolve(
     warnings: &mut Vec<kiseki_kdl::Diagnostic>,
 ) -> (Vec<HeaterConfig>, Vec<SensorConfig>, Vec<FanConfig>) {
     let (raw_heaters, raw_fans, raw_sensors) = raw;
+    let kind_of = |h: &RawHeater| h.kind.unwrap_or_else(|| HeaterKind::from_name(&h.name));
+    // At most one bed (user decision 2026-12-14, K-792).
+    let mut beds = raw_heaters.iter().filter(|h| kind_of(h) == HeaterKind::Bed);
+    if let Some(first) = beds.next() {
+        for h in beds {
+            e.at(
+                &h.origin,
+                format!(
+                    "heater `{}` is a second bed (kind \"bed\"); heater `{}` is the first",
+                    h.name, first.name
+                ),
+                Some(
+                    "a config has at most one heater of kind \"bed\"; give the other one `kind \"other\"` (it keeps the bed's safety defaults)"
+                        .into(),
+                ),
+            );
+        }
+    }
     let mut heaters = Vec::new();
     for h in raw_heaters {
         let (Some(o), Some(s), Some((st, curve, pts)), Some(max_temp)) =
@@ -1440,8 +1558,9 @@ pub(crate) fn resolve(
             &h.origin,
             warnings,
         );
-        let bed = max_temp <= 150.0;
-        let mut runaway = RunawayConfig::defaults(bed);
+        let kind = kind_of(&h);
+        let bed = kind.bed_like();
+        let mut runaway = RunawayConfig::defaults(kind);
         for (k, v, _) in &h.runaway {
             // Parse admits only keys of RUNAWAY_BOUNDS, each with a slot.
             if let Some(slot) = runaway_slot(&mut runaway, k) {
@@ -1584,16 +1703,26 @@ pub(crate) fn resolve(
                         h.name,
                         named(rk, rise, "°C"),
                         named(wk, window, "s"),
-                        if bed { "bed" } else { "hotend" },
+                        match kind {
+                            HeaterKind::Bed => "bed",
+                            HeaterKind::Hotend => "hotend",
+                            HeaterKind::Chamber => "chamber heater",
+                            HeaterKind::Other => "heater of kind \"other\"",
+                        },
                         up01(min),
                         spc / 2.0,
                     ),
                     Some(format!(
-                        "{rule} faults a heater at full power that rises less than `{rk}` within `{wk}`; a healthy heater rises slower close to its target and keeps falling for its sensor lag after switching on: {}",
+                        "{rule} faults a heater at full power that rises less than `{rk}` within `{wk}`; a healthy heater rises slower close to its target and keeps falling for its sensor lag after switching on: {}{}",
                         use_one_of(vec![
                             suggest(wk, true, up01(min), "s"),
                             suggest(rk, false, max_rise, "°C"),
                         ]),
+                        if kind == HeaterKind::Hotend {
+                            ""
+                        } else {
+                            "; if this heater heats a nozzle, set `kind \"hotend\"` (a hotend's limits are tighter)"
+                        },
                     )),
                 );
                 rates_ok = false;
@@ -1698,7 +1827,7 @@ pub(crate) fn resolve(
                 lead: None,
             }),
             runaway,
-            bed,
+            kind,
             origin: h.origin.clone(),
         };
         // One temperature per resistance up to the device's range end

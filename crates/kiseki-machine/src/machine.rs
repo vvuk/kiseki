@@ -5851,9 +5851,10 @@ pub struct TempWait {
 
 impl TempWait {
     /// Defaults (PROPOSED): hotend ±2 °C for 3 s, at most 10 min; bed
-    /// (`max-temp` <= 150 °C) ±1.5 °C for 5 s, at most 30 min.
-    pub fn for_heater(bed: bool) -> Self {
-        if bed {
+    /// and the other bed-like kinds ([`kiseki_config::HeaterKind::bed_like`])
+    /// ±1.5 °C for 5 s, at most 30 min.
+    pub fn for_heater(bed_like: bool) -> Self {
+        if bed_like {
             Self {
                 tolerance: 1.5,
                 window: Duration::from_secs(5),
@@ -6388,23 +6389,25 @@ impl Machine {
     }
 
     /// The heater that G-code addresses as the tool (M104/M109): the one
-    /// named `hotend`, else `extruder`, else the first with
-    /// `min-extrude-temp`. PROPOSED.
+    /// named `hotend`, else the first with `min-extrude-temp`. PROPOSED;
+    /// no other name (user decision 2026-12-14, K-792).
     pub fn tool_heater(&self) -> Option<String> {
         let c = &self.cfg;
-        ["hotend", "extruder"]
+        c.heaters
             .iter()
-            .find_map(|n| c.heaters.iter().find(|h| h.name == *n))
+            .find(|h| h.name == "hotend")
             .or_else(|| c.heaters.iter().find(|h| h.min_extrude_temp.is_some()))
             .map(|h| h.name.clone())
     }
 
-    /// The heater G-code addresses as the bed (M140/M190): named `bed`.
+    /// The heater G-code addresses as the bed (M140/M190): the one of
+    /// kind `bed` (at most one; config check), whatever its name (user
+    /// decision 2026-12-14, K-792).
     pub fn bed_heater(&self) -> Option<String> {
         self.cfg
             .heaters
             .iter()
-            .find(|h| h.name == "bed")
+            .find(|h| h.kind == kiseki_config::HeaterKind::Bed)
             .map(|h| h.name.clone())
     }
 

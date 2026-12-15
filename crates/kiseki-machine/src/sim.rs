@@ -109,8 +109,8 @@ pub struct SimOptions {
     pub bridge_net: SimBridgeNet,
     /// Discovery timing on the simulated bus.
     pub discovery: kiseki_host::can_discovery::DiscoveryOptions,
-    /// Thermal plant per config heater name (default: a bed plant for a
-    /// heater whose `max-temp` is at most 150 °C, else a hotend plant).
+    /// Thermal plant per config heater name (default: a hotend plant for
+    /// a heater of kind `hotend`, else a bed plant).
     pub plants: Vec<(String, kiseki_thermal::plant::PlantParams)>,
     /// ADC noise, uniform ± codes.
     pub adc_noise: f64,
@@ -1470,7 +1470,7 @@ pub const ELECTRONICS_PLANT: kiseki_thermal::plant::PlantParams =
 /// 100k NTC on its pull-up at ambient), every board `heater` an output
 /// heating the plant of the config heater on it, every board `fan` an
 /// output; a fan cools the plants of the heaters whose model names it, and
-/// a fan named `part` cools every non-bed plant.
+/// a fan named `part` cools every plant of kind `hotend`.
 pub fn thermal_spec(
     cfg: &PrinterConfig,
     dev: usize,
@@ -1492,7 +1492,7 @@ pub fn thermal_spec(
                 .iter()
                 .find(|(n, _)| *n == h.name)
                 .map(|(_, p)| *p)
-                .unwrap_or(if h.bed {
+                .unwrap_or(if h.kind.bed_like() {
                     PlantParams::bed()
                 } else {
                     PlantParams::hotend()
@@ -1562,7 +1562,7 @@ pub fn thermal_spec(
                     .enumerate()
                     .filter(|(_, h)| {
                         let named = matches!(&h.control, kiseki_config::ControlConfig::Model { fan: Some(f), .. } if Some(f) == name.as_ref());
-                        named || (name.as_deref() == Some("part") && !h.bed)
+                        named || (name.as_deref() == Some("part") && h.kind == kiseki_config::HeaterKind::Hotend)
                     })
                     .map(|(i, _)| i)
                     .chain(
@@ -1760,6 +1760,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(n >= 7, "{n} devices");
         assert_eq!(spi_modules, 2, "the Octopus's TMC5160 modules were checked");
+    }
+
+    /// K-792: the simulated fan named `part` cools exactly the plants of
+    /// kind `hotend`, whatever their `max-temp`: a cool `hotend` is
+    /// cooled, a hot heater of kind `other`, a chamber heater and the bed
+    /// are not.
+    #[test]
+    fn the_part_fan_cools_only_hotend_kind() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let o = kiseki_config::LoadOptions {
+            board_dirs: vec![root.join("configs/boards")],
+            include_dirs: Vec::new(),
+        };
+        let heater = |name: &str, out: &str, sen: &str, max: u32| {
+            format!(
+                "heater \"{name}\" output=\"main:{out}\" sensor=\"main:{sen}\" {{\n    sensor-type \"ntc-100k-3950\"\n    max-temp {max}\n    max-target {}\n}}\n",
+                max - 10
+            )
+        };
+        let text = format!(
+            "{OCTOPUS_TMC5160}{}{}{}{}fan \"part\" output=\"main:FAN0\"\n",
+            heater("plate", "HE1", "T1", 280),
+            heater("hotend", "HE0", "T0", 120),
+            heater("chamber", "HE2", "T2", 90),
+            heater("bed", "BED", "TB", 120),
+        );
+        let dir = std::env::temp_dir().join(format!("kiseki-part-fan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("p.kdl");
+        std::fs::write(&p, text).unwrap();
+        let cfg = PrinterConfig::load(&p, &o);
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = cfg.unwrap();
+        let spec = thermal_spec(&cfg, 0, &SimOptions::default());
+        let hotend = cfg.heaters.iter().position(|h| h.name == "hotend").unwrap();
+        assert_eq!(cfg.heaters[hotend].kind, kiseki_config::HeaterKind::Hotend);
+        let fan0 = cfg.devices[0]
+            .board
+            .resources
+            .iter()
+            .filter(|r| matches!(r.kind, kiseki_board::model::ResourceKind::PwmOutput(_)))
+            .position(|r| r.name == "FAN0")
+            .unwrap();
+        assert_eq!(spec.pwm_outputs[fan0], vec![hotend]);
+        // The plants follow the kind too: the hot `plate` is a bed plant.
+        let plate = cfg.heaters.iter().position(|h| h.name == "plate").unwrap();
+        assert_eq!(
+            spec.plants[plate],
+            kiseki_thermal::plant::PlantParams::bed()
+        );
+        assert_eq!(
+            spec.plants[hotend],
+            kiseki_thermal::plant::PlantParams::hotend()
+        );
     }
 
     /// An Octopus with two TMC5160 socket modules on SPI1 and a TMC2209

@@ -100,8 +100,14 @@ pulls the filament back and then raises Z by `z-hop`. `G11` reverses both.
 
 ## Heaters and fans
 
-The tool heater is the heater named `hotend` and the bed is the heater
-named `bed`. There is one tool, `T0`.
+The tool heater is the heater named `hotend` (without one, the first
+heater with `min-extrude-temp`; no other name, `extruder` included). The
+bed is the heater of kind `bed`, whatever its name: `kind "bed"`, or
+named `bed` without a `kind` ([config.md](../config.md), Heater). There
+is one tool, `T0`. A wait
+(`M109`, `M190`) follows the heater's `kind`: ±2 °C for 3 s, at most
+10 min, for a `hotend`; ±1.5 °C for 5 s, at most 30 min, for the other
+kinds ([config.md](../config.md), Heater).
 
 | command | parameters | behaviour |
 |---|---|---|

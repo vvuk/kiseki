@@ -665,3 +665,124 @@ fn nothing_queued_before_a_fault_runs_after_recover() {
     assert_eq!(steps, sim.motor_steps(), "a stale move ran");
     end(m, sim);
 }
+
+/// K-792: M109 and M190 wait as the heater's kind says, not as the
+/// command does: the tool heater of kind `other` gets the bed's wait.
+#[test]
+fn heat_wait_follows_the_heater_kind() {
+    let mut cfg = config();
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            clock: Some(kiseki_time::World::new(31)),
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    for h in &mut cfg.heaters {
+        if h.name == "hotend" {
+            h.kind = kiseki_config::HeaterKind::Other;
+        }
+    }
+    let m = Arc::new(Machine::start(cfg, links, MachineOptions::default()).unwrap());
+    m.enable().unwrap();
+    let mut it = Interpreter::default();
+    let (name, w) = it.begin_wait(&m, false, 200.0, false).unwrap().unwrap();
+    assert_eq!(name, "hotend");
+    assert_eq!(w, kiseki_machine::TempWait::for_heater(true));
+    let (name, w) = it.begin_wait(&m, true, 60.0, false).unwrap().unwrap();
+    assert_eq!(name, "bed");
+    assert_eq!(w, kiseki_machine::TempWait::for_heater(true));
+    assert_ne!(w, kiseki_machine::TempWait::for_heater(false));
+    lines(&m, &mut it, &["M104 S0", "M140 S0"]);
+    end(m, sim);
+}
+
+/// A simulated machine on the fixture after `edit` of its config.
+fn up_edited(seed: u64, edit: impl FnOnce(&mut PrinterConfig)) -> (Arc<Machine>, SimPrinter) {
+    let mut cfg = config();
+    edit(&mut cfg);
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            clock: Some(kiseki_time::World::new(seed)),
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    let m = Arc::new(Machine::start(cfg, links, MachineOptions::default()).unwrap());
+    m.enable().unwrap();
+    (m, sim)
+}
+
+fn target_of(m: &Machine, name: &str) -> f64 {
+    m.temperatures()
+        .into_iter()
+        .find(|h| h.name == name)
+        .unwrap()
+        .target
+}
+
+/// K-792 (user decision 2026-12-14): M140 addresses the heater of kind
+/// `bed` whatever its name; a heater named `bed` of another kind is not
+/// the bed.
+#[test]
+fn m140_addresses_the_heater_of_kind_bed() {
+    use kiseki_config::HeaterKind;
+    let (m, sim) = up_edited(32, |c| {
+        let h = c.heaters.iter_mut().find(|h| h.name == "bed").unwrap();
+        h.name = "plate".into();
+        assert_eq!(h.kind, HeaterKind::Bed);
+    });
+    let mut it = Interpreter::default();
+    lines(&m, &mut it, &["M140 S60"]);
+    m.wait_idle().unwrap();
+    assert_eq!(target_of(&m, "plate"), 60.0);
+    assert!(kiseki_gcode::format_temps(&m).contains("B:"));
+    lines(&m, &mut it, &["M140 S0"]);
+    end(m, sim);
+
+    let (m, sim) = up_edited(33, |c| {
+        let h = c.heaters.iter_mut().find(|h| h.name == "bed").unwrap();
+        h.kind = HeaterKind::Other;
+    });
+    let mut it = Interpreter::default();
+    let e = it.run_line(&m, "M140 S60", 1).unwrap_err().to_string();
+    assert!(
+        e.contains("no bed heater in the config (a heater of kind `bed`"),
+        "{e}"
+    );
+    m.wait_idle().unwrap();
+    assert_eq!(target_of(&m, "bed"), 0.0);
+    end(m, sim);
+}
+
+/// K-792 (user decision 2026-12-14): the tool heater is found by the
+/// name `hotend` only; a heater named `extruder` (without
+/// `min-extrude-temp`) is not M104's.
+#[test]
+fn m104_does_not_find_a_heater_named_extruder() {
+    let (m, sim) = up_edited(34, |c| {
+        let h = c.heaters.iter_mut().find(|h| h.name == "hotend").unwrap();
+        h.name = "extruder".into();
+        h.min_extrude_temp = None;
+        if let Some(x) = c.extruder.as_mut() {
+            x.heater = Some("extruder".into());
+        }
+        for f in &mut c.fans {
+            if let Some((n, _)) = f.heater.as_mut() {
+                *n = "extruder".into();
+            }
+        }
+    });
+    assert_eq!(m.tool_heater(), None);
+    let mut it = Interpreter::default();
+    let e = it.run_line(&m, "M104 S200", 1).unwrap_err().to_string();
+    assert!(
+        e.contains("no tool heater in the config (a heater named `hotend`"),
+        "{e}"
+    );
+    m.wait_idle().unwrap();
+    assert_eq!(target_of(&m, "extruder"), 0.0);
+    end(m, sim);
+}

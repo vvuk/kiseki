@@ -296,8 +296,8 @@ the idle hotend over a 110 °C bed reaches 52 °C in the simulator, with
 its plant ambient following the bed (22 + 0.35 × (bed - 22), an
 assumption: `kiseki-machine/tests/integration/thermal.rs::bed_heat_soak_does_not_fault_the_idle_hotend`),
 a margin of 23 °C; hwtest 277 (ksk-stgy) measures the real rise,
-including the nozzle lowered over a soaked bed. A chamber heater counts as
-a bed (`max-temp` ≤ 150) and reads chamber air, which the bed can warm to
+including the nozzle lowered over a soaked bed. A chamber heater (`kind "chamber"`)
+takes the bed's defaults and reads chamber air, which the bed can warm to
 about 60 °C in an enclosure; 75 keeps it clear. The bound
 `max-temp` - `stuck-rise` lowers that default on a chamber heater with
 `max-temp` below 85 (the config warns): at `max-temp` 70 the ceiling is
@@ -1107,11 +1107,11 @@ Simulated hotend: gain 607 (true 597), τ 231 s (224), dead time 1.8 s
 ## Machine and G-code
 
 * `set_temperature`, `wait_temperature(TempWait)` (hotend ± 2 °C for 3 s,
-  timeout 10 min; bed ± 1.5 °C for 5 s, 30 min), `temperatures`,
+  timeout 10 min; the other kinds ± 1.5 °C for 5 s, 30 min; by the heater's `kind`), `temperatures`,
   `set_fan`, `fans`, `can_extrude` (`min-extrude-temp`, for the extruder
   work), `calibrate_heater`, `tool_heater` (named `hotend`, else
-  `extruder`, else the first with `min-extrude-temp`), `bed_heater`
-  (named `bed`). Heater commands work from Connected (motors released,
+  the first with `min-extrude-temp`), `bed_heater`
+  (the heater of kind `bed`). Heater commands work from Connected (motors released,
   "cold state"); refused while Faulted.
 * `turn_off_heaters`: every heater target 0 and zero duty sent at once,
   on every heater whose link has not failed, even after an earlier send
@@ -1234,11 +1234,12 @@ Simulated hotend: gain 607 (true 597), τ 231 s (224), dead time 1.8 s
 `kiseki_sim::SimThermal`: per heater a two-node plant (block, sensor lag),
 ADC codes through the same divider maths the host inverts plus seeded
 uniform noise (± 1 code default), fans cooling plants (a `part` fan cools
-non-bed plants; a model's named fan its heater). Fault injection:
+the plants of `hotend` heaters; a model's named fan its heater). Fault injection:
 `channel_fault` (open, short, stalled ADC), `plants[i].detached`,
 `stuck_on`, `disconnected`, `fan_failed`; `power_cut` records the
 cut-off hook (models a bound PS-ON relay). Default plants:
-`PlantParams::hotend()` / `bed()` by `max-temp` (≤ 150 °C: bed). Every
+`PlantParams::hotend()` for a heater of kind `hotend`, `bed()` for the
+other kinds. Every
 simulated device gets the plants of the heaters on its board, including
 a CAN toolhead on the simulated bus found by discovery (`--sim`): the
 CoreXY example heats its hotend on the `tool` device that way.

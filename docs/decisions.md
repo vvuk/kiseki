@@ -316,6 +316,18 @@ history at revision `d90c92ab`.
   heater must not fault, a short at print temperature must be reported
   (user, 2026-12-06; `thermal.md` "Stuck on").
 - Built-in sensor types only with a cited source.
+- A heater's safety defaults come from an explicit `kind` (`bed`,
+  `hotend`, `chamber`, `other`), never from its `max-temp`. Without
+  `kind` the name decides (`bed`, `hotend`, `chamber` exactly; anything
+  else `other`). `hotend` takes the hotend's defaults and bounds, every
+  other kind the bed's. At most one heater of kind `bed`. No
+  compatibility path for configs written before. M140/M190 address the
+  heater of kind `bed` whatever its name; M104/M109 find the tool heater
+  by the name `hotend` only (no `extruder`), else by `min-extrude-temp`.
+  A heater that is evidently a hotend (it has `min-extrude-temp`, or it
+  is `extruder { heater }`'s) whose kind, inferred from its name, is not
+  `hotend` is refused at load; an explicitly written `kind` is accepted
+  (user, 2026-12-14, K-792; `config.md`, Heater).
 - Heater actions (typed calls outside the G-code stream): one that takes
   an extruder heater's target from at or above its extrusion minimum to
   below it is refused while a job prints or any non-job command runs

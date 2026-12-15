@@ -1178,6 +1178,160 @@ fn with(extra: &str) -> String {
     format!("{MIN}\n{extra}")
 }
 
+/// K-792: a heater's kind is `kind` or its name (`bed`, `hotend`,
+/// `chamber`, else `other`), never its `max-temp`; every kind but
+/// `hotend` takes the bed's defaults; at most one bed.
+#[test]
+fn heater_kind_is_explicit_or_from_the_name() {
+    use kiseki_thermal::monitor::MonitorParams;
+    let heater = |name: &str, out: &str, sen: &str, max: u32, kind: &str| {
+        format!(
+            "heater \"{name}\" output=\"main:{out}\" sensor=\"main:{sen}\" {{\n    {kind}\n    sensor-type \"ntc-100k-3950\"\n    max-temp {max}\n    max-target {}\n}}\n",
+            max - 10
+        )
+    };
+    let hot = MonitorParams::hotend().heating_window;
+    let bed = MonitorParams::bed().heating_window;
+    for (name, max, kind, want, window) in [
+        // The old rule's misses: a hot bed and a cool hotend.
+        ("bed", 160, "", HeaterKind::Bed, bed),
+        ("hotend", 120, "", HeaterKind::Hotend, hot),
+        ("chamber", 90, "", HeaterKind::Chamber, bed),
+        ("plate", 250, "", HeaterKind::Other, bed),
+        ("Bed", 110, "", HeaterKind::Other, bed),
+        ("plate", 120, "kind \"bed\"", HeaterKind::Bed, bed),
+        ("nozzle", 120, "kind \"hotend\"", HeaterKind::Hotend, hot),
+        ("bed", 110, "kind \"other\"", HeaterKind::Other, bed),
+        ("heat", 90, "kind \"chamber\"", HeaterKind::Chamber, bed),
+    ] {
+        let c = load(
+            &format!("kind-{name}-{max}-{}", kind.replace([' ', '"'], "")),
+            &[("p.kdl", &with(&heater(name, "HE0", "TH0", max, kind)))],
+        )
+        .unwrap();
+        let h = &c.heaters[0];
+        assert_eq!(
+            (h.kind, h.runaway.heating_window),
+            (want, window),
+            "{name} {kind}"
+        );
+    }
+    // Two beds: refused, naming both, with a hint.
+    let two = format!(
+        "{}{}",
+        heater("bed", "HB", "THB", 120, ""),
+        heater("plate", "HE0", "TH0", 120, "kind \"bed\"")
+    );
+    let e = errors("kind-two-beds", &[("p.kdl", &with(&two))]);
+    assert!(
+        has(
+            &e,
+            "heater `plate` is a second bed (kind \"bed\"); heater `bed` is the first"
+        ),
+        "{e:?}"
+    );
+    assert!(has(&e, "give the other one `kind \"other\"`"), "{e:?}");
+    // A bed and another bed-like heater (the board has two outputs).
+    let many = format!(
+        "{}{}",
+        heater("bed", "HB", "THB", 120, ""),
+        heater("plate", "HE0", "TH0", 120, "kind \"other\"")
+    );
+    load("kind-many", &[("p.kdl", &with(&many))]).unwrap();
+    // An unknown kind.
+    let e = errors(
+        "kind-unknown",
+        &[(
+            "p.kdl",
+            &with(&heater("bed", "HB", "THB", 120, "kind \"heatbed\"")),
+        )],
+    );
+    assert!(has(&e, "heater `bed`: unknown kind `heatbed`"), "{e:?}");
+    assert!(
+        has(&e, "use \"bed\", \"hotend\", \"chamber\" or \"other\""),
+        "{e:?}"
+    );
+    // A heater that is evidently a hotend (`min-extrude-temp`, or the
+    // extruder's heater) whose kind from its name is bed-like: refused;
+    // an explicit kind is accepted (user decision 2026-12-14).
+    let hint = "name it `hotend` or set `kind \"hotend\"`";
+    for (name, kind) in [
+        ("nozzle", ""),
+        ("extruder", ""),
+        ("Hotend", ""),
+        ("bed", ""),
+    ] {
+        let text = heater(name, "HE0", "TH0", 300, kind)
+            .replace("    max-temp", "    min-extrude-temp 170\n    max-temp");
+        let e = errors(&format!("kind-mx-{name}"), &[("p.kdl", &with(&text))]);
+        let want = format!(
+            "heater `{name}` looks like a hotend (it has `min-extrude-temp`) but its kind from its name is \"{}\"",
+            if name == "bed" { "bed" } else { "other" }
+        );
+        assert!(has(&e, &want), "{e:?}");
+        assert!(has(&e, hint), "{e:?}");
+    }
+    for (kind, want) in [
+        ("kind \"other\"", HeaterKind::Other),
+        ("kind \"hotend\"", HeaterKind::Hotend),
+    ] {
+        let text = heater("nozzle", "HE0", "TH0", 300, kind)
+            .replace("    max-temp", "    min-extrude-temp 170\n    max-temp");
+        let c = load(
+            &format!("kind-mx-explicit-{}", want.as_str()),
+            &[("p.kdl", &with(&text))],
+        )
+        .unwrap();
+        assert_eq!(c.heaters[0].kind, want);
+    }
+    // The extruder's heater, by `extruder { heater ... }`.
+    let x = |kind: &str| {
+        MIN.replace(
+            "    z \"stepper-z\"\n",
+            "    z \"stepper-z\"\n    e \"ex\"\n",
+        ) + "stepper \"ex\" motor=\"main:E\" {\n    rotation-distance 7\n    run-current 0.5\n}\n"
+            + &heater("nozzle", "HE0", "TH0", 300, kind)
+            + "extruder {\n    heater \"nozzle\"\n}\n"
+    };
+    let e = errors("kind-x-heater", &[("p.kdl", &x(""))]);
+    assert!(
+        has(
+            &e,
+            "heater `nozzle` looks like a hotend (it is the extruder's heater) but its kind from its name is \"other\""
+        ),
+        "{e:?}"
+    );
+    assert!(has(&e, hint), "{e:?}");
+    let c = load("kind-x-heater-hotend", &[("p.kdl", &x("kind \"hotend\""))]).unwrap();
+    assert_eq!(
+        (c.heaters[0].kind, c.extruder.unwrap().heater.as_deref()),
+        (HeaterKind::Hotend, Some("nozzle"))
+    );
+    // The runaway "too strict" help names `kind "hotend"` for a bed-like
+    // heater, not for a hotend.
+    let strict = |name: &str| {
+        heater(name, "HE0", "TH0", 250, "").replace(
+            "    max-temp",
+            "    runaway { heating-rise 2; heating-window 20; }\n    max-temp",
+        )
+    };
+    let e = errors("kind-strict-other", &[("p.kdl", &with(&strict("plate")))]);
+    assert!(has(&e, "is too strict"), "{e:?}");
+    assert!(has(&e, "set `kind \"hotend\"`"), "{e:?}");
+    let e = errors(
+        "kind-strict-hotend",
+        &[(
+            "p.kdl",
+            &with(&strict("hotend").replace(
+                "heating-rise 2; heating-window 20",
+                "heating-rise 30; heating-window 13",
+            )),
+        )],
+    );
+    assert!(has(&e, "is too strict"), "{e:?}");
+    assert!(!has(&e, "set `kind \"hotend\"`"), "{e:?}");
+}
+
 #[test]
 fn heaters_and_fans_resolve() {
     let text = with(
@@ -1203,7 +1357,10 @@ fan "hs" output="main:FAN1" { heater "hotend"; on-above 50; on-duty 0.6; }
     // HB comes first in the board file: heater index 0; HE0 is 1.
     assert_eq!((h.output.index, h.sensor.index), (1, 0));
     assert_eq!(h.pullup, 4700.0);
-    assert!(!h.bed && c.heaters[1].bed);
+    assert_eq!(
+        (h.kind, c.heaters[1].kind),
+        (HeaterKind::Hotend, HeaterKind::Bed)
+    );
     assert!(matches!(h.control, ControlConfig::Model { .. }));
     assert_eq!(c.fans[1].heater, Some(("hotend".into(), 50.0)));
     assert_eq!(c.fans[1].on_duty, 0.6);
@@ -1638,9 +1795,11 @@ fn runaway_keys_are_bounded() {
 /// the default (75 °C) is lowered to that bound on a low `max-temp`.
 #[test]
 fn stuck_on_numbers_cannot_switch_the_rule_off() {
+    // At max-temp 150 and below, a bed-like heater (the bed's defaults).
     let h = |max: u32, r: &str| {
+        let kind = if max <= 150 { "bed" } else { "hotend" };
         with(&format!(
-            "heater \"hotend\" output=\"main:HE0\" sensor=\"main:TH0\" {{\n    sensor-type \"epcos-b57560g104f\"\n    max-temp {max}\n    max-target {}\n    runaway {{ {r} }}\n}}\n",
+            "heater \"hotend\" output=\"main:HE0\" sensor=\"main:TH0\" {{\n    kind \"{kind}\"\n    sensor-type \"epcos-b57560g104f\"\n    max-temp {max}\n    max-target {}\n    runaway {{ {r} }}\n}}\n",
             max - 10
         ))
     };
@@ -4206,7 +4365,11 @@ fn sovol_zero_loads_with_its_structure() {
     assert_eq!(p.device, 1);
     assert_eq!(p.calibration_xy, h.xy.unwrap());
     assert!(c.heaters.iter().any(|h| h.name == "hotend"));
-    assert!(c.heaters.iter().any(|h| h.name == "bed" && h.bed));
+    assert!(
+        c.heaters
+            .iter()
+            .any(|h| h.name == "bed" && h.kind == HeaterKind::Bed)
+    );
     assert_eq!(c.accelerometers[0].device, 1);
 }
 

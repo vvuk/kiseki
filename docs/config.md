@@ -1616,6 +1616,8 @@ Design, safety argument and sensor sources: [thermal.md](thermal.md).
 
 ```kdl
 heater "hotend" output="main:HE0" sensor="main:TH0" {
+    kind "hotend"         // "bed", "hotend", "chamber" or "other"; default from the name
+                          // (heater "bed" -> "bed", "hotend", "chamber"; any other name -> "other")
     sensor-type "epcos-b57560g104f"   // or semitec-104nt-4-r025h42g / -h43g, pt1000,
                                       // ntc-100k-3950, "beta" r25=100000 beta=3950,
                                       // "steinhart-hart" a= b= c=,
@@ -1628,10 +1630,10 @@ heater "hotend" output="main:HE0" sensor="main:TH0" {
     pwm-period-ms 100     // time-proportioning period (default 100; SSR on mains: 1000)
     min-extrude-temp 170  // cold-extrusion minimum of an extruder using this heater (the extruder's own wins)
     control "bang-bang" { hysteresis 2; lead 5; }  // default; `lead`: predictive switch-off, s
-                                                   // (default 5 s, beds 0; set it to the sensor lag)
+                                                   // (default 5 s for a hotend, 0 for the other kinds; set it to the sensor lag)
     // control "model" { gain 600; time-constant 220; dead-time 2; fan-loss 0.5; fan "part"; response 11; ambient 22; }
     //   recommended for hotends; `ambient`: the ambient the model refers to (calibration prints it)
-    runaway {             // all optional; defaults hotend / bed (max-temp <= 150 °C); ranges below
+    runaway {             // all optional; defaults hotend / bed (by `kind`: every kind but "hotend" takes the bed's); ranges below
         heating-window 20     // s: host "not heating" (60 for a bed); 12.5..600, and at least
                               // max(10 s x rise, 10 s + 5 s x rise) (bed: 30 s, 30 s + 15 s; table below)
         heating-rise 2        // °C; 0.5..50
@@ -1664,6 +1666,29 @@ led "case" output="main:FAN3" { default 0; max-power 1.0; }             // LED s
 
 **Heater.**
 
+* `kind` says what the heater heats: `"bed"`, `"hotend"`, `"chamber"` or
+  `"other"` (user decision 2026-12-14, K-792). Without it the name
+  decides, exactly: `bed`, `hotend` and `chamber` give that kind, any
+  other name (`extruder`, `Bed`, `chamber_heat`) gives `other`. The kind
+  picks the safety defaults and bounds: `hotend` the hotend's, every
+  other kind the bed's (runaway defaults and bounds below, bang-bang
+  `lead`, the M109/M190 wait: ±2 °C for 3 s within 10 min for a hotend,
+  ±1.5 °C for 5 s within 30 min for the others). At most one heater is
+  of kind `bed`; a second is refused. M140/M190 address the heater of
+  kind `bed`, whatever its name (a heater named `bed` with another
+  `kind` is not the bed); M104/M109 the heater named `hotend`, else the
+  first with `min-extrude-temp` (no other name: `extruder` is not
+  found; [08-supported-gcode.md](user/08-supported-gcode.md)).
+* A heater that is evidently a hotend, because it has
+  `min-extrude-temp` or is the heater of `extruder { heater "..." }`,
+  but has no `kind` and a name other than `hotend` (`nozzle`,
+  `extruder`, `Hotend`) is refused: it would silently get the bed's
+  runaway limits (a 60 s "not heating" window, not 20 s). Name it
+  `hotend` or write `kind "hotend"`; to accept the bed's limits, write
+  the kind explicitly (`kind "other"`). An explicit `kind` is never
+  refused by this check (user decision 2026-12-14, K-792). The runaway
+  "too strict" refusal of a heater not of kind `hotend` also suggests
+  `kind "hotend"`.
 * `output` must be a board `heater` and `sensor` a board `thermistor` **on
   the same device** (the device binds them; refused otherwise). Each MCU
   pin is used once.
@@ -1701,9 +1726,9 @@ led "case" output="main:FAN3" { default 0; max-power 1.0; }             // LED s
   with values that load (rounded to 0.1 on the safe side; a pair written
   exactly at a bound loads). A value of 0, or a very large one, used to
   switch a host rule off without saying so; a very small one faulted a
-  healthy or idle heater. "Bed" is any heater with `max-temp` at most
-  150 °C (a chamber heater too); a high-temperature bed above that gets
-  the hotend's defaults and bounds (K-792):
+  healthy or idle heater. "Bed" in the table is every `kind` but
+  `hotend`: `bed`, `chamber` and `other` take the bed's defaults and
+  bounds, `hotend` the hotend's (K-792):
 
   | key | range | why |
   |---|---|---|

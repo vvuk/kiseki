@@ -48,9 +48,11 @@
 //! | `EXCLUDE_OBJECT_DEFINE NAME= [CENTER=] [POLYGON=]`, `EXCLUDE_OBJECT_START NAME=`, `EXCLUDE_OBJECT_END [NAME=]` | slicer object labels: fill the job's object table, name the current object (outside a job: skipped with a note; unreadable: skipped with a note) | none |
 //! | `EXCLUDE_OBJECT [NAME=<name>]` | exclude a labelled object of the running job: its moves are skipped from the next line read ([`objects`]); no parameters: list the objects | none |
 //!
-//! The tool heater is the one named `hotend` (else `extruder`, else the
-//! first with `min-extrude-temp`), the bed the one named `bed`. Heater
-//! commands work before motors are enabled (cold machine).
+//! The tool heater is the one named `hotend` (else the first with
+//! `min-extrude-temp`), the bed the heater of kind `bed` (`kind "bed"`,
+//! or named `bed` without a `kind`), whatever its name. A temperature wait
+//! (`M109`, `M190`) follows the heater's kind. Heater commands work before
+//! motors are enabled (cold machine).
 //!
 //! Comments (`;` to end of line, `( ... )`), line numbers (`N12`) and a
 //! trailing checksum (`*71`, not verified) are accepted. Any other
@@ -1905,15 +1907,16 @@ pub fn format_temps(m: &Machine) -> String {
     parts.join(" ")
 }
 
-/// The heater M104/M109 (tool, `hotend`) or M140/M190 (`bed`) address.
+/// The heater M104/M109 (tool: [`Machine::tool_heater`]) or M140/M190
+/// (bed: [`Machine::bed_heater`]) address.
 pub(crate) fn heater_name(m: &Machine, bed: bool) -> Result<String, MachineError> {
     let name = if bed { m.bed_heater() } else { m.tool_heater() };
     name.ok_or_else(|| {
-        MachineError::Refused(format!(
-            "no {} heater in the config (a heater named `{}`)",
-            if bed { "bed" } else { "tool" },
-            if bed { "bed" } else { "hotend" }
-        ))
+        MachineError::Refused(if bed {
+            "no bed heater in the config (a heater of kind `bed`: `kind \"bed\"`, or named `bed` without `kind`)".to_string()
+        } else {
+            "no tool heater in the config (a heater named `hotend`, or one with `min-extrude-temp`)".to_string()
+        })
     })
 }
 
@@ -3023,7 +3026,15 @@ impl Interpreter {
             .into_iter()
             .find(|h| h.name == name)
             .and_then(|h| h.temp);
-        let w = kiseki_machine::TempWait::for_heater(bed);
+        // The wait follows the heater's kind, not the command (M109 on a
+        // heater of kind "bed" waits as for a bed).
+        let bed_like = m
+            .config()
+            .heaters
+            .iter()
+            .find(|h| h.name == name)
+            .is_none_or(|h| h.kind.bed_like());
+        let w = kiseki_machine::TempWait::for_heater(bed_like);
         Ok((any || now.is_none_or(|t| t < target - w.tolerance)).then_some((name, w)))
     }
 

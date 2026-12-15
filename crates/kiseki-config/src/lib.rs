@@ -48,8 +48,8 @@ pub mod ztilt;
 use stall::resolve_stall;
 pub use stall::{STALL_ENABLE_FRACTION, STALL_MIN_RPS, StallConfig};
 pub use thermal::{
-    ControlConfig, CoolFan, FanConfig, HeaterConfig, LedConfig, MotorFan, RunawayConfig,
-    SensorConfig, ThermalRef,
+    ControlConfig, CoolFan, FanConfig, HeaterConfig, HeaterKind, LedConfig, MotorFan,
+    RunawayConfig, SensorConfig, ThermalRef,
 };
 
 pub use kiseki_board::model::Bootloader;
@@ -3893,6 +3893,11 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         }
     }
     let mut find = find_dev;
+    thermal::check_hotend_kinds(
+        &raw_heaters,
+        raw_extruder.as_ref().and_then(|x| x.heater.as_deref()),
+        &mut e,
+    );
     let (heaters, sensors, fans) = thermal::resolve(
         &devices,
         &mut find,

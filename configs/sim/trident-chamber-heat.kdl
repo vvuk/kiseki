@@ -9,6 +9,7 @@ format-version 1
 include "trident-manta-extras.kdl"
 
 heater "chamber_heat" output="main:HE1" sensor="main:TH0" {
+    kind "chamber"
     sensor-type "ntc-100k-3950"
     max-temp 90
     max-target 80
