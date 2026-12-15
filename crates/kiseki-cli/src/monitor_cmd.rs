@@ -548,9 +548,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let out = dir.join("rec.jsonl.gz");
         let addr = r.addr.to_string();
-        let code =
-            main(&parse(&["--plain", "--url", &addr, "--record", out.to_str().unwrap()]).unwrap())
-                .unwrap();
+        let args = parse(&["--plain", "--url", &addr, "--record", out.to_str().unwrap()]).unwrap();
+        // Bounded: a missed end fails here, not at nextest's time limit.
+        let (done_tx, done) = channel();
+        std::thread::spawn(move || done_tx.send(main(&args).map_err(|f| f.msg)));
+        let code = done
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the monitor did not see the replay end")
+            .unwrap();
         assert_eq!(code, EXIT_OK);
         let got = read_recording(&out).unwrap();
         r.stop();

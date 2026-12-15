@@ -28,7 +28,10 @@
 //!
 //! The history lock is held only to copy `Arc` pointers. A client that does
 //! not keep up loses live records (a bounded queue per client, dropped
-//! when full); a client whose writes block for [`WRITE_TIMEOUT`] is
+//! when full), never a monitor state or a new stream's hello: those are
+//! queued beyond the bound, in order, and a client with no room even for
+//! one (another [`CLIENT_QUEUE`] lines) is disconnected, to get both on
+//! reconnect. A client whose writes block for [`WRITE_TIMEOUT`] is
 //! disconnected. A WebSocket client that has had nothing for
 //! [`PING_EVERY`] is sent a ping. A client gone without a FIN is found only
 //! once the records (or pings) fill the socket's send buffer and a write
@@ -38,7 +41,8 @@ use crate::history::{History, range_lines};
 use kiseki_httpd::{Query, consume_request, refuse_non_get, reply};
 use kiseki_telemetry::Record;
 use std::net::TcpStream;
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tungstenite::Message;
@@ -62,7 +66,7 @@ pub const BACKLOG_CAP: usize = 3600;
 pub const BACKLOG_CAP_MAX: usize = 20_000;
 /// Snapshots `/history` returns without an explicit `step`.
 pub const RANGE_AUTO_MAX: usize = 3600;
-/// Live records queued per client before they are dropped.
+/// Lines queued per client before live records are dropped.
 pub const CLIENT_QUEUE: usize = 256;
 
 /// The monitor's own state, sent to the web clients as
@@ -107,19 +111,55 @@ pub struct Hub {
 /// for good (a later client is not registered).
 #[derive(Default)]
 struct Clients {
-    queues: Vec<SyncSender<Arc<str>>>,
+    queues: Vec<(SyncSender<Arc<str>>, Arc<AtomicUsize>)>,
     closed: bool,
 }
 
+/// A client's end of its queue.
+struct Queue {
+    rx: Receiver<Arc<str>>,
+    /// Lines in the queue now.
+    queued: Arc<AtomicUsize>,
+}
+
+impl Queue {
+    fn recv_timeout(&self, t: Duration) -> Result<Arc<str>, RecvTimeoutError> {
+        self.rx.recv_timeout(t).inspect(|_| self.took())
+    }
+
+    fn try_recv(&self) -> Option<Arc<str>> {
+        self.rx.try_recv().ok().inspect(|_| self.took())
+    }
+
+    fn took(&self) {
+        self.queued.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl Hub {
-    /// Send one line to every client (dropped for a full one).
+    /// Send one live record to every client (dropped for a full one).
     pub fn broadcast(&self, line: &Arc<str>) {
+        self.send(line, false);
+    }
+
+    /// Send a new stream's hello to every client, never dropped: a page
+    /// that cleared on the new session shows nothing without it.
+    pub fn broadcast_hello(&self, line: &Arc<str>) {
+        self.send(line, true);
+    }
+
+    /// Queue `line`; with `keep` it may not be dropped: it goes past
+    /// [`CLIENT_QUEUE`], and a client without room for it is removed.
+    fn send(&self, line: &Arc<str>, keep: bool) {
         if let Ok(mut c) = self.clients.lock() {
-            c.queues.retain(|tx| {
-                !matches!(
-                    tx.try_send(line.clone()),
-                    Err(TrySendError::Disconnected(_))
-                )
+            c.queues.retain(|(tx, queued)| {
+                if !keep && queued.load(Ordering::SeqCst) >= CLIENT_QUEUE {
+                    return true;
+                }
+                // Counted before the client can take it.
+                queued.fetch_add(1, Ordering::SeqCst);
+                // Full (only a kept line can find it so) or gone.
+                tx.try_send(line.clone()).is_ok()
             });
         }
     }
@@ -148,20 +188,19 @@ impl Hub {
     }
 
     fn update(&self, f: impl FnOnce(&mut MonitorStatus)) {
-        let line = {
-            let Ok(mut s) = self.status.lock() else {
-                return;
-            };
-            let mut m = s.0.clone();
-            f(&mut m);
-            if s.1.is_some() && m == s.0 {
-                return;
-            }
-            let line: Arc<str> = m.to_line().into();
-            *s = (m, Some(line.clone()));
-            line
+        let Ok(mut s) = self.status.lock() else {
+            return;
         };
-        self.broadcast(&line);
+        let mut m = s.0.clone();
+        f(&mut m);
+        if s.1.is_some() && m == s.0 {
+            return;
+        }
+        let line: Arc<str> = m.to_line().into();
+        *s = (m, Some(line.clone()));
+        // Sent under the lock, so the last state a client gets is the
+        // current one.
+        self.send(&line, true);
     }
 
     /// Connected WebSocket clients.
@@ -183,15 +222,18 @@ impl Hub {
         c.closed = true;
     }
 
-    /// Register a client's queue; `false` when the hub is closed (or its
+    /// Register a new client's queue; `None` when the hub is closed (or its
     /// lock poisoned): the client gets nothing more.
-    fn register(&self, tx: SyncSender<Arc<str>>) -> bool {
+    fn register(&self) -> Option<Queue> {
+        // Twice the bound: the upper half is for kept lines only.
+        let (tx, rx) = sync_channel(2 * CLIENT_QUEUE);
+        let queued = Arc::new(AtomicUsize::new(0));
         match self.clients.lock() {
             Ok(mut c) if !c.closed => {
-                c.queues.push(tx);
-                true
+                c.queues.push((tx, queued.clone()));
+                Some(Queue { rx, queued })
             }
-            _ => false,
+            _ => None,
         }
     }
 }
@@ -225,12 +267,11 @@ pub fn serve_websocket(
     // lost. A closed hub (the host abandoned the feed during the
     // handshake) takes no new client: it would get a backlog and then
     // nothing, forever.
-    let (tx, rx): (SyncSender<Arc<str>>, Receiver<Arc<str>>) = sync_channel(CLIENT_QUEUE);
-    if !hub.register(tx) {
+    let Some(rx) = hub.register() else {
         let _ = ws.close(None);
         let _ = ws.flush();
         return Ok(());
-    }
+    };
     // Pointers only under the lock; nothing is serialised or sent.
     let b = history
         .lock()
@@ -265,13 +306,13 @@ pub fn serve_websocket(
                 ws.write(Message::text(l.as_ref()))
                     .map_err(std::io::Error::other)?;
                 // Everything else queued, then one flush.
-                while let Ok(l) = rx.try_recv() {
+                while let Some(l) = rx.try_recv() {
                     ws.write(Message::text(l.as_ref()))
                         .map_err(std::io::Error::other)?;
                 }
                 ws.flush().map_err(std::io::Error::other)?;
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            Err(RecvTimeoutError::Timeout) => {
                 if sent.elapsed() >= ping_every {
                     sent = std::time::Instant::now();
                     ws.send(Message::Ping(Default::default()))
@@ -339,4 +380,66 @@ pub fn serve_range(
         body.push(b'\n');
     }
     reply(&mut s, method, "200 OK", "application/x-ndjson", &body)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    fn drain(q: &Queue) -> Vec<Arc<str>> {
+        std::iter::from_fn(|| q.try_recv()).collect()
+    }
+
+    /// A client whose queue has overflowed still gets the monitor state,
+    /// after the records queued before it.
+    #[test]
+    fn a_full_queue_drops_records_but_never_the_monitor_state() {
+        let hub = Hub::default();
+        let q = hub.register().unwrap();
+        let record: Arc<str> = "record".into();
+        for _ in 0..3 * CLIENT_QUEUE {
+            hub.broadcast(&record);
+        }
+        hub.set_status("replay", "replayed x", true);
+        hub.broadcast(&record);
+        let got = drain(&q);
+        assert_eq!(got.len(), CLIENT_QUEUE + 1);
+        assert_eq!(got.last().unwrap().as_ref(), hub.status().to_line());
+        // Read again: records flow again.
+        hub.broadcast(&record);
+        assert_eq!(drain(&q), [record]);
+    }
+
+    /// The hello of a new stream follows its monitor state into a full
+    /// queue.
+    #[test]
+    fn a_full_queue_never_drops_a_new_streams_hello() {
+        let hub = Hub::default();
+        let q = hub.register().unwrap();
+        for _ in 0..CLIENT_QUEUE {
+            hub.broadcast(&"record".into());
+        }
+        hub.set_stream(2, 0);
+        let hello: Arc<str> = "hello".into();
+        hub.broadcast_hello(&hello);
+        let got = drain(&q);
+        assert_eq!(got.len(), CLIENT_QUEUE + 2);
+        assert_eq!(got[CLIENT_QUEUE].as_ref(), hub.status().to_line());
+        assert_eq!(got[CLIENT_QUEUE + 1], hello);
+    }
+
+    /// A client with no room even for the state is dropped (it reconnects
+    /// and gets the state first).
+    #[test]
+    fn a_client_with_no_room_for_the_state_is_dropped() {
+        let hub = Hub::default();
+        let q = hub.register().unwrap();
+        for i in 0..=2 * CLIENT_QUEUE {
+            assert_eq!(hub.clients(), 1, "{i}");
+            hub.set_stream(i as u64, 0);
+        }
+        assert_eq!(hub.clients(), 0);
+        assert_eq!(drain(&q).len(), 2 * CLIENT_QUEUE);
+    }
 }

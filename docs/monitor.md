@@ -79,7 +79,10 @@ part is a new stream (a different printer or a restarted host): clear. The
 monitor sends a `hello` only when the stream is new: a reconnect to the same
 tap sends nothing, and a restarted tap that sent no hello gets the stored one
 re-sent before its first snapshot. A slow client loses live records (256
-queued per client) and is disconnected after a 2 s blocked write.
+queued per client), never a `monitor` record or a new stream's `hello`,
+which are queued in order past that bound (a client 512 lines behind is
+disconnected, and gets the current ones on reconnecting); it is also
+disconnected after a 2 s blocked write.
 
 **`GET /monitor/history?from=T&to=T[&step=S]`** answers with NDJSON
 (`application/x-ndjson`), the same lines: every snapshot with

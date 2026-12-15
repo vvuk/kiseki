@@ -346,11 +346,14 @@ impl Feed {
             Pushed::Repeat => {}
             Pushed::Added => i.hub.broadcast(&item.line),
             Pushed::Reset => {
-                // A snapshot that restarted the stream: its hello first.
-                if is_snap && let Some(h) = hello {
-                    i.hub.broadcast(&h);
+                // The new stream's hello first: the record itself, or the
+                // stored one when a snapshot restarted the stream.
+                if let Some(h) = hello {
+                    i.hub.broadcast_hello(&h);
                 }
-                i.hub.broadcast(&item.line);
+                if is_snap {
+                    i.hub.broadcast(&item.line);
+                }
             }
         }
     }
