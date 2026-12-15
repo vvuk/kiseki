@@ -146,6 +146,21 @@ Three classes. The class is a property of the method, fixed in
 apart from every G-code stream:
 [explicit-actions-proposal.md](explicit-actions-proposal.md).)
 
+**The intake never takes the machine lock** (K-705). It serves `estop`,
+and a machine operation holds that lock for its whole length (a homing,
+Z tilt, bed mesh, `probe.at`, an eddy sweep). So no immediate or read
+arm calls `Machine::state()`, `status()`, `fans()` or
+`eddy_probe_session()`, or waits in `refresh(true, ..)`: an arm reads the
+published snapshot and `live`, and publishes a change of the daemon's own
+(the G-code offset, an excluded object, the queue) with
+`refresh(false, ..)` or a publisher kick. A console line refused on the
+intake (the job ended or its inbox is full, or `estop`/`queue.clear`
+cancels it) is answered without a look at the machine. The one exception
+is `estop` itself: `Machine::halt` ends the holder on the abort flag and
+takes the lock ahead of everyone, and the answer's `refresh(true, ..)`
+follows the halt. The rule is written on `intake` in
+`crates/kiseki-printer/src/core.rs`.
+
 **Why one queue.** `Interpreter` holds modal state (G90/G91, feed, E) and
 `Machine` operations are flush points; two writers interleaving lines
 would be meaningless. Readers never queue. This matches the existing

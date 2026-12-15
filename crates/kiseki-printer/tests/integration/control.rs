@@ -1140,6 +1140,43 @@ fn reload_while_printing_with_console_lines_waiting() {
 
 // ---- gcode_offset ----
 
+/// The intake never waits on the machine lock (K-705): while a homing
+/// holds it (the publisher's look grows old), `gcode_offset.adjust` is
+/// answered at once, and an `estop` sent after it halts within the usual
+/// bound (the homing ends on the abort flag).
+#[test]
+fn gcode_offset_and_estop_answered_while_a_homing_holds_the_machine() {
+    let (r, c) = Rig::up(62, &[]);
+    c.call(Call::MachineEnable).unwrap();
+    let homing = c.send(Call::MachineHome(HomeParams::default()));
+    // The homing holds the machine lock: the publisher cannot look.
+    wait(&c, 30, |d| d.machine_age_s > 0.3);
+    let t0 = r.clock.now();
+    let u = offset(&c, false, -0.1).unwrap();
+    let took = r.clock.now() - t0;
+    assert_eq!(u.z, -0.1);
+    assert!(
+        took < Duration::from_millis(200),
+        "offset answered after {took:?}"
+    );
+    assert!(!c.answered(homing), "the homing is still running");
+    let t0 = r.clock.now();
+    let e: EstopResult = serde_json::from_value(c.call(Call::Estop).unwrap()).unwrap();
+    let took = r.clock.now() - t0;
+    assert!(e.halted, "{e:?}");
+    assert!(
+        took < Duration::from_secs(1),
+        "estop answered after {took:?}"
+    );
+    assert!(
+        answer(&c, homing, 5).is_err(),
+        "the homing ended by the stop"
+    );
+    let d = c.state().unwrap();
+    assert_eq!(d.summary, Summary::Faulted, "{d:?}");
+    assert_eq!(d.gcode_offset.z, -0.1);
+}
+
 fn offset(c: &LocalClient, set: bool, z: f64) -> Result<GcodeOffsetState, ApiError> {
     let p = GcodeOffsetParams {
         z: Some(z),

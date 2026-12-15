@@ -9,8 +9,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_api::{
-    ApiError, Call, ErrorCode, ExcludeObjectParams, JobObjectsResult, JobStartParams, LogGetParams,
-    LogResult, StateDoc, Summary,
+    ApiError, Call, ErrorCode, EstopResult, ExcludeObjectParams, GcodeRunParams, JobObjectsResult,
+    JobStartParams, LogGetParams, LogResult, QueueClearResult, StateDoc, Summary,
 };
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_machine::sim::SimOptions;
@@ -47,6 +47,7 @@ fn orca() -> String {
 static DIRS: AtomicU32 = AtomicU32::new(0);
 
 struct Rig {
+    clock: kiseki_time::Clock,
     daemon: Option<Daemon>,
     sim: SimSlot,
     dir: PathBuf,
@@ -78,6 +79,7 @@ impl Rig {
         let daemon = Daemon::spawn(&clock, opts).unwrap();
         let c = daemon.handle().client();
         let r = Rig {
+            clock,
             daemon: Some(daemon),
             sim,
             dir,
@@ -464,4 +466,71 @@ fn a_request_for_the_previous_job_is_refused_in_the_next() {
         d.last_job.unwrap().status.id.as_deref(),
         Some(second.as_str())
     );
+}
+
+/// The intake never waits on the machine lock (K-705): while the job's
+/// G28 holds it (the publisher's look grows old), `job.exclude_object` is
+/// answered at once, so is a `queue.clear` that cancels a console line
+/// waiting for the job (its refusal is answered on the intake), and an
+/// `estop` sent after them halts within the usual bound.
+#[test]
+fn exclude_queue_clear_and_estop_answered_while_the_job_homes() {
+    let text = orca();
+    let r = Rig::up(6, &[("orca.gcode", &text)]);
+    r.start("orca.gcode");
+    // The DEFINEs are read, then the start code's G28 holds the machine.
+    r.wait(600, |d| {
+        d.job.as_ref().is_some_and(|j| j.object_count == 3) && d.machine_age_s > 0.3
+    });
+    let quick = |what: &str, t0: std::time::Instant, limit: Duration| {
+        let took = r.clock.now() - t0;
+        assert!(took < limit, "{what} answered after {took:?}");
+    };
+    let t0 = r.clock.now();
+    r.exclude(MIDDLE).unwrap();
+    quick("job.exclude_object", t0, Duration::from_millis(200));
+    // A console line waits for the job (which is homing), then is
+    // cancelled by queue.clear.
+    let line = r.c.send(Call::GcodeRun(GcodeRunParams {
+        line: "M105".into(),
+    }));
+    let t0 = r.clock.now();
+    let q: QueueClearResult = serde_json::from_value(r.c.call(Call::QueueClear).unwrap()).unwrap();
+    quick("queue.clear", t0, Duration::from_millis(200));
+    assert_eq!(q.dropped, 1, "{q:?}");
+    let e =
+        r.c.wait(Some(line), Duration::from_secs(1))
+            .expect("answered");
+    assert_eq!(e.into_result().unwrap_err().code, ErrorCode::Cancelled);
+    // Still homing: the look is still old.
+    assert!(r.c.state().unwrap().machine_age_s > 0.3);
+    // Fill the inbox (16 lines wait); the 17th is refused `busy` on the
+    // intake, at once, without looking at the machine.
+    let ids: Vec<u64> = (0..16)
+        .map(|_| {
+            r.c.send(Call::GcodeRun(GcodeRunParams {
+                line: "M105".into(),
+            }))
+        })
+        .collect();
+    let t0 = r.clock.now();
+    let e = r.c.call(Call::GcodeRun(GcodeRunParams {
+        line: "M105".into(),
+    }));
+    quick("inbox-full refusal", t0, Duration::from_millis(200));
+    assert_eq!(e.unwrap_err().code, ErrorCode::Busy);
+    assert!(r.c.state().unwrap().machine_age_s > 0.3);
+    let t0 = r.clock.now();
+    let e: EstopResult = serde_json::from_value(r.c.call(Call::Estop).unwrap()).unwrap();
+    quick("estop", t0, Duration::from_secs(1));
+    assert!(e.halted, "{e:?}");
+    assert_eq!(e.dropped, 16, "{e:?}");
+    for id in ids {
+        let a =
+            r.c.wait(Some(id), Duration::from_secs(1))
+                .expect("answered");
+        assert_eq!(a.into_result().unwrap_err().code, ErrorCode::Cancelled);
+    }
+    let d = r.c.state().unwrap();
+    assert_eq!(d.summary, Summary::Faulted, "{d:?}");
 }

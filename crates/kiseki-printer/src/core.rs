@@ -1107,7 +1107,8 @@ impl Shared {
     /// changed and send each object subscriber its delta.
     ///
     /// `wait`: wait for the machine lock (the command thread after its own
-    /// operation, the intake after a halt). Without it the look is taken
+    /// operation, the intake after a halt and never otherwise: see
+    /// [`intake`]). Without it the look is taken
     /// only if the lock is free; otherwise the document is built from the
     /// previous look (`machine_age_s` says how old) and everything the
     /// daemon itself knows (session, queue, job) is current. Never called
@@ -2515,7 +2516,8 @@ fn estop(s: &Arc<Shared>, by: &str, reason: &str, answer: Option<ClientId>) -> E
     // 4. Console lines waiting for a job (section 16): after the halt, so
     //    their answers never delay it (one the runner takes meanwhile
     //    meets a faulted machine and is refused).
-    // (The live lock is released first: each answer looks at the machine.)
+    // (The live lock is released first: the replies take `published` and
+    // `clients` and send. None reads the machine, K-705.)
     let job = lock(&s.live).job.clone();
     if let Some(j) = job {
         r.dropped += j.drop_injected("cancelled by an emergency stop") as u32;
@@ -2744,6 +2746,20 @@ fn objects_subscribe(s: &Shared, c: ClientId, id: u64, p: objects::ObjectsSubscr
 
 /// One request on the intake thread: reads and immediate commands are
 /// answered here; queued ones are refused or put on the queue.
+///
+/// **The intake never takes the machine lock** (K-705): it serves
+/// `estop`, and an operation can hold that lock for minutes (a homing, a
+/// Z tilt, a bed mesh, an eddy sweep, every one in one guard). So no arm
+/// calls `Machine::state`, `status`, `fans`, `homed` or
+/// `eddy_probe_session`, nor `refresh(true, ..)`, nor anything that does
+/// (an inject reply runs here when the job refuses it: it must not either).
+/// The machine state an arm needs is the last look (`quick_summary`, the
+/// published snapshot); a state change of the daemon's own publishes with
+/// `refresh(false, ..)` or `kick`. Calls that only raise a flag or take
+/// the machine's queue lock (`abort`, `skip_dwell`) are fine. The one
+/// exception is [`estop`]: `Machine::halt` takes the lock ahead of every
+/// other caller once the abort flag has ended its holder, and its
+/// `refresh(true, ..)` follows the halt.
 fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
     // A console line: to the running job's runner, refused, or queued,
     // decided under one look at the live state (section 16).
@@ -3086,7 +3102,10 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                             Level::Info,
                             format!("object excluded: {} (by client {})", p.name, c.0),
                         );
-                        s.refresh(true, Some(c));
+                        // The excluded list is daemon-sourced (the job's
+                        // object cell): the look need not wait for the
+                        // machine lock, and must not (K-705).
+                        s.refresh(false, Some(c));
                     }
                     s.respond_ok(c, id, &Ack {});
                 }
@@ -3147,7 +3166,10 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                                 kiseki_gcode::format_offset(new)
                             ),
                         );
-                        s.refresh(true, Some(c));
+                        // The offset is daemon-sourced (the session's
+                        // cell): the look need not wait for the machine
+                        // lock, and must not (K-705).
+                        s.refresh(false, Some(c));
                     }
                     s.respond_ok(c, id, &convert::gcode_offset(new));
                 }
@@ -3165,8 +3187,9 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             let why = format!("cancelled by queue.clear (client {})", c.0);
             let mut n = drop_queued(s, &why);
             // Console lines waiting for a job are queued commands too.
-            // (The live lock is released first: each answer looks at the
-            // machine.)
+            // (The live lock is released first: the replies take
+            // `published` and `clients` and send. None reads the machine,
+            // K-705.)
             let job = lock(&s.live).job.clone();
             if let Some(j) = job {
                 n += j.drop_injected(&why) as u32;
@@ -3420,6 +3443,8 @@ fn console_route(s: &Shared) -> ConsoleRoute {
 fn inject_error(s: &Shared, method: &str, e: &InjectError) -> ApiError {
     let code = match e {
         InjectError::Refused(_) => ErrorCode::Refused,
+        // Only the job's runner answers `Failed` (never the intake), so
+        // this look at the machine never holds the intake up (K-705).
         InjectError::Failed(_) => {
             if s.machine()
                 .is_some_and(|m| matches!(m.state(), State::Faulted(_)))
@@ -3574,11 +3599,19 @@ fn inject_console_line(s: &Arc<Shared>, c: ClientId, id: u64, job: JobHandle, li
     job.inject(
         line,
         Box::new(move |r| {
-            let r = r.map_err(|e| inject_error(&s2, "gcode.run", &e));
-            let machine = s2
-                .machine()
-                .map_or_else(|| "none".into(), |m| m.state().to_string());
-            let r = r.map(|output| OutputResult { output, machine });
+            // The machine state is read only for a line the runner ran:
+            // a refusal (`Cancelled`, `Busy`) is answered on the intake
+            // (`inject` with the job ended or full, `drop_injected` from
+            // `estop` and `queue.clear`), which never takes the machine
+            // lock (K-705).
+            let r = r
+                .map_err(|e| inject_error(&s2, "gcode.run", &e))
+                .map(|output| OutputResult {
+                    output,
+                    machine: s2
+                        .machine()
+                        .map_or_else(|| "none".into(), |m| m.state().to_string()),
+                });
             console_answer(&s2, c, id, l2, r);
             s2.kick();
         }),

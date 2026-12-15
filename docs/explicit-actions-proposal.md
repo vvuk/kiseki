@@ -94,12 +94,18 @@ publishes with `refresh(false, ..)` or a publisher kick, never
 `refresh(true, ..)`, which reads `Machine::status()`, `fans()` and
 `eddy_probe_session()` under the machine lock. It reads state from the
 published snapshot and `live`, never `Machine::state()` or `status()`.
-`main` breaks this rule today: the `gcode_offset.*` and
-`job.exclude_object` arms call `refresh(true, ..)`, so an `estop` sent
-after a `gcode_offset.adjust` during a homing or a bed mesh waits until
-the operation ends (bug K-705). K-685 (factors) depends on K-705, or on
-the corrected pattern if it lands first. K-683's console line and event
-for `gcode_offset.*` must not bring the lock back.
+K-705 made `main` keep this rule: the `gcode_offset.*` and
+`job.exclude_object` arms publish with `refresh(false, ..)`, and a
+console line refused on the intake (job ended, its inbox full, or
+cancelled by `estop` or `queue.clear`) no longer reads
+`Machine::state()` for its answer; the rule is written on `intake` in
+`crates/kiseki-printer/src/core.rs` and pinned by
+`gcode_offset_and_estop_answered_while_a_homing_holds_the_machine`
+(`tests/integration/control.rs`) and
+`exclude_queue_clear_and_estop_answered_while_the_job_homes`
+(`tests/integration/exclude_object.rs`). K-685 (factors) builds on the
+corrected pattern. K-683's console line and event for `gcode_offset.*`
+must not bring the lock back.
 
 **What holds the machine lock.** An output action waits for the lock. A
 cell action never does.
