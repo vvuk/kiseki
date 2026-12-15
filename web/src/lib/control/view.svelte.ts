@@ -10,7 +10,7 @@ import { jobStatus, NO_OBJECTS, ObjectStore, type Objects, type Want } from '../
 import { FILES_PATH, MAX_UPLOAD } from '../api/types';
 import { macroLine } from './controls';
 import { auth } from '../auth.svelte';
-import type { ApiError, ConsoleEntry, Event, FileInfo, GcodeOffsetState, Hello, JobObj, JobObjectsResult, JobStatus, MacroInfo, Method, Methods, Notification, OutputResult, UploadResult } from '../api/types';
+import type { ApiError, ConsoleEntry, Event, FactorsState, FileInfo, GcodeOffsetState, Hello, JobObj, JobObjectsResult, JobStatus, MacroInfo, Method, Methods, Notification, OutputResult, UploadResult } from '../api/types';
 
 /** What an upload sends: `fetch` in the page, a fake in tests. */
 export type Put = (url: string, body: Blob) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
@@ -31,6 +31,7 @@ export const CONTROL_WANT: Want = {
   job: null,
   last_job: null,
   gcode_offset: null,
+  factors: null,
 };
 
 /** A console row: a line with its outcome, or a refusal that never ran. */
@@ -418,6 +419,16 @@ export class ControlView {
   /** One fan's duty, 0..1. */
   setFan(fan: string, duty: number): Promise<OutputResult | null> {
     return this.run('fan.set', { fan, duty });
+  }
+
+  /** Speed and/or flow factor, percent (1..1000). One request per call,
+   *  never re-sent; the `factors` object shows the value in force. */
+  setFactors(f: { speed?: number; flow?: number }): Promise<FactorsState | null> {
+    const p: { speed?: number; flow?: number } = {};
+    if (f.speed !== undefined && Number.isFinite(f.speed)) p.speed = f.speed;
+    if (f.flow !== undefined && Number.isFinite(f.flow)) p.flow = f.flow;
+    if (p.speed === undefined && p.flow === undefined) return Promise.resolve(null);
+    return this.run('factors.set', p);
   }
 
   async loadMacros(): Promise<void> {

@@ -111,3 +111,9 @@ export function macroLine(m: MacroInfo, values: Record<string, string>): { line:
   }
   return { line: parts.join(' ') };
 }
+
+/** The speed and flow sliders, percent (the daemon takes 1..1000; a value
+ *  set outside the slider's range by a line shows in the number). */
+export const FACTOR_MIN = 10;
+export const FACTOR_MAX = 300;
+export const FACTOR_STEP = 5;

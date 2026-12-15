@@ -9,6 +9,7 @@
   import Panel from '../lib/monitor/Panel.svelte';
   import Objects from '../lib/control/Objects.svelte';
   import Macros from '../lib/control/Macros.svelte';
+  import FactorControls from '../lib/control/FactorControls.svelte';
   import { E_STEPS, JOG_STEPS, allOffBlocked, enabled, fanPercent } from '../lib/control/controls';
   import { clock, dash, fmt, pct } from '../lib/monitor/format';
   import { ControlView } from '../lib/control/view.svelte';
@@ -265,6 +266,7 @@
       <button disabled={!open || (job?.state !== 'paused' && job?.state !== 'pausing')} onclick={() => view.run('job.resume', {})}>Resume</button>
       <button disabled={!open || !job} onclick={() => view.run('job.cancel', {})}>Cancel</button>
     </div>
+    <FactorControls {view} enabled={en.heat} />
     <div class="row offset">
       <span title="Live G-code offset: applies at the next planned move, also while printing (one request per click, never re-sent)">
         G-code offset <span class="num">X {fmt(offset?.x, 3)} Y {fmt(offset?.y, 3)} Z {fmt(offset?.z, 3)}</span>

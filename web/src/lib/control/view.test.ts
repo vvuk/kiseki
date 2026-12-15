@@ -64,6 +64,7 @@ describe('control view', () => {
       job: null,
       last_job: null,
       gcode_offset: null,
+      factors: null,
     });
     expect(Object.keys(CONTROL_WANT)).toContain('heaters.*');
     expect(view.objs.get<DaemonObj>('daemon')?.summary).toBe('printing');
@@ -236,6 +237,24 @@ describe('control view', () => {
     await serve(s);
     s.push(delta({ gcode_offset: { x: 0.2 } }));
     expect(view.objs.get<GcodeOffsetObj>('gcode_offset')).toEqual({ ...(ALL.gcode_offset as unknown as GcodeOffsetObj), x: 0.2 });
+    view.stop();
+  });
+
+  it('sends one factors request per call and nothing for no value', async () => {
+    const { view, s } = rig();
+    expect(await view.setFactors({})).toBeNull();
+    expect(await view.setFactors({ speed: NaN })).toBeNull();
+    expect(s.sent.filter((m) => m.method === 'factors.set')).toHaveLength(0);
+    const r = view.setFactors({ speed: 90 });
+    expect(view.isBusy('factors.set')).toBe(true);
+    expect(s.last('factors.set').params).toEqual({ speed: 90 });
+    s.push({ id: s.last('factors.set').id, result: fixture.results['factors.set'] });
+    await r;
+    expect(view.isBusy('factors.set')).toBe(false);
+    const f = view.setFactors({ flow: 2000 });
+    s.push({ id: s.last('factors.set').id, error: { code: 'bad-request', message: 'range', summary: null } });
+    expect(await f).toBeNull();
+    expect(view.failure).toMatch(/factors.set: bad-request/);
     view.stop();
   });
 

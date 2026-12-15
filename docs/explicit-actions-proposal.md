@@ -675,3 +675,36 @@ latched).
 **Not done.** The `motion` and `gcode_offset` objects and the state
 document are unchanged (the state document has no `factors`). No CLI word
 (K-684) and no web control (K-686).
+
+## 16. As built: slice 4 (K-686)
+
+Web only; nothing depends on hardware, so no hwtest.
+
+`web/src/lib/control/FactorControls.svelte` (in the Heaters panel of
+`#/control`, above the G-code offset row): two range sliders, Speed and
+Flow, 10..300 % in steps of 5 (`controls.ts` `FACTOR_*`; the daemon takes
+1..1000, a value set outside the slider's range by a line shows in the
+number, and the slider is marked "outside 10..300, set by a line", also
+in its `aria-valuetext`; nothing is sent unless the user moves it). A
+slider sends `factors.set` on `change` (release) only; while dragging
+nothing is sent and the number beside it stays the `factors` object's
+value. The thumb ignores object updates while the user holds it (a local
+value, set by `input`) and follows the object again once the request is
+answered or the slider loses focus. A pointer release sends at once; a
+keyboard change (an arrow press) sends 400 ms after the last one, so a
+run of presses is one request, and a change made while a request is
+pending is sent when it answers. The slider is never disabled for a
+pending call (that would drop the keyboard focus); it is disabled when
+`en.heat` is false and until the object has arrived. A refusal puts the
+slider back to the value in force and shows the failure banner. The
+explanation is a visible hint, not a `title`.
+`ControlView.setFactors` sends one request per call; `factors` joins
+`CONTROL_WANT`. The Z offset buttons are unchanged.
+
+Tests: `FactorControls.test.ts` (values from the object and a delta; no
+request while dragging, one on release with the last value; a delta
+mid-drag leaves the thumb; a run of arrow presses sends once and keeps the
+input enabled, a press while pending is sent after the answer; a value
+outside the range is marked and sends nothing; `aria-valuetext`; refusal
+resets the slider; disabled), `view.test.ts` (`setFactors`, no request
+for an empty or non-numeric value).
