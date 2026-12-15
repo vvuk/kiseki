@@ -396,8 +396,8 @@ lose the point of an action.
 ## 10. Web
 
 - **Sliders** (DECIDED 2026-12-12): a slider sends on release only, never
-  while dragging. The fan slider already does this (`onchange`,
-  `web/src/routes/Control.svelte:207`).
+  while dragging. The speed, flow and fan sliders share one component for
+  this, `web/src/lib/control/ReleaseSlider.svelte` (section 16, K-821).
 - **New controls** (slice 4, K-686): speed and flow factors on
   `#/control`, sent on release, enabled idle, printing and paused (as
   heat), showing the `factors` object. The Z offset keeps its per-click
@@ -729,3 +729,19 @@ input enabled, a press while pending is sent after the answer; a value
 outside the range is marked and sends nothing; `aria-valuetext`; refusal
 resets the slider; disabled), `view.test.ts` (`setFactors`, no request
 for an empty or non-numeric value).
+
+**The fan slider (K-821).** The release rule above lives in
+`web/src/lib/control/ReleaseSlider.svelte` (value in force, range, a
+`send` that answers null on a refusal); the speed and flow sliders and
+the control page's fan sliders use it. The fan cell is
+`web/src/lib/control/FanSlider.svelte`: a fan set by its config rule
+(`with-motors`, `cool`) shows the rule and has no slider, as before;
+another fan gets 0..100 % in steps of 5, the thumb at the duty it runs
+at (while `forced`, the held duty), `fan.set` on release, and now an
+`aria-valuetext` of the percent. Before, a duty delta arriving mid-drag
+moved the thumb, and each arrow press sent a request. Tests:
+`FanSlider.svelte.test.ts` (the duty and a delta; no request while
+dragging, one on release; a delta mid-drag leaves the thumb; a run of
+arrow presses sends once, a press while pending is sent after the
+answer; refusal resets the slider; a held fan; a rule fan has no
+slider; disabled).

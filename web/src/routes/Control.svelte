@@ -10,7 +10,8 @@
   import Objects from '../lib/control/Objects.svelte';
   import Macros from '../lib/control/Macros.svelte';
   import FactorControls from '../lib/control/FactorControls.svelte';
-  import { E_STEPS, JOG_STEPS, allOffBlocked, enabled, fanPercent } from '../lib/control/controls';
+  import FanSlider from '../lib/control/FanSlider.svelte';
+  import { E_STEPS, JOG_STEPS, allOffBlocked, enabled } from '../lib/control/controls';
   import { clock, dash, fmt, pct } from '../lib/monitor/format';
   import { ControlView } from '../lib/control/view.svelte';
   import type { ConfigObj, DaemonObj, EddyCalibrationObj, FanObj, GcodeOffsetObj, HeaterObj, JobReportObj, MachineObj, Summary, ToolheadObj } from '../lib/api/types';
@@ -53,13 +54,6 @@
     const t = targets[name];
     if (t == null) return;
     void view.setTarget(name, t);
-  }
-  async function fanInput(name: string, duty: number | null | undefined, e: Event) {
-    const input = e.currentTarget as HTMLInputElement;
-    const r = await view.setFan(name, Number(input.value) / 100);
-    // Refused: back to the duty the fan has (the slider is not bound, so
-    // nothing else would move it until the duty changes).
-    if (r === null) input.value = String(fanPercent(duty));
   }
   const job = $derived(view.job);
   // X/Y offset entry (blank: that axis stays).
@@ -195,20 +189,7 @@
               <td class="muted" title={f.forced ? `${f.heater ? `held on by heater ${f.heater}` : 'held on by the device'} while hot; set: ${pct(f.set_duty ?? 0)}` : ''}>{#if f.forced}{f.heater ?? 'held'}{/if}</td>
               <td></td>
               <td class="set">
-                {#if f.rule}
-                  <span class="muted" title="Set by its config rule, not by hand">{f.rule}</span>
-                {:else}
-                  <input
-                    type="range"
-                    min="0"
-                    max="100"
-                    step="5"
-                    value={fanPercent(f.duty)}
-                    onchange={(e) => fanInput(name, f.duty, e)}
-                    aria-label={`fan ${name} duty, %`}
-                    disabled={!en.heat}
-                  />
-                {/if}
+                <FanSlider {view} {name} fan={f} enabled={en.heat} />
               </td>
             </tr>
           {/each}
