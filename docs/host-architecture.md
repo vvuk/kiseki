@@ -2390,7 +2390,15 @@ interpreter, `exit_code`). The handle only sets flags (never blocks), so a
 keyboard thread or a signal handler outside a virtual-time world may use
 it; the runner looks at them between lines (and between macro steps and
 the chords of a `G2`/`G3` arc), every 100 ms while it waits in M109/M190
-and while paused.
+and while paused, and every 100 ms while it waits for queued motion to
+run out: after the file's last line, and before a command that waits for
+the queue (`M400`, M109/M190, `G28`, `M18`/`M84`, `FORCE_MOVE`,
+`Z_TILT_ADJUST`, `BED_MESH_CALIBRATE`, `BED_MESH_CLEAR`, the StallGuard
+tune), which the runner drains first (`Runner::drain`, `begin_drain` and
+`poll_drain`; K-819). Pressure advance and input shaper changes, which
+wait for the queue only sometimes, keep their own wait. A pause asked
+during such a drain pauses there (Pausing, then Paused at rest); resume
+goes on with the drain (after the last line: the job ends Done).
 
 * **States:** Idle → Running ⇄ Pausing → Paused → Running; Running,
   Pausing or Paused → Cancelling → Cancelled; Running → Done; any →
@@ -2423,7 +2431,17 @@ and while paused.
 * **Cancel:** `Machine::stop_motion` (shortest stop along the queued path,
   the rest and its queued actions dropped), then every heater and every
   fan without a heater link off; motors stay enabled and homed, machine
-  Ready. During a heat wait: the wait ends, same end state.
+  Ready. During a heat wait or a drain: the wait ends, same end state.
+  The committed motion runs out first, heaters still on: moves are
+  committed whole, so the move under way finishes, and one more if the
+  cancel lands within the 250 ms commit horizon of its end (a cancel
+  during the job's last move stops nothing). With long slow moves (Z
+  lifts, purge or E-only moves, low M220) that is tens of seconds, up to
+  about a minute. This is decided (user, 2026-12-15, K-825 won't do):
+  planning does not cut a committed move for a cancel; the emergency stop
+  halts at once. Between lines, a runner blocked in `queue_move` sees the
+  cancel or pause only once the queue takes the move, up to about one
+  move later (K-826, open); during a drain it is seen within `POLL`.
 * **End states:** Done: motion finished, then every heater and free fan
   off (normally the file's end code did it already), motors as the file
   left them. Failed on a G-code error or refusal: motion stopped as for a

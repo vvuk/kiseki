@@ -21,6 +21,7 @@ mod gcode;
 mod gcode_offset;
 mod job;
 mod job_console;
+mod job_drain;
 mod job_shaper_restore;
 mod job_shaping;
 mod kin_nonlinear;

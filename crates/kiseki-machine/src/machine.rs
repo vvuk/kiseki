@@ -2538,13 +2538,19 @@ impl Machine {
 
     /// Stop queued motion cleanly (a job cancel): nothing still pending
     /// runs, the uncommitted lookahead window is replaced by the shortest
-    /// stop along the queued path (the committed motion, at most the
-    /// commit horizon, still runs), and this returns once the toolhead is at
+    /// stop along the queued path, and this returns once the toolhead is at
     /// rest. The machine stays Ready and homed; the queued view is where the
     /// toolhead stopped. Queued actions not yet fired (M104, M106) are
     /// dropped with the motion. Nothing queued: returns at once. Errors
     /// when the machine faults meanwhile or a cold-extrusion stop came
     /// first (its message).
+    ///
+    /// The committed motion still runs first, and moves are committed
+    /// whole: the move under way finishes, and one more if the stop lands
+    /// within the commit horizon of its end. On long slow moves that is
+    /// tens of seconds; during the last queued move nothing is stopped.
+    /// Decided (user, 2026-12-15, K-825 won't do); [`Machine::abort`] is
+    /// the stop that halts at once.
     pub fn stop_motion(&self, reason: &str) -> Result<(), MachineError> {
         {
             let g = lock(&self.inner);

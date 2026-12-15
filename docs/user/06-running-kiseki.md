@@ -164,7 +164,7 @@ names another socket.
 | command | stops | afterwards |
 |---|---|---|
 | `abort` | The console command that is running: a move, homing, probing, a heat wait or a dwell. Refused during a print. | An aborted move or homing faults the machine (`recover` needed); an aborted resonance measurement does not. An aborted heat wait sets the targets to 0. Commands that were waiting still run. |
-| `cancel` | The print job. | Motion stops along the path. Heaters are turned off and the motors stay enabled. |
+| `cancel` | The print job. | Motion stops along the path once the move under way has finished. Heaters are turned off and the motors stay enabled. |
 | `estop` | Everything, immediately. | Every heater is off and every device halted. The motors stay enabled and are released after `faulted-release-timeout`. Waiting commands are cancelled. `M999` does not clear it; only `recover` does. |
 
 ## ks commands
@@ -365,8 +365,12 @@ ks print small-print.gcode
 * **Pause.** No further line is read. Motion that is already queued runs
   out, which takes up to about 3 s. Heaters keep their targets. The
   toolhead is not parked, retracted or lifted.
-* **Cancel.** Motion stops along the path. Heaters and fans are turned
-  off. The motors stay enabled and the axes stay homed.
+* **Cancel.** Motion stops along the path. The move under way finishes
+  first, and one more if the cancel comes just before its end: on a long
+  slow move (a Z lift, a purge) that can take tens of seconds, with the
+  heaters still on. Use the emergency stop to halt at once. Then heaters
+  and fans are turned off. The motors stay enabled and the axes stay
+  homed.
 * **End states.** A job ends as done, cancelled or failed. A job fails on
   a G-code error or a refused line, which leaves the machine ready, or on
   a fault, which leaves it faulted with the heaters off.

@@ -159,6 +159,12 @@ history at revision `d90c92ab`.
   shapers in force at its start and restores them when it ends, on every
   path (done, cancel, abort, fault). A shaper set outside a job is
   untouched (user, 2026-12-06).
+- A job cancel (`stop_motion`) does not cut committed motion: moves stay
+  committed whole, so the move under way finishes, and one more if the
+  cancel lands within the commit horizon (250 ms) of its end; on long
+  slow moves that is tens of seconds. Planning is not changed to cut a
+  committed move for a cancel; the emergency stop halts at once (user,
+  2026-12-15, K-825 won't do).
 - Motor groups (`docs/proposals/motor-groups-proposal.md`, K-809): a kinematics
   role with two or more steppers is a motor group (the role line is the
   declaration); an attribute on the role opts it out. A grouped role whose

@@ -135,7 +135,8 @@ request is outstanding. The web control page shows the control as busy
 (its per-method `isBusy`) and shows the answer when it comes; the CLI
 word waits for the answer. More than 16 waiting actions are answered
 `busy`. During a job this is no worse than today (the runner serves its
-inbox only between lines, and a mesh in the start G-code is one line).
+inbox between lines and, since K-819, while it drains at the end of the
+file or before a flush command; a mesh in the start G-code is one line).
 Decision 7 (DECIDED 2026-12-13, outcome 2026-12-15): fan and heater
 actions do not act during homing and probing; they wait for the whole
 operation, as built. The machine lock is not released between homing

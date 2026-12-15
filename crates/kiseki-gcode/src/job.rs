@@ -31,9 +31,17 @@
 //! while pausing acts at once; a resume while pausing drops the pending
 //! pause (the job goes on reading without stopping).
 //!
-//! Cancel stops at once and cleanly ([`Machine::stop_motion`]: the
-//! shortest stop along the queued path), then turns every heater and fan
-//! off; the motors stay enabled and homed (the machine stays Ready).
+//! Cancel is acted on between lines and during drains, and stops cleanly
+//! ([`Machine::stop_motion`]: the shortest stop along the queued path),
+//! then turns every heater and fan off; the motors stay enabled and homed
+//! (the machine stays Ready). It is not an instant stop: moves are
+//! committed whole, so the move under way finishes, and one more if the
+//! cancel lands within the commit horizon (250 ms) of its end, heaters
+//! still on (tens of seconds on long slow moves; user decision
+//! 2026-12-15, K-825 won't do). The emergency stop halts at once.
+//! Between lines a runner blocked in `queue_move` sees the cancel only
+//! when the queue takes the move, up to about one move later (K-826,
+//! open).
 
 use crate::extents::{ExtentsScan, PrintArea};
 use crate::objects::{Gate, ObjectBounds, ObjectCell, ObjectCommand, ObjectView};
@@ -649,6 +657,8 @@ impl Job {
             paused: Duration::ZERO,
             last_refresh: None,
             read: FilePoint::default(),
+            line_start: FilePoint::default(),
+            in_flush: false,
             layer_z: None,
             layer_comments: false,
             since_mark: 0,
@@ -746,6 +756,11 @@ struct Runner<'a> {
     paused: Duration,
     last_refresh: Option<Instant>,
     read: FilePoint,
+    /// `read` before the file line being executed now.
+    line_start: FilePoint,
+    /// Inside the drain before a flush command: a pause there reports
+    /// `done` up to `line_start`, the command itself has not run.
+    in_flush: bool,
     /// Z of the current layer (Z-change detection).
     layer_z: Option<f64>,
     /// The file has `;LAYER:` comments: they number the layers.
@@ -780,6 +795,7 @@ impl Runner<'_> {
                 Err(e) => return self.fail(m_err_io(e)),
             };
             let buf = String::from_utf8_lossy(&raw);
+            self.line_start = self.read;
             self.read.bytes += n as u64;
             self.read.lines += 1;
             let line_no = self.read.lines;
@@ -842,9 +858,36 @@ impl Runner<'_> {
             return self.fail(e.to_string());
         }
         self.mark();
-        match self.m.wait_idle() {
-            Ok(()) => Flow::Go,
+        // The motion still queued runs out with cancel, pause and console
+        // lines served, as between lines (K-819).
+        match self.drain(cb) {
+            Ok(f) => f,
             Err(e) => self.fail(e.to_string()),
+        }
+    }
+
+    /// Wait until everything queued so far has run and the toolhead is at
+    /// rest, looking at cancel, pause and console lines every [`POLL`] as
+    /// between file lines ([`Self::check`]): a cancel stops the motion
+    /// still queued, a pause drains to rest and waits for resume (then the
+    /// drain goes on). Used at the end of the file and before every
+    /// command that waits for the queue itself ([`flushes`]), so that no
+    /// plain [`Machine::wait_idle`] on the job's path holds a cancel back
+    /// for the length of the queued motion. A queue stop or fault is the
+    /// error, as from [`Machine::wait_idle`].
+    fn drain(&mut self, cb: &mut dyn FnMut(&JobStatus)) -> Result<Flow, MachineError> {
+        let ticket = self.m.begin_drain()?;
+        let clk = self.m.clock().clone();
+        loop {
+            match self.check(cb) {
+                Flow::Go => {}
+                f => return Ok(f),
+            }
+            if self.m.poll_drain(&ticket)? {
+                return Ok(Flow::Go);
+            }
+            self.refresh(cb, false);
+            clk.sleep(POLL);
         }
     }
 
@@ -944,6 +987,18 @@ impl Runner<'_> {
 
     /// Execute one command; M109/M190 wait here, interruptibly.
     fn exec(&mut self, c: Command, cb: &mut dyn FnMut(&JobStatus)) -> Result<Flow, MachineError> {
+        // A command that waits for the queued motion first: drain here,
+        // serving cancel, pause and console lines; its own wait then finds
+        // the queue at rest.
+        if flushes(&c) {
+            self.in_flush = true;
+            let r = self.drain(cb);
+            self.in_flush = false;
+            match r? {
+                Flow::Go => {}
+                f => return Ok(f),
+            }
+        }
         match c {
             Command::SetTemp {
                 bed,
@@ -1192,7 +1247,16 @@ impl Runner<'_> {
             if let Err(e) = r {
                 return self.fail(e.to_string());
             }
-            self.done_set(self.read);
+            // Paused in the drain before a flush command: that line has
+            // not run yet (a macro job keeps its own progress).
+            self.done_set(if self.in_flush {
+                FilePoint {
+                    progress: self.read.progress,
+                    ..self.line_start
+                }
+            } else {
+                self.read
+            });
             return self.paused_loop(cb);
         }
         self.flags().resume.store(false, Ordering::SeqCst);
@@ -1596,6 +1660,25 @@ impl Runner<'_> {
 }
 
 /// What a refused console line was, for the message.
+/// Commands that wait for every queued move to run before they act (a
+/// flush point): the job runner drains before them ([`Runner::drain`]).
+/// A command that flushes only sometimes (pressure advance, input
+/// shaping) is not listed; it keeps its own wait.
+fn flushes(c: &Command) -> bool {
+    matches!(
+        c,
+        Command::WaitIdle
+            | Command::SetTemp { wait: Some(_), .. }
+            | Command::Home(_)
+            | Command::Disable
+            | Command::ForceMove(..)
+            | Command::ZTiltAdjust
+            | Command::StallGuardTune { .. }
+            | Command::BedMeshCalibrate(_)
+            | Command::BedMeshClear
+    )
+}
+
 fn command_name(c: &Command) -> String {
     match c {
         Command::Move { .. } => "a move (G0/G1)".into(),
