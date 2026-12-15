@@ -76,6 +76,26 @@ pub const APPROACH_MAX_RATIO: f64 = 2.0;
 pub const APPROACH_SLACK: f64 = 0.1;
 /// Stationary reading between approach steps, ms.
 pub const STEP_READ_MS: u64 = 20;
+/// Once the reading is in range, less approach than this left (to the
+/// homed floor or of the unhomed bound) counts as none, mm: the progress
+/// check wants the height to fall by [`APPROACH_MIN_RATIO`] of the step,
+/// which a step of a few microsteps cannot show against the reading's
+/// noise, so such a step would end as "stuck" instead of the bound's fault
+/// (K-488). Before the reading is in range the far move is not judged step
+/// by step and one Z microstep is the limit.
+pub const APPROACH_MIN_STEP: f64 = 0.05;
+
+/// Whether `left` mm of approach is too little to take another step:
+/// below one Z microstep (`z_microstep`, mm), or below
+/// [`APPROACH_MIN_STEP`] once the reading is in range (`in_range`).
+pub fn approach_exhausted(left: f64, z_microstep: f64, in_range: bool) -> bool {
+    let judge = if in_range {
+        APPROACH_MIN_STEP.max(z_microstep)
+    } else {
+        z_microstep
+    };
+    left < judge
+}
 
 /// The approach step for trigger height `trig`, mm, far from the
 /// trigger height.
@@ -1363,12 +1383,18 @@ impl Inner {
             };
             // Less than a Z microstep left counts as none: a move that
             // short runs one microstep or none (the position is quantised),
-            // below what the progress check can judge from the reading.
-            if left < z_microstep {
+            // below what the progress check can judge from the reading. In
+            // range, less than `APPROACH_MIN_STEP` (K-488).
+            if approach_exhausted(left, z_microstep, prev.is_some()) {
                 let msg = if known && ran == 0.0 {
                     return Err(self.homing_error(format!(
-                        "the known Z {:.2} is at or below the approach floor {floor:.2} mm: {}",
+                        "the known Z {:.2} is at or {} the approach floor {floor:.2} mm: {}",
                         self.homing_toolhead(axis)?[2],
+                        if left < z_microstep {
+                            "below".to_string()
+                        } else {
+                            format!("less than {APPROACH_MIN_STEP} mm above")
+                        },
                         HOMED_BOUND_ADVICE
                     )));
                 } else if known {
@@ -1869,6 +1895,22 @@ mod tests {
         assert!(e.contains("X-20.00") && e.contains("xy-position"), "{e}");
         assert!(e.contains("`G1 X157.5 Y127.5`"), "{e}");
         assert!(coil_in_limits((100.0, 5.0), (0.0, -10.0), l, l).is_err());
+    }
+
+    /// K-488: in range, a leftover of a few microsteps is the bound
+    /// reached (its fault), not a step the progress check would call stuck;
+    /// far, one microstep is still the limit.
+    #[test]
+    fn a_few_microsteps_left_in_range_count_as_none() {
+        let us = 0.0025;
+        assert!(approach_exhausted(0.002, us, false));
+        assert!(!approach_exhausted(0.01, us, false));
+        assert!(approach_exhausted(0.002, us, true));
+        assert!(approach_exhausted(4.0 * us, us, true));
+        assert!(approach_exhausted(APPROACH_MIN_STEP - 1e-9, us, true));
+        assert!(!approach_exhausted(APPROACH_MIN_STEP, us, true));
+        // A coarse Z (microstep over the minimum step): the microstep rules.
+        assert!(approach_exhausted(0.06, 0.08, true));
     }
 
     #[test]

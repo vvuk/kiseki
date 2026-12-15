@@ -1019,7 +1019,11 @@ Mechanisms and bounds (all on the host, `kiseki-machine/src/eddy_probe.rs`):
 Less than one Z microstep of approach left (to the homed floor or of the
 unhomed bound) counts as none: such a step runs one microstep or none,
 which no reading can judge, so the approach ends with the bound's fault
-instead of a progress-check fault on a sub-resolution step.
+instead of a progress-check fault on a sub-resolution step. Once the
+reading is in range the limit is 0.05 mm (`APPROACH_MIN_STEP`, K-488): a
+last step of a few microsteps cannot show the fall the progress check
+wants against the reading's noise and would end as "stuck"; the approach
+ends with the bound's fault instead, at most 0.05 mm above the bound.
 
 Device or host: these checks are on the host; the device trigger, the
 error and stale stops and the keepalive are the device's. Nothing here
