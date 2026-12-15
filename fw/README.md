@@ -2041,6 +2041,19 @@ port (`build.rs`: `tables::precise_interrupt_bits`, the same words as
 precise-interrupt). `fw/test-configs/refusals/h7-precise-ring.options.kdl`
 proves `build.rs`'s own refusal (`check-fw.sh full`).
 
+The shared `step_event_ring` code is generic over the STEP ports of an
+event (`EventRing<N, W>`, `Merger<M, W>`, `RingPlayer<W>`;
+`docs/h7-precise-ring-proposal.md`, K-765): the G0 image uses the
+defaults, W = 1, with the same slot layout and the same BSRR writes as
+before (`StepIo::step_port_word` and `StepIo::settle` keep their default
+bodies here). A `StepIo` declares its STEP ports (`StepIo::STEP_PORTS`,
+default 1): a `RingPlayer<W>` over an I/O of fewer ports, and an I/O of
+several ports that keeps the one-port defaults, do not compile. The H7
+side (`step_event_ring::h7_ring`, `H7_RING_PERIOD`, `RingTiming::for_h7`,
+`tables::precise_ring_bits` with its per-port words and every analyser
+mirror) is host-tested and run by the simulator; no H7 precise-ring image
+exists until K-764 slice 2.
+
 What a precise-ring image runs (`src/precise_ring.rs`, `cfg(step_precise_ring)`;
 the parts it shares with precise-interrupt are under `cfg(step_event_irq)`
 and reach the mode's module as `crate::step_irq`):

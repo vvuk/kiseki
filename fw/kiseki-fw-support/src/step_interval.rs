@@ -994,6 +994,84 @@ pub trait StepIo {
     fn step_word(&mut self, w: u32);
     /// One BSRR write on DIR port `port`.
     fn dir_word(&mut self, port: usize, w: u32);
+    /// The STEP ports [`StepIo::step_port_word`] writes (indices
+    /// `0..STEP_PORTS`). The precise-ring player of `W` ports refuses at
+    /// compile time an I/O of fewer (`crate::step_event_ring::RingPlayer`,
+    /// K-765 review finding 1): its words would land on the wrong port.
+    /// Default 1, the G0's one STEP port. An I/O that declares more must
+    /// implement [`StepIo::step_port_word`] and [`StepIo::settle`]
+    /// itself: their defaults refuse at compile time to be used with
+    /// more than one port.
+    ///
+    /// ```compile_fail,E0080
+    /// use kiseki_fw_support::step_event_ring::{EventRing, RingPlayer, RingTiming};
+    /// use kiseki_fw_support::step_interval::{STATS_FULL, SharedPlayStats, StepIo};
+    /// struct OnePort; // `step_word` only: one STEP port
+    /// impl StepIo for OnePort {
+    ///     fn now(&self) -> u32 { 0 }
+    ///     fn arm(&mut self, _: u32) {}
+    ///     fn disarm(&mut self) {}
+    ///     fn pend(&mut self) {}
+    ///     fn step_word(&mut self, _: u32) {}
+    ///     fn dir_word(&mut self, _: usize, _: u32) {}
+    /// }
+    /// let ring = EventRing::<16, 3>::new();
+    /// let mut player = RingPlayer::<3>::new(RingTiming::for_tick(8));
+    /// // Three ports' words through a one-port I/O: refused.
+    /// player.service::<STATS_FULL, 16, OnePort>(&ring, &mut OnePort, &SharedPlayStats::new());
+    /// ```
+    const STEP_PORTS: usize = 1;
+    /// One BSRR write on STEP port `port` (`0..STEP_PORTS`, the index
+    /// into the board's STEP port list; the precise-ring player,
+    /// `crate::step_event_ring`). Default: one STEP port (the G0), the
+    /// write is [`StepIo::step_word`]'s; an I/O with
+    /// [`StepIo::STEP_PORTS`] above 1 that keeps this default does not
+    /// compile:
+    ///
+    /// ```compile_fail,E0080
+    /// use kiseki_fw_support::step_event_ring::{EventRing, RingPlayer, RingTiming};
+    /// use kiseki_fw_support::step_interval::{STATS_FULL, SharedPlayStats, StepIo};
+    /// struct ThreePorts; // declares three ports, writes them as one
+    /// impl StepIo for ThreePorts {
+    ///     const STEP_PORTS: usize = 3;
+    ///     fn now(&self) -> u32 { 0 }
+    ///     fn arm(&mut self, _: u32) {}
+    ///     fn disarm(&mut self) {}
+    ///     fn pend(&mut self) {}
+    ///     fn step_word(&mut self, _: u32) {}
+    ///     fn dir_word(&mut self, _: usize, _: u32) {}
+    ///     fn settle(&mut self) {}
+    /// }
+    /// let ring = EventRing::<16, 3>::new();
+    /// let mut player = RingPlayer::<3>::new(RingTiming::for_tick(8));
+    /// player.service::<STATS_FULL, 16, ThreePorts>(&ring, &mut ThreePorts, &SharedPlayStats::new());
+    /// ```
+    #[inline(always)]
+    fn step_port_word(&mut self, port: usize, w: u32) {
+        const {
+            assert!(
+                Self::STEP_PORTS == 1,
+                "a StepIo of several STEP ports implements step_port_word"
+            )
+        };
+        let _ = port;
+        self.step_word(w);
+    }
+    /// The GPIO writes so far have reached the pins before the next
+    /// counter read (H7: an ODR read and a DSB, the posted stores
+    /// drained). Default: nothing (G0: the store reaches the pin before
+    /// the next instruction's counter read); an I/O with
+    /// [`StepIo::STEP_PORTS`] above 1 must say how its writes settle (the
+    /// default does not compile there).
+    #[inline(always)]
+    fn settle(&mut self) {
+        const {
+            assert!(
+                Self::STEP_PORTS == 1,
+                "a StepIo of several STEP ports implements settle"
+            )
+        };
+    }
 }
 
 /// Pulse, DIR and spacing rules and the handler's run bounds, in device

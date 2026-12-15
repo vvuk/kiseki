@@ -17,10 +17,16 @@
 //! ([`Merger::tick_end`]) the staged entries of every motor are merged in
 //! time order into [`RingEvent`]s pushed into the [`EventRing`]:
 //!
-//! * a **STEP event** is one write of the STEP port's BSRR: every motor
+//! * a **STEP event** is one write of each STEP port's BSRR: every motor
 //!   whose next step is due within the tick's group window of the event
 //!   and whose own earliest allowed time (least period, DIR setup) has
-//!   come; one motor's steps are always separate events;
+//!   come; one motor's steps are always separate events. The event holds
+//!   one set word per STEP port (`W` ports, `docs/h7-precise-ring-
+//!   proposal.md` section 3: the G0 is `W = 1`, the Sovol Zero's H750
+//!   `W = 3`); a motor contributes its STEP bit (and any analyser mirror
+//!   bits) to its ports' words ([`Merger::with_ports`]), and the player
+//!   writes every non-zero set word in port order, the high time, every
+//!   reset word ([`RingPlayer`]);
 //! * a **DIR event** is one write of a DIR port's BSRR, its own action:
 //!   due `dir_setup` before the motor's first step of the new direction,
 //!   and not before its last step's falling edge plus `dir_hold`.
@@ -71,8 +77,8 @@
 //! earlier one: by the order invariant, new events are due no earlier
 //! than the head it armed for.
 //!
-//! **Sharing.** The ring's slots are load/store atomics (three words per
-//! event), the head written only by the consumer (the player, or
+//! **Sharing.** The ring's slots are load/store atomics (2 + `W` words
+//! per event), the head written only by the consumer (the player, or
 //! [`RingPlayer::drop_all`] with the player held off), the tail only by
 //! the producer (the merger): no `unsafe`, correct on the Cortex-M0+
 //! (Release on the publishing index store, Acquire on the other side's).
@@ -95,22 +101,39 @@ pub const RING_EVENTS: usize = 256;
 pub const STAGE: usize = 2;
 /// [`RingEvent::port`] of a STEP event.
 pub const STEP_EVENT: u8 = 0xFF;
+/// Most STEP ports a precise-ring image writes (the Manta M8P V2.0's
+/// five; `docs/h7-precise-ring-proposal.md` section 3).
+pub const MAX_STEP_PORTS: usize = 5;
 
-/// One ring entry: a BSRR write due at a device tick.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct RingEvent {
+/// One ring entry: BSRR writes due at a device tick. `W`: the STEP ports
+/// of the build (1 on the G0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RingEvent<const W: usize = 1> {
     /// Device tick of the write.
     pub due: u32,
-    /// BSRR word: the STEP set word (the reset word is its halves
-    /// swapped), or the DIR word for port `port`.
-    pub word: u32,
+    /// BSRR words. A STEP event: the set word of each STEP port (0: no
+    /// motor of that port steps; the reset word is its halves swapped).
+    /// A DIR event: `words[0]` is the DIR word for port `port`, the rest
+    /// unused.
+    pub words: [u32; W],
     /// [`STEP_EVENT`], or the DIR port index.
     pub port: u8,
     /// Motor steps in a STEP event (0 for DIR).
     pub steps: u8,
 }
 
-impl RingEvent {
+impl<const W: usize> Default for RingEvent<W> {
+    fn default() -> Self {
+        Self {
+            due: 0,
+            words: [0; W],
+            port: 0,
+            steps: 0,
+        }
+    }
+}
+
+impl<const W: usize> RingEvent<W> {
     /// A STEP event.
     pub const fn is_step(&self) -> bool {
         self.port == STEP_EVENT
@@ -131,11 +154,30 @@ pub struct Dropped {
     to: u32,
 }
 
-/// The single-producer single-consumer event ring: `N` events (a power of
-/// two, at most 2^16), free-running indices, three atomic words per event
-/// (no `unsafe`).
+/// One event's words: due, the `W` BSRR words, meta (bits 0..7 the port
+/// field, 8..15 the steps). `W = 1` is the G0's three-word slot.
 #[repr(C)]
-pub struct EventRing<const N: usize> {
+struct Slot<const W: usize> {
+    due: AtomicU32,
+    words: [AtomicU32; W],
+    meta: AtomicU32,
+}
+
+impl<const W: usize> Slot<W> {
+    const fn new() -> Self {
+        Self {
+            due: AtomicU32::new(0),
+            words: [const { AtomicU32::new(0) }; W],
+            meta: AtomicU32::new(0),
+        }
+    }
+}
+
+/// The single-producer single-consumer event ring: `N` events (a power of
+/// two, at most 2^16), free-running indices, 2 + `W` atomic words per
+/// event (`W` STEP ports, 1..=[`MAX_STEP_PORTS`]; no `unsafe`).
+#[repr(C)]
+pub struct EventRing<const N: usize, const W: usize = 1> {
     /// Events taken (consumer only), free running.
     head: AtomicU32,
     /// Events pushed (producer only), free running.
@@ -146,26 +188,27 @@ pub struct EventRing<const N: usize> {
     /// player held off). Idle is 0 so that a `static` ring is all zero
     /// (`.bss`, no 3 KiB load image in flash).
     armed: AtomicU32,
-    slots: [[AtomicU32; 3]; N],
+    slots: [Slot<W>; N],
 }
 
-impl<const N: usize> Default for EventRing<N> {
+impl<const N: usize, const W: usize> Default for EventRing<N, W> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<const N: usize> EventRing<N> {
+impl<const N: usize, const W: usize> EventRing<N, W> {
     const MASK: u32 = (N as u32).wrapping_sub(1);
 
     /// Empty, the player idle (const: a `static`).
     pub const fn new() -> Self {
         const { assert!(N.is_power_of_two() && N <= 1 << 16) };
+        const { assert!(W >= 1 && W <= MAX_STEP_PORTS) };
         Self {
             head: AtomicU32::new(0),
             tail: AtomicU32::new(0),
             armed: AtomicU32::new(0),
-            slots: [const { [const { AtomicU32::new(0) }; 3] }; N],
+            slots: [const { Slot::new() }; N],
         }
     }
 
@@ -186,19 +229,23 @@ impl<const N: usize> EventRing<N> {
     }
 
     #[inline(always)]
-    fn slot(&self, i: u32) -> Option<&[AtomicU32; 3]> {
+    fn slot(&self, i: u32) -> Option<&Slot<W>> {
         self.slots.get((i & Self::MASK) as usize)
     }
 
     #[inline(always)]
-    fn read(&self, i: u32) -> RingEvent {
-        let Some([a, b, c]) = self.slot(i) else {
+    fn read(&self, i: u32) -> RingEvent<W> {
+        let Some(s) = self.slot(i) else {
             return RingEvent::default();
         };
-        let m = c.load(Ordering::Relaxed);
+        let m = s.meta.load(Ordering::Relaxed);
+        let mut words = [0u32; W];
+        for (w, a) in words.iter_mut().zip(&s.words) {
+            *w = a.load(Ordering::Relaxed);
+        }
         RingEvent {
-            due: a.load(Ordering::Relaxed),
-            word: b.load(Ordering::Relaxed),
+            due: s.due.load(Ordering::Relaxed),
+            words,
             port: m as u8,
             steps: (m >> 8) as u8,
         }
@@ -206,17 +253,19 @@ impl<const N: usize> EventRing<N> {
 
     /// Producer: append `e`; `false` when full (nothing written).
     #[inline(always)]
-    pub fn push(&self, e: &RingEvent) -> bool {
+    pub fn push(&self, e: &RingEvent<W>) -> bool {
         let t = self.tail.load(Ordering::Relaxed);
         // Acquire: the consumer's reads of the slot it freed happen before
         // our writes to it.
         if t.wrapping_sub(self.head.load(Ordering::Acquire)) >= N as u32 {
             return false;
         }
-        if let Some([a, b, c]) = self.slot(t) {
-            a.store(e.due, Ordering::Relaxed);
-            b.store(e.word, Ordering::Relaxed);
-            c.store(e.meta(), Ordering::Relaxed);
+        if let Some(s) = self.slot(t) {
+            s.due.store(e.due, Ordering::Relaxed);
+            for (a, w) in s.words.iter().zip(&e.words) {
+                a.store(*w, Ordering::Relaxed);
+            }
+            s.meta.store(e.meta(), Ordering::Relaxed);
         }
         self.tail.store(t.wrapping_add(1), Ordering::Release);
         true
@@ -224,7 +273,7 @@ impl<const N: usize> EventRing<N> {
 
     /// Consumer: the oldest event, not taken.
     #[inline(always)]
-    pub fn peek(&self) -> Option<RingEvent> {
+    pub fn peek(&self) -> Option<RingEvent<W>> {
         let h = self.head.load(Ordering::Relaxed);
         // Acquire: the producer's slot writes happen before our reads.
         if self.tail.load(Ordering::Acquire) == h {
@@ -373,6 +422,33 @@ impl RingTiming {
         }
     }
 
+    /// The STM32H7 at a device tick of `tick_hz` (8 MHz, 50 cycles per
+    /// tick at 400 MHz): [`RingTiming::for_tick`]'s rules and arming,
+    /// with the H7's run cap and entry overhead instead of the M0+'s (K-765
+    /// review findings 2 and 4; ESTIMATES from [`H7_RING_COST`], refitted
+    /// by hwtest 394, K-766):
+    ///
+    /// * `max_events` [`H7_RING_MAX_EVENTS`] (8): at `H7_RING_COST`'s
+    ///   event of 12 + 2 per port (the Zero's 18 ticks, 2.25 us; the
+    ///   Manta's 22) a capped run is about 18 to 22 us at priority 0, plus
+    ///   its DIR writes: within the G0's own bound of about 25 us (four
+    ///   M0+ events). The M0+'s 4 would let a player late by 20 us at every
+    ///   entry keep up only to about 12 events per 100 us tick, below the
+    ///   Zero's event budget of 18; 8 keeps up to about 20 on the host
+    ///   model (`h7_late_player_keeps_up_at_the_event_budget`).
+    /// * `overhead` 1: exception entry and exit, about 30 M7 cycles
+    ///   (section 6's event estimate), against the M0+'s 5 ticks of 8
+    ///   cycles; a larger value would make the overrun monitor see the
+    ///   tick cheaper than it is.
+    pub const fn for_h7(tick_hz: u32) -> Self {
+        let t = Self::for_tick(tick_hz);
+        Self {
+            max_events: H7_RING_MAX_EVENTS,
+            overhead: 1,
+            ..t
+        }
+    }
+
     /// The rules hold together: every rule the player's catch-up keeps is
     /// within the least period, the group below it, the arming ordered.
     pub const fn valid(&self) -> bool {
@@ -508,10 +584,14 @@ impl Track {
 }
 
 /// The motion tick's side: stages one [`Entry`] per motor sample and, at
-/// the tick's end, merges them into the [`EventRing`].
+/// the tick's end, merges them into the [`EventRing`] of the same `W`
+/// STEP ports.
 #[derive(Clone, Copy, Debug)]
-pub struct Merger<const M: usize> {
+pub struct Merger<const M: usize, const W: usize = 1> {
     filler: Filler<M>,
+    /// Per motor, its STEP set word in each STEP port's BSRR (its STEP
+    /// bit in its port's word, analyser mirror bits in theirs).
+    step_words: [[u32; W]; M],
     t: RingTiming,
     /// Device ticks per motion tick.
     period: u32,
@@ -540,17 +620,41 @@ const fn fresh(x: u32, now: u32) -> bool {
     (x.wrapping_sub(now) as i32).unsigned_abs() < FRESH
 }
 
-impl<const M: usize> Merger<M> {
-    /// For a motion tick of `period` device ticks (`1..=2^14`), the
-    /// motors' BSRR words, the rules, and the event budget per tick
-    /// (`1..=period`; [`RingLimits::event_budget`]). `None` outside.
+impl<const M: usize> Merger<M, 1> {
+    /// One STEP port (the G0): [`Merger::with_ports`] with each motor's
+    /// [`MotorBits::step`] as its word of that port.
     pub const fn new(
         bits: [MotorBits; M],
         period: u32,
         t: RingTiming,
         budget: u32,
     ) -> Option<Self> {
-        if M > MAX_MOTORS || budget == 0 || budget > period {
+        let mut words = [[0u32; 1]; M];
+        let mut i = 0;
+        #[allow(clippy::indexing_slicing)]
+        while i < M {
+            words[i][0] = bits[i].step;
+            i = i.wrapping_add(1);
+        }
+        Self::with_ports(bits, words, period, t, budget)
+    }
+}
+
+impl<const M: usize, const W: usize> Merger<M, W> {
+    /// For a motion tick of `period` device ticks (`1..=2^14`), the
+    /// motors' DIR words (`bits`; its `step` is not read), each motor's
+    /// STEP set word per STEP port (`step_words[motor][port]`, 0 where
+    /// the motor has no bit), the rules, and the event budget per tick
+    /// (`1..=period`; [`RingLimits::event_budget`]). `None` outside, or
+    /// with `W` outside `1..=`[`MAX_STEP_PORTS`].
+    pub const fn with_ports(
+        bits: [MotorBits; M],
+        step_words: [[u32; W]; M],
+        period: u32,
+        t: RingTiming,
+        budget: u32,
+    ) -> Option<Self> {
+        if M > MAX_MOTORS || W == 0 || W > MAX_STEP_PORTS || budget == 0 || budget > period {
             return None;
         }
         let Some(filler) = Filler::new(period, t.play()) else {
@@ -600,6 +704,7 @@ impl<const M: usize> Merger<M> {
         }
         Some(Self {
             filler,
+            step_words,
             t,
             period,
             budget,
@@ -668,7 +773,7 @@ impl<const M: usize> Merger<M> {
     /// Out of line: one function for the board's `tick-in-ram` list and
     /// its code bound (`fw/check-tick-code.sh`), not inlined into the tick.
     #[inline(never)]
-    pub fn tick_end<const N: usize>(&mut self, ring: &EventRing<N>, now: u32) -> bool {
+    pub fn tick_end<const N: usize>(&mut self, ring: &EventRing<N, W>, now: u32) -> bool {
         if self.staged == 0 {
             return false;
         }
@@ -789,7 +894,7 @@ impl<const M: usize> Merger<M> {
 
     fn push_dir<const N: usize>(
         &mut self,
-        ring: &EventRing<N>,
+        ring: &EventRing<N, W>,
         i: usize,
         key: u32,
         now: u32,
@@ -800,9 +905,13 @@ impl<const M: usize> Merger<M> {
             return false;
         };
         let b = tr.bits;
+        let mut words = [0u32; W];
+        if let Some(w) = words.first_mut() {
+            *w = if tr.cur.dir > 0 { b.dir_fwd } else { b.dir_rev };
+        }
         let e = RingEvent {
             due,
-            word: if tr.cur.dir > 0 { b.dir_fwd } else { b.dir_rev },
+            words,
             port: b.dir_port,
             steps: 0,
         };
@@ -824,7 +933,7 @@ impl<const M: usize> Merger<M> {
 
     fn push_step<const N: usize>(
         &mut self,
-        ring: &EventRing<N>,
+        ring: &EventRing<N, W>,
         key: u32,
         group: u32,
         now: u32,
@@ -840,8 +949,9 @@ impl<const M: usize> Merger<M> {
         }
         // Every motor whose step is due within the group window and whose
         // own earliest time has come (it never fires before that).
-        let (mut word, mut n, mut mask) = (0u32, 0u8, 0u32);
-        for (j, tr) in self.tracks.iter().enumerate() {
+        // Each joined motor's bits go into its STEP ports' words.
+        let (mut words, mut n, mut mask) = ([0u32; W], 0u8, 0u32);
+        for (j, (tr, sw)) in self.tracks.iter().zip(&self.step_words).enumerate() {
             if tr.cur.left == 0 || tr.cur.dir != tr.pin {
                 continue;
             }
@@ -851,7 +961,9 @@ impl<const M: usize> Merger<M> {
             if (tr.cur.at.wrapping_sub(due) as i32) > group as i32 {
                 continue;
             }
-            word |= tr.bits.step;
+            for (w, s) in words.iter_mut().zip(sw) {
+                *w |= *s;
+            }
             n = n.wrapping_add(1);
             mask |= 1 << j;
         }
@@ -861,7 +973,7 @@ impl<const M: usize> Merger<M> {
         }
         if !ring.push(&RingEvent {
             due,
-            word,
+            words,
             port: STEP_EVENT,
             steps: n,
         }) {
@@ -919,9 +1031,11 @@ impl<const M: usize> Merger<M> {
 /// remembered instants never expire, so after an idle of an exact multiple
 /// of 2^32 ticks (536 s) the first event may be held up by at most
 /// `min_period` (2 us).
+///
+/// `W`: the STEP ports of the ring it plays (1 on the G0).
 #[derive(Clone, Copy, Debug)]
 #[repr(C)]
-pub struct RingPlayer {
+pub struct RingPlayer<const W: usize = 1> {
     /// The previous event's `due` and the counter at its write.
     prev_due: u32,
     last_write: u32,
@@ -934,7 +1048,7 @@ pub struct RingPlayer {
     late_edges: [u32; LATE_EDGES_NS.len()],
 }
 
-impl RingPlayer {
+impl<const W: usize> RingPlayer<W> {
     /// Nothing played yet.
     pub const fn new(t: RingTiming) -> Self {
         let mut late_edges = [0u32; LATE_EDGES_NS.len()];
@@ -975,7 +1089,7 @@ impl RingPlayer {
     /// [`EventRing::steps_in`] (valid until the merger pushes again).
     /// [`PlayStats::dropped`] is not kept by this player (it would be
     /// published only by a later entry, and after a lock-out none comes).
-    pub fn drop_all<const N: usize>(&mut self, ring: &EventRing<N>) -> Dropped {
+    pub fn drop_all<const N: usize>(&mut self, ring: &EventRing<N, W>) -> Dropped {
         let from = ring.head.load(Ordering::Relaxed);
         // Acquire: the producer's slot writes up to `to` happen before
         // the count's reads.
@@ -995,10 +1109,18 @@ impl RingPlayer {
     #[inline(always)]
     pub fn service<const S: u8, const N: usize, IO: StepIo>(
         &mut self,
-        ring: &EventRing<N>,
+        ring: &EventRing<N, W>,
         io: &mut IO,
         shared: &SharedPlayStats,
     ) -> Outcome {
+        // An I/O of fewer STEP ports than the ring's events carry would
+        // put the other ports' words on its own (K-765 review finding 1).
+        const {
+            assert!(
+                W <= IO::STEP_PORTS,
+                "the StepIo has fewer STEP ports than the ring"
+            )
+        };
         let entry = io.now();
         let out = self.run::<S, N, IO>(ring, io, entry);
         ring.set_idle(out == Outcome::Idle);
@@ -1030,7 +1152,7 @@ impl RingPlayer {
     /// (catch-up), a STEP not before the low time after the last falling
     /// edge. Ages are unsigned (a write long ago is old, not ahead).
     #[inline(always)]
-    fn target(&self, e: &RingEvent, now: u32) -> u32 {
+    fn target(&self, e: &RingEvent<W>, now: u32) -> u32 {
         let mut at = e.due;
         let gap = e.due.wrapping_sub(self.prev_due).min(self.t.min_period);
         if now.wrapping_sub(self.last_write) < gap {
@@ -1047,7 +1169,7 @@ impl RingPlayer {
     #[inline(always)]
     fn run<const S: u8, const N: usize, IO: StepIo>(
         &mut self,
-        ring: &EventRing<N>,
+        ring: &EventRing<N, W>,
         io: &mut IO,
         mut now: u32,
     ) -> Outcome {
@@ -1080,12 +1202,15 @@ impl RingPlayer {
     }
 
     /// Write `e` (the counter has reached its time); returns a counter
-    /// read after it.
+    /// read after it. A STEP event: every STEP port's non-zero set word
+    /// in port order (one port: its word, always), the writes settled
+    /// ([`StepIo::settle`]), the counter read, the high time, every reset
+    /// word, settled, the counter read.
     #[inline(always)]
-    fn write<const S: u8, IO: StepIo>(&mut self, io: &mut IO, e: &RingEvent) -> u32 {
+    fn write<const S: u8, IO: StepIo>(&mut self, io: &mut IO, e: &RingEvent<W>) -> u32 {
         self.prev_due = e.due;
         if !e.is_step() {
-            io.dir_word(usize::from(e.port), e.word);
+            io.dir_word(usize::from(e.port), e.words.first().copied().unwrap_or(0));
             let w = io.now();
             self.last_write = w;
             if S >= STATS_FULL {
@@ -1093,11 +1218,21 @@ impl RingPlayer {
             }
             return w;
         }
-        io.step_word(e.word);
+        for (k, w) in e.words.iter().enumerate() {
+            if W == 1 || *w != 0 {
+                io.step_port_word(k, *w);
+            }
+        }
+        io.settle();
         let s = io.now();
         self.last_write = s;
         io.wait_until(s.wrapping_add(self.t.high));
-        io.step_word(e.word.rotate_left(16));
+        for (k, w) in e.words.iter().enumerate() {
+            if W == 1 || *w != 0 {
+                io.step_port_word(k, w.rotate_left(16));
+            }
+        }
+        io.settle();
         let n = io.now();
         self.last_low = n;
         if S >= STATS_LEAN {
@@ -1111,7 +1246,7 @@ impl RingPlayer {
     }
 
     #[inline(never)]
-    fn note(&mut self, s: u32, e: &RingEvent) {
+    fn note(&mut self, s: u32, e: &RingEvent<W>) {
         let late = s.wrapping_sub(e.due) as i32;
         for _ in 0..e.steps {
             note_late(&mut self.stats, &self.late_edges, late);
@@ -1373,6 +1508,155 @@ pub const fn g0_ring(motors: u32, tracks: u32) -> RingLimits {
     )
 }
 
+/// The H7 precise-ring motion tick: 800 device ticks of 8 MHz, 10 kHz
+/// (user decision 2026-12-14, `docs/h7-precise-ring-proposal.md`
+/// decision 2).
+pub const H7_RING_PERIOD: u32 = 800;
+
+/// The H7's precise-ring cost terms whose value depends on the build:
+/// [`RingCost`] for a number of STEP ports and moving motors
+/// ([`H7RingCost::at`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct H7RingCost {
+    /// [`RingCost::event`] = `event` + `event_per_port` x STEP ports.
+    pub event: u32,
+    /// Per STEP port of an event: its set and reset writes.
+    pub event_per_port: u32,
+    /// [`RingCost::step`].
+    pub step: u32,
+    /// [`RingCost::step_track`].
+    pub step_track: u32,
+    /// [`RingCost::push`].
+    pub push: u32,
+    /// [`RingCost::fill`].
+    pub fill: u32,
+    /// [`RingCost::other`] = `other` + `other_per_motor` x moving motors.
+    pub other: u32,
+    /// Per moving motor: its evaluation.
+    pub other_per_motor: u32,
+}
+
+impl H7RingCost {
+    /// The [`RingCost`] of a build with `ports` STEP ports and `motors`
+    /// moving motors.
+    pub const fn at(&self, motors: u32, ports: u32) -> RingCost {
+        RingCost {
+            event: self
+                .event
+                .saturating_add(self.event_per_port.saturating_mul(ports)),
+            step: self.step,
+            step_track: self.step_track,
+            push: self.push,
+            fill: self.fill,
+            other: self
+                .other
+                .saturating_add(self.other_per_motor.saturating_mul(motors)),
+        }
+    }
+}
+
+/// The STM32H7's costs at 400 MHz, 50 cycles per device tick:
+/// **ESTIMATES** (`docs/h7-precise-ring-proposal.md` section 6), not
+/// measured on the H750; the one block hwtest 394 (K-766) refits:
+///
+/// * `event` 12 + 2 per STEP port (the Sovol Zero's three: 18, 900
+///   cycles): exception entry and exit 30, five counter reads 200, the
+///   DTCM peek and pop with their barriers 70, set and reset writes 30
+///   each per port, two settles 90 (`chip/h7.rs` `settle_gpio`), the high
+///   time 150, compare and SR writes 60, statistics 20; rounded up.
+/// * `step` 1 and `step_track` 1: the G0's three passes over the tracks
+///   at about 50 M7 cycles per track pass (one device tick is the unit:
+///   deliberately coarse).
+/// * `push` 1: 2 + W DTCM stores and a barrier.
+/// * `fill` 10: `crate::step_ring::H7_DMA_COST`'s measured per-sample
+///   term (hwtest 380), an upper bound for the entry alone.
+/// * `other` 20 + 6 per moving motor: `H7_DMA_COST`'s fit (the rest of
+///   the tick 1000 cycles, evaluation 300 per motor; K-703).
+pub const H7_RING_COST: H7RingCost = H7RingCost {
+    event: 12,
+    event_per_port: 2,
+    step: 1,
+    step_track: 1,
+    push: 1,
+    fill: 10,
+    other: 20,
+    other_per_motor: 6,
+};
+
+/// [`RingTiming::max_events`] on the STM32H7 ([`RingTiming::for_h7`]):
+/// STEP writes per player run, an ESTIMATE from [`H7_RING_COST`].
+pub const H7_RING_MAX_EVENTS: u32 = 8;
+
+/// Tracks [`h7_ring`] counts at least (the Sovol Zero's three).
+pub const H7_RING_MIN_TRACKS: u32 = 3;
+
+/// The STM32H7 at 10 kHz ([`H7_RING_PERIOD`]) for `motors` moving motors
+/// of a merger with `tracks` slots (at least [`H7_RING_MIN_TRACKS`]
+/// counted) on `step_ports` STEP ports: the player takes at most 1/2 of
+/// the core, the whole tick at most 7/8, a catch-up tick at most 3/2 of
+/// the period, least step period 2 us. With [`H7_RING_COST`]: the Sovol
+/// Zero (three motors, three ports) 17 steps per tick (170 000 steps/s
+/// per motor), event budget 18.
+pub const fn h7_ring(motors: u32, tracks: u32, step_ports: u32) -> RingLimits {
+    RingLimits::derive(
+        H7_RING_COST.at(motors, step_ports),
+        motors,
+        if tracks < H7_RING_MIN_TRACKS {
+            H7_RING_MIN_TRACKS
+        } else {
+            tracks
+        },
+        H7_RING_PERIOD,
+        4,
+        7,
+        16,
+    )
+}
+
+// For every motor, track and STEP port count an H7 board can have: a
+// limit of at least 1 within the event budget, the tick at the limit
+// within the guard's window budget (700), a catch-up tick within 3/2 of
+// the period (1 200), the player within its share (400), the least
+// period kept.
+const _: () = {
+    let mut m = 1;
+    while m <= 8 {
+        let mut k = if m < H7_RING_MIN_TRACKS {
+            H7_RING_MIN_TRACKS
+        } else {
+            m
+        };
+        while k <= 8 {
+            let mut p = 1;
+            while p <= MAX_STEP_PORTS as u32 {
+                let l = h7_ring(m, k, p);
+                assert!(l.steps_per_tick >= 1);
+                assert!(l.steps_per_tick <= l.event_budget);
+                assert!(l.budget == crate::tick_guard::budget(H7_RING_PERIOD));
+                assert!(l.tick_cost <= l.budget);
+                assert!(l.catch_up_budget == 1_200);
+                assert!(l.catch_up_cost <= l.catch_up_budget);
+                assert!(l.share == 400);
+                assert!(l.handler <= l.share);
+                assert!(l.steps_per_tick * 16 <= H7_RING_PERIOD);
+                p += 1;
+            }
+            k += 1;
+        }
+        m += 1;
+    }
+    assert!(crate::tick_guard::budget(H7_RING_PERIOD) == 700);
+    // A capped run at the widest event stays within about 25 us at
+    // priority 0 (200 device ticks), as the G0's ([`RingTiming::for_h7`]).
+    assert!(
+        H7_RING_MAX_EVENTS
+            * H7_RING_COST
+                .at(MAX_MOTORS as u32, MAX_STEP_PORTS as u32)
+                .event
+            <= 200
+    );
+};
+
 // The modelled tick at the limit is within the guard's window budget, a
 // catch-up tick within 3/2 of the period and the player within its share,
 // for every motor and track count a G0 board can have.
@@ -1393,6 +1677,7 @@ const _: () = {
         m += 1;
     }
     assert!(RingTiming::for_tick(8_000_000).valid());
+    assert!(RingTiming::for_h7(8_000_000).valid());
     assert!(RING_EVENTS.is_power_of_two());
 };
 

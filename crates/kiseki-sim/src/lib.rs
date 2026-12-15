@@ -58,9 +58,10 @@ pub const SIM_MAX_STEPS_PER_TICK: u8 = 25;
 /// whether one has DIR on another port than STEP (21 on the real Sovol
 /// Zero, whose X is cross-port, and on its simulator board, whose Z is;
 /// 24 with every DIR on its STEP's port). Precise-interrupt: not
-/// modelled (`None`, K-132). Precise-ring: STM32G0 only,
+/// modelled (`None`, K-132). Precise-ring: STM32G0
 /// `kiseki_fw_support::step_event_ring::g0_ring` for the driven motors
-/// (SKR with four: 5). The simulator follows the firmware's value. `None`: a chip or
+/// (SKR with four: 5), STM32H7 `step_event_ring::h7_ring` for the driven
+/// motors and their STEP ports (the Sovol Zero: 17). The simulator follows the firmware's value. `None`: a chip or
 /// output the firmware does not build (the simulator then keeps
 /// [`SIM_MAX_STEPS_PER_TICK`]).
 pub fn firmware_step_limit(
@@ -73,21 +74,29 @@ pub fn firmware_step_limit(
         SimStepOutput::Burst => {}
         SimStepOutput::PreciseInterrupt(_) => return None,
         SimStepOutput::PreciseRing(_) => {
-            if h7 {
-                return None;
-            }
-            let driven = device
+            let driven: Vec<_> = device
                 .board
                 .steppers()
                 .enumerate()
                 .filter(|(i, _)| *i >= 8 || unavailable & (1 << i) == 0)
-                .count() as u32;
+                .map(|(_, (_, s))| s)
+                .collect();
+            let n = (driven.len() as u32).max(1);
             // The merger's tracks: every motor slot of the board.
             let tracks = device.board.steppers().count() as u32;
-            return u8::try_from(
-                kiseki_fw_support::step_event_ring::g0_ring(driven.max(1), tracks).steps_per_tick,
-            )
-            .ok();
+            let l = if h7 {
+                // The STEP ports of the driven motors (`tables::step_ports`).
+                let mut ports: Vec<char> = driven
+                    .iter()
+                    .filter_map(|s| s.step.pin.as_str().chars().nth(1))
+                    .collect();
+                ports.sort_unstable();
+                ports.dedup();
+                kiseki_fw_support::step_event_ring::h7_ring(n, tracks, ports.len() as u32)
+            } else {
+                kiseki_fw_support::step_event_ring::g0_ring(n, tracks)
+            };
+            return u8::try_from(l.steps_per_tick).ok();
         }
         SimStepOutput::PreciseDma(_) => {
             if !h7 {
@@ -131,7 +140,8 @@ pub fn firmware_step_limit(
 
 /// The step output a firmware image for `device` has when a simulated
 /// printer asks for `output`: precise-dma only on an STM32H7, precise-ring
-/// only on an STM32G0 (the firmware builds them for no other family),
+/// on an STM32G0 or STM32H7 (with that family's model,
+/// [`SimTimedSpec::h7`]; the firmware builds them for no other family),
 /// burst elsewhere; the others as asked.
 pub fn firmware_step_output(
     device: &kiseki_board::Device<'_>,
@@ -141,11 +151,39 @@ pub fn firmware_step_output(
         SimStepOutput::PreciseDma(_) if firmware_is_h7(device) != Some(true) => {
             SimStepOutput::Burst
         }
-        SimStepOutput::PreciseRing(_) if firmware_is_h7(device) != Some(false) => {
-            SimStepOutput::Burst
-        }
+        SimStepOutput::PreciseRing(spec) => match firmware_is_h7(device) {
+            Some(h7) => SimStepOutput::PreciseRing(SimTimedSpec { h7, ..spec }),
+            None => SimStepOutput::Burst,
+        },
         o => o,
     }
+}
+
+/// Per motor its STEP port index for the precise-ring simulation: the
+/// sorted STEP ports of the driven motors (`tables::step_ports`), an
+/// unused motor 0. Empty with the synthetic pin map (one port).
+fn ring_step_ports(res: &SimResources) -> Vec<usize> {
+    let driven = |i: usize| i >= 8 || res.unavailable_motors & (1 << i) == 0;
+    let mut ports: Vec<char> = res
+        .step_pins
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| driven(*i))
+        .map(|(_, p)| p.step.0)
+        .collect();
+    ports.sort_unstable();
+    ports.dedup();
+    res.step_pins
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            if driven(i) {
+                ports.iter().position(|c| *c == p.step.0).unwrap_or(0)
+            } else {
+                0
+            }
+        })
+        .collect()
 }
 
 /// `Some(true)` for an STM32H7 board, `Some(false)` for an STM32G0 one,
@@ -2235,6 +2273,7 @@ impl<const M: usize> CoreN<M> {
                         spec,
                         cfg.motion_tick_ticks,
                         driven,
+                        &ring_step_ports(&cfg.resources),
                         hooks.clock.now(),
                     )
                     .map(Box::new)
@@ -3329,8 +3368,19 @@ mod tests {
         let skr = ring("configs/boards/btt-skr-mini-e3-v3.0.board.kdl", 0);
         assert_eq!(skr.0, Some(5));
         assert!(matches!(skr.1, SimStepOutput::PreciseRing(_)));
+        // The H7: `step_event_ring::h7_ring`, the Zero's three motors on
+        // three STEP ports 17, without X (two ports) 21; the H7 model.
         let zero = ring("configs/boards/sovol-zero-main.board.kdl", 0);
-        assert_eq!(zero, (None, SimStepOutput::Burst));
+        assert_eq!(
+            zero,
+            (Some(17), SimStepOutput::PreciseRing(SimTimedSpec::H7))
+        );
+        let zero = ring("configs/boards/sovol-zero-main.board.kdl", 1);
+        assert_eq!(zero.0, Some(21));
+        assert_eq!(
+            ring("configs/boards/btt-manta-m8p-v2.0.board.kdl", 0).0,
+            Some(2)
+        );
         assert_eq!(
             dma("configs/boards/btt-octopus-v1.1-h723.board.kdl", 0),
             Some(21)

@@ -713,12 +713,12 @@ impl SimPrinter {
                 if v.is_empty() { dflt } else { v[i % v.len()] }
             };
             // The step output of this device's image: precise-dma on an
-            // STM32H7 only, precise-ring on an STM32G0 only, burst on the
-            // others.
+            // STM32H7 only, precise-ring on an STM32G0 or STM32H7 (with
+            // that family's model), burst on the others.
             let output = kiseki_sim::firmware_step_output(&resolved, opts.step_output);
             // The firmware's own limit for this board (burst: G0 25, H7 slot
             // estimate; precise-dma: `step_ring::h7_dma`; precise-ring:
-            // `step_event_ring::g0_ring`), unless the
+            // `step_event_ring::g0_ring` or `h7_ring`), unless the
             // options set one: a limit set from the bench later reaches the
             // simulator through `kiseki_sim::firmware_step_limit`.
             // Precise-interrupt output keeps the simulator's default of 25:
@@ -853,10 +853,12 @@ impl SimPrinter {
                             kiseki_sim::firmware_burst_motion_tick_ticks(&resolved, unavailable)
                                 .unwrap_or(SimConfig::default().motion_tick_ticks)
                         }
-                        kiseki_sim::SimStepOutput::PreciseInterrupt(_)
-                        | kiseki_sim::SimStepOutput::PreciseRing(_) => {
+                        kiseki_sim::SimStepOutput::PreciseInterrupt(_) => {
                             kiseki_sim::SimTimedSpec::G0_MOTION_TICK_TICKS
                         }
+                        // The G0's 5 kHz, the H7's 10 kHz (user decision
+                        // 2026-12-14).
+                        kiseki_sim::SimStepOutput::PreciseRing(spec) => spec.motion_tick_ticks(),
                     },
                 },
                 ..SimConfig::default()

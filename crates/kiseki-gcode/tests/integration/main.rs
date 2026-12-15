@@ -29,6 +29,7 @@ mod neopixel;
 mod periph;
 mod precise_dma;
 mod precise_ring;
+mod precise_ring_h7;
 mod print;
 mod resonance_towers;
 mod retraction;

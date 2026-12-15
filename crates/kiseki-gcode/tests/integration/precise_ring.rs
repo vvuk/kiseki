@@ -55,6 +55,7 @@ fn ring_steps_of_cubic_segments_are_bit_exact() {
 fn ring_steps_with_a_late_player() {
     let t = scenario(SimStepOutput::PreciseRing(SimTimedSpec {
         handler_late: Some(200),
+        ..SimTimedSpec::G0
     }));
     let _ = check_timed(&t, 200);
     let _ = ring_stats(&t);
@@ -74,6 +75,7 @@ fn ring_lock_out_drops_pending_steps() {
     lock_out_drops(
         SimStepOutput::PreciseRing(SimTimedSpec {
             handler_late: Some(100),
+            ..SimTimedSpec::G0
         }),
         21,
     );

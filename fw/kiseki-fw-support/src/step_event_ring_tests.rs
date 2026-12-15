@@ -38,7 +38,7 @@ fn unit(s: &mut u64) -> f64 {
 fn ev(due: u32) -> RingEvent {
     RingEvent {
         due,
-        word: due ^ 0xA5A5_0000,
+        words: [due ^ 0xA5A5_0000],
         port: if due % 3 == 0 {
             STEP_EVENT
         } else {
@@ -119,6 +119,8 @@ fn ring_two_threads_pass_events_in_order() {
 
 const T: u32 = crate::step_interval::G0_TIMED_PERIOD;
 const TIMING: RingTiming = RingTiming::for_tick(8_000_000);
+/// The H7's: [`TIMING`]'s rules, its own run cap and entry overhead.
+const H7_TIMING: RingTiming = RingTiming::for_h7(8_000_000);
 const LEAD: u32 = LEAD_TICKS * T;
 const MM: usize = 4;
 
@@ -133,20 +135,34 @@ fn bits(m: usize) -> MotorBits {
     }
 }
 
+/// One write the player made: a STEP port's BSRR word (port index), a
+/// DIR port's, a settle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum W {
-    Step(u32),
+enum Wr {
+    Step(usize, u32),
     Dir(usize, u32),
+    Settle,
 }
 
 struct Io {
     t: Cell<u32>,
     armed: Option<u32>,
     pended: bool,
-    log: Vec<(u32, W)>,
+    log: Vec<(u32, Wr)>,
+    /// Device ticks each STEP port write and each settle takes (0: none;
+    /// the H7's are about 0.6 to 0.9, K-765 review note 6). Charged after
+    /// the write is logged.
+    wcost: u32,
+}
+
+impl Io {
+    fn charge(&self) {
+        self.t.set(self.t.get().wrapping_add(self.wcost));
+    }
 }
 
 impl StepIo for Io {
+    const STEP_PORTS: usize = MAX_STEP_PORTS;
     fn now(&self) -> u32 {
         self.t.get()
     }
@@ -165,10 +181,18 @@ impl StepIo for Io {
         self.pended = true;
     }
     fn step_word(&mut self, w: u32) {
-        self.log.push((self.t.get(), W::Step(w)));
+        self.log.push((self.t.get(), Wr::Step(0, w)));
     }
     fn dir_word(&mut self, port: usize, w: u32) {
-        self.log.push((self.t.get(), W::Dir(port, w)));
+        self.log.push((self.t.get(), Wr::Dir(port, w)));
+    }
+    fn step_port_word(&mut self, port: usize, w: u32) {
+        self.log.push((self.t.get(), Wr::Step(port, w)));
+        self.charge();
+    }
+    fn settle(&mut self) {
+        self.log.push((self.t.get(), Wr::Settle));
+        self.charge();
     }
 }
 
@@ -181,10 +205,24 @@ struct Want {
     end: u32,
 }
 
-struct Rig {
-    merger: Merger<MM>,
-    ring: Box<EventRing<RING_EVENTS>>,
-    player: RingPlayer,
+/// A pin map of `M` motors on `P` STEP ports: the DIR words, each
+/// motor's STEP set word per port (mirror bits included), and its own
+/// STEP pin (port index, bit) the decoder follows.
+#[derive(Clone, Copy, Debug)]
+struct Map<const M: usize, const P: usize> {
+    bits: [MotorBits; M],
+    step: [[u32; P]; M],
+    pins: [(usize, u32); M],
+}
+
+/// The merger, ring and player of `M` motors on `P` STEP ports.
+struct Rig<const M: usize = MM, const P: usize = 1> {
+    merger: Merger<M, P>,
+    ring: Box<EventRing<RING_EVENTS, P>>,
+    player: RingPlayer<P>,
+    map: Map<M, P>,
+    /// Device ticks per motion tick.
+    t: u32,
     shared: SharedPlayStats,
     io: Io,
     /// Every compare entry this late (device ticks).
@@ -193,29 +231,65 @@ struct Rig {
     /// Ring order check: the last due seen pushed, the tail seen.
     seen_tail: u32,
     last_due: Option<u32>,
-    want: [Vec<Want>; MM],
+    want: [Vec<Want>; M],
     events_per_tick: Vec<u32>,
 }
 
 impl Rig {
+    /// The G0 map ([`bits`]: one STEP port), through [`Merger::new`].
     fn new(base: u32, late: u32, budget: u32) -> Self {
         let b: [MotorBits; MM] = core::array::from_fn(bits);
+        let map = Map {
+            bits: b,
+            step: b.map(|x| [x.step]),
+            pins: b.map(|x| (0, x.step)),
+        };
+        Self::with(
+            map,
+            T,
+            Merger::new(b, T, TIMING, budget),
+            TIMING,
+            base,
+            late,
+        )
+    }
+}
+
+impl<const M: usize, const P: usize> Rig<M, P> {
+    /// `map` through [`Merger::with_ports`], a motion tick of `t`, the
+    /// H7's timing ([`H7_TIMING`]: the boards with several STEP ports).
+    fn ports(map: Map<M, P>, t: u32, base: u32, late: u32, budget: u32) -> Self {
+        let m = Merger::with_ports(map.bits, map.step, t, H7_TIMING, budget);
+        Self::with(map, t, m, H7_TIMING, base, late)
+    }
+
+    fn with(
+        map: Map<M, P>,
+        t: u32,
+        merger: Option<Merger<M, P>>,
+        timing: RingTiming,
+        base: u32,
+        late: u32,
+    ) -> Self {
         Self {
-            merger: Merger::new(b, T, TIMING, budget).unwrap(),
+            t,
+            merger: merger.unwrap(),
             ring: Box::default(),
-            player: RingPlayer::new(TIMING),
+            player: RingPlayer::new(timing),
+            map,
             shared: SharedPlayStats::new(),
             io: Io {
                 t: Cell::new(base),
                 armed: None,
                 pended: false,
                 log: Vec::new(),
+                wcost: 0,
             },
             late,
             base,
             seen_tail: 0,
             last_due: None,
-            want: Default::default(),
+            want: core::array::from_fn(|_| Vec::new()),
             events_per_tick: Vec::new(),
         }
     }
@@ -241,9 +315,9 @@ impl Rig {
                 (f64::from(i) - 1.0 + f) / d
             };
             self.want[motor].push(Want {
-                ideal: rel + u.min(1.0) * f64::from(T),
+                ideal: rel + u.min(1.0) * f64::from(self.t),
                 dir: steps.signum() as i8,
-                end: at.wrapping_add(T).wrapping_sub(self.base),
+                end: at.wrapping_add(self.t).wrapping_sub(self.base),
             });
         }
         let chord = Chord {
@@ -266,7 +340,7 @@ impl Rig {
         self.events_per_tick
             .push(self.merger.stats.events + self.merger.stats.dirs - before);
         self.check_order();
-        self.play(now.wrapping_add(T));
+        self.play(now.wrapping_add(self.t));
     }
 
     /// Every event pushed since the last check is due no earlier than the
@@ -306,7 +380,7 @@ impl Rig {
             }
             self.io.armed = None;
             self.player.service::<STATS_FULL, RING_EVENTS, Io>(
-                &self.ring,
+                &*self.ring,
                 &mut self.io,
                 &self.shared,
             );
@@ -318,7 +392,7 @@ impl Rig {
     fn drain(&mut self, mut now: u32) {
         for _ in 0..8 {
             self.end_tick(now);
-            now = now.wrapping_add(T);
+            now = now.wrapping_add(self.t);
         }
         assert!(self.ring.is_empty());
     }
@@ -332,20 +406,23 @@ struct Pulse {
     dir: i8,
 }
 
-fn decode(rig: &Rig) -> [Vec<Pulse>; MM] {
+fn decode<const M: usize, const P: usize>(rig: &Rig<M, P>) -> Vec<Vec<Pulse>> {
     let t = TIMING;
-    let mut out: [Vec<Pulse>; MM] = Default::default();
-    let mut level = [false; MM];
-    let mut dir = [0i8; MM];
-    let mut last_rise: [Option<u32>; MM] = [None; MM];
-    let mut last_fall: [Option<u32>; MM] = [None; MM];
-    let mut last_dir: [Option<u32>; MM] = [None; MM];
+    let mut out: Vec<Vec<Pulse>> = (0..M).map(|_| Vec::new()).collect();
+    let mut level = [false; M];
+    let mut dir = [0i8; M];
+    let mut last_rise: [Option<u32>; M] = [None; M];
+    let mut last_fall: [Option<u32>; M] = [None; M];
+    let mut last_dir: [Option<u32>; M] = [None; M];
     let mut any_fall: Option<u32> = None;
     for &(at, w) in &rig.io.log {
         match w {
-            W::Step(word) => {
-                for m in 0..MM {
-                    let b = bits(m).step;
+            Wr::Step(port, word) => {
+                for m in 0..M {
+                    let (sp, b) = rig.map.pins[m];
+                    if sp != port {
+                        continue;
+                    }
                     if word & b != 0 {
                         assert!(!level[m], "motor {m}: set while high");
                         if let Some(f) = any_fall {
@@ -391,9 +468,9 @@ fn decode(rig: &Rig) -> [Vec<Pulse>; MM] {
                     }
                 }
             }
-            W::Dir(port, word) => {
-                for m in 0..MM {
-                    let b = bits(m);
+            Wr::Dir(port, word) => {
+                for m in 0..M {
+                    let b = rig.map.bits[m];
                     if usize::from(b.dir_port) != port {
                         continue;
                     }
@@ -416,6 +493,7 @@ fn decode(rig: &Rig) -> [Vec<Pulse>; MM] {
                     last_dir[m] = Some(at);
                 }
             }
+            Wr::Settle => {}
         }
     }
     assert!(level.iter().all(|l| !l), "a pulse left high");
@@ -425,10 +503,14 @@ fn decode(rig: &Rig) -> [Vec<Pulse>; MM] {
 /// Counts and directions exact per motor; placement: never earlier than
 /// `early` before the ideal time, at most `late` after it. Returns the
 /// worst lateness and earliness (device ticks).
-fn check_steps(rig: &Rig, early: f64, late: f64) -> (f64, f64) {
+fn check_steps<const M: usize, const P: usize>(
+    rig: &Rig<M, P>,
+    early: f64,
+    late: f64,
+) -> (f64, f64) {
     let pins = decode(rig);
     let (mut worst_late, mut worst_early) = (0f64, 0f64);
-    for m in 0..MM {
+    for m in 0..M {
         assert_eq!(pins[m].len(), rig.want[m].len(), "motor {m}: count");
         for (k, (p, w)) in pins[m].iter().zip(&rig.want[m]).enumerate() {
             assert_eq!(p.dir, w.dir, "motor {m}: step {k} direction");
@@ -468,9 +550,24 @@ struct Motor {
 /// (`skip` chance per motor and tick of handing over nothing, then two
 /// samples), the player entered `late` ticks after each instant.
 fn random_run(seed: u64, n: usize, vmax: f64, skip: f64, late: u32, ticks: u32) -> Rig {
+    random_run_on(seed, n, vmax, skip, ticks, |base| {
+        Rig::new(base, late, g0_ring(4, 4).event_budget)
+    })
+}
+
+/// [`random_run`] on the rig `make` builds for a base tick.
+fn random_run_on<const M: usize, const P: usize>(
+    seed: u64,
+    n: usize,
+    vmax: f64,
+    skip: f64,
+    ticks: u32,
+    make: impl FnOnce(u32) -> Rig<M, P>,
+) -> Rig<M, P> {
     let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     let base = (rng(&mut s) as u32) | 0xF000_0000;
-    let mut rig = Rig::new(base, late, g0_ring(4, 4).event_budget);
+    let mut rig = make(base);
+    let (t, lead) = (rig.t, LEAD_TICKS * rig.t);
     let one = (1i64 << CHORD_BITS) as f64;
     let mut motors: Vec<Motor> = (0..n)
         .map(|_| Motor {
@@ -480,16 +577,16 @@ fn random_run(seed: u64, n: usize, vmax: f64, skip: f64, late: u32, ticks: u32) 
         })
         .collect();
     // Next sample instant per motor (fw-core's `next_sample`).
-    let mut next: Vec<u32> = (0..n).map(|_| base.wrapping_add(LEAD)).collect();
+    let mut next: Vec<u32> = (0..n).map(|_| base.wrapping_add(lead)).collect();
     for k in 0..ticks {
-        let now = base.wrapping_add(k * T);
+        let now = base.wrapping_add(k * t);
         // Catch-up: a motion tick that did not run (held off): every
         // motor hands over nothing, the next tick two samples each.
         // Not twice in a row: within the lead, the catch-up's two samples
         // a tick recover one held tick.
         let lagging = next
             .iter()
-            .any(|n| (n.wrapping_sub(now.wrapping_add(LEAD)) as i32) < 0);
+            .any(|n| (n.wrapping_sub(now.wrapping_add(lead)) as i32) < 0);
         let held = unit(&mut s) < skip && k + 1 < ticks && !lagging;
         for (i, mo) in motors.iter_mut().enumerate() {
             if k % 8 == 0 {
@@ -497,7 +594,7 @@ fn random_run(seed: u64, n: usize, vmax: f64, skip: f64, late: u32, ticks: u32) 
             }
             let count = if held {
                 0
-            } else if next[i].wrapping_sub(now.wrapping_add(LEAD)) as i32 <= -(T as i32) {
+            } else if next[i].wrapping_sub(now.wrapping_add(lead)) as i32 <= -(t as i32) {
                 2
             } else {
                 1
@@ -512,12 +609,12 @@ fn random_run(seed: u64, n: usize, vmax: f64, skip: f64, late: u32, ticks: u32) 
                 mo.v += dv;
                 let d1 = (mo.v * one) as i32;
                 mo.p = rig.sample(i, mo.p, d1, next[i]);
-                next[i] = next[i].wrapping_add(T);
+                next[i] = next[i].wrapping_add(t);
             }
         }
         rig.end_tick(now);
     }
-    rig.drain(base.wrapping_add(ticks * T));
+    rig.drain(base.wrapping_add(ticks * t));
     rig
 }
 
@@ -932,7 +1029,7 @@ fn service(rig: &mut Rig) -> Outcome {
 fn step_ev(due: u32, m: usize) -> RingEvent {
     RingEvent {
         due,
-        word: bits(m).step,
+        words: [bits(m).step],
         port: STEP_EVENT,
         steps: 1,
     }
@@ -1198,4 +1295,616 @@ fn a_jittered_player_preempting_the_merge_keeps_every_rule() {
         run_max = run_max.max(rig.player.stats.run_max);
     }
     std::println!("jittered: worst late {worst} ticks, run_max {run_max}");
+}
+
+// ------------------------------------------------------------ STEP ports
+
+/// A W = 3 event: every word distinct, so a torn or mixed slot shows.
+fn ev3(due: u32) -> RingEvent<3> {
+    RingEvent {
+        due,
+        words: [due ^ 0xA5A5_0000, due.rotate_left(7), !due],
+        port: if due % 3 == 0 {
+            STEP_EVENT
+        } else {
+            (due % 4) as u8
+        },
+        steps: (due % 7) as u8,
+    }
+}
+
+/// [`ring_matches_a_model_queue_across_index_wrap`] with five-word slots
+/// (W = 3, the Sovol Zero's).
+#[test]
+fn ring_w3_matches_a_model_queue_across_index_wrap() {
+    let depth = if cfg!(miri) { 6 } else { 10 };
+    for start in [0u32, u32::MAX - 3] {
+        for code in 0..(1u32 << depth) {
+            let r = EventRing::<4, 3>::new();
+            r.head.store(start, Ordering::Relaxed);
+            r.tail.store(start, Ordering::Relaxed);
+            let mut model = VecDeque::new();
+            let mut next = 1u32;
+            for k in 0..depth {
+                if code & (1 << k) != 0 {
+                    let ok = r.push(&ev3(next));
+                    assert_eq!(ok, model.len() < 4);
+                    if ok {
+                        model.push_back(ev3(next));
+                    }
+                    next += 1;
+                } else {
+                    assert_eq!(r.peek(), model.front().copied());
+                    r.pop();
+                    model.pop_front();
+                }
+                assert_eq!(r.len() as usize, model.len());
+                assert_eq!(r.head_due(), model.front().map(|e| e.due));
+            }
+        }
+    }
+}
+
+/// [`ring_two_threads_pass_events_in_order`] with five-word slots.
+#[test]
+fn ring_w3_two_threads_pass_events_in_order() {
+    let n: u32 = if cfg!(miri) { 200 } else { 100_000 };
+    let r = EventRing::<8, 3>::new();
+    std::thread::scope(|s| {
+        let r = &r;
+        s.spawn(move || {
+            let mut v = 1u32;
+            while v <= n {
+                if r.push(&ev3(v)) {
+                    v += 1;
+                } else {
+                    std::thread::yield_now();
+                }
+            }
+        });
+        let mut want = 1u32;
+        while want <= n {
+            match r.peek() {
+                Some(e) => {
+                    assert_eq!(e, ev3(want));
+                    r.pop();
+                    want += 1;
+                }
+                None => std::thread::yield_now(),
+            }
+        }
+        assert!(r.is_empty());
+    });
+}
+
+/// `"PE1"` -> (port index A = 0, pin).
+fn pin(name: &str) -> (u8, u32) {
+    let b = name.as_bytes();
+    (b[1] - b'A', name[2..].parse().unwrap())
+}
+
+/// The map of a board's motors (STEP, DIR pin names, active high), the
+/// STEP and DIR port lists ascending (as `tables::step_ports` and
+/// `tables::precise_ring_bits`), and STEP mirrors (motor, pin) whose pin
+/// may be on any STEP port (decision 7).
+fn map_of<const M: usize, const P: usize>(
+    motors: [(&str, &str); M],
+    mirrors: &[(usize, &str)],
+) -> Map<M, P> {
+    let mut sp: Vec<u8> = motors.iter().map(|m| pin(m.0).0).collect();
+    sp.sort_unstable();
+    sp.dedup();
+    assert_eq!(sp.len(), P, "STEP ports");
+    let mut dp: Vec<u8> = motors.iter().map(|m| pin(m.1).0).collect();
+    dp.sort_unstable();
+    dp.dedup();
+    let idx = |v: &[u8], p: u8| v.iter().position(|x| *x == p).unwrap();
+    let mut map = Map {
+        bits: [MotorBits::default(); M],
+        step: [[0u32; P]; M],
+        pins: [(0, 0); M],
+    };
+    for (m, (s, d)) in motors.iter().enumerate() {
+        let (s, d) = (pin(s), pin(d));
+        let k = idx(&sp, s.0);
+        map.step[m][k] |= 1 << s.1;
+        map.pins[m] = (k, 1 << s.1);
+        map.bits[m] = MotorBits {
+            step: 1 << s.1,
+            dir_port: idx(&dp, d.0) as u8,
+            dir_fwd: 1 << d.1,
+            dir_rev: 1 << (d.1 + 16),
+        };
+    }
+    for (m, name) in mirrors {
+        let p = pin(name);
+        map.step[*m][idx(&sp, p.0)] |= 1 << p.1;
+    }
+    map
+}
+
+/// The Sovol Zero main board: X STEP PE1 DIR PD7 (DIR on another port),
+/// Y PD3/PD2, Z PA5/PA4; STEP ports A, D, E.
+const ZERO: [(&str, &str); 3] = [("PE1", "PD7"), ("PD3", "PD2"), ("PA5", "PA4")];
+/// The Manta M8P V2.0's eight sockets: STEP ports B, C, D, E, G; M6 has
+/// STEP on G and DIR on D.
+const MANTA: [(&str, &str); 8] = [
+    ("PE6", "PE5"),
+    ("PE2", "PE1"),
+    ("PB8", "PB7"),
+    ("PB4", "PB3"),
+    ("PG13", "PG12"),
+    ("PG9", "PD7"),
+    ("PD4", "PD3"),
+    ("PC7", "PC8"),
+];
+
+const H7T: u32 = H7_RING_PERIOD;
+
+fn zero_rig(base: u32, late: u32, mirrors: &[(usize, &str)]) -> Rig<3, 3> {
+    Rig::ports(
+        map_of(ZERO, mirrors),
+        H7T,
+        base,
+        late,
+        h7_ring(3, 3, 3).event_budget,
+    )
+}
+
+/// The pin limits of `docs/h7-precise-ring-proposal.md` section 6,
+/// pinned: the Sovol Zero 17 per 100 us tick (event budget 18, player
+/// 396 of 400, tick 690 of 700, catch-up 984 of 1 200), without X 21, one
+/// motor 24, four motors on three ports 9, the Octopus (8, 4) and the
+/// Manta (8, 5) 2.
+#[test]
+fn h7_ring_limits_per_board() {
+    let zero = h7_ring(3, 3, 3);
+    std::println!("h7_ring(3, 3, 3) {zero:?}");
+    assert_eq!(
+        (
+            zero.steps_per_tick,
+            zero.event_budget,
+            zero.handler,
+            zero.tick_cost,
+            zero.catch_up_cost
+        ),
+        (17, 18, 396, 690, 984)
+    );
+    assert_eq!(
+        (zero.share, zero.budget, zero.catch_up_budget),
+        (400, 700, 1200)
+    );
+    let row = |m, k, p| {
+        let l = h7_ring(m, k, p);
+        (l.event_budget, l.steps_per_tick)
+    };
+    assert_eq!(row(2, 3, 2), (21, 21));
+    assert_eq!(row(1, 1, 1), (24, 24));
+    assert_eq!(h7_ring(1, 1, 1), h7_ring(1, 3, 1), "at least three tracks");
+    assert_eq!(row(4, 4, 3), (18, 9));
+    assert_eq!(row(8, 8, 4), (16, 2));
+    assert_eq!(row(8, 8, 5), (14, 2));
+    // crankyfrank's 250 mm/s diagonal: 11.3 steps per tick, within.
+    assert!(zero.admits(12) && !zero.admits(18));
+    assert_eq!(H7_RING_COST.at(3, 3).event, 18);
+    assert_eq!(H7_RING_COST.at(3, 3).other, 38);
+}
+
+/// `with_ports` refuses more STEP ports than an image may have; the
+/// slot is 2 + W words.
+#[test]
+fn step_ports_in_range_and_slot_size() {
+    let m: Map<1, 1> = map_of([("PA1", "PA2")], &[]);
+    let w6 = [[0u32; 6]; 1];
+    assert!(Merger::<1, 6>::with_ports(m.bits, w6, H7T, TIMING, 10).is_none());
+    assert!(Merger::<1, 1>::with_ports(m.bits, m.step, H7T, TIMING, 10).is_some());
+    assert_eq!(core::mem::size_of::<EventRing<16, 3>>(), 4 * (3 + 5 * 16));
+    assert_eq!(core::mem::size_of::<EventRing<16, 5>>(), 4 * (3 + 7 * 16));
+}
+
+/// The writes of every STEP event in the log: (set writes, reset
+/// writes) as (time, port, word), split at the settles; DIR writes
+/// skipped. Checks the shape: set words in ascending port order, a
+/// settle, reset words of the same ports (halves swapped) at least the
+/// high time later, a settle.
+fn step_events_of(log: &[(u32, Wr)]) -> Vec<Vec<(u32, usize, u32)>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < log.len() {
+        let Wr::Step(..) = log[i].1 else {
+            assert!(matches!(log[i].1, Wr::Dir(..)), "a settle outside an event");
+            i += 1;
+            continue;
+        };
+        let mut set = Vec::new();
+        while let (t, Wr::Step(p, w)) = log[i] {
+            set.push((t, p, w));
+            i += 1;
+        }
+        assert_eq!(log[i].1, Wr::Settle, "set words then a settle");
+        let t_set = log[i].0;
+        i += 1;
+        let mut reset = Vec::new();
+        while let (t, Wr::Step(p, w)) = log[i] {
+            reset.push((t, p, w));
+            i += 1;
+        }
+        assert_eq!(log[i].1, Wr::Settle, "reset words then a settle");
+        i += 1;
+        assert!(
+            set.windows(2).all(|w| w[0].1 < w[1].1),
+            "port order {set:?}"
+        );
+        assert_eq!(set.len(), reset.len());
+        for (s, r) in set.iter().zip(&reset) {
+            assert_eq!(
+                (s.1, s.2.rotate_left(16)),
+                (r.1, r.2),
+                "reset = set swapped"
+            );
+            assert_ne!(s.2, 0, "only ports with a step are written");
+            assert!(
+                r.0.wrapping_sub(t_set) >= TIMING.high,
+                "every reset after the high time"
+            );
+        }
+        out.push(set);
+    }
+    out
+}
+
+/// The Zero's three motors moving together: one event carries every
+/// port's set word (each written before the high time, every reset word
+/// after it), counts exact, every rule on the pins.
+#[test]
+fn zero_grouped_steps_of_three_ports_share_an_event() {
+    let base = 4321u32;
+    let mut rig = zero_rig(base, 0, &[]);
+    let mut p = [0i64; 3];
+    let lead = LEAD_TICKS * H7T;
+    for k in 0..30 {
+        let now = base + k * H7T;
+        if k < 20 {
+            for (m, pm) in p.iter_mut().enumerate() {
+                *pm = rig.sample(m, *pm, 3 << CHORD_BITS, now + lead);
+            }
+        }
+        rig.end_tick(now);
+    }
+    check_steps(
+        &rig,
+        f64::from(TIMING.group),
+        f64::from(TIMING.high + TIMING.low),
+    );
+    let events = step_events_of(&rig.io.log);
+    assert_eq!(events.len(), 60, "one event per step instant");
+    assert!(
+        events.iter().all(|e| e.len() == 3),
+        "every event on three ports"
+    );
+    assert_eq!(rig.merger.stats.steps, 180);
+    assert_eq!(rig.merger.stats.dirs, 3);
+}
+
+/// Seeded runs on the Zero map at 10 kHz up to its limit (17 per tick),
+/// catch-up pairs, reversals (X's DIR on port D, its STEP on port E):
+/// counts exact, every rule on the pins (pulse, least period, DIR setup
+/// and hold across ports), the ring ordered, nothing lost; steps go
+/// early at most by the coarse window.
+#[test]
+fn zero_seeded_runs_keep_every_rule() {
+    let l = h7_ring(3, 3, 3);
+    let wide = H7T / l.event_budget;
+    let (mut worst, mut coarse, mut dirs) = ((0f64, 0f64), 0, 0);
+    for seed in 1..=60u64 {
+        let n = 1 + (seed as usize % 3);
+        let vmax = f64::from(l.steps_per_tick) - 0.3;
+        let rig = random_run_on(seed, n, vmax, 0.05, 120, |b| zero_rig(b, 0, &[]));
+        assert_eq!(rig.merger.stats.lost, 0, "seed {seed}");
+        let (a, e) = check_steps(
+            &rig,
+            f64::from(wide),
+            f64::from(wide + 3 * TIMING.min_period),
+        );
+        step_events_of(&rig.io.log);
+        worst = (worst.0.max(a), worst.1.max(e));
+        coarse += rig.merger.stats.coarse;
+        dirs += rig.merger.stats.dirs;
+    }
+    std::println!(
+        "zero: worst late {} early {} ticks, coarsened ticks {coarse}, DIR writes {dirs}",
+        worst.0,
+        worst.1
+    );
+    assert!(dirs > 300, "reversals exercised");
+}
+
+/// K-765 review note 6: each STEP port write and each settle taking 1,
+/// 2 or 4 device ticks (the H7's are about 0.6 to 0.9) on seeded Zero
+/// runs at the limit: every rule still holds on the pins (DIR hold
+/// across ports included), counts exact, nothing lost.
+#[test]
+fn zero_seeded_runs_with_costly_port_writes_keep_every_rule() {
+    let l = h7_ring(3, 3, 3);
+    let wide = H7T / l.event_budget;
+    for wcost in [1, 2, 4] {
+        for seed in 600..=620u64 {
+            let n = 1 + (seed as usize % 3);
+            let vmax = f64::from(l.steps_per_tick) - 0.3;
+            let rig = random_run_on(seed, n, vmax, 0.05, 120, |b| {
+                let mut r = zero_rig(b, 0, &[]);
+                r.io.wcost = wcost;
+                r
+            });
+            assert_eq!(rig.merger.stats.lost, 0, "cost {wcost}, seed {seed}");
+            check_steps(
+                &rig,
+                f64::from(wide),
+                f64::from(wide + 3 * TIMING.min_period + 8 * wcost),
+            );
+            step_events_of(&rig.io.log);
+        }
+    }
+}
+
+/// The same with every player entry 20 us late: the catch-up keeps every
+/// rule across ports, nothing lost, at up to 8 steps per motor and tick
+/// (coarsened above 6). A player late at *every* entry plays at most
+/// [`RingTiming::max_events`] writes per entry: with the H7's 8 it keeps
+/// up at the event budget; under longer sustained lateness the backlog
+/// grows until the ring is full and steps are lost
+/// (`h7_late_player_keeps_up_at_the_event_budget`).
+#[test]
+fn zero_seeded_runs_with_a_late_player_keep_every_rule() {
+    let l = h7_ring(3, 3, 3);
+    let wide = H7T / l.event_budget;
+    for seed in 100..=130u64 {
+        let n = 1 + (seed as usize % 3);
+        let late = 160;
+        let rig = random_run_on(seed, n, 8.0, 0.1, 100, |b| zero_rig(b, late, &[]));
+        assert_eq!(rig.merger.stats.lost, 0);
+        check_steps(
+            &rig,
+            f64::from(wide),
+            f64::from(late) + 6.0 * f64::from(TIMING.min_period),
+        );
+        step_events_of(&rig.io.log);
+    }
+}
+
+/// The Zero's three motors at a constant `rate` steps per tick each
+/// (phases apart, so their steps do not share events), every player
+/// entry `late` device ticks late, for `ticks` motion ticks, with the
+/// player of `timing`: (steps lost, worst lateness against the ideal
+/// time in device ticks, deepest ring). Not drained: under sustained
+/// lateness the backlog is what is measured.
+fn zero_sustained_late(timing: RingTiming, rate: f64, late: u32, ticks: u32) -> (u32, f64, u32) {
+    let base = 7u32;
+    let budget = h7_ring(3, 3, 3).event_budget;
+    let map = map_of(ZERO, &[]);
+    let merger = Merger::with_ports(map.bits, map.step, H7T, timing, budget);
+    let mut rig = Rig::<3, 3>::with(map, H7T, merger, timing, base, late);
+    let one = (1i64 << CHORD_BITS) as f64;
+    let lead = LEAD_TICKS * H7T;
+    let mut p = [0i64, 1 << 22, 3 << 21];
+    let mut deepest = 0;
+    for k in 0..ticks {
+        let now = base + k * H7T;
+        for (m, pm) in p.iter_mut().enumerate() {
+            *pm = rig.sample(m, *pm, (rate * one) as i32, now + lead);
+        }
+        rig.end_tick(now);
+        deepest = deepest.max(rig.ring.len());
+    }
+    let pins = decode(&rig);
+    let mut worst = 0f64;
+    for m in 0..3 {
+        for (pl, w) in pins[m].iter().zip(&rig.want[m]) {
+            worst = worst.max(f64::from(pl.rise.wrapping_sub(base)) - w.ideal.floor());
+        }
+    }
+    (rig.merger.stats.lost, worst, deepest)
+}
+
+/// K-765 review finding 2: a player late at *every* entry plays at most
+/// [`RingTiming::max_events`] STEP writes per entry, then re-arms. With
+/// the M0+'s 4 ([`RingTiming::for_tick`]) and 20 us late it keeps up only
+/// to about 13 events per 100 us tick: at 5 steps per motor (15 events,
+/// within crankyfrank's travel) the backlog grows until the ring is full
+/// and steps are lost (`InternalError` on the device). The H7's 8
+/// ([`RingTiming::for_h7`]) keeps up at the Zero's event budget (18) and
+/// at the coarsened ticks above it, with a lag of the lateness plus a few
+/// device ticks, up to 25 us late at every entry; at 35 us late it loses
+/// steps at the budget (the threshold lies between, about 30 us; hwtest
+/// 394, K-766, bounds the real lateness against it).
+#[test]
+fn h7_late_player_keeps_up_at_the_event_budget() {
+    let ticks = 2000;
+    // The M0+'s cap: keeps up at 13.5, loses at 15 events per tick.
+    let (lost, worst, _) = zero_sustained_late(TIMING, 4.5, 160, ticks);
+    assert_eq!(lost, 0, "M0+ cap at 13.5 events per tick (worst {worst})");
+    let (lost, _, deepest) = zero_sustained_late(TIMING, 5.0, 160, ticks);
+    assert!(lost > 0, "M0+ cap at 15 events per tick: deepest {deepest}");
+    // The H7's: 15, 17.7 (crankyfrank's most, 17.6), 18 (the budget) and
+    // coarsened ticks, 20 and 25 us late at every entry: nothing lost,
+    // the lag within the lateness plus three least periods.
+    for late in [160, 200] {
+        for rate in [5.0, 5.9, 6.0, 8.0, 12.0] {
+            let (lost, worst, deepest) = zero_sustained_late(H7_TIMING, rate, late, ticks);
+            std::println!("H7, {late} late, {rate} per motor: worst lag {worst}, ring {deepest}");
+            assert_eq!(lost, 0, "{late} late, {rate} per motor and tick");
+            assert!(
+                worst <= f64::from(late + 3 * H7_TIMING.min_period),
+                "{late} late, {rate} per motor and tick: lag {worst}"
+            );
+        }
+    }
+    let (lost, _, deepest) = zero_sustained_late(H7_TIMING, 6.0, 280, ticks);
+    assert!(lost > 0, "H7 35 us late at the budget: deepest {deepest}");
+}
+
+/// Above the event budget on the Zero (three motors at 9 to 15 steps per
+/// tick, 36 in all against 18): every tick coarsens, the events per tick
+/// stay within the budget plus [`COARSE_SLACK`], counts exact, every
+/// rule holds, steps early at most the widened window.
+#[test]
+fn zero_coarsening_bounds_events_per_tick() {
+    let budget = h7_ring(3, 3, 3).event_budget;
+    let one = (1i64 << CHORD_BITS) as f64;
+    let lead = LEAD_TICKS * H7T;
+    for (si, rates) in [[9.3, 11.1, 15.7], [12.9, 12.7, 12.3], [10.05, 10.1, 10.15]]
+        .iter()
+        .enumerate()
+    {
+        let base = 11u32 + si as u32 * 54_321;
+        let mut rig = zero_rig(base, 0, &[]);
+        let mut p = [0i64, 1 << 22, 3 << 21];
+        let ticks = 60u32;
+        for k in 0..ticks + 8 {
+            let now = base + k * H7T;
+            if k < ticks {
+                for m in 0..3 {
+                    p[m] = rig.sample(m, p[m], (rates[m] * one) as i32, now + lead);
+                }
+            }
+            rig.end_tick(now);
+        }
+        let wide = H7T / budget;
+        let (l, e) = check_steps(&rig, f64::from(wide), f64::from(wide + TIMING.min_period));
+        let most = *rig.events_per_tick.iter().skip(1).max().unwrap();
+        std::println!(
+            "zero coarsened {rates:?}: most events per tick {most} (budget {budget}), worst late {l} early {e}"
+        );
+        assert_eq!(rig.merger.stats.coarse, ticks);
+        assert!(most <= budget + COARSE_SLACK, "{most} events in a tick");
+        assert_eq!(rig.merger.stats.lost, 0);
+        step_events_of(&rig.io.log);
+    }
+}
+
+/// Lock-out mid-run on the Zero map: pins + dropped = every step.
+#[test]
+fn zero_drop_all_counts_every_step_not_played() {
+    let one = 1i64 << CHORD_BITS;
+    let lead = LEAD_TICKS * H7T;
+    for seed in 300..=320u64 {
+        let mut s = seed | 1;
+        let base = rng(&mut s) as u32;
+        let mut rig = zero_rig(base, 0, &[]);
+        let mut p = [0i64; 3];
+        let stop = 10 + (rng(&mut s) % 20) as u32;
+        let mut total = 0u64;
+        for k in 0..=stop {
+            let now = base.wrapping_add(k * H7T);
+            for m in 0..3 {
+                let v = ((m as i64 + 1) * one * 3) / 2 + (rng(&mut s) % (one as u64)) as i64;
+                let before = p[m].div_euclid(one);
+                p[m] = rig.sample(m, p[m], v as i32, now.wrapping_add(lead));
+                total += (p[m].div_euclid(one) - before).unsigned_abs();
+            }
+            if k < stop {
+                rig.end_tick(now);
+            }
+        }
+        let d = rig.player.drop_all(&*rig.ring);
+        let dropped = rig.ring.steps_in(d) + rig.merger.clear();
+        assert!(rig.ring.is_idle() && rig.ring.is_empty());
+        let played = decode(&rig).iter().map(Vec::len).sum::<usize>() as u64;
+        assert_eq!(played + u64::from(dropped), total, "seed {seed}");
+        assert!(dropped > 0);
+    }
+}
+
+/// Decision 7: X's STEP mirror on PA10, in port A's word (Z's port): it
+/// rises and falls in X's events, exactly once per X step, X's own pin
+/// on port E unchanged.
+#[test]
+fn zero_x_step_mirror_in_another_ports_word() {
+    let base = 999u32;
+    let mut rig = zero_rig(base, 0, &[(0, "PA10")]);
+    let mut p = [0i64; 3];
+    let lead = LEAD_TICKS * H7T;
+    for k in 0..30 {
+        let now = base + k * H7T;
+        if k < 20 {
+            // X and Z out of phase: the mirror shares port A's word with
+            // Z only when both step together.
+            p[0] = rig.sample(0, p[0], 5 << (CHORD_BITS - 1), now + lead);
+            p[2] = rig.sample(2, p[2], 3 << (CHORD_BITS - 1), now + lead);
+        }
+        rig.end_tick(now);
+    }
+    let pins = decode(&rig);
+    let events = step_events_of(&rig.io.log);
+    let mirror = 1u32 << 10;
+    let mut seen = 0;
+    for set in &events {
+        let x = set.iter().any(|w| w.1 == 2 && w.2 & 2 != 0);
+        let m = set.iter().any(|w| w.1 == 0 && w.2 & mirror != 0);
+        assert_eq!(x, m, "the mirror steps with X only: {set:?}");
+        seen += usize::from(m);
+    }
+    assert_eq!(seen, pins[0].len());
+    assert_eq!(pins[0].len(), 50);
+    assert_eq!(pins[2].len(), 30);
+}
+
+/// The Manta's eight motors on five STEP ports (M6's DIR on another
+/// port), at its limit and above it (coarsened): counts exact, every
+/// rule on the pins, the event shape, nothing lost.
+#[test]
+fn manta_five_ports_keep_every_rule() {
+    let l = h7_ring(8, 8, 5);
+    let wide = H7T / l.event_budget;
+    let mut most = 0;
+    for (seed, vmax) in (400..=420u64).zip([1.7, 3.5, 6.0].iter().cycle()) {
+        let rig = random_run_on(seed, 8, *vmax, 0.05, 100, |b| {
+            Rig::ports(map_of::<8, 5>(MANTA, &[]), H7T, b, 0, l.event_budget)
+        });
+        assert_eq!(rig.merger.stats.lost, 0, "seed {seed}");
+        check_steps(
+            &rig,
+            f64::from(wide),
+            f64::from(wide + 4 * TIMING.min_period),
+        );
+        let events = step_events_of(&rig.io.log);
+        most = most.max(events.iter().map(Vec::len).max().unwrap_or(0));
+    }
+    assert!(most >= 4, "events grouped across ports: at most {most}");
+}
+
+/// An I/O with only `step_word` (the G0 firmware's): a one-port ring
+/// writes through the default `step_port_word`, `settle` a no-op.
+#[test]
+fn one_port_io_writes_through_step_word() {
+    struct Plain {
+        t: Cell<u32>,
+        log: Vec<(u32, u32)>,
+    }
+    impl StepIo for Plain {
+        fn now(&self) -> u32 {
+            self.t.get()
+        }
+        fn wait_until(&mut self, at: u32) {
+            if (at.wrapping_sub(self.t.get()) as i32) > 0 {
+                self.t.set(at);
+            }
+        }
+        fn arm(&mut self, _: u32) {}
+        fn disarm(&mut self) {}
+        fn pend(&mut self) {}
+        fn step_word(&mut self, w: u32) {
+            self.log.push((self.t.get(), w));
+        }
+        fn dir_word(&mut self, _: usize, _: u32) {}
+    }
+    let ring = EventRing::<RING_EVENTS>::new();
+    let mut player = RingPlayer::new(TIMING);
+    let mut io = Plain {
+        t: Cell::new(100),
+        log: Vec::new(),
+    };
+    assert!(ring.push(&step_ev(100, 2)));
+    player.service::<STATS_FULL, RING_EVENTS, Plain>(&ring, &mut io, &SharedPlayStats::new());
+    assert_eq!(io.log, [(100, 1 << 2), (100 + TIMING.high, 1 << 18)]);
 }

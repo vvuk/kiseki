@@ -3010,6 +3010,167 @@ pub fn precise_interrupt_bits(r: &Resources) -> Result<String, String> {
     ))
 }
 
+/// `step-output "precise-ring"` (`docs/h7-precise-ring-proposal.md`
+/// section 3): the board's DIR ports (A = 0, ascending) and per motor
+/// its STEP set word on each STEP port ([`step_ports`] order, at most
+/// [`crate::step_event_ring::MAX_STEP_PORTS`]) and (STEP port index, DIR
+/// port index, DIR word forward, DIR word backward), all BSRR words; an
+/// unused motor is all zero.
+///
+/// `mirrors`: the analyser mirrors as (motor, is DIR, pin name), the
+/// entries [`step_mirror`] parses from the `stepper-mirror` spec (it
+/// checks that the pins are free; slice 2 passes its list here). The
+/// ring's words carry every mirror, so a precise-ring image needs no
+/// other mirror table for its pins (K-765 review finding 3):
+///
+/// * a STEP mirror is set and reset in the motor's STEP events; unlike
+///   [`step_mirror`]'s rule its pin may be on **any STEP port** of the
+///   image (decision 7: X's STEP mirror on PA10, in Z's port-A word), not
+///   on another port;
+/// * a DIR mirror is on the motor's DIR port ([`step_mirror`]'s rule)
+///   and follows DIR in the same write: its bit is in the DIR words
+///   forward and backward, set or reset alike
+///   ([`crate::step::with_mirror_bit`], as the G0 firmware composes
+///   `board::DIR_MIRROR_BITS` today).
+///
+/// Rendered as `board::DIR_PORTS`, `board::RING_STEP_WORDS` and
+/// `board::RING_BITS`. `Err` with no driven motor, more STEP ports than
+/// a ring event holds, a mirror of an unknown or unused motor, a STEP
+/// mirror off the STEP ports or a DIR mirror off the motor's DIR port.
+pub fn precise_ring_bits(r: &Resources, mirrors: &[(usize, bool, &str)]) -> Result<String, String> {
+    let ports = step_ports(r);
+    if ports.is_empty() {
+        return Err("no driven motor: there is no step to play".to_string());
+    }
+    let max = crate::step_event_ring::MAX_STEP_PORTS;
+    if ports.len() > max {
+        return Err(format!(
+            "precise-ring writes at most {max} STEP ports; STEP pins are on {} ports",
+            ports.len()
+        ));
+    }
+    let mut dir_ports: Vec<u8> = r
+        .motors
+        .iter()
+        .filter(|m| !m.unused)
+        .filter_map(|m| port_pin(&m.dir.pin).map(|(p, _)| p))
+        .collect();
+    dir_ports.sort_unstable();
+    dir_ports.dedup();
+    let mut words = vec![vec![0u32; ports.len()]; r.motors.len()];
+    // Per motor (STEP port index, DIR port index, forward, backward).
+    let mut rows = vec![(0usize, 0usize, 0u32, 0u32); r.motors.len()];
+    for (mi, m) in r.motors.iter().enumerate() {
+        if m.unused {
+            continue;
+        }
+        let (Some((sp, sn)), Some((dp, dn))) = (port_pin(&m.step.pin), port_pin(&m.dir.pin)) else {
+            return Err(format!("stepper {}: STEP or DIR is not a GPIO pin", m.name));
+        };
+        let si = ports.iter().position(|p| *p == sp).unwrap_or(0);
+        let step: u32 = if m.step.active_low {
+            1 << (u32::from(sn) + 16)
+        } else {
+            1 << sn
+        };
+        if let Some(w) = words.get_mut(mi).and_then(|v| v.get_mut(si)) {
+            *w |= step;
+        }
+        let hi = 1u32 << dn;
+        let lo = 1u32 << (u32::from(dn) + 16);
+        // Forward is the DIR pin's inactive-low reading, as
+        // `precise_interrupt_bits`.
+        let (fwd, rev) = if m.dir.active_low { (lo, hi) } else { (hi, lo) };
+        let di = dir_ports.iter().position(|p| *p == dp).unwrap_or(0);
+        if let Some(row) = rows.get_mut(mi) {
+            *row = (si, di, fwd, rev);
+        }
+    }
+    for (mi, is_dir, name) in mirrors {
+        let what = if *is_dir { "DIR" } else { "STEP" };
+        let m = r
+            .motors
+            .get(*mi)
+            .ok_or_else(|| format!("{what} mirror `{name}`: no motor {mi}"))?;
+        if m.unused {
+            return Err(format!(
+                "{what} mirror `{name}` of motor {mi} ({}): the motor is unused in this image",
+                m.name
+            ));
+        }
+        let (mp, mn) = port_pin(name).ok_or_else(|| format!("`{name}` is not a GPIO pin"))?;
+        if *is_dir {
+            let (dp, _) = port_pin(&m.dir.pin).ok_or("DIR not a GPIO pin")?;
+            if mp != dp {
+                return Err(format!(
+                    "DIR mirror `{name}` of motor {mi} ({}): must be on that motor's DIR port \
+                     (P{}, the port of DIR {})",
+                    m.name,
+                    char::from(b'A'.saturating_add(dp)),
+                    m.dir.pin
+                ));
+            }
+            if let Some(row) = rows.get_mut(*mi) {
+                let b = mn.saturating_add(1);
+                row.2 = crate::step::with_mirror_bit(row.2, b);
+                row.3 = crate::step::with_mirror_bit(row.3, b);
+            }
+            continue;
+        }
+        let Some(k) = ports.iter().position(|p| *p == mp) else {
+            let names: Vec<String> = ports
+                .iter()
+                .map(|p| format!("P{}", char::from(b'A'.wrapping_add(*p))))
+                .collect();
+            return Err(format!(
+                "STEP mirror `{name}` of motor {mi} ({}): must be on a STEP port of this image ({})",
+                m.name,
+                names.join(", ")
+            ));
+        };
+        // The mirror copies the STEP level: active with the motor's STEP.
+        let bit = if m.step.active_low {
+            1 << (u32::from(mn) + 16)
+        } else {
+            1 << mn
+        };
+        if let Some(w) = words.get_mut(*mi).and_then(|v| v.get_mut(k)) {
+            *w |= bit;
+        }
+    }
+    let words: Vec<String> = words
+        .iter()
+        .map(|v| {
+            let w: Vec<String> = v.iter().map(|x| format!("{x:#010x}")).collect();
+            format!("[{}]", w.join(", "))
+        })
+        .collect();
+    let rows: Vec<String> = rows
+        .iter()
+        .map(|(si, di, f, b)| {
+            if *f == 0 {
+                "(0, 0, 0, 0)".to_string()
+            } else {
+                format!("({si}, {di}, {f:#010x}, {b:#010x})")
+            }
+        })
+        .collect();
+    Ok(format!(
+        "/// precise-ring: GPIO ports carrying a DIR pin (A = 0).\npub const DIR_PORTS: [u8; {}] = {:?};\n\
+         /// precise-ring per motor: its STEP set word on each STEP port (`STEP_PORTS` order, analyser STEP mirrors included); unused motor: 0.\n\
+         pub const RING_STEP_WORDS: [[u32; {}]; {}] = [{}];\n\
+         /// precise-ring per motor: (STEP port index, DIR port index, DIR word forward, DIR word backward; analyser DIR mirrors included); unused motor: 0.\n\
+         pub const RING_BITS: [(u8, u8, u32, u32); {}] = [{}];\n",
+        dir_ports.len(),
+        dir_ports,
+        ports.len(),
+        words.len(),
+        words.join(", "),
+        rows.len(),
+        rows.join(", ")
+    ))
+}
+
 /// The timers a `step-output "precise-dma"` image takes (STM32H7,
 /// `docs/h7-dma-step-output-proposal.md` section 3): added to the family's
 /// reserved timers, so no `pwm=` or LED chain may claim them.
@@ -4814,6 +4975,121 @@ mod tests {
         // No marker, one STEP mirror.
         let m = step_mirror(&d, &mut r, "-,-,PD8", &[]).unwrap();
         assert!(m.contains("MIRROR_MARKER: Option<(u8, u8)> = None;"), "{m}");
+    }
+
+    /// K-765: precise-ring's per-port STEP words. The Sovol Zero: STEP
+    /// ports A (Z), D (Y), E (X), DIR ports A and D (X's DIR on D, its
+    /// STEP on E); X's STEP mirror on PA10 goes in port A's word
+    /// (decision 7); a mirror off the STEP ports is refused; crankyfrank's
+    /// STEP and DIR mirrors all in the ring's words; the
+    /// precise-interrupt table keeps its one-port refusal.
+    #[test]
+    fn precise_ring_bits_on_the_zero_octopus_and_manta() {
+        let b = board_file("sovol-zero-main");
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let r = resources(&d, &[], None).unwrap();
+        let t = precise_ring_bits(&r, &[]).unwrap();
+        assert!(t.contains("pub const DIR_PORTS: [u8; 2] = [0, 3];"), "{t}");
+        assert!(
+            t.contains(
+                "RING_STEP_WORDS: [[u32; 3]; 3] = [[0x00000000, 0x00000000, 0x00000002], \
+                 [0x00000000, 0x00000008, 0x00000000], [0x00000020, 0x00000000, 0x00000000]];"
+            ),
+            "{t}"
+        );
+        assert!(
+            t.contains(
+                "RING_BITS: [(u8, u8, u32, u32); 3] = [(2, 1, 0x00000080, 0x00800000), \
+                 (1, 1, 0x00000004, 0x00040000), (0, 0, 0x00000010, 0x00100000)];"
+            ),
+            "{t}"
+        );
+        let t = precise_ring_bits(&r, &[(0, false, "PA10")]).unwrap();
+        assert!(
+            t.contains("= [[0x00000400, 0x00000000, 0x00000002], "),
+            "{t}"
+        );
+        let e = precise_ring_bits(&r, &[(0, false, "PC9")]).unwrap_err();
+        assert!(
+            e.contains("must be on a STEP port of this image (PA, PD, PE)"),
+            "{e}"
+        );
+        assert!(precise_ring_bits(&r, &[(5, false, "PA10")]).is_err());
+        // Review finding 3: crankyfrank's mirrors (`configs/machines/
+        // crankyfrank.kdl`: Z STEP/DIR PA8/PA9, Y PD8/PD9, X DIR PD10)
+        // plus X STEP on PA10 (decision 7). The pins are free on the board
+        // (`step_mirror`, the same spec without X STEP); the ring's words
+        // carry them all: STEP mirrors in the STEP words, DIR mirrors in
+        // both DIR words of their motor, set or reset with DIR.
+        let mut rm = r.clone();
+        step_mirror(&d, &mut rm, "PC9,-/PD10,PD8/PD9,PA8/PA9", &[]).unwrap();
+        let crankyfrank = [
+            (2, false, "PA8"),
+            (2, true, "PA9"),
+            (1, false, "PD8"),
+            (1, true, "PD9"),
+            (0, true, "PD10"),
+            (0, false, "PA10"),
+        ];
+        let t = precise_ring_bits(&r, &crankyfrank).unwrap();
+        assert!(
+            t.contains(
+                "RING_STEP_WORDS: [[u32; 3]; 3] = [[0x00000400, 0x00000000, 0x00000002], \
+                 [0x00000000, 0x00000108, 0x00000000], [0x00000120, 0x00000000, 0x00000000]];"
+            ),
+            "{t}"
+        );
+        assert!(
+            t.contains(
+                "RING_BITS: [(u8, u8, u32, u32); 3] = [(2, 1, 0x00000480, 0x04800000), \
+                 (1, 1, 0x00000204, 0x02040000), (0, 0, 0x00000210, 0x02100000)];"
+            ),
+            "{t}"
+        );
+        // A DIR mirror off the motor's DIR port (X's DIR is on D).
+        let e = precise_ring_bits(&r, &[(0, true, "PA10")]).unwrap_err();
+        assert!(e.contains("must be on that motor's DIR port (PD"), "{e}");
+        assert!(precise_interrupt_bits(&r).unwrap_err().contains("3 ports"));
+        // Without X: X's slot all zero, two STEP ports.
+        let mut r2 = r.clone();
+        park_motors(&mut r2, &["X"]).unwrap();
+        let t = precise_ring_bits(&r2, &[]).unwrap();
+        assert!(t.contains("[[0x00000000, 0x00000000], "), "{t}");
+        assert!(t.contains("[(0, 0, 0, 0), "), "{t}");
+        assert!(precise_ring_bits(&r2, &[(0, false, "PA10")]).is_err());
+        assert!(precise_ring_bits(&r2, &[(0, true, "PD10")]).is_err());
+
+        // The Manta: five STEP ports B, C, D, E, G; M6 STEP PG9 (port
+        // index 4), DIR PD7 (DIR port index 2).
+        let b = board_file("btt-manta-m8p-v2.0");
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let r = resources(&d, &[], None).unwrap();
+        assert_eq!(step_ports(&r), vec![1, 2, 3, 4, 6]);
+        let t = precise_ring_bits(&r, &[]).unwrap();
+        assert!(t.contains("RING_STEP_WORDS: [[u32; 5]; 8] = "), "{t}");
+        assert!(t.contains("(4, 2, 0x00000080, 0x00800000)"), "{t}");
+        // The Octopus: four STEP ports; two more make six, refused.
+        let b = board_file("btt-octopus-v1.1-h723");
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        let t = precise_ring_bits(&r, &[]).unwrap();
+        assert!(t.contains("RING_STEP_WORDS: [[u32; 4]; "), "{t}");
+        let used: Vec<u8> = r
+            .motors
+            .iter()
+            .flat_map(|m| [&m.step.pin, &m.dir.pin])
+            .filter_map(|p| port_pin(p).map(|x| x.0))
+            .collect();
+        let free: Vec<u8> = (0u8..11).filter(|p| !used.contains(p)).take(2).collect();
+        r.motors[0].step.pin = format!("P{}0", char::from(b'A' + free[0]));
+        let t = precise_ring_bits(&r, &[]).unwrap();
+        assert!(t.contains("RING_STEP_WORDS: [[u32; 5]; "), "{t}");
+        r.motors[1].step.pin = format!("P{}0", char::from(b'A' + free[1]));
+        let e = precise_ring_bits(&r, &[]).unwrap_err();
+        assert!(
+            e.contains("at most 5 STEP ports; STEP pins are on 6"),
+            "{e}"
+        );
     }
 
     /// Review of ksk-ve3r, finding 2: the JTAG-only pins (PA15, PB3, PB4)

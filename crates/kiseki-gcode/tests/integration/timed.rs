@@ -156,12 +156,12 @@ fn x_at(st: &kiseki_motion_eval::State, u: f64) -> f64 {
     let (d1, d2, d3) = (st.d1 as f64 / q, st.d2 as f64 / q, st.d3 as f64 / q);
     p + u * d1 + u * (u - 1.0) / 2.0 * d2 + u * (u - 1.0) * (u - 2.0) / 6.0 * d3
 }
-fn v_at(st: &kiseki_motion_eval::State, u: f64) -> f64 {
+pub(super) fn v_at(st: &kiseki_motion_eval::State, u: f64) -> f64 {
     let q = ONE as f64;
     let (d1, d2, d3) = (st.d1 as f64 / q, st.d2 as f64 / q, st.d3 as f64 / q);
     d1 + (u - 0.5) * d2 + (3.0 * u * u - 6.0 * u + 2.0) / 6.0 * d3
 }
-fn ideal_u(st: &kiseki_motion_eval::State, dir: i8, i: u32) -> f64 {
+pub(super) fn ideal_u(st: &kiseki_motion_eval::State, dir: i8, i: u32) -> f64 {
     let w = (st.position >> FRAC_BITS) as f64;
     let target = if dir > 0 {
         w + f64::from(i)
@@ -354,6 +354,7 @@ fn timed_steps_of_cubic_segments_are_bit_exact() {
 fn timed_steps_with_a_late_handler() {
     let t = scenario(SimStepOutput::PreciseInterrupt(SimTimedSpec {
         handler_late: Some(200),
+        ..SimTimedSpec::G0
     }));
     let _ = check_timed(&t, 200);
     let st = t.out.timed_stats.unwrap();
@@ -437,6 +438,7 @@ fn lock_out_drops_pending_timed_steps() {
     lock_out_drops(
         SimStepOutput::PreciseInterrupt(SimTimedSpec {
             handler_late: Some(100),
+            ..SimTimedSpec::G0
         }),
         11,
     );

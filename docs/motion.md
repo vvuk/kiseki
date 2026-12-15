@@ -866,6 +866,22 @@ before an event, waits for its tick, writes it (STEP: set word, 3 ticks =
 375 ns high, reset word), and arms the next or plays it in the same run
 when it is within 2 us (at most four STEP writes per run).
 
+**STEP ports** (`docs/h7-precise-ring-proposal.md` section 3, K-765). An
+event holds one BSRR set word per STEP port (`EventRing<N, W>`, slots of
+2 + W words); the G0 is W = 1 (the same three-word slot and the same pin
+writes). A motor puts its STEP bit, and any analyser STEP mirror bit, in
+its ports' words (`Merger::with_ports`; the mirror may sit in another
+STEP port's word, decision 7). A STEP event writes every non-zero set
+word in port order, settles the writes (`StepIo::settle`: nothing on the
+G0, an ODR read and a DSB on the H7), times the high from a counter read,
+writes every reset word and settles again. So motors on different ports
+share an event (the Sovol Zero has one motor per port) and coarsening
+merges across ports. The player's I/O declares its STEP ports
+(`StepIo::STEP_PORTS`); a player wider than its I/O does not compile.
+The H7 plays with its own run cap (8 STEP writes per entry, the G0 4)
+and entry overhead (`RingTiming::for_h7`). Built in the shared code and
+the simulator; the H7 firmware is K-764 slice 2, not built.
+
 **Rules** (`step_event_ring` module doc; property-tested on every pin
 write): exact counts and directions per motor; STEP high and low at least
 3 ticks; at least 2 us between two steps of one motor; DIR written at
@@ -889,7 +905,11 @@ measure (K-739, K-740).
 40 cycles plus 16 per motor slot of the board (100 with four), 48 per
 push; the whole tick within 7/8 of the period, a catch-up tick of two
 samples per motor within 3/2): SKR (four motors) 5 steps per tick =
-25 000 steps/s per motor, EBB36 (one motor) 26. Above the limit a sample
+25 000 steps/s per motor, EBB36 (one motor) 26. On the STM32H7
+(`step_event_ring::h7_ring(motors, tracks, STEP ports)`, a 10 kHz tick of
+800 device ticks, `H7_RING_COST` ESTIMATES until hwtest 394): the Sovol
+Zero (three motors, three ports) 17 per tick = 170 000 steps/s per motor
+with an event budget of 18, the eight-motor Octopus and Manta 2. Above the limit a sample
 still plays in full and `Late` StopMotion is raised, as the other
 outputs. Steps the merger cannot place (a full ring, a third sample of a
 motor in one tick) latch `InternalError`.
@@ -912,10 +932,13 @@ stop it before its start, which leaves it startable
 (`step_interval::EventIrqStop`).
 
 **Simulator and tests.** `SimStepOutput::PreciseRing` runs the same
-merger and player on the simulated counter (STM32G0 devices); host tests
-and the end-to-end figures are in the proposal's section 10 (worst error
-0.4 us at one step per tick or more, 7.1 us at the slowest steps checked;
-X cruise within one device tick of 125 us).
+merger and player on the simulated counter (STM32G0 devices at 5 kHz;
+STM32H7 devices at 10 kHz with the H7 model and the board's STEP ports,
+`SimTimedSpec::h7`); host tests and the end-to-end figures are in the
+proposal's section 10 (worst error 0.4 us at one step per tick or more,
+7.1 us at the slowest steps checked; X cruise within one device tick of
+125 us) and, for the H7, in `docs/h7-precise-ring-proposal.md` "As
+built".
 
 ## Validation at enqueue (fw-core, implemented, impl)
 

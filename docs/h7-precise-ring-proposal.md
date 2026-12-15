@@ -4,7 +4,8 @@ Status: **ACCEPTED** by the user on 2026-12-14: the recommendations of
 section 14 are DECIDED, except decision 2, where the user chose a
 **10 kHz** motion tick (not the recommended 20 kHz). Everything that
 depends on the tick (sections 5, 6, 8, 9, 11, 13) is stated for 10 kHz.
-Nothing is built. Lific: K-764 (feature), K-765 (slice 1), plan
+Slice 1 is built (section 15, "As built"); the firmware (slice 2) is
+not. Lific: K-764 (feature), K-765 (slice 1), plan
 K-PLAN-21; hardware tests 394 to 396 (K-766, K-767, K-768).
 
 This extends the G0's precise-ring output (`docs/g0-precise-ring-
@@ -95,7 +96,10 @@ refuse STEP on more than one port. Three options were weighed:
 | (c) variable-length events | 2 + k words | as (a) | as (a) | rejected: wrap handling in an SPSC ring, for RAM the H7 has |
 
 **(a), DECIDED:** `EventRing<N, W>`, slots `[AtomicU32; 2 + W]`, meta
-last so that W = 1 is today's slot:
+last so that W = 1 is today's slot. (As built, slice 1 differs in three
+details below: no `MotorBits.step_port`, no port mask in meta, and
+`step_port_word(port, w)` beside `step_word(w)`; see section 15,
+"Deviations from section 3".)
 
 | word | STEP event | DIR event |
 |---|---|---|
@@ -283,6 +287,22 @@ reference: `precise-dma` advertises 21 per 50 us tick (420 000 steps/s).
   STEP ports.
 * Eight-motor H7 boards now build, with a limit of 2 (20 000 steps/s):
   usable for tests, not for printing, until measured costs raise it.
+* **Player run cap and entry overhead** (added in the slice 1 fix round,
+  review findings 2 and 4). The G0's `RingTiming::for_tick` caps a run
+  at 4 STEP writes (`max_events`) and charges 5 device ticks per entry
+  (`overhead`: M0+ exception entry and exit at 8 cycles per tick). On
+  the H7 `RingTiming::for_h7` uses 8 and 1: at this section's event cost
+  (18 device ticks on the Zero, 22 on the Manta) 8 writes are a run of
+  about 18 to 22 us at level 0, within the G0's own bound of about 25 us
+  (a compile-time assert); entry and exit are about 30 M7 cycles, under
+  one device tick. Both are ESTIMATES that hwtest 394 refits. Why the cap
+  matters: a player held off at *every* entry plays at most `max_events`
+  writes per entry and re-arms; with 4 and 20 us late it keeps up only to
+  about 13 events per 100 us tick, so at crankyfrank's 14 to 17.6 the
+  backlog grows until the ring is full, steps are lost and the board
+  latches `InternalError`. With 8 it keeps up at the event budget (18)
+  up to about 25 us late at every entry; at 35 us it loses steps (host
+  model, `h7_late_player_keeps_up_at_the_event_budget`).
 
 ## 7. Build and config surface (fact 6)
 
@@ -290,7 +310,7 @@ reference: `precise-dma` advertises 21 per 50 us tick (420 000 steps/s).
 |---|---|
 | `kiseki-config` (`parse.rs`, docs of `lib.rs`) | `precise-ring` text: "STM32G0 and STM32H7" |
 | `kiseki-fwbuild` (`printer.rs`) | precise-ring accepted on the H7 at plan time; still refused on F1/RP2040; no-driven-motor refusal shared |
-| `build.rs` | `event_irq` split: `precise_interrupt` G0 only (message unchanged), `precise_ring` G0 or H7; refusals: more than 5 STEP ports, no driven motor, `h7_ring` limit 0 (kept for safety; no H7 board reaches it at 10 kHz, section 6); `MAX_STEPS_PER_TICK` from `h7_ring(driven, motors, step ports)`; `tables::precise_ring_bits` (new, per-port words) for precise-ring on both families; DTCM patterns for the three statics; no `RAMTEXT_RING` on the H7 |
+| `build.rs` | `event_irq` split: `precise_interrupt` G0 only (message unchanged), `precise_ring` G0 or H7; refusals: more than 5 STEP ports, no driven motor, `h7_ring` limit 0 (kept for safety; no H7 board reaches it at 10 kHz, section 6); `MAX_STEPS_PER_TICK` from `h7_ring(driven, motors, step ports)`; `tables::precise_ring_bits` (new, per-port words; given `step_mirror`'s parsed STEP and DIR mirrors, it puts them all in the ring's words, so `DIR_MIRROR_BITS` is not used by ring images) for precise-ring on both families; the H7 `Io` declares `STEP_PORTS` and uses `RingTiming::for_h7`; DTCM patterns for the three statics; no `RAMTEXT_RING` on the H7 |
 | `fw/kiseki-fw-stm32` | `precise_ring.rs` chip-neutral (STEP GPIO array, `settle` from `chip::settle_gpio` on the H7, register citations per chip); `chip/h7.rs` `PRIO_SCHEME`, the boot warning; `motion.rs` tick per family (H7 ring 10 kHz, `H7_RING_PERIOD`); the X STEP mirror on another STEP port's word (decision 7) in `tables::precise_ring_bits` and `kiseki-config`'s `stepper_mirror.rs` (precise-ring images only); `hal.rs` unchanged glue |
 | refusals | `fw/test-configs/refusals/h7-precise-ring.options.kdl` replaced by `f1-precise-ring.options.kdl` (the Sovol Zero toolhead, STM32F103: refused); no H7 board is refused at 10 kHz |
 | test configs | `zero-main-precise-ring.kdl` (normal set: the Zero main image with the drivers' SPI bus, the CAN bridge); `full/zero-main-precise-ring-mirror.kdl` (bench stream, crankyfrank's mirrors plus X STEP on PA10); `full/zero-main-precise-ring-limit.kdl` (K-697 `steps-per-tick-limit`); `full/octopus-precise-ring.kdl` (H723, eight motors, four STEP ports: limit 2, so the H723 and W = 4 build) |
@@ -347,7 +367,8 @@ Order: 394 blocks 395 and 396; 395 blocks 396.
   Manta pin maps.
 * Simulator: `SimStepOutput::PreciseRing` given to STM32H7 devices too
   (`firmware_step_output` drops the G0-only rule for it),
-  `SimTimedSpec::H7` (10 kHz, the H7 player costs),
+  `SimTimedSpec::H7` (10 kHz, the H7 event budget and run cap; as
+  built no per-write time, section 15),
   `firmware_step_limit` from `h7_ring`.
 * End to end (`kiseki-gcode`, Sovol Zero config with precise-ring on the
   main device, `motion_tick_ticks` 800, limit 17): bit-exact positions; every step in its window or within
@@ -459,3 +480,137 @@ read right:
    shared code); (b) hold slice 1 until K-739 to K-741 have run.
    **DECIDED (a):** the G0 behaviour is pinned by its unchanged tests,
    and the G0 bench measures the code that will ship.
+
+## 15. As built
+
+### Slice 1 (K-765): shared code, cost model, tables, simulator
+
+Host and simulator only; no firmware file changed. The G0 image is the
+`W = 1` case of the same code.
+
+* `kiseki-fw-support::step_event_ring`:
+  * `EventRing<N, W = 1>`: a slot is `#[repr(C)]` due, `W` words, meta
+    (2 + W words; `W = 1` is the G0's three-word slot, the size test
+    pinned). `W` is 1..=`MAX_STEP_PORTS` (5), a compile-time assert.
+  * `RingEvent<W = 1>`: `words: [u32; W]` (a STEP event's set word per
+    STEP port; a DIR event's word in `words[0]`). Meta stays bits 0..7
+    port field and 8..15 steps.
+  * `Merger<M, W = 1>`: `Merger::new` (one port: each motor's
+    `MotorBits::step` as its port-0 word, the G0's call unchanged) and
+    `Merger::with_ports(bits, step_words, ...)`, where `step_words[motor]
+    [port]` is the motor's set word in each STEP port (its STEP bit in
+    its port's word, mirror bits in theirs). `push_step` ORs each joined
+    motor's words into the event's words.
+  * `RingPlayer<W = 1>`: a STEP event writes every non-zero set word in
+    port order (with `W = 1` its one word always, as before), `settle`,
+    the counter read, the high time, every reset word, `settle`, the
+    counter read.
+  * `StepIo` (in `step_interval`) gains `STEP_PORTS` (default 1),
+    `step_port_word(port, w)` (default: `step_word(w)`, the one-port
+    case) and `settle()` (default: nothing). The G0 firmware, the
+    precise-interrupt player and the bench keep their `StepIo`
+    implementations as they were. The type system refuses the wrong
+    pins (review finding 1): `RingPlayer::<W>::service` does not compile
+    with an I/O of fewer than `W` STEP ports, and the two defaults do not
+    compile in an I/O that declares more than one port (two
+    `compile_fail` doc-tests on `StepIo`). Slice 2's H7 `Io` declares
+    its ports and implements both.
+  * `RingTiming::for_h7`: the G0's rules with the H7's run cap
+    (`H7_RING_MAX_EVENTS` = 8) and entry overhead (1), section 6; the
+    simulator's H7 model and the host tests on the Zero and Manta maps use
+    it.
+  * `H7_RING_PERIOD` = 800, `H7_RING_COST` (an `H7RingCost`: `event` 12 +
+    2 per port, `step` 1, `step_track` 1, `push` 1, `fill` 10, `other` 20
+    + 6 per motor; `H7RingCost::at(motors, ports)` gives the
+    `RingCost`), `H7_RING_MIN_TRACKS` = 3, `h7_ring(motors, tracks,
+    step_ports)`, and the compile-time asserts of section 6 for 1..=8
+    motors, tracks max(motors, 3)..=8 and 1..=5 ports. The section 6
+    figures are reproduced exactly (Zero 17, budget 18, 396 / 690 / 984;
+    two motors 21; one motor 24; four motors on three ports 9; Octopus
+    and Manta 2).
+* `kiseki-fw-support::tables::precise_ring_bits(r, mirrors)`: renders
+  `DIR_PORTS`, `RING_STEP_WORDS: [[u32; W]; M]` and `RING_BITS: [(STEP
+  port index, DIR port index, DIR forward, DIR backward); M]`. `mirrors`
+  is every analyser mirror as (motor, is DIR, pin), the entries
+  `step_mirror` parses (review finding 3: one mirror path): STEP mirrors
+  go in the STEP words (on any STEP port, decision 7), DIR mirrors in
+  both DIR words of their motor (on its DIR port), so a ring image takes
+  no other mirror table for its pins. It refuses no driven motor, more
+  than five STEP ports, a mirror of an unknown or unused motor, a STEP
+  mirror off the STEP ports and a DIR mirror off its motor's DIR port.
+  Not called by `build.rs` yet (slice 2: it passes `step_mirror`'s
+  parsed list, which checks the pins are free), nor is `step_mirror`'s
+  same-port STEP rule relaxed (slice 2, with the `kiseki-config` mirror
+  rule). `precise_interrupt_bits` keeps its one-port refusal.
+* `kiseki-sim`: `SimTimedSpec` gains `h7` (and `SimTimedSpec::H7`,
+  `H7_MOTION_TICK_TICKS` = 1000 at the simulator's 10 MHz,
+  `motion_tick_ticks()`); `firmware_step_output` gives precise-ring to
+  STM32G0 and STM32H7 devices with that family's spec; the ring back end
+  is `W = 5` with each motor's STEP bit in its STEP port's word (the
+  driven motors' ports from the board's pins); its event budget is
+  `h7_ring`'s on the H7; `firmware_step_limit` gives `h7_ring` (Zero 17,
+  without X 21, Manta 2). `kiseki-machine`'s simulated printer runs an H7
+  ring device at 10 kHz.
+
+**Deviations from section 3.** (1) `MotorBits` is unchanged: instead
+of a `step_port` field, the merger takes per-motor, per-port STEP words
+(`with_ports`). The same information, and it carries a mirror in another
+port's word (decision 7) without a second (port, word) pair per motor.
+The precise-interrupt output and the G0 firmware, which share
+`MotorBits`, are untouched. (2) No STEP port mask in meta: the player
+tests each word for non-zero (the mask would duplicate that). (3)
+`StepIo::step_word(w)` keeps its signature, and the per-port write is a
+new `step_port_word(port, w)` with a one-port default, so the G0 and
+precise-interrupt implementations need no change. The H7 firmware must
+implement it and `settle` (slice 2); the compiler enforces this through
+`StepIo::STEP_PORTS`.
+
+**Tests (host).** The 20 existing `step_event_ring` tests run on a rig
+now generic over motors and ports (the G0 rig is `Merger::new`, one
+port; assertions unchanged). New: `ring_w3_*` (model queue across the
+index wrap, two threads; in the Miri filter `step_event_ring::tests::
+ring_`, run by the landing gate); `h7_ring_limits_per_board`;
+`step_ports_in_range_and_slot_size`; on the Zero map at 800 ticks:
+grouped events on three ports (every set word before the high time,
+every reset word after it, port order, settles), seeded runs to the
+limit with reversals (X's DIR on D, STEP on E: DIR setup and hold across
+ports), a 20 us late player, coarsening (events per tick within the
+budget plus `COARSE_SLACK`), lock-out drop counts, X's mirror on PA10 in
+port A's word; the Manta's five ports at and above its limit; a one-port
+`StepIo` with only `step_word` (the G0 firmware's) writing through the
+default. `tables`: `precise_ring_bits_on_the_zero_octopus_and_manta`.
+`kiseki-sim`: the H7 limits and spec in `firmware_step_limit_per_board`
+and `plays_every_step_in_order` on three ports. Added by the fix round:
+the two `compile_fail` doc-tests on `StepIo`,
+`h7_late_player_keeps_up_at_the_event_budget` (sustained lateness, the
+threshold of section 6), the late seeded runs at up to 8 steps per motor
+and tick (was 3.5), `zero_seeded_runs_with_costly_port_writes_keep_
+every_rule` (each port write and settle 1, 2 or 4 device ticks; the rig's
+`wcost`), and crankyfrank's mirrors in `precise_ring_bits_on_the_zero_
+octopus_and_manta`.
+
+**End to end** (`kiseki-gcode` `precise_ring_h7::*`, the Sovol Zero
+config, its main board on precise-ring): the device reports
+`motion_tick_ticks` 1000 (10 kHz) and limit 17; homing and moves at 100
+and 300 mm/s and Z at 20 mm/s bit-exact and equal to burst, every step in
+its sample's window, and against its ideal time on the sample's cubic at
+most the coarse window early beyond the chord's error bound (533 656
+steps checked; worst early 16 simulator ticks, 1.6 us), X cruise at 100 mm/s within
+0.5 device ticks of 312.5, nothing lost (the 300 mm/s moves coarsen: 3
+189 coarsened ticks, above crankyfrank's 250 mm/s); a halt plays out; a
+lock-out drops with an exact count; every player entry 20 us late (250
+mm/s diagonal) loses nothing.
+
+**Observed, for slice 3.** A player entered late at *every* entry plays
+at most `max_events` STEP writes per entry and then re-arms. With the
+M0+'s 4 and 20 us late it keeps up to about 13 events per 100 us tick on
+the host model; above that the backlog grows until the ring is full, the
+merger counts lost steps and the board latches `InternalError` (review
+finding 2: at 15 events per tick, inside crankyfrank's travel envelope,
+2 553 steps lost in 2 000 ticks). Hence the H7's own cap of 8 (section
+6): it keeps up at the event budget of 18 up to about 25 us late at
+every entry, and loses steps at 35 us. An occasional held-off entry (a
+PRIMASK section) does not cause this: the re-armed compare tail-chains.
+Hwtest 394 (K-766) has the pass criterion: the measured per-entry
+lateness under USB and CAN-bridge load stays below 20 us, and a sustained
+run at 16 to 18 events per tick loses nothing.
