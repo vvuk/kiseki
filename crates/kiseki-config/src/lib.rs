@@ -520,9 +520,10 @@ pub struct FirmwareConfig {
     /// `tick-in-ram #true|#false`: the motion tick code in RAM.
     pub tick_in_ram: Option<Setting<bool>>,
     /// `step-output "burst"|"precise-interrupt"|"precise-dma"|"precise-ring"`
-    /// (precise-interrupt and precise-ring are EXPERIMENTAL, STM32G0 only,
-    /// precise-ring not run on hardware; precise-dma STM32H7 only, not run
-    /// on hardware).
+    /// (precise-interrupt and precise-ring are EXPERIMENTAL:
+    /// precise-interrupt STM32G0 only, precise-ring STM32G0 and STM32H7,
+    /// not run on hardware; precise-dma STM32H7 only, not run on
+    /// hardware).
     pub step_output: Option<Setting<String>>,
     /// `status-pin "<pin>"`: the status LED pin.
     pub status_pin: Option<Setting<String>>,

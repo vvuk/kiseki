@@ -6,8 +6,12 @@
 //! a marker that toggles at each motion tick, for a logic analyser
 //! (`docs/config.md` "stepper-mirror", `fw/README.md` "Mirror pins for a
 //! logic analyser"). The device sets a mirror in the same register write
-//! as the pin it copies, so a mirror must be on that pin's GPIO port.
-//! Derived into the image's `step-mirror` build option.
+//! as the pin it copies, so a mirror must be on that pin's GPIO port;
+//! except a STEP mirror on a device built with `step-output
+//! "precise-ring"`, which may be on the port of any STEP pin of the
+//! device's steppers (its ring event writes a word per STEP port,
+//! `docs/h7-precise-ring-proposal.md` decision 7). Derived into the
+//! image's `step-mirror` build option.
 
 use crate::{Errs, Origin, Ref, parse};
 use kiseki_kdl::kdl::KdlNode;
@@ -156,8 +160,9 @@ fn port(pin: &str) -> Option<char> {
 /// resolved steppers as (name, device, motor index) (board mode: the
 /// board's motors), `written` every stepper name the config has (one that
 /// failed to resolve has its own error, none is added here). Every pin on one device, a
-/// single free MCU pin (claimed), on its stepper's STEP or DIR port,
-/// listed once; each stepper once. `None`: no node, an empty one, or an
+/// single free MCU pin (claimed), on its stepper's STEP or DIR port
+/// (a precise-ring device's STEP mirror: on any of its steppers' STEP
+/// ports), listed once; each stepper once. `None`: no node, an empty one, or an
 /// error (reported).
 pub(crate) fn resolve(
     devices: &[crate::DeviceConfig],
@@ -310,7 +315,21 @@ pub(crate) fn resolve(
                 continue;
             }
             let upper = what.to_ascii_uppercase();
-            if port(&p) != port(real.as_str()) {
+            // precise-ring: a STEP mirror on another STEP port of the
+            // device (the ports of its steppers' STEP pins).
+            let ring = devices[sdev]
+                .firmware
+                .step_output
+                .as_ref()
+                .is_some_and(|s| s.value == "precise-ring");
+            let other_step_port = ring
+                && what == "step"
+                && steppers
+                    .iter()
+                    .filter(|s| s.1 == sdev)
+                    .filter_map(|s| board.steppers().nth(usize::from(s.2)))
+                    .any(|(_, b)| port(b.step.pin.as_str()) == port(&p));
+            if port(&p) != port(real.as_str()) && !other_step_port {
                 e.at(
                     &r.origin,
                     format!(
@@ -322,8 +341,13 @@ pub(crate) fn resolve(
                     ),
                     Some(format!(
                         "the device sets a mirror in the same register write as {upper}, so it must be a \
-                         free pin of port {}; a motor without one cannot have this mirror",
-                        port(real.as_str()).unwrap_or('?')
+                         free pin of port {}{}; a motor without one cannot have this mirror",
+                        port(real.as_str()).unwrap_or('?'),
+                        if ring && what == "step" {
+                            " or of another STEP port of the device (precise-ring)"
+                        } else {
+                            ""
+                        }
                     )),
                 );
                 continue;

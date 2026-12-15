@@ -143,8 +143,8 @@ Katapult (if configured), or use the chip's ROM bootloader. See [Flashing](05-fl
 
 | limit | value |
 |---|---|
-| motion tick | 10 kHz on the STM32G0 (SKR Mini, EBB36), 20 kHz on the H723, 5 kHz with the experimental precise-interrupt or precise-ring step output |
-| step rate per motor | SKR Mini 120 000 steps/s, EBB36 250 000, H723 about 320 000 (estimated) |
+| motion tick | 10 kHz on the STM32G0 (SKR Mini, EBB36), 20 kHz on the STM32H7 (H723, H750), 5 kHz on the STM32G0 with the experimental precise-interrupt or precise-ring step output, 10 kHz on the STM32H7 with precise-ring |
+| step rate per motor | SKR Mini 120 000 steps/s, EBB36 250 000, H723 about 320 000 (estimated); with the experimental precise-ring step output on the STM32H7: Sovol Zero main board about 170 000, the eight-motor boards (Octopus, Manta) 20 000 (estimated; usable for tests, not for printing) |
 | segment queue per motor | 64 |
 | stop groups per device | 2 |
 | heaters, PWM outputs (fans and LEDs), thermistors per device | 4 of each |

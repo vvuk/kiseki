@@ -146,7 +146,7 @@ device "main" board="btt-skr-mini-e3-v3.0" {
 | `log #true` / `#false` | Log lines over a debug probe (defmt). On by default, except on boards with 128 KiB of flash or less for the application (the EBB36, the Sovol Zero toolhead), where it is off. |
 | `status-pin "PB9"` | Moves the status LED to another pin. |
 | `step-output "precise-interrupt"` | The experimental precise-interrupt step output (G0 only). |
-| `step-output "precise-ring"` | The experimental precise-ring step output (G0 only; never run on hardware). |
+| `step-output "precise-ring"` | The experimental precise-ring step output (STM32G0 and STM32H7; never run on hardware). On the STM32H7 its motion tick is 10 kHz, half the default, so heaters and fans are also serviced at half the rate. |
 | `step-output "precise-dma"` | Precise step output by DMA playback (STM32H7 only: the Sovol Zero main board, the Octopus H723). Run on the Sovol Zero's main board only, where its config uses it; the Octopus H723 image has never run. The default stays `burst`. The image then cannot use TIM5 or TIM8 for a fan's hardware PWM. |
 | `tick-in-ram`, `spare-pins`, `unused-motors`, `hardware-pwm` | See [`fw/README.md`](../../fw/README.md). |
 

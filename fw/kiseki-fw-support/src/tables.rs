@@ -3304,13 +3304,35 @@ pub fn precise_dma_cross_port(r: &Resources) -> bool {
 /// mirror's pin number + 1 on the STEP or DIR port, 0 none),
 /// `board::MIRROR_PAIRS` (per `STEP_PORTS` entry, the (STEP pin, mirror
 /// pin) pairs on that port) and `board::MIRROR_OUTPUTS` (every motor
-/// mirror as (port, mirror pin, followed pin)).
+/// mirror as (port, mirror pin, followed pin's port, followed pin)).
 pub fn step_mirror(
     device: &kiseki_board::Device<'_>,
     r: &mut Resources,
     spec: &str,
     taken: &[&str],
 ) -> Result<String, String> {
+    step_mirror_with(device, r, spec, taken, false).map(|(s, _)| s)
+}
+
+/// One parsed analyser mirror of a motor: (motor, is DIR, MCU pin).
+pub type MirrorPin = (usize, bool, String);
+
+/// [`step_mirror`], and the parsed motor mirrors ([`MirrorPin`]), the
+/// list [`precise_ring_bits`] takes. `any_step_port`
+/// (`step-output "precise-ring"` images only, `docs/h7-precise-ring-
+/// proposal.md` decision 7): a STEP mirror may be on **any STEP port of
+/// the image**, not only its motor's (the ring's events carry a word per
+/// STEP port, so the mirror is set in that port's word of the motor's
+/// events). Such a mirror has no `MIRROR_BITS` entry and no
+/// `MIRROR_PAIRS` pair (both name pins of the motor's own STEP port, for
+/// the outputs that write one port per motor).
+pub fn step_mirror_with(
+    device: &kiseki_board::Device<'_>,
+    r: &mut Resources,
+    spec: &str,
+    taken: &[&str],
+    any_step_port: bool,
+) -> Result<(String, Vec<MirrorPin>), String> {
     let tokens: Vec<&str> = spec.split(',').map(str::trim).collect();
     if tokens.iter().any(|t| t.is_empty()) {
         return Err(
@@ -3369,6 +3391,7 @@ pub fn step_mirror(
     let mut dir_bits = vec![0u8; r.motors.len()];
     let mut pairs: Vec<Vec<String>> = vec![Vec::new(); ports.len()];
     let mut outputs = Vec::new();
+    let mut parsed = Vec::new();
     for ((motor, is_dir, name), (port, n)) in named.iter().zip(&pp) {
         let Some(mi) = *motor else {
             marker = Some((*port, *n));
@@ -3386,6 +3409,24 @@ pub fn step_mirror(
                 "{what} mirror `{name}` of motor {mi} ({}): the motor is unused in this image",
                 m.name
             ));
+        }
+        parsed.push((mi, *is_dir, name.to_string()));
+        if !*is_dir && sp != *port && any_step_port {
+            // precise-ring: in another STEP port's word of the motor's
+            // events (`precise_ring_bits`).
+            if !ports.contains(port) {
+                let names: Vec<String> = ports
+                    .iter()
+                    .map(|p| format!("P{}", char::from(b'A'.wrapping_add(*p))))
+                    .collect();
+                return Err(format!(
+                    "STEP mirror `{name}` of motor {mi} ({}): must be on a STEP port of this image ({})",
+                    m.name,
+                    names.join(", ")
+                ));
+            }
+            outputs.push(format!("({port}, {n}, {sp}, {spin})"));
+            continue;
         }
         if sp != *port {
             return Err(format!(
@@ -3410,7 +3451,7 @@ pub fn step_mirror(
                 v.push(format!("({spin}, {n})"));
             }
         }
-        outputs.push(format!("({port}, {n}, {spin})"));
+        outputs.push(format!("({port}, {n}, {sp}, {spin})"));
     }
     for i in r.inputs.iter_mut() {
         if seen.contains(&i.pin.as_str()) {
@@ -3426,19 +3467,20 @@ pub fn step_mirror(
         .map(|v| format!("&[{}]", v.join(", ")))
         .collect::<Vec<_>>()
         .join(", ");
-    Ok(format!(
+    let s = format!(
         "/// Analyser marker pin (port, pin): toggled per output frame (timed) or motion tick (burst).\npub const MIRROR_MARKER: Option<(u8, u8)> = {marker};\n\
-         /// Analyser STEP mirror per motor: pin number + 1 on the motor's STEP port (0: none; timed output).\n#[allow(dead_code)]\npub const MIRROR_BITS: [u8; {}] = {:?};\n\
+         /// Analyser STEP mirror per motor: pin number + 1 on the motor's STEP port (0: none, or a precise-ring mirror on another STEP port).\n#[allow(dead_code)]\npub const MIRROR_BITS: [u8; {}] = {:?};\n\
          /// Analyser DIR mirror per motor: pin number + 1 on the motor's DIR port (0: none).\n#[allow(dead_code)]\npub const DIR_MIRROR_BITS: [u8; {}] = {:?};\n\
          /// Analyser STEP mirrors per STEP port (`STEP_PORTS` order) as (STEP pin, mirror pin) on that port.\n#[allow(dead_code)]\npub const MIRROR_PAIRS: [&[(u8, u8)]; STEP_PORTS.len()] = [{pairs}];\n\
-         /// Every analyser STEP and DIR mirror as (port, mirror pin, followed pin on that port).\npub const MIRROR_OUTPUTS: [(u8, u8, u8); {}] = [{}];\n",
+         /// Every analyser STEP and DIR mirror as (port, mirror pin, followed pin's port, followed pin).\npub const MIRROR_OUTPUTS: [(u8, u8, u8, u8); {}] = [{}];\n",
         bits.len(),
         bits,
         dir_bits.len(),
         dir_bits,
         outputs.len(),
         outputs.join(", ")
-    ))
+    );
+    Ok((s, parsed))
 }
 
 #[cfg(test)]
@@ -4818,7 +4860,7 @@ mod tests {
             "{m}"
         );
         assert!(
-            m.contains("MIRROR_OUTPUTS: [(u8, u8, u8); 2] = [(1, 8, 13), (1, 9, 10)];"),
+            m.contains("MIRROR_OUTPUTS: [(u8, u8, u8, u8); 2] = [(1, 8, 1, 13), (1, 9, 1, 10)];"),
             "{m}"
         );
         // Their input slots (EXP1 header pins) are no longer available.
@@ -4840,7 +4882,10 @@ mod tests {
         assert!(step_mirror(&d, &mut r, "-,-,-,-,-,PB8", &[]).is_err());
         // A marker alone is a mirror build.
         let m = step_mirror(&d, &mut r, "PB5", &[]).unwrap();
-        assert!(m.contains("MIRROR_OUTPUTS: [(u8, u8, u8); 0] = [];"), "{m}");
+        assert!(
+            m.contains("MIRROR_OUTPUTS: [(u8, u8, u8, u8); 0] = [];"),
+            "{m}"
+        );
     }
 
     /// K-650: the Sovol Zero's precise-dma rings are E (X STEP), D (X DIR,
@@ -4962,7 +5007,7 @@ mod tests {
         );
         assert!(
             m.contains(
-                "MIRROR_OUTPUTS: [(u8, u8, u8); 5] = [(3, 9, 7), (3, 8, 3), (3, 10, 2), (0, 8, 5), (0, 9, 4)];"
+                "MIRROR_OUTPUTS: [(u8, u8, u8, u8); 5] = [(3, 9, 3, 7), (3, 8, 3, 3), (3, 10, 3, 2), (0, 8, 0, 5), (0, 9, 0, 4)];"
             ),
             "{m}"
         );
@@ -4975,6 +5020,62 @@ mod tests {
         // No marker, one STEP mirror.
         let m = step_mirror(&d, &mut r, "-,-,PD8", &[]).unwrap();
         assert!(m.contains("MIRROR_MARKER: Option<(u8, u8)> = None;"), "{m}");
+    }
+
+    /// K-774: a precise-ring image's STEP mirror may be on another STEP
+    /// port (decision 7: X STEP on PA10, EXP1.3, in port A's word):
+    /// crankyfrank's mirrors plus PA10 parse to the list
+    /// `precise_ring_bits` takes; the cross-port mirror has no
+    /// `MIRROR_BITS` entry and no pair, and its output follows PE1. Off
+    /// the STEP ports it is still refused, and without `any_step_port`
+    /// it is refused as before.
+    #[test]
+    fn precise_ring_step_mirror_on_another_step_port() {
+        let b = board_file("sovol-zero-main");
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let r0 = resources(&d, &[], None).unwrap();
+        let spec = "PC9,PA10/PD10,PD8/PD9,PA8/PA9";
+        let mut r = r0.clone();
+        let e = step_mirror(&d, &mut r, spec, &[]).unwrap_err();
+        assert!(e.contains("must be on that motor's STEP port (PE"), "{e}");
+        let mut r = r0.clone();
+        let (m, list) = step_mirror_with(&d, &mut r, spec, &[], true).unwrap();
+        assert_eq!(
+            list,
+            vec![
+                (0, false, "PA10".to_string()),
+                (0, true, "PD10".to_string()),
+                (1, false, "PD8".to_string()),
+                (1, true, "PD9".to_string()),
+                (2, false, "PA8".to_string()),
+                (2, true, "PA9".to_string()),
+            ]
+        );
+        assert!(m.contains("MIRROR_BITS: [u8; 3] = [0, 9, 9];"), "{m}");
+        assert!(
+            m.contains(
+                "MIRROR_PAIRS: [&[(u8, u8)]; STEP_PORTS.len()] = [&[(5, 8)], &[(3, 8)], &[]];"
+            ),
+            "{m}"
+        );
+        assert!(m.contains("(0, 10, 4, 1), (3, 10, 3, 7)"), "{m}");
+        let pins: Vec<(usize, bool, &str)> =
+            list.iter().map(|(a, b, c)| (*a, *b, c.as_str())).collect();
+        let t = precise_ring_bits(&r, &pins).unwrap();
+        assert!(
+            t.contains(
+                "RING_STEP_WORDS: [[u32; 3]; 3] = [[0x00000400, 0x00000000, 0x00000002], \
+                 [0x00000000, 0x00000108, 0x00000000], [0x00000120, 0x00000000, 0x00000000]];"
+            ),
+            "{t}"
+        );
+        // PC9 is no STEP port of the image.
+        let mut r = r0.clone();
+        let e = step_mirror_with(&d, &mut r, "-,PC9", &[], true).unwrap_err();
+        assert!(
+            e.contains("must be on a STEP port of this image (PA, PD, PE)"),
+            "{e}"
+        );
     }
 
     /// K-765: precise-ring's per-port STEP words. The Sovol Zero: STEP

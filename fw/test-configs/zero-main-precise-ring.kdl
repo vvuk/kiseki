@@ -1,0 +1,16 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Sovol Zero main board (STM32H750) with precise-ring step output (K-764,
+// docs/h7-precise-ring-proposal.md; EXPERIMENTAL, not run on hardware):
+// the 10 kHz motion tick merges the steps of X (PE1), Y (PD3) and Z (PA5)
+// into one event ring with a BSRR word per STEP port, played by the TIM2
+// compare interrupt; with the drivers' SPI bus and the CAN bridge, as the
+// Zero's image would carry.
+test-build board="sovol-zero-main" {
+    clippy
+}
+firmware { step-output "precise-ring"; }
+spi-bus "d" from="main:DRV-SPI"
+bridge "can" interface="can0"

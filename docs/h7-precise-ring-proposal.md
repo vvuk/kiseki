@@ -4,8 +4,8 @@ Status: **ACCEPTED** by the user on 2026-12-14: the recommendations of
 section 14 are DECIDED, except decision 2, where the user chose a
 **10 kHz** motion tick (not the recommended 20 kHz). Everything that
 depends on the tick (sections 5, 6, 8, 9, 11, 13) is stated for 10 kHz.
-Slice 1 is built (section 15, "As built"); the firmware (slice 2) is
-not. Lific: K-764 (feature), K-765 (slice 1), plan
+Slices 1 and 2 are built (section 15, "As built"); nothing has run on
+hardware. Lific: K-764 (feature), K-765 (slice 1), K-774 (slice 2), plan
 K-PLAN-21; hardware tests 394 to 396 (K-766, K-767, K-768).
 
 This extends the G0's precise-ring output (`docs/g0-precise-ring-
@@ -199,7 +199,7 @@ irq)` in `hal.rs`, `motion.rs`). H7 specifics:
 |---|---|
 | halt, triggered stop, host stop or loss | fw-core stops queuing; the ring plays out: at most the lead (2 ticks = 200 us at 10 kHz) plus the current tick (100 us), so up to about 300 us of steps (`precise-dma` at 20 kHz: about 150 us). Positions stay bit-exact, no host change (as on the G0); at 50 mm/s homing up to about 15 um more travel after the trigger than 0, against about 7.5 um at 20 kHz |
 | lock-out, `Shutdown` (`discard_steps`) | O(1) drop under PRIMASK, count afterwards (as built on the G0); DIR unknown afterwards |
-| `force_safe_levels`, `all_off` (panic, HardFault incl. the H7's stack-overflow entry, guard trip, refused tick, bootloader entry, stall supervisor) | `precise_ring::stop()` (latch, CC1IE off, NVIC mask) before STEP is forced inactive, as on the G0. The player at level 0 is never preempted by a stop caller, so it never stops mid-pulse; a fault inside the player never returns to it and the safe levels lower STEP |
+| `force_safe_levels`, `all_off` (panic, HardFault incl. the H7's stack-overflow entry, guard trip, refused tick, bootloader entry, stall supervisor) | `precise_ring::stop()` (latch, CC1IE off, NVIC mask, then DSB and ISB on the H7 so the mask holds before `stop` returns) before STEP is forced inactive, as on the G0. The player at level 0 is never preempted by a stop caller, so it never stops mid-pulse; a fault inside the player never returns to it and the safe levels lower STEP |
 | stall + `ClearFault` | the stop latch makes it loud (`InternalError` at the first step, until reset), as on the G0 |
 | IWDG reset | outputs at reset state, the ring gone with RAM init |
 
@@ -614,3 +614,109 @@ PRIMASK section) does not cause this: the re-armed compare tail-chains.
 Hwtest 394 (K-766) has the pass criterion: the measured per-entry
 lateness under USB and CAN-bridge load stays below 20 us, and a sustained
 run at 16 to 18 events per tick loses nothing.
+
+### Slice 2 (K-774): the H7 firmware and the build surface
+
+Not run on hardware; built and checked on the host (`check-fw.sh`, the
+plan lines, the RAM placement check).
+
+* `fw/kiseki-fw-stm32/src/precise_ring.rs` is chip-neutral: `W` =
+  `board::STEP_PORTS.len()` (the G0 asserts 1), `LIMITS` from `g0_ring`
+  or `h7_ring(available motors, motor slots, W)`, `TIMING` from
+  `RingTiming::for_tick` or `for_h7`, the motion period asserted per
+  family (`G0_TIMED_PERIOD`, `H7_RING_PERIOD`), `LEAD` = two ticks
+  asserted. The merger is `Merger::with_ports(BITS, board::RING_STEP_WORDS,
+  ...)` on both families (the G0's `Merger::new` was the same call with
+  one port), its words from `tables::precise_ring_bits`, which `build.rs`
+  now calls for every precise-ring image with `step_mirror`'s parsed
+  list; `TIMED_BITS` and `MIRROR_BITS` are no longer read by a ring
+  image. The H7 `Io` declares `STEP_PORTS = W`, writes `step_port_word`
+  to each STEP port's BSRR and settles with `chip::settle_gpio` on the
+  **last STEP port** (the burst path's choice; the last port *written* may
+  be another one: the design argument of `settle_gpio`, in-order handling
+  through the one AXI to AHB4 bridge, covers every earlier store; hwtest
+  394 measures the D-A skew).
+* **G0 unchanged:** `skr-precise-ring` at `main` and on this change have
+  the same section sizes (text 137 596, data 184, bss 29 804) and the
+  same code in `TIM2` and every other function (the disassemblies
+  compared per function, addresses and crate hashes masked).
+* `chip/h7.rs`: `PRIO_SCHEME` (burst and precise-dma `Scheme::BURST`,
+  precise-ring `Scheme::precise_interrupt(TIM2)`, TIM2 asserted at NVIC
+  position 28), written by `set_interrupt_priorities` per line and read
+  back by `read_priorities` against it; the boot warning (experimental,
+  10 kHz, the limit).
+* `motion.rs`: `MOTION_HZ` per family under `step_event_irq` (H7 10 kHz);
+  the housekeeping rotation follows it, so every chore runs at half the
+  20 kHz images' rate. Nothing else changed in the glue (`hal.rs`'s stop,
+  discard and statistics paths are already `cfg(step_event_irq)`).
+* **DTCM** (`build.rs`): `precise_ring::RING`, `PLAYER` and `PLAY_STATS`
+  in `.kiseki_dtcm_bss` after the motion statics, by section name with
+  an `ASSERT` each; the pattern also takes a static LLVM splits by field
+  (outside the bench only `PLAY_STATS`'s busy word is used: the symbol is
+  `PLAY_STATS.0`). `fw/check-h7-ram.sh` allows the three and requires all
+  three in the DTCM in an image that has them.
+* **Deviation: the H7 player's first value.** A DTCM static must be
+  `.bss` (`__pre_init` zeroes the DTCM, which has no load image), and
+  `RingPlayer::new(TIMING)` is not all zero. So on the H7 `PLAYER` is
+  initialised with `RingPlayer::new` of an all-zero `RingTiming`, and
+  `precise_ring::start` writes `RingPlayer::new(TIMING)` under PRIMASK
+  before it unmasks TIM2: the handler never sees the zero timing.
+  `discard` before `start` only moves the ring's head. One more call site
+  of the existing `unsafe fn player()` (its contract: PRIMASK held); the
+  `unsafe` register row says so. The G0 keeps its `const` initialiser.
+* **Mirrors** (decision 7): `tables::step_mirror_with(.., any_step_port)`
+  (precise-ring images) accepts a STEP mirror on any STEP port of the
+  image and returns the parsed list (`MirrorPin`); such a mirror has no
+  `MIRROR_BITS` entry and no `MIRROR_PAIRS` pair. `MIRROR_OUTPUTS` gained
+  the followed pin's port (`(port, pin, followed port, followed pin)`),
+  so `hal::mirror_init` starts the PA10 mirror at PE1's level. The
+  config's rule (`kiseki-config` `stepper_mirror.rs`): on a device with
+  `step-output "precise-ring"`, a STEP mirror may be on the port of any
+  STEP pin of that device's configured steppers.
+* **Build surface.** `build.rs`: precise-interrupt G0 only (its H7
+  message now names both H7 outputs), precise-ring G0 or H7; the "without
+  tick-in-ram" warning only on the G0; the H7 ring skips the burst's
+  one-port check (`precise_ring_bits` refuses more than five ports) and
+  takes `h7_ring`'s limit (limit 0 still refused). `kiseki-fwbuild`:
+  the same family rule at plan time, and a precise-ring check of the
+  STEP ports (G0: one; H7: at most five). `kiseki-config`: the
+  `step-output` doc. The F103 is refused (the old H7 refusal file is
+  replaced by `refusals/f1-precise-ring.options.kdl`).
+* **Test configs:** `zero-main-precise-ring` (normal set: drivers' SPI
+  bus, CAN bridge), `full/zero-main-precise-ring-mirror` (bench stream,
+  crankyfrank's mirrors plus X STEP on PA10),
+  `full/zero-main-precise-ring-limit` (`steps-per-tick-limit` 25),
+  `full/octopus-precise-ring` (H723, eight motors, four STEP ports, limit
+  2); `cargo fw plan` lines for each, the board-mode Zero, the F103
+  refusal and the mirror refusal. `fw/check-tick-code.sh` unchanged (no
+  RAM code on the H7).
+* **Sizes** (bytes; `fw/README.md` "On the STM32H7"): the Zero's normal
+  image 156 788 flash (17.1 % of 917 504), AXI RAM 18 292, DTCM statics
+  19 576, against 157 568 / 24 440 / 14 032 for precise-dma with the same
+  options; the Octopus H723 140 512 flash.
+* **Tests:** `tables::precise_ring_step_mirror_on_another_step_port`
+  (fw-support), `stepper_mirror_on_another_step_port_with_precise_ring`
+  (`kiseki-config`), `precise_ring_is_a_g0_and_h7_option`
+  (`kiseki-fwbuild`, replacing `precise_ring_is_a_g0_option`), the
+  existing mirror tests updated for `MIRROR_OUTPUTS`, the pinned
+  test-config options (four new configs). The firmware glue itself is
+  not unit-tested: the simulator runs the shared code (slice 1), and the
+  firmware's compile-time asserts pin the limit, period, lead and port
+  count.
+* **Review fix round** (`~/proj/kiseki-docs/notes/review-h7-ring-s2.md`):
+  * `precise_ring::stop` ends with DSB and ISB on the H7 after the NVIC
+    mask: on the M7 a pending TIM2 request could otherwise be taken for
+    a few instructions after the `ICER` store, so a stop caller below
+    TIM2 (the overrun guard, a refused tick, the stall supervisor) could
+    see one more capped run before its first safe-level write. "No step
+    event once `stop` returns" now holds for every caller. The G0's code
+    is unchanged (compared against `main`: sections and the `TIM2` and
+    `stop` disassembly).
+  * The boot warning (both families) prints the image's limit
+    (`board::MAX_STEPS_PER_TICK`, a bench `steps-per-tick-limit`
+    included) and the fitted one when they differ.
+  * The DIR store is not settled before `dir_setup` is timed (the
+    posted-store delay comes off the 1 us setup); left as is, measured
+    by hwtest 394, which now says to settle the DIR port in `Io::dir_word`
+    if setup is under 1 us. Hwtest 394 also checks that the CAN bridge
+    loses no received frame under the sustained load.

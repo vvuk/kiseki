@@ -1,0 +1,11 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// An options file (not a test config) for scripts/check-fw.sh full:
+// `step-output "precise-ring"` on the STM32F103 (the Sovol Zero's
+// toolhead), which the firmware's build.rs refuses (G0 and H7 only,
+// K-736, K-774). cargo fw refuses it earlier, at plan time, so the script
+// feeds build.rs this file directly.
+board "configs/boards/sovol-zero-toolhead.board.kdl"
+step-output "precise-ring"

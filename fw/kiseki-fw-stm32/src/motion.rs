@@ -29,10 +29,13 @@
 //!
 //! SysTick (core clock / [`SYSTICK_RELOAD`]) is the motion interrupt: a
 //! system exception on every Cortex-M, at the highest priority set at boot
-//! (`chip/`, ksk-dhie step 1). It is derived from the same SYSCLK as TIM2
-//! (64 MHz on the G0, 400 MHz on the H723), so motion ticks and device
-//! ticks do not drift apart. fw-core decides what is due from TIM2, so a
-//! late SysTick delays work but loses nothing: the next tick catches up.
+//! (`chip/`, ksk-dhie step 1), except with a timed step output
+//! (precise-interrupt, precise-ring), where the step event interrupt
+//! (TIM2) is one level above it. It is derived from the same SYSCLK as
+//! TIM2 (64 MHz on the G0, 400 MHz on the H723 and H750), so motion ticks
+//! and device ticks do not drift apart. fw-core decides what is due from
+//! TIM2, so a late SysTick delays work but loses nothing: the next tick
+//! catches up.
 
 use crate::board;
 use crate::hal::{BoardHal, BoardLink, TICK_HZ};
@@ -58,28 +61,36 @@ pub const SYSCLK_HZ: u32 = crate::chip::SYSCLK_HZ;
 /// test #73). G0 timed (`step-output "precise-interrupt"` or `"precise-ring"`): 5 kHz
 /// (`step_interval::G0_TIMED_PERIOD`; user decision 2026-11-30;
 /// `docs/step-timing-proposal.md` section 4). F103 burst: 10 kHz, the
-/// G0's (unmeasured on the F103; hardware test beans of ksk-ve3r). H723:
-/// 20 kHz. The
-/// housekeeping rotation's rates follow the motion tick.
+/// G0's (unmeasured on the F103; hardware test beans of ksk-ve3r). H7
+/// burst and precise-dma: 20 kHz. H7 precise-ring: 10 kHz
+/// (`step_event_ring::H7_RING_PERIOD`; user decision 2026-12-14,
+/// `docs/h7-precise-ring-proposal.md` decision 2). The
+/// housekeeping rotation's rates follow the motion tick (so an H7
+/// precise-ring image runs every chore at half the burst image's rate).
 #[cfg(all(any(chip_family = "g0", chip_family = "f1"), not(step_event_irq)))]
 pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step::G0_BURST_PERIOD;
 /// Motion tick rate (H723 burst: 20 kHz).
 #[cfg(all(not(any(chip_family = "g0", chip_family = "f1")), not(step_event_irq)))]
 pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step::H7_BURST_PERIOD;
-/// Motion tick rate (timed step output: 5 kHz).
-#[cfg(step_event_irq)]
+/// Motion tick rate (G0 timed step output: 5 kHz).
+#[cfg(all(step_event_irq, not(chip_family = "h7")))]
 pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step_interval::G0_TIMED_PERIOD;
+/// Motion tick rate (H7 precise-ring: 10 kHz).
+#[cfg(all(step_event_irq, chip_family = "h7"))]
+pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step_event_ring::H7_RING_PERIOD;
 
 /// Device ticks per motion tick, reported as `motion_tick_ticks` (G0 burst
-/// 800, G0 timed 1600, H723 400).
+/// 800, G0 timed 1600, H7 burst and precise-dma 400, H7 precise-ring 800).
 pub const MOTION_TICK_TICKS: u32 = TICK_HZ / MOTION_HZ;
 
 #[cfg(all(any(chip_family = "g0", chip_family = "f1"), not(step_event_irq)))]
 const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step::G0_BURST_PERIOD);
 #[cfg(all(not(any(chip_family = "g0", chip_family = "f1")), not(step_event_irq)))]
 const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step::H7_BURST_PERIOD);
-#[cfg(step_event_irq)]
+#[cfg(all(step_event_irq, not(chip_family = "h7")))]
 const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step_interval::G0_TIMED_PERIOD);
+#[cfg(all(step_event_irq, chip_family = "h7"))]
+const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step_event_ring::H7_RING_PERIOD);
 
 /// SysTick reload for [`MOTION_HZ`] (period = reload + 1 core cycles) at
 /// [`SYSCLK_HZ`]; the reload the image uses is [`systick_reload`].

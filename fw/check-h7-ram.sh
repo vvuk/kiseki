@@ -19,9 +19,11 @@
 #  * `_stack_end` is 0x2000_0000 and `_stack_start` is the start of the
 #    DTCM statics, below 0x2001_FFF0 (the H750's second Katapult slot);
 #  * every data symbol in the DTCM is one of the three statics
-#    (`motion::MOTION`, `MOTION_CTX`, `SHARED`) or a linker symbol of the
-#    layout: no other static, so no DMA buffer, the task pool or the
-#    Katapult slot, can have moved there;
+#    (`motion::MOTION`, `MOTION_CTX`, `SHARED`), in a precise-ring image
+#    also its three (`precise_ring::RING`, `PLAYER`, `PLAY_STATS`: in an
+#    image that has them, all three there; K-774), or a linker symbol of the layout: no other
+#    static, so no DMA buffer, the task pool or the Katapult slot, can
+#    have moved there;
 #  * every other data symbol is in the 128 KiB AXI SRAM region.
 #  * the image contains no VFP/FP instruction (see "FP" below);
 # What it cannot see: a DMA buffer inside one of the three statics (a
@@ -88,12 +90,17 @@ printf '%s\n' "$syms" | awk '
         allowed["kiseki_fw_stm32::motion::MOTION"] = 1
         allowed["kiseki_fw_stm32::motion::MOTION_CTX"] = 1
         allowed["kiseki_fw_stm32::motion::SHARED"] = 1
-        bad = 0; n = 0
+        ring["kiseki_fw_stm32::precise_ring::RING"] = 1
+        ring["kiseki_fw_stm32::precise_ring::PLAYER"] = 1
+        ring["kiseki_fw_stm32::precise_ring::PLAY_STATS"] = 1
+        bad = 0; n = 0; nr = 0
     }
     # Address, type, name (the name may contain spaces once demangled).
     NF >= 3 {
         a = hex($1); t = $2; name = $3
         for (i = 4; i <= NF; i++) name = name " " $i
+        # A static LLVM split by field keeps its name with " (.N)".
+        sub(/ \(\.[0-9]+\)$/, "", name)
         if (name == "_stack_end") se = a
         if (name == "_stack_start") ss = a
         if (name == "__kiseki_dtcm_statics") st = a
@@ -101,8 +108,10 @@ printf '%s\n' "$syms" | awk '
         # The layout'"'"'s own linker symbols (zero-sized markers, some at the
         # region'"'"'s end).
         if (name ~ /^(_stack_(start|end)|__kiseki_dtcm_[a-z_]+)$/) next
+        if (name in ring) anyring = 1
         if (a >= DTCM && a < DTCM_END) {
             if (name in allowed) { n++; next }
+            if (name in ring) { if (!(name in seen)) nr++; seen[name] = 1; next }
             printf "check-h7-ram: %s at %s in the DTCM: only the motion statics may be there\n", name, $1 > "/dev/stderr"
             bad = 1
         } else if (a < AXI || a > AXI_END) {
@@ -115,7 +124,8 @@ printf '%s\n' "$syms" | awk '
         if (se != DTCM) { print "check-h7-ram: _stack_end not at 0x20000000" > "/dev/stderr"; bad = 1 }
         if (st == 0 || ss != st || ss <= se || ss > DTCM_END) { print "check-h7-ram: _stack_start not at the start of the DTCM statics, inside the DTCM" > "/dev/stderr"; bad = 1 }
         if (n != 3) { printf "check-h7-ram: %d of the 3 motion statics in the DTCM\n", n > "/dev/stderr"; bad = 1 }
+        if ((anyring || nr != 0) && nr != 3) { printf "check-h7-ram: %d of the 3 precise-ring statics in the DTCM\n", nr > "/dev/stderr"; bad = 1 }
         if (bad) exit 1
-        printf "check-h7-ram: stack 0x%08x..0x%08x (%d bytes) and the 3 motion statics in the DTCM, every other static in the AXI SRAM\n", se, ss, ss - se
+        printf "check-h7-ram: stack 0x%08x..0x%08x (%d bytes) and the 3 motion statics%s in the DTCM, every other static in the AXI SRAM\n", se, ss, ss - se, (nr ? " and the 3 precise-ring statics" : "")
     }
 ' || fail "$ELF: RAM placement wrong (fw/README.md \"H7 memory\")"

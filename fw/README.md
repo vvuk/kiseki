@@ -155,7 +155,7 @@ in the hwtest beans (`beans list -S hwtest`).
 * Motion tick: 10 kHz on the G0 with burst steps (`motion_tick_ticks`
   800, `kiseki_fw_support::step::G0_BURST_PERIOD`; user decision
   2026-11-30, was 20 kHz), 5 kHz on the G0 with precise-interrupt or precise-ring steps (1600), 20 kHz
-  on the H723 (400), from **SysTick**, whose
+  on the H7 (400; 10 kHz, 800, with precise-ring steps), from **SysTick**, whose
   interrupt runs fw-core's `MotionCtx` (ksk-2v2n, ksk-dhie step 3): every tick the **fast path**
   (pin schedule, segment evaluation, step bursts, trigger and keepalive
   checks, `Triggered`/`GroupStopped`/fault messages), then exactly one
@@ -1692,7 +1692,7 @@ The scheme of `docs/firmware-contexts-proposal.md` section 2, step 1
 | 3 | 0xC0 | 0x30 | free (a future interrupt executor for link work) |
 | thread | | | Embassy thread executor (link, supervisor, ADC, buses, probe) |
 
-With precise-interrupt or precise-ring step output (G0 only, "Precise-interrupt step output" and
+With precise-interrupt or precise-ring step output (G0; precise-ring also H7, "Precise-interrupt step output" and
 "Precise-ring step output" below): 0 TIM2 (step events), 1 SysTick, 2 every other line (`irq_prio::Scheme::timed`).
 
 How (`src/chip/<family>.rs`, called from `main` straight after
@@ -1955,7 +1955,9 @@ STEP pins are on three ports (X PE1, Y PD3, Z PA5) and the DIR pins on
 two (X PD7, Y PD2, Z PA4). Free header pins on those ports
 (`configs/boards/sovol-zero-main.board.kdl`): EXP1.1 PA8, EXP1.3 PA10,
 EXP1.4 PA9 (port A); EXP1.7 PD8, PRESSURE.5 PD10, PRESSURE.6 PD9 (port
-D); none on port E, so X STEP cannot be mirrored (its DIR can). The test
+D); none on port E, so X STEP cannot be mirrored (its DIR can), except
+in a precise-ring image, which may mirror it on another STEP port's pin
+(PA10; "Precise-ring step output", "On the STM32H7"). The test
 config `fw/test-configs/full/zero-main-mirror.kdl` builds this set:
 
 | header pin | MCU | signal |
@@ -2021,25 +2023,36 @@ burst 103 712 (103 076), timed 106 884 (109 876): above 85 % (104 448 of
 logging; since ksk-npum, 2026-12-05, the EBB36 builds without logging by
 default and is back at 85 %: the timed image is 93 652 bytes).
 
-## Precise-ring step output (`step-output "precise-ring"`, G0 only) -- EXPERIMENTAL, not run on hardware
+## Precise-ring step output (`step-output "precise-ring"`, G0 and H7) -- EXPERIMENTAL, not run on hardware
 
 **Experimental option; the default is `burst`. Never run on hardware**
-(hwtests of K-736 slice 3, below). Design and decisions:
-`docs/g0-precise-ring-proposal.md` (K-736); the rules: `docs/motion.md`
-"Precise-ring step output"; the shared code: `kiseki-fw-support`
-`step_event_ring` (host-tested, and run by the simulator).
+(hwtests of K-736 slice 3 on the SKR, 394 to 396 on the Sovol Zero,
+below). Design and decisions: `docs/g0-precise-ring-proposal.md` (K-736)
+and, for the STM32H7, `docs/h7-precise-ring-proposal.md` (K-764); the
+rules: `docs/motion.md` "Precise-ring step output"; the shared code:
+`kiseki-fw-support` `step_event_ring` (host-tested, and run by the
+simulator).
 
 ```sh
 cargo fw build fw/test-configs/skr-precise-ring.kdl                      # SKR, normal set
 cargo fw build fw/test-configs/full/skr-bench-precise-ring-mirror.kdl    # SKR bench image (mirrors, bench stream)
 cargo fw build fw/test-configs/full/ebb36-precise-ring.kdl               # EBB36, size check
+cargo fw build fw/test-configs/zero-main-precise-ring.kdl                # Sovol Zero main (H750), normal set
+cargo fw build fw/test-configs/full/zero-main-precise-ring-mirror.kdl    # Zero bench image (crankyfrank's mirrors + X STEP on PA10)
+cargo fw build fw/test-configs/full/zero-main-precise-ring-limit.kdl     # Zero sweep image (steps-per-tick-limit 25)
+cargo fw build fw/test-configs/full/octopus-precise-ring.kdl             # Octopus H723: eight motors, four STEP ports
 ```
 
 Refused (by `cargo fw` at the option's line, and by `build.rs`) off
-the STM32G0, with no driven motor, and with STEP pins on more than one
-port (`build.rs`: `tables::precise_interrupt_bits`, the same words as
-precise-interrupt). `fw/test-configs/refusals/h7-precise-ring.options.kdl`
-proves `build.rs`'s own refusal (`check-fw.sh full`).
+the STM32G0 and the STM32H7 (the F103 toolhead), with no driven motor,
+on the G0 with STEP pins on more than one port, and on the H7 with STEP
+pins on more than five (`tables::precise_ring_bits`).
+`fw/test-configs/refusals/f1-precise-ring.options.kdl` proves
+`build.rs`'s own refusal (`check-fw.sh full`). Both families take their
+pin words from `tables::precise_ring_bits` (`board::RING_STEP_WORDS`, a
+STEP set word per motor and STEP port, and `board::RING_BITS`, the DIR
+words), the analyser mirrors folded in (`step-mirror` parsed by
+`tables::step_mirror_with`).
 
 The shared `step_event_ring` code is generic over the STEP ports of an
 event (`EventRing<N, W>`, `Merger<M, W>`, `RingPlayer<W>`;
@@ -2051,8 +2064,8 @@ default 1): a `RingPlayer<W>` over an I/O of fewer ports, and an I/O of
 several ports that keeps the one-port defaults, do not compile. The H7
 side (`step_event_ring::h7_ring`, `H7_RING_PERIOD`, `RingTiming::for_h7`,
 `tables::precise_ring_bits` with its per-port words and every analyser
-mirror) is host-tested and run by the simulator; no H7 precise-ring image
-exists until K-764 slice 2.
+mirror) is host-tested and run by the simulator; the H7 image is below
+("On the STM32H7").
 
 What a precise-ring image runs (`src/precise_ring.rs`, `cfg(step_precise_ring)`;
 the parts it shares with precise-interrupt are under `cfg(step_event_irq)`
@@ -2132,6 +2145,70 @@ Sizes (2026-12-14, flash = vector table + `.kiseki_ramtext` + `.text` +
 | EBB36 `full/ebb36-precise-ring` (after the review fix round) | 90 724 | 73.8 % of 122 880 (budget 95 %) | 24 804 |
 | EBB36 `full/ebb36` (burst) | 87 084 | 70.9 % | 19 212 |
 
+K-774 left the G0 image as it was: `skr-precise-ring` built at `main`
+before it and after it have the same section sizes (text 137 596, data
+184, bss 29 804) and the same `TIM2` and every other function's code
+(only the crate hashes in symbol names differ).
+
+### On the STM32H7 (K-764; EXPERIMENTAL, not run on hardware)
+
+The same module (`src/precise_ring.rs`) and the same glue; what differs
+(`docs/h7-precise-ring-proposal.md`, decisions of 2026-12-14):
+
+* **Motion tick 10 kHz** (`step_event_ring::H7_RING_PERIOD`, 800 device
+  ticks; user decision 2), reported as `motion_tick_ticks` 800: the
+  evaluation lead is 1 600 ticks (200 us), a stop plays out up to about
+  300 us of steps, and the housekeeping rotation runs every chore at half
+  the burst and precise-dma rate (the rotation follows the motion tick).
+* **An event writes a word per STEP port** (`W` = `board::STEP_PORTS`,
+  at most 5): the H7's `Io` declares `STEP_PORTS = W`, writes each
+  non-zero word to its port's BSRR (`step_port_word`) and settles after
+  each run of writes (`settle`: an ODR read of the last STEP port, then
+  DSB, `chip::settle_gpio`; the burst path's argument, hwtest 118). The
+  Zero: three ports (A: Z, D: Y, E: X), one motor each.
+* **Limit** `step_event_ring::h7_ring(available motors, motor slots,
+  STEP ports)` from cost ESTIMATES (`H7_RING_COST`): the Zero 17 steps per
+  motor per tick (170 000 steps/s), the Octopus and the Manta 2 (eight
+  motors). Player rules `RingTiming::for_h7` (run cap 8 writes, entry
+  overhead 1 tick). Compile-time asserts as on the G0, with the H7 period
+  and `LEAD` = two ticks.
+* **Priorities** (`chip/h7.rs` `PRIO_SCHEME`): the G0's timed scheme,
+  TIM2 (NVIC position 28) at level 0, SysTick 1, every other line 2;
+  written at boot and read back (the `InterruptPriority` latch). Locks
+  stay PRIMASK sections (decision 4).
+* **DTCM.** `RING` (5 KiB on the Zero), `PLAYER` and `PLAY_STATS` are
+  linked in the DTCM after the motion statics (`build.rs`, by section
+  name, an `ASSERT` each; `fw/check-h7-ram.sh` checks the image). A
+  DTCM static must be `.bss` (`__pre_init` zeroes the DTCM; no load
+  image), so on the H7 `PLAYER` starts as a player of an all-zero timing
+  and `precise_ring::start` writes `RingPlayer::new(TIMING)` with
+  interrupts masked before it unmasks TIM2. The code runs from flash
+  through the I-cache (no `tick-in-ram` on the H7; decision 3).
+* **Stops** as on the G0: `force_safe_levels` and `all_off` call
+  `precise_ring::stop` before forcing STEP; the player at level 0 never
+  returns with STEP active. On the H7 `stop` ends with DSB and ISB after
+  the NVIC mask, so a TIM2 request already pending cannot be taken after
+  it returns (the M7 can take one for a few instructions after the
+  `ICER` store otherwise); the G0's `stop` is unchanged.
+* **Mirrors.** In a precise-ring image a STEP mirror may be on any STEP
+  port of the image (decision 7): its bit is in that port's word of the
+  motor's events. The bench image mirrors X's STEP on PA10 (EXP1.3, port
+  A's word), with crankyfrank's other mirrors; port E's own edge is not
+  seen. `MIRROR_OUTPUTS` names the followed pin's port for that case.
+* A boot warning says the output is experimental, with the limit.
+
+Sizes (2026-12-14, flash = vector table + `.text` + `.rodata` +
+`.data`; AXI RAM = `.data` + `.bss` + `.uninit`; DTCM statics =
+`.kiseki_dtcm_bss`; bytes):
+
+| image | flash | of region | AXI RAM | DTCM statics |
+|---|---|---|---|---|
+| Zero `zero-main-precise-ring` (SPI drivers, CAN bridge) | 156 788 | 17.1 % of 917 504 | 18 292 | 19 576 |
+| Zero `zero-main-precise-dma` (the same options) | 157 568 | 17.2 % | 24 440 | 14 032 |
+| Zero `full/zero-main-precise-ring-mirror` (bench) | 155 212 | 16.9 % | 14 964 | 19 968 |
+| Octopus H723 `full/octopus-precise-ring` | 140 512 | | 7 096 | 38 408 |
+| Octopus H723 `full/octopus` (burst) | 134 996 | | 7 096 | 30 568 |
+
 ## Precise-dma step output (`step-output "precise-dma"`, STM32H7) -- run on the Sovol Zero only
 
 Built for the H723 and the H750 (`src/precise_dma.rs`, K-650; design and
@@ -2143,7 +2220,7 @@ with it. The H723 image has never run. Other boards' default stays
 `burst` until the driven-motor hardware tests (377 to 379) have run
 (decision 8). `cargo fw` and `build.rs` refuse it on the G0
 (its DMA cannot reach the GPIO ports; use `precise-interrupt`) and the
-F1, and `precise-interrupt` and `precise-ring` on the H7.
+F1, and `precise-interrupt` on the H7.
 
 * **Rings.** One 512-word ring of BSRR words per GPIO port that carries a
   STEP or DIR pin of a driven motor, numbered in order of first use

@@ -183,16 +183,36 @@ pub fn after_init(
         acr.icen(),
         acr.icrst()
     );
+    // The image's limit (a bench image's `steps-per-tick-limit` included);
+    // the fitted one too when they differ (K-774 review finding 3).
     #[cfg(step_precise_interrupt)]
-    defmt::warn!(
-        "timed step output (step-output \"precise-interrupt\") is EXPERIMENTAL: limit {} steps per motor per motion tick, some steps late by a few us (Embassy critical sections); default builds use burst",
-        crate::step_irq::LIMITS.steps_per_tick
-    );
+    if board::MAX_STEPS_PER_TICK == crate::step_irq::LIMITS.steps_per_tick {
+        defmt::warn!(
+            "timed step output (step-output \"precise-interrupt\") is EXPERIMENTAL: limit {} steps per motor per motion tick, some steps late by a few us (Embassy critical sections); default builds use burst",
+            board::MAX_STEPS_PER_TICK
+        );
+    } else {
+        defmt::warn!(
+            "timed step output (step-output \"precise-interrupt\") is EXPERIMENTAL: limit {} steps per motor per motion tick (the image's steps-per-tick-limit; fitted {}), some steps late by a few us (Embassy critical sections); default builds use burst",
+            board::MAX_STEPS_PER_TICK,
+            crate::step_irq::LIMITS.steps_per_tick
+        );
+    }
+    // The image's limit (a bench image's `steps-per-tick-limit` included);
+    // the fitted one too when they differ (K-774 review finding 3).
     #[cfg(step_precise_ring)]
-    defmt::warn!(
-        "timed step output (step-output \"precise-ring\") is EXPERIMENTAL and not run on hardware: limit {} steps per motor per motion tick, some steps late by a few us (Embassy critical sections); default builds use burst",
-        crate::step_irq::LIMITS.steps_per_tick
-    );
+    if board::MAX_STEPS_PER_TICK == crate::step_irq::LIMITS.steps_per_tick {
+        defmt::warn!(
+            "timed step output (step-output \"precise-ring\") is EXPERIMENTAL and not run on hardware: limit {} steps per motor per motion tick, some steps late by a few us (Embassy critical sections); default builds use burst",
+            board::MAX_STEPS_PER_TICK
+        );
+    } else {
+        defmt::warn!(
+            "timed step output (step-output \"precise-ring\") is EXPERIMENTAL and not run on hardware: limit {} steps per motor per motion tick (the image's steps-per-tick-limit; fitted {}), some steps late by a few us (Embassy critical sections); default builds use burst",
+            board::MAX_STEPS_PER_TICK,
+            crate::step_irq::LIMITS.steps_per_tick
+        );
+    }
     [Ok(()), Ok(())]
 }
 

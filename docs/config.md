@@ -50,7 +50,7 @@ device "main" board="btt-skr-mini-e3-v3.0" {
     firmware {                         // optional: the image `cargo fw` builds for this device
         watchdog #true                 // the independent watchdog (default: on in every image)
         tick-in-ram #true              // motion tick code in RAM (default: board file, then G0 on, H7 off)
-        step-output "burst"            // "burst" | "precise-interrupt" (EXPERIMENTAL, STM32G0 only) | "precise-ring" (EXPERIMENTAL, STM32G0 only, not run on hardware) | "precise-dma" (STM32H7 only; run on the Sovol Zero's H750 only)
+        step-output "burst"            // "burst" | "precise-interrupt" (EXPERIMENTAL, STM32G0 only) | "precise-ring" (EXPERIMENTAL, STM32G0 and STM32H7, not run on hardware) | "precise-dma" (STM32H7 only; run on the Sovol Zero's H750 only)
         status-pin "PB9"               // status LED pin (optional: a board without `led` has no status LED; or to free SWD)
         spare-pins "IO.1" "EXP1.3"     // header pins as host toggle pins 0, 1, ...
         unused-motors "MOTOR7"         // steppers kept inert (besides those no stepper uses, always inert)
@@ -1401,6 +1401,14 @@ stepper-mirror {
   pin on that port cannot have the mirror: on the Sovol Zero main board X
   STEP is PE1 and no header pin is on port E, so X can mirror DIR (PD7)
   only. The refusal names the port and the motor's pin.
+- Except with `step-output "precise-ring"` on the device: its step
+  events carry a BSRR word for each STEP port, so a STEP mirror may be on
+  the port of any STEP pin of the device's steppers (K-774,
+  `docs/h7-precise-ring-proposal.md` decision 7). On the Sovol Zero X's
+  STEP can then be mirrored on PA10 (`main:EXP1.3`, port A of Z's STEP):
+  it is set in the same event as X's STEP, in port A's write, so it shows
+  X's step timing but not port E's own edge. DIR mirrors keep the rule
+  above.
 - STM32 devices only (an RP2040 device is refused by the config load,
   so by `check`).
 - The node gives the device's `step-mirror` build option

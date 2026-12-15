@@ -158,11 +158,12 @@ if [ "$full" = 1 ] && [ ${#names[@]} -eq 0 ]; then
         env "KISEKI_BUILD_OPTIONS=$TC/refusals/g0-precise-dma.options.kdl" DEFMT_LOG=info \
         cargo build --profile release -p kiseki-fw-stm32 --target thumbv6m-none-eabi \
         --features stm32g0b1re
-    # precise-ring on the STM32H7 (K-736): refused by build.rs as by the plan.
-    expect_refusal 'step-output "precise-ring" is built for the STM32G0 only' \
-        env "KISEKI_BUILD_OPTIONS=$TC/refusals/h7-precise-ring.options.kdl" DEFMT_LOG=info \
-        cargo build --profile release -p kiseki-fw-stm32 --target thumbv7em-none-eabihf \
-        --features stm32h723ze
+    # precise-ring on the STM32F103 (K-736, K-774: G0 and H7 only):
+    # refused by build.rs as by the plan.
+    expect_refusal 'step-output "precise-ring" is built for the STM32G0 and the STM32H7 only' \
+        env "KISEKI_BUILD_OPTIONS=$TC/refusals/f1-precise-ring.options.kdl" DEFMT_LOG=off \
+        cargo build --profile release-small -p kiseki-fw-stm32 --target thumbv7m-none-eabi \
+        --features stm32f103cb
 fi
 
 if [ ${#names[@]} -gt 0 ]; then

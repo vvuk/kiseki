@@ -126,18 +126,36 @@ expect_refusal 'STM32G0 only' \
     cargo fw plan sovol-zero-main --board \
     --config-node 'firmware { step-output "precise-interrupt"; }'
 
-# precise-ring (K-736): the STM32G0's ring step output (the SKR image in
-# the normal set, the bench image and the EBB36 in full/); refused on the
-# H7 with the precise-dma hint.
+# precise-ring (K-736, K-774): the ring step output on the STM32G0 (the
+# SKR image in the normal set, the bench image and the EBB36 in full/)
+# and the STM32H7 (the Zero main image in the normal set; its bench image
+# with crankyfrank's mirrors and X STEP on PA10, another STEP port, its
+# sweep image and the Octopus H723 in full/); refused on the F103 (the
+# Zero's toolhead). A STEP mirror on another STEP port only with it.
 expect_out 'step-output "precise-ring"' \
     cargo fw plan fw/test-configs/skr-precise-ring.kdl
 expect_out 'step-mirror "PB5,PB8,PB9"' \
     cargo fw plan fw/test-configs/full/skr-bench-precise-ring-mirror.kdl
 expect_out 'step-output "precise-ring"' \
     cargo fw plan fw/test-configs/full/ebb36-precise-ring.kdl
-expect_refusal 'STM32G0 only' \
+expect_out 'step-output "precise-ring"' \
+    cargo fw plan fw/test-configs/zero-main-precise-ring.kdl
+expect_out 'step-mirror "PC9,PA10/PD10,PD8/PD9,PA8/PA9"' \
+    cargo fw plan fw/test-configs/full/zero-main-precise-ring-mirror.kdl
+expect_out 'steps-per-tick-limit' \
+    cargo fw plan fw/test-configs/full/zero-main-precise-ring-limit.kdl
+expect_out 'step-output "precise-ring"' \
+    cargo fw plan fw/test-configs/full/octopus-precise-ring.kdl
+expect_out 'step-output "precise-ring"' \
     cargo fw plan sovol-zero-main --board \
     --config-node 'firmware { step-output "precise-ring"; }'
+expect_refusal 'built for the STM32G0 and the STM32H7 only' \
+    cargo fw plan sovol-zero-toolhead --board \
+    --config-node 'firmware { step-output "precise-ring"; }'
+expect_refusal 'or of another STEP port of the device (precise-ring)' \
+    cargo fw plan sovol-zero-main --board \
+    --config-node 'firmware { step-output "precise-ring"; }' \
+    --config-node 'stepper-mirror { stepper "X" step="main:EXP1.2"; }'
 
 # The accelerometer option: only with the node, not from its declared bus
 # (no real config declares one yet).

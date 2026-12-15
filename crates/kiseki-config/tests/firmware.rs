@@ -1077,6 +1077,62 @@ fn stepper_mirror_on_the_sovol_zero_derives_the_step_mirror_option() {
     );
 }
 
+/// K-774 (`docs/h7-precise-ring-proposal.md` decision 7): with
+/// `step-output "precise-ring"` on the Zero's main board, X's STEP mirror
+/// may be on another STEP port (PA10, EXP1.3, port A of Z's STEP);
+/// crankyfrank's mirrors plus it derive the option. A pin on no STEP
+/// port (PC9) is still refused, and so is a DIR mirror off its port.
+#[test]
+fn stepper_mirror_on_another_step_port_with_precise_ring() {
+    use kiseki_board::build_options::OptionKey::StepMirror;
+    let base = std::fs::read_to_string(root().join("configs/printers/sovol-zero.kdl")).unwrap();
+    let ring = base.replacen(
+        "firmware { step-output \"precise-dma\"; }",
+        "firmware { step-output \"precise-ring\"; }",
+        1,
+    );
+    assert_ne!(ring, base);
+    let load = |test: &str, text: &str, extra: &str| {
+        let p = write(test, &[("p.kdl", &format!("{text}\n{extra}\n"))]);
+        (
+            PrinterConfig::load(&p, &inc_opts()),
+            PrinterConfig::load_firmware(&p, &inc_opts()),
+        )
+    };
+    let mirrors = ZERO_MIRROR.replace(
+        "stepper \"belt-x\" dir=\"main:PRESSURE.5\"",
+        "stepper \"belt-x\" step=\"main:EXP1.3\" dir=\"main:PRESSURE.5\"",
+    );
+    let (full, fw) = load("mirror-ring-ok", &ring, &mirrors);
+    let want = "PC9,PA10/PD10,PD8/PD9,PA8/PA9";
+    assert_eq!(
+        option_of(&fw.unwrap(), 0, StepMirror).as_deref(),
+        Some(want)
+    );
+    assert!(full.unwrap().stepper_mirror.is_some());
+    // precise-dma: the same pin is on the wrong port.
+    let (full, _) = load("mirror-dma-x", &base, &mirrors);
+    let e = full.unwrap_err().to_string();
+    assert!(e.contains("MCU pin PA10 is not on port E"), "{e}");
+    // Off every STEP port, and a DIR mirror off its port, with the ring.
+    for (extra, want) in [
+        (
+            r#"stepper-mirror { stepper "belt-x" step="main:EXP1.2"; }"#,
+            "or of another STEP port of the device (precise-ring)",
+        ),
+        (
+            r#"stepper-mirror { stepper "stepper-z" dir="main:PRESSURE.6"; }"#,
+            "is not on port A of the motor's DIR pin",
+        ),
+    ] {
+        let (full, fw) = load("mirror-ring-bad", &ring, extra);
+        let full = full.unwrap_err().to_string();
+        assert!(full.contains(want), "{full}");
+        let fw = fw.unwrap_err().to_string();
+        assert!(fw.contains(want), "{fw}");
+    }
+}
+
 /// A layer replaces the node whole; an empty node drops it.
 #[test]
 fn stepper_mirror_layers_replace_it_whole() {

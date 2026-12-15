@@ -303,9 +303,44 @@ fn main() {
         stack_low = true;
         // One input pattern per static: the v0 symbol ends with the name,
         // the legacy one continues with `17h<hash>E`.
-        let pat = |name: &str| {
-            let n = format!("15kiseki_fw_stm326motion{}{name}", name.len());
+        let pat_in = |module: &str, name: &str| {
+            let n = format!(
+                "15kiseki_fw_stm32{}{module}{}{name}",
+                module.len(),
+                name.len()
+            );
             format!("*(.bss.*{n} .bss.*{n}17h*)")
+        };
+        let pat = |name: &str| pat_in("motion", name);
+        // A ring static LLVM splits by field (`PLAY_STATS.0`: outside the
+        // bench only the busy word is used) keeps its name with a suffix.
+        let pat_split = |module: &str, name: &str| {
+            let n = format!(
+                "15kiseki_fw_stm32{}{module}{}{name}",
+                module.len(),
+                name.len()
+            );
+            format!("*(.bss.*{n} .bss.*{n}.* .bss.*{n}17h*)")
+        };
+        // precise-ring (docs/h7-precise-ring-proposal.md section 4): the
+        // event ring, the player's state and its statistics beside the
+        // motion statics (single-cycle, CPU only), an ASSERT each.
+        let (ring, ring_asserts) = if opt(OptionKey::StepOutput).as_deref() == Some("precise-ring")
+        {
+            (
+                format!(
+                    "{}\n    __kiseki_dtcm_ring = .;\n    {}\n    __kiseki_dtcm_ring_player = .;\n    \
+                         {}\n    __kiseki_dtcm_ring_stats = .;\n    ",
+                    pat_split("precise_ring", "RING"),
+                    pat_split("precise_ring", "PLAYER"),
+                    pat_split("precise_ring", "PLAY_STATS"),
+                ),
+                "ASSERT(__kiseki_dtcm_ring > __kiseki_dtcm_shared, \"precise_ring::RING not in the DTCM (renamed, or not .bss?)\");\n\
+                     ASSERT(__kiseki_dtcm_ring_player > __kiseki_dtcm_ring, \"precise_ring::PLAYER not in the DTCM (renamed, or not .bss?)\");\n\
+                     ASSERT(__kiseki_dtcm_ring_stats > __kiseki_dtcm_ring_player, \"precise_ring::PLAY_STATS not in the DTCM (renamed, or not .bss?)\");\n",
+            )
+        } else {
+            (String::new(), "")
         };
         format!(
             "/* The stack and the motion statics in the DTCM (K-665). */\n\
@@ -314,7 +349,7 @@ fn main() {
              }} > DTCM\n  .kiseki_dtcm_bss (NOLOAD) : ALIGN(8)\n  {{\n    \
              __kiseki_dtcm_statics = .;\n    {}\n    __kiseki_dtcm_motion = .;\n    \
              {}\n    __kiseki_dtcm_motion_ctx = .;\n    {}\n    __kiseki_dtcm_shared = .;\n    \
-             . = ALIGN(8);\n    __kiseki_dtcm_statics_end = .;\n  }} > DTCM\n}}\n\
+             {ring}. = ALIGN(8);\n    __kiseki_dtcm_statics_end = .;\n  }} > DTCM\n}}\n\
              _stack_end = ADDR(.kiseki_dtcm_stack);\n\
              _stack_start = ADDR(.kiseki_dtcm_bss);\n\
              __kiseki_dtcm_start = ORIGIN(DTCM);\n\
@@ -328,7 +363,7 @@ fn main() {
              ASSERT(_stack_start % 8 == 0, \"stack top not 8-byte aligned\");\n\
              ASSERT(__kiseki_dtcm_statics_end <= ORIGIN(DTCM) + LENGTH(DTCM), \"DTCM statics past the end of the DTCM region\");\n\
              ASSERT(__kiseki_dtcm_start % 8 == 0 && __kiseki_dtcm_end % 8 == 0, \"DTCM clear range not 8-byte aligned\");\n\
-             ASSERT(_stack_start - _stack_end >= {STACK_MIN_BYTES}, \"DTCM stack smaller than {STACK_MIN_BYTES} bytes (STACK_MIN_BYTES, build.rs)\");\n",
+             ASSERT(_stack_start - _stack_end >= {STACK_MIN_BYTES}, \"DTCM stack smaller than {STACK_MIN_BYTES} bytes (STACK_MIN_BYTES, build.rs)\");\n{ring_asserts}",
             pat("MOTION"),
             pat("MOTION_CTX"),
             pat("SHARED"),
@@ -398,10 +433,12 @@ fn main() {
     // Step output (bean ksk-3kkc, docs/step-timing-proposal.md): `burst`
     // (default: every sample's steps as one burst in the motion tick),
     // `precise-interrupt` (G0 only: steps placed inside the tick, played by the TIM2
-    // compare interrupt; motion tick 5 kHz), `precise-ring` (G0 only: the
-    // motion tick merges every motor's steps into a ring of BSRR writes a
-    // minimal TIM2 compare interrupt plays, `precise_ring.rs`,
-    // docs/g0-precise-ring-proposal.md, K-736; motion tick 5 kHz) or
+    // compare interrupt; motion tick 5 kHz), `precise-ring` (G0 and H7:
+    // the motion tick merges every motor's steps into a ring of BSRR
+    // writes a minimal TIM2 compare interrupt plays, `precise_ring.rs`,
+    // docs/g0-precise-ring-proposal.md, K-736, and
+    // docs/h7-precise-ring-proposal.md, K-764; motion tick 5 kHz on the
+    // G0, 10 kHz on the H7) or
     // `precise-dma` (H7 only: timer-paced DMA playback of per-port rings,
     // `precise_dma.rs`, docs/h7-dma-step-output-proposal.md; motion tick
     // 20 kHz).
@@ -415,23 +452,25 @@ fn main() {
             "step-output \"{v}\": expected `burst`, `precise-interrupt`, `precise-ring` or `precise-dma`"
         )),
     };
-    // Either G0 output played by the TIM2 step event interrupt.
+    // Either output played by the TIM2 step event interrupt.
     let event_irq = precise_interrupt || precise_ring;
-    if event_irq && !matches!(family, Family::G0) {
+    if precise_interrupt && !matches!(family, Family::G0) {
         fail(format!(
-            "board {}: step-output \"{}\" is built for the STM32G0 only ({} family{}); build without it",
+            "board {}: step-output \"precise-interrupt\" is built for the STM32G0 only ({} family{}); build without it",
             board.id,
-            if precise_ring {
-                "precise-ring"
-            } else {
-                "precise-interrupt"
-            },
             family.name(),
             if family == Family::H7 {
-                ": its precise output is step-output \"precise-dma\""
+                ": its precise outputs are step-output \"precise-dma\" and \"precise-ring\""
             } else {
                 ""
             }
+        ));
+    }
+    if precise_ring && !matches!(family, Family::G0 | Family::H7) {
+        fail(format!(
+            "board {}: step-output \"precise-ring\" is built for the STM32G0 and the STM32H7 only ({} family); build without it",
+            board.id,
+            family.name(),
         ));
     }
     if precise_dma && family != Family::H7 {
@@ -466,7 +505,9 @@ fn main() {
     if precise_interrupt {
         println!("cargo::rustc-cfg=step_precise_interrupt");
     }
-    if event_irq && !ram_tick {
+    // (The H7 has no tick-in-ram: its code runs from flash through the
+    // I-cache, docs/h7-precise-ring-proposal.md decision 3.)
+    if event_irq && !ram_tick && family == Family::G0 {
         println!(
             "cargo::warning=step-output \"{}\" without tick-in-ram: the step event interrupt runs from flash (wait states; not the measured configuration)",
             if precise_ring {
@@ -1038,7 +1079,10 @@ fn main() {
     );
     // precise-dma plays each port's ring, not one burst per STEP port:
     // the burst output's STEP-port refusal does not apply.
-    let Some(max_steps) = (if precise_dma {
+    // precise-ring on the H7 likewise: an event carries a word per STEP
+    // port (`tables::precise_ring_bits` refuses more than five). The G0
+    // player writes one STEP port, refused here as for burst.
+    let Some(max_steps) = (if precise_dma || (precise_ring && family == Family::H7) {
         Some(0)
     } else {
         kiseki_fw_support::step::max_steps_per_tick(
@@ -1079,6 +1123,26 @@ fn main() {
             } else {
                 "precise-dma: kiseki_fw_support::step_ring::h7_dma, the fill's cost model and the reversal rule (every driven motor's DIR on its STEP's port)"
             },
+        )
+    } else if precise_ring && family == Family::H7 {
+        // The H7's estimated cost model (10 kHz tick, a word per STEP
+        // port; kiseki_fw_support::step_event_ring::h7_ring). The limit 0
+        // refusal is kept for safety: no H7 board reaches it.
+        let l = kiseki_fw_support::step_event_ring::h7_ring(
+            driven,
+            res.motors.len() as u32,
+            step_ports.len() as u32,
+        );
+        if l.steps_per_tick == 0 {
+            fail(format!(
+                "board {}: precise-ring: a motion tick with {driven} motors on {} STEP ports at one step per tick does not fit the period (kiseki_fw_support::step_event_ring::h7_ring)",
+                board.id,
+                step_ports.len()
+            ));
+        }
+        (
+            l.steps_per_tick,
+            "precise-ring: kiseki_fw_support::step_event_ring::h7_ring (ESTIMATES), the player's share and the tick budget with every motor at the limit",
         )
     } else if precise_ring {
         // The merger's and the player's cost model with every driven motor
@@ -1357,16 +1421,28 @@ fn main() {
     // Analyser mirror pins (`step-mirror`: a printer config's
     // `stepper-mirror`, or `--set` for a bench image; any image; marks
     // their input slots unavailable, so before render).
+    // precise-ring images: a STEP mirror may be on any STEP port (its
+    // word in the ring's events, decision 7 of
+    // docs/h7-precise-ring-proposal.md); the parsed list goes to
+    // `tables::precise_ring_bits` below.
     println!("cargo::rustc-check-cfg=cfg(step_mirror)");
+    let mut mirror_pins: Vec<kiseki_fw_support::tables::MirrorPin> = Vec::new();
     if let Some(spec) = opt(OptionKey::StepMirror) {
         let mut taken: Vec<String> = led_pin.iter().cloned().collect();
         if let Some(pb) = &eddy_probe {
             taken.extend([pb.scl.clone(), pb.sda.clone()]);
         }
         let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
-        let m = kiseki_fw_support::tables::step_mirror(&device, &mut res, &spec, &taken)
-            .unwrap_or_else(|e| fail(format!("step-mirror \"{spec}\": board {}: {e}", board.id)));
+        let (m, pins) = kiseki_fw_support::tables::step_mirror_with(
+            &device,
+            &mut res,
+            &spec,
+            &taken,
+            precise_ring,
+        )
+        .unwrap_or_else(|e| fail(format!("step-mirror \"{spec}\": board {}: {e}", board.id)));
         rs.push_str(&m);
+        mirror_pins = pins;
         println!("cargo::rustc-cfg=step_mirror");
     }
     // Bench test PWM outputs (`test-pwm-outputs`, docs/hardware-test-queue.md):
@@ -1484,17 +1560,26 @@ fn main() {
         println!("cargo::rustc-cfg=neopixel");
     }
     rs.push_str(&kiseki_fw_support::tables::neopixel_render(&res, neo_g0));
-    if event_irq {
-        // precise-ring writes the same BSRR words (one STEP port, DIR per
-        // port, the analyser mirrors).
+    if precise_interrupt {
         let t = kiseki_fw_support::tables::precise_interrupt_bits(&res).unwrap_or_else(|e| {
             fail(format!(
-                "step-output \"{}\": board {}: {e}",
-                if precise_ring {
-                    "precise-ring"
-                } else {
-                    "precise-interrupt"
-                },
+                "step-output \"precise-interrupt\": board {}: {e}",
+                board.id
+            ))
+        });
+        rs.push_str(&t);
+    }
+    if precise_ring {
+        // Per motor a STEP word per STEP port and its DIR words, the
+        // analyser mirrors in them (both families; the G0 has one STEP
+        // port, refused above otherwise).
+        let pins: Vec<(usize, bool, &str)> = mirror_pins
+            .iter()
+            .map(|(m, d, p)| (*m, *d, p.as_str()))
+            .collect();
+        let t = kiseki_fw_support::tables::precise_ring_bits(&res, &pins).unwrap_or_else(|e| {
+            fail(format!(
+                "step-output \"precise-ring\": board {}: {e}",
                 board.id
             ))
         });

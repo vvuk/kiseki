@@ -1,0 +1,23 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Sovol Zero main board, precise-ring bench image (hardware tests 394 to
+// 396, K-766..K-768): `bench-stream` (drivers released, the precise-ring
+// timing page) with crankyfrank's analyser mirrors (Y and Z STEP and DIR,
+// X DIR, the motion-tick marker on PC9) and X STEP on PA10 (EXP1.3), set
+// in port A's word of X's events (decision 7: a precise-ring mirror may
+// be on another STEP port; the event writes X's PE1 and PA10 in the same
+// run of port writes, port E's own edge stays unseen).
+test-build board="sovol-zero-main" {
+    clippy
+    features "bench-stream"
+}
+firmware { step-output "precise-ring"; }
+spi-bus "d" from="main:DRV-SPI"
+stepper-mirror {
+    motion-tick "main:EXP1.2"                              // PC9
+    stepper "Y" step="main:EXP1.7" dir="main:PRESSURE.6"   // PD8, PD9
+    stepper "Z" step="main:EXP1.1" dir="main:EXP1.4"       // PA8, PA9
+    stepper "X" step="main:EXP1.3" dir="main:PRESSURE.5"   // PA10, PD10
+}

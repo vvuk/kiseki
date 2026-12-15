@@ -86,20 +86,31 @@ pub fn resolve_stm32(
         ));
     }
     if let Some(s) = &fw.step_output
-        && (s.value == "precise-interrupt" || s.value == "precise-ring")
+        && s.value == "precise-interrupt"
         && !g0
     {
         return Err(fail(
             &s.origin,
             format!(
-                "`step-output \"{}\"` is built for the STM32G0 only (board {}); leave it out{}",
-                s.value,
+                "`step-output \"precise-interrupt\"` is built for the STM32G0 only (board {}); leave it out{}",
                 d.board.id,
                 if family == ChipFamily::H7 {
-                    " (the STM32H7's precise output is `step-output \"precise-dma\"`)"
+                    " (the STM32H7's precise outputs are `step-output \"precise-dma\"` and `\"precise-ring\"`)"
                 } else {
                     ""
                 }
+            ),
+        ));
+    }
+    if let Some(s) = &fw.step_output
+        && s.value == "precise-ring"
+        && !(g0 || family == ChipFamily::H7)
+    {
+        return Err(fail(
+            &s.origin,
+            format!(
+                "`step-output \"precise-ring\"` is built for the STM32G0 and the STM32H7 only (board {}); leave it out",
+                d.board.id
             ),
         ));
     }
@@ -194,6 +205,27 @@ pub fn resolve_stm32(
                     format!("`step-output \"precise-dma\"`: board {}: {e}", d.board.id),
                 )
             })?;
+    }
+    // precise-ring: at most five STEP ports (an event's words), and the G0
+    // player writes one (the build script's checks; mirrors are checked
+    // there).
+    if let Some(s) = &fw.step_output
+        && s.value == "precise-ring"
+    {
+        let ports = tables::step_ports(&res).len();
+        let r = if g0 && ports > 1 {
+            Err(format!(
+                "the STM32G0 player writes one STEP port; STEP pins are on {ports} ports"
+            ))
+        } else {
+            tables::precise_ring_bits(&res, &[]).map(|_| ())
+        };
+        r.map_err(|e| {
+            fail(
+                &s.origin,
+                format!("`step-output \"precise-ring\"`: board {}: {e}", d.board.id),
+            )
+        })?;
     }
     // The buses, with the spare pins and the motors settled as the build
     // script does: the accelerometer and its SPI bus, the drivers' bus, the

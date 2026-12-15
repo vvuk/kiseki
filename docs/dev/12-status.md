@@ -260,7 +260,7 @@ run on hardware.
 | extensions slices 2 to 5 (Python, sessions) | `docs/extensions-proposal.md` |
 | plugins: `plugin.kdl` manifest, extension hosts in any language, streams, excitation, artifacts, `motor-offset` stage libraries (accepted 2026-12-14; slice P1a, the manifest at load, built: above) | `docs/plugin-interface-proposal.md` |
 | typed actions apart from the G-code stream (fan, heater target, G-code offset, speed and flow; design decided 2026-12-12/13, not built) | `docs/explicit-actions-proposal.md` |
-| `step-output "precise-ring"` on the STM32H7 (Sovol Zero main first; per-port STEP event words, 10 kHz tick; accepted 2026-12-14, K-764): slice 1 built (shared code with per-port words, `h7_ring` cost model, `tables::precise_ring_bits`, the simulator on STM32H7 devices, end to end on the Sovol Zero config); the firmware (slice 2) not built | `docs/h7-precise-ring-proposal.md` |
+| `step-output "precise-ring"` on the STM32H7 (Sovol Zero main first; per-port STEP event words, 10 kHz tick; accepted 2026-12-14, K-764): slices 1 and 2 built (shared code with per-port words, `h7_ring` cost model, `tables::precise_ring_bits`, the simulator on STM32H7 devices, end to end on the Sovol Zero config; the H7 firmware, K-774: images for the Zero main board, its bench and sweep images and the Octopus H723 build in the checks); never run on hardware (slice 3: hwtests 394 to 396) | `docs/h7-precise-ring-proposal.md` |
 
 ## In progress
 
@@ -297,7 +297,9 @@ run on hardware.
   halt, lock-out) and the G0 firmware (`step-output "precise-ring"`,
   `fw/kiseki-fw-stm32/src/precise_ring.rs`; images for the SKR, its
   bench and the EBB36 build in the checks); EXPERIMENTAL, never run on
-  hardware (slice 3: hwtests 390 to 392). On the STM32H7, `precise-dma` (DMA playback of per-port BSRR
+  hardware (slice 3: hwtests 390 to 392). The same output builds for the
+  STM32H7 at a 10 kHz tick (K-764, K-774; the Sovol Zero main board and
+  the Octopus H723), never run on hardware (hwtests 394 to 396). On the STM32H7, `precise-dma` (DMA playback of per-port BSRR
   rings, `docs/h7-dma-step-output-proposal.md`, K-643) has its renderer
   (`kiseki-fw-support` `step_ring`, host-tested) and the simulator back end
   (`SimStepOutput::PreciseDma`, end to end on the Sovol Zero config in

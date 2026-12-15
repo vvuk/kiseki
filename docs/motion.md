@@ -842,11 +842,14 @@ the end instant), worst error 0.26 us at one step per tick or more and
 X cruise intervals within one device tick (0.1 us) of 125 us. (At 10
 kHz: worst 0.86 us.)
 
-## Precise-ring step output (G0, behind `step-output "precise-ring"`; EXPERIMENTAL, not run on hardware)
+## Precise-ring step output (G0 and H7, behind `step-output "precise-ring"`; EXPERIMENTAL, not run on hardware)
 
 **Experimental; the default is burst. Never run on hardware** (its
-hardware tests are filed for K-736 slice 3). Design, decisions and the
-review amendments: `docs/g0-precise-ring-proposal.md` (K-736). Code:
+hardware tests are filed for K-736 slice 3 on the G0 and as hwtests 394
+to 396 on the Sovol Zero's H750). Design, decisions and the review
+amendments: `docs/g0-precise-ring-proposal.md` (K-736) and
+`docs/h7-precise-ring-proposal.md` (K-764, the STM32H7: a 10 kHz tick,
+a word per STEP port). Code:
 `kiseki-fw-support` `step_event_ring` (merger, ring, player, cost model;
 host-tested and run by the simulator), the firmware glue
 `fw/kiseki-fw-stm32/src/precise_ring.rs` (`fw/README.md` "Precise-ring
@@ -879,8 +882,12 @@ share an event (the Sovol Zero has one motor per port) and coarsening
 merges across ports. The player's I/O declares its STEP ports
 (`StepIo::STEP_PORTS`); a player wider than its I/O does not compile.
 The H7 plays with its own run cap (8 STEP writes per entry, the G0 4)
-and entry overhead (`RingTiming::for_h7`). Built in the shared code and
-the simulator; the H7 firmware is K-764 slice 2, not built.
+and entry overhead (`RingTiming::for_h7`). On the H7 the motion tick is
+10 kHz (800 device ticks; the lead 200 us), the player runs from flash
+through the I-cache with its ring and state in the DTCM, and an analyser
+STEP mirror may sit in another STEP port's word (the Zero's bench image:
+X STEP on PA10); `fw/README.md` "Precise-ring step output", "On the
+STM32H7" (K-774).
 
 **Rules** (`step_event_ring` module doc; property-tested on every pin
 write): exact counts and directions per motor; STEP high and low at least
@@ -916,7 +923,8 @@ motor in one tick) latch `InternalError`.
 
 **Stops.** Ordinary stops (halt, host stop, session end, `StopMotion`
 faults, triggered stops) let the events in the ring play out (at most the
-two-tick lead plus the current tick). Lock-outs and `Shutdown` faults drop
+two-tick lead plus the current tick: about 1 ms on the G0, 300 us on the
+H7). Lock-outs and `Shutdown` faults drop
 every event and staged entry under PRIMASK (the ring's head moved to its
 tail and the merger cleared: by reading 2-3 us) and count them afterwards;
 every motor's next entry then writes DIR first. Lock-outs do not stop the

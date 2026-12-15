@@ -2,9 +2,20 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Precise-ring step output on the STM32G0 (`step-output "precise-ring"`;
-//! K-736, `docs/g0-precise-ring-proposal.md`, EXPERIMENTAL, not run on
-//! hardware).
+//! Precise-ring step output (`step-output "precise-ring"`; EXPERIMENTAL):
+//! the STM32G0 (K-736, `docs/g0-precise-ring-proposal.md`) and the
+//! STM32H7 (K-764, `docs/h7-precise-ring-proposal.md`, not run on
+//! hardware). One module for both families; what differs:
+//!
+//! | | G0 | H7 |
+//! |---|---|---|
+//! | motion tick | 5 kHz (`G0_TIMED_PERIOD`) | 10 kHz (`H7_RING_PERIOD`) |
+//! | limit | `g0_ring` | `h7_ring` (a word per STEP port, ESTIMATES) |
+//! | STEP ports per event (`W`) | 1 | `board::STEP_PORTS.len()`, at most 5 |
+//! | player rules | `RingTiming::for_tick` | `RingTiming::for_h7` (run cap 8, entry overhead 1) |
+//! | GPIO stores | single-cycle IOPORT | posted (AHB4): [`StepIo::settle`] reads the last STEP port's ODR, then DSB (`chip::settle_gpio`) |
+//! | statics | `.bss` | [`RING`], [`PLAYER`], [`PLAY_STATS`] in the DTCM (`build.rs`) |
+//! | code | SRAM with `tick-in-ram` | flash through the I-cache |
 //!
 //! The motion interrupt (SysTick, level 1 in this build) stages each
 //! sample with steps as one entry of its motor
@@ -15,15 +26,16 @@
 //! **step event interrupt** (TIM2 capture/compare 1, level 0, the
 //! highest) plays them: [`TIM2`] runs `step_event_ring::RingPlayer::
 //! service`, which takes the head event, waits for its tick, writes it
-//! (a STEP event: the set word, the high time, the reset word) and arms
+//! (a STEP event: every STEP port's set word, then (H7) settle, the high
+//! time, every STEP port's reset word, then (H7) settle) and arms
 //! CCR1 `lead` before the next one (or plays it in the same run when it
 //! is near). TIM2 is the device clock itself (32-bit, 8 MHz, `hal.rs`
 //! `TickTimer`), so step times are device ticks.
 //!
 //! What it touches: its own state ([`PLAYER`], owned by it: no lock and
 //! no claim word on the hot path), the ring's consumer side and idle
-//! word, TIM2's CNT, CCR1 and SR, the BSRR of the STEP port and the DIR
-//! ports, and [`PLAY_STATS`] (plain stores). Never a lock, never a log.
+//! word, TIM2's CNT, CCR1 and SR, the BSRR of every STEP port (the G0:
+//! one) and of the DIR ports, (H7) the last STEP port's ODR, and [`PLAY_STATS`] (plain stores). Never a lock, never a log.
 //!
 //! Arming (`step_event_ring` "Arming"): when the tick pushed events and
 //! the player is idle, the motion tick arms CCR1 itself
@@ -31,7 +43,8 @@
 //! so no player run can interleave with it).
 //!
 //! What masks it: PRIMASK critical sections (every lock in the
-//! firmware; the M0+ has no BASEPRI), and [`stop`] for good (until
+//! firmware; the G0's M0+ has no BASEPRI, and on the H7 PRIMASK is kept
+//! by the proposal's decision 4), and [`stop`] for good (until
 //! reset): every `force_safe_levels` (the stall supervisor, the overrun
 //! guard's trip, a refused tick, the panic and hard-fault handlers,
 //! bootloader entry) and `all_off` (the guard's trip, bootloader entry
@@ -55,7 +68,18 @@
 //! p. 639; 22.4.5, p. 671), raising the interrupt with CC1IE (22.4.4,
 //! p. 668), cleared by writing 0 (rc_w0); CCR1 taken at once with OC1PE = 0
 //! (22.4.8, p. 676); the channel in frozen output mode (the pin is not
-//! driven, only the flag is used).
+//! driven, only the flag is used). On the H7 (RM0433 Rev 9): TIM2 NVIC
+//! position 28 (Table 147, p. 754), the same TIMx_SR bits (39.4.5,
+//! p. 1685), TIM2 32-bit at 8 MHz, the device clock (`chip/h7.rs`), its
+//! CC1 used by nothing else (precise-dma takes TIM5 and TIM8).
+//!
+//! **H7 player state.** [`PLAYER`] must be `.bss` to be linked in the
+//! DTCM (`__pre_init` zeroes the DTCM; there is no load image for it), but
+//! `RingPlayer::new(TIMING)` is not all zero. So on the H7 the static
+//! starts as `RingPlayer::new` of an all-zero timing and [`start`] writes
+//! the real one, with interrupts masked, before it unmasks TIM2: the
+//! player never runs with the zero timing. ([`discard`] before [`start`]
+//! only drops events, which reads no timing.)
 
 use crate::board;
 use embassy_stm32::interrupt;
@@ -69,6 +93,9 @@ use kiseki_fw_support::step_interval::{
 };
 
 const M: usize = board::MOTOR_COUNT;
+
+/// STEP ports per event: the board's STEP ports (the G0: one).
+const W: usize = board::STEP_PORTS.len();
 
 /// Motors that can step (inert slots never do).
 const MOVING_MOTORS: u32 = {
@@ -85,17 +112,37 @@ const MOVING_MOTORS: u32 = {
 
 /// What this build carries (`step_event_ring::g0_ring`: the player's
 /// share and the whole tick with every available motor at the limit).
+#[cfg(not(chip_family = "h7"))]
 pub const LIMITS: RingLimits =
     kiseki_fw_support::step_event_ring::g0_ring(MOVING_MOTORS, board::MOTOR_COUNT as u32);
+/// What this build carries (`step_event_ring::h7_ring`, ESTIMATES: the
+/// player's share and the whole tick with every available motor at the
+/// limit, an event a word per STEP port).
+#[cfg(chip_family = "h7")]
+pub const LIMITS: RingLimits =
+    kiseki_fw_support::step_event_ring::h7_ring(MOVING_MOTORS, board::MOTOR_COUNT as u32, W as u32);
 
 /// Pulse, DIR and spacing rules and the player's arming at the device
 /// tick.
+#[cfg(not(chip_family = "h7"))]
 pub const TIMING: RingTiming = RingTiming::for_tick(crate::hal::TICK_HZ);
+/// Pulse, DIR and spacing rules and the player's arming at the device
+/// tick, with the H7's run cap and entry overhead.
+#[cfg(chip_family = "h7")]
+pub const TIMING: RingTiming = RingTiming::for_h7(crate::hal::TICK_HZ);
+
+/// The motion tick this family's ring output runs at.
+#[cfg(not(chip_family = "h7"))]
+const RING_PERIOD: u32 = kiseki_fw_support::step_interval::G0_TIMED_PERIOD;
+/// See the G0's.
+#[cfg(chip_family = "h7")]
+const RING_PERIOD: u32 = kiseki_fw_support::step_event_ring::H7_RING_PERIOD;
 
 /// The merger as built (const: its construction is checked at compile
 /// time below).
-const MERGER: Option<Merger<M>> = Merger::new(
+const MERGER: Option<Merger<M, W>> = Merger::with_ports(
     BITS,
+    board::RING_STEP_WORDS,
     crate::motion::MOTION_TICK_TICKS,
     TIMING,
     LIMITS.event_budget,
@@ -120,34 +167,61 @@ const _: () = {
     );
     assert!(LIMITS.budget <= crate::motion::MOTION_TICK_TICKS);
     // The limits are derived for the motion tick this build runs.
-    assert!(crate::motion::MOTION_TICK_TICKS == kiseki_fw_support::step_interval::G0_TIMED_PERIOD);
+    assert!(crate::motion::MOTION_TICK_TICKS == RING_PERIOD);
+    assert!(LEAD == 2 * crate::motion::MOTION_TICK_TICKS);
     assert!(TIMING.valid());
     // The graceful burst (least period) is above the advertised limit (the
     // fitted one, or a bench image's `steps-per-tick-limit`).
     assert!(board::MAX_STEPS_PER_TICK * TIMING.min_period <= crate::motion::MOTION_TICK_TICKS);
     assert!(board::MOTOR_COUNT <= kiseki_fw_support::step_interval::MAX_MOTORS);
-    assert!(board::STEP_PORTS.len() == 1);
+    // The G0 player writes one STEP port (`build.rs` refuses more); the
+    // H7's an event word per STEP port, at most five.
+    #[cfg(not(chip_family = "h7"))]
+    assert!(W == 1);
+    assert!(W >= 1 && W <= kiseki_fw_support::step_event_ring::MAX_STEP_PORTS);
     assert!(MERGER.is_some());
 };
 
 /// The events (pushed by the motion interrupt, played here).
-pub static RING: EventRing<RING_EVENTS> = EventRing::new();
+pub static RING: EventRing<RING_EVENTS, W> = EventRing::new();
 
 /// The event interrupt's state, owned by it.
-static PLAYER: Owned = Owned(core::cell::UnsafeCell::new(RingPlayer::new(TIMING)));
+static PLAYER: Owned = Owned(core::cell::UnsafeCell::new(PLAYER_INIT));
+
+/// [`PLAYER`]'s first value: the player as built.
+#[cfg(not(chip_family = "h7"))]
+const PLAYER_INIT: RingPlayer<W> = RingPlayer::new(TIMING);
+/// [`PLAYER`]'s first value on the H7: all zero, so the static is `.bss`
+/// and linked in the DTCM (module doc, "H7 player state"); [`start`]
+/// writes `RingPlayer::new(TIMING)` before TIM2 is unmasked.
+#[cfg(chip_family = "h7")]
+const PLAYER_INIT: RingPlayer<W> = RingPlayer::new(RingTiming {
+    high: 0,
+    low: 0,
+    dir_setup: 0,
+    dir_hold: 0,
+    min_period: 0,
+    group: 0,
+    lead: 0,
+    near: 0,
+    max_events: 0,
+    resume: 0,
+    overhead: 0,
+    ticks_per_us: 0,
+});
 
 /// [`PLAYER`]'s cell: no claim word, no `dmb` on the hot path (an
 /// `IrqCell` costs both per entry).
-struct Owned(core::cell::UnsafeCell<RingPlayer>);
+struct Owned(core::cell::UnsafeCell<RingPlayer<W>>);
 
 // SAFETY: needed because a `static` must be `Sync` and the handler's state
 // must be mutable without a lock on the hot path. Sound because the chip
-// has one core and exactly two places form a `&mut` to the value
+// has one core and exactly three places form a `&mut` to the value
 // ([`player`]'s callers): the TIM2 handler (the highest priority, level 0:
-// nothing that touches the value can preempt it, and it never re-enters)
-// and [`discard`], which does so only inside `cortex_m::interrupt::free`
-// (PRIMASK set: TIM2 cannot run until the reference is gone). So the two
-// references never coexist.
+// nothing that touches the value can preempt it, and it never re-enters),
+// and [`discard`] and (H7) [`start`], which do so only inside
+// `cortex_m::interrupt::free` (PRIMASK set: TIM2 cannot run until the
+// reference is gone). So no two references coexist.
 #[allow(unsafe_code)]
 unsafe impl Sync for Owned {}
 
@@ -158,7 +232,7 @@ unsafe impl Sync for Owned {}
 /// the reference lives (see [`Owned`]).
 #[allow(unsafe_code)]
 #[inline(always)]
-unsafe fn player() -> &'static mut RingPlayer {
+unsafe fn player() -> &'static mut RingPlayer<W> {
     // SAFETY: the caller is TIM2 or holds PRIMASK (contract above), so
     // this is the only live reference.
     unsafe { &mut *PLAYER.0.get() }
@@ -177,11 +251,30 @@ const STATS: u8 = if cfg!(feature = "bench-precise-interrupt") {
 /// The handler's statistics.
 pub static PLAY_STATS: SharedPlayStats = SharedPlayStats::new();
 
-/// The STEP port and DIR ports.
+/// The STEP port (the G0's one; on the H7 the first of [`STEP_GPIOS`])
+/// and DIR ports.
 const STEP_GPIO: pac::gpio::Gpio = match crate::chip::gpio_block(board::STEP_PORTS[0]) {
     Some(g) => g,
     None => panic!("STEP port not handled by this chip family"),
 };
+/// Every STEP port, in `board::STEP_PORTS` order (an event's words).
+#[cfg(chip_family = "h7")]
+const STEP_GPIOS: [pac::gpio::Gpio; W] = {
+    let mut g = [pac::GPIOA; W];
+    let mut i = 0;
+    while i < W {
+        g[i] = match crate::chip::gpio_block(board::STEP_PORTS[i]) {
+            Some(b) => b,
+            None => panic!("STEP port not handled by this chip family"),
+        };
+        i += 1;
+    }
+    g
+};
+/// The port whose ODR [`StepIo::settle`] reads back: the last STEP port
+/// (the H7 burst path's choice, `chip::settle_gpio`).
+#[cfg(chip_family = "h7")]
+const SETTLE_GPIO: pac::gpio::Gpio = STEP_GPIOS[W - 1];
 const DIR_PORTS: usize = board::DIR_PORTS.len();
 const DIR_GPIO: [pac::gpio::Gpio; DIR_PORTS] = {
     let mut g = [pac::GPIOA; DIR_PORTS];
@@ -197,8 +290,9 @@ const DIR_GPIO: [pac::gpio::Gpio; DIR_PORTS] = {
 };
 
 /// TIM2 SR bits that exist (UIF, CC1IF..CC4IF, TIF, CC1OF..CC4OF;
-/// RM0444 Rev 6 22.4.5, p. 669): written as 1 (no effect, rc_w0) except
-/// the one cleared.
+/// RM0444 Rev 6 22.4.5, p. 669; the same bits on the H7, RM0433 Rev 9
+/// 39.4.5, p. 1685): written as 1 (no effect, rc_w0) except the one
+/// cleared.
 const SR_BITS: u32 = 0x1E5F;
 const CC1IF: u32 = 1 << 1;
 
@@ -206,6 +300,9 @@ const CC1IF: u32 = 1 << 1;
 struct Io;
 
 impl StepIo for Io {
+    /// The G0: one (the trait's default); the H7: every STEP port.
+    #[cfg(chip_family = "h7")]
+    const STEP_PORTS: usize = W;
     #[inline(always)]
     fn now(&self) -> u32 {
         pac::TIM2.cnt().read()
@@ -232,6 +329,26 @@ impl StepIo for Io {
     fn step_word(&mut self, w: u32) {
         STEP_GPIO.bsrr().write_value(pac::gpio::regs::Bsrr(w));
     }
+    /// STEP port `port`'s BSRR (posted on the H7; [`Io::settle`] follows
+    /// a run of them).
+    #[cfg(chip_family = "h7")]
+    #[inline(always)]
+    fn step_port_word(&mut self, port: usize, w: u32) {
+        if let Some(g) = STEP_GPIOS.get(port) {
+            g.bsrr().write_value(pac::gpio::regs::Bsrr(w));
+        }
+    }
+    /// The posted GPIO stores performed before the player reads the
+    /// counter (`chip::settle_gpio`: an ODR read of the last STEP port,
+    /// then DSB; its design argument and hwtest 118). The set words'
+    /// edges then start the high time, and the reset words' edges have
+    /// happened when the player times the low time and DIR hold from
+    /// them.
+    #[cfg(chip_family = "h7")]
+    #[inline(always)]
+    fn settle(&mut self) {
+        crate::chip::settle_gpio(SETTLE_GPIO);
+    }
     #[inline(always)]
     fn dir_word(&mut self, port: usize, w: u32) {
         if let Some(g) = DIR_GPIO.get(port) {
@@ -249,7 +366,10 @@ fn TIM2() {
     let _ = p.service::<STATS, RING_EVENTS, Io>(&RING, &mut Io, &PLAY_STATS);
 }
 
-/// Every motor's BSRR words.
+/// Every motor's DIR words (`board::RING_BITS`: the analyser DIR mirrors
+/// folded in by `build.rs`, `tables::precise_ring_bits`); its STEP words
+/// per port are `board::RING_STEP_WORDS` (STEP mirrors folded in). `step`
+/// is the port-0 word, which [`Merger::with_ports`] does not read.
 const BITS: [MotorBits; M] = {
     let mut b = [MotorBits {
         step: 0,
@@ -259,34 +379,17 @@ const BITS: [MotorBits; M] = {
     }; M];
     let mut i = 0;
     while i < M {
-        b[i] = bits(i);
+        let (_, dir_port, dir_fwd, dir_rev) = board::RING_BITS[i];
+        b[i] = MotorBits {
+            step: board::RING_STEP_WORDS[i][0],
+            dir_port,
+            dir_fwd,
+            dir_rev,
+        };
         i += 1;
     }
     b
 };
-
-/// Motor `i`'s BSRR words from the board tables (and the analyser mirror
-/// bits, set and reset in the same write as STEP and DIR).
-const fn bits(i: usize) -> MotorBits {
-    let (step, dir_port, dir_fwd, dir_rev) = board::TIMED_BITS[i];
-    #[cfg(step_mirror)]
-    let step = kiseki_fw_support::step::with_mirror_bit(step, board::MIRROR_BITS[i]);
-    // The DIR mirror (same port as DIR) follows DIR in the same write.
-    #[cfg(step_mirror)]
-    let (dir_fwd, dir_rev) = {
-        let m = board::DIR_MIRROR_BITS[i];
-        (
-            kiseki_fw_support::step::with_mirror_bit(dir_fwd, m),
-            kiseki_fw_support::step::with_mirror_bit(dir_rev, m),
-        )
-    };
-    MotorBits {
-        step,
-        dir_port,
-        dir_fwd,
-        dir_rev,
-    }
-}
 
 /// Boot, before the motion interrupt starts: enable the CC1 interrupt in
 /// TIM2 and unmask the line (its priority was set with the others,
@@ -301,6 +404,16 @@ pub fn start() {
         defmt::error!("step event interrupt: start refused (started before or stopped)");
         return;
     }
+    // H7: the player's real value (module doc, "H7 player state"), TIM2
+    // still masked.
+    #[cfg(chip_family = "h7")]
+    cortex_m::interrupt::free(|_| {
+        // SAFETY: interrupts are masked for the reference's whole life
+        // ([`player`]'s contract; TIM2 is not even unmasked yet).
+        #[allow(unsafe_code)]
+        let p = unsafe { player() };
+        *p = RingPlayer::new(TIMING);
+    });
     pac::TIM2.dier().modify(|w| w.set_ccie(0, true));
     // SAFETY: unmasking an NVIC line is `unsafe` in cortex-m 0.7.10
     // (`src/peripheral/nvic.rs`) because it can break a critical section
@@ -319,7 +432,8 @@ pub fn start() {
 /// event not yet written (O(1): the ring's head moved to its tail), the
 /// compare disarmed, the merger's staged steps forgotten via `clear` (a
 /// pass over the tracks). By reading about 100-200 cycles masked (2-3 us
-/// at 64 MHz) with four tracks; hwtest 390 measures it. The dropped
+/// at 64 MHz, well under 1 us at 400 MHz) with four tracks; hwtests 390
+/// (G0) and 394 (H7) measure it. The dropped
 /// events' steps are counted afterwards, unmasked (the merger pushes only
 /// in the motion tick, which is the caller's context). Returns the steps
 /// not on the pins.
@@ -341,28 +455,47 @@ pub fn discard(clear: impl FnOnce() -> u32) -> u32 {
 /// startable.
 static STOPPED: EventIrqStop = EventIrqStop::new();
 
-/// No step event from now on (until reset): CC1IE off and the line
-/// masked, [`STOPPED`] stopped first (after [`start`]). A load, a store
-/// and register writes only (the panic and fault handlers call it); safe
-/// in any context. A pulse in
-/// progress has completed: the handler never returns with STEP active,
-/// and nothing below it runs while it does (a hard fault inside it never
-/// returns to it). Steps handed over afterwards latch `InternalError`
-/// ([`TimedOut::tick_end`]).
+/// No step event once this returns (until reset): CC1IE off and the line
+/// masked, [`STOPPED`] stopped first (after [`start`]). A load, a store,
+/// register writes and (H7) two barriers only (the panic and fault
+/// handlers call it); safe in any context. A run of the handler that
+/// preempts the caller before the mask takes effect finishes before this
+/// returns. A pulse in progress has completed: the handler never returns
+/// with STEP active, and nothing below it runs while it does (a hard
+/// fault inside it never returns to it). Steps handed over afterwards
+/// latch `InternalError` ([`TimedOut::tick_end`]).
+///
+/// On the H7 (Cortex-M7) a TIM2 request already pending can still be
+/// taken for a few instructions after the `NVIC_ICER` store, so a DSB
+/// then an ISB follow it: the mask has taken effect before the caller's
+/// next instruction (ARM's rule for an NVIC disable that must hold
+/// before the code after it; K-774 review finding 1). The G0's code is
+/// kept byte-identical to the image hwtest 390 measures. The window
+/// exists on every Cortex-M (ARM DAI 0321A, AN321, section 4.6: a
+/// pending interrupt can be taken for a few instructions after the NVIC
+/// disable store; an ISB closes it). On the G0 the first pin write is
+/// past that window (a literal load, a branch and the table loads sit
+/// between the `ICER` store and it), so a late step interrupt finishes
+/// before any pin is forced.
 pub fn stop() {
     STOPPED.stop();
     pac::TIM2.dier().modify(|w| w.set_ccie(0, false));
     cortex_m::peripheral::NVIC::mask(interrupt::TIM2);
+    #[cfg(chip_family = "h7")]
+    {
+        cortex_m::asm::dsb();
+        cortex_m::asm::isb();
+    }
 }
 
 /// Evaluation lead: two motion ticks (`step_interval::LEAD_TICKS`, as
-/// precise-interrupt).
+/// precise-interrupt): 400 us on the G0, 200 us on the H7.
 pub const LEAD: u32 = LEAD_TICKS * crate::motion::MOTION_TICK_TICKS;
 
 /// The motion interrupt's side of the ring output (owned by `BoardHal`):
 /// the merger, the lost-step latch, the bench's fill cost.
 pub struct TimedOut {
-    merger: Option<Merger<M>>,
+    merger: Option<Merger<M, W>>,
     /// `MergeStats::lost` already reported as a fault.
     lost_seen: u32,
     /// A sample with steps was staged this tick.

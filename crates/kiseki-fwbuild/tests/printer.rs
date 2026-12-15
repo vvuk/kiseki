@@ -1487,11 +1487,12 @@ fn precise_dma_is_an_h7_option() {
     );
 }
 
-/// K-736: `step-output "precise-ring"` reaches the build on an STM32G0
-/// (the Ender 3's SKR Mini) and is refused on the H7 (with the
-/// precise-dma hint) at the option's line.
+/// K-736, K-774: `step-output "precise-ring"` reaches the build on an
+/// STM32G0 (the Ender 3's SKR Mini) and an STM32H7 (the Sovol Zero's
+/// H750), and is refused on the F103 (the Zero's toolhead) at the
+/// option's line.
 #[test]
-fn precise_ring_is_a_g0_option() {
+fn precise_ring_is_a_g0_and_h7_option() {
     let ender = std::fs::read_to_string(repo().join("configs/printers/ender3-skr-mini-eddy.kdl"))
         .unwrap()
         .replacen(
@@ -1512,10 +1513,18 @@ fn precise_ring_is_a_g0_option() {
         );
     assert!(zero.contains("precise-ring"));
     let f = write("precise-ring-h750", &zero);
-    let e = plan_file(&f, "--device main").unwrap_err();
+    let p = plan_file(&f, "--device main").unwrap();
+    assert_eq!(opt(&p, OptionKey::StepOutput), Some("precise-ring"));
+    let tool = zero.replacen(
+        "device \"toolhead\" board=\"sovol-zero-toolhead\" {",
+        "device \"toolhead\" board=\"sovol-zero-toolhead\" {\n    firmware { step-output \"precise-ring\"; }",
+        1,
+    );
+    assert_ne!(tool, zero);
+    let f = write("precise-ring-f103", &tool);
+    let e = plan_file(&f, "--device toolhead").unwrap_err();
     assert!(
-        e.contains("`step-output \"precise-ring\"` is built for the STM32G0 only")
-            && e.contains("precise-dma"),
+        e.contains("`step-output \"precise-ring\"` is built for the STM32G0 and the STM32H7 only"),
         "{e}"
     );
 }

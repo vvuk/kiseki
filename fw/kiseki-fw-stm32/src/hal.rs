@@ -277,8 +277,9 @@ impl InputSlot {
 /// happened inside it). Writes only the output data; every listed pin is
 /// already a push-pull output by the time anything can panic after init.
 pub fn force_safe_levels() {
-    // Timed step output: no step event after this (until reset), before
-    // any pin is forced (an event would raise STEP again).
+    // Timed step output: no step event once `stop` returns (until reset;
+    // on the H7 its barriers make the mask hold at once), before any pin
+    // is forced (an event would raise STEP again).
     #[cfg(step_event_irq)]
     crate::step_irq::stop();
     // precise-dma: the gate, the pacer and every ring's stream off.
@@ -504,15 +505,19 @@ pub fn safe_outputs_early() {
 #[cfg(step_mirror)]
 fn mirror_init() {
     let marker = board::MIRROR_MARKER.map(|(p, n)| (p, n, None));
+    // A followed pin is on the mirror's port, except a precise-ring STEP
+    // mirror on another STEP port (`tables::step_mirror_with`).
     let mirrors = board::MIRROR_OUTPUTS
         .iter()
-        .map(|&(p, n, f)| (p, n, Some(f)));
+        .map(|&(p, n, fp, f)| (p, n, Some((fp, f))));
     for (port, n, follows) in marker.into_iter().chain(mirrors) {
         let Some(g) = crate::chip::gpio_block(port) else {
             continue;
         };
-        let high = follows.is_some_and(|f| {
-            g.odr().read().odr(usize::from(f)) == embassy_stm32::pac::gpio::vals::Odr::HIGH
+        let high = follows.is_some_and(|(fp, f)| {
+            crate::chip::gpio_block(fp).is_some_and(|fg| {
+                fg.odr().read().odr(usize::from(f)) == embassy_stm32::pac::gpio::vals::Odr::HIGH
+            })
         });
         write_level(port, n, high);
         let n = usize::from(n);
